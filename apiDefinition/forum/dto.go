@@ -34,6 +34,8 @@ type PostSummary struct {
 	Title string `json:"title"`
 	// AuthorName 职责：发帖作者展示名；使用：署名展示；边界：服务端返回。
 	AuthorName string `json:"authorName"`
+	// AuthorAvatar 保存发帖人的头像地址，未设置时由客户端显示默认头像。
+	AuthorAvatar string `json:"authorAvatar,omitempty"`
 	// CreatedAt 职责：发帖时间 RFC3339 字符串；使用：时间展示；边界：服务端生成。
 	CreatedAt string `json:"createdAt"`
 	// ReplyCount 职责：可见回复总数；使用：列表与详情计数；边界：非负整数。

@@ -10,6 +10,7 @@ import {
 } from '@lucide/vue'
 import {computed, onDeactivated, ref, watch, watchPostEffect} from 'vue'
 import ForumBodyRenderer from '../../components/forum/forum-body-renderer.vue'
+import AuthorAvatar from '../../components/multiplayer/avatar.vue'
 import ForumEditor from '../../components/forum/forum-editor.vue'
 import ForumReportModal from '../../components/forum/forum-report-modal.vue'
 import {useForumState} from '../../composables/forum/useForumState'
@@ -207,6 +208,7 @@ onDeactivated(() => {
 
         <div v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
           <div v-for="index in 5" :key="index" class="chronicle-row is-skeleton">
+            <n-skeleton width="40px" height="40px" />
             <div class="row-left">
               <n-skeleton width="56px" height="14px" />
               <n-skeleton width="76px" height="11px" />
@@ -239,6 +241,9 @@ onDeactivated(() => {
             @click="forum.openPostDetail(item.id)"
             @keydown.enter.prevent="forum.openPostDetail(item.id)"
           >
+            <div class="row-avatar">
+              <AuthorAvatar :source="item.authorAvatar" :identity="item.id" />
+            </div>
             <div class="row-left">
               <span class="cat-tag">
                 <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
@@ -699,7 +704,7 @@ onDeactivated(() => {
 
 .chronicle-row {
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr) 76px;
+  grid-template-columns: 40px 148px minmax(0, 1fr) 76px;
   align-items: center;
   gap: 22px;
   padding: 18px 16px;
@@ -717,6 +722,14 @@ onDeactivated(() => {
       background: transparent;
     }
   }
+}
+
+.row-avatar {
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
 }
 
 .row-left {
@@ -1269,7 +1282,7 @@ onDeactivated(() => {
   }
 
   .chronicle-row {
-    grid-template-columns: minmax(0, 1fr) 56px;
+    grid-template-columns: 40px minmax(0, 1fr) 56px;
     gap: 14px;
     padding: 15px 10px;
   }

@@ -4948,6 +4948,7 @@ export namespace forum {
 	    category: Category;
 	    title: string;
 	    authorName: string;
+	    authorAvatar?: string;
 	    createdAt: string;
 	    replyCount: number;
 	
@@ -4961,6 +4962,7 @@ export namespace forum {
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
 	        this.authorName = source["authorName"];
+	        this.authorAvatar = source["authorAvatar"];
 	        this.createdAt = source["createdAt"];
 	        this.replyCount = source["replyCount"];
 	    }

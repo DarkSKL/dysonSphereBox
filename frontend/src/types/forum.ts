@@ -25,6 +25,7 @@ export interface ForumPostSummary {
   category: ForumCategory
   title: string
   authorName: string
+  authorAvatar?: string
   createdAt: string
   replyCount: number
 }
