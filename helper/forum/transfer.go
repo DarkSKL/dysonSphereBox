@@ -14,6 +14,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 // MultipartFilePart 职责：绑定一个 multipart 字段与已验文件；使用：发帖与带图回复；边界：按字段顺序流式读取。
 type MultipartFilePart struct {
 	FieldName string
+	Data      []byte
 	File      InspectedFile
 }
 
@@ -89,6 +91,17 @@ func writeMultipart(ctx context.Context, writer *multipart.Writer, field string,
 // streamFilePart 一次只打开一个本地文件，关闭管道时复制随即返回。
 func streamFilePart(ctx context.Context, writer *multipart.Writer, part MultipartFilePart) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if part.Data != nil {
+		field, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {mime.FormatMediaType("form-data", map[string]string{"name": part.FieldName, "filename": part.File.Name})},
+			"Content-Type":        {part.File.ContentType},
+		})
+		if err != nil {
+			return err
+		}
+		_, err = field.Write(part.Data)
 		return err
 	}
 	file, err := os.Open(part.File.Path)

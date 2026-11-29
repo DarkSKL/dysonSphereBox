@@ -21,6 +21,7 @@ export interface ForumCategory {
 }
 
 export interface ForumPostSummary {
+  coverResourceId?: number
   id: number
   category: ForumCategory
   title: string

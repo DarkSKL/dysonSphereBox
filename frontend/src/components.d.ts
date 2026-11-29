@@ -74,6 +74,7 @@ declare module 'vue' {
     FeedbackVisibleStars: typeof import('./components/feedback/visible-stars.vue')['default']
     ForumForumBlueprintModal: typeof import('./components/forum/forum-blueprint-modal.vue')['default']
     ForumForumBodyRenderer: typeof import('./components/forum/forum-body-renderer.vue')['default']
+    ForumForumCoverPicker: typeof import('./components/forum/forum-cover-picker.vue')['default']
     ForumForumEditor: typeof import('./components/forum/forum-editor.vue')['default']
     ForumForumModPickerModal: typeof import('./components/forum/forum-mod-picker-modal.vue')['default']
     ForumForumReportModal: typeof import('./components/forum/forum-report-modal.vue')['default']

@@ -136,7 +136,14 @@ func (service *ForumService) PublishPost(input api.PublishPostRequest) (api.IDRe
 		return api.IDResult{}, forumHelper.InvalidInput("不能同时提交模组市场引用和模组文件")
 	}
 
-	files := make([]forumHelper.MultipartFilePart, 0, len(input.Media)+3)
+	files := make([]forumHelper.MultipartFilePart, 0, len(input.Media)+4)
+	if input.CoverJPEG != "" {
+		cover, err := forumHelper.CoverPart(input.CoverJPEG)
+		if err != nil {
+			return api.IDResult{}, err
+		}
+		files = append(files, cover)
+	}
 	if path := strings.TrimSpace(input.BlueprintFilePath); path != "" {
 		inspected, err := forumHelper.InspectLocalFile("blueprint", path)
 		if err != nil {

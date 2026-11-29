@@ -26,6 +26,8 @@ type Category struct {
 // 使用：PostPage.List 与 PostDetail 内嵌复用。
 // 边界：不包含正文和资源详情。
 type PostSummary struct {
+	// CoverResourceID 指向可见的独立封面资源，旧帖或无封面时省略。
+	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子正整数 ID；使用：进入详情与举报；边界：正整数。
 	ID uint `json:"id"`
 	// Category 职责：帖子所属分类；使用：分类徽章展示；边界：可能为已停用分类。
@@ -93,6 +95,8 @@ type Resource struct {
 // 使用：帖子详情页渲染。
 // 边界：隐藏帖由接口返回 notFound。
 type PostDetail struct {
+	// CoverResourceID 指向可见的独立封面资源，旧帖或无封面时省略。
+	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子正整数 ID；使用：加载回复与举报；边界：正整数。
 	ID uint `json:"id"`
 	// Category 职责：帖子所属分类；使用：展示分类标签；边界：允许展示停用分类。
@@ -275,6 +279,8 @@ type PublishMediaSlot struct {
 // 使用：ForumService.PublishPost 接收前端草稿并构造 multipart 请求。
 // 边界：同一草稿重试应复用 RequestID；不直接透传本机路径给服务端。
 type PublishPostRequest struct {
+	// CoverJPEG 保存裁剪后的 JPEG Base64，仅供桌面桥传递。
+	CoverJPEG string `json:"coverJpeg,omitempty"`
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话守卫；边界：不发送到服务端。
 	SessionKey string `json:"sessionKey"`
 	// RequestID 职责：幂等请求 UUID；使用：失败重试防重复建帖；边界：必填。

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Flag,
+  Image as ImageIcon,
   PenSquare,
   RefreshCw,
   RotateCcw,
@@ -10,7 +11,8 @@ import {
 } from '@lucide/vue'
 import {computed, onDeactivated, ref, watch, watchPostEffect} from 'vue'
 import ForumBodyRenderer from '../../components/forum/forum-body-renderer.vue'
-import AuthorAvatar from '../../components/multiplayer/avatar.vue'
+import ForumCoverPicker from '../../components/forum/forum-cover-picker.vue'
+import {buildForumMediaUrl} from '../../services/forum'
 import ForumEditor from '../../components/forum/forum-editor.vue'
 import ForumReportModal from '../../components/forum/forum-report-modal.vue'
 import {useForumState} from '../../composables/forum/useForumState'
@@ -208,7 +210,7 @@ onDeactivated(() => {
 
         <div v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
           <div v-for="index in 5" :key="index" class="chronicle-row is-skeleton">
-            <n-skeleton width="40px" height="40px" />
+            <div class="row-cover"><n-skeleton width="100%" height="100%" /></div>
             <div class="row-left">
               <n-skeleton width="56px" height="14px" />
               <n-skeleton width="76px" height="11px" />
@@ -241,8 +243,16 @@ onDeactivated(() => {
             @click="forum.openPostDetail(item.id)"
             @keydown.enter.prevent="forum.openPostDetail(item.id)"
           >
-            <div class="row-avatar">
-              <AuthorAvatar :source="item.authorAvatar" :identity="item.id" />
+            <div class="row-cover" aria-hidden="true">
+              <ImageIcon :size="20" :stroke-width="1.5" />
+              <img
+                v-if="item.coverResourceId"
+                :key="buildForumMediaUrl(item.coverResourceId)"
+                :src="buildForumMediaUrl(item.coverResourceId)"
+                alt=""
+                loading="lazy"
+                @error="($event.currentTarget as HTMLImageElement).hidden = true"
+              />
             </div>
             <div class="row-left">
               <span class="cat-tag">
@@ -265,7 +275,6 @@ onDeactivated(() => {
                 <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
               </div>
             </div>
-
             <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
               <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
                 {{ formatReplyCount(item.replyCount) }}
@@ -303,6 +312,7 @@ onDeactivated(() => {
 
           <template v-else-if="postDetail">
             <article class="editorial-article">
+              <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
               <h1 class="article-title">{{ postDetail.title }}</h1>
 
               <div class="article-meta">
@@ -504,7 +514,7 @@ onDeactivated(() => {
                 <template #icon><RotateCcw :size="14" /></template>
                 清空草稿
               </n-button>
-              <n-button type="primary" size="small" :loading="postDraft.submitting" @click="forum.submitPost()">
+              <n-button type="primary" size="small" :disabled="postDraft.croppingCover" :loading="postDraft.submitting" @click="forum.submitPost()">
                 <template #icon><Send :size="14" /></template>
                 {{ postDraft.lastError ? '重试发布' : '发布帖子' }}
               </n-button>
@@ -558,6 +568,12 @@ onDeactivated(() => {
             </span>
           </div>
 
+          <ForumCoverPicker
+            :key="postDraft.requestId"
+            v-model="postDraft.coverJpeg"
+            :disabled="postDraft.submitting"
+            @editing="postDraft.croppingCover = $event"
+          />
           <ForumEditor
             v-model="postDraft.body"
             :bindings="postDraft.bindings"
@@ -704,7 +720,7 @@ onDeactivated(() => {
 
 .chronicle-row {
   display: grid;
-  grid-template-columns: 40px 148px minmax(0, 1fr) 76px;
+  grid-template-columns: 112px 148px minmax(0, 1fr) 76px;
   align-items: center;
   gap: 22px;
   padding: 18px 16px;
@@ -724,12 +740,24 @@ onDeactivated(() => {
   }
 }
 
-.row-avatar {
-  width: 40px;
-  height: 40px;
+.row-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
+  background: var(--ds-hover-bg);
+  color: var(--ds-text-muted);
+
+  img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
 }
 
 .row-left {
@@ -775,6 +803,8 @@ onDeactivated(() => {
   color: var(--ds-text-muted);
   white-space: nowrap;
 }
+
+.article-cover { display: block; width: min(100%, 960px); aspect-ratio: 16 / 9; object-fit: cover; }
 
 .row-center {
   min-width: 0;
@@ -1282,7 +1312,7 @@ onDeactivated(() => {
   }
 
   .chronicle-row {
-    grid-template-columns: 40px minmax(0, 1fr) 56px;
+    grid-template-columns: 80px minmax(0, 1fr) 56px;
     gap: 14px;
     padding: 15px 10px;
   }

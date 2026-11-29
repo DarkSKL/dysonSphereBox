@@ -82,9 +82,10 @@ function clearBindings(bindings: ForumDraftBindings): void {
   }
 }
 
-function buildPostDraftSignature(categoryId: number | null, title: string, body: string, bindings: ForumDraftBindings): string {
+function buildPostDraftSignature(coverJpeg: string, categoryId: number | null, title: string, body: string, bindings: ForumDraftBindings): string {
   return JSON.stringify({
     categoryId,
+    coverJpeg,
     title: title.trim(),
     body,
     images: Object.keys(bindings.images).sort().map((slot) => [slot, bindings.images[slot]?.path]),
@@ -148,6 +149,8 @@ export function useForumState() {
   const postDraft = reactive({
     categoryId: null as number | null,
     title: '',
+    coverJpeg: '',
+    croppingCover: false,
     body: '',
     bindings: createEmptyBindings(),
     requestId: createForumRequestId(),
@@ -362,6 +365,8 @@ export function useForumState() {
 
   function resetPostDraft(): void {
     postDraft.title = ''
+    postDraft.coverJpeg = ''
+    postDraft.croppingCover = false
     postDraft.body = ''
     clearBindings(postDraft.bindings)
     postDraft.requestId = createForumRequestId()
@@ -408,7 +413,7 @@ export function useForumState() {
 
   // =============== 发帖提交与失败重试 ===============
   async function submitPost(): Promise<void> {
-    if (postDraft.submitting) return
+    if (postDraft.submitting || postDraft.croppingCover) return
     if (!postDraft.categoryId) {
       message.warning('请选择帖子分类')
       return
@@ -436,11 +441,12 @@ export function useForumState() {
       return
     }
 
-    const signature = buildPostDraftSignature(postDraft.categoryId, title, postDraft.body, postDraft.bindings)
+    const signature = buildPostDraftSignature(postDraft.coverJpeg, postDraft.categoryId, title, postDraft.body, postDraft.bindings)
     if (postDraft.lastSubmittedSignature && postDraft.lastSubmittedSignature !== signature) {
       postDraft.requestId = createForumRequestId()
     }
     postDraft.lastSubmittedSignature = signature
+    const sessionKey = accountSessionKey.value
     postDraft.submitting = true
     postDraft.lastError = ''
 
@@ -456,6 +462,7 @@ export function useForumState() {
       const categoryId = postDraft.categoryId
       const result = await publishForumPost({
         requestId: postDraft.requestId,
+        coverJpeg: postDraft.coverJpeg || undefined,
         categoryId,
         title,
         body: postDraft.body,
@@ -492,6 +499,7 @@ export function useForumState() {
         media,
       })
 
+      if (accountSessionKey.value !== sessionKey) return
       message.success('帖子发布成功')
       if (result.id > 0) {
         categoryPostPages.get(0)?.pages.clear()
@@ -500,12 +508,14 @@ export function useForumState() {
       resetPostDraft()
       selectedCategoryId.value = 0
       await loadPosts(1)
+      if (accountSessionKey.value !== sessionKey) return
       if (result.id > 0) {
         await openPostDetail(result.id)
       } else {
         viewMode.value = 'list'
       }
     } catch (error) {
+      if (accountSessionKey.value !== sessionKey) return
       const text = formatErrorMessage(error)
       postDraft.lastError = text
       // 保留草稿、已选文件与原 requestId 供用户安全重试；若返回 conflict 则轮换新 requestId。
@@ -517,7 +527,7 @@ export function useForumState() {
       }
       message.error(text)
     } finally {
-      postDraft.submitting = false
+      if (accountSessionKey.value === sessionKey) postDraft.submitting = false
     }
   }
 
@@ -742,6 +752,7 @@ export function useForumState() {
     reportModalOpen.value = false
     reportTarget.value = null
     viewMode.value = 'list'
+    postDraft.submitting = false
     resetPostDraft()
     resetReplyDraft()
     if (nextKey) {

@@ -150,6 +150,7 @@ export function fetchForumPublicationReview(id: string): Promise<forumModels.Pub
 export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number; replyId: number} | null>(null)
 
 export interface PublishForumPostPayload {
+  coverJpeg?: string
   requestId: string
   categoryId: number
   title: string
@@ -169,6 +170,7 @@ export async function publishForumPost(payload: PublishForumPostPayload): Promis
       sessionKey,
       requestId: payload.requestId,
       categoryId: payload.categoryId,
+      coverJpeg: payload.coverJpeg,
       title: payload.title,
       body: payload.body,
       bodyFormat: payload.bodyFormat || 'markdown',

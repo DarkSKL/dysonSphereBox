@@ -4860,6 +4860,7 @@ export namespace forum {
 	    }
 	}
 	export class PostDetail {
+	    coverResourceId?: number;
 	    id: number;
 	    category: Category;
 	    title: string;
@@ -4877,6 +4878,7 @@ export namespace forum {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.coverResourceId = source["coverResourceId"];
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
@@ -4944,6 +4946,7 @@ export namespace forum {
 	    }
 	}
 	export class PostSummary {
+	    coverResourceId?: number;
 	    id: number;
 	    category: Category;
 	    title: string;
@@ -4958,6 +4961,7 @@ export namespace forum {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.coverResourceId = source["coverResourceId"];
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
@@ -5091,6 +5095,7 @@ export namespace forum {
 	    }
 	}
 	export class PublishPostRequest {
+	    coverJpeg?: string;
 	    sessionKey: string;
 	    requestId: string;
 	    categoryId: number;
@@ -5110,6 +5115,7 @@ export namespace forum {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.coverJpeg = source["coverJpeg"];
 	        this.sessionKey = source["sessionKey"];
 	        this.requestId = source["requestId"];
 	        this.categoryId = source["categoryId"];
