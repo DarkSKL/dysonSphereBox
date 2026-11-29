@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {AlertCircle, ArrowRight, ChevronLeft, ChevronRight, Loader2, PenSquare, RefreshCw} from '@lucide/vue'
-import {ref} from 'vue'
+import {AlertCircle, ArrowRight, ChevronLeft, ChevronRight, PenSquare, RefreshCw} from '@lucide/vue'
+import {nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 import CommunityBannerCarousel from '../../components/community/community-banner-carousel.vue'
 import CommunityPostCard from '../../components/community/community-post-card.vue'
 import {useCommunityHome} from '../../composables/community/useCommunityHome'
@@ -9,7 +9,7 @@ definePage({meta: {layout: 'main', title: '首页', keepAlive: true}})
 
 // =============== 社区首页编排 ===============
 // 说明：两层纯横向结构：顶部 3D 景深轮播 + 下方「大家正在聊」双行 16:9 网易云无底框通透卡横滑轨。
-// 边界：两块数据各自独立加载与重试；轮播为空时展示紧凑焦点空态引导，不阻断下方讨论墙浏览。
+// 边界：两块数据各自独立加载与重试；轮播为空时展示紧凑焦点空态引导；页面与横滑轨隐藏所有可见滚动条，滚动至尾部自动追加分页。
 
 const home = useCommunityHome()
 const {
@@ -34,7 +34,122 @@ const {
   postsError,
 } = home
 
+const RAIL_LOAD_THRESHOLD_PX = 200
+
 const discussionRailRef = ref<HTMLElement | null>(null)
+const railSentinelRef = ref<HTMLElement | null>(null)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+
+let railIntersectionObserver: IntersectionObserver | null = null
+let railResizeObserver: ResizeObserver | null = null
+
+// =============== 讨论墙横滑导航与触底自动加载 ===============
+function syncRailScrollState(): void {
+  const el = discussionRailRef.value
+  if (!el) {
+    canScrollLeft.value = false
+    canScrollRight.value = false
+    return
+  }
+  canScrollLeft.value = el.scrollLeft > 2
+  canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+}
+
+function maybeTriggerLoadMore(): void {
+  const el = discussionRailRef.value
+  if (!el || !postsHasMore.value || postsLoading.value || postsLoadingMore.value) return
+  if (el.scrollLeft + el.clientWidth >= el.scrollWidth - RAIL_LOAD_THRESHOLD_PX) {
+    home.loadMorePosts()
+  }
+}
+
+function handleRailScroll(): void {
+  syncRailScrollState()
+  maybeTriggerLoadMore()
+}
+
+// 在讨论墙上滚动鼠标滚轮时，若横向仍有滚动余量则平滑转为横向移动；抵达首尾边界时放行页面纵向滚动。
+function handleRailWheel(event: WheelEvent): void {
+  const el = discussionRailRef.value
+  if (!el || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+  if (el.scrollWidth <= el.clientWidth + 1) return
+
+  const goingRight = event.deltaY > 0
+  const hasRoom = goingRight
+    ? (el.scrollLeft + el.clientWidth < el.scrollWidth - 1 || postsHasMore.value)
+    : el.scrollLeft > 1
+  if (!hasRoom) return
+
+  event.preventDefault()
+  el.scrollLeft += event.deltaY
+  handleRailScroll()
+}
+
+function disconnectRailObservers(): void {
+  railIntersectionObserver?.disconnect()
+  railIntersectionObserver = null
+  railResizeObserver?.disconnect()
+  railResizeObserver = null
+}
+
+function setupRailObservers(): void {
+  disconnectRailObservers()
+  const root = discussionRailRef.value
+  if (!root) {
+    syncRailScrollState()
+    return
+  }
+
+  syncRailScrollState()
+
+  if (typeof ResizeObserver !== 'undefined') {
+    railResizeObserver = new ResizeObserver(() => {
+      syncRailScrollState()
+      maybeTriggerLoadMore()
+    })
+    railResizeObserver.observe(root)
+    if (root.firstElementChild) {
+      railResizeObserver.observe(root.firstElementChild)
+    }
+  }
+
+  const sentinel = railSentinelRef.value
+  if (sentinel && typeof IntersectionObserver !== 'undefined') {
+    railIntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          maybeTriggerLoadMore()
+        }
+      },
+      {
+        root,
+        rootMargin: `0px ${RAIL_LOAD_THRESHOLD_PX}px 0px 0px`,
+        threshold: 0,
+      },
+    )
+    railIntersectionObserver.observe(sentinel)
+  }
+}
+
+watch([discussionRailRef, railSentinelRef], () => {
+  setupRailObservers()
+}, {flush: 'post'})
+
+watch([() => posts.value.length, postsHasMore, postsLoadingMore], async () => {
+  await nextTick()
+  syncRailScrollState()
+  if (!postsLoadingMore.value) {
+    maybeTriggerLoadMore()
+  }
+})
+
+onActivated(() => {
+  setupRailObservers()
+})
+
+onDeactivated(disconnectRailObservers)
+onBeforeUnmount(disconnectRailObservers)
 
 function scrollDiscussionRail(direction: -1 | 1): void {
   const el = discussionRailRef.value
@@ -150,8 +265,8 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
 
       <!-- ~ 第二层：大家正在聊（双行横向滑轨 · 16:9 网易云无底框通透卡） -->
       <!-- * 说明：左侧标题直达论坛 + 服务端启用分类胶囊，右侧热议/最新切换、横滑按钮与刷新 -->
-      <!-- * 交互：点击卡片跳入论坛帖子详情；横滑到尾部可按需加载下一页并按 ID 去重 -->
-      <!-- * 边界：空态引导前往论坛，失败态支持单独重试 -->
+      <!-- * 交互：点击卡片跳入论坛帖子详情；横滑或滚轮触达尾部时自动加载下一页并按 ID 去重 -->
+      <!-- * 边界：无可见滚动条与加载更多按钮；空态引导前往论坛，失败态支持单独重试 -->
       <section class="discussion-band" aria-label="大家正在聊">
         <header class="band-head">
           <div class="band-head-left">
@@ -217,7 +332,7 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
                     type="button"
                     class="rail-icon-btn"
                     aria-label="向左滚动"
-                    :disabled="posts.length === 0"
+                    :disabled="posts.length === 0 || !canScrollLeft"
                     @click="scrollDiscussionRail(-1)"
                   >
                     <ChevronLeft :size="15" aria-hidden="true" />
@@ -231,7 +346,7 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
                     type="button"
                     class="rail-icon-btn"
                     aria-label="向右滚动"
-                    :disabled="posts.length === 0"
+                    :disabled="posts.length === 0 || (!canScrollRight && !postsHasMore)"
                     @click="scrollDiscussionRail(1)"
                   >
                     <ChevronRight :size="15" aria-hidden="true" />
@@ -264,10 +379,12 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
         </div>
 
         <div v-else-if="postsLoading && posts.length === 0" class="dual-row-rail" role="status" aria-label="正在加载帖子">
-          <div v-for="index in 6" :key="index" class="card-skeleton">
-            <n-skeleton width="100%" height="138px" :sharp="false" />
-            <n-skeleton width="84%" height="15px" />
-            <n-skeleton width="54%" height="12px" />
+          <div class="dual-row-grid">
+            <div v-for="index in 6" :key="index" class="card-skeleton">
+              <n-skeleton width="100%" height="138px" :sharp="false" />
+              <n-skeleton width="84%" height="15px" />
+              <n-skeleton width="54%" height="12px" />
+            </div>
           </div>
         </div>
 
@@ -280,27 +397,44 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
           </n-button>
         </div>
 
-        <div v-else ref="discussionRailRef" class="dual-row-rail">
-          <CommunityPostCard
-            v-for="item in posts"
-            :key="item.id"
-            :post="item"
-            :server-address="serverAddress"
-            :server-address-ready="serverAddressReady"
-            @open="home.openPost"
-          />
+        <div
+          v-else
+          ref="discussionRailRef"
+          class="dual-row-rail"
+          @scroll.passive="handleRailScroll"
+          @wheel="handleRailWheel"
+        >
+          <div class="dual-row-grid">
+            <CommunityPostCard
+              v-for="item in posts"
+              :key="item.id"
+              :post="item"
+              :server-address="serverAddress"
+              :server-address-ready="serverAddressReady"
+              @open="home.openPost"
+            />
 
-          <button
+            <template v-if="postsLoadingMore">
+              <div
+                v-for="index in 2"
+                :key="`more-${index}`"
+                class="card-skeleton"
+                role="status"
+                aria-label="正在加载更多帖子"
+              >
+                <n-skeleton width="100%" height="138px" :sharp="false" />
+                <n-skeleton width="84%" height="15px" />
+                <n-skeleton width="54%" height="12px" />
+              </div>
+            </template>
+          </div>
+
+          <div
             v-if="postsHasMore"
-            type="button"
-            class="rail-load-more ds-bracket-hover"
-            :disabled="postsLoadingMore"
-            @click="home.loadMorePosts()"
-          >
-            <Loader2 v-if="postsLoadingMore" :size="18" class="is-spin" aria-hidden="true" />
-            <ChevronRight v-else :size="18" aria-hidden="true" />
-            <span>{{ postsLoadingMore ? '加载中…' : '加载更多' }}</span>
-          </button>
+            ref="railSentinelRef"
+            class="rail-sentinel"
+            aria-hidden="true"
+          />
         </div>
       </section>
     </div>
@@ -310,9 +444,17 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
 <style scoped lang="scss">
 .community-home {
   width: 100%;
-  min-height: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: clamp(18px, 2.2vw, 28px) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
   color: var(--ds-text-primary);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .home-auth-hint {
@@ -679,59 +821,40 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
   }
 }
 
-// 双行横向滑轨：桌面首屏均衡铺开两行 16:9 网易云通透卡，支持平滑横滑。
+// 双行横向滑轨：桌面首屏均衡铺开两行 16:9 网易云通透卡，隐藏所有滚动条并在滚至尾部时自动加载更多。
 .dual-row-rail {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.dual-row-grid {
   display: grid;
+  flex: 0 0 auto;
   grid-auto-flow: column;
   grid-template-rows: repeat(2, auto);
   grid-auto-columns: minmax(236px, 256px);
   gap: 18px 16px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x proximity;
-  scroll-behavior: smooth;
-  padding: 2px 2px 10px;
 }
 
-.dual-row-rail > * {
-  scroll-snap-align: start;
+.rail-sentinel {
+  flex: 0 0 1px;
+  width: 1px;
+  pointer-events: none;
 }
 
 .card-skeleton {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.rail-load-more {
-  grid-row: 1 / -1;
-  width: 112px;
-  min-height: 180px;
-  border: 1px dashed var(--ds-border-default);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-
-  &:hover:not(:disabled) {
-    border-color: transparent;
-    background: var(--ds-hover-bg);
-    color: var(--ds-brand);
-  }
-
-  &:disabled {
-    opacity: 0.6;
-    cursor: wait;
-  }
 }
 
 .band-state {
@@ -790,7 +913,7 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
 }
 
 @media (max-width: 720px) {
-  .dual-row-rail {
+  .dual-row-grid {
     grid-auto-columns: 224px;
     gap: 14px 12px;
   }

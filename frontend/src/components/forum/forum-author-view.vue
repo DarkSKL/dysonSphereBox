@@ -4,7 +4,6 @@ import {
   Calendar,
   Camera,
   FileText,
-  FolderOpen,
   MessageSquare,
   Package,
   PenSquare,
@@ -15,22 +14,25 @@ import {
 import {useMessage} from 'naive-ui'
 import {computed, onDeactivated, ref, watch} from 'vue'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
+import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumAuthorBannerUrl, buildForumMediaUrl} from '../../services/forum'
 import type {
   ForumAuthorProfile,
+  ForumLocalDraftSummary,
   ForumMyOverview,
   ForumMyPostFilterStatus,
+  ForumMyPostSummary,
   ForumPostResourceKind,
   ForumPostSummary,
 } from '../../types/forum'
-import type {ForumAuthorSort} from '../../composables/forum/useForumState'
+import type {ForumAuthorSort, ForumMySection} from '../../composables/forum/useForumState'
 
 // =============== 社区论坛作者主页（知乎风格双栏） ===============
-// 说明：顶部展示作者名片横幅与方形圆角头像，下方 7:3 布局呈现作者全部公开帖子流与右侧创作成就/本人创作管理卡。
-// 交互：不设分类标签页，提供行内关键词搜索与「最新 / 最多回复」排序；本人访问时展示管理快捷入口。
+// 说明：顶部展示作者名片横幅与方形圆角头像，下方 7:3 布局呈现帖子流与右侧创作成就/本人创作管理仪表卡。
+// 交互：访问他人主页展示公开帖子流（搜索与排序）；访问本人主页左栏直接承接全状态帖子管理与本地草稿箱，右侧图表点击即联动作筛选。
 // 边界：头像加载失败自动回退盒子默认头像；封面缺失或加载失败时不占位，保持纯文本行清爽对齐。
 
 const props = defineProps<{
@@ -47,7 +49,18 @@ const props = defineProps<{
   readonly sort: ForumAuthorSort
   readonly isSelf: boolean
   readonly overview: ForumMyOverview | null
-  readonly localDraftsCount: number
+  readonly mySection: ForumMySection
+  readonly myStatus: ForumMyPostFilterStatus
+  readonly mySearch: string
+  readonly myPosts: ForumMyPostSummary[]
+  readonly myPostsTotal: number
+  readonly myPostsPage: number
+  readonly myPostsPageSize: number
+  readonly myPostsLoading: boolean
+  readonly myPostsError: string
+  readonly deletingPostId: number
+  readonly localDrafts: ForumLocalDraftSummary[]
+  readonly localDraftsLoading: boolean
   readonly backLabel: string
   readonly bannerUploading?: boolean
 }>()
@@ -60,7 +73,17 @@ const emit = defineEmits<{
   (event: 'update:sort', value: ForumAuthorSort): void
   (event: 'change-page', page: number): void
   (event: 'open-post', postId: number): void
-  (event: 'open-manage', status?: ForumMyPostFilterStatus, section?: 'posts' | 'drafts'): void
+  (event: 'update:my-section', section: ForumMySection): void
+  (event: 'update:my-status', status: ForumMyPostFilterStatus): void
+  (event: 'update:my-search', keyword: string): void
+  (event: 'change-my-page', page: number): void
+  (event: 'refresh-self'): void
+  (event: 'open-my-post', item: ForumMyPostSummary): void
+  (event: 'edit-post', postId: number): void
+  (event: 'delete-post', postId: number): void
+  (event: 'open-draft', draftId: number): void
+  (event: 'delete-draft', draftId: number): void
+  (event: 'select-studio-filter', status: ForumMyPostFilterStatus, section: ForumMySection): void
   (event: 'open-compose'): void
   (event: 'upload-banner', payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): void
   (event: 'delete-banner'): void
@@ -362,10 +385,6 @@ function onSearchInput(event: Event): void {
             </div>
 
             <div v-if="isSelf" class="profile-actions">
-              <n-button secondary @click="emit('open-manage', 'all', 'posts')">
-                <template #icon><FolderOpen :size="15" /></template>
-                管理我的帖子
-              </n-button>
               <n-button type="primary" @click="emit('open-compose')">
                 <template #icon><PenSquare :size="15" /></template>
                 发布帖子
@@ -376,11 +395,40 @@ function onSearchInput(event: Event): void {
 
         <!-- ~ 下方 7:3 双栏内容区 -->
         <div class="author-columns">
-          <!-- 左栏：作者全部公开帖子流（无分类 Tab，支持搜索与排序） -->
-          <section class="author-card feed-card" aria-label="作者帖子列表">
+          <!-- 左栏：本人主页承接全状态帖子管理与草稿箱；访客视角展示该作者公开帖子流 -->
+          <ForumSelfStudioFeed
+            v-if="isSelf"
+            class="author-card feed-card"
+            :section="mySection"
+            :status="myStatus"
+            :search="mySearch"
+            :posts="myPosts"
+            :posts-total="myPostsTotal"
+            :posts-page="myPostsPage"
+            :posts-page-size="myPostsPageSize"
+            :posts-loading="myPostsLoading"
+            :posts-error="myPostsError"
+            :overview="overview"
+            :deleting-post-id="deletingPostId"
+            :local-drafts="localDrafts"
+            :local-drafts-loading="localDraftsLoading"
+            @update:section="emit('update:my-section', $event)"
+            @update:status="emit('update:my-status', $event)"
+            @update:search="emit('update:my-search', $event)"
+            @change-page="emit('change-my-page', $event)"
+            @refresh="emit('refresh-self')"
+            @open-compose="emit('open-compose')"
+            @open-post="emit('open-my-post', $event)"
+            @edit-post="emit('edit-post', $event)"
+            @delete-post="emit('delete-post', $event)"
+            @open-draft="emit('open-draft', $event)"
+            @delete-draft="emit('delete-draft', $event)"
+          />
+
+          <section v-else class="author-card feed-card" aria-label="作者帖子列表">
             <div class="feed-header">
               <div class="feed-title-group">
-                <h2>{{ isSelf ? '我的公开帖子' : '发布的帖子' }}</h2>
+                <h2>发布的帖子</h2>
                 <span class="feed-count">{{ postsTotal }}</span>
               </div>
 
@@ -448,9 +496,7 @@ function onSearchInput(event: Event): void {
                 <n-button size="small" secondary @click="emit('update:search', '')">清空搜索</n-button>
               </template>
               <template v-else>
-                <p class="state-title">{{ isSelf ? '还没有公开的帖子' : '该作者还没有发布公开帖子' }}</p>
-                <p v-if="isSelf" class="state-desc">分享你的戴森球蓝图、产线设计或实用模组给社区玩家。</p>
-                <n-button v-if="isSelf" size="small" type="primary" @click="emit('open-compose')">发布第一篇帖子</n-button>
+                <p class="state-title">该作者还没有发布公开帖子</p>
               </template>
             </div>
 
@@ -530,8 +576,10 @@ function onSearchInput(event: Event): void {
             <section v-if="isSelf" class="author-card side-card" aria-label="创作管理">
               <ForumStudioChart
                 :overview="overview"
-                :local-drafts-count="localDraftsCount"
-                @open-manage="(status, section) => emit('open-manage', status, section)"
+                :local-drafts-count="localDrafts.length"
+                :active-section="mySection"
+                :active-status="myStatus"
+                @select-filter="(status, section) => emit('select-studio-filter', status, section)"
               />
             </section>
           </aside>

@@ -76,6 +76,7 @@ function remoteResourceSubtext(res: ForumResource): string {
   <NodeViewWrapper
     class="forum-node-wrapper"
     :class="{'is-selected': selected, 'is-unbound': !isBound || Boolean(takenDownInfo)}"
+    :data-slot="slot"
     contenteditable="false"
   >
     <!-- 新选本地图片 -->
@@ -259,13 +260,14 @@ function remoteResourceSubtext(res: ForumResource): string {
 
 <style scoped lang="scss">
 .forum-node-wrapper {
-  margin: 12px 0;
-  border-radius: 6px;
+  margin: 14px 0;
+  border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel-elevated);
+  background: var(--ds-bg-panel);
   overflow: hidden;
-  transition: border-color 0.15s ease;
+  transition: border-color 150ms ease, background-color 150ms ease;
   user-select: none;
+  scroll-margin-top: 24px;
 
   &.is-selected {
     border-color: var(--ds-brand);
@@ -275,6 +277,11 @@ function remoteResourceSubtext(res: ForumResource): string {
   &.is-unbound {
     border-color: var(--ds-warning-border);
     background: var(--ds-warning-bg);
+  }
+
+  &.is-outline-flash {
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
   }
 }
 

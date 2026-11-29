@@ -58,7 +58,7 @@ function openPost(): void {
 
 <template>
   <!-- ~ 社区帖子通透卡 -->
-  <!-- * 说明：封面框内展示资源类型角标、累计回复数与分类竖标；下方展示两行标题及作者时间 -->
+  <!-- * 说明：封面框内展示单行资源类型角标、累计回复数与分类竖标；下方展示单行省略标题及作者时间 -->
   <!-- * 交互：整卡点击或键盘回车打开对应帖子详情，悬停时封面平滑微放大并触发括角生长 -->
   <!-- * 依赖：ForumPostSummary、论坛鉴权媒体地址与账号头像解析工具 -->
   <!-- * 边界：无封面帖渲染深空网格排版底板，保证日夜主题下文字对比清晰 -->
@@ -200,6 +200,9 @@ function openPost(): void {
   letter-spacing: 0.14em;
   color: var(--ds-text-muted);
   margin-bottom: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fallback-title {
@@ -207,10 +210,9 @@ function openPost(): void {
   font-weight: 700;
   line-height: 1.42;
   color: var(--ds-text-primary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cover-grad {
@@ -231,12 +233,15 @@ function openPost(): void {
   left: 7px;
   z-index: 2;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   max-width: calc(100% - 76px);
+  overflow: hidden;
 }
 
 .res-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 10px;
@@ -270,6 +275,7 @@ function openPost(): void {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 10.5px;
@@ -292,9 +298,16 @@ function openPost(): void {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: calc(100% - 46px);
   font-size: 10.5px;
   font-weight: 600;
   color: rgb(241 245 249 / 0.92);
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .post-cover.is-fallback .cat-badge {
@@ -336,6 +349,7 @@ function openPost(): void {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   padding: 0 2px;
 }
 
@@ -345,10 +359,9 @@ function openPost(): void {
   font-weight: 600;
   line-height: 1.42;
   color: var(--ds-text-primary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   transition: color 140ms ease;
 }
 
@@ -357,6 +370,7 @@ function openPost(): void {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   font-size: 11px;
   color: var(--ds-text-muted);
 }
@@ -366,6 +380,7 @@ function openPost(): void {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .author-avatar {
@@ -386,6 +401,7 @@ function openPost(): void {
 
 .post-time {
   flex-shrink: 0;
+  white-space: nowrap;
   font-size: 10.5px;
 }
 

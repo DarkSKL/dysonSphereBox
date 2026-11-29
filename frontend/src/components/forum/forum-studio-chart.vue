@@ -11,7 +11,7 @@ import type {ForumMyOverview, ForumMyPostFilterStatus} from '../../types/forum'
 // =============== 创作管理可视化仪表卡 ===============
 // 说明：面向本人主页右侧栏，将各状态帖子（已发布、审核中、未通过、已下架）与本地草稿合成为交互式轨道环形图，
 //       下方附带双向联动的占比列表与 2 GiB 云端托管空间刻度条。
-// 交互：悬停或聚焦任意环段或列表行时双向高亮并切换环心读数；点击任一状态直达「我的帖子」对应筛选或「草稿箱」。
+// 交互：悬停或聚焦任意环段或列表行时双向高亮并切换环心读数；点击任一状态直接筛选左侧「我的主页」列表或切至「草稿箱」。
 // 边界：总数为 0 时渲染虚线空轨道与可读空态；单状态占 100% 时绘制整环不留断口；微小占比保留最小可见弧长但展示真实百分比。
 
 interface StudioSegmentItem {
@@ -42,10 +42,12 @@ interface ArcGeometry {
 const props = defineProps<{
   readonly overview: ForumMyOverview | null
   readonly localDraftsCount: number
+  readonly activeSection?: 'posts' | 'drafts'
+  readonly activeStatus?: ForumMyPostFilterStatus
 }>()
 
 const emit = defineEmits<{
-  (event: 'open-manage', status?: ForumMyPostFilterStatus, section?: 'posts' | 'drafts'): void
+  (event: 'select-filter', status: ForumMyPostFilterStatus, section: 'posts' | 'drafts'): void
 }>()
 
 const uid = `forum-studio-${++studioChartSerial}`
@@ -282,8 +284,14 @@ function setActive(key: StudioSegmentItem['key'] | null): void {
   activeKey.value = key
 }
 
+function isSegmentSelected(item: Pick<StudioSegmentItem, 'targetStatus' | 'targetSection'>): boolean {
+  if (!props.activeSection) return false
+  if (item.targetSection === 'drafts') return props.activeSection === 'drafts'
+  return props.activeSection === 'posts' && props.activeStatus === item.targetStatus
+}
+
 function jumpToSegment(item: Pick<StudioSegmentItem, 'targetStatus' | 'targetSection'>): void {
-  emit('open-manage', item.targetStatus, item.targetSection)
+  emit('select-filter', item.targetStatus, item.targetSection)
 }
 
 const chartAriaLabel = computed(() => {
@@ -304,7 +312,8 @@ const chartAriaLabel = computed(() => {
       <button
         type="button"
         class="studio-all-btn"
-        @click="emit('open-manage', 'all', 'posts')"
+        :class="{'is-selected': activeSection === 'posts' && activeStatus === 'all'}"
+        @click="emit('select-filter', 'all', 'posts')"
       >
         <span>全部帖子</span>
         <ChevronRight :size="14" aria-hidden="true" />
@@ -437,6 +446,7 @@ const chartAriaLabel = computed(() => {
           class="status-row"
           :class="{
             'is-active': activeKey === item.key,
+            'is-selected': isSegmentSelected(item),
             'is-dimmed': activeKey !== null && activeKey !== item.key,
             'has-alert': item.isAlert,
           }"
@@ -473,8 +483,8 @@ const chartAriaLabel = computed(() => {
     <button
       type="button"
       class="quota-band"
-      :aria-label="`云端托管空间已用 ${formatCompactBytes(quotaUsedBytes)}，上限 ${formatCompactBytes(quotaLimitBytes)}，占比 ${quotaPercent}%，点击管理帖子释放空间`"
-      @click="emit('open-manage', 'all', 'posts')"
+      :aria-label="`云端托管空间已用 ${formatCompactBytes(quotaUsedBytes)}，上限 ${formatCompactBytes(quotaLimitBytes)}，占比 ${quotaPercent}%，点击查看全部帖子管理空间`"
+      @click="emit('select-filter', 'all', 'posts')"
     >
       <div class="quota-top">
         <span class="quota-title">
@@ -536,7 +546,8 @@ const chartAriaLabel = computed(() => {
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 
-  &:hover {
+  &:hover,
+  &.is-selected {
     background: var(--ds-hover-bg);
     color: var(--ds-brand);
   }
@@ -686,6 +697,12 @@ const chartAriaLabel = computed(() => {
   &.is-active {
     background: var(--ds-hover-bg);
     color: var(--ds-text-primary);
+  }
+
+  &.is-selected {
+    background: var(--ds-active-bg);
+    color: var(--ds-text-primary);
+    font-weight: 600;
   }
 
   &.is-dimmed:not(:hover) {

@@ -66,7 +66,7 @@ import {formatErrorMessage} from '../../utils/format'
 // 说明：集中维护论坛广场、帖子详情/回复、作者主页、我的帖子与草稿箱、发帖/编辑重提、举报和资源导入等完整状态流。
 // 边界：所有远端请求与本地草稿读写均绑定当前已验证账号会话；账号切换或注销时自动清理全部状态并释放本地预览令牌。
 
-export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author' | 'mine'
+export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author'
 export type ForumMySection = 'posts' | 'drafts'
 export type ForumAuthorSort = 'latest' | 'replies'
 
@@ -82,7 +82,6 @@ export interface ForumDetailPrivateMeta {
 type NavHistoryEntry =
   | {mode: 'list'}
   | {mode: 'author'; authorId: number}
-  | {mode: 'mine'; section: ForumMySection; status: ForumMyPostFilterStatus}
   | {mode: 'detail'; postId: number; isPrivate?: boolean}
 
 function normalizePostStatus(raw?: string): ForumPostStatus {
@@ -349,8 +348,7 @@ export function useForumState() {
   const backButtonLabel = computed(() => {
     const prev = navStack.value[navStack.value.length - 1]
     if (!prev) return '返回论坛'
-    if (prev.mode === 'author') return '返回作者主页'
-    if (prev.mode === 'mine') return '返回我的帖子'
+    if (prev.mode === 'author') return prev.authorId === currentUserId.value ? '返回我的主页' : '返回作者主页'
     if (prev.mode === 'detail') return '返回帖子'
     return '返回论坛'
   })
@@ -370,9 +368,6 @@ export function useForumState() {
     if (viewMode.value === 'compose') return null
     if (viewMode.value === 'author' && currentAuthorId.value > 0) {
       return {mode: 'author', authorId: currentAuthorId.value}
-    }
-    if (viewMode.value === 'mine') {
-      return {mode: 'mine', section: mySection.value, status: myStatus.value}
     }
     if (viewMode.value === 'detail' && currentPostId.value > 0) {
       return {mode: 'detail', postId: currentPostId.value, isPrivate: Boolean(detailPrivateMeta.value)}
@@ -685,7 +680,7 @@ export function useForumState() {
     }
   }
 
-  async function openAuthorProfile(authorId: number, resetStack = false): Promise<void> {
+  async function openAuthorProfile(authorId: number, resetStack = false, force = false): Promise<void> {
     if (!authorId || !isAuthenticated.value) return
     if (resetStack) {
       navStack.value = []
@@ -703,19 +698,36 @@ export function useForumState() {
       authorPostsPage.value = 1
     }
     viewMode.value = 'author'
-    const tasks: Array<Promise<unknown>> = [
-      loadAuthorProfile(authorId, false),
-      loadAuthorPosts(switchedAuthor ? 1 : authorPostsPage.value, false),
-    ]
     if (authorId === currentUserId.value) {
-      tasks.push(loadMyOverview(false), loadLocalDrafts())
+      await Promise.all([
+        loadAuthorProfile(authorId, force),
+        loadMyOverview(force),
+        loadLocalDrafts(),
+        mySection.value === 'posts' ? loadMyPosts(myPostsPage.value, force) : Promise.resolve(),
+      ])
+      return
     }
-    await Promise.all(tasks)
+    await Promise.all([
+      loadAuthorProfile(authorId, force),
+      loadAuthorPosts(switchedAuthor ? 1 : authorPostsPage.value, force),
+    ])
   }
 
-  function openSelfProfile(): void {
-    if (!currentUserId.value) return
-    void openAuthorProfile(currentUserId.value, true)
+  async function openSelfProfile(options?: {
+    section?: ForumMySection
+    status?: ForumMyPostFilterStatus
+    resetStack?: boolean
+    force?: boolean
+  }): Promise<void> {
+    if (!currentUserId.value || !isAuthenticated.value) return
+    if (options?.section) {
+      mySection.value = options.section
+    }
+    if (options?.status) {
+      myStatus.value = options.status
+      myPostsPage.value = 1
+    }
+    await openAuthorProfile(currentUserId.value, options?.resetStack ?? true, options?.force ?? false)
   }
 
   function setAuthorSearch(keyword: string): void {
@@ -852,20 +864,24 @@ export function useForumState() {
     }
   }
 
-  async function openMyPosts(initialStatus?: ForumMyPostFilterStatus, section: ForumMySection = 'posts'): Promise<void> {
-    if (!isAuthenticated.value) return
-    navStack.value = []
-    mySection.value = section
-    if (initialStatus) {
-      myStatus.value = initialStatus
-      myPostsPage.value = 1
-    }
-    viewMode.value = 'mine'
+  async function refreshSelfStudio(): Promise<void> {
+    if (!isAuthenticated.value || !currentUserId.value) return
     await Promise.all([
+      loadAuthorProfile(currentUserId.value, true),
       loadMyOverview(true),
       loadLocalDrafts(),
-      section === 'posts' ? loadMyPosts(myPostsPage.value, true) : Promise.resolve(),
+      mySection.value === 'posts' ? loadMyPosts(myPostsPage.value, true) : Promise.resolve(),
     ])
+  }
+
+  function selectSelfStudioFilter(status: ForumMyPostFilterStatus, section: ForumMySection): void {
+    mySection.value = section
+    if (section === 'posts') {
+      myStatus.value = status
+      void loadMyPosts(1, false)
+    } else {
+      void loadLocalDrafts()
+    }
   }
 
   function setMySection(section: ForumMySection): void {
@@ -907,10 +923,12 @@ export function useForumState() {
       invalidatePublicPostCaches()
       await loadMyOverview(true)
 
-      if (viewMode.value === 'mine') {
-        await loadMyPosts(myPostsPage.value, true)
-      } else if (viewMode.value === 'author') {
-        await Promise.all([loadAuthorProfile(currentAuthorId.value, true), loadAuthorPosts(authorPostsPage.value, true)])
+      if (viewMode.value === 'author') {
+        if (isOwnAuthorProfile.value) {
+          await Promise.all([loadAuthorProfile(currentAuthorId.value, true), loadMyPosts(myPostsPage.value, true)])
+        } else {
+          await Promise.all([loadAuthorProfile(currentAuthorId.value, true), loadAuthorPosts(authorPostsPage.value, true)])
+        }
       } else if (viewMode.value === 'detail' && currentPostId.value === postId) {
         postDetail.value = null
         detailPrivateMeta.value = null
@@ -1121,16 +1139,16 @@ export function useForumState() {
       currentAuthorId.value = target.authorId
       viewMode.value = 'author'
       if (forceRefresh) {
-        await Promise.all([loadAuthorProfile(target.authorId, true), loadAuthorPosts(authorPostsPage.value, true)])
-      }
-      return
-    }
-    if (target.mode === 'mine') {
-      mySection.value = target.section
-      myStatus.value = target.status
-      viewMode.value = 'mine'
-      if (forceRefresh) {
-        await Promise.all([loadMyOverview(true), target.section === 'posts' ? loadMyPosts(myPostsPage.value, true) : loadLocalDrafts()])
+        if (target.authorId === currentUserId.value) {
+          await Promise.all([
+            loadAuthorProfile(target.authorId, true),
+            loadMyOverview(true),
+            loadLocalDrafts(),
+            mySection.value === 'posts' ? loadMyPosts(myPostsPage.value, true) : Promise.resolve(),
+          ])
+        } else {
+          await Promise.all([loadAuthorProfile(target.authorId, true), loadAuthorPosts(authorPostsPage.value, true)])
+        }
       }
       return
     }
@@ -1368,7 +1386,7 @@ export function useForumState() {
         } else {
           message.success(wasRejected ? '已重新提交审核，通过后将自动恢复公开' : '修改已提交审核，审核期间帖子暂不对其他用户显示')
           resetPostDraft()
-          await openMyPosts('pending', 'posts')
+          await openSelfProfile({section: 'posts', status: 'pending', resetStack: true, force: true})
         }
         return
       }
@@ -1624,8 +1642,8 @@ export function useForumState() {
     consumeAuthorTarget()
     if (viewMode.value === 'list' && !categoriesLoading.value && !postsLoading.value) {
       void refreshList(false)
-    } else if (viewMode.value === 'mine') {
-      void loadMyOverview(false)
+    } else if (viewMode.value === 'author' && isOwnAuthorProfile.value) {
+      void Promise.all([loadMyOverview(false), loadLocalDrafts()])
     }
   })
   onDeactivated(() => { active = false })
@@ -1790,7 +1808,8 @@ export function useForumState() {
     changeAuthorPostsPage,
     uploadMyProfileBanner,
     deleteMyProfileBanner,
-    openMyPosts,
+    refreshSelfStudio,
+    selectSelfStudioFilter,
     loadMyOverview,
     loadMyPosts,
     loadLocalDrafts,

@@ -18,7 +18,6 @@ import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import ForumAuthorView from '../../components/forum/forum-author-view.vue'
 import ForumBodyRenderer from '../../components/forum/forum-body-renderer.vue'
 import ForumEditor from '../../components/forum/forum-editor.vue'
-import ForumMyPostsView from '../../components/forum/forum-my-posts-view.vue'
 import ForumPostEditorView from '../../components/forum/forum-post-editor-view.vue'
 import ForumReportModal from '../../components/forum/forum-report-modal.vue'
 import PageTransition from '../../components/layout/page-transition.vue'
@@ -94,7 +93,7 @@ const {
 } = forum
 
 // =============== 顶层视图导航与头像解析 ===============
-const showSubNav = computed(() => viewMode.value === 'list' || viewMode.value === 'author' || viewMode.value === 'mine')
+const showSubNav = computed(() => viewMode.value === 'list' || viewMode.value === 'author')
 const detailDeleteConfirmOpen = ref(false)
 
 function resolveUserAvatar(raw?: string): string {
@@ -266,8 +265,8 @@ onDeactivated(() => {
 
 <template>
   <!-- ~ 社区论坛主容器 -->
-  <!-- * 说明：承接广场列表、帖子阅读/私读、作者主页、我的帖子与草稿箱管理、发帖与编辑重提五大视图 -->
-  <!-- * 交互：顶栏提供「论坛 / 我的帖子 / 我的主页」直达切换；列表与详情所有作者署名均可点击进入作者主页 -->
+  <!-- * 说明：承接广场列表、帖子阅读/私读、作者主页（本人主页集成帖子管理与本地草稿箱）、发帖与编辑重提四大视图 -->
+  <!-- * 交互：顶栏提供「论坛广场 / 我的主页」直达切换；列表与详情所有作者署名均可点击进入作者主页 -->
   <!-- * 边界：未验证账号会话时仅显示登录提示态；退出登录自动销毁受限视图并清空本地草稿内存引用 -->
   <section class="forum-view-host" aria-label="社区论坛">
     <div v-if="!isAuthenticated" class="forum-page">
@@ -277,9 +276,9 @@ onDeactivated(() => {
       </div>
     </div>
 
-    <div v-else class="forum-page">
+    <div v-else class="forum-page" :class="{'is-compose': viewMode === 'compose'}">
       <!-- ~ 论坛顶部轻导航栏 -->
-      <!-- * 说明：在列表、作者主页与我的帖子之间提供轻量切换，有审核未通过帖子时在「我的帖子」展示红点提醒 -->
+      <!-- * 说明：在论坛广场与我的主页之间提供轻量切换，有审核未通过帖子时在「我的主页」展示红点提醒 -->
       <nav v-if="showSubNav" class="forum-subnav" aria-label="社区板块导航">
         <div class="subnav-tabs">
           <button
@@ -293,19 +292,11 @@ onDeactivated(() => {
           <button
             type="button"
             class="subnav-tab"
-            :class="{'is-active': viewMode === 'mine'}"
-            @click="forum.openMyPosts()"
-          >
-            <span>我的帖子</span>
-            <i v-if="hasRejectedPosts" class="subnav-dot" aria-label="有审核未通过的帖子" />
-          </button>
-          <button
-            type="button"
-            class="subnav-tab"
             :class="{'is-active': viewMode === 'author' && isOwnAuthorProfile}"
             @click="forum.openSelfProfile()"
           >
-            我的主页
+            <span>我的主页</span>
+            <i v-if="hasRejectedPosts" class="subnav-dot" aria-label="有审核未通过的帖子" />
           </button>
         </div>
       </nav>
@@ -785,7 +776,7 @@ onDeactivated(() => {
           </aside>
         </div>
 
-        <!-- ~ 视图三：作者主页（知乎风格双栏，无分类标签，支持搜索与排序） -->
+        <!-- ~ 视图三：作者主页（本人主页集成帖子管理与本地草稿箱，访客视角展示公开帖子流） -->
         <div v-else-if="viewMode === 'author'" key="author" class="forum-stage-view">
           <ForumAuthorView
             :profile="authorProfile"
@@ -801,7 +792,18 @@ onDeactivated(() => {
             :sort="authorSort"
             :is-self="isOwnAuthorProfile"
             :overview="myOverview"
-            :local-drafts-count="localDrafts.length"
+            :my-section="mySection"
+            :my-status="myStatus"
+            :my-search="mySearch"
+            :my-posts="myPosts"
+            :my-posts-total="myPostsTotal"
+            :my-posts-page="myPostsPage"
+            :my-posts-page-size="myPostsPageSize"
+            :my-posts-loading="myPostsLoading"
+            :my-posts-error="myPostsError"
+            :deleting-post-id="deletingPostId"
+            :local-drafts="localDrafts"
+            :local-drafts-loading="localDraftsLoading"
             :back-label="backButtonLabel"
             :banner-uploading="authorBannerMutating"
             @back="forum.goBack(false)"
@@ -811,44 +813,24 @@ onDeactivated(() => {
             @update:sort="forum.setAuthorSort"
             @change-page="forum.changeAuthorPostsPage"
             @open-post="forum.openPostDetail($event)"
-            @open-manage="(status, section) => forum.openMyPosts(status, section)"
+            @update:my-section="forum.setMySection"
+            @update:my-status="forum.setMyStatus"
+            @update:my-search="forum.setMySearch"
+            @change-my-page="forum.changeMyPostsPage"
+            @refresh-self="forum.refreshSelfStudio()"
+            @open-my-post="openMyPostItem"
+            @edit-post="forum.openEditPost($event)"
+            @delete-post="forum.deleteMyPost($event)"
+            @open-draft="forum.openLocalDraft($event)"
+            @delete-draft="forum.deleteDraft($event)"
+            @select-studio-filter="(status, section) => forum.selectSelfStudioFilter(status, section)"
             @open-compose="forum.openCompose()"
             @upload-banner="handleUploadAuthorBanner"
             @delete-banner="forum.deleteMyProfileBanner()"
           />
         </div>
 
-        <!-- ~ 视图四：我的帖子与本地草稿箱 -->
-        <div v-else-if="viewMode === 'mine'" key="mine" class="forum-stage-view">
-          <ForumMyPostsView
-            :section="mySection"
-            :status="myStatus"
-            :search="mySearch"
-            :posts="myPosts"
-            :posts-total="myPostsTotal"
-            :posts-page="myPostsPage"
-            :posts-page-size="myPostsPageSize"
-            :posts-loading="myPostsLoading"
-            :posts-error="myPostsError"
-            :overview="myOverview"
-            :deleting-post-id="deletingPostId"
-            :local-drafts="localDrafts"
-            :local-drafts-loading="localDraftsLoading"
-            @update:section="forum.setMySection"
-            @update:status="forum.setMyStatus"
-            @update:search="forum.setMySearch"
-            @change-page="forum.changeMyPostsPage"
-            @refresh="forum.openMyPosts(myStatus, mySection)"
-            @open-compose="forum.openCompose()"
-            @open-post="openMyPostItem"
-            @edit-post="forum.openEditPost($event)"
-            @delete-post="forum.deleteMyPost($event)"
-            @open-draft="forum.openLocalDraft($event)"
-            @delete-draft="forum.deleteDraft($event)"
-          />
-        </div>
-
-        <!-- ~ 视图五：知乎专栏风发帖与编辑画布 -->
+        <!-- ~ 视图四：金山文档风宽屏发帖与编辑工作台 -->
         <div v-else key="compose" class="forum-stage-view">
           <ForumPostEditorView
             :draft="postDraft"
@@ -913,6 +895,11 @@ onDeactivated(() => {
   overflow: hidden;
   padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
   color: var(--ds-text-primary);
+
+  // 发帖与编辑工作台采用全幅铺满布局，去除外围页面留白以最大化宽屏写作画布与三栏空间。
+  &.is-compose {
+    padding: 0;
+  }
 }
 
 .forum-stage-view {
@@ -943,7 +930,7 @@ onDeactivated(() => {
   }
 }
 
-// =============== 顶部轻导航条（论坛广场 / 我的帖子 / 我的主页） ===============
+// =============== 顶部轻导航条（论坛广场 / 我的主页） ===============
 .forum-subnav {
   display: flex;
   align-items: center;

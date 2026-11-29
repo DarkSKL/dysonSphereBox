@@ -334,19 +334,23 @@ onBeforeUnmount(() => {
       <template v-if="count > 1">
         <button
           type="button"
-          class="banner-nav-btn is-prev"
+          class="banner-nav-zone is-prev"
           aria-label="上一条轮播"
           @click.stop="step(-1)"
         >
-          <ChevronLeft :size="17" aria-hidden="true" />
+          <span class="banner-nav-chevron" aria-hidden="true">
+            <ChevronLeft :size="26" :stroke-width="1.5" />
+          </span>
         </button>
         <button
           type="button"
-          class="banner-nav-btn is-next"
+          class="banner-nav-zone is-next"
           aria-label="下一条轮播"
           @click.stop="step(1)"
         >
-          <ChevronRight :size="17" aria-hidden="true" />
+          <span class="banner-nav-chevron" aria-hidden="true">
+            <ChevronRight :size="26" :stroke-width="1.5" />
+          </span>
         </button>
       </template>
     </div>
@@ -753,38 +757,98 @@ onBeforeUnmount(() => {
   &.kind-featured { background: rgb(95 92 214 / 0.92); }
 }
 
-.banner-nav-btn {
+// 全高两侧边缘切换控制区：无边框方块，默认完全隐藏，仅在光标浮至对应边缘或键盘聚焦时展现柔光幕与细线箭标。
+.banner-nav-zone {
+  --nav-accent: rgb(255 255 255 / 0.85);
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
   z-index: 6;
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-  border: 1px solid rgb(255 255 255 / 0.24);
-  background: rgb(5 10 20 / 0.56);
-  color: #ffffff;
-  display: grid;
-  place-items: center;
+  width: clamp(64px, 15%, 144px);
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: rgb(255 255 255 / 0.94);
+  display: flex;
+  align-items: center;
   cursor: pointer;
-  opacity: 0.48;
-  backdrop-filter: blur(6px);
-  transition: opacity 180ms ease, background-color 150ms ease, border-color 150ms ease;
+  opacity: 0;
+  outline: none;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  &.is-prev { left: 12px; }
-  &.is-next { right: 12px; }
+  &::before {
+    position: absolute;
+    top: 14%;
+    bottom: 14%;
+    width: 1.5px;
+    background: linear-gradient(180deg, transparent 0%, var(--nav-accent) 50%, transparent 100%);
+    opacity: 0;
+    transform: scaleY(0.55);
+    transition:
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+    content: '';
+  }
+
+  &.is-prev {
+    left: 0;
+    justify-content: flex-start;
+    padding-left: clamp(14px, 2.2vw, 26px);
+    background: linear-gradient(90deg, rgb(4 8 18 / 0.62) 0%, rgb(4 8 18 / 0.24) 56%, transparent 100%);
+
+    &::before {
+      left: 0;
+    }
+  }
+
+  &.is-next {
+    right: 0;
+    justify-content: flex-end;
+    padding-right: clamp(14px, 2.2vw, 26px);
+    background: linear-gradient(270deg, rgb(4 8 18 / 0.62) 0%, rgb(4 8 18 / 0.24) 56%, transparent 100%);
+
+    &::before {
+      right: 0;
+    }
+  }
 
   &:hover,
   &:focus-visible {
     opacity: 1;
-    border-color: rgb(255 255 255 / 0.52);
-    background: rgb(5 10 20 / 0.86);
+
+    &::before {
+      opacity: 0.9;
+      transform: scaleY(1);
+    }
+  }
+
+  &.is-prev:hover .banner-nav-chevron,
+  &.is-prev:focus-visible .banner-nav-chevron {
+    transform: translateX(-3px);
+  }
+
+  &.is-next:hover .banner-nav-chevron,
+  &.is-next:focus-visible .banner-nav-chevron {
+    transform: translateX(3px);
   }
 }
 
-.banner-stage:hover .banner-nav-btn,
-.banner-stage:focus-within .banner-nav-btn {
-  opacity: 0.92;
+.banner-stage.is-pair .banner-nav-zone {
+  width: clamp(56px, 10%, 96px);
+}
+
+:root[data-theme='dark'] .banner-nav-zone {
+  --nav-accent: var(--ds-brand);
+}
+
+.banner-nav-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 0.55));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .banner-controls {
@@ -859,6 +923,10 @@ onBeforeUnmount(() => {
     width: 100%;
   }
 
+  .banner-nav-zone {
+    width: 52px;
+  }
+
   .banner-slide.pos-prev,
   .banner-slide.pos-next {
     opacity: 0;
@@ -878,7 +946,9 @@ onBeforeUnmount(() => {
   .banner-slide,
   .banner-overlay,
   .banner-dot,
-  .banner-nav-btn,
+  .banner-nav-zone,
+  .banner-nav-zone::before,
+  .banner-nav-chevron,
   .banner-media img,
   .cta-arrow {
     transition: none;

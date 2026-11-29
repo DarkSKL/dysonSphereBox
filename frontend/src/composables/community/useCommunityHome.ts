@@ -78,6 +78,7 @@ export function useCommunityHome() {
   const posts = ref<ForumPostSummary[]>([])
   const postsTotal = ref(0)
   const postsPage = ref(1)
+  const postsServerExhausted = ref(false)
   const postsLoading = ref(false)
   const postsLoadingMore = ref(false)
   const postsError = ref('')
@@ -85,9 +86,11 @@ export function useCommunityHome() {
 
   let categoriesSequence = 0
   let postsSequence = 0
+  let lastLoadMoreErrorAt = 0
 
+  const loadMoreErrorCooldownMs = 3000
   const enabledCategories = computed(() => categories.value.filter((item) => item.enabled))
-  const postsHasMore = computed(() => posts.value.length < postsTotal.value)
+  const postsHasMore = computed(() => !postsServerExhausted.value && posts.value.length < postsTotal.value)
 
   // =============== 排期定时器管理 ===============
   function clearBannerTimers(): void {
@@ -211,7 +214,12 @@ export function useCommunityHome() {
     if (reset) {
       postsLoading.value = true
       postsError.value = ''
+      postsServerExhausted.value = false
+      lastLoadMoreErrorAt = 0
     } else {
+      if (lastLoadMoreErrorAt > 0 && performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs) {
+        return
+      }
       postsLoadingMore.value = true
     }
 
@@ -233,15 +241,27 @@ export function useCommunityHome() {
         const appended = incoming.filter((item) => !existingIds.has(item.id))
         posts.value = [...posts.value, ...appended]
       }
-      postsTotal.value = result.total ?? posts.value.length
-      postsPage.value = result.page || targetPage
+      const nextTotal = result.total ?? posts.value.length
+      const nextPage = result.page || targetPage
+      postsTotal.value = nextTotal
+      postsPage.value = nextPage
+      postsServerExhausted.value = (
+        incoming.length === 0
+        || incoming.length < discussionPageSize
+        || nextPage * discussionPageSize >= nextTotal
+      )
+      lastLoadMoreErrorAt = 0
       postsLoaded.value = true
       postsError.value = ''
     } catch (error) {
       if (!isCurrent()) return
       const text = formatErrorMessage(error)
-      if (reset) postsError.value = text
-      else message.error(text)
+      if (reset) {
+        postsError.value = text
+      } else {
+        lastLoadMoreErrorAt = performance.now()
+        message.error(text)
+      }
     } finally {
       if (isCurrent()) {
         postsLoading.value = false
@@ -397,10 +417,12 @@ export function useCommunityHome() {
     posts.value = []
     postsTotal.value = 0
     postsPage.value = 1
+    postsServerExhausted.value = false
     postsLoading.value = false
     postsLoadingMore.value = false
     postsError.value = ''
     postsLoaded.value = false
+    lastLoadMoreErrorAt = 0
   }
 
   function activatePage(): void {
