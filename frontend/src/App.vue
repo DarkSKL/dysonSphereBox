@@ -1,13 +1,46 @@
 <script lang="ts" setup>
 import { darkTheme, type GlobalThemeOverrides } from 'naive-ui'
-import { computed, onMounted } from 'vue'
-import {useRoute} from 'vue-router'
+import { computed, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
+import PageTransition from './components/layout/page-transition.vue'
+import RoutePageFrame from './components/layout/route-page-frame.vue'
 import BlankLayout from './layouts/BlankLayout.vue'
 import MainLayout from './layouts/MainLayout.vue'
+import { usePageAnimations } from './composables/usePageAnimations'
 import { useThemeMode } from './composables/useThemeMode'
+import { findWorkspace, findWorkspaceNavIndex } from './navigation/registry'
 
 const route = useRoute()
+const router = useRouter()
 const { isDarkMode, loadThemeMode } = useThemeMode()
+const { pageAnimationsEnabled, loadPageAnimations } = usePageAnimations()
+
+// =============== 正文过渡方向 ===============
+// 说明：以实际挂载的页面为起点，避免失焦退场期间经过的中间路由改变推页方向。
+let displayedRoute: RouteLocationNormalizedLoaded | undefined
+const pushDirection = ref<'up' | 'down'>()
+
+function trackDisplayedRoute(displayed: RouteLocationNormalizedLoaded) {
+  return (frame: Element | ComponentPublicInstance | null): void => {
+    if (frame) {
+      displayedRoute = displayed
+    }
+  }
+}
+
+watch(router.currentRoute, (to, from) => {
+  pushDirection.value = undefined
+  const previous = displayedRoute ?? from
+  const workspace = findWorkspace(to)
+  if (!workspace || findWorkspace(previous) !== workspace) {
+    return
+  }
+  const previousIndex = findWorkspaceNavIndex(workspace, previous.path)
+  const nextIndex = findWorkspaceNavIndex(workspace, to.path)
+  if (previousIndex >= 0 && nextIndex >= 0 && previousIndex !== nextIndex) {
+    pushDirection.value = nextIndex > previousIndex ? 'up' : 'down'
+  }
+}, { flush: 'sync' })
 
 const layouts = {
   main: MainLayout,
@@ -105,24 +138,42 @@ const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
 
 onMounted(() => {
   void loadThemeMode()
+  void loadPageAnimations()
 })
 </script>
 
 <template>
-  <n-config-provider :theme="naiveTheme" :theme-overrides="naiveThemeOverrides">
+  <n-config-provider
+    :theme="naiveTheme"
+    :theme-overrides="naiveThemeOverrides"
+    :class="{ 'ds-page-animations-off': !pageAnimationsEnabled }"
+  >
     <n-message-provider>
       <n-dialog-provider>
       <component :is="layoutComponent">
         <!-- ~ 路由页面渲染 -->
-        <!-- * 说明：根据路由 meta.keepAlive 决定页面是否进入缓存 -->
-        <!-- * 交互：切换侧边栏页面时，使用当前 RouterView 插槽中的 route 保证组件和缓存判断同步 -->
-        <!-- * 依赖：依赖 unplugin-vue-router 生成的页面组件和 route.fullPath -->
-        <!-- * 边界：缺少 key 会让缓存页和普通页在快速切换时复用边界不稳定，因此按完整路径固定组件身份 -->
+        <!-- * 说明：同工作区子导航使用纵向推页，其余路由使用失焦过渡。 -->
+        <!-- * 交互：正文在固定的可视区内过渡，各页面拥有自己的滚动容器。 -->
+        <!-- * 依赖：使用 RouterView 插槽中的路由决定缓存身份。 -->
+        <!-- * 边界：工作区子页面按 path 各保留一个实例，其他页面沿用 meta.keepAlive 和 fullPath。 -->
         <RouterView v-slot="{ Component, route }">
-          <KeepAlive>
-            <component :is="Component" v-if="route.meta.keepAlive === true" :key="route.fullPath" />
-          </KeepAlive>
-          <component :is="Component" v-if="route.meta.keepAlive !== true" :key="route.fullPath" />
+          <div class="app-route-viewport" :data-page-animations="pageAnimationsEnabled ? 'on' : 'off'">
+            <PageTransition :push-direction="pushDirection">
+              <KeepAlive include="RoutePageFrame">
+                <component
+                  :is="findWorkspace(route) || route.meta.keepAlive === true ? RoutePageFrame : 'div'"
+                  v-if="Component"
+                  :key="findWorkspace(route) ? route.path : route.fullPath"
+                  :ref="trackDisplayedRoute(route)"
+                  class="app-route-page"
+                >
+                  <div class="app-route-scroll">
+                    <component :is="Component" />
+                  </div>
+                </component>
+              </KeepAlive>
+            </PageTransition>
+          </div>
         </RouterView>
       </component>
       </n-dialog-provider>
@@ -130,4 +181,67 @@ onMounted(() => {
   </n-config-provider>
 </template>
 
-<style lang="scss"></style>
+<style scoped lang="scss">
+.app-route-viewport {
+  position: relative;
+  height: 100%;
+  overflow: clip;
+}
+
+.app-route-page {
+  position: relative;
+  min-width: 0;
+  height: 100%;
+}
+
+.app-route-scroll {
+  position: relative;
+  height: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.app-route-page:is(.ds-page-push-up-leave-active, .ds-page-push-down-leave-active) {
+  position: absolute;
+  inset: 0;
+}
+
+// 连续导航时，先退出的页面由 Vue 完成卸载，视口只显示最近离开的页面。
+.app-route-page[inert]:has(~ .app-route-page[inert]) {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  // 蒙版以新页前缘为中心，随页面移动并在经过视口边缘时淡出。
+  .app-route-page:is(.ds-page-push-up-enter-active, .ds-page-push-down-enter-active) {
+    z-index: 1;
+  }
+
+  .app-route-viewport[data-page-animations='on']
+  .app-route-page:is(.ds-page-push-up-enter-to, .ds-page-push-down-enter-to)::after {
+    position: absolute;
+    z-index: 1;
+    inset-inline: 0;
+    height: 56px;
+    pointer-events: none;
+    content: '';
+    background: color-mix(in srgb, var(--ds-bg-shell) 12%, transparent);
+    backdrop-filter: blur(8px);
+    mask-image: linear-gradient(to bottom, transparent, #000 42%, #000 58%, transparent);
+    animation: app-route-seam-mask var(--ds-page-push-duration) ease-in-out both;
+  }
+
+  .ds-page-push-up-enter-to::after {
+    top: -28px;
+  }
+
+  .ds-page-push-down-enter-to::after {
+    bottom: -28px;
+  }
+}
+
+@keyframes app-route-seam-mask {
+  0%, 100% { opacity: 0; }
+  18%, 82% { opacity: 1; }
+}
+</style>

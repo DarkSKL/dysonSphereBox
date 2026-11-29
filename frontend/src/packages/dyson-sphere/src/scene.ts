@@ -534,7 +534,8 @@ export class DysonSphereScene implements DysonSphereController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.selected >= 0) this.select(-1);
+    if (e.key === 'Escape' && this.selected >= 0
+      && this.container.isConnected && !this.container.closest('[inert]')) this.select(-1);
   };
 
   private readonly onVisibility = (): void => this.updateRunning();

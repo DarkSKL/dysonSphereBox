@@ -21,7 +21,7 @@ import {useThemeMode} from '../composables/useThemeMode'
 import AccountModal from '../components/layout/account-modal.vue'
 import AnnouncementModal from '../components/layout/announcement-modal.vue'
 import NotificationCenter from '../components/layout/notification-center.vue'
-import {workspaceNavigationRegistry, globalNavigationEntries} from '../navigation/registry'
+import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
   accountIsAuthenticated,
   accountSessionKey,
@@ -62,11 +62,7 @@ const announcements = useAnnouncements()
 
 // =============== 当前工作区上下文 ===============
 // 说明：根据当前路由解析游戏或社区工作区，第二层菜单读取对应注册数据；全局页面不挂载子菜单。
-const currentWorkspace = computed(() => (
-  workspaceNavigationRegistry.find((workspace) => route.matched.some(({path}) => (
-    path === workspace.to || path.startsWith(`${workspace.to}/`)
-  )))
-))
+const currentWorkspace = computed(() => findWorkspace(route))
 const currentWorkspaceNavigation = computed(() => currentWorkspace.value?.navigation ?? [])
 // 工作区的授权同时管控直达、历史导航和当前页面。会话失效时立即卸载业务视图。
 const requiresWorkspaceSession = computed(() => Boolean(currentWorkspace.value?.requiresAuth))
@@ -79,9 +75,10 @@ const workspaceGateText = computed(() => {
 watch([workspaceAllowed, accountSessionReady], ([allowed, ready]) => {
   if (!allowed && ready) isAccountModalOpen.value = true
 }, {immediate: true})
-const activeNavIndex = computed(() => currentWorkspaceNavigation.value.findIndex((item) => (
-  route.path === item.to || (item.to !== currentWorkspace.value?.to && route.path.startsWith(`${item.to}/`))
-)))
+const activeNavIndex = computed(() => {
+  const workspace = currentWorkspace.value
+  return workspace ? findWorkspaceNavIndex(workspace, route.path) : -1
+})
 
 // =============== 工作区选项收起状态 ===============
 // 说明：收起后只保留图标，状态保存在本地存储中，重启应用后沿用上次选择。
@@ -1103,8 +1100,7 @@ const closeWindow = (): void => {
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
-  overflow: auto;
-  scrollbar-gutter: stable;
+  overflow: hidden;
 }
 
 .workspace-auth-gate {

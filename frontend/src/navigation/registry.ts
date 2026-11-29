@@ -1,4 +1,5 @@
 import type { Component } from 'vue'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   IconAdjustmentsHorizontal,
   IconFileText,
@@ -73,3 +74,17 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     ],
   },
 ]
+
+/** 根据实际匹配到的路由查找工作区，供侧栏和正文过渡共用。 */
+export function findWorkspace(route: RouteLocationNormalizedLoaded): WorkspaceNavigationDefinition | undefined {
+  return workspaceNavigationRegistry.find((workspace) => route.matched.some(({ path }) => (
+    path === workspace.to || path.startsWith(`${workspace.to}/`)
+  )))
+}
+
+/** 返回子导航在侧栏中的位置，未命中入口时返回 -1。 */
+export function findWorkspaceNavIndex(workspace: WorkspaceNavigationDefinition, path: string): number {
+  return workspace.navigation.findIndex((item) => (
+    path === item.to || (item.to !== workspace.to && path.startsWith(`${item.to}/`))
+  ))
+}

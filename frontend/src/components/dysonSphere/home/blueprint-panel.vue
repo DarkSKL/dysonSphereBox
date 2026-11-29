@@ -54,7 +54,9 @@ function editText(value: string): void {
 }
 
 function escape(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && !event.isComposing && !props.saving) emit('close')
+  // 缓存时保留编辑内容，只处理当前可交互页面的 Escape。
+  if (event.key === 'Escape' && !event.isComposing && !props.saving
+    && heading.value?.isConnected && !heading.value.closest('[inert]')) emit('close')
 }
 
 onMounted(() => {

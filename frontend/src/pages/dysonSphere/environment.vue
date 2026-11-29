@@ -10,6 +10,7 @@ import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-
 import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
 import MarketResourceCard from '../../components/dysonSphere/environment/market-resource-card.vue'
 import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
+import PageTransition from '../../components/layout/page-transition.vue'
 import type {ResourceCardTone} from '../../types/environment'
 import {useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
 import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmentDialogs'
@@ -507,340 +508,344 @@ watch(activeTab, (tab) => {
       <span class="environment-summary">{{ activeTabSummary }}</span>
     </div>
 
-    <!-- ~ 模组标签 -->
-    <!-- * 说明：上方为客户端资源库模组，下方为模组市场安装的包 -->
-    <!-- * 交互：资源库卡片左键启用/禁用；市场卡片左键查看详情；空白处右键导入或同步 -->
-    <!-- * 依赖：依赖 ListMods 的 installerManaged 标记识别与市场重名的目录 -->
-    <!-- * 边界：市场管理的目录不允许在资源库启用/禁用，避免两套记录争夺同一批文件 -->
-    <section v-if="activeTab === 'mods'" class="environment-panel">
-      <div class="environment-toolbar">
-        <n-input
-          v-model:value="modSearch"
-          class="environment-search"
-          size="small"
-          clearable
-          placeholder="搜索模组"
-          :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索模组'}"
-        >
-          <template #prefix>
-            <Search :size="14" :stroke-width="1.8" />
-          </template>
-        </n-input>
-
-        <div class="environment-toolbar-actions">
-          <n-select
-            v-if="hasR2Profiles"
+    <!-- ~ 资源视图过渡 -->
+    <!-- * 说明：三个资源视图依次退场与入场，标签栏始终可操作。 -->
+    <PageTransition>
+      <!-- ~ 模组标签 -->
+      <!-- * 说明：上方为客户端资源库模组，下方为模组市场安装的包 -->
+      <!-- * 交互：资源库卡片左键启用/禁用；市场卡片左键查看详情；空白处右键导入或同步 -->
+      <!-- * 依赖：依赖 ListMods 的 installerManaged 标记识别与市场重名的目录 -->
+      <!-- * 边界：市场管理的目录不允许在资源库启用/禁用，避免两套记录争夺同一批文件 -->
+      <section v-if="activeTab === 'mods'" key="mods" class="environment-panel">
+        <div class="environment-toolbar">
+          <n-input
+            v-model:value="modSearch"
+            class="environment-search"
             size="small"
-            class="w-48 max-w-full"
-            :value="r2ProfilePath || null"
-            :options="r2ProfileOptions"
-            :disabled="isSyncingActiveTab"
-            placeholder="选择 Profile"
-            aria-label="切换 r2modman Profile"
-            @update:value="selectR2Profile"
-          />
-          <button
-            type="button"
-            class="environment-sync-button"
-            :disabled="isSyncingActiveTab"
-            :title="syncButtonLabel"
-            :aria-label="syncButtonLabel"
-            :aria-busy="isSyncingActiveTab"
-            @click="syncActiveTab"
+            clearable
+            placeholder="搜索模组"
+            :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索模组'}"
           >
-            <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
-          </button>
-        </div>
-      </div>
+            <template #prefix>
+              <Search :size="14" :stroke-width="1.8" />
+            </template>
+          </n-input>
 
-      <div
-        class="environment-scroll is-drop-zone"
-        @dragenter="handleModDragEnter"
-        @dragover="handleModDragOver"
-        @dragleave="handleModDragLeave"
-        @drop="handleModDrop"
-        @contextmenu="contextMenu.open($event, {kind: 'mod-space'})"
-      >
-        <div v-if="isModDragActive" class="environment-drop-mask" aria-hidden="true">
-          <Package :size="32" :stroke-width="1.7" />
-          <strong>导入模组</strong>
-          <span>松开后解析 zip 压缩包</span>
-        </div>
-
-        <div v-if="modNotice" class="environment-notice" role="status">
-          <AlertCircle :size="15" :stroke-width="1.8" />
-          <span>{{ modNotice }}</span>
-          <n-button size="tiny" secondary @click="router.push('/dysonSphere/settings')">前往游戏设置</n-button>
-        </div>
-
-        <h2 class="environment-section-title">
-          <span>资源库</span>
-          <em>{{ mods.length }}</em>
-        </h2>
-        <div v-if="!isLoadingMods && mods.length === 0" class="environment-empty">
-          <Package :size="26" :stroke-width="1.7" />
-          <p v-if="modSearch.trim()">没有匹配的资源库模组。</p>
-          <p v-else>
-            资源库里还没有模组，可以拖入 zip 导入，或点击
-            <button type="button" :disabled="isSyncingActiveTab" @click="openModSync">一键同步</button>
-            纳管游戏目录或直接管理 r2modman Profile。
-          </p>
-        </div>
-        <div v-else class="environment-grid">
-          <ResourceCard
-            v-for="mod in mods"
-            :key="mod.id"
-            :name="mod.name"
-            :meta="mod.version || '未知版本'"
-            :status="modStatus(mod)"
-            :tone="modTone(mod)"
-            :operating="isOperating(mod.id)"
-            :title="mod.warning || mod.description || mod.name"
-            :aria-disabled="!canToggleMod(mod)"
-            @click="handleModClick(mod)"
-            @contextmenu="contextMenu.open($event, {kind: 'mod', mod})"
-          >
-            <Package :size="24" :stroke-width="1.7" />
-          </ResourceCard>
-        </div>
-
-        <h2 class="environment-section-title">
-          <span>模组市场</span>
-          <em>{{ installedPackages.length }}</em>
-          <span class="ml-auto flex items-center gap-3">
-            <n-button
-              v-if="installedPackages.some((pack) => pack.source === 'thunderstore')"
-              text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation"
-              title="检查已安装模组的可用更新" @click="installed.checkUpdates(true, true)"
-            >
-              <template #icon><RefreshCw :size="12" :stroke-width="1.8" /></template>
-              检查更新
-            </n-button>
-            <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
-          </span>
-        </h2>
-        <div v-if="!isLoadingInstalledPackages && filteredInstalledPackages.length === 0" class="environment-empty is-compact">
-          <Store :size="22" :stroke-width="1.7" />
-          <p>{{ modSearch.trim() ? '没有匹配的市场模组。' : '还没有从模组市场安装的模组。' }}</p>
-        </div>
-        <div v-else class="environment-grid">
-          <!-- * 说明：升级徽标使用旧包到新版的检查结果，进度沿用安装器真实 targetKey 映射 -->
-          <MarketResourceCard
-            v-for="pack in filteredInstalledPackages"
-            :key="pack.packageKey"
-            :package-key="pack.packageKey"
-            :title="packTitle(pack)"
-            :version="pack.version || '未知版本'"
-            :description="pack.description || ''"
-            :update-version="packageUpdates[pack.packageKey]?.latestVersion || ''"
-            :update-disabled="hasActiveOperation"
-            :updating="Boolean(updateTasks[pack.packageKey]?.running || updateTasks[pack.packageKey]?.requesting)"
-            :uninstalling="uninstallingPackageKeys[pack.packageKey] || false"
-            :progress="updateTasks[pack.packageKey]?.percent || 0"
-            :progress-status="updateTasks[pack.packageKey]?.status || ''"
-            :download-speed="updateTasks[pack.packageKey]?.downloadSpeed || ''"
-            :failure-message="updateTasks[pack.packageKey]?.failureMessage || ''"
-            :conflicted="Boolean(updateTasks[pack.packageKey]?.conflict)"
-            @open="installed.openInstalledPackage"
-            @update="installed.updateInstalledPackage"
-            @cancel="installed.cancelPackageUpdate"
-            @repair="installed.repairPackageUpdate"
-            @contextmenu="contextMenu.open($event, {kind: 'market', pack})"
-          />
-        </div>
-
-        <!-- ~ r2modman Profile -->
-        <!-- * 说明：在模组市场下方展示盒子持久保存的所选 Profile；交互：卡片启停、详情与移除 -->
-        <!-- * 依赖：R2ModmanService 持久快照；边界：普通页面进入不扫描 R2 目录 -->
-        <R2ModmanPanel
-          ref="r2Panel"
-          :query="modSearch"
-          @summary="r2Summary = $event"
-          @busy="r2Busy = $event"
-          @profiles="r2Profiles = $event"
-          @profile-path="r2ProfilePath = $event"
-        />
-      </div>
-    </section>
-
-    <!-- ~ 蓝图标签 -->
-    <!-- * 说明：展示客户端蓝图镜像目录树，文件夹优先，蓝图文件随后 -->
-    <!-- * 交互：面包屑进入/返回目录、拖拽移动、左键启用禁用、右键操作菜单 -->
-    <!-- * 依赖：依赖 ListBlueprints 与当前 parentId -->
-    <!-- * 边界：移动冲突、复制失败或删除失败由后端阻止 -->
-    <section v-else-if="activeTab === 'blueprints'" class="environment-panel">
-      <div class="environment-toolbar">
-        <n-input
-          v-model:value="blueprintSearch"
-          class="environment-search"
-          size="small"
-          clearable
-          placeholder="搜索蓝图"
-          :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索蓝图'}"
-        >
-          <template #prefix>
-            <Search :size="14" :stroke-width="1.8" />
-          </template>
-        </n-input>
-
-        <!-- * 说明：蓝图路径放在同步按钮左侧，二者共同靠右对齐；路径过长时从左侧截断 -->
-        <div class="environment-toolbar-actions">
-          <nav class="environment-breadcrumb" aria-label="蓝图目录">
+          <div class="environment-toolbar-actions">
+            <n-select
+              v-if="hasR2Profiles"
+              size="small"
+              class="w-48 max-w-full"
+              :value="r2ProfilePath || null"
+              :options="r2ProfileOptions"
+              :disabled="isSyncingActiveTab"
+              placeholder="选择 Profile"
+              aria-label="切换 r2modman Profile"
+              @update:value="selectR2Profile"
+            />
             <button
               type="button"
-              :class="{'is-drop-target': isBlueprintDropTarget('')}"
-              @dragover="markBlueprintDropTarget($event, '')"
-              @dragleave="clearBlueprintDropTarget"
-              @drop="dropBlueprint($event, '')"
-              @click="env.backToBlueprintRoot()"
+              class="environment-sync-button"
+              :disabled="isSyncingActiveTab"
+              :title="syncButtonLabel"
+              :aria-label="syncButtonLabel"
+              :aria-busy="isSyncingActiveTab"
+              @click="syncActiveTab"
             >
-              蓝图根目录
+              <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
             </button>
-            <template v-for="crumb in blueprintPage?.breadcrumbs || []" :key="crumb.id">
-              <ChevronRight :size="13" :stroke-width="1.8" />
+          </div>
+        </div>
+
+        <div
+          class="environment-scroll is-drop-zone"
+          @dragenter="handleModDragEnter"
+          @dragover="handleModDragOver"
+          @dragleave="handleModDragLeave"
+          @drop="handleModDrop"
+          @contextmenu="contextMenu.open($event, {kind: 'mod-space'})"
+        >
+          <div v-if="isModDragActive" class="environment-drop-mask" aria-hidden="true">
+            <Package :size="32" :stroke-width="1.7" />
+            <strong>导入模组</strong>
+            <span>松开后解析 zip 压缩包</span>
+          </div>
+
+          <div v-if="modNotice" class="environment-notice" role="status">
+            <AlertCircle :size="15" :stroke-width="1.8" />
+            <span>{{ modNotice }}</span>
+            <n-button size="tiny" secondary @click="router.push('/dysonSphere/settings')">前往游戏设置</n-button>
+          </div>
+
+          <h2 class="environment-section-title">
+            <span>资源库</span>
+            <em>{{ mods.length }}</em>
+          </h2>
+          <div v-if="!isLoadingMods && mods.length === 0" class="environment-empty">
+            <Package :size="26" :stroke-width="1.7" />
+            <p v-if="modSearch.trim()">没有匹配的资源库模组。</p>
+            <p v-else>
+              资源库里还没有模组，可以拖入 zip 导入，或点击
+              <button type="button" :disabled="isSyncingActiveTab" @click="openModSync">一键同步</button>
+              纳管游戏目录或直接管理 r2modman Profile。
+            </p>
+          </div>
+          <div v-else class="environment-grid">
+            <ResourceCard
+              v-for="mod in mods"
+              :key="mod.id"
+              :name="mod.name"
+              :meta="mod.version || '未知版本'"
+              :status="modStatus(mod)"
+              :tone="modTone(mod)"
+              :operating="isOperating(mod.id)"
+              :title="mod.warning || mod.description || mod.name"
+              :aria-disabled="!canToggleMod(mod)"
+              @click="handleModClick(mod)"
+              @contextmenu="contextMenu.open($event, {kind: 'mod', mod})"
+            >
+              <Package :size="24" :stroke-width="1.7" />
+            </ResourceCard>
+          </div>
+
+          <h2 class="environment-section-title">
+            <span>模组市场</span>
+            <em>{{ installedPackages.length }}</em>
+            <span class="ml-auto flex items-center gap-3">
+              <n-button
+                v-if="installedPackages.some((pack) => pack.source === 'thunderstore')"
+                text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation"
+                title="检查已安装模组的可用更新" @click="installed.checkUpdates(true, true)"
+              >
+                <template #icon><RefreshCw :size="12" :stroke-width="1.8" /></template>
+                检查更新
+              </n-button>
+              <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
+            </span>
+          </h2>
+          <div v-if="!isLoadingInstalledPackages && filteredInstalledPackages.length === 0" class="environment-empty is-compact">
+            <Store :size="22" :stroke-width="1.7" />
+            <p>{{ modSearch.trim() ? '没有匹配的市场模组。' : '还没有从模组市场安装的模组。' }}</p>
+          </div>
+          <div v-else class="environment-grid">
+            <!-- * 说明：升级徽标使用旧包到新版的检查结果，进度沿用安装器真实 targetKey 映射 -->
+            <MarketResourceCard
+              v-for="pack in filteredInstalledPackages"
+              :key="pack.packageKey"
+              :package-key="pack.packageKey"
+              :title="packTitle(pack)"
+              :version="pack.version || '未知版本'"
+              :description="pack.description || ''"
+              :update-version="packageUpdates[pack.packageKey]?.latestVersion || ''"
+              :update-disabled="hasActiveOperation"
+              :updating="Boolean(updateTasks[pack.packageKey]?.running || updateTasks[pack.packageKey]?.requesting)"
+              :uninstalling="uninstallingPackageKeys[pack.packageKey] || false"
+              :progress="updateTasks[pack.packageKey]?.percent || 0"
+              :progress-status="updateTasks[pack.packageKey]?.status || ''"
+              :download-speed="updateTasks[pack.packageKey]?.downloadSpeed || ''"
+              :failure-message="updateTasks[pack.packageKey]?.failureMessage || ''"
+              :conflicted="Boolean(updateTasks[pack.packageKey]?.conflict)"
+              @open="installed.openInstalledPackage"
+              @update="installed.updateInstalledPackage"
+              @cancel="installed.cancelPackageUpdate"
+              @repair="installed.repairPackageUpdate"
+              @contextmenu="contextMenu.open($event, {kind: 'market', pack})"
+            />
+          </div>
+
+          <!-- ~ r2modman Profile -->
+          <!-- * 说明：在模组市场下方展示盒子持久保存的所选 Profile；交互：卡片启停、详情与移除 -->
+          <!-- * 依赖：R2ModmanService 持久快照；边界：普通页面进入不扫描 R2 目录 -->
+          <R2ModmanPanel
+            ref="r2Panel"
+            :query="modSearch"
+            @summary="r2Summary = $event"
+            @busy="r2Busy = $event"
+            @profiles="r2Profiles = $event"
+            @profile-path="r2ProfilePath = $event"
+          />
+        </div>
+      </section>
+
+      <!-- ~ 蓝图标签 -->
+      <!-- * 说明：展示客户端蓝图镜像目录树，文件夹优先，蓝图文件随后 -->
+      <!-- * 交互：面包屑进入/返回目录、拖拽移动、左键启用禁用、右键操作菜单 -->
+      <!-- * 依赖：依赖 ListBlueprints 与当前 parentId -->
+      <!-- * 边界：移动冲突、复制失败或删除失败由后端阻止 -->
+      <section v-else-if="activeTab === 'blueprints'" key="blueprints" class="environment-panel">
+        <div class="environment-toolbar">
+          <n-input
+            v-model:value="blueprintSearch"
+            class="environment-search"
+            size="small"
+            clearable
+            placeholder="搜索蓝图"
+            :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索蓝图'}"
+          >
+            <template #prefix>
+              <Search :size="14" :stroke-width="1.8" />
+            </template>
+          </n-input>
+
+          <!-- * 说明：蓝图路径放在同步按钮左侧，二者共同靠右对齐；路径过长时从左侧截断 -->
+          <div class="environment-toolbar-actions">
+            <nav class="environment-breadcrumb" aria-label="蓝图目录">
               <button
                 type="button"
-                :class="{'is-drop-target': isBlueprintDropTarget(crumb.id)}"
-                @dragover="markBlueprintDropTarget($event, crumb.id)"
+                :class="{'is-drop-target': isBlueprintDropTarget('')}"
+                @dragover="markBlueprintDropTarget($event, '')"
                 @dragleave="clearBlueprintDropTarget"
-                @drop="dropBlueprint($event, crumb.id)"
-                @click="env.enterBlueprintFolder(crumb.id)"
+                @drop="dropBlueprint($event, '')"
+                @click="env.backToBlueprintRoot()"
               >
-                {{ crumb.name }}
+                蓝图根目录
               </button>
+              <template v-for="crumb in blueprintPage?.breadcrumbs || []" :key="crumb.id">
+                <ChevronRight :size="13" :stroke-width="1.8" />
+                <button
+                  type="button"
+                  :class="{'is-drop-target': isBlueprintDropTarget(crumb.id)}"
+                  @dragover="markBlueprintDropTarget($event, crumb.id)"
+                  @dragleave="clearBlueprintDropTarget"
+                  @drop="dropBlueprint($event, crumb.id)"
+                  @click="env.enterBlueprintFolder(crumb.id)"
+                >
+                  {{ crumb.name }}
+                </button>
+              </template>
+            </nav>
+
+            <span class="environment-toolbar-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="environment-sync-button"
+              :disabled="isSyncingActiveTab"
+              :title="syncButtonLabel"
+              :aria-label="syncButtonLabel"
+              :aria-busy="isSyncingActiveTab"
+              @click="syncActiveTab"
+            >
+              <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
+            </button>
+          </div>
+        </div>
+
+        <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'blueprint-space'})">
+          <div v-if="!isLoadingBlueprints && blueprintItems.length === 0" class="environment-empty">
+            <Layers :size="26" :stroke-width="1.7" />
+            <p v-if="blueprintSearch.trim()">没有匹配的蓝图。</p>
+            <p v-else>
+              这个文件夹是空的，点击
+              <button type="button" :disabled="isRunningInitialSync" @click="env.runInitialSync('blueprint')">一键同步</button>
+              纳管本机蓝图，或右键导入。
+            </p>
+          </div>
+          <div v-else class="environment-grid">
+            <ResourceCard
+              v-for="folder in blueprintFolders"
+              :key="folder.id"
+              :name="folder.name"
+              :meta="`${folder.childCount} 个项目`"
+              tone="folder"
+              :class="{'is-dragging': draggedBlueprintId === folder.id, 'is-drop-target': isBlueprintDropTarget(folder.id)}"
+              draggable="true"
+              @dragstart="startBlueprintDrag($event, folder)"
+              @dragend="clearBlueprintDrag"
+              @dragover="markBlueprintDropTarget($event, folder.id)"
+              @dragleave="clearBlueprintDropTarget"
+              @drop="dropBlueprint($event, folder.id)"
+              @click="env.enterBlueprintFolder(folder.id)"
+              @contextmenu="contextMenu.open($event, {kind: 'blueprint-folder', blueprint: folder})"
+            >
+              <FolderOpen :size="24" :stroke-width="1.7" />
+            </ResourceCard>
+            <ResourceCard
+              v-for="blueprint in blueprintFiles"
+              :key="blueprint.id"
+              :name="blueprint.name"
+              :meta="formatFileSize(blueprint.sizeBytes)"
+              :status="stateLabel(blueprint.state)"
+              :tone="stateTone(blueprint.state)"
+              :operating="isOperating(blueprint.id)"
+              :class="{'is-dragging': draggedBlueprintId === blueprint.id}"
+              :aria-disabled="isOperating(blueprint.id)"
+              draggable="true"
+              @dragstart="startBlueprintDrag($event, blueprint)"
+              @dragend="clearBlueprintDrag"
+              @click="handleBlueprintClick(blueprint)"
+              @contextmenu="contextMenu.open($event, {kind: 'blueprint-file', blueprint})"
+            >
+              <PencilRuler :size="24" :stroke-width="1.7" />
+            </ResourceCard>
+          </div>
+        </div>
+      </section>
+
+      <!-- ~ 存档标签 -->
+      <!-- * 说明：直接展示真实存档目录扫描结果，按修改时间倒序 -->
+      <!-- * 交互：左键重命名，右键导入、导出、删除 -->
+      <!-- * 依赖：依赖 ListSaves 与存档目录解析结果 -->
+      <!-- * 边界：存档不进入客户端资源库，页面以真实目录当前状态为准 -->
+      <section v-else key="saves" class="environment-panel">
+        <div class="environment-toolbar">
+          <n-input
+            v-model:value="saveSearch"
+            class="environment-search"
+            size="small"
+            clearable
+            placeholder="搜索存档"
+            :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索存档'}"
+          >
+            <template #prefix>
+              <Search :size="14" :stroke-width="1.8" />
             </template>
-          </nav>
+          </n-input>
 
-          <span class="environment-toolbar-divider" aria-hidden="true"></span>
-          <button
-            type="button"
-            class="environment-sync-button"
-            :disabled="isSyncingActiveTab"
-            :title="syncButtonLabel"
-            :aria-label="syncButtonLabel"
-            :aria-busy="isSyncingActiveTab"
-            @click="syncActiveTab"
-          >
-            <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
-          </button>
+          <div class="environment-toolbar-actions">
+            <button
+              type="button"
+              class="environment-sync-button"
+              :disabled="isSyncingActiveTab"
+              :title="syncButtonLabel"
+              :aria-label="syncButtonLabel"
+              :aria-busy="isSyncingActiveTab"
+              @click="syncActiveTab"
+            >
+              <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'blueprint-space'})">
-        <div v-if="!isLoadingBlueprints && blueprintItems.length === 0" class="environment-empty">
-          <Layers :size="26" :stroke-width="1.7" />
-          <p v-if="blueprintSearch.trim()">没有匹配的蓝图。</p>
-          <p v-else>
-            这个文件夹是空的，点击
-            <button type="button" :disabled="isRunningInitialSync" @click="env.runInitialSync('blueprint')">一键同步</button>
-            纳管本机蓝图，或右键导入。
-          </p>
+        <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'save-space'})">
+          <div v-if="!isLoadingSaves && saves.length === 0" class="environment-empty">
+            <Archive :size="26" :stroke-width="1.7" />
+            <p v-if="saveSearch.trim()">没有匹配的存档。</p>
+            <p v-else-if="overview && !overview.saveRoot.exists">
+              {{ overview.saveRoot.message || '未发现存档目录' }}，可以
+              <button type="button" @click="env.selectAndSetEnvironmentRootDirectory('save')">手动选择存档目录</button>。
+            </p>
+            <p v-else>没有找到存档文件。</p>
+          </div>
+          <div v-else class="environment-grid">
+            <ResourceCard
+              v-for="save in saves"
+              :key="save.id"
+              :name="save.name"
+              :meta="formatFileSize(save.sizeBytes)"
+              :status="formatDate(save.lastModifiedAt)"
+              tone="save"
+              :operating="isOperating(save.id)"
+              :title="save.fileName"
+              :aria-disabled="isOperating(save.id)"
+              @click="handleSaveClick(save)"
+              @contextmenu="contextMenu.open($event, {kind: 'save', save})"
+            >
+              <Archive :size="24" :stroke-width="1.7" />
+            </ResourceCard>
+          </div>
         </div>
-        <div v-else class="environment-grid">
-          <ResourceCard
-            v-for="folder in blueprintFolders"
-            :key="folder.id"
-            :name="folder.name"
-            :meta="`${folder.childCount} 个项目`"
-            tone="folder"
-            :class="{'is-dragging': draggedBlueprintId === folder.id, 'is-drop-target': isBlueprintDropTarget(folder.id)}"
-            draggable="true"
-            @dragstart="startBlueprintDrag($event, folder)"
-            @dragend="clearBlueprintDrag"
-            @dragover="markBlueprintDropTarget($event, folder.id)"
-            @dragleave="clearBlueprintDropTarget"
-            @drop="dropBlueprint($event, folder.id)"
-            @click="env.enterBlueprintFolder(folder.id)"
-            @contextmenu="contextMenu.open($event, {kind: 'blueprint-folder', blueprint: folder})"
-          >
-            <FolderOpen :size="24" :stroke-width="1.7" />
-          </ResourceCard>
-          <ResourceCard
-            v-for="blueprint in blueprintFiles"
-            :key="blueprint.id"
-            :name="blueprint.name"
-            :meta="formatFileSize(blueprint.sizeBytes)"
-            :status="stateLabel(blueprint.state)"
-            :tone="stateTone(blueprint.state)"
-            :operating="isOperating(blueprint.id)"
-            :class="{'is-dragging': draggedBlueprintId === blueprint.id}"
-            :aria-disabled="isOperating(blueprint.id)"
-            draggable="true"
-            @dragstart="startBlueprintDrag($event, blueprint)"
-            @dragend="clearBlueprintDrag"
-            @click="handleBlueprintClick(blueprint)"
-            @contextmenu="contextMenu.open($event, {kind: 'blueprint-file', blueprint})"
-          >
-            <PencilRuler :size="24" :stroke-width="1.7" />
-          </ResourceCard>
-        </div>
-      </div>
-    </section>
-
-    <!-- ~ 存档标签 -->
-    <!-- * 说明：直接展示真实存档目录扫描结果，按修改时间倒序 -->
-    <!-- * 交互：左键重命名，右键导入、导出、删除 -->
-    <!-- * 依赖：依赖 ListSaves 与存档目录解析结果 -->
-    <!-- * 边界：存档不进入客户端资源库，页面以真实目录当前状态为准 -->
-    <section v-else class="environment-panel">
-      <div class="environment-toolbar">
-        <n-input
-          v-model:value="saveSearch"
-          class="environment-search"
-          size="small"
-          clearable
-          placeholder="搜索存档"
-          :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索存档'}"
-        >
-          <template #prefix>
-            <Search :size="14" :stroke-width="1.8" />
-          </template>
-        </n-input>
-
-        <div class="environment-toolbar-actions">
-          <button
-            type="button"
-            class="environment-sync-button"
-            :disabled="isSyncingActiveTab"
-            :title="syncButtonLabel"
-            :aria-label="syncButtonLabel"
-            :aria-busy="isSyncingActiveTab"
-            @click="syncActiveTab"
-          >
-            <RefreshCw :size="15" :stroke-width="1.8" :class="{'is-spinning': isSyncingActiveTab}" />
-          </button>
-        </div>
-      </div>
-
-      <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'save-space'})">
-        <div v-if="!isLoadingSaves && saves.length === 0" class="environment-empty">
-          <Archive :size="26" :stroke-width="1.7" />
-          <p v-if="saveSearch.trim()">没有匹配的存档。</p>
-          <p v-else-if="overview && !overview.saveRoot.exists">
-            {{ overview.saveRoot.message || '未发现存档目录' }}，可以
-            <button type="button" @click="env.selectAndSetEnvironmentRootDirectory('save')">手动选择存档目录</button>。
-          </p>
-          <p v-else>没有找到存档文件。</p>
-        </div>
-        <div v-else class="environment-grid">
-          <ResourceCard
-            v-for="save in saves"
-            :key="save.id"
-            :name="save.name"
-            :meta="formatFileSize(save.sizeBytes)"
-            :status="formatDate(save.lastModifiedAt)"
-            tone="save"
-            :operating="isOperating(save.id)"
-            :title="save.fileName"
-            :aria-disabled="isOperating(save.id)"
-            @click="handleSaveClick(save)"
-            @contextmenu="contextMenu.open($event, {kind: 'save', save})"
-          >
-            <Archive :size="24" :stroke-width="1.7" />
-          </ResourceCard>
-        </div>
-      </div>
-    </section>
+      </section>
+    </PageTransition>
 
     <!-- ~ 右键菜单 -->
     <n-dropdown

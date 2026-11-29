@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {Icon} from '@iconify/vue'
 import {ChevronRight, Eye, EyeOff, Info, RotateCcw, Search, X} from '@lucide/vue'
-import {computed, ref} from 'vue'
+import {computed, onDeactivated, ref} from 'vue'
 import {useRouter} from 'vue-router'
 import AchievementList from '../../components/dysonSphere/encyclopedia/achievement-list.vue'
 import CategoryGrid from '../../components/dysonSphere/encyclopedia/category-grid.vue'
@@ -20,6 +20,7 @@ const router = useRouter()
 const state = useEncyclopediaState()
 const {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance} = state
 const sourceOpen = ref(false)
+onDeactivated(() => { sourceOpen.value = false })
 const category = computed(() => encyclopediaCategories.find(category => category.key === view.category))
 const resultTitle = computed(() => searching.value ? '搜索结果' : category.value?.label ?? '图鉴')
 const isAchievement = computed(() => view.category === 'achievement')

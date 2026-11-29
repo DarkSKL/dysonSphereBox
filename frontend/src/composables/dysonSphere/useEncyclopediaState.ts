@@ -8,7 +8,8 @@ import {buildSearchIndex, EncyclopediaDataError, normalizeKeyword, searchCatalog
 import type {EncyclopediaCategory, EncyclopediaEntry, EncyclopediaKey, EncyclopediaKind} from '../../types/encyclopedia'
 
 // =============== 页面会话状态 ===============
-// 说明：外壳以 fullPath 作为页面 key，详情 query 会重新挂载；模块级筛选状态避免丢失搜索与分页。
+// 说明：图鉴按页面路径缓存，详情和筛选快照通过 URL 同步到同一个视图实例。
+const encyclopediaPath = '/dysonSphere/encyclopedia'
 const view = reactive({search: '', achievementSearch: '', category: defaultEncyclopediaCategory, tag: '', page: 1, showNames: false})
 const detailTrail: EncyclopediaKey[] = []
 const warnedQueries = new Set<string>()
@@ -28,7 +29,6 @@ export function useEncyclopediaState() {
   let active = true
   const animateEntrance = !visited && document.visibilityState === 'visible'
   visited = true
-  if (typeof route.query.category === 'string' && categories.includes(route.query.category)) view.category = route.query.category as EncyclopediaCategory
   const searchKeyword = computed({
     get: () => view.category === 'achievement' ? view.achievementSearch : view.search,
     set: (value: string) => {
@@ -36,9 +36,6 @@ export function useEncyclopediaState() {
       else view.search = value
     },
   })
-  if (typeof route.query.q === 'string') searchKeyword.value = route.query.q
-  if (typeof route.query.tag === 'string') view.tag = route.query.tag
-  if (typeof route.query.page === 'string') view.page = Math.max(1, Number.parseInt(route.query.page) || 1)
 
   // =============== 搜索与分组 ===============
   // 说明：顶部搜索按分类选择实体或成就关键词；实体关键词跨全部实体类型搜索（含配方与资源），成就关键词与分区搜索共用状态。
@@ -128,6 +125,36 @@ export function useEncyclopediaState() {
     commitSearch()
   }
 
+  // 同页 query 更新时复用已加载数据，保持外链校验和关闭详情后的焦点回归。
+  async function syncDetailRoute(): Promise<void> {
+    if (!active || route.path !== encyclopediaPath || loading.value || error.value) return
+    const hasSelection = route.query.id !== undefined || route.query.kind !== undefined || route.query.guide !== undefined
+    if (hasSelection && !selectedEntry.value && !selectedGuide.value) {
+      if (!warnedQueries.has(route.fullPath)) {
+        warnedQueries.add(route.fullPath)
+        message.warning('未找到这个图鉴条目，已返回列表')
+      }
+      await router.replace({path: encyclopediaPath, query: viewQuery()})
+    } else if (!hasSelection && focusOriginAfterClose && detailOrigin) {
+      focusOriginAfterClose = false
+      const selector = `[data-${detailOrigin.type}="${CSS.escape(detailOrigin.id)}"]`
+      await nextTick()
+      if (active && route.path === encyclopediaPath) {
+        document.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
+      }
+    }
+  }
+
+  watch(() => route.fullPath, () => {
+    if (route.path !== encyclopediaPath) return
+    const {category, q, tag, page} = route.query
+    if (typeof category === 'string' && categories.includes(category)) view.category = category as EncyclopediaCategory
+    if (typeof q === 'string') searchKeyword.value = q
+    if (typeof tag === 'string') view.tag = tag
+    if (typeof page === 'string') view.page = Math.max(1, Number.parseInt(page) || 1)
+    void syncDetailRoute()
+  }, {immediate: true})
+
   // =============== 数据加载与失效边界 ===============
   // 说明：先加载建筑首屏，其余分片随后按需 import 并缓存；失败保留筛选，卸载后不回写旧页面。
   async function load(): Promise<void> {
@@ -141,22 +168,12 @@ export function useEncyclopediaState() {
       if (!active) return
       entries.value = all
       view.page = Math.min(view.page, pageCount.value)
-      const hasSelection = route.query.id !== undefined || route.query.kind !== undefined || route.query.guide !== undefined
-      if (hasSelection && !selectedEntry.value && !selectedGuide.value) {
-        if (!warnedQueries.has(route.fullPath)) { warnedQueries.add(route.fullPath); message.warning('未找到这个图鉴条目，已返回列表') }
-        await router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
-      }
-      if (!hasSelection && focusOriginAfterClose && detailOrigin) {
-        focusOriginAfterClose = false
-        const selector = `[data-${detailOrigin.type}="${CSS.escape(detailOrigin.id)}"]`
-        await nextTick()
-        if (active) document.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
-      }
     } catch (failure) {
       if (active) error.value = failure instanceof EncyclopediaDataError ? failure.message : '图鉴加载失败，请重试'
     } finally {
       if (active) loading.value = false
     }
+    await syncDetailRoute()
   }
   onMounted(() => { void loadLocalIconPack(); void load() })
   onBeforeUnmount(() => { active = false })
