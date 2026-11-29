@@ -308,6 +308,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		}
 		b.Report.Planets = append(b.Report.Planets, sheet)
 	}
+	b.annotateOrbitalSupply(world, sites, dataset)
 	b.Plan.External, b.Plan.Status = b.Report.External, b.Report.Status
 	if len(b.Report.Warnings) > 0 {
 		RecordOperation("diagnostics", "已保存规划诊断", map[string]interface{}{"warnings": b.Report.Warnings})

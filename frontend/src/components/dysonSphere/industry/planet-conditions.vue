@@ -16,9 +16,34 @@ const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits
     <p v-if="entries.some(e=>e.kind==='solar-conditions')"><strong>启动供电</strong>　确认日照并充满跨夜蓄电器。</p>
     <p v-for="e in power" :key="e.kind"><strong>{{e.kind==='grid-power'?'持续接入电网':'物流塔充电峰值'}}</strong>　{{number(e.powerMw??0)}} MW</p>
     <p v-if="power.some(e=>e.kind==='charging-peak')">此上限按这颗星球图中所有物流塔同时以设定功率充电计算。实际平均耗电随发船、配送和充电设置变化。</p>
-    <p v-for="(e,i) in supplies" :key="i"><strong>{{reasons[e.kind]??'持续补给'}}</strong>　{{itemName(e.itemId)}} {{number(e.ratePerMinute)}} 件/分<span v-if="e.peerPlanetId"> → {{siteName(e.peerPlanetId)}}</span></p>
+    <!-- ~ 逐星外供与轨道采集指引 -->
+    <!-- * 说明：从同一条逐星外供记录展示物料、收货星、速率和轨道采集候选。 -->
+    <!-- * 交互：玩家在游戏内选星、施工并实测到货量，或调整持续外供后重算。 -->
+    <!-- * 依赖：报告的 orbitalSupply 及后端按禁运规则筛选的 candidates。 -->
+    <!-- * 边界：旧报告和普通外供沿用原有显示，空候选时仅提示改用其他供货方式。 -->
+    <template v-for="(e,i) in supplies" :key="i">
+      <p v-if="!e.orbitalSupply"><strong>{{reasons[e.kind]??'持续补给'}}</strong>　{{itemName(e.itemId)}} {{number(e.ratePerMinute)}} 件/分<span v-if="e.peerPlanetId"> → {{siteName(e.peerPlanetId)}}</span></p>
+      <div v-else class="my-2 border-l-2 border-[var(--ds-border-strong)] pl-3">
+        <p><strong>{{!e.orbitalSupply.candidates?.length?'轨道采集缺口':e.kind==='declared-input'?'持续外供':'手动轨道采集指引'}}</strong>　{{itemName(e.itemId)}} {{e.ratePerMinute.toLocaleString('zh-CN',{maximumSignificantDigits:6})}} 件/分 · 固态收货星 {{siteName(e.planetId)}}</p>
+        <template v-if="e.orbitalSupply.candidates?.length">
+          <p v-if="e.kind==='declared-input'">可尝试手动轨道采集，也可用其他方式持续供货。若选择轨道采集，请从下列存档资源候选中自行选择气态星：</p>
+          <p v-else>请从存档资源候选中自行选择气态星：</p>
+          <ul class="list-disc pl-5">
+            <li v-for="source in e.orbitalSupply.candidates" :key="source.planetId">{{source.name?`${source.name}（${source.planetId}）`:`星球 ${source.planetId}`}}</li>
+          </ul>
+          <ol class="my-1 list-decimal pl-5">
+            <li>原版气态星无法粘贴蓝图。请在选定气态星的赤道手动放置轨道采集器。</li>
+            <li>确认收货星上该物料的本地外供接入口。在星际物流塔的对应货槽设为「星际需求」，启用「轨道采集器」，给塔供电并装入运输船。</li>
+            <li>若接入塔使用指定航线或受规划站组约束，且承担规划内航线，请保留它的航线和站组。另建专用收货塔，允许普通配对且不加入规划站组，再用传送带把采集物送到原外供接入口。</li>
+          </ol>
+          <p>核对天体航线、禁运与运输船航程，跨恒星时按实际航程准备翘曲器。请在游戏中持续观察到货量，再按实测增补采集器和运输船。</p>
+          <p v-if="e.kind==='collector-placement'">将该物料加入「持续外供物品」后重新规划。</p>
+        </template>
+        <p v-else>当前没有可用的轨道采集候选。请改用其他方式持续供货，并将该物料加入「持续外供物品」后重新规划。</p>
+      </div>
+    </template>
   </section>
 </template>
 <style scoped>
-.conditions{margin:10px 0}.conditions p{margin:4px 0;font-size:12px;line-height:1.7;color:var(--ds-text-secondary)}.conditions strong{color:var(--ds-text-primary);font-weight:500}
+.conditions{margin:10px 0}.conditions p{margin:4px 0}.conditions p,.conditions li{font-size:12px;line-height:1.7;color:var(--ds-text-secondary)}.conditions strong{color:var(--ds-text-primary);font-weight:500}
 </style>

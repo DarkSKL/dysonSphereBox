@@ -242,10 +242,14 @@ func (b *Bundle) instructions() string {
 	for _, target := range b.Report.Targets {
 		fmt.Fprintf(&out, "交付目标　%s　%s 件/分钟\n", item(target.ItemID), constructionRate(target.RatePerMinute))
 	}
+	deliveryLabel := "实际交付"
+	if slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.OrbitalSupply != nil }) {
+		deliveryLabel = "满足外供等条件后的规划净交付"
+	}
 	for _, site := range b.Report.Planets {
 		for _, port := range site.Ports {
 			if port.Kind == "delivery" {
-				fmt.Fprintf(&out, "实际交付　%s / %s　%s %s 件/分钟\n", site.Star, site.Name, item(port.ItemID), constructionRate(port.RatePerMinute))
+				fmt.Fprintf(&out, "%s　%s / %s　%s %s 件/分钟\n", deliveryLabel, site.Star, site.Name, item(port.ItemID), constructionRate(port.RatePerMinute))
 			}
 			if (port.Kind == "storage" || port.Kind == "external-export" && port.PeerPlanetID == 0) && port.RatePerMinute > 0 {
 				fmt.Fprintf(&out, "稳产需要在%s持续消纳%s %.3f 件/分钟。", planetName(site.ID), item(port.ItemID), port.RatePerMinute)
@@ -388,6 +392,10 @@ func (b *Bundle) instructions() string {
 		}
 		if e.Kind == "transport" {
 			fmt.Fprintf(&out, "\n玩家运输 %d → %d　%s %.4g 件/分钟", e.PlanetID, e.PeerPlanetID, item(e.ItemID), e.RatePerMinute)
+			continue
+		}
+		if e.OrbitalSupply != nil {
+			b.writeOrbitalSupply(&out, e, item(e.ItemID), planetName(e.PlanetID))
 			continue
 		}
 		fmt.Fprintf(&out, "\n外供 %d　%s %.4g 件/分钟", e.PlanetID, item(e.ItemID), e.RatePerMinute)

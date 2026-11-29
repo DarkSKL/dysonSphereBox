@@ -245,6 +245,22 @@ type External struct {
 	RatePerMinute float64 `json:"ratePerMinute"`
 	PowerMW       float64 `json:"powerMw,omitempty"`
 	Kind          string  `json:"kind"`
+	// OrbitalSupply 职责：补充轨道采集指引；使用：工作区根据获选缺口和存档资源添加；边界：缺省时沿用普通外供语义。
+	OrbitalSupply *OrbitalSupply `json:"orbitalSupply,omitempty"`
+}
+
+// OrbitalSupply 职责：记录可供玩家挑选的轨道采集星；使用：报告与施工说明；边界：规划未分配采集星或远程收货运力。
+type OrbitalSupply struct {
+	// Candidates 职责：列出存档中有资源依据且未发现禁运的气态星；使用：玩家自行选择；边界：缺省表示无可列出的候选，不表示已选源或已接通。
+	Candidates []OrbitalCandidate `json:"candidates,omitempty"`
+}
+
+// OrbitalCandidate 职责：标识有自然产出证据的巨星；使用：星图定位及导出说明；边界：不代表采集器已放置或吞吐已核验。
+type OrbitalCandidate struct {
+	// PlanetID 职责：关联选档时的星球；使用：与星图站点匹配；边界：不是已分配的供货端。
+	PlanetID int64 `json:"planetId"`
+	// Name 职责：提供存档中的星系与星球名称；使用：游戏内查找；边界：没有名称时可显示编号。
+	Name string `json:"name,omitempty"`
 }
 
 // Progress 职责：报告候选和验证进度；使用：父任务进度；边界：调用在任务主协程串行执行。

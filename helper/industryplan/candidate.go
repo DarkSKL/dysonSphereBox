@@ -322,7 +322,7 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 				kind = "collector-disabled"
 				if enabled(c.req.EnableOrbitalCollectors, false) {
 					kind = "collector-placement"
-					c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("物品 %d 需要轨道采集器。当前原版禁止在气态巨星粘贴蓝图，可将该物品设为外供并在游戏内配置采集器。", item))
+					c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("物品 %d 有轨道采集供给缺口。原版气态巨星无法粘贴蓝图，请先确认持续供货方式，再将该物品加入「持续外供物品」后重新规划。", item))
 				}
 			case !enabled(c.req.EnableMining, true) && !enabled(c.req.EnableOrbitalCollectors, false):
 				kind = "mining-disabled"

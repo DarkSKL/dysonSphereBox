@@ -4239,6 +4239,50 @@ export namespace industryplan {
 		    return a;
 		}
 	}
+	export class OrbitalCandidate {
+	    planetId: number;
+	    name?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new OrbitalCandidate(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.planetId = source["planetId"];
+	        this.name = source["name"];
+	    }
+	}
+	export class OrbitalSupply {
+	    candidates?: OrbitalCandidate[];
+
+	    static createFrom(source: any = {}) {
+	        return new OrbitalSupply(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = this.convertValues(source["candidates"], OrbitalCandidate);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class External {
 	    planetId: number;
 	    peerPlanetId?: number;
@@ -4246,6 +4290,7 @@ export namespace industryplan {
 	    ratePerMinute: number;
 	    powerMw?: number;
 	    kind: string;
+	    orbitalSupply?: OrbitalSupply;
 	
 	    static createFrom(source: any = {}) {
 	        return new External(source);
@@ -4259,7 +4304,26 @@ export namespace industryplan {
 	        this.ratePerMinute = source["ratePerMinute"];
 	        this.powerMw = source["powerMw"];
 	        this.kind = source["kind"];
+	        this.orbitalSupply = this.convertValues(source["orbitalSupply"], OrbitalSupply);
 	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class FleetCargo {
 	    itemId: number;
