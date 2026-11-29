@@ -15,6 +15,8 @@ const (
 	APIURLClientNoticeGetLatestUnread = "/clientNotice/getLatestUnread"
 	// APIURLClientNoticeGetHistory描述分页历史查询路径。
 	APIURLClientNoticeGetHistory = "/clientNotice/getHistory"
+	// APIURLClientNoticeGetDetail描述按ID查询单条当前有效公告详情路径。
+	APIURLClientNoticeGetDetail = "/clientNotice/getDetail"
 	// APIURLClientNoticeMarkRead描述用户手动确认路径。
 	APIURLClientNoticeMarkRead = "/clientNotice/markRead"
 )
@@ -92,6 +94,19 @@ type ClientNoticeHistoryData struct {
 	Page int64 `json:"page"`
 	// PageSize 是服务器回显的分页数量，最大为100。
 	PageSize int64 `json:"pageSize"`
+}
+
+// ClientNoticeDetailData承载单条有效公告查询主体与server时间。
+// 职责：描述按ID查询单条公告时的身份、时钟及原始条目。
+// 使用：helper/system/announcement 解码 GET /clientNotice/getDetail 响应。
+// 边界：Item 必须为非空对象且与 ClientNoticeHistoryEntry 同构。
+type ClientNoticeDetailData struct {
+	// SubjectID 返回当前令牌所属主体，客户端须与捕获的账号核对。
+	SubjectID string `json:"subjectId"`
+	// ServerTime 是服务端查询快照时间。
+	ServerTime string `json:"serverTime"`
+	// Item 暂存原始单条公告对象，供 helper 校验必填字段与有效时间窗。
+	Item json.RawMessage `json:"item"`
 }
 
 // ClientNoticeHistoryEntry描述历史列表中的公告条目，包含已读状态。

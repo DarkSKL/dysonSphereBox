@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {AlertCircle, CheckCircle2, Download, LoaderCircle, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
+import {AlertCircle, CheckCircle2, Download, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
+import OrbitalLoader from '../../common/orbital-loader.vue'
 import {onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
 
 const props = defineProps<{
@@ -84,7 +85,7 @@ onBeforeUnmount(stopObservingDescription)
           aria-label="正在翻译"
           title="正在翻译"
         >
-          <LoaderCircle :size="14" :stroke-width="1.9" class="mod-pack-card__spinner" />
+          <OrbitalLoader size="xs" tone="inherit" />
         </span>
         <button
           v-if="installing"
@@ -233,22 +234,6 @@ onBeforeUnmount(stopObservingDescription)
 
 .mod-pack-card__translating {
   color: var(--ds-text-muted);
-}
-
-.mod-pack-card__spinner {
-  animation: mod-pack-card-spin 0.9s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .mod-pack-card__spinner {
-    animation-duration: 2.4s;
-  }
-}
-
-@keyframes mod-pack-card-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .mod-pack-card__icon-action,

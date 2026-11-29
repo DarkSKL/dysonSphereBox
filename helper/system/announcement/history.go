@@ -174,7 +174,7 @@ func MarkHistoryRead(ctx context.Context, sessionID, id string, revision int64) 
 	if err != nil {
 		return nil, err
 	}
-	if !bindReadReceipt(sessionID, session, receipt, true) {
+	if !bindReadReceipt(sessionID, session, receipt, receiptModeHistory) {
 		return nil, fail("stale", "公告历史选择已变化")
 	}
 	return receipt, nil

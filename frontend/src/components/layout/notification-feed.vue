@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {CircleAlert, Inbox, RotateCw} from '@lucide/vue'
 import {ref, watch} from 'vue'
+import OrbitalLoader from '../common/orbital-loader.vue'
 
 defineProps<{
   readonly loading: boolean
@@ -62,7 +63,9 @@ watch(listEnd, (element, _, onCleanup) => {
         {{ moreError }}
         <n-button size="small" @click="emit('more')">重试</n-button>
       </div>
-      <p v-else-if="loading && !empty" class="notification-feed-load-status" role="status">正在加载消息…</p>
+      <p v-else-if="loading && !empty" class="notification-feed-load-status">
+        <OrbitalLoader size="xs" inline label="正在加载消息…" />
+      </p>
       <div v-else-if="hasMore && !error && !loading" ref="listEnd" class="notification-feed-list-end" aria-hidden="true" />
     </div>
   </section>
@@ -117,6 +120,7 @@ watch(listEnd, (element, _, onCleanup) => {
   color: var(--ds-text-primary);
   text-align: left;
   cursor: pointer;
+  transition: background-color 150ms ease;
 }
 
 .notification-feed :deep(.notification-row:disabled) {
@@ -124,7 +128,12 @@ watch(listEnd, (element, _, onCleanup) => {
   cursor: default;
 }
 
-.notification-feed :deep(.notification-row:hover:not(:disabled)),
+@media (hover: hover) and (pointer: fine) {
+  .notification-feed :deep(.notification-row:hover:not(:disabled)) {
+    background: var(--ds-hover-bg);
+  }
+}
+
 .notification-feed :deep(.notification-row[aria-expanded='true']) {
   background: var(--ds-hover-bg);
 }
@@ -149,6 +158,7 @@ watch(listEnd, (element, _, onCleanup) => {
   border-radius: 50%;
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 
 .notification-feed :deep(.is-unread .notification-row-icon) {

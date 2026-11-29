@@ -136,6 +136,85 @@ func validateReceipt(raw []byte, subject, id string, revision int64) (*MarkReadD
 	return &receipt, nil
 }
 
+// validateHistoryEntry 职责：校验单条历史/详情公告字段与有效时间窗；使用：validateHistory 与 validateDetail 复用；边界：requireActive 为真时要求尚未到期。
+func validateHistoryEntry(rawEntry []byte, serverTime time.Time, requireActive bool) (systemAPI.ClientNoticeHistoryEntry, error) {
+	if _, err := requireFields(rawEntry, "id", "revision", "kind", "title", "contentFormat", "content", "publishedAt", "startsAt", "endsAt", "state", "read", "readAt"); err != nil {
+		return systemAPI.ClientNoticeHistoryEntry{}, err
+	}
+	if err := requireValues(rawEntry, "read"); err != nil {
+		return systemAPI.ClientNoticeHistoryEntry{}, err
+	}
+	var item systemAPI.ClientNoticeHistoryEntry
+	if json.Unmarshal(rawEntry, &item) != nil {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告条目字段类型无效")
+	}
+	if !positiveID(item.ID) || item.Revision < 1 || item.Revision > 2147483647 || (item.Kind != "notice" && item.Kind != "announcement" && item.Kind != "promotion") || item.State != "published" || (item.ContentFormat != "html" && item.ContentFormat != "markdown") {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告ID、版本、类型或状态无效")
+	}
+	if strings.TrimSpace(item.Title) == "" || utf8.RuneCountInString(item.Title) > 200 || strings.TrimSpace(item.Content) == "" || len(item.Content) > 256<<10 {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告标题或正文超出协议限制")
+	}
+	publishedAt, parseErr := parseUTC(item.PublishedAt)
+	if parseErr != nil || publishedAt.After(serverTime) {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告发布时间无效")
+	}
+	var start, end time.Time
+	var err error
+	if item.StartsAt != nil {
+		if start, err = parseUTC(*item.StartsAt); err != nil || start.After(serverTime) {
+			return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告开始时间无效")
+		}
+	}
+	if item.EndsAt != nil {
+		if end, err = parseUTC(*item.EndsAt); err != nil {
+			return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告到期时间无效")
+		}
+		if requireActive && !serverTime.Before(end) {
+			return systemAPI.ClientNoticeHistoryEntry{}, fail("announcementUnavailable", "公告不存在或已失效")
+		}
+	}
+	if item.StartsAt != nil && item.EndsAt != nil && !start.Before(end) {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告有效时间窗口无效")
+	}
+	if item.Read != (item.ReadAt != nil) {
+		return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告已读时间与状态不匹配")
+	}
+	if item.ReadAt != nil {
+		readAt, readErr := parseUTC(*item.ReadAt)
+		if readErr != nil || readAt.Before(publishedAt) {
+			return systemAPI.ClientNoticeHistoryEntry{}, errors.New("公告首次已读时间无效")
+		}
+	}
+	return item, nil
+}
+
+// validateDetail 职责：严格校验按ID直达公告详情的响应体；使用：GetDetail 成功后调用；边界：必须返回目标ID且仍处于当前有效窗口的已发布公告。
+func validateDetail(raw []byte, subject, expectedID string) (*NoticeDetailDTO, error) {
+	if err := requireValues(raw, "subjectId", "serverTime", "item"); err != nil {
+		return nil, err
+	}
+	var data systemAPI.ClientNoticeDetailData
+	if json.Unmarshal(raw, &data) != nil || !positiveID(data.SubjectID) || data.SubjectID != subject {
+		return nil, errors.New("公告主体身份不匹配")
+	}
+	serverTime, err := parseUTC(data.ServerTime)
+	if err != nil {
+		return nil, err
+	}
+	item, err := validateHistoryEntry(data.Item, serverTime, true)
+	if err != nil {
+		return nil, err
+	}
+	if item.ID != expectedID {
+		return nil, errors.New("公告响应标识与请求不匹配")
+	}
+	return &NoticeDetailDTO{
+		SubjectID:  data.SubjectID,
+		ServerTime: data.ServerTime,
+		Item:       item,
+	}, nil
+}
+
 // validateHistory 职责：严格校验分页历史条目与首次已读时间；使用：历史GET成功后；边界：允许过期条目查看但不替代用户确认时效判断。
 func validateHistory(raw []byte, subject string, page, pageSize int64) (*NoticeHistoryDTO, error) {
 	if err := requireValues(raw, "subjectId", "serverTime", "page", "pageSize", "total", "list"); err != nil {
@@ -158,54 +237,15 @@ func validateHistory(raw []byte, subject string, page, pageSize int64) (*NoticeH
 	result := &NoticeHistoryDTO{SubjectID: data.SubjectID, ServerTime: data.ServerTime, Total: data.Total, Page: data.Page, PageSize: data.PageSize, List: make([]systemAPI.ClientNoticeHistoryEntry, 0, len(data.List))}
 	seen := make(map[string]struct{}, len(data.List))
 	for _, rawEntry := range data.List {
-		if _, err := requireFields(rawEntry, "id", "revision", "kind", "title", "contentFormat", "content", "publishedAt", "startsAt", "endsAt", "state", "read", "readAt"); err != nil {
-			return nil, err
-		}
-		if err := requireValues(rawEntry, "read"); err != nil {
-			return nil, err
-		}
-		var item systemAPI.ClientNoticeHistoryEntry
-		if json.Unmarshal(rawEntry, &item) != nil {
-			return nil, errors.New("公告历史条目字段类型无效")
+		item, entryErr := validateHistoryEntry(rawEntry, serverTime, false)
+		if entryErr != nil {
+			return nil, entryErr
 		}
 		key := item.ID + ":" + fmt.Sprintf("%d", item.Revision)
 		if _, exists := seen[key]; exists {
 			return nil, errors.New("公告历史列表含重复版本")
 		}
 		seen[key] = struct{}{}
-		if !positiveID(item.ID) || item.Revision < 1 || item.Revision > 2147483647 || (item.Kind != "notice" && item.Kind != "announcement" && item.Kind != "promotion") || item.State != "published" || (item.ContentFormat != "html" && item.ContentFormat != "markdown") {
-			return nil, errors.New("公告ID、版本、类型或状态无效")
-		}
-		if strings.TrimSpace(item.Title) == "" || utf8.RuneCountInString(item.Title) > 200 || strings.TrimSpace(item.Content) == "" || len(item.Content) > 256<<10 {
-			return nil, errors.New("公告标题或正文超出协议限制")
-		}
-		publishedAt, parseErr := parseUTC(item.PublishedAt)
-		if parseErr != nil || publishedAt.After(serverTime) {
-			return nil, errors.New("公告发布时间无效")
-		}
-		var start, end time.Time
-		if item.StartsAt != nil {
-			if start, err = parseUTC(*item.StartsAt); err != nil || start.After(serverTime) {
-				return nil, errors.New("公告开始时间无效")
-			}
-		}
-		if item.EndsAt != nil {
-			if end, err = parseUTC(*item.EndsAt); err != nil {
-				return nil, errors.New("公告到期时间无效")
-			}
-		}
-		if item.StartsAt != nil && item.EndsAt != nil && !start.Before(end) {
-			return nil, errors.New("公告有效时间窗口无效")
-		}
-		if item.Read != (item.ReadAt != nil) {
-			return nil, errors.New("公告已读时间与状态不匹配")
-		}
-		if item.ReadAt != nil {
-			readAt, readErr := parseUTC(*item.ReadAt)
-			if readErr != nil || readAt.Before(publishedAt) {
-				return nil, errors.New("公告首次已读时间无效")
-			}
-		}
 		result.List = append(result.List, item)
 	}
 	return result, nil

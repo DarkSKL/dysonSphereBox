@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, Copy, Download, Eye, FolderOpen, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, X } from '@lucide/vue'
 import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import { useLogs } from '../../composables/useLogs'
 import { logHandlerOptions as handlerOptions, logLevelOptions as levelOptions, logNamespaceOptions as namespaceOptions, type LogEntry } from '../../types/logging'
 
@@ -112,7 +113,10 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
               <n-tooltip><template #trigger><n-button class="log-card-action" quaternary circle size="small" :aria-label="`查看日志详情：${entry.action}`" @click.stop="logs.select(entry)"><template #icon><Eye :size="16" /></template></n-button></template>查看详情</n-tooltip>
             </div>
           </article>
-          <div v-if="!items.length" class="logs-empty">{{ loading ? '正在读取日志…' : error ? '日志读取失败' : '没有符合条件的记录' }}</div>
+          <div v-if="!items.length" class="logs-empty">
+            <OrbitalLoader v-if="loading" size="md" label="正在读取日志…" />
+            <template v-else>{{ error ? '日志读取失败' : '没有符合条件的记录' }}</template>
+          </div>
         </div>
         <footer class="logs-pagination"><span>{{ range }} / {{ total }}</span><n-pagination :page="query.page" :page-size="query.pageSize" :item-count="total" :page-sizes="[25, 50, 100, 200]" show-size-picker @update:page="changePage" @update:page-size="changeSize" /></footer>
       </div>

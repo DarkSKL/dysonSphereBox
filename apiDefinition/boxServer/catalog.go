@@ -6,6 +6,7 @@ package boxServer
 
 import (
 	api "DysonSphereBox/apiDefinition"
+	"DysonSphereBox/apiDefinition/community"
 	"DysonSphereBox/apiDefinition/feedback"
 	"DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/apiDefinition/modTranslation"
@@ -15,6 +16,7 @@ import (
 // Endpoints 职责：返回待加载的盒子服务器 HTTP 目录；使用：启动验证；边界：描述由各业务包定义。
 func Endpoints() []*api.ApiDesc {
 	endpoints := system.Endpoints()
+	endpoints = append(endpoints, community.Endpoints()...)
 	endpoints = append(endpoints, forum.Endpoints()...)
 	endpoints = append(endpoints, feedback.Endpoints()...)
 	return append(endpoints, modTranslation.TranslateBatchAPI)

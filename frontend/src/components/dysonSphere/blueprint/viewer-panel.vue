@@ -4,6 +4,7 @@
 // * 使用：资源详情抽屉（environment.vue）与量化蓝图页（blueprint-generator.vue）通过 defineExpose 调用预览 API。
 // * 边界：这里只做 props / emit 映射与布局；不直接调用 dsp-blueprint-editor，也不触碰 html[data-theme]。
 import {ref} from 'vue'
+import OrbitalLoader from '../../common/orbital-loader.vue'
 import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../../pages/services/dysonSphere/blueprint-preview-host'
 import {useBlueprintViewer, type UseBlueprintViewerEmit} from '../../../composables/useBlueprintViewer'
 
@@ -55,8 +56,7 @@ defineExpose(api)
       <span v-if="!isLoadingViewer && !viewerError && buildingCount" class="blueprint-viewer-hint">左键拖动平移 · 右键拖动旋转 · 滚轮缩放</span>
 
       <div v-if="isLoadingViewer" class="blueprint-viewer-overlay">
-        <n-spin size="small" />
-        <span>正在加载模型</span>
+        <OrbitalLoader size="md" label="正在加载模型" />
       </div>
 
       <div v-if="viewerError" class="blueprint-viewer-overlay blueprint-viewer-overlay-error">

@@ -49,31 +49,36 @@
   // 外壳底色与首页戴森球场景的日间背景一致（#ebebeb），切换页面时不跳色
   --ds-bg-app: #e6e6e6;
   --ds-bg-shell: #ebebeb;
-  // 快捷栏、侧边栏、标题栏为半透明，叠在整窗宇宙背景上
-  --ds-bg-rail: rgb(226 226 228 / 0.72);
-  --ds-bg-sidebar: rgb(231 231 233 / 0.6);
-  --ds-bg-header: rgb(236 236 238 / 0.55);
+  // 快捷栏、侧边栏、标题栏为通透亚克力玻璃层，叠在整窗宇宙背景上（保持纯色 token 以兼容 background-color 用法）
+  --ds-bg-rail: rgb(232 232 235 / 0.46);
+  --ds-bg-sidebar: rgb(235 235 238 / 0.36);
+  --ds-bg-header: rgb(236 236 238 / 0.52);
+  // 亚克力材质：半透明玻璃底色 + 适度磨砂模糊（保留背后星点柔焦光斑而非完全抹平）+ 极细噪点与微弱边线
+  --ds-acrylic-header-bg: rgb(236 236 238 / 0.4);
+  --ds-acrylic-rail-filter: blur(6px) saturate(106%);
+  --ds-acrylic-sidebar-filter: blur(5px) saturate(105%);
+  --ds-acrylic-header-filter: blur(5px) saturate(105%);
+  --ds-acrylic-rail-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, transparent 45%);
+  --ds-acrylic-sidebar-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.14) 0%, transparent 45%);
+  --ds-acrylic-header-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.14) 0%, transparent 100%);
+  --ds-acrylic-border: rgb(0 0 0 / 0.06);
+  --ds-acrylic-edge: rgb(255 255 255 / 0.24);
+  --ds-acrylic-edge-soft: rgb(255 255 255 / 0.16);
+  --ds-acrylic-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E");
+  --ds-acrylic-noise-opacity: 0.02;
   --ds-bg-panel: #f3f3f3;
   --ds-bg-panel-elevated: #f8f8f8;
-  // 宇宙背景分层：星点层按 360×320 平铺并缓慢平移；两层星云各自漂移，形成流动感。
-  // 星云层比窗口四周各大 10%，坐标以该放大层为基准换算（视口 v% ≈ 层内 (v + 10) / 1.2 %），漂移时不露边。
-  // 日间：近似首页场景的日间星云（恒星附近的灰色云团 + 淡白云团）与灰色星点
+  // 整窗宇宙背景：CSS 只提供底色与暗角，星云 / 星点 / 流星由 Canvas 绘制
+  // （composables/layout/cosmos/palette.ts 维护对应的日夜色值，修改基调时两处同步）。
+  // 日间：中心略亮的灰白天穹，四角极轻微压暗
+  --ds-cosmos-base: radial-gradient(ellipse 85% 75% at 62% 44%, #f2f2f3 0%, #ebebeb 55%, #e2e2e4 100%);
+  --ds-cosmos-vignette: radial-gradient(ellipse 125% 105% at 56% 46%, transparent 58%, rgb(0 0 0 / 0.045) 100%);
+  // 静态平铺星点：仅供工厂分析等局部场景作为 CSS 星空底纹，整窗背景不再使用
   --ds-cosmos-stars:
     radial-gradient(1px 1px at 46px 64px, rgb(90 90 94 / 0.32), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 228px 132px, rgb(90 90 94 / 0.24), transparent) 0 0 / 360px 320px,
     radial-gradient(1.5px 1.5px at 296px 248px, rgb(90 90 94 / 0.2), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 132px 226px, rgb(90 90 94 / 0.18), transparent) 0 0 / 360px 320px;
-  --ds-cosmos-nebula-a:
-    radial-gradient(ellipse 41.7% 50% at 66.7% 54.2%, rgb(196 196 200 / 0.42), transparent 70%) no-repeat,
-    radial-gradient(ellipse 37.5% 33.3% at 18.3% 15%, rgb(255 255 255 / 0.45), transparent 70%) no-repeat;
-  --ds-cosmos-nebula-b:
-    radial-gradient(ellipse 33.3% 37.5% at 26.7% 76.7%, rgb(255 255 255 / 0.55), transparent 70%) no-repeat,
-    radial-gradient(ellipse 30% 36% at 84% 22%, rgb(186 186 190 / 0.26), transparent 70%) no-repeat;
-  // 闪烁星点层：由布局单独做透明度动画
-  --ds-bg-twinkle:
-    radial-gradient(1.5px 1.5px at 84px 118px, rgb(80 80 84 / 0.34), transparent) 0 0 / 530px 470px,
-    radial-gradient(1.5px 1.5px at 402px 356px, rgb(80 80 84 / 0.28), transparent) 0 0 / 530px 470px,
-    radial-gradient(2px 2px at 268px 92px, rgb(80 80 84 / 0.22), transparent) 0 0 / 610px 550px;
   // 首页文字遮罩：左侧淡化场景，保证标题可读
   --ds-scene-scrim: linear-gradient(90deg, rgb(235 235 235 / 0.72), rgb(235 235 235 / 0) 52%);
 
@@ -154,27 +159,31 @@
   // 深邃黑底：与首页戴森球场景的夜间背景一致（#03060d），星云与炫蓝强调色是主要色彩来源
   --ds-bg-app: #020409;
   --ds-bg-shell: #03060d;
-  --ds-bg-rail: rgb(2 4 9 / 0.72);
-  --ds-bg-sidebar: rgb(6 10 20 / 0.55);
-  --ds-bg-header: rgb(3 6 13 / 0.5);
+  --ds-bg-rail: rgb(2 4 9 / 0.54);
+  --ds-bg-sidebar: rgb(2 4 9 / 0.44);
+  --ds-bg-header: rgb(2 4 9 / 0.52);
+  // 夜间烟熏黑透明亚克力：以纯黑半透明压暗底色，自然衔接反馈星系与戴森球场景的 #03060d 深黑舞台，同时保留轻度磨砂星光透出
+  --ds-acrylic-header-bg: rgb(2 4 9 / 0.46);
+  --ds-acrylic-rail-filter: blur(6px) saturate(108%);
+  --ds-acrylic-sidebar-filter: blur(5px) saturate(106%);
+  --ds-acrylic-header-filter: blur(5px) saturate(106%);
+  --ds-acrylic-rail-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.016) 0%, transparent 42%);
+  --ds-acrylic-sidebar-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.012) 0%, transparent 40%);
+  --ds-acrylic-header-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.012) 0%, transparent 100%);
+  --ds-acrylic-border: rgb(140 170 230 / 0.075);
+  --ds-acrylic-edge: rgb(255 255 255 / 0.02);
+  --ds-acrylic-edge-soft: rgb(255 255 255 / 0.014);
+  --ds-acrylic-noise-opacity: 0.024;
   --ds-bg-panel: #0a0f1a;
   --ds-bg-panel-elevated: #0f1624;
-  // 夜间：近似首页场景的夜间星云（恒星附近的深蓝 #16305e 与洋红紫 #4b1d52 云团）与冷白星点
+  // 夜间：深邃纯黑过渡到极微弱深蓝底色，由 Canvas 星云提供柔和色彩层次，避免大面积 CSS 径向渐变出现色带
+  --ds-cosmos-base: radial-gradient(ellipse 85% 75% at 62% 44%, #060b18 0%, #030711 52%, #020409 100%);
+  --ds-cosmos-vignette: radial-gradient(ellipse 125% 105% at 56% 46%, transparent 52%, rgb(0 0 0 / 0.5) 100%);
   --ds-cosmos-stars:
     radial-gradient(1px 1px at 38px 52px, rgb(214 230 255 / 0.62), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 214px 118px, rgb(214 230 255 / 0.42), transparent) 0 0 / 360px 320px,
     radial-gradient(1.5px 1.5px at 302px 236px, rgb(214 230 255 / 0.5), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 116px 274px, rgb(214 230 255 / 0.34), transparent) 0 0 / 360px 320px;
-  --ds-cosmos-nebula-a:
-    radial-gradient(ellipse 45.8% 50% at 66.7% 51.7%, rgb(22 48 94 / 0.46), transparent 70%) no-repeat,
-    radial-gradient(ellipse 37.5% 33.3% at 23.3% 23.3%, rgb(22 48 94 / 0.24), transparent 70%) no-repeat;
-  --ds-cosmos-nebula-b:
-    radial-gradient(ellipse 33.3% 37.5% at 56.7% 70%, rgb(75 29 82 / 0.42), transparent 70%) no-repeat,
-    radial-gradient(ellipse 29.2% 37.5% at 86.7% 21.7%, rgb(75 29 82 / 0.26), transparent 70%) no-repeat;
-  --ds-bg-twinkle:
-    radial-gradient(1.5px 1.5px at 84px 118px, rgb(214 230 255 / 0.9), transparent) 0 0 / 530px 470px,
-    radial-gradient(1.5px 1.5px at 402px 356px, rgb(214 230 255 / 0.75), transparent) 0 0 / 530px 470px,
-    radial-gradient(2px 2px at 268px 92px, rgb(255 236 210 / 0.7), transparent) 0 0 / 610px 550px;
   --ds-scene-scrim: linear-gradient(90deg, rgb(3 6 13 / 0.58), rgb(3 6 13 / 0) 52%);
 
   --ds-border-subtle: rgb(140 170 230 / 0.09);

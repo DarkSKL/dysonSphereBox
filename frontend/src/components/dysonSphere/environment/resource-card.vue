@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrbitalLoader from '../../common/orbital-loader.vue'
 import type {ResourceCardTone} from '../../../types/environment'
 
 interface ResourceCardProps {
@@ -26,7 +27,8 @@ withDefaults(defineProps<ResourceCardProps>(), {
   <button type="button" class="resource-card" :class="`is-${tone}`" :aria-busy="operating">
     <span v-if="tone === 'save'" class="resource-card-format" aria-hidden="true">DSV</span>
     <span class="resource-card-icon">
-      <n-spin :show="operating" size="small">
+      <n-spin :show="operating" :size="18" :rotate="false">
+        <template #icon><OrbitalLoader size="sm" tone="inherit" /></template>
         <slot />
       </n-spin>
     </span>

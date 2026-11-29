@@ -3,14 +3,24 @@ import * as forumBindings from '../../wailsjs/go/forum/ForumService'
 import {forum as forumModels} from '../../wailsjs/go/models'
 import {accountSessionKey, resetAccountSession, verifiedAccountSession} from '../pages/services/account'
 import type {
+  ForumAuthorProfile,
   ForumCategory,
+  ForumCoverAction,
+  ForumLocalDraftDetail,
+  ForumLocalDraftSummary,
+  ForumMyOverview,
+  ForumMyPostDetail,
+  ForumMyPostFilterStatus,
+  ForumMyPostSummary,
   ForumPage,
   ForumPostDetail,
+  ForumPostSort,
   ForumPostSummary,
   ForumReply,
   ForumReportTargetType,
   ForumResource,
   ForumSelectedLocalFile,
+  ForumUpdatePostResult,
   PendingForumModTarget,
 } from '../types/forum'
 
@@ -34,6 +44,7 @@ const errorLabels: Record<string, string> = {
   quotaExceeded: '当前账号托管文件已超过 2 GiB 容量上限。',
   alreadyHandled: '该举报已处理。',
   conflict: '请求标识已用于其他内容，或目标状态已变化。',
+  rateLimited: '操作过于频繁，请稍后再试。',
   unavailable: '论坛服务暂不可用，请稍后重试。',
   unsupported: '当前服务器暂未提供社区论坛功能。',
   timeout: '请求超时，请稍后重试。已填写的内容和所选文件会保留。',
@@ -100,6 +111,27 @@ export function buildForumMediaUrl(resourceId: number): string {
     : `/__dsbox/forum/media/${resourceId}`
 }
 
+// 说明：将服务端返回的个人主页封面路径（含可选 v 版本查询串）映射为经 Wails AssetServer 鉴权代理的地址。
+// 边界：空串表示未设置自定义封面，返回空串交由界面回退默认渐变；附带会话代次防止切号读取旧图。
+export function buildForumAuthorBannerUrl(authorId: number, bannerPath?: string): string {
+  const rawBanner = bannerPath?.trim() ?? ''
+  if (!authorId || authorId <= 0 || !rawBanner) return ''
+  const params = new URLSearchParams()
+  try {
+    const parsed = new URL(rawBanner, 'http://local.invalid')
+    const version = parsed.searchParams.get('v')?.trim() ?? ''
+    if (version) params.set('v', version)
+  } catch {
+    // 非标准查询串时省略版本号，交由服务端读取该作者当前生效封面
+  }
+  const rawGen = String(verifiedAccountSession.value?.generation ?? '').trim()
+  if (rawGen && rawGen !== '0') {
+    params.set('g', rawGen)
+  }
+  const query = params.toString()
+  return query ? `/__dsbox/forum/author-banner/${authorId}?${query}` : `/__dsbox/forum/author-banner/${authorId}`
+}
+
 // 说明：生成用于发帖和带图回复重试幂等的 UUID v4。
 export function createForumRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -119,13 +151,93 @@ export async function fetchForumCategories(force = false): Promise<ForumCategory
   ) as Promise<ForumCategory[]>
 }
 
-/** 读取指定论坛分类和页码，将刷新意图随分页参数交给 Go 层。 */
+export interface FetchForumPostsInput {
+  categoryId?: number
+  authorId?: number
+  keyword?: string
+  sort?: ForumPostSort
+  page: number
+  pageSize: number
+  force?: boolean
+}
+
+/** 读取公开帖子分页列表，支持按分类、作者、关键词及排序条件筛选。 */
 export async function fetchForumPosts(
-  input: Omit<forumModels.PostListRequest, 'sessionKey'>,
+  input: FetchForumPostsInput,
 ): Promise<ForumPage<ForumPostSummary>> {
   return runSessionCall('Posts', (sessionKey) =>
-    forumBindings.Posts(forumModels.PostListRequest.createFrom({...input, sessionKey})),
+    forumBindings.Posts(forumModels.PostListRequest.createFrom({
+      categoryId: input.categoryId ?? 0,
+      authorId: input.authorId ?? 0,
+      keyword: input.keyword ?? '',
+      sort: input.sort ?? '',
+      page: input.page,
+      pageSize: input.pageSize,
+      force: Boolean(input.force),
+      sessionKey,
+    })),
   ) as Promise<ForumPage<ForumPostSummary>>
+}
+
+/** 读取作者公开主页资料与创作统计。 */
+export async function fetchForumAuthorProfile(authorId: number, force = false): Promise<ForumAuthorProfile> {
+  return runSessionCall('AuthorProfile', (sessionKey) =>
+    forumBindings.AuthorProfile(forumModels.AuthorProfileRequest.createFrom({sessionKey, authorId, force})),
+  ) as Promise<ForumAuthorProfile>
+}
+
+/** 上传或替换当前登录作者的个人主页封面图片，返回最新封面路径。 */
+export async function uploadForumMyBanner(fileName: string, contentBase64: string): Promise<{banner: string}> {
+  return runSessionCall('UploadMyBanner', (sessionKey) =>
+    forumBindings.UploadMyBanner(forumModels.UploadMyBannerRequest.createFrom({
+      sessionKey,
+      fileName,
+      contentBase64,
+    })),
+  )
+}
+
+/** 移除当前登录作者的个人主页封面，恢复默认背景。 */
+export async function deleteForumMyBanner(): Promise<{banner: string}> {
+  return runSessionCall('DeleteMyBanner', (sessionKey) =>
+    forumBindings.DeleteMyBanner(forumModels.SessionRequest.createFrom({sessionKey, force: true})),
+  )
+}
+
+export interface FetchForumMyPostsInput {
+  status?: ForumMyPostFilterStatus
+  keyword?: string
+  page: number
+  pageSize: number
+  force?: boolean
+}
+
+/** 读取当前登录作者的「我的帖子」分页列表。 */
+export async function fetchForumMyPosts(input: FetchForumMyPostsInput): Promise<ForumPage<ForumMyPostSummary>> {
+  return runSessionCall('MyPosts', (sessionKey) =>
+    forumBindings.MyPosts(forumModels.MyPostListRequest.createFrom({
+      sessionKey,
+      status: input.status ?? 'all',
+      keyword: input.keyword ?? '',
+      page: input.page,
+      pageSize: input.pageSize,
+      force: Boolean(input.force),
+    })),
+  ) as Promise<ForumPage<ForumMyPostSummary>>
+}
+
+/** 读取作者私有帖子完整详情，用于编辑回填及待审/驳回/下架帖私读。 */
+export async function fetchForumMyPostDetail(postId: number, force = false): Promise<ForumMyPostDetail> {
+  return runSessionCall('MyPostDetail', (sessionKey) =>
+    forumBindings.MyPostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force})),
+  ) as Promise<ForumMyPostDetail>
+}
+
+/** 读取当前登录作者的托管配额与各状态帖子统计。 */
+export async function fetchForumMyOverview(force = false): Promise<ForumMyOverview> {
+  return runSessionCall('MyOverview', (sessionKey) =>
+    forumBindings.MyOverview(forumModels.SessionRequest.createFrom({sessionKey, force})),
+  ) as Promise<ForumMyOverview>
 }
 
 /** 读取帖子详情，刷新资源状态时跳过 Go 层已保存的结果。 */
@@ -148,6 +260,7 @@ export function fetchForumPublicationReview(id: string): Promise<forumModels.Pub
 }
 
 export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number; replyId: number} | null>(null)
+export const forumAuthorTarget = shallowRef<{sessionKey: string; authorId: number} | null>(null)
 
 export interface PublishForumPostPayload {
   coverJpeg?: string
@@ -181,6 +294,101 @@ export async function publishForumPost(payload: PublishForumPostPayload): Promis
       saveFilePath: payload.saveFilePath || '',
       media: payload.media ?? [],
     })),
+  )
+}
+
+export interface UpdateForumPostPayload {
+  postId: number
+  requestId: string
+  categoryId: number
+  title: string
+  body: string
+  bodyFormat?: 'markdown' | 'plain'
+  coverAction: ForumCoverAction
+  coverJpeg?: string
+  blueprint?: {name: string; blueprintCode: string}
+  blueprintFilePath?: string
+  mod?: {namespace?: string; packageName?: string; version?: string; url?: string}
+  modFilePath?: string
+  saveFilePath?: string
+  keepResourceIds?: number[]
+  media?: Array<{slot: string; path: string}>
+}
+
+/** 提交帖子编辑或审核驳回后的重新提交，支持封面三态及已有远端资源无损保留。 */
+export async function updateForumPost(payload: UpdateForumPostPayload): Promise<ForumUpdatePostResult> {
+  return runSessionCall('UpdatePost', (sessionKey) =>
+    forumBindings.UpdatePost(forumModels.UpdatePostRequest.createFrom({
+      sessionKey,
+      postId: payload.postId,
+      requestId: payload.requestId,
+      categoryId: payload.categoryId,
+      title: payload.title,
+      body: payload.body,
+      bodyFormat: payload.bodyFormat || 'markdown',
+      coverAction: payload.coverAction,
+      coverJpeg: payload.coverJpeg || '',
+      blueprint: payload.blueprint,
+      blueprintFilePath: payload.blueprintFilePath || '',
+      mod: payload.mod,
+      modFilePath: payload.modFilePath || '',
+      saveFilePath: payload.saveFilePath || '',
+      keepResourceIds: payload.keepResourceIds ?? [],
+      media: payload.media ?? [],
+    })),
+  ) as Promise<ForumUpdatePostResult>
+}
+
+/** 永久删除当前登录作者的帖子并释放对应托管空间。 */
+export async function deleteForumPost(postId: number): Promise<{id: number}> {
+  return runSessionCall('DeletePost', (sessionKey) =>
+    forumBindings.DeletePost(forumModels.DeletePostRequest.createFrom({sessionKey, postId})),
+  )
+}
+
+// =============== 本地 SQLite 草稿箱 ===============
+// 说明：草稿仅保存在本地设备 SQLite 中，按当前服务器与登录账号隔离；不计入远端托管空间。
+
+export async function listForumLocalDrafts(): Promise<ForumLocalDraftSummary[]> {
+  return runSessionCall('ListLocalDrafts', (sessionKey) =>
+    forumBindings.ListLocalDrafts(forumModels.SessionRequest.createFrom({sessionKey, force: true})),
+  ) as Promise<ForumLocalDraftSummary[]>
+}
+
+export async function getForumLocalDraft(id: number): Promise<ForumLocalDraftDetail> {
+  return runSessionCall('GetLocalDraft', (sessionKey) =>
+    forumBindings.GetLocalDraft(forumModels.LocalDraftIDRequest.createFrom({sessionKey, id})),
+  ) as Promise<ForumLocalDraftDetail>
+}
+
+export interface SaveForumLocalDraftPayload {
+  id?: number
+  categoryId: number
+  title: string
+  body: string
+  coverJpeg?: string
+  bindingsJson: string
+  resourceSummary: string
+}
+
+export async function saveForumLocalDraft(payload: SaveForumLocalDraftPayload): Promise<ForumLocalDraftSummary> {
+  return runSessionCall('SaveLocalDraft', (sessionKey) =>
+    forumBindings.SaveLocalDraft(forumModels.SaveLocalDraftRequest.createFrom({
+      sessionKey,
+      id: payload.id ?? 0,
+      categoryId: payload.categoryId,
+      title: payload.title,
+      body: payload.body,
+      coverJpeg: payload.coverJpeg || '',
+      bindingsJson: payload.bindingsJson,
+      resourceSummary: payload.resourceSummary,
+    })),
+  ) as Promise<ForumLocalDraftSummary>
+}
+
+export async function deleteForumLocalDraft(id: number): Promise<void> {
+  await runSessionCall('DeleteLocalDraft', (sessionKey) =>
+    forumBindings.DeleteLocalDraft(forumModels.LocalDraftIDRequest.createFrom({sessionKey, id})),
   )
 }
 

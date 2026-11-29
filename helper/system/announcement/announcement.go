@@ -49,6 +49,11 @@ type NoticeSession struct {
 	historyCancel context.CancelFunc
 	// selectedHistory 仅由当前页用户选择建立，不能从任意ID构造。
 	selectedHistory *historySelection
+	// detailSequence、detailCtx、detailCancel、selectedDetail 独立维护按ID直达公告详情的查询与确认绑定。
+	detailSequence uint64
+	detailCtx      context.Context
+	detailCancel   context.CancelFunc
+	selectedDetail *historySelection
 }
 
 // historySelection 职责：记录当前页用户选择的版本；使用：详情确认；边界：过期或已读条目不得首次确认。
@@ -93,6 +98,9 @@ func CaptureSessionID() (string, error) {
 		if existing.historyCancel != nil {
 			existing.historyCancel()
 		}
+		if existing.detailCancel != nil {
+			existing.detailCancel()
+		}
 		delete(sessions.values, previous)
 	}
 	sessions.values[id] = s
@@ -116,6 +124,10 @@ func sessionByID(id string) *NoticeSession {
 	if s.selectedHistory != nil {
 		selection := *s.selectedHistory
 		copy.selectedHistory = &selection
+	}
+	if s.selectedDetail != nil {
+		selection := *s.selectedDetail
+		copy.selectedDetail = &selection
 	}
 	return &copy
 }
@@ -209,9 +221,15 @@ func noticeRequestFailure(err error) error {
 			var data struct {
 				Reason string `json:"reason"`
 			}
-			if detail.Code == 7 && json.Unmarshal(detail.Data, &data) == nil &&
-				(data.Reason == "revisionChanged" || data.Reason == "announcementUnavailable") {
-				return fail(data.Reason, "公告内容已变化或失效，请重新检查最新公告")
+			if detail.Code == 7 && json.Unmarshal(detail.Data, &data) == nil {
+				switch data.Reason {
+				case "announcementUnavailable":
+					return fail("announcementUnavailable", "公告不存在或已失效")
+				case "revisionChanged":
+					return fail("revisionChanged", "公告内容已更新，请查看最新版本后再确认")
+				case "invalid":
+					return fail("invalid", "公告请求参数无效")
+				}
 			}
 		}
 	}
@@ -279,26 +297,48 @@ func MarkRead(ctx context.Context, sessionID, id string, revision int64) (*MarkR
 	if err != nil {
 		return nil, err
 	}
-	if !bindReadReceipt(sessionID, session, receipt, false) {
+	if !bindReadReceipt(sessionID, session, receipt, receiptModeLatest) {
 		return nil, fail("stale", "公告查询已被替换")
 	}
 	return receipt, nil
 }
 
+// receiptBindMode 标识回执同步对应的展示通道。
+// 职责：区分启动最新弹窗、历史分页详情与按ID直达详情三种确认绑定。
+// 使用：MarkRead、MarkHistoryRead、MarkDetailRead 传入 bindReadReceipt。
+// 边界：仅用于包内状态核对。
+type receiptBindMode uint8
+
+const (
+	// receiptModeLatest 职责：标识启动最新未读公告确认；使用：MarkRead；边界：核对 querySequence/itemID/revision。
+	receiptModeLatest receiptBindMode = iota
+	// receiptModeHistory 职责：标识消息中心历史公告确认；使用：MarkHistoryRead；边界：核对 historySequence/selectedHistory。
+	receiptModeHistory
+	// receiptModeDetail 职责：标识按ID直达公告确认；使用：MarkDetailRead；边界：核对 detailSequence/selectedDetail。
+	receiptModeDetail
+)
+
 // bindReadReceipt 职责：在同一版本绑定内接纳已校验回执并同步缓存状态；使用：手动确认成功后；边界：旧分页或旧查询不得修改新状态。
-func bindReadReceipt(sessionID string, snapshot *NoticeSession, receipt *MarkReadDTO, history bool) bool {
+func bindReadReceipt(sessionID string, snapshot *NoticeSession, receipt *MarkReadDTO, mode receiptBindMode) bool {
 	sessions.Lock()
 	defer sessions.Unlock()
 	current := sessions.values[sessionID]
 	if current == nil || current.scope != snapshot.scope || current.scope.Context.Err() != nil {
 		return false
 	}
-	if history {
+	switch mode {
+	case receiptModeHistory:
 		if current.historySequence != snapshot.historySequence || current.selectedHistory == nil || current.selectedHistory.id != receipt.ID || current.selectedHistory.revision != receipt.Revision {
 			return false
 		}
-	} else if current.querySequence != snapshot.querySequence || current.itemID != receipt.ID || current.revision != receipt.Revision {
-		return false
+	case receiptModeDetail:
+		if current.detailSequence != snapshot.detailSequence || current.selectedDetail == nil || current.selectedDetail.id != receipt.ID || current.selectedDetail.revision != receipt.Revision {
+			return false
+		}
+	default:
+		if current.querySequence != snapshot.querySequence || current.itemID != receipt.ID || current.revision != receipt.Revision {
+			return false
+		}
 	}
 	key := receipt.ID + ":" + fmt.Sprintf("%d", receipt.Revision)
 	if entry, ok := current.historyItems[key]; ok {
@@ -307,6 +347,9 @@ func bindReadReceipt(sessionID string, snapshot *NoticeSession, receipt *MarkRea
 	}
 	if current.selectedHistory != nil && current.selectedHistory.id == receipt.ID && current.selectedHistory.revision == receipt.Revision {
 		current.selectedHistory.read = true
+	}
+	if current.selectedDetail != nil && current.selectedDetail.id == receipt.ID && current.selectedDetail.revision == receipt.Revision {
+		current.selectedDetail.read = true
 	}
 	return true
 }

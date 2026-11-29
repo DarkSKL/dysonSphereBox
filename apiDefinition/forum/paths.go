@@ -8,12 +8,24 @@ package forum
 const (
 	// PathCategories 查询启用的论坛分类列表。
 	PathCategories = "/client/forum/categories"
-	// PathPosts 分页查询可见帖子或发布新帖子。
+	// PathPosts 分页查询可见帖子（支持分类、作者、关键词与排序）或发布新帖子。
 	PathPosts = "/client/forum/posts"
-	// PathPostDetail 查询单篇帖子正文、资源块与可用资源。
+	// PathPostDetail 查询单篇帖子详情、提交编辑更新或删除帖子。
 	PathPostDetail = "/client/forum/posts/{{ID}}"
 	// PathPostReplies 分页查询或提交指定帖子的回复。
 	PathPostReplies = "/client/forum/posts/{{ID}}/replies"
+	// PathAuthorProfile 查询指定作者的公开档案与创作统计。
+	PathAuthorProfile = "/client/forum/authors/{{ID}}"
+	// PathAuthorBanner 经鉴权读取指定作者的个人主页封面原图（支持可选 v 版本查询串与 Range 请求）。
+	PathAuthorBanner = "/client/forum/authors/{{ID}}/banner"
+	// PathMyBanner 上传/替换（POST multipart）或移除（DELETE）当前登录作者的个人主页封面。
+	PathMyBanner = "/client/forum/my/banner"
+	// PathMyPosts 分页查询当前登录作者的全生命周期帖子列表。
+	PathMyPosts = "/client/forum/my/posts"
+	// PathMyPostDetail 查询当前登录作者单篇帖子（含待审、驳回与隐藏）的私有详情。
+	PathMyPostDetail = "/client/forum/my/posts/{{ID}}"
+	// PathMyOverview 查询当前登录作者的托管空间配额与各状态帖子计数。
+	PathMyOverview = "/client/forum/my/overview"
 	// PathPublicationReview 职责：查询作者可见的审核详情；使用：审核通知带审核记录 ID 调用；边界：相对于应用服务器前缀。
 	PathPublicationReview = "/client/forum/reviews/{{ID}}"
 	// PathReports 提交对帖子、回复或资源的举报。
@@ -22,15 +34,15 @@ const (
 	PathResource = "/client/forum/resources/{{ID}}"
 	// PathResourceDownload 经鉴权下载托管蓝图、模组或存档文件。
 	PathResourceDownload = "/client/forum/resources/{{ID}}/download"
-	// PathResourceContent 经鉴权读取正文图片或支持 Range 的 MP4 视频。
+	// PathResourceContent 经鉴权读取正文图片或支持 Range 的 MP4 视频（对帖子作者放行私有状态媒体）。
 	PathResourceContent = "/client/forum/resources/{{ID}}/content"
 )
 
 // IDPathParams 描述仅包含单个正整数资源标识的路径模板参数。
 // 职责：为 utils.ResolveAPIPath 提供与 {{ID}} 匹配的导出字段。
-// 使用：解析帖子详情、回复列表、资源查询、下载与媒体路径时传入。
+// 使用：解析帖子详情、作者档案、回复列表、资源查询、下载与媒体路径时传入。
 // 边界：调用方需先校验 ID 大于 0。
 type IDPathParams struct {
-	// ID 职责：保存帖子或资源的正整数 ID；使用：替换路径模板中的 {{ID}}；边界：必须为正整数。
+	// ID 职责：保存帖子、作者或资源的正整数 ID；使用：替换路径模板中的 {{ID}}；边界：必须为正整数。
 	ID uint
 }

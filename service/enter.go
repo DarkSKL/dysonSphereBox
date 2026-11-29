@@ -5,6 +5,7 @@ package service
 // 边界：只负责服务实例注册，不执行业务流程、不访问数据库、不生成前端绑定文件。
 
 import (
+	"DysonSphereBox/service/community"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
 	"DysonSphereBox/service/feedback"
@@ -39,6 +40,8 @@ type ServiceGroup struct {
 	FeedbackServiceGroup feedback.ServiceGroup
 	// ForumServiceGroup 职责：聚合社区论坛的桥接与资源导入服务；使用：根注册器；边界：注册时不访问服务器。
 	ForumServiceGroup forum.ServiceGroup
+	// CommunityServiceGroup 职责：聚合社区首页轮播桥接服务；使用：根注册器；边界：注册时不访问服务器。
+	CommunityServiceGroup community.ServiceGroup
 }
 
 // RegisterServices 返回需要绑定到 Wails 的全部服务实例。
@@ -56,5 +59,6 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.FactoryServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
+	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	return services
 }

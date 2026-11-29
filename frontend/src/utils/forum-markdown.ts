@@ -213,13 +213,34 @@ export function buildForumPreviewSegments(markdown: string, bindings: ForumDraft
   return segments
 }
 
+export function isNumericResourceSlot(slot: string): boolean {
+  return /^\d+$/.test(slot)
+}
+
 export function isSlotBound(slot: string, bindings: ForumDraftBindings): boolean {
   if (slot === 'video') return Boolean(bindings.video)
   if (slot === 'blueprint') return Boolean(bindings.blueprint)
   if (slot === 'mod') return Boolean(bindings.mod)
   if (slot === 'save') return Boolean(bindings.save)
   if (/^image[1-8]$/.test(slot)) return Boolean(bindings.images[slot])
+  if (isNumericResourceSlot(slot)) return Boolean(bindings.remote?.[slot])
   return false
+}
+
+export function isTakenDownSlot(slot: string, bindings: ForumDraftBindings): boolean {
+  return isNumericResourceSlot(slot) && Boolean(bindings.takenDown?.[slot])
+}
+
+/** 生成用于本地草稿箱展示的简短中文资源摘要。 */
+export function summarizeDraftResources(bindings: ForumDraftBindings): string {
+  const parts: string[] = []
+  const imgCount = Object.keys(bindings.images).length
+  if (imgCount > 0) parts.push(`${imgCount} 张图片`)
+  if (bindings.video) parts.push('1 个视频')
+  if (bindings.blueprint) parts.push('1 份蓝图')
+  if (bindings.mod) parts.push('1 个模组')
+  if (bindings.save) parts.push('1 份存档')
+  return parts.join('、')
 }
 
 // 说明：提取正文中实际生效的（非代码块内）资源标签键列表，用于发布前核对资源与正文标签的一致性。

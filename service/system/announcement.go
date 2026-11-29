@@ -56,6 +56,22 @@ func (service *AnnouncementService) MarkHistoryRead(sessionID, id string, revisi
 	return announcementHelper.MarkHistoryRead(context.Background(), sessionID, id, revision)
 }
 
+// GetDetail 按公告ID查询单条当前有效公告详情。
+// 职责：为社区轮播公告直达等入口提供单条有效公告读取与版本绑定。
+// 使用：前端点击轮播公告条目或收到 revisionChanged 重拉新版本时调用。
+// 边界：仅返回当前有效已发布公告，读取不产生已读副作用；失效时返回 announcementUnavailable。
+func (service *AnnouncementService) GetDetail(sessionID, id string) (*announcementHelper.NoticeDetailDTO, error) {
+	return announcementHelper.GetDetail(context.Background(), sessionID, id)
+}
+
+// MarkDetailRead 提交按ID打开公告详情的手动确认。
+// 职责：按当前直达句柄与版本调用服务端首次已读接口并同步本地状态。
+// 使用：用户在直达公告弹窗正文真实可见后点击「已查阅」时调用。
+// 边界：过期和已读公告不能重复首次确认；关闭或渲染本身不提交。
+func (service *AnnouncementService) MarkDetailRead(sessionID, id string, revision int64) (*announcementHelper.MarkReadDTO, error) {
+	return announcementHelper.MarkDetailRead(context.Background(), sessionID, id, revision)
+}
+
 // MarkRead提交用户手动已查阅。
 // 职责：按原句柄和版本发送幂等确认。
 // 使用：正文真实可见后按钮点击调用。

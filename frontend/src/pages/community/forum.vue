@@ -1,31 +1,44 @@
 <script setup lang="ts">
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Flag,
   Image as ImageIcon,
   MessageSquare,
+  Pencil,
   PenSquare,
   RefreshCw,
   RotateCcw,
   Send,
+  Trash2,
 } from '@lucide/vue'
 import {computed, onDeactivated, ref, watch, watchPostEffect} from 'vue'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
+import ForumAuthorView from '../../components/forum/forum-author-view.vue'
 import ForumBodyRenderer from '../../components/forum/forum-body-renderer.vue'
-import ForumCoverPicker from '../../components/forum/forum-cover-picker.vue'
-import {buildForumMediaUrl} from '../../services/forum'
 import ForumEditor from '../../components/forum/forum-editor.vue'
+import ForumMyPostsView from '../../components/forum/forum-my-posts-view.vue'
+import ForumPostEditorView from '../../components/forum/forum-post-editor-view.vue'
 import ForumReportModal from '../../components/forum/forum-report-modal.vue'
 import PageTransition from '../../components/layout/page-transition.vue'
 import {useForumState} from '../../composables/forum/useForumState'
-import type {ForumCategory} from '../../types/forum'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../services/account'
+import {serverAddressReady, serverEffectiveAddress} from '../services/server'
+import {buildForumMediaUrl} from '../../services/forum'
+import type {ForumCategory, ForumMyPostSummary} from '../../types/forum'
+import {formatFileSize} from '../../utils/format'
 
 definePage({meta: {layout: 'main', title: '论坛', keepAlive: true}})
 
 const forum = useForumState()
 const {
   viewMode,
+  backButtonLabel,
   isAuthenticated,
+  isOwnPostDetail,
+  isOwnAuthorProfile,
+  hasRejectedPosts,
   categories,
   enabledCategories,
   selectedCategoryId,
@@ -37,6 +50,7 @@ const {
   postsError,
   currentPostId,
   postDetail,
+  detailPrivateMeta,
   detailLoading,
   detailError,
   replies,
@@ -46,6 +60,31 @@ const {
   repliesLoading,
   repliesError,
   focusedReplyId,
+  authorProfile,
+  authorProfileLoading,
+  authorProfileError,
+  authorPosts,
+  authorPostsTotal,
+  authorPostsPage,
+  authorPostsPageSize,
+  authorPostsLoading,
+  authorPostsError,
+  authorSearch,
+  authorSort,
+  authorBannerMutating,
+  mySection,
+  myStatus,
+  mySearch,
+  myPosts,
+  myPostsTotal,
+  myPostsPage,
+  myPostsPageSize,
+  myPostsLoading,
+  myPostsError,
+  myOverview,
+  deletingPostId,
+  localDrafts,
+  localDraftsLoading,
   postDraft,
   replyDraft,
   busyResourceAction,
@@ -54,17 +93,73 @@ const {
   reportSubmitting,
 } = forum
 
-const categorySelectOptions = computed(() =>
-  enabledCategories.value.map((item) => ({
-    label: item.name,
-    value: item.id,
-  })),
-)
+// =============== 顶层视图导航与头像解析 ===============
+const showSubNav = computed(() => viewMode.value === 'list' || viewMode.value === 'author' || viewMode.value === 'mine')
+const detailDeleteConfirmOpen = ref(false)
 
-const titleCharCount = computed(() => Array.from(postDraft.title || '').length)
+function resolveUserAvatar(raw?: string): string {
+  if (!raw) return defaultAvatarUrl
+  return resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value) || defaultAvatarUrl
+}
+
+function handleAvatarError(event: Event): void {
+  const img = event.currentTarget as HTMLImageElement | null
+  if (img && img.src !== defaultAvatarUrl) {
+    img.src = defaultAvatarUrl
+  }
+}
+
+function openAuthor(authorId?: number): void {
+  if (!authorId || authorId <= 0) return
+  void forum.openAuthorProfile(authorId)
+}
+
+function openMyPostItem(item: ForumMyPostSummary): void {
+  if (item.status === 'published') {
+    void forum.openPostDetail(item.id)
+  } else {
+    void forum.openPrivatePostDetail(item.id)
+  }
+}
+
+async function confirmDeleteCurrentDetail(): Promise<void> {
+  const targetId = postDetail.value?.id
+  detailDeleteConfirmOpen.value = false
+  if (targetId) {
+    await forum.deleteMyPost(targetId)
+  }
+}
+
+async function handleUploadAuthorBanner(payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): Promise<void> {
+  const ok = await forum.uploadMyProfileBanner(payload.fileName, payload.contentBase64)
+  payload.done(ok)
+}
+
+const privateStatusCopy = computed(() => {
+  const meta = detailPrivateMeta.value
+  if (!meta) return null
+  if (meta.status === 'pending') {
+    return {
+      tone: 'is-pending',
+      title: '该帖子正在审核中',
+      desc: '审核通过前仅你本人可见，可继续修改内容或等待审核完成。',
+    }
+  }
+  if (meta.status === 'rejected') {
+    return {
+      tone: 'is-rejected',
+      title: '审核未通过',
+      desc: meta.reviewReason || '请根据审核建议修改帖子内容后重新提交。',
+    }
+  }
+  return {
+    tone: 'is-hidden',
+    title: '该帖子已被版务隐藏',
+    desc: meta.moderationReason || '目前仅你本人可查看原内容，暂不可编辑，如有需要可自行删除。',
+  }
+})
 
 // =============== 分类色彩标识映射 ===============
-// 说明：按服务端动态分类 code 或排序稳定映射瑞士网格左侧竖标色彩，仅复用项目内置语义 Token，日间克制、夜间通透。
 const categoryTonePalette = ['tone-brand', 'tone-emerald', 'tone-gold', 'tone-muted'] as const
 
 function categoryToneClass(category?: ForumCategory | null): string {
@@ -79,7 +174,6 @@ function categoryToneClass(category?: ForumCategory | null): string {
 }
 
 // =============== 时间与计数格式化 ===============
-// 说明：列表行采用紧凑自适应时间（当天仅展示时分，跨天展示月日时分，跨年补全年份），详情与 title 保留完整时间。
 function formatDateTime(raw: string): string {
   if (!raw) return '—'
   const date = new Date(raw)
@@ -116,7 +210,6 @@ function formatReplyCount(count: number): string {
 }
 
 // =============== 详情页滚动与右下角悬浮控制 ===============
-// 说明：监听详情滚动容器位置，超过阈值后展示「回到顶部」悬浮按钮；切帖或离开详情时重置滚动位置。
 const detailScrollRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
 const articleHeader = ref<HTMLElement | null>(null)
@@ -150,6 +243,7 @@ function jumpToReplies(): void {
 
 watch([viewMode, currentPostId], () => {
   showBackToTop.value = false
+  detailDeleteConfirmOpen.value = false
   if (detailScrollRef.value) {
     detailScrollRef.value.scrollTop = 0
   }
@@ -166,472 +260,610 @@ watchPostEffect(() => {
 
 onDeactivated(() => {
   reportModalOpen.value = false
+  detailDeleteConfirmOpen.value = false
 })
 </script>
 
 <template>
-  <!-- ~ 社区论坛页面（瑞士网格编年栏） -->
-  <!-- * 说明：无外层实心面板框、无冗余顶部标题，直接浮于宇宙星云之上；以单行分类命令轨开场，三列对称排版呈现帖子列表 -->
-  <!-- * 交互：点击分类横线切换板块，悬停帖子行触发 .ds-bracket-hover 括角生长，详情与发帖均采用居中无框沉浸画布 -->
-  <!-- * 边界：依赖已验证账号会话；未登录时仅展示居中提示状态，不发起远端请求 -->
+  <!-- ~ 社区论坛主容器 -->
+  <!-- * 说明：承接广场列表、帖子阅读/私读、作者主页、我的帖子与草稿箱管理、发帖与编辑重提五大视图 -->
+  <!-- * 交互：顶栏提供「论坛 / 我的帖子 / 我的主页」直达切换；列表与详情所有作者署名均可点击进入作者主页 -->
+  <!-- * 边界：未验证账号会话时仅显示登录提示态；退出登录自动销毁受限视图并清空本地草稿内存引用 -->
   <section class="forum-view-host" aria-label="社区论坛">
     <div v-if="!isAuthenticated" class="forum-page">
       <div class="forum-empty-gate">
         <h2>登录后进入社区论坛</h2>
-        <p>点击左侧栏头像登录戴森球盒子账号，即可浏览讨论、分享蓝图与模组，或参与交流。</p>
+        <p>点击左侧栏头像登录戴森球盒子账号，即可浏览讨论、分享蓝图与模组，或管理你的创作内容。</p>
       </div>
     </div>
 
-    <!-- ~ 论坛视图过渡 -->
-    <!-- * 说明：论坛列表、阅读与发帖使用独立视图，分类筛选和分页在当前视图内更新。 -->
-    <!-- * 边界：会话失效时直接卸载受限视图。 -->
-    <PageTransition v-else>
-      <!-- ~ 视图一：瑞士网格编年列表 -->
-      <div v-if="viewMode === 'list'" key="list" class="forum-page">
-        <header class="forum-command-rail">
-          <nav class="category-tabs" role="tablist" aria-label="论坛分类">
-            <button
-              type="button"
-              role="tab"
-              class="category-tab"
-              :class="{'is-active': selectedCategoryId === 0}"
-              :aria-selected="selectedCategoryId === 0"
-              @click="forum.selectCategory(0)"
-            >
-              <span>全部</span>
-            </button>
-            <button
-              v-for="cat in categories"
-              :key="cat.id"
-              type="button"
-              role="tab"
-              class="category-tab"
-              :class="{'is-active': selectedCategoryId === cat.id}"
-              :aria-selected="selectedCategoryId === cat.id"
-              @click="forum.selectCategory(cat.id)"
-            >
-              <span>{{ cat.name }}</span>
-            </button>
-          </nav>
-
-          <div class="rail-actions">
-            <n-tooltip>
-              <template #trigger>
-                <n-button class="rail-icon-btn" :loading="postsLoading" aria-label="刷新帖子列表" @click="forum.refreshList()">
-                  <template #icon><RefreshCw :size="15" /></template>
-                </n-button>
-              </template>
-              刷新列表
-            </n-tooltip>
-            <n-button type="primary" @click="forum.openCompose()">
-              <template #icon><PenSquare :size="15" /></template>
-              发布帖子
-            </n-button>
-          </div>
-        </header>
-
-        <div class="chronicle-stage">
-          <div v-if="postsError" class="forum-state-box is-error">
-            <p>{{ postsError }}</p>
-            <n-button size="small" secondary @click="forum.refreshList()">重新加载</n-button>
-          </div>
-
-          <div v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
-            <div v-for="index in 5" :key="index" class="chronicle-row is-skeleton">
-              <div class="row-cover"><n-skeleton width="100%" height="100%" /></div>
-              <div class="row-left">
-                <n-skeleton width="56px" height="14px" />
-                <n-skeleton width="76px" height="11px" />
-              </div>
-              <div class="row-center">
-                <n-skeleton width="62%" height="18px" />
-                <n-skeleton width="22%" height="12px" />
-              </div>
-              <div class="row-right">
-                <n-skeleton width="32px" height="20px" />
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="posts.length === 0" class="forum-state-box is-empty">
-            <h3>当前分类下还没有讨论</h3>
-            <p>发布第一篇帖子，支持在正文中原位嵌入截图、MP4 演示、蓝图、Thunderstore 模组与主存档。</p>
-            <n-button type="primary" secondary @click="forum.openCompose()">
-              <template #icon><PenSquare :size="15" /></template>
-              发布第一篇帖子
-            </n-button>
-          </div>
-
-          <ul v-else class="chronicle-list">
-            <li
-              v-for="item in posts"
-              :key="item.id"
-              class="chronicle-row ds-bracket-hover"
-              tabindex="0"
-              @click="forum.openPostDetail(item.id)"
-              @keydown.enter.prevent="forum.openPostDetail(item.id)"
-            >
-              <div class="row-cover" aria-hidden="true">
-                <ImageIcon :size="20" :stroke-width="1.5" />
-                <img
-                  v-if="item.coverResourceId"
-                  :key="buildForumMediaUrl(item.coverResourceId)"
-                  :src="buildForumMediaUrl(item.coverResourceId)"
-                  alt=""
-                  loading="lazy"
-                  @error="($event.currentTarget as HTMLImageElement).hidden = true"
-                />
-              </div>
-              <div class="row-left">
-                <span class="cat-tag">
-                  <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
-                  <span class="cat-name">{{ item.category?.name || '未分类' }}</span>
-                </span>
-                <time class="row-time type-mono" :title="formatDateTime(item.createdAt)">
-                  {{ formatChronicleTime(item.createdAt) }}
-                </time>
-              </div>
-
-              <div class="row-center">
-                <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
-                <div class="row-sub">
-                  <span class="row-inline-cat">
-                    <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
-                    {{ item.category?.name || '未分类' }}
-                  </span>
-                  <span class="row-author">{{ item.authorName }}</span>
-                  <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
-                </div>
-              </div>
-              <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
-                <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
-                  {{ formatReplyCount(item.replyCount) }}
-                </span>
-                <span class="reply-unit">回复</span>
-              </div>
-            </li>
-          </ul>
-
-          <footer v-if="postsTotal > postsPageSize" class="chronicle-pager">
-            <n-pagination
-              :page="postsPage"
-              :page-size="postsPageSize"
-              :item-count="postsTotal"
-              @update:page="forum.changePostsPage"
-            />
-          </footer>
+    <div v-else class="forum-page">
+      <!-- ~ 论坛顶部轻导航栏 -->
+      <!-- * 说明：在列表、作者主页与我的帖子之间提供轻量切换，有审核未通过帖子时在「我的帖子」展示红点提醒 -->
+      <nav v-if="showSubNav" class="forum-subnav" aria-label="社区板块导航">
+        <div class="subnav-tabs">
+          <button
+            type="button"
+            class="subnav-tab"
+            :class="{'is-active': viewMode === 'list'}"
+            @click="forum.openList(false)"
+          >
+            论坛广场
+          </button>
+          <button
+            type="button"
+            class="subnav-tab"
+            :class="{'is-active': viewMode === 'mine'}"
+            @click="forum.openMyPosts()"
+          >
+            <span>我的帖子</span>
+            <i v-if="hasRejectedPosts" class="subnav-dot" aria-label="有审核未通过的帖子" />
+          </button>
+          <button
+            type="button"
+            class="subnav-tab"
+            :class="{'is-active': viewMode === 'author' && isOwnAuthorProfile}"
+            @click="forum.openSelfProfile()"
+          >
+            我的主页
+          </button>
         </div>
-      </div>
+      </nav>
 
-      <!-- ~ 视图二：无框居中长文阅读与回复 -->
-      <div v-else-if="viewMode === 'detail'" key="detail" class="forum-page">
-        <div ref="detailScrollRef" class="editorial-scroll" @scroll.passive="handleDetailScroll">
-          <div class="editorial-container">
-            <div v-if="detailError && !postDetail" class="forum-state-box is-error">
-              <p>{{ detailError }}</p>
-              <n-button size="small" secondary @click="forum.backToList(true)">返回列表</n-button>
+      <PageTransition>
+        <!-- ~ 视图一：论坛广场列表 -->
+        <div v-if="viewMode === 'list'" key="list" class="forum-stage-view">
+          <header class="forum-command-rail">
+            <nav class="category-tabs" role="tablist" aria-label="论坛分类">
+              <button
+                type="button"
+                role="tab"
+                class="category-tab"
+                :class="{'is-active': selectedCategoryId === 0}"
+                :aria-selected="selectedCategoryId === 0"
+                @click="forum.selectCategory(0)"
+              >
+                <span>全部</span>
+              </button>
+              <button
+                v-for="cat in categories"
+                :key="cat.id"
+                type="button"
+                role="tab"
+                class="category-tab"
+                :class="{'is-active': selectedCategoryId === cat.id}"
+                :aria-selected="selectedCategoryId === cat.id"
+                @click="forum.selectCategory(cat.id)"
+              >
+                <span>{{ cat.name }}</span>
+              </button>
+            </nav>
+
+            <div class="rail-actions">
+              <n-tooltip>
+                <template #trigger>
+                  <n-button class="rail-icon-btn" :loading="postsLoading" aria-label="刷新帖子列表" @click="forum.refreshList()">
+                    <template #icon><RefreshCw :size="15" /></template>
+                  </n-button>
+                </template>
+                刷新列表
+              </n-tooltip>
+              <n-button type="primary" @click="forum.openCompose()">
+                <template #icon><PenSquare :size="15" /></template>
+                发布帖子
+              </n-button>
+            </div>
+          </header>
+
+          <div class="chronicle-stage">
+            <div v-if="postsError" class="forum-state-box is-error">
+              <p>{{ postsError }}</p>
+              <n-button size="small" secondary @click="forum.refreshList()">重新加载</n-button>
             </div>
 
-            <div v-else-if="detailLoading && !postDetail" class="editorial-loading">
-              <n-skeleton width="24%" height="14px" />
-              <n-skeleton width="78%" height="28px" />
-              <n-skeleton text :repeat="5" />
-            </div>
-
-            <template v-else-if="postDetail">
-              <header ref="articleHeader" class="article-header">
-                <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
-                <div class="article-category">
-                  <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
-                  {{ postDetail.category?.name || '未分类' }}
-                  <n-tag v-if="postDetail.category && !postDetail.category.enabled" size="small" type="warning">原分类已停用</n-tag>
+            <div v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
+              <div v-for="index in 5" :key="index" class="chronicle-row is-skeleton">
+                <div class="row-cover"><n-skeleton width="100%" height="100%" /></div>
+                <div class="row-left">
+                  <n-skeleton width="56px" height="14px" />
+                  <n-skeleton width="76px" height="11px" />
                 </div>
-                <h1 class="article-title">{{ postDetail.title }}</h1>
-
-                <div class="article-meta">
-                  <span class="meta-author">{{ postDetail.authorName }}</span>
-                  <span class="meta-sep" aria-hidden="true">·</span>
-                  <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
-                  <button type="button" class="reading-replies" @click="jumpToReplies">
-                    <MessageSquare :size="15" aria-hidden="true" />
-                    <span>{{ postDetail.replyCount }} 条回复</span>
-                  </button>
+                <div class="row-center">
+                  <n-skeleton width="62%" height="18px" />
+                  <n-skeleton width="22%" height="12px" />
                 </div>
-              </header>
-              <!-- 吸顶层保持零占位，让切换和回滚不会改变正文位置。 -->
-              <div class="reading-bar-slot">
-                <Transition name="reading-bar">
-                  <div v-if="titlePinned" class="reading-bar">
-                    <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
-                    <span class="reading-title" :title="postDetail.title">{{ postDetail.title }}</span>
-                    <span class="reading-author">{{ postDetail.authorName }}</span>
-                    <button type="button" class="reading-replies" aria-label="跳至全部回复" @click="jumpToReplies">
-                      <MessageSquare :size="15" aria-hidden="true" />
-                      <span>{{ postDetail.replyCount }} 条回复</span>
-                    </button>
-                  </div>
-                </Transition>
+                <div class="row-right">
+                  <n-skeleton width="32px" height="20px" />
+                </div>
               </div>
-              <article class="editorial-article" :aria-label="postDetail.title">
-                <div class="article-body">
-                  <ForumBodyRenderer
-                    :body="postDetail.body"
-                    :body-format="postDetail.bodyFormat"
-                    :body-blocks="postDetail.bodyBlocks"
-                    :resources="postDetail.resources"
-                    :busy-action="busyResourceAction"
-                    @copy-blueprint="forum.handleCopyBlueprint"
-                    @import-blueprint="forum.handleImportBlueprint"
-                    @import-save="forum.handleImportSave"
-                    @import-mod="forum.handleImportMod"
-                    @open-thunderstore="forum.handleOpenThunderstore"
-                    @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+            </div>
+
+            <div v-else-if="posts.length === 0" class="forum-state-box is-empty">
+              <h3>当前分类下还没有讨论</h3>
+              <p>发布第一篇帖子，支持在正文中插入截图、视频、蓝图、模组与主存档。</p>
+              <n-button type="primary" secondary @click="forum.openCompose()">
+                <template #icon><PenSquare :size="15" /></template>
+                发布第一篇帖子
+              </n-button>
+            </div>
+
+            <ul v-else class="chronicle-list">
+              <li
+                v-for="item in posts"
+                :key="item.id"
+                class="chronicle-row ds-bracket-hover"
+                tabindex="0"
+                @click="forum.openPostDetail(item.id)"
+                @keydown.enter.prevent="forum.openPostDetail(item.id)"
+              >
+                <div class="row-cover" aria-hidden="true">
+                  <ImageIcon :size="20" :stroke-width="1.5" />
+                  <img
+                    v-if="item.coverResourceId"
+                    :key="buildForumMediaUrl(item.coverResourceId)"
+                    :src="buildForumMediaUrl(item.coverResourceId)"
+                    alt=""
+                    loading="lazy"
+                    @error="($event.currentTarget as HTMLImageElement).hidden = true"
                   />
                 </div>
-              </article>
-
-              <section class="editorial-replies" aria-label="回复列表">
-                <div class="section-rule-head">
-                  <h2 ref="repliesHeading" tabindex="-1">全部回复</h2>
-                  <span class="section-count type-display">{{ formatReplyCount(repliesTotal) }}</span>
+                <div class="row-left">
+                  <span class="cat-tag">
+                    <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
+                    <span class="cat-name">{{ item.category?.name || '未分类' }}</span>
+                  </span>
+                  <time class="row-time type-mono" :title="formatDateTime(item.createdAt)">
+                    {{ formatChronicleTime(item.createdAt) }}
+                  </time>
                 </div>
 
-                <div v-if="repliesError" class="forum-state-box is-error">
-                  <p>{{ repliesError }}</p>
-                  <n-button size="small" secondary @click="forum.loadReplies()">重试</n-button>
+                <div class="row-center">
+                  <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                  <p v-if="item.excerpt" class="row-excerpt">{{ item.excerpt }}</p>
+                  <div class="row-sub">
+                    <span class="row-inline-cat">
+                      <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
+                      {{ item.category?.name || '未分类' }}
+                    </span>
+                    <button
+                      type="button"
+                      class="author-link-inline"
+                      @click.stop="openAuthor(item.authorId)"
+                    >
+                      <img
+                        class="mini-avatar"
+                        :src="resolveUserAvatar(item.authorAvatar)"
+                        alt=""
+                        loading="lazy"
+                        @error="handleAvatarError"
+                      />
+                      <span>{{ item.authorName }}</span>
+                    </button>
+                    <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
+                  </div>
+                </div>
+                <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
+                  <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
+                    {{ formatReplyCount(item.replyCount) }}
+                  </span>
+                  <span class="reply-unit">回复</span>
+                </div>
+              </li>
+            </ul>
+
+            <footer v-if="postsTotal > postsPageSize" class="chronicle-pager">
+              <n-pagination
+                :page="postsPage"
+                :page-size="postsPageSize"
+                :item-count="postsTotal"
+                @update:page="forum.changePostsPage"
+              />
+            </footer>
+          </div>
+        </div>
+
+        <!-- ~ 视图二：无框居中长文阅读与作者私读 -->
+        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-view">
+          <div ref="detailScrollRef" class="editorial-scroll" @scroll.passive="handleDetailScroll">
+            <div class="editorial-container">
+              <div v-if="detailError && !postDetail" class="forum-state-box is-error">
+                <p>{{ detailError }}</p>
+                <n-button size="small" secondary @click="forum.goBack(true)">{{ backButtonLabel }}</n-button>
+              </div>
+
+              <div v-else-if="detailLoading && !postDetail" class="editorial-loading">
+                <n-skeleton width="24%" height="14px" />
+                <n-skeleton width="78%" height="28px" />
+                <n-skeleton text :repeat="5" />
+              </div>
+
+              <template v-else-if="postDetail">
+                <!-- 非公开状态私读横幅（审核中 / 未通过 / 已下架） -->
+                <div v-if="privateStatusCopy && detailPrivateMeta" class="private-status-banner" :class="privateStatusCopy.tone">
+                  <AlertCircle :size="16" class="private-status-icon" aria-hidden="true" />
+                  <div class="private-status-text">
+                    <strong>{{ privateStatusCopy.title }}</strong>
+                    <p>{{ privateStatusCopy.desc }}</p>
+                  </div>
+                  <div class="private-status-actions">
+                    <n-button
+                      v-if="detailPrivateMeta.canEdit"
+                      size="small"
+                      type="primary"
+                      @click="forum.openEditPost(postDetail.id)"
+                    >
+                      {{ detailPrivateMeta.status === 'rejected' ? '修改并重提' : '修改内容' }}
+                    </n-button>
+                    <n-button
+                      v-if="detailPrivateMeta.canDelete"
+                      size="small"
+                      secondary
+                      type="error"
+                      :loading="deletingPostId === postDetail.id"
+                      @click="detailDeleteConfirmOpen = true"
+                    >
+                      删除
+                    </n-button>
+                  </div>
                 </div>
 
-                <div v-else-if="repliesLoading && replies.length === 0" class="replies-hint">
-                  正在加载回复…
-                </div>
+                <header ref="articleHeader" class="article-header">
+                  <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
+                  <div class="article-category">
+                    <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
+                    {{ postDetail.category?.name || '未分类' }}
+                    <n-tag v-if="postDetail.category && !postDetail.category.enabled" size="small" type="warning">原分类已停用</n-tag>
+                  </div>
+                  <h1 class="article-title">{{ postDetail.title }}</h1>
 
-                <div v-else-if="replies.length === 0" class="replies-hint">
-                  暂无回复，在下方写下第一条讨论。
-                </div>
+                  <div class="article-meta">
+                    <button type="button" class="author-link-inline is-article" @click="openAuthor(postDetail.authorId)">
+                      <img
+                        class="mini-avatar is-md"
+                        :src="resolveUserAvatar(postDetail.authorAvatar)"
+                        alt=""
+                        @error="handleAvatarError"
+                      />
+                      <span class="meta-author">{{ postDetail.authorName }}</span>
+                    </button>
+                    <span class="meta-sep" aria-hidden="true">·</span>
+                    <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
 
-                <ul v-else class="reply-stream">
-                  <li v-for="reply in replies" :key="reply.id" class="reply-entry" :data-reply-id="reply.id"
-                    :class="{'is-review-target': focusedReplyId === reply.id}" tabindex="-1"
-                  >
-                    <div class="reply-head">
-                      <div class="reply-author">
-                        <strong>{{ reply.authorName }}</strong>
-                        <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
-                      </div>
-                      <button
-                        type="button"
-                        class="reply-report-btn"
-                        @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
-                      >
-                        <Flag :size="12" />举报
+                    <div class="article-meta-right">
+                      <template v-if="isOwnPostDetail && !detailPrivateMeta">
+                        <button type="button" class="meta-action-btn" @click="forum.openEditPost(postDetail.id)">
+                          <Pencil :size="13" aria-hidden="true" />
+                          <span>编辑</span>
+                        </button>
+                        <button type="button" class="meta-action-btn is-danger" @click="detailDeleteConfirmOpen = true">
+                          <Trash2 :size="13" aria-hidden="true" />
+                          <span>删除</span>
+                        </button>
+                      </template>
+                      <button v-if="!detailPrivateMeta" type="button" class="reading-replies" @click="jumpToReplies">
+                        <MessageSquare :size="15" aria-hidden="true" />
+                        <span>{{ postDetail.replyCount }} 条回复</span>
                       </button>
                     </div>
-                    <div class="reply-body">
-                      <ForumBodyRenderer
-                        :body="reply.body"
-                        :body-format="reply.bodyFormat"
-                        :body-blocks="reply.bodyBlocks"
-                        :resources="reply.resources"
-                        :busy-action="busyResourceAction"
-                        @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
-                      />
+                  </div>
+                </header>
+
+                <!-- 吸顶层保持零占位，让切换和回滚不会改变正文位置。 -->
+                <div class="reading-bar-slot">
+                  <Transition name="reading-bar">
+                    <div v-if="titlePinned" class="reading-bar">
+                      <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
+                      <span class="reading-title" :title="postDetail.title">{{ postDetail.title }}</span>
+                      <button type="button" class="reading-author-btn" @click="openAuthor(postDetail.authorId)">
+                        {{ postDetail.authorName }}
+                      </button>
+                      <button v-if="!detailPrivateMeta" type="button" class="reading-replies" aria-label="跳至全部回复" @click="jumpToReplies">
+                        <MessageSquare :size="15" aria-hidden="true" />
+                        <span>{{ postDetail.replyCount }} 条回复</span>
+                      </button>
                     </div>
-                  </li>
-                </ul>
-
-                <footer v-if="repliesTotal > repliesPageSize" class="chronicle-pager">
-                  <n-pagination
-                    :page="repliesPage"
-                    :page-size="repliesPageSize"
-                    :item-count="repliesTotal"
-                    @update:page="forum.changeRepliesPage"
-                  />
-                </footer>
-              </section>
-
-              <section class="editorial-composer" aria-label="发表回复">
-                <div class="section-rule-head">
-                  <h2>发表回复</h2>
-                  <span v-if="replyDraft.lastError" class="composer-error">{{ replyDraft.lastError }}</span>
+                  </Transition>
                 </div>
 
-                <ForumEditor
-                  v-model="replyDraft.body"
-                  :bindings="replyDraft.bindings"
-                  mode="reply"
-                  :min-height="140"
-                  :disabled="replyDraft.submitting"
-                  placeholder="输入回复内容（支持 Markdown 与最多 4 张图片）…"
-                >
-                  <template #actions>
-                    <n-button secondary size="small" :disabled="replyDraft.submitting" @click="forum.resetReplyDraft()">
-                      <template #icon><RotateCcw :size="14" /></template>
-                      清空草稿
-                    </n-button>
-                    <n-button type="primary" size="small" :loading="replyDraft.submitting" @click="forum.submitReply()">
-                      <template #icon><Send :size="14" /></template>
-                      {{ replyDraft.lastError ? '重试发送' : '发送回复' }}
-                    </n-button>
-                  </template>
-                </ForumEditor>
-              </section>
-            </template>
-          </div>
-        </div>
+                <article class="editorial-article" :aria-label="postDetail.title">
+                  <div class="article-body">
+                    <ForumBodyRenderer
+                      :body="postDetail.body"
+                      :body-format="postDetail.bodyFormat"
+                      :body-blocks="postDetail.bodyBlocks"
+                      :resources="postDetail.resources"
+                      :busy-action="busyResourceAction"
+                      @copy-blueprint="forum.handleCopyBlueprint"
+                      @import-blueprint="forum.handleImportBlueprint"
+                      @import-save="forum.handleImportSave"
+                      @import-mod="forum.handleImportMod"
+                      @open-thunderstore="forum.handleOpenThunderstore"
+                      @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                    />
+                  </div>
+                </article>
 
-        <!-- ~ 详情页右下角悬浮操作坞 -->
-        <!-- * 说明：承接回到顶部、刷新帖子、举报帖子与返回列表操作，释放正文顶部空间 -->
-        <!-- * 交互：滚动超过 120px 后平滑浮现回到顶部按钮；悬停图标展示左侧提示并生长括角 -->
-        <aside class="detail-floating-dock" aria-label="帖子操作">
-          <Transition name="float-btn">
-            <n-tooltip v-if="showBackToTop" placement="left">
+                <!-- 非公开帖暂不展示回复区 -->
+                <div v-if="detailPrivateMeta" class="private-replies-note">
+                  帖子公开后将正常开放社区回复。
+                </div>
+
+                <template v-else>
+                  <section class="editorial-replies" aria-label="回复列表">
+                    <div class="section-rule-head">
+                      <h2 ref="repliesHeading" tabindex="-1">全部回复</h2>
+                      <span class="section-count type-display">{{ formatReplyCount(repliesTotal) }}</span>
+                    </div>
+
+                    <div v-if="repliesError" class="forum-state-box is-error">
+                      <p>{{ repliesError }}</p>
+                      <n-button size="small" secondary @click="forum.loadReplies()">重试</n-button>
+                    </div>
+
+                    <div v-else-if="repliesLoading && replies.length === 0" class="replies-hint">
+                      <OrbitalLoader size="sm" inline label="正在加载回复…" />
+                    </div>
+
+                    <div v-else-if="replies.length === 0" class="replies-hint">
+                      暂无回复，在下方写下第一条讨论。
+                    </div>
+
+                    <ul v-else class="reply-stream">
+                      <li
+                        v-for="reply in replies"
+                        :key="reply.id"
+                        class="reply-entry"
+                        :data-reply-id="reply.id"
+                        :class="{'is-review-target': focusedReplyId === reply.id}"
+                        tabindex="-1"
+                      >
+                        <div class="reply-head">
+                          <div class="reply-author">
+                            <button type="button" class="author-link-inline" @click="openAuthor(reply.authorId)">
+                              <img
+                                class="mini-avatar"
+                                :src="resolveUserAvatar(reply.authorAvatar)"
+                                alt=""
+                                loading="lazy"
+                                @error="handleAvatarError"
+                              />
+                              <strong>{{ reply.authorName }}</strong>
+                            </button>
+                            <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
+                          </div>
+                          <button
+                            type="button"
+                            class="reply-report-btn"
+                            @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
+                          >
+                            <Flag :size="12" />举报
+                          </button>
+                        </div>
+                        <div class="reply-body">
+                          <ForumBodyRenderer
+                            :body="reply.body"
+                            :body-format="reply.bodyFormat"
+                            :body-blocks="reply.bodyBlocks"
+                            :resources="reply.resources"
+                            :busy-action="busyResourceAction"
+                            @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                          />
+                        </div>
+                      </li>
+                    </ul>
+
+                    <footer v-if="repliesTotal > repliesPageSize" class="chronicle-pager">
+                      <n-pagination
+                        :page="repliesPage"
+                        :page-size="repliesPageSize"
+                        :item-count="repliesTotal"
+                        @update:page="forum.changeRepliesPage"
+                      />
+                    </footer>
+                  </section>
+
+                  <section class="editorial-composer" aria-label="发表回复">
+                    <div class="section-rule-head">
+                      <h2>发表回复</h2>
+                      <span v-if="replyDraft.lastError" class="composer-error">{{ replyDraft.lastError }}</span>
+                    </div>
+
+                    <ForumEditor
+                      v-model="replyDraft.body"
+                      :bindings="replyDraft.bindings"
+                      mode="reply"
+                      :min-height="140"
+                      :disabled="replyDraft.submitting"
+                      placeholder="输入回复内容（支持 Markdown 与最多 4 张图片）…"
+                    >
+                      <template #actions>
+                        <n-button secondary size="small" :disabled="replyDraft.submitting" @click="forum.resetReplyDraft()">
+                          <template #icon><RotateCcw :size="14" /></template>
+                          清空草稿
+                        </n-button>
+                        <n-button type="primary" size="small" :loading="replyDraft.submitting" @click="forum.submitReply()">
+                          <template #icon><Send :size="14" /></template>
+                          {{ replyDraft.lastError ? '重试发送' : '发送回复' }}
+                        </n-button>
+                      </template>
+                    </ForumEditor>
+                  </section>
+                </template>
+              </template>
+            </div>
+          </div>
+
+          <!-- ~ 详情页右下角悬浮操作坞 -->
+          <aside class="detail-floating-dock" aria-label="帖子操作">
+            <Transition name="float-btn">
+              <n-tooltip v-if="showBackToTop" placement="left">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="floating-icon-btn ds-bracket-hover"
+                    aria-label="回到顶部"
+                    @click="scrollDetailToTop"
+                  >
+                    <ArrowUp :size="16" />
+                  </button>
+                </template>
+                回到顶部
+              </n-tooltip>
+            </Transition>
+
+            <n-tooltip placement="left">
               <template #trigger>
                 <button
                   type="button"
                   class="floating-icon-btn ds-bracket-hover"
-                  aria-label="回到顶部"
-                  @click="scrollDetailToTop"
+                  :class="{'is-spinning': detailLoading || repliesLoading}"
+                  :disabled="detailLoading || repliesLoading"
+                  aria-label="刷新帖子"
+                  @click="forum.refreshCurrentDetail()"
                 >
-                  <ArrowUp :size="16" />
+                  <RefreshCw :size="15" />
                 </button>
               </template>
-              回到顶部
+              刷新帖子
             </n-tooltip>
-          </Transition>
 
-          <n-tooltip placement="left">
-            <template #trigger>
-              <button
-                type="button"
-                class="floating-icon-btn ds-bracket-hover"
-                :class="{'is-spinning': detailLoading || repliesLoading}"
-                :disabled="detailLoading || repliesLoading"
-                aria-label="刷新帖子"
-                @click="forum.openPostDetail(currentPostId)"
-              >
-                <RefreshCw :size="15" />
-              </button>
-            </template>
-            刷新帖子
-          </n-tooltip>
-
-          <n-tooltip v-if="postDetail" placement="left">
-            <template #trigger>
-              <button
-                type="button"
-                class="floating-icon-btn is-danger ds-bracket-hover"
-                aria-label="举报帖子"
-                @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
-              >
-                <Flag :size="15" />
-              </button>
-            </template>
-            举报帖子
-          </n-tooltip>
-
-          <n-tooltip placement="left">
-            <template #trigger>
-              <button
-                type="button"
-                class="floating-icon-btn ds-bracket-hover"
-                aria-label="返回列表"
-                @click="forum.backToList(false)"
-              >
-                <ArrowLeft :size="16" />
-              </button>
-            </template>
-            返回列表
-          </n-tooltip>
-        </aside>
-      </div>
-
-      <!-- ~ 视图三：无框居中发帖画布 -->
-      <div v-else key="compose" class="forum-page">
-        <div class="editorial-scroll">
-          <div class="editorial-container is-compose">
-            <header class="editorial-topbar">
-              <n-button secondary size="small" :disabled="postDraft.submitting" @click="forum.backToList(false)">
-                <template #icon><ArrowLeft :size="15" /></template>
-                返回列表
-              </n-button>
-
-              <div class="rail-actions">
-                <n-button secondary size="small" :disabled="postDraft.submitting" @click="forum.resetPostDraft()">
-                  <template #icon><RotateCcw :size="14" /></template>
-                  清空草稿
-                </n-button>
-                <n-button type="primary" size="small" :disabled="postDraft.croppingCover" :loading="postDraft.submitting" @click="forum.submitPost()">
-                  <template #icon><Send :size="14" /></template>
-                  {{ postDraft.lastError ? '重试发布' : '发布帖子' }}
-                </n-button>
-              </div>
-            </header>
-
-            <div v-if="postDraft.lastError" class="compose-error-banner" role="alert">
-              发布失败：{{ postDraft.lastError }}（已为你保留原稿、已选文件和同一请求标识，可直接点击「重试发布」。）
-            </div>
-
-            <div class="compose-category-row">
-              <span class="compose-field-label">板块</span>
-              <div v-if="enabledCategories.length <= 8" class="compose-cat-chips" role="radiogroup" aria-label="选择发帖板块">
+            <n-tooltip v-if="postDetail && isOwnPostDetail && (!detailPrivateMeta || detailPrivateMeta.canEdit)" placement="left">
+              <template #trigger>
                 <button
-                  v-for="cat in enabledCategories"
-                  :key="cat.id"
                   type="button"
-                  role="radio"
-                  class="compose-cat-chip ds-bracket-hover"
-                  :class="{'is-selected': postDraft.categoryId === cat.id}"
-                  :aria-checked="postDraft.categoryId === cat.id"
-                  :disabled="postDraft.submitting"
-                  @click="postDraft.categoryId = cat.id"
+                  class="floating-icon-btn ds-bracket-hover"
+                  aria-label="编辑帖子"
+                  @click="forum.openEditPost(postDetail.id)"
                 >
-                  <i class="cat-bar-mark" :class="categoryToneClass(cat)" aria-hidden="true" />
-                  <span>{{ cat.name }}</span>
+                  <Pencil :size="15" />
                 </button>
-              </div>
-              <div v-else class="compose-cat-select">
-                <n-select
-                  v-model:value="postDraft.categoryId"
-                  :options="categorySelectOptions"
-                  placeholder="选择分类"
-                  :disabled="postDraft.submitting"
-                />
-              </div>
-            </div>
+              </template>
+              编辑帖子
+            </n-tooltip>
 
-            <div class="compose-title-wrap">
-              <input
-                v-model="postDraft.title"
-                type="text"
-                class="compose-title-input"
-                maxlength="120"
-                placeholder="输入帖子标题…"
-                :disabled="postDraft.submitting"
-                aria-label="帖子标题"
-              />
-              <span class="compose-title-count type-mono" :class="{'is-over': titleCharCount > 120}">
-                {{ titleCharCount }} / 120
-              </span>
-            </div>
+            <n-tooltip v-if="postDetail && isOwnPostDetail" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn is-danger ds-bracket-hover"
+                  aria-label="删除帖子"
+                  @click="detailDeleteConfirmOpen = true"
+                >
+                  <Trash2 :size="15" />
+                </button>
+              </template>
+              删除帖子
+            </n-tooltip>
 
-            <ForumCoverPicker
-              :key="postDraft.requestId"
-              v-model="postDraft.coverJpeg"
-              :disabled="postDraft.submitting"
-              @editing="postDraft.croppingCover = $event"
-            />
-            <ForumEditor
-              v-model="postDraft.body"
-              :bindings="postDraft.bindings"
-              mode="post"
-              :min-height="320"
-              :disabled="postDraft.submitting"
-              placeholder="使用所见即所得写作，或点击工具栏在光标处插入图片、MP4、蓝图、模组或存档…"
-            />
-          </div>
+            <n-tooltip v-else-if="postDetail && !detailPrivateMeta" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn is-danger ds-bracket-hover"
+                  aria-label="举报帖子"
+                  @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
+                >
+                  <Flag :size="15" />
+                </button>
+              </template>
+              举报帖子
+            </n-tooltip>
+
+            <n-tooltip placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :aria-label="backButtonLabel"
+                  @click="forum.goBack(false)"
+                >
+                  <ArrowLeft :size="16" />
+                </button>
+              </template>
+              {{ backButtonLabel }}
+            </n-tooltip>
+          </aside>
         </div>
-      </div>
-    </PageTransition>
+
+        <!-- ~ 视图三：作者主页（知乎风格双栏，无分类标签，支持搜索与排序） -->
+        <div v-else-if="viewMode === 'author'" key="author" class="forum-stage-view">
+          <ForumAuthorView
+            :profile="authorProfile"
+            :profile-loading="authorProfileLoading"
+            :profile-error="authorProfileError"
+            :posts="authorPosts"
+            :posts-total="authorPostsTotal"
+            :posts-page="authorPostsPage"
+            :posts-page-size="authorPostsPageSize"
+            :posts-loading="authorPostsLoading"
+            :posts-error="authorPostsError"
+            :search="authorSearch"
+            :sort="authorSort"
+            :is-self="isOwnAuthorProfile"
+            :overview="myOverview"
+            :local-drafts-count="localDrafts.length"
+            :back-label="backButtonLabel"
+            :banner-uploading="authorBannerMutating"
+            @back="forum.goBack(false)"
+            @retry-profile="forum.loadAuthorProfile(undefined, true)"
+            @retry-posts="forum.loadAuthorPosts(authorPostsPage, true)"
+            @update:search="forum.setAuthorSearch"
+            @update:sort="forum.setAuthorSort"
+            @change-page="forum.changeAuthorPostsPage"
+            @open-post="forum.openPostDetail($event)"
+            @open-manage="(status, section) => forum.openMyPosts(status, section)"
+            @open-compose="forum.openCompose()"
+            @upload-banner="handleUploadAuthorBanner"
+            @delete-banner="forum.deleteMyProfileBanner()"
+          />
+        </div>
+
+        <!-- ~ 视图四：我的帖子与本地草稿箱 -->
+        <div v-else-if="viewMode === 'mine'" key="mine" class="forum-stage-view">
+          <ForumMyPostsView
+            :section="mySection"
+            :status="myStatus"
+            :search="mySearch"
+            :posts="myPosts"
+            :posts-total="myPostsTotal"
+            :posts-page="myPostsPage"
+            :posts-page-size="myPostsPageSize"
+            :posts-loading="myPostsLoading"
+            :posts-error="myPostsError"
+            :overview="myOverview"
+            :deleting-post-id="deletingPostId"
+            :local-drafts="localDrafts"
+            :local-drafts-loading="localDraftsLoading"
+            @update:section="forum.setMySection"
+            @update:status="forum.setMyStatus"
+            @update:search="forum.setMySearch"
+            @change-page="forum.changeMyPostsPage"
+            @refresh="forum.openMyPosts(myStatus, mySection)"
+            @open-compose="forum.openCompose()"
+            @open-post="openMyPostItem"
+            @edit-post="forum.openEditPost($event)"
+            @delete-post="forum.deleteMyPost($event)"
+            @open-draft="forum.openLocalDraft($event)"
+            @delete-draft="forum.deleteDraft($event)"
+          />
+        </div>
+
+        <!-- ~ 视图五：知乎专栏风发帖与编辑画布 -->
+        <div v-else key="compose" class="forum-stage-view">
+          <ForumPostEditorView
+            :draft="postDraft"
+            :enabled-categories="enabledCategories"
+            :back-label="backButtonLabel"
+            @back="forum.goBack(false)"
+            @reset="forum.resetPostDraft()"
+            @save-draft="forum.saveCurrentDraft()"
+            @submit="forum.submitPost()"
+            @retry-load="forum.openEditPost(postDraft.editingPostId)"
+            @remove-plain-resource="forum.removePlainKeepResource($event)"
+          />
+        </div>
+      </PageTransition>
+    </div>
 
     <ForumReportModal
       v-model:show="reportModalOpen"
@@ -639,6 +871,30 @@ onDeactivated(() => {
       :submitting="reportSubmitting"
       @submit="forum.submitReport"
     />
+
+    <!-- 详情页删帖确认弹窗 -->
+    <n-modal
+      v-model:show="detailDeleteConfirmOpen"
+      preset="card"
+      title="确认删除帖子"
+      style="width: min(92vw, 430px);"
+    >
+      <div v-if="postDetail" class="detail-delete-body">
+        <p>确定要永久删除帖子<strong>「{{ postDetail.title }}」</strong>吗？</p>
+        <p class="detail-delete-note">
+          删除后内容无法恢复
+          <template v-if="postDetail.replyCount > 0">，该帖下的 {{ postDetail.replyCount }} 条回复也会一并移除</template>
+          <template v-if="detailPrivateMeta && detailPrivateMeta.storageBytes > 0">，并立即释放 {{ formatFileSize(detailPrivateMeta.storageBytes) }} 托管空间</template>
+          。
+        </p>
+      </div>
+      <template #footer>
+        <div class="detail-delete-footer">
+          <n-button secondary @click="detailDeleteConfirmOpen = false">取消</n-button>
+          <n-button type="error" :loading="Boolean(deletingPostId)" @click="confirmDeleteCurrentDetail">确认删除</n-button>
+        </div>
+      </template>
+    </n-modal>
   </section>
 </template>
 
@@ -647,7 +903,6 @@ onDeactivated(() => {
   height: 100%;
 }
 
-// 说明：整体遵循瑞士网格编年栏设计，去外层灰框、去顶部冗余标题，直接透出 MainLayout 宇宙星云与日间白昼画布。
 .forum-page {
   position: relative;
   display: flex;
@@ -656,8 +911,17 @@ onDeactivated(() => {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  padding: clamp(16px, 2vw, 28px) var(--ds-page-padding-x) 0;
+  padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
   color: var(--ds-text-primary);
+}
+
+.forum-stage-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .forum-empty-gate {
@@ -679,7 +943,61 @@ onDeactivated(() => {
   }
 }
 
-// =============== 单行分类命令轨（无冗余标题） ===============
+// =============== 顶部轻导航条（论坛广场 / 我的帖子 / 我的主页） ===============
+.forum-subnav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+.subnav-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 5px;
+  background: var(--ds-hover-bg);
+}
+
+.subnav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    background: var(--ds-bg-panel-elevated);
+    color: var(--ds-text-primary);
+    font-weight: 700;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+}
+
+.subnav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ds-error);
+}
+
+// =============== 单行分类命令轨 ===============
 .forum-command-rail {
   display: flex;
   align-items: flex-end;
@@ -744,14 +1062,9 @@ onDeactivated(() => {
   height: 34px;
   padding: 0;
   flex-shrink: 0;
-
-  &.is-sm {
-    width: 28px;
-    height: 28px;
-  }
 }
 
-// =============== 瑞士网格三列帖子流 ===============
+// =============== 广场帖子流 ===============
 .chronicle-stage {
   display: flex;
   flex-direction: column;
@@ -785,6 +1098,7 @@ onDeactivated(() => {
 
   &.is-skeleton {
     cursor: default;
+
     &:hover {
       background: transparent;
     }
@@ -855,13 +1169,19 @@ onDeactivated(() => {
   white-space: nowrap;
 }
 
-.article-cover { display: block; width: min(100%, 960px); aspect-ratio: 16 / 9; object-fit: cover; }
+.article-cover {
+  display: block;
+  width: min(100%, 960px);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+}
 
 .row-center {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .row-title {
@@ -875,12 +1195,59 @@ onDeactivated(() => {
   white-space: nowrap;
 }
 
+.row-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ds-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .row-sub {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 12.5px;
   color: var(--ds-text-muted);
+}
+
+.author-link-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px 1px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-brand);
+
+    .meta-author,
+    strong {
+      color: var(--ds-brand);
+    }
+  }
+}
+
+.mini-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--ds-bg-panel);
+
+  &.is-md {
+    width: 22px;
+    height: 22px;
+  }
 }
 
 .row-inline-cat,
@@ -950,8 +1317,7 @@ onDeactivated(() => {
   }
 }
 
-// =============== 无框居中长文阅读与发帖画布 ===============
-// 说明：阅读列宽按容器宽度自适应，在保持 600px 舒适最小阅读宽度的同时，宽屏下平滑扩展至 1240px。
+// =============== 详情阅读画布与私读横幅 ===============
 .editorial-scroll {
   flex: 1;
   min-height: 0;
@@ -969,13 +1335,70 @@ onDeactivated(() => {
   width: clamp(min(100%, 600px), 84%, 1240px);
   margin: 0 auto;
   padding: 4px 0 88px;
+}
 
-  &.is-compose {
-    width: clamp(min(100%, 600px), 86%, 1240px);
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+.private-status-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border-radius: 4px;
+  border-left: 3px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+
+  &.is-pending {
+    border-left-color: var(--ds-warning);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
   }
+
+  &.is-rejected {
+    border-left-color: var(--ds-error);
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
+
+  &.is-hidden {
+    border-left-color: var(--ds-text-muted);
+    color: var(--ds-text-secondary);
+  }
+}
+
+.private-status-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.private-status-text {
+  flex: 1;
+  min-width: 0;
+
+  strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+}
+
+.private-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.private-replies-note {
+  padding: 18px 0;
+  border-top: 1px solid var(--ds-border-subtle);
+  font-size: 13px;
+  color: var(--ds-text-muted);
 }
 
 // =============== 详情页右下角悬浮操作坞 ===============
@@ -1043,24 +1466,6 @@ onDeactivated(() => {
   transform: translateY(6px);
 }
 
-.editorial-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 12px;
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-
-  .rail-actions {
-    padding-bottom: 0;
-  }
-
-  .is-compose & {
-    margin-bottom: 2px;
-  }
-}
-
 .editorial-loading {
   display: flex;
   flex-direction: column;
@@ -1086,7 +1491,9 @@ onDeactivated(() => {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--ds-border-subtle);
 
-  .article-cover { margin-bottom: 18px; }
+  .article-cover {
+    margin-bottom: 18px;
+  }
 }
 
 // 阅读栏与回复区共享滚动容器，淡入时正文不重排。
@@ -1108,6 +1515,7 @@ onDeactivated(() => {
   border-radius: 6px;
   background: var(--ds-bg-panel-elevated);
   box-shadow: inset 0 1px rgb(255 255 255 / 8%), 0 4px 12px rgb(0 0 0 / 10%);
+
   .cat-bar-mark {
     width: 14px;
     height: 14px;
@@ -1122,43 +1530,77 @@ onDeactivated(() => {
   }
 }
 
-.reading-title, .reading-author {
+.reading-title,
+.reading-author-btn {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .reading-title {
   min-width: 0;
   font-weight: 600;
   font-size: 16px;
   color: var(--ds-text-primary);
 }
-.reading-author {
+
+.reading-author-btn {
   flex: none;
   max-width: 22%;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font: inherit;
   font-size: 12px;
   color: var(--ds-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ds-brand);
+  }
 }
+
 .reading-replies {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: none;
-  min-height: 32px;
-  margin-left: auto;
+  min-height: 30px;
   padding-inline: 8px;
+  border: none;
   border-radius: 4px;
+  background: transparent;
+  font: inherit;
   font-size: 13px;
   color: var(--ds-text-secondary);
-  &:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
-  &:focus-visible { outline: 2px solid var(--ds-brand); }
+  cursor: pointer;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+  }
 }
-.reading-bar-enter-active, .reading-bar-leave-active {
+
+.reading-bar-enter-active,
+.reading-bar-leave-active {
   transition: opacity 160ms ease-out, transform 160ms ease-out;
 }
-.reading-bar-enter-from, .reading-bar-leave-to { opacity: 0; transform: translateY(-4px); }
+
+.reading-bar-enter-from,
+.reading-bar-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .reading-bar-enter-active, .reading-bar-leave-active { transition: none; }
+  .reading-bar-enter-active,
+  .reading-bar-leave-active {
+    transition: none;
+  }
 }
 
 .article-title {
@@ -1178,6 +1620,39 @@ onDeactivated(() => {
   gap: 10px;
   font-size: 12.5px;
   color: var(--ds-text-muted);
+}
+
+.article-meta-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.meta-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-danger:hover {
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
 }
 
 .meta-author {
@@ -1202,7 +1677,11 @@ onDeactivated(() => {
 
 .editorial-replies h2 {
   scroll-margin-top: 58px;
-  &:focus-visible { outline: 1px solid var(--ds-brand); outline-offset: 4px; }
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 4px;
+  }
 }
 
 .editorial-composer {
@@ -1307,113 +1786,25 @@ onDeactivated(() => {
   color: var(--ds-error);
 }
 
-// =============== 发帖画布表单控件 ===============
-.compose-error-banner {
-  padding: 10px 14px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-error-border);
-  background: var(--ds-error-bg);
-  color: var(--ds-error);
-  font-size: 13px;
+.detail-delete-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+
+  p {
+    margin: 0;
+  }
 }
 
-.compose-category-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.compose-field-label {
+.detail-delete-note {
+  margin-top: 8px !important;
   font-size: 12.5px;
   color: var(--ds-text-muted);
-  flex-shrink: 0;
 }
 
-.compose-cat-chips {
+.detail-delete-footer {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.compose-cat-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-
-  &:hover:not(:disabled) {
-    background: var(--ds-hover-bg);
-    color: var(--ds-text-primary);
-  }
-
-  &.is-selected {
-    border-color: transparent;
-    background: var(--ds-active-bg);
-    color: var(--ds-text-primary);
-    font-weight: 600;
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.compose-cat-select {
-  width: 220px;
-}
-
-.compose-title-wrap {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  border-bottom: 1px solid var(--ds-border-default);
-  transition: border-color 160ms ease;
-
-  &:focus-within {
-    border-bottom-color: var(--ds-brand);
-  }
-}
-
-.compose-title-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-text-primary);
-  font: inherit;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.4;
-  padding: 6px 0 12px;
-  outline: none;
-
-  &::placeholder {
-    color: var(--ds-text-muted);
-    font-weight: 500;
-  }
-}
-
-.compose-title-count {
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-  flex-shrink: 0;
-
-  &.is-over {
-    color: var(--ds-error);
-    font-weight: 600;
-  }
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 // =============== 窄窗自适应 ===============
@@ -1424,8 +1815,15 @@ onDeactivated(() => {
 }
 
 @media (max-width: 760px) {
-  .reading-author { display: none; }
-  .reading-bar { gap: 8px; padding-inline-start: 12px; }
+  .reading-author-btn {
+    display: none;
+  }
+
+  .reading-bar {
+    gap: 8px;
+    padding-inline-start: 12px;
+  }
+
   .editorial-scroll {
     padding-inline: 0;
     padding-right: 48px;
@@ -1440,6 +1838,7 @@ onDeactivated(() => {
     width: 34px;
     height: 34px;
   }
+
   .forum-command-rail {
     flex-wrap: wrap;
     align-items: center;

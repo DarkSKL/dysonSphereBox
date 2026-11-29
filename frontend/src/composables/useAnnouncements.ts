@@ -2,11 +2,14 @@ import {computed, ref} from 'vue'
 import {BrowserOpenURL, WindowIsMinimised} from '../../wailsjs/runtime/runtime'
 import {
   captureAnnouncementSession,
+  fetchAnnouncementDetail,
   fetchAnnouncementHistory,
   fetchAnnouncementHistoryItem,
   fetchLatestAnnouncement,
+  markAnnouncementDetailRead,
   markAnnouncementHistoryRead,
   markAnnouncementRead,
+  parseAnnouncementFailure,
   type NoticeHistoryEntry,
   type NoticeItem,
 } from '../pages/services/announcement'
@@ -46,15 +49,27 @@ const historyDetailHtml = ref('')
 const historyDetailReady = ref(false)
 const historyDetailPending = ref(false)
 const historyDetailError = ref('')
+// =============== 按ID直达公告详情状态 ===============
+// 说明：服务社区首页轮播公告直达，独立于启动最新弹窗与消息中心历史分页，确认回执三端同步。
+const directDetail = ref<NoticeHistoryEntry | null>(null)
+const directDetailOpen = ref(false)
+const directDetailLoading = ref(false)
+const directDetailHtml = ref('')
+const directDetailReady = ref(false)
+const directDetailPending = ref(false)
+const directDetailError = ref('')
+const directDetailNotice = ref('')
 // 自动检查按账号作用域去重：只有成功取得最新公告结果后才记为该作用域已完成，失败允许聚焦或手动重试。
 let automaticScope = ''
 const presentedVersions = new Set<string>()
 let requestSequence = 0
 let historySequence = 0
 let historyDetailSequence = 0
+let directDetailSequence = 0
 let historyServerTime = 0
 let historyRequestStartedAt = 0
 let historyExpiresAtMono = 0
+let directExpiresAtMono = 0
 let expiresAtMono = 0
 // 说明：作用域同时包含后端已验证身份和前端当前服务器地址；身份切换、切服或 token 代次变化都会使旧结果失效。
 // 边界：尚未完成账号验证时返回空串，自动检查不得据此发起公告请求。
@@ -128,6 +143,18 @@ export function useAnnouncements() {
     historyDetailPending.value = false
     historyExpiresAtMono = 0
   }
+  const closeDirectDetail = (): void => {
+    directDetailSequence++
+    directDetailOpen.value = false
+    directDetailLoading.value = false
+    directDetail.value = null
+    directDetailHtml.value = ''
+    directDetailReady.value = false
+    directDetailError.value = ''
+    directDetailNotice.value = ''
+    directDetailPending.value = false
+    directExpiresAtMono = 0
+  }
   const resetSession = (): void => {
     requestSequence++
     historySequence++
@@ -150,6 +177,7 @@ export function useAnnouncements() {
     historyLoading.value = false
     historyError.value = ''
     closeHistoryDetail()
+    closeDirectDetail()
   }
   // Go 只绑定最近一次成功查询的页，失败查询也会撤销旧绑定。
   const queryHistoryPage = async (page: number, pageSize: number, sequence: number) => {
@@ -316,14 +344,119 @@ export function useAnnouncements() {
       if (sequence === requestSequence && currentScope() === scope) pending.value = false
     }
   }
+  const isDirectExpired = (): boolean => directExpiresAtMono <= performance.now()
+  // 按公告 ID 读取当前有效公告并弹出详情；目标已失效时关闭弹窗并把原因返回调用方，以便刷新轮播。
+  const openDirectDetail = async (
+    noticeId: string,
+    options: {noticeText?: string} = {},
+  ): Promise<{ok: boolean; reason?: string; message?: string}> => {
+    const scope = currentScope()
+    const cleanId = noticeId.trim()
+    if (!scope || !cleanId) {
+      return {ok: false, reason: 'invalid', message: '账号尚未验证或公告标识无效'}
+    }
+    const sequence = ++directDetailSequence
+    directDetailLoading.value = true
+    directDetailReady.value = false
+    directDetailError.value = ''
+    directDetailNotice.value = options.noticeText ?? ''
+    directDetailPending.value = false
+    try {
+      if (!sessionID.value) {
+        const session = await captureAnnouncementSession()
+        if (sequence !== directDetailSequence || scope !== currentScope()) return {ok: false, reason: 'stale'}
+        sessionID.value = session
+      }
+      const startedAt = performance.now()
+      const result = await fetchAnnouncementDetail(sessionID.value, cleanId)
+      if (sequence !== directDetailSequence || scope !== currentScope()) return {ok: false, reason: 'stale'}
+      const serverNow = Date.parse(result.serverTime)
+      if (!Number.isFinite(serverNow)) throw new Error('公告服务器时间无效')
+      const entry = result.item
+      if (entry.contentFormat !== 'html' && entry.contentFormat !== 'markdown') {
+        throw new Error('公告格式不受支持')
+      }
+      const configuredServer = serverEffectiveAddress.value || 'http://127.0.0.1:8888'
+      const rendered = renderAnnouncement(entry.contentFormat, entry.content, new URL(configuredServer).origin)
+      if (!rendered) throw new Error('公告正文无法显示。')
+      directExpiresAtMono = entry.endsAt
+        ? startedAt + (Date.parse(entry.endsAt) - serverNow)
+        : Number.POSITIVE_INFINITY
+      directDetail.value = entry
+      directDetailHtml.value = rendered
+      directDetailError.value = ''
+      directDetailOpen.value = true
+      return {ok: true}
+    } catch (cause) {
+      if (sequence !== directDetailSequence || scope !== currentScope()) return {ok: false, reason: 'stale'}
+      const failure = parseAnnouncementFailure(cause)
+      if (failure.kind === 'announcementUnavailable') {
+        closeDirectDetail()
+      } else {
+        directDetailError.value = failure.message
+      }
+      return {ok: false, reason: failure.kind, message: failure.message}
+    } finally {
+      if (sequence === directDetailSequence && scope === currentScope()) {
+        directDetailLoading.value = false
+      }
+    }
+  }
+  const verifyDirectVisible = async (element: HTMLElement | null): Promise<void> => {
+    const sequence = directDetailSequence
+    directDetailReady.value = false
+    if (!element || !directDetailOpen.value || !directDetailHtml.value || document.visibilityState !== 'visible') return
+    try { if (await WindowIsMinimised()) return } catch { return }
+    if (sequence !== directDetailSequence || !element.isConnected || document.visibilityState !== 'visible' || !directDetailOpen.value) return
+    const rect = element.getBoundingClientRect()
+    const visible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
+    const style = getComputedStyle(element)
+    if (!visible || style.visibility !== 'visible' || style.display === 'none' || document.querySelector('.driver-overlay, .driver-active-element')) return
+    element.querySelectorAll<HTMLImageElement>('img[data-announcement-src]').forEach((image) => image.src = image.dataset.announcementSrc ?? '')
+    directDetailReady.value = !isDirectExpired()
+  }
+  const acknowledgeDirect = async (): Promise<void> => {
+    const selected = directDetail.value
+    if (!selected || selected.read || !directDetailOpen.value || !directDetailReady.value || isDirectExpired() || document.visibilityState !== 'visible' || directDetailPending.value || !sessionID.value) return
+    const sequence = directDetailSequence
+    const scope = currentScope()
+    directDetailPending.value = true
+    directDetailError.value = ''
+    directDetailNotice.value = ''
+    try {
+      const receipt = await markAnnouncementDetailRead(sessionID.value, selected.id, selected.revision)
+      if (sequence === directDetailSequence && scope === currentScope() && receipt.id === selected.id && receipt.revision === selected.revision) {
+        applyReadReceipt(selected.id, selected.revision, receipt.firstReadAt)
+      }
+    } catch (cause) {
+      if (sequence !== directDetailSequence || scope !== currentScope()) return
+      const failure = parseAnnouncementFailure(cause)
+      if (failure.kind === 'revisionChanged') {
+        // 服务端版本已更新：重拉最新详情并等待用户手动确认。
+        directDetailPending.value = false
+        await openDirectDetail(selected.id, {noticeText: '公告内容已更新，请查看最新版本后再点击「已查阅」。'})
+        return
+      }
+      directDetailError.value = failure.message
+    } finally {
+      if (sequence === directDetailSequence && scope === currentScope()) {
+        directDetailPending.value = false
+      }
+    }
+  }
   const close = (): void => { open.value = false; ready.value = false }
-  // 最新弹窗与历史详情共享同一首次回执，避免徽标或已加载行残留未读状态。
+  // 最新弹窗、历史详情与按ID直达详情共享同一首次回执，避免任一入口残留未读状态。
   const applyReadReceipt = (id: string, revision: number, readAt: string): void => {
     const row = history.value.find((entry) => entry.id === id && entry.revision === revision)
     if (row) { row.read = true; row.readAt = readAt }
     if (historyDetail.value?.id === id && historyDetail.value.revision === revision) {
       historyDetail.value.read = true
       historyDetail.value.readAt = readAt
+    }
+    if (directDetail.value?.id === id && directDetail.value.revision === revision) {
+      directDetail.value.read = true
+      directDetail.value.readAt = readAt
+      directDetailNotice.value = ''
     }
     if (item.value?.id === id && item.value.revision === revision) {
       close()
@@ -339,5 +472,13 @@ export function useAnnouncements() {
     if (event instanceof MouseEvent && event.button > 1) return
     event.preventDefault(); event.stopPropagation(); void BrowserOpenURL(href)
   }
-  return {item, title, html, open, ready, pending, checking, error, hasUnread, check, acknowledge, close, openLink, markVisible, verifyVisible, resetSession, history, historyHasMore, historyMoreError, historyLoading, historyError, historyDetail, historyDetailOpen, historyDetailLoading, historyDetailHtml, historyDetailReady, historyDetailPending, historyDetailError, loadHistory, openHistoryDetail, closeHistoryDetail, acknowledgeHistory, verifyHistoryVisible, isHistoryExpired}
+  return {
+    item, title, html, open, ready, pending, checking, error, hasUnread, check, acknowledge, close, openLink,
+    markVisible, verifyVisible, resetSession,
+    history, historyHasMore, historyMoreError, historyLoading, historyError,
+    historyDetail, historyDetailOpen, historyDetailLoading, historyDetailHtml, historyDetailReady, historyDetailPending, historyDetailError,
+    loadHistory, openHistoryDetail, closeHistoryDetail, acknowledgeHistory, verifyHistoryVisible, isHistoryExpired,
+    directDetail, directDetailOpen, directDetailLoading, directDetailHtml, directDetailReady, directDetailPending, directDetailError, directDetailNotice,
+    openDirectDetail, closeDirectDetail, verifyDirectVisible, acknowledgeDirect, isDirectExpired,
+  }
 }

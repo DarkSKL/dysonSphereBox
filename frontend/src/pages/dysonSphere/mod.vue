@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {AlertCircle, CheckCircle2, Database, Languages, LoaderCircle, RefreshCw, Search} from '@lucide/vue'
+import {AlertCircle, CheckCircle2, Database, Languages, RefreshCw, Search} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {verifiedAccountSession} from '../services/account'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import ModPackCard from '../../components/dysonSphere/mod/pack-card.vue'
 import ModPackDialog from '../../components/dysonSphere/mod/pack-dialog.vue'
 import {useModPageState} from '../../composables/dysonSphere/useModPageState'
@@ -82,7 +83,7 @@ function toggleChinese(): void {
       <!-- * 边界：所有控件统一 34px 高度；宽度不足时先截断/隐藏 BepInEx 描述，极窄时搜索与按钮才换到下一行 -->
       <div class="mod-toolbar">
         <div class="mod-bepinex" :class="isBepInExInstalled ? 'is-ready' : 'is-missing'" role="status">
-          <LoaderCircle v-if="isCheckingBepInEx" :size="15" :stroke-width="1.9" class="mod-bepinex-icon is-spinning" />
+          <OrbitalLoader v-if="isCheckingBepInEx" size="xs" tone="inherit" class="mod-bepinex-icon" />
           <CheckCircle2 v-else-if="isBepInExInstalled" :size="15" :stroke-width="1.9" class="mod-bepinex-icon" />
           <AlertCircle v-else :size="15" :stroke-width="1.9" class="mod-bepinex-icon" />
           <span class="mod-bepinex-title">{{ bepinExStatusTitle }}</span>
@@ -217,7 +218,7 @@ function toggleChinese(): void {
           {{ isManualSource ? '暂时不支持手动导入' : (searchKeyword.trim() ? '没有找到匹配的模组。' : '暂无可用模组。') }}
         </div>
         <p v-else class="mod-list-tip" aria-live="polite">
-          <span v-if="isLoadingPackages">正在加载模组…</span>
+          <OrbitalLoader v-if="isLoadingPackages" size="xs" inline label="正在加载模组…" />
           <span v-else-if="packageLoadError">{{ packageLoadError }}</span>
           <span v-else-if="hasLoadedAllPackages">已经到底了。</span>
           <span v-else>继续向下滚动加载更多。</span>
@@ -328,10 +329,6 @@ function toggleChinese(): void {
 
 .mod-bepinex-icon {
   flex-shrink: 0;
-
-  &.is-spinning {
-    animation: mod-spin 1s linear infinite;
-  }
 }
 
 .mod-bepinex-title {
@@ -554,12 +551,6 @@ function toggleChinese(): void {
   color: var(--ds-text-muted);
   font-size: 13px;
   line-height: 1.7;
-}
-
-@keyframes mod-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @keyframes mod-pulse {

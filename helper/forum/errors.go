@@ -1,17 +1,20 @@
 package forum
 
 // 文件职责：映射社区论坛请求的机读错误原因与中文提示文案。
-// 使用：由 helper/forum 和 service/forum 构造错误，供前端按 reason 处理鉴权、重试和冲突分支。
+// 使用：由 helper/forum 和 service/forum 构造错误，供前端按 reason 处理鉴权、限频、重试和冲突分支。
 // 边界：固定对外错误外壳，不向前端透传未受控的底层诊断或服务端堆栈文本。
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // requestError 表示论坛桥接的稳定错误外壳，由 Wails 序列化为拒绝字符串。
 // 职责：向前端交付结构化的失败原因和可读中文提示。
 // 使用：failure 与 InvalidInput 构造，前端解析 JSON 后按 reason 分派提示。
 // 边界：不携带敏感令牌或本机堆栈。
 type requestError struct {
-	// Reason 职责：机读错误原因码；使用：前端区分登录过期、资源下架、冲突与可重试故障；边界：固定集合。
+	// Reason 职责：机读错误原因码；使用：前端区分登录过期、限频、资源下架、冲突与可重试故障；边界：固定集合。
 	Reason string `json:"reason"`
 	// Message 职责：可直接向用户展示的中文说明；使用：弹窗或提示条；边界：非空中文文本。
 	Message string `json:"message"`
@@ -50,6 +53,20 @@ func ImportFailure(reason, message string) error {
 	return failure(reason, message)
 }
 
+// rateLimitFailure 将服务端 HTTP 429 限频响应映射为带剩余秒数提示的结构化错误。
+// 职责：解析可选 retryAfterSeconds 并输出稳定中文限频文案。
+// 使用：forumRequestFailure 命中 HTTP 429 或业务码 rateLimited 时调用。
+// 边界：缺少合法秒数时回退通用限频提示，不清空用户草稿。
+func rateLimitFailure(raw json.RawMessage) error {
+	var data struct {
+		RetryAfterSeconds int `json:"retryAfterSeconds"`
+	}
+	if json.Unmarshal(raw, &data) == nil && data.RetryAfterSeconds > 0 {
+		return failure("rateLimited", fmt.Sprintf("操作过于频繁，请在 %d 秒后重试", data.RetryAfterSeconds))
+	}
+	return failure("rateLimited", "操作过于频繁，请稍后再试")
+}
+
 // businessFailure 把服务端论坛业务失败码与 reason 映射为稳定客户端错误。
 // 职责：对照服务端 failureMessages 还原清晰可控的用户提示。
 // 使用：DoJSON、DoMultipart 与下载失败分支解析 JSON 响应时调用。
@@ -79,6 +96,8 @@ func businessFailure(code int, raw json.RawMessage) error {
 				return failure("conflict", "请求标识已用于其他内容，或目标状态已变化")
 			case "unavailable":
 				return failure("unavailable", "论坛服务暂不可用，请稍后重试")
+			case "rateLimited":
+				return rateLimitFailure(raw)
 			}
 		}
 	}

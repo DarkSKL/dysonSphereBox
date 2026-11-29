@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {Compass, LoaderCircle, MessageSquarePlus, TriangleAlert} from '@lucide/vue'
+import {Compass, MessageSquarePlus, TriangleAlert} from '@lucide/vue'
 import {computed, ref} from 'vue'
+import OrbitalLoader from '../common/orbital-loader.vue'
 
 import {galaxyStatusContent, type GalaxyStatusKind} from '../../composables/feedback/galaxy-status'
 
@@ -40,7 +41,7 @@ defineExpose({focusPublish})
   <!-- * 边界：只占画布下方的一小条，不遮挡星图中心；窄屏下文字换行，按钮保持可点。 -->
   <div v-if="kind" ref="root" class="map-status" :class="['is-' + kind, {'is-center': kind === 'empty' || kind === 'loading'}]"
     :role="alert ? 'alert' : 'status'" :aria-live="alert ? 'assertive' : 'polite'">
-    <LoaderCircle v-if="kind === 'loading'" class="status-icon spin" :size="16" aria-hidden="true" />
+    <OrbitalLoader v-if="kind === 'loading'" class="status-icon" size="sm" />
     <TriangleAlert v-else-if="kind === 'error'" class="status-icon" :size="16" aria-hidden="true" />
     <Compass v-else-if="kind === 'selected-offscreen' || kind === 'offscreen' || kind === 'selected-grouped'" class="status-icon" :size="16" aria-hidden="true" />
     <MessageSquarePlus v-else class="status-icon" :size="16" aria-hidden="true" />
@@ -72,9 +73,6 @@ defineExpose({focusPublish})
 .status-text { min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .status-text strong { font-weight: 600; }
 .status-text span { color: var(--ds-text-secondary); }
-.spin { animation: map-status-spin 1.1s linear infinite; }
-@keyframes map-status-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 @media (max-width: 520px) {
   .map-status { flex-wrap: wrap; justify-content: center; text-align: center; }
   .status-text { align-items: center; }

@@ -35,6 +35,7 @@ var ProbeAPI = &api.ApiDesc{
 var (
 	LatestNoticeAPI   = noticeAPI("notice.getLatestUnread", "查询最新未读公告", http.MethodGet, APIURLClientNoticeGetLatestUnread)
 	NoticeHistoryAPI  = noticeAPI("notice.history", "查询公告历史", http.MethodGet, APIURLClientNoticeGetHistory)
+	NoticeDetailAPI   = noticeAPI("notice.detail", "查询指定公告详情", http.MethodGet, APIURLClientNoticeGetDetail)
 	MarkNoticeReadAPI = noticeAPI("notice.markRead", "确认已读公告", http.MethodPost, APIURLClientNoticeMarkRead)
 )
 
@@ -77,7 +78,7 @@ func notificationAPI(id, description, method, path string) *api.ApiDesc {
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
 		CaptchaAPI, RegisterAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
-		LatestNoticeAPI, NoticeHistoryAPI, MarkNoticeReadAPI,
+		LatestNoticeAPI, NoticeHistoryAPI, NoticeDetailAPI, MarkNoticeReadAPI,
 		NotificationUnreadAPI, NotificationInboxAPI, NotificationReadAPI, NotificationStreamAPI,
 	}
 }

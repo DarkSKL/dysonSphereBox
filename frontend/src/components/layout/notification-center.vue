@@ -6,7 +6,7 @@ import {useNotifications} from '../../composables/useNotifications'
 import {accountSessionKey} from '../../pages/services/account'
 import type {HistoryRow} from '../../composables/useAnnouncements'
 import {formatDate} from '../../utils/format'
-import ForumReviewNotice from './forum-review-notice.vue'
+import OrbitalLoader from '../common/orbital-loader.vue'
 import NotificationFeed from './notification-feed.vue'
 import NotificationInbox from './notification-inbox.vue'
 
@@ -20,7 +20,6 @@ type NotificationTab = 'inbox' | 'announcement'
 // 说明：侧栏管理入口、分类和可见性；列表查询和确认查阅使用应用级状态。
 const show = ref(false)
 const tab = ref<NotificationTab>('inbox')
-const reviewID = ref('')
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const announcements = useAnnouncements()
@@ -78,14 +77,6 @@ const refreshCurrentTab = (): void => {
   if (tab.value === 'announcement') void announcements.loadHistory()
   else notifications.refresh()
 }
-const openReview = (id: string): void => {
-  closePanel(false)
-  reviewID.value = id
-}
-const closeReview = (): void => {
-  reviewID.value = ''
-  void nextTick(restoreTriggerFocus)
-}
 
 // =============== 公告列表与查阅 ===============
 // 说明：详情沿用正文可见性和版本校验；刷新与分页重新查询历史公告。
@@ -128,13 +119,11 @@ watch(show, async (opened) => {
 watch(() => props.disabled, (disabled) => {
   if (disabled) {
     closePanel(false)
-    reviewID.value = ''
     announcements.closeHistoryDetail()
   }
 })
 watch(accountSessionKey, () => {
   closePanel(false)
-  reviewID.value = ''
   selectTab('inbox')
 })
 let expiryTimer: ReturnType<typeof setInterval> | undefined
@@ -252,7 +241,6 @@ onBeforeUnmount(() => {
           role="tabpanel"
           aria-labelledby="notification-tab-inbox"
           @navigate="closePanel(false)"
-          @review="openReview"
         />
 
         <!-- ~ 历史公告列表 -->
@@ -294,8 +282,6 @@ onBeforeUnmount(() => {
     </Transition>
   </Teleport>
 
-  <ForumReviewNotice v-if="reviewID && !props.disabled" :review-id="reviewID" @close="closeReview" />
-
   <!-- ~ 历史公告详情 -->
   <!-- * 说明：渲染已清洗正文及完整时间信息，明确区分未读、已读和已过期 -->
   <!-- * 交互：正文可见且未过期时允许手动确认，失败保留正文和重试操作 -->
@@ -310,7 +296,9 @@ onBeforeUnmount(() => {
     @after-leave="restoreTriggerFocus"
     @update:show="(value) => !value && announcements.closeHistoryDetail()"
   >
-    <div v-if="announcements.historyDetailLoading.value" class="announcement-history-state" role="status">正在加载公告详情...</div>
+    <div v-if="announcements.historyDetailLoading.value" class="announcement-history-state">
+      <OrbitalLoader size="sm" inline label="正在加载公告详情…" />
+    </div>
     <div v-if="announcements.historyDetail.value" class="announcement-history-detail-meta">
       <span>{{ kindLabel(announcements.historyDetail.value.kind) }} · 发布于 {{ formatTime(announcements.historyDetail.value.publishedAt) }}</span>
       <span v-if="announcements.historyDetail.value.startsAt">生效于 {{ formatTime(announcements.historyDetail.value.startsAt) }}</span>

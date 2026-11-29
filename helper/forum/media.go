@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 const (
 	// remoteMediaPrefix 拦截已发布帖子或回复中的远端图片和 MP4 读取。
 	remoteMediaPrefix = "/__dsbox/forum/media/"
+	// authorBannerPrefix 拦截指定作者个人主页封面的鉴权图片代理读取。
+	authorBannerPrefix = "/__dsbox/forum/author-banner/"
 	// localPreviewPrefix 拦截编辑器中本地选中图片和 MP4 的受控预览。
 	localPreviewPrefix = "/__dsbox/forum/local-preview/"
 	// maxLocalPreviewEntries 限制本地预览映射表上限，避免长会话内存增长。
@@ -123,6 +126,8 @@ func MediaProxyMiddleware(next http.Handler) http.Handler {
 		switch {
 		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix):
 			serveRemoteMedia(writer, req)
+		case strings.HasPrefix(req.URL.Path, authorBannerPrefix):
+			serveAuthorBanner(writer, req)
 		case strings.HasPrefix(req.URL.Path, localPreviewPrefix):
 			serveLocalPreview(writer, req)
 		default:
@@ -168,6 +173,63 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		http.NotFound(writer, req)
 		return
+	}
+	input.Session, input.Range, input.IfRange = &session, req.Header.Get("Range"), req.Header.Get("If-Range")
+	started := false
+	err = request.Stream(req.Context(), adapter, desc, input, func(_ context.Context, resp *http.Response) error {
+		started = true
+		return writeMedia(writer, req.Method, resp)
+	})
+	if err != nil && !started {
+		status := mediaErrorStatus(err)
+		writer.Header().Set("Cache-Control", "no-store")
+		http.Error(writer, http.StatusText(status), status)
+	}
+}
+
+// serveAuthorBanner 通过当前已验证账号会话代理读取指定作者的个人主页封面图片。
+// 职责：将前端 /__dsbox/forum/author-banner/{authorId}?v=...&g=... 转发至服务端 GET /client/forum/authors/:id/banner。
+// 使用：MediaProxyMiddleware 拦截 authorBannerPrefix 时调用。
+// 边界：仅接受 GET 与 HEAD，自动附加 x-token 并透传可选版本号 v 与 Range 头；服务端返回 JSON notFound 时映射为 HTTP 404。
+// 逻辑流：1. 解析作者 ID 与会话代次 => 2. 捕获已验证会话 => 3. 转发可选 v 参数与 Range 头 => 4. 流式回写二进制图片或状态码。
+func serveAuthorBanner(writer http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rawID := strings.TrimPrefix(req.URL.Path, authorBannerPrefix)
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil || id == 0 {
+		http.NotFound(writer, req)
+		return
+	}
+
+	desc := api.AuthorBannerAPI
+	if req.Method == http.MethodHead {
+		desc = api.AuthorBannerHeadAPI
+	}
+	adapter := account.ServerRequests()
+	session, err := adapter.Capture(desc, "")
+	if err != nil {
+		writer.Header().Set("Cache-Control", "no-store")
+		http.Error(writer, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if rawGen := strings.TrimSpace(req.URL.Query().Get("g")); rawGen != "" {
+		if expectedGen, parseErr := strconv.ParseUint(rawGen, 10, 64); parseErr != nil || expectedGen != session.Generation {
+			writer.Header().Set("Cache-Control", "no-store")
+			http.Error(writer, "stale session", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	input, err := IDInput("", uint(id))
+	if err != nil {
+		http.NotFound(writer, req)
+		return
+	}
+	if version := strings.TrimSpace(req.URL.Query().Get("v")); version != "" {
+		input.Query = url.Values{"v": {version}}
 	}
 	input.Session, input.Range, input.IfRange = &session, req.Header.Get("Range"), req.Header.Get("If-Range")
 	started := false

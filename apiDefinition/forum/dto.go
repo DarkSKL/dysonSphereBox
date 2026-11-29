@@ -1,6 +1,6 @@
 package forum
 
-// 文件职责：定义社区论坛与服务端交互及 Wails 绑定的请求、响应与本地文件 DTO。
+// 文件职责：定义社区论坛与服务端交互及 Wails 绑定的请求、响应与本地文件/草稿 DTO。
 // 使用：由 service/forum、helper/forum 及前端 Wails 生成绑定共同引用。
 // 边界：仅承载接口契约与桌面编排数据结构，不声明数据库持久化模型或业务方法。
 
@@ -22,31 +22,37 @@ type Category struct {
 }
 
 // PostSummary 描述论坛列表中的单条帖子摘要。
-// 职责：提供列表分页和详情页头所需的公共字段。
-// 使用：PostPage.List 与 PostDetail 内嵌复用。
-// 边界：不包含正文和资源详情。
+// 职责：提供列表分页、作者主页和详情页头所需的公共字段。
+// 使用：PostPage.List 与各类列表项渲染。
+// 边界：不包含正文全文和资源详情，摘要由服务端截断至最多 180 字符。
 type PostSummary struct {
-	// CoverResourceID 指向可见的独立封面资源，旧帖或无封面时省略。
+	// CoverResourceID 职责：指向可见的独立封面资源；使用：列表缩略图与详情封面展示；边界：旧帖或无封面时省略。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
-	// ID 职责：帖子正整数 ID；使用：进入详情与举报；边界：正整数。
+	// ID 职责：帖子正整数 ID；使用：进入详情、编辑、删除与举报；边界：投稿时即分配稳定正整数。
 	ID uint `json:"id"`
 	// Category 职责：帖子所属分类；使用：分类徽章展示；边界：可能为已停用分类。
 	Category Category `json:"category"`
 	// Title 职责：帖子标题；使用：列表与详情标题展示；边界：纯文本展示。
 	Title string `json:"title"`
+	// AuthorID 职责：发帖作者的数字用户 ID（对应 AccountUser.ID）；使用：跳转作者主页与判断本人归属；边界：正整数。
+	AuthorID uint `json:"authorId"`
 	// AuthorName 职责：发帖作者展示名；使用：署名展示；边界：服务端返回。
 	AuthorName string `json:"authorName"`
-	// AuthorAvatar 保存发帖人的头像地址，未设置时由客户端显示默认头像。
+	// AuthorAvatar 职责：保存发帖人的头像地址；使用：作者头像展示；边界：未设置时为空串，客户端回退默认头像。
 	AuthorAvatar string `json:"authorAvatar,omitempty"`
+	// Excerpt 职责：服务端生成的正文纯文本摘要；使用：列表与作者页卡片摘要展示；边界：至多 180 字符。
+	Excerpt string `json:"excerpt,omitempty"`
 	// CreatedAt 职责：发帖时间 RFC3339 字符串；使用：时间展示；边界：服务端生成。
 	CreatedAt string `json:"createdAt"`
 	// ReplyCount 职责：可见回复总数；使用：列表与详情计数；边界：非负整数。
 	ReplyCount int64 `json:"replyCount"`
+	// ResourceTypes 职责：帖子挂载的可用正文资源类型去重列表（按 blueprint/save/mod/video 固定顺序）；使用：列表与卡片资源提示；边界：无资源返回空切片。
+	ResourceTypes []string `json:"resourceTypes"`
 }
 
 // BodyBlock 描述服务端解析出的 Markdown 正文或资源块。
 // 职责：向前端确认正文资源插入点及资源展示状态。
-// 使用：帖子详情与回复渲染时按序定位图片、视频、资源卡或下架占位。
+// 使用：帖子详情、回复渲染与编辑回填时按序定位图片、视频、资源卡或下架占位。
 // 边界：仅在 bodyFormat 为 markdown 时由服务端返回。
 type BodyBlock struct {
 	// Type 职责：块类型，取值为 markdown 或 resource；使用：区分正文段和资源插入点；边界：严格按契约值判断。
@@ -59,12 +65,12 @@ type BodyBlock struct {
 	State string `json:"state,omitempty"`
 }
 
-// Resource 描述可见帖或可见回复携带的单个资源元数据。
+// Resource 描述可见帖、作者私有帖或可见回复携带的单个资源元数据。
 // 职责：承载蓝图、模组、存档、图片或视频的展示与获取信息。
-// 使用：渲染资源卡、媒体播放器及触发复制、下载、导入或打开市场。
+// 使用：渲染资源卡、媒体播放器、编辑回填及触发复制、下载、导入或打开市场。
 // 边界：下架资源不会出现在列表中，只通过 BodyBlock.State 体现。
 type Resource struct {
-	// ID 职责：资源正整数 ID；使用：媒体读取、下载与举报；边界：正整数。
+	// ID 职责：资源正整数 ID；使用：媒体读取、下载、编辑保留与举报；边界：正整数。
 	ID uint `json:"id"`
 	// Type 职责：资源类型（blueprint/save/mod/image/video）；使用：分发渲染组件与导入逻辑；边界：契约枚举。
 	Type string `json:"type"`
@@ -90,25 +96,33 @@ type Resource struct {
 	ContentType string `json:"contentType,omitempty"`
 }
 
-// PostDetail 描述单篇帖子的完整阅读数据。
-// 职责：组合帖子摘要、正文格式/块与可见资源列表。
+// PostDetail 描述单篇公开帖子的完整阅读数据。
+// 职责：组合帖子摘要、作者信息、正文格式/块与可见资源列表。
 // 使用：帖子详情页渲染。
-// 边界：隐藏帖由接口返回 notFound。
+// 边界：隐藏或未过审帖由公开接口返回 notFound。
 type PostDetail struct {
-	// CoverResourceID 指向可见的独立封面资源，旧帖或无封面时省略。
+	// CoverResourceID 职责：指向可见的独立封面资源；使用：详情页封面展示；边界：旧帖或无封面时省略。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
-	// ID 职责：帖子正整数 ID；使用：加载回复与举报；边界：正整数。
+	// ID 职责：帖子正整数 ID；使用：加载回复、编辑、删除与举报；边界：正整数。
 	ID uint `json:"id"`
 	// Category 职责：帖子所属分类；使用：展示分类标签；边界：允许展示停用分类。
 	Category Category `json:"category"`
 	// Title 职责：帖子标题；使用：详情页主标题；边界：纯文本。
 	Title string `json:"title"`
+	// AuthorID 职责：作者数字用户 ID；使用：跳转作者主页与判断本人操作权限；边界：正整数。
+	AuthorID uint `json:"authorId"`
 	// AuthorName 职责：作者展示名；使用：署名展示；边界：服务端返回。
 	AuthorName string `json:"authorName"`
+	// AuthorAvatar 职责：作者头像地址；使用：详情页作者署名头像；边界：缺省为空串。
+	AuthorAvatar string `json:"authorAvatar,omitempty"`
+	// Excerpt 职责：正文纯文本摘要；使用：与摘要保持同构；边界：至多 180 字符。
+	Excerpt string `json:"excerpt,omitempty"`
 	// CreatedAt 职责：发帖时间 RFC3339 字符串；使用：时间展示；边界：服务端生成。
 	CreatedAt string `json:"createdAt"`
 	// ReplyCount 职责：可见回复数；使用：回复区计数；边界：非负整数。
 	ReplyCount int64 `json:"replyCount"`
+	// ResourceTypes 职责：帖子本体挂载的可用正文资源类型去重列表（按 blueprint/save/mod/video 顺序）；使用：与列表摘要保持同构；边界：无资源返回空切片。
+	ResourceTypes []string `json:"resourceTypes"`
 	// Body 职责：帖子原文（纯文本或已绑定真实 ID 的 Markdown）；使用：全文解析或纯文本渲染；边界：最长 10,000 字符。
 	Body string `json:"body"`
 	// BodyFormat 职责：正文格式（plain 或 markdown）；使用：决定渲染管线；边界：缺省按 plain 处理。
@@ -120,7 +134,7 @@ type PostDetail struct {
 }
 
 // Reply 描述帖子下的单条可见回复。
-// 职责：承载回复正文、Markdown 块与本回复自有图片资源。
+// 职责：承载回复作者、正文、Markdown 块与本回复自有图片资源。
 // 使用：帖子详情回复分页列表及提交回复后的返回展示。
 // 边界：回复图片仅出现在本回复的 Resources 中。
 type Reply struct {
@@ -128,8 +142,12 @@ type Reply struct {
 	ID uint `json:"id"`
 	// PostID 职责：所属帖子 ID；使用：归属核对；边界：正整数。
 	PostID uint `json:"postId"`
+	// AuthorID 职责：回复作者数字用户 ID；使用：点击回复作者进入主页；边界：正整数。
+	AuthorID uint `json:"authorId"`
 	// AuthorName 职责：回复作者展示名；使用：署名展示；边界：服务端返回。
 	AuthorName string `json:"authorName"`
+	// AuthorAvatar 职责：回复作者头像地址；使用：回复列表头像展示；边界：缺省为空串。
+	AuthorAvatar string `json:"authorAvatar,omitempty"`
 	// CreatedAt 职责：回复时间 RFC3339 字符串；使用：时间展示；边界：服务端生成。
 	CreatedAt string `json:"createdAt"`
 	// Body 职责：回复原文；使用：纯文本或 Markdown 全文解析；边界：最长 2,000 字符。
@@ -144,7 +162,7 @@ type Reply struct {
 
 // PostPage 描述帖子分页结果。
 // 职责：映射服务端统一分页响应。
-// 使用：帖子列表页渲染和分页器同步。
+// 使用：帖子列表页与作者主页渲染和分页器同步。
 // 边界：List 保证初始化为非 nil 切片便于前端遍历。
 type PostPage struct {
 	// Page 职责：当前页码；使用：分页器同步；边界：从 1 开始。
@@ -172,46 +190,303 @@ type ReplyPage struct {
 	List []Reply `json:"list"`
 }
 
-// IDResult 描述发帖或举报成功返回的标识结果。
+// AuthorStats 描述作者公开主页的社区创作统计。
+// 职责：承载公开帖子数、在公开帖下的公开回复数与公开正文资源数。
+// 使用：AuthorProfile.Stats 字段供作者首页成就卡展示。
+// 边界：封面与回复附件不计入 ResourceCount。
+type AuthorStats struct {
+	// PostCount 职责：作者公开帖子总数；使用：作者成就卡展示；边界：非负整数。
+	PostCount int64 `json:"postCount"`
+	// ReplyCount 职责：作者在公开帖下的公开回复总数；使用：作者成就卡展示；边界：非负整数。
+	ReplyCount int64 `json:"replyCount"`
+	// ResourceCount 职责：作者公开帖正文可用资源总数（含内联与市场引用）；使用：作者成就卡展示；边界：非负整数。
+	ResourceCount int64 `json:"resourceCount"`
+}
+
+// AuthorProfile 描述指定作者的公开档案。
+// 职责：映射 GET /client/forum/authors/:id 响应。
+// 使用：作者首页顶部资料卡与右侧成就卡渲染。
+// 边界：不存在或已删除作者由服务端返回 notFound。
+type AuthorProfile struct {
+	// AuthorID 职责：作者数字用户 ID（对应 AccountUser.ID）；使用：身份核对与帖子查询；边界：正整数。
+	AuthorID uint `json:"authorId"`
+	// NickName 职责：作者展示昵称；使用：主页标题展示；边界：服务端返回。
+	NickName string `json:"nickName"`
+	// Avatar 职责：作者头像地址；使用：主页大头像展示；边界：未设置时为空串。
+	Avatar string `json:"avatar"`
+	// Banner 职责：作者个人主页封面相对路径（含查询版本号）；使用：主页顶部横幅经受控代理展示；边界：未设置时为空串，客户端回退默认渐变。
+	Banner string `json:"banner"`
+	// JoinedAt 职责：账号创建时间 RFC3339 字符串；使用：加入时间展示；边界：服务端返回。
+	JoinedAt string `json:"joinedAt"`
+	// Stats 职责：作者公开创作统计；使用：右侧创作成就卡展示；边界：非空结构体。
+	Stats AuthorStats `json:"stats"`
+}
+
+// AuthorBannerResult 描述上传、替换或移除个人主页封面后的服务端回执。
+// 职责：映射 POST/DELETE /client/forum/my/banner 的 data 结构。
+// 使用：ForumService.UploadMyBanner 与 DeleteMyBanner 返回给前端同步当前主页横幅。
+// 边界：移除或无封面时 Banner 为空字符串；上传成功为带版本参数的根相对路径。
+type AuthorBannerResult struct {
+	// Banner 职责：更新后的个人主页封面相对路径；使用：触发界面立即刷新横幅；边界：移除封面时为空串。
+	Banner string `json:"banner"`
+}
+
+// UploadMyBannerRequest 描述上传或替换个人主页封面的桌面端入参。
+// 职责：携带当前账号会话键、文件名与纯 Base64 编码的图片内容。
+// 使用：ForumService.UploadMyBanner 接收裁剪器或选图器提交的图片数据。
+// 边界：支持 JPEG/PNG/WebP、体积不超过 2 MiB、宽高不超过 2560×1024；SessionKey 仅本机校验不透传远端。
+type UploadMyBannerRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// FileName 职责：上传图片展示文件名；使用：构造 multipart 文件名；边界：为空时回退默认文件名。
+	FileName string `json:"fileName,omitempty"`
+	// ContentBase64 职责：图片原始字节的纯 Base64 文本（不含 data URL 前缀）；使用：Go 侧解码校验后以 banner 字段上传；边界：解码后不超过 2 MiB。
+	ContentBase64 string `json:"contentBase64"`
+}
+
+// MyPostSummary 描述「我的帖子」全生命周期分页中的单条记录。
+// 职责：在 PostSummary 基础上补充状态、审核/下架原因、占用体积与操作权限。
+// 使用：MyPostPage.List 供创作管理列表渲染。
+// 边界：仅当前登录作者可见。
+type MyPostSummary struct {
+	// CoverResourceID 职责：独立封面资源 ID；使用：管理列表缩略图；边界：无封面时省略。
+	CoverResourceID uint `json:"coverResourceId,omitempty"`
+	// ID 职责：帖子稳定正整数 ID；使用：查看、编辑与删除；边界：正整数。
+	ID uint `json:"id"`
+	// Category 职责：所属分类；使用：分类展示；边界：允许展示停用分类。
+	Category Category `json:"category"`
+	// Title 职责：帖子标题；使用：列表标题展示；边界：纯文本。
+	Title string `json:"title"`
+	// AuthorID 职责：作者数字 ID；使用：归属标识；边界：正整数。
+	AuthorID uint `json:"authorId"`
+	// AuthorName 职责：作者展示名；使用：署名展示；边界：服务端返回。
+	AuthorName string `json:"authorName"`
+	// AuthorAvatar 职责：作者头像地址；使用：展示；边界：可为空。
+	AuthorAvatar string `json:"authorAvatar,omitempty"`
+	// Excerpt 职责：正文纯文本摘要；使用：列表辅助展示；边界：至多 180 字符。
+	Excerpt string `json:"excerpt,omitempty"`
+	// CreatedAt 职责：首次创建时间 RFC3339；使用：时间展示；边界：服务端返回。
+	CreatedAt string `json:"createdAt"`
+	// ReplyCount 职责：可见回复数；使用：列表计数；边界：非负整数。
+	ReplyCount int64 `json:"replyCount"`
+	// ResourceTypes 职责：可用正文资源类型去重列表；使用：附件类型提示；边界：无资源为空切片。
+	ResourceTypes []string `json:"resourceTypes"`
+	// Status 职责：帖子生命周期状态（published/pending/rejected/hidden）；使用：状态标签与筛选；边界：服务端枚举。
+	Status string `json:"status"`
+	// Review 职责：当前关联审核记录；使用：展示审核状态与理由；边界：无审核记录时为空。
+	Review *PublicationReview `json:"review,omitempty"`
+	// ReviewReason 职责：审核未通过理由；使用：行内驳回原因展示；边界：仅存在时非空。
+	ReviewReason string `json:"reviewReason,omitempty"`
+	// ModerationReason 职责：版务隐藏/下架说明；使用：行内下架说明展示；边界：仅存在时非空。
+	ModerationReason string `json:"moderationReason,omitempty"`
+	// StorageBytes 职责：该帖托管文件总字节数（含封面）；使用：占用体积与删帖释放提示；边界：非负整数。
+	StorageBytes int64 `json:"storageBytes"`
+	// UpdatedAt 职责：最近更新时间 RFC3339；使用：按更新倒序与时间展示；边界：服务端返回。
+	UpdatedAt string `json:"updatedAt"`
+	// CanEdit 职责：当前是否允许编辑或重提；使用：控制编辑按钮；边界：除 hidden 外为 true。
+	CanEdit bool `json:"canEdit"`
+	// CanDelete 职责：当前是否允许删除；使用：控制删除按钮；边界：作者本人所有状态均为 true。
+	CanDelete bool `json:"canDelete"`
+}
+
+// MyPostPage 描述「我的帖子」分页结果。
+// 职责：映射 GET /client/forum/my/posts 响应。
+// 使用：创作管理页面渲染与分页器同步。
+// 边界：List 保证初始化为非 nil 切片。
+type MyPostPage struct {
+	// Page 职责：当前页码；使用：分页器同步；边界：从 1 开始。
+	Page int `json:"page"`
+	// PageSize 职责：每页条数；使用：分页器同步；边界：1 到 100。
+	PageSize int `json:"pageSize"`
+	// Total 职责：符合筛选条件的帖子总数；使用：计算总页数；边界：非负整数。
+	Total int64 `json:"total"`
+	// List 职责：当前页我的帖子摘要列表；使用：列表渲染；边界：无数据时为空数组。
+	List []MyPostSummary `json:"list"`
+}
+
+// MyPostDetail 描述作者私有帖子完整详情。
+// 职责：映射 GET /client/forum/my/posts/:id，供预览待审/隐藏帖和回填编辑画布使用。
+// 使用：ForumService.MyPostDetail 返回。
+// 边界：他人私有详情由服务端返回 notFound；资源下架保留 takenDown 块。
+type MyPostDetail struct {
+	// CoverResourceID 职责：独立封面资源 ID；使用：编辑态封面回显；边界：无封面时为 0。
+	CoverResourceID uint `json:"coverResourceId,omitempty"`
+	// ID 职责：帖子稳定正整数 ID；使用：编辑提交与删除；边界：正整数。
+	ID uint `json:"id"`
+	// Category 职责：所属分类；使用：编辑态板块回填（支持保留已停用分类）；边界：可能为停用分类。
+	Category Category `json:"category"`
+	// Title 职责：帖子标题；使用：编辑与预览标题；边界：纯文本。
+	Title string `json:"title"`
+	// AuthorID 职责：作者数字 ID；使用：归属校验；边界：正整数。
+	AuthorID uint `json:"authorId"`
+	// AuthorName 职责：作者展示名；使用：署名展示；边界：服务端返回。
+	AuthorName string `json:"authorName"`
+	// AuthorAvatar 职责：作者头像；使用：预览展示；边界：可为空。
+	AuthorAvatar string `json:"authorAvatar,omitempty"`
+	// Excerpt 职责：正文摘要；使用：辅助展示；边界：至多 180 字符。
+	Excerpt string `json:"excerpt,omitempty"`
+	// CreatedAt 职责：首次创建时间 RFC3339；使用：时间展示；边界：服务端返回。
+	CreatedAt string `json:"createdAt"`
+	// ReplyCount 职责：可见回复数；使用：统计展示；边界：非负整数。
+	ReplyCount int64 `json:"replyCount"`
+	// ResourceTypes 职责：可用正文资源类型列表；使用：同构展示；边界：非 nil 切片。
+	ResourceTypes []string `json:"resourceTypes"`
+	// Status 职责：帖子状态（published/pending/rejected/hidden）；使用：编辑模式与预览态提示；边界：服务端枚举。
+	Status string `json:"status"`
+	// Review 职责：当前关联审核记录；使用：展示审核状态与原因；边界：可为空。
+	Review *PublicationReview `json:"review,omitempty"`
+	// ReviewReason 职责：审核驳回理由；使用：编辑页顶部审核反馈条；边界：可为空。
+	ReviewReason string `json:"reviewReason,omitempty"`
+	// ModerationReason 职责：版务隐藏说明；使用：隐藏帖私读提示；边界：可为空。
+	ModerationReason string `json:"moderationReason,omitempty"`
+	// StorageBytes 职责：本帖托管文件总字节数；使用：体积与删除提示；边界：非负整数。
+	StorageBytes int64 `json:"storageBytes"`
+	// UpdatedAt 职责：最近更新时间 RFC3339；使用：时间展示；边界：服务端返回。
+	UpdatedAt string `json:"updatedAt"`
+	// CanEdit 职责：是否允许编辑重提；使用：控制编辑入口；边界：hidden 为 false。
+	CanEdit bool `json:"canEdit"`
+	// CanDelete 职责：是否允许删除；使用：控制删除入口；边界：作者本人为 true。
+	CanDelete bool `json:"canDelete"`
+	// Body 职责：帖子完整原文；使用：编辑回填与私有预览；边界：最长 10,000 字符。
+	Body string `json:"body"`
+	// BodyFormat 职责：正文格式（plain 或 markdown）；使用：决定编辑保留策略与渲染管线；边界：缺省按 plain 处理。
+	BodyFormat string `json:"bodyFormat"`
+	// BodyBlocks 职责：Markdown 正文块序列；使用：还原已有资源及 takenDown 下架占位；边界：plain 帖为空。
+	BodyBlocks []BodyBlock `json:"bodyBlocks,omitempty"`
+	// Resources 职责：帖子可用资源列表；使用：编辑回填远端媒体/附件与私读展示；边界：不包含已下架资源。
+	Resources []Resource `json:"resources"`
+}
+
+// MyQuota 描述当前账号论坛托管文件存储配额。
+// 职责：承载已用字节数与配额上限（2 GiB）。
+// 使用：MyOverview.Quota 字段供创作管理左侧空间进度条展示。
+// 边界：包括帖子与回复的托管文件；解绑和删帖后立即扣减。
+type MyQuota struct {
+	// UsedBytes 职责：当前已占用托管字节数；使用：空间展示与进度计算；边界：非负整数。
+	UsedBytes int64 `json:"usedBytes"`
+	// LimitBytes 职责：账号托管配额上限字节数（2147483648）；使用：空间上限展示；边界：正整数。
+	LimitBytes int64 `json:"limitBytes"`
+}
+
+// MyPostCounts 描述当前账号各生命周期状态的帖子数量。
+// 职责：同步筛选标签计数与本人主页「创作管理」卡片数字。
+// 使用：MyOverview.PostCounts 字段。
+// 边界：各项均为非负整数。
+type MyPostCounts struct {
+	// All 职责：全部帖子总数；使用：「全部」标签计数；边界：非负整数。
+	All int64 `json:"all"`
+	// Published 职责：已发布帖子数；使用：「已发布」计数与主页卡片展示；边界：非负整数。
+	Published int64 `json:"published"`
+	// Pending 职责：审核中帖子数；使用：「审核中」计数；边界：非负整数。
+	Pending int64 `json:"pending"`
+	// Rejected 职责：审核未通过帖子数；使用：「未通过」计数与顶栏红点判断；边界：非负整数。
+	Rejected int64 `json:"rejected"`
+	// Hidden 职责：版务隐藏/已下架帖子数；使用：「已下架」计数；边界：非负整数。
+	Hidden int64 `json:"hidden"`
+}
+
+// MyOverview 描述当前登录作者的创作概览与配额。
+// 职责：映射 GET /client/forum/my/overview 响应。
+// 使用：ForumService.MyOverview 返回。
+// 边界：仅当前登录会话有效。
+type MyOverview struct {
+	// Quota 职责：托管空间已用与上限；使用：空间进度条；边界：非空结构体。
+	Quota MyQuota `json:"quota"`
+	// PostCounts 职责：各状态帖子计数；使用：管理筛选计数与提醒；边界：非空结构体。
+	PostCounts MyPostCounts `json:"postCounts"`
+}
+
+// IDResult 描述发帖、删帖或举报成功返回的标识结果。
 // 职责：统一承载服务端 `{id}` 响应。
-// 使用：发帖成功后跳转详情，举报成功后反馈确认。
+// 使用：发帖成功后跳转详情，删帖或举报成功后反馈确认。
 // 边界：ID 为正整数。
 type IDResult struct {
-	// ID 职责：新建帖子或举报的 ID；使用：后续导航或记录；边界：正整数。
+	// ID 职责：目标帖子或举报的 ID；使用：后续导航或记录；边界：正整数。
 	ID uint `json:"id"`
+}
+
+// UpdatePostResult 描述编辑或驳回重提帖子后的服务端回执。
+// 职责：返回帖子 ID、最新状态及可能新生成的审核记录。
+// 使用：ForumService.UpdatePost 返回给前端，据此区分「已直接生效」与「已提交审核」。
+// 边界：幂等重放可能返回当前最新状态。
+type UpdatePostResult struct {
+	// ID 职责：被更新帖子的稳定 ID；使用：导航与缓存定位；边界：正整数。
+	ID uint `json:"id"`
+	// Status 职责：更新后的帖子状态（首次修改为 published 或 pending，重放可能为任意状态）；使用：决定提示文案与视图跳转；边界：非空字符串。
+	Status string `json:"status"`
+	// Review 职责：若本次更新触发审核则返回关联审核记录；使用：展示审核状态；边界：直接生效时为空。
+	Review *PublicationReview `json:"review,omitempty"`
 }
 
 // SessionRequest 描述仅依赖已验证会话的查询请求。
 // 职责：携带前端当前账号会话键给 Go 侧会话守卫核对。
-// 使用：Categories 等无额外参数的查询方法调用。
+// 使用：Categories、MyOverview、ListLocalDrafts 等调用。
 // 边界：SessionKey 仅在本机核对，不发送到服务端。
 type SessionRequest struct {
 	// SessionKey 职责：前端当前已验证账号作用域键；使用：防止切号后错绑旧请求；边界：不透传远端。
 	SessionKey string `json:"sessionKey"`
-	// Force 职责：显式刷新分类；使用：Wails 调用方触发重新读取；边界：仅用于客户端请求策略。
+	// Force 职责：显式刷新读取；使用：Wails 调用方跳过进程内快照；边界：仅用于客户端请求策略。
 	Force bool `json:"force,omitempty"`
 }
 
-// PostListRequest 描述帖子分页查询参数。
-// 职责：携带会话键、可选分类 ID 与分页信息。
-// 使用：ForumService.Posts 调用。
-// 边界：CategoryID 为 0 时表示全部分类。
+// AuthorProfileRequest 描述查询作者公开档案的客户端入参。
+// 职责：携带会话键与目标作者数字 ID。
+// 使用：ForumService.AuthorProfile 调用。
+// 边界：AuthorID 必须大于 0。
+type AuthorProfileRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// AuthorID 职责：目标作者数字 ID；使用：替换路径模板中的 {{ID}}；边界：必须为正整数。
+	AuthorID uint `json:"authorId"`
+	// Force 职责：显式跳过短时缓存；使用：手动刷新作者页；边界：仅客户端使用。
+	Force bool `json:"force,omitempty"`
+}
+
+// PostListRequest 描述公开帖子分页查询参数。
+// 职责：携带会话键、可选分类 ID、可选作者 ID、可选搜索关键词、排序方式与分页信息。
+// 使用：ForumService.Posts 调用（覆盖论坛广场、社区首页与作者主页）。
+// 边界：CategoryID 与 AuthorID 为 0 时省略对应 query；Keyword 去首尾空白后最多 120 字符。
 type PostListRequest struct {
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
 	SessionKey string `json:"sessionKey"`
 	// CategoryID 职责：可选分类筛选 ID；使用：0 时不传 query；边界：正整数有效。
 	CategoryID uint `json:"categoryId"`
+	// AuthorID 职责：可选作者数字 ID；使用：作者主页查询该作者公开帖；边界：0 时不传 query。
+	AuthorID uint `json:"authorId,omitempty"`
+	// Keyword 职责：可选标题/正文搜索关键词；使用：作者主页及列表搜索；边界：去首尾空白后最多 120 字符。
+	Keyword string `json:"keyword,omitempty"`
 	// Page 职责：页码；使用：分页查询；边界：小于 1 时归一化为 1。
 	Page int `json:"page"`
 	// PageSize 职责：每页数量；使用：分页查询；边界：默认 20，最大 100。
 	PageSize int `json:"pageSize"`
+	// Sort 职责：可选排序方式（空或 latest 为最新发布，hot 为近 7 天热议，replies 为累计回复最多）；使用：排序切换；边界：仅接受空、latest、hot 或 replies。
+	Sort string `json:"sort,omitempty"`
 	// Force 职责：显式刷新分页；使用：Wails 调用方跳过内存结果；边界：不发送给论坛服务器。
 	Force bool `json:"force,omitempty"`
 }
 
-// PostDetailRequest 描述单篇帖子详情查询参数。
+// MyPostListRequest 描述「我的帖子」分页查询参数。
+// 职责：携带会话键、状态筛选、关键词搜索与分页参数。
+// 使用：ForumService.MyPosts 调用。
+// 边界：Status 仅允许空、all、published、pending、rejected、hidden；Keyword 最多 120 字符。
+type MyPostListRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// Status 职责：状态筛选枚举；使用：切换全部/已发布/审核中/未通过/已下架；边界：空按 all 处理。
+	Status string `json:"status,omitempty"`
+	// Keyword 职责：搜索关键词；使用：按标题/正文过滤我的帖子；边界：去首尾空白后最多 120 字符。
+	Keyword string `json:"keyword,omitempty"`
+	// Page 职责：页码；使用：分页查询；边界：小于 1 时归一化为 1。
+	Page int `json:"page"`
+	// PageSize 职责：每页条数；使用：分页查询；边界：默认 20，最大 100。
+	PageSize int `json:"pageSize"`
+	// Force 职责：显式刷新；使用：客户端控制；边界：不发送给服务端。
+	Force bool `json:"force,omitempty"`
+}
+
+// PostDetailRequest 描述单篇帖子公开或私有详情查询参数。
 // 职责：携带会话键和目标帖子 ID。
-// 使用：ForumService.PostDetail 调用。
+// 使用：ForumService.PostDetail 与 ForumService.MyPostDetail 调用。
 // 边界：PostID 必须大于 0。
 type PostDetailRequest struct {
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
@@ -220,6 +495,17 @@ type PostDetailRequest struct {
 	PostID uint `json:"postId"`
 	// Force 职责：显式核对最新详情；使用：资源状态变化后重新读取；边界：仅用于客户端请求策略。
 	Force bool `json:"force,omitempty"`
+}
+
+// DeletePostRequest 描述删除作者自己帖子的请求参数。
+// 职责：携带会话键与目标帖子 ID。
+// 使用：ForumService.DeletePost 调用。
+// 边界：PostID 必须大于 0；服务端校验作者身份。
+type DeletePostRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// PostID 职责：待删除帖子 ID；使用：替换路径参数；边界：必须为正整数。
+	PostID uint `json:"postId"`
 }
 
 // ReplyListRequest 描述回复分页查询参数。
@@ -237,8 +523,8 @@ type ReplyListRequest struct {
 	PageSize int `json:"pageSize"`
 }
 
-// PublishBlueprintInput 描述发帖时以内联编码提交的蓝图信息。
-// 职责：对应发帖 JSON 中可选的 blueprint 字段。
+// PublishBlueprintInput 描述发帖或编辑时以内联编码提交的蓝图信息。
+// 职责：对应 post JSON 中可选的 blueprint 字段。
 // 使用：用户选择以蓝图编码方式插入蓝图时传入。
 // 边界：与 BlueprintFilePath 互斥。
 type PublishBlueprintInput struct {
@@ -248,8 +534,8 @@ type PublishBlueprintInput struct {
 	BlueprintCode string `json:"blueprintCode"`
 }
 
-// PublishModInput 描述发帖时以 Thunderstore 市场引用提交的模组信息。
-// 职责：对应发帖 JSON 中可选的 mod 字段。
+// PublishModInput 描述发帖或编辑时以 Thunderstore 市场引用提交的模组信息。
+// 职责：对应 post JSON 中可选的 mod 字段。
 // 使用：从市场选择或填写 Thunderstore 链接时传入。
 // 边界：与 ModFilePath 互斥；传 URL 时不应同时传 Namespace/PackageName。
 type PublishModInput struct {
@@ -263,9 +549,9 @@ type PublishModInput struct {
 	Version string `json:"version,omitempty"`
 }
 
-// PublishMediaSlot 描述发帖或回复中绑定的单个本地媒体文件槽位。
+// PublishMediaSlot 描述发帖、编辑或回复中绑定的单个本地媒体文件槽位。
 // 职责：把正文标签键（如 image1、video）映射到本机文件路径。
-// 使用：PublishPostRequest.Media 与 PublishReplyRequest.Images 传入。
+// 使用：PublishPostRequest.Media、UpdatePostRequest.Media 与 PublishReplyRequest.Images 传入。
 // 边界：Go 侧按槽位名写入 multipart 字段并从磁盘流式读取。
 type PublishMediaSlot struct {
 	// Slot 职责：multipart 字段名及正文标签键（image1..image8 或 video）；使用：绑定正文标签；边界：不可重复。
@@ -279,7 +565,7 @@ type PublishMediaSlot struct {
 // 使用：ForumService.PublishPost 接收前端草稿并构造 multipart 请求。
 // 边界：同一草稿重试应复用 RequestID；不直接透传本机路径给服务端。
 type PublishPostRequest struct {
-	// CoverJPEG 保存裁剪后的 JPEG Base64，仅供桌面桥传递。
+	// CoverJPEG 职责：保存裁剪后的 JPEG Base64；使用：桌面桥传递独立封面；边界：≤ 1 MiB、960×540。
 	CoverJPEG string `json:"coverJpeg,omitempty"`
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话守卫；边界：不发送到服务端。
 	SessionKey string `json:"sessionKey"`
@@ -304,6 +590,45 @@ type PublishPostRequest struct {
 	// SaveFilePath 职责：可选本地 .dsv 存档路径；使用：以 save 字段流式上传；边界：最大 512 MiB。
 	SaveFilePath string `json:"saveFilePath,omitempty"`
 	// Media 职责：可选图片（image1..image8）和视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：单图 10 MiB、视频 128 MiB。
+	Media []PublishMediaSlot `json:"media,omitempty"`
+}
+
+// UpdatePostRequest 描述编辑已发布帖子或修改重提待审/驳回帖的客户端入参。
+// 职责：承载增量更新所需的元数据、封面三态操作、纯文本保留资源 ID 列表及新增本地文件。
+// 使用：ForumService.UpdatePost 接收前端编辑草稿并构造 multipart PUT 请求。
+// 边界：Markdown 通过正文中的 `[[resource:<旧数字ID>]]` 保留旧资源，新资源走槽位键；仅 coverAction=replace 时上传 CoverJPEG。
+type UpdatePostRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话守卫；边界：不发送到服务端。
+	SessionKey string `json:"sessionKey"`
+	// PostID 职责：目标帖子稳定 ID；使用：替换路径参数；边界：必须为正整数。
+	PostID uint `json:"postId"`
+	// RequestID 职责：同一帖内幂等请求 UUID；使用：失败重试防重复提交；边界：必填。
+	RequestID string `json:"requestId"`
+	// CategoryID 职责：目标分类 ID；使用：可保留原已停用分类，但不可改选到其他已停用分类；边界：正整数。
+	CategoryID uint `json:"categoryId"`
+	// Title 职责：帖子标题；使用：表单提交；边界：非空且不超过 120 字符。
+	Title string `json:"title"`
+	// Body 职责：帖子正文（可含旧数字资源标签与新槽位标签）；使用：正文更新；边界：非空且不超过 10,000 字符。
+	Body string `json:"body"`
+	// BodyFormat 职责：正文格式（markdown 或 plain）；使用：告知服务端解析模式；边界：缺省按 markdown。
+	BodyFormat string `json:"bodyFormat"`
+	// CoverAction 职责：封面更新动作（keep/replace/remove）；使用：控制是否沿用、替换或移除封面；边界：必填枚举。
+	CoverAction string `json:"coverAction"`
+	// CoverJPEG 职责：仅 coverAction=replace 时提交的裁剪后 JPEG Base64；使用：覆盖原封面；边界：960×540、≤ 1 MiB。
+	CoverJPEG string `json:"coverJpeg,omitempty"`
+	// Blueprint 职责：可选新增/替换内联蓝图编码；使用：与 BlueprintFilePath 互斥；边界：不可同时提供。
+	Blueprint *PublishBlueprintInput `json:"blueprint,omitempty"`
+	// BlueprintFilePath 职责：可选新增/替换本地 .txt 蓝图路径；使用：以 blueprintFile 流式上传；边界：最大 512 KiB。
+	BlueprintFilePath string `json:"blueprintFilePath,omitempty"`
+	// Mod 职责：可选新增/替换 Thunderstore 引用；使用：与 ModFilePath 互斥；边界：不可同时提供。
+	Mod *PublishModInput `json:"mod,omitempty"`
+	// ModFilePath 职责：可选新增/替换本地 .zip 模组路径；使用：以 modFile 流式上传；边界：最大 256 MiB。
+	ModFilePath string `json:"modFilePath,omitempty"`
+	// SaveFilePath 职责：可选新增/替换本地 .dsv 存档路径；使用：以 save 流式上传；边界：最大 512 MiB。
+	SaveFilePath string `json:"saveFilePath,omitempty"`
+	// KeepResourceIds 职责：纯文本帖子保留的已有蓝图/存档/模组资源 ID 列表；使用：plain 编辑保留附件；边界：仅 plain 格式有效。
+	KeepResourceIds []uint `json:"keepResourceIds,omitempty"`
+	// Media 职责：新增图片（image1..image8）与视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：与保留旧资源合计不超上限。
 	Media []PublishMediaSlot `json:"media,omitempty"`
 }
 
@@ -380,10 +705,10 @@ type ResourceImportResult struct {
 
 // SelectedLocalFile 描述用户通过系统对话框选中的单个待上传本地文件。
 // 职责：向编辑器返回展示所需的元数据与受控本地预览地址。
-// 使用：SelectImages、SelectVideo、SelectResourceFile 返回给编辑器。
+// 使用：SelectImages、SelectVideo、SelectResourceFile 及本地草稿恢复预览时返回给编辑器。
 // 边界：不包含文件内容字节，避免大文件跨 IPC 复制。
 type SelectedLocalFile struct {
-	// Path 职责：本地文件绝对路径；使用：发帖或回复时传回 Go 流式上传；边界：仅在桌面端本机使用。
+	// Path 职责：本地文件绝对路径；使用：发帖或编辑时传回 Go 流式上传；边界：仅在桌面端本机使用。
 	Path string `json:"path"`
 	// Name 职责：文件基名；使用：编辑器展示；边界：非空。
 	Name string `json:"name"`
@@ -408,4 +733,82 @@ type MediaSelectionResult struct {
 	Files []SelectedLocalFile `json:"files"`
 	// Canceled 职责：用户是否取消了对话框；使用：前端区分取消与失败；边界：无文件选中时为 true。
 	Canceled bool `json:"canceled"`
+}
+
+// LocalDraftSummary 描述客户端 SQLite 本地草稿箱中的单条摘要。
+// 职责：向「我的帖子 -> 草稿箱」提供标题、摘要、封面缩略与保存时间。
+// 使用：ForumService.ListLocalDrafts 与 SaveLocalDraft 返回。
+// 边界：按账号与服务器隔离，仅存于本机数据库。
+type LocalDraftSummary struct {
+	// ID 职责：本地草稿主键；使用：加载与删除草稿；边界：正整数。
+	ID uint64 `json:"id"`
+	// CategoryID 职责：草稿所选分类 ID；使用：分类名称映射；边界：未选时为 0。
+	CategoryID uint `json:"categoryId"`
+	// Title 职责：草稿标题；使用：草稿列表展示；边界：可为空，前端回退「未命名草稿」。
+	Title string `json:"title"`
+	// Excerpt 职责：草稿正文纯文本摘要；使用：列表辅助预览；边界：最多 160 字符。
+	Excerpt string `json:"excerpt"`
+	// HasCover 职责：草稿是否已选封面；使用：辅助标识；边界：不回传完整 Base64 以减小列表负载。
+	HasCover bool `json:"hasCover"`
+	// ResourceSummary 职责：已绑资源简短文案（如「2 张图片、1 份蓝图」）；使用：列表辅助展示；边界：可为空。
+	ResourceSummary string `json:"resourceSummary"`
+	// UpdatedAt 职责：最近保存时间 RFC3339；使用：倒序展示；边界：本机时间。
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// LocalDraftDetail 描述本地草稿完整内容，供恢复到发帖编辑器使用。
+// 职责：承载标题、正文、封面与前端绑定的 JSON 序列化快照。
+// 使用：ForumService.GetLocalDraft 返回。
+// 边界：已绑本地图片/视频在读取时由后端重新校验并注册本地预览令牌；已缺失文件自动忽略并在 MissingFiles 告知。
+type LocalDraftDetail struct {
+	// ID 职责：本地草稿主键；使用：继续保存时原地更新；边界：正整数。
+	ID uint64 `json:"id"`
+	// CategoryID 职责：草稿所选分类 ID；使用：回填分类；边界：0 表示未选。
+	CategoryID uint `json:"categoryId"`
+	// Title 职责：草稿标题；使用：回填标题输入框；边界：纯文本。
+	Title string `json:"title"`
+	// Body 职责：草稿 Markdown 正文；使用：回填编辑器；边界：纯文本。
+	Body string `json:"body"`
+	// CoverJPEG 职责：已裁剪封面 JPEG Base64；使用：回填封面预览；边界：无封面为空串。
+	CoverJPEG string `json:"coverJpeg,omitempty"`
+	// BindingsJSON 职责：恢复受控本地预览后的资源绑定 JSON；使用：前端还原 DraftBindings；边界：合法 JSON 对象文本。
+	BindingsJSON string `json:"bindingsJson"`
+	// MissingFiles 职责：读取草稿时本机已不存在或失效的文件名提示列表；使用：友好提醒用户重新选择；边界：全部存在时为空切片。
+	MissingFiles []string `json:"missingFiles"`
+	// UpdatedAt 职责：最近保存时间 RFC3339；使用：状态提示；边界：本机时间。
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// SaveLocalDraftRequest 描述保存或更新本地草稿的请求入参。
+// 职责：把当前发帖编辑器中的标题、正文、封面与资源绑定快照写入本地 SQLite。
+// 使用：ForumService.SaveLocalDraft 调用。
+// 边界：ID 为 0 时新建，大于 0 时仅更新当前账号作用域内的对应草稿。
+type SaveLocalDraftRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：核对并隔离本机草稿作用域；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// ID 职责：已有本地草稿 ID；使用：0 为新建，正整数为更新；边界：非负整数。
+	ID uint64 `json:"id"`
+	// CategoryID 职责：所选分类 ID；使用：保存草稿分类；边界：允许为 0。
+	CategoryID uint `json:"categoryId"`
+	// Title 职责：草稿标题；使用：持久化；边界：不超过 120 字符。
+	Title string `json:"title"`
+	// Body 职责：草稿正文；使用：持久化；边界：不超过 10,000 字符。
+	Body string `json:"body"`
+	// CoverJPEG 职责：封面 JPEG Base64；使用：持久化；边界：可选，≤ 1 MiB。
+	CoverJPEG string `json:"coverJpeg,omitempty"`
+	// BindingsJSON 职责：前端资源绑定 JSON 字符串；使用：保存本地文件路径及内联/市场引用；边界：不保存二进制文件内容。
+	BindingsJSON string `json:"bindingsJson"`
+	// ResourceSummary 职责：前端生成的已绑资源简短文案；使用：草稿列表展示；边界：可为空。
+	ResourceSummary string `json:"resourceSummary"`
+}
+
+// LocalDraftIDRequest 描述按主键读取或删除本地草稿的请求入参。
+// 职责：绑定会话键与本地草稿 ID。
+// 使用：ForumService.GetLocalDraft 与 DeleteLocalDraft 调用。
+// 边界：ID 必须大于 0。
+type LocalDraftIDRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：作用域隔离校验；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// ID 职责：目标本地草稿主键；使用：定位记录；边界：必须为正整数。
+	ID uint64 `json:"id"`
 }

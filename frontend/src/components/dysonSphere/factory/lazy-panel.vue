@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import {onMounted, ref, shallowRef, type Component} from 'vue'
+import OrbitalLoader from '../../common/orbital-loader.vue'
 
+// =============== 异步面板懒加载容器 ===============
+// 说明：按需挂载重型分析 / 预览面板，加载期间展示统一的戴森球轨道建造环动画。
+// 使用：由 blueprint-generator.vue 与 analysis-stage.vue 传入面板标题和动态 import 函数。
+// 边界：加载失败时停留在原位提供重试入口，不切换当前标签。
 defineOptions({inheritAttrs: false})
 const props = defineProps<{label: string; load: () => Promise<{default: Component}>}>()
 const panel = shallowRef<Component>()
@@ -21,19 +26,17 @@ onMounted(loadPanel)
 
 <template>
   <component :is="panel" v-if="panel" v-bind="$attrs" />
-  <!-- 面板资源未就绪时在同一显示区域提供反馈，避免露出空白背景。 -->
-  <div v-else class="panel-status" role="status">
+  <!-- ~ 异步面板加载与失败状态 -->
+  <!-- * 说明：面板资源未就绪时在同区域展示轨道建造环或失败重试按钮，避免露出空白背景 -->
+  <!-- * 交互：失败时点击「重新加载」原地重新请求模块 -->
+  <!-- * 依赖：OrbitalLoader 轨道建造环与 props.load -->
+  <!-- * 边界：仅在 panel 尚未解析时挂载，成功加载后完全让出区域 -->
+  <div v-else class="panel-status" :role="failed ? 'alert' : undefined">
     <template v-if="failed">
       <span>{{ label }}加载失败</span>
       <n-button size="tiny" @click="loadPanel">重新加载</n-button>
     </template>
-    <template v-else>
-      <!-- 六条等长路径自下向上绘入，再按同一顺序擦除；状态文字负责读屏提示。 -->
-      <svg class="panel-bars" viewBox="0 0 49 26" aria-hidden="true" focusable="false">
-        <path v-for="i in 6" :key="i" :d="`M${4 + (i - 1) * 8} 25v-24`" pathLength="1" :style="{animationDelay: `${(i - 1) * 60}ms`}" />
-      </svg>
-      <span>正在加载{{ label }}…</span>
-    </template>
+    <OrbitalLoader v-else size="lg" :label="`正在加载${label}…`" />
   </div>
 </template>
 
@@ -49,22 +52,5 @@ onMounted(loadPanel)
   color: var(--ds-text-secondary);
   background: var(--ds-bg-panel);
   font-size: 13px;
-}
-.panel-bars { width: 49px; height: 26px; color: var(--ds-brand); }
-.panel-bars path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 5;
-  stroke-dasharray: 1 1;
-  stroke-dashoffset: 1;
-  animation: panel-bar-trace 1200ms linear infinite;
-}
-@keyframes panel-bar-trace {
-  0% { stroke-dashoffset: 1; }
-  15%, 50% { stroke-dashoffset: 0; }
-  65%, 100% { stroke-dashoffset: -1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .panel-bars path { animation: none; stroke-dashoffset: 0; }
 }
 </style>

@@ -19,7 +19,10 @@ import {useAppVersion} from '../composables/useAppVersion'
 import {usePageTutorial} from '../composables/usePageTutorial'
 import {useThemeMode} from '../composables/useThemeMode'
 import AccountModal from '../components/layout/account-modal.vue'
+import AnnouncementDetailModal from '../components/layout/announcement-detail-modal.vue'
 import AnnouncementModal from '../components/layout/announcement-modal.vue'
+import CosmicBackdrop from '../components/layout/cosmic-backdrop.vue'
+import OrbitalLoader from '../components/common/orbital-loader.vue'
 import NotificationCenter from '../components/layout/notification-center.vue'
 import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
@@ -219,16 +222,11 @@ const closeWindow = (): void => {
 <template>
   <div class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed}">
     <!-- ~ 动态宇宙背景 -->
-    <!-- * 说明：两层漂移星云 + 平移星流 + 闪烁星点，配色与首页戴森球场景背景对齐 -->
-    <!-- * 交互：纯装饰层，不响应指针事件，不进入可访问性树 -->
-    <!-- * 依赖：依赖 style.scss 中的 --ds-cosmos-* 与 --ds-bg-twinkle Token -->
-    <!-- * 边界：只使用 CSS 合成动画；首页场景为不透明画布，会覆盖内容区内的这一层 -->
-    <div class="app-cosmos" aria-hidden="true">
-      <div class="app-cosmos-nebula is-a" />
-      <div class="app-cosmos-nebula is-b" />
-      <div class="app-cosmos-stars" />
-      <div class="app-cosmos-twinkle" />
-    </div>
+    <!-- * 说明：铺满整窗的简洁深空场景：双层柔光星云、三层视差星点与偶发流星，配色与首页戴森球场景同源 -->
+    <!-- * 交互：纯装饰层；快捷栏、侧边栏、标题栏以半透明底色叠在其上 -->
+    <!-- * 依赖：CosmicBackdrop 组件与 useCosmicBackdrop 渲染循环 -->
+    <!-- * 边界：首页场景为不透明画布，会覆盖内容区内的这一层；窗口隐藏时暂停绘制 -->
+    <CosmicBackdrop />
 
     <!-- ~ 快捷入口栏 -->
     <!-- * 说明：快捷栏承载用户、游戏切换、全局页面和全局设置入口 -->
@@ -325,6 +323,7 @@ const closeWindow = (): void => {
 
     <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false" />
     <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning" @close="announcements.close" />
+    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />
 
     <section class="app-workspace">
@@ -362,7 +361,7 @@ const closeWindow = (): void => {
           <span v-else class="app-version-pill">{{ appVersion }}</span>
           <NotificationCenter
             :mount-target="notificationLayer"
-            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || announcements.open.value || announcements.pending.value"
+            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
           />
           <!-- ~ 日夜模式切换 -->
           <!-- * 说明：在窗口工具栏中提供主题切换入口 -->
@@ -460,7 +459,10 @@ const closeWindow = (): void => {
             <slot v-if="workspaceAllowed" />
             <section v-else class="workspace-auth-gate" aria-labelledby="workspace-auth-title">
               <h1 id="workspace-auth-title">社区</h1>
-              <p role="status">{{ workspaceGateText }}</p>
+              <p v-if="!accountSessionReady">
+                <OrbitalLoader size="sm" inline :label="workspaceGateText" />
+              </p>
+              <p v-else role="status">{{ workspaceGateText }}</p>
               <n-button size="small" @click="handleUserEntry">打开账号窗口</n-button>
             </section>
           </main>
@@ -482,111 +484,6 @@ const closeWindow = (): void => {
   overflow: hidden;
   background: var(--ds-bg-shell);
   color: var(--ds-text-primary);
-}
-
-// =============== 动态宇宙背景 ===============
-// 说明：铺满整个窗口，快捷栏、侧边栏、标题栏以半透明底色叠在其上，整窗连成一片流动的星域。
-// 边界：各层只做 transform / opacity 动画，由合成器处理，不触发重绘；减少动态时全部静止。
-.app-cosmos {
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.app-cosmos > * {
-  position: absolute;
-  will-change: transform, opacity;
-}
-
-// 星云层：比窗口四周各大 10%，缓慢漂移与呼吸，漂移幅度不超过预留边距，不会露边。
-.app-cosmos-nebula {
-  inset: -10%;
-}
-
-.app-cosmos-nebula.is-a {
-  background: var(--ds-cosmos-nebula-a);
-  animation: app-nebula-drift-a 46s ease-in-out infinite alternate;
-}
-
-.app-cosmos-nebula.is-b {
-  background: var(--ds-cosmos-nebula-b);
-  animation: app-nebula-drift-b 62s ease-in-out infinite alternate;
-}
-
-// 星点层：宽高各多出一个平铺单元（360×320），平移恰好一个单元后无缝循环，形成星流。
-.app-cosmos-stars {
-  top: 0;
-  left: 0;
-  width: calc(100% + 360px);
-  height: calc(100% + 320px);
-  background: var(--ds-cosmos-stars);
-  animation: app-stars-flow 240s linear infinite;
-}
-
-// 闪烁星点层：只做透明度呼吸。
-.app-cosmos-twinkle {
-  inset: 0;
-  background: var(--ds-bg-twinkle);
-  animation: app-star-twinkle 5.2s ease-in-out infinite alternate;
-}
-
-@keyframes app-nebula-drift-a {
-  0% {
-    transform: translate3d(-3%, -2%, 0) scale(1);
-  }
-
-  50% {
-    transform: translate3d(1.5%, 1.5%, 0) scale(1.05);
-  }
-
-  100% {
-    transform: translate3d(3%, -1%, 0) scale(1.02);
-  }
-}
-
-@keyframes app-nebula-drift-b {
-  0% {
-    opacity: 0.7;
-    transform: translate3d(2.5%, 2%, 0) scale(1.04);
-  }
-
-  50% {
-    opacity: 1;
-    transform: translate3d(-1.5%, -1%, 0) scale(1);
-  }
-
-  100% {
-    opacity: 0.8;
-    transform: translate3d(-3%, 1.5%, 0) scale(1.03);
-  }
-}
-
-@keyframes app-stars-flow {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-
-  to {
-    transform: translate3d(-360px, -320px, 0);
-  }
-}
-
-@keyframes app-star-twinkle {
-  from {
-    opacity: 0.2;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-cosmos > * {
-    animation: none;
-  }
 }
 
 .app-shell.is-global-context {
@@ -617,6 +514,9 @@ const closeWindow = (): void => {
   flex: 1 1 auto;
 }
 
+// =============== 主快捷栏（亚克力玻璃） ===============
+// 说明：最左侧主标签栏采用更沉稳的亚克力磨砂层，通过背景模糊、微粒噪点与右切边微光区分于子菜单与深空画布。
+// 边界：不在外层添加 overflow: hidden，保留全局入口悬停提示向右伸出的空间；伪元素置于 z-index: -1 位于自身层叠上下文内。
 .app-quick-rail {
   position: fixed;
   z-index: 30;
@@ -626,8 +526,23 @@ const closeWindow = (): void => {
   flex-direction: column;
   align-items: center;
   padding: 20px 0 16px;
-  border-right: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-rail);
+  border-right: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-rail-sheen), var(--ds-bg-rail);
+  box-shadow: inset -1px 0 0 var(--ds-acrylic-edge);
+  -webkit-backdrop-filter: var(--ds-acrylic-rail-filter);
+  backdrop-filter: var(--ds-acrylic-rail-filter);
+}
+
+.app-quick-rail::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image: var(--ds-acrylic-noise);
+  background-size: 128px 128px;
+  mix-blend-mode: overlay;
+  opacity: var(--ds-acrylic-noise-opacity);
+  pointer-events: none;
+  content: '';
 }
 
 .app-rail-button {
@@ -754,6 +669,8 @@ const closeWindow = (): void => {
   color: var(--ds-brand);
 }
 
+// =============== 工作区子菜单（通透亚克力玻璃） ===============
+// 说明：比左侧主标签栏更通透一层，透出深空星云与柔和虚化星光，同时用切边高光与细阴影稳住内容区边界。
 .app-sidebar {
   position: relative;
   z-index: 5;
@@ -764,11 +681,26 @@ const closeWindow = (): void => {
   flex-direction: column;
   overflow: hidden;
   padding: 16px 14px 18px;
-  border-right: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-sidebar);
+  border-right: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-sidebar-sheen), var(--ds-bg-sidebar);
+  box-shadow: inset -1px 0 0 var(--ds-acrylic-edge);
+  -webkit-backdrop-filter: var(--ds-acrylic-sidebar-filter);
+  backdrop-filter: var(--ds-acrylic-sidebar-filter);
   transition:
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     flex-basis 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-sidebar::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image: var(--ds-acrylic-noise);
+  background-size: 128px 128px;
+  mix-blend-mode: overlay;
+  opacity: var(--ds-acrylic-noise-opacity);
+  pointer-events: none;
+  content: '';
 }
 
 // 收起状态：宽度让图标中心与展开时保持一致，切换过程中图标不发生位移，只裁切并淡出文本。
@@ -1019,8 +951,11 @@ const closeWindow = (): void => {
   justify-content: space-between;
   gap: 16px;
   padding: 0 18px 0 34px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-header);
+  border-bottom: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-header-sheen), var(--ds-acrylic-header-bg);
+  box-shadow: inset 0 -1px 0 var(--ds-acrylic-edge-soft);
+  -webkit-backdrop-filter: var(--ds-acrylic-header-filter);
+  backdrop-filter: var(--ds-acrylic-header-filter);
 }
 
 // 标题栏底部左侧的品牌渐变光线，自左向右淡出，营造舰载终端的扫描线感。

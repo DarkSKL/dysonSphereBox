@@ -4,6 +4,7 @@ import {computed, ref, watch} from 'vue'
 import type {RoomResolveResult} from '../../types/multiplayer'
 import {portText} from '../../utils/multiplayer'
 import MultiplayerAvatar from './avatar.vue'
+import OrbitalLoader from '../common/orbital-loader.vue'
 
 // =============== 加入房间对话框 ===============
 // 说明：父页面保存目标并执行 resolve/join；改目标立即清除旧预览，密码仅存在于此表单。
@@ -45,7 +46,7 @@ function close(): void { if (!props.joining) emit('update:show', false) }
       <p v-if="!online" class="offline-hint">连接大厅后即可查找和加入房间。</p>
 
       <!-- ~ 房间确认：展示房主、人数和密码要求，加入前明确网络地址共享 -->
-      <div v-if="mode === 'room' && resolving && !resolved" class="preview-loading" role="status"><n-skeleton text :repeat="3" /><span>正在读取房间信息…</span></div>
+      <div v-if="mode === 'room' && resolving && !resolved" class="preview-loading"><n-skeleton text :repeat="3" /><OrbitalLoader size="xs" inline label="正在读取房间信息…" /></div>
       <div v-if="resolved" class="room-preview" aria-live="polite">
         <span class="preview-label">房间信息</span><h3>{{ resolved.room.name }}</h3>
         <dl>

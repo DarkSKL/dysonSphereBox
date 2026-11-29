@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {Activity, AlertTriangle, Check, ChevronRight, Download, LoaderCircle, Play, RefreshCw, Save, Search, Server, Settings2, Square, Terminal, Users, Wrench} from '@lucide/vue'
+import {Activity, AlertTriangle, Check, ChevronRight, Download, Play, RefreshCw, Save, Search, Server, Settings2, Square, Terminal, Users, Wrench} from '@lucide/vue'
 import {computed, h, nextTick, onDeactivated, ref, watch} from 'vue'
 import {RouterLink} from 'vue-router'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import {useDialog, type AutoCompleteOption} from 'naive-ui'
 import {useHeadlessConsole} from '../../composables/dysonSphere/useHeadlessConsole'
 import NetworkTrendChart from '../../components/dysonSphere/network-trend-chart.vue'
@@ -167,7 +168,7 @@ const dependencyStatus = (installed: boolean): string => installed ? '完整' : 
             <div class="dependency-copy" :title="item.installed ? item.function : item.missingFiles?.join('、')"><strong>{{ item.name }}</strong><small>{{ item.installed ? (item.installedVersion || '本地文件完整') : (item.missingFiles?.join('、') || '缺少受管文件') }}</small></div>
             <span class="dependency-result" :class="item.installed ? 'text-success' : 'text-warning'">{{ dependencyStatus(item.installed) }}</span>
           </div>
-          <div v-if="!status?.dependencies?.length" class="section-empty"><LoaderCircle v-if="loading" :size="16" class="spin" /><span v-else>等待环境检测</span></div>
+          <div v-if="!status?.dependencies?.length" class="section-empty"><OrbitalLoader v-if="loading" size="sm" inline label="正在检测环境依赖…" /><span v-else>等待环境检测</span></div>
         </div>
         <p class="dependency-footnote">Nebula 核心依赖缺失时无法启动服务器。</p>
       </section>
@@ -330,8 +331,6 @@ h2 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
 .console-footer { justify-content: space-between; flex-wrap: wrap; gap: 7px 18px; margin-top: 24px; color: var(--ds-text-muted); font-size: 10px; }
 .console-footer > span:first-child { display: inline-flex; align-items: center; gap: 7px; }
 .console-footer code { max-width: min(56vw, 880px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 .issue-link { display: inline-flex; align-items: center; gap: 3px; color: var(--ds-warning); font-size: 12px; }
 .issue-link:hover { text-decoration: underline; }

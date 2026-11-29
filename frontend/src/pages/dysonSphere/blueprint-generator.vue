@@ -2,6 +2,7 @@
 import {computed, defineAsyncComponent, reactive, ref, watch} from 'vue'
 import {Copy, Download, FileInput, FileJson, FolderOpen, Pause, Play, RotateCcw, Save, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
 import FlowCanvas from '../../components/dysonSphere/factory/flow-canvas.vue'
@@ -178,13 +179,17 @@ const resizeByKey = (event: KeyboardEvent): void => {
           <!-- * 加载顺序：预览器随页面激活即挂载并预加载 ESM（不再等 code），空态由下方覆盖层呈现 -->
           <BlueprintViewerPanel v-if="w.active && w.showPreview" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive :selected-buildings="w.previewStale ? [] : w.selectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
           <div v-if="!w.code || !w.showPreview" class="preview-empty">
-            <Sparkles :size="22" />
+            <OrbitalLoader v-if="!w.code && w.generating" size="lg" />
+            <Sparkles v-else :size="22" />
             <p v-if="w.code && !w.showPreview">{{ w.previewNotice || '预览已折叠' }}</p>
             <p v-else-if="w.generating">{{ w.generationProgress || '正在准备生成' }}…</p>
             <p v-else>产线计算完成后会自动生成蓝图，并在这里实时预览。</p>
             <n-button v-if="w.code && !w.showPreview" size="tiny" @click="w.showPreview = true">仍然打开预览</n-button>
           </div>
-          <div v-if="w.previewStale && w.code" class="preview-overlay">{{ w.generationFailed ? '最近一次生成未成功，当前显示上次成功结果' : w.generating ? '正在生成，当前显示上次成功结果' : `参数已改变，${w.autoRun ? '正在刷新预览…' : '点击「生成」刷新预览'}` }}</div>
+          <div v-if="w.previewStale && w.code" class="preview-overlay">
+            <OrbitalLoader v-if="!w.generationFailed && (w.generating || w.autoRun)" size="xs" inline :label="w.generating ? '正在生成，当前显示上次成功结果' : '参数已改变，正在刷新预览…'" />
+            <template v-else>{{ w.generationFailed ? '最近一次生成未成功，当前显示上次成功结果' : '参数已改变，点击「生成」刷新预览' }}</template>
+          </div>
         </div>
         <!-- 平面预览：首次切换到该标签时才创建场景，之后保持挂载以保留舞台与播放进度 -->
         <div v-if="algorithmMounted" v-show="previewTab === 'algorithm'" id="preview-panel-algorithm" class="preview-algorithm" role="tabpanel" aria-labelledby="preview-tab-algorithm">

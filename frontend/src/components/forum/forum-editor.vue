@@ -32,6 +32,7 @@ import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {
+  buildForumMediaUrl,
   releaseForumLocalPreviews,
   selectForumImages,
   selectForumResourceFile,
@@ -41,10 +42,13 @@ import type {
   ForumBlueprintDraft,
   ForumDraftBindings,
   ForumModDraft,
+  ForumResource,
 } from '../../types/forum'
 import {
   buildForumPreviewSegments,
   extractReferencedResourceSlots,
+  isNumericResourceSlot,
+  isTakenDownSlot,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
 } from '../../utils/forum-markdown'
@@ -86,8 +90,27 @@ let syncingFromEditor = false
 const maxImages = computed(() => (props.mode === 'post' ? 8 : 4))
 const maxBodyChars = computed(() => (props.mode === 'post' ? 10000 : 2000))
 const bodyCharCount = computed(() => Array.from(props.modelValue || '').length)
-const imageCount = computed(() => Object.keys(props.bindings.images).length)
 const referencedSlots = computed(() => new Set(extractReferencedResourceSlots(props.modelValue || '')))
+
+const activeRemoteResources = computed<Array<{slot: string; resource: ForumResource}>>(() => {
+  const remoteMap = props.bindings.remote
+  if (!remoteMap) return []
+  const items: Array<{slot: string; resource: ForumResource}> = []
+  for (const slot of referencedSlots.value) {
+    if (!isNumericResourceSlot(slot)) continue
+    const res = remoteMap[slot]
+    if (res) items.push({slot, resource: res})
+  }
+  return items
+})
+
+const remoteImageCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'image').length)
+const imageCount = computed(() => Object.keys(props.bindings.images).length + remoteImageCount.value)
+const hasVideo = computed(() => Boolean(props.bindings.video || activeRemoteResources.value.some((item) => item.resource.type === 'video')))
+const hasBlueprint = computed(() => Boolean(props.bindings.blueprint || activeRemoteResources.value.some((item) => item.resource.type === 'blueprint')))
+const hasMod = computed(() => Boolean(props.bindings.mod || activeRemoteResources.value.some((item) => item.resource.type === 'mod')))
+const hasSave = computed(() => Boolean(props.bindings.save || activeRemoteResources.value.some((item) => item.resource.type === 'save')))
+
 const previewSegments = computed(() => (
   editorMode.value === 'source' && showSourcePreview.value
     ? buildForumPreviewSegments(props.modelValue || '', props.bindings)
@@ -326,11 +349,22 @@ function removeBinding(slot: string, alsoRemoveTags = true): void {
   }
 }
 
+// 编辑态替换单一资源（视频/蓝图/模组/存档）时，自动移除正文中同类型旧远端资源标签，保证总数不超服务端上限。
+function removeRemoteResourcesByKind(kind: 'video' | 'blueprint' | 'mod' | 'save'): void {
+  const toRemove = activeRemoteResources.value
+    .filter((item) => item.resource.type === kind)
+    .map((item) => item.slot)
+  for (const slot of toRemove) {
+    removeSlotTagFromBody(slot)
+  }
+}
+
 // =============== 资源插入操作 ===============
 async function handleInsertImages(): Promise<void> {
   if (props.disabled) return
+  const remaining = maxImages.value - imageCount.value
   const freeSlots: string[] = []
-  for (let i = 1; i <= maxImages.value; i++) {
+  for (let i = 1; i <= maxImages.value && freeSlots.length < remaining; i++) {
     const slot = `image${i}`
     if (!props.bindings.images[slot]) freeSlots.push(slot)
   }
@@ -363,6 +397,7 @@ async function handleInsertVideo(): Promise<void> {
     if (props.bindings.video?.previewToken) {
       void releaseForumLocalPreviews([props.bindings.video.previewToken])
     }
+    removeRemoteResourcesByKind('video')
     const hadTag = referencedSlots.value.has('video')
     props.bindings.video = nextFile
     if (!hadTag) {
@@ -383,6 +418,7 @@ async function handleBlueprintMenu(key: string): Promise<void> {
     const result = await selectForumResourceFile('blueprint')
     if (result.canceled || !result.files.length) return
     const file = result.files[0]
+    removeRemoteResourcesByKind('blueprint')
     const hadTag = referencedSlots.value.has('blueprint')
     props.bindings.blueprint = {
       mode: 'file',
@@ -398,6 +434,7 @@ async function handleBlueprintMenu(key: string): Promise<void> {
 }
 
 function handleConfirmInlineBlueprint(draft: ForumBlueprintDraft): void {
+  removeRemoteResourcesByKind('blueprint')
   const hadTag = referencedSlots.value.has('blueprint')
   props.bindings.blueprint = draft
   if (!hadTag) {
@@ -415,6 +452,7 @@ async function handleModMenu(key: string): Promise<void> {
     const result = await selectForumResourceFile('mod')
     if (result.canceled || !result.files.length) return
     const file = result.files[0]
+    removeRemoteResourcesByKind('mod')
     const hadTag = referencedSlots.value.has('mod')
     props.bindings.mod = {
       mode: 'file',
@@ -430,6 +468,7 @@ async function handleModMenu(key: string): Promise<void> {
 }
 
 function handleConfirmThunderstoreMod(draft: ForumModDraft): void {
+  removeRemoteResourcesByKind('mod')
   const hadTag = referencedSlots.value.has('mod')
   props.bindings.mod = draft
   if (!hadTag) {
@@ -443,6 +482,7 @@ async function handleInsertSave(): Promise<void> {
     const result = await selectForumResourceFile('save')
     if (result.canceled || !result.files.length) return
     const file = result.files[0]
+    removeRemoteResourcesByKind('save')
     const hadTag = referencedSlots.value.has('save')
     props.bindings.save = file
     if (!hadTag) {
@@ -497,8 +537,23 @@ function slotDisplayName(slot: string): string {
   if (slot === 'blueprint') return props.bindings.blueprint?.name || '蓝图'
   if (slot === 'mod') return props.bindings.mod?.label || '模组'
   if (slot === 'save') return props.bindings.save?.name || '存档'
+  if (isNumericResourceSlot(slot)) {
+    const remote = props.bindings.remote?.[slot]
+    if (remote) return remote.name || '已上传附件'
+  }
   return props.bindings.images[slot]?.name || slot
 }
+
+function remoteResourceForSlot(slot: string): ForumResource | null {
+  return isNumericResourceSlot(slot) ? props.bindings.remote?.[slot] ?? null : null
+}
+
+// 说明：所见即所得模式下仅在存在未引用本地附件时展示托盘提醒；源码模式下完整列出已选附件以便定位。
+const visibleTrayItems = computed(() => (
+  editorMode.value === 'source'
+    ? boundItems.value
+    : boundItems.value.filter((item) => !item.referenced)
+))
 </script>
 
 <template>
@@ -535,28 +590,28 @@ function slotDisplayName(slot: string): string {
         </button>
 
         <template v-if="mode === 'post'">
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': Boolean(bindings.video)}" :disabled="disabled" @click="handleInsertVideo">
+          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasVideo}" :disabled="disabled" @click="handleInsertVideo">
             <Film :size="14" />
-            <span>{{ bindings.video ? '替换视频' : '视频' }}</span>
+            <span>{{ hasVideo ? '替换视频' : '视频' }}</span>
           </button>
 
           <n-dropdown trigger="click" :options="blueprintMenuOptions" @select="handleBlueprintMenu">
-            <button type="button" class="tool-insert-btn" :class="{'is-bound': Boolean(bindings.blueprint)}" :disabled="disabled">
+            <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled">
               <FileCode2 :size="14" />
-              <span>{{ bindings.blueprint ? '替换蓝图' : '蓝图' }}</span>
+              <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
             </button>
           </n-dropdown>
 
           <n-dropdown trigger="click" :options="modMenuOptions" @select="handleModMenu">
-            <button type="button" class="tool-insert-btn" :class="{'is-bound': Boolean(bindings.mod)}" :disabled="disabled">
+            <button type="button" class="tool-insert-btn" :class="{'is-bound': hasMod}" :disabled="disabled">
               <Package :size="14" />
-              <span>{{ bindings.mod ? '替换模组' : '模组' }}</span>
+              <span>{{ hasMod ? '替换模组' : '模组' }}</span>
             </button>
           </n-dropdown>
 
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': Boolean(bindings.save)}" :disabled="disabled" @click="handleInsertSave">
+          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasSave}" :disabled="disabled" @click="handleInsertSave">
             <FileArchive :size="14" />
-            <span>{{ bindings.save ? '替换存档' : '存档' }}</span>
+            <span>{{ hasSave ? '替换存档' : '存档' }}</span>
           </button>
         </template>
       </div>
@@ -564,14 +619,14 @@ function slotDisplayName(slot: string): string {
       <div class="toolbar-spacer" />
 
       <div class="mode-switch">
-        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'wysiwyg'}" @click="switchEditorMode('wysiwyg')">所见即所得</button>
-        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'source'}" @click="switchEditorMode('source')">Markdown 源码</button>
+        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'wysiwyg'}" @click="switchEditorMode('wysiwyg')">可视化编辑</button>
+        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'source'}" @click="switchEditorMode('source')">Markdown</button>
         <button
           v-if="editorMode === 'source'"
           type="button"
           class="mode-btn"
           :class="{'is-active': showSourcePreview}"
-          title="切换源码实时预览"
+          title="切换实时预览"
           @click="showSourcePreview = !showSourcePreview"
         >
           <Eye :size="13" />预览
@@ -594,50 +649,61 @@ function slotDisplayName(slot: string): string {
         @input="onSourceInput"
       />
       <div v-if="showSourcePreview" class="source-preview" @click="handlePreviewClick">
-        <div class="source-preview-title">实时预览（支持跨资源的引用式链接）</div>
-        <div v-if="!previewSegments.length" class="source-preview-empty">在此查看 Markdown 与内嵌资源实时渲染效果。</div>
+        <div class="source-preview-title">实时预览</div>
+        <div v-if="!previewSegments.length" class="source-preview-empty">在此查看 Markdown 与内嵌附件实时渲染效果。</div>
         <template v-for="(seg, idx) in previewSegments" :key="idx">
           <div v-if="seg.kind === 'html'" class="preview-prose" v-html="seg.html" />
           <div v-else class="preview-slot-chip" :class="{'is-unbound': !seg.bound}">
             <template v-if="seg.bound && /^image[1-8]$/.test(seg.slot) && bindings.images[seg.slot]?.previewUrl">
               <img :src="bindings.images[seg.slot].previewUrl" :alt="slotDisplayName(seg.slot)" class="preview-inline-img" />
-              <span class="preview-slot-caption">[[resource:{{ seg.slot }}]] · {{ slotDisplayName(seg.slot) }}</span>
+              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
             </template>
             <template v-else-if="seg.bound && seg.slot === 'video' && bindings.video?.previewUrl">
               <video :src="bindings.video.previewUrl" controls preload="metadata" class="preview-inline-video" />
-              <span class="preview-slot-caption">[[resource:video]] · {{ slotDisplayName('video') }}</span>
+              <span class="preview-slot-caption">{{ slotDisplayName('video') }}</span>
+            </template>
+            <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'image'">
+              <img :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)" :alt="slotDisplayName(seg.slot)" class="preview-inline-img" />
+              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
+            </template>
+            <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'video'">
+              <video :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)" controls preload="metadata" class="preview-inline-video" />
+              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
             </template>
             <template v-else-if="seg.bound">
-              <span class="preview-bound-tag">[[resource:{{ seg.slot }}]]</span>
               <span>{{ slotDisplayName(seg.slot) }}</span>
+            </template>
+            <template v-else-if="isTakenDownSlot(seg.slot, bindings)">
+              <AlertTriangle :size="14" />
+              <span>该资源已被下架，请移除此行后再提交</span>
             </template>
             <template v-else>
               <AlertTriangle :size="14" />
-              <span>未绑定资源标签：[[resource:{{ seg.slot }}]]</span>
+              <span>未关联附件：[[resource:{{ seg.slot }}]]</span>
             </template>
           </div>
         </template>
       </div>
     </div>
 
-    <!-- ~ 已绑定资源托盘 -->
-    <!-- * 说明：展示本次草稿全部已选资源及是否已在正文引用，避免误删标签导致服务端校验失败 -->
-    <div v-if="boundItems.length > 0" class="binding-tray">
-      <div v-for="item in boundItems" :key="item.slot" class="binding-chip" :class="{'is-unreferenced': !item.referenced}">
-        <span class="chip-slot">[[resource:{{ item.slot }}]]</span>
+    <!-- ~ 待处理附件托盘 -->
+    <!-- * 说明：可视化模式下仅提示未插入正文的本地附件；Markdown 源码模式下列出全部新选附件便于引用 -->
+    <div v-if="visibleTrayItems.length > 0" class="binding-tray">
+      <div v-for="item in visibleTrayItems" :key="item.slot" class="binding-chip" :class="{'is-unreferenced': !item.referenced}">
+        <span v-if="editorMode === 'source'" class="chip-slot">[[resource:{{ item.slot }}]]</span>
         <span class="chip-name" :title="item.label">{{ item.label }}</span>
         <span class="chip-detail">{{ item.detail }}</span>
         <button v-if="!item.referenced" type="button" class="chip-action is-insert" @click="insertSlotTag(item.slot)">
           <Plus :size="12" />插入正文
         </button>
-        <button type="button" class="chip-action is-remove" title="移除资源绑定及正文标签" @click="removeBinding(item.slot, true)">
+        <button type="button" class="chip-action is-remove" title="移除附件" @click="removeBinding(item.slot, true)">
           <Trash2 :size="12" />
         </button>
       </div>
     </div>
 
     <div class="editor-footer">
-      <span class="footer-hint">支持在正文任意位置插入资源块；每个已选资源需保留在正文中才会随提交生效。</span>
+      <span class="footer-hint">支持插入图片、视频、蓝图、模组或存档，可直接拖拽调整位置。</span>
       <span class="footer-count" :class="{'is-over': bodyCharCount > maxBodyChars}">{{ bodyCharCount }} / {{ maxBodyChars }}</span>
       <div v-if="$slots.actions" class="footer-actions">
         <slot name="actions" />

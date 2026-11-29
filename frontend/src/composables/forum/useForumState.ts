@@ -1,44 +1,94 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
+import {accountSessionKey, accountUser, verifiedAccountSession} from '../../pages/services/account'
 import {
   createForumRequestId,
+  deleteForumLocalDraft,
+  deleteForumMyBanner,
+  deleteForumPost,
+  fetchForumAuthorProfile,
+  fetchForumBlueprintCode,
   fetchForumCategories,
+  fetchForumMyOverview,
+  fetchForumMyPostDetail,
+  fetchForumMyPosts,
   fetchForumPostDetail,
   fetchForumPosts,
   fetchForumReplies,
-  fetchForumBlueprintCode,
   ForumError,
+  forumAuthorTarget,
   forumReviewTarget,
+  getForumLocalDraft,
   importForumBlueprint,
   importForumMod,
   importForumSave,
+  listForumLocalDrafts,
   publishForumPost,
   publishForumReply,
   releaseForumLocalPreviews,
   reportForumTarget,
+  saveForumLocalDraft,
   setPendingForumModTarget,
+  updateForumPost,
+  uploadForumMyBanner,
   verifyForumResource,
 } from '../../services/forum'
 import type {
+  ForumAuthorProfile,
   ForumCategory,
+  ForumCoverAction,
   ForumDraftBindings,
+  ForumLocalDraftSummary,
+  ForumMyOverview,
+  ForumMyPostDetail,
+  ForumMyPostFilterStatus,
+  ForumMyPostSummary,
   ForumPage,
   ForumPostDetail,
+  ForumPostStatus,
   ForumPostSummary,
   ForumReply,
   ForumReportTarget,
   ForumResource,
+  ForumSelectedLocalFile,
 } from '../../types/forum'
-import {buildThunderstorePackageUrl, extractReferencedResourceSlots} from '../../utils/forum-markdown'
+import {
+  buildThunderstorePackageUrl,
+  extractReferencedResourceSlots,
+  isNumericResourceSlot,
+  isTakenDownSlot,
+  summarizeDraftResources,
+} from '../../utils/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
 
 // =============== 社区论坛页面状态组合 ===============
-// 说明：集中维护论坛分类、帖子分页列表、帖子详情/回复、发帖与回复草稿（含幂等 requestId 重试）、举报和资源获取导入流程。
-// 边界：所有网络请求绑定当前已验证账号会话；账号切换或注销时自动清理远端视图，不把旧账号草稿提交给新账号。
+// 说明：集中维护论坛广场、帖子详情/回复、作者主页、我的帖子与草稿箱、发帖/编辑重提、举报和资源导入等完整状态流。
+// 边界：所有远端请求与本地草稿读写均绑定当前已验证账号会话；账号切换或注销时自动清理全部状态并释放本地预览令牌。
 
-export type ForumViewMode = 'list' | 'detail' | 'compose'
+export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author' | 'mine'
+export type ForumMySection = 'posts' | 'drafts'
+export type ForumAuthorSort = 'latest' | 'replies'
+
+export interface ForumDetailPrivateMeta {
+  status: ForumPostStatus
+  reviewReason?: string
+  moderationReason?: string
+  canEdit: boolean
+  canDelete: boolean
+  storageBytes: number
+}
+
+type NavHistoryEntry =
+  | {mode: 'list'}
+  | {mode: 'author'; authorId: number}
+  | {mode: 'mine'; section: ForumMySection; status: ForumMyPostFilterStatus}
+  | {mode: 'detail'; postId: number; isPrivate?: boolean}
+
+function normalizePostStatus(raw?: string): ForumPostStatus {
+  if (raw === 'published' || raw === 'pending' || raw === 'rejected' || raw === 'hidden') return raw
+  return 'pending'
+}
 
 // 每个分类保留最近浏览的几页供切换时立即显示，数据新鲜度仍由 Go 请求层判断。
 const retainedPagesPerCategory = 5
@@ -54,6 +104,8 @@ function createEmptyBindings(): ForumDraftBindings {
     blueprint: null,
     mod: null,
     save: null,
+    remote: {},
+    takenDown: {},
   }
 }
 
@@ -77,26 +129,79 @@ function clearBindings(bindings: ForumDraftBindings): void {
   bindings.blueprint = null
   bindings.mod = null
   bindings.save = null
+  bindings.remote = {}
+  bindings.takenDown = {}
   if (tokens.length) {
     void releaseForumLocalPreviews(tokens)
   }
 }
 
-function buildPostDraftSignature(coverJpeg: string, categoryId: number | null, title: string, body: string, bindings: ForumDraftBindings): string {
+// 序列化本地草稿绑定，仅保留持久路径与元信息，不保存会失效的预览令牌。
+function serializeLocalBindings(bindings: ForumDraftBindings): string {
+  const stripFile = (file?: ForumSelectedLocalFile | null) => (
+    file ? {path: file.path, name: file.name, size: file.size, ext: file.ext, contentType: file.contentType} : null
+  )
+  const images: Record<string, {path: string; name: string; size: number; ext: string; contentType: string}> = {}
+  for (const [slot, file] of Object.entries(bindings.images)) {
+    if (file?.path) {
+      images[slot] = {path: file.path, name: file.name, size: file.size, ext: file.ext, contentType: file.contentType}
+    }
+  }
   return JSON.stringify({
-    categoryId,
-    coverJpeg,
-    title: title.trim(),
-    body,
-    images: Object.keys(bindings.images).sort().map((slot) => [slot, bindings.images[slot]?.path]),
-    video: bindings.video?.path ?? '',
+    images,
+    video: stripFile(bindings.video),
     blueprint: bindings.blueprint
-      ? [bindings.blueprint.mode, bindings.blueprint.name, bindings.blueprint.file?.path ?? '', bindings.blueprint.blueprintCode ?? '']
+      ? {
+          mode: bindings.blueprint.mode,
+          name: bindings.blueprint.name,
+          blueprintCode: bindings.blueprint.blueprintCode || undefined,
+          file: stripFile(bindings.blueprint.file),
+        }
       : null,
     mod: bindings.mod
-      ? [bindings.mod.mode, bindings.mod.file?.path ?? '', bindings.mod.namespace ?? '', bindings.mod.packageName ?? '', bindings.mod.version ?? '', bindings.mod.url ?? '']
+      ? {
+          mode: bindings.mod.mode,
+          label: bindings.mod.label,
+          namespace: bindings.mod.namespace || undefined,
+          packageName: bindings.mod.packageName || undefined,
+          version: bindings.mod.version || undefined,
+          url: bindings.mod.url || undefined,
+          file: stripFile(bindings.mod.file),
+        }
       : null,
-    save: bindings.save?.path ?? '',
+    save: stripFile(bindings.save),
+  })
+}
+
+function buildPostDraftSignature(params: {
+  editingPostId: number
+  coverAction: ForumCoverAction
+  coverJpeg: string
+  categoryId: number | null
+  title: string
+  body: string
+  bodyFormat: 'markdown' | 'plain'
+  plainKeepIds: number[]
+  bindings: ForumDraftBindings
+}): string {
+  return JSON.stringify({
+    editingPostId: params.editingPostId,
+    coverAction: params.coverAction,
+    categoryId: params.categoryId,
+    coverJpeg: params.coverJpeg,
+    title: params.title.trim(),
+    body: params.body,
+    bodyFormat: params.bodyFormat,
+    plainKeepIds: params.plainKeepIds,
+    images: Object.keys(params.bindings.images).sort().map((slot) => [slot, params.bindings.images[slot]?.path]),
+    video: params.bindings.video?.path ?? '',
+    blueprint: params.bindings.blueprint
+      ? [params.bindings.blueprint.mode, params.bindings.blueprint.name, params.bindings.blueprint.file?.path ?? '', params.bindings.blueprint.blueprintCode ?? '']
+      : null,
+    mod: params.bindings.mod
+      ? [params.bindings.mod.mode, params.bindings.mod.file?.path ?? '', params.bindings.mod.namespace ?? '', params.bindings.mod.packageName ?? '', params.bindings.mod.version ?? '', params.bindings.mod.url ?? '']
+      : null,
+    save: params.bindings.save?.path ?? '',
   })
 }
 
@@ -113,9 +218,11 @@ export function useForumState() {
   const message = useMessage()
 
   const viewMode = ref<ForumViewMode>('list')
+  const navStack = ref<NavHistoryEntry[]>([])
   const isAuthenticated = computed(() => Boolean(verifiedAccountSession.value && accountSessionKey.value))
+  const currentUserId = computed(() => accountUser.value?.ID ?? 0)
 
-  // 分类与列表状态
+  // =============== 分类与广场列表状态 ===============
   const categories = ref<ForumCategory[]>([])
   const categoriesLoading = ref(false)
   const selectedCategoryId = ref<number>(0)
@@ -127,9 +234,10 @@ export function useForumState() {
   const postsLoading = ref(false)
   const postsError = ref('')
 
-  // 详情与回复列表状态
+  // =============== 详情与回复状态 ===============
   const currentPostId = ref<number>(0)
   const postDetail = ref<ForumPostDetail | null>(null)
+  const detailPrivateMeta = ref<ForumDetailPrivateMeta | null>(null)
   const detailLoading = ref(false)
   const detailError = ref('')
   const replies = ref<ForumReply[]>([])
@@ -139,14 +247,65 @@ export function useForumState() {
   const repliesLoading = ref(false)
   const repliesError = ref('')
   const focusedReplyId = ref(0)
+
+  // =============== 作者主页状态 ===============
+  const currentAuthorId = ref<number>(0)
+  const authorProfile = ref<ForumAuthorProfile | null>(null)
+  const authorProfileLoading = ref(false)
+  const authorProfileError = ref('')
+  const authorPosts = ref<ForumPostSummary[]>([])
+  const authorPostsTotal = ref(0)
+  const authorPostsPage = ref(1)
+  const authorPostsPageSize = 20
+  const authorPostsLoading = ref(false)
+  const authorPostsError = ref('')
+  const authorSearch = ref('')
+  const authorSort = ref<ForumAuthorSort>('latest')
+  const authorBannerMutating = ref(false)
+
+  // =============== 我的帖子与本地草稿箱状态 ===============
+  const mySection = ref<ForumMySection>('posts')
+  const myStatus = ref<ForumMyPostFilterStatus>('all')
+  const mySearch = ref('')
+  const myPosts = ref<ForumMyPostSummary[]>([])
+  const myPostsTotal = ref(0)
+  const myPostsPage = ref(1)
+  const myPostsPageSize = 20
+  const myPostsLoading = ref(false)
+  const myPostsError = ref('')
+  const myOverview = ref<ForumMyOverview | null>(null)
+  const myOverviewLoading = ref(false)
+  const deletingPostId = ref(0)
+
+  const localDrafts = ref<ForumLocalDraftSummary[]>([])
+  const localDraftsLoading = ref(false)
+
+  // 请求代次与防抖定时器
   let categoriesSequence = 0
   let postsSequence = 0
   let detailSequence = 0
   let repliesSequence = 0
+  let authorProfileSequence = 0
+  let authorPostsSequence = 0
+  let myPostsSequence = 0
+  let myOverviewSequence = 0
+  let localDraftsSequence = 0
+  let editDetailSequence = 0
+  let authorSearchTimer: ReturnType<typeof setTimeout> | null = null
+  let mySearchTimer: ReturnType<typeof setTimeout> | null = null
   let active = false
 
-  // 发帖草稿状态（保留重试 requestId 与已选文件）
+  // =============== 发帖与编辑草稿状态 ===============
   const postDraft = reactive({
+    editingPostId: 0,
+    editingStatus: '' as '' | ForumPostStatus,
+    editingReviewReason: '',
+    editingOriginalCategory: null as ForumCategory | null,
+    editingOriginalCoverId: 0,
+    coverAction: 'keep' as ForumCoverAction,
+    bodyFormat: 'markdown' as 'markdown' | 'plain',
+    plainKeepResources: [] as ForumResource[],
+    localDraftId: 0,
     categoryId: null as number | null,
     title: '',
     coverJpeg: '',
@@ -156,6 +315,9 @@ export function useForumState() {
     requestId: createForumRequestId(),
     lastSubmittedSignature: '',
     submitting: false,
+    savingDraft: false,
+    loadingEditDetail: false,
+    editLoadError: '',
     lastError: '',
   })
 
@@ -176,8 +338,64 @@ export function useForumState() {
   const reportSubmitting = ref(false)
 
   const enabledCategories = computed(() => categories.value.filter((item) => item.enabled))
+  const isOwnPostDetail = computed(() => Boolean(
+    postDetail.value && currentUserId.value > 0 && postDetail.value.authorId === currentUserId.value,
+  ))
+  const isOwnAuthorProfile = computed(() => Boolean(
+    currentUserId.value > 0 && (authorProfile.value?.authorId ?? currentAuthorId.value) === currentUserId.value,
+  ))
+  const hasRejectedPosts = computed(() => (myOverview.value?.postCounts.rejected ?? 0) > 0)
 
-  // =============== 数据加载 ===============
+  const backButtonLabel = computed(() => {
+    const prev = navStack.value[navStack.value.length - 1]
+    if (!prev) return '返回论坛'
+    if (prev.mode === 'author') return '返回作者主页'
+    if (prev.mode === 'mine') return '返回我的帖子'
+    if (prev.mode === 'detail') return '返回帖子'
+    return '返回论坛'
+  })
+
+  function clearDebounceTimers(): void {
+    if (authorSearchTimer) {
+      clearTimeout(authorSearchTimer)
+      authorSearchTimer = null
+    }
+    if (mySearchTimer) {
+      clearTimeout(mySearchTimer)
+      mySearchTimer = null
+    }
+  }
+
+  function snapshotCurrentView(): NavHistoryEntry | null {
+    if (viewMode.value === 'compose') return null
+    if (viewMode.value === 'author' && currentAuthorId.value > 0) {
+      return {mode: 'author', authorId: currentAuthorId.value}
+    }
+    if (viewMode.value === 'mine') {
+      return {mode: 'mine', section: mySection.value, status: myStatus.value}
+    }
+    if (viewMode.value === 'detail' && currentPostId.value > 0) {
+      return {mode: 'detail', postId: currentPostId.value, isPrivate: Boolean(detailPrivateMeta.value)}
+    }
+    return {mode: 'list'}
+  }
+
+  function pushNavHistory(): void {
+    const snap = snapshotCurrentView()
+    if (!snap) return
+    const last = navStack.value[navStack.value.length - 1]
+    if (last && JSON.stringify(last) === JSON.stringify(snap)) return
+    navStack.value.push(snap)
+    if (navStack.value.length > 20) navStack.value.shift()
+  }
+
+  function invalidatePublicPostCaches(): void {
+    postsSequence++
+    postsLoading.value = false
+    for (const category of categoryPostPages.values()) category.pages.clear()
+  }
+
+  // =============== 广场分类与帖子列表加载 ===============
   async function loadCategories(force = false): Promise<void> {
     if (!isAuthenticated.value) return
     const sessionKey = accountSessionKey.value
@@ -194,7 +412,7 @@ export function useForumState() {
       if (selectedCategoryId.value > 0 && !list.some((item) => item.id === selectedCategoryId.value)) {
         selectCategory(0)
       }
-      if (postDraft.categoryId === null && enabledCategories.value.length > 0) {
+      if (postDraft.editingPostId === 0 && postDraft.categoryId === null && enabledCategories.value.length > 0) {
         postDraft.categoryId = enabledCategories.value[0].id
       }
     } catch (error) {
@@ -220,7 +438,6 @@ export function useForumState() {
     postsLoading.value = force || !snapshot
     postsError.value = ''
 
-    // 命中时先恢复当前分页（包括空列表），后台读取只更新仍在浏览的列表。
     const sessionKey = accountSessionKey.value
     const sequence = ++postsSequence
     const current = () => sessionKey === accountSessionKey.value && sequence === postsSequence
@@ -254,7 +471,7 @@ export function useForumState() {
   }
 
   async function refreshList(force = true): Promise<void> {
-    await Promise.all([loadCategories(force), loadPosts(postsPage.value, force)])
+    await Promise.all([loadCategories(force), loadPosts(postsPage.value, force), loadMyOverview(force)])
   }
 
   function selectCategory(categoryId: number): void {
@@ -267,18 +484,84 @@ export function useForumState() {
     void loadPosts(page)
   }
 
-  async function openPostDetail(postId: number, replyId = 0): Promise<void> {
+  function openList(force = false): void {
+    navStack.value = []
+    viewMode.value = 'list'
+    void loadPosts(postsPage.value, force)
+  }
+
+  // =============== 帖子详情与私读预览 ===============
+  async function openPostDetail(postId: number, replyId = 0, pushHistory = true): Promise<void> {
     if (!postId || !isAuthenticated.value) return
-    if (currentPostId.value !== postId) {
+    if (pushHistory && !(viewMode.value === 'detail' && currentPostId.value === postId && !detailPrivateMeta.value)) {
+      pushNavHistory()
+    }
+    if (currentPostId.value !== postId || detailPrivateMeta.value) {
       resetReplyDraft()
       postDetail.value = null
       replies.value = []
     }
     if (replyId) replies.value = []
+    detailPrivateMeta.value = null
     currentPostId.value = postId
     viewMode.value = 'detail'
     repliesPage.value = 1
     await Promise.all([loadPostDetail(postId), loadReplies(postId, 1, replyId)])
+  }
+
+  async function openPrivatePostDetail(postId: number, pushHistory = true): Promise<void> {
+    if (!postId || !isAuthenticated.value) return
+    if (pushHistory) {
+      pushNavHistory()
+    }
+    resetReplyDraft()
+    postDetail.value = null
+    replies.value = []
+    repliesTotal.value = 0
+    repliesError.value = ''
+    currentPostId.value = postId
+    viewMode.value = 'detail'
+
+    const key = accountSessionKey.value
+    const sequence = ++detailSequence
+    const current = () => key === accountSessionKey.value && sequence === detailSequence && postId === currentPostId.value
+    detailLoading.value = true
+    detailError.value = ''
+    try {
+      const detail = await fetchForumMyPostDetail(postId, true)
+      if (!current()) return
+      if (detail.status === 'published') {
+        detailPrivateMeta.value = null
+        postDetail.value = detail
+        detailLoading.value = false
+        await loadReplies(postId, 1, 0)
+        return
+      }
+      detailPrivateMeta.value = {
+        status: normalizePostStatus(detail.status),
+        reviewReason: detail.reviewReason || detail.review?.reason || '',
+        moderationReason: detail.moderationReason || '',
+        canEdit: detail.canEdit,
+        canDelete: detail.canDelete,
+        storageBytes: detail.storageBytes ?? 0,
+      }
+      postDetail.value = detail
+    } catch (error) {
+      if (!current()) return
+      detailError.value = formatErrorMessage(error)
+      postDetail.value = null
+    } finally {
+      if (current()) detailLoading.value = false
+    }
+  }
+
+  async function refreshCurrentDetail(): Promise<void> {
+    if (!currentPostId.value) return
+    if (detailPrivateMeta.value) {
+      await openPrivatePostDetail(currentPostId.value, false)
+      return
+    }
+    await Promise.all([loadPostDetail(currentPostId.value, true), loadReplies(currentPostId.value, repliesPage.value)])
   }
 
   async function loadPostDetail(postId = currentPostId.value, force = false): Promise<void> {
@@ -316,7 +599,7 @@ export function useForumState() {
   }
 
   async function loadReplies(postId = currentPostId.value, page = repliesPage.value, replyId = 0): Promise<void> {
-    if (!postId || !isAuthenticated.value) return
+    if (!postId || !isAuthenticated.value || detailPrivateMeta.value) return
     const key = accountSessionKey.value
     const sequence = ++repliesSequence
     const current = () => key === accountSessionKey.value && sequence === repliesSequence && postId === currentPostId.value && viewMode.value === 'detail'
@@ -349,7 +632,402 @@ export function useForumState() {
     void loadReplies(currentPostId.value, page)
   }
 
+  // =============== 作者主页 ===============
+  async function loadAuthorProfile(authorId = currentAuthorId.value, force = false): Promise<void> {
+    if (!authorId || !isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++authorProfileSequence
+    const current = () => key === accountSessionKey.value && sequence === authorProfileSequence && authorId === currentAuthorId.value
+    authorProfileLoading.value = true
+    authorProfileError.value = ''
+    try {
+      const profile = await fetchForumAuthorProfile(authorId, force)
+      if (current()) authorProfile.value = profile
+    } catch (error) {
+      if (current()) {
+        authorProfileError.value = formatErrorMessage(error)
+        if (error instanceof ForumError && error.reason === 'notFound') {
+          authorProfile.value = null
+        }
+      }
+    } finally {
+      if (current()) authorProfileLoading.value = false
+    }
+  }
+
+  async function loadAuthorPosts(page = authorPostsPage.value, force = false): Promise<void> {
+    const authorId = currentAuthorId.value
+    if (!authorId || !isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++authorPostsSequence
+    const current = () => key === accountSessionKey.value && sequence === authorPostsSequence && authorId === currentAuthorId.value
+    authorPostsPage.value = page
+    authorPostsLoading.value = true
+    authorPostsError.value = ''
+    try {
+      const keyword = authorSearch.value.trim().slice(0, 120)
+      const result = await fetchForumPosts({
+        authorId,
+        keyword,
+        sort: authorSort.value,
+        page,
+        pageSize: authorPostsPageSize,
+        force,
+      })
+      if (!current()) return
+      authorPosts.value = result.list ?? []
+      authorPostsTotal.value = result.total ?? 0
+      authorPostsPage.value = result.page || page
+    } catch (error) {
+      if (current()) authorPostsError.value = formatErrorMessage(error)
+    } finally {
+      if (current()) authorPostsLoading.value = false
+    }
+  }
+
+  async function openAuthorProfile(authorId: number, resetStack = false): Promise<void> {
+    if (!authorId || !isAuthenticated.value) return
+    if (resetStack) {
+      navStack.value = []
+    } else if (!(viewMode.value === 'author' && currentAuthorId.value === authorId)) {
+      pushNavHistory()
+    }
+    const switchedAuthor = currentAuthorId.value !== authorId
+    currentAuthorId.value = authorId
+    if (switchedAuthor) {
+      authorProfile.value = null
+      authorPosts.value = []
+      authorPostsTotal.value = 0
+      authorSearch.value = ''
+      authorSort.value = 'latest'
+      authorPostsPage.value = 1
+    }
+    viewMode.value = 'author'
+    const tasks: Array<Promise<unknown>> = [
+      loadAuthorProfile(authorId, false),
+      loadAuthorPosts(switchedAuthor ? 1 : authorPostsPage.value, false),
+    ]
+    if (authorId === currentUserId.value) {
+      tasks.push(loadMyOverview(false), loadLocalDrafts())
+    }
+    await Promise.all(tasks)
+  }
+
+  function openSelfProfile(): void {
+    if (!currentUserId.value) return
+    void openAuthorProfile(currentUserId.value, true)
+  }
+
+  function setAuthorSearch(keyword: string): void {
+    authorSearch.value = keyword
+    if (authorSearchTimer) clearTimeout(authorSearchTimer)
+    authorSearchTimer = setTimeout(() => {
+      authorSearchTimer = null
+      void loadAuthorPosts(1, false)
+    }, 260)
+  }
+
+  function setAuthorSort(sort: ForumAuthorSort): void {
+    if (authorSort.value === sort) return
+    authorSort.value = sort
+    void loadAuthorPosts(1, false)
+  }
+
+  function changeAuthorPostsPage(page: number): void {
+    void loadAuthorPosts(page, false)
+  }
+
+  async function uploadMyProfileBanner(fileName: string, contentBase64: string): Promise<boolean> {
+    if (!isAuthenticated.value || authorBannerMutating.value) return false
+    const key = accountSessionKey.value
+    const selfId = currentUserId.value
+    authorBannerMutating.value = true
+    try {
+      const result = await uploadForumMyBanner(fileName, contentBase64)
+      if (key !== accountSessionKey.value) return false
+      if (authorProfile.value && authorProfile.value.authorId === selfId) {
+        authorProfile.value = {...authorProfile.value, banner: result.banner}
+      }
+      message.success('个人主页封面已更新')
+      return true
+    } catch (error) {
+      if (key === accountSessionKey.value) {
+        message.error(formatErrorMessage(error))
+      }
+      return false
+    } finally {
+      if (key === accountSessionKey.value) {
+        authorBannerMutating.value = false
+      }
+    }
+  }
+
+  async function deleteMyProfileBanner(): Promise<boolean> {
+    if (!isAuthenticated.value || authorBannerMutating.value) return false
+    const key = accountSessionKey.value
+    const selfId = currentUserId.value
+    authorBannerMutating.value = true
+    try {
+      const result = await deleteForumMyBanner()
+      if (key !== accountSessionKey.value) return false
+      if (authorProfile.value && authorProfile.value.authorId === selfId) {
+        authorProfile.value = {...authorProfile.value, banner: result.banner || ''}
+      }
+      message.success('已恢复默认主页封面')
+      return true
+    } catch (error) {
+      if (key === accountSessionKey.value) {
+        message.error(formatErrorMessage(error))
+      }
+      return false
+    } finally {
+      if (key === accountSessionKey.value) {
+        authorBannerMutating.value = false
+      }
+    }
+  }
+
+  // =============== 我的帖子与本地草稿箱 ===============
+  async function loadMyOverview(force = false): Promise<void> {
+    if (!isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++myOverviewSequence
+    const current = () => key === accountSessionKey.value && sequence === myOverviewSequence
+    myOverviewLoading.value = true
+    try {
+      const overview = await fetchForumMyOverview(force)
+      if (current()) myOverview.value = overview
+    } catch {
+      // 概览静默失败不干扰当前浏览，可在我的帖子页手动刷新
+    } finally {
+      if (current()) myOverviewLoading.value = false
+    }
+  }
+
+  async function loadMyPosts(page = myPostsPage.value, force = false): Promise<void> {
+    if (!isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++myPostsSequence
+    const current = () => key === accountSessionKey.value && sequence === myPostsSequence
+    myPostsPage.value = page
+    myPostsLoading.value = true
+    myPostsError.value = ''
+    try {
+      const result = await fetchForumMyPosts({
+        status: myStatus.value,
+        keyword: mySearch.value.trim().slice(0, 120),
+        page,
+        pageSize: myPostsPageSize,
+        force,
+      })
+      if (!current()) return
+      const lastPage = Math.max(1, Math.ceil(result.total / myPostsPageSize))
+      if (page > lastPage && result.total > 0) {
+        await loadMyPosts(lastPage, force)
+        return
+      }
+      myPosts.value = result.list ?? []
+      myPostsTotal.value = result.total ?? 0
+      myPostsPage.value = result.page || page
+    } catch (error) {
+      if (current()) myPostsError.value = formatErrorMessage(error)
+    } finally {
+      if (current()) myPostsLoading.value = false
+    }
+  }
+
+  async function loadLocalDrafts(): Promise<void> {
+    if (!isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++localDraftsSequence
+    const current = () => key === accountSessionKey.value && sequence === localDraftsSequence
+    localDraftsLoading.value = true
+    try {
+      const list = await listForumLocalDrafts()
+      if (current()) localDrafts.value = list ?? []
+    } catch (error) {
+      if (current()) message.error(formatErrorMessage(error))
+    } finally {
+      if (current()) localDraftsLoading.value = false
+    }
+  }
+
+  async function openMyPosts(initialStatus?: ForumMyPostFilterStatus, section: ForumMySection = 'posts'): Promise<void> {
+    if (!isAuthenticated.value) return
+    navStack.value = []
+    mySection.value = section
+    if (initialStatus) {
+      myStatus.value = initialStatus
+      myPostsPage.value = 1
+    }
+    viewMode.value = 'mine'
+    await Promise.all([
+      loadMyOverview(true),
+      loadLocalDrafts(),
+      section === 'posts' ? loadMyPosts(myPostsPage.value, true) : Promise.resolve(),
+    ])
+  }
+
+  function setMySection(section: ForumMySection): void {
+    mySection.value = section
+    if (section === 'posts') {
+      void loadMyPosts(myPostsPage.value, false)
+    } else {
+      void loadLocalDrafts()
+    }
+  }
+
+  function setMyStatus(status: ForumMyPostFilterStatus): void {
+    if (myStatus.value === status) return
+    myStatus.value = status
+    void loadMyPosts(1, false)
+  }
+
+  function setMySearch(keyword: string): void {
+    mySearch.value = keyword
+    if (mySearchTimer) clearTimeout(mySearchTimer)
+    mySearchTimer = setTimeout(() => {
+      mySearchTimer = null
+      void loadMyPosts(1, false)
+    }, 260)
+  }
+
+  function changeMyPostsPage(page: number): void {
+    void loadMyPosts(page, false)
+  }
+
+  async function deleteMyPost(postId: number): Promise<boolean> {
+    if (!postId || deletingPostId.value) return false
+    const key = accountSessionKey.value
+    deletingPostId.value = postId
+    try {
+      await deleteForumPost(postId)
+      if (accountSessionKey.value !== key) return false
+      message.success('帖子已删除')
+      invalidatePublicPostCaches()
+      await loadMyOverview(true)
+
+      if (viewMode.value === 'mine') {
+        await loadMyPosts(myPostsPage.value, true)
+      } else if (viewMode.value === 'author') {
+        await Promise.all([loadAuthorProfile(currentAuthorId.value, true), loadAuthorPosts(authorPostsPage.value, true)])
+      } else if (viewMode.value === 'detail' && currentPostId.value === postId) {
+        postDetail.value = null
+        detailPrivateMeta.value = null
+        await goBack(true)
+      }
+      return true
+    } catch (error) {
+      if (accountSessionKey.value === key) message.error(formatErrorMessage(error))
+      return false
+    } finally {
+      if (accountSessionKey.value === key) deletingPostId.value = 0
+    }
+  }
+
+  // =============== 本地草稿保存与恢复 ===============
+  async function saveCurrentDraft(): Promise<void> {
+    if (postDraft.editingPostId > 0 || postDraft.savingDraft || postDraft.submitting || postDraft.croppingCover) return
+    const hasContent = Boolean(
+      postDraft.title.trim()
+      || postDraft.body.trim()
+      || postDraft.coverJpeg
+      || Object.keys(postDraft.bindings.images).length
+      || postDraft.bindings.video
+      || postDraft.bindings.blueprint
+      || postDraft.bindings.mod
+      || postDraft.bindings.save,
+    )
+    if (!hasContent) {
+      message.warning('还没有可保存的内容')
+      return
+    }
+    const key = accountSessionKey.value
+    postDraft.savingDraft = true
+    try {
+      const saved = await saveForumLocalDraft({
+        id: postDraft.localDraftId || 0,
+        categoryId: postDraft.categoryId ?? 0,
+        title: postDraft.title.trim(),
+        body: postDraft.body,
+        coverJpeg: postDraft.coverJpeg || '',
+        bindingsJson: serializeLocalBindings(postDraft.bindings),
+        resourceSummary: summarizeDraftResources(postDraft.bindings),
+      })
+      if (accountSessionKey.value !== key) return
+      postDraft.localDraftId = saved.id
+      message.success('已保存到本地草稿箱')
+      void loadLocalDrafts()
+    } catch (error) {
+      if (accountSessionKey.value === key) message.error(formatErrorMessage(error))
+    } finally {
+      if (accountSessionKey.value === key) postDraft.savingDraft = false
+    }
+  }
+
+  async function openLocalDraft(draftId: number): Promise<void> {
+    if (!draftId || !isAuthenticated.value) return
+    if (!categories.value.length) void loadCategories(false)
+    const key = accountSessionKey.value
+    try {
+      const detail = await getForumLocalDraft(draftId)
+      if (accountSessionKey.value !== key) return
+      pushNavHistory()
+      resetPostDraft()
+      postDraft.localDraftId = detail.id
+      postDraft.categoryId = detail.categoryId > 0
+        ? detail.categoryId
+        : (enabledCategories.value[0]?.id ?? null)
+      postDraft.title = detail.title || ''
+      postDraft.body = detail.body || ''
+      postDraft.coverJpeg = detail.coverJpeg || ''
+      if (detail.bindingsJson) {
+        try {
+          const parsed = JSON.parse(detail.bindingsJson) as Partial<ForumDraftBindings>
+          if (parsed.images && typeof parsed.images === 'object') {
+            for (const [slot, file] of Object.entries(parsed.images)) {
+              if (file) postDraft.bindings.images[slot] = file
+            }
+          }
+          if (parsed.video) postDraft.bindings.video = parsed.video
+          if (parsed.blueprint) postDraft.bindings.blueprint = parsed.blueprint
+          if (parsed.mod) postDraft.bindings.mod = parsed.mod
+          if (parsed.save) postDraft.bindings.save = parsed.save
+        } catch {
+          // 历史损坏 JSON 忽略附件绑定，仍保留正文与标题
+        }
+      }
+      if (detail.missingFiles?.length) {
+        message.warning(`部分本地文件已移动或删除，已跳过：${detail.missingFiles.join('、')}`)
+      }
+      viewMode.value = 'compose'
+    } catch (error) {
+      if (accountSessionKey.value === key) message.error(formatErrorMessage(error))
+    }
+  }
+
+  async function deleteDraft(draftId: number): Promise<void> {
+    if (!draftId) return
+    const key = accountSessionKey.value
+    try {
+      await deleteForumLocalDraft(draftId)
+      if (accountSessionKey.value !== key) return
+      localDrafts.value = localDrafts.value.filter((item) => item.id !== draftId)
+      if (postDraft.localDraftId === draftId) {
+        postDraft.localDraftId = 0
+      }
+      message.success('草稿已删除')
+    } catch (error) {
+      if (accountSessionKey.value === key) message.error(formatErrorMessage(error))
+    }
+  }
+
+  // =============== 发帖与编辑入口、返回导航 ===============
   function openCompose(): void {
+    pushNavHistory()
+    if (postDraft.editingPostId > 0) {
+      resetPostDraft()
+    }
     if (!categories.value.length && isAuthenticated.value) {
       void loadCategories()
     } else if (postDraft.categoryId === null && enabledCategories.value.length > 0) {
@@ -358,12 +1036,123 @@ export function useForumState() {
     viewMode.value = 'compose'
   }
 
+  async function openEditPost(postId: number): Promise<void> {
+    if (!postId || !isAuthenticated.value) return
+    if (!categories.value.length) void loadCategories(false)
+    pushNavHistory()
+    resetPostDraft()
+    postDraft.editingPostId = postId
+    postDraft.loadingEditDetail = true
+    postDraft.editLoadError = ''
+    viewMode.value = 'compose'
+
+    const key = accountSessionKey.value
+    const sequence = ++editDetailSequence
+    const current = () => key === accountSessionKey.value && sequence === editDetailSequence && postDraft.editingPostId === postId
+    try {
+      const detail: ForumMyPostDetail = await fetchForumMyPostDetail(postId, true)
+      if (!current()) return
+      if (detail.status === 'hidden' || !detail.canEdit) {
+        message.warning('该帖子当前不可编辑')
+        resetPostDraft()
+        await goBack(false)
+        return
+      }
+      postDraft.editingPostId = detail.id
+      postDraft.editingStatus = normalizePostStatus(detail.status)
+      postDraft.editingReviewReason = detail.reviewReason || detail.review?.reason || ''
+      postDraft.editingOriginalCategory = detail.category || null
+      postDraft.editingOriginalCoverId = detail.coverResourceId ?? 0
+      postDraft.coverAction = 'keep'
+      postDraft.coverJpeg = ''
+      postDraft.categoryId = detail.category?.id ?? enabledCategories.value[0]?.id ?? null
+      postDraft.title = detail.title || ''
+      postDraft.body = detail.body || ''
+      postDraft.bodyFormat = detail.bodyFormat === 'plain' ? 'plain' : 'markdown'
+      postDraft.requestId = createForumRequestId()
+      postDraft.lastSubmittedSignature = ''
+      postDraft.lastError = ''
+
+      const remoteMap: Record<string, ForumResource> = {}
+      const keepPlain: ForumResource[] = []
+      for (const res of detail.resources ?? []) {
+        if (detail.coverResourceId && res.id === detail.coverResourceId) continue
+        remoteMap[String(res.id)] = res
+        if (postDraft.bodyFormat === 'plain') {
+          keepPlain.push(res)
+        }
+      }
+      postDraft.bindings.remote = remoteMap
+      postDraft.plainKeepResources = keepPlain
+
+      const takenDownMap: Record<string, {resourceId: number; state: 'takenDown' | 'unavailable'}> = {}
+      for (const block of detail.bodyBlocks ?? []) {
+        if (block.type === 'resource' && block.resourceId && (block.state === 'takenDown' || block.state === 'unavailable')) {
+          takenDownMap[String(block.resourceId)] = {resourceId: block.resourceId, state: block.state}
+        }
+      }
+      postDraft.bindings.takenDown = takenDownMap
+    } catch (error) {
+      if (!current()) return
+      postDraft.editLoadError = formatErrorMessage(error)
+    } finally {
+      if (current()) postDraft.loadingEditDetail = false
+    }
+  }
+
+  function removePlainKeepResource(resourceId: number): void {
+    postDraft.plainKeepResources = postDraft.plainKeepResources.filter((item) => item.id !== resourceId)
+  }
+
   function backToList(force = false): void {
+    navStack.value = []
     viewMode.value = 'list'
     void loadPosts(postsPage.value, force)
   }
 
+  async function goBack(forceRefresh = false): Promise<void> {
+    const target = navStack.value.pop()
+    if (!target || target.mode === 'list') {
+      viewMode.value = 'list'
+      void loadPosts(postsPage.value, forceRefresh)
+      return
+    }
+    if (target.mode === 'author') {
+      currentAuthorId.value = target.authorId
+      viewMode.value = 'author'
+      if (forceRefresh) {
+        await Promise.all([loadAuthorProfile(target.authorId, true), loadAuthorPosts(authorPostsPage.value, true)])
+      }
+      return
+    }
+    if (target.mode === 'mine') {
+      mySection.value = target.section
+      myStatus.value = target.status
+      viewMode.value = 'mine'
+      if (forceRefresh) {
+        await Promise.all([loadMyOverview(true), target.section === 'posts' ? loadMyPosts(myPostsPage.value, true) : loadLocalDrafts()])
+      }
+      return
+    }
+    if (target.mode === 'detail') {
+      if (target.isPrivate) {
+        await openPrivatePostDetail(target.postId, false)
+      } else {
+        await openPostDetail(target.postId, 0, false)
+      }
+    }
+  }
+
   function resetPostDraft(): void {
+    postDraft.editingPostId = 0
+    postDraft.editingStatus = ''
+    postDraft.editingReviewReason = ''
+    postDraft.editingOriginalCategory = null
+    postDraft.editingOriginalCoverId = 0
+    postDraft.coverAction = 'keep'
+    postDraft.bodyFormat = 'markdown'
+    postDraft.plainKeepResources = []
+    postDraft.localDraftId = 0
     postDraft.title = ''
     postDraft.coverJpeg = ''
     postDraft.croppingCover = false
@@ -371,6 +1160,8 @@ export function useForumState() {
     clearBindings(postDraft.bindings)
     postDraft.requestId = createForumRequestId()
     postDraft.lastSubmittedSignature = ''
+    postDraft.loadingEditDetail = false
+    postDraft.editLoadError = ''
     postDraft.lastError = ''
     postDraft.categoryId = enabledCategories.value[0]?.id ?? null
   }
@@ -383,37 +1174,91 @@ export function useForumState() {
     replyDraft.lastError = ''
   }
 
-  // =============== 提交前资源标签校验 ===============
+  // =============== 提交前资源标签与配额校验 ===============
   function validateDraftBindings(body: string, bindings: ForumDraftBindings, allowPostOnlyResources: boolean): string | null {
     const referenced = new Set(extractReferencedResourceSlots(body))
-    const boundSlots = new Set<string>()
+    const boundLocalSlots = new Set<string>()
 
     for (const slot of Object.keys(bindings.images)) {
-      if (bindings.images[slot]) boundSlots.add(slot)
+      if (bindings.images[slot]) boundLocalSlots.add(slot)
     }
     if (allowPostOnlyResources) {
-      if (bindings.video) boundSlots.add('video')
-      if (bindings.blueprint) boundSlots.add('blueprint')
-      if (bindings.mod) boundSlots.add('mod')
-      if (bindings.save) boundSlots.add('save')
+      if (bindings.video) boundLocalSlots.add('video')
+      if (bindings.blueprint) boundLocalSlots.add('blueprint')
+      if (bindings.mod) boundLocalSlots.add('mod')
+      if (bindings.save) boundLocalSlots.add('save')
     }
 
-    for (const slot of boundSlots) {
-      if (!referenced.has(slot)) {
-        return `已选择的资源 [[resource:${slot}]] 尚未插入到正文中，请点击下方「插入正文」或移除该资源。`
-      }
-    }
     for (const slot of referenced) {
-      if (!boundSlots.has(slot)) {
-        return `正文中的 [[resource:${slot}]] 未绑定对应资源，请通过工具栏插入资源或删除该标签。`
+      if (isTakenDownSlot(slot, bindings)) {
+        return '正文中包含已被下架的资源，请先移除后再提交。'
       }
     }
+
+    for (const slot of boundLocalSlots) {
+      if (!referenced.has(slot)) {
+        return '存在已选择但尚未插入正文的附件，请点击底部托盘「插入正文」或先移除。'
+      }
+    }
+
+    let remoteImages = 0
+    let remoteVideos = 0
+    let remoteBlueprints = 0
+    let remoteMods = 0
+    let remoteSaves = 0
+
+    for (const slot of referenced) {
+      if (boundLocalSlots.has(slot)) continue
+      if (allowPostOnlyResources && isNumericResourceSlot(slot) && bindings.remote?.[slot]) {
+        const type = bindings.remote[slot].type
+        if (type === 'image') remoteImages++
+        else if (type === 'video') remoteVideos++
+        else if (type === 'blueprint') remoteBlueprints++
+        else if (type === 'mod') remoteMods++
+        else if (type === 'save') remoteSaves++
+        continue
+      }
+      return `正文中存在未关联附件的标记（${slot}），请重新选择对应附件或删除该占位。`
+    }
+
+    if (allowPostOnlyResources) {
+      const totalImages = Object.keys(bindings.images).length + remoteImages
+      if (totalImages > 8) return '帖子最多支持 8 张图片，请移除多余图片后再提交。'
+      if ((bindings.video ? 1 : 0) + remoteVideos > 1) return '每篇帖子最多附带 1 个视频。'
+      if ((bindings.blueprint ? 1 : 0) + remoteBlueprints > 1) return '每篇帖子最多附带 1 份蓝图。'
+      if ((bindings.mod ? 1 : 0) + remoteMods > 1) return '每篇帖子最多附带 1 个模组。'
+      if ((bindings.save ? 1 : 0) + remoteSaves > 1) return '每篇帖子最多附带 1 份存档。'
+    }
+
     return null
   }
 
-  // =============== 发帖提交与失败重试 ===============
+  function buildModPayload() {
+    if (postDraft.bindings.mod?.mode !== 'thunderstore') return undefined
+    if (postDraft.bindings.mod.url) {
+      return {
+        url: postDraft.bindings.mod.url,
+        version: postDraft.bindings.mod.version || undefined,
+      }
+    }
+    if (postDraft.bindings.mod.version) {
+      return {
+        namespace: postDraft.bindings.mod.namespace,
+        packageName: postDraft.bindings.mod.packageName,
+        version: postDraft.bindings.mod.version,
+      }
+    }
+    return {
+      url: buildThunderstorePackageUrl(
+        postDraft.bindings.mod.namespace || '',
+        postDraft.bindings.mod.packageName || '',
+      ),
+    }
+  }
+
+  // =============== 发帖与编辑重提提交 ===============
   async function submitPost(): Promise<void> {
-    if (postDraft.submitting || postDraft.croppingCover) return
+    if (postDraft.submitting || postDraft.croppingCover || postDraft.loadingEditDetail) return
     if (!postDraft.categoryId) {
       message.warning('请选择帖子分类')
       return
@@ -435,13 +1280,36 @@ export function useForumState() {
       message.warning('帖子正文不能超过 10,000 个字符')
       return
     }
-    const bindingError = validateDraftBindings(postDraft.body, postDraft.bindings, true)
-    if (bindingError) {
-      message.warning(bindingError)
-      return
+    if (postDraft.bodyFormat !== 'plain') {
+      const bindingError = validateDraftBindings(postDraft.body, postDraft.bindings, true)
+      if (bindingError) {
+        message.warning(bindingError)
+        return
+      }
     }
 
-    const signature = buildPostDraftSignature(postDraft.coverJpeg, postDraft.categoryId, title, postDraft.body, postDraft.bindings)
+    const editingId = postDraft.editingPostId
+    const wasRejected = postDraft.editingStatus === 'rejected'
+    const effectiveCoverAction: ForumCoverAction = postDraft.coverJpeg
+      ? 'replace'
+      : postDraft.coverAction === 'remove'
+        ? 'remove'
+        : 'keep'
+    const plainKeepIds = postDraft.bodyFormat === 'plain'
+      ? postDraft.plainKeepResources.map((item) => item.id)
+      : []
+
+    const signature = buildPostDraftSignature({
+      editingPostId: editingId,
+      coverAction: effectiveCoverAction,
+      coverJpeg: postDraft.coverJpeg,
+      categoryId: postDraft.categoryId,
+      title,
+      body: postDraft.body,
+      bodyFormat: postDraft.bodyFormat,
+      plainKeepIds,
+      bindings: postDraft.bindings,
+    })
     if (postDraft.lastSubmittedSignature && postDraft.lastSubmittedSignature !== signature) {
       postDraft.requestId = createForumRequestId()
     }
@@ -460,6 +1328,52 @@ export function useForumState() {
       }
 
       const categoryId = postDraft.categoryId
+      const blueprint = postDraft.bindings.blueprint?.mode === 'inline'
+        ? {name: postDraft.bindings.blueprint.name, blueprintCode: postDraft.bindings.blueprint.blueprintCode || ''}
+        : undefined
+      const blueprintFilePath = postDraft.bindings.blueprint?.mode === 'file'
+        ? postDraft.bindings.blueprint.file?.path
+        : undefined
+      const mod = buildModPayload()
+      const modFilePath = postDraft.bindings.mod?.mode === 'file'
+        ? postDraft.bindings.mod.file?.path
+        : undefined
+      const saveFilePath = postDraft.bindings.save?.path
+
+      if (editingId > 0) {
+        const result = await updateForumPost({
+          postId: editingId,
+          requestId: postDraft.requestId,
+          categoryId,
+          title,
+          body: postDraft.body,
+          bodyFormat: postDraft.bodyFormat,
+          coverAction: effectiveCoverAction,
+          coverJpeg: effectiveCoverAction === 'replace' ? postDraft.coverJpeg : undefined,
+          blueprint,
+          blueprintFilePath,
+          mod,
+          modFilePath,
+          saveFilePath,
+          keepResourceIds: plainKeepIds.length ? plainKeepIds : undefined,
+          media,
+        })
+        if (accountSessionKey.value !== sessionKey) return
+        invalidatePublicPostCaches()
+        void loadMyOverview(true)
+        if (result.status === 'published') {
+          message.success('修改已保存并生效')
+          resetPostDraft()
+          await openPostDetail(result.id || editingId, 0, false)
+        } else {
+          message.success(wasRejected ? '已重新提交审核，通过后将自动恢复公开' : '修改已提交审核，审核期间帖子暂不对其他用户显示')
+          resetPostDraft()
+          await openMyPosts('pending', 'posts')
+        }
+        return
+      }
+
+      const linkedDraftId = postDraft.localDraftId
       const result = await publishForumPost({
         requestId: postDraft.requestId,
         coverJpeg: postDraft.coverJpeg || undefined,
@@ -467,58 +1381,37 @@ export function useForumState() {
         title,
         body: postDraft.body,
         bodyFormat: 'markdown',
-        blueprint: postDraft.bindings.blueprint?.mode === 'inline'
-          ? {name: postDraft.bindings.blueprint.name, blueprintCode: postDraft.bindings.blueprint.blueprintCode || ''}
-          : undefined,
-        blueprintFilePath: postDraft.bindings.blueprint?.mode === 'file'
-          ? postDraft.bindings.blueprint.file?.path
-          : undefined,
-        mod: postDraft.bindings.mod?.mode === 'thunderstore'
-          ? (postDraft.bindings.mod.url
-              ? {
-                  url: postDraft.bindings.mod.url,
-                  version: postDraft.bindings.mod.version || undefined,
-                }
-              : postDraft.bindings.mod.version
-                ? {
-                    namespace: postDraft.bindings.mod.namespace,
-                    packageName: postDraft.bindings.mod.packageName,
-                    version: postDraft.bindings.mod.version,
-                  }
-                : {
-                    url: buildThunderstorePackageUrl(
-                      postDraft.bindings.mod.namespace || '',
-                      postDraft.bindings.mod.packageName || '',
-                    ),
-                  })
-          : undefined,
-        modFilePath: postDraft.bindings.mod?.mode === 'file'
-          ? postDraft.bindings.mod.file?.path
-          : undefined,
-        saveFilePath: postDraft.bindings.save?.path,
+        blueprint,
+        blueprintFilePath,
+        mod,
+        modFilePath,
+        saveFilePath,
         media,
       })
 
       if (accountSessionKey.value !== sessionKey) return
-      message.success('帖子发布成功')
+      message.success('帖子已提交')
+      if (linkedDraftId > 0) {
+        void deleteForumLocalDraft(linkedDraftId).then(() => loadLocalDrafts()).catch(() => undefined)
+      }
       if (result.id > 0) {
         categoryPostPages.get(0)?.pages.clear()
         categoryPostPages.get(categoryId)?.pages.clear()
       }
+      void loadMyOverview(true)
       resetPostDraft()
       selectedCategoryId.value = 0
-      await loadPosts(1)
+      await loadPosts(1, true)
       if (accountSessionKey.value !== sessionKey) return
       if (result.id > 0) {
-        await openPostDetail(result.id)
+        await openPostDetail(result.id, 0, false)
       } else {
-        viewMode.value = 'list'
+        openList(false)
       }
     } catch (error) {
       if (accountSessionKey.value !== sessionKey) return
       const text = formatErrorMessage(error)
       postDraft.lastError = text
-      // 保留草稿、已选文件与原 requestId 供用户安全重试；若返回 conflict 则轮换新 requestId。
       if (error instanceof ForumError && error.reason === 'conflict') {
         postDraft.requestId = createForumRequestId()
       }
@@ -534,7 +1427,7 @@ export function useForumState() {
   // =============== 回复提交与失败重试 ===============
   async function submitReply(): Promise<void> {
     const postId = currentPostId.value
-    if (!postId || replyDraft.submitting) return
+    if (!postId || replyDraft.submitting || detailPrivateMeta.value) return
     if (!replyDraft.body.trim()) {
       message.warning('请输入回复内容')
       return
@@ -572,14 +1465,11 @@ export function useForumState() {
 
       message.success('回复已发送')
       if (reply.id > 0) {
-        // 公开回复会改变列表回复数，丢弃写入前的读取结果，保留各分类所在页码。
-        postsSequence++
-        postsLoading.value = false
-        for (const category of categoryPostPages.values()) category.pages.clear()
+        invalidatePublicPostCaches()
         if (viewMode.value === 'list') void loadPosts()
       }
       resetReplyDraft()
-      await Promise.all([loadPostDetail(postId), loadReplies(postId, repliesPage.value)])
+      await Promise.all([loadPostDetail(postId, true), loadReplies(postId, repliesPage.value)])
     } catch (error) {
       const text = formatErrorMessage(error)
       replyDraft.lastError = text
@@ -618,7 +1508,7 @@ export function useForumState() {
     if (error instanceof ForumError && error.reason === 'notFound') {
       message.warning('该资源已下架或不可用，已为你刷新最新状态。')
       if (currentPostId.value > 0) {
-        await loadPostDetail(currentPostId.value, true)
+        await refreshCurrentDetail()
       }
       return
     }
@@ -710,28 +1600,51 @@ export function useForumState() {
     }
   }
 
-  // =============== 会话变化监听 ===============
-  // 论坛通过同一个详情入口处理列表与审核通知；只有当前激活的缓存页可以消费目标。
+  // =============== 会话与外部导航协同 ===============
   function consumeReviewTarget(): void {
     const target = forumReviewTarget.value
     if (!active || !target) return
     forumReviewTarget.value = null
     if (target.sessionKey === accountSessionKey.value) void openPostDetail(target.postId, target.replyId)
   }
+
+  function consumeAuthorTarget(): void {
+    const target = forumAuthorTarget.value
+    if (!active || !target) return
+    forumAuthorTarget.value = null
+    if (target.sessionKey === accountSessionKey.value) void openAuthorProfile(target.authorId)
+  }
+
   watch(forumReviewTarget, consumeReviewTarget, {flush: 'post'})
+  watch(forumAuthorTarget, consumeAuthorTarget, {flush: 'post'})
+
   onActivated(() => {
     active = true
     consumeReviewTarget()
+    consumeAuthorTarget()
     if (viewMode.value === 'list' && !categoriesLoading.value && !postsLoading.value) {
       void refreshList(false)
+    } else if (viewMode.value === 'mine') {
+      void loadMyOverview(false)
     }
   })
   onDeactivated(() => { active = false })
 
   watch(accountSessionKey, (nextKey, prevKey) => {
     if (nextKey === prevKey) return
+    clearDebounceTimers()
     categoryPostPages.clear()
     postsSequence++
+    detailSequence++
+    repliesSequence++
+    authorProfileSequence++
+    authorPostsSequence++
+    myPostsSequence++
+    myOverviewSequence++
+    localDraftsSequence++
+    editDetailSequence++
+    navStack.value = []
+
     categories.value = []
     categoriesLoading.value = false
     posts.value = []
@@ -739,6 +1652,7 @@ export function useForumState() {
     postsTotal.value = 0
     postsError.value = ''
     postDetail.value = null
+    detailPrivateMeta.value = null
     detailLoading.value = false
     detailError.value = ''
     replies.value = []
@@ -749,10 +1663,39 @@ export function useForumState() {
     selectedCategoryId.value = 0
     postsPage.value = 1
     currentPostId.value = 0
+
+    currentAuthorId.value = 0
+    authorProfile.value = null
+    authorProfileLoading.value = false
+    authorProfileError.value = ''
+    authorPosts.value = []
+    authorPostsTotal.value = 0
+    authorPostsPage.value = 1
+    authorPostsLoading.value = false
+    authorPostsError.value = ''
+    authorSearch.value = ''
+    authorSort.value = 'latest'
+    authorBannerMutating.value = false
+
+    mySection.value = 'posts'
+    myStatus.value = 'all'
+    mySearch.value = ''
+    myPosts.value = []
+    myPostsTotal.value = 0
+    myPostsPage.value = 1
+    myPostsLoading.value = false
+    myPostsError.value = ''
+    myOverview.value = null
+    myOverviewLoading.value = false
+    deletingPostId.value = 0
+    localDrafts.value = []
+    localDraftsLoading.value = false
+
     reportModalOpen.value = false
     reportTarget.value = null
     viewMode.value = 'list'
     postDraft.submitting = false
+    postDraft.savingDraft = false
     resetPostDraft()
     resetReplyDraft()
     if (nextKey) {
@@ -761,13 +1704,19 @@ export function useForumState() {
   }, {immediate: true})
 
   onBeforeUnmount(() => {
+    clearDebounceTimers()
     clearBindings(postDraft.bindings)
     clearBindings(replyDraft.bindings)
   })
 
   return {
     viewMode,
+    backButtonLabel,
     isAuthenticated,
+    currentUserId,
+    isOwnPostDetail,
+    isOwnAuthorProfile,
+    hasRejectedPosts,
     categories,
     enabledCategories,
     categoriesLoading,
@@ -780,6 +1729,7 @@ export function useForumState() {
     postsError,
     currentPostId,
     postDetail,
+    detailPrivateMeta,
     detailLoading,
     detailError,
     replies,
@@ -789,6 +1739,33 @@ export function useForumState() {
     repliesLoading,
     repliesError,
     focusedReplyId,
+    currentAuthorId,
+    authorProfile,
+    authorProfileLoading,
+    authorProfileError,
+    authorPosts,
+    authorPostsTotal,
+    authorPostsPage,
+    authorPostsPageSize,
+    authorPostsLoading,
+    authorPostsError,
+    authorSearch,
+    authorSort,
+    authorBannerMutating,
+    mySection,
+    myStatus,
+    mySearch,
+    myPosts,
+    myPostsTotal,
+    myPostsPage,
+    myPostsPageSize,
+    myPostsLoading,
+    myPostsError,
+    myOverview,
+    myOverviewLoading,
+    deletingPostId,
+    localDrafts,
+    localDraftsLoading,
     postDraft,
     replyDraft,
     busyResourceAction,
@@ -798,12 +1775,38 @@ export function useForumState() {
     refreshList,
     selectCategory,
     changePostsPage,
+    openList,
     openPostDetail,
-    loadPostDetail,
+    openPrivatePostDetail,
+    refreshCurrentDetail,
     loadReplies,
     changeRepliesPage,
+    openAuthorProfile,
+    openSelfProfile,
+    loadAuthorProfile,
+    loadAuthorPosts,
+    setAuthorSearch,
+    setAuthorSort,
+    changeAuthorPostsPage,
+    uploadMyProfileBanner,
+    deleteMyProfileBanner,
+    openMyPosts,
+    loadMyOverview,
+    loadMyPosts,
+    loadLocalDrafts,
+    setMySection,
+    setMyStatus,
+    setMySearch,
+    changeMyPostsPage,
+    deleteMyPost,
+    saveCurrentDraft,
+    openLocalDraft,
+    deleteDraft,
     openCompose,
+    openEditPost,
+    removePlainKeepResource,
     backToList,
+    goBack,
     resetPostDraft,
     resetReplyDraft,
     submitPost,

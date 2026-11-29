@@ -1,8 +1,18 @@
 // =============== 社区论坛类型定义 ===============
-// 说明：集中声明论坛分类、帖子、回复、资源块、草稿绑定与举报参数，严格对齐 forum-api.md 与 Wails 绑定。
+// 说明：集中声明论坛分类、帖子、作者档案、我的帖子、配额概览、回复、资源块、草稿绑定、本地草稿与举报参数，严格对齐服务端 forum-api.md 与 Wails 绑定。
 // 边界：服务端返回的动态分类与资源状态不做硬编码假设。
 
 export type ForumBodyFormat = 'plain' | 'markdown'
+
+export type ForumPostSort = 'latest' | 'hot' | 'replies'
+
+export type ForumPostStatus = 'published' | 'pending' | 'rejected' | 'hidden'
+
+export type ForumMyPostFilterStatus = 'all' | ForumPostStatus
+
+export type ForumCoverAction = 'keep' | 'replace' | 'remove'
+
+export type ForumPostResourceKind = 'blueprint' | 'save' | 'mod' | 'video'
 
 export type ForumResourceType = 'blueprint' | 'save' | 'mod' | 'image' | 'video'
 
@@ -20,15 +30,27 @@ export interface ForumCategory {
   enabled: boolean
 }
 
+export interface ForumPublicationReview {
+  id: number
+  status: string
+  postId: number
+  targetType: string
+  targetId: number
+  reason?: string
+}
+
 export interface ForumPostSummary {
   coverResourceId?: number
   id: number
   category: ForumCategory
   title: string
+  authorId: number
   authorName: string
   authorAvatar?: string
+  excerpt?: string
   createdAt: string
   replyCount: number
+  resourceTypes?: ForumPostResourceKind[]
 }
 
 export interface ForumBodyBlock {
@@ -63,12 +85,71 @@ export interface ForumPostDetail extends ForumPostSummary {
 export interface ForumReply {
   id: number
   postId: number
+  authorId: number
   authorName: string
+  authorAvatar?: string
   createdAt: string
   body: string
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
   resources: ForumResource[]
+}
+
+export interface ForumAuthorStats {
+  postCount: number
+  replyCount: number
+  resourceCount: number
+}
+
+export interface ForumAuthorProfile {
+  authorId: number
+  nickName: string
+  avatar: string
+  banner?: string
+  joinedAt: string
+  stats: ForumAuthorStats
+}
+
+export interface ForumMyPostSummary extends ForumPostSummary {
+  status: ForumPostStatus | string
+  review?: ForumPublicationReview
+  reviewReason?: string
+  moderationReason?: string
+  storageBytes: number
+  updatedAt: string
+  canEdit: boolean
+  canDelete: boolean
+}
+
+export interface ForumMyPostDetail extends ForumMyPostSummary {
+  body: string
+  bodyFormat: ForumBodyFormat | string
+  bodyBlocks?: ForumBodyBlock[]
+  resources: ForumResource[]
+}
+
+export interface ForumMyQuota {
+  usedBytes: number
+  limitBytes: number
+}
+
+export interface ForumMyPostCounts {
+  all: number
+  published: number
+  pending: number
+  rejected: number
+  hidden: number
+}
+
+export interface ForumMyOverview {
+  quota: ForumMyQuota
+  postCounts: ForumMyPostCounts
+}
+
+export interface ForumUpdatePostResult {
+  id: number
+  status: ForumPostStatus | string
+  review?: ForumPublicationReview
 }
 
 export interface ForumPage<T> {
@@ -105,13 +186,43 @@ export interface ForumModDraft {
   url?: string
 }
 
+export interface ForumTakenDownBinding {
+  resourceId: number
+  state: ForumBlockState
+}
+
 export interface ForumDraftBindings {
-  /** key 为 image1..image8 */
+  /** key 为 image1..image8（本次新上传的本地图片） */
   images: Record<string, ForumSelectedLocalFile>
   video: ForumSelectedLocalFile | null
   blueprint: ForumBlueprintDraft | null
   mod: ForumModDraft | null
   save: ForumSelectedLocalFile | null
+  /** 编辑已有帖子时，key 为服务端数字资源 ID 字符串（如 "412"），保留即免重传 */
+  remote?: Record<string, ForumResource>
+  /** 编辑已有帖子时，已被版务下架/不可用的历史资源块占位，提交前需从正文移除 */
+  takenDown?: Record<string, ForumTakenDownBinding>
+}
+
+export interface ForumLocalDraftSummary {
+  id: number
+  categoryId: number
+  title: string
+  excerpt: string
+  hasCover: boolean
+  resourceSummary: string
+  updatedAt: string
+}
+
+export interface ForumLocalDraftDetail {
+  id: number
+  categoryId: number
+  title: string
+  body: string
+  coverJpeg?: string
+  bindingsJson: string
+  missingFiles: string[]
+  updatedAt: string
 }
 
 /** 从论坛模组卡跳转到模组市场时的定位目标 */

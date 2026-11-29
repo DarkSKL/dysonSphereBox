@@ -64,6 +64,11 @@ func (service *ForumService) Posts(input api.PostListRequest) (api.PostPage, err
 	if page.List == nil {
 		page.List = []api.PostSummary{}
 	}
+	for index := range page.List {
+		if page.List[index].ResourceTypes == nil {
+			page.List[index].ResourceTypes = []string{}
+		}
+	}
 	return page, nil
 }
 
@@ -78,6 +83,9 @@ func (service *ForumService) PostDetail(input api.PostDetailRequest) (api.PostDe
 	}
 	if detail.Resources == nil {
 		detail.Resources = []api.Resource{}
+	}
+	if detail.ResourceTypes == nil {
+		detail.ResourceTypes = []string{}
 	}
 	return detail, nil
 }

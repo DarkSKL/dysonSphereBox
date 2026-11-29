@@ -1,0 +1,400 @@
+<script setup lang="ts">
+import {ArrowUpRight, MessageSquare} from '@lucide/vue'
+import {computed, ref, watch} from 'vue'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {buildForumMediaUrl} from '../../services/forum'
+import type {ForumPostSummary} from '../../types/forum'
+import {
+  communityCategoryKicker,
+  communityCategoryToneClass,
+  formatCompactPostTime,
+  forumResourceBadgeMeta,
+} from '../../utils/community'
+
+// =============== 社区首页通透帖子卡片 ===============
+// 说明：采用网易云无底框通透卡片风格：16:9 封面独立成帧并承载资源角标与回复热度，标题与作者直接浮于深空画布上。
+// 边界：无封面或图片加载失败时切换深空排版默认卡面；作者头像解析失败回退至盒子默认头像。
+
+const props = defineProps<{
+  readonly post: ForumPostSummary
+  readonly serverAddress: string
+  readonly serverAddressReady: boolean
+}>()
+
+const emit = defineEmits<{
+  (event: 'open', postId: number): void
+}>()
+
+const coverFailed = ref(false)
+const avatarFailed = ref(false)
+
+watch(() => props.post.coverResourceId, () => {
+  coverFailed.value = false
+})
+watch([() => props.post.authorAvatar, () => props.serverAddress], () => {
+  avatarFailed.value = false
+})
+
+const coverUrl = computed(() => (
+  props.post.coverResourceId && !coverFailed.value ? buildForumMediaUrl(props.post.coverResourceId) : ''
+))
+const avatarUrl = computed(() => (
+  !avatarFailed.value ? resolveAvatarUrl(props.post.authorAvatar, props.serverAddress, props.serverAddressReady) : ''
+))
+const resourceBadges = computed(() => (
+  (props.post.resourceTypes ?? [])
+    .map((item) => forumResourceBadgeMeta(item))
+    .filter((badge): badge is {label: string; toneClass: string} => badge !== null)
+))
+const toneClass = computed(() => communityCategoryToneClass(props.post.category))
+const categoryName = computed(() => props.post.category?.name || '未分类')
+const fallbackKicker = computed(() => `${communityCategoryKicker(props.post.category)} · #${props.post.id}`)
+const compactTime = computed(() => formatCompactPostTime(props.post.createdAt))
+
+function openPost(): void {
+  emit('open', props.post.id)
+}
+</script>
+
+<template>
+  <!-- ~ 社区帖子通透卡 -->
+  <!-- * 说明：封面框内展示资源类型角标、累计回复数与分类竖标；下方展示两行标题及作者时间 -->
+  <!-- * 交互：整卡点击或键盘回车打开对应帖子详情，悬停时封面平滑微放大并触发括角生长 -->
+  <!-- * 依赖：ForumPostSummary、论坛鉴权媒体地址与账号头像解析工具 -->
+  <!-- * 边界：无封面帖渲染深空网格排版底板，保证日夜主题下文字对比清晰 -->
+  <article
+    class="post-card"
+    tabindex="0"
+    :aria-label="`${post.title}，${categoryName}，${post.replyCount} 条回复`"
+    @click="openPost"
+    @keydown.enter.prevent="openPost"
+    @keydown.space.prevent="openPost"
+  >
+    <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !coverUrl}">
+      <img
+        v-if="coverUrl"
+        :key="coverUrl"
+        :src="coverUrl"
+        alt=""
+        loading="lazy"
+        @error="coverFailed = true"
+      />
+      <div v-else class="cover-fallback" aria-hidden="true">
+        <span class="fallback-kicker type-display">{{ fallbackKicker }}</span>
+        <span class="fallback-title">{{ post.title }}</span>
+      </div>
+
+      <div class="cover-grad" aria-hidden="true" />
+
+      <div v-if="resourceBadges.length" class="res-chips">
+        <span
+          v-for="badge in resourceBadges"
+          :key="badge.label"
+          class="res-chip"
+          :class="badge.toneClass"
+        >
+          {{ badge.label }}
+        </span>
+      </div>
+
+      <span class="reply-pill type-display" :aria-label="`${post.replyCount} 条回复`">
+        <MessageSquare :size="11" aria-hidden="true" />
+        <span>{{ post.replyCount }}</span>
+      </span>
+
+      <span class="cat-badge">
+        <i class="cat-bar" :class="toneClass" aria-hidden="true" />
+        <span>{{ categoryName }}</span>
+      </span>
+
+      <span class="hover-fab" aria-hidden="true">
+        <ArrowUpRight :size="14" :stroke-width="2.2" />
+      </span>
+    </div>
+
+    <div class="post-meta">
+      <h3 class="post-title" :title="post.title">{{ post.title }}</h3>
+      <div class="post-foot">
+        <span class="post-author" :title="post.authorName">
+          <img
+            class="author-avatar"
+            :src="avatarUrl || defaultAvatarUrl"
+            alt=""
+            referrerpolicy="no-referrer"
+            @error="avatarFailed = true"
+          />
+          <span class="author-name">{{ post.authorName }}</span>
+        </span>
+        <time class="post-time type-mono" :datetime="post.createdAt">{{ compactTime }}</time>
+      </div>
+    </div>
+  </article>
+</template>
+
+<style scoped lang="scss">
+.post-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  outline: none;
+
+  &:hover .post-cover,
+  &:focus-visible .post-cover {
+    border-color: transparent;
+  }
+
+  &:hover .post-cover img,
+  &:hover .cover-fallback {
+    transform: scale(1.04);
+  }
+
+  &:hover .hover-fab,
+  &:focus-visible .hover-fab {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  &:hover .post-title,
+  &:focus-visible .post-title {
+    color: var(--ds-brand);
+  }
+}
+
+.post-cover {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+  transition: border-color 160ms ease;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.cover-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 18px 14px 26px;
+  background:
+    linear-gradient(to right, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(to bottom, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
+    var(--ds-bg-panel);
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fallback-kicker {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--ds-text-muted);
+  margin-bottom: 5px;
+}
+
+.fallback-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.42;
+  color: var(--ds-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cover-grad {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 48%;
+  background: linear-gradient(to top, rgb(4 8 18 / 0.78), transparent);
+  pointer-events: none;
+}
+
+.post-cover.is-fallback .cover-grad {
+  background: linear-gradient(to top, color-mix(in srgb, var(--ds-bg-panel) 94%, transparent), transparent);
+}
+
+.res-chips {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: calc(100% - 76px);
+}
+
+.res-chip {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  background: rgb(5 10 22 / 0.82);
+  border: 1px solid rgb(255 255 255 / 0.22);
+  color: #eef2ff;
+
+  &.is-blueprint {
+    border-color: rgb(62 224 176 / 0.62);
+    color: #8af5d5;
+  }
+
+  &.is-save {
+    border-color: rgb(106 168 255 / 0.62);
+    color: #b5d4ff;
+  }
+
+  &.is-mod {
+    border-color: rgb(255 193 90 / 0.62);
+    color: #ffe0a3;
+  }
+}
+
+.reply-pill {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgb(5 10 22 / 0.68);
+  color: rgb(241 245 249 / 0.94);
+}
+
+.post-cover.is-fallback .reply-pill {
+  background: var(--ds-hover-bg);
+  border: 1px solid var(--ds-border-subtle);
+  color: var(--ds-text-secondary);
+}
+
+.cat-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgb(241 245 249 / 0.92);
+}
+
+.post-cover.is-fallback .cat-badge {
+  color: var(--ds-text-secondary);
+}
+
+.cat-bar {
+  display: inline-block;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  flex-shrink: 0;
+
+  &.tone-brand { background: var(--ds-brand); }
+  &.tone-emerald { background: var(--ds-res-on); }
+  &.tone-gold { background: var(--ds-folder-accent); }
+  &.tone-muted { background: var(--ds-text-muted); }
+}
+
+.hover-fab {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.28);
+  opacity: 0;
+  transform: translateY(5px) scale(0.92);
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.post-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.post-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--ds-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  transition: color 140ms ease;
+}
+
+.post-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ds-text-muted);
+}
+
+.post-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.author-avatar {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  flex: 0 0 17px;
+  object-fit: cover;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+}
+
+.author-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.post-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .post-cover img,
+  .cover-fallback,
+  .hover-fab {
+    transition: none;
+    transform: none;
+  }
+}
+</style>

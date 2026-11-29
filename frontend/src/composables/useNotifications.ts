@@ -26,19 +26,33 @@ const panelOpen = ref(false)
 const announcementTab = ref(false)
 const unread = shallowRef<UnreadCount | null>(null)
 const inbox = shallowRef<Pick<InboxPage, 'page' | 'list'> | null>(null)
+const listRevision = ref(0)
 const hasMore = ref(false)
 const moreError = ref('')
 const listLoading = ref(false)
 const listError = ref('')
 const actionError = ref('')
-const reading = ref('')
 const unreadCount = computed(() => unread.value?.total ?? 0)
 const hasUnread = computed(() => unreadCount.value > 0 || announcements.hasUnread.value)
+const optimisticReadAt = new Map<string, string>()
 let scope: RefreshScope | undefined
 let syncAnnouncement = false
 
 function isCurrent(current: RefreshScope): boolean {
   return scope === current && current.key === accountSessionKey.value
+}
+
+// 本地同步单条站内信的已读时间，避免点击展开后等待重拉整页列表造成闪烁。
+function patchInboxEntryReadAt(id: string, readAt: string): void {
+  const currentInbox = inbox.value
+  if (!currentInbox) return
+  let changed = false
+  const list = currentInbox.list.map((item) => {
+    if (item.ID !== id || item.readAt === readAt) return item
+    changed = true
+    return {...item, readAt} as InboxEntry
+  })
+  if (changed) inbox.value = {page: currentInbox.page, list}
 }
 
 // 后端查询没有前端副作用，只有请求归属与当前页面匹配时才更新数据。
@@ -68,11 +82,15 @@ async function loadInbox(current: RefreshScope, append: boolean): Promise<void> 
     for (let page = first; page <= end; page++) {
       const result = await fetchNotificationInbox(current.key, page)
       if (!isCurrent(current)) return
-      for (const entry of result.list) entries.set(entry.ID, entry)
+      for (const entry of result.list) {
+        const pendingReadAt = !entry.readAt && !entry.recalledAt ? optimisticReadAt.get(entry.ID) : undefined
+        entries.set(entry.ID, pendingReadAt ? ({...entry, readAt: pendingReadAt} as InboxEntry) : entry)
+      }
       const remaining = result.list.length > 0 && page * result.pageSize < result.total
       if (!remaining || page === end) {
         inbox.value = {page, list: [...entries.values()]}
         hasMore.value = remaining
+        if (!append) listRevision.value += 1
         break
       }
     }
@@ -130,6 +148,8 @@ export function installNotificationSync(): () => void {
     scope = key ? {key, unread: false, list: false, more: false, running: false} : undefined
     unread.value = null
     inbox.value = null
+    listRevision.value = 0
+    optimisticReadAt.clear()
     panelOpen.value = false
     announcementTab.value = false
     hasMore.value = false
@@ -137,7 +157,6 @@ export function installNotificationSync(): () => void {
     listLoading.value = false
     listError.value = ''
     actionError.value = ''
-    reading.value = ''
     syncAnnouncement = false
     announcements.resetSession()
     if (key) {
@@ -195,23 +214,32 @@ export function useNotifications() {
     if (!scope.running) void drain(scope)
   }
 
+  // =============== 自动标读 ===============
+  // 说明：点击未读站内信即乐观标为已读并按条目去重提交，支持连续点选多条；失败时回滚本地状态并同步未读数。
   async function markRead(entry: InboxEntry): Promise<void> {
     const current = scope
-    if (!current || reading.value || entry.readAt || entry.recalledAt) return
-    reading.value = entry.ID
+    if (!current || entry.readAt || entry.recalledAt || optimisticReadAt.has(entry.ID)) return
+    const readAt = new Date().toISOString()
+    optimisticReadAt.set(entry.ID, readAt)
     actionError.value = ''
+    patchInboxEntryReadAt(entry.ID, readAt)
+    if (unread.value && unread.value.total > 0) {
+      unread.value = {...unread.value, total: Math.max(0, unread.value.total - 1)}
+    }
     try {
       await markNotificationRead(current.key, entry.ID)
-      if (isCurrent(current)) refresh()
+      optimisticReadAt.delete(entry.ID)
+      if (isCurrent(current)) refresh(true, false)
     } catch (error) {
+      optimisticReadAt.delete(entry.ID)
       if (isCurrent(current)) {
+        patchInboxEntryReadAt(entry.ID, '')
         actionError.value = error instanceof Error ? error.message : String(error)
+        refresh(true, false)
         void syncNotificationSession(current.key)
       }
-    } finally {
-      if (isCurrent(current)) reading.value = ''
     }
   }
 
-  return {unreadCount, hasUnread, inbox, hasMore, moreError, listLoading, listError, actionError, reading, setPanelOpen, setAnnouncementTab, loadMore, markRead, refresh}
+  return {unreadCount, hasUnread, inbox, listRevision, hasMore, moreError, listLoading, listError, actionError, setPanelOpen, setAnnouncementTab, loadMore, markRead, refresh}
 }

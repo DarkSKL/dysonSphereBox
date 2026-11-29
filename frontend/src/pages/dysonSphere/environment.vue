@@ -7,6 +7,7 @@ import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {OnFileDrop, OnFileDropOff} from '../../../wailsjs/runtime/runtime'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
+import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
 import MarketResourceCard from '../../components/dysonSphere/environment/market-resource-card.vue'
 import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
@@ -937,7 +938,8 @@ watch(activeTab, (tab) => {
     <!-- ~ 资源库模组详情 -->
     <!-- * 说明：展示资源库 manifest 解析信息、依赖和原始 JSON -->
     <n-modal v-model:show="modDetailVisible" preset="card" title="模组详情" class="environment-detail-modal">
-      <n-spin :show="isLoadingModDetail" size="small">
+      <n-spin :show="isLoadingModDetail" :size="38" :rotate="false">
+        <template #icon><OrbitalLoader size="md" /></template>
         <div v-if="selectedModDetail" class="environment-detail">
           <dl class="environment-detail-grid">
             <dt>名称</dt>
@@ -1037,7 +1039,8 @@ watch(activeTab, (tab) => {
             </span>
           </div>
         </template>
-        <n-spin :show="isLoadingBlueprintDetail" size="small" class="blueprint-detail-spin" content-style="height: 100%;">
+        <n-spin :show="isLoadingBlueprintDetail" :size="38" :rotate="false" class="blueprint-detail-spin" content-style="height: 100%;">
+          <template #icon><OrbitalLoader size="md" /></template>
           <div v-if="selectedBlueprintDetail" class="blueprint-detail-body">
             <BlueprintViewerPanel :code="selectedBlueprintDetail.code" />
           </div>

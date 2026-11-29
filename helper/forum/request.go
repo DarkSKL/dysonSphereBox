@@ -2,7 +2,7 @@ package forum
 
 // 文件职责：将论坛接口接入盒子服务器请求适配器并保留前端错误契约。
 // 使用：论坛 JSON 读取、写入与文件传输。
-// 边界：网络层产生的底层诊断在 Go 内映射为固定文案。
+// 边界：网络层产生的底层诊断在 Go 内映射为固定文案，含 HTTP 429 限频解析。
 
 import (
 	"context"
@@ -26,6 +26,9 @@ func DoJSON[T any](ctx context.Context, desc *api.ApiDesc, input request.Input) 
 }
 
 // forumRequestFailure 将请求阶段失败映射到论坛前端支持的稳定错误。
+// 职责：分类处理超时、取消、鉴权、限频（HTTP 429）、404 与业务错误。
+// 使用：DoJSON、DoMultipart 与 DownloadVerifiedFile 失败分支调用。
+// 边界：不透传未受控底层网络字符串给界面。
 func forumRequestFailure(desc *api.ApiDesc, err error) error {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -63,11 +66,14 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		case request.BusinessFailed:
 			return businessFailure(detail.Code, detail.Data)
 		case request.HTTPFailed:
+			if detail.Status == http.StatusTooManyRequests {
+				return rateLimitFailure(detail.Data)
+			}
 			if detail.Status == http.StatusNotFound {
 				if desc == forumAPI.DownloadAPI {
 					return failure("notFound", "资源不存在或已下架")
 				}
-				return failure("unsupported", "当前服务器暂未提供社区论坛功能")
+				return failure("unsupported", "当前服务器暂未提供该社区论坛能力")
 			}
 		}
 	}
