@@ -35,10 +35,39 @@ type PreparedInput struct {
 	bytes int64
 	// factBytes 是同一数据集和守恒图的保守大小，运输或地理分支沿用已冻结的事实。
 	factBytes int64
+	// stationBanks 保存运输预检给专用塔进料的独立行计划。缺省为空，旧候选继续使用单层。
+	stationBanks stationBankInputPlan
 	// nativeWorkload 职责：记录原生坐标选择使用的实际工作量估计；使用：显式领域事实查询；边界：不修改制造设备数量。
 	nativeWorkload int
 	// geometry 职责：保存当前显式球面规格；使用：跨步骤重建算法上下文；边界：不持有context或调度器。
 	geometry SurfaceCandidateSpec
+}
+
+// WithProductionBelts 派生独立的产线策略。生产事实及许可选区共享只读快照，分支持有自己的策略和候选身份。
+func (input *PreparedInput) WithProductionBelts(separate, supply, nearby bool) *PreparedInput {
+	result, policy := *input, *input.policy
+	policy.separateBelts, policy.sharedSupply = separate, supply
+	policy.neighborPacking = nearby
+	result.policy = &policy
+	if separate {
+		result.fingerprint += "/separate-belts"
+	}
+	if supply {
+		result.fingerprint += "/shared-supply"
+	}
+	if nearby {
+		result.fingerprint += "/neighbor-packing"
+	}
+	return &result
+}
+
+// PreferSeparateRecycleBelts 识别工序塔无法接管的同物料回流。先建立经过验证的优先门和独立出货，
+// 让多工序精炼厂在大范围试探共带布局之前取得完整可用结果。
+func (input *PreparedInput) PreferSeparateRecycleBelts() (bool, error) {
+	if input.request.Mode < 3 || len(input.request.Plan.Productions) < 2 {
+		return false, nil
+	}
+	return denseBlackboxHasMachineRecycle(input.request.Plan, input.dataset)
 }
 
 // cloneInputRequest 职责：复制请求内全部映射、切片与选项指针；使用：任务入口和快照导出；边界：内部原生纬带字段按值补回，不接受非有限 JSON 数值。

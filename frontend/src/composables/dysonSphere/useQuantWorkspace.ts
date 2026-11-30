@@ -64,7 +64,7 @@ export const useQuantWorkspace = () => {
   const denseLatitudeZone = ref('equator')
   // 蓝图名称：默认按目标自动生成（如「电磁矩阵 60 + 能量矩阵 60」）；用户手动修改后保持手动值，清空即恢复自动。
   const customName = ref('')
-  const layout = reactive({beltLv: 1, inserterLv: 1, maxLays: 3, maxMachineInALine: 15, blockWidthLimit: 50, mergeType: 2, needPower: true, enableFlowMonitor: false, enableIntermediateBuffer: false, requestStationWarpers: false, useMixed: false, mix2: false, needCoaterNet: false})
+  const layout = reactive({beltLv: 1, inserterLv: 1, maxLays: 3, maxMachineInALine: 15, blockWidthLimit: 50, mergeType: 2, needPower: true, enableFlowMonitor: false, enableIntermediateBuffer: false, requestStationWarpers: false, stationInputPilerLevel: 1, useMixed: false, mix2: false, needCoaterNet: false})
   const surfaceLayout = reactive({mode: 'autoTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true})
   const plan = ref<quant.Result | null>(null)
   const generated = ref<build.Result | null>(null)

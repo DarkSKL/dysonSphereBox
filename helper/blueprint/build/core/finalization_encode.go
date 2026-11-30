@@ -33,6 +33,18 @@ func Encode(ctx context.Context, snapshot VerifiedSnapshot) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if data.evidence != nil && data.evidence.policy != nil && data.evidence.policy.packedCollider {
+		decoded, err := blueprint.Decode(encoded.Blueprint, true)
+		if err != nil {
+			return Result{}, err
+		}
+		if !decoded.ChecksumValid {
+			return Result{}, packedColliderError("最终编码校验和无效")
+		}
+		if _, _, err = provePackedColliderNetwork(ctx, decoded.Buildings, data.surface); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := checkFinalGeometry(ctx, snapshot.geometry); err != nil {
 		return Result{}, err
 	}

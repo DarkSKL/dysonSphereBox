@@ -54,15 +54,17 @@ type placed struct {
 
 // stationTransportLink 职责：保存物流塔路线与规范物料的实体绑定；使用：mode3/4收尾诊断；边界：仅描述生成器已装配的塔端口，不宣称机队吞吐。
 type stationTransportLink struct {
-	item   int
-	output bool
-	tower  *placed
-	belt   *placed
-	slot   int
-	head   *placed
-	path   []*placed
-	owner  int
-	rate   float64
+	// stackFieldLine 仅指向用已配置套件提升带件数的纯料消费行。
+	stackFieldLine *line
+	item           int
+	output         bool
+	tower          *placed
+	belt           *placed
+	slot           int
+	head           *placed
+	path           []*placed
+	owner          int
+	rate           float64
 	// sprayRecycle 职责：保存自产供剂的机器行证据；使用：同塔库存真实出带的独立毛流核验；边界：不作为规范净流需求或外供。
 	sprayRecycle *line
 }

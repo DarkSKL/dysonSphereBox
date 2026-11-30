@@ -17,11 +17,11 @@ type TransportLane struct {
 	FlowKind string `json:"flowKind"`
 	// RatePerMinute 职责：记录分配后的真实每分钟流量；使用：守恒与容量；边界：不隐式换算秒。
 	RatePerMinute float64 `json:"ratePerMinute"`
-	// CapacityPerMinute 职责：记录所选等级单带运力；使用：利用率展示；边界：不乘虚构层数。
+	// CapacityPerMinute 记录该实体路线的单带或逐列分拣器额定总能力，不乘虚构层数。
 	CapacityPerMinute float64 `json:"capacityPerMinute"`
 	// Utilization 职责：记录流量与运力比；使用：瓶颈展示；边界：不得大于一。
 	Utilization float64 `json:"utilization"`
-	// BuildingIndices 职责：关联完整路由链及过滤分拣器；使用：编码后逐带检查；边界：是数组下标而非任意外部建筑。
+	// BuildingIndices 关联真实运输实体的记录下标，含直递使用的生产机器与分拣器。
 	BuildingIndices []int `json:"buildingIndices"`
 	// InternalConnected 职责：标记内部边已验证存在实体链；使用：结果说明；边界：外部边不伪装成外界已经供货。
 	InternalConnected bool `json:"internalConnected"`
@@ -29,6 +29,7 @@ type TransportLane struct {
 
 // BoundaryPort 职责：记录玩家仍需接入的真实边界端点；使用：入口数与逐入口流量展示；边界：不包含内部尚未接好的假入口。
 type BoundaryPort struct {
+	StationPort *StationPortAddress `json:"stationPort,omitempty"`
 	// EdgeID 职责：关联供需边；使用：来源追踪；边界：不生成独立于流图的需求。
 	EdgeID string `json:"edgeId"`
 	// ItemID 职责：记录端口物料；使用：带标记与展示；边界：不同物料不共用无过滤出口。
@@ -107,6 +108,8 @@ type SearchCandidateDiagnostic struct {
 
 // LayoutMetrics 职责：记录候选预算内可复现的空间和路线指标；使用：紧凑度回归；边界：有界启发式不等于数学全局最优。
 type LayoutMetrics struct {
+	// entityCount 只来自当前候选的最终建筑记录，供占地及实体总成本排序。
+	entityCount int
 	// acceptedAspect 职责：携带同任务冻结的验收上限；使用：共同判定；边界：按值复制，不序列化为用户输入。
 	acceptedAspect float64
 	// preferredAspect 随最终度量传递给排序、剪枝和预览。
@@ -147,6 +150,7 @@ type LayoutMetrics struct {
 
 // LogisticsSummary 职责：汇总规范流图、实际 lane、边界与有限规则验证；使用：所有模式统一诊断；边界：不代替真实游戏运行窗口。
 type LogisticsSummary struct {
+	PacketBelts []PacketBeltLoad `json:"packetBelts,omitempty"`
 	// FlowGraphDigest 职责：记录规范边指纹；使用：前后端一致性；边界：与画板坐标无关。
 	FlowGraphDigest string `json:"flowGraphDigest"`
 	// BeltLevel 职责：记录实际生成的传送带等级；使用：诊断；边界：自动升档时与实际建筑一致，升级原因另列说明。

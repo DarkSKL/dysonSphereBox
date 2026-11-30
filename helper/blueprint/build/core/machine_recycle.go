@@ -42,6 +42,11 @@ func recipeHasMachineRecycle(recipe quant.Recipe) bool {
 
 // prepareMachineRecycles 职责：为同物品创建先回收后出货、必要时先回料后补新的优先链；使用：机器行完成输入stub之后；边界：净补料为零的密铺直接回机，其它情况保留已核对的双优先门。
 func (b *builder) prepareMachineRecycles(row *transportRow) error {
+	return b.prepareMachineRecyclesWithClosedIntake(row, false)
+}
+
+// prepareMachineRecyclesWithClosedIntake 仅为已证明无新料的组合复用直接回机入口。
+func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, closedIntake bool) error {
 	if !recipeHasMachineRecycle(row.recipe) {
 		return nil
 	}
@@ -85,7 +90,7 @@ func (b *builder) prepareMachineRecycles(row *transportRow) error {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方%d回流物品%d机器行毛输入/输出%.3f/%.3f超过单带容量%.3f/min", row.recipe.ID, item, grossIn, grossOut, b.logistics.BeltCapacityPerMinute)}
 		}
 		entry := &machineRecycle{row: row, item: item, rate: rate, netInput: math.Max(0, grossIn-grossOut), netOutput: math.Max(0, grossOut-grossIn)}
-		if err := b.prepareRecycleIntake(entry, stub, inputCursor); err != nil {
+		if err := b.prepareRecycleIntake(entry, stub, inputCursor, closedIntake); err != nil {
 			return err
 		}
 		row.inputs[item] = entry.fresh
@@ -111,7 +116,8 @@ func (b *builder) prepareMachineRecycles(row *transportRow) error {
 		// 优先回流沿原出货带向西继续，净产品向机器侧引出；不能把北侧
 		// 优先端放在下一种外轨产物的横带上（真实配方58的石墨轨）。
 		entry.outputSlot = 2
-		entry.outputGate = b.recycleGate(x, trunk.a.y, entry.outputSlot, item)
+		// 输出优先口必须允许同物料在回路满载时从另一口溢出。原版过滤会把该物料锁在优先口。
+		entry.outputGate = b.recycleGate(x, trunk.a.y, entry.outputSlot, 0)
 		gateInput, err := b.buildRecyclePort(entry.outputGate, 0, true)
 		if err != nil {
 			return err
@@ -150,14 +156,14 @@ func (b *builder) prepareMachineRecycles(row *transportRow) error {
 }
 
 // recycleGate 职责：创建Model38、Yaw90的地面四向优先门；使用：回流产出与新料合流；边界：slot0东/1南/2西/3北，优先参数来自已核实BuildingParameters六参数协议。
-func (b *builder) recycleGate(x, y float64, priority int8, item int) *placed {
+func (b *builder) recycleGate(x, y float64, priority int8, filter int) *placed {
 	gate := b.make(2020, x, y, 0)
 	gate.record.ModelIndex = 38
 	gate.record.Parameters = make([]int32, 6)
 	gate.record.Parameters[priority] = 1
 	gate.record.Parameters[4] = 1 << priority
-	gate.record.Parameters[5] = int32(item)
-	gate.record.FilterID = int16(item)
+	gate.record.Parameters[5] = int32(filter)
+	gate.record.FilterID = int16(filter)
 	return gate
 }
 
@@ -178,7 +184,7 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 		if !finitePositive(want) || math.Abs(entry.rate-want) > math.Max(1e-6, want*1e-8) {
 			return &blueprint.Error{Code: "GEN_E_FLOW", Message: "机器回流份额与毛输入/输出的共同部分不守恒"}
 		}
-		if err := validateRecycleGate(entry.outputGate, entry.outputSlot, entry.item, entry.row.quarterTurns, indices); err != nil {
+		if err := validateRecycleGate(entry.outputGate, entry.outputSlot, 0, entry.row.quarterTurns, indices); err != nil {
 			return err
 		}
 		route := entry.route
@@ -245,9 +251,9 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 }
 
 // validateRecycleGate 职责：逐参数确认分流器优先槽与预设没有被替换；使用：最终回流核验；边界：不接受仅有图标而缺少优先配置的普通分流器。
-func validateRecycleGate(gate *placed, priority int8, item, quarterTurns int, indices map[*placed]int) error {
+func validateRecycleGate(gate *placed, priority int8, filter, quarterTurns int, indices map[*placed]int) error {
 	wantYaw := float32((90 + 90*quarterTurns) % 360)
-	if gate == nil || gate.record.ItemID != 2020 || gate.record.ModelIndex != 38 || gate.record.Yaw != wantYaw || len(gate.record.Parameters) != 6 || int(gate.record.FilterID) != item {
+	if gate == nil || gate.record.ItemID != 2020 || gate.record.ModelIndex != 38 || gate.record.Yaw != wantYaw || len(gate.record.Parameters) != 6 || int(gate.record.FilterID) != filter {
 		return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流优先门原型、模型、方向或过滤物品不符"}
 	}
 	if _, exists := indices[gate]; !exists {
@@ -262,7 +268,7 @@ func validateRecycleGate(gate *placed, priority int8, item, quarterTurns int, in
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流优先槽配置缺失或错误"}
 		}
 	}
-	if gate.record.Parameters[4] != 1<<priority || gate.record.Parameters[5] != int32(item) {
+	if gate.record.Parameters[4] != 1<<priority || gate.record.Parameters[5] != int32(filter) {
 		return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流优先预设或物品过滤配置错误"}
 	}
 	return nil

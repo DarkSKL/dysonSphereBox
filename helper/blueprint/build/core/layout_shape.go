@@ -131,6 +131,9 @@ func updatePhysicalLayoutShapeMetrics(ctx context.Context, encoding *surfaceEnco
 	if err != nil {
 		return err
 	}
+	if err := checkRecordOutline(encoding, records, first); err != nil {
+		return err
+	}
 	second, err := encoding.surfaceSecondPositions(records)
 	if err != nil {
 		return err

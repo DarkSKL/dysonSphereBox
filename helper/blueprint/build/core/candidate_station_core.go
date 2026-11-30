@@ -48,13 +48,55 @@ func ValidateStationSearchOptions(options StationSearchOptions) error {
 
 // StationCandidateSpec 职责：保存一个塔候选实际消费的全部策略值；使用：跨步骤只读交接；边界：无建筑指针、回调或工作流身份，不携带旧编号。
 type StationCandidateSpec struct {
+	// WholeRowSupply 优先试装满载生产行按下游机排分货、同时排出副产物的塔口布局。
+	WholeRowSupply     bool `json:"wholeRowSupply,omitempty"`
+	NativeOutputRatios bool `json:"nativeOutputRatios,omitempty"`
+	// CasimirTracks 按整数区域封闭配方净流，混源进料按区域放置真实优先门。
+	CasimirTracks  bool   `json:"casimirTracks,omitempty"`
+	CasimirLayout  string `json:"casimirLayout,omitempty"`
+	Quadrants      bool   `json:"quadrants,omitempty"`
+	FoundryProfile int    `json:"foundryProfile,omitempty"`
+	// WidebandRails 保留重复炼化区的配比，并用实际同料串供轨连接满载份额。
+	WidebandRails bool `json:"widebandRails,omitempty"`
+	// HubReroute 独立比较端点固定后的自由带接线，保留原黑盒候选。
+	HubReroute       bool `json:"hubReroute,omitempty"`
+	HubFaceNeighbors bool `json:"hubFaceNeighbors,omitempty"`
+	// ComparePriorityHub 在联产与进口竞争时，用相同来源终检比较集中供给和整机分段两种布局。
+	ComparePriorityHub bool `json:"comparePriorityHub,omitempty"`
+	// HubOrderSpray 以已放置供剂口重排同物料串供，首尾条件不变。
+	HubOrderSpray bool `json:"hubOrderSpray,omitempty"`
+	// HubModules 归并真实工序、边界及低流量终端，只影响普通候选的实体排布。
+	HubModules bool `json:"hubModules,omitempty"`
+	// HubCoatedTrunks 允许同料外供在独立喷涂前共享一条已经额定的实体主干。
+	HubCoatedTrunks bool `json:"hubCoatedTrunks,omitempty"`
+	// SharedStationCoaters 在支路物料和喷涂条件相同且供剂可达时共享喷涂机。
+	SharedStationCoaters bool `json:"sharedStationCoaters,omitempty"`
+	// HubFlatLayout 保留同一物流架构的扁平排布，与刚体工序组比较真实占地。
+	HubFlatLayout bool `json:"hubFlatLayout,omitempty"`
+	// HubProductionStreet 装配高流量工序的实体共轨区。
+	HubProductionStreet bool `json:"hubProductionStreet,omitempty"`
+	// HubInterleave 职责：允许在已有短接的机排之间独立摆位；使用：生产街道；边界：保留原料口与回路。
+	HubInterleave bool `json:"hubInterleave,omitempty"`
+	// TerminalSeams 职责：比较末端机间和实带交接；使用：黑盒街道；边界：终检核对全部规范份额。
+	TerminalSeams bool `json:"terminalSeams,omitempty"`
+	// SprayStreets 为两排同料机器选择共用的喷涂前缀，并在最终记录上检查通往各取料端的路径。
+	SprayStreets       bool `json:"sprayStreets,omitempty"`
+	FoldProductionRows bool `json:"foldProductionRows,omitempty"`
+	// MallCells 保存按规范物料份额分组的制造单元规模及接线方向。
+	MallCells MallCellSpec `json:"mallCells"`
+	// BranchChains 允许在普通汇入布局中把合法内部料带替换为已验证的逐列直递。
+	BranchChains bool `json:"branchChains,omitempty"`
+	// ContourPacking 允许独立产线及塔占用对方轮廓的真实空位。
+	ContourPacking bool `json:"contourPacking,omitempty"`
+	// HalfOffsetRack 给短面三轨机列增加半格相位的备选，保留整数轨候选供同窗比较。
+	HalfOffsetRack bool `json:"halfOffsetRack,omitempty"`
 	// WarperStock 随候选保留到精修和终检；零值表示关闭。
 	WarperStock int `json:"warperStock,omitempty"`
 	// RowPacking 职责：启用普通功能行阵；使用：显式近方形候选；边界：与共享塔场的FieldPacking配置独立。
 	RowPacking bool `json:"rowPacking"`
 	// InputFingerprint 职责：绑定规范输入；使用：阻止跨任务误用；边界：不代替实体终检。
 	InputFingerprint string `json:"inputFingerprint"`
-	// Kind 职责：选择blackbox或field实体拓扑；使用：单次求解；边界：未知值拒绝。
+	// Kind 职责：选择黑盒、共享塔场或固定塔容量组拓扑；使用：单次求解；边界：未知值拒绝。
 	Kind string `json:"kind"`
 	// Density 职责：绑定普通或密铺硬规则；使用：一致性校验；边界：不得改写输入密度。
 	Density string `json:"density"`
@@ -189,6 +231,13 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 	}
 	req := input.request
 	plans, fieldBudget := stationRowPlans(), 0
+	dominant := false
+	for _, p := range req.Plan.Productions {
+		if p.MachineCount*2 >= req.Plan.MachineCount && p.MachineCount >= 2*req.Setting.MaxMachineInALine {
+			dominant = true
+			break
+		}
+	}
 	if req.Density == densityDense {
 		prepared, err := prepareStationLayoutInput(ctx, req, input.dataset, b.setting, input.graph)
 		if err != nil {
@@ -199,6 +248,16 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			return nil, err
 		}
 	} else {
+		if input.policy.sharedSupply && (dominant || options.Family == "field") && len(req.Plan.Productions) > 1 && !b.setting.EnableIntermediateBuffer &&
+			(req.SurfaceLayout == nil || !req.SurfaceLayout.polarRoot) && !needsByproductPriority(req.Plan, b.flowGraph, input.dataset) {
+			recycle, err := denseBlackboxHasMachineRecycle(req.Plan, input.dataset)
+			if err != nil {
+				return nil, err
+			}
+			if !recycle {
+				fieldBudget = 4
+			}
+		}
 		for _, plan := range stationRowPlans() {
 			plan.spec.IndependentStations = true
 			plans = append(plans, plan)
@@ -214,9 +273,124 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 	}
 	result := []StationCandidateSpec{}
 	if options.Family != "field" {
+		if mallCellsEligible(input) {
+			if refineryMallEligible(input) {
+				result = append(result, StationCandidateSpec{Kind: mallCellKind, MallCells: MallCellSpec{MachinesPerCell: 4, Profile: 1, SharedFurnaceRows: true, FanInTower: true}})
+			}
+			cells := mallCellCandidates(input.request.Plan.MachineCount)
+			if req.Plan.MachineCount <= 24 {
+				for _, cell := range cells {
+					cell.TowerInfill = true
+					result = append(result, StationCandidateSpec{Kind: mallCellKind, MallCells: cell})
+				}
+			}
+			for _, cell := range cells {
+				result = append(result, StationCandidateSpec{Kind: mallCellKind, MallCells: cell})
+			}
+		}
+		if plan, ok := casimirTracks(input); ok {
+			if req.Density == densityStandard {
+				if _, valid := casimirLayoutPlan(input, plan, casimirPaired); valid {
+					result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirLayout: casimirPaired})
+				}
+			}
+			result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true})
+			if req.Density == densityDense {
+				if _, valid := casimirLayoutPlan(input, plan, casimirPaired); valid {
+					result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, Order: 2, IndependentStations: true, CasimirTracks: true, CasimirLayout: casimirPaired})
+				}
+			}
+			if _, valid := casimirLayoutPlan(input, plan, casimirDirect); valid {
+				result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirLayout: casimirDirect})
+			}
+		}
+		if len(priorityFactoryPlan(input)) != 0 {
+			if req.Plan.MachineCount >= 64 {
+				if prioritySharedSupplyEligible(input) {
+					result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 54, Order: 2, IndependentStations: true, MaterialOrder: true, MaterialNetworks: true, ConsumerFirst: true, SharedOutputs: true})
+				}
+				result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 44, Order: 1, IndependentStations: true})
+				result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 54, Order: 3, IndependentStations: true})
+			}
+			result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 54, IndependentStations: true})
+		}
+		if _, ok := widebandRails(input); ok {
+			result = append(result, StationCandidateSpec{Kind: refineryCellsKind, MaxSpan: 36, IndependentStations: true, WidebandRails: true})
+		}
+		if refineryCellPlan(input) != 0 {
+			result = append(result, StationCandidateSpec{Kind: refineryCellsKind, MaxSpan: 36, Order: 1, IndependentStations: true})
+			result = append(result, StationCandidateSpec{Kind: refineryCellsKind, MaxSpan: 36, IndependentStations: true})
+		}
+		if refineryFactoryEligible(input) {
+			if req.Plan.MachineCount >= 64 {
+				result = append(result, StationCandidateSpec{Kind: refineryFactoryKind, MaxSpan: 36, Order: 3, IndependentStations: true})
+			}
+			for order, span := range []float64{36, 52, 28} {
+				result = append(result, StationCandidateSpec{Kind: refineryFactoryKind, MaxSpan: span, Order: order, IndependentStations: true})
+			}
+		}
+		if stationPeriodicEligible(input) {
+			result = append(result, StationCandidateSpec{Kind: stationPeriodicKind})
+		}
+		if _, err := planStationQuadrants(input); err == nil {
+			for _, profile := range []int{foundryAdjacentTracks, foundryReverseAdjacentTracks, foundryCompactCore, foundryThroughRails} {
+				if (profile == foundryCompactCore || profile == foundryThroughRails) && input.request.Setting.StationInputPilerLevel > 1 {
+					continue
+				}
+				result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: profile, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
+			}
+			result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: 7, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
+			result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: 10, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
+			result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: 19, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
+		}
+		if stationSprayStreetsEligible(input) {
+			base := StationCandidateSpec{Kind: "blackbox", SprayStreets: true, MaxSpan: 48,
+				Order: 3, MaterialOrder: true, ConsumerFirst: true, MaterialNetworks: true, IndependentStations: true}
+			if sprayStreetHasOutputPair(input) {
+				merged := base
+				merged.SharedOutputs, merged.NearbyInputPorts, merged.Compact = true, true, true
+				folded := merged
+				folded.FoldProductionRows = true
+				result = append(result, folded)
+				result = append(result, merged)
+			}
+			result = append(result, base)
+		}
+		if stationBranchChainsEligible(input) {
+			result = append(result, StationCandidateSpec{Kind: "blackbox", BranchChains: true,
+				MaxSpan: 48, Order: 3, MaterialOrder: true, ConsumerFirst: true, MaterialNetworks: true, IndependentStations: true})
+		}
+		if stationContourPackingEligible(input) {
+			base := StationCandidateSpec{Kind: "blackbox", ContourPacking: true, GroundTracks: req.Density == densityDense, Order: 2, MaxSpan: 72, MaterialOrder: true, MaterialNetworks: true, IndependentStations: true}
+			result = append(result, base)
+			if stationHasShortThreeTrackRack(input) {
+				base.HalfOffsetRack = true
+				result = append(result, base)
+			}
+		}
+		if _, ok := selectPeriodicSeamScope(input, config); ok {
+			result = append(result, StationCandidateSpec{Kind: stationPeriodicSeamKind})
+		}
+		if _, ok := selectPeriodicJoinScope(input, config); ok {
+			result = append(result, StationCandidateSpec{Kind: stationPeriodicJoinedKind})
+		}
+		if stationProductionChainEligible(input) {
+			result = append(result, StationCandidateSpec{Kind: stationCloseChainKind})
+			result = append(result, StationCandidateSpec{Kind: stationProductionChainKind})
+		}
+		if stationBankStackInputsEligible(input) {
+			result = append(result, StationCandidateSpec{Kind: stationBanksStackInputsKind})
+		}
+		if stationBanksEligible(input) {
+			result = append(result, StationCandidateSpec{Kind: stationBanksKind})
+		}
 		result = append(result, specs...)
 	}
 	if options.Family != "blackbox" {
+		if dominant && fieldBudget > 0 && len(req.Plan.Productions) > 1 && len(req.Plan.Leftovers) == 0 && !input.policy.separateBelts {
+			// 每座塔就地服务一个配方的容量组，跨工序由实际供需塔衔接。
+			result = append([]StationCandidateSpec{{Kind: productionStationsKind, MaxSpan: 128}, {Kind: productionStationsKind, MaxSpan: 48}}, result...)
+		}
 		// 四种真实放置组合先保留独立行，再保留有资格的前两种连续街道。
 		packing := []StationFieldPacking{{}, {NarrowColumns: true}, {Staggered: true}, {Staggered: true, NarrowColumns: true}}
 		for index := 0; index < fieldBudget; index++ {
@@ -228,6 +402,90 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			result = append(result, StationCandidateSpec{Kind: "field", FieldPacking: choice, Street: index >= len(packing), MaxSpan: span})
 		}
 	}
+	if options.Family != "blackbox" && stackFieldsEligible(input) {
+		result = append([]StationCandidateSpec{{Kind: productionStackFieldsKind, MaxSpan: 192}, {Kind: productionStackFieldsKind, MaxSpan: 144, Order: 1}}, result...)
+	}
+	if options.Family != "blackbox" && colliderBanksEligible(input) {
+		result = append([]StationCandidateSpec{{Kind: colliderCorridorKind, MaxSpan: 48, Order: 1},
+			{Kind: colliderCorridorKind, MaxSpan: 48, Order: 0},
+			{Kind: colliderCorridorKind, MaxSpan: 48, Order: 2}}, result...)
+	}
+	if options.Family != "blackbox" && colliderBanksEligible(input) {
+		result = append([]StationCandidateSpec{{Kind: colliderBanksKind, MaxSpan: 48, Order: 1},
+			{Kind: colliderBanksKind, MaxSpan: 72, Order: 3}}, result...)
+	}
+	if options.Family != "field" && stationHubEligible(input) && len(req.Plan.Productions) >= 8 {
+		hub := StationCandidateSpec{Kind: "blackbox", HubModules: true, MaxSpan: 72, Order: 3,
+			MaterialOrder: true, ConsumerFirst: true, MaterialNetworks: true, IndependentStations: true}
+		hub.HubCoatedTrunks = true
+		flat := hub
+		flat.HubFlatLayout = true
+		flat.ConsumerFirst = false
+		result = append([]StationCandidateSpec{hub, flat}, result...)
+	}
+	if options.Family != "field" && stationHubEligible(input) {
+		polished := StationCandidateSpec{Kind: "blackbox", HubModules: true, HubCoatedTrunks: true, HubFlatLayout: true,
+			HubReroute: true, HubOrderSpray: true, MaxSpan: 72, Order: 3,
+			MaterialOrder: true, MaterialNetworks: true, IndependentStations: true}
+		polished.ComparePriorityHub = len(priorityFactoryPlan(input)) != 0
+		if nativeRatioEligible(req, input.graph) {
+			ratio := polished
+			ratio.NativeOutputRatios, ratio.ComparePriorityHub = true, false
+			ratio.MaxSpan = 48
+			if req.Density == densityStandard {
+				// 将同源多档产品所需的原料就近接塔，实际比例门和末端机组一同生成。
+				ratio.Order = 2
+				ratio.NearbyInputPorts = true
+			}
+			result = append([]StationCandidateSpec{ratio}, result...)
+		}
+		result = append([]StationCandidateSpec{polished}, result...)
+		if selectHubStreet(input.graph, req.Plan.Productions, hubStreetBelt(req.Setting)) != nil {
+			street := polished
+			street.HubProductionStreet, street.ComparePriorityHub = true, false
+			street.MaxSpan = 48
+			interleaved := street
+			interleaved.HubInterleave = true
+			result = append([]StationCandidateSpec{interleaved, street}, result...)
+			if stationSharedCoatersEligible(req) {
+				shared := street
+				shared.SharedStationCoaters = true
+				result = append([]StationCandidateSpec{shared}, result...)
+			}
+			if terminalSeamsEligible(input) {
+				// 优先尝试从实际塔口直接接到末端机组，同时保留普通端口和共喷方案竞争。
+				seams := interleaved
+				seams.TerminalSeams = true
+				nearby := seams
+				nearby.NearbyInputPorts = true
+				result = append([]StationCandidateSpec{nearby, seams}, result...)
+			}
+		}
+		if len(req.Plan.Productions) >= 8 {
+			facing := polished
+			facing.HubFaceNeighbors = true
+			result = append([]StationCandidateSpec{facing}, result...)
+		}
+	}
+	if options.Family != "blackbox" {
+		if _, ok := planPackedColliders(input); ok {
+			result = append([]StationCandidateSpec{{Kind: compactPackedColliderKind}, {Kind: packedColliderKind}}, result...)
+		}
+	}
+	if options.Family != "field" && needsWholeRowSupply(req, input.graph) {
+		for _, spec := range result {
+			if spec.Kind != "blackbox" || spec.IndependentStations || spec.RowPacking || spec.HubModules {
+				continue
+			}
+			denseSupply := req.Density == densityDense && spec.Street && spec.MaterialOrder && spec.MaterialNetworks
+			standardSupply := req.Density == densityStandard && spec.Order == 2 && !spec.Street && !spec.MaterialNetworks
+			if denseSupply || standardSupply {
+				spec.WholeRowSupply, spec.NearbyInputPorts = true, true
+				result = append([]StationCandidateSpec{spec}, result...)
+				break
+			}
+		}
+	}
 	for i := range result {
 		result[i].InputFingerprint, result[i].Density, result[i].StationID = input.fingerprint, req.Density, config.StationID
 		if req.Setting.RequestStationWarpers {
@@ -237,7 +495,67 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			}
 		}
 	}
-	return prioritizeLargeStandardStationRows(ctx, input, options, result)
+	if len(result) == 0 {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "所选塔布局族在当前纬圈、附件和物料约束下没有可用规格"}
+	}
+	ordered, err := prioritizeLargeStandardStationRows(ctx, input, options, result)
+	if err != nil {
+		return nil, err
+	}
+	return prioritizeStationHubs(ordered), nil
+}
+
+// ProductionTrialClass 将可直接装配的定形行、需搜索局部几何的重复制造组、通用全厂布局分开调度。
+func (spec StationCandidateSpec) ProductionTrialClass() string {
+	if spec.TerminalSeams && spec.NearbyInputPorts {
+		return "terminal-seams"
+	}
+	if spec.WholeRowSupply {
+		return "whole-row-supply"
+	}
+	if spec.Quadrants && spec.FoundryProfile == foundryThroughRails {
+		// 末道多排共用满载炉时，尾端溢流已落实主排优先取料的顺序。
+		return "foundry-overflow"
+	}
+	if spec.NativeOutputRatios {
+		return "native-output-ratios"
+	}
+	if spec.CasimirTracks {
+		return "regional-priority"
+	}
+	if spec.HubProductionStreet {
+		return "production-street"
+	}
+	if spec.ComparePriorityHub {
+		return "priority"
+	}
+	switch spec.Kind {
+	case mallCellKind:
+		if spec.MallCells.FanInTower {
+			return "mall"
+		}
+		if spec.MallCells.TowerInfill {
+			if spec.MallCells.MachinesPerCell == mallPrimaryCellSize {
+				return "mall"
+			}
+			return "mall-alternate"
+		}
+		return "general"
+	case stationBanksKind, stationBanksStackInputsKind, stationProductionChainKind, stationCloseChainKind:
+		return "fixed"
+	case stationPeriodicKind, stationPeriodicJoinedKind, stationPeriodicSeamKind:
+		return "periodic"
+	case compactPackedColliderKind, packedColliderKind, colliderBanksKind, colliderCorridorKind:
+		return "collider"
+	case refineryCellsKind:
+		return "refinery-cells"
+	case refineryFactoryKind:
+		return "refinery"
+	case priorityFactoryKind:
+		return "priority"
+	default:
+		return "general"
+	}
 }
 
 // RefineStationCandidate 职责：由获选黑盒规格派生独立就近塔口规格；使用：引擎显式精修候选；边界：不读取winner实体、不分配预算或运行求解。
@@ -261,19 +579,220 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.InputFingerprint != input.fingerprint || spec.Density != input.request.Density || spec.StationID != config.StationID {
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "物流塔候选规格不属于此规范输入"}
 	}
-	if spec.Kind != "blackbox" && spec.Kind != "field" {
+	if spec.Kind == mallCellKind {
+		if !mallCellsEligible(input) || spec.MallCells.MachinesPerCell < 2 || spec.MallCells.MachinesPerCell > machineDirectMaxRows ||
+			spec != (StationCandidateSpec{Kind: mallCellKind, MallCells: spec.MallCells,
+				InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID}) ||
+			spec.MallCells.Profile < 0 || spec.MallCells.Profile > 2 {
+			return nil, mallUnsupported("候选规格与单元分组不吻合")
+		}
+		b, err := input.newAssembly(ctx, preview)
+		if err != nil {
+			return nil, err
+		}
+		b.beginPreview()
+		return b, b.assembleMallCells(ctx, input, config, spec.MallCells)
+	}
+	if spec.MallCells != (MallCellSpec{}) {
+		return nil, mallUnsupported("该塔布局没有使用局部制造分组")
+	}
+	fixedTopology := spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
+	if spec.Kind != "blackbox" && spec.Kind != "field" && !fixedTopology && spec.Kind != colliderCorridorKind && spec.Kind != colliderBanksKind && spec.Kind != productionStationsKind && spec.Kind != productionStackFieldsKind && spec.Kind != refineryFactoryKind && spec.Kind != priorityFactoryKind && spec.Kind != refineryCellsKind {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知物流塔实体拓扑"}
+	}
+	if fixedTopology && spec != (StationCandidateSpec{Kind: spec.Kind, InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "固定塔容量组不消费其它布局参数"}
+	}
+	if (spec.HubModules || spec.HubCoatedTrunks || spec.HubFlatLayout) && (!spec.HubModules || spec.Kind != "blackbox" ||
+		!stationHubEligible(input) || !spec.MaterialNetworks || !spec.MaterialOrder || spec.RowPacking || spec.Street) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "工序组只适用于具有真实共料和边界端口的普通黑盒"}
+	}
+	if spec.BranchChains && (spec.Kind != "blackbox" || spec.Street || spec.ProducerSplits || spec.HoleSpan != 0 || !stationBranchChainsEligible(input)) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "分支工序只接受兼容的普通黑盒汇入布局"}
+	}
+	if spec.HalfOffsetRack && !spec.ContourPacking || spec.ContourPacking && (spec.Kind != "blackbox" || spec.Street || spec.RowPacking || !stationContourPackingEligible(input)) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "工序轮廓装箱需要可独立落位的有限普通机组"}
 	}
 	if spec.RowPacking && (spec.Kind != "blackbox" || spec.Density != densityStandard || spec.MaterialOrder) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "功能行阵仅接受普通非物料排序黑盒"}
 	}
-	if spec.Order < 0 || spec.Order > 3 || spec.Rotation < 0 || spec.Rotation > 3 || spec.Groups != -1 && spec.Groups != 0 && spec.Groups != 2 || spec.HeightChoice < 0 || spec.HeightChoice > 1 || !finitePositive(spec.MaxSpan) || spec.MaxSpan > 10000 || spec.LatitudeSpan < 0 || math.IsNaN(spec.LatitudeSpan) || math.IsInf(spec.LatitudeSpan, 0) || spec.HoleSpan != 0 && spec.HoleSpan != 18 && spec.HoleSpan != 20 || spec.ProducerSplits && spec.SplitterModel != 39 || spec.ConsumerFirst && !spec.MaterialOrder || spec.BentRows != (spec.HoleSpan == 18) {
+	if spec.FoldProductionRows && !spec.SprayStreets || spec.SprayStreets && (spec.Kind != "blackbox" || spec.Street || spec.BranchChains || !stationSprayStreetsEligible(input)) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "喷涂机组需要兼容的物流塔和实际供剂"}
+	}
+	invalidSpan := !fixedTopology && !finitePositive(spec.MaxSpan) || spec.MaxSpan > 10000
+	if spec.Order < 0 || spec.Order > 3 || spec.Rotation < 0 || spec.Rotation > 3 || spec.Groups != -1 && spec.Groups != 0 && spec.Groups != 2 || spec.HeightChoice < 0 || spec.HeightChoice > 1 || invalidSpan || spec.LatitudeSpan < 0 || math.IsNaN(spec.LatitudeSpan) || math.IsInf(spec.LatitudeSpan, 0) || spec.HoleSpan != 0 && spec.HoleSpan != 18 && spec.HoleSpan != 20 || spec.ProducerSplits && spec.SplitterModel != 39 || spec.ConsumerFirst && !spec.MaterialOrder || spec.BentRows != (spec.HoleSpan == 18) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "物流塔候选几何或分流器参数无效"}
 	}
 	if spec.Kind == "field" && (spec.GroundTracks || spec.IndependentStations || spec.HoleSpan > 0 || spec.ProducerSplits || spec.PairedOutputs || spec.Compact || spec.SharedOutputs || spec.BalancedFrame || spec.SharedInputs || spec.RefineryCollinear || spec.ChemicalFour || spec.MaterialNetworks || spec.MaterialOrder || spec.NearbyInputPorts) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔场规格不能夹带黑盒专属拓扑策略"}
 	}
+	if spec.WidebandRails && spec.Kind != refineryCellsKind {
+		return nil, refineryPairError("宽带连续轨道需要独立炼化区规格")
+	}
+	if spec.Kind == refineryCellsKind {
+		count := refineryCellPlan(input)
+		if spec.WidebandRails {
+			plan, ok := widebandRails(input)
+			if !ok || spec.Order != 0 {
+				return nil, refineryPairError("宽带连续轨须保留单件净流和成对精炼")
+			}
+			count = plan.regions
+			ctx = context.WithValue(ctx, widebandRailsKey{}, plan)
+		}
+		if count < 1 || !spec.WidebandRails && (count < 2 || spec.Order > 1) || spec != (StationCandidateSpec{Kind: refineryCellsKind, MaxSpan: 36, Order: spec.Order, IndependentStations: true, WidebandRails: spec.WidebandRails,
+			InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
+			return nil, refineryPairError("重复炼化区规格与可整除的真实工况不符")
+		}
+		ctx = context.WithValue(ctx, refineryCellsKey{}, count)
+		ctx = context.WithValue(ctx, refineryFactoryKey{}, 1)
+		if spec.Order == 1 || spec.WidebandRails {
+			ctx = context.WithValue(ctx, refineryCellsTightKey{}, true)
+		}
+	}
+	if spec.Kind == refineryFactoryKind {
+		spans := []float64{36, 52, 28, 36}
+		if spec.Order >= len(spans) || spec != (StationCandidateSpec{Kind: refineryFactoryKind, MaxSpan: spans[spec.Order], Order: spec.Order,
+			IndependentStations: true, InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) ||
+			!refineryFactoryEligible(input) {
+			return nil, refineryPairError("整厂规格不属于可证明的联产配对")
+		}
+		clearance := spec.Order + 2
+		if spec.Order == 3 {
+			clearance = 1
+		}
+		ctx = context.WithValue(ctx, refineryFactoryKey{}, clearance)
+	}
+	if spec.CasimirLayout != "" && !spec.CasimirTracks {
+		return nil, refineryPairError("卡晶接线规格需要已验证的整数区")
+	}
+	if spec.CasimirTracks {
+		plan, ok := casimirTracks(input)
+		if spec.CasimirLayout != "" {
+			if !ok {
+				return nil, refineryPairError("当前工况没有合法的整数区")
+			}
+			layout, valid := casimirLayoutPlan(input, plan, spec.CasimirLayout)
+			if !valid {
+				return nil, refineryPairError("当前工况不能形成指定的同料接驳")
+			}
+			ctx = context.WithValue(ctx, casimirLayoutKey{}, layout)
+		}
+		order := 0
+		if spec.CasimirLayout == casimirPaired && input.request.Density == densityDense {
+			order = 2
+		}
+		if !ok || spec != (StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, Order: order, IndependentStations: true, CasimirTracks: true, CasimirLayout: spec.CasimirLayout,
+			InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
+			return nil, refineryPairError("联产连续轨没有合法的闭合整数区域")
+		}
+		ctx = context.WithValue(ctx, casimirTracksKey{}, plan)
+		ctx = context.WithValue(ctx, refineryCellsKey{}, plan.regions)
+		ctx = context.WithValue(ctx, refineryCellsTightKey{}, true)
+		ctx = context.WithValue(ctx, priorityFactoryTightKey{}, true)
+		ctx = context.WithValue(ctx, stationHubCoatedKey{}, true)
+		ctx = context.WithValue(ctx, hubOrientKey{}, true)
+	} else if spec.Kind == priorityFactoryKind {
+		plan := priorityFactoryPlan(input)
+		spans := []float64{54, 44, 54, 54}
+		shared := spec.Order == 2
+		if len(plan) == 0 || shared && !prioritySharedSupplyEligible(input) || spec.Order >= len(spans) || spec != (StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: spans[spec.Order], Order: spec.Order,
+			MaterialOrder: shared, MaterialNetworks: shared, ConsumerFirst: shared, SharedOutputs: shared,
+			IndependentStations: true, InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "联产优先工厂规格没有可证明的混合来源"}
+		}
+		ctx = context.WithValue(ctx, priorityFactoryKey{}, plan)
+		if spec.Order != 1 {
+			ctx = context.WithValue(ctx, priorityFactoryPlacementKey{}, 1)
+		}
+		if spec.Order > 0 {
+			ctx = context.WithValue(ctx, priorityFactoryTightKey{}, true)
+		}
+		if shared {
+			ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
+		}
+	}
+	if spec.FoundryProfile != 0 && !spec.Quadrants {
+		return nil, quadrantError("冶炼排向需要完整的配比单元")
+	}
+	if spec.Quadrants {
+		if spec.FoundryProfile < 1 || spec.FoundryProfile > 19 && spec.FoundryProfile != foundryAdjacentTracks && spec.FoundryProfile != foundryReverseAdjacentTracks && spec.FoundryProfile != foundryCompactCore && spec.FoundryProfile != foundryThroughRails {
+			return nil, quadrantError("冶炼排向不在已实现范围内")
+		}
+		if spec != (StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: spec.FoundryProfile, MaxSpan: 48, SharedOutputs: true,
+			NearbyInputPorts: true, InputFingerprint: input.fingerprint, Density: input.request.Density,
+			StationID: config.StationID, WarperStock: spec.WarperStock}) {
+			return nil, quadrantError("候选不接受其它摆位策略")
+		}
+		plan, err := planStationQuadrants(input)
+		if err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, quadrantPlanKey{}, plan)
+		if (spec.FoundryProfile == foundryCompactCore || spec.FoundryProfile == foundryThroughRails) && input.request.Setting.StationInputPilerLevel > 1 {
+			return nil, quadrantError("相向炉芯只接受单件工况")
+		}
+		ctx = context.WithValue(ctx, planarFoundryProfileKey{}, spec.FoundryProfile-1)
+		if active, _ := foundationTracks(ctx); active {
+			ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
+		}
+		ctx = context.WithValue(ctx, hubRerouteKey{}, true)
+	}
 	ctx = spec.algorithmContext(ctx, input.request)
+	if spec.NativeOutputRatios {
+		if spec.Kind != "blackbox" || !spec.MaterialNetworks || !nativeRatioEligible(input.request, input.graph) {
+			return nil, hubStreetError("实体比例出货规格不适用于当前规范图")
+		}
+		ctx = context.WithValue(ctx, nativeOutputRatioKey{}, true)
+	}
+	if spec.TerminalSeams {
+		if !spec.HubProductionStreet || !terminalSeamsEligible(input) {
+			return nil, hubStreetError("末端短接规格缺少适用的真实末端工序")
+		}
+		ctx = context.WithValue(ctx, terminalSeamsKey{}, terminalSeamOptions{compare: input.request.Density == densityDense})
+	}
+	if spec.HubInterleave && !spec.HubProductionStreet {
+		return nil, hubStreetError("交错摆位需要生产街道规格")
+	}
+	if spec.HubProductionStreet {
+		if !spec.HubModules || !spec.HubFlatLayout || !spec.MaterialNetworks || !stationHubEligible(input) {
+			return nil, hubStreetError("高流量生产街道需要真实黑盒物料网络")
+		}
+		street := selectHubStreet(input.graph, input.request.Plan.Productions, hubStreetBelt(input.request.Setting))
+		if street == nil {
+			return nil, hubStreetError("缺少可接续的高流量工序")
+		}
+		street.interleave = spec.HubInterleave
+		ctx = context.WithValue(ctx, hubStreetKey{}, street)
+	}
+	if spec.ComparePriorityHub && (!spec.HubReroute || !spec.HubModules || len(priorityFactoryPlan(input)) == 0) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "来源对照规格需要真实的联产和进口规范边"}
+	}
+	if spec.HubFaceNeighbors {
+		if !spec.HubReroute || !spec.HubModules {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机排转向需要已登记的工序组和端口"}
+		}
+		ctx = context.WithValue(ctx, hubOrientKey{}, true)
+	}
+	if spec.Kind == refineryCellsKind || spec.Kind == priorityFactoryKind || spec.SprayStreets && spec.FoldProductionRows {
+		ctx = context.WithValue(ctx, hubRerouteKey{}, true)
+	}
+	if spec.HubReroute {
+		if !spec.HubModules || !stationHubEligible(input) {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "自由带精简需要完整普通塔候选"}
+		}
+		ctx = context.WithValue(ctx, hubRerouteKey{}, true)
+		ctx = context.WithValue(ctx, hubSprayOrderKey{}, spec.HubOrderSpray)
+	}
+	if spec.SharedStationCoaters {
+		if !spec.HubProductionStreet || !spec.MaterialNetworks || !spec.HubCoatedTrunks || !stationHubEligible(input) || !stationSharedCoatersEligible(input.request) {
+			return nil, stationSharedCoatError("共喷需要由真实单料外供的街道工序")
+		}
+		ctx = context.WithValue(ctx, stationSharedCoatersKey{}, stationSharedCoaterOptions{matchProfiles: spec.Density == densityStandard})
+	}
+	if spec.HubModules {
+		ctx = context.WithValue(ctx, stationHubModulesKey{}, !spec.HubFlatLayout)
+		ctx = context.WithValue(ctx, stationHubCoatedKey{}, spec.HubCoatedTrunks)
+	}
 	if spec.RowPacking {
 		ctx = context.WithValue(ctx, denseBalancedFrameKey{}, false)
 	}
@@ -289,8 +808,68 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	}
 	b.warperStock = spec.WarperStock
 	b.beginPreview()
-	if spec.Kind == "blackbox" {
-		if spec.RowPacking {
+	if spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind {
+		return b, b.assemblePackedColliders(ctx, input, config, spec.Kind == compactPackedColliderKind)
+	}
+	if spec.Kind == stationPeriodicKind {
+		policy := *b.policy
+		policy.records = recordStationBlackbox
+		policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true, reportSharedPath: true, periodicStation: true}
+		b.policy = &policy
+		return b, b.buildPeriodicStation(ctx, input, config)
+	}
+	if spec.Kind == stationPeriodicSeamKind {
+		policy := *b.policy
+		policy.records = recordStationBlackbox
+		policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateEdgeConservation: true, reportSharedPath: true, periodicStation: true, periodicSeamed: true}
+		b.policy = &policy
+		return b, b.assemblePeriodicSeam(ctx, input, config)
+	}
+	if spec.Kind == stationPeriodicJoinedKind {
+		policy := *b.policy
+		policy.records = recordStationBlackbox
+		policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateEdgeConservation: true, reportSharedPath: true, periodicStation: true, periodicJoined: true}
+		b.policy = &policy
+		return b, b.assembleJoinedPeriodicStation(ctx, input, config)
+	}
+	if spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind {
+		return b, b.assembleStationProductionChain(ctx, input, config, spec.Kind == stationCloseChainKind)
+	}
+	if spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind {
+		return b, b.assembleStationBanks(ctx, input, config, spec.Kind == stationBanksStackInputsKind)
+	}
+	if spec.Kind == productionStackFieldsKind {
+		if !stackFieldsEligible(input) {
+			return nil, stackFieldError("当前请求不具备纯料集装工序塔资格")
+		}
+		ctx = context.WithValue(ctx, stackFieldsKey{}, true)
+		ctx = context.WithValue(ctx, stackFieldColumnsKey{}, spec.Order == 1)
+		b.generationCtx = ctx
+	}
+	if spec.Kind == colliderBanksKind || spec.Kind == colliderCorridorKind {
+		if !colliderBanksEligible(input) {
+			return nil, colliderBankError("当前输入不适用")
+		}
+		policy := *b.policy
+		policy.sharedSupply = true
+		policy.groundRowGeometry = true
+		policy.colliderBanks = true
+		policy.colliderCorridor = spec.Kind == colliderCorridorKind
+		if policy.colliderCorridor {
+			ctx = context.WithValue(ctx, colliderCorridorKey{}, spec.Order+1)
+			b.generationCtx = ctx
+		}
+		b.policy = &policy
+		ctx = context.WithValue(ctx, denseGroundTracksKey{}, true)
+		ctx = context.WithValue(ctx, colliderBanksRouteKey{}, spec.Order)
+		b.generationCtx = ctx
+		return b, b.assembleProductionStations(ctx, input, config, spec)
+	}
+	if spec.Kind == productionStationsKind || spec.Kind == productionStackFieldsKind {
+		return b, b.assembleProductionStations(ctx, input, config, spec)
+	}
+	if spec.Kind == "blackbox" || spec.Kind == refineryFactoryKind || spec.Kind == priorityFactoryKind || spec.Kind == refineryCellsKind {
+		if spec.RowPacking || spec.Kind == priorityFactoryKind && spec.Order == 1 {
 			ctx = b.configureStandardStationRows(ctx)
 			b.generationCtx = ctx
 		}
@@ -330,7 +909,7 @@ func AssembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 // assembleStationField 职责：装配一次共享塔场并连接真实路线；使用：合资格密铺field规格；边界：无完整证据能力的输入拒绝，不降级为其它拓扑。
 func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput, config contract.StationConfig, spec StationCandidateSpec) error {
 	req := input.request
-	if req.Density != densityDense || spec.NearbyInputPorts || b.setting.EnableIntermediateBuffer || needsByproductPriority(req.Plan, b.flowGraph, input.dataset) || req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot {
+	if (req.Density != densityDense && !input.policy.sharedSupply) || spec.NearbyInputPorts || b.setting.EnableIntermediateBuffer || needsByproductPriority(req.Plan, b.flowGraph, input.dataset) || req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "此输入不具备共享塔场的完整实体能力"}
 	}
 	recycle, err := denseBlackboxHasMachineRecycle(req.Plan, input.dataset)

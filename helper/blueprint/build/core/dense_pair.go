@@ -14,7 +14,7 @@ import (
 
 // canPairDenseLine 职责：判断已实现的双排局部端口是否适用于当前请求；使用：机器装配前；边界：不把未覆盖配方假装成可共带的单物料。
 func (b *builder) canPairDenseLine(p quant.Production, recipe quant.Recipe, count int) bool {
-	return b.policy != nil && b.policy.density == densityDense && count > 1 && densePairRecipe(p, recipe) && densePairPortsSupported(p, recipe, b.setting)
+	return b.policy != nil && b.policy.density == densityDense && !b.policy.groundRowGeometry && count > 1 && densePairRecipe(p, recipe) && densePairPortsSupported(p, recipe, b.setting)
 }
 
 // densePairPortsSupported 职责：限定现有相向共带结构只能使用已经验证的两侧单臂；使用：双排选择和拆列预算；边界：必要并联臂在相向排会发生动态碰撞，必须由通用密集单排真实实现，不压低流量。

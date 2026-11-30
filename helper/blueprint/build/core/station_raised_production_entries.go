@@ -31,6 +31,10 @@ func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
 	if err := b.raiseStationDeliveryEntries(ctx, env, routes); err != nil {
 		return err
 	}
+	terminalDepth := map[int]int(nil)
+	if terminalSeamsEnabled(ctx) {
+		terminalDepth = terminalSeamsDepth(b.flowGraph)
+	}
 	uses := map[*placed]int{}
 	for _, r := range routes {
 		if r.start != nil {
@@ -43,6 +47,12 @@ func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
 	for _, r := range routes {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil && street.local[r] {
+			continue
+		}
+		if b.terminalShortFeed(ctx, r, terminalDepth) {
+			continue
 		}
 		producer := r.from != nil && r.to != nil && r.from.line != nil
 		supply := r.from == nil && r.to != nil && r.boundary != nil && surfaceIsStation(r.boundary.record.ItemID)

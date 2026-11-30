@@ -70,6 +70,14 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 	var plan *SurfacePlan
 	if g.data.surface != nil {
 		plan = copyFinalizationPointer(c, g.data.surface.plan, c.buildSurfacePlan)
+		if layout := g.data.request.SurfaceLayout; layout != nil && layout.LatitudeZone != "" && plan.LatitudeZone == "" {
+			// 选区规则在独立几何视图上取得证明，普通模式同样需要把已核实的选区身份带回工作台。
+			_, label, err := densityLayoutBand(layout)
+			if err != nil {
+				return VerifiedSnapshot{}, err
+			}
+			annotateSurfaceLatitude(layout, plan, label)
+		}
 		plan.BeltConnectionsChecked = true
 		plan.StaticCollidersChecked = true
 		plan.ColliderGameVersion = audit.Profile.GameVersion

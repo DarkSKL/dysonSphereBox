@@ -252,7 +252,11 @@ func (c *finalizationCloner) quantFlowEdge(v quant.FlowEdge) quant.FlowEdge {
 // buildTransportRoute 职责：复制transportRoute的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildTransportRoute(v transportRoute) transportRoute {
 	out := v
+	for i, arm := range v.machineEnds {
+		out.machineEnds[i] = copyFinalizationPointer(c, arm, c.buildPlaced)
+	}
 	out.entryDirection = c.buildVector(v.entryDirection)
+	out.directArms = clonePlacedSlice(c, v.directArms)
 	out.edge = c.quantFlowEdge(v.edge)
 	out.from = copyFinalizationPointer(c, v.from, func(v transportRow) transportRow { return c.buildTransportRow(v) })
 	out.to = copyFinalizationPointer(c, v.to, func(v transportRow) transportRow { return c.buildTransportRow(v) })
@@ -473,6 +477,7 @@ func (c *finalizationCloner) buildTransportRow(v transportRow) transportRow {
 		})
 	})
 	out.sprayInput = copyFinalizationPointer(c, v.sprayInput, func(v placed) placed { return c.buildPlaced(v) })
+	out.sharedDoseInput = copyFinalizationPointer(c, v.sharedDoseInput, c.buildPlaced)
 	out.sprayStub = copyFinalizationSlice(c, v.sprayStub, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
@@ -825,6 +830,9 @@ func (c *finalizationCloner) buildDenseStreetAssembly(v denseStreetAssembly) den
 func (c *finalizationCloner) buildDenseStationSprayMember(v denseStationSprayMember) denseStationSprayMember {
 	out := v
 	out.route = copyFinalizationPointer(c, v.route, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
+	out.aliases = copyFinalizationSlice(c, v.aliases, func(r *transportRoute) *transportRoute {
+		return copyFinalizationPointer(c, r, c.buildTransportRoute)
+	})
 	out.entry = copyFinalizationPointer(c, v.entry, func(v placed) placed { return c.buildPlaced(v) })
 	out.tail = copyFinalizationPointer(c, v.tail, func(v placed) placed { return c.buildPlaced(v) })
 	out.exit = copyFinalizationPointer(c, v.exit, func(v placed) placed { return c.buildPlaced(v) })
@@ -950,6 +958,7 @@ func (c *finalizationCloner) buildDenseInputSplitNetwork(v denseInputSplitNetwor
 
 // buildDenseMaterialNetwork 职责：复制denseMaterialNetwork的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildDenseMaterialNetwork(v denseMaterialNetwork) denseMaterialNetwork {
+	v.sharedCoater = copyFinalizationPointer(c, v.sharedCoater, c.buildPlaced)
 	out := v
 	out.rows = copyFinalizationSlice(c, v.rows, func(v *transportRow) *transportRow {
 		return copyFinalizationPointer(c, v, func(v transportRow) transportRow { return c.buildTransportRow(v) })
@@ -1212,6 +1221,7 @@ func (c *finalizationCloner) buildTransportLane(v TransportLane) TransportLane {
 // buildBoundaryPort 职责：复制BoundaryPort的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildBoundaryPort(v BoundaryPort) BoundaryPort {
 	out := v
+	out.StationPort = copyFinalizationPointer(c, v.StationPort, func(value StationPortAddress) StationPortAddress { return value })
 	out.EdgeID = c.copyString(v.EdgeID)
 	out.Kind = c.copyString(v.Kind)
 	return out
@@ -1241,6 +1251,7 @@ func (c *finalizationCloner) buildSearchCandidateDiagnostic(v SearchCandidateDia
 func (c *finalizationCloner) buildLogisticsSummary(v LogisticsSummary) LogisticsSummary {
 	out := v
 	out.FlowGraphDigest = c.copyString(v.FlowGraphDigest)
+	out.PacketBelts = append([]PacketBeltLoad(nil), v.PacketBelts...)
 	out.Lanes = copyFinalizationSlice(c, v.Lanes, func(v TransportLane) TransportLane { return c.buildTransportLane(v) })
 	out.ExternalPorts = copyFinalizationSlice(c, v.ExternalPorts, func(v BoundaryPort) BoundaryPort { return c.buildBoundaryPort(v) })
 	out.RateAnnotations = copyFinalizationSlice(c, v.RateAnnotations, func(v ProductionRateAnnotation) ProductionRateAnnotation { return c.buildProductionRateAnnotation(v) })
@@ -1255,6 +1266,7 @@ func (c *finalizationCloner) buildLogisticsSummary(v LogisticsSummary) Logistics
 // buildStationTransportLink 职责：复制stationTransportLink的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildStationTransportLink(v stationTransportLink) stationTransportLink {
 	out := v
+	out.stackFieldLine = copyFinalizationPointer(c, v.stackFieldLine, func(v line) line { return c.buildLine(v) })
 	out.tower = copyFinalizationPointer(c, v.tower, func(v placed) placed { return c.buildPlaced(v) })
 	out.belt = copyFinalizationPointer(c, v.belt, func(v placed) placed { return c.buildPlaced(v) })
 	out.head = copyFinalizationPointer(c, v.head, func(v placed) placed { return c.buildPlaced(v) })

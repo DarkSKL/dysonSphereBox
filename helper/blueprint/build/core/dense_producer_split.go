@@ -78,11 +78,11 @@ func (b *builder) planDenseProducerSplit(row *transportRow) (bool, error) {
 	if b.setting.EnableIntermediateBuffer {
 		return false, nil
 	}
-	if !b.denseSpatial || b.generationCtx == nil || b.policy != nil && b.policy.density != densityDense {
+	if row == nil || !b.denseSpatial || b.generationCtx == nil || b.policy != nil && b.policy.density != densityDense && !row.nativeRatio {
 		return false, nil
 	}
 	enabled, _ := b.generationCtx.Value(denseProducerSplittersKey{}).(bool)
-	if !enabled || row == nil || len(row.recipe.Results) != 1 || len(row.outputs) < 2 || len(row.outputs) > 81 || recipeHasMachineRecycle(row.recipe) || len(row.recycles) > 0 || row.selfSpray != nil {
+	if !enabled && !row.nativeRatio || len(row.recipe.Results) != 1 || len(row.outputs) < 2 || len(row.outputs) > 81 || recipeHasMachineRecycle(row.recipe) || len(row.recycles) > 0 || row.selfSpray != nil {
 		return false, nil
 	}
 	item := row.recipe.Results[0]
@@ -192,7 +192,11 @@ func (b *builder) buildDenseProducerSplitNode(ctx context.Context, group *denseP
 	if len(leaves) < 2 || depth >= 4 {
 		return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "生产分流树超出有界分支预算"}
 	}
-	count := min(3, len(leaves))
+	sizes := denseProducerSplitSizes(len(leaves))
+	if group.row.nativeRatio {
+		sizes = nativeRatioTreeSizes(len(leaves))
+	}
+	count := len(sizes)
 	module, err := b.buildDenseProducerGate(ctx, count)
 	if err != nil {
 		return nil, nil, err
@@ -238,7 +242,6 @@ func (b *builder) buildDenseProducerSplitNode(ctx context.Context, group *denseP
 		}
 	}
 	units = append(units, denseSpatialUnit{entities: node.entities, ports: ports})
-	sizes := denseProducerSplitSizes(len(leaves))
 	at := 0
 	for i := 0; i < count; i++ {
 		n := sizes[i]

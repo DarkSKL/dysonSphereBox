@@ -11,8 +11,19 @@ func denseRotateVector(point vector, turns int) vector {
 	return point
 }
 
-// validateDenseDirectOutput 职责：证明无二次过滤支路的输出来自本行独立物料带且只有一个去向；使用：完整物流出口；边界：任一结构不满足仍拒绝，原料与出货能力仍按实际机器臂检查。
-func (b *builder) validateDenseDirectOutput(route *transportRoute) error {
+// canConnectOutputBelt 标识使用独立产物轨的装配器，包含普通直连与采用同一实体拓扑的空间布局。
+func (b *builder) canConnectOutputBelt() bool {
+	return b.denseSpatial || b.policy != nil && b.policy.mode == 1 && !b.policy.separateBelts
+}
+
+// validateDirectOutput 职责：逐段核对无中转臂的出货链；使用：直连和空间布局的物流终检；边界：按实际机器槽、独立物料轨及去向证明。
+func (b *builder) validateDirectOutput(route *transportRoute) error {
+	if handled, err := b.proveFoundryConsumptionOverflow(route); handled {
+		return err
+	}
+	if route.trunkContinuation {
+		return b.validateOutputTrunkContinuation(route)
+	}
 	if route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
 		return b.validateBufferedDirectOutput(route)
 	}
@@ -25,8 +36,8 @@ func (b *builder) validateDenseDirectOutput(route *transportRoute) error {
 	fail := func(reason string) error {
 		return transportAllocationError(route.edge, route.rate, "独立出货直连无效："+reason)
 	}
-	if !b.denseSpatial || route.from == nil || route.from.line == nil || len(route.path) == 0 {
-		return fail("没有完整密铺来源")
+	if !b.canConnectOutputBelt() || route.from == nil || route.from.line == nil || len(route.path) == 0 {
+		return fail("没有完整生产行或实体出货路径")
 	}
 	row := route.from
 	if productionSprayItem(row.info) == route.edge.ItemID {

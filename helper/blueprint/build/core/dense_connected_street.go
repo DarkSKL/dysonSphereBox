@@ -304,7 +304,7 @@ func (b *builder) commitDenseConnectedStreets() error {
 					return transportAllocationError(route.edge, route.rate, "街道附件完成后真实出货头不一致")
 				}
 				route.sharedPath = append([]*placed{}, output[1:]...)
-				if err := b.validateDenseDirectOutput(route); err != nil {
+				if err := b.validateDirectOutput(route); err != nil {
 					return err
 				}
 			}

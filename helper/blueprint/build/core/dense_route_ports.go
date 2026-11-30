@@ -54,7 +54,7 @@ type denseRoutePortIndex struct {
 	edges     map[[2]vector]bool
 	// integerEdges 职责：缓存实际边界内无权限整数邻边；使用：避免稀疏缓存饱和后重复实算；边界：动态节点及原生端口权限始终独立判断。
 	integerEdges *denseIntegerEdgeCache
-	// beltSpanCache 职责：复用同一已登记带段快照的整数邻边查询；使用：全局路由的严格带段区；边界：与静态缓存分离，当前索引的坐标框架和边界在查询阶段固定。
+	// beltSpanCache 职责：跨追加复用有向整数边的带段净空；使用：全局路由的严格带段区；边界：带段、框架和整数边槽同属一个索引，重建时不交接。
 	beltSpanCache *denseBeltSpanCache
 	registered    map[*placed]bool
 	// staticQuery/beltQuery 职责：分别去重静态盒与动态带段的宽相位结果；使用：串行路由查询；边界：两阶段独立，不缓存动态碰撞结论。
@@ -223,11 +223,12 @@ func (index *denseRoutePortIndex) addBeltSpan(p *placed) {
 	}
 	index.beltEdges[key] = true
 	first, second := index.world(p.a), index.world(p.output.a)
-	span := beltPackingShape(first, second)
-	index.belts = append(index.belts, span.span)
-	index.beltBounds = append(index.beltBounds, denseRouteBeltBounds{low: span.low, high: span.high})
+	low,high:=beltPackingBounds(first,second)
+	index.belts = append(index.belts, surfaceBeltSpan{ends:[2]placement.Vector{first,second}})
+	index.beltBounds = append(index.beltBounds, denseRouteBeltBounds{low: low, high: high})
 	number := len(index.belts) - 1
-	packingShapeCells(span, func(cell [3]int) bool {
+	// 每个桶按带段编号追加。跨版本通过项以桶尾号判断是否新增了候选带段。
+	worldSpatialBounds(low,high,packingCellMeters).each(func(cell [3]int) bool {
 		index.beltCells[cell] = append(index.beltCells[cell], number)
 		return true
 	})
@@ -238,36 +239,39 @@ func (index *denseRoutePortIndex) beltSpanClear(first, second vector) bool {
 	if len(index.belts) == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
-	return index.indexedBeltSpanClear(first, second)
+	clear, _ := index.indexedBeltSpanClear(first, second)
+	return clear
 }
 
-// indexedBeltSpanClear 职责：对当前已登记带段执行精确宽窄相位；使用：规则生效且有带段时；边界：保留原遍历顺序、端点豁免和浮点比较。
-func (index *denseRoutePortIndex) indexedBeltSpanClear(first, second vector) bool {
+// indexedBeltSpanClear 职责：精确检查已登记带段并返回实际查询桶范围；使用：规则生效且有带段时；边界：保留原遍历顺序、端点豁免和浮点比较。
+func (index *denseRoutePortIndex) indexedBeltSpanClear(first, second vector) (bool, worldSpatialRange) {
 	a, c := index.world(first), index.world(second)
-	candidate := beltPackingShape(a, c)
+	low,high:=beltPackingBounds(a,c)
+	candidate:=surfaceBeltSpan{ends:[2]placement.Vector{a,c}}
+	cells := worldSpatialBounds(low,high,packingCellMeters)
 	index.beltQuery.begin(len(index.belts))
-	clear := packingShapeCells(candidate, func(cell [3]int) bool {
+	clear := cells.each(func(cell [3]int) bool {
 		for _, number := range index.beltCells[cell] {
 			if index.beltQuery.seen(number) {
+				continue
+			}
+			bounds := index.beltBounds[number]
+			if high[0] < bounds.low[0] || bounds.high[0] < low[0] ||
+				high[1] < bounds.low[1] || bounds.high[1] < low[1] ||
+				high[2] < bounds.low[2] || bounds.high[2] < low[2] {
 				continue
 			}
 			existing := index.belts[number]
 			if a == existing.ends[0] || a == existing.ends[1] || c == existing.ends[0] || c == existing.ends[1] {
 				continue
 			}
-			bounds := index.beltBounds[number]
-			if candidate.high[0] < bounds.low[0] || bounds.high[0] < candidate.low[0] ||
-				candidate.high[1] < bounds.low[1] || bounds.high[1] < candidate.low[1] ||
-				candidate.high[2] < bounds.low[2] || bounds.high[2] < candidate.low[2] {
-				continue
-			}
-			if surfaceSpanDistanceSquared(candidate.span, existing) < .46*.46-1e-6 {
+			if surfaceSpanDistanceSquared(candidate, existing) < .46*.46-1e-6 {
 				return false
 			}
 		}
 		return true
 	})
-	return clear
+	return clear, cells
 }
 
 // nodeClear 职责：检查新节点不会被现有带自动合并；使用：分数接驳；边界：只豁免明确复用的已有端点自身，不豁免其它同物料节点。

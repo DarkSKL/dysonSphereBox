@@ -101,6 +101,9 @@ func (e *ruleEnvironment) execute(kind RuleKind) error {
 	case RuleMachines:
 		b := e.entityView()
 		before := len(b.logistics.Checks)
+		if err := b.verifyMachineDirectSpans(e.ctx, e.surface, e.document.Buildings); err != nil {
+			return err
+		}
 		if err := b.checkFinalMachineIntegrity(e.ctx, e.request, e.geometry.data.dataset); err != nil {
 			return err
 		}
@@ -143,6 +146,10 @@ func (e *ruleEnvironment) checkSprayChannels() error {
 		}
 		return out
 	}
+	shared, err := b.validateStationSharedCoaters(e.ctx, alive)
+	if err != nil {
+		return err
+	}
 	for _, registered := range b.machineLines {
 		if err := e.ctx.Err(); err != nil {
 			return err
@@ -153,12 +160,15 @@ func (e *ruleEnvironment) checkSprayChannels() error {
 		if len(view.outputs) > 0 {
 			view.output = view.outputs[0]
 		}
-		if err := validateLineSprayOrder(&view); err != nil {
-			return err
+		// 共享街道由后续全图支配检查验证实际先后，旧局部喷涂照常验证。
+		if !view.sprayStreetShared || b.policy == nil || !b.policy.sprayStreets {
+			if err := validateLineSprayOrderExcept(&view, shared[registered]); err != nil {
+				return err
+			}
 		}
 		if err := validateFinalLineCoaters(&view, b.all, graph); err != nil {
 			return err
 		}
 	}
-	return nil
+	return b.checkSprayStreetDominance(alive)
 }

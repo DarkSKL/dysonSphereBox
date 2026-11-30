@@ -64,12 +64,28 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 	plans := make(map[rowPlanKey]connectedRowPlanIdentity)
 	identities := make(map[ConnectedCandidateSpec]candidateKey, len(specs))
 	eligible := make([]ConnectedCandidateSpec, 0, len(specs))
+	oneRow := false
+	r := input.request
+	if r.Density == densityStandard && !r.Setting.EnableIntermediateBuffer && len(r.Plan.Productions) == 1 && input.geometry.Strategy != "native-window" {
+		p := r.Plan.Productions[0]
+		if index, ok := input.dataset.RecipeByID[p.RecipeID]; ok {
+			recipe, err := effectiveProductionRecipe(p, input.dataset.Recipes[index])
+			if err == nil && len(recipe.Results) == 1 && !recipeHasMachineRecycle(recipe) {
+				counts, err := layoutLineCounts(p, recipe, r.Setting, input.dataset.ByID[p.MachineID].Speed, r.Density)
+				oneRow = err == nil && len(counts) == 1
+			}
+		}
+	}
 	for _, spec := range specs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		identity := candidateKey{spec: spec}
 		if input.request.Density != densityDense && !spec.SpatialRows && input.geometry.Strategy != "native-window" {
+			if oneRow {
+				// 唯一机器行总从空行架原点落位，软列高只会在摆放第二个单元时影响几何。
+				identity.spec.Limit = 0
+			}
 			identities[spec] = identity
 			eligible = append(eligible, spec)
 			continue

@@ -112,6 +112,7 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 	ctx, cancel := context.WithTimeout(parent, workBudget)
 	defer cancel()
 	ctx, observer := core.BeginObservation(ctx, req)
+	ctx = core.WithSmallConnectedObjectives(ctx, req)
 	defer func() { observer.Finish(ctx, &result, err) }()
 	instance, err := workflow.NewInstance(r.keys.all)
 	if err != nil {

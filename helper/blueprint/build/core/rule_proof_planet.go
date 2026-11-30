@@ -64,6 +64,10 @@ func (encoding *surfaceEncoding) validateInserterGeometry(ctx context.Context, r
 	if err != nil {
 		return err
 	}
+	return checkInserterBoxConflicts(ctx,boxes)
+}
+
+func checkInserterBoxConflicts(ctx context.Context,boxes []placement.OwnedBox)error{
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
 	recordPerformanceCollision(ctx, "inserterBuildColliders", statistics.CandidatePairs, statistics.NarrowPhaseChecks)
 	if err != nil {

@@ -109,6 +109,8 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	}
 	one := func(v workflow.Artifact) []workflow.Artifact { return []workflow.Artifact{v} }
 	specs := []workflow.ToolSpec{
+		spec("factory.production-belts@1", "ConfigureProductionBelts", one(a.input.Ref()), one(a.input.Ref()), lineLayoutArgs{}, workflow.Transform),
+		spec("station.select-layout-set@1", "SelectStationSet", one(a.station.Ref()), one(a.station.Ref()), stationTrialSet{}, workflow.Transform),
 		spec("transport.enumerate@1", "PlanTransport", one(a.base.Ref()), one(a.transportSpecs.Ref()), core.TransportSearchOptions{}, workflow.Transform),
 		spec("surface.enumerate@1", "PlanSurface", one(a.transport.Ref()), one(a.surfaceSpecs.Ref()), core.DefaultSurfaceSearchOptions(), workflow.Transform),
 		spec("surface.prepare@1", "ApplySurface", []workflow.Artifact{a.transport.Ref(), a.surfaceSpecs.Ref()}, one(a.input.Ref()), indexArgs{}, workflow.Transform),
@@ -163,8 +165,21 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	providers := []workflow.StateProvider{
 		candidatePassProvider(a.searchPasses),
 		distributorGroupProvider(a.distributor),
+		stationTrialSets(a.station),
 		refinementProvider(a),
 		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), indexProvider("connected.candidates", a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
+		inputProvider("factory.production-belt-options", a.input, func(v *core.PreparedInput) ([]lineLayoutArgs, error) {
+			separate, err := v.PreferSeparateRecycleBelts()
+			if err != nil {
+				return nil, err
+			}
+			choices := []lineLayoutArgs{{Supply: true, Nearby: true}, {Supply: true}, {}, {Separate: true}}
+			if separate {
+				// 优先门的局部毛流结构不使用共带；同一不可用表面无需再重复三次相同类别的装配。
+				choices = []lineLayoutArgs{{Separate: true}}
+			}
+			return choices, nil
+		}),
 		inputProvider("request.family", a.input, func(v *core.PreparedInput) (string, error) {
 			switch v.Mode() {
 			case 1:

@@ -81,6 +81,26 @@ subflows:
   # 按物流族选择工作链。standardRowPacking 启用普通行阵装箱，standardRowSpans 提供对应的候选跨度。
   layout:
     flow:
+      - id: production-belts
+        candidates:
+          selection: first
+          parallel: 1
+          # 同物料回流的工序塔先试独立轨；其它工厂先比较邻接排与共带布局。
+          items: {$state: factory.production-belt-options}
+          inputs:
+            separate: {type: boolean, required: true}
+            supply: {type: boolean, required: true}
+            nearby: {type: boolean, required: true}
+          flow:
+            - id: line-layout
+              tool: factory.production-belts@1
+              with: {separate: {$input: separate}, supply: {$input: supply}, nearby: {$input: nearby}}
+            - id: assemble-layout
+              call: by-family
+            - id: verify-layout
+              tool: factory.check-shape@1
+  by-family:
+    flow:
       - id: family
         switch:
           value: {$state: mode.family}

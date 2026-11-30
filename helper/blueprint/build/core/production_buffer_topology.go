@@ -48,7 +48,7 @@ func (b *builder) buildBoxSideBuffer(buffer *productionBuffer) error {
 
 // buildTankSideBuffer 职责：以优先直行分流门和主输入优先合流门连接储液罐；使用：流体缓存；边界：主带畅通时不强制入罐，满罐或关闭支路不能卡住主带。
 func (b *builder) buildTankSideBuffer(buffer *productionBuffer) error {
-	first := b.recycleGate(0, 0, 2, buffer.item)
+	first := b.recycleGate(0, 0, 2, 0)
 	gap, height := 8., 5.
 	if b.compactBufferLayout() {
 		gap, height = 6, 4

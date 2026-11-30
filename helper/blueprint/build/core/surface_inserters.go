@@ -274,13 +274,20 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 		if encoding.inserterBuried(poses) {
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("分拣器 %d 修正后的两端埋入行星基准球面", record.Index)}
 		}
-		if spans != nil {
+		machineDirect := !belt[0] && !belt[1] && records[byIndex[connections[0]]].RecipeID > 0 && records[byIndex[connections[1]]].RecipeID > 0
+		if spans != nil || machineDirect {
 			// 游戏在最终姿态上取跨格值，双建筑端先减0.3，再用Mathf的偶数舍入写参数。
 			reach := float32(across)
 			if !belt[0] && !belt[1] {
 				reach -= .3
 			}
-			spans[record.Index] = int32(math.RoundToEven(float64(max(float32(1), min(float32(3), reach)))))
+			actual := int32(math.RoundToEven(float64(max(float32(1), min(float32(3), reach)))))
+			if spans == nil && machineDirect && (len(record.Parameters) != 1 || record.Parameters[0] != actual) {
+				return nil, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("机对机分拣器 %d 最终跨格 %d 与配置不一致", record.Index, actual)}
+			}
+			if spans != nil {
+				spans[record.Index] = actual
+			}
 		}
 		right := surfaceUnit(poses[0].axes[1].Add(poses[1].axes[1]).Cross(forward))
 		frame := surfacePose{position: poses[0].position.Add(poses[1].position).Scale(.5), axes: [3]placement.Vector{right, forward.Cross(right), forward}}

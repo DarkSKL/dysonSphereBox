@@ -120,6 +120,7 @@ func (b *builder) mode1DeliveryPositions(ctx context.Context, groups []*mode1Del
 		}
 	}
 	used := append([]vector(nil), inputs...)
+	pitch := b.lineBoundaryPitch()
 	positions := make([]vector, 0, len(groups))
 	for i, g := range groups {
 		if e := ctx.Err(); e != nil {
@@ -131,7 +132,7 @@ func (b *builder) mode1DeliveryPositions(ctx context.Context, groups []*mode1Del
 				if b.polarFrame != nil && math.Abs(p.z) > 1e-6 {
 					continue
 				}
-				if math.Abs(p.y-float64(y)) < 2-1e-6 {
+				if math.Abs(p.y-float64(y)) < pitch-1e-6 {
 					return false
 				}
 			}

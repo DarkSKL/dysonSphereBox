@@ -57,6 +57,11 @@ func (b *builder) validateDenseProducerSplitOutput(route *transportRoute) (bool,
 
 // validateDenseProducerSplits 职责：逐实体复算机器来源、树槽位、规范展开及每段配置毛负载；使用：公共物流出口；边界：辅助线不重复进入规范净流，混入未登记物料、删臂、断链或超带宽均硬失败。
 func (b *builder) validateDenseProducerSplits() error {
+	for _, route := range b.transportRoutes {
+		if route.from != nil && route.from.nativeRatio && b.denseProducerLeafFor(route) == nil {
+			return denseProducerSplitFailure("规范比例路线没有真实轮流分流叶口")
+		}
+	}
 	plan := b.denseProducerSplits
 	if plan == nil {
 		return nil
@@ -465,7 +470,7 @@ func (b *builder) validateDenseProducerSplits() error {
 func (b *builder) validateDenseProducerSharedDirectSource(route *transportRoute) error {
 	plan := b.denseMaterialNetworks
 	if plan == nil || !plan.committed || len(plan.members[route]) == 0 {
-		return b.validateDenseDirectOutput(route)
+		return b.validateDirectOutput(route)
 	}
 	row := route.from
 	if row == nil || row.line == nil || len(route.filters) != 0 || len(route.path) == 0 {
@@ -560,6 +565,7 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 	prefix := append(append(append([]*placed{}, incoming...), node.intake[1:]...), node.gate)
 	slots := map[int8]bool{node.inputSlot: true}
 	total := 0.
+	var outputRates []float64
 	for i, outlet := range node.outlets {
 		if len(outlet) < 2 {
 			return 0, denseProducerSplitFailure("门输出缺少真实带头")
@@ -578,6 +584,7 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 				return 0, denseProducerSplitFailure("门叶去向或公共前缀被改变")
 			}
 			total += leaf.rate
+			outputRates=append(outputRates,leaf.rate)
 			continue
 		}
 		child, wire := node.children[i], node.links[i]
@@ -600,6 +607,12 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 			return 0, denseProducerSplitFailure("子树辅助线份额不等于其所有真实叶")
 		}
 		total += part
+		outputRates=append(outputRates,part)
+	}
+	if group.row.nativeRatio {
+		for _, rate := range outputRates {
+			if math.Abs(rate-total/float64(len(outputRates)))>1e-6 {return 0,denseProducerSplitFailure("原版轮流分流不能表达不等的物理出口份额")}
+		}
 	}
 	if len(members) != len(node.entities) {
 		return 0, denseProducerSplitFailure("门模块存在未登记或遗漏实体")

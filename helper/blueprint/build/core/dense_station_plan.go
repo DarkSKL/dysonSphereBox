@@ -207,6 +207,9 @@ func (b *builder) trimDenseStationTails(rows []*denseStationRow, routes []denseS
 			}
 			row.line.inputs[i] = kept
 		}
+		if row.line.colliderCorridor {
+			continue
+		}
 		for i, belts := range row.line.outputRows() {
 			kept, err := trim(belts)
 			if err != nil {

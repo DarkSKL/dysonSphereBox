@@ -200,7 +200,17 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 	}
 	// 请求并发同时限制工作区派发，避免只限工具槽却预留整波大型图。
 	parallel = min(parallel, cap(e.budget.semaphore))
-	groupCtx, cancel := context.WithCancelCause(ctx)
+	deadline := candidateCutoff(ctx, spec, time.Now())
+	if !cutoff.IsZero() && (deadline.IsZero() || cutoff.Before(deadline)) {
+		deadline = cutoff
+	}
+	searchCtx := ctx
+	if !deadline.IsZero() {
+		if parentDeadline, ok := parentCandidateCutoff(ctx); !ok || deadline.Before(parentDeadline) {
+			searchCtx = context.WithValue(ctx, enclosingSearchCutoff{}, deadline)
+		}
+	}
+	groupCtx, cancel := context.WithCancelCause(searchCtx)
 	scheduled := 0
 	defer func() {
 		for index := scheduled; index < len(bound); index++ {
@@ -224,10 +234,6 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 		}
 	}()
 	var timer *time.Timer
-	deadline := candidateCutoff(ctx, spec, time.Now())
-	if !cutoff.IsZero() && (deadline.IsZero() || cutoff.Before(deadline)) {
-		deadline = cutoff
-	}
 	if !deadline.IsZero() {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {

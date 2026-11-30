@@ -62,11 +62,27 @@ func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 	if !validLayoutCandidateCost(b, facilitiesB) {
 		return true
 	}
-	if acceptedA, acceptedB := LayoutShapeAccepted(a), LayoutShapeAccepted(b); acceptedA != acceptedB {
+	acceptedA, acceptedB := LayoutShapeAccepted(a), LayoutShapeAccepted(b)
+	if acceptedA != acceptedB {
 		return acceptedA
+	}
+	if acceptedA && (a.entityCount > 0 || b.entityCount > 0) {
+		if a.entityCount == 0 || b.entityCount == 0 {
+			return a.entityCount > 0
+		}
+		// 面积及建筑数都来自同一份成品。两项乘积对两者相同比例的节省给出相同权重，
+		// 使节省一座塔但增加数千段带的布局也按真实总成本竞争。
+		x, y := a.EnvelopeArea*float64(a.entityCount), b.EnvelopeArea*float64(b.entityCount)
+		if x != y {
+			return x < y
+		}
 	}
 	if facilitiesA != facilitiesB {
 		return facilitiesA < facilitiesB
+	}
+	// 合格候选先节省整厂包络；同面积才按走线和形状裁决。逐项排序在并行归约中仍然传递。
+	if acceptedA && a.EnvelopeArea != b.EnvelopeArea {
+		return a.EnvelopeArea < b.EnvelopeArea
 	}
 	// 不用成对epsilon判等，避免A≈B、B≈C但A不≈C造成归约顺序改变胜者。
 	for _, cost := range [][2]float64{
@@ -91,6 +107,8 @@ func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 type LayoutShapePolicy struct {
 	// MaxAspect 职责：限制真实包络长宽比；使用：验收、择优、剪枝和预览；边界：必须有限且至少为1。
 	MaxAspect float64 `json:"maxAspect" min:"1"`
+	// UniformStripAspect 给连续排布的生产带独立上限，零值沿用 MaxAspect；仍须通过主体外伸检查。
+	UniformStripAspect float64 `json:"uniformStripAspect" min:"0"`
 	// PreferredAspect 是全厂形状代价开始按比例增加的软目标。
 	PreferredAspect float64 `json:"preferredAspect" min:"1"`
 	// PackingPreferredAspect 是密铺单元和塔场局部装箱的软目标。
@@ -116,6 +134,9 @@ func validLayoutAspectLimit(value float64) bool {
 func (policy LayoutShapePolicy) Validate() error {
 	if !validLayoutAspectLimit(policy.MaxAspect) {
 		return fmt.Errorf("maxAspect必须是大于等于1的有限数值")
+	}
+	if policy.UniformStripAspect != 0 && !validLayoutAspectLimit(policy.UniformStripAspect) {
+		return fmt.Errorf("uniformStripAspect 必须为零或至少为 1 的有限数值")
 	}
 	if !validLayoutAspectLimit(policy.PreferredAspect) || !validLayoutAspectLimit(policy.PackingPreferredAspect) {
 		return fmt.Errorf("preferredAspect 和 packingPreferredAspect 必须是大于等于1的有限数值")
@@ -145,9 +166,10 @@ func (policy LayoutShapePolicy) Validate() error {
 func ConfigureLayoutShape(request Request, policy LayoutShapePolicy) (Request, error) {
 	// 兼容仅设置 MaxAspect 的旧 Go 调用；工作流节点在绑定时已校验全部字段。
 	if policy.PreferredAspect == 0 && policy.PackingPreferredAspect == 0 && policy.PackingWireWeight == 0 && policy.HeightScales == nil && policy.AdjacentWindowScales == nil {
-		maxAspect := policy.MaxAspect
+		maxAspect, stripAspect := policy.MaxAspect, policy.UniformStripAspect
 		policy = DefaultLayoutShapePolicy()
 		policy.MaxAspect = maxAspect
+		policy.UniformStripAspect = stripAspect
 	}
 	if err := policy.Validate(); err != nil {
 		return Request{}, err

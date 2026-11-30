@@ -15,6 +15,7 @@ import (
 
 // denseStationSprayMember 职责：保留一行供剂份额和可真实延续的端点；使用：串接与规范路径恢复；边界：配方原料即使同item也不属于此成员。
 type denseStationSprayMember struct {
+	aliases []*transportRoute
 	route             *transportRoute
 	entry, tail, exit *placed
 	maximum           float64
@@ -102,8 +103,15 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 	sort.Ints(items)
 	plan := &denseStationSprayPlan{pending: map[*placed]*placed{}, byRoute: map[*transportRoute]*denseStationSprayGroup{}}
 	capacity := b.logistics.BeltCapacityPerMinute
+	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
 	for _, item := range items {
-		pending := byItem[item]
+		pending, aliases, err := stationDosePhysicalMembers(byItem[item])
+		if err != nil {
+			return err
+		}
+		if regions != nil {
+			sort.SliceStable(pending, func(i, j int) bool { return regions[pending[i].to] < regions[pending[j].to] })
+		}
 		for len(pending) > 0 {
 			group := &denseStationSprayGroup{}
 			for len(pending) > 0 && len(group.members) < 32 {
@@ -112,11 +120,17 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 				}
 				route := pending[0]
 				row := route.to
-				full, err := configuredRoleInputRate(row.info, row.recipe, item, sprayInputRole)
-				if err != nil {
-					return err
+				if regions != nil && len(group.members) > 0 && regions[group.members[0].route.to] != regions[row] {
+					break
 				}
-				maximum := full * float64(row.count) / float64(row.info.MachineCount)
+				maximum := 0.
+				for _, share := range append([]*transportRoute{route}, aliases[route]...) {
+					full, err := stationDoseConfigured(share)
+					if err != nil {
+						return err
+					}
+					maximum += full
+				}
 				if !finitePositive(maximum) || maximum > capacity+1e-6 {
 					return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "单行真实供剂配置毛流超过带能力"}
 				}
@@ -128,10 +142,10 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				group.members = append(group.members, &denseStationSprayMember{route: route, entry: route.end, tail: tail, maximum: maximum, module: module, assembly: assembly})
+				group.members = append(group.members, &denseStationSprayMember{route: route, entry: route.end, tail: tail, maximum: maximum, module: module, assembly: assembly, aliases: aliases[route]})
 				group.maximum += maximum
 			}
-			if len(group.members) < 2 {
+			if len(group.members) < 2 && (len(group.members) == 0 || len(group.members[0].aliases) == 0) {
 				continue
 			}
 			copy := *group.members[0].route
@@ -139,8 +153,10 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 			copy.edge.TargetNodeID = copy.edge.ID
 			copy.rate = 0
 			for _, member := range group.members {
-				copy.rate += member.route.rate
-				plan.byRoute[member.route] = group
+				for _, share := range member.doseRoutes() {
+					copy.rate += share.rate
+					plan.byRoute[share] = group
+				}
 			}
 			group.physical = &copy
 			remaining := group.maximum

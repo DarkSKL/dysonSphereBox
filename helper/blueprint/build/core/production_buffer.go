@@ -156,7 +156,8 @@ func (b *builder) appendProductionBufferEdges(graph map[*placed][]finalMaterialE
 // validateBufferedDirectOutput 职责：确认直接出货起于旁路主带末端；使用：单去向路线检查；边界：不把箱臂作为生产输出能力。
 func (b *builder) validateBufferedDirectOutput(route *transportRoute) error {
 	buffer := route.from.buffers[route.edge.ItemID]
-	if buffer == nil || len(route.path) == 0 || route.start != buffer.outlet[len(buffer.outlet)-1] || route.path[0] != route.start {
+	if buffer == nil || len(buffer.outlet) == 0 || route.start == nil || !surfaceIsBelt(route.start.record.ItemID) ||
+		len(route.path) == 0 || route.start != buffer.outlet[len(buffer.outlet)-1] || route.path[0] != route.start {
 		return transportAllocationError(route.edge, route.rate, "缓存主带未接到真实出货带")
 	}
 	for _, other := range route.from.outputs {
@@ -237,11 +238,13 @@ func (b *builder) validateProductionBuffers() error {
 			}
 			for i, gate := range buffer.gates {
 				priority := int8(2)
+				filter:=0
 				if i == 1 {
 					priority = 0
+					filter=buffer.item
 				}
 				turns := (int(math.Round(float64(gate.record.Yaw)/90)) + 3) % 4
-				if err := validateRecycleGate(gate, priority, buffer.item, turns, indices); err != nil {
+				if err := validateRecycleGate(gate, priority, filter, turns, indices); err != nil {
 					return err
 				}
 			}

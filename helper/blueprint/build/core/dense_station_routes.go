@@ -14,7 +14,7 @@ import (
 
 // connectDenseStationField 职责：按距离分配实际塔口并连接全部需求、供货和自产供剂；使用：密铺塔路由阶段；边界：仍由现有站点逐边审计核验角色、毛流和端口。
 func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseStationRow, routes []denseStationRoute, towers []denseStationTower, config contract.StationConfig) error {
-	continuous := false
+	continuous := b.policy.density == densityStandard
 	for _, row := range rows {
 		continuous = continuous || row.unit != nil || row.line.info.MachineType == 4 && !row.line.referenceLowTracks
 	}
@@ -26,7 +26,15 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 			a, c := routes[indices[i]].head.a, routes[indices[j]].head.a
 			return math.Abs(a.x-tower.tower.a.x)+math.Abs(a.y-tower.tower.a.y) > math.Abs(c.x-tower.tower.a.x)+math.Abs(c.y-tower.tower.a.y)
 		})
+		if stackFieldsEnabled(ctx) || colliderBankReassign(ctx) {
+			if err := assignStackFieldSidePorts(tower, routes, indices, used); err != nil {
+				return err
+			}
+		}
 		for _, index := range indices {
+			if stackFieldsEnabled(ctx) || colliderBankReassign(ctx) {
+				continue
+			}
 			best, score := -1, math.Inf(1)
 			for slot := 0; slot < 12; slot++ {
 				if used[slot] {
@@ -155,12 +163,21 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 				}
 			}
 		}
-		b.stationLinks = append(b.stationLinks, stationTransportLink{item: route.item, output: route.output, tower: tower, belt: last, slot: route.slot, head: route.head, path: belts, owner: route.head.owner, rate: route.rate, sprayRecycle: route.sprayRecycle})
+		link := stationTransportLink{item: route.item, output: route.output, tower: tower, belt: last, slot: route.slot, head: route.head, path: belts, owner: route.head.owner, rate: route.rate, sprayRecycle: route.sprayRecycle}
+		if stackFieldsEnabled(ctx) {
+			if err := b.bindStackFieldInput(route.row.line, &link); err != nil {
+				return err
+			}
+		}
+		b.stationLinks = append(b.stationLinks, link)
 		for _, point := range append(path, points...) {
 			blockDenseBeltNode(env.blocked, point)
 			env.beltCorridors[beltColumn(point)] = true
 		}
 		if env.densePorts != nil {
+			if route.output {
+				env.densePorts.addBeltSpan(route.head)
+			}
 			for _, belt := range belts {
 				env.densePorts.addNode(belt)
 			}

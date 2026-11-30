@@ -22,7 +22,7 @@ func ComposePreparedInput(ctx context.Context, flow *InputFlowFacts, capacity *P
 		return nil, err
 	}
 	result := &PreparedInput{request: plan.request, requestedSetting: newFinalizationCloner().buildSetting(plan.production.facts.source.request.Setting), dataset: plan.dataset, graph: flow.graph, policy: plan.policy,
-		checks: append([]LogisticsCheck(nil), newLogisticsSummary(*flow.graph, plan.request.Setting).Checks...), nativeWorkload: workload.workload, flowFactID: flow.fingerprint}
+		checks: append([]LogisticsCheck(nil), newLogisticsSummary(*flow.graph, plan.request.Setting).Checks...), nativeWorkload: workload.workload, flowFactID: flow.fingerprint, stationBanks: transport.stationBanks}
 	if err := completePreparedInputIdentity(ctx, result); err != nil {
 		return nil, err
 	}
@@ -53,6 +53,7 @@ func ComposeTransportCandidate(ctx context.Context, input *PreparedInput, plan *
 	result.warnings = append([]string(nil), input.warnings...)
 	result.checks = append([]LogisticsCheck(nil), input.checks...)
 	result.nativeWorkload = workload.workload
+	result.stationBanks = transport.stationBanks
 	if err := completePreparedInputIdentity(ctx, &result); err != nil {
 		return nil, err
 	}

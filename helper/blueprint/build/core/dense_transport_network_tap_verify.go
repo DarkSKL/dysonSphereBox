@@ -80,12 +80,26 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 		if len(members) == 0 || plan.bindings[members[0]].group != group {
 			continue
 		}
-		if source == nil || source.from == nil || source.from.line == nil || len(source.path) == 0 {
-			return fail("缺少聚合供给的真实机器来源")
+		if source == nil || len(source.path) == 0 {
+			return fail("缺少聚合供给的真实来源")
 		}
-		producer := source.from.line.outputForItem(group.item)
-		if len(producer) == 0 || !finalMaterialReaches(graph, producer[0], source.start, group.item) {
-			return fail("聚合来源没有接到实际独立机器出货带")
+		var producer []*placed
+		if source.from == nil {
+			prefix, err := b.externalHubTrunkSource(source, alive)
+			if err != nil {
+				return 0, err
+			}
+			for _, node := range prefix {
+				allowed[node] = true
+			}
+		} else {
+			if source.from.line == nil {
+				return fail("缺少聚合供给的真实机器来源")
+			}
+			producer = source.from.line.outputForItem(group.item)
+			if len(producer) == 0 || !finalMaterialReaches(graph, producer[0], source.start, group.item) {
+				return fail("聚合来源没有接到实际独立机器出货带")
+			}
 		}
 		path, err := denseMaterialDirectedPath(source.path[0], group.supplyHead, alive)
 		if err != nil || !sameDenseMaterialNodes(path, source.path) {

@@ -79,11 +79,30 @@ func (env *transportEnvironment) findDenseTransportPrefixPath(ctx context.Contex
 		} else {
 			candidate = append(candidate, suffixes[selected][1:]...)
 		}
+		mergeIndex:=indices[selected]
+		if mergeIndex>0 {
+			trimmed,j,ok:=env.shortenOverlappingMerge(ctx,source,candidate[1:],tail,mergeIndex,incoming)
+			if !ok {
+				goals=append(goals[:selected],goals[selected+1:]...)
+				suffixes=append(suffixes[:selected],suffixes[selected+1:]...)
+				indices=append(indices[:selected],indices[selected+1:]...)
+				continue
+			}
+			if j!=mergeIndex {
+				candidate=append([]vector{source.a},trimmed...)
+				mergeIndex=j
+				endpoint=tail[j]
+			}
+		}
 		if env.densePathClear(candidate, source, endpoint) {
-			full, tailIndex = candidate, indices[selected]
+			full, tailIndex = candidate, mergeIndex
 			cost, length = env.transportPathCost(candidate), len(candidate)
 			if tailIndex >= 0 {
-				cost, length = cost+goals[selected].cost, length+goals[selected].length
+				cost,length=cost+goals[selected].cost,length+goals[selected].length
+				for j:=tailIndex;j<indices[selected];j++ {
+					cost+=env.transportPathCost([]vector{tail[j].a,tail[j+1].a})
+					length++
+				}
 			}
 			return
 		}

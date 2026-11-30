@@ -6,8 +6,10 @@ package build
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,10 +72,12 @@ func candidateObservationIdentity(path string, ordinal int) (string, uint64, err
 		return "", 0, fmt.Errorf("候选观察序号不能为负")
 	}
 	digest := sha256.Sum256([]byte(path))
-	// 嵌套组用有序配对展开，避免不同外层分支的同一下标占用同一平台；数值限制在JS安全整数内。
-	value := uint64(0)
-	count := 0
-	last := uint64(0)
+	// 普通层数保留已有的配对序号。深层嵌套的配对值反复平方，改用各层序号的自定界二进制编码。
+	// 预览场景始终用完整路径 SHA 作身份，数字仅供显示排序，不能决定候选成败。
+	const labelRange = uint64(1) << 51
+	value, packed := uint64(0), uint64(1)
+	paired, encodable := true, true
+	count, last := 0, uint64(0)
 	for _, part := range strings.Split(path, "/") {
 		if !strings.HasPrefix(part, "candidate:") {
 			continue
@@ -84,22 +88,39 @@ func candidateObservationIdentity(path string, ordinal int) (string, uint64, err
 		}
 		if count == 0 {
 			value = n
-		} else {
+		} else if paired {
 			sum := value + n
-			if sum > 100000000 {
-				return "", 0, fmt.Errorf("候选观察嵌套序号超出安全范围")
+			if sum >= 1<<26 {
+				paired = false
+			} else {
+				value = sum*(sum+1)/2 + n
+				paired = value+1 < labelRange
 			}
-			value = sum*(sum+1)/2 + n
+		}
+		width := 2*bits.Len64(n+1) - 1
+		if encodable && bits.Len64(packed)+width <= 51 {
+			packed = packed<<width | (n + 1)
+		} else {
+			encodable = false
 		}
 		last = n
 		count++
 	}
 	if count == 0 {
 		value = uint64(ordinal)
+		paired = value < labelRange-1
+		encodable = false
 	} else if last != uint64(ordinal) {
 		return "", 0, fmt.Errorf("候选观察路径与引擎序号不一致")
 	}
-	return "candidate-" + hex.EncodeToString(digest[:]), value + 1, nil
+	order := value + 1
+	if !paired {
+		order = labelRange + packed
+		if !encodable {
+			order = 2*labelRange | (binary.BigEndian.Uint64(digest[:8]) & (2*labelRange - 1))
+		}
+	}
+	return "candidate-" + hex.EncodeToString(digest[:]), order, nil
 }
 
 // WithCandidateObservation 职责：绑定引擎已确定的完整Solve作用域；使用：每个Solve工具前传StepContext的Node和零基Candidate；边界：不为运输或球面外层组创建平台，同一路径重复绑定幂等。

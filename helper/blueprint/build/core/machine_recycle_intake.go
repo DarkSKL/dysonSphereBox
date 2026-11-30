@@ -9,8 +9,8 @@ import (
 )
 
 // prepareRecycleIntake 职责：密铺零补料直接回机，其余情况创建回料优先的新料合流门；使用：回流出口装配前；边界：不增加规范外供或降低回收量。
-func (b *builder) prepareRecycleIntake(entry *machineRecycle, stub []*placed, x float64) error {
-	if b.denseSpatial && b.policy != nil && b.policy.density == densityDense && entry.netInput <= 1e-8 {
+func (b *builder) prepareRecycleIntake(entry *machineRecycle, stub []*placed, x float64, closedIntake bool) error {
+	if (closedIntake || b.denseSpatial && b.policy != nil && b.policy.density == densityDense) && entry.netInput <= 1e-8 {
 		entry.intake = stub
 		entry.fresh, entry.returned = stub[0], stub[0]
 		entry.fresh.record.Parameters = []int32{int32(entry.item), 0}

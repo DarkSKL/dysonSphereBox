@@ -20,6 +20,14 @@ func (b *builder) prepareDenseMaterialTaps(group *denseMaterialNetwork, units []
 	group.supplyHead = group.intake[0]
 	proxy := &transportRow{owner: -1, inputs: map[int]*placed{group.item: group.supplyHead}}
 	ports := []denseStreetPort{{item: group.item, input: true, head: group.intake[0], inner: group.intake[1]}}
+	// 外供塔绑定真实消费工序，物理过滤出料支路的归属由逐份额复核。
+	for _, route := range b.denseMaterialNetworks.physical {
+		members := b.denseMaterialNetworks.members[route]
+		if route.from == nil && len(members) > 0 && b.denseMaterialNetworks.bindings[members[0]].group == group {
+			proxy.owner = group.rows[0].owner
+			break
+		}
+	}
 	main := group.intake[len(group.intake)-1]
 	capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
 	if !finitePositive(capacity) {

@@ -37,8 +37,8 @@ func splitCapacityGroups(counts []int, limitFor func(int) (int, error), whole bo
 	return result, nil
 }
 
-// singleRowCounts 职责：按普通单排真实机器中心间距拆行；使用：共同空间规划；边界：研究站按真实端口允许层数计算地面列，不借用密铺双排容量。
-func singleRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts []int, maxSpan float64) ([]int, error) {
+// standardRowCounts 按普通布局可用的地面列数细分原容量组；双排只扩展可容纳机器的位置，单带承载和用户配置上限仍然有效。
+func standardRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts []int, maxSpan float64, policy *assemblyPolicy) ([]int, error) {
 	facts, err := loadAssemblyFacts()
 	if err != nil {
 		return nil, err
@@ -47,10 +47,38 @@ func singleRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts
 	if !ok {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行缺少机器几何事实"}
 	}
-	pitch := machineSpacing(p.MachineType, geometry, setting.extraSpace(p.MachineType))
+	pitch := setting.productionRowPitch(p.MachineType, geometry, policy)
+	rack, shortAxis := planShortMachineRack(p, r, setting, policy)
+	if shortAxis {
+		pitch = float64(rack.pitch)
+	}
 	columns := max(1, int(math.Floor(maxSpan/pitch))+1)
+	pairedLimit := 0
+	smallestPair := 4
+	if !policy.separateBelts {
+		if plan, ok := planStandardSharedTracks(p, r, setting); ok {
+			pairedLimit = 2 * columns
+			if len(plan.ports) == 3 && float64(columns-1)*pitch+1 > maxSpan {
+				pairedLimit--
+			}
+		}
+	}
+	if shortAxis && rack.paired {
+		smallestPair = 2
+		pairedLimit = 2 * columns
+		if len(rack.rails) == 3 && float64(columns-1)*pitch+1 > maxSpan {
+			pairedLimit--
+		}
+	}
+	if limit := setting.productionRowLimit(p.MachineType); limit > 0 && p.MachineType != 6 {
+		columns = min(columns, limit)
+		pairedLimit = min(pairedLimit, 2*limit)
+	}
 	return splitCapacityGroups(counts, func(count int) (int, error) {
 		limit := columns
+		if pairedLimit >= smallestPair && count/((count+pairedLimit-1)/pairedLimit) >= smallestPair {
+			limit = pairedLimit
+		}
 		if p.MachineType == 6 {
 			ports := planMachineInserters(p, r, setting, count)
 			if ports.capacityError != nil {
@@ -58,12 +86,22 @@ func singleRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts
 			}
 			return columns * max(1, ports.layers), nil
 		}
-		if value := setting.maxCount(p.MachineType); value > 0 {
-			limit = min(limit, value)
-		}
-		if setting.MaxMachineInALine > 0 {
-			limit = min(limit, setting.MaxMachineInALine)
-		}
 		return max(1, limit), nil
 	}, false)
+}
+
+// connectedCapacityGroups 用真实物理排数分配共带单元。单排替代和专用塔站仍有各自的分组，
+// 共轨的负载上限始终按原带级、各物料和满载机器复算。
+func (b *builder) connectedCapacityGroups(p quant.Production, r quant.Recipe, speed float64, density string, fill bool) ([]int, error) {
+	limit := b.setting.productionRowLimit(p.MachineType)
+	if density == densityStandard && b.policy.usesGroundRows() &&
+		b.policy.neighborPacking && b.policy.sharedSupply && !b.policy.separateBelts &&
+		b.denseSpatial && b.denseMaxSpan > 0 && !b.denseStreetCandidate && p.MachineCount > limit {
+		rack, hasRack := planShortMachineRack(p, r, b.setting, b.policy)
+		_, tracks := planStandardSharedTracks(p, r, b.setting)
+		if hasRack && rack.paired || tracks && limit >= 3 {
+			return lineCountsWithinRows(p, r, b.setting, speed, false, min(10000, 2*limit))
+		}
+	}
+	return layoutLineCountsWithStrategy(p, r, b.setting, speed, density, fill)
 }

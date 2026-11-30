@@ -35,6 +35,11 @@ func normalizeProductionRateBasis(ctx context.Context, plan quant.Result, datase
 
 // annotateLineProductionRates 职责：把机器行的配置毛流绑定到不可裁除的真实分拣器接点；使用：基础机器行装配收尾；边界：旧快照无能力时不伪造速率，不改期望供需或机器数。
 func (b *builder) annotateLineProductionRates(l *line) error {
+	return b.annotateLineProductionRatesForDirect(l, productionDirectPorts{})
+}
+
+// annotateLineProductionRatesForDirect 只对仍有实际机器带的物料生成带标注，直接臂由规范 lane 报告。
+func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productionDirectPorts) error {
 	p := l.info
 	if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 		return nil
@@ -57,6 +62,9 @@ func (b *builder) annotateLineProductionRates(l *line) error {
 		net        []quant.ItemRate
 	}{{false, l.recipe.Items, l.inputs, flows.inputs, p.Capacity.GrossInputs, p.Inputs}, {true, l.recipe.Results, l.outputs, flows.outputs, p.Capacity.GrossOutputs, p.Outputs}} {
 		for index, item := range side.items {
+			if len(side.rows[index]) == 0 && direct.has(!side.output, index) {
+				continue
+			}
 			// 额定值直接从原型重算的满负荷毛流拆行，避免期望流先缩放再除精确台数把225舍入成225.00000000000003。
 			configuredTotal, plannedNet := productionItemRate(side.configured, item), productionItemRate(side.net, item)
 			if !side.output {
@@ -70,10 +78,21 @@ func (b *builder) annotateLineProductionRates(l *line) error {
 				}
 			}
 			configured := configuredTotal / float64(p.MachineCount) * float64(len(l.machines))
-			if !finitePositive(configured) || configured > capacity+1e-6 || configured > math.MaxInt32 {
+			limit := capacity
+			if !side.output && l.packedInput == item && b.policy != nil && b.policy.packedCollider {
+				// 这里只准装配已限定的重氢双件候选，冻结后从实物重新校验。
+				limit = 2 * capacity
+			} else if !side.output && stackFieldsEnabled(b.generationCtx) && item != productionSprayItem(p) {
+				// 临时额度只用于独立行原料。在塔实际接线和最终记录上重新证明。
+				limit *= float64(b.setting.StationInputPilerLevel)
+			}
+			if !finitePositive(configured) || configured > limit+1e-6 || configured > math.MaxInt32 {
 				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方 %d 物品 %d 机器带配置满负荷 %.6f/min 超过等级 %d 单带能力 %.6f/min，不能仅缩小标注", p.RecipeID, item, configured, b.setting.BeltLv, capacity)}
 			}
 			anchor := productionRateAnchor(l, side.rows[index], side.output)
+			if l.colliderCorridor && side.output {
+				anchor = side.rows[index][0]
+			}
 			if anchor == nil || anchor.productionRate != nil {
 				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("配方 %d 物品 %d 缺少独立真实机器接带格", p.RecipeID, item)}
 			}
@@ -82,7 +101,7 @@ func (b *builder) annotateLineProductionRates(l *line) error {
 				direction = "output"
 			}
 			anchor.productionRate = &ProductionRateAnnotation{
-				ProductionIndex: anchor.owner, RecipeID: p.RecipeID, ItemID: item, Direction: direction,
+				ProductionIndex: l.machines[0].owner, RecipeID: p.RecipeID, ItemID: item, Direction: direction,
 				MachineCount: len(l.machines), BuildingIndex: -1,
 				PlannedRatePerMinute: side.gross[index] * share, PlannedNetRatePerMinute: plannedNet * share,
 				ConfiguredRatePerMinute: configured, DisplayedRatePerMinute: int(math.Ceil(configured)), Basis: quant.ProductionCapacityBasisConfiguredFullLoad,

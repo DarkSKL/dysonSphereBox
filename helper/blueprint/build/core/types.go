@@ -23,6 +23,8 @@ type Setting struct {
 	NeedPower *bool `json:"needPower,omitempty"`
 	// EnableFlowMonitor 职责：保存是否在独立物料带上创建流速监测器；使用：蓝图生成选项；边界：仅覆盖本次生成，不修改游戏内监测阈值。
 	EnableFlowMonitor bool `json:"enableFlowMonitor"`
+	// StationInputPilerLevel 职责：声明场景的原生塔集装上限 0..4。使用：普通专用塔进料候选。边界：缺省、0 和 1 均使用旧单层规划。
+	StationInputPilerLevel int `json:"stationInputPilerLevel,omitempty"`
 	// RequestStationWarpers 由生成选项启用。仅星际塔的远程供需库存参与补给。
 	RequestStationWarpers bool `json:"requestStationWarpers,omitempty"`
 	// EnableIntermediateBuffer 职责：为每行净产物生成中转缓存；使用：可选蓝图功能；边界：固体用箱体、流体用储液罐，有限库存不能抵消持续过剩。

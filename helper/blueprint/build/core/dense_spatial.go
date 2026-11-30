@@ -114,7 +114,7 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 	if err != nil {
 		return contour, err
 	}
-	ordinarySpacing := b.policy != nil && b.policy.density == densityStandard
+	ordinarySpacing := b.policy != nil && b.policy.density == densityStandard && !b.policy.nodePacking
 	roofs, err := b.storageRoofContours(unit.entities)
 	if err != nil {
 		return contour, err
@@ -168,6 +168,10 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 	if unit.row != nil {
 		ports := unit.row.allInputEndpoints()
 		for _, route := range unit.row.outputs {
+			if unit.row.nativeRatio && route.start == nil {
+				// 分流门在机器轨合排之后装配，叶出口由门的真实轮廓登记。
+				continue
+			}
 			if buffer := unit.row.buffers[route.edge.ItemID]; buffer != nil && buffer.detached {
 				ports = append(ports, buffer.source)
 				continue
@@ -201,7 +205,7 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 		a := world(port.head.a)
 		c := world(vector{port.head.a.x + direction.x*.5, port.head.a.y + direction.y*.5, port.head.a.z})
 		contour.shapes = append(contour.shapes, beltPackingShape(a, c))
-		if unit.buffer != nil {
+		if unit.buffer != nil || b.policy != nil && b.policy.logistics.mallCells && len(b.machineLines) > 24 {
 			// 缓存紧邻主带但仍需一个真实出口升降柱，避免填洞把其唯一出路封在其他箱罐之间。
 			point := world(vector{port.head.a.x + direction.x, port.head.a.y + direction.y, 0})
 			box := placement.Box{Center: point.Add(placement.Vector{0, transportMaxHeight * 1.3333333 / 2, 0}), HalfSize: placement.Vector{.31, transportMaxHeight*1.3333333/2 + .3, .31}, Axes: [3]placement.Vector{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}
@@ -303,7 +307,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			return (c.x-a.x)*(c.y-a.y) > (e.x-d.x)*(e.y-d.y)
 		})
 	}
-	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense, cells: map[[3]int][]int{}}
+	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense || b.policy.nodePacking, cells: map[[3]int][]int{}}
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}
 	scorePacking := b.policy.shape.packingCost

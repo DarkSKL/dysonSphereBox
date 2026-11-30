@@ -39,6 +39,9 @@ func (t *toolset) PositionGeometry(ctx context.Context, s *workflow.StepContext,
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
+	if err := output.SmallConnectedObjectivePruning(ctx, connectedPhysicalComparisonGroup(s.Node())); err != nil {
+		return domainFailure(ctx, s, err)
+	}
 	return workflow.Stage(s, t.keys.geometryStages.positioned, output)
 }
 

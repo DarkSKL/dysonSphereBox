@@ -15,6 +15,12 @@ import (
 func (b *builder) trimConnectedTails() error {
 	seen := map[*line]bool{}
 	lines := []*line{}
+	type directTrack struct {
+		line  *line
+		item  int
+		input bool
+	}
+	directTracks := make(map[directTrack]bool)
 	required, removed := map[*placed]bool{}, map[*placed]bool{}
 	b.preserveMode1Deliveries(required)
 	preserveDenseCargoNeighborhoods(b.all, required)
@@ -36,6 +42,10 @@ func (b *builder) trimConnectedTails() error {
 		}
 	}
 	for _, route := range b.transportRoutes {
+		if len(route.directArms) != 0 {
+			directTracks[directTrack{route.from.line, route.edge.ItemID, false}] = true
+			directTracks[directTrack{route.to.line, route.edge.ItemID, true}] = true
+		}
 		for _, endpoint := range []*placed{route.start, route.end, route.boundary} {
 			required[endpoint] = true
 		}
@@ -81,6 +91,9 @@ func (b *builder) trimConnectedTails() error {
 			return err
 		}
 		for index, belts := range l.inputs {
+			if len(belts) == 0 && directTracks[directTrack{l, l.recipe.Items[index], true}] {
+				continue
+			}
 			row, err := trim(l, belts)
 			if err != nil {
 				return err
@@ -88,6 +101,9 @@ func (b *builder) trimConnectedTails() error {
 			l.inputs[index] = row
 		}
 		for index, belts := range l.outputRows() {
+			if len(belts) == 0 && directTracks[directTrack{l, l.recipe.Results[index], false}] {
+				continue
+			}
 			output, err := trim(l, belts)
 			if err != nil {
 				return err

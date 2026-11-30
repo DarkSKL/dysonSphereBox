@@ -11,7 +11,7 @@ import (
 )
 
 // checkLogisticsRoutes 职责：核对真实路线并输出实体负载与边份额；使用：路线规则；边界：不执行缓存、回流、总量守恒或指标度量。
-func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed]float64, map[string]float64, error) {
+func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof stationStackProof) (map[*placed]float64, map[string]float64, error) {
 	summary := b.logistics
 	indices := make(map[*placed]int, len(b.all))
 	for i, p := range b.all {
@@ -19,7 +19,10 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 	}
 	edgeTotals := map[string]float64{}
 	// 同一实体带可能承载多个规范边（例如合流或过滤干线）；按建筑链累计，防止每条 lane 单独合格而共享带超载。
-	sharedBeltRates := map[*placed]float64{}
+	sharedBeltRates, err := b.standardCofeedProof(indices)
+	if err != nil {
+		return nil, nil, err
+	}
 	externalInputs := map[*placed]bool{}
 	// mode3/4 在塔端核验阶段已经按具体 stationLink 写入 lanes/边界；
 	// finish 这里只补空间与索引指标，不能把已核验的实体 lane 清空。
@@ -27,17 +30,77 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 		summary.Lanes, summary.ExternalPorts = []TransportLane{}, []BoundaryPort{}
 	}
 	for _, route := range b.transportRoutes {
-		if route.rate <= 0 || route.rate > summary.BeltCapacityPerMinute+1e-6 {
+		if len(route.directArms) > 0 {
+			capacity, err := b.checkProductionDirectTransfer(route, func(p *placed) bool { _, exists := indices[p]; return exists })
+			if err != nil {
+				return nil, nil, err
+			}
+			lane := TransportLane{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, SourceNodeID: route.edge.SourceNodeID, TargetNodeID: route.edge.TargetNodeID,
+				FlowKind: route.edge.FlowKind, RatePerMinute: route.rate, CapacityPerMinute: capacity, Utilization: route.rate / capacity,
+				InternalConnected: true, BuildingIndices: make([]int, 0, 3*len(route.directArms))}
+			for _, arm := range route.directArms {
+				lane.BuildingIndices = append(lane.BuildingIndices, indices[arm.input], indices[arm], indices[arm.output])
+			}
+			summary.Lanes = append(summary.Lanes, lane)
+			edgeTotals[route.edge.ID] += route.rate
+			continue
+		}
+		stacked, dedicated := proof.routes[route]
+		capacity := summary.BeltCapacityPerMinute
+		if dedicated {
+			capacity = stacked.capacity
+		}
+		if route.rate <= 0 || route.rate > capacity+1e-6 {
 			return nil, nil, transportAllocationError(route.edge, route.rate, "lane 运力不足或分配流量无效")
 		}
-		lane := TransportLane{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, SourceNodeID: route.edge.SourceNodeID, TargetNodeID: route.edge.TargetNodeID, FlowKind: route.edge.FlowKind, RatePerMinute: route.rate, CapacityPerMinute: summary.BeltCapacityPerMinute, Utilization: route.rate / summary.BeltCapacityPerMinute, BuildingIndices: []int{}}
+		lane := TransportLane{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, SourceNodeID: route.edge.SourceNodeID, TargetNodeID: route.edge.TargetNodeID, FlowKind: route.edge.FlowKind, RatePerMinute: route.rate, CapacityPerMinute: capacity, Utilization: route.rate / capacity, BuildingIndices: []int{}}
+		if route.machineEnds != [2]*placed{} {
+			if route.isMachineDirect() || route.isMachineCollection() {
+				lane.CapacityPerMinute = math.Inf(1)
+			}
+			for i, arm := range route.machineEnds {
+				if arm == nil || i == 1 && arm == route.machineEnds[0] {
+					continue
+				}
+				index, alive := indices[arm]
+				if !alive || len(arm.record.Parameters) != 1 ||
+					arm.record.ItemID != int16(2010+b.setting.InserterLv) || int(arm.record.FilterID) != route.edge.ItemID {
+					return nil, nil, transportAllocationError(route.edge, route.rate, "单机路线缺少最终实际臂")
+				}
+				lane.CapacityPerMinute = min(lane.CapacityPerMinute, inserterCapacityPerMinute(b.setting.InserterLv, int(arm.record.Parameters[0])))
+				lane.BuildingIndices = append(lane.BuildingIndices, index)
+			}
+			if !finitePositive(lane.CapacityPerMinute) || route.rate > lane.CapacityPerMinute+1e-6 {
+				return nil, nil, transportAllocationError(route.edge, route.rate, "单机路线超实际臂能力")
+			}
+			lane.Utilization = route.rate / lane.CapacityPerMinute
+			if route.isMachineCollection() {
+				if index, alive := indices[route.boundary]; alive {
+					lane.BuildingIndices = append(lane.BuildingIndices, index)
+				}
+			}
+			if route.isMachineDirect() {
+				arm := route.machineEnds[0]
+				for _, machine := range []*placed{arm.input, arm.output} {
+					index, alive := indices[machine]
+					if !alive || machine.record.RecipeID <= 0 {
+						return nil, nil, transportAllocationError(route.edge, route.rate, "直递臂缺少实际生产机器")
+					}
+					lane.BuildingIndices = append(lane.BuildingIndices, index)
+				}
+				lane.InternalConnected = true
+				summary.Lanes = append(summary.Lanes, lane)
+				edgeTotals[route.edge.ID] += route.rate
+				continue
+			}
+		}
 		for _, p := range append(append([]*placed{}, route.filters...), route.path...) {
 			index, exists := indices[p]
 			if !exists {
 				return nil, nil, transportAllocationError(route.edge, route.rate, "路线引用了蓝图外建筑")
 			}
 			lane.BuildingIndices = append(lane.BuildingIndices, index)
-			if surfaceIsBelt(p.record.ItemID) {
+			if !dedicated && !route.localCofeed && surfaceIsBelt(p.record.ItemID) {
 				sharedBeltRates[p] += route.rate
 			}
 		}
@@ -45,11 +108,18 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 			if _, exists := indices[p]; !exists {
 				return nil, nil, transportAllocationError(route.edge, route.rate, "共享干线引用了蓝图外建筑")
 			}
-			if surfaceIsBelt(p.record.ItemID) {
+			if !dedicated && surfaceIsBelt(p.record.ItemID) {
 				sharedBeltRates[p] += route.rate
 			}
 		}
-		if b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
+		if dedicated {
+			lane.BuildingIndices = lane.BuildingIndices[:0]
+			for _, belt := range stacked.belts {
+				sharedBeltRates[belt.entity] += belt.planned
+				lane.BuildingIndices = append(lane.BuildingIndices, belt.index)
+			}
+		}
+		if route.machineEnds != [2]*placed{} || policy.reportSharedPath || b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
 			seen := map[int]bool{}
 			for _, index := range lane.BuildingIndices {
 				seen[index] = true
@@ -62,7 +132,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 				}
 			}
 		}
-		if policy.validateConnectedRoutes {
+		if policy.validateConnectedRoutes && !route.isMachineCollection() {
 			if len(route.path) == 0 {
 				return nil, nil, transportAllocationError(route.edge, route.rate, "没有完整实体路线")
 			}
@@ -76,8 +146,8 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 				}
 			}
 			if route.from != nil {
-				if len(route.filters) == 0 {
-					if err := b.validateDenseDirectOutput(route); err != nil {
+				if !route.localCofeed && len(route.filters) == 0 && route.machineEnds[0] == nil {
+					if err := b.validateDirectOutput(route); err != nil {
 						return nil, nil, err
 					}
 				}
@@ -99,7 +169,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 		}
 		summary.Lanes = append(summary.Lanes, lane)
 		edgeTotals[route.edge.ID] += route.rate
-		if route.boundary != nil {
+		if route.boundary != nil && !policy.periodicStation {
 			index, exists := indices[route.boundary]
 			if !exists {
 				return nil, nil, transportAllocationError(route.edge, route.rate, "外部接口引用了蓝图外建筑")
@@ -113,6 +183,19 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 		}
 	}
 	b.aggregateMode1DeliveryPorts(summary)
+	if policy.periodicStation {
+		if err := b.reportPeriodicStationPorts(summary, indices); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		b.aggregateMachineDirectRawPorts(summary)
+		b.aggregateMallGroundPorts(summary)
+	}
+	if policy.periodicJoined {
+		if err := b.joinPeriodicStationLanes(indices, sharedBeltRates, edgeTotals); err != nil {
+			return nil, nil, err
+		}
+	}
 	if plan := b.mode1Deliveries; plan != nil {
 		summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "left-boundary-shared-deliveries", Status: "passed", Message: fmt.Sprintf("%d条对外规范份额按物品及所选带实际毛容量合并为%d根独立西向交付带；已核对真实来源、共享尾链、原料隔离及聚合净产量标注", len(plan.identities), len(plan.groups))})
 	}
@@ -120,15 +203,23 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 }
 
 // checkLogisticsSharedCapacity 职责：检查已聚合真实带负载；使用：共享容量规则；边界：不重新生成路线或更改等级。
-func checkLogisticsSharedCapacity(b *builder, rates map[*placed]float64) error {
+func checkLogisticsSharedCapacity(b *builder, rates map[*placed]float64, proof stationStackProof) error {
 	summary := b.logistics
 	sharedBeltRates := rates
 	indices := map[*placed]int{}
 	for i, p := range b.all {
 		indices[p] = i
 	}
+	for belt, expected := range proof.beltRate {
+		if math.Abs(sharedBeltRates[belt]-expected) > 1e-6 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("专用塔进料带 %d 的逐实体份额不符，不能混入其它路线", indices[belt])}
+		}
+	}
 	maxShared := 0.0
 	for belt, rate := range sharedBeltRates {
+		if _, dedicated := proof.beltRate[belt]; dedicated {
+			continue // 仅跳过已按同一最终实体重新复核的专用货包。
+		}
 		if rate > maxShared {
 			maxShared = rate
 		}
@@ -138,6 +229,9 @@ func checkLogisticsSharedCapacity(b *builder, rates map[*placed]float64) error {
 		}
 	}
 	summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "shared-belt-capacity", Status: "passed", Message: fmt.Sprintf("逐实体传送带聚合合流与过滤支路流量；最大共享负载 %.3f/min，不超过等级 %d 容量 %.3f/min", maxShared, summary.BeltLevel, summary.BeltCapacityPerMinute)})
+	if len(proof.routes) > 0 {
+		summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "station-dedicated-input-stacks", Status: "passed", Message: fmt.Sprintf("%d个专用塔出带口和%d条实体带按逐段满负荷货包及计划件数复核，机器出货和未认证带仍用单层额定", len(proof.routes), len(proof.beltRate))})
+	}
 	return nil
 }
 
@@ -206,6 +300,7 @@ func checkReportedLogisticsConservation(b *builder) error {
 // measureLogisticsLayout 职责：只度量最终Area、足迹、带连接和已有lane；使用：独立指标步骤；边界：不执行任何机器、物料、容量或供电规则。
 func measureLogisticsLayout(b *builder, records []blueprint.Building, areas []blueprint.Area) error {
 	summary := b.logistics
+	summary.Metrics.entityCount = len(records)
 	for _, area := range areas {
 		summary.Metrics.EnvelopeArea += float64(area.Width) * float64(area.Height)
 	}

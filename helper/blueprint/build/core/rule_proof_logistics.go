@@ -58,7 +58,10 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	case RuleTransportTopology:
 		err = e.checkTransportTopology(b)
 	case RuleByproductPriority:
-		err = b.validateByproductPriorityInputs()
+		err = b.validateFinalPriorityReach()
+		if err == nil {
+			err = b.validateByproductPriorityInputs()
+		}
 	case RuleBuffers:
 		err = b.validateProductionBuffers()
 	case RuleDeliveries:
@@ -80,7 +83,16 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	case RuleMaterialNetworks:
 		err = b.validateDenseMaterialNetworks()
 	case RuleRoutes:
-		rates, e.logistics.totals, err = checkLogisticsRoutes(b, policy)
+		if b.policy.foundryCompactCore {
+			if err = b.validateFoundryCore(); err != nil {
+				return err
+			}
+		}
+		var proof stationStackProof
+		proof, err = b.proveStationStackInputs(e.document.Buildings)
+		if err == nil {
+			rates, e.logistics.totals, err = checkLogisticsRoutes(b, policy, proof)
+		}
 	case RuleRecycles:
 		err = b.validateMachineRecycles(indices, rates)
 	case RuleSelfSpray:
@@ -101,7 +113,20 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 			}
 		}
 	case RuleSharedCapacity:
-		err = checkLogisticsSharedCapacity(b, rates)
+		if b.policy.packedCollider {
+			err = checkReportedPackedBeltCapacity(b, e.document.Buildings)
+			break
+		}
+		if hasStackFieldLink(b.stationLinks) {
+			if _, err = b.verifyStackFieldLinks(e.document.Buildings, indices); err != nil {
+				return err
+			}
+		}
+		var proof stationStackProof
+		proof, err = b.proveStationStackInputs(e.document.Buildings)
+		if err == nil {
+			err = checkLogisticsSharedCapacity(b, rates, proof)
+		}
 		if err == nil && b.policy.records == recordFly {
 			var checks []LogisticsCheck
 			var warnings []string
@@ -151,12 +176,18 @@ func (e *ruleEnvironment) checkTransportTopology(b *builder) error {
 		if e.request.Mode != 3 && e.request.Mode != 4 || b.policy.station == nil {
 			return &blueprint.Error{Code: "GEN_E_MODE", Message: "塔场拓扑证明缺少真实设备策略"}
 		}
+		if b.policy.packedCollider {
+			return b.reportPackedColliderTransport(e.ctx, e.document.Buildings, e.surface)
+		}
 		return b.validateStationTransport(e.ctx, e.document.Buildings)
 	case recordFlyBlackbox:
 		return finalizeDenseFlyBlackbox(e.ctx, b, e.document.Buildings)
 	case recordStationBlackbox:
 		if e.request.Mode != 3 && e.request.Mode != 4 || b.policy.station == nil {
 			return &blueprint.Error{Code: "GEN_E_MODE", Message: "塔黑盒拓扑证明缺少真实设备策略"}
+		}
+		if b.policy.logistics.periodicJoined {
+			return b.validateJoinedPeriodicStations(e.ctx, e.request, e.document.Buildings)
 		}
 		return finalizeDenseStationBlackbox(e.ctx, b, e.document.Buildings)
 	case recordFly:
@@ -246,6 +277,11 @@ func (e *ruleEnvironment) measureLayout() error {
 	}
 	if err := updateDenseRootShapeMetrics(e.ctx, surface, e.document.Buildings, &b.logistics.Metrics); err != nil {
 		return err
+	}
+	metrics := &b.logistics.Metrics
+	if metrics.EnvelopeAspectRatio > metrics.acceptedAspect && e.request.shape.UniformStripAspect > metrics.acceptedAspect &&
+		uniformProductionStrip(e.document.Buildings, *metrics) {
+		metrics.acceptedAspect = e.request.shape.UniformStripAspect
 	}
 	e.logistics.summary = b.logistics
 	return nil

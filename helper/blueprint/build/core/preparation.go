@@ -45,6 +45,9 @@ func normalizeSetting(s Setting) (Setting, error) {
 		value := true
 		s.Mix2 = &value
 	}
+	if s.StationInputPilerLevel > 4 {
+		return s, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔进料场景的集装级别必须为 0 到 4"}
+	}
 	if s.BeltLv > 3 || s.InserterLv > 4 || s.MaxLays > 15 || s.MergeType > 2 || s.BlockWidthLimit < 10 {
 		return s, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "带/分拣器等级、堆叠或布局方式无效"}
 	}
@@ -64,6 +67,20 @@ func lineCounts(p quant.Production, r quant.Recipe, s Setting, speed float64) ([
 
 // lineCountsWithStrategy 职责：在同一真实容量和行上限内选择均衡或优先填满分组；使用：mode1密铺独立候选；边界：默认仍均衡，策略不改变机器数、每台能力或请求设置。
 func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool) ([]int, error) {
+	return lineCountsWithinRows(p, r, s, speed, capacityFill, s.productionRowLimit(p.MachineType))
+}
+
+// productionRowLimit 给出玩家对一条物理机器排设定的上限。研究站按其独立的堆叠列数处理。
+func (s Setting) productionRowLimit(machineType int) int {
+	limit := s.maxCount(machineType)
+	if s.MaxMachineInALine > 0 && machineType != 6 {
+		limit = min(limit, s.MaxMachineInALine)
+	}
+	return limit
+}
+
+// lineCountsWithinRows 在已知物理排位上限内，再以每种物料的实际单带毛流收紧容量组。
+func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool, rowLimit int) ([]int, error) {
 	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
 	if err != nil {
 		return nil, err
@@ -88,11 +105,7 @@ func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 没有有效的单机物料流量", r.ID)}
 	}
 	theory := int(math.Floor((capacity + 1e-6) / perMachine))
-	limit := s.maxCount(p.MachineType)
-	if s.MaxMachineInALine > 0 && p.MachineType != 6 {
-		limit = min(limit, s.MaxMachineInALine)
-	}
-	limit = min(limit, theory)
+	limit := min(rowLimit, theory)
 	if labSevenPorts(p, r) {
 		ports := planLabSevenInserters(p, r, s, p.MachineCount)
 		if ports.capacityError != nil {

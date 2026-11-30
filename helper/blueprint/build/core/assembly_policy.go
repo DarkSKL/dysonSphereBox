@@ -12,6 +12,21 @@ import (
 
 // assemblyPolicy 职责：保存单次装配所需的纯值能力；使用：输入快照和局部装配器按值复制；边界：不含生成、收尾或重试函数指针。
 type assemblyPolicy struct {
+	packedCollider bool
+	foundryCompactCore bool
+	colliderCorridor bool
+	// colliderBanks 启用普通单件对撞机的三条中轨及外侧独立产物轨。
+	colliderBanks bool
+	// sprayStreets 允许在本候选共轨的真实原料上使用共同喷涂及外侧供剂。
+	sprayStreets bool
+	foldProductionRows bool
+	// branchChains 仅在选定普通塔分支候选中改造候选内的物理行。
+	branchChains bool
+	// contourPacking 在少量工序间使用真实刚体轮廓搜索空位，随后由全部球面和物料规则核验。
+	contourPacking bool
+	halfOffsetRack bool
+	// nodePacking 用带节点和真实设备轮廓试排，最终带段交叉规则仍取自请求密度。
+	nodePacking bool
 	// shape 是所有局部装配探针继承的任务只读策略。
 	shape *LayoutShapePolicy
 	// search 随几何探针继承，供局部摆位与供电搜索读取。
@@ -19,6 +34,14 @@ type assemblyPolicy struct {
 	// mode/density 职责：标识可信拓扑与物理密度；使用：共享设备算法；边界：不决定工作流或候选调度。
 	mode    int
 	density string
+	// separateBelts 保留独立行、独立取料支路的备用装配，和共带布局分别经过同一终检。
+	separateBelts bool
+	// sharedSupply 允许在普通布局中把同料消费轨串供，合并后仍按各行配置满载流量核对带宽。
+	sharedSupply bool
+	// neighborPacking 以实际源宿端口的邻接关系逐块落位，供普通模式选择布局。
+	neighborPacking bool
+	// groundRowGeometry 选择整数地面轨的实际分行及抓取锚点，球面密度与碰撞规则仍采用请求设置。
+	groundRowGeometry bool
 	// records 职责：选择具名记录证明；使用：冻结前记录绑定；边界：不是可执行回调。
 	records recordStrategy
 	// foldSurfaceBus/connectedSurfaceAnchor 职责：声明单次几何适配能力；使用：定稿阶段明确函数调用；边界：不另起生产候选。
@@ -72,6 +95,8 @@ type connectedRowsCapabilities struct {
 
 // lineAssemblyCapabilities 职责：声明机器行装配的模式差异；使用：buildLine 的共享装配器；边界：只描述实体准备策略，不替代路线和最终规则。
 type lineAssemblyCapabilities struct {
+	// branchSingleRow 在可能逐列直递的行内使用可对齐的单排，其它行保持原策略。
+	branchSingleRow      bool
 	reverseOutputRows    bool
 	writeInputParameters bool
 	useFlyTransport      bool
@@ -79,8 +104,20 @@ type lineAssemblyCapabilities struct {
 	useBusPowerOffset    bool
 }
 
+// usesGroundRows 只选择本地机排几何。落地位置、货物采样、碰撞及物流终检仍以请求密度为准。
+func (p *assemblyPolicy) usesGroundRows() bool {
+	return p != nil && (p.density == densityStandard || p.groundRowGeometry)
+}
+
 // logisticsFinalization 职责：描述统一物流收尾中的模式差异；使用：纯装配能力提供给公共证据汇总器；边界：不包含路线规划或建筑装配。
 type logisticsFinalization struct {
+	periodicSeamed  bool
+	mallStarterPorts bool
+	periodicJoined  bool
+	periodicStation bool
+	mallCells       bool
+	// reportSharedPath 公布已逐实体验证的本地轨及塔槽短接，保留原规范份额。
+	reportSharedPath         bool
 	preserveStationLanes     bool
 	validateConnectedRoutes  bool
 	validateSelfSprays       bool

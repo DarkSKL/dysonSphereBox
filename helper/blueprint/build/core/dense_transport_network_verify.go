@@ -6,6 +6,7 @@ package build
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 )
@@ -40,14 +41,32 @@ func (b *builder) validateDenseMaterialNetworks() error {
 		alive[entity] = true
 	}
 	inputTotals := map[denseMaterialInputKey]float64{}
+	internalInputs := map[denseMaterialInputKey]bool{}
 	for route, binding := range plan.bindings {
 		if binding.group == nil || binding.target < 0 || binding.target >= len(binding.group.rows) || route.to != binding.group.rows[binding.target] || !finitePositive(route.rate) {
 			return fail("规范份额没有对应有效消费者")
 		}
-		inputTotals[denseMaterialInputKey{route.to, route.edge.ItemID}] += route.rate
+		key := denseMaterialInputKey{route.to, route.edge.ItemID}
+		inputTotals[key] += route.rate
+		if route.from != nil || route.edge.FlowKind != "external-input" {
+			internalInputs[key] = true
+		}
+	}
+	supply := map[*transportRow]*denseStationSprayGroup{}
+	if network := b.denseStationSprayNetwork; network != nil {
+		for _, g := range network.groups {
+			for _, member := range g.members {
+				supply[member.route.to] = g
+			}
+		}
 	}
 	maxConfigured := 0.
 	for _, group := range plan.groups {
+		if group.coatedSerial {
+			if err := b.validateCasimirCoatedSerial(group, supply, alive); err != nil {
+				return err
+			}
+		}
 		for i, row := range group.rows {
 			if math.Abs(inputTotals[denseMaterialInputKey{row, group.item}]-group.planned[i]) > math.Max(1e-6, group.planned[i]*1e-9) {
 				return fail("一个消费者的规范份额没有完整保留")
@@ -75,7 +94,9 @@ func (b *builder) validateDenseMaterialNetworks() error {
 		configured := 0.
 		shared, allowed, allowedArms := map[*placed]bool{}, map[*placed]bool{}, map[*placed]bool{}
 		for i, row := range group.rows {
-			if productionSprayItem(row.info) != 0 || recipeHasMachineRecycle(row.recipe) || len(row.line.coaters) != 0 {
+			if !group.coatedSerial && group.sharedCoater == nil && (productionSprayItem(row.info) != 0 || len(row.line.coaters) != 0) ||
+				recipeHasMachineRecycle(row.recipe) && (slices.Contains(row.recipe.Results, group.item) ||
+					internalInputs[denseMaterialInputKey{row, group.item}]) {
 				return fail("无喷涂共享组混入喷涂或回流用途")
 			}
 			full, err := configuredRoleInputRate(row.info, row.recipe, group.item, recipeInputRole)

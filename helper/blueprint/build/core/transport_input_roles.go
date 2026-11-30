@@ -10,6 +10,9 @@ import (
 
 // inputEndpoint 职责：按规范lane用途返回真实消费者入口；使用：最终端口绑定；边界：未带用途元数据的兼容路线仍读原inputs。
 func (row *transportRow) inputEndpoint(item int, role productionInputRole) *placed {
+	if role == sprayInputRole && row.sharedDoseInput != nil {
+		return row.sharedDoseInput
+	}
 	if role == sprayInputRole && row.sprayInput != nil {
 		return row.sprayInput
 	}
@@ -41,7 +44,7 @@ func (row *transportRow) allInputEndpoints() []*placed {
 // prepareConnectedInputStub 职责：为指定输入用途保留原有连续接驳与逐lane端口；使用：普通mode1及内部兼容入口；边界：只给匹配用途分配此实体头，不复制需求。
 func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role productionInputRole, endpoint *placed) []*placed {
 	length := 5
-	if b.denseSpatial && row.info.IncreasePoints == 0 && !recipeHasMachineRecycle(row.recipe) {
+	if b.canConnectOutputBelt() && row.info.IncreasePoints == 0 && !recipeHasMachineRecycle(row.recipe) {
 		length = 1
 	}
 	if b.policy != nil && b.policy.connectedRows.reservePerRouteInputStubs {
@@ -52,6 +55,14 @@ func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role pr
 			}
 		}
 		length = max(length, count*3+2)
+	}
+	if b.generationCtx != nil {
+		if _, foundry := b.generationCtx.Value(planarFoundryProfileKey{}).(int); foundry {
+			length = 1
+		}
+		if role == sprayInputRole && compactFoundryDose(b.generationCtx) {
+			return []*placed{endpoint}
+		}
 	}
 	points := []vector{}
 	direction := connectedInputOutward(endpoint)

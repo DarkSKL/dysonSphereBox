@@ -4,7 +4,6 @@ package build
 // 使用：普通邻格及密铺完整接驳选择；边界：显式计入调用方提供的真实后缀，不改变端口权限或固定展开预算。
 
 import (
-	"container/heap"
 	"context"
 	"math"
 )
@@ -15,9 +14,8 @@ var transportNeighborOffsets = [...]vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0,
 // transportDestinationQueue 职责：按代价估计和节点数下界字典序展开；使用：精确及有界多终点搜索；边界：启发权重由调用方设置，停止条件另行核验。
 type transportDestinationQueue struct{ transportPathQueue }
 
-// Less 职责：按代价估计、长度下界、已行代价和插入顺序排序；使用：稳定堆比较；边界：排序本身不证明最优性，代价界由搜索器核验。
-func (q transportDestinationQueue) Less(i, j int) bool {
-	a, b := q.transportPathQueue[i], q.transportPathQueue[j]
+// destinationBefore 按代价估计、长度下界、已行代价和插入顺序进行共同的严格排序。
+func destinationBefore(a,b *transportPathNode) bool {
 	if a.score != b.score {
 		return a.score < b.score
 	}
@@ -28,6 +26,10 @@ func (q transportDestinationQueue) Less(i, j int) bool {
 		return a.distance > b.distance
 	}
 	return a.order < b.order
+}
+
+func (q transportDestinationQueue) Less(i,j int) bool {
+	return destinationBefore(q.transportPathQueue[i],q.transportPathQueue[j])
 }
 
 // transportDestination 职责：把整数接驳点与其真实后缀代价绑定；使用：完整端口及合流路线比较；边界：length只计接驳点之后的节点，reused只允许在目标处复用已有带。
@@ -191,7 +193,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		if best != nil && (queue.transportPathQueue[0].score > bestCost || queue.transportPathQueue[0].score == bestCost && queue.transportPathQueue[0].lengthEstimate >= bestLength) {
 			break
 		}
-		current := heap.Pop(queue).(*transportPathNode)
+		current := queue.popDestination()
 		current.closed = true
 		steps++
 		if selected, exists := goalAt(current.point); exists {
@@ -235,9 +237,9 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				old.score, old.lengthEstimate = distance+weight*old.heuristicCost, length+old.heuristicLength
 				if old.closed {
 					old.closed = false
-					heap.Push(queue, old)
+					queue.pushDestination(old)
 				} else {
-					heap.Fix(queue, old.index)
+					queue.fixDestination(old.index)
 				}
 				continue
 			}
@@ -246,7 +248,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			serial++
 			node := arena.add(transportPathNode{point: point, parent: current, distance: distance, score: distance + weight*remainingCost, order: serial, length: length, lengthEstimate: length + remainingLength, heuristicCost: remainingCost, heuristicLength: remainingLength})
 			seen.store(point, slot, node)
-			heap.Push(queue, node)
+			queue.pushDestination(node)
 		}
 	}
 	if ctx.Err() != nil || best == nil {

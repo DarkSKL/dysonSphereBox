@@ -7,6 +7,18 @@ import (
 	"time"
 )
 
+// enclosingSearchCutoff 记录上层候选比较的结束时间，供子候选为归约和终检预留时间。
+// 调用方取消和任务硬截止仍由原 context 传播。
+type enclosingSearchCutoff struct{}
+
+func parentCandidateCutoff(ctx context.Context) (time.Time, bool) {
+	hard, ok := ctx.Deadline()
+	if local, exists := ctx.Value(enclosingSearchCutoff{}).(time.Time); exists && (!ok || local.Before(hard)) {
+		return local, true
+	}
+	return hard, ok
+}
+
 // candidateCutoff 职责：取显式优化时限与父截止预留的较早者；使用：每个候选节点开始时计算；边界：无父截止忽略 reserve，超出 Duration 可表达的预留按预算耗尽处理，避免整数溢出。
 func candidateCutoff(ctx context.Context, spec *Candidates, started time.Time) time.Time {
 	var cutoff time.Time
@@ -14,7 +26,7 @@ func candidateCutoff(ctx context.Context, spec *Candidates, started time.Time) t
 		cutoff = started.Add(time.Duration(spec.TimeoutMs) * time.Millisecond)
 	}
 	if spec.ReserveMs > 0 {
-		if parent, ok := ctx.Deadline(); ok {
+		if parent, ok := parentCandidateCutoff(ctx); ok {
 			reserved := started
 			if int64(spec.ReserveMs) <= int64((time.Duration(1<<63-1))/time.Millisecond) {
 				reserved = parent.Add(-time.Duration(spec.ReserveMs) * time.Millisecond)

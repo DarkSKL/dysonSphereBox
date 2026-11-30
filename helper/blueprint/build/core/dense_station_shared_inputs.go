@@ -14,7 +14,7 @@ type denseStationSharedInputsKey struct{}
 // sharesDenseStationInputs 职责：限定共享原料入口只接入具备真实黑盒边界的塔模式；使用：原料网络规划；边界：不把普通塔或配送器当作同一端口协议。
 func (b *builder) sharesDenseStationInputs(ctx context.Context) bool {
 	enabled, _ := ctx.Value(denseStationSharedInputsKey{}).(bool)
-	return enabled && b.policy != nil && (b.policy.mode == 3 || b.policy.mode == 4) && b.directBoundaryUnits != nil
+	return b.policy != nil && (enabled || b.policy.sharedSupply || stationHubCoated(ctx)) && (b.policy.mode == 3 || b.policy.mode == 4) && b.directBoundaryUnits != nil
 }
 
 // denseStationSharedInputSource 职责：证明规范原料份额对应到同一已提交物理供给；使用：最终塔口聚合计量；边界：此处只证明身份，真实路径、全部份额和配置毛流仍由公共物料网络终检重算。
@@ -31,7 +31,7 @@ func (b *builder) denseStationSharedInputSource(route *transportRoute, link *sta
 		return nil, transportAllocationError(route.edge, route.rate, "共享原料份额未绑定到已提交的同一真实串供口")
 	}
 	source, group := binding.source, binding.group
-	if !plan.committed || source == nil || source.from != nil || group == nil || group.tapped || binding.target < 0 || binding.target >= len(group.rows) || group.rows[binding.target] != route.to {
+	if !plan.committed || source == nil || source.from != nil || group == nil || binding.target < 0 || binding.target >= len(group.rows) || group.rows[binding.target] != route.to {
 		return fail()
 	}
 	if route.inputRole != recipeInputRole || source.edge.FlowKind != "external-input" || source.edge.ItemID != link.item || source.start != link.head || source.boundary != link.tower || math.Abs(source.rate-link.rate) > 1e-6 {

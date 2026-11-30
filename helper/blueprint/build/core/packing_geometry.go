@@ -37,12 +37,18 @@ func boxPackingShape(kind string, box placement.Box) packingShape {
 
 // beltPackingShape 职责：用最终带半径保存实际线段；使用：带与带/建筑的跨块避碰；边界：末端可退化成球，不以无连接接触作为合法汇流。
 func beltPackingShape(first, second placement.Vector) packingShape {
+	low,high:=beltPackingBounds(first,second)
+	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
+}
+
+// beltPackingBounds 计算真实半径的三轴外框；带索引只需外框和端点，无须复制机器定向盒。
+func beltPackingBounds(first, second placement.Vector) (placement.Vector,placement.Vector) {
 	low, high := first, first
 	for i := range low {
 		low[i] = math.Min(first[i], second[i]) - .23
 		high[i] = math.Max(first[i], second[i]) + .23
 	}
-	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
+	return low,high
 }
 
 // shiftPackingShape 职责：产生候选平移后的几何视图；使用：试探位置而不移动真实建筑；边界：只做刚体平移，不改变连接和朝向。
@@ -104,7 +110,14 @@ func packingShapesConflict(a, c *packingShape) bool {
 	return a.box.Overlaps(c.box)
 }
 
+// packingShapeCellRange 职责：统一计算轮廓覆盖的闭合四米桶范围；使用：登记、查询和复用已检查范围；边界：外扩半径由传入轮廓确定。
+const packingCellMeters = 4
+
+func packingShapeCellRange(shape packingShape) worldSpatialRange {
+	return worldSpatialBounds(shape.low, shape.high, packingCellMeters)
+}
+
 // packingShapeCells 职责：遍历米制四米哈希桶；使用：候选轮廓宽相位；边界：所有登记与查询共用此尺度，不改变实际碰撞阈值。
 func packingShapeCells(shape packingShape, visit func([3]int) bool) bool {
-	return worldSpatialBounds(shape.low, shape.high, 4).each(visit)
+	return packingShapeCellRange(shape).each(visit)
 }

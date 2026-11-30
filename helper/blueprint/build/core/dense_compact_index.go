@@ -24,7 +24,15 @@ type denseCompactIndex struct {
 
 // replace 职责：更新一个单元的轮廓和桶；使用：初始化或有效移动后；边界：其他单元索引保持不变。
 func (index *denseCompactIndex) replace(group int, contour packingContour) {
-	entry := denseCompactIndexEntry{packing: &packingIndex{dense: index.dense, cells: map[[3]int][]int{}}, low: placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, high: placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}}
+	entry := compactContourBounds(contour)
+	entry.packing = &packingIndex{dense: index.dense}
+	entry.packing.register(contour, 0, 0)
+	index.entries[group] = entry
+}
+
+// compactContourBounds 取本次实际姿态及净空的宽相位包络，包含旋转后伸出的端口柱。
+func compactContourBounds(contour packingContour) denseCompactIndexEntry {
+	entry := denseCompactIndexEntry{low: placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, high: placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}}
 	for _, shape := range contour.shapes {
 		entry.present = true
 		for axis := 0; axis < 3; axis++ {
@@ -32,16 +40,19 @@ func (index *denseCompactIndex) replace(group int, contour packingContour) {
 			entry.high[axis] = math.Max(entry.high[axis], shape.high[axis])
 		}
 	}
-	entry.packing.register(contour, 0, 0)
-	index.entries[group] = entry
+	return entry
 }
 
 // fits 职责：在其他组的原有空间桶内检查同一候选；使用：替代逐单元重建全厂索引；边界：只省略必不共享桶的组，不省略任何可能冲突形状。
 func (index *denseCompactIndex) fits(ctx context.Context, group int, contour packingContour, dx, dy float64) bool {
+	return index.fitsPose(ctx, group, index.entries[group], contour, dx, dy)
+}
+
+// fitsPose 只排除本单元，使用待放姿态的包络快速排除远组，再逐形状检查近邻。
+func (index *denseCompactIndex) fitsPose(ctx context.Context, group int, own denseCompactIndexEntry, contour packingContour, dx, dy float64) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	own := index.entries[group]
 	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
 	low, high := own.low.Add(delta), own.high.Add(delta)
 	for i, other := range index.entries {

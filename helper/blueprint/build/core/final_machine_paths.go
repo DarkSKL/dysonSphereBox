@@ -26,10 +26,10 @@ func finalMachineMaterialGraph(entities []*placed) map[*placed][]finalMaterialEd
 	}
 	for _, entity := range entities {
 		if surfaceIsBelt(entity.record.ItemID) {
-			if alive[entity.output] && (surfaceIsBelt(entity.output.record.ItemID) || entity.output.record.ItemID == 2020) {
+			if alive[entity.output] && (surfaceIsBelt(entity.output.record.ItemID) || entity.output.record.ItemID == 2020 || entity.output.record.ItemID == packedPiler && entity.record.OutputToSlot == 1) {
 				graph[entity] = append(graph[entity], finalMaterialEdge{target: entity.output})
 			}
-			if alive[entity.input] && entity.input.record.ItemID == 2020 {
+			if alive[entity.input] && (entity.input.record.ItemID == 2020 || entity.input.record.ItemID == packedPiler && entity.input.record.InputToSlot == 1 && entity.record.InputFromSlot == 0) {
 				graph[entity.input] = append(graph[entity.input], finalMaterialEdge{target: entity})
 			}
 		}
@@ -103,12 +103,20 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 					}
 					continue
 				}
+				if route.localCofeed && route.start == head {
+					found = true
+					continue
+				}
 				if !finalMaterialReaches(graph, route.end, head, item) {
 					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("产线%d物品%d的一条供料份额没有到达实际输入链", owner, item)}
 				}
 				found = true
 			}
 			if !input && route.from != nil && route.from.line == l {
+				if route.localCofeed && route.end == head {
+					found = true
+					continue
+				}
 				if !finalMaterialReaches(graph, head, route.start, item) {
 					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("产线%d物品%d的一条出货份额没有接到实际输出链", owner, item)}
 				}
@@ -135,6 +143,8 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 				found = found || finalMaterialReaches(graph, head, endpoint.link, item)
 			}
 		}
+	} else if b.policy.packedCollider {
+		return b.validatePackedColliderBoundary(head, item, input, graph)
 	} else {
 		for _, link := range b.stationLinks {
 			if link.owner == owner && link.item == item && link.output != input && link.head == head {

@@ -29,6 +29,10 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 	for i, p := range b.all {
 		indices[p] = i
 	}
+	packed, err := b.verifyStackFieldLinks(records, indices)
+	if err != nil {
+		return err
+	}
 	if err := b.validateStationLeftovers(ctx, indices, records); err != nil {
 		return err
 	}
@@ -66,7 +70,7 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 			}
 			continue
 		}
-		if link.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if link.rate > max(b.logistics.BeltCapacityPerMinute, packed[link].limit)+1e-6 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("产线 %d 物品 %d 的物流塔端口带 %.6f/min，超过带容量 %.6f/min", link.owner, link.item, link.rate, b.logistics.BeltCapacityPerMinute)}
 		}
 		if nodeID, ok := productionNodeIDs[link.owner]; ok {
@@ -107,7 +111,7 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 			}
 		}
 		laneBegin, portBegin := len(b.logistics.Lanes), len(b.logistics.ExternalPorts)
-		if err := appendStationFlowLanes(b.logistics, edge, usedSources, usedTargets, indices); err != nil {
+		if err := appendStationFlowLanes(b.logistics, edge, usedSources, usedTargets, indices, packed); err != nil {
 			return err
 		}
 		if err := b.applyStationLeftoverLanes(edge, usedSources, laneBegin, portBegin, indices); err != nil {
@@ -118,6 +122,9 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 		return err
 	}
 	b.stationLeftoverCheck()
+	if len(packed) > 0 {
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "station-stack-fields", Status: "passed", Message: fmt.Sprintf("%d个专用塔口的多列纯料带以真实科技场景、实际带级和逐机毛流证明货包容量。机出、供剂、其它塔口不借用额度", len(packed))})
+	}
 	b.logistics.Checks = append(b.logistics.Checks,
 		LogisticsCheck{RuleID: "station-topology", Status: "passed", Message: "规范流边已绑定具体物流塔物品槽、方向、端口和相连传送带；副产物流边逐项检查"},
 		LogisticsCheck{RuleID: "station-fleet", Status: "unverified", Message: "物流塔站间机队吞吐、外界供货/取货和游戏内持续运行未验证"},
@@ -172,7 +179,7 @@ func consumeStationLinks(edge quant.FlowEdge, links []*stationTransportLink, rem
 }
 
 // appendStationFlowLanes 将一条图边按供需两侧的具体路线份额切成实体端口 lane。
-func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sources, targets []stationLinkUse, indices map[*placed]int) error {
+func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sources, targets []stationLinkUse, indices map[*placed]int, packed map[*stationTransportLink]stackFieldProof) error {
 	if len(sources) == 0 && len(targets) == 0 {
 		return stationEdgeError(edge, "边没有可定位的生产塔端口")
 	}
@@ -218,13 +225,22 @@ func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sour
 			links = append(links, target.link)
 		}
 		capacity := summary.BeltCapacityPerMinute
+		buildingIndices := stationLinkBuildingIndices(links, indices)
+		if target != nil {
+			if proof, ok := packed[target.link]; ok {
+				if source == nil {
+					capacity = proof.limit
+				}
+				buildingIndices = appendStackFieldLaneBelts(buildingIndices, proof.belts)
+			}
+		}
 		if part > capacity+1e-6 {
 			return stationEdgeError(edge, "拆分后的单塔带流量超过所选带容量")
 		}
 		summary.Lanes = append(summary.Lanes, TransportLane{
 			EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
 			FlowKind: edge.FlowKind, RatePerMinute: part, CapacityPerMinute: capacity, Utilization: part / capacity,
-			BuildingIndices: stationLinkBuildingIndices(links, indices), InternalConnected: false,
+			BuildingIndices: buildingIndices, InternalConnected: false,
 		})
 		if edge.FlowKind != "internal" {
 			portUse := target

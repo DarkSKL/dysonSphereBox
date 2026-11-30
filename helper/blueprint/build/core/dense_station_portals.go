@@ -17,6 +17,7 @@ func (b *builder) prepareDenseStationPortalIndex(ctx context.Context, env *trans
 		return err
 	}
 	env.densePorts = index
+	index.integerEdges = newDenseIntegerEdgeCache(env.minimum, env.maximum)
 	makePending := func(point vector) *placed {
 		pending := &placed{a: point, record: blueprint.Building{ItemID: int16(2000 + b.setting.BeltLv)}}
 		index.addNode(pending)

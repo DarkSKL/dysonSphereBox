@@ -25,6 +25,10 @@ func (b *builder) coatSupply(lines []*line) error {
 		if len(l.coaters) == 0 {
 			continue
 		}
+		if b.installFoundryDose(l) {
+			created = true
+			continue
+		}
 		if l.coaterInput != nil {
 			continue
 		}

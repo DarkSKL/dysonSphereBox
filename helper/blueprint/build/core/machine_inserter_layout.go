@@ -13,16 +13,23 @@ import (
 // buildMachineInserterPort 职责：将同一物料的每根并联臂连接到不同真实机器槽；使用：基础机器行；边界：所有臂使用用户选定等级和同一物料带，不复制流量或借用其它物料的槽。
 func (b *builder) buildMachineInserterPort(machine *placed, belt []*placed, port machineInserterPort, conf geometry, machineIndex int, spacing, pre float64, output bool, filter int) error {
 	for _, slot := range port.slots {
+		beltPoint, err := b.machineBeltAnchor(belt, machineIndex, slot, spacing, conf.Start, pre)
+		if err != nil {
+			return err
+		}
+		b.addMachineInserterArm(machine, beltPoint, port, conf, slot, output, filter)
+	}
+	return nil
+}
+
+// addMachineInserterArm 把机器的一个实际槽连接到指定带节。半格和整格机列共用相同姿态及等级。
+func (b *builder) addMachineInserterArm(machine, beltPoint *placed, port machineInserterPort, conf geometry, slot int, output bool, filter int) *placed {
 		arm := b.make(2010+b.setting.InserterLv, 0, 0, 0)
 		arm.record.InputFromSlot = -1
 		arm.record.OutputToSlot = -1
 		arm.record.Parameters = []int32{int32(port.reach)}
 		arm.record.FilterID = int16(filter)
 		px := machine.a.x - conf.Left + float64(slot)*(1-conf.Outside) + conf.Outside
-		beltPoint, err := b.machineBeltAnchor(belt, machineIndex, slot, spacing, conf.Start, pre)
-		if err != nil {
-			return err
-		}
 		machinePoint := vector{px, machine.a.y - conf.Bottom + conf.Lack, 0}
 		outsidePoint := vector{px, machine.a.y - conf.Bottom - float64(port.reach), 0}
 		machineSlot := slot
@@ -45,12 +52,16 @@ func (b *builder) buildMachineInserterPort(machine *placed, belt []*placed, port
 				arm.record.Yaw, arm.record.Yaw2 = 180, 180
 			}
 		}
-	}
-	return nil
+	return arm
 }
 
 // validateLineMachineInserters 职责：独立从已创建臂、实际机器堆叠和物料带重建容量；使用：装配收尾与测试；边界：不把纯规划结果当作实体证据，最终槽位姿态和动态碰撞仍由统一规则核验。
 func validateLineMachineInserters(l *line, setting Setting) error {
+	return validateLineMachineInsertersWithDirect(l, setting, productionDirectPorts{})
+}
+
+// validateLineMachineInsertersWithDirect 把已核对的直接臂纳入同一逐机物料、槽位和容量规则。
+func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct productionDirectPorts) error {
 	rows := l.outputRows()
 	if len(l.inputs) != len(l.recipe.Items) || len(rows) != len(l.recipe.Results) || len(l.machines) == 0 {
 		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器端口缺少配方物料带或真实机器"}
@@ -72,7 +83,7 @@ func validateLineMachineInserters(l *line, setting Setting) error {
 	}
 	inputBelts := map[*placed]int{}
 	for index, row := range l.inputs {
-		if len(row) == 0 {
+		if len(row) == 0 && !direct.has(true, index) {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器端口缺少真实原料带"}
 		}
 		for _, belt := range row {
@@ -84,7 +95,7 @@ func validateLineMachineInserters(l *line, setting Setting) error {
 	}
 	outputBelts := map[*placed]int{}
 	for index, row := range rows {
-		if len(row) == 0 {
+		if len(row) == 0 && !direct.has(false, index) {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器端口缺少逐产物独立出货带"}
 		}
 		for _, belt := range row {
@@ -113,9 +124,14 @@ func validateLineMachineInserters(l *line, setting Setting) error {
 		if inputMachine && outputMachine || arm.record.ItemID != int16(2010+setting.InserterLv) || len(arm.record.Parameters) != 1 {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器分拣器方向、等级或跨度参数与所选设置不符"}
 		}
+		var isDirect bool
 		machine, slot, port := arm.output, arm.record.OutputToSlot, 0
 		if inputMachine {
 			index, exists := outputBelts[arm.output]
+			if !exists {
+				index, isDirect = direct.outputs[arm]
+				exists = isDirect && len(rows[index]) == 0
+			}
 			machine, slot, port = arm.input, arm.record.InputFromSlot, len(l.inputs)+index
 			if !exists || len(rows) > 1 && arm.record.FilterID != int16(l.recipe.Results[index]) || len(rows) == 1 && arm.record.FilterID != 0 && arm.record.FilterID != int16(l.recipe.Results[index]) {
 				return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器出货分拣器没有连接本行实际出货带"}
@@ -123,6 +139,10 @@ func validateLineMachineInserters(l *line, setting Setting) error {
 		} else {
 			var exists bool
 			port, exists = inputBelts[arm.input]
+			if !exists {
+				port, isDirect = direct.inputs[arm]
+				exists = isDirect && len(l.inputs[port]) == 0
+			}
 			if !exists || arm.record.FilterID != 0 && arm.record.FilterID != int16(l.recipe.Items[port]) {
 				return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器原料分拣器连接了错误物料带或过滤物品"}
 			}
@@ -137,7 +157,8 @@ func validateLineMachineInserters(l *line, setting Setting) error {
 			observedReach = int(arm.nativeInserterSpan)
 		}
 		heightAllowed := arm.nativeInserterSpan > 0 || math.Abs(arm.a.z-arm.b.z) <= 1e-6 || l.referenceLowTracks && arm.densityPattern == "reference-low-arm" && math.Abs(arm.a.z-arm.b.z) <= .51
-		if reach != observedReach || reach < 1 || reach > 3 || !heightAllowed {
+		// 双建筑端跨度由公共世界几何规则在端点修正后复核，含游戏的 0.3 格修正。
+		if !isDirect && reach != observedReach || reach < 1 || reach > 3 || !heightAllowed {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器分拣器跨度参数与实际端点不一致"}
 		}
 		capacities[machine][port] += inserterCapacityPerMinute(setting.InserterLv, reach)

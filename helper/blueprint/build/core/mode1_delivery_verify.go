@@ -70,7 +70,11 @@ func (b *builder) validateMode1Deliveries() error {
 		for _, input := range p.inputs {
 			// 普通投影与原生球面都保留真实高度；二、三层入口不能被误当作地面交付占位。
 			sameHeight := math.Abs(input.a.z-g.end.a.z) < 1e-5
-			if !alive[input] || input == g.end || math.Abs(input.a.x-g.end.a.x) > 1e-5 || sameHeight && math.Abs(input.a.y-g.end.a.y) < 2-1e-5 {
+			clearance := 2.
+			if input.output != nil && input.output.a.x > input.a.x && math.Abs(input.output.a.y-input.a.y) < 1e-5 && math.Abs(input.output.a.z-input.a.z) < 1e-5 {
+				clearance = b.lineBoundaryPitch()
+			}
+			if !alive[input] || input == g.end || math.Abs(input.a.x-g.end.a.x) > 1e-5 || sameHeight && math.Abs(input.a.y-g.end.a.y) < clearance-1e-5 {
 				return fail("交付口没有与原料入口保持独立同侧边界")
 			}
 		}

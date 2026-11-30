@@ -53,7 +53,8 @@ func PlanMinimumInputTransport(ctx context.Context, production *ProductionInputF
 	if production == nil || production.fingerprint == "" || production.facts == nil || production.facts.dataset == nil || capacity == nil || capacity.fingerprint == "" || capacity.productionID != production.fingerprint {
 		return nil, inputStageError("最低运输档位缺少同版本生产容量证明")
 	}
-	setting, err := upgradeProductionTransport(ctx, production.request.Plan, production.facts.dataset, production.request.Setting)
+	setting, err := upgradeProductionTransport(ctx, production.request.Plan, production.facts.dataset, production.request.Setting,
+		mallStarterEligible(production.request, production.policy))
 	if err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
@@ -116,20 +117,33 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
+		deferred := false
 		if err := validateMachineInserterCapacity(p, recipe, plan.request.Setting); err != nil {
-			return nil, inputStageCause(ctx, err)
+			_, capacity := transportUpgradeNeeds(err)
+			if !capacity || !mallStarterEligible(plan.request, plan.policy) || !mallStarterSlotBound(p, recipe, plan.request.Setting.InserterLv) {
+				return nil, inputStageCause(ctx, err)
+			}
+			deferred = true
 		}
 		counts, err := lineCounts(p, recipe, plan.request.Setting, plan.dataset.ByID[p.MachineID].Speed)
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
-		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: append([]int(nil), counts...)})
+		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: append([]int(nil), counts...), RequiresParallelPorts: deferred})
 	}
-	identity, err := makeInputStageIdentity(ctx, "transport-capacity-validation", observations, plan.fingerprint)
+	stationBanks := planStationBankInputs(plan.request, plan.dataset)
+	var facts any = observations
+	if stationBanks.rows > 0 {
+		facts = struct {
+			Ordinary []transportCapacityObservation
+			Station  [4]int
+		}{observations, stationBanks.counts}
+	}
+	identity, err := makeInputStageIdentity(ctx, "transport-capacity-validation", facts, plan.fingerprint)
 	if err != nil {
 		return nil, err
 	}
-	return &TransportCapacityValidation{inputStageIdentity: identity, planID: plan.fingerprint, observations: observations}, nil
+	return &TransportCapacityValidation{inputStageIdentity: identity, planID: plan.fingerprint, observations: observations, stationBanks: stationBanks}, nil
 }
 
 // EstimateInputWorkload 职责：按明确档位估计机器与中转缓存模块工作量；使用：原生选择前的独立预算步骤；边界：不签发容量证明，不替代真实几何或改变产量。

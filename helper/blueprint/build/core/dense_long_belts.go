@@ -71,18 +71,23 @@ func denseLongBeltAxis(a, c vector) (axis int, direction float64) {
 
 // compactDenseLongRoute 职责：减少自由直段的带节点并复核整条接线；使用：所有密铺公共路由；边界：输入不含源、含目标，原实体及已建立尾链不移动，已有端口连接许可跳数保持不变。
 func (env *transportEnvironment) compactDenseLongRoute(points []vector, source, target *placed, longitudeFactors ...float64) ([]vector, int) {
-	if env.densePorts == nil || source == nil || target == nil || len(points) < 9 {
-		return points, 0
-	}
-	full := append([]vector{source.a}, points...)
 	longitudeFactor := 1.
 	if len(longitudeFactors) > 0 {
 		longitudeFactor = longitudeFactors[0]
 	}
-	endLimit := len(full) - 4
-	result := append([]vector(nil), full[:4]...)
+	return env.compactDenseLongRouteWithGuard(points, source, target, 3, longitudeFactor)
+}
+
+// compactDenseLongRouteWithGuard 保留两端指定节数以及原始物料接口，复核每次重采样后的实际净空。
+func (env *transportEnvironment) compactDenseLongRouteWithGuard(points []vector, source, target *placed, guard int, longitudeFactor float64) ([]vector, int) {
+	if env.densePorts == nil || source == nil || target == nil || len(points) < 2*guard+3 {
+		return points, 0
+	}
+	full := append([]vector{source.a}, points...)
+	endLimit := len(full) - guard - 1
+	result := append([]vector(nil), full[:guard+1]...)
 	changes := []denseLongBeltChange{}
-	for start := 3; start < endLimit; {
+	for start := guard; start < endLimit; {
 		end := start + 1
 		axis, direction := denseLongBeltAxis(full[start], full[end])
 		if axis >= 0 {

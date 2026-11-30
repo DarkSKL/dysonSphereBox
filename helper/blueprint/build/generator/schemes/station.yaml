@@ -28,29 +28,75 @@ subflows:
           standardRowSpans: {$input: standardRowSpans}
           standardRowPacking: {$input: standardRowPacking}
           warperStock: {$param: warperStock}
+  complete-attempt:
+    inputs:
+      index: {type: integer, required: true}
+    flow:
+      - id: solve
+        tool: station.assemble@1
+        with: {index: {$input: index}}
+      - id: finalize-geometry
+        call: geometry/finalize
+      - id: validate
+        call: rules/validate
   attempts:
     flow:
       - id: station-window
         tool: station.window@1
       - id: station-attempts
         candidates:
-          # 按完整塔布局比较，包含验收分档、真实塔数、形状和线路代价。
-          comparator: layout
-          # 主搜索的并发上限（计算槽）。实际值还受任务并发和预览协议限制。
-          parallel: 10
-          # 首个验证成功的结果出现后继续寻找更好布局的时间（毫秒）。0 表示沿用上层截止。
-          settleMs: 5000
-          items: {$state: station.candidates}
+          selection: first
+          parallel: 1
+          items: {$state: station.trial-sets}
           inputs:
-            index: {type: integer, required: true}
+            kind: {type: string, required: true}
+            window: {type: string, required: true}
           flow:
-            - id: solve
-              tool: station.assemble@1
-              with: {index: {$input: index}}
-            - id: finalize-geometry
-              call: geometry/finalize
-            - id: validate
-              call: rules/validate
+            - id: select-layout-set
+              tool: station.select-layout-set@1
+              with: {kind: {$input: kind}, window: {$input: window}}
+            - id: candidate-window
+              switch:
+                value: {$input: window}
+                cases:
+                  finite:
+                    - id: finite-layouts
+                      candidates:
+                        comparator: layout
+                        # 在单纬带尝试截止前，交回已经通过终检的最佳布局。
+                        reserveMs: 1500
+                        timeoutFailure: optimization-deadline
+                        parallel: 10
+                        items: {$state: station.candidates}
+                        inputs:
+                          index: {type: integer, required: true}
+                        flow:
+                          - id: attempt
+                            call: complete-attempt
+                            with: {index: {$input: index}}
+                otherwise:
+                  - id: candidates-in-set
+                    candidates:
+                      comparator: layout
+                      reserveMs: 1500
+                      timeoutFailure: optimization-deadline
+                      parallel: 10
+                      settleMs: 5000
+                      items: {$state: station.candidates}
+                      inputs:
+                        index: {type: integer, required: true}
+                      flow:
+                        - id: attempt
+                          call: complete-attempt
+                          with: {index: {$input: index}}
+            - id: accept-production-cell
+              switch:
+                value: {$input: kind}
+                cases:
+                  general: []
+                otherwise:
+                  - id: check-cell-shape
+                    tool: factory.check-candidate-shape@1
       - id: prepare-refinement
         tool: station.prepare-refinement@1
         # 允许从已选布局生成邻近端口精修规格。关闭后仍可使用已通过验证的基线。
@@ -61,7 +107,7 @@ subflows:
           comparator: station-refinement
           includeCurrent: true
           # 在父截止前给后续汇合和编码预留的毫秒数。剩余时间越少，可用于精修的时间越短。
-          reserveMs: 20000
+          reserveMs: 1500
           parallel: 1
           # 串行精修组的局部时限（毫秒），还受上方预留时间限制。timeoutFailure 给局部超时指定可识别的失败码。
           timeoutMs: 15000

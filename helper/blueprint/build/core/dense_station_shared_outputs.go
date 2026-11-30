@@ -52,11 +52,15 @@ func (b *builder) stationOutputMaximum(route *transportRoute) (float64, error) {
 // 逻辑流：1. 保留内部路线及原料入口 => 2. 对外输出按不同来源累计满负荷 => 3. 以独立代表登记塔口，保留每个真实生产者供后续寻路。
 func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transportRoute, error) {
 	enabled, _ := ctx.Value(denseStationSharedOutputsKey{}).(bool)
-	if !enabled {
+	// 普通试验只复用联产余料的独立同物品出口，保留成品与既有显式共享候选。
+	byproductOnly := !enabled && b.policy != nil && b.policy.density == densityStandard && b.policy.sharedSupply
+	if !enabled && !byproductOnly {
 		return b.transportRoutes, nil
 	}
 	plan := &denseStationOutputPlan{byRoute: map[*transportRoute]*denseStationOutputGroup{}, byRepresentative: map[*transportRoute]*denseStationOutputGroup{}}
 	result := make([]*transportRoute, 0, len(b.transportRoutes))
+	cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int)
+	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
 	merged := false
 	for _, route := range b.transportRoutes {
 		if err := ctx.Err(); err != nil {
@@ -66,15 +70,29 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 			result = append(result, route)
 			continue
 		}
+		if byproductOnly && (route.edge.FlowKind != "leftover" || !coupledProductionSource(route)) {
+			result = append(result, route)
+			continue
+		}
 		if plan.byRoute[route] != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: "共享出口重复登记同一规范份额"}
 		}
 		maximum, err := b.stationOutputMaximum(route)
 		if err != nil {
+			if byproductOnly {
+				result = append(result, route)
+				continue
+			}
 			return nil, err
 		}
 		var selected *denseStationOutputGroup
 		for _, group := range plan.groups {
+			if regions != nil && regions[route.from] != regions[group.representative.from] {
+				continue
+			}
+			if cells != nil && cells[route.from]/2 != cells[group.representative.from]/2 {
+				continue
+			}
 			extra := maximum
 			if group.sources[route.from] {
 				extra = 0
@@ -104,6 +122,9 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 		plan.byRoute[route] = selected
 	}
 	if !merged {
+		if byproductOnly || regions != nil {
+			return b.transportRoutes, nil
+		}
 		return nil, &blueprint.Error{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "当前出口没有可合并的同物品带，保留既有候选"}
 	}
 	b.denseStationOutputs = plan

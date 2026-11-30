@@ -155,7 +155,9 @@ func (b *builder) prepareByproductPriorityInputs(ctx context.Context, units []de
 func (b *builder) byproductPriorityRoutes() []*transportRoute {
 	out := make([]*transportRoute, 0, len(b.byproductInputs))
 	for _, group := range b.byproductInputs {
-		out = append(out, group.feed)
+		if !group.feed.placedJoin {
+			out = append(out, group.feed)
+		}
 	}
 	return out
 }

@@ -15,6 +15,10 @@ import (
 
 // transportRow 职责：保存一组机器与其明确物料端口；使用：流量分配和装配；边界：同一量化产线可以拆行但不复制机器。
 type transportRow struct {
+	nativeRatio     bool
+	supplyPartition exactSupplyPartition
+	// priorityPartitionItem 冻结明确整机分段候选的物料声明；零保留每行实际来源校验。
+	priorityPartitionItem int
 	// quarterTurns 职责：记录局部端口随全场排布的四分之一转；使用：路由入口方向；边界：普通布局为零。
 	quarterTurns int
 	owner, count int
@@ -27,7 +31,9 @@ type transportRow struct {
 	inputStubs map[int][]*placed
 	// sprayInput/sprayStub 职责：保留供剂用途的独立真实入口；使用：同item同时为配方原料和喷涂剂；边界：不能覆盖inputs中的机器原料头。
 	sprayInput *placed
-	sprayStub  []*placed
+	// sharedDoseInput 指向其它单元保留的真实剂口，未参与本行轮廓。
+	sharedDoseInput *placed
+	sprayStub       []*placed
 	// recycles 职责：登记本行独立物品的优先回流结构；使用：毛流容量、路由与机器出口追踪；边界：不属于规范净流边。
 	recycles []*machineRecycle
 	// buffers 职责：登记逐净产物的实际中转设施；使用：输出源及全链核验；边界：回流先于缓存，不缓存机器催化剂毛流。
@@ -38,18 +44,39 @@ type transportRow struct {
 
 // transportRoute 职责：在重排期间保留规范 lane 与真实指针；使用：装配、路由和最终编号；边界：不以建筑位置反推物品。
 type transportRoute struct {
+	// mallPortBand 和 mallGrossRate 来自局部逐机端口规划。最终载荷由真实路线和可信配方独立重算。
+	mallPortBand  [2]uint8
+	mallGrossRate [2]float64
+	// residualFeedCapacity 保存多条直递链共用的补量炉原料臂单机毛流。规范边只登记实际计划份额。
+	residualFeedCapacity float64
+	// stationStackInput 在专用塔口与实际取料端接通时登记，件数和货包数由最终实体复算。
+	stationStackInput bool
+	// localCofeed 的生产和消费机器直接接到同一条同料轨，负载按沿带真实投取顺序计算。
+	localCofeed bool
+	// placedJoin 表示共享消费轨已在同一刚体内直接接好，仍参与真实链、货物流量与编码校验。
+	placedJoin bool
+	// directArms 仅登记内部机对机边，顺序对应生产行中逐列的一对实体。
+	directArms []*placed
+	// terminalSeam 保存需独立比较源宿额定能力的单机直递声明。
+	terminalSeam bool
+	// machineEnds 引用本路线两侧真实机器臂；机对机用同一实体，外部边在相应侧为空。
+	machineEnds [2]*placed
 	// placementWeight 职责：设置位置搜索的软关联权重；使用：缓存优先靠近原生产端；边界：零表示一，不改变物料流量或实际线路代价。
 	placementWeight float64
 	// entryDirection 职责：记录外供入口朝向工厂的第一步；使用：密铺四侧边界；边界：零值兼容原西侧入口。
 	entryDirection vector
 	// inputRole 职责：标识消费者实际用途；使用：同物品两路净流分配与最终连通证明；边界：不改变规范edge ID或总额。
 	inputRole productionInputRole
-	edge      quant.FlowEdge
-	rate      float64
-	paired    bool
-	from, to  *transportRow
-	filters   []*placed
-	path      []*placed
+	// trunkContinuation 使用逐侧取之后的主带余流，终检须重建源轨、所有侧取及末路的真实连接。
+	trunkContinuation bool
+	// foundryOverflow 从主生产排全部取料点之后的真实带尾开始接余量。
+	foundryOverflow bool
+	edge            quant.FlowEdge
+	rate            float64
+	paired          bool
+	from, to        *transportRow
+	filters         []*placed
+	path            []*placed
 	// sharedPath 职责：记录同一产物各份额在分支前共用的干线；使用：聚合共享带容量；边界：不同产物不共用机器输出带，也不作为单条lane的端到端路径。
 	sharedPath []*placed
 	start, end *placed
@@ -77,6 +104,10 @@ func newLogisticsSummary(graph quant.FlowGraph, setting Setting) *LogisticsSumma
 // planTransportRows 职责：按统一容量拆机器行并把每条供需边分配给实际行；使用：mode 1；边界：保留所有边、循环和副产物，不静默补供或减量。
 func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *quant.Dataset) ([]*transportRow, error) {
 	rows := []*transportRow{}
+	wide, wideband := ctx.Value(widebandRailsKey{}).(widebandRailsPlan)
+	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
+		wide, wideband = widebandRailsPlan{regions: plan.regions, rowLimit: b.setting.MaxMachineInALine}, true
+	}
 	verified := b.verifiedRowSource(ctx, req, dataset)
 	for _, owner := range b.flowGraph.ProductionOrder {
 		if ctx.Err() != nil {
@@ -116,11 +147,26 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			return nil, err
 		}
 		capacityFill := b.denseCapacityFill && b.denseSpatial && req.Mode == 1 && req.Density == densityDense && b.policy != nil && b.policy.mode == 1
-		counts, err := layoutLineCountsWithStrategy(p, r, b.setting, dataset.ByID[p.MachineID].Speed, req.Density, capacityFill)
+		rowDensity := req.Density
+		if b.policy != nil && b.policy.groundRowGeometry {
+			rowDensity = densityStandard
+		}
+		if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
+			for _, count := range plan.flatCounts(owner) {
+				rows = append(rows, &transportRow{owner: owner, count: count, info: p, recipe: r, inputs: map[int]*placed{}, inputStubs: map[int][]*placed{}})
+			}
+			continue
+		}
+		counts, err := b.connectedCapacityGroups(p, r, dataset.ByID[p.MachineID].Speed, rowDensity, capacityFill)
 		if err != nil {
 			return nil, err
 		}
-		if b.denseSpatial && b.denseMaxSpan > 0 {
+		if wideband {
+			counts, err = b.widebandRowCounts(p, r, wide)
+			if err != nil {
+				return nil, err
+			}
+		} else if b.denseSpatial && b.denseMaxSpan > 0 {
 			counts, err = b.layoutSpatialRows(p, r, counts, b.denseMaxSpan)
 			if err != nil {
 				return nil, err
@@ -135,9 +181,58 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			rows = append(rows, row)
 		}
 	}
+	if layout, ok := ctx.Value(casimirLayoutKey{}).(casimirLayout); ok && layout.kind == casimirDirect {
+		count, _ := ctx.Value(refineryCellsKey{}).(int)
+		var err error
+		rows, err = b.casimirDirectRows(rows, layout, count)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cellCount, _ := ctx.Value(refineryCellsKey{}).(int); cellCount > 1 {
+		rows = refineryCellRows(rows, cellCount)
+	}
+	if tight, _ := ctx.Value(refineryCellsTightKey{}).(bool); tight && !wideband {
+		count, _ := ctx.Value(refineryCellsKey{}).(int)
+		rows = b.balancedRefineryCellPairRows(rows, count)
+	}
+	rows = b.alignRefineryPairRows(rows)
+	if tracks, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok && tracks.regions > 1 {
+		regions := tracks.regions
+		var partitioned bool
+		rows, partitioned = b.partitionExactSupply(rows, regions)
+		if layout, ok := ctx.Value(casimirLayoutKey{}).(casimirLayout); partitioned && ok && layout.kind == casimirDirect {
+			var err error
+			rows, err = b.casimirDirectRows(rows, layout, regions)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	priority, _ := ctx.Value(priorityFactoryKey{}).([]priorityAllocation)
+	rows = splitPriorityFactoryRows(rows, priority)
 	allocations, err := b.allocateTransportRows(ctx, req, dataset, rows)
 	if err != nil {
 		return nil, err
+	}
+	if req.Mode >= 3 && !wideband && len(priority) == 0 && ctx.Value(quadrantPlanKey{}) == nil {
+		if aligned := splitSharedOutputRows(rows, allocations, req, b.flowGraph); aligned != nil {
+			rows = aligned
+			allocations, err = b.allocateTransportRows(ctx, req, dataset, rows)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := verifyPriorityFactoryAllocation(b.flowGraph, rows, allocations, priority); err != nil {
+		return nil, err
+	}
+	for _, plan := range priority {
+		for _, row := range rows {
+			if row.owner == plan.owner {
+				row.priorityPartitionItem = plan.item
+			}
+		}
 	}
 	for _, part := range allocations {
 		route := &transportRoute{edge: b.flowGraph.Edges[part.edge], rate: part.rate, inputRole: part.role}
@@ -150,7 +245,16 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 		}
 		b.transportRoutes = append(b.transportRoutes, route)
 	}
+	if ratio, _ := ctx.Value(nativeOutputRatioKey{}).(bool); ratio {
+		if err := b.planNativeRatioRoutes(rows); err != nil {
+			return nil, err
+		}
+	}
+	canonical := b.transportRoutes
 	if err := b.planDenseMaterialNetworks(ctx, rows); err != nil {
+		return nil, err
+	}
+	if err := verifyExactSupplyPartitions(b.denseMaterialNetworks, canonical); err != nil {
 		return nil, err
 	}
 	return rows, nil

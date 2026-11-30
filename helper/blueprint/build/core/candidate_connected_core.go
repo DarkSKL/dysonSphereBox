@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 
+	"DysonSphereBox/helper/blueprint/build/contract"
 	mode1common "DysonSphereBox/helper/blueprint/build/planning/connected"
 )
 
@@ -33,6 +34,9 @@ type ConnectedObjectiveBound struct {
 
 // ConnectedCandidateSpec 职责：描述一个完整且可解释的直连空间策略；使用：单次求解；边界：只包含值，不持有实体、胜者或调度回调。
 type ConnectedCandidateSpec struct {
+	MallCells MallCellSpec `json:"mallCells"`
+	// MachineDirect 指定小型单机制造组的拓扑、偏好和位置种子；空值沿用普通行。
+	MachineDirect *MachineDirectSpec `json:"machineDirect,omitempty"`
 	// SpatialRows 职责：启用共同的独立短行装箱；使用：普通模式近方形候选；边界：物理间距仍由原密度策略决定。
 	SpatialRows bool `json:"spatialRows"`
 	// ObjectiveBound 职责：保存当前步骤的明确剪枝界；使用：可选安全剪枝；边界：不从全局胜者读取。
@@ -286,6 +290,20 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		return nil, err
 	}
 	specs := make([]ConnectedCandidateSpec, 0, len(planned)*len(options.InputGroups))
+	if !input.policy.separateBelts && machineDirectEligible(input.request) {
+		if probe, err := input.newAssembly(ctx, nil); err == nil {
+			for _, seed := range probe.enumerateMachineDirect(ctx, input.request, input.dataset) {
+				specs = append(specs, ConnectedCandidateSpec{MachineDirect: &seed})
+			}
+		}
+	}
+	if mallCellsEligible(input) {
+		cells := mallRatioCandidates(input)
+		for _, cell := range mallCellCandidates(input.request.Plan.MachineCount) {
+			cells = append(cells, ConnectedCandidateSpec{MallCells: cell})
+		}
+		specs = append(cells, specs...)
+	}
 	seenGroups := map[ConnectedInputGroup]bool{}
 	for _, group := range options.InputGroups {
 		if seenGroups[group] {
@@ -309,7 +327,7 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if spec.Limit <= 0 || math.IsNaN(spec.Limit) || math.IsInf(spec.Limit, 0) {
+	if spec.MallCells.MachinesPerCell == 0 && spec.MachineDirect == nil && (spec.Limit <= 0 || math.IsNaN(spec.Limit) || math.IsInf(spec.Limit, 0)) {
 		return nil, fmt.Errorf("直连候选高度必须为有限正数")
 	}
 	if spec.DenseSpan < 0 || math.IsNaN(spec.DenseSpan) || math.IsInf(spec.DenseSpan, 0) || spec.DenseOrder < 0 || spec.DenseOrder > 3 || spec.StreetRotation < 0 || spec.StreetRotation > 3 || spec.StreetGroupLimit != 0 && spec.StreetGroupLimit != 2 && spec.StreetGroupLimit != -1 {
@@ -327,6 +345,25 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	candidate, err := input.newAssembly(ctx, preview)
 	if err != nil {
 		return nil, err
+	}
+	if spec.MallCells.MachinesPerCell > 0 {
+		candidate.beginPreview()
+		if err := candidate.assembleMallCells(ctx, input, contract.StationConfig{}, spec.MallCells); err != nil {
+			candidate.rollbackPreview()
+			return candidate, &ConnectedPreparationError{Cause: err}
+		}
+		return candidate, nil
+	}
+	if spec.MachineDirect != nil {
+		if input.policy.separateBelts {
+			return nil, fmt.Errorf("单机直递候选参数无效")
+		}
+		candidate.beginPreview()
+		if err := candidate.assembleMachineDirect(ctx, input.request, input.dataset, *spec.MachineDirect); err != nil {
+			candidate.rollbackPreview()
+			return candidate, &ConnectedPreparationError{Cause: err}
+		}
+		return candidate, nil
 	}
 	if spec.ObjectiveBound.Enabled {
 		objective := spec.ObjectiveBound.Metrics

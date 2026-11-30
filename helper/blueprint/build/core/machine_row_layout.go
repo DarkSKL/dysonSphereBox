@@ -10,8 +10,8 @@ import (
 
 // layoutSpatialRows 职责：使用实际获选局部模板的重复节距细分容量组；使用：直连、配送和塔候选；边界：各原单带组独立守恒，不改变产线总数或带速。
 func (b *builder) layoutSpatialRows(p quant.Production, r quant.Recipe, counts []int, maxSpan float64) ([]int, error) {
-	if b.policy != nil && b.policy.density == densityStandard {
-		return singleRowCounts(p, r, b.setting, counts, maxSpan)
+	if b.policy.usesGroundRows() {
+		return standardRowCounts(p, r, b.setting, counts, maxSpan, b.policy)
 	}
 	if b.generationCtx != nil && !referenceLowRecipe(p, r) {
 		if shortSpan, _ := b.generationCtx.Value(denseSpatialHolesKey{}).(float64); shortSpan > 0 {

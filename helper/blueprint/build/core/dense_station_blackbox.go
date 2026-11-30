@@ -21,12 +21,63 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 	policy.connectedRows = connectedRowsCapabilities{prepareConnectedSelfSpray: true}
 	policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true}
 	policy.records = recordStationBlackbox
+	if spec.NativeOutputRatios || req.Density==densityDense && (spec.Kind==refineryFactoryKind || spec.Kind==refineryCellsKind || spec.Kind==priorityFactoryKind || spec.HubModules || spec.SprayStreets) {
+		policy.groundRowGeometry=true
+		if spec.HubModules || spec.SprayStreets {policy.sharedSupply=true}
+		ctx=context.WithValue(ctx,denseGroundTracksKey{},true)
+		candidate.generationCtx=ctx
+	}
+	policy.sprayStreets = spec.SprayStreets || spec.HubProductionStreet
+	policy.foldProductionRows = spec.FoldProductionRows || spec.CasimirLayout == casimirDirect
+	if spec.SprayStreets {
+		policy.neighborPacking = true
+	}
+	policy.branchChains = spec.BranchChains
+	policy.contourPacking = spec.ContourPacking
+	policy.halfOffsetRack = spec.HalfOffsetRack
+	if spec.HubModules {
+		policy.neighborPacking = true
+		policy.logistics.reportSharedPath = true
+	}
+	if spec.ContourPacking {
+		policy.neighborPacking = true
+		policy.groundRowGeometry, policy.sharedSupply = true, true
+	}
+	if spec.BranchChains {
+		policy.logistics.reportSharedPath = true
+		policy.neighborPacking = true
+	}
+	if spec.WidebandRails {
+		// 公开独立带分支仍用原策略。只有此规格允许同一非回流物料串供；
+		// 回油和双源油继续受原独立轨和优先门约束。
+		policy.separateBelts, policy.sharedSupply, policy.neighborPacking = false, true, true
+		policy.logistics.reportSharedPath = true
+	}
+	if spec.CasimirTracks {
+		policy.separateBelts,policy.sharedSupply,policy.neighborPacking=false,true,true
+		policy.sprayStreets,policy.logistics.reportSharedPath=true,true
+		candidate.setting.ChemicalOtherSpace=max(1,candidate.setting.ChemicalOtherSpace)
+		candidate.directBoundaryAttach=candidate.attachDenseStationSprayExits
+		candidate.directBoundaryCommit=candidate.commitDenseStationSprayNetwork
+	}
 	policy.connectedSurfaceAnchor = true
 	candidate.policy = &policy
 	candidate.denseSpatial, candidate.connectedCompactBelts, candidate.connectedGlobalPower = true, true, true
 	candidate.denseSpatialOrder, candidate.denseMaxSpan, candidate.denseRefine = spec.Order, spec.MaxSpan, spec.Refine
 	candidate.denseStreetCandidate, candidate.denseStreetRotation, candidate.denseStreetGroupLimit = spec.Street, spec.Rotation, spec.Groups
 	candidate.denseLatitudeSpan = spec.LatitudeSpan
+	policy.foundryCompactCore = usesFoundryCore(ctx)
+	if spec.Quadrants {
+		policy.groundRowGeometry=true
+		ctx=context.WithValue(ctx,denseGroundTracksKey{},true)
+		candidate.generationCtx=ctx
+		policy.sprayStreets = true
+		policy.sharedSupply = false
+		policy.neighborPacking = false
+		ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, false)
+		candidate.directBoundaryAttach = candidate.attachDenseStationSprayExits
+		candidate.directBoundaryCommit = candidate.commitDenseStationSprayNetwork
+	}
 	if spec.MaterialOrder {
 		candidate.denseUnitOrder = func(ctx context.Context, units []denseSpatialUnit) ([]denseSpatialUnit, error) {
 			return candidate.denseStationMaterialUnitOrder(ctx, units, spec.ConsumerFirst)
@@ -34,8 +85,23 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		candidate.directBoundaryAttach = candidate.attachDenseStationSprayExits
 		candidate.directBoundaryCommit = candidate.commitDenseStationSprayNetwork
 	}
+
 	candidate.directBoundaryUnits = func(ctx context.Context, rows []*transportRow) ([]denseSpatialUnit, error) {
-		if spec.MaterialNetworks {
+		if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
+			if active,reverse:=foundationTracks(ctx);active {
+                candidate.orderFoundationDose(plan,rows,reverse)
+            } else if compactFoundryDose(ctx) {
+				candidate.orderFoundryDose(plan,rows)
+			} else {candidate.orderQuadrantSupply(plan, rows)}
+			ctx = context.WithValue(ctx, quadrantOutputPairsKey{}, plan.quadrantRows(rows))
+		}
+		if plan,ok:=ctx.Value(casimirTracksKey{}).(casimirTracksPlan);ok {
+			regions,valid:=casimirSupplyRegions(rows,plan.regions)
+			if !valid{return nil,refineryPairError("供剂串接没有实际区域归属")}
+			ctx=context.WithValue(ctx,casimirRowRegionsKey{},regions)
+			ctx=context.WithValue(ctx,denseStationSharedOutputsKey{},true)
+		}
+		if spec.MaterialNetworks || spec.Quadrants || spec.CasimirTracks {
 			if err := candidate.prepareDenseStationSprayNetwork(ctx); err != nil {
 				return nil, err
 			}
@@ -96,14 +162,26 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 			stock.tower.record.Parameters[192+slot*4] = 0
 			stock.tower.record.Parameters[193+slot*4] = 0
 		}
+		// 均匀保留实际使用的塔口。邻接候选只改变带口与生产行的配对。
+		slots := []int{10, 1, 7, 4, 9, 0, 6, 3, 11, 2, 8, 5}
+		if b.policy.contourPacking {
+			// 独立塔可整体转向机组，少量接口先占同一面，给另外三面留出可用机位。
+			slots = []int{10, 9, 11, 1, 2, 0, 7, 6, 8, 4, 3, 5}
+		}
+		zone, _ := ctx.Value(densityLatitudeKey{}).(string)
+		if selection, ok := densityLatitudeSelectionFor(zone); ok && selection.tier == 5 {
+			slots = []int{10, 4, 9, 5, 11, 3, 1, 7, 0, 6, 2, 8}
+		}
+		refine, _ := ctx.Value(stationInputAssignmentKey{}).(bool)
+		if b.policy.density == densityStandard && b.policy.neighborPacking && refine {
+			slots = affinityStationBoundarySlots(slots, stock.routes, plan.routes)
+		}
+		if cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int); cells != nil {
+			slots = quadrantDeliverySlots(slots, stock.routes, plan.routes, cells)
+		}
 		for port, index := range stock.routes {
 			route := plan.routes[index]
 			output := route.to == nil
-			// 均匀使用四边以避免所有外部物料堵在单侧；实际路线仍按真实端点求解。
-			slots := []int{10, 1, 7, 4, 9, 0, 6, 3, 11, 2, 8, 5}
-			if selection, ok := densityLatitudeSelectionFor(func() string { zone, _ := ctx.Value(densityLatitudeKey{}).(string); return zone }()); ok && selection.tier == 5 {
-				slots = []int{10, 4, 9, 5, 11, 3, 1, 7, 0, 6, 2, 8}
-			}
 			slot := slots[port]
 			points := append([]vector{denseStationOuter(stock.tower.a, slot)}, denseStationInner(stock.tower.a, slot)...)
 			belts := b.byPath(points)
@@ -162,6 +240,10 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 	for i, p := range b.all {
 		indices[p] = i
 	}
+	stacked, err := b.proveStationStackInputs(records)
+	if err != nil {
+		return err
+	}
 	byHead := map[*placed]*stationTransportLink{}
 	usedSlots := map[[2]int]bool{}
 	for i := range b.stationLinks {
@@ -169,7 +251,7 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "黑盒塔边界核验已取消"}
 		}
-		if link.sprayRecycle != nil || !finitePositive(link.rate) || link.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if link.sprayRecycle != nil || !finitePositive(link.rate) || link.rate > max(b.logistics.BeltCapacityPerMinute, stacked.headCapacity[link.head])+1e-6 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "黑盒边界不是有效独立净流带"}
 		}
 		for _, p := range append(append([]*placed{}, link.path...), link.head, link.tower, link.belt) {
@@ -218,6 +300,12 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 		}
 		output := route.to == nil
 		head := route.start
+		// 过滤主干的规范路线从机器支路开始。塔口仍以物理供给及完整滤臂支路证明。
+		if !output && b.denseMaterialNetworks != nil {
+			if binding, ok := b.denseMaterialNetworks.bindings[route]; ok && binding.group != nil && binding.group.tapped && binding.source != nil {
+				head = binding.source.start
+			}
+		}
 		if output {
 			head = route.end
 		}
@@ -231,6 +319,11 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 		}
 		if owner == nil {
 			return transportAllocationError(route.edge, route.rate, "黑盒外部端口归属与实际机器行不符")
+		}
+		if b.policy.logistics.periodicStation {
+			used[link] += route.rate
+			matchedOwner[link] = matchedOwner[link] || owner.owner == link.owner
+			continue
 		}
 		var group *denseStationSprayGroup
 		if b.denseStationSprayNetwork != nil {
@@ -284,6 +377,6 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-station-shared-inputs", Status: "passed", Message: fmt.Sprintf("%d个真实原料塔口共享给同物料消费轨，规范份额完整映射到同一物理供给；真实串供链和配置满负荷带宽由公共物流终检逐组复算", len(sharedMaterials))})
 	}
 	b.recordDenseStationOutputSharing()
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-station-blackbox", Status: "passed", Message: fmt.Sprintf("%d条内部lane采用真实传送带，%d条外部lane逐一连接真实库存/带口；全部规范边随后统一验证方向、共享带能力和流量守恒", internal, len(used))})
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-station-blackbox", Status: "passed", Message: fmt.Sprintf("%d条内部lane使用通过核验的直递臂或传送带，%d条外部lane逐一连接真实库存/带口；全部规范边随后统一验证方向、共享带能力和流量守恒", internal, len(used))})
 	return nil
 }

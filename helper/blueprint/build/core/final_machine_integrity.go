@@ -37,6 +37,13 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: fmt.Sprintf("产线%d最终机器数量%d与计划%d不符", owner, count, req.Plan.Productions[owner].MachineCount)}
 		}
 	}
+	if _, err := b.checkMachineDirectRoutes(req.Plan.Productions); err != nil {
+		return err
+	}
+	directPorts, err := b.productionDirectLinePorts(alive)
+	if err != nil {
+		return err
+	}
 	claimed := map[*placed]bool{}
 	materialGraph := finalMachineMaterialGraph(b.all)
 	b.appendProductionBufferEdges(materialGraph)
@@ -81,20 +88,36 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 			}
 			return result
 		}
+		if registered.machineDirect {
+			// 已由单机证明重新核对机器端点和真实带路；逐机数量和归属仍走共同规则。
+			continue
+		}
 		view.inputs, view.outputs = filter(view.inputs), filter(view.outputRows())
 		if len(view.outputs) > 0 {
 			view.output = view.outputs[0]
 		}
-		if err := validateLineMachineInserters(&view, b.setting); err != nil {
+		if err := validateLineMachineInsertersWithDirect(&view, b.setting, directPorts[registered]); err != nil {
 			return fmt.Errorf("产线%d最终机器端口核验：%w", owner, err)
 		}
 		for direction, rows := range [][][]*placed{view.inputs, view.outputs} {
 			for index, row := range rows {
-				if err := validateFinalMachineTrack(row, incoming); err != nil {
+				if len(row) == 0 && directPorts[registered].has(direction == 0, index) {
+					continue // 逐级直递已经通过实体臂和两侧机器容量规则。
+				}
+				trackErr := error(nil)
+				if direction == 1 && view.colliderCorridor {
+					trackErr = validateColliderReturnTree(row, incoming)
+				} else {
+					trackErr = validateFinalMachineTrack(row, incoming)
+				}
+				if err := trackErr; err != nil {
 					return fmt.Errorf("产线%d最终物料带：%w", owner, err)
 				}
 				entry, exit := finalMachineTrackEnds(row, incoming)
 				head, item := entry, 0
+				if direction == 1 && view.colliderCorridor {
+					exit = row[0]
+				}
 				if direction == 0 {
 					item = view.recipe.Items[index]
 				} else {

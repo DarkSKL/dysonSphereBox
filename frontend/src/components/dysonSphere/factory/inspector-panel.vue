@@ -42,6 +42,7 @@ const facilityTitle = (facility: FacilityToggle): string => facilityDisabled(fac
   ? `${facility.label}（仅星际物流塔模式可用）`
   : `${facility.label}：${props.w.layout[facility.key] ? '已开启' : '已关闭'}${facility.hint ? `。${facility.hint}` : ''}`
 const merges = [{label: '纵向单列', value: 1, icon: ''}, {label: '按宽度换列', value: 2, icon: ''}]
+const stationCargoLayers = [1, 2, 3, 4].map(value => ({value, label: value === 1 ? '1 层（未升级）' : `${value} 层（科技 ${value - 1} 级）`}))
 const densityOptions: {label: string; value: 'standard' | 'dense'; code: string}[] = [{label: '普通', value: 'standard', code: 'STD'}, {label: '超密度', value: 'dense', code: 'DENSE'}]
 // 超密度经纬位置由球体选择器呈现；纬带几何来自后端选项，未提供选项时值为空以显示占位提示。
 const latitudeZone = computed({
@@ -224,6 +225,9 @@ const importedRows = computed(() => {
         <!-- * 依赖：facilityToggles 读写布局选项；工作区模式决定开关是否可用。 -->
         <!-- * 边界：附加设施与补货仅影响生成蓝图。 -->
         <h3>生成选项</h3>
+        <label v-if="w.mode === 3 || w.mode === 4" class="field">存档物流站输出层数
+          <n-select v-model:value="w.layout.stationInputPilerLevel" size="small" :options="stationCargoLayers" aria-label="存档物流站输出层数" />
+        </label>
         <div class="tile-group toggle-group" role="group" aria-label="生成选项">
           <button v-for="facility in facilityToggles" :key="facility.key" type="button" class="tile" :class="{'is-active': !facilityDisabled(facility) && w.layout[facility.key]}" :disabled="facilityDisabled(facility)" :aria-pressed="!facilityDisabled(facility) && w.layout[facility.key]" :title="facilityTitle(facility)" :aria-label="facility.label" @click="w.layout[facility.key] = !w.layout[facility.key]"><ItemIcon :name="facility.icon" :size="22" /></button>
         </div>

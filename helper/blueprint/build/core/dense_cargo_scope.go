@@ -26,6 +26,55 @@ func (b *builder) denseMachineCargoScopes() ([]denseMachineCargoScope, error) {
 			result = append(result, denseMachineCargoScope{arm: entity, output: entity.densityCargo.output, track: entity.densityCargo.track, coater: entity.densityCargo.coater})
 		}
 	}
+	// 真正的机对机和机器直接投箱没有传送带货物窗口。只接纳可从规范路线、两端实物和槽位核对的臂。
+	// 接带的单机端口仍须在最终带分量中证明同种物料和五样本窗口。
+	withoutBelt := map[*placed]bool{}
+	registered := map[*placed]bool{}
+	fail := func() error {
+		return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "直递或局部带机口与实际端点、物料或槽位不符"}
+	}
+	for _, route := range b.transportRoutes {
+		if len(route.directArms) > 0 {
+			if _, err := b.checkProductionDirectTransfer(route, func(p *placed) bool { return alive[p] }); err != nil {
+				return nil, err
+			}
+			for _, arm := range route.directArms {
+				withoutBelt[arm] = true
+			}
+		}
+		for side, arm := range route.machineEnds {
+			if arm == nil {
+				continue
+			}
+			row, machine, other := route.from, arm.input, arm.output
+			if side == 1 {
+				row, machine, other = route.to, arm.output, arm.input
+			}
+			if row == nil || row.line == nil || !alive[arm] || !alive[machine] || !alive[other] || int(arm.record.FilterID) != route.edge.ItemID ||
+				machine.record.RecipeID <= 0 || machine.owner != row.owner || !containsPlaced(row.line.machines, machine) {
+				return nil, fail()
+			}
+			if side == 0 && arm.record.InputFromSlot < 0 || side == 1 && arm.record.OutputToSlot < 0 {
+				return nil, fail()
+			}
+			if !surfaceIsBelt(other.record.ItemID) {
+				if !(route.isMachineDirect() && other.record.RecipeID > 0 || route.isMachineCollection() && side == 0 && other == route.boundary) {
+					return nil, fail()
+				}
+				withoutBelt[arm] = true
+				continue
+			}
+			if old, ok := known[arm]; ok {
+				if result[old].output != (side == 0) || result[old].item != 0 && result[old].item != route.edge.ItemID {
+					return nil, fail()
+				}
+			} else {
+				known[arm] = len(result)
+				result = append(result, denseMachineCargoScope{arm: arm, output: side == 0, track: []*placed{other}, item: route.edge.ItemID})
+			}
+			registered[arm] = true
+		}
+	}
 	for _, line := range b.machineLines {
 		if line == nil {
 			continue
@@ -61,6 +110,7 @@ func (b *builder) denseMachineCargoScopes() ([]denseMachineCargoScope, error) {
 					}
 				}
 				if direction == 0 {
+					scope.coater = b.sharedStationCargoCoater(line, scope.item)
 					for _, coater := range line.coaters {
 						host, err := b.denseCargoCoaterHost(coater)
 						if err != nil {
@@ -88,6 +138,9 @@ func (b *builder) denseMachineCargoScopes() ([]denseMachineCargoScope, error) {
 			if !alive[arm] || arm.record.ItemID < 2011 || arm.record.ItemID > 2014 {
 				continue
 			}
+			if withoutBelt[arm] {
+				continue
+			}
 			output := machines[arm.input]
 			input := machines[arm.output]
 			if !output && !input {
@@ -100,11 +153,14 @@ func (b *builder) denseMachineCargoScopes() ([]denseMachineCargoScope, error) {
 				row = inputs[arm.input]
 			}
 			if row == nil {
+				if registered[arm] {
+					continue
+				}
 				return nil, &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "最终机器臂缺少唯一已登记物料窗口轨道"}
 			}
 			scope := denseMachineCargoScope{arm: arm, output: output, track: row.track, coater: row.coater, item: row.item}
 			if i, exists := known[arm]; exists {
-				if result[i].output != output {
+				if result[i].output != output || result[i].item != 0 && result[i].item != row.item {
 					return nil, &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "机器带侧方向与参考身份不符"}
 				}
 				if result[i].coater != nil && result[i].coater != row.coater {
@@ -122,7 +178,7 @@ func (b *builder) denseMachineCargoScopes() ([]denseMachineCargoScope, error) {
 			continue
 		}
 		machine := arm.input != nil && arm.input.record.RecipeID > 0 || arm.output != nil && arm.output.record.RecipeID > 0
-		if _, exists := known[arm]; machine && !exists {
+		if _, exists := known[arm]; machine && !exists && !withoutBelt[arm] {
 			return nil, &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "未登记机器臂不能计入固定offset可用范围"}
 		}
 	}

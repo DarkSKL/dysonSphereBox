@@ -250,12 +250,17 @@ func validateDensityLatitudePlan(layout *SurfaceLayout, plan *SurfacePlan) error
 			return &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "球面候选偏离所选中心或边缘，拒绝以其它位置代替"}
 		}
 	}
+	annotateSurfaceLatitude(layout, plan, label)
+	return nil
+}
+
+// annotateSurfaceLatitude 将已验证的选区键与粘贴提示写入结果，保留计算出的实际纬度和连续安全区间。
+func annotateSurfaceLatitude(layout *SurfaceLayout, plan *SurfacePlan, label string) {
 	plan.LatitudeZone, plan.LatitudeZoneLabel = layout.LatitudeZone, label
 	plan.PlacementHint = densityLatitudePositionHint(layout.LatitudeZone)
 	if layout.ExpandAdjacent {
 		plan.PlacementHint += "；允许以此位置为基准跨相邻纬带，按实际已验证范围放置"
 	}
-	return nil
 }
 
 // densityLatitudePositionHint 职责：统一中心与南北边缘的真实放置语义；使用：结果UI和导出蓝图共同复用；边界：位置名称不替代最终已验证起点区间。

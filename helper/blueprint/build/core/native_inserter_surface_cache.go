@@ -69,10 +69,6 @@ func (cache *nativeInserterSurfaceCache) positions(records []blueprint.Building,
 	var recordStorage [3]blueprint.Building
 	var indexStorage [3]int
 	missing, indices := recordStorage[:0], indexStorage[:0]
-	if len(records) > len(recordStorage) {
-		missing = make([]blueprint.Building, 0, len(records))
-		indices = make([]int, 0, len(records))
-	}
 	for i, record := range records {
 		point := record.LocalOffset
 		if secondary {
@@ -82,6 +78,13 @@ func (cache *nativeInserterSurfaceCache) positions(records []blueprint.Building,
 			result[i] = value
 		} else {
 			record.LocalOffset = point
+			// 递归端口试排大多只增加一根臂和两节带。有第四个真实未命中时再分配批量转换缓冲。
+			if len(missing)==len(recordStorage) && cap(missing)==len(recordStorage) {
+				extra:=make([]blueprint.Building,len(missing),len(records))
+				copy(extra,missing);missing=extra
+				at:=make([]int,len(indices),len(records))
+				copy(at,indices);indices=at
+			}
 			missing = append(missing, record)
 			indices = append(indices, i)
 		}

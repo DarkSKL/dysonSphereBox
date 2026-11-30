@@ -40,13 +40,38 @@ type transportRowAllocation struct {
 // allocateTransportRows 在等价分行上复用完整的份额及容量证明。物料网络、实体、端口预留和布线在各自的候选内建立。
 func (b *builder) allocateTransportRows(ctx context.Context, req Request, dataset *quant.Dataset, rows []*transportRow) ([]transportRowAllocation, error) {
 	capacity := b.logistics.BeltCapacityPerMinute
+	if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
+		return plan.allocate(ctx, b.flowGraph, rows, capacity)
+	}
 	boundary := capacity
 	if b.directBoundaryUnits != nil && b.directBoundaryLaneLimit > 0 {
 		boundary = math.Min(boundary, b.directBoundaryLaneLimit)
 	}
 	splitRoles := req.Mode == 1 || b.directBoundaryUnits != nil
+	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
+		return b.allocateRefineryCells(ctx, rows, plan.regions, capacity, boundary, splitRoles)
+	}
+	if count, _ := ctx.Value(refineryCellsKey{}).(int); count > 1 {
+		return b.allocateRefineryCells(ctx, rows, count, capacity, boundary, splitRoles)
+	}
+	if priority, _ := ctx.Value(priorityFactoryKey{}).([]priorityAllocation); len(priority) != 0 {
+		order := priorityFactoryEdgeOrder(b.flowGraph, priority)
+		return planTransportAllocationsInOrder(ctx, b.flowGraph, rows, capacity, boundary, splitRoles, false, order)
+	}
+	matchWhole := b.policy != nil && b.policy.sharedSupply && len(rows) > 2
 	compute := func() ([]transportRowAllocation, error) {
-		return planTransportAllocations(ctx, b.flowGraph, rows, capacity, boundary, splitRoles)
+		original, err := planTransportAllocations(ctx, b.flowGraph, rows, capacity, boundary, splitRoles, false)
+		if err != nil || !matchWhole || len(original) <= len(b.flowGraph.Edges) || len(original) > maxRetainedRowAllocations {
+			return original, err
+		}
+		matched, err := planTransportAllocations(ctx, b.flowGraph, rows, capacity, boundary, splitRoles, true)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil && len(matched) < len(original) {
+			return matched, nil
+		}
+		return original, nil
 	}
 	registry, _ := ctx.Value(candidateRegistryKey{}).(*candidateRegistry)
 	source := b.verifiedRowSource(ctx, req, dataset)
@@ -59,6 +84,11 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 	key = append(key, source.flowFactID...)
 	key = binary.LittleEndian.AppendUint64(key, math.Float64bits(capacity))
 	key = binary.LittleEndian.AppendUint64(key, math.Float64bits(boundary))
+	if matchWhole {
+		key = append(key, 1)
+	} else {
+		key = append(key, 0)
+	}
 	if splitRoles {
 		key = append(key, 1)
 	} else {
@@ -99,7 +129,12 @@ func (ports transportPortFlows) next(item int) *rowFlow {
 
 // planTransportAllocations 稳定配对每条规范边的生产行与消费行，并按真实端口累加容量。
 // 逻辑流：建立每行供需队列，再按规范边顺序取份额，最后按输入用途和配方产物次序验证。
-func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary float64, splitRoles bool) ([]transportRowAllocation, error) {
+func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary float64, splitRoles, matchWhole bool) ([]transportRowAllocation, error) {
+	return planTransportAllocationsInOrder(ctx, graph, rows, capacity, boundary, splitRoles, matchWhole, nil)
+}
+
+// planTransportAllocationsInOrder 布局可限定同一消费端的来源先后，保持原规范边身份。
+func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary float64, splitRoles, matchWhole bool, order []int) ([]transportRowAllocation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -142,7 +177,12 @@ func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows 
 	}
 
 	allocations := make([]transportRowAllocation, 0, max(len(graph.Edges), min(len(rows), maxRetainedRowAllocations)))
-	for index, edge := range graph.Edges {
+	for i := range graph.Edges {
+		index := i
+		if order != nil {
+			index = order[i]
+		}
+		edge := graph.Edges[index]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -152,7 +192,11 @@ func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows 
 		if !hasFrom || !hasTo {
 			limit = boundary
 		}
-		for left := edge.RatePerMinute; left > max(1e-8, edge.RatePerMinute*1e-10); {
+		left := edge.RatePerMinute
+		if matchWhole && hasFrom && hasTo && (len(from[edge.ItemID]) == 0 || rows[from[edge.ItemID][0].row].supplyPartition.item != edge.ItemID) {
+			allocations, left = matchWholeTransportRows(allocations, index, from[edge.ItemID], to[edge.ItemID], left, limit)
+		}
+		for left > max(1e-8, edge.RatePerMinute*1e-10) {
 			if len(allocations)%1024 == 0 && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}

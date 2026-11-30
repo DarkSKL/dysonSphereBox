@@ -25,7 +25,12 @@ func (b *builder) configureStandardRows(ctx context.Context) context.Context {
 				return nil, err
 			}
 		}
-		return b.standardSpatialRowUnits(ctx, units, 2)
+		gap := 2
+		if b.policy.sharedSupply {
+			// 相邻模块的整数外框已含机器和带端点，共同供料候选先保留一格接线道。
+			gap = 1
+		}
+		return b.standardSpatialRowUnits(ctx, units, gap)
 	}
 	return context.WithValue(ctx, denseBalancedFrameKey{}, false)
 }
@@ -47,21 +52,24 @@ func validateStandardRowSpans(spans []float64) error {
 
 // standardSpatialRowUnits 职责：为普通功能单元保留可布线行间距并形成有限近方形行阵；使用：普通候选显式行策略；边界：复用共享shelf装箱，不增加实体，仍交由原轮廓装箱和完整终检。
 func (b *builder) standardSpatialRowUnits(ctx context.Context, units []denseSpatialUnit, gap int) ([]denseSpatialUnit, error) {
-	if len(units) == 0 || gap < 2 {
-		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通功能行阵需要非空单元及至少两格接线间距"}
+	if len(units) == 0 || gap < 1 {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通功能行阵需要非空单元和可用接线间距"}
 	}
-	ordered := append([]denseSpatialUnit(nil), units...)
+	// 在刚体平移前，每个单元只量一次外框。排序比较及十个宽度候选复用同一结果。
+	ordered := make([]standardShelfMeasuredUnit, len(units))
+	for i, unit := range units {
+		low, high := bounds(unit.entities)
+		ordered[i] = standardShelfMeasuredUnit{unit, low, high}
+	}
 	if b.denseSpatialOrder%2 == 0 {
 		sort.SliceStable(ordered, func(i, j int) bool {
-			a, c := bounds(ordered[i].entities)
-			d, e := bounds(ordered[j].entities)
-			return c.y-a.y > e.y-d.y
+			return ordered[i].high.y-ordered[i].low.y > ordered[j].high.y-ordered[j].low.y
 		})
 	}
 	sizes := make([]surfaceBlockSize, len(ordered))
 	area, maximum := 0., 1
-	for i, unit := range ordered {
-		low, high := bounds(unit.entities)
+	for i, measured := range ordered {
+		low, high := measured.low, measured.high
 		sizes[i] = surfaceBlockSize{width: int(math.Ceil(high.x) - math.Floor(low.x) + 1), height: int(math.Ceil(high.y) - math.Floor(low.y) + 1)}
 		area += float64((sizes[i].width + gap) * (sizes[i].height + gap))
 		maximum = max(maximum, sizes[i].width)
@@ -94,16 +102,38 @@ func (b *builder) standardSpatialRowUnits(ctx context.Context, units []denseSpat
 	if best == nil {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行阵在当前许可高度内无法装箱"}
 	}
+	var assigned []int
+	if b.policy.sharedSupply {
+		var err error
+		assigned, err = b.improveStandardShelfSlots(ctx, ordered, best.blocks)
+		if err != nil {
+			return nil, err
+		}
+	}
+	shelfWidths := make(map[int]int)
+	widest := 0
+	for i, block := range best.blocks {
+		shelfWidths[block.y] = max(shelfWidths[block.y], block.x+sizes[i].width)
+		widest = max(widest, shelfWidths[block.y])
+	}
 	combined := []denseSpatialUnit{}
-	byShelf := map[int]int{}
-	for i, unit := range ordered {
-		low, _ := bounds(unit.entities)
+	byShelf := map[[2]int]int{}
+	for i, measured := range ordered {
+		if assigned != nil {
+			measured = ordered[assigned[i]]
+		}
+		unit, low := measured.unit, measured.low
 		block := best.blocks[i]
 		shift(unit.entities, float64(block.x)-math.Floor(low.x), float64(block.y)-math.Floor(low.y), 0)
-		index, ok := byShelf[block.y]
+		shelf := [2]int{0, block.y}
+		if !b.policy.separateBelts && shelfWidths[block.y]*4 < widest*3 && shelfWidths[block.y] > 2*maximum {
+			// 末排不足整排行宽时，只保留能独立转向和回填的短段。完整行继续一起落位。
+			shelf[0] = (block.x + sizes[i].width/2) / max(maximum, widest/4)
+		}
+		index, ok := byShelf[shelf]
 		if !ok {
 			index = len(combined)
-			byShelf[block.y] = index
+			byShelf[shelf] = index
 			combined = append(combined, denseSpatialUnit{})
 		}
 		combined[index].entities = append(combined[index].entities, unit.entities...)

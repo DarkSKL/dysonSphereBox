@@ -17,6 +17,21 @@ type toolset struct{ keys artifacts }
 // emptyArgs 职责：表达无参数工具；使用：统一反射签名；边界：未知with字段拒绝。
 type emptyArgs struct{}
 
+type lineLayoutArgs struct {
+	Nearby   bool `json:"nearby"`
+	Separate bool `json:"separate"`
+	Supply   bool `json:"supply"`
+}
+
+// ConfigureProductionBelts 在当前候选中选择普通共带或独立行，保留任务原有的设备、产能和表面许可。
+func (t *toolset) ConfigureProductionBelts(_ context.Context, s *workflow.StepContext, args lineLayoutArgs) error {
+	input, err := workflow.Read(s, t.keys.input)
+	if err != nil {
+		return err
+	}
+	return workflow.Stage(s, t.keys.input, input.WithProductionBelts(args.Separate, args.Supply, args.Nearby))
+}
+
 // indexArgs 职责：引用当前只读规格列表的一项；使用：引擎传递稳定候选下标；边界：下标不允许访问其他工作区。
 type indexArgs struct {
 	Index int `json:"index" required:"true" min:"0"`
@@ -130,13 +145,19 @@ func (t *toolset) ConcentrateInputs(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	for i := range specs {
-		if specs[i].InputGroup() != core.ConnectedNearbyInputs {
+	concentrated := specs[:0]
+	for _, spec := range specs {
+		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
+			// 局部原料头及方向已由单机规格给出，集中入口不会生成新的物理候选。
+			continue
+		}
+		if spec.InputGroup() != core.ConnectedNearbyInputs {
 			return fmt.Errorf("集中入口派生需要同一窗口的就近入口规格")
 		}
-		specs[i].LegacyInputs = true
+		spec.LegacyInputs = true
+		concentrated = append(concentrated, spec)
 	}
-	return workflow.Stage(s, t.keys.connected, specs)
+	return workflow.Stage(s, t.keys.connected, concentrated)
 }
 
 // AssembleConnected 职责：执行一个直连规格；使用：引擎布局候选内部；边界：不验证编码、不择优。
@@ -162,6 +183,11 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 	geometry, err := core.AssembleConnectedCandidate(ctx, input, specs[args.Index])
 	if err != nil {
 		return domainFailure(ctx, s, err)
+	}
+	if width, height, count, ok := geometry.ConnectedAssemblyDimensions(); ok {
+		if err := s.Diagnostic(fmt.Sprintf("assembly-dimensions:%d,%d,%d", width, height, count)); err != nil {
+			return err
+		}
 	}
 	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: specs[args.Index]}); err != nil {
 		return err
