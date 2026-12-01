@@ -108,16 +108,21 @@ var shortRackPrototypes = func() map[int]func() (*shortRackGeometry, error) {
 
 // shortRackPlan 保存按真实单机毛流选出的物料次序。下标先原料后产物，独立带与配方槽一一对应。
 type shortRackPlan struct {
+	offsetCollider bool
+	transferHeavy  bool
+	sharedCollider bool
 	// compactCollider 为实体集装紧凑候选采用已核验的半格机距及带距。
-	compactCollider bool
-	corridor        bool
-	geometry        *shortRackGeometry
-	rails           []int
-	paired          bool
-	pitch           int
-	outerInput      int
-	outerOutput     bool
-	halfOffset      bool
+	compactCollider  bool
+	corridor         bool
+	geometry         *shortRackGeometry
+	rails            []int
+	paired           bool
+	pitch            int
+	ribbonPitch      float64
+	ribbonNarrowFace bool
+	outerInput       int
+	outerOutput      bool
+	halfOffset       bool
 }
 
 func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, policy *assemblyPolicy) (shortRackPlan, bool) {
@@ -224,6 +229,17 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 	if plan.compactCollider {
 		pitch, subdivisions, trackStep = compactColliderPitch, 4, compactColliderBeltStep
 	}
+	if plan.sharedCollider {
+		pitch = sharedColliderPitch
+		if plan.offsetCollider {
+			pitch = 5.45
+		}
+	}
+	outerSubdivisions := 1
+	if paired && plan.ribbonPitch > 0 {
+		pitch, stagger, subdivisions = plan.ribbonPitch, .5, 4
+		outerSubdivisions = subdivisions
+	}
 	firstX := 3
 	if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
 		firstX += 4
@@ -233,11 +249,20 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 		ys[i] = math.Ceil(g.south.distance) + float64(i+1)
 	}
 	northY := ys[n-1] + math.Ceil(g.north.distance) + 1
+	fit := fittedCasimirRack(b.generationCtx, p, plan, paired)
+	if fit {
+		northY = 5.2
+		copy(ys, []float64{1.95, 2.6, 3.25})
+		// 相向制造台保持实际槽位相位，并留出与源列相符的真实建造盒余量。
+		pitch = max(pitch, 3.5)
+	}
 	faces := [2]rackFace{g.south, g.north}
 	slotAt := func(rail, side int) rackSlot {
 		rank := rail
 		if paired {
-			if n == 2 {
+			if plan.ribbonNarrowFace {
+				rank = [2][2]int{{1, 0}, {0, 1}}[side][rail]
+			} else if n == 2 {
 				rank = [2][2]int{{1, 0}, {2, 1}}[side][rail]
 			} else {
 				rank = [2][3]int{{1, 2, 0}, {2, 0, 1}}[side][rail]
@@ -251,6 +276,9 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 			side, col = i%2, i/2
 		}
 		x = float64(firstX) + float64(col)*pitch + float64(side)*stagger
+		if plan.offsetCollider && col%2 == 1 {
+			x += .09
+		}
 		if side == 1 {
 			y = northY
 		}
@@ -262,10 +290,14 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 		tail = max(tail, (g.pitch+1)/2+1)
 	}
 	end := firstX + int(math.Ceil(float64(columns-1)*pitch)) + int(math.Ceil(stagger)) + tail
+	if paired && plan.ribbonPitch > 0 {
+		end = firstX + int(math.Ceil(float64(columns-1)*pitch+stagger)) + tail
+	}
 	l := &line{info: p, recipe: r, shortAxisRack: true, inputs: make([][]*placed, len(r.Items)), outputs: make([][]*placed, len(r.Results))}
 	lookups := make([][]*placed, n)
 	for rail, item := range plan.rails {
 		anchors := make([]bool, end*subdivisions+1)
+		exactTail := 0.
 		if p.IncreasePoints > 0 {
 			for x := 0; x <= 4; x++ {
 				anchors[x*subdivisions] = true
@@ -275,8 +307,17 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 			side, _, x, _ := machinePosition(i)
 			s := slotAt(rail, side)
 			anchors[int(math.Round((x+s.x)*float64(subdivisions)))] = true
+			if plan.offsetCollider {
+				exactTail = max(exactTail, x+s.x)
+			}
 		}
-		track, lookup := b.groundTrackNodes(anchors, ys[rail], trackStep, subdivisions)
+
+		var track, lookup []*placed
+		if plan.sharedCollider && item < len(r.Items) && (r.Items[item] != packedHeavy || plan.transferHeavy) {
+			track, lookup = b.buildSharedSparseFeedTrack(anchors, ys[rail], subdivisions, exactTail)
+		} else {
+			track, lookup = b.groundTrackNodes(anchors, ys[rail], trackStep, subdivisions)
+		}
 		lookups[rail] = lookup
 		if item < len(r.Items) {
 			l.inputs[item] = track
@@ -286,13 +327,13 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 	}
 	var outerLookups [2][]*placed
 	if plan.outerInput >= 0 {
-		outerTrack, lookups := b.buildRackOuterFeed(g, count, end, northY, machinePosition)
+		outerTrack, lookups := b.buildRackOuterFeed(g, count, end, northY, machinePosition, outerSubdivisions, plan.ribbonNarrowFace && p.IncreasePoints > 0)
 		l.inputs[plan.outerInput], outerLookups = outerTrack, lookups
 	}
 	if plan.outerOutput && !plan.corridor {
 		outer := *g
 		outer.outerSlots = g.productEnd
-		l.outputs[0], outerLookups = b.buildRackOuterFeed(&outer, count, end, northY, machinePosition)
+		l.outputs[0], outerLookups = b.buildRackOuterFeed(&outer, count, end, northY, machinePosition, outerSubdivisions, false)
 	}
 	l.output = l.outputs[0]
 	for i := 0; i < count; i++ {
@@ -316,7 +357,7 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 		l.machines = append(l.machines, m)
 		if plan.outerInput >= 0 {
 			slot := g.outerSlots[side]
-			belt := outerLookups[side][int(math.Round(x+slot.x))]
+			belt := outerLookups[side][int(math.Round((x+slot.x)*float64(outerSubdivisions)))]
 			machinePort := vector{x: x + slot.x, y: y + slot.y}
 			beltPort := vector{x: machinePort.x, y: belt.a.y}
 			yaw := machineDirectYaw(0, machinePort.y-beltPort.y)
@@ -324,7 +365,7 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 		}
 		if plan.outerOutput && !plan.corridor {
 			slot := g.productEnd[side]
-			belt := outerLookups[side][int(math.Round(x+slot.x))]
+			belt := outerLookups[side][int(math.Round((x+slot.x)*float64(outerSubdivisions)))]
 			part := vector{x: x + slot.x, y: y + slot.y}
 			cargo := vector{x: part.x, y: belt.a.y}
 			yaw := machineDirectYaw(0, cargo.y-part.y)
@@ -339,9 +380,17 @@ func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, coun
 			if side == 1 {
 				reach = n - rail
 			}
+			if fit {
+				reach = int(math.Round(math.Hypot(cargo.x-point.x, cargo.y-point.y)))
+			}
 			if item < len(r.Items) {
 				yaw := machineDirectYaw(0, point.y-cargo.y)
-				b.makeMachineDirectArm(belt, m, cargo, point, yaw, yaw, -1, s.index, reach, 0)
+				arm := b.makeMachineDirectArm(belt, m, cargo, point, yaw, yaw, -1, s.index, reach, 0)
+				if plan.sharedCollider && (r.Items[item] != packedHeavy || plan.transferHeavy) {
+					sample := cargo
+					sample.z = .15 / 1.3333333
+					setDenseCargoTarget(arm, belt, l.inputs[item], sample, false)
+				}
 			} else {
 				filter := 0
 				if len(r.Results) > 1 {

@@ -184,6 +184,10 @@ func (b *builder) transportRoutingRoutes() []*transportRoute {
 
 // routeTransportRoutes 职责：准备全图占位并逐条提交真实接线；使用：边界入口与指定策略共用已汇集的路线；边界：只在接线完成后递增计数，保持原取消、预算和失败行为。
 func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vector, preferCorridor bool, routes []*transportRoute) error {
+	routes, spillErr := b.prepareCoproductOverflow(ctx, routes)
+	if spillErr != nil {
+		return spillErr
+	}
 	reportProgress(ctx, "routing-prepare", "正在准备全图物流端口与占位", 0, len(routes))
 	// 分层接口复用逐段净空接驳；普通模式仍保留普通机器布局及严格带段碰撞规则，不能按整根垂直柱封死另一层入口。
 	_, lineDock := b.lineBoundaryPositions()
@@ -336,7 +340,7 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 	incoming := map[*placed][]*placed{}
 	incomingCounts := map[*placed]int{}
-	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx)
+	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx) && foundryTrackProfile(ctx) != foundrySharedTaps
 	var cornerCutChains [][]*placed
 	for _, p := range b.all {
 		if p.output != nil {
@@ -372,6 +376,18 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		sort.SliceStable(routes, func(i, j int) bool {
 			return !routes[i].foundryOverflow && routes[j].foundryOverflow
 		})
+	}
+	if supply := currentCoproductSupply(ctx); supply != nil && supply.overflow {
+		sort.SliceStable(routes, func(i, j int) bool {
+			return routes[i].edge.FlowKind != coproductOverflowKind && routes[j].edge.FlowKind == coproductOverflowKind
+		})
+	}
+	var drainTrunks map[*placed]*transportRoute
+	if compactProcessActive(ctx) {
+		drainTrunks = b.compactPreferDrainAndSpillOutput(routes)
+		if drainTrunks == nil {
+			return terminalShareError("缺少联产取用排主货路或余料接收主轨")
+		}
 	}
 	total, completed := 0, 0
 	for _, route := range routes {
@@ -430,6 +446,11 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 				streetRails[route] = true
 			}
 		}
+		var ribbonAlternative []vector
+		if _, active := ribbonPlan(ctx); active && preciseRouting &&
+			len(outer) == 0 && len(tail) == 0 && incomingCounts[route.end] == 0 && ribbonRailEligible(route) {
+			ribbonAlternative = env.tryHubStreetRail(route)
+		}
 		var terminalAlternative []vector
 		if len(outer) == 0 && preciseRouting && len(tail) == 0 && incomingCounts[route.end] == 0 && b.terminalShortFeed(ctx, route, terminalDepth) {
 			terminalAlternative = env.tryHubStreetRail(route)
@@ -473,7 +494,18 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		} else if preciseRouting {
 			var tailIndex int
 			preferred := vector{start.x - source.a.x, start.y - source.a.y, 0}
-			points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, incomingCounts, preferred)
+			mergeCounts := incomingCounts
+			primary := drainTrunks[route.end]
+			if primary != nil && primary != route && len(tail) > 0 {
+				mergeCounts = compactDrainMergeCounts(primary.path, tail, incomingCounts)
+			}
+			if compactProcessActive(ctx) && b.policy.density == densityDense && len(tail) > 0 && route.priorityInput != nil {
+				mergeCounts = compactDenseSideMergeCounts(tail, mergeCounts)
+			}
+			points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, mergeCounts, preferred)
+			if primary != nil && primary != route && (tailIndex < 0 || !compactDrainAnchors(primary.path)[tail[tailIndex]]) {
+				return transportAllocationError(route.edge, route.rate, "联产取用行的主货路缺少可复核的直带侧入口")
+			}
 			if tailIndex >= 0 {
 				merge, tail = tail[tailIndex], tail[tailIndex:]
 				end, destination = merge.a, merge.a
@@ -532,6 +564,11 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全图传送带寻路已取消或超时"}
+		}
+		if len(ribbonAlternative) > 0 && merge == nil &&
+			(len(points) == 0 || len(ribbonAlternative) < len(points) &&
+				terminalFeedLength(env.densePorts, source.a, ribbonAlternative) <= terminalFeedLength(env.densePorts, source.a, points)) {
+			points = ribbonAlternative
 		}
 		if len(terminalAlternative) > 0 && merge == nil && (len(points) == 0 ||
 			len(terminalAlternative) <= len(points) && terminalFeedLength(env.densePorts, source.a, terminalAlternative)+.05 <
@@ -604,8 +641,10 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		route.path = append(route.path, path...)
 		// 合流锚点随新入带向上游推进，避免所有供应者把同一格的四个邻位耗尽。
 		// 保存完整下游尾链，诊断检查的仍是此物料实际抵达消费者的连续路线。
-		incoming[route.end] = append([]*placed{}, path...)
-		if preciseRouting && denseIntegerNode(source.a) {
+		if primary := drainTrunks[route.end]; primary == nil || primary == route {
+			incoming[route.end] = append([]*placed{}, path...)
+		}
+		if primary := drainTrunks[route.end]; preciseRouting && denseIntegerNode(source.a) && (primary == nil || primary == route) {
 			// 整数源本身也是合法有向尾链的一部分；保留它供短接路线的下一供应者合流。
 			incoming[route.end] = append([]*placed{source}, incoming[route.end]...)
 		}
@@ -649,6 +688,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if reroute, _ := ctx.Value(hubRerouteKey{}).(bool); reroute {
 		shortened += b.rerouteHubFreeRuns(ctx, env, routes, incomingCounts)
 	}
+	if err := verifyCompactDrainTracks(routes, drainTrunks); err != nil {
+		return err
+	}
 	if shortened > 0 {
 		b.previewCheckpoint("routing")
 	}
@@ -676,6 +718,13 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 	if err := b.terminalSeamShortProof(routes, terminalRails); err != nil {
 		return err
+	}
+	if supply := currentCoproductSupply(ctx); supply != nil && supply.overflow {
+		for _, r := range routes {
+			if r.edge.FlowKind == coproductOverflowKind {
+				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "coproduct-tail-supply", Status: "passed", Message: fmt.Sprintf("物品%d沿取料尾端续带到同源接收口，实线%d节，上游合计配置满负荷%.2f件/分", r.edge.ItemID, len(r.path), r.rate)})
+			}
+		}
 	}
 	if err := b.validateDenseBoundaryRoutes(ctx); err != nil {
 		return err

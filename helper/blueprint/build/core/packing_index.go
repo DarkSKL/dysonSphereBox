@@ -5,18 +5,29 @@ package build
 
 import (
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/placement"
 	"context"
 	"math"
 )
 
 // addShape 职责：统一追加已确定形状及其空间桶；使用：各模式登记局部轮廓；边界：不隐式平移或对齐端口，保持原始插入顺序。
 func (packing *packingIndex) addShape(shape packingShape) {
+	packing.compactCells = nil
 	if packing.cells == nil {
 		packing.cells = make(map[[3]int][]int)
 	}
 	index := len(packing.shapes)
 	packing.shapes = append(packing.shapes, shape)
-	packingShapeCells(shape, func(cell [3]int) bool {
+	cells := packingShapeCellRange(shape)
+	if index == 0 {
+		packing.coveredCells = cells
+	} else {
+		for axis := range cells.low {
+			packing.coveredCells.low[axis] = min(packing.coveredCells.low[axis], cells.low[axis])
+			packing.coveredCells.high[axis] = max(packing.coveredCells.high[axis], cells.high[axis])
+		}
+	}
+	cells.each(func(cell [3]int) bool {
 		packing.cells[cell] = append(packing.cells[cell], index)
 		return true
 	})
@@ -35,8 +46,12 @@ type packingIndex struct {
 	dense  bool
 	shapes []packingShape
 	cells  map[[3]int][]int
-	high   vector
-	ready  bool
+	// coveredCells 包含所有实际登记的整数桶，查询可排除外部空桶，仍保留原窄相位。
+	coveredCells worldSpatialRange
+	// compactCells 是已冻结索引的只读桶表。增量登记使其失效。
+	compactCells *packingCompactCells
+	high         vector
+	ready        bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
 	// kindCells 职责：按碰撞规则类别索引密铺形状，避免查询必定互略的类型；使用：增量只读候选筛选；边界：未知类别保留保守检查。
@@ -52,36 +67,64 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 	if packing.dense {
 		packing.indexDenseKinds()
 	}
-	for _, source := range contour.shapes {
+	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
+	for i := range contour.shapes {
 		if ctx.Err() != nil {
 			return false
 		}
-		shape := shiftPackingShape(source, dx, dy)
+		source := &contour.shapes[i]
+		var shape packingShape
+		shifted := source.gridPort
+		var cells worldSpatialRange
+		if shifted {
+			// 整格接驳柱必须先按原规则吸附，才能得到实际桶范围。
+			shape = shiftPackingShape(*source, dx, dy)
+			cells = packingShapeCellRange(shape)
+		} else {
+			cells = worldSpatialBounds(source.low.Add(delta), source.high.Add(delta), packingCellMeters)
+		}
+		for axis := range cells.low {
+			cells.low[axis] = max(cells.low[axis], packing.coveredCells.low[axis])
+			cells.high[axis] = min(cells.high[axis], packing.coveredCells.high[axis])
+		}
+		if cells.low[0] > cells.high[0] || cells.low[1] > cells.high[1] || cells.low[2] > cells.high[2] {
+			continue
+		}
 		packing.query.begin(len(packing.shapes))
 		buckets, bucketCount := [6]map[[3]int][]int{packing.cells}, 1
 		if packing.dense {
-			buckets, bucketCount = packing.denseQueryBuckets(shape.kind)
+			buckets, bucketCount = packing.denseQueryBuckets(source.kind)
 		}
-		if !packingShapeCells(shape, func(cell [3]int) bool {
-			for bucketIndex := 0; bucketIndex < bucketCount; bucketIndex++ {
-				bucket := buckets[bucketIndex]
-				for _, index := range bucket[cell] {
-					if !packing.query.seen(index) {
-						var conflict bool
-						if packing.dense {
-							conflict = denseSpatialConflict(&shape, &packing.shapes[index])
+		// 保留原 x、y、z、类别和插入顺序，只有桶实际命中才构造完整窄相位用形状。
+		for x := cells.low[0]; x <= cells.high[0]; x++ {
+			for y := cells.low[1]; y <= cells.high[1]; y++ {
+				for z := cells.low[2]; z <= cells.high[2]; z++ {
+					for bucketIndex := 0; bucketIndex < bucketCount; bucketIndex++ {
+						var indices []int
+						if packed := packing.compactCells; packed != nil {
+							indices = packed.indices(x, y, z)
 						} else {
-							conflict = packingShapesConflict(&shape, &packing.shapes[index])
+							indices = buckets[bucketIndex][[3]int{x, y, z}]
 						}
-						if conflict {
-							return false
+						for _, index := range indices {
+							if packing.query.seen(index) {
+								continue
+							}
+							if !shifted {
+								shape = shiftPackingShape(*source, dx, dy)
+								shifted = true
+							}
+							if packing.dense {
+								if denseSpatialConflict(&shape, &packing.shapes[index]) {
+									return false
+								}
+							} else if packingShapesConflict(&shape, &packing.shapes[index]) {
+								return false
+							}
 						}
 					}
 				}
 			}
-			return true
-		}) {
-			return false
 		}
 	}
 	return true

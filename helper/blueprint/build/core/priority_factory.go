@@ -23,6 +23,9 @@ type priorityFactoryPlacementKey struct{}
 // priorityFactoryTightKey 只为已独立派发的紧凑候选启用实轮廓位移。
 type priorityFactoryTightKey struct{}
 
+// casimirCompactDoseKey 只在供剂顺序按落位重排的密铺候选中启用。
+type casimirCompactDoseKey struct{}
+
 // prioritySharedSupplyEligible 只对数道真实喷涂工序使用同一供剂时安排一条集中的对外供剂拓扑。
 func prioritySharedSupplyEligible(input *PreparedInput)bool{
 	seen:=map[int]bool{}
@@ -45,7 +48,12 @@ func (b *builder) limitPriorityRoutingEnvelope(env *transportEnvironment) {
 			hi.x, hi.y = math.Max(hi.x, p.x), math.Max(hi.y, p.y)
 		}
 	}
-	const outer = 1
+	outer := 1.
+	if b.generationCtx != nil {
+		if fitted, _ := b.generationCtx.Value(casimirCompactDoseKey{}).(bool); fitted {
+			outer = 0
+		}
+	}
 	env.minimum.x = math.Max(env.minimum.x, math.Floor(lo.x)-outer)
 	env.minimum.y = math.Max(env.minimum.y, math.Floor(lo.y)-outer)
 	env.maximum.x = math.Min(env.maximum.x, math.Ceil(hi.x)+outer)

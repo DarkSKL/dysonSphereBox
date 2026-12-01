@@ -53,14 +53,23 @@ func (b *builder) denseSpatialUnitWires(unit denseSpatialUnit, placedEntities ma
 	wires := []denseSpatialWire{}
 	for _, routes := range [][]*transportRoute{b.transportRoutes, b.denseStreetRoutes, b.denseMaterialNetworkRoutes(), b.denseProducerSplitRoutes(), b.productionBufferRoutes(), b.byproductPriorityRoutes()} {
 		for _, route := range routes {
-			if route.start == nil || route.end == nil {
+			source := route.start
+			if route.foundryOverflow && route.to != nil && usesFoundryPairedDose(b.generationCtx) {
+				main, _ := foundryConsumptionOverflow(route.from, route.to.owner)
+				if main != nil {
+					if path, ok := foundryOverflowPrefix(main); ok {
+						source = path[len(path)-1]
+					}
+				}
+			}
+			if source == nil || route.end == nil {
 				continue
 			}
-			if members[route.start] && placedEntities[route.end] {
-				wires = append(wires, denseSpatialWire{moving: route.start, fixed: route.end, weight: route.placementWeight})
+			if members[source] && placedEntities[route.end] {
+				wires = append(wires, denseSpatialWire{moving: source, fixed: route.end, weight: route.placementWeight})
 			}
-			if members[route.end] && placedEntities[route.start] {
-				wires = append(wires, denseSpatialWire{moving: route.end, fixed: route.start, weight: route.placementWeight})
+			if members[route.end] && placedEntities[source] {
+				wires = append(wires, denseSpatialWire{moving: route.end, fixed: source, weight: route.placementWeight})
 			}
 		}
 	}
@@ -114,7 +123,7 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 	if err != nil {
 		return contour, err
 	}
-	ordinarySpacing := b.policy != nil && b.policy.density == densityStandard && !b.policy.nodePacking
+	ordinarySpacing := b.policy != nil && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.nodePacking
 	roofs, err := b.storageRoofContours(unit.entities)
 	if err != nil {
 		return contour, err
@@ -307,7 +316,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			return (c.x-a.x)*(c.y-a.y) > (e.x-d.x)*(e.y-d.y)
 		})
 	}
-	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense || b.policy.nodePacking, cells: map[[3]int][]int{}}
+	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense && !compactProcessActive(ctx) || b.policy.nodePacking, cells: map[[3]int][]int{}}
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}
 	scorePacking := b.policy.shape.packingCost

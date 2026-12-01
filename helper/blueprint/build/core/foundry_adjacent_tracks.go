@@ -62,6 +62,16 @@ func (b *builder) orderFoundationDose(plan *quadrantPlan, rows []*transportRow, 
 // buildFoundationRow 令同对单元旋转后仍把同种材料留在同一侧。
 func (b *builder) buildFoundationRow(row *transportRow, branch bool, cells map[*transportRow]int) (*line, error) {
 	cell, ok := cells[row]
+	if ok && row.info.MachineType == 1 && foundryTrackProfile(b.generationCtx) == foundrySharedTaps {
+		original := b.generationCtx
+		ports, err := b.sharedFoundryFurnacePorts(original, row, cell)
+		if err != nil {
+			return nil, err
+		}
+		b.generationCtx = context.WithValue(original, foundrySharedFurnacePortsKey{}, ports)
+		defer func() { b.generationCtx = original }()
+		return b.buildBranchAssemblyLine(row, branch)
+	}
 	if !ok || cell%2 == 1 {
 		return b.buildBranchAssemblyLine(row, branch)
 	}
@@ -83,6 +93,10 @@ func (b *builder) foundationTapAssemblerPorts(p quant.Production, r quant.Recipe
 	heavy := 0
 	if rates[1] > rates[0] {
 		heavy = 1
+	}
+	if foundryTrackProfile(b.generationCtx) == foundrySharedTaps {
+		mirrored, _ := b.generationCtx.Value(foundationTapMirrorKey{}).(bool)
+		return b.foundryTapTerminalPorts(p, r, mirrored)
 	}
 	if mirrored, _ := b.generationCtx.Value(foundationTapMirrorKey{}).(bool); mirrored {
 		heavy = 1 - heavy
@@ -160,7 +174,10 @@ func (b *builder) foundationTapPlacement(ctx context.Context, plan *quadrantPlan
 	if tower == nil {
 		return quadrantError("末端轨缺少实塔")
 	}
-		rowsMicro := 0
+	if foundryTrackProfile(ctx) == foundrySharedTaps {
+		return b.placeSharedFoundryStrips(ctx, strips, tower, units)
+	}
+	rowsMicro := 0
 	// 在共同空间中尝试四个局部带模块。左右列反向，以独立入带接续真实塔。
 	for cell, s := range strips {
 		if err := ctx.Err(); err != nil {
@@ -169,7 +186,7 @@ func (b *builder) foundationTapPlacement(ctx context.Context, plan *quadrantPlan
 		if s.iron.row == nil || s.steel.row == nil || s.brick.row == nil || len(s.terminal) < 1 || len(s.terminal) > 2 {
 			return quadrantError("不完整的末端轨组合")
 		}
-		minX, minY, maxX, maxY, err := dockFoundationStrip(s, usesFoundryCore(ctx))
+		minX, minY, maxX, maxY, err := dockFoundationStrip(ctx, s, usesFoundryCore(ctx))
 		if err != nil {
 			return err
 		}
@@ -217,7 +234,7 @@ func (b *builder) foundationTapPlacement(ctx context.Context, plan *quadrantPlan
 }
 
 // dockFoundationStrip 先以真实末端双轨摆定主装配，再把上下两个熔炼净产物端头对到同侧。
-func dockFoundationStrip(s foundationStrip, compactCore bool) (float64, float64, float64, float64, error) {
+func dockFoundationStrip(ctx context.Context, s foundationStrip, compactCore bool) (float64, float64, float64, float64, error) {
 	sort.SliceStable(s.terminal, func(i, j int) bool { return s.terminal[i].row.count > s.terminal[j].row.count })
 	main := s.terminal[0]
 	low, _ := bounds(main.entities)
@@ -263,9 +280,15 @@ func dockFoundationStrip(s foundationStrip, compactCore bool) (float64, float64,
 	}
 	// 铁与钢采用已存在的两条物料轨和喷涂口，仅随整排移动。
 	if compactCore {
-        north := s.steel.row.line.machines[0].a.y > s.brick.row.line.machines[0].a.y
-        if err := placeFoundryCoreIron(s,north); err != nil {return 0,0,0,0,err}
-    } else if s.iron.row != nil {
+		north := s.steel.row.line.machines[0].a.y > s.brick.row.line.machines[0].a.y
+		gap := 1.
+		if usesFoundryPairedDose(ctx) {
+			gap = 2
+		}
+		if err := placeFoundryCoreIron(s, north, gap); err != nil {
+			return 0, 0, 0, 0, err
+		}
+	} else if s.iron.row != nil {
 		l, h := bounds(s.steel.entities)
 		lo, hi := bounds(s.iron.entities)
 		ironY := l.y - hi.y - 1

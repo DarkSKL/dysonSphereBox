@@ -91,6 +91,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	if !b.denseSpatial || b.policy == nil || b.policy.mode < 1 || b.policy.mode > 4 || !enabled && b.policy.mode != 1 {
 		return nil
 	}
+	if err := b.markTerminalShares(ctx, rows); err != nil {
+		return err
+	}
 	wide, wideband := ctx.Value(widebandRailsKey{}).(widebandRailsPlan)
 	rowRegion := map[*transportRow]int{}
 	if wideband {
@@ -131,6 +134,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	}
 	incoming := map[denseMaterialInputKey][]*transportRoute{}
 	for _, route := range b.transportRoutes {
+		if route.from != nil && (route.from.terminalShare != nil || route.from.terminalTrunk != nil) {
+			continue
+		}
 		if !reserved[route] && route.to != nil && (route.from == nil || !route.from.nativeRatio) && route.inputRole == recipeInputRole {
 			key := denseMaterialInputKey{route.to, route.edge.ItemID}
 			incoming[key] = append(incoming[key], route)
@@ -210,6 +216,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	}
 	sort.Ints(items)
 	coating, _ := ctx.Value(stationSharedCoatersKey{}).(stationSharedCoaterOptions)
+	coproducts := currentCoproductSupply(ctx)
 	targets := map[denseMaterialInputKey]denseMaterialNetworkBinding{}
 	for _, item := range items {
 		pending := byItem[item]
@@ -243,8 +250,11 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 						soleProducer[denseMaterialInputKey{candidate.row, item}] != soleProducer[denseMaterialInputKey{chosen[0].row, item}] {
 						continue
 					}
-					first, next := chosen[0].row.supplyPartition, candidate.row.supplyPartition
-					if (first.item == item || next.item == item) && first != next {
+					if coproducts != nil && coproducts.separate[item] && !candidate.external && candidate.row.owner != chosen[0].row.owner {
+						continue
+					}
+					first, next := chosen[0].row.partitionForItem(item), candidate.row.partitionForItem(item)
+					if first != next {
 						continue
 					}
 					if shortConsumer && candidate.row.owner != chosen[0].row.owner {
@@ -290,7 +300,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			plan.groups = append(plan.groups, group)
 		}
 	}
-	if len(plan.groups) == 0 {
+	if len(plan.groups) == 0 && !slices.ContainsFunc(rows, func(r *transportRow) bool { return r.terminalShare != nil }) {
 		return nil
 	}
 	type supplyKey struct {

@@ -134,7 +134,8 @@ func (b *builder) prepareDenseMaterialNetworkGeometry(ctx context.Context, units
 				sources = append(sources, source)
 			}
 		}
-		if len(sources) > 1 {
+		_, ribbon := ribbonPlan(ctx)
+		if len(sources) > 1 && (!ribbon || !ribbonIntakeAlreadySized(group, sources)) {
 			owner := b.owner
 			b.owner = -1
 			group.intake = b.byPath([]vector{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}})

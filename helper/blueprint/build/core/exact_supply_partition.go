@@ -10,6 +10,17 @@ type exactSupplyPartition struct {
 	item, group int
 }
 
+// partitionForItem 保留同一物理行的上下两条独立物料边。
+func (row *transportRow) partitionForItem(item int) exactSupplyPartition {
+	if row.supplyPartition.item == item {
+		return row.supplyPartition
+	}
+	if row.ribbonPartition.item == item {
+		return row.ribbonPartition
+	}
+	return exactSupplyPartition{}
+}
+
 // partitionExactSupply 将整区满载且独供的物料按两端整数机数同比分段，
 // 使每条实际供料主干的全部生产行和全部消费行等量。原配方、机数和规范流量不变。
 func (b *builder) partitionExactSupply(rows []*transportRow, regions int) ([]*transportRow, bool) {
@@ -135,14 +146,17 @@ func verifyExactSupplyPartitions(plan *denseMaterialNetworkPlan, routes []*trans
 	groups := map[exactSupplyPartition]*denseMaterialNetwork{}
 	outputs := map[*transportRow]*transportRoute{}
 	for _, route := range routes {
-		if route.from == nil || route.from.supplyPartition.item != route.edge.ItemID {
+		if route.from == nil {
 			continue
 		}
-		part := route.from.supplyPartition
+		part := route.from.partitionForItem(route.edge.ItemID)
+		if part.group == 0 {
+			continue
+		}
 		fail := func() error {
 			return transportAllocationError(route.edge, route.rate, "满载整数供料区未保留独立等量物理主干")
 		}
-		if route.to == nil || route.to.supplyPartition != part || plan == nil {
+		if route.to == nil || route.to.partitionForItem(route.edge.ItemID) != part || plan == nil {
 			return fail()
 		}
 		binding := plan.bindings[route]

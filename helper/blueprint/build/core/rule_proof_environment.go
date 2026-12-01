@@ -100,6 +100,18 @@ func (e *ruleEnvironment) execute(kind RuleKind) error {
 		return nil
 	case RuleMachines:
 		b := e.entityView()
+		if b.policy.stripCasimir {
+			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request.Plan)
+			if err != nil {
+				return err
+			}
+			b.retainStripBoundary(p)
+		}
+		if b.policy.directFoundry {
+			if _, err := proveDirectFoundry(e.ctx, e.document.Buildings, e.surface, e.request.Plan); err != nil {
+				return err
+			}
+		}
 		before := len(b.logistics.Checks)
 		if err := b.verifyMachineDirectSpans(e.ctx, e.surface, e.document.Buildings); err != nil {
 			return err

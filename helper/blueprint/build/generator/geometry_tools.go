@@ -14,6 +14,8 @@ type geometryTransform struct {
 	input  workflow.ArtifactKey[core.GeometryDraft]
 	output workflow.ArtifactKey[core.GeometryDraft]
 	apply  func(context.Context, core.GeometryDraft) (core.GeometryDraft, error)
+	// compareFixedGeometry 在测量连续纬带前比较已稳定的面积与实体数量。
+	compareFixedGeometry bool
 }
 
 // Apply 职责：执行当前节点的唯一几何转换；使用：反射白名单调用；边界：成功后才暂存输出，失败不改输入。
@@ -21,6 +23,11 @@ func (t *geometryTransform) Apply(ctx context.Context, s *workflow.StepContext, 
 	input, err := workflow.Read(s, t.input)
 	if err != nil {
 		return err
+	}
+	if t.compareFixedGeometry {
+		if err := input.SmallConnectedObjectivePruning(ctx, connectedPhysicalComparisonGroup(s.Node())); err != nil {
+			return domainFailure(ctx, s, err)
+		}
 	}
 	output, err := t.apply(ctx, input)
 	if err != nil {
@@ -83,7 +90,7 @@ func geometryToolSpecs(a artifacts, implementation string) []workflow.ToolSpec {
 	}
 	for _, transform := range transforms {
 		spec := endpoint(transform.id, "Apply", transform.input.Ref(), transform.output.Ref())
-		spec.Receiver = &geometryTransform{input: transform.input, output: transform.output, apply: transform.apply}
+		spec.Receiver = &geometryTransform{input: transform.input, output: transform.output, apply: transform.apply, compareFixedGeometry: transform.id == "geometry.measure-range@1"}
 		specs = append(specs, spec)
 	}
 	return specs

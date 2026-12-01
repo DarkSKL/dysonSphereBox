@@ -198,8 +198,8 @@ subflows:
                       candidates:
                         selection: first
                         parallel: 1
-                        # 单带尝试的局部时限（毫秒）。无成功结果而到期时用 timeoutFailure 指定的错误码，让外层继续尝试邻带。
-                        timeoutMs: 20000
+                        # 复杂塔厂的第一次装配和终检可能超过 20 秒；给原选区一次完整尝试，成功即可返回。
+                        timeoutMs: 45000
                         timeoutFailure: GEN_E_SURFACE_CAPACITY
                         items: [{}]
                         flow:

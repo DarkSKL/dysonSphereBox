@@ -87,6 +87,11 @@ func (encoding *surfaceEncoding) surfaceInserterBoxes(ctx context.Context, recor
 
 // surfaceInserterBoxesMeasured 职责：在同一端口修正流程中记录游戏实际跨格参数；使用：球面重定位后的能力一致性复核；边界：任一规则失败时调用方不得使用部分结果。
 func (encoding *surfaceEncoding) surfaceInserterBoxesMeasured(ctx context.Context, records []blueprint.Building, spans map[int32]int32) ([]placement.OwnedBox, error) {
+	return encoding.measureSurfaceInserterBoxes(ctx, records, spans, spans == nil)
+}
+
+// measureSurfaceInserterBoxes 职责：投影并核对同一组实际分拣器；使用：终检或所选锚点的同时测距校验；边界：写跨度可选，写值不隐式关闭直递设备的原配置检查。
+func (encoding *surfaceEncoding) measureSurfaceInserterBoxes(ctx context.Context, records []blueprint.Building, spans map[int32]int32, requireExactMachineDirect bool) ([]placement.OwnedBox, error) {
 	cache := nativeInserterCacheFromContext(ctx, encoding)
 	var first []vector
 	var err error
@@ -107,11 +112,16 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesMeasured(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	return encoding.surfaceInserterBoxesAtWorld(ctx, records, first, second, spans)
+	return encoding.measureSurfaceInserterBoxesAtWorld(ctx, records, first, second, spans, requireExactMachineDirect)
 }
 
 // surfaceInserterBoxesAtWorld 职责：用明确世界端点执行正式分拣器槽位、方向、跨度及动态盒计算；使用：最终编码记录与原生单元落位共用；边界：端点须与记录一一对应，不修改实体姿态、碰撞原型或规则阈值。
 func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context, records []blueprint.Building, first, second []vector, spans map[int32]int32) ([]placement.OwnedBox, error) {
+	return encoding.measureSurfaceInserterBoxesAtWorld(ctx, records, first, second, spans, spans == nil)
+}
+
+// measureSurfaceInserterBoxesAtWorld 职责：执行已映射端点的槽位修正、跨度和运动盒计算；使用：只读坐标阶段；边界：跨度写入与直递参数硬检查分别由调用方指定。
+func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.Context, records []blueprint.Building, first, second []vector, spans map[int32]int32, requireExactMachineDirect bool) ([]placement.OwnedBox, error) {
 	if len(first) != len(records) || len(second) != len(records) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "分拣器世界端点与建筑记录数量不一致"}
 	}
@@ -282,7 +292,7 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 				reach -= .3
 			}
 			actual := int32(math.RoundToEven(float64(max(float32(1), min(float32(3), reach)))))
-			if spans == nil && machineDirect && (len(record.Parameters) != 1 || record.Parameters[0] != actual) {
+			if requireExactMachineDirect && machineDirect && (len(record.Parameters) != 1 || record.Parameters[0] != actual) {
 				return nil, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("机对机分拣器 %d 最终跨格 %d 与配置不一致", record.Index, actual)}
 			}
 			if spans != nil {

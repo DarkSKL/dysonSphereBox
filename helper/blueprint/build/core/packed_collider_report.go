@@ -83,7 +83,7 @@ func (b *builder) reportPackedColliderTransport(ctx context.Context, rs []bluepr
 					return packedColliderError("供剂端未匹配实际制造工序")
 				}
 			case edge.FlowKind == "internal" && edge.ItemID == packedIron && nodes[edge.SourceNodeID].ItemID == packedIron && nodes[edge.TargetNodeID].ItemID == packedProduct:
-				add(slices.Clone(u.internal), -1, packedCollidersPerUnit*30)
+				add(slices.Clone(u.internal), -1, float64(u.colliderCount*30))
 			case edge.FlowKind == "target-output" && edge.ItemID == packedProduct:
 				belt := u.ports[packedProduct][0]
 				add(append(slices.Clone(u.paths[edge.ItemID]), u.tower), belt, loads[belt].items)
@@ -103,7 +103,7 @@ func (b *builder) reportPackedColliderTransport(ctx context.Context, rs []bluepr
 		report.PacketBelts = append(report.PacketBelts, PacketBeltLoad{i, load.item, load.items, load.items / float64(load.packetSize), load.packetSize})
 	}
 	appendUniqueRuleChecks(b,
-		LogisticsCheck{RuleID: "native-piler-material-access", Status: "passed", Message: fmt.Sprintf("%d组独立单件塔供给，经原版双件集装与实物合流、全窗喷涂、逐机取放和终端回塔核验", len(units))},
+		LogisticsCheck{RuleID: "native-piler-material-access", Status: "passed", Message: fmt.Sprintf("%d组独立单件塔供给，经原版实体集装与实物合流、全窗喷涂、逐机取放和终端回塔核验", len(units))},
 		LogisticsCheck{RuleID: "native-piler-game-runtime", Status: "unverified", Message: "持续供电、物流塔外供和整厂存档运行依赖游戏工况；货包能力仅用于已核对的实体带"},
 	)
 	boundaries := map[int]bool{}
@@ -129,8 +129,8 @@ func checkReportedPackedBeltCapacity(b *builder, rs []blueprint.Building) error 
 		}
 		load := packetReport[i]
 		i++
-		if load.BuildingIndex != id || load.ItemsPerPacket < 1 || load.ItemsPerPacket > 2 ||
-			load.ItemsPerPacket == 2 && load.ItemID != packedHeavy || load.ItemID <= 0 ||
+		if load.BuildingIndex != id || (load.ItemsPerPacket != 1 && load.ItemsPerPacket != 2 && load.ItemsPerPacket != 4) ||
+			load.ItemsPerPacket > 1 && load.ItemID != packedHeavy || load.ItemID <= 0 ||
 			load.ItemsPerMinute < 0 || load.PacketsPerMinute < 0 ||
 			math.Abs(load.PacketsPerMinute*float64(load.ItemsPerPacket)-load.ItemsPerMinute) > 1e-6 ||
 			load.PacketsPerMinute > b.logistics.BeltCapacityPerMinute+1e-6 {
@@ -140,6 +140,6 @@ func checkReportedPackedBeltCapacity(b *builder, rs []blueprint.Building) error 
 	if i != len(packetReport) {
 		return packedColliderError("货包报告包含非实物带")
 	}
-	appendUniqueRuleChecks(b, LogisticsCheck{RuleID: "shared-belt-capacity", Status: "passed", Message: "按最终带实体累计消费、供剂及回塔货流。集装设施下游使用双件货包，其他带保持单件"})
+	appendUniqueRuleChecks(b, LogisticsCheck{RuleID: "shared-belt-capacity", Status: "passed", Message: "按最终带实体累计消费、供剂及回塔货流。集装设施下游按已证实体使用双件或四件货包，其他带保持单件"})
 	return nil
 }

@@ -39,6 +39,7 @@ type packedColliderPosition struct {
 	point blueprint.Point
 }
 type packedColliderUnitProof struct {
+	colliderCount             int
 	tower                     int
 	paths                     map[int][]int
 	ports                     map[int][]int

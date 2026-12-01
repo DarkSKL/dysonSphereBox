@@ -37,11 +37,7 @@ func (t *toolset) CheckCandidateShape(ctx context.Context, s *workflow.StepConte
 			return err
 		}
 	}
-	if err := checkLayoutShape(ctx, s, verified.Metrics()); err != nil {
-		return err
-	}
-	verified.RememberSmallConnectedObjective(ctx, connectedPhysicalComparisonGroup(s.Node()))
-	return nil
+	return checkLayoutShape(ctx, s, verified.Metrics())
 }
 
 // checkLayoutShape 职责：复用唯一物理形状判定；使用：候选和最终选择的只读适配；边界：只读已算指标，不重算实体几何或放宽阈值。

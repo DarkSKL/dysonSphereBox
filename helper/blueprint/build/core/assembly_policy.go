@@ -12,7 +12,9 @@ import (
 
 // assemblyPolicy 职责：保存单次装配所需的纯值能力；使用：输入快照和局部装配器按值复制；边界：不含生成、收尾或重试函数指针。
 type assemblyPolicy struct {
-	packedCollider bool
+	directFoundry      bool
+	stripCasimir       bool
+	packedCollider     bool
 	foundryCompactCore bool
 	colliderCorridor bool
 	// colliderBanks 启用普通单件对撞机的三条中轨及外侧独立产物轨。

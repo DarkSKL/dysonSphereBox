@@ -15,7 +15,7 @@ func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]floa
 	rates := map[*placed]float64{}
 	bands := map[*placed]*transportRoute{}
 	for _, route := range b.transportRoutes {
-		if !route.localCofeed {
+		if !route.localCofeed || route.foundryTap {
 			continue
 		}
 		for _, belt := range route.path {
@@ -53,7 +53,7 @@ func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]floa
 				}
 			}
 		}
-		if !route.localCofeed {
+		if !route.localCofeed || route.foundryTap {
 			continue
 		}
 		source, target := nodes[route.edge.SourceNodeID], nodes[route.edge.TargetNodeID]

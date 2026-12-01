@@ -82,6 +82,9 @@ func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productio
 			if !side.output && l.packedInput == item && b.policy != nil && b.policy.packedCollider {
 				// 这里只准装配已限定的重氢双件候选，冻结后从实物重新校验。
 				limit = 2 * capacity
+				if len(l.machines) == sharedColliderCount {
+					limit = 4 * capacity
+				}
 			} else if !side.output && stackFieldsEnabled(b.generationCtx) && item != productionSprayItem(p) {
 				// 临时额度只用于独立行原料。在塔实际接线和最终记录上重新证明。
 				limit *= float64(b.setting.StationInputPilerLevel)

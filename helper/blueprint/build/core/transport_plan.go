@@ -15,8 +15,11 @@ import (
 
 // transportRow 职责：保存一组机器与其明确物料端口；使用：流量分配和装配；边界：同一量化产线可以拆行但不复制机器。
 type transportRow struct {
+	terminalShare   *terminalShareFactory
+	terminalTrunk   *transportRoute
 	nativeRatio     bool
 	supplyPartition exactSupplyPartition
+	ribbonPartition exactSupplyPartition
 	// priorityPartitionItem 冻结明确整机分段候选的物料声明；零保留每行实际来源校验。
 	priorityPartitionItem int
 	// quarterTurns 职责：记录局部端口随全场排布的四分之一转；使用：路由入口方向；边界：普通布局为零。
@@ -71,12 +74,14 @@ type transportRoute struct {
 	trunkContinuation bool
 	// foundryOverflow 从主生产排全部取料点之后的真实带尾开始接余量。
 	foundryOverflow bool
-	edge            quant.FlowEdge
-	rate            float64
-	paired          bool
-	from, to        *transportRow
-	filters         []*placed
-	path            []*placed
+	// foundryTap 保存共料轨和消费后余量的规范成对归属。
+	foundryTap bool
+	edge       quant.FlowEdge
+	rate       float64
+	paired     bool
+	from, to   *transportRow
+	filters    []*placed
+	path       []*placed
 	// sharedPath 职责：记录同一产物各份额在分支前共用的干线；使用：聚合共享带容量；边界：不同产物不共用机器输出带，也不作为单条lane的端到端路径。
 	sharedPath []*placed
 	start, end *placed
@@ -199,8 +204,28 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 	rows = b.alignRefineryPairRows(rows)
 	if tracks, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok && tracks.regions > 1 {
 		regions := tracks.regions
+		ribbon, active := ribbonPlan(ctx)
+		active = active && b.denseSpatial
+		if active {
+			var err error
+			rows, err = b.ribbonMiddleRows(rows, ribbon, regions)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var partitioned bool
 		rows, partitioned = b.partitionExactSupply(rows, regions)
+		if active {
+			if !partitioned {
+				return nil, refineryPairError("连续工序轨未形成公共整数供料分区")
+			}
+			var err error
+			rows, err = b.ribbonTerminalRows(rows, ribbon)
+			if err != nil {
+				return nil, err
+			}
+			b.recordRibbonStockFloor(b.flowGraph, rows)
+		}
 		if layout, ok := ctx.Value(casimirLayoutKey{}).(casimirLayout); partitioned && ok && layout.kind == casimirDirect {
 			var err error
 			rows, err = b.casimirDirectRows(rows, layout, regions)
@@ -209,6 +234,8 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			}
 		}
 	}
+	supply := currentCoproductSupply(ctx)
+	rows = supply.splitRows(rows)
 	priority, _ := ctx.Value(priorityFactoryKey{}).([]priorityAllocation)
 	rows = splitPriorityFactoryRows(rows, priority)
 	allocations, err := b.allocateTransportRows(ctx, req, dataset, rows)
@@ -224,6 +251,7 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			}
 		}
 	}
+	allocations = supply.prioritizeIntakes(rows, allocations, b.flowGraph)
 	if err := verifyPriorityFactoryAllocation(b.flowGraph, rows, allocations, priority); err != nil {
 		return nil, err
 	}

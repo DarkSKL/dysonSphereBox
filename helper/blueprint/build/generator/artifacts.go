@@ -6,6 +6,7 @@ package generator
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	core "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/workflow"
@@ -65,6 +66,19 @@ func cloneValue[T any](value T) (T, error) {
 	}
 	err = json.Unmarshal(raw, &copied)
 	return copied, err
+}
+
+// cloneConnectedSpecifications 职责：按值复制直连候选及独立可写的单机种子；使用：窗口派生和逐候选读取。
+// 边界：列表和种子均互不别名，保留规格次序及指标的私有值。容量仍按原规则登记。
+func cloneConnectedSpecifications(specs []core.ConnectedCandidateSpec) ([]core.ConnectedCandidateSpec, error) {
+	result := slices.Clone(specs)
+	for i := range result {
+		if seed := result[i].MachineDirect; seed != nil {
+			copy := *seed
+			result[i].MachineDirect = &copy
+		}
+	}
+	return result, nil
 }
 
 // valueBytes 职责：保守估计公开容器保留内存；使用：引擎状态预算；边界：序列化失败以超大值失败关闭，不能谎报零成本。
@@ -144,7 +158,7 @@ func newArtifacts() (artifacts, error) {
 	if a.searchPasses, err = addArtifact(&a.all, "search.passes", cloneValue[[]candidateWindowArgs], valueBytes[[]candidateWindowArgs], false); err != nil {
 		return a, err
 	}
-	if a.connected, err = addArtifact(&a.all, "search.connected", cloneValue[[]core.ConnectedCandidateSpec], valueBytes[[]core.ConnectedCandidateSpec], false); err != nil {
+	if a.connected, err = addArtifact(&a.all, "search.connected", cloneConnectedSpecifications, valueBytes[[]core.ConnectedCandidateSpec], false); err != nil {
 		return a, err
 	}
 	if a.station, err = addArtifact(&a.all, "search.station", cloneValue[[]core.StationCandidateSpec], valueBytes[[]core.StationCandidateSpec], false); err != nil {

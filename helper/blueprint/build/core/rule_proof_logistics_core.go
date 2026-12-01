@@ -8,6 +8,7 @@ import (
 	"DysonSphereBox/helper/quant"
 	"fmt"
 	"math"
+	"slices"
 )
 
 // checkLogisticsRoutes 职责：核对真实路线并输出实体负载与边份额；使用：路线规则；边界：不执行缓存、回流、总量守恒或指标度量。
@@ -22,6 +23,23 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 	sharedBeltRates, err := b.standardCofeedProof(indices)
 	if err != nil {
 		return nil, nil, err
+	}
+	var tapRates map[*placed]float64
+	for _, route := range b.transportRoutes {
+		if route.foundryTap {
+			tapRates, err = b.proveFoundrySharedTaps(indices)
+			if err != nil {
+				return nil, nil, err
+			}
+			for node, rate := range tapRates {
+				sharedBeltRates[node] = rate
+			}
+			break
+		}
+	}
+	if len(tapRates) != 0 {
+		summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "foundry-shared-terminal-tracks", Status: "passed",
+			Message: "沿真实地面带核算每台炉与组装设备的逐段毛流，余量只在主排全部取料后继续出货"})
 	}
 	externalInputs := map[*placed]bool{}
 	// mode3/4 在塔端核验阶段已经按具体 stationLink 写入 lanes/边界；
@@ -94,13 +112,42 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 				continue
 			}
 		}
+		if route.from != nil && route.from.terminalShare != nil {
+			if err := b.checkTerminalShareRoute(route, indices); err != nil {
+				return nil, nil, err
+			}
+			g := route.from.terminalShare
+			for _, p := range g.feed.path {
+				lane.BuildingIndices = append(lane.BuildingIndices, indices[p])
+				sharedBeltRates[p] += route.rate
+			}
+			pos := slices.Index(g.leaves[:], route)
+			for _, p := range route.from.line.outputForItem(route.edge.ItemID)[1:] {
+				lane.BuildingIndices = append(lane.BuildingIndices, indices[p])
+				sharedBeltRates[p] += route.rate
+			}
+			seen := map[int]bool{}
+			for _, id := range lane.BuildingIndices {
+				seen[id] = true
+			}
+			for _, p := range terminalShareLaneEvidence(g.unit, pos) {
+				if id := indices[p]; !seen[id] {
+					lane.BuildingIndices = append(lane.BuildingIndices, id)
+					seen[id] = true
+				}
+			}
+			part := [...]int{3, 5, 6}
+			lane.CapacityPerMinute = math.Min(b.logistics.BeltCapacityPerMinute*7/9, productionItemRate(route.from.info.Capacity.GrossOutputs, route.edge.ItemID)) * float64(part[pos]) / 14
+			lane.Utilization = route.rate / lane.CapacityPerMinute
+		}
 		for _, p := range append(append([]*placed{}, route.filters...), route.path...) {
 			index, exists := indices[p]
 			if !exists {
 				return nil, nil, transportAllocationError(route.edge, route.rate, "路线引用了蓝图外建筑")
 			}
 			lane.BuildingIndices = append(lane.BuildingIndices, index)
-			if !dedicated && !route.localCofeed && surfaceIsBelt(p.record.ItemID) {
+			_, onTap := tapRates[p]
+			if !dedicated && !route.localCofeed && !(route.foundryTap && onTap) && surfaceIsBelt(p.record.ItemID) {
 				sharedBeltRates[p] += route.rate
 			}
 		}
@@ -146,7 +193,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 				}
 			}
 			if route.from != nil {
-				if !route.localCofeed && len(route.filters) == 0 && route.machineEnds[0] == nil {
+				if !route.localCofeed && !route.foundryTap && len(route.filters) == 0 && route.machineEnds[0] == nil {
 					if err := b.validateDirectOutput(route); err != nil {
 						return nil, nil, err
 					}

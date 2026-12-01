@@ -8,6 +8,14 @@ func (b *builder) canContinueOutputTrunk(row *transportRow, item int) bool {
 		recipeHasMachineRecycle(row.recipe) || productionSprayItem(row.info) == item {
 		return false
 	}
+	// 两个消费者竞争单台满载跨界炉时，各自保留独立取料端，使剩余份额可排出。
+	supply := currentCoproductSupply(b.generationCtx)
+	if row.count == 1 && len(row.outputs) == 2 && len(row.recipe.Results) == 1 && supply != nil && len(supply.terminalConsumers) > 0 && len(supply.cuts[row.owner]) > 0 {
+		return false
+	}
+	if r := row.terminalTrunk; r != nil && r.edge.ItemID == item {
+		return true
+	}
 	if plan := b.denseMaterialNetworks; plan != nil {
 		for _, output := range row.outputs {
 			if output.edge.ItemID == item && len(plan.members[output]) > 0 {

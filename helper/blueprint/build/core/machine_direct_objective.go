@@ -1,7 +1,7 @@
 package build
 
 // 文件职责：从一个已通过形状与实体终检的候选取得成本上界，拒绝同一比较组内必败的小厂直递方案。
-// 状态只保存在本次任务上下文，不缓存跨候选规则证明，不改变密铺验证。
+// 使用：小型单机组的区域固定后；边界：状态只保存在单次任务与比较窗口，候选成功仍须完整终检。
 
 import (
 	"context"
@@ -17,16 +17,16 @@ type machineDirectObjectives struct {
 	cost map[string]float64
 }
 
-// WithSmallConnectedObjectives 为此小厂任务保存比较组上界。普通其他拓扑及密铺保持原流程。
+// WithSmallConnectedObjectives 职责：为小型直连任务保留比较组上界；使用：生成入口；边界：超出单机组适配范围时沿用原搜索。
 func WithSmallConnectedObjectives(ctx context.Context, req Request) context.Context {
-	if req.Mode != 1 || req.Density != "" && req.Density != densityStandard || req.Plan.MachineCount > machineDirectMaxRows {
+	if !machineDirectEligible(req) || req.Plan.MachineCount > machineDirectMaxRows {
 		return ctx
 	}
 	return context.WithValue(ctx, machineDirectObjectiveKey{}, &machineDirectObjectives{cost: map[string]float64{}})
 }
 
 func machineDirectObjectiveScope(req Request) bool {
-	if req.Mode != 1 || req.Density != densityStandard || req.SurfaceLayout == nil || req.SurfaceLayout.polarRoot {
+	if req.Mode != 1 || req.Density != densityStandard && req.Density != densityDense || req.SurfaceLayout == nil || req.SurfaceLayout.polarRoot {
 		return false
 	}
 	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
@@ -53,38 +53,48 @@ func (snapshot VerifiedSnapshot) RememberSmallConnectedObjective(ctx context.Con
 	}
 }
 
-// SmallConnectedObjectivePruning 在实际球面定位完成后读取固定包络及必留非供电建筑数。
-// 此时已完成可能改区的锚点重试。普通后续阶段可以删塔，不能缩小区域或删机器、臂、带与交付箱。
+// SmallConnectedObjectivePruning 职责：以固定包络及必留实体数比较同组已终检的实体面积乘积；使用：普通定位后或密铺绑定货物后。
+// 边界：密铺迁移前允许改变包络，故延后至记录与区域皆固定，再省去连续纬度范围扫描；同分保留原比较流程。
 func (draft GeometryDraft) SmallConnectedObjectivePruning(ctx context.Context, scope string) error {
 	objectives, _ := ctx.Value(machineDirectObjectiveKey{}).(*machineDirectObjectives)
-	if draft.data == nil || draft.data.phase != geometryPositioned {
+	if objectives == nil || scope == "" || draft.data == nil || draft.data.assembly.data == nil {
 		return nil
 	}
 	data := draft.data.assembly.data
-	if objectives == nil || scope == "" || data == nil || data.evidence == nil || !machineDirectObjectiveScope(data.request) {
+	if data.evidence == nil || !machineDirectObjectiveScope(data.request) {
 		return nil
 	}
 	encoding := draft.data.surface
-	if encoding == nil || encoding.packed || encoding.rootCoordinates || len(encoding.areas) != 1 {
-		return nil
-	}
-	direct := false
-	for _, line := range data.evidence.machineLines {
-		direct = direct || line != nil && line.machineDirect
-	}
-	if !direct {
+	if encoding == nil || encoding.rootCoordinates || len(encoding.areas) != 1 {
 		return nil
 	}
 	fixed := 0
-	for _, entity := range data.evidence.all {
-		if !surfaceIsPowerNode(entity.record.ItemID) {
+	switch draft.data.phase {
+	case geometryPositioned:
+		if data.request.Density != densityStandard || encoding.packed {
+			return nil
+		}
+		for _, entity := range draft.data.records {
+			if !surfaceIsPowerNode(entity.ItemID) {
+				fixed++
+			}
+		}
+		if data.request.Setting.NeedPower == nil || *data.request.Setting.NeedPower {
+			// 普通后续阶段可删冗余电杆，已有制造组至少需一个供电节点。
 			fixed++
 		}
-	}
-	if data.request.Setting.NeedPower == nil || *data.request.Setting.NeedPower {
-		fixed++ // 非空制造组通过供电终检至少需要一个供电节点。
+	case geometryCargoBound:
+		if data.request.Density != densityDense {
+			return nil
+		}
+		fixed = len(draft.data.records)
+	default:
+		return nil
 	}
 	area := encoding.areas[0]
+	if area.Width <= 0 || area.Height <= 0 || fixed <= 0 {
+		return nil
+	}
 	lower := float64(area.Width) * float64(area.Height) * float64(fixed)
 	objectives.mu.Lock()
 	upper := objectives.cost[scope]

@@ -30,6 +30,11 @@ type connectedPowerObstacle struct {
 	nodeProbe *surfaceBeltNodeProbe
 }
 
+// connectedPowerBounds 限定本次预布电的候选塔中心。实际覆盖和净空仍由原索引判断。
+type connectedPowerBounds struct {
+	minimum, maximum vector
+}
+
 // connectedPowerIndex 职责：索引已固定的全局占位及已登记电塔；使用：避免每个消费者扫描全部实体；边界：新增电塔必须同步登记，线段覆盖其经过的全部平面桶。
 type connectedPowerIndex struct {
 	builder     *builder
@@ -45,6 +50,7 @@ type connectedPowerIndex struct {
 	coverRadius float64
 	clearance   float64
 	rejected    map[vector]bool
+	bounds      *connectedPowerBounds
 	// nodeInputs/nodeMembers 职责：按最终记录顺序解析实际带邻居；使用：精确节点几何；边界：仅引用当前实体。
 	nodeInputs  map[*placed]*placed
 	nodeMembers map[*placed]bool
@@ -62,7 +68,11 @@ type connectedPowerConsumer struct {
 
 // completeConnectedPower 职责：为坐标已固定的直连候选复用和补建全局感应塔；使用：局部装配临时关闭供电的独立候选；边界：false 不生成，nil 沿用公开配置缺省启用；任一失败撤回本轮新增塔。
 // 逻辑流：1. 一次建立全局几何索引 => 2. 解析实体首端和研究站底层接电位置 => 3. 先尝试原有偏移，再搜索覆盖圆内的半格位置 => 4. 登记新塔供后续消费者复用。
-func (b *builder) completeConnectedPower(ctx context.Context) (err error) {
+func (b *builder) completeConnectedPower(ctx context.Context) error {
+	return b.completeConnectedPowerWithin(ctx, nil)
+}
+
+func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *connectedPowerBounds) (err error) {
 	if b.setting.NeedPower != nil && !*b.setting.NeedPower {
 		return nil
 	}
@@ -91,6 +101,7 @@ func (b *builder) completeConnectedPower(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	index.bounds = bounds
 	offsets := connectedPowerCandidateOffsets(index.coverRadius)
 	present := make(map[*placed]bool, begin)
 	for _, entity := range b.all[:begin] {
@@ -318,8 +329,12 @@ func (index *connectedPowerIndex) withinCover(point vector, center placement.Vec
 	return world.Sub(center).Dot(world.Sub(center)) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4), nil
 }
 
-// insideArea 职责：拒绝会扩张固定球面坐标系的候选塔位；使用：补电域枚举和提交；边界：兼容切平面候选不附加区域限制，实体的非有限数值另由原索引拒绝。
+// insideArea 职责：拒绝超出候选边界或固定球面区域的塔位；使用：补电域枚举和提交。
 func (index *connectedPowerIndex) insideArea(point vector) bool {
+	if limit := index.bounds; limit != nil &&
+		(point.x < limit.minimum.x || point.x > limit.maximum.x || point.y < limit.minimum.y || point.y > limit.maximum.y) {
+		return false
+	}
 	if index.encoding == nil || index.encoding.planar {
 		return true
 	}

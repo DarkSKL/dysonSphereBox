@@ -34,6 +34,12 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	if err := b.prepareStationTransportEntries(ctx); err != nil {
 		return err
 	}
+	if usesCasimirSectionFit(ctx) && b.connectedGlobalPower {
+		// 先安置真实地面供电设施。公共布线绕开实际电塔，最终球面再证覆盖。
+		if err := b.completeConnectedPower(ctx); err != nil {
+			return err
+		}
+	}
 	if err := b.routeTransport(ctx); err != nil {
 		return err
 	}
@@ -42,6 +48,11 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	}
 	if b.connectedCompactBelts {
 		if err := b.trimConnectedTails(); err != nil {
+			return err
+		}
+	}
+	if profile := foundryTrackProfile(ctx); profile == foundrySparseTracks || profile == foundrySharedTaps {
+		if err := b.compactFoundryStraightRuns(ctx); err != nil {
 			return err
 		}
 	}
@@ -63,7 +74,13 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	if req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
 		return b.completeConnectedPower(ctx)
 	}
-	return b.completeConnectedSurfacePower(ctx, req)
+	if err := b.completeConnectedSurfacePower(ctx, req); err != nil {
+		return err
+	}
+	if shorten, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); shorten {
+		return b.thinNeighborhoodCargoRuns(ctx)
+	}
+	return nil
 }
 
 // prepareConnectedRows 职责：装配统一机器行和逐物品过滤端口但不决定全局运输拓扑；使用：直连带与可扩展混带环路共用局部几何；边界：调用方必须继续完成全图路由与最终规则，不能直接编码半成品。
@@ -105,17 +122,21 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		return err
 	}
 	denseUnits = append(denseUnits, pairUnits...)
-    var foundationCells map[*transportRow]int
-    var foundationCoreFlip map[*transportRow]bool
-    if active,_:=foundationTracks(ctx);active {
-        plan,_:=ctx.Value(quadrantPlanKey{}).(*quadrantPlan)
-        if plan==nil{return quadrantError("炉排两侧缺少真实分区")}
-        foundationCells=plan.quadrantRows(rows)
-        if usesFoundryCore(ctx) {
-            foundationCoreFlip,err=b.prepareFoundryCorePorts(ctx,plan,rows,foundationCells)
-            if err!=nil{return err}
-        }
-    }
+	var foundationCells map[*transportRow]int
+	var foundationCoreFlip map[*transportRow]bool
+	if active, _ := foundationTracks(ctx); active {
+		plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan)
+		if plan == nil {
+			return quadrantError("炉排两侧缺少真实分区")
+		}
+		foundationCells = plan.quadrantRows(rows)
+		if usesFoundryCore(ctx) {
+			foundationCoreFlip, err = b.prepareFoundryCorePorts(ctx, plan, rows, foundationCells)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for i, row := range rows {
 		if pairedRows[row] || streetOwners[row.owner] || cofedRows[row] {
 			continue
@@ -126,13 +147,18 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		reportProgress(ctx, "ports", "正在装配机器行与逐物品过滤端口", i+1, len(rows))
 		b.owner = row.owner
 		begin := len(b.all)
-        if foundationCoreFlip[row] {
-            b.generationCtx=context.WithValue(ctx,foundryCorePortsKey{},true)
-        }
+		if foundationCoreFlip[row] {
+			b.generationCtx = context.WithValue(ctx, foundryCorePortsKey{}, true)
+		}
 		row.line, err = b.buildFoundationRow(row, flatRows[row], foundationCells)
-        if foundationCoreFlip[row] {b.generationCtx=ctx}
+		if foundationCoreFlip[row] {
+			b.generationCtx = ctx
+		}
 		if err != nil {
 			return err
+		}
+		if compactProcessActive(ctx) {
+			b.reportCompactProcessRow(row)
 		}
 		for item, belts := range row.line.inputs {
 			row.inputs[row.recipe.Items[item]] = belts[0]
@@ -209,8 +235,11 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 				}
 			}
 		}
+		if foundryTrackProfile(ctx) == foundrySharedTaps && row.info.MachineType == 2 {
+			reverseFoundryTapShipment(row.line)
+		}
 		b.orderFoundationTrunk(row)
-        if err := b.attachFilteredOutputs(row); err != nil {
+		if err := b.attachFilteredOutputs(row); err != nil {
 			return err
 		}
 		if b.policy != nil && b.policy.connectedRows.prepareConnectedSelfSpray {
@@ -285,12 +314,16 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		if err != nil {
 			return err
 		}
-		if b.policy.neighborPacking && b.policy.density == densityStandard && !b.policy.contourPacking {
+		if b.policy.neighborPacking && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.contourPacking {
 			denseUnits, err = b.joinNeighborConsumptionRows(ctx, denseUnits)
 			if err != nil {
 				return err
 			}
 		}
+	}
+	denseUnits, err = b.prepareTerminalShareFactories(ctx, rows, denseUnits)
+	if err != nil {
+		return err
 	}
 	if b.denseProducerSplits != nil {
 		denseUnits, err = b.prepareDenseProducerSplitters(ctx, denseUnits)
@@ -345,7 +378,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			denseUnits[i].entities = entities
 		}
 		layout, _ := ctx.Value(casimirLayoutKey{}).(casimirLayout)
-		if b.policy.neighborPacking && (b.policy.density == densityStandard || layout.kind == casimirDirect) && !b.policy.contourPacking {
+		if b.policy.neighborPacking && (b.policy.density == densityStandard || layout.kind == casimirDirect || compactProcessActive(ctx)) && !b.policy.contourPacking {
 			denseUnits, err = b.joinNeighborProductionRows(ctx, denseUnits)
 			if err != nil {
 				return err
@@ -388,10 +421,20 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			}
 		}
 		if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
-			if foundationCells!=nil {
-                err=b.foundationTapPlacement(ctx,plan,rows,denseUnits)
-                if err==nil && usesFoundryCore(ctx) {err=b.joinFoundryCore(ctx,plan,rows,denseUnits)}
-            } else {err = b.placePlanarFoundry(ctx,plan,rows,denseUnits)}
+			if foundationCells != nil {
+				err = b.foundationTapPlacement(ctx, plan, rows, denseUnits)
+				if err == nil && usesFoundryPairedDose(ctx) {
+					err = b.joinFoundryPairedDose(ctx, plan, rows, denseUnits)
+				}
+				if err == nil && usesFoundryCore(ctx) {
+					err = b.joinFoundryCore(ctx, plan, rows, denseUnits)
+				}
+				if profile := foundryTrackProfile(ctx); err == nil && isCompactFoundryTrackProfile(profile) && profile != foundrySharedTaps {
+					denseUnits, err = b.compactFoundryTrackPairs(ctx, plan, rows, denseUnits, heightLimit)
+				}
+			} else {
+				err = b.placePlanarFoundry(ctx, plan, rows, denseUnits)
+			}
 		} else if count, _ := ctx.Value(refineryCellsKey{}).(int); count > 1 {
 			denseUnits, err = b.placeRefineryCells(ctx, denseUnits, rows, count, heightLimit)
 		} else if clearance, regional := ctx.Value(priorityFactoryPlacementKey{}).(int); regional && len(denseUnits) >= 10 {
@@ -420,8 +463,10 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			return err
 		}
 		// 此时各单元已经放定。及早淘汰伸出整排的候选，避免围绕这段长尾继续全厂寻路。
-		if orient,_:=ctx.Value(hubOrientKey{}).(bool);orient {
-			if err:=b.orientHubRows(ctx,denseUnits);err!=nil{return err}
+		if orient, _ := ctx.Value(hubOrientKey{}).(bool); orient {
+			if err := b.orientHubRows(ctx, denseUnits); err != nil {
+				return err
+			}
 		}
 		if b.policy.density == densityStandard {
 			if err := checkLayoutOutline(len(b.all), func(i int) [2]float64 {
@@ -477,9 +522,16 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 
 // attachFilteredOutputs 职责：从逐产物独立出货带按消费者流量拆出过滤支路；使用：机器行平移前；边界：不同产物不共享机器干线，同物品各份额仍合并核算带容量。
 func (b *builder) attachFilteredOutputs(row *transportRow) error {
-    if b.prepareFoundryConsumptionOverflow(row) {
-        return nil
-    }
+	currentCoproductSupply(b.generationCtx).orderOutputs(row, b.denseMaterialNetworks)
+	if row.terminalShare != nil {
+		return nil
+	}
+	if err := b.arrangeTerminalTrunk(row); err != nil {
+		return err
+	}
+	if b.prepareFoundryConsumptionOverflow(row) {
+		return nil
+	}
 	directItems := map[int]bool(nil)
 	for _, route := range row.outputs {
 		if len(route.directArms) != 0 {
@@ -591,7 +643,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			}
 			continue
 		}
-		if !recycled && b.usesDensePairedOutputs(row) {
+		if !recycled && row.terminalTrunk == nil && b.usesDensePairedOutputs(row) {
 			var err error
 			cursor, err = b.attachDensePairedOutputs(row, group.belts, group.routes, cursor)
 			if err != nil {

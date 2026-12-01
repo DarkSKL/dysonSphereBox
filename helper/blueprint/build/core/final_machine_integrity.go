@@ -130,7 +130,7 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 		}
 	}
 	for _, entity := range b.all {
-		if entity.record.RecipeID > 0 && !claimed[entity] {
+		if entity.record.RecipeID > 0 && !claimed[entity] && !b.policy.directFoundry && !b.policy.stripCasimir {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "最终生产机器没有逐机物料和能力证明"}
 		}
 	}

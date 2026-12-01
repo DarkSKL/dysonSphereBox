@@ -25,7 +25,7 @@ func stationTrialSets(key workflow.ArtifactKey[[]core.StationCandidateSpec]) wor
 			found[spec.ProductionTrialClass()] = true
 		}
 		sets := make([]stationTrialSet, 0, len(found))
-		for _, kind := range []string{"fixed", "periodic", "foundry-overflow", "mall", "mall-alternate", "collider", "refinery-cells", "refinery", "regional-priority", "native-output-ratios", "terminal-seams", "production-street", "whole-row-supply", "priority", "general"} {
+		for _, kind := range []string{"fixed", "periodic", "foundry-overflow", "mall", "mall-alternate", "collider", "refinery-cells", "refinery", "regional-priority", "native-output-ratios", "terminal-supply-shares", "coproduct-overflow", "terminal-seams", "production-street", "whole-row-supply", "priority", "general"} {
 			if found[kind] {
 				window := "settled"
 				if kind == "mall" || kind == "priority" || kind == "native-output-ratios" {

@@ -33,7 +33,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 	fail := func(reason string) error {
 		return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享消费带不完整：" + reason}
 	}
-	if !plan.committed || len(plan.groups) == 0 || len(b.transportRoutes) != len(plan.canonical) {
+	if !plan.committed || len(plan.groups) == 0 && !standaloneTerminalShareNetwork(plan) || len(b.transportRoutes) != len(plan.canonical) {
 		return fail("未完整提交规范物流份额")
 	}
 	alive := map[*placed]bool{}

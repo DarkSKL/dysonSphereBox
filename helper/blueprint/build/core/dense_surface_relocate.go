@@ -30,6 +30,9 @@ type denseSurfaceRelocation struct {
 
 // mapPoint 职责：将位置转换到目标纬度，前三档按行补偿格距并保持正交朝向；使用：两端姿态及cargo目标；边界：高度独立于XY，堆叠和箱顶附件保持同轴，不修改pitch/tilt。
 func (move *denseSurfaceRelocation) mapPoint(point blueprint.Point, yaw float32) (blueprint.Point, float32) {
+	if move.sourceAnchor == move.targetAnchor && !move.halfTurn && move.shiftX == 0 && move.shiftY == 0 {
+		return point, yaw
+	}
 	step := float32(2*float32(math.Pi)) / 1000
 	if move.orthogonal {
 		return move.mapOrthogonalPoint(point, yaw)
@@ -64,13 +67,13 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 	move.orthogonal, move.centerX = orthogonal, float64(source.areas[0].Width-1)/2
 	move.halfTurn, move.height = halfTurn, float64(source.areas[0].Height)
 	// 同一原生锚点和朝向下，映射严格为恒等。沿用已建造区和真实包络，仍执行该区的全部落地、货物和连续起点验证。
-	if orthogonal && !halfTurn && target == move.sourceAnchor {
-		encoding,plan:=*source,*source.plan
-		plan.Bands=append([]SurfaceBandPlan(nil),plan.Bands...)
-		plan.BeltConnectionsChecked,plan.StaticCollidersChecked,plan.CollisionCoverage=false,false,"none"
-		encoding.areas=append([]blueprint.Area(nil),source.areas...)
-		encoding.plan,encoding.relocation,encoding.anchorCandidates=&plan,move,nil
-		return &encoding,append([]blueprint.Building(nil),records...),nil
+	if !halfTurn && target == move.sourceAnchor {
+		encoding, plan := *source, *source.plan
+		plan.Bands = append([]SurfaceBandPlan(nil), plan.Bands...)
+		plan.BeltConnectionsChecked, plan.StaticCollidersChecked, plan.CollisionCoverage = false, false, "none"
+		encoding.areas = append([]blueprint.Area(nil), source.areas...)
+		encoding.plan, encoding.relocation, encoding.anchorCandidates = &plan, move, nil
+		return &encoding, append([]blueprint.Building(nil), records...), nil
 	}
 	transformed := append([]blueprint.Building(nil), records...)
 	view := make([]*placed, len(records))
@@ -88,8 +91,8 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 	for i := range transformed {
 		record := &transformed[i]
 		view[i] = &placed{record: *record, a: vector{float64(record.LocalOffset.X), float64(record.LocalOffset.Y), float64(record.LocalOffset.Z)}, b: vector{float64(record.LocalOffset2.X), float64(record.LocalOffset2.Y), float64(record.LocalOffset2.Z)}}
-		if len(b.all)==len(records) && records[i].ItemID==b.all[i].record.ItemID && records[i].ModelIndex==b.all[i].record.ModelIndex {
-			view[i].layoutFootprint=b.all[i].layoutFootprint
+		if len(b.all) == len(records) && records[i].ItemID == b.all[i].record.ItemID && records[i].ModelIndex == b.all[i].record.ModelIndex {
+			view[i].layoutFootprint = b.all[i].layoutFootprint
 		}
 	}
 	low, high := bounds(view)
@@ -121,6 +124,11 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 
 // validateRelocatedSurface 职责：复核最终实际碰撞、跨格能力及供电；使用：建议点和连续有效区间；边界：几何刚体不代表网格跨度不变，实际变长导致能力下降时明确拒绝。
 func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfaceEncoding, records []blueprint.Building) error {
+	restore, err := encoding.beginPositionSnapshot(records)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	if err := encoding.validateBeltDistancesContext(ctx, records); err != nil {
 		return err
 	}
@@ -133,15 +141,12 @@ func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfac
 			return err
 		}
 	}
-	if err := encoding.validateDynamicFacilities(ctx, records); err != nil {
+	spans := map[int32]int32{}
+	if err := encoding.validateDynamicFacilitiesMeasured(ctx, records, spans); err != nil {
 		return err
 	}
 	// 建议锚点和逐个公布起点共享完整选择体积规则，不能只在最终建议点验一次。
 	if err := encoding.validateSplitterClearance(ctx, records); err != nil {
-		return err
-	}
-	spans := map[int32]int32{}
-	if _, err := encoding.surfaceInserterBoxesMeasured(ctx, records, spans); err != nil {
 		return err
 	}
 	for _, record := range records {
@@ -179,7 +184,9 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 	target, direction := band.high-int(source.areas[0].Height)+1, -1
 	selection, _ := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
 	center := selection.position == "center"
-	orthogonal := selection.tier <= 3
+	// 直构组沿用已经通过预检的米制槽位和线路。中心锚点仍由选区计算并复验。
+	rigidStrip := b.policy != nil && b.policy.stripCasimir && stripDenseCenter(req.SurfaceLayout)
+	orthogonal := selection.tier <= 3 && !rigidStrip
 	orientations := []bool{false}
 	if orthogonal && req.Mode != 1 {
 		// 塔与配送器没有固定左侧原料接口，可比较两个正交排向；北侧优先采用南侧布局的半周对称排向。

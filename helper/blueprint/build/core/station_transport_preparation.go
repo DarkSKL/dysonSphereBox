@@ -16,5 +16,10 @@ func (b *builder) prepareStationTransportEntries(ctx context.Context) error {
 	if ordered,_:=ctx.Value(hubSprayOrderKey{}).(bool);ordered{
 		if err:=b.orderHubSprayLinks(ctx);err!=nil{return err}
 	}
+	if usesFoundryPairedDose(ctx) {
+		if err := b.orderPairedFoundryDose(ctx); err != nil {
+			return err
+		}
+	}
 	return b.raiseStationProductionEntries(ctx)
 }

@@ -171,12 +171,13 @@ func machineDirectMatch(layout *machineDirectLayout, prototypes []machineDirectP
 
 // machineDirectMatchWithMinimum 控制近距候选的局部预筛，真实跨度由公共规则复测。
 func machineDirectMatchWithMinimum(layout *machineDirectLayout, prototypes []machineDirectPrototype, wires []machineDirectWire, setting Setting, minimum float64) {
+	layout.links = make([]machineDirectLink, len(wires))
 	machineDirectMatchCached(layout, prototypes, wires, setting, minimum, nil)
 }
 
+// machineDirectMatchCached 职责：按同一顺序匹配真实槽位；使用：束搜索评分与正式端口选择；边界：只有具备独立链接缓冲区的布局保存逐边选择。
 func machineDirectMatchCached(layout *machineDirectLayout, prototypes []machineDirectPrototype, wires []machineDirectWire, setting Setting, minimum float64, memo machineDirectSlotMemo) {
 	layout.used = [machineDirectMaxRows]uint16{}
-	layout.links = make([]machineDirectLink, len(wires))
 	count := 0
 	cost := 0.
 	for index, wire := range wires {
@@ -187,8 +188,10 @@ func machineDirectMatchCached(layout *machineDirectLayout, prototypes []machineD
 		link, best := findMachineDirectSlot(memo, index, machineDirectPosePair{a, b},
 			prototypes[wire.from].slots[a.yaw], prototypes[wire.to].slots[b.yaw],
 			setting.InserterLv, wire.route.rate, minimum, layout.used[wire.from], layout.used[wire.to])
-		layout.links[index] = link
-		if link := layout.links[index]; link.reach != 0 {
+		if layout.links != nil {
+			layout.links[index] = link
+		}
+		if link.reach != 0 {
 			layout.used[wire.from] |= 1 << link.fromSlot
 			layout.used[wire.to] |= 1 << link.toSlot
 			count++
@@ -205,6 +208,12 @@ func machineDirectMatchCached(layout *machineDirectLayout, prototypes []machineD
 
 // searchMachineDirectLayouts 按规范图邻接顺序进行有界束搜索；未能直递的边仍保留到真实带路阶段。
 func searchMachineDirectLayouts(ctx context.Context, prototypes []machineDirectPrototype, wires []machineDirectWire, setting Setting) []machineDirectLayout {
+	return searchMachineDirectLayoutsWithSlots(ctx, prototypes, wires, setting, newMachineDirectSlotMemo(len(wires)))
+}
+
+// searchMachineDirectLayoutsWithSlots 职责：在拓扑、设备、跨度和槽原型一致时复用只读槽候选；使用：整块自由和按行两束。
+// 边界：保留每束自己的排序、占槽、束宽和位置。阶段内只保存评分所需数据，留到最后的种子才写入链接数组。
+func searchMachineDirectLayoutsWithSlots(ctx context.Context, prototypes []machineDirectPrototype, wires []machineDirectWire, setting Setting, memo machineDirectSlotMemo) []machineDirectLayout {
 	degree := make([]int, len(prototypes))
 	for _, wire := range wires {
 		degree[wire.from]++
@@ -220,7 +229,6 @@ func searchMachineDirectLayouts(ctx context.Context, prototypes []machineDirectP
 	initial := machineDirectLayout{}
 	initial.poses[anchor].placed = true
 	beam := []machineDirectLayout{initial}
-	memo := newMachineDirectSlotMemo(len(wires))
 	for stage := 1; stage < len(prototypes); stage++ {
 		if ctx.Err() != nil {
 			return nil
@@ -257,7 +265,7 @@ func searchMachineDirectLayouts(ctx context.Context, prototypes []machineDirectP
 								}
 								// 六/十二槽的四向分布由目录给出；四向机身等价时重复位置在这里收敛。
 								pose := machineDirectPose{x: parent.x + dx, y: parent.y + dy, placed: true}
-								if seen[pose] || machineDirectClash(prototypes, layout.poses, best, pose) {
+								if seen[pose] {
 									continue
 								}
 								seen[pose] = true
@@ -267,6 +275,9 @@ func searchMachineDirectLayouts(ctx context.Context, prototypes []machineDirectP
 									continue
 								}
 								if centerLimit > 0 && !compact.centersFit(candidate) {
+									continue
+								}
+								if machineDirectClash(prototypes, layout.poses, best, pose) {
 									continue
 								}
 								machineDirectMatchCached(&candidate, prototypes, wires, setting, minimum, memo)
@@ -306,6 +317,13 @@ func searchMachineDirectLayouts(ctx context.Context, prototypes []machineDirectP
 				}
 			}
 		}
+	}
+	for i := range beam {
+		candidate := &beam[i]
+		area := candidate.area
+		candidate.links = make([]machineDirectLink, len(wires))
+		machineDirectMatchCached(candidate, prototypes, wires, setting, minimum, memo)
+		candidate.area = area
 	}
 	return beam
 }

@@ -33,7 +33,7 @@ func Encode(ctx context.Context, snapshot VerifiedSnapshot) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if data.evidence != nil && data.evidence.policy != nil && data.evidence.policy.packedCollider {
+	if data.evidence != nil && data.evidence.policy != nil && (data.evidence.policy.packedCollider || data.evidence.policy.directFoundry || data.evidence.policy.stripCasimir) {
 		decoded, err := blueprint.Decode(encoded.Blueprint, true)
 		if err != nil {
 			return Result{}, err
@@ -41,7 +41,14 @@ func Encode(ctx context.Context, snapshot VerifiedSnapshot) (Result, error) {
 		if !decoded.ChecksumValid {
 			return Result{}, packedColliderError("最终编码校验和无效")
 		}
-		if _, _, err = provePackedColliderNetwork(ctx, decoded.Buildings, data.surface); err != nil {
+		if data.evidence.policy.stripCasimir {
+			_, err = proveStripCasimir(ctx, decoded.Buildings, data.surface, data.request.Plan)
+		} else if data.evidence.policy.directFoundry {
+			_, err = proveDirectFoundry(ctx, decoded.Buildings, data.surface, data.request.Plan)
+		} else {
+			_, _, err = provePackedColliderNetwork(ctx, decoded.Buildings, data.surface)
+		}
+		if err != nil {
 			return Result{}, err
 		}
 	}

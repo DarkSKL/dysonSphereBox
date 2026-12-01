@@ -49,13 +49,29 @@ func ValidateStationSearchOptions(options StationSearchOptions) error {
 // StationCandidateSpec 职责：保存一个塔候选实际消费的全部策略值；使用：跨步骤只读交接；边界：无建筑指针、回调或工作流身份，不携带旧编号。
 type StationCandidateSpec struct {
 	// WholeRowSupply 优先试装满载生产行按下游机排分货、同时排出副产物的塔口布局。
-	WholeRowSupply     bool `json:"wholeRowSupply,omitempty"`
+	WholeRowSupply bool `json:"wholeRowSupply,omitempty"`
+	// CoproductOverflow 将已过全部取料臂的同源余料接回联产消费工序的上游。
+	CoproductOverflow bool `json:"coproductOverflow,omitempty"`
+	// TerminalSupplyShares 满足相邻两种成品与前置设备的实物三路份额。
+	TerminalSupplyShares bool `json:"terminalSupplyShares,omitempty"`
+	// CompactProcess 装配相向共轨和有独立实物余料口的联产收集路线。
+	CompactProcess bool `json:"compactProcess,omitempty"`
+	// ShortenFreeBelts 在机排与接驳口固定后，缩短两端之间没有物料取放的带段。
+	ShortenFreeBelts   bool `json:"shortenFreeBelts,omitempty"`
 	NativeOutputRatios bool `json:"nativeOutputRatios,omitempty"`
 	// CasimirTracks 按整数区域封闭配方净流，混源进料按区域放置真实优先门。
-	CasimirTracks  bool   `json:"casimirTracks,omitempty"`
-	CasimirLayout  string `json:"casimirLayout,omitempty"`
-	Quadrants      bool   `json:"quadrants,omitempty"`
-	FoundryProfile int    `json:"foundryProfile,omitempty"`
+	CasimirTracks bool   `json:"casimirTracks,omitempty"`
+	CasimirLayout string `json:"casimirLayout,omitempty"`
+	// CasimirRibbon 启用普通模式的三级整数工序轨、区域实物塔口和相向紧凑机列。
+	CasimirRibbon bool `json:"casimirRibbon,omitempty"`
+	// CasimirSectionFit 缩短相向制造台的实际物料截面，使用实体跨层出货。
+	CasimirSectionFit bool `json:"casimirSectionFit,omitempty"`
+	// CasimirCompactDose 将密铺分区的供剂串联顺序与厂区既有边界一起用于布线。
+	CasimirCompactDose bool `json:"casimirCompactDose,omitempty"`
+	Quadrants          bool `json:"quadrants,omitempty"`
+	FoundryProfile     int  `json:"foundryProfile,omitempty"`
+	// FoundryPrototypePitch 比较真实原型节距，保留原有满载半排和端口分配。
+	FoundryPrototypePitch bool `json:"foundryPrototypePitch,omitempty"`
 	// WidebandRails 保留重复炼化区的配比，并用实际同料串供轨连接满载份额。
 	WidebandRails bool `json:"widebandRails,omitempty"`
 	// HubReroute 独立比较端点固定后的自由带接线，保留原黑盒候选。
@@ -290,9 +306,17 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		}
 		if plan, ok := casimirTracks(input); ok {
 			if req.Density == densityStandard {
+				if _, valid := planCasimirRibbon(input, plan); valid {
+					fitted := StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirRibbon: true, CasimirSectionFit: true}
+					result = append(result, fitted)
+					result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirRibbon: true})
+				}
 				if _, valid := casimirLayoutPlan(input, plan, casimirPaired); valid {
 					result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirLayout: casimirPaired})
 				}
+			}
+			if req.Density == densityDense {
+				result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true, CasimirCompactDose: true})
 			}
 			result = append(result, StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, IndependentStations: true, CasimirTracks: true})
 			if req.Density == densityDense {
@@ -332,12 +356,20 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		if stationPeriodicEligible(input) {
 			result = append(result, StationCandidateSpec{Kind: stationPeriodicKind})
 		}
-		if _, err := planStationQuadrants(input); err == nil {
-			for _, profile := range []int{foundryAdjacentTracks, foundryReverseAdjacentTracks, foundryCompactCore, foundryThroughRails} {
-				if (profile == foundryCompactCore || profile == foundryThroughRails) && input.request.Setting.StationInputPilerLevel > 1 {
+		if plan, err := planStationQuadrants(input); err == nil {
+			for _, profile := range []int{foundryAdjacentTracks, foundryReverseAdjacentTracks, foundryCompactCore, foundrySharedTaps, foundryThroughRails, foundryTightTracks, foundryPairedDoseTracks, foundrySparseTracks} {
+				if profile == foundrySharedTaps && !canPlaceSharedFoundry(input, plan) {
 					continue
 				}
-				result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: profile, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
+				if (profile == foundryCompactCore || profile == foundryThroughRails || isCompactFoundryTrackProfile(profile)) && input.request.Setting.StationInputPilerLevel > 1 {
+					continue
+				}
+				spec := StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: profile, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true}
+				result = append(result, spec)
+				if profile == foundrySharedTaps {
+					spec.FoundryPrototypePitch = true
+					result = append(result, spec)
+				}
 			}
 			result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: 7, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
 			result = append(result, StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: 10, MaxSpan: 48, SharedOutputs: true, NearbyInputPorts: true})
@@ -459,6 +491,31 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 				nearby := seams
 				nearby.NearbyInputPorts = true
 				result = append([]StationCandidateSpec{nearby, seams}, result...)
+				supply := planCoproductSupply(input)
+				spills := coproductOverflowPlans(input.graph, supply)
+				if len(spills) > 0 {
+					spill := nearby
+					spill.CoproductOverflow = true
+					result = append([]StationCandidateSpec{spill}, result...)
+					if len(terminalShareConsumers(input.graph)) > 0 {
+						shares := spill
+						shares.TerminalSupplyShares = true
+						result = append([]StationCandidateSpec{shares}, result...)
+						if _, paired := compactProcessSpillPair(input.graph, supply, spills); paired {
+							compact := shares
+							compact.CompactProcess = true
+							if req.Density == densityDense {
+								compact.HeightChoice = 1
+							}
+							result = append([]StationCandidateSpec{compact}, result...)
+							if req.Density == densityStandard {
+								short := compact
+								short.ShortenFreeBelts = true
+								result = append([]StationCandidateSpec{short}, result...)
+							}
+						}
+					}
+				}
 			}
 		}
 		if len(req.Plan.Productions) >= 8 {
@@ -468,8 +525,23 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		}
 	}
 	if options.Family != "blackbox" {
+		if _, _, ok := planStripFactory(input); ok {
+			result = append([]StationCandidateSpec{{Kind: stripFactoryKind}}, result...)
+		}
+		if _, _, ok := planStripBoardFactory(input); ok {
+			result = append([]StationCandidateSpec{{Kind: stripBoardWeaveKind}, {Kind: stripBoardFactoryKind}}, result...)
+		}
+		if _, ok := directFoundryPlanFor(input); ok {
+			result = append([]StationCandidateSpec{{Kind: directFoundryKind}}, result...)
+		}
 		if _, ok := planPackedColliders(input); ok {
 			result = append([]StationCandidateSpec{{Kind: compactPackedColliderKind}, {Kind: packedColliderKind}}, result...)
+			if _, eligible := planSharedColliders(input); eligible {
+				result = append([]StationCandidateSpec{{Kind: transferColliderKind}, {Kind: sharedColliderKind}}, result...)
+				if _, ok := planLowerColliders(input); ok {
+					result = append([]StationCandidateSpec{{Kind: lowerColliderKind}}, result...)
+				}
+			}
 		}
 	}
 	if options.Family != "field" && needsWholeRowSupply(req, input.graph) {
@@ -507,13 +579,19 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 
 // ProductionTrialClass 将可直接装配的定形行、需搜索局部几何的重复制造组、通用全厂布局分开调度。
 func (spec StationCandidateSpec) ProductionTrialClass() string {
+	if spec.TerminalSupplyShares {
+		return "terminal-supply-shares"
+	}
+	if spec.CoproductOverflow {
+		return "coproduct-overflow"
+	}
 	if spec.TerminalSeams && spec.NearbyInputPorts {
 		return "terminal-seams"
 	}
 	if spec.WholeRowSupply {
 		return "whole-row-supply"
 	}
-	if spec.Quadrants && spec.FoundryProfile == foundryThroughRails {
+	if spec.Quadrants && (spec.FoundryProfile == foundryThroughRails || isCompactFoundryTrackProfile(spec.FoundryProfile)) {
 		// 末道多排共用满载炉时，尾端溢流已落实主排优先取料的顺序。
 		return "foundry-overflow"
 	}
@@ -545,7 +623,9 @@ func (spec StationCandidateSpec) ProductionTrialClass() string {
 		return "fixed"
 	case stationPeriodicKind, stationPeriodicJoinedKind, stationPeriodicSeamKind:
 		return "periodic"
-	case compactPackedColliderKind, packedColliderKind, colliderBanksKind, colliderCorridorKind:
+	case stripBoardWeaveKind, stripBoardFactoryKind, stripFactoryKind, directFoundryKind:
+		return "fixed"
+	case lowerColliderKind, transferColliderKind, sharedColliderKind, compactPackedColliderKind, packedColliderKind, colliderBanksKind, colliderCorridorKind:
 		return "collider"
 	case refineryCellsKind:
 		return "refinery-cells"
@@ -576,6 +656,9 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if spec.TerminalSupplyShares && (!spec.CoproductOverflow || !spec.HubProductionStreet || !spec.NearbyInputPorts || len(terminalShareConsumers(input.graph)) == 0) {
+		return nil, terminalShareError("规格需要已核验的三路净流、独立的主供给和余料出口")
+	}
 	if spec.InputFingerprint != input.fingerprint || spec.Density != input.request.Density || spec.StationID != config.StationID {
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "物流塔候选规格不属于此规范输入"}
 	}
@@ -596,7 +679,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.MallCells != (MallCellSpec{}) {
 		return nil, mallUnsupported("该塔布局没有使用局部制造分组")
 	}
-	fixedTopology := spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
+	fixedTopology := spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
 	if spec.Kind != "blackbox" && spec.Kind != "field" && !fixedTopology && spec.Kind != colliderCorridorKind && spec.Kind != colliderBanksKind && spec.Kind != productionStationsKind && spec.Kind != productionStackFieldsKind && spec.Kind != refineryFactoryKind && spec.Kind != priorityFactoryKind && spec.Kind != refineryCellsKind {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知物流塔实体拓扑"}
 	}
@@ -662,11 +745,31 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		}
 		ctx = context.WithValue(ctx, refineryFactoryKey{}, clearance)
 	}
-	if spec.CasimirLayout != "" && !spec.CasimirTracks {
+	if spec.CasimirSectionFit && !spec.CasimirRibbon {
+		return nil, refineryPairError("三料窄截面需要完整的普通整数工序轨")
+	}
+	if spec.CasimirCompactDose && (!spec.CasimirTracks || input.request.Density != densityDense || spec.CasimirLayout != "" || spec.CasimirRibbon) {
+		return nil, refineryPairError("紧凑供剂需要密铺的独立整数分区")
+	}
+	if (spec.CasimirLayout != "" || spec.CasimirRibbon) && !spec.CasimirTracks {
 		return nil, refineryPairError("卡晶接线规格需要已验证的整数区")
 	}
 	if spec.CasimirTracks {
 		plan, ok := casimirTracks(input)
+		if spec.CasimirRibbon {
+			ribbon, valid := planCasimirRibbon(input, plan)
+			if !ok || !valid || spec.CasimirLayout != "" {
+				return nil, refineryPairError("缺少可复用的整数分区工序轨")
+			}
+			ctx = context.WithValue(ctx, casimirRibbonKey{}, ribbon)
+			if spec.CasimirSectionFit {
+				ctx = context.WithValue(ctx, casimirSectionFitKey{}, true)
+				// 相向机排已经确定，按真实喷涂入口和出口排供剂顺序，避免在相邻机排之间往返。
+				ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
+			}
+			ctx = context.WithValue(ctx, stationInputAssignmentKey{}, true)
+			ctx = context.WithValue(ctx, casimirLayoutKey{}, casimirLayout{kind: casimirPaired, consumer: ribbon.consumer})
+		}
 		if spec.CasimirLayout != "" {
 			if !ok {
 				return nil, refineryPairError("当前工况没有合法的整数区")
@@ -681,11 +784,15 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		if spec.CasimirLayout == casimirPaired && input.request.Density == densityDense {
 			order = 2
 		}
-		if !ok || spec != (StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, Order: order, IndependentStations: true, CasimirTracks: true, CasimirLayout: spec.CasimirLayout,
+		if !ok || spec != (StationCandidateSpec{Kind: priorityFactoryKind, MaxSpan: 48, Order: order, IndependentStations: true, CasimirTracks: true, CasimirLayout: spec.CasimirLayout, CasimirRibbon: spec.CasimirRibbon, CasimirSectionFit: spec.CasimirSectionFit, CasimirCompactDose: spec.CasimirCompactDose,
 			InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
 			return nil, refineryPairError("联产连续轨没有合法的闭合整数区域")
 		}
 		ctx = context.WithValue(ctx, casimirTracksKey{}, plan)
+		if spec.CasimirCompactDose {
+			ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
+			ctx = context.WithValue(ctx, casimirCompactDoseKey{}, true)
+		}
 		ctx = context.WithValue(ctx, refineryCellsKey{}, plan.regions)
 		ctx = context.WithValue(ctx, refineryCellsTightKey{}, true)
 		ctx = context.WithValue(ctx, priorityFactoryTightKey{}, true)
@@ -711,14 +818,17 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 			ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
 		}
 	}
+	if spec.FoundryPrototypePitch && (!spec.Quadrants || spec.FoundryProfile != foundrySharedTaps) {
+		return nil, quadrantError("原型节距需要相向共轨规格")
+	}
 	if spec.FoundryProfile != 0 && !spec.Quadrants {
 		return nil, quadrantError("冶炼排向需要完整的配比单元")
 	}
 	if spec.Quadrants {
-		if spec.FoundryProfile < 1 || spec.FoundryProfile > 19 && spec.FoundryProfile != foundryAdjacentTracks && spec.FoundryProfile != foundryReverseAdjacentTracks && spec.FoundryProfile != foundryCompactCore && spec.FoundryProfile != foundryThroughRails {
+		if spec.FoundryProfile < 1 || spec.FoundryProfile > 19 && spec.FoundryProfile != foundryAdjacentTracks && spec.FoundryProfile != foundryReverseAdjacentTracks && spec.FoundryProfile != foundryCompactCore && spec.FoundryProfile != foundryThroughRails && !isCompactFoundryTrackProfile(spec.FoundryProfile) {
 			return nil, quadrantError("冶炼排向不在已实现范围内")
 		}
-		if spec != (StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: spec.FoundryProfile, MaxSpan: 48, SharedOutputs: true,
+		if spec != (StationCandidateSpec{Kind: "blackbox", Quadrants: true, FoundryProfile: spec.FoundryProfile, FoundryPrototypePitch: spec.FoundryPrototypePitch, MaxSpan: 48, SharedOutputs: true,
 			NearbyInputPorts: true, InputFingerprint: input.fingerprint, Density: input.request.Density,
 			StationID: config.StationID, WarperStock: spec.WarperStock}) {
 			return nil, quadrantError("候选不接受其它摆位策略")
@@ -727,11 +837,17 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		if err != nil {
 			return nil, err
 		}
+		if spec.FoundryProfile == foundrySharedTaps && !canPlaceSharedFoundry(input, plan) {
+			return nil, quadrantError("相向共轨需要四个独立炉额和成对余量行")
+		}
 		ctx = context.WithValue(ctx, quadrantPlanKey{}, plan)
-		if (spec.FoundryProfile == foundryCompactCore || spec.FoundryProfile == foundryThroughRails) && input.request.Setting.StationInputPilerLevel > 1 {
+		if (spec.FoundryProfile == foundryCompactCore || spec.FoundryProfile == foundryThroughRails || isCompactFoundryTrackProfile(spec.FoundryProfile)) && input.request.Setting.StationInputPilerLevel > 1 {
 			return nil, quadrantError("相向炉芯只接受单件工况")
 		}
 		ctx = context.WithValue(ctx, planarFoundryProfileKey{}, spec.FoundryProfile-1)
+		if spec.FoundryPrototypePitch {
+			ctx = context.WithValue(ctx, foundryPrototypePitchKey{}, true)
+		}
 		if active, _ := foundationTracks(ctx); active {
 			ctx = context.WithValue(ctx, hubSprayOrderKey{}, true)
 		}
@@ -748,7 +864,13 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		if !spec.HubProductionStreet || !terminalSeamsEligible(input) {
 			return nil, hubStreetError("末端短接规格缺少适用的真实末端工序")
 		}
-		ctx = context.WithValue(ctx, terminalSeamsKey{}, terminalSeamOptions{compare: input.request.Density == densityDense})
+		ctx = context.WithValue(ctx, terminalSeamsKey{}, terminalSeamOptions{compare: input.request.Density == densityDense && !spec.CompactProcess})
+	}
+	if spec.CompactProcess && (!spec.TerminalSupplyShares || !spec.CoproductOverflow || !spec.HubProductionStreet) {
+		return nil, terminalShareError("相向共轨需要实际终端份额及联产余料")
+	}
+	if spec.ShortenFreeBelts && (!spec.CompactProcess || input.request.Density != densityStandard) {
+		return nil, terminalShareError("缩短空带段需要已核对的普通相向工序")
 	}
 	if spec.HubInterleave && !spec.HubProductionStreet {
 		return nil, hubStreetError("交错摆位需要生产街道规格")
@@ -763,6 +885,25 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		}
 		street.interleave = spec.HubInterleave
 		ctx = context.WithValue(ctx, hubStreetKey{}, street)
+		if supply := planCoproductSupply(input); supply != nil {
+			supply.overflow = spec.CoproductOverflow
+			if spec.TerminalSupplyShares {
+				supply.terminalConsumers = terminalShareConsumers(input.graph)
+			}
+			if supply.overflow {
+				supply.spills = coproductOverflowPlans(input.graph, supply)
+			}
+			if spec.CompactProcess {
+				pair, ok := compactProcessSpillPair(input.graph, supply, supply.spills)
+				if !ok || len(supply.terminalConsumers) == 0 {
+					return nil, terminalShareError("缺少有实际出货依赖的两条同源余料")
+				}
+				supply.spills = pair[:]
+			}
+			ctx = context.WithValue(ctx, coproductSupplyKey{}, supply)
+		} else if spec.CompactProcess {
+			return nil, terminalShareError("缺少联产取用工序")
+		}
 	}
 	if spec.ComparePriorityHub && (!spec.HubReroute || !spec.HubModules || len(priorityFactoryPlan(input)) == 0) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "来源对照规格需要真实的联产和进口规范边"}
@@ -808,6 +949,32 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	}
 	b.warperStock = spec.WarperStock
 	b.beginPreview()
+	if spec.Kind == stripBoardFactoryKind || spec.Kind == stripBoardWeaveKind {
+		return b, b.assembleStripBoardFactory(ctx, input, config, spec.Kind == stripBoardWeaveKind)
+	}
+	if spec.Kind == stripFactoryKind {
+		return b, b.assembleStripFactory(ctx, input, config)
+	}
+	if spec.Kind == directFoundryKind {
+		return b, b.assembleDirectFoundry(ctx, input, config)
+	}
+	if spec.Kind == lowerColliderKind {
+		if _, ok := planLowerColliders(input); !ok {
+			return nil, packedColliderError("错轴单元要求真实独立料轨与可布局的完整塔组")
+		}
+		selected := context.WithValue(ctx, transferColliderKey{}, true)
+		selected = context.WithValue(selected, lowerColliderKey{}, true)
+		return b, b.assembleSharedColliders(selected, input, config)
+	}
+	if spec.Kind == transferColliderKind {
+		if input.request.Setting.UseMixed {
+			return nil, packedColliderError("共享转运需要独立纯料")
+		}
+		return b, b.assembleSharedColliders(context.WithValue(ctx, transferColliderKey{}, true), input, config)
+	}
+	if spec.Kind == sharedColliderKind {
+		return b, b.assembleSharedColliders(ctx, input, config)
+	}
 	if spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind {
 		return b, b.assemblePackedColliders(ctx, input, config, spec.Kind == compactPackedColliderKind)
 	}

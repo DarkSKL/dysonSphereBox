@@ -130,6 +130,14 @@ func prepareFoundryOverflowRoute(route *transportRoute) error {
 	if overflow != route {
 		return transportAllocationError(route.edge, route.rate, "补量路失去对应的满配主排")
 	}
+	if route.foundryTap {
+		if !main.foundryTap || !main.localCofeed || main.end == nil || main.end.output != nil ||
+			len(main.path) < 2 || main.path[len(main.path)-1] != main.end || route.routingEntry != main.end {
+			return transportAllocationError(route.edge, route.rate, "余量未接在共料轨的实际消费尾端")
+		}
+		route.path = slices.Clone(main.path)
+		return nil
+	}
 	input, ok := foundryOverflowPrefix(main)
 	if !ok || len(main.path) < 2 || main.path[len(main.path)-1] != input[0] || input[len(input)-1].output != nil {
 		return transportAllocationError(route.edge, route.rate, "补量路没有已接通且独占的实际取料带尾")

@@ -138,7 +138,13 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 				}
 				verified = &value
 			}
-			return core.ObserveCandidate(ctx, event.Kind, event.Path, event.Ordinal, verified, event.Failure)
+			if err := core.ObserveCandidate(ctx, event.Kind, event.Path, event.Ordinal, verified, event.Failure); err != nil {
+				return err
+			}
+			if event.Kind == "succeeded" && verified != nil {
+				verified.RememberSmallConnectedObjective(ctx, connectedPhysicalComparisonGroup(event.Path))
+			}
+			return nil
 		},
 	})
 	if err != nil {

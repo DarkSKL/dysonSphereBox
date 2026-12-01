@@ -141,7 +141,7 @@ func (b *builder) placeHubStreetBanks(ctx context.Context, units []denseSpatialU
 		return false, nil
 	}
 	evaluate(best.order, best.cut, work)
-	pack := &packingIndex{dense: b.policy.density == densityDense, cells: map[[3]int][]int{}}
+	pack := &packingIndex{dense: b.policy.density == densityDense && !compactProcessActive(ctx), cells: map[[3]int][]int{}}
 	for i, unit := range units {
 		pose := work[i]
 		frame := frames[i][pose.turn/2]

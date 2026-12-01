@@ -100,7 +100,10 @@ func (b *builder) rerouteHubFreeRuns(ctx context.Context, env *transportEnvironm
 	if street != nil && street.interleave {
 		windowBudget = 28
 	}
-	const maxWork=600000
+	maxWork := 600000
+	if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
+		maxWork = 1300000
+	}
 	attempts:=min(80,max(1,maxWork/max(1,len(b.all))))
 	for _, run := range runs[:min(len(runs), attempts)] {
 		if ctx.Err() != nil {
@@ -232,6 +235,18 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	index.boundary = env.densePorts.boundary
 	index.integerEdges = nil
 	full, oldLength := hubFreeAlternatives(&local, head, tail, previous, next, len(nodes), run.length)
+	if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
+		points := make([]vector, 0, len(nodes)-1)
+		for _, node := range nodes[1:] {
+			points = append(points, node.a)
+		}
+		short, gain := local.tightenNeighborhoodRoute(ctx, points, head, tail)
+		if gain > 0 && (len(full) == 0 || len(short)+1 < len(full) ||
+			len(short)+1 == len(full) && run.length-gain < oldLength) {
+			full = append([]vector{head.a}, short...)
+			oldLength = run.length-gain
+		}
+	}
 	if len(full) == 0 || ctx.Err() != nil {
 		return 0, 0
 	}

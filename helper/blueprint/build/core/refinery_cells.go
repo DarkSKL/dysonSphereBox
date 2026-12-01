@@ -229,6 +229,17 @@ func (b *builder) refineryCellBlockGeometry(ctx context.Context, units []denseSp
 		}
 	}
 	cells := make([][]denseSpatialUnit, count)
+	// 真实汇流缓冲归入首个消费行所属的区域。
+	intakes := map[*placed]int{}
+	if _, active := ribbonPlan(ctx); active && b.denseMaterialNetworks != nil {
+		for _, group := range b.denseMaterialNetworks.groups {
+			if len(group.intake) > 0 {
+				if _, ok := sameRibbonPartition(group); ok {
+					intakes[group.intake[0]] = byRow[group.rows[0]]
+				}
+			}
+		}
+	}
 	var external []denseSpatialUnit
 	for _, u := range units {
 		region := -1
@@ -242,6 +253,9 @@ func (b *builder) refineryCellBlockGeometry(ctx context.Context, units []denseSp
 		}
 		for _, p := range u.entities {
 			if r, exists := gates[p]; exists {
+				region = r
+			}
+			if r, exists := intakes[p]; exists {
 				region = r
 			}
 		}
@@ -268,6 +282,13 @@ func (b *builder) placeRefineryCells(ctx context.Context, units []denseSpatialUn
 	joins := 0
 	for i, cell := range cells {
 		var n int
+		if _, active := ribbonPlan(ctx); active && b.denseMaterialNetworks != nil {
+			cell, n, err = b.dockExactSupplyRibbons(ctx, cell)
+			if err != nil {
+				return nil, err
+			}
+			joins += n
+		}
 		cells[i], n, err = b.dockRefineryCell(ctx, cell)
 		if err != nil {
 			return nil, err
@@ -313,6 +334,15 @@ func (b *builder) placeRefineryCells(ctx context.Context, units []denseSpatialUn
 	}
 	placed := all
 	if tight {
+		if _, active := ribbonPlan(ctx); active && b.directBoundaryUnits != nil {
+			all, err = b.denseStationMaterialUnitOrder(ctx, all, true)
+			if err != nil {
+				return nil, err
+			}
+			previousOrder := b.denseSpatialOrder
+			b.denseSpatialOrder = 1
+			defer func() { b.denseSpatialOrder = previousOrder }()
+		}
 		err = b.placeDenseSpatialUnits(ctx, all, heightLimit)
 		if err != nil {
 			return nil, err

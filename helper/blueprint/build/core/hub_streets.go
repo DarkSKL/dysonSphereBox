@@ -329,7 +329,10 @@ func (b *builder) joinHubStreetRows(ctx context.Context, region []denseSpatialUn
 		if previous == nil || previous.output != r.start {
 			continue
 		}
-		unit, ok, err := b.tryFoldedProductionJoin(ctx, region[a], region[c], r, previous)
+		unit, ok, err := b.tryCompactProcessFold(ctx, region[a], region[c], r, previous)
+		if !ok && err == nil {
+			unit, ok, err = b.tryFoldedProductionJoin(ctx, region[a], region[c], r, previous)
+		}
 		if !ok && err == nil {
 			unit, ok, err = b.tryConsumptionJoin(ctx, region[a], region[c], r, previous)
 		}

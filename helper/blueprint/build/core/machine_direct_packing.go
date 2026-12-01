@@ -23,6 +23,8 @@ type machineDirectPacking struct {
 	collection [3]int
 	seams machineDirectSeamOffsets
 	envelope   [4]int
+	// collectionStaticChecked 记录当前机器姿态和固定箱位的静态盒已核验；仅供本次局部端口试排使用。
+	collectionStaticChecked bool
 }
 
 func (p machineDirectPacking) contains(point vector) bool {
@@ -226,9 +228,10 @@ func (b *builder) machineDirectPackedSeeds(ctx context.Context, facts machineDir
 		assigned[wire.route] = true
 	}
 	search := machineDirectCompactSearch{span: span, groups: machineDirectPackingRailGroups(facts, b.transportRoutes, assigned, b.logistics.BeltCapacityPerMinute)}
-	layouts := searchMachineDirectLayouts(context.WithValue(ctx, machineDirectCompactSearchKey{}, search), prototypes, physical, b.setting)
+	slots := newMachineDirectSlotMemo(len(physical))
+	layouts := searchMachineDirectLayoutsWithSlots(context.WithValue(ctx, machineDirectCompactSearchKey{}, search), prototypes, physical, b.setting, slots)
 	search.rowPitch = pitch
-	aligned := searchMachineDirectLayouts(context.WithValue(ctx, machineDirectCompactSearchKey{}, search), prototypes, physical, b.setting)
+	aligned := searchMachineDirectLayoutsWithSlots(context.WithValue(ctx, machineDirectCompactSearchKey{}, search), prototypes, physical, b.setting, slots)
 	layouts = append(layouts, aligned...)
 	type ranked struct {
 		spec   MachineDirectSpec

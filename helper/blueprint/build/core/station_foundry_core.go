@@ -18,13 +18,19 @@ func usesFoundryCore(ctx context.Context) bool {
 		return false
 	}
 	profile, _ := ctx.Value(planarFoundryProfileKey{}).(int)
-	return profile+1 == foundryCompactCore || profile+1 == foundryThroughRails
+	return profile+1 == foundryCompactCore || usesFoundryThroughRails(ctx)
 }
 
 // compactFoundryCorePorts exchanges the two single-reach ports before the
 // real machine slots and arms are made. The shape never mirrors a slot ID.
 func (b *builder) compactFoundryCorePorts(p quant.Production, r quant.Recipe) (machineInserterPlan, bool) {
 	flip, _ := b.generationCtx.Value(foundryCorePortsKey{}).(bool)
+	if ports, ok := b.generationCtx.Value(foundrySharedFurnacePortsKey{}).(machineInserterPlan); ok {
+		return ports, true
+	}
+	if ports, ok := b.pairedFoundryIronPorts(flip); ok {
+		return ports, machineInserterPlanError(p, r, b.setting, ports) == nil
+	}
 	if !flip {
 		return machineInserterPlan{}, false
 	}
@@ -126,7 +132,7 @@ func (b *builder) trimFoundryTrackTails(l *line, start int) {
 
 // placeFoundryCoreIron places the two material rails back to back, one grid
 // apart. Normal compact outlet and spray supply entities follow their rows.
-func placeFoundryCoreIron(s foundationStrip, north bool) error {
+func placeFoundryCoreIron(s foundationStrip, north bool, gap float64) error {
 	iron := s.iron.row.line
 	steel := s.steel.row.line
 	if len(iron.outputs) != 1 || len(steel.inputs) != 1 || len(iron.coaters) != 1 || len(steel.coaters) != 1 {
@@ -137,7 +143,7 @@ func placeFoundryCoreIron(s foundationStrip, north bool) error {
 	if !north {
 		d = -1
 	}
-	dy := in.y + d - out.y
+	dy := in.y + d*gap - out.y
 	if iron.sprayStreetShared || steel.sprayStreetShared {
 		lo, hi := bounds(s.steel.entities)
 		ironLow, ironHigh := bounds(s.iron.entities)

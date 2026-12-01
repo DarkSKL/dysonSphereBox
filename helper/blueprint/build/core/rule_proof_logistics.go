@@ -82,7 +82,23 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 		err = b.validateDenseProducerSplits()
 	case RuleMaterialNetworks:
 		err = b.validateDenseMaterialNetworks()
+		if err == nil {
+			err = b.validateCoproductOverflow(indices)
+		}
 	case RuleRoutes:
+		if b.policy.stripCasimir {
+			err = checkReportedLogisticsConservation(b)
+			if err == nil {
+				e.logistics.totals = make(map[string]float64, len(b.flowGraph.Edges))
+				for _, lane := range b.logistics.Lanes {
+					e.logistics.totals[lane.EdgeID] += lane.RatePerMinute
+				}
+				for _, load := range b.logistics.PacketBelts {
+					rates[b.all[load.BuildingIndex]] = load.ItemsPerMinute
+				}
+			}
+			break
+		}
 		if b.policy.foundryCompactCore {
 			if err = b.validateFoundryCore(); err != nil {
 				return err
@@ -113,7 +129,7 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 			}
 		}
 	case RuleSharedCapacity:
-		if b.policy.packedCollider {
+		if b.policy.packedCollider || b.policy.directFoundry || b.policy.stripCasimir {
 			err = checkReportedPackedBeltCapacity(b, e.document.Buildings)
 			break
 		}
@@ -178,6 +194,16 @@ func (e *ruleEnvironment) checkTransportTopology(b *builder) error {
 		}
 		if b.policy.packedCollider {
 			return b.reportPackedColliderTransport(e.ctx, e.document.Buildings, e.surface)
+		}
+		if b.policy.stripCasimir {
+			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request.Plan)
+			if err != nil {
+				return err
+			}
+			return p.report(b)
+		}
+		if b.policy.directFoundry {
+			return b.reportDirectFoundry(e.ctx, e.document.Buildings, e.surface, e.request.Plan)
 		}
 		return b.validateStationTransport(e.ctx, e.document.Buildings)
 	case recordFlyBlackbox:

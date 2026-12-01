@@ -247,7 +247,16 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 	}
 	var ports []machineDirectPort
 	var local map[*transportRoute]bool
+	poles := 0
+	if b.setting.NeedPower == nil || *b.setting.NeedPower {
+		poles = 1
+	}
 	if fit, ok := ctx.Value(machineDirectPackingKey{}).(machineDirectPacking); ok {
+		fit.collectionStaticChecked, err = b.checkPackedMachineDirectStore(ctx, req, f, fit, terminals, poles)
+		if err != nil {
+			return err
+		}
+		ctx = context.WithValue(ctx, machineDirectPackingKey{}, fit)
 		local, terminals, ports, err = b.fitMachineDirectRails(ctx, f, &layout, terminals, beltGroups, fit)
 		if err != nil {
 			return err
@@ -309,6 +318,9 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 			shares = append(shares, machineDirectRawShare{previous, next, wire})
 			pending = append(pending, wire)
 		}
+	}
+	if err := b.rejectMachineDirectPartial(ctx, req, poles); err != nil {
+		return err
 	}
 	if err := b.routeTransportRoutes(ctx, nil, true, pending); err != nil {
 		return err
@@ -473,6 +485,9 @@ func commitMachineDirectRawSharing(shares []machineDirectRawShare, routes []*tra
 
 // machineDirectPorts 给剩余份额选两个连续真实带节点。局部预检失败时回滚这一臂和两节带。
 func (b *builder) machineDirectPorts(ctx context.Context, rows []*transportRow, prototypes []machineDirectPrototype, storage machineDirectPrototype, layout *machineDirectLayout, pending []machineDirectTerminal, ports []machineDirectPort, index int, budget *int) bool {
+	if index == 0 && len(pending) > 0 {
+		ctx = b.machineDirectTerminalPrefix(ctx)
+	}
 	return b.machineDirectBeltPorts(ctx, rows, prototypes, storage, layout, pending, ports, index, budget, false)
 }
 
@@ -537,7 +552,7 @@ func (b *builder) machineDirectBeltPorts(ctx context.Context, rows []*transportR
 		})
 	}
 	// 保留原需求；同一原料走多个物理入口时，每根臂按自身份额核验，最终还要累加机器同物料总额。
-	var existingArms machineDirectTrialBoxes
+	var trial machineDirectTerminalTrial
 	for _, slotIndex := range order {
 		slot := slots[slotIndex]
 		mask := uint16(1) << slotIndex
@@ -588,18 +603,12 @@ func (b *builder) machineDirectBeltPorts(ctx context.Context, rows []*transportR
 				} else {
 					arm = b.makeMachineDirectArm(sample, machine, armPoint, machinePoint, yaw, yaw, -1, slotIndex, reach, item)
 				}
-				records, _, _, err := b.records()
-				plane := machineDirectPlane(ctx)
-				if err == nil {
-					err = existingArms.validate(ctx,plane,records,begin)
-				}
-				if err == nil {
-					err = plane.validateBeltBuildingOccupancy(ctx, records)
-				}
-				if err == nil {
+				if mark, valid := trial.accept(ctx, b, begin, station, false); valid {
 					layout.used[terminal.row] |= mask
 					ports[index] = machineDirectPort{arm, sample, tip}
-					if b.machineDirectBeltPorts(ctx, rows, prototypes, storage, layout, pending, ports, index+1, budget, station) {
+					placed := b.machineDirectBeltPorts(ctx, rows, prototypes, storage, layout, pending, ports, index+1, budget, station)
+					mark.restore()
+					if placed {
 						return true
 					}
 					layout.used[terminal.row] &^= mask

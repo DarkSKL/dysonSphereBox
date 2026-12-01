@@ -143,6 +143,7 @@ type flyTransportEndpoint struct {
 
 // builder 职责：收集单次装配；使用：六种模式；边界：不做文件写入。
 type builder struct {
+	stripBoundary *stripBoundaryWitness
 	// warperStock 是当前塔候选的船用库存上限，零表示关闭。
 	warperStock int
 	// productionBuffers 职责：保存本候选全部产物缓存及进出链；使用：统一终检；边界：不跨候选复用，不作为物流消耗。
@@ -441,6 +442,15 @@ func bounds(all []*placed) (min, max vector) {
 	return
 }
 
+// geometryRecord 职责：用相同精度写出实体的基础记录；使用：最终编号及局部几何试排；边界：实际连接由调用方按各自的记录域编号。
+func (p *placed) geometryRecord(index int32) blueprint.Building {
+	r := p.record
+	r.Index = index
+	r.LocalOffset = blueprint.Point{X: float32(p.a.x), Y: float32(p.a.y), Z: float32(p.a.z)}
+	r.LocalOffset2 = blueprint.Point{X: float32(p.b.x), Y: float32(p.b.y), Z: float32(p.b.z)}
+	return r
+}
+
 // records 职责：统一编号和转换；使用：编码前；边界：bindings 使用数组下标，连接使用独立记录索引。
 func (b *builder) records() ([]blueprint.Building, []ProductionBinding, []int, error) {
 	out := make([]blueprint.Building, len(b.all))
@@ -455,13 +465,10 @@ func (b *builder) records() ([]blueprint.Building, []ProductionBinding, []int, e
 		indices[p] = i
 	}
 	for i, p := range b.all {
-		r := p.record
+		r := p.geometryRecord(int32(i))
 		if r.ModelIndex == 0 {
 			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知建筑模型: " + strconv.Itoa(int(r.ItemID))}
 		}
-		r.Index = int32(i)
-		r.LocalOffset = blueprint.Point{X: float32(p.a.x), Y: float32(p.a.y), Z: float32(p.a.z)}
-		r.LocalOffset2 = blueprint.Point{X: float32(p.b.x), Y: float32(p.b.y), Z: float32(p.b.z)}
 		if p.input != nil {
 			index, ok := indices[p.input]
 			if !ok {

@@ -27,6 +27,7 @@ func (index *denseCompactIndex) replace(group int, contour packingContour) {
 	entry := compactContourBounds(contour)
 	entry.packing = &packingIndex{dense: index.dense}
 	entry.packing.register(contour, 0, 0)
+	entry.packing.compactOrdinaryCells()
 	index.entries[group] = entry
 }
 

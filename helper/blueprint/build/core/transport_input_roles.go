@@ -43,6 +43,9 @@ func (row *transportRow) allInputEndpoints() []*placed {
 
 // prepareConnectedInputStub 职责：为指定输入用途保留原有连续接驳与逐lane端口；使用：普通mode1及内部兼容入口；边界：只给匹配用途分配此实体头，不复制需求。
 func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role productionInputRole, endpoint *placed) []*placed {
+	if role == sprayInputRole && usesCasimirSectionFit(b.generationCtx) && endpoint.a.z > 0 {
+		return []*placed{endpoint}
+	}
 	length := 5
 	if b.canConnectOutputBelt() && row.info.IncreasePoints == 0 && !recipeHasMachineRecycle(row.recipe) {
 		length = 1
@@ -63,6 +66,10 @@ func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role pr
 		if role == sprayInputRole && compactFoundryDose(b.generationCtx) {
 			return []*placed{endpoint}
 		}
+	}
+	if _, active := ribbonPlan(b.generationCtx); active && role == recipeInputRole &&
+		row.partitionForItem(item).group > 0 && b.ribbonSerialContinuation(row, item) {
+		length = min(length, 2)
 	}
 	points := []vector{}
 	direction := connectedInputOutward(endpoint)

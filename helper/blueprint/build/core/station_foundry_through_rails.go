@@ -13,7 +13,7 @@ func usesFoundryThroughRails(ctx context.Context) bool {
 		return false
 	}
 	profile, _ := ctx.Value(planarFoundryProfileKey{}).(int)
-	return profile+1 == foundryThroughRails
+	return profile+1 == foundryThroughRails || isCompactFoundryTrackProfile(profile+1)
 }
 
 // throughRailPoints samples straight strokes at the normal physical chord
@@ -143,6 +143,12 @@ func (b *builder) orderFoundryThroughRoutes(routes []*transportRoute) {
 		}
 		if r.from == nil && r.to != nil && r.inputRole == recipeInputRole {
 			return 1
+		}
+		if usesFoundryPairedDose(b.generationCtx) {
+			if r.from != nil && r.to != nil && !r.foundryOverflow {
+				return 2
+			}
+			return 3
 		}
 		if r.to == nil && r.from != nil && r.edge.FlowKind == "target-output" {
 			return 2

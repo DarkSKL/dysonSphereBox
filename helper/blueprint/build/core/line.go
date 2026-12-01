@@ -122,6 +122,9 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	if _, err := productionMaterialFlows(p, r); err != nil {
 		return nil, err
 	}
+	if line, ok, err := b.buildCompactProcessLine(p, r, count, mode, lineIndex, last); ok || err != nil {
+		return line, err
+	}
 	if b.denseRefineryEligible(p, r) {
 		return b.buildDenseRefineryLine(p, r, count, mode, lineIndex, last)
 	}
@@ -146,6 +149,29 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			if !valid {
 				return nil, refineryPairError("成对分行的实际槽位或分拣器能力不足")
 			}
+			if _, active := ribbonPlan(b.generationCtx); active {
+				tracks, err = b.ribbonRackPitch(tracks, p)
+				if err != nil {
+					return nil, err
+				}
+			}
+			l, err := b.buildShortMachineRack(p, r, count, tracks)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
+	if ribbon, active := ribbonPlan(b.generationCtx); active && count >= 4 {
+		compact := b.ribbonChemicalRack
+		if b.owner == ribbon.producer {
+			compact = b.ribbonCrystalRack
+		}
+		tracks, ok, err := compact(p, r)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			l, err := b.buildShortMachineRack(p, r, count, tracks)
 			if err != nil {
 				return nil, err
@@ -200,7 +226,12 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	pre := 0.
 	if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
 		pre = 4
-        if usesFoundryCore(b.generationCtx) {pre=2}
+		if usesFoundryCore(b.generationCtx) {
+			pre = 2
+		}
+		if p.MachineType == 1 && usesFoundryPairedDose(b.generationCtx) {
+			pre = 1
+		}
 	}
 	if labSevenPorts(p, r) {
 		pre += 4
@@ -404,6 +435,11 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 
 // finishMachineTracks 按物流模式确定已装配物料带的方向、标记和附件，再核验实际设备及分拣能力。
 func (b *builder) finishMachineTracks(l *line, conf geometry, mode, lineIndex int, last bool, start int) (*line, error) {
+	if isCompactFoundryTrackProfile(foundryTrackProfile(b.generationCtx)) {
+		if err := b.tightenFoundryTrackPitch(l, start); err != nil {
+			return nil, err
+		}
+	}
 	p, r := l.info, l.recipe
 	core := usesFoundryCore(b.generationCtx)
     if core {b.trimFoundryTrackTails(l,start)}

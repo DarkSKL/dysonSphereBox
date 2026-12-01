@@ -65,7 +65,7 @@ func (b *builder) joinNeighborProductionRows(ctx context.Context, units []denseS
 	taken, removed := make([]bool, len(units)), make([]bool, len(units))
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
 	for _, j := range jobs {
-		if street != nil && (street.owners[j.r.from.owner] || street.owners[j.r.to.owner]) {
+		if street != nil && (street.owners[j.r.from.owner] || street.owners[j.r.to.owner]) && !b.compactProcessMayDock(ctx, j.r) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -77,8 +77,9 @@ func (b *builder) joinNeighborProductionRows(ctx context.Context, units []denseS
 		var pair denseSpatialUnit
 		var ok bool
 		var err error
-		if b.policy.foldProductionRows {
-			pair,ok,err=b.tryFoldedProductionJoin(ctx,units[j.a],units[j.c],j.r,j.previous)
+		pair, ok, err = b.tryCompactProcessFold(ctx, units[j.a], units[j.c], j.r, j.previous)
+		if !ok && err == nil && b.policy.foldProductionRows {
+			pair, ok, err = b.tryFoldedProductionJoin(ctx, units[j.a], units[j.c], j.r, j.previous)
 		}
 		if !ok && err==nil {
 			pair,ok,err=b.tryConsumptionJoin(ctx, units[j.a], units[j.c], j.r, j.previous)

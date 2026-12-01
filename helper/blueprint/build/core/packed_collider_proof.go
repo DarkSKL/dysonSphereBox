@@ -36,7 +36,7 @@ func (g *packedColliderNetwork) materialInputs(path []int, item, machineID, reci
 			m := g.records[arm.OutputObjIdx]
 			if g.claimed[i] || m.ItemID != int16(machineID) || m.RecipeID != int16(recipeID) || len(m.Parameters) != 1 || m.Parameters[0] != 1 ||
 				machines[m.Index] || (arm.FilterID != 0 && arm.FilterID != int16(item)) ||
-				(reach != 0 && (arm.Parameters[0] != int32(reach) || arm.InputOffset != 0)) || each > inserterCapacityPerMinute(4, int(arm.Parameters[0]))+1e-6 {
+				(reach != 0 && (arm.Parameters[0] != int32(reach) || (arm.InputOffset != 0 && (load.packetSize != 4 || !g.matchesColliderTransferPickup(arm))))) || each > inserterCapacityPerMinute(4, int(arm.Parameters[0]))+1e-6 {
 				return nil, packedColliderError("机器输入物料、单臂速度或实际槽不符")
 			}
 			if err := g.coatedPickup(host, arm); err != nil {
@@ -133,7 +133,12 @@ func (g *packedColliderNetwork) productReturns(unit *packedColliderUnitProof, rs
 func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error) {
 	u := packedColliderUnitProof{tower: tower, paths: map[int][]int{}, ports: map[int][]int{}}
 	station := g.records[tower]
-	if station.ItemID != 2104 || len(station.Parameters) != 2048 || station.Parameters[328] != 1 || len(g.ports[tower]) != 6 {
+	count, portCount := packedCollidersPerUnit, len(g.ports[tower])
+	if portCount == 8 {
+		count = sharedColliderCount
+	}
+	u.colliderCount = count
+	if station.ItemID != 2104 || len(station.Parameters) != 2048 || station.Parameters[328] != 1 || (portCount != 6 && portCount != 8) {
 		return u, packedColliderError("需要一座五库存、六个实体端口、固定单件的星际塔")
 	}
 	stock := map[int]bool{}
@@ -180,7 +185,13 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 			return u, packedColliderError("低流量物料缺少独占塔口")
 		}
 	}
-	trunk, err := g.heavyTrunk(&u, u.ports[packedHeavy])
+	var trunk []int
+	var err error
+	if count == sharedColliderCount {
+		trunk, err = g.heavyFourTrunk(&u, u.ports[packedHeavy])
+	} else {
+		trunk, err = g.heavyTrunk(&u, u.ports[packedHeavy])
+	}
 	if err != nil {
 		return u, err
 	}
@@ -200,14 +211,14 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 			return u, packedColliderError("供剂带含未知装卸臂")
 		}
 	}
-	furnaces := packedCollidersPerUnit / packedCollidersPerPort
+	furnaces := count / packedCollidersPerPort
 	furnaceDoseEnd, colliderDoseEnd := -1, -1
 	ore, err := g.materialInputs(ordinary[packedOre], packedOre, 2319, 1, furnaces, 0, 360, ordinary[packedDose], &furnaceDoseEnd)
 	if err != nil {
 		return u, err
 	}
 	u.paths[packedOre] = ore
-	containers, err := g.materialInputs(ordinary[packedContainer], packedContainer, 2310, 104, packedCollidersPerUnit, 0, 30, ordinary[packedDose], &colliderDoseEnd)
+	containers, err := g.materialInputs(ordinary[packedContainer], packedContainer, 2310, 104, count, 0, 30, ordinary[packedDose], &colliderDoseEnd)
 	if err != nil {
 		return u, err
 	}
@@ -215,7 +226,7 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 	for _, arm := range ore[len(ordinary[packedOre])+1:] {
 		u.paths[packedOre] = append(u.paths[packedOre], int(g.records[arm].OutputObjIdx))
 	}
-	heavy, err := g.materialInputs(trunk, packedHeavy, 2310, 104, packedCollidersPerUnit, 2, packedDemandPerCollider, ordinary[packedDose], &colliderDoseEnd)
+	heavy, err := g.materialInputs(trunk, packedHeavy, 2310, 104, count, 2, packedDemandPerCollider, ordinary[packedDose], &colliderDoseEnd)
 	if err != nil {
 		return u, err
 	}
@@ -286,12 +297,12 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 			ironArms = append(ironArms, arm)
 		}
 	}
-	if len(ironArms) != packedCollidersPerUnit || remaining != 0 || ironCoater < 0 {
+	if len(ironArms) != count || remaining != 0 || ironCoater < 0 {
 		return u, packedColliderError("本地铁出入未闭合")
 	}
 	c := g.coaters[ironCoater]
 	g.claimed[c] = true
-	doseEnd, err := g.doseThrough(ordinary[packedDose], c, float64(packedCollidersPerUnit*30)/60)
+	doseEnd, err := g.doseThrough(ordinary[packedDose], c, float64(count*30)/60)
 	if err != nil {
 		return u, err
 	}
@@ -305,8 +316,8 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 		}
 		return result
 	}
-	heavyArms := heavy[len(heavy)-packedCollidersPerUnit:]
-	if !maps.Equal(taps(heavyArms), taps(containers[len(containers)-packedCollidersPerUnit:])) || !maps.Equal(taps(heavyArms), taps(ironArms)) {
+	heavyArms := heavy[len(heavy)-count:]
+	if !maps.Equal(taps(heavyArms), taps(containers[len(containers)-count:])) || !maps.Equal(taps(heavyArms), taps(ironArms)) {
 		return u, packedColliderError("三种实际纯料必须服务同一个闭合机器组")
 	}
 	if err = g.productReturns(&u, heavyArms, u.ports[packedProduct][0]); err != nil {

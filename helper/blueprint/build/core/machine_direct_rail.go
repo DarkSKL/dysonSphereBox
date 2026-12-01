@@ -264,7 +264,16 @@ func (rail machineDirectRail) bind() {
 
 // fitMachineDirectRails 选择真实轨道，再用原端口求解完成余下附件。局部试探写入失败时逐组回滚。
 func (b *builder) fitMachineDirectRails(ctx context.Context, f machineDirectFacts, layout *machineDirectLayout, terminals []machineDirectTerminal, beltGroups map[*transportRoute][]*transportRoute, fit machineDirectPacking) (map[*transportRoute]bool, []machineDirectTerminal, []machineDirectPort, error) {
+	if fit.collectionStaticChecked {
+		ctx = context.WithValue(ctx, machineDirectTerminalMemoKey{}, make(map[machineDirectTerminalFactKey]machineDirectTerminalFact))
+	}
 	groups := machineDirectRailGroups(terminals, beltGroups, b.logistics.BeltCapacityPerMinute)
+	if !b.machineDirectTerminalDomains(ctx, f, *layout, terminals, groups, fit) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "固定单机布局至少有一个机口无法接入独立端点或同物料轨"}
+	}
 	var rails []machineDirectRail
 	claimed := map[machineDirectTerminal]bool{}
 	var remaining []machineDirectTerminal
@@ -327,4 +336,34 @@ func (b *builder) fitMachineDirectRails(ctx context.Context, f machineDirectFact
 		}
 	}
 	return local, remaining, ports, nil
+}
+
+// machineDirectTerminalDomains 职责：检查固定机身、交付箱位置下每个末端至少有一种可放置方式；使用：有界整块试排之前。
+// 边界：在其它端点占位之前以宽松同料轨或单独末端探测。实际互斥、择位次序、试排预算及终检由原流程处理。
+func (b *builder) machineDirectTerminalDomains(ctx context.Context, f machineDirectFacts, layout machineDirectLayout, terminals []machineDirectTerminal, groups []machineDirectRailGroup, fit machineDirectPacking) bool {
+	railOptions := map[machineDirectTerminal]bool{}
+	for _, group := range groups {
+		if len(b.machineDirectRailChoices(ctx, f, layout, group, fit)) != 0 {
+			for _, terminal := range group.terminals {
+				railOptions[terminal] = true
+			}
+		}
+	}
+	for _, terminal := range terminals {
+		if railOptions[terminal] {
+			continue
+		}
+		probe := layout
+		begin, owner := len(b.all), b.owner
+		// 每根臂至多16个槽位，收货箱固定时每个生产槽至多对应一个位置及16个箱槽。
+		// 临时探针只检查这一端；无冲突前缀下用上界覆盖全部原枚举。
+		attempts := 16 * 16
+		var port [1]machineDirectPort
+		fitOne := b.machineDirectPorts(ctx, f.rows, f.prototypes, f.storage, &probe, []machineDirectTerminal{terminal}, port[:], 0, &attempts)
+		b.all, b.owner = b.all[:begin], owner
+		if ctx.Err() != nil || !fitOne && attempts > 0 {
+			return false
+		}
+	}
+	return true
 }

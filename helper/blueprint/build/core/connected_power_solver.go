@@ -172,7 +172,7 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 				return nil, err
 			}
 		}
-		if len(domain.values) < 8 && !index.encoding.planar {
+		if len(domain.values) < 8 && (!index.encoding.planar || usesStripBoard(index.ctx)) {
 			// 球面补偿后的窄缝可能位于任意小数坐标。先保留共享格网，仍稀缺时再沿真实耗电中心的相对格网采样。
 			// 后者恢复原始局部几何的平移相位；所有候选继续通过同一个米制覆盖和原生净空检查。
 			limit := int(math.Ceil(index.coverRadius / planarGridLength * 4))

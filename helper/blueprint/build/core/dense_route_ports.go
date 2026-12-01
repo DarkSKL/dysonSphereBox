@@ -77,7 +77,7 @@ func (b *builder) buildDenseRoutePortIndex(ctx context.Context, prepare bool) (*
 	if err != nil {
 		return nil, err
 	}
-	index := &denseRoutePortIndex{strictBelts: b.policy != nil && b.policy.density == densityStandard, nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, edges: map[[2]vector]bool{}, registered: map[*placed]bool{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
+	index := &denseRoutePortIndex{strictBelts: b.policy != nil && (b.policy.density == densityStandard || foundryTrackProfile(ctx) == foundrySharedTaps), nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, edges: map[[2]vector]bool{}, registered: map[*placed]bool{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
 	if len(b.all) > 0 {
 		index.footprintLow, index.footprintHigh = bounds(b.all)
 		index.footprintReady = true

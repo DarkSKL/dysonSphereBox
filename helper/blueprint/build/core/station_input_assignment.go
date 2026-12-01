@@ -88,6 +88,14 @@ func (b *builder) assignStationInputPorts(ctx context.Context) error {
 		grouped[link.tower] = append(grouped[link.tower], i)
 	}
 	changed, before, after := 0, 0., 0.
+	var physical *transportEnvironment
+	if b.policy.density == densityDense && foundryTrackProfile(ctx) == foundrySharedTaps {
+		index, err := b.newDenseRoutePortIndex(ctx)
+		if err != nil {
+			return err
+		}
+		physical = &transportEnvironment{densePorts: index}
+	}
 	for _, tower := range towers {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -123,6 +131,15 @@ func (b *builder) assignStationInputPorts(ctx context.Context) error {
 			for j, port := range bundles {
 				a, c := port.head.a, routes[i].end.a
 				costs[i][j] = math.Abs(a.x-c.x) + math.Abs(a.y-c.y) + math.Abs(a.z-c.z)
+				if physical != nil {
+					probe := *routes[i]
+					probe.start = port.head
+					if points := physical.tryFoundryThroughOre(&probe, denseExternalStep(&probe)); len(points) > 0 {
+						costs[i][j] = 1.4 * float64(len(points))
+					} else {
+						costs[i][j] += 10
+					}
+				}
 			}
 		}
 		if !valid {

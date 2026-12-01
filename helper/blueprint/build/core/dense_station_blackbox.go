@@ -16,6 +16,16 @@ import (
 // assembleStationBlackbox 职责：按一个具名规格装配真实直连核心与对外物流塔；使用：普通和密铺共用单次求解；边界：不新建候选、不枚举、不终检或编码。
 func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Request, dataset *quant.Dataset, config contract.StationConfig, spec StationCandidateSpec) error {
 	// 装配能力只在本步骤内按值复制，避免修改只读输入策略。
+	if spec.CompactProcess {
+		if !spec.TerminalSupplyShares {
+			return terminalShareError("相向工序模块需要实际终端三路分流")
+		}
+		ctx = context.WithValue(ctx, compactProcessKey{}, true)
+		ctx = context.WithValue(ctx, casimirSectionFitKey{}, true)
+	}
+	if spec.ShortenFreeBelts {
+		ctx = context.WithValue(ctx, hubFreeBeltShortcutsKey{}, true)
+	}
 	policy := *candidate.policy
 	policy.lineAssembly = lineAssemblyCapabilities{reverseOutputRows: true, writeInputParameters: true, useLocalLinePower: true}
 	policy.connectedRows = connectedRowsCapabilities{prepareConnectedSelfSpray: true}
@@ -64,6 +74,9 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 	candidate.policy = &policy
 	candidate.denseSpatial, candidate.connectedCompactBelts, candidate.connectedGlobalPower = true, true, true
 	candidate.denseSpatialOrder, candidate.denseMaxSpan, candidate.denseRefine = spec.Order, spec.MaxSpan, spec.Refine
+	if spec.CompactProcess {
+		candidate.denseSpatialOrder = 2
+	}
 	candidate.denseStreetCandidate, candidate.denseStreetRotation, candidate.denseStreetGroupLimit = spec.Street, spec.Rotation, spec.Groups
 	candidate.denseLatitudeSpan = spec.LatitudeSpan
 	policy.foundryCompactCore = usesFoundryCore(ctx)
@@ -139,6 +152,13 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 	if err != nil {
 		return nil, err
 	}
+	if _, active := ribbonPlan(ctx); active {
+		tracks, _ := ctx.Value(casimirTracksKey{}).(casimirTracksPlan)
+		regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
+		if !b.assignRibbonStationRegions(plan, stationInventory{config.ItemSlots, b.warperStock}, regions, tracks.regions) {
+			return nil, refineryPairError("相邻区域与公共物流塔无法共同容纳全部实物边界")
+		}
+	}
 	pitch := math.Ceil(math.Sqrt(float64(surfaceStationDistanceLimit(int16(config.StationID), int16(config.StationID))))/planarGridLength) + 1
 	columns := max(1, int(math.Ceil(math.Sqrt(float64(len(plan.towers))))))
 	if linearTowers {
@@ -158,6 +178,9 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 		unitBegin, portBegin := len(b.all), len(ports)
 		stock := &plan.towers[i]
 		stock.tower = b.createStation(vector{float64(i%columns)*pitch + 5, float64(i/columns)*pitch + 5, 0}, stock.items, config)
+		if usesCasimirSectionFit(ctx) {
+			stock.tower.record.Parameters[328] = 1
+		}
 		for slot := 0; slot < 12; slot++ {
 			stock.tower.record.Parameters[192+slot*4] = 0
 			stock.tower.record.Parameters[193+slot*4] = 0
@@ -173,7 +196,7 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 			slots = []int{10, 4, 9, 5, 11, 3, 1, 7, 0, 6, 2, 8}
 		}
 		refine, _ := ctx.Value(stationInputAssignmentKey{}).(bool)
-		if b.policy.density == densityStandard && b.policy.neighborPacking && refine {
+		if (b.policy.density == densityStandard || compactProcessActive(ctx)) && b.policy.neighborPacking && refine {
 			slots = affinityStationBoundarySlots(slots, stock.routes, plan.routes)
 		}
 		if cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int); cells != nil {

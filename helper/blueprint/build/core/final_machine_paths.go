@@ -86,6 +86,9 @@ func finalMachineTrackEnds(row []*placed, incoming map[*placed][]*placed) (entry
 
 // validateFinalLineBoundary 职责：证明方向正确的机器物料链与指定运输锚点接通；使用：全模式最终核验；边界：公共四模式都必须提供真实证据，旧内部总线另有专用端到端核验。
 func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, input bool, mode int, graph map[*placed][]finalMaterialEdge) error {
+	if b.policy != nil && b.policy.stripCasimir {
+		return b.checkStripBoundary(l, head, item, input, graph)
+	}
 	if mode < 1 || mode > 4 {
 		return nil
 	}
@@ -117,7 +120,11 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 					found = true
 					continue
 				}
-				if !finalMaterialReaches(graph, head, route.start, item) {
+				source := route.start
+				if route.foundryTap && route.foundryOverflow {
+					source = route.routingEntry
+				}
+				if !finalMaterialReaches(graph, head, source, item) {
 					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("产线%d物品%d的一条出货份额没有接到实际输出链", owner, item)}
 				}
 				found = true

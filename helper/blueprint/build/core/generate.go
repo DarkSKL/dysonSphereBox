@@ -25,7 +25,7 @@ func (b *builder) coatSupply(lines []*line) error {
 		if len(l.coaters) == 0 {
 			continue
 		}
-		if b.installFoundryDose(l) {
+		if b.installFoundryDose(l) || b.installFittedDose(l) {
 			created = true
 			continue
 		}

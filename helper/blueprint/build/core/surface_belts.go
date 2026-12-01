@@ -20,6 +20,60 @@ type surfaceBeltSpan struct {
 // ordinaryBeltRadius 职责：定义普通模式完整带段占位半径；使用：交叉校验与接头必要间距；边界：密铺节点规则独立，不用构造参数放宽本值。
 const ordinaryBeltRadius = .23
 
+// ordinaryBeltSpanIndex 按真实带宽登记线段。普通蓝图终检与未落地接线的预筛共用同一距离阈值。
+type ordinaryBeltSpanIndex struct {
+	occupied worldSpatialIndex
+	spans    []ordinaryBeltBounds
+}
+
+type ordinaryBeltBounds struct {
+	span      surfaceBeltSpan
+	low, high placement.Vector
+}
+
+func boundOrdinaryBelt(span surfaceBeltSpan) ordinaryBeltBounds {
+	low, high := polarSpanBounds(span, ordinaryBeltRadius)
+	return ordinaryBeltBounds{span, low, high}
+}
+
+func (index *ordinaryBeltSpanIndex) add(belt ordinaryBeltBounds) {
+	index.occupied.add(worldSpatialBounds(belt.low, belt.high, 3), len(index.spans))
+	index.spans = append(index.spans, belt)
+}
+
+func (index *ordinaryBeltSpanIndex) crossing(belt ordinaryBeltBounds) (int, uint64, uint64) {
+	return index.crossingExcept(belt, -1)
+}
+
+// crossingExcept 的例外仅用于延长原开放端时撤去它旧的零长度带段。
+func (index *ordinaryBeltSpanIndex) crossingExcept(belt ordinaryBeltBounds, replaced int32) (int, uint64, uint64) {
+	hit := -1
+	var candidates, narrow uint64
+	index.occupied.any(worldSpatialBounds(belt.low, belt.high, 3), func(i int) bool {
+		candidates++
+		other := &index.spans[i]
+		if replaced >= 0 && other.span.indices[0] == replaced {
+			return false
+		}
+		for axis := range 3 {
+			if belt.high[axis] < other.low[axis] || other.high[axis] < belt.low[axis] {
+				return false
+			}
+		}
+		a, b := belt.span.indices, other.span.indices
+		if a[0] == b[0] || a[0] == b[1] || a[1] == b[0] || a[1] == b[1] {
+			return false
+		}
+		narrow++
+		if surfaceSpanDistanceSquared(belt.span, other.span) < 4*ordinaryBeltRadius*ordinaryBeltRadius-1e-6 {
+			hit = i
+			return true
+		}
+		return false
+	})
+	return hit, candidates, narrow
+}
+
 // surfaceSpanDistanceSquared 职责：计算闭线段最近距离；使用：区分平面交叉与高架跨越；边界：支持零长度段，不依赖投影平面。
 func surfaceSpanDistanceSquared(a, b surfaceBeltSpan) float64 {
 	u, v, w := a.ends[1].Sub(a.ends[0]), b.ends[1].Sub(b.ends[0]), a.ends[0].Sub(b.ends[0])
@@ -69,9 +123,7 @@ func (encoding *surfaceEncoding) validateBeltCrossingsAtWorld(ctx context.Contex
 	for i, record := range records {
 		byIndex[record.Index] = i
 	}
-	const radius = ordinaryBeltRadius
-	spans := make([]surfaceBeltSpan, 0, len(records))
-	occupied := worldSpatialIndex{}
+	index := ordinaryBeltSpanIndex{spans: make([]ordinaryBeltBounds, 0, len(records))}
 	for i, record := range records {
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "传送带交叉检查已取消或超时"}
@@ -88,27 +140,15 @@ func (encoding *surfaceEncoding) validateBeltCrossingsAtWorld(ctx context.Contex
 			p := placement.Vector{positions[index].x, positions[index].y, positions[index].z}
 			span.ends[end] = p.Add(encoding.localUp(p).Scale(.2))
 		}
-		low, high := polarSpanBounds(span, radius)
-		cells := worldSpatialBounds(low, high, 8)
-		var collision error
-		occupied.any(cells, func(index int) bool {
-			candidates++
-			other := spans[index]
-			if span.indices[0] == other.indices[0] || span.indices[0] == other.indices[1] || span.indices[1] == other.indices[0] || span.indices[1] == other.indices[1] {
-				return false
-			}
-			narrow++
-			if surfaceSpanDistanceSquared(span, other) < 4*radius*radius-1e-6 {
-				collision = &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("无连接的传送带路线交叉：建筑 %d→%d 与 %d→%d，(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)/(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)", other.indices[0], other.indices[1], span.indices[0], span.indices[1], other.ends[0][0], other.ends[0][1], other.ends[0][2], other.ends[1][0], other.ends[1][1], other.ends[1][2], span.ends[0][0], span.ends[0][1], span.ends[0][2], span.ends[1][0], span.ends[1][1], span.ends[1][2])}
-				return true
-			}
-			return false
-		})
-		if collision != nil {
-			return collision
+		belt := boundOrdinaryBelt(span)
+		hit, visited, tested := index.crossing(belt)
+		candidates += visited
+		narrow += tested
+		if hit >= 0 {
+			other := index.spans[hit].span
+			return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("无连接的传送带路线交叉：建筑 %d→%d 与 %d→%d，(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)/(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)", other.indices[0], other.indices[1], span.indices[0], span.indices[1], other.ends[0][0], other.ends[0][1], other.ends[0][2], other.ends[1][0], other.ends[1][1], other.ends[1][2], span.ends[0][0], span.ends[0][1], span.ends[0][2], span.ends[1][0], span.ends[1][1], span.ends[1][2])}
 		}
-		occupied.add(cells, len(spans))
-		spans = append(spans, span)
+		index.add(belt)
 	}
 	return nil
 }

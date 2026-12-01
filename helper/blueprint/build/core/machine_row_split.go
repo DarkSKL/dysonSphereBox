@@ -93,6 +93,9 @@ func standardRowCounts(p quant.Production, r quant.Recipe, setting Setting, coun
 // connectedCapacityGroups 用真实物理排数分配共带单元。单排替代和专用塔站仍有各自的分组，
 // 共轨的负载上限始终按原带级、各物料和满载机器复算。
 func (b *builder) connectedCapacityGroups(p quant.Production, r quant.Recipe, speed float64, density string, fill bool) ([]int, error) {
+	if counts, ok, err := b.compactProcessCapacity(p, r, speed); ok || err != nil {
+		return counts, err
+	}
 	limit := b.setting.productionRowLimit(p.MachineType)
 	if density == densityStandard && b.policy.usesGroundRows() &&
 		b.policy.neighborPacking && b.policy.sharedSupply && !b.policy.separateBelts &&

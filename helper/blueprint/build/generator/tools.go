@@ -180,6 +180,7 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 	if err = recordSpecification(s, "connected", specs[args.Index]); err != nil {
 		return err
 	}
+	ctx = core.WithSmallConnectedComparisonScope(ctx, connectedPhysicalComparisonGroup(s.Node()))
 	geometry, err := core.AssembleConnectedCandidate(ctx, input, specs[args.Index])
 	if err != nil {
 		return domainFailure(ctx, s, err)

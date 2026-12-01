@@ -87,7 +87,7 @@ func (b *builder) refineHubInterleaved(ctx context.Context, units []denseSpatial
 			}
 		}
 	}
-	spatial := &denseCompactIndex{dense: b.policy.density == densityDense || b.policy.nodePacking, entries: make([]denseCompactIndexEntry, len(units))}
+	spatial := &denseCompactIndex{dense: b.policy.density == densityDense && !compactProcessActive(ctx) || b.policy.nodePacking, entries: make([]denseCompactIndexEntry, len(units))}
 	for i, unit := range units {
 		contour, err := b.interleaveContour(ctx, unit, 0)
 		if err != nil {

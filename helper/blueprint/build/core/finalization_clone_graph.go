@@ -462,6 +462,8 @@ func (c *finalizationCloner) buildConnectedSelfSpray(v connectedSelfSpray) conne
 // buildTransportRow 职责：复制transportRow的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildTransportRow(v transportRow) transportRow {
 	out := v
+	out.terminalShare = copyFinalizationPointer(c, v.terminalShare, c.cloneTerminalShareFactory)
+	out.terminalTrunk = copyFinalizationPointer(c, v.terminalTrunk, c.buildTransportRoute)
 	out.info = c.quantProduction(v.info)
 	out.recipe = c.quantRecipe(v.recipe)
 	out.line = copyFinalizationPointer(c, v.line, func(v line) line { return c.buildLine(v) })

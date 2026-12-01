@@ -193,7 +193,7 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 			limit = boundary
 		}
 		left := edge.RatePerMinute
-		if matchWhole && hasFrom && hasTo && (len(from[edge.ItemID]) == 0 || rows[from[edge.ItemID][0].row].supplyPartition.item != edge.ItemID) {
+		if matchWhole && hasFrom && hasTo && (len(from[edge.ItemID]) == 0 || rows[from[edge.ItemID][0].row].partitionForItem(edge.ItemID).group == 0) {
 			allocations, left = matchWholeTransportRows(allocations, index, from[edge.ItemID], to[edge.ItemID], left, limit)
 		}
 		for left > max(1e-8, edge.RatePerMinute*1e-10) {
