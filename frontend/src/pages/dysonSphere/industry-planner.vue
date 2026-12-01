@@ -138,7 +138,14 @@ const phaseLabel = computed(() => {
         <section class="control-section">
           <h2>临界光子</h2>
           <n-select size="small" v-model:value="w.dyson.mode" :options="[{label:'尚未配置戴森球',value:'unconfigured'},{label:'已有戴森球，自行接收',value:'sphere'},{label:'由玩家持续外供光子',value:'external'}]"/>
-          <p v-if="w.dyson.mode==='external'" class="hint">已将临界光子计入「持续外供物品」。</p>
+          <template v-if="w.dyson.mode==='external'">
+            <label>持续外供上限
+              <n-input-number v-model:value="w.dyson.externalPhotonLimitPerMinute" size="small" :min="0" :show-button="false" clearable placeholder="选填" :input-props="{'aria-label': '持续外供上限（件/分）'}">
+                <template #suffix>件/分</template>
+              </n-input-number>
+            </label>
+            <p class="hint">已将临界光子计入「持续外供物品」。</p>
+          </template>
           <template v-if="w.dyson.mode==='sphere'">
             <div v-for="(sphere,index) in w.dyson.supplies" :key="index" class="sphere-source">
               <div class="target-row"><n-select size="small" :value="sphere.starId" filterable :options="starOptions" placeholder="戴森球所在恒星" @update:value="(id:number)=>{sphere.starId=id;sphere.planetIds=[]}"/><n-button size="tiny" quaternary title="移除戴森球" @click="w.dyson.supplies.splice(index,1)"><X :size="14"/></n-button></div>
