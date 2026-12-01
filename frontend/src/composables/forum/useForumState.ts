@@ -7,12 +7,14 @@ import {
   deleteForumLocalDraft,
   deleteForumMyBanner,
   deleteForumPost,
+  equipForumMyTitle,
   fetchForumAuthorProfile,
   fetchForumBlueprintCode,
   fetchForumCategories,
   fetchForumMyOverview,
   fetchForumMyPostDetail,
   fetchForumMyPosts,
+  fetchForumMyTitles,
   fetchForumPostDetail,
   fetchForumPosts,
   fetchForumReplies,
@@ -47,6 +49,7 @@ import type {
   ForumMyPostDetail,
   ForumMyPostFilterStatus,
   ForumMyPostSummary,
+  ForumMyTitleCenter,
   ForumPage,
   ForumPostDetail,
   ForumPostStatus,
@@ -55,6 +58,7 @@ import type {
   ForumReportTarget,
   ForumResource,
   ForumSelectedLocalFile,
+  ForumTitleBadge,
 } from '../../types/forum'
 import {
   buildThunderstorePackageUrl,
@@ -65,6 +69,7 @@ import {
 } from '../../utils/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
 import {useForumRecentPosts, type ForumRecentPostTab} from './useForumRecentPosts'
+import {useForumTitleStylesheet} from './useForumTitleStylesheet'
 
 // =============== 社区论坛页面状态组合 ===============
 // 说明：集中维护论坛广场、帖子详情/回复、作者主页、我的帖子与草稿箱、发帖/编辑重提、举报和资源导入等完整状态流。
@@ -94,11 +99,15 @@ function normalizePostStatus(raw?: string): ForumPostStatus {
   return 'pending'
 }
 
-// 每个分类保留最近浏览的几页供切换时立即显示，数据新鲜度仍由 Go 请求层判断。
+// 每个分类按「分类 ID + 仅看精华状态」分桶保留最近浏览页供切换时立即显示，避免全量与精华列表串页；数据新鲜度仍由 Go 请求层判断。
 const retainedPagesPerCategory = 5
 interface CategoryPostPages {
   lastPage: number
   pages: Map<number, ForumPage<ForumPostSummary>>
+}
+
+function buildCategoryPageCacheKey(categoryId: number, onlyFeatured: boolean): string {
+  return `${categoryId}:${onlyFeatured ? 'featured' : 'all'}`
 }
 
 function createEmptyBindings(): ForumDraftBindings {
@@ -226,6 +235,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     removeRecentPost,
     closeOtherRecentPosts,
   } = useForumRecentPosts()
+  const {syncForumTitleStylesheet} = useForumTitleStylesheet()
 
   const viewMode = ref<ForumViewMode>(entry === 'profile' ? 'author' : 'list')
   const navStack = ref<NavHistoryEntry[]>([])
@@ -237,11 +247,12 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
   const categoriesLoading = ref(false)
   const selectedCategoryId = ref<number>(0)
   const postsSearch = ref('')
+  const postsOnlyFeatured = ref(false)
   const posts = ref<ForumPostSummary[]>([])
   const postsTotal = ref(0)
   const postsPage = ref(1)
   const postsPageSize = 20
-  const categoryPostPages = new Map<number, CategoryPostPages>()
+  const categoryPostPages = new Map<string, CategoryPostPages>()
   const postsLoading = ref(false)
   const postsError = ref('')
 
@@ -291,6 +302,14 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
   const localDrafts = ref<ForumLocalDraftSummary[]>([])
   const localDraftsLoading = ref(false)
 
+  // =============== 我的头衔与成长状态 ===============
+  const myTitleCenter = ref<ForumMyTitleCenter | null>(null)
+  const myTitlesLoading = ref(false)
+  const myTitlesError = ref('')
+  const myTitlesUnsupported = ref(false)
+  const titleDrawerOpen = ref(false)
+  const equippingTitleCode = ref<string | null>(null)
+
   // 请求代次与防抖定时器
   let categoriesSequence = 0
   let postsSequence = 0
@@ -302,6 +321,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
   let myOverviewSequence = 0
   let localDraftsSequence = 0
   let editDetailSequence = 0
+  let myTitlesSequence = 0
   let postsSearchTimer: ReturnType<typeof setTimeout> | null = null
   let authorSearchTimer: ReturnType<typeof setTimeout> | null = null
   let mySearchTimer: ReturnType<typeof setTimeout> | null = null
@@ -430,8 +450,9 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
       const list = await fetchForumCategories(force)
       if (!current()) return
       categories.value = list
-      for (const id of categoryPostPages.keys()) {
-        if (id !== 0 && !list.some((item) => item.id === id)) categoryPostPages.delete(id)
+      for (const cacheKey of categoryPostPages.keys()) {
+        const id = Number(cacheKey.split(':')[0])
+        if (id !== 0 && !list.some((item) => item.id === id)) categoryPostPages.delete(cacheKey)
       }
       if (selectedCategoryId.value > 0 && !list.some((item) => item.id === selectedCategoryId.value)) {
         selectCategory(0)
@@ -449,15 +470,17 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
   async function loadPosts(page = postsPage.value, force = false): Promise<void> {
     if (!isAuthenticated.value) return
     const categoryId = selectedCategoryId.value
+    const onlyFeatured = postsOnlyFeatured.value
     const keyword = postsSearch.value.trim().slice(0, 120)
     const useCategoryCache = keyword === ''
+    const cacheKey = buildCategoryPageCacheKey(categoryId, onlyFeatured)
     let category: CategoryPostPages | undefined
     let snapshot: ForumPage<ForumPostSummary> | undefined
     if (useCategoryCache) {
-      category = categoryPostPages.get(categoryId)
+      category = categoryPostPages.get(cacheKey)
       if (!category) {
         category = {lastPage: page, pages: new Map()}
-        categoryPostPages.set(categoryId, category)
+        categoryPostPages.set(cacheKey, category)
       }
       category.lastPage = page
       snapshot = category.pages.get(page)
@@ -474,7 +497,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     const sequence = ++postsSequence
     const current = () => sessionKey === accountSessionKey.value && sequence === postsSequence
     try {
-      const result = await fetchForumPosts({categoryId, keyword, page, pageSize: postsPageSize, force})
+      const result = await fetchForumPosts({categoryId, keyword, onlyFeatured, page, pageSize: postsPageSize, force})
       if (!current()) return
       const lastPage = Math.max(1, Math.ceil(result.total / postsPageSize))
       if (page > lastPage) {
@@ -505,14 +528,31 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
   }
 
   async function refreshList(force = true): Promise<void> {
+    if (force) {
+      void syncForumTitleStylesheet(true)
+    }
     await Promise.all([loadCategories(force), loadPosts(postsPage.value, force), loadMyOverview(force)])
   }
 
   function selectCategory(categoryId: number): void {
     if (selectedCategoryId.value === categoryId) return
     selectedCategoryId.value = categoryId
-    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(categoryId)?.lastPage ?? 1)
+    const cacheKey = buildCategoryPageCacheKey(categoryId, postsOnlyFeatured.value)
+    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(cacheKey)?.lastPage ?? 1)
     void loadPosts(targetPage)
+  }
+
+  // 切换广场「只看精华」筛选：与全量列表使用独立分桶键，切换时可按需复用该分桶页码，绝不与全量缓存串页。
+  function setPostsOnlyFeatured(onlyFeatured: boolean): void {
+    if (postsOnlyFeatured.value === onlyFeatured) return
+    postsOnlyFeatured.value = onlyFeatured
+    const cacheKey = buildCategoryPageCacheKey(selectedCategoryId.value, onlyFeatured)
+    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(cacheKey)?.lastPage ?? 1)
+    void loadPosts(targetPage, false)
+  }
+
+  function togglePostsOnlyFeatured(): void {
+    setPostsOnlyFeatured(!postsOnlyFeatured.value)
   }
 
   // 更新广场帖子搜索关键词：输入过程防抖触发服务端搜索，清空为空时立即恢复当前分类列表。
@@ -526,7 +566,8 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     const nextTrimmed = keyword.trim()
     if (nextTrimmed === prevTrimmed) return
     if (nextTrimmed === '') {
-      void loadPosts(categoryPostPages.get(selectedCategoryId.value)?.lastPage ?? 1, false)
+      const cacheKey = buildCategoryPageCacheKey(selectedCategoryId.value, postsOnlyFeatured.value)
+      void loadPosts(categoryPostPages.get(cacheKey)?.lastPage ?? 1, false)
       return
     }
     postsSearchTimer = setTimeout(() => {
@@ -541,7 +582,8 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
       clearTimeout(postsSearchTimer)
       postsSearchTimer = null
     }
-    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(selectedCategoryId.value)?.lastPage ?? 1)
+    const cacheKey = buildCategoryPageCacheKey(selectedCategoryId.value, postsOnlyFeatured.value)
+    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(cacheKey)?.lastPage ?? 1)
     void loadPosts(targetPage, false)
   }
 
@@ -949,6 +991,123 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     notifyForumMutation()
   }
 
+  // =============== 我的头衔与成长管理 ===============
+  // 说明：负责拉取本人头衔库与等级进度、切换佩戴或恢复自动跟随等级，并即时同步当前视图中所有本人署名头衔。
+  function patchOwnAuthorTitle(userId: number, badge: ForumTitleBadge | null | undefined): void {
+    if (!userId) return
+    const nextTitle = badge ?? null
+    if (authorProfile.value && authorProfile.value.authorId === userId) {
+      authorProfile.value = {
+        ...authorProfile.value,
+        equippedTitle: nextTitle,
+      }
+    }
+    posts.value = posts.value.map((item) => (
+      item.authorId === userId ? {...item, authorTitle: nextTitle} : item
+    ))
+    authorPosts.value = authorPosts.value.map((item) => (
+      item.authorId === userId ? {...item, authorTitle: nextTitle} : item
+    ))
+    myPosts.value = myPosts.value.map((item) => (
+      item.authorId === userId ? {...item, authorTitle: nextTitle} : item
+    ))
+    if (postDetail.value && postDetail.value.authorId === userId) {
+      postDetail.value = {...postDetail.value, authorTitle: nextTitle}
+    }
+    replies.value = replies.value.map((item) => (
+      item.authorId === userId ? {...item, authorTitle: nextTitle} : item
+    ))
+    categoryPostPages.clear()
+  }
+
+  async function loadMyTitles(force = false): Promise<void> {
+    if (!isAuthenticated.value) return
+    const key = accountSessionKey.value
+    const sequence = ++myTitlesSequence
+    const current = () => key === accountSessionKey.value && sequence === myTitlesSequence
+    myTitlesLoading.value = true
+    myTitlesError.value = ''
+    try {
+      if (force) {
+        void syncForumTitleStylesheet(true)
+      }
+      const center = await fetchForumMyTitles(force)
+      if (!current()) return
+      myTitlesUnsupported.value = false
+      myTitleCenter.value = center
+      if (authorProfile.value && authorProfile.value.authorId === currentUserId.value) {
+        authorProfile.value = {
+          ...authorProfile.value,
+          equippedTitle: center.equippedTitle ?? null,
+          level: center.level,
+        }
+      }
+    } catch (error) {
+      if (!current()) return
+      if (error instanceof ForumError && (error.reason === 'unsupported' || error.reason === 'notFound')) {
+        myTitlesUnsupported.value = true
+        myTitlesError.value = ''
+      } else {
+        myTitlesUnsupported.value = false
+        myTitlesError.value = formatErrorMessage(error)
+      }
+    } finally {
+      if (current()) myTitlesLoading.value = false
+    }
+  }
+
+  function openTitleDrawer(): void {
+    if (!isAuthenticated.value) return
+    titleDrawerOpen.value = true
+    void loadMyTitles(true)
+  }
+
+  async function equipTitle(titleCode: string): Promise<void> {
+    if (!isAuthenticated.value || equippingTitleCode.value !== null) return
+    const key = accountSessionKey.value
+    const selfId = currentUserId.value
+    equippingTitleCode.value = titleCode
+    try {
+      const center = await equipForumMyTitle(titleCode)
+      if (key !== accountSessionKey.value) return
+      myTitlesUnsupported.value = false
+      myTitleCenter.value = center
+      patchOwnAuthorTitle(selfId, center.equippedTitle)
+      if (authorProfile.value && authorProfile.value.authorId === selfId) {
+        authorProfile.value = {
+          ...authorProfile.value,
+          equippedTitle: center.equippedTitle ?? null,
+          level: center.level,
+          titles: center.items
+            .filter((item) => item.unlocked)
+            .map((item) => ({
+              code: item.code,
+              name: item.name,
+              category: item.category,
+              style: item.style,
+              icon: item.icon,
+              description: item.description,
+              grantedAt: item.grantedAt || '',
+              coverImage: item.coverImage,
+              ornamentImage: item.ornamentImage,
+              ornamentPosition: item.ornamentPosition,
+            })),
+        }
+      }
+      void syncForumTitleStylesheet(true)
+      notifyForumMutation()
+      message.success(titleCode ? `已佩戴头衔「${center.equippedTitle?.name || ''}」` : '已恢复自动跟随当前最高等级头衔')
+    } catch (error) {
+      if (key === accountSessionKey.value) {
+        message.error(formatErrorMessage(error))
+      }
+    } finally {
+      if (key === accountSessionKey.value) {
+        equippingTitleCode.value = null
+      }
+    }
+  }
+
   // =============== 我的帖子与本地草稿箱 ===============
   async function loadMyOverview(force = false): Promise<void> {
     if (!isAuthenticated.value) return
@@ -1016,6 +1175,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
 
   async function refreshSelfStudio(): Promise<void> {
     if (!isAuthenticated.value || !currentUserId.value) return
+    void syncForumTitleStylesheet(true)
     await Promise.all([
       loadAuthorProfile(currentUserId.value, true),
       loadMyOverview(true),
@@ -1578,8 +1738,10 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
         void deleteForumLocalDraft(linkedDraftId).then(() => loadLocalDrafts()).catch(() => undefined)
       }
       if (result.id > 0) {
-        categoryPostPages.get(0)?.pages.clear()
-        categoryPostPages.get(categoryId)?.pages.clear()
+        categoryPostPages.get(buildCategoryPageCacheKey(0, false))?.pages.clear()
+        categoryPostPages.get(buildCategoryPageCacheKey(categoryId, false))?.pages.clear()
+        categoryPostPages.get(buildCategoryPageCacheKey(0, true))?.pages.clear()
+        categoryPostPages.get(buildCategoryPageCacheKey(categoryId, true))?.pages.clear()
       }
       if (entry === 'profile') {
         void loadMyOverview(true)
@@ -1593,6 +1755,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
       }
       resetPostDraft()
       selectedCategoryId.value = 0
+      postsOnlyFeatured.value = false
       await loadPosts(1, true)
       if (accountSessionKey.value !== sessionKey) return
       if (result.id > 0) {
@@ -1904,6 +2067,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     myOverviewSequence++
     localDraftsSequence++
     editDetailSequence++
+    myTitlesSequence++
     navStack.value = []
 
     categories.value = []
@@ -1923,6 +2087,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     focusedReplyId.value = 0
     selectedCategoryId.value = 0
     postsSearch.value = ''
+    postsOnlyFeatured.value = false
     postsPage.value = 1
     currentPostId.value = 0
 
@@ -1952,6 +2117,12 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     deletingPostId.value = 0
     localDrafts.value = []
     localDraftsLoading.value = false
+    myTitleCenter.value = null
+    myTitlesLoading.value = false
+    myTitlesError.value = ''
+    myTitlesUnsupported.value = false
+    titleDrawerOpen.value = false
+    equippingTitleCode.value = null
 
     reportModalOpen.value = false
     reportTarget.value = null
@@ -2018,6 +2189,7 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     categoriesLoading,
     selectedCategoryId,
     postsSearch,
+    postsOnlyFeatured,
     posts,
     postsTotal,
     postsPage,
@@ -2064,6 +2236,12 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     deletingPostId,
     localDrafts,
     localDraftsLoading,
+    myTitleCenter,
+    myTitlesLoading,
+    myTitlesError,
+    myTitlesUnsupported,
+    titleDrawerOpen,
+    equippingTitleCode,
     postDraft,
     replyDraft,
     busyResourceAction,
@@ -2072,6 +2250,8 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     reportSubmitting,
     refreshList,
     selectCategory,
+    setPostsOnlyFeatured,
+    togglePostsOnlyFeatured,
     setPostsSearch,
     submitPostsSearch,
     changePostsPage,
@@ -2094,6 +2274,9 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
     uploadMyProfileBanner,
     deleteMyProfileBanner,
     handleSelfProfileUpdated,
+    loadMyTitles,
+    openTitleDrawer,
+    equipTitle,
     refreshSelfStudio,
     selectSelfStudioFilter,
     loadMyOverview,

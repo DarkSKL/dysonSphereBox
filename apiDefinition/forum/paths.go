@@ -26,6 +26,12 @@ const (
 	PathMyPostDetail = "/client/forum/my/posts/{{ID}}"
 	// PathMyOverview 查询当前登录作者的托管空间配额与各状态帖子计数。
 	PathMyOverview = "/client/forum/my/overview"
+	// PathMyTitles 职责：定位当前账号的头衔与成长中心；使用：MyTitlesAPI 的 GET 请求；边界：仅为相对路径。
+	PathMyTitles = "/client/forum/my/titles"
+	// PathMyTitleEquip 职责：定位当前账号的头衔佩戴接口；使用：EquipMyTitleAPI 的 PUT 请求；边界：仅为相对路径。
+	PathMyTitleEquip = "/client/forum/my/title"
+	// PathTitleStylesheet 职责：定位服务端聚合编译的头衔样式表；使用：TitleStylesheetAPI 的 GET 请求；边界：仅为相对路径。
+	PathTitleStylesheet = "/client/forum/titles/stylesheet"
 	// PathPublicationReview 职责：查询作者可见的审核详情；使用：审核通知带审核记录 ID 调用；边界：相对于应用服务器前缀。
 	PathPublicationReview = "/client/forum/reviews/{{ID}}"
 	// PathReports 提交对帖子、回复或资源的举报。

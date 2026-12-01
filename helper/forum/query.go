@@ -1,7 +1,7 @@
 package forum
 
 // 文件职责：将论坛读取输入绑定到接口描述，注册论坛的分页与写后缓存失效中间件。
-// 使用：分类、列表、详情、回复、作者主页、我的帖子、配额概览及发布/编辑/删帖接口。
+// 使用：分类、列表、详情、回复、作者主页、我的帖子、配额概览、成长中心及论坛写入接口。
 // 边界：缓存时限和来源由接口声明决定；查询关键词与状态枚举在联网前做基础合法性校验。
 
 import (
@@ -44,7 +44,10 @@ func QueryCategories(ctx context.Context, sessionKey string, force bool) ([]api.
 	return DoJSON[[]api.Category](ctx, api.CategoriesAPI, request.Input{SessionKey: sessionKey, Force: force})
 }
 
-// QueryPosts 职责：按分类、作者、关键词与排序查询公开帖子分页；使用：广场列表、社区首页与作者主页；边界：归一化后再生成缓存键，非法排序或超长关键词在联网前拒绝。
+// QueryPosts 职责：按分类、作者、关键词、精华状态与排序查询公开帖子分页。
+// 使用：广场列表、社区首页与作者主页。
+// 边界：关闭精华筛选时沿用默认缓存键；非法排序或超长关键词在联网前拒绝。
+// 逻辑流：1. 校验并组装筛选参数 => 2. 启用精华筛选时添加查询项 => 3. 请求适配器归一化分页并按查询参数读取缓存或发送请求。
 func QueryPosts(ctx context.Context, input api.PostListRequest) (api.PostPage, error) {
 	query := pageValues(input.Page, input.PageSize)
 	target := ""
@@ -67,6 +70,9 @@ func QueryPosts(ctx context.Context, input api.PostListRequest) (api.PostPage, e
 		query.Set("sort", input.Sort)
 	default:
 		return api.PostPage{}, InvalidInput("不支持的帖子排序方式")
+	}
+	if input.OnlyFeatured {
+		query.Set("onlyFeatured", "true")
 	}
 	return DoJSON[api.PostPage](ctx, api.PostsAPI, request.Input{
 		SessionKey: input.SessionKey, Query: query, Force: input.Force, Target: target,
@@ -171,9 +177,9 @@ func normalizePage(_ context.Context, input *request.Parameters) error {
 	return nil
 }
 
-// invalidatePublished 只有公开发布回执的正整数 ID 才会使相应帖子、分类或个人创作视图失效。
+// invalidatePublished 根据发布回执使依赖的论坛视图失效。
 // 职责：在发帖或回复成功后解析回执 ID 并发出缓存失效来源。
-// 使用：注册为 InvalidatePublished 后置中间件。
+// 使用：注册为 InvalidatePublished 后置中间件，帖子视图、作者档案与成长中心按各自策略失效。
 // 边界：回执无正整数 ID 时不触发失效。
 func invalidatePublished(_ context.Context, result request.Success) []requestcache.Source {
 	var visible api.IDResult
@@ -183,10 +189,10 @@ func invalidatePublished(_ context.Context, result request.Success) []requestcac
 	return []requestcache.Source{{Method: result.API, Target: result.Target}}
 }
 
-// invalidateMutation 在编辑或删除帖子成功后无条件失效关联列表、详情、作者档案和个人创作缓存。
-// 职责：即使编辑后帖子进入 pending 暂停公开，也确保旧公开缓存与个人列表立即失效。
-// 使用：注册为 InvalidateMutation 后置中间件。
-// 边界：仅由 PUT/DELETE 等成功写操作触发。
+// invalidateMutation 在写入成功后发出不依赖回执字段的缓存失效来源。
+// 职责：让编辑、删除、封面变更和头衔切换后的读取使用最新数据。
+// 使用：注册为 InvalidateMutation 后置中间件，依赖视图由各接口的缓存来源声明决定。
+// 边界：仅由成功写入触发；全局署名变化由头衔接口声明为不限目标的失效来源。
 func invalidateMutation(_ context.Context, result request.Success) []requestcache.Source {
 	return []requestcache.Source{{Method: result.API, Target: result.Target}}
 }

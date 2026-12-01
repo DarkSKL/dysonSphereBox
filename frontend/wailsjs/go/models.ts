@@ -4928,6 +4928,90 @@ export namespace forum {
 	        this.banner = source["banner"];
 	    }
 	}
+	export class AuthorLevelSummary {
+	    level: number;
+	    exp: number;
+	    currentLevelExp: number;
+	    nextLevelExp: number;
+	    titleCode: string;
+	    titleName: string;
+	    isMax: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AuthorLevelSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.exp = source["exp"];
+	        this.currentLevelExp = source["currentLevelExp"];
+	        this.nextLevelExp = source["nextLevelExp"];
+	        this.titleCode = source["titleCode"];
+	        this.titleName = source["titleName"];
+	        this.isMax = source["isMax"];
+	    }
+	}
+	export class AuthorTitleItem {
+	    code: string;
+	    name: string;
+	    category: string;
+	    style: string;
+	    icon?: string;
+	    description: string;
+	    grantedAt: string;
+	    coverImage?: string;
+	    ornamentImage?: string;
+	    ornamentPosition?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AuthorTitleItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.style = source["style"];
+	        this.icon = source["icon"];
+	        this.description = source["description"];
+	        this.grantedAt = source["grantedAt"];
+	        this.coverImage = source["coverImage"];
+	        this.ornamentImage = source["ornamentImage"];
+	        this.ornamentPosition = source["ornamentPosition"];
+	    }
+	}
+	export class TitleBadge {
+	    code: string;
+	    name: string;
+	    category: string;
+	    style: string;
+	    icon?: string;
+	    description?: string;
+	    grantedAt?: string;
+	    coverImage?: string;
+	    ornamentImage?: string;
+	    ornamentPosition?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TitleBadge(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.style = source["style"];
+	        this.icon = source["icon"];
+	        this.description = source["description"];
+	        this.grantedAt = source["grantedAt"];
+	        this.coverImage = source["coverImage"];
+	        this.ornamentImage = source["ornamentImage"];
+	        this.ornamentPosition = source["ornamentPosition"];
+	    }
+	}
 	export class AuthorStats {
 	    postCount: number;
 	    replyCount: number;
@@ -4951,6 +5035,9 @@ export namespace forum {
 	    banner: string;
 	    joinedAt: string;
 	    stats: AuthorStats;
+	    equippedTitle?: TitleBadge;
+	    level?: AuthorLevelSummary;
+	    titles?: AuthorTitleItem[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AuthorProfile(source);
@@ -4964,6 +5051,9 @@ export namespace forum {
 	        this.banner = source["banner"];
 	        this.joinedAt = source["joinedAt"];
 	        this.stats = this.convertValues(source["stats"], AuthorStats);
+	        this.equippedTitle = this.convertValues(source["equippedTitle"], TitleBadge);
+	        this.level = this.convertValues(source["level"], AuthorLevelSummary);
+	        this.titles = this.convertValues(source["titles"], AuthorTitleItem);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -5000,6 +5090,7 @@ export namespace forum {
 	        this.force = source["force"];
 	    }
 	}
+	
 	
 	export class BlueprintCodeResult {
 	    name: string;
@@ -5065,6 +5156,38 @@ export namespace forum {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionKey = source["sessionKey"];
 	        this.postId = source["postId"];
+	    }
+	}
+	export class EquipMyTitleRequest {
+	    sessionKey: string;
+	    titleCode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EquipMyTitleRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.titleCode = source["titleCode"];
+	    }
+	}
+	export class ExpRuleItem {
+	    key: string;
+	    label: string;
+	    exp: number;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExpRuleItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.label = source["label"];
+	        this.exp = source["exp"];
+	        this.note = source["note"];
 	    }
 	}
 	export class IDResult {
@@ -5327,9 +5450,12 @@ export namespace forum {
 	    id: number;
 	    category: Category;
 	    title: string;
+	    isFeatured: boolean;
+	    featuredAt?: string;
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
+	    authorTitle?: TitleBadge;
 	    excerpt?: string;
 	    createdAt: string;
 	    replyCount: number;
@@ -5357,9 +5483,12 @@ export namespace forum {
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
+	        this.isFeatured = source["isFeatured"];
+	        this.featuredAt = source["featuredAt"];
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
+	        this.authorTitle = this.convertValues(source["authorTitle"], TitleBadge);
 	        this.excerpt = source["excerpt"];
 	        this.createdAt = source["createdAt"];
 	        this.replyCount = source["replyCount"];
@@ -5423,9 +5552,12 @@ export namespace forum {
 	    id: number;
 	    category: Category;
 	    title: string;
+	    isFeatured: boolean;
+	    featuredAt?: string;
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
+	    authorTitle?: TitleBadge;
 	    excerpt?: string;
 	    createdAt: string;
 	    replyCount: number;
@@ -5449,9 +5581,12 @@ export namespace forum {
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
+	        this.isFeatured = source["isFeatured"];
+	        this.featuredAt = source["featuredAt"];
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
+	        this.authorTitle = this.convertValues(source["authorTitle"], TitleBadge);
 	        this.excerpt = source["excerpt"];
 	        this.createdAt = source["createdAt"];
 	        this.replyCount = source["replyCount"];
@@ -5522,14 +5657,100 @@ export namespace forum {
 	}
 	
 	
+	export class MyTitleItem {
+	    code: string;
+	    name: string;
+	    category: string;
+	    style: string;
+	    icon?: string;
+	    description: string;
+	    coverImage?: string;
+	    ornamentImage?: string;
+	    ornamentPosition?: string;
+	    unlocked: boolean;
+	    equipped: boolean;
+	    grantedAt?: string;
+	    progressCurrent: number;
+	    progressTarget: number;
+	    progressUnit?: string;
+	    sort: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MyTitleItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.style = source["style"];
+	        this.icon = source["icon"];
+	        this.description = source["description"];
+	        this.coverImage = source["coverImage"];
+	        this.ornamentImage = source["ornamentImage"];
+	        this.ornamentPosition = source["ornamentPosition"];
+	        this.unlocked = source["unlocked"];
+	        this.equipped = source["equipped"];
+	        this.grantedAt = source["grantedAt"];
+	        this.progressCurrent = source["progressCurrent"];
+	        this.progressTarget = source["progressTarget"];
+	        this.progressUnit = source["progressUnit"];
+	        this.sort = source["sort"];
+	    }
+	}
+	export class MyTitleCenter {
+	    equipMode: string;
+	    equippedTitleCode: string;
+	    equippedTitle?: TitleBadge;
+	    level: AuthorLevelSummary;
+	    expRules: ExpRuleItem[];
+	    items: MyTitleItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MyTitleCenter(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.equipMode = source["equipMode"];
+	        this.equippedTitleCode = source["equippedTitleCode"];
+	        this.equippedTitle = this.convertValues(source["equippedTitle"], TitleBadge);
+	        this.level = this.convertValues(source["level"], AuthorLevelSummary);
+	        this.expRules = this.convertValues(source["expRules"], ExpRuleItem);
+	        this.items = this.convertValues(source["items"], MyTitleItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class PostDetail {
 	    coverResourceId?: number;
 	    id: number;
 	    category: Category;
 	    title: string;
+	    isFeatured: boolean;
+	    featuredAt?: string;
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
+	    authorTitle?: TitleBadge;
 	    excerpt?: string;
 	    createdAt: string;
 	    replyCount: number;
@@ -5549,9 +5770,12 @@ export namespace forum {
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
+	        this.isFeatured = source["isFeatured"];
+	        this.featuredAt = source["featuredAt"];
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
+	        this.authorTitle = this.convertValues(source["authorTitle"], TitleBadge);
 	        this.excerpt = source["excerpt"];
 	        this.createdAt = source["createdAt"];
 	        this.replyCount = source["replyCount"];
@@ -5601,6 +5825,7 @@ export namespace forum {
 	    categoryId: number;
 	    authorId?: number;
 	    keyword?: string;
+	    onlyFeatured?: boolean;
 	    page: number;
 	    pageSize: number;
 	    sort?: string;
@@ -5616,6 +5841,7 @@ export namespace forum {
 	        this.categoryId = source["categoryId"];
 	        this.authorId = source["authorId"];
 	        this.keyword = source["keyword"];
+	        this.onlyFeatured = source["onlyFeatured"];
 	        this.page = source["page"];
 	        this.pageSize = source["pageSize"];
 	        this.sort = source["sort"];
@@ -5627,9 +5853,12 @@ export namespace forum {
 	    id: number;
 	    category: Category;
 	    title: string;
+	    isFeatured: boolean;
+	    featuredAt?: string;
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
+	    authorTitle?: TitleBadge;
 	    excerpt?: string;
 	    createdAt: string;
 	    replyCount: number;
@@ -5645,9 +5874,12 @@ export namespace forum {
 	        this.id = source["id"];
 	        this.category = this.convertValues(source["category"], Category);
 	        this.title = source["title"];
+	        this.isFeatured = source["isFeatured"];
+	        this.featuredAt = source["featuredAt"];
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
+	        this.authorTitle = this.convertValues(source["authorTitle"], TitleBadge);
 	        this.excerpt = source["excerpt"];
 	        this.createdAt = source["createdAt"];
 	        this.replyCount = source["replyCount"];
@@ -5856,6 +6088,7 @@ export namespace forum {
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
+	    authorTitle?: TitleBadge;
 	    createdAt: string;
 	    body: string;
 	    bodyFormat: string;
@@ -5873,6 +6106,7 @@ export namespace forum {
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
+	        this.authorTitle = this.convertValues(source["authorTitle"], TitleBadge);
 	        this.createdAt = source["createdAt"];
 	        this.body = source["body"];
 	        this.bodyFormat = source["bodyFormat"];
@@ -6042,6 +6276,21 @@ export namespace forum {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionKey = source["sessionKey"];
 	        this.force = source["force"];
+	    }
+	}
+	
+	export class TitleStylesheet {
+	    version: string;
+	    css: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TitleStylesheet(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.css = source["css"];
 	    }
 	}
 	export class UpdatePostRequest {

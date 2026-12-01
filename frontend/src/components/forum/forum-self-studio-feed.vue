@@ -12,6 +12,7 @@ import {
 } from '@lucide/vue'
 import type {DropdownOption} from 'naive-ui'
 import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
+import ForumFeaturedBadge from './forum-featured-badge.vue'
 import type {ForumMySection} from '../../composables/forum/useForumState'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {
@@ -381,7 +382,12 @@ function handleCoverError(postId: number): void {
       </div>
 
       <ul v-else class="manage-list">
-        <li v-for="item in posts" :key="item.id" class="manage-row">
+        <li
+          v-for="item in posts"
+          :key="item.id"
+          class="manage-row"
+          :class="{'is-featured': Boolean(item.isFeatured)}"
+        >
           <div
             v-if="item.coverResourceId && !failedCovers[item.id]"
             class="row-thumb"
@@ -397,6 +403,11 @@ function handleCoverError(postId: number): void {
 
           <div class="row-body">
             <div class="row-title-line">
+              <ForumFeaturedBadge
+                v-if="item.isFeatured"
+                size="xs"
+                :featured-at="item.featuredAt"
+              />
               <button type="button" class="row-title-btn" @click="emit('open-post', item)">
                 {{ item.title }}
               </button>
@@ -819,6 +830,7 @@ function handleCoverError(postId: number): void {
 }
 
 .manage-row {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 16px;
@@ -832,6 +844,26 @@ function handleCoverError(postId: number): void {
 
   &:hover {
     background: var(--ds-hover-bg);
+  }
+
+  &.is-featured {
+    background: var(--ds-featured-row-bg);
+
+    &::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 12px;
+      bottom: 12px;
+      width: 2.5px;
+      border-radius: 0 2px 2px 0;
+      background: var(--ds-featured-accent);
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--ds-featured-row-hover-bg);
+    }
   }
 
   &.is-skeleton:hover {
@@ -888,9 +920,11 @@ function handleCoverError(postId: number): void {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 .row-title-btn {
+  min-width: 0;
   border: none;
   padding: 0;
   background: transparent;
@@ -900,6 +934,7 @@ function handleCoverError(postId: number): void {
   font-weight: 600;
   line-height: 1.45;
   text-align: left;
+  word-break: break-word;
   cursor: pointer;
   transition: color 140ms ease;
 

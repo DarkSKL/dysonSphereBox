@@ -12,12 +12,19 @@ import (
 	forumHelper "DysonSphereBox/helper/forum"
 )
 
-// AuthorProfile 查询指定作者的公开档案与创作统计。
-// 职责：调用 GET /client/forum/authors/:id 返回作者资料、主页封面路径及公开帖/回复/资源统计。
+// AuthorProfile 查询指定作者的公开档案、创作统计与成长摘要。
+// 职责：返回作者资料、封面、创作统计及公开成长信息，归一化已获得头衔列表。
 // 使用：用户点击任意帖子或回复的作者头像/昵称进入作者首页时调用。
-// 边界：不存在或已删除作者返回 notFound 错误。
+// 边界：沿用请求层的错误规则，缺省的头衔列表初始化为空切片。
 func (service *ForumService) AuthorProfile(input api.AuthorProfileRequest) (api.AuthorProfile, error) {
-	return forumHelper.QueryAuthorProfile(service.callerContext(), input)
+	profile, err := forumHelper.QueryAuthorProfile(service.callerContext(), input)
+	if err != nil {
+		return api.AuthorProfile{}, err
+	}
+	if profile.Titles == nil {
+		profile.Titles = []api.AuthorTitleItem{}
+	}
+	return profile, nil
 }
 
 // UploadMyBanner 上传或替换当前登录作者的个人主页封面图片。

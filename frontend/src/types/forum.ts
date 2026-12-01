@@ -22,6 +22,92 @@ export type ForumBlockState = 'visible' | 'takenDown' | 'unavailable'
 
 export type ForumReportTargetType = 'post' | 'reply' | 'resource'
 
+export type ForumTitleCategory = 'level' | 'achievement' | 'sponsor' | 'official' | 'custom'
+
+export type ForumTitleStyle = 'basic' | 'advanced' | 'rare' | 'sponsor' | 'official'
+
+export type ForumTitleIcon = '' | 'none' | 'star' | 'shield' | 'crown' | 'spark' | 'orbit'
+
+export type ForumTitleOrnamentPosition = '' | 'top-left' | 'top-right' | 'left' | 'right'
+
+export type ForumTitleEquipMode = 'auto' | 'manual'
+
+export interface ForumTitleBadge {
+  code: string
+  name: string
+  category: ForumTitleCategory | string
+  style: ForumTitleStyle | string
+  icon?: ForumTitleIcon | string
+  description?: string
+  grantedAt?: string
+  coverImage?: string
+  ornamentImage?: string
+  ornamentPosition?: ForumTitleOrnamentPosition | string
+}
+
+export interface ForumAuthorLevelSummary {
+  level: number
+  exp: number
+  currentLevelExp: number
+  nextLevelExp: number
+  titleCode: string
+  titleName: string
+  isMax: boolean
+}
+
+export interface ForumAuthorTitleItem {
+  code: string
+  name: string
+  category: ForumTitleCategory | string
+  style: ForumTitleStyle | string
+  icon?: ForumTitleIcon | string
+  description: string
+  grantedAt: string
+  coverImage?: string
+  ornamentImage?: string
+  ornamentPosition?: ForumTitleOrnamentPosition | string
+}
+
+export interface ForumExpRuleItem {
+  key: string
+  label: string
+  exp: number
+  note: string
+}
+
+export interface ForumMyTitleItem {
+  code: string
+  name: string
+  category: ForumTitleCategory | string
+  style: ForumTitleStyle | string
+  icon?: ForumTitleIcon | string
+  description: string
+  unlocked: boolean
+  equipped: boolean
+  grantedAt?: string
+  coverImage?: string
+  ornamentImage?: string
+  ornamentPosition?: ForumTitleOrnamentPosition | string
+  progressCurrent: number
+  progressTarget: number
+  progressUnit?: string
+  sort: number
+}
+
+export interface ForumMyTitleCenter {
+  equipMode: ForumTitleEquipMode | string
+  equippedTitleCode: string
+  equippedTitle?: ForumTitleBadge | null
+  level: ForumAuthorLevelSummary
+  expRules: ForumExpRuleItem[]
+  items: ForumMyTitleItem[]
+}
+
+export interface ForumTitleStylesheet {
+  version: string
+  css: string
+}
+
 export interface ForumCategory {
   id: number
   code: string
@@ -44,9 +130,12 @@ export interface ForumPostSummary {
   id: number
   category: ForumCategory
   title: string
+  isFeatured?: boolean
+  featuredAt?: string
   authorId: number
   authorName: string
   authorAvatar?: string
+  authorTitle?: ForumTitleBadge | null
   excerpt?: string
   createdAt: string
   replyCount: number
@@ -88,6 +177,7 @@ export interface ForumReply {
   authorId: number
   authorName: string
   authorAvatar?: string
+  authorTitle?: ForumTitleBadge | null
   createdAt: string
   body: string
   bodyFormat: ForumBodyFormat | string
@@ -108,6 +198,9 @@ export interface ForumAuthorProfile {
   banner?: string
   joinedAt: string
   stats: ForumAuthorStats
+  equippedTitle?: ForumTitleBadge | null
+  level?: ForumAuthorLevelSummary | null
+  titles?: ForumAuthorTitleItem[]
 }
 
 export interface ForumMyPostSummary extends ForumPostSummary {

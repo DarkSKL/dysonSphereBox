@@ -161,6 +161,39 @@
   --ds-skel-on-dark-base: rgb(255 255 255 / 0.14);
   --ds-skel-on-dark-soft: rgb(255 255 255 / 0.085);
   --ds-skel-on-dark-shine: rgb(255 255 255 / 0.24);
+
+  // 社区头衔视觉阶梯：日间以中性灰、清雅青绿、典雅岩紫、鎏金赞助与石墨黑官方标识区分，不引入刺眼亮蓝
+  --ds-title-basic-bg: rgb(0 0 0 / 0.042);
+  --ds-title-basic-border: rgb(0 0 0 / 0.14);
+  --ds-title-basic-text: #4a4a4e;
+  --ds-title-advanced-bg: rgb(14 159 142 / 0.085);
+  --ds-title-advanced-border: rgb(14 159 142 / 0.3);
+  --ds-title-advanced-text: #0c6f63;
+  --ds-title-rare-bg: rgb(104 76 146 / 0.085);
+  --ds-title-rare-border: rgb(104 76 146 / 0.32);
+  --ds-title-rare-text: #543a7c;
+  --ds-title-sponsor-bg: linear-gradient(135deg, rgb(186 132 32 / 0.15), rgb(224 182 86 / 0.08));
+  --ds-title-sponsor-border: rgb(176 122 28 / 0.44);
+  --ds-title-sponsor-text: #7e5208;
+  --ds-title-sponsor-glow: 0 1px 4px rgb(176 122 28 / 0.1);
+  --ds-title-official-bg: #1e1e21;
+  --ds-title-official-border: #1e1e21;
+  --ds-title-official-text: #f4f4f6;
+
+  // 论坛精华帖标识（恒星日冕 · 星环铭牌）：日间采用建筑级拉丝古铜金与极细星轨制图暗纹，克制融入白灰黑基调
+  --ds-featured-accent: #a66a12;
+  --ds-featured-text: #5e3804;
+  --ds-featured-bg: linear-gradient(135deg, #fbf4e4 0%, #f3e4c2 100%);
+  --ds-featured-border: rgb(166 106 18 / 0.44);
+  --ds-featured-plaque-rim: linear-gradient(135deg, #c28522 0%, #8f5b0e 52%, rgb(166 106 18 / 0.36) 100%);
+  --ds-featured-plaque-core: linear-gradient(135deg, #fffdf7 0%, #f5e8cb 100%);
+  --ds-featured-plaque-sheen: linear-gradient(115deg, rgb(255 255 255 / 0.72) 0%, transparent 48%);
+  --ds-featured-inset: inset 0 1px 0 rgb(255 255 255 / 0.56);
+  --ds-featured-glow: 0 1px 3px rgb(140 88 12 / 0.12);
+  --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(166 106 18 / 0.52) 26%, rgb(166 106 18 / 0.52) 74%, transparent 100%);
+  --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(184 126 28 / 0.085) 0%, rgb(184 126 28 / 0.02) 48%, transparent 78%);
+  --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(184 126 28 / 0.125) 0%, rgb(184 126 28 / 0.035) 50%, var(--ds-hover-bg) 100%);
+  --ds-featured-orbit-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120' viewBox='0 0 320 120' fill='none'%3E%3Cg stroke='%23996210'%3E%3Ccircle cx='252' cy='58' r='68' stroke-opacity='0.14' stroke-width='0.9'/%3E%3Ccircle cx='252' cy='58' r='44' stroke-opacity='0.18' stroke-width='0.9' stroke-dasharray='3 5'/%3E%3Cellipse cx='252' cy='58' rx='96' ry='24' transform='rotate(-16 252 58)' stroke-opacity='0.2' stroke-width='0.95'/%3E%3Cpath d='M164 58H182M252 2V12M252 104V114' stroke-opacity='0.16' stroke-width='0.8'/%3E%3C/g%3E%3Ccircle cx='252' cy='58' r='3.5' fill='%23a66a12' fill-opacity='0.24'/%3E%3Ccircle cx='189' cy='76' r='2' fill='%23a66a12' fill-opacity='0.28'/%3E%3C/svg%3E");
 }
 
 :root[data-theme='dark'] {
@@ -264,6 +297,39 @@
   --ds-skel-on-dark-base: rgb(186 216 255 / 0.14);
   --ds-skel-on-dark-soft: rgb(186 216 255 / 0.08);
   --ds-skel-on-dark-shine: rgb(76 194 255 / 0.22);
+
+  // 夜间社区头衔视觉阶梯：深空星尘灰蓝、科技青蓝、星云紫、恒星暖金赞助与炫蓝官方标识
+  --ds-title-basic-bg: rgb(148 168 208 / 0.09);
+  --ds-title-basic-border: rgb(148 168 208 / 0.22);
+  --ds-title-basic-text: #bcc7df;
+  --ds-title-advanced-bg: rgb(76 194 255 / 0.12);
+  --ds-title-advanced-border: rgb(76 194 255 / 0.34);
+  --ds-title-advanced-text: #7ed7ff;
+  --ds-title-rare-bg: rgb(156 124 255 / 0.14);
+  --ds-title-rare-border: rgb(168 140 255 / 0.38);
+  --ds-title-rare-text: #cdbfff;
+  --ds-title-sponsor-bg: linear-gradient(135deg, rgb(255 193 90 / 0.19), rgb(238 148 48 / 0.09));
+  --ds-title-sponsor-border: rgb(255 198 102 / 0.5);
+  --ds-title-sponsor-text: #ffd686;
+  --ds-title-sponsor-glow: 0 0 10px rgb(255 193 90 / 0.16);
+  --ds-title-official-bg: linear-gradient(135deg, rgb(76 194 255 / 0.24), rgb(110 116 255 / 0.22));
+  --ds-title-official-border: rgb(116 210 255 / 0.55);
+  --ds-title-official-text: #ddf5ff;
+
+  // 夜间论坛精华帖标识（恒星日冕 · 星环铭牌）：深空烟熏鎏金铭牌、定向金属切边与极细星轨暗纹
+  --ds-featured-accent: #ffc464;
+  --ds-featured-text: #ffe3a6;
+  --ds-featured-bg: linear-gradient(135deg, rgb(42 29 12 / 0.84), rgb(26 19 10 / 0.78));
+  --ds-featured-border: rgb(255 202 110 / 0.46);
+  --ds-featured-plaque-rim: linear-gradient(135deg, #ffe39e 0%, #d49430 48%, rgb(255 204 114 / 0.3) 100%);
+  --ds-featured-plaque-core: linear-gradient(135deg, #241a0c 0%, #15110a 100%);
+  --ds-featured-plaque-sheen: linear-gradient(115deg, rgb(255 236 184 / 0.16) 0%, transparent 48%);
+  --ds-featured-inset: inset 0 1px 0 rgb(255 236 184 / 0.2);
+  --ds-featured-glow: 0 0 12px rgb(255 194 92 / 0.16);
+  --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(255 206 116 / 0.56) 24%, rgb(255 206 116 / 0.56) 76%, transparent 100%);
+  --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(255 196 96 / 0.095) 0%, rgb(255 196 96 / 0.022) 48%, transparent 78%);
+  --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(255 196 96 / 0.14) 0%, rgb(255 196 96 / 0.04) 50%, var(--ds-hover-bg) 100%);
+  --ds-featured-orbit-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120' viewBox='0 0 320 120' fill='none'%3E%3Cg stroke='%23ffc464'%3E%3Ccircle cx='252' cy='58' r='68' stroke-opacity='0.16' stroke-width='0.9'/%3E%3Ccircle cx='252' cy='58' r='44' stroke-opacity='0.22' stroke-width='0.9' stroke-dasharray='3 5'/%3E%3Cellipse cx='252' cy='58' rx='96' ry='24' transform='rotate(-16 252 58)' stroke-opacity='0.24' stroke-width='0.95'/%3E%3Cpath d='M164 58H182M252 2V12M252 104V114' stroke-opacity='0.18' stroke-width='0.8'/%3E%3C/g%3E%3Ccircle cx='252' cy='58' r='3.5' fill='%23ffd98e' fill-opacity='0.34'/%3E%3Ccircle cx='189' cy='76' r='2' fill='%23ffd98e' fill-opacity='0.38'/%3E%3C/svg%3E");
 }
 
 // =============== 页面布局 Token ===============

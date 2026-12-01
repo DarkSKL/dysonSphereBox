@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from '@lucide/vue'
@@ -31,15 +32,19 @@ import ForumDetailSidebar, {
 import ForumDetailToc from './forum-detail-toc.vue'
 import ForumEditor from './forum-editor.vue'
 import {buildOutlineTree, type DocOutlineHeading} from './forum-editor-types'
+import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumPostEditorView from './forum-post-editor-view.vue'
 import ForumReportModal from './forum-report-modal.vue'
+import ForumTitleBadge from './forum-title-badge.vue'
+import ForumTitleDrawer from './forum-title-drawer.vue'
 import PageTransition from '../layout/page-transition.vue'
 import type {ForumRecentPostTab} from '../../composables/forum/useForumRecentPosts'
 import {useForumState, type ForumEntryMode} from '../../composables/forum/useForumState'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumReply} from '../../types/forum'
+import {resolveBannerImageUrl} from '../../utils/community'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 社区论坛与个人主页共享工作区 ===============
@@ -62,6 +67,7 @@ const {
   enabledCategories,
   selectedCategoryId,
   postsSearch,
+  postsOnlyFeatured,
   posts,
   postsTotal,
   postsPage,
@@ -107,6 +113,12 @@ const {
   deletingPostId,
   localDrafts,
   localDraftsLoading,
+  myTitleCenter,
+  myTitlesLoading,
+  myTitlesError,
+  myTitlesUnsupported,
+  titleDrawerOpen,
+  equippingTitleCode,
   postDraft,
   replyDraft,
   busyResourceAction,
@@ -183,6 +195,20 @@ async function handleUploadAuthorBanner(payload: {fileName: string; contentBase6
   const ok = await forum.uploadMyProfileBanner(payload.fileName, payload.contentBase64)
   payload.done(ok)
 }
+
+// =============== 帖子详情作者头衔专属封面背景 ===============
+// 说明：当作者所佩戴头衔配置了 coverImage 时，在篇首署名条后方铺陈柔和渐变封面，凸显头衔仪式感且不遮挡正文阅读。
+const detailTitleCoverFailed = ref(false)
+watch(() => postDetail.value?.authorTitle?.coverImage, () => {
+  detailTitleCoverFailed.value = false
+})
+
+const detailTitleCoverUrl = computed(() => {
+  if (detailTitleCoverFailed.value) return ''
+  const raw = postDetail.value?.authorTitle?.coverImage?.trim() || ''
+  if (!raw) return ''
+  return resolveBannerImageUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
+})
 
 const privateStatusCopy = computed(() => {
   const meta = detailPrivateMeta.value
@@ -656,6 +682,23 @@ onBeforeUnmount(() => {
             </nav>
 
             <div class="rail-actions">
+              <!-- ~ 只看精华筛选开关 -->
+              <!-- * 说明：控制论坛广场列表仅显示官方精华帖，可与分类切换、关键词搜索任意组合 -->
+              <!-- * 交互：点击切换激活态，使用独立内存分页缓存分桶，切换不与全量列表串页 -->
+              <!-- * 依赖：postsOnlyFeatured 与 forum.togglePostsOnlyFeatured -->
+              <!-- * 边界：窄屏下保持不换行与固定高度，与搜索框、刷新按钮同行排布 -->
+              <button
+                type="button"
+                class="featured-filter-btn"
+                :class="{'is-active': postsOnlyFeatured}"
+                :aria-pressed="postsOnlyFeatured"
+                :title="postsOnlyFeatured ? '当前仅看精华帖，点击查看全部帖子' : '仅筛选官方精华帖'"
+                @click="forum.togglePostsOnlyFeatured()"
+              >
+                <Sparkles :size="13" class="featured-filter-icon" aria-hidden="true" />
+                <span>只看精华</span>
+              </button>
+
               <!-- ~ 广场帖子搜索框 -->
               <!-- * 说明：按标题与正文关键词实时筛选当前分类下的公开帖子 -->
               <!-- * 交互：输入防抖触发搜索，支持回车立即查询、Esc 清空及右侧清空按钮 -->
@@ -737,7 +780,48 @@ onBeforeUnmount(() => {
             </ul>
 
             <div v-else-if="posts.length === 0" class="forum-state-box is-empty">
-              <template v-if="postsSearch.trim()">
+              <template v-if="postsOnlyFeatured && postsSearch.trim()">
+                <h3>没有找到与「{{ postsSearch.trim() }}」相关的精华帖</h3>
+                <p>可尝试清空关键词、切换到全部分类，或关闭「只看精华」查看全部讨论。</p>
+                <div class="state-actions">
+                  <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
+                  <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
+                    查看全部帖子
+                  </n-button>
+                  <n-button
+                    v-if="selectedCategoryId !== 0"
+                    size="small"
+                    secondary
+                    @click="forum.selectCategory(0)"
+                  >
+                    在全部分类中搜索
+                  </n-button>
+                </div>
+              </template>
+              <template v-else-if="postsOnlyFeatured">
+                <h3>{{ selectedCategoryId === 0 ? '目前还没有官方精华帖' : '当前分类下还没有精华帖' }}</h3>
+                <p>
+                  {{
+                    selectedCategoryId === 0
+                      ? '高质量蓝图、深度攻略与社区推荐讨论经管理员设精后会置顶展示于此。'
+                      : '可以查看全部分类的精华推荐，或关闭筛选浏览该分类的全部帖子。'
+                  }}
+                </p>
+                <div class="state-actions">
+                  <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
+                    查看全部帖子
+                  </n-button>
+                  <n-button
+                    v-if="selectedCategoryId !== 0"
+                    size="small"
+                    secondary
+                    @click="forum.selectCategory(0)"
+                  >
+                    查看全部分类精华
+                  </n-button>
+                </div>
+              </template>
+              <template v-else-if="postsSearch.trim()">
                 <h3>没有找到与「{{ postsSearch.trim() }}」相关的帖子</h3>
                 <p>换个关键词试试，或切换到「全部」分类查看更多讨论。</p>
                 <div class="state-actions">
@@ -768,6 +852,7 @@ onBeforeUnmount(() => {
                 v-for="item in posts"
                 :key="item.id"
                 class="chronicle-row ds-bracket-hover"
+                :class="{'is-featured': Boolean(item.isFeatured)}"
                 tabindex="0"
                 @click="forum.openPostDetail(item.id)"
                 @keydown.enter.prevent="forum.openPostDetail(item.id)"
@@ -794,7 +879,14 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="row-center">
-                  <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                  <div class="row-title-line">
+                    <ForumFeaturedBadge
+                      v-if="item.isFeatured"
+                      size="sm"
+                      :featured-at="item.featuredAt"
+                    />
+                    <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                  </div>
                   <p v-if="item.excerpt" class="row-excerpt">{{ item.excerpt }}</p>
                   <div class="row-sub">
                     <span class="row-inline-cat">
@@ -814,6 +906,7 @@ onBeforeUnmount(() => {
                         @error="handleAvatarError"
                       />
                       <span>{{ item.authorName }}</span>
+                      <ForumTitleBadge v-if="item.authorTitle" :title="item.authorTitle" size="xs" />
                     </button>
                     <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
                   </div>
@@ -1038,8 +1131,13 @@ onBeforeUnmount(() => {
                   <!-- 吸顶层保持零占位，让切换和回滚不会改变正文位置。 -->
                   <div class="reading-bar-slot">
                     <Transition name="reading-bar">
-                      <div v-if="titlePinned" class="reading-bar">
+                      <div v-if="titlePinned" class="reading-bar" :class="{'is-featured': Boolean(postDetail.isFeatured)}">
                         <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
+                        <ForumFeaturedBadge
+                          v-if="postDetail.isFeatured"
+                          size="xs"
+                          :featured-at="postDetail.featuredAt"
+                        />
                         <span class="reading-title" :title="postDetail.title">{{ postDetail.title }}</span>
                         <button type="button" class="reading-author-btn" @click="openAuthor(postDetail.authorId)">
                           {{ postDetail.authorName }}
@@ -1078,6 +1176,11 @@ onBeforeUnmount(() => {
                         <div class="article-category">
                           <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
                           <span>{{ postDetail.category?.name || '未分类' }}</span>
+                          <ForumFeaturedBadge
+                            v-if="postDetail.isFeatured"
+                            size="sm"
+                            :featured-at="postDetail.featuredAt"
+                          />
                           <n-tag v-if="postDetail.category && !postDetail.category.enabled" size="small" type="warning">原分类已停用</n-tag>
                         </div>
 
@@ -1103,7 +1206,16 @@ onBeforeUnmount(() => {
 
                       <h1 class="article-title">{{ postDetail.title }}</h1>
 
-                      <div class="article-meta">
+                      <div class="article-meta" :class="{'has-title-cover': Boolean(detailTitleCoverUrl)}">
+                        <div v-if="detailTitleCoverUrl" class="article-meta-backdrop" aria-hidden="true">
+                          <img
+                            :key="detailTitleCoverUrl"
+                            :src="detailTitleCoverUrl"
+                            alt=""
+                            loading="lazy"
+                            @error="detailTitleCoverFailed = true"
+                          />
+                        </div>
                         <button type="button" class="author-link-inline is-article" @click="openAuthor(postDetail.authorId)">
                           <img
                             class="mini-avatar is-md"
@@ -1112,6 +1224,7 @@ onBeforeUnmount(() => {
                             @error="handleAvatarError"
                           />
                           <span class="meta-author">{{ postDetail.authorName }}</span>
+                          <ForumTitleBadge v-if="postDetail.authorTitle" :title="postDetail.authorTitle" size="sm" />
                         </button>
                         <span class="meta-sep" aria-hidden="true">·</span>
                         <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
@@ -1272,6 +1385,7 @@ onBeforeUnmount(() => {
                                   @error="handleAvatarError"
                                 />
                                 <strong>{{ reply.authorName }}</strong>
+                                <ForumTitleBadge v-if="reply.authorTitle" :title="reply.authorTitle" size="xs" />
                               </button>
                               <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
                               <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
@@ -1550,6 +1664,7 @@ onBeforeUnmount(() => {
             @upload-banner="handleUploadAuthorBanner"
             @delete-banner="forum.deleteMyProfileBanner()"
             @profile-updated="forum.handleSelfProfileUpdated()"
+            @open-titles="forum.openTitleDrawer()"
           />
         </div>
 
@@ -1575,6 +1690,19 @@ onBeforeUnmount(() => {
       :target="reportTarget"
       :submitting="reportSubmitting"
       @submit="forum.submitReport"
+    />
+
+    <ForumTitleDrawer
+      v-model:show="titleDrawerOpen"
+      :center="myTitleCenter"
+      :loading="myTitlesLoading"
+      :error="myTitlesError"
+      :unsupported="myTitlesUnsupported"
+      :equipping-code="equippingTitleCode"
+      :display-name="accountUser?.nickName?.trim() || authorProfile?.nickName || '戴森球玩家'"
+      :avatar-source="accountUser?.headerImg ?? authorProfile?.avatar ?? ''"
+      @refresh="forum.loadMyTitles(true)"
+      @equip="forum.equipTitle"
     />
 
     <!-- 详情页删帖确认弹窗 -->
@@ -1723,6 +1851,55 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.featured-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-strong);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    border-color: var(--ds-featured-border);
+    background: var(--ds-featured-bg);
+    color: var(--ds-featured-text);
+    font-weight: 600;
+    box-shadow: var(--ds-featured-inset), var(--ds-featured-glow);
+
+    .featured-filter-icon {
+      color: var(--ds-featured-accent);
+    }
+
+    &:hover {
+      border-color: var(--ds-featured-accent);
+    }
+  }
+}
+
+.featured-filter-icon {
+  flex-shrink: 0;
+  color: var(--ds-text-muted);
+  transition: color 140ms ease;
+}
+
 .forum-search-pill {
   position: relative;
   display: inline-flex;
@@ -1831,6 +2008,32 @@ onBeforeUnmount(() => {
 
   &:hover {
     background: var(--ds-hover-bg);
+  }
+
+  // 精华帖行：左侧微金光条与克制高亮边缘，不占用 ::after 以保留 .ds-bracket-hover 括角动效。
+  &.is-featured {
+    --bracket-color: var(--ds-featured-accent);
+    background: var(--ds-featured-row-bg);
+
+    &::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 10px;
+      bottom: 10px;
+      width: 2.5px;
+      border-radius: 0 2px 2px 0;
+      background: var(--ds-featured-accent);
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--ds-featured-row-hover-bg);
+    }
+
+    .row-cover {
+      border-color: var(--ds-featured-border);
+    }
   }
 
   &.is-skeleton {
@@ -1947,7 +2150,16 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
+.row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .row-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 16px;
   font-weight: 600;
@@ -2406,6 +2618,7 @@ onBeforeUnmount(() => {
 .article-category {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
@@ -2471,6 +2684,10 @@ onBeforeUnmount(() => {
   border: 1px solid var(--ds-border-default);
   border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
+
+  &.is-featured {
+    border-color: var(--ds-featured-border);
+  }
 
   .cat-bar-mark {
     width: 14px;
@@ -2616,6 +2833,8 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .featured-filter-btn,
+  .featured-filter-icon,
   .forum-compose-fab,
   .reading-bar-enter-active,
   .reading-bar-leave-active,
@@ -2643,12 +2862,68 @@ onBeforeUnmount(() => {
 }
 
 .article-meta {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
   font-size: 12.5px;
   color: var(--ds-text-muted);
+
+  &.has-title-cover {
+    padding: 7px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--ds-border-subtle);
+    background: var(--ds-bg-panel);
+
+    > :not(.article-meta-backdrop) {
+      position: relative;
+      z-index: 1;
+    }
+  }
+}
+
+.article-meta-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  pointer-events: none;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 45%;
+    display: block;
+    opacity: 0.26;
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 4%,
+      rgb(0 0 0 / 0.25) 28%,
+      rgb(0 0 0 / 0.72) 68%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent 4%,
+      rgb(0 0 0 / 0.25) 28%,
+      rgb(0 0 0 / 0.72) 68%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, var(--ds-bg-panel) 8%, transparent 52%);
+  }
+}
+
+:root[data-theme='dark'] .article-meta-backdrop img {
+  opacity: 0.42;
 }
 
 .article-meta-right {

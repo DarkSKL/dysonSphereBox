@@ -2,7 +2,7 @@ package forum
 
 // 文件职责：声明论坛页面读取、公开写入、作者主页、创作管理与资源传输的接口策略。
 // 使用：论坛 helper 与应用启动的请求目录。
-// 边界：回复与个人创作视图只合并在途读取，发布与编辑后的缓存失效由策略中间件统一触发。
+// 边界：回复与帖子管理视图只合并在途读取，论坛写入后的缓存失效由策略中间件统一触发。
 
 import (
 	"net/http"
@@ -11,7 +11,7 @@ import (
 	api "DysonSphereBox/apiDefinition"
 )
 
-// 策略名称供接口及其失效来源引用，扩展中间件由论坛 helper 注册。
+// 职责：声明论坛请求策略标识和传输限制；使用：论坛接口与失效来源引用；边界：扩展中间件由论坛辅助层注册。
 const (
 	// PublishPostID 职责：标识发帖写接口，供列表、作者主页与个人创作视图声明失效来源；边界：仅用于请求目录关联。
 	PublishPostID = "forum.publishPost"
@@ -25,11 +25,13 @@ const (
 	UploadMyBannerID = "forum.uploadMyBanner"
 	// DeleteMyBannerID 职责：标识个人主页封面移除写接口；使用：写后立即失效作者公开档案视图缓存；边界：仅用于请求目录关联。
 	DeleteMyBannerID = "forum.deleteMyBanner"
+	// EquipMyTitleID 职责：标识头衔佩戴写接口；使用：写入成功后失效当前会话的论坛视图；边界：失效规则无须指定帖子或作者 ID。
+	EquipMyTitleID = "forum.equipMyTitle"
 	// NormalizePage 职责：标识分页归一化前置中间件；使用：分页查询在生成缓存键前规范 page 与 pageSize；边界：由 helper/forum 注册。
 	NormalizePage api.MiddlewareID = "forum.normalizePage"
 	// InvalidatePublished 职责：标识公开发布回执失效后置中间件；使用：仅当回执返回正整数 ID 时触发对应失效；边界：由 helper/forum 注册。
 	InvalidatePublished api.MiddlewareID = "forum.invalidatePublished"
-	// InvalidateMutation 职责：标识写操作无条件失效后置中间件；使用：编辑或删除成功后立即失效相关读取缓存；边界：由 helper/forum 注册。
+	// InvalidateMutation 职责：标识写操作无条件失效后置中间件；使用：帖子编辑、删除、封面或佩戴状态写入成功后立即失效依赖视图；边界：由论坛辅助层注册。
 	InvalidateMutation api.MiddlewareID = "forum.invalidateMutation"
 	// JSONRequestLimit 职责：限制论坛 JSON 或首段元数据体积为 1 MiB；使用：接口策略统一约束；边界：不含文件流部分。
 	JSONRequestLimit = 1 << 20
@@ -37,51 +39,69 @@ const (
 	transferTimeout = 15 * time.Minute
 )
 
-// 读取策略固定已上线的分类、列表、详情、作者档案 TTL 以及个人创作视图的在途合并。
+// 职责：声明论坛各视图的读取策略；使用：论坛辅助层执行读取；边界：个人创作视图仅合并在途请求，成长中心可强制刷新快照。
 var (
 	// CategoriesAPI 职责：查询论坛启用分类列表（5 分钟视图缓存）；使用：QueryCategories；边界：Force 可跳过缓存。
-	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 5*time.Minute, false)
-	// PostsAPI 职责：分页查询可见帖子列表（2 分钟视图缓存）；使用：QueryPosts；边界：发布、编辑、删帖、发回复后按规则失效。
+	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 5*time.Minute, false,
+		api.CacheSource{API: EquipMyTitleID})
+	// PostsAPI 职责：分页查询可见帖子列表（2 分钟视图缓存）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
 	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 2*time.Minute, true,
 		api.CacheSource{API: PublishPostID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
-		api.CacheSource{API: PublishReplyID})
-	// PostDetailAPI 职责：读取单篇公开帖子详情（1 分钟视图缓存）；使用：QueryPostDetail；边界：编辑、删帖、新回复定向失效该帖。
+		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: EquipMyTitleID})
+	// PostDetailAPI 职责：读取单篇公开帖子详情（1 分钟视图缓存）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
 	PostDetailAPI = forumQuery("forum.postDetail", "读取帖子详情", PathPostDetail, time.Minute, false,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
-		api.CacheSource{API: PublishReplyID, MatchTarget: true})
-	// RepliesAPI 职责：分页查询单帖回复（仅合并在途请求）；使用：QueryReplies；边界：新回复或删帖失效。
+		api.CacheSource{API: PublishReplyID, MatchTarget: true},
+		api.CacheSource{API: EquipMyTitleID})
+	// RepliesAPI 职责：分页查询单帖回复（仅合并在途请求）；使用：QueryReplies；边界：新回复、删帖或切换头衔后失效。
 	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 0, true,
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
-		api.CacheSource{API: DeletePostID, MatchTarget: true})
-	// AuthorProfileAPI 职责：读取指定作者公开档案与统计（2 分钟视图缓存）；使用：QueryAuthorProfile；边界：发帖、编辑、删帖、回复及更新封面后失效。
+		api.CacheSource{API: DeletePostID, MatchTarget: true},
+		api.CacheSource{API: EquipMyTitleID})
+	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（2 分钟视图缓存）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
 	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 2*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: UploadMyBannerID},
-		api.CacheSource{API: DeleteMyBannerID})
+		api.CacheSource{API: DeleteMyBannerID},
+		api.CacheSource{API: EquipMyTitleID})
 	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（实时读取 + 在途合并）；使用：QueryMyPosts；边界：仅限当前登录会话。
 	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 0, true,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
-		api.CacheSource{API: DeletePostID})
-	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（实时读取 + 在途合并）；使用：QueryMyPostDetail；边界：编辑或删除后失效。
+		api.CacheSource{API: DeletePostID},
+		api.CacheSource{API: EquipMyTitleID})
+	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（实时读取 + 在途合并）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
 	MyPostDetailAPI = forumQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 0, false,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
-		api.CacheSource{API: DeletePostID, MatchTarget: true})
+		api.CacheSource{API: DeletePostID, MatchTarget: true},
+		api.CacheSource{API: EquipMyTitleID})
 	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（实时读取 + 在途合并）；使用：QueryMyOverview；边界：写入后即时刷新。
 	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 0, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
-		api.CacheSource{API: PublishReplyID})
+		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: EquipMyTitleID})
+	// MyTitlesAPI 职责：读取当前账号完整头衔与成长中心（1 分钟视图缓存）；使用：QueryMyTitles；边界：Force 可跳过缓存，发帖、回复、编辑、删帖或切换头衔后失效。
+	MyTitlesAPI = forumQuery("forum.myTitles", "读取我的头衔与成长", PathMyTitles, time.Minute, false,
+		api.CacheSource{API: PublishPostID},
+		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: UpdatePostID},
+		api.CacheSource{API: DeletePostID},
+		api.CacheSource{API: EquipMyTitleID})
+	// TitleStylesheetAPI 职责：声明头衔样式表的读取策略；使用：QueryTitleStylesheet；边界：缓存两分钟，支持强制刷新，佩戴变更后失效。
+	TitleStylesheetAPI = forumQuery("forum.titleStylesheet", "读取论坛头衔自定义样式表", PathTitleStylesheet, 2*time.Minute, false,
+		api.CacheSource{API: EquipMyTitleID})
 )
 
-// 发帖、编辑、删帖、回复和举报使用实时写请求，成功后触发定向或域级缓存失效。
+// 职责：声明论坛实时读写与传输接口；使用：服务和辅助层发起请求；边界：只有声明失效策略的写接口会更新视图缓存。
 var (
 	// PublishPostAPI 职责：提交新建帖子 multipart 请求；使用：ForumService.PublishPost；边界：使用长上传时限。
 	PublishPostAPI = forumPublication(PublishPostID, "发布帖子", PathPosts)
@@ -91,6 +111,8 @@ var (
 	DeletePostAPI = forumMutationJSON(DeletePostID, "删除帖子", http.MethodDelete, PathPostDetail)
 	// PublishReplyAPI 职责：提交帖子回复 JSON 或 multipart 请求；使用：ForumService.PublishReply；边界：带图使用长上传时限。
 	PublishReplyAPI = forumPublication(PublishReplyID, "发布回复", PathPostReplies)
+	// EquipMyTitleAPI 职责：提交佩戴头衔或恢复自动佩戴；使用：EquipMyTitle 发送 JSON PUT；边界：不缓存写入结果，成功后立即失效论坛视图。
+	EquipMyTitleAPI = forumMutationJSON(EquipMyTitleID, "切换佩戴头衔", http.MethodPut, PathMyTitleEquip)
 	// ReportAPI 职责：提交内容举报；使用：ForumService.Report；边界：不失效浏览缓存。
 	ReportAPI = forumJSON("forum.report", "提交举报", http.MethodPost, PathReports)
 	// ReviewAPI 职责：按审核记录 ID 读取作者审核结果；使用：ForumService.PublicationReview；边界：实时读取。
@@ -166,7 +188,7 @@ func forumMutationUpload(id, description, method, path string) *api.ApiDesc {
 
 // forumMutationJSON 构造无文件上传且成功后必触发缓存失效的 JSON 写接口策略。
 // 职责：为 DELETE 删帖等写操作绑定无条件失效中间件。
-// 使用：DeletePostAPI 声明。
+// 使用：DeletePostAPI、EquipMyTitleAPI 等接口声明。
 // 边界：仅适用于普通 JSON 写响应。
 func forumMutationJSON(id, description, method, path string) *api.ApiDesc {
 	desc := forumJSON(id, description, method, path)
@@ -188,9 +210,9 @@ func forumStream(id, description, method, path string, mode api.ResponseMode, ti
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
 		CategoriesAPI, PostsAPI, PostDetailAPI, RepliesAPI,
-		AuthorProfileAPI, MyPostsAPI, MyPostDetailAPI, MyOverviewAPI,
+		AuthorProfileAPI, MyPostsAPI, MyPostDetailAPI, MyOverviewAPI, MyTitlesAPI, TitleStylesheetAPI,
 		PublishPostAPI, UpdatePostAPI, DeletePostAPI, PublishReplyAPI,
-		UploadMyBannerAPI, DeleteMyBannerAPI,
+		UploadMyBannerAPI, DeleteMyBannerAPI, EquipMyTitleAPI,
 		ReportAPI, ReviewAPI, ResourceAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
 		AuthorBannerAPI, AuthorBannerHeadAPI,
 	}

@@ -148,10 +148,10 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- ~ 全局消息入口 -->
-  <!-- * 说明：站内信与公告共用标题栏铃铛 -->
+  <!-- * 说明：站内信与公告共用标题栏铃铛，有未读站内信时在右上角显示数量徽标，仅剩待查阅公告时以圆点提示 -->
   <!-- * 交互：按下铃铛从右侧打开面板，再次按下收起 -->
-  <!-- * 依赖：应用级通知和公告的未读状态 -->
-  <!-- * 边界：会话未验证或全局弹窗、教程占用时禁用 -->
+  <!-- * 依赖：应用级通知未读数量与公告未读状态 -->
+  <!-- * 边界：会话未验证或全局弹窗、教程占用时禁用；超过 99 显示为 99+，读屏从按钮 aria-label 获取准确数量 -->
   <button
     ref="trigger"
     type="button"
@@ -165,7 +165,16 @@ onBeforeUnmount(() => {
     @click="togglePanel"
   >
     <Bell :size="16" :stroke-width="1.9" aria-hidden="true" />
-    <span v-if="notifications.hasUnread.value" class="notification-trigger-dot" aria-hidden="true" />
+    <span
+      v-if="notifications.unreadCount.value > 0"
+      class="notification-trigger-badge"
+      aria-hidden="true"
+    >{{ counterLabel }}</span>
+    <span
+      v-else-if="announcements.hasUnread.value"
+      class="notification-trigger-dot"
+      aria-hidden="true"
+    />
   </button>
 
   <!-- ~ 右侧消息中心 -->
@@ -348,15 +357,52 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
+.notification-trigger:disabled .notification-trigger-badge,
+.notification-trigger:disabled .notification-trigger-dot {
+  opacity: 0.48;
+}
+
+.notification-trigger-badge {
+  position: absolute;
+  top: -2px;
+  left: 13px;
+  display: inline-flex;
+  min-width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5px 3px 0;
+  border-radius: 999px;
+  background: var(--ds-error);
+  box-shadow: 0 0 0 1.5px var(--ds-bg-shell);
+  color: var(--ds-brand-contrast-text);
+  font-family: var(--ds-font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .notification-trigger-dot {
   position: absolute;
   top: 4px;
   right: 4px;
   width: 7px;
   height: 7px;
-  border: 1px solid var(--ds-bg-panel-elevated);
+  border: 1px solid var(--ds-bg-shell);
   border-radius: 50%;
   background: var(--ds-error);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .notification-trigger-badge {
+    right: -1px;
+    left: auto;
+  }
 }
 
 .notification-drawer {

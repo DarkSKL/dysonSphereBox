@@ -16,6 +16,7 @@ import type {CommunityBannerItem} from '../../types/community'
 import type {ForumCategory, ForumPostSort, ForumPostSummary} from '../../types/forum'
 import {isSafeExternalHttpsUrl} from '../../utils/community'
 import {formatErrorMessage} from '../../utils/format'
+import {useForumTitleStylesheet} from '../forum/useForumTitleStylesheet'
 import {useAnnouncements} from '../useAnnouncements'
 
 // =============== 社区首页组合状态 ===============
@@ -34,6 +35,7 @@ export function useCommunityHome() {
   const router = useRouter()
   const message = useMessage()
   const announcements = useAnnouncements()
+  useForumTitleStylesheet()
 
   const isAuthenticated = computed(() => Boolean(verifiedAccountSession.value && accountSessionKey.value))
   const active = ref(false)

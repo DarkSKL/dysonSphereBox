@@ -12,6 +12,7 @@ import type {
   ForumMyPostDetail,
   ForumMyPostFilterStatus,
   ForumMyPostSummary,
+  ForumMyTitleCenter,
   ForumPage,
   ForumPostDetail,
   ForumPostSort,
@@ -20,6 +21,7 @@ import type {
   ForumReportTargetType,
   ForumResource,
   ForumSelectedLocalFile,
+  ForumTitleStylesheet,
   ForumUpdatePostResult,
   PendingForumModTarget,
 } from '../types/forum'
@@ -46,7 +48,8 @@ const errorLabels: Record<string, string> = {
   conflict: '请求标识已用于其他内容，或目标状态已变化。',
   rateLimited: '操作过于频繁，请稍后再试。',
   unavailable: '论坛服务暂不可用，请稍后重试。',
-  unsupported: '当前服务器暂未提供社区论坛功能。',
+  unsupported: '当前服务器暂未提供该社区论坛功能。',
+  bridgeUnsupported: '当前客户端运行进程尚未包含最新社区接口，请重启客户端后重试。',
   timeout: '请求超时，请稍后重试。已填写的内容和所选文件会保留。',
   stale: '账号会话已切换。',
   canceled: '请求已取消。',
@@ -75,7 +78,7 @@ function normalizeForumError(error: unknown): ForumError {
 function assertBridgeMethod(name: keyof typeof forumBindings): void {
   const bridge = (window as Window & {go?: {forum?: {ForumService?: Record<string, unknown>}}}).go?.forum?.ForumService
   if (typeof bridge?.[name] !== 'function') {
-    throw new ForumError('unsupported', errorLabels.unsupported)
+    throw new ForumError('bridgeUnsupported', errorLabels.bridgeUnsupported)
   }
 }
 
@@ -155,13 +158,14 @@ export interface FetchForumPostsInput {
   categoryId?: number
   authorId?: number
   keyword?: string
+  onlyFeatured?: boolean
   sort?: ForumPostSort
   page: number
   pageSize: number
   force?: boolean
 }
 
-/** 读取公开帖子分页列表，支持按分类、作者、关键词及排序条件筛选。 */
+/** 读取公开帖子分页列表，支持按分类、作者、关键词、仅看精华及排序条件筛选。 */
 export async function fetchForumPosts(
   input: FetchForumPostsInput,
 ): Promise<ForumPage<ForumPostSummary>> {
@@ -170,6 +174,7 @@ export async function fetchForumPosts(
       categoryId: input.categoryId ?? 0,
       authorId: input.authorId ?? 0,
       keyword: input.keyword ?? '',
+      onlyFeatured: Boolean(input.onlyFeatured),
       sort: input.sort ?? '',
       page: input.page,
       pageSize: input.pageSize,
@@ -238,6 +243,27 @@ export async function fetchForumMyOverview(force = false): Promise<ForumMyOvervi
   return runSessionCall('MyOverview', (sessionKey) =>
     forumBindings.MyOverview(forumModels.SessionRequest.createFrom({sessionKey, force})),
   ) as Promise<ForumMyOverview>
+}
+
+/** 读取当前登录用户的永久头衔库、当前佩戴状态与等级成长进度。 */
+export async function fetchForumMyTitles(force = false): Promise<ForumMyTitleCenter> {
+  return runSessionCall('MyTitles', (sessionKey) =>
+    forumBindings.MyTitles(forumModels.SessionRequest.createFrom({sessionKey, force})),
+  ) as Promise<ForumMyTitleCenter>
+}
+
+/** 切换当前佩戴头衔；titleCode 传空串表示恢复自动跟随最高等级头衔。 */
+export async function equipForumMyTitle(titleCode: string): Promise<ForumMyTitleCenter> {
+  return runSessionCall('EquipMyTitle', (sessionKey) =>
+    forumBindings.EquipMyTitle(forumModels.EquipMyTitleRequest.createFrom({sessionKey, titleCode})),
+  ) as Promise<ForumMyTitleCenter>
+}
+
+/** 读取服务端聚合编译后的头衔自定义 CSS 与内容版本号。 */
+export async function fetchForumTitleStylesheet(force = false): Promise<ForumTitleStylesheet> {
+  return runSessionCall('TitleStylesheet', (sessionKey) =>
+    forumBindings.TitleStylesheet(forumModels.SessionRequest.createFrom({sessionKey, force})),
+  ) as Promise<ForumTitleStylesheet>
 }
 
 /** 读取帖子详情，刷新资源状态时跳过 Go 层已保存的结果。 */

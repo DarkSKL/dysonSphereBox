@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {ArrowUpRight, MessageSquare} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
+import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
+import ForumTitleBadge from '../forum/forum-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
@@ -64,8 +66,9 @@ function openPost(): void {
   <!-- * 边界：无封面帖渲染深空网格排版底板，保证日夜主题下文字对比清晰 -->
   <article
     class="post-card"
+    :class="{'is-featured': Boolean(post.isFeatured)}"
     tabindex="0"
-    :aria-label="`${post.title}，${categoryName}，${post.replyCount} 条回复`"
+    :aria-label="`${post.isFeatured ? '精华帖，' : ''}${post.title}，${categoryName}，${post.replyCount} 条回复`"
     @click="openPost"
     @keydown.enter.prevent="openPost"
     @keydown.space.prevent="openPost"
@@ -113,7 +116,14 @@ function openPost(): void {
     </div>
 
     <div class="post-meta">
-      <h3 class="post-title" :title="post.title">{{ post.title }}</h3>
+      <div class="post-title-line">
+        <ForumFeaturedBadge
+          v-if="post.isFeatured"
+          size="xs"
+          :featured-at="post.featuredAt"
+        />
+        <h3 class="post-title" :title="post.title">{{ post.title }}</h3>
+      </div>
       <div class="post-foot">
         <span class="post-author" :title="post.authorName">
           <img
@@ -124,6 +134,7 @@ function openPost(): void {
             @error="avatarFailed = true"
           />
           <span class="author-name">{{ post.authorName }}</span>
+          <ForumTitleBadge v-if="post.authorTitle" :title="post.authorTitle" size="xs" />
         </span>
         <time class="post-time type-mono" :datetime="post.createdAt">{{ compactTime }}</time>
       </div>
@@ -159,6 +170,19 @@ function openPost(): void {
   &:hover .post-title,
   &:focus-visible .post-title {
     color: var(--ds-brand);
+  }
+
+  // 精华帖卡片：保留封面区角标与悬浮钮互不遮挡，通过克制微金边框与同色括角建立识别层次。
+  &.is-featured {
+    .post-cover {
+      border-color: var(--ds-featured-border);
+      --bracket-color: var(--ds-featured-accent);
+    }
+
+    &:hover .post-cover,
+    &:focus-visible .post-cover {
+      border-color: transparent;
+    }
   }
 }
 
@@ -353,7 +377,16 @@ function openPost(): void {
   padding: 0 2px;
 }
 
+.post-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .post-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 13px;
   font-weight: 600;

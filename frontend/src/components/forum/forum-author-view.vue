@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import {
   ArrowLeft,
+  Award,
   Calendar,
   Camera,
   Check,
+  ChevronRight,
   FileText,
   Loader2,
   Mail,
@@ -22,8 +24,10 @@ import {useMessage, type DropdownOption} from 'naive-ui'
 import {computed, h, nextTick, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
+import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
+import ForumTitleBadge from './forum-title-badge.vue'
 import {
   accountAvatarUploading,
   accountUser,
@@ -34,6 +38,7 @@ import {
 } from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumAuthorBannerUrl, buildForumMediaUrl} from '../../services/forum'
+import {resolveBannerImageUrl} from '../../utils/community'
 import type {
   ForumAuthorProfile,
   ForumLocalDraftSummary,
@@ -108,6 +113,7 @@ const emit = defineEmits<{
   (event: 'upload-banner', payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): void
   (event: 'delete-banner'): void
   (event: 'profile-updated'): void
+  (event: 'open-titles'): void
 }>()
 
 type InlineProfileField = 'nickName' | 'email' | 'phone'
@@ -118,12 +124,14 @@ const avatarPickerRef = ref<HTMLInputElement>()
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
 const bannerFailed = ref(false)
+const titleCoverFailed = ref(false)
 const bannerDragOver = ref(false)
 const bannerPickerRef = ref<HTMLInputElement>()
 const bannerCropperOpen = ref(false)
 const bannerResetConfirmOpen = ref(false)
 const pendingBannerFile = ref<File | null>(null)
 const failedCovers = ref<Record<number, boolean>>({})
+const showAllAuthorTitles = ref(false)
 const acceptedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 
 const guestFeedSkeletonRows = [
@@ -171,6 +179,10 @@ watch(() => props.profile?.banner, () => {
   bannerFailed.value = false
 })
 
+watch(() => props.profile?.equippedTitle?.coverImage, () => {
+  titleCoverFailed.value = false
+})
+
 watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
   avatarCropperOpen.value = false
   pendingAvatarFile.value = null
@@ -180,6 +192,7 @@ watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
   bannerDragOver.value = false
   editingField.value = null
   inlineDraft.value = ''
+  showAllAuthorTitles.value = false
 })
 
 watch(() => props.posts, () => {
@@ -193,10 +206,46 @@ const resolvedAvatar = computed(() => {
 
 const hasCustomBanner = computed(() => Boolean(props.profile?.banner?.trim()))
 
-const resolvedBannerUrl = computed(() => {
-  if (bannerFailed.value || !props.profile?.authorId || !props.profile?.banner?.trim()) return ''
-  return buildForumAuthorBannerUrl(props.profile.authorId, props.profile.banner)
+const authorLevelPercent = computed(() => {
+  const lv = props.profile?.level
+  if (!lv) return 0
+  if (lv.isMax) return 100
+  const span = Math.max(1, lv.nextLevelExp - lv.currentLevelExp)
+  const gained = Math.max(0, lv.exp - lv.currentLevelExp)
+  return Math.min(100, Math.round((gained / span) * 100))
 })
+
+const authorUnlockedTitles = computed(() => props.profile?.titles ?? [])
+
+const visibleAuthorTitles = computed(() => (
+  showAllAuthorTitles.value ? authorUnlockedTitles.value : authorUnlockedTitles.value.slice(0, 8)
+))
+
+const hasTitleAsideCard = computed(() => (
+  props.isSelf || Boolean(props.profile?.level) || authorUnlockedTitles.value.length > 0
+))
+
+const resolvedTitleCoverUrl = computed(() => {
+  if (titleCoverFailed.value) return ''
+  const raw = props.profile?.equippedTitle?.coverImage?.trim() || ''
+  if (!raw) return ''
+  return resolveBannerImageUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
+})
+
+const resolvedBannerUrl = computed(() => {
+  if (!bannerFailed.value && props.profile?.authorId && props.profile?.banner?.trim()) {
+    return buildForumAuthorBannerUrl(props.profile.authorId, props.profile.banner)
+  }
+  return resolvedTitleCoverUrl.value
+})
+
+function handleBannerImgError(): void {
+  if (hasCustomBanner.value && !bannerFailed.value) {
+    bannerFailed.value = true
+  } else {
+    titleCoverFailed.value = true
+  }
+}
 
 // =============== 封面右上角扩展菜单 ===============
 // 说明：将上传/更换封面与恢复默认封面收纳到单个扩展图标按钮中；恢复默认前需二次确认弹窗。
@@ -708,7 +757,7 @@ function onSearchInput(event: Event): void {
               :src="resolvedBannerUrl"
               :alt="`${profile.nickName || '戴森球玩家'}的主页封面`"
               draggable="false"
-              @error="bannerFailed = true"
+              @error="handleBannerImgError"
             />
             <div v-if="resolvedBannerUrl" class="profile-banner-scrim" aria-hidden="true" />
 
@@ -753,7 +802,18 @@ function onSearchInput(event: Event): void {
           <!-- * 交互：点击头像即时上传，双击昵称/邮箱/手机或点击编辑图标进入行内编辑，Enter 保存、Esc 取消 -->
           <!-- * 依赖：accountUser、accountAvatarUploading、uploadAccountAvatar 与 updateSelfInfo -->
           <!-- * 边界：非本人视角隐藏邮箱、手机与全部编辑控件；上传/保存中锁定重复提交 -->
-          <div class="profile-body">
+          <div class="profile-body" :class="{'has-title-backdrop': Boolean(resolvedTitleCoverUrl)}">
+            <!-- 头衔专属封面氛围背景层：在名称与佩戴头衔后方柔和铺陈，不裁剪上方悬垂头像 -->
+            <div v-if="resolvedTitleCoverUrl" class="profile-title-backdrop" aria-hidden="true">
+              <img
+                :key="resolvedTitleCoverUrl"
+                :src="resolvedTitleCoverUrl"
+                alt=""
+                loading="lazy"
+                @error="titleCoverFailed = true"
+              />
+            </div>
+
             <div
               class="profile-avatar-box"
               :class="{'is-editable': isSelf, 'is-uploading': isSelf && accountAvatarUploading}"
@@ -859,6 +919,14 @@ function onSearchInput(event: Event): void {
                     </button>
                   </div>
 
+                  <ForumTitleBadge
+                    v-if="profile.equippedTitle"
+                    :title="profile.equippedTitle"
+                    size="md"
+                    :clickable="isSelf"
+                    :tooltip="isSelf ? `${profile.equippedTitle.name}（点击管理与切换头衔）` : profile.equippedTitle.name"
+                    @click="isSelf && emit('open-titles')"
+                  />
                   <span v-if="isSelf" class="self-badge">我的主页</span>
                 </div>
 
@@ -1004,6 +1072,10 @@ function onSearchInput(event: Event): void {
                 </div>
 
                 <div v-if="isSelf" class="profile-actions">
+                  <n-button secondary @click="emit('open-titles')">
+                    <template #icon><Award :size="15" /></template>
+                    切换头衔
+                  </n-button>
                   <n-button type="primary" @click="emit('open-compose')">
                     <template #icon><PenSquare :size="15" /></template>
                     发布帖子
@@ -1148,11 +1220,20 @@ function onSearchInput(event: Event): void {
                 v-for="item in posts"
                 :key="item.id"
                 class="feed-item"
+                :class="{'is-featured': Boolean(item.isFeatured)}"
                 tabindex="0"
                 @click="emit('open-post', item.id)"
                 @keydown.enter.prevent="emit('open-post', item.id)"
               >
-                <h3 class="item-title">{{ item.title }}</h3>
+                <div class="item-title-line">
+                  <ForumFeaturedBadge
+                    v-if="item.isFeatured"
+                    class="item-featured-badge"
+                    size="xs"
+                    :featured-at="item.featuredAt"
+                  />
+                  <h3 class="item-title">{{ item.title }}</h3>
+                </div>
 
                 <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !failedCovers[item.id])}">
                   <div v-if="item.coverResourceId && !failedCovers[item.id]" class="item-cover">
@@ -1193,8 +1274,78 @@ function onSearchInput(event: Event): void {
             </footer>
           </section>
 
-          <!-- 右栏：创作成就 + 本人创作管理卡 -->
+          <!-- 右栏：成长与头衔 + 创作成就 + 本人创作管理卡 -->
           <aside class="author-aside">
+            <section v-if="hasTitleAsideCard" class="author-card side-card title-side-card" aria-label="成长与头衔">
+              <div class="side-head-row">
+                <h3 class="side-heading is-flush">成长与头衔</h3>
+                <button
+                  v-if="isSelf"
+                  type="button"
+                  class="side-action-link"
+                  @click="emit('open-titles')"
+                >
+                  <span>管理头衔</span>
+                  <ChevronRight :size="13" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div v-if="profile.level" class="aside-level-block">
+                <div class="aside-level-top">
+                  <div class="aside-level-name-group">
+                    <span class="aside-level-rank type-display">Lv.{{ profile.level.level }}</span>
+                    <span class="aside-level-title">{{ profile.level.titleName }}</span>
+                  </div>
+                  <span class="aside-level-exp type-display">
+                    <template v-if="profile.level.isMax">{{ profile.level.exp }} EXP · 满级</template>
+                    <template v-else>{{ profile.level.exp }} / {{ profile.level.nextLevelExp }}</template>
+                  </span>
+                </div>
+                <div class="aside-level-bar" role="progressbar" :aria-valuenow="authorLevelPercent" aria-valuemin="0" aria-valuemax="100">
+                  <span class="aside-level-fill" :style="{width: `${authorLevelPercent}%`}" />
+                </div>
+              </div>
+
+              <div v-if="authorUnlockedTitles.length > 0" class="aside-titles-block">
+                <div class="aside-titles-label">
+                  <span>已获永久头衔</span>
+                  <span class="aside-titles-count type-display">{{ authorUnlockedTitles.length }}</span>
+                </div>
+                <div class="aside-titles-wall">
+                  <ForumTitleBadge
+                    v-for="item in visibleAuthorTitles"
+                    :key="item.code"
+                    :title="{
+                      code: item.code,
+                      name: item.name,
+                      category: item.category,
+                      style: item.style,
+                      icon: item.icon,
+                      description: item.description,
+                      grantedAt: item.grantedAt,
+                      coverImage: item.coverImage,
+                      ornamentImage: item.ornamentImage,
+                      ornamentPosition: item.ornamentPosition,
+                    }"
+                    size="sm"
+                    :tooltip="item.description || item.name"
+                  />
+                </div>
+                <button
+                  v-if="authorUnlockedTitles.length > 8"
+                  type="button"
+                  class="aside-titles-more"
+                  @click="showAllAuthorTitles = !showAllAuthorTitles"
+                >
+                  {{ showAllAuthorTitles ? '收起部分头衔' : `展开全部 ${authorUnlockedTitles.length} 个头衔` }}
+                </button>
+              </div>
+
+              <p v-else-if="isSelf" class="aside-titles-empty">
+                在社区发帖、回复或分享资源即可累积经验并解锁永久头衔。
+              </p>
+            </section>
+
             <section class="author-card side-card" aria-label="创作成就">
               <h3 class="side-heading">创作成就</h3>
               <ul class="achievement-list">
@@ -1445,10 +1596,53 @@ function onSearchInput(event: Event): void {
 }
 
 .profile-body {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 20px;
   padding: 0 24px 20px;
+}
+
+.profile-title-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 45%;
+    display: block;
+    opacity: 0.24;
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 10%,
+      rgb(0 0 0 / 0.18) 34%,
+      rgb(0 0 0 / 0.68) 72%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent 10%,
+      rgb(0 0 0 / 0.18) 34%,
+      rgb(0 0 0 / 0.68) 72%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, var(--ds-bg-panel-elevated) 12%, transparent 56%);
+  }
+}
+
+:root[data-theme='dark'] .profile-title-backdrop img {
+  opacity: 0.4;
 }
 
 .profile-avatar-box {
@@ -1518,6 +1712,8 @@ function onSearchInput(event: Event): void {
 }
 
 .profile-main {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
   padding-top: 12px;
@@ -1974,6 +2170,7 @@ function onSearchInput(event: Event): void {
 }
 
 .feed-item {
+  position: relative;
   padding: 18px 22px;
   border-bottom: 1px solid var(--ds-border-subtle);
   cursor: pointer;
@@ -1988,6 +2185,26 @@ function onSearchInput(event: Event): void {
 
     .item-title {
       color: var(--ds-brand);
+    }
+  }
+
+  &.is-featured {
+    background: var(--ds-featured-row-bg);
+
+    &::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 12px;
+      bottom: 12px;
+      width: 2.5px;
+      border-radius: 0 2px 2px 0;
+      background: var(--ds-featured-accent);
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--ds-featured-row-hover-bg);
     }
   }
 
@@ -2129,12 +2346,26 @@ function onSearchInput(event: Event): void {
   color: var(--ds-text-muted);
 }
 
+.item-title-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.item-featured-badge {
+  margin-top: 3px;
+}
+
 .item-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 17px;
   font-weight: 700;
   line-height: 1.45;
   color: var(--ds-text-primary);
+  word-break: break-word;
   transition: color 140ms ease;
 }
 
@@ -2247,6 +2478,156 @@ function onSearchInput(event: Event): void {
   font-size: 14.5px;
   font-weight: 700;
   color: var(--ds-text-primary);
+
+  &.is-flush {
+    margin: 0;
+  }
+}
+
+.side-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.side-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-hover-bg);
+  }
+}
+
+.aside-level-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.aside-level-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.aside-level-name-group {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aside-level-rank {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ds-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.aside-level-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aside-level-exp {
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.aside-level-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ds-hover-bg);
+  overflow: hidden;
+}
+
+.aside-level-fill {
+  display: block;
+  height: 100%;
+  background: var(--ds-brand);
+  border-radius: 2px;
+  transition: width 260ms ease;
+}
+
+.aside-titles-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+
+  &:first-of-type {
+    padding-top: 0;
+  }
+}
+
+.aside-level-block + .aside-titles-block {
+  padding-top: 12px;
+}
+
+.aside-titles-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.aside-titles-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.aside-titles-wall {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.aside-titles-more {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    text-decoration: underline;
+  }
+}
+
+.aside-titles-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ds-text-muted);
 }
 
 .achievement-list {

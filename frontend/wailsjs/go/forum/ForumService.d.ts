@@ -12,6 +12,8 @@ export function DeleteMyBanner(arg1:forum.SessionRequest):Promise<forum.AuthorBa
 
 export function DeletePost(arg1:forum.DeletePostRequest):Promise<forum.IDResult>;
 
+export function EquipMyTitle(arg1:forum.EquipMyTitleRequest):Promise<forum.MyTitleCenter>;
+
 export function FetchBlueprintCode(arg1:forum.ResourceActionRequest):Promise<forum.BlueprintCodeResult>;
 
 export function GetLocalDraft(arg1:forum.LocalDraftIDRequest):Promise<forum.LocalDraftDetail>;
@@ -31,6 +33,8 @@ export function MyOverview(arg1:forum.SessionRequest):Promise<forum.MyOverview>;
 export function MyPostDetail(arg1:forum.PostDetailRequest):Promise<forum.MyPostDetail>;
 
 export function MyPosts(arg1:forum.MyPostListRequest):Promise<forum.MyPostPage>;
+
+export function MyTitles(arg1:forum.SessionRequest):Promise<forum.MyTitleCenter>;
 
 export function PostDetail(arg1:forum.PostDetailRequest):Promise<forum.PostDetail>;
 
@@ -55,6 +59,8 @@ export function SelectImages(arg1:number):Promise<forum.MediaSelectionResult>;
 export function SelectResourceFile(arg1:string):Promise<forum.MediaSelectionResult>;
 
 export function SelectVideo():Promise<forum.MediaSelectionResult>;
+
+export function TitleStylesheet(arg1:forum.SessionRequest):Promise<forum.TitleStylesheet>;
 
 export function UpdatePost(arg1:forum.UpdatePostRequest):Promise<forum.UpdatePostResult>;
 

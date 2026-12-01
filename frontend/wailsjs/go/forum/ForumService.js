@@ -22,6 +22,10 @@ export function DeletePost(arg1) {
   return window['go']['forum']['ForumService']['DeletePost'](arg1);
 }
 
+export function EquipMyTitle(arg1) {
+  return window['go']['forum']['ForumService']['EquipMyTitle'](arg1);
+}
+
 export function FetchBlueprintCode(arg1) {
   return window['go']['forum']['ForumService']['FetchBlueprintCode'](arg1);
 }
@@ -60,6 +64,10 @@ export function MyPostDetail(arg1) {
 
 export function MyPosts(arg1) {
   return window['go']['forum']['ForumService']['MyPosts'](arg1);
+}
+
+export function MyTitles(arg1) {
+  return window['go']['forum']['ForumService']['MyTitles'](arg1);
 }
 
 export function PostDetail(arg1) {
@@ -108,6 +116,10 @@ export function SelectResourceFile(arg1) {
 
 export function SelectVideo() {
   return window['go']['forum']['ForumService']['SelectVideo']();
+}
+
+export function TitleStylesheet(arg1) {
+  return window['go']['forum']['ForumService']['TitleStylesheet'](arg1);
 }
 
 export function UpdatePost(arg1) {

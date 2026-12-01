@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import {Calendar, ChevronRight, UserRound} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
+import ForumTitleBadge from './forum-title-badge.vue'
 import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {
   buildForumAuthorBannerUrl,
   fetchForumAuthorProfile,
   fetchForumPosts,
+  forumMutationRevision,
 } from '../../services/forum'
+import {resolveBannerImageUrl} from '../../utils/community'
 import type {ForumAuthorProfile, ForumPostDetail, ForumPostSummary} from '../../types/forum'
 
 // =============== 帖子详情博主资料卡（双栏侧栏 + 窄屏文末横向卡） ===============
@@ -46,6 +49,7 @@ const authorProfile = ref<ForumAuthorProfile | null>(null)
 const authorProfileLoading = ref(false)
 const authorRecentPosts = ref<ForumPostSummary[]>([])
 const bannerFailed = ref(false)
+const titleCoverFailed = ref(false)
 const avatarFailed = ref(false)
 
 let fetchSequence = 0
@@ -65,6 +69,7 @@ watch(
 
 async function loadAuthorContext(authorId: number, currentPostId: number): Promise<void> {
   bannerFailed.value = false
+  titleCoverFailed.value = false
   avatarFailed.value = false
 
   if (accountSessionKey.value !== lastSessionKey) {
@@ -128,9 +133,36 @@ watch(
   {immediate: true},
 )
 
+// 当本人更换头衔、封面或发表新帖时失效侧栏作者档案缓存，确保佩戴头衔实时同步。
+watch(forumMutationRevision, () => {
+  authorProfileCache.clear()
+  if (props.post.authorId > 0) {
+    void loadAuthorContext(props.post.authorId, props.post.id)
+  }
+})
+
 // =============== 博主展示派生信息 ===============
 const displayName = computed(() => (
   authorProfile.value?.nickName?.trim() || props.post.authorName || '戴森球玩家'
+))
+
+const effectiveAuthorTitle = computed(() => (
+  authorProfile.value?.equippedTitle ?? props.post.authorTitle ?? null
+))
+
+watch(() => effectiveAuthorTitle.value?.coverImage, () => {
+  titleCoverFailed.value = false
+})
+
+const resolvedTitleCover = computed(() => {
+  if (titleCoverFailed.value) return ''
+  const raw = effectiveAuthorTitle.value?.coverImage?.trim() || ''
+  if (!raw) return ''
+  return resolveBannerImageUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
+})
+
+const hasCustomAuthorBanner = computed(() => (
+  !bannerFailed.value && Boolean(authorProfile.value?.banner?.trim()) && props.post.authorId > 0
 ))
 
 const resolvedAvatar = computed(() => {
@@ -141,11 +173,19 @@ const resolvedAvatar = computed(() => {
 })
 
 const resolvedBanner = computed(() => {
-  if (bannerFailed.value) return ''
-  const rawBanner = authorProfile.value?.banner?.trim() || ''
-  if (!rawBanner || !props.post.authorId) return ''
-  return buildForumAuthorBannerUrl(props.post.authorId, rawBanner)
+  if (hasCustomAuthorBanner.value && authorProfile.value?.banner?.trim() && props.post.authorId) {
+    return buildForumAuthorBannerUrl(props.post.authorId, authorProfile.value.banner.trim())
+  }
+  return resolvedTitleCover.value
 })
+
+function handleBannerError(): void {
+  if (hasCustomAuthorBanner.value) {
+    bannerFailed.value = true
+  } else {
+    titleCoverFailed.value = true
+  }
+}
 
 const joinDateLabel = computed(() => {
   const raw = authorProfile.value?.joinedAt
@@ -188,7 +228,7 @@ const shouldRender = computed(() => (
           :src="resolvedBanner"
           alt=""
           loading="lazy"
-          @error="bannerFailed = true"
+          @error="handleBannerError"
         />
         <div v-if="resolvedBanner" class="banner-scrim" aria-hidden="true" />
       </div>
@@ -221,6 +261,7 @@ const shouldRender = computed(() => (
                 {{ displayName }}
               </button>
               <span v-else class="author-name-static" :title="displayName">{{ displayName }}</span>
+              <ForumTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
               <span v-if="isOwnPost" class="author-self-tag">本人</span>
             </div>
             <div class="author-sub-line">
@@ -319,7 +360,17 @@ const shouldRender = computed(() => (
 
     <!-- 窄屏文末横向关于作者卡 -->
     <template v-else>
-      <div class="compact-author-row">
+      <div class="compact-author-row" :class="{'has-title-cover': Boolean(resolvedTitleCover)}">
+        <div v-if="resolvedTitleCover" class="compact-title-backdrop" aria-hidden="true">
+          <img
+            :key="resolvedTitleCover"
+            :src="resolvedTitleCover"
+            alt=""
+            loading="lazy"
+            @error="titleCoverFailed = true"
+          />
+        </div>
+
         <button
           type="button"
           class="compact-avatar-btn"
@@ -340,6 +391,7 @@ const shouldRender = computed(() => (
             >
               {{ displayName }}
             </button>
+            <ForumTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
             <span v-if="isOwnPost" class="author-self-tag">本人</span>
             <span
               v-if="authorProfileLoading && !authorProfile"
@@ -704,11 +756,59 @@ const shouldRender = computed(() => (
 
 // =============== 窄屏文末横向卡 ===============
 .compact-author-row {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 12px;
   padding: 14px 18px;
+}
+
+.compact-title-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 45%;
+    display: block;
+    opacity: 0.22;
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 8%,
+      rgb(0 0 0 / 0.2) 34%,
+      rgb(0 0 0 / 0.72) 74%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent 8%,
+      rgb(0 0 0 / 0.2) 34%,
+      rgb(0 0 0 / 0.72) 74%,
+      rgb(0 0 0 / 0.92) 100%
+    );
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, var(--ds-bg-panel-elevated) 10%, transparent 56%);
+  }
+}
+
+:root[data-theme='dark'] .compact-title-backdrop img {
+  opacity: 0.36;
+}
+
+.compact-author-row > :not(.compact-title-backdrop) {
+  position: relative;
+  z-index: 1;
 }
 
 .compact-avatar-btn {
