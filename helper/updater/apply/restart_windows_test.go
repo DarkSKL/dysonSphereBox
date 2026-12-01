@@ -105,7 +105,22 @@ func TestUpdateWaitsForExitThenCleansAndRestarts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "restarted")); !os.IsNotExist(err) {
 		t.Fatal("restarted before parent exit")
 	}
+	// 模拟退出后杀毒程序或其他读者仍短暂持有旧文件，期间 Windows 拒绝移动文件。
+	reader, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
 	if err := os.WriteFile(filepath.Join(root, "exit"), []byte("exit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old program did not exit")
+	}
+	time.Sleep(750 * time.Millisecond)
+	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
 	waitForFile(t, filepath.Join(root, "restarted"))

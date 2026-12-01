@@ -12,12 +12,28 @@ $null = $parent.Handle
 $parent.WaitForExit()
 $parent.Dispose()
 
+# 职责：等待短暂的文件共享冲突消失；使用：替换与回滚；边界：最多等 5 秒，其他错误立即返回。
+function Move-UpdateFile([string]$source, [string]$destination) {
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.File]::Move($source, $destination)
+            return
+        } catch {
+            $cause = $_.Exception.InnerException
+            if ($attempt -ge 50 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin 32, 33) {
+                throw
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 try {
-    [IO.File]::Move($target, $backup)
+    Move-UpdateFile $target $backup
     try {
-        [IO.File]::Move($staged, $target)
+        Move-UpdateFile $staged $target
     } catch {
-        [IO.File]::Move($backup, $target)
+        Move-UpdateFile $backup $target
         throw
     }
 
