@@ -1,6 +1,6 @@
 ---
 name: dyson-sphere-box-project
-description: Project-level coding and architecture rules for the DysonSphereBox Wails application. Use when editing or creating files in this repository, especially Go backend bindings, Vue 3 TypeScript frontend code, Naive UI components, Tailwind CSS styling, SCSS, Vue Router auto-routes, layouts, KeepAlive behavior, Vite configuration, Wails generated bindings, or project structure.
+description: Project-level coding, architecture, and release-writing rules for the DysonSphereBox Wails application. Use for repository changes involving Go, Vue 3, TypeScript, Naive UI, Tailwind CSS, SCSS, routing, layouts, KeepAlive, Vite, Wails bindings, or project structure. Also use when asked for a DysonSphereBox release announcement, release notes, or changelog (版本发行、发布说明、更新日志、版本更新内容).
 ---
 
 # DysonSphereBox Project
@@ -8,6 +8,10 @@ description: Project-level coding and architecture rules for the DysonSphereBox 
 Use this skill for work inside `D:\Workspace\DysonSphere\DysonSphereBox`.
 
 This skill is mandatory project policy. When editing this repository, follow these rules strictly unless the user explicitly asks for an exception.
+
+## Release Notes and Changelogs
+
+When asked to write a DysonSphereBox release announcement, release notes, or changelog, read [版本发行说明与更新日志](references/release-notes.md). By default, compare the release target with both the previous published release and `origin/master`, then present the highlights before the module-by-module changes. For writing-only requests, use the release guide directly.
 
 ## First Checks
 
