@@ -213,7 +213,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		AchievedTargets: plan.AchievedTargets, ExtraTargets: plan.ExtraTargets, ExpansionNote: plan.ExpansionNote,
 		SnapshotID: selection.SnapshotID, Tick: selection.Tick, GameVersion: selection.GameVersion,
 		Status: plan.Status, CenterPlanetID: plan.CenterPlanetID, StoragePlanetID: plan.StoragePlanetID,
-		LimitStage: plan.LimitStage, ResourceGaps: plan.ResourceGaps,
+		LimitStage: plan.LimitStage, ResourceGaps: plan.ResourceGaps, ExternalPhotonSupply: plan.ExternalPhotonSupply,
 		Targets: req.Planning.Quant.Targets, Profile: req.Planning.Profile, Preference: plan.Preference, ScoreBasis: plan.ScoreBasis,
 		Candidates: plan.Candidates, Repairs: plan.Repairs, LayoutCandidates: geometryBudget.Used(), ResourcesInspected: plan.ResourcesInspected,
 		Routes: plan.Routes, External: plan.External, Warnings: plan.Warnings, Planets: []PlanetSheet{},

@@ -134,6 +134,9 @@ func resourceCapacity(v saveanalysis.PlanetResource) industryplan.Resource {
 
 // Validate 检查桌面端独有的选项，量化和物流参数继续由领域引擎验证。
 func (r *Request) Validate() error {
+	if err := r.Planning.Dyson.ValidateExternalPhotonLimit(); err != nil {
+		return err
+	}
 	switch r.Options.TechnologyMode {
 	case "", "save", "custom":
 	default:

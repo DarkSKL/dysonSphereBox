@@ -41,6 +41,18 @@ type DysonSettings struct {
 	Mode     string        `json:"mode"` // unconfigured、sphere 或 external。
 	Supplies []DysonSupply `json:"supplies"`
 	Lenses   bool          `json:"lenses"`
+	// ExternalPhotonLimitPerMinute 职责：声明整线光子外供上限；使用：玩家外供模式；边界：单位件/分钟，nil 表示未填，零表示零供给。
+	ExternalPhotonLimitPerMinute *float64 `json:"externalPhotonLimitPerMinute,omitempty"`
+}
+
+// ExternalPhotonSupply 职责：报告整线临界光子外供收支；使用：规划结果与分享包；边界：速率均为件/分钟，仅玩家外供模式返回。
+type ExternalPhotonSupply struct {
+	// RequiredPerMinute 职责：记录玩家需外供的光子；使用：方案总需求；边界：只累计配方和供电的外部净流入。
+	RequiredPerMinute float64 `json:"requiredPerMinute"`
+	// LimitPerMinute 职责：保留玩家声明的总上限；使用：判断外供缺口；边界：nil 表示未填，零仍有意义。
+	LimitPerMinute *float64 `json:"limitPerMinute,omitempty"`
+	// ShortfallPerMinute 职责：给出整线所缺的供给；使用：报告超额；边界：未填或上限足够时为零。
+	ShortfallPerMinute float64 `json:"shortfallPerMinute"`
 }
 
 // PowerSource 职责：记录已分配的供电或储能设备；使用：真实落位和结果显示；边界：PowerMW 为环境折算后的持续能力。

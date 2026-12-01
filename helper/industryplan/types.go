@@ -8,6 +8,8 @@ import (
 // Request 职责：定义全新产线与全球规划设置；使用：调用 Plan；边界：固定量化配方与设备。
 type Request struct {
 	energySupply []quant.ItemRate
+	// preferLowPhotonPower 只在外供光子超额时优先比较耗光子更少的自动电源。
+	preferLowPhotonPower bool
 	// 原配方施工后备只运行一次，避免自动裂解方案失败后再次选择同一配方。
 	keepOilRecipe bool
 	// 只在本次能源迭代回收过量辅助生产后，优先继续使用已选中的可行自动电源。
@@ -314,4 +316,7 @@ type Result struct {
 	Candidates         int                    `json:"candidates"`
 	Repairs            int                    `json:"repairs"`
 	Actuals            map[int64]PlanetActual `json:"-"`
+
+	// ExternalPhotonSupply 职责：报告各星合计的光子外供；使用：工作区摘要；边界：非外供模式省略。
+	ExternalPhotonSupply *ExternalPhotonSupply `json:"externalPhotonSupply,omitempty"`
 }

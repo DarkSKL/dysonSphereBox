@@ -258,9 +258,15 @@ func (c *candidate) miningOrder(to *location, item int, desired float64, used ma
 
 // allocate 职责：先共享产出，再分配新采集与外供；使用：单物品守恒；边界：制造净缺口不可由未声明的来源替换。
 func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
-	if item == 1208 && c.req.Dyson.Mode != "" {
-		c.allocatePhotons(explicit)
-		return
+	if item == criticalPhotonID {
+		switch c.req.Dyson.Mode {
+		case "external":
+			// 先沿用内部调拨，再登记缺口。两处外供声明共用同一条来料合同。
+			raw, explicit = true, true
+		case "sphere", "unconfigured":
+			c.allocatePhotons(explicit)
+			return
+		}
 	}
 	used := map[int64]float64{}
 	for _, id := range c.ids {

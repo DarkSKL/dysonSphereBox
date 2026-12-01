@@ -4116,6 +4116,7 @@ export namespace industryplan {
 	    mode: string;
 	    supplies: DysonSupply[];
 	    lenses: boolean;
+	    externalPhotonLimitPerMinute?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new DysonSettings(source);
@@ -4126,6 +4127,7 @@ export namespace industryplan {
 	        this.mode = source["mode"];
 	        this.supplies = this.convertValues(source["supplies"], DysonSupply);
 	        this.lenses = source["lenses"];
+	        this.externalPhotonLimitPerMinute = source["externalPhotonLimitPerMinute"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -4324,6 +4326,22 @@ export namespace industryplan {
 		    }
 		    return a;
 		}
+	}
+	export class ExternalPhotonSupply {
+	    requiredPerMinute: number;
+	    limitPerMinute?: number;
+	    shortfallPerMinute: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ExternalPhotonSupply(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requiredPerMinute = source["requiredPerMinute"];
+	        this.limitPerMinute = source["limitPerMinute"];
+	        this.shortfallPerMinute = source["shortfallPerMinute"];
+	    }
 	}
 	export class FleetCargo {
 	    itemId: number;
@@ -4998,6 +5016,7 @@ export namespace industryworkspace {
 	    routes: industryplan.Route[];
 	    external: industryplan.External[];
 	    warnings: string[];
+	    externalPhotonSupply?: industryplan.ExternalPhotonSupply;
 	
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
@@ -5037,6 +5056,7 @@ export namespace industryworkspace {
 	        this.routes = this.convertValues(source["routes"], industryplan.Route);
 	        this.external = this.convertValues(source["external"], industryplan.External);
 	        this.warnings = source["warnings"];
+	        this.externalPhotonSupply = this.convertValues(source["externalPhotonSupply"], industryplan.ExternalPhotonSupply);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
