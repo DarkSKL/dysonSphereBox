@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import {computed} from 'vue'
-import type {industryworkspace,industryplan} from '../../../../wailsjs/go/models'
+import type {industryplan} from '../../../../wailsjs/go/models'
+import type {IndustryReport} from '../../../services/industry-planner'
 import PlanetConditions from './planet-conditions.vue'
 // =============== 结果摘要与按需施工清单 ===============
 // 说明：所有产量与设施由后台核验；默认折叠长清单，预览只加载选中星球。
-const props=defineProps<{report:industryworkspace.Report;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
+const props=defineProps<{report:IndustryReport;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
 defineEmits<{(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void}>()
 const statuses:Record<string,string>={ready:'规划已通过核验',conditional:'规划已通过核验，需满足所列条件',missing_data:'资源资料不足',infeasible:'当前条件无法达标',layout_not_found:'尚未找到完整布局',budget_exhausted:'当前分工未找到可用布局'}
 const roles:Record<string,string>={mining:'采集',import:'星际输入',export:'星际输出',delivery:'净交付',storage:'余料入库',external:'外部供给','external-export':'外部接收','power-fuel':'能源配套'}
@@ -72,7 +73,7 @@ const generation=computed(()=>{
   return [...counts.entries()].sort((a,b)=>a[0]-b[0])
 })
 const photonSites=computed(()=>(props.report.planets??[]).flatMap(p=>p.photons?[{id:p.id,name:p.name,rate:p.photons.ratePerMinute}]:[]))
-const externalPhotons=computed(()=>(props.report.external??[]).filter(e=>e.itemId===1208&&e.kind==='declared-input').reduce((sum,e)=>sum+e.ratePerMinute,0))
+const externalPhotons=computed(()=>props.report.externalPhotonSupply ? 0 : (props.report.external??[]).filter(e=>e.itemId===1208&&e.kind==='declared-input').reduce((sum,e)=>sum+e.ratePerMinute,0))
 const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.ports??[])
   .filter(port=>(port.kind==='storage'||(port.kind==='external-export'&&!port.peerPlanetId))&&port.ratePerMinute>0)
   .map(port=>({site:site.id,item:port.itemId,rate:port.ratePerMinute,minutes:(port.storageItems??0)/port.ratePerMinute}))))
@@ -93,6 +94,11 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
       <p v-if="adjustments.length">分工调整原因 · {{adjustments.map(([reason,count])=>reason+' '+count+' 次').join('、')}}</p>
     </details>
     <div v-for="(issue,index) in report.issues" :key="index" class="issue"><strong>{{issue.cause}}</strong><p>{{issue.action}}</p></div>
+    <p v-if="report.externalPhotonSupply">
+      临界光子持续外供 · 全线需求 <span class="whitespace-nowrap">{{number(report.externalPhotonSupply.requiredPerMinute)}} 件/分</span> ·
+      持续外供上限 <span v-if="report.externalPhotonSupply.limitPerMinute!=null" class="whitespace-nowrap">{{number(report.externalPhotonSupply.limitPerMinute)}} 件/分</span><span v-else>未填写</span> ·
+      缺口 <span class="whitespace-nowrap">{{number(report.externalPhotonSupply.shortfallPerMinute)}} 件/分</span>
+    </p>
     <div class="target-totals"><span v-for="(target,index) in report.targets" :key="index">{{itemName(target.itemId)}}目标 <strong>{{number(target.ratePerMinute)}}</strong> 件/分</span></div>
     <p v-if="report.exportable">满足所列条件后的规划净产量 · <span v-for="(target,index) in report.achievedTargets" :key="index">{{itemName(target.itemId)}} {{number(target.ratePerMinute)}} 件/分　</span></p>
     <p v-if="report.exportable&&deliverySites.length">实际交付地点 · <span v-for="row in deliverySites" :key="row.planet+'-'+row.item">{{siteName(row.planet)}} 收取{{itemName(row.item)}} {{number(row.rate)}} 件/分　</span></p>

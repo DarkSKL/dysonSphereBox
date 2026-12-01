@@ -2,7 +2,7 @@ import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reacti
 import {industryworkspace, type environment, type factorycontract, type quant, type industryplan} from '../../../wailsjs/go/models'
 import {describeFactoryDataset} from '../../pages/services/dysonSphere/factory'
 import {gameDirectory, loadGameDirectory} from '../../pages/services/dysonSphere/game'
-import {industryService as api, readIndustryBlueprint} from '../../services/industry-planner'
+import {industryService as api, readIndustryBlueprint, type IndustryReport} from '../../services/industry-planner'
 
 type Target = {key: number; item: number | null; rate: number | null; delivery: number | null}
 type Rule = {item: number; choice: number; building: number}
@@ -20,7 +20,7 @@ export function useIndustryPlanner() {
   const saveId = ref<string | null>(null)
   const selection = shallowRef<industryworkspace.Selection | null>(null)
   const task = shallowRef<industryworkspace.Task | null>(null)
-  const report = shallowRef<industryworkspace.Report | null>(null)
+  const report = shallowRef<IndustryReport | null>(null)
   const error = ref(''), exported = ref(''), busy = ref(false), exporting = ref(false), active = ref(true)
   const targets = ref<Target[]>([])
   let nextTargetKey = 0
@@ -41,7 +41,10 @@ export function useIndustryPlanner() {
   })
   const items = computed<Choice[]>(() => (detail.value?.items ?? []).map(x => ({value: x.id, label: x.name})))
   const energy = reactive({default: {mode:'auto', facilityId:2211, fuelItemId:0, gridCapacityMw:0, chargePlanetId:0, solarFactor:1, solarDuty:.5, nightSeconds:300}, allowedFacilityIds:[] as number[], overrides:[] as industryplan.EnergyOverride[]})
-  const dyson = reactive({mode:'unconfigured', supplies:[] as industryplan.DysonSupply[], lenses:true})
+  const dyson = reactive({
+    mode: 'unconfigured', supplies: [] as industryplan.DysonSupply[], lenses: true,
+    externalPhotonLimitPerMinute: null as number | null,
+  })
   // 只在展示和提交时合入自动外供，切换来源时仍以表单内的手选项为准。
   const autoSupplyPhoton = computed(() => dyson.mode === 'external' && !form.externalItems.includes(CRITICAL_PHOTON_ITEM_ID))
   const externalItems = computed({
@@ -247,10 +250,11 @@ export function useIndustryPlanner() {
       const mode = form.spray && (r.proliferator & form.sprayMode) ? form.sprayMode : 0
       return {building: overrides.get(r.id) ?? 0, productionMode: mode, increasePoints: mode ? form.sprayPoints : 0}
     })
-    return new industryworkspace.Request({
+    const {mode, supplies, lenses, externalPhotonLimitPerMinute} = dyson
+    const payload = new industryworkspace.Request({
       saveId: saveId.value, snapshotId: selection.value?.snapshotId,
       planning: {centerPlanetId: form.center ?? 0, storagePlanetId: form.warehouse ?? 0, preference: form.preference, profile: form.profile,
-        energy, dyson, developFully:form.developFully,
+        energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
         enableMining: form.mining, enableOrbitalCollectors: form.collectors, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
         mining: {facilityId: form.facility, speedMultiplier: form.miningSpeed, facilityMultiplier: form.facility === 2316 ? form.minerSpeed : 1},
@@ -261,6 +265,12 @@ export function useIndustryPlanner() {
             directResourceItemIds: directRules.value.map(r => r.item)}}},
       options: {technologyMode: form.technologyMode, continuous: !form.pauseBetweenWindows, power: form.power, spray: form.spray, fuel: form.fuel, buffer: form.buffer, foundation: form.foundation, beltLevel: form.belt, inserterLevel: form.sorter},
     })
+    // 旧版生成模型只复制已知字段，构造完成后再将可选上限交给 Wails。
+    const dysonRequest: industryplan.DysonSettings & {externalPhotonLimitPerMinute?: number} = payload.planning.dyson
+    if (mode === 'external' && externalPhotonLimitPerMinute !== null) {
+      dysonRequest.externalPhotonLimitPerMinute = externalPhotonLimitPerMinute
+    }
+    return payload
   }
   async function poll(token: number, id: number) {
     if (!active.value || token !== version) return
