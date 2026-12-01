@@ -18,12 +18,15 @@ import {
   fetchForumReplies,
   ForumError,
   forumAuthorTarget,
+  forumMutationRevision,
   forumReviewTarget,
+  forumSelfStudioTarget,
   getForumLocalDraft,
   importForumBlueprint,
   importForumMod,
   importForumSave,
   listForumLocalDrafts,
+  markForumDataMutated,
   publishForumPost,
   publishForumReply,
   releaseForumLocalPreviews,
@@ -61,6 +64,7 @@ import {
   summarizeDraftResources,
 } from '../../utils/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
+import {useForumRecentPosts, type ForumRecentPostTab} from './useForumRecentPosts'
 
 // =============== 社区论坛页面状态组合 ===============
 // 说明：集中维护论坛广场、帖子详情/回复、作者主页、我的帖子与草稿箱、发帖/编辑重提、举报和资源导入等完整状态流。
@@ -69,6 +73,7 @@ import {formatErrorMessage} from '../../utils/format'
 export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author'
 export type ForumMySection = 'posts' | 'drafts'
 export type ForumAuthorSort = 'latest' | 'replies'
+export type ForumEntryMode = 'forum' | 'profile'
 
 export interface ForumDetailPrivateMeta {
   status: ForumPostStatus
@@ -212,11 +217,17 @@ function buildReplyDraftSignature(postId: number, body: string, bindings: ForumD
   })
 }
 
-export function useForumState() {
+export function useForumState(entry: ForumEntryMode = 'forum') {
   const router = useRouter()
   const message = useMessage()
+  const {
+    recentPosts,
+    recordRecentPost,
+    removeRecentPost,
+    closeOtherRecentPosts,
+  } = useForumRecentPosts()
 
-  const viewMode = ref<ForumViewMode>('list')
+  const viewMode = ref<ForumViewMode>(entry === 'profile' ? 'author' : 'list')
   const navStack = ref<NavHistoryEntry[]>([])
   const isAuthenticated = computed(() => Boolean(verifiedAccountSession.value && accountSessionKey.value))
   const currentUserId = computed(() => accountUser.value?.ID ?? 0)
@@ -225,6 +236,7 @@ export function useForumState() {
   const categories = ref<ForumCategory[]>([])
   const categoriesLoading = ref(false)
   const selectedCategoryId = ref<number>(0)
+  const postsSearch = ref('')
   const posts = ref<ForumPostSummary[]>([])
   const postsTotal = ref(0)
   const postsPage = ref(1)
@@ -290,9 +302,16 @@ export function useForumState() {
   let myOverviewSequence = 0
   let localDraftsSequence = 0
   let editDetailSequence = 0
+  let postsSearchTimer: ReturnType<typeof setTimeout> | null = null
   let authorSearchTimer: ReturnType<typeof setTimeout> | null = null
   let mySearchTimer: ReturnType<typeof setTimeout> | null = null
   let active = false
+  let lastSyncedMutationRevision = forumMutationRevision.value
+
+  function notifyForumMutation(): void {
+    markForumDataMutated()
+    lastSyncedMutationRevision = forumMutationRevision.value
+  }
 
   // =============== 发帖与编辑草稿状态 ===============
   const postDraft = reactive({
@@ -345,15 +364,25 @@ export function useForumState() {
   ))
   const hasRejectedPosts = computed(() => (myOverview.value?.postCounts.rejected ?? 0) > 0)
 
+  const showAuthorBack = computed(() => (
+    entry === 'profile'
+      ? !isOwnAuthorProfile.value || navStack.value.length > 0
+      : true
+  ))
+
   const backButtonLabel = computed(() => {
     const prev = navStack.value[navStack.value.length - 1]
-    if (!prev) return '返回论坛'
+    if (!prev) return entry === 'profile' ? '返回我的主页' : '返回论坛'
     if (prev.mode === 'author') return prev.authorId === currentUserId.value ? '返回我的主页' : '返回作者主页'
     if (prev.mode === 'detail') return '返回帖子'
-    return '返回论坛'
+    return entry === 'profile' ? '返回我的主页' : '返回论坛'
   })
 
   function clearDebounceTimers(): void {
+    if (postsSearchTimer) {
+      clearTimeout(postsSearchTimer)
+      postsSearchTimer = null
+    }
     if (authorSearchTimer) {
       clearTimeout(authorSearchTimer)
       authorSearchTimer = null
@@ -420,16 +449,24 @@ export function useForumState() {
   async function loadPosts(page = postsPage.value, force = false): Promise<void> {
     if (!isAuthenticated.value) return
     const categoryId = selectedCategoryId.value
-    let category = categoryPostPages.get(categoryId)
-    if (!category) {
-      category = {lastPage: page, pages: new Map()}
-      categoryPostPages.set(categoryId, category)
+    const keyword = postsSearch.value.trim().slice(0, 120)
+    const useCategoryCache = keyword === ''
+    let category: CategoryPostPages | undefined
+    let snapshot: ForumPage<ForumPostSummary> | undefined
+    if (useCategoryCache) {
+      category = categoryPostPages.get(categoryId)
+      if (!category) {
+        category = {lastPage: page, pages: new Map()}
+        categoryPostPages.set(categoryId, category)
+      }
+      category.lastPage = page
+      snapshot = category.pages.get(page)
     }
-    category.lastPage = page
-    const snapshot = category.pages.get(page)
     postsPage.value = page
-    posts.value = snapshot?.list ?? []
-    postsTotal.value = snapshot?.total ?? 0
+    if (useCategoryCache) {
+      posts.value = snapshot?.list ?? []
+      postsTotal.value = snapshot?.total ?? 0
+    }
     postsLoading.value = force || !snapshot
     postsError.value = ''
 
@@ -437,27 +474,29 @@ export function useForumState() {
     const sequence = ++postsSequence
     const current = () => sessionKey === accountSessionKey.value && sequence === postsSequence
     try {
-      const result = await fetchForumPosts({categoryId, page, pageSize: postsPageSize, force})
+      const result = await fetchForumPosts({categoryId, keyword, page, pageSize: postsPageSize, force})
       if (!current()) return
       const lastPage = Math.max(1, Math.ceil(result.total / postsPageSize))
       if (page > lastPage) {
-        category.pages.delete(page)
+        category?.pages.delete(page)
         await loadPosts(lastPage, force)
         return
       }
       const resultPage = result.page || page
-      category.lastPage = resultPage
-      category.pages.delete(resultPage)
-      category.pages.set(resultPage, result)
-      if (category.pages.size > retainedPagesPerCategory) {
-        category.pages.delete(category.pages.keys().next().value)
+      if (category) {
+        category.lastPage = resultPage
+        category.pages.delete(resultPage)
+        category.pages.set(resultPage, result)
+        if (category.pages.size > retainedPagesPerCategory) {
+          category.pages.delete(category.pages.keys().next().value)
+        }
       }
       posts.value = result.list ?? []
       postsTotal.value = result.total ?? 0
       postsPage.value = resultPage
     } catch (error) {
       if (current()) {
-        category.pages.delete(page)
+        category?.pages.delete(page)
         postsError.value = formatErrorMessage(error)
       }
     } finally {
@@ -472,7 +511,38 @@ export function useForumState() {
   function selectCategory(categoryId: number): void {
     if (selectedCategoryId.value === categoryId) return
     selectedCategoryId.value = categoryId
-    void loadPosts(categoryPostPages.get(categoryId)?.lastPage ?? 1)
+    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(categoryId)?.lastPage ?? 1)
+    void loadPosts(targetPage)
+  }
+
+  // 更新广场帖子搜索关键词：输入过程防抖触发服务端搜索，清空为空时立即恢复当前分类列表。
+  function setPostsSearch(keyword: string): void {
+    const prevTrimmed = postsSearch.value.trim()
+    postsSearch.value = keyword
+    if (postsSearchTimer) {
+      clearTimeout(postsSearchTimer)
+      postsSearchTimer = null
+    }
+    const nextTrimmed = keyword.trim()
+    if (nextTrimmed === prevTrimmed) return
+    if (nextTrimmed === '') {
+      void loadPosts(categoryPostPages.get(selectedCategoryId.value)?.lastPage ?? 1, false)
+      return
+    }
+    postsSearchTimer = setTimeout(() => {
+      postsSearchTimer = null
+      void loadPosts(1, false)
+    }, 260)
+  }
+
+  // 回车立即触发广场帖子搜索，跳过等待防抖窗口。
+  function submitPostsSearch(): void {
+    if (postsSearchTimer) {
+      clearTimeout(postsSearchTimer)
+      postsSearchTimer = null
+    }
+    const targetPage = postsSearch.value.trim() ? 1 : (categoryPostPages.get(selectedCategoryId.value)?.lastPage ?? 1)
+    void loadPosts(targetPage, false)
   }
 
   function changePostsPage(page: number): void {
@@ -528,12 +598,14 @@ export function useForumState() {
       if (detail.status === 'published') {
         detailPrivateMeta.value = null
         postDetail.value = detail
+        recordRecentPost(detail, null)
         detailLoading.value = false
         await loadReplies(postId, 1, 0)
         return
       }
+      const normalizedStatus = normalizePostStatus(detail.status)
       detailPrivateMeta.value = {
-        status: normalizePostStatus(detail.status),
+        status: normalizedStatus,
         reviewReason: detail.reviewReason || detail.review?.reason || '',
         moderationReason: detail.moderationReason || '',
         canEdit: detail.canEdit,
@@ -541,9 +613,13 @@ export function useForumState() {
         storageBytes: detail.storageBytes ?? 0,
       }
       postDetail.value = detail
+      recordRecentPost(detail, normalizedStatus)
     } catch (error) {
       if (!current()) return
       detailError.value = formatErrorMessage(error)
+      if (error instanceof ForumError && error.reason === 'notFound') {
+        removeRecentPost(postId)
+      }
       postDetail.value = null
     } finally {
       if (current()) detailLoading.value = false
@@ -568,16 +644,60 @@ export function useForumState() {
     detailError.value = ''
     try {
       const result = await fetchForumPostDetail(postId, force)
-      if (current()) postDetail.value = result
+      if (current()) {
+        postDetail.value = result
+        recordRecentPost(result, null)
+      }
     } catch (error) {
       if (!current()) return
       detailError.value = formatErrorMessage(error)
       if (error instanceof ForumError && error.reason === 'notFound') {
         postDetail.value = null
+        removeRecentPost(postId)
       }
     } finally {
       if (current()) detailLoading.value = false
     }
+  }
+
+  // =============== 最近打开标签切换与关闭 ===============
+  // 说明：复用浏览器标签页交互模型，切换标签时不额外压入返回栈；关闭激活标签自动切至相邻标签，关闭最后一张标签则退回非详情入口。
+  async function switchRecentPost(tab: ForumRecentPostTab): Promise<void> {
+    if (!tab?.id || !isAuthenticated.value) return
+    if (viewMode.value === 'detail' && currentPostId.value === tab.id) return
+    if (tab.isPrivate) {
+      await openPrivatePostDetail(tab.id, false)
+    } else {
+      await openPostDetail(tab.id, 0, false)
+    }
+  }
+
+  async function closeRecentPost(postId: number): Promise<void> {
+    if (!postId) return
+    const currentIndex = recentPosts.value.findIndex((item) => item.id === postId)
+    removeRecentPost(postId)
+    navStack.value = navStack.value.filter((item) => !(item.mode === 'detail' && item.postId === postId))
+    if (viewMode.value !== 'detail' || currentPostId.value !== postId) return
+
+    const remaining = recentPosts.value
+    if (remaining.length > 0) {
+      const nextIndex = currentIndex >= 0 ? Math.min(currentIndex, remaining.length - 1) : 0
+      const nextTab = remaining[nextIndex]
+      if (nextTab) {
+        await switchRecentPost(nextTab)
+        return
+      }
+    }
+
+    while (navStack.value.length > 0 && navStack.value[navStack.value.length - 1].mode === 'detail') {
+      navStack.value.pop()
+    }
+    await goBack(false)
+  }
+
+  function closeOtherRecentTabs(): void {
+    if (!currentPostId.value) return
+    closeOtherRecentPosts(currentPostId.value)
   }
 
   // 服务端只提供回复分页，先按最大页块找出可见顺序，再换算为界面页码。
@@ -682,7 +802,13 @@ export function useForumState() {
 
   async function openAuthorProfile(authorId: number, resetStack = false, force = false): Promise<void> {
     if (!authorId || !isAuthenticated.value) return
-    if (resetStack) {
+    // 说明：论坛页点击本人署名时直接切到社区侧边栏「个人」子页，避免与个人入口重复呈现本人主页。
+    if (entry === 'forum' && authorId === currentUserId.value) {
+      await router.push('/community/profile')
+      return
+    }
+    const effectiveResetStack = resetStack || (entry === 'profile' && authorId === currentUserId.value)
+    if (effectiveResetStack) {
       navStack.value = []
     } else if (!(viewMode.value === 'author' && currentAuthorId.value === authorId)) {
       pushNavHistory()
@@ -720,6 +846,16 @@ export function useForumState() {
     force?: boolean
   }): Promise<void> {
     if (!currentUserId.value || !isAuthenticated.value) return
+    if (entry === 'forum') {
+      forumSelfStudioTarget.value = {
+        sessionKey: accountSessionKey.value,
+        section: options?.section,
+        status: options?.status,
+        force: options?.force ?? true,
+      }
+      await router.push('/community/profile')
+      return
+    }
     if (options?.section) {
       mySection.value = options.section
     }
@@ -760,6 +896,7 @@ export function useForumState() {
       if (authorProfile.value && authorProfile.value.authorId === selfId) {
         authorProfile.value = {...authorProfile.value, banner: result.banner}
       }
+      notifyForumMutation()
       message.success('个人主页封面已更新')
       return true
     } catch (error) {
@@ -785,6 +922,7 @@ export function useForumState() {
       if (authorProfile.value && authorProfile.value.authorId === selfId) {
         authorProfile.value = {...authorProfile.value, banner: result.banner || ''}
       }
+      notifyForumMutation()
       message.success('已恢复默认主页封面')
       return true
     } catch (error) {
@@ -797,6 +935,18 @@ export function useForumState() {
         authorBannerMutating.value = false
       }
     }
+  }
+
+  function handleSelfProfileUpdated(): void {
+    const user = accountUser.value
+    if (user && authorProfile.value && authorProfile.value.authorId === user.ID) {
+      authorProfile.value = {
+        ...authorProfile.value,
+        nickName: user.nickName || authorProfile.value.nickName,
+        avatar: user.headerImg ?? authorProfile.value.avatar,
+      }
+    }
+    notifyForumMutation()
   }
 
   // =============== 我的帖子与本地草稿箱 ===============
@@ -919,9 +1069,14 @@ export function useForumState() {
     try {
       await deleteForumPost(postId)
       if (accountSessionKey.value !== key) return false
+      notifyForumMutation()
+      removeRecentPost(postId)
+      navStack.value = navStack.value.filter((item) => !(item.mode === 'detail' && item.postId === postId))
       message.success('帖子已删除')
       invalidatePublicPostCaches()
-      await loadMyOverview(true)
+      if (entry === 'profile') {
+        await loadMyOverview(true)
+      }
 
       if (viewMode.value === 'author') {
         if (isOwnAuthorProfile.value) {
@@ -974,6 +1129,7 @@ export function useForumState() {
       })
       if (accountSessionKey.value !== key) return
       postDraft.localDraftId = saved.id
+      notifyForumMutation()
       message.success('已保存到本地草稿箱')
       void loadLocalDrafts()
     } catch (error) {
@@ -1034,6 +1190,7 @@ export function useForumState() {
       if (postDraft.localDraftId === draftId) {
         postDraft.localDraftId = 0
       }
+      notifyForumMutation()
       message.success('草稿已删除')
     } catch (error) {
       if (accountSessionKey.value === key) message.error(formatErrorMessage(error))
@@ -1131,6 +1288,10 @@ export function useForumState() {
   async function goBack(forceRefresh = false): Promise<void> {
     const target = navStack.value.pop()
     if (!target || target.mode === 'list') {
+      if (entry === 'profile') {
+        await openSelfProfile({resetStack: true, force: forceRefresh})
+        return
+      }
       viewMode.value = 'list'
       void loadPosts(postsPage.value, forceRefresh)
       return
@@ -1377,8 +1538,11 @@ export function useForumState() {
           media,
         })
         if (accountSessionKey.value !== sessionKey) return
+        notifyForumMutation()
         invalidatePublicPostCaches()
-        void loadMyOverview(true)
+        if (entry === 'profile') {
+          void loadMyOverview(true)
+        }
         if (result.status === 'published') {
           message.success('修改已保存并生效')
           resetPostDraft()
@@ -1408,6 +1572,7 @@ export function useForumState() {
       })
 
       if (accountSessionKey.value !== sessionKey) return
+      notifyForumMutation()
       message.success('帖子已提交')
       if (linkedDraftId > 0) {
         void deleteForumLocalDraft(linkedDraftId).then(() => loadLocalDrafts()).catch(() => undefined)
@@ -1416,7 +1581,16 @@ export function useForumState() {
         categoryPostPages.get(0)?.pages.clear()
         categoryPostPages.get(categoryId)?.pages.clear()
       }
-      void loadMyOverview(true)
+      if (entry === 'profile') {
+        void loadMyOverview(true)
+        resetPostDraft()
+        if (result.id > 0) {
+          await openPostDetail(result.id, 0, false)
+        } else {
+          await openSelfProfile({resetStack: true, force: true})
+        }
+        return
+      }
       resetPostDraft()
       selectedCategoryId.value = 0
       await loadPosts(1, true)
@@ -1483,8 +1657,9 @@ export function useForumState() {
 
       message.success('回复已发送')
       if (reply.id > 0) {
+        notifyForumMutation()
         invalidatePublicPostCaches()
-        if (viewMode.value === 'list') void loadPosts()
+        if (entry === 'forum' && viewMode.value === 'list') void loadPosts()
       }
       resetReplyDraft()
       await Promise.all([loadPostDetail(postId, true), loadReplies(postId, repliesPage.value)])
@@ -1619,31 +1794,99 @@ export function useForumState() {
   }
 
   // =============== 会话与外部导航协同 ===============
-  function consumeReviewTarget(): void {
+  function consumeReviewTarget(): boolean {
+    if (entry !== 'forum') return false
     const target = forumReviewTarget.value
-    if (!active || !target) return
+    if (!active || !target) return false
     forumReviewTarget.value = null
-    if (target.sessionKey === accountSessionKey.value) void openPostDetail(target.postId, target.replyId)
+    if (target.sessionKey === accountSessionKey.value) {
+      void openPostDetail(target.postId, target.replyId)
+      return true
+    }
+    return false
   }
 
-  function consumeAuthorTarget(): void {
+  function consumeAuthorTarget(): boolean {
+    if (entry !== 'forum') return false
     const target = forumAuthorTarget.value
-    if (!active || !target) return
+    if (!active || !target) return false
     forumAuthorTarget.value = null
-    if (target.sessionKey === accountSessionKey.value) void openAuthorProfile(target.authorId)
+    if (target.sessionKey === accountSessionKey.value) {
+      void openAuthorProfile(target.authorId)
+      return true
+    }
+    return false
+  }
+
+  function consumeSelfStudioTarget(): boolean {
+    if (entry !== 'profile') return false
+    const target = forumSelfStudioTarget.value
+    if (!active || !target) return false
+    forumSelfStudioTarget.value = null
+    if (target.sessionKey === accountSessionKey.value) {
+      void openSelfProfile({
+        section: target.section,
+        status: target.status,
+        resetStack: true,
+        force: target.force ?? true,
+      })
+      return true
+    }
+    return false
   }
 
   watch(forumReviewTarget, consumeReviewTarget, {flush: 'post'})
   watch(forumAuthorTarget, consumeAuthorTarget, {flush: 'post'})
+  watch(forumSelfStudioTarget, consumeSelfStudioTarget, {flush: 'post'})
 
   onActivated(() => {
     active = true
-    consumeReviewTarget()
-    consumeAuthorTarget()
-    if (viewMode.value === 'list' && !categoriesLoading.value && !postsLoading.value) {
-      void refreshList(false)
-    } else if (viewMode.value === 'author' && isOwnAuthorProfile.value) {
-      void Promise.all([loadMyOverview(false), loadLocalDrafts()])
+    const mutated = lastSyncedMutationRevision !== forumMutationRevision.value
+    if (mutated) {
+      lastSyncedMutationRevision = forumMutationRevision.value
+      invalidatePublicPostCaches()
+    }
+
+    if (entry === 'forum') {
+      const handledReview = consumeReviewTarget()
+      const handledAuthor = consumeAuthorTarget()
+      if (handledReview || handledAuthor) return
+      if (viewMode.value === 'list' && (mutated || (!categoriesLoading.value && !postsLoading.value))) {
+        void refreshList(mutated)
+      } else if (mutated && viewMode.value === 'detail' && currentPostId.value > 0) {
+        void refreshCurrentDetail()
+      } else if (mutated && viewMode.value === 'author' && currentAuthorId.value > 0) {
+        void Promise.all([
+          loadAuthorProfile(currentAuthorId.value, true),
+          loadAuthorPosts(authorPostsPage.value, true),
+        ])
+      }
+      return
+    }
+
+    const handledSelfTarget = consumeSelfStudioTarget()
+    if (handledSelfTarget) return
+    if (viewMode.value === 'author' && isOwnAuthorProfile.value) {
+      if (mutated) {
+        void refreshSelfStudio()
+      } else if (!authorProfileLoading.value && !myOverviewLoading.value && !myPostsLoading.value) {
+        if (!authorProfile.value && currentUserId.value > 0) {
+          void openSelfProfile({resetStack: true, force: false})
+        } else {
+          void Promise.all([
+            loadMyOverview(false),
+            loadLocalDrafts(),
+            mySection.value === 'posts' ? loadMyPosts(myPostsPage.value, false) : Promise.resolve(),
+          ])
+        }
+      }
+    } else if (mutated && viewMode.value === 'detail' && currentPostId.value > 0) {
+      void refreshCurrentDetail()
+    } else if (mutated && viewMode.value === 'author' && currentAuthorId.value > 0) {
+      void Promise.all([
+        loadAuthorProfile(currentAuthorId.value, true),
+        loadAuthorPosts(authorPostsPage.value, true),
+      ])
     }
   })
   onDeactivated(() => { active = false })
@@ -1679,6 +1922,7 @@ export function useForumState() {
     repliesLoading.value = false
     focusedReplyId.value = 0
     selectedCategoryId.value = 0
+    postsSearch.value = ''
     postsPage.value = 1
     currentPostId.value = 0
 
@@ -1711,15 +1955,48 @@ export function useForumState() {
 
     reportModalOpen.value = false
     reportTarget.value = null
-    viewMode.value = 'list'
+    viewMode.value = entry === 'profile' ? 'author' : 'list'
     postDraft.submitting = false
     postDraft.savingDraft = false
     resetPostDraft()
     resetReplyDraft()
+    lastSyncedMutationRevision = forumMutationRevision.value
     if (nextKey) {
-      void refreshList(false)
+      if (entry === 'profile') {
+        const hasPendingTarget = forumSelfStudioTarget.value?.sessionKey === nextKey
+        if (!hasPendingTarget && currentUserId.value > 0) {
+          void openSelfProfile({resetStack: true, force: false})
+        }
+      } else {
+        void refreshList(false)
+      }
     }
   }, {immediate: true})
+
+  // 说明：当账号昵称或头像在主页行内或账号弹窗更新时，同步刷新当前本人档案缓存，避免 30 秒远端视图缓存短暂显示旧资料。
+  watch(
+    () => [accountUser.value?.ID, accountUser.value?.nickName, accountUser.value?.headerImg] as const,
+    ([userId, nickName, headerImg]) => {
+      if (!userId || !authorProfile.value || authorProfile.value.authorId !== userId) return
+      const nextNick = nickName || authorProfile.value.nickName
+      const nextAvatar = headerImg ?? authorProfile.value.avatar
+      if (nextNick !== authorProfile.value.nickName || nextAvatar !== authorProfile.value.avatar) {
+        authorProfile.value = {
+          ...authorProfile.value,
+          nickName: nextNick,
+          avatar: nextAvatar,
+        }
+      }
+    },
+  )
+
+  if (entry === 'profile') {
+    watch(currentUserId, (userId) => {
+      if (userId > 0 && isAuthenticated.value && viewMode.value === 'author' && currentAuthorId.value === 0) {
+        void openSelfProfile({resetStack: true, force: false})
+      }
+    })
+  }
 
   onBeforeUnmount(() => {
     clearDebounceTimers()
@@ -1730,6 +2007,7 @@ export function useForumState() {
   return {
     viewMode,
     backButtonLabel,
+    showAuthorBack,
     isAuthenticated,
     currentUserId,
     isOwnPostDetail,
@@ -1739,6 +2017,7 @@ export function useForumState() {
     enabledCategories,
     categoriesLoading,
     selectedCategoryId,
+    postsSearch,
     posts,
     postsTotal,
     postsPage,
@@ -1746,6 +2025,7 @@ export function useForumState() {
     postsLoading,
     postsError,
     currentPostId,
+    recentPosts,
     postDetail,
     detailPrivateMeta,
     detailLoading,
@@ -1792,10 +2072,15 @@ export function useForumState() {
     reportSubmitting,
     refreshList,
     selectCategory,
+    setPostsSearch,
+    submitPostsSearch,
     changePostsPage,
     openList,
     openPostDetail,
     openPrivatePostDetail,
+    switchRecentPost,
+    closeRecentPost,
+    closeOtherRecentTabs,
     refreshCurrentDetail,
     loadReplies,
     changeRepliesPage,
@@ -1808,6 +2093,7 @@ export function useForumState() {
     changeAuthorPostsPage,
     uploadMyProfileBanner,
     deleteMyProfileBanner,
+    handleSelfProfileUpdated,
     refreshSelfStudio,
     selectSelfStudioFilter,
     loadMyOverview,

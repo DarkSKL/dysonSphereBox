@@ -17,10 +17,10 @@ import {
 import {computed, ref, watch} from 'vue'
 import type {DocAttachmentItem, DocOutlineHeading, DocOutlineTab} from './forum-editor-types'
 
-// =============== 文档左侧大纲与附件导航栏（金山文档目录风格） ===============
-// 说明：对应金山文档左侧「<< 目录 | 要点」结构，提供实时可折叠多级标题目录与正文附件资产清单双标签。
-// 交互：点击标题平滑滚动至对应段落并聚焦；点击折叠箭头收起/展开子标题；附件页支持定位、插入与移除。
-// 边界：旧版纯文本帖无标题结构时自动展示说明态；附件存在未引用或已下架项时在标签上显示警示点。
+// =============== 文档左侧悬浮大纲与附件卡片 ===============
+// 说明：贴靠写作画布左侧的悬浮卡片，高度随内容自适应（不铺满整列），提供实时可折叠多级标题目录与正文附件资产清单双标签。
+// 交互：点击标题平滑滚动至对应段落并聚焦；点击折叠箭头收起/展开子标题；附件页支持定位、插入与移除；支持一键收起为左上角唤出按钮。
+// 边界：内容超出可视高度时仅内部滚动，始终保留上下呼吸间距；旧版纯文本帖无标题结构时自动展示说明态。
 
 const props = defineProps<{
   readonly headings: DocOutlineHeading[]
@@ -85,10 +85,10 @@ const warningAttachmentCount = computed(() => (
 </script>
 
 <template>
-  <!-- ~ 左侧可折叠文档大纲与附件导航栏 -->
-  <!-- * 说明：顶部提供收起按钮与「目录 / 附件」轻量下划线标签，下方滚动区承载层级目录树或附件管理列表 -->
+  <!-- ~ 左侧悬浮文档大纲与附件卡片 -->
+  <!-- * 说明：贴靠工作台左侧的自适应高度悬浮卡片，顶部提供收起按钮与「目录 / 附件」轻量下划线标签，下方按内容高度自适应并在超长时内部滚动 -->
   <!-- * 交互：支持父级标题折叠、点击跳转正文、定位或清理未引用/已下架附件 -->
-  <!-- * 边界：无标题或无附件时展示简洁引导，避免空白面板显得突兀 -->
+  <!-- * 边界：无标题或无附件时保持紧凑引导高度，不纵向铺满整个画布左侧 -->
   <aside class="doc-outline-rail" aria-label="文档目录与附件导航">
     <header class="rail-header">
       <n-tooltip placement="right">
@@ -269,11 +269,13 @@ const warningAttachmentCount = computed(() => (
 .doc-outline-rail {
   display: flex;
   flex-direction: column;
-  width: 244px;
-  flex: 0 0 244px;
+  width: 232px;
+  height: auto;
   min-height: 0;
-  border-right: 1px solid var(--ds-border-subtle);
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
   background: var(--ds-bg-panel);
+  overflow: hidden;
   user-select: none;
 }
 
@@ -281,8 +283,8 @@ const warningAttachmentCount = computed(() => (
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 42px;
-  padding: 0 12px 0 10px;
+  height: 38px;
+  padding: 0 10px 0 8px;
   border-bottom: 1px solid var(--ds-border-subtle);
   flex-shrink: 0;
 }
@@ -364,10 +366,10 @@ const warningAttachmentCount = computed(() => (
 }
 
 .rail-body {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 10px 24px;
+  padding: 10px 10px 12px;
 }
 
 .outline-tree {
@@ -464,7 +466,7 @@ const warningAttachmentCount = computed(() => (
 }
 
 .rail-empty {
-  padding: 20px 10px;
+  padding: 8px 6px 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;

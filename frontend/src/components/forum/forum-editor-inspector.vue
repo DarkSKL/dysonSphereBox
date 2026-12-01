@@ -54,7 +54,7 @@ const emit = defineEmits<{
   (event: 'remove-cover'): void
   (event: 'insert-images'): void
   (event: 'insert-video'): void
-  (event: 'blueprint-action', key: 'file' | 'inline'): void
+  (event: 'insert-blueprint'): void
   (event: 'mod-action', key: 'thunderstore' | 'file'): void
   (event: 'insert-save'): void
   (event: 'save-draft'): void
@@ -66,11 +66,6 @@ const categorySelectOptions = computed(() => props.selectableCategories.map((ite
   label: item.name,
   value: item.id,
 })))
-
-const blueprintMenuOptions = [
-  {label: '上传蓝图文件 (.txt)', key: 'file'},
-  {label: '直接粘贴蓝图编码', key: 'inline'},
-]
 
 const modMenuOptions = [
   {label: '从模组市场选择 / 粘贴链接', key: 'thunderstore'},
@@ -284,11 +279,14 @@ function onCoverDrop(event: DragEvent): void {
               <span class="ledger-label">蓝图</span>
               <span class="ledger-val" :title="blueprintLabel || '未附带'">{{ blueprintLabel || '未附带' }}</span>
             </div>
-            <n-dropdown trigger="click" :options="blueprintMenuOptions" @select="(key) => emit('blueprint-action', key)">
-              <button type="button" class="ledger-btn" :disabled="draft.submitting">
-                {{ blueprintLabel ? '替换' : '添加' }}
-              </button>
-            </n-dropdown>
+            <button
+              type="button"
+              class="ledger-btn"
+              :disabled="draft.submitting"
+              @click="emit('insert-blueprint')"
+            >
+              {{ blueprintLabel ? '替换' : '添加' }}
+            </button>
           </div>
 
           <div class="ledger-row">

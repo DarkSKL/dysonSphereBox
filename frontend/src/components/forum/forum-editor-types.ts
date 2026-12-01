@@ -89,9 +89,9 @@ export interface DocPublishCheckItem {
 }
 
 // =============== 标题大纲层级归一化 ===============
-// 说明：计算每个标题的父级索引、子级存在性与相对缩进深度，支撑左侧目录树的折叠与导航。
-function buildOutlineTree(
-  rawList: Array<{level: number; text: string; pos?: number; line?: number}>,
+// 说明：计算每个标题的父级索引、子级存在性与相对缩进深度，支撑编辑与阅读视图左侧目录树的折叠与导航。
+export function buildOutlineTree(
+  rawList: Array<{id?: string; level: number; text: string; pos?: number; line?: number}>,
 ): DocOutlineHeading[] {
   if (!rawList.length) return []
 
@@ -110,7 +110,7 @@ function buildOutlineTree(
     }
 
     const heading: DocOutlineHeading = {
-      id: `h-${index}-${level}`,
+      id: raw.id || `h-${index}-${level}`,
       level,
       text: raw.text.trim() || '未命名标题',
       index,
@@ -228,4 +228,45 @@ export function resolveForumCategoryTone(category?: Partial<Pick<ForumCategory, 
   if (code.includes('chat') || code.includes('talk') || name.includes('闲聊') || name.includes('交流')) return 'tone-muted'
   const index = Math.abs((category.id || 0) + (category.sort || 0)) % categoryTonePalette.length
   return categoryTonePalette[index]
+}
+
+// =============== 资源选择器路径与时间格式化 ===============
+// 说明：拼接托管资源库根目录与相对路径，保持与操作系统原生分隔符一致；同时提供路径归一化与紧凑时间文案。
+// 边界：纯字符串与日期计算，不访问文件系统。
+export function joinNativePath(root: string, ...segments: string[]): string {
+  const trimmedRoot = (root || '').trim()
+  if (!trimmedRoot) return ''
+  const sep = trimmedRoot.includes('\\') ? '\\' : '/'
+  const cleanRoot = trimmedRoot.replace(/[\\/]+$/, '')
+  const normalizedParts = segments
+    .flatMap((seg) => (seg || '').split(/[\\/]+/))
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part !== '.')
+  if (!normalizedParts.length) return cleanRoot
+  return `${cleanRoot}${sep}${normalizedParts.join(sep)}`
+}
+
+// 说明：将本地路径转为统一小写正斜杠形式，仅用于选中态回显比对。
+export function normalizePathForCompare(rawPath: string | undefined): string {
+  return (rawPath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+// 说明：将时间字符串格式化为卡片底部使用的紧凑月日（MM/DD）；可选附带时分（MM/DD HH:mm）。
+export function formatCompactDate(value: string | undefined, withTime = false): string {
+  if (!value) return '--'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime()) || date.getFullYear() <= 1) return '--'
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const base = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
+  if (!withTime) return base
+  return `${base} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// 说明：将时间字符串格式化为详情摘要栏使用的完整日期时间（YYYY/MM/DD HH:mm）。
+export function formatCompactDateTime(value: string | undefined): string {
+  if (!value) return '未知时间'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime()) || date.getFullYear() <= 1) return '未知时间'
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }

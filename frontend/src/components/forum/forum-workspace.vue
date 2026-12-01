@@ -1,0 +1,3023 @@
+<script setup lang="ts">
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowUp,
+  Clock,
+  FileText,
+  Flag,
+  Image as ImageIcon,
+  ListTree,
+  MessageSquare,
+  Package,
+  Pencil,
+  PenLine,
+  PenSquare,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from '@lucide/vue'
+import {computed, onBeforeUnmount, onDeactivated, ref, watch, watchPostEffect} from 'vue'
+import ForumAuthorView from './forum-author-view.vue'
+import ForumBodyRenderer from './forum-body-renderer.vue'
+import ForumDetailRecentTabs from './forum-detail-recent-tabs.vue'
+import ForumDetailSidebar, {
+  type DetailResourceSummaryItem,
+  type DetailSectionAnchor,
+} from './forum-detail-sidebar.vue'
+import ForumDetailToc from './forum-detail-toc.vue'
+import ForumEditor from './forum-editor.vue'
+import {buildOutlineTree, type DocOutlineHeading} from './forum-editor-types'
+import ForumPostEditorView from './forum-post-editor-view.vue'
+import ForumReportModal from './forum-report-modal.vue'
+import PageTransition from '../layout/page-transition.vue'
+import type {ForumRecentPostTab} from '../../composables/forum/useForumRecentPosts'
+import {useForumState, type ForumEntryMode} from '../../composables/forum/useForumState'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {buildForumMediaUrl} from '../../services/forum'
+import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumReply} from '../../types/forum'
+import {formatFileSize} from '../../utils/format'
+
+// =============== 社区论坛与个人主页共享工作区 ===============
+// 说明：按 entry 模式分别承接社区「论坛」与「个人」两个侧边栏子页，共享详情阅读、发帖编辑与作者主页视图。
+// 边界：不在页面顶部渲染重复子导航；两个页面通过 KeepAlive 各自保活，并以变更代次保持数据一致。
+const props = defineProps<{
+  readonly entry: ForumEntryMode
+}>()
+
+const forum = useForumState(props.entry)
+const {
+  viewMode,
+  backButtonLabel,
+  showAuthorBack,
+  isAuthenticated,
+  isOwnPostDetail,
+  isOwnAuthorProfile,
+  categories,
+  categoriesLoading,
+  enabledCategories,
+  selectedCategoryId,
+  postsSearch,
+  posts,
+  postsTotal,
+  postsPage,
+  postsPageSize,
+  postsLoading,
+  postsError,
+  currentPostId,
+  recentPosts,
+  postDetail,
+  detailPrivateMeta,
+  detailLoading,
+  detailError,
+  replies,
+  repliesTotal,
+  repliesPage,
+  repliesPageSize,
+  repliesLoading,
+  repliesError,
+  focusedReplyId,
+  authorProfile,
+  authorProfileLoading,
+  authorProfileError,
+  authorPosts,
+  authorPostsTotal,
+  authorPostsPage,
+  authorPostsPageSize,
+  authorPostsLoading,
+  authorPostsError,
+  authorSearch,
+  authorSort,
+  authorBannerMutating,
+  mySection,
+  myStatus,
+  mySearch,
+  myPosts,
+  myPostsTotal,
+  myPostsPage,
+  myPostsPageSize,
+  myPostsLoading,
+  myPostsError,
+  myOverview,
+  myOverviewLoading,
+  deletingPostId,
+  localDrafts,
+  localDraftsLoading,
+  postDraft,
+  replyDraft,
+  busyResourceAction,
+  reportModalOpen,
+  reportTarget,
+  reportSubmitting,
+} = forum
+
+// =============== 广场帖子搜索交互 ===============
+// 说明：同步顶部搜索输入框内容到论坛列表状态，支持防抖检索、回车即时提交与一键清空。
+function handlePostsSearchInput(event: Event): void {
+  const target = event.target as HTMLInputElement
+  forum.setPostsSearch(target.value)
+}
+
+// =============== 详情确认弹窗与头像解析 ===============
+const detailDeleteConfirmOpen = ref(false)
+
+function resolveUserAvatar(raw?: string): string {
+  if (!raw) return defaultAvatarUrl
+  return resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value) || defaultAvatarUrl
+}
+
+function handleAvatarError(event: Event): void {
+  const img = event.currentTarget as HTMLImageElement | null
+  if (img && img.src !== defaultAvatarUrl) {
+    img.src = defaultAvatarUrl
+  }
+}
+
+function openAuthor(authorId?: number): void {
+  if (!authorId || authorId <= 0) return
+  void forum.openAuthorProfile(authorId)
+}
+
+// 判定某条回复是否属于楼主：实名账号优先按正整数 authorId 核对，示例/未绑定账号的旧帖回退按作者昵称比对。
+function isPostAuthorReply(reply: ForumReply, detail: ForumPostDetail): boolean {
+  if (detail.authorId > 0 && reply.authorId > 0) {
+    return reply.authorId === detail.authorId
+  }
+  return Boolean(detail.authorName && reply.authorName && reply.authorName === detail.authorName)
+}
+
+function openMyPostItem(item: ForumMyPostSummary): void {
+  if (item.status === 'published') {
+    void forum.openPostDetail(item.id)
+  } else {
+    void forum.openPrivatePostDetail(item.id)
+  }
+}
+
+function handleSelectRecentTab(tab: ForumRecentPostTab): void {
+  tocDrawerOpen.value = false
+  void forum.switchRecentPost(tab)
+}
+
+function handleCloseRecentTab(postId: number): void {
+  void forum.closeRecentPost(postId)
+}
+
+function handleCloseOtherRecentTabs(): void {
+  forum.closeOtherRecentTabs()
+}
+
+async function confirmDeleteCurrentDetail(): Promise<void> {
+  const targetId = postDetail.value?.id
+  detailDeleteConfirmOpen.value = false
+  if (targetId) {
+    await forum.deleteMyPost(targetId)
+  }
+}
+
+async function handleUploadAuthorBanner(payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): Promise<void> {
+  const ok = await forum.uploadMyProfileBanner(payload.fileName, payload.contentBase64)
+  payload.done(ok)
+}
+
+const privateStatusCopy = computed(() => {
+  const meta = detailPrivateMeta.value
+  if (!meta) return null
+  if (meta.status === 'pending') {
+    return {
+      tone: 'is-pending',
+      title: '该帖子正在审核中',
+      desc: '审核通过前仅你本人可见，可继续修改内容或等待审核完成。',
+    }
+  }
+  if (meta.status === 'rejected') {
+    return {
+      tone: 'is-rejected',
+      title: '审核未通过',
+      desc: meta.reviewReason || '请根据审核建议修改帖子内容后重新提交。',
+    }
+  }
+  return {
+    tone: 'is-hidden',
+    title: '该帖子已被版务隐藏',
+    desc: meta.moderationReason || '目前仅你本人可查看原内容，暂不可编辑，如有需要可自行删除。',
+  }
+})
+
+// =============== 分类色彩标识映射 ===============
+const categoryTonePalette = ['tone-brand', 'tone-emerald', 'tone-gold', 'tone-muted'] as const
+
+// =============== 实景骨架节奏配置 ===============
+// 说明：为广场列表、分类命令轨与回复流骨架提供错落有致的宽度节奏，贴近真实内容密度。
+const categoryTabSkeletonWidths = [46, 58, 52, 60] as const
+
+const chronicleSkeletonRows = [
+  {tone: 'tone-brand', catWidth: '56px', timeWidth: '70px', titleWidth: '68%', excerptWidth: '88%', authorWidth: '74px'},
+  {tone: 'tone-emerald', catWidth: '64px', timeWidth: '76px', titleWidth: '54%', excerptWidth: '78%', authorWidth: '88px'},
+  {tone: 'tone-gold', catWidth: '48px', timeWidth: '66px', titleWidth: '76%', excerptWidth: '92%', authorWidth: '64px'},
+  {tone: 'tone-muted', catWidth: '58px', timeWidth: '72px', titleWidth: '62%', excerptWidth: '82%', authorWidth: '80px'},
+  {tone: 'tone-brand', catWidth: '52px', timeWidth: '70px', titleWidth: '70%', excerptWidth: '74%', authorWidth: '68px'},
+] as const
+
+const replySkeletonRows = [
+  {authorWidth: '78px', timeWidth: '104px', lines: ['92%', '64%']},
+  {authorWidth: '96px', timeWidth: '104px', lines: ['86%', '94%', '48%']},
+  {authorWidth: '66px', timeWidth: '104px', lines: ['78%', '54%']},
+] as const
+
+function categoryToneClass(category?: ForumCategory | null): string {
+  if (!category) return 'tone-muted'
+  const code = (category.code || '').toLowerCase()
+  const name = category.name || ''
+  if (code.includes('guide') || name.includes('攻略') || name.includes('教程')) return 'tone-brand'
+  if (code.includes('work') || code.includes('show') || name.includes('作品') || name.includes('蓝图')) return 'tone-emerald'
+  if (code.includes('chat') || code.includes('talk') || name.includes('闲聊') || name.includes('交流')) return 'tone-muted'
+  const index = Math.abs((category.id || 0) + (category.sort || 0)) % categoryTonePalette.length
+  return categoryTonePalette[index]
+}
+
+// =============== 时间与计数格式化 ===============
+function formatDateTime(raw: string): string {
+  if (!raw) return '—'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw
+  return date.toLocaleString('zh-CN', {
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function formatChronicleTime(raw: string): string {
+  if (!raw) return '—'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  if (date.toDateString() === now.toDateString()) {
+    return `今天 ${hm}`
+  }
+  const md = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${md} ${hm}`
+  }
+  return `${date.getFullYear()}/${md}`
+}
+
+function formatReplyCount(count: number): string {
+  return String(Math.max(0, count || 0)).padStart(2, '0')
+}
+
+// =============== 详情阅读统计、目录提取与滚动跟踪 ===============
+// 说明：计算当前帖子的纯文本字数、预计阅读时长与资源摘要；监听阅读舞台实际宽度在宽屏双栏与窄屏单栏之间切换，并同步目录高亮与阅读进度。
+// 边界：滚动高亮采用 requestAnimationFrame 节流并在失活/卸载时清理；窄屏下目录抽屉响应 Escape 与切屏自动收起。
+const DETAIL_COMPACT_BREAKPOINT = 900
+
+const detailScrollRef = ref<HTMLElement | null>(null)
+const editorialStageRef = ref<HTMLElement | null>(null)
+const detailMainContentRef = ref<HTMLElement | null>(null)
+const isCompactDetail = ref(false)
+const tocDrawerOpen = ref(false)
+const isDetailScrollable = ref(false)
+const showBackToTop = ref(false)
+const articleHeader = ref<HTMLElement | null>(null)
+const articleBodyRef = ref<HTMLElement | null>(null)
+const repliesHeading = ref<HTMLHeadingElement | null>(null)
+const composerSectionRef = ref<HTMLElement | null>(null)
+const titlePinned = ref(false)
+const articleHeadings = ref<DocOutlineHeading[]>([])
+const activeTocAnchorId = ref('article-top')
+const readingProgress = ref(0)
+
+let scrollRafId = 0
+
+const articleWordCount = computed(() => {
+  const raw = postDetail.value?.body || ''
+  if (!raw) return 0
+  return raw
+    .replace(/\[\[resource:[^\]]+\]\]/g, '')
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?|\n?```/g, ''))
+    .replace(/[#>*`~\-[\]()]/g, '')
+    .replace(/\s+/g, '')
+    .length
+})
+
+const articleReadMinutes = computed(() => (
+  articleWordCount.value > 0 ? Math.max(1, Math.ceil(articleWordCount.value / 360)) : 1
+))
+
+const resourceKindLabels: Record<string, string> = {
+  blueprint: '蓝图',
+  save: '存档',
+  mod: '模组',
+  video: '视频',
+  image: '图片',
+}
+
+const articleResourceSummary = computed<DetailResourceSummaryItem[]>(() => {
+  const detail = postDetail.value
+  if (!detail?.resources?.length) return []
+  const order = ['blueprint', 'save', 'mod', 'video', 'image']
+  const counts = new Map<string, number>()
+  for (const res of detail.resources) {
+    if (detail.coverResourceId && res.id === detail.coverResourceId) continue
+    const key = res.type || 'other'
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const items: DetailResourceSummaryItem[] = []
+  for (const key of order) {
+    const count = counts.get(key) ?? 0
+    if (count > 0) {
+      items.push({key, label: resourceKindLabels[key] || key, count})
+    }
+  }
+  return items
+})
+
+const articleResourceBannerText = computed(() => (
+  articleResourceSummary.value
+    .map((item) => `${item.label}${item.count > 1 ? ` ×${item.count}` : ''}`)
+    .join(' · ')
+))
+
+// 监听阅读舞台实际宽度，与 CSS @container editorial-stage (max-width: 900px) 保持完全一致。
+watch(editorialStageRef, (stageEl, _, onCleanup) => {
+  if (!stageEl) return
+  const syncWidth = (width: number) => {
+    const compact = width > 0 && width <= DETAIL_COMPACT_BREAKPOINT
+    if (isCompactDetail.value !== compact) {
+      isCompactDetail.value = compact
+      if (!compact) {
+        tocDrawerOpen.value = false
+      }
+    }
+    handleDetailScroll()
+  }
+  syncWidth(stageEl.clientWidth)
+  if (typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver((entries) => {
+    const width = entries[0]?.contentRect.width ?? stageEl.clientWidth
+    syncWidth(width)
+  })
+  observer.observe(stageEl)
+  onCleanup(() => observer.disconnect())
+}, {flush: 'post'})
+
+// 窄屏目录抽屉开启时支持按 Escape 快速关闭。
+watch(tocDrawerOpen, (open, _, onCleanup) => {
+  if (!open) return
+  const handleKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      tocDrawerOpen.value = false
+    }
+  }
+  window.addEventListener('keydown', handleKeydown)
+  onCleanup(() => window.removeEventListener('keydown', handleKeydown))
+})
+
+// 整个篇首移出阅读区后才出现紧凑栏；封面、长标题和窗口缩放都会改变这个边界。
+watch([detailScrollRef, articleHeader], ([root, header], _, onCleanup) => {
+  titlePinned.value = false
+  if (!root || !header || header.closest('[inert]')) return
+  const observer = new IntersectionObserver(([entry]) => {
+    titlePinned.value = !entry.isIntersecting && entry.rootBounds !== null
+      && entry.boundingClientRect.bottom <= entry.rootBounds.top
+  }, {root})
+  observer.observe(header)
+  onCleanup(() => observer.disconnect())
+}, {flush: 'post'})
+
+function updateReadingTelemetry(): void {
+  const root = detailScrollRef.value
+  if (!root) {
+    showBackToTop.value = false
+    isDetailScrollable.value = false
+    readingProgress.value = 0
+    activeTocAnchorId.value = 'article-top'
+    return
+  }
+
+  const scrollTop = root.scrollTop
+  showBackToTop.value = scrollTop > 120
+
+  const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight)
+  isDetailScrollable.value = maxScroll > 8
+  readingProgress.value = maxScroll <= 8
+    ? 0
+    : Math.min(100, Math.max(0, Math.round((scrollTop / maxScroll) * 100)))
+
+  if (scrollTop > 24 && maxScroll > 48 && scrollTop >= maxScroll - 24) {
+    if (composerSectionRef.value && !detailPrivateMeta.value) {
+      activeTocAnchorId.value = 'article-composer'
+      return
+    }
+    if (repliesHeading.value && !detailPrivateMeta.value) {
+      activeTocAnchorId.value = 'article-replies'
+      return
+    }
+  }
+
+  const thresholdY = root.getBoundingClientRect().top + 96
+
+  if (composerSectionRef.value && !detailPrivateMeta.value) {
+    if (composerSectionRef.value.getBoundingClientRect().top <= thresholdY) {
+      activeTocAnchorId.value = 'article-composer'
+      return
+    }
+  }
+
+  if (repliesHeading.value && !detailPrivateMeta.value) {
+    if (repliesHeading.value.getBoundingClientRect().top <= thresholdY) {
+      activeTocAnchorId.value = 'article-replies'
+      return
+    }
+  }
+
+  if (articleHeadings.value.length > 0 && articleBodyRef.value) {
+    for (let i = articleHeadings.value.length - 1; i >= 0; i -= 1) {
+      const item = articleHeadings.value[i]
+      const el = articleBodyRef.value.querySelector<HTMLElement>(`[data-article-heading="${item.id}"]`)
+      if (el && el.getBoundingClientRect().top <= thresholdY) {
+        activeTocAnchorId.value = item.id
+        return
+      }
+    }
+    // 位于正文首段且尚未滚过首个标题时，高亮首个标题作为当前阅读段。
+    activeTocAnchorId.value = articleHeadings.value[0].id
+    return
+  } else if (articleResourceSummary.value.length > 0 && articleBodyRef.value) {
+    const firstResource = articleBodyRef.value.querySelector<HTMLElement>(
+      '.forum-game-card, .forum-media-block, .forum-legacy-attachments',
+    )
+    if (firstResource && firstResource.getBoundingClientRect().top <= thresholdY) {
+      activeTocAnchorId.value = 'article-resources'
+      return
+    }
+  }
+
+  activeTocAnchorId.value = 'article-top'
+}
+
+function handleDetailScroll(): void {
+  if (scrollRafId) return
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = 0
+    updateReadingTelemetry()
+  })
+}
+
+function scrollDetailToTop(): void {
+  detailScrollRef.value?.scrollTo({top: 0, behavior: 'smooth'})
+}
+
+function jumpToReplies(): void {
+  repliesHeading.value?.scrollIntoView({behavior: 'smooth', block: 'start'})
+  repliesHeading.value?.focus({preventScroll: true})
+}
+
+function jumpToArticleHeading(heading: DocOutlineHeading): void {
+  const el = articleBodyRef.value?.querySelector<HTMLElement>(`[data-article-heading="${heading.id}"]`)
+  if (!el) return
+  tocDrawerOpen.value = false
+  el.scrollIntoView({behavior: 'smooth', block: 'start'})
+  activeTocAnchorId.value = heading.id
+}
+
+function jumpToDetailSection(section: DetailSectionAnchor): void {
+  tocDrawerOpen.value = false
+  if (section === 'top') {
+    scrollDetailToTop()
+    activeTocAnchorId.value = 'article-top'
+    return
+  }
+  if (section === 'resources') {
+    const firstResource = articleBodyRef.value?.querySelector<HTMLElement>(
+      '.forum-game-card, .forum-media-block, .forum-legacy-attachments',
+    )
+    if (firstResource) {
+      firstResource.scrollIntoView({behavior: 'smooth', block: 'center'})
+      activeTocAnchorId.value = 'article-resources'
+    }
+    return
+  }
+  if (section === 'replies') {
+    jumpToReplies()
+    activeTocAnchorId.value = 'article-replies'
+    return
+  }
+  if (section === 'composer') {
+    composerSectionRef.value?.scrollIntoView({behavior: 'smooth', block: 'start'})
+    activeTocAnchorId.value = 'article-composer'
+  }
+}
+
+// 正文渲染完成后扫描实际 Markdown 标题节点，确保目录与 DOM 一一对应并立即同步阅读进度。
+watchPostEffect(() => {
+  const isDetail = viewMode.value === 'detail'
+  const detail = postDetail.value
+  const bodyEl = articleBodyRef.value
+  if (!isDetail || !detail || !bodyEl) {
+    if (!bodyEl?.closest('[inert]')) {
+      articleHeadings.value = []
+    }
+    return
+  }
+  // 防止旧帖 280ms 退场期间新帖数据提前返回时误扫描旧帖 DOM。
+  if (bodyEl.closest('[inert]') || detail.id !== currentPostId.value) return
+  // 显式读取正文与回复计数以在内容变更后重新同步目录和进度。
+  void detail.body
+  void detail.bodyFormat
+  void replies.value.length
+
+  const nodes = bodyEl.querySelectorAll<HTMLElement>(
+    '.forum-markdown-prose h1, .forum-markdown-prose h2, .forum-markdown-prose h3, .forum-markdown-prose h4',
+  )
+  const rawHeadings: Array<{id: string; level: number; text: string}> = []
+  nodes.forEach((node, index) => {
+    const text = (node.textContent || '').trim()
+    if (!text) return
+    const level = Math.min(4, Math.max(1, Number(node.tagName.slice(1)) || 2))
+    const headingId = `article-h-${index}-${level}`
+    node.setAttribute('data-article-heading', headingId)
+    rawHeadings.push({id: headingId, level, text})
+  })
+  articleHeadings.value = buildOutlineTree(rawHeadings)
+  updateReadingTelemetry()
+})
+
+watch([viewMode, currentPostId], () => {
+  showBackToTop.value = false
+  tocDrawerOpen.value = false
+  detailDeleteConfirmOpen.value = false
+  titlePinned.value = false
+  activeTocAnchorId.value = 'article-top'
+  readingProgress.value = 0
+})
+
+// 等新帖根节点完成 out-in 过渡挂载后再将滚动位置归零，避免旧帖退场刚开始时瞬间跳回顶部。
+watch(detailMainContentRef, (mainEl) => {
+  if (!mainEl || mainEl.closest('[inert]')) return
+  if (detailScrollRef.value) {
+    detailScrollRef.value.scrollTop = 0
+  }
+  updateReadingTelemetry()
+}, {flush: 'post'})
+
+// 回复分页与帖子正文独立返回，且可能在新帖 out-in 挂载前就绪；待非退场 DOM 渲染完成后再聚焦通知对应回复。
+watchPostEffect(() => {
+  if (!focusedReplyId.value || !postDetail.value) return
+  const mainEl = detailMainContentRef.value
+  void articleBodyRef.value
+  void replies.value.length
+  if (!mainEl || mainEl.closest('[inert]')) return
+  const target = mainEl.querySelector<HTMLElement>(`[data-reply-id="${focusedReplyId.value}"]`)
+  if (!target) return
+  target.scrollIntoView({block: 'center'})
+  target.focus({preventScroll: true})
+})
+
+onDeactivated(() => {
+  reportModalOpen.value = false
+  tocDrawerOpen.value = false
+  detailDeleteConfirmOpen.value = false
+  if (scrollRafId) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = 0
+  }
+})
+
+onBeforeUnmount(() => {
+  if (scrollRafId) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = 0
+  }
+})
+</script>
+
+<template>
+  <!-- ~ 社区论坛与个人主页主容器 -->
+  <!-- * 说明：承接广场列表、帖子阅读/私读、作者主页（本人主页集成帖子管理与本地草稿箱）、发帖与编辑重提四大视图 -->
+  <!-- * 交互：论坛广场与个人主页由社区侧边栏分Tab承载；列表与详情所有作者署名均可点击进入对应主页 -->
+  <!-- * 边界：未验证账号会话时仅显示登录提示态；退出登录自动销毁受限视图并清空本地草稿内存引用 -->
+  <section class="forum-view-host" :aria-label="props.entry === 'profile' ? '社区个人主页' : '社区论坛'">
+    <div v-if="!isAuthenticated" class="forum-page">
+      <div class="forum-empty-gate">
+        <h2>{{ props.entry === 'profile' ? '登录后查看个人主页' : '登录后进入社区论坛' }}</h2>
+        <p>点击左侧栏头像登录戴森球盒子账号，即可浏览讨论、分享蓝图与模组，或管理你的创作内容。</p>
+      </div>
+    </div>
+
+    <div v-else class="forum-page" :class="{'is-compose': viewMode === 'compose'}">
+      <PageTransition>
+        <!-- ~ 视图一：论坛广场列表 -->
+        <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-view">
+          <header class="forum-command-rail">
+            <nav class="category-tabs" role="tablist" aria-label="论坛分类">
+              <button
+                type="button"
+                role="tab"
+                class="category-tab"
+                :class="{'is-active': selectedCategoryId === 0}"
+                :aria-selected="selectedCategoryId === 0"
+                @click="forum.selectCategory(0)"
+              >
+                <span>全部</span>
+              </button>
+              <button
+                v-for="cat in categories"
+                :key="cat.id"
+                type="button"
+                role="tab"
+                class="category-tab"
+                :class="{'is-active': selectedCategoryId === cat.id}"
+                :aria-selected="selectedCategoryId === cat.id"
+                @click="forum.selectCategory(cat.id)"
+              >
+                <span>{{ cat.name }}</span>
+              </button>
+              <template v-if="categoriesLoading && categories.length === 0">
+                <span
+                  v-for="(width, idx) in categoryTabSkeletonWidths"
+                  :key="`tab-skel-${idx}`"
+                  class="category-tab is-skeleton"
+                  aria-hidden="true"
+                >
+                  <span class="ds-skel" :style="{width: `${width}px`, height: '14px'}" />
+                </span>
+              </template>
+            </nav>
+
+            <div class="rail-actions">
+              <!-- ~ 广场帖子搜索框 -->
+              <!-- * 说明：按标题与正文关键词实时筛选当前分类下的公开帖子 -->
+              <!-- * 交互：输入防抖触发搜索，支持回车立即查询、Esc 清空及右侧清空按钮 -->
+              <!-- * 依赖：postsSearch、forum.setPostsSearch 与 forum.submitPostsSearch -->
+              <!-- * 边界：最长限制 120 字符，与服务端 /client/forum/posts?keyword 契约保持一致 -->
+              <div class="forum-search-pill">
+                <Search :size="14" class="forum-search-icon" aria-hidden="true" />
+                <input
+                  :value="postsSearch"
+                  type="text"
+                  maxlength="120"
+                  placeholder="搜索帖子标题或正文…"
+                  aria-label="搜索论坛帖子"
+                  @input="handlePostsSearchInput"
+                  @keydown.enter.prevent="forum.submitPostsSearch()"
+                  @keydown.esc.prevent="postsSearch && forum.setPostsSearch('')"
+                />
+                <button
+                  v-if="postsSearch"
+                  type="button"
+                  class="forum-search-clear"
+                  aria-label="清空搜索"
+                  @click="forum.setPostsSearch('')"
+                >
+                  <X :size="13" />
+                </button>
+              </div>
+              <n-tooltip>
+                <template #trigger>
+                  <n-button class="rail-icon-btn" :loading="postsLoading" aria-label="刷新帖子列表" @click="forum.refreshList()">
+                    <template #icon><RefreshCw :size="15" /></template>
+                  </n-button>
+                </template>
+                刷新列表
+              </n-tooltip>
+            </div>
+          </header>
+
+          <div class="chronicle-stage">
+            <div v-if="postsError" class="forum-state-box is-error">
+              <p>{{ postsError }}</p>
+              <n-button size="small" secondary @click="forum.refreshList()">重新加载</n-button>
+            </div>
+
+            <ul v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
+              <li v-for="(row, index) in chronicleSkeletonRows" :key="index" class="chronicle-row is-skeleton" aria-hidden="true">
+                <div class="row-cover">
+                  <span class="row-cover-skel ds-skel ds-skel-soft" />
+                </div>
+                <div class="row-left">
+                  <span class="cat-tag">
+                    <i class="cat-bar-mark" :class="row.tone" />
+                    <span class="ds-skel" :style="{width: row.catWidth, height: '13px'}" />
+                  </span>
+                  <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                </div>
+                <div class="row-center">
+                  <span class="skel-row-title ds-skel ds-skel-strong" :style="{width: row.titleWidth}" />
+                  <span class="skel-row-excerpt ds-skel ds-skel-soft" :style="{width: row.excerptWidth}" />
+                  <div class="row-sub">
+                    <span class="row-inline-cat">
+                      <i class="cat-bar-mark" :class="row.tone" />
+                      <span class="ds-skel" :style="{width: row.catWidth, height: '12px'}" />
+                    </span>
+                    <span class="author-link-inline is-static">
+                      <span class="mini-avatar ds-skel ds-skel-round" />
+                      <span class="ds-skel" :style="{width: row.authorWidth, height: '12px'}" />
+                    </span>
+                    <span class="row-inline-time">
+                      <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                    </span>
+                  </div>
+                </div>
+                <div class="row-right">
+                  <span class="skel-reply-num ds-skel ds-skel-strong" />
+                  <span class="reply-unit">回复</span>
+                </div>
+              </li>
+            </ul>
+
+            <div v-else-if="posts.length === 0" class="forum-state-box is-empty">
+              <template v-if="postsSearch.trim()">
+                <h3>没有找到与「{{ postsSearch.trim() }}」相关的帖子</h3>
+                <p>换个关键词试试，或切换到「全部」分类查看更多讨论。</p>
+                <div class="state-actions">
+                  <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
+                  <n-button
+                    v-if="selectedCategoryId !== 0"
+                    size="small"
+                    type="primary"
+                    secondary
+                    @click="forum.selectCategory(0)"
+                  >
+                    在全部分类中搜索
+                  </n-button>
+                </div>
+              </template>
+              <template v-else>
+                <h3>当前分类下还没有讨论</h3>
+                <p>发布第一篇帖子，支持在正文中插入截图、视频、蓝图、模组与主存档。</p>
+                <n-button type="primary" secondary @click="forum.openCompose()">
+                  <template #icon><PenSquare :size="15" /></template>
+                  发布第一篇帖子
+                </n-button>
+              </template>
+            </div>
+
+            <ul v-else class="chronicle-list">
+              <li
+                v-for="item in posts"
+                :key="item.id"
+                class="chronicle-row ds-bracket-hover"
+                tabindex="0"
+                @click="forum.openPostDetail(item.id)"
+                @keydown.enter.prevent="forum.openPostDetail(item.id)"
+              >
+                <div class="row-cover" aria-hidden="true">
+                  <ImageIcon :size="20" :stroke-width="1.5" />
+                  <img
+                    v-if="item.coverResourceId"
+                    :key="buildForumMediaUrl(item.coverResourceId)"
+                    :src="buildForumMediaUrl(item.coverResourceId)"
+                    alt=""
+                    loading="lazy"
+                    @error="($event.currentTarget as HTMLImageElement).hidden = true"
+                  />
+                </div>
+                <div class="row-left">
+                  <span class="cat-tag">
+                    <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
+                    <span class="cat-name">{{ item.category?.name || '未分类' }}</span>
+                  </span>
+                  <time class="row-time type-mono" :title="formatDateTime(item.createdAt)">
+                    {{ formatChronicleTime(item.createdAt) }}
+                  </time>
+                </div>
+
+                <div class="row-center">
+                  <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                  <p v-if="item.excerpt" class="row-excerpt">{{ item.excerpt }}</p>
+                  <div class="row-sub">
+                    <span class="row-inline-cat">
+                      <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
+                      {{ item.category?.name || '未分类' }}
+                    </span>
+                    <button
+                      type="button"
+                      class="author-link-inline"
+                      @click.stop="openAuthor(item.authorId)"
+                    >
+                      <img
+                        class="mini-avatar"
+                        :src="resolveUserAvatar(item.authorAvatar)"
+                        alt=""
+                        loading="lazy"
+                        @error="handleAvatarError"
+                      />
+                      <span>{{ item.authorName }}</span>
+                    </button>
+                    <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
+                  </div>
+                </div>
+                <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
+                  <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
+                    {{ formatReplyCount(item.replyCount) }}
+                  </span>
+                  <span class="reply-unit">回复</span>
+                </div>
+              </li>
+            </ul>
+
+            <footer v-if="postsTotal > postsPageSize" class="chronicle-pager">
+              <n-pagination
+                :page="postsPage"
+                :page-size="postsPageSize"
+                :item-count="postsTotal"
+                @update:page="forum.changePostsPage"
+              />
+            </footer>
+          </div>
+
+          <!-- ~ 广场右下角悬浮发布入口 -->
+          <!-- * 说明：将「发布帖子」固定在论坛广场右下角，释放顶部命令轨用于分类切换与关键词搜索 -->
+          <!-- * 交互：点击进入发帖工作台，采用主题品牌主色与轻浮阴影保持高辨识度 -->
+          <!-- * 依赖：forum.openCompose -->
+          <!-- * 边界：仅在广场列表视图显示，列表底部与分页栏右侧已预留安全留白避免遮挡 -->
+          <button
+            type="button"
+            class="forum-compose-fab"
+            aria-label="发布帖子"
+            @click="forum.openCompose()"
+          >
+            <PenSquare :size="16" aria-hidden="true" />
+            <span>发布帖子</span>
+          </button>
+        </div>
+
+        <!-- ~ 视图二：自适应文章阅读与作者私读（宽屏双栏 + 窄屏正文优先单栏与按需目录抽屉） -->
+        <!-- * 说明：宽屏左侧粘性承接博主资料卡、目录导航卡与最近打开标签卡，右侧展示完整正文与回复；窄容器下隐藏独立侧栏，切换为正文优先的单栏阅读流，按需提供正文前单行目录条与右侧滑出目录抽屉 -->
+        <!-- * 交互：滚动阅读同步更新目录高亮、阅读进度与吸顶精简栏；点击目录项、最近打开标签或作者名可即时定位/切换 -->
+        <!-- * 依赖：postDetail、detailPrivateMeta、recentPosts、ForumDetailSidebar、ForumDetailToc、ForumDetailRecentTabs、ForumBodyRenderer 与 ForumEditor -->
+        <!-- * 边界：窄屏下短帖无分级标题时不展示空目录占位，正文结束直接衔接回复讨论区 -->
+        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-view">
+          <div ref="detailScrollRef" class="editorial-scroll" @scroll.passive="handleDetailScroll">
+            <div ref="editorialStageRef" class="editorial-stage">
+              <div class="editorial-layout">
+                <!-- 宽屏左侧常驻栏：博主卡与目录卡随 currentPostId 走 PageTransition，底部「最近打开」常驻可操作 -->
+                <ForumDetailSidebar
+                  v-if="!isCompactDetail"
+                  :post="postDetail"
+                  :loading="detailLoading"
+                  :is-own-post="isOwnPostDetail"
+                  :is-private="Boolean(detailPrivateMeta)"
+                  :headings="articleHeadings"
+                  :active-anchor-id="activeTocAnchorId"
+                  :reading-progress="readingProgress"
+                  :is-scrollable="isDetailScrollable"
+                  :word-count="articleWordCount"
+                  :replies-total="repliesTotal || postDetail?.replyCount || 0"
+                  :resource-summary="articleResourceSummary"
+                  :recent-tabs="recentPosts"
+                  :active-post-id="currentPostId"
+                  @open-author="openAuthor"
+                  @open-post="forum.openPostDetail($event)"
+                  @jump-heading="jumpToArticleHeading"
+                  @jump-section="jumpToDetailSection"
+                  @select-recent-tab="handleSelectRecentTab"
+                  @close-recent-tab="handleCloseRecentTab"
+                  @close-other-recent-tabs="handleCloseOtherRecentTabs"
+                />
+
+                <!-- 主阅读列：按 currentPostId 走 Nuxt 4 风格 PageTransition（ds-page / out-in），与左栏同步退场与入场 -->
+                <div class="editorial-main-shell">
+                  <PageTransition>
+                    <div :key="currentPostId" ref="detailMainContentRef" class="editorial-main">
+                      <div v-if="detailError && !postDetail" class="editorial-surface forum-state-box is-error">
+                        <p>{{ detailError }}</p>
+                        <n-button size="small" secondary @click="forum.goBack(true)">{{ backButtonLabel }}</n-button>
+                      </div>
+
+                      <div v-else-if="detailLoading && !postDetail" role="status" aria-label="正在读取帖子详情">
+                        <section class="editorial-surface editorial-article-surface" aria-hidden="true">
+                          <header class="article-header">
+                            <div class="article-top-strip">
+                              <div class="article-category">
+                                <i class="cat-bar-mark tone-brand" />
+                                <span class="ds-skel" style="width: 60px; height: 13px;" />
+                              </div>
+                              <div class="article-reading-stats">
+                                <span class="ds-skel ds-skel-soft" style="width: 56px; height: 12px;" />
+                                <span class="meta-sep">·</span>
+                                <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
+                                <span class="meta-sep">·</span>
+                                <span class="ds-skel ds-skel-soft" style="width: 62px; height: 12px;" />
+                              </div>
+                            </div>
+
+                            <div class="skel-article-title-block">
+                              <span class="ds-skel ds-skel-strong" style="width: 78%; height: 26px;" />
+                              <span class="ds-skel ds-skel-strong" style="width: 44%; height: 24px;" />
+                            </div>
+
+                            <div class="article-meta">
+                              <span class="author-link-inline is-article is-static">
+                                <span class="mini-avatar is-md ds-skel ds-skel-round" />
+                                <span class="ds-skel" style="width: 78px; height: 13px;" />
+                              </span>
+                              <span class="meta-sep">·</span>
+                              <span class="ds-skel ds-skel-soft" style="width: 118px; height: 12px;" />
+                              <div class="article-meta-right">
+                                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 52px; height: 24px;" />
+                                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 74px; height: 24px;" />
+                              </div>
+                            </div>
+                          </header>
+
+                          <div class="editorial-article skel-prose-flow">
+                            <div class="skel-prose-group">
+                              <span class="ds-skel" style="width: 96%; height: 15px;" />
+                              <span class="ds-skel" style="width: 91%; height: 15px;" />
+                              <span class="ds-skel" style="width: 66%; height: 15px;" />
+                            </div>
+
+                            <div class="skel-prose-h2">
+                              <span class="ds-skel ds-skel-strong" style="width: 34%; height: 19px;" />
+                            </div>
+
+                            <div class="skel-prose-group">
+                              <span class="ds-skel" style="width: 100%; height: 15px;" />
+                              <span class="ds-skel" style="width: 89%; height: 15px;" />
+                              <span class="ds-skel" style="width: 74%; height: 15px;" />
+                            </div>
+
+                            <div class="skel-resource-card">
+                              <span class="skel-resource-icon ds-skel ds-skel-round" />
+                              <div class="skel-resource-info">
+                                <span class="ds-skel ds-skel-strong" style="width: 44%; height: 14px;" />
+                                <span class="ds-skel ds-skel-soft" style="width: 62%; height: 12px;" />
+                              </div>
+                              <span class="ds-skel ds-skel-round" style="width: 84px; height: 28px;" />
+                            </div>
+
+                            <div class="skel-prose-group">
+                              <span class="ds-skel" style="width: 88%; height: 15px;" />
+                              <span class="ds-skel" style="width: 52%; height: 15px;" />
+                            </div>
+                          </div>
+
+                          <footer class="article-end-strip">
+                            <div class="article-end-meta">
+                              <span class="ds-skel ds-skel-soft" style="width: 156px; height: 12px;" />
+                              <span class="meta-sep">·</span>
+                              <span class="ds-skel ds-skel-soft" style="width: 72px; height: 12px;" />
+                            </div>
+                            <div class="article-end-actions">
+                              <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 74px; height: 24px;" />
+                            </div>
+                          </footer>
+                        </section>
+
+                        <section class="editorial-surface editorial-discussion-surface" aria-hidden="true">
+                          <div class="section-rule-head">
+                            <h2>全部回复</h2>
+                            <span class="ds-skel ds-skel-soft" style="width: 24px; height: 14px;" />
+                          </div>
+                          <ul class="reply-stream">
+                            <li v-for="(row, idx) in replySkeletonRows.slice(0, 2)" :key="idx" class="reply-entry is-skeleton">
+                              <div class="reply-head">
+                                <div class="reply-author">
+                                  <span class="author-link-inline is-static">
+                                    <span class="mini-avatar ds-skel ds-skel-round" />
+                                    <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
+                                  </span>
+                                  <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                                </div>
+                              </div>
+                              <div class="reply-body skel-reply-body">
+                                <span
+                                  v-for="(lineWidth, lineIdx) in row.lines"
+                                  :key="lineIdx"
+                                  class="ds-skel"
+                                  :style="{width: lineWidth, height: '14px'}"
+                                />
+                              </div>
+                            </li>
+                          </ul>
+                        </section>
+                      </div>
+
+                      <template v-else-if="postDetail">
+                        <!-- 非公开状态私读横幅（审核中 / 未通过 / 已下架） -->
+                        <div v-if="privateStatusCopy && detailPrivateMeta" class="private-status-banner" :class="privateStatusCopy.tone">
+                    <AlertCircle :size="16" class="private-status-icon" aria-hidden="true" />
+                    <div class="private-status-text">
+                      <strong>{{ privateStatusCopy.title }}</strong>
+                      <p>{{ privateStatusCopy.desc }}</p>
+                    </div>
+                    <div class="private-status-actions">
+                      <n-button
+                        v-if="detailPrivateMeta.canEdit"
+                        size="small"
+                        type="primary"
+                        @click="forum.openEditPost(postDetail.id)"
+                      >
+                        {{ detailPrivateMeta.status === 'rejected' ? '修改并重提' : '修改内容' }}
+                      </n-button>
+                      <n-button
+                        v-if="detailPrivateMeta.canDelete"
+                        size="small"
+                        secondary
+                        type="error"
+                        :loading="deletingPostId === postDetail.id"
+                        @click="detailDeleteConfirmOpen = true"
+                      >
+                        删除
+                      </n-button>
+                    </div>
+                  </div>
+
+                  <!-- 吸顶层保持零占位，让切换和回滚不会改变正文位置。 -->
+                  <div class="reading-bar-slot">
+                    <Transition name="reading-bar">
+                      <div v-if="titlePinned" class="reading-bar">
+                        <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
+                        <span class="reading-title" :title="postDetail.title">{{ postDetail.title }}</span>
+                        <button type="button" class="reading-author-btn" @click="openAuthor(postDetail.authorId)">
+                          {{ postDetail.authorName }}
+                        </button>
+                        <button
+                          v-if="isCompactDetail"
+                          type="button"
+                          class="reading-toc-btn"
+                          :class="{'is-active': tocDrawerOpen}"
+                          :aria-expanded="tocDrawerOpen"
+                          :aria-label="articleHeadings.length > 0 ? '打开文章目录' : '打开页面导航'"
+                          @click="tocDrawerOpen = !tocDrawerOpen"
+                        >
+                          <ListTree :size="14" aria-hidden="true" />
+                          <span class="reading-toc-label">{{ articleHeadings.length > 0 ? '目录' : '导航' }}</span>
+                        </button>
+                        <button v-if="!detailPrivateMeta" type="button" class="reading-replies" aria-label="跳至全部回复" @click="jumpToReplies">
+                          <MessageSquare :size="15" aria-hidden="true" />
+                          <span>{{ postDetail.replyCount }} 条回复</span>
+                        </button>
+                        <span
+                          v-if="isDetailScrollable"
+                          class="reading-bar-progress"
+                          :style="{width: `${readingProgress}%`}"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </Transition>
+                  </div>
+
+                  <section class="editorial-surface editorial-article-surface">
+                    <header ref="articleHeader" class="article-header">
+                      <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
+
+                      <div class="article-top-strip">
+                        <div class="article-category">
+                          <i class="cat-bar-mark" :class="categoryToneClass(postDetail.category)" aria-hidden="true" />
+                          <span>{{ postDetail.category?.name || '未分类' }}</span>
+                          <n-tag v-if="postDetail.category && !postDetail.category.enabled" size="small" type="warning">原分类已停用</n-tag>
+                        </div>
+
+                        <div class="article-reading-stats" aria-label="阅读信息">
+                          <span class="stat-pill">
+                            <FileText :size="12" aria-hidden="true" />
+                            <span>约 {{ articleWordCount }} 字</span>
+                          </span>
+                          <span class="meta-sep" aria-hidden="true">·</span>
+                          <span class="stat-pill">
+                            <Clock :size="12" aria-hidden="true" />
+                            <span>{{ articleReadMinutes }} 分钟阅读</span>
+                          </span>
+                          <template v-if="articleResourceBannerText">
+                            <span class="meta-sep" aria-hidden="true">·</span>
+                            <button type="button" class="stat-pill is-link" @click="jumpToDetailSection('resources')">
+                              <Package :size="12" aria-hidden="true" />
+                              <span>{{ articleResourceBannerText }}</span>
+                            </button>
+                          </template>
+                        </div>
+                      </div>
+
+                      <h1 class="article-title">{{ postDetail.title }}</h1>
+
+                      <div class="article-meta">
+                        <button type="button" class="author-link-inline is-article" @click="openAuthor(postDetail.authorId)">
+                          <img
+                            class="mini-avatar is-md"
+                            :src="resolveUserAvatar(postDetail.authorAvatar)"
+                            alt=""
+                            @error="handleAvatarError"
+                          />
+                          <span class="meta-author">{{ postDetail.authorName }}</span>
+                        </button>
+                        <span class="meta-sep" aria-hidden="true">·</span>
+                        <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
+
+                        <div class="article-meta-right">
+                          <template v-if="isOwnPostDetail && !detailPrivateMeta">
+                            <button type="button" class="meta-action-btn" @click="forum.openEditPost(postDetail.id)">
+                              <Pencil :size="13" aria-hidden="true" />
+                              <span>编辑</span>
+                            </button>
+                            <button type="button" class="meta-action-btn is-danger" @click="detailDeleteConfirmOpen = true">
+                              <Trash2 :size="13" aria-hidden="true" />
+                              <span>删除</span>
+                            </button>
+                          </template>
+                          <button
+                            v-else-if="!detailPrivateMeta"
+                            type="button"
+                            class="meta-action-btn is-danger"
+                            @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
+                          >
+                            <Flag :size="12.5" aria-hidden="true" />
+                            <span>举报</span>
+                          </button>
+                          <button v-if="!detailPrivateMeta" type="button" class="reading-replies" @click="jumpToReplies">
+                            <MessageSquare :size="14" aria-hidden="true" />
+                            <span>{{ postDetail.replyCount }} 条回复</span>
+                          </button>
+                        </div>
+                      </div>
+                    </header>
+
+                    <!-- 窄屏正文前单行可折叠目录条（仅正文存在分级标题时渲染） -->
+                    <ForumDetailToc
+                      v-if="isCompactDetail"
+                      variant="inline"
+                      :post-id="postDetail.id"
+                      :is-private="Boolean(detailPrivateMeta)"
+                      :headings="articleHeadings"
+                      :active-anchor-id="activeTocAnchorId"
+                      :reading-progress="readingProgress"
+                      :is-scrollable="isDetailScrollable"
+                      :replies-total="repliesTotal || postDetail.replyCount"
+                      :resource-summary="articleResourceSummary"
+                      @jump-heading="jumpToArticleHeading"
+                      @jump-section="jumpToDetailSection"
+                    />
+
+                    <article class="editorial-article" :aria-label="postDetail.title">
+                      <div ref="articleBodyRef" class="article-body">
+                        <ForumBodyRenderer
+                          :body="postDetail.body"
+                          :body-format="postDetail.bodyFormat"
+                          :body-blocks="postDetail.bodyBlocks"
+                          :resources="postDetail.resources"
+                          :busy-action="busyResourceAction"
+                          @copy-blueprint="forum.handleCopyBlueprint"
+                          @import-blueprint="forum.handleImportBlueprint"
+                          @import-save="forum.handleImportSave"
+                          @import-mod="forum.handleImportMod"
+                          @open-thunderstore="forum.handleOpenThunderstore"
+                          @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                        />
+                      </div>
+                    </article>
+
+                    <footer class="article-end-strip">
+                      <div class="article-end-meta">
+                        <span>发布于 <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time></span>
+                        <span class="meta-sep" aria-hidden="true">·</span>
+                        <span>板块：{{ postDetail.category?.name || '未分类' }}</span>
+                      </div>
+
+                      <div class="article-end-actions">
+                        <button
+                          v-if="!detailPrivateMeta"
+                          type="button"
+                          class="meta-action-btn"
+                          @click="jumpToDetailSection('composer')"
+                        >
+                          <PenLine :size="13" aria-hidden="true" />
+                          <span>参与讨论</span>
+                        </button>
+                        <button
+                          v-if="isOwnPostDetail && (!detailPrivateMeta || detailPrivateMeta.canEdit)"
+                          type="button"
+                          class="meta-action-btn"
+                          @click="forum.openEditPost(postDetail.id)"
+                        >
+                          <Pencil :size="13" aria-hidden="true" />
+                          <span>编辑帖子</span>
+                        </button>
+                      </div>
+                    </footer>
+                  </section>
+
+                  <!-- 非公开帖暂不展示回复区 -->
+                  <div v-if="detailPrivateMeta" class="editorial-surface private-replies-note">
+                    帖子公开后将正常开放社区回复。
+                  </div>
+
+                  <section v-else class="editorial-surface editorial-discussion-surface" aria-label="帖子讨论区">
+                    <div class="editorial-replies" aria-label="回复列表">
+                      <div class="section-rule-head">
+                        <h2 ref="repliesHeading" tabindex="-1">全部回复</h2>
+                        <span class="section-count type-display">{{ formatReplyCount(repliesTotal) }}</span>
+                      </div>
+
+                      <div v-if="repliesError" class="forum-state-box is-error">
+                        <p>{{ repliesError }}</p>
+                        <n-button size="small" secondary @click="forum.loadReplies()">重试</n-button>
+                      </div>
+
+                      <ul v-else-if="repliesLoading && replies.length === 0" class="reply-stream" role="status" aria-label="正在加载回复">
+                        <li v-for="(row, idx) in replySkeletonRows" :key="idx" class="reply-entry is-skeleton" aria-hidden="true">
+                          <div class="reply-head">
+                            <div class="reply-author">
+                              <span class="author-link-inline is-static">
+                                <span class="mini-avatar ds-skel ds-skel-round" />
+                                <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
+                              </span>
+                              <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                            </div>
+                            <span class="ds-skel ds-skel-soft" style="width: 38px; height: 14px;" />
+                          </div>
+                          <div class="reply-body skel-reply-body">
+                            <span
+                              v-for="(lineWidth, lineIdx) in row.lines"
+                              :key="lineIdx"
+                              class="ds-skel"
+                              :style="{width: lineWidth, height: '14px'}"
+                            />
+                          </div>
+                        </li>
+                      </ul>
+
+                      <div v-else-if="replies.length === 0" class="replies-hint">
+                        暂无回复，在下方写下第一条讨论。
+                      </div>
+
+                      <ul v-else class="reply-stream">
+                        <li
+                          v-for="reply in replies"
+                          :key="reply.id"
+                          class="reply-entry"
+                          :data-reply-id="reply.id"
+                          :class="{'is-review-target': focusedReplyId === reply.id}"
+                          tabindex="-1"
+                        >
+                          <div class="reply-head">
+                            <div class="reply-author">
+                              <button type="button" class="author-link-inline" @click="openAuthor(reply.authorId)">
+                                <img
+                                  class="mini-avatar"
+                                  :src="resolveUserAvatar(reply.authorAvatar)"
+                                  alt=""
+                                  loading="lazy"
+                                  @error="handleAvatarError"
+                                />
+                                <strong>{{ reply.authorName }}</strong>
+                              </button>
+                              <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
+                              <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
+                            </div>
+                            <button
+                              type="button"
+                              class="reply-report-btn"
+                              @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
+                            >
+                              <Flag :size="12" />举报
+                            </button>
+                          </div>
+                          <div class="reply-body">
+                            <ForumBodyRenderer
+                              :body="reply.body"
+                              :body-format="reply.bodyFormat"
+                              :body-blocks="reply.bodyBlocks"
+                              :resources="reply.resources"
+                              :busy-action="busyResourceAction"
+                              @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                            />
+                          </div>
+                        </li>
+                      </ul>
+
+                      <footer v-if="repliesTotal > repliesPageSize" class="chronicle-pager">
+                        <n-pagination
+                          :page="repliesPage"
+                          :page-size="repliesPageSize"
+                          :item-count="repliesTotal"
+                          @update:page="forum.changeRepliesPage"
+                        />
+                      </footer>
+                    </div>
+
+                    <section ref="composerSectionRef" class="editorial-composer" aria-label="发表回复">
+                      <div class="section-rule-head">
+                        <h2>发表回复</h2>
+                        <span v-if="replyDraft.lastError" class="composer-error">{{ replyDraft.lastError }}</span>
+                      </div>
+
+                      <ForumEditor
+                        v-model="replyDraft.body"
+                        :bindings="replyDraft.bindings"
+                        mode="reply"
+                        :min-height="140"
+                        :disabled="replyDraft.submitting"
+                        placeholder="输入回复内容（支持 Markdown 与最多 4 张图片）…"
+                      >
+                        <template #actions>
+                          <n-button secondary size="small" :disabled="replyDraft.submitting" @click="forum.resetReplyDraft()">
+                            <template #icon><RotateCcw :size="14" /></template>
+                            清空草稿
+                          </n-button>
+                          <n-button type="primary" size="small" :loading="replyDraft.submitting" @click="forum.submitReply()">
+                            <template #icon><Send :size="14" /></template>
+                            {{ replyDraft.lastError ? '重试发送' : '发送回复' }}
+                          </n-button>
+                        </template>
+                      </ForumEditor>
+                    </section>
+                  </section>
+                      </template>
+                    </div>
+                  </PageTransition>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ~ 详情页右下角悬浮操作坞 -->
+          <aside class="detail-floating-dock" aria-label="帖子操作">
+            <Transition name="float-btn">
+              <n-tooltip v-if="showBackToTop" placement="left">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="floating-icon-btn ds-bracket-hover"
+                    aria-label="回到顶部"
+                    @click="scrollDetailToTop"
+                  >
+                    <ArrowUp :size="16" />
+                  </button>
+                </template>
+                回到顶部
+              </n-tooltip>
+            </Transition>
+
+            <n-tooltip v-if="isCompactDetail && postDetail" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :class="{'is-active': tocDrawerOpen}"
+                  :aria-expanded="tocDrawerOpen"
+                  :aria-label="articleHeadings.length > 0 ? '打开文章目录' : '打开页面导航'"
+                  @click="tocDrawerOpen = !tocDrawerOpen"
+                >
+                  <ListTree :size="15" />
+                </button>
+              </template>
+              {{ articleHeadings.length > 0 ? '文章目录' : '页面导航' }}
+            </n-tooltip>
+
+            <n-tooltip placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :class="{'is-spinning': detailLoading || repliesLoading}"
+                  :disabled="detailLoading || repliesLoading"
+                  aria-label="刷新帖子"
+                  @click="forum.refreshCurrentDetail()"
+                >
+                  <RefreshCw :size="15" />
+                </button>
+              </template>
+              刷新帖子
+            </n-tooltip>
+
+            <n-tooltip v-if="postDetail && isOwnPostDetail && (!detailPrivateMeta || detailPrivateMeta.canEdit)" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  aria-label="编辑帖子"
+                  @click="forum.openEditPost(postDetail.id)"
+                >
+                  <Pencil :size="15" />
+                </button>
+              </template>
+              编辑帖子
+            </n-tooltip>
+
+            <n-tooltip v-if="postDetail && isOwnPostDetail" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn is-danger ds-bracket-hover"
+                  aria-label="删除帖子"
+                  @click="detailDeleteConfirmOpen = true"
+                >
+                  <Trash2 :size="15" />
+                </button>
+              </template>
+              删除帖子
+            </n-tooltip>
+
+            <n-tooltip v-else-if="postDetail && !detailPrivateMeta" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn is-danger ds-bracket-hover"
+                  aria-label="举报帖子"
+                  @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
+                >
+                  <Flag :size="15" />
+                </button>
+              </template>
+              举报帖子
+            </n-tooltip>
+
+            <n-tooltip placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :aria-label="backButtonLabel"
+                  @click="forum.goBack(false)"
+                >
+                  <ArrowLeft :size="16" />
+                </button>
+              </template>
+              {{ backButtonLabel }}
+            </n-tooltip>
+          </aside>
+
+          <!-- ~ 窄屏侧滑目录、导航与最近打开抽屉 -->
+          <!-- * 说明：在窄屏单栏模式下提供随时可唤出的完整目录树、页面结构锚点与最近打开标签切换列表，避免将侧栏卡片堆叠在正文上方 -->
+          <!-- * 交互：点击悬浮坞或吸顶阅读栏目录按钮滑出；点击遮罩、按 Escape 或选择任意跳转项/最近标签后自动收起 -->
+          <!-- * 依赖：isCompactDetail、tocDrawerOpen、postDetail、recentPosts、ForumDetailToc 与 ForumDetailRecentTabs -->
+          <!-- * 边界：切回宽屏双栏、切换帖子或离开详情视图时自动关闭 -->
+          <Transition name="toc-backdrop">
+            <div
+              v-if="isCompactDetail && tocDrawerOpen && postDetail"
+              class="detail-toc-backdrop"
+              aria-hidden="true"
+              @click="tocDrawerOpen = false"
+            />
+          </Transition>
+          <Transition name="toc-drawer">
+            <aside
+              v-if="isCompactDetail && tocDrawerOpen && postDetail"
+              class="detail-toc-drawer"
+              role="dialog"
+              aria-modal="true"
+              :aria-label="articleHeadings.length > 0 ? '文章目录' : '页面导航'"
+            >
+              <ForumDetailToc
+                variant="drawer"
+                :post-id="postDetail.id"
+                :is-private="Boolean(detailPrivateMeta)"
+                :headings="articleHeadings"
+                :active-anchor-id="activeTocAnchorId"
+                :reading-progress="readingProgress"
+                :is-scrollable="isDetailScrollable"
+                :replies-total="repliesTotal || postDetail.replyCount"
+                :resource-summary="articleResourceSummary"
+                @jump-heading="jumpToArticleHeading"
+                @jump-section="jumpToDetailSection"
+                @close="tocDrawerOpen = false"
+              />
+              <ForumDetailRecentTabs
+                variant="drawer"
+                :tabs="recentPosts"
+                :active-post-id="currentPostId"
+                @select-tab="handleSelectRecentTab"
+                @close-tab="handleCloseRecentTab"
+                @close-others="handleCloseOtherRecentTabs"
+              />
+            </aside>
+          </Transition>
+        </div>
+
+        <!-- ~ 视图三：作者主页（本人主页集成帖子管理与本地草稿箱，访客视角展示公开帖子流） -->
+        <div v-else-if="viewMode === 'author'" key="author" class="forum-stage-view">
+          <ForumAuthorView
+            :profile="authorProfile"
+            :profile-loading="authorProfileLoading"
+            :profile-error="authorProfileError"
+            :posts="authorPosts"
+            :posts-total="authorPostsTotal"
+            :posts-page="authorPostsPage"
+            :posts-page-size="authorPostsPageSize"
+            :posts-loading="authorPostsLoading"
+            :posts-error="authorPostsError"
+            :search="authorSearch"
+            :sort="authorSort"
+            :is-self="isOwnAuthorProfile"
+            :overview="myOverview"
+            :overview-loading="myOverviewLoading"
+            :my-section="mySection"
+            :my-status="myStatus"
+            :my-search="mySearch"
+            :my-posts="myPosts"
+            :my-posts-total="myPostsTotal"
+            :my-posts-page="myPostsPage"
+            :my-posts-page-size="myPostsPageSize"
+            :my-posts-loading="myPostsLoading"
+            :my-posts-error="myPostsError"
+            :deleting-post-id="deletingPostId"
+            :local-drafts="localDrafts"
+            :local-drafts-loading="localDraftsLoading"
+            :back-label="backButtonLabel"
+            :show-back="showAuthorBack"
+            :banner-uploading="authorBannerMutating"
+            @back="forum.goBack(false)"
+            @retry-profile="forum.loadAuthorProfile(undefined, true)"
+            @retry-posts="forum.loadAuthorPosts(authorPostsPage, true)"
+            @update:search="forum.setAuthorSearch"
+            @update:sort="forum.setAuthorSort"
+            @change-page="forum.changeAuthorPostsPage"
+            @open-post="forum.openPostDetail($event)"
+            @update:my-section="forum.setMySection"
+            @update:my-status="forum.setMyStatus"
+            @update:my-search="forum.setMySearch"
+            @change-my-page="forum.changeMyPostsPage"
+            @refresh-self="forum.refreshSelfStudio()"
+            @open-my-post="openMyPostItem"
+            @edit-post="forum.openEditPost($event)"
+            @delete-post="forum.deleteMyPost($event)"
+            @open-draft="forum.openLocalDraft($event)"
+            @delete-draft="forum.deleteDraft($event)"
+            @select-studio-filter="(status, section) => forum.selectSelfStudioFilter(status, section)"
+            @open-compose="forum.openCompose()"
+            @upload-banner="handleUploadAuthorBanner"
+            @delete-banner="forum.deleteMyProfileBanner()"
+            @profile-updated="forum.handleSelfProfileUpdated()"
+          />
+        </div>
+
+        <!-- ~ 视图四：金山文档风宽屏发帖与编辑工作台 -->
+        <div v-else key="compose" class="forum-stage-view">
+          <ForumPostEditorView
+            :draft="postDraft"
+            :enabled-categories="enabledCategories"
+            :back-label="backButtonLabel"
+            @back="forum.goBack(false)"
+            @reset="forum.resetPostDraft()"
+            @save-draft="forum.saveCurrentDraft()"
+            @submit="forum.submitPost()"
+            @retry-load="forum.openEditPost(postDraft.editingPostId)"
+            @remove-plain-resource="forum.removePlainKeepResource($event)"
+          />
+        </div>
+      </PageTransition>
+    </div>
+
+    <ForumReportModal
+      v-model:show="reportModalOpen"
+      :target="reportTarget"
+      :submitting="reportSubmitting"
+      @submit="forum.submitReport"
+    />
+
+    <!-- 详情页删帖确认弹窗 -->
+    <n-modal
+      v-model:show="detailDeleteConfirmOpen"
+      preset="card"
+      title="确认删除帖子"
+      style="width: min(92vw, 430px);"
+    >
+      <div v-if="postDetail" class="detail-delete-body">
+        <p>确定要永久删除帖子<strong>「{{ postDetail.title }}」</strong>吗？</p>
+        <p class="detail-delete-note">
+          删除后内容无法恢复
+          <template v-if="postDetail.replyCount > 0">，该帖下的 {{ postDetail.replyCount }} 条回复也会一并移除</template>
+          <template v-if="detailPrivateMeta && detailPrivateMeta.storageBytes > 0">，并立即释放 {{ formatFileSize(detailPrivateMeta.storageBytes) }} 托管空间</template>
+          。
+        </p>
+      </div>
+      <template #footer>
+        <div class="detail-delete-footer">
+          <n-button secondary @click="detailDeleteConfirmOpen = false">取消</n-button>
+          <n-button type="error" :loading="Boolean(deletingPostId)" @click="confirmDeleteCurrentDetail">确认删除</n-button>
+        </div>
+      </template>
+    </n-modal>
+  </section>
+</template>
+
+<style scoped lang="scss">
+.forum-view-host {
+  height: 100%;
+}
+
+.forum-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  color: var(--ds-text-primary);
+
+  // 发帖与编辑工作台采用全幅铺满布局，去除外围页面留白以最大化宽屏写作画布与三栏空间。
+  &.is-compose {
+    padding: 0;
+  }
+}
+
+.forum-stage-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.forum-empty-gate {
+  margin: auto;
+  text-align: center;
+  max-width: 420px;
+
+  h2 {
+    margin: 0 0 10px;
+    font-size: 19px;
+    font-weight: 700;
+  }
+
+  p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ds-text-muted);
+    line-height: 1.8;
+  }
+}
+
+// =============== 单行分类命令轨 ===============
+.forum-command-rail {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--ds-border-default);
+  flex-shrink: 0;
+}
+
+.category-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 24px;
+  min-width: 0;
+}
+
+.category-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 2px 13px;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    color: var(--ds-text-primary);
+    font-weight: 700;
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background: var(--ds-brand);
+    }
+  }
+
+  &.is-skeleton {
+    cursor: default;
+    pointer-events: none;
+
+    .ds-skel {
+      margin-block: 3.5px;
+    }
+  }
+}
+
+.rail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 9px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.forum-search-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: clamp(200px, 24vw, 280px);
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-strong);
+  }
+
+  &:focus-within {
+    border-color: var(--ds-brand);
+    background: var(--ds-bg-panel-elevated);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-brand) 18%, transparent);
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--ds-text-primary);
+    font: inherit;
+    font-size: 13px;
+    padding: 0 6px;
+
+    &::placeholder {
+      color: var(--ds-text-muted);
+    }
+  }
+}
+
+.forum-search-icon {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.forum-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-hover-bg);
+  }
+}
+
+.rail-icon-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+// =============== 广场帖子流 ===============
+.chronicle-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.chronicle-list,
+.chronicle-loading {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 76px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.chronicle-row {
+  display: grid;
+  grid-template-columns: 112px 148px minmax(0, 1fr) 76px;
+  align-items: center;
+  gap: 22px;
+  padding: 18px 16px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+  }
+
+  &.is-skeleton {
+    cursor: default;
+
+    &:hover {
+      background: transparent;
+    }
+  }
+}
+
+.row-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-hover-bg);
+  color: var(--ds-text-muted);
+
+  img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.row-cover-skel {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.skel-row-title {
+  height: 17px;
+  margin-block: 3px;
+}
+
+.skel-row-excerpt {
+  height: 13px;
+  margin-block: 3px;
+}
+
+.skel-reply-num {
+  width: 28px;
+  height: 20px;
+}
+
+.author-link-inline.is-static {
+  cursor: default;
+  pointer-events: none;
+}
+
+.row-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 18px;
+  border-right: 1px solid var(--ds-border-subtle);
+  min-width: 0;
+}
+
+.cat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text-primary);
+  min-width: 0;
+}
+
+.cat-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-bar-mark {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  flex-shrink: 0;
+
+  &.tone-brand { background: var(--ds-brand); }
+  &.tone-emerald { background: var(--ds-res-on); }
+  &.tone-gold { background: var(--ds-folder-accent); }
+  &.tone-muted { background: var(--ds-text-muted); }
+}
+
+.row-time {
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+}
+
+.article-cover {
+  display: block;
+  width: min(100%, 960px);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.row-center {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.row-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ds-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ds-text-muted);
+}
+
+.author-link-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px 1px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-brand);
+
+    .meta-author,
+    strong {
+      color: var(--ds-brand);
+    }
+  }
+}
+
+.mini-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--ds-bg-panel);
+
+  &.is-md {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+.row-inline-cat,
+.row-inline-time {
+  display: none;
+}
+
+.row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.reply-num {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--ds-text-primary);
+
+  &.is-zero {
+    color: var(--ds-text-muted);
+    font-weight: 500;
+  }
+}
+
+.reply-unit {
+  font-size: 10.5px;
+  color: var(--ds-text-muted);
+}
+
+.chronicle-pager {
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 4px 20px;
+  border-top: 1px solid var(--ds-border-subtle);
+  flex-shrink: 0;
+}
+
+.chronicle-stage > .chronicle-pager {
+  padding-right: 136px;
+}
+
+// =============== 广场右下角悬浮发布按钮 ===============
+.forum-compose-fab {
+  position: absolute;
+  right: 0;
+  bottom: 20px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--ds-brand);
+  border-radius: 4px;
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.16);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+
+  &:hover {
+    background: var(--ds-brand-hover);
+    border-color: var(--ds-brand-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 10px 24px rgb(0 0 0 / 0.22);
+  }
+
+  &:active {
+    background: var(--ds-brand-pressed, var(--ds-brand-hover));
+    border-color: var(--ds-brand-pressed, var(--ds-brand-hover));
+    transform: translateY(0);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
+}
+
+:root[data-theme='dark'] .forum-compose-fab {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.42), 0 0 0 1px rgb(76 194 255 / 0.22);
+
+  &:hover {
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.52), 0 0 14px rgb(76 194 255 / 0.28);
+  }
+}
+
+.forum-state-box {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 64px 20px;
+  text-align: center;
+  color: var(--ds-text-muted);
+  font-size: 13px;
+
+  h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ds-text-primary);
+  }
+
+  p {
+    margin: 0;
+    max-width: 420px;
+    line-height: 1.75;
+  }
+
+  .state-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  &.is-error {
+    color: var(--ds-error);
+  }
+}
+
+// =============== 详情阅读画布与私读横幅 ===============
+.editorial-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 48px 0 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.editorial-stage {
+  container-type: inline-size;
+  container-name: editorial-stage;
+  width: 100%;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 6px 0 88px;
+}
+
+.editorial-layout {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.editorial-main-shell {
+  min-width: 0;
+}
+
+.editorial-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.editorial-surface {
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel-elevated);
+}
+
+.editorial-article-surface {
+  padding: 24px 30px 20px;
+}
+
+.editorial-discussion-surface {
+  margin-top: 16px;
+  padding: 22px 30px 26px;
+}
+
+.skel-article-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.skel-prose-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.skel-prose-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skel-prose-h2 {
+  margin-top: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.skel-resource-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+}
+
+.skel-resource-icon {
+  width: 38px;
+  height: 38px;
+}
+
+.skel-resource-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skel-reply-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.private-status-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel-elevated);
+
+  &.is-pending {
+    border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
+  }
+
+  &.is-rejected {
+    border-color: var(--ds-error-border);
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
+
+  &.is-hidden {
+    border-color: var(--ds-border-default);
+    color: var(--ds-text-secondary);
+  }
+}
+
+.private-status-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.private-status-text {
+  flex: 1;
+  min-width: 0;
+
+  strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+}
+
+.private-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.private-replies-note {
+  margin-top: 16px;
+  padding: 16px 24px;
+  font-size: 13px;
+  color: var(--ds-text-muted);
+}
+
+// =============== 详情页右下角悬浮操作坞与窄屏目录抽屉 ===============
+.detail-floating-dock {
+  position: absolute;
+  right: 0;
+  bottom: 20px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.floating-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+
+  &:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--ds-bg-panel);
+    color: var(--ds-text-primary);
+    transform: translateY(-1px);
+  }
+
+  &.is-active {
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
+  &.is-danger:hover:not(:disabled) {
+    color: var(--ds-error);
+    background: var(--ds-error-bg);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  &.is-spinning svg {
+    animation: forum-spin 0.9s linear infinite;
+  }
+}
+
+@keyframes forum-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.float-btn-enter-active,
+.float-btn-leave-active {
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.float-btn-enter-from,
+.float-btn-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.editorial-article {
+  padding: 20px 0 22px;
+}
+
+.article-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.article-category {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+}
+
+.article-reading-stats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+
+  &.is-link {
+    color: var(--ds-text-secondary);
+    cursor: pointer;
+    transition: color 140ms ease;
+
+    &:hover {
+      color: var(--ds-brand);
+    }
+  }
+}
+
+.article-header {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+
+  .article-cover {
+    width: 100%;
+    margin-bottom: 18px;
+  }
+}
+
+// 阅读栏与正文共享滚动容器，零占位挂载让淡入淡出不触发正文重排。
+.reading-bar-slot {
+  position: sticky;
+  top: 6px;
+  z-index: 8;
+  height: 0;
+}
+
+.reading-bar {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  padding-inline: 14px 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+
+  .cat-bar-mark {
+    width: 14px;
+    height: 14px;
+    border-radius: 0;
+    mask-image: repeating-linear-gradient(to right, black 0 2px, transparent 2px 6px);
+    transform: skewX(-30deg);
+  }
+
+  @supports (backdrop-filter: blur(1px)) {
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, transparent);
+    backdrop-filter: blur(16px) saturate(120%);
+  }
+}
+
+.reading-bar-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--ds-brand);
+  transition: width 120ms ease-out;
+  pointer-events: none;
+}
+
+.reading-title,
+.reading-author-btn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reading-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14.5px;
+  color: var(--ds-text-primary);
+}
+
+.reading-author-btn {
+  flex: none;
+  max-width: 22%;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ds-brand);
+  }
+}
+
+.reading-toc-btn,
+.reading-replies {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 28px;
+  padding-inline: 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+  }
+}
+
+.detail-toc-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.24);
+}
+
+.detail-toc-drawer {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  bottom: 12px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(296px, calc(100% - 20px));
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.16);
+  overflow: hidden;
+}
+
+.toc-backdrop-enter-active,
+.toc-backdrop-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.toc-backdrop-enter-from,
+.toc-backdrop-leave-to {
+  opacity: 0;
+}
+
+.toc-drawer-enter-active,
+.toc-drawer-leave-active {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.toc-drawer-enter-from,
+.toc-drawer-leave-to {
+  transform: translateX(16px);
+  opacity: 0;
+}
+
+.reading-bar-enter-active,
+.reading-bar-leave-active {
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+.reading-bar-enter-from,
+.reading-bar-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .forum-compose-fab,
+  .reading-bar-enter-active,
+  .reading-bar-leave-active,
+  .reading-bar-progress,
+  .toc-backdrop-enter-active,
+  .toc-backdrop-leave-active,
+  .toc-drawer-enter-active,
+  .toc-drawer-leave-active {
+    transition: none;
+  }
+
+  .forum-compose-fab:hover {
+    transform: none;
+  }
+}
+
+.article-title {
+  margin: 0 0 12px;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.38;
+  text-wrap: balance;
+  color: var(--ds-text-primary);
+  word-break: break-word;
+}
+
+.article-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  font-size: 12.5px;
+  color: var(--ds-text-muted);
+}
+
+.article-meta-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.meta-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-danger:hover {
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
+}
+
+.meta-author {
+  color: var(--ds-text-secondary);
+  font-weight: 500;
+}
+
+.meta-sep {
+  opacity: 0.4;
+}
+
+.article-body {
+  min-width: 0;
+
+  :deep(.forum-markdown-prose),
+  :deep(.forum-plain-body) {
+    font-size: 15px;
+    line-height: 1.82;
+  }
+
+  :deep(.forum-markdown-prose h2) {
+    margin: 24px 0 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+    font-size: 18px;
+  }
+
+  :deep(.forum-markdown-prose h3) {
+    margin: 20px 0 8px;
+    font-size: 15.5px;
+  }
+}
+
+.article-end-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ds-border-subtle);
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.article-end-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.article-end-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+// =============== 回复流与回复写作区 ===============
+.editorial-replies {
+  padding-top: 0;
+}
+
+.editorial-composer {
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--ds-border-subtle);
+  scroll-margin-top: 64px;
+}
+
+.editorial-replies h2 {
+  scroll-margin-top: 64px;
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 4px;
+  }
+}
+
+.section-rule-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--ds-text-primary);
+  }
+}
+
+.section-count {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ds-text-muted);
+}
+
+.replies-hint {
+  padding: 24px 0;
+  font-size: 13px;
+  color: var(--ds-text-muted);
+}
+
+.reply-stream {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.reply-entry {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+
+  &.is-review-target {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 4px;
+  }
+
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.reply-author {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+
+  strong {
+    color: var(--ds-text-primary);
+    font-weight: 600;
+  }
+}
+
+.reply-op-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.reply-time {
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+}
+
+.reply-report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 3px;
+  opacity: 0.72;
+  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
+
+  &:hover {
+    opacity: 1;
+    color: var(--ds-error);
+    background: var(--ds-error-bg);
+  }
+}
+
+.composer-error {
+  font-size: 12px;
+  color: var(--ds-error);
+}
+
+.detail-delete-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+
+  p {
+    margin: 0;
+  }
+}
+
+.detail-delete-note {
+  margin-top: 8px !important;
+  font-size: 12.5px;
+  color: var(--ds-text-muted);
+}
+
+.detail-delete-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+// =============== 阅读舞台容器宽度响应与窄窗自适应 ===============
+// 说明：按阅读舞台实际可用宽度切换宽屏双栏与窄屏单栏；窄屏正文优先展示，隐藏侧栏与骨架占位，避免双卡压在标题上方。
+@container editorial-stage (max-width: 1060px) {
+  .editorial-layout {
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+@container editorial-stage (max-width: 900px) {
+  .editorial-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    max-width: 780px;
+    margin: 0 auto;
+  }
+
+  .editorial-layout > :deep(.detail-sidebar) {
+    display: none;
+  }
+
+  .editorial-article-surface {
+    padding: 20px 22px 18px;
+  }
+
+  .editorial-discussion-surface {
+    margin-top: 14px;
+    padding: 18px 22px 22px;
+  }
+}
+
+@container editorial-stage (max-width: 640px) {
+  .reading-author-btn {
+    display: none;
+  }
+
+  .reading-bar {
+    gap: 8px;
+    padding-inline: 10px 6px;
+  }
+
+  .article-title {
+    font-size: 20px;
+  }
+
+  .editorial-article-surface {
+    padding: 16px 16px 14px;
+  }
+
+  .editorial-discussion-surface {
+    padding: 16px 16px 20px;
+  }
+}
+
+@container editorial-stage (max-width: 480px) {
+  .reading-toc-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .editorial-scroll {
+    padding: 0 42px 0 0;
+  }
+
+  .detail-floating-dock {
+    right: 0;
+    bottom: 14px;
+  }
+
+  .floating-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .forum-command-rail {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .rail-actions {
+    width: 100%;
+    padding-bottom: 10px;
+  }
+
+  .forum-search-pill {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .forum-compose-fab {
+    bottom: 14px;
+    height: 36px;
+    padding: 0 13px;
+  }
+
+  .chronicle-stage > .chronicle-pager {
+    padding-right: 118px;
+  }
+
+  .category-tabs {
+    gap: 16px;
+  }
+
+  .chronicle-row {
+    grid-template-columns: 80px minmax(0, 1fr) 56px;
+    gap: 14px;
+    padding: 15px 10px;
+  }
+
+  .row-left {
+    display: none;
+  }
+
+  .row-inline-cat {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ds-text-secondary);
+    font-weight: 500;
+  }
+
+  .row-inline-time {
+    display: inline;
+  }
+}
+</style>

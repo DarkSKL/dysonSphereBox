@@ -3,20 +3,35 @@ import {
   ArrowLeft,
   Calendar,
   Camera,
+  Check,
   FileText,
+  Loader2,
+  Mail,
   MessageSquare,
+  MoreHorizontal,
   Package,
+  Pencil,
   PenSquare,
+  Phone,
   RotateCcw,
   Search,
+  UserRound,
   X,
 } from '@lucide/vue'
-import {useMessage} from 'naive-ui'
-import {computed, onDeactivated, ref, watch} from 'vue'
+import {useMessage, type DropdownOption} from 'naive-ui'
+import {computed, h, nextTick, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
+import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {
+  accountAvatarUploading,
+  accountUser,
+  defaultAvatarUrl,
+  resolveAvatarUrl,
+  updateSelfInfo,
+  uploadAccountAvatar,
+} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumAuthorBannerUrl, buildForumMediaUrl} from '../../services/forum'
 import type {
@@ -32,10 +47,10 @@ import type {ForumAuthorSort, ForumMySection} from '../../composables/forum/useF
 
 // =============== 社区论坛作者主页（知乎风格双栏） ===============
 // 说明：顶部展示作者名片横幅与方形圆角头像，下方 7:3 布局呈现帖子流与右侧创作成就/本人创作管理仪表卡。
-// 交互：访问他人主页展示公开帖子流（搜索与排序）；访问本人主页左栏直接承接全状态帖子管理与本地草稿箱，右侧图表点击即联动作筛选。
-// 边界：头像加载失败自动回退盒子默认头像；封面缺失或加载失败时不占位，保持纯文本行清爽对齐。
+// 交互：访问他人主页展示公开帖子流（搜索与排序）；访问本人主页集成封面扩展菜单、头像点击上传、昵称与邮箱/手机行内编辑，左栏承接全状态帖子管理与本地草稿箱。
+// 边界：头像加载失败自动回退盒子默认头像；封面缺失或加载失败时不占位；邮箱与手机仅本人主页展示与编辑。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly profile: ForumAuthorProfile | null
   readonly profileLoading: boolean
   readonly profileError: string
@@ -49,6 +64,7 @@ const props = defineProps<{
   readonly sort: ForumAuthorSort
   readonly isSelf: boolean
   readonly overview: ForumMyOverview | null
+  readonly overviewLoading?: boolean
   readonly mySection: ForumMySection
   readonly myStatus: ForumMyPostFilterStatus
   readonly mySearch: string
@@ -62,8 +78,12 @@ const props = defineProps<{
   readonly localDrafts: ForumLocalDraftSummary[]
   readonly localDraftsLoading: boolean
   readonly backLabel: string
+  readonly showBack?: boolean
   readonly bannerUploading?: boolean
-}>()
+}>(), {
+  showBack: true,
+  overviewLoading: false,
+})
 
 const emit = defineEmits<{
   (event: 'back'): void
@@ -87,19 +107,63 @@ const emit = defineEmits<{
   (event: 'open-compose'): void
   (event: 'upload-banner', payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): void
   (event: 'delete-banner'): void
+  (event: 'profile-updated'): void
 }>()
+
+type InlineProfileField = 'nickName' | 'email' | 'phone'
 
 const message = useMessage()
 const avatarFailed = ref(false)
+const avatarPickerRef = ref<HTMLInputElement>()
+const avatarCropperOpen = ref(false)
+const pendingAvatarFile = ref<File | null>(null)
 const bannerFailed = ref(false)
 const bannerDragOver = ref(false)
 const bannerPickerRef = ref<HTMLInputElement>()
 const bannerCropperOpen = ref(false)
+const bannerResetConfirmOpen = ref(false)
 const pendingBannerFile = ref<File | null>(null)
 const failedCovers = ref<Record<number, boolean>>({})
-const acceptedBannerTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
+const acceptedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 
-watch(() => props.profile?.avatar, () => {
+const guestFeedSkeletonRows = [
+  {hasCover: true, titleWidth: '72%', excerptWidths: ['96%', '88%', '64%'], catWidth: '52px', hasResources: true},
+  {hasCover: false, titleWidth: '58%', excerptWidths: ['92%', '74%'], catWidth: '60px', hasResources: false},
+  {hasCover: true, titleWidth: '66%', excerptWidths: ['94%', '82%', '56%'], catWidth: '48px', hasResources: true},
+  {hasCover: false, titleWidth: '76%', excerptWidths: ['88%', '62%'], catWidth: '56px', hasResources: false},
+] as const
+
+const selfProfileManageSkeletonRows = [
+  {hasThumb: true, titleWidth: '64%', hasStatus: false},
+  {hasThumb: false, titleWidth: '54%', hasStatus: true},
+  {hasThumb: true, titleWidth: '72%', hasStatus: false},
+  {hasThumb: false, titleWidth: '60%', hasStatus: false},
+] as const
+
+const selfProfileStatusSkeletons = [52, 64, 58, 58, 56] as const
+
+// =============== 本人资料行内编辑状态 ===============
+// 说明：支持点击头像即时上传，以及双击昵称、邮箱、手机在主页头部直接修改并同步全局账号状态。
+const editingField = ref<InlineProfileField | null>(null)
+const inlineDraft = ref('')
+const profileSaving = ref(false)
+const inlineInputRef = ref<HTMLInputElement | null>(null)
+
+const displayedNickName = computed(() => {
+  if (props.isSelf) {
+    return accountUser.value?.nickName?.trim() || props.profile?.nickName || '戴森球玩家'
+  }
+  return props.profile?.nickName || '戴森球玩家'
+})
+
+const rawAvatarSource = computed(() => {
+  if (props.isSelf) {
+    return accountUser.value?.headerImg ?? props.profile?.avatar ?? ''
+  }
+  return props.profile?.avatar ?? ''
+})
+
+watch(rawAvatarSource, () => {
   avatarFailed.value = false
 })
 
@@ -108,9 +172,14 @@ watch(() => props.profile?.banner, () => {
 })
 
 watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
+  avatarCropperOpen.value = false
+  pendingAvatarFile.value = null
   bannerCropperOpen.value = false
+  bannerResetConfirmOpen.value = false
   pendingBannerFile.value = null
   bannerDragOver.value = false
+  editingField.value = null
+  inlineDraft.value = ''
 })
 
 watch(() => props.posts, () => {
@@ -118,8 +187,8 @@ watch(() => props.posts, () => {
 })
 
 const resolvedAvatar = computed(() => {
-  if (avatarFailed.value || !props.profile?.avatar) return defaultAvatarUrl
-  return resolveAvatarUrl(props.profile.avatar, serverEffectiveAddress.value, serverAddressReady.value) || defaultAvatarUrl
+  if (avatarFailed.value || !rawAvatarSource.value) return defaultAvatarUrl
+  return resolveAvatarUrl(rawAvatarSource.value, serverEffectiveAddress.value, serverAddressReady.value) || defaultAvatarUrl
 })
 
 const hasCustomBanner = computed(() => Boolean(props.profile?.banner?.trim()))
@@ -128,6 +197,175 @@ const resolvedBannerUrl = computed(() => {
   if (bannerFailed.value || !props.profile?.authorId || !props.profile?.banner?.trim()) return ''
   return buildForumAuthorBannerUrl(props.profile.authorId, props.profile.banner)
 })
+
+// =============== 封面右上角扩展菜单 ===============
+// 说明：将上传/更换封面与恢复默认封面收纳到单个扩展图标按钮中；恢复默认前需二次确认弹窗。
+function renderMenuIcon(icon: Component): () => VNode {
+  return () => h(icon, {size: 14})
+}
+
+const bannerMenuOptions = computed<DropdownOption[]>(() => {
+  const options: DropdownOption[] = [
+    {
+      label: hasCustomBanner.value ? '更换封面' : '上传封面',
+      key: 'upload',
+      icon: renderMenuIcon(Camera),
+    },
+  ]
+  if (hasCustomBanner.value) {
+    options.push({type: 'divider', key: 'divider-reset'})
+    options.push({
+      label: '恢复默认封面',
+      key: 'reset',
+      icon: renderMenuIcon(RotateCcw),
+      props: {style: 'color: var(--ds-error);'},
+    })
+  }
+  return options
+})
+
+function handleBannerMenuSelect(key: string | number): void {
+  if (key === 'upload') {
+    openBannerPicker()
+  } else if (key === 'reset') {
+    bannerResetConfirmOpen.value = true
+  }
+}
+
+function confirmDeleteBanner(): void {
+  bannerResetConfirmOpen.value = false
+  emit('delete-banner')
+}
+
+// =============== 本人头像裁剪上传与资料行内编辑 ===============
+// 说明：选图或拖入头像后先进入 1:1 裁剪弹窗确认再上传；资料字段复用账号服务校验规则，避免与账号弹窗不一致。
+function openAvatarPicker(): void {
+  if (!props.isSelf || accountAvatarUploading.value) return
+  avatarPickerRef.value?.click()
+}
+
+function openAvatarCropper(file: File): void {
+  if (!props.isSelf || accountAvatarUploading.value) return
+  if (!acceptedImageTypes.includes(file.type)) {
+    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的头像图片')
+    return
+  }
+  pendingAvatarFile.value = file
+  avatarCropperOpen.value = true
+}
+
+function handleAvatarFileSelect(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) openAvatarCropper(file)
+}
+
+async function handleAvatarCropConfirm(file: File): Promise<void> {
+  if (!props.isSelf || accountAvatarUploading.value) return
+  try {
+    await uploadAccountAvatar(file)
+    avatarFailed.value = false
+    avatarCropperOpen.value = false
+    pendingAvatarFile.value = null
+    emit('profile-updated')
+    message.success('头像已上传并保存')
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+function startInlineEdit(field: InlineProfileField): void {
+  if (!props.isSelf || profileSaving.value || !accountUser.value) return
+  editingField.value = field
+  if (field === 'nickName') {
+    inlineDraft.value = accountUser.value.nickName || displayedNickName.value
+  } else {
+    inlineDraft.value = accountUser.value[field] ?? ''
+  }
+  void nextTick(() => {
+    inlineInputRef.value?.focus()
+    inlineInputRef.value?.select()
+  })
+}
+
+function cancelInlineEdit(): void {
+  if (profileSaving.value) return
+  editingField.value = null
+  inlineDraft.value = ''
+}
+
+async function commitInlineEdit(): Promise<void> {
+  const field = editingField.value
+  const current = accountUser.value
+  if (!field || profileSaving.value || !current) return
+
+  const nextValue = inlineDraft.value.trim()
+  const prevValue = (field === 'nickName'
+    ? (current.nickName || props.profile?.nickName || '')
+    : (current[field] ?? '')
+  ).trim()
+
+  if (nextValue === prevValue) {
+    editingField.value = null
+    inlineDraft.value = ''
+    return
+  }
+
+  if (field === 'nickName') {
+    const nickLength = Array.from(nextValue).length
+    if (!nickLength || nickLength > 32) {
+      message.warning('昵称需填写 1 至 32 个字符。')
+      return
+    }
+  } else if (field === 'email') {
+    if (new TextEncoder().encode(nextValue).length > 254) {
+      message.warning('邮箱地址不能超过 254 字节。')
+      return
+    }
+  } else if (field === 'phone') {
+    if (nextValue && (nextValue.length > 32 || !/^[0-9+ ()-]+$/.test(nextValue) || !/[0-9]/.test(nextValue))) {
+      message.warning('请输入有效的手机号。')
+      return
+    }
+  }
+
+  profileSaving.value = true
+  try {
+    const updated = await updateSelfInfo({[field]: nextValue})
+    editingField.value = null
+    inlineDraft.value = ''
+    emit('profile-updated')
+    if (!updated) {
+      message.warning('资料已保存，最新账号信息读取失败，可稍后重试。')
+    } else if (field === 'nickName') {
+      message.success('昵称已更新')
+    } else if (field === 'email') {
+      message.success(nextValue ? '邮箱已更新' : '邮箱已清除')
+    } else {
+      message.success(nextValue ? '手机号已更新' : '手机号已清除')
+    }
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    profileSaving.value = false
+  }
+}
+
+function handleInlineBlur(field: InlineProfileField): void {
+  if (editingField.value !== field || profileSaving.value) return
+  const current = accountUser.value
+  const prevValue = (field === 'nickName'
+    ? (current?.nickName || props.profile?.nickName || '')
+    : (current?.[field] ?? '')
+  ).trim()
+  const nextValue = inlineDraft.value.trim()
+  if (nextValue === prevValue || (field === 'nickName' && !nextValue)) {
+    cancelInlineEdit()
+    return
+  }
+  void commitInlineEdit()
+}
 
 // =============== 个人主页封面选择与拖放裁剪 ===============
 // 说明：本人主页支持点击按钮选图或直接拖拽图片到横幅区，进入 5:1 裁剪弹窗确认后上传。
@@ -138,7 +376,7 @@ function openBannerPicker(): void {
 
 function openBannerCropper(file: File): void {
   if (!props.isSelf || props.bannerUploading) return
-  if (!acceptedBannerTypes.includes(file.type)) {
+  if (!acceptedImageTypes.includes(file.type)) {
     message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的封面图片')
     return
   }
@@ -174,6 +412,15 @@ function handleBannerDragLeave(event: DragEvent): void {
 
 onDeactivated(() => {
   bannerDragOver.value = false
+  bannerResetConfirmOpen.value = false
+  if (!profileSaving.value) {
+    editingField.value = null
+    inlineDraft.value = ''
+  }
+  if (!accountAvatarUploading.value) {
+    avatarCropperOpen.value = false
+    pendingAvatarFile.value = null
+  }
   if (!props.bannerUploading) {
     bannerCropperOpen.value = false
     pendingBannerFile.value = null
@@ -256,7 +503,7 @@ function onSearchInput(event: Event): void {
   <!-- * 边界：作者不存在时呈现柔和错误态与返回入口；本人主页额外呈现创作管理快捷卡 -->
   <div class="author-scroll">
     <div class="author-shell">
-      <div class="author-crumb">
+      <div v-if="showBack" class="author-crumb">
         <button type="button" class="crumb-back" @click="emit('back')">
           <ArrowLeft :size="15" />
           <span>{{ backLabel }}</span>
@@ -269,23 +516,175 @@ function onSearchInput(event: Event): void {
         <p class="state-desc">{{ profileError }}</p>
         <div class="state-actions">
           <n-button size="small" secondary @click="emit('retry-profile')">重试</n-button>
-          <n-button size="small" @click="emit('back')">{{ backLabel }}</n-button>
+          <n-button v-if="showBack" size="small" @click="emit('back')">{{ backLabel }}</n-button>
         </div>
       </div>
 
-      <!-- 资料骨架屏 -->
-      <div v-else-if="profileLoading && !profile" class="author-card profile-card">
-        <div class="profile-banner" />
-        <div class="profile-body">
-          <div class="profile-avatar-box">
-            <n-skeleton width="100%" height="100%" />
+      <!-- 资料与双栏完整实景骨架屏 -->
+      <template v-else-if="profileLoading && !profile">
+        <header class="author-card profile-card" role="status" :aria-label="isSelf ? '正在读取个人主页' : '正在读取作者主页'">
+          <div class="profile-banner" aria-hidden="true">
+            <span class="skel-fill ds-skel ds-skel-soft" />
+            <div v-if="isSelf" class="profile-banner-tools">
+              <span class="skel-banner-menu ds-skel ds-skel-round" />
+            </div>
           </div>
-          <div class="profile-main">
-            <n-skeleton width="180px" height="26px" />
-            <n-skeleton width="120px" height="14px" style="margin-top: 10px;" />
+
+          <div class="profile-body" aria-hidden="true">
+            <div class="profile-avatar-box">
+              <span class="skel-fill ds-skel" />
+            </div>
+
+            <div class="profile-main">
+              <div class="profile-name-row">
+                <div class="profile-identity">
+                  <span class="ds-skel ds-skel-strong" style="width: 160px; height: 24px;" />
+                  <span v-if="isSelf" class="ds-skel ds-skel-soft" style="width: 64px; height: 22px;" />
+                </div>
+
+                <div v-if="isSelf" class="profile-contact-strip">
+                  <span class="skel-contact-chip ds-skel ds-skel-soft ds-skel-round" style="width: 136px;" />
+                  <span class="skel-contact-chip ds-skel ds-skel-soft ds-skel-round" style="width: 112px;" />
+                </div>
+              </div>
+
+              <div class="profile-bottom-row">
+                <div class="profile-meta">
+                  <span v-if="isSelf" class="ds-skel ds-skel-soft" style="width: 82px; height: 14px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 108px; height: 14px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 88px; height: 14px;" />
+                </div>
+
+                <div v-if="isSelf" class="profile-actions">
+                  <span class="ds-skel ds-skel-round" style="width: 96px; height: 34px;" />
+                </div>
+              </div>
+            </div>
           </div>
+        </header>
+
+        <div class="author-columns" aria-hidden="true">
+          <section v-if="isSelf" class="author-card feed-card">
+            <header class="skel-studio-head">
+              <div class="skel-studio-tabs">
+                <span class="skel-studio-tab is-active">
+                  <span class="ds-skel ds-skel-strong" style="width: 64px; height: 14px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 22px; height: 18px;" />
+                </span>
+                <span class="skel-studio-tab">
+                  <span class="ds-skel ds-skel-soft" style="width: 48px; height: 14px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 20px; height: 18px;" />
+                </span>
+              </div>
+              <div class="skel-studio-controls">
+                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 186px; height: 30px;" />
+                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 30px; height: 30px;" />
+              </div>
+            </header>
+
+            <div class="skel-status-bar">
+              <span
+                v-for="(width, idx) in selfProfileStatusSkeletons"
+                :key="idx"
+                class="ds-skel ds-skel-soft ds-skel-round"
+                :style="{width: `${width}px`, height: '26px'}"
+              />
+            </div>
+
+            <ul class="skel-manage-list">
+              <li v-for="(row, idx) in selfProfileManageSkeletonRows" :key="idx" class="skel-manage-row">
+                <div v-if="row.hasThumb" class="skel-manage-thumb">
+                  <span class="skel-fill ds-skel ds-skel-soft" />
+                </div>
+                <div class="skel-manage-body">
+                  <div class="skel-manage-title-line">
+                    <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+                    <span v-if="row.hasStatus" class="ds-skel ds-skel-soft" style="width: 48px; height: 20px;" />
+                  </div>
+                  <div class="skel-manage-meta">
+                    <span class="ds-skel ds-skel-soft" style="width: 52px; height: 12px;" />
+                    <span class="meta-dot">·</span>
+                    <span class="ds-skel ds-skel-soft" style="width: 96px; height: 12px;" />
+                    <span class="meta-dot">·</span>
+                    <span class="ds-skel ds-skel-soft" style="width: 56px; height: 12px;" />
+                  </div>
+                </div>
+                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 30px; height: 30px;" />
+              </li>
+            </ul>
+          </section>
+
+          <section v-else class="author-card feed-card">
+            <div class="feed-header">
+              <div class="feed-title-group">
+                <h2>发布的帖子</h2>
+                <span class="ds-skel ds-skel-soft" style="width: 24px; height: 14px;" />
+              </div>
+              <div class="feed-controls">
+                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 220px; height: 30px;" />
+                <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 108px; height: 30px;" />
+              </div>
+            </div>
+
+            <ul class="feed-list">
+              <li v-for="(row, idx) in guestFeedSkeletonRows" :key="idx" class="feed-item is-skeleton">
+                <span class="skel-feed-title ds-skel ds-skel-strong" :style="{width: row.titleWidth}" />
+                <div class="item-content" :class="{'has-cover': row.hasCover}">
+                  <div v-if="row.hasCover" class="item-cover">
+                    <span class="skel-fill ds-skel ds-skel-soft" />
+                  </div>
+                  <div class="skel-excerpt-lines">
+                    <span
+                      v-for="(lineWidth, lineIdx) in row.excerptWidths"
+                      :key="lineIdx"
+                      class="ds-skel ds-skel-soft"
+                      :style="{width: lineWidth, height: '14px'}"
+                    />
+                  </div>
+                </div>
+                <div class="item-meta">
+                  <span class="ds-skel ds-skel-soft" :style="{width: row.catWidth, height: '12px'}" />
+                  <span class="meta-dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 64px; height: 12px;" />
+                  <span class="meta-dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 58px; height: 12px;" />
+                  <template v-if="row.hasResources">
+                    <span class="meta-dot">·</span>
+                    <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
+                  </template>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          <aside class="author-aside">
+            <section class="author-card side-card">
+              <h3 class="side-heading">创作成就</h3>
+              <ul class="achievement-list">
+                <li>
+                  <FileText :size="15" class="ach-icon" />
+                  <span class="ach-label">公开发布</span>
+                  <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
+                </li>
+                <li>
+                  <MessageSquare :size="15" class="ach-icon" />
+                  <span class="ach-label">参与讨论</span>
+                  <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
+                </li>
+                <li>
+                  <Package :size="15" class="ach-icon" />
+                  <span class="ach-label">分享资源</span>
+                  <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
+                </li>
+              </ul>
+            </section>
+
+            <section v-if="isSelf" class="author-card side-card">
+              <ForumStudioChart :overview="null" :local-drafts-count="0" :loading="true" />
+            </section>
+          </aside>
         </div>
-      </div>
+      </template>
 
       <!-- 主内容 -->
       <template v-else-if="profile">
@@ -317,7 +716,7 @@ function onSearchInput(event: Event): void {
               v-if="isSelf"
               ref="bannerPickerRef"
               type="file"
-              :accept="acceptedBannerTypes.join(',')"
+              :accept="acceptedImageTypes.join(',')"
               hidden
               @change="handleBannerFileSelect"
             />
@@ -327,68 +726,290 @@ function onSearchInput(event: Event): void {
             </div>
 
             <div v-if="isSelf" class="profile-banner-tools">
-              <button
-                type="button"
-                class="banner-tool-btn"
-                :class="{'over-image': Boolean(resolvedBannerUrl)}"
+              <n-dropdown
+                trigger="click"
+                placement="bottom-end"
+                :options="bannerMenuOptions"
                 :disabled="bannerUploading"
-                @click="openBannerPicker"
+                @select="handleBannerMenuSelect"
               >
-                <Camera :size="14" aria-hidden="true" />
-                <span>{{ bannerUploading ? '保存中…' : hasCustomBanner ? '更换封面' : '上传封面' }}</span>
-              </button>
-
-              <n-popconfirm
-                v-if="hasCustomBanner"
-                positive-text="恢复默认"
-                negative-text="取消"
-                @positive-click="emit('delete-banner')"
-              >
-                <template #trigger>
-                  <button
-                    type="button"
-                    class="banner-tool-btn"
-                    :class="{'over-image': Boolean(resolvedBannerUrl)}"
-                    :disabled="bannerUploading"
-                  >
-                    <RotateCcw :size="13" aria-hidden="true" />
-                    <span>恢复默认</span>
-                  </button>
-                </template>
-                确定移除当前自定义封面并恢复默认背景吗？
-              </n-popconfirm>
+                <button
+                  type="button"
+                  class="banner-menu-btn"
+                  :class="{'over-image': Boolean(resolvedBannerUrl)}"
+                  :disabled="bannerUploading"
+                  :title="bannerUploading ? '正在保存封面…' : '封面操作'"
+                  :aria-label="bannerUploading ? '正在保存封面' : '封面操作'"
+                >
+                  <Loader2 v-if="bannerUploading" :size="15" class="is-spin" aria-hidden="true" />
+                  <MoreHorizontal v-else :size="16" aria-hidden="true" />
+                </button>
+              </n-dropdown>
             </div>
           </div>
+
+          <!-- ~ 个人名片主体（头像上传、双击改名、右侧邮箱/手机与底部元信息） -->
+          <!-- * 说明：本人主页在头像、昵称与右侧联系区直接集成账号资料修改；访客主页保持只读名片 -->
+          <!-- * 交互：点击头像即时上传，双击昵称/邮箱/手机或点击编辑图标进入行内编辑，Enter 保存、Esc 取消 -->
+          <!-- * 依赖：accountUser、accountAvatarUploading、uploadAccountAvatar 与 updateSelfInfo -->
+          <!-- * 边界：非本人视角隐藏邮箱、手机与全部编辑控件；上传/保存中锁定重复提交 -->
           <div class="profile-body">
-            <div class="profile-avatar-box">
+            <div
+              class="profile-avatar-box"
+              :class="{'is-editable': isSelf, 'is-uploading': isSelf && accountAvatarUploading}"
+            >
+              <input
+                v-if="isSelf"
+                ref="avatarPickerRef"
+                type="file"
+                :accept="acceptedImageTypes.join(',')"
+                hidden
+                :disabled="accountAvatarUploading"
+                @change="handleAvatarFileSelect"
+              />
+              <button
+                v-if="isSelf"
+                type="button"
+                class="profile-avatar-trigger"
+                :disabled="accountAvatarUploading"
+                :aria-busy="accountAvatarUploading"
+                aria-label="点击更换头像"
+                title="点击选择并裁剪头像（支持常见图片格式）"
+                @click="openAvatarPicker"
+              >
+                <img
+                  :src="resolvedAvatar"
+                  :alt="displayedNickName"
+                  @error="avatarFailed = true"
+                />
+                <span class="avatar-edit-overlay" aria-hidden="true">
+                  <Loader2 v-if="accountAvatarUploading" :size="18" class="is-spin" />
+                  <Camera v-else :size="18" />
+                  <span>{{ accountAvatarUploading ? '上传中…' : '更换头像' }}</span>
+                </span>
+              </button>
               <img
+                v-else
                 :src="resolvedAvatar"
-                :alt="profile.nickName"
+                :alt="displayedNickName"
                 @error="avatarFailed = true"
               />
             </div>
 
             <div class="profile-main">
               <div class="profile-name-row">
-                <h1 class="profile-name">{{ profile.nickName || '戴森球玩家' }}</h1>
-                <span v-if="isSelf" class="self-badge">我的主页</span>
-              </div>
-              <div class="profile-meta">
-                <span v-if="formatJoinDate(profile.joinedAt)" class="meta-item">
-                  <Calendar :size="13" aria-hidden="true" />
-                  <span>{{ formatJoinDate(profile.joinedAt) }}</span>
-                </span>
-                <span class="meta-item">
-                  <span>共发布 {{ profile.stats.postCount }} 篇帖子</span>
-                </span>
-              </div>
-            </div>
+                <div class="profile-identity">
+                  <div v-if="isSelf && editingField === 'nickName'" class="inline-edit-box is-name">
+                    <input
+                      ref="inlineInputRef"
+                      v-model="inlineDraft"
+                      type="text"
+                      maxlength="32"
+                      class="inline-edit-input is-name"
+                      placeholder="输入昵称（1-32 字）"
+                      aria-label="修改昵称"
+                      :disabled="profileSaving"
+                      @keydown.enter.prevent="commitInlineEdit"
+                      @keydown.esc.prevent="cancelInlineEdit"
+                      @blur="handleInlineBlur('nickName')"
+                    />
+                    <button
+                      type="button"
+                      class="inline-edit-btn is-confirm"
+                      title="保存 (Enter)"
+                      aria-label="保存昵称"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="commitInlineEdit"
+                    >
+                      <Loader2 v-if="profileSaving" :size="13" class="is-spin" />
+                      <Check v-else :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-edit-btn"
+                      title="取消 (Esc)"
+                      aria-label="取消修改昵称"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="cancelInlineEdit"
+                    >
+                      <X :size="14" />
+                    </button>
+                  </div>
 
-            <div v-if="isSelf" class="profile-actions">
-              <n-button type="primary" @click="emit('open-compose')">
-                <template #icon><PenSquare :size="15" /></template>
-                发布帖子
-              </n-button>
+                  <div v-else class="profile-name-wrap" :class="{'is-editable': isSelf}">
+                    <h1
+                      class="profile-name"
+                      :title="isSelf ? '双击修改昵称' : undefined"
+                      @dblclick="isSelf && startInlineEdit('nickName')"
+                    >
+                      {{ displayedNickName }}
+                    </h1>
+                    <button
+                      v-if="isSelf"
+                      type="button"
+                      class="inline-trigger-btn"
+                      title="修改昵称（也可双击名称）"
+                      aria-label="修改昵称"
+                      :disabled="profileSaving"
+                      @click="startInlineEdit('nickName')"
+                    >
+                      <Pencil :size="13" />
+                    </button>
+                  </div>
+
+                  <span v-if="isSelf" class="self-badge">我的主页</span>
+                </div>
+
+                <!-- 本人主页最右侧账号联系信息（邮箱 / 手机，支持行内修改） -->
+                <div v-if="isSelf && accountUser" class="profile-contact-strip" aria-label="账号联系信息">
+                  <div v-if="editingField === 'email'" class="inline-edit-box is-contact">
+                    <Mail :size="13" class="inline-field-icon" aria-hidden="true" />
+                    <input
+                      ref="inlineInputRef"
+                      v-model="inlineDraft"
+                      type="email"
+                      maxlength="254"
+                      class="inline-edit-input is-contact"
+                      placeholder="输入邮箱，留空可清除"
+                      aria-label="修改邮箱"
+                      :disabled="profileSaving"
+                      @keydown.enter.prevent="commitInlineEdit"
+                      @keydown.esc.prevent="cancelInlineEdit"
+                      @blur="handleInlineBlur('email')"
+                    />
+                    <button
+                      type="button"
+                      class="inline-edit-btn is-confirm"
+                      title="保存 (Enter)"
+                      aria-label="保存邮箱"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="commitInlineEdit"
+                    >
+                      <Loader2 v-if="profileSaving" :size="12" class="is-spin" />
+                      <Check v-else :size="13" />
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-edit-btn"
+                      title="取消 (Esc)"
+                      aria-label="取消修改邮箱"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="cancelInlineEdit"
+                    >
+                      <X :size="13" />
+                    </button>
+                  </div>
+                  <div
+                    v-else
+                    class="contact-chip"
+                    :class="{'is-empty': !accountUser.email}"
+                    :title="accountUser.email ? `${accountUser.email}（双击修改邮箱）` : '点击设置邮箱'"
+                    @dblclick="startInlineEdit('email')"
+                    @click="!accountUser.email && startInlineEdit('email')"
+                  >
+                    <Mail :size="13" class="contact-icon" aria-hidden="true" />
+                    <span class="contact-value">{{ accountUser.email || '设置邮箱' }}</span>
+                    <button
+                      type="button"
+                      class="contact-edit-btn"
+                      :title="accountUser.email ? '修改邮箱' : '设置邮箱'"
+                      :aria-label="accountUser.email ? '修改邮箱' : '设置邮箱'"
+                      :disabled="profileSaving"
+                      @click.stop="startInlineEdit('email')"
+                    >
+                      <Pencil :size="11" />
+                    </button>
+                  </div>
+
+                  <div v-if="editingField === 'phone'" class="inline-edit-box is-contact">
+                    <Phone :size="13" class="inline-field-icon" aria-hidden="true" />
+                    <input
+                      ref="inlineInputRef"
+                      v-model="inlineDraft"
+                      type="tel"
+                      maxlength="32"
+                      class="inline-edit-input is-contact"
+                      placeholder="输入手机号，留空可清除"
+                      aria-label="修改手机号"
+                      :disabled="profileSaving"
+                      @keydown.enter.prevent="commitInlineEdit"
+                      @keydown.esc.prevent="cancelInlineEdit"
+                      @blur="handleInlineBlur('phone')"
+                    />
+                    <button
+                      type="button"
+                      class="inline-edit-btn is-confirm"
+                      title="保存 (Enter)"
+                      aria-label="保存手机号"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="commitInlineEdit"
+                    >
+                      <Loader2 v-if="profileSaving" :size="12" class="is-spin" />
+                      <Check v-else :size="13" />
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-edit-btn"
+                      title="取消 (Esc)"
+                      aria-label="取消修改手机号"
+                      :disabled="profileSaving"
+                      @mousedown.prevent
+                      @click="cancelInlineEdit"
+                    >
+                      <X :size="13" />
+                    </button>
+                  </div>
+                  <div
+                    v-else
+                    class="contact-chip"
+                    :class="{'is-empty': !accountUser.phone}"
+                    :title="accountUser.phone ? `${accountUser.phone}（双击修改手机号）` : '点击设置手机号'"
+                    @dblclick="startInlineEdit('phone')"
+                    @click="!accountUser.phone && startInlineEdit('phone')"
+                  >
+                    <Phone :size="13" class="contact-icon" aria-hidden="true" />
+                    <span class="contact-value is-tabular">{{ accountUser.phone || '设置手机' }}</span>
+                    <button
+                      type="button"
+                      class="contact-edit-btn"
+                      :title="accountUser.phone ? '修改手机号' : '设置手机号'"
+                      :aria-label="accountUser.phone ? '修改手机号' : '设置手机号'"
+                      :disabled="profileSaving"
+                      @click.stop="startInlineEdit('phone')"
+                    >
+                      <Pencil :size="11" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="profile-bottom-row">
+                <div class="profile-meta">
+                  <span v-if="isSelf && accountUser?.userName" class="meta-item" title="登录用户名">
+                    <UserRound :size="13" aria-hidden="true" />
+                    <span>@{{ accountUser.userName }}</span>
+                  </span>
+                  <span v-if="formatJoinDate(profile.joinedAt)" class="meta-item">
+                    <Calendar :size="13" aria-hidden="true" />
+                    <span>{{ formatJoinDate(profile.joinedAt) }}</span>
+                  </span>
+                  <span class="meta-item">
+                    <span>共发布 {{ profile.stats.postCount }} 篇帖子</span>
+                  </span>
+                </div>
+
+                <div v-if="isSelf" class="profile-actions">
+                  <n-button type="primary" @click="emit('open-compose')">
+                    <template #icon><PenSquare :size="15" /></template>
+                    发布帖子
+                  </n-button>
+                </div>
+              </div>
             </div>
           </div>
         </header>
@@ -481,13 +1102,35 @@ function onSearchInput(event: Event): void {
               <n-button size="small" secondary @click="emit('retry-posts')">重新加载</n-button>
             </div>
 
-            <div v-else-if="postsLoading && posts.length === 0" class="feed-skeletons">
-              <div v-for="i in 4" :key="i" class="feed-skeleton-row">
-                <n-skeleton width="62%" height="20px" />
-                <n-skeleton text :repeat="2" style="margin-top: 10px;" />
-                <n-skeleton width="32%" height="13px" style="margin-top: 10px;" />
-              </div>
-            </div>
+            <ul v-else-if="postsLoading && posts.length === 0" class="feed-list" role="status" aria-label="正在加载帖子列表">
+              <li v-for="(row, idx) in guestFeedSkeletonRows" :key="idx" class="feed-item is-skeleton" aria-hidden="true">
+                <span class="skel-feed-title ds-skel ds-skel-strong" :style="{width: row.titleWidth}" />
+                <div class="item-content" :class="{'has-cover': row.hasCover}">
+                  <div v-if="row.hasCover" class="item-cover">
+                    <span class="skel-fill ds-skel ds-skel-soft" />
+                  </div>
+                  <div class="skel-excerpt-lines">
+                    <span
+                      v-for="(lineWidth, lineIdx) in row.excerptWidths"
+                      :key="lineIdx"
+                      class="ds-skel ds-skel-soft"
+                      :style="{width: lineWidth, height: '14px'}"
+                    />
+                  </div>
+                </div>
+                <div class="item-meta">
+                  <span class="ds-skel ds-skel-soft" :style="{width: row.catWidth, height: '12px'}" />
+                  <span class="meta-dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 64px; height: 12px;" />
+                  <span class="meta-dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 58px; height: 12px;" />
+                  <template v-if="row.hasResources">
+                    <span class="meta-dot">·</span>
+                    <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
+                  </template>
+                </div>
+              </li>
+            </ul>
 
             <div v-else-if="posts.length === 0" class="feed-state">
               <template v-if="search.trim()">
@@ -577,6 +1220,7 @@ function onSearchInput(event: Event): void {
               <ForumStudioChart
                 :overview="overview"
                 :local-drafts-count="localDrafts.length"
+                :loading="overviewLoading"
                 :active-section="mySection"
                 :active-status="myStatus"
                 @select-filter="(status, section) => emit('select-studio-filter', status, section)"
@@ -587,6 +1231,15 @@ function onSearchInput(event: Event): void {
       </template>
     </div>
 
+    <AvatarCropperModal
+      v-if="isSelf"
+      v-model:show="avatarCropperOpen"
+      :file="pendingAvatarFile"
+      :uploading="accountAvatarUploading"
+      @reselect="pendingAvatarFile = $event"
+      @confirm="handleAvatarCropConfirm"
+    />
+
     <ForumBannerCropperModal
       v-if="isSelf"
       v-model:show="bannerCropperOpen"
@@ -595,6 +1248,23 @@ function onSearchInput(event: Event): void {
       @reselect="pendingBannerFile = $event"
       @confirm="handleBannerCropConfirm"
     />
+
+    <!-- 恢复默认封面确认弹窗 -->
+    <n-modal
+      v-if="isSelf"
+      v-model:show="bannerResetConfirmOpen"
+      preset="card"
+      title="恢复默认封面"
+      style="width: min(92vw, 400px);"
+    >
+      <p class="confirm-text">确定移除当前自定义封面并恢复默认背景吗？</p>
+      <template #footer>
+        <div class="confirm-footer">
+          <n-button secondary @click="bannerResetConfirmOpen = false">取消</n-button>
+          <n-button type="error" :loading="Boolean(bannerUploading)" @click="confirmDeleteBanner">恢复默认</n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -604,9 +1274,17 @@ function onSearchInput(event: Event): void {
   min-height: 0;
   overflow-y: auto;
   padding: 6px 0 36px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .author-shell {
+  container-type: inline-size;
+  container-name: author-shell;
   width: 100%;
   max-width: 1020px;
   margin: 0 auto;
@@ -725,22 +1403,19 @@ function onSearchInput(event: Event): void {
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
 }
 
-.banner-tool-btn {
+.banner-menu-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 1px solid var(--ds-border-default);
   border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 
@@ -752,26 +1427,26 @@ function onSearchInput(event: Event): void {
 
   &.over-image {
     border-color: rgba(255, 255, 255, 0.24);
-    background: rgba(12, 16, 24, 0.62);
+    background: rgba(12, 16, 24, 0.58);
     color: #f8fafc;
     backdrop-filter: blur(8px);
 
     &:hover:enabled {
-      border-color: rgba(255, 255, 255, 0.42);
-      background: rgba(12, 16, 24, 0.82);
+      border-color: rgba(255, 255, 255, 0.44);
+      background: rgba(12, 16, 24, 0.8);
       color: #ffffff;
     }
   }
 
   &:disabled {
-    opacity: 0.6;
+    opacity: 0.65;
     cursor: default;
   }
 }
 
 .profile-body {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 20px;
   padding: 0 24px 20px;
 }
@@ -795,6 +1470,51 @@ function onSearchInput(event: Event): void {
     object-fit: cover;
     display: block;
   }
+
+  &.is-uploading .avatar-edit-overlay {
+    opacity: 1;
+  }
+}
+
+.profile-avatar-trigger {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover .avatar-edit-overlay,
+  &:focus-visible .avatar-edit-overlay {
+    opacity: 1;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: -2px;
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.avatar-edit-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(8, 12, 20, 0.58);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 150ms ease;
 }
 
 .profile-main {
@@ -806,16 +1526,75 @@ function onSearchInput(event: Event): void {
 .profile-name-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px 16px;
+  min-height: 32px;
+}
+
+.profile-identity {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profile-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  &.is-editable {
+    .profile-name {
+      cursor: text;
+      border-radius: 4px;
+      padding: 0 4px;
+      margin: 0 -4px;
+      transition: background-color 140ms ease;
+
+      &:hover {
+        background: var(--ds-hover-bg);
+      }
+    }
+
+    &:hover .inline-trigger-btn,
+    &:focus-within .inline-trigger-btn {
+      opacity: 1;
+    }
+  }
 }
 
 .profile-name {
   margin: 0;
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 700;
   line-height: 1.25;
   color: var(--ds-text-primary);
+  word-break: break-word;
+}
+
+.inline-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  opacity: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  &:hover:enabled {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
 }
 
 .self-badge {
@@ -827,14 +1606,193 @@ function onSearchInput(event: Event): void {
   background: var(--ds-active-bg);
   color: var(--ds-text-secondary);
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+// =============== 右侧个人联系信息与行内编辑控件 ===============
+.profile-contact-strip {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.contact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 250px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font-size: 12.5px;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  &:hover,
+  &:focus-within {
+    border-color: var(--ds-border-default);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+
+    .contact-edit-btn {
+      opacity: 1;
+    }
+  }
+
+  &.is-empty {
+    border-style: dashed;
+    background: transparent;
+    color: var(--ds-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--ds-border-default);
+      color: var(--ds-text-secondary);
+    }
+  }
+}
+
+.contact-icon {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.contact-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+
+  &.is-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.contact-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  &:hover:enabled {
+    background: var(--ds-active-bg);
+    color: var(--ds-text-primary);
+  }
+}
+
+.inline-edit-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--ds-brand);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+
+  &.is-name {
+    height: 32px;
+  }
+
+  &.is-contact {
+    height: 28px;
+  }
+}
+
+.inline-field-icon {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.inline-edit-input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ds-text-primary);
+  font: inherit;
+  min-width: 0;
+
+  &::placeholder {
+    color: var(--ds-text-muted);
+    font-weight: 400;
+  }
+
+  &.is-name {
+    width: clamp(140px, 22ch, 240px);
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  &.is-contact {
+    width: clamp(145px, 20ch, 210px);
+    font-size: 12.5px;
+  }
+}
+
+.inline-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover:enabled {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-confirm {
+    color: var(--ds-brand);
+
+    &:hover:enabled {
+      background: var(--ds-active-bg);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.profile-bottom-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
 }
 
 .profile-meta {
-  margin-top: 8px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 8px 16px;
   font-size: 13px;
   color: var(--ds-text-muted);
 }
@@ -850,7 +1808,29 @@ function onSearchInput(event: Event): void {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  padding-top: 12px;
+}
+
+.confirm-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ds-text-primary);
+}
+
+.confirm-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.is-spin {
+  animation: author-spin 0.9s linear infinite;
+}
+
+@keyframes author-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 // =============== 7:3 双栏结构 ===============
@@ -901,9 +1881,9 @@ function onSearchInput(event: Event): void {
   display: inline-flex;
   align-items: center;
   width: 220px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 999px;
+  height: 30px;
+  padding: 0 8px 0 9px;
+  border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -1010,6 +1990,143 @@ function onSearchInput(event: Event): void {
       color: var(--ds-brand);
     }
   }
+
+  &.is-skeleton {
+    cursor: default;
+
+    &:hover {
+      background: transparent;
+    }
+  }
+}
+
+.skel-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.skel-banner-menu {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.skel-contact-chip {
+  height: 26px;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.skel-feed-title {
+  height: 18px;
+  margin-block: 3px;
+}
+
+.skel-excerpt-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 2px;
+}
+
+.skel-studio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 52px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.skel-studio-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.skel-studio-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 52px;
+  padding: 0 10px;
+
+  &.is-active::after {
+    content: '';
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: -1px;
+    height: 2px;
+    background: var(--ds-border-strong);
+    border-radius: 1px;
+  }
+}
+
+.skel-studio-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skel-status-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.skel-manage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.skel-manage-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.skel-manage-thumb {
+  width: 108px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.skel-manage-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.skel-manage-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.skel-manage-meta {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--ds-text-muted);
 }
 
 .item-title {
@@ -1107,19 +2224,6 @@ function onSearchInput(event: Event): void {
   gap: 8px;
 }
 
-.feed-skeletons {
-  padding: 4px 22px 12px;
-}
-
-.feed-skeleton-row {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
 .feed-pager {
   display: flex;
   justify-content: center;
@@ -1177,23 +2281,92 @@ function onSearchInput(event: Event): void {
   color: var(--ds-text-primary);
 }
 
-@media (max-width: 860px) {
+// =============== 容器宽度响应 ===============
+// 说明：按主页内容区实际可用宽度切换双栏与名片排布，侧边栏展开/收起与窗口缩放均保持均衡比例。
+@container author-shell (max-width: 780px) {
   .profile-banner {
-    height: 148px;
+    height: 152px;
   }
 
   .author-columns {
     grid-template-columns: 1fr;
   }
 
+  .profile-contact-strip {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+}
+
+@container author-shell (max-width: 560px) {
+  .profile-banner {
+    height: 128px;
+  }
+
   .profile-body {
-    flex-wrap: wrap;
+    gap: 14px;
+    padding: 0 16px 16px;
+  }
+
+  .profile-avatar-box {
+    width: 88px;
+    height: 88px;
+    margin-top: -36px;
+    border-width: 3px;
+  }
+
+  .profile-main {
+    padding-top: 8px;
+  }
+
+  .profile-name {
+    font-size: 20px;
+  }
+
+  .profile-bottom-row {
+    flex-direction: column;
     align-items: flex-start;
   }
 
   .profile-actions {
     width: 100%;
-    padding-top: 4px;
+  }
+
+  .feed-header {
+    padding: 12px 16px;
+  }
+
+  .feed-controls {
+    width: 100%;
+  }
+
+  .search-pill {
+    flex: 1;
+    width: auto;
+  }
+
+  .skel-studio-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 0 16px 10px;
+  }
+
+  .skel-studio-tab {
+    height: 46px;
+  }
+
+  .skel-status-bar {
+    padding: 9px 16px;
+  }
+
+  .skel-manage-row {
+    padding: 14px 16px;
+    gap: 12px;
+  }
+
+  .skel-manage-thumb {
+    width: 84px;
   }
 }
 </style>

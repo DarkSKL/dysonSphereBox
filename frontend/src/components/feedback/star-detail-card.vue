@@ -138,6 +138,11 @@ const starAccent = computed(() =>
     : (theme.value.starColors[view.value.progress] ?? theme.value.starColors.feedback),
 )
 const hasOwnerTools = computed(() => view.value.hasDetail && !view.value.unavailable && view.value.owned)
+const isInitialLoading = computed(() => props.open && props.busy && !props.detail && !props.unavailable && !props.detailError)
+const detailCommentSkeletons = [
+  {authorWidth: '76px', lines: ['92%', '58%']},
+  {authorWidth: '94px', lines: ['84%']},
+] as const
 // 缩略图高亮当前读的星：优先用详情坐标，详情未到时退回星图点位。
 const minimapSelected = computed(() => {
   const source = props.detail ?? props.mapPoint
@@ -219,7 +224,9 @@ defineExpose({
         <header class="star-card-header">
           <div class="header-author">
             <span class="author-avatar" aria-hidden="true">
+              <span v-if="isInitialLoading" class="skel-fill ds-skel ds-skel-circle" />
               <StarAvatar
+                v-else
                 :identity="view.starId || 'star-author'"
                 :anonymous="view.authorAnonymous"
                 :source="view.authorAvatar"
@@ -231,24 +238,31 @@ defineExpose({
                   ref="heading"
                   id="feedback-star-card-title"
                   class="star-card-title"
-                  :title="headingTitle"
+                  :title="isInitialLoading ? '正在读取星星详情' : headingTitle"
                   tabindex="-1"
                 >
-                  {{ headingTitle }}
+                  <template v-if="isInitialLoading">
+                    <span class="sr-only">正在读取星星详情</span>
+                    <span class="header-name-skel ds-skel ds-skel-strong" aria-hidden="true" />
+                  </template>
+                  <template v-else>{{ headingTitle }}</template>
                 </h2>
                 <span v-if="view.owned && view.hasDetail" class="owner-chip">我的</span>
               </div>
-              <p v-if="view.createdAt" class="star-time">{{ formatFeedbackTime(view.createdAt) }}</p>
+              <span v-if="isInitialLoading" class="header-time-skel ds-skel ds-skel-soft" aria-hidden="true" />
+              <p v-else-if="view.createdAt" class="star-time">{{ formatFeedbackTime(view.createdAt) }}</p>
             </div>
           </div>
 
           <div class="header-right">
             <div class="header-meta">
               <span v-if="view.starId" class="star-id type-display">#{{ view.starId }}</span>
+              <span v-else-if="isInitialLoading" class="ds-skel ds-skel-soft" style="width: 44px; height: 14px;" aria-hidden="true" />
               <span v-if="showProgress" class="status-pill">
                 <i class="status-dot" :class="{'is-private': view.isPrivate}" aria-hidden="true" />
                 <span>{{ progressLabels[view.progress] }}</span>
               </span>
+              <span v-else-if="isInitialLoading" class="ds-skel ds-skel-soft ds-skel-round" style="width: 56px; height: 20px;" aria-hidden="true" />
               <span v-if="view.releaseVersion" class="meta-chip type-mono">v{{ view.releaseVersion }}</span>
               <span v-if="reviewBadge" class="meta-chip" :class="reviewTone">{{ reviewBadge }}</span>
             </div>
@@ -327,10 +341,33 @@ defineExpose({
 
         <!-- ~ 纯净正文与简洁评论滚动区 -->
         <div class="star-card-body">
-          <div v-if="busy && !detail && !unavailable && !detailError" role="status" class="card-loading">
-            <span class="loading-bar is-wide" />
-            <span class="loading-bar is-mid" />
-            <span class="loading-bar is-short" />
+          <div v-if="isInitialLoading" role="status" aria-label="正在读取反馈详情" class="card-loading">
+            <div class="skel-post-lines" aria-hidden="true">
+              <span class="ds-skel" style="width: 96%; height: 14px;" />
+              <span class="ds-skel" style="width: 91%; height: 14px;" />
+              <span class="ds-skel" style="width: 84%; height: 14px;" />
+              <span class="ds-skel" style="width: 52%; height: 14px;" />
+            </div>
+
+            <div class="skel-comment-section" aria-hidden="true">
+              <div v-for="(item, idx) in detailCommentSkeletons" :key="idx" class="skel-comment-item">
+                <span class="skel-comment-avatar ds-skel ds-skel-circle" />
+                <div class="skel-comment-content">
+                  <div class="skel-comment-meta">
+                    <span class="ds-skel ds-skel-strong" :style="{width: item.authorWidth, height: '12px'}" />
+                    <span class="ds-skel ds-skel-soft" style="width: 62px; height: 10px;" />
+                  </div>
+                  <div class="skel-comment-lines">
+                    <span
+                      v-for="(lineWidth, lineIdx) in item.lines"
+                      :key="lineIdx"
+                      class="ds-skel ds-skel-soft"
+                      :style="{width: lineWidth, height: '12.5px'}"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div v-if="detailError" class="card-alert" role="status">
@@ -353,6 +390,13 @@ defineExpose({
         <!-- ~ 底部融合互动与评论插槽 -->
         <div v-if="$slots.footer" class="star-card-footer">
           <slot name="footer" />
+        </div>
+        <div v-else-if="isInitialLoading" class="star-card-footer skel-composer-dock" aria-hidden="true">
+          <span class="skel-composer-trigger ds-skel ds-skel-soft ds-skel-round" />
+          <div class="skel-composer-metrics">
+            <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 46px; height: 32px;" />
+            <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 46px; height: 32px;" />
+          </div>
         </div>
       </section>
     </div>
@@ -743,18 +787,99 @@ defineExpose({
 .card-loading {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 4px 0 8px;
 }
 
-.loading-bar {
-  display: block;
-  height: 12px;
-  border-radius: 3px;
-  background: var(--ds-hover-bg);
-  &.is-wide { width: 92%; }
-  &.is-mid { width: 74%; }
-  &.is-short { width: 46%; }
+.skel-fill {
+  width: 100%;
+  height: 100%;
+}
+
+.header-name-skel {
+  width: 96px;
+  height: 15px;
+  margin-block: 2px;
+}
+
+.header-time-skel {
+  width: 78px;
+  height: 11px;
+  margin-top: 3px;
+}
+
+.skel-post-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 2px 0 4px;
+}
+
+.skel-comment-section {
+  margin-top: 14px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.skel-comment-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 0;
+
+  & + .skel-comment-item {
+    border-top: 1px solid var(--ds-border-subtle);
+  }
+}
+
+.skel-comment-avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.skel-comment-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skel-comment-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skel-comment-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skel-composer-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px 9px 18px;
+  border-top: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel-elevated);
+}
+
+.skel-composer-trigger {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.skel-composer-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .card-alert {

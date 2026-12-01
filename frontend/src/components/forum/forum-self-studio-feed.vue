@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import {
+  Eye,
   FileEdit,
   FileText,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from '@lucide/vue'
 import type {DropdownOption} from 'naive-ui'
-import {computed, onDeactivated, ref, watch} from 'vue'
+import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import type {ForumMySection} from '../../composables/forum/useForumState'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {
@@ -24,7 +26,7 @@ import {formatFileSize} from '../../utils/format'
 // =============== 我的主页创作管理主列表（帖子全生命周期 + 本地草稿箱） ===============
 // 说明：嵌入本人主页左栏，整合原「我的帖子」全部管理能力：帖子/草稿箱切换、状态筛选、关键词搜索、
 //       审核/下架说明、编辑重提、预览、删帖与草稿恢复/删除确认弹窗。
-// 交互：每行仅保留 1 个主操作与「···」更多菜单；删帖和删草稿均经明确二次确认弹窗。
+// 交互：每行点击标题直达详情或草稿，编辑、查看与删除统一收纳进右侧「···」扩展菜单；删帖和删草稿均经明确二次确认弹窗。
 // 边界：已下架（hidden）帖子仅支持私读与删除，不提供编辑入口；封面加载失败自动隐藏缩略图。
 
 const props = defineProps<{
@@ -61,6 +63,19 @@ const failedCovers = ref<Record<number, boolean>>({})
 const deleteTarget = ref<ForumMyPostSummary | null>(null)
 const deleteDraftTarget = ref<ForumLocalDraftSummary | null>(null)
 
+const postSkeletonRows = [
+  {hasThumb: true, titleWidth: '64%', hasStatus: false, catWidth: '52px', hasReplies: true, hasStorage: true},
+  {hasThumb: false, titleWidth: '52%', hasStatus: true, catWidth: '60px', hasReplies: false, hasStorage: false},
+  {hasThumb: true, titleWidth: '72%', hasStatus: false, catWidth: '48px', hasReplies: true, hasStorage: true},
+  {hasThumb: false, titleWidth: '58%', hasStatus: false, catWidth: '56px', hasReplies: true, hasStorage: false},
+] as const
+
+const draftSkeletonRows = [
+  {titleWidth: '54%', excerptWidths: ['90%', '64%'], hasExtra: true},
+  {titleWidth: '68%', excerptWidths: ['84%', '52%'], hasExtra: false},
+  {titleWidth: '46%', excerptWidths: ['88%', '70%'], hasExtra: true},
+] as const
+
 watch(() => props.posts, () => {
   failedCovers.value = {}
 })
@@ -94,33 +109,37 @@ function statusBadgeMeta(status: ForumPostStatus | string): {label: string; tone
   }
 }
 
-function primaryActionLabel(item: ForumMyPostSummary): string {
-  if (item.status === 'rejected') return '修改并重提'
-  if (item.status === 'pending') return '修改重提'
-  if (item.status === 'hidden' || !item.canEdit) return '查看'
-  return '编辑'
-}
-
-function handlePrimaryAction(item: ForumMyPostSummary): void {
-  if (item.status === 'hidden' || !item.canEdit) {
-    emit('open-post', item)
-    return
-  }
-  emit('edit-post', item.id)
+// =============== 行内更多菜单选项 ===============
+// 说明：将帖子编辑/重提、查看/预览与删除操作统一收进右侧「···」扩展菜单，草稿箱沿用同一交互结构。
+function renderMenuIcon(icon: Component): () => VNode {
+  return () => h(icon, {size: 14})
 }
 
 function buildRowMenuOptions(item: ForumMyPostSummary): DropdownOption[] {
   const options: DropdownOption[] = []
-  if (item.status !== 'hidden') {
+  if (item.status !== 'hidden' && item.canEdit) {
+    const editLabel = item.status === 'rejected'
+      ? '修改并重提'
+      : item.status === 'pending'
+        ? '修改重提'
+        : '编辑帖子'
     options.push({
-      label: item.status === 'published' ? '查看帖子' : '预览内容',
-      key: 'view',
+      label: editLabel,
+      key: 'edit',
+      icon: renderMenuIcon(Pencil),
     })
   }
+  options.push({
+    label: item.status === 'published' ? '查看帖子' : item.status === 'hidden' ? '查看原内容' : '预览内容',
+    key: 'view',
+    icon: renderMenuIcon(Eye),
+  })
   if (item.canDelete) {
+    options.push({type: 'divider', key: 'divider-delete'})
     options.push({
       label: '删除帖子',
       key: 'delete',
+      icon: renderMenuIcon(Trash2),
       props: {style: 'color: var(--ds-error);'},
     })
   }
@@ -128,10 +147,37 @@ function buildRowMenuOptions(item: ForumMyPostSummary): DropdownOption[] {
 }
 
 function handleRowMenuSelect(key: string | number, item: ForumMyPostSummary): void {
-  if (key === 'view') {
+  if (key === 'edit') {
+    emit('edit-post', item.id)
+  } else if (key === 'view') {
     emit('open-post', item)
   } else if (key === 'delete') {
     deleteTarget.value = item
+  }
+}
+
+function buildDraftMenuOptions(): DropdownOption[] {
+  return [
+    {
+      label: '继续编辑',
+      key: 'edit',
+      icon: renderMenuIcon(Pencil),
+    },
+    {type: 'divider', key: 'divider-delete'},
+    {
+      label: '删除草稿',
+      key: 'delete',
+      icon: renderMenuIcon(Trash2),
+      props: {style: 'color: var(--ds-error);'},
+    },
+  ]
+}
+
+function handleDraftMenuSelect(key: string | number, draft: ForumLocalDraftSummary): void {
+  if (key === 'edit') {
+    emit('open-draft', draft.id)
+  } else if (key === 'delete') {
+    deleteDraftTarget.value = draft
   }
 }
 
@@ -287,12 +333,35 @@ function handleCoverError(postId: number): void {
         <n-button size="small" secondary @click="emit('refresh')">重新加载</n-button>
       </div>
 
-      <div v-else-if="postsLoading && posts.length === 0" class="feed-skeletons">
-        <div v-for="i in 4" :key="i" class="skeleton-row">
-          <n-skeleton width="58%" height="18px" />
-          <n-skeleton width="36%" height="13px" style="margin-top: 10px;" />
-        </div>
-      </div>
+      <ul v-else-if="postsLoading && posts.length === 0" class="manage-list" role="status" aria-label="正在加载我的帖子">
+        <li v-for="(row, idx) in postSkeletonRows" :key="idx" class="manage-row is-skeleton" aria-hidden="true">
+          <div v-if="row.hasThumb" class="row-thumb is-static">
+            <span class="skel-fill ds-skel ds-skel-soft" />
+          </div>
+          <div class="row-body">
+            <div class="row-title-line">
+              <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+              <span v-if="row.hasStatus" class="ds-skel ds-skel-soft" style="width: 48px; height: 20px;" />
+            </div>
+            <div class="row-meta">
+              <span class="ds-skel ds-skel-soft" :style="{width: row.catWidth, height: '12px'}" />
+              <span class="dot">·</span>
+              <span class="ds-skel ds-skel-soft" style="width: 96px; height: 12px;" />
+              <template v-if="row.hasReplies">
+                <span class="dot">·</span>
+                <span class="ds-skel ds-skel-soft" style="width: 52px; height: 12px;" />
+              </template>
+              <template v-if="row.hasStorage">
+                <span class="dot">·</span>
+                <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
+              </template>
+            </div>
+          </div>
+          <div class="row-actions">
+            <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
+          </div>
+        </li>
+      </ul>
 
       <div v-else-if="posts.length === 0" class="feed-state">
         <template v-if="search.trim()">
@@ -365,16 +434,6 @@ function handleCoverError(postId: number): void {
           </div>
 
           <div class="row-actions">
-            <button
-              type="button"
-              class="row-primary-btn"
-              :class="{'is-emphasis': item.status === 'rejected'}"
-              :disabled="deletingPostId === item.id"
-              @click="handlePrimaryAction(item)"
-            >
-              {{ primaryActionLabel(item) }}
-            </button>
-
             <n-dropdown
               trigger="click"
               placement="bottom-end"
@@ -385,6 +444,7 @@ function handleCoverError(postId: number): void {
                 type="button"
                 class="row-more-btn"
                 :disabled="deletingPostId === item.id"
+                title="更多操作"
                 aria-label="更多操作"
               >
                 <MoreHorizontal :size="16" />
@@ -406,12 +466,33 @@ function handleCoverError(postId: number): void {
 
     <!-- 分区二：本地草稿箱 -->
     <template v-else>
-      <div v-if="localDraftsLoading && localDrafts.length === 0" class="feed-skeletons">
-        <div v-for="i in 3" :key="i" class="skeleton-row">
-          <n-skeleton width="48%" height="18px" />
-          <n-skeleton width="68%" height="13px" style="margin-top: 10px;" />
-        </div>
-      </div>
+      <ul v-if="localDraftsLoading && localDrafts.length === 0" class="manage-list" role="status" aria-label="正在加载草稿箱">
+        <li v-for="(row, idx) in draftSkeletonRows" :key="idx" class="manage-row is-skeleton" aria-hidden="true">
+          <div class="row-body">
+            <div class="row-title-line">
+              <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+            </div>
+            <div class="skel-draft-excerpt">
+              <span
+                v-for="(lineWidth, lineIdx) in row.excerptWidths"
+                :key="lineIdx"
+                class="ds-skel ds-skel-soft"
+                :style="{width: lineWidth, height: '13px'}"
+              />
+            </div>
+            <div class="row-meta">
+              <span class="ds-skel ds-skel-soft" style="width: 104px; height: 12px;" />
+              <template v-if="row.hasExtra">
+                <span class="dot">·</span>
+                <span class="ds-skel ds-skel-soft" style="width: 56px; height: 12px;" />
+              </template>
+            </div>
+          </div>
+          <div class="row-actions">
+            <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
+          </div>
+        </li>
+      </ul>
 
       <div v-else-if="localDrafts.length === 0" class="feed-state">
         <p class="state-title">草稿箱为空</p>
@@ -442,18 +523,21 @@ function handleCoverError(postId: number): void {
           </div>
 
           <div class="row-actions">
-            <button type="button" class="row-primary-btn" @click="emit('open-draft', draft.id)">
-              继续编辑
-            </button>
-            <button
-              type="button"
-              class="row-more-btn is-danger"
-              title="删除草稿"
-              aria-label="删除草稿"
-              @click="deleteDraftTarget = draft"
+            <n-dropdown
+              trigger="click"
+              placement="bottom-end"
+              :options="buildDraftMenuOptions()"
+              @select="handleDraftMenuSelect($event, draft)"
             >
-              <Trash2 :size="14" />
-            </button>
+              <button
+                type="button"
+                class="row-more-btn"
+                title="更多操作"
+                aria-label="更多操作"
+              >
+                <MoreHorizontal :size="16" />
+              </button>
+            </n-dropdown>
           </div>
         </li>
       </ul>
@@ -507,13 +591,20 @@ function handleCoverError(postId: number): void {
 </template>
 
 <style scoped lang="scss">
+// =============== 容器尺寸自适应声明 ===============
+// 说明：按左栏实际可用宽度响应（兼顾侧边栏展开/收起与窗口缩放），避免视口断点失准。
+.studio-feed {
+  container-type: inline-size;
+  container-name: studio-feed;
+  min-width: 0;
+}
+
 .studio-feed-head {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 0 22px;
+  gap: 16px;
+  padding: 0 20px;
   min-height: 52px;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
@@ -521,7 +612,9 @@ function handleCoverError(postId: number): void {
 .section-tabs {
   display: inline-flex;
   align-items: stretch;
-  gap: 6px;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
 }
 
 .section-tab {
@@ -535,8 +628,10 @@ function handleCoverError(postId: number): void {
   background: transparent;
   color: var(--ds-text-muted);
   font: inherit;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color 140ms ease;
 
@@ -548,12 +643,17 @@ function handleCoverError(postId: number): void {
     color: var(--ds-text-primary);
     font-weight: 700;
 
+    .tab-count {
+      background: var(--ds-active-bg);
+      color: var(--ds-brand);
+    }
+
     &::after {
       content: '';
       position: absolute;
       left: 8px;
       right: 8px;
-      bottom: 0;
+      bottom: -1px;
       height: 2px;
       background: var(--ds-brand);
       border-radius: 1px;
@@ -562,31 +662,49 @@ function handleCoverError(postId: number): void {
 }
 
 .tab-count {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--ds-hover-bg);
+  font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
   color: var(--ds-text-muted);
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .studio-head-controls {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 8px 0;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0;
 }
 
 .draft-storage-hint {
   font-size: 12px;
   color: var(--ds-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .search-pill {
   display: inline-flex;
   align-items: center;
-  width: 210px;
+  width: clamp(168px, 34cqi, 240px);
+  max-width: 100%;
   height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
+  padding: 0 8px 0 9px;
+  border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -625,9 +743,10 @@ function handleCoverError(postId: number): void {
   width: 18px;
   height: 18px;
   border: none;
-  border-radius: 50%;
+  border-radius: 3px;
   background: transparent;
   color: var(--ds-text-muted);
+  flex-shrink: 0;
   cursor: pointer;
 
   &:hover {
@@ -640,6 +759,7 @@ function handleCoverError(postId: number): void {
   width: 30px;
   height: 30px;
   padding: 0;
+  flex-shrink: 0;
 }
 
 // =============== 状态软筛选栏 ===============
@@ -647,8 +767,8 @@ function handleCoverError(postId: number): void {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 11px 22px;
+  gap: 4px 6px;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 
@@ -657,13 +777,14 @@ function handleCoverError(postId: number): void {
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 11px;
+  padding: 0 10px;
   border: none;
   border-radius: 4px;
   background: transparent;
   color: var(--ds-text-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 
@@ -680,7 +801,8 @@ function handleCoverError(postId: number): void {
 }
 
 .pill-count {
-  font-size: 12px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--ds-text-muted);
 
   &.is-alert {
@@ -700,7 +822,7 @@ function handleCoverError(postId: number): void {
   display: flex;
   align-items: flex-start;
   gap: 16px;
-  padding: 18px 22px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
   transition: background-color 140ms ease;
 
@@ -710,6 +832,10 @@ function handleCoverError(postId: number): void {
 
   &:hover {
     background: var(--ds-hover-bg);
+  }
+
+  &.is-skeleton:hover {
+    background: transparent;
   }
 }
 
@@ -722,12 +848,34 @@ function handleCoverError(postId: number): void {
   flex-shrink: 0;
   cursor: pointer;
 
+  &.is-static {
+    cursor: default;
+  }
+
   img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
   }
+}
+
+.skel-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.skel-draft-excerpt {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skel-more-btn {
+  width: 30px;
+  height: 30px;
 }
 
 .row-body {
@@ -839,43 +987,8 @@ function handleCoverError(postId: number): void {
 .row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   flex-shrink: 0;
-  padding-top: 1px;
-}
-
-.row-primary-btn {
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-  color: var(--ds-text-primary);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-
-  &:hover:enabled {
-    background: var(--ds-hover-bg);
-    border-color: var(--ds-border-default);
-  }
-
-  &.is-emphasis {
-    border-color: var(--ds-error-border);
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-    font-weight: 600;
-
-    &:hover:enabled {
-      border-color: var(--ds-error);
-    }
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
+  margin-top: -2px;
 }
 
 .row-more-btn {
@@ -884,21 +997,22 @@ function handleCoverError(postId: number): void {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
   color: var(--ds-text-muted);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 
   &:hover:enabled {
-    background: var(--ds-hover-bg);
+    border-color: var(--ds-border-subtle);
+    background: var(--ds-bg-panel);
     color: var(--ds-text-primary);
   }
 
-  &.is-danger:hover:enabled {
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 }
 
@@ -920,23 +1034,10 @@ function handleCoverError(postId: number): void {
   color: var(--ds-text-muted);
 }
 
-.feed-skeletons {
-  padding: 4px 22px 12px;
-}
-
-.skeleton-row {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
 .feed-pager {
   display: flex;
   justify-content: center;
-  padding: 16px 22px;
+  padding: 16px 20px;
   border-top: 1px solid var(--ds-border-subtle);
 }
 
@@ -960,5 +1061,115 @@ function handleCoverError(postId: number): void {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+// =============== 不同容器宽度下的头部与列表排版 ===============
+// 说明：中窄宽度切换为两层结构化头部（上层分区标签带底边线、下层搜索/提示工具带），消除换行错位与悬空指示条。
+@container studio-feed (max-width: 540px) {
+  .studio-feed-head {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 0;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .section-tabs {
+    width: 100%;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+  }
+
+  .section-tab {
+    height: 46px;
+    padding: 0 10px;
+  }
+
+  .studio-head-controls {
+    width: 100%;
+    justify-content: space-between;
+    padding: 10px 16px;
+    background: var(--ds-bg-panel);
+  }
+
+  .search-pill {
+    flex: 1;
+    width: auto;
+    height: 32px;
+    background: var(--ds-bg-panel-elevated);
+  }
+
+  .draft-storage-hint {
+    flex: 1;
+  }
+
+  .status-bar {
+    padding: 9px 16px;
+    gap: 4px;
+  }
+
+  .status-pill {
+    height: 27px;
+    padding: 0 9px;
+  }
+
+  .manage-row {
+    padding: 15px 16px;
+    gap: 12px;
+  }
+
+  .feed-pager {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+@container studio-feed (max-width: 400px) {
+  .section-tabs {
+    padding: 0 12px;
+    gap: 2px;
+  }
+
+  .section-tab {
+    height: 44px;
+    padding: 0 8px;
+    gap: 5px;
+    font-size: 13.5px;
+  }
+
+  .studio-head-controls {
+    padding: 8px 12px;
+  }
+
+  .status-bar {
+    padding: 8px 12px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .status-pill {
+    flex-shrink: 0;
+    padding: 0 8px;
+  }
+
+  .manage-row {
+    padding: 13px 12px;
+    gap: 10px;
+  }
+
+  .row-thumb {
+    width: 84px;
+  }
+
+  .feed-pager {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
 }
 </style>

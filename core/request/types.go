@@ -83,6 +83,7 @@ type Adapter struct {
 
 // NewAdapter 职责：组装计划、会话提供者和有界缓存；使用：客户端启动或回环测试；边界：不创建独立 HTTP 连接池。
 func NewAdapter(loader *Loader, capture CaptureFunc) *Adapter {
+	// 社区预热只占轮播、分类与两份首屏分页共四条快照，沿用全局容量。
 	return &Adapter{Loader: loader, cache: requestcache.New(128, 8<<20), capture: capture}
 }
 

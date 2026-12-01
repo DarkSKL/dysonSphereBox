@@ -475,6 +475,7 @@ export function useCommunityHome() {
     bannersUnsupported,
     activeBannerIndex,
     busyBannerId,
+    categoriesLoading,
     enabledCategories,
     selectedCategoryId,
     sortMode,

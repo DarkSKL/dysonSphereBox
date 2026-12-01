@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"DysonSphereBox/core"
+	communityHelper "DysonSphereBox/helper/community"
 	legacyMigration "DysonSphereBox/helper/modDependence/installer/migration/legacy"
 	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
 	systemHelper "DysonSphereBox/helper/system"
@@ -31,6 +32,8 @@ import (
 // 使用：main.go 将 App 与业务服务一起绑定给 Wails，前端只调用这里的窗口级能力。
 // 边界：业务服务通过 service 包注册，App 只保留生命周期和系统对话框这类运行时胶水。
 type App struct {
+	// stopCommunityWarmup 职责：回收社区观察者；使用：shutdown；边界：初始化失败时为空。
+	stopCommunityWarmup func()
 	// databaseReady 在本次进程的 SQLite 迁移结束后关闭，让首屏配置读取同步于初始化。
 	databaseReady chan struct{}
 	// 职责：保存 Wails runtime 上下文，供目录选择器等窗口级 API 使用。
@@ -64,6 +67,7 @@ func (a *App) startup(ctx context.Context) {
 		service.ServiceGroupApp.SystemServiceGroup.StartNotifications(ctx, func(key, event string) {
 			runtime.EventsEmit(ctx, systemConstant.NotificationRuntimeEvent, key, event)
 		})
+		a.stopCommunityWarmup = communityHelper.StartWarmup(ctx)
 	}
 	close(a.databaseReady)
 	if err != nil {
@@ -95,6 +99,9 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(ctx context.Context) {
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
 	accountHelper.StopServerRequests()
+	if a.stopCommunityWarmup != nil {
+		a.stopCommunityWarmup()
+	}
 	cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.ServiceGroupApp.FactoryServiceGroup.ReleaseResources(cleanupContext); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "等待工厂生成退出超时", Level: logging.Error, Source: "backend.shutdown", Reason: "候选计算未在关闭期限内退出", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})

@@ -40,6 +40,7 @@ import type {
   ForumCategory,
   ForumModDraft,
   ForumResource,
+  ForumSelectedLocalFile,
 } from '../../types/forum'
 import {
   buildForumPreviewSegments,
@@ -72,6 +73,7 @@ import {
 } from './forum-editor-types'
 import ForumModPickerModal from './forum-mod-picker-modal.vue'
 import {ForumResourceNode} from './forum-resource-node'
+import ForumSavePickerModal from './forum-save-picker-modal.vue'
 
 // =============== 社区论坛发帖与编辑工作台（金山文档风宽屏三栏架构） ===============
 // 说明：参考金山文档的轻盈全屏文档体验：顶部双层固定控制区（文档标题操作栏 + 居中单行格式工具条），下方三栏自适应（左侧可折叠目录/附件栏 + 居中无框文档画布 + 宽屏右侧发布设置与检查器）。
@@ -129,6 +131,18 @@ const widthMode = ref<DocWidthMode>(readInitialWidthMode())
 const compactInsert = computed(() => studioWidth.value < 1080)
 const leftIsOverlay = computed(() => studioWidth.value < 960)
 const rightIsOverlay = computed(() => studioWidth.value < 1320)
+// 说明：当左侧悬浮目录卡片展开且画布居中后的左侧自然留白不足以避开卡片时，为滚动区补充左内边距避免正文被遮挡。
+const floatingOutlineNeedsClearance = computed(() => {
+  if (!leftOpen.value || leftIsOverlay.value) return false
+  const rightDocked = rightOpen.value && !rightIsOverlay.value ? 288 : 0
+  const canvasWidth = Math.max(0, studioWidth.value - rightDocked)
+  const paperWidth = !isPlainMode.value && editorMode.value === 'source' && showSourcePreview.value
+    ? 1380
+    : widthMode.value === 'wide'
+      ? 1120
+      : 820
+  return (canvasWidth - paperWidth) / 2 < 262
+})
 
 let resizeObserver: ResizeObserver | null = null
 
@@ -166,6 +180,7 @@ const showSourcePreview = ref(true)
 const reviewNoticeDismissed = ref(false)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
+const saveModalOpen = ref(false)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
 const clearConfirmOpen = ref(false)
@@ -952,26 +967,12 @@ async function handleInsertVideo(): Promise<void> {
   }
 }
 
-async function handleBlueprintAction(key: 'file' | 'inline'): Promise<void> {
+function openBlueprintPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
-  if (key === 'inline') {
-    blueprintModalOpen.value = true
-    return
-  }
-  try {
-    const result = await selectForumResourceFile('blueprint')
-    if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    removeRemoteResourcesByKind('blueprint')
-    const hadTag = referencedSlots.value.has('blueprint')
-    props.draft.bindings.blueprint = {mode: 'file', name: file.name, file}
-    if (!hadTag) insertSlotTags(['blueprint'])
-  } catch (error) {
-    message.error(formatErrorMessage(error))
-  }
+  blueprintModalOpen.value = true
 }
 
-function handleConfirmInlineBlueprint(draft: ForumBlueprintDraft): void {
+function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
   removeRemoteResourcesByKind('blueprint')
   const hadTag = referencedSlots.value.has('blueprint')
   props.draft.bindings.blueprint = draft
@@ -1004,19 +1005,16 @@ function handleConfirmThunderstoreMod(draft: ForumModDraft): void {
   if (!hadTag) insertSlotTags(['mod'])
 }
 
-async function handleInsertSave(): Promise<void> {
+function openSavePicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
-  try {
-    const result = await selectForumResourceFile('save')
-    if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    removeRemoteResourcesByKind('save')
-    const hadTag = referencedSlots.value.has('save')
-    props.draft.bindings.save = file
-    if (!hadTag) insertSlotTags(['save'])
-  } catch (error) {
-    message.error(formatErrorMessage(error))
-  }
+  saveModalOpen.value = true
+}
+
+function handleConfirmSave(file: ForumSelectedLocalFile): void {
+  removeRemoteResourcesByKind('save')
+  const hadTag = referencedSlots.value.has('save')
+  props.draft.bindings.save = file
+  if (!hadTag) insertSlotTags(['save'])
 }
 
 // =============== 链接、清空与画布点击交互 ===============
@@ -1255,14 +1253,6 @@ onBeforeUnmount(() => {
           </n-dropdown>
         </template>
 
-        <img
-          class="topbar-avatar"
-          :src="authorAvatarUrl"
-          :alt="authorDisplayName"
-          :title="authorDisplayName"
-          @error="handleAvatarError"
-        />
-
         <n-button
           type="primary"
           size="small"
@@ -1277,9 +1267,34 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <!-- ~ 顶层二：固定全宽居中格式与插入工具条 -->
+    <!-- ~ 顶层二：固定全宽居中格式与插入工具条（加载原稿期间渲染同高骨架防止画布跳动） -->
+    <div
+      v-if="!isPlainMode && draft.loadingEditDetail"
+      class="toolbar-skeleton-bar"
+      aria-hidden="true"
+    >
+      <div class="toolbar-skeleton-rail">
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="toolbar-skeleton-sep" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
+        <span class="toolbar-skeleton-sep" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="toolbar-skeleton-sep" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        <span class="toolbar-skeleton-sep" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+      </div>
+    </div>
     <ForumEditorToolbar
-      v-if="!isPlainMode && !draft.loadingEditDetail && !draft.editLoadError"
+      v-else-if="!isPlainMode && !draft.editLoadError"
       :editor="editor"
       :editor-mode="editorMode"
       :show-source-preview="showSourcePreview"
@@ -1295,9 +1310,9 @@ onBeforeUnmount(() => {
       @open-link="openLinkModal"
       @insert-images="handleInsertImages"
       @insert-video="handleInsertVideo"
-      @blueprint-action="handleBlueprintAction"
+      @insert-blueprint="openBlueprintPicker"
       @mod-action="handleModAction"
-      @insert-save="handleInsertSave"
+      @insert-save="openSavePicker"
       @source-format="applySourceFormat"
     />
 
@@ -1310,31 +1325,33 @@ onBeforeUnmount(() => {
         @click="leftIsOverlay && (leftOpen = false); rightIsOverlay && (rightOpen = false)"
       />
 
-      <!-- 左侧可折叠目录与附件栏 -->
-      <ForumEditorOutline
-        v-if="leftOpen"
-        class="workspace-left-rail"
-        :class="{'is-overlay': leftIsOverlay}"
-        :headings="outlineHeadings"
-        :active-heading-id="activeHeadingId"
-        :attachments="attachmentItems"
-        :active-tab="outlineTab"
-        :is-plain-mode="isPlainMode"
-        :disabled="draft.submitting"
-        :image-count="imageCount"
-        :max-images="MAX_IMAGES"
-        @update:active-tab="outlineTab = $event"
-        @collapse="toggleLeftPanel"
-        @jump-heading="jumpToHeading"
-        @insert-heading="insertQuickHeading"
-        @locate-attachment="locateAttachmentInBody"
-        @insert-attachment="(slot) => insertSlotTags([slot])"
-        @remove-attachment="handleRemoveAttachmentItem"
-      />
+      <!-- 左侧悬浮目录与附件卡片（贴靠画布左侧，随内容自适应高度不铺满） -->
+      <Transition name="outline-float">
+        <ForumEditorOutline
+          v-if="leftOpen"
+          class="workspace-left-card"
+          :class="{'is-overlay': leftIsOverlay}"
+          :headings="outlineHeadings"
+          :active-heading-id="activeHeadingId"
+          :attachments="attachmentItems"
+          :active-tab="outlineTab"
+          :is-plain-mode="isPlainMode"
+          :disabled="draft.submitting"
+          :image-count="imageCount"
+          :max-images="MAX_IMAGES"
+          @update:active-tab="outlineTab = $event"
+          @collapse="toggleLeftPanel"
+          @jump-heading="jumpToHeading"
+          @insert-heading="insertQuickHeading"
+          @locate-attachment="locateAttachmentInBody"
+          @insert-attachment="(slot) => insertSlotTags([slot])"
+          @remove-attachment="handleRemoveAttachmentItem"
+        />
+      </Transition>
 
       <!-- 居中无框文档纸面画布 -->
       <main class="doc-canvas-host">
-        <!-- 左侧目录折叠后的左上角唤出按钮（金山文档样式） -->
+        <!-- 左侧目录折叠后的左上角唤出按钮（与悬浮卡片左上角对齐） -->
         <n-tooltip v-if="!leftOpen" placement="right">
           <template #trigger>
             <button
@@ -1350,7 +1367,12 @@ onBeforeUnmount(() => {
           展开目录与附件栏
         </n-tooltip>
 
-        <div ref="canvasScrollRef" class="doc-canvas-scroll" @scroll.passive="handleCanvasScroll">
+        <div
+          ref="canvasScrollRef"
+          class="doc-canvas-scroll"
+          :class="{'has-outline-clearance': floatingOutlineNeedsClearance}"
+          @scroll.passive="handleCanvasScroll"
+        >
           <div
             class="doc-paper"
             :class="{
@@ -1358,11 +1380,58 @@ onBeforeUnmount(() => {
               'is-source-split': !isPlainMode && editorMode === 'source' && showSourcePreview,
             }"
           >
-            <!-- 加载编辑原稿骨架 -->
-            <div v-if="draft.loadingEditDetail" class="paper-loading">
-              <n-skeleton width="62%" height="34px" />
-              <n-skeleton width="36%" height="16px" style="margin-top: 14px;" />
-              <n-skeleton text :repeat="7" style="margin-top: 24px;" />
+            <!-- 加载编辑原稿实景骨架（复刻大标题、元信息行与文档正文结构） -->
+            <div v-if="draft.loadingEditDetail" class="paper-loading" role="status" aria-label="正在读取帖子原稿">
+              <div class="doc-title-block" aria-hidden="true">
+                <span class="ds-skel ds-skel-strong" style="width: 64%; height: 34px;" />
+              </div>
+
+              <div class="doc-meta-row" aria-hidden="true">
+                <div class="meta-left">
+                  <span class="meta-avatar ds-skel ds-skel-circle" />
+                  <span class="ds-skel" style="width: 64px; height: 13px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 26px; height: 12px;" />
+                  <span class="meta-divider">|</span>
+                  <span class="skel-meta-cat ds-skel ds-skel-soft ds-skel-round" />
+                  <span class="meta-dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 108px; height: 12px;" />
+                </div>
+                <div class="meta-right">
+                  <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 74px; height: 24px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 66px; height: 12px;" />
+                </div>
+              </div>
+
+              <div class="paper-skel-body" aria-hidden="true">
+                <div class="paper-skel-paragraph">
+                  <span class="ds-skel" style="width: 96%; height: 15px;" />
+                  <span class="ds-skel" style="width: 92%; height: 15px;" />
+                  <span class="ds-skel" style="width: 68%; height: 15px;" />
+                </div>
+
+                <span class="ds-skel ds-skel-strong" style="width: 34%; height: 21px; margin-top: 8px;" />
+
+                <div class="paper-skel-paragraph">
+                  <span class="ds-skel" style="width: 100%; height: 15px;" />
+                  <span class="ds-skel" style="width: 88%; height: 15px;" />
+                </div>
+
+                <div class="paper-skel-quote">
+                  <span class="ds-skel ds-skel-soft" style="width: 86%; height: 14px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 62%; height: 14px;" />
+                </div>
+
+                <div class="paper-skel-list">
+                  <div class="paper-skel-li">
+                    <span class="paper-skel-bullet" />
+                    <span class="ds-skel" style="width: 72%; height: 14px;" />
+                  </div>
+                  <div class="paper-skel-li">
+                    <span class="paper-skel-bullet" />
+                    <span class="ds-skel" style="width: 58%; height: 14px;" />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- 加载编辑原稿失败 -->
@@ -1657,9 +1726,9 @@ onBeforeUnmount(() => {
         @remove-cover="coverPickerRef?.removeCover()"
         @insert-images="handleInsertImages"
         @insert-video="handleInsertVideo"
-        @blueprint-action="handleBlueprintAction"
+        @insert-blueprint="openBlueprintPicker"
         @mod-action="handleModAction"
-        @insert-save="handleInsertSave"
+        @insert-save="openSavePicker"
         @save-draft="emit('save-draft')"
       />
     </div>
@@ -1683,8 +1752,9 @@ onBeforeUnmount(() => {
       </div>
     </footer>
 
-    <!-- ~ 附属业务弹窗（蓝图编码 / 模组市场 / 超链接 / 清空确认） -->
-    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="draft.bindings.blueprint" @confirm="handleConfirmInlineBlueprint" />
+    <!-- ~ 附属业务弹窗（蓝图选择 / 存档选择 / 模组市场 / 超链接 / 清空确认） -->
+    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="draft.bindings.blueprint" @confirm="handleConfirmBlueprint" />
+    <ForumSavePickerModal v-model:show="saveModalOpen" :initial="draft.bindings.save" @confirm="handleConfirmSave" />
     <ForumModPickerModal v-model:show="modModalOpen" :initial="draft.bindings.mod" @confirm="handleConfirmThunderstoreMod" />
 
     <n-modal v-model:show="linkModalOpen" preset="card" title="设置链接" style="width: min(90vw, 440px);">
@@ -1910,16 +1980,6 @@ onBeforeUnmount(() => {
   background: var(--ds-error);
 }
 
-.topbar-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--ds-border-default);
-  object-fit: cover;
-  background: var(--ds-bg-panel-elevated);
-  flex-shrink: 0;
-}
-
 .publish-cta-btn {
   padding-inline: 14px;
   font-weight: 600;
@@ -1942,13 +2002,27 @@ onBeforeUnmount(() => {
   background: rgb(0 0 0 / 0.24);
 }
 
-.workspace-left-rail.is-overlay {
+.workspace-left-card {
   position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  z-index: 25;
-  box-shadow: 8px 0 24px rgb(0 0 0 / 0.14);
+  top: 16px;
+  left: 14px;
+  z-index: 16;
+  max-height: calc(100% - 32px);
+
+  &.is-overlay {
+    z-index: 25;
+  }
+}
+
+.outline-float-enter-active,
+.outline-float-leave-active {
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.outline-float-enter-from,
+.outline-float-leave-to {
+  opacity: 0;
+  transform: translateX(-8px);
 }
 
 .doc-canvas-host {
@@ -1963,16 +2037,16 @@ onBeforeUnmount(() => {
 
 .outline-reopen-btn {
   position: absolute;
-  top: 12px;
+  top: 16px;
   left: 14px;
   z-index: 10;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 9px 0 7px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
   font: inherit;
@@ -1982,7 +2056,7 @@ onBeforeUnmount(() => {
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 
   &:hover {
-    border-color: var(--ds-border-default);
+    border-color: var(--ds-border-strong);
     background: var(--ds-hover-bg);
     color: var(--ds-text-primary);
   }
@@ -1994,6 +2068,11 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   scroll-behavior: smooth;
   padding: 28px clamp(24px, 4vw, 64px) 0;
+  transition: padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.has-outline-clearance {
+    padding-left: 262px;
+  }
 }
 
 .doc-paper {
@@ -2014,8 +2093,85 @@ onBeforeUnmount(() => {
   }
 }
 
+.toolbar-skeleton-bar {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel-elevated);
+  padding: 0 16px;
+  overflow: hidden;
+}
+
+.toolbar-skeleton-rail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 40px;
+}
+
+.toolbar-skeleton-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: var(--ds-border-default);
+  flex-shrink: 0;
+}
+
 .paper-loading {
-  padding: 18px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.skel-meta-cat {
+  width: 92px;
+  height: 24px;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.paper-skel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 6px;
+}
+
+.paper-skel-paragraph {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.paper-skel-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 16px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+}
+
+.paper-skel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 8px;
+}
+
+.paper-skel-li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.paper-skel-bullet {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ds-border-strong);
+  opacity: 0.55;
+  flex-shrink: 0;
 }
 
 .paper-error-state {
@@ -2763,7 +2919,6 @@ onBeforeUnmount(() => {
 
   .back-label,
   .doc-live-title,
-  .topbar-avatar,
   .status-hint {
     display: none;
   }

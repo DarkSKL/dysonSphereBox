@@ -49,7 +49,7 @@ const emit = defineEmits<{
   (event: 'open-link'): void
   (event: 'insert-images'): void
   (event: 'insert-video'): void
-  (event: 'blueprint-action', key: 'file' | 'inline'): void
+  (event: 'insert-blueprint'): void
   (event: 'mod-action', key: 'thunderstore' | 'file'): void
   (event: 'insert-save'): void
   (event: 'source-format', action: SourceFormatAction): void
@@ -90,11 +90,6 @@ const headingOptions = [
   {label: '四级标题  H4', key: 'h4'},
 ]
 
-const blueprintMenuOptions = [
-  {label: '上传蓝图文件 (.txt，最大 512 KiB)', key: 'file'},
-  {label: '直接粘贴蓝图编码', key: 'inline'},
-]
-
 const modMenuOptions = [
   {label: '从模组市场选择 / 粘贴 Thunderstore 链接', key: 'thunderstore'},
   {label: '上传模组压缩包 (.zip，最大 256 MiB)', key: 'file'},
@@ -113,13 +108,8 @@ const unifiedInsertOptions = computed(() => [
   },
   {type: 'divider', key: 'd1'},
   {
-    label: props.hasBlueprint ? '替换蓝图：上传 .txt 文件' : '蓝图：上传 .txt 文件',
-    key: 'blueprint-file',
-    disabled: props.disabled,
-  },
-  {
-    label: props.hasBlueprint ? '替换蓝图：粘贴蓝图编码' : '蓝图：粘贴蓝图编码',
-    key: 'blueprint-inline',
+    label: props.hasBlueprint ? '替换蓝图（盒子库 / 编码 / 本地）' : '插入蓝图（盒子库 / 编码 / 本地）',
+    key: 'blueprint',
     disabled: props.disabled,
   },
   {type: 'divider', key: 'd2'},
@@ -135,7 +125,7 @@ const unifiedInsertOptions = computed(() => [
   },
   {type: 'divider', key: 'd3'},
   {
-    label: props.hasSave ? '替换主存档 (.dsv)' : '插入主存档 (.dsv)',
+    label: props.hasSave ? '替换存档（盒子存档 / 本地 .dsv）' : '插入存档（盒子存档 / 本地 .dsv）',
     key: 'save',
     disabled: props.disabled,
   },
@@ -220,8 +210,7 @@ function isMarkActive(name: string): boolean {
 function handleUnifiedInsert(key: string): void {
   if (key === 'images') emit('insert-images')
   else if (key === 'video') emit('insert-video')
-  else if (key === 'blueprint-file') emit('blueprint-action', 'file')
-  else if (key === 'blueprint-inline') emit('blueprint-action', 'inline')
+  else if (key === 'blueprint') emit('insert-blueprint')
   else if (key === 'mod-thunderstore') emit('mod-action', 'thunderstore')
   else if (key === 'mod-file') emit('mod-action', 'file')
   else if (key === 'save') emit('insert-save')
@@ -436,19 +425,17 @@ function handleUnifiedInsert(key: string): void {
             <span>{{ hasVideo ? '换视频' : '视频' }}</span>
           </button>
 
-          <n-dropdown trigger="click" :options="blueprintMenuOptions" @select="(key) => emit('blueprint-action', key)">
-            <button
-              type="button"
-              class="insert-chip"
-              :class="{'is-bound': hasBlueprint}"
-              :disabled="disabled"
-              title="插入戴森球蓝图文件或编码"
-            >
-              <FileCode2 :size="14" :stroke-width="1.85" />
-              <span>{{ hasBlueprint ? '换蓝图' : '蓝图' }}</span>
-              <ChevronDown :size="11" :stroke-width="2" />
-            </button>
-          </n-dropdown>
+          <button
+            type="button"
+            class="insert-chip"
+            :class="{'is-bound': hasBlueprint}"
+            :disabled="disabled"
+            title="从盒子蓝图库选择、粘贴编码或上传本地蓝图"
+            @click="emit('insert-blueprint')"
+          >
+            <FileCode2 :size="14" :stroke-width="1.85" />
+            <span>{{ hasBlueprint ? '换蓝图' : '蓝图' }}</span>
+          </button>
 
           <n-dropdown trigger="click" :options="modMenuOptions" @select="(key) => emit('mod-action', key)">
             <button
@@ -469,7 +456,7 @@ function handleUnifiedInsert(key: string): void {
             class="insert-chip"
             :class="{'is-bound': hasSave}"
             :disabled="disabled"
-            title="插入或替换戴森球主存档 (.dsv)"
+            title="从盒子存档库或本地选择戴森球主存档 (.dsv)"
             @click="emit('insert-save')"
           >
             <FileArchive :size="14" :stroke-width="1.85" />

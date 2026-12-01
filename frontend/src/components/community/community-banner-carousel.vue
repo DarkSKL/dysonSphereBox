@@ -479,12 +479,12 @@ onBeforeUnmount(() => {
   &.pos-prev {
     z-index: 2;
     transform: translate3d(-30%, 0, -60px) scale(0.84) rotateY(4deg);
-    opacity: 0.62;
-    filter: saturate(0.76) brightness(0.74);
+    opacity: 0.92;
+    filter: saturate(0.86) brightness(0.82);
 
     &:hover {
-      opacity: 0.86;
-      filter: saturate(0.95) brightness(0.9);
+      opacity: 1;
+      filter: saturate(0.98) brightness(0.94);
       transform: translate3d(-29%, 0, -40px) scale(0.865) rotateY(2deg);
     }
   }
@@ -492,12 +492,12 @@ onBeforeUnmount(() => {
   &.pos-next {
     z-index: 2;
     transform: translate3d(30%, 0, -60px) scale(0.84) rotateY(-4deg);
-    opacity: 0.62;
-    filter: saturate(0.76) brightness(0.74);
+    opacity: 0.92;
+    filter: saturate(0.86) brightness(0.82);
 
     &:hover {
-      opacity: 0.86;
-      filter: saturate(0.95) brightness(0.9);
+      opacity: 1;
+      filter: saturate(0.98) brightness(0.94);
       transform: translate3d(29%, 0, -40px) scale(0.865) rotateY(-2deg);
     }
   }
@@ -507,6 +507,12 @@ onBeforeUnmount(() => {
     transform: translate3d(0, 0, -100px) scale(0.76);
     opacity: 0;
     pointer-events: none;
+  }
+
+  // 说明：主图左侧通常为文案预留暗部留白；退到左侧翼展位（pos-prev）时，保持中心变换原点平稳左移并适度推近主体画面，
+  //       避免左翼仅露出暗部留白而显得像未渲染的灰块；切回居中主图时平滑回拉到完整构图且无原点跳变。
+  &.pos-prev .banner-media img {
+    transform: translateX(-34%) scale(1.72);
   }
 
   &.pos-center:hover .banner-media img,
@@ -614,6 +620,12 @@ onBeforeUnmount(() => {
   background:
     linear-gradient(100deg, rgb(4 8 18 / 0.88) 0%, rgb(4 8 18 / 0.56) 48%, rgb(4 8 18 / 0.16) 80%, rgb(4 8 18 / 0.32) 100%),
     linear-gradient(to top, rgb(4 8 18 / 0.44) 0%, transparent 45%);
+  transition: opacity 280ms ease;
+}
+
+// 侧翼预览卡已隐藏文字叠层，同步淡出左侧重压暗遮罩，保证上一张封面与下一张封面亮度观感一致。
+.banner-slide:not(.pos-center):not(.pos-single):not(.pos-pair-active) .banner-scrim {
+  opacity: 0;
 }
 
 .banner-rim {
@@ -944,6 +956,7 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .banner-slide,
+  .banner-scrim,
   .banner-overlay,
   .banner-dot,
   .banner-nav-zone,

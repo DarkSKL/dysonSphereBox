@@ -261,6 +261,20 @@ export function fetchForumPublicationReview(id: string): Promise<forumModels.Pub
 
 export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number; replyId: number} | null>(null)
 export const forumAuthorTarget = shallowRef<{sessionKey: string; authorId: number} | null>(null)
+// 说明：跨路由跳转到社区个人页时传递目标分区与筛选状态，仅在匹配当前已验证会话时消费一次。
+export const forumSelfStudioTarget = shallowRef<{
+  sessionKey: string
+  section?: 'posts' | 'drafts'
+  status?: ForumMyPostFilterStatus
+  force?: boolean
+} | null>(null)
+
+// 说明：记录发帖、编辑、删帖、草稿或封面变更代次，供保活的论坛页与个人页在切换激活时同步刷新缓存。
+export const forumMutationRevision = ref(0)
+
+export function markForumDataMutated(): void {
+  forumMutationRevision.value += 1
+}
 
 export interface PublishForumPostPayload {
   coverJpeg?: string

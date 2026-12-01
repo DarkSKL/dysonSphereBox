@@ -13,15 +13,16 @@ import (
 
 // NewHTTPStandardClient 创建允许跳过证书校验的标准 HTTP 客户端。
 // 职责：统一规避用户网络代理、加速器或拦截软件导致的 x509 unknown authority 错误。
-// 使用：请求 Thunderstore、Gitee 或直接下载远程文件的代码通过该函数创建客户端客户端。
+// 使用：盒子服务器与外部资源访问共用标准传输配置。
 // 边界：跳过证书校验会降低 HTTPS 身份验证强度；调用方仍需负责 HTTP 状态码、文件完整性和业务响应校验。
 func NewHTTPStandardClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	transport.ForceAttemptHTTP2 = true
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 24
 	return &http.Client{
-		Timeout: timeout,
-		Transport: diagnostics.Transport{Base: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			}},
-		},
+		Timeout:   timeout,
+		Transport: diagnostics.Transport{Base: transport},
 	}
 }

@@ -43,6 +43,7 @@ import type {
   ForumDraftBindings,
   ForumModDraft,
   ForumResource,
+  ForumSelectedLocalFile,
 } from '../../types/forum'
 import {
   buildForumPreviewSegments,
@@ -56,6 +57,7 @@ import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import ForumModPickerModal from './forum-mod-picker-modal.vue'
 import {ForumResourceNode} from './forum-resource-node'
+import ForumSavePickerModal from './forum-save-picker-modal.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: string
@@ -81,6 +83,7 @@ const showSourcePreview = ref(true)
 const sourceTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
+const saveModalOpen = ref(false)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
 
@@ -116,11 +119,6 @@ const previewSegments = computed(() => (
     ? buildForumPreviewSegments(props.modelValue || '', props.bindings)
     : []
 ))
-
-const blueprintMenuOptions = [
-  {label: '上传蓝图文件 (.txt，最大 512 KiB)', key: 'file'},
-  {label: '直接粘贴蓝图编码', key: 'inline'},
-]
 
 const modMenuOptions = [
   {label: '从模组市场选择 / 粘贴 Thunderstore 链接', key: 'thunderstore'},
@@ -408,32 +406,12 @@ async function handleInsertVideo(): Promise<void> {
   }
 }
 
-async function handleBlueprintMenu(key: string): Promise<void> {
+function openBlueprintPicker(): void {
   if (props.disabled || props.mode !== 'post') return
-  if (key === 'inline') {
-    blueprintModalOpen.value = true
-    return
-  }
-  try {
-    const result = await selectForumResourceFile('blueprint')
-    if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    removeRemoteResourcesByKind('blueprint')
-    const hadTag = referencedSlots.value.has('blueprint')
-    props.bindings.blueprint = {
-      mode: 'file',
-      name: file.name,
-      file,
-    }
-    if (!hadTag) {
-      insertSlotTag('blueprint')
-    }
-  } catch (error) {
-    message.error(formatErrorMessage(error))
-  }
+  blueprintModalOpen.value = true
 }
 
-function handleConfirmInlineBlueprint(draft: ForumBlueprintDraft): void {
+function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
   removeRemoteResourcesByKind('blueprint')
   const hadTag = referencedSlots.value.has('blueprint')
   props.bindings.blueprint = draft
@@ -476,20 +454,17 @@ function handleConfirmThunderstoreMod(draft: ForumModDraft): void {
   }
 }
 
-async function handleInsertSave(): Promise<void> {
+function openSavePicker(): void {
   if (props.disabled || props.mode !== 'post') return
-  try {
-    const result = await selectForumResourceFile('save')
-    if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    removeRemoteResourcesByKind('save')
-    const hadTag = referencedSlots.value.has('save')
-    props.bindings.save = file
-    if (!hadTag) {
-      insertSlotTag('save')
-    }
-  } catch (error) {
-    message.error(formatErrorMessage(error))
+  saveModalOpen.value = true
+}
+
+function handleConfirmSave(file: ForumSelectedLocalFile): void {
+  removeRemoteResourcesByKind('save')
+  const hadTag = referencedSlots.value.has('save')
+  props.bindings.save = file
+  if (!hadTag) {
+    insertSlotTag('save')
   }
 }
 
@@ -595,12 +570,10 @@ const visibleTrayItems = computed(() => (
             <span>{{ hasVideo ? '替换视频' : '视频' }}</span>
           </button>
 
-          <n-dropdown trigger="click" :options="blueprintMenuOptions" @select="handleBlueprintMenu">
-            <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled">
-              <FileCode2 :size="14" />
-              <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
-            </button>
-          </n-dropdown>
+          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled" @click="openBlueprintPicker">
+            <FileCode2 :size="14" />
+            <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
+          </button>
 
           <n-dropdown trigger="click" :options="modMenuOptions" @select="handleModMenu">
             <button type="button" class="tool-insert-btn" :class="{'is-bound': hasMod}" :disabled="disabled">
@@ -609,7 +582,7 @@ const visibleTrayItems = computed(() => (
             </button>
           </n-dropdown>
 
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasSave}" :disabled="disabled" @click="handleInsertSave">
+          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasSave}" :disabled="disabled" @click="openSavePicker">
             <FileArchive :size="14" />
             <span>{{ hasSave ? '替换存档' : '存档' }}</span>
           </button>
@@ -710,7 +683,8 @@ const visibleTrayItems = computed(() => (
       </div>
     </div>
 
-    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="bindings.blueprint" @confirm="handleConfirmInlineBlueprint" />
+    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="bindings.blueprint" @confirm="handleConfirmBlueprint" />
+    <ForumSavePickerModal v-model:show="saveModalOpen" :initial="bindings.save" @confirm="handleConfirmSave" />
     <ForumModPickerModal v-model:show="modModalOpen" :initial="bindings.mod" @confirm="handleConfirmThunderstoreMod" />
 
     <n-modal v-model:show="linkModalOpen" preset="card" title="设置链接" style="width: min(90vw, 440px);">

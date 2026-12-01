@@ -41,8 +41,8 @@ const (
 var (
 	// CategoriesAPI 职责：查询论坛启用分类列表（5 分钟视图缓存）；使用：QueryCategories；边界：Force 可跳过缓存。
 	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 5*time.Minute, false)
-	// PostsAPI 职责：分页查询可见帖子列表（30 秒视图缓存）；使用：QueryPosts；边界：发布、编辑、删帖、发回复后按规则失效。
-	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 30*time.Second, true,
+	// PostsAPI 职责：分页查询可见帖子列表（2 分钟视图缓存）；使用：QueryPosts；边界：发布、编辑、删帖、发回复后按规则失效。
+	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 2*time.Minute, true,
 		api.CacheSource{API: PublishPostID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
@@ -56,8 +56,8 @@ var (
 	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 0, true,
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true})
-	// AuthorProfileAPI 职责：读取指定作者公开档案与统计（30 秒视图缓存）；使用：QueryAuthorProfile；边界：发帖、编辑、删帖、回复及更新封面后失效。
-	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 30*time.Second, false,
+	// AuthorProfileAPI 职责：读取指定作者公开档案与统计（2 分钟视图缓存）；使用：QueryAuthorProfile；边界：发帖、编辑、删帖、回复及更新封面后失效。
+	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 2*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},

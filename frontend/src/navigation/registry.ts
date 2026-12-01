@@ -8,6 +8,7 @@ import {
   IconMessage2,
   IconMessages,
   IconNetwork,
+  IconUser,
 } from '@tabler/icons-vue'
 import FeedbackNebulaIcon from './feedback-nebula-icon.vue'
 import {gameNavigationIcons} from './game-icons'
@@ -71,11 +72,12 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'multiplayer', label: '联机', to: '/community/multiplayer', icon: IconNetwork, requiresAuth: true },
       { key: 'forum', label: '论坛', to: '/community/forum', icon: IconMessage2, requiresAuth: true },
       { key: 'feedback', label: '反馈星系', to: '/community/feedback', icon: FeedbackNebulaIcon, requiresAuth: true },
+      { key: 'profile', label: '个人', to: '/community/profile', icon: IconUser, requiresAuth: true },
     ],
   },
 ]
 
-/** 根据实际匹配到的路由查找工作区，供侧栏和正文过渡共用。 */
+/** 根据实际匹配到的路由查找工作区，供侧栏和路由缓存共用。 */
 export function findWorkspace(route: RouteLocationNormalizedLoaded): WorkspaceNavigationDefinition | undefined {
   return workspaceNavigationRegistry.find((workspace) => route.matched.some(({ path }) => (
     path === workspace.to || path.startsWith(`${workspace.to}/`)

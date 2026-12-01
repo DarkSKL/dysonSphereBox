@@ -14,8 +14,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"strconv"
 	"strings"
 
+	boxAPI "DysonSphereBox/apiDefinition"
 	api "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/helper/system/account"
@@ -74,7 +76,7 @@ func UploadMyBanner(ctx context.Context, sessionKey, fileName, contentBase64 str
 		return api.AuthorBannerResult{}, failure("requestFailed", "封装封面上传请求失败")
 	}
 
-	result, err := request.Do[api.AuthorBannerResult](ctx, account.ServerRequests(), api.UploadMyBannerAPI, request.Input{
+	result, err := mutateMyBanner(ctx, api.UploadMyBannerAPI, request.Input{
 		SessionKey:  sessionKey,
 		Body:        &body,
 		ContentType: writer.FormDataContentType(),
@@ -93,7 +95,30 @@ func UploadMyBanner(ctx context.Context, sessionKey, fileName, contentBase64 str
 // 使用：ForumService.DeleteMyBanner 在用户点击「恢复默认封面」后调用。
 // 边界：服务端支持幂等重复删除；返回结果中 Banner 为空串。
 func DeleteMyBanner(ctx context.Context, sessionKey string) (api.AuthorBannerResult, error) {
-	return DoJSON[api.AuthorBannerResult](ctx, api.DeleteMyBannerAPI, request.Input{SessionKey: sessionKey})
+	result, err := mutateMyBanner(ctx, api.DeleteMyBannerAPI, request.Input{SessionKey: sessionKey})
+	if err != nil {
+		return result, forumRequestFailure(api.DeleteMyBannerAPI, err)
+	}
+	return result, nil
+}
+
+// mutateMyBanner 职责：提交封面写入并清除该作者的旧图片；使用：上传和删除；边界：失效目标使用请求开始时的服务器和账号。
+func mutateMyBanner(ctx context.Context, desc *boxAPI.ApiDesc, input request.Input) (api.AuthorBannerResult, error) {
+	adapter := account.ServerRequests()
+	session, err := adapter.Capture(desc, input.SessionKey)
+	if err != nil {
+		return api.AuthorBannerResult{}, err
+	}
+	input.Session = &session
+	result, err := request.Do[api.AuthorBannerResult](ctx, adapter, desc, input)
+	if err == nil {
+		id, parseErr := strconv.ParseUint(session.Subject, 10, 64)
+		if parseErr == nil && id > 0 {
+			media := remoteMedia{kind: authorBannerKind, id: id}
+			sharedMediaCache().Invalidate(media.cacheKey(session).Server, authorBannerKind, id)
+		}
+	}
+	return result, err
 }
 
 // validateProfileBannerImage 检测封面图片的真实格式与像素尺寸上限。

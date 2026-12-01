@@ -5,21 +5,15 @@ package forum
 // 边界：不向前端暴露 x-token；本地预览仅允许访问经由本应用文件对话框登记的令牌路径。
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	api "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
-	"DysonSphereBox/helper/system/account"
 )
 
 // 媒体中间件拦截路径前缀与本地预览登记表容量上限。
@@ -45,6 +39,15 @@ type localPreviewEntry struct {
 	contentType string
 	// name 职责：文件展示名；使用：ServeContent 辅助；边界：基名。
 	name string
+}
+
+// localPreviewWriter 职责：固定本地预览的禁止缓存策略；使用：ServeContent；边界：保留原有 Range 响应。
+type localPreviewWriter struct{ http.ResponseWriter }
+
+// WriteHeader 职责：在响应提交时重设缓存策略；使用：ServeContent 的成功及错误分支；边界：原状态码不变。
+func (writer localPreviewWriter) WriteHeader(status int) {
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.ResponseWriter.WriteHeader(status)
 }
 
 // localPreviewRegistry 维护编辑器待上传媒体的受控本地预览令牌映射。
@@ -124,141 +127,14 @@ func RevokeLocalPreviews(tokens []string) {
 func MediaProxyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		switch {
-		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix):
+		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix), strings.HasPrefix(req.URL.Path, authorBannerPrefix):
 			serveRemoteMedia(writer, req)
-		case strings.HasPrefix(req.URL.Path, authorBannerPrefix):
-			serveAuthorBanner(writer, req)
 		case strings.HasPrefix(req.URL.Path, localPreviewPrefix):
 			serveLocalPreview(writer, req)
 		default:
 			next.ServeHTTP(writer, req)
 		}
 	})
-}
-
-// serveRemoteMedia 通过当前已验证账号会话向应用服务器转发图片/MP4 读取与 Range 请求。
-// 逻辑流：1. 解析资源 ID 与会话代次 => 2. 捕获已验证会话 => 3. 转发 Range 头并流式读取 => 4. 接纳鉴权副作用并回写响应头与内容。
-func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	rawID := strings.TrimPrefix(req.URL.Path, remoteMediaPrefix)
-	id, err := strconv.ParseUint(rawID, 10, 64)
-	if err != nil || id == 0 {
-		http.NotFound(writer, req)
-		return
-	}
-
-	desc := api.MediaAPI
-	if req.Method == http.MethodHead {
-		desc = api.MediaHeadAPI
-	}
-	adapter := account.ServerRequests()
-	session, err := adapter.Capture(desc, "")
-	if err != nil {
-		writer.Header().Set("Cache-Control", "no-store")
-		http.Error(writer, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if rawGen := strings.TrimSpace(req.URL.Query().Get("g")); rawGen != "" {
-		if expectedGen, parseErr := strconv.ParseUint(rawGen, 10, 64); parseErr != nil || expectedGen != session.Generation {
-			writer.Header().Set("Cache-Control", "no-store")
-			http.Error(writer, "stale session", http.StatusUnauthorized)
-			return
-		}
-	}
-
-	input, err := IDInput("", uint(id))
-	if err != nil {
-		http.NotFound(writer, req)
-		return
-	}
-	input.Session, input.Range, input.IfRange = &session, req.Header.Get("Range"), req.Header.Get("If-Range")
-	started := false
-	err = request.Stream(req.Context(), adapter, desc, input, func(_ context.Context, resp *http.Response) error {
-		started = true
-		return writeMedia(writer, req.Method, resp)
-	})
-	if err != nil && !started {
-		status := mediaErrorStatus(err)
-		writer.Header().Set("Cache-Control", "no-store")
-		http.Error(writer, http.StatusText(status), status)
-	}
-}
-
-// serveAuthorBanner 通过当前已验证账号会话代理读取指定作者的个人主页封面图片。
-// 职责：将前端 /__dsbox/forum/author-banner/{authorId}?v=...&g=... 转发至服务端 GET /client/forum/authors/:id/banner。
-// 使用：MediaProxyMiddleware 拦截 authorBannerPrefix 时调用。
-// 边界：仅接受 GET 与 HEAD，自动附加 x-token 并透传可选版本号 v 与 Range 头；服务端返回 JSON notFound 时映射为 HTTP 404。
-// 逻辑流：1. 解析作者 ID 与会话代次 => 2. 捕获已验证会话 => 3. 转发可选 v 参数与 Range 头 => 4. 流式回写二进制图片或状态码。
-func serveAuthorBanner(writer http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	rawID := strings.TrimPrefix(req.URL.Path, authorBannerPrefix)
-	id, err := strconv.ParseUint(rawID, 10, 64)
-	if err != nil || id == 0 {
-		http.NotFound(writer, req)
-		return
-	}
-
-	desc := api.AuthorBannerAPI
-	if req.Method == http.MethodHead {
-		desc = api.AuthorBannerHeadAPI
-	}
-	adapter := account.ServerRequests()
-	session, err := adapter.Capture(desc, "")
-	if err != nil {
-		writer.Header().Set("Cache-Control", "no-store")
-		http.Error(writer, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if rawGen := strings.TrimSpace(req.URL.Query().Get("g")); rawGen != "" {
-		if expectedGen, parseErr := strconv.ParseUint(rawGen, 10, 64); parseErr != nil || expectedGen != session.Generation {
-			writer.Header().Set("Cache-Control", "no-store")
-			http.Error(writer, "stale session", http.StatusUnauthorized)
-			return
-		}
-	}
-
-	input, err := IDInput("", uint(id))
-	if err != nil {
-		http.NotFound(writer, req)
-		return
-	}
-	if version := strings.TrimSpace(req.URL.Query().Get("v")); version != "" {
-		input.Query = url.Values{"v": {version}}
-	}
-	input.Session, input.Range, input.IfRange = &session, req.Header.Get("Range"), req.Header.Get("If-Range")
-	started := false
-	err = request.Stream(req.Context(), adapter, desc, input, func(_ context.Context, resp *http.Response) error {
-		started = true
-		return writeMedia(writer, req.Method, resp)
-	})
-	if err != nil && !started {
-		status := mediaErrorStatus(err)
-		writer.Header().Set("Cache-Control", "no-store")
-		http.Error(writer, http.StatusText(status), status)
-	}
-}
-
-// writeMedia 仅向 WebView 透传媒体允许的响应头和正文，HEAD 只写响应头。
-func writeMedia(writer http.ResponseWriter, method string, resp *http.Response) error {
-	for _, header := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition"} {
-		if value := resp.Header.Get(header); value != "" {
-			writer.Header().Set(header, value)
-		}
-	}
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	writer.WriteHeader(resp.StatusCode)
-	if method != http.MethodHead {
-		_, err := io.Copy(writer, resp.Body)
-		return err
-	}
-	return nil
 }
 
 // mediaErrorStatus 将请求失败映射为 WebView 可处理的本地媒体响应状态。
@@ -278,6 +154,7 @@ func mediaErrorStatus(err error) int {
 
 // serveLocalPreview 使用 http.ServeContent 提供编辑器本地选中图片或 MP4 的预览（原生支持 Range）。
 func serveLocalPreview(writer http.ResponseWriter, req *http.Request) {
+	writer.Header().Set("Cache-Control", "no-store")
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -298,7 +175,6 @@ func serveLocalPreview(writer http.ResponseWriter, req *http.Request) {
 	defer file.Close()
 
 	writer.Header().Set("Content-Type", entry.contentType)
-	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(writer, req, entry.name, time.Time{}, file)
+	http.ServeContent(localPreviewWriter{writer}, req, entry.name, time.Time{}, file)
 }

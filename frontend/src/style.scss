@@ -152,6 +152,15 @@
   --ds-folder-ring-b: #ecc35a;
   --ds-folder-ring-c: #f5e7c4;
   --ds-folder-glow: 0 1px 6px rgb(176 122 28 / 0.08);
+
+  // 骨架屏阶梯：日间延续无彩色中性灰阶，亮扫微光保持克制不刺眼；on-dark 用于深色轮播/封面叠加层
+  --ds-skel-base: rgb(0 0 0 / 0.072);
+  --ds-skel-soft: rgb(0 0 0 / 0.044);
+  --ds-skel-strong: rgb(0 0 0 / 0.115);
+  --ds-skel-shine: rgb(255 255 255 / 0.56);
+  --ds-skel-on-dark-base: rgb(255 255 255 / 0.14);
+  --ds-skel-on-dark-soft: rgb(255 255 255 / 0.085);
+  --ds-skel-on-dark-shine: rgb(255 255 255 / 0.24);
 }
 
 :root[data-theme='dark'] {
@@ -246,6 +255,15 @@
   --ds-folder-ring-b: #ffe49a;
   --ds-folder-ring-c: #5a3a10;
   --ds-folder-glow: 0 0 14px rgb(255 193 90 / 0.1);
+
+  // 夜间骨架屏阶梯：深空冷灰蓝层级与轻度冷青扫光，自然融入 #0a0f1a 面板与深黑舞台
+  --ds-skel-base: rgb(148 176 228 / 0.115);
+  --ds-skel-soft: rgb(148 176 228 / 0.068);
+  --ds-skel-strong: rgb(148 176 228 / 0.175);
+  --ds-skel-shine: rgb(150 212 255 / 0.16);
+  --ds-skel-on-dark-base: rgb(186 216 255 / 0.14);
+  --ds-skel-on-dark-soft: rgb(186 216 255 / 0.08);
+  --ds-skel-on-dark-shine: rgb(76 194 255 / 0.22);
 }
 
 // =============== 页面布局 Token ===============
@@ -317,6 +335,88 @@
 @media (prefers-reduced-motion: reduce) {
   .ds-bracket::after,
   .ds-bracket-hover::after { transition: none; animation: none; }
+}
+
+// =============== 实景骨架屏原语 ===============
+// 说明：统一社区及各功能区的结构化骨架块底色与 GPU 合成扫光，确保与真实组件的圆角、层级和日夜主题一致。
+// 使用：在严格复刻真实组件 DOM 结构的骨架容器中组合 .ds-skel 及层次修饰类（-soft / -strong / -on-dark / -circle / -round / -pill / -inline）。
+// 边界：减少动态偏好或关闭页面动画时隐藏扫光伪元素，仅保留静态层次底块，避免截断光带残留。
+.ds-skel {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-radius: 3px;
+  background: var(--ds-skel-base);
+  --ds-skel-active-shine: var(--ds-skel-shine);
+}
+
+.ds-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ds-skel-active-shine) 50%,
+    transparent 100%
+  );
+  animation: ds-skel-sweep 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+.ds-skel-inline {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.ds-skel-soft {
+  background: var(--ds-skel-soft);
+}
+
+.ds-skel-strong {
+  background: var(--ds-skel-strong);
+}
+
+.ds-skel-on-dark {
+  background: var(--ds-skel-on-dark-base);
+  --ds-skel-active-shine: var(--ds-skel-on-dark-shine);
+}
+
+.ds-skel-on-dark-soft {
+  background: var(--ds-skel-on-dark-soft);
+  --ds-skel-active-shine: var(--ds-skel-on-dark-shine);
+}
+
+.ds-skel-round {
+  border-radius: 4px;
+}
+
+.ds-skel-circle {
+  border-radius: 50%;
+}
+
+.ds-skel-pill {
+  border-radius: 999px;
+}
+
+@keyframes ds-skel-sweep {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .ds-skel::after {
+  display: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-skel::after {
+    display: none;
+    animation: none;
+  }
 }
 
 html,

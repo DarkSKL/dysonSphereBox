@@ -2,6 +2,7 @@
 import {ArrowRight, Camera, Eye, EyeOff, LockKeyhole, LogOut, Mail, PencilLine, Phone, RefreshCw, UserRound, X} from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
+import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import {
   accountIsAuthenticated,
   accountLastError,
@@ -64,6 +65,9 @@ type ProfileKey = typeof profileKeys[number]
 const profileDraft = reactive<Record<ProfileKey, string>>({nickName: '', email: '', phone: ''})
 const avatarFileField = ref<HTMLInputElement | null>(null)
 const avatarUploadError = ref('')
+const avatarCropperOpen = ref(false)
+const pendingAvatarFile = ref<File | null>(null)
+const acceptedAvatarTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 const isUploadingAvatar = accountAvatarUploading
 const avatarFailed = ref(false)
 const isLoadingUser = ref(false)
@@ -75,7 +79,11 @@ const avatarSource = computed(() => (
 watch(avatarSource, () => { avatarFailed.value = false })
 // 会话在编辑资料时失效（401、切换服务器），回到登录表单
 watch(isAuthenticated, (authenticated) => {
-  if (!authenticated) avatarUploadError.value = ''
+  if (!authenticated) {
+    avatarUploadError.value = ''
+    avatarCropperOpen.value = false
+    pendingAvatarFile.value = null
+  }
   if (!authenticated && (mode.value === 'editProfile' || mode.value === 'changePassword')) {
     mode.value = 'login'
     password.value = ''
@@ -173,7 +181,7 @@ const handleCircuitEnd = (event: AnimationEvent, trace: CircuitTrace): void => {
 // =============== 弹窗生命周期 ===============
 // 说明：管理 Escape 关闭、验证码加载、首个输入框聚焦和页面滚动锁定。
 const handleKeydown = (event: KeyboardEvent): void => {
-  if (props.open && event.key === 'Escape') {
+  if (props.open && event.key === 'Escape' && !avatarCropperOpen.value) {
     emit('close')
   }
 }
@@ -182,6 +190,10 @@ watch(
   () => props.open,
   async (open) => {
     document.body.classList.toggle('account-modal-open', open)
+    if (!open && !isUploadingAvatar.value) {
+      avatarCropperOpen.value = false
+      pendingAvatarFile.value = null
+    }
     if (open) {
       // 启动引导可能因后端尚未初始化而超时；打开账号入口时重新启动一次，随后由会话状态决定展示登录或资料。
       if (!accountSessionReady.value) void bootstrapAccountSession()
@@ -400,21 +412,34 @@ const startEditProfile = (): void => {
   mode.value = 'editProfile'
 }
 
-// 选图后立即上传；不使用本地预览覆盖已保存头像，失败可再次选择同一图片重试。
+// 选图后先进入 1:1 裁剪弹窗确认再上传；失败保留当前已保存头像，可重新选图或重试。
 const changeAvatar = (): void => {
   if (isSubmitting.value || isUploadingAvatar.value) return
   avatarFileField.value?.click()
 }
 
-const uploadSelectedAvatar = async (event: Event): Promise<void> => {
+const selectAvatarForCrop = (event: Event): void => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file || isSubmitting.value || isUploadingAvatar.value) return
+  if (!acceptedAvatarTypes.includes(file.type)) {
+    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的图片。')
+    return
+  }
+  avatarUploadError.value = ''
+  pendingAvatarFile.value = file
+  avatarCropperOpen.value = true
+}
+
+const uploadCroppedAvatar = async (file: File): Promise<void> => {
+  if (isSubmitting.value || isUploadingAvatar.value) return
   avatarUploadError.value = ''
   try {
     await uploadAccountAvatar(file)
     avatarFailed.value = false
+    avatarCropperOpen.value = false
+    pendingAvatarFile.value = null
     message.success('头像已上传并保存。')
   } catch (error) {
     avatarUploadError.value = `头像上传失败：${error instanceof Error ? error.message : String(error)} 可重新选择图片重试。`
@@ -588,16 +613,16 @@ const signOut = async (): Promise<void> => {
 
               <!-- ~ 编辑资料：只提交变化字段；联系方式留空可清除，昵称必填 -->
               <form v-else-if="mode === 'editProfile'" class="account-form account-profile-form" @submit.prevent="saveProfile">
-                <!-- ~ 头像更换：点击头像选图即上传并保存；上传中禁用重复操作，失败保留原头像并提示重试 -->
+                <!-- ~ 头像更换：点击头像选图后进入 1:1 裁剪弹窗确认上传；上传中禁用重复操作，失败保留原头像并提示重试 -->
                 <div class="account-avatar-editor">
-                  <input ref="avatarFileField" type="file" accept="image/jpeg,image/png,image/webp" hidden :disabled="isSubmitting || isUploadingAvatar" @change="uploadSelectedAvatar" />
-                  <button type="button" class="account-avatar account-avatar-edit" aria-label="选择图片上传头像" title="点击更换头像" :aria-busy="isUploadingAvatar" :disabled="isSubmitting || isUploadingAvatar" @click="changeAvatar">
+                  <input ref="avatarFileField" type="file" :accept="acceptedAvatarTypes.join(',')" hidden :disabled="isSubmitting || isUploadingAvatar" @change="selectAvatarForCrop" />
+                  <button type="button" class="account-avatar account-avatar-edit" aria-label="选择图片裁剪并上传头像" title="点击选择并裁剪头像" :aria-busy="isUploadingAvatar" :disabled="isSubmitting || isUploadingAvatar" @click="changeAvatar">
                     <img v-if="avatarSource && !avatarFailed" :src="avatarSource" alt="" referrerpolicy="no-referrer" @error="avatarFailed = true" />
                     <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
                     <span class="account-avatar-edit-hint"><Camera :size="13" /></span>
                   </button>
                   <div class="account-avatar-editor-copy">
-                    <p aria-live="polite" :role="avatarUploadError ? 'alert' : undefined">{{ isUploadingAvatar ? '正在上传，成功后自动保存；可以关闭窗口。' : avatarUploadError || (avatarFailed ? '头像图片加载失败，可点击头像重新上传' : '点击头像上传，选择后立即保存。JPEG / PNG / WebP，最大 2 MiB。') }}</p>
+                    <p aria-live="polite" :role="avatarUploadError ? 'alert' : undefined">{{ isUploadingAvatar ? '正在上传，成功后自动保存；可以关闭窗口。' : avatarUploadError || (avatarFailed ? '头像图片加载失败，可点击头像重新上传' : '点击头像选图并支持 1:1 裁剪，确认后自动保存。') }}</p>
                   </div>
                 </div>
                 <label class="account-field">
@@ -710,6 +735,14 @@ const signOut = async (): Promise<void> => {
       </section>
     </div>
   </Transition>
+
+  <AvatarCropperModal
+    v-model:show="avatarCropperOpen"
+    :file="pendingAvatarFile"
+    :uploading="isUploadingAvatar"
+    @reselect="pendingAvatarFile = $event"
+    @confirm="uploadCroppedAvatar"
+  />
 </template>
 
 <style scoped lang="scss">

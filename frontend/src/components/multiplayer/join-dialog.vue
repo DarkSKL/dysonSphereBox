@@ -4,7 +4,6 @@ import {computed, ref, watch} from 'vue'
 import type {RoomResolveResult} from '../../types/multiplayer'
 import {portText} from '../../utils/multiplayer'
 import MultiplayerAvatar from './avatar.vue'
-import OrbitalLoader from '../common/orbital-loader.vue'
 
 // =============== 加入房间对话框 ===============
 // 说明：父页面保存目标并执行 resolve/join；改目标立即清除旧预览，密码仅存在于此表单。
@@ -46,8 +45,38 @@ function close(): void { if (!props.joining) emit('update:show', false) }
       <p v-if="!online" class="offline-hint">连接大厅后即可查找和加入房间。</p>
 
       <!-- ~ 房间确认：展示房主、人数和密码要求，加入前明确网络地址共享 -->
-      <div v-if="mode === 'room' && resolving && !resolved" class="preview-loading"><n-skeleton text :repeat="3" /><OrbitalLoader size="xs" inline label="正在读取房间信息…" /></div>
-      <div v-if="resolved" class="room-preview" aria-live="polite">
+      <div v-if="resolving && !resolved" class="room-preview is-skeleton" role="status" aria-label="正在读取房间信息">
+        <span class="preview-label">房间信息</span>
+        <span class="preview-title-skel ds-skel ds-skel-strong" aria-hidden="true" />
+        <dl aria-hidden="true">
+          <div>
+            <dt>房主</dt>
+            <dd>
+              <span class="preview-avatar ds-skel ds-skel-round" />
+              <span class="ds-skel" style="width: 84px; height: 13px;" />
+            </dd>
+          </div>
+          <div>
+            <dt>成员</dt>
+            <dd>
+              <span class="ds-skel ds-skel-circle" style="width: 14px; height: 14px;" />
+              <span class="ds-skel" style="width: 44px; height: 13px;" />
+            </dd>
+          </div>
+          <div>
+            <dt>游戏端口</dt>
+            <dd>
+              <span class="ds-skel ds-skel-soft" style="width: 112px; height: 12px;" />
+            </dd>
+          </div>
+        </dl>
+        <span class="preview-hint-skel ds-skel ds-skel-soft" aria-hidden="true" />
+        <div class="dialog-actions">
+          <n-button :disabled="joining" @click="close">取消</n-button>
+          <span class="preview-cta-skel ds-skel ds-skel-round" aria-hidden="true" />
+        </div>
+      </div>
+      <div v-else-if="resolved" class="room-preview" aria-live="polite">
         <span class="preview-label">房间信息</span><h3>{{ resolved.room.name }}</h3>
         <dl>
           <!-- * 预览与大厅使用同一摘要头像，失败不阻塞加入操作。 -->
@@ -81,8 +110,10 @@ label { display: flex; gap: 6px; align-items: center; font-size: 12px; color: va
 .hint { margin: 12px 0 0; color: var(--ds-text-secondary); font-size: 12px; line-height: 1.8; }
 .invite-form .hint { margin-top: 4px; }
 .offline-hint { margin: 14px 0 0; color: var(--ds-warning); font-size: 12px; }
-.preview-loading { display: flex; flex-direction: column; gap: 12px; color: var(--ds-text-secondary); font-size: 12px; }
 .room-preview { margin-top: 4px; }
+.preview-title-skel { width: 66%; height: 22px; margin: 6px 0 16px; }
+.preview-hint-skel { width: 84%; height: 12px; margin-top: 14px; }
+.preview-cta-skel { width: 102px; height: 34px; border: 1px solid var(--ds-border-subtle); }
 .invite-form + .room-preview, .offline-hint + .room-preview { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--ds-border-default); }
 .preview-label { font-size: 11px; color: var(--ds-text-secondary); }
 h3 { margin: 6px 0 16px; font-size: 18px; overflow-wrap: anywhere; }

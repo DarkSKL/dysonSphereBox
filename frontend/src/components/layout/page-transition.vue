@@ -1,11 +1,6 @@
 <script setup lang="ts">
 import { usePageAnimations } from '../../composables/usePageAnimations';
 
-interface PageTransitionProps {
-  readonly pushDirection?: 'up' | 'down';
-}
-
-defineProps<PageTransitionProps>();
 const { pageAnimationsEnabled } = usePageAnimations();
 
 // =============== 退场期间的交互 ===============
@@ -21,12 +16,14 @@ function restoreInteraction(element: Element): void {
 
 <template>
   <!-- ~ 页面过渡 -->
-  <!-- * 说明：默认先出后进，传入方向时让相邻页面同向移动。 -->
-  <!-- * 交互：用于路由正文和独立子视图，插槽提供单个有独立身份的根节点。 -->
+  <!-- * 说明：统一采用先出后进的失焦淡入淡出过渡。 -->
+  <!-- * 交互：用于路由正文、工作区子导航与独立子视图，插槽提供单个有独立身份的根节点。 -->
+  <!-- * 依赖：依赖 usePageAnimations 提供的全局页面动画开关。 -->
+  <!-- * 边界：关闭页面动画时跳过 CSS 过渡并直接替换视图；退场节点通过 inert 阻止误操作。 -->
   <Transition
     :css="pageAnimationsEnabled"
-    :name="pushDirection ? `ds-page-push-${pushDirection}` : 'ds-page'"
-    :mode="pageAnimationsEnabled && !pushDirection ? 'out-in' : undefined"
+    name="ds-page"
+    :mode="pageAnimationsEnabled ? 'out-in' : undefined"
     @before-leave="suspendInteraction"
     @before-enter="restoreInteraction"
   >
@@ -56,46 +53,19 @@ function restoreInteraction(element: Element): void {
   opacity: 0;
 }
 
-:is(
-  .ds-page-push-up-enter-active, .ds-page-push-up-leave-active,
-  .ds-page-push-down-enter-active, .ds-page-push-down-leave-active
-) {
-  --ds-page-push-duration: 380ms;
-  transition: transform var(--ds-page-push-duration) ease-in-out;
-}
-
-.ds-page-push-up-enter-from,
-.ds-page-push-down-leave-to {
-  transform: translateY(100%);
-}
-
-.ds-page-push-down-enter-from,
-.ds-page-push-up-leave-to {
-  transform: translateY(-100%);
-}
-
 // 关闭开关时清掉仍在播放的页面动画，后续切页由 Vue 直接替换视图。
-.ds-page-animations-off :is(
-  .ds-page-enter-active, .ds-page-leave-active,
-  .ds-page-push-up-enter-active, .ds-page-push-up-leave-active,
-  .ds-page-push-down-enter-active, .ds-page-push-down-leave-active
-) {
+.ds-page-animations-off :is(.ds-page-enter-active, .ds-page-leave-active) {
   opacity: 1;
   filter: none;
-  transform: none;
   transition: none;
 }
 
-.ds-page-animations-off :is(
-  .ds-page-leave-active, .ds-page-push-up-leave-active, .ds-page-push-down-leave-active
-) {
+.ds-page-animations-off .ds-page-leave-active {
   visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ds-page-enter-active,
-  .ds-page-push-up-enter-active,
-  .ds-page-push-down-enter-active {
+  .ds-page-enter-active {
     transition-property: opacity;
   }
 
@@ -108,22 +78,8 @@ function restoreInteraction(element: Element): void {
     filter: none;
   }
 
-  .ds-page-enter-from,
-  .ds-page-push-up-enter-from,
-  .ds-page-push-down-enter-from {
+  .ds-page-enter-from {
     opacity: 0.85;
-    transform: none;
-  }
-
-  .ds-page-push-up-leave-active,
-  .ds-page-push-down-leave-active {
-    visibility: hidden;
-    transition: none;
-  }
-
-  .ds-page-push-up-leave-to,
-  .ds-page-push-down-leave-to {
-    transform: none;
   }
 }
 </style>

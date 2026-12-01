@@ -129,7 +129,12 @@ func acceptAccountResponse(s requestSnapshot, refreshed string, unauthorized, ne
 	previousSubject := sessionMutationState.subject
 	previousPassword := needPasswordLocked()
 	defer func() {
-		if previousSubject != sessionMutationState.subject || previousPassword != needPasswordLocked() {
+		passwordRequired := needPasswordLocked()
+		if previousSubject != "" && !previousPassword && passwordRequired {
+			// 改密门槛生效时立即换代，避免 WebView 继续使用此前的媒体 URL。
+			sessionMutationState.generation++
+		}
+		if previousSubject != sessionMutationState.subject || previousPassword != passwordRequired {
 			signalVerifiedChangeLocked()
 		}
 	}()

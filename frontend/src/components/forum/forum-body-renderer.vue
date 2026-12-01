@@ -122,10 +122,11 @@ function handleMarkdownClick(event: MouseEvent): void {
   :deep(h2),
   :deep(h3),
   :deep(h4) {
-    margin: 16px 0 8px;
+    margin: 18px 0 8px;
     font-weight: 700;
     line-height: 1.4;
     color: var(--ds-text-primary);
+    scroll-margin-top: 72px;
   }
 
   :deep(h1) { font-size: 20px; }

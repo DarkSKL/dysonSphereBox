@@ -58,6 +58,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/community/profile': RouteRecordInfo<
+      '/community/profile',
+      '/community/profile',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/': RouteRecordInfo<
       '/dysonSphere/',
       '/dysonSphere',
@@ -182,6 +189,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/community/multiplayer.vue': {
       routes:
         | '/community/multiplayer'
+      views:
+        | never
+    }
+    'src/pages/community/profile.vue': {
+      routes:
+        | '/community/profile'
       views:
         | never
     }

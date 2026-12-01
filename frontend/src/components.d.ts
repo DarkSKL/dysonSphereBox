@@ -11,9 +11,11 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    CommonAvatarCropperModal: typeof import('./components/common/avatar-cropper-modal.vue')['default']
     CommonOrbitalLoader: typeof import('./components/common/orbital-loader.vue')['default']
     CommunityCommunityBannerCarousel: typeof import('./components/community/community-banner-carousel.vue')['default']
     CommunityCommunityPostCard: typeof import('./components/community/community-post-card.vue')['default']
+    CommunityCommunityPostCardSkeleton: typeof import('./components/community/community-post-card-skeleton.vue')['default']
     DysonSphereBlueprintViewerPanel: typeof import('./components/dysonSphere/blueprint/viewer-panel.vue')['default']
     DysonSphereEncyclopediaAchievementList: typeof import('./components/dysonSphere/encyclopedia/achievement-list.vue')['default']
     DysonSphereEncyclopediaCategoryGrid: typeof import('./components/dysonSphere/encyclopedia/category-grid.vue')['default']
@@ -80,6 +82,10 @@ declare module 'vue' {
     ForumForumBlueprintModal: typeof import('./components/forum/forum-blueprint-modal.vue')['default']
     ForumForumBodyRenderer: typeof import('./components/forum/forum-body-renderer.vue')['default']
     ForumForumCoverPicker: typeof import('./components/forum/forum-cover-picker.vue')['default']
+    ForumForumDetailAuthorCard: typeof import('./components/forum/forum-detail-author-card.vue')['default']
+    ForumForumDetailRecentTabs: typeof import('./components/forum/forum-detail-recent-tabs.vue')['default']
+    ForumForumDetailSidebar: typeof import('./components/forum/forum-detail-sidebar.vue')['default']
+    ForumForumDetailToc: typeof import('./components/forum/forum-detail-toc.vue')['default']
     ForumForumEditor: typeof import('./components/forum/forum-editor.vue')['default']
     ForumForumEditorInspector: typeof import('./components/forum/forum-editor-inspector.vue')['default']
     ForumForumEditorOutline: typeof import('./components/forum/forum-editor-outline.vue')['default']
@@ -89,8 +95,10 @@ declare module 'vue' {
     ForumForumReportModal: typeof import('./components/forum/forum-report-modal.vue')['default']
     ForumForumResourceCard: typeof import('./components/forum/forum-resource-card.vue')['default']
     ForumForumResourceNodeView: typeof import('./components/forum/forum-resource-node-view.vue')['default']
+    ForumForumSavePickerModal: typeof import('./components/forum/forum-save-picker-modal.vue')['default']
     ForumForumSelfStudioFeed: typeof import('./components/forum/forum-self-studio-feed.vue')['default']
     ForumForumStudioChart: typeof import('./components/forum/forum-studio-chart.vue')['default']
+    ForumForumWorkspace: typeof import('./components/forum/forum-workspace.vue')['default']
     LayoutAccountModal: typeof import('./components/layout/account-modal.vue')['default']
     LayoutAnnouncementDetailModal: typeof import('./components/layout/announcement-detail-modal.vue')['default']
     LayoutAnnouncementModal: typeof import('./components/layout/announcement-modal.vue')['default']

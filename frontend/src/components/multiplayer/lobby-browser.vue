@@ -23,6 +23,13 @@ const searchDraft = ref(props.query.keyword)
 watch(() => props.query.keyword, (value) => { searchDraft.value = value })
 const sortOptions = [{label: '最新创建', value: 'createdAt'}, {label: '人数最多', value: 'memberCount'}]
 const pageSizeOptions = [10, 20, 50].map((value) => ({label: `${value} 条/页`, value}))
+const skeletonRows = [
+  {nameWidth: '58%', portWidth: '42%', hostWidth: '76px', fill: '50%', timeWidth: '46px', locked: true},
+  {nameWidth: '72%', portWidth: '34%', hostWidth: '90px', fill: '75%', timeWidth: '46px', locked: false},
+  {nameWidth: '48%', portWidth: '48%', hostWidth: '64px', fill: '25%', timeWidth: '82px', locked: true},
+  {nameWidth: '64%', portWidth: '38%', hostWidth: '82px', fill: '62%', timeWidth: '82px', locked: false},
+  {nameWidth: '54%', portWidth: '44%', hostWidth: '70px', fill: '38%', timeWidth: '82px', locked: false},
+] as const
 const list = computed<RoomSummary[]>(() => {
   if (!props.online || !props.ready) return []
   // 增量事件会把新房间放在前面，按真实创建时间重新整理，保持默认排序稳定。
@@ -90,7 +97,29 @@ function createdText(ms: number): string {
         <span role="columnheader">房间 · 游戏端口</span><span role="columnheader" class="col-host">房主</span><span role="columnheader">人数</span><span role="columnheader" class="col-created">创建时间</span><span role="columnheader" class="col-lock">密码</span><span role="columnheader" class="col-action">操作</span>
       </div>
       <div v-if="loading" class="room-loading" role="status" aria-label="正在读取房间">
-        <div v-for="index in 5" :key="index" class="room-row loading-row"><n-skeleton text :repeat="2" /><n-skeleton class="col-host" text /><n-skeleton width="56px" text /><n-skeleton class="col-created" width="64px" text /><span class="col-lock" /><n-skeleton class="col-action" width="64px" height="28px" /></div>
+        <div v-for="(row, index) in skeletonRows" :key="index" class="room-row loading-row" aria-hidden="true">
+          <div class="room-info">
+            <span class="skel-room-name ds-skel ds-skel-strong" :style="{width: row.nameWidth}" />
+            <span class="skel-room-port ds-skel ds-skel-soft" :style="{width: row.portWidth}" />
+          </div>
+          <span class="col-host host-name">
+            <span class="host-avatar ds-skel ds-skel-round" />
+            <span class="skel-host-name ds-skel" :style="{width: row.hostWidth}" />
+          </span>
+          <div class="occupancy">
+            <span class="skel-occupancy-num ds-skel ds-skel-strong" />
+            <span class="occupancy-track"><i class="skel-occupancy-fill ds-skel" :style="{width: row.fill}" /></span>
+          </div>
+          <span class="col-created created-text">
+            <span class="skel-created ds-skel ds-skel-soft" :style="{width: row.timeWidth}" />
+          </span>
+          <span class="col-lock">
+            <span class="ds-skel ds-skel-soft" :style="{width: row.locked ? '14px' : '12px', height: row.locked ? '15px' : '3px'}" />
+          </span>
+          <span class="col-action">
+            <span class="skel-action-btn ds-skel ds-skel-round" />
+          </span>
+        </div>
       </div>
       <template v-else-if="list.length && !error">
         <div v-for="item in list" :key="item.roomId" class="room-row room-item" role="row" :class="{'is-selected': selected === item.roomId}">
@@ -165,6 +194,13 @@ function createdText(ms: number): string {
 .created-text { color: var(--ds-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .muted { color: var(--ds-text-muted); }
 .room-loading .loading-row { min-height: 64px; padding-block: 12px; border-bottom: 1px solid var(--ds-border-subtle); }
+.skel-room-name { height: 15px; margin-bottom: 6px; }
+.skel-room-port { height: 11px; }
+.skel-host-name { height: 13px; }
+.skel-occupancy-num { width: 46px; height: 15px; }
+.skel-occupancy-fill { border-radius: 0; }
+.skel-created { height: 12px; }
+.skel-action-btn { width: 64px; height: 28px; border: 1px solid var(--ds-border-subtle); }
 .lobby-empty { flex: 1 1 auto; min-height: 360px; padding: 56px 24px 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; border-bottom: 1px solid var(--ds-border-subtle); }
 .lobby-empty h3 { margin: 0; font-size: 18px; font-weight: 700; }
 .lobby-empty p { max-width: 340px; margin: 12px 0 24px; color: var(--ds-text-secondary); font-size: 13px; line-height: 1.8; }

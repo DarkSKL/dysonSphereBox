@@ -7,6 +7,7 @@ package account
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"strconv"
 	"sync"
 
@@ -24,8 +25,8 @@ var needChangePasswordState struct {
 }
 
 // sessionMutationState 职责：串行会话替换与响应副作用，记录登录/退出/切服代次。
-// 使用：SaveToken、请求快照及响应接受检查；边界：静默续期不递增，避免误拒同会话并发请求。
-var sessionMutationState struct {
+// 使用：SaveToken、请求快照及响应接受检查；边界：随机起点隔离重启前后的 WebView 缓存，静默续期保留当前代次。
+var sessionMutationState = struct {
 	sync.Mutex
 	generation uint64
 	// subject 职责：保存服务端验证过的精确ID；使用：公告捕获；边界：不经JS数值转换。
@@ -40,7 +41,7 @@ var sessionMutationState struct {
 	changed chan struct{}
 	// stopping 阻止桌面关闭后重新捕获可信业务作用域。
 	stopping bool
-}
+}{generation: rand.Uint64()}
 
 // sessionUserState 职责：缓存当前已验证账号的用户资料，供统一会话快照直接返回。
 // 使用：登录、获取当前用户和头像上传成功后写入；SessionState 读取；清除会话、切服或 401 时清空。

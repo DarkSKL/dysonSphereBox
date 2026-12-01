@@ -27,6 +27,14 @@ const lockVersion = ref(true)
 const urlInput = ref('')
 const urlVersionOverride = ref('')
 
+const marketSkeletonRows = [
+  {titleWidth: '146px', coordWidth: '210px'},
+  {titleWidth: '118px', coordWidth: '176px'},
+  {titleWidth: '168px', coordWidth: '224px'},
+  {titleWidth: '132px', coordWidth: '192px'},
+  {titleWidth: '152px', coordWidth: '184px'},
+] as const
+
 const parsedUrl = computed(() => parseThunderstoreUrl(urlInput.value))
 
 async function loadMarketPackages(): Promise<void> {
@@ -124,7 +132,20 @@ function confirmSelection(): void {
           </form>
 
           <div v-if="loadError" class="picker-hint is-error">{{ loadError }}</div>
-          <div v-else-if="loading && !packages.length" class="picker-hint">正在读取 Thunderstore 模组列表…</div>
+          <div v-else-if="loading && !packages.length" class="market-list" role="status" aria-label="正在读取模组列表" aria-busy="true">
+            <div v-for="(row, idx) in marketSkeletonRows" :key="idx" class="market-item is-skeleton" aria-hidden="true">
+              <div class="item-icon ds-skel ds-skel-soft" />
+              <div class="item-main">
+                <div class="item-title">
+                  <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '14px'}" />
+                  <span class="ds-skel ds-skel-soft" style="width: 40px; height: 11px;" />
+                </div>
+                <div class="item-coord">
+                  <span class="ds-skel ds-skel-soft" :style="{width: row.coordWidth, height: '12px', marginTop: '3px'}" />
+                </div>
+              </div>
+            </div>
+          </div>
           <div v-else-if="!packages.length" class="picker-hint">没有找到匹配的 Thunderstore 模组。</div>
 
           <div v-else class="market-list">
@@ -244,6 +265,11 @@ function confirmSelection(): void {
   &.is-selected {
     border-color: var(--ds-brand);
     background: var(--ds-active-bg);
+  }
+
+  &.is-skeleton {
+    cursor: default;
+    pointer-events: none;
   }
 }
 
