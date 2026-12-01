@@ -341,6 +341,9 @@ func (s *IndustryPlannerService) ExportPack(id int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !b.Report.Exportable {
+		return "", fmt.Errorf("完整施工方案尚未生成")
+	}
 	if core.GLOBAL.RuntimeContext == nil {
 		return "", fmt.Errorf("请在桌面端导出蓝图包")
 	}
@@ -376,6 +379,9 @@ func (s *IndustryPlannerService) ExportToLibrary(id int64) (string, error) {
 	b, err := s.completed(id)
 	if err != nil {
 		return "", err
+	}
+	if !b.Report.Exportable {
+		return "", fmt.Errorf("完整施工方案尚未生成")
 	}
 	root := (envhelper.Resolver{}).ResolveBlueprintRoot()
 	directory := root.Path

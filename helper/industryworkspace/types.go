@@ -182,6 +182,9 @@ type Report struct {
 	Routes             []industryplan.Route             `json:"routes"`
 	External           []industryplan.External          `json:"external"`
 	Warnings           []string                         `json:"warnings"`
+
+	// ExternalPhotonSupply 职责：展示配方和供电合计的玩家外供总量；使用：工作区结果；边界：非外供模式省略。
+	ExternalPhotonSupply *industryplan.ExternalPhotonSupply `json:"externalPhotonSupply,omitempty"`
 }
 
 // Bundle 由一次获选的全局方案构成，发布后作为不可变快照供预览、导出使用。

@@ -139,6 +139,14 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	if err != nil {
 		return Result{}, err
 	}
+	if req.Dyson.Mode == "external" {
+		defer func() {
+			if err == nil && out.ExternalPhotonSupply == nil {
+				// 未完成分工时也能展示已量化的需求；最终候选采用闭合后的燃料与配方账。
+				out.ExternalPhotonSupply = externalPhotonSupply(req.Dyson, out.Plan, out.External)
+			}
+		}()
+	}
 	if trial, next, use := compareOilCracking(ctx, req, world, base); use {
 		req, base = trial, next
 		defer func() {
@@ -161,7 +169,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		if status != "infeasible" || req.Quant.Scheme.CostWeight.Power != 0 {
 			return blocked, nil
 		}
-		// 戴森球余量是硬条件。先用已有的省电配方选择重算一次，保留玩家指定的配方、外供和分工偏好。
+		// 光子上限是硬条件。先用已有的省电配方选择重算一次，保留玩家指定的配方、外供和分工偏好。
 		alternative := req
 		alternative.Quant.Scheme.CostWeight.Power = energyRecipeWeight
 		plan, solveErr := quant.Solve(ctx, alternative.Quant)
@@ -176,7 +184,11 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		req, base = alternative, plan
 		defer func() {
-			out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过所选戴森球的余量，已按可用供给重新选择配方。")
+			if req.Dyson.Mode == "external" {
+				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过玩家外供上限，已按可用供给重新选择配方。")
+			} else {
+				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过所选戴森球的余量，已按可用供给重新选择配方。")
+			}
 		}()
 	}
 	progress(Progress{Phase: "quant", Completed: 1, Total: 1, WorkTotal: 1 + base.MachineCount, SimpleLayout: simpleLayout(base)})
@@ -326,8 +338,14 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			item := evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, assignment, progress)
 			progress(Progress{Phase: "assign", Completed: inspectedAssignments, Total: len(assignments), PlanetID: assignment.center})
 			if item.Status != "ready" && item.Status != "conditional" || len(item.Planets) == 0 {
-				if rejected.Status == "" || item.Status == "missing_data" && rejected.Status != "missing_data" || item.Status == rejected.Status && item.Score < rejected.Score {
+				switch {
+				case rejected.Status == "", item.Status == "missing_data" && rejected.Status != "missing_data":
 					rejected = item
+				case item.Status == rejected.Status:
+					supply, prior := item.ExternalPhotonSupply, rejected.ExternalPhotonSupply
+					if prior == nil && (supply != nil || item.Score < rejected.Score) || supply != nil && prior != nil && supply.ShortfallPerMinute < prior.ShortfallPerMinute {
+						rejected = item
+					}
 				}
 				continue
 			}

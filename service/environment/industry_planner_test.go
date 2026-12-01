@@ -1,8 +1,11 @@
 package environment
 
 import (
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,3 +126,148 @@ func TestIndustryDesktopSaveSession(t *testing.T) {
 		t.Fatal("关闭存档后仍可读取旧蓝图")
 	}
 }
+
+// TestIndustryDesktopExternalPhotonLimit 职责：通过实际绑定服务核对输入、结果和导出；使用：指定一份可读原版验收档；边界：仅建小样，文件导出写入临时目录。
+func TestIndustryDesktopExternalPhotonLimit(t *testing.T) {
+	sample := os.Getenv("DSP_PHOTON_SAVE")
+	if sample == "" {
+		t.Skip("未指定可读的原版 16.dsv 验收副本")
+	}
+	s := IndustryPlannerService{}
+	t.Cleanup(s.RevokeRead)
+	// 走原生目录选择器确认后的入口，只授权独立验收副本所在目录。
+	files, err := s.useRoot(filepath.Dir(sample), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(files, func(f EnvironmentSaveItem) bool { return filepath.Base(f.RelativePath) == filepath.Base(sample) })
+	if index < 0 {
+		t.Fatal("验收档未进入授权目录清单")
+	}
+	selection, err := s.SelectSave(files[index].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := work.Request{SaveID: selection.SaveID, SnapshotID: selection.SnapshotID}
+	invalid.Planning.Dyson = industryplan.DysonSettings{Mode: "external", ExternalPhotonLimitPerMinute: photonTestLimit(-1)}
+	if _, err := s.Start(invalid); err == nil || !strings.Contains(err.Error(), "非负数") {
+		t.Fatalf("绑定服务接受了负上限：%v", err)
+	}
+	for _, tc := range []struct {
+		name, limitField string
+		limit            *float64
+		required, gap    float64
+		multiple         bool
+		power            string
+		facility         int
+		target           int
+	}{
+		{name: "omitted", required: 1.25},
+		{name: "null", limitField: `,"externalPhotonLimitPerMinute":null`, required: 1.25},
+		{name: "zero", limitField: `,"externalPhotonLimitPerMinute":0`, limit: photonTestLimit(0), required: 1.25, gap: 1.25},
+		{name: "zero-no-demand", limitField: `,"externalPhotonLimitPerMinute":0`, limit: photonTestLimit(0), target: 1101},
+		{name: "lower", limitField: `,"externalPhotonLimitPerMinute":0.75`, limit: photonTestLimit(.75), required: 1.25, gap: .5},
+		{name: "equal", limitField: `,"externalPhotonLimitPerMinute":1.25`, limit: photonTestLimit(1.25), required: 1.25},
+		{name: "higher", limitField: `,"externalPhotonLimitPerMinute":2.5`, limit: photonTestLimit(2.5), required: 1.25},
+		{name: "multiple-equal", limitField: `,"externalPhotonLimitPerMinute":3.75`, limit: photonTestLimit(3.75), required: 3.75, multiple: true},
+		{name: "multiple-short", limitField: `,"externalPhotonLimitPerMinute":2.5`, limit: photonTestLimit(2.5), required: 3.75, gap: 1.25, multiple: true},
+		{name: "fixed-power-short", limitField: `,"externalPhotonLimitPerMinute":1.25`, limit: photonTestLimit(1.25), required: 4.85, gap: 3.6, power: "fixed"},
+		{name: "multiple-fixed-power-short", limitField: `,"externalPhotonLimitPerMinute":3.75`, limit: photonTestLimit(3.75), required: 7.35, gap: 3.6, multiple: true, power: "fixed"},
+		{name: "auto-power-unlimited", required: 4.85, power: "auto", facility: 2210},
+		{name: "auto-power-replaced", limitField: `,"externalPhotonLimitPerMinute":1.25`, limit: photonTestLimit(1.25), required: 1.25, power: "auto", facility: 2203},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			off := false
+			itemID := tc.target
+			if itemID == 0 {
+				itemID = 1122
+			}
+			req := work.Request{SaveID: selection.SaveID, SnapshotID: selection.SnapshotID,
+				Options: work.Options{TechnologyMode: "custom", BeltLevel: 3, InserterLevel: 3},
+				Planning: industryplan.Request{CenterPlanetID: 301, Profile: "low", EnableMining: &off, EnableLogistics: &off,
+					Quant: quant.Request{Targets: []quant.Target{{ItemID: itemID, RatePerMinute: 1.25}},
+						Settings: quant.Settings{MineralizeList: map[string]bool{"临界光子": true}}},
+				},
+			}
+			if err := json.Unmarshal([]byte(`{"mode":"external"`+tc.limitField+`}`), &req.Planning.Dyson); err != nil {
+				t.Fatal(err)
+			}
+			if tc.multiple {
+				req.Planning.TargetPlanetIDs = []int64{301, 204}
+				req.Planning.Quant.Targets = append(req.Planning.Quant.Targets, quant.Target{ItemID: 1122, RatePerMinute: 2.5})
+			}
+			if tc.power != "" {
+				req.Options.Power, req.Options.Fuel = true, true
+				req.Planning.Energy = industryplan.EnergySettings{Default: industryplan.EnergyChoice{Mode: tc.power, FacilityID: 2210}, AllowedFacilityIDs: []int{2210, 2203}}
+				req.Planning.Quant.Settings.MineralizeList["湮灭约束球"] = true
+				req.Planning.Quant.Settings.MineralizeList["钛合金"] = true
+			}
+			task, err := s.Start(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(40 * time.Second)
+			for task.State != "ready" && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+				task, err = s.GetTask(task.ID)
+				if err != nil || task.State != "running" && task.State != "ready" {
+					t.Fatalf("任务未生成报告：%+v %v", task, err)
+				}
+			}
+			report, err := s.GetReport(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			supply := report.ExternalPhotonSupply
+			if supply == nil || math.Abs(supply.RequiredPerMinute-tc.required) > 1e-9 || math.Abs(supply.ShortfallPerMinute-tc.gap) > 1e-9 ||
+				(supply.LimitPerMinute == nil) != (tc.limit == nil) || tc.limit != nil && *supply.LimitPerMinute != *tc.limit {
+				t.Fatalf("外供收支不符：%+v", supply)
+			}
+			wireReport, err := json.Marshal(supply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s exportable=%v 光子=%s 星数=%d", report.Status, report.Exportable, wireReport, len(report.Planets))
+			if tc.gap > 0 {
+				if report.Status != "infeasible" || report.Exportable {
+					t.Fatalf("超额方案不应可导出：%+v", report)
+				}
+				for _, export := range []func(int64) (string, error){s.ExportPack, s.ExportToLibrary} {
+					if path, err := export(task.ID); path != "" || err == nil || !strings.Contains(err.Error(), "完整施工方案尚未生成") {
+						t.Fatalf("导出未在打开对话框前拒绝：%q %v", path, err)
+					}
+				}
+				return
+			}
+			if report.Status != "conditional" || !report.Exportable {
+				t.Fatalf("玩家来料条件应可核验导出：%s %v %v", report.Status, report.Warnings, report.Issues)
+			}
+			declared := 0.0
+			for _, input := range report.External {
+				if input.ItemID == 1208 && input.Kind == "declared-input" {
+					declared += input.RatePerMinute
+				}
+			}
+			if math.Abs(declared-tc.required) > 1e-9 {
+				t.Fatalf("两处外供声明形成了错误的实际来料：%g，预期 %g", declared, tc.required)
+			}
+			if tc.multiple && (len(report.Planets) != 2 || !slices.ContainsFunc(report.Routes, func(route industryplan.Route) bool { return route.Interstellar })) {
+				t.Fatalf("多星用例未覆盖内部中转：星球 %d，路线 %+v", len(report.Planets), report.Routes)
+			}
+			if tc.facility != 0 && (len(report.Planets) != 1 || report.Planets[0].Power == nil || report.Planets[0].Power.FacilityID != tc.facility) {
+				t.Fatalf("获选电源应为 %d：%+v", tc.facility, report.Planets)
+			}
+			b, err := s.completed(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "photon"+b.ExportExtension())
+			if err := b.Export(path); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// photonTestLimit 保存测试表中的显式量，和省略的 nil 区分。
+func photonTestLimit(limit float64) *float64 { return &limit }

@@ -89,6 +89,9 @@ func validateEnergy(req Request, planets map[int64]Planet) error {
 	if req.Dyson.Mode != "" && req.Dyson.Mode != "unconfigured" && req.Dyson.Mode != "sphere" && req.Dyson.Mode != "external" {
 		return fmt.Errorf("请选择光子的获取方式")
 	}
+	if err := req.Dyson.ValidateExternalPhotonLimit(); err != nil {
+		return err
+	}
 	if req.Dyson.Mode != "sphere" {
 		return nil
 	}
@@ -113,12 +116,21 @@ func validateEnergy(req Request, planets map[int64]Planet) error {
 
 // photonPrecondition 职责：在调查矿源前检查与分工无关的光子下限；使用：避免缺少戴森声明时遍历全部星球；边界：后续燃料与射线仍需共同扣减额度。
 func photonPrecondition(req Request, base quant.Result) (string, string) {
-	if req.Dyson.Mode == "" || req.Dyson.Mode == "external" || slices.Contains(base.ExternalInputItemIDs, 1208) {
+	if req.Dyson.Mode == "external" {
+		// 内制燃料的联产可能改变净原料，须在整个候选收支结清后再拒绝。
+		if !req.EnablePower || !req.EnableFuel || req.Energy.Default.Mode == "" {
+			if supply := externalPhotonSupply(req.Dyson, base, nil); supply.ShortfallPerMinute > 0 {
+				return "infeasible", supply.shortfallMessage()
+			}
+		}
+		return "", ""
+	}
+	if req.Dyson.Mode == "" || slices.Contains(base.ExternalInputItemIDs, criticalPhotonID) {
 		return "", ""
 	}
 	need := 0.0
 	for _, raw := range base.RawInputs {
-		if raw.ItemID == 1208 {
+		if raw.ItemID == criticalPhotonID {
 			need += raw.RatePerMinute
 		}
 	}
@@ -145,6 +157,29 @@ func photonPrecondition(req Request, base quant.Result) (string, string) {
 
 // evaluateEnergy 职责：让发电的燃料生产与新增采矿也进入负荷；使用：分工候选；边界：不把燃料辅助目标作为用户交付。
 func evaluateEnergy(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
+	result := settleEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+	supply := result.ExternalPhotonSupply
+	if supply == nil || supply.ShortfallPerMinute == 0 || !req.EnablePower || !req.EnableFuel || ctx.Err() != nil {
+		return result
+	}
+	// 先保留常规分工；整线超额时以较少光子的自动电源重做一遍同一分工，仍须通过全线复核。
+	if len(req.Energy.AllowedFacilityIDs) != 1 && slices.ContainsFunc(result.Planets, func(site PlanetPlan) bool {
+		return site.Power != nil && site.Power.FuelItemID != 0 && req.energyChoice(site.PlanetID).Mode == "auto"
+	}) {
+		req.preferLowPhotonPower = true
+		alternative := settleEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+		if other := alternative.ExternalPhotonSupply; other != nil && other.ShortfallPerMinute < supply.ShortfallPerMinute {
+			if other.ShortfallPerMinute == 0 {
+				alternative.Warnings = append(alternative.Warnings, "已改选耗用较少临界光子的自动电源，以满足整线外供上限。")
+			}
+			return alternative
+		}
+	}
+	return result
+}
+
+// settleEnergy 职责：完成一个分工的燃料量化与运输反馈；使用：普通或节省外供光子的电源策略；边界：只在收支稳定后把光子超额候选标为不可行。
+func settleEnergy(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
 	var afterTrim map[string]bool
 	for {
 		if search.Checkpoint(ctx) != nil {
@@ -156,6 +191,17 @@ func evaluateEnergy(ctx context.Context, req Request, base quant.Result, world W
 		}
 		if req.Energy.Default.Mode == "" || matchingEnergySupply(req.energySupply, result.EnergyNeeds) {
 			if len(result.postPowerShipping) == 0 {
+				if len(result.Planets) > 0 && (result.Status == "ready" || result.Status == "conditional") {
+					result.ExternalPhotonSupply = externalPhotonSupply(req.Dyson, result.Plan, result.External)
+				}
+				if supply := result.ExternalPhotonSupply; supply != nil {
+					if supply.ShortfallPerMinute > 0 {
+						result.Status = "infeasible"
+						result.Warnings = append(result.Warnings, supply.shortfallMessage())
+					} else if supply.RequiredPerMinute > 0 && result.Status == "ready" {
+						result.Status = "conditional"
+					}
+				}
 				return result
 			}
 			req.postPowerShipping = result.postPowerShipping
@@ -207,14 +253,14 @@ func (c *candidate) allocatePhotons(explicit bool) {
 	}
 	for _, id := range c.ids {
 		to := c.world[id]
-		need := -to.balance[1208]
+		need := -to.balance[criticalPhotonID]
 		if !significant(need) {
 			continue
 		}
-		if c.req.Dyson.Mode == "external" || explicit {
-			to.add(Port{ItemID: 1208, Kind: "external", RatePerMinute: need})
-			c.result.External = append(c.result.External, External{PlanetID: id, ItemID: 1208, Kind: "declared-input", RatePerMinute: need})
-			to.balance[1208] = 0
+		if explicit {
+			to.add(Port{ItemID: criticalPhotonID, Kind: "external", RatePerMinute: need})
+			c.result.External = append(c.result.External, External{PlanetID: id, ItemID: criticalPhotonID, Kind: "declared-input", RatePerMinute: need})
+			to.balance[criticalPhotonID] = 0
 			continue
 		}
 		if c.req.Dyson.Mode != "sphere" {
@@ -229,7 +275,7 @@ func (c *candidate) allocatePhotons(explicit bool) {
 			}
 			receivers := make([]int64, 0, len(supply.PlanetIDs))
 			for _, receiver := range supply.PlanetIDs {
-				if !c.excludedSources[resourceSite{planetID: receiver, itemID: 1208}] {
+				if !c.excludedSources[resourceSite{planetID: receiver, itemID: criticalPhotonID}] {
 					receivers = append(receivers, receiver)
 				}
 			}
@@ -243,7 +289,7 @@ func (c *candidate) allocatePhotons(explicit bool) {
 				if count <= 0 {
 					continue
 				}
-				rate := c.transfer(from, to, 1208, min(need, float64(count)*perReceiver*supply.Uptime))
+				rate := c.transfer(from, to, criticalPhotonID, min(need, float64(count)*perReceiver*supply.Uptime))
 				if !significant(rate) {
 					continue
 				}
@@ -258,8 +304,8 @@ func (c *candidate) allocatePhotons(explicit bool) {
 					p.LensRatePerMinute += float64(count)
 				}
 				c.sphereUsed[supply.StarID] += float64(count) * unitPower
-				from.add(Port{ItemID: 1208, Kind: "mining", RatePerMinute: rate})
-				to.balance[1208] += rate
+				from.add(Port{ItemID: criticalPhotonID, Kind: "mining", RatePerMinute: rate})
+				to.balance[criticalPhotonID] += rate
 				need -= rate
 				if !significant(need) {
 					break
@@ -495,11 +541,16 @@ func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, esti
 	power, machines, logistics := estimate.powerMW, estimate.machines, 0.0
 	for _, raw := range estimate.plan.RawInputs {
 		logistics += raw.RatePerMinute
-		if slices.Contains(estimate.plan.ExternalInputItemIDs, raw.ItemID) || raw.ItemID == 1208 && c.req.Dyson.Mode == "external" || raw.ItemID != 1208 && !enabled(c.req.EnableMining, true) {
+		if raw.ItemID == criticalPhotonID && c.req.Dyson.Mode == "external" {
+			// 比较替代电源的总光子负担。上一轮已量化的燃料不抵扣本轮电源的排序值。
+			reserved[raw.ItemID] += raw.RatePerMinute * source.FuelRatePerMinute
+			continue
+		}
+		if slices.Contains(estimate.plan.ExternalInputItemIDs, raw.ItemID) || raw.ItemID != criticalPhotonID && !enabled(c.req.EnableMining, true) {
 			continue
 		}
 		additional := raw.RatePerMinute * increment
-		if raw.ItemID == 1208 {
+		if raw.ItemID == criticalPhotonID {
 			available, receivers, _ := c.availableFuelPhotons()
 			if estimates.raw[raw.ItemID]+additional > available+quant.FlowTolerance(available, additional) || !finite(receivers) {
 				return 0, nil, false
@@ -546,6 +597,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 		allowed = []int{2203, 2211, 2210, 2208, 2204}
 	}
 	best, cost := PowerSource{}, math.Inf(1)
+	bestPhotons := math.Inf(1)
 	var bestReserved map[int]float64
 	for _, id := range allowed {
 		if id == 2206 || id == 2209 {
@@ -561,12 +613,21 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 			continue
 		}
 		preferred := id == c.req.settledAutoPower[site.planet.ID]
-		if score < cost || preferred {
-			best, cost = source, score
-			bestReserved = reserved
+		photons := reserved[criticalPhotonID]
+		better := score < cost || preferred
+		if c.req.preferLowPhotonPower && photons != bestPhotons {
+			better = photons < bestPhotons
 		}
-		if preferred {
-			break
+		if better {
+			best, cost, bestPhotons = source, score, photons
+			bestReserved = reserved
+			if preferred {
+				if !c.req.preferLowPhotonPower {
+					break
+				}
+				// 光子负担相同时优先沿用已选电源，较低负担仍可替换。
+				cost = math.Inf(-1)
+			}
 		}
 	}
 	if best.Count == 0 {
