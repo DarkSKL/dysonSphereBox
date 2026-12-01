@@ -136,13 +136,25 @@ func TestEnergyDisabledKeepsDysonConstraints(t *testing.T) {
 func TestEnergyPhotonDeclaration(t *testing.T) {
 	disabled := false
 	world := World{Planets: []Planet{{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true}}}
-	for _, mode := range []string{"", "unconfigured", "external"} {
-		t.Run("mode="+mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		explicit   bool
+	}{
+		{name: "unset"},
+		{name: "unconfigured", mode: "unconfigured"},
+		{name: "source-only", mode: "external"},
+		{name: "list-only", mode: "unconfigured", explicit: true},
+		{name: "linked", mode: "external", explicit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			req := Request{CenterPlanetID: 101, EnableMining: &disabled,
 				Quant:  quant.Request{Targets: []quant.Target{{ItemID: 1208, RatePerMinute: 6}}},
-				Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}}, Dyson: DysonSettings{Mode: mode}}
+				Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}}, Dyson: DysonSettings{Mode: tc.mode}}
+			if tc.explicit {
+				req.Quant.Settings.MineralizeList = map[string]bool{"临界光子": true}
+			}
 			result, err := energyPlanForTest(t, req, world)
-			if mode != "external" {
+			if tc.mode != "external" && !tc.explicit {
 				if err == nil && result.Status != "missing_data" && result.Status != "infeasible" {
 					t.Fatalf("未声明戴森球或外供却接受光子需求: status=%s external=%+v", result.Status, result.External)
 				}
@@ -151,14 +163,15 @@ func TestEnergyPhotonDeclaration(t *testing.T) {
 			if err != nil || result.Status != "conditional" {
 				t.Fatalf("显式光子外供应可条件交付: %v status=%s warnings=%v", err, result.Status, result.Warnings)
 			}
-			rate := 0.0
+			count, rate := 0, 0.0
 			for _, external := range result.External {
 				if external.ItemID == 1208 && external.Kind == "declared-input" {
+					count++
 					rate += external.RatePerMinute
 				}
 			}
-			if math.Abs(rate-6) > 1e-6 {
-				t.Fatalf("显式光子外供缺失或重复: %.6f", rate)
+			if count != 1 || math.Abs(rate-6) > 1e-6 {
+				t.Fatalf("显式光子外供缺失或重复：%d 条，合计 %.6f 件/分钟", count, rate)
 			}
 			for _, site := range result.Planets {
 				if site.Photons != nil {

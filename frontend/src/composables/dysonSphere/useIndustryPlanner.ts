@@ -7,6 +7,7 @@ import {industryService as api, readIndustryBlueprint} from '../../services/indu
 type Target = {key: number; item: number | null; rate: number | null; delivery: number | null}
 type Rule = {item: number; choice: number; building: number}
 type Choice = {value: number; label: string}
+const CRITICAL_PHOTON_ITEM_ID = 1208
 const issue = (e: unknown) => e instanceof Error ? e.message : String(e)
 const directoryKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
@@ -41,6 +42,17 @@ export function useIndustryPlanner() {
   const items = computed<Choice[]>(() => (detail.value?.items ?? []).map(x => ({value: x.id, label: x.name})))
   const energy = reactive({default: {mode:'auto', facilityId:2211, fuelItemId:0, gridCapacityMw:0, chargePlanetId:0, solarFactor:1, solarDuty:.5, nightSeconds:300}, allowedFacilityIds:[] as number[], overrides:[] as industryplan.EnergyOverride[]})
   const dyson = reactive({mode:'unconfigured', supplies:[] as industryplan.DysonSupply[], lenses:true})
+  // 只在展示和提交时合入自动外供，切换来源时仍以表单内的手选项为准。
+  const autoSupplyPhoton = computed(() => dyson.mode === 'external' && !form.externalItems.includes(CRITICAL_PHOTON_ITEM_ID))
+  const externalItems = computed({
+    get: () => autoSupplyPhoton.value ? [...form.externalItems, CRITICAL_PHOTON_ITEM_ID] : form.externalItems,
+    set: (ids: number[]) => {
+      form.externalItems = autoSupplyPhoton.value ? ids.filter(id => id !== CRITICAL_PHOTON_ITEM_ID) : ids
+    },
+  })
+  const externalItemOptions = computed(() => autoSupplyPhoton.value
+    ? items.value.map(option => option.value === CRITICAL_PHOTON_ITEM_ID ? {...option, disabled: true} : option)
+    : items.value)
   const overrideEnergy = (id:number) => {
     if (!energy.overrides.some(row=>row.planetId===id)) energy.overrides.push({planetId:id,choice:{...energy.default}} as industryplan.EnergyOverride)
   }
@@ -87,7 +99,7 @@ export function useIndustryPlanner() {
     if (!directRules.value.length) return ''
     if (!form.mining) return '直接采集星球资源需要启用新建采矿设施'
     for (const {item} of directRules.value) {
-      if (form.externalItems.includes(item)) return itemName(item) + '不能同时直接采集和由玩家外供'
+      if (externalItems.value.includes(item)) return itemName(item) + '不能同时直接采集和由玩家外供'
       if (!directResourceItems.value.has(item)) return '所选存档缺少可查的' + itemName(item) + '采集来源'
     }
     return ''
@@ -245,7 +257,7 @@ export function useIndustryPlanner() {
         logistics: {cargoPerVessel: form.cargo, cruiseSpeed: form.cruise, warpSpeed: form.warp, warpEnabled: form.warpEnabled, warpDistance: form.warpDistance, turnaroundSeconds: form.turnaround, vesselsPerStation: form.ships},
         quant: {dataset: 'Vanilla', targets: targets.value.map(t => ({itemId: t.item, ratePerMinute: t.rate})),
           scheme: {itemRecipeChoices: Object.fromEntries(rules.value.filter(r => r.choice > 0).map(r => [itemName(r.item), r.choice])), schemeForRecipe},
-          settings: {miningSpeedMultiple: form.miningSpeed, mineralizeList: Object.fromEntries(form.externalItems.map(id => [itemName(id), true])),
+          settings: {miningSpeedMultiple: form.miningSpeed, mineralizeList: Object.fromEntries(externalItems.value.map(id => [itemName(id), true])),
             directResourceItemIds: directRules.value.map(r => r.item)}}},
       options: {technologyMode: form.technologyMode, continuous: !form.pauseBetweenWindows, power: form.power, spray: form.spray, fuel: form.fuel, buffer: form.buffer, foundation: form.foundation, beltLevel: form.belt, inserterLevel: form.sorter},
     })
@@ -321,7 +333,7 @@ export function useIndustryPlanner() {
   })
   onDeactivated(() => { active.value = false; stopTimer(); closePreview() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
-  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, targets, addTarget, items, itemName, siteName, sites, allSites, resourceSite, currentResources,
+  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, allSites, resourceSite, currentResources,
     rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

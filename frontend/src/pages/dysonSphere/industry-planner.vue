@@ -138,6 +138,7 @@ const phaseLabel = computed(() => {
         <section class="control-section">
           <h2>临界光子</h2>
           <n-select size="small" v-model:value="w.dyson.mode" :options="[{label:'尚未配置戴森球',value:'unconfigured'},{label:'已有戴森球，自行接收',value:'sphere'},{label:'由玩家持续外供光子',value:'external'}]"/>
+          <p v-if="w.dyson.mode==='external'" class="hint">已将临界光子计入「持续外供物品」。</p>
           <template v-if="w.dyson.mode==='sphere'">
             <div v-for="(sphere,index) in w.dyson.supplies" :key="index" class="sphere-source">
               <div class="target-row"><n-select size="small" :value="sphere.starId" filterable :options="starOptions" placeholder="戴森球所在恒星" @update:value="(id:number)=>{sphere.starId=id;sphere.planetIds=[]}"/><n-button size="tiny" quaternary title="移除戴森球" @click="w.dyson.supplies.splice(index,1)"><X :size="14"/></n-button></div>
@@ -164,7 +165,7 @@ const phaseLabel = computed(() => {
           <div class="two-fields"><label>传送带<n-select size="small" v-model:value="w.form.belt" :options="levels.slice(0,3)"/></label><label>分拣器<n-select size="small" v-model:value="w.form.sorter" :options="levels"/></label></div>
         </details>
         <details class="control-section"><summary>配方与玩家外供</summary>
-          <label>持续外供物品<n-select size="small" multiple filterable clearable v-model:value="w.form.externalItems" :options="w.items" placeholder="原料或半成品"/></label>
+          <label>持续外供物品<n-select size="small" multiple filterable clearable v-model:value="w.externalItems" :options="w.externalItemOptions" placeholder="原料或半成品"/></label>
           <div class="target-row"><n-select size="small" filterable v-model:value="w.ruleItem" :options="w.items" placeholder="指定配方的物品"/><n-button size="tiny" :disabled="!w.ruleItem" @click="w.addRule">添加</n-button></div>
           <div v-for="(rule,index) in w.rules" :key="rule.item" class="recipe"><div class="section-title"><b>{{w.itemName(rule.item)}}</b><n-button size="tiny" quaternary @click="w.rules.splice(index,1)">移除</n-button></div><n-select size="small" :value="rule.choice" :options="w.recipeChoices(rule)" @update:value="(value:number)=>{rule.choice=value;rule.building=0}"/><n-select v-if="rule.choice>0" size="small" v-model:value="rule.building" :options="w.buildings(rule)"/></div>
         </details>
