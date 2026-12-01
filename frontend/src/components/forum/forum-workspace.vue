@@ -17,7 +17,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  Sparkles,
   Trash2,
   X,
 } from '@lucide/vue'
@@ -695,7 +694,11 @@ onBeforeUnmount(() => {
                 :title="postsOnlyFeatured ? '当前仅看精华帖，点击查看全部帖子' : '仅筛选官方精华帖'"
                 @click="forum.togglePostsOnlyFeatured()"
               >
-                <Sparkles :size="13" class="featured-filter-icon" aria-hidden="true" />
+                <svg class="featured-filter-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                  <ellipse cx="7" cy="7" rx="5.6" ry="2.35" transform="rotate(-28 7 7)" stroke="currentColor" stroke-width="1.15" />
+                  <circle cx="7" cy="7" r="2.1" fill="currentColor" />
+                  <circle cx="11.2" cy="4.7" r="0.85" fill="currentColor" />
+                </svg>
                 <span>只看精华</span>
               </button>
 
@@ -1169,7 +1172,7 @@ onBeforeUnmount(() => {
                   </div>
 
                   <section class="editorial-surface editorial-article-surface">
-                    <header ref="articleHeader" class="article-header">
+                    <header ref="articleHeader" class="article-header" :class="{'is-featured': Boolean(postDetail.isFeatured)}">
                       <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
 
                       <div class="article-top-strip">
@@ -1852,12 +1855,14 @@ onBeforeUnmount(() => {
 }
 
 .featured-filter-btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   height: 34px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: 1px solid var(--ds-border-default);
   border-radius: 4px;
   background: var(--ds-bg-panel);
@@ -1870,7 +1875,20 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 12%;
+    right: 12%;
+    top: 0;
+    height: 1px;
+    background: var(--ds-featured-hairline);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
 
   &:hover {
     border-color: var(--ds-border-strong);
@@ -1883,6 +1901,10 @@ onBeforeUnmount(() => {
     color: var(--ds-featured-text);
     font-weight: 600;
     box-shadow: var(--ds-featured-inset), var(--ds-featured-glow);
+
+    &::before {
+      opacity: 1;
+    }
 
     .featured-filter-icon {
       color: var(--ds-featured-accent);
@@ -1897,7 +1919,7 @@ onBeforeUnmount(() => {
 .featured-filter-icon {
   flex-shrink: 0;
   color: var(--ds-text-muted);
-  transition: color 140ms ease;
+  transition: color 150ms ease;
 }
 
 .forum-search-pill {
@@ -2010,29 +2032,56 @@ onBeforeUnmount(() => {
     background: var(--ds-hover-bg);
   }
 
-  // 精华帖行：左侧微金光条与克制高亮边缘，不占用 ::after 以保留 .ds-bracket-hover 括角动效。
+  // 精华帖行（方案 A · 星环铭牌）：以戴森星轨制图暗纹与盒子原生对角星金括线构筑层次，摒弃左侧竖线。
   &.is-featured {
     --bracket-color: var(--ds-featured-accent);
-    background: var(--ds-featured-row-bg);
+    --bracket-size: 20px;
+    overflow: hidden;
+    background: var(--ds-featured-surface-bg);
 
     &::before {
       content: '';
       position: absolute;
-      left: 0;
-      top: 10px;
-      bottom: 10px;
-      width: 2.5px;
-      border-radius: 0 2px 2px 0;
-      background: var(--ds-featured-accent);
+      inset: 0;
+      z-index: 0;
+      background: var(--ds-featured-orbit-svg) right 12px center / 290px 108px no-repeat;
       pointer-events: none;
+      opacity: 0.92;
+      transition: opacity 220ms ease;
     }
 
-    &:hover {
-      background: var(--ds-featured-row-hover-bg);
+    &::after {
+      --bracket-len: 10px;
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--ds-featured-surface-hover-bg);
+
+      &::before {
+        opacity: 1;
+      }
+
+      &::after {
+        --bracket-len: var(--bracket-size);
+      }
+    }
+
+    > .row-cover,
+    > .row-left,
+    > .row-center,
+    > .row-right {
+      position: relative;
+      z-index: 1;
     }
 
     .row-cover {
       border-color: var(--ds-featured-border);
+      box-shadow: var(--ds-featured-glow);
+    }
+
+    .reply-num:not(.is-zero) {
+      color: var(--ds-featured-text);
     }
   }
 
@@ -2656,12 +2705,47 @@ onBeforeUnmount(() => {
 }
 
 .article-header {
+  position: relative;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--ds-border-subtle);
 
   .article-cover {
     width: 100%;
     margin-bottom: 18px;
+  }
+
+  // 精华帖篇首：右上留白处铺陈戴森星轨制图暗纹，并以两端羽化的星金细线收束篇首。
+  &.is-featured {
+    border-bottom-color: transparent;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: -12px;
+      right: -18px;
+      width: 310px;
+      height: 118px;
+      z-index: 0;
+      background: var(--ds-featured-orbit-svg) right top / 310px 118px no-repeat;
+      pointer-events: none;
+      opacity: 0.72;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1px;
+      background: var(--ds-featured-hairline);
+      pointer-events: none;
+    }
+
+    > * {
+      position: relative;
+      z-index: 1;
+    }
   }
 }
 
@@ -2687,6 +2771,17 @@ onBeforeUnmount(() => {
 
   &.is-featured {
     border-color: var(--ds-featured-border);
+
+    &::before {
+      content: '';
+      position: absolute;
+      left: 10%;
+      right: 10%;
+      top: 0;
+      height: 1px;
+      background: var(--ds-featured-hairline);
+      pointer-events: none;
+    }
   }
 
   .cat-bar-mark {

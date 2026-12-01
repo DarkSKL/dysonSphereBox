@@ -172,16 +172,34 @@ function openPost(): void {
     color: var(--ds-brand);
   }
 
-  // 精华帖卡片：保留封面区角标与悬浮钮互不遮挡，通过克制微金边框与同色括角建立识别层次。
+  // 精华帖卡片（方案 A · 星环铭牌）：常驻极细星金对角括线并在悬停延展，无封面回退面叠加星轨制图暗纹，绝不遮挡封面角标与悬浮钮。
   &.is-featured {
     .post-cover {
       border-color: var(--ds-featured-border);
       --bracket-color: var(--ds-featured-accent);
+      --bracket-size: 18px;
+
+      &::after {
+        z-index: 3;
+        --bracket-len: 10px;
+      }
+
+      &.is-fallback .cover-fallback {
+        background:
+          var(--ds-featured-orbit-svg) right -18px top -6px / 220px 84px no-repeat,
+          linear-gradient(to right, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
+          linear-gradient(to bottom, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
+          var(--ds-bg-panel);
+      }
     }
 
     &:hover .post-cover,
     &:focus-visible .post-cover {
       border-color: transparent;
+
+      &::after {
+        --bracket-len: var(--bracket-size);
+      }
     }
   }
 }

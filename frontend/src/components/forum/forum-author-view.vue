@@ -2188,23 +2188,53 @@ function onSearchInput(event: Event): void {
     }
   }
 
+  // 精华帖行（方案 A · 星环铭牌）：右侧星轨制图暗纹 + 对角星金细括线，摒弃左侧竖线。
   &.is-featured {
-    background: var(--ds-featured-row-bg);
+    overflow: hidden;
+    background: var(--ds-featured-surface-bg);
 
     &::before {
       content: '';
       position: absolute;
-      left: 0;
-      top: 12px;
-      bottom: 12px;
-      width: 2.5px;
-      border-radius: 0 2px 2px 0;
-      background: var(--ds-featured-accent);
+      inset: 0;
+      z-index: 0;
+      background: var(--ds-featured-orbit-svg) right 8px top 6px / 240px 90px no-repeat;
+      opacity: 0.78;
       pointer-events: none;
+      transition: opacity 200ms ease;
     }
 
-    &:hover {
-      background: var(--ds-featured-row-hover-bg);
+    &::after {
+      --bracket-len: 9px;
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background:
+        linear-gradient(to right, var(--ds-featured-accent), transparent) left top / var(--bracket-len) 1.5px no-repeat,
+        linear-gradient(to bottom, var(--ds-featured-accent), transparent) left top / 1.5px var(--bracket-len) no-repeat,
+        linear-gradient(to left, var(--ds-featured-accent), transparent) right bottom / var(--bracket-len) 1.5px no-repeat,
+        linear-gradient(to top, var(--ds-featured-accent), transparent) right bottom / 1.5px var(--bracket-len) no-repeat;
+      transition: --bracket-len 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--ds-featured-surface-hover-bg);
+
+      &::before {
+        opacity: 1;
+      }
+
+      &::after {
+        --bracket-len: 18px;
+      }
     }
   }
 
