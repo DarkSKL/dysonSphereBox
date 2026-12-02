@@ -189,25 +189,38 @@ onBeforeUnmount(stopObservingDescription)
 <style scoped lang="scss">
 .mod-pack-card {
   @apply flex aspect-square w-full flex-col overflow-hidden rounded text-left transition;
-  border: 1px solid var(--ds-border-subtle);
+  --card-border-color: var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.02);
+
+  // 说明：卡片需 overflow: hidden 裁剪预览图，改用 ::before 内描边使 ::after 括角流光与外圆角重合且位于封面之上。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--card-border-color);
+    pointer-events: none;
+    transition: box-shadow 160ms ease;
+  }
+
+  &::after {
+    z-index: 3;
+  }
 
   // 悬停与状态使用括角卡片强调，整圈描边保持弱化；内容层位于括线之下不受遮挡。
   &:hover {
     --bracket-color: var(--ds-border-strong);
   }
 
-
   &.is-failed {
     --bracket-color: var(--ds-error);
-   
-    border-color: var(--ds-error-border);
+    --card-border-color: var(--ds-error-border);
   }
 
   &.is-conflicted {
     --bracket-color: var(--ds-warning);
-   
   }
 
   &.is-failed::after,

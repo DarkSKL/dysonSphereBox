@@ -43,7 +43,7 @@ const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void}>()
 .section-actions { display: flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 8px; }
 .entry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(50px, 1fr)); gap: 6px; }
 .entry-button { position: relative; display: flex; min-width: 0; min-height: 50px; flex-direction: column; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 2px; padding: 4px 0; background: var(--ds-hover-bg); color: var(--ds-text-primary); cursor: pointer; transition: border-color 150ms, background-color 150ms, transform 150ms; }
-.entry-button { --bracket-size: 10px; --bracket-color: var(--ds-brand); }
+.entry-button { --bracket-size: 10px; --bracket-color: var(--ds-brand); --bracket-inset: -1px; }
 .entry-button:hover, .entry-button:focus-visible { z-index: 2; outline: none; background: var(--ds-active-bg); transform: translateY(-1px); }
 .entry-button:active { transform: scale(.96); transition-duration: 70ms; }
 .entry-name { position: absolute; top: calc(100% + 4px); left: 50%; z-index: 3; max-width: 180px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 3px 7px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-size: 12px; line-height: 1.5; opacity: 0; visibility: hidden; transform: translateX(-50%); pointer-events: none; white-space: nowrap; }

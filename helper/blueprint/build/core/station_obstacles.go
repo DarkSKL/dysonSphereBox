@@ -13,18 +13,23 @@ import (
 
 // newLocalTransportEnvironment 建立一次性副产物或自产剂接线环境。塔外部交付口可以扩大边界，各调用方再登记自己的尾链或未来端口。
 func newLocalTransportEnvironment(ctx context.Context, existing []*placed, end *vector) (*transportEnvironment, error) {
-	low, high := bounds(existing)
 	blocked, err := stationBuildingObstacles(ctx, existing, true)
 	if err != nil {
 		return nil, err
 	}
+	return localTransportEnvironment(existing, end, blocked), nil
+}
+
+// localTransportEnvironment 按本组实体和可选交付口设置局部搜索边界，占位由相应布局规则提供。
+func localTransportEnvironment(existing []*placed, end *vector, blocked map[vector]bool) *transportEnvironment {
+	low, high := bounds(existing)
 	if end != nil {
 		low.x, low.y = math.Min(low.x, end.x), math.Min(low.y, end.y)
 		high.x, high.y = math.Max(high.x, end.x), math.Max(high.y, end.y)
 	}
 	return &transportEnvironment{blocked: blocked,
 		minimum: vector{math.Floor(low.x) - 8, math.Floor(low.y) - 8, 0},
-		maximum: vector{math.Ceil(high.x) + 8, math.Ceil(high.y) + 8, transportMaxHeight}}, nil
+		maximum: vector{math.Ceil(high.x) + 8, math.Ceil(high.y) + 8, transportMaxHeight}}
 }
 
 // stationBuildingObstacles 注册真实建筑盒。局部接线同时登记既有带和臂，全厂路由再按其精确布线策略登记运输占位。

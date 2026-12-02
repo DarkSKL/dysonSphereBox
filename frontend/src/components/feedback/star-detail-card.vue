@@ -434,15 +434,25 @@ defineExpose({
   width: min(560px, calc(100% - 12px));
   max-height: min(680px, calc(100% - 12px));
   overflow: hidden;
-  border: 1px solid var(--ds-border-default);
   border-radius: 8px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-primary);
   box-shadow: 0 26px 76px rgb(0 0 0 / 0.44);
   isolation: isolate;
 
-  &.ds-bracket::after {
+  // 说明：弹窗卡片含 8px 圆角与 overflow: hidden，使用 ::before 内描边使 ::after 流光与大圆角外缘精确重合。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     z-index: 3;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--ds-border-default);
+    pointer-events: none;
+  }
+
+  &.ds-bracket::after {
+    z-index: 4;
   }
 }
 

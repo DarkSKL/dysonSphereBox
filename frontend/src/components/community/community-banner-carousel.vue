@@ -405,6 +405,7 @@ onBeforeUnmount(() => {
 }
 
 .banner-slide {
+  --slide-border-color: var(--ds-border-default);
   --bracket-color: rgb(255 255 255 / 0.88);
   --bracket-size: 16px;
   position: absolute;
@@ -413,7 +414,6 @@ onBeforeUnmount(() => {
   width: 70%;
   border-radius: 4px;
   overflow: hidden;
-  border: 1px solid var(--ds-border-default);
   background: #070d1a;
   outline: none;
   backface-visibility: hidden;
@@ -421,11 +421,22 @@ onBeforeUnmount(() => {
     transform 460ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 320ms ease,
     filter 320ms ease,
-    border-color 180ms ease,
     box-shadow 320ms ease;
 
-  &.ds-bracket-hover::after {
+  // 说明：轮播卡片需 overflow: hidden 裁剪封面与角标，使用 ::before 内描边使 ::after 悬停圆角流光与外框精确贴合。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     z-index: 4;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--slide-border-color);
+    pointer-events: none;
+    transition: box-shadow 180ms ease;
+  }
+
+  &.ds-bracket-hover::after {
+    z-index: 5;
   }
 
   &.is-actionable {
@@ -438,7 +449,7 @@ onBeforeUnmount(() => {
     z-index: 3;
     transform: none;
     opacity: 1;
-    border-color: var(--ds-border-strong);
+    --slide-border-color: var(--ds-border-strong);
     box-shadow: 0 10px 28px rgb(0 0 0 / 0.16);
   }
 
@@ -447,7 +458,7 @@ onBeforeUnmount(() => {
     z-index: 3;
     transform: translate3d(0, 0, 0);
     opacity: 1;
-    border-color: var(--ds-border-strong);
+    --slide-border-color: var(--ds-border-strong);
     box-shadow: 0 10px 28px rgb(0 0 0 / 0.16);
   }
 
@@ -472,7 +483,7 @@ onBeforeUnmount(() => {
     transform: translate3d(0, 0, 0) scale(1);
     opacity: 1;
     filter: none;
-    border-color: var(--ds-border-strong);
+    --slide-border-color: var(--ds-border-strong);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
   }
 

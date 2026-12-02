@@ -60,7 +60,7 @@ h3 { margin: 0 0 15px; color: var(--ds-text-primary); font-size: 14px; font-weig
 .flow-label { margin: 0 0 8px; color: var(--ds-text-secondary); font-size: 13px; }
 .flow-items { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .flow-item { display: flex; max-width: 110px; flex-direction: column; align-items: center; gap: 3px; border: 1px solid transparent; border-radius: 3px; padding: 4px; background: transparent; color: var(--ds-text-primary); font-size: 13px; line-height: 1.5; cursor: pointer; }
-.flow-item { --bracket-color: var(--ds-brand); }
+.flow-item { --bracket-color: var(--ds-brand); --bracket-inset: -1px; }
 .flow-item:hover, .flow-item:focus-visible { outline: none; border-color: transparent; background: var(--ds-active-bg); }
 .flow-item strong { font-family: var(--ds-font-display); font-weight: 600; }
 .recipe-direction { display: flex; flex-direction: column; align-items: center; gap: 7px; color: var(--ds-text-secondary); }

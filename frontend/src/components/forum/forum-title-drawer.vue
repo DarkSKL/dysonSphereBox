@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import {
   AlertCircle,
-  Check,
   ChevronDown,
   ChevronUp,
   Loader2,
-  Lock,
   RefreshCw,
-  RotateCcw,
   X,
 } from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
@@ -22,8 +19,8 @@ import {resolveBannerImageUrl} from '../../utils/community'
 import ForumTitleBadge from './forum-title-badge.vue'
 
 // =============== 静谧分栏头衔陈列室（方案 A） ===============
-// 说明：采用「左固定名片舞台 + 右极简无框索引列表」的分栏架构，所有叙事、封面、铭刻时间与佩戴操作集中在左侧唯一焦点，右侧彻底去除卡片边框与冗余角标，并把等级星轨与经验规则按需收纳于顶栏。
-// 交互：单击右侧任意条目或使用方向键在左侧实时试戴；点击左侧「佩戴此头衔」或双击已解锁条目即时生效；点击顶栏等级条展开/收起 6 级星轨与经验规则。
+// 说明：采用「左固定名片预览舞台 + 右极简无框索引列表」的分栏架构，左侧专注呈现封面、叙事与铭刻日期，右侧仅展示已解锁头衔并直接支持一键切换佩戴，等级星轨与经验规则通过顶栏悬浮弹窗按需展开，不挤压列表空间。
+// 交互：单击右侧已解锁条目或使用方向键在左侧实时试戴；点击行右侧「切换」按钮、双击条目或按回车即时佩戴；点击顶栏等级条以悬浮弹窗查看 6 级星轨与经验规则。
 // 边界：头衔封面缺失或加载失败时回退安静的星轨微光氛围；旧版服务端返回 unsupported 时展示温和兼容提示；窄屏下平滑折叠为单栏。
 
 type TitleTabKey = 'all' | 'level' | 'achievement' | 'honor'
@@ -59,13 +56,15 @@ watch(() => props.avatarSource, () => {
 })
 
 const allItems = computed<ForumMyTitleItem[]>(() => props.center?.items ?? [])
+// 陈列列表仅展示已解锁头衔；allItems 仍保留给顶栏收集总数与 6 级成长轨检视。
+const unlockedItems = computed<ForumMyTitleItem[]>(() => allItems.value.filter((item) => item.unlocked))
 
 watch(
-  () => [props.show, props.center?.equippedTitleCode, allItems.value.length] as const,
+  () => [props.show, props.center?.equippedTitleCode, unlockedItems.value.length] as const,
   ([open, equippedCode]) => {
     if (!open) return
     if (!inspectedCode.value || !allItems.value.some((item) => item.code === inspectedCode.value)) {
-      inspectedCode.value = equippedCode || allItems.value[0]?.code || ''
+      inspectedCode.value = equippedCode || unlockedItems.value[0]?.code || allItems.value[0]?.code || ''
     }
   },
   {immediate: true},
@@ -76,7 +75,7 @@ watch(() => props.show, (open) => {
     activeTab.value = 'all'
     growthExpanded.value = false
     failedCovers.value = {}
-    inspectedCode.value = props.center?.equippedTitleCode || allItems.value[0]?.code || ''
+    inspectedCode.value = props.center?.equippedTitleCode || unlockedItems.value[0]?.code || allItems.value[0]?.code || ''
   }
 })
 
@@ -91,8 +90,8 @@ const resolvedAvatar = computed(() => {
   return resolveAvatarUrl(props.avatarSource, serverEffectiveAddress.value, serverAddressReady.value) || defaultAvatarUrl
 })
 
-const honorItems = computed(() => (
-  allItems.value.filter((item) => item.category === 'sponsor' || item.category === 'official' || item.category === 'custom')
+const unlockedHonorItems = computed(() => (
+  unlockedItems.value.filter((item) => item.category === 'sponsor' || item.category === 'official' || item.category === 'custom')
 ))
 
 const levelItems = computed(() => (
@@ -103,14 +102,14 @@ const levelItems = computed(() => (
 
 const tabs = computed<Array<{key: TitleTabKey; label: string; count: number}>>(() => {
   const list: Array<{key: TitleTabKey; label: string; count: number}> = [
-    {key: 'all', label: '全部', count: allItems.value.length},
+    {key: 'all', label: '全部', count: unlockedItems.value.length},
   ]
-  if (honorItems.value.length > 0) {
-    list.push({key: 'honor', label: '荣耀', count: honorItems.value.length})
+  if (unlockedHonorItems.value.length > 0) {
+    list.push({key: 'honor', label: '荣耀', count: unlockedHonorItems.value.length})
   }
   list.push(
-    {key: 'achievement', label: '成就', count: allItems.value.filter((item) => item.category === 'achievement').length},
-    {key: 'level', label: '等级', count: levelItems.value.length},
+    {key: 'achievement', label: '成就', count: unlockedItems.value.filter((item) => item.category === 'achievement').length},
+    {key: 'level', label: '等级', count: unlockedItems.value.filter((item) => item.category === 'level').length},
   )
   return list
 })
@@ -122,7 +121,7 @@ watch(tabs, (list) => {
 })
 
 const filteredItems = computed<ForumMyTitleItem[]>(() => {
-  const source = allItems.value.filter((item) => {
+  const source = unlockedItems.value.filter((item) => {
     if (activeTab.value === 'all') return true
     if (activeTab.value === 'honor') {
       return item.category === 'sponsor' || item.category === 'official' || item.category === 'custom'
@@ -131,18 +130,17 @@ const filteredItems = computed<ForumMyTitleItem[]>(() => {
   })
   return [...source].sort((a, b) => {
     if (a.equipped !== b.equipped) return a.equipped ? -1 : 1
-    if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1
     return a.sort - b.sort
   })
 })
 
-const unlockedCount = computed(() => allItems.value.filter((item) => item.unlocked).length)
-const isAutoMode = computed(() => (props.center?.equipMode || 'auto') === 'auto')
+const unlockedCount = computed(() => unlockedItems.value.length)
 
 // =============== 左侧舞台检视对象与封面解析 ===============
 const inspectedItem = computed<ForumMyTitleItem | null>(() => (
   allItems.value.find((item) => item.code === inspectedCode.value)
-  ?? allItems.value.find((item) => item.equipped)
+  ?? unlockedItems.value.find((item) => item.equipped)
+  ?? unlockedItems.value[0]
   ?? allItems.value[0]
   ?? null
 ))
@@ -250,14 +248,18 @@ function selectItem(item: ForumMyTitleItem): void {
   inspectedCode.value = item.code
 }
 
-function handleDoubleClickItem(item: ForumMyTitleItem): void {
+function equipItem(item: ForumMyTitleItem): void {
   inspectedCode.value = item.code
   if (item.unlocked && !item.equipped && props.equippingCode === null) {
     emit('equip', item.code)
   }
 }
 
-function handleRowKeydown(event: KeyboardEvent, index: number): void {
+function handleDoubleClickItem(item: ForumMyTitleItem): void {
+  equipItem(item)
+}
+
+function handleRowKeydown(event: KeyboardEvent, index: number, item: ForumMyTitleItem): void {
   const list = filteredItems.value
   if (list.length === 0) return
   if (event.key === 'ArrowDown') {
@@ -268,6 +270,9 @@ function handleRowKeydown(event: KeyboardEvent, index: number): void {
     event.preventDefault()
     const prev = list[(index - 1 + list.length) % list.length]
     if (prev) inspectedCode.value = prev.code
+  } else if (event.key === 'Enter' && event.target === event.currentTarget) {
+    event.preventDefault()
+    equipItem(item)
   }
 }
 
@@ -278,8 +283,8 @@ function closeModal(): void {
 
 <template>
   <!-- ~ 静谧分栏头衔陈列室 -->
-  <!-- * 说明：宽屏左右分栏模态窗口，左侧唯一名片试戴舞台承接封面、描述、获取时间与佩戴决策，右侧极简无框行列表专注快速浏览与试戴 -->
-  <!-- * 交互：单击试戴、双击佩戴、方向键切换行、顶栏点击等级进度展开/收起星轨与经验规则 -->
+  <!-- * 说明：宽屏左右分栏模态窗口，左侧唯一名片预览舞台承接封面、描述与铭刻日期，右侧已解锁头衔列表直接支持一键切换，顶栏等级条以悬浮弹窗查看成长轨 -->
+  <!-- * 交互：单击试戴、点击右侧切换或双击佩戴、方向键切换行、顶栏点击等级进度以悬浮弹窗查看星轨与经验规则 -->
   <!-- * 依赖：ForumMyTitleCenter、ForumTitleBadge、resolveBannerImageUrl 与全局 --ds-* 主题 Token -->
   <!-- * 边界：无封面头衔以柔和星轨底纹呈现；窄屏自动堆叠为单栏；加载与异常态保持容器稳定不跳动 -->
   <n-modal
@@ -329,9 +334,6 @@ function closeModal(): void {
             </div>
             <span class="ds-skel ds-skel-soft" style="width: 88%; height: 14px;" />
             <span class="ds-skel ds-skel-soft" style="width: 62%; height: 14px;" />
-          </div>
-          <div class="stage-actions">
-            <span class="ds-skel ds-skel-strong" style="width: 108px; height: 34px; border-radius: 5px;" />
           </div>
         </aside>
 
@@ -432,55 +434,9 @@ function closeModal(): void {
               </div>
             </Transition>
           </div>
-
-          <!-- 唯一底部决策区 -->
-          <footer v-if="inspectedItem" class="stage-actions">
-            <button
-              v-if="inspectedItem.equipped"
-              type="button"
-              class="action-btn is-current"
-              disabled
-            >
-              <Check :size="13.5" aria-hidden="true" />
-              <span>{{ isAutoMode ? '展示中 · 跟随等级' : '当前展示中' }}</span>
-            </button>
-
-            <button
-              v-else-if="inspectedItem.unlocked"
-              type="button"
-              class="action-btn is-primary"
-              :disabled="equippingCode !== null"
-              @click="emit('equip', inspectedItem.code)"
-            >
-              <Loader2 v-if="equippingCode === inspectedItem.code" :size="13.5" class="is-spin" aria-hidden="true" />
-              <span>{{ equippingCode === inspectedItem.code ? '正在佩戴…' : '佩戴此头衔' }}</span>
-            </button>
-
-            <button
-              v-else
-              type="button"
-              class="action-btn is-locked"
-              disabled
-            >
-              <Lock :size="13" aria-hidden="true" />
-              <span>暂未解锁</span>
-            </button>
-
-            <button
-              v-if="!isAutoMode"
-              type="button"
-              class="auto-follow-link"
-              :disabled="equippingCode !== null"
-              @click="emit('equip', '')"
-            >
-              <Loader2 v-if="equippingCode === ''" :size="12" class="is-spin" aria-hidden="true" />
-              <RotateCcw v-else :size="12" aria-hidden="true" />
-              <span>跟随最高等级</span>
-            </button>
-          </footer>
         </aside>
 
-        <!-- ~ 右栏：极简无框索引列表与按需展开的成长栏 -->
+        <!-- ~ 右栏：极简无框已解锁头衔列表与顶栏成长悬浮弹窗 -->
         <section class="index-pane" aria-label="头衔索引列表">
           <header class="index-topbar">
             <div class="topbar-title-group">
@@ -489,25 +445,86 @@ function closeModal(): void {
             </div>
 
             <div class="topbar-tools">
-              <button
-                type="button"
-                class="level-chip"
-                :class="{'is-open': growthExpanded}"
-                :aria-expanded="growthExpanded"
-                title="点击查看 6 级成长轨与经验获取规则"
-                @click="growthExpanded = !growthExpanded"
+              <!-- 成长星轨与经验规则悬浮弹窗（不挤压下方列表高度） -->
+              <n-popover
+                v-model:show="growthExpanded"
+                trigger="click"
+                placement="bottom-end"
+                :show-arrow="false"
+                raw
               >
-                <span class="level-chip-rank type-display">Lv.{{ center.level.level }}</span>
-                <span class="level-chip-bar" aria-hidden="true">
-                  <i :style="{width: `${levelProgressPercent}%`}" />
-                </span>
-                <span class="level-chip-exp type-display">
-                  <template v-if="center.level.isMax">{{ center.level.exp }} EXP</template>
-                  <template v-else>{{ center.level.exp }}/{{ center.level.nextLevelExp }}</template>
-                </span>
-                <ChevronUp v-if="growthExpanded" :size="12" class="level-chip-chevron" aria-hidden="true" />
-                <ChevronDown v-else :size="12" class="level-chip-chevron" aria-hidden="true" />
-              </button>
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="level-chip"
+                    :class="{'is-open': growthExpanded}"
+                    :aria-expanded="growthExpanded"
+                    aria-controls="title-growth-popover"
+                    title="点击查看 6 级成长轨与经验获取规则"
+                  >
+                    <span class="level-chip-rank type-display">Lv.{{ center.level.level }}</span>
+                    <span class="level-chip-bar" aria-hidden="true">
+                      <i :style="{width: `${levelProgressPercent}%`}" />
+                    </span>
+                    <span class="level-chip-exp type-display">
+                      <template v-if="center.level.isMax">{{ center.level.exp }} EXP</template>
+                      <template v-else>{{ center.level.exp }}/{{ center.level.nextLevelExp }}</template>
+                    </span>
+                    <ChevronUp v-if="growthExpanded" :size="12" class="level-chip-chevron" aria-hidden="true" />
+                    <ChevronDown v-else :size="12" class="level-chip-chevron" aria-hidden="true" />
+                  </button>
+                </template>
+
+                <section
+                  id="title-growth-popover"
+                  class="growth-popover"
+                  aria-label="等级成长与经验规则"
+                  @keydown.esc.stop="growthExpanded = false"
+                >
+                  <div class="growth-summary">
+                    <span class="growth-rank-text">
+                      <strong class="type-display">Lv.{{ center.level.level }}</strong>
+                      <span>{{ center.level.titleName }}</span>
+                    </span>
+                    <span class="growth-exp-note">
+                      <template v-if="center.level.isMax">已达到当前最高社区等级</template>
+                      <template v-else>距下一级还差 <strong class="type-display">{{ levelRemainingExp }}</strong> EXP</template>
+                    </span>
+                  </div>
+
+                  <div v-if="levelItems.length > 1" class="growth-orbit">
+                    <div class="growth-rail" aria-hidden="true">
+                      <i :style="{width: `${orbitProgressPercent}%`}" />
+                    </div>
+                    <div class="growth-nodes">
+                      <button
+                        v-for="(lvItem, idx) in levelItems"
+                        :key="lvItem.code"
+                        type="button"
+                        class="growth-node"
+                        :class="{
+                          'is-reached': lvItem.unlocked,
+                          'is-current': center.level.titleCode === lvItem.code,
+                          'is-inspected': inspectedCode === lvItem.code,
+                        }"
+                        :title="`Lv.${idx + 1} ${lvItem.name}（${lvItem.progressTarget} EXP）`"
+                        @click="selectItem(lvItem)"
+                      >
+                        <span class="g-dot" />
+                        <span class="g-rank type-display">Lv.{{ idx + 1 }}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <ul v-if="center.expRules.length > 0" class="growth-rules">
+                    <li v-for="rule in center.expRules" :key="rule.key" class="growth-rule-item">
+                      <span class="g-rule-label">{{ rule.label }}</span>
+                      <span v-if="rule.note" class="g-rule-note">{{ rule.note }}</span>
+                      <span class="g-rule-val type-display">+{{ rule.exp }}</span>
+                    </li>
+                  </ul>
+                </section>
+              </n-popover>
 
               <button
                 type="button"
@@ -532,54 +549,6 @@ function closeModal(): void {
             </div>
           </header>
 
-          <!-- 按需展开的成长星轨与经验规则（默认隐藏，保持画面极简） -->
-          <Transition name="growth-reveal">
-            <div v-if="growthExpanded" class="growth-panel">
-              <div class="growth-summary">
-                <span class="growth-rank-text">
-                  <strong class="type-display">Lv.{{ center.level.level }}</strong>
-                  <span>{{ center.level.titleName }}</span>
-                </span>
-                <span class="growth-exp-note">
-                  <template v-if="center.level.isMax">已达到当前最高社区等级</template>
-                  <template v-else>距下一级还差 <strong class="type-display">{{ levelRemainingExp }}</strong> EXP</template>
-                </span>
-              </div>
-
-              <div v-if="levelItems.length > 1" class="growth-orbit">
-                <div class="growth-rail" aria-hidden="true">
-                  <i :style="{width: `${orbitProgressPercent}%`}" />
-                </div>
-                <div class="growth-nodes">
-                  <button
-                    v-for="(lvItem, idx) in levelItems"
-                    :key="lvItem.code"
-                    type="button"
-                    class="growth-node"
-                    :class="{
-                      'is-reached': lvItem.unlocked,
-                      'is-current': center.level.titleCode === lvItem.code,
-                      'is-inspected': inspectedCode === lvItem.code,
-                    }"
-                    :title="`Lv.${idx + 1} ${lvItem.name}（${lvItem.progressTarget} EXP）`"
-                    @click="selectItem(lvItem)"
-                  >
-                    <span class="g-dot" />
-                    <span class="g-rank type-display">Lv.{{ idx + 1 }}</span>
-                  </button>
-                </div>
-              </div>
-
-              <ul v-if="center.expRules.length > 0" class="growth-rules">
-                <li v-for="rule in center.expRules" :key="rule.key" class="growth-rule-item">
-                  <span class="g-rule-label">{{ rule.label }}</span>
-                  <span v-if="rule.note" class="g-rule-note">{{ rule.note }}</span>
-                  <span class="g-rule-val type-display">+{{ rule.exp }}</span>
-                </li>
-              </ul>
-            </div>
-          </Transition>
-
           <!-- 下划线分类导航 -->
           <nav class="index-tabs" role="tablist" aria-label="头衔分类筛选">
             <button
@@ -597,27 +566,26 @@ function closeModal(): void {
             </button>
           </nav>
 
-          <!-- 极简无框行列表：左封面微缩色条 + 中真实头衔标本 + 右单一状态提示 -->
+          <!-- 极简无框行列表（仅已解锁头衔）：左封面微缩色条 + 中真实头衔标本 + 右归属与一键切换 -->
           <div v-if="filteredItems.length === 0" class="index-empty">
-            暂无该分类下的头衔
+            {{ activeTab === 'all' ? '暂未解锁头衔' : '暂未解锁该分类下的头衔' }}
           </div>
 
-          <div v-else class="index-list" role="listbox" aria-label="可选头衔">
-            <button
+          <div v-else class="index-list" role="listbox" aria-label="已解锁头衔">
+            <div
               v-for="(item, idx) in filteredItems"
               :key="item.code"
-              type="button"
               role="option"
+              tabindex="0"
               class="index-row"
               :class="{
                 'is-selected': inspectedCode === item.code,
                 'is-equipped': item.equipped,
-                'is-locked': !item.unlocked,
               }"
               :aria-selected="inspectedCode === item.code"
               @click="selectItem(item)"
               @dblclick="handleDoubleClickItem(item)"
-              @keydown="handleRowKeydown($event, idx)"
+              @keydown="handleRowKeydown($event, idx, item)"
             >
               <span class="row-swatch" :class="{'has-cover': Boolean(resolveTitleCover(item.code, item.coverImage))}">
                 <img
@@ -647,18 +615,24 @@ function closeModal(): void {
               </span>
 
               <span class="row-trailing">
+                <span class="trailing-cat">{{ categoryLabel(item.category) }}</span>
                 <span v-if="item.equipped" class="trailing-equipped">
                   <i class="live-dot" aria-hidden="true" />
                   <span>佩戴中</span>
                 </span>
-                <span v-else-if="!item.unlocked" class="trailing-locked">
-                  <Lock :size="11" aria-hidden="true" />
-                  <span v-if="item.progressTarget > 0" class="type-display">{{ item.progressCurrent }}/{{ item.progressTarget }}</span>
-                  <span v-else>未解锁</span>
-                </span>
-                <span v-else class="trailing-cat">{{ categoryLabel(item.category) }}</span>
+                <button
+                  v-else
+                  type="button"
+                  class="row-switch-btn"
+                  :disabled="equippingCode !== null"
+                  :aria-label="`切换佩戴头衔：${item.name}`"
+                  @click.stop="equipItem(item)"
+                >
+                  <Loader2 v-if="equippingCode === item.code" :size="11.5" class="is-spin" aria-hidden="true" />
+                  <span>{{ equippingCode === item.code ? '切换中' : '切换' }}</span>
+                </button>
               </span>
-            </button>
+            </div>
           </div>
         </section>
       </div>
@@ -753,7 +727,6 @@ function closeModal(): void {
   --stage-glow: rgb(0 0 0 / 0.04);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   min-height: 0;
   border-right: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel-elevated);
@@ -871,7 +844,7 @@ function closeModal(): void {
   position: relative;
   z-index: 2;
   margin-top: -34px;
-  padding: 0 26px 20px;
+  padding: 0 26px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -982,93 +955,6 @@ function closeModal(): void {
     height: 100%;
     background: var(--ds-brand);
     transition: width 220ms ease;
-  }
-}
-
-.stage-actions {
-  margin-top: auto;
-  padding: 16px 26px 20px;
-  border-top: 1px solid var(--ds-border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 18px;
-  border-radius: 5px;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: opacity 140ms ease, transform 120ms ease, background-color 140ms ease;
-
-  &.is-primary {
-    background: var(--ds-brand);
-    color: var(--ds-brand-contrast-text);
-
-    &:hover:not(:disabled) {
-      opacity: 0.9;
-    }
-
-    &:active:not(:disabled) {
-      transform: translateY(0.5px);
-    }
-  }
-
-  &.is-current,
-  &.is-locked {
-    background: transparent;
-    border-color: var(--ds-border-default);
-    color: var(--ds-text-secondary);
-    font-weight: 500;
-    cursor: default;
-  }
-
-  &.is-locked {
-    color: var(--ds-text-muted);
-  }
-
-  &:disabled:not(.is-current):not(.is-locked) {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--ds-focus-ring);
-    outline-offset: 2px;
-  }
-}
-
-.auto-follow-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: color 140ms ease, background-color 140ms ease;
-
-  &:hover:not(:disabled) {
-    color: var(--ds-text-primary);
-    background: var(--ds-hover-bg);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 }
 
@@ -1204,15 +1090,22 @@ function closeModal(): void {
   }
 }
 
-// =============== 按需展开的成长轨与经验规则 ===============
-.growth-panel {
-  padding: 14px 22px 16px;
-  border-bottom: 1px solid var(--ds-border-subtle);
+// =============== 悬浮成长轨与经验规则弹窗 ===============
+.growth-popover {
+  width: min(392px, calc(94vw - 24px));
+  padding: 14px 16px 15px;
+  border-radius: 6px;
+  border: 1px solid var(--ds-border-default);
   background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.24);
   display: flex;
   flex-direction: column;
   gap: 12px;
-  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .growth-popover {
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.56);
 }
 
 .growth-summary {
@@ -1460,7 +1353,6 @@ function closeModal(): void {
 }
 
 .index-row {
-  appearance: none;
   width: 100%;
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) auto;
@@ -1471,27 +1363,22 @@ function closeModal(): void {
   border: 1px solid transparent;
   background: transparent;
   color: var(--ds-text-primary);
-  text-align: left;
-  font: inherit;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, opacity 140ms ease;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
 
   &:hover {
     background: var(--ds-hover-bg);
+
+    .row-switch-btn:not(:disabled) {
+      border-color: var(--ds-border-strong);
+      color: var(--ds-text-primary);
+    }
   }
 
   &.is-selected {
     background: var(--ds-active-bg);
     border-color: var(--ds-border-default);
-  }
-
-  &.is-locked {
-    opacity: 0.54;
-
-    &:hover,
-    &.is-selected {
-      opacity: 0.9;
-    }
   }
 
   &:focus-visible {
@@ -1536,6 +1423,7 @@ function closeModal(): void {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 12px;
   font-size: 11.5px;
   color: var(--ds-text-muted);
   white-space: nowrap;
@@ -1544,7 +1432,10 @@ function closeModal(): void {
 .trailing-equipped {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 58px;
+  height: 24px;
   color: var(--ds-brand);
   font-weight: 500;
 
@@ -1556,11 +1447,39 @@ function closeModal(): void {
   }
 }
 
-.trailing-locked {
+.row-switch-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  color: var(--ds-text-muted);
+  min-width: 58px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-default);
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  &:hover:not(:disabled) {
+    border-color: var(--ds-brand);
+    background: color-mix(in srgb, var(--ds-brand) 12%, transparent);
+    color: var(--ds-brand);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
 }
 
 .trailing-cat {
@@ -1593,17 +1512,6 @@ function closeModal(): void {
   transform: translateY(-3px);
 }
 
-.growth-reveal-enter-active,
-.growth-reveal-leave-active {
-  transition: opacity 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.growth-reveal-enter-from,
-.growth-reveal-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
 .is-spin {
   animation: ds-title-spin 900ms linear infinite;
 }
@@ -1619,8 +1527,6 @@ function closeModal(): void {
   .cover-fade-leave-active,
   .stage-fade-enter-active,
   .stage-fade-leave-active,
-  .growth-reveal-enter-active,
-  .growth-reveal-leave-active,
   .meta-progress-track i,
   .level-chip-bar i,
   .growth-rail i {
@@ -1651,16 +1557,12 @@ function closeModal(): void {
 
   .stage-body {
     margin-top: -28px;
-    padding: 0 20px 14px;
+    padding: 0 20px 16px;
     gap: 12px;
   }
 
   .stage-desc {
     min-height: 0;
-  }
-
-  .stage-actions {
-    padding: 12px 20px 14px;
   }
 
   .level-chip-bar {

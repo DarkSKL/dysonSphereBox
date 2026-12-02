@@ -80,7 +80,7 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 
 // stationLeftoverPath 职责：为塔口外侧到原料接入侧建立有界三维路径；使用：塔内微调路径已独立验证后；边界：组外建筑不在当前局部坐标中，禁止误当障碍或创建跨组连接。
 func (b *builder) stationLeftoverPath(ctx context.Context, start, end vector, existing []*placed, future map[vector]bool, approach vector) ([]vector, error) {
-	env, err := newLocalTransportEnvironment(ctx, existing, &end)
+	env, err := b.stationLeftoverEnvironment(ctx, existing, end)
 	if err != nil {
 		return nil, err
 	}
@@ -103,4 +103,26 @@ func (b *builder) stationLeftoverPath(ctx context.Context, start, end vector, ex
 		return nil, err
 	}
 	return points, nil
+}
+
+// stationLeftoverEnvironment 按塔组实际排布建立回收带的占位索引。密铺短塔口按米制建造盒和已接通的带段检查每一步。
+func (b *builder) stationLeftoverEnvironment(ctx context.Context, existing []*placed, end vector) (*transportEnvironment, error) {
+	if !b.denseSpatial {
+		return newLocalTransportEnvironment(ctx, existing, &end)
+	}
+	local := builder{all: existing, policy: b.policy, polarFrame: b.polarFrame}
+	index, err := local.newDenseRoutePortIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index.strictBelts = true
+	env := localTransportEnvironment(existing, &end, map[vector]bool{})
+	env.densePorts = index
+	for _, p := range existing {
+		if surfaceIsBelt(p.record.ItemID) {
+			index.blockNode(env.blocked, p.a)
+			index.addBeltSpan(p)
+		}
+	}
+	return env, nil
 }

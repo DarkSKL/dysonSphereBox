@@ -170,7 +170,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .log-node { position: absolute; top: 20px; left: -22px; width: 9px; height: 9px; border: 2px solid var(--ds-info); border-radius: 50%; background: var(--ds-bg-panel); }
 .log-node[data-level='Warn'] { border-color: var(--ds-warning); }
 .log-node[data-level='Error'], .log-node[data-level='Fatal'] { border-color: var(--ds-error); }
-.log-card { position: relative; min-width: 0; padding: 12px 48px 12px 16px; border: 1px solid var(--ds-border-default); border-radius: 4px; background: var(--ds-bg-panel); overflow-wrap: anywhere; }
+.log-card { --bracket-inset: -1px; position: relative; min-width: 0; padding: 12px 48px 12px 16px; border: 1px solid var(--ds-border-default); border-radius: 4px; background: var(--ds-bg-panel); overflow-wrap: anywhere; }
 .log-entry:hover .log-card { background: var(--ds-hover-bg); }
 .log-entry.selected .log-card { --bracket-color: var(--ds-brand); border-color: transparent; background: var(--ds-active-bg); }
 .log-entry.selected .log-card::after { --bracket-len: var(--bracket-size); }

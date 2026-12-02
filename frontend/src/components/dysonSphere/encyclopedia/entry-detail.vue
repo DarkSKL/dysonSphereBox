@@ -84,7 +84,7 @@ h2 { margin: 0; color: var(--ds-text-primary); font-size: 20px; font-weight: 700
 .relation-button > span { overflow-wrap: anywhere; }
 .relation-button > strong { flex-shrink: 0; font-family: var(--ds-font-display); font-weight: 500; }
 .relation-button > svg { flex-shrink: 0; color: var(--ds-text-secondary); }
-.relation-button { --bracket-color: var(--ds-brand); }
+.relation-button { --bracket-color: var(--ds-brand); --bracket-inset: -1px; }
 .relation-button:hover, .relation-button:focus-visible { border-color: transparent; background: var(--ds-active-bg); outline: none; }
 .expand-button { border: 0; padding: 12px 0 0; background: transparent; color: var(--ds-brand); font-size: 13px; cursor: pointer; }
 .data-source { margin-top: 30px; border-top: 1px solid var(--ds-border-default); padding-top: 16px; color: var(--ds-text-secondary); font-size: 13px; }

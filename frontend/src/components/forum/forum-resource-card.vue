@@ -310,6 +310,7 @@ function openExternalUrl(url?: string): void {
 }
 
 .forum-game-card {
+  --bracket-inset: -1px;
   display: flex;
   align-items: center;
   gap: 12px;

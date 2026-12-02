@@ -180,7 +180,7 @@
   --ds-title-official-border: #1e1e21;
   --ds-title-official-text: #f4f4f6;
 
-  // 论坛精华帖标识（恒星日冕 · 星环铭牌）：日间采用建筑级拉丝古铜金与极细星轨制图暗纹，克制融入白灰黑基调
+  // 论坛精华帖标识（恒星日冕 · 星环铭牌）：日间采用建筑级拉丝古铜金，克制融入白灰黑基调
   --ds-featured-accent: #a66a12;
   --ds-featured-text: #5e3804;
   --ds-featured-bg: linear-gradient(135deg, #fbf4e4 0%, #f3e4c2 100%);
@@ -193,7 +193,6 @@
   --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(166 106 18 / 0.52) 26%, rgb(166 106 18 / 0.52) 74%, transparent 100%);
   --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(184 126 28 / 0.085) 0%, rgb(184 126 28 / 0.02) 48%, transparent 78%);
   --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(184 126 28 / 0.125) 0%, rgb(184 126 28 / 0.035) 50%, var(--ds-hover-bg) 100%);
-  --ds-featured-orbit-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120' viewBox='0 0 320 120' fill='none'%3E%3Cg stroke='%23996210'%3E%3Ccircle cx='252' cy='58' r='68' stroke-opacity='0.14' stroke-width='0.9'/%3E%3Ccircle cx='252' cy='58' r='44' stroke-opacity='0.18' stroke-width='0.9' stroke-dasharray='3 5'/%3E%3Cellipse cx='252' cy='58' rx='96' ry='24' transform='rotate(-16 252 58)' stroke-opacity='0.2' stroke-width='0.95'/%3E%3Cpath d='M164 58H182M252 2V12M252 104V114' stroke-opacity='0.16' stroke-width='0.8'/%3E%3C/g%3E%3Ccircle cx='252' cy='58' r='3.5' fill='%23a66a12' fill-opacity='0.24'/%3E%3Ccircle cx='189' cy='76' r='2' fill='%23a66a12' fill-opacity='0.28'/%3E%3C/svg%3E");
 }
 
 :root[data-theme='dark'] {
@@ -316,7 +315,7 @@
   --ds-title-official-border: rgb(116 210 255 / 0.55);
   --ds-title-official-text: #ddf5ff;
 
-  // 夜间论坛精华帖标识（恒星日冕 · 星环铭牌）：深空烟熏鎏金铭牌、定向金属切边与极细星轨暗纹
+  // 夜间论坛精华帖标识（恒星日冕 · 星环铭牌）：深空烟熏鎏金铭牌与定向金属切边
   --ds-featured-accent: #ffc464;
   --ds-featured-text: #ffe3a6;
   --ds-featured-bg: linear-gradient(135deg, rgb(42 29 12 / 0.84), rgb(26 19 10 / 0.78));
@@ -329,7 +328,6 @@
   --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(255 206 116 / 0.56) 24%, rgb(255 206 116 / 0.56) 76%, transparent 100%);
   --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(255 196 96 / 0.095) 0%, rgb(255 196 96 / 0.022) 48%, transparent 78%);
   --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(255 196 96 / 0.14) 0%, rgb(255 196 96 / 0.04) 50%, var(--ds-hover-bg) 100%);
-  --ds-featured-orbit-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120' viewBox='0 0 320 120' fill='none'%3E%3Cg stroke='%23ffc464'%3E%3Ccircle cx='252' cy='58' r='68' stroke-opacity='0.16' stroke-width='0.9'/%3E%3Ccircle cx='252' cy='58' r='44' stroke-opacity='0.22' stroke-width='0.9' stroke-dasharray='3 5'/%3E%3Cellipse cx='252' cy='58' rx='96' ry='24' transform='rotate(-16 252 58)' stroke-opacity='0.24' stroke-width='0.95'/%3E%3Cpath d='M164 58H182M252 2V12M252 104V114' stroke-opacity='0.18' stroke-width='0.8'/%3E%3C/g%3E%3Ccircle cx='252' cy='58' r='3.5' fill='%23ffd98e' fill-opacity='0.34'/%3E%3Ccircle cx='189' cy='76' r='2' fill='%23ffd98e' fill-opacity='0.38'/%3E%3C/svg%3E");
 }
 
 // =============== 页面布局 Token ===============
@@ -343,12 +341,14 @@
 }
 
 // =============== 括角卡片 ===============
-// 说明：全局统一的选中 / 强调卡片外框，取代整圈矩形描边与左侧指示条：只在左上、右下两角绘制直角括线。
-//       每段括线从角点向外渐隐；出现时沿路径从角点「生长」到全长，消失时收回。括线用 background 渐变绘制，
-//       不占布局、不改变内容尺寸，宿主只需 position 非 static。
+// 说明：全局统一的选中 / 强调卡片外框，取代整圈矩形描边与左侧指示条：只在左上、右下两角绘制贴合圆角的流光括线。
+//       使用 border-box / padding-box 差集遮罩构造等宽圆角环，再以双角径向渐变绘制由角点向外柔化渐隐的光弧，
+//       确保任意 border-radius（0/2/4/8px）与不同系统缩放下均无断角、变细、双层叠色或锯齿；出现时从角点平滑生长，消失时收回。
 // 使用：给元素加 .ds-bracket（常亮，挂载时生长一次）或 .ds-bracket-hover（悬停/聚焦/选中时生长）；
-//       通过 --bracket-color、--bracket-size 调整颜色与括线全长。
-// 边界：只绘制外框，不设置背景色与圆角；宿主若已有 border 应改为透明以避免叠框。最外层快捷栏不使用此样式。
+//       通过 --bracket-color、--bracket-size、--bracket-width、--bracket-inset 调整颜色、流光长度、线宽与外扩偏移。
+// 边界：只绘制外框，不设置背景色与圆角；采用整数 border 宽度保证 100%/125%/150%/200% DPI 四边对齐。
+//       含 1px border 且无 overflow: hidden 的宿主可设 --bracket-inset: -1px 直接覆于边框之上；
+//       同时含 overflow: hidden 的卡片应使用 ::before 内描边，使流光与卡片外圆角精确重合。最外层快捷栏不使用此样式。
 @property --bracket-len {
   syntax: '<length>';
   inherits: false;
@@ -356,7 +356,8 @@
 }
 :root {
   --bracket-size: 14px;
-  --bracket-width: 1.5px;
+  --bracket-width: 2px;
+  --bracket-inset: 0px;
 }
 .ds-bracket,
 .ds-bracket-hover {
@@ -367,14 +368,36 @@
 .ds-bracket-hover::after {
   --bracket-len: 0px;
   position: absolute;
-  inset: 0;
+  inset: var(--bracket-inset);
   z-index: 0;
+  box-sizing: border-box;
+  border: var(--bracket-width) solid transparent;
   border-radius: inherit;
   background:
-    linear-gradient(to right, var(--bracket-color), transparent) left top / var(--bracket-len) var(--bracket-width) no-repeat,
-    linear-gradient(to bottom, var(--bracket-color), transparent) left top / var(--bracket-width) var(--bracket-len) no-repeat,
-    linear-gradient(to left, var(--bracket-color), transparent) right bottom / var(--bracket-len) var(--bracket-width) no-repeat,
-    linear-gradient(to top, var(--bracket-color), transparent) right bottom / var(--bracket-width) var(--bracket-len) no-repeat;
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 0 0,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 24%,
+      color-mix(in srgb, var(--bracket-color) 46%, transparent) 58%,
+      color-mix(in srgb, var(--bracket-color) 12%, transparent) 84%,
+      transparent 100%
+    ) border-box,
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 100% 100%,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 24%,
+      color-mix(in srgb, var(--bracket-color) 46%, transparent) 58%,
+      color-mix(in srgb, var(--bracket-color) 12%, transparent) 84%,
+      transparent 100%
+    ) border-box;
+  -webkit-mask:
+    linear-gradient(#000 0 0) padding-box,
+    linear-gradient(#000 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) padding-box,
+    linear-gradient(#000 0 0) border-box;
+  mask-composite: exclude;
   pointer-events: none;
   content: '';
   transition: --bracket-len 280ms cubic-bezier(0.22, 1, 0.36, 1);

@@ -252,19 +252,23 @@ onBeforeUnmount(() => {
 .bezier-switch {
   --bezier-mx: 50%;
   --bezier-my: 50%;
+  --bezier-bg: var(--ds-bg-panel-elevated);
   --bezier-glow-opacity: 0.12;
   --bezier-sheen-color: var(--ds-hover-bg);
+  --bracket-size: 10px;
   position: relative;
   display: flex;
+  box-sizing: border-box;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  height: 48px;
-  padding: 0 14px;
+  height: var(--ds-settings-control-height, 34px);
+  padding: 0 12px;
   border: 1px solid var(--ds-border-default);
   border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
+  background-color: var(--bezier-bg);
+  background-clip: padding-box;
   color: var(--ds-text-primary);
   font: inherit;
   text-align: left;
@@ -277,13 +281,14 @@ onBeforeUnmount(() => {
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms ease;
 
+  --bracket-inset: -1px;
+
   &.ds-bracket-hover::after {
-    inset: -1px;
     z-index: 4;
   }
 
   &:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--ds-border-strong) 72%, var(--ds-border-default));
+    border-color: var(--ds-border-strong);
   }
 
   &:hover:not(:disabled) .bezier-sheen {
@@ -306,16 +311,17 @@ onBeforeUnmount(() => {
 
   &[aria-checked='true'] {
     border-color: color-mix(in srgb, var(--ds-brand) 30%, var(--ds-border-default));
-    background: linear-gradient(
+    background-image: linear-gradient(
       90deg,
-      var(--ds-bg-panel-elevated) 0%,
-      color-mix(in srgb, var(--ds-brand) 3.5%, var(--ds-bg-panel-elevated)) 56%,
-      color-mix(in srgb, var(--ds-brand) 8%, var(--ds-bg-panel-elevated)) 100%
+      var(--bezier-bg) 0%,
+      color-mix(in srgb, var(--ds-brand) 3.5%, var(--bezier-bg)) 56%,
+      color-mix(in srgb, var(--ds-brand) 8%, var(--bezier-bg)) 100%
     );
   }
 }
 
 :global(:root[data-theme='dark']) .bezier-switch {
+  --bezier-bg: var(--ds-bg-panel);
   --bezier-glow-opacity: 0.42;
   --bezier-sheen-color: color-mix(in srgb, var(--ds-brand) 9%, transparent);
 }
@@ -362,12 +368,12 @@ onBeforeUnmount(() => {
 .bezier-stage {
   position: absolute;
   top: 0;
-  right: 102px;
+  right: 94px;
   bottom: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  width: min(400px, 60%);
+  width: min(360px, 56%);
   -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 18%, #000 90%, transparent 100%);
   mask-image: linear-gradient(90deg, transparent 0%, #000 18%, #000 90%, transparent 100%);
 }
@@ -375,7 +381,7 @@ onBeforeUnmount(() => {
 .bezier-svg {
   display: block;
   width: 100%;
-  height: 48px;
+  height: 100%;
   overflow: visible;
 }
 
@@ -462,7 +468,7 @@ onBeforeUnmount(() => {
 }
 
 .bezier-handle-diamond {
-  fill: var(--ds-bg-panel-elevated);
+  fill: var(--bezier-bg);
   stroke: var(--ds-brand);
   stroke-width: 1;
 }
@@ -543,7 +549,7 @@ onBeforeUnmount(() => {
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 
   &.is-refocusing {
@@ -553,8 +559,8 @@ onBeforeUnmount(() => {
 
 .bezier-mark {
   flex-shrink: 0;
-  width: 2.5px;
-  height: 16px;
+  width: 2px;
+  height: 12px;
   border-radius: 2px;
   background: var(--ds-border-default);
   transition:
@@ -564,7 +570,7 @@ onBeforeUnmount(() => {
 }
 
 .bezier-switch[aria-checked='true'] .bezier-mark {
-  height: 22px;
+  height: 16px;
   background: var(--ds-brand);
   box-shadow: 0 0 8px var(--ds-brand-glow);
 }
@@ -598,7 +604,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .bezier-hover-cue {
@@ -615,13 +621,13 @@ onBeforeUnmount(() => {
 .bezier-status-group {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding-left: 10px;
   border-left: 1px solid var(--ds-border-subtle);
 }
 
 .bezier-code {
-  min-width: 48px;
+  min-width: 44px;
   color: var(--ds-text-muted);
   font-size: 11px;
   font-weight: 600;
@@ -638,8 +644,8 @@ onBeforeUnmount(() => {
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .bezier-reticle-ring {
@@ -664,8 +670,8 @@ onBeforeUnmount(() => {
 }
 
 .bezier-reticle-core {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border: 1.5px solid var(--ds-text-muted);
   border-radius: 50%;
   background: transparent;
@@ -678,8 +684,8 @@ onBeforeUnmount(() => {
 }
 
 .bezier-switch[aria-checked='true'] .bezier-reticle-core {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-color: var(--ds-brand);
   background: var(--ds-brand);
   box-shadow: 0 0 8px var(--ds-brand-glow);

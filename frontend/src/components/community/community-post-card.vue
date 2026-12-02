@@ -153,7 +153,11 @@ function openPost(): void {
 
   &:hover .post-cover,
   &:focus-visible .post-cover {
-    border-color: transparent;
+    --cover-border-color: transparent;
+
+    &::after {
+      --bracket-len: var(--bracket-size);
+    }
   }
 
   &:hover .post-cover img,
@@ -172,30 +176,21 @@ function openPost(): void {
     color: var(--ds-brand);
   }
 
-  // 精华帖卡片（方案 A · 星环铭牌）：常驻极细星金对角括线并在悬停延展，无封面回退面叠加星轨制图暗纹，绝不遮挡封面角标与悬浮钮。
+  // 精华帖卡片（方案 A · 星环铭牌）：常驻贴合圆角的星金对角流光并在悬停延展，绝不遮挡封面角标与悬浮钮。
   &.is-featured {
     .post-cover {
-      border-color: var(--ds-featured-border);
+      --cover-border-color: var(--ds-featured-border);
       --bracket-color: var(--ds-featured-accent);
       --bracket-size: 18px;
 
       &::after {
-        z-index: 3;
         --bracket-len: 10px;
-      }
-
-      &.is-fallback .cover-fallback {
-        background:
-          var(--ds-featured-orbit-svg) right -18px top -6px / 220px 84px no-repeat,
-          linear-gradient(to right, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
-          linear-gradient(to bottom, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
-          var(--ds-bg-panel);
       }
     }
 
     &:hover .post-cover,
     &:focus-visible .post-cover {
-      border-color: transparent;
+      --cover-border-color: transparent;
 
       &::after {
         --bracket-len: var(--bracket-size);
@@ -205,13 +200,28 @@ function openPost(): void {
 }
 
 .post-cover {
+  --cover-border-color: var(--ds-border-subtle);
   position: relative;
   aspect-ratio: 16 / 9;
   border-radius: 4px;
   overflow: hidden;
-  border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
-  transition: border-color 160ms ease;
+
+  // 说明：封面容器需要 overflow: hidden 裁剪缩放图片，改用 ::before 内描边使 ::after 圆角流光与卡片外缘精确重合，避免双层叠框与悬停内缩。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--cover-border-color);
+    pointer-events: none;
+    transition: box-shadow 160ms ease;
+  }
+
+  &::after {
+    z-index: 4;
+  }
 
   img {
     display: block;

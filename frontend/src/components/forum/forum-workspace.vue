@@ -2032,23 +2032,11 @@ onBeforeUnmount(() => {
     background: var(--ds-hover-bg);
   }
 
-  // 精华帖行（方案 A · 星环铭牌）：以戴森星轨制图暗纹与盒子原生对角星金括线构筑层次，摒弃左侧竖线。
+  // 精华帖行（方案 A · 星环铭牌）：以克制星金底晕与盒子原生对角星金括线构筑层次，摒弃左侧竖线。
   &.is-featured {
     --bracket-color: var(--ds-featured-accent);
     --bracket-size: 20px;
-    overflow: hidden;
     background: var(--ds-featured-surface-bg);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: 0;
-      background: var(--ds-featured-orbit-svg) right 12px center / 290px 108px no-repeat;
-      pointer-events: none;
-      opacity: 0.92;
-      transition: opacity 220ms ease;
-    }
 
     &::after {
       --bracket-len: 10px;
@@ -2058,21 +2046,9 @@ onBeforeUnmount(() => {
     &:focus-visible {
       background: var(--ds-featured-surface-hover-bg);
 
-      &::before {
-        opacity: 1;
-      }
-
       &::after {
         --bracket-len: var(--bracket-size);
       }
-    }
-
-    > .row-cover,
-    > .row-left,
-    > .row-center,
-    > .row-right {
-      position: relative;
-      z-index: 1;
     }
 
     .row-cover {
@@ -2593,6 +2569,7 @@ onBeforeUnmount(() => {
 }
 
 .floating-icon-btn {
+  --bracket-inset: -1px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2714,22 +2691,9 @@ onBeforeUnmount(() => {
     margin-bottom: 18px;
   }
 
-  // 精华帖篇首：右上留白处铺陈戴森星轨制图暗纹，并以两端羽化的星金细线收束篇首。
+  // 精华帖篇首：以两端羽化的星金细线收束篇首。
   &.is-featured {
     border-bottom-color: transparent;
-
-    &::before {
-      content: '';
-      position: absolute;
-      top: -12px;
-      right: -18px;
-      width: 310px;
-      height: 118px;
-      z-index: 0;
-      background: var(--ds-featured-orbit-svg) right top / 310px 118px no-repeat;
-      pointer-events: none;
-      opacity: 0.72;
-    }
 
     &::after {
       content: '';
@@ -2740,11 +2704,6 @@ onBeforeUnmount(() => {
       height: 1px;
       background: var(--ds-featured-hairline);
       pointer-events: none;
-    }
-
-    > * {
-      position: relative;
-      z-index: 1;
     }
   }
 }
