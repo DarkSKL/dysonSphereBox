@@ -9,7 +9,7 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/diagnostics"
 	forumHelper "DysonSphereBox/helper/forum"
-	"embed"
+	_ "embed"
 	"fmt"
 	"log"
 
@@ -20,14 +20,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
-
-// assets 是打包进桌面程序的前端构建产物。
-// 职责：提供 Wails asset server 读取的嵌入式前端静态资源。
-// 使用：main 函数构造 assetserver.Options 时传入。
-// 边界：由 Wails asset server 读取，不在运行时修改。
-//
-//go:embed all:frontend/dist
-var assets embed.FS
 
 // databaseTemplate 是首次启动时复制到运行目录的 SQLite 模板库。
 // 职责：提供应用首次启动时创建本地数据库的嵌入式模板内容。
@@ -66,6 +58,7 @@ func main() {
 			Middleware: forumHelper.MediaProxyMiddleware,
 		},
 		Windows: &windows.Options{
+			WebviewUserDataPath:  devWebviewUserDataPath(),
 			IsZoomControlEnabled: false,
 			ZoomFactor:           1,
 			DisablePinchZoom:     true,

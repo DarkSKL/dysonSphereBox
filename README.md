@@ -154,8 +154,8 @@
 
 - 桌面框架：Wails v2.12.0（无边框窗口、WebView2、文件拖放）
 - 后端：Go 1.24.11、GORM、纯 Go SQLite 驱动、Gorilla WebSocket、libp2p、go-selfupdate
-- 前端：Vue 3、TypeScript 5.4、Vite 3、Vue Router 4、`unplugin-vue-router`
-- UI：Naive UI、Tailwind CSS、SCSS、Lucide、Tabler Icons、Iconify、Game Icons
+- 前端：Vue 3、TypeScript 5.9、Vite 8（Rolldown）、vue-tsc 3、Vue Router 4、`unplugin-vue-router`
+- UI：Naive UI、Tailwind CSS、SCSS（`sass-embedded`）、Lucide、Tabler Icons、Iconify、Game Icons
 - 可视化与交互：Three.js、ECharts 6、Vue Flow、Lottie、Driver.js
 - 内容与安全：markdown-it、DOMPurify
 - 目标平台：Windows 10/11，发布 `amd64` 与 `arm64`
@@ -166,9 +166,9 @@
 
 - Windows 10/11
 - Go 1.24 或更高版本（`go.mod` 当前为 1.24.11）
-- Node.js 18 或更高版本（建议使用当前 LTS）
+- Node.js 20.19+ 或 22.12+（匹配 Vite 8 要求，建议使用当前 LTS）
 - npm
-- Wails CLI v2（建议 v2.12.0）
+- Wails CLI v2（建议 v2.12.0；用于 `wails doctor`、`wails build`、`wails generate module` 与原生 `wails dev`）
 - WebView2 Runtime
 
 安装 Wails CLI：
@@ -200,19 +200,35 @@ npm install
 cd ..
 ```
 
-启动桌面开发模式：
+启动桌面开发模式（推荐，全自动热重载）：
+
+```powershell
+scripts\dev.bat
+```
+
+`scripts\dev.bat`（由 `scripts/dev-launch.mjs` 与 `scripts/go-binding-surface.mjs` 驱动）会并行启动 Vite、按需单次生成绑定并编译运行 `build/bin/DysonSphereBox-dev.exe`，相比原生 `wails dev` 避免了重复 `go mod tidy`、双重 bindings、嵌入大体积静态资源以及启动期全盘遍历 `node_modules` 的等待：
+
+- **前端变更**：编辑 `.vue` / `.ts` / `.scss` 或新增 `frontend/src/pages/` 页面，由 Vite 秒级 HMR 自动生效。
+- **Go 内部逻辑变更**：修改函数体实现时自动跳过 bindings 生成，只热重编译并原子替换重启桌面端；中途存在语法/编译错误时保留当前运行窗口，修复保存后自动重试。
+- **新增/删除 Go 模块或修改导出签名/DTO**：自动并行热生成 `frontend/wailsjs/go`（隔离 staging + 字节级差异同步，仅写入有变化的文件）并热重启桌面端，前端 Vite 自动热重载新绑定。
+- **无关文件免误触发**：通过 Go 源码内容指纹过滤，删改非 `.go` 文件、`_test.go`、空目录或无实质改动的保存不会触发重编译与重启。
+- **多 worktree 隔离与高 DPI**：自动避让被占用的 DevServer / Vite 端口，将开发态 WebView2 用户数据目录隔离到系统临时目录（`DSBOX_WEBVIEW_DATA_DIR`），并自动同步同名 `.manifest` 保持 Per-Monitor V2 DPI 与 Common Controls v6。
+- **常用参数**：`--bindings`（强制刷新前端绑定）、`-nogorebuild`（暂禁 Go 自动重启）、`-debug`（启用 `-gcflags "all=-N -l"` 便于 `dlv` 调试）、`-browser`、`-devserver localhost:34116`。
+- **边界**：增删 `go.mod` 第三方依赖后，需先手动执行一次 `go mod tidy`。
+
+仍支持直接使用原生 Wails 开发命令（`wails.json` 已通过 `frontend/tools/dev-watcher.mjs` 跳过开发期生产构建并并行拉起 Vite）：
 
 ```powershell
 wails dev
 ```
 
-`wails dev` 会同时启动 Wails 桌面宿主和 Vite 前端服务，适合调试前后端绑定。只运行 `frontend` 下的 `npm run dev` 时只有 Vite 页面，没有桌面 Go 运行时和 Wails 绑定。
+只运行 `frontend` 下的 `npm run dev` 时只有 Vite 页面，没有桌面 Go 运行时和 Wails 绑定。
 
 补充说明：
 
 - 仓库虽然保留 pnpm 工作区文件，但 `wails.json` 使用 npm 执行安装和构建；请以 `frontend/package.json` 和 `package-lock.json` 为准。
-- `main.go` 通过 `go:embed` 嵌入 `frontend/dist` 和 `app.db`。全新检出后直接执行 `go build ./...` 前，需要先完成一次前端构建，确保 `frontend/dist` 存在。
-- 修改后端导出服务的方法或签名后，运行 `wails generate module` 重新生成绑定。
+- `assets_embed.go`（非 `dev`/`bindings` 构建）通过 `go:embed` 嵌入 `all:frontend/dist`，`main.go` 嵌入 `app.db`；`assets_dev.go` 在 `dev` 与 `bindings` 构建标签下提供轻量占位，加速开发热重载与绑定生成。全新检出后直接执行默认 `go build ./...` 或生产构建前，仍需先完成一次前端构建，确保 `frontend/dist` 存在。
+- 使用 `scripts\dev.bat` 开发时，新增后端模块或修改导出服务方法/DTO 会自动热更新 `frontend/wailsjs/go`；在非开发服务运行期间修改了绑定，可运行 `wails generate module` 或 `scripts\dev.bat --bindings` 重新生成。
 - `frontend/wailsjs/**`、`frontend/src/components.d.ts` 和 `frontend/src/typed-router.d.ts` 都是生成文件，不要手动编辑。
 
 ### Windows WebView2 启动失败
@@ -239,11 +255,19 @@ Wails v2.12.0 还有一条独立的启动问题：`DisableWebViewDrop: true` 会
 
 ## 常用验证
 
-前端构建（包含 `vue-tsc --noEmit` 类型检查）：
+前端生产构建（由 `frontend/tools/build-runner.mjs` 并行执行 `vue-tsc --noEmit` 增量类型检查与 Vite 8 / Rolldown 生产构建，含 barrel 按需直连与 6 路并行模型压缩）：
 
 ```powershell
 cd frontend
 npm run build
+cd ..
+```
+
+仅执行前端增量类型检查：
+
+```powershell
+cd frontend
+npm run typecheck
 cd ..
 ```
 
@@ -253,13 +277,13 @@ Go 编译：
 go build ./...
 ```
 
-修改绑定后重新生成前端模块：
+修改绑定后手动重新生成前端模块（使用 `scripts\dev.bat` 运行期会自动热生成）：
 
 ```powershell
 wails generate module
 ```
 
-项目当前没有自动化测试套件或 CI 工作流；上述命令验证的是类型、编译和打包链路，不等同于桌面行为测试。涉及窗口、文件同步、联机或游戏目录的功能，仍需通过 `wails dev` 或打包程序手动验证。
+项目当前没有自动化测试套件或 CI 工作流；上述命令验证的是类型、编译和打包链路，不等同于桌面行为测试。涉及窗口、文件同步、联机或游戏目录的功能，仍需通过 `scripts\dev.bat`、`wails dev` 或打包程序手动验证。
 
 ## 发布构建
 
@@ -308,7 +332,9 @@ deploy\build.bat v2.1.2 balanced
 ```text
 DysonSphereBox
 ├── app.go                    # Wails 生命周期、启动恢复、窗口级对话框
-├── main.go                   # Wails 启动入口，嵌入前端产物和模板数据库
+├── main.go                   # Wails 启动入口，嵌入模板数据库
+├── assets_embed.go           # 生产/默认构建前端产物嵌入（all:frontend/dist）
+├── assets_dev.go             # dev/bindings 构建轻量占位与开发态 WebView2 目录隔离
 ├── app.db                    # SQLite 模板数据库
 ├── core/                     # 数据库、配置、HTTP 客户端、运行时上下文、版本
 ├── constant/                 # 日志、安装状态、联机协议、服务地址等稳定常量
@@ -330,12 +356,13 @@ DysonSphereBox
 ├── model/                    # GORM 模型与迁移注册
 ├── apiDefinition/            # 外部接口路径与请求/响应契约
 ├── utils/                    # 通用路径、Steam、快捷方式和游戏目录工具
-├── scripts/                  # 图鉴数据导入/校验、碰撞体数据提取
+├── scripts/                  # 全自动热重载开发入口（dev.bat/dev-launch.mjs）、图鉴导入与游戏数值/素材提取
 ├── docs/                     # 设计与实现说明
 ├── deploy/build.bat          # Windows 发布构建脚本
 ├── build/                    # Wails 构建资源
 └── frontend/
     ├── public/               # 图鉴图标、Game Icons 许可文本
+    ├── tools/                # 并行构建（build-runner）、dev-watcher、barrel 优化与模型压缩插件
     ├── src/
     │   ├── pages/            # 文件路由页面
     │   ├── components/       # 可复用组件（按领域分目录）
@@ -378,7 +405,7 @@ Go 进度与状态事件 -> Wails runtime 监听 -> Vue 状态
 
 - 图鉴元数据和中文名称来自 [FactorioLab](https://github.com/factoriolab/factoriolab) 的固定提交（MIT），分类、离线摘要和成就内容由本项目整理；图标从本地资源包加载，缺失时回退到 Game Icons 类别图标。许可证见 [LICENSE-FactorioLab.txt](frontend/src/data/encyclopedia/LICENSE-FactorioLab.txt)。
 - 量化内置 12 套数据集，行为基准为 dsp-calc（作者：神不在的黄昏）；数据集随程序分发，许可证见 [LICENSE-MulanPSL-2.0.txt](helper/quant/data/LICENSE-MulanPSL-2.0.txt)。求解器、名称图和成本模型为本项目独立实现。
-- 蓝图 3D 预览使用项目内置的 `dsp-blueprint-editor` UMD 资源，接口见 [lib-README](frontend/src/packages/dsp-blueprint-editor/lib-README.md)。
+- 蓝图 3D 预览使用项目内置的 `dsp-blueprint-editor` ESM 预构建资源（`dsp-blueprint-editor.esm.js`），接口见 [lib-README](frontend/src/packages/dsp-blueprint-editor/lib-README.md)。
 - 本地 Game Icons 图标遵循 CC BY 3.0，署名见 [game-icons-license.txt](frontend/public/game-icons-license.txt)；游戏素材、名称和商标归原权利人所有。
 - 模组来源为 Thunderstore，前置框架为 BepInEx，联机框架为 Nebula Multiplayer；本项目与这些项目没有隶属关系。
 

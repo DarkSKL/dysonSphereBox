@@ -50,8 +50,15 @@ func Start(db *gorm.DB) error {
 	if warning != "" {
 		idx.setError(warning)
 	}
-	for _, e := range entries {
-		if err := idx.save(e); err != nil {
+	if len(entries) > 0 {
+		if err := idx.db.Transaction(func(tx *gorm.DB) error {
+			for _, e := range entries {
+				if err := saveEntry(tx, e); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			idx.setError(err.Error())
 			return err
 		}
@@ -94,6 +101,11 @@ func (idx *Index) run() {
 
 // save 职责：按 ID 幂等入库；使用：回放和实时写入；边界：错误不会抹掉文件证据。
 func (idx *Index) save(e contract.Entry) error {
+	return saveEntry(idx.db, e)
+}
+
+// saveEntry 职责：在指定数据库或事务句柄上按 ID 幂等写入单条日志索引；使用：由 Start 事务回放、run 队列写入与 MigrateLegacy 批量迁移共用；边界：自动过滤噪声条目且不覆盖已有主键记录。
+func saveEntry(db *gorm.DB, e contract.Entry) error {
 	if diagnostics.IsNoise(e) {
 		return nil
 	}
@@ -106,7 +118,7 @@ func (idx *Index) save(e contract.Entry) error {
 		return err
 	}
 	row := systemModel.LogEntry{ID: e.ID, SchemaVersion: e.SchemaVersion, Action: e.Action, Level: e.Level, Source: e.Source, Reason: e.Reason, Namespace: e.Namespace, Data: datatypes.JSON(data), EventTime: when, Handler: e.Handler, SessionID: e.SessionID, OperationID: e.OperationID, AppVersion: e.AppVersion}
-	return idx.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
 }
 
 // setError 职责：保存索引异常；使用：队列和回放；边界：错误文本统一脱敏。
@@ -152,43 +164,48 @@ func MigrateLegacy(db *gorm.DB) error {
 		if len(items) == 0 {
 			return nil
 		}
-		for _, item := range items {
-			data := map[string]interface{}{}
-			if err := json.Unmarshal(item.Metadata, &data); err != nil {
-				data["legacyMetadataError"] = err.Error()
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			for _, item := range items {
+				data := map[string]interface{}{}
+				if err := json.Unmarshal(item.Metadata, &data); err != nil {
+					data["legacyMetadataError"] = err.Error()
+				}
+				if data == nil {
+					data = map[string]interface{}{}
+				}
+				data["legacyID"], data["legacyType"] = item.ID, item.Type
+				if item.Error != "" {
+					data["error"] = map[string]interface{}{"message": item.Error}
+				}
+				level := contract.Info
+				switch item.Level {
+				case systemModel.LogLevelDebug:
+					level = contract.Debug
+				case systemModel.LogLevelWarn:
+					level = contract.Warn
+				case systemModel.LogLevelError:
+					level = contract.Error
+				}
+				when := time.Unix(0, 0).UTC()
+				if item.DateTime != nil {
+					when = *item.DateTime
+				} else {
+					data["legacyTimeUnknown"] = true
+				}
+				action := item.Content
+				if action == "" {
+					action = "历史日志（未记录行为描述）"
+				}
+				namespace := item.Namespace + "." + item.Module + "." + item.Event
+				entry := contract.Entry{ID: fmt.Sprintf("legacy-%d", item.ID), SchemaVersion: 2, Action: diagnostics.CleanText(action), Level: level, Source: "legacy." + item.Module, Reason: "历史记录未保存触发原因，无法还原", Namespace: namespace, Data: diagnostics.CleanData(data), Time: when.Format(time.RFC3339Nano), Handler: contract.Unknown, SessionID: "legacy", AppVersion: "unknown"}
+				if err := saveEntry(tx, entry); err != nil {
+					return err
+				}
+				lastID = item.ID
 			}
-			if data == nil {
-				data = map[string]interface{}{}
-			}
-			data["legacyID"], data["legacyType"] = item.ID, item.Type
-			if item.Error != "" {
-				data["error"] = map[string]interface{}{"message": item.Error}
-			}
-			level := contract.Info
-			switch item.Level {
-			case systemModel.LogLevelDebug:
-				level = contract.Debug
-			case systemModel.LogLevelWarn:
-				level = contract.Warn
-			case systemModel.LogLevelError:
-				level = contract.Error
-			}
-			when := time.Unix(0, 0).UTC()
-			if item.DateTime != nil {
-				when = *item.DateTime
-			} else {
-				data["legacyTimeUnknown"] = true
-			}
-			action := item.Content
-			if action == "" {
-				action = "历史日志（未记录行为描述）"
-			}
-			namespace := item.Namespace + "." + item.Module + "." + item.Event
-			entry := contract.Entry{ID: fmt.Sprintf("legacy-%d", item.ID), SchemaVersion: 2, Action: diagnostics.CleanText(action), Level: level, Source: "legacy." + item.Module, Reason: "历史记录未保存触发原因，无法还原", Namespace: namespace, Data: diagnostics.CleanData(data), Time: when.Format(time.RFC3339Nano), Handler: contract.Unknown, SessionID: "legacy", AppVersion: "unknown"}
-			if err := (&Index{db: db}).save(entry); err != nil {
-				return err
-			}
-			lastID = item.ID
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 }

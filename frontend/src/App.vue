@@ -138,7 +138,7 @@ onMounted(() => {
                   :key="findWorkspace(route) ? route.path : route.fullPath"
                   class="app-route-page"
                 >
-                  <div class="app-route-scroll">
+                  <div class="app-route-scroll" :class="{ 'is-full-bleed': route.meta.fullBleed }">
                     <component :is="Component" />
                   </div>
                 </component>
@@ -170,5 +170,11 @@ onMounted(() => {
   height: 100%;
   overflow: auto;
   scrollbar-gutter: stable;
+}
+
+// 全幅场景页由页面自身锁定可视区，不预留滚动条槽位，确保画布铺满至最右侧边缘。
+.app-route-scroll.is-full-bleed {
+  overflow: clip;
+  scrollbar-gutter: auto;
 }
 </style>

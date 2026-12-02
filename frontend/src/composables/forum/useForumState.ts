@@ -567,7 +567,8 @@ export function useForumState(entry: ForumEntryMode = 'forum') {
         category.pages.delete(resultPage)
         category.pages.set(resultPage, result)
         if (category.pages.size > retainedPagesPerCategory) {
-          category.pages.delete(category.pages.keys().next().value)
+          const oldestPage = category.pages.keys().next().value
+          if (oldestPage !== undefined) category.pages.delete(oldestPage)
         }
       }
       posts.value = result.list ?? []

@@ -11,7 +11,7 @@ import {
   useHomeSphereConfig,
 } from '../../composables/dysonSphere/useHomeSphereConfig'
 
-definePage({ meta: { layout: 'main', title: '首页' } })
+definePage({ meta: { layout: 'main', title: '首页', fullBleed: true } })
 
 // =============== 建造进度与场景参数 ===============
 // 说明：默认进度跟随本地时间日循环（08:00 为 0%，22:00 为 100%），亦可在右侧抽屉手动调节全部场景参数。

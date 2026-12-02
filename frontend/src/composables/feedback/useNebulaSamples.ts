@@ -26,7 +26,7 @@ function matchingSlot(bank: SampleBank | undefined, p: NebulaSource): number {
 // 每颗星的采样在缓冲中连续。换视区立即剔除失效星，保留重叠部分的原始光尘；新区域就绪后一次替换。
 export function useNebulaSamples(points: () => readonly DisplayStar[]) {
   const empty = new Float32Array()
-  const samples = shallowRef(empty)
+  const samples = shallowRef<Float32Array>(empty)
   let sources: NebulaSource[] = []
   let drawn: SampleBank | undefined, wide: SampleBank | undefined
   let budget = particleBudget(0)

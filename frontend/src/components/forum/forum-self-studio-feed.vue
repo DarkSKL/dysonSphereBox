@@ -450,7 +450,7 @@ function handleCoverError(postId: number): void {
               trigger="click"
               placement="bottom-end"
               :options="buildRowMenuOptions(item)"
-              @select="handleRowMenuSelect($event, item)"
+              @select="(key: string | number) => handleRowMenuSelect(key, item)"
             >
               <button
                 type="button"
@@ -539,7 +539,7 @@ function handleCoverError(postId: number): void {
               trigger="click"
               placement="bottom-end"
               :options="buildDraftMenuOptions()"
-              @select="handleDraftMenuSelect($event, draft)"
+              @select="(key: string | number) => handleDraftMenuSelect(key, draft)"
             >
               <button
                 type="button"

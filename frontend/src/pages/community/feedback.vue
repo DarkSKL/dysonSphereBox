@@ -18,7 +18,7 @@ import {galaxyStatus, isCoveredByAggregate, isPublicFeedback, nextSnapshotOrder}
 import {useFeedbackGalaxy} from '../../composables/feedback/useFeedbackGalaxy'
 import type {StarDetail as StarDetailData} from '../../types/feedback'
 
-definePage({meta: {layout: 'main', keepAlive: true, title: '反馈星系'}})
+definePage({meta: {layout: 'main', keepAlive: true, title: '反馈星系', fullBleed: true}})
 
 // =============== 页面展示 ===============
 // 说明：星图占满页面，按需显示预览、星点列表与详情。

@@ -11,7 +11,7 @@ import {describeFactoryDataset} from './factory'
 // 使用：量化与蓝图页（algorithm-stage.vue）及论坛蓝图直接预览组件（forum-blueprint-planar-preview.vue）共用同一份静态映射，避免重复打包 glob。
 // 边界：模型与贴图按需加载，缺失时由渲染包回退几何体占位；原版数据集首次按需加载后常驻进程内存，加载失败允许后续重试。
 
-const modelFiles = import.meta.glob([
+const modelFiles = import.meta.glob<string>([
   '../../../data/models/*.glb',
   '!**/belt-*.glb',
   '!**/*-drone.glb',
@@ -20,17 +20,17 @@ const modelFiles = import.meta.glob([
   '!**/space-capsule.glb',
   '!**/stone-wall.glb',
   '!**/energy-exchanger-mcl-*.glb',
-], {as: 'url', eager: true})
+], {query: '?url', import: 'default', eager: true})
 
 // 涂装遮罩：游戏只把材质颜色染在贴图 alpha 通道标出的涂装区，GLB 的贴图没有保留这个通道，单独以图片提供。
-const maskFiles = import.meta.glob('../../../data/models/masks/mask-*.png', {as: 'url', eager: true})
+const maskFiles = import.meta.glob<string>('../../../data/models/masks/mask-*.png', {query: '?url', import: 'default', eager: true})
 const maskUrls: Record<string, string> = {}
 for (const [path, url] of Object.entries(maskFiles)) {
   maskUrls[path.slice(path.lastIndexOf('mask-') + 'mask-'.length, -'.png'.length)] = url
 }
 
 // 发光与特效图沿用遮罩的按需加载和回收机制，保留原图的透明通道。
-const lightFiles = import.meta.glob('../../../data/models/lighting/light-*.webp', {as: 'url', eager: true})
+const lightFiles = import.meta.glob<string>('../../../data/models/lighting/light-*.webp', {query: '?url', import: 'default', eager: true})
 for (const [path, url] of Object.entries(lightFiles)) {
   maskUrls[path.slice(path.lastIndexOf('/') + 1, -'.webp'.length)] = url
 }
