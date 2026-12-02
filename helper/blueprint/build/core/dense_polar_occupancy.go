@@ -60,7 +60,7 @@ func (b *builder) repairPolarUnitGeometry(ctx context.Context, units []denseSpat
 	for attempt := 0; attempt < limit; attempt++ {
 		blocked, err := b.packPolarUnitGeometry(ctx, units, preciseNodes, false)
 		if err == nil {
-			if attempt == 0 && nativeStationBackfillEnabled(ctx) {
+			if attempt == 0 && !preciseNodes && nativeStationBackfillEnabled(ctx) {
 				b.backfillNativeStationEdge(ctx, units, preciseNodes)
 			}
 			length := len(b.all)
@@ -159,6 +159,16 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	makePart := func(unit denseSpatialUnit, dynamic bool) (polarUnitOccupancy, error) {
 		part := polarUnitOccupancy{unit: unit}
 		part.low, part.high = bounds(unit.entities)
+		if fixedPositions {
+			if err := ctx.Err(); err != nil {
+				return part, err
+			}
+			// 与搜索使用同一纬向窗口及经向接线余量。仅给仿射计算后的下界与纬向上界留舍入误差。
+			if !(part.low.x >= -1e-6 && part.high.x < longitudeLimit &&
+				part.low.y >= -1e-6 && part.high.y <= float64(b.polarFrame.height-1)+1e-6) {
+				return part, &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "固定落点的球面单元超出原生经纬窗口"}
+			}
+		}
 		members := make(map[*placed]bool, len(unit.entities))
 		if preciseNodes || strictBelts || hasSelections {
 			for _, entity := range unit.entities {

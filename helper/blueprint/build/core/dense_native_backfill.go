@@ -109,6 +109,18 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 		}
 		original[entity] = *entity
 	}
+	rows := make(map[*transportRow]bool)
+	for _, row := range moving.transportRows() {
+		// 行朝向随所有机器共同变化。拆到不同单元的行没有独立旋转权限。
+		if row.line != nil {
+			for _, machine := range row.line.machines {
+				if _, moves := original[machine]; !moves {
+					return
+				}
+			}
+		}
+		rows[row] = true
+	}
 	fixed := make(map[*placed]bool, len(b.all))
 	otherRight := 0.
 	for i, unit := range units {
@@ -183,12 +195,8 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 				continue
 			}
 			if _, err := b.packPolarUnitGeometry(ctx, units, preciseNodes, true); err == nil {
-				rows := make(map[*transportRow]bool)
-				for _, row := range moving.transportRows() {
-					if !rows[row] {
-						row.quarterTurns = (row.quarterTurns + turns) % 4
-						rows[row] = true
-					}
+				for row := range rows {
+					row.quarterTurns = (row.quarterTurns + turns) % 4
 				}
 				committed = true
 				return
@@ -232,5 +240,6 @@ func (frame densePolarFrame) nativeBackfillPoses(ctx context.Context, unit dense
 		}
 	}
 	sort.SliceStable(choices, func(i, j int) bool { return choices[i].score < choices[j].score })
-	return choices[:min(48, len(choices))]
+	// 每个方向最多做十六次整场固定落点检查，单次检查只核对一个位置。
+	return choices[:min(16, len(choices))]
 }
