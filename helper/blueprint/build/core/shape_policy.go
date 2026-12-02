@@ -56,6 +56,11 @@ func validLayoutCandidateCost(metrics LayoutMetrics, facilities int) bool {
 // 边界：不读取密度、拓扑或缓存ShapeObjective，不奖励填带降低BlankRatio；双方均未达标时只选较优失败形状，调用方须用LayoutShapeAccepted单独记录验收。
 // 逻辑流：1. 排除无效度量 => 2. 优先验收达标 => 3. 同档节省真实设施 => 4. 比较面积/最长边和实际带长 => 5. 同分保留原候选。
 func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int) bool {
+	return betterLayoutCandidate(a, facilitiesA, b, facilitiesB, false)
+}
+
+// betterLayoutCandidate 职责：统一布局与预览的择优顺序；使用：形状达标后优先少塔，在同塔数下优先消除密铺跨排长斜带；边界：普通布局沿用原有面积和实体成本。
+func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int, stationLayout bool) bool {
 	if !validLayoutCandidateCost(a, facilitiesA) {
 		return false
 	}
@@ -65,6 +70,17 @@ func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 	acceptedA, acceptedB := LayoutShapeAccepted(a), LayoutShapeAccepted(b)
 	if acceptedA != acceptedB {
 		return acceptedA
+	}
+	if acceptedA && stationLayout {
+		if facilitiesA != facilitiesB {
+			return facilitiesA < facilitiesB
+		}
+		if a.stationDiagonalRuns != b.stationDiagonalRuns {
+			return a.stationDiagonalRuns < b.stationDiagonalRuns
+		}
+		if a.EnvelopeArea != b.EnvelopeArea {
+			return a.EnvelopeArea < b.EnvelopeArea
+		}
 	}
 	if acceptedA && (a.entityCount > 0 || b.entityCount > 0) {
 		if a.entityCount == 0 || b.entityCount == 0 {

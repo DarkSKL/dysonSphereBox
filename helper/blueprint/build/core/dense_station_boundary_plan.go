@@ -123,8 +123,27 @@ func planDenseStationBoundaries(ctx context.Context, routes []*transportRoute, i
 		greedy[chosen].kinds[roles[index]]++
 		assignments[index] = chosen
 	}
+	greedyCount := len(greedy)
+	if greedyCount > plan.laneLowerBound {
+		groups := make([]stationPortGroup, len(roles))
+		for index, role := range roles {
+			groups[index] = stationPortGroup{item: role, routes: []int{index}}
+		}
+		packed, err := packStationPortGroups(ctx, groups, inventory)
+		if err != nil {
+			return nil, err
+		}
+		if len(packed) < greedyCount {
+			greedyCount = len(packed)
+			for i, tower := range packed {
+				for _, index := range tower.routes {
+					assignments[index] = i
+				}
+			}
+		}
+	}
 	steps, exhausted := 0, false
-	for count := plan.laneLowerBound; count < len(greedy); count++ {
+	for count := plan.laneLowerBound; count < greedyCount; count++ {
 		bins := make([]bin, count)
 		for i := range bins {
 			bins[i].kinds = map[stationItem]int{}

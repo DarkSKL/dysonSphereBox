@@ -25,17 +25,6 @@ func observationInScope(path, scope string) bool {
 	return scope == "" || path == scope || strings.HasPrefix(path, scope+"/")
 }
 
-// observationFacilities 职责：从真实验证文档计数设施；使用：共同评分；边界：与BetterAdjacentCandidate一致，不按候选类型推测。
-func observationFacilities(verified VerifiedSnapshot) int {
-	count := 0
-	for _, record := range verified.geometry.data.document.Buildings {
-		if surfaceIsStation(record.ItemID) || record.ItemID == 2107 {
-			count++
-		}
-	}
-	return count
-}
-
 // offerBestLocked 职责：按共同排序及稳定路径更新唯一最佳；使用：持有lifecycle和候选guard的验证/选优事务；边界：force仅用于引擎撤销旧best后的纠正，不改写引擎决定。
 func (state *candidateObservations) offerBestLocked(ctx context.Context, verified VerifiedSnapshot, force bool) bool {
 	snapshot := verified.geometry.data.previewScene
@@ -44,7 +33,7 @@ func (state *candidateObservations) offerBestLocked(ctx context.Context, verifie
 		return false
 	}
 	p := snapshot.session
-	metrics, facilities := verified.Metrics(), observationFacilities(verified)
+	metrics, facilities := verified.Metrics(), verified.layoutFacilityCount()
 	if !validLayoutCandidateCost(metrics, facilities) || !p.started || p.status == "pruned" || p.status == "rejected" || ctx.Err() != nil {
 		return false
 	}
@@ -53,8 +42,9 @@ func (state *candidateObservations) offerBestLocked(ctx context.Context, verifie
 		if previous == p {
 			return true
 		}
-		if !force && !BetterLayoutCandidate(metrics, facilities, best.metrics, best.facilities) {
-			if BetterLayoutCandidate(best.metrics, best.facilities, metrics, facilities) || p.path > previous.path || (p.path == previous.path && p.candidateID >= previous.candidateID) {
+		station := verified.isStationLayout()
+		if !force && !betterLayoutCandidate(metrics, facilities, best.metrics, best.facilities, station) {
+			if betterLayoutCandidate(best.metrics, best.facilities, metrics, facilities, station) || p.path > previous.path || (p.path == previous.path && p.candidateID >= previous.candidateID) {
 				return false
 			}
 		}

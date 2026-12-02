@@ -1,14 +1,17 @@
 package build
 
+// 文件职责：为高流量生产街道排布两列完整机排。
+// 使用：街道组装在全场落位之前按候选策略搜索；边界：中央接线通道保持完整，实体轮廓和端口净空检查通过后才提交位置。
+
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
 )
 
-// A street has two banks of indivisible production rows. The integer seam
-// stays open for independent physical routes, including each row's spray.
+// placeHubStreetBanks 职责：搜索实际端口接近的对向机排；使用：高流量生产街道装配；边界：不能拆分刚体，摆位失败恢复原坐标。
 func (b *builder) placeHubStreetBanks(ctx context.Context, units []denseSpatialUnit, plan *hubStreetPlan, height float64) (bool, error) {
 	initial := b.rememberNeighborPlacement(units)
 	frames := make([][2]neighborFrame, len(units))
@@ -54,7 +57,12 @@ func (b *builder) placeHubStreetBanks(ctx context.Context, units []denseSpatialU
 		return false, nil
 	}
 	type bankItem struct{ unit, facing int }
-	const seam, rowGap = 5, 2
+	const seam = 5
+	rowGap := 2
+	if plan.compactBanks {
+		// 轮廓已包含每排的实体带口，同侧机排可以只留一格，中央走廊仍保留五格用于独立接线。
+		rowGap = 1
+	}
 	evaluate := func(order []bankItem, cut int, poses []neighborPose) float64 {
 		west, east, top, y := 0, 0, 0, 0
 		for i, option := range order {
@@ -161,6 +169,10 @@ func (b *builder) placeHubStreetBanks(ctx context.Context, units []denseSpatialU
 		for _, row := range unit.transportRows() {
 			row.quarterTurns = (row.quarterTurns + pose.turn) % 4
 		}
+	}
+	if plan.compactBanks {
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "hub-bank-spacing", Status: "passed",
+			Message: fmt.Sprintf("生产街道初始落位同侧机排留%d格，中央接线走廊%d格；已按实体轮廓核对各排净空", rowGap, seam)})
 	}
 	return true, nil
 }

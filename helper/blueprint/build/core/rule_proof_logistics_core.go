@@ -363,5 +363,8 @@ func measureLogisticsLayout(b *builder, records []blueprint.Building, areas []bl
 	if err := updateBeltConnectionMetrics(&summary.Metrics, records); err != nil {
 		return err
 	}
+	if b.policy.usesOrthogonalStationRoutes() {
+		summary.Metrics.stationDiagonalRuns = stationDiagonalRuns(records)
+	}
 	return nil
 }

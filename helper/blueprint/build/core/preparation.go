@@ -81,12 +81,32 @@ func (s Setting) productionRowLimit(machineType int) int {
 
 // lineCountsWithinRows 在已知物理排位上限内，再以每种物料的实际单带毛流收紧容量组。
 func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool, rowLimit int) ([]int, error) {
-	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
+	limit, err := productionBeltRowLimit(p, r, s, speed, rowLimit)
 	if err != nil {
 		return nil, err
 	}
+	lines := int(math.Ceil(float64(p.MachineCount) / float64(limit)))
+	balanced := int(math.Ceil(float64(p.MachineCount) / float64(lines)))
+	if capacityFill {
+		balanced = limit
+	}
+	result := make([]int, 0, lines)
+	for left := p.MachineCount; left > 0; {
+		n := min(left, balanced)
+		result = append(result, n)
+		left -= n
+	}
+	return result, nil
+}
+
+// productionBeltRowLimit 职责：求单行满负荷上限；使用：档位试算和真实拆行；边界：只核验能力，最小档位试算无需生成逐行数组。
+func productionBeltRowLimit(p quant.Production, r quant.Recipe, s Setting, speed float64, rowLimit int) (int, error) {
+	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
+	if err != nil {
+		return 0, err
+	}
 	if p.MachineCount <= 0 || p.MachineCount > 10000 || r.TimeSpend <= 0 || !finitePositive(speed) {
-		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "机器数、配方周期或设备速度无效"}
+		return 0, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "机器数、配方周期或设备速度无效"}
 	}
 	maxUse := 0.
 	for _, n := range r.ItemCounts {
@@ -102,14 +122,14 @@ func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed f
 	}
 	perMachine := 60 / (r.TimeSpend / 60) * speed * maxUse * acc
 	if !finitePositive(perMachine) {
-		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 没有有效的单机物料流量", r.ID)}
+		return 0, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 没有有效的单机物料流量", r.ID)}
 	}
 	theory := int(math.Floor((capacity + 1e-6) / perMachine))
 	limit := min(rowLimit, theory)
 	if labSevenPorts(p, r) {
 		ports := planLabSevenInserters(p, r, s, p.MachineCount)
 		if ports.capacityError != nil {
-			return nil, ports.capacityError
+			return 0, ports.capacityError
 		}
 		limit = min(limit, ports.layers)
 	}
@@ -117,7 +137,7 @@ func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed f
 	// 不能累加不同产物，也不能用期望流量/取整机器数低估整行满载需求。
 	inputs, outputs, err := machineInserterRates(p, r)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	for _, rate := range inputs {
 		perMachine = math.Max(perMachine, rate)
@@ -135,7 +155,7 @@ func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed f
 			for _, role := range []productionInputRole{recipeInputRole, sprayInputRole} {
 				configured, err := configuredRoleInputRate(p, r, rate.ItemID, role)
 				if err != nil {
-					return nil, err
+					return 0, err
 				}
 				perMachine = math.Max(perMachine, configured/float64(p.MachineCount))
 			}
@@ -148,18 +168,7 @@ func lineCountsWithinRows(p quant.Production, r quant.Recipe, s Setting, speed f
 	}
 	limit = min(limit, int(math.Floor((capacity+1e-6)/perMachine)))
 	if limit <= 0 {
-		return nil, &blueprint.Error{Code: "GEN_E_OVERFLOW", Message: "带速不足以支持一台机器，请升级传送带"}
+		return 0, &blueprint.Error{Code: "GEN_E_OVERFLOW", Message: "带速不足以支持一台机器，请升级传送带"}
 	}
-	lines := int(math.Ceil(float64(p.MachineCount) / float64(limit)))
-	balanced := int(math.Ceil(float64(p.MachineCount) / float64(lines)))
-	if capacityFill {
-		balanced = limit
-	}
-	result := []int{}
-	for left := p.MachineCount; left > 0; {
-		n := min(left, balanced)
-		result = append(result, n)
-		left -= n
-	}
-	return result, nil
+	return limit, nil
 }

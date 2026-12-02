@@ -19,8 +19,10 @@ type slotID struct {
 type slot struct {
 	consumed bool
 	value    any
-	version  uint64
-	deps     map[slotID]uint64
+	// bytes 随已发布的不可变值保存，候选提交只累计大小，避免对旧产物反复序列化。
+	bytes   int64
+	version uint64
+	deps    map[slotID]uint64
 }
 
 // BlueprintInstance 职责：保存一次任务的有类型产物；使用：Run；边界：所有读写经克隆和固定作用域。
@@ -96,11 +98,12 @@ func Seed[T any](i *BlueprintInstance, key ArtifactKey[T], region string, value 
 	if e != nil {
 		return e
 	}
-	if _, e = safeSize(key.def, v); e != nil {
+	size, e := safeSize(key.def, v)
+	if e != nil {
 		return e
 	}
 	i.serial++
-	i.slots[slotID{key.def, region}] = slot{value: v, version: i.serial}
+	i.slots[slotID{key.def, region}] = slot{value: v, bytes: size, version: i.serial}
 	if !key.def.options.Diagnostic {
 		i.revision++
 		i.hasValidation = false
@@ -282,10 +285,7 @@ func stateStorageSize(slots map[slotID]slot, cloneOnly bool) (int64, error) {
 		if s.consumed || cloneOnly && id.def.sharedClone {
 			continue
 		}
-		n, e := safeSize(id.def, s.value)
-		if e != nil {
-			return 0, e
-		}
+		n := s.bytes
 		if n > int64(^uint64(0)>>1)-total {
 			return 0, fmt.Errorf("state size overflow")
 		}

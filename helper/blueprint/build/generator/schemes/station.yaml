@@ -99,7 +99,7 @@ subflows:
                     tool: factory.check-candidate-shape@1
       - id: prepare-refinement
         tool: station.prepare-refinement@1
-        # 允许从已选布局生成邻近端口精修规格。关闭后仍可使用已通过验证的基线。
+        # 在已核验的球面窗口内重新紧排，或缩短塔口接线；每种方案独立与已通过终检的基线比较。
         with: {enabled: true}
       - id: optional-nearby-ports
         candidates:

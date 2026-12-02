@@ -188,9 +188,9 @@ func (index *denseRoutePortIndex) world(p vector) placement.Vector {
 	return denseRouteWorld(p)
 }
 
-// denseRouteNodeCell 职责：索引带节点所在的八米空间桶；使用：动态占位；边界：查询会枚举净距球覆盖的所有桶。
+// denseRouteNodeCell 职责：索引带节点所在的两米空间桶；使用：动态占位及路径净距；边界：查询会枚举净距球覆盖的所有桶，实际距离仍逐点核对。
 func denseRouteNodeCell(p placement.Vector) [3]int {
-	return [3]int{int(math.Floor(p[0] / 8)), int(math.Floor(p[1] / 8)), int(math.Floor(p[2] / 8))}
+	return [3]int{int(math.Floor(p[0] / 2)), int(math.Floor(p[1] / 2)), int(math.Floor(p[2] / 2))}
 }
 
 // addNode 职责：登记已提交真实带节点；使用：增量接线；边界：同一实体仅登记一次。
@@ -223,12 +223,12 @@ func (index *denseRoutePortIndex) addBeltSpan(p *placed) {
 	}
 	index.beltEdges[key] = true
 	first, second := index.world(p.a), index.world(p.output.a)
-	low,high:=beltPackingBounds(first,second)
-	index.belts = append(index.belts, surfaceBeltSpan{ends:[2]placement.Vector{first,second}})
+	low, high := beltPackingBounds(first, second)
+	index.belts = append(index.belts, surfaceBeltSpan{ends: [2]placement.Vector{first, second}})
 	index.beltBounds = append(index.beltBounds, denseRouteBeltBounds{low: low, high: high})
 	number := len(index.belts) - 1
 	// 每个桶按带段编号追加。跨版本通过项以桶尾号判断是否新增了候选带段。
-	worldSpatialBounds(low,high,packingCellMeters).each(func(cell [3]int) bool {
+	worldSpatialBounds(low, high, packingCellMeters).each(func(cell [3]int) bool {
 		index.beltCells[cell] = append(index.beltCells[cell], number)
 		return true
 	})
@@ -239,19 +239,26 @@ func (index *denseRoutePortIndex) beltSpanClear(first, second vector) bool {
 	if len(index.belts) == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
-	clear, _ := index.indexedBeltSpanClear(first, second)
+	clear, _ := index.indexedBeltSpanClear(first, second, 0)
 	return clear
 }
 
-// indexedBeltSpanClear 职责：精确检查已登记带段并返回实际查询桶范围；使用：规则生效且有带段时；边界：保留原遍历顺序、端点豁免和浮点比较。
-func (index *denseRoutePortIndex) indexedBeltSpanClear(first, second vector) (bool, worldSpatialRange) {
+// indexedBeltSpanClear 职责：精确检查指定编号之后登记的带段并返回查询桶范围；使用：完整检查传入 0，命中的通过项传入已检查数量；边界：保留遍历顺序、端点豁免和浮点比较。
+func (index *denseRoutePortIndex) indexedBeltSpanClear(first, second vector, checkedCount int) (bool, worldSpatialRange) {
 	a, c := index.world(first), index.world(second)
-	low,high:=beltPackingBounds(a,c)
-	candidate:=surfaceBeltSpan{ends:[2]placement.Vector{a,c}}
-	cells := worldSpatialBounds(low,high,packingCellMeters)
+	low, high := beltPackingBounds(a, c)
+	candidate := surfaceBeltSpan{ends: [2]placement.Vector{a, c}}
+	cells := worldSpatialBounds(low, high, packingCellMeters)
 	index.beltQuery.begin(len(index.belts))
 	clear := cells.each(func(cell [3]int) bool {
-		for _, number := range index.beltCells[cell] {
+		numbers := index.beltCells[cell]
+		if checkedCount > 0 {
+			if len(numbers) == 0 || numbers[len(numbers)-1] < checkedCount {
+				return true
+			}
+			numbers = numbers[sort.SearchInts(numbers, checkedCount):]
+		}
+		for _, number := range numbers {
 			if index.beltQuery.seen(number) {
 				continue
 			}
@@ -467,35 +474,47 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 	inside := func(p vector) bool {
 		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z >= 0 && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
 	}
+	// 本轮枚举的端口、边界及占位固定，同一候选点只需检查一次，带段和路径自身净距仍逐条核对。
+	pointClear := make(map[vector]bool)
+	var permissionsByDepth [3]map[*placed][2]bool
+	for depth := range permissionsByDepth {
+		permissionsByDepth[depth] = densePortalLinkPermissions(linked, depth, depth+1)
+	}
 	clearNew := func(path []vector, p vector) bool {
-		permissions := densePortalLinkPermissions(linked, len(path)-1, len(path))
-		if !inside(p) || !index.nodeClear(p, nil) || env.reservedByOther(p, source, target) || !env.reservedSpanClear(path[len(path)-1], p, source, target) || !index.spanClearWithLinks(path[len(path)-1], p, permissions) {
+		last := path[len(path)-1]
+		if last == p || !inside(p) {
 			return false
 		}
-		world := index.world(p)
-		for _, previous := range path {
-			delta := index.world(previous).Sub(world)
-			if delta.Dot(delta) < denseRouteNodeClearance*denseRouteNodeClearance-1e-9 {
-				return false
-			}
+		clear, known := pointClear[p]
+		if !known {
+			clear = index.nodeClear(p, nil) && !env.reservedByOther(p, source, target)
+			pointClear[p] = clear
 		}
-		return true
+		if !clear || !env.reservedSpanClear(last, p, source, target) {
+			return false
+		}
+		var permissions map[*placed][2]bool
+		if len(path) <= len(permissionsByDepth) {
+			permissions = permissionsByDepth[len(path)-1]
+		}
+		if !index.spanClearWithLinks(last, p, permissions) {
+			return false
+		}
+		return index.densePortalSelfClear(path, p)
 	}
 	byExit := map[vector]denseRoutePortal{}
-	appendCandidate := func(path []vector, p vector) {
-		if !denseIntegerNode(p) || !clearNew(path, p) {
+	appendCandidate := func(path []vector, pathCost float64, p vector) {
+		if !denseIntegerNode(p) || path[len(path)-1] == p {
 			return
 		}
 		if len(path) == 1 && (p.x-endpoint.a.x)*outward.x+(p.y-endpoint.a.y)*outward.y < -1e-6 {
 			return
 		}
 		delta := denseRouteWorld(p).Sub(denseRouteWorld(path[len(path)-1]))
-		candidate := denseRoutePortal{cost: denseRouteLength(path) + math.Sqrt(delta.Dot(delta)), height: p.z}
-		for _, point := range path {
-			candidate.height = math.Max(candidate.height, point.z)
-		}
+		// 端口短链只平移或抬升，末节点已经代表前缀最高层。
+		candidate := denseRoutePortal{cost: pathCost + math.Sqrt(delta.Dot(delta)), height: math.Max(p.z, path[len(path)-1].z)}
 		old, exists := byExit[p]
-		if !exists || candidate.cost < old.cost-1e-9 || math.Abs(candidate.cost-old.cost) <= 1e-9 && len(path)+1 < len(old.points) {
+		if (!exists || candidate.cost < old.cost-1e-9 || math.Abs(candidate.cost-old.cost) <= 1e-9 && len(path)+1 < len(old.points)) && clearNew(path, p) {
 			// 先比较完整代价，仅为真正获选的出口分配一次路径。
 			candidate.points = make([]vector, len(path)+1)
 			copy(candidate.points, path)
@@ -505,7 +524,7 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 	}
 	last := base[len(base)-1]
 	// 老整数口优先保持原有短接，分数口允许邻近整格，但不能退回低轨内部。
-	appendCandidate(base, vector{math.Round(last.x + outward.x), math.Round(last.y + outward.y), math.Round(last.z)})
+	appendCandidate(base, denseRouteLength(base), vector{math.Round(last.x + outward.x), math.Round(last.y + outward.y), math.Round(last.z)})
 	stems := [][]vector{base}
 	if !fixedGroundStem {
 		for _, length := range []float64{.5, 1} {
@@ -528,7 +547,7 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 					if z-previous[len(previous)-1].z > denseRouteMaximumSpan/1.3333333 {
 						break
 					}
-					if clearNew(previous, point) && (path == nil || len(previous)+1 < len(path)) {
+					if (path == nil || len(previous)+1 < len(path)) && clearNew(previous, point) {
 						path = append(append([]vector{}, previous...), point)
 					}
 				}
@@ -538,15 +557,16 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 				reachable = append(reachable, path)
 			}
 			point := path[len(path)-1]
+			pathCost := denseRouteLength(path)
 			if denseIntegerNode(point) && len(path) > 1 {
-				candidate := denseRoutePortal{points: path, cost: denseRouteLength(path), height: point.z}
+				candidate := denseRoutePortal{points: path, cost: pathCost, height: point.z}
 				if old, exists := byExit[point]; !exists || candidate.cost < old.cost {
 					byExit[point] = candidate
 				}
 			}
 			for dx := -1.; dx <= 1; dx++ {
 				for dy := -1.; dy <= 1; dy++ {
-					appendCandidate(path, vector{math.Round(point.x) + dx, math.Round(point.y) + dy, math.Round(z)})
+					appendCandidate(path, pathCost, vector{math.Round(point.x) + dx, math.Round(point.y) + dy, math.Round(z)})
 				}
 			}
 		}

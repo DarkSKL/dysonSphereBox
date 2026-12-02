@@ -93,6 +93,8 @@ type StationCandidateSpec struct {
 	HubProductionStreet bool `json:"hubProductionStreet,omitempty"`
 	// HubInterleave 职责：允许在已有短接的机排之间独立摆位；使用：生产街道；边界：保留原料口与回路。
 	HubInterleave bool `json:"hubInterleave,omitempty"`
+	// HubCompactBanks 职责：缩小生产街道同侧机排的余量；使用：密铺黑盒候选；边界：保留主通道宽度、完整刚体和净流份额。
+	HubCompactBanks bool `json:"hubCompactBanks,omitempty"`
 	// TerminalSeams 职责：比较末端机间和实带交接；使用：黑盒街道；边界：终检核对全部规范份额。
 	TerminalSeams bool `json:"terminalSeams,omitempty"`
 	// SprayStreets 为两排同料机器选择共用的喷涂前缀，并在最终记录上检查通往各取料端的路径。
@@ -132,6 +134,8 @@ type StationCandidateSpec struct {
 	Groups int `json:"groups"`
 	// LatitudeSpan 职责：保存已取整的纬向工作预算；使用：装箱与最终范围核对；边界：零表示未显式限制。
 	LatitudeSpan float64 `json:"latitudeSpan"`
+	// BackfillOuterRow 在已验证的球面窗口内试放撑宽外缘的机排，复用实际塔距和连接端点。
+	BackfillOuterRow bool `json:"backfillOuterRow,omitempty"`
 	// MaterialOrder 职责：启用物料相邻排序及供剂网络；使用：大厂布局；边界：不改规范流图。
 	MaterialOrder bool `json:"materialOrder"`
 	// ConsumerFirst 职责：选择消费者优先；使用：物料排序；边界：与枢纽优先保持不同身份。
@@ -154,7 +158,7 @@ type StationCandidateSpec struct {
 	SplitterModel int16 `json:"splitterModel"`
 	// PairedOutputs 职责：启用双侧过滤；使用：多去向输出；边界：与原单侧保持独立候选。
 	PairedOutputs bool `json:"pairedOutputs"`
-	// Compact 职责：启用空间平移靠拢；使用：完整真实轮廓；边界：不缩碰撞盒。
+	// Compact 职责：启用黑盒空间靠拢或塔场库存紧排；使用：完整真实轮廓或容量组；边界：不减小碰撞盒、槽位或端口约束。
 	Compact bool `json:"compact"`
 	// SharedOutputs 职责：启用同物料边界合流；使用：共享出口；边界：无合流资格时枚举移除此修饰。
 	SharedOutputs bool `json:"sharedOutputs"`
@@ -182,7 +186,7 @@ func (spec StationCandidateSpec) algorithmContext(ctx context.Context, req Reque
 	}{
 		{denseGroundTracksKey{}, spec.GroundTracks}, {independentStationPlacementKey{}, spec.IndependentStations},
 		{denseBentRowsKey{}, spec.BentRows}, {denseProducerSplittersKey{}, spec.ProducerSplits},
-		{denseShortPairedOutputsKey{}, spec.PairedOutputs}, {denseSpatialCompactKey{}, spec.Compact || spec.HoleSpan > 0},
+		{denseShortPairedOutputsKey{}, spec.PairedOutputs}, {denseSpatialCompactKey{}, spec.Compact && spec.Kind != "field" || spec.HoleSpan > 0},
 		{denseStationSharedOutputsKey{}, spec.SharedOutputs}, {denseStationSharedInputsKey{}, spec.SharedInputs},
 		{refineryCollinearKey{}, spec.RefineryCollinear}, {chemicalFourKey{}, spec.ChemicalFour},
 		{denseMaterialNetworksKey{}, spec.MaterialNetworks}, {stationInputAssignmentKey{}, spec.NearbyInputPorts},
@@ -479,6 +483,11 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			interleaved := street
 			interleaved.HubInterleave = true
 			result = append([]StationCandidateSpec{interleaved, street}, result...)
+			if req.Density == densityDense {
+				compact := interleaved
+				compact.HubCompactBanks = true
+				result = append([]StationCandidateSpec{compact}, result...)
+			}
 			if stationSharedCoatersEligible(req) {
 				shared := street
 				shared.SharedStationCoaters = true
@@ -556,6 +565,20 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 				result = append([]StationCandidateSpec{spec}, result...)
 				break
 			}
+		}
+	}
+	if len(req.Plan.Productions) > 1 {
+		// 可选紧排沿用主窗口，基础规格先获得装配机会。无实际合流或少塔的重复规格在接线前退出。
+		if options.Family != "field" && input.policy.sharedSupply && !input.policy.separateBelts &&
+			!req.Setting.UseMixed && !req.Setting.EnableIntermediateBuffer && !req.Setting.EnableFlowMonitor {
+			base := StationCandidateSpec{Kind: "blackbox", MaxSpan: 48, Order: 2, HeightChoice: 1,
+				IndependentStations: true, MaterialOrder: true, MaterialNetworks: true, SharedInputs: true, Compact: true}
+			result = append(result, base)
+			base.SharedOutputs = true
+			result = append(result, base)
+		}
+		if options.Family != "blackbox" && fieldBudget > 0 {
+			result = append(result, StationCandidateSpec{Kind: "field", FieldPacking: StationFieldPacking{NarrowColumns: true}, MaxSpan: 32, Compact: true})
 		}
 	}
 	for i := range result {
@@ -706,7 +729,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.Order < 0 || spec.Order > 3 || spec.Rotation < 0 || spec.Rotation > 3 || spec.Groups != -1 && spec.Groups != 0 && spec.Groups != 2 || spec.HeightChoice < 0 || spec.HeightChoice > 1 || invalidSpan || spec.LatitudeSpan < 0 || math.IsNaN(spec.LatitudeSpan) || math.IsInf(spec.LatitudeSpan, 0) || spec.HoleSpan != 0 && spec.HoleSpan != 18 && spec.HoleSpan != 20 || spec.ProducerSplits && spec.SplitterModel != 39 || spec.ConsumerFirst && !spec.MaterialOrder || spec.BentRows != (spec.HoleSpan == 18) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "物流塔候选几何或分流器参数无效"}
 	}
-	if spec.Kind == "field" && (spec.GroundTracks || spec.IndependentStations || spec.HoleSpan > 0 || spec.ProducerSplits || spec.PairedOutputs || spec.Compact || spec.SharedOutputs || spec.BalancedFrame || spec.SharedInputs || spec.RefineryCollinear || spec.ChemicalFour || spec.MaterialNetworks || spec.MaterialOrder || spec.NearbyInputPorts) {
+	if spec.Kind == "field" && (spec.GroundTracks || spec.IndependentStations || spec.HoleSpan > 0 || spec.ProducerSplits || spec.PairedOutputs || spec.SharedOutputs || spec.BalancedFrame || spec.SharedInputs || spec.RefineryCollinear || spec.ChemicalFour || spec.MaterialNetworks || spec.MaterialOrder || spec.NearbyInputPorts) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔场规格不能夹带黑盒专属拓扑策略"}
 	}
 	if spec.WidebandRails && spec.Kind != refineryCellsKind {
@@ -854,6 +877,12 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		ctx = context.WithValue(ctx, hubRerouteKey{}, true)
 	}
 	ctx = spec.algorithmContext(ctx, input.request)
+	if spec.BackfillOuterRow {
+		if spec.Kind != "blackbox" || spec.Density != densityDense || !spec.MaterialOrder || spec.LatitudeSpan <= 0 || input.geometry.Strategy != "native-window" {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "边缘机排回填需要有纬向预算的超密度原生塔布局"}
+		}
+		ctx = WithNativeStationBackfill(ctx)
+	}
 	if spec.NativeOutputRatios {
 		if spec.Kind != "blackbox" || !spec.MaterialNetworks || !nativeRatioEligible(input.request, input.graph) {
 			return nil, hubStreetError("实体比例出货规格不适用于当前规范图")
@@ -875,6 +904,9 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.HubInterleave && !spec.HubProductionStreet {
 		return nil, hubStreetError("交错摆位需要生产街道规格")
 	}
+	if spec.HubCompactBanks && (!spec.HubInterleave || input.request.Density != densityDense) {
+		return nil, hubStreetError("紧排街道需要密铺交错摆位")
+	}
 	if spec.HubProductionStreet {
 		if !spec.HubModules || !spec.HubFlatLayout || !spec.MaterialNetworks || !stationHubEligible(input) {
 			return nil, hubStreetError("高流量生产街道需要真实黑盒物料网络")
@@ -884,6 +916,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 			return nil, hubStreetError("缺少可接续的高流量工序")
 		}
 		street.interleave = spec.HubInterleave
+		street.compactBanks = spec.HubCompactBanks
 		ctx = context.WithValue(ctx, hubStreetKey{}, street)
 		if supply := planCoproductSupply(input); supply != nil {
 			supply.overflow = spec.CoproductOverflow
@@ -1102,9 +1135,20 @@ func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput
 	if err != nil {
 		return err
 	}
-	towers, err := planDenseStationTowers(ctx, rows, routes, stationInventory{config.ItemSlots, spec.WarperStock})
+	inventory := stationInventory{config.ItemSlots, spec.WarperStock}
+	towers, err := planDenseStationTowers(ctx, rows, routes, inventory)
 	if err != nil {
 		return err
+	}
+	if spec.Compact {
+		originalCount := len(towers)
+		towers, err = compactStationFieldTowers(ctx, rows, routes, inventory, towers)
+		if err != nil {
+			return err
+		}
+		if len(towers) == originalCount {
+			return &blueprint.Error{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "当前端口紧排未减少塔数，沿用同行容量规格"}
+		}
 	}
 	if err := b.placeDenseStationField(ctx, rows, routes, towers, config, spec.FieldPacking); err != nil {
 		return err
@@ -1139,21 +1183,23 @@ func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput
 	return nil
 }
 
-// BetterStationCandidate 职责：将各密度及塔策略的最终比较交给共同形状规则；使用：引擎稳定归约完整终检结果；边界：先比较1.8达标档，同档再节省真实塔数，规格不改变评分，同分返回false。
+// BetterStationCandidate 职责：在达标布局中先节省塔，超密度再比较长斜带数，随后比较包络；使用：两种塔的终检归约；边界：同分保留原序。
 func BetterStationCandidate(aSpec StationCandidateSpec, aTowers int, a LayoutMetrics, bSpec StationCandidateSpec, bTowers int, b LayoutMetrics) bool {
-	return BetterLayoutCandidate(a, aTowers, b, bTowers)
+	return betterLayoutCandidate(a, aTowers, b, bTowers, true)
 }
 
-// BetterStationRefinement 职责：在原有就近口约束内按共同形状规则批准精修；使用：引擎归约可选精修；边界：塔数不变、面积不增、带长严格减少，且不能令已达标布局变狭长；双侧均缺形状的历史探针仅保留旧成本判断。
+// BetterStationRefinement 职责：比较同塔数就近接驳的精修结果；使用：引擎归约可选精修；边界：面积不增，优先消除长斜带，斜段数相同时要求带长下降。
 func BetterStationRefinement(candidateTowers int, candidate LayoutMetrics, baseTowers int, base LayoutMetrics) bool {
-	if candidateTowers != baseTowers || candidate.EnvelopeArea > base.EnvelopeArea+1e-6 || candidate.TotalBeltLengthMeters >= base.TotalBeltLengthMeters-1e-6 {
+	if candidateTowers != baseTowers || candidate.EnvelopeArea > base.EnvelopeArea+1e-6 ||
+		candidate.stationDiagonalRuns > base.stationDiagonalRuns ||
+		candidate.stationDiagonalRuns == base.stationDiagonalRuns && candidate.TotalBeltLengthMeters >= base.TotalBeltLengthMeters-1e-6 {
 		return false
 	}
 	if candidate.EnvelopeAspectRatio == 0 && base.EnvelopeAspectRatio == 0 {
 		candidate.EnvelopeAspectRatio, base.EnvelopeAspectRatio = 1, 1
 		return validLayoutCandidateCost(candidate, candidateTowers) && validLayoutCandidateCost(base, baseTowers)
 	}
-	return BetterLayoutCandidate(candidate, candidateTowers, base, baseTowers)
+	return betterLayoutCandidate(candidate, candidateTowers, base, baseTowers, true)
 }
 
 // StationCandidateTowerCount 职责：直接读取不可变定稿中的真实塔数；使用：最终验证后的评分；边界：不返回内部记录，不把零值快照当作可行结果。

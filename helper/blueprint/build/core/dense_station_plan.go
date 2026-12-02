@@ -393,3 +393,42 @@ func planDenseStationTowers(ctx context.Context, rows []*denseStationRow, routes
 	}
 	return towers, nil
 }
+
+// compactStationFieldTowers 职责：跨行紧排兼容物料端口；使用：独立塔场规格已完成行级库存分配时；边界：只在确实减少塔数时替换分配，同一行的自产回流与预留出口仍绑定同一塔。
+func compactStationFieldTowers(ctx context.Context, rows []*denseStationRow, routes []denseStationRoute, inventory stationInventory, baseline []denseStationTower) ([]denseStationTower, error) {
+	if len(baseline) <= 1 {
+		return baseline, nil
+	}
+	groups := make([]stationPortGroup, 0, len(routes))
+	for _, row := range rows {
+		indices := make(map[stationItem]int, len(row.routes))
+		for _, index := range row.routes {
+			route := routes[index]
+			role := stationItem{id: route.item, provide: route.output || route.sprayRecycle != nil}
+			groupIndex, found := indices[role]
+			if !found {
+				groupIndex = len(groups)
+				indices[role] = groupIndex
+				groups = append(groups, stationPortGroup{item: role})
+			}
+			group := &groups[groupIndex]
+			group.routes = append(group.routes, index)
+			if route.leftover {
+				group.extra++
+			}
+		}
+	}
+	packed, err := packStationPortGroups(ctx, groups, inventory)
+	if err != nil {
+		return nil, err
+	}
+	if len(packed) >= len(baseline) {
+		return baseline, nil
+	}
+	for i, tower := range packed {
+		for _, index := range tower.routes {
+			routes[index].tower = i
+		}
+	}
+	return packed, nil
+}

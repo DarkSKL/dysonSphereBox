@@ -10,7 +10,7 @@ import (
 )
 
 // validateDenseMaterialTapNetwork 职责：核验真实主干、配置毛需求、独立过滤支口及逐份额账；使用：含喷涂的共享原料组；边界：原喷涂机及每个供剂链仍由共同最终逐机检查证明。
-func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, alive map[*placed]bool) (float64, error) {
+func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, alive map[*placed]bool, incoming map[*placed][]*placed, sources map[*transportRoute][]*transportRoute, graph map[*placed][]finalMaterialEdge) (float64, error) {
 	fail := func(reason string) (float64, error) {
 		return 0, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享原料主干不完整：" + reason}
 	}
@@ -75,11 +75,7 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 	if configured > b.logistics.BeltCapacityPerMinute+1e-6 {
 		return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "共享原料主干的整组配置毛需求超过所选单带"}
 	}
-	graph := finalMachineMaterialGraph(b.all)
-	for source, members := range plan.members {
-		if len(members) == 0 || plan.bindings[members[0]].group != group {
-			continue
-		}
+	for source, members := range sources {
 		if source == nil || len(source.path) == 0 {
 			return fail("缺少聚合供给的真实来源")
 		}
@@ -110,7 +106,7 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 		}
 		total, capacity := 0., 0.
 		for _, arm := range source.filters {
-			if !alive[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != group.item || !flyBeltReaches(producer[0], arm.input) || !flyBeltReaches(arm.output, source.start) {
+			if len(producer) == 0 || !alive[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != group.item || !flyBeltReaches(producer[0], arm.input) || !flyBeltReaches(arm.output, source.start) {
 				return fail("上游独立过滤分支失去真实来源或物料身份")
 			}
 			if err := flyInserterSpanMatchesGeometry(arm); err != nil {
@@ -127,7 +123,7 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 		}
 		for _, route := range members {
 			binding := plan.bindings[route]
-			if binding.target < 0 || binding.target >= len(group.rows) || route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || !finitePositive(route.rate) {
+			if binding.group != group || binding.target < 0 || binding.target >= len(group.rows) || route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || !finitePositive(route.rate) {
 				return fail("原规范份额的来源、消费者或用途被改写")
 			}
 			tap := group.taps[binding.target]
@@ -141,9 +137,11 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 			return fail("聚合物理流与规范份额不守恒或超带宽")
 		}
 	}
-	for _, entity := range b.all {
-		if mainNodes[entity.output] && surfaceIsBelt(entity.record.ItemID) && !allowed[entity] {
-			return fail("共享主干被未登记的物料带汇入")
+	for node := range mainNodes {
+		for _, entity := range incoming[node] {
+			if surfaceIsBelt(entity.record.ItemID) && !allowed[entity] {
+				return fail("共享主干被未登记的物料带汇入")
+			}
 		}
 	}
 	return configured, nil

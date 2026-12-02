@@ -108,6 +108,8 @@ type SearchCandidateDiagnostic struct {
 
 // LayoutMetrics 职责：记录候选预算内可复现的空间和路线指标；使用：紧凑度回归；边界：有界启发式不等于数学全局最优。
 type LayoutMetrics struct {
+	// stationDiagonalRuns 记录超密度塔布局中跨排长斜带的实际段数，短端口接驳不计。
+	stationDiagonalRuns int
 	// entityCount 只来自当前候选的最终建筑记录，供占地及实体总成本排序。
 	entityCount int
 	// acceptedAspect 职责：携带同任务冻结的验收上限；使用：共同判定；边界：按值复制，不序列化为用户输入。

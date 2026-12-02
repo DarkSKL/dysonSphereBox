@@ -193,6 +193,12 @@ func AlignGeometryMonitors(ctx context.Context, draft GeometryDraft) (GeometryDr
 
 // BindGeometryCargo 职责：按实际表面重新绑定货物锚点；使用：监测方向固定后；边界：不改变生产需求或越过冻结内容写入。
 func BindGeometryCargo(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
+	if draft.data != nil && draft.data.assembly.data != nil && draft.data.assembly.data.evidence != nil {
+		entities := draft.data.assembly.data.evidence.all
+		if len(entities) == len(draft.data.records) && !hasReferenceCargo(entities) {
+			return advanceUnchangedGeometry(ctx, draft, geometryMonitorsAligned, geometryCargoBound)
+		}
+	}
 	work, err := restoreGeometry(ctx, draft, geometryMonitorsAligned)
 	if err != nil {
 		return GeometryDraft{}, err
@@ -206,6 +212,9 @@ func BindGeometryCargo(ctx context.Context, draft GeometryDraft) (GeometryDraft,
 
 // ComputeGeometryRange 职责：计算固定内容的连续安全起点范围；使用：货物锚点固定后；边界：范围结果在文档冻结前写入，不替代最终规则。
 func ComputeGeometryRange(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
+	if draft.data != nil && draft.data.assembly.data != nil && !requiresRelocationRange(draft.data.assembly.data.request, draft.data.surface) {
+		return advanceUnchangedGeometry(ctx, draft, geometryCargoBound, geometryRangeComputed)
+	}
 	work, err := restoreGeometry(ctx, draft, geometryCargoBound)
 	if err != nil {
 		return GeometryDraft{}, err

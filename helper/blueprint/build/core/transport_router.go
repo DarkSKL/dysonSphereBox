@@ -340,7 +340,8 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 	incoming := map[*placed][]*placed{}
 	incomingCounts := map[*placed]int{}
-	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx) && foundryTrackProfile(ctx) != foundrySharedTaps
+	orthogonalStationRails := b.policy.usesOrthogonalStationRoutes()
+	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx) && foundryTrackProfile(ctx) != foundrySharedTaps && !orthogonalStationRails
 	var cornerCutChains [][]*placed
 	for _, p := range b.all {
 		if p.output != nil {
@@ -441,7 +442,7 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		var outer []vector
 		if street != nil && street.direct[route] && preciseRouting && len(tail) == 0 &&
 			source.a.z == 0 && route.end.a.z == 0 {
-			outer = env.tryHubStreetRail(route)
+			outer = env.tryHubStreetRail(route, orthogonalStationRails)
 			if len(outer) > 0 {
 				streetRails[route] = true
 			}
@@ -449,11 +450,11 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		var ribbonAlternative []vector
 		if _, active := ribbonPlan(ctx); active && preciseRouting &&
 			len(outer) == 0 && len(tail) == 0 && incomingCounts[route.end] == 0 && ribbonRailEligible(route) {
-			ribbonAlternative = env.tryHubStreetRail(route)
+			ribbonAlternative = env.tryHubStreetRail(route, orthogonalStationRails)
 		}
 		var terminalAlternative []vector
 		if len(outer) == 0 && preciseRouting && len(tail) == 0 && incomingCounts[route.end] == 0 && b.terminalShortFeed(ctx, route, terminalDepth) {
-			terminalAlternative = env.tryHubStreetRail(route)
+			terminalAlternative = env.tryHubStreetRail(route, orthogonalStationRails)
 			if !terminalSeamsCompare(ctx) && len(terminalAlternative) > 0 {
 				outer = terminalAlternative
 				terminalRails[route] = true

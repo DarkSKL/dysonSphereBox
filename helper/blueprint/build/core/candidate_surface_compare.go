@@ -21,14 +21,23 @@ func BetterAdjacentCandidate(candidate, base VerifiedSnapshot) (bool, error) {
 		candidate.validation.data.logistics == nil || base.validation.data.logistics == nil {
 		return false, fmt.Errorf("surface comparison requires verified snapshots")
 	}
-	facilities := func(snapshot VerifiedSnapshot) int {
-		count := 0
-		for _, record := range snapshot.geometry.data.document.Buildings {
-			if surfaceIsStation(record.ItemID) || record.ItemID == 2107 {
-				count++
-			}
+	return betterLayoutCandidate(candidate.Metrics(), candidate.layoutFacilityCount(), base.Metrics(), base.layoutFacilityCount(), candidate.isStationLayout() && base.isStationLayout()), nil
+}
+
+// isStationLayout 职责：识别已冻结的行星与星际塔模式；使用：候选及过程预览共用择优口径；边界：调用者已取得完整验证快照。
+func (snapshot VerifiedSnapshot) isStationLayout() bool {
+	mode := snapshot.geometry.data.request.Mode
+	return mode == 3 || mode == 4
+}
+
+// layoutFacilityCount 职责：从真实验证记录统计设施；使用：跨带与预览评分；边界：塔模式只计物流塔，配送器沿用其它模式的设施口径。
+func (snapshot VerifiedSnapshot) layoutFacilityCount() int {
+	count := 0
+	station := snapshot.isStationLayout()
+	for _, record := range snapshot.geometry.data.document.Buildings {
+		if surfaceIsStation(record.ItemID) || !station && record.ItemID == 2107 {
+			count++
 		}
-		return count
 	}
-	return BetterLayoutCandidate(candidate.Metrics(), facilities(candidate), base.Metrics(), facilities(base)), nil
+	return count
 }

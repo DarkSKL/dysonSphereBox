@@ -6,6 +6,7 @@ package quant
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // VerifyProductionCapacity 职责：独立重算并逐项复核蓝图配置能力；使用：生成端接收量化快照；边界：旧快照可缺少Capacity，供剂一律不假定未生成的自喷设施。
@@ -49,27 +50,23 @@ func ValidatedProductionCapacity(d *Dataset, p Production) (*ProductionCapacity,
 	return expected, nil
 }
 
-// configuredProductionCapacity 职责：复用量化执行向量从原版数据恢复单条制造线配置能力；使用：能力防伪；边界：原料全部外供仅为隔离求解，不使用请求的净流、毛流、Capacity或ExactMachineCount参与计算。
+// configuredProductionCapacity 职责：复用量化执行向量从原版数据恢复单条制造线配置能力；使用：能力防伪；边界：独立构造选中配方向量，不使用请求的净流、毛流、Capacity或ExactMachineCount参与计算。
 func configuredProductionCapacity(d *Dataset, p Production) (*ProductionCapacity, error) {
 	if d == nil || !IsVanillaDatasetKey(d.Info.Key) {
 		return nil, qerror("Q_E_DATASET", "配置能力复核缺少原版数据")
 	}
 	index, exists := d.RecipeByID[p.RecipeID]
 	item, known := d.ByID[p.MainItemID]
-	if !exists || !known || p.ProliferatorMode < 0 || p.ProliferatorMode > 4 || p.ProductionMode != blueprintMode(p.ProliferatorMode) {
+	if !exists || index < 0 || index >= len(d.Recipes) || !known || d.ExternalOnly[item.Name] || p.ProliferatorMode < 0 || p.ProliferatorMode > 4 || p.ProductionMode != blueprintMode(p.ProliferatorMode) {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的配方、物品或喷涂模式无效")
 	}
-	building, choice := -1, 0
+	building := -1
 	for candidate, id := range d.Recipes[index].Factories {
 		if id == p.MachineID {
 			building = candidate
 		}
 	}
-	for candidate, recipeIndex := range d.Choices[item.Name] {
-		if recipeIndex == index {
-			choice = candidate + 1
-		}
-	}
+	offered := slices.Contains(d.Choices[item.Name], index)
 	typ, level := MachineKind(p.MachineID)
 	pointsLevel := 0
 	if p.IncreasePoints > 0 {
@@ -81,23 +78,24 @@ func configuredProductionCapacity(d *Dataset, p Production) (*ProductionCapacity
 			pointsLevel = 3
 		}
 	}
-	if building < 0 || choice == 0 || typ < 0 || p.MachineType != typ || p.MachineLv != level || p.IncreaseLv != pointsLevel {
+	if building < 0 || !offered || typ < 0 || p.MachineType != typ || p.MachineLv != level || p.IncreaseLv != pointsLevel {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的机器或增产等级无效")
 	}
-	scheme := Scheme{ItemRecipeChoices: map[string]int{item.Name: choice}, SchemeForRecipe: make([]RecipeScheme, len(d.Recipes))}
-	scheme.SchemeForRecipe[index] = RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
-	external := make(map[string]bool, len(d.Items))
-	for _, material := range d.Items {
-		if material.ID != p.MainItemID {
-			external[material.Name] = true
-		}
-	}
-	g, err := makeGraph(d, scheme, Settings{MineralizeList: external})
+	settings, err := normalizeSettings(Settings{})
 	if err != nil {
 		return nil, err
 	}
-	n := g.nodes[item.Name]
-	if n == nil || n.invalid != "" || n.recipe != index || n.scheme.ProductionMode != p.ProliferatorMode || n.scheme.IncreasePoints != p.IncreasePoints {
+	n := &node{inputs: newRates(), sides: newRates(), runInputs: newRates(), runOutputs: newRates(), recipe: index}
+	rs := RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
+	products, sideDenominator, err := configureRecipeNode(d, settings, n, item.Name, d.Recipes[index], rs)
+	if err != nil {
+		return nil, err
+	}
+	if products == nil {
+		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核未能恢复一致的执行向量")
+	}
+	finishRecipeNode(settings, n, item.Name, products, sideDenominator, nil)
+	if n.invalid != "" || n.scheme.ProductionMode != p.ProliferatorMode || n.scheme.IncreasePoints != p.IncreasePoints {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核未能恢复一致的执行向量")
 	}
 	p.ExactMachineCount = p.OutputCount / machineOutputPerMinute(n)

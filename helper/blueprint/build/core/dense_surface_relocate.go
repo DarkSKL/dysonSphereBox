@@ -381,9 +381,14 @@ func (b *builder) validateCargoAtAnchor(encoding *surfaceEncoding, records []blu
 	return nil
 }
 
+// requiresRelocationRange 职责：识别需要计算连续落点的原生或迁移布局；使用：范围步骤读取快照前；边界：固定普通锚点沿用既有区域。
+func requiresRelocationRange(req Request, encoding *surfaceEncoding) bool {
+	return encoding != nil && (encoding.relocation != nil || denseNativeLatitude(req))
+}
+
 // finalizeDenseRelocationRange 职责：以最终引用、固定货物offset和完整供电证明连续可用起点；使用：cargo重绑之后；边界：首次失败即停止扩区，不把中间失败点跨过去拼成范围。
 func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request, encoding *surfaceEncoding, records []blueprint.Building) error {
-	if encoding == nil || (encoding.relocation == nil && !denseNativeLatitude(req)) {
+	if !requiresRelocationRange(req, encoding) {
 		return nil
 	}
 	band, _, err := densityLayoutBand(req.SurfaceLayout)

@@ -60,7 +60,7 @@ func upgradeProductionTransport(ctx context.Context, plan quant.Result, dataset 
 			setting.InserterLv++
 		}
 		for {
-			_, err = lineCounts(production, recipe, setting, dataset.ByID[production.MachineID].Speed)
+			_, err = productionBeltRowLimit(production, recipe, setting, dataset.ByID[production.MachineID].Speed, setting.productionRowLimit(production.MachineType))
 			needsBelt, _ := transportUpgradeNeeds(err)
 			if err == nil {
 				break

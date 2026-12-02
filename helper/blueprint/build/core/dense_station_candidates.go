@@ -11,6 +11,32 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// StationFrameRefinements 职责：从实际球面窗口派生边缘回填与全宽机排候选。
+// 使用：全厂接线前重新摆放相同的生产单元；边界：沿用原选区和塔口，成品仍与已通过终检的基线比较。
+func (snapshot VerifiedSnapshot) StationFrameRefinements(spec StationCandidateSpec) []StationCandidateSpec {
+	geometry := snapshot.geometry.data
+	if spec.Kind != "blackbox" || spec.Density != densityDense || !spec.MaterialOrder || spec.LatitudeSpan <= 0 || spec.BackfillOuterRow ||
+		geometry == nil || snapshot.validation.data == nil || snapshot.validation.data.geometry != geometry ||
+		geometry.evidence == nil || geometry.evidence.polarFrame == nil {
+		return nil
+	}
+	// 初排可能只用了按机器数推算的窄条。球面修复可另选纬度，原窄条的经向长度却会保留下来。
+	// 两遍共用同一高度，让内部空位在布线前就能容纳完整机排。
+	frame := geometry.evidence.polarFrame
+	specs := []StationCandidateSpec{}
+	full := spec
+	full.LatitudeSpan = max(spec.LatitudeSpan, float64(frame.height))
+	if frame.compactLongitude && frame.position == "center" {
+		infill := full
+		infill.BackfillOuterRow = true
+		specs = append(specs, infill)
+	}
+	if full != spec {
+		specs = append(specs, full)
+	}
+	return specs
+}
+
 // resolveStationPlan 职责：按请求事实解析一个具名布局的有效几何；使用：候选枚举唯一解析入口；边界：只读配方与父上下文，不改变布局的拓扑修饰或高度选择。
 func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stationCandidatePlan, recipes []quant.Recipe, recycle bool) StationCandidateSpec {
 	spec := plan.spec

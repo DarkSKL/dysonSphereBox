@@ -52,15 +52,15 @@ func (entry *denseBeltSpanCacheEntry) cellsUnchanged(buckets map[[3]int][]int, c
 	})
 }
 
-// cachedBeltSpanClear 职责：复用同一有向整数边的动态净空；使用：有紧凑槽且静态检查通过；边界：索引内只追加带段，桶变动时沿用完整检查。
-// 逻辑流：匹配有向边 => 复用同代或仍有效的结论 => 对新增覆盖带段的桶重新执行原判定。
+// cachedBeltSpanClear 职责：复用同一有向整数边的动态净空；使用：有紧凑槽且静态检查通过；边界：依赖带段只追加，新增候选仍执行原碰撞判定。
+// 逻辑流：匹配有向边 => 复用同代或仍有效的结论 => 从已通过的编号后续查新增带段。
 func (index *denseRoutePortIndex) cachedBeltSpanClear(first, second vector, slot int, shift uint) bool {
 	revision := len(index.belts)
 	if revision == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
 	if uint64(revision) > uint64(^uint32(0)) {
-		clear, _ := index.indexedBeltSpanClear(first, second)
+		clear, _ := index.indexedBeltSpanClear(first, second, 0)
 		return clear
 	}
 	if index.beltSpanCache == nil {
@@ -82,9 +82,11 @@ func (index *denseRoutePortIndex) cachedBeltSpanClear(first, second vector, slot
 			entry.token = token | 1
 			return true
 		}
+	} else {
+		checkedCount = 0
 	}
 
-	clear, cells := index.indexedBeltSpanClear(first, second)
+	clear, cells := index.indexedBeltSpanClear(first, second, checkedCount)
 	*entry = denseBeltSpanCacheEntry{token: token}
 	if clear {
 		entry.token |= 1

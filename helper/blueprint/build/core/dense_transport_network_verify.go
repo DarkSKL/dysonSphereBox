@@ -36,10 +36,27 @@ func (b *builder) validateDenseMaterialNetworks() error {
 	if !plan.committed || len(plan.groups) == 0 && !standaloneTerminalShareNetwork(plan) || len(b.transportRoutes) != len(plan.canonical) {
 		return fail("未完整提交规范物流份额")
 	}
-	alive := map[*placed]bool{}
+	alive := make(map[*placed]bool, len(b.all))
+	incoming := make(map[*placed][]*placed)
 	for _, entity := range b.all {
 		alive[entity] = true
+		if entity.output != nil && (surfaceIsBelt(entity.record.ItemID) || entity.record.ItemID >= 2011 && entity.record.ItemID <= 2014) {
+			incoming[entity.output] = append(incoming[entity.output], entity)
+		}
 	}
+	// 按原绑定选定的物料组登记来源；每个组只访问自己的来源和共用轨的入边。
+	sources := make(map[*denseMaterialNetwork]map[*transportRoute][]*transportRoute, len(plan.groups))
+	for source, members := range plan.members {
+		if len(members) == 0 {
+			continue
+		}
+		group := plan.bindings[members[0]].group
+		if sources[group] == nil {
+			sources[group] = make(map[*transportRoute][]*transportRoute)
+		}
+		sources[group][source] = members
+	}
+	var materialGraph map[*placed][]finalMaterialEdge
 	inputTotals := map[denseMaterialInputKey]float64{}
 	internalInputs := map[denseMaterialInputKey]bool{}
 	for route, binding := range plan.bindings {
@@ -81,7 +98,10 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			continue
 		}
 		if group.tapped {
-			configured, err := b.validateDenseMaterialTapNetwork(group, alive)
+			if materialGraph == nil {
+				materialGraph = finalMachineMaterialGraph(b.all)
+			}
+			configured, err := b.validateDenseMaterialTapNetwork(group, alive, incoming, sources[group], materialGraph)
 			if err != nil {
 				return err
 			}
@@ -142,10 +162,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 				shared[node], allowed[node] = true, true
 			}
 		}
-		for source, members := range plan.members {
-			if len(members) == 0 || plan.bindings[members[0]].group != group {
-				continue
-			}
+		for source, members := range sources[group] {
 			if source == nil || len(source.path) == 0 {
 				return fail("聚合来源缺少真实路径")
 			}
@@ -162,7 +179,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			total := 0.
 			for _, route := range members {
 				binding := plan.bindings[route]
-				if route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || route.end != group.entries[binding.target] || !finitePositive(route.rate) || !sameDenseMaterialNodes(route.filters, source.filters) {
+				if binding.group != group || binding.target < 0 || binding.target >= len(group.rows) || route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || route.end != group.entries[binding.target] || !finitePositive(route.rate) || !sameDenseMaterialNodes(route.filters, source.filters) {
 					return fail("规范份额物料、用途或指定消费者被替换")
 				}
 				total += route.rate
@@ -183,9 +200,11 @@ func (b *builder) validateDenseMaterialNetworks() error {
 				return fail("同一物理供给与原规范份额不守恒或超带宽")
 			}
 		}
-		for _, entity := range b.all {
-			if shared[entity.output] && (surfaceIsBelt(entity.record.ItemID) && !allowed[entity] || entity.record.ItemID >= 2011 && entity.record.ItemID <= 2014 && !allowedArms[entity]) {
-				return fail("共享消费轨出现未登记的物料汇入")
+		for node := range shared {
+			for _, entity := range incoming[node] {
+				if surfaceIsBelt(entity.record.ItemID) && !allowed[entity] || entity.record.ItemID >= 2011 && entity.record.ItemID <= 2014 && !allowedArms[entity] {
+					return fail("共享消费轨出现未登记的物料汇入")
+				}
 			}
 		}
 	}

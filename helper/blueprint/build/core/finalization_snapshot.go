@@ -187,13 +187,21 @@ func finalGeometryFingerprint(document blueprint.Document, request Request, rule
 	return content, nil
 }
 
-// checkFinalGeometry 职责：拒绝零值和被内部错误改写的产物；使用：每次阶段交接；边界：不修复实体或重新签发证据。
-func checkFinalGeometry(ctx context.Context, snapshot GeometrySnapshot) error {
+// checkGeometryInputs 职责：检查规则所需的定稿输入；使用：读取规则视图前；边界：内容摘要由读取该视图的规则在签发前核对。
+func checkGeometryInputs(ctx context.Context, snapshot GeometrySnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "最终快照处理已取消或超时"}
 	}
 	if snapshot.data == nil || snapshot.data.evidence == nil || snapshot.data.dataset == nil {
 		return &blueprint.Error{Code: "GEN_E_FINAL_SNAPSHOT", Message: "缺少完整几何定稿产物"}
+	}
+	return nil
+}
+
+// checkFinalGeometry 职责：核对权威定稿内容摘要；使用：批准、编码及区域交接；边界：被改写的实体必须重新定稿。
+func checkFinalGeometry(ctx context.Context, snapshot GeometrySnapshot) error {
+	if err := checkGeometryInputs(ctx, snapshot); err != nil {
+		return err
 	}
 	digest, err := finalGeometryFingerprint(snapshot.data.document, snapshot.data.request, snapshot.data.rules)
 	if err != nil {

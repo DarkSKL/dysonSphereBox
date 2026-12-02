@@ -227,87 +227,13 @@ func makeGraph(d *Dataset, scheme Scheme, settings Settings) (*graph, error) {
 		if index < len(scheme.SchemeForRecipe) {
 			rs = scheme.SchemeForRecipe[index]
 		}
-		if r.Proliferator == 8 && rs.ProductionMode == 0 {
-			rs.ProductionMode = 4
-		}
-		if rs.ProductionMode > 0 && rs.IncreasePoints == 0 {
-			rs.IncreasePoints = 4
-		}
-		if rs.Building < 0 || rs.Building >= len(r.Factories) || rs.ProductionMode < 0 || rs.ProductionMode > 4 || rs.IncreasePoints < 0 || rs.IncreasePoints > 4 {
-			return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 的设施或喷涂配置无效", r.ID))
-		}
-		if rs.ProductionMode > 0 && r.Proliferator&(1<<uint(rs.ProductionMode-1)) == 0 {
-			return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 不支持所选增产模式", r.ID))
-		}
 		n.recipe = index
-		n.factory = d.ByID[r.Factories[rs.Building]]
-		n.scheme = rs
-		if typ, _ := MachineKind(n.factory.ID); typ < 0 && len(r.Items) > 0 {
-			n.raw = true
-			n.unsupportedFactory = true
-			n.rate = math.Pow(100000000, float64(*s.FixedNum+1))
+		products, sideDenominator, err := configureRecipeNode(d, s, n, name, r, rs)
+		if err != nil {
+			return nil, err
+		}
+		if products == nil {
 			continue
-		}
-		output := 0.
-		products := newRates()
-		for i, id := range r.Results {
-			if d.ByID[id].Name == name {
-				output = r.ResultCounts[i]
-			}
-		}
-		for i, id := range r.Results {
-			products.set(d.ByID[id].Name, r.ResultCounts[i])
-		}
-		total := 0.
-		for i, id := range r.Items {
-			v := r.ItemCounts[i] / output
-			n.inputs.set(d.ByID[id].Name, v)
-			n.runInputs.add(d.ByID[id].Name, r.ItemCounts[i])
-			total += v
-		}
-		n.rate = output
-		produce := 1.
-		if rs.ProductionMode > 0 && rs.IncreasePoints > 0 {
-			spray, cost, err := sprayCost(d, rs.IncreasePoints)
-			if err != nil {
-				return nil, err
-			}
-			n.inputs.add(spray, total*cost)
-			n.runInputs.add(spray, total*output*cost)
-			inc, speed, _ := effects(rs.IncreasePoints)
-			switch rs.ProductionMode {
-			case 1:
-				n.rate *= speed * s.AccRate
-			case 2:
-				produce = inc * s.IncRate
-				n.rate *= produce
-			case 3:
-				produce = speed * s.AccRate
-				n.rate *= produce
-			case 4:
-				n.rate *= float64(rs.IncreasePoints) / 10
-			}
-		}
-		for _, k := range n.inputs.keys() {
-			n.inputs.values[k] /= produce
-		}
-		for _, k := range products.keys() {
-			n.runOutputs.add(k, products.values[k]*produce)
-		}
-		n.runNet = output*produce - n.runInputs.values[name]
-		n.rate /= r.TimeSpend / 60
-		selfCost := 0.
-		if v, ok := n.inputs.values[name]; ok {
-			if v >= 1 {
-				n.invalid = fmt.Sprintf("配方 %d 对 %s 无净产出", r.ID, name)
-			}
-			used := 1 / (1 - v)
-			n.rate /= used
-			selfCost = used - 1
-			delete(n.inputs.values, name)
-			for _, k := range n.inputs.keys() {
-				n.inputs.values[k] *= used
-			}
 		}
 		for _, k := range n.inputs.keys() {
 			material, ok := g.nodes[k]
@@ -316,31 +242,126 @@ func makeGraph(d *Dataset, scheme Scheme, settings Settings) (*graph, error) {
 			}
 			material.consumers.set(name, 1/n.inputs.values[k])
 		}
-		for _, product := range products.keys() {
-			if product == name {
-				continue
-			}
-			side := products.values[product] / (output - selfCost)
-			if material, ok := n.inputs.values[product]; ok {
-				if math.Min(side, material) == material {
-					n.sides.set(product, side-material)
-					n.inputs.values[product] = 0
-					g.multi.set(product, 1)
-				} else {
-					n.inputs.values[product] -= side
-				}
-			} else {
-				n.sides.set(product, side)
-				g.multi.set(product, 1)
-			}
-		}
-		n.rate = multiplier(n.rate, n.factory, name, s)
-		if n.rate <= 0 || math.IsNaN(n.rate) || math.IsInf(n.rate, 0) {
-			n.invalid = "净产出无效: " + name
-		}
+		finishRecipeNode(s, n, name, products, sideDenominator, g.multi)
 	}
 	g.peel()
 	return g, nil
+}
+
+// configureRecipeNode 职责：由原型和设定构建单配方执行向量；使用：量化构图、配置复核；边界：反向图边由构图者登记，外供设施返回空向量。
+func configureRecipeNode(d *Dataset, s Settings, n *node, name string, r Recipe, rs RecipeScheme) (*rates, float64, error) {
+	if r.Proliferator == 8 && rs.ProductionMode == 0 {
+		rs.ProductionMode = 4
+	}
+	if rs.ProductionMode > 0 && rs.IncreasePoints == 0 {
+		rs.IncreasePoints = 4
+	}
+	if rs.Building < 0 || rs.Building >= len(r.Factories) || rs.ProductionMode < 0 || rs.ProductionMode > 4 || rs.IncreasePoints < 0 || rs.IncreasePoints > 4 {
+		return nil, 0, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 的设施或喷涂配置无效", r.ID))
+	}
+	if rs.ProductionMode > 0 && r.Proliferator&(1<<uint(rs.ProductionMode-1)) == 0 {
+		return nil, 0, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 不支持所选增产模式", r.ID))
+	}
+	n.factory = d.ByID[r.Factories[rs.Building]]
+	n.scheme = rs
+	if typ, _ := MachineKind(n.factory.ID); typ < 0 && len(r.Items) > 0 {
+		n.raw = true
+		n.unsupportedFactory = true
+		n.rate = math.Pow(100000000, float64(*s.FixedNum+1))
+		return nil, 0, nil
+	}
+	output := 0.
+	products := newRates()
+	for i, id := range r.Results {
+		if d.ByID[id].Name == name {
+			output = r.ResultCounts[i]
+		}
+	}
+	for i, id := range r.Results {
+		products.set(d.ByID[id].Name, r.ResultCounts[i])
+	}
+	total := 0.
+	for i, id := range r.Items {
+		v := r.ItemCounts[i] / output
+		n.inputs.set(d.ByID[id].Name, v)
+		n.runInputs.add(d.ByID[id].Name, r.ItemCounts[i])
+		total += v
+	}
+	n.rate = output
+	produce := 1.
+	if rs.ProductionMode > 0 && rs.IncreasePoints > 0 {
+		spray, cost, err := sprayCost(d, rs.IncreasePoints)
+		if err != nil {
+			return nil, 0, err
+		}
+		n.inputs.add(spray, total*cost)
+		n.runInputs.add(spray, total*output*cost)
+		inc, speed, _ := effects(rs.IncreasePoints)
+		switch rs.ProductionMode {
+		case 1:
+			n.rate *= speed * s.AccRate
+		case 2:
+			produce = inc * s.IncRate
+			n.rate *= produce
+		case 3:
+			produce = speed * s.AccRate
+			n.rate *= produce
+		case 4:
+			n.rate *= float64(rs.IncreasePoints) / 10
+		}
+	}
+	for _, k := range n.inputs.keys() {
+		n.inputs.values[k] /= produce
+	}
+	for _, k := range products.keys() {
+		n.runOutputs.add(k, products.values[k]*produce)
+	}
+	n.runNet = output*produce - n.runInputs.values[name]
+	n.rate /= r.TimeSpend / 60
+	selfCost := 0.
+	if v, ok := n.inputs.values[name]; ok {
+		if v >= 1 {
+			n.invalid = fmt.Sprintf("配方 %d 对 %s 无净产出", r.ID, name)
+		}
+		used := 1 / (1 - v)
+		n.rate /= used
+		selfCost = used - 1
+		delete(n.inputs.values, name)
+		for _, k := range n.inputs.keys() {
+			n.inputs.values[k] *= used
+		}
+	}
+	return products, output - selfCost, nil
+}
+
+// finishRecipeNode 职责：结算副产物抵扣和设施倍率；使用：构图登记反向边后或单配方复核；边界：仅完整图需要记录多来源产物。
+func finishRecipeNode(s Settings, n *node, name string, products *rates, sideDenominator float64, multi *rates) {
+	for _, product := range products.keys() {
+		if product == name {
+			continue
+		}
+		side := products.values[product] / sideDenominator
+		if material, ok := n.inputs.values[product]; ok {
+			if math.Min(side, material) == material {
+				n.sides.set(product, side-material)
+				n.inputs.values[product] = 0
+				if multi != nil {
+					multi.set(product, 1)
+				}
+			} else {
+				n.inputs.values[product] -= side
+			}
+		} else {
+			n.sides.set(product, side)
+			if multi != nil {
+				multi.set(product, 1)
+			}
+		}
+	}
+	n.rate = multiplier(n.rate, n.factory, name, s)
+	if n.rate <= 0 || math.IsNaN(n.rate) || math.IsInf(n.rate, 0) {
+		n.invalid = "净产出无效: " + name
+	}
 }
 
 // peel 职责：按剥离及最大出入度切环；使用：成本前向序列；边界：并列度数保留首次出现顺序。

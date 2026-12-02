@@ -4984,6 +4984,16 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "backfillOuterRow": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
                             "balancedFrame": {
                               "anyOf": [
                                 {
@@ -5115,6 +5125,16 @@
                               "anyOf": [
                                 {
                                   "type": "number"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
+                            "hubCompactBanks": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
                                 },
                                 {
                                   "$ref": "#/$defs/reference"
