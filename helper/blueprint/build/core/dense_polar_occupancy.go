@@ -58,8 +58,11 @@ func (b *builder) repairPolarUnitGeometry(ctx context.Context, units []denseSpat
 	visited := map[*placed]map[int]bool{}
 	limit := max(128, min(2048, len(units)*8))
 	for attempt := 0; attempt < limit; attempt++ {
-		blocked, err := b.packPolarUnitGeometry(ctx, units, preciseNodes)
+		blocked, err := b.packPolarUnitGeometry(ctx, units, preciseNodes, false)
 		if err == nil {
+			if attempt == 0 && nativeStationBackfillEnabled(ctx) {
+				b.backfillNativeStationEdge(ctx, units, preciseNodes)
+			}
 			length := len(b.all)
 			if err := b.resamplePolarLocalBelts(ctx, units); err != nil {
 				return err
@@ -124,8 +127,8 @@ func (b *builder) repairPolarUnitGeometry(ctx context.Context, units []denseSpat
 	return &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "极区局部单元在本次球面位置搜索内未全部落位"}
 }
 
-// packPolarUnitGeometry 职责：执行指定节点预筛选策略的球面装箱；使用：既有路径优先、失败后细化节点形状；边界：两种策略均保留静态盒、塔距、分拣器预筛选和最终完整规则。
-func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatialUnit, preciseNodes bool) (*denseSpatialUnit, error) {
+// packPolarUnitGeometry 职责：使用同一套规则执行球面装箱或核对固定落点；使用：原生装箱和局部回填；边界：固定落点核对不移动任何单元。
+func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatialUnit, preciseNodes, fixedPositions bool) (*denseSpatialUnit, error) {
 	longitudeLimit := b.polarFrame.longitudeLimit()
 	quarterAngle := float64(b.polarFrame.longitudeStep) / 4
 	catalog, err := placement.LoadCatalog()
@@ -251,11 +254,14 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	}
 	parts := make([]polarUnitOccupancy, 0, len(units))
 	for _, unit := range units {
-		part, err := makePart(unit, false)
+		if fixedPositions && len(unit.entities) == 0 {
+			continue
+		}
+		part, err := makePart(unit, fixedPositions)
 		if err != nil {
 			return nil, err
 		}
-		if !flexibleLatitude {
+		if !flexibleLatitude && !fixedPositions {
 			period := float64(b.polarFrame.segments * 5)
 			limit := longitudeLimit
 			if part.high.x-part.low.x >= limit {
@@ -310,7 +316,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		var bestCommit func()
 		bestRight := math.Inf(1)
 		latitudeCount := 1
-		if flexibleLatitude {
+		if flexibleLatitude && !fixedPositions {
 			latitudeCount = b.polarFrame.height
 			if seedFirst {
 				latitudeCount++
@@ -323,8 +329,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		}
 		for latitude := 0; latitude < latitudeCount && !found; latitude++ {
 			part := seed
-			seedAttempt := seedFirst && latitude == 0
-			if flexibleLatitude {
+			seedAttempt := seedFirst && latitude == 0 && !fixedPositions
+			if flexibleLatitude && !fixedPositions {
 				low, high := bounds(seed.unit.entities)
 				scanLatitude := latitude
 				if seedFirst {
@@ -385,7 +391,11 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 			rotatedSelectionBelts := make([]surfaceBeltSpan, len(part.selectionBelts))
 			rotatedArms := make([]surfaceBeltSpan, len(part.arms))
 			rotatedArmBoxes := make([]placement.Box, len(part.armBoxes))
-			for attempt := 0; attempt <= b.polarFrame.segments*40; attempt++ {
+			attemptLimit := b.polarFrame.segments * 40
+			if fixedPositions {
+				attemptLimit = 0
+			}
+			for attempt := 0; attempt <= attemptLimit; attempt++ {
 				if seedAttempt && attempt > 128 {
 					break
 				}
@@ -398,13 +408,13 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				}
 				if seedAttempt {
 					dx += seed.low.x
-				} else if flexibleLatitude {
+				} else if flexibleLatitude && !fixedPositions {
 					dx = float64(attempt) / 4
 					if part.high.x+dx >= longitudeLimit || part.high.x+dx >= bestRight {
 						break
 					}
 				}
-				if part.low.x+dx < 0 || part.high.x+dx >= longitudeLimit {
+				if !fixedPositions && (part.low.x+dx < 0 || part.high.x+dx >= longitudeLimit) {
 					continue
 				}
 				s, c := math.Sincos(dx * float64(b.polarFrame.longitudeStep))
@@ -572,7 +582,9 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					continue
 				}
 				commit := func() {
-					shift(part.unit.entities, dx, 0, 0)
+					if !fixedPositions {
+						shift(part.unit.entities, dx, 0, 0)
+					}
 					for _, span := range rotatedBelts {
 						low, high := polarSpanBounds(span, 0)
 						beltIndex.add(low, high)
@@ -612,7 +624,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					}
 					found = true
 				}
-				if flexibleLatitude && b.polarFrame.compactLongitude && !seedAttempt {
+				if flexibleLatitude && b.polarFrame.compactLongitude && !seedAttempt && !fixedPositions {
 					bestRight = part.high.x + dx
 					snapshot := map[*placed]placed{}
 					for _, p := range part.unit.entities {
