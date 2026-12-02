@@ -635,8 +635,9 @@ console.log(`\nUsing DevServer URL: http://${devServerAddr}`);
 console.log(`Using Frontend DevServer URL: ${viteUrl}`);
 console.log(`[dev] 全自动热重载已就绪（启动耗时 ${startupElapsed}s，后端编译 ${devBuildInitRes.elapsed}s）：`);
 console.log('[dev]   • 前端变更：Vite 秒级 HMR（含新增 pages 路由自动注册）');
-console.log('[dev]   • Go 函数体变更：自动热重编译并重启桌面端（跳过 bindings）');
-console.log('[dev]   • 新增 Go 模块 / 改导出方法 / 改 DTO：自动并行热更新 frontend/wailsjs/go + 热重启桌面端');
+console.log('[dev]   • 未绑定/未引入的新后端模块与 cmd 工具：静默不触发热重载，写完接入后再统一热更');
+console.log('[dev]   • 已接入 Go 函数体变更：自动热重编译并重启桌面端（跳过 bindings）');
+console.log('[dev]   • 新模块绑定 / 改导出方法 / 改 DTO：自动并行热更新 frontend/wailsjs/go + 热重启桌面端');
 
 if (cliOpts.openBrowser) {
   openInBrowser(`http://${devServerAddr}`);

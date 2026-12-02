@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import {AlertCircle, Archive, ChevronRight, Clock, FolderOpen, Layers, Package, PencilRuler, RefreshCw, Search, Store} from '@lucide/vue'
+import {AlertCircle, Archive, ChevronRight, FolderOpen, Layers, ListChecks, Package, RefreshCw, Search, Store} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {OnFileDrop, OnFileDropOff} from '../../../wailsjs/runtime/runtime'
+import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
+import BlueprintIconGroup from '../../components/dysonSphere/environment/blueprint-icon-group.vue'
 import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
 import MarketResourceCard from '../../components/dysonSphere/environment/market-resource-card.vue'
 import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
+import SelectionBar from '../../components/dysonSphere/environment/selection-bar.vue'
 import PageTransition from '../../components/layout/page-transition.vue'
 import type {ResourceCardTone} from '../../types/environment'
 import {useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
@@ -46,7 +49,6 @@ const selectR2Profile = async (path: string): Promise<void> => {
   else await r2Panel.value?.selectProfile(path)
 }
 const openModSync = async (): Promise<void> => { await syncLocalMods() }
-const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync)
 
 const {
   activeTab,
@@ -68,6 +70,7 @@ const {
   isRunningInitialSync,
   isRefreshingManagedState,
   operatingEnvResourceIds,
+  isBatchDeleting,
   enabledModCount,
   disabledModCount,
   enabledBlueprintCount,
@@ -75,7 +78,6 @@ const {
 const {installedPackages, isLoadingInstalledPackages, uninstallingPackageKeys, selectedInstalledPackage} = installed
 const {packageUpdates, updateTasks, isCheckingUpdates, hasActiveOperation} = installed
 const {textDialog, confirmDialog, quickImportDialog} = dialogs
-const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
 
 // =============== 标签与摘要 ===============
 // 说明：顶部三标签与右侧摘要；模组摘要把市场安装的包计入启用与总计，和游戏内实际生效的模组一致。
@@ -178,12 +180,227 @@ const modStatus = (mod: environment.EnvironmentModItem): string => {
 
 const packTitle = (pack: contract.InstalledPackageSummary): string => pack.displayName || pack.name || pack.packageKey
 
+// =============== 多选与批量删除 ===============
+// 说明：支持工具栏按钮、右键菜单及 Ctrl/Cmd+点击 进入多选，Shift+点击 连续框选；仅作用于当前可见列表。
+// 边界：切换标签、切换蓝图目录或页面失活时自动退出多选；批量删除前统一经过二次确认弹窗。
+const isSelectionMode = ref(false)
+const selectedIds = ref<Set<string>>(new Set())
+const lastSelectedId = ref('')
+
+const selectableIdsForTab = (tab: 'mods' | 'blueprints' | 'saves'): string[] => {
+  if (tab === 'mods') {
+    return mods.value.map((item) => item.id)
+  }
+  if (tab === 'blueprints') {
+    return [
+      ...blueprintFolders.value.map((item) => item.id),
+      ...blueprintFiles.value.map((item) => item.id),
+    ]
+  }
+  return saves.value.map((item) => item.id)
+}
+
+const activeSelectableIds = computed(() => selectableIdsForTab(activeTab.value))
+const selectedCount = computed(() => selectedIds.value.size)
+const isCardSelected = (id: string): boolean => isSelectionMode.value && selectedIds.value.has(id)
+
+const resetSelectionState = (): void => {
+  isSelectionMode.value = false
+  selectedIds.value = new Set()
+  lastSelectedId.value = ''
+}
+
+const enterSelectionMode = (initialId?: string): void => {
+  if (isBatchDeleting.value) {
+    return
+  }
+  if (!initialId && activeSelectableIds.value.length === 0) {
+    return
+  }
+  isSelectionMode.value = true
+  if (initialId) {
+    const next = new Set(selectedIds.value)
+    next.add(initialId)
+    selectedIds.value = next
+    lastSelectedId.value = initialId
+  }
+}
+
+const exitSelectionMode = (): void => {
+  if (isBatchDeleting.value) {
+    return
+  }
+  resetSelectionState()
+}
+
+const toggleSelectionMode = (): void => {
+  if (isSelectionMode.value) {
+    exitSelectionMode()
+  } else {
+    enterSelectionMode()
+  }
+}
+
+const toggleSelectItem = (id: string, event?: MouseEvent): void => {
+  if (isBatchDeleting.value) {
+    return
+  }
+  const ordered = activeSelectableIds.value
+  const next = new Set(selectedIds.value)
+  if (event?.shiftKey && lastSelectedId.value) {
+    const anchorIdx = ordered.indexOf(lastSelectedId.value)
+    const targetIdx = ordered.indexOf(id)
+    if (anchorIdx >= 0 && targetIdx >= 0) {
+      const [start, end] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx]
+      for (let idx = start; idx <= end; idx++) {
+        next.add(ordered[idx])
+      }
+      selectedIds.value = next
+      lastSelectedId.value = id
+      return
+    }
+  }
+  if (next.has(id)) {
+    next.delete(id)
+  } else {
+    next.add(id)
+  }
+  selectedIds.value = next
+  lastSelectedId.value = id
+}
+
+const toggleSelectAll = (checked: boolean): void => {
+  if (isBatchDeleting.value) {
+    return
+  }
+  selectedIds.value = checked ? new Set(activeSelectableIds.value) : new Set()
+}
+
+const invertSelection = (): void => {
+  if (isBatchDeleting.value) {
+    return
+  }
+  const current = selectedIds.value
+  selectedIds.value = new Set(activeSelectableIds.value.filter((id) => !current.has(id)))
+}
+
+const selectionBarHint = computed(() => {
+  if (activeTab.value === 'mods') {
+    const hasManaged = mods.value.some((item) => selectedIds.value.has(item.id) && item.installerManaged)
+    return hasManaged
+      ? '市场托管项仅删除客户端资源库副本，不影响游戏侧插件'
+      : '仅作用于上方资源库模组，支持 Shift 连续选择'
+  }
+  if (activeTab.value === 'blueprints') {
+    const folderCount = blueprintFolders.value.filter((item) => selectedIds.value.has(item.id)).length
+    const fileCount = blueprintFiles.value.filter((item) => selectedIds.value.has(item.id)).length
+    if (folderCount > 0) {
+      return `含 ${folderCount} 个文件夹${fileCount > 0 ? `、${fileCount} 个蓝图` : ''}（文件夹内蓝图将一并删除）`
+    }
+    return '支持 Shift 连续选择，已启用蓝图会先安全禁用'
+  }
+  return '删除后将连同同名联机附加数据移入应用快照目录'
+})
+
+const confirmBatchDelete = (): void => {
+  const ids = activeSelectableIds.value.filter((id) => selectedIds.value.has(id))
+  if (ids.length === 0 || isBatchDeleting.value) {
+    return
+  }
+  const tab = activeTab.value
+  let title = '批量删除'
+  let content = ''
+
+  if (tab === 'mods') {
+    const managedCount = mods.value.filter((item) => selectedIds.value.has(item.id) && item.installerManaged).length
+    title = `删除所选 ${ids.length} 个模组`
+    content = managedCount > 0
+      ? `确认删除所选的 ${ids.length} 个资源库模组？已启用模组会先安全禁用；其中 ${managedCount} 个由模组市场托管的项仅删除资源库副本，不影响游戏侧文件。`
+      : `确认删除所选的 ${ids.length} 个资源库模组？已启用的模组会先安全禁用。`
+  } else if (tab === 'blueprints') {
+    const folderCount = blueprintFolders.value.filter((item) => selectedIds.value.has(item.id)).length
+    const fileCount = blueprintFiles.value.filter((item) => selectedIds.value.has(item.id)).length
+    const parts = [
+      ...(folderCount > 0 ? [`${folderCount} 个文件夹`] : []),
+      ...(fileCount > 0 ? [`${fileCount} 个蓝图`] : []),
+    ]
+    title = `删除所选 ${ids.length} 项蓝图资源`
+    content = folderCount > 0
+      ? `确认删除所选的 ${parts.join('和')}？文件夹内的全部子目录与蓝图会一并移除，已启用蓝图会先安全禁用。`
+      : `确认删除所选的 ${fileCount} 个蓝图？已启用的蓝图会先安全禁用。`
+  } else {
+    title = `删除所选 ${ids.length} 个存档`
+    content = `确认删除所选的 ${ids.length} 个存档？存档文件及同名联机附加数据会一起移入应用快照目录。`
+  }
+
+  dialogs.openConfirmDialog({
+    title,
+    content,
+    positiveText: `删除 (${ids.length})`,
+    isDanger: true,
+    submit: async () => {
+      const result = tab === 'mods'
+        ? await env.batchDeleteMods(ids)
+        : tab === 'blueprints'
+          ? await env.batchDeleteBlueprints(ids)
+          : await env.batchDeleteSaves(ids)
+      if (!result) {
+        return
+      }
+      if (result.failedCount === 0) {
+        resetSelectionState()
+      } else {
+        selectedIds.value = new Set((result.failedItems ?? []).map((failure) => failure.itemId))
+      }
+    },
+  })
+}
+
+watch(activeSelectableIds, (ids) => {
+  if (!isSelectionMode.value || selectedIds.value.size === 0) {
+    return
+  }
+  const available = new Set(ids)
+  let changed = false
+  const pruned = new Set<string>()
+  for (const id of selectedIds.value) {
+    if (available.has(id)) {
+      pruned.add(id)
+    } else {
+      changed = true
+    }
+  }
+  if (changed) {
+    selectedIds.value = pruned
+  }
+})
+
+watch(currentBlueprintParentId, () => {
+  if (isSelectionMode.value) {
+    resetSelectionState()
+  }
+})
+
+const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync, {
+  enterSelection: enterSelectionMode,
+  canEnterSelection: (tab) => selectableIdsForTab(tab).length > 0,
+})
+const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
+
 // =============== 卡片点击 ===============
-// 说明：资源库模组和蓝图左键切换启用；市场模组打开详情；存档打开重命名。
+// 说明：普通模式下资源库模组和蓝图左键切换启用、文件夹进入目录、存档重命名；多选模式下左键勾选，Ctrl/Cmd+点击快捷进入多选。
 // 边界：业务错误已由组合函数提示，这里只吞掉重复的 Promise 拒绝。
 const ignoreReported = (): void => undefined
 
-const handleModClick = (mod: environment.EnvironmentModItem): void => {
+const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent): void => {
+  if (isSelectionMode.value) {
+    toggleSelectItem(mod.id, event)
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    enterSelectionMode(mod.id)
+    return
+  }
   if (mod.installerManaged) {
     message.info('该模组的游戏侧文件由模组市场管理，请在下方“模组市场”分区卸载。')
     return
@@ -194,14 +411,42 @@ const handleModClick = (mod: environment.EnvironmentModItem): void => {
   void env.toggleMod(mod).catch(ignoreReported)
 }
 
-const handleBlueprintClick = (blueprint: environment.EnvironmentBlueprintItem): void => {
+const handleBlueprintFolderClick = (folder: environment.EnvironmentBlueprintItem, event: MouseEvent): void => {
+  if (isSelectionMode.value) {
+    toggleSelectItem(folder.id, event)
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    enterSelectionMode(folder.id)
+    return
+  }
+  void env.enterBlueprintFolder(folder.id)
+}
+
+const handleBlueprintClick = (blueprint: environment.EnvironmentBlueprintItem, event: MouseEvent): void => {
+  if (isSelectionMode.value) {
+    toggleSelectItem(blueprint.id, event)
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    enterSelectionMode(blueprint.id)
+    return
+  }
   if (isOperating(blueprint.id)) {
     return
   }
   void env.toggleBlueprint(blueprint).catch(ignoreReported)
 }
 
-const handleSaveClick = (save: environment.EnvironmentSaveItem): void => {
+const handleSaveClick = (save: environment.EnvironmentSaveItem, event: MouseEvent): void => {
+  if (isSelectionMode.value) {
+    toggleSelectItem(save.id, event)
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    enterSelectionMode(save.id)
+    return
+  }
   if (!isOperating(save.id)) {
     contextMenu.openSaveRename(save)
   }
@@ -414,10 +659,67 @@ const blueprintDetailVisible = computed({
   },
 })
 
+const isSphereBlueprintDetail = computed(
+  () => selectedBlueprintDetail.value?.kind === 'sphere' && Boolean(selectedBlueprintDetail.value?.sphere),
+)
+
+const blueprintDetailSummary = computed(() => {
+  const detail = selectedBlueprintDetail.value
+  if (!detail) {
+    return ''
+  }
+  if (detail.kind === 'sphere' && detail.sphere) {
+    const layers = detail.sphere.layers ?? []
+    const orbits = detail.sphere.orbits ?? []
+    if (layers.length > 0) {
+      const nodeCount = layers.reduce((sum, layer) => sum + (layer.nodes?.length ?? 0), 0)
+      const shellCount = layers.reduce((sum, layer) => sum + (layer.shells?.length ?? 0), 0)
+      const orbitSuffix = orbits.length > 0 ? ` · ${orbits.length} 轨道` : ''
+      return `${detail.item.name} · 戴森球 ${layers.length} 层 · ${nodeCount} 节点 · ${shellCount} 壳面${orbitSuffix}`
+    }
+    return `${detail.item.name} · 戴森云 ${orbits.length} 条太阳帆轨道`
+  }
+  return `${detail.item.name} · ${detail.parsed.summary.buildingCount} 个建筑`
+})
+
 const uninstallSelectedPackage = (): void => {
   const pack = selectedInstalledPackage.value
   if (pack) {
     contextMenu.openMarketUninstall(pack)
+  }
+}
+
+const handleSelectionKeydown = (event: KeyboardEvent): void => {
+  if (!isPageActive.value || !isSelectionMode.value) {
+    return
+  }
+  if (
+    textDialog.value.visible ||
+    confirmDialog.value.visible ||
+    quickImportDialog.value.visible ||
+    modDetailVisible.value ||
+    packDetailVisible.value ||
+    blueprintDetailVisible.value
+  ) {
+    return
+  }
+  const target = event.target as HTMLElement | null
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    exitSelectionMode()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+    event.preventDefault()
+    toggleSelectAll(true)
+    return
+  }
+  if (event.key === 'Delete' && selectedCount.value > 0 && !isBatchDeleting.value) {
+    event.preventDefault()
+    confirmBatchDelete()
   }
 }
 
@@ -445,6 +747,7 @@ let hasMounted = false
 onMounted(async () => {
   acceptBlueprintNavigation()
   isPageActive.value = true
+  window.addEventListener('keydown', handleSelectionKeydown)
   OnFileDrop((_x, _y, paths) => {
     void importDroppedModPaths(paths)
   }, false)
@@ -466,12 +769,14 @@ onActivated(() => {
 
 onDeactivated(() => {
   env.closeBlueprintDetail()
+  resetSelectionState()
   isPageActive.value = false
   isModDragActive.value = false
   modDragDepth = 0
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleSelectionKeydown)
   OnFileDropOff()
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
@@ -479,6 +784,7 @@ onBeforeUnmount(() => {
 })
 
 watch(activeTab, (tab) => {
+  resetSelectionState()
   if (tab === 'mods') {
     void installed.loadInstalledPackages()
   }
@@ -546,6 +852,18 @@ watch(activeTab, (tab) => {
             />
             <button
               type="button"
+              class="environment-toolbar-button"
+              :class="{'is-active': isSelectionMode}"
+              :disabled="isBatchDeleting || (!isSelectionMode && activeSelectableIds.length === 0)"
+              :title="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-label="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-pressed="isSelectionMode"
+              @click="toggleSelectionMode"
+            >
+              <ListChecks :size="15" :stroke-width="1.8" />
+            </button>
+            <button
+              type="button"
               class="environment-sync-button"
               :disabled="isSyncingActiveTab"
               :title="syncButtonLabel"
@@ -557,6 +875,18 @@ watch(activeTab, (tab) => {
             </button>
           </div>
         </div>
+
+        <SelectionBar
+          v-if="isSelectionMode"
+          :selected-count="selectedCount"
+          :total-count="activeSelectableIds.length"
+          :hint="selectionBarHint"
+          :deleting="isBatchDeleting"
+          @toggle-all="toggleSelectAll"
+          @invert="invertSelection"
+          @exit="exitSelectionMode"
+          @delete="confirmBatchDelete"
+        />
 
         <div
           class="environment-scroll is-drop-zone"
@@ -600,9 +930,11 @@ watch(activeTab, (tab) => {
               :status="modStatus(mod)"
               :tone="modTone(mod)"
               :operating="isOperating(mod.id)"
+              :selectable="isSelectionMode"
+              :selected="isCardSelected(mod.id)"
               :title="mod.warning || mod.description || mod.name"
-              :aria-disabled="!canToggleMod(mod)"
-              @click="handleModClick(mod)"
+              :aria-disabled="isSelectionMode ? isOperating(mod.id) : !canToggleMod(mod)"
+              @click="handleModClick(mod, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'mod', mod})"
             >
               <Package :size="24" :stroke-width="1.7" />
@@ -719,6 +1051,18 @@ watch(activeTab, (tab) => {
             <span class="environment-toolbar-divider" aria-hidden="true"></span>
             <button
               type="button"
+              class="environment-toolbar-button"
+              :class="{'is-active': isSelectionMode}"
+              :disabled="isBatchDeleting || (!isSelectionMode && activeSelectableIds.length === 0)"
+              :title="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-label="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-pressed="isSelectionMode"
+              @click="toggleSelectionMode"
+            >
+              <ListChecks :size="15" :stroke-width="1.8" />
+            </button>
+            <button
+              type="button"
               class="environment-sync-button"
               :disabled="isSyncingActiveTab"
               :title="syncButtonLabel"
@@ -730,6 +1074,18 @@ watch(activeTab, (tab) => {
             </button>
           </div>
         </div>
+
+        <SelectionBar
+          v-if="isSelectionMode"
+          :selected-count="selectedCount"
+          :total-count="activeSelectableIds.length"
+          :hint="selectionBarHint"
+          :deleting="isBatchDeleting"
+          @toggle-all="toggleSelectAll"
+          @invert="invertSelection"
+          @exit="exitSelectionMode"
+          @delete="confirmBatchDelete"
+        />
 
         <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'blueprint-space'})">
           <div v-if="!isLoadingBlueprints && blueprintItems.length === 0" class="environment-empty">
@@ -748,14 +1104,17 @@ watch(activeTab, (tab) => {
               :name="folder.name"
               :meta="`${folder.childCount} 个项目`"
               tone="folder"
+              :operating="isOperating(folder.id)"
+              :selectable="isSelectionMode"
+              :selected="isCardSelected(folder.id)"
               :class="{'is-dragging': draggedBlueprintId === folder.id, 'is-drop-target': isBlueprintDropTarget(folder.id)}"
-              draggable="true"
+              :draggable="!isSelectionMode"
               @dragstart="startBlueprintDrag($event, folder)"
               @dragend="clearBlueprintDrag"
               @dragover="markBlueprintDropTarget($event, folder.id)"
               @dragleave="clearBlueprintDropTarget"
               @drop="dropBlueprint($event, folder.id)"
-              @click="env.enterBlueprintFolder(folder.id)"
+              @click="handleBlueprintFolderClick(folder, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'blueprint-folder', blueprint: folder})"
             >
               <FolderOpen :size="24" :stroke-width="1.7" />
@@ -768,15 +1127,21 @@ watch(activeTab, (tab) => {
               :status="stateLabel(blueprint.state)"
               :tone="stateTone(blueprint.state)"
               :operating="isOperating(blueprint.id)"
+              :selectable="isSelectionMode"
+              :selected="isCardSelected(blueprint.id)"
               :class="{'is-dragging': draggedBlueprintId === blueprint.id}"
               :aria-disabled="isOperating(blueprint.id)"
-              draggable="true"
+              :draggable="!isSelectionMode"
               @dragstart="startBlueprintDrag($event, blueprint)"
               @dragend="clearBlueprintDrag"
-              @click="handleBlueprintClick(blueprint)"
+              @click="handleBlueprintClick(blueprint, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'blueprint-file', blueprint})"
             >
-              <PencilRuler :size="24" :stroke-width="1.7" />
+              <BlueprintIconGroup
+                :icons="blueprint.icons"
+                :layout="blueprint.iconLayout"
+                :blueprint-kind="blueprint.blueprintKind"
+              />
             </ResourceCard>
           </div>
         </div>
@@ -805,6 +1170,18 @@ watch(activeTab, (tab) => {
           <div class="environment-toolbar-actions">
             <button
               type="button"
+              class="environment-toolbar-button"
+              :class="{'is-active': isSelectionMode}"
+              :disabled="isBatchDeleting || (!isSelectionMode && activeSelectableIds.length === 0)"
+              :title="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-label="isSelectionMode ? '退出多选' : '批量多选'"
+              :aria-pressed="isSelectionMode"
+              @click="toggleSelectionMode"
+            >
+              <ListChecks :size="15" :stroke-width="1.8" />
+            </button>
+            <button
+              type="button"
               class="environment-sync-button"
               :disabled="isSyncingActiveTab"
               :title="syncButtonLabel"
@@ -816,6 +1193,18 @@ watch(activeTab, (tab) => {
             </button>
           </div>
         </div>
+
+        <SelectionBar
+          v-if="isSelectionMode"
+          :selected-count="selectedCount"
+          :total-count="activeSelectableIds.length"
+          :hint="selectionBarHint"
+          :deleting="isBatchDeleting"
+          @toggle-all="toggleSelectAll"
+          @invert="invertSelection"
+          @exit="exitSelectionMode"
+          @delete="confirmBatchDelete"
+        />
 
         <div class="environment-scroll" @contextmenu="contextMenu.open($event, {kind: 'save-space'})">
           <div v-if="!isLoadingSaves && saves.length === 0" class="environment-empty">
@@ -836,9 +1225,11 @@ watch(activeTab, (tab) => {
               :status="formatDate(save.lastModifiedAt)"
               tone="save"
               :operating="isOperating(save.id)"
+              :selectable="isSelectionMode"
+              :selected="isCardSelected(save.id)"
               :title="save.fileName"
               :aria-disabled="isOperating(save.id)"
-              @click="handleSaveClick(save)"
+              @click="handleSaveClick(save, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'save', save})"
             >
               <Archive :size="24" :stroke-width="1.7" />
@@ -1026,23 +1417,30 @@ watch(activeTab, (tab) => {
     </n-modal>
 
     <!-- ~ 蓝图详情抽屉 -->
-    <!-- * 说明：嵌入 3D 预览，按蓝图编码渲染模型 -->
-    <!-- * 边界：只读预览；viewer-panel 负责主题快照恢复与样式清理 -->
+    <!-- * 说明：工厂蓝图嵌入 dsp-blueprint-editor 模型预览，戴森球 DYBP 蓝图嵌入三维戴森球预览 -->
+    <!-- * 边界：只读预览；工厂蓝图优先使用后端归一化后的 previewCode 以兼容旧版 v1/-101 编码，不修改磁盘源文件 -->
     <n-drawer v-if="isPageActive" v-model:show="blueprintDetailVisible" width="50vw" placement="right" :trap-focus="false">
       <n-drawer-content closable body-content-style="padding: 0; height: 100%; overflow: hidden;">
         <template #header>
           <div class="blueprint-detail-header">
             <strong>蓝图详情</strong>
-            <n-button v-if="selectedBlueprintDetail" size="tiny" @click="openBlueprintInGenerator">在生成器中打开</n-button>
+            <n-button v-if="selectedBlueprintDetail && !isSphereBlueprintDetail" size="tiny" @click="openBlueprintInGenerator">在生成器中打开</n-button>
             <span v-if="selectedBlueprintDetail" class="blueprint-detail-meta">
-              {{ selectedBlueprintDetail.item.name }} · {{ selectedBlueprintDetail.parsed.summary.buildingCount }} 个建筑
+              {{ blueprintDetailSummary }}
             </span>
           </div>
         </template>
         <n-spin :show="isLoadingBlueprintDetail" :size="38" :rotate="false" class="blueprint-detail-spin" content-style="height: 100%;">
           <template #icon><OrbitalLoader size="md" /></template>
           <div v-if="selectedBlueprintDetail" class="blueprint-detail-body">
-            <BlueprintViewerPanel :code="selectedBlueprintDetail.code" />
+            <SpherePreviewPanel
+              v-if="isSphereBlueprintDetail && selectedBlueprintDetail.sphere"
+              :blueprint="selectedBlueprintDetail.sphere"
+            />
+            <BlueprintViewerPanel
+              v-else
+              :code="selectedBlueprintDetail.previewCode || selectedBlueprintDetail.code"
+            />
           </div>
         </n-spin>
       </n-drawer-content>
@@ -1153,6 +1551,7 @@ watch(activeTab, (tab) => {
   background: var(--ds-border-default);
 }
 
+.environment-toolbar-button,
 .environment-sync-button {
   display: inline-flex;
   width: 28px;
@@ -1176,8 +1575,21 @@ watch(activeTab, (tab) => {
     outline-offset: 1px;
   }
 
+  &.is-active {
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+}
+
+.environment-sync-button {
   &:disabled {
     cursor: progress;
+    opacity: 1;
   }
 
   .is-spinning {

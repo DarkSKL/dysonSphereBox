@@ -1,4 +1,7 @@
 import {
+  BatchDeleteBlueprints as batchDeleteBlueprintsBinding,
+  BatchDeleteMods as batchDeleteModsBinding,
+  BatchDeleteSaves as batchDeleteSavesBinding,
   CreateBlueprintFolder as createBlueprintFolderBinding,
   ConfirmBlueprintMigration as confirmBlueprintMigrationBinding,
   DeleteBlueprintItem as deleteBlueprintItemBinding,
@@ -77,6 +80,7 @@ type EnvironmentBridgeMethod =
   | 'DisableMod'
   | 'ImportMod'
   | 'DeleteMod'
+  | 'BatchDeleteMods'
   | 'CreateBlueprintFolder'
   | 'ImportBlueprintFiles'
   | 'QuickImportBlueprint'
@@ -89,11 +93,13 @@ type EnvironmentBridgeMethod =
   | 'MoveBlueprintItem'
   | 'RenameBlueprintItem'
   | 'DeleteBlueprintItem'
+  | 'BatchDeleteBlueprints'
   | 'ExportBlueprint'
   | 'RenameSave'
   | 'ImportSaves'
   | 'ExportSave'
   | 'DeleteSave'
+  | 'BatchDeleteSaves'
   | 'UpdateClientMirrorFromGame'
   | 'RestoreGameFromClientMirror'
   | 'UnlinkEnvironmentSyncRecord'
@@ -225,6 +231,13 @@ export const deleteEnvironmentMod = async (
   return deleteModBinding(itemId)
 }
 
+export const batchDeleteEnvironmentMods = async (
+  itemIds: string[],
+): Promise<environment.EnvironmentBatchDeleteResult> => {
+  assertEnvironmentBridgeReady('BatchDeleteMods')
+  return batchDeleteModsBinding(itemIds)
+}
+
 export const createEnvironmentBlueprintFolder = async (
   parentId: string,
   name: string,
@@ -326,6 +339,14 @@ export const deleteEnvironmentBlueprintItem = async (
   return deleteBlueprintItemBinding(itemId)
 }
 
+export const batchDeleteEnvironmentBlueprints = async (
+  parentId: string,
+  itemIds: string[],
+): Promise<environment.EnvironmentBatchDeleteResult> => {
+  assertEnvironmentBridgeReady('BatchDeleteBlueprints')
+  return batchDeleteBlueprintsBinding(parentId, itemIds)
+}
+
 export const exportEnvironmentBlueprint = async (
   itemId: string,
   targetDir: string,
@@ -362,6 +383,13 @@ export const deleteEnvironmentSave = async (
 ): Promise<environment.EnvironmentOperationResult> => {
   assertEnvironmentBridgeReady('DeleteSave')
   return deleteSaveBinding(saveId)
+}
+
+export const batchDeleteEnvironmentSaves = async (
+  saveIds: string[],
+): Promise<environment.EnvironmentBatchDeleteResult> => {
+  assertEnvironmentBridgeReady('BatchDeleteSaves')
+  return batchDeleteSavesBinding(saveIds)
 }
 
 export const updateEnvironmentClientMirrorFromGame = async (

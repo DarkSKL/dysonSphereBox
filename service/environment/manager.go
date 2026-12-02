@@ -22,6 +22,7 @@ import (
 	environmentHelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
+	"DysonSphereBox/helper/sphereblueprint"
 
 	"gorm.io/gorm"
 )
@@ -215,17 +216,25 @@ func (service *EnvironmentManagerService) ListBlueprints(parentId string, query 
 		if state := states[resource.ID]; state != "" && resource.Type == "blueprint" {
 			resource.State = state
 		}
+		var header environmentHelper.BlueprintIconHeader
+		if resource.Type == "blueprint" {
+			blueprintPath := filepath.Join(libraryRoot, filepath.FromSlash(resource.RelativePath))
+			header = environmentHelper.ReadBlueprintIconHeader(blueprintPath)
+		}
 		items = append(items, EnvironmentBlueprintItem{
-			ID:           resource.ID,
-			ParentID:     resource.ParentID,
-			Type:         resource.Type,
-			Name:         resource.Name,
-			State:        resource.State,
-			SizeBytes:    resource.SizeBytes,
-			UpdatedAt:    resource.UpdatedAt,
-			RelativePath: resource.RelativePath,
-			Extension:    resource.Extension,
-			ChildCount:   childrenByParent[resource.ID],
+			ID:            resource.ID,
+			ParentID:      resource.ParentID,
+			Type:          resource.Type,
+			Name:          resource.Name,
+			State:         resource.State,
+			SizeBytes:     resource.SizeBytes,
+			UpdatedAt:     resource.UpdatedAt,
+			RelativePath:  resource.RelativePath,
+			Extension:     resource.Extension,
+			ChildCount:    childrenByParent[resource.ID],
+			BlueprintKind: header.BlueprintKind,
+			IconLayout:    header.IconLayout,
+			Icons:         header.Icons,
 		})
 	}
 
@@ -240,10 +249,10 @@ func (service *EnvironmentManagerService) ListBlueprints(parentId string, query 
 }
 
 // GetBlueprintDetail 返回客户端蓝图文件详情。
-// 职责：按蓝图 ID 定位 AppData/blueprints 中的单个蓝图文件，读取编码并解析为结构化信息。
-// 使用：环境页蓝图卡片右键“查看详情”打开 Drawer 时调用。
-// 边界：只读客户端镜像文件；文件夹、缺失文件、非 BLUEPRINT 文本或暂不支持格式会返回错误。
-// 逻辑流：1. 扫描资源库定位蓝图 => 2. 校验文件仍在蓝图资源库根内 => 3. 读取文本并解析 => 4. 返回资源摘要、原始编码与解析结果。
+// 职责：按蓝图 ID 定位 AppData/blueprints 中的单个蓝图文件，自动识别地面工厂蓝图（BLUEPRINT）与戴森球蓝图（DYBP）并解析为详情数据。
+// 使用：环境页蓝图卡片右键“查看详情”打开 Drawer、量化生成器打开蓝图以及论坛选择托管蓝图时调用。
+// 边界：只读客户端镜像文件；不修改磁盘文件；为避免数万建筑蓝图阻塞 Wails IPC，返回前清空 Parsed.Binary.Buildings 仅保留统计与区域。
+// 逻辑流：1. 扫描资源库定位蓝图并校验越界 => 2. 读取文本并去 BOM => 3. 按 DYBP/BLUEPRINT 分流解析并生成预览兼容编码 => 4. 裁剪建筑明细分发给前端。
 func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (EnvironmentBlueprintDetail, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -270,26 +279,52 @@ func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (Env
 	if err != nil {
 		return EnvironmentBlueprintDetail{}, fmt.Errorf("读取蓝图文件失败: %w", err)
 	}
-	blueprintCode := string(content)
-	parsed, err := environmentHelper.ParseBlueprintCode(blueprintCode)
+	blueprintCode := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(content)), "\uFEFF"))
+	header := environmentHelper.ParseBlueprintIconHeader(blueprintCode)
+	libraryPath := filepath.ToSlash(filepath.Join("blueprints", filepath.FromSlash(resource.RelativePath)))
+	item := EnvironmentBlueprintItem{
+		ID:            resource.ID,
+		ParentID:      resource.ParentID,
+		Type:          resource.Type,
+		Name:          resource.Name,
+		State:         resource.State,
+		SizeBytes:     resource.SizeBytes,
+		UpdatedAt:     resource.UpdatedAt,
+		RelativePath:  resource.RelativePath,
+		Extension:     resource.Extension,
+		BlueprintKind: header.BlueprintKind,
+		IconLayout:    header.IconLayout,
+		Icons:         header.Icons,
+	}
+
+	if environmentHelper.IsDysonSphereBlueprintCode(blueprintCode) {
+		sphereModel, parseErr := sphereblueprint.Parse(blueprintCode)
+		if parseErr != nil {
+			return EnvironmentBlueprintDetail{}, parseErr
+		}
+		return EnvironmentBlueprintDetail{
+			Kind:        "sphere",
+			Item:        item,
+			LibraryPath: libraryPath,
+			Code:        blueprintCode,
+			Sphere:      sphereModel,
+		}, nil
+	}
+
+	parsed, previewCode, err := environmentHelper.ParseBlueprintCodeForPreview(blueprintCode)
 	if err != nil {
 		return EnvironmentBlueprintDetail{}, err
 	}
+	// 前端详情抽屉和论坛选择器只消费 summary / meta / areas / dragBoxSize，不遍历逐个建筑；
+	// 释放建筑明细切片避免数万建筑蓝图触发数十 MB JSON 序列化卡顿或 IPC 失败。
+	parsed.Binary.Buildings = []environmentHelper.BlueprintBuilding{}
 
 	return EnvironmentBlueprintDetail{
-		Item: EnvironmentBlueprintItem{
-			ID:           resource.ID,
-			ParentID:     resource.ParentID,
-			Type:         resource.Type,
-			Name:         resource.Name,
-			State:        resource.State,
-			SizeBytes:    resource.SizeBytes,
-			UpdatedAt:    resource.UpdatedAt,
-			RelativePath: resource.RelativePath,
-			Extension:    resource.Extension,
-		},
-		LibraryPath: filepath.ToSlash(filepath.Join("blueprints", filepath.FromSlash(resource.RelativePath))),
+		Kind:        "factory",
+		Item:        item,
+		LibraryPath: libraryPath,
 		Code:        blueprintCode,
+		PreviewCode: previewCode,
 		Parsed:      parsed,
 	}, nil
 }

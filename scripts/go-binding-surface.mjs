@@ -2,13 +2,13 @@ import {createHash} from 'node:crypto';
 import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
 import {basename, join, relative} from 'node:path';
 
-// 文件职责：计算后端 Go 源码的「Wails 绑定接口面」指纹（导出方法签名、类型结构体、条件编译指令、服务注册入口），过滤纯函数体实现变更。
-// 使用：由 scripts/dev-launch.mjs 在启动判断与运行期热监听阶段调用，避免修改内部实现时误触发 bindings，同时确保新增模块/改签名/改 DTO 零漏检。
+// 文件职责：从根 package main 沿本地 Go import 可达图计算「Wails 绑定接口面指纹」与「Go 源码内容指纹」，自动跳过未绑定/未引入的新模块及 cmd 独立工具，过滤纯函数体变更。
+// 使用：由 scripts/dev-launch.mjs 在启动判断与运行期热监听阶段调用；新模块仅在被注册/引入到主程序依赖图后才触发热更新。
 // 边界：只做只读词法扫描，不修改任何 Go 文件；对 main.go 与所有 enter.go 采用去注释全量指纹以覆盖 RegisterServices/Bind 变更。
 
 export const BACKEND_ROOT_FILES = ['main.go', 'app.go', 'go.mod'];
 
-// 顶层非 Go 业务/产物目录黑名单；其余非点号顶层目录自动纳入后端扫描与监听，无需随新顶层 Go 包手动维护白名单。
+// 顶层非 Go 业务/产物目录黑名单；其余非点号顶层目录自动纳入文件监听，实际是否触发重编译由 package main 的 import 可达图决定。
 const IGNORED_TOP_LEVEL_DIRS = new Set([
   'build',
   'deploy',
@@ -21,13 +21,13 @@ const IGNORED_TOP_LEVEL_DIRS = new Set([
   'scripts',
 ]);
 
-/** 判断目录名是否属于可监听/扫描的后端顶层目录（排除点目录与前端/构建产物目录）。 */
+/** 判断目录名是否属于可监听的后端顶层目录（排除点目录与前端/构建产物目录）。 */
 export function isWatchableTopLevelDir(dirName) {
   if (!dirName || dirName.startsWith('.')) return false;
   return !IGNORED_TOP_LEVEL_DIRS.has(dirName);
 }
 
-/** 自动发现仓库根目录下的全部后端顶层目录。 */
+/** 自动发现仓库根目录下的全部候选后端顶层目录。 */
 export function discoverBackendDirs(rootDir) {
   const dirs = [];
   if (!existsSync(rootDir)) return dirs;
@@ -40,33 +40,17 @@ export function discoverBackendDirs(rootDir) {
   return dirs;
 }
 
-/** 递归收集后端非测试 Go 源码路径（自动覆盖所有非忽略顶层目录下的 .go 文件）。 */
-export function collectBackendGoFiles(rootDir) {
-  const files = [];
-  for (const entry of readdirSync(rootDir, {withFileTypes: true})) {
-    if (!entry.isFile()) continue;
-    const name = entry.name;
-    if (name === 'go.mod' || (name.endsWith('.go') && !name.endsWith('_test.go'))) {
-      files.push(join(rootDir, name));
-    }
+/** 从 go.mod 读取当前 Go 模块路径前缀（例如 "DysonSphereBox/"）。 */
+function readGoModulePrefix(rootDir) {
+  const goModPath = join(rootDir, 'go.mod');
+  if (!existsSync(goModPath)) return '';
+  try {
+    const content = readFileSync(goModPath, 'utf8');
+    const match = content.match(/^\s*module\s+("?)([^\s"]+)\1/m);
+    return match?.[2] ? `${match[2]}/` : '';
+  } catch {
+    return '';
   }
-  const walk = dir => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, {withFileTypes: true})) {
-      if (entry.name.startsWith('.')) continue;
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-      } else if (entry.isFile() && entry.name.endsWith('.go') && !entry.name.endsWith('_test.go')) {
-        files.push(fullPath);
-      }
-    }
-  };
-  for (const dirName of discoverBackendDirs(rootDir)) {
-    walk(join(rootDir, dirName));
-  }
-  files.sort();
-  return files;
 }
 
 /** 去除普通 Go 注释，同时保留 //go:build 与 // +build 条件编译指令以及字符串/原始字符串字面量（含结构体 tag）。 */
@@ -124,6 +108,128 @@ function stripGoComments(source) {
   if (chunkStart === 0) return source;
   if (chunkStart < n) chunks.push(source.slice(chunkStart));
   return chunks.join('');
+}
+
+/** 解析单个 Go 文件顶层 import 声明中的本仓库子包相对路径（忽略函数体/常量中的普通字符串）。 */
+export function extractLocalGoImports(source, modulePrefix) {
+  if (!modulePrefix) return [];
+  const clean = stripGoComments(source);
+  const n = clean.length;
+  const imports = new Set();
+
+  const skipSpacesAndDirectives = idx => {
+    let i = idx;
+    while (i < n) {
+      const ch = clean[i];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === ';') {
+        i++;
+        continue;
+      }
+      if (ch === '/' && clean[i + 1] === '/') {
+        while (i < n && clean[i] !== '\n') i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  };
+
+  const readIdent = idx => {
+    let i = idx;
+    while (i < n && ((clean[i] >= 'a' && clean[i] <= 'z') || (clean[i] >= 'A' && clean[i] <= 'Z') || (clean[i] >= '0' && clean[i] <= '9') || clean[i] === '_')) {
+      i++;
+    }
+    return i;
+  };
+
+  const readImportString = idx => {
+    const quote = clean[idx];
+    if (quote !== '"' && quote !== '`') return {value: null, next: idx};
+    let i = idx + 1;
+    const start = i;
+    if (quote === '`') {
+      while (i < n && clean[i] !== '`') i++;
+      return {value: clean.slice(start, i), next: i < n ? i + 1 : n};
+    }
+    while (i < n && clean[i] !== '"') {
+      if (clean[i] === '\\' && i + 1 < n) i++;
+      i++;
+    }
+    return {value: clean.slice(start, i), next: i < n ? i + 1 : n};
+  };
+
+  const recordImport = pkgPath => {
+    if (!pkgPath || !pkgPath.startsWith(modulePrefix)) return;
+    const relPkg = pkgPath.slice(modulePrefix.length).replace(/^\/+|\/+$/g, '');
+    if (relPkg && !relPkg.includes('..')) {
+      imports.add(relPkg);
+    }
+  };
+
+  let i = skipSpacesAndDirectives(0);
+  // 1. 跳过 package <name>
+  const pkgWordEnd = readIdent(i);
+  if (clean.slice(i, pkgWordEnd) === 'package') {
+    i = skipSpacesAndDirectives(pkgWordEnd);
+    i = readIdent(i);
+  }
+
+  // 2. 顺序读取所有顶层 import 声明；遇到首个非 import 声明（func/type/var/const）即停止。
+  while (i < n) {
+    i = skipSpacesAndDirectives(i);
+    if (i >= n) break;
+    const wordEnd = readIdent(i);
+    const word = clean.slice(i, wordEnd);
+    if (word !== 'import') break;
+    i = skipSpacesAndDirectives(wordEnd);
+    if (i >= n) break;
+
+    if (clean[i] === '(') {
+      i++;
+      while (i < n) {
+        i = skipSpacesAndDirectives(i);
+        if (i >= n || clean[i] === ')') {
+          if (i < n) i++;
+          break;
+        }
+        if (clean[i] === '.') {
+          i = skipSpacesAndDirectives(i + 1);
+        } else if (clean[i] !== '"' && clean[i] !== '`') {
+          const aliasEnd = readIdent(i);
+          if (aliasEnd === i) {
+            i++;
+            continue;
+          }
+          i = skipSpacesAndDirectives(aliasEnd);
+        }
+        const {value, next} = readImportString(i);
+        if (value !== null) {
+          recordImport(value);
+          i = next;
+        } else {
+          i++;
+        }
+      }
+    } else {
+      if (clean[i] === '.') {
+        i = skipSpacesAndDirectives(i + 1);
+      } else if (clean[i] !== '"' && clean[i] !== '`') {
+        const aliasEnd = readIdent(i);
+        if (aliasEnd > i) {
+          i = skipSpacesAndDirectives(aliasEnd);
+        }
+      }
+      const {value, next} = readImportString(i);
+      if (value !== null) {
+        recordImport(value);
+        i = next;
+      } else {
+        break;
+      }
+    }
+  }
+
+  return Array.from(imports).sort();
 }
 
 /**
@@ -296,17 +402,23 @@ export function extractGoBindingSurface(source, relPath) {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-/** 同时计算 Go 绑定接口面指纹与 Go 源码全量内容指纹；单次扫描复用 mtime+size 缓存，防止非 Go 文件或目录抖动误触发重编译。 */
+/**
+ * 从根目录 package main 沿本地 import 可达图计算后端指纹：
+ * - 未被主程序引入/绑定的新模块（或 cmd 独立工具）不会进入可达图，修改保存时不触发热重载与 bindings；
+ * - 单次 BFS 同时计算绑定接口面指纹与源码全量内容指纹，复用单文件 (mtime, size) 缓存。
+ */
 export function computeBackendFingerprints(rootDir, fileCache = null) {
-  const files = collectBackendGoFiles(rootDir);
-  const bindingHash = createHash('sha256');
-  const sourceHash = createHash('sha256');
+  const modulePrefix = readGoModulePrefix(rootDir);
   const nextCache = fileCache ? {} : null;
+  const visitedPkgs = new Set(['']);
+  const queue = [''];
+  const reachableEntries = [];
 
-  for (const fullPath of files) {
+  const processFile = (fullPath, parseImports) => {
     const relPath = relative(rootDir, fullPath).replaceAll('\\', '/');
     let surfaceDigest = '';
     let rawDigest = '';
+    let localImports = null;
     let mtimeMs = 0;
     let size = 0;
 
@@ -320,25 +432,70 @@ export function computeBackendFingerprints(rootDir, fileCache = null) {
         cached.m === mtimeMs &&
         cached.s === size &&
         typeof cached.h === 'string' &&
-        typeof cached.r === 'string'
+        typeof cached.r === 'string' &&
+        (!parseImports || Array.isArray(cached.i))
       ) {
         surfaceDigest = cached.h;
         rawDigest = cached.r;
+        localImports = parseImports ? cached.i : [];
       }
     }
 
-    if (!surfaceDigest || !rawDigest) {
+    if (!surfaceDigest || !rawDigest || localImports === null) {
       const source = readFileSync(fullPath, 'utf8');
       rawDigest = createHash('sha256').update(source).digest('hex');
       const surface = extractGoBindingSurface(source, relPath);
       surfaceDigest = createHash('sha256').update(surface).digest('hex');
+      localImports = parseImports ? extractLocalGoImports(source, modulePrefix) : [];
     }
 
     if (nextCache) {
-      nextCache[relPath] = {m: mtimeMs, s: size, h: surfaceDigest, r: rawDigest};
+      nextCache[relPath] = parseImports
+        ? {m: mtimeMs, s: size, h: surfaceDigest, r: rawDigest, i: localImports}
+        : {m: mtimeMs, s: size, h: surfaceDigest, r: rawDigest};
     }
-    bindingHash.update(`${relPath}\0${surfaceDigest}\n`);
-    sourceHash.update(`${relPath}\0${rawDigest}\n`);
+
+    reachableEntries.push({relPath, surfaceDigest, rawDigest});
+    return localImports;
+  };
+
+  const goModPath = join(rootDir, 'go.mod');
+  if (existsSync(goModPath)) {
+    processFile(goModPath, false);
+  }
+
+  while (queue.length > 0) {
+    const pkgRel = queue.shift();
+    const pkgDir = pkgRel ? join(rootDir, pkgRel) : rootDir;
+    if (!existsSync(pkgDir)) continue;
+
+    const goFileNames = [];
+    for (const entry of readdirSync(pkgDir, {withFileTypes: true})) {
+      if (entry.isFile() && entry.name.endsWith('.go') && !entry.name.endsWith('_test.go')) {
+        goFileNames.push(entry.name);
+      }
+    }
+    goFileNames.sort();
+
+    for (const fileName of goFileNames) {
+      const fullPath = join(pkgDir, fileName);
+      const localImports = processFile(fullPath, true);
+      for (const impPkg of localImports) {
+        if (!visitedPkgs.has(impPkg)) {
+          visitedPkgs.add(impPkg);
+          queue.push(impPkg);
+        }
+      }
+    }
+  }
+
+  reachableEntries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+
+  const bindingHash = createHash('sha256');
+  const sourceHash = createHash('sha256');
+  for (const item of reachableEntries) {
+    bindingHash.update(`${item.relPath}\0${item.surfaceDigest}\n`);
+    sourceHash.update(`${item.relPath}\0${item.rawDigest}\n`);
   }
 
   if (fileCache && nextCache) {
@@ -351,10 +508,17 @@ export function computeBackendFingerprints(rootDir, fileCache = null) {
   return {
     bindingFingerprint: bindingHash.digest('hex'),
     sourceFingerprint: sourceHash.digest('hex'),
+    reachableFiles: reachableEntries.map(item => item.relPath),
+    reachablePackageCount: visitedPkgs.size,
   };
 }
 
-/** 计算全仓库 Wails 绑定接口面 SHA-256 指纹；可传入按文件 mtime+size 缓存表加速热检查。 */
+/** 收集从 package main 通过本地 import 可达的全部非测试 Go 源码（含 go.mod）。 */
+export function collectBackendGoFiles(rootDir) {
+  return computeBackendFingerprints(rootDir, null).reachableFiles.map(relPath => join(rootDir, relPath));
+}
+
+/** 计算全仓库可达包的 Wails 绑定接口面 SHA-256 指纹；可传入按文件 mtime+size 缓存表加速热检查。 */
 export function computeBindingSurfaceFingerprint(rootDir, fileCache = null) {
   return computeBackendFingerprints(rootDir, fileCache).bindingFingerprint;
 }

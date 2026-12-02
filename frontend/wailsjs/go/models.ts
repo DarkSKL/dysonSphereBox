@@ -2958,18 +2958,44 @@ export namespace environment {
 	
 	
 	
-	export class EnvironmentBlueprintBreadcrumb {
-	    id: string;
+	export class EnvironmentBatchDeleteFailure {
+	    itemId: string;
 	    name: string;
+	    reason: string;
 	
 	    static createFrom(source: any = {}) {
-	        return new EnvironmentBlueprintBreadcrumb(source);
+	        return new EnvironmentBatchDeleteFailure(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class EnvironmentSaveItem {
+	    id: string;
+	    name: string;
+	    fileName: string;
+	    relativePath: string;
+	    sizeBytes: number;
+	    lastModifiedAt: string;
+	    status: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EnvironmentSaveItem(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.name = source["name"];
+	        this.fileName = source["fileName"];
+	        this.relativePath = source["relativePath"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.lastModifiedAt = source["lastModifiedAt"];
+	        this.status = source["status"];
 	    }
 	}
 	export class EnvironmentBlueprintItem {
@@ -2983,6 +3009,9 @@ export namespace environment {
 	    relativePath: string;
 	    extension: string;
 	    childCount: number;
+	    blueprintKind?: string;
+	    iconLayout?: number;
+	    icons?: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new EnvironmentBlueprintItem(source);
@@ -3000,13 +3029,152 @@ export namespace environment {
 	        this.relativePath = source["relativePath"];
 	        this.extension = source["extension"];
 	        this.childCount = source["childCount"];
+	        this.blueprintKind = source["blueprintKind"];
+	        this.iconLayout = source["iconLayout"];
+	        this.icons = source["icons"];
 	    }
 	}
+	export class EnvironmentBlueprintBreadcrumb {
+	    id: string;
+	    name: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EnvironmentBlueprintBreadcrumb(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	    }
+	}
+	export class EnvironmentBlueprintPage {
+	    parentId: string;
+	    breadcrumbs: EnvironmentBlueprintBreadcrumb[];
+	    items: EnvironmentBlueprintItem[];
+	    totalBlueprints: number;
+	    enabledBlueprints: number;
+	    totalFolders: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EnvironmentBlueprintPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.parentId = source["parentId"];
+	        this.breadcrumbs = this.convertValues(source["breadcrumbs"], EnvironmentBlueprintBreadcrumb);
+	        this.items = this.convertValues(source["items"], EnvironmentBlueprintItem);
+	        this.totalBlueprints = source["totalBlueprints"];
+	        this.enabledBlueprints = source["enabledBlueprints"];
+	        this.totalFolders = source["totalFolders"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EnvironmentModItem {
+	    id: string;
+	    name: string;
+	    version: string;
+	    author: string;
+	    description: string;
+	    state: string;
+	    sizeBytes: number;
+	    updatedAt: string;
+	    libraryPath: string;
+	    supported: boolean;
+	    warning: string;
+	    installerManaged: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new EnvironmentModItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.author = source["author"];
+	        this.description = source["description"];
+	        this.state = source["state"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.updatedAt = source["updatedAt"];
+	        this.libraryPath = source["libraryPath"];
+	        this.supported = source["supported"];
+	        this.warning = source["warning"];
+	        this.installerManaged = source["installerManaged"];
+	    }
+	}
+	export class EnvironmentBatchDeleteResult {
+	    message: string;
+	    operationId: number;
+	    deletedCount: number;
+	    failedCount: number;
+	    failedItems: EnvironmentBatchDeleteFailure[];
+	    mods?: EnvironmentModItem[];
+	    blueprintPage?: EnvironmentBlueprintPage;
+	    saves?: EnvironmentSaveItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EnvironmentBatchDeleteResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.message = source["message"];
+	        this.operationId = source["operationId"];
+	        this.deletedCount = source["deletedCount"];
+	        this.failedCount = source["failedCount"];
+	        this.failedItems = this.convertValues(source["failedItems"], EnvironmentBatchDeleteFailure);
+	        this.mods = this.convertValues(source["mods"], EnvironmentModItem);
+	        this.blueprintPage = this.convertValues(source["blueprintPage"], EnvironmentBlueprintPage);
+	        this.saves = this.convertValues(source["saves"], EnvironmentSaveItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class EnvironmentBlueprintDetail {
+	    kind: string;
 	    item: EnvironmentBlueprintItem;
 	    libraryPath: string;
 	    code: string;
+	    previewCode?: string;
 	    parsed: BlueprintDecodeResult;
+	    sphere?: sphereblueprint.Blueprint;
 	
 	    static createFrom(source: any = {}) {
 	        return new EnvironmentBlueprintDetail(source);
@@ -3014,10 +3182,13 @@ export namespace environment {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
 	        this.item = this.convertValues(source["item"], EnvironmentBlueprintItem);
 	        this.libraryPath = source["libraryPath"];
 	        this.code = source["code"];
+	        this.previewCode = source["previewCode"];
 	        this.parsed = this.convertValues(source["parsed"], BlueprintDecodeResult);
+	        this.sphere = this.convertValues(source["sphere"], sphereblueprint.Blueprint);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -3127,46 +3298,7 @@ export namespace environment {
 	        this.targetName = source["targetName"];
 	    }
 	}
-	export class EnvironmentBlueprintPage {
-	    parentId: string;
-	    breadcrumbs: EnvironmentBlueprintBreadcrumb[];
-	    items: EnvironmentBlueprintItem[];
-	    totalBlueprints: number;
-	    enabledBlueprints: number;
-	    totalFolders: number;
 	
-	    static createFrom(source: any = {}) {
-	        return new EnvironmentBlueprintPage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.parentId = source["parentId"];
-	        this.breadcrumbs = this.convertValues(source["breadcrumbs"], EnvironmentBlueprintBreadcrumb);
-	        this.items = this.convertValues(source["items"], EnvironmentBlueprintItem);
-	        this.totalBlueprints = source["totalBlueprints"];
-	        this.enabledBlueprints = source["enabledBlueprints"];
-	        this.totalFolders = source["totalFolders"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class EnvironmentInitialSyncPreview {
 	    kind: string;
 	    mods: number;
@@ -3458,40 +3590,7 @@ export namespace environment {
 		    return a;
 		}
 	}
-	export class EnvironmentModItem {
-	    id: string;
-	    name: string;
-	    version: string;
-	    author: string;
-	    description: string;
-	    state: string;
-	    sizeBytes: number;
-	    updatedAt: string;
-	    libraryPath: string;
-	    supported: boolean;
-	    warning: string;
-	    installerManaged: boolean;
 	
-	    static createFrom(source: any = {}) {
-	        return new EnvironmentModItem(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.version = source["version"];
-	        this.author = source["author"];
-	        this.description = source["description"];
-	        this.state = source["state"];
-	        this.sizeBytes = source["sizeBytes"];
-	        this.updatedAt = source["updatedAt"];
-	        this.libraryPath = source["libraryPath"];
-	        this.supported = source["supported"];
-	        this.warning = source["warning"];
-	        this.installerManaged = source["installerManaged"];
-	    }
-	}
 	export class EnvironmentOperation {
 	    id: number;
 	    operation: string;
@@ -3516,30 +3615,6 @@ export namespace environment {
 	        this.message = source["message"];
 	        this.detail = source["detail"];
 	        this.createdAt = source["createdAt"];
-	    }
-	}
-	export class EnvironmentSaveItem {
-	    id: string;
-	    name: string;
-	    fileName: string;
-	    relativePath: string;
-	    sizeBytes: number;
-	    lastModifiedAt: string;
-	    status: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EnvironmentSaveItem(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.fileName = source["fileName"];
-	        this.relativePath = source["relativePath"];
-	        this.sizeBytes = source["sizeBytes"];
-	        this.lastModifiedAt = source["lastModifiedAt"];
-	        this.status = source["status"];
 	    }
 	}
 	export class EnvironmentOperationResult {

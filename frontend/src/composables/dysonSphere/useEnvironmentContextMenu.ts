@@ -23,6 +23,13 @@ export interface EnvContextMenuTarget {
   save?: environment.EnvironmentSaveItem
 }
 
+export interface EnvSelectionHooks {
+  /** 进入当前标签的多选模式，传入 initialId 时同时勾选该项 */
+  enterSelection: (initialId?: string) => void
+  /** 判断对应标签当前是否存在可多选的资源项 */
+  canEnterSelection: (tab: 'mods' | 'blueprints' | 'saves') => boolean
+}
+
 type EnvironmentState = ReturnType<typeof useEnvironmentState>
 type EnvironmentDialogs = ReturnType<typeof useEnvironmentDialogs>
 type InstalledModState = ReturnType<typeof useInstalledModState>
@@ -35,6 +42,7 @@ export const useEnvironmentContextMenu = (
   dialogs: EnvironmentDialogs,
   installed: InstalledModState,
   syncMods?: () => Promise<void>,
+  selectionHooks?: EnvSelectionHooks,
 ) => {
   const menu = ref<{visible: boolean, x: number, y: number, target: EnvContextMenuTarget | null}>({
     visible: false,
@@ -84,12 +92,14 @@ export const useEnvironmentContextMenu = (
         return [
           {label: '导入 zip 压缩包', key: 'mod-import-zip'},
           {label: '导入模组目录', key: 'mod-import-dir'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('mods')}] : []),
           ...modMaintenanceOptions(),
         ]
       case 'mod': {
         const managed = Boolean(target.mod?.installerManaged)
         return [
           {label: '查看详情', key: 'mod-detail'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...(!managed && needsSyncRepair(target.mod?.state) ? syncRepairOptions('mod') : []),
           ...modMaintenanceOptions(),
           {type: 'divider', key: 'mod-danger-divider'},
@@ -108,12 +118,14 @@ export const useEnvironmentContextMenu = (
           {label: '新建文件夹', key: 'blueprint-new-folder'},
           {label: '导入文件', key: 'blueprint-import'},
           {label: '快速导入', key: 'blueprint-quick-import'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('blueprints')}] : []),
           ...blueprintMaintenanceOptions(),
         ]
       case 'blueprint-folder':
         return [
           {label: '进入文件夹', key: 'blueprint-enter-folder'},
           {label: '重命名', key: 'blueprint-rename'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...blueprintMaintenanceOptions(),
           {type: 'divider', key: 'blueprint-folder-danger-divider'},
           {label: '删除文件夹', key: 'blueprint-delete'},
@@ -123,6 +135,7 @@ export const useEnvironmentContextMenu = (
           {label: '查看详情', key: 'blueprint-detail'},
           {label: '重命名', key: 'blueprint-rename'},
           {label: '导出蓝图', key: 'blueprint-export'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...(needsSyncRepair(target.blueprint?.state) ? syncRepairOptions('blueprint') : []),
           ...blueprintMaintenanceOptions(),
           {type: 'divider', key: 'blueprint-file-danger-divider'},
@@ -131,12 +144,14 @@ export const useEnvironmentContextMenu = (
       case 'save-space':
         return [
           {label: '导入存档', key: 'save-import'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('saves')}] : []),
           ...saveMaintenanceOptions(),
         ]
       default:
         return [
           {label: '重命名', key: 'save-rename'},
           {label: '导出存档', key: 'save-export'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...saveMaintenanceOptions(),
           {type: 'divider', key: 'save-danger-divider'},
           {label: '删除存档', key: 'save-delete'},
@@ -264,6 +279,9 @@ export const useEnvironmentContextMenu = (
     const {mod, pack, blueprint, save} = target
 
     switch (action) {
+      case 'enter-selection':
+        selectionHooks?.enterSelection(mod?.id ?? blueprint?.id ?? save?.id)
+        return
       case 'mod-import-zip':
         return env.selectAndImportModFiles()
       case 'mod-import-dir':

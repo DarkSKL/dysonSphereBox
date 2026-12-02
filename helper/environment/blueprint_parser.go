@@ -5,6 +5,7 @@ package environment
 // 边界：只解析并校验结构，不实现游戏专用 MD5F 校验，也不负责重新编码或修改蓝图文件。
 
 import (
+	"DysonSphereBox/helper/blueprint"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
@@ -235,53 +236,176 @@ var commonBlueprintItemNames = map[int16]string{
 // 职责：完成外层字段拆分、payload 解压和二进制结构读取。
 // 使用：服务层读取蓝图文件文本后调用。
 // 边界：不校验 MD5F，不支持非 BLUEPRINT 文本，未知未来建筑分支会返回字段读取错误。
-// 逻辑流：1. 拆分外层 meta/payload/checksum => 2. Base64 解码并 gzip 解压 => 3. 读取头部与建筑 => 4. 派生统计摘要。
+// 逻辑流：1. 去除 BOM 与首尾空白并拆分 meta/payload/checksum => 2. Base64 解码并 gzip 解压 => 3. 读取头部与建筑 => 4. 派生统计摘要。
 func ParseBlueprintCode(input string) (BlueprintDecodeResult, error) {
-	input = strings.TrimSpace(input)
-	if !strings.HasPrefix(input, "BLUEPRINT:") {
-		return BlueprintDecodeResult{}, fmt.Errorf("不是有效的 BLUEPRINT 编码")
+	result, _, err := parseBlueprintCodeInternal(input, false)
+	return result, err
+}
+
+// ParseBlueprintCodeForPreview 解析单个 BLUEPRINT 编码并生成嵌入式 3D 预览器兼容编码。
+// 职责：在单次解压解析中同时产出结构化摘要与前端 dsp-blueprint-editor 可稳定渲染的预览编码。
+// 使用：EnvironmentManagerService.GetBlueprintDetail 调用，保留磁盘原文不变，同时兼容 binVer=1/-101 与大小写校验尾。
+// 边界：只生成内存预览副本，不修改原始蓝图文件；非 BLUEPRINT 文本或二进制损坏时返回错误。
+// 逻辑流：1. 解析蓝图与二进制负载 => 2. 若属于 binVer<2 且含 -101 建筑则升级预览负载版本并补 5 字节尾部 => 3. 统一补齐大写 MD5F => 4. 返回解析结果与预览编码。
+func ParseBlueprintCodeForPreview(input string) (BlueprintDecodeResult, string, error) {
+	return parseBlueprintCodeInternal(input, true)
+}
+
+// parseBlueprintCodeInternal 统一执行 BLUEPRINT 编码解析并按需生成 3D 预览兼容编码。
+// 职责：避免详情接口重复解压与重复扫描建筑数组。
+// 使用：ParseBlueprintCode 与 ParseBlueprintCodeForPreview 内部复用。
+// 边界：不修改调用方传入文本；预览升级只在二进制已成功解析时触发。
+func parseBlueprintCodeInternal(input string, buildPreview bool) (BlueprintDecodeResult, string, error) {
+	cleanInput := stripUTF8BOMAndSpace(input)
+	if !strings.HasPrefix(cleanInput, "BLUEPRINT:") {
+		return BlueprintDecodeResult{}, "", fmt.Errorf("不是有效的 BLUEPRINT 编码")
 	}
 
-	firstQuote := strings.Index(input, "\"")
-	lastQuote := strings.LastIndex(input, "\"")
-	if firstQuote < 0 || lastQuote <= firstQuote {
-		return BlueprintDecodeResult{}, fmt.Errorf("蓝图编码缺少 payload 引号")
+	firstQuote, lastQuote, ok := locateBlueprintPayloadQuotes(cleanInput)
+	if !ok {
+		return BlueprintDecodeResult{}, "", fmt.Errorf("蓝图编码缺少 payload 引号")
 	}
 
-	metaPart := input[:firstQuote]
-	payloadBase64 := input[firstQuote+1 : lastQuote]
-	checksum := input[lastQuote+1:]
+	metaPart := cleanInput[:firstQuote]
+	payloadBase64 := cleanInput[firstQuote+1 : lastQuote]
+	checksum := cleanInput[lastQuote+1:]
 
 	meta := parseBlueprintMeta(metaPart, checksum)
 	binaryPayload, err := decodeBlueprintPayload(payloadBase64)
 	if err != nil {
-		return BlueprintDecodeResult{}, err
+		return BlueprintDecodeResult{}, "", err
 	}
 
 	reader := newBlueprintBinaryReader(binaryPayload)
 	decodedBinary, err := readBlueprintBinary(reader)
 	if err != nil {
-		return BlueprintDecodeResult{}, err
+		return BlueprintDecodeResult{}, "", err
 	}
 	trailingBytes := reader.remaining()
 	decodedBinary.TrailingBytes = trailingBytes
 
-	return BlueprintDecodeResult{
+	result := BlueprintDecodeResult{
 		Meta:    meta,
 		Binary:  decodedBinary,
 		Summary: buildBlueprintSummary(decodedBinary),
-	}, nil
+	}
+	if !buildPreview {
+		return result, "", nil
+	}
+
+	previewCode, err := buildViewerCompatibleBlueprintCode(cleanInput, firstQuote, lastQuote, binaryPayload, decodedBinary)
+	if err != nil {
+		return result, cleanInput, nil
+	}
+	return result, previewCode, nil
+}
+
+// stripUTF8BOMAndSpace 清理文本开头可能存在的 UTF-8 BOM 与首尾空白。
+// 职责：避免 Windows 编辑器保存的带 BOM 蓝图文件被误判为非法编码。
+// 使用：解析器与蓝图头部扫描统一调用。
+// 边界：只处理首尾空白与开头的 U+FEFF，不改动正文内容。
+func stripUTF8BOMAndSpace(input string) string {
+	trimmed := strings.TrimSpace(input)
+	trimmed = strings.TrimPrefix(trimmed, "\uFEFF")
+	return strings.TrimSpace(trimmed)
+}
+
+// locateBlueprintPayloadQuotes 定位 BLUEPRINT 编码包裹 Base64 负载的起止引号位置。
+// 职责：优先校验标准 32 位校验尾前的结束引号，兼容末尾缺失或异常字符时回退到最后引号。
+// 使用：parseBlueprintCodeInternal 调用。
+// 边界：找不到成对引号或负载为空时返回 false。
+func locateBlueprintPayloadQuotes(input string) (int, int, bool) {
+	firstQuote := strings.IndexByte(input, '"')
+	if firstQuote < len("BLUEPRINT:") {
+		return 0, 0, false
+	}
+	if len(input) > firstQuote+34 && input[len(input)-33] == '"' {
+		return firstQuote, len(input) - 33, true
+	}
+	lastQuote := strings.LastIndexByte(input, '"')
+	if lastQuote <= firstQuote {
+		return 0, 0, false
+	}
+	return firstQuote, lastQuote, true
+}
+
+// buildViewerCompatibleBlueprintCode 生成嵌入式 3D 预览器可稳定加载的蓝图编码。
+// 职责：修复第三方预览器对 binVer<2 且建筑前缀 <=-101 错走旧版解析分支，以及小写/手改校验尾被拒的问题。
+// 使用：parseBlueprintCodeInternal 在生成详情预览编码时调用。
+// 边界：仅用于只读 3D 预览，不覆盖磁盘源文件；若原编码已完全兼容则直接复用原串。
+func buildViewerCompatibleBlueprintCode(
+	cleanInput string,
+	firstQuote int,
+	lastQuote int,
+	binaryPayload []byte,
+	decoded BlueprintBinary,
+) (string, error) {
+	needsBinaryUpgrade := decoded.Version < 2 && hasV1OrNewerBuildingRecord(decoded.Buildings)
+	if needsBinaryUpgrade {
+		upgraded := make([]byte, len(binaryPayload))
+		copy(upgraded, binaryPayload)
+		if len(upgraded) >= 4 {
+			binary.LittleEndian.PutUint32(upgraded[:4], 2)
+		}
+		// dsp-blueprint-editor 在 binary version >= 2 时要求尾部至少有 patch(int32) + hasReform(uint8) 共 5 字节。
+		if decoded.TrailingBytes < 5 {
+			upgraded = append(upgraded, 0, 0, 0, 0, 0)
+		}
+		packed, err := encodeBlueprintPayload(upgraded)
+		if err != nil {
+			return "", err
+		}
+		prefix := cleanInput[:firstQuote+1] + packed
+		return prefix + "\"" + blueprint.MD5F([]byte(prefix)), nil
+	}
+
+	prefix := cleanInput[:lastQuote]
+	expectedChecksum := blueprint.MD5F([]byte(prefix))
+	if cleanInput[lastQuote+1:] == expectedChecksum {
+		return cleanInput, nil
+	}
+	return prefix + "\"" + expectedChecksum, nil
+}
+
+// hasV1OrNewerBuildingRecord 判断建筑列表中是否包含 -101 及更新前缀记录。
+// 职责：识别需要在 binVer<2 场景下升级预览头部版本的蓝图。
+// 使用：buildViewerCompatibleBlueprintCode 调用。
+// 边界：只检查已解析建筑的 Num 字段，不修改建筑切片。
+func hasV1OrNewerBuildingRecord(buildings []BlueprintBuilding) bool {
+	for _, item := range buildings {
+		if item.Num <= -101 {
+			return true
+		}
+	}
+	return false
+}
+
+// encodeBlueprintPayload 将二进制蓝图负载压缩为 gzip 并编码为 Base64。
+// 职责：供预览兼容升级路径重新打包负载。
+// 使用：buildViewerCompatibleBlueprintCode 调用。
+// 边界：仅用于内存预览编码，不写回磁盘。
+func encodeBlueprintPayload(payload []byte) (string, error) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(payload); err != nil {
+		_ = gz.Close()
+		return "", err
+	}
+	if err := gz.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 // parseBlueprintMeta 解析外层逗号字段。
 // 职责：把 percent 编码字段转为可读文本，并抽取常用标题、版本、时间和图标。
 // 使用：ParseBlueprintCode 调用。
-// 边界：字段缺失时保持空值，单个字段解码失败时保留原文。
+// 边界：字段缺失时保持空值，单个字段解码失败时保留原文；按信封版本 0/1 区分描述起始索引。
 func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 	rawMeta := strings.TrimPrefix(metaPart, "BLUEPRINT:")
 	fields := strings.Split(rawMeta, ",")
 	for index, field := range fields {
-		decoded, err := url.QueryUnescape(field)
+		decoded, err := url.PathUnescape(field)
 		if err == nil {
 			fields[index] = decoded
 		}
@@ -292,10 +416,19 @@ func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 		icons = append(icons, fields[index])
 	}
 
+	descStart := 11
+	if fieldAt(fields, 0) == "1" {
+		descStart = 14
+	}
+	description := ""
+	if descStart < len(fields) {
+		description = strings.Join(fields[descStart:], ",")
+	}
+
 	return BlueprintMeta{
 		RawFields:   fields,
 		Title:       fieldAt(fields, 10),
-		Description: fieldAt(fields, 14),
+		Description: description,
 		GameVersion: fieldAt(fields, 9),
 		CreatedAt:   blueprintTicksToISO(fieldAt(fields, 8)),
 		Checksum:    checksum,
@@ -510,15 +643,17 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 		Yaw:         yaw,
 	}
 
-	if itemID > 2000 && itemID < 2020 {
+	if itemID > 2000 && itemID < 2010 {
 		tilt, err := reader.readFloat32()
 		if err != nil {
 			return BlueprintBuilding{}, err
 		}
 		building.Tilt = &tilt
-	}
-
-	if itemID > 2010 && itemID < 2020 {
+	} else if itemID > 2010 && itemID < 2020 {
+		tilt, err := reader.readFloat32()
+		if err != nil {
+			return BlueprintBuilding{}, err
+		}
 		pitch, err := reader.readFloat32()
 		if err != nil {
 			return BlueprintBuilding{}, err
@@ -539,6 +674,7 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 		if err != nil {
 			return BlueprintBuilding{}, err
 		}
+		building.Tilt = &tilt
 		building.Pitch = &pitch
 		building.LocalOffset2 = &localOffset2
 		building.Yaw2 = &yaw2
@@ -546,7 +682,8 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 		building.Pitch2 = &pitch2
 	}
 
-	if err := readBlueprintBuildingCommon(reader, &building, true); err != nil {
+	// 仅 -102 及更新的建筑记录带有 content 字段；-101（v1）记录不包含 content。
+	if err := readBlueprintBuildingCommon(reader, &building, num <= -102); err != nil {
 		return BlueprintBuilding{}, err
 	}
 	return building, nil
@@ -727,18 +864,26 @@ func readBlueprintBuildingCommon(reader *blueprintBinaryReader, building *Bluepr
 	}
 	content := ""
 	if hasContent {
-		contentLength, err := reader.readInt32()
+		// 游戏 C# 端先写 content.Length（UTF-16 字符数），非零时再用 BinaryWriter.Write(string)
+		// 写入 7-bit LEB128 UTF-8 字节长度前缀及 UTF-8 内容；含中文时两长度并不相等，需以 LEB128 字节数为准。
+		declaredLength, err := reader.readInt32()
 		if err != nil {
 			return err
 		}
-		if contentLength < 0 {
-			return fmt.Errorf("建筑内容长度无效: %d", contentLength)
+		if declaredLength < 0 {
+			return fmt.Errorf("建筑内容长度无效: %d", declaredLength)
 		}
-		contentBytes, err := reader.readBytes(int(contentLength))
-		if err != nil {
-			return err
+		if declaredLength > 0 {
+			byteLength, err := reader.read7BitEncodedInt()
+			if err != nil {
+				return err
+			}
+			contentBytes, err := reader.readBytes(byteLength)
+			if err != nil {
+				return err
+			}
+			content = string(contentBytes)
 		}
-		content = string(contentBytes)
 	}
 
 	building.OutputObjIdx = outputObjIdx
@@ -967,4 +1112,26 @@ func (reader *blueprintBinaryReader) readFloat32() (float32, error) {
 		return 0, err
 	}
 	return math.Float32frombits(binary.LittleEndian.Uint32(data)), nil
+}
+
+// read7BitEncodedInt 读取 C# BinaryWriter 写入的 7-bit LEB128 变长无符号整数。
+// 职责：解析 -102 建筑记录中 content 字段的 UTF-8 字节长度前缀。
+// 使用：readBlueprintBuildingCommon 在 declaredLength > 0 时调用。
+// 边界：超过 5 字节或数值溢出 int32 正范围时返回错误，防止损坏数据触发大内存分配。
+func (reader *blueprintBinaryReader) read7BitEncodedInt() (int, error) {
+	var value uint32
+	for shift := uint(0); shift < 35; shift += 7 {
+		b, err := reader.readUInt8()
+		if err != nil {
+			return 0, err
+		}
+		if shift == 28 && b > 7 {
+			return 0, fmt.Errorf("建筑内容变长长度前缀溢出")
+		}
+		value |= uint32(b&0x7F) << shift
+		if b&0x80 == 0 {
+			return int(value), nil
+		}
+	}
+	return 0, fmt.Errorf("建筑内容变长长度前缀未正常结束")
 }

@@ -115,7 +115,25 @@ export const useQuantWorkspace = () => {
   const solvedSignature = ref('')
   const generatedSignature = ref('')
   const itemMap = computed(() => new Map((detail.value?.items ?? []).map(item => [item.id, item])))
-  const itemOptions = computed(() => (detail.value?.items ?? []).filter(item => item.id > 0).map(item => ({label: item.name, value: item.id})))
+  // 可合成目标集合：仅保留非原矿（type !== 1）且具备真实制造配方与设施的物品，排除无配方、原矿及纯外部采集/掉落项。
+  const craftableItemIds = computed(() => {
+    const products = new Set<number>()
+    for (const recipe of detail.value?.recipes ?? []) {
+      if (recipe.type === -1 || !(recipe.factories?.length)) continue
+      for (const resultId of recipe.results ?? []) products.add(resultId)
+    }
+    const ids = new Set<number>()
+    for (const item of detail.value?.items ?? []) {
+      if (item.id > 0 && item.type !== 1 && products.has(item.id)) ids.add(item.id)
+    }
+    return ids
+  })
+  const itemOptions = computed(() => (detail.value?.items ?? []).filter(item => craftableItemIds.value.has(item.id)).map(item => ({label: item.name, value: item.id})))
+  // 兼容导入反算可能带入的非标准产物（如石矿熔炼硅石）：仅保留当前已选值名称展示，不开放给其它目标新选。
+  const targetOptionsFor = (currentId: number | null) => {
+    if (!currentId || craftableItemIds.value.has(currentId) || !itemMap.value.has(currentId)) return itemOptions.value
+    return [{label: itemName(currentId), value: currentId, disabled: true}, ...itemOptions.value]
+  }
   // 自动球面布局固定使用默认量化精度与成本，不暴露平面优化参数；平面兼容模式仍可调节。
   const automaticSurface = computed(() => surfaceLayout.mode !== 'planar')
   const effectiveFixedNum = computed(() => automaticSurface.value ? 2 : fixedNum.value ?? 2)
@@ -623,7 +641,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof routeLibraryItemId.value === 'string') void loadLibraryItem(routeLibraryItemId.value) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-return {generationTaskId, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, autoRun, targetsReady, setTargetRate, removeTarget, addTargetItem, isExternal, toggleExternal, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+return {generationTaskId, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, autoRun, targetsReady, setTargetRate, removeTarget, addTargetItem, isExternal, toggleExternal, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

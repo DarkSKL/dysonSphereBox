@@ -211,7 +211,7 @@ scripts\dev.bat
 - **前端变更**：编辑 `.vue` / `.ts` / `.scss` 或新增 `frontend/src/pages/` 页面，由 Vite 秒级 HMR 自动生效。
 - **Go 内部逻辑变更**：修改函数体实现时自动跳过 bindings 生成，只热重编译并原子替换重启桌面端；中途存在语法/编译错误时保留当前运行窗口，修复保存后自动重试。
 - **新增/删除 Go 模块或修改导出签名/DTO**：自动并行热生成 `frontend/wailsjs/go`（隔离 staging + 字节级差异同步，仅写入有变化的文件）并热重启桌面端，前端 Vite 自动热重载新绑定。
-- **无关文件免误触发**：通过 Go 源码内容指纹过滤，删改非 `.go` 文件、`_test.go`、空目录或无实质改动的保存不会触发重编译与重启。
+- **无关文件与未绑定新模块免误触发**：沿 `package main` 的本地 `import` 可达图计算源码与绑定指纹——尚未绑定/引入主程序的新后端模块（如开发中的 `service/xxx`、`helper/xxx`、`model/xxx`）、`cmd/` 独立工具、非 `.go` 文件、`_test.go`、空目录或无实质改动的保存均不会触发重编译与重启；待注册接入 `enter.go` 或业务链路后再一步完成热更新。
 - **多 worktree 隔离与高 DPI**：自动避让被占用的 DevServer / Vite 端口，将开发态 WebView2 用户数据目录隔离到系统临时目录（`DSBOX_WEBVIEW_DATA_DIR`），并自动同步同名 `.manifest` 保持 Per-Monitor V2 DPI 与 Common Controls v6。
 - **常用参数**：`--bindings`（强制刷新前端绑定）、`-nogorebuild`（暂禁 Go 自动重启）、`-debug`（启用 `-gcflags "all=-N -l"` 便于 `dlv` 调试）、`-browser`、`-devserver localhost:34116`。
 - **边界**：增删 `go.mod` 第三方依赖后，需先手动执行一次 `go mod tidy`。

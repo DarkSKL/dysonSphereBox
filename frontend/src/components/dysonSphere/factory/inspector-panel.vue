@@ -165,7 +165,7 @@ const importedRows = computed(() => {
           <div v-for="target in w.targets" :key="target.key" class="target-card ds-bracket">
             <ItemIcon :name="target.itemId ? w.itemName(target.itemId) : ''" :size="26" />
             <div class="target-main">
-              <IconSelect v-model:value="target.itemId" filterable :options="w.itemOptions" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" />
+              <IconSelect v-model:value="target.itemId" filterable :options="w.targetOptionsFor(target.itemId)" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" />
               <n-input-number v-model:value="target.ratePerMinute" size="tiny" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" aria-label="期望目标产量"><template #suffix>/min</template></n-input-number>
             </div>
             <button type="button" class="icon-button" :disabled="w.targets.length <= 1" aria-label="移除目标" @click="w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>

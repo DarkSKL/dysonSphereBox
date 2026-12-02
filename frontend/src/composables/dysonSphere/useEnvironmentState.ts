@@ -2,6 +2,9 @@ import {useMessage} from 'naive-ui'
 import {computed, ref, watch} from 'vue'
 import {environment} from '../../../wailsjs/go/models'
 import {
+  batchDeleteEnvironmentBlueprints,
+  batchDeleteEnvironmentMods,
+  batchDeleteEnvironmentSaves,
   confirmEnvironmentBlueprintMigration,
   createEnvironmentBlueprintFolder,
   deleteEnvironmentBlueprintItem,
@@ -78,6 +81,7 @@ export function useEnvironmentState() {
   const isLoadingSaves = ref(false)
   const initialSyncPreview = ref<environment.EnvironmentInitialSyncPreview | null>(null)
   const operatingEnvResourceIds = ref<string[]>([])
+  const isBatchDeleting = ref(false)
   const isRunningInitialSync = ref(false)
   const isRefreshingManagedState = ref(false)
   const managedStateSummary = ref<environment.EnvironmentManagedStateSummary | null>(null)
@@ -763,6 +767,109 @@ export function useEnvironmentState() {
     })
   }
 
+  // =============== 批量删除操作 ===============
+  // 说明：统一锁定本次涉及的卡片 ID、执行后端批量删除、按搜索态刷新列表并汇报成功/部分失败结果。
+  // 边界：不抛出部分失败作为异常，由调用方依据返回的 failures 决定保留哪些失败选中项。
+  const runBatchDelete = async (
+    targetIds: string[],
+    errorPrefix: string,
+    executor: () => Promise<environment.EnvironmentBatchDeleteResult>,
+    refreshList: (result: environment.EnvironmentBatchDeleteResult) => Promise<void>,
+  ): Promise<environment.EnvironmentBatchDeleteResult | null> => {
+    const uniqueIds = Array.from(new Set(targetIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length === 0 || isBatchDeleting.value) {
+      return null
+    }
+    isBatchDeleting.value = true
+    const addedIds = uniqueIds.filter((id) => !operatingEnvResourceIds.value.includes(id))
+    if (addedIds.length > 0) {
+      operatingEnvResourceIds.value = [...operatingEnvResourceIds.value, ...addedIds]
+    }
+    try {
+      const result = await executor()
+      await refreshList(result)
+      await loadOverview()
+      const firstFailure = result.failedItems?.[0]
+      const failureDetail = firstFailure
+        ? `（例如“${firstFailure.name || firstFailure.itemId}”：${firstFailure.reason}）`
+        : ''
+      if (result.failedCount === 0) {
+        message.success(result.message)
+      } else if (result.deletedCount > 0) {
+        message.warning(`${result.message}${failureDetail}`)
+      } else {
+        message.error(`${result.message}${failureDetail}`)
+      }
+      return result
+    } catch (error) {
+      reportAndThrowEnvironmentError(errorPrefix, error)
+      return null
+    } finally {
+      isBatchDeleting.value = false
+      if (addedIds.length > 0) {
+        const addedSet = new Set(addedIds)
+        operatingEnvResourceIds.value = operatingEnvResourceIds.value.filter((id) => !addedSet.has(id))
+      }
+    }
+  }
+
+  const batchDeleteMods = async (
+    itemIds: string[],
+  ): Promise<environment.EnvironmentBatchDeleteResult | null> => {
+    return runBatchDelete(
+      itemIds,
+      '批量删除模组失败',
+      () => batchDeleteEnvironmentMods(itemIds),
+      async (result) => {
+        if (modSearch.value.trim()) {
+          await loadMods()
+        } else if (result.mods) {
+          mods.value = result.mods
+        } else {
+          await loadMods()
+        }
+      },
+    )
+  }
+
+  const batchDeleteBlueprints = async (
+    itemIds: string[],
+  ): Promise<environment.EnvironmentBatchDeleteResult | null> => {
+    return runBatchDelete(
+      itemIds,
+      '批量删除蓝图失败',
+      () => batchDeleteEnvironmentBlueprints(currentBlueprintParentId.value, itemIds),
+      async (result) => {
+        if (blueprintSearch.value.trim()) {
+          await loadBlueprints()
+        } else if (result.blueprintPage) {
+          blueprintPage.value = result.blueprintPage
+        } else {
+          await loadBlueprints()
+        }
+      },
+    )
+  }
+
+  const batchDeleteSaves = async (
+    saveIds: string[],
+  ): Promise<environment.EnvironmentBatchDeleteResult | null> => {
+    return runBatchDelete(
+      saveIds,
+      '批量删除存档失败',
+      () => batchDeleteEnvironmentSaves(saveIds),
+      async (result) => {
+        if (saveSearch.value.trim()) {
+          await loadSaves()
+        } else if (result.saves) {
+          saves.value = result.saves
+        } else {
+          await loadSaves()
+        }
+      },
+    )
+  }
+
   const updateClientMirrorFromGame = async (itemId: string, kind: 'mod' | 'blueprint'): Promise<void> => {
     await withEnvResourceOperation(itemId, async () => {
       try {
@@ -854,6 +961,7 @@ export function useEnvironmentState() {
     isLoadingSaves,
     initialSyncPreview,
     operatingEnvResourceIds,
+    isBatchDeleting,
     isRunningInitialSync,
     isRefreshingManagedState,
     isSelectingEnvironmentRoot,
@@ -900,6 +1008,9 @@ export function useEnvironmentState() {
     exportSave,
     selectAndExportSave,
     deleteSave,
+    batchDeleteMods,
+    batchDeleteBlueprints,
+    batchDeleteSaves,
     updateClientMirrorFromGame,
     restoreGameFromClientMirror,
     unlinkSyncRecord,
