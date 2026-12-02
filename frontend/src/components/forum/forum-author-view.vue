@@ -2049,7 +2049,7 @@ function onSearchInput(event: Event): void {
 
 .feed-title-group {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
 
   h2 {
@@ -2062,6 +2062,8 @@ function onSearchInput(event: Event): void {
 
 .feed-count {
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
   color: var(--ds-text-muted);
 }
 
@@ -2522,14 +2524,14 @@ function onSearchInput(event: Event): void {
 
 .aside-level-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
 .aside-level-name-group {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }

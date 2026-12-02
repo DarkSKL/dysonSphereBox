@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {loadHomeSphereConfig} from '../../../composables/dysonSphere/useHomeSphereConfig'
 import {useThemeMode} from '../../../composables/useThemeMode'
 import type {BlueprintAppearance, SphereBlueprint} from '../../../packages/dyson-sphere/src/blueprint'
 import {
   createDysonSphere,
-  DEFAULT_PARAMS,
-  QUALITY_PRESETS,
+  type DysonInteraction,
   type DysonSphereController,
+  type DysonSphereParams,
 } from '../../../packages/dyson-sphere/src'
 
 interface SphereSceneProps {
-  /** 戴森壳建造进度 0~1 */
-  readonly progress: number
+  /** 已合成的完整戴森球场景参数 */
+  readonly params: DysonSphereParams
+  /** 场景交互开关 */
+  readonly interaction: DysonInteraction
+  /** 蓝图外观显示开关 */
   readonly appearance: BlueprintAppearance
 }
 
@@ -26,68 +30,79 @@ const {themeMode, loadThemeMode} = useThemeMode()
 let controller: DysonSphereController | null = null
 let blueprintMode = false
 let restoredFrame = 0
-
-// =============== 太阳帆粒子 ===============
-// 说明：首页只保留 2 道太阳帆轨道；粒子数随建造进度在画质档位上限的 10%~100% 之间变化。
-// 边界：粒子数按 1% 步进取整，避免进度细微变化时频繁重建粒子几何体。
-const ORBIT_LAYERS = 2
-const MIN_PARTICLE_RATIO = 0.1
-
-const resolveParticleCount = (progress: number): number => {
-  const maxCount = QUALITY_PRESETS[DEFAULT_PARAMS.quality].particleCount
-  const clamped = Math.min(Math.max(progress, 0), 1)
-  const ratio = MIN_PARTICLE_RATIO + (1 - MIN_PARTICLE_RATIO) * clamped
-  const step = maxCount / 100
-  return Math.round((maxCount * ratio) / step) * step
-}
+let unmounted = false
 
 // =============== 场景生命周期 ===============
-// 说明：挂载时创建 three.js 场景，卸载时释放 WebGL 资源、注入样式与事件监听。
+// 说明：挂载时等待主题与首页场景参数就绪后再创建 three.js 场景，避免首屏闪现默认配色或默认参数。
 onMounted(async () => {
-  // 主题配置异步读取完成后再创建 WebGL 场景，避免默认日间调色板先初始化并覆盖夜间首屏。
-  await loadThemeMode()
-  if (!containerRef.value) {
+  await Promise.all([loadThemeMode(), loadHomeSphereConfig()])
+  await nextTick()
+  if (unmounted || !containerRef.value) {
     return
   }
   controller = createDysonSphere(containerRef.value, {
     theme: themeMode.value,
-    params: {
-      progress: props.progress,
-      orbitLayers: ORBIT_LAYERS,
-      particleCount: resolveParticleCount(props.progress),
-    },
+    params: props.params,
+    interaction: props.interaction,
   })
   controller.setBlueprintAppearance(props.appearance)
   emit('ready', controller.supported)
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   cancelAnimationFrame(restoredFrame)
   controller?.dispose()
   controller = null
 })
 
 // =============== 外部状态同步 ===============
-// 说明：只读应用主题驱动场景配色，不反向修改全局主题；进度变化时场景播放壳板落位动画并同步粒子数。
-// 主题切换立即生效：应用自身已有圆形揭示动画，场景再做 400ms 渐变会在揭示圈内出现新旧配色混杂。
+// 说明：只读应用主题与外部参数驱动场景；主题切换立即生效避免与圆形揭示动画冲突。
 watch(() => props.appearance, value => controller?.setBlueprintAppearance(value))
 
 watch(themeMode, (mode) => {
   controller?.setTheme(mode, true)
 })
 
-watch(() => props.progress, (progress) => {
-  if (!blueprintMode) controller?.setParams({progress, particleCount: resolveParticleCount(progress)})
+watch(() => props.params, (next) => {
+  if (!controller) return
+  if (blueprintMode) {
+    // 蓝图模式下壳层与太阳帆不可见，只同步恒星、星云、泛光、转速与画质，避免无意义重建隐藏几何体。
+    controller.setParams({
+      quality: next.quality,
+      spinSpeed: next.spinSpeed,
+      bloomStrength: next.bloomStrength,
+      bloomThreshold: next.bloomThreshold,
+      starColor: next.starColor,
+      starPulse: next.starPulse,
+      starCount: next.starCount,
+      nebulaIntensity: next.nebulaIntensity,
+    })
+    return
+  }
+  controller.setParams(next)
 })
 
-// 同步返回建模结果，调用方据此决定是否允许保存；恢复默认球时补上切换期间的建造进度。
+watch(() => props.interaction, (next) => {
+  controller?.setInteraction(next)
+})
+
+// 同步返回建模结果，调用方据此决定是否允许保存；恢复默认球时立即同步最新场景参数。
 function setBlueprint(model: SphereBlueprint | null): void {
   if (!controller) throw new Error('戴森球场景尚未就绪')
   if (model === null) {
-    controller.setParams({progress: props.progress, particleCount: resolveParticleCount(props.progress)})
+    controller.setParams(props.params)
   }
   controller.setBlueprint(model)
   blueprintMode = model !== null
+}
+
+function replayBuild(): void {
+  if (!blueprintMode) controller?.replayBuild()
+}
+
+function resetView(): void {
+  controller?.resetView()
 }
 
 function updateContext(lost: boolean): void {
@@ -101,14 +116,14 @@ function updateContext(lost: boolean): void {
   }
 }
 
-defineExpose({setBlueprint})
+defineExpose({setBlueprint, replayBuild, resetView})
 </script>
 
 <template>
   <!-- ~ 戴森球场景 -->
   <!-- * 说明：承载 @dyson/sphere 渲染的恒星、戴森壳与太阳帆粒子 -->
   <!-- * 交互：鼠标吸引粒子、点击散开、滚轮缩放、中键拖动旋转，均由场景包内部处理 -->
-  <!-- * 依赖：依赖 packages/dyson-sphere 与 useThemeMode -->
+  <!-- * 依赖：依赖 packages/dyson-sphere、useThemeMode 与 useHomeSphereConfig -->
   <!-- * 边界：场景会向容器写入 class 与 DOM，因此使用独立内层元素，避免与 Vue 管理的根节点属性冲突 -->
   <div class="sphere-scene">
     <div ref="containerRef" class="sphere-scene-canvas"

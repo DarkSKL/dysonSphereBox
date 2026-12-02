@@ -1049,7 +1049,7 @@ async function confirmSelection(): Promise<void> {
 
 .metric-chip {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 4px;
   color: var(--ds-text-primary);
   font-size: 12px;

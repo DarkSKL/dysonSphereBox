@@ -1,54 +1,27 @@
 <script setup lang="ts">
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch, watchEffect} from 'vue'
 import {ChevronsRight, Crosshair, Eye, EyeOff, Pause, Play, RefreshCw, RotateCcw, RotateCw, Save, Sparkles} from '@lucide/vue'
-import basisTranscoderJs from 'three/examples/jsm/libs/basis/basis_transcoder.js?url'
-import basisTranscoderWasm from 'three/examples/jsm/libs/basis/basis_transcoder.wasm?url'
-import {ALGORITHM_VIZ_MODEL_KEYS, createAlgorithmViz, type AlgorithmVizController, type AlgoVizBuilding, type AlgoVizIcon, type AlgoVizIconGroup, type AlgoVizProgress, type AlgoVizScreenAnchor, type AlgoVizSelection} from '../../../packages/algorithm-viz/src'
+import {createAlgorithmViz, type AlgorithmVizController, type AlgoVizBuilding, type AlgoVizIcon, type AlgoVizIconGroup, type AlgoVizProgress, type AlgoVizScreenAnchor, type AlgoVizSelection} from '../../../packages/algorithm-viz/src'
 import {recordAlgorithmActivity, resetAlgorithmActivity} from '../../../composables/dysonSphere/useAlgorithmActivity'
 import {useThemeMode} from '../../../composables/useThemeMode'
 import {algorithmFollow, algorithmFollowKey, useAlgorithmFeed} from '../../../composables/dysonSphere/useAlgorithmFeed'
 import {useBuildingPanel} from '../../../composables/dysonSphere/useBuildingPanel'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
+import {
+  algorithmVizIconSheet,
+  algorithmVizMaskUrls,
+  algorithmVizModelUrls,
+  algorithmVizTranscoderUrls,
+  readAlgorithmVizIconPrefs,
+  saveAlgorithmVizIconPrefs,
+} from '../../../pages/services/dysonSphere/algorithm-viz-assets'
 import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../../pages/services/dysonSphere/factory-icons'
-import {encyclopediaManifest} from '../../../pages/services/encyclopedia/catalog'
 import {eventBus} from '../../../utils/event-bus'
 import BriefCard from './panel/brief-card.vue'
 import LabWindow from './panel/lab-window.vue'
 import StationWindow from './panel/station-window.vue'
 
 const props = defineProps<{w: QuantWorkspace; active: boolean}>()
-
-// =============== 模型资源 ===============
-// 说明：只打包建筑模型；无人机、运输船、火箭等非建筑模型与空的传送带占位文件不进入构建产物。
-// 模型贴图为 KTX2 格式，Basis 转码器随 three 提供，以 ?url 导入后交给渲染包按实际地址加载。
-// 边界：模型按需加载，缺失或加载失败的建筑由场景以几何体占位，不影响播放。
-const modelFiles = import.meta.glob([
-  '../../../data/models/*.glb',
-  '!**/belt-*.glb',
-  '!**/*-drone.glb',
-  '!**/logistic-vessel.glb',
-  '!**/rocket.glb',
-  '!**/space-capsule.glb',
-  '!**/stone-wall.glb',
-  '!**/energy-exchanger-mcl-*.glb',
-], {as: 'url', eager: true})
-// 涂装遮罩：游戏只把材质颜色染在贴图 alpha 通道标出的涂装区，GLB 的贴图没有保留这个通道，单独以图片提供
-const maskFiles = import.meta.glob('../../../data/models/masks/mask-*.png', {as: 'url', eager: true})
-const maskUrls: Record<string, string> = {}
-for (const [path, url] of Object.entries(maskFiles)) {
-  maskUrls[path.slice(path.lastIndexOf('mask-') + 'mask-'.length, -'.png'.length)] = url
-}
-// 发光与特效图沿用遮罩的按需加载和回收机制，保留原图的透明通道。
-const lightFiles = import.meta.glob('../../../data/models/lighting/light-*.webp', {as: 'url', eager: true})
-for (const [path, url] of Object.entries(lightFiles)) {
-  maskUrls[path.slice(path.lastIndexOf('/') + 1, -'.webp'.length)] = url
-}
-const knownKeys = new Set(ALGORITHM_VIZ_MODEL_KEYS)
-const modelUrls: Record<string, string> = {}
-for (const [path, url] of Object.entries(modelFiles)) {
-  const key = path.slice(path.lastIndexOf('/') + 1, -'.glb'.length)
-  if (knownKeys.has(key)) modelUrls[key] = url
-}
 
 // =============== 场景与数据源 ===============
 // 说明：挂载时创建 three.js 场景，数据源把生成事件与结果翻译为场景操作；卸载时释放 WebGL 资源。
@@ -76,18 +49,9 @@ const describe = (building: AlgoVizBuilding): string => `${props.w.itemName(buil
 // 数据：带标记取后端随建筑下发的标记物品，机器取配方的首个产物；图鉴精灵与量化数据集迟到时由下方监听重新解析。
 // 边界：开关只改变渲染层的可见性，不改变场景对象、播放队列与蓝图数据；精灵图不可用或名称未收录的物品不显示图标。
 ensureFactoryIcons()
-const sprite = encyclopediaManifest.sprite
-const iconSheet = {url: sprite.path, width: sprite.width, height: sprite.height, cell: sprite.cell}
-const iconPrefsKey = 'dsbox.algoviz.icons'
-const readIconPrefs = (): Record<AlgoVizIconGroup, boolean> => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(iconPrefsKey) ?? '{}') as Partial<Record<AlgoVizIconGroup, unknown>>
-    return {belt: saved.belt !== false, building: saved.building !== false}
-  } catch { return {belt: true, building: true} }
-}
-const iconVisible = reactive(readIconPrefs())
+const iconVisible = reactive(readAlgorithmVizIconPrefs())
 const anyIconVisible = computed(() => iconVisible.belt || iconVisible.building)
-watch(iconVisible, value => { try { localStorage.setItem(iconPrefsKey, JSON.stringify(value)) } catch { /* 存储不可用时只保留本次会话 */ } })
+watch(iconVisible, saveAlgorithmVizIconPrefs)
 const recipeMainItem = computed(() => new Map((props.w.detail?.recipes ?? []).map(recipe => [recipe.id, recipe.results[0]] as const)))
 const resolveIcon = (building: AlgoVizBuilding): AlgoVizIcon | null => {
   const itemId = building.iconItemId ?? (building.recipeId ? recipeMainItem.value.get(building.recipeId) : undefined)
@@ -186,13 +150,13 @@ onMounted(async () => {
   observeSizes()
   viz = createAlgorithmViz(host.value, {
     theme: themeMode.value,
-    modelUrls,
-    maskUrls,
-    transcoderUrls: {js: basisTranscoderJs, wasm: basisTranscoderWasm},
+    modelUrls: algorithmVizModelUrls,
+    maskUrls: algorithmVizMaskUrls,
+    transcoderUrls: algorithmVizTranscoderUrls,
     speed: speed.value,
     viewPaddingTop: 64,
     describe,
-    iconSheet,
+    iconSheet: algorithmVizIconSheet,
     icon: resolveIcon,
     iconsVisible: {belt: iconVisible.belt, building: iconVisible.building},
     onProgress: value => { progress.value = value; recordAlgorithmActivity(value) },

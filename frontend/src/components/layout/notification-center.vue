@@ -548,14 +548,18 @@ onBeforeUnmount(() => {
 }
 
 .notification-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 20px;
+  height: 17px;
   padding: 0 5px;
   border-radius: 9px;
   background: var(--ds-active-bg);
   color: var(--ds-brand);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 17px;
+  line-height: 1;
   text-align: center;
 }
 

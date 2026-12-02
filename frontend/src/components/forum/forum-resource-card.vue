@@ -12,11 +12,15 @@ import {
   Store,
   ZoomIn,
 } from '@lucide/vue'
-import {computed, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumBlockState, ForumResource} from '../../types/forum'
 import {formatFileSize} from '../../utils/format'
+
+// =============== 蓝图平面预览按需加载 ===============
+// 说明：仅在帖子正文或回复存在可见蓝图资源时按需加载 @dyson/algorithm-viz 平面预览组件，避免纯文本/图文帖提前引入三维引擎资源。
+const ForumBlueprintPlanarPreview = defineAsyncComponent(() => import('./forum-blueprint-planar-preview.vue'))
 
 const props = defineProps<{
   resourceId: number
@@ -127,71 +131,80 @@ function openExternalUrl(url?: string): void {
     </template>
   </figure>
 
-  <div v-else-if="resource" class="forum-game-card ds-bracket-hover">
-    <div class="card-icon" :class="`is-${resource.type}`">
-      <FileCode2 v-if="resource.type === 'blueprint'" :size="18" />
-      <FileArchive v-else-if="resource.type === 'save'" :size="18" />
-      <Package v-else :size="18" />
-    </div>
+  <!-- ~ 游戏资源卡片 -->
+  <!-- * 说明：展示蓝图、存档与模组资源头信息及快捷操作；蓝图卡下方扩展直接平面预览容器，沿用量化与蓝图页的平面预览器 -->
+  <!-- * 边界：保持根容器 .forum-game-card 不设 overflow: hidden，确保 .ds-bracket-hover 四角定位框正常展示 -->
+  <div v-else-if="resource" class="forum-game-card ds-bracket-hover" :class="{'is-blueprint-card': resource.type === 'blueprint'}">
+    <div class="card-header">
+      <div class="card-icon" :class="`is-${resource.type}`">
+        <FileCode2 v-if="resource.type === 'blueprint'" :size="18" />
+        <FileArchive v-else-if="resource.type === 'save'" :size="18" />
+        <Package v-else :size="18" />
+      </div>
 
-    <div class="card-info">
-      <div class="card-title" :title="resource.name">{{ resource.name }}</div>
-      <div class="card-sub">
-        <template v-if="resource.type === 'blueprint'">{{ blueprintSubtitle }}</template>
-        <template v-else-if="resource.type === 'save'">戴森球主存档 (.dsv) · {{ formatFileSize(resource.size ?? 0) }}</template>
-        <template v-else>{{ modSubtitle }}</template>
+      <div class="card-info">
+        <div class="card-title" :title="resource.name">{{ resource.name }}</div>
+        <div class="card-sub">
+          <template v-if="resource.type === 'blueprint'">{{ blueprintSubtitle }}</template>
+          <template v-else-if="resource.type === 'save'">戴森球主存档 (.dsv) · {{ formatFileSize(resource.size ?? 0) }}</template>
+          <template v-else>{{ modSubtitle }}</template>
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <template v-if="resource.type === 'blueprint'">
+          <n-button size="small" secondary :loading="busyAction === `${resource.id}:copy-blueprint`" :disabled="isBusy" @click="emit('copy-blueprint', resource)">
+            <template #icon><Copy :size="14" /></template>
+            复制编码
+          </n-button>
+          <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-blueprint`" :disabled="isBusy" @click="emit('import-blueprint', resource)">
+            <template #icon><Download :size="14" /></template>
+            导入蓝图库
+          </n-button>
+        </template>
+
+        <template v-else-if="resource.type === 'save'">
+          <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-save`" :disabled="isBusy" @click="emit('import-save', resource)">
+            <template #icon><Download :size="14" /></template>
+            导入到存档
+          </n-button>
+        </template>
+
+        <template v-else-if="resource.type === 'mod' && resource.source === 'thunderstore'">
+          <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:open-thunderstore`" :disabled="isBusy" @click="emit('open-thunderstore', resource)">
+            <template #icon><Store :size="14" /></template>
+            {{ resource.version ? `打开 v${resource.version}` : '模组市场查看' }}
+          </n-button>
+          <n-tooltip v-if="resource.url">
+            <template #trigger>
+              <n-button size="small" quaternary @click="openExternalUrl(resource.url)">
+                <template #icon><ExternalLink :size="14" /></template>
+              </n-button>
+            </template>
+            在浏览器打开 Thunderstore 页面
+          </n-tooltip>
+        </template>
+
+        <template v-else-if="resource.type === 'mod'">
+          <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-mod`" :disabled="isBusy" @click="emit('import-mod', resource)">
+            <template #icon><Download :size="14" /></template>
+            导入模组库
+          </n-button>
+        </template>
+
+        <n-tooltip>
+          <template #trigger>
+            <n-button size="small" quaternary :disabled="isBusy" aria-label="举报资源" @click="emit('report-resource', resource)">
+              <template #icon><Flag :size="14" /></template>
+            </n-button>
+          </template>
+          举报此资源
+        </n-tooltip>
       </div>
     </div>
 
-    <div class="card-actions">
-      <template v-if="resource.type === 'blueprint'">
-        <n-button size="small" secondary :loading="busyAction === `${resource.id}:copy-blueprint`" :disabled="isBusy" @click="emit('copy-blueprint', resource)">
-          <template #icon><Copy :size="14" /></template>
-          复制编码
-        </n-button>
-        <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-blueprint`" :disabled="isBusy" @click="emit('import-blueprint', resource)">
-          <template #icon><Download :size="14" /></template>
-          导入蓝图库
-        </n-button>
-      </template>
-
-      <template v-else-if="resource.type === 'save'">
-        <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-save`" :disabled="isBusy" @click="emit('import-save', resource)">
-          <template #icon><Download :size="14" /></template>
-          导入到存档
-        </n-button>
-      </template>
-
-      <template v-else-if="resource.type === 'mod' && resource.source === 'thunderstore'">
-        <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:open-thunderstore`" :disabled="isBusy" @click="emit('open-thunderstore', resource)">
-          <template #icon><Store :size="14" /></template>
-          {{ resource.version ? `打开 v${resource.version}` : '模组市场查看' }}
-        </n-button>
-        <n-tooltip v-if="resource.url">
-          <template #trigger>
-            <n-button size="small" quaternary @click="openExternalUrl(resource.url)">
-              <template #icon><ExternalLink :size="14" /></template>
-            </n-button>
-          </template>
-          在浏览器打开 Thunderstore 页面
-        </n-tooltip>
-      </template>
-
-      <template v-else-if="resource.type === 'mod'">
-        <n-button size="small" type="primary" :loading="busyAction === `${resource.id}:import-mod`" :disabled="isBusy" @click="emit('import-mod', resource)">
-          <template #icon><Download :size="14" /></template>
-          导入模组库
-        </n-button>
-      </template>
-
-      <n-tooltip>
-        <template #trigger>
-          <n-button size="small" quaternary :disabled="isBusy" aria-label="举报资源" @click="emit('report-resource', resource)">
-            <template #icon><Flag :size="14" /></template>
-          </n-button>
-        </template>
-        举报此资源
-      </n-tooltip>
+    <div v-if="resource.type === 'blueprint'" class="card-preview-shell">
+      <ForumBlueprintPlanarPreview :resource="resource" />
     </div>
   </div>
 </template>
@@ -312,10 +325,8 @@ function openExternalUrl(url?: string): void {
 .forum-game-card {
   --bracket-inset: -1px;
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
   margin: 14px 0;
-  padding: 12px 14px;
   border-radius: 4px;
   border: 1px solid var(--ds-border-default);
   background: var(--ds-bg-panel);
@@ -325,6 +336,22 @@ function openExternalUrl(url?: string): void {
     border-color: transparent;
     background: var(--ds-bg-panel-elevated);
   }
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 14px;
+}
+
+.card-preview-shell {
+  min-height: clamp(320px, 44vh, 420px);
+  border-top: 1px solid var(--ds-border-subtle);
+  border-radius: 0 0 3px 3px;
+  background: var(--ds-bg-app);
+  overflow: hidden;
 }
 
 .card-icon {
@@ -350,7 +377,7 @@ function openExternalUrl(url?: string): void {
 }
 
 .card-info {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -377,6 +404,7 @@ function openExternalUrl(url?: string): void {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .forum-lightbox-body {

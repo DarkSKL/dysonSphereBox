@@ -36,6 +36,7 @@ import ForumPostEditorView from './forum-post-editor-view.vue'
 import ForumReportModal from './forum-report-modal.vue'
 import ForumTitleBadge from './forum-title-badge.vue'
 import ForumTitleDrawer from './forum-title-drawer.vue'
+import OrbitalLoader from '../common/orbital-loader.vue'
 import PageTransition from '../layout/page-transition.vue'
 import type {ForumRecentPostTab} from '../../composables/forum/useForumRecentPosts'
 import {useForumState, type ForumEntryMode} from '../../composables/forum/useForumState'
@@ -77,6 +78,7 @@ const {
   recentPosts,
   postDetail,
   detailPrivateMeta,
+  detailReviewWaiting,
   detailLoading,
   detailError,
   replies,
@@ -987,7 +989,69 @@ onBeforeUnmount(() => {
                 <div class="editorial-main-shell">
                   <PageTransition>
                     <div :key="currentPostId" ref="detailMainContentRef" class="editorial-main">
-                      <div v-if="detailError && !postDetail" class="editorial-surface forum-state-box is-error">
+                      <!-- ~ 发帖后审核等待与队列态 -->
+                      <!-- * 说明：新帖发布后可能进入审核流程导致公开详情暂不可见；优先展示加载态并自动轮询结果，超时后提供私读预览、待审列表与返回入口 -->
+                      <!-- * 交互：自动检测通过后直达公开详情；任意时刻可前往待审帖子或返回来源页，不阻塞用户继续浏览 -->
+                      <!-- * 依赖：detailReviewWaiting、OrbitalLoader、forum.openPrivatePostDetail、forum.openSelfProfile 与 forum.retryPostReviewCheck -->
+                      <!-- * 边界：切换页面或离开详情时自动停止轮询，不遗留后台定时器 -->
+                      <div
+                        v-if="detailReviewWaiting && !postDetail"
+                        class="editorial-surface forum-state-box forum-review-wait-card"
+                        :class="{'is-timeout': detailReviewWaiting.phase === 'timeout'}"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        <OrbitalLoader v-if="detailReviewWaiting.phase === 'polling'" size="md" />
+                        <span v-else class="review-wait-icon" aria-hidden="true">
+                          <Clock :size="24" />
+                        </span>
+
+                        <h3>
+                          {{ detailReviewWaiting.phase === 'polling' ? '帖子已提交，正在等待审核结果' : '帖子已进入审核队列' }}
+                        </h3>
+                        <p v-if="detailReviewWaiting.postTitle" class="review-wait-title">
+                          《{{ detailReviewWaiting.postTitle }}》
+                        </p>
+                        <p>
+                          <template v-if="detailReviewWaiting.phase === 'polling'">
+                            正在自动查询审核状态（第 {{ detailReviewWaiting.attempt }} / {{ detailReviewWaiting.maxAttempts }} 次），通过后将自动进入帖子详情；你也可以先返回继续浏览。
+                          </template>
+                          <template v-else>
+                            当前审核尚未完成，通过后将自动公开发布。你可以先查看帖子私读预览、前往待审列表跟进进度，或返回继续浏览。
+                          </template>
+                        </p>
+
+                        <div class="state-actions">
+                          <n-button
+                            v-if="detailReviewWaiting.phase === 'timeout'"
+                            size="small"
+                            type="primary"
+                            @click="forum.openPrivatePostDetail(detailReviewWaiting.postId, false)"
+                          >
+                            查看帖子预览
+                          </n-button>
+                          <n-button
+                            size="small"
+                            secondary
+                            @click="forum.openSelfProfile({section: 'posts', status: 'pending', resetStack: true, force: true})"
+                          >
+                            前往待审帖子
+                          </n-button>
+                          <n-button
+                            v-if="detailReviewWaiting.phase === 'timeout'"
+                            size="small"
+                            secondary
+                            @click="forum.retryPostReviewCheck()"
+                          >
+                            重新检测
+                          </n-button>
+                          <n-button size="small" secondary @click="forum.goBack(true)">
+                            {{ backButtonLabel }}
+                          </n-button>
+                        </div>
+                      </div>
+
+                      <div v-else-if="detailError && !postDetail" class="editorial-surface forum-state-box is-error">
                         <p>{{ detailError }}</p>
                         <n-button size="small" secondary @click="forum.goBack(true)">{{ backButtonLabel }}</n-button>
                       </div>
@@ -1498,8 +1562,8 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="floating-icon-btn ds-bracket-hover"
-                  :class="{'is-spinning': detailLoading || repliesLoading}"
-                  :disabled="detailLoading || repliesLoading"
+                  :class="{'is-spinning': detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'}"
+                  :disabled="detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'"
                   aria-label="刷新帖子"
                   @click="forum.refreshCurrentDetail()"
                 >
@@ -2382,6 +2446,37 @@ onBeforeUnmount(() => {
   }
 }
 
+.forum-review-wait-card {
+  gap: 12px;
+  padding: 56px 24px;
+
+  .review-wait-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 1px solid var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
+  }
+
+  .review-wait-title {
+    max-width: min(520px, 90%);
+    color: var(--ds-text-primary);
+    font-size: 13.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .state-actions {
+    margin-top: 6px;
+  }
+}
+
 // =============== 详情阅读画布与私读横幅 ===============
 .editorial-scroll {
   flex: 1;
@@ -3092,7 +3187,7 @@ onBeforeUnmount(() => {
 
 .section-rule-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
@@ -3108,6 +3203,7 @@ onBeforeUnmount(() => {
 .section-count {
   font-size: 14px;
   font-weight: 600;
+  line-height: 1;
   color: var(--ds-text-muted);
 }
 

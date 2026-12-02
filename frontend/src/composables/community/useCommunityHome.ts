@@ -6,14 +6,13 @@ import {accountSessionKey, verifiedAccountSession} from '../../pages/services/ac
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {CommunityError, fetchCommunityBanners} from '../../services/community'
 import {
-  fetchForumCategories,
   fetchForumPostDetail,
   fetchForumPosts,
   ForumError,
   forumReviewTarget,
 } from '../../services/forum'
 import type {CommunityBannerItem} from '../../types/community'
-import type {ForumCategory, ForumPostSort, ForumPostSummary} from '../../types/forum'
+import type {ForumPostSummary} from '../../types/forum'
 import {isSafeExternalHttpsUrl} from '../../utils/community'
 import {formatErrorMessage} from '../../utils/format'
 import {useForumTitleStylesheet} from '../forum/useForumTitleStylesheet'
@@ -73,10 +72,6 @@ export function useCommunityHome() {
   })
 
   // =============== 大家正在聊状态 ===============
-  const categories = ref<ForumCategory[]>([])
-  const categoriesLoading = ref(false)
-  const selectedCategoryId = ref(0)
-  const sortMode = ref<ForumPostSort>('hot')
   const posts = ref<ForumPostSummary[]>([])
   const postsTotal = ref(0)
   const postsPage = ref(1)
@@ -86,12 +81,10 @@ export function useCommunityHome() {
   const postsError = ref('')
   const postsLoaded = ref(false)
 
-  let categoriesSequence = 0
   let postsSequence = 0
   let lastLoadMoreErrorAt = 0
 
   const loadMoreErrorCooldownMs = 3000
-  const enabledCategories = computed(() => categories.value.filter((item) => item.enabled))
   const postsHasMore = computed(() => !postsServerExhausted.value && posts.value.length < postsTotal.value)
 
   // =============== 排期定时器管理 ===============
@@ -183,28 +176,7 @@ export function useCommunityHome() {
     }
   }
 
-  // =============== 数据请求：论坛分类与大家正在聊 ===============
-  async function loadCategories(force = false): Promise<void> {
-    if (!isAuthenticated.value) return
-    const sessionKey = accountSessionKey.value
-    const sequence = ++categoriesSequence
-    const isCurrent = () => sessionKey === accountSessionKey.value && sequence === categoriesSequence
-    categoriesLoading.value = true
-    try {
-      const list = await fetchForumCategories(force)
-      if (!isCurrent()) return
-      categories.value = list
-      if (selectedCategoryId.value > 0 && !list.some((item) => item.enabled && item.id === selectedCategoryId.value)) {
-        selectedCategoryId.value = 0
-        void loadPosts(true, force)
-      }
-    } catch {
-      // 分类加载失败时不阻断全部帖子的默认展示，保留“全部”选项。
-    } finally {
-      if (isCurrent()) categoriesLoading.value = false
-    }
-  }
-
+  // =============== 数据请求：大家正在聊 ===============
   async function loadPosts(reset = true, force = false): Promise<void> {
     if (!isAuthenticated.value) return
     if (!reset && (postsLoading.value || postsLoadingMore.value || !postsHasMore.value)) return
@@ -227,10 +199,10 @@ export function useCommunityHome() {
 
     try {
       const result = await fetchForumPosts({
-        categoryId: selectedCategoryId.value,
+        categoryId: 0,
         page: targetPage,
         pageSize: discussionPageSize,
-        sort: sortMode.value,
+        sort: 'hot',
         force,
       })
       if (!isCurrent()) return
@@ -272,19 +244,7 @@ export function useCommunityHome() {
     }
   }
 
-  // =============== 用户交互：筛选、排序与点击分发 ===============
-  function selectCategory(categoryId: number): void {
-    if (selectedCategoryId.value === categoryId) return
-    selectedCategoryId.value = categoryId
-    void loadPosts(true, false)
-  }
-
-  function selectSort(mode: ForumPostSort): void {
-    if (sortMode.value === mode) return
-    sortMode.value = mode
-    void loadPosts(true, false)
-  }
-
+  // =============== 用户交互：追加分页、刷新与点击分发 ===============
   function loadMorePosts(): void {
     void loadPosts(false, false)
   }
@@ -292,7 +252,6 @@ export function useCommunityHome() {
   async function refreshAll(): Promise<void> {
     await Promise.all([
       loadBanners(true),
-      loadCategories(true),
       loadPosts(true, true),
     ])
   }
@@ -400,7 +359,6 @@ export function useCommunityHome() {
   function resetAllState(): void {
     clearBannerTimers()
     bannersSequence++
-    categoriesSequence++
     postsSequence++
     trackedBanners.value = []
     bannersLoading.value = false
@@ -412,10 +370,6 @@ export function useCommunityHome() {
     bannersFetchedAtMono = 0
     nextChangeAtMono = Number.POSITIVE_INFINITY
     effectiveExpiresAtMono = 0
-    categories.value = []
-    categoriesLoading.value = false
-    selectedCategoryId.value = 0
-    sortMode.value = 'hot'
     posts.value = []
     postsTotal.value = 0
     postsPage.value = 1
@@ -433,9 +387,6 @@ export function useCommunityHome() {
     document.addEventListener('visibilitychange', handleForegroundResume)
     if (!isAuthenticated.value) return
     checkBannerFreshness()
-    if (!categories.value.length && !categoriesLoading.value) {
-      void loadCategories(false)
-    }
     if (!postsLoaded.value && !postsLoading.value) {
       void loadPosts(true, false)
     }
@@ -454,7 +405,6 @@ export function useCommunityHome() {
     if (nextKey && active.value) {
       void Promise.all([
         loadBanners(false),
-        loadCategories(false),
         loadPosts(true, false),
       ])
     }
@@ -477,10 +427,6 @@ export function useCommunityHome() {
     bannersUnsupported,
     activeBannerIndex,
     busyBannerId,
-    categoriesLoading,
-    enabledCategories,
-    selectedCategoryId,
-    sortMode,
     posts,
     postsTotal,
     postsHasMore,
@@ -490,8 +436,6 @@ export function useCommunityHome() {
     loadBanners,
     loadPosts,
     loadMorePosts,
-    selectCategory,
-    selectSort,
     refreshAll,
     openPost,
     openForum,

@@ -6,6 +6,7 @@ package community
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,10 +18,11 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// warmupSession 职责：标记当前可预热的作用域；使用：观察者去重；边界：不保存凭据。
+// warmupSession 职责：标记当前可预热的作用域与当前账号主体 ID；使用：观察者去重及个人主页预热；边界：不保存凭据。
 type warmupSession struct {
-	key string
-	ctx context.Context
+	key      string
+	authorID uint
+	ctx      context.Context
 }
 
 // StartWarmup 职责：启动社区会话观察者；使用：应用基础设施就绪时调用；边界：返回的关闭函数取消并等待当前工作结束。
@@ -37,17 +39,22 @@ func StartWarmup(parent context.Context) func() {
 	}
 }
 
-// captureWarmupSession 职责：为预热固定作用域；使用：可信会话观察者；边界：不返回 token。
+// captureWarmupSession 职责：为预热固定作用域与当前登录作者 ID；使用：可信会话观察者；边界：不返回 token，主体解析失败时 authorID 为 0。
 func captureWarmupSession() warmupSession {
 	generation, subject, server, _, ctx, _, ok := account.VerifiedSession()
 	if !ok {
 		return warmupSession{}
 	}
-	return warmupSession{key: account.ScopeKey(generation, subject, server), ctx: ctx}
+	parsedID, err := strconv.ParseUint(subject, 10, strconv.IntSize)
+	var authorID uint
+	if err == nil && parsedID > 0 {
+		authorID = uint(parsedID)
+	}
+	return warmupSession{key: account.ScopeKey(generation, subject, server), authorID: authorID, ctx: ctx}
 }
 
 // watchWarmup 职责：每个可信作用域启动一次预热；使用：唯一后台观察者；边界：旧任务结束后才能启动新会话工作。
-func watchWarmup(ctx context.Context, changes func() <-chan struct{}, capture func() warmupSession, run func(context.Context, string)) {
+func watchWarmup(ctx context.Context, changes func() <-chan struct{}, capture func() warmupSession, run func(context.Context, warmupSession)) {
 	var previous warmupSession
 	for ctx.Err() == nil {
 		changed := changes()
@@ -56,7 +63,7 @@ func watchWarmup(ctx context.Context, changes func() <-chan struct{}, capture fu
 			previous = session
 			work, cancel := context.WithCancel(ctx)
 			stop := context.AfterFunc(session.ctx, cancel)
-			run(work, session.key)
+			run(work, session)
 			stop()
 			cancel()
 		}
@@ -68,8 +75,9 @@ func watchWarmup(ctx context.Context, changes func() <-chan struct{}, capture fu
 	}
 }
 
-// warmCommunity 职责：分层预热首屏 JSON 与封面；使用：可信会话首次建立后；边界：L2 最多两个在途请求。
-func warmCommunity(ctx context.Context, key string) {
+// warmCommunity 职责：分层预热社区首页、论坛首屏、本人主页创作视图与封面媒体；使用：可信会话首次建立后；边界：L2 最多两个在途请求，单项失败静默跳过。
+// 逻辑流：1. 延迟 400ms 避让首屏启动 => 2. L1 并行预热轮播、分类与热议 => 3. L2 限流预热论坛默认列表、本人档案/概览/我的帖子与首屏封面。
+func warmCommunity(ctx context.Context, session warmupSession) {
 	timer := time.NewTimer(400 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -77,6 +85,7 @@ func warmCommunity(ctx context.Context, key string) {
 		return
 	case <-timer.C:
 	}
+	key := session.key
 	var home forumAPI.PostPage
 	var first sync.WaitGroup
 	first.Add(3)
@@ -104,6 +113,25 @@ func warmCommunity(ctx context.Context, key string) {
 	second.Go(func() error {
 		_, _ = forumHelper.QueryPosts(ctx, forumAPI.PostListRequest{
 			SessionKey: key, CategoryID: 0, Page: 1, PageSize: 20,
+		})
+		return nil
+	})
+	if session.authorID > 0 {
+		authorID := session.authorID
+		second.Go(func() error {
+			_, _ = forumHelper.QueryAuthorProfile(ctx, forumAPI.AuthorProfileRequest{
+				SessionKey: key, AuthorID: authorID,
+			})
+			return nil
+		})
+	}
+	second.Go(func() error {
+		_, _ = forumHelper.QueryMyOverview(ctx, key, false)
+		return nil
+	})
+	second.Go(func() error {
+		_, _ = forumHelper.QueryMyPosts(ctx, forumAPI.MyPostListRequest{
+			SessionKey: key, Status: "all", Page: 1, PageSize: 20,
 		})
 		return nil
 	})

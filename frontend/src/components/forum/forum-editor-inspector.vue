@@ -444,7 +444,7 @@ function onCoverDrop(event: DragEvent): void {
 
 .section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
@@ -674,7 +674,7 @@ function onCoverDrop(event: DragEvent): void {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
 }
 

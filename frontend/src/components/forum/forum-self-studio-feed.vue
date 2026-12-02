@@ -281,6 +281,7 @@ function handleCoverError(postId: number): void {
             placeholder="搜索标题或正文…"
             aria-label="搜索我的帖子"
             @input="onSearchInput"
+            @keydown.esc.prevent="search && emit('update:search', '')"
           />
           <button
             v-if="search"
@@ -812,8 +813,11 @@ function handleCoverError(postId: number): void {
 }
 
 .pill-count {
+  display: inline-flex;
+  align-items: center;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
   color: var(--ds-text-muted);
 
   &.is-alert {

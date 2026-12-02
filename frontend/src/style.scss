@@ -27,6 +27,11 @@
   font-style: normal;
   font-weight: 200 800;
   font-display: swap;
+  // 校准 Oxanium 与思源黑体（Source Han Sans SC）在 flex 居中容器内的视觉中轴，
+  // 消除数字/英文标识相对左侧中文标签偏高浮起的字体度量错位，同时保留完整下降部空间。
+  ascent-override: 98%;
+  descent-override: 21%;
+  line-gap-override: 0%;
 }
 
 @font-face {

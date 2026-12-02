@@ -1,11 +1,10 @@
 import {computed, ref, watch, type Ref} from 'vue'
-import type {blueprint, quant} from '../../../wailsjs/go/models'
+import type {blueprint, factorycontract, quant} from '../../../wailsjs/go/models'
 import buildingData from '../../data/encyclopedia/building.json'
 import type {AlgoVizBuilding, AlgoVizSelection} from '../../packages/algorithm-viz/src'
 import {factoryEncyclopediaName} from '../../pages/services/dysonSphere/factory-icons'
 import type {BuildingPanel, BuildingPanelHead, BuildingPanelItem, LabProliferatorEffect, StationParameters} from '../../types/building-panel'
 import {parseStationParameters, STATION_FACTS} from '../../utils/station-parameters'
-import type {QuantWorkspace} from './useQuantWorkspace'
 
 // =============== 选中建筑的游戏风格面板 ===============
 // 说明：把算法可视化中选中的建筑整理为面板数据：矩阵研究站与物流运输站对应游戏内的建筑窗口，其余建筑对应光标悬停浮窗。
@@ -41,6 +40,15 @@ interface StationState {
   readonly notice: string
 }
 
+export interface BuildingPanelWorkspace {
+  readonly detail: factorycontract.DatasetDetail | null
+  readonly replay: boolean
+  readonly plan: quant.Result | null
+  readonly code: string
+  readonly generating: boolean
+  itemName(id: number): string
+}
+
 export interface BuildingPanelOptions {
   /** 产线归属文案 */
   readonly owner: (building: AlgoVizBuilding) => string
@@ -48,7 +56,7 @@ export interface BuildingPanelOptions {
   readonly recordAt: (index: number) => Promise<blueprint.Building | null>
 }
 
-export const useBuildingPanel = (w: QuantWorkspace, selection: Ref<AlgoVizSelection | null>, options: BuildingPanelOptions) => {
+export const useBuildingPanel = (w: BuildingPanelWorkspace, selection: Ref<AlgoVizSelection | null>, options: BuildingPanelOptions) => {
   const items = computed(() => new Map((w.detail?.items ?? []).map(item => [item.id, item] as const)))
   const recipes = computed(() => new Map((w.detail?.recipes ?? []).map(recipe => [recipe.id, recipe] as const)))
 

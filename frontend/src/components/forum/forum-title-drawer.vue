@@ -979,7 +979,7 @@ function closeModal(): void {
 
 .topbar-title-group {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 9px;
   min-width: 0;
 }
@@ -994,6 +994,7 @@ function closeModal(): void {
 
 .topbar-count {
   font-size: 11.5px;
+  line-height: 1;
   color: var(--ds-text-muted);
 }
 
@@ -1110,7 +1111,7 @@ function closeModal(): void {
 
 .growth-summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
@@ -1118,7 +1119,7 @@ function closeModal(): void {
 
 .growth-rank-text {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 7px;
   font-size: 13px;
   color: var(--ds-text-primary);
@@ -1230,7 +1231,7 @@ function closeModal(): void {
 
 .growth-rule-item {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   font-size: 11.5px;
 }
@@ -1306,7 +1307,10 @@ function closeModal(): void {
 }
 
 .index-tab-count {
+  display: inline-flex;
+  align-items: center;
   font-size: 11px;
+  line-height: 1;
   opacity: 0.58;
 }
 

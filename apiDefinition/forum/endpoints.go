@@ -2,7 +2,7 @@ package forum
 
 // 文件职责：声明论坛页面读取、公开写入、作者主页、创作管理与资源传输的接口策略。
 // 使用：论坛 helper 与应用启动的请求目录。
-// 边界：回复与帖子管理视图只合并在途读取，论坛写入后的缓存失效由策略中间件统一触发。
+// 边界：回复与私有帖子详情只合并在途读取，其余列表、概览、档案与成长视图启用会话内视图快照，论坛写入后的缓存失效由策略中间件统一触发。
 
 import (
 	"net/http"
@@ -39,7 +39,7 @@ const (
 	transferTimeout = 15 * time.Minute
 )
 
-// 职责：声明论坛各视图的读取策略；使用：论坛辅助层执行读取；边界：个人创作视图仅合并在途请求，成长中心可强制刷新快照。
+// 职责：声明论坛各视图的读取策略；使用：论坛辅助层执行读取；边界：回复与私有帖子详情仅合并在途请求，列表、档案、个人创作与成长视图支持会话内短时快照与强制刷新。
 var (
 	// CategoriesAPI 职责：查询论坛启用分类列表（5 分钟视图缓存）；使用：QueryCategories；边界：Force 可跳过缓存。
 	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 5*time.Minute, false,
@@ -71,19 +71,20 @@ var (
 		api.CacheSource{API: UploadMyBannerID},
 		api.CacheSource{API: DeleteMyBannerID},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（实时读取 + 在途合并）；使用：QueryMyPosts；边界：仅限当前登录会话。
-	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 0, true,
+	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（2 分钟视图缓存 + 在途合并）；使用：QueryMyPosts；边界：仅限当前登录会话，Force 可跳过缓存，发帖、编辑、删帖、回复或切换头衔后失效。
+	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 2*time.Minute, true,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
+		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（实时读取 + 在途合并）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
 	MyPostDetailAPI = forumQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 0, false,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（实时读取 + 在途合并）；使用：QueryMyOverview；边界：写入后即时刷新。
-	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 0, false,
+	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（2 分钟视图缓存 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入或切换头衔后失效。
+	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 2*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},

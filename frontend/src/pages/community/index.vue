@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AlertCircle, ArrowRight, ChevronLeft, ChevronRight, PenSquare, RefreshCw} from '@lucide/vue'
+import {AlertCircle, ArrowRight, ChevronRight, PenSquare, RefreshCw} from '@lucide/vue'
 import {computed, ref} from 'vue'
 import CommunityBannerCarousel from '../../components/community/community-banner-carousel.vue'
 import CommunityPostCard from '../../components/community/community-post-card.vue'
@@ -26,10 +26,6 @@ const {
   bannersUnsupported,
   activeBannerIndex,
   busyBannerId,
-  categoriesLoading,
-  enabledCategories,
-  selectedCategoryId,
-  sortMode,
   posts,
   postsHasMore,
   postsLoading,
@@ -60,33 +56,16 @@ const {
   gridStyle,
   blockCount,
   activeBlockIndex,
-  canScrollLeft,
-  canScrollRight,
 } = rail
 
 const showRailProgress = computed(() => posts.value.length > 0 && (blockCount.value > 1 || postsHasMore.value))
 const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
-const categorySkeletonWidths = [52, 66, 56, 62]
-
-function formatBlockNumber(value: number): string {
-  return String(Math.max(1, value)).padStart(2, '0')
-}
-
-function handleCategoryChange(categoryId: number): void {
-  home.selectCategory(categoryId)
-  rail.resetToStart()
-}
-
-function handleSortChange(mode: 'hot' | 'latest'): void {
-  home.selectSort(mode)
-  rail.resetToStart()
-}
 </script>
 
 <template>
   <!-- ~ 社区首页主画布 -->
   <!-- * 说明：直接浮于宇宙背景之上，呈现「3D 景深轮播」与「大家正在聊」两层横向结构 -->
-  <!-- * 交互：轮播支持切换与帖子/公告/外链跳转；下方支持动态分类筛选、热议/最新切换、横向滚动与追加分页 -->
+  <!-- * 交互：轮播支持切换与帖子/公告/外链跳转；下方支持横向滚动、区块进度切换、追加分页与刷新 -->
   <!-- * 依赖：useCommunityHome、CommunityBannerCarousel 与 CommunityPostCard -->
   <!-- * 边界：未登录态由 MainLayout 门禁拦截；任一区块异常独立展示重试，不牵连另一区块 -->
   <section class="community-home" aria-label="社区首页">
@@ -219,7 +198,7 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
       </section>
 
       <!-- ~ 第二层：大家正在聊（双行横向滑轨 · 16:9 网易云无底框通透卡） -->
-      <!-- * 说明：左侧标题直达论坛 + 服务端启用分类胶囊，右侧热议/最新切换、横滑按钮与刷新 -->
+      <!-- * 说明：左侧标题直达论坛，右侧保留刷新入口 -->
       <!-- * 交互：点击卡片跳入论坛帖子详情；横滑或滚轮触达尾部时自动加载下一页并按 ID 去重 -->
       <!-- * 边界：无可见滚动条与加载更多按钮；空态引导前往论坛，失败态支持单独重试 -->
       <section class="discussion-band" aria-label="大家正在聊">
@@ -229,105 +208,10 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
               <span>大家正在聊</span>
               <ChevronRight :size="16" class="band-title-chevron" aria-hidden="true" />
             </button>
-
-            <nav class="category-pills" role="tablist" aria-label="按分类筛选讨论">
-              <button
-                type="button"
-                role="tab"
-                class="filter-pill"
-                :class="{'is-active': selectedCategoryId === 0}"
-                :aria-selected="selectedCategoryId === 0"
-                @click="handleCategoryChange(0)"
-              >
-                全部
-              </button>
-              <button
-                v-for="cat in enabledCategories"
-                :key="cat.id"
-                type="button"
-                role="tab"
-                class="filter-pill"
-                :class="{'is-active': selectedCategoryId === cat.id}"
-                :aria-selected="selectedCategoryId === cat.id"
-                @click="handleCategoryChange(cat.id)"
-              >
-                {{ cat.name }}
-              </button>
-              <template v-if="categoriesLoading && enabledCategories.length === 0">
-                <span
-                  v-for="(width, idx) in categorySkeletonWidths"
-                  :key="`cat-skel-${idx}`"
-                  class="filter-pill-skel ds-skel ds-skel-round"
-                  :style="{width: `${width}px`}"
-                  aria-hidden="true"
-                />
-              </template>
-            </nav>
           </div>
 
           <div class="band-head-right">
-            <div class="sort-switch" role="tablist" aria-label="帖子排序方式">
-              <button
-                type="button"
-                role="tab"
-                class="sort-btn"
-                :class="{'is-active': sortMode === 'hot'}"
-                :aria-selected="sortMode === 'hot'"
-                @click="handleSortChange('hot')"
-              >
-                热议优先
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="sort-btn"
-                :class="{'is-active': sortMode === 'latest'}"
-                :aria-selected="sortMode === 'latest'"
-                @click="handleSortChange('latest')"
-              >
-                最新发布
-              </button>
-            </div>
-
             <div class="rail-controls">
-              <span
-                v-if="showRailProgress"
-                class="rail-page-counter type-display"
-                aria-live="polite"
-                :aria-label="`当前位于第 ${activeBlockIndex + 1} 区块，共 ${blockCount} 区块`"
-              >
-                <strong>{{ formatBlockNumber(activeBlockIndex + 1) }}</strong>
-                <span>/</span>
-                <span>{{ formatBlockNumber(blockCount) }}<template v-if="postsHasMore">+</template></span>
-              </span>
-              <n-tooltip>
-                <template #trigger>
-                  <button
-                    type="button"
-                    class="rail-icon-btn"
-                    aria-label="上一区块"
-                    :disabled="posts.length === 0 || !canScrollLeft"
-                    @click="rail.stepBlock(-1)"
-                  >
-                    <ChevronLeft :size="15" aria-hidden="true" />
-                  </button>
-                </template>
-                上一区块
-              </n-tooltip>
-              <n-tooltip>
-                <template #trigger>
-                  <button
-                    type="button"
-                    class="rail-icon-btn"
-                    aria-label="下一区块"
-                    :disabled="posts.length === 0 || (!canScrollRight && !postsHasMore)"
-                    @click="rail.stepBlock(1)"
-                  >
-                    <ChevronRight :size="15" aria-hidden="true" />
-                  </button>
-                </template>
-                下一区块
-              </n-tooltip>
               <n-tooltip>
                 <template #trigger>
                   <button
@@ -363,7 +247,7 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
         </div>
 
         <div v-else-if="posts.length === 0" class="band-state is-empty">
-          <h3>当前分类下还没有讨论</h3>
+          <h3>暂时还没有讨论</h3>
           <p>前往社区论坛分享你的蓝图、存档、模组心得或建设思路。</p>
           <n-button type="primary" secondary size="small" @click="home.openForum()">
             <template #icon><PenSquare :size="14" /></template>
@@ -872,42 +756,6 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
   transition: transform 150ms ease, color 150ms ease;
 }
 
-.category-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.filter-pill {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 10px;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-
-  &:hover {
-    color: var(--ds-text-primary);
-    background: var(--ds-hover-bg);
-  }
-
-  &.is-active {
-    color: var(--ds-brand);
-    background: var(--ds-active-bg);
-    border-color: var(--ds-border-strong);
-  }
-}
-
-.filter-pill-skel {
-  height: 26px;
-}
-
 .band-head-right {
   display: flex;
   align-items: center;
@@ -915,57 +763,10 @@ function handleSortChange(mode: 'hot' | 'latest'): void {
   flex-shrink: 0;
 }
 
-.sort-switch {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-hover-bg);
-}
-
-.sort-btn {
-  appearance: none;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 9px;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-
-  &:hover:not(.is-active) {
-    color: var(--ds-text-primary);
-  }
-
-  &.is-active {
-    background: var(--ds-bg-panel-elevated);
-    color: var(--ds-text-primary);
-  }
-}
-
 .rail-controls {
   display: flex;
   align-items: center;
   gap: 5px;
-}
-
-.rail-page-counter {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
-  margin-right: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ds-text-muted);
-  white-space: nowrap;
-
-  strong {
-    color: var(--ds-text-primary);
-    font-weight: 700;
-  }
 }
 
 .rail-icon-btn {

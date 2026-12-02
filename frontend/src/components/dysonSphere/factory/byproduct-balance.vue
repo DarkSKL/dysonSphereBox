@@ -26,7 +26,7 @@ defineProps<{balances: quant.ByproductBalance[]; format: (value: number) => stri
 
 <style scoped lang="scss">
 .balances { border-top: 1px solid var(--ds-border-subtle); padding-top: 8px; font-size: 11px; }
-h3 { display: flex; gap: 6px; align-items: baseline; margin: 0 0 4px; color: var(--ds-text-secondary); font-size: 11px; }
+h3 { display: flex; gap: 6px; align-items: center; margin: 0 0 4px; color: var(--ds-text-secondary); font-size: 11px; }
 h3 small { font-weight: 400; }
 h3 span { margin-left: auto; color: var(--ds-warning); font-size: 10px; }
 .balance { padding: 8px 0; }

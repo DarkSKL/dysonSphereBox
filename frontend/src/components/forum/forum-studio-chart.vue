@@ -1063,7 +1063,7 @@ const chartAriaLabel = computed(() => {
 
 .quota-usage {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 3px;
   font-size: 11px;
   color: var(--ds-text-muted);

@@ -1,16 +1,34 @@
 <script setup lang="ts">
 import {Settings2} from '@lucide/vue'
-import {nextTick, ref, watch} from 'vue'
-import BlueprintPanel from '../../components/dysonSphere/home/blueprint-panel.vue'
+import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
+import SphereDrawer from '../../components/dysonSphere/home/sphere-drawer.vue'
 import SphereScene from '../../components/dysonSphere/home/sphere-scene.vue'
 import {useBuildCycle} from '../../composables/dysonSphere/useBuildCycle'
 import {useHomeSphereBlueprint} from '../../composables/dysonSphere/useHomeSphereBlueprint'
+import {
+  resolveHomeSphereInteraction,
+  resolveHomeSphereParams,
+  useHomeSphereConfig,
+} from '../../composables/dysonSphere/useHomeSphereConfig'
 
 definePage({ meta: { layout: 'main', title: '首页' } })
 
-// =============== 建造进度 ===============
-// 说明：进度跟随本地时间日循环（08:00 为 0%，22:00 为 100%），由 useBuildCycle 定时刷新。
-const {progress: buildProgress, progressText: buildProgressText} = useBuildCycle()
+// =============== 建造进度与场景参数 ===============
+// 说明：默认进度跟随本地时间日循环（08:00 为 0%，22:00 为 100%），亦可在右侧抽屉手动调节全部场景参数。
+const {progress: buildProgress} = useBuildCycle()
+const {
+  config: sphereConfig,
+  configError,
+  isDefaultConfig,
+  patchConfig,
+  resetConfig,
+  flushConfigSave,
+} = useHomeSphereConfig()
+
+const resolvedParams = computed(() => resolveHomeSphereParams(sphereConfig.value, buildProgress.value))
+const resolvedInteraction = computed(() => resolveHomeSphereInteraction(sphereConfig.value))
+const effectiveProgressText = computed(() => `${Math.round(resolvedParams.value.progress * 100)}%`)
+
 const scene = ref<InstanceType<typeof SphereScene> | null>(null)
 const editorButton = ref<HTMLDivElement | null>(null)
 const {appearance, savingAppearance, appearanceError, setPart, editing, restoring, parsing, saving, supported, hasSaved, error, applied, preview, showHidden,
@@ -18,59 +36,109 @@ const {appearance, savingAppearance, appearanceError, setPart, editing, restorin
   if (!scene.value) throw new Error('戴森球场景尚未就绪')
   scene.value.setBlueprint(model)
 })
+
+function handleCloseDrawer(): void {
+  flushConfigSave()
+  close()
+}
+
 watch(editing, async open => {
   if (!open) {
+    flushConfigSave()
     await nextTick()
-    editorButton.value?.querySelector('button')?.focus()
+    editorButton.value?.querySelector('button')?.focus({preventScroll: true})
   }
+})
+
+onBeforeUnmount(() => {
+  flushConfigSave()
 })
 </script>
 
 <template>
   <!-- ~ 首页主视觉 -->
-  <!-- * 说明：戴森球场景铺满内容区，左侧叠加欢迎标题与建造进度 -->
-  <!-- * 交互：文字层与遮罩让出场景操作，仅蓝图按钮和预览面板接收输入 -->
-  <!-- * 依赖：依赖 SphereScene 组件与 --ds-scene-scrim 遮罩 Token -->
-  <!-- * 边界：页面固定为内容区大小，不滚动，避免与场景滚轮缩放冲突；场景背景色与全局 --ds-bg-shell 一致 -->
+  <!-- * 说明：戴森球场景始终铺满内容区，左侧叠加欢迎标题与建造进度，右侧以独立悬浮抽屉承载参数与蓝图设置 -->
+  <!-- * 交互：文字层与遮罩让出场景操作，右侧悬浮抽屉覆盖在场景之上且不改变画布尺寸，支持边调参数边操作戴森球 -->
+  <!-- * 依赖：依赖 SphereScene、SphereDrawer、useHomeSphereConfig 与 useHomeSphereBlueprint -->
+  <!-- * 边界：页面使用 overflow: clip 锁定为内容区大小，防止聚焦或动画触发滚动位移，不与场景滚轮缩放冲突 -->
   <section class="home" aria-label="戴森球主页">
-    <SphereScene ref="scene" class="home-scene" :appearance="appearance" :progress="buildProgress" @ready="restore" @available="setAvailable" />
+    <SphereScene
+      ref="scene"
+      class="home-scene"
+      :params="resolvedParams"
+      :interaction="resolvedInteraction"
+      :appearance="appearance"
+      @ready="restore"
+      @available="setAvailable"
+    />
     <div class="home-scrim" aria-hidden="true" />
 
-    <template v-if="!editing">
-      <div class="home-copy">
-        <p class="home-eyebrow">DYSON SPHERE BOX</p>
-        <h1 id="home-title" class="home-title">欢迎回来，工程师</h1>
-        <p v-if="applied || (hasSaved && !supported)" class="home-progress">
-          {{ applied ? '球壳蓝图 · 设计完成态' : '已保存球壳蓝图' }}
-          <strong v-if="applied" class="home-progress-value">{{ applied.layers.length }} 层</strong>
-        </p>
-        <p v-else class="home-progress">
-          戴森壳建造进度 <strong class="home-progress-value">{{ buildProgressText }}</strong>
-        </p>
-        <p v-if="error && hasSaved" class="home-error" role="alert">{{ error }}</p>
-      </div>
+    <div class="home-copy">
+      <p class="home-eyebrow">DYSON SPHERE BOX</p>
+      <h1 id="home-title" class="home-title">欢迎回来，工程师</h1>
+      <p v-if="applied || (hasSaved && !supported)" class="home-progress">
+        {{ applied ? '球壳蓝图 · 设计完成态' : '已保存球壳蓝图' }}
+        <strong v-if="applied" class="home-progress-value">{{ applied.layers.length }} 层</strong>
+      </p>
+      <p v-else class="home-progress">
+        戴森壳建造进度 <strong class="home-progress-value">{{ effectiveProgressText }}</strong>
+      </p>
+      <p v-if="error && hasSaved" class="home-error" role="alert">{{ error }}</p>
+    </div>
 
-      <!-- ~ 球壳设置入口 -->
-      <!-- * 说明：在首页内容区右上角提供图标入口 -->
-      <!-- * 交互：悬停角落或键盘聚焦时显示图标，激活后打开设置面板 -->
-      <!-- * 依赖：蓝图恢复期间由 restoring 禁用入口 -->
-      <!-- * 边界：悬停区域局限在角落，其他位置继续响应场景操作 -->
-      <div ref="editorButton" class="home-editor-corner">
-        <n-tooltip placement="bottom-end">
-          <template #trigger>
-            <n-button class="home-editor-button" quaternary circle size="small" aria-label="自定义球壳"
-              :disabled="restoring" @click="editing = true">
-              <template #icon><Settings2 :size="18" aria-hidden="true" /></template>
-            </n-button>
-          </template>
-          自定义球壳
-        </n-tooltip>
-      </div>
-    </template>
-    <BlueprintPanel v-else :preview="preview" :parsing="parsing" :saving="saving" :supported="supported"
-      :applied="applied" :appearance="appearance" :saving-appearance="savingAppearance"
-      :appearance-error="appearanceError" @part="setPart" :has-saved="hasSaved" :show-hidden="showHidden" :error="error" @inspect="inspect" @discard="discardPreview"
-      @hidden="toggleHidden" @close="close" @apply="commit()" @reset="commit(true)" />
+    <!-- ~ 球壳设置入口 -->
+    <!-- * 说明：在首页内容区右上角提供图标入口，抽屉打开时自动隐藏让出顶栏关闭位 -->
+    <!-- * 交互：悬停角落或键盘聚焦时显示图标，激活后从右侧滑出参数抽屉 -->
+    <!-- * 依赖：蓝图恢复期间由 restoring 禁用入口 -->
+    <!-- * 边界：悬停区域局限在角落，其他位置继续响应场景操作 -->
+    <div v-if="!editing" ref="editorButton" class="home-editor-corner">
+      <n-tooltip placement="bottom-end">
+        <template #trigger>
+          <n-button
+            class="home-editor-button"
+            quaternary
+            circle
+            size="small"
+            aria-label="自定义球壳"
+            :disabled="restoring"
+            @click="editing = true"
+          >
+            <template #icon><Settings2 :size="18" aria-hidden="true" /></template>
+          </n-button>
+        </template>
+        自定义球壳
+      </n-tooltip>
+    </div>
+
+    <SphereDrawer
+      :show="editing"
+      :config="sphereConfig"
+      :resolved-params="resolvedParams"
+      :is-default-config="isDefaultConfig"
+      :config-error="configError"
+      :preview="preview"
+      :parsing="parsing"
+      :saving="saving"
+      :supported="supported"
+      :applied="applied"
+      :appearance="appearance"
+      :saving-appearance="savingAppearance"
+      :appearance-error="appearanceError"
+      :has-saved="hasSaved"
+      :show-hidden="showHidden"
+      :error="error"
+      @patch-config="patchConfig"
+      @reset-config="resetConfig"
+      @replay-build="scene?.replayBuild()"
+      @reset-view="scene?.resetView()"
+      @part="setPart"
+      @inspect="inspect"
+      @discard="discardPreview"
+      @hidden="toggleHidden"
+      @close="handleCloseDrawer"
+      @apply="commit()"
+      @reset="commit(true)"
+    />
   </section>
 </template>
 
@@ -78,7 +146,7 @@ watch(editing, async open => {
 .home {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
   container-type: size;
 }
 

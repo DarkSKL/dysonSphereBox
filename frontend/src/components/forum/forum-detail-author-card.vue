@@ -857,7 +857,7 @@ const shouldRender = computed(() => (
 
 .compact-stat-item {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 3px;
 
   strong {
