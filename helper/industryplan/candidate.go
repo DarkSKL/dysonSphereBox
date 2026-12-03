@@ -27,6 +27,7 @@ type candidate struct {
 	excludedSources     map[resourceSite]bool
 	sourceLimits        map[resourceSite]float64
 	powerMultipliers    map[int64]float64
+	powerMargins        map[resourceSite]retainedPowerMargin
 	req                 Request
 	center              int64
 	storage             int64
@@ -43,6 +44,8 @@ type candidate struct {
 	powerSiteLimits  map[resourceSite]int
 	localSurplusItem int
 	surveyedMining   map[int]map[int64]float64
+	// preferredMiningRoutes 保存上档已验收的直采航线作为新订单优先顺序。
+	preferredMiningRoutes map[int][]Route
 }
 
 // add 职责：归并同角色同对端的净流；使用：采集、运货和交付；边界：流量只累加一次。
@@ -154,7 +157,7 @@ func (c *candidate) useResource(to *location, item int, desired float64, used ma
 			if !from.planet.ResourcesKnown && resource.Kind != "orbital" && enabled(c.req.EnableMining, true) {
 				c.missing = true
 			}
-			capacity, unit, facility := resourceCapacity(c.req, resource, used[id]+desired-supplied)
+			capacity, unit, facility := siteResourceCapacity(c.req, id, resource, used[id]+desired-supplied)
 			if !finite(capacity) || !finite(unit) || unit <= 0 || capacity <= 0 {
 				if facility != 0 && resource.Count > 0 && (resource.RemainingItems == nil || *resource.RemainingItems > 0) {
 					c.missing = true
@@ -215,7 +218,7 @@ func (c *candidate) miningContribution(site *location, item int, used, demand fl
 	}
 	for _, resource := range site.planet.Resources {
 		if resource.ItemID == item {
-			capacity, _, _ := resourceCapacity(c.req, resource, used+demand)
+			capacity, _, _ := siteResourceCapacity(c.req, site.planet.ID, resource, used+demand)
 			if limit, ok := c.sourceLimits[key]; ok {
 				capacity = min(capacity, limit)
 			}
@@ -293,6 +296,7 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 				site.balance[item] += c.useResource(site, item, need, used, []int64{id}, c.surveyedMining[item])
 			}
 		}
+		c.reserveSurveyedMiningRoutes(item, used)
 	}
 	for _, id := range c.ids {
 		to := c.world[id]

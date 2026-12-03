@@ -31,8 +31,9 @@ func placeDirectShapes(ctx context.Context, primary moduleTemplate, place func(m
 type directSiteKey struct {
 	planetID int64
 	// 同一任务的不可变模板。即使两次生成输入相同，实际形状不同也不共享记录。
-	first *blueprint.Building
-	block int // 同一模板可在本星重复使用，各工区保留自己的搜索起点。
+	first   *blueprint.Building
+	block   int // 同一模板可在本星重复使用，各工区保留自己的搜索起点。
+	blockID string
 }
 
 type directSitePrefix struct {
@@ -48,12 +49,16 @@ type directSitePrefix struct {
 }
 
 // resumeModuleSite 复用同一工区、占地和搜索起点的成功落点，或续查此前排除的纬行。每个实际形状保留最近一次记录。
-func resumeModuleSite(cache *sync.Map, req Request, resources saveanalysis.PlanetResourceDetail, template moduleTemplate, block int, cursor *moduleSiteCursor) func(bool) {
+func resumeModuleSite(cache *sync.Map, req Request, resources saveanalysis.PlanetResourceDetail, template moduleTemplate, block int, blockIDs []string, cursor *moduleSiteCursor) func(bool) {
 	if resources.SHA256 == "" || cursor.exhausted || len(template.document.Buildings) == 0 {
 		return nil
 	}
 	cursor.preferred, cursor.outOfOrder = nil, false
-	key := directSiteKey{req.PlanetID, &template.document.Buildings[0], block}
+	key := directSiteKey{planetID: req.PlanetID, first: &template.document.Buildings[0], block: block}
+	if block >= 0 && block < len(blockIDs) && blockIDs[block] != "" {
+		// 燃料和扩产会在先行配方中增加块，本工区仍按配方和块序号找回原落点。
+		key.block, key.blockID = 0, blockIDs[block]
+	}
 	prefix := directSitePrefix{snapshot: resources.SHA256, gameVersion: req.GameVersion, name: req.Name, tick: resources.Tick, startRow: cursor.row, startX: cursor.x}
 	var hashed bool
 	if value, ok := cache.Load(key); ok {

@@ -271,7 +271,7 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 			if bundle.Plan.Verified && bundle.Report.Exportable {
 				construction.Commit(ctx)
 			}
-			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{"task": id, "status": bundle.Report.Status, "planets": len(bundle.Report.Planets), "exportable": bundle.Report.Exportable, "constructionSessionHits": construction.Hits()})
+			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{"task": id, "status": bundle.Report.Status, "planets": len(bundle.Report.Planets), "exportable": bundle.Report.Exportable, "constructionSessionHits": construction.Hits(), "constructionTaskHits": construction.LocalHits()})
 		}
 	})
 	return s.task.Snapshot(time.Now()), nil

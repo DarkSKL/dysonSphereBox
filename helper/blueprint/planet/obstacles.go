@@ -27,10 +27,12 @@ type stationObstacle struct {
 
 // obstacleIndex 职责：按世界空间 16 米体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
 type obstacleIndex struct {
-	elevatedFurnaces map[[3]int][]furnaceBeltBounds
-	volume, surface  map[[3]int][]obstacleBox
-	stations         map[[3]int][]stationObstacle
-	enemyBoxes       map[[3]int][]*placement.Box
+	elevatedFurnaces  map[[3]int][]furnaceBeltBounds
+	beltBuildingBoxes map[[3]int][]furnaceBeltBounds
+	elevatedBelts     map[[3]int][]crossGroupBelt
+	volume, surface   map[[3]int][]obstacleBox
+	stations          map[[3]int][]stationObstacle
+	enemyBoxes        map[[3]int][]*placement.Box
 }
 
 // obstacleCell 职责：换算坐标所属体素；使用：空间哈希；边界：负坐标向下取整。

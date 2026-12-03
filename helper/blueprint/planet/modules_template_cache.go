@@ -30,6 +30,7 @@ type TemplateMetrics struct {
 	PlacementFallbacks     int64 `json:"placementFallbacks"`     // PlacementFallbacks 为复用后的独立落位重试次数。
 	PlacementKeyMillis     int64 `json:"placementKeyMillis"`     // PlacementKeyMillis 为构造工区匹配键的累计毫秒数。
 	PlacementPeakBytes     int64 `json:"placementPeakBytes"`     // PlacementPeakBytes 为各装配缓存估算峰值之和。
+	OffAnchorProofHits     int64 `json:"offAnchorProofHits"`     // OffAnchorProofHits 为复用静态原版校验、仍复核当前占地的次数。
 }
 
 // 模板协调的上下文键分别绑定任务执行与选档缓存的生命周期；两者互不替代。
@@ -49,6 +50,7 @@ type templateJobs struct {
 	requests, hits, waits, starts, saved atomic.Int64
 	placements                           manufacturingPlacementCache
 	directPlacements                     placedDirectCache
+	offAnchorProofs                      offAnchorProofs
 	placementHits, placementMisses       atomic.Int64
 	placementBlocks, placementObjects    atomic.Int64
 	placementFallbacks, placementKeyNS   atomic.Int64
@@ -63,6 +65,7 @@ type templateFlight struct {
 
 // TemplateSession 职责：保留选档期间可安全共享的纯形状；使用：由服务随存档实例创建与释放；边界：不保留带惰性后备的形状。
 type TemplateSession struct {
+	shores  liquidShoreCache
 	mu      sync.Mutex
 	entries map[templateBuildKey]*list.Element
 	order   list.List
@@ -97,6 +100,7 @@ func TemplateCacheMetrics(ctx context.Context) TemplateMetrics {
 		PlacementHits: jobs.placementHits.Load(), PlacementMisses: jobs.placementMisses.Load(),
 		PlacementBlocksReused: jobs.placementBlocks.Load(), PlacementObjectsReused: jobs.placementObjects.Load(), PlacementFallbacks: jobs.placementFallbacks.Load(),
 		PlacementKeyMillis: jobs.placementKeyNS.Load() / 1_000_000, PlacementPeakBytes: jobs.placements.peakBytes() + jobs.directPlacements.peakBytes(),
+		OffAnchorProofHits: jobs.offAnchorProofs.hits.Load(),
 	}
 }
 

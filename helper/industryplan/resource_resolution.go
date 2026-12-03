@@ -37,10 +37,10 @@ func resolveCandidateResources(ctx context.Context, req Request, world World, ba
 	for item := range gaps {
 		demand[item] = true
 	}
-	credit := func(resources []Resource) {
+	credit := func(id int64, resources []Resource) {
 		for _, res := range resources {
 			if gap := gaps[res.ItemID]; gap > 0 {
-				rate, _, _ := resourceCapacity(req, res, gap)
+				rate, _, _ := siteResourceCapacity(req, id, res, gap)
 				gaps[res.ItemID] = math.Max(0, gap-rate)
 			}
 		}
@@ -54,7 +54,7 @@ func resolveCandidateResources(ctx context.Context, req Request, world World, ba
 	for _, id := range ids {
 		p := planets[id]
 		if p.ResourcesKnown || p.resourcesChecked {
-			credit(p.Resources)
+			credit(p.ID, p.Resources)
 			continue
 		}
 		if !p.Buildable {
@@ -122,7 +122,7 @@ func resolveCandidateResources(ctx context.Context, req Request, world World, ba
 		inspected++
 		p.Resources, p.ResourcesKnown, p.resourcesChecked = resources, known, true
 		planets[p.ID] = p
-		credit(resources)
+		credit(p.ID, resources)
 		progress(Progress{Phase: "resources", Completed: inspected, Total: min(limit, len(candidates)), PlanetID: p.ID})
 	}
 	return inspected, false, nil
@@ -133,7 +133,9 @@ func allowSharedMining(req Request, base quant.Result, planets map[int64]Planet,
 	if validate == nil || req.Mining.FacilityID != 2301 || !enabled(req.EnableMining, true) {
 		return req
 	}
-	gaps := miningSupplyGaps(req, base, planets, ids)
+	ordinary := req
+	ordinary.retainedMiningCapacity = nil
+	gaps := miningSupplyGaps(ordinary, base, planets, ids)
 	if len(gaps) == 0 {
 		return req
 	}
@@ -170,7 +172,7 @@ func miningSupplyGaps(req Request, base quant.Result, planets map[int64]Planet, 
 					continue
 				}
 				ground = true
-				rate, unit, _ := resourceCapacity(req, res, raw.RatePerMinute)
+				rate, unit, _ := siteResourceCapacity(req, id, res, raw.RatePerMinute)
 				gap.AvailablePerMinute += rate
 				unknown = !p.ResourcesKnown || unit <= 0 && res.Count > 0 && (res.RemainingItems == nil || *res.RemainingItems > 0)
 			}

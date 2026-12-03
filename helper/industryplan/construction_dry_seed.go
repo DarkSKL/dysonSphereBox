@@ -18,7 +18,7 @@ func dryConstructionSeed(ctx context.Context, seed evaluated, base Result, plane
 func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets map[int64]Planet, buildable []int64, world World, req Request, sphere bool) (assignment, int, bool) {
 	maxNew := 8
 	if (!sphere && req.Preference != "construction") || !enabled(req.EnableLogistics, true) ||
-		req.CenterPlanetID != 0 || len(base.Planets) < 3 || world.FactoryLandShare == nil || peakFactoryUnits(base) <= 0 {
+		(req.CenterPlanetID != 0 && !req.autoExpansionCenter) || len(base.Planets) < 3 || world.FactoryLandShare == nil || peakFactoryUnits(base) <= 0 {
 		return seed.policy, 0, false
 	}
 	present := make(map[int64]bool, len(seed.result.Planets))

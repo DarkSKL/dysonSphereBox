@@ -84,16 +84,26 @@ type MiningCoverage struct {
 // placeMining 职责：完成整份采集合同；使用：在首个施工阶段、尚无本图实体或出口记录时调用。
 // 边界：岸边普通矿机按常规塔距缺矿时才从头换用短带，只有成功尝试的实体、出口与覆盖记录进入后续施工。
 func placeMining(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog) (industryplan.PlanetActual, []MiningCoverage, error) {
+	if actual, coverage, applied := tryMiningWitness(ctx, req, input, catalog); applied {
+		return actual, coverage, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return industryplan.PlanetActual{}, nil, err
+	}
 	trial := *req
 	var actual industryplan.PlanetActual
 	var coverage []MiningCoverage
 	err := appendMining(ctx, &trial, input, &actual, &coverage, catalog)
-	if issue, ok := err.(*Error); ok && issue.Code == "PLANET_MINING_SITE" &&
-		req.wet != nil && req.groundPad != nil && input.Plan.Mines[issue.mineIndex].FacilityID == 2301 {
+	issue, typed := err.(*Error)
+	stableFailure := typed && issue.Code == "PLANET_MINING_SITE"
+	if stableFailure && req.wet != nil && req.groundPad != nil && input.Plan.Mines[issue.mineIndex].FacilityID == 2301 {
 		// 缩短首台矿机的接驳带也会改变后续塔位，不能接着失败尝试的实体编号继续摆放。
 		input.Options.nearMineTowers = true
 		trial, actual, coverage = *req, industryplan.PlanetActual{}, nil
-		if retry := appendMining(ctx, &trial, input, &actual, &coverage, catalog); retry == nil {
+		retry := appendMining(ctx, &trial, input, &actual, &coverage, catalog)
+		next, typed := retry.(*Error)
+		stableFailure = typed && next.Code == "PLANET_MINING_SITE" && next.mineIndex == issue.mineIndex
+		if retry == nil {
 			err = nil
 		} else if ctx.Err() != nil {
 			err = ctx.Err()
@@ -105,6 +115,10 @@ func placeMining(ctx context.Context, req *Request, input ProductionRequest, cat
 		}
 	}
 	if err != nil {
+		if stableFailure && ctx.Err() == nil {
+			failure := err.(*Error)
+			failure.miningRange = exhaustedMiningRange(failure, input.Plan.Mines[failure.mineIndex])
+		}
 		return industryplan.PlanetActual{}, nil, err
 	}
 	*req = trial
@@ -144,9 +158,14 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 	for _, resource := range input.Resources.Planet.Resources {
 		infinite[int(resource.ItemID)] = resource.Infinite
 	}
-	replay := beginMiningReplay(ctx, req, input, points)
+	witness, _ := ctx.Value(miningWitnessReplayKey{}).(*miningWitnessReplay)
+	var replay *miningReplay
+	if witness == nil {
+		replay = beginMiningReplay(ctx, req, input, points)
+	}
 	defer replay.finish()
 	var neighborhoods veinNeighborhoods
+	var surface *minerSurface
 	for mineIndex, mine := range input.Plan.Mines {
 		if mine.FacilityID != 2301 && mine.FacilityID != 2316 && mine.FacilityID != 2307 && mine.FacilityID != 2306 {
 			return &Error{PlanetID: req.PlanetID, Item: mine.ItemID, Code: "PLANET_MINING_DEVICE", Message: "此采集设备缺少可靠的原版落点与接驳规则"}
@@ -166,7 +185,7 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 		var sharedPoints int
 		owners := uint8(1)
 		var shore liquidSiteCursor
-		var sites map[minerSite]minerCandidate
+		var search minerSearch
 		firstMiner := len(*mining)
 		connectedStorage := 0
 		exporting := false
@@ -187,7 +206,26 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 			if mine.FacilityID == 2306 || mine.FacilityID == 2307 {
 				choice.remaining = 0
 			}
-			layout, ids, rate, reused := replay.restore(choice, &owners)
+			var layout []Object
+			var ids []int
+			var rate float64
+			var reused bool
+			if witness != nil && (mine.FacilityID == 2301 || large) {
+				if neighborhoods == nil {
+					neighborhoods = witnessMiningNeighborhoods(points, input.Plan.Mines, catalog)
+				}
+				if surface == nil {
+					surface = newMinerSurface(*req, catalog)
+				}
+				var err error
+				layout, ids, rate, err = witness.take(ctx, req, input, mine, points, neighborhoods, surface, catalog, exporting)
+				if err != nil {
+					return err
+				}
+				reused = true
+			} else {
+				layout, ids, rate, reused = replay.restore(choice, &owners)
+			}
 			if !reused {
 				var err error
 				switch mine.FacilityID {
@@ -204,19 +242,19 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 						}
 						neighborhoods = indexVeinNeighborhoods(points, reach)
 					}
-					if sites == nil {
-						sites = make(map[minerSite]minerCandidate)
+					if surface == nil {
+						surface = newMinerSurface(*req, catalog)
 					}
-					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, false, nil)
+					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, false, surface)
 					// 只有独占落点已耗尽且合同仍缺货，才复核本图新普通矿机用过的矿点。已占空地只会增加。
 					if err == nil && len(layout) == 0 && mine.FacilityID == 2301 && owners == 1 && slices.ContainsFunc(points, func(p veinPoint) bool {
 						return p.item == int64(mine.ItemID) && p.newMiners > 0 && p.newMiners < industryplan.MaxOrdinaryMinersPerVein
 					}) {
 						owners = industryplan.MaxOrdinaryMinersPerVein
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, false, nil)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, false, surface)
 					}
 					if err == nil && len(layout) == 0 {
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, true, nil)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, true, surface)
 					}
 				}
 				if err != nil {
@@ -229,14 +267,17 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 			}
 			if len(layout) == 0 || rate <= 0 {
 				return &Error{PlanetID: req.PlanetID, Item: mine.ItemID, Code: "PLANET_MINING_SITE",
-					mineIndex: mineIndex, AvailableRatePerMinute: mine.RatePerMinute - remaining,
-					Message: fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %.3f 件/分钟", covered, remaining)}
+					mineIndex: mineIndex, coveredMinePoints: covered, AvailableRatePerMinute: mine.RatePerMinute - remaining,
+					Message: exhaustedMineMessage(covered, remaining)}
 			}
 			report, fresh, shared := recordMineCoverage(len(req.Objects), mine, layout[0].First, points, ids, rate, infinite[mine.ItemID])
 			covered += fresh
 			sharedPoints += shared
 			*mining = append(*mining, report)
 			req.Objects = append(req.Objects, layout...)
+			if surface != nil {
+				surface.add(layout, catalog)
+			}
 			// 采集接驳的第二条记录为带路直连的同物品库存塔。
 			connectedStorage += int(layout[1].Building.Parameters[3])
 			remaining -= rate
@@ -310,6 +351,11 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 		}
 	}
 	return nil
+}
+
+// exhaustedMineMessage 格式化缺矿施工回执，复用时使用当前需求减去同一施工可接的速率。
+func exhaustedMineMessage(covered int, remaining float64) string {
+	return fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %.3f 件/分钟", covered, remaining)
 }
 
 // recordMineCoverage 登记落位后的实际覆盖，返回首采点数和首次共采点数。每个有限矿点只向整星储量贡献一次。
@@ -417,8 +463,9 @@ type minerSite struct{ latitude, longitude, yaw int }
 
 // minerCandidate 保存当前矿区快照的真实覆盖。选址时仍按现有矿机数、占地和带路判断。
 type minerCandidate struct {
-	point geometry.WorldPoint
-	ids   []int
+	point   geometry.WorldPoint
+	ids     []int
+	blocked bool
 }
 
 // minerSurface 保存同一轮落点的实体、矿物索引及下一建筑编号。每接好一条新矿带，扩采只追加新占用。
@@ -427,11 +474,21 @@ type minerSurface struct {
 	nextIndex          int32
 }
 
-// findMiner 职责：枚举实际矿点附近的原版矿机位姿；使用：当前物品还缺矿；边界：混矿、已占用矿和不真实的接驳直接排除。
-func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining float64, owners uint8, sites map[minerSite]minerCandidate, fine bool, surface *minerSurface) ([]Object, []int, float64, error) {
-	if surface == nil {
-		surface = &minerSurface{newObstacleIndex(extendOccupancy(req, catalog)), newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
+// newMinerSurface 构建一次矿区的现有障碍和建筑编号。边界：同一次追加矿机只增占用。
+func newMinerSurface(req Request, catalog *placement.Catalog) *minerSurface {
+	return &minerSurface{newObstacleIndex(extendOccupancy(req, catalog)), newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
+}
+
+// add 把新建的实际接驳加入索引。使用：布局成功后；边界：不改变存档障碍和矿物。
+func (surface *minerSurface) add(layout []Object, catalog *placement.Catalog) {
+	for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
+		surface.occupied.add(obstacle)
 	}
+	surface.nextIndex = max(surface.nextIndex, nextObjectIndex(layout))
+}
+
+// findMiner 职责：枚举实际矿点附近的原版矿机位姿；使用：当前物品还缺矿；边界：混矿、已占用矿和不真实的接驳直接排除。
+func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining float64, owners uint8, search *minerSearch, fine bool, surface *minerSurface) ([]Object, []int, float64, error) {
 	occupied, minerals := surface.occupied, surface.minerals
 	large := mine.FacilityID == 2316
 	model := int16(57)
@@ -439,7 +496,6 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 		model = 256
 	}
 	indices := surface.nextIndex
-	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	base := blueprint.Building{Index: indices, ItemID: int16(mine.FacilityID), ModelIndex: model, InputObjIdx: -1, OutputObjIdx: -1}
 	if large {
 		base.Parameters = make([]int32, 2048)
@@ -458,86 +514,46 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	var bestIDs []int
 	bestRate := 0.0
 	pointRate := industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
-	headings := [4]float64{90, -90, 0, 180}
-	if options.reverseMineHeading {
-		headings = [4]float64{-90, 90, 180, 0}
-	}
-	lateral := []float64{0, -1, 1, -2, 2, -3, 3, -4, 4}
-	radial := []float64{3, 5, 7, 9, 11, 13, 4, 6, 8, 10, 12, 2, 14, 1, 15}
-	if fine {
-		lateral = []float64{-.5, .5, -1.5, 1.5, -2.5, 2.5, -3.5, 3.5, 0, -1, 1, -2, 2}
-		radial = []float64{3.5, 5.5, 7.5, 4.5, 6.5, 2.5, 8.5, 9.5, 10.5, 3, 5, 7, 4, 6, 8}
-	}
-	for _, seed := range points {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
+	measure := func(p Position, yaw float64) *minerCandidate {
+		pt, err := world(p)
+		if err != nil || minerOverlapsVein(p, pt, yaw, shapes, points, neighborhoods, bodyReach) {
+			return nil
 		}
-		if seed.item != int64(mine.ItemID) || seed.kind == 7 || seed.occupied || seed.newMiners >= owners {
+		ids := minerCoverage(p, pt, yaw, large, mine.ItemID, points, neighborhoods, 255)
+		if len(ids) == 0 {
+			return nil
+		}
+		return &minerCandidate{point: pt, ids: ids}
+	}
+	for pose := range search.candidates(ctx, mine.ItemID, points, owners, fine, options.reverseMineHeading, measure) {
+		site := pose.site
+		ids := site.ids
+		rate := float64(len(ids)) * pointRate
+		if rate <= bestRate || slices.ContainsFunc(ids, func(i int) bool { return points[i].occupied || points[i].newMiners >= owners }) {
 			continue
 		}
-		for _, dy := range lateral {
-			seedGrid := math.Round(seed.p.Latitude / float64(latitudeStep))
-			latitude := (seedGrid + dy) * float64(latitudeStep)
-			if math.Abs(latitude) > 1.52 {
-				continue
-			}
-			step, err := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
-			if err != nil {
-				continue
-			}
-			for _, yaw := range headings {
-				east, north := math.Round(math.Sin(yaw*math.Pi/180)), math.Round(math.Cos(yaw*math.Pi/180))
-				for _, dx := range radial {
-					candidateLatitude := latitude + north*dx*float64(latitudeStep)
-					candidateStep := step
-					if north != 0 {
-						candidateLatitude = (seedGrid + north*dx) * float64(latitudeStep)
-						candidateStep, err = geometry.PasteLongitudeStep32(geometry.Radians(candidateLatitude), geometry.Vanilla200)
-						if err != nil {
-							continue
-						}
-					}
-					lonGrid := math.Round(seed.p.Longitude/float64(candidateStep)) + east*dx + math.Abs(north)*dy
-					p := Position{Latitude: candidateLatitude, Longitude: lonGrid * float64(candidateStep)}
-					key := minerSite{int(math.Round(2 * candidateLatitude / float64(latitudeStep))), int(2 * lonGrid), int(yaw)}
-					site, seen := sites[key]
-					if !seen {
-						pt, err := world(p)
-						if err == nil && !minerOverlapsVein(p, pt, yaw, shapes, points, neighborhoods, bodyReach) {
-							site = minerCandidate{pt, minerCoverage(p, pt, yaw, large, mine.ItemID, points, neighborhoods, 255)}
-						}
-						sites[key] = site
-					}
-					ids := site.ids
-					if len(ids) == 0 || slices.ContainsFunc(ids, func(i int) bool { return points[i].occupied || points[i].newMiners >= owners }) {
-						continue
-					}
-					rate := float64(len(ids)) * pointRate
-					if rate <= bestRate {
-						continue
-					}
-					if occupied.conflicts(site.point, minerRadius) || large && occupied.stationConflict(site.point, base.ItemID) {
-						sites[key] = minerCandidate{}
-						continue
-					}
-					miner := Object{Building: base, First: p, Second: p, Item: mine.ItemID, Module: "矿区"}
-					miner.Building.Yaw, miner.Building.Yaw2 = float32(yaw), float32(yaw)
-					layout, capacity := req.minerTransport(miner, options, occupied, minerals, catalog, exporting, yaw, float64(candidateStep))
-					if len(layout) == 0 {
-						sites[key] = minerCandidate{}
-						continue
-					}
-					rate = min(rate, capacity)
-					// 所有可用接驳都用同规格单带。满带时已有最大速率，同速候选仍保留先到者。
-					if rate == capacity || rate+1e-6 >= remaining {
-						return layout, ids, rate, nil
-					}
-					if rate > bestRate {
-						best, bestIDs, bestRate = layout, ids, rate
-					}
-				}
-			}
+		if occupied.conflicts(site.point, minerRadius) || large && occupied.stationConflict(site.point, base.ItemID) {
+			site.blocked = true
+			continue
 		}
+		miner := Object{Building: base, First: pose.position, Second: pose.position, Item: mine.ItemID, Module: "矿区"}
+		miner.Building.Yaw, miner.Building.Yaw2 = float32(pose.yaw), float32(pose.yaw)
+		layout, capacity := req.minerTransport(miner, options, occupied, minerals, catalog, exporting, pose.yaw, pose.step)
+		if len(layout) == 0 {
+			site.blocked = true
+			continue
+		}
+		rate = min(rate, capacity)
+		// 所有可用接驳都用同规格单带。满带时已有最大速率，同速候选仍保留先到者。
+		if rate == capacity || rate+1e-6 >= remaining {
+			return layout, ids, rate, nil
+		}
+		if rate > bestRate {
+			best, bestIDs, bestRate = layout, ids, rate
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
 	}
 	return best, bestIDs, bestRate, nil
 }

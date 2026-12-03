@@ -262,7 +262,7 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 			cursor = &moduleSiteCursor{}
 			cursors[siteKey] = cursor
 		}
-		recordPrefix := resumeModuleSite(templates, req, input.Resources, shape, group[0], cursor)
+		recordPrefix := resumeModuleSite(templates, req, input.Resources, shape, group[0], input.Plan.BlockIDs, cursor)
 		placeCtx, cancel := context.WithTimeout(search.WithControl(ctx, nil), 3*time.Second)
 		defer cancel()
 		objects, _ := placeManufacturingTemplate(placeCtx, req, shape.document, shape.generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("直连制造模块 %d", group[0]+1), cursor, occupied, catalog)

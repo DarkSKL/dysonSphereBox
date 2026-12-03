@@ -11,6 +11,24 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestExpansionStartsFromMeasuredLoad 固定上档燃料和负荷只作为扩产初值，不写回已验结果或改变原始交付目标。
+func TestExpansionStartsFromMeasuredLoad(t *testing.T) {
+	prior := Result{Verified: true, AchievedTargets: []quant.Target{{ItemID: 6006, RatePerMinute: 2000}},
+		EnergyNeeds:   []quant.ItemRate{{ItemID: 1803, RatePerMinute: 160}},
+		Planets:       []PlanetPlan{{PlanetID: 101, Power: &PowerPlan{FacilityID: 2210, RequiredMW: 200}}},
+		Actuals:       map[int64]PlanetActual{101: {Power: &PowerPlan{RequiredMW: 210}}},
+		expansionSeed: &assignment{powerMultipliers: map[int64]float64{101: 1.2}}}
+	base := quant.Result{Targets: []quant.Target{{ItemID: 6006, RatePerMinute: 2250}}}
+	policy := expansionAssignment(prior, base)
+	if len(policy.initialFuel) != 1 || policy.initialFuel[0].RatePerMinute != 180 ||
+		policy.powerMultipliers[101] != 1.26 || policy.preferredAutoPower[101] != 2210 {
+		t.Fatalf("扩产没有沿用上档实装燃料或负荷：%+v", policy)
+	}
+	if prior.EnergyNeeds[0].RatePerMinute != 160 || prior.expansionSeed.powerMultipliers[101] != 1.2 {
+		t.Fatal("扩产试算改写了已通过的上档合同")
+	}
+}
+
 // TestExpansionIgnoresUnusedReferences 职责：确认未使用的配置星不会令扩产虚假停止；使用：仓储、能源和接收声明回归；边界：不能借用未获选星的矿量或增大戴森球额度。
 func TestExpansionIgnoresUnusedReferences(t *testing.T) {
 	for _, tc := range []struct {

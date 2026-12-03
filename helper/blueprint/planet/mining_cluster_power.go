@@ -1,0 +1,74 @@
+package planet
+
+// 职责：实装缺电时复用同一批已落位的制造、收发与采集；使用：全量扩采已完成后。
+// 边界：必须完全通过原末段复核，其他故障或必需布局缺电仍交给原搜索。
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/industryplan"
+)
+
+// finishClusterPower 以独立副本对同一扩采顺序试排供电；仅实装缺电才缩短可选矿机序列。
+func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Request, actual industryplan.PlanetActual, mining []MiningCoverage, baseMines int, catalog *placement.Catalog, stage func(string)) (ProductionResult, error) {
+	finish := func(extra int) (ProductionResult, error) {
+		end := len(prefix.Objects)
+		if baseMines+extra < len(mining) {
+			end = mining[baseMines+extra].BuildingIndex
+		}
+		request := prefix
+		request.Objects = slices.Clone(prefix.Objects[:end])
+		for i := range request.Objects {
+			request.Objects[i].Building.Parameters = slices.Clone(request.Objects[i].Building.Parameters)
+		}
+		request.Protected = slices.Clone(prefix.Protected)
+		request.localPorts = slices.Clone(prefix.localPorts)
+		request.exportFeeds = maps.Clone(prefix.exportFeeds)
+		request.droneChargingMW = maps.Clone(prefix.droneChargingMW)
+		request.mineCoverage = mining[:baseMines+extra]
+		result := actual
+		result.Ports = slices.Clone(actual.Ports)
+		result.Fleet = slices.Clone(actual.Fleet)
+		result.Warnings = slices.Clone(actual.Warnings)
+		return finishProduction(ctx, input, request, result, request.mineCoverage, extra, catalog, stage)
+	}
+	total := len(mining) - baseMines
+	result, originalErr := finish(total)
+	var power *industryplan.PowerLoadError
+	if originalErr == nil || ctx.Err() != nil || !errors.As(originalErr, &power) {
+		return result, originalErr
+	}
+
+	// 必需工区仍不足时，原分工逻辑可以补电或试不同制造布局。
+	best, err := finish(0)
+	if ctx.Err() != nil {
+		return ProductionResult{}, ctx.Err()
+	}
+	if err != nil {
+		return ProductionResult{}, originalErr
+	}
+	low, high := 0, total
+	limitCause := originalErr
+	for high-low > 1 {
+		mid := low + (high-low)/2
+		next, err := finish(mid)
+		if ctx.Err() != nil {
+			return ProductionResult{}, ctx.Err()
+		}
+		if err == nil {
+			best, low = next, mid
+			continue
+		}
+		if !errors.As(err, &power) {
+			return ProductionResult{}, originalErr
+		}
+		high, limitCause = mid, err
+	}
+	best.Actual.Warnings = append(best.Actual.Warnings, fmt.Sprintf("已在原订单之外接入 %d 台固体矿机。继续扩采时遇到限制：%v", low, limitCause))
+	return best, nil
+}

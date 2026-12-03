@@ -17,9 +17,10 @@ const fuelQuantCacheSize = 16
 
 // fuelQuantifier 职责：复用同一用户目标、设备、配方及解锁条件下的只读结果；使用：每轮串行分工；边界：改量化配置须另建实例。
 type fuelQuantifier struct {
-	request quant.Request
-	entries map[string]fuelQuantResult
-	order   []string
+	request     quant.Request
+	ratedBlocks bool
+	entries     map[string]fuelQuantResult
+	order       []string
 }
 
 // fuelQuantResult 职责：保留矿源核查和施工分工各自使用的量化视图；使用：按顺序传入原调用点；边界：两份结果均只读。
@@ -62,7 +63,7 @@ func (f *fuelQuantifier) resolve(ctx context.Context, needs []quant.ItemRate, re
 	if cached {
 		return entry.split, nil
 	}
-	split, err := SplitProductions(ctx, entry.unsplit, 32)
+	split, err := splitFactoryProductions(ctx, entry.unsplit, f.ratedBlocks)
 	if err != nil {
 		return quant.Result{}, err
 	}

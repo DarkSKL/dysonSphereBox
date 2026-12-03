@@ -159,6 +159,32 @@ func photonPrecondition(req Request, base quant.Result) (string, string) {
 
 // evaluateEnergy 职责：让发电的燃料生产与新增采矿也进入负荷；使用：分工候选；边界：不把燃料辅助目标作为用户交付。
 func (fuel *fuelQuantifier) evaluateEnergy(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
+	if !policy.retainedWorksites {
+		req.retainedMiningCapacity = nil
+	}
+	if len(policy.initialFuel) > 0 && req.EnableFuel && req.EnablePower {
+		warm := req
+		warm.energySupply = policy.initialFuel
+		// 供应项与真正加入量化的辅助目标须一致。重算矿源、运输、电耗和机组消耗，收敛后才返回。
+		seed, err := fuel.resolve(ctx, warm.energySupply, func(unsplit quant.Result) error {
+			_, _, err := resolveCandidateResources(ctx, warm, world, unsplit, planets, ids, len(ids), progress)
+			return err
+		})
+		if err == nil {
+			trial := fuel.evaluateEnergyFromBase(ctx, warm, seed, world, planets, ids, buildable, profile, policy, progress)
+			if trial.Status == "ready" || trial.Status == "conditional" || ctx.Err() != nil {
+				return trial
+			}
+		}
+	}
+	return fuel.evaluateEnergyFromBase(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+}
+
+// evaluateEnergyFromBase 从与辅助目标一致的量化结果结清本档合同，初值失败时由调用方恢复用户原始目标。
+func (fuel *fuelQuantifier) evaluateEnergyFromBase(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
+	if len(policy.preferredAutoPower) > 0 {
+		req.settledAutoPower = policy.preferredAutoPower
+	}
 	if req.EnablePower && req.EnableFuel && req.ConstructionDroneCargo > 0 &&
 		req.ConstructionBeltLevel > 0 && len(buildable) > 1 && base.MachineCount >= 32*16 {
 		forecast := policy
@@ -525,7 +551,7 @@ func (c *candidate) availableFuelRaw(item int, catalog *facts.Catalog) (availabl
 			if resource.ItemID != item {
 				continue
 			}
-			capacity, unit, facility := resourceCapacity(c.req, resource, math.MaxFloat64)
+			capacity, unit, facility := siteResourceCapacity(c.req, id, resource, math.MaxFloat64)
 			if limit, known := c.sourceLimits[resourceSite{planetID: id, itemID: item}]; known {
 				capacity = min(capacity, limit)
 			}
@@ -652,6 +678,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 	best, cost := PowerSource{}, math.Inf(1)
 	bestPhotons := math.Inf(1)
 	var bestReserved map[int]float64
+	var gridErr error
 	for _, id := range allowed {
 		if id == 2206 || id == 2209 {
 			continue
@@ -659,6 +686,11 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 		choice.FacilityID, choice.FuelItemID = id, 0
 		source, err := c.sourceFor(site, choice, mw, catalog)
 		if err != nil {
+			continue
+		}
+		source = c.sourceWithRetainedMargin(site, choice, mw, catalog, source)
+		if upper, known := PowerGridCapacityUpperBound(id); known && source.Count > upper {
+			gridErr = fmt.Errorf("星球 %d 的电源 %d 需 %d 台，固定选址格网最多允许 %d 台", site.planet.ID, id, source.Count, upper)
 			continue
 		}
 		if placed, known := c.powerSiteLimits[resourceSite{planetID: site.planet.ID, itemID: id}]; known && source.Count > placed {
@@ -687,6 +719,9 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 		}
 	}
 	if best.Count == 0 {
+		if gridErr != nil {
+			return best, gridErr
+		}
 		return best, fmt.Errorf("允许的电源缺少燃料或戴森球供给，或燃料制造耗电不低于发电，请调整电源与供给条件")
 	}
 	if c.req.cyclePlants != nil {

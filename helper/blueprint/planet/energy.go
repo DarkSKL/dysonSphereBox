@@ -148,6 +148,7 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	firstCandidate, previousBatch := 0, 0
 	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
+	spacing := newEnergySpacing(req, input, facility)
 	next := nextObjectIndex(req.Objects)
 	for unit := 0; unit < count; {
 		batch := 1
@@ -164,7 +165,7 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 		}
 		candidate := 0
 		placed := false
-		for y := 0; y <= 210 && !placed; y += 10 {
+		for y := 0; y <= industryplan.PowerGridLatitudeLimit && !placed; y += industryplan.PowerGridLatitudeStride {
 			for _, sign := range []int{1, -1} {
 				if y == 0 && sign < 0 {
 					continue
@@ -172,7 +173,7 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 				lat := float64(float32(y*sign) * float32(latitudeStep))
 				step, _ := geometry.PasteLongitudeStep32(geometry.Radians(lat), geometry.Vanilla200)
 				width := int(math.Round(2 * math.Pi / float64(step)))
-				for x := 0; x < width && !placed; x += 5 {
+				for x := 0; x < width && !placed; x += industryplan.PowerGridLongitudeStride {
 					candidate++
 					if candidate <= firstCandidate {
 						continue
@@ -203,30 +204,9 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 					} else if req.terrainConflict(objects, catalog) {
 						continue
 					}
-					if facility == 2203 || facility == 2213 {
+					if spacing != nil {
 						center, _ := world(p)
-						tooClose := false
-						minimum := 10.5
-						if facility == 2213 {
-							minimum = 12
-						}
-						for _, old := range req.Objects {
-							if old.Building.ItemID != int16(facility) {
-								continue
-							}
-							q, _ := world(old.First)
-							if math.Hypot(math.Hypot(float64(center.X-q.X), float64(center.Y-q.Y)), float64(center.Z-q.Z)) < minimum {
-								tooClose = true
-								break
-							}
-						}
-						for _, old := range input.Resources.Buildings {
-							if old.ItemID == int64(facility) && math.Hypot(math.Hypot(float64(center.X)-old.Position.X, float64(center.Y)-old.Position.Y), float64(center.Z)-old.Position.Z) < minimum {
-								tooClose = true
-								break
-							}
-						}
-						if tooClose {
+						if !spacing.accept(center) {
 							continue
 						}
 					}

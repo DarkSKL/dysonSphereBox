@@ -7,7 +7,11 @@ import (
 
 // Request 职责：定义全新产线与全球规划设置；使用：调用 Plan；边界：固定量化配方与设备。
 type Request struct {
-	energySupply []quant.ItemRate
+	// retainedMiningCapacity 仅在同一快照的获选分工中承认此前实装矿口的下界。
+	retainedMiningCapacity map[resourceSite]float64
+	// autoExpansionCenter 保留首轮自动选址的语义。扩产锁定同一交付中心时，制造仍可在获选旱星间分担。
+	autoExpansionCenter bool
+	energySupply        []quant.ItemRate
 	// preferLowPhotonPower 只在外供光子超额时优先比较耗光子更少的自动电源。
 	preferLowPhotonPower bool
 	// 原炼油配方施工后备只运行一次，避免联产或裂解失败后再次选择同一配方。
@@ -212,11 +216,13 @@ type PowerPlan struct {
 
 // PlanetActual 职责：回传蓝图可验证吞吐与缓存；使用：规划终检；边界：只填实际支持的角色。
 type PlanetActual struct {
-	Fleet    []FleetStation `json:"fleet,omitempty"`
-	Ports    []Port         `json:"ports"`
-	Warnings []string       `json:"warnings"`
-	Artifact any            `json:"-"`
-	Power    *PowerPlan     `json:"power,omitempty"`
+	// ConnectedMining 记录施工实体接入物流塔的固矿额定速率，仅为下一档试算选起点。
+	ConnectedMining map[int]float64 `json:"-"`
+	Fleet           []FleetStation  `json:"fleet,omitempty"`
+	Ports           []Port          `json:"ports"`
+	Warnings        []string        `json:"warnings"`
+	Artifact        any             `json:"-"`
+	Power           *PowerPlan      `json:"power,omitempty"`
 }
 
 // Validator 职责：在父任务下生成和复核一颗星球；使用：Plan；边界：取消随父任务传播。
@@ -306,6 +312,8 @@ type ResourceGap struct {
 
 // Result 职责：返回完整全局路线与经核对的星球切片；使用：规划调用方；边界：带前提的交付必须显示条件。
 type Result struct {
+	miningSnapshotID  string
+	expansionSeed     *assignment
 	postPowerShipping map[int64]float64
 	settledAutoPower  map[int64]int
 	AchievedTargets   []quant.Target `json:"achievedTargets"`
