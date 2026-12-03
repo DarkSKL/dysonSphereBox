@@ -4362,6 +4362,190 @@ export namespace factorycontract {
 		    return a;
 		}
 	}
+	export class WorkspaceCodeDecodeRequest {
+	    code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeDecodeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	    }
+	}
+	export class WorkspaceCodeDecodeResult {
+	    name: string;
+	    request: quant.Request;
+	    plan: quant.Result;
+	    setting: build.Setting;
+	    surfaceLayout?: build.SurfaceLayout;
+	    mode: number;
+	    density: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeDecodeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.request = this.convertValues(source["request"], quant.Request);
+	        this.plan = this.convertValues(source["plan"], quant.Result);
+	        this.setting = this.convertValues(source["setting"], build.Setting);
+	        this.surfaceLayout = this.convertValues(source["surfaceLayout"], build.SurfaceLayout);
+	        this.mode = source["mode"];
+	        this.density = source["density"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class WorkspaceCodeDecodeResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data?: WorkspaceCodeDecodeResult;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeDecodeResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], WorkspaceCodeDecodeResult);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class WorkspaceCodeEncodeRequest {
+	    name?: string;
+	    request: quant.Request;
+	    setting: build.Setting;
+	    surfaceLayout?: build.SurfaceLayout;
+	    mode: number;
+	    density: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeEncodeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.request = this.convertValues(source["request"], quant.Request);
+	        this.setting = this.convertValues(source["setting"], build.Setting);
+	        this.surfaceLayout = this.convertValues(source["surfaceLayout"], build.SurfaceLayout);
+	        this.mode = source["mode"];
+	        this.density = source["density"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class WorkspaceCodeEncodeResult {
+	    code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeEncodeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	    }
+	}
+	export class WorkspaceCodeEncodeResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data?: WorkspaceCodeEncodeResult;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceCodeEncodeResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], WorkspaceCodeEncodeResult);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class WorkspaceRequest {
 	    density: string;
 	    densityProfileVersion: string;

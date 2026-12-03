@@ -3,62 +3,36 @@ import {Copy, ExternalLink} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {onMounted} from 'vue'
 import {BrowserOpenURL, ClipboardSetText} from '../../../wailsjs/runtime/runtime'
+import AboutCreditsBands from '../../components/system/about/credits-bands.vue'
+import AboutCrewRoster from '../../components/system/about/crew-roster.vue'
+import AboutVoyageLog from '../../components/system/about/voyage-log.vue'
 import {useAppVersion} from '../../composables/useAppVersion'
+import {usePageAnimations} from '../../composables/usePageAnimations'
+import {useThemeMode} from '../../composables/useThemeMode'
+import {ABOUT_CONTACTS, ABOUT_DISCLAIMER, ABOUT_PROJECT_LINKS} from '../../data/about-dossier'
+import type {AboutContactItem} from '../../types/about'
 
 definePage({ meta: { layout: 'main', title: '关于我们' } })
 
-interface AboutLink {
-  readonly label: string
-  readonly url: string
-}
-
-interface AboutContact {
-  readonly label: string
-  readonly value: string
-}
-
-interface AboutCredit {
-  readonly role: string
-  readonly names: string
-  readonly url?: string
-}
-
-const PROJECT_URL = 'https://gitee.com/Dark-Skl/dyson-sphere-box'
-
-const projectLinks: readonly AboutLink[] = [
-  {label: '项目主页', url: PROJECT_URL},
-  {label: 'Gitee Issues', url: `${PROJECT_URL}/issues`},
-]
-
-const contacts: readonly AboutContact[] = [
-  {label: '微信号', value: 'DarkSKL'},
-  {label: 'QQ 群', value: '779182569'},
-]
-
-const credits: readonly AboutCredit[] = [
-  {role: '模组社区', names: 'Thunderstore', url: 'https://thunderstore.io/c/dyson-sphere-program/'},
-  {role: '联机框架', names: 'Nebula Multiplayer 团队', url: 'https://github.com/NebulaModTeam/nebula'},
-  {role: '模组框架', names: 'BepInEx 项目', url: 'https://github.com/BepInEx/BepInEx'},
-  {role: '模组作者', names: 'AssemblerUI、BottleneckUI、DSPCalculator、FactoryLocator、CAAP_N'},
-  {role: '蓝图生成器', names: 'B站 UP：神不在的黄昏'},
-  {role: '蓝图预览器', names: '志同道合'},
-]
-
+// =============== 版本与偏好状态 ===============
+// 说明：读取构建版本、主题模式与页面动画偏好；本页不主动触发远端更新检查。
 const message = useMessage()
 const {appVersion, loadAppVersion} = useAppVersion()
+const {pageAnimationsEnabled} = usePageAnimations()
+const {isDarkMode} = useThemeMode()
 
 onMounted(() => {
   void loadAppVersion()
 })
 
-// =============== 外链与复制 ===============
-// 说明：外链交给系统浏览器打开；联系方式复制到剪贴板，便于粘贴到微信/QQ 搜索。
-// 边界：复制失败只提示，不影响页面其它内容。
+// =============== 外链与剪贴板交互 ===============
+// 说明：公开项目与致谢外链交给系统浏览器打开；微信号与 QQ 群号一键复制到剪贴板。
+// 边界：复制失败时仅弹出错误提示，不影响页面其余区域浏览。
 const openUrl = (url: string): void => {
   BrowserOpenURL(url)
 }
 
-const copyContact = async (contact: AboutContact): Promise<void> => {
+const copyContact = async (contact: AboutContactItem): Promise<void> => {
   try {
     await ClipboardSetText(contact.value)
     message.success(`已复制${contact.label}`)
@@ -69,161 +43,113 @@ const copyContact = async (contact: AboutContact): Promise<void> => {
 </script>
 
 <template>
-  <!-- ~ 关于我们页面 -->
-  <!-- * 说明：展示应用版本、开发者、项目主页与反馈入口、联系方式、鸣谢与免责声明 -->
-  <!-- * 交互：链接通过系统浏览器打开；联系方式可一键复制 -->
-  <!-- * 依赖：依赖 useAppVersion 读取构建版本，依赖 Wails BrowserOpenURL / ClipboardSetText 运行时 -->
-  <!-- * 边界：页面只展示静态信息，不触发更新检查；检查更新入口在全局设置页 -->
-  <section class="about-page" aria-labelledby="about-title">
-    <h1 id="about-title" class="about-title">关于我们</h1>
-    <dl class="about-list">
-      <div class="about-row">
-        <dt>版本</dt>
-        <dd class="about-mono">{{ appVersion }}</dd>
-      </div>
-      <div class="about-row">
-        <dt>开发者</dt>
-        <dd>DarkSKL、白雨雨</dd>
-      </div>
-      <div class="about-row">
-        <dt>项目主页与反馈</dt>
-        <dd class="about-actions">
-          <n-button v-for="link in projectLinks" :key="link.url" text @click="openUrl(link.url)">
+  <!-- ~ 关于我们工程档案页 -->
+  <!-- * 说明：承接主壳顶栏「DSBOX / 关于我们」，按「乘员名册 → 致谢频段 → 航迹记录 → 通讯与免责」顺序排布 -->
+  <!-- * 交互：资质徽章与航迹节点支持点击/键盘切换详情；外链由系统浏览器打开；联系方式支持一键复制 -->
+  <!-- * 依赖：依赖 useAppVersion、usePageAnimations、useThemeMode 与 Wails 运行时桥接 -->
+  <!-- * 边界：不主动触发更新检查；日夜色彩完全继承全局 --ds-* 语义变量，所有样式严格收敛在 scoped 作用域内 -->
+  <section class="about-page" :class="{ 'is-dark': isDarkMode }" aria-label="关于我们">
+    <AboutCrewRoster :animations-enabled="pageAnimationsEnabled" />
+
+    <AboutCreditsBands class="about-block" @open-url="openUrl" />
+
+    <AboutVoyageLog class="about-block" />
+
+    <!-- ~ 通讯、仓库与免责声明 -->
+    <!-- * 说明：底部集中承载项目主页/反馈外链、微信与 QQ 群一键复制、当前版本号及免责声明 -->
+    <!-- * 交互：点击外链唤起系统浏览器；点击联系方式立即写入系统剪贴板并给出轻提示 -->
+    <!-- * 依赖：依赖 ABOUT_PROJECT_LINKS、ABOUT_CONTACTS、ABOUT_DISCLAIMER 与 appVersion -->
+    <!-- * 边界：窄窗口下按钮自动折行，免责声明完整展示不截断 -->
+    <footer class="about-comms" aria-label="项目链接、联系方式与免责声明">
+      <div class="about-comms-bar">
+        <div class="about-comms-actions">
+          <n-button
+            v-for="link in ABOUT_PROJECT_LINKS"
+            :key="link.url"
+            size="small"
+            @click="openUrl(link.url)"
+          >
             <template #icon>
-              <ExternalLink :size="14" :stroke-width="1.8" />
+              <ExternalLink :size="13" :stroke-width="1.8" />
             </template>
             {{ link.label }}
           </n-button>
-        </dd>
-      </div>
-      <div class="about-row">
-        <dt>联系方式</dt>
-        <dd class="about-actions">
           <n-button
-            v-for="contact in contacts"
+            v-for="contact in ABOUT_CONTACTS"
             :key="contact.label"
-            text
+            size="small"
             :aria-label="`复制${contact.label} ${contact.value}`"
             @click="copyContact(contact)"
           >
             <template #icon>
-              <Copy :size="14" :stroke-width="1.8" />
+              <Copy :size="13" :stroke-width="1.8" />
             </template>
-            {{ contact.label }}：<span class="about-mono">{{ contact.value }}</span>
+            {{ contact.label }} <span class="about-contact-val type-mono">{{ contact.value }}</span>
           </n-button>
-        </dd>
-      </div>
-    </dl>
-
-    <!-- ~ 鸣谢 -->
-    <!-- * 说明：按角色列出依赖的社区、框架与作者；有公开主页的条目可点击打开 -->
-    <section class="about-section" aria-labelledby="about-credits-title">
-      <h2 id="about-credits-title" class="about-section-title">鸣谢</h2>
-      <dl class="about-list">
-        <div v-for="credit in credits" :key="credit.role" class="about-row">
-          <dt>{{ credit.role }}</dt>
-          <dd>
-            <n-button v-if="credit.url" text @click="openUrl(credit.url)">
-              {{ credit.names }}
-              <template #icon>
-                <ExternalLink :size="14" :stroke-width="1.8" />
-              </template>
-            </n-button>
-            <template v-else>{{ credit.names }}</template>
-          </dd>
         </div>
-      </dl>
-    </section>
-
-    <!-- ~ 免责声明 -->
-    <section class="about-section" aria-labelledby="about-disclaimer-title">
-      <h2 id="about-disclaimer-title" class="about-section-title">免责声明</h2>
-      <p class="about-disclaimer">本工具仅提供模组安装便利，模组版权归原作者所有。使用模组可能影响游戏稳定性，请自行承担风险。</p>
-    </section>
+        <span class="about-version type-mono">{{ appVersion }}</span>
+      </div>
+      <p class="about-disclaimer">{{ ABOUT_DISCLAIMER }}</p>
+    </footer>
   </section>
 </template>
 
 <style scoped lang="scss">
-// 内容区宽于 --ds-page-max-width 时水平居中，与全局设置页保持相同的页面边界
+// 内容区宽于 --ds-page-max-width 时水平居中，与全局设置页保持相同的页面边界。
+// 衍生局部变量全部通过 color-mix 基于 --ds-* 全局语义色实时混色，自动兼容日夜主题。
 .about-page {
+  --about-panel-bg: color-mix(in srgb, var(--ds-bg-panel) 66%, transparent);
+  --about-ink-soft: color-mix(in srgb, var(--ds-brand) 6.5%, transparent);
+  --about-ink-faint: color-mix(in srgb, var(--ds-brand) 20%, transparent);
+  --about-gold-soft: color-mix(in srgb, var(--ds-featured-accent) 9.5%, transparent);
+
   width: 100%;
   max-width: var(--ds-page-max-width);
   margin-inline: auto;
   padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
 }
 
-.about-title {
-  margin: 0 0 20px;
-  color: var(--ds-text-primary);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.3;
+.about-page.is-dark {
+  --about-panel-bg: color-mix(in srgb, var(--ds-bg-panel) 54%, transparent);
 }
 
-.about-section {
-  margin-top: 32px;
+.about-block {
+  margin-top: 34px;
 }
 
-.about-section-title {
-  margin: 0 0 8px;
-  color: var(--ds-text-primary);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.about-list {
-  margin: 0;
+.about-comms {
+  margin-top: 28px;
+  padding-top: 16px;
   border-top: 1px solid var(--ds-border-subtle);
 }
 
-.about-row {
-  display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
-  align-items: center;
-  gap: 16px;
-  min-height: 44px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-
-  dt {
-    color: var(--ds-text-muted);
-    font-size: 12px;
-  }
-
-  dd {
-    margin: 0;
-    color: var(--ds-text-primary);
-    font-size: 13px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-}
-
-.about-actions {
+.about-comms-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
 }
 
-.about-mono {
-  font-family: var(--ds-font-mono);
+.about-comms-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.about-contact-val {
+  margin-left: 4px;
+}
+
+.about-version {
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
 }
 
 .about-disclaimer {
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-secondary);
-  font-size: 12px;
+  margin: 12px 0 0;
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
   line-height: 1.7;
-}
-
-@media (max-width: 560px) {
-  .about-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
 }
 </style>

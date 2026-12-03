@@ -95,18 +95,19 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 	if b.setting.EnableIntermediateBuffer {
 		b.denseSpatial, b.connectedGlobalPower = true, true
 	}
-	if b.connectedGlobalPower {
-		originalPower := b.setting.NeedPower
-		disabled := false
-		b.setting.NeedPower = &disabled
-		defer func() { b.setting.NeedPower = originalPower }()
-	}
 	rows, err := b.planTransportRows(ctx, req, dataset)
 	if err != nil {
 		return err
 	}
 	if len(byproductPriorityGroups(b.transportRoutes)) > 0 {
 		b.denseSpatial, b.connectedGlobalPower = true, true
+	}
+	// 行规划可能把候选切换到全局补电。先确定策略，再关闭装配阶段的固定塔位，把选址交给全局供电流程。
+	if b.connectedGlobalPower {
+		originalPower := b.setting.NeedPower
+		disabled := false
+		b.setting.NeedPower = &disabled
+		defer func() { b.setting.NeedPower = originalPower }()
 	}
 	branchRoutes, flatRows := b.branchDirectCandidates()
 	x, y, columnWidth := 0., 0., 0.

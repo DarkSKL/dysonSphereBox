@@ -9,6 +9,23 @@ import (
 	"strings"
 )
 
+// NormalizeRecipeScheme 校验一条配方的设施与喷涂选择；分享时也校验未启用的配方，不改变原始覆盖项。
+func NormalizeRecipeScheme(r Recipe, rs RecipeScheme) (RecipeScheme, error) {
+	if r.Proliferator == 8 && rs.ProductionMode == 0 {
+		rs.ProductionMode = 4
+	}
+	if rs.ProductionMode > 0 && rs.IncreasePoints == 0 {
+		rs.IncreasePoints = 4
+	}
+	if rs.Building < 0 || rs.Building >= len(r.Factories) || rs.ProductionMode < 0 || rs.ProductionMode > 4 || rs.IncreasePoints < 0 || rs.IncreasePoints > 4 {
+		return rs, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 的设施或喷涂配置无效", r.ID))
+	}
+	if rs.ProductionMode > 0 && r.Proliferator&(1<<uint(rs.ProductionMode-1)) == 0 {
+		return rs, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 不支持所选增产模式", r.ID))
+	}
+	return rs, nil
+}
+
 // recipeFact 职责：承载一条具体配方在指定设备与喷涂配置下的无损精确事实；使用：配方级 LP 建列、产线构造与能力复核；边界：只在单次求解或复核内使用。
 type recipeFact struct {
 	// recipeIndex 职责：保存过滤后数据集中的配方索引；使用：SchemeForRecipe 映射与稳定排序；边界：范围 [0, len(d.Recipes))。
@@ -56,18 +73,9 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		return nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("配方索引 %d 不存在", recipeIndex))
 	}
 	r := d.Recipes[recipeIndex]
-	rs := rawScheme
-	if r.Proliferator == 8 && rs.ProductionMode == 0 {
-		rs.ProductionMode = 4
-	}
-	if rs.ProductionMode > 0 && rs.IncreasePoints == 0 {
-		rs.IncreasePoints = 4
-	}
-	if rs.Building < 0 || rs.Building >= len(r.Factories) || rs.ProductionMode < 0 || rs.ProductionMode > 4 || rs.IncreasePoints < 0 || rs.IncreasePoints > 4 {
-		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 的设施或喷涂配置无效", r.ID))
-	}
-	if rs.ProductionMode > 0 && r.Proliferator&(1<<uint(rs.ProductionMode-1)) == 0 {
-		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 不支持所选增产模式", r.ID))
+	rs, err := NormalizeRecipeScheme(r, rawScheme)
+	if err != nil {
+		return nil, err
 	}
 	factory, ok := d.ByID[r.Factories[rs.Building]]
 	if !ok {

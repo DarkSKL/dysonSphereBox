@@ -67,20 +67,9 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 	if len(l.inputs) != len(l.recipe.Items) || len(rows) != len(l.recipe.Results) || len(l.machines) == 0 {
 		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器端口缺少配方物料带或真实机器"}
 	}
-	machineSet := make(map[*placed]bool, len(l.machines))
-	for _, machine := range l.machines {
-		machineSet[machine] = true
-	}
-	stacks := map[*placed]int{}
-	for _, machine := range l.machines {
-		root := machine
-		for steps := 0; root.input != nil && machineSet[root.input]; steps++ {
-			if steps >= len(l.machines) {
-				return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "研究站堆叠连接形成循环"}
-			}
-			root = root.input
-		}
-		stacks[root]++
+	stacks, err := l.machinePortLayers(nil)
+	if err != nil {
+		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: err.Error()}
 	}
 	inputBelts := map[*placed]int{}
 	for index, row := range l.inputs {
@@ -110,7 +99,10 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 	}
 	capacities := map[*placed][]materialRate{}
 	occupied := map[*placed]map[int8]bool{}
-	for machine := range stacks {
+	for machine, layers := range stacks {
+		if layers == 0 {
+			continue
+		}
 		capacities[machine] = make([]materialRate, len(l.inputs)+len(rows))
 		occupied[machine] = map[int8]bool{}
 	}
@@ -118,7 +110,8 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 		if arm.record.ItemID < 2011 || arm.record.ItemID > 2014 {
 			continue
 		}
-		inputMachine, outputMachine := machineSet[arm.input], machineSet[arm.output]
+		_, inputMachine := stacks[arm.input]
+		_, outputMachine := stacks[arm.output]
 		if !inputMachine && !outputMachine {
 			continue
 		}

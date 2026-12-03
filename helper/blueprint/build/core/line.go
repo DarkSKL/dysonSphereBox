@@ -395,7 +395,7 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 			remaining -= layers
 			previous := base
 			for z := 1; z < layers; z++ {
-				m := b.make(p.MachineID, base.a.x, base.a.y, float64(z)*3)
+				m := b.make(p.MachineID, base.a.x, base.a.y, float64(z)*labLayerStep)
 				m.record = base.record
 				m.densityPattern = base.densityPattern
 				m.record.Parameters = append([]int32{}, base.record.Parameters...)

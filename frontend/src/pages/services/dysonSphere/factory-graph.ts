@@ -86,10 +86,10 @@ export const relatedFlowElements = (edges: FlowLayoutEdge[], selectedNode: strin
   return {edgeIds, nodeIds}
 }
 
-const COLUMN_GAP = 308
+const COLUMN_GAP = 320
 const ROW_GAP = 28
 const PORT_HEIGHT = 22
-const NODE_BASE = {source: 82, production: 204, target: 118, leftover: 82}
+const NODE_BASE = {source: 94, production: 158, target: 112, leftover: 94}
 
 export const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
 const estimateHeight = (node: FlowLayoutNode): number => NODE_BASE[node.data.kind] + Math.max(node.data.inputs.length, node.data.outputs.length, 1) * PORT_HEIGHT

@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import {computed, defineAsyncComponent, reactive, ref, watch} from 'vue'
-import {Copy, Download, FileInput, FileJson, FolderOpen, Pause, Play, RotateCcw, Save, Sparkles} from '@lucide/vue'
+import {Copy, Download, FileInput, FolderOpen, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
 import FlowCanvas from '../../components/dysonSphere/factory/flow-canvas.vue'
 import InspectorPanel from '../../components/dysonSphere/factory/inspector-panel.vue'
+import PlanCodeModal from '../../components/dysonSphere/factory/plan-code-modal.vue'
 import {useQuantWorkspace, type FactoryPreviewApi, type PreviewState} from '../../composables/dysonSphere/useQuantWorkspace'
 import {useBlueprintPreviewFeed} from '../../composables/dysonSphere/useBlueprintPreviewFeed'
 import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
+import {isWorkspacePlanCode} from '../services/dysonSphere/factory'
 import {buildFlowGraph} from '../services/dysonSphere/factory-graph'
 
 import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
@@ -92,6 +94,11 @@ const onFile = async (event: Event): Promise<void> => {
   if (file) await w.importFile(file)
   input.value = ''
 }
+const importIsPlanCode = computed(() => isWorkspacePlanCode(w.importText))
+const submitImportText = (): void => {
+  if (importIsPlanCode.value) void w.importPlanCode(w.importText, 'import-modal')
+  else void w.loadCode(w.importText, '导入的蓝图')
+}
 
 // =============== 选中节点 ===============
 // 说明：画布与格式面板共享选中节点 ID；面板读取同一份图数据，保证数值与画布一致。
@@ -135,9 +142,9 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? '修改参数后自动计算并生成预览，点击暂停' : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
         <n-button v-if="!w.autoRun" size="small" :loading="w.solving" :disabled="w.loadingDataset || !w.detail || w.generating || w.importing" @click="w.calculate">计算</n-button>
         <span class="bar-divider" />
-        <n-button size="small" quaternary aria-label="导入反算" :title="'导入反算'" @click="w.importVisible = true"><template #icon><FileInput :size="14" /></template>导入反算</n-button>
+        <n-button size="small" quaternary aria-label="导入反算" :title="'导入蓝图反算或方案编码'" @click="w.importVisible = true"><template #icon><FileInput :size="14" /></template>导入反算</n-button>
         <n-button size="small" quaternary aria-label="蓝图库" :title="'蓝图库'" @click="w.openLibrary"><template #icon><FolderOpen :size="14" /></template>蓝图库</n-button>
-        <n-button size="small" quaternary aria-label="导出方案" :title="'导出方案'" :disabled="!w.plan || w.quantStale || w.solving || w.generating" :loading="w.saving" @click="w.exportWorkspace"><template #icon><FileJson :size="14" /></template>导出方案</n-button>
+        <n-button size="small" quaternary aria-label="导出方案" :title="'导出或导入量化方案分享编码'" :disabled="!w.hasAnyDriver || w.replay || !w.detail || w.loadingDataset || w.solving" :loading="w.planCodeEncoding" @click="w.exportWorkspace"><template #icon><Share2 :size="14" /></template>导出方案</n-button>
       </div>
     </header>
     <n-alert v-if="w.error" type="error" closable class="bench-alert" @close="w.error = null"><GenerationError :failure="w.error" /></n-alert>
@@ -207,7 +214,19 @@ const resizeByKey = (event: KeyboardEvent): void => {
     <!-- * 边界：只旁路观察事件，不影响生成、预览与任务过滤；仅在检查面板开启调试模式时挂载，关闭后记录随之清空 -->
     <div v-if="generationDebugOptions.debugMode" class="bench-timeline"><EventTimeline :feed="previewFeed" :can-generate="Boolean(w.plan && !w.quantStale && !w.solving && !w.importing)" :generating="w.generating" @generate="w.generate" /></div>
 
-    <n-modal v-model:show="w.importVisible" preset="card" title="导入蓝图并反算" class="import-modal" style="width: min(680px, 92vw)"><p class="muted">只读识别建筑和理论产出，保留原始蓝图供预览与导出。</p><n-input v-model:value="w.importText" type="textarea" :rows="9" placeholder="粘贴 BLUEPRINT: 开头的蓝图串" class="type-mono" /><div class="import-actions"><input ref="fileInput" type="file" accept=".txt,.dspbp" hidden @change="onFile" /><n-button @click="fileInput?.click()">选择文本文件</n-button><n-button type="primary" :loading="w.importing" :disabled="!w.importText.trim()" @click="w.loadCode(w.importText, '导入的蓝图')">严格解析并预览</n-button></div><n-alert v-if="w.error" type="error">{{ w.error.message }}</n-alert></n-modal>
+    <n-modal v-model:show="w.importVisible" preset="card" title="导入蓝图反算 / 方案编码" class="import-modal" style="width: min(680px, 92vw)">
+      <p class="muted">支持粘贴 <code>BLUEPRINT:</code> 蓝图串进行只读反算，或粘贴 <code>DSBPLAN:1:</code> 方案编码直接还原全部量化配置并重新求解。</p>
+      <n-input v-model:value="w.importText" type="textarea" :rows="9" placeholder="粘贴 BLUEPRINT: 蓝图串，或 DSBPLAN:1: 量化方案编码" class="type-mono" />
+      <p v-if="importIsPlanCode" class="import-detect">已识别为量化方案编码：导入后将直接还原目标、配方与布局配置并重新解析量化。</p>
+      <div class="import-actions">
+        <input ref="fileInput" type="file" accept=".txt,.dspbp" hidden @change="onFile" />
+        <n-button @click="fileInput?.click()">选择文本文件</n-button>
+        <n-button type="primary" :loading="w.importing" :disabled="!w.importText.trim()" @click="submitImportText">{{ importIsPlanCode ? '导入方案并解析量化' : '严格解析并预览' }}</n-button>
+      </div>
+      <n-alert v-if="w.error" type="error">{{ w.error.message }}</n-alert>
+    </n-modal>
+
+    <PlanCodeModal :w="w" />
   </section>
 </template>
 
@@ -269,6 +288,8 @@ const resizeByKey = (event: KeyboardEvent): void => {
 // 预览器预加载期间占用网格区域，避免流程图抢先挂载导致初始化顺序倒置。
 .preview-overlay { position: absolute; top: 10px; left: 50%; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 3px 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 12px; transform: translateX(-50%); pointer-events: none; }
 .muted { color: var(--ds-text-muted); font-size: 12px; line-height: 1.6; }
+.muted code { padding: 1px 4px; border-radius: 2px; background: var(--ds-hover-bg); color: var(--ds-text-secondary); font-family: var(--ds-font-mono); font-size: 11px; }
+.import-detect { margin: 8px 0 0; color: var(--ds-success); font-size: 12px; }
 .import-actions { display: flex; justify-content: space-between; margin: 16px 0; }
 @keyframes preview-progress-travel { from { transform: translateX(-35%) scaleX(.35); } to { transform: translateX(100%) scaleX(.35); } }
 @media (max-width: 1099px) { .bench-actions :deep(.n-button__content) { display: none; } .bench-actions :deep(.n-button__icon) { margin: 0; } }

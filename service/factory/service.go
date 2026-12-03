@@ -11,6 +11,7 @@ import (
 	contract "DysonSphereBox/helper/factory/contract"
 	"DysonSphereBox/helper/factory/progressjournal"
 	"DysonSphereBox/helper/factory/workflowjournal"
+	"DysonSphereBox/helper/factory/workspacecode"
 	"DysonSphereBox/helper/quant"
 	systemHelper "DysonSphereBox/helper/system"
 	"context"
@@ -65,9 +66,17 @@ func (s *Service) Solve(req quant.Request) contract.QuantResponse {
 		systemHelper.RecordFailure("factory", "quant", "solve", "量化求解失败", err, map[string]interface{}{"targets": len(req.Targets), "dataset": req.Dataset})
 		return contract.QuantResponse{Status: factoryHelper.Status(err)}
 	}
+	if err := s.rememberPlan(data); err != nil {
+		return contract.QuantResponse{Status: factoryHelper.Status(err)}
+	}
+	return contract.QuantResponse{Status: factoryHelper.Status(nil), Data: &data}
+}
+
+// rememberPlan 保存本机求解结果的独立副本。普通求解与分享导入均可接续生成，最多保留最近十六个方案。
+func (s *Service) rememberPlan(data quant.Result) error {
 	snapshot, err := factoryHelper.CloneQuantPlan(data)
 	if err != nil {
-		return contract.QuantResponse{Status: factoryHelper.Status(err)}
+		return err
 	}
 	s.mu.Lock()
 	if s.plans == nil {
@@ -82,7 +91,32 @@ func (s *Service) Solve(req quant.Request) contract.QuantResponse {
 		s.order = s.order[1:]
 	}
 	s.mu.Unlock()
-	return contract.QuantResponse{Status: factoryHelper.Status(nil), Data: &data}
+	return nil
+}
+
+// EncodeWorkspaceCode 复核工作区并生成紧凑分享串。使用：页面分享方案；边界：仅记录审计摘要，结果不写磁盘。
+func (s *Service) EncodeWorkspaceCode(req contract.WorkspaceCodeEncodeRequest) contract.WorkspaceCodeEncodeResponse {
+	code, err := workspacecode.Encode(context.Background(), req)
+	if err != nil {
+		systemHelper.RecordFailure("factory", "workspace", "encode", "方案分享编码失败", err, map[string]interface{}{"targets": len(req.Request.Targets)})
+		return contract.WorkspaceCodeEncodeResponse{Status: factoryHelper.Status(err)}
+	}
+	factoryHelper.RecordWorkspaceCode("encode", len(code))
+	return contract.WorkspaceCodeEncodeResponse{Status: factoryHelper.Status(nil), Data: &contract.WorkspaceCodeEncodeResult{Code: code}}
+}
+
+// DecodeWorkspaceCode 校验分享串并恢复已求解的工作区。使用：页面导入方案；边界：只有完整通过检验的计划进入可信快照缓存。
+func (s *Service) DecodeWorkspaceCode(req contract.WorkspaceCodeDecodeRequest) contract.WorkspaceCodeDecodeResponse {
+	data, err := workspacecode.Decode(context.Background(), req.Code)
+	if err == nil {
+		err = s.rememberPlan(data.Plan)
+	}
+	if err != nil {
+		systemHelper.RecordFailure("factory", "workspace", "decode", "方案分享导入失败", err, map[string]interface{}{"length": len(req.Code)})
+		return contract.WorkspaceCodeDecodeResponse{Status: factoryHelper.Status(err)}
+	}
+	factoryHelper.RecordWorkspaceCode("decode", len(req.Code))
+	return contract.WorkspaceCodeDecodeResponse{Status: factoryHelper.Status(nil), Data: data}
 }
 
 // Decode 职责：严格解析蓝图；使用：导入/诊断；边界：缺省校验 MD5F，忽略校验必须显式选择。

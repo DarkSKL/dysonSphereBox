@@ -7,6 +7,9 @@ import (
 	"reflect"
 )
 
+// NormalizeSettings 返回与求解器一致的量化设置；方案分享用它比较输入增量，不改写原请求。
+func NormalizeSettings(s Settings) (Settings, error) { return normalizeSettings(s) }
+
 // normalizeSettings 职责：补齐参考默认值并校验原版倍率边界；使用：构图与能力复核前；边界：显式无效值或非 1 的 AccRate/IncRate 直接报错，不更改系统配置。
 func normalizeSettings(s Settings) (Settings, error) {
 	if s.AccRate != 0 && s.AccRate != 1 {

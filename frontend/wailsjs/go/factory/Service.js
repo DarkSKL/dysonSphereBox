@@ -6,6 +6,10 @@ export function Decode(arg1) {
   return window['go']['factory']['Service']['Decode'](arg1);
 }
 
+export function DecodeWorkspaceCode(arg1) {
+  return window['go']['factory']['Service']['DecodeWorkspaceCode'](arg1);
+}
+
 export function DescribeDataset(arg1) {
   return window['go']['factory']['Service']['DescribeDataset'](arg1);
 }
@@ -16,6 +20,10 @@ export function DescribeWorkflow() {
 
 export function Encode(arg1) {
   return window['go']['factory']['Service']['Encode'](arg1);
+}
+
+export function EncodeWorkspaceCode(arg1) {
+  return window['go']['factory']['Service']['EncodeWorkspaceCode'](arg1);
 }
 
 export function ExportBlueprint(arg1, arg2) {

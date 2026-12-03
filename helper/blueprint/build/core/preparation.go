@@ -14,6 +14,9 @@ import (
 	"DysonSphereBox/utils/exact"
 )
 
+// NormalizeSetting 让方案分享与生成入口共用设备默认值、等级限制和额定带宽；仅校验配置，不执行布局。
+func NormalizeSetting(s Setting) (Setting, error) { return normalizeSetting(s) }
+
 // normalizeSetting 职责：补齐参考默认值并限制生成规模；使用：布局前；边界：不截断请求机器总数。
 func normalizeSetting(s Setting) (Setting, error) {
 	defaults := Setting{MaxMachineInALine: 15, BeltLv: 1, InserterLv: 1, MaxLays: 3, SmelterMaxCount: 15, WorkbenchMaxCount: 15, RefineryMaxCount: 15, ChemicalMaxCount: 15, ColliderMaxCount: 15, MatrixMaxCount: 999, MergeType: 2, BlockWidthLimit: 50, LocalStationHitRadius: 7}

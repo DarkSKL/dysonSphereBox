@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AlertTriangle, ArrowRight, ArrowRightLeft, Factory, Lock, PackageOpen, Plus, Settings2, Trash2, Unlock, X} from '@lucide/vue'
+import {ArrowRight, ArrowRightLeft, Factory, Lock, PackageOpen, Plus, Settings2, Trash2, Unlock, X} from '@lucide/vue'
 import {computed} from 'vue'
 import {sprayTiers, type QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {exactSelfRecycleRates, exactToInputText, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
@@ -300,14 +300,6 @@ const importedRows = computed(() => {
           </div>
         </template>
 
-        <!-- 求解提醒（含自循环冷启动种子提示与持续过剩提示） -->
-        <template v-if="w.warnings.length">
-          <h3><AlertTriangle :size="13" />求解提醒<span class="count">{{ w.warnings.length }}</span></h3>
-          <div class="warning-list">
-            <p v-for="(msg, idx) in w.warnings" :key="idx" class="warning-item">{{ msg }}</p>
-          </div>
-        </template>
-
         <h3 v-if="!w.automaticSurface">计算</h3>
         <div v-if="!w.automaticSurface" class="field-row">
           <label class="field">小数位<n-input-number v-model:value="w.fixedNum" size="small" :min="0" :max="8" :precision="0" /></label>
@@ -480,8 +472,6 @@ button.list-row:hover, .list-row.is-active { background: var(--ds-hover-bg); col
 .mini-mode { margin-left: auto; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 5px; height: 17px; background: var(--ds-hover-bg); color: var(--ds-brand); font-size: 10px; font-weight: 500; cursor: pointer; }
 .mini-mode:hover { border-color: var(--ds-brand); }
 .mini-draft { margin-left: auto; font-style: normal; color: var(--ds-brand); font-size: 10px; font-weight: 400; }
-.warning-list { display: flex; flex-direction: column; gap: 4px; }
-.warning-item { margin: 0; border-left: 2px solid var(--ds-warning); border-radius: 0 2px 2px 0; padding: 5px 7px; background: color-mix(in srgb, var(--ds-warning) 9%, var(--ds-bg-panel-elevated)); color: var(--ds-text-secondary); font-size: 11px; line-height: 1.5; }
 .icon-button { display: inline-flex; width: 22px; height: 22px; flex: 0 0 auto; align-items: center; justify-content: center; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-muted); cursor: pointer; }
 .icon-button:hover:not(:disabled) { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
 .icon-button:disabled { cursor: not-allowed; opacity: .4; }

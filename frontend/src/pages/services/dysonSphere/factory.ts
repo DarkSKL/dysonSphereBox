@@ -1,4 +1,4 @@
-import {Decode, DescribeDataset, Encode, ExportBlueprint, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
+import {Decode, DecodeWorkspaceCode, DescribeDataset, Encode, EncodeWorkspaceCode, ExportBlueprint, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
 import {blueprint, build, factorycontract, quant} from '../../../../wailsjs/go/models'
 import type {FactoryGenerationProgress} from '../../../types/factory-progress'
 import {observeFactoryGeneration} from './factory-progress'
@@ -82,5 +82,15 @@ export const renameFactoryBlueprint = async (code: string, name: string): Promis
   document.name = name
   return encodeFactoryBlueprint(document)
 }
+export const WORKSPACE_CODE_PREFIX = 'DSBPLAN:'
+export const isWorkspacePlanCode = (text: string): boolean => text.replace(/^\uFEFF/, '').trimStart().startsWith(WORKSPACE_CODE_PREFIX)
 export const exportFactoryBlueprint = async (name: string, code: string): Promise<string> => { ready(); return ExportBlueprint(name, code) }
 export const exportFactoryWorkspace = async (request: factorycontract.WorkspaceRequest): Promise<string> => { ready(); return ExportWorkspace(request) }
+export const encodeFactoryWorkspaceCode = async (request: factorycontract.WorkspaceCodeEncodeRequest): Promise<factorycontract.WorkspaceCodeEncodeResult> => {
+  ready()
+  return unwrap(await EncodeWorkspaceCode(request))
+}
+export const decodeFactoryWorkspaceCode = async (code: string): Promise<factorycontract.WorkspaceCodeDecodeResult> => {
+  ready()
+  return unwrap(await DecodeWorkspaceCode(new factorycontract.WorkspaceCodeDecodeRequest({code})))
+}

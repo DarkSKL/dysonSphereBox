@@ -126,6 +126,66 @@ type WorkspaceRequest struct {
 	Mode int `json:"mode"`
 }
 
+// WorkspaceCodeEncodeRequest 提供工作台可重算的输入；分享时只编码这些字段中的非默认配置。
+type WorkspaceCodeEncodeRequest struct {
+	// Name 为用户自定义名称，空值由界面按目标生成。
+	Name string `json:"name,omitempty"`
+	// Request 保存完整输入，包含精确速率、配方选择和额外驱动。
+	Request quant.Request `json:"request"`
+	// Setting 保存生成设备和布局选项。
+	Setting build.Setting `json:"setting"`
+	// SurfaceLayout 保存球面或平面选区。
+	SurfaceLayout *build.SurfaceLayout `json:"surfaceLayout,omitempty"`
+	// Mode 选择四种公开物流模式之一。
+	Mode int `json:"mode"`
+	// Density 选择普通或超密度布局。
+	Density string `json:"density"`
+}
+
+// WorkspaceCodeEncodeResult 仅返回可分享的方案串，用于复制操作。
+type WorkspaceCodeEncodeResult struct {
+	// Code 是带版本和校验和的方案编码。
+	Code string `json:"code"`
+}
+
+// WorkspaceCodeEncodeResponse 通过状态与可选结果隔离失败的编码。
+type WorkspaceCodeEncodeResponse struct {
+	Status
+	// Data 在输入可解且编码成功后返回。
+	Data *WorkspaceCodeEncodeResult `json:"data"`
+}
+
+// WorkspaceCodeDecodeRequest 接收待导入的完整方案串，允许聊天软件插入空白。
+type WorkspaceCodeDecodeRequest struct {
+	// Code 是第一版方案编码，可包含复制时插入的空白。
+	Code string `json:"code"`
+}
+
+// WorkspaceCodeDecodeResult 为工作台恢复输入与布局，并提供本次重新求解的可信结果。
+type WorkspaceCodeDecodeResult struct {
+	// Name 为原方案的自定义名称，空值使用工作台自动命名。
+	Name string `json:"name"`
+	// Request 已按当前数据集还原配方索引、名称与精确速率。
+	Request quant.Request `json:"request"`
+	// Plan 由本机求解并缓存，供页面直接生成蓝图。
+	Plan quant.Result `json:"plan"`
+	// Setting 保存经生成器验证的设备等级与布局参数。
+	Setting build.Setting `json:"setting"`
+	// SurfaceLayout 保留平面或球面选区及密铺纬带。
+	SurfaceLayout *build.SurfaceLayout `json:"surfaceLayout,omitempty"`
+	// Mode 为还原后的四种公开物流模式之一。
+	Mode int `json:"mode"`
+	// Density 为普通或超密度布局。
+	Density string `json:"density"`
+}
+
+// WorkspaceCodeDecodeResponse 仅在校验、参数还原与求解全部通过后携带工作区。
+type WorkspaceCodeDecodeResponse struct {
+	Status
+	// Data 仅在完整解码和求解成功后返回。
+	Data *WorkspaceCodeDecodeResult `json:"data"`
+}
+
 // DatasetResponse 职责：返回具体类型；使用：Wails 调用；边界：失败时 data 为空，不依赖泛型。
 type DatasetResponse struct {
 	// Status 职责：响应状态；使用：前端错误分支；边界：不携带大对象。

@@ -35,8 +35,27 @@ export interface DownstreamRecipeOption {
   formulaText: string
   isMultiOutput: boolean
   isSelfLoop: boolean
+  /** 产物是否属于建筑/物流/防御设施（type 5..9），用于扩展面板将产线组件与建筑分组呈现 */
+  isBuilding: boolean
+  /** 配方全部原料项，用于底栏图文公式与补料展示 */
+  inputs: {itemId: number; name: string; count: number}[]
+  /** 配方全部产物项，用于底栏图文公式展示 */
+  outputs: {itemId: number; name: string; count: number}[]
+  /** 配方原始生产耗时（tick），用于精确估算单台满负荷速率 */
+  timeSpend: number
+  /** 配方支持的设施物品 ID 列表 */
+  factories: number[]
+  /** 配方支持的增产剂能力位掩码 */
+  proliferator: number
   /** 若扩展产物的某产物与原输入形成典型闭环/反哺，标记建议角色 */
   suggestedRole: 'forward' | 'consume' | 'cycle'
+}
+
+export interface DownstreamUnitRates {
+  factoryName: string
+  mainPerMachine: BigRat
+  consumePerMachine: BigRat
+  mainPerConsume: BigRat
 }
 
 export interface SelfRecycleEntry {
@@ -96,6 +115,12 @@ export function compareRat(a: BigRat, b: BigRat): -1 | 0 | 1 {
   const lhs = a.num * b.den
   const rhs = b.num * a.den
   return lhs < rhs ? -1 : lhs > rhs ? 1 : 0
+}
+
+/** 对正有理数执行无损向上取整，用于机器台数估算（与 Go ceilMachineCount 严格一致）。 */
+export function ceilBigRat(r: BigRat): bigint {
+  if (r.num <= 0n) return 0n
+  return (r.num + r.den - 1n) / r.den
 }
 
 export function parseExactNumber(exact: ExactNumberLike | null | undefined): BigRat | null {
@@ -446,15 +471,20 @@ export function exactSelfRecycleRates(production: quant.Production | undefined):
   return entries
 }
 
-// =============== 下游扩展配方索引 ===============
-// 说明：找出所有以 itemId 为严格净消耗原料（net[itemId] < 0）且制造设施受支持的真实配方，供右键向后扩展菜单展示。
+// =============== 下游扩展配方索引与精确预览换算 ===============
+// 说明：找出所有以 itemId 为严格净消耗原料（net[itemId] < 0）且制造设施受支持的真实配方，供画布卡片扩展面板展示。
 // 边界：例如 X 射线裂解（1 精炼油 + 2 氢 -> 3 氢 + 1 高能石墨）对氢净产出为 +1，不会误列为“消耗氢”的下游配方，但会正常列为“消耗精炼油”的下游配方。
+const BUILDING_ITEM_TYPES = new Set([5, 6, 7, 8, 9])
+
 export function downstreamRecipesFor(
   detail: factorycontract.DatasetDetail | null,
   itemId: number,
   itemName: (id: number) => string,
 ): DownstreamRecipeOption[] {
   if (!detail || itemId <= 0) return []
+  const itemTypeById = new Map<number, number>()
+  for (const item of detail.items ?? []) itemTypeById.set(item.id, item.type)
+
   const options: DownstreamRecipeOption[] = []
   detail.recipes.forEach((recipe, recipeIndex) => {
     if (recipe.type === -1 || !(recipe.factories?.length)) return
@@ -482,9 +512,12 @@ export function downstreamRecipesFor(
     if (!netResults.length) return
     // X 射线裂解（#58）同时净产氢与高能石墨，展示主产物优先取高能石墨（非自循环产物）或首个净产物。
     const preferred = netResults.find(entry => !recipe.items.includes(entry.id)) ?? netResults[0]
-    const inputsText = recipe.items.map((id, idx) => `${recipe.itemCounts[idx]}${itemName(id)}`).join(' + ')
-    const outputsText = recipe.results.map((id, idx) => `${recipe.resultCounts[idx]}${itemName(id)}`).join(' + ')
+    const inputs = recipe.items.map((id, idx) => ({itemId: id, name: itemName(id), count: recipe.itemCounts[idx] ?? 0}))
+    const outputs = recipe.results.map((id, idx) => ({itemId: id, name: itemName(id), count: recipe.resultCounts[idx] ?? 0}))
+    const inputsText = inputs.map(i => `${i.count}${i.name}`).join(' + ')
+    const outputsText = outputs.map(o => `${o.count}${o.name}`).join(' + ')
     const suggestedRole: DownstreamRecipeOption['suggestedRole'] = isSelfLoop ? 'cycle' : 'forward'
+    const mainType = itemTypeById.get(preferred.id) ?? 3
     options.push({
       recipeId: recipe.id,
       recipeIndex,
@@ -497,8 +530,115 @@ export function downstreamRecipesFor(
       formulaText: `${inputsText} → ${outputsText}`,
       isMultiOutput: recipe.results.length > 1,
       isSelfLoop,
+      isBuilding: BUILDING_ITEM_TYPES.has(mainType),
+      inputs,
+      outputs,
+      timeSpend: recipe.timeSpend,
+      factories: recipe.factories,
+      proliferator: recipe.proliferator,
       suggestedRole,
     })
   })
   return options
+}
+
+/** 计算产线主产物当前配置满负荷与期望产出之间的精确可复用余量（≤ 0 时返回 null）。 */
+export function exactSpareRate(
+  capacity: quant.ProductionCapacity | undefined,
+  expectedExact: ExactNumberLike | undefined,
+  expectedRate: number,
+  activeItemId: number,
+  mainItemId: number,
+): BigRat | null {
+  if (!capacity || activeItemId !== mainItemId) return null
+  const capRat = parseExactOrNumber(capacity.outputPerMinuteExact, capacity.outputPerMinute)
+  const expRat = parseExactOrNumber(expectedExact, expectedRate)
+  if (!capRat || !expRat) return null
+  const diff = subRat(capRat, expRat)
+  return diff.num > 0n ? diff : null
+}
+
+/** 按 Go exactEffects 规则计算喷涂档位对应的精确增产与加速倍率。 */
+function exactSprayMultipliers(mode: number, rawPoints: number, proliferatorMask: number): {produce: BigRat; speed: BigRat} {
+  const effectiveMode = proliferatorMask === 8 && mode === 0 ? 4 : mode
+  if (effectiveMode <= 0 || (proliferatorMask & (1 << (effectiveMode - 1))) === 0) {
+    return {produce: ONE_RAT, speed: ONE_RAT}
+  }
+  const points = rawPoints > 0 ? rawPoints : 4
+  const inc = points === 1 ? makeRat(9n, 8n) : makeRat(BigInt(46 + points), 40n)
+  const spd = points === 1 ? makeRat(5n, 4n) : makeRat(BigInt(4 + points), 4n)
+  if (effectiveMode === 1) return {produce: ONE_RAT, speed: spd}
+  if (effectiveMode === 2) return {produce: inc, speed: ONE_RAT}
+  if (effectiveMode === 3) return {produce: spd, speed: ONE_RAT}
+  if (effectiveMode === 4) return {produce: ONE_RAT, speed: makeRat(BigInt(points), 10n)}
+  return {produce: ONE_RAT, speed: ONE_RAT}
+}
+
+/**
+ * 以纯 BigInt 有理数估算下游配方在当前设备与喷涂配置下的单机满负荷速率与主产物/耗料比。
+ * 边界：仅用于扩展面板实时预览与“下游 1 台 / 吃满余量”无损目标速率构造，最终守恒仍由 Go 求解器裁决。
+ */
+export function estimateDownstreamUnit(
+  detail: factorycontract.DatasetDetail | null,
+  option: DownstreamRecipeOption,
+  override: {building: number; productionMode: number; increasePoints: number},
+  itemName: (id: number) => string,
+): DownstreamUnitRates | null {
+  const factoryId = option.factories[override.building] ?? option.factories[0]
+  if (!factoryId) return null
+  const factory = detail?.items?.find(item => item.id === factoryId)
+  const timeRat = parseExactOrNumber(undefined, option.timeSpend)
+  if (!timeRat || timeRat.num <= 0n) return null
+  const rawSpeed = factory?.speed && factory.speed > 0 ? factory.speed : 1
+  const speedRat = parseExactOrNumber(undefined, rawSpeed) ?? ONE_RAT
+  const {produce, speed: spraySpeed} = exactSprayMultipliers(override.productionMode, override.increasePoints, option.proliferator)
+
+  // 计算喷涂生效后单次执行的精确净消耗与主产物净产出。
+  let consumeIn = ZERO_RAT
+  let consumeOut = ZERO_RAT
+  for (const inp of option.inputs) {
+    if (inp.itemId === option.consumeItemId) {
+      const c = parseExactOrNumber(undefined, inp.count)
+      if (c) consumeIn = addRat(consumeIn, c)
+    }
+  }
+  for (const out of option.outputs) {
+    if (out.itemId === option.consumeItemId) {
+      const c = parseExactOrNumber(undefined, out.count)
+      if (c) consumeOut = addRat(consumeOut, mulRat(c, produce))
+    }
+  }
+  const consumeNet = subRat(consumeIn, consumeOut)
+  if (consumeNet.num <= 0n) return null
+
+  let mainIn = ZERO_RAT
+  let mainOut = ZERO_RAT
+  for (const inp of option.inputs) {
+    if (inp.itemId === option.mainItemId) {
+      const c = parseExactOrNumber(undefined, inp.count)
+      if (c) mainIn = addRat(mainIn, c)
+    }
+  }
+  for (const out of option.outputs) {
+    if (out.itemId === option.mainItemId) {
+      const c = parseExactOrNumber(undefined, out.count)
+      if (c) mainOut = addRat(mainOut, mulRat(c, produce))
+    }
+  }
+  const mainNet = subRat(mainOut, mainIn)
+  if (mainNet.num <= 0n) return null
+
+  const baseRuns = divRat(makeRat(3600n, 1n), timeRat)
+  if (!baseRuns) return null
+  const runsPerMin = mulRat(mulRat(baseRuns, speedRat), spraySpeed)
+  const mainPerMachine = mulRat(runsPerMin, mainNet)
+  const consumePerMachine = mulRat(runsPerMin, consumeNet)
+  const mainPerConsume = divRat(mainNet, consumeNet)
+  if (!mainPerConsume || mainPerMachine.num <= 0n || consumePerMachine.num <= 0n) return null
+  return {
+    factoryName: factory?.name ?? itemName(factoryId),
+    mainPerMachine,
+    consumePerMachine,
+    mainPerConsume,
+  }
 }

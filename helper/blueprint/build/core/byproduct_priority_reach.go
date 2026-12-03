@@ -198,7 +198,14 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		for _, p := range producer.outputForItem(key.item) {
 			track[p] = true
 		}
+		layers, err := producer.machinePortLayers(alive)
+		if err != nil {
+			return fail(err.Error())
+		}
 		for _, machine := range producer.machines {
+			if layers[machine] == 0 {
+				continue
+			}
 			found := false
 			for _, arm := range outputArms[machine] {
 				if !alive[arm.output] || !surfaceIsBelt(arm.output.record.ItemID) || !track[arm.output] {
@@ -215,8 +222,8 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 					freshSeeds = append(freshSeeds, arm.output)
 				}
 			}
-			if !alive[machine] || !found {
-				return fail("实际生产机器缺少对应物料轨的出货臂")
+			if !found {
+				return fail("生产底座缺少对应物料轨的出货臂")
 			}
 		}
 	}
@@ -332,7 +339,18 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		for _, belt := range row.line.inputs[i] {
 			track[belt] = true
 		}
+		layers, err := row.line.machinePortLayers(alive)
+		if err != nil {
+			return fail(err.Error())
+		}
 		for _, machine := range row.line.machines {
+			if claimed[machine] {
+				return fail("同一消费机器被多行重复声明")
+			}
+			claimed[machine] = true
+			if layers[machine] == 0 {
+				continue
+			}
 			found := false
 			for _, arm := range inputArms[machine] {
 				if !track[arm.input] {
@@ -346,11 +364,13 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 				}
 				found = true
 			}
-			if !alive[machine] || !found || claimed[machine] {
-				return fail("最终消费机器缺少唯一声明或对应来源的真实进料臂")
+			if !found {
+				return fail("消费底座缺少对应来源的真实进料臂")
 			}
-			claimed[machine] = true
 		}
+	}
+	if len(ordered) == 0 || len(claimed) != ordered[0].row.info.MachineCount {
+		return fail("已核验来源的消费机器数与规范计划不符")
 	}
 	if segmented && !verifyPriorityMachinePartition(ordered) {
 		return fail("明确承诺分段的候选没有兑现整机纯供与唯一临界份额")

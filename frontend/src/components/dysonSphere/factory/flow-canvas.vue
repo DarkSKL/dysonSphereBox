@@ -2,8 +2,8 @@
 import {Background} from '@vue-flow/background'
 import {useVueFlow, VueFlow, type NodeMouseEvent} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
-import {AlertTriangle, Crosshair, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Search, X} from '@lucide/vue'
-import {computed, nextTick, ref, shallowRef, watch} from 'vue'
+import {AlertTriangle, Crosshair, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Redo2, Search, Undo2, X} from '@lucide/vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {buildFlowGraph, relatedFlowElements, type FlowLayoutNode} from '../../../pages/services/dysonSphere/factory-graph'
 import {ensureFactoryIcons} from '../../../pages/services/dysonSphere/factory-icons'
@@ -50,23 +50,122 @@ const edges = computed(() => graph.value.edges.map(edge => ({
   data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
 })))
 
-// =============== 右键扩展菜单 ===============
-// 说明：右击任意卡片或点击卡片右上角「+」按钮，在画布容器内弹出下游配方扩展与锚点操作菜单。
-const contextMenu = ref<{nodeId: string; x: number; y: number; width: number; height: number} | null>(null)
+// =============== 向后扩展面板与拖线交互 ===============
+// 说明：支持点击卡片右下角「+」、右键卡片或从输出端口/「+」向右拖线松手弹出四层扩展面板，面板原点对准触发位置。
+const PANEL_W = 340
+const PANEL_H = 420
+const contextMenu = ref<{nodeId: string; itemId?: number; x: number; y: number; flipped: boolean; originY: number; width: number; height: number} | null>(null)
 const contextMenuNode = computed(() => contextMenu.value ? graph.value.nodes.find(node => node.id === contextMenu.value?.nodeId)?.data ?? null : null)
+const dragWire = ref<{path: string; badgeX: number; badgeY: number; itemName: string} | null>(null)
+let cleanupDragListeners: (() => void) | null = null
+let suppressNextNodeClick = false
+
 const closeContextMenu = (): void => { contextMenu.value = null }
-const openContextMenuAt = (nodeId: string, event: MouseEvent | TouchEvent): void => {
+
+const clampNum = (value: number, lo: number, hi: number): number => Math.min(Math.max(value, lo), Math.max(lo, hi))
+
+const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: number; y: number}}): void => {
   const rect = stageEl.value?.getBoundingClientRect()
   if (!rect) return
-  const clientX = 'clientX' in event ? event.clientX : (event.touches?.[0]?.clientX ?? rect.left + 80)
-  const clientY = 'clientY' in event ? event.clientY : (event.touches?.[0]?.clientY ?? rect.top + 80)
+  const nodeDom = stageEl.value?.querySelector<HTMLElement>(`.vue-flow__node[data-id="${CSS.escape(nodeId)}"]`)
+  const nr = nodeDom?.getBoundingClientRect()
+  let left = options?.at ? options.at.x : (nr ? nr.right - rect.left + 10 : 80)
+  let top = options?.at ? options.at.y : (nr ? nr.top - rect.top : 80)
+  let flipped = false
+  if (!options?.at && nr && left + PANEL_W > rect.width - 10) {
+    left = nr.left - rect.left - PANEL_W - 10
+    flipped = true
+  }
+  left = clampNum(left, 10, rect.width - PANEL_W - 10)
+  top = clampNum(top, 46, rect.height - PANEL_H - 10)
+  const originY = options?.at || !nr ? 16 : clampNum(nr.bottom - rect.top - 14 - top, 0, PANEL_H)
   selectedNode.value = nodeId
-  contextMenu.value = {nodeId, x: clientX - rect.left, y: clientY - rect.top, width: rect.width, height: rect.height}
+  contextMenu.value = {nodeId, itemId: options?.itemId, x: left, y: top, flipped, originY, width: rect.width, height: rect.height}
 }
+
+const openContextMenuAt = (nodeId: string, _event: MouseEvent | TouchEvent, itemId?: number): void => {
+  openExtendPanel(nodeId, {itemId})
+}
+
+const startExtendDrag = (nodeId: string, itemId: number, event: MouseEvent): void => {
+  const rect = stageEl.value?.getBoundingClientRect()
+  if (!rect) return
+  cleanupDragListeners?.()
+  const triggerEl = event.currentTarget as HTMLElement | null
+  const tr = triggerEl?.getBoundingClientRect()
+  const sx = tr ? tr.right - rect.left : event.clientX - rect.left
+  const sy = tr ? tr.top + tr.height / 2 - rect.top : event.clientY - rect.top
+  const label = props.w.itemName(itemId)
+  let moved = false
+
+  const onMove = (ev: MouseEvent): void => {
+    const cx = ev.clientX - rect.left
+    const cy = ev.clientY - rect.top
+    if (!moved && Math.hypot(cx - sx, cy - sy) > 8) {
+      moved = true
+      closeContextMenu()
+    }
+    if (!moved) return
+    const dx = Math.max(40, Math.abs(cx - sx) * 0.5)
+    dragWire.value = {
+      path: `M ${sx} ${sy} C ${sx + dx} ${sy}, ${cx - dx} ${cy}, ${cx} ${cy}`,
+      badgeX: cx + 12,
+      badgeY: cy - 12,
+      itemName: label,
+    }
+  }
+  const onUp = (ev: MouseEvent): void => {
+    cleanupDragListeners?.()
+    cleanupDragListeners = null
+    dragWire.value = null
+    suppressNextNodeClick = true
+    window.setTimeout(() => { suppressNextNodeClick = false }, 0)
+    if (moved) {
+      const cx = ev.clientX - rect.left
+      const cy = ev.clientY - rect.top
+      openExtendPanel(nodeId, {itemId, at: {x: cx + 10, y: cy - 30}})
+    } else if (contextMenu.value?.nodeId === nodeId && (contextMenu.value.itemId ?? contextMenuNode.value?.itemId) === itemId) {
+      closeContextMenu()
+    } else {
+      openExtendPanel(nodeId, {itemId})
+    }
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+  cleanupDragListeners = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+}
+
 const onNodeContextMenu = ({event, node}: NodeMouseEvent): void => {
   event.preventDefault()
-  openContextMenuAt(node.id, event)
+  openExtendPanel(node.id)
 }
+
+// 全局撤销 / 重做快捷键（仅本页面激活且焦点不在输入控件内时响应）。
+const onCanvasKeyDown = (event: KeyboardEvent): void => {
+  if (!props.w.active || props.w.replay) return
+  const activeEl = document.activeElement as HTMLElement | null
+  if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return
+  const key = event.key.toLowerCase()
+  if ((event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey) {
+    if (!props.w.canUndo) return
+    event.preventDefault()
+    closeContextMenu()
+    props.w.undo()
+  } else if ((event.ctrlKey || event.metaKey) && (key === 'y' || (key === 'z' && event.shiftKey))) {
+    if (!props.w.canRedo) return
+    event.preventDefault()
+    closeContextMenu()
+    props.w.redo()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onCanvasKeyDown))
+onBeforeUnmount(() => {
+  cleanupDragListeners?.()
+  window.removeEventListener('keydown', onCanvasKeyDown)
+})
 
 // 选中节点或右键菜单目标在重算后消失（如改为外供或转为原输入）时清空，避免面板停留在过期节点。
 watch(graph, value => {
@@ -119,25 +218,32 @@ const context = computed<FactoryNodeContext>(() => ({
   setRecipe: props.w.updateRecipe,
   setOverride: (id, patch, recipeId) => recipeId ? props.w.updateOverrideByRecipe(recipeId, patch) : props.w.updateOverride(props.w.selectedRecipe(id), patch),
   setTargetRate: props.w.setTargetRate,
+  addTargetItem: props.w.addTargetItem,
   removeTarget: props.w.removeTarget,
   canRemoveTarget: props.w.canRemoveTarget,
+  isTarget: id => props.w.targets.some(target => target.itemId === id),
   setExternal: props.w.toggleExternal,
   isExternal: props.w.isExternal,
   setFixedSupply: props.w.setFixedSupply,
   removeFixedSupply: props.w.removeFixedSupply,
   updateSeedInput: props.w.updateSeedInput,
   removeSeedInput: props.w.removeSeedInput,
+  pinRecipe: props.w.pinRecipe,
   updatePinnedRecipe: props.w.updatePinnedRecipe,
   unpinRecipe: props.w.unpinRecipe,
   removeExtension: props.w.removeExtension,
   promoteDerivedTarget: props.w.promoteDerivedTarget,
-  openExtendMenu: (nodeId, event) => openContextMenuAt(nodeId, event),
+  convertTargetToSeedInput: props.w.convertTargetToSeedInput,
+  openExtendMenu: (nodeId, event, itemId) => openContextMenuAt(nodeId, event, itemId),
+  startExtendDrag,
+  activeMenuNodeId: contextMenu.value?.nodeId ?? null,
   zoneOf: index => index === undefined || props.w.zones.length < 2 ? undefined : props.w.zoneOfProduction.get(index),
   activeZone: props.w.activeZone,
   locked: props.w.loadingDataset || props.w.importing,
 }))
 
 const onNodeClick = ({node}: NodeMouseEvent): void => {
+  if (suppressNextNodeClick) return
   closeContextMenu()
   selectedNode.value = node.id
   const index = (node.data as FlowLayoutNode['data']).productionIndex
@@ -248,6 +354,8 @@ const onPalettePick = (itemId: number): void => {
         </n-tooltip>
         <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
         <div class="tool-group is-view">
+          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canUndo || w.replay" aria-label="撤销" @click="closeContextMenu(); w.undo()"><Undo2 :size="14" /></button></template>撤销 (Ctrl+Z)</n-tooltip>
+          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canRedo || w.replay" aria-label="重做" @click="closeContextMenu(); w.redo()"><Redo2 :size="14" /></button></template>重做 (Ctrl+Y)</n-tooltip>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="适配视图" @click="fitView({padding: .15, duration: 200, maxZoom: 1})"><Maximize2 :size="14" /></button></template>适配视图</n-tooltip>
@@ -273,7 +381,25 @@ const onPalettePick = (itemId: number): void => {
         <p v-else-if="graph.notice" role="alert">{{ graph.notice }}</p>
         <p v-else>从左侧物品库选择目标产物或原输入起点，产线会自动计算并支持右键卡片向后扩展。</p>
       </div>
-      <NodeContextMenu v-if="contextMenu && contextMenuNode" :w="w" :node="contextMenuNode" :x="contextMenu.x" :y="contextMenu.y" :container-width="contextMenu.width" :container-height="contextMenu.height" @close="closeContextMenu" />
+      <svg v-if="dragWire" class="drag-wire-layer" aria-hidden="true">
+        <path class="drag-wire-path" :d="dragWire.path" />
+      </svg>
+      <div v-if="dragWire" class="drag-wire-badge" :style="{left: `${dragWire.badgeX}px`, top: `${dragWire.badgeY}px`}">
+        <ItemIcon :name="dragWire.itemName" :size="14" /><span>松开，扩展{{ dragWire.itemName }}</span>
+      </div>
+      <NodeContextMenu
+        v-if="contextMenu && contextMenuNode"
+        :w="w"
+        :node="contextMenuNode"
+        :initial-item-id="contextMenu.itemId"
+        :x="contextMenu.x"
+        :y="contextMenu.y"
+        :flipped="contextMenu.flipped"
+        :origin-y="contextMenu.originY"
+        :container-width="contextMenu.width"
+        :container-height="contextMenu.height"
+        @close="closeContextMenu"
+      />
     </div>
   </section>
 </template>
@@ -325,7 +451,13 @@ const onPalettePick = (itemId: number): void => {
 .flow-toolbar > * { pointer-events: auto; }
 .tool-button { display: inline-flex; height: 28px; align-items: center; gap: 5px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 8px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 12px; cursor: pointer; transition: border-color 150ms, color 150ms; }
 .tool-button.icon-only { width: 28px; justify-content: center; padding: 0; }
-.tool-button:hover { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
+.tool-button:hover:not(:disabled) { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
+.tool-button:disabled { opacity: .38; cursor: not-allowed; }
+.drag-wire-layer { position: absolute; inset: 0; z-index: 25; width: 100%; height: 100%; pointer-events: none; }
+.drag-wire-path { fill: none; stroke: var(--ds-brand); stroke-width: 2; stroke-dasharray: 7 5; animation: drag-wire-pulse 650ms linear infinite; }
+.drag-wire-badge { position: absolute; z-index: 26; display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--ds-border-strong); border-radius: 2px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-size: 11px; white-space: nowrap; pointer-events: none; }
+@keyframes drag-wire-pulse { to { stroke-dashoffset: -12; } }
+@media (prefers-reduced-motion: reduce) { .drag-wire-path { animation: none; } }
 .icon-button { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-muted); cursor: pointer; }
 .icon-button:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
 .flow-stats { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 10px; margin-left: 4px; white-space: nowrap; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-muted); font-size: 11px; }

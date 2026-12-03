@@ -9,11 +9,15 @@ import {quant} from '../models';
 
 export function Decode(arg1:factorycontract.DecodeRequest):Promise<factorycontract.DecodeResponse>;
 
+export function DecodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeDecodeRequest):Promise<factorycontract.WorkspaceCodeDecodeResponse>;
+
 export function DescribeDataset(arg1:string):Promise<factorycontract.DatasetDetailResponse>;
 
 export function DescribeWorkflow():Promise<workflowjournal.Description>;
 
 export function Encode(arg1:factorycontract.EncodeRequest):Promise<factorycontract.EncodeResponse>;
+
+export function EncodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeEncodeRequest):Promise<factorycontract.WorkspaceCodeEncodeResponse>;
 
 export function ExportBlueprint(arg1:string,arg2:string):Promise<string>;
 
