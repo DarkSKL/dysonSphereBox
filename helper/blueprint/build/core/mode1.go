@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // betterTransportCandidate 职责：把直连及局部排布比较交给共同形状规则；使用：两侧设施数无差异时；边界：不修改实体或物料。
@@ -209,7 +210,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		for _, item := range items {
 			endpoint := row.inputs[item]
 			role := recipeInputRole
-			if (req.Mode == 1 || b.directBoundaryUnits != nil) && item == productionSprayItem(row.info) && productionRecipeInputCount(row.recipe, item) == 0 {
+			if (req.Mode == 1 || b.directBoundaryUnits != nil) && item == productionSprayItem(row.info) && !hasRecipeInput(row.recipe, item) {
 				role = sprayInputRole
 			}
 			stub := b.prepareConnectedInputStub(row, item, role, endpoint)
@@ -219,7 +220,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 				row.sprayInput, row.sprayStub = stub[0], stub
 			}
 		}
-		if (req.Mode == 1 || b.directBoundaryUnits != nil) && row.sprayInput != nil && productionRecipeInputCount(row.recipe, productionSprayItem(row.info)) > 0 {
+		if (req.Mode == 1 || b.directBoundaryUnits != nil) && row.sprayInput != nil && hasRecipeInput(row.recipe, productionSprayItem(row.info)) {
 			row.sprayStub = b.prepareConnectedInputStub(row, productionSprayItem(row.info), sprayInputRole, row.sprayInput)
 			row.sprayInput = row.sprayStub[0]
 		}
@@ -639,7 +640,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 				// 优先门已将回流与纯物品净产出分开；单一去向直接取净出口，保留全部共同毛流段用于容量核验。
 				route.sharedPath = append([]*placed(nil), shared[:len(shared)-1]...)
 			}
-			trunk.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			trunk.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 			if route.to == nil {
 				route.boundary = trunk
 			}
@@ -702,14 +703,14 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 				route.trunkContinuation = true
 				route.start, route.path = trunk, []*placed{trunk}
 				route.sharedPath = append([]*placed(nil), shared[:len(shared)-1]...)
-				trunk.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+				trunk.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 				if route.to == nil {
 					route.boundary = trunk
 				}
 				continue
 			}
 			capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
-			arms := int(math.Ceil((route.rate - 1e-8) / capacity))
+			arms := rateCeilCount(exact.MustQuo(route.rate, capacity))
 			arms = max(1, arms)
 			// 每个过滤器有自己的抓取点；输入共享带的总流量另在拆行阶段核算。
 			branch := []*placed{}
@@ -736,7 +737,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			branch = append(branch, end)
 			route.start, route.path = end, branch
 			route.sharedPath = append([]*placed{}, shared...)
-			end.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			end.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 			if route.to == nil {
 				route.boundary = end
 			}

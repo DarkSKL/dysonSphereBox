@@ -4,18 +4,19 @@ package build
 // 使用：密铺各模式的空间候选；边界：不增加机器、不放大带宽或分拣器能力，不超过用户行上限。
 
 import (
-	"DysonSphereBox/helper/quant"
 	"math"
+
+	"DysonSphereBox/helper/quant"
 )
 
 // denseSpatialRowCounts 职责：将已核验容量组拆为指定跨度的子组；使用：原密铺候选均分，填洞候选可按研究站完整堆叠列优先填满；边界：每个原容量组独立守恒，层数仍来自真实端口能力。
-func denseSpatialRowCounts(production quant.Production, recipe quant.Recipe, setting Setting, counts []int, maxSpan float64, wholeColumns bool) ([]int, error) {
+func denseSpatialRowCounts(production productionLine, recipe quant.Recipe, setting Setting, counts []int, maxSpan float64, wholeColumns bool) ([]int, error) {
 	reference := referenceLowRecipe(production, recipe) && referenceSingleArmsSufficient(production, recipe, setting.InserterLv)
 	return denseSpatialRowCountsForTemplate(production, recipe, setting, counts, maxSpan, wholeColumns, reference)
 }
 
 // denseSpatialRowCountsForTemplate 职责：按实际启用的轨道拓扑拆行；使用：低层参考轨与地面轨候选共用；边界：地面单排不能沿用参考双排的翻倍行预算。
-func denseSpatialRowCountsForTemplate(production quant.Production, recipe quant.Recipe, setting Setting, counts []int, maxSpan float64, wholeColumns, reference bool) ([]int, error) {
+func denseSpatialRowCountsForTemplate(production productionLine, recipe quant.Recipe, setting Setting, counts []int, maxSpan float64, wholeColumns, reference bool) ([]int, error) {
 	paired := densePairRecipe(production, recipe) && densePairPortsSupported(production, recipe, setting)
 	pitch, err := denseLineSpacing(production.MachineType, setting.extraSpace(production.MachineType))
 	if err != nil {

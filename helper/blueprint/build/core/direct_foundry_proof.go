@@ -5,12 +5,12 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/density"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type foundryRecipeFlow struct {
@@ -37,12 +37,12 @@ type foundryPhysicalProof struct {
 	mark          []int
 	order         []int
 	taps          [][]foundryTap
-	input         map[int]map[int]float64
-	product       map[int]float64
-	peak          map[int]float64
+	input         map[int]map[int]materialRate
+	product       map[int]materialRate
+	peak          map[int]materialRate
 	doseRoutes    map[int][]int
 	furnaces      int
-	target        float64
+	target        materialRate
 }
 
 func foundryProofError(format string, args ...any) error {
@@ -58,7 +58,7 @@ func proveDirectFoundry(ctx context.Context, records []blueprint.Building, frame
 		return nil, foundryProofError("缺少闭合地基目标")
 	}
 	p := &foundryPhysicalProof{packedColliderNetwork: g, tower: -1, physicalPorts: map[int][]int{}, mark: make([]int, len(records)), taps: make([][]foundryTap, len(records)),
-		input: map[int]map[int]float64{}, product: map[int]float64{}, peak: map[int]float64{}, doseRoutes: map[int][]int{}, target: plan.Targets[0].RatePerMinute}
+		input: map[int]map[int]materialRate{}, product: map[int]materialRate{}, peak: map[int]materialRate{}, doseRoutes: map[int][]int{}, target: targetAmount(plan.Targets[0])}
 	counts := map[int16]int{}
 	armCount := 0
 	for i, r := range records {
@@ -116,20 +116,20 @@ func proveDirectFoundry(ctx context.Context, records []blueprint.Building, frame
 			return nil, err
 		}
 	}
-	var total float64
+	var total materialRate
 	for i, items := range p.input {
 		if records[i].RecipeID != 112 {
 			continue
 		}
 		steel, brick := items[directFoundrySteel], items[directFoundryBrick]
-		if steel <= 0 || steel > 180 || math.Abs(3*steel-brick) > 1e-6 {
-			return nil, foundryProofError("装配 %d 砖钢份额不相容 %.3f/%.3f", i, brick, steel)
+		if exact.Sign(steel) <= 0 || exact.Cmp(steel, exact.Int(180)) > 0 || !exact.Equal(exact.Mul(exact.Int(3), steel), brick) {
+			return nil, foundryProofError("装配 %d 砖钢份额不相容 %s/%s", i, brick, steel)
 		}
 		p.product[i] = steel
-		total += steel
+		total = exact.Add(total, steel)
 	}
-	if len(p.product) != counts[112] || math.Abs(total-p.target) > 1e-6 {
-		return nil, foundryProofError("实物链目标产量 %.3f/min", total)
+	if len(p.product) != counts[112] || !exact.Equal(total, p.target) {
+		return nil, foundryProofError("实物链目标产量 %s/min", total)
 	}
 	if err = p.measureItem(directFoundryOutput); err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func (p *foundryPhysicalProof) markMachine(machine int) (int, error) {
 			rate = f.output
 		}
 		if used[slot] || (!output && items[item] >= intakeCopies) || a.ItemID != 2014 || rate <= 0 ||
-			float64(rate) > inserterCapacityPerMinute(4, int(a.Parameters[0]))+1e-6 {
+			exact.Cmp(exact.Int(int64(rate)), inserterCapacityPerMinute(4, int(a.Parameters[0]))) > 0 {
 			return 0, foundryProofError("实际臂 %d 槽位、过滤或跨度能力不符", i)
 		}
 		used[slot] = true
@@ -335,10 +335,10 @@ func (p *foundryPhysicalProof) propagateColors(ctx context.Context) error {
 }
 
 func (p *foundryPhysicalProof) measureItem(item int) error {
-	pending := make([]float64, len(p.records))
+	pending := make([]materialRate, len(p.records))
 	if item == directFoundryOre || item == directFoundryRock {
 		for _, i := range p.physicalPorts[item] {
-			pending[i] = float64(p.furnaces * 360)
+			pending[i] = exact.Int(int64(p.furnaces * 360))
 		}
 	}
 	for _, i := range p.order {
@@ -354,41 +354,41 @@ func (p *foundryPhysicalProof) measureItem(item int) error {
 			}
 			f := directFoundryRecipes[p.records[tap.machine].RecipeID]
 			if tap.output {
-				produced := float64(f.output)
+				produced := exact.Int(int64(f.output))
 				if item == directFoundryOutput {
 					produced = p.product[tap.machine]
 				}
-				rate += produced
-				peak = max(peak, rate)
+				rate = exact.Add(rate, produced)
+				peak = exact.Max(peak, rate)
 				continue
 			}
-			want := float64(f.inputs[item])
-			found := min(want, rate)
-			if f.machine != directFoundryAssembler && found < want {
-				return foundryProofError("炉 %d 缺实物料 %d %.3f/min", tap.machine, item, want-found)
+			want := exact.Int(int64(f.inputs[item]))
+			found := exact.Min(want, rate)
+			if f.machine != directFoundryAssembler && exact.Cmp(found, want) < 0 {
+				return foundryProofError("炉 %d 缺实物料 %d %s/min", tap.machine, item, exact.Sub(want, found))
 			}
 			if p.input[tap.machine] == nil {
-				p.input[tap.machine] = map[int]float64{}
+				p.input[tap.machine] = map[int]materialRate{}
 			}
-			p.input[tap.machine][item] += found
-			rate -= found
+			p.input[tap.machine][item] = exact.Add(p.input[tap.machine][item], found)
+			rate = exact.Sub(rate, found)
 		}
 		p.peak[i] = peak
-		if peak > 1800+1e-6 {
-			return foundryProofError("带 %d 的物料 %d 单件超限 %.3f/min", i, item, peak)
+		if exact.Cmp(peak, exact.Int(1800)) > 0 {
+			return foundryProofError("带 %d 的物料 %d 单件超限 %s/min", i, item, peak)
 		}
 		next := int(p.records[i].OutputObjIdx)
 		switch {
 		case next >= 0 && p.records[next].ItemID == 2003:
-			pending[next] += rate
+			pending[next] = exact.Add(pending[next], rate)
 		case next >= 0 && next == p.tower && item == directFoundryOutput:
-			if math.Abs(rate-p.target/2) > 1e-6 {
-				return foundryProofError("成品塔口 %d 仅 %.3f/min", i, rate)
+			if !exact.Equal(rate, exact.MustQuo(p.target, exact.Int(2))) {
+				return foundryProofError("成品塔口 %d 仅 %s/min", i, rate)
 			}
 			p.ratings[i] = packedColliderBelt{item, 1, rate}
 		default:
-			if math.Abs(rate) > 1e-6 {
-				return foundryProofError("带 %d 末端留下 %.3f/min 未送达物料 %d", i, rate, item)
+			if exact.IsPositive(exact.Abs(rate)) {
+				return foundryProofError("带 %d 末端留下 %s/min 未送达物料 %d", i, rate, item)
 			}
 		}
 	}
@@ -453,7 +453,7 @@ func (p *foundryPhysicalProof) proveDose() error {
 		matches := 0
 		for _, head := range p.physicalPorts[directFoundrySpray] {
 			dose := p.path(head)
-			if end, err := p.doseThrough(dose, coater, float64(6*p.furnaces)); err == nil {
+			if end, err := p.doseThrough(dose, coater, exact.Int(int64(6*p.furnaces))); err == nil {
 				p.doseRoutes[host] = append(slices.Clone(dose[:end+1]), coater)
 				matches++
 			}
@@ -466,7 +466,7 @@ func (p *foundryPhysicalProof) proveDose() error {
 		return foundryProofError("存在未证明的喷涂机")
 	}
 	for _, head := range p.physicalPorts[directFoundrySpray] {
-		if math.Abs(p.ratings[head].items-float64(36*p.furnaces)) > 1e-6 {
+		if !exact.Equal(p.ratings[head].items, exact.Int(int64(36*p.furnaces))) {
 			return foundryProofError("供剂负载未覆盖半厂的实际宿主")
 		}
 		for _, belt := range p.path(head) {

@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 func (b *builder) buildStripSmeltBank(s stripSourceStage, conf geometry, columns, short int, shortSouth, coated, shortOutlet bool) (stripSourceRack, error) {
@@ -45,8 +47,8 @@ func (b *builder) buildStripSmeltBank(s stripSourceStage, conf geometry, columns
 func (b *builder) buildStripSmeltFold(ctx context.Context, s stripSourceStage, conf geometry) (stripSourceRack, error) {
 	dual, single := s, s
 	dual.count, single.count = 6, 3
-	dual.raw, single.raw = s.raw*2/3, s.raw/3
-	dual.outputs, single.outputs = []float64{s.outputs[0] * 2 / 3}, []float64{s.outputs[0] / 3}
+	dual.raw, single.raw = exact.MustQuo(exact.Mul(s.raw, exact.Int(2)), exact.Int(3)), exact.MustQuo(s.raw, exact.Int(3))
+	dual.outputs, single.outputs = []materialRate{exact.MustQuo(exact.Mul(s.outputs[0], exact.Int(2)), exact.Int(3))}, []materialRate{exact.MustQuo(s.outputs[0], exact.Int(3))}
 	a, err := b.buildStripSmeltBank(dual, conf, 3, 3, false, true, false)
 	if err != nil {
 		return stripSourceRack{}, err
@@ -96,7 +98,7 @@ func (b *builder) buildStripSmeltFold(ctx context.Context, s stripSourceStage, c
 				a.unit.entities = b.all
 				a.unit.ports[0].rate, a.unit.ports[1].rate = s.raw, s.outputs[0]
 				for i := range a.unit.ports {
-					a.unit.ports[i].tip.record.Parameters[1] = int32(math.Ceil(a.unit.ports[i].rate))
+					a.unit.ports[i].tip.record.Parameters[1] = beltRateLabel(a.unit.ports[i].rate)
 				}
 				if err := validateLineSprayOrder(a.line); err != nil {
 					return stripSourceRack{}, err
@@ -149,7 +151,7 @@ func (b *builder) joinStripFoldAxes(ctx context.Context, oreFrom, oreTo, product
 // three furnaces can enter a real chemical notch before the two rails join.
 func (b *builder) fitStripThirdRow(ctx context.Context, unit stripUnit, a *line, s stripSourceStage, conf geometry, limit int) (stripUnit, error) {
 	third := s
-	third.count, third.raw, third.outputs = 3, s.raw/3, []float64{s.outputs[0] / 3}
+	third.count, third.raw, third.outputs = 3, exact.MustQuo(s.raw, exact.Int(3)), []materialRate{exact.MustQuo(s.outputs[0], exact.Int(3))}
 	rack, err := b.buildStripSmeltBank(third, conf, 3, 0, false, false, false)
 	if err != nil {
 		return stripUnit{}, err
@@ -227,7 +229,7 @@ func (b *builder) fitStripThirdRow(ctx context.Context, unit stripUnit, a *line,
 			a.all = b.all
 			unit.entities = b.all
 			unit.ports[0].rate, unit.ports[1].rate = s.raw, s.outputs[0]
-			unit.ports[0].tip.record.Parameters[1], unit.ports[1].tip.record.Parameters[1] = int32(math.Ceil(s.raw)), int32(math.Ceil(s.outputs[0]))
+			unit.ports[0].tip.record.Parameters[1], unit.ports[1].tip.record.Parameters[1] = beltRateLabel(s.raw), beltRateLabel(s.outputs[0])
 			low, _ := bounds(b.all)
 			shift(b.all, -low.x, -low.y, 0)
 			if err := validateLineSprayOrder(a); err != nil {

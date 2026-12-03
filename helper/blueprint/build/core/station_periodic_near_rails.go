@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // periodicNearDirectPath 先尝试实际同料接缝直线。连续校验保留首尾节点、带距、路径净空和端点身份。
@@ -73,15 +75,15 @@ func reservePeriodicNearPorts(env *transportEnvironment, nets []*periodicNetwork
 }
 
 // nearestPeriodicRailOrder 在已有分段会超单带时配对更近的独立料轨，两侧仍由原规范边逐机分配。
-func nearestPeriodicRailOrder(sides [2][]periodicSeamTrackTap, rails []periodicSeamRail, boundary int, capacity float64) [2][]periodicSeamTrackTap {
+func nearestPeriodicRailOrder(sides [2][]periodicSeamTrackTap, rails []periodicSeamRail, boundary int, capacity materialRate) [2][]periodicSeamTrackTap {
 	if boundary != 0 {
 		return sides
 	}
-	total := 0.
+	total := exact.Zero()
 	for _, tap := range sides[0] {
-		total += tap.gross
+		total = exact.Add(total, tap.gross)
 	}
-	if total <= capacity+1e-6 || len(sides[0]) == 0 || len(sides[1]) == 0 {
+	if exact.Cmp(total, capacity) <= 0 || len(sides[0]) == 0 || len(sides[1]) == 0 {
 		return sides
 	}
 	endpoint := func(tap periodicSeamTrackTap) vector {

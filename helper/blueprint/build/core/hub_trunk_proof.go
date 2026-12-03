@@ -1,5 +1,7 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 // 文件职责：独立从实际站塔及连续带证明外供过滤主干的唯一单品源。
 
 import "DysonSphereBox/helper/blueprint"
@@ -23,7 +25,7 @@ func (b *builder) externalHubTrunkSource(route *transportRoute, alive map[*place
 		}
 		if found != nil || link.item != route.edge.ItemID || link.tower != route.boundary || link.output ||
 			link.belt == nil || !alive[link.belt] || link.belt.input != link.tower || link.belt.record.InputFromSlot != int8(link.slot) ||
-			link.slot < 0 || link.slot >= 12 || link.rate != route.rate {
+			link.slot < 0 || link.slot >= 12 || !exact.Equal(link.rate, route.rate) {
 			return fail("塔口物料、方向、供给份额或身份不符")
 		}
 		found = link

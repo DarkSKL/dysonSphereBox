@@ -4,11 +4,12 @@ package build
 // 几何与原型事实核对 dsp-calc data/config.ts、itemsData.js 和 BuleprintMaker.ts。
 
 import (
-	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
 	"context"
 	"math"
 	"strconv"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
 )
 
 // vector 职责：保存装配期间 f64 坐标；使用：平移和几何；边界：不提前截断。
@@ -64,7 +65,7 @@ type stationTransportLink struct {
 	head           *placed
 	path           []*placed
 	owner          int
-	rate           float64
+	rate           materialRate
 	// sprayRecycle 职责：保存自产供剂的机器行证据；使用：同塔库存真实出带的独立毛流核验；边界：不作为规范净流需求或外供。
 	sprayRecycle *line
 }
@@ -80,7 +81,7 @@ type busTransportLink struct {
 	// layer 职责：保存所属共享环路编号；使用：合计每圈带负载；边界：未分配为 -1。
 	layer int
 	// rate 职责：保存该生产行计划速率或边界流量；使用：路线覆盖核对；边界：不扩张为机器额定能力。
-	rate float64
+	rate materialRate
 	// endpoint 职责：保存生产带或外部边界带；使用：结果 BuildingIndices/BoundaryPort；边界：必须属于 builder.all。
 	endpoint *placed
 	// ring 职责：保存共享总线上的实际带；使用：确认环路接入；边界：仅代表一个实体带节点。
@@ -99,8 +100,6 @@ type busTransportLink struct {
 	gateEndpoint *placed
 	// itemRates 职责：保存回流支路按物品拆分的计划流量；使用：多产物混带逐边匹配；边界：不改变量化结果。
 	itemRates []quant.ItemRate
-	// rateLimit 职责：保存总线装配器设定的回流上限；使用：限制通过门控线的核验流量；边界：不是机器额定产出。
-	rateLimit float64
 	// row 职责：保存产线物品带上的真实方向链；使用：确认被过滤带接入生产行；边界：不包含共享环路全体节点。
 	row []*placed
 }
@@ -120,7 +119,7 @@ type flyTransportEndpoint struct {
 	// input 职责：区分原料配送入口和产物配送出口；使用：供需方向验证；边界：true 表示物料进入机器行。
 	input bool
 	// rate 职责：保存该机器行端点按计划应承载的每分钟流量；使用：逐边容量分配；边界：不是配送器额定吞吐承诺。
-	rate float64
+	rate materialRate
 	// link 职责：保存机器行一侧的真实带端点；使用：诊断接驳；边界：不代表远程网络已连通。
 	link *placed
 	// belts 职责：保存端点与机器行之间的实体带链；使用：最终索引和带宽核验；边界：方向由 placed.output/input 关系决定。
@@ -206,7 +205,7 @@ type builder struct {
 	// directBoundaryAttach 职责：把已生成边界辅助节点归入真实刚性集合；使用：边界准备后、裁尾及轮廓估算前；边界：只补实际归属，不创建虚拟实体或改变排序hook合同。
 	directBoundaryAttach func([]denseSpatialUnit) ([]denseSpatialUnit, error)
 	// directBoundaryLaneLimit 职责：限制黑盒单个外部物理接口的净流量；使用：容量拆分；边界：零沿用带宽，不限制内部带或增加所选分拣器能力。
-	directBoundaryLaneLimit float64
+	directBoundaryLaneLimit materialRate
 	// directBoundaryExtentScale 职责：按实际核心/附件规模给黑盒有限占位预算；使用：设施成形并裁尾后；边界：零保留调用方预算，候选仍用真实轮廓占位及最终包络评分。
 	directBoundaryExtentScale float64
 	// candidateExtentProbe 职责：只收集排列前的实际模块预算；使用：倍率候选归一化；边界：独立builder，遇到预算点立即退出，不寻路或发布预览。
@@ -466,6 +465,9 @@ func (b *builder) records() ([]blueprint.Building, []ProductionBinding, []int, e
 	}
 	for i, p := range b.all {
 		r := p.geometryRecord(int32(i))
+		if (surfaceIsBelt(r.ItemID) && len(r.Parameters) >= 2 && r.Parameters[1] < 0) || (r.ItemID == 2030 && len(r.Parameters) > 2 && r.Parameters[2] < 0) {
+			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "流量标记超过 int32 协议范围"}
+		}
 		if r.ModelIndex == 0 {
 			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知建筑模型: " + strconv.Itoa(int(r.ItemID))}
 		}

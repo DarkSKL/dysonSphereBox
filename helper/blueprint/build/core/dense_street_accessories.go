@@ -10,6 +10,7 @@ import (
 	"DysonSphereBox/helper/blueprint/density"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // 文件职责：把真实喷涂机、监测器及其地面宿主与低轨机器核心分离，并在实体接驳后提交完整物料链。
@@ -33,7 +34,7 @@ type denseStreetAccessoryLink struct {
 	group, item  int
 	purpose      string
 	start, end   *placed
-	requiredRate float64
+	requiredRate materialRate
 	path         []*placed
 	accessory    *denseStreetAccessory
 }
@@ -49,13 +50,13 @@ type denseStreetAssembly struct {
 }
 
 // buildDenseStreetAccessories 职责：保留真实喷涂/监测配置构建核心和独立附件；使用：无附件时也可裁剪单容量组；边界：至少两台机器，返回时内部链尚待真实接驳。
-func (b *builder) buildDenseStreetAccessories(ctx context.Context, p quant.Production, r quant.Recipe, counts []int) (*denseStreetAssembly, error) {
+func (b *builder) buildDenseStreetAccessories(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreetAssembly, error) {
 	street, err := b.selectDenseStreet(ctx, p, r, counts, true)
 	if err != nil {
 		return nil, err
 	}
 	assembly := &denseStreetAssembly{street: street, all: append([]*placed(nil), street.all...), accessories: street.accessories}
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func (b *builder) buildDenseStreetAccessories(ctx context.Context, p quant.Produ
 	for group, l := range street.groups {
 		var previous *denseStreetAccessory
 		spray := productionSprayItem(p)
-		rate := 0.
+		rate := exact.Zero()
 		if p.IncreasePoints > 0 {
 			if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 				return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "街道喷涂附件缺少可信满负荷供剂量"}
@@ -93,8 +94,8 @@ func (b *builder) buildDenseStreetAccessories(ctx context.Context, p quant.Produ
 			if err != nil {
 				return nil, err
 			}
-			rate = gross * float64(len(l.machines)) / float64(p.MachineCount)
-			if !finitePositive(rate) || rate > capacity+1e-6 {
+			rate = exact.MustQuo(exact.Mul(gross, exact.Int(int64(len(l.machines)))), exact.Int(int64(p.MachineCount)))
+			if !exact.IsPositive(rate) || exact.Cmp(rate, capacity) > 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "街道供剂量缺失或超过真实单带能力"}
 			}
 		}

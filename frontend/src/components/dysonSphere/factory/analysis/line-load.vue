@@ -8,6 +8,7 @@ import type {FactoryStatistics} from '../../../../types/factory-statistics'
 import {rampAt, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
 import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
 import {buildLineRows, formatPercent, formatPower, formatValue, sprayModeLabel} from '../../../../pages/services/dysonSphere/factory-analysis'
+import {formatExactDecimalDisplay, formatExactTooltip} from '../../../../pages/services/dysonSphere/factory-exact'
 
 // =============== 产线负载 ===============
 // 说明：AntV F2 雷达图。每条产线一根辐条，半径 = 期望产量 ÷ 整数设备满载产能（0–100%）；产线按负载从高到低自 12 点顺时针排列，
@@ -270,7 +271,7 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
         <div v-if="focus && tip" class="radar-tip" :style="tipStyle" role="tooltip">
           <header><ItemIcon :name="focus.row.name" :size="20" /><strong>{{ focus.row.name }}</strong><span class="type-display">{{ formatPercent(focus.row.utilization, 1) }}</span></header>
           <div class="tip-row"><span>设备</span><b><ItemIcon :name="focus.row.machineName" :size="16" />{{ focus.row.machineName }} × {{ focus.row.count }}</b></div>
-          <div class="tip-row"><span>需求台数</span><b class="type-display">{{ formatValue(focus.row.exact) }}（多出 {{ formatValue(focus.row.idle) }}）</b></div>
+          <div class="tip-row" :title="formatExactTooltip(focus.row.idleExact, ' 台')"><span>需求台数</span><b class="type-display">{{ formatExactDecimalDisplay(focus.row.exactExact, focus.row.exact, 3) }}（多出 {{ formatExactDecimalDisplay(focus.row.idleExact, focus.row.idle, 3) }}）</b></div>
           <div class="tip-row"><span>喷涂</span><b>{{ focus.row.mode > 0 ? `${sprayModeLabel(focus.row.mode)} · ${focus.row.points} 点` : '不喷涂' }}</b></div>
           <div class="tip-row"><span>{{ focus.row.expectedMw != null ? '预测 / 额定功率' : '额定功率' }}</span><b class="type-display">{{ focus.row.expectedMw != null ? `${formatPower(focus.row.expectedMw)} / ` : '' }}{{ formatPower(focus.row.configuredMw) }}</b></div>
           <div v-if="focus.row.line.netOutputs.length" class="tip-row is-muted"><span>净输出</span><b>{{ focus.row.line.netOutputs.slice(0, 3).map(rate => `${rate.name} ${formatValue(rate.ratePerMinute)}/min`).join(' · ') }}</b></div>

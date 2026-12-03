@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // standardTrackPort 表示同一物料在两排机器上的槽位，物理轨道从南向北编号。
@@ -22,16 +23,16 @@ type standardTrackPlan struct {
 }
 
 // planStandardSharedTracks 按最远一侧的真实跨度核验每种物料，放不下并联臂或需要喷涂的产线继续使用通用行。
-func planStandardSharedTracks(p quant.Production, recipe quant.Recipe, setting Setting) (standardTrackPlan, bool) {
+func planStandardSharedTracks(p productionLine, recipe quant.Recipe, setting Setting) (standardTrackPlan, bool) {
 	return planStandardSharedTrackGeometry(p, recipe, setting, false)
 }
 
 // planStandardSharedTrackGeometry 给选定喷涂候选的同料输入保留已验证的首段净空。
-func planStandardSharedTrackGeometry(p quant.Production, recipe quant.Recipe, setting Setting, permitSpray bool) (standardTrackPlan, bool) {
+func planStandardSharedTrackGeometry(p productionLine, recipe quant.Recipe, setting Setting, permitSpray bool) (standardTrackPlan, bool) {
 	return planStandardSharedInputs(p, recipe, setting, permitSpray, false)
 }
 
-func planStandardSharedInputs(p quant.Production, recipe quant.Recipe, setting Setting, permitSpray, permitTwoCoaters bool) (standardTrackPlan, bool) {
+func planStandardSharedInputs(p productionLine, recipe quant.Recipe, setting Setting, permitSpray, permitTwoCoaters bool) (standardTrackPlan, bool) {
 	plan := standardTrackPlan{}
 	if p.IncreasePoints > 0 {
 		if !permitSpray || len(recipe.Items) != 1 && (!permitTwoCoaters || len(recipe.Items) != 2) || p.ProductionMode < 0 {
@@ -58,8 +59,8 @@ func planStandardSharedInputs(p quant.Production, recipe quant.Recipe, setting S
 	plan.ports = ports
 	for rail, rate := range append(inputs, outputs...) {
 		reach := max(rail+1, len(ports)-rail)
-		if rate > inserterCapacityPerMinute(setting.InserterLv, reach)+1e-6 {
-			if len(ports) != 2 || math.Max(inputs[0], outputs[0]) > inserterCapacityPerMinute(setting.InserterLv, 1)+1e-6 {
+		if exact.Cmp(rate, inserterCapacityPerMinute(setting.InserterLv, reach)) > 0 {
+			if len(ports) != 2 || exact.Cmp(exact.Max(inputs[0], outputs[0]), inserterCapacityPerMinute(setting.InserterLv, 1)) > 0 {
 				return standardTrackPlan{}, false
 			}
 			// 一格臂能满产时将进料放在两外侧，共用中间一条出货带，两行中心相距四格。
@@ -71,7 +72,7 @@ func planStandardSharedInputs(p quant.Production, recipe quant.Recipe, setting S
 }
 
 // buildStandardSharedTracks 将已核验的南北槽位接到同一组整数格地面带；奇数台的最后一列只建一台。
-func (b *builder) buildStandardSharedTracks(p quant.Production, recipe quant.Recipe, count int, conf geometry, plan standardTrackPlan) (*line, error) {
+func (b *builder) buildStandardSharedTracks(p productionLine, recipe quant.Recipe, count int, conf geometry, plan standardTrackPlan) (*line, error) {
 	ports := plan.ports
 	l := &line{info: p, recipe: recipe, sprayStreetShared: plan.sprayPrefix != 0 && len(recipe.Items) == 1}
 	pitch := machineSpacing(p.MachineType, conf, b.setting.extraSpace(p.MachineType))

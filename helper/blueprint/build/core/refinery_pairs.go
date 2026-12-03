@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // refineryPairMaterial 保存纯直递物料与保留真实回流的共生产物。
@@ -50,14 +51,14 @@ func refineryPairMaterials(source, receiver *transportRow, item int) (refineryPa
 		!slices.Contains(receiver.recipe.Items, item) || !slices.Contains(receiver.recipe.Items, recycle) {
 		return refineryPairMaterial{}, false
 	}
-	grossOil := productionItemRate(c.Capacity.GrossInputs, recycle)
-	netOil := productionItemRate(c.Outputs, recycle)
-	grossA := productionItemRate(a.Capacity.GrossOutputs, item)
-	grossC := productionItemRate(c.Capacity.GrossInputs, item)
-	if !finitePositive(grossA) || !finitePositive(grossC) || math.Abs(grossA-grossC) > 1e-6 ||
-		math.Abs(productionItemRate(a.Outputs, item)-grossA) > 1e-6 || math.Abs(productionItemRate(c.Inputs, item)-grossC) > 1e-6 ||
-		!finitePositive(grossOil) || !finitePositive(netOil) || productionItemRate(c.Inputs, recycle) > 1e-8 ||
-		math.Abs(productionItemRate(c.Capacity.GrossOutputs, recycle)-grossOil-netOil) > 1e-6 {
+	grossOil := c.facts.ConfiguredGrossInputs[recycle]
+	netOil := c.netOutputs[recycle]
+	grossA := a.facts.ConfiguredGrossOutputs[item]
+	grossC := c.facts.ConfiguredGrossInputs[item]
+	if !exact.IsPositive(grossA) || !exact.IsPositive(grossC) || !exact.Equal(grossA, grossC) ||
+		!exact.Equal(a.netOutputs[item], grossA) || !exact.Equal(c.netInputs[item], grossC) ||
+		!exact.IsPositive(grossOil) || !exact.IsPositive(netOil) || exact.IsPositive(c.netInputs[recycle]) ||
+		!exact.Equal(exact.Sub(c.facts.ConfiguredGrossOutputs[recycle], grossOil), netOil) {
 		return refineryPairMaterial{}, false
 	}
 	return refineryPairMaterial{direct: item, recycle: recycle}, true
@@ -88,7 +89,7 @@ func (b *builder) alignRefineryPairRows(rows []*transportRow) []*transportRow {
 		}
 		a, c := owners[from][0], owners[to][0]
 		if _, ok := refineryPairMaterials(a, c, edge.ItemID); !ok ||
-			math.Abs(edge.RatePerMinute-productionItemRate(a.info.Outputs, edge.ItemID)) > 1e-6 {
+			!exact.Equal(edgeAmount(edge), a.info.netOutputs[edge.ItemID]) {
 			continue
 		}
 		isolated := true
@@ -148,7 +149,7 @@ func (b *builder) strictRefineryPairEdge(route *transportRoute) (refineryPairMat
 		return refineryPairMaterial{}, false
 	}
 	material, ok := refineryPairMaterials(from, to, item)
-	if !ok || math.Abs(route.rate-productionItemRate(from.info.Outputs, item)*float64(from.count)/float64(from.info.MachineCount)) > 1e-6 {
+	if !ok || !exact.Equal(route.rate, exact.MustQuo(exact.Mul(from.info.netOutputs[item], exact.Int(int64(from.count))), exact.Int(int64(from.info.MachineCount)))) {
 		return refineryPairMaterial{}, false
 	}
 	for _, other := range b.transportRoutes {
@@ -207,7 +208,9 @@ func (b *builder) buildRefineryPair(ctx context.Context, route *transportRoute, 
 		b.owner = row.owner
 		for column := 0; column < row.count; column++ {
 			m := b.make(row.info.MachineID, math.Floor(conf.Left+conf.Start)+float64(column)*pitch, float64(index)*space, 0)
-			if b.policy.density==densityDense {m.densityPattern="direct-chain-row"}
+			if b.policy.density == densityDense {
+				m.densityPattern = "direct-chain-row"
+			}
 			m.record.RecipeID, m.record.Yaw, m.record.Yaw2 = int16(row.info.RecipeID), conf.Yaw, conf.Yaw
 			m.record.Parameters = []int32{int32(max(0, row.info.ProductionMode))}
 			row.line.machines = append(row.line.machines, m)
@@ -267,7 +270,7 @@ func (b *builder) buildRefineryPair(ctx context.Context, route *transportRoute, 
 			return err
 		}
 		reach := int(math.RoundToEven(math.Hypot(a.x-c.x, a.y-c.y) - .3))
-		if reach < 1 || reach > 3 || inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < route.rate/float64(from.count) {
+		if reach < 1 || reach > 3 || exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), exact.MustQuo(route.rate, exact.Int(int64(from.count)))) < 0 {
 			return refineryPairError("所选分拣器不能在真实跨度直递配置毛流")
 		}
 		arm := b.makeMachineDirectArm(source, target, a, c, yaw, yaw2, int(out), int(in), reach, material.direct)

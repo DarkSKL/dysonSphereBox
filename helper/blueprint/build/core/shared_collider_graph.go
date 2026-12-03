@@ -1,5 +1,7 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 // 文件职责：从严格解码后的实物连接重算单件、双件与四件三档货流。每个集装上游和下游分别核验。
 
 import "slices"
@@ -12,7 +14,7 @@ type sharedColliderFeed struct {
 
 func (g *packedColliderNetwork) packedFeedToMerge(start, inputStack, rate int) (sharedColliderFeed, error) {
 	var feed sharedColliderFeed
-	upstream, piler, err := g.chain(start, packedHeavy, inputStack, float64(rate))
+	upstream, piler, err := g.chain(start, packedHeavy, inputStack, exact.Int(int64(rate)))
 	if err != nil {
 		return feed, err
 	}
@@ -29,7 +31,7 @@ func (g *packedColliderNetwork) packedFeedToMerge(start, inputStack, rate int) (
 	if !g.pilerPort(piler, 0, output) {
 		return feed, packedColliderError("两级集装头的实物出带不符")
 	}
-	downstream, gate, err := g.chain(output, packedHeavy, inputStack*2, float64(rate))
+	downstream, gate, err := g.chain(output, packedHeavy, inputStack*2, exact.Int(int64(rate)))
 	if err != nil {
 		return feed, err
 	}
@@ -104,7 +106,7 @@ func (g *packedColliderNetwork) heavyFourTrunk(u *packedColliderUnitProof, heads
 	if err != nil {
 		return nil, err
 	}
-	trunk, end, err := g.chain(output, packedHeavy, 4, 4*packedPortCapacity)
+	trunk, end, err := g.chain(output, packedHeavy, 4, exact.Mul(exact.Int(4), exact.Int(1800)))
 	if err != nil {
 		return nil, err
 	}

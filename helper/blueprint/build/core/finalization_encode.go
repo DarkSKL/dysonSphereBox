@@ -42,7 +42,7 @@ func Encode(ctx context.Context, snapshot VerifiedSnapshot) (Result, error) {
 			return Result{}, packedColliderError("最终编码校验和无效")
 		}
 		if data.evidence.policy.stripCasimir {
-			_, err = proveStripCasimir(ctx, decoded.Buildings, data.surface, data.request.Plan)
+			_, err = proveStripCasimir(ctx, decoded.Buildings, data.surface, data.request)
 		} else if data.evidence.policy.directFoundry {
 			_, err = proveDirectFoundry(ctx, decoded.Buildings, data.surface, data.request.Plan)
 		} else {

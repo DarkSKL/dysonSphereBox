@@ -4,15 +4,15 @@ package build
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/stationfeed"
+	"DysonSphereBox/utils/exact"
 )
 
 type stackFieldProof struct {
-	limit float64
+	limit materialRate
 	belts []int
 }
 
@@ -24,7 +24,7 @@ func (b *builder) verifyStackFieldLinks(records []blueprint.Building, indices ma
 		return nil, stackFieldError("缺少真实集装场景或最终实体")
 	}
 	links := make([]*stationTransportLink, 0)
-	feeds := make([]stationfeed.Feed, 0)
+	feeds := make([]stationfeed.FeedRat, 0)
 	byIndex := make(map[int32]int, len(records))
 	for i, r := range records {
 		byIndex[r.Index] = i
@@ -53,8 +53,8 @@ func (b *builder) verifyStackFieldLinks(records []blueprint.Building, indices ma
 			if err != nil {
 				return nil, err
 			}
-			full *= float64(len(l.machines)) / float64(l.info.MachineCount)
-			if full <= b.logistics.BeltCapacityPerMinute+1e-6 {
+			full = exact.Mul(full, exact.Frac(int64(len(l.machines)), int64(l.info.MachineCount)))
+			if exact.Cmp(full, b.logistics.beltCapacity) <= 0 {
 				continue
 			}
 			if j >= len(l.inputs) || len(l.inputs[j]) == 0 || !approved[l.inputs[j][0]] {
@@ -63,14 +63,14 @@ func (b *builder) verifyStackFieldLinks(records []blueprint.Building, indices ma
 		}
 	}
 	scenario := stationfeed.Scenario{StationPilerLevel: b.setting.StationInputPilerLevel}
-	checked, err := stationfeed.VerifyDirectFeeds(records, &scenario, feeds)
+	checked, err := stationfeed.VerifyDirectFeedsRat(records, &scenario, feeds)
 	if err != nil {
 		return nil, stackFieldError(err.Error())
 	}
 	proof := make(map[*stationTransportLink]stackFieldProof, len(links))
 	occupied := map[int]bool{}
 	for i, result := range checked {
-		cap := math.Inf(1)
+		var cap materialRate
 		belts := make([]int, 0, len(result.Belts))
 		for _, belt := range result.Belts {
 			index := byIndex[belt.Index]
@@ -79,11 +79,11 @@ func (b *builder) verifyStackFieldLinks(records []blueprint.Building, indices ma
 			}
 			occupied[index] = true
 			belts = append(belts, index)
-			if belt.ItemsPerMinute > 0 {
-				cap = min(cap, belt.RatedItemsPerMinute*feeds[i].TotalItemsPerMinute/belt.ItemsPerMinute)
+			if exact.IsPositive(belt.ItemsPerMinute) {
+				cap = exact.MinCap(cap, exact.MustQuo(exact.Mul(belt.RatedItemsPerMinute, feeds[i].TotalItemsPerMinute), belt.ItemsPerMinute))
 			}
 		}
-		if !finitePositive(cap) || links[i].rate > cap+1e-6 {
+		if !exact.IsPositive(cap) || exact.Cmp(links[i].rate, cap) > 0 {
 			return nil, stackFieldError("单口规范流超出最终额度")
 		}
 		proof[links[i]] = stackFieldProof{cap, belts}
@@ -91,23 +91,23 @@ func (b *builder) verifyStackFieldLinks(records []blueprint.Building, indices ma
 	return proof, nil
 }
 
-func stackFieldFeed(link *stationTransportLink, indices map[*placed]int, records []blueprint.Building) (stationfeed.Feed, error) {
+func stackFieldFeed(link *stationTransportLink, indices map[*placed]int, records []blueprint.Building) (stationfeed.FeedRat, error) {
 	l := link.stackFieldLine
 	port, ok := indices[link.tower]
 	j := slices.Index(l.recipe.Items, link.item)
 	if !ok || link.output || link.sprayRecycle != nil || j < 0 || j >= len(l.inputs) ||
 		len(l.inputs[j]) == 0 || link.head != l.inputs[j][0] || len(l.machines) == 0 ||
-		link.item == productionSprayItem(l.info) || !finitePositive(link.rate) {
-		return stationfeed.Feed{}, stackFieldError("额度未绑定实际独立消费行")
+		link.item == productionSprayItem(l.info) || !exact.IsPositive(link.rate) {
+		return stationfeed.FeedRat{}, stackFieldError("额度未绑定实际独立消费行")
 	}
 	full, err := configuredRoleInputRate(l.info, l.recipe, link.item, recipeInputRole)
 	if err != nil {
-		return stationfeed.Feed{}, err
+		return stationfeed.FeedRat{}, err
 	}
-	perMachine := full / float64(l.info.MachineCount)
-	full = perMachine * float64(len(l.machines))
-	if !finitePositive(full) || link.rate > full+1e-6 {
-		return stationfeed.Feed{}, stackFieldError("配置毛流无效")
+	perMachine := exact.MustQuo(full, exact.Int(int64(l.info.MachineCount)))
+	full = exact.Mul(perMachine, exact.Int(int64(len(l.machines))))
+	if !exact.IsPositive(full) || exact.Cmp(link.rate, full) > 0 {
+		return stationfeed.FeedRat{}, stackFieldError("配置毛流无效")
 	}
 	beltSet := make(map[*placed]bool, len(l.inputs[j]))
 	for _, p := range l.inputs[j] {
@@ -117,7 +117,7 @@ func stackFieldFeed(link *stationTransportLink, indices map[*placed]int, records
 	for _, p := range l.machines {
 		machines[p] = true
 	}
-	feed := stationfeed.Feed{StationIndex: records[port].Index, Port: link.slot, ItemID: link.item, TotalItemsPerMinute: full}
+	feed := stationfeed.FeedRat{StationIndex: records[port].Index, Port: link.slot, ItemID: link.item, TotalItemsPerMinute: full}
 	for _, arm := range l.all {
 		if !machines[arm.output] || !beltSet[arm.input] || arm.record.ItemID < 2011 || arm.record.ItemID > 2014 {
 			continue
@@ -125,12 +125,12 @@ func stackFieldFeed(link *stationTransportLink, indices map[*placed]int, records
 		a, aok := indices[arm]
 		c, cok := indices[arm.output]
 		if !aok || !cok {
-			return stationfeed.Feed{}, stackFieldError("分拣器或消费者不在最终记录")
+			return stationfeed.FeedRat{}, stackFieldError("分拣器或消费者不在最终记录")
 		}
-		feed.Taps = append(feed.Taps, stationfeed.Tap{SorterIndex: records[a].Index, MachineIndex: records[c].Index, ItemsPerMinute: perMachine})
+		feed.Taps = append(feed.Taps, stationfeed.TapRat{SorterIndex: records[a].Index, MachineIndex: records[c].Index, ItemsPerMinute: perMachine})
 	}
 	if len(feed.Taps) != len(l.machines) {
-		return stationfeed.Feed{}, stackFieldError(fmt.Sprintf("物品 %d 期待每台一个实际消费臂，得到 %d/%d", link.item, len(feed.Taps), len(l.machines)))
+		return stationfeed.FeedRat{}, stackFieldError(fmt.Sprintf("物品 %d 期待每台一个实际消费臂，得到 %d/%d", link.item, len(feed.Taps), len(l.machines)))
 	}
 	return feed, nil
 }

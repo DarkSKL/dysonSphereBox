@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -48,16 +49,16 @@ func (b *builder) buildDirectFoundryFactory(ctx context.Context, p directFoundry
 			}
 			tiles[i] = tile
 			b.owner = -1
-			ore := b.packedColliderStationPort(tower, side.ore[i], directFoundryOre, p.owners[0], 1, float64(360*p.furnaces))
+			ore := b.packedColliderStationPort(tower, side.ore[i], directFoundryOre, p.owners[0], 1, exact.Int(int64(360*p.furnaces)))
 			y := side.sign
 			b.joinCompactColliderBelts(ore, tile.ore, vector{ore.a.x, 4.62 * y, 4.1}, vector{ore.a.x, 10.75 * y, 4.1},
 				vector{2.02 * signX, 14.75 * y, 1}, vector{2.67 * signX, tile.ore.a.y, 0})
-			rock := b.packedColliderStationPort(tower, side.rock[i], directFoundryRock, p.owners[2], 2, float64(360*p.furnaces))
+			rock := b.packedColliderStationPort(tower, side.rock[i], directFoundryRock, p.owners[2], 2, exact.Int(int64(360*p.furnaces)))
 			b.joinCompactColliderBelts(rock, tile.rock)
 		}
 		b.owner = -1
-		product := b.packedColliderStationPort(tower, side.product, directFoundryOutput, p.owners[3], 0, 2*p.unitProduct)
-		dose := b.packedColliderStationPort(tower, side.dose, directFoundrySpray, p.owners[0], 4, float64(36*p.furnaces))
+		product := b.packedColliderStationPort(tower, side.product, directFoundryOutput, p.owners[3], 0, exact.Mul(exact.Int(2), p.unitProduct))
+		dose := b.packedColliderStationPort(tower, side.dose, directFoundrySpray, p.owners[0], 4, exact.Int(int64(36*p.furnaces)))
 		b.buildDirectFoundryWing(p, models[1], tiles, product, dose)
 	}
 	b.owner = -1
@@ -121,9 +122,8 @@ func directFoundryPlanFor(input *PreparedInput) (directFoundryPlan, bool) {
 		return p, false
 	}
 	copy(p.owners[:], q.order)
-	const tolerance = 1e-6
 	for i, recipe := range []int16{1, 63, 4, 112} {
-		process := input.request.Plan.Productions[p.owners[i]]
+		process := input.request.productions[p.owners[i]]
 		stage := directFoundryRecipes[recipe]
 		mode, points := stage.mode, 4
 		if i == 3 {
@@ -138,22 +138,22 @@ func directFoundryPlanFor(input *PreparedInput) (directFoundryPlan, bool) {
 		if i < 3 && process.MachineCount != p.furnaces*4 {
 			return p, false
 		}
-		if math.Abs(productionItemRate(process.Capacity.GrossOutputs, stage.result)-float64(process.MachineCount*stage.output)) > tolerance {
+		if !exact.Equal(process.facts.ConfiguredGrossOutputs[stage.result], exact.Int(int64(process.MachineCount*stage.output))) {
 			return p, false
 		}
 		for item, rate := range stage.inputs {
-			if math.Abs(productionItemRate(process.Capacity.GrossInputs, item)-float64(process.MachineCount*rate)) > tolerance {
+			if !exact.Equal(process.facts.ConfiguredGrossInputs[item], exact.Int(int64(process.MachineCount*rate))) {
 				return p, false
 			}
 		}
-		if i < 3 && math.Abs(productionItemRate(process.Capacity.GrossInputs, directFoundrySpray)-float64(6*process.MachineCount)) > tolerance {
+		if i < 3 && !exact.Equal(process.facts.ConfiguredGrossInputs[directFoundrySpray], exact.Int(int64(6*process.MachineCount))) {
 			return p, false
 		}
 	}
-	p.unitProduct = q.target / 4
-	p.assemblers = int(p.unitProduct / 180)
-	if p.furnaces != 5 || p.assemblers != 3 || math.Abs(float64(120*p.furnaces)-p.unitProduct) > tolerance ||
-		input.request.Plan.Productions[q.sink].MachineCount != p.assemblers*4+2 {
+	p.unitProduct = exact.MustQuo(q.target, exact.Int(4))
+	p.assemblers = rateFloorCount(exact.MustQuo(p.unitProduct, exact.Int(180)))
+	if p.furnaces != 5 || p.assemblers != 3 || !exact.Equal(exact.Int(int64(120*p.furnaces)), p.unitProduct) ||
+		input.request.productions[q.sink].MachineCount != p.assemblers*4+2 {
 		return p, false
 	}
 	return p, true

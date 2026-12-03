@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // priorityFactoryKind 标识独立验证的联产与进口就地候选。
@@ -27,13 +28,17 @@ type priorityFactoryTightKey struct{}
 type casimirCompactDoseKey struct{}
 
 // prioritySharedSupplyEligible 只对数道真实喷涂工序使用同一供剂时安排一条集中的对外供剂拓扑。
-func prioritySharedSupplyEligible(input *PreparedInput)bool{
-	seen:=map[int]bool{}
-	for _,p:=range input.request.Plan.Productions{
-		item:=productionSprayItem(p)
-		if item==0{continue}
-		if seen[item]{return true}
-		seen[item]=true
+func prioritySharedSupplyEligible(input *PreparedInput) bool {
+	seen := map[int]bool{}
+	for _, p := range input.request.productions {
+		item := productionSprayItem(p)
+		if item == 0 {
+			continue
+		}
+		if seen[item] {
+			return true
+		}
+		seen[item] = true
 	}
 	return false
 }
@@ -80,7 +85,7 @@ func (b *builder) compactPriorityFactory(ctx context.Context, units []denseSpati
 type priorityAllocation struct {
 	owner, item, localEdge, importEdge int
 	full, mixed                        int
-	perMachine                         float64
+	perMachine                         materialRate
 }
 
 // dockPriorityFactoryGates 只短接门后的独占实体出口；两类源线路仍分别进入现有优先门。
@@ -138,19 +143,19 @@ func priorityFactoryPlan(input *PreparedInput) []priorityAllocation {
 		if local.FlowKind != "internal" || from.Kind != "production" || to.Kind != "production" || used[to.ProductionIndex] {
 			continue
 		}
-		source, target := req.Plan.Productions[from.ProductionIndex], req.Plan.Productions[to.ProductionIndex]
+		source, target := req.productions[from.ProductionIndex], req.productions[to.ProductionIndex]
 		r, err := datasetRecipeForProduction(input.dataset, source)
-		if err != nil || len(r.Results) < 2 || !finitePositive(local.RatePerMinute) {
+		if err != nil || len(r.Results) < 2 || !exact.IsPositive(edgeAmount(local)) {
 			continue
 		}
 		consumer, err := datasetRecipeForProduction(input.dataset, target)
-		if err != nil || recipeHasMachineRecycle(consumer) || productionRecipeInputCount(consumer, local.ItemID) <= 0 ||
+		if err != nil || recipeHasMachineRecycle(consumer) || !hasRecipeInput(consumer, local.ItemID) ||
 			productionSprayItem(target) == local.ItemID || target.MachineCount <= 0 || target.Capacity == nil ||
 			target.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			continue
 		}
-		want := productionItemRate(target.Capacity.GrossInputs, local.ItemID)
-		if !finitePositive(want) || math.Abs(want-productionItemRate(target.Inputs, local.ItemID)) > 1e-6 {
+		want := target.facts.ConfiguredGrossInputs[local.ItemID]
+		if !exact.IsPositive(want) || !exact.Equal(want, target.netInputs[local.ItemID]) {
 			continue
 		}
 		importIndex, valid := -1, true
@@ -165,13 +170,13 @@ func priorityFactoryPlan(input *PreparedInput) []priorityAllocation {
 			importIndex = j
 		}
 		if !valid || importIndex < 0 ||
-			math.Abs(local.RatePerMinute+input.graph.Edges[importIndex].RatePerMinute-want) > 1e-6 {
+			!exact.Equal(exact.Add(edgeAmount(local), edgeAmount(input.graph.Edges[importIndex])), want) {
 			continue
 		}
-		per := want / float64(target.MachineCount)
-		full := int(math.Floor((local.RatePerMinute + 1e-7) / per))
+		per := exact.MustQuo(want, exact.Int(int64(target.MachineCount)))
+		full := rateFloorCount(exact.MustQuo(edgeAmount(local), per))
 		mixed := 0
-		if local.RatePerMinute-float64(full)*per > 1e-7 {
+		if exact.IsPositive(exact.Sub(edgeAmount(local), exact.Mul(exact.Int(int64(full)), per))) {
 			mixed = 1
 		}
 		if full+mixed >= target.MachineCount || full+mixed == 0 {
@@ -245,34 +250,34 @@ func priorityFactoryEdgeOrder(graph *quant.FlowGraph, plans []priorityAllocation
 // verifyPriorityFactoryAllocation 逐行检查实际分配的来源份额和配置毛需求，拒绝把同一混合来源平均分摊。
 func verifyPriorityFactoryAllocation(graph *quant.FlowGraph, rows []*transportRow, parts []transportRowAllocation, plans []priorityAllocation) error {
 	for _, plan := range plans {
-		local, imports := map[int]float64{}, map[int]float64{}
+		local, imports := map[int]materialRate{}, map[int]materialRate{}
 		for _, part := range parts {
 			switch part.edge {
 			case plan.localEdge:
-				local[part.to] += part.rate
+				local[part.to] = exact.Add(local[part.to], part.rate)
 			case plan.importEdge:
-				imports[part.to] += part.rate
+				imports[part.to] = exact.Add(imports[part.to], part.rate)
 			}
 		}
-		remain := graph.Edges[plan.localEdge].RatePerMinute
+		remain := edgeAmount(graph.Edges[plan.localEdge])
 		hybrid, machines := 0, 0
 		for i, row := range rows {
 			if row.owner != plan.owner {
 				continue
 			}
-			demand := plan.perMachine * float64(row.count)
-			want := math.Min(demand, remain)
-			remain = math.Max(0, remain-want)
-			if math.Abs(local[i]-want) > 1e-6 || math.Abs(imports[i]-(demand-want)) > 1e-6 {
+			demand := exact.Mul(plan.perMachine, exact.Int(int64(row.count)))
+			want := exact.Min(demand, remain)
+			remain = exact.Max(exact.Zero(), exact.Sub(remain, want))
+			if !exact.Equal(local[i], want) || !exact.Equal(imports[i], exact.Sub(demand, want)) {
 				return &blueprint.Error{Code: "GEN_E_FLOW", Message: "联产优先分配与真实机器行的来源或配置毛供不一致"}
 			}
-			if local[i] > 1e-7 && imports[i] > 1e-7 {
+			if exact.IsPositive(local[i]) && exact.IsPositive(imports[i]) {
 				hybrid++
-			} else if local[i] > 1e-7 {
+			} else if exact.IsPositive(local[i]) {
 				machines += row.count
 			}
 		}
-		if remain > 1e-6 || hybrid != plan.mixed || machines != plan.full {
+		if exact.IsPositive(remain) || hybrid != plan.mixed || machines != plan.full {
 			return &blueprint.Error{Code: "GEN_E_FLOW", Message: "联产纯消费行或唯一临界优先行未得到完整实物分配"}
 		}
 	}

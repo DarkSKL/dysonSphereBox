@@ -11,14 +11,15 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationSprayMember 职责：保留一行供剂份额和可真实延续的端点；使用：串接与规范路径恢复；边界：配方原料即使同item也不属于此成员。
 type denseStationSprayMember struct {
-	aliases []*transportRoute
+	aliases           []*transportRoute
 	route             *transportRoute
 	entry, tail, exit *placed
-	maximum           float64
+	maximum           materialRate
 	module            *denseStreetAccessory
 	assembly          *denseStreetAssembly
 }
@@ -28,7 +29,7 @@ type denseStationSprayGroup struct {
 	members  []*denseStationSprayMember
 	physical *transportRoute
 	chain    []*placed
-	maximum  float64
+	maximum  materialRate
 }
 
 // denseStationSprayPlan 职责：保存本候选独占供剂网络及待注入占位的真实出口；使用：共同装配的prepare/order/commit三个阶段；边界：不覆盖共享原料网络的恢复结果。
@@ -102,7 +103,7 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 	}
 	sort.Ints(items)
 	plan := &denseStationSprayPlan{pending: map[*placed]*placed{}, byRoute: map[*transportRoute]*denseStationSprayGroup{}}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
 	for _, item := range items {
 		pending, aliases, err := stationDosePhysicalMembers(byItem[item])
@@ -123,18 +124,18 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 				if regions != nil && len(group.members) > 0 && regions[group.members[0].route.to] != regions[row] {
 					break
 				}
-				maximum := 0.
+				maximum := exact.Zero()
 				for _, share := range append([]*transportRoute{route}, aliases[route]...) {
 					full, err := stationDoseConfigured(share)
 					if err != nil {
 						return err
 					}
-					maximum += full
+					maximum = exact.Add(maximum, full)
 				}
-				if !finitePositive(maximum) || maximum > capacity+1e-6 {
+				if !exact.IsPositive(maximum) || exact.Cmp(maximum, capacity) > 0 {
 					return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "单行真实供剂配置毛流超过带能力"}
 				}
-				if group.maximum+maximum > capacity+1e-6 {
+				if exact.Cmp(exact.Add(group.maximum, maximum), capacity) > 0 {
 					break
 				}
 				pending = pending[1:]
@@ -143,7 +144,7 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 					return err
 				}
 				group.members = append(group.members, &denseStationSprayMember{route: route, entry: route.end, tail: tail, maximum: maximum, module: module, assembly: assembly, aliases: aliases[route]})
-				group.maximum += maximum
+				group.maximum = exact.Add(group.maximum, maximum)
 			}
 			if len(group.members) < 2 && (len(group.members) == 0 || len(group.members[0].aliases) == 0) {
 				continue
@@ -151,17 +152,17 @@ func (b *builder) prepareDenseStationSprayNetwork(ctx context.Context) error {
 			copy := *group.members[0].route
 			copy.edge.ID = fmt.Sprintf("station-spray:%d:%d", item, len(plan.groups))
 			copy.edge.TargetNodeID = copy.edge.ID
-			copy.rate = 0
+			copy.rate = exact.Zero()
 			for _, member := range group.members {
 				for _, share := range member.doseRoutes() {
-					copy.rate += share.rate
+					copy.rate = exact.Add(copy.rate, share.rate)
 					plan.byRoute[share] = group
 				}
 			}
 			group.physical = &copy
 			remaining := group.maximum
 			for i, member := range group.members[:len(group.members)-1] {
-				remaining -= member.maximum
+				remaining = exact.Sub(remaining, member.maximum)
 				var previous *placed
 				for _, entity := range b.all {
 					if surfaceIsBelt(entity.record.ItemID) && entity.output == member.tail {

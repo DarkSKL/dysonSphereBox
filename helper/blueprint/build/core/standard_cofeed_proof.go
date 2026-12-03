@@ -4,15 +4,15 @@ package build
 // 逻辑流：1. 确认规范身份和实带独占 => 2. 重查两行臂容量与接点 => 3. 沿带顺序重放收支。
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // standardCofeedProof 返回局部物料带的逐节点保守毛负载，供原有共享容量规则消费。
-func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]float64, error) {
-	rates := map[*placed]float64{}
+func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]materialRate, error) {
+	rates := map[*placed]materialRate{}
 	bands := map[*placed]*transportRoute{}
 	for _, route := range b.transportRoutes {
 		if !route.localCofeed || route.foundryTap {
@@ -59,7 +59,7 @@ func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]floa
 		source, target := nodes[route.edge.SourceNodeID], nodes[route.edge.TargetNodeID]
 		if route.from == nil || route.to == nil || source.Kind != "production" || target.Kind != "production" ||
 			source.ProductionIndex != route.from.owner || target.ProductionIndex != route.to.owner ||
-			edges[route.edge.ID] != route.edge {
+			!quant.EqualFlowEdge(edges[route.edge.ID], route.edge) {
 			return nil, transportAllocationError(route.edge, route.rate, "相邻产供端点不属于原规范生产边")
 		}
 		if err := b.proveStandardCofeedRoute(route, indices, refs, rates); err != nil {
@@ -70,7 +70,7 @@ func (b *builder) standardCofeedProof(indices map[*placed]int) (map[*placed]floa
 }
 
 // proveStandardCofeedRoute 逐臂计数并累加实际投取顺序，要求每个下游接点前有足够供给。
-func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*placed]int, refs map[*placed][]*placed, rates map[*placed]float64) error {
+func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*placed]int, refs map[*placed][]*placed, rates map[*placed]materialRate) error {
 	fail := func(reason string) error {
 		return transportAllocationError(route.edge, route.rate, "相邻产供带："+reason)
 	}
@@ -87,16 +87,16 @@ func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*p
 		!slices.Equal(source.outputForItem(route.edge.ItemID), path) || !slices.Equal(target.inputs[input], path) {
 		return fail("两行的原配方端口未引用同一实体带")
 	}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	feed, take, ok := standardCofeedRates(route, input, capacity)
 	if !ok {
 		return fail("计划净流与两端配置毛流无法配平")
 	}
-	want, contacts := map[*placed]float64{}, map[*placed]int{}
+	want, contacts := map[*placed]materialRate{}, map[*placed]int{}
 	for _, side := range []struct {
 		row  *transportRow
-		rate float64
-	}{{from, feed}, {to, -take}} {
+		rate materialRate
+	}{{from, feed}, {to, exact.Neg(take)}} {
 		row := side.row
 		if len(row.line.machines) != row.count {
 			return fail("机器数量与行配额不一致")
@@ -105,21 +105,21 @@ func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*p
 			return err
 		}
 		for _, machine := range row.line.machines {
-			if _, valid := indices[machine]; !valid || want[machine] != 0 || machine.owner != row.owner ||
+			if _, valid := indices[machine]; !valid || exact.Sign(want[machine]) != 0 || machine.owner != row.owner ||
 				int(machine.record.ItemID) != row.info.MachineID || int(machine.record.RecipeID) != row.recipe.ID {
 				return fail("机器实体、配方或所属产线不匹配")
 			}
 			want[machine] = side.rate
 		}
 	}
-	load := 0.
+	load := exact.Zero()
 	for i, belt := range path {
 		if belt.record.ItemID != int16(2000+b.setting.BeltLv) || belt.input != nil ||
 			i == len(path)-1 && belt.output != nil ||
 			i < len(path)-1 && belt.output != path[i+1] {
 			return fail("实体带级、连接或封闭尾端不匹配")
 		}
-		offer, demand := 0., 0.
+		offer, demand := exact.Zero(), exact.Zero()
 		for _, entity := range refs[belt] {
 			if i > 0 && entity == path[i-1] {
 				continue
@@ -129,24 +129,24 @@ func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*p
 				return fail("存在独占带外部连接或错误等级、跨度和物品的臂")
 			}
 			switch {
-			case entity.output == belt && want[entity.input] > 0:
-				offer += want[entity.input]
+			case entity.output == belt && exact.IsPositive(want[entity.input]):
+				offer = exact.Add(offer, want[entity.input])
 				contacts[entity.input]++
-			case entity.input == belt && want[entity.output] < 0:
-				demand -= want[entity.output]
+			case entity.input == belt && exact.Sign(want[entity.output]) < 0:
+				demand = exact.Sub(demand, want[entity.output])
 				contacts[entity.output]++
 			default:
 				return fail("存在其他产线或方向错误的臂")
 			}
 		}
-		rates[belt] = load + offer
-		if demand > load+1e-6 || rates[belt] > capacity+1e-6 ||
-			(i == 0 || i == len(path)-1) && offer+demand <= 0 {
+		rates[belt] = exact.Add(load, offer)
+		if exact.Cmp(demand, load) > 0 || exact.Cmp(rates[belt], capacity) > 0 ||
+			(i == 0 || i == len(path)-1) && exact.Sign(exact.Add(offer, demand)) <= 0 {
 			return fail("逐段满载欠供、超载或存在空接点的伸出带尾")
 		}
-		load += offer - demand
+		load = exact.Add(load, exact.Sub(offer, demand))
 	}
-	if math.Abs(load) > 1e-6 || len(want) != len(contacts) {
+	if exact.IsPositive(exact.Abs(load)) || len(want) != len(contacts) {
 		return fail("末端满载流量未清零或漏接机器")
 	}
 	for _, count := range contacts {

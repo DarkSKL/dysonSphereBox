@@ -10,12 +10,13 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicTapKey struct {
 	row, item int
 	output    bool
-	band uint8
+	band      uint8
 }
 
 type periodicShortReachKey struct{}
@@ -106,7 +107,7 @@ func (b *builder) buildPeriodicTile(ctx context.Context, plan periodicPlan, layo
 				keys[key] = tap
 				terminals = append(terminals, machineDirectTerminal{route: route, row: index, out: side == 0})
 			}
-			terminals[tap].rate += max(route.rate, route.mallGrossRate[side])
+			terminals[tap].rate = exact.Add(terminals[tap].rate, exact.Max(route.rate, route.mallGrossRate[side]))
 			ends[i][side] = tap + 1
 		}
 	}
@@ -347,7 +348,7 @@ func (b *builder) assemblePeriodicPlan(ctx context.Context, config contract.Stat
 			slotsByShape := map[periodicPacking]uint16{}
 			packings := periodicPackings(plan.copies)
 			if periodicSeamMergeLocal(ctx) {
-				packings = periodicSeamLocalPackings(plan, b.logistics.BeltCapacityPerMinute, packings)
+				packings = periodicSeamLocalPackings(plan, b.logistics.beltCapacity, packings)
 			}
 			for _, packing := range packings {
 				if ctx.Err() != nil {

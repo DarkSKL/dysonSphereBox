@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationBanksKind 职责：标识固定容量组候选；使用：塔候选枚举及装配；边界：不参与其它候选的精修。
@@ -23,46 +24,46 @@ type stationBankRow struct {
 	// input 与 output 保留本行的规范份额和真实路线身份。
 	input, output *transportRoute
 	// maximum 是本行所有机器的配置满负荷净出货上界。
-	maximum float64
+	maximum materialRate
 }
 
 // stationBanksEligible 职责：在规范输入上过滤有明确适用范围的短候选；使用：枚举及单规格校验；边界：实际可建性仍交最终规则。
 func stationBanksEligible(input *PreparedInput) bool {
 	req := input.request
-	if input.policy.separateBelts || !stationCellSurfaceAvailable(input) || len(req.Plan.Productions) != 1 || len(input.graph.Edges) != 2 ||
+	if input.policy.separateBelts || !stationCellSurfaceAvailable(input) || len(req.productions) != 1 || len(input.graph.Edges) != 2 ||
 		req.Setting.UseMixed || req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor {
 		return false
 	}
-	p := req.Plan.Productions[0]
+	p := req.productions[0]
 	recipe, err := datasetRecipeForProduction(input.dataset, p)
 	if err != nil || (p.MachineType != 1 && p.MachineType != 2) || !densePairRecipe(p, recipe) || !densePairPortsSupported(p, recipe, req.Setting) || p.Capacity == nil {
 		return false
 	}
-	counts, err := layoutLineCounts(p, recipe, req.Setting, input.dataset.ByID[p.MachineID].Speed, densityStandard)
+	counts, err := layoutLineCounts(p, recipe, req.Setting, densityStandard)
 	if err != nil || len(counts) < 2 || len(counts) > 4 {
 		return false
 	}
-	fullOutput := productionItemRate(p.Capacity.GrossOutputs, recipe.Results[0])
-	if !finitePositive(fullOutput) || p.MachineCount <= 0 {
+	fullOutput := p.facts.ConfiguredGrossOutputs[recipe.Results[0]]
+	if !exact.IsPositive(fullOutput) || p.MachineCount <= 0 {
 		return false
 	}
 	rows := make([]stationBankRow, len(counts))
 	for i, count := range counts {
-		rows[i].maximum = fullOutput * float64(count) / float64(p.MachineCount)
+		rows[i].maximum = exact.MustQuo(exact.Mul(fullOutput, exact.Int(int64(count))), exact.Int(int64(p.MachineCount)))
 	}
-	capacity, err := transport.BeltCapacityPerMinute(req.Setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(req.Setting.BeltLv)
 	return err == nil && len(pairStationBanks(rows, capacity)) <= 2
 }
 
 // pairStationBanks 职责：用最大组和最小组优先配对；使用：单塔支持的两个相对面；边界：每组至多两排，超容量保留独立输出。
-func pairStationBanks(rows []stationBankRow, capacity float64) [][]stationBankRow {
+func pairStationBanks(rows []stationBankRow, capacity materialRate) [][]stationBankRow {
 	ordered := append([]stationBankRow(nil), rows...)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].maximum > ordered[j].maximum })
+	sort.SliceStable(ordered, func(i, j int) bool { return exact.Cmp(ordered[i].maximum, ordered[j].maximum) > 0 })
 	var banks [][]stationBankRow
 	for len(ordered) > 0 {
 		first, last := ordered[0], len(ordered)-1
 		bank := []stationBankRow{first}
-		if last > 0 && first.maximum+ordered[last].maximum <= capacity+1e-6 {
+		if last > 0 && exact.Cmp(exact.Add(first.maximum, ordered[last].maximum), capacity) <= 0 {
 			bank = append(bank, ordered[last])
 			ordered = ordered[:last]
 		}
@@ -105,7 +106,7 @@ func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput
 
 // buildStationBanks 职责：把已有分行和规范份额装成一个固定塔块；使用：普通单工序直连接驳；边界：不改变任何份额或机器数。
 func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, config contract.StationConfig, stacked bool) ([]denseSpatialUnit, error) {
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	if len(rows) == 0 || !stacked && len(rows) < 2 || len(rows) > 4 || len(b.transportRoutes) != 2*len(rows) {
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "固定塔容量组仅接受每排独立的一进一出份额"}
 	}
@@ -125,8 +126,8 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, c
 			return nil, err
 		}
 		in := inputs[row]
-		fullInput := productionItemRate(row.info.Capacity.GrossInputs, inputItem) * float64(row.count) / float64(row.info.MachineCount)
-		if in == nil || !finitePositive(in.rate) || !finitePositive(fullInput) || in.rate > fullInput+1e-6 || !stacked && fullInput > capacity+1e-6 || len(row.outputs) != 1 || row.outputs[0].edge.ItemID != outputItem {
+		fullInput := exact.MustQuo(exact.Mul(row.info.facts.ConfiguredGrossInputs[inputItem], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+		if in == nil || !exact.IsPositive(in.rate) || !exact.IsPositive(fullInput) || exact.Cmp(in.rate, fullInput) > 0 || !stacked && exact.Cmp(fullInput, capacity) > 0 || len(row.outputs) != 1 || row.outputs[0].edge.ItemID != outputItem {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "单个容量组没有独立且覆盖满负荷的物流塔进出"}
 		}
 		out := row.outputs[0]
@@ -235,7 +236,7 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 		group.input.start, group.input.end, group.input.boundary = lead[0], feed[0], tower
 		group.input.path = append(lead, feed[0])
 		group.input.sharedPath = append([]*placed(nil), feed[1:]...)
-		group.input.start.record.Parameters = []int32{int32(group.input.edge.ItemID), int32(math.Ceil(group.input.rate))}
+		group.input.start.record.Parameters = []int32{int32(group.input.edge.ItemID), beltRateLabel(group.input.rate)}
 	}
 	rotatePlacedQuarter(b.all[begin:], turns)
 	b.owner = -1
@@ -259,14 +260,14 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 			}
 		}
 	}
-	var planned, maximum float64
+	var planned, maximum materialRate
 	shared := &denseStationOutputGroup{item: bank[0].output.edge.ItemID, head: product[0], tower: tower, sources: map[*transportRow]bool{}}
 	for _, group := range bank {
 		route := group.output
 		route.start, route.end, route.boundary = product[0], product[0], tower
 		route.path, route.sharedPath = []*placed{product[0]}, append([]*placed(nil), product[1:]...)
-		planned += route.rate
-		maximum += group.maximum
+		planned = exact.Add(planned, route.rate)
+		maximum = exact.Add(maximum, group.maximum)
 		shared.members = append(shared.members, route)
 		shared.sources[group.row] = true
 	}
@@ -280,13 +281,13 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 			b.denseStationOutputs.byRoute[route] = shared
 		}
 	}
-	product[0].record.Parameters = []int32{int32(shared.item), int32(math.Ceil(planned))}
+	product[0].record.Parameters = []int32{int32(shared.item), beltRateLabel(planned)}
 	b.connectStationRadialPort(tower, product[0], (10+turns*3)%12, shared.item, row.owner, planned, 0)
 	return nil
 }
 
 // connectStationRadialPort 通过既有径向偏移连接真实塔槽。库存为 0 时入塔，否则从指定的一基库存槽供料。
-func (b *builder) connectStationRadialPort(tower, head *placed, slot, item, owner int, rate float64, stock int) {
+func (b *builder) connectStationRadialPort(tower, head *placed, slot, item, owner int, rate materialRate, stock int) {
 	output := stock == 0
 	path := b.byPath(denseStationInner(tower.a, slot))
 	tail := path[len(path)-1]

@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/stationfeed"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const productionStackFieldsKind = "production-stations-stack-fields"
@@ -41,18 +42,18 @@ func stackFieldsEligible(input *PreparedInput) bool {
 		(req.Mode == 3 || req.Mode == 4) && req.Density == densityStandard &&
 		!input.policy.separateBelts && !req.Setting.UseMixed &&
 		!req.Setting.EnableIntermediateBuffer && !req.Setting.EnableFlowMonitor &&
-		len(req.Plan.Productions) > 1 && len(req.Plan.Leftovers) == 0 &&
+		len(req.productions) > 1 && len(req.Plan.Leftovers) == 0 &&
 		!needsByproductPriority(req.Plan, input.graph, input.dataset)
 }
 
 // prepareStackFieldRows 只放宽已经分开的配方原料，不放宽产出或供剂。
-func prepareStackFieldRows(ctx context.Context, input *contract.StationLayoutInput, s Setting) bool {
-	base, err := transport.BeltCapacityPerMinute(s.BeltLv)
+func prepareStackFieldRows(ctx context.Context, input *contract.StationLayoutInput, lines []productionLine, s Setting) bool {
+	base, err := transport.BeltCapacityRat(s.BeltLv)
 	if err != nil || s.StationInputPilerLevel < 2 {
 		return false
 	}
 	changed := false
-	for i, p := range input.Plan.Productions {
+	for i, p := range lines {
 		entry := &input.Productions[i]
 		r := entry.Recipe
 		limit := stackFieldLineLimit(p, r, s, base)
@@ -80,28 +81,28 @@ func prepareStackFieldRows(ctx context.Context, input *contract.StationLayoutInp
 	return changed
 }
 
-func stackFieldLineLimit(p quant.Production, r quant.Recipe, s Setting, base float64) int {
+func stackFieldLineLimit(p productionLine, r quant.Recipe, s Setting, base materialRate) int {
 	if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || p.MachineCount <= 0 ||
 		p.MachineType < 1 || p.MachineType > 5 || recipeHasMachineRecycle(r) {
 		return 0
 	}
-	count := float64(p.MachineCount)
+	count := exact.Int(int64(p.MachineCount))
 	limit := min(s.maxCount(p.MachineType), s.MaxMachineInALine)
-	constrain := func(full, capacity float64) bool {
-		if !finitePositive(full) {
+	constrain := func(full, capacity materialRate) bool {
+		if !exact.IsPositive(full) {
 			return false
 		}
-		limit = min(limit, int(math.Floor((capacity+1e-6)/(full/count))))
+		limit = min(limit, rateFloorCount(exact.MustQuo(capacity, exact.MustQuo(full, count))))
 		return true
 	}
 	for _, id := range r.Items {
 		full, err := configuredRoleInputRate(p, r, id, recipeInputRole)
-		if err != nil || id == productionSprayItem(p) || !constrain(full, base*float64(s.StationInputPilerLevel)) {
+		if err != nil || id == productionSprayItem(p) || !constrain(full, exact.Mul(base, exact.Int(int64(s.StationInputPilerLevel)))) {
 			return 0
 		}
 	}
 	for _, id := range r.Results {
-		if !constrain(productionItemRate(p.Capacity.GrossOutputs, id), base) {
+		if !constrain(p.facts.ConfiguredGrossOutputs[id], base) {
 			return 0
 		}
 	}
@@ -153,11 +154,11 @@ func (b *builder) bindStackFieldInput(l *line, link *stationTransportLink) error
 	if err != nil {
 		return err
 	}
-	if full <= 0 {
+	if exact.Sign(full) <= 0 {
 		return nil
 	}
-	full *= float64(len(l.machines)) / float64(l.info.MachineCount)
-	if full <= b.logistics.BeltCapacityPerMinute+1e-6 {
+	full = exact.Mul(full, exact.Frac(int64(len(l.machines)), int64(l.info.MachineCount)))
+	if exact.Cmp(full, b.logistics.beltCapacity) <= 0 {
 		return nil
 	}
 	link.tower.record.Parameters[328] = int32(b.setting.StationInputPilerLevel)
@@ -166,7 +167,7 @@ func (b *builder) bindStackFieldInput(l *line, link *stationTransportLink) error
 	if err != nil {
 		return stackFieldError(err.Error())
 	}
-	if _, _, err = budget.BeltLoad(int(link.belt.record.ItemID)-2000, full); err != nil {
+	if _, _, err = budget.BeltLoadRat(int(link.belt.record.ItemID)-2000, full); err != nil {
 		return stackFieldError(err.Error())
 	}
 	link.stackFieldLine = l

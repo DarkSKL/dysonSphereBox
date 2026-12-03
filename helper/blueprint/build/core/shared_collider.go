@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 const sharedColliderKind = "production-stations-collider-shared-trunks"
@@ -244,11 +245,11 @@ func (b *builder) buildSharedColliderCell(ctx context.Context, p packedColliderP
 	}
 	var heavyPorts [4]*placed
 	for i, slot := range heavySlots {
-		heavyPorts[i] = b.packedColliderStationPort(tower, slot, packedHeavy, p.colliderOwner, 1, packedPortCapacity)
+		heavyPorts[i] = b.packedColliderStationPort(tower, slot, packedHeavy, p.colliderOwner, 1, exact.Int(1800))
 	}
-	product := b.packedColliderStationPort(tower, 9, packedProduct, p.colliderOwner, 0, sharedColliderCount*15)
-	ore := b.packedColliderStationPort(tower, 10, packedOre, p.furnaceOwner, 3, sharedColliderCount*30)
-	particles := b.packedColliderStationPort(tower, 11, packedContainer, p.colliderOwner, 2, sharedColliderCount*30)
+	product := b.packedColliderStationPort(tower, 9, packedProduct, p.colliderOwner, 0, exact.Mul(exact.Int(48), exact.Int(15)))
+	ore := b.packedColliderStationPort(tower, 10, packedOre, p.furnaceOwner, 3, exact.Mul(exact.Int(48), exact.Int(30)))
+	particles := b.packedColliderStationPort(tower, 11, packedContainer, p.colliderOwner, 2, exact.Mul(exact.Int(48), exact.Int(30)))
 	if isLowerCollider(ctx) {
 		b.connectLowerProduct(root, product)
 	} else {
@@ -258,10 +259,10 @@ func (b *builder) buildSharedColliderCell(ctx context.Context, p packedColliderP
 		vector{-4, 5, 4}, vector{-1.5, 5, 2.5}, vector{-.75, 5, 1.1})
 	var dose *placed
 	if isLowerCollider(ctx) {
-		dose = b.packedColliderStationPort(tower, 1, packedDose, p.colliderOwner, 4, sharedColliderCount*4)
+		dose = b.packedColliderStationPort(tower, 1, packedDose, p.colliderOwner, 4, exact.Mul(exact.Int(48), exact.Int(4)))
 		b.connectLowerDose(dose, furnace.coaters[0])
 	} else {
-		dose = b.packedColliderStationPort(tower, 3, packedDose, p.colliderOwner, 4, sharedColliderCount*4)
+		dose = b.packedColliderStationPort(tower, 3, packedDose, p.colliderOwner, 4, exact.Mul(exact.Int(48), exact.Int(4)))
 		doseTrackStart := len(b.all)
 		doseBegin := b.make(2003, 1, 4, 1)
 		doseTail := doseBegin

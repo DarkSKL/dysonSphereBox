@@ -7,7 +7,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"sync"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // inserterFactsData 职责：嵌入本机固定构建提取的纯数值事实；使用：离线容量核验；边界：不包含模型、游戏程序或反编译源码。
@@ -125,13 +128,13 @@ func InserterCapacityProfile() (InserterProfile, error) {
 	return InserterProfile{ID: inserterFacts.Profile.ID, GameVersion: source.GameVersion, SteamBuildID: source.SteamBuildID, AssemblySHA256: source.AssemblySHA256, ResourcesSHA256: source.ResourcesSHA256}, nil
 }
 
-// InserterCapacityPerMinute 职责：计算单臂零科技非堆叠额定吞吐上限；使用：按实际蓝图 Parameters[0] 跨距核对端口流量；边界：仅等级 1..4、跨度 1..3，未知数据失败，不等于带速或实际连续供料保证。
-func InserterCapacityPerMinute(level, distance int) (float64, error) {
+// InserterCapacityRat 职责：以精确有理数计算单臂零科技非堆叠每分钟额定吞吐上限；使用：端口容量与分拣器精确核验唯一权威入口；边界：仅等级 1..4、跨度 1..3，由原版整 tick 周期精确构造分子分母（如 Mk.IV 跨两格恰为 3600/7）。
+func InserterCapacityRat(level, distance int) (*big.Rat, error) {
 	if err := loadInserterFacts(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if distance < 1 || distance > 3 {
-		return 0, fmt.Errorf("分拣器跨度 %d 未覆盖，已核对整数跨度 1 到 3", distance)
+		return nil, fmt.Errorf("分拣器跨度 %d 未覆盖，已核对整数跨度 1 到 3", distance)
 	}
 	for _, fact := range inserterFacts.Inserters {
 		if fact.Grade != level {
@@ -144,8 +147,27 @@ func InserterCapacityPerMinute(level, distance int) (float64, error) {
 			batch = inserterFacts.Profile.PileStackInput
 		}
 		// 已核对目录的单程时间都是整 tick；多件批量取和放各多花 batch-1 tick，不能只乘堆叠数。
-		cycleTicks := 2 * (fact.STT*distance/inserterFacts.Profile.TimeUnitsPerTick + batch - 1)
-		return float64(batch*inserterFacts.Profile.TicksPerSecond*60) / float64(cycleTicks), nil
+		cycleTicks := int64(2 * (fact.STT*distance/inserterFacts.Profile.TimeUnitsPerTick + batch - 1))
+		num := int64(batch * inserterFacts.Profile.TicksPerSecond * 60)
+		return exact.Frac(num, cycleTicks), nil
 	}
-	return 0, fmt.Errorf("分拣器等级 %d 未覆盖，支持 1 到 4", level)
+	return nil, fmt.Errorf("分拣器等级 %d 未覆盖，支持 1 到 4", level)
+}
+
+// InserterCapacityExact 职责：以无损 Rational 返回单臂零科技非堆叠额定吞吐上限；使用：诊断与导出边界；边界：仅等级 1..4、跨度 1..3。
+func InserterCapacityExact(level, distance int) (*exact.Rational, error) {
+	r, err := InserterCapacityRat(level, distance)
+	if err != nil {
+		return nil, err
+	}
+	return exact.FromRat(r), nil
+}
+
+// InserterCapacityPerMinute 职责：返回单臂零科技非堆叠额定吞吐上限的兼容浮点投影；使用：历史接口与最终 DTO 兼容边界；边界：内部业务核验请使用 InserterCapacityRat。
+func InserterCapacityPerMinute(level, distance int) (float64, error) {
+	r, err := InserterCapacityRat(level, distance)
+	if err != nil {
+		return 0, err
+	}
+	return exact.Float64(r), nil
 }

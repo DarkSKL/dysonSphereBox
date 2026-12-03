@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 type refineryMallRouteHeightKey struct{}
@@ -34,7 +35,7 @@ func refineryMallBoundaryGroups(nets []*periodicNetwork, moved int) [2][]*period
 
 func (b *builder) connectRefineryMallStations(ctx context.Context, req Request, config contract.StationConfig, nets []*periodicNetwork, low, high vector, fixed *[2]vector) error {
 	if fixed != nil {
-		nets = splitRefineryMallRawSides(nets, *fixed, b.logistics.BeltCapacityPerMinute)
+		nets = splitRefineryMallRawSides(nets, *fixed, b.logistics.beltCapacity)
 	}
 	var external, raw, targets []*periodicNetwork
 	for _, net := range nets {
@@ -235,7 +236,7 @@ func (b *builder) connectRefineryMallStations(ctx context.Context, req Request, 
 }
 
 // splitRefineryMallRawSides 保留共享轨的不可拆性，只在同一外部物品的两侧实体轨可独立供料时拆真实塔口。
-func splitRefineryMallRawSides(nets []*periodicNetwork, towers [2]vector, capacity float64) []*periodicNetwork {
+func splitRefineryMallRawSides(nets []*periodicNetwork, towers [2]vector, capacity materialRate) []*periodicNetwork {
 	result := make([]*periodicNetwork, 0, len(nets))
 	for _, net := range nets {
 		if net.key.boundary >= 0 || len(net.taps[1]) < 3 {
@@ -259,7 +260,7 @@ func splitRefineryMallRawSides(nets []*periodicNetwork, towers [2]vector, capaci
 			result = append(result, net)
 			continue
 		}
-		rates := [2]float64{}
+		rates := [2]materialRate{}
 		valid := true
 		for _, r := range net.routes {
 			side, known := sideByHead[r.end]
@@ -268,9 +269,9 @@ func splitRefineryMallRawSides(nets []*periodicNetwork, towers [2]vector, capaci
 				break
 			}
 			children[side].routes = append(children[side].routes, r)
-			rates[side] += r.rate
+			rates[side] = exact.Add(rates[side], r.rate)
 		}
-		if !valid || rates[0] <= 0 || rates[1] <= 0 || max(rates[0], rates[1]) > capacity+1e-6 {
+		if !valid || exact.Sign(rates[0]) <= 0 || exact.Sign(rates[1]) <= 0 || exact.Cmp(exact.Max(rates[0], rates[1]), capacity) > 0 {
 			result = append(result, net)
 			continue
 		}

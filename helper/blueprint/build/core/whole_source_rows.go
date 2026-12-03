@@ -1,10 +1,10 @@
 package build
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // needsWholeRowSupply 识别有持续余产、且整条满载中间料边通往多排机器的工厂。
@@ -25,11 +25,11 @@ func needsWholeRowSupply(req Request, graph *quant.FlowGraph) bool {
 		if edge.FlowKind != "internal" || !from || !to || a == c {
 			continue
 		}
-		src, dst := req.Plan.Productions[a], req.Plan.Productions[c]
+		src, dst := req.productions[a], req.productions[c]
 		if dst.MachineCount <= req.Setting.productionRowLimit(dst.MachineType) || src.MachineCount < 3 || src.Capacity == nil || src.IncreasePoints != 0 || len(src.Outputs) != 1 {
 			continue
 		}
-		if math.Abs(edge.RatePerMinute-productionItemRate(src.Capacity.GrossOutputs, edge.ItemID)) <= 1e-6 {
+		if exact.Equal(edgeAmount(edge), src.facts.ConfiguredGrossOutputs[edge.ItemID]) {
 			return true
 		}
 	}
@@ -52,28 +52,28 @@ func splitSharedOutputRows(rows []*transportRow, allocations []transportRowAlloc
 			continue
 		}
 		item := row.recipe.Results[0]
-		p := req.Plan.Productions[row.owner]
+		p := req.productions[row.owner]
 		if p.Capacity == nil || p.MachineCount < 1 {
 			result = append(result, row)
 			continue
 		}
-		full := productionItemRate(p.Capacity.GrossOutputs, item)
-		if math.Abs(full-productionItemRate(p.Outputs, item)) > 1e-6 || full <= 0 {
+		full := p.facts.ConfiguredGrossOutputs[item]
+		if !exact.Equal(full, p.netOutputs[item]) || exact.Sign(full) <= 0 {
 			result = append(result, row)
 			continue
 		}
-		load := full / float64(p.MachineCount)
+		load := exact.MustQuo(full, exact.Int(int64(p.MachineCount)))
 		positions := []int{0, row.count}
 		ok := true
-		var cumulative, largest float64
+		var cumulative, largest materialRate
 		for _, part := range parts {
 			if part.to < 0 || part.edge != parts[0].edge || graph.Edges[part.edge].FlowKind != "internal" || part.role != recipeInputRole {
 				ok = false
 				break
 			}
-			largest = max(largest, part.rate)
-			cumulative += part.rate / load
-			lower, upper := int(math.Floor(cumulative+1e-8)), int(math.Ceil(cumulative-1e-8))
+			largest = exact.Max(largest, part.rate)
+			cumulative = exact.Add(cumulative, exact.MustQuo(part.rate, load))
+			lower, upper := rateFloorCount(cumulative), rateCeilCount(cumulative)
 			if lower > 0 && lower < row.count {
 				positions = append(positions, lower)
 			}
@@ -81,7 +81,7 @@ func splitSharedOutputRows(rows []*transportRow, allocations []transportRowAlloc
 				positions = append(positions, upper)
 			}
 		}
-		if !ok || largest < 3*load || math.Abs(cumulative-float64(row.count)) > 1e-6 {
+		if !ok || exact.Cmp(largest, exact.Mul(exact.Int(3), load)) < 0 || !exact.Equal(cumulative, exact.Int(int64(row.count))) {
 			result = append(result, row)
 			continue
 		}

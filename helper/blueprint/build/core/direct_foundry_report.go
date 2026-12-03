@@ -8,6 +8,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 func (p *foundryPhysicalProof) evidence(path []int) []int {
@@ -53,17 +54,17 @@ func (p *foundryPhysicalProof) report(b *builder) error {
 	}
 	slices.Sort(hosts)
 	for _, edge := range b.flowGraph.Edges {
-		add := func(path []int, port int, rate float64) {
+		add := func(path []int, port int, rate materialRate) {
 			report.Lanes = append(report.Lanes, TransportLane{EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID,
-				TargetNodeID: edge.TargetNodeID, FlowKind: edge.FlowKind, RatePerMinute: rate, CapacityPerMinute: 1800,
-				Utilization: rate / 1800, BuildingIndices: path, InternalConnected: edge.FlowKind == "internal"})
+				TargetNodeID: edge.TargetNodeID, FlowKind: edge.FlowKind, rate: rate, capacity: exact.Int(1800),
+				utilization: exact.MustQuo(rate, exact.Int(1800)), BuildingIndices: path, InternalConnected: edge.FlowKind == "internal"})
 			if port >= 0 {
 				slot := p.records[port].InputFromSlot
 				if edge.FlowKind == "target-output" {
 					slot = p.records[port].OutputToSlot
 				}
 				report.ExternalPorts = append(report.ExternalPorts, BoundaryPort{EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind,
-					RatePerMinute: rate, BuildingIndex: port, StationPort: &StationPortAddress{StationIndex: p.tower, Slot: slot}})
+					rate: rate, BuildingIndex: port, StationPort: &StationPortAddress{StationIndex: p.tower, Slot: slot}})
 			}
 		}
 		switch edge.FlowKind {
@@ -73,12 +74,12 @@ func (p *foundryPhysicalProof) report(b *builder) error {
 					dest := map[int]int{directFoundryOre: directFoundryIron, directFoundryRock: directFoundryBrick, directFoundryIron: directFoundrySteel}[p.mark[host]]
 					if nodes[edge.TargetNodeID].ItemID == dest {
 						path := p.doseRoutes[host]
-						add(append([]int{p.tower}, path...), path[0], float64(6*p.furnaces))
+						add(append([]int{p.tower}, path...), path[0], exact.Int(int64(6*p.furnaces)))
 					}
 				}
 			} else {
 				for _, port := range p.physicalPorts[edge.ItemID] {
-					add(append([]int{p.tower}, p.evidence(p.path(port))...), port, float64(p.furnaces*360))
+					add(append([]int{p.tower}, p.evidence(p.path(port))...), port, exact.Int(int64(p.furnaces*360)))
 				}
 			}
 		case "internal":
@@ -87,18 +88,18 @@ func (p *foundryPhysicalProof) report(b *builder) error {
 					continue
 				}
 				path := p.path(root)
-				var volume float64
+				var volume materialRate
 				for _, belt := range path {
 					if len(p.previous[belt]) > 1 {
 						break
 					}
 					for _, tap := range p.taps[belt] {
 						if tap.output {
-							volume += float64(directFoundryRecipes[p.records[tap.machine].RecipeID].output)
+							volume = exact.Add(volume, exact.Int(int64(directFoundryRecipes[p.records[tap.machine].RecipeID].output)))
 						}
 					}
 				}
-				if volume <= 0 {
+				if exact.Sign(volume) <= 0 {
 					return foundryProofError("规范内部物料 %d 的实际根带没有出料", edge.ItemID)
 				}
 				add(p.evidence(path), -1, volume)
@@ -113,7 +114,7 @@ func (p *foundryPhysicalProof) report(b *builder) error {
 	}
 	for id, item := range p.mark {
 		if item != 0 {
-			report.PacketBelts = append(report.PacketBelts, PacketBeltLoad{id, item, p.peak[id], p.peak[id], 1})
+			report.PacketBelts = append(report.PacketBelts, PacketBeltLoad{BuildingIndex: id, ItemID: item, itemsRate: p.peak[id], packetRate: p.peak[id], ItemsPerPacket: 1})
 		}
 	}
 	report.Metrics.ExternalInputCount = len(p.physicalPorts[directFoundryOre]) + len(p.physicalPorts[directFoundryRock]) + len(p.physicalPorts[directFoundrySpray])

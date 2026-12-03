@@ -4,9 +4,11 @@ package build
 // 使用：超密度直连带消费网络装配及规范份额展开；边界：按配置毛需求分桶，不升级设备，不伪造普通带分叉，多个来源只在无机器臂的缓冲区合流。
 
 import (
-	"DysonSphereBox/helper/quant"
 	"context"
 	"fmt"
+
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseInputSplitNetwork 职责：保存一种原料的容量切片和全部真实支路；使用：刚性排布及终检；边界：每个切片只有一个外供口，消费者可由多个切片共同供给。
@@ -22,7 +24,7 @@ type denseInputSplitNetwork struct {
 // denseInputSlice 职责：保存不超过所选单带毛容量的一个实际入口；使用：分流树装配及配置负载核验；边界：source仍是净流记录，configured另外保留毛需求。
 type denseInputSlice struct {
 	source     *transportRoute
-	configured float64
+	configured materialRate
 	branches   []*denseInputSplitBranch
 	head       *placed
 	modules    []*splitterGateAssembly
@@ -40,7 +42,7 @@ type denseInputConsumer struct {
 type denseInputSplitBranch struct {
 	target              int
 	gateIndex           int
-	planned, configured float64
+	planned, configured materialRate
 	source              *transportRoute
 	route               *transportRoute
 	prefix              []*placed
@@ -126,9 +128,9 @@ func (b *builder) prepareDenseInputSplitters(group *denseMaterialNetwork, units 
 			appendBranch(index, module.outputSlots[1])
 			continuation := module.outputs[module.outputSlots[0]]
 			next := slice.modules[index+1]
-			rate := 0.
+			rate := exact.Zero()
 			for _, part := range slice.branches[index+1:] {
-				rate += part.planned
+				rate = exact.Add(rate, part.planned)
 			}
 			target := &transportRow{owner: -1, inputs: map[int]*placed{group.item: next.input[0]}}
 			join := &transportRoute{edge: quant.FlowEdge{ID: fmt.Sprintf("external-gate-join:%d:%d:%d", group.id, sliceIndex, index), ItemID: group.item, FlowKind: "internal"}, rate: rate, from: proxy, to: target, start: continuation[len(continuation)-1], end: next.input[0], path: []*placed{continuation[len(continuation)-1]}}

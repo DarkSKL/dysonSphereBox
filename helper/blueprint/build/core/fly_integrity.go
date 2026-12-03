@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // flyLocalGraph 职责：缓存本次装配的真实有向引用与成员集合；使用：端点到机器的局部追踪；边界：不从坐标相同推导连线，也不穿过其它机器或配送设施。
@@ -452,11 +453,11 @@ func (b *builder) flyLinkReachesMachine(graph *flyLocalGraph, endpoint *flyTrans
 }
 
 // flyEntityInserterCapacity 职责：从实际实体原型和Parameters跨距取得额定能力；使用：本地臂和过滤臂核算；边界：参数未知硬失败，不使用设置等级猜测或隐含科技。
-func flyEntityInserterCapacity(arm *placed) (float64, error) {
+func flyEntityInserterCapacity(arm *placed) (materialRate, error) {
 	if arm == nil || len(arm.record.Parameters) == 0 {
-		return 0, fmt.Errorf("分拣器缺少真实跨距参数")
+		return exact.Zero(), fmt.Errorf("分拣器缺少真实跨距参数")
 	}
-	return transport.InserterCapacityPerMinute(int(arm.record.ItemID)-2010, int(arm.record.Parameters[0]))
+	return transport.InserterCapacityRat(int(arm.record.ItemID)-2010, int(arm.record.Parameters[0]))
 }
 
 // flyInserterSpanMatchesGeometry 职责：防止把长臂参数伪写成短跨度来夸大能力；使用：槽位和引用通过后的本地臂核验；边界：仅校验当前轴向1..3格端点，最终球面插槽仍交规则目录修正。
@@ -498,7 +499,7 @@ func (b *builder) flyLocalInserterChecks(mode int) ([]LogisticsCheck, []string, 
 				continue
 			}
 			groups++
-			capacity := 0.
+			capacity := exact.Zero()
 			seen := map[*placed]bool{}
 			counts := [5][4]int{}
 			for _, arm := range group {
@@ -510,10 +511,10 @@ func (b *builder) flyLocalInserterChecks(mode int) ([]LogisticsCheck, []string, 
 				if err != nil {
 					return nil, nil, flyEndpointFailure(endpoint, err.Error())
 				}
-				capacity += part
+				capacity = exact.Add(capacity, part)
 				counts[int(arm.record.ItemID)-2010][arm.record.Parameters[0]]++
 			}
-			if rate > capacity+1e-6 {
+			if exact.Cmp(rate, capacity) > 0 {
 				insufficient = true
 				kind := "箱体接驳"
 				if i == 1 {
@@ -528,9 +529,9 @@ func (b *builder) flyLocalInserterChecks(mode int) ([]LogisticsCheck, []string, 
 					}
 				}
 				if endpoint.selfSpray != nil {
-					return nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("产线 %d 物品 %d 自产供剂本地%s毛流 %.6f/min（净出货 %.6f/min 加真实回流）超过实际臂组能力 %.6f/min", endpoint.owner, endpoint.item, kind, rate, endpoint.rate, capacity)}
+					return nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("产线 %d 物品 %d 自产供剂本地%s毛流 %.6f/min（净出货 %.6f/min 加真实回流）超过实际臂组能力 %.6f/min", endpoint.owner, endpoint.item, kind, exact.Float64(rate), exact.Float64(endpoint.rate), exact.Float64(capacity))}
 				}
-				message := fmt.Sprintf("产线 %d 物品 %d 配送%s计划 %.3f/min 超过 %d 个真实分拣器（%s）合计的已验证能力 %.3f/min；保留结构导出，持续吞吐未验证，请增加并行接口、提高分拣器等级或降低工作倍率", endpoint.owner, endpoint.item, kind, rate, len(group), strings.Join(details, "，"), capacity)
+				message := fmt.Sprintf("产线 %d 物品 %d 配送%s计划 %.3f/min 超过 %d 个真实分拣器（%s）合计的已验证能力 %.3f/min；保留结构导出，持续吞吐未验证，请增加并行接口、提高分拣器等级或降低工作倍率", endpoint.owner, endpoint.item, kind, exact.Float64(rate), len(group), strings.Join(details, "，"), exact.Float64(capacity))
 				checks = append(checks, LogisticsCheck{RuleID: "fly-local-inserter-capacity", Status: "unverified", Message: message})
 				warnings = append(warnings, message)
 			}

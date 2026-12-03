@@ -6,10 +6,10 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseProducerSplittersKey 职责：隔离真实生产出货树候选；使用：候选context显式启用；边界：缺省保留原带间过滤结构。
@@ -28,7 +28,7 @@ type denseProducerSplitPlan struct {
 type denseProducerRouteIdentity struct {
 	leaf     *denseProducerSplitLeaf
 	edge     quant.FlowEdge
-	rate     float64
+	rate     materialRate
 	from, to *transportRow
 	role     productionInputRole
 }
@@ -41,7 +41,7 @@ type denseProducerSplitGroup struct {
 	root                *denseProducerSplitNode
 	feed                *transportRoute
 	leaves              []*denseProducerSplitLeaf
-	planned, configured float64
+	planned, configured materialRate
 	feeds               []*placed
 }
 
@@ -65,7 +65,7 @@ type denseProducerSplitLeaf struct {
 	group    *denseProducerSplitGroup
 	source   *transportRoute
 	edge     quant.FlowEdge
-	rate     float64
+	rate     materialRate
 	from, to *transportRow
 	role     productionInputRole
 	node     *denseProducerSplitNode
@@ -96,11 +96,11 @@ func (b *builder) planDenseProducerSplit(row *transportRow) (bool, error) {
 	}
 	capacity := row.info.Capacity
 	if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || row.info.MachineCount <= 0 {
-		return true, transportAllocationError(row.outputs[0].edge, 0, "生产分流缺少配置满负荷毛流")
+		return true, transportAllocationError(row.outputs[0].edge, exact.Zero(), "生产分流缺少配置满负荷毛流")
 	}
-	full := productionItemRate(capacity.GrossOutputs, item) * float64(row.count) / float64(row.info.MachineCount)
+	full := row.info.facts.RowConfiguredGrossOutput(item, row.count)
 	head := row.line.outputForItem(item)
-	if len(head) == 0 || !finitePositive(full) || full > b.logistics.BeltCapacityPerMinute+1e-6 {
+	if len(head) == 0 || !exact.IsPositive(full) || exact.Cmp(full, b.logistics.beltCapacity) > 0 {
 		return true, transportAllocationError(row.outputs[0].edge, full, "生产分流根带超过所选带宽或缺少真实输出轨")
 	}
 	if b.denseProducerSplits == nil {
@@ -120,16 +120,16 @@ func (b *builder) planDenseProducerSplit(row *transportRow) (bool, error) {
 		}
 	}
 	for _, route := range row.outputs {
-		if !finitePositive(route.rate) || b.denseProducerSplits.bySource[route] != nil {
+		if !exact.IsPositive(route.rate) || b.denseProducerSplits.bySource[route] != nil {
 			return true, transportAllocationError(route.edge, route.rate, "生产分流物理份额无效或被重复登记")
 		}
 		leaf := &denseProducerSplitLeaf{group: group, source: route, edge: route.edge, rate: route.rate, from: route.from, to: route.to, role: route.inputRole}
 		group.leaves = append(group.leaves, leaf)
-		group.planned += route.rate
+		group.planned = exact.Add(group.planned, route.rate)
 		b.denseProducerSplits.bySource[route] = leaf
 	}
-	want := productionItemRate(row.info.Outputs, item) * float64(row.count) / float64(row.info.MachineCount)
-	if len(group.feeds) == 0 || math.Abs(group.planned-want) > math.Max(1e-6, want*1e-8) || group.planned > full+1e-6 {
+	want := exact.MustQuo(exact.Mul(row.info.netOutputs[item], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+	if len(group.feeds) == 0 || !exact.Equal(group.planned, want) || exact.Cmp(group.planned, full) > 0 {
 		return true, transportAllocationError(row.outputs[0].edge, group.planned, "生产分流缺少机器出货臂或份额不等于原行净出货")
 	}
 	b.denseProducerSplits.groups = append(b.denseProducerSplits.groups, group)
@@ -179,7 +179,7 @@ func (b *builder) rememberDenseProducerRoute(route *transportRoute, leaf *denseP
 }
 
 // denseProducerWire 职责：建立待公共路由器完成的真实辅助线；使用：机器到根及树间连接；边界：只用代理表示辅助入口，不替换规范叶路线原来源或消费者。
-func (b *builder) denseProducerWire(group *denseProducerSplitGroup, start, end *placed, rate float64, id string) *transportRoute {
+func (b *builder) denseProducerWire(group *denseProducerSplitGroup, start, end *placed, rate materialRate, id string) *transportRoute {
 	proxy := &transportRow{owner: -1, inputs: map[int]*placed{group.item: end}}
 	return &transportRoute{edge: quant.FlowEdge{ID: id, ItemID: group.item, FlowKind: "internal"}, rate: rate, from: group.row, to: proxy, start: start, end: end, path: []*placed{start}}
 }
@@ -267,9 +267,9 @@ func (b *builder) buildDenseProducerSplitNode(ctx context.Context, group *denseP
 		}
 		units = next
 		node.children[i] = child
-		rate := 0.
+		rate := exact.Zero()
 		for _, leaf := range part {
-			rate += leaf.rate
+			rate = exact.Add(rate, leaf.rate)
 		}
 		wire := b.denseProducerWire(group, outlet[len(outlet)-1], child.intake[0], rate, fmt.Sprintf("producer-join:%d:%d:%d", groupID, len(b.denseProducerSplits.wires), i))
 		node.links[i] = wire

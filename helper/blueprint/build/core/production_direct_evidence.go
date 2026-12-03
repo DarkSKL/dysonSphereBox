@@ -4,10 +4,11 @@ package build
 // 边界：只接受逐列一根实体臂，不允许带路、虚构跨距或跨列挪用份额。
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // productionDirectPorts 关联已逐边验证的实体与配方端口，供普通机器容量规则继续核验。
@@ -30,14 +31,14 @@ func (ports productionDirectPorts) has(input bool, slot int) bool {
 }
 
 // checkProductionDirectTransfer 返回一条规范直递边的真实臂总能力，保持原边与原生产归属不变。
-func (b *builder) checkProductionDirectTransfer(route *transportRoute, alive func(*placed) bool) (float64, error) {
-	fail := func(reason string) (float64, error) {
-		return 0, transportAllocationError(route.edge, route.rate, "机对机直递："+reason)
+func (b *builder) checkProductionDirectTransfer(route *transportRoute, alive func(*placed) bool) (materialRate, error) {
+	fail := func(reason string) (materialRate, error) {
+		return exact.Zero(), transportAllocationError(route.edge, route.rate, "机对机直递："+reason)
 	}
 	from, to := route.from, route.to
 	if route.edge.FlowKind != "internal" || route.inputRole != recipeInputRole || from == nil || to == nil || from == to || to.info.IncreasePoints != 0 || route.localCofeed ||
 		route.start != nil || route.end != nil || route.boundary != nil || route.priorityInput != nil || route.routingEntry != nil || route.trunkContinuation || route.machineEnds != [2]*placed{} ||
-		len(route.path)+len(route.sharedPath)+len(route.filters) != 0 || !finitePositive(route.rate) {
+		len(route.path)+len(route.sharedPath)+len(route.filters) != 0 || !exact.IsPositive(route.rate) {
 		return fail("出现不属于内部直递的端点或份额")
 	}
 	item := route.edge.ItemID
@@ -58,25 +59,25 @@ func (b *builder) checkProductionDirectTransfer(route *transportRoute, alive fun
 	if !matchedSource || !matchedTarget || from.info.Capacity == nil || to.info.Capacity == nil {
 		return fail("缺少规范生产者、消费者或配置能力")
 	}
-	output := productionItemRate(from.info.Capacity.GrossOutputs, item) * float64(from.count) / float64(from.info.MachineCount)
-	input := productionItemRate(to.info.Capacity.GrossInputs, item) * float64(to.count) / float64(to.info.MachineCount)
-	matchedRates := math.Abs(output-input) <= 1e-6
+	output := exact.MustQuo(exact.Mul(from.info.facts.ConfiguredGrossOutputs[item], exact.Int(int64(from.count))), exact.Int(int64(from.info.MachineCount)))
+	input := exact.MustQuo(exact.Mul(to.info.facts.ConfiguredGrossInputs[item], exact.Int(int64(to.count))), exact.Int(int64(to.info.MachineCount)))
+	matchedRates := exact.Equal(output, input)
 	if route.terminalSeam {
 		_, _, matchedRates = terminalSeamFull(route)
 		exactEdge, unique := false, true
 		for _, edge := range b.flowGraph.Edges {
-			exactEdge = exactEdge || edge == route.edge
+			exactEdge = exactEdge || quant.EqualFlowEdge(edge, route.edge)
 			if edge.TargetNodeID == route.edge.TargetNodeID && edge.ItemID == item && edge.ID != route.edge.ID {
 				unique = false
 			}
 		}
 		matchedRates = matchedRates && exactEdge && unique
 	}
-	if !finitePositive(output) || !finitePositive(input) || !matchedRates || route.rate > min(input, output)+1e-6 {
+	if !exact.IsPositive(output) || !exact.IsPositive(input) || !matchedRates || exact.Cmp(route.rate, exact.Min(input, output)) > 0 {
 		return fail("配置满负荷供需或规范份额不一致")
 	}
-	perMachine := max(output, input) / float64(from.count)
-	capacity := 0.
+	perMachine := exact.MustQuo(exact.Max(output, input), exact.Int(int64(from.count)))
+	capacity := exact.Zero()
 	seen := map[*placed]bool{}
 	for i, arm := range route.directArms {
 		if arm == nil || !alive(arm) || seen[arm] || arm.input == nil || arm.output == nil || !alive(arm.input) || !alive(arm.output) ||
@@ -88,10 +89,10 @@ func (b *builder) checkProductionDirectTransfer(route *transportRoute, alive fun
 		}
 		seen[arm] = true
 		actual, err := flyEntityInserterCapacity(arm)
-		if err != nil || actual+1e-6 < perMachine {
+		if err != nil || exact.Cmp(actual, perMachine) < 0 {
 			return fail("逐列实体臂运力不足")
 		}
-		capacity += actual
+		capacity = exact.Add(capacity, actual)
 	}
 	return capacity, nil
 }

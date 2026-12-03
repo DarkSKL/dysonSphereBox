@@ -5,6 +5,8 @@ package build
 import (
 	"context"
 	"math"
+
+	"DysonSphereBox/utils/exact"
 )
 
 func (route *transportRoute) isMachineCollection() bool {
@@ -89,7 +91,7 @@ func (b *builder) placeMachineDirectCollection(ctx context.Context, rows []*tran
 						continue
 					}
 					reach := min(3, max(1, int(math.RoundToEven(length-.3))))
-					if inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < t.route.rate {
+					if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), t.route.rate) < 0 {
 						continue
 					}
 					*budget--

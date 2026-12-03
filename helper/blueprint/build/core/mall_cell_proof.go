@@ -2,37 +2,33 @@ package build
 
 // 文件职责：从机器真实物料总额核验配置满负荷上界及配方比例，确认各目标使用独立真实口。
 
-import (
-	"math"
-
-	"DysonSphereBox/helper/quant"
-)
+import "DysonSphereBox/utils/exact"
 
 // mallMachineLoad 推导同一机器的计划工况。期望率可以低于配置满载，所有端口必须同步按配方缩放。
-func mallMachineLoad(p quant.Production, machine *placed, totals map[periodicMachineMaterial]float64) (float64, error) {
+func mallMachineLoad(p productionLine, machine *placed, totals map[periodicMachineMaterial]materialRate) (materialRate, error) {
 	if p.Capacity == nil || p.MachineCount <= 0 {
-		return 0, mallUnsupported("实际机器缺少可信容量")
+		return exact.Zero(), mallUnsupported("实际机器缺少可信容量")
 	}
-	load := -1.
-	for side, group := range [][]quant.ItemRate{p.Capacity.GrossInputs, p.Capacity.GrossOutputs} {
-		for _, flow := range group {
-			key := periodicMachineMaterial{machine, flow.ItemID, side == 1}
-			full := flow.RatePerMinute / float64(p.MachineCount)
+	var load materialRate
+	for side, group := range []map[int]materialRate{p.facts.SingleMachineGrossInputs, p.facts.SingleMachineGrossOutputs} {
+		for item, full := range group {
+			key := periodicMachineMaterial{machine, item, side == 1}
+
 			actual := totals[key]
-			if !finitePositive(full) || !finitePositive(actual) || actual > full+1e-6 {
-				return 0, mallUnsupported("逐机已连接的份额无效或超过该机配置满载")
+			if !exact.IsPositive(full) || !exact.IsPositive(actual) || exact.Cmp(actual, full) > 0 {
+				return exact.Zero(), mallUnsupported("逐机已连接的份额无效或超过该机配置满载")
 			}
-			ratio := actual / full
-			if load < 0 {
+			ratio := exact.MustQuo(actual, full)
+			if load == nil {
 				load = ratio
 			}
-			if math.Abs(ratio-load) > 1e-7 {
-				return 0, mallUnsupported("同一实际机器各物料份额不符合配方比例")
+			if !exact.Equal(ratio, load) {
+				return exact.Zero(), mallUnsupported("同一实际机器各物料份额不符合配方比例")
 			}
 		}
 	}
-	if !finitePositive(load) {
-		return 0, mallUnsupported("机器没有已证明的实际计划工况")
+	if !exact.IsPositive(load) {
+		return exact.Zero(), mallUnsupported("机器没有已证明的实际计划工况")
 	}
 	return load, nil
 }
@@ -70,7 +66,7 @@ func (b *builder) aggregateMallGroundPorts(summary *LogisticsSummary) {
 	for _, p := range summary.ExternalPorts {
 		k := key{p.BuildingIndex, p.ItemID, p.Kind}
 		if i, ok := known[k]; ok {
-			ports[i].RatePerMinute += p.RatePerMinute
+			ports[i].rate = exact.Add(ports[i].rate, p.rate)
 			continue
 		}
 		known[k] = len(ports)

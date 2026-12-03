@@ -154,7 +154,7 @@ func regionReferencePorts(source, target blueprint.Building, reference regionRec
 		if reference.targetSlot < 0 || int(reference.targetSlot) >= len(targetFacts.Prefab.SlotPoses) {
 			return regionFailure("GEN_E_REGION_FACTS", "分拣器%d连接建筑%d的槽%d没有已核对姿态", source.Index, target.Index, reference.targetSlot)
 		}
-	} else if len(targetFacts.Prefab.PortPoses) > 0 {
+	} else if len(targetFacts.Prefab.PortPoses) > 0 && !(reference.targetSlot == 15 && isSplitterStorageStack(source, target)) {
 		if reference.targetSlot < 0 || int(reference.targetSlot) >= len(targetFacts.Prefab.PortPoses) {
 			return regionFailure("GEN_E_REGION_FACTS", "建筑%d引用建筑%d端口%d超出真实端口目录", source.Index, target.Index, reference.targetSlot)
 		}

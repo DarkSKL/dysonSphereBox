@@ -9,13 +9,13 @@ import (
 	"slices"
 	"sort"
 
-	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type mallPairPort struct {
 	item   int
 	output bool
-	rate   float64
+	rate   materialRate
 }
 
 func (b *builder) mallPairedRows(ctx context.Context, input *PreparedInput, plan periodicPlan, used []bool) ([]mallTile, error) {
@@ -29,16 +29,18 @@ func (b *builder) mallPairedRows(ctx context.Context, input *PreparedInput, plan
 	index := make(map[groupKey]int)
 	var groups [][]machineDirectWire
 	for _, w := range plan.wires {
-		if refineryMallMode(ctx) && (used[w.from] || used[w.to]) { continue }
+		if refineryMallMode(ctx) && (used[w.from] || used[w.to]) {
+			continue
+		}
 		route := w.route
 		from, to, item := route.from, route.to, route.edge.ItemID
 		if len(from.outputs) != 1 || incoming[denseMaterialInputKey{to, item}] != 1 {
 			continue
 		}
-		source, sink := input.request.Plan.Productions[from.owner], input.request.Plan.Productions[to.owner]
-		offer := productionItemRate(source.Capacity.GrossOutputs, item) / float64(source.MachineCount)
-		need := productionItemRate(sink.Capacity.GrossInputs, item) / float64(sink.MachineCount)
-		if !finitePositive(need) || math.Abs(offer-need) > 1e-6 || route.rate > need+1e-6 {
+		source, sink := input.request.productions[from.owner], input.request.productions[to.owner]
+		offer := exact.MustQuo(source.facts.ConfiguredGrossOutputs[item], exact.Int(int64(source.MachineCount)))
+		need := exact.MustQuo(sink.facts.ConfiguredGrossInputs[item], exact.Int(int64(sink.MachineCount)))
+		if !exact.IsPositive(need) || !exact.Equal(offer, need) || exact.Cmp(route.rate, need) > 0 {
 			continue
 		}
 		key := groupKey{from.owner, to.owner, item}
@@ -61,7 +63,7 @@ func (b *builder) mallPairedRows(ctx context.Context, input *PreparedInput, plan
 			continue
 		}
 		route := group[0].route
-		owners := [2]quant.Production{input.request.Plan.Productions[route.from.owner], input.request.Plan.Productions[route.to.owner]}
+		owners := [2]productionLine{input.request.productions[route.from.owner], input.request.productions[route.to.owner]}
 		ports, maximum, ok := b.mallPairOuterPorts(owners, route)
 		if !ok || maximum < 2 {
 			continue
@@ -77,7 +79,9 @@ func (b *builder) mallPairedRows(ctx context.Context, input *PreparedInput, plan
 				continue
 			}
 			step := 1.
-			if refineryMallMode(ctx) { step = .25 }
+			if refineryMallMode(ctx) {
+				step = .25
+			}
 			for gap := 3.; gap <= 5; gap += step {
 				tile, ok, err := b.makeMallPairedRow(ctx, plan, part, owners, ports, gap)
 				if err != nil {
@@ -97,7 +101,7 @@ func (b *builder) mallPairedRows(ctx context.Context, input *PreparedInput, plan
 }
 
 // mallPairOuterPorts 依单机额定毛流分配外侧的一至三格臂，公共规范边从中心机器臂交接。
-func (b *builder) mallPairOuterPorts(p [2]quant.Production, route *transportRoute) (ports [2][]mallPairPort, maximum int, ok bool) {
+func (b *builder) mallPairOuterPorts(p [2]productionLine, route *transportRoute) (ports [2][]mallPairPort, maximum int, ok bool) {
 	maximum = min(b.setting.productionRowLimit(p[0].MachineType), b.setting.productionRowLimit(p[1].MachineType))
 	for side, row := range []*transportRow{route.from, route.to} {
 		raw, out, err := machineInserterRates(p[side], row.recipe)
@@ -119,22 +123,22 @@ func (b *builder) mallPairOuterPorts(p [2]quant.Production, route *transportRout
 		if len(rails) == 0 || len(rails) > 3 {
 			return ports, 0, false
 		}
-		sort.SliceStable(rails, func(i, j int) bool { return rails[i].rate > rails[j].rate })
+		sort.SliceStable(rails, func(i, j int) bool { return exact.Cmp(rails[i].rate, rails[j].rate) > 0 })
 		for i, rail := range rails {
-			if !finitePositive(rail.rate) || rail.rate > inserterCapacityPerMinute(b.setting.InserterLv, i+1)+1e-6 {
+			if !exact.IsPositive(rail.rate) || exact.Cmp(rail.rate, inserterCapacityPerMinute(b.setting.InserterLv, i+1)) > 0 {
 				return ports, 0, false
 			}
-			maximum = min(maximum, int(math.Floor((b.logistics.BeltCapacityPerMinute+1e-6)/rail.rate)))
+			maximum = min(maximum, rateFloorCount(exact.MustQuo(b.logistics.beltCapacity, rail.rate)))
 		}
 	}
 	return ports, maximum, true
 }
 
-func (b *builder) makeMallPairedRow(ctx context.Context, plan periodicPlan, group []machineDirectWire, p [2]quant.Production, ports [2][]mallPairPort, gap float64) (mallTile, bool, error) {
+func (b *builder) makeMallPairedRow(ctx context.Context, plan periodicPlan, group []machineDirectWire, p [2]productionLine, ports [2][]mallPairPort, gap float64) (mallTile, bool, error) {
 	work := *b
 	work.all, work.machineLines = nil, nil
 	a, c := plan.facts.prototypes[group[0].from], plan.facts.prototypes[group[0].to]
-	offer := productionItemRate(p[0].Capacity.GrossOutputs, group[0].route.edge.ItemID) / float64(p[0].MachineCount)
+	offer := p[0].facts.SingleMachineGrossOutputs[group[0].route.edge.ItemID]
 	integerGap := int(math.Round(gap))
 	shifted := offsetMachineDirectPrototype(c, machineDirectOffset{0, int8(math.Round(4 * (gap - float64(integerGap))))})
 	pair := machineDirectSlotsForPair(machineDirectPose{}, machineDirectPose{y: integerGap}, a.slots[0], shifted.slots[0], b.setting.InserterLv, offer, .76)

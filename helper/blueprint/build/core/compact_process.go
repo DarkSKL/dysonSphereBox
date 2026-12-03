@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type compactProcessKey struct{}
@@ -21,7 +22,7 @@ func compactProcessActive(ctx context.Context) bool {
 
 // compactProcessCapacity 将原有单排机器上限按真实物理两排解释。
 // 每种物料的配置单带容量仍由正式分组函数独立收紧。
-func (b *builder) compactProcessCapacity(p quant.Production, r quant.Recipe, speed float64) ([]int, bool, error) {
+func (b *builder) compactProcessCapacity(p productionLine, r quant.Recipe) ([]int, bool, error) {
 	if !compactProcessActive(b.generationCtx) {
 		return nil, false, nil
 	}
@@ -37,13 +38,13 @@ func (b *builder) compactProcessCapacity(p quant.Production, r quant.Recipe, spe
 	if limit <= 0 {
 		return nil, false, nil
 	}
-	counts, err := lineCountsWithinRows(p, r, b.setting, speed, false, min(10000, 2*limit))
+	counts, err := lineCountsWithinRows(p, r, b.setting, false, min(10000, 2*limit))
 	return counts, true, err
 }
 
 // compactProcessRack 复用实际原型槽、短边节距及逐机分拣器运力证明。
 // 选择依据来自相同模板的设备数和配方形状。
-func (b *builder) compactProcessRack(p quant.Production, r quant.Recipe) (shortRackPlan, bool, error) {
+func (b *builder) compactProcessRack(p productionLine, r quant.Recipe) (shortRackPlan, bool, error) {
 	if !compactProcessActive(b.generationCtx) || b.policy == nil || !b.policy.usesGroundRows() || b.policy.separateBelts ||
 		b.policy.lineAssembly.branchSingleRow || b.setting.EnableIntermediateBuffer ||
 		b.setting.EnableFlowMonitor || p.MachineCount < 12 {
@@ -55,7 +56,7 @@ func (b *builder) compactProcessRack(p quant.Production, r quant.Recipe) (shortR
 	return b.ribbonCrystalRack(p, r)
 }
 
-func (b *builder) compactSmelterTracks(p quant.Production, r quant.Recipe) (standardTrackPlan, bool) {
+func (b *builder) compactSmelterTracks(p productionLine, r quant.Recipe) (standardTrackPlan, bool) {
 	if !compactProcessActive(b.generationCtx) || b.policy == nil || !b.policy.usesGroundRows() || b.policy.separateBelts ||
 		b.policy.lineAssembly.branchSingleRow || b.setting.EnableIntermediateBuffer || b.setting.EnableFlowMonitor ||
 		p.MachineType != 1 || p.MachineCount < 12 {
@@ -66,7 +67,7 @@ func (b *builder) compactSmelterTracks(p quant.Production, r quant.Recipe) (stan
 
 // compactProcessRowCounts 按真实两排节距细分已经核销过单带毛负载的容量组。
 // 生产者拆分和工序边随后仍使用正式分配器。
-func (b *builder) compactProcessRowCounts(p quant.Production, r quant.Recipe, counts []int, span float64) ([]int, bool, error) {
+func (b *builder) compactProcessRowCounts(p productionLine, r quant.Recipe, counts []int, span float64) ([]int, bool, error) {
 	rack, ok, err := b.compactProcessRack(p, r)
 	if err != nil {
 		return nil, false, err
@@ -94,7 +95,7 @@ func (b *builder) compactProcessRowCounts(p quant.Production, r quant.Recipe, co
 }
 
 // buildCompactProcessLine 装配标准运输行可直接使用的相向共轨模块。
-func (b *builder) buildCompactProcessLine(p quant.Production, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, bool, error) {
+func (b *builder) buildCompactProcessLine(p productionLine, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, bool, error) {
 	if count < 4 {
 		return nil, false, nil
 	}
@@ -130,7 +131,7 @@ func (b *builder) buildCompactProcessLine(p quant.Production, r quant.Recipe, co
 func (b *builder) compactProcessMayDock(ctx context.Context, route *transportRoute) bool {
 	if !compactProcessActive(ctx) || route.from == nil || route.to == nil ||
 		route.from.terminalShare != nil || route.to.terminalShare != nil || route.from.terminalTrunk != nil ||
-		route.from.owner == route.to.owner || len(route.from.recipe.Results) != 1 || route.rate < 300 {
+		route.from.owner == route.to.owner || len(route.from.recipe.Results) != 1 || exact.Cmp(route.rate, exact.Int(300)) < 0 {
 		return false
 	}
 	if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil &&
@@ -236,7 +237,7 @@ func (b *builder) tryCompactProcessFold(ctx context.Context, a, c denseSpatialUn
 				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{
 					RuleID: "compact-process-dock", Status: "passed",
 					Message: fmt.Sprintf("物品%d 工序%d→%d %.6f/min，折返接缝实带%d节",
-						route.edge.ItemID, route.from.owner, route.to.owner, route.rate, len(path)),
+						route.edge.ItemID, route.from.owner, route.to.owner, exact.Float64(route.rate), len(path)),
 				})
 				return b.commitJoinedRows(a, c, route, turn, nodes, path), true, nil
 			}

@@ -1,10 +1,9 @@
 package build
 
 import (
-	"math"
-
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type nativeOutputRatioKey struct{}
@@ -32,13 +31,13 @@ func nativeRatioEligible(req Request, graph *quant.FlowGraph) bool {
 }
 
 // nativeRatioParts 识别由二、三等分树可表达的最小整数出货比。
-func nativeRatioParts(rates []float64) []int {
-	total := 0.
+func nativeRatioParts(rates []materialRate) []int {
+	total := exact.Zero()
 	for _, rate := range rates {
-		if !finitePositive(rate) {
+		if !exact.IsPositive(rate) {
 			return nil
 		}
-		total += rate
+		total = exact.Add(total, rate)
 	}
 	if len(rates) < 2 {
 		return nil
@@ -47,9 +46,12 @@ func nativeRatioParts(rates []float64) []int {
 		parts := make([]int, len(rates))
 		sum, matched := 0, 0
 		for i, rate := range rates {
-			value := rate / total * float64(outlets)
-			n := int(math.Round(value))
-			if n <= 0 || math.Abs(value-float64(n)) > 1e-7 {
+			value := exact.Mul(exact.MustQuo(rate, total), exact.Int(int64(outlets)))
+			if !value.IsInt() {
+				break
+			}
+			n := rateFloorCount(value)
+			if n <= 0 || !exact.Equal(value, exact.Int(int64(n))) {
 				break
 			}
 			parts[i] = n
@@ -68,7 +70,7 @@ func (b *builder) planNativeRatioRoutes(rows []*transportRow) error {
 	expanded := map[*transportRoute][]*transportRoute{}
 	for _, row := range rows {
 		target, internal := false, false
-		rates := make([]float64, len(row.outputs))
+		rates := make([]materialRate, len(row.outputs))
 		for i, r := range row.outputs {
 			target = target || r.edge.FlowKind == "target-output"
 			internal = internal || r.edge.FlowKind == "internal"
@@ -90,7 +92,7 @@ func (b *builder) planNativeRatioRoutes(rows []*transportRow) error {
 			}
 			for range parts[i] {
 				copy := *r
-				copy.rate = r.rate / float64(parts[i])
+				copy.rate = exact.MustQuo(r.rate, exact.Int(int64(parts[i])))
 				expanded[r] = append(expanded[r], &copy)
 				row.outputs = append(row.outputs, &copy)
 			}

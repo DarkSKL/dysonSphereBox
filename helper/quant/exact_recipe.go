@@ -27,6 +27,12 @@ type recipeFact struct {
 	increaseLv int
 	// unsupportedFactory 职责：标记该设施不在六类可生成制造设备内；使用：回退外供与告警；边界：true 时不进入本地制造产线。
 	unsupportedFactory bool
+	// sprayItemID 职责：记录本配方启用增产剂时的供剂物品编号（0 表示未喷涂，1141/1142/1143 对应 1/2/4 点）；使用：区分配方原料槽与喷涂供剂角色；边界：不依赖推算。
+	sprayItemID int
+	// recipeInputsPerRun 职责：保存单次执行的纯配方原料消耗（不含喷涂供剂），键为物品 ID；使用：分离同物品兼作原料与供剂；边界：全部严格为正。
+	recipeInputsPerRun map[int]*big.Rat
+	// sprayInputPerRun 职责：保存单次执行的喷涂供剂精确耗量（未喷涂时为 0）；使用：喷涂供剂端口精确核算；边界：非负。
+	sprayInputPerRun *big.Rat
 	// grossInputs 职责：保存单次执行的毛原料（含供剂消耗），键为物品 ID；使用：毛流能力与冷启动检测；边界：全部严格为正。
 	grossInputs map[int]*big.Rat
 	// grossOutputs 职责：保存单次执行的毛产物（含额外产出/透镜倍率），键为物品 ID；使用：毛流能力；边界：全部严格为正。
@@ -87,6 +93,8 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		machineLv:          lv,
 		increaseLv:         incLv,
 		unsupportedFactory: typ < 0 && len(r.Items) > 0,
+		recipeInputsPerRun: map[int]*big.Rat{},
+		sprayInputPerRun:   ratZero(),
 		grossInputs:        map[int]*big.Rat{},
 		grossOutputs:       map[int]*big.Rat{},
 		net:                map[int]*big.Rat{},
@@ -104,10 +112,11 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 	}
 	totalRawInputs := ratZero()
 	for i, id := range r.Items {
-		count, err := ratFromFloat(r.ItemCounts[i])
+		count, err := d.RecipeItemCountRat(r, i)
 		if err != nil {
 			return nil, err
 		}
+		addRat(fact.recipeInputsPerRun, id, count)
 		addRat(fact.grossInputs, id, count)
 		totalRawInputs = ratAdd(totalRawInputs, count)
 	}
@@ -118,7 +127,10 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		if err != nil {
 			return nil, err
 		}
-		addRat(fact.grossInputs, sprayID, ratMul(totalRawInputs, perInputCost))
+		sprayDose := ratMul(totalRawInputs, perInputCost)
+		fact.sprayItemID = sprayID
+		fact.sprayInputPerRun = sprayDose
+		addRat(fact.grossInputs, sprayID, sprayDose)
 		inc, speed, power := exactEffects(rs.IncreasePoints)
 		fact.powerMultiplier = power
 		switch rs.ProductionMode {
@@ -133,7 +145,7 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		}
 	}
 	for i, id := range r.Results {
-		count, err := ratFromFloat(r.ResultCounts[i])
+		count, err := d.RecipeResultCountRat(r, i)
 		if err != nil {
 			return nil, err
 		}
@@ -161,11 +173,11 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		}
 	}
 	// 从 3600/TimeSpend 直接构造精确单机每分钟执行速率 ρ_k。
-	timeSpend, err := ratFromFloat(r.TimeSpend)
+	timeSpend, err := d.RecipeTimeSpendRat(r)
 	if err != nil || timeSpend.Sign() <= 0 {
 		return nil, qerror("Q_E_DATASET", fmt.Sprintf("配方 %d 耗时无效", r.ID))
 	}
-	factorySpeed, err := ratFromFloat(factory.Speed)
+	factorySpeed, err := d.ItemSpeedRat(factory.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +195,7 @@ func buildRecipeFact(d *Dataset, recipeIndex int, rawScheme RecipeScheme, s Sett
 		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 单机执行速率无效", r.ID))
 	}
 	fact.runsPerMachinePerMinute = runsPerMin
-	workEnergy, err := ratFromFloat(factory.WorkEnergyPerTick)
+	workEnergy, err := d.ItemWorkEnergyRat(factory.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +297,7 @@ func (f *recipeFact) costPerRun(d *Dataset, scheme Scheme, s Settings) (*big.Rat
 			return nil, err
 		}
 	}
-	spaceVal, err := ratFromFloat(f.factory.Space)
+	spaceVal, err := d.ItemSpaceRat(f.factory.ID)
 	if err != nil {
 		return nil, err
 	}

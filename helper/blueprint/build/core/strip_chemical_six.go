@@ -9,6 +9,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -18,11 +19,11 @@ const (
 )
 
 type stripChemicalLoad struct {
-	production quant.Production
+	production productionLine
 	items      [3]int
-	rates      [3]float64
+	rates      [3]materialRate
 	dose       int
-	doseRate   float64
+	doseRate   materialRate
 }
 
 type stripChemicalArm struct {
@@ -89,7 +90,7 @@ func (b *builder) stripChemicalPlanarRecords(ctx context.Context) ([]blueprint.B
 
 func stripChemicalLoadFor(input *PreparedInput, plan stripCasimirPlan) (stripChemicalLoad, error) {
 	var load stripChemicalLoad
-	stages := input.request.Plan.Productions
+	stages := input.request.productions
 	if input.graph == nil || plan.chemical < 0 || plan.chemical >= len(stages) ||
 		plan.casimir < 0 || plan.casimir >= len(stages) || plan.chemical == plan.casimir {
 		return load, stripChemicalError("缺少化工和卡晶的规范节点")
@@ -97,7 +98,7 @@ func stripChemicalLoadFor(input *PreparedInput, plan stripCasimirPlan) (stripChe
 	p := stages[plan.chemical]
 	if p.MachineID != 2309 || p.RecipeID != 32 || p.MachineCount < stripChemicalSixCount ||
 		p.ProductionMode != 1 || p.IncreasePoints != 4 || p.IncreaseLv != 3 ||
-		math.Abs(p.ExactMachineCount-float64(p.MachineCount)) > 1e-6 {
+		!exact.Equal(p.facts.ExactMachineCount, exact.Int(int64(p.MachineCount))) {
 		return load, stripChemicalError("工序需要至少六台同工况的满载加速化工厂")
 	}
 	recipe, err := datasetRecipeForProduction(input.dataset, p)
@@ -107,7 +108,7 @@ func stripChemicalLoadFor(input *PreparedInput, plan stripCasimirPlan) (stripChe
 	if len(recipe.Items) != 1 || len(recipe.Results) != 2 || recipeHasMachineRecycle(recipe) {
 		return load, stripChemicalError("配方需要一种原料和两种独立产物")
 	}
-	capacity, err := quant.ValidatedProductionCapacity(input.dataset, p)
+	facts, err := quant.ValidatedProductionFacts(input.dataset, p.Production)
 	if err != nil {
 		return load, err
 	}
@@ -126,39 +127,39 @@ func stripChemicalLoadFor(input *PreparedInput, plan stripCasimirPlan) (stripChe
 	if source == "" || sink == "" {
 		return load, stripChemicalError("化工或卡晶生产节点缺失")
 	}
-	in, out := map[int]float64{}, map[int]float64{}
+	in, out := map[int]materialRate{}, map[int]materialRate{}
 	for _, edge := range input.graph.Edges {
 		if edge.TargetNodeID == source && edge.FlowKind == "external-input" {
-			in[edge.ItemID] += edge.RatePerMinute
+			in[edge.ItemID] = exact.Add(in[edge.ItemID], edgeAmount(edge))
 		}
 		if edge.SourceNodeID == source && edge.TargetNodeID == sink && edge.FlowKind == "internal" {
-			out[edge.ItemID] += edge.RatePerMinute
+			out[edge.ItemID] = exact.Add(out[edge.ItemID], edgeAmount(edge))
 		}
 	}
 	load.production, load.dose = p, productionSprayItem(p)
 	// 剂带通过两台实物喷涂机，三轨从西向东为产物、原料和联产物。
 	load.items = [3]int{recipe.Results[0], recipe.Items[0], recipe.Results[1]}
-	scale := float64(stripChemicalSixCount) / float64(p.MachineCount)
+	scale := exact.Frac(6, int64(p.MachineCount))
 	for i, item := range load.items {
-		want, found := productionItemRate(capacity.GrossOutputs, item), out[item]
+		want, found := facts.ConfiguredGrossOutputs[item], out[item]
 		if i == 1 {
-			want, found = productionItemRate(capacity.GrossInputs, item), in[item]
+			want, found = facts.ConfiguredGrossInputs[item], in[item]
 		}
-		if !finitePositive(want) || math.Abs(want-found) > 1e-6 {
+		if !exact.IsPositive(want) || !exact.Equal(want, found) {
 			return load, stripChemicalError("物料 %d 的配置毛流与规范边不一致", item)
 		}
-		load.rates[i] = want * scale
+		load.rates[i] = exact.Mul(want, scale)
 	}
-	dose := productionItemRate(capacity.GrossInputs, load.dose)
-	if !finitePositive(dose) || math.Abs(dose-in[load.dose]) > 1e-6 {
+	dose := facts.ConfiguredSprayInput
+	if !exact.IsPositive(dose) || !exact.Equal(dose, in[load.dose]) {
 		return load, stripChemicalError("供剂量与规范边不一致")
 	}
-	load.doseRate = dose * scale
-	belt, err := transport.BeltCapacityPerMinute(3)
+	load.doseRate = exact.Mul(dose, scale)
+	belt, err := transport.BeltCapacityRat(3)
 	if err != nil {
 		return load, err
 	}
-	if max(load.doseRate, load.rates[0]/2, load.rates[1]/2, load.rates[2]/2) > belt+1e-6 {
+	if exact.Cmp(exact.Max(exact.Max(exact.Max(load.doseRate, exact.MustQuo(load.rates[0], exact.Int(2))), exact.MustQuo(load.rates[1], exact.Int(2))), exact.MustQuo(load.rates[2], exact.Int(2))), belt) > 0 {
 		return load, stripChemicalError("三轨或供剂带超过单件带容量")
 	}
 	return load, nil
@@ -268,7 +269,7 @@ func (b *builder) assembleStripChemicalSix(ctx context.Context, model machineDir
 				point := vector{x: origin.x + slot.x, y: origin.y + slot.y}
 				cargo := vector{x: xpos, y: point.y}
 				reach := max(1, int(math.RoundToEven(math.Abs(cargo.x-point.x))))
-				if inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < load.rates[rail]/stripChemicalSixCount {
+				if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), exact.MustQuo(load.rates[rail], exact.Int(6))) < 0 {
 					return unit, stripChemicalError("物料 %d 的真实槽距超过单臂满载能力", load.items[rail])
 				}
 				node := track[0]
@@ -288,7 +289,7 @@ func (b *builder) assembleStripChemicalSix(ctx context.Context, model machineDir
 				cargo.z = .15 / 1.3333333
 				setDenseCargoTarget(arm, node, track, cargo, !input)
 			}
-			unit.ports = append(unit.ports, b.stripChemicalPort(track, load.items[rail], load.rates[rail]/2, input, input))
+			unit.ports = append(unit.ports, b.stripChemicalPort(track, load.items[rail], exact.MustQuo(load.rates[rail], exact.Int(2)), input, input))
 		}
 	}
 	host := doseHosts[0]
@@ -351,11 +352,11 @@ func (b *builder) stripChemicalTrack(x float64, anchors []float64) []*placed {
 	return b.byPath(points)
 }
 
-func (b *builder) stripChemicalPort(track []*placed, item int, rate float64, input, coated bool) stripPort {
+func (b *builder) stripChemicalPort(track []*placed, item int, rate materialRate, input, coated bool) stripPort {
 	tip, inner := track[0], track[1]
 	if !input {
 		tip, inner = track[len(track)-1], track[len(track)-2]
 	}
-	tip.record.Parameters = []int32{int32(item), int32(math.Ceil(rate))}
+	tip.record.Parameters = []int32{int32(item), beltRateLabel(rate)}
 	return stripPort{owner: b.owner, item: item, input: input, coated: coated, rate: rate, tip: tip, inner: inner}
 }

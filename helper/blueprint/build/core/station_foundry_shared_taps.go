@@ -7,10 +7,11 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // foundryTapTerminalPorts 将钢与砖分别留在两侧，成品放在较轻物料和机位之间。
-func (b *builder) foundryTapTerminalPorts(p quant.Production, r quant.Recipe, mirrored bool) (machineInserterPlan, bool) {
+func (b *builder) foundryTapTerminalPorts(p productionLine, r quant.Recipe, mirrored bool) (machineInserterPlan, bool) {
 	if p.MachineType != 2 || len(r.Items) != 2 || len(r.Results) != 1 || productionSprayItem(p) != 0 {
 		return machineInserterPlan{}, false
 	}
@@ -19,7 +20,7 @@ func (b *builder) foundryTapTerminalPorts(p quant.Production, r quant.Recipe, mi
 		return machineInserterPlan{}, false
 	}
 	light := 0
-	if rates[1] < rates[0] {
+	if exact.Cmp(rates[1], rates[0]) < 0 {
 		light = 1
 	}
 	ports := machineInserterPlan{bottom: 2, layers: 1, inputs: make([]machineInserterPort, 2),
@@ -86,8 +87,8 @@ func (b *builder) dockFoundrySharedTap(supplier, terminal *denseSpatialUnit) err
 		return quadrantError("共料轨主排缺少实物配方口")
 	}
 	output, input := from.line.outputForItem(item), to.line.inputs[itemIndex]
-	feed := (main.rate + overflow.rate) / float64(from.count)
-	take := main.rate / float64(to.count)
+	feed := exact.MustQuo(exact.Add(main.rate, overflow.rate), exact.Int(int64(from.count)))
+	take := exact.MustQuo(main.rate, exact.Int(int64(to.count)))
 	putters, pOK := foundryTapContacts(from, output, true)
 	takers, tOK := foundryTapContacts(to, input, false)
 	if !pOK || !tOK || len(output) < 2 || len(input) < 2 {
@@ -98,7 +99,7 @@ func (b *builder) dockFoundrySharedTap(supplier, terminal *denseSpatialUnit) err
 	const anchorGap, armGap = .45, .55
 	dx := math.Inf(-1)
 	for i, c := range takers {
-		needed := sharedFoundryRequiredPuts(len(putters), float64(i+1)*take, feed)
+		needed := sharedFoundryRequiredPuts(len(putters), exact.Mul(exact.Int(int64(i+1)), take), feed)
 		dx = math.Max(dx, c.belt.a.x+anchorGap-putters[needed-1].belt.a.x)
 	}
 	phaseFound := false

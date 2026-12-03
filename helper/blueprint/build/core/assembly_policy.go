@@ -4,10 +4,11 @@ package build
 // 使用：输入准备、单候选装配与最终记录校验；边界：不登记生成函数、不派发候选、不保存全局组合注册表。
 
 import (
+	"context"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/blueprint/build/shared/stationlayout"
-	"context"
 )
 
 // assemblyPolicy 职责：保存单次装配所需的纯值能力；使用：输入快照和局部装配器按值复制；边界：不含生成、收尾或重试函数指针。
@@ -16,11 +17,11 @@ type assemblyPolicy struct {
 	stripCasimir       bool
 	packedCollider     bool
 	foundryCompactCore bool
-	colliderCorridor bool
+	colliderCorridor   bool
 	// colliderBanks 启用普通单件对撞机的三条中轨及外侧独立产物轨。
 	colliderBanks bool
 	// sprayStreets 允许在本候选共轨的真实原料上使用共同喷涂及外侧供剂。
-	sprayStreets bool
+	sprayStreets       bool
 	foldProductionRows bool
 	// branchChains 仅在选定普通塔分支候选中改造候选内的物理行。
 	branchChains bool
@@ -113,11 +114,11 @@ func (p *assemblyPolicy) usesGroundRows() bool {
 
 // logisticsFinalization 职责：描述统一物流收尾中的模式差异；使用：纯装配能力提供给公共证据汇总器；边界：不包含路线规划或建筑装配。
 type logisticsFinalization struct {
-	periodicSeamed  bool
+	periodicSeamed   bool
 	mallStarterPorts bool
-	periodicJoined  bool
-	periodicStation bool
-	mallCells       bool
+	periodicJoined   bool
+	periodicStation  bool
+	mallCells        bool
 	// reportSharedPath 公布已逐实体验证的本地轨及塔槽短接，保留原规范份额。
 	reportSharedPath         bool
 	preserveStationLanes     bool
@@ -164,7 +165,7 @@ func newAssemblyPolicy(mode int, density string, shape *LayoutShapePolicy, searc
 	case 6:
 		policy.supportsMachineRecycle, policy.foldSurfaceBus = true, true
 		policy.connectedRows = connectedRowsCapabilities{reservePerRouteInputStubs: true, preferFreshRecycleInput: true, keepAssignedRouteEnd: true}
-		policy.lineAssembly = lineAssemblyCapabilities{useLocalLinePower: true, useBusPowerOffset: true}
+		policy.lineAssembly = lineAssemblyCapabilities{reverseOutputRows: true, useLocalLinePower: true, useBusPowerOffset: true}
 		policy.logistics = logisticsFinalization{validateBusTransport: true}
 	default:
 		return nil, &blueprint.Error{Code: "GEN_E_MODE", Message: "没有可用的蓝图装配策略"}

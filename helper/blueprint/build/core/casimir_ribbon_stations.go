@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // assignRibbonStationRegions 按实物行的区域核销，为每区配置本地大宗进料塔，余下带口使用公共塔。
@@ -16,9 +18,10 @@ func (b *builder) assignRibbonStationRegions(plan *denseStationBoundaryPlan, inv
 		return false
 	}
 	type family struct {
-		item        int
-		lanes       [][]int
-		total, rate float64
+		item  int
+		lanes [][]int
+		total float64
+		rate  materialRate
 	}
 	byItem := make(map[int]*family)
 	for i, r := range plan.routes {
@@ -34,7 +37,7 @@ func (b *builder) assignRibbonStationRegions(plan *denseStationBoundaryPlan, inv
 		}
 		f.lanes[zone] = append(f.lanes[zone], i)
 		f.total++
-		f.rate += r.rate
+		f.rate = exact.Add(f.rate, r.rate)
 	}
 	families := make([]*family, 0, len(byItem))
 	for _, f := range byItem {
@@ -47,8 +50,8 @@ func (b *builder) assignRibbonStationRegions(plan *denseStationBoundaryPlan, inv
 		if a.total != c.total {
 			return a.total > c.total
 		}
-		if a.rate != c.rate {
-			return a.rate > c.rate
+		if !exact.Equal(a.rate, c.rate) {
+			return exact.Cmp(a.rate, c.rate) > 0
 		}
 		return a.item < c.item
 	})

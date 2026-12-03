@@ -4,6 +4,8 @@ package geometry
 // 使用：布局、供电和物流边界查询；边界：只委托placement与transport，不维护第二份设备表或修改目录。
 
 import (
+	"math/big"
+
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/transport"
 )
@@ -55,4 +57,12 @@ func PowerCoverRadius() (WorldLength, error) {
 func PowerConnectDistance() (WorldLength, error) {
 	value, err := transport.TeslaPowerConnectDistance()
 	return WorldLength(value), err
+}
+
+// BeltCapacityRat 职责：读取精确单带能力。使用：几何确定实体等级后进行运力判定。边界：未知等级返回错误。
+func BeltCapacityRat(level int) (*big.Rat, error) { return transport.BeltCapacityRat(level) }
+
+// InserterCapacityRat 职责：读取已核对臂跨的精确能力。使用：实际槽位证据。边界：沿用原型范围与供电条件。
+func InserterCapacityRat(level, reach int) (*big.Rat, error) {
+	return transport.InserterCapacityRat(level, reach)
 }

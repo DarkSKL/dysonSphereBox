@@ -10,13 +10,14 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // connectedSelfSpray 职责：保存本行自产剂回流的实体证据；使用：装配与最终核验；边界：毛流与规范净流分开核算。
 type connectedSelfSpray struct {
 	row         *transportRow
 	item        int
-	rate        float64
+	rate        materialRate
 	source, arm *placed
 	path        []*placed
 }
@@ -24,7 +25,7 @@ type connectedSelfSpray struct {
 // prepareConnectedSelfSpray 职责：从机器出货带过滤取料接回本行喷涂入口；使用：mode1 机器行落位前；边界：仅处理净供剂输入为零的自产剂并验证有限真实分拣器能力。
 func (b *builder) prepareConnectedSelfSpray(row *transportRow, begin int) error {
 	item := productionSprayItem(row.info)
-	if item == 0 || row.line == nil || row.line.coaterInput == nil || productionItemRate(row.info.Inputs, item) > 0 {
+	if item == 0 || row.line == nil || row.line.coaterInput == nil || exact.IsPositive(row.info.netInputs[item]) {
 		return nil
 	}
 	output := row.line.outputForItem(item)
@@ -32,11 +33,11 @@ func (b *builder) prepareConnectedSelfSpray(row *transportRow, begin int) error 
 		return nil
 	}
 	capacity := row.info.Capacity
-	if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !finitePositive(capacity.OutputPerMinute) || row.info.MachineCount <= 0 {
+	if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !exact.IsPositive(row.info.facts.FullOutputPerMinute) || row.info.MachineCount <= 0 {
 		return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "直连自产增产剂缺少可信配置毛流"}
 	}
-	rate := productionItemRate(capacity.GrossInputs, item) * row.info.OutputCount / capacity.OutputPerMinute * float64(row.count) / float64(row.info.MachineCount)
-	if !finitePositive(rate) || rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+	rate := row.info.facts.RowExpectedSprayInput(row.count)
+	if !exact.IsPositive(rate) || exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "直连自产增产剂回流毛流无效或超过单带能力"}
 	}
 	ctx := b.generationCtx
@@ -94,7 +95,7 @@ func (b *builder) prepareConnectedSelfSpray(row *transportRow, begin int) error 
 			if err != nil {
 				return err
 			}
-			if actual+1e-6 < rate {
+			if exact.Cmp(actual, rate) < 0 {
 				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "直连自产剂回流超过真实单臂能力"}
 			}
 			connect(path[len(path)-1], target)
@@ -128,7 +129,7 @@ func (b *builder) prepareConnectedSelfSpray(row *transportRow, begin int) error 
 }
 
 // validateConnectedSelfSprays 职责：按真实过滤臂、连续带及共享干线核验自产剂回流；使用：最终物流收尾；边界：不得漏计毛流或把回流当成外供。
-func (b *builder) validateConnectedSelfSprays(indices map[*placed]int, loads map[*placed]float64) error {
+func (b *builder) validateConnectedSelfSprays(indices map[*placed]int, loads map[*placed]materialRate) error {
 	seen := map[*transportRow]bool{}
 	for _, route := range b.transportRoutes {
 		for _, row := range []*transportRow{route.from, route.to} {
@@ -150,14 +151,14 @@ func (b *builder) validateConnectedSelfSprays(indices map[*placed]int, loads map
 			if err != nil {
 				return err
 			}
-			if capacity+1e-6 < r.rate {
+			if exact.Cmp(capacity, r.rate) < 0 {
 				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "自产剂回流过滤臂能力不足"}
 			}
 			if err := validateBusFabricChain(r.path, indices); err != nil {
 				return err
 			}
 			for _, p := range r.path {
-				loads[p] += r.rate
+				loads[p] = exact.Add(loads[p], r.rate)
 			}
 			output := row.line.outputForItem(r.item)
 			found := false
@@ -170,7 +171,7 @@ func (b *builder) validateConnectedSelfSprays(indices map[*placed]int, loads map
 					break
 				}
 				visited[p] = true
-				loads[p] += r.rate
+				loads[p] = exact.Add(loads[p], r.rate)
 				if p == r.source {
 					found = true
 					break

@@ -5,6 +5,8 @@ package build
 import (
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // casimirTrackOrder 精确比较小范围的带端访问顺序，保留已分配给塔的首端及未延伸的尾端。
@@ -111,12 +113,12 @@ func (b *builder) reorderCasimirTrackConnections() {
 					plan.bindings[route] = binding
 				}
 			}
-			remaining := 0.
+			remaining := exact.Zero()
 			for _, rate := range group.planned {
-				remaining += rate
+				remaining = exact.Add(remaining, rate)
 			}
 			for i, join := range group.joins {
-				remaining -= group.planned[i]
+				remaining = exact.Sub(remaining, group.planned[i])
 				join.rate, join.from, join.to = remaining, group.rows[i], group.rows[i+1]
 				join.start, join.end = group.exits[i], group.entries[i+1]
 				join.path = []*placed{join.start}
@@ -154,7 +156,7 @@ func (b *builder) reorderCasimirTrackConnections() {
 			group.members = casimirReorder(group.members, order)
 			remaining := group.maximum
 			for i, member := range group.members[:len(group.members)-1] {
-				remaining -= member.maximum
+				remaining = exact.Sub(remaining, member.maximum)
 				next := group.members[i+1]
 				route := from[member.exit]
 				route.rate, route.to, route.end = remaining, next.route.to, next.entry

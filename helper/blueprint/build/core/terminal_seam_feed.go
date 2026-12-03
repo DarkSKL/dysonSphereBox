@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // terminalShortFeed 职责：按已落位的实体带口筛选末端接线；使用：决定是否优先地面短接；边界：调用方仍走常规合流和完整检查。
@@ -14,7 +16,7 @@ func (b *builder) terminalShortFeed(ctx context.Context, route *transportRoute, 
 	if len(depth) == 0 || route == nil || route.from == nil || route.from == route.to ||
 		route.start == nil || route.end == nil || route.priorityInput != nil || route.routingEntry != nil ||
 		route.inputRole != recipeInputRole || route.placedJoin || route.localCofeed || len(route.directArms) > 0 ||
-		route.start.a.z != 0 || route.end.a.z != 0 || route.rate > b.logistics.BeltCapacityPerMinute/4 {
+		route.start.a.z != 0 || route.end.a.z != 0 || exact.Cmp(route.rate, exact.MustQuo(b.logistics.beltCapacity, exact.Int(4))) > 0 {
 		return false
 	}
 	if route.to == nil {

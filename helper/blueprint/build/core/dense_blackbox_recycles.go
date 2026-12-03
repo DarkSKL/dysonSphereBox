@@ -6,8 +6,8 @@ package build
 import "DysonSphereBox/helper/quant"
 
 // denseBlackboxHasMachineRecycle 职责：按规范生产配方查找机器内回流；使用：普通与密铺模式2/3/4选择候选及机器行跨度；边界：只识别需求，支持声明及实体回流仍由适配器和装配器负责。
-func denseBlackboxHasMachineRecycle(plan quant.Result, dataset *quant.Dataset) (bool, error) {
-	for _, production := range plan.Productions {
+func denseBlackboxHasMachineRecycle(lines []productionLine, dataset *quant.Dataset) (bool, error) {
+	for _, production := range lines {
 		recipe, err := datasetRecipeForProduction(dataset, production)
 		if err != nil {
 			return false, err

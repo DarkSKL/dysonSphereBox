@@ -5,11 +5,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicSeamTrackTap struct {
@@ -19,23 +19,23 @@ type periodicSeamTrackTap struct {
 
 type periodicSeamFlow struct {
 	edge      quant.FlowEdge
-	remaining float64
+	remaining materialRate
 }
 
 func (b *builder) planPeriodicSeamNetworks(ctx context.Context, rails []periodicSeamRail) ([]*periodicNetwork, error) {
-	covered := map[string]float64{}
+	covered := map[string]materialRate{}
 	for _, r := range b.transportRoutes {
-		covered[r.edge.ID] += r.rate
+		covered[r.edge.ID] = exact.Add(covered[r.edge.ID], r.rate)
 	}
 	flows := map[int][]periodicSeamFlow{}
 	external := map[int]int{}
 	var order []int
 	for _, edge := range b.flowGraph.Edges {
-		left := edge.RatePerMinute - covered[edge.ID]
-		if left < -1e-6 {
+		left := exact.Sub(edgeAmount(edge), covered[edge.ID])
+		if exact.Sign(left) < 0 {
 			return nil, transportAllocationError(edge, left, "已有局部份额超过规范边")
 		}
-		if left <= 1e-6 {
+		if exact.Sign(left) <= 0 {
 			continue
 		}
 		if len(flows[edge.ItemID]) == 0 {
@@ -50,7 +50,7 @@ func (b *builder) planPeriodicSeamNetworks(ctx context.Context, rails []periodic
 		}
 	}
 	nodes := periodicSeamOwnerNodes(b.flowGraph)
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	var networks []*periodicNetwork
 	remove := map[*placed]bool{}
 	for _, item := range order {
@@ -150,7 +150,7 @@ func (b *builder) planPeriodicSeamNetworks(ctx context.Context, rails []periodic
 			networks = append(networks, net)
 		}
 		for _, flow := range flows[item] {
-			if math.Abs(flow.remaining) > 1e-6 {
+			if exact.IsPositive(exact.Abs(flow.remaining)) {
 				return nil, transportAllocationError(flow.edge, flow.remaining, "没有真实传送带容量段核销此份额")
 			}
 		}
@@ -168,18 +168,18 @@ func railBeforeSample(head, sample *placed, all []*placed) []*placed {
 }
 
 // periodicSeamPartition 使用有效共同前缀和真实毛容量拆组；同一采样点上的多臂不可被分隔。
-func periodicSeamPartition(sides [2][]periodicSeamTrackTap, boundary int, capacity float64) ([2]int, error) {
+func periodicSeamPartition(sides [2][]periodicSeamTrackTap, boundary int, capacity materialRate) ([2]int, error) {
 	type prefix struct {
 		n    int
-		rate float64
+		rate materialRate
 	}
 	var fits [2][]prefix
 	for side, taps := range sides {
-		rate, gross := 0., 0.
+		rate, gross := exact.Zero(), exact.Zero()
 		for i, tap := range taps {
-			rate += tap.rate
-			gross += tap.gross
-			if gross > capacity+1e-6 {
+			rate = exact.Add(rate, tap.rate)
+			gross = exact.Add(gross, tap.gross)
+			if exact.Cmp(gross, capacity) > 0 {
 				break
 			}
 			if i+1 < len(taps) && taps[i+1].sample == tap.sample {
@@ -202,7 +202,7 @@ func periodicSeamPartition(sides [2][]periodicSeamTrackTap, boundary int, capaci
 	}
 	for i := len(fits[0]) - 1; i >= 0; i-- {
 		for j := len(fits[1]) - 1; j >= 0; j-- {
-			if math.Abs(fits[0][i].rate-fits[1][j].rate) <= 1e-6 {
+			if exact.Equal(fits[0][i].rate, fits[1][j].rate) {
 				return [2]int{fits[0][i].n, fits[1][j].n}, nil
 			}
 		}
@@ -211,25 +211,25 @@ func periodicSeamPartition(sides [2][]periodicSeamTrackTap, boundary int, capaci
 }
 
 func allocatePeriodicSeamFlow(taps [2][]periodicSeamTrackTap, boundary int, flows []periodicSeamFlow, nodes map[int]string) ([]*transportRoute, error) {
-	var left [2][]float64
-	unassigned := 0.
+	var left [2][]materialRate
+	unassigned := exact.Zero()
 	for side, list := range taps {
 		for _, tap := range list {
 			left[side] = append(left[side], tap.rate)
-			unassigned += tap.rate
+			unassigned = exact.Add(unassigned, tap.rate)
 		}
 	}
 	if boundary == 0 {
-		unassigned /= 2
+		unassigned = exact.MustQuo(unassigned, exact.Int(2))
 	}
 	var result []*transportRoute
 	for i := range flows {
 		flow := &flows[i]
-		for flow.remaining > 1e-7 && unassigned > 1e-7 {
+		for exact.IsPositive(flow.remaining) && exact.IsPositive(unassigned) {
 			positions := [2]int{-1, -1}
 			for side, id := range []string{flow.edge.SourceNodeID, flow.edge.TargetNodeID} {
 				for j, tap := range taps[side] {
-					if left[side][j] > 1e-7 && nodes[tap.row.owner] == id {
+					if exact.IsPositive(left[side][j]) && nodes[tap.row.owner] == id {
 						positions[side] = j
 						break
 					}
@@ -241,23 +241,23 @@ func allocatePeriodicSeamFlow(taps [2][]periodicSeamTrackTap, boundary int, flow
 			r := &transportRoute{edge: flow.edge, rate: flow.remaining, inputRole: recipeInputRole}
 			for side, j := range positions {
 				if j >= 0 {
-					r.rate = min(r.rate, left[side][j])
+					r.rate = exact.Min(r.rate, left[side][j])
 				}
 			}
 			if j := positions[0]; j >= 0 {
 				r.from, r.machineEnds[0] = taps[0][j].row, taps[0][j].arm
-				left[0][j] -= r.rate
+				left[0][j] = exact.Sub(left[0][j], r.rate)
 			}
 			if j := positions[1]; j >= 0 {
 				r.to, r.machineEnds[1] = taps[1][j].row, taps[1][j].arm
-				left[1][j] -= r.rate
+				left[1][j] = exact.Sub(left[1][j], r.rate)
 			}
 			result = append(result, r)
-			flow.remaining -= r.rate
-			unassigned -= r.rate
+			flow.remaining = exact.Sub(flow.remaining, r.rate)
+			unassigned = exact.Sub(unassigned, r.rate)
 		}
 	}
-	if unassigned > 1e-6 {
+	if exact.IsPositive(unassigned) {
 		return nil, periodicUnsupported("同料容量段无法保持原生产者、消费者和规范边比例")
 	}
 	return result, nil

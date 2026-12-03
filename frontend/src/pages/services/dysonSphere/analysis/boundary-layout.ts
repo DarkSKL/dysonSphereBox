@@ -1,4 +1,6 @@
+import type {ExactRationalData} from '../../../../types/factory-statistics'
 import type {BoundaryRow} from '../factory-analysis'
+import {ZERO_RAT, addRat, compareExactOrNumber, divRat, isPositiveExactValue, parseExactOrNumber, ratToNumber, type BigRat} from '../factory-exact'
 
 // =============== 物料边界布局 ===============
 // 职责：把跨越工厂边界的物料流（外部输入、目标交付、持续剩余）排成单位方格网格，或排成面积与速率成正比的矩形树图；
@@ -12,19 +14,23 @@ export const BOUNDARY_FLOWS: readonly {readonly key: BoundaryFlow; readonly labe
   {key: 'surplus', label: '持续剩余'},
 ]
 export const boundaryRateOf = (row: BoundaryRow, flow: BoundaryFlow): number => (flow === 'input' ? row.imported : flow === 'target' ? row.target : row.surplus)
+export const boundaryExactOf = (row: BoundaryRow, flow: BoundaryFlow): ExactRationalData | null | undefined =>
+  (flow === 'input' ? row.material.importedPerMinuteExact : flow === 'target' ? row.material.targetPerMinuteExact : row.material.surplusPerMinuteExact)
 
 export interface BoundarySegment {
   readonly flow: BoundaryFlow
   readonly row: BoundaryRow
   /** 该物料在此流向上的速率，件/min */
   readonly rate: number
+  /** 该物料在此流向上的无损精确速率 */
+  readonly exact?: ExactRationalData | null
 }
-/** 按流向分段：外部输入 → 目标交付 → 持续剩余，同一流向内按速率从大到小；同一物料可同时出现在交付与剩余两段。 */
+/** 按流向分段：外部输入 → 目标交付 → 持续剩余，同一流向内按精确速率从大到小；同一物料可同时出现在交付与剩余两段。 */
 export function boundarySegments(rows: readonly BoundaryRow[]): BoundarySegment[] {
   return BOUNDARY_FLOWS.flatMap(({key}) => rows
-    .map(row => ({flow: key, row, rate: boundaryRateOf(row, key)}))
-    .filter(segment => segment.rate > 1e-9)
-    .sort((a, b) => b.rate - a.rate || a.row.itemId - b.row.itemId))
+    .map(row => ({flow: key, row, rate: boundaryRateOf(row, key), exact: boundaryExactOf(row, key) ?? null}))
+    .filter(segment => isPositiveExactValue(segment.exact, segment.rate))
+    .sort((a, b) => compareExactOrNumber(b.exact, b.rate, a.exact, a.rate) || a.row.itemId - b.row.itemId))
 }
 
 // =============== 单位方格网格 ===============
@@ -98,11 +104,40 @@ const worstRatio = (areas: readonly number[], side: number): number => {
   const min = Math.min(...areas)
   return Math.max(side * side * max / (total * total), total * total / (side * side * min))
 }
+/** 把任意正浮点权重按最大值缩放到 (0, 1]，杜绝次正规权重（如 10⁻³²²）在求和/除法/平方中上溢为 Infinity 或下溢为 NaN。 */
+function normalizePositiveFloats(values: readonly number[]): number[] {
+  let max = 0
+  for (const v of values) if (Number.isFinite(v) && v > max) max = v
+  if (!(max > 0)) return values.map(() => (values.length > 0 ? 1 / values.length : 0))
+  return values.map(v => (Number.isFinite(v) && v > 0 ? v / max : 0))
+}
+
+/** 用精确 BigInt 有理数把一组边界段或分组总量归一化为有界正份额 (0, 1]，避免极小次正规速率下溢或触发非有限像素坐标。 */
+function normalizeExactRats(rats: readonly (BigRat | null)[], fallbacks: readonly number[]): number[] {
+  if (!rats.length) return []
+  let total: BigRat = ZERO_RAT
+  let allExact = true
+  for (const r of rats) {
+    if (!r || r.num < 0n) { allExact = false; break }
+    total = addRat(total, r)
+  }
+  if (allExact && total.num > 0n) {
+    return rats.map(r => {
+      if (!r || r.num <= 0n) return 0
+      const q = divRat(r, total)
+      return q ? ratToNumber(q) : 0
+    })
+  }
+  return normalizePositiveFloats(fallbacks)
+}
+
 /** Squarified 排布（Bruls 等）：values 需从大到小，返回与输入同序的矩形，面积与数值严格成正比 */
 function squarify(values: readonly number[], rect: BlockRect): BlockRect[] {
-  const total = values.reduce((sum, value) => sum + value, 0)
-  if (!(total > 0) || rect.width <= 0 || rect.height <= 0) return values.map(() => ({...rect, width: 0, height: 0}))
-  const areas = values.map(value => value / total * rect.width * rect.height)
+  if (!values.length || rect.width <= 0 || rect.height <= 0) return values.map(() => ({...rect, width: 0, height: 0}))
+  const norm = normalizePositiveFloats(values)
+  const total = norm.reduce((sum, value) => sum + value, 0)
+  if (!(total > 0)) return values.map(() => ({...rect, width: 0, height: 0}))
+  const areas = norm.map(value => value / total * rect.width * rect.height)
   const result: BlockRect[] = []
   let {x, y, width, height} = rect
   let start = 0
@@ -125,16 +160,29 @@ function squarify(values: readonly number[], rect: BlockRect): BlockRect[] {
 }
 const inset = (rect: BlockRect, amount: number): BlockRect => ({x: rect.x + amount, y: rect.y + amount, width: Math.max(0, rect.width - amount * 2), height: Math.max(0, rect.height - amount * 2)})
 
-// 先锁定按比例会过小的项，其余空间仍按真实速率分配。调用方已为全部下限预留容量。
+// 先锁定按比例会过小的项，其余空间仍按归一化份额分配；每轮按剩余最大权重缩放，杜绝 space / total 溢出为 Infinity。
 function proportionalSizes(weights: readonly number[], minimums: readonly number[], space: number): number[] {
   const sizes = new Array<number>(weights.length)
   let pending = weights.map((_, index) => index)
   while (pending.length) {
-    const total = pending.reduce((sum, i) => sum + weights[i], 0)
+    let maxWeight = 0
+    for (const i of pending) if (Number.isFinite(weights[i]) && weights[i] > maxWeight) maxWeight = weights[i]
+    if (!(maxWeight > 0)) {
+      const equal = space / pending.length
+      for (const i of pending) sizes[i] = Math.max(minimums[i], equal)
+      break
+    }
+    const scaledWeights = new Map<number, number>()
+    let total = 0
+    for (const i of pending) {
+      const w = Number.isFinite(weights[i]) && weights[i] > 0 ? weights[i] / maxWeight : 0
+      scaledWeights.set(i, w)
+      total += w
+    }
     const scale = space / total
-    const small = pending.filter(i => weights[i] * scale < minimums[i])
+    const small = pending.filter(i => (scaledWeights.get(i) ?? 0) * scale < minimums[i])
     if (!small.length) {
-      for (const i of pending) sizes[i] = weights[i] * scale
+      for (const i of pending) sizes[i] = (scaledWeights.get(i) ?? 0) * scale
       break
     }
     for (const i of small) {
@@ -170,13 +218,23 @@ function iconSizedBlocks(weights: number[], rect: BlockRect, minimum: number): B
   })
 }
 
-/** 方块排布：三种流向按总量切成并列的条带（宽画幅自左向右：输入 → 交付 → 剩余），条带内物料按速率 squarify；块间留 gap，条带间留 groupGap。 */
+/** 方块排布：三种流向按精确归一化份额切成并列的条带（宽画幅自左向右：输入 → 交付 → 剩余），条带内物料按精确份额 squarify；块间留 gap，条带间留 groupGap。 */
 export function treemapLayout(segments: readonly BoundarySegment[], width: number, height: number, gap = 3, groupGap = 10): TreemapLayout | null {
   if (!segments.length || width < 80 || height < 40) return null
   const groups = BOUNDARY_FLOWS
     .map(({key}) => ({flow: key, members: segments.map((segment, index) => ({segment, index})).filter(item => item.segment.flow === key)}))
     .filter(group => group.members.length)
-  const totals = groups.map(group => group.members.reduce((sum, item) => sum + item.segment.rate, 0))
+  const groupRats = groups.map(group => {
+    let acc: BigRat | null = ZERO_RAT
+    for (const item of group.members) {
+      if (!acc) break
+      const r = parseExactOrNumber(item.segment.exact, item.segment.rate)
+      acc = r ? addRat(acc, r) : null
+    }
+    return acc
+  })
+  const rawGroupTotals = groups.map(group => group.members.reduce((sum, item) => sum + item.segment.rate, 0))
+  const groupWeights = normalizeExactRats(groupRats, rawGroupTotals)
   // 每块至少容纳 20px 图标和两侧各 6px 内边距；块间距单独计算。
   const minimum = 32 + gap
   const gutters = groupGap * (groups.length - 1)
@@ -186,7 +244,7 @@ export function treemapLayout(segments: readonly BoundarySegment[], width: numbe
   const horizontal = width >= height && width >= gutters + sum(widths)
   const minima = horizontal ? widths : minimumSpans(width)
   const plotHeight = horizontal ? height : Math.max(height, gutters + sum(minima))
-  const lengths = proportionalSizes(totals, minima, (horizontal ? width : plotHeight) - gutters)
+  const lengths = proportionalSizes(groupWeights, minima, (horizontal ? width : plotHeight) - gutters)
   let cursor = 0
   const placedGroups: {flow: BoundaryFlow; rect: BlockRect}[] = []
   const blocks: {segment: number; rect: BlockRect}[] = []
@@ -195,7 +253,11 @@ export function treemapLayout(segments: readonly BoundarySegment[], width: numbe
     const rect: BlockRect = horizontal ? {x: cursor, y: 0, width: length, height} : {x: 0, y: cursor, width, height: length}
     cursor += length + groupGap
     placedGroups.push({flow: group.flow, rect})
-    iconSizedBlocks(group.members.map(item => item.segment.rate), rect, minimum).forEach((cell, rank) => blocks.push({segment: group.members[rank].index, rect: inset(cell, gap / 2)}))
+    const memberWeights = normalizeExactRats(
+      group.members.map(item => parseExactOrNumber(item.segment.exact, item.segment.rate)),
+      group.members.map(item => item.segment.rate),
+    )
+    iconSizedBlocks(memberWeights, rect, minimum).forEach((cell, rank) => blocks.push({segment: group.members[rank].index, rect: inset(cell, gap / 2)}))
   })
   return {height: plotHeight, groups: placedGroups, blocks}
 }

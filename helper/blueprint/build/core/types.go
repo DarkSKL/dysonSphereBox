@@ -71,6 +71,8 @@ type Setting struct {
 
 // Request 职责：承载生成边界数据；使用：服务与预览联动；边界：不承诺游戏实际验收。
 type Request struct {
+	// productions 职责：保存同索引的已验证产线事实。使用：候选规划。边界：不参与请求 JSON 或摘要。
+	productions []productionLine
 	// warperStock 由获选的塔候选冻结，用于最终蓝图参数校验。
 	warperStock int
 	// shape 职责：保存工作流冻结的形状策略；使用：后续候选；边界：不接受前端覆盖。

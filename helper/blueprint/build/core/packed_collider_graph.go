@@ -10,11 +10,12 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/blueprint/density"
+	"DysonSphereBox/utils/exact"
 )
 
 type packedColliderBelt struct {
 	item, packetSize int
-	items            float64
+	items            materialRate
 }
 
 // packedColliderNetwork 只依赖最终实体编号和球面货物采样。每条路线核对实际连接和独立物料。
@@ -147,7 +148,7 @@ func newPackedColliderNetwork(ctx context.Context, rs []blueprint.Building, fram
 }
 
 // chain 追踪单向独立带。设施只可能出现在末端，并由调用者核实真实方向与槽。
-func (g *packedColliderNetwork) chain(start, item, packetSize int, rate float64) ([]int, int, error) {
+func (g *packedColliderNetwork) chain(start, item, packetSize int, rate materialRate) ([]int, int, error) {
 	var path []int
 	for id := start; id >= 0; id = int(g.records[id].OutputObjIdx) {
 		if g.records[id].ItemID != 2003 {
@@ -207,7 +208,7 @@ func (g *packedColliderNetwork) pilerPort(piler, slot, belt int) bool {
 
 // doseThrough matches the actual world-space additive port against the
 // continuous pure supply track, including after orthogonal latitude relocation.
-func (g *packedColliderNetwork) doseThrough(path []int, coater int, rate float64) (int, error) {
+func (g *packedColliderNetwork) doseThrough(path []int, coater int, rate materialRate) (int, error) {
 	c := g.records[coater]
 	pose, err := g.frame.recordPose(g.world[coater], c.Yaw, 0, 0)
 	if err != nil {
@@ -231,7 +232,7 @@ func (g *packedColliderNetwork) doseThrough(path []int, coater int, rate float64
 	}
 	for _, id := range path[:found+1] {
 		load := g.ratings[id]
-		load.items += rate
+		load.items = exact.Add(load.items, rate)
 		g.ratings[id] = load
 	}
 	return found, nil
@@ -244,7 +245,7 @@ func (g *packedColliderNetwork) heavyTrunk(u *packedColliderUnitProof, heads []i
 	gate := -1
 	usedSlots := map[int8]bool{}
 	for _, start := range heads {
-		up, piler, err := g.chain(start, packedHeavy, 1, packedPortCapacity)
+		up, piler, err := g.chain(start, packedHeavy, 1, exact.Int(1800))
 		if err != nil {
 			return nil, err
 		}
@@ -261,7 +262,7 @@ func (g *packedColliderNetwork) heavyTrunk(u *packedColliderUnitProof, heads []i
 		if !g.pilerPort(piler, 0, down) {
 			return nil, packedColliderError("集装机出带轴线不符")
 		}
-		part, merge, err := g.chain(down, packedHeavy, 2, packedPortCapacity)
+		part, merge, err := g.chain(down, packedHeavy, 2, exact.Int(1800))
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +288,7 @@ func (g *packedColliderNetwork) heavyTrunk(u *packedColliderUnitProof, heads []i
 	if err != nil {
 		return nil, err
 	}
-	trunk, end, err := g.chain(down, packedHeavy, 2, 2*packedPortCapacity)
+	trunk, end, err := g.chain(down, packedHeavy, 2, exact.Mul(exact.Int(2), exact.Int(1800)))
 	if err != nil {
 		return nil, err
 	}

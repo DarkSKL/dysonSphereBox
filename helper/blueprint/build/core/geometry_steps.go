@@ -4,10 +4,11 @@ package build
 // 使用：定位、补电、裁剪、重定位、标注及冻结工具逐步调用；边界：不决定下一节点，不校验完整规则链，不编码。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"context"
 	"fmt"
 	"math"
+
+	"DysonSphereBox/helper/blueprint"
 )
 
 // PositionGeometry 职责：为已装配实体确定真实表面坐标与记录；使用：几何工作流首步；边界：不补电、不编码，局部锚点求解只改变当前显式候选。
@@ -21,7 +22,7 @@ func PositionGeometry(ctx context.Context, snapshot AssemblySnapshot) (GeometryD
 	work := snapshot.data.restoreAssembly(ctx, newFinalizationCloner())
 	b, req := work.builder, work.request
 	ctx = b.generationCtx
-	b.recordProductionRateBasis(req.Plan)
+	b.recordProductionRateBasis(req.productions)
 	if b.policy != nil && b.policy.foldSurfaceBus {
 		if err := prepareBusGeometry(ctx, b, req); err != nil {
 			return GeometryDraft{}, err

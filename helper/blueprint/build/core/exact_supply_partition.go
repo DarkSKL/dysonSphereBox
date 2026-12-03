@@ -1,9 +1,8 @@
 package build
 
 import (
-	"math"
-
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type exactSupplyPartition struct {
@@ -61,8 +60,8 @@ func (b *builder) partitionExactSupply(rows []*transportRow, regions int) ([]*tr
 			productionSprayItem(s.info) == edge.ItemID || productionSprayItem(d.info) == edge.ItemID ||
 			s.info.Capacity == nil || d.info.Capacity == nil ||
 			s.info.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || d.info.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
-			math.Abs(productionItemRate(s.info.Capacity.GrossOutputs, edge.ItemID)-edge.RatePerMinute) > 1e-6 ||
-			math.Abs(productionItemRate(d.info.Capacity.GrossInputs, edge.ItemID)-edge.RatePerMinute) > 1e-6 ||
+			!exact.Equal(s.info.facts.ConfiguredGrossOutputs[edge.ItemID], edgeAmount(edge)) ||
+			!exact.Equal(d.info.facts.ConfiguredGrossInputs[edge.ItemID], edgeAmount(edge)) ||
 			s.info.MachineCount%regions != 0 || d.info.MachineCount%regions != 0 {
 			continue
 		}
@@ -71,8 +70,8 @@ func (b *builder) partitionExactSupply(rows []*transportRow, regions int) ([]*tr
 		if units < 2 {
 			continue
 		}
-		unitRate := edge.RatePerMinute / float64(regions*units)
-		maxUnits := int(math.Floor((b.logistics.BeltCapacityPerMinute + 1e-6) / unitRate))
+		unitRate := exact.MustQuo(edgeAmount(edge), exact.Int(int64(regions*units)))
+		maxUnits := rateFloorCount(exact.MustQuo(b.logistics.beltCapacity, unitRate))
 		if maxUnits < 1 || maxUnits >= units {
 			continue
 		}

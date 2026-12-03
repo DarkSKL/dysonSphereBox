@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicSmelterBanks struct {
@@ -26,9 +27,9 @@ func (b *builder) periodicSmelterLayouts(input *PreparedInput, scope periodicJoi
 			nodeIDs[node.ProductionIndex] = node.ID
 		}
 	}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	for _, owner := range b.flowGraph.ProductionOrder {
-		p := input.request.Plan.Productions[owner]
+		p := input.request.productions[owner]
 		if scope.owners[owner] || p.MachineType != 1 {
 			continue
 		}
@@ -40,12 +41,12 @@ func (b *builder) periodicSmelterLayouts(input *PreparedInput, scope periodicJoi
 			continue
 		}
 		itemIn, itemOut := recipe.Items[0], recipe.Results[0]
-		fullIn := productionItemRate(p.Capacity.GrossInputs, itemIn)
-		fullOut := productionItemRate(p.Capacity.GrossOutputs, itemOut)
-		if !finitePositive(fullIn) || !finitePositive(fullOut) {
+		fullIn := p.facts.ConfiguredGrossInputs[itemIn]
+		fullOut := p.facts.ConfiguredGrossOutputs[itemOut]
+		if !exact.IsPositive(fullIn) || !exact.IsPositive(fullOut) {
 			continue
 		}
-		limit := min(p.MachineCount, b.setting.MaxMachineInALine, int(math.Floor(capacity*float64(p.MachineCount)/max(fullIn, fullOut)+1e-8)))
+		limit := min(p.MachineCount, b.setting.MaxMachineInALine, rateFloorCount(exact.MustQuo(exact.Mul(capacity, exact.Int(int64(p.MachineCount))), exact.Max(fullIn, fullOut))))
 		if limit < 1 {
 			continue
 		}
@@ -71,13 +72,13 @@ func (b *builder) periodicSmelterLayouts(input *PreparedInput, scope periodicJoi
 			if i < p.MachineCount%count {
 				n++
 			}
-			fraction := float64(n) / float64(p.MachineCount)
+			fraction := exact.Frac(int64(n), int64(p.MachineCount))
 			row := &transportRow{owner: owner, count: n, info: p, recipe: recipe, inputs: map[int]*placed{}}
 			banks = append(banks, stationBankRow{
 				row:     row,
-				input:   &transportRoute{edge: inEdge, rate: productionItemRate(p.Inputs, itemIn) * fraction, to: row},
-				output:  &transportRoute{edge: outEdge, rate: productionItemRate(p.Outputs, itemOut) * fraction, from: row},
-				maximum: fullOut * fraction,
+				input:   &transportRoute{edge: inEdge, rate: exact.Mul(p.netInputs[itemIn], fraction), to: row},
+				output:  &transportRoute{edge: outEdge, rate: exact.Mul(p.netOutputs[itemOut], fraction), from: row},
+				maximum: exact.Mul(fullOut, fraction),
 			})
 		}
 		groups = append(groups, periodicSmelterBanks{owner, itemIn, itemOut, pairStationBanks(banks, capacity)})

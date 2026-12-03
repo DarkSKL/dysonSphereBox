@@ -6,9 +6,9 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // addStationLeftover 职责：从真实供货库存槽建立筛选出带并导到独立开放端；使用：逐规范剩余份额；边界：不更改本来供货角色，不减少内部份额或假造另一个生产节点。
@@ -16,7 +16,7 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 	link := b.stationLinks[use.linkIndex]
 	tower := link.tower
 	route := stationLeftoverReturn{edge: use.edge, rate: use.rate, tower: tower, sourceBelt: link.belt, rawHead: rawHead, rawItemMatched: rawItemMatched, slot: slot}
-	if tower == nil || len(tower.record.Parameters) != 2048 || slot < 0 || slot >= 12 || !finitePositive(use.rate) || use.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+	if tower == nil || len(tower.record.Parameters) != 2048 || slot < 0 || slot >= 12 || !exact.IsPositive(use.rate) || exact.Cmp(use.rate, b.logistics.beltCapacity) > 0 {
 		return stationLeftoverFailure(route, "塔、物理端口或所选单带容量无效")
 	}
 	for _, other := range b.stationLinks {
@@ -69,8 +69,8 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 	route.path = b.byPath(points)
 	first, last := route.path[0], route.path[len(route.path)-1]
 	first.input, first.record.InputFromSlot = tower, int8(slot)
-	first.record.Parameters = []int32{int32(link.item), int32(math.Ceil(use.rate))}
-	last.record.Parameters = []int32{int32(link.item), int32(math.Ceil(use.rate))}
+	first.record.Parameters = []int32{int32(link.item), beltRateLabel(use.rate)}
+	last.record.Parameters = []int32{int32(link.item), beltRateLabel(use.rate)}
 	base := 192 + slot*4
 	tower.record.Parameters[base], tower.record.Parameters[base+1] = 1, int32(route.itemSlot)
 	route.offset = vector{last.a.x - rawHead.a.x, last.a.y - rawHead.a.y, last.a.z - rawHead.a.z}

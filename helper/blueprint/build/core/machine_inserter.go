@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // machineInserterPort 职责：绑定一个逻辑物料口与同侧真实机器槽位；使用：生成直臂；边界：slots 为同侧三个槽的局部索引，不能重复占用。
@@ -29,31 +30,11 @@ type machineInserterPlan struct {
 }
 
 // machineInserterRates 职责：按恢复毛流计算精确量化对应的单机保守需求；使用：规划与实体复核；边界：取整余量不代表已设降速，无法识别的循环或无效数值必须硬失败。
-func machineInserterRates(p quant.Production, recipe quant.Recipe) ([]float64, []float64, error) {
-	flows, err := productionMaterialFlows(p, recipe)
-	if err != nil {
-		return nil, nil, err
+func machineInserterRates(p productionLine, recipe quant.Recipe) ([]materialRate, []materialRate, error) {
+	if p.facts == nil {
+		return nil, nil, machineMaterialFlowError(recipe.ID, "缺少已核验的单机能力")
 	}
-	denominator := p.ExactMachineCount
-	if denominator < 0 || math.IsNaN(denominator) || math.IsInf(denominator, 0) {
-		return nil, nil, machineMaterialFlowError(recipe.ID, "精确机器数不是非负有限数")
-	}
-	if denominator == 0 {
-		denominator = float64(p.MachineCount)
-	}
-	if !finitePositive(denominator) {
-		return nil, nil, machineMaterialFlowError(recipe.ID, "缺少可用于单机能力核算的有效机器数")
-	}
-	for _, rates := range [][]float64{flows.inputs, flows.outputs} {
-		for index := range rates {
-			rate := rates[index] / denominator
-			if math.IsNaN(rate) || math.IsInf(rate, 0) || rates[index] > 0 && rate <= 0 {
-				return nil, nil, machineMaterialFlowError(recipe.ID, "单机毛流换算溢出或下溢")
-			}
-			rates[index] = rate
-		}
-	}
-	return flows.inputs, flows.outputs, nil
+	return orderedRates(recipe.Items, p.facts.SingleMachineRecipeInputs), orderedRates(recipe.Results, p.facts.SingleMachineGrossOutputs), nil
 }
 
 // defaultMachineInserters 职责：优先保留原输入轨并按产物顺序增加独立单臂轨；使用：可行基线与容量无解时的结构回退；边界：输入和产物合计不超过六种，每侧最多三轨。
@@ -86,30 +67,30 @@ func orderedMachineInserters(inputs, outputs, layers, bottom int, order []int) m
 }
 
 // machineInserterPlanError 职责：按计划中真实并联臂累加保守能力；使用：有限方案筛选及严格纯函数；边界：零科技、未集装，不以传送带带宽替代分拣器吞吐。
-func machineInserterPlanError(p quant.Production, recipe quant.Recipe, setting Setting, plan machineInserterPlan) error {
+func machineInserterPlanError(p productionLine, recipe quant.Recipe, setting Setting, plan machineInserterPlan) error {
 	inputs, outputs, err := machineInserterRates(p, recipe)
 	if err != nil {
 		return err
 	}
 	for index, port := range plan.inputs {
-		rate := inputs[index] * float64(plan.layers)
-		capacity := float64(len(port.slots)) * inserterCapacityPerMinute(setting.InserterLv, port.reach)
-		if rate > capacity+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 原料 %d 单端口 %.3f/min 超过 Mk.%d 跨 %d 格分拣器已验证能力 %.3f/min（实际 %d 臂）", recipe.ID, recipe.Items[index], rate, setting.InserterLv, port.reach, capacity, len(port.slots))}
+		rate := exact.Mul(inputs[index], exact.Int(int64(plan.layers)))
+		capacity := exact.Mul(exact.Int(int64(len(port.slots))), inserterCapacityPerMinute(setting.InserterLv, port.reach))
+		if exact.Cmp(rate, capacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 原料 %d 单端口 %.3f/min 超过 Mk.%d 跨 %d 格分拣器已验证能力 %.3f/min（实际 %d 臂）", recipe.ID, recipe.Items[index], exact.Float64(rate), setting.InserterLv, port.reach, exact.Float64(capacity), len(port.slots))}
 		}
 	}
 	for index, port := range plan.outputs {
-		rate := outputs[index] * float64(plan.layers)
-		capacity := float64(len(port.slots)) * inserterCapacityPerMinute(setting.InserterLv, port.reach)
-		if rate > capacity+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 产物 %d 单端口 %.3f/min 超过 Mk.%d 跨 %d 格分拣器已验证能力 %.3f/min（实际 %d 臂）", recipe.ID, recipe.Results[index], rate, setting.InserterLv, port.reach, capacity, len(port.slots))}
+		rate := exact.Mul(outputs[index], exact.Int(int64(plan.layers)))
+		capacity := exact.Mul(exact.Int(int64(len(port.slots))), inserterCapacityPerMinute(setting.InserterLv, port.reach))
+		if exact.Cmp(rate, capacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 产物 %d 单端口 %.3f/min 超过 Mk.%d 跨 %d 格分拣器已验证能力 %.3f/min（实际 %d 臂）", recipe.ID, recipe.Results[index], exact.Float64(rate), setting.InserterLv, port.reach, exact.Float64(capacity), len(port.slots))}
 		}
 	}
 	return nil
 }
 
 // planMachineInserters 职责：搜索两侧有限槽位，七物料研究站分派第三侧出货；使用：所有基础机器行；边界：通用枚举最多六物料、十五层，研究站专用方案不占用已有输入槽。
-func planMachineInserters(p quant.Production, recipe quant.Recipe, setting Setting, count int) machineInserterPlan {
+func planMachineInserters(p productionLine, recipe quant.Recipe, setting Setting, count int) machineInserterPlan {
 	if !setting.UseMixed && labSevenPorts(p, recipe) {
 		return planLabSevenInserters(p, recipe, setting, count)
 	}
@@ -131,7 +112,7 @@ func planMachineInserters(p quant.Production, recipe quant.Recipe, setting Setti
 	if baseline.capacityError == nil {
 		return baseline
 	}
-	rates := append(append([]float64{}, inputs...), outputs...)
+	rates := append(append([]materialRate{}, inputs...), outputs...)
 	for stack := layers; stack >= 1; stack-- {
 		original := defaultMachineInserters(recipe, stack)
 		if machineInserterPlanError(p, recipe, setting, original) == nil {
@@ -187,7 +168,7 @@ func planMachineInserters(p quant.Production, recipe quant.Recipe, setting Setti
 }
 
 // allocateMachineInserterSlots 职责：把实际需要的额外臂放入同侧空槽；使用：轨位候选；边界：同一槽仅有一根臂，单侧最多三根，端口不能跨侧借用隐形带。
-func allocateMachineInserterSlots(plan *machineInserterPlan, rates []float64, level int) bool {
+func allocateMachineInserterSlots(plan *machineInserterPlan, rates []materialRate, level int) bool {
 	ports := make([]*machineInserterPort, 0, len(plan.inputs)+len(plan.outputs))
 	for index := range plan.inputs {
 		ports = append(ports, &plan.inputs[index])
@@ -206,14 +187,14 @@ func allocateMachineInserterSlots(plan *machineInserterPlan, rates []float64, le
 	for index, port := range ports {
 		rate := rates[index]
 		capacity := inserterCapacityPerMinute(level, port.reach)
-		if capacity <= 0 {
+		if exact.Sign(capacity) <= 0 {
 			return false
 		}
-		required := rate * float64(plan.layers)
-		if required > 3*capacity+1e-6 {
+		required := exact.Mul(rate, exact.Int(int64(plan.layers)))
+		if exact.Cmp(required, exact.Mul(exact.Int(3), capacity)) > 0 {
 			return false
 		}
-		number := max(1, int(math.Ceil((required-1e-6)/capacity)))
+		number := max(1, rateCeilCount(exact.MustQuo(required, capacity)))
 		side := 0
 		if port.top {
 			side = 1
@@ -232,6 +213,6 @@ func allocateMachineInserterSlots(plan *machineInserterPlan, rates []float64, le
 }
 
 // validateMachineInserterCapacity 职责：严格核验六槽位物理规划能否覆盖机器端需求；使用：纯函数回归与预估；边界：无解仍返回容量错误，结构兼容由装配层明确标记为未验证。
-func validateMachineInserterCapacity(p quant.Production, recipe quant.Recipe, setting Setting) error {
+func validateMachineInserterCapacity(p productionLine, recipe quant.Recipe, setting Setting) error {
 	return planMachineInserters(p, recipe, setting, p.MachineCount).capacityError
 }

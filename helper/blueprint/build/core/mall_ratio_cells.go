@@ -3,15 +3,15 @@ package build
 // 文件职责：识别两路等额直递的 1:2:1 局部组。只看规范份额、配置毛流、槽与臂能力。
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type mallRatioCell struct {
 	ids  [4]int
-	arms map[*transportRoute]float64
+	arms map[*transportRoute]materialRate
 }
 
 // mallRatioCandidates 先从规范图筛相容的三级工序，避免为无关小厂增加几何候选。
@@ -35,7 +35,7 @@ func mallRatioCandidates(input *PreparedInput) []ConnectedCandidateSpec {
 			outgoing[edge.SourceNodeID] = append(outgoing[edge.SourceNodeID], edge)
 		}
 	}
-	productions := input.request.Plan.Productions
+	productions := input.request.productions
 	for node, owner := range owners {
 		if productions[owner].MachineCount < 2 {
 			continue
@@ -58,18 +58,18 @@ func mallRatioCandidates(input *PreparedInput) []ConnectedCandidateSpec {
 	return nil
 }
 
-func mallRatioFullArms(first, middle, last quant.Production, in, out int) (float64, float64, bool) {
-	for _, p := range []quant.Production{first, middle, last} {
+func mallRatioFullArms(first, middle, last productionLine, in, out int) (materialRate, materialRate, bool) {
+	for _, p := range []productionLine{first, middle, last} {
 		if p.MachineCount <= 0 || p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
-			return 0, 0, false
+			return exact.Zero(), exact.Zero(), false
 		}
 	}
-	from := productionItemRate(first.Capacity.GrossOutputs, in) / float64(first.MachineCount)
-	take := productionItemRate(middle.Capacity.GrossInputs, in) / float64(middle.MachineCount)
-	give := productionItemRate(middle.Capacity.GrossOutputs, out) / float64(middle.MachineCount)
-	to := productionItemRate(last.Capacity.GrossInputs, out) / float64(last.MachineCount)
-	return take, give, in != out && finitePositive(take) && finitePositive(give) &&
-		math.Abs(from-2*take) <= 1e-6 && math.Abs(to-2*give) <= 1e-6
+	from := exact.MustQuo(first.facts.ConfiguredGrossOutputs[in], exact.Int(int64(first.MachineCount)))
+	take := exact.MustQuo(middle.facts.ConfiguredGrossInputs[in], exact.Int(int64(middle.MachineCount)))
+	give := exact.MustQuo(middle.facts.ConfiguredGrossOutputs[out], exact.Int(int64(middle.MachineCount)))
+	to := exact.MustQuo(last.facts.ConfiguredGrossInputs[out], exact.Int(int64(last.MachineCount)))
+	return take, give, in != out && exact.IsPositive(take) && exact.IsPositive(give) &&
+		exact.Equal(from, exact.Mul(exact.Int(2), take)) && exact.Equal(to, exact.Mul(exact.Int(2), give))
 }
 
 // mallRatioCells 要求每台中间机的独占直递来料和独占去向。首尾允许两个实际臂，
@@ -81,7 +81,7 @@ func (b *builder) mallRatioCells(input *PreparedInput, plan periodicPlan) []mall
 		out[wire.from] = append(out[wire.from], wire)
 		in[[2]int{wire.to, wire.route.edge.ItemID}]++
 	}
-	equal := func(a, c float64) bool { return finitePositive(a) && math.Abs(a-c) <= 1e-6 }
+	equal := func(a, c materialRate) bool { return exact.IsPositive(a) && exact.Equal(a, c) }
 	var cells []mallRatioCell
 	used := map[int]bool{}
 	for i, arms := range out {
@@ -108,17 +108,17 @@ func (b *builder) mallRatioCells(input *PreparedInput, plan periodicPlan) []mall
 			!equal(a.route.rate, c.route.rate) || !equal(d.route.rate, e.route.rate) {
 			continue
 		}
-		p, q, r := input.request.Plan.Productions[rows[i].owner], input.request.Plan.Productions[rows[a.to].owner], input.request.Plan.Productions[rows[d.to].owner]
+		p, q, r := input.request.productions[rows[i].owner], input.request.productions[rows[a.to].owner], input.request.productions[rows[d.to].owner]
 		midIn, midOut, ok := mallRatioFullArms(p, q, r, first, last)
-		if !ok || a.route.rate > midIn+1e-6 || d.route.rate > midOut+1e-6 ||
-			math.Max(midIn, midOut) > inserterCapacityPerMinute(b.setting.InserterLv, 1)+1e-6 {
+		if !ok || exact.Cmp(a.route.rate, midIn) > 0 || exact.Cmp(d.route.rate, midOut) > 0 ||
+			exact.Cmp(exact.Max(midIn, midOut), inserterCapacityPerMinute(b.setting.InserterLv, 1)) > 0 {
 			continue
 		}
 		ids := [4]int{i, a.to, c.to, d.to}
 		for _, id := range ids {
 			used[id] = true
 		}
-		cells = append(cells, mallRatioCell{ids: ids, arms: map[*transportRoute]float64{
+		cells = append(cells, mallRatioCell{ids: ids, arms: map[*transportRoute]materialRate{
 			a.route: midIn, c.route: midIn, d.route: midOut, e.route: midOut,
 		}})
 	}
@@ -154,9 +154,9 @@ func (b *builder) mallRatioLayoutFits(layout machineDirectLayout, plan periodicP
 		if j < 0 {
 			return false
 		}
-		if full := cell.arms[originals[j]]; full > 0 {
+		if full := cell.arms[originals[j]]; exact.IsPositive(full) {
 			reach := layout.links[i].reach
-			if reach == 0 || inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < full {
+			if reach == 0 || exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), full) < 0 {
 				return false
 			}
 			required++

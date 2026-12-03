@@ -1,13 +1,35 @@
 import type {quant} from '../../../../wailsjs/go/models'
-import type {FactoryBuildingStatistics, FactoryLineStatistics, FactoryMaterialStatistics, FactoryStatistics} from '../../../types/factory-statistics'
+import type {ExactRationalData, FactoryBuildingStatistics, FactoryLineStatistics, FactoryMaterialStatistics, FactoryStatistics} from '../../../types/factory-statistics'
+import {ZERO_RAT, addRat, compareExactOrNumber, divRat, formatExactDecimalDisplay, isPositiveExactValue, parseExactNumber, parseExactOrNumber, ratToExactNumberLike, ratToNumber, subRat, type BigRat} from './factory-exact'
 
 // =============== 量化分析派生数据 ===============
 // 职责：把后端整体统计整理为量化分析各图表直接使用的行、块与结论文案；使用：量化分析标签页的图表组件。
 // 边界：纯函数，各口径按全厂符合条件的设施统计，不做局部区域统计；不重算后端功率与产量，未知负载保持 null，不把未知解释为零。
 
-/** 判定为零的速率与功率阈值，避免浮点残差被当作真实流量 */
-const EPS = 1e-9
+const isPositiveExact = (exact: ExactRationalData | null | undefined, fallback: number): boolean => isPositiveExactValue(exact, fallback)
 const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0)
+const sumExactRats = (items: readonly {exact?: ExactRationalData | null; value: number}[]): BigRat | null => {
+  let acc: BigRat = ZERO_RAT
+  let ok = false
+  for (const item of items) {
+    const rat = parseExactOrNumber(item.exact, item.value)
+    if (!rat) return null
+    acc = addRat(acc, rat)
+    ok = true
+  }
+  return ok ? acc : ZERO_RAT
+}
+const exactRatio = (valExact: ExactRationalData | null | undefined, valNum: number, totalRat: BigRat | null, totalNum: number): number => {
+  if (totalRat && totalRat.num > 0n) {
+    const vr = parseExactOrNumber(valExact, valNum)
+    if (vr && vr.num > 0n) {
+      const q = divRat(vr, totalRat)
+      if (q) return ratToNumber(q)
+    }
+    return 0
+  }
+  return totalNum > 0 && valNum > 0 ? valNum / totalNum : 0
+}
 
 // =============== 分类与格式 ===============
 // 说明：分类顺序与后端 Category 一致；中文名用于图例、行标签和提示。
@@ -22,18 +44,20 @@ const categoryRank = (key: string): number => {
   return index < 0 ? ANALYSIS_CATEGORY_ORDER.length : index
 }
 
-/** 按量级保留有效位的千分位数字：≥100 取整，≥10 一位，≥1 两位，小于 1 三位 */
+/** 按量级保留有效位的千分位数字：≥100 取整，≥10 一位，≥1 两位，小于 1 三位；极小正数保留有效首位不误显为 0 */
 export const formatValue = (value: number): string => {
+  if (!Number.isFinite(value) || value === 0) return '0'
   const abs = Math.abs(value)
-  const digits = abs >= 100 ? 0 : abs >= 10 ? 1 : abs >= 1 ? 2 : abs > 0 ? 3 : 0
+  if (abs < 0.0005) return formatExactDecimalDisplay(undefined, value, 3)
+  const digits = abs >= 100 ? 0 : abs >= 10 ? 1 : abs >= 1 ? 2 : 3
   return value.toLocaleString('zh-CN', {maximumFractionDigits: digits})
 }
 export const formatInteger = (value: number): string => Math.round(value).toLocaleString('zh-CN')
 export const formatPercent = (ratio: number, digits = 0): string => `${(ratio * 100).toFixed(digits)}%`
 /** 占比文字：零为 0，小于 0.1% 写作 <0.1%，小于 10% 保留一位小数 */
-export const formatShare = (share: number): string => (share <= EPS ? '0' : share < 0.001 ? '<0.1%' : formatPercent(share, share < 0.1 ? 1 : 0))
+export const formatShare = (share: number): string => (!(share > 0) ? '0' : share < 0.001 ? '<0.1%' : formatPercent(share, share < 0.1 ? 1 : 0))
 /** 功率拆成数值与单位：小于 1 MW 的非零值换算为 kW，便于和游戏面板对照 */
-export const splitPower = (mw: number): {value: string; unit: string} => (Math.abs(mw) > EPS && Math.abs(mw) < 1 ? {value: formatValue(mw * 1000), unit: 'kW'} : {value: formatValue(mw), unit: 'MW'})
+export const splitPower = (mw: number): {value: string; unit: string} => (Math.abs(mw) > 0 && Math.abs(mw) < 1 ? {value: formatValue(mw * 1000), unit: 'kW'} : {value: formatValue(mw), unit: 'MW'})
 export const formatPower = (mw: number): string => { const {value, unit} = splitPower(mw); return `${value} ${unit}` }
 export const formatLength = (meters: number): string => (meters >= 1000 ? `${formatValue(meters / 1000)} km` : `${formatInteger(meters)} m`)
 /** 提示框 HTML 转义：物品名来自数据集，仍按不可信文本处理 */
@@ -63,7 +87,9 @@ export function buildAnalysisKpis(stats: FactoryStatistics): AnalysisKpi[] {
   const power = stats.power
   const rated = splitPower(power.configuredWorkMw)
   const unknown = power.unknownCount + power.missingCount
-  const imports = stats.materials.filter(material => material.importedPerMinute > EPS)
+  const imports = stats.materials.filter(material => isPositiveExact(material.importedPerMinuteExact, material.importedPerMinute))
+  const importTotalRat = sumExactRats(imports.map(material => ({exact: material.importedPerMinuteExact, value: material.importedPerMinute})))
+  const importTotalText = importTotalRat ? formatExactDecimalDisplay(ratToExactNumberLike(importTotalRat), ratToNumber(importTotalRat), 3) : formatValue(sum(imports.map(material => material.importedPerMinute)))
   const space = stats.space ?? null
   return [
     {key: 'buildings', label: generated ? '建筑' : '制造设备', icon: '制造台 Mk.I', value: formatInteger(generated ? stats.buildingCount : stats.productionMachineCount), unit: '座',
@@ -76,7 +102,7 @@ export function buildAnalysisKpis(stats: FactoryStatistics): AnalysisKpi[] {
     space
       ? {key: 'belts', label: '传送带', icon: '传送带', value: formatInteger(space.beltCount), unit: '节', hint: `总长 ${formatLength(space.totalBeltLengthMeters)}`}
       : {key: 'belts', label: '传送带', icon: '传送带', value: '—', unit: '', hint: '生成蓝图后统计', tone: 'quiet'},
-    {key: 'imports', label: '外部输入', icon: '行星内物流运输站', value: String(imports.length), unit: '种', hint: `合计 ${formatValue(sum(imports.map(material => material.importedPerMinute)))} 件/min`},
+    {key: 'imports', label: '外部输入', icon: '行星内物流运输站', value: String(imports.length), unit: '种', hint: `合计 ${importTotalText} 件/min`},
     {key: 'surplus', label: '持续剩余', icon: '小型储物仓', value: String(stats.surplusItemCount), unit: '种', hint: stats.hasSurplus ? '需接出口持续外运' : '全部内部消化或交付', tone: stats.hasSurplus ? 'warning' : undefined},
   ]
 }
@@ -120,6 +146,8 @@ export interface ProductionShareEntry extends ShareEntryBase {
   readonly kind: 'product'
   /** 按物品汇总的期望产出，包含会在后续工序中消耗的半成品；单位件/min。 */
   readonly productionRate: number
+  /** 无损精确期望产出；供极小正流量精确展示与占比计算。 */
+  readonly productionExact?: ExactRationalData | null
 }
 /** 空间构成的三部分：固定设施投影、只被传送带与分拣器覆盖的格子、包络内的空地。 */
 export type SpaceRole = 'building' | 'logistics' | 'empty'
@@ -160,7 +188,7 @@ export const shareListOf = (metric: ShareMetric): 'facility' | 'product' | 'spac
 /** 条目在指定口径下的读数文字（座、功率、件/min 或格²） */
 export const shareReadingOf = (entry: ShareEntry, metric: ShareMetric): string => {
   if (entry.kind === 'space') return `${formatInteger(entry.areaGrid2)} 格²`
-  if (entry.kind === 'product') return `${formatValue(entry.productionRate)} 件/min`
+  if (entry.kind === 'product') return `${entry.productionExact ? formatExactDecimalDisplay(entry.productionExact, entry.productionRate, 3) : formatValue(entry.productionRate)} 件/min`
   return metric === 'power' ? formatPower(entry.powerMw) : `${formatInteger(entry.count)} 座`
 }
 
@@ -175,28 +203,30 @@ const SPACE_PARTS: readonly {role: SpaceRole; itemId: number; name: string; icon
 // 空间把包络面积拆成三份：固定设施占地是全部占地的子集，运输线路为其余占地，空地为包络减去占地；占地超出包络时空地记零。
 // 边界：后端已合并跨线产出并扣除同线回流；这里只计算占比，不重新抵消跨线消耗或推导满负荷产量。
 export function buildShareComposition(stats: FactoryStatistics): ShareComposition {
-  const products = stats.materials.filter(material => Number.isFinite(material.producedPerMinute) && material.producedPerMinute > EPS)
+  const products = stats.materials.filter(material => isPositiveExact(material.producedPerMinuteExact, material.producedPerMinute))
     .sort((a, b) => a.itemId - b.itemId)
   const groups = [...stats.buildings].sort((a, b) => categoryRank(a.category) - categoryRank(b.category) || b.count - a.count || a.itemId - b.itemId)
   const layout = stats.space ?? null
   const occupied = Math.max(0, layout?.occupiedAreaGrid2 ?? 0)
   const fixedArea = Math.min(occupied, Math.max(0, layout?.buildingFootprintAreaGrid2 ?? 0))
   const areas: Record<SpaceRole, number> = {building: fixedArea, logistics: occupied - fixedArea, empty: Math.max(0, (layout?.envelopeAreaGrid2 ?? 0) - occupied)}
-  const space = layout && layout.envelopeAreaGrid2 > EPS ? {envelopeGrid2: layout.envelopeAreaGrid2, occupiedGrid2: occupied, utilization: layout.utilization} : null
+  const space = layout && layout.envelopeAreaGrid2 > 0 ? {envelopeGrid2: layout.envelopeAreaGrid2, occupiedGrid2: occupied, utilization: layout.utilization} : null
+  const powerTotalRat = sumExactRats(groups.map(group => ({exact: group.power.configuredWorkMwExact, value: group.power.configuredWorkMw})))
+  const productionTotalRat = sumExactRats(products.map(material => ({exact: material.producedPerMinuteExact, value: material.producedPerMinute})))
   const totals: Record<ShareMetric, number> = {
     building: sum(groups.map(buildingShareCountOf)),
-    power: sum(groups.map(group => group.power.configuredWorkMw)),
-    production: sum(products.map(material => material.producedPerMinute)),
+    power: powerTotalRat ? ratToNumber(powerTotalRat) : sum(groups.map(group => group.power.configuredWorkMw)),
+    production: productionTotalRat ? ratToNumber(productionTotalRat) : sum(products.map(material => material.producedPerMinute)),
     space: space ? sum(Object.values(areas)) : 0,
   }
-  const ratio = (value: number, total: number): number => (total > EPS ? value / total : 0)
+  const ratio = (value: number, total: number): number => (total > 0 && value > 0 ? value / total : 0)
   const entries = groups.map<BuildingShareEntry>(group => ({
     kind: 'building', itemId: group.itemId, name: group.name, icon: group.name, category: group.category, count: group.count, powerMw: group.power.configuredWorkMw, group,
-    shares: {building: ratio(buildingShareCountOf(group), totals.building), power: ratio(group.power.configuredWorkMw, totals.power), production: 0, space: 0},
+    shares: {building: ratio(buildingShareCountOf(group), totals.building), power: exactRatio(group.power.configuredWorkMwExact, group.power.configuredWorkMw, powerTotalRat, totals.power), production: 0, space: 0},
   }))
   const productionEntries = products.map<ProductionShareEntry>(material => ({
-    kind: 'product', itemId: material.itemId, name: material.name, icon: material.name, productionRate: material.producedPerMinute,
-    shares: {building: 0, power: 0, production: ratio(material.producedPerMinute, totals.production), space: 0},
+    kind: 'product', itemId: material.itemId, name: material.name, icon: material.name, productionRate: material.producedPerMinute, productionExact: material.producedPerMinuteExact ?? null,
+    shares: {building: 0, power: 0, production: exactRatio(material.producedPerMinuteExact, material.producedPerMinute, productionTotalRat, totals.production), space: 0},
   }))
   const spaceEntries = space ? SPACE_PARTS.map<SpaceShareEntry>(part => ({
     kind: 'space', ...part, areaGrid2: areas[part.role],
@@ -207,12 +237,13 @@ export function buildShareComposition(stats: FactoryStatistics): ShareCompositio
 
 /** 最大余数法：按数值把 total 块分给各项，合计恰好为 total；零值项永远不分块，全部为零时返回全零 */
 export function allocateTiles(values: readonly number[], total = 100): number[] {
-  const whole = sum(values)
-  if (whole <= EPS) return values.map(() => 0)
-  const raw = values.map(value => (value > EPS ? value / whole * total : 0))
+  const positive = values.map(value => (Number.isFinite(value) && value > 0 ? value : 0))
+  const whole = sum(positive)
+  if (!(whole > 0)) return values.map(() => 0)
+  const raw = positive.map(value => (value > 0 ? value / whole * total : 0))
   const tiles = raw.map(value => Math.floor(value))
   let remaining = total - sum(tiles)
-  const order = raw.map((value, index) => ({index, fraction: value - Math.floor(value)})).sort((a, b) => b.fraction - a.fraction || values[b.index] - values[a.index] || a.index - b.index)
+  const order = raw.map((value, index) => ({index, fraction: value - Math.floor(value)})).sort((a, b) => b.fraction - a.fraction || positive[b.index] - positive[a.index] || a.index - b.index)
   for (const {index, fraction} of order) {
     if (remaining <= 0 || fraction <= 0) break
     tiles[index]++
@@ -297,7 +328,7 @@ function peakGenerationWindow(totals: readonly number[], demandPeak: number, rat
 
 /** 按净产出与净输入区分目标、使用自产中间件的产线和前段产线；同型号跨工序时分别归集工作增量。 */
 export function buildPowerProfile(stats: FactoryStatistics) {
-  const targets = new Set(stats.materials.filter(item => item.targetPerMinute > EPS).map(item => item.itemId))
+  const targets = new Set(stats.materials.filter(item => isPositiveExact(item.targetPerMinuteExact, item.targetPerMinute)).map(item => item.itemId))
   const produced = new Set(stats.lines.flatMap(line => line.netOutputs.map(item => item.itemId)))
   const increments = new Map<number, number[]>()
   for (const line of stats.lines) {
@@ -308,8 +339,8 @@ export function buildPowerProfile(stats: FactoryStatistics) {
     if (line.power.expectedMw != null) work[phase] += Math.max(0, line.power.expectedMw - line.power.idleMw)
     increments.set(line.machineId, work)
   }
-  const groups = stats.buildings.filter(({power}) => power.configuredWorkMw > EPS || power.idleMw > EPS)
-    .sort((a, b) => b.power.configuredWorkMw - a.power.configuredWorkMw || a.itemId - b.itemId)
+  const groups = stats.buildings.filter(({power}) => isPositiveExact(power.configuredWorkMwExact, power.configuredWorkMw) || isPositiveExact(power.idleMwExact, power.idleMw))
+    .sort((a, b) => compareExactOrNumber(b.power.configuredWorkMwExact, b.power.configuredWorkMw, a.power.configuredWorkMwExact, a.power.configuredWorkMw) || a.itemId - b.itemId)
   let totals = POWER_STAGES.map(() => 0)
   const bands = groups.map(group => {
     const {idleMw, expectedMw, configuredWorkMw} = group.power
@@ -339,9 +370,11 @@ export interface LineRow {
   readonly machineName: string
   readonly count: number
   readonly exact: number
+  readonly exactExact?: ExactRationalData | null
   readonly utilization: number
-  /** 取整多出的设备台数 count − exact */
+  /** 取整多出的设备台数 count − exact（基于无损有理数精确求差，消除浮点 1 − 59/60 漂移） */
   readonly idle: number
+  readonly idleExact?: ExactRationalData | null
   readonly mode: number
   readonly points: number
   readonly configuredMw: number
@@ -353,11 +386,32 @@ export interface LineRow {
 export function buildLineRows(stats: FactoryStatistics, plan: quant.Result | null, itemName: (id: number) => string): LineRow[] {
   const productions = plan && plan.planId === stats.planId ? plan.productions ?? [] : []
   return stats.lines.map<LineRow>(line => {
-    const mainItemId = productions[line.productionIndex]?.mainItemId
+    const matchedProduction = productions[line.productionIndex]
+    const mainItemId = matchedProduction?.mainItemId
     const name = mainItemId ? itemName(mainItemId) : line.netOutputs[0]?.name ?? line.outputs[0]?.name ?? `产线 ${line.productionIndex + 1}`
-    return {index: line.productionIndex, name, machineName: line.machineName, count: line.count, exact: line.exactCount, utilization: line.utilization, idle: Math.max(0, line.count - line.exactCount),
-      mode: line.proliferatorMode, points: line.points, configuredMw: line.power.configuredWorkMw, expectedMw: line.power.expectedMw ?? null, line}
-  }).sort((a, b) => a.utilization - b.utilization || a.index - b.index)
+    const exactRat = parseExactNumber(line.exactCountExact) ?? parseExactNumber(matchedProduction?.exactMachineCountExact)
+    const marginFromPlan = matchedProduction?.recipeId === line.recipeId ? parseExactNumber(matchedProduction.roundingMarginExact) : null
+    const rawIdleRat = marginFromPlan ?? (exactRat ? subRat({num: BigInt(line.count), den: 1n}, exactRat) : null)
+    const clampedIdleRat = rawIdleRat ? (rawIdleRat.num > 0n ? rawIdleRat : ZERO_RAT) : null
+    const idle = clampedIdleRat ? ratToNumber(clampedIdleRat) : Math.max(0, line.count - line.exactCount)
+    const idleExact = clampedIdleRat ? ratToExactNumberLike(clampedIdleRat) : null
+    return {
+      index: line.productionIndex,
+      name,
+      machineName: line.machineName,
+      count: line.count,
+      exact: line.exactCount,
+      exactExact: line.exactCountExact ?? matchedProduction?.exactMachineCountExact ?? null,
+      utilization: line.utilization,
+      idle,
+      idleExact,
+      mode: line.proliferatorMode,
+      points: line.points,
+      configuredMw: line.power.configuredWorkMw,
+      expectedMw: line.power.expectedMw ?? null,
+      line,
+    }
+  }).sort((a, b) => compareExactOrNumber(a.line.utilizationExact, a.utilization, b.line.utilizationExact, b.utilization) || a.index - b.index)
 }
 
 // =============== 物料边界 ===============
@@ -373,10 +427,29 @@ export interface BoundaryRow {
 // 工厂边界：只保留有外部输入、目标交付或持续剩余的物料；输入在前按量降序，其后为输出按量降序。纯内部中间品不进入边界图。
 export function buildBoundaryRows(stats: FactoryStatistics): BoundaryRow[] {
   const rows = stats.materials
-    .filter(material => material.importedPerMinute > EPS || material.targetPerMinute > EPS || material.surplusPerMinute > EPS)
-    .map<BoundaryRow>(material => ({itemId: material.itemId, name: material.name, imported: material.importedPerMinute > EPS ? material.importedPerMinute : 0,
-      target: material.targetPerMinute > EPS ? material.targetPerMinute : 0, surplus: material.surplusPerMinute > EPS ? material.surplusPerMinute : 0, material}))
-  return rows.sort((a, b) => (b.imported > 0 ? 1 : 0) - (a.imported > 0 ? 1 : 0) || b.imported - a.imported || (b.target + b.surplus) - (a.target + a.surplus) || a.itemId - b.itemId)
+    .filter(material =>
+      isPositiveExact(material.importedPerMinuteExact, material.importedPerMinute) ||
+      isPositiveExact(material.targetPerMinuteExact, material.targetPerMinute) ||
+      isPositiveExact(material.surplusPerMinuteExact, material.surplusPerMinute))
+    .map<BoundaryRow>(material => ({
+      itemId: material.itemId,
+      name: material.name,
+      imported: isPositiveExact(material.importedPerMinuteExact, material.importedPerMinute) ? material.importedPerMinute : 0,
+      target: isPositiveExact(material.targetPerMinuteExact, material.targetPerMinute) ? material.targetPerMinute : 0,
+      surplus: isPositiveExact(material.surplusPerMinuteExact, material.surplusPerMinute) ? material.surplusPerMinute : 0,
+      material,
+    }))
+  const hasImport = (row: BoundaryRow): number => (isPositiveExact(row.material.importedPerMinuteExact, row.imported) ? 1 : 0)
+  const outExact = (row: BoundaryRow): ExactRationalData | null => {
+    const tr = parseExactOrNumber(row.material.targetPerMinuteExact, row.target)
+    const sr = parseExactOrNumber(row.material.surplusPerMinuteExact, row.surplus)
+    return tr && sr ? ratToExactNumberLike(addRat(tr, sr)) : null
+  }
+  return rows.sort((a, b) =>
+    hasImport(b) - hasImport(a)
+    || compareExactOrNumber(b.material.importedPerMinuteExact, b.imported, a.material.importedPerMinuteExact, a.imported)
+    || compareExactOrNumber(outExact(b), b.target + b.surplus, outExact(a), a.target + a.surplus)
+    || a.itemId - b.itemId)
 }
 
 // =============== 等距投影 ===============

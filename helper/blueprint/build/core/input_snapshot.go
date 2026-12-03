@@ -64,10 +64,10 @@ func (input *PreparedInput) WithProductionBelts(separate, supply, nearby bool) *
 // PreferSeparateRecycleBelts 识别工序塔无法接管的同物料回流。先建立经过验证的优先门和独立出货，
 // 让多工序精炼厂在大范围试探共带布局之前取得完整可用结果。
 func (input *PreparedInput) PreferSeparateRecycleBelts() (bool, error) {
-	if input.request.Mode < 3 || len(input.request.Plan.Productions) < 2 {
+	if input.request.Mode < 3 || len(input.request.productions) < 2 {
 		return false, nil
 	}
-	return denseBlackboxHasMachineRecycle(input.request.Plan, input.dataset)
+	return denseBlackboxHasMachineRecycle(input.request.productions, input.dataset)
 }
 
 // cloneInputRequest 职责：复制请求内全部映射、切片与选项指针；使用：任务入口和快照导出；边界：内部原生纬带字段按值补回，不接受非有限 JSON 数值。
@@ -81,6 +81,7 @@ func cloneInputRequest(request Request) (Request, error) {
 		return Request{}, err
 	}
 	clone.shape, clone.search = request.shape, request.search
+	clone.productions = newFinalizationCloner().cloneProductionLines(request.productions)
 	clone.warperStock = request.warperStock
 	if request.SurfaceLayout != nil {
 		clone.SurfaceLayout.polarRoot = request.SurfaceLayout.polarRoot

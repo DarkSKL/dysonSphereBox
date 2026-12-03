@@ -16,11 +16,11 @@ const productionStationsKind = "production-stations"
 // 各单元之间只通过同一星球的实际供需塔交换物料，完整流图在编码前重新核对。
 func (b *builder) assembleProductionStations(ctx context.Context, input *PreparedInput, config contract.StationConfig, spec StationCandidateSpec) error {
 	req := input.request
-	if b.setting.EnableIntermediateBuffer || len(req.Plan.Leftovers) > 0 || len(req.Plan.Productions) < 2 ||
+	if b.setting.EnableIntermediateBuffer || len(req.Plan.Leftovers) > 0 || len(req.productions) < 2 ||
 		req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot || needsByproductPriority(req.Plan, b.flowGraph, input.dataset) {
 		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "独立工序塔需要可独立落位的生产模块"}
 	}
-	recycle, err := denseBlackboxHasMachineRecycle(req.Plan, input.dataset)
+	recycle, err := denseBlackboxHasMachineRecycle(req.productions, input.dataset)
 	if err != nil {
 		return err
 	}
@@ -31,7 +31,7 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 	if err != nil {
 		return err
 	}
-	if stackFieldsEnabled(ctx) && !prepareStackFieldRows(ctx, &prepared, req.Setting) {
+	if stackFieldsEnabled(ctx) && !prepareStackFieldRows(ctx, &prepared, req.productions, req.Setting) {
 		return stackFieldError("在成品单层带限制下没有可压缩的进料分行")
 	}
 	plan, err := stationlayout.PlanField(ctx, prepared, config)
@@ -42,7 +42,7 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 		return err
 	}
 	b.denseSpatial = true
-	rows, routes, err := b.assembleDenseStationRows(ctx, prepared, plan, config, spec.MaxSpan, false)
+	rows, routes, err := b.assembleDenseStationRows(ctx, prepared, req.productions, plan, config, spec.MaxSpan, false)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,10 @@
 package build
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // prioritizeIntakes 把需要同时消化两种联产品的取料口排在共用料轨前端。
@@ -15,7 +15,7 @@ func (supply *coproductSupply) prioritizeIntakes(rows []*transportRow, parts []t
 		return parts
 	}
 	type intake struct {
-		demand, local float64
+		demand, local materialRate
 	}
 	type group struct {
 		routes []int
@@ -42,9 +42,9 @@ func (supply *coproductSupply) prioritizeIntakes(rows []*transportRow, parts []t
 			entry = &intake{}
 			g.rows[p.to] = entry
 		}
-		entry.demand += p.rate
+		entry.demand = exact.Add(entry.demand, p.rate)
 		if p.from >= 0 && len(rows[p.from].recipe.Results) > 1 {
-			entry.local += p.rate
+			entry.local = exact.Add(entry.local, p.rate)
 		}
 	}
 	var updated []transportRowAllocation
@@ -63,7 +63,7 @@ func (supply *coproductSupply) prioritizeIntakes(rows []*transportRow, parts []t
 			best := i
 			for j := i + 1; j < len(sources); j++ {
 				r := sources[j]
-				if rows[r].count == rows[target].count && math.Abs(g.rows[r].demand-g.rows[target].demand) <= 1e-7 && g.rows[r].local > g.rows[sources[best]].local+1e-7 {
+				if rows[r].count == rows[target].count && exact.Equal(g.rows[r].demand, g.rows[target].demand) && exact.Cmp(g.rows[r].local, g.rows[sources[best]].local) > 0 {
 					best = j
 				}
 			}

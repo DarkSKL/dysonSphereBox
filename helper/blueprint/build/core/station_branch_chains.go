@@ -9,13 +9,14 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationBranchChainsEligible 只为真正存在不同生产者汇入同一工序的普通塔请求枚举候选。
 func stationBranchChainsEligible(input *PreparedInput) bool {
 	req := input.request
 	if req.Density != densityStandard || input.policy.separateBelts || input.RequiresNativeSurface() || req.Setting.UseMixed ||
-		req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor || len(req.Plan.Productions) < 3 || len(req.Plan.Leftovers) != 0 {
+		req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor || len(req.productions) < 3 || len(req.Plan.Leftovers) != 0 {
 		return false
 	}
 	inputs := map[string]string{}
@@ -48,7 +49,7 @@ func (b *builder) branchDirectCandidates() ([]*transportRoute, map[*transportRow
 	for _, route := range b.transportRoutes {
 		from, to, item := route.from, route.to, route.edge.ItemID
 		if from == nil || to == nil || from == to || rows[from] || rows[to] || route.edge.FlowKind != "internal" ||
-			route.inputRole != recipeInputRole || !finitePositive(route.rate) || incoming[denseMaterialInputKey{to, item}] != 1 ||
+			route.inputRole != recipeInputRole || !exact.IsPositive(route.rate) || incoming[denseMaterialInputKey{to, item}] != 1 ||
 			len(from.outputs) != 1 || len(from.recipe.Results) != 1 || from.recipe.Results[0] != item ||
 			from.count <= 0 || from.count != to.count || to.info.IncreasePoints != 0 || recipeHasMachineRecycle(from.recipe) || recipeHasMachineRecycle(to.recipe) ||
 			from.info.MachineType < 1 || from.info.MachineType > 2 || to.info.MachineType < 1 || to.info.MachineType > 2 ||
@@ -60,9 +61,9 @@ func (b *builder) branchDirectCandidates() ([]*transportRoute, map[*transportRow
 		if from.count > b.setting.productionRowLimit(from.info.MachineType) || to.count > b.setting.productionRowLimit(to.info.MachineType) {
 			continue
 		}
-		full := productionItemRate(from.info.Capacity.GrossOutputs, item) / float64(from.info.MachineCount)
-		need := productionItemRate(to.info.Capacity.GrossInputs, item) / float64(to.info.MachineCount)
-		if !finitePositive(full) || !finitePositive(need) || math.Abs(full-need) > 1e-6 || route.rate > full*float64(from.count)+1e-6 {
+		full := exact.MustQuo(from.info.facts.ConfiguredGrossOutputs[item], exact.Int(int64(from.info.MachineCount)))
+		need := exact.MustQuo(to.info.facts.ConfiguredGrossInputs[item], exact.Int(int64(to.info.MachineCount)))
+		if !exact.IsPositive(full) || !exact.IsPositive(need) || !exact.Equal(full, need) || exact.Cmp(route.rate, exact.Mul(full, exact.Int(int64(from.count)))) > 0 {
 			continue
 		}
 		rows[from], rows[to] = true, true
@@ -264,7 +265,7 @@ func (b *builder) tryBranchDirectPair(ctx context.Context, a, c denseSpatialUnit
 		}
 	}
 	wire := *route
-	wire.rate = productionItemRate(from.info.Capacity.GrossOutputs, item) / float64(from.info.MachineCount)
+	wire.rate = exact.MustQuo(from.info.facts.ConfiguredGrossOutputs[item], exact.Int(int64(from.info.MachineCount)))
 	for gap := 3; gap <= 6; gap++ {
 		if err := ctx.Err(); err != nil {
 			undo.restore(probe)

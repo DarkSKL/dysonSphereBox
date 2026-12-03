@@ -14,6 +14,7 @@ import (
 	"DysonSphereBox/helper/blueprint/density"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStreetFoldClearanceKey 职责：携带完整候选的真实折排间隙；使用：密芯供电无解后试探必要净空；边界：仅增加实体间距，不改变原型或供电规则。
@@ -27,7 +28,7 @@ type denseStreetPort struct {
 	// head/inner 职责：保存端口与相邻内侧带节点；使用：移动后确定向外方向；边界：两者始终属于同一物料链。
 	head, inner *placed
 	// requiredRate/capacity 职责：记录该组满负荷需求及所选带容量；使用：接驳能力检查；边界：不假定货物堆叠或额外科技。
-	requiredRate, capacity float64
+	requiredRate, capacity materialRate
 }
 
 // outward 职责：按当前实体位置给出端口向外方向；使用：平移旋转后的接驳；边界：仅为单位水平方向，不生成带。
@@ -74,12 +75,12 @@ type denseStreet struct {
 }
 
 // buildDenseStreet 职责：在独立候选中创建连续机器周期与断开的容量段；使用：无喷涂/监测的参考机器街道；边界：成功前不改变调用方，最终仍需全场路由、供电和球面验收。
-func (b *builder) buildDenseStreet(ctx context.Context, p quant.Production, r quant.Recipe, counts []int) (*denseStreet, error) {
+func (b *builder) buildDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreet, error) {
 	return b.selectDenseStreet(ctx, p, r, counts, false)
 }
 
 // selectDenseStreet 职责：在明确构造阶段中比较矩形核心；使用：裸街道和附件入口；边界：阶段标志不改变可信生产数据或完整终检。
-func (b *builder) selectDenseStreet(ctx context.Context, p quant.Production, r quant.Recipe, counts []int, attachments bool) (*denseStreet, error) {
+func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int, attachments bool) (*denseStreet, error) {
 	limits := []int{1, 2, 3, len(counts)}
 	adaptive := true
 	if attachments && b.denseStreetGroupLimit != 0 {
@@ -138,7 +139,7 @@ func (b *builder) selectDenseStreet(ctx context.Context, p quant.Production, r q
 }
 
 // buildDenseStreetRows 职责：按指定容量段数折排连续街道；使用：矩形候选比较；边界：折排间距来自实际机器盒，不使用普通区块外包尺寸。
-func (b *builder) buildDenseStreetRows(ctx context.Context, p quant.Production, r quant.Recipe, counts []int, perStreet int, accessoryStage ...bool) (*denseStreet, error) {
+func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r quant.Recipe, counts []int, perStreet int, accessoryStage ...bool) (*denseStreet, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -162,7 +163,7 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p quant.Production, 
 	if err != nil {
 		return nil, err
 	}
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return nil, err
 	}
@@ -172,10 +173,10 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p quant.Production, 
 			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "街道容量组机器数无效"}
 		}
 		total += count
-		for _, rates := range [][]float64{ratesIn, ratesOut} {
+		for _, rates := range [][]materialRate{ratesIn, ratesOut} {
 			for _, rate := range rates {
-				if rate*float64(count) > capacity+1e-6 {
-					return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("街道容量组%d的%.3f/min超过单带%.3f/min", group, rate*float64(count), capacity)}
+				if exact.Cmp(exact.Mul(rate, exact.Int(int64(count))), capacity) > 0 {
+					return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("街道容量组%d的%.3f/min超过单带%.3f/min", group, exact.Float64(exact.Mul(rate, exact.Int(int64(count)))), exact.Float64(capacity))}
 				}
 			}
 		}
@@ -361,7 +362,7 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p quant.Production, 
 				items, rates = r.Results, ratesOut
 			}
 			for i, row := range rows {
-				street.ports = append(street.ports, denseStreetPort{group: group, item: items[i], input: input == 0, head: row[0], inner: row[1], requiredRate: rates[i] * float64(counts[group]), capacity: capacity})
+				street.ports = append(street.ports, denseStreetPort{group: group, item: items[i], input: input == 0, head: row[0], inner: row[1], requiredRate: exact.Mul(rates[i], exact.Int(int64(counts[group]))), capacity: capacity})
 			}
 		}
 	}

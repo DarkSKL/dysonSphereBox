@@ -4,10 +4,10 @@ package build
 
 import (
 	"context"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const stationPeriodicKind = "station-periodic"
@@ -15,10 +15,10 @@ const periodicMaxCopies = 12
 
 type periodicPlan struct {
 	mallPhases machineDirectSeamOffsets
-	copies int
-	facts  machineDirectFacts
-	routes []*transportRoute
-	wires  []machineDirectWire
+	copies     int
+	facts      machineDirectFacts
+	routes     []*transportRoute
+	wires      []machineDirectWire
 }
 
 func periodicUnsupported(reason string) error {
@@ -26,7 +26,7 @@ func periodicUnsupported(reason string) error {
 }
 
 // periodicRepeatCount 求所有生产组的最大公约数和单元实际机数。
-func periodicRepeatCount(productions []quant.Production) (int, int) {
+func periodicRepeatCount(productions []productionLine) (int, int) {
 	divisor, total := 0, 0
 	for _, p := range productions {
 		if p.MachineCount <= 0 || p.MachineCount > 10000 {
@@ -50,11 +50,11 @@ func stationPeriodicEligible(input *PreparedInput) bool {
 		return false
 	}
 	req := input.request
-	copies, size := periodicRepeatCount(req.Plan.Productions)
+	copies, size := periodicRepeatCount(req.productions)
 	if copies < 2 || copies > periodicMaxCopies || size > machineDirectMaxRows {
 		return false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if !periodicStationProduction(p) {
 			return false
 		}
@@ -67,15 +67,15 @@ func periodicStationRequest(input *PreparedInput) bool {
 	if input.policy.separateBelts || (req.Mode != 3 && req.Mode != 4) ||
 		req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor ||
 		req.Setting.UseMixed || len(req.Plan.Targets) != 1 || len(req.Plan.Leftovers) != 0 ||
-		len(req.Plan.Productions) < 2 || !stationCellSurfaceAvailable(input) {
+		len(req.productions) < 2 || !stationCellSurfaceAvailable(input) {
 		return false
 	}
 	return true
 }
 
-func periodicStationProduction(p quant.Production) bool {
+func periodicStationProduction(p productionLine) bool {
 	return p.Capacity != nil && p.Capacity.Basis == quant.ProductionCapacityBasisConfiguredFullLoad &&
-		math.Abs(p.ExactMachineCount-float64(p.MachineCount)) <= 1e-6 &&
+		exact.Equal(p.facts.ExactMachineCount, exact.Int(int64(p.MachineCount))) &&
 		p.IncreasePoints == 0 && (p.MachineType == 1 || p.MachineType == 2)
 }
 
@@ -84,14 +84,14 @@ func (b *builder) planPeriodicStation(ctx context.Context, input *PreparedInput)
 	if !stationPeriodicEligible(input) {
 		return periodicPlan{}, periodicUnsupported("配置满载的整数比例、原型或附件超出范围")
 	}
-	productions := input.request.Plan.Productions
+	productions := input.request.productions
 	copies, size := periodicRepeatCount(productions)
 	return b.planPeriodicStationScope(ctx, input, nil, copies, size)
 }
 
 // planPeriodicStationScope 分配一个实际制造单元。切面只在分配阶段去掉远端生产节点，规范边身份始终保留。
 func (b *builder) planPeriodicStationScope(ctx context.Context, input *PreparedInput, selected map[int]bool, copies, size int) (periodicPlan, error) {
-	productions := input.request.Plan.Productions
+	productions := input.request.productions
 	inScope := func(owner int) bool { return selected == nil || selected[owner] }
 	facts := machineDirectFacts{names: make(map[*transportRow]int, size)}
 	items := make([]int, 0, size)
@@ -115,6 +115,8 @@ func (b *builder) planPeriodicStationScope(ctx context.Context, input *PreparedI
 		}
 	}
 	graph := *b.flowGraph
+	graph.Digest = ""
+	graph.Balances = nil
 	graph.Nodes, graph.Edges = nil, nil
 	points := map[string]bool{}
 	for _, node := range b.flowGraph.Nodes {
@@ -129,10 +131,14 @@ func (b *builder) planPeriodicStationScope(ctx context.Context, input *PreparedI
 			continue
 		}
 		original = append(original, edge)
-		edge.RatePerMinute /= float64(copies)
+		part, err := partitionEdge(edge, copies)
+		if err != nil {
+			return periodicPlan{}, err
+		}
+		edge = part
 		graph.Edges = append(graph.Edges, edge)
 	}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	parts, err := planTransportAllocations(ctx, &graph, facts.rows, capacity, capacity, true, false)
 	if err != nil {
 		return periodicPlan{}, err

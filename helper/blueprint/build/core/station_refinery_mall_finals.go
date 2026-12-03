@@ -3,6 +3,8 @@ package build
 import (
 	"context"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // buildRefineryMallFinalPair 保留独立成品臂，两个目标的同料输入各绑定一根真实共轨。
@@ -24,7 +26,7 @@ func (b *builder) buildRefineryMallFinalPair(ctx context.Context, plan periodicP
 				shared = append(shared, machineDirectRailGroup{})
 			}
 			row := local.facts.names[r.to]
-			gross := productionItemRate(r.to.info.Capacity.GrossInputs, r.edge.ItemID)
+			gross := r.to.info.facts.ConfiguredGrossInputs[r.edge.ItemID]
 			members := shared[index].terminals
 			if i := slices.IndexFunc(members, func(t machineDirectTerminal) bool { return t.row == row }); i < 0 {
 				shared[index].terminals = append(members, machineDirectTerminal{route: r, row: row, rate: gross})
@@ -39,21 +41,14 @@ func (b *builder) buildRefineryMallFinalPair(ctx context.Context, plan periodicP
 		return mallTile{}, mallUnsupported("超出两目标共轨几何范围")
 	}
 	slices.SortStableFunc(shared, func(a, c machineDirectRailGroup) int {
-		largest := func(g machineDirectRailGroup) float64 {
-			maximum := 0.
+		largest := func(g machineDirectRailGroup) materialRate {
+			maximum := exact.Zero()
 			for _, t := range g.terminals {
-				maximum = max(maximum, t.rate)
+				maximum = exact.Max(maximum, t.rate)
 			}
 			return maximum
 		}
-		x, y := largest(a), largest(c)
-		if x > y {
-			return -1
-		}
-		if x < y {
-			return 1
-		}
-		return 0
+		return exact.Cmp(largest(c), largest(a))
 	})
 	for pitch := 3; pitch <= 5; pitch++ {
 		work := *b

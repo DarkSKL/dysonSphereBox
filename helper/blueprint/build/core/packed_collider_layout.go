@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 func packedColliderError(message string) error {
@@ -155,7 +156,7 @@ func (b *builder) buildPackedColliderUnit(p packedColliderPlan, config contract.
 		if compact {
 			slot = compactSlot
 		}
-		stub := b.packedColliderStationPort(tower, slot, packedHeavy, p.colliderOwner, 1, packedPortCapacity)
+		stub := b.packedColliderStationPort(tower, slot, packedHeavy, p.colliderOwner, 1, exact.Int(1800))
 		outerY := in.a.y + side*1.5
 		if compact {
 			join(stub, in, vector{-7.5, stub.a.y, 0}, vector{-7.5, outerY, 0}, vector{in.a.x, outerY, 0})
@@ -163,14 +164,14 @@ func (b *builder) buildPackedColliderUnit(p packedColliderPlan, config contract.
 			join(stub, in, vector{stub.a.x, outerY, 0}, vector{in.a.x, outerY, 0})
 		}
 	}
-	product := b.packedColliderStationPort(tower, productSlot, packedProduct, p.colliderOwner, 0, packedCollidersPerUnit*15)
+	product := b.packedColliderStationPort(tower, productSlot, packedProduct, p.colliderOwner, 0, exact.Mul(exact.Int(24), exact.Int(15)))
 	if compact {
 		join(machineLine.outputs[0][0], product, vector{product.a.x, -5, 0})
 	} else {
 		join(machineLine.outputs[0][0], product, vector{product.a.x, -5, 0}, vector{product.a.x, -3, 2},
 			vector{product.a.x, 0, 2}, vector{product.a.x, 1, 1})
 	}
-	containers := b.packedColliderStationPort(tower, containerSlot, packedContainer, p.colliderOwner, 2, packedCollidersPerUnit*30)
+	containers := b.packedColliderStationPort(tower, containerSlot, packedContainer, p.colliderOwner, 2, exact.Mul(exact.Int(24), exact.Int(30)))
 	if compact {
 		join(containers, particle, vector{containers.a.x, 12, 1}, vector{-10, 12, 3}, vector{-6, 12, 3},
 			vector{-5, 5, 3}, vector{-2, 5, 2}, vector{-1, 5, 1})
@@ -198,11 +199,11 @@ func (b *builder) buildPackedColliderUnit(p packedColliderPlan, config contract.
 	shift(b.all[furnaceStart:], -1, 20, 0)
 	firstIn, firstOut := furnace.inputs[0][0], furnace.outputs[0][0]
 	b.owner = -1
-	ore := b.packedColliderStationPort(tower, 0, packedOre, p.furnaceOwner, 3, 720)
+	ore := b.packedColliderStationPort(tower, 0, packedOre, p.furnaceOwner, 3, exact.Int(720))
 	join(ore, firstIn, vector{ore.a.x, 11, 0}, vector{ore.a.x, 14, 3}, vector{ore.a.x, 21, 3}, vector{1, 21, 3},
 		vector{1, 21, 2}, vector{1, 20, 1}, vector{0, 20, 0})
 	join(firstOut, iron, vector{0, firstOut.a.y, 0}, vector{0, iron.a.y + 1, 0}, vector{-1, iron.a.y + 1, 0}, vector{-1, iron.a.y, 0})
-	dose := b.packedColliderStationPort(tower, doseSlot, packedDose, p.colliderOwner, 4, 96)
+	dose := b.packedColliderStationPort(tower, doseSlot, packedDose, p.colliderOwner, 4, exact.Int(96))
 	doseBegin := b.make(2003, 1, 4, 1)
 	doseTail := doseBegin
 	for y := 5.; y <= 19; y++ {
@@ -222,7 +223,7 @@ func (b *builder) buildPackedColliderUnit(p packedColliderPlan, config contract.
 	return nil
 }
 
-func (b *builder) packedColliderStationPort(tower *placed, slot, item, owner, stock int, rate float64) *placed {
+func (b *builder) packedColliderStationPort(tower *placed, slot, item, owner, stock int, rate materialRate) *placed {
 	a := denseStationOuter(tower.a, slot)
 	head := b.make(2003, a.x, a.y, a.z)
 	b.connectStationRadialPort(tower, head, slot, item, owner, rate, stock)

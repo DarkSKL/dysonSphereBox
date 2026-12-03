@@ -4,10 +4,11 @@ package stationfeed
 import (
 	"errors"
 	"fmt"
-	"math"
+	"math/big"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -86,19 +87,27 @@ func InspectPort(tower blueprint.Building, port, itemID int, scenario *Scenario)
 
 // BeltLoad 职责：按已知带级和当前物料份额计算货包负载。边界：只给已检验的
 // 专用塔出带使用该份额，机械臂及其它产线保持原容量检查。
-func (p PortBudget) BeltLoad(beltGrade int, itemsPerMinute float64) (packets, ratedPackets float64, err error) {
-	if p.ItemsPerCargo < 1 || p.ItemsPerCargo > maxCargoStack || itemsPerMinute < 0 ||
-		math.IsNaN(itemsPerMinute) || math.IsInf(itemsPerMinute, 0) {
-		return 0, 0, ErrFlow
-	}
-	ratedPackets, err = transport.BeltCapacityPerMinute(beltGrade)
+func (p PortBudget) BeltLoad(beltGrade int, itemsPerMinute float64) (float64, float64, error) {
+	rate, err := exact.FromFloat(itemsPerMinute)
 	if err != nil {
 		return 0, 0, err
 	}
-	packets = itemsPerMinute / float64(p.ItemsPerCargo)
-	if packets > ratedPackets+1e-7 {
-		err = fmt.Errorf("%w：%.8g 件/min 按 %d 件/包为 %.8g 包/min，Mk.%d 限 %.8g 包/min",
-			ErrCapacity, itemsPerMinute, p.ItemsPerCargo, packets, beltGrade, ratedPackets)
+	packets, limit, err := p.BeltLoadRat(beltGrade, rate)
+	return exact.Float64(packets), exact.Float64(limit), err
+}
+
+// BeltLoadRat 职责：按实物带等级及每包件数核算件流和货包流。使用：塔口逐段核验。边界：等于额定允许，任意正超额报错。
+func (p PortBudget) BeltLoadRat(grade int, items *big.Rat) (packets, limit *big.Rat, err error) {
+	if p.ItemsPerCargo < 1 || p.ItemsPerCargo > maxCargoStack || items == nil || items.Sign() < 0 {
+		return nil, nil, ErrFlow
 	}
-	return packets, ratedPackets, err
+	limit, err = transport.BeltCapacityRat(grade)
+	if err != nil {
+		return nil, nil, err
+	}
+	packets = exact.MustQuo(items, exact.Int(int64(p.ItemsPerCargo)))
+	if exact.Cmp(packets, limit) > 0 {
+		return packets, limit, fmt.Errorf("%w：%s 件/min，%s 包/min 超过 %s 包/min", ErrCapacity, items, packets, limit)
+	}
+	return packets, limit, nil
 }

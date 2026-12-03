@@ -6,6 +6,8 @@ import (
 	"context"
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 const foundrySharedTaps = 34
@@ -17,8 +19,8 @@ func canPlaceSharedFoundry(input *PreparedInput, plan *quadrantPlan) bool {
 		return false
 	}
 	for _, owner := range plan.order[:3] {
-		recipe, err := datasetRecipeForProduction(input.dataset, input.request.Plan.Productions[owner])
-		production := input.request.Plan.Productions[owner]
+		recipe, err := datasetRecipeForProduction(input.dataset, input.request.productions[owner])
+		production := input.request.productions[owner]
 		if err != nil || production.MachineType != 1 || len(recipe.Items) != 1 || len(recipe.Results) != 1 {
 			return false
 		}
@@ -28,7 +30,7 @@ func canPlaceSharedFoundry(input *PreparedInput, plan *quadrantPlan) bool {
 			}
 		}
 	}
-	if input.request.Plan.Productions[plan.sink].MachineType != 2 {
+	if input.request.productions[plan.sink].MachineType != 2 {
 		return false
 	}
 	counts := plan.counts[plan.sink]
@@ -191,6 +193,6 @@ func foundrySharedModuleUnits(s foundationStrip) []denseSpatialUnit {
 
 // A main assembly pickup has enough upstream producers for the cumulative
 // take and the additional physical lead required by the independent banks.
-func sharedFoundryRequiredPuts(count int, totalTake, feed float64) int {
-	return min(count, int(math.Ceil((totalTake-1e-7)/feed))+2)
+func sharedFoundryRequiredPuts(count int, totalTake, feed materialRate) int {
+	return min(count, rateCeilCount(exact.MustQuo(totalTake, feed))+2)
 }

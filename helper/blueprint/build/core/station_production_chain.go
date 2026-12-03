@@ -13,6 +13,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationProductionChainKind 标识有限直递链，作为普通塔独立候选。
@@ -40,15 +41,15 @@ type productionChainRail struct {
 func stationProductionChainEligible(input *PreparedInput) bool {
 	req := input.request
 	if input.policy.separateBelts || !stationCellSurfaceAvailable(input) ||
-		len(req.Plan.Productions) < 2 || len(req.Plan.Productions) > 3 || len(req.Plan.Targets) != 1 || len(req.Plan.Leftovers) != 0 ||
+		len(req.productions) < 2 || len(req.productions) > 3 || len(req.Plan.Targets) != 1 || len(req.Plan.Leftovers) != 0 ||
 		req.Setting.UseMixed || req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor {
 		return false
 	}
-	count := req.Plan.Productions[0].MachineCount
+	count := req.productions[0].MachineCount
 	if count < 2 || count > 8 {
 		return false
 	}
-	for _, production := range req.Plan.Productions {
+	for _, production := range req.productions {
 		if production.MachineCount != count || production.IncreasePoints != 0 || production.MachineType < 1 || production.MachineType > 2 ||
 			production.Capacity == nil || production.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			return false
@@ -81,7 +82,7 @@ func (b *builder) assembleStationProductionChain(ctx context.Context, input *Pre
 	if err != nil {
 		return err
 	}
-	if len(rows) != len(input.request.Plan.Productions) {
+	if len(rows) != len(input.request.productions) {
 		return productionChainUnsupported("标准带容量要求进一步拆排")
 	}
 	units, err := b.directBoundaryUnits(ctx, rows)
@@ -106,18 +107,18 @@ func (b *builder) planStationProductionChain(rows []*transportRow, config contra
 		}
 		byRow[row] = &productionChainRow{row: row, output: row.outputs[0]}
 	}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	stockItems := map[int]bool{}
 	for _, route := range b.transportRoutes {
-		if !finitePositive(route.rate) || route.inputRole != recipeInputRole {
+		if !exact.IsPositive(route.rate) || route.inputRole != recipeInputRole {
 			return nil, productionChainUnsupported("缺少规范配方份额")
 		}
 		item := route.edge.ItemID
 		switch {
 		case route.from == nil && route.to != nil && route.edge.FlowKind == "external-input":
 			row := route.to
-			maximum := productionItemRate(row.info.Capacity.GrossInputs, item)
-			if byRow[row] == nil || stockItems[item] || !finitePositive(maximum) || route.rate > maximum+1e-6 || maximum > capacity+1e-6 {
+			maximum := row.info.facts.ConfiguredGrossInputs[item]
+			if byRow[row] == nil || stockItems[item] || !exact.IsPositive(maximum) || exact.Cmp(route.rate, maximum) > 0 || exact.Cmp(maximum, capacity) > 0 {
 				return nil, productionChainUnsupported("真实原料轨无法独占一个满负荷带口")
 			}
 			stockItems[item] = true
@@ -127,9 +128,9 @@ func (b *builder) planStationProductionChain(rows []*transportRow, config contra
 			if byRow[from] == nil || byRow[to] == nil || parents[to] || from.count != to.count || from.recipe.Results[0] != item || !slices.Contains(to.recipe.Items, item) {
 				return nil, productionChainUnsupported("内部物料必须逐级一对一交付")
 			}
-			output := productionItemRate(from.info.Capacity.GrossOutputs, item)
-			input := productionItemRate(to.info.Capacity.GrossInputs, item)
-			if !finitePositive(output) || math.Abs(output-input) > 1e-6 || route.rate > output+1e-6 {
+			output := from.info.facts.ConfiguredGrossOutputs[item]
+			input := to.info.facts.ConfiguredGrossInputs[item]
+			if !exact.IsPositive(output) || !exact.Equal(output, input) || exact.Cmp(route.rate, output) > 0 {
 				return nil, productionChainUnsupported("相邻各列的配置满负荷毛流不相等")
 			}
 			parents[to] = true
@@ -187,25 +188,29 @@ func (b *builder) buildStationProductionChain(ctx context.Context, chain []*prod
 		geometries[i] = conf
 		extra := b.setting.extraSpace(stage.row.info.MachineType)
 		spacing := machineSpacing(stage.row.info.MachineType, conf, extra)
-		regularPitch = max(regularPitch,spacing)
+		regularPitch = max(regularPitch, spacing)
 		if closePitch {
 			item := stage.row.info.MachineID
-			foot,err := prototypeLayoutFootprint(int16(item),b.models[item])
-			if err!=nil {return err}
-			body:=placed{layoutFootprint:foot}
-			body.record.Yaw=conf.Yaw
-			lo,hi:=placedFootprint(&body)
+			foot, err := prototypeLayoutFootprint(int16(item), b.models[item])
+			if err != nil {
+				return err
+			}
+			body := placed{layoutFootprint: foot}
+			body.record.Yaw = conf.Yaw
+			lo, hi := placedFootprint(&body)
 			// 对齐到半格，留出原型边缘余隙和用户指定的附加距离。
-			spacing=math.Ceil(2*(hi.x-lo.x+.06))/2+float64(extra)
+			spacing = math.Ceil(2*(hi.x-lo.x+.06))/2 + float64(extra)
 		}
-		pitch=max(pitch,spacing)
+		pitch = max(pitch, spacing)
 		if i > 0 {
 			centers[i] = centers[i-1] + geometries[i-1].Top + conf.Bottom + 2
 		}
 	}
-	if closePitch && pitch>=regularPitch{return productionChainUnsupported("半格机距无法缩短本生产链")}
+	if closePitch && pitch >= regularPitch {
+		return productionChainUnsupported("半格机距无法缩短本生产链")
+	}
 	terminal := chain[last]
-	sort.SliceStable(terminal.inputs, func(i, j int) bool { return terminal.inputs[i].rate > terminal.inputs[j].rate })
+	sort.SliceStable(terminal.inputs, func(i, j int) bool { return exact.Cmp(terminal.inputs[i].rate, terminal.inputs[j].rate) > 0 })
 	firstFeed, towerY, firstDock := geometries[0].Top+1, centers[last]-geometries[last].Bottom-1, 8
 	if last == 1 {
 		towerY, firstDock = firstFeed, 10
@@ -275,20 +280,22 @@ func (b *builder) buildProductionChainRail(row *transportRow, rail productionCha
 		start = eastHead
 	}
 	first := int(conf.Start) + rail.slot
-	subdivisions:=1
-	if pitch!=math.Trunc(pitch){subdivisions=2}
-	firstTap, pitchSteps:=(first-start)*subdivisions,int(math.Round(pitch*float64(subdivisions)))
+	subdivisions := 1
+	if pitch != math.Trunc(pitch) {
+		subdivisions = 2
+	}
+	firstTap, pitchSteps := (first-start)*subdivisions, int(math.Round(pitch*float64(subdivisions)))
 	anchors := make([]bool, (row.count-1)*pitchSteps+firstTap+1)
 	for i := 0; i < row.count; i++ {
 		anchors[firstTap+i*pitchSteps] = true
 	}
 	b.owner = -1
-	track, lookup := b.groundTrackNodes(anchors, trackY, b.standardTrackStep(),subdivisions)
+	track, lookup := b.groundTrackNodes(anchors, trackY, b.standardTrackStep(), subdivisions)
 	shift(track, float64(start), 0, 0)
 	port := machineInserterPort{top: rail.top, reach: rail.reach, slots: []int{rail.slot}}
 	b.owner = row.owner
 	for i, machine := range row.line.machines {
-		arm:=b.addMachineInserterArm(machine,lookup[firstTap+i*pitchSteps],port,conf,rail.slot,rail.output,0)
+		arm := b.addMachineInserterArm(machine, lookup[firstTap+i*pitchSteps], port, conf, rail.slot, rail.output, 0)
 		arm.a.y += rail.inset
 	}
 	if rail.output {
@@ -323,7 +330,7 @@ func (b *builder) buildProductionChainRail(row *transportRow, rail productionCha
 	route.path = path
 	route.sharedPath = append(append([]*placed(nil), track[1:]...), radial...)
 	route.start, route.end, route.boundary = path[0], path[len(path)-1], tower
-	head.record.Parameters = []int32{int32(item), int32(math.Ceil(route.rate))}
+	head.record.Parameters = []int32{int32(item), beltRateLabel(route.rate)}
 	return nil
 }
 
@@ -366,7 +373,7 @@ func (b *builder) buildProductionChainDirectArms(ctx context.Context, chain []*p
 			return err
 		}
 		reach := min(3, max(1, int(math.RoundToEven(math.Hypot(a.x-z.x, a.y-z.y)-.3))))
-		if inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < productionItemRate(from.info.Capacity.GrossOutputs, route.edge.ItemID)/float64(from.count) {
+		if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), exact.MustQuo(from.info.facts.ConfiguredGrossOutputs[route.edge.ItemID], exact.Int(int64(from.count)))) < 0 {
 			return productionChainUnsupported("分拣器在真实跨度下不能承担单列满载")
 		}
 		b.owner = -1

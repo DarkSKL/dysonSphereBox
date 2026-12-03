@@ -6,7 +6,8 @@ import type {FactoryStatistics} from '../../../../types/factory-statistics'
 import {mixHex, rampAt, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
 import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
 import {buildBoundaryRows, formatPower, formatShare, formatValue} from '../../../../pages/services/dysonSphere/factory-analysis'
-import {BOUNDARY_FLOWS, boundaryRateOf, boundarySegments, treemapLayout, waffleLayout, type BlockRect, type BoundaryFlow} from '../../../../pages/services/dysonSphere/analysis/boundary-layout'
+import {BOUNDARY_FLOWS, boundaryExactOf, boundaryRateOf, boundarySegments, treemapLayout, waffleLayout, type BlockRect, type BoundaryFlow} from '../../../../pages/services/dysonSphere/analysis/boundary-layout'
+import {ZERO_RAT, addRat, divRat, formatExactDecimalDisplay, isPositiveExactValue, parseExactOrNumber, ratToExactNumberLike, ratToNumber, type BigRat} from '../../../../pages/services/dysonSphere/factory-exact'
 
 // =============== 物料统计 ===============
 // 说明：工厂每分钟吃进与吐出的物料。外部输入、目标交付、持续剩余三种流向各一种颜色，每个方块里是对应物品的图标。
@@ -17,13 +18,43 @@ const props = defineProps<{stats: FactoryStatistics; palette: AnalysisPalette}>(
 ensureFactoryIcons()
 
 const segments = computed(() => boundarySegments(buildBoundaryRows(props.stats)))
-const totals = computed(() => {
-  const result: Record<BoundaryFlow, number> = {input: 0, target: 0, surplus: 0}
-  for (const segment of segments.value) result[segment.flow] += segment.rate
+const exactTotals = computed<Record<BoundaryFlow, BigRat | null>>(() => {
+  const result: Record<BoundaryFlow, BigRat | null> = {input: ZERO_RAT, target: ZERO_RAT, surplus: ZERO_RAT}
+  for (const segment of segments.value) {
+    const cur = result[segment.flow]
+    if (!cur) continue
+    const rat = parseExactOrNumber(segment.exact, segment.rate)
+    result[segment.flow] = rat ? addRat(cur, rat) : null
+  }
   return result
 })
-const grand = computed(() => totals.value.input + totals.value.target + totals.value.surplus)
-const flows = computed(() => BOUNDARY_FLOWS.filter(flow => totals.value[flow.key] > 1e-9))
+const totals = computed(() => {
+  const result: Record<BoundaryFlow, number> = {input: 0, target: 0, surplus: 0}
+  for (const flow of BOUNDARY_FLOWS) {
+    const exactTotal = exactTotals.value[flow.key]
+    if (exactTotal) {
+      result[flow.key] = ratToNumber(exactTotal)
+    } else {
+      result[flow.key] = segments.value.filter(segment => segment.flow === flow.key).reduce((sum, segment) => sum + segment.rate, 0)
+    }
+  }
+  return result
+})
+const exactGrand = computed<BigRat | null>(() => {
+  const {input, target, surplus} = exactTotals.value
+  return input && target && surplus ? addRat(addRat(input, target), surplus) : null
+})
+const grand = computed(() => (exactGrand.value ? ratToNumber(exactGrand.value) : totals.value.input + totals.value.target + totals.value.surplus))
+const flows = computed(() => BOUNDARY_FLOWS.filter(flow => segments.value.some(segment => segment.flow === flow.key)))
+const formatFlowRate = (rat: BigRat | null | undefined, fallback: number): string =>
+  (rat ? formatExactDecimalDisplay(ratToExactNumberLike(rat), fallback, 3) : formatValue(fallback))
+const exactShareOf = (part: BigRat | null | undefined, total: BigRat | null | undefined, partFallback: number, totalFallback: number): number => {
+  if (part && total && total.num > 0n) {
+    const q = divRat(part, total)
+    if (q) return ratToNumber(q)
+  }
+  return totalFallback > 0 && partFallback > 0 ? partFallback / totalFallback : 0
+}
 // 数据变化时重播填充动画并清除悬停：容器按版本号重建；尺寸变化只重排，不重播。
 const version = ref(0)
 watch(segments, () => { version.value++; focus.value = null })
@@ -132,32 +163,38 @@ const tipContent = computed<TipContent | null>(() => {
   if (value.kind === 'flow') {
     const members = segments.value.filter(segment => segment.flow === value.flow)
     const rest = members.slice(6)
+    const restRat = rest.reduce<BigRat | null>((acc, segment) => {
+      if (!acc) return null
+      const r = parseExactOrNumber(segment.exact, segment.rate)
+      return r ? addRat(acc, r) : null
+    }, ZERO_RAT)
     return {
-      color: flowColor.value[value.flow], title: labelOf(value.flow), rate: `${formatValue(totals.value[value.flow])} /min`,
+      color: flowColor.value[value.flow], title: labelOf(value.flow), rate: `${formatFlowRate(exactTotals.value[value.flow], totals.value[value.flow])} /min`,
       rows: [
-        {key: 'share', label: '占边界流量', value: formatShare(grand.value > 0 ? totals.value[value.flow] / grand.value : 0), tone: 'strong'},
-        ...members.slice(0, 6).map(segment => ({key: `item-${segment.row.itemId}`, icon: segment.row.name, label: segment.row.name, value: formatValue(segment.rate)})),
-        ...(rest.length ? [{key: 'rest', label: `其余 ${rest.length} 种`, value: formatValue(rest.reduce((sum, segment) => sum + segment.rate, 0)), tone: 'muted' as const}] : []),
+        {key: 'share', label: '占边界流量', value: formatShare(exactShareOf(exactTotals.value[value.flow], exactGrand.value, totals.value[value.flow], grand.value)), tone: 'strong'},
+        ...members.slice(0, 6).map(segment => ({key: `item-${segment.row.itemId}`, icon: segment.row.name, label: segment.row.name, value: formatExactDecimalDisplay(segment.exact, segment.rate, 3)})),
+        ...(rest.length ? [{key: 'rest', label: `其余 ${rest.length} 种`, value: formatFlowRate(restRat, rest.reduce((sum, segment) => sum + segment.rate, 0)), tone: 'muted' as const}] : []),
       ],
     }
   }
   const segment = segments.value[value.index]
   if (!segment) return null
   const material = segment.row.material
+  const segRat = parseExactOrNumber(segment.exact, segment.rate)
   const heat = material.heatValueMj != null && material.heatValueMj > 0 ? (segment.flow === 'input' ? material.importPotentialMw : material.exportPotentialMw) : 0
   return {
-    color: flowColor.value[segment.flow], icon: segment.row.name, title: `${segment.row.name}${material.jointProduct ? '（联产物）' : ''}`, rate: `${formatValue(segment.rate)} /min`,
+    color: flowColor.value[segment.flow], icon: segment.row.name, title: `${segment.row.name}${material.jointProduct ? '（联产物）' : ''}`, rate: `${formatExactDecimalDisplay(segment.exact, segment.rate, 3)} /min`,
     rows: [
-      {key: 'share', label: `占${labelOf(segment.flow)}`, value: formatShare(totals.value[segment.flow] > 0 ? segment.rate / totals.value[segment.flow] : 0), tone: 'strong'},
-      ...BOUNDARY_FLOWS.filter(flow => flow.key !== segment.flow && boundaryRateOf(segment.row, flow.key) > 1e-9)
-        .map(flow => ({key: flow.key, label: `另有${flow.label}`, value: `${formatValue(boundaryRateOf(segment.row, flow.key))} /min`})),
-      ...(material.producedPerMinute > 1e-9 ? [{key: 'produced', label: '本厂净产出', value: `${formatValue(material.producedPerMinute)} /min`, tone: 'muted' as const}] : []),
-      ...(material.consumedPerMinute > 1e-9 ? [{key: 'consumed', label: '内部净消耗', value: `${formatValue(material.consumedPerMinute)} /min`, tone: 'muted' as const}] : []),
+      {key: 'share', label: `占${labelOf(segment.flow)}`, value: formatShare(exactShareOf(segRat, exactTotals.value[segment.flow], segment.rate, totals.value[segment.flow])), tone: 'strong'},
+      ...BOUNDARY_FLOWS.filter(flow => flow.key !== segment.flow && isPositiveExactValue(boundaryExactOf(segment.row, flow.key), boundaryRateOf(segment.row, flow.key)))
+        .map(flow => ({key: flow.key, label: `另有${flow.label}`, value: `${formatExactDecimalDisplay(boundaryExactOf(segment.row, flow.key), boundaryRateOf(segment.row, flow.key), 3)} /min`})),
+      ...(isPositiveExactValue(material.producedPerMinuteExact, material.producedPerMinute) ? [{key: 'produced', label: '本厂净产出', value: `${formatExactDecimalDisplay(material.producedPerMinuteExact, material.producedPerMinute, 3)} /min`, tone: 'muted' as const}] : []),
+      ...(isPositiveExactValue(material.consumedPerMinuteExact, material.consumedPerMinute) ? [{key: 'consumed', label: '内部净消耗', value: `${formatExactDecimalDisplay(material.consumedPerMinuteExact, material.consumedPerMinute, 3)} /min`, tone: 'muted' as const}] : []),
       ...(heat > 0 ? [{key: 'heat', label: '热值通量', value: formatPower(heat), tone: 'muted' as const}] : []),
     ],
   }
 })
-const ariaLabel = computed(() => flows.value.map(flow => `${flow.label} ${formatValue(totals.value[flow.key])} 件/min`).join('，'))
+const ariaLabel = computed(() => flows.value.map(flow => `${flow.label} ${formatFlowRate(exactTotals.value[flow.key], totals.value[flow.key])} 件/min`).join('，'))
 </script>
 
 <template>
@@ -181,7 +218,7 @@ const ariaLabel = computed(() => flows.value.map(flow => `${flow.label} ${format
             <ItemIcon :name="segments[block.segment].row.name" :size="blockIcon(block.rect)" />
             <template v-if="blockLabeled(block.rect)">
               <span class="block-name">{{ segments[block.segment].row.name }}</span>
-              <span class="block-rate type-display">{{ formatValue(segments[block.segment].rate) }} /min</span>
+              <span class="block-rate type-display">{{ formatExactDecimalDisplay(segments[block.segment].exact, segments[block.segment].rate, 3) }} /min</span>
             </template>
           </div>
         </div>
@@ -191,7 +228,7 @@ const ariaLabel = computed(() => flows.value.map(flow => `${flow.label} ${format
       <!-- 图例：流向色块 + 名称 + 每分钟合计；悬停或聚焦查看该流向的物料构成 -->
       <footer class="ledger-legend">
         <button v-for="flow in flows" :key="flow.key" type="button" class="legend-item" :class="{'is-active': focus?.kind === 'flow' && focus.flow === flow.key}" @pointerenter="onLegendEnter(flow.key, $event)" @pointerleave="onLegendLeave" @focus="onLegendEnter(flow.key, $event)" @blur="onLegendLeave">
-          <i :style="{background: flowColor[flow.key]}" /><span>{{ flow.label }}</span><span class="legend-value type-display">{{ formatValue(totals[flow.key]) }}/min</span>
+          <i :style="{background: flowColor[flow.key]}" /><span>{{ flow.label }}</span><span class="legend-value type-display">{{ formatFlowRate(exactTotals[flow.key], totals[flow.key]) }}/min</span>
         </button>
         <span v-if="waffle" class="legend-note">每格 ≈ {{ formatValue(waffle.unit) }} 件/min，每种物料至少一格</span>
         <span v-else-if="treemap" class="legend-note">面积按流量分配，小块保留图标</span>

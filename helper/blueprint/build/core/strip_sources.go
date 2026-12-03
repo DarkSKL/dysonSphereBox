@@ -10,14 +10,15 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 type stripSourceStage struct {
 	owner, count int
-	production   quant.Production
+	production   productionLine
 	recipe       quant.Recipe
-	raw, dose    float64
-	outputs      []float64
+	raw, dose    materialRate
+	outputs      []materialRate
 }
 
 type stripSourceRack struct {
@@ -51,16 +52,16 @@ func (b *builder) buildStripSources(ctx context.Context, input *PreparedInput, p
 	if dose == 0 || dose != productionSprayItem(chemical.production) {
 		return empty, stripSourceError("两道工序须使用同一实际供剂")
 	}
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return empty, err
 	}
 	for _, stage := range []stripSourceStage{smelter, chemical} {
-		if stage.raw > capacity+1e-6 || slices.ContainsFunc(stage.outputs, func(rate float64) bool { return rate > capacity+1e-6 }) {
+		if exact.Cmp(stage.raw, capacity) > 0 || slices.ContainsFunc(stage.outputs, func(rate materialRate) bool { return exact.Cmp(rate, capacity) > 0 }) {
 			return empty, stripSourceError("一条实物原料或产物带容量不足")
 		}
 	}
-	if smelter.dose+chemical.dose > capacity+1e-6 {
+	if exact.Cmp(exact.Add(smelter.dose, chemical.dose), capacity) > 0 {
 		return empty, stripSourceError("共享供剂带容量不足")
 	}
 	var selected []*line
@@ -119,8 +120,8 @@ func (b *builder) tryStripSourceRacks(ctx context.Context, smelter, chemical str
 	if thirdInGap {
 		six := smelter
 		six.count = 6
-		six.raw = smelter.raw * 2 / 3
-		six.outputs = []float64{smelter.outputs[0] * 2 / 3}
+		six.raw = exact.MustQuo(exact.Mul(smelter.raw, exact.Int(2)), exact.Int(3))
+		six.outputs = []materialRate{exact.MustQuo(exact.Mul(smelter.outputs[0], exact.Int(2)), exact.Int(3))}
 		a, err = local.buildStripSmeltBank(six, facts.geometry[1], 3, 3, false, true, shortOutlet)
 	} else if columns == 3 {
 		a, err = local.buildStripSmeltFold(ctx, smelter, facts.geometry[1])
@@ -158,7 +159,7 @@ func (b *builder) tryStripSourceRacks(ctx context.Context, smelter, chemical str
 		return stripUnit{}, nil, err
 	}
 	dose := productionSprayItem(smelter.production)
-	unit, err := local.placeSourceRacks(ctx, a, c, dose, smelter.dose+chemical.dose, limit)
+	unit, err := local.placeSourceRacks(ctx, a, c, dose, exact.Add(smelter.dose, chemical.dose), limit)
 	if err != nil {
 		return stripUnit{}, nil, err
 	}
@@ -182,7 +183,7 @@ func (b *builder) tryStripSourceRacks(ctx context.Context, smelter, chemical str
 // tracks against their original normative edges.
 func stripSourcePlan(input *PreparedInput, owner, count, kind int, outputs []int) (stripSourceStage, error) {
 	s := stripSourceStage{owner: owner, count: count}
-	p := input.request.Plan.Productions
+	p := input.request.productions
 	if owner < 0 || owner >= len(p) {
 		return s, stripSourceError("产线下标越界")
 	}
@@ -207,26 +208,26 @@ func stripSourcePlan(input *PreparedInput, owner, count, kind int, outputs []int
 	if node == "" {
 		return s, stripSourceError("缺少实际生产节点")
 	}
-	share := float64(count) / float64(s.production.MachineCount)
-	rate := func(edgeside []quant.ItemRate, item int, from, to, kind string) (float64, error) {
-		want := productionItemRate(edgeside, item)
-		actual := 0.
+	share := exact.Frac(int64(count), int64(s.production.MachineCount))
+	rate := func(edgeside map[int]materialRate, item int, from, to, kind string) (materialRate, error) {
+		want := edgeside[item]
+		actual := exact.Zero()
 		for _, e := range input.graph.Edges {
 			if e.ItemID == item && e.FlowKind == kind && (from == "" || e.SourceNodeID == from) &&
 				(to == "" || e.TargetNodeID == to) {
-				actual += e.RatePerMinute
+				actual = exact.Add(actual, edgeAmount(e))
 			}
 		}
-		if !finitePositive(want) || math.Abs(actual-want) > 1e-6 {
-			return 0, stripSourceError(fmt.Sprintf("物料 %d 的规范边和配置毛流不一致", item))
+		if !exact.IsPositive(want) || !exact.Equal(actual, want) {
+			return exact.Zero(), stripSourceError(fmt.Sprintf("物料 %d 的规范边和配置毛流不一致", item))
 		}
-		return want * share, nil
+		return exact.Mul(want, share), nil
 	}
-	s.raw, err = rate(s.production.Capacity.GrossInputs, r.Items[0], "", node, "external-input")
+	s.raw, err = rate(s.production.facts.ConfiguredGrossInputs, r.Items[0], "", node, "external-input")
 	if err != nil {
 		return s, err
 	}
-	s.dose, err = rate(s.production.Capacity.GrossInputs, productionSprayItem(s.production), "", node, "external-input")
+	s.dose, err = rate(s.production.facts.ConfiguredGrossInputs, productionSprayItem(s.production), "", node, "external-input")
 	if err != nil {
 		return s, err
 	}
@@ -234,7 +235,7 @@ func stripSourcePlan(input *PreparedInput, owner, count, kind int, outputs []int
 		if nodes[outputs[i]] == "" {
 			return s, stripSourceError("缺少产物真实下游")
 		}
-		flow, err := rate(s.production.Capacity.GrossOutputs, item, node, nodes[outputs[i]], "internal")
+		flow, err := rate(s.production.facts.ConfiguredGrossOutputs, item, node, nodes[outputs[i]], "internal")
 		if err != nil {
 			return s, err
 		}
@@ -370,7 +371,7 @@ func (b *builder) finishStripSourceRack(s stripSourceStage, l *line, coated, sho
 		keep[p] = true
 	}
 	in := l.inputs[0]
-	in[0].record.Parameters = []int32{int32(s.recipe.Items[0]), int32(math.Ceil(s.raw))}
+	in[0].record.Parameters = []int32{int32(s.recipe.Items[0]), beltRateLabel(s.raw)}
 	result.unit.ports = append(result.unit.ports, stripPort{owner: s.owner, item: s.recipe.Items[0], input: true, coated: coated, rate: s.raw, tip: in[0], inner: in[1]})
 	for i, track := range l.outputs {
 		first, last := -1, -1
@@ -398,7 +399,7 @@ func (b *builder) finishStripSourceRack(s stripSourceStage, l *line, coated, sho
 		}
 		tip, inner := track[len(track)-1], track[len(track)-2]
 		tip.output = nil
-		tip.record.Parameters = []int32{int32(s.recipe.Results[i]), int32(math.Ceil(s.outputs[i]))}
+		tip.record.Parameters = []int32{int32(s.recipe.Results[i]), beltRateLabel(s.outputs[i])}
 		l.outputs[i] = track
 		result.unit.ports = append(result.unit.ports, stripPort{owner: s.owner, item: s.recipe.Results[i], rate: s.outputs[i], tip: tip, inner: inner})
 	}
@@ -421,11 +422,11 @@ func (b *builder) finishStripSourceRack(s stripSourceStage, l *line, coated, sho
 
 // placeSourceRacks searches only the relative pose of two already built racks.
 // The exact sphere checks run before the first valid candidate is committed.
-func (b *builder) placeSourceRacks(ctx context.Context, a, c stripSourceRack, item int, rate float64, limit int) (stripUnit, error) {
+func (b *builder) placeSourceRacks(ctx context.Context, a, c stripSourceRack, item int, rate materialRate, limit int) (stripUnit, error) {
 	type option struct {
-		x, y       float64
-		turn, area int
-		dose       float64
+		x, y           float64
+		turn, area     int
+		coaterDistance float64
 	}
 	var options []option
 	lo, hi := bounds(a.unit.entities)
@@ -463,7 +464,7 @@ func (b *builder) placeSourceRacks(ctx context.Context, a, c stripSourceRack, it
 		if (p.turn == 0) != (q.turn == 0) {
 			return p.turn == 0
 		}
-		return p.dose < q.dose
+		return p.coaterDistance < q.coaterDistance
 	})
 	var firstFailure error
 	var bestPose option
@@ -502,7 +503,7 @@ func (b *builder) placeSourceRacks(ctx context.Context, a, c stripSourceRack, it
 	shift(c.unit.entities, bestPose.x, bestPose.y, 0)
 	b.all = append(slices.Clone(a.unit.entities), c.unit.entities...)
 	dose := b.byPath(bestDose)
-	dose[0].record.Parameters = []int32{int32(item), int32(math.Ceil(rate))}
+	dose[0].record.Parameters = []int32{int32(item), beltRateLabel(rate)}
 	ports := append(slices.Clone(a.unit.ports), c.unit.ports...)
 	ports = append(ports, stripPort{owner: a.unit.ports[0].owner, item: item, input: true, rate: rate, tip: dose[0], inner: dose[1]})
 	l, _ := bounds(b.all)

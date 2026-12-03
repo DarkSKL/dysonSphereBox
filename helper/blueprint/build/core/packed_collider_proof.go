@@ -6,17 +6,17 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
-func (g *packedColliderNetwork) materialInputs(path []int, item, machineID, recipeID, count, reach int, each float64, dosePath []int, doseEnd *int) ([]int, error) {
+func (g *packedColliderNetwork) materialInputs(path []int, item, machineID, recipeID, count, reach int, each materialRate, dosePath []int, doseEnd *int) ([]int, error) {
 	var arms []int
 	machines := map[int32]bool{}
 	coater, host, lastTap := -1, -1, -1
-	left := each * float64(count)
+	left := exact.Mul(each, exact.Int(int64(count)))
 	for _, belt := range path {
 		load := g.ratings[belt]
 		if len(g.inputArms[belt]) != 0 {
@@ -36,26 +36,26 @@ func (g *packedColliderNetwork) materialInputs(path []int, item, machineID, reci
 			m := g.records[arm.OutputObjIdx]
 			if g.claimed[i] || m.ItemID != int16(machineID) || m.RecipeID != int16(recipeID) || len(m.Parameters) != 1 || m.Parameters[0] != 1 ||
 				machines[m.Index] || (arm.FilterID != 0 && arm.FilterID != int16(item)) ||
-				(reach != 0 && (arm.Parameters[0] != int32(reach) || (arm.InputOffset != 0 && (load.packetSize != 4 || !g.matchesColliderTransferPickup(arm))))) || each > inserterCapacityPerMinute(4, int(arm.Parameters[0]))+1e-6 {
+				(reach != 0 && (arm.Parameters[0] != int32(reach) || (arm.InputOffset != 0 && (load.packetSize != 4 || !g.matchesColliderTransferPickup(arm))))) || exact.Cmp(each, inserterCapacityPerMinute(4, int(arm.Parameters[0]))) > 0 {
 				return nil, packedColliderError("机器输入物料、单臂速度或实际槽不符")
 			}
 			if err := g.coatedPickup(host, arm); err != nil {
 				return nil, err
 			}
-			left -= each
+			left = exact.Sub(left, each)
 			lastTap = belt
 			g.claimed[i] = true
 			machines[m.Index] = true
 			arms = append(arms, i)
 		}
 	}
-	if len(machines) != count || math.Abs(left) > 1e-6 || coater < 0 {
+	if len(machines) != count || exact.IsPositive(exact.Abs(left)) || coater < 0 {
 		return nil, packedColliderError("原料未按满负荷抵达全部机器")
 	}
 	if item == packedHeavy && lastTap != path[len(path)-1] {
 		return nil, packedColliderError("重氢封尾有未经验证的空段")
 	}
-	end, err := g.doseThrough(dosePath, coater, each*float64(count)/60)
+	end, err := g.doseThrough(dosePath, coater, exact.MustQuo(exact.Mul(each, exact.Int(int64(count))), exact.Int(60)))
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (g *packedColliderNetwork) productReturns(unit *packedColliderUnitProof, rs
 		arm := g.outputArms[m.Index][0]
 		a := g.records[arm]
 		if g.claimed[arm] || a.FilterID != packedProduct || slots[a.InputFromSlot] ||
-			15 > inserterCapacityPerMinute(4, int(a.Parameters[0])) {
+			exact.Cmp(exact.Int(15), inserterCapacityPerMinute(4, int(a.Parameters[0]))) > 0 {
 			return packedColliderError("成品取出槽、过滤或能力不符")
 		}
 		g.claimed[arm] = true
@@ -115,7 +115,7 @@ func (g *packedColliderNetwork) productReturns(unit *packedColliderUnitProof, rs
 				unit.paths[packedProduct] = append(unit.paths[packedProduct], next)
 			}
 			g.claimed[next] = true
-			g.ratings[next] = packedColliderBelt{packedProduct, 1, load.items + 15}
+			g.ratings[next] = packedColliderBelt{packedProduct, 1, exact.Add(load.items, exact.Int(15))}
 			if next == terminal {
 				reached = true
 				break
@@ -197,7 +197,7 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 	}
 	ordinary := map[int][]int{}
 	for _, item := range []int{packedOre, packedContainer, packedDose} {
-		path, end, err := g.chain(u.ports[item][0], item, 1, 0)
+		path, end, err := g.chain(u.ports[item][0], item, 1, exact.Zero())
 		if err != nil {
 			return u, err
 		}
@@ -213,12 +213,12 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 	}
 	furnaces := count / packedCollidersPerPort
 	furnaceDoseEnd, colliderDoseEnd := -1, -1
-	ore, err := g.materialInputs(ordinary[packedOre], packedOre, 2319, 1, furnaces, 0, 360, ordinary[packedDose], &furnaceDoseEnd)
+	ore, err := g.materialInputs(ordinary[packedOre], packedOre, 2319, 1, furnaces, 0, exact.Int(360), ordinary[packedDose], &furnaceDoseEnd)
 	if err != nil {
 		return u, err
 	}
 	u.paths[packedOre] = ore
-	containers, err := g.materialInputs(ordinary[packedContainer], packedContainer, 2310, 104, count, 0, 30, ordinary[packedDose], &colliderDoseEnd)
+	containers, err := g.materialInputs(ordinary[packedContainer], packedContainer, 2310, 104, count, 0, exact.Int(30), ordinary[packedDose], &colliderDoseEnd)
 	if err != nil {
 		return u, err
 	}
@@ -226,14 +226,14 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 	for _, arm := range ore[len(ordinary[packedOre])+1:] {
 		u.paths[packedOre] = append(u.paths[packedOre], int(g.records[arm].OutputObjIdx))
 	}
-	heavy, err := g.materialInputs(trunk, packedHeavy, 2310, 104, count, 2, packedDemandPerCollider, ordinary[packedDose], &colliderDoseEnd)
+	heavy, err := g.materialInputs(trunk, packedHeavy, 2310, 104, count, 2, exact.Int(150), ordinary[packedDose], &colliderDoseEnd)
 	if err != nil {
 		return u, err
 	}
 	u.paths[packedHeavy] = heavy
 	// Find actual furnace arms and a common iron root, then prove concentrated
 	// input before each tap. No warehouse or machine process is a belt hop.
-	sources := map[int]float64{}
+	sources := map[int]materialRate{}
 	root := -1
 	for _, id := range ore[len(ordinary[packedOre])+1:] {
 		machine := g.records[g.records[id].OutputObjIdx]
@@ -244,13 +244,13 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 		arm := g.outputArms[machine.Index][0]
 		a := g.records[arm]
 		if g.claimed[arm] || (a.FilterID != 0 && a.FilterID != packedIron) || a.InputFromSlot == g.records[id].OutputToSlot ||
-			360 > inserterCapacityPerMinute(4, int(a.Parameters[0])) {
+			exact.Cmp(exact.Int(360), inserterCapacityPerMinute(4, int(a.Parameters[0]))) > 0 {
 			return u, packedColliderError("熔炉实际出铁臂或额定能力不足")
 		}
 		g.claimed[arm] = true
 		u.internal = append(u.internal, int(machine.Index), arm)
 		ix := int(a.OutputObjIdx)
-		sources[ix] += 360
+		sources[ix] = exact.Add(sources[ix], exact.Int(360))
 		for step := 0; len(g.previous[ix]) == 1; step++ {
 			if step >= len(g.records) {
 				return u, packedColliderError("铁轨有环")
@@ -262,7 +262,7 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 		}
 		root = ix
 	}
-	iron, end, err := g.chain(root, packedIron, 1, 0)
+	iron, end, err := g.chain(root, packedIron, 1, exact.Zero())
 	if err != nil {
 		return u, err
 	}
@@ -271,10 +271,10 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 	}
 	var ironArms []int
 	var ironCoater int = -1
-	remaining := 0.
+	remaining := exact.Zero()
 	for _, belt := range iron {
-		remaining += sources[belt]
-		if len(g.inputArms[belt]) > 0 && sources[belt] != 360*float64(len(g.inputArms[belt])) {
+		remaining = exact.Add(remaining, sources[belt])
+		if len(g.inputArms[belt]) > 0 && !exact.Equal(sources[belt], exact.Mul(exact.Int(360), exact.Int(int64(len(g.inputArms[belt]))))) {
 			return u, packedColliderError("铁轨混入其它物料注入")
 		}
 		g.ratings[belt] = packedColliderBelt{packedIron, 1, remaining}
@@ -285,8 +285,8 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 			ironCoater = belt
 		}
 		for _, arm := range g.outputArms[belt] {
-			remaining -= 30
-			if remaining < 0 || g.claimed[arm] || (g.records[arm].FilterID != 0 && g.records[arm].FilterID != packedIron) ||
+			remaining = exact.Sub(remaining, exact.Int(30))
+			if exact.Sign(remaining) < 0 || g.claimed[arm] || (g.records[arm].FilterID != 0 && g.records[arm].FilterID != packedIron) ||
 				g.records[g.records[arm].OutputObjIdx].ItemID != 2310 {
 				return u, packedColliderError("铁轨分配不足或有不明消费者")
 			}
@@ -297,12 +297,12 @@ func (g *packedColliderNetwork) unit(tower int) (packedColliderUnitProof, error)
 			ironArms = append(ironArms, arm)
 		}
 	}
-	if len(ironArms) != count || remaining != 0 || ironCoater < 0 {
+	if len(ironArms) != count || exact.Sign(remaining) != 0 || ironCoater < 0 {
 		return u, packedColliderError("本地铁出入未闭合")
 	}
 	c := g.coaters[ironCoater]
 	g.claimed[c] = true
-	doseEnd, err := g.doseThrough(ordinary[packedDose], c, float64(count*30)/60)
+	doseEnd, err := g.doseThrough(ordinary[packedDose], c, exact.Frac(int64(count*30), 60))
 	if err != nil {
 		return u, err
 	}
@@ -356,7 +356,7 @@ func provePackedColliderNetwork(ctx context.Context, rs []blueprint.Building, fr
 		}
 	}
 	for i, load := range g.ratings {
-		if load.items < 0 || load.items/float64(load.packetSize) > packedPortCapacity+1e-6 {
+		if exact.Sign(load.items) < 0 || exact.Cmp(exact.MustQuo(load.items, exact.Int(int64(load.packetSize))), exact.Int(1800)) > 0 {
 			return nil, nil, packedColliderError(fmt.Sprintf("带 %d 的实体货包超限", i))
 		}
 	}

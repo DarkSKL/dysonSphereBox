@@ -4,12 +4,12 @@ package build
 
 import (
 	"context"
-	"math"
 	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const mallCellKind = "mall-machine-cells"
@@ -23,9 +23,9 @@ type MallCellSpec struct {
 	// RatioCells 将确定的 1:2:1 份额保留在同一实体组。
 	RatioCells bool `json:"ratioCells,omitempty"`
 	// TowerInfill 在单塔能承载全部真实边界份额时搜索厂体空隙。
-	TowerInfill bool `json:"towerInfill,omitempty"`
-	MachinesPerCell int `json:"machinesPerCell"`
-	Profile         int `json:"profile"`
+	TowerInfill     bool `json:"towerInfill,omitempty"`
+	MachinesPerCell int  `json:"machinesPerCell"`
+	Profile         int  `json:"profile"`
 	// SharedFurnaceRows 把同配方的炉组排在完整进出料轨两侧，其余工序按实际直递和带端分组。
 	SharedFurnaceRows bool `json:"sharedFurnaceRows,omitempty"`
 }
@@ -60,12 +60,12 @@ func mallCellsEligible(input *PreparedInput) bool {
 	if input.policy.separateBelts || (r.Mode != 1 && r.Mode != 3) || r.Setting.EnableIntermediateBuffer ||
 		r.Setting.EnableFlowMonitor || r.Setting.UseMixed || len(r.Plan.Targets) == 0 || len(r.Plan.Leftovers) != 0 ||
 		r.Setting.RequestStationWarpers ||
-		len(r.Plan.Productions) < 3 || r.Plan.MachineCount > mallFactoryLimit || !stationCellSurfaceAvailable(input) ||
+		len(r.productions) < 3 || r.Plan.MachineCount > mallFactoryLimit || !stationCellSurfaceAvailable(input) ||
 		r.SurfaceLayout != nil && r.SurfaceLayout.polarRoot {
 		return false
 	}
 	repeat := false
-	for _, p := range r.Plan.Productions {
+	for _, p := range r.productions {
 		if p.MachineCount < 1 || p.IncreasePoints != 0 || p.MachineType < 1 || p.MachineType > 2 ||
 			p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			return false
@@ -77,50 +77,42 @@ func mallCellsEligible(input *PreparedInput) bool {
 
 // mallMachineShares 尝试按规范边的原顺序，将整个下游需求分配给独占机器。
 // 没有完整分割时，均分保留所有原机器和下游份额，物理转运可继续走真实带。
-func mallMachineShares(machineCount int, fullPerMachine, total float64, demands []float64) []float64 {
-	out := make([]float64, machineCount)
+func mallMachineShares(machineCount int, fullPerMachine, total materialRate, demands []materialRate) []materialRate {
+	out := make([]materialRate, machineCount)
 	for i := range out {
-		out[i] = 1 / float64(machineCount)
+		out[i] = exact.MustQuo(exact.One(), exact.Int(int64(machineCount)))
 	}
-	if machineCount <= 1 || len(demands) < machineCount || !finitePositive(total) || !finitePositive(fullPerMachine) {
+	if machineCount <= 1 || len(demands) < machineCount || !exact.IsPositive(total) || !exact.IsPositive(fullPerMachine) {
 		return out
 	}
 	var cursor int
-	whole := make([]float64, machineCount)
+	whole := make([]materialRate, machineCount)
 	for i, v := range demands {
-		if !finitePositive(v) || v > fullPerMachine+1e-6 {
+		if !exact.IsPositive(v) || exact.Cmp(v, fullPerMachine) > 0 {
 			return out
 		}
-		if whole[cursor] > 0 && (whole[cursor]+v > fullPerMachine+1e-6 || len(demands)-i == machineCount-cursor-1) {
+		if exact.IsPositive(whole[cursor]) && (exact.Cmp(exact.Add(whole[cursor], v), fullPerMachine) > 0 || len(demands)-i == machineCount-cursor-1) {
 			cursor++
 			if cursor >= machineCount {
 				return out
 			}
 		}
-		whole[cursor] += v
+		whole[cursor] = exact.Add(whole[cursor], v)
 	}
 	if cursor != machineCount-1 {
 		return out
 	}
-	sum := 0.
+	sum := exact.Zero()
 	for _, v := range whole {
-		sum += v
+		sum = exact.Add(sum, v)
 	}
-	if math.Abs(sum-total) > 1e-6 {
+	if !exact.Equal(sum, total) {
 		return out
 	}
 	for i, v := range whole {
-		out[i] = v / total
+		out[i] = exact.MustQuo(v, total)
 	}
 	return out
-}
-
-func mallScaleRates(values []quant.ItemRate, share float64) []quant.ItemRate {
-	result := slices.Clone(values)
-	for i := range result {
-		result[i].RatePerMinute *= share
-	}
-	return result
 }
 
 // planMallRows 先在既有规范图上取得真实机器份额，再按流向和连接权重组成局部单元。
@@ -129,7 +121,7 @@ func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, limit 
 		return periodicPlan{}, nil, mallUnsupported("请求的设备、附件、纬带或单元容量超出范围")
 	}
 	facts := machineDirectFacts{names: map[*transportRow]int{}}
-	byOwner := map[int][]float64{}
+	byOwner := map[int][]materialRate{}
 	nodeOwner := map[string]int{}
 	for _, node := range b.flowGraph.Nodes {
 		if node.Kind == "production" {
@@ -138,12 +130,12 @@ func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, limit 
 	}
 	for _, edge := range b.flowGraph.Edges {
 		if owner, ok := nodeOwner[edge.SourceNodeID]; ok {
-			byOwner[owner] = append(byOwner[owner], edge.RatePerMinute)
+			byOwner[owner] = append(byOwner[owner], edgeAmount(edge))
 		}
 	}
 	var items []int
 	for _, owner := range b.flowGraph.ProductionOrder {
-		p := input.request.Plan.Productions[owner]
+		p := input.request.productions[owner]
 		r, err := datasetRecipeForProduction(input.dataset, p)
 		if err != nil {
 			return periodicPlan{}, nil, err
@@ -152,34 +144,34 @@ func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, limit 
 			return periodicPlan{}, nil, mallUnsupported("当前局部适配只接收无回流的单产物配方")
 		}
 		item := r.Results[0]
-		full := productionItemRate(p.Capacity.GrossOutputs, item) / float64(p.MachineCount)
-		rate := productionItemRate(p.Outputs, item)
-		if !finitePositive(full) || !finitePositive(rate) || rate > full*float64(p.MachineCount)+1e-6 {
+		full := exact.MustQuo(p.facts.ConfiguredGrossOutputs[item], exact.Int(int64(p.MachineCount)))
+		rate := p.netOutputs[item]
+		if !exact.IsPositive(full) || !exact.IsPositive(rate) || exact.Cmp(rate, exact.Mul(full, exact.Int(int64(p.MachineCount)))) > 0 {
 			return periodicPlan{}, nil, mallUnsupported("计划产物不能分配给已声明的整数设备")
 		}
 		shares := mallMachineShares(p.MachineCount, full, rate, byOwner[owner])
 		if fullRows {
 			// 可独立供料的整机先领满载份额，剩余一台领实际尾数。未受支持的取整方案沿用原分配。
-			remaining := rate - full*float64(p.MachineCount-1)
-			if finitePositive(remaining) && remaining <= full+1e-6 {
+			remaining := exact.Sub(rate, exact.Mul(full, exact.Int(int64(p.MachineCount-1))))
+			if exact.IsPositive(remaining) && exact.Cmp(remaining, full) <= 0 {
 				for i := range shares {
-					shares[i] = full / rate
+					shares[i] = exact.MustQuo(full, rate)
 				}
-				shares[len(shares)-1] = remaining / rate
+				shares[len(shares)-1] = exact.MustQuo(remaining, rate)
 			}
 		}
 		for _, share := range shares {
-			work := p
-			work.MachineCount = 1
-			work.ExactMachineCount *= share
-			work.Inputs, work.Outputs = mallScaleRates(p.Inputs, share), mallScaleRates(p.Outputs, share)
+			work, err := singleMachineLine(input.dataset, p, share)
+			if err != nil {
+				return periodicPlan{}, nil, err
+			}
 			row := &transportRow{owner: owner, count: 1, info: work, recipe: r}
 			facts.names[row] = len(facts.rows)
 			facts.rows = append(facts.rows, row)
 			items = append(items, p.MachineID)
 		}
 	}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	parts, err := planTransportAllocations(ctx, b.flowGraph, facts.rows, capacity, capacity, false, len(facts.rows) > 24)
 	if err != nil {
 		return periodicPlan{}, nil, err
@@ -237,10 +229,10 @@ func mallPartition(plan periodicPlan, limit int) [][]int {
 	sort.SliceStable(wires, func(i, j int) bool {
 		a, c := wires[i], wires[j]
 		// 独占边优先保留机对机，分流边交给同料带。
-		s := func(w machineDirectWire) float64 {
-			return 100/float64(len(w.route.from.outputs)) + w.route.rate
+		s := func(w machineDirectWire) materialRate {
+			return exact.Add(exact.Frac(100, int64(len(w.route.from.outputs))), w.route.rate)
 		}
-		return s(a) > s(c)
+		return exact.Cmp(s(a), s(c)) > 0
 	})
 	for _, w := range wires {
 		a, c := group[w.from], group[w.to]

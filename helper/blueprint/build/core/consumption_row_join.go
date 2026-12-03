@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // joinNeighborProductionRows 优先把独占输入口与真实上游带头配成刚体。保留原有过滤支路前缀，
@@ -61,7 +63,7 @@ func (b *builder) joinNeighborProductionRows(ctx context.Context, units []denseS
 			jobs = append(jobs, job{a, c, r, previous})
 		}
 	}
-	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].r.rate > jobs[j].r.rate })
+	sort.SliceStable(jobs, func(i, j int) bool { return exact.Cmp(jobs[i].r.rate, jobs[j].r.rate) > 0 })
 	taken, removed := make([]bool, len(units)), make([]bool, len(units))
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
 	for _, j := range jobs {
@@ -81,8 +83,8 @@ func (b *builder) joinNeighborProductionRows(ctx context.Context, units []denseS
 		if !ok && err == nil && b.policy.foldProductionRows {
 			pair, ok, err = b.tryFoldedProductionJoin(ctx, units[j.a], units[j.c], j.r, j.previous)
 		}
-		if !ok && err==nil {
-			pair,ok,err=b.tryConsumptionJoin(ctx, units[j.a], units[j.c], j.r, j.previous)
+		if !ok && err == nil {
+			pair, ok, err = b.tryConsumptionJoin(ctx, units[j.a], units[j.c], j.r, j.previous)
 		}
 		if err != nil {
 			return nil, err
@@ -226,25 +228,31 @@ func (b *builder) tryConsumptionJoin(ctx context.Context, a, c denseSpatialUnit,
 			current.restore(local)
 			continue
 		}
-		return b.commitJoinedRows(a,c,join,turn,nodes,points),true,nil
+		return b.commitJoinedRows(a, c, join, turn, nodes, points), true, nil
 	}
 	return fail(nil)
 }
 
 // commitJoinedRows 只提交经过实际带距与净空检验的短接。过滤前缀、其余工序端口及物料边身份原样保留。
-func (b *builder) commitJoinedRows(a,c denseSpatialUnit,join *transportRoute,turn int,nodes []*placed,points []vector) denseSpatialUnit {
-	owner:=b.owner
-	b.owner=-1
-	middle:=b.byPath(points[1:len(points)-1])
-	b.owner=owner
-	prefix:=len(join.path)
-	join.path=append(append(join.path,middle...),join.end)
-	for k:=prefix;k<len(join.path);k++{connect(join.path[k-1],join.path[k])}
-	join.placedJoin=true
-	join.to.quarterTurns=(join.to.quarterTurns+turn)%4
-	ports:=make([]denseStreetPort,0,len(a.ports)+len(c.ports))
-	for _,side:=range [][]denseStreetPort{a.ports,c.ports} {
-		for _,p:=range side {if p.head!=join.start && p.head!=join.end {ports=append(ports,p)}}
+func (b *builder) commitJoinedRows(a, c denseSpatialUnit, join *transportRoute, turn int, nodes []*placed, points []vector) denseSpatialUnit {
+	owner := b.owner
+	b.owner = -1
+	middle := b.byPath(points[1 : len(points)-1])
+	b.owner = owner
+	prefix := len(join.path)
+	join.path = append(append(join.path, middle...), join.end)
+	for k := prefix; k < len(join.path); k++ {
+		connect(join.path[k-1], join.path[k])
 	}
-	return denseSpatialUnit{entities:append(nodes,middle...),rows:[]*transportRow{join.from,join.to},ports:ports}
+	join.placedJoin = true
+	join.to.quarterTurns = (join.to.quarterTurns + turn) % 4
+	ports := make([]denseStreetPort, 0, len(a.ports)+len(c.ports))
+	for _, side := range [][]denseStreetPort{a.ports, c.ports} {
+		for _, p := range side {
+			if p.head != join.start && p.head != join.end {
+				ports = append(ports, p)
+			}
+		}
+	}
+	return denseSpatialUnit{entities: append(nodes, middle...), rows: []*transportRow{join.from, join.to}, ports: ports}
 }

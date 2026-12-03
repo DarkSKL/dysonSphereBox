@@ -1,5 +1,7 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 // Dock one existing shared supply tower to the street when most of its
 // physical traffic belongs to this region. It still serves the other rows.
 func (b *builder) dockHubStreetTower(region, other []denseSpatialUnit, plan *hubStreetPlan) ([]denseSpatialUnit, []denseSpatialUnit) {
@@ -10,24 +12,24 @@ func (b *builder) dockHubStreetTower(region, other []denseSpatialUnit, plan *hub
 		}
 	}
 	type traffic struct {
-		total float64
-		local float64
+		total materialRate
+		local materialRate
 		ports int
 	}
 	flows := map[*placed]traffic{}
 	for _, r := range b.transportRoutingRoutes() {
-		if r.boundary == nil || !surfaceIsStation(r.boundary.record.ItemID) || !finitePositive(r.rate) {
+		if r.boundary == nil || !surfaceIsStation(r.boundary.record.ItemID) || !exact.IsPositive(r.rate) {
 			continue
 		}
 		view := flows[r.boundary]
-		view.total += r.rate
+		view.total = exact.Add(view.total, r.rate)
 		if r.from == nil && inside[r.end] || r.to == nil && inside[r.start] {
-			view.local += r.rate
+			view.local = exact.Add(view.local, r.rate)
 			view.ports++
 		}
 		flows[r.boundary] = view
 	}
-	best, winning := -1, 0.
+	best, winning := -1, exact.Zero()
 	for i, unit := range other {
 		var tower *placed
 		if len(unit.transportRows()) > 0 {
@@ -43,7 +45,7 @@ func (b *builder) dockHubStreetTower(region, other []denseSpatialUnit, plan *hub
 			}
 		}
 		view := flows[tower]
-		if view.ports >= 2 && view.local >= view.total*.6 && view.local > winning {
+		if view.ports >= 2 && exact.Cmp(view.local, exact.Mul(view.total, exact.Frac(3, 5))) >= 0 && exact.Cmp(view.local, winning) > 0 {
 			best, winning = i, view.local
 			plan.tower = tower
 		}
@@ -57,12 +59,12 @@ func (b *builder) dockHubStreetTower(region, other []denseSpatialUnit, plan *hub
 
 // Read back the actually used port map after the ordinary same-material port
 // exchange. One physical route consumes one real tower port and stock slot.
-func (b *builder) hubStreetTowerPorts(plan *hubStreetPlan, routes []*transportRoute, alive map[*placed]bool) (int, float64, error) {
+func (b *builder) hubStreetTowerPorts(plan *hubStreetPlan, routes []*transportRoute, alive map[*placed]bool) (int, materialRate, error) {
 	if plan.tower == nil {
-		return 0, 0, nil
+		return 0, exact.Zero(), nil
 	}
 	if !alive[plan.tower] || len(plan.tower.record.Parameters) != 2048 {
-		return 0, 0, hubStreetError("高流量区缺少落位后的实物共享塔")
+		return 0, exact.Zero(), hubStreetError("高流量区缺少落位后的实物共享塔")
 	}
 	attached := map[*placed]bool{}
 	for _, link := range b.stationLinks {
@@ -71,7 +73,7 @@ func (b *builder) hubStreetTowerPorts(plan *hubStreetPlan, routes []*transportRo
 			attached[link.head] = true
 		}
 	}
-	count, rate := 0, 0.
+	count, rate := 0, exact.Zero()
 	seen := map[*placed]bool{}
 	for _, r := range routes {
 		if r.boundary != plan.tower {
@@ -88,12 +90,12 @@ func (b *builder) hubStreetTowerPorts(plan *hubStreetPlan, routes []*transportRo
 			continue
 		}
 		if !attached[head] {
-			return 0, 0, hubStreetError("高流量区的出入货未绑定共享塔的真实带口")
+			return 0, exact.Zero(), hubStreetError("高流量区的出入货未绑定共享塔的真实带口")
 		}
 		if !seen[head] {
 			seen[head] = true
 			count++
-			rate += r.rate
+			rate = exact.Add(rate, r.rate)
 		}
 	}
 	return count, rate, nil

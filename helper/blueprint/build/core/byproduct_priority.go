@@ -6,10 +6,10 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // byproductPriorityInput 职责：登记单个消费口的优先门和真实出入链；使用：合流装配及终检；边界：同门只接同一物品。
@@ -128,14 +128,14 @@ func (b *builder) prepareByproductPriorityInputs(ctx context.Context, units []de
 		if err != nil {
 			return nil, err
 		}
-		total := 0.
+		total := exact.Zero()
 		for _, route := range group.routes {
 			route.priorityInput = group.fresh[0]
 			if coupledProductionSource(route) {
 				route.priorityInput = group.local[0]
 			}
 			route.end = route.priorityInput
-			total += route.rate
+			total = exact.Add(total, route.rate)
 		}
 		end := group.row.inputEndpoint(group.item, recipeInputRole)
 		start := group.outlet[len(group.outlet)-1]
@@ -224,7 +224,7 @@ func (b *builder) validateByproductPriorityInputs() error {
 		if group.feed.path[0] != group.outlet[len(group.outlet)-1] || group.feed.path[len(group.feed.path)-1] != group.row.inputEndpoint(group.item, recipeInputRole) {
 			return fail("合流门未实际接入消费者")
 		}
-		total := 0.
+		total := exact.Zero()
 		for _, route := range group.routes {
 			want := group.fresh[0]
 			if coupledProductionSource(route) {
@@ -233,9 +233,9 @@ func (b *builder) validateByproductPriorityInputs() error {
 			if route.to != group.row || route.end != want || route.priorityInput != want || len(route.path) == 0 || route.path[len(route.path)-1] != want {
 				return fail("联产或补料绕过其指定入口")
 			}
-			total += route.rate
+			total = exact.Add(total, route.rate)
 		}
-		if math.Abs(total-group.feed.rate) > 1e-6 || total > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.Equal(total, group.feed.rate) || exact.Cmp(total, b.logistics.beltCapacity) > 0 {
 			return fail("合流后的真实总负载不守恒或超带宽")
 		}
 	}

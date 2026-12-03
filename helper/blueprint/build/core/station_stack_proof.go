@@ -5,27 +5,27 @@ package build
 
 import (
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/stationfeed"
+	"DysonSphereBox/utils/exact"
 )
 
 type stationStackBelt struct {
 	entity  *placed
 	index   int
-	planned float64
+	planned materialRate
 }
 
 type stationStackRoute struct {
-	capacity float64
+	capacity materialRate
 	belts    []stationStackBelt
 }
 
 type stationStackProof struct {
 	routes       map[*transportRoute]stationStackRoute
-	headCapacity map[*placed]float64
-	beltRate     map[*placed]float64
+	headCapacity map[*placed]materialRate
+	beltRate     map[*placed]materialRate
 }
 
 // proveStationStackInputs 将已规划的机器毛份额绑定实际塔口、带及入料臂，
@@ -62,7 +62,7 @@ func (b *builder) proveStationStackInputs(records []blueprint.Building) (station
 			byHead[link.head] = link
 		}
 	}
-	feeds := make([]stationfeed.Feed, 0, len(routes))
+	feeds := make([]stationfeed.FeedRat, 0, len(routes))
 	for _, route := range routes {
 		input, err := buildStationStackFeed(route, byHead[route.start], indices, records)
 		if err != nil {
@@ -71,28 +71,28 @@ func (b *builder) proveStationStackInputs(records []blueprint.Building) (station
 		feeds = append(feeds, input)
 	}
 	scenario := stationfeed.Scenario{StationPilerLevel: b.setting.StationInputPilerLevel}
-	checked, err := stationfeed.VerifyDirectFeeds(records, &scenario, feeds)
+	checked, err := stationfeed.VerifyDirectFeedsRat(records, &scenario, feeds)
 	if err != nil {
 		return stationStackProof{}, &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: "专用塔集装进料终检失败：" + err.Error()}
 	}
-	proof := stationStackProof{map[*transportRoute]stationStackRoute{}, map[*placed]float64{}, map[*placed]float64{}}
+	proof := stationStackProof{map[*transportRoute]stationStackRoute{}, map[*placed]materialRate{}, map[*placed]materialRate{}}
 	for i, result := range checked {
 		route, feed := routes[i], feeds[i]
-		bound := stationStackRoute{capacity: math.Inf(1)}
+		bound := stationStackRoute{capacity: nil}
 		for _, belt := range result.Belts {
 			index := byIndex[belt.Index]
 			entity := b.all[index]
 			if _, exists := proof.beltRate[entity]; exists {
 				return stationStackProof{}, transportAllocationError(route.edge, route.rate, "同一带不得重复使用塔集装额度")
 			}
-			planned := belt.ItemsPerMinute * route.rate / feed.TotalItemsPerMinute
+			planned := exact.MustQuo(exact.Mul(belt.ItemsPerMinute, route.rate), feed.TotalItemsPerMinute)
 			bound.belts = append(bound.belts, stationStackBelt{entity, index, planned})
 			proof.beltRate[entity] = planned
-			if belt.ItemsPerMinute > 0 {
-				bound.capacity = min(bound.capacity, belt.RatedItemsPerMinute*feed.TotalItemsPerMinute/belt.ItemsPerMinute)
+			if exact.IsPositive(belt.ItemsPerMinute) {
+				bound.capacity = exact.MinCap(bound.capacity, exact.MustQuo(exact.Mul(belt.RatedItemsPerMinute, feed.TotalItemsPerMinute), belt.ItemsPerMinute))
 			}
 		}
-		if !finitePositive(bound.capacity) || route.rate > bound.capacity+1e-6 {
+		if !exact.IsPositive(bound.capacity) || exact.Cmp(route.rate, bound.capacity) > 0 {
 			return stationStackProof{}, transportAllocationError(route.edge, route.rate, "专用塔口不能满足实际规划份额")
 		}
 		proof.routes[route], proof.headCapacity[route.start] = bound, bound.capacity
@@ -100,22 +100,22 @@ func (b *builder) proveStationStackInputs(records []blueprint.Building) (station
 	return proof, nil
 }
 
-func buildStationStackFeed(route *transportRoute, link *stationTransportLink, indices map[*placed]int, records []blueprint.Building) (stationfeed.Feed, error) {
+func buildStationStackFeed(route *transportRoute, link *stationTransportLink, indices map[*placed]int, records []blueprint.Building) (stationfeed.FeedRat, error) {
 	row := route.to
 	if link == nil || link.tower != route.boundary || link.item != route.edge.ItemID || link.sprayRecycle != nil ||
 		route.from != nil || row == nil || row.line == nil || row.info.Capacity == nil || row.count != len(row.line.machines) ||
-		route.inputRole != recipeInputRole || len(route.filters) != 0 || route.machineEnds != [2]*placed{} || route.edge.FlowKind != "external-input" || math.Abs(link.rate-route.rate) > 1e-6 {
-		return stationfeed.Feed{}, transportAllocationError(route.edge, route.rate, "额外容量未绑定实际独占塔口、外供边和消费行")
+		route.inputRole != recipeInputRole || len(route.filters) != 0 || route.machineEnds != [2]*placed{} || route.edge.FlowKind != "external-input" || !exact.Equal(link.rate, route.rate) {
+		return stationfeed.FeedRat{}, transportAllocationError(route.edge, route.rate, "额外容量未绑定实际独占塔口、外供边和消费行")
 	}
 	i, ok := indices[link.tower]
 	if !ok {
-		return stationfeed.Feed{}, transportAllocationError(route.edge, route.rate, "塔实体缺失")
+		return stationfeed.FeedRat{}, transportAllocationError(route.edge, route.rate, "塔实体缺失")
 	}
 	full := stationStackFullInput(route)
-	if !finitePositive(full) || !finitePositive(route.rate) || route.rate > full+1e-6 {
-		return stationfeed.Feed{}, transportAllocationError(route.edge, route.rate, "进料份额超出机器配置毛需求")
+	if !exact.IsPositive(full) || !exact.IsPositive(route.rate) || exact.Cmp(route.rate, full) > 0 {
+		return stationfeed.FeedRat{}, transportAllocationError(route.edge, route.rate, "进料份额超出机器配置毛需求")
 	}
-	feed := stationfeed.Feed{StationIndex: records[i].Index, Port: link.slot, ItemID: link.item, TotalItemsPerMinute: full}
+	feed := stationfeed.FeedRat{StationIndex: records[i].Index, Port: link.slot, ItemID: link.item, TotalItemsPerMinute: full}
 	machines := make(map[*placed]bool, row.count)
 	for _, p := range row.line.machines {
 		machines[p] = true
@@ -127,12 +127,12 @@ func buildStationStackFeed(route *transportRoute, link *stationTransportLink, in
 		arm, aok := indices[p]
 		target, tok := indices[p.output]
 		if !aok || !tok {
-			return stationfeed.Feed{}, transportAllocationError(route.edge, route.rate, "额定进料引用蓝图外消费者")
+			return stationfeed.FeedRat{}, transportAllocationError(route.edge, route.rate, "额定进料引用蓝图外消费者")
 		}
-		feed.Taps = append(feed.Taps, stationfeed.Tap{SorterIndex: records[arm].Index, MachineIndex: records[target].Index, ItemsPerMinute: full / float64(row.count)})
+		feed.Taps = append(feed.Taps, stationfeed.TapRat{SorterIndex: records[arm].Index, MachineIndex: records[target].Index, ItemsPerMinute: exact.MustQuo(full, exact.Int(int64(row.count)))})
 	}
 	if len(feed.Taps) != row.count {
-		return stationfeed.Feed{}, transportAllocationError(route.edge, route.rate, fmt.Sprintf("需要每台机器恰有一个专用进料臂，得到 %d/%d", len(feed.Taps), row.count))
+		return stationfeed.FeedRat{}, transportAllocationError(route.edge, route.rate, fmt.Sprintf("需要每台机器恰有一个专用进料臂，得到 %d/%d", len(feed.Taps), row.count))
 	}
 	return feed, nil
 }

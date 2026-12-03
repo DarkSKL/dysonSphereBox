@@ -13,6 +13,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseConnectedStreetWork 职责：关联独立街道附件、原容量行及辅助路线；使用：接线后一次性提交完整物料链；边界：所有引用都指向主builder真实实体。
@@ -107,7 +108,7 @@ func denseConnectedStreetRequestEligible(req Request) bool {
 	if req.Density != densityDense || req.Mode != 1 {
 		return false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if p.MachineCount > 1 && (p.MachineType == 1 || p.MachineType == 2 || p.MachineType == 4) {
 			return true
 		}
@@ -177,7 +178,7 @@ func (b *builder) prepareDenseConnectedStreets(ctx context.Context, rows []*tran
 			route := row.outputs[0]
 			route.start, route.path = port.head, []*placed{port.head}
 			route.sharedPath = append([]*placed{}, row.line.outputForItem(port.item)[1:]...)
-			port.head.record.Parameters = []int32{int32(port.item), int32(math.Ceil(route.rate))}
+			port.head.record.Parameters = []int32{int32(port.item), beltRateLabel(route.rate)}
 			if route.to == nil {
 				route.boundary = port.head
 			}
@@ -186,7 +187,7 @@ func (b *builder) prepareDenseConnectedStreets(ctx context.Context, rows []*tran
 			row := ownerRows[port.group]
 			row.bindSprayInput(port.item, port.head)
 			row.sprayStub = []*placed{port.head}
-			if productionRecipeInputCount(row.recipe, port.item) == 0 {
+			if !hasRecipeInput(row.recipe, port.item) {
 				row.inputStubs[port.item] = row.sprayStub
 			}
 		}
@@ -196,7 +197,7 @@ func (b *builder) prepareDenseConnectedStreets(ctx context.Context, rows []*tran
 		}
 		work := &denseConnectedStreetWork{assembly: assembly, rows: ownerRows, feedbacks: feedbacks}
 		for index, wire := range assembly.links {
-			if !finitePositive(wire.requiredRate) || wire.requiredRate > b.logistics.BeltCapacityPerMinute+1e-6 {
+			if !exact.IsPositive(wire.requiredRate) || exact.Cmp(wire.requiredRate, b.logistics.beltCapacity) > 0 {
 				return nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "街道附件内部线超过当前等级的真实单带容量"}
 			}
 			row := ownerRows[wire.group]

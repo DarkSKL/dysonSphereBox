@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"sync"
+
+	"DysonSphereBox/utils/exact"
 )
 
 var machineDirectPrototypeCoordinates sync.Map // map[[2]int16]machineDirectPrototype
@@ -28,7 +30,7 @@ func newMachineDirectSlotMemo(count int) machineDirectSlotMemo {
 }
 
 // machineDirectSlotsForPair 保留同一原型、方位及坐标下全部可能槽对；实体级规则始终重新执行。
-func machineDirectSlotsForPair(a, b machineDirectPose, fromSlots, toSlots []machineDirectSlot, level int, rate, minimum float64) []machineDirectSlotChoice {
+func machineDirectSlotsForPair(a, b machineDirectPose, fromSlots, toSlots []machineDirectSlot, level int, rate materialRate, minimum float64) []machineDirectSlotChoice {
 	var choices []machineDirectSlotChoice
 	for i, from := range fromSlots {
 		for j, to := range toSlots {
@@ -43,7 +45,7 @@ func machineDirectSlotsForPair(a, b machineDirectPose, fromSlots, toSlots []mach
 				continue
 			}
 			reach := min(3, max(1, int(math.RoundToEven(length-.3))))
-			if inserterCapacityPerMinute(level, reach)+1e-6 < rate {
+			if exact.Cmp(inserterCapacityPerMinute(level, reach), rate) < 0 {
 				continue
 			}
 			skew := math.Abs(dx*from.dy - dy*from.dx)
@@ -63,7 +65,7 @@ func machineDirectSlotsForPair(a, b machineDirectPose, fromSlots, toSlots []mach
 }
 
 // findMachineDirectSlot 使用本轮未占用的真实槽，保持原有排序和同分选择语义。
-func findMachineDirectSlot(memo machineDirectSlotMemo, index int, pair machineDirectPosePair, fromSlots, toSlots []machineDirectSlot, level int, rate, minimum float64, usedFrom, usedTo uint16) (machineDirectLink, float64) {
+func findMachineDirectSlot(memo machineDirectSlotMemo, index int, pair machineDirectPosePair, fromSlots, toSlots []machineDirectSlot, level int, rate materialRate, minimum float64, usedFrom, usedTo uint16) (machineDirectLink, float64) {
 	var choices []machineDirectSlotChoice
 	if memo != nil {
 		var found bool

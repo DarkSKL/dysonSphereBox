@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 type machineDirectRailGroup struct {
@@ -39,9 +40,10 @@ type machineDirectRail struct {
 }
 
 // machineDirectRailGroups 只接管可由实体带完整承担的物料组，原料按整机配置毛容量合计。
-func machineDirectRailGroups(terminals []machineDirectTerminal, beltGroups map[*transportRoute][]*transportRoute, capacity float64) []machineDirectRailGroup {
+func machineDirectRailGroups(terminals []machineDirectTerminal, beltGroups map[*transportRoute][]*transportRoute, capacity materialRate) []machineDirectRailGroup {
 	var groups []machineDirectRailGroup
 	seenRaw := map[int]bool{}
+nextTerminal:
 	for _, terminal := range terminals {
 		r := terminal.route
 		if terminal.out {
@@ -58,7 +60,7 @@ func machineDirectRailGroups(terminals []machineDirectTerminal, beltGroups map[*
 					group.terminals = append(group.terminals, other)
 				}
 			}
-			if len(group.terminals) == len(branches)+1 && terminal.rate <= capacity+1e-6 {
+			if len(group.terminals) == len(branches)+1 && exact.Cmp(terminal.rate, capacity) <= 0 {
 				groups = append(groups, group)
 			}
 			continue
@@ -69,21 +71,21 @@ func machineDirectRailGroups(terminals []machineDirectTerminal, beltGroups map[*
 		}
 		seenRaw[item] = true
 		group := machineDirectRailGroup{}
-		full := 0.
+		full := exact.Zero()
 		seenRow := map[int]bool{}
 		for _, other := range terminals {
 			if other.out || other.route.from != nil || other.route.edge.ItemID != item {
 				continue
 			}
 			if seenRow[other.row] {
-				full = math.Inf(1)
-				break
+				// 一个行端口只能归入该原料轨一次。重复时舍弃整个物料组，避免把已累计的前缀当成可行轨道。
+				continue nextTerminal
 			}
 			seenRow[other.row] = true
-			full += productionItemRate(other.route.to.info.Capacity.GrossInputs, item)
+			full = exact.Add(full, other.route.to.info.facts.ConfiguredGrossInputs[item])
 			group.terminals = append(group.terminals, other)
 		}
-		if len(group.terminals) > 0 && full <= capacity+1e-6 {
+		if len(group.terminals) > 0 && exact.Cmp(full, capacity) <= 0 {
 			groups = append(groups, group)
 		}
 	}
@@ -116,7 +118,7 @@ func (b *builder) machineDirectRailChoices(ctx context.Context, f machineDirectF
 				}
 				point := p.port(s)
 				for reach := 1; reach <= 3; reach++ {
-					if inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < t.rate {
+					if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), t.rate) < 0 {
 						break
 					}
 					x, y := int(math.Round(point.x))+dx*reach, int(math.Round(point.y))+dy*reach
@@ -240,7 +242,7 @@ func (rail machineDirectRail) bind() {
 	if rail.group.producer {
 		producer = rail.arms[0]
 	}
-	total := 0.
+	total := exact.Zero()
 	for i, terminal := range rail.group.terminals {
 		if terminal.out {
 			continue
@@ -251,14 +253,14 @@ func (rail machineDirectRail) bind() {
 		route.end, route.path = rail.belts[at], slices.Clone(rail.belts[:at+1])
 		if producer == nil {
 			route.start, route.boundary = rail.belts[0], rail.belts[0]
-			total += route.rate
+			total = exact.Add(total, route.rate)
 		} else {
 			route.start = rail.belts[0]
 		}
 	}
 	if producer == nil {
 		head := rail.belts[0]
-		head.record.Parameters = []int32{int32(rail.group.terminals[0].route.edge.ItemID), int32(math.Ceil(total))}
+		head.record.Parameters = []int32{int32(rail.group.terminals[0].route.edge.ItemID), beltRateLabel(total)}
 	}
 }
 
@@ -267,7 +269,7 @@ func (b *builder) fitMachineDirectRails(ctx context.Context, f machineDirectFact
 	if fit.collectionStaticChecked {
 		ctx = context.WithValue(ctx, machineDirectTerminalMemoKey{}, make(map[machineDirectTerminalFactKey]machineDirectTerminalFact))
 	}
-	groups := machineDirectRailGroups(terminals, beltGroups, b.logistics.BeltCapacityPerMinute)
+	groups := machineDirectRailGroups(terminals, beltGroups, b.logistics.beltCapacity)
 	if !b.machineDirectTerminalDomains(ctx, f, *layout, terminals, groups, fit) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err

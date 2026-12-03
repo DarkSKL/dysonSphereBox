@@ -1,10 +1,10 @@
 package build
 
 import (
-	"cmp"
 	"context"
-	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 type coproductSupplyKey struct{}
@@ -41,7 +41,7 @@ func planCoproductSupply(input *PreparedInput) *coproductSupply {
 	imports := map[coproductPort]bool{}
 	type delivery struct {
 		target int
-		rate   float64
+		rate   materialRate
 	}
 	type connection struct{ source, target int }
 	out := map[coproductPort][]delivery{}
@@ -57,8 +57,8 @@ func planCoproductSupply(input *PreparedInput) *coproductSupply {
 		case "internal":
 			if src, ok := owners[e.SourceNodeID]; ok {
 				from := coproductPort{src, e.ItemID}
-				out[from] = append(out[from], delivery{to, e.RatePerMinute})
-				if len(input.request.Plan.Productions[src].Outputs) > 1 {
+				out[from] = append(out[from], delivery{to, edgeAmount(e)})
+				if len(input.request.productions[src].Outputs) > 1 {
 					pair := connection{src, to}
 					itemsByConnection[pair] = append(itemsByConnection[pair], e.ItemID)
 				}
@@ -92,13 +92,13 @@ func planCoproductSupply(input *PreparedInput) *coproductSupply {
 	if len(plan.intakes) == 0 {
 		return nil
 	}
-	for owner, p := range input.request.Plan.Productions {
+	for owner, p := range input.request.productions {
 		if p.Capacity == nil || p.MachineCount < 3 {
 			continue
 		}
 		for _, v := range p.Outputs {
-			full := productionItemRate(p.Capacity.GrossOutputs, v.ItemID)
-			saturated := finitePositive(full) && math.Abs(full-v.RatePerMinute) <= 1e-6*full
+			full := p.facts.ConfiguredGrossOutputs[v.ItemID]
+			saturated := exact.IsPositive(full) && exact.Equal(full, itemAmount(v))
 			if saturated || len(p.Outputs) > 1 {
 				plan.separate[v.ItemID] = true
 			}
@@ -116,18 +116,18 @@ func planCoproductSupply(input *PreparedInput) *coproductSupply {
 				}
 				return 1
 			})
-			total := 0.
+			total := exact.Zero()
 			for _, e := range edges {
-				total += e.rate
+				total = exact.Add(total, e.rate)
 			}
-			if !finitePositive(total) || math.Abs(total-v.RatePerMinute) > 1e-5 {
+			if !exact.IsPositive(total) || !exact.Equal(total, itemAmount(v)) {
 				continue
 			}
-			prefix := 0.
+			prefix := exact.Zero()
 			for _, e := range edges[:len(edges)-1] {
-				prefix += e.rate
-				at := prefix * float64(p.MachineCount) / total
-				for _, cut := range []int{int(math.Floor(at + 1e-7)), int(math.Ceil(at - 1e-7))} {
+				prefix = exact.Add(prefix, e.rate)
+				at := exact.MustQuo(exact.Mul(prefix, exact.Int(int64(p.MachineCount))), total)
+				for _, cut := range []int{rateFloorCount(at), rateCeilCount(at)} {
 					if cut > 0 && cut < p.MachineCount {
 						plan.cuts[owner] = append(plan.cuts[owner], cut)
 					}
@@ -198,35 +198,35 @@ func (p *coproductSupply) orderOutputs(row *transportRow, networks *denseMateria
 		if len(routes) < 2 {
 			continue
 		}
-		dependence := func(r *transportRoute) float64 {
+		dependence := func(r *transportRoute) materialRate {
 			// 物料网络的实物路线有时代表多行。分母取整组规范需求，避免把聚合份额误算成单行的用量。
 			if networks != nil {
 				if members := networks.members[r]; len(members) > 0 {
 					if group := networks.bindings[members[0]].group; group != nil {
-						var demand float64
+						var demand materialRate
 						for _, rate := range group.planned {
-							demand += rate
+							demand = exact.Add(demand, rate)
 						}
-						if finitePositive(demand) {
-							return r.rate / demand
+						if exact.IsPositive(demand) {
+							return exact.MustQuo(r.rate, demand)
 						}
 					}
 				}
 			}
 			if r.to == nil || r.to.info.MachineCount < 1 {
-				return 0
+				return exact.Zero()
 			}
-			need := productionItemRate(r.to.info.Inputs, item) * float64(r.to.count) / float64(r.to.info.MachineCount)
-			if !finitePositive(need) {
-				return 0
+			need := exact.MustQuo(exact.Mul(r.to.info.netInputs[item], exact.Int(int64(r.to.count))), exact.Int(int64(r.to.info.MachineCount)))
+			if !exact.IsPositive(need) {
+				return exact.Zero()
 			}
-			return r.rate / need
+			return exact.MustQuo(r.rate, need)
 		}
 		slices.SortStableFunc(routes, func(a, b *transportRoute) int {
-			if order := cmp.Compare(dependence(b), dependence(a)); order != 0 {
+			if order := exact.Cmp(dependence(b), dependence(a)); order != 0 {
 				return order
 			}
-			return cmp.Compare(a.rate, b.rate)
+			return exact.Cmp(a.rate, b.rate)
 		})
 		for i, slot := range slots {
 			changed = changed || row.outputs[slot] != routes[i]

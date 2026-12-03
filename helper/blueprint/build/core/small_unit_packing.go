@@ -21,14 +21,14 @@ type smallPackingState struct {
 func stationContourPackingEligible(input *PreparedInput) bool {
 	r := input.request
 	return (input.policy.sharedSupply || r.Density == densityDense) && !input.policy.separateBelts &&
-		!input.RequiresNativeSurface() && len(r.Plan.Productions) >= 2 && len(r.Plan.Productions) <= smallPackingMaxUnits &&
+		!input.RequiresNativeSurface() && len(r.productions) >= 2 && len(r.productions) <= smallPackingMaxUnits &&
 		r.Plan.MachineCount <= 120 && !r.Setting.UseMixed && !r.Setting.EnableIntermediateBuffer && !r.Setting.EnableFlowMonitor
 }
 
 func stationHasShortThreeTrackRack(input *PreparedInput) bool {
 	policy := *input.policy
 	policy.sharedSupply, policy.neighborPacking, policy.groundRowGeometry = true, true, true
-	for _, p := range input.request.Plan.Productions {
+	for _, p := range input.request.productions {
 		if p.MachineCount < 4 || shortRackPrototypes[p.MachineID] == nil {
 			continue
 		}

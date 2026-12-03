@@ -9,12 +9,13 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // mode1DeliveryIdentity 职责：冻结规范份额及实际生产起点；使用：路由后独立证明；边界：消费者和流量不能被交付聚合改写。
 type mode1DeliveryIdentity struct {
 	edge         quant.FlowEdge
-	rate         float64
+	rate         materialRate
 	from, to     *transportRow
 	role         productionInputRole
 	first, start *placed
@@ -25,9 +26,9 @@ type mode1DeliveryGroup struct {
 	item    int
 	members []*transportRoute
 	// maximum/planned职责：区分配置毛能力与规范净产量；使用：实际带宽和监测期望；边界：不得互相替代。
-	maximum, planned float64
+	maximum, planned materialRate
 	// sources职责：按真实生产行去重毛贡献；使用：多个规范份额共享上游时；边界：不同生产行不得互相抵消。
-	sources map[*transportRow]float64
+	sources map[*transportRow]materialRate
 	// head/end职责：固定真实尾链身份；使用：路由、裁尾和终检；边界：不能从可变path反推。
 	head, end *placed
 	// entry 职责：在监测开启时固定监测宿主的同高上游；使用：确保尾部不因转弯失去有效采样点；边界：未开启监测时为空。
@@ -74,22 +75,22 @@ func (b *builder) planMode1DeliveryGroups(ctx context.Context) ([]*mode1Delivery
 		for _, g := range groups {
 			extra := full
 			if _, known := g.sources[route.from]; known {
-				extra = 0
+				extra = exact.Zero()
 			}
-			if g.item == route.edge.ItemID && g.maximum+extra <= b.logistics.BeltCapacityPerMinute+1e-6 && g.planned+route.rate <= b.logistics.BeltCapacityPerMinute+1e-6 {
+			if g.item == route.edge.ItemID && exact.Cmp(exact.Add(g.maximum, extra), b.logistics.beltCapacity) <= 0 && exact.Cmp(exact.Add(g.planned, route.rate), b.logistics.beltCapacity) <= 0 {
 				chosen = g
 				break
 			}
 		}
 		if chosen == nil {
-			chosen = &mode1DeliveryGroup{item: route.edge.ItemID, sources: map[*transportRow]float64{}}
+			chosen = &mode1DeliveryGroup{item: route.edge.ItemID, sources: map[*transportRow]materialRate{}}
 			groups = append(groups, chosen)
 		}
 		if _, known := chosen.sources[route.from]; !known {
 			chosen.sources[route.from] = full
-			chosen.maximum += full
+			chosen.maximum = exact.Add(chosen.maximum, full)
 		}
-		chosen.planned += route.rate
+		chosen.planned = exact.Add(chosen.planned, route.rate)
 		chosen.members = append(chosen.members, route)
 	}
 	return groups, nil
@@ -202,7 +203,7 @@ func (b *builder) prepareMode1Deliveries(ctx context.Context, inputs []vector) e
 		g.end = b.make(2000+b.setting.BeltLv, position.x, position.y, 0)
 		g.head = b.make(2000+b.setting.BeltLv, position.x+1, position.y, 0)
 		connect(g.head, g.end)
-		g.end.record.Parameters = []int32{int32(g.item), int32(math.Ceil(g.planned))}
+		g.end.record.Parameters = []int32{int32(g.item), beltRateLabel(g.planned)}
 		g.head.record.Parameters = append([]int32{}, g.end.record.Parameters...)
 		endpoint := g.head
 		if b.setting.EnableFlowMonitor {
@@ -304,7 +305,7 @@ func (b *builder) aggregateMode1DeliveryPorts(summary *LogisticsSummary) {
 		}
 		k := key{port.BuildingIndex, port.ItemID, port.EdgeID, port.Kind}
 		if i, ok := seen[k]; ok {
-			out[i].RatePerMinute += port.RatePerMinute
+			out[i].rate = exact.Add(out[i].rate, port.rate)
 		} else {
 			seen[k] = len(out)
 			out = append(out, port)

@@ -4,37 +4,38 @@ package build
 // 使用：共同物流终检；边界：配置毛负载和规范净流分别验证，拒绝虚拟分叉、未登记汇入和错误端口，建造盒、货物采样及供电仍走公共终检。
 
 import (
+	"fmt"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/transport"
-	"fmt"
-	"math"
+	"DysonSphereBox/utils/exact"
 )
 
 // validateDenseInputSplitters 职责：独立验证每个容量入口、跨入口消费者和原始边贡献；使用：最终规范账重算；边界：对每个真实带段累计配置毛负载，不以较低净流掩盖超载。
-func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive map[*placed]bool) (float64, error) {
-	fail := func(reason string) (float64, error) {
-		return 0, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享原料容量切片不完整：" + reason}
+func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive map[*placed]bool) (materialRate, error) {
+	fail := func(reason string) (materialRate, error) {
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享原料容量切片不完整：" + reason}
 	}
 	network, plan := group.splitInput, b.denseMaterialNetworks
 	if b.policy == nil || b.policy.mode != 1 || len(group.rows) < 1 || len(network.slices) == 0 || len(network.consumers) != len(group.rows) || len(group.tracks) != len(group.rows) {
 		return fail("入口或消费者登记不完整")
 	}
 	allowed, gates := map[*placed]bool{}, map[*placed]bool{}
-	grossLoads := map[*placed]float64{}
+	grossLoads := map[*placed]materialRate{}
 	graph := finalMachineMaterialGraph(b.all)
-	configured := make([]float64, len(group.rows))
-	planned := make([]float64, len(group.rows))
+	configured := make([]materialRate, len(group.rows))
+	planned := make([]materialRate, len(group.rows))
 	parts := make([]int, len(group.rows))
-	originalTotals := map[*transportRoute]float64{}
+	originalTotals := map[*transportRoute]materialRate{}
 	originalSeen := map[*transportRoute]bool{}
 	fragments := map[*transportRoute]bool{}
-	maxConfigured, totalFull, totalSlices := 0., 0., 0.
+	maxConfigured, totalFull, totalSlices := exact.Zero(), exact.Zero(), exact.Zero()
 	for _, gate := range network.gates {
 		if !alive[gate] || gates[gate] || gate.splitterGate == nil {
 			return fail("缺少唯一真实共同门保护身份")
 		}
 		if err := b.validateSplitterGateAssembly(gate.splitterGate, alive); err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
 		gates[gate] = true
 		allowed[gate] = true
@@ -53,9 +54,9 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 			return fail("容量入口没有消费者")
 		}
 		expectedGates += len(slice.branches) - 1
-		full, net, memberCount := 0., 0., 0
+		full, net, memberCount := exact.Zero(), exact.Zero(), 0
 		for _, branch := range slice.branches {
-			if branch == nil || branch.source != source || branch.target < 0 || branch.target >= len(group.rows) || branch.route == nil || !finitePositive(branch.configured) || !finitePositive(branch.planned) {
+			if branch == nil || branch.source != source || branch.target < 0 || branch.target >= len(group.rows) || branch.route == nil || !exact.IsPositive(branch.configured) || !exact.IsPositive(branch.planned) {
 				return fail("容量份额缺少有效消费者或流量")
 			}
 			target := branch.target
@@ -105,30 +106,30 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 			if err != nil || !sameDenseMaterialNodes(path, consumerPath) || !finalMaterialReaches(graph, source.start, group.entries[target], group.item) {
 				return fail("真实入口不能通过分流和合流到达指定消费者")
 			}
-			full += branch.configured
-			net += branch.planned
+			full = exact.Add(full, branch.configured)
+			net = exact.Add(net, branch.planned)
 			parts[target]++
-			configured[target] += branch.configured
-			planned[target] += branch.planned
-			branchNet := 0.
+			configured[target] = exact.Add(configured[target], branch.configured)
+			planned[target] = exact.Add(planned[target], branch.planned)
+			branchNet := exact.Zero()
 			branchIndex := -1
 			for fragment, original := range branch.contributions {
 				binding, ok := plan.bindings[fragment]
 				if !ok || original == nil || fragments[fragment] || binding.group != group || binding.source != source || binding.target != target || binding.splitBranch < 0 || binding.splitBranch >= len(network.branches) || network.branches[binding.splitBranch] != branch || fragment.from != nil || fragment.to != group.rows[target] || fragment.edge.ID != original.edge.ID || fragment.edge.ItemID != group.item || fragment.edge.FlowKind != "external-input" || fragment.inputRole != recipeInputRole || original.to != fragment.to || original.inputRole != fragment.inputRole {
 					return fail("规范碎片失去原始边或实际容量份额")
 				}
-				expected := original.rate * branch.configured / group.configured[target]
-				if math.Abs(fragment.rate-expected) > math.Max(1e-6, expected*1e-9) || fragment.boundary != source.boundary || fragment.start != branch.route.start || fragment.end != group.entries[target] || len(fragment.filters) != 0 || !sameDenseMaterialNodes(fragment.path, path) || !sameDenseMaterialNodes(fragment.sharedPath, denseInputSplitSharedPath(source, group, binding.splitBranch)) {
+				expected := exact.MustQuo(exact.Mul(original.rate, branch.configured), group.configured[target])
+				if !exact.Equal(fragment.rate, expected) || fragment.boundary != source.boundary || fragment.start != branch.route.start || fragment.end != group.entries[target] || len(fragment.filters) != 0 || !sameDenseMaterialNodes(fragment.path, path) || !sameDenseMaterialNodes(fragment.sharedPath, denseInputSplitSharedPath(source, group, binding.splitBranch)) {
 					return fail("规范碎片比例或真实完整路径不匹配")
 				}
 				fragments[fragment] = true
 				originalSeen[original] = true
-				originalTotals[original] += fragment.rate
-				branchNet += fragment.rate
+				originalTotals[original] = exact.Add(originalTotals[original], fragment.rate)
+				branchNet = exact.Add(branchNet, fragment.rate)
 				memberCount++
 				branchIndex = binding.splitBranch
 			}
-			if branchIndex < 0 || math.Abs(branchNet-branch.planned) > math.Max(1e-6, branch.planned*1e-9) {
+			if branchIndex < 0 || !exact.Equal(branchNet, branch.planned) {
 				return fail("支路净流与规范贡献不守恒")
 			}
 			all := append(append([]*placed{}, path...), denseInputSplitSharedPath(source, group, branchIndex)...)
@@ -140,15 +141,15 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 				seen[node] = true
 				allowed[node] = true
 				if surfaceIsBelt(node.record.ItemID) {
-					grossLoads[node] += branch.configured
+					grossLoads[node] = exact.Add(grossLoads[node], branch.configured)
 				}
 			}
 		}
-		if math.Abs(full-slice.configured) > math.Max(1e-6, full*1e-9) || math.Abs(net-source.rate) > math.Max(1e-6, net*1e-9) || len(plan.members[source]) != memberCount || full > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.Equal(full, slice.configured) || !exact.Equal(net, source.rate) || len(plan.members[source]) != memberCount || exact.Cmp(full, b.logistics.beltCapacity) > 0 {
 			return fail("容量入口毛负载或净流不守恒、超带宽")
 		}
-		maxConfigured = math.Max(maxConfigured, full)
-		totalSlices += full
+		maxConfigured = exact.Max(maxConfigured, full)
+		totalSlices = exact.Add(totalSlices, full)
 		for _, member := range plan.members[source] {
 			if !fragments[member] {
 				return fail("入口规范份额登记与实际贡献不符")
@@ -161,11 +162,11 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 	for target, row := range group.rows {
 		full, err := configuredRoleInputRate(row.info, row.recipe, group.item, recipeInputRole)
 		if err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
-		full *= float64(row.count) / float64(row.info.MachineCount)
-		totalFull += full
-		if !finitePositive(full) || math.Abs(full-group.configured[target]) > math.Max(1e-6, full*1e-9) || math.Abs(configured[target]-full) > math.Max(1e-6, full*1e-9) || math.Abs(planned[target]-group.planned[target]) > math.Max(1e-6, planned[target]*1e-9) {
+		full = exact.Mul(full, exact.Frac(int64(row.count), int64(row.info.MachineCount)))
+		totalFull = exact.Add(totalFull, full)
+		if !exact.IsPositive(full) || !exact.Equal(full, group.configured[target]) || !exact.Equal(configured[target], full) || !exact.Equal(planned[target], group.planned[target]) {
 			return fail("跨入口消费者的毛需求或净份额不守恒")
 		}
 		track, err := denseMaterialDirectedPath(group.entries[target], group.exits[target], alive)
@@ -176,27 +177,27 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 			return fail("跨入口消费者与实际合流缓冲不匹配")
 		}
 	}
-	if math.Abs(totalFull-totalSlices) > math.Max(1e-6, totalFull*1e-9) || len(network.slices) != int(math.Ceil((totalFull-1e-8)/b.logistics.BeltCapacityPerMinute)) {
+	if !exact.Equal(totalFull, totalSlices) || len(network.slices) != rateCeilCount(exact.MustQuo(totalFull, b.logistics.beltCapacity)) {
 		return fail("入口切片总毛需求或最少容量口数不匹配")
 	}
 	for original := range originalSeen {
-		if math.Abs(originalTotals[original]-original.rate) > math.Max(1e-6, original.rate*1e-9) {
+		if !exact.Equal(originalTotals[original], original.rate) {
 			return fail("原始规范边拆份后贡献不守恒")
 		}
 	}
 	for node, load := range grossLoads {
-		capacity, err := transport.BeltCapacityPerMinute(int(node.record.ItemID) - 2000)
+		capacity, err := transport.BeltCapacityRat(int(node.record.ItemID) - 2000)
 		if err != nil {
 			return fail("实际带段缺少已核对的原型容量")
 		}
-		if load > capacity+1e-6 {
-			return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("外供分流或合流带段物品%d的配置毛负载%.6f/min超过实际原型容量%.6f/min", node.record.ItemID, load, capacity)}
+		if exact.Cmp(load, capacity) > 0 {
+			return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("外供分流或合流带段物品%d的配置毛负载%.6f/min超过实际原型容量%.6f/min", node.record.ItemID, exact.Float64(load), exact.Float64(capacity))}
 		}
 		if int(node.record.ItemID) != 2000+b.setting.BeltLv || node.record.ModelIndex != node.record.ItemID-1966 {
 			return fail("实际带段原型或模型与用户所选带等级不一致")
 		}
-		if load > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "外供分流或合流的实际带段配置毛负载超过所选带容量"}
+		if exact.Cmp(load, b.logistics.beltCapacity) > 0 {
+			return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "外供分流或合流的实际带段配置毛负载超过所选带容量"}
 		}
 	}
 	for gate := range gates {

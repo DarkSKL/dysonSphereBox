@@ -5,10 +5,10 @@ package build
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // sameDenseMaterialNodes 职责：逐指针比较真实路径；使用：禁止用另一条近邻带冒充原串供链；边界：空路径只与空路径相等。
@@ -57,14 +57,14 @@ func (b *builder) validateDenseMaterialNetworks() error {
 		sources[group][source] = members
 	}
 	var materialGraph map[*placed][]finalMaterialEdge
-	inputTotals := map[denseMaterialInputKey]float64{}
+	inputTotals := map[denseMaterialInputKey]materialRate{}
 	internalInputs := map[denseMaterialInputKey]bool{}
 	for route, binding := range plan.bindings {
-		if binding.group == nil || binding.target < 0 || binding.target >= len(binding.group.rows) || route.to != binding.group.rows[binding.target] || !finitePositive(route.rate) {
+		if binding.group == nil || binding.target < 0 || binding.target >= len(binding.group.rows) || route.to != binding.group.rows[binding.target] || !exact.IsPositive(route.rate) {
 			return fail("规范份额没有对应有效消费者")
 		}
 		key := denseMaterialInputKey{route.to, route.edge.ItemID}
-		inputTotals[key] += route.rate
+		inputTotals[key] = exact.Add(inputTotals[key], route.rate)
 		if route.from != nil || route.edge.FlowKind != "external-input" {
 			internalInputs[key] = true
 		}
@@ -77,7 +77,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			}
 		}
 	}
-	maxConfigured := 0.
+	maxConfigured := exact.Zero()
 	for _, group := range plan.groups {
 		if group.coatedSerial {
 			if err := b.validateCasimirCoatedSerial(group, supply, alive); err != nil {
@@ -85,7 +85,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			}
 		}
 		for i, row := range group.rows {
-			if math.Abs(inputTotals[denseMaterialInputKey{row, group.item}]-group.planned[i]) > math.Max(1e-6, group.planned[i]*1e-9) {
+			if !exact.Equal(inputTotals[denseMaterialInputKey{row, group.item}], group.planned[i]) {
 				return fail("一个消费者的规范份额没有完整保留")
 			}
 		}
@@ -94,7 +94,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			if err != nil {
 				return err
 			}
-			maxConfigured = math.Max(maxConfigured, configured)
+			maxConfigured = exact.Max(maxConfigured, configured)
 			continue
 		}
 		if group.tapped {
@@ -105,13 +105,13 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			if err != nil {
 				return err
 			}
-			maxConfigured = math.Max(maxConfigured, configured)
+			maxConfigured = exact.Max(maxConfigured, configured)
 			continue
 		}
 		if len(group.rows) < 2 || len(group.rows) != len(group.tracks) || len(group.joins)+1 != len(group.rows) {
 			return fail("消费者或串接轨登记不完整")
 		}
-		configured := 0.
+		configured := exact.Zero()
 		shared, allowed, allowedArms := map[*placed]bool{}, map[*placed]bool{}, map[*placed]bool{}
 		for i, row := range group.rows {
 			if !group.coatedSerial && group.sharedCoater == nil && (productionSprayItem(row.info) != 0 || len(row.line.coaters) != 0) ||
@@ -123,11 +123,11 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			if err != nil {
 				return err
 			}
-			full *= float64(row.count) / float64(row.info.MachineCount)
-			if !finitePositive(full) || math.Abs(full-group.configured[i]) > math.Max(1e-6, full*1e-9) {
+			full = exact.Mul(full, exact.Frac(int64(row.count), int64(row.info.MachineCount)))
+			if !exact.IsPositive(full) || !exact.Equal(full, group.configured[i]) {
 				return fail("消费者配置毛需求与已规划份额不一致")
 			}
-			configured += full
+			configured = exact.Add(configured, full)
 			track, err := denseMaterialDirectedPath(group.entries[i], group.exits[i], alive)
 			if err != nil || !sameDenseMaterialNodes(track, group.tracks[i]) {
 				return fail("消费者原料轨已断开或改变")
@@ -136,10 +136,10 @@ func (b *builder) validateDenseMaterialNetworks() error {
 				shared[node], allowed[node] = true, true
 			}
 		}
-		if configured > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("物料%d共享消费组配置毛输入%.6f/min，超过所选单带%.6f/min；不能只按净流检查", group.item, configured, b.logistics.BeltCapacityPerMinute)}
+		if exact.Cmp(configured, b.logistics.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("物料%d共享消费组配置毛输入%.6f/min，超过所选单带%.6f/min；不能只按净流检查", group.item, exact.Float64(configured), exact.Float64(b.logistics.beltCapacity))}
 		}
-		maxConfigured = math.Max(maxConfigured, configured)
+		maxConfigured = exact.Max(maxConfigured, configured)
 		for i, join := range group.joins {
 			path, err := denseMaterialDirectedPath(group.exits[i], group.entries[i+1], alive)
 			if err != nil || !sameDenseMaterialNodes(path, join.path) {
@@ -176,13 +176,13 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			for _, arm := range source.filters {
 				allowedArms[arm] = true
 			}
-			total := 0.
+			total := exact.Zero()
 			for _, route := range members {
 				binding := plan.bindings[route]
-				if binding.group != group || binding.target < 0 || binding.target >= len(group.rows) || route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || route.end != group.entries[binding.target] || !finitePositive(route.rate) || !sameDenseMaterialNodes(route.filters, source.filters) {
+				if binding.group != group || binding.target < 0 || binding.target >= len(group.rows) || route.from != source.from || route.to != group.rows[binding.target] || route.edge.ItemID != group.item || route.inputRole != recipeInputRole || route.end != group.entries[binding.target] || !exact.IsPositive(route.rate) || !sameDenseMaterialNodes(route.filters, source.filters) {
 					return fail("规范份额物料、用途或指定消费者被替换")
 				}
-				total += route.rate
+				total = exact.Add(total, route.rate)
 				expected, err := denseMaterialSupplyPath(source, group)
 				if err != nil {
 					return err
@@ -196,7 +196,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 					return fail("规范路线没有完整累计公共前缀及本行输入负载")
 				}
 			}
-			if math.Abs(total-source.rate) > math.Max(1e-6, source.rate*1e-9) || total > b.logistics.BeltCapacityPerMinute+1e-6 {
+			if !exact.Equal(total, source.rate) || exact.Cmp(total, b.logistics.beltCapacity) > 0 {
 				return fail("同一物理供给与原规范份额不守恒或超带宽")
 			}
 		}
@@ -208,7 +208,7 @@ func (b *builder) validateDenseMaterialNetworks() error {
 			}
 		}
 	}
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-material-network-capacity", Status: "passed", Message: fmt.Sprintf("最终逐指针复核共享消费轨、外供切片、分流/合流及原始规范边贡献；逐入口或串供组保守累计配置毛需求，最高%.3f/min，不超过所选单带%.3f/min，实际带段均累计下游毛负载，未省略本行输入或允许未登记汇入", maxConfigured, b.logistics.BeltCapacityPerMinute)})
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-material-network-capacity", Status: "passed", Message: fmt.Sprintf("最终逐指针复核共享消费轨、外供切片、分流/合流及原始规范边贡献；逐入口或串供组保守累计配置毛需求，最高%.3f/min，不超过所选单带%.3f/min，实际带段均累计下游毛负载，未省略本行输入或允许未登记汇入", exact.Float64(maxConfigured), exact.Float64(b.logistics.beltCapacity))})
 	return nil
 }
 

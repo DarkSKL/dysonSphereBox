@@ -211,8 +211,12 @@ func Solve(parent context.Context, req Request) (Result, error) {
 		}
 		if hasSurplus {
 			surplusText := fmt.Sprintf("%.6g", balance.SurplusPerMinute)
-			if balance.SurplusExact != nil && balance.SurplusExact.Decimal != "" {
-				surplusText = balance.SurplusExact.Decimal
+			if balance.SurplusExact != nil {
+				if balance.SurplusExact.Decimal != "" && balance.SurplusExact.Decimal != "0" {
+					surplusText = balance.SurplusExact.Decimal
+				} else if balance.SurplusExact.Numerator != "" && balance.SurplusExact.Denominator != "" {
+					surplusText = balance.SurplusExact.Numerator + "/" + balance.SurplusExact.Denominator
+				}
 			}
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s 持续过剩 %s/min：已优先分配内部需求，剩余需从副产物出口持续外运或消耗；出口或缓存装满会阻塞同配方的其他产物", balance.Name, surplusText))
 		}

@@ -5,7 +5,8 @@ package build
 
 import (
 	"context"
-	"math"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationSharedInputsKey 职责：隔离共享原料塔口候选；使用：候选上下文；边界：既有独立端口候选继续参与比较。
@@ -34,7 +35,7 @@ func (b *builder) denseStationSharedInputSource(route *transportRoute, link *sta
 	if !plan.committed || source == nil || source.from != nil || group == nil || binding.target < 0 || binding.target >= len(group.rows) || group.rows[binding.target] != route.to {
 		return fail()
 	}
-	if route.inputRole != recipeInputRole || source.edge.FlowKind != "external-input" || source.edge.ItemID != link.item || source.start != link.head || source.boundary != link.tower || math.Abs(source.rate-link.rate) > 1e-6 {
+	if route.inputRole != recipeInputRole || source.edge.FlowKind != "external-input" || source.edge.ItemID != link.item || source.start != link.head || source.boundary != link.tower || !exact.Equal(source.rate, link.rate) {
 		return fail()
 	}
 	for _, member := range plan.members[source] {

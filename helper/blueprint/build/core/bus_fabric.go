@@ -13,6 +13,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // busFabricRoute 职责：保存一条规范 lane 经共享环路的完整物理证据；使用：装配后逐边核验；边界：boundary 输出不经过环路，不能被误当内部运输。
@@ -34,7 +35,7 @@ type busFabricRoute struct {
 // busFabricBin 职责：保存一条选定等级单带环路的 lane 集合；使用：确定性首适应装箱；边界：load 永远不超过单带容量。
 type busFabricBin struct {
 	// load 职责：保存圈内全部物料计划负载；使用：容量装箱；边界：不按每种物品单独重用同一带宽。
-	load float64
+	load materialRate
 	// height 职责：累计实际并联端口的纬向占地；使用：避免小流量集中导致超长环路；边界：和容量同时满足才接纳新lane。
 	height int
 	// routes 职责：保存共享本圈的规范lane；使用：稳定装配；边界：一份lane只属于一个圈。
@@ -43,7 +44,7 @@ type busFabricBin struct {
 
 // prepareBusFabricVariant 职责：规划一个独立拓扑及可选有限深度收紧；使用：完整可行性候选的局部几何准备；边界：布置阶段返回false表示无进一步改善候选，不代表忽略真实供需。
 func (b *builder) prepareBusFabricVariant(ctx context.Context, req Request, dataset *quant.Dataset, tighten bool) (bool, error) {
-	for _, production := range req.Plan.Productions {
+	for _, production := range req.productions {
 		_, ok := dataset.RecipeByID[production.RecipeID]
 		if !ok {
 			return true, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "混带产线配方不存在"}
@@ -68,8 +69,8 @@ func (b *builder) prepareBusFabricVariant(ctx context.Context, req Request, data
 	}
 	// 优先放入高流量，再按规范边和原行顺序稳定打破并列；不让 map 顺序影响拆圈。
 	sort.SliceStable(pending, func(i, j int) bool {
-		if pending[i].route.rate != pending[j].route.rate {
-			return pending[i].route.rate > pending[j].route.rate
+		if !exact.Equal(pending[i].route.rate, pending[j].route.rate) {
+			return exact.Cmp(pending[i].route.rate, pending[j].route.rate) > 0
 		}
 		return pending[i].route.edge.ID < pending[j].route.edge.ID
 	})
@@ -139,14 +140,14 @@ func (b *builder) prepareBusFabricVariant(ctx context.Context, req Request, data
 }
 
 // busFabricArmCount 职责：按实际一格分拣器能力创建足量并联端口；使用：环路注入/取料；边界：未知等级或超过建筑预算的数量硬失败。
-func (b *builder) busFabricArmCount(rate float64) (int, error) {
-	capacity, err := transport.InserterCapacityPerMinute(b.setting.InserterLv, 1)
+func (b *builder) busFabricArmCount(rate materialRate) (int, error) {
+	capacity, err := transport.InserterCapacityRat(b.setting.InserterLv, 1)
 	if err != nil {
 		return 0, err
 	}
-	count := int(math.Ceil((rate - 1e-8) / capacity))
+	count := rateCeilCount(exact.MustQuo(rate, capacity))
 	if count < 1 || count > 10000 {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带端口 %.3f/min 无法在已核对分拣器能力内表示", rate)}
+		return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带端口 %.3f/min 无法在已核对分拣器能力内表示", exact.Float64(rate))}
 	}
 	return count, nil
 }
@@ -176,7 +177,7 @@ func (b *builder) attachBusFabricPorts(entry *busFabricRoute, ring map[vector]*p
 	feed, take := b.byPath(feedPoints), b.byPath(takePoints)
 	if route.from == nil {
 		connect(feed[len(feed)-1], feed[1])
-		feed[0].record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+		feed[0].record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		for i := 0; i < arms; i++ {
 			arm, err := b.beltTransfer(ring[vector{right, y + float64(i), 0}], feed[2+i], b.setting.InserterLv, route.edge.ItemID)
 			if err != nil {

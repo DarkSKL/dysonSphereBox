@@ -5,10 +5,10 @@ package build
 
 import (
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // prepareDenseMaterialTaps 职责：装配共享主干、逐消费者过滤支口及待接线尾；使用：机器行落位之前；边界：主干前四节点使多源汇流远离过滤臂采样，整组仍由实际轮廓参与排布。
@@ -30,7 +30,7 @@ func (b *builder) prepareDenseMaterialTaps(group *denseMaterialNetwork, units []
 	}
 	main := group.intake[len(group.intake)-1]
 	capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
-	if !finitePositive(capacity) {
+	if !exact.IsPositive(capacity) {
 		return nil, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: "共享原料取料缺少所选等级分拣器能力"}
 	}
 	appendMain := func() *placed {
@@ -47,7 +47,7 @@ func (b *builder) prepareDenseMaterialTaps(group *denseMaterialNetwork, units []
 		}
 		tap := &denseMaterialTap{}
 		branch := []*placed{}
-		count := max(1, int(math.Ceil((group.configured[i]-1e-8)/capacity)))
+		count := max(1, rateCeilCount(exact.MustQuo(group.configured[i], capacity)))
 		for j := 0; j < count; j++ {
 			pickup := appendMain()
 			node := b.make(2000+b.setting.BeltLv, pickup.a.x, pickup.a.y+side, pickup.a.z)

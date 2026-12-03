@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 // stripBoardFactoryKind 区分双工艺板和旧的双源块候选。
@@ -39,7 +40,7 @@ func planStripBoardFactory(input *PreparedInput) (stripCasimirPlan, int, bool) {
 	if !ok || !stripDenseCenter(input.request.SurfaceLayout) {
 		return plan, 0, false
 	}
-	ps, setting := input.request.Plan.Productions, input.request.Setting
+	ps, setting := input.request.productions, input.request.Setting
 	for _, row := range []struct{ owner, seats int }{
 		{plan.smelt, stripFurnaceRowCount},
 		{plan.chemical, stripChemicalSixCount / 2},
@@ -157,7 +158,7 @@ func (b *builder) makeClosedStripBoard(ctx context.Context, input *PreparedInput
 	seen := map[*placed]bool{}
 	for _, edge := range board.links {
 		if edge.from.input || !edge.to.input || edge.from.item != edge.to.item ||
-			math.Abs(edge.rate-edge.to.rate) > 1e-6 || seen[edge.from.tip] || seen[edge.to.tip] {
+			!exact.Equal(edge.rate, edge.to.rate) || seen[edge.from.tip] || seen[edge.to.tip] {
 			return board, stripFactoryError("双工艺板的真实短接方向、份额或端口不守恒")
 		}
 		seen[edge.from.tip], seen[edge.to.tip] = true, true

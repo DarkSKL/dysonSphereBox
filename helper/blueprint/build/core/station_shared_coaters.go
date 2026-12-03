@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 type stationSharedCoatersKey struct{}
@@ -95,7 +96,7 @@ func (b *builder) prepareStationSharedCoaters(ctx context.Context, units []dense
 			pos, found := doses[row]
 			coater, valid := stationRowCoaterOnTrack(row, group.item)
 			if !found || pos < 0 || !valid || sharedStationCoatProfile(row) != profile ||
-				recipeHasMachineRecycle(row.recipe) || productionRecipeInputCount(row.recipe, profile.item) != 0 ||
+				recipeHasMachineRecycle(row.recipe) || hasRecipeInput(row.recipe, profile.item) ||
 				row.line.sprayStreetShared || row.line.coaterInput == nil || row.sprayInput == nil {
 				eligible = false
 				break
@@ -333,7 +334,7 @@ func (b *builder) proveStationSharedCoater(group *denseMaterialNetwork, doses ma
 	if !stationSharedDosePort(supply.physical, b.stationLinks, alive) || !slices.Contains(supply.chain, doseNode) {
 		return stationSharedCoatError("真实供剂带没有经过共同宿主")
 	}
-	rawFull, doseFull := 0., 0.
+	rawFull, doseFull := exact.Zero(), exact.Zero()
 	for i, row := range group.rows {
 		route := doses[row]
 		index := denseMaterialInputIndex(row, group.item)
@@ -346,28 +347,28 @@ func (b *builder) proveStationSharedCoater(group *denseMaterialNetwork, doses ma
 		if err != nil {
 			return err
 		}
-		fraction := float64(len(row.line.machines)) / float64(row.info.MachineCount)
-		full *= fraction
-		if !finitePositive(full) || math.Abs(full-group.configured[i]) > 1e-6 {
+		fraction := exact.Frac(int64(len(row.line.machines)), int64(row.info.MachineCount))
+		full = exact.Mul(full, fraction)
+		if !exact.IsPositive(full) || !exact.Equal(full, group.configured[i]) {
 			return stationSharedCoatError("不能证明逐机配置原料毛流")
 		}
 		batchDose, err := configuredRoleInputRate(row.info, row.recipe, profile.item, sprayInputRole)
 		if err != nil {
 			return err
 		}
-		allRaw := 0.
+		allRaw := exact.Zero()
 		for _, item := range row.recipe.Items {
 			rate, err := configuredRoleInputRate(row.info, row.recipe, item, recipeInputRole)
 			if err != nil {
 				return err
 			}
-			allRaw += rate * fraction
+			allRaw = exact.Add(allRaw, exact.Mul(rate, fraction))
 		}
-		if !finitePositive(allRaw) || !finitePositive(batchDose) || route.rate > batchDose*fraction+1e-6 {
+		if !exact.IsPositive(allRaw) || !exact.IsPositive(batchDose) || exact.Cmp(route.rate, exact.Mul(batchDose, fraction)) > 0 {
 			return stationSharedCoatError("剂份额与真实配置配方不符")
 		}
-		rawFull += full
-		doseFull += batchDose * fraction * full / allRaw
+		rawFull = exact.Add(rawFull, full)
+		doseFull = exact.Add(doseFull, exact.MustQuo(exact.Mul(exact.Mul(batchDose, fraction), full), allRaw))
 		pickups := map[*placed]bool{}
 		machines := map[*placed]bool{}
 		for _, machine := range row.line.machines {
@@ -394,8 +395,8 @@ func (b *builder) proveStationSharedCoater(group *denseMaterialNetwork, doses ma
 			skips[row.line][index] = true
 		}
 	}
-	if rawFull > b.logistics.BeltCapacityPerMinute+1e-6 || !finitePositive(doseFull) ||
-		doseFull > supply.maximum+1e-6 || supply.maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
+	if exact.Cmp(rawFull, b.logistics.beltCapacity) > 0 || !exact.IsPositive(doseFull) ||
+		exact.Cmp(doseFull, supply.maximum) > 0 || exact.Cmp(supply.maximum, b.logistics.beltCapacity) > 0 {
 		return stationSharedCoatError("合计原料或共同实际剂口配置毛需求超过实带")
 	}
 	return nil
@@ -406,7 +407,7 @@ func stationSharedCoatersEligible(req Request) bool {
 		return false
 	}
 	sprayed := 0
-	for _, production := range req.Plan.Productions {
+	for _, production := range req.productions {
 		if productionSprayItem(production) != 0 {
 			sprayed += production.MachineCount
 		}
@@ -441,31 +442,31 @@ func stationSharedMaterialChain(chain []*placed, incoming map[*placed][]*placed,
 
 func (b *builder) reportStationSharedHost(group *denseMaterialNetwork) error {
 	var owners []int
-	rawFull, plannedDose, fullDose := 0., 0., 0.
+	rawFull, plannedDose, fullDose := exact.Zero(), exact.Zero(), exact.Zero()
 	for i, row := range group.rows {
 		owners = append(owners, row.owner)
-		total := 0.
+		total := exact.Zero()
 		for _, item := range row.recipe.Items {
 			amount, err := configuredRoleInputRate(row.info, row.recipe, item, recipeInputRole)
 			if err != nil {
 				return err
 			}
-			total += amount
+			total = exact.Add(total, amount)
 		}
 		dose, err := configuredRoleInputRate(row.info, row.recipe, productionSprayItem(row.info), sprayInputRole)
 		if err != nil {
 			return err
 		}
-		if !finitePositive(total) || !finitePositive(dose) {
+		if !exact.IsPositive(total) || !exact.IsPositive(dose) {
 			return stationSharedCoatError("不能核算宿主的原料和剂量")
 		}
-		ratio := dose / total
-		rawFull += group.configured[i]
-		plannedDose += group.planned[i] * ratio
-		fullDose += group.configured[i] * ratio
+		ratio := exact.MustQuo(dose, total)
+		rawFull = exact.Add(rawFull, group.configured[i])
+		plannedDose = exact.Add(plannedDose, exact.Mul(group.planned[i], ratio))
+		fullDose = exact.Add(fullDose, exact.Mul(group.configured[i], ratio))
 	}
 	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "station-shared-coater-dose", Status: "passed",
-		Message: fmt.Sprintf("物料%d，生产行%v，同一真实宿主满载原料%.6f/min；剂%d的计划用量%.6f/min、配置满载%.6f/min", group.item, owners, rawFull, productionSprayItem(group.rows[0].info), plannedDose, fullDose)})
+		Message: fmt.Sprintf("物料%d，生产行%v，同一真实宿主满载原料%.6f/min；剂%d的计划用量%.6f/min、配置满载%.6f/min", group.item, owners, exact.Float64(rawFull), productionSprayItem(group.rows[0].info), exact.Float64(plannedDose), exact.Float64(fullDose))})
 	return nil
 }
 

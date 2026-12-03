@@ -4,13 +4,15 @@ package build
 // 使用：机器回流装配及终检；边界：零净输入才可省去新料合流门，启动种子仍由玩家预充。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"math"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // prepareRecycleIntake 职责：密铺零补料直接回机，其余情况创建回料优先的新料合流门；使用：回流出口装配前；边界：不增加规范外供或降低回收量。
 func (b *builder) prepareRecycleIntake(entry *machineRecycle, stub []*placed, x float64, closedIntake bool) error {
-	if (closedIntake || b.denseSpatial && b.policy != nil && b.policy.density == densityDense) && entry.netInput <= 1e-8 {
+	if (closedIntake || b.denseSpatial && b.policy != nil && b.policy.density == densityDense) && exact.Sign(entry.netInput) <= 0 {
 		entry.intake = stub
 		entry.fresh, entry.returned = stub[0], stub[0]
 		entry.fresh.record.Parameters = []int32{int32(entry.item), 0}
@@ -23,7 +25,7 @@ func (b *builder) prepareRecycleIntake(entry *machineRecycle, stub []*placed, x 
 		return err
 	}
 	entry.fresh = entry.freshPath[0]
-	entry.fresh.record.Parameters = []int32{int32(entry.item), int32(math.Ceil(entry.netInput))}
+	entry.fresh.record.Parameters = []int32{int32(entry.item), beltRateLabel(entry.netInput)}
 	entry.returnedPath, err = b.buildRecyclePort(entry.inputGate, 3, true)
 	if err != nil {
 		return err
@@ -51,11 +53,11 @@ func validateRecycleIntake(entry *machineRecycle, indices map[*placed]int) error
 		return fail("缺少实际回机或预充带")
 	}
 	if entry.inputGate == nil {
-		if entry.netInput > 1e-8 || entry.fresh != entry.returned || entry.returned != entry.intake[0] || entry.row.inputs[entry.item] != entry.returned || len(entry.freshPath) != 0 || len(entry.returnedPath) != 0 {
+		if exact.IsPositive(entry.netInput) || entry.fresh != entry.returned || entry.returned != entry.intake[0] || entry.row.inputs[entry.item] != entry.returned || len(entry.freshPath) != 0 || len(entry.returnedPath) != 0 {
 			return fail("直接回机只适用于零净补料的同一真实输入链")
 		}
 		for _, rate := range entry.row.info.Inputs {
-			if rate.ItemID == entry.item && rate.RatePerMinute > 1e-8 {
+			if rate.ItemID == entry.item && exact.IsPositive(itemAmount(rate)) {
 				return fail("存在净输入，不能省去新料优先合流门")
 			}
 		}

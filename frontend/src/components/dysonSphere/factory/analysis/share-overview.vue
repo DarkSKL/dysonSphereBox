@@ -20,7 +20,7 @@ const entriesOf = (metric: ShareMetric): readonly ShareEntry[] => {
   return metric === 'production' ? value.productionEntries : metric === 'space' ? value.spaceEntries : value.entries
 }
 /** 口径至少有一项非零数据时才能显示在台地上 */
-const selectable = (metric: ShareMetric): boolean => entriesOf(metric).some(entry => shareValueOf(entry, metric) > 1e-9)
+const selectable = (metric: ShareMetric): boolean => entriesOf(metric).some(entry => shareValueOf(entry, metric) > 0 || entry.shares[metric] > 0)
 
 // =============== 台地口径与联动 ===============
 // 说明：悬停与固定都记录来源口径；只要口径共用同一条目列表（建筑与电力），下标就指向同一设施，可以互相高亮。

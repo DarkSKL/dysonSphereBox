@@ -6,11 +6,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseMaterialNetworksKey 职责：显式启用独立共享消费轨候选；使用：候选context；边界：不修改普通模式或未启用的密铺拓扑。
@@ -33,7 +33,7 @@ type denseMaterialNetwork struct {
 	sharedCoater                 *placed
 	id, item                     int
 	rows                         []*transportRow
-	planned, configured          []float64
+	planned, configured          []materialRate
 	entries, exits, predecessors []*placed
 	tracks                       [][]*placed
 	joins                        []*transportRoute
@@ -117,7 +117,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	sharedStationInputs := b.sharesDenseStationInputs(ctx)
 	type demand struct {
 		row              *transportRow
-		planned, maximum float64
+		planned, maximum materialRate
 		order            int
 		external         bool
 		street           bool
@@ -144,7 +144,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	}
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
 	byItem := map[int][]demand{}
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	for order, row := range rows {
 		recycles := recipeHasMachineRecycle(row.recipe)
 		if !wideband && recycles {
@@ -155,7 +155,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 				continue
 			}
 			flows := incoming[denseMaterialInputKey{row, item}]
-			valid, planned := len(flows) > 0, 0.
+			valid, planned := len(flows) > 0, exact.Zero()
 			external := len(flows) > 0 && flows[0].from == nil
 			if wideband && recycles && !external {
 				continue
@@ -176,7 +176,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 					valid = false
 					break
 				}
-				planned += route.rate
+				planned = exact.Add(planned, route.rate)
 			}
 			if !valid {
 				continue
@@ -185,8 +185,8 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			if err != nil {
 				return err
 			}
-			maximum := full * float64(row.count) / float64(row.info.MachineCount)
-			if !finitePositive(maximum) || maximum+1e-6 < planned || maximum > capacity+1e-6 {
+			maximum := exact.MustQuo(exact.Mul(full, exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+			if !exact.IsPositive(maximum) || exact.Cmp(maximum, planned) < 0 || exact.Cmp(maximum, capacity) > 0 {
 				continue
 			}
 			local := street != nil
@@ -196,7 +196,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 				}
 			}
 			if layout.kind == casimirDirect && item == layout.item && row.owner == layout.consumer {
-				if len(flows) != 1 || flows[0].from == nil || flows[0].from.owner != layout.producer || math.Abs(planned-maximum) > 1e-6 {
+				if len(flows) != 1 || flows[0].from == nil || flows[0].from.owner != layout.producer || !exact.Equal(planned, maximum) {
 					return refineryPairError("真实直供子行缺少唯一配置满载的生产份额")
 				}
 				soleProducer[denseMaterialInputKey{row, item}] = flows[0].from
@@ -221,8 +221,8 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	for _, item := range items {
 		pending := byItem[item]
 		sort.SliceStable(pending, func(i, j int) bool {
-			if pending[i].maximum != pending[j].maximum {
-				return pending[i].maximum > pending[j].maximum
+			if !exact.Equal(pending[i].maximum, pending[j].maximum) {
+				return exact.Cmp(pending[i].maximum, pending[j].maximum) > 0
 			}
 			return pending[i].order < pending[j].order
 		})
@@ -263,7 +263,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 					if coating.matchProfiles && sharedStationCoatProfile(candidate.row) != sharedStationCoatProfile(chosen[0].row) {
 						continue
 					}
-					if candidate.external != chosen[0].external || candidate.street != chosen[0].street || len(rowRegion) != 0 && rowRegion[candidate.row] != rowRegion[chosen[0].row] || load+candidate.maximum > capacity+1e-6 {
+					if candidate.external != chosen[0].external || candidate.street != chosen[0].street || len(rowRegion) != 0 && rowRegion[candidate.row] != rowRegion[chosen[0].row] || exact.Cmp(exact.Add(load, candidate.maximum), capacity) > 0 {
 						continue
 					}
 					if best < 0 || pending[best].row.recipe.ID == chosen[0].row.recipe.ID && candidate.row.recipe.ID != chosen[0].row.recipe.ID {
@@ -274,7 +274,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 					break
 				}
 				chosen = append(chosen, pending[best])
-				load += pending[best].maximum
+				load = exact.Add(load, pending[best].maximum)
 				pending = append(pending[:best], pending[best+1:]...)
 			}
 			if len(chosen) < 2 {
@@ -323,12 +323,12 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			copy := *route
 			copy.edge.ID = fmt.Sprintf("material-network:%d:%d", binding.group.id, len(plan.physical))
 			copy.edge.TargetNodeID = fmt.Sprintf("material-network:%d", binding.group.id)
-			copy.rate, copy.to = 0, binding.group.rows[0]
+			copy.rate, copy.to = exact.Zero(), binding.group.rows[0]
 			source = &copy
 			aggregates[key] = source
 			plan.physical = append(plan.physical, source)
 		}
-		source.rate += route.rate
+		source.rate = exact.Add(source.rate, route.rate)
 		binding.source = source
 		plan.bindings[route] = binding
 		plan.members[source] = append(plan.members[source], route)
@@ -338,7 +338,7 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 		row.outputs = nil
 	}
 	for _, route := range plan.physical {
-		if route.rate > capacity+math.Max(1e-6, capacity*1e-9) {
+		if exact.Cmp(route.rate, capacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "共享消费轨聚合供给超过所选带宽"}
 		}
 		if route.from != nil {

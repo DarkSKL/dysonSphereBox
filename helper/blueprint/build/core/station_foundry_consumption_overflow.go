@@ -4,23 +4,23 @@ package build
 // 主排先取配方满负荷需求，独立补量排接到本轨尾端。
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // foundrySingleFurnaceRow 为额定满带的炉芯采用单排收货，避免双排短间距投料在原版货路互相阻塞。
-func (b *builder) foundrySingleFurnaceRow(p quant.Production, recipe quant.Recipe, count int) bool {
+func (b *builder) foundrySingleFurnaceRow(p productionLine, recipe quant.Recipe, count int) bool {
 	if !usesFoundryCore(b.generationCtx) || p.MachineType != 1 || len(recipe.Items) != 1 ||
 		len(recipe.Results) != 1 || p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
 		b.logistics == nil || p.MachineCount < count || count < 4 {
 		return false
 	}
-	input := productionItemRate(p.Capacity.GrossInputs, recipe.Items[0])
-	output := productionItemRate(p.Capacity.GrossOutputs, recipe.Results[0])
-	full := math.Max(input, output) * float64(count) / float64(p.MachineCount)
-	return full >= b.logistics.BeltCapacityPerMinute-1e-6
+	input := p.facts.ConfiguredGrossInputs[recipe.Items[0]]
+	output := p.facts.ConfiguredGrossOutputs[recipe.Results[0]]
+	full := exact.MustQuo(exact.Mul(exact.Max(input, output), exact.Int(int64(count))), exact.Int(int64(p.MachineCount)))
+	return exact.Cmp(full, b.logistics.beltCapacity) >= 0
 }
 
 // foundryConsumptionOverflow 筛选同源同品的两份规范流。主排满配消耗主份额。
@@ -30,17 +30,17 @@ func foundryConsumptionOverflow(row *transportRow, sink int) (main, overflow *tr
 		return nil, nil
 	}
 	a, c := row.outputs[0], row.outputs[1]
-	if a == nil || c == nil || a.to == nil || c.to == nil || a.to == c.to || a.edge != c.edge {
+	if a == nil || c == nil || a.to == nil || c.to == nil || a.to == c.to || !quant.EqualFlowEdge(a.edge, c.edge) {
 		return nil, nil
 	}
-	if c.rate > a.rate {
+	if exact.Cmp(c.rate, a.rate) > 0 {
 		a, c = c, a
 	}
 	item := row.recipe.Results[0]
 	for _, r := range []*transportRoute{a, c} {
 		if r.from != row || productionSprayItem(row.info) == item || r.to.owner != sink || r.to.info.MachineType != 2 || r.to.info.Capacity == nil ||
 			r.to.count < 1 || r.to.count > r.to.info.MachineCount || r.edge.ItemID != item ||
-			r.edge.FlowKind != "internal" || r.inputRole != recipeInputRole || !finitePositive(r.rate) ||
+			r.edge.FlowKind != "internal" || r.inputRole != recipeInputRole || !exact.IsPositive(r.rate) ||
 			len(r.to.recipe.Items) != 2 || !slices.Contains(r.to.recipe.Items, item) ||
 			productionSprayItem(r.to.info) != 0 || recipeHasMachineRecycle(r.to.recipe) ||
 			r.priorityInput != nil || r.boundary != nil || len(r.directArms) != 0 {
@@ -52,10 +52,10 @@ func foundryConsumptionOverflow(row *transportRow, sink int) (main, overflow *tr
 		c.to.info.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 		return nil, nil
 	}
-	full := productionItemRate(row.info.Capacity.GrossOutputs, item) * float64(row.count) / float64(row.info.MachineCount)
-	primary := productionItemRate(a.to.info.Capacity.GrossInputs, item) * float64(a.to.count) / float64(a.to.info.MachineCount)
-	secondary := productionItemRate(c.to.info.Capacity.GrossInputs, item) * float64(c.to.count) / float64(c.to.info.MachineCount)
-	if math.Abs(full-a.rate-c.rate) > 1e-6 || math.Abs(primary-a.rate) > 1e-6 || c.rate > secondary+1e-6 {
+	full := exact.MustQuo(exact.Mul(row.info.facts.ConfiguredGrossOutputs[item], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+	primary := exact.MustQuo(exact.Mul(a.to.info.facts.ConfiguredGrossInputs[item], exact.Int(int64(a.to.count))), exact.Int(int64(a.to.info.MachineCount)))
+	secondary := exact.MustQuo(exact.Mul(c.to.info.facts.ConfiguredGrossInputs[item], exact.Int(int64(c.to.count))), exact.Int(int64(c.to.info.MachineCount)))
+	if !exact.Equal(exact.Sub(full, a.rate), c.rate) || !exact.Equal(primary, a.rate) || exact.Cmp(c.rate, secondary) > 0 {
 		return nil, nil
 	}
 	return a, c
@@ -72,7 +72,7 @@ func (b *builder) prepareFoundryConsumptionOverflow(row *transportRow) bool {
 		return false
 	}
 	main, overflow := foundryConsumptionOverflow(row, plan.sink)
-	if overflow == nil || main.rate+overflow.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+	if overflow == nil || exact.Cmp(exact.Add(main.rate, overflow.rate), b.logistics.beltCapacity) > 0 {
 		return false
 	}
 	inputCount := 0

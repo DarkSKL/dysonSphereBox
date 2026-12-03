@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // 文件职责：使用非对称机器的短边作为重复轴。在真实端面槽旁铺设两至三条独立物料带，
@@ -125,7 +126,7 @@ type shortRackPlan struct {
 	halfOffset       bool
 }
 
-func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, policy *assemblyPolicy) (shortRackPlan, bool) {
+func planShortMachineRack(p productionLine, r quant.Recipe, setting Setting, policy *assemblyPolicy) (shortRackPlan, bool) {
 	plan := shortRackPlan{outerInput: -1}
 	n := len(r.Items) + len(r.Results)
 	load := shortRackPrototypes[p.MachineID]
@@ -155,9 +156,9 @@ func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, p
 	for i := range items {
 		items[i] = i
 	}
-	sort.SliceStable(items, func(i, j int) bool { return rates[items[i]] > rates[items[j]] })
+	sort.SliceStable(items, func(i, j int) bool { return exact.Cmp(rates[items[i]], rates[items[j]]) > 0 })
 	if collider {
-		if out[0] > inserterCapacityPerMinute(setting.InserterLv, 1)+1e-6 {
+		if exact.Cmp(out[0], inserterCapacityPerMinute(setting.InserterLv, 1)) > 0 {
 			return plan, false
 		}
 		plan.outerOutput = true
@@ -166,7 +167,7 @@ func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, p
 	} else if n == 4 {
 		at := slices.IndexFunc(items, func(item int) bool { return item < len(r.Items) })
 		plan.outerInput = items[at]
-		if rates[plan.outerInput] > inserterCapacityPerMinute(setting.InserterLv, 1)+1e-6 {
+		if exact.Cmp(rates[plan.outerInput], inserterCapacityPerMinute(setting.InserterLv, 1)) > 0 {
 			return plan, false
 		}
 		items = slices.Delete(items, at, at+1)
@@ -179,7 +180,7 @@ func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, p
 	}
 	plan.paired = true
 	for rail, item := range plan.rails {
-		if rates[item] > inserterCapacityPerMinute(setting.InserterLv, max(rail+1, n-rail))+1e-6 {
+		if exact.Cmp(rates[item], inserterCapacityPerMinute(setting.InserterLv, max(rail+1, n-rail))) > 0 {
 			plan.paired = false
 			break
 		}
@@ -202,7 +203,7 @@ func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, p
 	}
 	plan.rails = items
 	for rail, item := range plan.rails {
-		if rates[item] > inserterCapacityPerMinute(setting.InserterLv, rail+1)+1e-6 {
+		if exact.Cmp(rates[item], inserterCapacityPerMinute(setting.InserterLv, rail+1)) > 0 {
 			return shortRackPlan{}, false
 		}
 	}
@@ -210,7 +211,7 @@ func planShortMachineRack(p quant.Production, r quant.Recipe, setting Setting, p
 }
 
 // buildShortMachineRack 将法向相对的真实槽接到整数货物锚点。朝向来自原型，设备数量及配方与请求相同。
-func (b *builder) buildShortMachineRack(p quant.Production, r quant.Recipe, count int, plan shortRackPlan) (*line, error) {
+func (b *builder) buildShortMachineRack(p productionLine, r quant.Recipe, count int, plan shortRackPlan) (*line, error) {
 	g, n := plan.geometry, len(plan.rails)
 	paired := plan.paired && count > 1
 	columns := count

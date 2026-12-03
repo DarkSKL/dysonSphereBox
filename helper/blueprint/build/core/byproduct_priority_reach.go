@@ -5,11 +5,11 @@ package build
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -21,8 +21,8 @@ type priorityReachKey struct{ owner, item int }
 
 type priorityReachRow struct {
 	row          *transportRow
-	local, fresh float64
-	gross, net   float64
+	local, fresh materialRate
+	gross, net   materialRate
 	group        *byproductPriorityInput
 }
 
@@ -138,7 +138,7 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 	gates := map[*placed]bool{}
 	localSeeds, freshSeeds := []*placed{}, []*placed{}
 	seeded := map[*transportRow]bool{}
-	edgeTotals := map[string]float64{}
+	edgeTotals := map[string]materialRate{}
 	heads := map[*placed]*stationTransportLink{}
 	for i := range b.stationLinks {
 		link := &b.stationLinks[i]
@@ -153,12 +153,12 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		edge, ok := normative[route.edge.ID]
 		source, sink := nodes[edge.SourceNodeID], nodes[edge.TargetNodeID]
 		if !ok || edge.ItemID != key.item || edge.SourceNodeID != route.edge.SourceNodeID || edge.TargetNodeID != route.edge.TargetNodeID ||
-			sink.Kind != "production" || sink.ProductionIndex != key.owner || !finitePositive(route.rate) ||
+			sink.Kind != "production" || sink.ProductionIndex != key.owner || !exact.IsPositive(route.rate) ||
 			route.from == nil && (source.Kind != "external-source" || edge.FlowKind != "external-input") ||
 			route.from != nil && (source.Kind != "production" || source.ProductionIndex != route.from.owner || edge.FlowKind != "internal") {
 			return fail("实际路线未绑定原规范入边及其来源")
 		}
-		edgeTotals[edge.ID] += route.rate
+		edgeTotals[edge.ID] = exact.Add(edgeTotals[edge.ID], route.rate)
 		entry := rows[route.to]
 		if entry == nil {
 			entry = &priorityReachRow{row: route.to}
@@ -167,9 +167,9 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		}
 		isLocal := coupledProductionSource(route)
 		if isLocal {
-			entry.local += route.rate
+			entry.local = exact.Add(entry.local, route.rate)
 		} else {
-			entry.fresh += route.rate
+			entry.fresh = exact.Add(entry.fresh, route.rate)
 		}
 		if route.from == nil {
 			seed := route.start
@@ -223,7 +223,7 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 	for _, edge := range normative {
 		sink := nodes[edge.TargetNodeID]
 		if edge.ItemID == key.item && sink.Kind == "production" && sink.ProductionIndex == key.owner &&
-			math.Abs(edgeTotals[edge.ID]-edge.RatePerMinute) > math.Max(1e-6, edge.RatePerMinute*1e-8) {
+			!exact.Equal(edgeTotals[edge.ID], edgeAmount(edge)) {
 			return fail("同一消费范围的各来源规范份额不守恒")
 		}
 	}
@@ -290,7 +290,7 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		if row.count <= 0 || row.info.MachineCount <= 0 || row.line == nil || len(row.line.machines) != row.count {
 			return fail("消费行没有实际机器或可信配置")
 		}
-		share := float64(row.count) / float64(row.info.MachineCount)
+		share := exact.Frac(int64(row.count), int64(row.info.MachineCount))
 		net, err := productionRoleInputRate(row.info, row.recipe, key.item, recipeInputRole)
 		if err != nil {
 			return err
@@ -299,15 +299,15 @@ func (b *builder) checkPriorityReachScope(key priorityReachKey, segmented bool,
 		if err != nil {
 			return err
 		}
-		info.net, info.gross = net*share, gross*share
-		if math.Abs(info.local+info.fresh-info.net) > math.Max(1e-6, info.net*1e-8) || info.net > info.gross+1e-6 {
+		info.net, info.gross = exact.Mul(net, share), exact.Mul(gross, share)
+		if !exact.Equal(exact.Add(info.local, info.fresh), info.net) || exact.Cmp(info.net, info.gross) > 0 {
 			return fail("实物消费行的总份额与规范需求或配置毛流不一致")
 		}
 		var want uint8
-		if info.local > 1e-7 {
+		if exact.IsPositive(info.local) {
 			want |= priorityLocal
 		}
-		if info.fresh > 1e-7 {
+		if exact.IsPositive(info.fresh) {
 			want |= priorityFresh
 		}
 		if want == priorityLocal|priorityFresh {
@@ -380,31 +380,31 @@ func verifyPriorityMachinePartition(rows []*priorityReachRow) bool {
 	if len(rows) == 0 {
 		return false
 	}
-	per := rows[0].gross / float64(rows[0].row.count)
-	if !finitePositive(per) {
+	per := exact.MustQuo(rows[0].gross, exact.Int(int64(rows[0].row.count)))
+	if !exact.IsPositive(per) {
 		return false
 	}
-	totalLocal, remLocal, remFresh := 0., 0., 0.
+	totalLocal, remLocal, remFresh := exact.Zero(), exact.Zero(), exact.Zero()
 	pure, mixed, all := 0, 0, 0
 	for _, r := range rows {
-		if math.Abs(r.gross-per*float64(r.row.count)) > 1e-6 || math.Abs(r.gross-r.net) > 1e-6 {
+		if !exact.Equal(r.gross, exact.Mul(per, exact.Int(int64(r.row.count)))) || !exact.Equal(r.gross, r.net) {
 			return false
 		}
-		totalLocal += r.local
+		totalLocal = exact.Add(totalLocal, r.local)
 		all += r.row.count
-		if r.local > 1e-7 && r.fresh > 1e-7 {
+		if exact.IsPositive(r.local) && exact.IsPositive(r.fresh) {
 			mixed += r.row.count
-			remLocal, remFresh = remLocal+r.local, remFresh+r.fresh
-		} else if r.local > 1e-7 {
+			remLocal, remFresh = exact.Add(remLocal, r.local), exact.Add(remFresh, r.fresh)
+		} else if exact.IsPositive(r.local) {
 			pure += r.row.count
 		}
 	}
-	full := int(math.Floor((totalLocal + 1e-7) / per))
+	full := rateFloorCount(exact.MustQuo(totalLocal, per))
 	optional := 0
-	rem := totalLocal - float64(full)*per
-	if rem > 1e-7 {
+	rem := exact.Sub(totalLocal, exact.Mul(exact.Int(int64(full)), per))
+	if exact.IsPositive(rem) {
 		optional = 1
 	}
 	return pure == full && mixed == optional && all == rows[0].row.info.MachineCount &&
-		math.Abs(remLocal-rem) <= 1e-6 && math.Abs(remFresh-(float64(optional)*per-rem)) <= 1e-6
+		exact.Equal(remLocal, rem) && exact.Equal(remFresh, exact.Sub(exact.Mul(exact.Int(int64(optional)), per), rem))
 }

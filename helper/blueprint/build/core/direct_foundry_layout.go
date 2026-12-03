@@ -47,7 +47,7 @@ type directFoundryTile struct {
 type directFoundryPlan struct {
 	owners               [4]int // 铁块、钢材、石材、地基
 	furnaces, assemblers int
-	unitProduct          float64
+	unitProduct          materialRate
 }
 
 // directFoundryLine 保留原型臂指向的真实取放位置，带节按最长合法直段插值。

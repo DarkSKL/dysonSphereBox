@@ -7,10 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // transportRowSourceKey 标明当前候选的已验证输入，用来核实量化方案和图的实际来源。
@@ -23,8 +23,8 @@ const maxRetainedRowAllocations = 8192
 func (b *builder) verifiedRowSource(ctx context.Context, req Request, dataset *quant.Dataset) *PreparedInput {
 	source, _ := ctx.Value(transportRowSourceKey{}).(*PreparedInput)
 	if source == nil || source.flowFactID == "" || source.graph != b.flowGraph || source.dataset != dataset ||
-		len(req.Plan.Productions) == 0 || len(req.Plan.Productions) != len(source.request.Plan.Productions) ||
-		&req.Plan.Productions[0] != &source.request.Plan.Productions[0] {
+		len(req.productions) == 0 || len(req.productions) != len(source.request.productions) ||
+		&req.productions[0] != &source.request.productions[0] {
 		return nil
 	}
 	return source
@@ -33,19 +33,19 @@ func (b *builder) verifiedRowSource(ctx context.Context, req Request, dataset *q
 // transportRowAllocation 只保存规范边序号、生产行序号和数量；负行号表示工厂边界。
 type transportRowAllocation struct {
 	edge, from, to int
-	rate           float64
+	rate           materialRate
 	role           productionInputRole
 }
 
 // allocateTransportRows 在等价分行上复用完整的份额及容量证明。物料网络、实体、端口预留和布线在各自的候选内建立。
 func (b *builder) allocateTransportRows(ctx context.Context, req Request, dataset *quant.Dataset, rows []*transportRow) ([]transportRowAllocation, error) {
-	capacity := b.logistics.BeltCapacityPerMinute
+	capacity := b.logistics.beltCapacity
 	if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
 		return plan.allocate(ctx, b.flowGraph, rows, capacity)
 	}
 	boundary := capacity
-	if b.directBoundaryUnits != nil && b.directBoundaryLaneLimit > 0 {
-		boundary = math.Min(boundary, b.directBoundaryLaneLimit)
+	if b.directBoundaryUnits != nil && exact.IsPositive(b.directBoundaryLaneLimit) {
+		boundary = exact.Min(boundary, b.directBoundaryLaneLimit)
 	}
 	splitRoles := req.Mode == 1 || b.directBoundaryUnits != nil
 	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
@@ -82,8 +82,8 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 	key := make([]byte, 0, len(source.flowFactID)+24+len(rows)*3)
 	key = binary.AppendUvarint(key, uint64(len(source.flowFactID)))
 	key = append(key, source.flowFactID...)
-	key = binary.LittleEndian.AppendUint64(key, math.Float64bits(capacity))
-	key = binary.LittleEndian.AppendUint64(key, math.Float64bits(boundary))
+	key = appendRateKey(key, capacity)
+	key = appendRateKey(key, boundary)
 	if matchWhole {
 		key = append(key, 1)
 	} else {
@@ -97,6 +97,8 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 	for _, row := range rows {
 		key = binary.AppendUvarint(key, uint64(row.owner))
 		key = binary.AppendUvarint(key, uint64(row.count))
+		key = binary.AppendUvarint(key, uint64(row.info.MachineCount))
+		key = appendRateKey(key, row.info.facts.RunsPerMinute)
 	}
 	return registry.rowAllocations.DoRetaining(ctx, sha256.Sum256(key), compute, func(parts []transportRowAllocation) bool {
 		// 按底层数组容量限制驻留内存，每任务最多16份；超大工厂仍可使用本次计算。
@@ -107,7 +109,7 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 // rowFlow 保存某行可供配对的剩余数量；同一节点的行保持生成顺序。
 type rowFlow struct {
 	row       int
-	remaining float64
+	remaining materialRate
 	role      productionInputRole
 }
 
@@ -117,7 +119,7 @@ type transportPortFlows map[int][]rowFlow
 // next 返回本物料的首个可用份额，已耗尽的队首只检查一次。
 func (ports transportPortFlows) next(item int) *rowFlow {
 	flows := ports[item]
-	for len(flows) > 0 && !(flows[0].remaining > 1e-8) {
+	for len(flows) > 0 && !(exact.IsPositive(flows[0].remaining)) {
 		flows = flows[1:]
 	}
 	ports[item] = flows
@@ -129,16 +131,16 @@ func (ports transportPortFlows) next(item int) *rowFlow {
 
 // planTransportAllocations 稳定配对每条规范边的生产行与消费行，并按真实端口累加容量。
 // 逻辑流：建立每行供需队列，再按规范边顺序取份额，最后按输入用途和配方产物次序验证。
-func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary float64, splitRoles, matchWhole bool) ([]transportRowAllocation, error) {
+func planTransportAllocations(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary materialRate, splitRoles, matchWhole bool) ([]transportRowAllocation, error) {
 	return planTransportAllocationsInOrder(ctx, graph, rows, capacity, boundary, splitRoles, matchWhole, nil)
 }
 
 // planTransportAllocationsInOrder 布局可限定同一消费端的来源先后，保持原规范边身份。
-func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary float64, splitRoles, matchWhole bool, order []int) ([]transportRowAllocation, error) {
+func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity, boundary materialRate, splitRoles, matchWhole bool, order []int) ([]transportRowAllocation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !finitePositive(capacity) || !finitePositive(boundary) {
+	if !exact.IsPositive(capacity) || !exact.IsPositive(boundary) {
 		return nil, &blueprint.Error{Code: "GEN_E_BELT_CAPACITY", Message: "运输份额需要有限的正带容量"}
 	}
 	byOwner := make(map[int][]int)
@@ -154,13 +156,16 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 		supplies[node.ID], demands[node.ID] = outputs, inputs
 		for _, i := range byOwner[node.ProductionIndex] {
 			row := rows[i]
-			share := float64(row.count) / float64(row.info.MachineCount)
+			if row.count < 1 || row.info.MachineCount < row.count || row.info.facts == nil {
+				return nil, inputStageError("物理行台数或已验证事实无效")
+			}
+			share := exact.Frac(int64(row.count), int64(row.info.MachineCount))
 			for _, rate := range row.info.Outputs {
-				outputs[rate.ItemID] = append(outputs[rate.ItemID], rowFlow{row: i, remaining: rate.RatePerMinute * share})
+				outputs[rate.ItemID] = append(outputs[rate.ItemID], rowFlow{row: i, remaining: exact.Mul(row.info.netOutputs[rate.ItemID], share)})
 			}
 			for _, rate := range row.info.Inputs {
 				if !splitRoles {
-					inputs[rate.ItemID] = append(inputs[rate.ItemID], rowFlow{row: i, remaining: rate.RatePerMinute * share})
+					inputs[rate.ItemID] = append(inputs[rate.ItemID], rowFlow{row: i, remaining: exact.Mul(row.info.netInputs[rate.ItemID], share)})
 					continue
 				}
 				for _, role := range []productionInputRole{recipeInputRole, sprayInputRole} {
@@ -168,8 +173,8 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 					if err != nil {
 						return nil, err
 					}
-					if part > 0 {
-						inputs[rate.ItemID] = append(inputs[rate.ItemID], rowFlow{row: i, remaining: part * share, role: role})
+					if exact.IsPositive(part) {
+						inputs[rate.ItemID] = append(inputs[rate.ItemID], rowFlow{row: i, remaining: exact.Mul(part, share), role: role})
 					}
 				}
 			}
@@ -192,38 +197,41 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 		if !hasFrom || !hasTo {
 			limit = boundary
 		}
-		left := edge.RatePerMinute
+		left, err := quant.FlowEdgeExactRate(edge)
+		if err != nil {
+			return nil, err
+		}
 		if matchWhole && hasFrom && hasTo && (len(from[edge.ItemID]) == 0 || rows[from[edge.ItemID][0].row].partitionForItem(edge.ItemID).group == 0) {
 			allocations, left = matchWholeTransportRows(allocations, index, from[edge.ItemID], to[edge.ItemID], left, limit)
 		}
-		for left > max(1e-8, edge.RatePerMinute*1e-10) {
+		for exact.IsPositive(left) {
 			if len(allocations)%1024 == 0 && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			part := transportRowAllocation{edge: index, from: -1, to: -1, rate: math.Min(left, limit)}
+			part := transportRowAllocation{edge: index, from: -1, to: -1, rate: exact.Min(left, limit)}
 			var source, target *rowFlow
 			if hasFrom {
 				source = from.next(edge.ItemID)
 				if source == nil {
 					return nil, transportAllocationError(edge, left, "生产输出端口不足")
 				}
-				part.from, part.rate = source.row, math.Min(part.rate, source.remaining)
+				part.from, part.rate = source.row, exact.Min(part.rate, source.remaining)
 			}
 			if hasTo {
 				target = to.next(edge.ItemID)
 				if target == nil {
 					return nil, transportAllocationError(edge, left, "消费输入端口不足")
 				}
-				part.to, part.role, part.rate = target.row, target.role, math.Min(part.rate, target.remaining)
+				part.to, part.role, part.rate = target.row, target.role, exact.Min(part.rate, target.remaining)
 			}
 			if source != nil {
-				source.remaining = math.Max(0, source.remaining-part.rate)
+				source.remaining = exact.Sub(source.remaining, part.rate)
 			}
 			if target != nil {
-				target.remaining = math.Max(0, target.remaining-part.rate)
+				target.remaining = exact.Sub(target.remaining, part.rate)
 			}
 			allocations = append(allocations, part)
-			left = math.Max(0, left-part.rate)
+			left = exact.Sub(left, part.rate)
 		}
 	}
 	if err := verifyTransportAllocationCapacity(graph, rows, allocations, capacity); err != nil {
@@ -232,19 +240,19 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 	return allocations, nil
 }
 
-// verifyTransportAllocationCapacity 逐份额向所属行记账；沿用规范边的浮点累加顺序，每条份额只访问一次。
-func verifyTransportAllocationCapacity(graph *quant.FlowGraph, rows []*transportRow, parts []transportRowAllocation, capacity float64) error {
+// verifyTransportAllocationCapacity 逐份额向所属行记账；使用规范分数作精确累加，每条份额只访问一次。
+func verifyTransportAllocationCapacity(graph *quant.FlowGraph, rows []*transportRow, parts []transportRowAllocation, capacity materialRate) error {
 	type port struct {
 		row, item int
 		role      productionInputRole
 		output    bool
 	}
-	sums := make(map[port]float64, len(rows))
+	sums := make(map[port]materialRate, len(rows))
 	firstInvalid := len(rows)
-	add := func(key port, rate float64) {
-		total := sums[key] + rate
+	add := func(key port, rate materialRate) {
+		total := exact.Add(sums[key], rate)
 		sums[key] = total
-		if total > capacity+1e-6 {
+		if exact.Cmp(total, capacity) > 0 {
 			firstInvalid = min(firstInvalid, key.row)
 		}
 	}
@@ -264,15 +272,21 @@ func verifyTransportAllocationCapacity(graph *quant.FlowGraph, rows []*transport
 	row := rows[firstInvalid]
 	for _, input := range row.info.Inputs {
 		for _, role := range []productionInputRole{recipeInputRole, sprayInputRole} {
-			if rate := sums[port{row: firstInvalid, item: input.ItemID, role: role}]; rate > capacity+1e-6 {
-				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行 %d 物品 %d 的独立输入用途汇入 %.3f/min，超过输入带容量 %.3f/min", row.owner, input.ItemID, rate, capacity)}
+			if rate := sums[port{row: firstInvalid, item: input.ItemID, role: role}]; exact.Cmp(rate, capacity) > 0 {
+				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行 %d 物品 %d 的独立输入用途汇入 %.3f/min，超过输入带容量 %.3f/min", row.owner, input.ItemID, exact.Float64(rate), exact.Float64(capacity))}
 			}
 		}
 	}
 	for _, item := range row.recipe.Results {
-		if rate := sums[port{row: firstInvalid, item: item, output: true}]; rate > capacity+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行 %d 产物 %d 独立输出 %.3f/min，超过单带容量 %.3f/min", row.owner, item, rate, capacity)}
+		if rate := sums[port{row: firstInvalid, item: item, output: true}]; exact.Cmp(rate, capacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行 %d 产物 %d 独立输出 %.3f/min，超过单带容量 %.3f/min", row.owner, item, exact.Float64(rate), exact.Float64(capacity))}
 		}
 	}
 	return fmt.Errorf("机器行 %d 的超载端口与已核验的配方不符", row.owner)
+}
+
+// appendRateKey 职责：为缓存键追加规范分数。使用：区分等浮点投影的容量。边界：长度前缀防止多字段粘连。
+func appendRateKey(key []byte, rate materialRate) []byte {
+	value := exact.CanonicalKey(rate)
+	return append(binary.AppendUvarint(key, uint64(len(value))), value...)
 }

@@ -5,6 +5,8 @@ package build
 import (
 	"fmt"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 type stripProofLaneKey struct {
@@ -24,7 +26,7 @@ func (p *stripCasimirProof) report(b *builder) error {
 		len(b.all) != len(p.records) || b.flowGraph.Digest != p.digest {
 		return stripCasimirError("见证与当前冻结实体或规范流图不匹配")
 	}
-	if b.logistics.BeltLevel != 3 || !stripSameRate(b.logistics.BeltCapacityPerMinute, p.capacity) {
+	if b.logistics.BeltLevel != 3 || !stripSameRate(b.logistics.beltCapacity, p.capacity) {
 		return stripCasimirError("当前报告的传送带档级与实物不同")
 	}
 	for i, entity := range b.all {
@@ -55,13 +57,13 @@ func (p *stripCasimirProof) report(b *builder) error {
 		if lanes[key] == nil {
 			lanes[key] = &stripProofLane{
 				lane: TransportLane{EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
-					FlowKind: edge.FlowKind, CapacityPerMinute: p.capacity, InternalConnected: edge.FlowKind == "internal"},
+					FlowKind: edge.FlowKind, capacity: p.capacity, InternalConnected: edge.FlowKind == "internal"},
 				seen: map[int]bool{}, port: port,
 			}
 			keys = append(keys, key)
 		}
 		lane := lanes[key]
-		lane.lane.RatePerMinute += share.rate
+		lane.lane.rate = exact.Add(lane.lane.rate, share.rate)
 		if err := p.addLaneEvidence(lane, share); err != nil {
 			return err
 		}
@@ -70,12 +72,12 @@ func (p *stripCasimirProof) report(b *builder) error {
 	for _, key := range keys {
 		entry := lanes[key]
 		lane := entry.lane
-		lane.Utilization = lane.RatePerMinute / lane.CapacityPerMinute
+		lane.utilization = exact.MustQuo(lane.rate, lane.capacity)
 		summary.Lanes = append(summary.Lanes, lane)
 		if entry.port >= 0 {
 			port := p.boundary[entry.port]
 			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: lane.EdgeID,
-				ItemID: lane.ItemID, Kind: lane.FlowKind, RatePerMinute: lane.RatePerMinute,
+				ItemID: lane.ItemID, Kind: lane.FlowKind, rate: lane.rate,
 				BuildingIndex: entry.port, StationPort: &StationPortAddress{StationIndex: port.tower, Slot: port.slot}})
 			if !port.receive {
 				physicalInputs[entry.port] = true
@@ -85,31 +87,31 @@ func (p *stripCasimirProof) report(b *builder) error {
 	for i, r := range p.records {
 		if surfaceIsBelt(r.ItemID) {
 			summary.PacketBelts = append(summary.PacketBelts, PacketBeltLoad{BuildingIndex: i, ItemID: p.material[i],
-				ItemsPerMinute: p.peak[i], PacketsPerMinute: p.peak[i], ItemsPerPacket: 1})
+				itemsRate: p.peak[i], packetRate: p.peak[i], ItemsPerPacket: 1})
 		}
 	}
-	var local, fresh, product, dose float64
+	var local, fresh, product, dose materialRate
 	for _, share := range p.shares {
 		switch share.edge.item {
 		case stripProofHydrogen:
 			if share.edge.source == stripProofBoundary {
-				fresh += share.rate
+				fresh = exact.Add(fresh, share.rate)
 			} else {
-				local += share.rate
+				local = exact.Add(local, share.rate)
 			}
 		case stripProofProduct:
-			product += share.rate
+			product = exact.Add(product, share.rate)
 		case p.doseItem:
-			dose += share.rate
+			dose = exact.Add(dose, share.rate)
 		}
 	}
 	summary.Metrics.ExternalInputCount = len(physicalInputs)
 	view := *b
 	view.logistics = &summary
 	appendUniqueRuleChecks(&view,
-		LogisticsCheck{RuleID: "strip-casimir-material-access", Status: "passed", Message: fmt.Sprintf("最终实体按原版采样核销四道工序的逐机毛流和单件运输，成品塔收货 %.6g/min", product)},
-		LogisticsCheck{RuleID: "strip-casimir-site-coating", Status: "passed", Message: fmt.Sprintf("%d 台实物喷涂机有塔供剂路径，取料窗前有效供剂 %.6g/min", len(p.coaters), dose)},
-		LogisticsCheck{RuleID: "strip-casimir-hydrogen-priority", Status: "passed", Message: fmt.Sprintf("%d 个实际优先门，自产氢 %.6g/min 有真实去向，进口氢 %.6g/min 按独立塔口核销", len(p.gateSlot), local, fresh)},
+		LogisticsCheck{RuleID: "strip-casimir-material-access", Status: "passed", Message: fmt.Sprintf("最终实体按原版采样核销四道工序的逐机毛流和单件运输，成品塔收货 %.6g/min", exact.Float64(product))},
+		LogisticsCheck{RuleID: "strip-casimir-site-coating", Status: "passed", Message: fmt.Sprintf("%d 台实物喷涂机有塔供剂路径，取料窗前有效供剂 %.6g/min", len(p.coaters), exact.Float64(dose))},
+		LogisticsCheck{RuleID: "strip-casimir-hydrogen-priority", Status: "passed", Message: fmt.Sprintf("%d 个实际优先门，自产氢 %.6g/min 有真实去向，进口氢 %.6g/min 按独立塔口核销", len(p.gateSlot), exact.Float64(local), exact.Float64(fresh))},
 		LogisticsCheck{RuleID: "strip-casimir-runtime", Status: "unverified", Message: "满载静态证据依赖持续供电、塔外足额供料、空收货库存和游戏运行工况"},
 	)
 	if err := checkReportedLogisticsConservation(&view); err != nil {

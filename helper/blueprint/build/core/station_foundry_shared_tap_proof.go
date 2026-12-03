@@ -2,14 +2,14 @@ package build
 
 // 文件职责：从冻结实体复核同一带上的炉投料、装配取料与主排消费后的真实余份。
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
-func (b *builder) proveFoundrySharedTaps(indices map[*placed]int) (map[*placed]float64, error) {
-	rates := map[*placed]float64{}
+func (b *builder) proveFoundrySharedTaps(indices map[*placed]int) (map[*placed]materialRate, error) {
+	rates := map[*placed]materialRate{}
 	refs := map[*placed][]*placed{}
 	if b.flowGraph == nil {
 		return nil, quadrantError("共料轨缺少冻结规范图")
@@ -37,12 +37,12 @@ func (b *builder) proveFoundrySharedTaps(indices map[*placed]int) (map[*placed]f
 		if !main.foundryTap || !main.localCofeed {
 			continue
 		}
-		fail := func(reason string) (map[*placed]float64, error) {
+		fail := func(reason string) (map[*placed]materialRate, error) {
 			return nil, transportAllocationError(main.edge, main.rate, "地面共料轨："+reason)
 		}
 		sourceOwner, sourceOK := owners[main.edge.SourceNodeID]
 		targetOwner, targetOK := owners[main.edge.TargetNodeID]
-		if main.to == nil || main.from == nil || edges[main.edge.ID] != main.edge ||
+		if main.to == nil || main.from == nil || !quant.EqualFlowEdge(edges[main.edge.ID], main.edge) ||
 			!sourceOK || !targetOK || sourceOwner != main.from.owner || targetOwner != main.to.owner {
 			return fail("没有完整规范投取边")
 		}
@@ -85,8 +85,8 @@ func (b *builder) proveFoundrySharedTaps(indices map[*placed]int) (map[*placed]f
 	return rates, nil
 }
 
-func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices map[*placed]int, refs map[*placed][]*placed) (map[*placed]float64, error) {
-	fail := func(reason string) (map[*placed]float64, error) {
+func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices map[*placed]int, refs map[*placed][]*placed) (map[*placed]materialRate, error) {
+	fail := func(reason string) (map[*placed]materialRate, error) {
 		return nil, transportAllocationError(main.edge, main.rate, "地面共料轨："+reason)
 	}
 	path := main.path
@@ -108,12 +108,12 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 	if !slices.Equal(path, output) {
 		return fail("炉列出货没有经过同一根带")
 	}
-	feed := (main.rate + overflow.rate) / float64(main.from.count)
-	want, contacts := map[*placed]float64{}, map[*placed]int{}
+	feed := exact.MustQuo(exact.Add(main.rate, overflow.rate), exact.Int(int64(main.from.count)))
+	want, contacts := map[*placed]materialRate{}, map[*placed]int{}
 	for _, side := range []struct {
 		row  *transportRow
-		rate float64
-	}{{main.from, feed}, {main.to, -main.rate / float64(main.to.count)}} {
+		rate materialRate
+	}{{main.from, feed}, {main.to, exact.MustQuo(exact.Neg(main.rate), exact.Int(int64(main.to.count)))}} {
 		if len(side.row.line.machines) != side.row.count {
 			return fail("真实设备数与计划不符")
 		}
@@ -121,16 +121,16 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 			return nil, err
 		}
 		for _, m := range side.row.line.machines {
-			if _, ok := indices[m]; !ok || want[m] != 0 || m.owner != side.row.owner ||
+			if _, ok := indices[m]; !ok || exact.Sign(want[m]) != 0 || m.owner != side.row.owner ||
 				int(m.record.ItemID) != side.row.info.MachineID || int(m.record.RecipeID) != side.row.recipe.ID {
 				return fail("信号未落在规范生产行的真实设备上")
 			}
 			want[m] = side.rate
 		}
 	}
-	load, taken := 0., 0.
+	load, taken := exact.Zero(), exact.Zero()
 	puts := 0
-	rates := make(map[*placed]float64, len(path))
+	rates := make(map[*placed]materialRate, len(path))
 	for i, node := range path {
 		next := overflow.path[len(path)]
 		if i+1 < len(path) {
@@ -143,7 +143,7 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 		if _, exists := rates[node]; exists {
 			return fail("真实路径有回路")
 		}
-		offer, take := 0., 0.
+		offer, take := exact.Zero(), exact.Zero()
 		newPuts := 0
 		for _, ref := range refs[node] {
 			if i > 0 && ref == path[i-1] {
@@ -153,29 +153,29 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 				return fail("存在未声明入口、出口或错误物品分拣臂")
 			}
 			switch {
-			case ref.output == node && want[ref.input] > 0:
-				offer += want[ref.input]
+			case ref.output == node && exact.IsPositive(want[ref.input]):
+				offer = exact.Add(offer, want[ref.input])
 				newPuts++
 				contacts[ref.input]++
-			case ref.input == node && want[ref.output] < 0:
-				take -= want[ref.output]
+			case ref.input == node && exact.Sign(want[ref.output]) < 0:
+				take = exact.Sub(take, want[ref.output])
 				contacts[ref.output]++
 			default:
 				return fail("非规范生产行或方向错误的分拣臂")
 			}
 		}
-		rates[node] = load + offer
-		if take > load+1e-6 || load+offer > b.logistics.BeltCapacityPerMinute+1e-6 {
+		rates[node] = exact.Add(load, offer)
+		if exact.Cmp(take, load) > 0 || exact.Cmp(exact.Add(load, offer), b.logistics.beltCapacity) > 0 {
 			return fail("逐段满载欠供或超真实带速")
 		}
-		taken += take
-		if take > 0 && puts < sharedFoundryRequiredPuts(main.from.count, taken, feed) {
+		taken = exact.Add(taken, take)
+		if exact.IsPositive(take) && puts < sharedFoundryRequiredPuts(main.from.count, taken, feed) {
 			return fail("取料点之前没有保留已实测的投料余量")
 		}
-		load += offer - take
+		load = exact.Add(load, exact.Sub(offer, take))
 		puts += newPuts
 	}
-	if math.Abs(load-overflow.rate) > 1e-6 || len(contacts) != len(want) {
+	if !exact.Equal(load, overflow.rate) || len(contacts) != len(want) {
 		return fail("主排消费与尾端余量不守恒")
 	}
 	for _, n := range contacts {

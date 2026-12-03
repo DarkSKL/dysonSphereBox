@@ -12,7 +12,7 @@ import (
 )
 
 // denseFlyStreetEligible 职责：确认配送产线具备真实容量组和已支持的附件拓扑；使用：候选准备和实际装配共用；边界：不静默丢弃喷涂、监测器或反馈回路。
-func denseFlyStreetEligible(p quant.Production, r quant.Recipe, counts []int, setting Setting) bool {
+func denseFlyStreetEligible(p productionLine, r quant.Recipe, counts []int, setting Setting) bool {
 	if setting.EnableIntermediateBuffer {
 		return false
 	}
@@ -25,7 +25,7 @@ func (b *builder) hasDenseFlyStreet(req Request, dataset *quant.Dataset) bool {
 		return false
 	}
 	constrained := b.denseFlyConstrainedOwners()
-	for owner, p := range req.Plan.Productions {
+	for owner, p := range req.productions {
 		if constrained[owner] {
 			continue
 		}
@@ -33,7 +33,7 @@ func (b *builder) hasDenseFlyStreet(req Request, dataset *quant.Dataset) bool {
 		if err != nil {
 			continue
 		}
-		counts, err := denseFlyLineCounts(p, r, b.setting, dataset.ByID[p.MachineID].Speed)
+		counts, err := denseFlyLineCounts(p, r, b.setting)
 		if err != nil {
 			continue
 		}
@@ -45,7 +45,7 @@ func (b *builder) hasDenseFlyStreet(req Request, dataset *quant.Dataset) bool {
 }
 
 // prepareDenseFlyStreet 职责：创建完整复合核心并登记每个独立容量组；使用：配送箱/臂单独创建之前；边界：空间整体落位，组内机器与运输身份不能丢失。
-func (b *builder) prepareDenseFlyStreet(ctx context.Context, p quant.Production, r quant.Recipe, counts []int, owner int) (*denseFlyStreetWork, error) {
+func (b *builder) prepareDenseFlyStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int, owner int) (*denseFlyStreetWork, error) {
 	assembly, err := b.buildDenseStreetAccessories(ctx, p, r, counts)
 	if err != nil {
 		return nil, err

@@ -4,9 +4,10 @@ package build
 // 使用：普通单排、密铺单排/双排、化工和炼油模板；边界：原组独立守恒，行上限由实际模板给出，不扩大运输能力。
 
 import (
+	"math"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
-	"math"
 )
 
 func splitCapacityGroups(counts []int, limitFor func(int) (int, error), whole bool) ([]int, error) {
@@ -38,7 +39,7 @@ func splitCapacityGroups(counts []int, limitFor func(int) (int, error), whole bo
 }
 
 // standardRowCounts 按普通布局可用的地面列数细分原容量组；双排只扩展可容纳机器的位置，单带承载和用户配置上限仍然有效。
-func standardRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts []int, maxSpan float64, policy *assemblyPolicy) ([]int, error) {
+func standardRowCounts(p productionLine, r quant.Recipe, setting Setting, counts []int, maxSpan float64, policy *assemblyPolicy) ([]int, error) {
 	facts, err := loadAssemblyFacts()
 	if err != nil {
 		return nil, err
@@ -92,8 +93,8 @@ func standardRowCounts(p quant.Production, r quant.Recipe, setting Setting, coun
 
 // connectedCapacityGroups 用真实物理排数分配共带单元。单排替代和专用塔站仍有各自的分组，
 // 共轨的负载上限始终按原带级、各物料和满载机器复算。
-func (b *builder) connectedCapacityGroups(p quant.Production, r quant.Recipe, speed float64, density string, fill bool) ([]int, error) {
-	if counts, ok, err := b.compactProcessCapacity(p, r, speed); ok || err != nil {
+func (b *builder) connectedCapacityGroups(p productionLine, r quant.Recipe, density string, fill bool) ([]int, error) {
+	if counts, ok, err := b.compactProcessCapacity(p, r); ok || err != nil {
 		return counts, err
 	}
 	limit := b.setting.productionRowLimit(p.MachineType)
@@ -103,8 +104,8 @@ func (b *builder) connectedCapacityGroups(p quant.Production, r quant.Recipe, sp
 		rack, hasRack := planShortMachineRack(p, r, b.setting, b.policy)
 		_, tracks := planStandardSharedTracks(p, r, b.setting)
 		if hasRack && rack.paired || tracks && limit >= 3 {
-			return lineCountsWithinRows(p, r, b.setting, speed, false, min(10000, 2*limit))
+			return lineCountsWithinRows(p, r, b.setting, false, min(10000, 2*limit))
 		}
 	}
-	return layoutLineCountsWithStrategy(p, r, b.setting, speed, density, fill)
+	return layoutLineCountsWithStrategy(p, r, b.setting, density, fill)
 }

@@ -1,5 +1,7 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 // 文件职责：验证普通产线同物料多去向时的主带出口。前置侧取保留独立运力，末路直接由主带送达。
 
 // canContinueOutputTrunk 限定逐一侧取的独立净出货轨。回流优先口、自产供剂和混带各有专用拓扑。
@@ -43,7 +45,7 @@ func (b *builder) validateOutputTrunkContinuation(route *transportRoute) error {
 		return transportAllocationError(route.edge, route.rate, "产物主带续接无效："+reason)
 	}
 	row, item := route.from, route.edge.ItemID
-	if !route.trunkContinuation || !finitePositive(route.rate) || row == nil || row.line == nil || recipeHasMachineRecycle(row.recipe) || productionSprayItem(row.info) == item {
+	if !route.trunkContinuation || !exact.IsPositive(route.rate) || row == nil || row.line == nil || recipeHasMachineRecycle(row.recipe) || productionSprayItem(row.info) == item {
 		return fail("缺少独立净出货源")
 	}
 	belts := row.line.outputForItem(item)
@@ -165,7 +167,7 @@ func (b *builder) validateOutputTrunkContinuation(route *transportRoute) error {
 			found = true
 			continue
 		}
-		if other.from != row || other.trunkContinuation || !finitePositive(other.rate) || len(other.filters) == 0 {
+		if other.from != row || other.trunkContinuation || !exact.IsPositive(other.rate) || len(other.filters) == 0 {
 			return fail("只有全部侧取之后的末路可以直接续接")
 		}
 		landings := map[*placed]bool{}
@@ -200,16 +202,16 @@ func (b *builder) validateOutputTrunkContinuation(route *transportRoute) error {
 				return fail("侧取分拣器实际跨度无效：" + err.Error())
 			}
 			capacity, err := flyEntityInserterCapacity(arm)
-			if err != nil || !finitePositive(capacity) {
+			if err != nil || !exact.IsPositive(capacity) {
 				return fail("侧取分拣器实际运力无效")
 			}
 			// 按独立抓取点的实体额定能力分摊；主带仍按本路全额保守登记至最后一臂。
-			remaining -= min(remaining, capacity)
+			remaining = exact.Sub(remaining, exact.Min(remaining, capacity))
 			claimedArms[arm] = true
 			lastGrab = position
 			delete(landings, arm.output)
 		}
-		if remaining > 1e-6 {
+		if exact.IsPositive(remaining) {
 			return fail("侧取分拣器实际运力不足")
 		}
 		if err := checkLoad(other, lastGrab); err != nil {

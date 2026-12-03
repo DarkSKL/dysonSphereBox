@@ -1,18 +1,14 @@
 package quant
 
-import "DysonSphereBox/helper/factory/statistics"
+import (
+	"DysonSphereBox/helper/factory/statistics"
+	"DysonSphereBox/utils/exact"
+)
 
-// 文件职责：定义量化请求、金融级精确数值契约、参考设置与求解结果；使用：纯 Go 引擎及 Wails 服务；边界：内部物品保持名称或原型键，不承载持久化，保持与未改动蓝图生成层的兼容字段。
+// 文件职责：定义量化请求、金融级精确数值契约、参考设置与求解结果；使用：纯 Go 引擎及 Wails 服务；边界：内部物品保持名称或原型键，不承载持久化，保持与蓝图生成层的兼容字段。
 
-// ExactNumber 职责：以最简分数分子、正分母与规范十进制文本承载无损金融级精确数值；使用：输入解析及求解结果精确回显与校验；边界：分母恒为正整数且已约分，精确比较必须以分子分母为准而非二进制浮点。
-type ExactNumber struct {
-	// Numerator 职责：保存已约分最简分数的十进制整数分子；使用：无损分数重建与精确比对；边界：允许零与负整数，不含空白。
-	Numerator string `json:"numerator"`
-	// Denominator 职责：保存已约分最简分数的十进制正整数分母；使用：无损分数重建与精确比对；边界：恒为大于零的整数。
-	Denominator string `json:"denominator"`
-	// Decimal 职责：保存有限精确十进制或高精度舍入十进制文本；使用：界面展示与日志审阅；边界：无限循环小数时仅用于展示，不可替代分子分母做守恒核对。
-	Decimal string `json:"decimal"`
-}
+// ExactNumber 职责：以最简分数分子、正分母与规范十进制文本承载无损金融级精确数值；使用：输入解析、求解结果与蓝图诊断精确回显与校验；边界：作为独立具名类型复用 utils/exact.Rational 结构，保持 Wails 绑定继续生成 quant.ExactNumber。
+type ExactNumber exact.Rational
 
 // Item 职责：承载原型物品；使用：量化边界；边界：不访问系统资源。
 type Item struct {
@@ -150,6 +146,8 @@ type FixedSupply struct {
 	RatePerMinute float64 `json:"ratePerMinute"`
 	// RateExact 职责：声明每分钟供给量的精确十进制或分数文本；使用：防止前端浮点丢位；边界：非空时优先于 RatePerMinute。
 	RateExact string `json:"rateExact,omitempty"`
+	// Exact 职责：声明无损分数与十进制供给量；使用：长分数/极小精确值无损往返；边界：与 RateExact 同时提供时须精确一致。
+	Exact *ExactNumber `json:"exact,omitempty"`
 	// Mode 职责：区分供给约束模式（"exact" 严格吃满驱动下游 / "cap" 限量外供不足由本地补足）；使用：LP 外供列与边界构建；边界：缺省按 "exact" 处理，未知值拒绝。
 	Mode string `json:"mode,omitempty"`
 }
@@ -168,6 +166,8 @@ type PinnedRecipe struct {
 	RatePerMinute float64 `json:"ratePerMinute,omitempty"`
 	// RateExact 职责：按精确十进制或分数文本锁定主产物每分钟净产出；使用：无损入参；边界：非空时优先于 RatePerMinute。
 	RateExact string `json:"rateExact,omitempty"`
+	// Exact 职责：按无损分数对象锁定主产物每分钟净产出；使用：长分数/极小精确值无损往返；边界：与 RateExact 同时提供时须精确一致。
+	Exact *ExactNumber `json:"exact,omitempty"`
 	// DeliverProduct 职责：控制未消费的主产物净余量是否自动转入派生交付目标；使用：缺省（nil）时若主产物非显式目标且无零剩余约束则自动交付，false 则保留为剩余；边界：禁止通过额外进口制造交付。
 	DeliverProduct *bool `json:"deliverProduct,omitempty"`
 }

@@ -102,7 +102,7 @@ func (b *builder) assignEqualStationPorts(ctx context.Context) error {
 			r, link := group[i].route, &b.stationLinks[group[id].link]
 			r.boundary = link.tower
 			link.rate = r.rate
-			link.head.record.Parameters = []int32{int32(k.item), int32(math.Ceil(r.rate))}
+			link.head.record.Parameters = []int32{int32(k.item), beltRateLabel(r.rate)}
 			if k.output {
 				r.end, link.owner = link.head, r.from.owner
 			} else {

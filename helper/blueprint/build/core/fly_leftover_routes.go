@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // flyLocalInputAnchorForItem 职责：优先取得与副产物同物品的真实原料配送箱；使用：副产物导回原料侧；边界：找不到同物品入口时只能退回本闭合块的原料侧空间锚点，不把回收带伪装成物料循环。
@@ -53,7 +54,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 	b.owner = original.owner
 	endpoint := original
 	boxTemplate, deliveryTemplate := original.box.record, original.delivery.record
-	if math.Abs(original.rate-move.rate) <= math.Max(1e-6, original.rate*1e-8) {
+	if exact.Equal(original.rate, move.rate) {
 		removed := map[*placed]bool{original.box: true, original.delivery: true}
 		for _, entity := range append(append([]*placed(nil), original.belts...), original.arms...) {
 			removed[entity] = true
@@ -71,7 +72,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 		original.link.output = nil
 		original.link.record.OutputToSlot = -1
 	} else {
-		if move.rate <= 0 || move.rate >= original.rate {
+		if exact.Sign(move.rate) <= 0 || exact.Cmp(move.rate, original.rate) >= 0 {
 			return transportAllocationError(move.edge, move.rate, "副产物拆分份额不在真实端点流量范围内")
 		}
 		source := original.link
@@ -96,7 +97,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 			return err
 		}
 		endpoint = &flyTransportEndpoint{owner: original.owner, item: original.item, link: branch, filters: []*placed{filter}, rate: move.rate}
-		original.rate -= move.rate
+		original.rate = exact.Sub(original.rate, move.rate)
 		b.flyEndpoints = append(b.flyEndpoints, endpoint)
 	}
 	endpoint.flowEdgeID, endpoint.leftoverAnchor, endpoint.leftoverAnchorMatched, endpoint.rate = move.edge.ID, anchor, matched, move.rate
@@ -122,7 +123,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 	}
 	endpoint.belts = b.byPath(points[1:])
 	connect(endpoint.link, endpoint.belts[0])
-	endpoint.belts[len(endpoint.belts)-1].record.Parameters = []int32{int32(endpoint.item), int32(math.Ceil(move.rate))}
+	endpoint.belts[len(endpoint.belts)-1].record.Parameters = []int32{int32(endpoint.item), beltRateLabel(move.rate)}
 	for index, slot := range storage.slots {
 		arm := b.make(2010+b.setting.InserterLv, 0, 0, 0)
 		belt := endpoint.belts[len(endpoint.belts)-len(storage.slots)+index]

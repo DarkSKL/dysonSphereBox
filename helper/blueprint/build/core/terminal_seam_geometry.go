@@ -8,6 +8,8 @@ import (
 	"math"
 	"slices"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // terminalSeamPose 职责：定位平面搜索的实际机器；使用：原型槽匹配；边界：保持整数相位。
@@ -176,7 +178,7 @@ func (b *builder) tryTerminalSeam(ctx context.Context, a, c denseSpatialUnit, ro
 				if machineDirectClash(prototypes, poses, 0, pA) {
 					continue
 				}
-				links := machineDirectSlotsForPair(pA, pC, prototypes[0].slots[pA.yaw], prototypes[1].slots[pC.yaw], b.setting.InserterLv, max(offer, need), machineDirectMinSlotGap)
+				links := machineDirectSlotsForPair(pA, pC, prototypes[0].slots[pA.yaw], prototypes[1].slots[pC.yaw], b.setting.InserterLv, exact.Max(offer, need), machineDirectMinSlotGap)
 				dx, dy := float64(x-start.x), float64(y-start.y)
 				if lo.x+dx < limitLow.x || lo.y+dy < limitLow.y || hi.x+dx > limitHigh.x || hi.y+dy > limitHigh.y {
 					continue

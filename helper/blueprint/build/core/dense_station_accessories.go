@@ -8,11 +8,11 @@ import (
 	"fmt"
 
 	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // registerDenseStationAssembly 职责：唯一提交核心及附件库存，并按规范外口登记塔需求；使用：共享构造成功之后；边界：此时附件到核心尚待真实接线，不能直接发布结果。
-func (b *builder) registerDenseStationAssembly(assembly *denseStreetAssembly, production quant.Production, rows *[]*denseStationRow, routes *[]denseStationRoute) error {
+func (b *builder) registerDenseStationAssembly(assembly *denseStreetAssembly, production productionLine, rows *[]*denseStationRow, routes *[]denseStationRoute) error {
 	if assembly == nil || assembly.street == nil || len(assembly.street.groups) == 0 {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "塔街道附件缺少真实核心"}
 	}
@@ -39,13 +39,13 @@ func (b *builder) registerDenseStationAssembly(assembly *denseStreetAssembly, pr
 			}
 		}
 		unit.rows = append(unit.rows, row)
-		share := float64(len(l.machines)) / float64(production.MachineCount)
+		share := exact.Frac(int64(len(l.machines)), int64(production.MachineCount))
 		leftovers := b.stationLeftoverKinds(l.machines[0].owner)
 		appendRoute := func(port denseStreetPort, spray bool) error {
 			if port.head == nil || port.item <= 0 {
 				return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "街道附件缺少真实外部物料端口"}
 			}
-			rate := productionItemRate(production.Outputs, port.item)
+			rate := production.netOutputs[port.item]
 			if port.input {
 				role := recipeInputRole
 				if spray {
@@ -57,8 +57,8 @@ func (b *builder) registerDenseStationAssembly(assembly *denseStreetAssembly, pr
 					return err
 				}
 			}
-			route := stationRoute{head: port.head, item: port.item, output: !port.input, rate: rate * share}
-			if spray && route.rate == 0 && productionItemRate(production.Outputs, port.item) > 0 {
+			route := stationRoute{head: port.head, item: port.item, output: !port.input, rate: exact.Mul(rate, share)}
+			if spray && exact.Sign(route.rate) == 0 && exact.IsPositive(production.netOutputs[port.item]) {
 				route.sprayRecycle = l
 			}
 			row.routes = append(row.routes, len(*routes))
@@ -128,7 +128,7 @@ func (b *builder) routeDenseStationAccessories(ctx context.Context, env *transpo
 			if link == nil || link.start == nil || link.end == nil || link.group < 0 || link.group >= len(assembly.street.groups) {
 				return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "塔街道附件内部接驳契约无效"}
 			}
-			if !finitePositive(link.requiredRate) || link.requiredRate > b.logistics.BeltCapacityPerMinute+1e-6 {
+			if !exact.IsPositive(link.requiredRate) || exact.Cmp(link.requiredRate, b.logistics.beltCapacity) > 0 {
 				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "塔街道附件内部毛流超过所选真实单带能力"}
 			}
 			work := &transportRoute{start: link.start, end: link.end, to: &transportRow{}}

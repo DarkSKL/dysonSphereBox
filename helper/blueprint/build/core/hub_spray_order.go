@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 type hubSprayOrderKey struct{}
@@ -43,9 +45,9 @@ func (b *builder) orderHubSprayLinks(ctx context.Context) error {
 		if len(links) != len(items)-1 {
 			continue
 		}
-		predecessors:=b.stationSharedDosePrecedence(items)
-		order,gain:=hubSprayOrderWithPrecedence(items,predecessors)
-		if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); len(predecessors)==0 && street != nil && street.interleave && b.policy.density == densityStandard {
+		predecessors := b.stationSharedDosePrecedence(items)
+		order, gain := hubSprayOrderWithPrecedence(items, predecessors)
+		if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); len(predecessors) == 0 && street != nil && street.interleave && b.policy.density == densityStandard {
 			order, gain = b.hubInterleaveSprayOrder(items, order, gain)
 		}
 		if gain <= 1 {
@@ -54,7 +56,7 @@ func (b *builder) orderHubSprayLinks(ctx context.Context) error {
 		// 不移动任何端点。按新下游顺序重算每一段的配置毛需求。
 		remaining := group.maximum
 		for i, member := range order[:len(order)-1] {
-			remaining -= member.maximum
+			remaining = exact.Sub(remaining, member.maximum)
 			route := links[member.exit]
 			route.to, route.end, route.rate = order[i+1].route.to, order[i+1].entry, remaining
 		}
@@ -71,16 +73,22 @@ func (b *builder) orderHubSprayLinks(ctx context.Context) error {
 
 // hubSprayOrder 使用固定首尾的稳定邻近顺序和有限反转交换。
 func hubSprayOrder(original []*denseStationSprayMember) ([]*denseStationSprayMember, float64) {
-	return hubSprayOrderWithPrecedence(original,nil)
+	return hubSprayOrderWithPrecedence(original, nil)
 }
 
-func hubSprayOrderWithPrecedence(original []*denseStationSprayMember, predecessors map[*denseStationSprayMember][]*denseStationSprayMember) ([]*denseStationSprayMember,float64) {
-	allowed:=func(order []*denseStationSprayMember)bool{
-		if len(predecessors)==0{return true}
-		visited:=make(map[*denseStationSprayMember]bool,len(order))
-		for _,next:=range order{
-			for _,prior:=range predecessors[next]{if !visited[prior]{return false}}
-			visited[next]=true
+func hubSprayOrderWithPrecedence(original []*denseStationSprayMember, predecessors map[*denseStationSprayMember][]*denseStationSprayMember) ([]*denseStationSprayMember, float64) {
+	allowed := func(order []*denseStationSprayMember) bool {
+		if len(predecessors) == 0 {
+			return true
+		}
+		visited := make(map[*denseStationSprayMember]bool, len(order))
+		for _, next := range order {
+			for _, prior := range predecessors[next] {
+				if !visited[prior] {
+					return false
+				}
+			}
+			visited[next] = true
 		}
 		return true
 	}
@@ -102,14 +110,16 @@ func hubSprayOrderWithPrecedence(original []*denseStationSprayMember, predecesso
 		previous := order[len(order)-1]
 		best, score := -1, math.Inf(1)
 		for i, next := range remaining {
-			if !allowed(append(order,next)){continue}
+			if !allowed(append(order, next)) {
+				continue
+			}
 			value := distance(previous, next)
 			if value < score {
 				best, score = i, value
 			}
 		}
-		if best<0{
-			order=slices.Clone(original[:len(original)-1])
+		if best < 0 {
+			order = slices.Clone(original[:len(original)-1])
 			break
 		}
 		order = append(order, remaining[best])

@@ -8,16 +8,17 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationSprayStreetsEligible 识别存在多组独立同料取放的普通塔喷涂请求。
 func stationSprayStreetsEligible(input *PreparedInput) bool {
 	req := input.request
 	if input.policy.separateBelts || !stationGroundModuleZone(input) || req.Setting.UseMixed ||
-		req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor || len(req.Plan.Leftovers) > 0 || len(req.Plan.Productions) < 2 {
+		req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor || len(req.Plan.Leftovers) > 0 || len(req.productions) < 2 {
 		return false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		r, err := datasetRecipeForProduction(input.dataset, p)
 		if err == nil && p.IncreasePoints > 0 && p.MachineCount >= 4 && (p.MachineType == 1 || p.MachineType == 2) &&
 			len(r.Items) == 1 && len(r.Results) == 1 && !recipeHasMachineRecycle(r) {
@@ -30,11 +31,11 @@ func stationSprayStreetsEligible(input *PreparedInput) bool {
 // sprayStreetHasOutputPair 只在真实目标配置下留出额外合流候选，判定不替代正式塔口满载核验。
 func sprayStreetHasOutputPair(input *PreparedInput) bool {
 	s := input.request.Setting
-	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
+	capacity, err := transport.BeltCapacityRat(s.BeltLv)
 	if err != nil {
 		return false
 	}
-	for _, p := range input.request.Plan.Productions {
+	for _, p := range input.request.productions {
 		if p.Capacity == nil || p.MachineCount < 2 {
 			continue
 		}
@@ -52,7 +53,7 @@ func sprayStreetHasOutputPair(input *PreparedInput) bool {
 		if !target {
 			continue
 		}
-		rows, err := layoutLineCounts(p, r, s, input.dataset.ByID[p.MachineID].Speed, densityStandard)
+		rows, err := layoutLineCounts(p, r, s, densityStandard)
 		if err != nil || len(rows) < 2 {
 			continue
 		}
@@ -64,8 +65,8 @@ func sprayStreetHasOutputPair(input *PreparedInput) bool {
 				two = row
 			}
 		}
-		gross := productionItemRate(p.Capacity.GrossOutputs, r.Results[0])
-		if finitePositive(gross) && gross*float64(one+two)/float64(p.MachineCount) <= capacity+1e-6 {
+		gross := p.facts.ConfiguredGrossOutputs[r.Results[0]]
+		if exact.IsPositive(gross) && exact.Cmp(exact.MustQuo(exact.Mul(gross, exact.Int(int64(one+two))), exact.Int(int64(p.MachineCount))), capacity) <= 0 {
 			return true
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 type hubStreetKey struct{}
@@ -36,16 +37,16 @@ type hubStreetPlan struct {
 	compactBanks bool
 }
 
-func hubStreetBelt(setting Setting) float64 {
-	belt, _ := transport.BeltCapacityPerMinute(setting.BeltLv)
+func hubStreetBelt(setting Setting) materialRate {
+	belt, _ := transport.BeltCapacityRat(setting.BeltLv)
 	return belt
 }
 
 // selectHubStreet ranks connected production sets using independently rebuilt
 // canonical edges. In particular, a byproduct plus imported makeup cannot
 // receive single-source credit even if only one source reaches a given row.
-func selectHubStreet(graph *quant.FlowGraph, productions []quant.Production, belt float64) *hubStreetPlan {
-	if graph == nil || len(productions) < 8 || len(productions) > 128 || !finitePositive(belt) {
+func selectHubStreet(graph *quant.FlowGraph, productions []productionLine, belt materialRate) *hubStreetPlan {
+	if graph == nil || len(productions) < 8 || len(productions) > 128 || !exact.IsPositive(belt) {
 		return nil
 	}
 	owners := map[string]int{}
@@ -65,18 +66,18 @@ func selectHubStreet(graph *quant.FlowGraph, productions []quant.Production, bel
 	}
 	type link struct {
 		a, c int
-		flow float64
+		flow materialRate
 	}
 	var links []link
 	for _, edge := range graph.Edges {
 		a, from := owners[edge.SourceNodeID]
 		c, to := owners[edge.TargetNodeID]
-		if !from || !to || a == c || edge.FlowKind != "internal" || edge.RatePerMinute < belt/6 ||
+		if !from || !to || a == c || edge.FlowKind != "internal" || exact.Cmp(edgeAmount(edge), exact.MustQuo(belt, exact.Int(6))) < 0 ||
 			productions[a].MachineCount < 3 || productions[c].MachineCount < 3 ||
 			single[hubStreetInput{edge.TargetNodeID, edge.ItemID}] != edge.SourceNodeID {
 			continue
 		}
-		links = append(links, link{a, c, edge.RatePerMinute / belt})
+		links = append(links, link{a, c, exact.MustQuo(edgeAmount(edge), belt)})
 	}
 	if len(links) < 3 || len(links) > 512 {
 		return nil
@@ -102,16 +103,16 @@ func selectHubStreet(graph *quant.FlowGraph, productions []quant.Production, bel
 		}
 		return false
 	}
-	score := func(r region) float64 {
-		total := 0.
+	score := func(r region) materialRate {
+		total := exact.Zero()
 		for _, owner := range r.members[:r.count] {
 			// A repeatedly occupied rack represents more removable cross-row
 			// wiring than an equally connected small rack.
-			total += float64(productions[owner].MachineCount) / 60
+			total = exact.Add(total, exact.Frac(int64(productions[owner].MachineCount), 60))
 		}
 		for _, e := range links {
 			if contains(r, e.a) && contains(r, e.c) {
-				total += e.flow
+				total = exact.Add(total, e.flow)
 			}
 		}
 		return total
@@ -138,8 +139,8 @@ func selectHubStreet(graph *quant.FlowGraph, productions []quant.Production, bel
 				}
 			}
 		}
-		sort.SliceStable(next, func(i, j int) bool { return score(next[i]) > score(next[j]) })
-		if size >= 4 && len(next) > 0 && score(next[0]) > score(winner) {
+		sort.SliceStable(next, func(i, j int) bool { return exact.Cmp(score(next[i]), score(next[j])) > 0 })
+		if size >= 4 && len(next) > 0 && exact.Cmp(score(next[0]), score(winner)) > 0 {
 			winner = next[0]
 		}
 		current = next[:min(len(next), 12)]
@@ -318,7 +319,7 @@ func (b *builder) joinHubStreetRows(ctx context.Context, region []denseSpatialUn
 			possible = append(possible, r)
 		}
 	}
-	sort.SliceStable(possible, func(i, j int) bool { return possible[i].rate > possible[j].rate })
+	sort.SliceStable(possible, func(i, j int) bool { return exact.Cmp(possible[i].rate, possible[j].rate) > 0 })
 	taken, removed := map[int]bool{}, map[int]bool{}
 	for _, r := range possible {
 		a, c := byRow[r.from], byRow[r.to]
@@ -458,7 +459,7 @@ func (b *builder) auditHubStreetRails(plan *hubStreetPlan, rails map[*transportR
 	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{
 		RuleID: "hub-production-streets", Status: "passed",
 		Message: fmt.Sprintf("规范工序%v组成生产区，对向接缝=%t；实物复验%d条内部接口，共%d节连接，其中%d条为局部独占轨，共%d节；同一规范来源的%d个物理合流入口沿用真实合流，异源联产保留优先门；就近共享塔实际接续%d口、%.3f/min",
-			owners, plan.seam, verified, totalPieces, len(rails)+len(plan.joined), shortPieces, merged, dockPorts, dockRate),
+			owners, plan.seam, verified, totalPieces, len(rails)+len(plan.joined), shortPieces, merged, dockPorts, exact.Float64(dockRate)),
 	})
 	return nil
 }

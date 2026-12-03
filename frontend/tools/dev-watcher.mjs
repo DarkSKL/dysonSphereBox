@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {cleanupViteLockForPid, pruneStaleViteDevLocks} from './vite-lock.mjs';
 
 // 文件职责：为原生 wails dev 提供并行化 Vite 开发服务器桥接，消除串行等待与端口冲突引发的 5 秒版本探测超时。
 // 使用：配置于 wails.json 的 frontend:dev:watcher，在直接运行 wails dev 时自动生效。
@@ -46,6 +47,7 @@ function findFreePort(startPort = 5173) {
 }
 
 const viteVersion = readViteVersion();
+await pruneStaleViteDevLocks(FRONTEND_DIR);
 const port = await findFreePort(5173);
 const url = `http://localhost:${port}/`;
 
@@ -68,9 +70,11 @@ child.stdout.on('data', chunk => {
 });
 
 const killChild = () => {
+  const childPid = child.pid;
   if (!child.killed && child.exitCode === null) {
     child.kill();
   }
+  cleanupViteLockForPid(FRONTEND_DIR, childPid);
 };
 process.on('SIGINT', killChild);
 process.on('SIGTERM', killChild);

@@ -136,7 +136,7 @@ type productionCapacityObservation struct {
 	// RecipeID/MachineID/MachineCount/InputKinds/OutputKinds 职责：记录实际核验对象和端点口径；使用：证据摘要；边界：不从理论端口估算实体。
 	RecipeID, MachineID, MachineCount, InputKinds, OutputKinds int
 	// ExactMachineCount 职责：记录原型重算精确需求；使用：取整能力证据；边界：不改变整数机器数。
-	ExactMachineCount float64
+	ExactMachineCount materialRate
 	// LocalRecycle 职责：记录本地毛流回收需求；使用：能力证据；边界：不以净流远程端点替代。
 	LocalRecycle bool
 }

@@ -26,7 +26,7 @@ export interface FactoryNodeContext {
   canRemoveTarget: boolean
   setExternal: (itemId: number, external: boolean) => void
   isExternal: (itemId: number) => boolean
-  setFixedSupply: (itemId: number, rate: number, mode: 'exact' | 'cap') => void
+  setFixedSupply: (itemId: number, rate: number, mode: 'exact' | 'cap', rateExact?: string) => void
   removeFixedSupply: (itemId: number) => void
   updateSeedInput: (itemId: number, patch: {ratePerMinute?: number; mode?: 'exact' | 'cap'}) => void
   removeSeedInput: (itemId: number) => void
@@ -177,7 +177,7 @@ const hasAnchor = computed(() =>
       <template v-else-if="data.fixedSupply">
         <n-input-number size="tiny" class="node-field" :value="data.fixedSupply.ratePerMinute" :min="data.fixedSupply.mode === 'cap' ? 0 : 0.000001" :max="1000000000" :show-button="false" :disabled="context.locked" aria-label="定量原输入速率" @update:value="value => value !== null && context.setFixedSupply(data.itemId, value, data.fixedSupply!.mode)"><template #suffix>/min</template></n-input-number>
         <div class="node-inline-actions">
-          <button type="button" class="node-link" :disabled="context.locked" @click="context.setFixedSupply(data.itemId, data.fixedSupply.ratePerMinute, data.fixedSupply.mode === 'exact' ? 'cap' : 'exact')">{{ data.fixedSupply.mode === 'exact' ? '切换配额' : '切换吃满' }}</button>
+          <button type="button" class="node-link" :disabled="context.locked" @click="context.setFixedSupply(data.itemId, data.fixedSupply.ratePerMinute, data.fixedSupply.mode === 'exact' ? 'cap' : 'exact', data.fixedSupply.rateExact)">{{ data.fixedSupply.mode === 'exact' ? '切换配额' : '切换吃满' }}</button>
           <button type="button" class="node-link" :disabled="context.locked" @click="context.removeFixedSupply(data.itemId)">取消锁定</button>
         </div>
       </template>

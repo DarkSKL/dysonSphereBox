@@ -5,15 +5,15 @@ package build
 
 import (
 	"context"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // mode1DeliveryMonitorParameters 职责：按已核对原生128参数协议配置一分钟整组期望；使用：创建及最终独立比对；边界：[2]以十分之一件、[3]以tick计，所有警告/沙盒/过滤字段保持零。
 func mode1DeliveryMonitorParameters(group *mode1DeliveryGroup) []int32 {
 	p := make([]int32, 128)
-	p[2] = int32(math.Round(group.planned * 10))
+	p[2] = monitorRateLabel(exact.Mul(group.planned, exact.Int(10)))
 	p[3] = 3600
 	return p
 }

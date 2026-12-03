@@ -160,7 +160,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 		if _, dup := fixedSupplies[item.ID]; dup {
 			return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("物品 %s 重复配置了供给约束", item.Name))
 		}
-		rate, rErr := parseOptionalExactRat(fs.RateExact, fs.RatePerMinute)
+		rate, rErr := parseDriverExactRate(fs.Exact, fs.RateExact, fs.RatePerMinute, false, fmt.Sprintf("原输入 %s ", item.Name))
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -216,7 +216,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 			return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("锁定配方 %d 对主产物 %d 无严格正净产出", pin.RecipeID, pin.MainItemID))
 		}
 		hasMachine := strings.TrimSpace(pin.MachineCountExact) != "" || pin.MachineCount != 0
-		hasRate := strings.TrimSpace(pin.RateExact) != "" || pin.RatePerMinute != 0
+		hasRate := pin.Exact != nil || strings.TrimSpace(pin.RateExact) != "" || pin.RatePerMinute != 0
 		if !hasMachine && !hasRate {
 			return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("锁定配方 %d 必须指定正整数台数或正主产物速率", pin.RecipeID))
 		}
@@ -235,7 +235,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 			runsFromMachine = ratMul(mRat, fact.runsPerMachinePerMinute)
 		}
 		if hasRate {
-			pRat, pErr := parseOptionalExactRat(pin.RateExact, pin.RatePerMinute)
+			pRat, pErr := parseDriverExactRate(pin.Exact, pin.RateExact, pin.RatePerMinute, false, fmt.Sprintf("锁定配方 %d 主产物速率", pin.RecipeID))
 			if pErr != nil {
 				return nil, pErr
 			}

@@ -23,7 +23,7 @@ func usesFoundryCore(ctx context.Context) bool {
 
 // compactFoundryCorePorts exchanges the two single-reach ports before the
 // real machine slots and arms are made. The shape never mirrors a slot ID.
-func (b *builder) compactFoundryCorePorts(p quant.Production, r quant.Recipe) (machineInserterPlan, bool) {
+func (b *builder) compactFoundryCorePorts(p productionLine, r quant.Recipe) (machineInserterPlan, bool) {
 	flip, _ := b.generationCtx.Value(foundryCorePortsKey{}).(bool)
 	if ports, ok := b.generationCtx.Value(foundrySharedFurnacePortsKey{}).(machineInserterPlan); ok {
 		return ports, true

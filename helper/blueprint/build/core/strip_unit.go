@@ -11,7 +11,7 @@ type stripUnit struct {
 type stripPort struct {
 	owner, item   int
 	input, coated bool
-	rate          float64
+	rate          materialRate
 	tip, inner    *placed
 	// localFirst 标识同组石墨烯较先到达的一路氢消耗。
 	localFirst bool

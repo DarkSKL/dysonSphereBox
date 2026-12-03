@@ -2,7 +2,7 @@
 import {AlertTriangle, ArrowRight, ArrowRightLeft, Factory, Lock, PackageOpen, Plus, Settings2, Trash2, Unlock, X} from '@lucide/vue'
 import {computed} from 'vue'
 import {sprayTiers, type QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {exactSelfRecycleRates, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
+import {exactSelfRecycleRates, exactToInputText, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'
@@ -207,15 +207,15 @@ const importedRows = computed(() => {
           <template v-else-if="node.fixedSupply">
             <label class="field">供给约束速率<n-input-number size="small" :value="node.fixedSupply.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" @update:value="value => value && w.setFixedSupply(node!.itemId, value, node!.fixedSupply!.mode)"><template #suffix>/min</template></n-input-number></label>
             <div class="mode-switch">
-              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'exact'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'exact')">正向吃满</button>
-              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'cap'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'cap')">限量配额</button>
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'exact'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'exact', node.fixedSupply.rateExact)">正向吃满</button>
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'cap'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'cap', node.fixedSupply.rateExact)">限量配额</button>
             </div>
             <p class="capacity-hint">{{ node.fixedSupply.mode === 'exact' ? '正向吃满模式：严格消耗全部原输入并向后推算下游产出。' : '限量配额模式：优先吃满外供配额，不足部分自动本地补产。' }}</p>
             <n-button size="small" block secondary @click="w.removeFixedSupply(node.itemId)"><template #icon><Unlock :size="14" /></template>取消供给约束</n-button>
           </template>
           <template v-else>
             <div class="metric-grid single ds-bracket"><div :title="formatExactTooltip(node.expectedExact)"><span>期望外部供应</span><strong class="type-display">{{ w.formatExact(node.expectedExact, node.expectedRate) }}<small>/min</small></strong></div></div>
-            <n-button size="small" block secondary @click="w.setFixedSupply(node.itemId, Number(node.expectedRate.toFixed(4)) || 60, 'exact')"><template #icon><Lock :size="14" /></template>锁定为定量原输入</n-button>
+            <n-button size="small" block secondary @click="w.setFixedSupply(node.itemId, node.expectedExact ? node.expectedRate : (node.expectedRate || 60), 'exact', exactToInputText(node.expectedExact))"><template #icon><Lock :size="14" /></template>锁定为定量原输入</n-button>
             <n-button v-if="w.isExternal(node.itemId)" size="small" block secondary @click="w.toggleExternal(node.itemId, false)">改为本地生产</n-button>
           </template>
         </template>
@@ -230,7 +230,7 @@ const importedRows = computed(() => {
               </button>
             </div>
           </template>
-          <n-button size="small" block secondary @click="w.addTargetItem(node.itemId, Number(node.expectedRate.toFixed(4)))">列为交付目标</n-button>
+          <n-button size="small" block secondary @click="w.addTargetItem(node.itemId, node.expectedRate, exactToInputText(node.expectedExact))">列为交付目标</n-button>
         </template>
       </div>
     </template>
@@ -246,7 +246,7 @@ const importedRows = computed(() => {
             <ItemIcon :name="target.itemId ? w.itemName(target.itemId) : ''" :size="26" />
             <div class="target-main">
               <IconSelect v-model:value="target.itemId" filterable :options="w.targetOptionsFor(target.itemId)" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" />
-              <n-input-number v-model:value="target.ratePerMinute" size="tiny" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" aria-label="期望目标产量"><template #suffix>/min</template></n-input-number>
+              <n-input-number v-model:value="target.ratePerMinute" size="tiny" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" aria-label="期望目标产量" @update:value="target.rateExact = undefined"><template #suffix>/min</template></n-input-number>
             </div>
             <button type="button" class="icon-button" :disabled="!w.canRemoveTarget" aria-label="移除目标" @click="w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>
           </div>
@@ -260,7 +260,7 @@ const importedRows = computed(() => {
             <div v-for="supply in w.fixedSupplies" :key="`fs-${supply.key}`" class="supply-row">
               <ItemIcon :name="w.itemName(supply.itemId)" :size="20" />
               <div class="supply-main">
-                <span class="supply-name">{{ w.itemName(supply.itemId) }}<button type="button" class="mini-mode" @click="w.setFixedSupply(supply.itemId, supply.ratePerMinute, supply.mode === 'exact' ? 'cap' : 'exact')">{{ supply.mode === 'exact' ? '吃满' : '配额' }}</button></span>
+                <span class="supply-name">{{ w.itemName(supply.itemId) }}<button type="button" class="mini-mode" @click="w.setFixedSupply(supply.itemId, supply.ratePerMinute, supply.mode === 'exact' ? 'cap' : 'exact', supply.rateExact)">{{ supply.mode === 'exact' ? '吃满' : '配额' }}</button></span>
                 <n-input-number size="tiny" :value="supply.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" @update:value="v => v && w.setFixedSupply(supply.itemId, v, supply.mode)"><template #suffix>/min</template></n-input-number>
               </div>
               <button type="button" class="icon-button" aria-label="移除定量原输入" @click="w.removeFixedSupply(supply.itemId)"><X :size="13" /></button>

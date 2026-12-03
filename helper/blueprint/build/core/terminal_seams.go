@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // terminalSeamsKey 职责：选择单个末端候选；使用：行规划和布线；边界：零值沿用原规格。
@@ -37,7 +38,7 @@ func terminalSeamsEligible(input *PreparedInput) bool {
 	}
 	n := 0
 	for node := range terminalSeamsDepth(input.graph) {
-		p := input.request.Plan.Productions[node]
+		p := input.request.productions[node]
 		if p.MachineCount == 1 && p.IncreasePoints == 0 && (p.MachineType == 1 || p.MachineType == 2) {
 			n++
 		}
@@ -80,28 +81,27 @@ func terminalSeamsDepth(graph *quant.FlowGraph) map[int]int {
 }
 
 // terminalSeamFull 职责：独立求实际源和宿的毛能力；使用：候选与终检；边界：要求独占净流，保留目标喷涂需求。
-func terminalSeamFull(route *transportRoute) (float64, float64, bool) {
+func terminalSeamFull(route *transportRoute) (materialRate, materialRate, bool) {
 	a, c, item := route.from, route.to, route.edge.ItemID
 	if a == nil || c == nil || a == c || a.count != 1 || c.count != 1 || a.info.MachineCount != 1 || c.info.MachineCount != 1 ||
-		route.edge.FlowKind != "internal" || route.inputRole != recipeInputRole || !finitePositive(route.rate) ||
+		route.edge.FlowKind != "internal" || route.inputRole != recipeInputRole || !exact.IsPositive(route.rate) ||
 		len(a.outputs) != 1 || a.outputs[0] != route || len(a.recipe.Results) != 1 || a.recipe.Results[0] != item ||
 		!slices.Contains(c.recipe.Items, item) || c.info.IncreasePoints != 0 || recipeHasMachineRecycle(a.recipe) || recipeHasMachineRecycle(c.recipe) ||
 		a.info.Capacity == nil || c.info.Capacity == nil || a.info.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
 		c.info.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
-		return 0, 0, false
+		return exact.Zero(), exact.Zero(), false
 	}
-	offer := productionItemRate(a.info.Capacity.GrossOutputs, item)
-	need := productionItemRate(c.info.Capacity.GrossInputs, item)
-	netOut := productionItemRate(a.info.Outputs, item)
-	netIn := productionItemRate(c.info.Inputs, item)
-	return offer, need, finitePositive(offer) && finitePositive(need) && offer+1e-6 >= need &&
-		route.rate <= need+1e-6 && terminalEqualRate(netOut, route.rate) && terminalEqualRate(netIn, route.rate)
+	offer := a.info.facts.ConfiguredGrossOutputs[item]
+	need := c.info.facts.ConfiguredGrossInputs[item]
+	netOut := a.info.netOutputs[item]
+	netIn := c.info.netInputs[item]
+	return offer, need, exact.IsPositive(offer) && exact.IsPositive(need) && exact.Cmp(offer, need) >= 0 &&
+		exact.Cmp(route.rate, need) <= 0 && terminalEqualRate(netOut, route.rate) && terminalEqualRate(netIn, route.rate)
 }
 
-// terminalEqualRate 职责：容纳量化舍入误差；使用：校验同一原份额；边界：不容许补量。
-func terminalEqualRate(a, c float64) bool {
-	const tolerance = 1e-6
-	return a >= c-tolerance && a <= c+tolerance
+// terminalEqualRate 职责：精确比较规范份额；使用：校验同一原份额；边界：不容许补量。
+func terminalEqualRate(a, c materialRate) bool {
+	return exact.Equal(a, c)
 }
 
 // terminalSeamRoutes 职责：按交付距离筛选真实单源物料；使用：共网规划和其它实体组装前；边界：不把多个规范来源压入一条直递。

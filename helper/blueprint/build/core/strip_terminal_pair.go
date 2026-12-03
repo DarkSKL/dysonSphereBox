@@ -5,6 +5,8 @@ package build
 import (
 	"context"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -43,7 +45,7 @@ func (b *builder) buildStripTerminalPair(ctx context.Context, input *PreparedInp
 	if err != nil {
 		return stripUnit{}, err
 	}
-	if input.request.Plan.Productions[plan.crystal].MachineCount < 16 || input.request.Plan.Productions[plan.casimir].MachineCount < 32 {
+	if input.request.productions[plan.crystal].MachineCount < 16 || input.request.productions[plan.casimir].MachineCount < 32 {
 		return stripUnit{}, stripTerminalError("双纵列需要至少 16 台钛晶石和 32 台卡西米尔")
 	}
 	models, err := b.machineDirectPrototypes([]int{stripTerminalAssembler})
@@ -90,9 +92,9 @@ func (b *builder) buildStripTerminalPair(ctx context.Context, input *PreparedInp
 	grapheneDose := b.stripPairPolyline(sides[0].point(grapheneDoseX, 1.61, 1),
 		sides[0].point(grapheneDoseX, stripPairGraphene, 1), sides[1].point(grapheneDoseX, stripPairGraphene, 1))
 	ports = append(ports,
-		stripTerminalIn(plan.crystal, stripTerminalDose, 2*rates.crystalDose, rawDose),
-		stripTerminalIn(plan.casimir, stripTerminalDose, 2*(rates.hydrogen+rates.crystal)/60, stageDose),
-		stripTerminalIn(plan.casimir, stripTerminalDose, 2*rates.graphene/60, grapheneDose))
+		stripTerminalIn(plan.crystal, stripTerminalDose, exact.Mul(exact.Int(2), rates.crystalDose), rawDose),
+		stripTerminalIn(plan.casimir, stripTerminalDose, exact.MustQuo(exact.Mul(exact.Int(2), exact.Add(rates.hydrogen, rates.crystal)), exact.Int(60)), stageDose),
+		stripTerminalIn(plan.casimir, stripTerminalDose, exact.MustQuo(exact.Mul(exact.Int(2), rates.graphene), exact.Int(60)), grapheneDose))
 	return stripUnit{entities: slices.Clone(b.all[begin:]), ports: ports}, nil
 }
 
@@ -156,14 +158,14 @@ func (b *builder) buildStripPairSide(ctx context.Context, plan stripCasimirPlan,
 			b.stripTerminalArm(model, m, [2][]*placed{lowerHydrogen, upperHydrogen}[row], 0, stripTerminalHydrogen, false)
 		}
 	}
-	priority := stripTerminalIn(plan.casimir, stripTerminalHydrogen, rates.hydrogen/2, lowerHydrogen)
+	priority := stripTerminalIn(plan.casimir, stripTerminalHydrogen, exact.MustQuo(rates.hydrogen, exact.Int(2)), lowerHydrogen)
 	// 石墨烯由东向西，使每列 X 较大的下排实际取料窗先经过货物。
 	priority.localFirst = true
 	return []stripPort{
 		stripTerminalIn(plan.crystal, stripTerminalTitanium, rates.titanium, titanium),
 		stripTerminalIn(plan.crystal, stripTerminalOrganic, rates.organic, organic),
 		priority,
-		stripTerminalIn(plan.casimir, stripTerminalHydrogen, rates.hydrogen/2, upperHydrogen),
+		stripTerminalIn(plan.casimir, stripTerminalHydrogen, exact.MustQuo(rates.hydrogen, exact.Int(2)), upperHydrogen),
 		stripTerminalIn(plan.casimir, stripTerminalGraphene, rates.graphene, graphene),
 		stripTerminalOut(plan.casimir, stripTerminalProduct, rates.product, product),
 	}, nil

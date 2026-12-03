@@ -4,11 +4,11 @@ package build
 
 import (
 	"context"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 func (route *transportRoute) isMachineDirect() bool {
@@ -20,8 +20,8 @@ func (b *builder) hasMachineDirectLines() bool {
 }
 
 // checkMachineDirectRoutes 检查每根实际臂只领一份流量、两侧实际机器和可信边一致、逐机器物料总额上下闭合。
-func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[*transportRoute]float64, error) {
-	capacities := map[*transportRoute]float64{}
+func (b *builder) checkMachineDirectRoutes(productions []productionLine) (map[*transportRoute]materialRate, error) {
+	capacities := map[*transportRoute]materialRate{}
 	if b.policy != nil && (b.policy.logistics.periodicStation || b.policy.logistics.mallCells) {
 		return capacities, b.checkPeriodicStationMaterial(productions)
 	}
@@ -30,8 +30,8 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 	}
 	alive, known := map[*placed]bool{}, map[*placed]bool{}
 	stock, beltItems := map[*placed]bool{}, map[*placed]int{}
-	outArms, armLoads := map[*placed]*transportRow{}, map[*placed]float64{}
-	heads := map[*placed]float64{}
+	outArms, armLoads := map[*placed]*transportRow{}, map[*placed]materialRate{}
+	heads := map[*placed]materialRate{}
 	type rawPort struct {
 		belt  *placed
 		owner int
@@ -54,18 +54,18 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 		owner, item int
 		out         bool
 	}
-	totals := map[port]float64{}
+	totals := map[port]materialRate{}
 	ports := map[port]bool{}
 	for _, route := range b.transportRoutes {
 		fail := func(why string) error {
 			return transportAllocationError(route.edge, route.rate, "单机物料端口："+why)
 		}
-		if !finitePositive(route.rate) || edges[route.edge.ID] != route.edge || route.inputRole != recipeInputRole ||
+		if !exact.IsPositive(route.rate) || !quant.EqualFlowEdge(edges[route.edge.ID], route.edge) || route.inputRole != recipeInputRole ||
 			len(route.filters) != 0 || route.priorityInput != nil || route.routingEntry != nil {
 			return nil, fail("缺少可信规范边或有未适配的替代端口")
 		}
 		direct, collection := route.isMachineDirect(), route.isMachineCollection()
-		capacity := b.logistics.BeltCapacityPerMinute
+		capacity := b.logistics.beltCapacity
 		if collection {
 			store := route.boundary
 			arm := route.machineEnds[0]
@@ -78,7 +78,7 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 			stock[store] = true
 		}
 		if direct || collection {
-			capacity = math.Inf(1)
+			capacity = nil
 		}
 		if direct {
 			if route.edge.FlowKind != "internal" || route.boundary != nil || len(route.path)+len(route.sharedPath) != 0 ||
@@ -111,9 +111,9 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 					if capacity == nil {
 						return nil, fail("共享外供缺少可信配置毛容量")
 					}
-					heads[key.belt] += productionItemRate(capacity.GrossInputs, key.item)
+					heads[key.belt] = exact.Add(heads[key.belt], productions[key.owner].facts.ConfiguredGrossInputs[key.item])
 					rawPorts[key] = true
-					if heads[key.belt] > b.logistics.BeltCapacityPerMinute+1e-6 {
+					if exact.Cmp(heads[key.belt], b.logistics.beltCapacity) > 0 {
 						return nil, fail("外供带头累计配置毛需求超过带能力")
 					}
 				}
@@ -151,26 +151,26 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 			}
 			armCapacity := inserterCapacityPerMinute(b.setting.InserterLv, int(arm.record.Parameters[0]))
 			if end == 0 || !direct {
-				armLoads[arm] += route.rate
+				armLoads[arm] = exact.Add(armLoads[arm], route.rate)
 			}
-			if armLoads[arm] > armCapacity+1e-6 {
+			if exact.Cmp(armLoads[arm], armCapacity) > 0 {
 				return nil, fail("实际共享分拣器累计负载超过能力")
 			}
-			capacity = min(capacity, armCapacity)
+			capacity = exact.MinCap(capacity, armCapacity)
 			slot, endpoint := arm.record.InputFromSlot, arm.input
-			net := product.Outputs
+			net := product.netOutputs
 			if end == 1 {
 				slot, endpoint = arm.record.OutputToSlot, arm.output
-				net = product.Inputs
+				net = product.netInputs
 			}
 			if endpoint != machine || slot < 0 || slot > 15 || claimedSlots[machine]&(1<<slot) != 0 && !sharedOut {
 				return nil, fail("分拣器使用错误方向、错误机器或已占用的槽位")
 			}
 			claimedSlots[machine] |= 1 << slot
 			key := port{row.owner, route.edge.ItemID, end == 0}
-			totals[key] += route.rate
+			totals[key] = exact.Add(totals[key], route.rate)
 			ports[key] = true
-			if totals[key] > productionItemRate(net, key.item)+1e-6 {
+			if exact.Cmp(totals[key], net[key.item]) > 0 {
 				return nil, fail("机器同物料份额超过原规范总额")
 			}
 			if !direct && !collection {
@@ -193,7 +193,7 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 				}
 			}
 		}
-		if !finitePositive(capacity) || route.rate > capacity+1e-6 {
+		if !exact.IsPositive(capacity) || exact.Cmp(route.rate, capacity) > 0 {
 			return nil, fail("实际臂或带能力不足")
 		}
 		capacities[route] = capacity
@@ -203,13 +203,13 @@ func (b *builder) checkMachineDirectRoutes(productions []quant.Production) (map[
 			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "单机证明缺少可信生产能力"}
 		}
 		for _, side := range []struct {
-			items, gross []quant.ItemRate
+			items, gross map[int]materialRate
 			out          bool
-		}{{p.Inputs, p.Capacity.GrossInputs, false}, {p.Outputs, p.Capacity.GrossOutputs, true}} {
-			for _, item := range side.items {
-				key := port{owner, item.ItemID, side.out}
-				if !ports[key] || math.Abs(totals[key]-item.RatePerMinute) > 1e-6 ||
-					totals[key] > productionItemRate(side.gross, key.item)+1e-6 {
+		}{{p.netInputs, p.facts.ConfiguredGrossInputs, false}, {p.netOutputs, p.facts.ConfiguredGrossOutputs, true}} {
+			for item, amount := range side.items {
+				key := port{owner, item, side.out}
+				if !ports[key] || !exact.Equal(totals[key], amount) ||
+					exact.Cmp(totals[key], side.gross[key.item]) > 0 {
 					return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "单机计划份额未闭合或超出配置毛流"}
 				}
 			}
@@ -239,7 +239,7 @@ func (b *builder) aggregateMachineDirectRawPorts(summary *LogisticsSummary) {
 		if port.Kind == "external-input" {
 			key := rawKey{port.ItemID, port.BuildingIndex}
 			if index, ok := existing[key]; ok {
-				ports[index].RatePerMinute += port.RatePerMinute
+				ports[index].rate = exact.Add(ports[index].rate, port.rate)
 				continue
 			}
 			existing[key] = len(ports)

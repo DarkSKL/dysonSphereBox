@@ -2,7 +2,8 @@ package build
 
 import (
 	"fmt"
-	"math"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // compactPreferDrainOutput 让正在消耗联产品的机排先登记实际出带路径。
@@ -84,8 +85,8 @@ func (b *builder) compactPreferDrainAndSpillOutput(routes []*transportRoute) map
 			if len(r.from.outputs) != 1 || len(r.filters) != 0 || r.start == nil {
 				continue
 			}
-			if best < 0 || r.rate > routes[best].rate ||
-				math.Abs(r.rate-routes[best].rate) < 1e-7 && entityOrder[r.start] < entityOrder[routes[best].start] {
+			if best < 0 || exact.Cmp(r.rate, routes[best].rate) > 0 ||
+				exact.Equal(r.rate, routes[best].rate) && entityOrder[r.start] < entityOrder[routes[best].start] {
 				best = i
 			}
 		}
@@ -100,7 +101,7 @@ func (b *builder) compactPreferDrainAndSpillOutput(routes []*transportRoute) map
 		routes[slots[0]], routes[best] = routes[best], routes[slots[0]]
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "compact-spill-feed-main", Status: "passed",
 			Message: fmt.Sprintf("物品%d 工序%d→%d 接上有余料回供的取料行，先形成 %.6f/min 实物主货路",
-				route.edge.ItemID, route.from.owner, route.to.owner, route.rate)})
+				route.edge.ItemID, route.from.owner, route.to.owner, exact.Float64(route.rate))})
 		return protected
 	}
 	return nil
@@ -165,36 +166,36 @@ func (b *builder) compactSpillPairFits(a, c coproductOverflowPlan) bool {
 		return false
 	}
 	seen := map[*transportRow]bool{}
-	var maximum float64
+	var maximum materialRate
 	for _, route := range b.denseMaterialNetworks.canonical {
 		if route.edge.ItemID != a.item || route.from == nil || route.to == nil || seen[route.from] {
 			continue
 		}
 		switch route.to.owner {
 		case a.receiver, a.donor, c.donor:
-			full := productionItemRate(route.from.info.Capacity.GrossOutputs, a.item)
-			maximum += full * float64(route.from.count) / float64(route.from.info.MachineCount)
+			full := route.from.info.facts.ConfiguredGrossOutputs[a.item]
+			maximum = exact.Add(maximum, exact.MustQuo(exact.Mul(full, exact.Int(int64(route.from.count))), exact.Int(int64(route.from.info.MachineCount))))
 			seen[route.from] = true
 		}
 	}
-	belt := b.logistics.BeltCapacityPerMinute
-	if !finitePositive(maximum) {
+	belt := b.logistics.beltCapacity
+	if !exact.IsPositive(maximum) {
 		return false
 	}
-	if maximum <= belt+1e-6 {
+	if exact.Cmp(maximum, belt) <= 0 {
 		return true
 	}
 	demand, err := configuredRoleInputRate(receiver.info, receiver.recipe, a.item, recipeInputRole)
-	if err != nil || !finitePositive(demand) || maximum-belt >= belt-demand {
+	if err != nil || !exact.IsPositive(demand) || exact.Cmp(exact.Sub(maximum, belt), exact.Sub(belt, demand)) >= 0 {
 		return false
 	}
-	demand = 0
+	demand = exact.Zero()
 	for _, route := range b.denseMaterialNetworks.canonical {
 		if route.to == receiver && route.edge.ItemID == a.item && route.inputRole == recipeInputRole {
-			demand += route.rate
+			demand = exact.Add(demand, route.rate)
 		}
 	}
-	return finitePositive(demand) && demand <= belt+1e-6
+	return exact.IsPositive(demand) && exact.Cmp(demand, belt) <= 0
 }
 
 // verifyCompactDrainTracks 重新检查缩带后的主带及所有实际侧接。主带保有

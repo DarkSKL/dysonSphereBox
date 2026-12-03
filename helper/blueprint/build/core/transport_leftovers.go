@@ -10,6 +10,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // transportLeftoverPositions 职责：在原料入口所在西边界为剩余 lane 分配独立地面出口；使用：直连带路由准备；边界：同物品优先靠近对应入口，无对应物品时靠近最近原料口，所有边界端点至少相隔两格。
@@ -100,7 +101,7 @@ func (b *builder) prepareLeftoverBoundaries(ctx context.Context, inputPositions 
 		}
 		position := positions[index]
 		endpoint := b.make(2000+b.setting.BeltLv, position.x, position.y, position.z)
-		endpoint.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+		endpoint.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		route.end, route.boundary = endpoint, endpoint
 		index++
 	}
@@ -112,7 +113,7 @@ func (b *builder) validateLeftoverBoundaries() error {
 	if b.mode1Deliveries != nil {
 		return b.validateMode1Deliveries()
 	}
-	count, rate := 0, 0.
+	count, rate := 0, exact.Zero()
 	inputs := []*placed{}
 	for _, route := range b.transportRoutes {
 		if route.from == nil && route.boundary != nil {
@@ -143,10 +144,10 @@ func (b *builder) validateLeftoverBoundaries() error {
 			}
 		}
 		count++
-		rate += route.rate
+		rate = exact.Add(rate, route.rate)
 	}
 	if count > 0 {
-		message := fmt.Sprintf("%d 条剩余副产物带（合计 %.3f/min）已沿独立实体路线导至原料接口区；带上保留物品与流量标记，方向为出货。请单独接入回收/储存或其它消费设施，不能把不同物品混入原料带；原料需求和剩余流量账不变", count, rate)
+		message := fmt.Sprintf("%d 条剩余副产物带（合计 %.3f/min）已沿独立实体路线导至原料接口区；带上保留物品与流量标记，方向为出货。请单独接入回收/储存或其它消费设施，不能把不同物品混入原料带；原料需求和剩余流量账不变", count, exact.Float64(rate))
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "leftover-input-boundary", Status: "passed", Message: message})
 		b.warnings = append(b.warnings, message)
 	}

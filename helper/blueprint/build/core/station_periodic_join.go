@@ -9,7 +9,6 @@ import (
 
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/blueprint/build/shared/stationlayout"
-	"DysonSphereBox/helper/quant"
 )
 
 const stationPeriodicJoinedKind = "station-periodic-joined"
@@ -29,7 +28,7 @@ func selectPeriodicJoinScopeWithCutInventory(input *PreparedInput, config contra
 	if input.request.Density != densityStandard || input.RequiresNativeSurface() || !periodicStationRequest(input) || stationPeriodicEligible(input) {
 		return periodicJoinScope{}, false
 	}
-	p := input.request.Plan.Productions
+	p := input.request.productions
 	graph := input.graph
 	if graph == nil {
 		return periodicJoinScope{}, false
@@ -72,7 +71,7 @@ func selectPeriodicJoinScopeWithCutInventory(input *PreparedInput, config contra
 		if len(chosen) < 2 || len(chosen) == len(p) {
 			continue
 		}
-		var productions []quant.Production
+		var productions []productionLine
 		for _, id := range queue {
 			productions = append(productions, p[id])
 		}
@@ -132,12 +131,12 @@ func (b *builder) assembleJoinedPeriodicStation(ctx context.Context, input *Prep
 	if !ok {
 		return periodicUnsupported("可信图中没有可接合的重复子图")
 	}
-	for _, p := range input.request.Plan.Productions {
+	for _, p := range input.request.productions {
 		if p.IncreasePoints != 0 || p.Capacity == nil {
 			return periodicUnsupported("接合组件需要独立的无喷涂带口")
 		}
 	}
-	recycle, err := denseBlackboxHasMachineRecycle(input.request.Plan, input.dataset)
+	recycle, err := denseBlackboxHasMachineRecycle(input.request.productions, input.dataset)
 	if err != nil {
 		return err
 	}
@@ -213,7 +212,7 @@ func (b *builder) assembleJoinedPeriodicStation(ctx context.Context, input *Prep
 
 // assemblePeriodicOrdinaryUnits 使用正规塔行及普通逐机证据，保留完整工况的上游和切面外产线。
 func (b *builder) assemblePeriodicOrdinaryUnits(ctx context.Context, input *PreparedInput, config contract.StationConfig, built map[int]bool) ([]denseSpatialUnit, error) {
-	if len(built) == len(input.request.Plan.Productions) {
+	if len(built) == len(input.request.productions) {
 		return nil, nil
 	}
 	work, err := b.newCandidateBuilder()
@@ -239,7 +238,7 @@ func (b *builder) assemblePeriodicOrdinaryUnits(ctx context.Context, input *Prep
 		zone := &field.Zones[i]
 		zone.Productions = slices.DeleteFunc(zone.Productions, func(p contract.StationProductionPlan) bool { return built[p.Index] })
 	}
-	rows, routes, err := work.assembleDenseStationRows(ctx, prepared, field, config, 40, false)
+	rows, routes, err := work.assembleDenseStationRows(ctx, prepared, input.request.productions, field, config, 40, false)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +255,7 @@ func (b *builder) assemblePeriodicOrdinaryUnits(ctx context.Context, input *Prep
 		for last < len(rows) && ports+len(rows[last].routes) <= 12 {
 			next := rows[last].line.machines[0].owner
 			// 同类单进单出熔炼共享一塔，其余产线各自保留角色和辅助路径。
-			a, c := input.request.Plan.Productions[owner], input.request.Plan.Productions[next]
+			a, c := input.request.productions[owner], input.request.productions[next]
 			if next != owner && (a.MachineType != 1 || c.MachineType != 1 || len(rows[last].routes) != 2) {
 				break
 			}

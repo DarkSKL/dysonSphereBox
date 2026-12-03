@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // transportRow 职责：保存一组机器与其明确物料端口；使用：流量分配和装配；边界：同一量化产线可以拆行但不复制机器。
@@ -25,7 +26,7 @@ type transportRow struct {
 	// quarterTurns 职责：记录局部端口随全场排布的四分之一转；使用：路由入口方向；边界：普通布局为零。
 	quarterTurns int
 	owner, count int
-	info         quant.Production
+	info         productionLine
 	recipe       quant.Recipe
 	line         *line
 	inputs       map[int]*placed
@@ -49,9 +50,9 @@ type transportRow struct {
 type transportRoute struct {
 	// mallPortBand 和 mallGrossRate 来自局部逐机端口规划。最终载荷由真实路线和可信配方独立重算。
 	mallPortBand  [2]uint8
-	mallGrossRate [2]float64
+	mallGrossRate [2]materialRate
 	// residualFeedCapacity 保存多条直递链共用的补量炉原料臂单机毛流。规范边只登记实际计划份额。
-	residualFeedCapacity float64
+	residualFeedCapacity materialRate
 	// stationStackInput 在专用塔口与实际取料端接通时登记，件数和货包数由最终实体复算。
 	stationStackInput bool
 	// localCofeed 的生产和消费机器直接接到同一条同料轨，负载按沿带真实投取顺序计算。
@@ -77,7 +78,7 @@ type transportRoute struct {
 	// foundryTap 保存共料轨和消费后余量的规范成对归属。
 	foundryTap bool
 	edge       quant.FlowEdge
-	rate       float64
+	rate       materialRate
 	paired     bool
 	from, to   *transportRow
 	filters    []*placed
@@ -102,8 +103,8 @@ func (route *transportRoute) transportSource() *placed {
 
 // newLogisticsSummary 职责：创建所有模式共用的诊断口径；使用：规范流图建立后；边界：带等级来自归一化设置而非旧 BeltSpeed。
 func newLogisticsSummary(graph quant.FlowGraph, setting Setting) *LogisticsSummary {
-	capacity, _ := transport.BeltCapacityPerMinute(setting.BeltLv)
-	return &LogisticsSummary{FlowGraphDigest: graph.Digest, BeltLevel: setting.BeltLv, BeltCapacityPerMinute: capacity, Lanes: []TransportLane{}, ExternalPorts: []BoundaryPort{}, Checks: []LogisticsCheck{{RuleID: "flow-conservation", Status: "passed", Message: "按可信量化字段重建期望净供需边，逐物品守恒已通过"}, {RuleID: "machine-rounding", Status: "passed", Message: "保留全部整数机器；规范流边表示期望净流量，设备满负荷能力另列，不把取整余量重复加入守恒边，也未对设备写入降速"}, {RuleID: "game-runtime", Status: "unverified", Message: "离线数值与协议检查不等价于 Unity Physics、地形或游戏内连续运行验收"}}}
+	capacity, _ := transport.BeltCapacityRat(setting.BeltLv)
+	return &LogisticsSummary{FlowGraphDigest: graph.Digest, BeltLevel: setting.BeltLv, beltCapacity: capacity, Lanes: []TransportLane{}, ExternalPorts: []BoundaryPort{}, Checks: []LogisticsCheck{{RuleID: "flow-conservation", Status: "passed", Message: "按可信量化字段重建期望净供需边，逐物品守恒已通过"}, {RuleID: "machine-rounding", Status: "passed", Message: "保留全部整数机器；规范流边表示期望净流量，设备满负荷能力另列，不把取整余量重复加入守恒边，也未对设备写入降速"}, {RuleID: "game-runtime", Status: "unverified", Message: "离线数值与协议检查不等价于 Unity Physics、地形或游戏内连续运行验收"}}}
 }
 
 // planTransportRows 职责：按统一容量拆机器行并把每条供需边分配给实际行；使用：mode 1；边界：保留所有边、循环和副产物，不静默补供或减量。
@@ -118,7 +119,7 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 		if ctx.Err() != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "物料端口规划已取消或超时"}
 		}
-		p := req.Plan.Productions[owner]
+		p := req.productions[owner]
 		if verified == nil {
 			if err := validateProductionCapacity(p, dataset); err != nil {
 				return nil, err
@@ -142,8 +143,8 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("产线 %d 设施与配方不匹配", owner)}
 		}
 		// 取整机器只能提供不低于精确需求的能力；若旧量化快照出现下取整或不一致，生成必须关闭而不能擅改产量。
-		if p.ExactMachineCount > float64(p.MachineCount)+1e-9 {
-			return nil, &blueprint.Error{Code: "GEN_E_PLAN_ROUNDING", Message: fmt.Sprintf("产线 %d 的取整机器数 %d 小于精确需求 %.6f，拒绝生成以避免隐形欠产", owner, p.MachineCount, p.ExactMachineCount)}
+		if exact.Cmp(p.facts.ExactMachineCount, exact.Int(int64(p.MachineCount))) > 0 {
+			return nil, &blueprint.Error{Code: "GEN_E_PLAN_ROUNDING", Message: fmt.Sprintf("产线 %d 的取整机器数 %d 小于精确需求 %.6f，拒绝生成以避免隐形欠产", owner, p.MachineCount, exact.Float64(p.facts.ExactMachineCount))}
 		}
 		if b.setting.UseMixed || len(r.Items)+len(r.Results) > 6 && !labSevenPorts(p, r) || len(r.Results) == 0 {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("配方 %d 需要独立物料带且原料与产物合计至多六种；循环混带端口尚无已验证逐物品过滤拓扑，请取消混带输入或更换模式", r.ID)}
@@ -162,7 +163,7 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			}
 			continue
 		}
-		counts, err := b.connectedCapacityGroups(p, r, dataset.ByID[p.MachineID].Speed, rowDensity, capacityFill)
+		counts, err := b.connectedCapacityGroups(p, r, rowDensity, capacityFill)
 		if err != nil {
 			return nil, err
 		}
@@ -288,9 +289,9 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 	return rows, nil
 }
 
-// validateProductionCapacity 职责：拒绝量化取整后机器总能力不足的陈旧方案；使用：mode1 端口规划前；边界：不修改量化机器数，浮点误差按统一容差处理。
-func validateProductionCapacity(p quant.Production, dataset *quant.Dataset) error {
-	if err := quant.VerifyProductionCapacity(dataset, p); err != nil {
+// validateProductionCapacity 职责：拒绝量化取整后机器总能力不足的陈旧方案；使用：mode1 端口规划前；边界：不修改量化机器数，精确快照逐分数复核。
+func validateProductionCapacity(p productionLine, dataset *quant.Dataset) error {
+	if err := quant.VerifyProductionCapacity(dataset, p.Production); err != nil {
 		return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: err.Error()}
 	}
 	_, err := validateProductionPorts(p, dataset)
@@ -298,12 +299,12 @@ func validateProductionCapacity(p quant.Production, dataset *quant.Dataset) erro
 }
 
 // validateProductionPorts 职责：核对整数台数和有效物料端点；使用：能力重算通过后的同版本生产事实；边界：直接调用者须先独立核对原型配置。
-func validateProductionPorts(p quant.Production, dataset *quant.Dataset) (quant.Recipe, error) {
+func validateProductionPorts(p productionLine, dataset *quant.Dataset) (quant.Recipe, error) {
 	if _, ok := dataset.RecipeByID[p.RecipeID]; !ok || p.MachineCount <= 0 {
 		return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("产线配方 %d 或机器数量无效", p.RecipeID)}
 	}
-	if float64(p.MachineCount)+1e-8 < p.ExactMachineCount {
-		return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_MACHINE_CAPACITY", Message: fmt.Sprintf("配方 %d 取整机器 %d 少于精确需求 %.6f，拒绝欠能力蓝图", p.RecipeID, p.MachineCount, p.ExactMachineCount)}
+	if exact.Cmp(exact.Int(int64(p.MachineCount)), p.facts.ExactMachineCount) < 0 {
+		return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_MACHINE_CAPACITY", Message: fmt.Sprintf("配方 %d 取整机器 %d 少于精确需求 %.6f，拒绝欠能力蓝图", p.RecipeID, p.MachineCount, exact.Float64(p.facts.ExactMachineCount))}
 	}
 	r, err := datasetRecipeForProduction(dataset, p)
 	if err != nil {
@@ -321,12 +322,12 @@ func validateProductionPorts(p quant.Production, dataset *quant.Dataset) (quant.
 		outputIDs[id] = true
 	}
 	for _, flow := range p.Inputs {
-		if !inputIDs[flow.ItemID] || !finitePositive(flow.RatePerMinute) {
+		if !inputIDs[flow.ItemID] || !exact.IsPositive(itemAmount(flow)) {
 			return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的原料流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
 		}
 	}
 	for _, flow := range p.Outputs {
-		if !outputIDs[flow.ItemID] || !finitePositive(flow.RatePerMinute) {
+		if !outputIDs[flow.ItemID] || !exact.IsPositive(itemAmount(flow)) {
 			return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的产物流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
 		}
 	}
@@ -337,15 +338,15 @@ func validateProductionPorts(p quant.Production, dataset *quant.Dataset) (quant.
 func finitePositive(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // transportAllocationError 职责：为端口分配失败补充物料和边信息；使用：流量规划失败；边界：不得返回已装配的局部结果。
-func transportAllocationError(edge quant.FlowEdge, rate float64, reason string) error {
-	return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("物品 %d、边 %s、%.6f/min：%s", edge.ItemID, edge.ID, rate, reason)}
+func transportAllocationError(edge quant.FlowEdge, rate materialRate, reason string) error {
+	return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("物品 %d、边 %s、%s/min：%s", edge.ItemID, edge.ID, exact.CanonicalKey(rate), reason)}
 }
 
-// inserterCapacityPerMinute 职责：提供已核对普通分拣器的单臂保守吞吐；使用：端口与过滤分支；边界：白爪仅取蓝爪已知下界，不假定未知集装科技。
-func inserterCapacityPerMinute(level, reach int) float64 {
-	capacity, err := transport.InserterCapacityPerMinute(level, reach)
+// inserterCapacityPerMinute 职责：提供已核对普通分拣器的单臂保守吞吐；使用：端口与过滤分支；边界：按已验证等级、跨度和原版 tick 核算，未知档位容量为零。
+func inserterCapacityPerMinute(level, reach int) materialRate {
+	capacity, err := transport.InserterCapacityRat(level, reach)
 	if err != nil {
-		return 0
+		return exact.Zero()
 	}
 	return capacity
 }

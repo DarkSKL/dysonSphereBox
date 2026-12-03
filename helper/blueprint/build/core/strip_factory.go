@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 const stripFactoryKind = "production-stations-crystal-strips"
@@ -35,15 +36,15 @@ func planStripFactory(input *PreparedInput) (stripCasimirPlan, int, bool) {
 	}
 	if r.Mode != 4 || !stationGroundModuleZone(input) || s.UseMixed || s.EnableFlowMonitor || s.EnableIntermediateBuffer ||
 		!s.NeedCoaterNet || s.BeltLv != 3 || s.InserterLv != 4 || s.StationInputPilerLevel > 1 || s.SmelterOtherSpace != 0 || s.WorkbenchOtherSpace != 0 ||
-		len(r.Plan.Targets) != 1 || len(r.Plan.Productions) != 4 || len(r.Plan.Leftovers) != 0 || r.Plan.Targets[0].ItemID != 1126 {
+		len(r.Plan.Targets) != 1 || len(r.productions) != 4 || len(r.Plan.Leftovers) != 0 || r.Plan.Targets[0].ItemID != 1126 {
 		return p, 0, false
 	}
 	n := r.Plan.MachineCount / 36
-	if n < 2 || n%2 != 0 || n > 20 || r.Plan.MachineCount != 36*n || math.Abs(r.Plan.Targets[0].RatePerMinute-225*float64(n)) > 1e-6 {
+	if n < 2 || n%2 != 0 || n > 20 || r.Plan.MachineCount != 36*n || !exact.Equal(targetAmount(r.Plan.Targets[0]), exact.Mul(exact.Int(225), exact.Int(int64(n)))) {
 		return p, 0, false
 	}
-	for i, stage := range r.Plan.Productions {
-		if stage.Capacity == nil || stage.IncreasePoints != 4 || productionSprayItem(stage) != 1143 || math.Abs(stage.ExactMachineCount-float64(stage.MachineCount)) > 1e-6 {
+	for i, stage := range r.productions {
+		if stage.Capacity == nil || stage.IncreasePoints != 4 || productionSprayItem(stage) != 1143 || !exact.Equal(stage.facts.ExactMachineCount, exact.Int(int64(stage.MachineCount))) {
 			return p, 0, false
 		}
 		rowLimit := s.productionRowLimit(stage.MachineType)
@@ -80,7 +81,7 @@ func planStripFactory(input *PreparedInput) (stripCasimirPlan, int, bool) {
 
 type stripWire struct {
 	from, to stripPort
-	rate     float64
+	rate     materialRate
 }
 type stripCell struct {
 	body     []*placed
@@ -113,7 +114,7 @@ func stripUnitContour(b *builder, ctx context.Context, u stripUnit) (packingCont
 }
 
 // buildStripPriority 将化工联产氢接到明确的优先口。另一个输入带专门接星际塔的新氢。
-func (b *builder) buildStripPriority(owner int, local, demand float64) (stripUnit, error) {
+func (b *builder) buildStripPriority(owner int, local, demand materialRate) (stripUnit, error) {
 	first := len(b.all)
 	b.owner = owner
 	g := b.recycleGate(0, 0, 3, 1120)
@@ -122,9 +123,9 @@ func (b *builder) buildStripPriority(owner int, local, demand float64) (stripUni
 	for _, slot := range []struct {
 		s    int8
 		in   bool
-		rate float64
-	}{{3, true, local}, {2, true, demand - local}, {1, false, demand}} {
-		if !finitePositive(slot.rate) || slot.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		rate materialRate
+	}{{3, true, local}, {2, true, exact.Sub(demand, local)}, {1, false, demand}} {
+		if !exact.IsPositive(slot.rate) || exact.Cmp(slot.rate, b.logistics.beltCapacity) > 0 {
 			return stripUnit{}, stripFactoryError("氢优先门的单件份额超出带宽")
 		}
 		nodes, err := b.buildRecyclePort(g, slot.s, slot.in)

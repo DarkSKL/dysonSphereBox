@@ -54,7 +54,7 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 	probe := &builder{setting: b.setting, policy: b.policy, generationCtx: ctx}
 	streetSupported := false
 	for index, recipe := range recipes {
-		streetSupported = streetSupported || probe.denseStationStreetEligible(req.Plan.Productions[index], recipe)
+		streetSupported = streetSupported || probe.denseStationStreetEligible(req.productions[index], recipe)
 	}
 	spec.Street = spec.Street && streetSupported
 	if spec.MaterialOrder {
@@ -87,9 +87,9 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 // stationCandidateSpecs 职责：规范化布局意图并保留首个完整有效规格；使用：普通与密铺候选枚举；边界：请求内配方只解析一次，不能按机器数、面积或诊断文字合并不同策略。
 func (b *builder) stationCandidateSpecs(ctx context.Context, req Request, dataset *quant.Dataset, scope string, plans []stationCandidatePlan) ([]StationCandidateSpec, error) {
 	normalized, inactive := b.normalizeStationPlans(ctx, req, plans)
-	recipes := make([]quant.Recipe, len(req.Plan.Productions))
+	recipes := make([]quant.Recipe, len(req.productions))
 	recycle := false
-	for index, production := range req.Plan.Productions {
+	for index, production := range req.productions {
 		recipe, err := datasetRecipeForProduction(dataset, production)
 		if err != nil {
 			return nil, err

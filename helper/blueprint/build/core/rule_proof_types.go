@@ -4,10 +4,11 @@ package build
 // 使用：纯核心单规则入口及外部独立工具登记；边界：不依赖工作流、YAML或反射，未知或遗漏规则不能获得最终批准。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"context"
 	"fmt"
 	"unsafe"
+
+	"DysonSphereBox/helper/blueprint"
 )
 
 // RuleKind 职责：标识一个真实规则或度量职责；使用：独立工具登记；边界：不作为可关闭硬约束的策略参数。
@@ -291,7 +292,11 @@ func (proof RuleProof) Logistics() *LogisticsSummary {
 		return nil
 	}
 	c := newFinalizationCloner()
-	return copyFinalizationPointer(c, proof.data.logistics.summary, c.buildLogisticsSummary)
+	summary := copyFinalizationPointer(c, proof.data.logistics.summary, c.buildLogisticsSummary)
+	if err := transferLogistics(summary, false); err != nil {
+		return nil
+	}
+	return summary
 }
 
 // Metrics 职责：按值返回已存在指标；使用：独立度量证明；边界：没有度量输出时返回零，不冒充可编码批准。

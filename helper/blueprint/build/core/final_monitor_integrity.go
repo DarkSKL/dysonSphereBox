@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // validateFinalMonitorIntegrity 职责：拒绝缺失监测器、错误宿主/朝向、物料串带和未请求的过滤或阈值配置；使用：物料守恒及最终记录完成之后；边界：不补建实体，零需求不制造监测要求。
@@ -83,7 +84,7 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 	type requirement struct {
 		hosts []*placed
 		item  int
-		rate  float64
+		rate  materialRate
 		label string
 	}
 	requirements := []requirement{}
@@ -107,7 +108,7 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 		if err != nil {
 			return err
 		}
-		share := float64(len(l.machines)) / float64(l.info.MachineCount)
+		share := exact.Frac(int64(len(l.machines)), int64(l.info.MachineCount))
 		for direction, rows := range [][][]*placed{l.inputs, l.outputRows()} {
 			ids, rates, purpose := l.recipe.Items, flows.inputs, "原料"
 			if direction == 1 {
@@ -117,11 +118,11 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 				if i >= len(ids) || i >= len(rates) {
 					return fail("最终机器监测的物料轨道与配方不一致")
 				}
-				rate := rates[i] * share
-				if rate <= 0 {
+				rate := exact.Mul(rates[i], share)
+				if exact.Sign(rate) <= 0 {
 					continue
 				}
-				if !finitePositive(rate) {
+				if !exact.IsPositive(rate) {
 					return fail("最终机器监测缺少有限物料速率")
 				}
 				mark(row, ids[i])
@@ -143,7 +144,7 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 			}
 		}
 		for _, route := range routes {
-			if route == nil || route.edge.FlowKind != "external-input" || route.rate <= 0 {
+			if route == nil || route.edge.FlowKind != "external-input" || exact.Sign(route.rate) <= 0 {
 				continue
 			}
 			hosts, err := boundaryFlowMonitorHosts(ctx, route, present, incoming, items)
@@ -182,7 +183,7 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 			}
 		}
 		if !found {
-			return fail(fmt.Sprintf("%s物品%d（计划%.6f/min）缺少存活且绑定正确物料宿主的流速监测器", demand.label, demand.item, demand.rate))
+			return fail(fmt.Sprintf("%s物品%d（计划%.6f/min）缺少存活且绑定正确物料宿主的流速监测器", demand.label, demand.item, exact.Float64(demand.rate)))
 		}
 	}
 	if b.logistics != nil && len(requirements) > 0 {

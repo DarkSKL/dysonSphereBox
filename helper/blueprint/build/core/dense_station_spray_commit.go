@@ -6,9 +6,9 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // commitDenseStationSprayNetwork 职责：沿实际输出指针展开每行供剂的源到入口路径；使用：共享原料网络与附件提交之后；边界：只更新本网络的原始份额对象。
@@ -138,7 +138,7 @@ func (b *builder) validateDenseStationSprayNetwork(ctx context.Context) error {
 				return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "供剂串供链出现未声明的额外喂料"}
 			}
 		}
-		rate, maximum := 0., 0.
+		rate, maximum := exact.Zero(), exact.Zero()
 		for _, member := range group.members {
 			for _, route := range member.doseRoutes() {
 				row := route.to
@@ -146,8 +146,8 @@ func (b *builder) validateDenseStationSprayNetwork(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				maximum += full * float64(len(row.line.machines)) / float64(row.info.MachineCount)
-				rate += route.rate
+				maximum = exact.Add(maximum, exact.MustQuo(exact.Mul(full, exact.Int(int64(len(row.line.machines)))), exact.Int(int64(row.info.MachineCount))))
+				rate = exact.Add(rate, route.rate)
 				end, exists := positions[member.entry]
 				if !exists || route.inputRole != sprayInputRole || route.from != nil || route.start != group.physical.start || route.end != member.entry || route.boundary != group.physical.boundary || len(route.path) != end+1 {
 					return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "最终供剂份额没有保留实际行入口和唯一源路径"}
@@ -159,7 +159,7 @@ func (b *builder) validateDenseStationSprayNetwork(ctx context.Context) error {
 				}
 			}
 		}
-		if math.Abs(rate-group.physical.rate) > 1e-6 || math.Abs(maximum-group.maximum) > 1e-6 || maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.Equal(rate, group.physical.rate) || !exact.Equal(maximum, group.maximum) || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "串供剂的计划份额或配置毛流超过已验证物理单带能力"}
 		}
 	}

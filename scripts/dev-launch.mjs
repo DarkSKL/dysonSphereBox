@@ -20,9 +20,13 @@ import {
   discoverBackendDirs,
   isWatchableTopLevelDir,
 } from './go-binding-surface.mjs';
+import {
+  cleanupViteLockForPid,
+  pruneStaleViteDevLocks,
+} from '../frontend/tools/vite-lock.mjs';
 
 // 文件职责：统一编排全自动热重载开发服务器——t=0 并行预热 Vite、按绑定接口面指纹按需热生成 frontend/wailsjs/go、直接构建与原子热重启桌面端，彻底绕过 wails dev 启动 watcher 扫描 node_modules 耗时过长的问题。
-// 使用：由 scripts/dev.bat 调用，支持 --bindings、-skipbindings、-nogorebuild、-devserver、-loglevel、-tags、-appargs、-browser、-debug、-f、-race。
+// 使用：由 scripts/dev.bat 调用，支持 --bindings、-skipbindings、-nogorebuild、-devserver、-loglevel、-tags、-appargs、-browser、-debug、-f、-race、--bypass-lock。
 // 边界：不替代 go mod tidy；增删 go.mod 第三方依赖后请先手动执行一次 go mod tidy；生产打包仍走 wails build / npm run build。
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,6 +58,7 @@ function parseCliOptions(argv) {
     debugSymbols: false,
     forceGoBuild: false,
     raceDetector: false,
+    bypassViteLock: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -72,6 +77,8 @@ function parseCliOptions(argv) {
       opts.forceGoBuild = true;
     } else if (arg === '-race' || arg === '--race') {
       opts.raceDetector = true;
+    } else if (arg === '--bypass-lock' || arg === '-bypass-lock') {
+      opts.bypassViteLock = true;
     } else if (arg === '-devserver' || arg === '--devserver') {
       opts.devServer = argv[++i] ?? '';
     } else if (arg.startsWith('-devserver=') || arg.startsWith('--devserver=')) {
@@ -476,6 +483,18 @@ const wailsConfig = readWailsConfig();
 
 ensureFrontendDeps();
 
+const viteLockCheck = await pruneStaleViteDevLocks(FRONTEND_DIR);
+if (viteLockCheck.removedFiles.length > 0) {
+  console.log(`[dev] 已自动清理 ${viteLockCheck.removedFiles.length} 个失效的 Vite 锁文件（上次异常或强制退出残留）。`);
+}
+if (viteLockCheck.activeLocks.length > 0 && !cliOpts.bypassViteLock) {
+  const firstLock = viteLockCheck.activeLocks[0];
+  const addrText = firstLock.url ? `，${firstLock.url}` : '';
+  console.error(`[dev] 检测到当前项目已有运行中的 Vite 开发服务器（PID ${firstLock.pid}${addrText}）。`);
+  console.error('[dev] 请先关闭原有开发终端后重试；若确认需要强制并发启动，请附加 --bypass-lock 参数。');
+  process.exit(1);
+}
+
 const rawOutputName = (typeof wailsConfig?.outputfilename === 'string' && wailsConfig.outputfilename
   ? wailsConfig.outputfilename
   : 'DysonSphereBox'
@@ -519,7 +538,11 @@ let stopBackendWatcher = () => {};
 
 // 1. t=0 启动 Vite（与 bindings 生成、Go 开发版编译完全三路并行）
 let viteExited = false;
-const viteChild = spawn(process.execPath, [VITE_BIN, '--port', String(vitePort), '--strictPort'], {
+const viteArgs = [VITE_BIN, '--port', String(vitePort), '--strictPort'];
+if (cliOpts.bypassViteLock) {
+  viteArgs.push('--bypass-lock');
+}
+const viteChild = spawn(process.execPath, viteArgs, {
   cwd: FRONTEND_DIR,
   stdio: 'inherit',
 });
@@ -561,8 +584,11 @@ const [bindingsInitRes, devBuildInitRes, viteReadyRes] = await Promise.all([
 
 if (bindingsInitRes.code !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited) {
   cleanupNextBinary();
+  const vitePid = viteChild.pid;
   killProcessTreeSync(viteChild);
+  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
   await stopProcessTree(viteChild);
+  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
   process.exit(1);
 }
 
@@ -582,9 +608,12 @@ async function shutdownAll(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   stopBackendWatcher();
+  const vitePid = viteChild.pid;
   killProcessTreeSync(appChild);
   killProcessTreeSync(viteChild);
+  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
   await Promise.all([stopProcessTree(appChild), stopProcessTree(viteChild)]);
+  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
   cleanupNextBinary();
   process.exit(exitCode);
 }

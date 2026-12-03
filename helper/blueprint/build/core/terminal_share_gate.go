@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // terminalShareGate 保存实际外口和局部实体。outlets 的次序为 3、5、6。
@@ -98,17 +99,17 @@ func (b *builder) bridgeTerminalShare(from, to *placed, bends ...vector) []*plac
 }
 
 // validateTerminalShareGate 使用完整存活实体集复查三门、回带、合流和额定新料的根带容量。
-func (b *builder) validateTerminalShareGate(g *terminalShareGate, alive map[*placed]bool, configured float64) error {
+func (b *builder) validateTerminalShareGate(g *terminalShareGate, alive map[*placed]bool, configured materialRate) error {
 	fail := func(reason string) error {
 		return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "3:5:6 实物分流无效：" + reason}
 	}
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return err
 	}
-	if !finitePositive(configured) || configured > capacity*7/9+1e-6 {
+	if !exact.IsPositive(configured) || exact.Cmp(configured, exact.MustQuo(exact.Mul(capacity, exact.Int(7)), exact.Int(9))) > 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY",
-			Message: fmt.Sprintf("3:5:6 新供给 %.3f/min 的根带需求是 9/7 倍，超过单件带 %.3f/min", configured, capacity)}
+			Message: fmt.Sprintf("3:5:6 新供给 %.3f/min 的根带需求是 9/7 倍，超过单件带 %.3f/min", exact.Float64(configured), exact.Float64(capacity))}
 	}
 	if g == nil || len(g.inlet) == 0 {
 		return fail("缺少实际入口")
@@ -248,8 +249,8 @@ func (b *builder) validateTerminalShareGate(g *terminalShareGate, alive map[*pla
 		if node.output != g.inlet[0] || !surfaceIsBelt(node.record.ItemID) || node.record.OutputToSlot != 1 || external != 0 {
 			return fail("只有入口首带可接独占外供尾带")
 		}
-		feedCapacity, feedErr := transport.BeltCapacityPerMinute(int(node.record.ItemID) - 2000)
-		if feedErr != nil || configured > feedCapacity+1e-6 {
+		feedCapacity, feedErr := transport.BeltCapacityRat(int(node.record.ItemID) - 2000)
+		if feedErr != nil || exact.Cmp(configured, feedCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "3:5:6 外供尾带无法承载配置新料"}
 		}
 		external++

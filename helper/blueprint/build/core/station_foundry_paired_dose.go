@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 const foundryPairedDoseTracks = 28
@@ -177,7 +179,7 @@ func (b *builder) orderPairedFoundryDose(ctx context.Context) error {
 			members := blocks[stop]
 			reordered = append(reordered, members...)
 			for _, member := range members {
-				remaining -= member.maximum
+				remaining = exact.Sub(remaining, member.maximum)
 			}
 			if i+1 == len(order) {
 				continue

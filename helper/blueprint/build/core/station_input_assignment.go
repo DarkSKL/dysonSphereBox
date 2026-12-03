@@ -165,7 +165,7 @@ func (b *builder) assignStationInputPorts(ctx context.Context) error {
 			link, port := &b.stationLinks[indices[i]], bundles[j]
 			link.head, link.belt, link.path, link.slot = port.head, port.belt, port.path, port.slot
 			routes[i].start, routes[i].path = link.head, []*placed{link.head}
-			link.head.record.Parameters = []int32{int32(link.item), int32(math.Ceil(link.rate))}
+			link.head.record.Parameters = []int32{int32(link.item), beltRateLabel(link.rate)}
 			link.belt.record.Parameters = []int32{int32(link.item), 0}
 			tower.record.Parameters[192+link.slot*4] = 1
 			tower.record.Parameters[193+link.slot*4] = int32(stocks[i] + 1)

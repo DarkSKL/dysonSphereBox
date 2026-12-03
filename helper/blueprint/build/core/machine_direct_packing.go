@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 type machineDirectPackingKey struct{}
@@ -21,7 +22,7 @@ type machineDirectCompactSearch struct {
 // machineDirectPacking 保存一次候选的箱位及原料接驳偏好，值随装配上下文传递。
 type machineDirectPacking struct {
 	collection [3]int
-	seams machineDirectSeamOffsets
+	seams      machineDirectSeamOffsets
 	envelope   [4]int
 	// collectionStaticChecked 记录当前机器姿态和固定箱位的静态盒已核验；仅供本次局部端口试排使用。
 	collectionStaticChecked bool
@@ -74,7 +75,7 @@ func (b *builder) finishMachineDirectPacking(ctx context.Context, req Request) e
 			b.all[i].record.Parameters = []int32{span}
 		}
 	}
-	_, err = b.checkMachineDirectRoutes(req.Plan.Productions)
+	_, err = b.checkMachineDirectRoutes(req.productions)
 	return err
 }
 
@@ -121,7 +122,7 @@ func (p machineDirectCompactSearch) railMiss(layout machineDirectLayout, prototy
 					cross, direction, axis = int(math.Round(point.x)), x, 1
 				}
 				for reach := 1; reach <= 3; reach++ {
-					if inserterCapacityPerMinute(setting.InserterLv, reach)+1e-6 < terminal.rate {
+					if exact.Cmp(inserterCapacityPerMinute(setting.InserterLv, reach), terminal.rate) < 0 {
 						break
 					}
 					at := cross + reach*direction + radius
@@ -163,7 +164,7 @@ func machineDirectBodyArea(layout machineDirectLayout, prototypes []machineDirec
 	return int(math.Ceil((high[0]-low[0])/planarGridLength)+1) * int(math.Ceil((high[1]-low[1])/planarGridLength)+1)
 }
 
-func machineDirectPackingRailGroups(f machineDirectFacts, routes []*transportRoute, chosen map[*transportRoute]bool, capacity float64) []machineDirectRailGroup {
+func machineDirectPackingRailGroups(f machineDirectFacts, routes []*transportRoute, chosen map[*transportRoute]bool, capacity materialRate) []machineDirectRailGroup {
 	var terminals []machineDirectTerminal
 	belts := map[*transportRoute][]*transportRoute{}
 	followers := map[*transportRoute]bool{}
@@ -183,7 +184,7 @@ func machineDirectPackingRailGroups(f machineDirectFacts, routes []*transportRou
 		if route.from != nil && !followers[route] {
 			rate := route.rate
 			if len(belts[route]) > 1 {
-				rate = productionItemRate(route.from.info.Capacity.GrossOutputs, route.edge.ItemID)
+				rate = route.from.info.facts.ConfiguredGrossOutputs[route.edge.ItemID]
 			}
 			terminals = append(terminals, machineDirectTerminal{route, f.names[route.from], true, rate})
 		}
@@ -227,7 +228,7 @@ func (b *builder) machineDirectPackedSeeds(ctx context.Context, facts machineDir
 	for _, wire := range wires {
 		assigned[wire.route] = true
 	}
-	search := machineDirectCompactSearch{span: span, groups: machineDirectPackingRailGroups(facts, b.transportRoutes, assigned, b.logistics.BeltCapacityPerMinute)}
+	search := machineDirectCompactSearch{span: span, groups: machineDirectPackingRailGroups(facts, b.transportRoutes, assigned, b.logistics.beltCapacity)}
 	slots := newMachineDirectSlotMemo(len(physical))
 	layouts := searchMachineDirectLayoutsWithSlots(context.WithValue(ctx, machineDirectCompactSearchKey{}, search), prototypes, physical, b.setting, slots)
 	search.rowPitch = pitch
@@ -273,7 +274,7 @@ func (b *builder) machineDirectPackedSeeds(ctx context.Context, facts machineDir
 		}
 		tracks := 0
 		fit := machineDirectPacking{collection: spec.Collection, envelope: spec.Envelope}
-		for _, group := range machineDirectPackingRailGroups(facts, b.transportRoutes, matched, b.logistics.BeltCapacityPerMinute) {
+		for _, group := range machineDirectPackingRailGroups(facts, b.transportRoutes, matched, b.logistics.beltCapacity) {
 			if len(work.machineDirectRailChoices(ctx, facts, layout, group, fit)) > 0 {
 				tracks++
 			}

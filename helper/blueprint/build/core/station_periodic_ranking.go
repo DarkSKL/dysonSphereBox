@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicRankedPacking struct {
@@ -71,11 +72,11 @@ func (b *builder) rankPeriodicPacking(work *builder, tower vector, nets []*perio
 			}
 			kindByItem[item] = bound
 			items[item] = true
-			rate := 0.
+			rate := exact.Zero()
 			for _, route := range net.routes {
-				rate += route.rate
+				rate = exact.Add(rate, route.rate)
 			}
-			if rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+			if exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 				return 0, false
 			}
 			side := 1

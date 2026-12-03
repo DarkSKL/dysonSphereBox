@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseOrderedMaterialTrack 职责：将独立物料轨按实际output排序；使用：获得进出端与方向；边界：断链、分叉、重复或环路一律拒绝。
@@ -142,9 +143,9 @@ func (b *builder) prepareDenseMaterialNetworkGeometry(ctx context.Context, units
 			b.owner = owner
 			group.supplyHead = group.intake[0]
 			proxy := &transportRow{owner: -1, inputs: map[int]*placed{group.item: group.supplyHead}}
-			rate := 0.
+			rate := exact.Zero()
 			for _, part := range group.planned {
-				rate += part
+				rate = exact.Add(rate, part)
 			}
 			group.intakeRoute = &transportRoute{edge: quant.FlowEdge{ID: fmt.Sprintf("material-intake:%d", group.id), ItemID: group.item, FlowKind: "internal"}, rate: rate, from: proxy, to: group.rows[0], start: group.intake[3], end: group.entries[0], path: []*placed{group.intake[3]}}
 			plan.joins = append(plan.joins, group.intakeRoute)
@@ -154,9 +155,9 @@ func (b *builder) prepareDenseMaterialNetworkGeometry(ctx context.Context, units
 			units = append(units, denseSpatialUnit{entities: group.intake, ports: []denseStreetPort{{item: group.item, input: true, head: group.intake[0], inner: group.intake[1]}, {item: group.item, head: group.intake[3], inner: group.intake[2]}}})
 		}
 		for i := 0; i+1 < len(group.rows); i++ {
-			rate := 0.
+			rate := exact.Zero()
 			for _, part := range group.planned[i+1:] {
-				rate += part
+				rate = exact.Add(rate, part)
 			}
 			join := &transportRoute{edge: quant.FlowEdge{ID: fmt.Sprintf("material-chain:%d:%d", group.id, i), ItemID: group.item, FlowKind: "internal"}, rate: rate, from: group.rows[i], to: group.rows[i+1], start: group.exits[i], end: group.entries[i+1], path: []*placed{group.exits[i]}}
 			group.joins = append(group.joins, join)

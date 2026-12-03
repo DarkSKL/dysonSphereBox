@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import type {build, quant} from '../../../../wailsjs/go/models'
+import {formatExactDecimalDisplay, formatExactPercentDisplay, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
 import ItemIcon from './item-icon.vue'
 
 // =============== 后端物流诊断 ===============
@@ -39,6 +40,11 @@ const nodeLabel = (id: string): string => {
   return node ? `${kindLabels[node.kind] ?? node.kind} · ${props.itemName(node.itemId)}${node.kind === 'production' ? ` #${node.productionIndex + 1}` : ''}` : id
 }
 const percent = (ratio: number): string => `${props.format(ratio * 100)}%`
+// 优先展示后端无损精确字段，旧蓝图缺少精确字段时回退到浮点格式化。
+const exactRate = (exactVal: quant.ExactNumber | undefined, fallback: number): string =>
+  exactVal ? formatExactDecimalDisplay(exactVal, fallback, 4) : props.format(fallback)
+const exactPercent = (exactVal: quant.ExactNumber | undefined, fallback: number): string =>
+  exactVal ? formatExactPercentDisplay(exactVal, fallback, 2) : percent(fallback)
 const beltLabel = computed(() => ['兼容默认', 'Mk.I', 'Mk.II', 'Mk.III'][props.summary.beltLevel] ?? `等级 ${props.summary.beltLevel}`)
 const coordinateLabel = computed(() => props.audit?.coordinateSpace === 'planet-surface' ? '行星表面' : props.audit?.coordinateSpace === 'equatorial-tangent' ? '赤道切平面' : props.audit?.coordinateSpace || '未提供')
 </script>
@@ -53,7 +59,7 @@ const coordinateLabel = computed(() => props.audit?.coordinateSpace === 'planet-
     <header><h3>物流诊断</h3><span class="belt-level type-display">{{ beltLabel }}</span><span v-if="stale" class="stale">上次结果</span></header>
     <p v-if="stale" class="hint is-warning">下列入口与线路属于上一次成功结果，不代表最近一次请求已通过。</p>
     <div class="summary-grid">
-      <div><span>单带容量</span><strong class="type-display">{{ format(summary.beltCapacityPerMinute) }}<small>/min</small></strong></div>
+      <div><span>单带容量</span><strong class="type-display" :title="formatExactTooltip(summary.beltCapacityPerMinuteExact)">{{ exactRate(summary.beltCapacityPerMinuteExact, summary.beltCapacityPerMinute) }}<small>/min</small></strong></div>
       <div><span>自动线路</span><strong class="type-display">{{ format(metrics.laneCount) }}<small>路</small></strong></div>
       <div><span>外部入口</span><strong class="type-display">{{ format(metrics.externalInputCount) }}<small>个</small></strong></div>
       <div><span>边界接口</span><strong class="type-display">{{ format(ports.length) }}<small>个</small></strong></div>
@@ -96,9 +102,9 @@ const coordinateLabel = computed(() => props.audit?.coordinateSpace === 'planet-
         <p class="hint">期望毛流 / 配置满负荷毛流；机器带图标数字取配置值向上取整，仅影响显示。拆行后按实际机器数分配；满负荷需要持续供料、电力和畅通出货，不是实测产量。</p>
         <ol class="route-list">
           <li v-for="annotation in rateAnnotations.slice(0, visibleRates)" :key="annotation.buildingIndex">
-            <div class="item-line"><ItemIcon :name="itemName(annotation.itemId)" :size="16" /><strong>{{ itemName(annotation.itemId) }}</strong><span class="type-display">{{ format(annotation.plannedRatePerMinute) }} / {{ format(annotation.configuredRatePerMinute) }} /min</span></div>
+            <div class="item-line"><ItemIcon :name="itemName(annotation.itemId)" :size="16" /><strong>{{ itemName(annotation.itemId) }}</strong><span class="type-display" :title="`${formatExactTooltip(annotation.plannedRatePerMinuteExact)} / ${formatExactTooltip(annotation.configuredRatePerMinuteExact)}`">{{ exactRate(annotation.plannedRatePerMinuteExact, annotation.plannedRatePerMinute) }} / {{ exactRate(annotation.configuredRatePerMinuteExact, annotation.configuredRatePerMinute) }} /min</span></div>
             <div class="route-meta"><span>产线 #{{ annotation.productionIndex + 1 }} · {{ annotation.machineCount }} 台 · {{ annotation.direction === 'input' ? '机器输入' : '机器输出' }}</span><button type="button" :disabled="stale" :aria-label="`定位${itemName(annotation.itemId)}机器带，建筑 ${annotation.buildingIndex}`" @click="emit('select', annotation.buildingIndex)">建筑 #{{ annotation.buildingIndex }}</button></div>
-            <p class="hint">期望净流 {{ format(annotation.plannedNetRatePerMinute) }}/min · 蓝图数字 {{ annotation.displayedRatePerMinute }}</p>
+            <p class="hint" :title="formatExactTooltip(annotation.plannedNetRatePerMinuteExact)">期望净流 {{ exactRate(annotation.plannedNetRatePerMinuteExact, annotation.plannedNetRatePerMinute) }}/min · 蓝图数字 {{ annotation.displayedRatePerMinute }}</p>
           </li>
         </ol>
         <n-button v-if="rateAnnotations.length > visibleRates" size="tiny" block secondary @click="visibleRates += 40">再显示 {{ Math.min(40, rateAnnotations.length - visibleRates) }} 处标注</n-button>
@@ -108,7 +114,7 @@ const coordinateLabel = computed(() => props.audit?.coordinateSpace === 'planet-
         <p class="hint">输入连接蓝图外供给，目标与副产物出口连接蓝图外接收端；坐标为所标 Area 的局部网格，不同 Area 的坐标不能直接计算距离。</p>
         <ol class="route-list">
           <li v-for="(port, index) in ports.slice(0, visiblePorts)" :key="`${port.edgeId}-${port.buildingIndex}-${index}`">
-            <div class="item-line"><ItemIcon :name="itemName(port.itemId)" :size="16" /><strong>{{ itemName(port.itemId) }}</strong><span class="type-display">{{ format(port.ratePerMinute) }}/min</span></div>
+            <div class="item-line"><ItemIcon :name="itemName(port.itemId)" :size="16" /><strong>{{ itemName(port.itemId) }}</strong><span class="type-display" :title="formatExactTooltip(port.ratePerMinuteExact)">{{ exactRate(port.ratePerMinuteExact, port.ratePerMinute) }}/min</span></div>
             <div class="route-meta"><span>{{ port.kind === 'leftover' && leftoversAtInputBoundary ? '副产物回收（原料侧）' : flowLabels[port.kind] ?? port.kind }}</span><button type="button" :disabled="stale" :aria-label="`定位${itemName(port.itemId)}接口，建筑 ${port.buildingIndex}`" @click="emit('select', port.buildingIndex)">建筑 #{{ port.buildingIndex }}</button></div>
             <code class="coordinate">Area {{ port.areaIndex }} · ({{ format(port.x) }}, {{ format(port.y) }}, {{ format(port.z) }})</code>
           </li>
@@ -119,10 +125,10 @@ const coordinateLabel = computed(() => props.audit?.coordinateSpace === 'planet-
       <n-collapse-item name="lanes" :title="`线路分配 · ${lanes.length} 路`">
         <ol class="route-list">
           <li v-for="(lane, index) in lanes.slice(0, visibleLanes)" :key="`${lane.edgeId}-${index}`">
-            <div class="item-line"><ItemIcon :name="itemName(lane.itemId)" :size="16" /><strong>{{ itemName(lane.itemId) }}</strong><span class="type-display">{{ format(lane.ratePerMinute) }}/min</span></div>
+            <div class="item-line"><ItemIcon :name="itemName(lane.itemId)" :size="16" /><strong>{{ itemName(lane.itemId) }}</strong><span class="type-display" :title="formatExactTooltip(lane.ratePerMinuteExact)">{{ exactRate(lane.ratePerMinuteExact, lane.ratePerMinute) }}/min</span></div>
             <p class="route-ends">{{ nodeLabel(lane.sourceNodeId) }} → {{ nodeLabel(lane.targetNodeId) }}</p>
-            <div class="route-meta"><span>{{ flowLabels[lane.flowKind] ?? lane.flowKind }}</span><span class="type-display">{{ format(lane.ratePerMinute) }} / {{ format(lane.capacityPerMinute) }} · {{ percent(lane.utilization) }}</span></div>
-            <meter :value="lane.utilization" min="0" max="1" :aria-label="`${itemName(lane.itemId)}线路利用率 ${percent(lane.utilization)}`" />
+            <div class="route-meta"><span>{{ flowLabels[lane.flowKind] ?? lane.flowKind }}</span><span class="type-display" :title="formatExactTooltip(lane.utilizationExact, '')">{{ exactRate(lane.ratePerMinuteExact, lane.ratePerMinute) }} / {{ exactRate(lane.capacityPerMinuteExact, lane.capacityPerMinute) }} · {{ exactPercent(lane.utilizationExact, lane.utilization) }}</span></div>
+            <meter :value="lane.utilization" min="0" max="1" :aria-label="`${itemName(lane.itemId)}线路利用率 ${exactPercent(lane.utilizationExact, lane.utilization)}`" />
             <p class="connection" :class="{'is-warning': lane.flowKind === 'internal' && !lane.internalConnected}">{{ lane.flowKind === 'internal' ? lane.internalConnected ? '内部连接已核验' : '内部连接未核验' : '蓝图边界接口' }} · {{ lane.buildingIndices?.length ?? 0 }} 个路线建筑</p>
           </li>
         </ol>

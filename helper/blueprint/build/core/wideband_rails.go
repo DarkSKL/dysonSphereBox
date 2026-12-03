@@ -3,9 +3,8 @@ package build
 // 文件职责：使普通重复炼化区按整数份额确定成排设备。共享带只服务同一份可闭合生产账。
 
 import (
-	"math"
-
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type widebandRailsKey struct{}
@@ -20,7 +19,7 @@ func widebandRails(input *PreparedInput) (widebandRailsPlan, bool) {
 		req.Setting.StationInputPilerLevel > 1 || !refineryFactoryEligible(input) || len(req.Plan.Leftovers) != 0 {
 		return widebandRailsPlan{}, false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if p.IncreasePoints != 0 || p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			return widebandRailsPlan{}, false
 		}
@@ -33,7 +32,7 @@ func widebandRails(input *PreparedInput) (widebandRailsPlan, bool) {
 }
 
 // widebandRowCounts 使用配置满载能力按区域独立分行。避免先全厂拆行再从中间切出短尾。
-func (b *builder) widebandRowCounts(p quant.Production, r quant.Recipe, plan widebandRailsPlan) ([]int, error) {
+func (b *builder) widebandRowCounts(p productionLine, r quant.Recipe, plan widebandRailsPlan) ([]int, error) {
 	if plan.regions < 1 || p.MachineCount < plan.regions || p.MachineCount%plan.regions != 0 {
 		return nil, refineryPairError("实际机器数无法按净流区域整分")
 	}
@@ -43,7 +42,7 @@ func (b *builder) widebandRowCounts(p quant.Production, r quant.Recipe, plan wid
 	}
 	for side, items := range [][]int{r.Items, r.Results} {
 		for _, item := range items {
-			full := productionItemRate(p.Capacity.GrossOutputs, item)
+			full := p.facts.ConfiguredGrossOutputs[item]
 			if side == 0 {
 				var err error
 				full, err = configuredRoleInputRate(p, r, item, recipeInputRole)
@@ -51,10 +50,10 @@ func (b *builder) widebandRowCounts(p quant.Production, r quant.Recipe, plan wid
 					return nil, err
 				}
 			}
-			if !finitePositive(full) {
+			if !exact.IsPositive(full) {
 				return nil, refineryPairError("生产轨缺少真实配置满载流量")
 			}
-			limit = min(limit, int(math.Floor((b.logistics.BeltCapacityPerMinute+1e-6)*float64(p.MachineCount)/full)))
+			limit = min(limit, rateFloorCount(exact.MustQuo(exact.Mul(b.logistics.beltCapacity, exact.Int(int64(p.MachineCount))), full)))
 		}
 	}
 	if limit < 1 {

@@ -12,16 +12,17 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // machineDirectEligible 限定每条生产行只有一台原版熔炉或制造台，且没有需特别布置的附件。
 func machineDirectEligible(req Request) bool {
-	if req.Mode != 1 || req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot || len(req.Plan.Productions) < 2 ||
-		len(req.Plan.Productions) > machineDirectMaxRows || req.Setting.EnableIntermediateBuffer ||
+	if req.Mode != 1 || req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot || len(req.productions) < 2 ||
+		len(req.productions) > machineDirectMaxRows || req.Setting.EnableIntermediateBuffer ||
 		req.Setting.EnableFlowMonitor || req.Setting.UseMixed || len(req.Plan.Leftovers) > 0 || len(req.Plan.Targets) != 1 {
 		return false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if p.MachineCount != 1 || p.IncreasePoints != 0 || (p.MachineType != 1 && p.MachineType != 2) ||
 			p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			return false
@@ -34,7 +35,7 @@ type machineDirectTerminal struct {
 	route *transportRoute
 	row   int
 	out   bool
-	rate  float64
+	rate  materialRate
 }
 
 type machineDirectPort struct {
@@ -74,7 +75,7 @@ func (b *builder) prepareMachineDirectFacts(ctx context.Context, req Request, da
 	if err != nil {
 		return machineDirectFacts{}, err
 	}
-	if len(rows) != len(req.Plan.Productions) {
+	if len(rows) != len(req.productions) {
 		return machineDirectFacts{}, fmt.Errorf("单机直递候选缺少一对一生产行")
 	}
 	names := map[*transportRow]int{}
@@ -110,7 +111,7 @@ func (f machineDirectFacts) wires(routes []*transportRoute, topology MachineDire
 
 // enumerateMachineDirect 每种实际运输拓扑只计算一次有界几何种子，偏好分支按值复用其中位置。
 func (b *builder) enumerateMachineDirect(ctx context.Context, req Request, dataset *quant.Dataset) []MachineDirectSpec {
-	ctx=withNativeInserterSurfaceCache(ctx,newPlanarRuleEncoding())
+	ctx = withNativeInserterSurfaceCache(ctx, newPlanarRuleEncoding())
 	f, err := b.prepareMachineDirectFacts(ctx, req, dataset)
 	if err != nil {
 		return nil
@@ -172,7 +173,7 @@ func (b *builder) enumerateMachineDirect(ctx context.Context, req Request, datas
 
 // assembleMachineDirect 消费枚举阶段的只读种子，重建真实指针关系并执行常规终检。
 func (b *builder) assembleMachineDirect(ctx context.Context, req Request, dataset *quant.Dataset, spec MachineDirectSpec) error {
-	ctx=withNativeInserterSurfaceCache(ctx,newPlanarRuleEncoding())
+	ctx = withNativeInserterSurfaceCache(ctx, newPlanarRuleEncoding())
 	if spec.Topology != machineDirectAllLinks && spec.Topology != machineDirectBeltFanout ||
 		spec.Preference != machineDirectShortLinks && spec.Preference != machineDirectSmallBody ||
 		spec.PositionIndex < 0 {
@@ -231,7 +232,7 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 		if route.from != nil && !followers[route] {
 			rate := route.rate
 			if group := beltGroups[route]; len(group) > 1 {
-				rate = productionItemRate(route.from.info.Capacity.GrossOutputs, route.edge.ItemID)
+				rate = route.from.info.facts.ConfiguredGrossOutputs[route.edge.ItemID]
 			}
 			terminals = append(terminals, machineDirectTerminal{route, f.names[route.from], true, rate})
 		}
@@ -289,7 +290,7 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 			}
 		}
 		if route.boundary != nil && surfaceIsBelt(route.boundary.record.ItemID) {
-			route.boundary.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			route.boundary.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		}
 	}
 	b.zones = planZones(req.Plan)
@@ -328,7 +329,7 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 	if err := commitMachineDirectRawSharing(shares, b.transportRoutes); err != nil {
 		return err
 	}
-	if _, err := b.checkMachineDirectRoutes(req.Plan.Productions); err != nil {
+	if _, err := b.checkMachineDirectRoutes(req.productions); err != nil {
 		return err
 	}
 	b.previewCheckpoint("routing")
@@ -424,7 +425,7 @@ type machineDirectRawShare struct {
 func (b *builder) planMachineDirectRawSharing(preference MachineDirectPreference, local map[*transportRoute]bool) ([]machineDirectRawShare, []*transportRoute) {
 	type stem struct {
 		last *transportRoute
-		full float64
+		full materialRate
 	}
 	roots := map[int]stem{}
 	var shares []machineDirectRawShare
@@ -438,9 +439,9 @@ func (b *builder) planMachineDirectRawSharing(preference MachineDirectPreference
 			continue
 		}
 		item := route.edge.ItemID
-		full := productionItemRate(route.to.info.Capacity.GrossInputs, item)
+		full := route.to.info.facts.ConfiguredGrossInputs[item]
 		root := roots[item]
-		if root.last == nil || route.to == root.last.to || !finitePositive(full) || root.full+full > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if root.last == nil || route.to == root.last.to || !exact.IsPositive(full) || exact.Cmp(exact.Add(root.full, full), b.logistics.beltCapacity) > 0 {
 			roots[item] = stem{last: route, full: full}
 			continue
 		}
@@ -454,7 +455,7 @@ func (b *builder) planMachineDirectRawSharing(preference MachineDirectPreference
 		}
 		wires = append(wires, wire)
 		shares = append(shares, machineDirectRawShare{root.last, route, wire})
-		roots[item] = stem{last: route, full: root.full + full}
+		roots[item] = stem{last: route, full: exact.Add(root.full, full)}
 	}
 	return shares, wires
 }
@@ -471,14 +472,14 @@ func commitMachineDirectRawSharing(shares []machineDirectRawShare, routes []*tra
 		// 只有保留为边界的第一个带头写入汇总标记。
 		b.end.record.Parameters = nil
 	}
-	totals := map[*placed]float64{}
+	totals := map[*placed]materialRate{}
 	for _, route := range routes {
 		if route.from == nil {
-			totals[route.boundary] += route.rate
+			totals[route.boundary] = exact.Add(totals[route.boundary], route.rate)
 		}
 	}
 	for head, rate := range totals {
-		head.record.Parameters[1] = int32(math.Ceil(rate))
+		head.record.Parameters[1] = beltRateLabel(rate)
 	}
 	return nil
 }
@@ -562,7 +563,7 @@ func (b *builder) machineDirectBeltPorts(ctx context.Context, rows []*transportR
 		}
 		machinePoint := pose.port(slot)
 		for reach := 1; reach <= 3; reach++ {
-			if inserterCapacityPerMinute(b.setting.InserterLv, reach)+1e-6 < terminal.rate {
+			if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), terminal.rate) < 0 {
 				continue
 			}
 			samplePoint := vector{x: math.Round(machinePoint.x) + dx*float64(reach), y: math.Round(machinePoint.y) + dy*float64(reach)}

@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // transportSearchLimit 职责：限制每条路线的搜索展开；使用：三维 A*；边界：与生成 context 的四分钟上限共同生效。
@@ -209,13 +210,13 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		position := inputPositions[external]
 		p := b.make(2000+b.setting.BeltLv, position.x, position.y, position.z)
-		p.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+		p.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		route.start, route.boundary = p, p
 		route.path = []*placed{p}
 		if route.end == nil {
 			// 外供物品直接作为目标时仍生成一段真实带，两端分别表示供给和交付边界。
 			route.end = b.make(2000+b.setting.BeltLv, p.a.x+2, p.a.y, 0)
-			route.end.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			route.end.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		}
 		b.appendDenseInputStem(route)
 		external++
@@ -597,7 +598,7 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 				v := vector{end.x + d.x, end.y + d.y, end.z + d.z}
 				targetCells = append(targetCells, fmt.Sprintf("(%.0f,%.0f,%.0f):blocked=%t,reserved=%t", v.x, v.y, v.z, env.blocked[beltCell(v)], env.reservedByOther(v, route.start, route.end)))
 			}
-			return &blueprint.Error{Code: "GEN_E_ROUTE", Message: fmt.Sprintf("物品 %d、边 %s、%.3f/min %s；端口 (%.0f,%.0f,%.0f)→(%.0f,%.0f,%.0f)，单次最高展开 %d/%d、本路 %d 次共 %d、全图累计 %d、高度上限 %d，端点占位 %t/%t，可达邻格 %d/%d，边界 %.0f..%.0f/%.0f..%.0f，目标邻格 %v", route.edge.ItemID, route.edge.ID, route.rate, reason, route.start.a.x, route.start.a.y, route.start.a.z, route.end.a.x, route.end.a.y, route.end.a.z, maxSearchExpanded, transportSearchLimit, searches, steps, env.totalExpanded, transportMaxHeight, env.blocked[beltCell(start)], env.blocked[beltCell(end)], freeNeighbors(start), freeNeighbors(end), env.minimum.x, env.maximum.x, env.minimum.y, env.maximum.y, targetCells)}
+			return &blueprint.Error{Code: "GEN_E_ROUTE", Message: fmt.Sprintf("物品 %d、边 %s、%.3f/min %s；端口 (%.0f,%.0f,%.0f)→(%.0f,%.0f,%.0f)，单次最高展开 %d/%d、本路 %d 次共 %d、全图累计 %d、高度上限 %d，端点占位 %t/%t，可达邻格 %d/%d，边界 %.0f..%.0f/%.0f..%.0f，目标邻格 %v", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), reason, route.start.a.x, route.start.a.y, route.start.a.z, route.end.a.x, route.end.a.y, route.end.a.z, maxSearchExpanded, transportSearchLimit, searches, steps, env.totalExpanded, transportMaxHeight, env.blocked[beltCell(start)], env.blocked[beltCell(end)], freeNeighbors(start), freeNeighbors(end), env.minimum.x, env.maximum.x, env.minimum.y, env.maximum.y, targetCells)}
 		}
 		if resample {
 			target := route.end
@@ -723,7 +724,7 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if supply := currentCoproductSupply(ctx); supply != nil && supply.overflow {
 		for _, r := range routes {
 			if r.edge.FlowKind == coproductOverflowKind {
-				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "coproduct-tail-supply", Status: "passed", Message: fmt.Sprintf("物品%d沿取料尾端续带到同源接收口，实线%d节，上游合计配置满负荷%.2f件/分", r.edge.ItemID, len(r.path), r.rate)})
+				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "coproduct-tail-supply", Status: "passed", Message: fmt.Sprintf("物品%d沿取料尾端续带到同源接收口，实线%d节，上游合计配置满负荷%.2f件/分", r.edge.ItemID, len(r.path), exact.Float64(r.rate))})
 			}
 		}
 	}

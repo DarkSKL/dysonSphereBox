@@ -8,10 +8,11 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // ribbonRackPitch 从面向中央轨的实际建造盒推导列距，保留槽位使用的四分之一格相位。
-func (b *builder) ribbonRackPitch(plan shortRackPlan, production quant.Production) (shortRackPlan, error) {
+func (b *builder) ribbonRackPitch(plan shortRackPlan, production productionLine) (shortRackPlan, error) {
 	facts, err := b.machineDirectPrototypes([]int{production.MachineID})
 	if err != nil {
 		return plan, err
@@ -33,7 +34,7 @@ func (b *builder) ribbonRackPitch(plan shortRackPlan, production quant.Productio
 }
 
 // ribbonCrystalRack 用中间三轨服务两排真实制造台，并按各料的最大臂距复核满载能力。
-func (b *builder) ribbonCrystalRack(p quant.Production, recipe quant.Recipe) (shortRackPlan, bool, error) {
+func (b *builder) ribbonCrystalRack(p productionLine, recipe quant.Recipe) (shortRackPlan, bool, error) {
 	plan := shortRackPlan{outerInput: -1}
 	load := shortRackPrototypes[p.MachineID]
 	if load == nil || p.MachineType != 2 || len(recipe.Items) != 2 || len(recipe.Results) != 1 || recipeHasMachineRecycle(recipe) {
@@ -49,10 +50,10 @@ func (b *builder) ribbonCrystalRack(p quant.Production, recipe quant.Recipe) (sh
 	}
 	rates := append(in, out...)
 	rails := []int{0, 1, 2}
-	sort.SliceStable(rails, func(i, j int) bool { return rates[rails[i]] > rates[rails[j]] })
+	sort.SliceStable(rails, func(i, j int) bool { return exact.Cmp(rates[rails[i]], rates[rails[j]]) > 0 })
 	rails[0], rails[1] = rails[1], rails[0]
 	for rail, material := range rails {
-		if rates[material] > inserterCapacityPerMinute(b.setting.InserterLv, max(rail+1, 3-rail))+1e-6 {
+		if exact.Cmp(rates[material], inserterCapacityPerMinute(b.setting.InserterLv, max(rail+1, 3-rail))) > 0 {
 			return plan, false, nil
 		}
 	}
@@ -63,7 +64,7 @@ func (b *builder) ribbonCrystalRack(p quant.Production, recipe quant.Recipe) (sh
 }
 
 // ribbonChemicalRack 使用短边的真实双产物槽。独立外侧原料轨经过原喷涂前缀再给两排供料。
-func (b *builder) ribbonChemicalRack(p quant.Production, recipe quant.Recipe) (shortRackPlan, bool, error) {
+func (b *builder) ribbonChemicalRack(p productionLine, recipe quant.Recipe) (shortRackPlan, bool, error) {
 	plan := shortRackPlan{}
 	if p.MachineType != 4 || len(recipe.Items) != 1 || len(recipe.Results) != 2 || recipeHasMachineRecycle(recipe) {
 		return plan, false, nil
@@ -72,8 +73,8 @@ func (b *builder) ribbonChemicalRack(p quant.Production, recipe quant.Recipe) (s
 	if err != nil {
 		return plan, false, err
 	}
-	if in[0] > inserterCapacityPerMinute(b.setting.InserterLv, 1)+1e-6 ||
-		max(out[0], out[1]) > inserterCapacityPerMinute(b.setting.InserterLv, 2)+1e-6 {
+	if exact.Cmp(in[0], inserterCapacityPerMinute(b.setting.InserterLv, 1)) > 0 ||
+		exact.Cmp(exact.Max(out[0], out[1]), inserterCapacityPerMinute(b.setting.InserterLv, 2)) > 0 {
 		return plan, false, nil
 	}
 	facts, err := b.machineDirectPrototypes([]int{p.MachineID})

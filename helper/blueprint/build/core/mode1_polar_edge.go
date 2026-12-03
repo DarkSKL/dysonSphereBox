@@ -15,7 +15,7 @@ type connectedPolarNorthAnchorKey struct{}
 // 边界：保留正式单带及完整邻带回退，不改变原纬区和扩带选项。
 func (input *PreparedInput) PreferAdjacentConnectedPolarWindow() bool {
 	req := input.request
-	if req.Mode != 1 || req.Density != densityDense || len(req.Plan.Productions) < 2 || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent {
+	if req.Mode != 1 || req.Density != densityDense || len(req.productions) < 2 || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent {
 		return false
 	}
 	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)

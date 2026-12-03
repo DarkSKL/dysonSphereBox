@@ -11,6 +11,7 @@ import (
 
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // standardCofeedSide 保存原型几何、实际槽位及行内横向平移。
@@ -29,27 +30,27 @@ type standardCofeedPlan struct {
 }
 
 // standardCofeedRates 按整数实际机器数核对两端满载能力和完整计划份额。
-func standardCofeedRates(route *transportRoute, input int, capacity float64) (float64, float64, bool) {
+func standardCofeedRates(route *transportRoute, input int, capacity materialRate) (materialRate, materialRate, bool) {
 	from, to := route.from, route.to
 	if input < 0 || from.count < 2 || to.count < 2 {
-		return 0, 0, false
+		return exact.Zero(), exact.Zero(), false
 	}
 	for _, row := range []*transportRow{from, to} {
 		p := row.info
 		if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || p.MachineCount < row.count {
-			return 0, 0, false
+			return exact.Zero(), exact.Zero(), false
 		}
 	}
 	item := route.edge.ItemID
-	feed := productionItemRate(from.info.Capacity.GrossOutputs, item) / float64(from.info.MachineCount)
-	take := productionItemRate(to.info.Capacity.GrossInputs, item) / float64(to.info.MachineCount)
-	supply, demand := feed*float64(from.count), take*float64(to.count)
-	netSupply := productionItemRate(from.info.Outputs, item) * float64(from.count) / float64(from.info.MachineCount)
-	netDemand := productionItemRate(to.info.Inputs, item) * float64(to.count) / float64(to.info.MachineCount)
-	if !finitePositive(feed) || !finitePositive(take) || !finitePositive(route.rate) || supply > capacity+1e-6 ||
-		route.rate > supply+1e-6 || math.Abs(supply-demand) > 1e-6 ||
-		math.Abs(route.rate-netSupply) > 1e-6 || math.Abs(route.rate-netDemand) > 1e-6 {
-		return 0, 0, false
+	feed := exact.MustQuo(from.info.facts.ConfiguredGrossOutputs[item], exact.Int(int64(from.info.MachineCount)))
+	take := exact.MustQuo(to.info.facts.ConfiguredGrossInputs[item], exact.Int(int64(to.info.MachineCount)))
+	supply, demand := exact.Mul(feed, exact.Int(int64(from.count))), exact.Mul(take, exact.Int(int64(to.count)))
+	netSupply := exact.MustQuo(exact.Mul(from.info.netOutputs[item], exact.Int(int64(from.count))), exact.Int(int64(from.info.MachineCount)))
+	netDemand := exact.MustQuo(exact.Mul(to.info.netInputs[item], exact.Int(int64(to.count))), exact.Int(int64(to.info.MachineCount)))
+	if !exact.IsPositive(feed) || !exact.IsPositive(take) || !exact.IsPositive(route.rate) || exact.Cmp(supply, capacity) > 0 ||
+		exact.Cmp(route.rate, supply) > 0 || !exact.Equal(supply, demand) ||
+		!exact.Equal(route.rate, netSupply) || !exact.Equal(route.rate, netDemand) {
+		return exact.Zero(), exact.Zero(), false
 	}
 	return feed, take, true
 }
@@ -81,7 +82,7 @@ func planStandardCofeed(route *transportRoute, setting Setting, facts map[int]ge
 	if !ok {
 		return standardCofeedPlan{}, false
 	}
-	capacity, err := transport.BeltCapacityPerMinute(setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(setting.BeltLv)
 	if err != nil {
 		return standardCofeedPlan{}, false
 	}
@@ -119,17 +120,17 @@ func planStandardCofeed(route *transportRoute, setting Setting, facts map[int]ge
 				outer = append(outer, i)
 			}
 		}
-		sort.SliceStable(outer, func(i, j int) bool { return rates[outer[i]] > rates[outer[j]] })
+		sort.SliceStable(outer, func(i, j int) bool { return exact.Cmp(rates[outer[i]], rates[outer[j]]) > 0 })
 		for reach, i := range outer {
 			ports[i] = machineInserterPort{top: !side.producer, reach: reach + 1, slots: []int{reach}}
 		}
 		geo.ports = machineInserterPlan{layers: 1, inputs: ports[:len(ins)], outputs: ports[len(ins):]}
-		if rates[side.shared] > inserterCapacityPerMinute(setting.InserterLv, 1)+1e-6 ||
+		if exact.Cmp(rates[side.shared], inserterCapacityPerMinute(setting.InserterLv, 1)) > 0 ||
 			!allocateMachineInserterSlots(&geo.ports, rates, setting.InserterLv) {
 			return standardCofeedPlan{}, false
 		}
 		for _, rate := range rates {
-			if rate*float64(row.count) > capacity+1e-6 {
+			if exact.Cmp(exact.Mul(rate, exact.Int(int64(row.count))), capacity) > 0 {
 				return standardCofeedPlan{}, false
 			}
 		}
@@ -151,13 +152,13 @@ func planStandardCofeed(route *transportRoute, setting Setting, facts map[int]ge
 }
 
 // phaseStandardCofeed 保证每次取料发生前已有配置毛供给，限制两端相差至多一个机距和一格投取错位。
-func phaseStandardCofeed(plan standardCofeedPlan, route *transportRoute, feed, take float64) (standardCofeedPlan, bool) {
+func phaseStandardCofeed(plan standardCofeedPlan, route *transportRoute, feed, take materialRate) (standardCofeedPlan, bool) {
 	feedFirst, takeFirst := int(plan.from.conf.Start)+1, int(plan.to.conf.Start)+1
 	feedLast := feedFirst + (route.from.count-1)*plan.from.pitch
 	offset := math.MinInt
 	credited := 0
 	for i := range route.to.count {
-		for credited < route.from.count && float64(credited)*feed+1e-6 < float64(i+1)*take {
+		for credited < route.from.count && exact.Cmp(exact.Mul(exact.Int(int64(credited)), feed), exact.Mul(exact.Int(int64(i+1)), take)) < 0 {
 			credited++
 		}
 		// 要求所需的最后一个投料锚在取料前方，避免单格内依赖同刻投取。

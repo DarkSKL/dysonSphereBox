@@ -4,10 +4,12 @@ package build
 // 使用：机器净输出装配及最终验收；边界：回流先行，缓存不充当持续消耗，也不按全产线流量强制升级箱臂。
 
 import (
-	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
 	"fmt"
 	"math"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // productionBuffer 职责：保存旁路缓存与独立主通道证据；使用：布局和终检；边界：一个库存只处理一种物品。
@@ -15,7 +17,7 @@ type productionBuffer struct {
 	// row,item,rate 职责：关联原产线及满负荷净流；使用：主带容量核验；边界：rate不是缓存臂必须达到的吞吐。
 	row  *transportRow
 	item int
-	rate float64
+	rate materialRate
 	// source,store 职责：保留机器净出口与旁挂库存；使用：来源证明；边界：库存不在主出货路径中。
 	source, store *placed
 	// feed 职责：保留机器到主通道的已连接短带；使用：共享流量证据；边界：不再交给全场寻路另行接驳。
@@ -44,8 +46,8 @@ func (b *builder) attachProductionBuffer(row *transportRow, item int, source *pl
 	if row.buffers[item] != nil {
 		return nil, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "同一行产物重复创建缓存"}
 	}
-	rate := productionItemRate(row.info.Capacity.Outputs, item) * float64(row.count) / float64(row.info.MachineCount)
-	if !finitePositive(rate) {
+	rate := exact.MustQuo(exact.Mul(row.info.facts.ConfiguredNetOutputs[item], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+	if !exact.IsPositive(rate) {
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "缓存主带缺少可信净出货能力"}
 	}
 	begin := len(b.all)
@@ -111,7 +113,7 @@ func (b *builder) attachProductionBuffer(row *transportRow, item int, source *pl
 	}
 	for _, route := range row.outputs {
 		if route.edge.ItemID == item {
-			buffer.feed.rate += route.rate
+			buffer.feed.rate = exact.Add(buffer.feed.rate, route.rate)
 		}
 	}
 	buffer.entities = append([]*placed(nil), b.all[begin:]...)
@@ -238,10 +240,10 @@ func (b *builder) validateProductionBuffers() error {
 			}
 			for i, gate := range buffer.gates {
 				priority := int8(2)
-				filter:=0
+				filter := 0
 				if i == 1 {
 					priority = 0
-					filter=buffer.item
+					filter = buffer.item
 				}
 				turns := (int(math.Round(float64(gate.record.Yaw)/90)) + 3) % 4
 				if err := validateRecycleGate(gate, priority, filter, turns, indices); err != nil {
@@ -280,7 +282,7 @@ func (b *builder) validateProductionBuffers() error {
 				if err != nil {
 					return err
 				}
-				if capacity <= 0 {
+				if exact.Sign(capacity) <= 0 {
 					return fail("箱臂无有效能力")
 				}
 			}

@@ -7,6 +7,8 @@ import (
 	"context"
 	"math"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // 搜索限制用于约束每个普通装箱候选的额外工作，预算以操作数计，边界与墙钟及候选完成次序无关。
@@ -59,7 +61,7 @@ func standardShelfSwapEdges(ctx context.Context, units []standardShelfMeasuredUn
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if route == nil || !finitePositive(route.rate) || seen[route] {
+		if route == nil || !exact.IsPositive(route.rate) || seen[route] {
 			continue
 		}
 		seen[route] = true
@@ -129,17 +131,19 @@ func standardShelfSwapEdges(ctx context.Context, units []standardShelfMeasuredUn
 		return standardShelfSwapPoint{i, x, y}, true
 	}
 	edges := make([]standardShelfSwapEdge, 0, len(work))
-	maxRate := 0.
+	weights := make([]materialRate, 0, len(work))
+	maxRate := exact.Zero()
 	for _, item := range work {
 		a, aOK := resolve(item.first, item.route.from)
 		b, bOK := resolve(item.last, item.route.to)
 		if aOK && bOK && a.unit != b.unit {
-			edges = append(edges, standardShelfSwapEdge{a, b, item.route.rate})
-			maxRate = math.Max(maxRate, item.route.rate)
+			edges = append(edges, standardShelfSwapEdge{from: a, to: b})
+			weights = append(weights, item.route.rate)
+			maxRate = exact.Max(maxRate, item.route.rate)
 		}
 	}
 	for i := range edges {
-		edges[i].weight /= maxRate
+		edges[i].weight = exact.Float64(exact.MustQuo(weights[i], maxRate))
 	}
 	return edges, nil
 }

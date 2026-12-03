@@ -5,9 +5,9 @@ package build
 
 import (
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseMaterialDirectedPath 职责：在最终存活节点中截取指定首尾的真实有向带；使用：输入轨和串供证明；边界：不穿分拣器、机器或库存，不按坐标补链。
@@ -56,7 +56,7 @@ func (b *builder) commitDenseMaterialNetworks() error {
 	for _, entity := range b.all {
 		alive[entity] = true
 	}
-	crossRecipes, tapped, splitInputs, maxConfigured := 0, 0, 0, 0.
+	crossRecipes, tapped, splitInputs, maxConfigured := 0, 0, 0, exact.Zero()
 	for _, group := range plan.groups {
 		if group.splitInput != nil {
 			if err := refreshDenseInputSplitterPrefixes(group); err != nil {
@@ -67,10 +67,10 @@ func (b *builder) commitDenseMaterialNetworks() error {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享消费轨缺少实际端口或串接路线"}
 		}
 		recipes := map[int]bool{}
-		full := 0.
+		full := exact.Zero()
 		for i, row := range group.rows {
 			recipes[row.recipe.ID] = true
-			full += group.configured[i]
+			full = exact.Add(full, group.configured[i])
 			path, err := denseMaterialDirectedPath(group.entries[i], group.exits[i], alive)
 			if err != nil {
 				return err
@@ -86,17 +86,17 @@ func (b *builder) commitDenseMaterialNetworks() error {
 				}
 			}
 			group.tracks = append(group.tracks, path)
-			load := 0.
+			load := exact.Zero()
 			if group.tapped || group.splitInput != nil {
 				load = group.planned[i]
 			} else {
 				for _, rate := range group.planned[i:] {
-					load += rate
+					load = exact.Add(load, rate)
 				}
 			}
-			group.entries[i].record.Parameters = []int32{int32(group.item), int32(math.Ceil(load))}
+			group.entries[i].record.Parameters = []int32{int32(group.item), beltRateLabel(load)}
 		}
-		maxConfigured = math.Max(maxConfigured, full)
+		maxConfigured = exact.Max(maxConfigured, full)
 		if len(recipes) > 1 {
 			crossRecipes++
 		}
@@ -160,6 +160,6 @@ func (b *builder) commitDenseMaterialNetworks() error {
 		}
 	}
 	b.transportRoutes, plan.committed = plan.canonical, true
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-material-consumer-networks", Status: "passed", Message: fmt.Sprintf("%d组同物料共享网络，其中%d组输入轨串供、%d组共享主干过滤支路、%d组外供真实四向分流及合流，%d组跨配方；物理供给%d条对应%d份规范路线，另有%d条真实辅助连接。最大网络总配置毛需求%.3f/min，外供按单入口容量切片；普通带没有T分支，喷涂计量和回流保持原合同；最终仍逐段核验", len(plan.groups), len(plan.groups)-tapped-splitInputs, tapped, splitInputs, crossRecipes, len(plan.physical), len(plan.canonical), len(plan.joins), maxConfigured)})
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-material-consumer-networks", Status: "passed", Message: fmt.Sprintf("%d组同物料共享网络，其中%d组输入轨串供、%d组共享主干过滤支路、%d组外供真实四向分流及合流，%d组跨配方；物理供给%d条对应%d份规范路线，另有%d条真实辅助连接。最大网络总配置毛需求%.3f/min，外供按单入口容量切片；普通带没有T分支，喷涂计量和回流保持原合同；最终仍逐段核验", len(plan.groups), len(plan.groups)-tapped-splitInputs, tapped, splitInputs, crossRecipes, len(plan.physical), len(plan.canonical), len(plan.joins), exact.Float64(maxConfigured))})
 	return nil
 }

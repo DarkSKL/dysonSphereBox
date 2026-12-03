@@ -66,12 +66,12 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 	eligible := make([]ConnectedCandidateSpec, 0, len(specs))
 	oneRow := false
 	r := input.request
-	if r.Density == densityStandard && !r.Setting.EnableIntermediateBuffer && len(r.Plan.Productions) == 1 && input.geometry.Strategy != "native-window" {
-		p := r.Plan.Productions[0]
+	if r.Density == densityStandard && !r.Setting.EnableIntermediateBuffer && len(r.productions) == 1 && input.geometry.Strategy != "native-window" {
+		p := r.productions[0]
 		if index, ok := input.dataset.RecipeByID[p.RecipeID]; ok {
 			recipe, err := effectiveProductionRecipe(p, input.dataset.Recipes[index])
 			if err == nil && len(recipe.Results) == 1 && !recipeHasMachineRecycle(recipe) {
-				counts, err := layoutLineCounts(p, recipe, r.Setting, input.dataset.ByID[p.MachineID].Speed, r.Density)
+				counts, err := layoutLineCounts(p, recipe, r.Setting, r.Density)
 				oneRow = err == nil && len(counts) == 1
 			}
 		}

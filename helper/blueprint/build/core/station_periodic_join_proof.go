@@ -4,11 +4,11 @@ package build
 
 import (
 	"context"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 func periodicProductionOwners(lines []*line) map[int]bool {
@@ -57,7 +57,7 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 			return err
 		}
 		link := &b.stationLinks[i]
-		if heads[link.head] || len(link.path) == 0 || link.slot < 0 || link.slot >= 12 || !finitePositive(link.rate) || link.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if heads[link.head] || len(link.path) == 0 || link.slot < 0 || link.slot >= 12 || !exact.IsPositive(link.rate) || exact.Cmp(link.rate, b.logistics.beltCapacity) > 0 {
 			return periodicUnsupported("接合塔重复带头或份额越过单带容量")
 		}
 		for _, p := range append(append([]*placed(nil), link.path...), link.head, link.tower, link.belt) {
@@ -100,16 +100,16 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 			continue
 		}
 		lines := tracks[link.head]
-		if len(lines) == 0 || link.owner < 0 || link.owner >= len(req.Plan.Productions) {
+		if len(lines) == 0 || link.owner < 0 || link.owner >= len(req.productions) {
 			return periodicUnsupported("普通塔口没有真实机器行和物料轨")
 		}
-		production := req.Plan.Productions[link.owner]
+		production := req.productions[link.owner]
 		if production.Capacity == nil || production.MachineCount <= 0 {
 			return periodicUnsupported("普通产线缺少可信毛容量")
 		}
-		planned, gross := production.Inputs, production.Capacity.GrossInputs
+		planned, gross := production.netInputs, production.facts.ConfiguredGrossInputs
 		if link.output {
-			planned, gross = production.Outputs, production.Capacity.GrossOutputs
+			planned, gross = production.netOutputs, production.facts.ConfiguredGrossOutputs
 		}
 		count := 0
 		seen := map[*line]bool{}
@@ -136,9 +136,9 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 			}
 			count += len(l.machines)
 		}
-		fraction := float64(count) / float64(production.MachineCount)
-		operating, full := productionItemRate(planned, link.item)*fraction, productionItemRate(gross, link.item)*fraction
-		if math.Abs(operating-link.rate) > 1e-6 || full+1e-6 < operating || full > b.logistics.BeltCapacityPerMinute+1e-6 {
+		fraction := exact.Frac(int64(count), int64(production.MachineCount))
+		operating, full := exact.Mul(planned[link.item], fraction), exact.Mul(gross[link.item], fraction)
+		if !exact.Equal(operating, link.rate) || exact.Cmp(full, operating) < 0 || exact.Cmp(full, b.logistics.beltCapacity) > 0 {
 			return periodicUnsupported("普通产线塔带未覆盖配置毛流或计划净流")
 		}
 	}
@@ -149,13 +149,13 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 }
 
 type periodicJoinedLaneEnd struct {
-	rate, capacity float64
+	rate, capacity materialRate
 	tower, belt    *placed
 	indices        []int
 }
 
 // joinPeriodicStationLanes 让周期侧实体路径与普通侧实际塔路径按同一规范 ID 配对。
-func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates map[*placed]float64, totals map[string]float64) error {
+func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates map[*placed]materialRate, totals map[string]materialRate) error {
 	summary := b.logistics
 	if len(summary.Lanes) != len(b.transportRoutes) {
 		return periodicUnsupported("周期物料路与证据条数不同")
@@ -171,7 +171,7 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 	}
 	linkAt := map[*placed]*stationTransportLink{}
 	regular := map[string][]*stationTransportLink{}
-	remaining := map[*stationTransportLink]float64{}
+	remaining := map[*stationTransportLink]materialRate{}
 	for i := range b.stationLinks {
 		link := &b.stationLinks[i]
 		linkAt[link.head] = link
@@ -201,7 +201,7 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 		if link == nil || link.tower != route.boundary || link.output != (route.to == nil) || link.item != route.edge.ItemID {
 			return transportAllocationError(route.edge, route.rate, "周期切面的本地塔口失配")
 		}
-		ends[lane.EdgeID] = append(ends[lane.EdgeID], periodicJoinedLaneEnd{lane.RatePerMinute, lane.CapacityPerMinute, link.tower, link.belt, lane.BuildingIndices})
+		ends[lane.EdgeID] = append(ends[lane.EdgeID], periodicJoinedLaneEnd{lane.rate, lane.capacity, link.tower, link.belt, lane.BuildingIndices})
 	}
 	for _, edge := range b.flowGraph.Edges {
 		if covered[edge.ID] {
@@ -211,7 +211,7 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 		for side, nodeID := range []string{edge.SourceNodeID, edge.TargetNodeID} {
 			node := nodes[nodeID]
 			if node.Kind != "production" {
-				ends[side] = []periodicJoinedLaneEnd{{rate: edge.RatePerMinute, capacity: math.Inf(1)}}
+				ends[side] = []periodicJoinedLaneEnd{{rate: edgeAmount(edge), capacity: nil}}
 				continue
 			}
 			if periodic[node.ProductionIndex] {
@@ -219,7 +219,7 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 			}
 			used, err := consumeStationLinks(edge, findStationLinks(edge, regular, side == 0), remaining)
 			if err != nil {
-				return transportAllocationError(edge, edge.RatePerMinute, "普通侧塔口计划净流不闭合")
+				return transportAllocationError(edge, edgeAmount(edge), "普通侧塔口计划净流不闭合")
 			}
 			for _, use := range used {
 				link := use.link
@@ -227,20 +227,20 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 				seen := map[*placed]bool{}
 				for _, p := range chain {
 					if !seen[p] {
-						beltRates[p] += use.rate
+						beltRates[p] = exact.Add(beltRates[p], use.rate)
 						seen[p] = true
 					}
 				}
-				ends[side] = append(ends[side], periodicJoinedLaneEnd{use.rate, summary.BeltCapacityPerMinute, link.tower, link.belt, stationLinkBuildingIndices([]*stationTransportLink{link}, indices)})
+				ends[side] = append(ends[side], periodicJoinedLaneEnd{use.rate, summary.beltCapacity, link.tower, link.belt, stationLinkBuildingIndices([]*stationTransportLink{link}, indices)})
 			}
 		}
 		if err := appendPeriodicJoinedEdge(summary, indices, edge, ends); err != nil {
 			return err
 		}
-		totals[edge.ID] = edge.RatePerMinute
+		totals[edge.ID] = edgeAmount(edge)
 	}
 	for _, left := range remaining {
-		if math.Abs(left) > 1e-6 {
+		if exact.IsPositive(exact.Abs(left)) {
 			return periodicUnsupported("普通塔口存在未核销的规范份额")
 		}
 	}
@@ -256,11 +256,11 @@ func (b *builder) joinPeriodicStationLanes(indices map[*placed]int, beltRates ma
 
 func appendPeriodicJoinedEdge(summary *LogisticsSummary, indices map[*placed]int, edge quant.FlowEdge, ends [2][]periodicJoinedLaneEnd) error {
 	for _, side := range ends {
-		total := 0.
+		total := exact.Zero()
 		for _, use := range side {
-			total += use.rate
+			total = exact.Add(total, use.rate)
 		}
-		if math.Abs(total-edge.RatePerMinute) > 1e-6 {
+		if !exact.Equal(total, edgeAmount(edge)) {
 			return transportAllocationError(edge, total, "切面两侧规范速率不同")
 		}
 	}
@@ -268,15 +268,15 @@ func appendPeriodicJoinedEdge(summary *LogisticsSummary, indices map[*placed]int
 	i, j := 0, 0
 	for i < len(give) && j < len(take) {
 		a, c := &give[i], &take[j]
-		part := min(a.rate, c.rate)
-		capacity := min(a.capacity, c.capacity)
-		if !finitePositive(part) || !finitePositive(capacity) || part > capacity+1e-6 ||
+		part := exact.Min(a.rate, c.rate)
+		capacity := exact.MinCap(a.capacity, c.capacity)
+		if !exact.IsPositive(part) || !exact.IsPositive(capacity) || exact.Cmp(part, capacity) > 0 ||
 			edge.FlowKind == "internal" && (a.tower == nil || c.tower == nil || a.tower == c.tower || len(a.indices) == 0 || len(c.indices) == 0) {
 			return transportAllocationError(edge, part, "接合份额缺少不同的真实供货和需求塔，或超过运力")
 		}
 		buildings := append(slices.Clone(a.indices), c.indices...)
 		summary.Lanes = append(summary.Lanes, TransportLane{EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
-			FlowKind: edge.FlowKind, RatePerMinute: part, CapacityPerMinute: capacity, Utilization: part / capacity, BuildingIndices: buildings})
+			FlowKind: edge.FlowKind, rate: part, capacity: capacity, utilization: exact.MustQuo(part, capacity), BuildingIndices: buildings})
 		if edge.FlowKind != "internal" {
 			boundary := a.belt
 			if edge.FlowKind == "external-input" {
@@ -287,14 +287,14 @@ func appendPeriodicJoinedEdge(summary *LogisticsSummary, indices map[*placed]int
 				return transportAllocationError(edge, part, "外部份额缺少可定位的实塔带")
 			}
 			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind,
-				RatePerMinute: part, BuildingIndex: index, X: boundary.a.x, Y: boundary.a.y, Z: boundary.a.z})
+				rate: part, BuildingIndex: index, X: boundary.a.x, Y: boundary.a.y, Z: boundary.a.z})
 		}
-		a.rate -= part
-		c.rate -= part
-		if a.rate <= 1e-7 {
+		a.rate = exact.Sub(a.rate, part)
+		c.rate = exact.Sub(c.rate, part)
+		if exact.Sign(a.rate) <= 0 {
 			i++
 		}
-		if c.rate <= 1e-7 {
+		if exact.Sign(c.rate) <= 0 {
 			j++
 		}
 	}

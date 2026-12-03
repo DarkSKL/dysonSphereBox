@@ -4,12 +4,13 @@ package build
 // 输入来自完成配平的机器行，公共装配、供电、喷涂与最终物料核验继续处理这三条规范边。
 
 import (
-	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
 	"context"
 	"fmt"
-	"math"
 	"slices"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type terminalShareFactory struct {
@@ -20,7 +21,7 @@ type terminalShareFactory struct {
 
 type terminalShareTarget struct {
 	owner int
-	rate  float64
+	rate  materialRate
 }
 
 // terminalShareConsumers 从规范图识别两种最终成品和其中一种成品的前置设备共同消耗的零件。
@@ -50,7 +51,7 @@ func terminalShareConsumers(graph *quant.FlowGraph) map[coproductPort][3]int {
 		if e.FlowKind == "internal" && exists {
 			feeds[[2]int{src, to}] = true
 			key := coproductPort{src, e.ItemID}
-			ports[key] = append(ports[key], terminalShareTarget{to, e.RatePerMinute})
+			ports[key] = append(ports[key], terminalShareTarget{to, edgeAmount(e)})
 		}
 	}
 	for e := range feeds {
@@ -65,23 +66,23 @@ func terminalShareConsumers(graph *quant.FlowGraph) map[coproductPort][3]int {
 			continue
 		}
 		var finalCount, other int
-		sum := 0.
+		sum := exact.Zero()
 		for _, p := range parts {
 			if final[p.owner] {
 				finalCount++
 			} else {
 				other = p.owner
 			}
-			sum += p.rate
+			sum = exact.Add(sum, p.rate)
 		}
-		if finalCount != 2 || !finitePositive(sum) {
+		if finalCount != 2 || !exact.IsPositive(sum) {
 			continue
 		}
 		slices.SortFunc(parts, func(a, c terminalShareTarget) int {
-			if a.rate < c.rate {
+			if exact.Cmp(a.rate, c.rate) < 0 {
 				return -1
 			}
-			if a.rate > c.rate {
+			if exact.Cmp(a.rate, c.rate) > 0 {
 				return 1
 			}
 			return 0
@@ -92,7 +93,7 @@ func terminalShareConsumers(graph *quant.FlowGraph) map[coproductPort][3]int {
 		for i, w := range [...]int{3, 5, 6} {
 			p := parts[i]
 			ordered[i] = p.owner
-			valid = valid && math.Abs(14*p.rate/sum-float64(w)) < 1e-5
+			valid = valid && exact.Equal(exact.MustQuo(exact.Mul(exact.Int(14), p.rate), sum), exact.Int(int64(w)))
 			depends = depends || final[p.owner] && feeds[[2]int{other, p.owner}]
 		}
 		if valid && depends && ordered[0] != ordered[1] && ordered[1] != ordered[2] && ordered[0] != ordered[2] {
@@ -169,7 +170,7 @@ func (b *builder) markTerminalShares(ctx context.Context, rows []*transportRow) 
 		}
 		var leaf [3]*transportRoute
 		for _, r := range row.outputs {
-			if r.from != row || r.to == nil || r.edge.FlowKind != "internal" || r.inputRole != recipeInputRole || r.edge.ItemID != row.recipe.Results[0] || r.to.count != r.to.info.MachineCount || !finitePositive(r.rate) {
+			if r.from != row || r.to == nil || r.edge.FlowKind != "internal" || r.inputRole != recipeInputRole || r.edge.ItemID != row.recipe.Results[0] || r.to.count != r.to.info.MachineCount || !exact.IsPositive(r.rate) {
 				continue
 			}
 			for i, owner := range consumers {
@@ -181,8 +182,8 @@ func (b *builder) markTerminalShares(ctx context.Context, rows []*transportRow) 
 		if leaf[0] == nil || leaf[1] == nil || leaf[2] == nil {
 			continue
 		}
-		full := productionItemRate(row.info.Capacity.GrossOutputs, row.recipe.Results[0])
-		if !finitePositive(full) || full*9/7 > b.logistics.BeltCapacityPerMinute+1e-6 {
+		full := row.info.facts.ConfiguredGrossOutputs[row.recipe.Results[0]]
+		if !exact.IsPositive(full) || exact.Cmp(exact.MustQuo(exact.Mul(full, exact.Int(9)), exact.Int(7)), b.logistics.beltCapacity) > 0 {
 			continue
 		}
 		row.terminalShare = &terminalShareFactory{leaves: leaf}
@@ -193,21 +194,21 @@ func (b *builder) markTerminalShares(ctx context.Context, rows []*transportRow) 
 				continue
 			}
 			item := source.recipe.Results[0]
-			sum := 0.
+			sum := exact.Zero()
 			var largest *transportRoute
 			owners := map[int]bool{}
 			for _, r := range source.outputs {
 				if r.to == nil || r.edge.FlowKind != "internal" || r.edge.ItemID != item || r.inputRole != recipeInputRole {
-					sum = 0
+					sum = exact.Zero()
 					break
 				}
 				owners[r.to.owner] = true
-				sum += r.rate
-				if largest == nil || r.rate > largest.rate {
+				sum = exact.Add(sum, r.rate)
+				if largest == nil || exact.Cmp(r.rate, largest.rate) > 0 {
 					largest = r
 				}
 			}
-			if len(owners) >= 2 && sum > 0 && largest.rate > sum*2/3 && largest.rate >= b.logistics.BeltCapacityPerMinute*.4 && feeds[[2]int{largest.to.owner, row.owner}] {
+			if len(owners) >= 2 && exact.IsPositive(sum) && exact.Cmp(largest.rate, exact.MustQuo(exact.Mul(sum, exact.Int(2)), exact.Int(3))) > 0 && exact.Cmp(largest.rate, exact.Mul(b.logistics.beltCapacity, exact.Frac(2, 5))) >= 0 && feeds[[2]int{largest.to.owner, row.owner}] {
 				source.terminalTrunk = largest
 			}
 		}
@@ -261,7 +262,7 @@ func (b *builder) prepareTerminalShareFactories(ctx context.Context, rows []*tra
 		}
 		g.unit = unit
 		ports := []denseStreetPort{{item: item, input: true, head: unit.inlet[0], inner: unit.inlet[1]}}
-		var total float64
+		var total materialRate
 		for i, r := range g.leaves {
 			out := unit.outlets[i]
 			if len(out) < 2 || r.from != row || r.to == nil || len(r.directArms) > 0 || r.priorityInput != nil {
@@ -272,7 +273,7 @@ func (b *builder) prepareTerminalShareFactories(ctx context.Context, rows []*tra
 			r.path = []*placed{tail}
 			r.end = r.to.inputEndpoint(item, recipeInputRole)
 			ports = append(ports, denseStreetPort{item: item, head: tail, inner: out[len(out)-2]})
-			total += r.rate
+			total = exact.Add(total, r.rate)
 		}
 		proxy := &transportRow{owner: -1, inputs: map[int]*placed{item: unit.inlet[0]}}
 		g.feed = &transportRoute{edge: quant.FlowEdge{ID: fmt.Sprintf("terminal-share:%d:%d", row.owner, item), ItemID: item, FlowKind: "internal"}, from: row, to: proxy, start: rail[0], end: unit.inlet[0], path: []*placed{rail[0]}, inputRole: recipeInputRole, rate: total}
@@ -293,8 +294,8 @@ func (b *builder) checkTerminalShareRoute(r *transportRoute, indices map[*placed
 	if row.info.Capacity == nil || row.line == nil || r.edge.FlowKind != "internal" || r.inputRole != recipeInputRole || len(row.recipe.Results) != 1 || row.recipe.Results[0] != r.edge.ItemID {
 		return fail("实际源排、净流边或用途已改变")
 	}
-	full := productionItemRate(row.info.Capacity.GrossOutputs, r.edge.ItemID)
-	if !finitePositive(full) || len(g.unit.inlet) < 2 {
+	full := row.info.facts.ConfiguredGrossOutputs[r.edge.ItemID]
+	if !exact.IsPositive(full) || len(g.unit.inlet) < 2 {
 		return fail("缺少配置毛流或纯带入口")
 	}
 	rail := row.line.outputForItem(r.edge.ItemID)
@@ -304,7 +305,7 @@ func (b *builder) checkTerminalShareRoute(r *transportRoute, indices map[*placed
 	}
 	parts := [3]int{3, 5, 6}
 	for i, l := range g.leaves {
-		if l == nil || l.from != row || l.edge.ItemID != r.edge.ItemID || math.Abs(14*l.rate/float64(parts[i])-f.rate) > 1e-5 {
+		if l == nil || l.from != row || l.edge.ItemID != r.edge.ItemID || !exact.Equal(exact.MustQuo(exact.Mul(exact.Int(14), l.rate), exact.Int(int64(parts[i]))), f.rate) {
 			return fail("终端规范份额不匹配")
 		}
 	}

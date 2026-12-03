@@ -9,14 +9,15 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // machineRecycle 职责：保存单行单物品的优先回收证据；使用：路由和最终实体核验；边界：route是局部毛流，不属于规范FlowGraph边。
 type machineRecycle struct {
 	row             *transportRow
 	item            int
-	rate, netInput  float64
-	netOutput       float64
+	rate, netInput  materialRate
+	netOutput       materialRate
 	source, surplus []*placed
 	intake          []*placed
 	// outputGate/inputGate 职责：保存回流优先出口和可选新料合流门；使用：装配与终检；边界：密铺零净补料时inputGate为空，回料直接进入机器带。
@@ -54,7 +55,7 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 	if err != nil {
 		return err
 	}
-	share := float64(row.count) / float64(row.info.MachineCount)
+	share := exact.Frac(int64(row.count), int64(row.info.MachineCount))
 	inputCursor := math.Inf(1)
 	for _, input := range row.inputs {
 		inputCursor = math.Min(inputCursor, input.a.x-4)
@@ -63,14 +64,14 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 	// 过滤区之外；否则外轨产物横带会穿过邻近内轨回收门的真实建造盒。
 	outputCursor := inputCursor - 4*float64(len(flows.recycle)) - 4
 	for _, route := range row.outputs {
-		if flows.recycle[route.edge.ItemID] <= 0 {
+		if exact.Sign(flows.recycle[route.edge.ItemID]) <= 0 {
 			capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
-			outputCursor -= float64(max(1, int(math.Ceil((route.rate-1e-8)/capacity))) + 3)
+			outputCursor -= float64(max(1, rateCeilCount(exact.MustQuo(route.rate, capacity))) + 3)
 		}
 	}
 	for index, item := range row.recipe.Results {
-		rate := flows.recycle[item] * share
-		if rate <= 0 {
+		rate := exact.Mul(flows.recycle[item], share)
+		if exact.Sign(rate) <= 0 {
 			continue
 		}
 		inputIndex := -1
@@ -85,11 +86,11 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 		if inputIndex < 0 || len(stub) == 0 || len(output) == 0 {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: fmt.Sprintf("配方%d回流物品%d缺少独立机器原料/出货带", row.recipe.ID, item)}
 		}
-		grossIn, grossOut := flows.inputs[inputIndex]*share, flows.outputs[index]*share
-		if grossIn > b.logistics.BeltCapacityPerMinute+1e-6 || grossOut > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方%d回流物品%d机器行毛输入/输出%.3f/%.3f超过单带容量%.3f/min", row.recipe.ID, item, grossIn, grossOut, b.logistics.BeltCapacityPerMinute)}
+		grossIn, grossOut := exact.Mul(flows.inputs[inputIndex], share), exact.Mul(flows.outputs[index], share)
+		if exact.Cmp(grossIn, b.logistics.beltCapacity) > 0 || exact.Cmp(grossOut, b.logistics.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方%d回流物品%d机器行毛输入/输出%.3f/%.3f超过单带容量%.3f/min", row.recipe.ID, item, exact.Float64(grossIn), exact.Float64(grossOut), exact.Float64(b.logistics.beltCapacity))}
 		}
-		entry := &machineRecycle{row: row, item: item, rate: rate, netInput: math.Max(0, grossIn-grossOut), netOutput: math.Max(0, grossOut-grossIn)}
+		entry := &machineRecycle{row: row, item: item, rate: rate, netInput: exact.Max(exact.Zero(), exact.Sub(grossIn, grossOut)), netOutput: exact.Max(exact.Zero(), exact.Sub(grossOut, grossIn))}
 		if err := b.prepareRecycleIntake(entry, stub, inputCursor, closedIntake); err != nil {
 			return err
 		}
@@ -129,8 +130,8 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 			return err
 		}
 		start := returnOutput[0]
-		start.record.Parameters = []int32{int32(item), int32(math.Ceil(rate))}
-		if entry.netOutput > 1e-8 {
+		start.record.Parameters = []int32{int32(item), beltRateLabel(rate)}
+		if exact.IsPositive(entry.netOutput) {
 			entry.surplus, err = b.buildRecyclePort(entry.outputGate, surplusSlot, false)
 			if err != nil {
 				return err
@@ -140,13 +141,13 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 		row.recycles = append(row.recycles, entry)
 		b.machineRecycles = append(b.machineRecycles, entry)
 		inputCursor -= 4
-		if entry.netInput <= 1e-8 {
+		if exact.Sign(entry.netInput) <= 0 {
 			message := fmt.Sprintf("配方%d物品%d使用本地优先回流；净输入为零，启动前需在该行机器或带图标的预充口加入种子物料，稳定后不得持续灌入额外物料；离线未验证启动库存和运行时序", row.recipe.ID, item)
 			if !containsExact(b.warnings, message) {
 				b.warnings = append(b.warnings, message)
 			}
 		} else {
-			message := fmt.Sprintf("配方%d物品%d毛输入%.3f/min、毛回收%.3f/min；净补料%.3f/min通过本地优先门接入，持续供料与启动时序未在游戏内验证", row.recipe.ID, item, flows.inputs[inputIndex]*share, rate, entry.netInput)
+			message := fmt.Sprintf("配方%d物品%d毛输入%.3f/min、毛回收%.3f/min；净补料%.3f/min通过本地优先门接入，持续供料与启动时序未在游戏内验证", row.recipe.ID, item, exact.Float64(exact.Mul(flows.inputs[inputIndex], share)), exact.Float64(rate), exact.Float64(entry.netInput))
 			if !containsExact(b.warnings, message) {
 				b.warnings = append(b.warnings, message)
 			}
@@ -168,20 +169,20 @@ func (b *builder) recycleGate(x, y float64, priority int8, filter int) *placed {
 }
 
 // validateMachineRecycles 职责：从实际实体重建优先出口、可选新料合流及机器毛流能力；使用：直连与设施黑盒最终物流出口；边界：回流负载叠加规范净流，不能只验证孤立回流链或伪造规范边。
-func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map[*placed]float64) error {
+func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map[*placed]materialRate) error {
 	for _, entry := range b.machineRecycles {
 		if err := b.checkGeneration("机器内部回流核验"); err != nil {
 			return err
 		}
-		if entry == nil || entry.row == nil || entry.row.line == nil || entry.route == nil || !finitePositive(entry.rate) {
+		if entry == nil || entry.row == nil || entry.row.line == nil || entry.route == nil || !exact.IsPositive(entry.rate) {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器内部回流缺少实际行、物料或实体路线"}
 		}
 		flows, err := productionMaterialFlows(entry.row.info, entry.row.recipe)
 		if err != nil {
 			return err
 		}
-		want := flows.recycle[entry.item] * float64(entry.row.count) / float64(entry.row.info.MachineCount)
-		if !finitePositive(want) || math.Abs(entry.rate-want) > math.Max(1e-6, want*1e-8) {
+		want := exact.MustQuo(exact.Mul(flows.recycle[entry.item], exact.Int(int64(entry.row.count))), exact.Int(int64(entry.row.info.MachineCount)))
+		if !exact.IsPositive(want) || !exact.Equal(entry.rate, want) {
 			return &blueprint.Error{Code: "GEN_E_FLOW", Message: "机器回流份额与毛输入/输出的共同部分不守恒"}
 		}
 		if err := validateRecycleGate(entry.outputGate, entry.outputSlot, 0, entry.row.quarterTurns, indices); err != nil {
@@ -220,7 +221,7 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 		if localGate.y < 0 {
 			surplusSlot = 3
 		}
-		if entry.netOutput > 1e-8 && (len(entry.surplus) == 0 || entry.surplus[0].input != entry.outputGate || entry.surplus[0].record.InputFromSlot != surplusSlot) {
+		if exact.IsPositive(entry.netOutput) && (len(entry.surplus) == 0 || entry.surplus[0].input != entry.outputGate || entry.surplus[0].record.InputFromSlot != surplusSlot) {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流物品的净产物没有独立出口"}
 		}
 		// 回流链、共同毛出货段和共同机器进料段各叠加一次；新料与净出口按独立容量
@@ -230,11 +231,11 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 		parts = append(parts, entry.returnedPath...)
 		for _, belt := range parts {
 			if !seen[belt] {
-				beltLoads[belt] += entry.rate
+				beltLoads[belt] = exact.Add(beltLoads[belt], entry.rate)
 				seen[belt] = true
 			}
 		}
-		if entry.rate+entry.netOutput > b.logistics.BeltCapacityPerMinute+1e-6 || entry.rate+entry.netInput > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if exact.Cmp(exact.Add(entry.rate, entry.netOutput), b.logistics.beltCapacity) > 0 || exact.Cmp(exact.Add(entry.rate, entry.netInput), b.logistics.beltCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "机器回流物品毛输入或毛输出超过所选单带能力"}
 		}
 	}

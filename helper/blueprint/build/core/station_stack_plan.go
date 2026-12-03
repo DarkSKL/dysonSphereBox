@@ -3,12 +3,11 @@ package build
 // 文件职责：规划普通单工序专用塔进料。边界：机出及其它候选继续使用原单层容量。
 
 import (
-	"math"
-
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/stationfeed"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const stationBanksStackInputsKind = "station-banks-stacked-inputs"
@@ -24,27 +23,27 @@ type stationBankInputPlan struct {
 func planStationBankInputs(req Request, dataset *quant.Dataset) stationBankInputPlan {
 	s := req.Setting
 	if s.StationInputPilerLevel <= 1 || req.Mode != 3 && req.Mode != 4 || req.Density != densityStandard ||
-		len(req.Plan.Productions) != 1 || s.UseMixed || s.EnableIntermediateBuffer || s.EnableFlowMonitor || s.RequestStationWarpers {
+		len(req.productions) != 1 || s.UseMixed || s.EnableIntermediateBuffer || s.EnableFlowMonitor || s.RequestStationWarpers {
 		return stationBankInputPlan{}
 	}
-	p := req.Plan.Productions[0]
+	p := req.productions[0]
 	recipe, err := datasetRecipeForProduction(dataset, p)
 	if err != nil || (p.MachineType != 1 && p.MachineType != 2) || !densePairRecipe(p, recipe) ||
 		!densePairPortsSupported(p, recipe, s) || p.Capacity == nil || p.MachineCount <= 0 {
 		return stationBankInputPlan{}
 	}
-	base, err := transport.BeltCapacityPerMinute(s.BeltLv)
+	base, err := transport.BeltCapacityRat(s.BeltLv)
 	if err != nil {
 		return stationBankInputPlan{}
 	}
-	fullInput := productionItemRate(p.Capacity.GrossInputs, recipe.Items[0]) / float64(p.MachineCount)
-	fullOutput := productionItemRate(p.Capacity.GrossOutputs, recipe.Results[0]) / float64(p.MachineCount)
-	if !finitePositive(fullInput) || !finitePositive(fullOutput) {
+	fullInput := exact.MustQuo(p.facts.ConfiguredGrossInputs[recipe.Items[0]], exact.Int(int64(p.MachineCount)))
+	fullOutput := exact.MustQuo(p.facts.ConfiguredGrossOutputs[recipe.Results[0]], exact.Int(int64(p.MachineCount)))
+	if !exact.IsPositive(fullInput) || !exact.IsPositive(fullOutput) {
 		return stationBankInputPlan{}
 	}
 	limit := min(s.maxCount(p.MachineType), s.MaxMachineInALine,
-		int(math.Floor((base*float64(s.StationInputPilerLevel)+1e-6)/fullInput)),
-		int(math.Floor((base+1e-6)/fullOutput)))
+		rateFloorCount(exact.MustQuo(exact.Mul(base, exact.Int(int64(s.StationInputPilerLevel))), fullInput)),
+		rateFloorCount(exact.MustQuo(base, fullOutput)))
 	if limit <= 0 {
 		return stationBankInputPlan{}
 	}
@@ -59,8 +58,8 @@ func planStationBankInputs(req Request, dataset *quant.Dataset) stationBankInput
 	for i, left := 0, p.MachineCount; left > 0; i++ {
 		size := min(balanced, left)
 		plan.counts[i] = size
-		rows[i].maximum = float64(size) * fullOutput
-		oversized = oversized || float64(size)*fullInput > base+1e-6
+		rows[i].maximum = exact.Mul(exact.Int(int64(size)), fullOutput)
+		oversized = oversized || exact.Cmp(exact.Mul(exact.Int(int64(size)), fullInput), base) > 0
 		left -= size
 	}
 	if !oversized || len(pairStationBanks(rows, base)) > 2 {
@@ -89,7 +88,7 @@ func stationBankStackInputsEligible(input *PreparedInput) bool {
 	if input.stationBanks.rows == 0 || input.policy.separateBelts || input.RequiresNativeSurface() {
 		return false
 	}
-	recipe, err := datasetRecipeForProduction(input.dataset, input.request.Plan.Productions[0])
+	recipe, err := datasetRecipeForProduction(input.dataset, input.request.productions[0])
 	if err != nil {
 		return false
 	}
@@ -99,7 +98,7 @@ func stationBankStackInputsEligible(input *PreparedInput) bool {
 
 // planStationBankTransport 按已通过预检的整数行分拆唯一规范供需边。两边沿用同一机器份额，常规分配器完全不变。
 func (b *builder) planStationBankTransport(input *PreparedInput) ([]*transportRow, error) {
-	p := input.request.Plan.Productions[0]
+	p := input.request.productions[0]
 	recipe, err := datasetRecipeForProduction(input.dataset, p)
 	if err != nil {
 		return nil, err
@@ -114,9 +113,9 @@ func (b *builder) planStationBankTransport(input *PreparedInput) ([]*transportRo
 			break
 		}
 		row := &transportRow{owner: 0, count: n, info: p, recipe: recipe, inputs: map[int]*placed{}, inputStubs: map[int][]*placed{}}
-		share := float64(n) / float64(p.MachineCount)
-		feed := &transportRoute{edge: in, to: row, rate: in.RatePerMinute * share}
-		output := &transportRoute{edge: out, from: row, rate: out.RatePerMinute * share}
+		share := exact.Frac(int64(n), int64(p.MachineCount))
+		feed := &transportRoute{edge: in, to: row, rate: exact.Mul(edgeAmount(in), share)}
+		output := &transportRoute{edge: out, from: row, rate: exact.Mul(edgeAmount(out), share)}
 		row.outputs = []*transportRoute{output}
 		b.transportRoutes = append(b.transportRoutes, feed, output)
 		rows = append(rows, row)
@@ -124,9 +123,9 @@ func (b *builder) planStationBankTransport(input *PreparedInput) ([]*transportRo
 	return rows, nil
 }
 
-func stationStackFullInput(route *transportRoute) float64 {
+func stationStackFullInput(route *transportRoute) materialRate {
 	row := route.to
-	return productionItemRate(row.info.Capacity.GrossInputs, route.edge.ItemID) * float64(row.count) / float64(row.info.MachineCount)
+	return exact.MustQuo(exact.Mul(row.info.facts.ConfiguredGrossInputs[route.edge.ItemID], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
 }
 
 // bindStationStackInput 在真实塔口写入后限定本候选的满载预算。最终独立终检仍须逐带复算。
@@ -134,7 +133,7 @@ func (b *builder) bindStationStackInput(tower *placed, port int, route *transpor
 	scenario := stationfeed.Scenario{StationPilerLevel: b.setting.StationInputPilerLevel}
 	budget, err := stationfeed.InspectPort(tower.record, port, route.edge.ItemID, &scenario)
 	if err == nil {
-		_, _, err = budget.BeltLoad(b.setting.BeltLv, stationStackFullInput(route))
+		_, _, err = budget.BeltLoadRat(b.setting.BeltLv, stationStackFullInput(route))
 	}
 	if err != nil {
 		return transportAllocationError(route.edge, route.rate, err.Error())

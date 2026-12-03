@@ -4,34 +4,13 @@ package build
 // 使用：所有模式在最终出口登记速率诊断；边界：不改规范流边，不把条件满负荷能力当作实测或整线物流保证。
 
 import (
-	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
-
-// normalizeProductionRateBasis 职责：在生成入口以原型重算值替换客户端能力及精确台数；使用：规范图和机器规划前；边界：复制产线切片，不修改调用方快照或期望物料账，旧快照无能力则不生成额定标记。
-func normalizeProductionRateBasis(ctx context.Context, plan quant.Result, dataset *quant.Dataset) (quant.Result, error) {
-	plan.Productions = append([]quant.Production(nil), plan.Productions...)
-	for index, production := range plan.Productions {
-		if ctx.Err() != nil {
-			return quant.Result{}, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "配置能力重算已取消或超时"}
-		}
-		capacity, err := quant.ValidatedProductionCapacity(dataset, production)
-		if err != nil {
-			return quant.Result{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: err.Error()}
-		}
-		if production.Capacity != nil {
-			plan.Productions[index].Capacity = capacity
-		}
-		plan.Productions[index].ExactMachineCount = production.OutputCount / capacity.OutputPerMachinePerMinute
-		plan.Productions[index].RoundingMargin = float64(production.MachineCount) - plan.Productions[index].ExactMachineCount
-	}
-	return plan, nil
-}
 
 // annotateLineProductionRates 职责：把机器行的配置毛流绑定到不可裁除的真实分拣器接点；使用：基础机器行装配收尾；边界：旧快照无能力时不伪造速率，不改期望供需或机器数。
 func (b *builder) annotateLineProductionRates(l *line) error {
@@ -44,53 +23,50 @@ func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productio
 	if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 		return nil
 	}
-	flows, err := productionMaterialFlows(p, l.recipe)
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return err
 	}
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
-	if err != nil {
-		return err
-	}
-	share := float64(len(l.machines)) / float64(p.MachineCount)
+	machines := len(l.machines)
 	for _, side := range []struct {
-		output     bool
-		items      []int
-		rows       [][]*placed
-		gross      []float64
-		configured []quant.ItemRate
-		net        []quant.ItemRate
-	}{{false, l.recipe.Items, l.inputs, flows.inputs, p.Capacity.GrossInputs, p.Inputs}, {true, l.recipe.Results, l.outputs, flows.outputs, p.Capacity.GrossOutputs, p.Outputs}} {
+		output bool
+		items  []int
+		rows   [][]*placed
+	}{{false, l.recipe.Items, l.inputs}, {true, l.recipe.Results, l.outputs}} {
 		for index, item := range side.items {
 			if len(side.rows[index]) == 0 && direct.has(!side.output, index) {
 				continue
 			}
-			// 额定值直接从原型重算的满负荷毛流拆行，避免期望流先缩放再除精确台数把225舍入成225.00000000000003。
-			configuredTotal, plannedNet := productionItemRate(side.configured, item), productionItemRate(side.net, item)
+			f := p.facts
+			configured := f.RowConfiguredGrossOutput(item, machines)
+			plannedGross := f.RowExpectedGrossOutput(item, machines)
+			plannedNet := p.rowNetRate(item, machines, false)
 			if !side.output {
-				configuredTotal, err = configuredRoleInputRate(p, l.recipe, item, recipeInputRole)
+				configured = f.RowConfiguredRecipeInput(item, machines)
+				plannedGross = f.RowExpectedRecipeInput(item, machines)
+				role, err := productionRoleInputRate(p, l.recipe, item, recipeInputRole)
 				if err != nil {
 					return err
 				}
-				plannedNet, err = productionRoleInputRate(p, l.recipe, item, recipeInputRole)
+				share, err := f.ScaleShare(machines)
 				if err != nil {
 					return err
 				}
+				plannedNet = exact.Mul(role, share)
 			}
-			configured := configuredTotal / float64(p.MachineCount) * float64(len(l.machines))
 			limit := capacity
 			if !side.output && l.packedInput == item && b.policy != nil && b.policy.packedCollider {
 				// 这里只准装配已限定的重氢双件候选，冻结后从实物重新校验。
-				limit = 2 * capacity
+				limit = exact.Mul(exact.Int(2), capacity)
 				if len(l.machines) == sharedColliderCount {
-					limit = 4 * capacity
+					limit = exact.Mul(exact.Int(4), capacity)
 				}
 			} else if !side.output && stackFieldsEnabled(b.generationCtx) && item != productionSprayItem(p) {
 				// 临时额度只用于独立行原料。在塔实际接线和最终记录上重新证明。
-				limit *= float64(b.setting.StationInputPilerLevel)
+				limit = exact.Mul(limit, exact.Int(int64(b.setting.StationInputPilerLevel)))
 			}
-			if !finitePositive(configured) || configured > limit+1e-6 || configured > math.MaxInt32 {
-				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方 %d 物品 %d 机器带配置满负荷 %.6f/min 超过等级 %d 单带能力 %.6f/min，不能仅缩小标注", p.RecipeID, item, configured, b.setting.BeltLv, capacity)}
+			if !exact.IsPositive(configured) || exact.Cmp(configured, limit) > 0 || exact.Cmp(configured, exact.Int(2147483647)) > 0 {
+				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方 %d 物品 %d 机器带配置满负荷 %.6f/min 超过等级 %d 单带能力 %.6f/min，不能仅缩小标注", p.RecipeID, item, exact.Float64(configured), b.setting.BeltLv, exact.Float64(capacity))}
 			}
 			anchor := productionRateAnchor(l, side.rows[index], side.output)
 			if l.colliderCorridor && side.output {
@@ -106,8 +82,8 @@ func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productio
 			anchor.productionRate = &ProductionRateAnnotation{
 				ProductionIndex: l.machines[0].owner, RecipeID: p.RecipeID, ItemID: item, Direction: direction,
 				MachineCount: len(l.machines), BuildingIndex: -1,
-				PlannedRatePerMinute: side.gross[index] * share, PlannedNetRatePerMinute: plannedNet * share,
-				ConfiguredRatePerMinute: configured, DisplayedRatePerMinute: int(math.Ceil(configured)), Basis: quant.ProductionCapacityBasisConfiguredFullLoad,
+				plannedRate: plannedGross, plannedNet: plannedNet,
+				configuredRate: configured, DisplayedRatePerMinute: int(beltRateLabel(configured)), Basis: quant.ProductionCapacityBasisConfiguredFullLoad,
 			}
 		}
 	}
@@ -159,7 +135,7 @@ func (b *builder) finalizeProductionRateAnnotations(records []blueprint.Building
 		if annotation == nil {
 			continue
 		}
-		if !surfaceIsBelt(entity.record.ItemID) || !finitePositive(annotation.ConfiguredRatePerMinute) {
+		if !surfaceIsBelt(entity.record.ItemID) || !exact.IsPositive(annotation.configuredRate) {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器速率标注没有关联有效真实传送带"}
 		}
 		value := *annotation
@@ -175,8 +151,8 @@ func (b *builder) finalizeProductionRateAnnotations(records []blueprint.Building
 }
 
 // recordProductionRateBasis 职责：在生成结果中保留双速率及未降速边界；使用：finish；边界：旧快照缺少能力时明确要求重新量化，不从期望值伪造满负荷数据。
-func (b *builder) recordProductionRateBasis(plan quant.Result) {
-	if b.logistics == nil || len(plan.Productions) == 0 {
+func (b *builder) recordProductionRateBasis(lines []productionLine) {
+	if b.logistics == nil || len(lines) == 0 {
 		return
 	}
 	checks := b.logistics.Checks[:0]
@@ -187,16 +163,16 @@ func (b *builder) recordProductionRateBasis(plan quant.Result) {
 	}
 	b.logistics.Checks = checks
 	missing := 0
-	for _, production := range plan.Productions {
+	for _, production := range lines {
 		capacity := production.Capacity
 		if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad {
 			missing++
 			continue
 		}
-		if capacity.Utilization < 1 {
+		if exact.Cmp(production.facts.Utilization, exact.One()) < 0 {
 			b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{
 				RuleID: "machine-throttle", Status: "unverified",
-				Message: fmt.Sprintf("配方 %d 主产物期望净速率 %.3f/min，%d 台设备的配置满负荷净能力 %.3f/min；设备未写入降速，实际产量取决于供料、电力和出货，不能由期望值或满负荷值代替游戏测产", production.RecipeID, production.OutputCount, production.MachineCount, capacity.OutputPerMinute),
+				Message: fmt.Sprintf("配方 %d 主产物期望净速率 %.3f/min，%d 台设备的配置满负荷净能力 %.3f/min；设备未写入降速，实际产量取决于供料、电力和出货，不能由期望值或满负荷值代替游戏测产", production.RecipeID, exact.Float64(production.facts.OutputPerMinute), production.MachineCount, exact.Float64(production.facts.FullOutputPerMinute)),
 			})
 		}
 	}

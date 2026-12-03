@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicNetworkKey struct {
@@ -171,25 +172,31 @@ func (b *builder) preparePeriodicStationPortsWithAssignment(ctx context.Context,
 				return periodicUnsupported("指派塔口没有真实净空或重复")
 			}
 		} else {
-			distance:=math.Inf(1)
-			for slot:=range 12 {
-				if usedSlots[slot] || slots&(1<<slot)==0 {continue}
-				point:=denseStationOuter(position, slot)
-				for _,tap:=range net.taps[side] {
-					if d:=periodicDistance(point,tap.tip.a);d<distance {best,distance=slot,d}
+			distance := math.Inf(1)
+			for slot := range 12 {
+				if usedSlots[slot] || slots&(1<<slot) == 0 {
+					continue
+				}
+				point := denseStationOuter(position, slot)
+				for _, tap := range net.taps[side] {
+					if d := periodicDistance(point, tap.tip.a); d < distance {
+						best, distance = slot, d
+					}
 				}
 			}
-			if best<0{return periodicUnsupported("塔的径向短接没有真实净空")}
+			if best < 0 {
+				return periodicUnsupported("塔的径向短接没有真实净空")
+			}
 		}
 		usedSlots[best] = true
 		point := denseStationOuter(position, best)
 		net.tower = tower
 		net.head = b.make(2000+b.setting.BeltLv, point.x, point.y, point.z)
-		rate := 0.
+		rate := exact.Zero()
 		for _, route := range net.routes {
-			rate += route.rate
+			rate = exact.Add(rate, route.rate)
 		}
-		if rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 			return periodicUnsupported("重复单元累计超过一个实塔带口")
 		}
 		owner := net.routes[0].to

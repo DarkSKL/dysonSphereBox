@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint/build/contract"
+	"DysonSphereBox/utils/exact"
 )
 
 type mallTile struct {
@@ -85,7 +86,7 @@ func (b *builder) buildMallTile(ctx context.Context, plan periodicPlan, ids []in
 	for _, layout := range layouts[:min(len(layouts), 8)] {
 		consider(layout, local)
 	}
-	if len(wires) > 0 && wires[0].route.mallGrossRate != [2]float64{} {
+	if len(wires) > 0 && (exact.IsPositive(wires[0].route.mallGrossRate[0]) || exact.IsPositive(wires[0].route.mallGrossRate[1])) {
 		for _, phase := range mallStarterPhases(ctx, layouts, local.facts.prototypes, wires, b.setting) {
 			variant := local
 			variant.facts.prototypes = phase.prototypes
@@ -237,18 +238,18 @@ func (b *builder) mallCombine(plan periodicPlan, tiles []mallTile, transit bool)
 		}
 	}
 	for _, net := range ordered {
-		flow := 0.
+		flow := exact.Zero()
 		for _, r := range net.routes {
-			flow += r.rate
+			flow = exact.Add(flow, r.rate)
 		}
-		if flow <= b.logistics.BeltCapacityPerMinute+1e-6 {
+		if exact.Cmp(flow, b.logistics.beltCapacity) <= 0 {
 			physical = append(physical, net)
 			continue
 		}
 		if net.key.boundary == 0 {
 			return nil, nil, mallUnsupported(fmt.Sprintf("物料 %d 的独立料轨上界超过单带能力", net.key.item))
 		}
-		lanes, err := splitMallBoundaryNetwork(net, tapByArm, b.logistics.BeltCapacityPerMinute)
+		lanes, err := splitMallBoundaryNetwork(net, tapByArm, b.logistics.beltCapacity)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -310,7 +311,7 @@ func splitMallInternalComponents(net *periodicNetwork, tapByArm map[*placed]mach
 }
 
 // splitMallBoundaryNetwork 在真实端口组之间拆分带宽。已经共用同一带头和尾的机器不能被拆到两根供给线上。
-func splitMallBoundaryNetwork(net *periodicNetwork, tapByArm map[*placed]machineDirectPort, capacity float64) ([]*periodicNetwork, error) {
+func splitMallBoundaryNetwork(net *periodicNetwork, tapByArm map[*placed]machineDirectPort, capacity materialRate) ([]*periodicNetwork, error) {
 	side := 1
 	if net.key.boundary > 0 {
 		side = 0
@@ -318,7 +319,7 @@ func splitMallBoundaryNetwork(net *periodicNetwork, tapByArm map[*placed]machine
 	type atomicTap struct {
 		port   machineDirectPort
 		routes []*transportRoute
-		rate   float64
+		rate   materialRate
 	}
 	var groups []*atomicTap
 	index := map[[2]*placed]*atomicTap{}
@@ -335,17 +336,17 @@ func splitMallBoundaryNetwork(net *periodicNetwork, tapByArm map[*placed]machine
 			groups = append(groups, g)
 		}
 		g.routes = append(g.routes, r)
-		g.rate += r.rate
+		g.rate = exact.Add(g.rate, r.rate)
 	}
 	var lanes []*periodicNetwork
-	var loads []float64
+	var loads []materialRate
 	for _, g := range groups {
-		if g.rate > capacity+1e-6 {
+		if exact.Cmp(g.rate, capacity) > 0 {
 			return nil, mallUnsupported("一个不可分的真实机口轨已超过单带容量")
 		}
 		i := -1
 		for j, rate := range loads {
-			if rate+g.rate <= capacity+1e-6 {
+			if exact.Cmp(exact.Add(rate, g.rate), capacity) <= 0 {
 				i = j
 				break
 			}
@@ -355,9 +356,9 @@ func splitMallBoundaryNetwork(net *periodicNetwork, tapByArm map[*placed]machine
 			key := net.key
 			key.cell = i
 			lanes = append(lanes, &periodicNetwork{key: key})
-			loads = append(loads, 0)
+			loads = append(loads, exact.Zero())
 		}
-		loads[i] += g.rate
+		loads[i] = exact.Add(loads[i], g.rate)
 		lanes[i].taps[side] = append(lanes[i].taps[side], g.port)
 		lanes[i].routes = append(lanes[i].routes, g.routes...)
 	}
@@ -403,7 +404,7 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 		if spec.SharedFurnaceRows {
 			return mallUnsupported("一级臂并联需要逐机槽组")
 		}
-		if err := splitMallStarterPorts(&plan, input.request.Plan.Productions, b.setting.InserterLv); err != nil {
+		if err := splitMallStarterPorts(&plan, input.request.productions, b.setting.InserterLv); err != nil {
 			return err
 		}
 	}
@@ -417,7 +418,9 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 	}
 	if refineryMallMode(ctx) {
 		pairedTiles, reduced, err := b.refineryMallSpecialTiles(ctx, plan, groups)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		tiles = append(tiles, pairedTiles...)
 		groups = reduced
 	}
@@ -450,7 +453,9 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 	height := math.Ceil(math.Sqrt(area)) + 2 + float64(profile%3)
 	if spec.SharedFurnaceRows && profile == 1 {
 		if !refineryMallMode(ctx) {
-			if err := b.placeMallMaterialGroups(ctx, units, nets, height); err != nil { return err }
+			if err := b.placeMallMaterialGroups(ctx, units, nets, height); err != nil {
+				return err
+			}
 		}
 	} else if len(plan.facts.rows) > 24 && profile == 2 {
 		mallPlaceServiceAisles(units)
@@ -475,7 +480,9 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 	}
 	b.compactPeriodicTracks(ctx)
 	if refineryMallMode(ctx) {
-		if err:=b.shortenResidualFurnaceInlets();err!=nil{return err}
+		if err := b.shortenResidualFurnaceInlets(); err != nil {
+			return err
+		}
 	}
 	b.zones = planZones(input.request.Plan)
 	b.surfaceBlocks = nil
@@ -501,7 +508,7 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 			Message: fmt.Sprintf("%d 个 1:2:1 局部机器组，按各自满载配置安装 %d 根真实直递臂", len(ratios), len(ratios)*4)})
 	}
 	if starter {
-		if err := b.checkPeriodicStationMaterial(req.Plan.Productions); err != nil {
+		if err := b.checkPeriodicStationMaterial(req.productions); err != nil {
 			return err
 		}
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "mall-starter-configured-capacity", Status: "passed",
@@ -673,11 +680,11 @@ func (b *builder) connectMallGround(ctx context.Context, nets []*periodicNetwork
 			}
 		}
 		net.head, net.tower = head, head
-		rate := 0.
+		rate := exact.Zero()
 		for _, route := range net.routes {
-			rate += route.rate
+			rate = exact.Add(rate, route.rate)
 		}
-		head.record.Parameters = []int32{int32(net.key.item), int32(math.Ceil(rate))}
+		head.record.Parameters = []int32{int32(net.key.item), beltRateLabel(rate)}
 	}
 	if nearPorts {
 		ctx = context.WithValue(ctx, periodicNearKey{}, periodicNearPlan{})

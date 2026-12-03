@@ -4,10 +4,10 @@ package build
 
 import (
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type periodicMachineMaterial struct {
@@ -16,7 +16,7 @@ type periodicMachineMaterial struct {
 	output  bool
 }
 
-func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) error {
+func (b *builder) checkPeriodicStationMaterial(productions []productionLine) error {
 	joined := b.policy.logistics.periodicJoined
 	owners := periodicProductionOwners(b.machineLines)
 	ordinary := map[*placed]bool{}
@@ -47,18 +47,18 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 		}
 	}
 	alive := make(map[*placed]bool, len(b.all))
-	arms := map[*placed]float64{}
+	arms := map[*placed]materialRate{}
 	belts := map[*placed]int{}
-	totals := map[periodicMachineMaterial]float64{}
+	totals := map[periodicMachineMaterial]materialRate{}
 	slots := map[*placed]map[int8]*placed{}
 	gates := map[*placed]*stationTransportLink{}
-	gateRates := map[*stationTransportLink]float64{}
+	gateRates := map[*stationTransportLink]materialRate{}
 	nodes := map[string]quant.FlowNode{}
 	edges := map[string]quant.FlowEdge{}
-	edgesRates := map[string]float64{}
+	edgesRates := map[string]materialRate{}
 	ground := b.policy != nil && b.policy.logistics.mallCells && !b.policy.logistics.periodicStation
 	roles := map[*placed]periodicNetworkKey{}
-	headRates := map[*placed]float64{}
+	headRates := map[*placed]materialRate{}
 	for _, p := range b.all {
 		alive[p] = true
 	}
@@ -79,11 +79,11 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 		fail := func(why string) error {
 			return transportAllocationError(route.edge, route.rate, "重复制造单元："+why)
 		}
-		if edges[route.edge.ID] != route.edge || !finitePositive(route.rate) || route.inputRole != recipeInputRole ||
+		if !quant.EqualFlowEdge(edges[route.edge.ID], route.edge) || !exact.IsPositive(route.rate) || route.inputRole != recipeInputRole ||
 			len(route.filters)+len(route.directArms) != 0 || route.priorityInput != nil || route.routingEntry != nil {
 			return fail("规范边或运输类型无效")
 		}
-		edgesRates[route.edge.ID] += route.rate
+		edgesRates[route.edge.ID] = exact.Add(edgesRates[route.edge.ID], route.rate)
 		direct, item := route.isMachineDirect(), route.edge.ItemID
 		for side, row := range []*transportRow{route.from, route.to} {
 			arm := route.machineEnds[side]
@@ -117,15 +117,15 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 				return fail("同一机器槽位被重复使用")
 			}
 			slots[machine][slot] = arm
-			totals[periodicMachineMaterial{machine, item, side == 0}] += route.rate
+			totals[periodicMachineMaterial{machine, item, side == 0}] = exact.Add(totals[periodicMachineMaterial{machine, item, side == 0}], route.rate)
 			if !direct || side == 0 {
 				amount := route.rate
-				if side==1 && route.residualFeedCapacity>0 && route.mallGrossRate[1]>0 {
-					amount=max(amount,route.mallGrossRate[1])
+				if side == 1 && exact.IsPositive(route.residualFeedCapacity) && exact.IsPositive(route.mallGrossRate[1]) {
+					amount = exact.Max(amount, route.mallGrossRate[1])
 				}
-				arms[arm] += amount
+				arms[arm] = exact.Add(arms[arm], amount)
 				actual, err := flyEntityInserterCapacity(arm)
-				if err != nil || arms[arm] > actual+1e-6 {
+				if err != nil || exact.Cmp(arms[arm], actual) > 0 {
 					return fail("实际分拣器运力不足")
 				}
 			}
@@ -146,7 +146,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 			if err := b.checkMallGroundBoundary(route, roles); err != nil {
 				return err
 			}
-			headRates[route.boundary] += route.rate
+			headRates[route.boundary] = exact.Add(headRates[route.boundary], route.rate)
 		} else if route.from == nil || route.to == nil {
 			head, output := route.start, route.to == nil
 			if output {
@@ -156,7 +156,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 			if gate == nil || route.boundary != gate.tower || item != gate.item || output != gate.output || !slices.Equal(route.sharedPath, gate.path) {
 				return fail("外部份额缺少对应的实际塔口短接")
 			}
-			gateRates[gate] += route.rate
+			gateRates[gate] = exact.Add(gateRates[gate], route.rate)
 		} else if route.boundary != nil || len(route.sharedPath) != 0 {
 			return fail("内部带路引用外部塔接口")
 		}
@@ -182,7 +182,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 				continue
 			}
 		}
-		if math.Abs(edgesRates[edge.ID]-edge.RatePerMinute) > 1e-6 {
+		if !exact.Equal(edgesRates[edge.ID], edgeAmount(edge)) {
 			return transportAllocationError(edge, edgesRates[edge.ID], "重复单元规范边不守恒")
 		}
 	}
@@ -205,7 +205,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 				len(p.record.Parameters) != 1 || p.record.Parameters[0] != int32(max(0, product.ProductionMode)) {
 				return periodicUnsupported("实际机器与配置满载能力不一致")
 			}
-			load := 1.
+			load := exact.One()
 			if b.policy != nil && b.policy.logistics.mallCells {
 				var err error
 				load, err = mallMachineLoad(product, p, totals)
@@ -213,22 +213,22 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 					return err
 				}
 			}
-			rates := [][]quant.ItemRate{product.Capacity.GrossInputs, product.Capacity.GrossOutputs}
+			rates := []map[int]materialRate{product.facts.ConfiguredGrossInputs, product.facts.ConfiguredGrossOutputs}
 			if b.policy.logistics.periodicSeamed {
-				rates = [][]quant.ItemRate{product.Inputs, product.Outputs}
+				rates = []map[int]materialRate{product.netInputs, product.netOutputs}
 			}
 			for side, group := range rates {
-				for _, flow := range group {
-					key := periodicMachineMaterial{p, flow.ItemID, side == 1}
-					full := flow.RatePerMinute / float64(product.MachineCount)
-					if math.Abs(totals[key]-full*load) > 1e-6 {
-						return periodicUnsupported(fmt.Sprintf("逐机物品%d份额 %.6f/min 未覆盖配置满载 %.6f/min", flow.ItemID, totals[key], full))
+				for item, amount := range group {
+					key := periodicMachineMaterial{p, item, side == 1}
+					full := exact.MustQuo(amount, exact.Int(int64(product.MachineCount)))
+					if !exact.Equal(totals[key], exact.Mul(full, load)) {
+						return periodicUnsupported(fmt.Sprintf("逐机物品%d份额 %.6f/min 未覆盖配置满载 %.6f/min", item, exact.Float64(totals[key]), exact.Float64(full)))
 					}
 					delete(totals, key)
 				}
 			}
 		}
-		if p.record.ItemID >= 2011 && p.record.ItemID <= 2014 && arms[p] <= 0 {
+		if p.record.ItemID >= 2011 && p.record.ItemID <= 2014 && exact.Sign(arms[p]) <= 0 {
 			return periodicUnsupported("实际分拣器没有规范份额")
 		}
 		if surfaceIsBelt(p.record.ItemID) && (belts[p] == 0 || p.output != nil && surfaceIsBelt(p.output.record.ItemID) && belts[p.output] != belts[p]) {
@@ -236,7 +236,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 		}
 	}
 	for head, rate := range headRates {
-		if rate > b.logistics.BeltCapacityPerMinute+1e-6 || head.record.Parameters[1] != int32(math.Ceil(rate)) {
+		if exact.Cmp(rate, b.logistics.beltCapacity) > 0 || head.record.Parameters[1] != beltRateLabel(rate) {
 			return mallUnsupported("实带边界的累计份额或速率标记不符")
 		}
 	}
@@ -256,7 +256,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []quant.Production) e
 			continue
 		}
 		rate := gateRates[link]
-		if !finitePositive(rate) || math.Abs(rate-link.rate) > 1e-6 || rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.IsPositive(rate) || !exact.Equal(rate, link.rate) || exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 			return periodicUnsupported("真实塔口满载份额未核销")
 		}
 	}
@@ -300,14 +300,14 @@ func (b *builder) reportPeriodicStationPorts(summary *LogisticsSummary, indices 
 		}
 		key := portIdentity{route.edge.ID, index}
 		if i, ok := reported[key]; ok {
-			summary.ExternalPorts[i].RatePerMinute += route.rate
+			summary.ExternalPorts[i].rate = exact.Add(summary.ExternalPorts[i].rate, route.rate)
 			continue
 		}
 		reported[key] = len(summary.ExternalPorts)
 		point := link.belt.a
 		summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{
 			EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind,
-			RatePerMinute: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z,
+			rate: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z,
 		})
 	}
 	summary.Metrics.ExternalInputCount = len(inputs)

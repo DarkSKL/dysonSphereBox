@@ -9,7 +9,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // storageSlotPoint 职责：把2101经版本化slotPoses核对的侧槽映射为局部格锚点；使用：配送箱体分拣器候选；边界：普通仍只选择原西侧槽，最终端口由真实slotPoses修正，库存格不等于物流物料槽。
@@ -118,7 +118,7 @@ func (b *builder) flyBlocks(l *line, mode, begin int) (err error) {
 			err = b.syncFlyFlowMonitorHosts(monitors, begin)
 		}
 	}()
-	if mode == 2 && (b.flyCompact || b.policy != nil && b.policy.density == densityDense) && !(l.coaterInput != nil && flyLineRate(l.info, productionSprayItem(l.info), true, len(l.machines)) == 0) {
+	if mode == 2 && (b.flyCompact || b.policy != nil && b.policy.density == densityDense) && !(l.coaterInput != nil && exact.Sign(flyLineRate(l.info, productionSprayItem(l.info), true, len(l.machines))) == 0) {
 		return b.flyPeripheralBlocks(l, begin)
 	}
 	if len(l.recipe.Results) > 1 {
@@ -136,7 +136,7 @@ func (b *builder) flyBlocks(l *line, mode, begin int) (err error) {
 		reverse(row)
 		inlets = append(inlets, inlet{item: l.recipe.Items[i], link: row[len(row)-1]})
 	}
-	selfSpray := mode == 2 && l.coaterInput != nil && flyLineRate(l.info, productionSprayItem(l.info), true, len(l.machines)) == 0
+	selfSpray := mode == 2 && l.coaterInput != nil && exact.Sign(flyLineRate(l.info, productionSprayItem(l.info), true, len(l.machines))) == 0
 	if l.coaterInput != nil && !selfSpray {
 		entry := l.coaterInput
 		right := l.output[len(l.output)-1].a.x
@@ -245,7 +245,7 @@ func (b *builder) flyBlocks(l *line, mode, begin int) (err error) {
 			if err != nil {
 				return err
 			}
-			localRate = net + returned
+			localRate = exact.Add(net, returned)
 		}
 		branch, filters, err := b.flyOutputFilters(trunkPath, item, localRate)
 		if err != nil {
@@ -277,16 +277,16 @@ func (b *builder) flyBlocks(l *line, mode, begin int) (err error) {
 
 // fly 职责：创建一个物品的箱体/配送器/桥接带；使用：行末连接；边界：生成后容量和运力由上层提示。
 func (b *builder) fly(item int, link *placed, input bool, x, y float64, mode, begin int) (*flyTransportEndpoint, error) {
-	return b.flyAtRate(item, link, input, x, y, mode, begin, 0)
+	return b.flyAtRate(item, link, input, x, y, mode, begin, exact.Zero())
 }
 
 // flyAtRate 职责：按计划份额装配有限真实并联臂的配送设施；使用：完整机器行端点；边界：不拆分或增加计划流量，有界槽位不足仍由本地能力诊断诚实告警。
-func (b *builder) flyAtRate(item int, link *placed, input bool, x, y float64, mode, begin int, rate float64) (*flyTransportEndpoint, error) {
+func (b *builder) flyAtRate(item int, link *placed, input bool, x, y float64, mode, begin int, rate materialRate) (*flyTransportEndpoint, error) {
 	return b.flyAtRateApproach(item, link, input, x, y, mode, begin, rate, input)
 }
 
 // flyAtRateApproach 职责：按指定轴顺序连接独立物料口与真实配送设施；使用：兼容单产物几何及多产物轨位银行；边界：顺序只影响有界局部路径，不改变带方向、等级或计划份额。
-func (b *builder) flyAtRateApproach(item int, link *placed, input bool, x, y float64, mode, begin int, rate float64, firstX bool) (*flyTransportEndpoint, error) {
+func (b *builder) flyAtRateApproach(item int, link *placed, input bool, x, y float64, mode, begin int, rate materialRate, firstX bool) (*flyTransportEndpoint, error) {
 	endpoint := &flyTransportEndpoint{owner: b.owner, item: item, input: input, link: link, rate: rate}
 	// 每个端点单元相对其真实 link 固定落在右侧，避免按整条产线
 	// 累加 x 把配送器推到数千格外并产生不可接线的长尾。
@@ -347,7 +347,12 @@ func (b *builder) flyAtRateApproach(item int, link *placed, input bool, x, y flo
 	if mode == 5 {
 		box.input = splitter
 		box.record.InputFromSlot = 15
-		path := manhattan(link.a, flySplitterApproach(link.a, splitter.a), firstX)
+		approach := flySplitterApproach(link.a, splitter.a)
+		// 末段沿真实水平槽向直入，提前在分流器占用盒外完成最后一次转弯。
+		outer := approach
+		outer.x += 2 * (approach.x - splitter.a.x)
+		path := manhattan(link.a, outer, firstX)
+		path = append(path, manhattan(outer, approach, true)[1:]...)
 		if len(path) < 2 {
 			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "四向分流器与机器带端点重合，无法建立实体接驳带"}
 		}
@@ -431,18 +436,9 @@ func (b *builder) flyAtRateApproach(item int, link *placed, input bool, x, y flo
 }
 
 // flyLineRate 职责：将完整量化产线流量按当前机器行拆分；使用：端点容量和 FlowGraph 边分配；边界：不把取整机器余量当作额外流量。
-func flyLineRate(production quant.Production, item int, input bool, machineCount int) float64 {
-	if machineCount <= 0 || production.MachineCount <= 0 {
-		return 0
-	}
-	rates := production.Outputs
+func flyLineRate(production productionLine, item int, input bool, machineCount int) materialRate {
 	if input {
-		rates = production.Inputs
+		return production.rowNetRate(item, machineCount, true)
 	}
-	for _, rate := range rates {
-		if rate.ItemID == item {
-			return rate.RatePerMinute * float64(machineCount) / float64(production.MachineCount)
-		}
-	}
-	return 0
+	return production.rowNetRate(item, machineCount, false)
 }

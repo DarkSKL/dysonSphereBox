@@ -6,11 +6,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // flySelfSpray 职责：保留净流抵消后的回流实体证据；使用：本地毛流重算与完整性终检；边界：不持有可独立篡改的缓存流量。
@@ -24,48 +24,47 @@ type flySelfSpray struct {
 }
 
 // flySelfSprayRates 职责：从可信配置重算本行净出货和回流毛输入；使用：装配与最终核验；边界：毛输出必须等于净出货加回流，不把机器取整余量加入计划流。
-func flySelfSprayRates(l *line) (net, returned float64, err error) {
-	failure := func(reason string) (float64, float64, error) {
-		return 0, 0, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "自产增产剂回流毛流无效：" + reason}
+func flySelfSprayRates(l *line) (net, returned materialRate, err error) {
+	failure := func(reason string) (materialRate, materialRate, error) {
+		return exact.Zero(), exact.Zero(), &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "自产增产剂回流毛流无效：" + reason}
 	}
-	if l == nil || l.coaterInput == nil || len(l.machines) == 0 || l.info.MachineCount < len(l.machines) || !finitePositive(l.info.OutputCount) {
+	if l == nil || l.coaterInput == nil || len(l.machines) == 0 || l.info.MachineCount < len(l.machines) || !exact.IsPositive(l.info.facts.OutputPerMinute) {
 		return failure("缺少真实机器行或喷涂入口")
 	}
 	item := productionSprayItem(l.info)
 	capacity := l.info.Capacity
-	if item == 0 || capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !finitePositive(capacity.OutputPerMinute) {
+	if item == 0 || capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !exact.IsPositive(l.info.facts.FullOutputPerMinute) {
 		return failure("缺少可信配置毛流")
 	}
-	if productionItemRate(l.info.Inputs, item) != 0 || !finitePositive(productionItemRate(l.info.Outputs, item)) || len(l.outputForItem(item)) == 0 {
+	if exact.Sign(l.info.netInputs[item]) != 0 || !exact.IsPositive(l.info.netOutputs[item]) || len(l.outputForItem(item)) == 0 {
 		return failure("自产物品必须只有规范净产出与独立产物带")
 	}
 	if _, err := productionMaterialFlows(l.info, l.recipe); err != nil {
-		return 0, 0, err
+		return exact.Zero(), exact.Zero(), err
 	}
-	share := float64(len(l.machines)) / float64(l.info.MachineCount)
-	scale := l.info.OutputCount / capacity.OutputPerMinute * share
-	returned = productionItemRate(capacity.GrossInputs, item) * scale
-	gross := productionItemRate(capacity.GrossOutputs, item) * scale
+
+	returned = l.info.facts.RowExpectedSprayInput(len(l.machines))
+	gross := l.info.facts.RowExpectedGrossOutput(item, len(l.machines))
 	net = flyLineRate(l.info, item, false, len(l.machines))
-	if !finitePositive(net) || !finitePositive(returned) || !finitePositive(gross) || math.Abs(gross-net-returned) > machineMaterialRateTolerance(gross-returned, net, gross) {
+	if !exact.IsPositive(net) || !exact.IsPositive(returned) || !exact.IsPositive(gross) || !exact.Equal(exact.Sub(gross, net), returned) {
 		return failure("毛输出不等于规范净出货加回流")
 	}
 	return net, returned, nil
 }
 
 // flyLocalEndpointRate 职责：区分规范端点净流与真实本地出货毛流；使用：分拣器能力终检；边界：回流量每次从可信行重算，不能缩小rate绕过闭环负载。
-func flyLocalEndpointRate(endpoint *flyTransportEndpoint) (float64, error) {
+func flyLocalEndpointRate(endpoint *flyTransportEndpoint) (materialRate, error) {
 	if endpoint.selfSpray == nil {
 		return endpoint.rate, nil
 	}
 	net, returned, err := flySelfSprayRates(endpoint.selfSpray.line)
 	if err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
-	if endpoint.input || endpoint.item != productionSprayItem(endpoint.selfSpray.line.info) || math.Abs(endpoint.rate-net) > machineMaterialRateTolerance(endpoint.rate, net, net) {
-		return 0, flyEndpointFailure(endpoint, "自产供剂端点物品、方向或净流份额不匹配")
+	if endpoint.input || endpoint.item != productionSprayItem(endpoint.selfSpray.line.info) || !exact.Equal(endpoint.rate, net) {
+		return exact.Zero(), flyEndpointFailure(endpoint, "自产供剂端点物品、方向或净流份额不匹配")
 	}
-	return net + returned, nil
+	return exact.Add(net, returned), nil
 }
 
 // connectFlySelfSpray 职责：从自产剂的真实出货箱东槽抽取毛流并回到本块供剂入口；使用：净供剂输入为零的配送机器行；边界：只接受可信毛流且有界候选全部失败时拒绝生成，启动库存仍需外部预充。
@@ -81,7 +80,7 @@ func (b *builder) connectFlySelfSpray(l *line, begin int) error {
 			endpoint = candidate
 		}
 	}
-	if !finitePositive(rate) || endpoint == nil {
+	if !exact.IsPositive(rate) || endpoint == nil {
 		return &blueprint.Error{Code: "GEN_E_FLOW", Message: "零净供剂输入没有同物品自产毛流，拒绝伪造外供或回流"}
 	}
 	target := l.coaterInput
@@ -103,14 +102,14 @@ func (b *builder) connectFlySelfSpray(l *line, begin int) error {
 	if err != nil {
 		return err
 	}
-	if actual+1e-6 < rate {
+	if exact.Cmp(actual, rate) < 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "自产增产剂回流超过已实现的单个真实箱体出料臂能力"}
 	}
 	connect(belts[len(belts)-1], target)
-	belts[0].record.Parameters = []int32{int32(item), int32(math.Ceil(rate))}
+	belts[0].record.Parameters = []int32{int32(item), beltRateLabel(rate)}
 	endpoint.selfSpray = &flySelfSpray{line: l, arm: filter, path: append(belts, target)}
 	if b.logistics != nil {
-		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "fly-self-spray-recycle", Status: "passed", Message: fmt.Sprintf("产线 %d 被净流抵消的物品 %d 供剂毛流 %.6f/min 已从真实出货箱东槽经所选等级过滤臂和连续有向带回到本块喷涂入口；未创建外供端点或改动规范净流，箱体库存与机队运行仍未验证", b.owner, item, rate)})
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "fly-self-spray-recycle", Status: "passed", Message: fmt.Sprintf("产线 %d 被净流抵消的物品 %d 供剂毛流 %.6f/min 已从真实出货箱东槽经所选等级过滤臂和连续有向带回到本块喷涂入口；未创建外供端点或改动规范净流，箱体库存与机队运行仍未验证", b.owner, item, exact.Float64(rate))})
 	}
 	b.warnings = append(b.warnings, fmt.Sprintf("产线 %d 的自产增产剂 %d 使用本块出货箱闭合供剂；首次启动须预充启动库存，离线蓝图不验证库存或循环启动过程", b.owner, item))
 	return nil
@@ -126,11 +125,11 @@ func (b *builder) validateFlySelfSpray(endpoint *flyTransportEndpoint, graph *fl
 	if err != nil {
 		return err
 	}
-	beltCapacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	beltCapacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return err
 	}
-	if rate > beltCapacity+1e-6 {
+	if exact.Cmp(rate, beltCapacity) > 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "自产剂本地净出货加回流超过单带毛流能力"}
 	}
 	l, arm, path := recycle.line, recycle.arm, recycle.path
@@ -185,7 +184,7 @@ func (b *builder) validateFlySelfSpray(endpoint *flyTransportEndpoint, graph *fl
 	if err != nil {
 		return err
 	}
-	if capacity+1e-6 < rate-endpoint.rate {
+	if exact.Cmp(capacity, exact.Sub(rate, endpoint.rate)) < 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "自产增产剂真实箱体回流臂能力不足"}
 	}
 	return nil

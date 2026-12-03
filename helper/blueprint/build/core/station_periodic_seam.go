@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const stationPeriodicSeamKind = "station-periodic-seam"
@@ -17,7 +18,7 @@ const stationPeriodicSeamKind = "station-periodic-seam"
 type periodicSeamTap struct {
 	row         *transportRow
 	arm, sample *placed
-	rate, gross float64
+	rate, gross materialRate
 }
 
 type periodicSeamRail struct {
@@ -107,7 +108,7 @@ func (b *builder) assemblePeriodicSeam(ctx context.Context, input *PreparedInput
 		{routing: true, legacyPack: true},
 	}
 	for _, raw := range ground.request.Plan.RawInputs {
-		if raw.RatePerMinute > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if exact.Cmp(itemAmount(raw), b.logistics.beltCapacity) > 0 {
 			modes = append([]periodicSeamMode{
 				{routing: true, legacyPack: true, trim: true, keepTangents: true, alternateRails: true, tight: true},
 				{routing: true, legacyPack: true, trim: true, keepTangents: true, alternateRails: true},
@@ -199,7 +200,7 @@ func (b *builder) buildPeriodicSeam(ctx context.Context, input *PreparedInput, c
 			last = err
 			return false
 		}
-		if err = work.checkPeriodicStationMaterial(input.request.Plan.Productions); err != nil {
+		if err = work.checkPeriodicStationMaterial(input.request.productions); err != nil {
 			last = err
 			return false
 		}
@@ -338,9 +339,9 @@ func (b *builder) connectPeriodicSeamAt(ctx context.Context, config contract.Sta
 }
 
 // periodicSeamLocalPackings 只有超过单带毛流的切面才在子厂内拆口，避免每个单元都装独立长引线。
-func periodicSeamLocalPackings(plan periodicPlan, capacity float64, original []periodicPacking) []periodicPacking {
+func periodicSeamLocalPackings(plan periodicPlan, capacity materialRate, original []periodicPacking) []periodicPacking {
 	indices := map[int]int{}
-	rates := map[int]float64{}
+	rates := map[int]materialRate{}
 	for _, route := range plan.routes {
 		if route.from != nil && route.to != nil {
 			continue
@@ -349,11 +350,11 @@ func periodicSeamLocalPackings(plan periodicPlan, capacity float64, original []p
 		if _, ok := indices[item]; !ok {
 			indices[item] = len(indices)
 		}
-		rates[item] += route.rate * float64(plan.copies)
+		rates[item] = exact.Add(rates[item], exact.Mul(route.rate, exact.Int(int64(plan.copies))))
 	}
 	mask := uint16(0)
 	for item, rate := range rates {
-		if rate > capacity+1e-6 {
+		if exact.Cmp(rate, capacity) > 0 {
 			mask |= 1 << indices[item]
 		}
 	}
@@ -431,7 +432,7 @@ func (b *builder) periodicSeamStationItems(config contract.StationConfig) ([]sta
 }
 
 func (b *builder) preparePeriodicSeamModules(ctx context.Context, input *PreparedInput, config contract.StationConfig, scope periodicJoinScope) ([]periodicSeamModule, error) {
-	for _, p := range input.request.Plan.Productions {
+	for _, p := range input.request.productions {
 		if p.Capacity == nil || p.IncreasePoints != 0 {
 			return nil, periodicUnsupported("接缝要求已知无喷涂毛容量")
 		}
@@ -600,8 +601,8 @@ func detachPeriodicSeamModule(entities []*placed, lines []*line, routes []*trans
 		}
 		for i, existing := range rail.taps {
 			if existing.arm == tap.arm {
-				rail.taps[i].rate += tap.rate
-				rail.taps[i].gross += tap.gross
+				rail.taps[i].rate = exact.Add(rail.taps[i].rate, tap.rate)
+				rail.taps[i].gross = exact.Add(rail.taps[i].gross, tap.gross)
 				return nil
 			}
 		}
@@ -642,9 +643,9 @@ func detachPeriodicSeamModule(entities []*placed, lines []*line, routes []*trans
 			module.lines = append(module.lines, single)
 			for side, tracks := range [][][]*placed{line.inputs, line.outputRows()} {
 				items := r.Items
-				net, gross := p.Inputs, p.Capacity.GrossInputs
+				net, gross := p.netInputs, p.facts.ConfiguredGrossInputs
 				if side == 1 {
-					items, net, gross = r.Results, p.Outputs, p.Capacity.GrossOutputs
+					items, net, gross = r.Results, p.netOutputs, p.facts.ConfiguredGrossOutputs
 				}
 				for i, track := range tracks {
 					if i >= len(items) || len(track) == 0 {
@@ -672,8 +673,8 @@ func detachPeriodicSeamModule(entities []*placed, lines []*line, routes []*trans
 					for into[start] != nil && slices.Contains(track, into[start]) {
 						start = into[start]
 					}
-					n := float64(p.MachineCount)
-					tap := periodicSeamTap{row, arm, sample, productionItemRate(net, item) / n, productionItemRate(gross, item) / n}
+					n := exact.Int(int64(p.MachineCount))
+					tap := periodicSeamTap{row, arm, sample, exact.MustQuo(net[item], n), exact.MustQuo(gross[item], n)}
 					if err := addRail(item, side == 1, start, tap); err != nil {
 						return periodicSeamModule{}, err
 					}

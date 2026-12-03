@@ -305,7 +305,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 			}
 		}
 	} else {
-		recycle, err := denseBlackboxHasMachineRecycle(req.Plan, dataset)
+		recycle, err := denseBlackboxHasMachineRecycle(req.productions, dataset)
 		if err != nil {
 			return nil, err
 		}
@@ -406,7 +406,7 @@ func AssembleDistributorCandidate(ctx context.Context, input *PreparedInput, spe
 		return AssemblySnapshot{}, err
 	}
 	if spec.Topology == DistributorDenseDetached {
-		recycle, err := denseBlackboxHasMachineRecycle(input.request.Plan, input.dataset)
+		recycle, err := denseBlackboxHasMachineRecycle(input.request.productions, input.dataset)
 		if err != nil {
 			return AssemblySnapshot{}, err
 		}

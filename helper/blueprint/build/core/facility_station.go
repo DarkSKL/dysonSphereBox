@@ -5,16 +5,16 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationLinkUse 职责：保存单条规范流边在一个具体物流塔路线上的计划份额；使用：拆分 DTO lane；边界：各片段相加严格等于规范边。
 type stationLinkUse struct {
 	link *stationTransportLink
-	rate float64
+	rate materialRate
 }
 
 // validateStationTransport 职责：逐规范边匹配供货/需求塔槽并检查物品与带容量；使用：物流塔模式最终 records 后；边界：站间运输和机器分拣器吞吐单独标为未验证。
@@ -54,8 +54,8 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 		if link.tower == nil || link.belt == nil || link.head == nil || len(link.path) == 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "物流塔路线缺少塔、产线端点或实体带"}
 		}
-		if link.item <= 0 || link.slot < 0 || link.slot >= 12 || !finitePositive(link.rate) && !(link.sprayRecycle != nil && link.rate == 0) {
-			return &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: fmt.Sprintf("产线 %d 的物流塔路线物品 %d、端口 %d 或计划流量 %.9g/min 无效", link.owner, link.item, link.slot, link.rate)}
+		if link.item <= 0 || link.slot < 0 || link.slot >= 12 || !exact.IsPositive(link.rate) && !(link.sprayRecycle != nil && exact.Sign(link.rate) == 0) {
+			return &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: fmt.Sprintf("产线 %d 的物流塔路线物品 %d、端口 %d 或计划流量 %.9g/min 无效", link.owner, link.item, link.slot, exact.Float64(link.rate))}
 		}
 		if err := validateStationLink(link, indices, records); err != nil {
 			return err
@@ -70,14 +70,14 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 			}
 			continue
 		}
-		if link.rate > max(b.logistics.BeltCapacityPerMinute, packed[link].limit)+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("产线 %d 物品 %d 的物流塔端口带 %.6f/min，超过带容量 %.6f/min", link.owner, link.item, link.rate, b.logistics.BeltCapacityPerMinute)}
+		if exact.Cmp(link.rate, exact.Max(b.logistics.beltCapacity, packed[link].limit)) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("产线 %d 物品 %d 的物流塔端口带 %.6f/min，超过带容量 %.6f/min", link.owner, link.item, exact.Float64(link.rate), exact.Float64(b.logistics.beltCapacity))}
 		}
 		if nodeID, ok := productionNodeIDs[link.owner]; ok {
 			linksByNode[nodeID] = append(linksByNode[nodeID], link)
 		}
 	}
-	remaining := make(map[*stationTransportLink]float64, len(b.stationLinks))
+	remaining := make(map[*stationTransportLink]materialRate, len(b.stationLinks))
 	for i := range b.stationLinks {
 		remaining[&b.stationLinks[i]] = b.stationLinks[i].rate
 	}
@@ -156,26 +156,25 @@ func findStationLinks(edge quant.FlowEdge, byNode map[string][]*stationTransport
 }
 
 // consumeStationLinks 按 route 声明的精确机器份额分配规范边，不把剩余机器能力当作产出。
-func consumeStationLinks(edge quant.FlowEdge, links []*stationTransportLink, remaining map[*stationTransportLink]float64) ([]stationLinkUse, error) {
-	left := edge.RatePerMinute
+func consumeStationLinks(edge quant.FlowEdge, links []*stationTransportLink, remaining map[*stationTransportLink]materialRate) ([]stationLinkUse, error) {
+	left := edgeAmount(edge)
 	used := []stationLinkUse{}
-	tolerance := math.Max(1e-8, edge.RatePerMinute*1e-8)
 	for _, link := range links {
 		available := remaining[link]
-		if available <= tolerance {
+		if exact.Sign(available) <= 0 {
 			continue
 		}
-		part := math.Min(left, available)
-		if part > 0 {
+		part := exact.Min(left, available)
+		if exact.IsPositive(part) {
 			used = append(used, stationLinkUse{link: link, rate: part})
 		}
-		remaining[link] = math.Max(0, available-part)
-		left -= part
-		if left <= tolerance {
+		remaining[link] = exact.Max(exact.Zero(), exact.Sub(available, part))
+		left = exact.Sub(left, part)
+		if exact.Sign(left) <= 0 {
 			return used, nil
 		}
 	}
-	return nil, stationEdgeError(edge, fmt.Sprintf("生产端点声明流量不足，尚缺 %.6f/min", left))
+	return nil, stationEdgeError(edge, fmt.Sprintf("生产端点声明流量不足，尚缺 %.6f/min", exact.Float64(left)))
 }
 
 // appendStationFlowLanes 将一条图边按供需两侧的具体路线份额切成实体端口 lane。
@@ -187,34 +186,34 @@ func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sour
 		return stationEdgeError(edge, "边界物料没有具体物流塔端口")
 	}
 	si, ti := 0, 0
-	var sourceUsed, targetUsed float64
-	left := edge.RatePerMinute
-	for left > math.Max(1e-8, edge.RatePerMinute*1e-8) {
+	var sourceUsed, targetUsed materialRate
+	left := edgeAmount(edge)
+	for exact.IsPositive(left) {
 		var source, target *stationLinkUse
 		part := left
 		if len(sources) > 0 {
-			for si < len(sources) && sourceUsed >= sources[si].rate-math.Max(1e-8, edge.RatePerMinute*1e-8) {
+			for si < len(sources) && exact.Cmp(sourceUsed, sources[si].rate) >= 0 {
 				si++
-				sourceUsed = 0
+				sourceUsed = exact.Zero()
 			}
 			if si >= len(sources) {
 				return stationEdgeError(edge, "供货塔路线分配不足")
 			}
 			source = &sources[si]
-			part = math.Min(part, source.rate-sourceUsed)
+			part = exact.Min(part, exact.Sub(source.rate, sourceUsed))
 		}
 		if len(targets) > 0 {
-			for ti < len(targets) && targetUsed >= targets[ti].rate-math.Max(1e-8, edge.RatePerMinute*1e-8) {
+			for ti < len(targets) && exact.Cmp(targetUsed, targets[ti].rate) >= 0 {
 				ti++
-				targetUsed = 0
+				targetUsed = exact.Zero()
 			}
 			if ti >= len(targets) {
 				return stationEdgeError(edge, "需求塔路线分配不足")
 			}
 			target = &targets[ti]
-			part = math.Min(part, target.rate-targetUsed)
+			part = exact.Min(part, exact.Sub(target.rate, targetUsed))
 		}
-		if part <= 0 {
+		if exact.Sign(part) <= 0 {
 			return stationEdgeError(edge, "路线拆分产生非正流量")
 		}
 		links := []*stationTransportLink{}
@@ -224,7 +223,7 @@ func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sour
 		if target != nil {
 			links = append(links, target.link)
 		}
-		capacity := summary.BeltCapacityPerMinute
+		capacity := summary.beltCapacity
 		buildingIndices := stationLinkBuildingIndices(links, indices)
 		if target != nil {
 			if proof, ok := packed[target.link]; ok {
@@ -234,12 +233,12 @@ func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sour
 				buildingIndices = appendStackFieldLaneBelts(buildingIndices, proof.belts)
 			}
 		}
-		if part > capacity+1e-6 {
+		if exact.Cmp(part, capacity) > 0 {
 			return stationEdgeError(edge, "拆分后的单塔带流量超过所选带容量")
 		}
 		summary.Lanes = append(summary.Lanes, TransportLane{
 			EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
-			FlowKind: edge.FlowKind, RatePerMinute: part, CapacityPerMinute: capacity, Utilization: part / capacity,
+			FlowKind: edge.FlowKind, rate: part, capacity: capacity, utilization: exact.MustQuo(part, capacity),
 			BuildingIndices: buildingIndices, InternalConnected: false,
 		})
 		if edge.FlowKind != "internal" {
@@ -252,48 +251,48 @@ func appendStationFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sour
 			}
 			link := portUse.link
 			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{
-				EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind, RatePerMinute: part,
+				EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind, rate: part,
 				BuildingIndex: indices[link.tower], X: link.tower.a.x, Y: link.tower.a.y, Z: link.tower.a.z,
 			})
 		}
 		if source != nil {
-			sourceUsed += part
+			sourceUsed = exact.Add(sourceUsed, part)
 		}
 		if target != nil {
-			targetUsed += part
+			targetUsed = exact.Add(targetUsed, part)
 		}
-		left = math.Max(0, left-part)
+		left = exact.Max(exact.Zero(), exact.Sub(left, part))
 	}
 	return nil
 }
 
 // validateStationFlowCoverage 拒绝没有任何规范边的额外物料供需端点，避免未追踪物料被站点静默吞吐。
 func validateStationFlowCoverage(graph *quant.FlowGraph, links []stationTransportLink) error {
-	flow := map[string]float64{}
+	flow := map[string]materialRate{}
 	nodes := make(map[string]quant.FlowNode, len(graph.Nodes))
 	for _, node := range graph.Nodes {
 		nodes[node.ID] = node
 	}
 	for _, edge := range graph.Edges {
 		if node, ok := nodes[edge.SourceNodeID]; ok && node.Kind == "production" {
-			flow[stationFlowKey(node.ProductionIndex, edge.ItemID, true)] += edge.RatePerMinute
+			flow[stationFlowKey(node.ProductionIndex, edge.ItemID, true)] = exact.Add(flow[stationFlowKey(node.ProductionIndex, edge.ItemID, true)], edgeAmount(edge))
 		}
 		if node, ok := nodes[edge.TargetNodeID]; ok && node.Kind == "production" {
-			flow[stationFlowKey(node.ProductionIndex, edge.ItemID, false)] += edge.RatePerMinute
+			flow[stationFlowKey(node.ProductionIndex, edge.ItemID, false)] = exact.Add(flow[stationFlowKey(node.ProductionIndex, edge.ItemID, false)], edgeAmount(edge))
 		}
 	}
-	routes := map[string]float64{}
+	routes := map[string]materialRate{}
 	for _, link := range links {
-		routes[stationFlowKey(link.owner, link.item, link.output)] += link.rate
+		routes[stationFlowKey(link.owner, link.item, link.output)] = exact.Add(routes[stationFlowKey(link.owner, link.item, link.output)], link.rate)
 	}
 	for key, rate := range flow {
-		if math.Abs(routes[key]-rate) > math.Max(1e-6, rate*1e-8) {
-			return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("物流塔端点流量与规范边不一致：%s route=%.6f graph=%.6f/min", key, routes[key], rate)}
+		if !exact.Equal(routes[key], rate) {
+			return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("物流塔端点流量与规范边不一致：%s route=%.6f graph=%.6f/min", key, exact.Float64(routes[key]), exact.Float64(rate))}
 		}
 	}
 	for key, rate := range routes {
-		if math.Abs(flow[key]-rate) > math.Max(1e-6, rate*1e-8) {
-			return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("未进入规范流图的物流塔物料端点：%s route=%.6f graph=%.6f/min", key, rate, flow[key])}
+		if !exact.Equal(flow[key], rate) {
+			return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("未进入规范流图的物流塔物料端点：%s route=%.6f graph=%.6f/min", key, exact.Float64(rate), exact.Float64(flow[key]))}
 		}
 	}
 	return nil
@@ -373,15 +372,6 @@ func validateStationLink(link *stationTransportLink, indices map[*placed]int, re
 	return nil
 }
 
-func productionItemRate(rates []quant.ItemRate, itemID int) float64 {
-	for _, rate := range rates {
-		if rate.ItemID == itemID {
-			return rate.RatePerMinute
-		}
-	}
-	return 0
-}
-
 func stationEdgeError(edge quant.FlowEdge, reason string) error {
-	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("物品 %d、边 %s、%.6f/min：%s", edge.ItemID, edge.ID, edge.RatePerMinute, reason)}
+	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("物品 %d、边 %s、%.6f/min：%s", edge.ItemID, edge.ID, exact.Float64(edgeAmount(edge)), reason)}
 }

@@ -11,6 +11,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 )
 
 type stripTerminalRates struct {
-	titanium, organic, crystal, graphene, hydrogen, product, crystalDose, casimirDose float64
+	titanium, organic, crystal, graphene, hydrogen, product, crystalDose, casimirDose materialRate
 }
 
 func stripTerminalError(reason string, args ...any) error {
@@ -38,13 +39,13 @@ func terminalStripRates(input *PreparedInput, plan stripCasimirPlan) (stripTermi
 	if input == nil || input.request.Setting.UseMixed || input.request.Setting.BeltLv != 3 || input.request.Setting.InserterLv != 4 || !input.request.Setting.NeedCoaterNet {
 		return rates, stripTerminalError("要求纯料 Mk.III 带、白爪和现场喷涂")
 	}
-	ps := input.request.Plan.Productions
+	ps := input.request.productions
 	if plan.crystal < 0 || plan.crystal >= len(ps) || plan.casimir < 0 || plan.casimir >= len(ps) || plan.crystal == plan.casimir {
 		return rates, stripTerminalError("缺少独立钛晶石和卡西米尔产线")
 	}
 	crystal, casimir := ps[plan.crystal], ps[plan.casimir]
 	for _, stage := range []struct {
-		process      quant.Production
+		process      productionLine
 		recipe, mode int
 		minimumCount int
 	}{{crystal, 26, 1, 8}, {casimir, 28, 0, 16}} {
@@ -54,19 +55,19 @@ func terminalStripRates(input *PreparedInput, plan stripCasimirPlan) (stripTermi
 			return rates, stripTerminalError("工序 %d 的机型、喷涂或毛流切口不符", stage.recipe)
 		}
 	}
-	crystalScale, casimirScale := 8/float64(crystal.MachineCount), 16/float64(casimir.MachineCount)
-	rates.titanium = productionItemRate(crystal.Capacity.GrossInputs, stripTerminalTitanium) * crystalScale
-	rates.organic = productionItemRate(crystal.Capacity.GrossInputs, stripTerminalOrganic) * crystalScale
-	rates.crystal = productionItemRate(crystal.Capacity.GrossOutputs, stripTerminalCrystal) * crystalScale
-	rates.graphene = productionItemRate(casimir.Capacity.GrossInputs, stripTerminalGraphene) * casimirScale
-	rates.hydrogen = productionItemRate(casimir.Capacity.GrossInputs, stripTerminalHydrogen) * casimirScale
-	rates.product = productionItemRate(casimir.Capacity.GrossOutputs, stripTerminalProduct) * casimirScale
-	rates.crystalDose = productionItemRate(crystal.Capacity.GrossInputs, stripTerminalDose) * crystalScale
-	rates.casimirDose = productionItemRate(casimir.Capacity.GrossInputs, stripTerminalDose) * casimirScale
-	crystalDemand := productionItemRate(casimir.Capacity.GrossInputs, stripTerminalCrystal) * casimirScale
-	for _, pair := range [][2]float64{{rates.titanium, 540}, {rates.organic, 180}, {rates.crystal, 180}, {crystalDemand, 180}, {rates.graphene, 360}, {rates.hydrogen, 2160}, {rates.product, 225}, {rates.crystalDose, 12}, {rates.casimirDose, 45}} {
-		if !finitePositive(pair[0]) || math.Abs(pair[0]-pair[1]) > 1e-6 {
-			return rates, stripTerminalError("实际毛流 %.6f 与截面能力 %.6f 不符", pair[0], pair[1])
+	crystalScale, casimirScale := exact.Frac(8, int64(crystal.MachineCount)), exact.Frac(16, int64(casimir.MachineCount))
+	rates.titanium = exact.Mul(crystal.facts.ConfiguredGrossInputs[stripTerminalTitanium], crystalScale)
+	rates.organic = exact.Mul(crystal.facts.ConfiguredGrossInputs[stripTerminalOrganic], crystalScale)
+	rates.crystal = exact.Mul(crystal.facts.ConfiguredGrossOutputs[stripTerminalCrystal], crystalScale)
+	rates.graphene = exact.Mul(casimir.facts.ConfiguredGrossInputs[stripTerminalGraphene], casimirScale)
+	rates.hydrogen = exact.Mul(casimir.facts.ConfiguredGrossInputs[stripTerminalHydrogen], casimirScale)
+	rates.product = exact.Mul(casimir.facts.ConfiguredGrossOutputs[stripTerminalProduct], casimirScale)
+	rates.crystalDose = exact.Mul(crystal.facts.ConfiguredGrossInputs[stripTerminalDose], crystalScale)
+	rates.casimirDose = exact.Mul(casimir.facts.ConfiguredGrossInputs[stripTerminalDose], casimirScale)
+	crystalDemand := exact.Mul(casimir.facts.ConfiguredGrossInputs[stripTerminalCrystal], casimirScale)
+	for _, pair := range [][2]materialRate{{rates.titanium, exact.Int(540)}, {rates.organic, exact.Int(180)}, {rates.crystal, exact.Int(180)}, {crystalDemand, exact.Int(180)}, {rates.graphene, exact.Int(360)}, {rates.hydrogen, exact.Int(2160)}, {rates.product, exact.Int(225)}, {rates.crystalDose, exact.Int(12)}, {rates.casimirDose, exact.Int(45)}} {
+		if !exact.IsPositive(pair[0]) || !exact.Equal(pair[0], pair[1]) {
+			return rates, stripTerminalError("实际毛流 %s 与截面能力 %s 不符", pair[0], pair[1])
 		}
 	}
 	return rates, nil
@@ -147,27 +148,27 @@ func (b *builder) buildStripTerminal(ctx context.Context, input *PreparedInput, 
 		b.stripTerminalArm(model, m, graphene, -1, stripTerminalGraphene, false)
 		b.stripTerminalArm(model, m, productHigh, 0, stripTerminalProduct, true)
 	}
-	preferredHydrogen := stripTerminalIn(plan.casimir, stripTerminalHydrogen, rates.hydrogen/2, h2high)
+	preferredHydrogen := stripTerminalIn(plan.casimir, stripTerminalHydrogen, exact.MustQuo(rates.hydrogen, exact.Int(2)), h2high)
 	// 上排石墨烯取料窗在每一列的共轨上先到。上级可在这条氢路接自产优先门。
 	preferredHydrogen.localFirst = true
 	return stripUnit{entities: slices.Clone(b.all[begin:]), ports: []stripPort{
 		stripTerminalIn(plan.crystal, stripTerminalTitanium, rates.titanium, titanium),
 		stripTerminalIn(plan.crystal, stripTerminalOrganic, rates.organic, organic),
-		stripTerminalIn(plan.casimir, stripTerminalHydrogen, rates.hydrogen/2, h2low),
+		stripTerminalIn(plan.casimir, stripTerminalHydrogen, exact.MustQuo(rates.hydrogen, exact.Int(2)), h2low),
 		preferredHydrogen,
 		stripTerminalIn(plan.casimir, stripTerminalGraphene, rates.graphene, graphene),
 		stripTerminalIn(plan.crystal, stripTerminalDose, rates.crystalDose, crystalDose),
 		stripTerminalIn(plan.casimir, stripTerminalDose, rates.casimirDose, casimirDose),
-		stripTerminalOut(plan.casimir, stripTerminalProduct, rates.product/2, productLow),
-		stripTerminalOut(plan.casimir, stripTerminalProduct, rates.product/2, productHigh),
+		stripTerminalOut(plan.casimir, stripTerminalProduct, exact.MustQuo(rates.product, exact.Int(2)), productLow),
+		stripTerminalOut(plan.casimir, stripTerminalProduct, exact.MustQuo(rates.product, exact.Int(2)), productHigh),
 	}}, nil
 }
 
-func stripTerminalIn(owner, item int, rate float64, rail []*placed) stripPort {
+func stripTerminalIn(owner, item int, rate materialRate, rail []*placed) stripPort {
 	return stripPort{owner: owner, item: item, input: true, rate: rate, tip: rail[0], inner: rail[1]}
 }
 
-func stripTerminalOut(owner, item int, rate float64, rail []*placed) stripPort {
+func stripTerminalOut(owner, item int, rate materialRate, rail []*placed) stripPort {
 	return stripPort{owner: owner, item: item, rate: rate, tip: rail[len(rail)-1], inner: rail[len(rail)-2]}
 }
 

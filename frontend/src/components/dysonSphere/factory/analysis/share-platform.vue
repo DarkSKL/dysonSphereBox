@@ -6,6 +6,7 @@ import ItemIcon from '../item-icon.vue'
 import {analysisReducedMotion, rampAt, shareEntryTone, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
 import {ensureFactoryIcons, factoryIconCanvas, factoryIconImageReady, factoryIconsReady} from '../../../../pages/services/dysonSphere/factory-icons'
 import {SHARE_METRICS, allocateTiles, categoryLabel, formatInteger, formatPower, formatShare, formatValue, layoutPlatform, regionAnchor, shareMetricsOf, shareValueOf, type ShareEntry, type ShareMetric} from '../../../../pages/services/dysonSphere/factory-analysis'
+import {formatExactDecimalDisplay} from '../../../../pages/services/dysonSphere/factory-exact'
 
 // =============== 整体占比台地（three.js） ===============
 // 说明：纪念碑谷式 10×10 浮空平台代表整个工厂，一根立柱 = 当前口径的 1%（最大余数法分配）；每种建筑占一片连续区域，
@@ -39,7 +40,8 @@ const reducedMotion = analysisReducedMotion()
 
 // =============== 立柱分配 ===============
 // 说明：其余口径按份额从大到小铺设；空间口径按「建筑 → 线路 → 空地」固定顺序，占用区域在后排连成一片，空地留在前排。
-const values = computed(() => props.entries.map(entry => shareValueOf(entry, props.metric)))
+// 说明：所有条目统一消费 buildShareComposition 按精确有理数算出的 [0, 1] 归一化份额，避免下溢速率与常规速率混用不同量纲。
+const values = computed(() => props.entries.map(entry => entry.shares[props.metric]))
 const order = computed(() => {
   const indices = values.value.map((_value, index) => index).filter(index => values.value[index] > 0)
   return props.metric === 'space' ? indices : indices.sort((a, b) => values.value[b] - values.value[a] || a - b)
@@ -567,7 +569,7 @@ onBeforeUnmount(() => {
         <div v-for="item in tipMetrics" :key="item.key" :class="{'is-current': item.key === metric}"><dt>{{ item.label }}</dt><dd class="type-display">{{ formatShare(tipEntry.shares[item.key]) }}</dd></div>
       </dl>
       <p v-if="tipEntry.kind === 'building'">建筑 {{ formatInteger(tipEntry.count) }} 座 · 额定 {{ formatPower(tipEntry.powerMw) }}</p>
-      <p v-else-if="tipEntry.kind === 'product'">产出 {{ formatValue(tipEntry.productionRate) }} 件/min</p>
+      <p v-else-if="tipEntry.kind === 'product'">产出 {{ tipEntry.productionExact ? formatExactDecimalDisplay(tipEntry.productionExact, tipEntry.productionRate, 3) : formatValue(tipEntry.productionRate) }} 件/min</p>
       <p v-else>面积 {{ formatInteger(tipEntry.areaGrid2) }} 格²（格网近似）</p>
       <p class="tip-hint">{{ tipHint(tipEntry) }}</p>
     </div>

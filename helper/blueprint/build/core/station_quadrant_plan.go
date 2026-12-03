@@ -3,11 +3,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const quadrantCount = 4
@@ -18,8 +18,8 @@ type quadrantPlan struct {
 	order         []int
 	counts        map[int][quadrantCount][]int
 	sink          int
-	target        float64
-	terminalRates [quadrantCount][]float64
+	target        materialRate
+	terminalRates [quadrantCount][]materialRate
 }
 
 func quadrantError(reason string) error {
@@ -32,10 +32,10 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 	if req.Mode != 4 || !stationGroundModuleZone(input) ||
 		input.policy.separateBelts || req.Setting.UseMixed || req.Setting.EnableIntermediateBuffer ||
 		req.Setting.EnableFlowMonitor || !req.Setting.NeedCoaterNet || len(req.Plan.Leftovers) != 0 ||
-		len(req.Plan.Productions) != 4 {
+		len(req.productions) != 4 {
 		return nil, quadrantError("请求须为兼容的普通星际塔喷涂工厂")
 	}
-	base, err := transport.BeltCapacityPerMinute(req.Setting.BeltLv)
+	base, err := transport.BeltCapacityRat(req.Setting.BeltLv)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 	}
 	in, out := map[int][]int{}, map[int][]int{}
 	rawEdges := map[int][]int{}
-	var target float64
+	var target materialRate
 	sink := -1
 	for _, edge := range graph.Edges {
 		from, hasFrom := owners[edge.SourceNodeID]
@@ -68,12 +68,12 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 			if !hasFrom || hasTo || sink != -1 {
 				return nil, quadrantError("需要一个终端交付口径")
 			}
-			sink, target = from, edge.RatePerMinute
+			sink, target = from, edgeAmount(edge)
 		default:
 			return nil, quadrantError("不支持副产、回流或其它边界")
 		}
 	}
-	if sink < 0 || !finitePositive(target) || len(in[sink]) != 2 || len(out[sink]) != 0 {
+	if sink < 0 || !exact.IsPositive(target) || len(in[sink]) != 2 || len(out[sink]) != 0 {
 		return nil, quadrantError("末端须接收两条内部支链")
 	}
 	var chained, simple = -1, -1
@@ -98,10 +98,10 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 	order := []int{root, chained, simple, sink}
 	plan := &quadrantPlan{order: order, sink: sink, target: target, counts: make(map[int][quadrantCount][]int)}
 	sprayItem := 0
-	sprayMaximum := 0.
+	sprayMaximum := exact.Zero()
 	rawItems := map[int]bool{}
 	for _, owner := range order {
-		p := req.Plan.Productions[owner]
+		p := req.productions[owner]
 		r, err := datasetRecipeForProduction(input.dataset, p)
 		if err != nil || p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
 			len(r.Results) != 1 || recipeHasMachineRecycle(r) || (p.MachineType != 1 && p.MachineType != 2) {
@@ -110,16 +110,16 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 		limit := req.Setting.productionRowLimit(p.MachineType)
 		for _, item := range r.Items {
 			full, err := configuredRoleInputRate(p, r, item, recipeInputRole)
-			if err != nil || !finitePositive(full) {
+			if err != nil || !exact.IsPositive(full) {
 				return nil, quadrantError("缺少可信原料速率")
 			}
-			limit = min(limit, int(math.Floor((base+1e-6)*float64(p.MachineCount)/full)))
+			limit = min(limit, rateFloorCount(exact.MustQuo(exact.Mul(base, exact.Int(int64(p.MachineCount))), full)))
 		}
-		fullOut := productionItemRate(p.Capacity.GrossOutputs, r.Results[0])
-		if !finitePositive(fullOut) {
+		fullOut := p.facts.ConfiguredGrossOutputs[r.Results[0]]
+		if !exact.IsPositive(fullOut) {
 			return nil, quadrantError("缺少可信产出速率")
 		}
-		limit = min(limit, int(math.Floor((base+1e-6)*float64(p.MachineCount)/fullOut)))
+		limit = min(limit, rateFloorCount(exact.MustQuo(exact.Mul(base, exact.Int(int64(p.MachineCount))), fullOut)))
 		if limit < 1 {
 			return nil, quadrantError("单机配置毛流超过一条真实带")
 		}
@@ -142,10 +142,10 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 				return nil, quadrantError("前置工序的外供原料或供剂端点不完整")
 			}
 			fullDose, err := configuredRoleInputRate(p, r, dose, sprayInputRole)
-			if err != nil || !finitePositive(fullDose) || sprayMaximum+fullDose > base+1e-6 {
+			if err != nil || !exact.IsPositive(fullDose) || exact.Cmp(exact.Add(sprayMaximum, fullDose), base) > 0 {
 				return nil, quadrantError("现场供剂的配置毛流超过唯一供剂带能力")
 			}
-			sprayMaximum += fullDose
+			sprayMaximum = exact.Add(sprayMaximum, fullDose)
 			hasDose := false
 			for _, item := range rawEdges[owner] {
 				if item == dose {
@@ -168,17 +168,17 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 				p.MachineCount < quadrantCount || p.MachineCount%2 != 0 {
 				return nil, quadrantError("末端需要四组可成对均分的无喷涂设备")
 			}
-			perMachine := fullOut / float64(p.MachineCount)
+			perMachine := exact.MustQuo(fullOut, exact.Int(int64(p.MachineCount)))
 			for first := 0; first < quadrantCount; first += 2 {
 				small, large := p.MachineCount/4, p.MachineCount/2-p.MachineCount/4
-				firstRate := math.Min(target/4, float64(small)*perMachine)
+				firstRate := exact.Min(exact.MustQuo(target, exact.Int(4)), exact.Mul(exact.Int(int64(small)), perMachine))
 				for j, group := range []struct {
 					machines int
-					rate     float64
-				}{{small, firstRate}, {large, target/2 - firstRate}} {
+					rate     materialRate
+				}{{small, firstRate}, {large, exact.Sub(exact.MustQuo(target, exact.Int(2)), firstRate)}} {
 					cell := first + j
-					if group.rate > float64(group.machines)*perMachine+1e-6 ||
-						float64(small+large)*perMachine > base+1e-6 || group.machines > limit+1 {
+					if exact.Cmp(group.rate, exact.Mul(exact.Int(int64(group.machines)), perMachine)) > 0 ||
+						exact.Cmp(exact.Mul(exact.Int(int64(small+large)), perMachine), base) > 0 || group.machines > limit+1 {
 						return nil, quadrantError("末端单元的带、设备或成对交付口容量不足")
 					}
 					// 多出的机器走独立的次轨。若长排不足以承担整个单元，先用满长排；
@@ -186,17 +186,17 @@ func planStationQuadrants(input *PreparedInput) (*quadrantPlan, error) {
 					left := group.machines
 					if left > limit {
 						firstRow := limit
-						firstShare := float64(firstRow) * perMachine
-						if group.rate <= firstShare+1e-6 {
-							firstShare = group.rate * float64(firstRow) / float64(left)
+						firstShare := exact.Mul(exact.Int(int64(firstRow)), perMachine)
+						if exact.Cmp(group.rate, firstShare) <= 0 {
+							firstShare = exact.MustQuo(exact.Mul(group.rate, exact.Int(int64(firstRow))), exact.Int(int64(left)))
 						}
-						if firstShare <= 0 {
+						if exact.Sign(firstShare) <= 0 {
 							return nil, quadrantError("拆开的末端行缺少独立吞吐")
 						}
 						counts[cell] = append(counts[cell], firstRow)
 						plan.terminalRates[cell] = append(plan.terminalRates[cell], firstShare)
 						left -= firstRow
-						group.rate -= firstShare
+						group.rate = exact.Sub(group.rate, firstShare)
 					}
 					counts[cell] = append(counts[cell], left)
 					plan.terminalRates[cell] = append(plan.terminalRates[cell], group.rate)
@@ -218,7 +218,7 @@ func (plan *quadrantPlan) flatCounts(owner int) []int {
 
 // allocate 对每条规范边先核销就地流，再让同一对的余量流向不足的单元。
 // 原始规范边、配方用途和逐行容量仍交给公共核验。
-func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity float64) ([]transportRowAllocation, error) {
+func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, rows []*transportRow, capacity materialRate) ([]transportRowAllocation, error) {
 	indices := map[int][quadrantCount][]int{}
 	for i, row := range rows {
 		group := indices[row.owner]
@@ -251,11 +251,11 @@ func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, 
 		}
 		from, hasFrom := ownerByNode[edge.SourceNodeID]
 		to, hasTo := ownerByNode[edge.TargetNodeID]
-		rateFor := func(owner, cell, ordinal int) float64 {
+		rateFor := func(owner, cell, ordinal int) materialRate {
 			if owner == plan.sink {
-				return edge.RatePerMinute * plan.terminalRates[cell][ordinal] / plan.target
+				return exact.MustQuo(exact.Mul(edgeAmount(edge), plan.terminalRates[cell][ordinal]), plan.target)
 			}
-			return edge.RatePerMinute / quadrantCount
+			return exact.MustQuo(edgeAmount(edge), exact.Int(4))
 		}
 		var source, dest [quadrantCount][]rowFlow
 		role := recipeInputRole
@@ -265,7 +265,7 @@ func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, 
 					source[cell] = append(source[cell], rowFlow{row: index, remaining: rateFor(from, cell, j)})
 				}
 			} else {
-				source[cell] = []rowFlow{{row: -1, remaining: edge.RatePerMinute / quadrantCount}}
+				source[cell] = []rowFlow{{row: -1, remaining: exact.MustQuo(edgeAmount(edge), exact.Int(4))}}
 			}
 			if hasTo {
 				for j, index := range indices[to][cell] {
@@ -281,17 +281,17 @@ func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, 
 					dest[cell] = append(dest[cell], rowFlow{row: index, remaining: rateFor(to, cell, j)})
 				}
 			} else {
-				dest[cell] = []rowFlow{{row: -1, remaining: edge.RatePerMinute / 2}}
+				dest[cell] = []rowFlow{{row: -1, remaining: exact.MustQuo(edgeAmount(edge), exact.Int(2))}}
 			}
 		}
 		appendParts := func(s, d []rowFlow) {
 			for i := range s {
 				for j := range d {
-					rate := math.Min(s[i].remaining, d[j].remaining)
-					if rate > 1e-8 {
+					rate := exact.Min(s[i].remaining, d[j].remaining)
+					if exact.IsPositive(rate) {
 						result = append(result, transportRowAllocation{edge: ei, from: s[i].row, to: d[j].row, rate: rate, role: role})
-						s[i].remaining -= rate
-						d[j].remaining -= rate
+						s[i].remaining = exact.Sub(s[i].remaining, rate)
+						d[j].remaining = exact.Sub(d[j].remaining, rate)
 					}
 				}
 			}
@@ -305,12 +305,12 @@ func (plan *quadrantPlan) allocate(ctx context.Context, graph *quant.FlowGraph, 
 				appendParts(source[cell], dest[cell^1])
 			}
 		}
-		allocated := 0.
+		allocated := exact.Zero()
 		for _, part := range result[start:] {
-			allocated += part.rate
+			allocated = exact.Add(allocated, part.rate)
 		}
-		if math.Abs(allocated-edge.RatePerMinute) > 1e-6 {
-			return nil, transportAllocationError(edge, edge.RatePerMinute-allocated, fmt.Sprintf("四单元不能成对结清，独立带能力 %.3f/min", capacity))
+		if !exact.Equal(allocated, edgeAmount(edge)) {
+			return nil, transportAllocationError(edge, exact.Sub(edgeAmount(edge), allocated), fmt.Sprintf("四单元不能成对结清，独立带能力 %.3f/min", exact.Float64(capacity)))
 		}
 	}
 	return result, verifyTransportAllocationCapacity(graph, rows, result, capacity)

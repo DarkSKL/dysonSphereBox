@@ -4,11 +4,15 @@ package build
 // 使用：定稿冻结和每次终检建立独占临时图；边界：不用反射，不复制任务回调，保留循环引用及图内指针身份。
 
 import (
+	"maps"
+	"slices"
+
 	blueprint "DysonSphereBox/helper/blueprint"
 	candidates "DysonSphereBox/helper/blueprint/build/candidates"
 	preview "DysonSphereBox/helper/blueprint/build/preview"
 	statistics "DysonSphereBox/helper/factory/statistics"
 	quant "DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // finalizationEvidence 职责：拥有冻结的实体、运输及物料证据；使用：独立最终验证；边界：不保存可变builder或任务回调，内部关系只读。
@@ -197,6 +201,8 @@ func (source *finalizationEvidence) validationView(c *finalizationCloner) *build
 func (c *finalizationCloner) quantItemRate(v quant.ItemRate) quant.ItemRate {
 	out := v
 	out.Name = c.copyString(v.Name)
+
+	out.Exact = c.quantExactNumber(v.Exact)
 	return out
 }
 
@@ -208,6 +214,12 @@ func (c *finalizationCloner) quantProductionCapacity(v quant.ProductionCapacity)
 	out.Outputs = copyFinalizationSlice(c, v.Outputs, func(v quant.ItemRate) quant.ItemRate { return c.quantItemRate(v) })
 	out.GrossInputs = copyFinalizationSlice(c, v.GrossInputs, func(v quant.ItemRate) quant.ItemRate { return c.quantItemRate(v) })
 	out.GrossOutputs = copyFinalizationSlice(c, v.GrossOutputs, func(v quant.ItemRate) quant.ItemRate { return c.quantItemRate(v) })
+
+	out.OutputPerMinuteExact = c.quantExactNumber(v.OutputPerMinuteExact)
+	out.OutputPerMachinePerMinuteExact = c.quantExactNumber(v.OutputPerMachinePerMinuteExact)
+	out.CyclesPerMinuteExact = c.quantExactNumber(v.CyclesPerMinuteExact)
+	out.UtilizationExact = c.quantExactNumber(v.UtilizationExact)
+	out.PowerMWExact = c.quantExactNumber(v.PowerMWExact)
 	return out
 }
 
@@ -218,6 +230,12 @@ func (c *finalizationCloner) quantProduction(v quant.Production) quant.Productio
 	out.Outputs = copyFinalizationSlice(c, v.Outputs, func(v quant.ItemRate) quant.ItemRate { return c.quantItemRate(v) })
 	out.Capacity = copyFinalizationPointer(c, v.Capacity, func(v quant.ProductionCapacity) quant.ProductionCapacity { return c.quantProductionCapacity(v) })
 	out.TargetItemIDs = copyFinalizationSlice(c, v.TargetItemIDs, func(v int) int { return v })
+
+	out.ExactMachineCountExact = c.quantExactNumber(v.ExactMachineCountExact)
+	out.RoundingMarginExact = c.quantExactNumber(v.RoundingMarginExact)
+	out.RunsPerMinuteExact = c.quantExactNumber(v.RunsPerMinuteExact)
+	out.OutputExact = c.quantExactNumber(v.OutputExact)
+	out.PowerMWExact = c.quantExactNumber(v.PowerMWExact)
 	return out
 }
 
@@ -246,6 +264,8 @@ func (c *finalizationCloner) quantFlowEdge(v quant.FlowEdge) quant.FlowEdge {
 	out.SourceNodeID = c.copyString(v.SourceNodeID)
 	out.TargetNodeID = c.copyString(v.TargetNodeID)
 	out.FlowKind = c.copyString(v.FlowKind)
+
+	out.Exact = c.quantExactNumber(v.Exact)
 	return out
 }
 
@@ -274,6 +294,12 @@ func (c *finalizationCloner) buildTransportRoute(v transportRoute) transportRout
 	out.routingEntry = copyFinalizationPointer(c, v.routingEntry, func(v placed) placed { return c.buildPlaced(v) })
 	out.priorityInput = copyFinalizationPointer(c, v.priorityInput, func(v placed) placed { return c.buildPlaced(v) })
 	out.boundary = copyFinalizationPointer(c, v.boundary, func(v placed) placed { return c.buildPlaced(v) })
+
+	for i, n := range v.mallGrossRate {
+		out.mallGrossRate[i] = c.cloneRate(n)
+	}
+	out.residualFeedCapacity = c.cloneRate(v.residualFeedCapacity)
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -285,11 +311,14 @@ func (c *finalizationCloner) buildMode1DeliveryGroup(v mode1DeliveryGroup) mode1
 	})
 	out.sources = copyFinalizationMap(c, v.sources, func(v *transportRow) *transportRow {
 		return copyFinalizationPointer(c, v, func(v transportRow) transportRow { return c.buildTransportRow(v) })
-	}, func(v float64) float64 { return v })
+	}, c.cloneRate)
 	out.head = copyFinalizationPointer(c, v.head, func(v placed) placed { return c.buildPlaced(v) })
 	out.end = copyFinalizationPointer(c, v.end, func(v placed) placed { return c.buildPlaced(v) })
 	out.entry = copyFinalizationPointer(c, v.entry, func(v placed) placed { return c.buildPlaced(v) })
 	out.monitor = copyFinalizationPointer(c, v.monitor, func(v placed) placed { return c.buildPlaced(v) })
+
+	out.maximum = c.cloneRate(v.maximum)
+	out.planned = c.cloneRate(v.planned)
 	return out
 }
 
@@ -359,6 +388,13 @@ func (c *finalizationCloner) buildProductionRateAnnotation(v ProductionRateAnnot
 	out := v
 	out.Direction = c.copyString(v.Direction)
 	out.Basis = c.copyString(v.Basis)
+
+	out.PlannedRatePerMinuteExact = c.quantExactNumber(v.PlannedRatePerMinuteExact)
+	out.plannedRate = c.cloneRate(v.plannedRate)
+	out.PlannedNetRatePerMinuteExact = c.quantExactNumber(v.PlannedNetRatePerMinuteExact)
+	out.plannedNet = c.cloneRate(v.plannedNet)
+	out.ConfiguredRatePerMinuteExact = c.quantExactNumber(v.ConfiguredRatePerMinuteExact)
+	out.configuredRate = c.cloneRate(v.configuredRate)
 	return out
 }
 
@@ -416,7 +452,7 @@ func (c *finalizationCloner) buildLine(v line) line {
 	})
 	out.coaterInput = copyFinalizationPointer(c, v.coaterInput, func(v placed) placed { return c.buildPlaced(v) })
 	out.recipe = c.quantRecipe(v.recipe)
-	out.info = c.quantProduction(v.info)
+	out.info = c.cloneProductionLine(v.info)
 	return out
 }
 
@@ -444,6 +480,10 @@ func (c *finalizationCloner) buildMachineRecycle(v machineRecycle) machineRecycl
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
 	out.route = copyFinalizationPointer(c, v.route, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
+
+	out.rate = c.cloneRate(v.rate)
+	out.netInput = c.cloneRate(v.netInput)
+	out.netOutput = c.cloneRate(v.netOutput)
 	return out
 }
 
@@ -456,6 +496,8 @@ func (c *finalizationCloner) buildConnectedSelfSpray(v connectedSelfSpray) conne
 	out.path = copyFinalizationSlice(c, v.path, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -464,7 +506,7 @@ func (c *finalizationCloner) buildTransportRow(v transportRow) transportRow {
 	out := v
 	out.terminalShare = copyFinalizationPointer(c, v.terminalShare, c.cloneTerminalShareFactory)
 	out.terminalTrunk = copyFinalizationPointer(c, v.terminalTrunk, c.buildTransportRoute)
-	out.info = c.quantProduction(v.info)
+	out.info = c.cloneProductionLine(v.info)
 	out.recipe = c.quantRecipe(v.recipe)
 	out.line = copyFinalizationPointer(c, v.line, func(v line) line { return c.buildLine(v) })
 	out.inputs = copyFinalizationMap(c, v.inputs, func(v int) int { return v }, func(v *placed) *placed {
@@ -527,6 +569,8 @@ func (c *finalizationCloner) buildProductionBuffer(v productionBuffer) productio
 	out.entities = copyFinalizationSlice(c, v.entities, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -562,6 +606,8 @@ func (c *finalizationCloner) buildMode1DeliveryIdentity(v mode1DeliveryIdentity)
 	out.to = copyFinalizationPointer(c, v.to, func(v transportRow) transportRow { return c.buildTransportRow(v) })
 	out.first = copyFinalizationPointer(c, v.first, func(v placed) placed { return c.buildPlaced(v) })
 	out.start = copyFinalizationPointer(c, v.start, func(v placed) placed { return c.buildPlaced(v) })
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -614,6 +660,8 @@ func (c *finalizationCloner) buildDenseProducerSplitLeaf(v denseProducerSplitLea
 	out.prefix = copyFinalizationSlice(c, v.prefix, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -659,6 +707,9 @@ func (c *finalizationCloner) buildDenseProducerSplitGroup(v denseProducerSplitGr
 	out.feeds = copyFinalizationSlice(c, v.feeds, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.planned = c.cloneRate(v.planned)
+	out.configured = c.cloneRate(v.configured)
 	return out
 }
 
@@ -669,6 +720,8 @@ func (c *finalizationCloner) buildDenseProducerRouteIdentity(v denseProducerRout
 	out.edge = c.quantFlowEdge(v.edge)
 	out.from = copyFinalizationPointer(c, v.from, func(v transportRow) transportRow { return c.buildTransportRow(v) })
 	out.to = copyFinalizationPointer(c, v.to, func(v transportRow) transportRow { return c.buildTransportRow(v) })
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -706,6 +759,9 @@ func (c *finalizationCloner) buildDenseStationOutputGroup(v denseStationOutputGr
 	}, func(v bool) bool { return v })
 	out.head = copyFinalizationPointer(c, v.head, func(v placed) placed { return c.buildPlaced(v) })
 	out.tower = copyFinalizationPointer(c, v.tower, func(v placed) placed { return c.buildPlaced(v) })
+
+	out.maximum = c.cloneRate(v.maximum)
+	out.planned = c.cloneRate(v.planned)
 	return out
 }
 
@@ -763,6 +819,9 @@ func (c *finalizationCloner) buildDenseStreetPort(v denseStreetPort) denseStreet
 	out := v
 	out.head = copyFinalizationPointer(c, v.head, func(v placed) placed { return c.buildPlaced(v) })
 	out.inner = copyFinalizationPointer(c, v.inner, func(v placed) placed { return c.buildPlaced(v) })
+
+	out.requiredRate = c.cloneRate(v.requiredRate)
+	out.capacity = c.cloneRate(v.capacity)
 	return out
 }
 
@@ -807,6 +866,8 @@ func (c *finalizationCloner) buildDenseStreetAccessoryLink(v denseStreetAccessor
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
 	out.accessory = copyFinalizationPointer(c, v.accessory, func(v denseStreetAccessory) denseStreetAccessory { return c.buildDenseStreetAccessory(v) })
+
+	out.requiredRate = c.cloneRate(v.requiredRate)
 	return out
 }
 
@@ -840,6 +901,8 @@ func (c *finalizationCloner) buildDenseStationSprayMember(v denseStationSprayMem
 	out.exit = copyFinalizationPointer(c, v.exit, func(v placed) placed { return c.buildPlaced(v) })
 	out.module = copyFinalizationPointer(c, v.module, func(v denseStreetAccessory) denseStreetAccessory { return c.buildDenseStreetAccessory(v) })
 	out.assembly = copyFinalizationPointer(c, v.assembly, func(v denseStreetAssembly) denseStreetAssembly { return c.buildDenseStreetAssembly(v) })
+
+	out.maximum = c.cloneRate(v.maximum)
 	return out
 }
 
@@ -853,6 +916,8 @@ func (c *finalizationCloner) buildDenseStationSprayGroup(v denseStationSprayGrou
 	out.chain = copyFinalizationSlice(c, v.chain, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.maximum = c.cloneRate(v.maximum)
 	return out
 }
 
@@ -901,6 +966,9 @@ func (c *finalizationCloner) buildDenseInputSplitBranch(v denseInputSplitBranch)
 	}, func(v *transportRoute) *transportRoute {
 		return copyFinalizationPointer(c, v, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
 	})
+
+	out.planned = c.cloneRate(v.planned)
+	out.configured = c.cloneRate(v.configured)
 	return out
 }
 
@@ -918,6 +986,8 @@ func (c *finalizationCloner) buildDenseInputSlice(v denseInputSlice) denseInputS
 	out.joins = copyFinalizationSlice(c, v.joins, func(v *transportRoute) *transportRoute {
 		return copyFinalizationPointer(c, v, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
 	})
+
+	out.configured = c.cloneRate(v.configured)
 	return out
 }
 
@@ -965,8 +1035,8 @@ func (c *finalizationCloner) buildDenseMaterialNetwork(v denseMaterialNetwork) d
 	out.rows = copyFinalizationSlice(c, v.rows, func(v *transportRow) *transportRow {
 		return copyFinalizationPointer(c, v, func(v transportRow) transportRow { return c.buildTransportRow(v) })
 	})
-	out.planned = copyFinalizationSlice(c, v.planned, func(v float64) float64 { return v })
-	out.configured = copyFinalizationSlice(c, v.configured, func(v float64) float64 { return v })
+	out.planned = copyFinalizationSlice(c, v.planned, c.cloneRate)
+	out.configured = copyFinalizationSlice(c, v.configured, c.cloneRate)
 	out.entries = copyFinalizationSlice(c, v.entries, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
@@ -1094,6 +1164,8 @@ func (c *finalizationCloner) buildFlyTransportEndpoint(v flyTransportEndpoint) f
 	})
 	out.splitter = copyFinalizationPointer(c, v.splitter, func(v placed) placed { return c.buildPlaced(v) })
 	out.selfSpray = copyFinalizationPointer(c, v.selfSpray, func(v flySelfSpray) flySelfSpray { return c.buildFlySelfSpray(v) })
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -1194,6 +1266,10 @@ func (c *finalizationCloner) quantFlowComponent(v quant.FlowComponent) quant.Flo
 // quantFlowBalance 职责：复制FlowBalance的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) quantFlowBalance(v quant.FlowBalance) quant.FlowBalance {
 	out := v
+
+	out.SupplyExact = c.quantExactNumber(v.SupplyExact)
+	out.DemandExact = c.quantExactNumber(v.DemandExact)
+	out.DifferenceExact = c.quantExactNumber(v.DifferenceExact)
 	return out
 }
 
@@ -1217,6 +1293,13 @@ func (c *finalizationCloner) buildTransportLane(v TransportLane) TransportLane {
 	out.TargetNodeID = c.copyString(v.TargetNodeID)
 	out.FlowKind = c.copyString(v.FlowKind)
 	out.BuildingIndices = copyFinalizationSlice(c, v.BuildingIndices, func(v int) int { return v })
+
+	out.RatePerMinuteExact = c.quantExactNumber(v.RatePerMinuteExact)
+	out.rate = c.cloneRate(v.rate)
+	out.CapacityPerMinuteExact = c.quantExactNumber(v.CapacityPerMinuteExact)
+	out.capacity = c.cloneRate(v.capacity)
+	out.UtilizationExact = c.quantExactNumber(v.UtilizationExact)
+	out.utilization = c.cloneRate(v.utilization)
 	return out
 }
 
@@ -1226,6 +1309,9 @@ func (c *finalizationCloner) buildBoundaryPort(v BoundaryPort) BoundaryPort {
 	out.StationPort = copyFinalizationPointer(c, v.StationPort, func(value StationPortAddress) StationPortAddress { return value })
 	out.EdgeID = c.copyString(v.EdgeID)
 	out.Kind = c.copyString(v.Kind)
+
+	out.RatePerMinuteExact = c.quantExactNumber(v.RatePerMinuteExact)
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -1253,7 +1339,7 @@ func (c *finalizationCloner) buildSearchCandidateDiagnostic(v SearchCandidateDia
 func (c *finalizationCloner) buildLogisticsSummary(v LogisticsSummary) LogisticsSummary {
 	out := v
 	out.FlowGraphDigest = c.copyString(v.FlowGraphDigest)
-	out.PacketBelts = append([]PacketBeltLoad(nil), v.PacketBelts...)
+	out.PacketBelts = copyFinalizationSlice(c, v.PacketBelts, c.buildPacketBeltLoad)
 	out.Lanes = copyFinalizationSlice(c, v.Lanes, func(v TransportLane) TransportLane { return c.buildTransportLane(v) })
 	out.ExternalPorts = copyFinalizationSlice(c, v.ExternalPorts, func(v BoundaryPort) BoundaryPort { return c.buildBoundaryPort(v) })
 	out.RateAnnotations = copyFinalizationSlice(c, v.RateAnnotations, func(v ProductionRateAnnotation) ProductionRateAnnotation { return c.buildProductionRateAnnotation(v) })
@@ -1262,6 +1348,9 @@ func (c *finalizationCloner) buildLogisticsSummary(v LogisticsSummary) Logistics
 	out.SearchCandidates = copyFinalizationSlice(c, v.SearchCandidates, func(v SearchCandidateDiagnostic) SearchCandidateDiagnostic {
 		return c.buildSearchCandidateDiagnostic(v)
 	})
+
+	out.BeltCapacityPerMinuteExact = c.quantExactNumber(v.BeltCapacityPerMinuteExact)
+	out.beltCapacity = c.cloneRate(v.beltCapacity)
 	return out
 }
 
@@ -1276,6 +1365,8 @@ func (c *finalizationCloner) buildStationTransportLink(v stationTransportLink) s
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
 	out.sprayRecycle = copyFinalizationPointer(c, v.sprayRecycle, func(v line) line { return c.buildLine(v) })
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -1290,6 +1381,8 @@ func (c *finalizationCloner) buildStationLeftoverReturn(v stationLeftoverReturn)
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
 	out.offset = c.buildVector(v.offset)
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -1319,6 +1412,8 @@ func (c *finalizationCloner) buildBusTransportLink(v busTransportLink) busTransp
 	out.row = copyFinalizationSlice(c, v.row, func(v *placed) *placed {
 		return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
 	})
+
+	out.rate = c.cloneRate(v.rate)
 	return out
 }
 
@@ -1422,6 +1517,8 @@ func (c *finalizationCloner) buildGenerationPerformance(v GenerationPerformance)
 func (c *finalizationCloner) statisticsRate(v statistics.Rate) statistics.Rate {
 	out := v
 	out.Name = c.copyString(v.Name)
+
+	out.Exact = c.statisticsNumber(v.Exact)
 	return out
 }
 
@@ -1429,6 +1526,12 @@ func (c *finalizationCloner) statisticsRate(v statistics.Rate) statistics.Rate {
 func (c *finalizationCloner) statisticsPower(v statistics.Power) statistics.Power {
 	out := v
 	out.ExpectedMW = copyFinalizationPointer(c, v.ExpectedMW, func(v float64) float64 { return v })
+
+	out.IdleMWExact = c.statisticsNumber(v.IdleMWExact)
+	out.BaseWorkMWExact = c.statisticsNumber(v.BaseWorkMWExact)
+	out.ConfiguredWorkMWExact = c.statisticsNumber(v.ConfiguredWorkMWExact)
+	out.KnownExpectedMWExact = c.statisticsNumber(v.KnownExpectedMWExact)
+	out.ExpectedMWExact = c.statisticsNumber(v.ExpectedMWExact)
 	return out
 }
 
@@ -1436,6 +1539,11 @@ func (c *finalizationCloner) statisticsPower(v statistics.Power) statistics.Powe
 func (c *finalizationCloner) statisticsThermal(v statistics.Thermal) statistics.Thermal {
 	out := v
 	out.DissipationMW = copyFinalizationPointer(c, v.DissipationMW, func(v float64) float64 { return v })
+
+	out.InputPotentialMWExact = c.statisticsNumber(v.InputPotentialMWExact)
+	out.OutputPotentialMWExact = c.statisticsNumber(v.OutputPotentialMWExact)
+	out.RatedGenerationMWExact = c.statisticsNumber(v.RatedGenerationMWExact)
+	out.RatedFuelUseMWExact = c.statisticsNumber(v.RatedFuelUseMWExact)
 	return out
 }
 
@@ -1451,6 +1559,8 @@ func (c *finalizationCloner) statisticsBuildingGroup(v statistics.BuildingGroup)
 	out.Power = c.statisticsPower(v.Power)
 	out.Thermal = c.statisticsThermal(v.Thermal)
 	out.Utilization = copyFinalizationPointer(c, v.Utilization, func(v float64) float64 { return v })
+
+	out.UtilizationExact = c.statisticsNumber(v.UtilizationExact)
 	return out
 }
 
@@ -1467,6 +1577,10 @@ func (c *finalizationCloner) statisticsLine(v statistics.Line) statistics.Line {
 	out.JointProducts = copyFinalizationSlice(c, v.JointProducts, func(v int) int { return v })
 	out.Power = c.statisticsPower(v.Power)
 	out.Thermal = c.statisticsThermal(v.Thermal)
+
+	out.ExactCountExact = c.statisticsNumber(v.ExactCountExact)
+	out.UtilizationExact = c.statisticsNumber(v.UtilizationExact)
+	out.PowerMultiplierExact = c.statisticsNumber(v.PowerMultiplierExact)
 	return out
 }
 
@@ -1475,6 +1589,19 @@ func (c *finalizationCloner) statisticsMaterial(v statistics.Material) statistic
 	out := v
 	out.Name = c.copyString(v.Name)
 	out.HeatValueMJ = copyFinalizationPointer(c, v.HeatValueMJ, func(v float64) float64 { return v })
+
+	out.ImportedExact = c.statisticsNumber(v.ImportedExact)
+	out.ProducedExact = c.statisticsNumber(v.ProducedExact)
+	out.ConsumedExact = c.statisticsNumber(v.ConsumedExact)
+	out.TargetExact = c.statisticsNumber(v.TargetExact)
+	out.SurplusExact = c.statisticsNumber(v.SurplusExact)
+	out.GrossInputExact = c.statisticsNumber(v.GrossInputExact)
+	out.GrossOutputExact = c.statisticsNumber(v.GrossOutputExact)
+	out.LocalRecycleExact = c.statisticsNumber(v.LocalRecycleExact)
+	out.BalanceResidualExact = c.statisticsNumber(v.BalanceResidualExact)
+	out.HeatValueMJExact = c.statisticsNumber(v.HeatValueMJExact)
+	out.ImportPotentialMWExact = c.statisticsNumber(v.ImportPotentialMWExact)
+	out.ExportPotentialMWExact = c.statisticsNumber(v.ExportPotentialMWExact)
 	return out
 }
 
@@ -1490,6 +1617,10 @@ func (c *finalizationCloner) statisticsHeatmapEntry(v statistics.HeatmapEntry) s
 	out.Utilization = copyFinalizationPointer(c, v.Utilization, func(v float64) float64 { return v })
 	out.ExpectedMW = copyFinalizationPointer(c, v.ExpectedMW, func(v float64) float64 { return v })
 	out.Thermal = c.statisticsThermal(v.Thermal)
+
+	out.UtilizationExact = c.statisticsNumber(v.UtilizationExact)
+	out.ExpectedMWExact = c.statisticsNumber(v.ExpectedMWExact)
+	out.ConfiguredWorkMWExact = c.statisticsNumber(v.ConfiguredWorkMWExact)
 	return out
 }
 
@@ -1516,6 +1647,8 @@ func (c *finalizationCloner) statisticsReport(v statistics.Report) statistics.Re
 // quantTarget 职责：复制Target的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) quantTarget(v quant.Target) quant.Target {
 	out := v
+
+	out.Exact = c.quantExactNumber(v.Exact)
 	return out
 }
 
@@ -1523,12 +1656,20 @@ func (c *finalizationCloner) quantTarget(v quant.Target) quant.Target {
 func (c *finalizationCloner) quantByproductBalance(v quant.ByproductBalance) quant.ByproductBalance {
 	out := v
 	out.Name = c.copyString(v.Name)
+
+	out.ProducedExact = c.quantExactNumber(v.ProducedExact)
+	out.ConsumedExact = c.quantExactNumber(v.ConsumedExact)
+	out.ImportedExact = c.quantExactNumber(v.ImportedExact)
+	out.TargetExact = c.quantExactNumber(v.TargetExact)
+	out.SurplusExact = c.quantExactNumber(v.SurplusExact)
 	return out
 }
 
 // quantResult 职责：复制Result的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) quantResult(v quant.Result) quant.Result {
 	out := v
+	out.DerivedTargetItemIDs = slices.Clone(v.DerivedTargetItemIDs)
+	out.DerivedTargets = copyFinalizationSlice(c, v.DerivedTargets, func(t quant.DerivedTarget) quant.DerivedTarget { t.Exact = c.quantExactNumber(t.Exact); return t })
 	out.Statistics = copyFinalizationPointer(c, v.Statistics, func(v statistics.Report) statistics.Report { return c.statisticsReport(v) })
 	out.Targets = copyFinalizationSlice(c, v.Targets, func(v quant.Target) quant.Target { return c.quantTarget(v) })
 	out.Dataset = c.copyString(v.Dataset)
@@ -1544,6 +1685,9 @@ func (c *finalizationCloner) quantResult(v quant.Result) quant.Result {
 	out.KeyItems = copyFinalizationSlice(c, v.KeyItems, func(v int) int { return v })
 	out.Warnings = copyFinalizationSlice(c, v.Warnings, func(v string) string { return c.copyString(v) })
 	out.Amounts = copyFinalizationMap(c, v.Amounts, func(v string) string { return c.copyString(v) }, func(v float64) float64 { return v })
+
+	out.PowerMWExact = c.quantExactNumber(v.PowerMWExact)
+	out.LPCostExact = c.quantExactNumber(v.LPCostExact)
 	return out
 }
 
@@ -1567,6 +1711,7 @@ func (c *finalizationCloner) buildRequest(v Request) Request {
 	out := v
 	out.TaskID = c.copyString(v.TaskID)
 	out.Plan = c.quantResult(v.Plan)
+	out.productions = c.cloneProductionLines(v.productions)
 	out.Density = c.copyString(v.Density)
 	out.Setting = c.buildSetting(v.Setting)
 	out.Name = c.copyString(v.Name)
@@ -1752,6 +1897,12 @@ func (c *finalizationCloner) quantItem(v quant.Item) quant.Item {
 func (c *finalizationCloner) quantDataset(v quant.Dataset) quant.Dataset {
 	out := v
 	out.Info = c.quantDatasetInfo(v.Info)
+	out.ExactItems = maps.Clone(v.ExactItems)
+	out.ExactRecipes = copyFinalizationMap(c, v.ExactRecipes, func(i int) int { return i }, func(v quant.ExactRecipeNumbers) quant.ExactRecipeNumbers {
+		v.ItemCounts = slices.Clone(v.ItemCounts)
+		v.ResultCounts = slices.Clone(v.ResultCounts)
+		return v
+	})
 	out.Items = copyFinalizationSlice(c, v.Items, func(v quant.Item) quant.Item { return c.quantItem(v) })
 	out.Recipes = copyFinalizationSlice(c, v.Recipes, func(v quant.Recipe) quant.Recipe { return c.quantRecipe(v) })
 	out.ByID = copyFinalizationMap(c, v.ByID, func(v int) int { return v }, func(v quant.Item) quant.Item { return c.quantItem(v) })
@@ -1809,4 +1960,80 @@ func (c *finalizationCloner) previewScene(v preview.Scene) preview.Scene {
 	out.Objects = copyFinalizationSlice(c, v.Objects, func(v preview.Object) preview.Object { return c.previewObject(v) })
 	out.Frame = c.previewFrame(v.Frame)
 	return out
+}
+
+// cloneMaterialRate 职责：为冻结账本深拷贝分数。使用：缓存与证明复制。边界：保留 nil 的未设额度身份。
+func cloneMaterialRate(v materialRate) materialRate {
+	if v == nil {
+		return nil
+	}
+	return exact.Clone(v)
+}
+
+// cloneProductionLine 职责：独立复制工作视图与精确事实。使用：冻结候选。边界：同一视图内可复用已复制的只读事实。
+func (c *finalizationCloner) cloneProductionLine(v productionLine) productionLine {
+	v.Production = c.quantProduction(v.Production)
+	if v.facts != nil {
+		if existing, ok := c.pointers[v.facts]; ok {
+			v.facts = existing.(*quant.ProductionFacts)
+		} else {
+			source := v.facts
+			v.facts = source.Clone()
+			c.pointers[source] = v.facts
+		}
+	}
+	if v.facts != nil && v.facts.StrictExact {
+		v.netInputs = v.facts.ExpectedNetInputs
+		v.netOutputs = v.facts.ExpectedNetOutputs
+	} else {
+		v.netInputs = copyFinalizationMap(c, v.netInputs, func(id int) int { return id }, c.cloneRate)
+		v.netOutputs = copyFinalizationMap(c, v.netOutputs, func(id int) int { return id }, c.cloneRate)
+	}
+	return v
+}
+
+// cloneProductionLines 职责：按原次序复制事实侧表。使用：候选请求冻结。边界：不修改规范计划。
+func (c *finalizationCloner) cloneProductionLines(lines []productionLine) []productionLine {
+	return copyFinalizationSlice(c, lines, c.cloneProductionLine)
+}
+
+// buildPacketBeltLoad 职责：复制货包及件数负载。使用：结果快照。边界：隔离所有精确指针。
+func (c *finalizationCloner) buildPacketBeltLoad(v PacketBeltLoad) PacketBeltLoad {
+	out := v
+
+	out.ItemsPerMinuteExact = c.quantExactNumber(v.ItemsPerMinuteExact)
+	out.itemsRate = c.cloneRate(v.itemsRate)
+	out.PacketsPerMinuteExact = c.quantExactNumber(v.PacketsPerMinuteExact)
+	out.packetRate = c.cloneRate(v.packetRate)
+	return out
+}
+
+// cloneRate 职责：隔离有理数并将分子分母计入候选内存。使用：冻结证明及读出工作副本。边界：保留可选上界的 nil 标识。
+func (c *finalizationCloner) cloneRate(r materialRate) materialRate {
+	if r == nil {
+		return nil
+	}
+	if old, ok := c.pointers[r]; ok {
+		return old.(materialRate)
+	}
+	dst := exact.Clone(r)
+	c.pointers[r] = dst
+	c.bytes += int64(96 + (r.Num().BitLen()+7)/8 + (r.Denom().BitLen()+7)/8)
+	return dst
+}
+
+// quantExactNumber 职责：隔离量化无损 DTO。使用：实体证明与报告冻结。边界：三段字符串仅共享不可变内容，纳入保留量。
+func (c *finalizationCloner) quantExactNumber(n *quant.ExactNumber) *quant.ExactNumber {
+	return copyFinalizationPointer(c, n, func(v quant.ExactNumber) quant.ExactNumber {
+		c.bytes += int64(len(v.Numerator) + len(v.Denominator) + len(v.Decimal))
+		return v
+	})
+}
+
+// statisticsNumber 职责：复制共享统计 DTO 的精确指针。使用：量化与蓝图增补后的报表。边界：未知值保持 nil。
+func (c *finalizationCloner) statisticsNumber(n *exact.Rational) *exact.Rational {
+	return copyFinalizationPointer(c, n, func(v exact.Rational) exact.Rational {
+		c.bytes += int64(len(v.Numerator) + len(v.Denominator) + len(v.Decimal))
+		return v
+	})
 }

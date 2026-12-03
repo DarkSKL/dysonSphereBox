@@ -4,9 +4,11 @@ package build
 // 使用：独立候选提交后的公共物流终检；边界：只接管显式登记的单产物树，不把原直连、多产物过滤或回流校验降级。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"fmt"
-	"math"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseProducerSplitFailure 职责：构造独立树拓扑硬失败；使用：统一反例拒绝；边界：不把未完成结构降级为普通直连成功。
@@ -28,7 +30,7 @@ func denseProducerPath(path []*placed, from, to *placed, alive map[*placed]bool)
 
 // denseProducerIdentityMatches 职责：核对原规范或聚合物理路线的稳定身份；使用：canonical展开之后；边界：允许几何变化，不允许来源、消费者、用途、边或流量变化。
 func denseProducerIdentityMatches(route *transportRoute, id denseProducerRouteIdentity) bool {
-	return route != nil && route.from == id.from && route.to == id.to && route.rate == id.rate && route.inputRole == id.role && route.edge == id.edge
+	return route != nil && route.from == id.from && route.to == id.to && exact.Equal(route.rate, id.rate) && route.inputRole == id.role && quant.EqualFlowEdge(route.edge, id.edge)
 }
 
 // validateDenseProducerSplitOutput 职责：为已登记多去向路线提供完整源端证明；使用：公共directOutput入口，在原两种唯一去向判定之前调用；边界：未登记路线仍走原校验，缺失canonical映射、前缀或实际来源时拒绝。
@@ -77,7 +79,7 @@ func (b *builder) validateDenseProducerSplits() error {
 	protected := map[*placed]bool{}
 	expectedIncoming := map[*placed]map[*placed]bool{}
 	gates := map[*placed]*denseProducerSplitNode{}
-	loads := map[*placed]float64{}
+	loads := map[*placed]materialRate{}
 	sources := map[*transportRoute]bool{}
 	allow := func(a, c *placed) {
 		if expectedIncoming[c] == nil {
@@ -98,8 +100,8 @@ func (b *builder) validateDenseProducerSplits() error {
 		if capacity == nil || row.info.MachineCount <= 0 {
 			return denseProducerSplitFailure("缺少原配置毛流")
 		}
-		configured := productionItemRate(capacity.GrossOutputs, group.item) * float64(row.count) / float64(row.info.MachineCount)
-		if !finitePositive(configured) || math.Abs(configured-group.configured) > math.Max(1e-6, configured*1e-9) || configured > b.logistics.BeltCapacityPerMinute+1e-6 {
+		configured := row.info.facts.RowConfiguredGrossOutput(group.item, row.count)
+		if !exact.IsPositive(configured) || !exact.Equal(configured, group.configured) || exact.Cmp(configured, b.logistics.beltCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "生产分流配置满负荷根流量超过所选带宽或已被改变"}
 		}
 		band := row.line.outputForItem(group.item)
@@ -129,7 +131,7 @@ func (b *builder) validateDenseProducerSplits() error {
 			}
 			allow(arm, arm.output)
 		}
-		if group.feed == nil || usedWires[group.feed] || group.feed.rate != group.planned {
+		if group.feed == nil || usedWires[group.feed] || !exact.Equal(group.feed.rate, group.planned) {
 			return denseProducerSplitFailure("根线份额或身份无效")
 		}
 		usedWires[group.feed] = true
@@ -143,7 +145,7 @@ func (b *builder) validateDenseProducerSplits() error {
 		if err != nil {
 			return err
 		}
-		if math.Abs(total-group.planned) > math.Max(1e-6, total*1e-9) {
+		if !exact.Equal(total, group.planned) {
 			return denseProducerSplitFailure("所有真实叶份额之和不等于根净流")
 		}
 		for _, leaf := range group.leaves {
@@ -156,7 +158,7 @@ func (b *builder) validateDenseProducerSplits() error {
 			}
 			sources[source] = true
 			id, ok := plan.identities[source]
-			if !ok || !denseProducerIdentityMatches(source, id) || id.leaf != leaf || source.from != group.row || source.edge.ItemID != group.item || source.rate != leaf.rate || len(source.filters) != 0 {
+			if !ok || !denseProducerIdentityMatches(source, id) || id.leaf != leaf || source.from != group.row || source.edge.ItemID != group.item || !exact.Equal(source.rate, leaf.rate) || len(source.filters) != 0 {
 				return denseProducerSplitFailure("物理叶身份或原始份额被改变")
 			}
 			outlet := leaf.node.outlets[leaf.outlet]
@@ -218,7 +220,7 @@ func (b *builder) validateDenseProducerSplits() error {
 	}
 	type ordinaryBand struct {
 		nodes map[*placed]bool
-		full  float64
+		full  materialRate
 	}
 	ordinaryBands := map[ordinaryBandKey]ordinaryBand{}
 	closed := map[*transportRoute]bool{}
@@ -282,8 +284,8 @@ func (b *builder) validateDenseProducerSplits() error {
 				if row.info.Capacity == nil || row.info.MachineCount <= 0 {
 					return denseProducerSplitFailure("共享来源缺少配置毛流")
 				}
-				full := productionItemRate(row.info.Capacity.GrossOutputs, route.edge.ItemID) * float64(row.count) / float64(row.info.MachineCount)
-				if !finitePositive(full) || full > b.logistics.BeltCapacityPerMinute+1e-6 {
+				full := exact.MustQuo(exact.Mul(row.info.facts.ConfiguredGrossOutputs[route.edge.ItemID], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+				if !exact.IsPositive(full) || exact.Cmp(full, b.logistics.beltCapacity) > 0 {
 					return denseProducerSplitFailure("共享来源原机器带配置毛流超过所选带宽")
 				}
 				for _, node := range band {
@@ -354,12 +356,12 @@ func (b *builder) validateDenseProducerSplits() error {
 	// 只为真实受保护带建立负载账；普通来源原机器轨按整行毛流记一次，规范展开不能重复或遗漏其上游负载。
 	for node := range protected {
 		if surfaceIsBelt(node.record.ItemID) {
-			loads[node] = 0
+			loads[node] = exact.Zero()
 		}
 	}
 	for _, band := range ordinaryBands {
 		for node := range band.nodes {
-			loads[node] += band.full
+			loads[node] = exact.Add(loads[node], band.full)
 		}
 	}
 	// 只有登记的输入带能进入受保护附件/根线；普通带不能在门外另造T分支或混入其它来源。
@@ -394,7 +396,7 @@ func (b *builder) validateDenseProducerSplits() error {
 				return err
 			}
 		}
-		gross := leaf.group.configured * route.rate / leaf.group.planned
+		gross := exact.MustQuo(exact.Mul(leaf.group.configured, route.rate), leaf.group.planned)
 		seen := map[*placed]bool{}
 		for _, path := range [][]*placed{route.path, route.sharedPath} {
 			for _, p := range path {
@@ -402,7 +404,7 @@ func (b *builder) validateDenseProducerSplits() error {
 					return denseProducerSplitFailure("规范路线引用已裁掉的树节点")
 				}
 				if surfaceIsBelt(p.record.ItemID) && !seen[p] {
-					loads[p] += gross
+					loads[p] = exact.Add(loads[p], gross)
 					seen[p] = true
 				}
 			}
@@ -410,13 +412,13 @@ func (b *builder) validateDenseProducerSplits() error {
 	}
 	// 同一物理叶可能由共享消费网络展开为多份canonical；这些份额必须恰好恢复原叶净流。
 	for source, leaf := range plan.bySource {
-		total := 0.
+		total := exact.Zero()
 		for route := range seenCanonical {
 			if b.denseProducerLeafFor(route) == leaf {
-				total += route.rate
+				total = exact.Add(total, route.rate)
 			}
 		}
-		if math.Abs(total-source.rate) > math.Max(1e-6, source.rate*1e-9) {
+		if !exact.Equal(total, source.rate) {
 			return denseProducerSplitFailure("canonical展开没有恰好恢复一个物理叶的原始净流")
 		}
 	}
@@ -438,9 +440,9 @@ func (b *builder) validateDenseProducerSplits() error {
 			return denseProducerSplitFailure("树后共享带混入不能独立证明配置毛流的其它来源")
 		}
 		row := route.from
-		planned := productionItemRate(row.info.Outputs, route.edge.ItemID) * float64(row.count) / float64(row.info.MachineCount)
-		full := productionItemRate(row.info.Capacity.GrossOutputs, route.edge.ItemID) * float64(row.count) / float64(row.info.MachineCount)
-		if !finitePositive(planned) || !finitePositive(full) {
+		planned := exact.MustQuo(exact.Mul(row.info.netOutputs[route.edge.ItemID], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+		full := exact.MustQuo(exact.Mul(row.info.facts.ConfiguredGrossOutputs[route.edge.ItemID], exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount)))
+		if !exact.IsPositive(planned) || !exact.IsPositive(full) {
 			return denseProducerSplitFailure("其它共享来源缺少配置出货基准")
 		}
 		seen := map[*placed]bool{}
@@ -449,20 +451,20 @@ func (b *builder) validateDenseProducerSplits() error {
 				_, tracked := loads[p]
 				_, ownBand := ordinaryBands[ordinaryBandKey{row, route.edge.ItemID}].nodes[p]
 				if tracked && !ownBand && !seen[p] {
-					loads[p] += full * route.rate / planned
+					loads[p] = exact.Add(loads[p], exact.MustQuo(exact.Mul(full, route.rate), planned))
 					seen[p] = true
 				}
 			}
 		}
 	}
-	maximum := 0.
+	maximum := exact.Zero()
 	for _, load := range loads {
-		maximum = math.Max(maximum, load)
-		if !finitePositive(load) || load > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("生产树实际共享带配置毛流%.6f/min超过所选带宽%.6f/min", load, b.logistics.BeltCapacityPerMinute)}
+		maximum = exact.Max(maximum, load)
+		if !exact.IsPositive(load) || exact.Cmp(load, b.logistics.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("生产树实际共享带配置毛流%.6f/min超过所选带宽%.6f/min", exact.Float64(load), exact.Float64(b.logistics.beltCapacity))}
 		}
 	}
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-producer-splitters", Status: "passed", Message: fmt.Sprintf("%d个单产物机器行经%d座真实门和%d条辅助线分流；原机器出货臂及全部canonical份额保留，逐门槽位、实际前缀和配置毛带负载重新核对，最高%.3f/min", len(plan.groups), len(gates), len(usedWires), maximum)})
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-producer-splitters", Status: "passed", Message: fmt.Sprintf("%d个单产物机器行经%d座真实门和%d条辅助线分流；原机器出货臂及全部canonical份额保留，逐门槽位、实际前缀和配置毛带负载重新核对，最高%.3f/min", len(plan.groups), len(gates), len(usedWires), exact.Float64(maximum))})
 	return nil
 }
 
@@ -503,40 +505,40 @@ func (b *builder) validateDenseProducerSharedDirectSource(route *transportRoute)
 }
 
 // validateDenseProducerNode 职责：复算一门的输入/输出槽、全部接带和子树唯一叶；使用：根到叶递归证明；边界：不按坐标或连通分量猜跨门路径，所有普通带跳转仍须有真实output。
-func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node *denseProducerSplitNode, incoming []*placed, alive map[*placed]bool, usedWires map[*transportRoute]bool, allow func(*placed, *placed), gates map[*placed]*denseProducerSplitNode) (float64, error) {
+func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node *denseProducerSplitNode, incoming []*placed, alive map[*placed]bool, usedWires map[*transportRoute]bool, allow func(*placed, *placed), gates map[*placed]*denseProducerSplitNode) (materialRate, error) {
 	if node == nil || node.gate == nil || gates[node.gate] != nil || !alive[node.gate] || node.gate.record.ItemID != 2020 || node.gate.record.ModelIndex != node.model || node.model < 38 || node.model > 40 || node.gate.input != nil || node.gate.output != nil || node.gate.record.FilterID != 0 || len(node.gate.record.Parameters) != 6 {
-		return 0, denseProducerSplitFailure("门模型、身份或单物料角色无效")
+		return exact.Zero(), denseProducerSplitFailure("门模型、身份或单物料角色无效")
 	}
 	model, err := splitterGateModel(b.generationCtx)
 	if err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
 	if model != node.model {
-		return 0, denseProducerSplitFailure("门型号不等于当前候选指定模型")
+		return exact.Zero(), denseProducerSplitFailure("门型号不等于当前候选指定模型")
 	}
 	if node.assembly != nil {
 		if err := b.validateSplitterGateAssembly(node.assembly, alive); err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
 		if node.assembly.gate != node.gate || node.assembly.inputSlot != node.inputSlot || len(node.assembly.outputSlots) != len(node.outputSlots) {
-			return 0, denseProducerSplitFailure("共同门与树登记的角色不一致")
+			return exact.Zero(), denseProducerSplitFailure("共同门与树登记的角色不一致")
 		}
 		for i, slot := range node.outputSlots {
 			if node.assembly.outputSlots[i] != slot {
-				return 0, denseProducerSplitFailure("共同门输出角色次序改变")
+				return exact.Zero(), denseProducerSplitFailure("共同门输出角色次序改变")
 			}
 		}
 	} else {
-		return 0, denseProducerSplitFailure("真实生产门缺少共同接头证明")
+		return exact.Zero(), denseProducerSplitFailure("真实生产门缺少共同接头证明")
 	}
 	for _, value := range node.gate.record.Parameters {
 		if value != 0 {
-			return 0, denseProducerSplitFailure("单物料门被写入额外过滤或优先级")
+			return exact.Zero(), denseProducerSplitFailure("单物料门被写入额外过滤或优先级")
 		}
 	}
 	gates[node.gate] = node
 	if node.inputSlot < 0 || node.inputSlot > 3 || len(node.outputSlots) != len(node.outlets) || len(node.intake) < 2 || len(node.outlets) < 2 || len(node.outlets) > 3 || len(node.children) != len(node.outlets) || len(node.links) != len(node.outlets) || len(node.leaves) != len(node.outlets) || len(incoming) == 0 || incoming[len(incoming)-1] != node.intake[0] {
-		return 0, denseProducerSplitFailure("门的端口/子树登记不完整")
+		return exact.Zero(), denseProducerSplitFailure("门的端口/子树登记不完整")
 	}
 	members := map[*placed]bool{node.gate: true}
 	addTrack := func(path []*placed) error {
@@ -555,45 +557,45 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 		return nil
 	}
 	if err := addTrack(node.intake); err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
 	last := node.intake[len(node.intake)-1]
 	if last.output != node.gate || last.record.OutputToSlot != node.inputSlot {
-		return 0, denseProducerSplitFailure("根/子门输入未接到共同角色picker指定真实槽")
+		return exact.Zero(), denseProducerSplitFailure("根/子门输入未接到共同角色picker指定真实槽")
 	}
 	allow(last, node.gate)
 	prefix := append(append(append([]*placed{}, incoming...), node.intake[1:]...), node.gate)
 	slots := map[int8]bool{node.inputSlot: true}
-	total := 0.
-	var outputRates []float64
+	total := exact.Zero()
+	var outputRates []materialRate
 	for i, outlet := range node.outlets {
 		if len(outlet) < 2 {
-			return 0, denseProducerSplitFailure("门输出缺少真实带头")
+			return exact.Zero(), denseProducerSplitFailure("门输出缺少真实带头")
 		}
 		if err := addTrack(outlet); err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
 		allow(node.gate, outlet[0])
 		slot := outlet[0].record.InputFromSlot
 		if slot < 0 || slot > 3 || slots[slot] || outlet[0].input != node.gate || slot != node.outputSlots[i] {
-			return 0, denseProducerSplitFailure("门出口重复、反向或接到错误槽位")
+			return exact.Zero(), denseProducerSplitFailure("门出口重复、反向或接到错误槽位")
 		}
 		slots[slot] = true
 		if leaf := node.leaves[i]; leaf != nil {
 			if node.children[i] != nil || node.links[i] != nil || leaf.group != group || leaf.node != node || leaf.outlet != i || b.denseProducerSplits.bySource[leaf.source] != leaf || !sameDenseMaterialNodes(leaf.prefix, prefix) {
-				return 0, denseProducerSplitFailure("门叶去向或公共前缀被改变")
+				return exact.Zero(), denseProducerSplitFailure("门叶去向或公共前缀被改变")
 			}
-			total += leaf.rate
-			outputRates=append(outputRates,leaf.rate)
+			total = exact.Add(total, leaf.rate)
+			outputRates = append(outputRates, leaf.rate)
 			continue
 		}
 		child, wire := node.children[i], node.links[i]
 		if child == nil || len(child.intake) < 2 || wire == nil || usedWires[wire] {
-			return 0, denseProducerSplitFailure("树出口没有唯一子树接线")
+			return exact.Zero(), denseProducerSplitFailure("树出口没有唯一子树接线")
 		}
 		usedWires[wire] = true
 		if err := denseProducerPath(wire.path, outlet[len(outlet)-1], child.intake[0], alive); err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
 		for j := 1; j < len(wire.path); j++ {
 			allow(wire.path[j-1], wire.path[j])
@@ -601,26 +603,28 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 		next := append(append(append([]*placed{}, prefix...), outlet...), wire.path[1:]...)
 		part, err := b.validateDenseProducerNode(group, child, next, alive, usedWires, allow, gates)
 		if err != nil {
-			return 0, err
+			return exact.Zero(), err
 		}
-		if !finitePositive(wire.rate) || math.Abs(wire.rate-part) > math.Max(1e-6, part*1e-9) {
-			return 0, denseProducerSplitFailure("子树辅助线份额不等于其所有真实叶")
+		if !exact.IsPositive(wire.rate) || !exact.Equal(wire.rate, part) {
+			return exact.Zero(), denseProducerSplitFailure("子树辅助线份额不等于其所有真实叶")
 		}
-		total += part
-		outputRates=append(outputRates,part)
+		total = exact.Add(total, part)
+		outputRates = append(outputRates, part)
 	}
 	if group.row.nativeRatio {
 		for _, rate := range outputRates {
-			if math.Abs(rate-total/float64(len(outputRates)))>1e-6 {return 0,denseProducerSplitFailure("原版轮流分流不能表达不等的物理出口份额")}
+			if !exact.Equal(rate, exact.MustQuo(total, exact.Int(int64(len(outputRates))))) {
+				return exact.Zero(), denseProducerSplitFailure("原版轮流分流不能表达不等的物理出口份额")
+			}
 		}
 	}
 	if len(members) != len(node.entities) {
-		return 0, denseProducerSplitFailure("门模块存在未登记或遗漏实体")
+		return exact.Zero(), denseProducerSplitFailure("门模块存在未登记或遗漏实体")
 	}
 	seen := map[*placed]bool{}
 	for _, p := range node.entities {
 		if !members[p] || seen[p] {
-			return 0, denseProducerSplitFailure("门实体集合重复或被替换")
+			return exact.Zero(), denseProducerSplitFailure("门实体集合重复或被替换")
 		}
 		seen[p] = true
 	}

@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationMaterialUnitOrder 职责：按实际流路和共享原料亲和度组织核心，再填入其独立附件；使用：大厂枢纽优先/最终消费者优先两个候选；边界：真实连接仍由随后路由和终检完成，亲和度不是通货证明。
@@ -51,7 +52,7 @@ func (b *builder) denseStationMaterialUnitOrder(ctx context.Context, units []den
 		}
 		return indexOf(fallback)
 	}
-	consumers := map[int]map[int]float64{}
+	consumers := map[int]map[int]materialRate{}
 	routeSets := [][]*transportRoute{b.transportRoutes, b.denseStreetRoutes, b.denseMaterialNetworkRoutes()}
 	if b.denseMaterialNetworks != nil {
 		routeSets = append(routeSets, b.denseMaterialNetworks.canonical)
@@ -61,7 +62,7 @@ func (b *builder) denseStationMaterialUnitOrder(ctx context.Context, units []den
 			if route == nil {
 				continue
 			}
-			weight := math.Sqrt(math.Max(1, route.rate))
+			weight := math.Sqrt(exact.Float64(exact.Max(exact.One(), route.rate)))
 			add(indexOf(route.start), indexOf(route.end), weight)
 			from, to := rowCore(route.from, route.start), rowCore(route.to, route.end)
 			add(from, to, weight)
@@ -70,9 +71,9 @@ func (b *builder) denseStationMaterialUnitOrder(ctx context.Context, units []den
 			}
 			if route.to != nil && to >= 0 && route.inputRole == recipeInputRole && route.edge.ItemID > 0 {
 				if consumers[route.edge.ItemID] == nil {
-					consumers[route.edge.ItemID] = map[int]float64{}
+					consumers[route.edge.ItemID] = map[int]materialRate{}
 				}
-				consumers[route.edge.ItemID][to] += route.rate
+				consumers[route.edge.ItemID][to] = exact.Add(consumers[route.edge.ItemID][to], route.rate)
 			}
 		}
 	}
@@ -80,13 +81,13 @@ func (b *builder) denseStationMaterialUnitOrder(ctx context.Context, units []den
 		for _, group := range b.denseMaterialNetworks.groups {
 			for i := 1; i < len(group.rows); i++ {
 				a, c := rowCore(group.rows[i-1], nil), rowCore(group.rows[i], nil)
-				add(a, c, 2*math.Sqrt(math.Max(1, group.configured[i-1]+group.configured[i])))
+				add(a, c, 2*math.Sqrt(exact.Float64(exact.Max(exact.One(), exact.Add(group.configured[i-1], group.configured[i])))))
 			}
 		}
 	}
 	for _, buffer := range b.productionBuffers {
 		if buffer.detached {
-			add(indexOf(buffer.source), indexOf(buffer.intake[0]), 4*math.Sqrt(math.Max(1, buffer.rate)))
+			add(indexOf(buffer.source), indexOf(buffer.intake[0]), 4*math.Sqrt(exact.Float64(exact.Max(exact.One(), buffer.rate))))
 		}
 	}
 	// 相同原料的相邻消费者形成稀疏亲和链，避免大规模同物料工厂产生O(n²)邻接库存。
@@ -98,7 +99,7 @@ func (b *builder) denseStationMaterialUnitOrder(ctx context.Context, units []den
 		sort.Ints(indices)
 		for i := 1; i < len(indices); i++ {
 			a, c := indices[i-1], indices[i]
-			add(a, c, math.Sqrt(math.Max(1, math.Min(group[a], group[c]))))
+			add(a, c, math.Sqrt(exact.Float64(exact.Max(exact.One(), exact.Min(group[a], group[c])))))
 		}
 	}
 	degree := make([]float64, n)

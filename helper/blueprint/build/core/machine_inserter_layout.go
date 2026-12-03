@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // buildMachineInserterPort 职责：将同一物料的每根并联臂连接到不同真实机器槽；使用：基础机器行；边界：所有臂使用用户选定等级和同一物料带，不复制流量或借用其它物料的槽。
@@ -24,34 +25,34 @@ func (b *builder) buildMachineInserterPort(machine *placed, belt []*placed, port
 
 // addMachineInserterArm 把机器的一个实际槽连接到指定带节。半格和整格机列共用相同姿态及等级。
 func (b *builder) addMachineInserterArm(machine, beltPoint *placed, port machineInserterPort, conf geometry, slot int, output bool, filter int) *placed {
-		arm := b.make(2010+b.setting.InserterLv, 0, 0, 0)
-		arm.record.InputFromSlot = -1
-		arm.record.OutputToSlot = -1
-		arm.record.Parameters = []int32{int32(port.reach)}
-		arm.record.FilterID = int16(filter)
-		px := machine.a.x - conf.Left + float64(slot)*(1-conf.Outside) + conf.Outside
-		machinePoint := vector{px, machine.a.y - conf.Bottom + conf.Lack, 0}
-		outsidePoint := vector{px, machine.a.y - conf.Bottom - float64(port.reach), 0}
-		machineSlot := slot
+	arm := b.make(2010+b.setting.InserterLv, 0, 0, 0)
+	arm.record.InputFromSlot = -1
+	arm.record.OutputToSlot = -1
+	arm.record.Parameters = []int32{int32(port.reach)}
+	arm.record.FilterID = int16(filter)
+	px := machine.a.x - conf.Left + float64(slot)*(1-conf.Outside) + conf.Outside
+	machinePoint := vector{px, machine.a.y - conf.Bottom + conf.Lack, 0}
+	outsidePoint := vector{px, machine.a.y - conf.Bottom - float64(port.reach), 0}
+	machineSlot := slot
+	arm.record.Yaw, arm.record.Yaw2 = 0, 0
+	if port.top {
+		machineSlot += 3
+		machinePoint.y = machine.a.y + conf.Top - conf.Lack
+		outsidePoint.y = machine.a.y + conf.Top + float64(port.reach)
+		arm.record.Yaw, arm.record.Yaw2 = 180, 180
+	}
+	arm.input, arm.output = beltPoint, machine
+	arm.record.OutputToSlot = conf.Slots[machineSlot]
+	arm.a, arm.b = outsidePoint, machinePoint
+	if output {
+		arm.input, arm.output = machine, beltPoint
+		arm.record.InputFromSlot, arm.record.OutputToSlot = conf.Slots[machineSlot], -1
+		arm.a, arm.b = machinePoint, outsidePoint
 		arm.record.Yaw, arm.record.Yaw2 = 0, 0
-		if port.top {
-			machineSlot += 3
-			machinePoint.y = machine.a.y + conf.Top - conf.Lack
-			outsidePoint.y = machine.a.y + conf.Top + float64(port.reach)
+		if !port.top {
 			arm.record.Yaw, arm.record.Yaw2 = 180, 180
 		}
-		arm.input, arm.output = beltPoint, machine
-		arm.record.OutputToSlot = conf.Slots[machineSlot]
-		arm.a, arm.b = outsidePoint, machinePoint
-		if output {
-			arm.input, arm.output = machine, beltPoint
-			arm.record.InputFromSlot, arm.record.OutputToSlot = conf.Slots[machineSlot], -1
-			arm.a, arm.b = machinePoint, outsidePoint
-			arm.record.Yaw, arm.record.Yaw2 = 0, 0
-			if !port.top {
-				arm.record.Yaw, arm.record.Yaw2 = 180, 180
-			}
-		}
+	}
 	return arm
 }
 
@@ -107,10 +108,10 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 			outputBelts[belt] = index
 		}
 	}
-	capacities := map[*placed][]float64{}
+	capacities := map[*placed][]materialRate{}
 	occupied := map[*placed]map[int8]bool{}
 	for machine := range stacks {
-		capacities[machine] = make([]float64, len(l.inputs)+len(rows))
+		capacities[machine] = make([]materialRate, len(l.inputs)+len(rows))
 		occupied[machine] = map[int8]bool{}
 	}
 	for _, arm := range l.all {
@@ -161,7 +162,7 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 		if !isDirect && reach != observedReach || reach < 1 || reach > 3 || !heightAllowed {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器分拣器跨度参数与实际端点不一致"}
 		}
-		capacities[machine][port] += inserterCapacityPerMinute(setting.InserterLv, reach)
+		capacities[machine][port] = exact.Add(capacities[machine][port], inserterCapacityPerMinute(setting.InserterLv, reach))
 	}
 	inputs, outputs, err := machineInserterRates(l.info, l.recipe)
 	if err != nil {
@@ -173,20 +174,20 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 			continue
 		}
 		for _, capacity := range capacities[machine] {
-			if capacity <= 0 {
+			if exact.Sign(capacity) <= 0 {
 				return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器缺少某种配方物料与实际独立带之间的实体分拣器"}
 			}
 		}
 		for port, input := range inputs {
-			rate := input * float64(layers)
-			if rate > capacities[machine][port]+1e-6 {
-				return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 原料 %d 实际 %d 层机器端口需求 %.3f/min，所选 Mk.%d 实体分拣器合计能力 %.3f/min", l.recipe.ID, l.recipe.Items[port], layers, rate, setting.InserterLv, capacities[machine][port])}
+			rate := exact.Mul(input, exact.Int(int64(layers)))
+			if exact.Cmp(rate, capacities[machine][port]) > 0 {
+				return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 原料 %d 实际 %d 层机器端口需求 %.3f/min，所选 Mk.%d 实体分拣器合计能力 %.3f/min", l.recipe.ID, l.recipe.Items[port], layers, exact.Float64(rate), setting.InserterLv, exact.Float64(capacities[machine][port]))}
 			}
 		}
 		for index, output := range outputs {
 			port := len(inputs) + index
-			if rate := output * float64(layers); rate > capacities[machine][port]+1e-6 {
-				return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 产物 %d 实际 %d 层机器输出需求 %.3f/min，所选 Mk.%d 实体分拣器合计能力 %.3f/min", l.recipe.ID, l.recipe.Results[index], layers, rate, setting.InserterLv, capacities[machine][port])}
+			if rate := exact.Mul(output, exact.Int(int64(layers))); exact.Cmp(rate, capacities[machine][port]) > 0 {
+				return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("配方 %d 产物 %d 实际 %d 层机器输出需求 %.3f/min，所选 Mk.%d 实体分拣器合计能力 %.3f/min", l.recipe.ID, l.recipe.Results[index], layers, exact.Float64(rate), setting.InserterLv, exact.Float64(capacities[machine][port]))}
 			}
 		}
 	}

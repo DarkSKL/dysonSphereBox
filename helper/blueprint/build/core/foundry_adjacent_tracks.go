@@ -8,21 +8,26 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // 两种相向双轨布局的装配相同，供剂分别从两列的首端或尾端进入。
 const (
-    foundryAdjacentTracks = 23
-    foundryReverseAdjacentTracks = 24
+	foundryAdjacentTracks        = 23
+	foundryReverseAdjacentTracks = 24
 )
 
 type foundationTapMirrorKey struct{}
 
 func foundationTracks(ctx context.Context) (active, reverse bool) {
-    if ctx == nil {return false, false}
-    profile, ok := ctx.Value(planarFoundryProfileKey{}).(int)
-    if !ok {return false, false}
-    return usesFoundryCore(ctx) || profile+1 == foundryAdjacentTracks || profile+1 == foundryReverseAdjacentTracks, profile+1 == foundryReverseAdjacentTracks
+	if ctx == nil {
+		return false, false
+	}
+	profile, ok := ctx.Value(planarFoundryProfileKey{}).(int)
+	if !ok {
+		return false, false
+	}
+	return usesFoundryCore(ctx) || profile+1 == foundryAdjacentTracks || profile+1 == foundryReverseAdjacentTracks, profile+1 == foundryReverseAdjacentTracks
 }
 
 // orderFoundationDose 让紧邻的两列剂带各贯穿一次，沿同侧依真实炉行次序串接。
@@ -82,7 +87,7 @@ func (b *builder) buildFoundationRow(row *transportRow, branch bool, cells map[*
 }
 
 // foundationTapAssemblerPorts 让最高流量原料独占一侧近轨，其余料和产物沿另一侧。
-func (b *builder) foundationTapAssemblerPorts(p quant.Production, r quant.Recipe) (machineInserterPlan, bool) {
+func (b *builder) foundationTapAssemblerPorts(p productionLine, r quant.Recipe) (machineInserterPlan, bool) {
 	if active, _ := foundationTracks(b.generationCtx); !active || p.MachineType != 2 || productionSprayItem(p) != 0 || len(r.Items) != 2 || len(r.Results) != 1 {
 		return machineInserterPlan{}, false
 	}
@@ -91,7 +96,7 @@ func (b *builder) foundationTapAssemblerPorts(p quant.Production, r quant.Recipe
 		return machineInserterPlan{}, false
 	}
 	heavy := 0
-	if rates[1] > rates[0] {
+	if exact.Cmp(rates[1], rates[0]) > 0 {
 		heavy = 1
 	}
 	if foundryTrackProfile(b.generationCtx) == foundrySharedTaps {
@@ -129,7 +134,7 @@ func (b *builder) orderFoundationTrunk(row *transportRow) {
 			return
 		}
 	}
-	sort.SliceStable(row.outputs, func(i, j int) bool { return row.outputs[i].rate < row.outputs[j].rate })
+	sort.SliceStable(row.outputs, func(i, j int) bool { return exact.Cmp(row.outputs[i].rate, row.outputs[j].rate) < 0 })
 }
 
 type foundationStrip struct {
@@ -206,10 +211,10 @@ func (b *builder) foundationTapPlacement(ctx context.Context, plan *quadrantPlan
 			minX, maxX, minY, maxY = -maxX, -minX, -maxY, -minY
 		}
 		shoulder, seam := 2.5, 0.5
-        // 单排临塔输入不可复用双排轨前的净空。
-        if usesFoundryCore(ctx) && (!s.iron.row.line.sprayStreetShared || !s.steel.row.line.sprayStreetShared) {
-            shoulder=3.5
-        }
+		// 单排临塔输入不可复用双排轨前的净空。
+		if usesFoundryCore(ctx) && (!s.iron.row.line.sprayStreetShared || !s.steel.row.line.sprayStreetShared) {
+			shoulder = 3.5
+		}
 		dx := shoulder - minX
 		if !east {
 			dx = -shoulder - maxX

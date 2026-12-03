@@ -41,6 +41,11 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 			records[target].InputObjIdx = record.Index
 		}
 	}
+	// 箱体与其真实承托的双层分流器共用额外选择包络；实际建造盒仍由原生碰撞规则独立核对。
+	stackOwners, err := splitterStackOwners(records, byIndex)
+	if err != nil {
+		return err
+	}
 	static := []placement.OwnedBox{}
 	selections := []placement.OwnedBox{}
 	cells := map[[3]int][]int{}
@@ -60,7 +65,11 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 			if err != nil {
 				return err
 			}
-			static = append(static, placement.OwnedBox{Owner: int(record.Index), Geometry: box})
+			owner := record.Index
+			if support, attached := stackOwners[owner]; attached {
+				owner = support
+			}
+			static = append(static, placement.OwnedBox{Owner: int(owner), Geometry: box})
 			if record.ItemID == 2020 && shapeIndex == len(shapes)-1 {
 				number := len(selections)
 				selections = append(selections, placement.OwnedBox{Owner: i, Geometry: box})
@@ -148,4 +157,34 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 		}
 	}
 	return nil
+}
+
+// splitterStackOwners 职责：核对箱体是否确实装在双层分流器顶槽。使用：保守选择包络将已验证装配视作一体。边界：型号、位置、连接槽和唯一承托均须吻合；其它设施继续逐对核验。
+func splitterStackOwners(records []blueprint.Building, indices map[int32]int) (map[int32]int32, error) {
+	owners := make(map[int32]int32)
+	occupied := make(map[int32]bool)
+	for _, box := range records {
+		i, ok := indices[box.InputObjIdx]
+		if !ok {
+			continue
+		}
+		gate := records[i]
+		if !isSplitterStorageStack(box, gate) {
+			continue
+		}
+		if occupied[gate.Index] {
+			return nil, &blueprint.Error{Code: "GEN_E_COLLISION", Message: "两个箱体重复占用同一个分流器顶槽"}
+		}
+		occupied[gate.Index] = true
+		owners[box.Index] = gate.Index
+	}
+	return owners, nil
+}
+
+// isSplitterStorageStack 职责：识别支持的 Model39 顶槽垂直装配。使用：净空归属与区域连接端口。边界：严格核对类型、上下槽、同区同轴及实际层高。
+func isSplitterStorageStack(box, gate blueprint.Building) bool {
+	return box.ItemID == 2101 && box.ModelIndex == 51 && gate.ItemID == 2020 && gate.ModelIndex == 39 &&
+		box.InputObjIdx == gate.Index && box.InputFromSlot == 15 && box.InputToSlot == 14 &&
+		box.AreaIndex == gate.AreaIndex && box.LocalOffset.X == gate.LocalOffset.X && box.LocalOffset.Y == gate.LocalOffset.Y &&
+		box.LocalOffset.Z-gate.LocalOffset.Z == 2
 }

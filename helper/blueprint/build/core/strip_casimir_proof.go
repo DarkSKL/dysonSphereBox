@@ -5,12 +5,12 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const (
@@ -20,14 +20,13 @@ const (
 	stripProofGraphene = 1123
 	stripProofProduct  = 1126
 	stripProofBoundary = -1
-	stripProofEpsilon  = 1e-6
 )
 
 type stripProofProduction struct {
-	info quant.Production
-	in   map[int]float64
-	out  map[int]float64
-	dose float64
+	info productionLine
+	in   map[int]materialRate
+	out  map[int]materialRate
+	dose materialRate
 }
 
 type stripProofEdge struct{ item, source, sink int }
@@ -41,7 +40,7 @@ type stripProofPort struct {
 type stripCasimirProof struct {
 	*packedColliderNetwork
 	catalog     *placement.Catalog
-	capacity    float64
+	capacity    materialRate
 	doseItem    int
 	digest      string
 	stages      []stripProofProduction
@@ -54,9 +53,9 @@ type stripCasimirProof struct {
 	first, last []int
 	nodes       []stripProofNode
 	order       []int
-	doseUse     map[int]map[int]float64
+	doseUse     map[int]map[int]materialRate
 	shares      []stripProofShare
-	peak        []float64
+	peak        []materialRate
 }
 
 func stripCasimirError(format string, args ...any) error {
@@ -64,7 +63,7 @@ func stripCasimirError(format string, args ...any) error {
 }
 
 // proveStripCasimir 职责：独立证明实物生产、混源优先、供剂和塔收货；使用：冻结记录与编码回读；边界：仅覆盖四段卡晶生产、无堆叠、无分流回环。
-func proveStripCasimir(ctx context.Context, records []blueprint.Building, frame *surfaceEncoding, plan quant.Result) (*stripCasimirProof, error) {
+func proveStripCasimir(ctx context.Context, records []blueprint.Building, frame *surfaceEncoding, req Request) (*stripCasimirProof, error) {
 	if frame == nil {
 		return nil, stripCasimirError("缺少实际最终坐标系")
 	}
@@ -79,7 +78,7 @@ func proveStripCasimir(ctx context.Context, records []blueprint.Building, frame 
 	if err != nil {
 		return nil, err
 	}
-	capacity, err := transport.BeltCapacityPerMinute(3)
+	capacity, err := transport.BeltCapacityRat(3)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +86,10 @@ func proveStripCasimir(ctx context.Context, records []blueprint.Building, frame 
 		packedColliderNetwork: network, catalog: catalog, capacity: capacity,
 		owner: make([]int, len(records)), material: make([]int, len(records)),
 		boundary: map[int]stripProofPort{}, gateSlot: map[int]int8{},
-		actions: make([][]stripProofAction, len(records)), doseUse: map[int]map[int]float64{},
-		peak: make([]float64, len(records)),
+		actions: make([][]stripProofAction, len(records)), doseUse: map[int]map[int]materialRate{},
+		peak: make([]materialRate, len(records)),
 	}
-	if err := p.readPlan(ctx, plan); err != nil {
+	if err := p.readPlan(ctx, req); err != nil {
 		return nil, err
 	}
 	if err := p.readEntities(ctx); err != nil {
@@ -123,11 +122,12 @@ func proveStripCasimir(ctx context.Context, records []blueprint.Building, frame 
 	return p, nil
 }
 
-func stripSameRate(a, b float64) bool {
-	return math.Abs(a-b) <= max(stripProofEpsilon, math.Abs(b)*1e-8)
+func stripSameRate(a, b materialRate) bool {
+	return exact.Equal(a, b)
 }
 
-func (p *stripCasimirProof) readPlan(ctx context.Context, plan quant.Result) error {
+func (p *stripCasimirProof) readPlan(ctx context.Context, req Request) error {
+	plan := req.Plan
 	if len(plan.Productions) != 4 || len(plan.Targets) != 1 || plan.Targets[0].ItemID != stripProofProduct || len(plan.Leftovers) != 0 {
 		return stripCasimirError("需要四段卡晶量化工况，联产品须全部用于生产")
 	}
@@ -146,9 +146,9 @@ func (p *stripCasimirProof) readPlan(ctx context.Context, plan quant.Result) err
 	for _, node := range graph.Nodes {
 		lookup[node.ID] = node
 	}
-	in, out := make([]map[int]float64, 4), make([]map[int]float64, 4)
+	in, out := make([]map[int]materialRate, 4), make([]map[int]materialRate, 4)
 	for i := range in {
-		in[i], out[i] = map[int]float64{}, map[int]float64{}
+		in[i], out[i] = map[int]materialRate{}, map[int]materialRate{}
 	}
 	for _, edge := range graph.Edges {
 		source, sink := lookup[edge.SourceNodeID], lookup[edge.TargetNodeID]
@@ -158,20 +158,20 @@ func (p *stripCasimirProof) readPlan(ctx context.Context, plan quant.Result) err
 		}
 		p.edges[key] = edge
 		if key.source >= 0 {
-			out[key.source][key.item] += edge.RatePerMinute
+			out[key.source][key.item] = exact.Add(out[key.source][key.item], edgeAmount(edge))
 		}
 		if key.sink >= 0 {
-			in[key.sink][key.item] += edge.RatePerMinute
+			in[key.sink][key.item] = exact.Add(in[key.sink][key.item], edgeAmount(edge))
 		}
 	}
 	machineCount := 0
 	chem, casimir := -1, -1
-	for owner, production := range plan.Productions {
-		if !wanted[production.MainItemID] || !stripSameRate(production.ExactMachineCount, float64(production.MachineCount)) {
+	for owner, production := range req.productions {
+		if !wanted[production.MainItemID] || !stripSameRate(production.facts.ExactMachineCount, exact.Int(int64(production.MachineCount))) {
 			return stripCasimirError("工序 %d 缺少可逐机核销的满载份额", owner)
 		}
 		delete(wanted, production.MainItemID)
-		cap, err := quant.ValidatedProductionCapacity(dataset, production)
+		facts, err := quant.ValidatedProductionFacts(dataset, production.Production)
 		if err != nil {
 			return err
 		}
@@ -180,30 +180,28 @@ func (p *stripCasimirProof) readPlan(ctx context.Context, plan quant.Result) err
 			return stripCasimirError("工序 %d 没有一致的真实供剂等级", owner)
 		}
 		p.doseItem = dose
-		stage := stripProofProduction{info: production, in: map[int]float64{}, out: map[int]float64{}}
+		stage := stripProofProduction{info: production, in: map[int]materialRate{}, out: map[int]materialRate{}}
 		for _, side := range []struct {
-			gross   []quant.ItemRate
-			planned map[int]float64
-			each    map[int]float64
-		}{{cap.GrossInputs, in[owner], stage.in}, {cap.GrossOutputs, out[owner], stage.out}} {
+			gross   map[int]materialRate
+			planned map[int]materialRate
+			each    map[int]materialRate
+		}{{facts.ConfiguredGrossInputs, in[owner], stage.in}, {facts.ConfiguredGrossOutputs, out[owner], stage.out}} {
 			if len(side.gross) != len(side.planned) {
 				return stripCasimirError("工序 %d 的配置毛流与规范净流存在未建模的回流或余量", owner)
 			}
-			for _, flow := range side.gross {
-				if !stripSameRate(side.planned[flow.ItemID], flow.RatePerMinute) || !finitePositive(flow.RatePerMinute) {
-					return stripCasimirError("工序 %d 物料 %d 的毛流与预定份额不一致", owner, flow.ItemID)
+			for item, amount := range side.gross {
+				if !exact.IsPositive(amount) || !exact.Equal(side.planned[item], amount) {
+					return stripCasimirError("工序 %d 物料 %d 的毛流与预定份额不一致", owner, item)
 				}
-				side.each[flow.ItemID] = flow.RatePerMinute / float64(production.MachineCount)
+				side.each[item] = exact.MustQuo(amount, exact.Int(int64(production.MachineCount)))
 			}
 		}
-		total := 0.
-		for _, flow := range cap.GrossInputs {
-			if flow.ItemID != dose {
-				total += flow.RatePerMinute
-			}
+		total := exact.Zero()
+		for _, amount := range facts.RecipeInputPerRun {
+			total = exact.Add(total, amount)
 		}
-		stage.dose = in[owner][dose] / total
-		if !finitePositive(stage.dose) {
+		stage.dose, err = exact.Quo(facts.SprayInputPerRun, total)
+		if err != nil || !exact.IsPositive(stage.dose) {
 			return stripCasimirError("工序 %d 无可信供剂剂量", owner)
 		}
 		delete(stage.in, dose)
@@ -217,7 +215,7 @@ func (p *stripCasimirProof) readPlan(ctx context.Context, plan quant.Result) err
 		}
 	}
 	if machineCount != plan.MachineCount || chem < 0 || casimir < 0 ||
-		p.edges[stripProofEdge{stripProofHydrogen, chem, casimir}].RatePerMinute <= 0 {
+		exact.Sign(edgeAmount(p.edges[stripProofEdge{stripProofHydrogen, chem, casimir}])) <= 0 {
 		return stripCasimirError("联产氢缺少原版化工来源或卡晶消费，或计划机器总数不符")
 	}
 	return nil

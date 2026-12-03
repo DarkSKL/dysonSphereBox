@@ -11,6 +11,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseFlyWire 职责：关联配送设施真实短尾和待接线端口；使用：全场布线后重建配送证据；边界：临时 transportRoute 不替代规范配送边。
@@ -46,7 +47,7 @@ func (b *builder) denseFlyConstrainedOwners() map[int]bool {
 
 // assembleDenseFlyLayout 职责：建立核心/设施独立集合并全场布线、补电；使用：每个密铺候选；边界：布局完成后不允许旧球面流程逐块重排，失败整候选丢弃。
 func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, dataset *quant.Dataset, scale float64, streetVariant ...bool) error {
-	if recycle, err := denseBlackboxHasMachineRecycle(req.Plan, dataset); err != nil {
+	if recycle, err := denseBlackboxHasMachineRecycle(req.productions, dataset); err != nil {
 		return err
 	} else if recycle {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "机器内部毛流回收必须使用配送黑盒真实闭环，不能落回旧远程净流端点候选"}
@@ -66,12 +67,12 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 		if !constrained[owner] {
 			continue
 		}
-		p := req.Plan.Productions[owner]
+		p := req.productions[owner]
 		recipe, err := datasetRecipeForProduction(dataset, p)
 		if err != nil {
 			return err
 		}
-		counts, err := denseFlyLineCounts(p, recipe, b.setting, dataset.ByID[p.MachineID].Speed)
+		counts, err := denseFlyLineCounts(p, recipe, b.setting)
 		if err != nil {
 			return err
 		}
@@ -116,12 +117,12 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 		if err := b.checkGeneration("配送核心与设施拆分装配"); err != nil {
 			return err
 		}
-		p := req.Plan.Productions[owner]
+		p := req.productions[owner]
 		recipe, err := datasetRecipeForProduction(dataset, p)
 		if err != nil {
 			return err
 		}
-		counts, err := denseFlyLineCounts(p, recipe, b.setting, dataset.ByID[p.MachineID].Speed)
+		counts, err := denseFlyLineCounts(p, recipe, b.setting)
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 			}
 			ports := []flyIndependentPort{}
 			sprayItem := productionSprayItem(p)
-			selfSpray := machineLine.coaterInput != nil && productionItemRate(p.Inputs, sprayItem) == 0 && productionItemRate(p.Outputs, sprayItem) > 0
+			selfSpray := machineLine.coaterInput != nil && exact.Sign(p.netInputs[sprayItem]) == 0 && exact.IsPositive(p.netOutputs[sprayItem])
 			for i, row := range machineLine.inputs {
 				core.inputs[recipe.Items[i]] = row[0]
 				if streetWork == nil {
@@ -203,14 +204,14 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 				if err != nil {
 					return err
 				}
-				returned, net := 0., rate
+				returned, net := exact.Zero(), rate
 				if selfSpray && !port.input && port.item == sprayItem {
 					var err error
 					net, returned, err = flySelfSprayRates(machineLine)
 					if err != nil {
 						return err
 					}
-					rate = net + returned
+					rate = exact.Add(net, returned)
 				}
 				facilityBegin := len(b.all)
 				facilityRate := rate
@@ -219,7 +220,7 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 					portRow = streetWork.byEntity[port.link]
 					for _, required := range append(append([]denseStreetPort(nil), streetWork.assembly.ports...), streetWork.assembly.sprayPorts...) {
 						if required.group == group && required.head == port.link && required.item == port.item && required.input == port.input {
-							facilityRate = math.Max(facilityRate, required.requiredRate)
+							facilityRate = exact.Max(facilityRate, required.requiredRate)
 							break
 						}
 					}
@@ -242,7 +243,7 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 				route.path = []*placed{route.start}
 				b.transportRoutes = append(b.transportRoutes, route)
 				wires = append(wires, denseFlyWire{endpoint: endpoint, tail: tail, route: route})
-				if returned > 0 {
+				if exact.IsPositive(returned) {
 					returnHead, arm, err := b.makeDenseFlyReturnArm(endpoint, returned)
 					if err != nil {
 						return err

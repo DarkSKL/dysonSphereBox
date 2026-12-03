@@ -1,4 +1,5 @@
 import type {quant} from '../../../../wailsjs/go/models'
+import {addRat, compareRat, isPositiveExactValue, parseExactNumber, parseExactOrNumber, parseExactText, ratToExactNumberLike} from './factory-exact'
 
 // =============== 规范物料图展示 ===============
 // 说明：只把后端守恒流图映射为画板节点、端口和坐标，并叠加未消费草稿原输入起点卡与锚点语义；不猜测产线连接。
@@ -97,10 +98,22 @@ const estimateHeight = (node: FlowLayoutNode): number => NODE_BASE[node.data.kin
 function configuredCapacity(production: quant.Production | undefined): quant.ProductionCapacity | undefined {
   const capacity = production?.capacity
   if (capacity?.basis !== 'configured-full-load') return undefined
-  const rates = [capacity.outputPerMinute, capacity.outputPerMachinePerMinute, capacity.cyclesPerMinute]
+  const ratesOk = isPositiveExactValue(capacity.outputPerMinuteExact, capacity.outputPerMinute)
+    && isPositiveExactValue(capacity.outputPerMachinePerMinuteExact, capacity.outputPerMachinePerMinute)
+    && isPositiveExactValue(capacity.cyclesPerMinuteExact, capacity.cyclesPerMinute)
   const totals = [capacity.utilization, capacity.powerMw]
-  return rates.every(value => Number.isFinite(value) && value > 0)
-    && totals.every(value => Number.isFinite(value) && value >= 0) ? capacity : undefined
+  return ratesOk && totals.every(value => Number.isFinite(value) && value >= 0) ? capacity : undefined
+}
+
+function seedExactOf(seed: {rateExact?: string}): quant.ExactNumber | undefined {
+  const rat = parseExactText(seed.rateExact)
+  return rat ? (ratToExactNumberLike(rat) as quant.ExactNumber) : undefined
+}
+
+/** 职责：按有理数优先判定流边流量严格为正；使用：buildFlowGraph 边合法性校验；边界：允许极小正精确值的浮点投影下溢至 0。 */
+function isValidFlowEdgeRate(edge: quant.FlowEdge): boolean {
+  if (!Number.isFinite(edge.ratePerMinute) || edge.ratePerMinute < 0) return false
+  return isPositiveExactValue(edge.exact, edge.ratePerMinute)
 }
 
 /**
@@ -116,21 +129,25 @@ export function buildFlowGraph(
   const seeds = overlay?.seedInputs ?? []
   if (!plan) {
     if (!seeds.length) return {nodes: [], edges: [], notice: ''}
-    const seedNodes: FlowLayoutNode[] = seeds.map((seed, index) => ({
-      id: `seed:${seed.itemId}`,
-      position: {x: 0, y: index * 140},
-      data: {
-        kind: 'source',
-        itemId: seed.itemId,
-        title: itemName(seed.itemId),
-        expectedRate: seed.ratePerMinute,
-        inputs: [],
-        outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute}],
-        externalSource: true,
-        fixedSupply: {mode: seed.mode, ratePerMinute: seed.ratePerMinute, rateExact: seed.rateExact},
-        isSeedInput: true,
-      },
-    }))
+    const seedNodes: FlowLayoutNode[] = seeds.map((seed, index) => {
+      const seedExact = seedExactOf(seed)
+      return {
+        id: `seed:${seed.itemId}`,
+        position: {x: 0, y: index * 140},
+        data: {
+          kind: 'source',
+          itemId: seed.itemId,
+          title: itemName(seed.itemId),
+          expectedRate: seed.ratePerMinute,
+          expectedExact: seedExact,
+          inputs: [],
+          outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute, exact: seedExact}],
+          externalSource: true,
+          fixedSupply: {mode: seed.mode, ratePerMinute: seed.ratePerMinute, rateExact: seed.rateExact},
+          isSeedInput: true,
+        },
+      }
+    })
     return {nodes: seedNodes, edges: [], notice: ''}
   }
 
@@ -139,7 +156,7 @@ export function buildFlowGraph(
 
   const nodeIds = new Set(graph.nodes.map(node => node.id))
   const edgeIds = new Set(graph.edges.map(edge => edge.edgeId))
-  if (nodeIds.size !== graph.nodes.length || edgeIds.size !== graph.edges.length || graph.nodes.some(node => node.kind === 'production' && !plan.productions[node.productionIndex]) || graph.edges.some(edge => !nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId) || !Number.isFinite(edge.ratePerMinute) || edge.ratePerMinute <= 0)) {
+  if (nodeIds.size !== graph.nodes.length || edgeIds.size !== graph.edges.length || graph.nodes.some(node => node.kind === 'production' && !plan.productions[node.productionIndex]) || graph.edges.some(edge => !nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId) || !isValidFlowEdgeRate(edge))) {
     return {nodes: [], edges: [], notice: '规范物流图不完整或含无效流量，请重新计算；未显示推测连线。'}
   }
   const cyclicComponents = new Set((graph.components ?? []).filter(component => component.cyclic).map(component => component.id))
@@ -161,8 +178,14 @@ export function buildFlowGraph(
   for (const node of graph.nodes) ports.set(node.id, {inputs: new Map(), outputs: new Map()})
   const accumPort = (bucket: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>, itemId: number, rate: number, exact?: quant.ExactNumber): void => {
     const existing = bucket.get(itemId)
-    if (!existing) bucket.set(itemId, {rate, exact, count: 1})
-    else bucket.set(itemId, {rate: existing.rate + rate, exact: undefined, count: existing.count + 1})
+    if (!existing) {
+      bucket.set(itemId, {rate, exact, count: 1})
+      return
+    }
+    const prevRat = parseExactNumber(existing.exact)
+    const nextRat = parseExactNumber(exact)
+    const mergedExact = prevRat && nextRat ? (ratToExactNumberLike(addRat(prevRat, nextRat)) as quant.ExactNumber) : undefined
+    bucket.set(itemId, {rate: existing.rate + rate, exact: mergedExact, count: existing.count + 1})
   }
   for (const edge of edges) {
     accumPort(ports.get(edge.target)!.inputs, edge.itemId, edge.rate, edge.exact)
@@ -211,9 +234,18 @@ export function buildFlowGraph(
     const outputs = toPorts(nodePorts.outputs, 'out', production, boundaryExact)
     const derived = kind === 'target' ? derivedMap.get(node.itemId) : undefined
     const isDerived = kind === 'target' && (derivedIds.has(node.itemId) || Boolean(derived))
-    const expectedExact = production?.outputExact ?? boundaryExact?.get(node.itemId)
+    const expectedExact = production?.outputExact ?? boundaryExact?.get(node.itemId) ?? (kind === 'source' ? outputs[0]?.exact : inputs[0]?.exact)
     const totalRate = production?.outputCount ?? (kind === 'source' ? outputs : inputs).reduce((sum, port) => sum + port.rate, 0)
-    const hasExplicitTarget = kind === 'target' && (!isDerived || Boolean(derived && totalRate - derived.ratePerMinute > 1e-9))
+    let hasExplicitTarget = false
+    if (kind === 'target') {
+      if (!isDerived) {
+        hasExplicitTarget = true
+      } else if (derived) {
+        const totalRat = parseExactOrNumber(expectedExact, totalRate)
+        const derivedRat = parseExactOrNumber(derived.exact, derived.ratePerMinute)
+        hasExplicitTarget = totalRat && derivedRat ? compareRat(totalRat, derivedRat) > 0 : totalRate - derived.ratePerMinute > 1e-9
+      }
+    }
     const recipeName = production ? overlay?.recipeName?.(production.recipeId) : undefined
     return {
       id: node.id,
@@ -246,6 +278,7 @@ export function buildFlowGraph(
   for (const seed of seeds) {
     if (existingSourceItems.has(seed.itemId)) continue
     const id = `seed:${seed.itemId}`
+    const seedExact = seedExactOf(seed)
     levels.set(id, 0)
     nodes.push({
       id,
@@ -255,8 +288,9 @@ export function buildFlowGraph(
         itemId: seed.itemId,
         title: itemName(seed.itemId),
         expectedRate: seed.ratePerMinute,
+        expectedExact: seedExact,
         inputs: [],
-        outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute}],
+        outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute, exact: seedExact}],
         externalSource: true,
         fixedSupply: {mode: seed.mode, ratePerMinute: seed.ratePerMinute, rateExact: seed.rateExact},
         isSeedInput: true,

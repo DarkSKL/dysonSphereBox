@@ -6,6 +6,8 @@ package build
 import (
 	"math"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // busFabricPlacement 职责：保存一个环路在未提交候选中的落位；使用：容量分组确定后的实体装配；边界：origin 为闭环左下角，不包含接驳和电杆的外围净空。
@@ -69,7 +71,7 @@ func (b *builder) packBusFabric(pending []*busFabricRoute, nearby bool) ([]busFa
 		// 这项真实成本才新开圈，避免为了极小空间差异复制大量环路。
 		bestExtra := busFabricSpread([]*busFabricRoute{entry}) + float64(2*(portHeight+4+6)+24)
 		for i := range bins {
-			if bins[i].load+entry.route.rate > b.logistics.BeltCapacityPerMinute+1e-6 || bins[i].height+portHeight > 60 {
+			if exact.Cmp(exact.Add(bins[i].load, entry.route.rate), b.logistics.beltCapacity) > 0 || bins[i].height+portHeight > 60 {
 				continue
 			}
 			if !nearby {
@@ -86,7 +88,7 @@ func (b *builder) packBusFabric(pending []*busFabricRoute, nearby bool) ([]busFa
 			bins = append(bins, busFabricBin{height: 4})
 			chosen = len(bins) - 1
 		}
-		bins[chosen].load += entry.route.rate
+		bins[chosen].load = exact.Add(bins[chosen].load, entry.route.rate)
 		bins[chosen].height += portHeight
 		bins[chosen].routes = append(bins[chosen].routes, entry)
 	}
@@ -133,7 +135,7 @@ func baselineBusFabricPlacements(bins []busFabricBin, minimum, maximum vector, s
 			if entry.route.start != nil {
 				center = (center + entry.route.start.a.x) / 2
 			}
-			centers[index] += center * entry.route.rate / bin.load
+			centers[index] += center * exact.Float64(exact.MustQuo(entry.route.rate, bin.load))
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool { return centers[order[i]] < centers[order[j]] })

@@ -3,10 +3,10 @@ package build
 // 文件职责：比较整数区间的一对一产物供料与成对卡晶排共轨。
 
 import (
-	"math"
 	"sort"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type casimirLayoutKey struct{}
@@ -25,7 +25,7 @@ type casimirLayout struct {
 // 其产物仍须经过下游的实际喷涂机，故供料使用带接缝。
 func casimirLayoutPlan(input *PreparedInput, regions casimirTracksPlan, kind string) (casimirLayout, bool) {
 	if kind == casimirPaired {
-		target := input.request.Plan.Productions[regions.supply.owner]
+		target := input.request.productions[regions.supply.owner]
 		recipe, err := datasetRecipeForProduction(input.dataset, target)
 		if err != nil || target.MachineType != 2 || len(recipe.Items) != 3 || len(recipe.Results) != 1 {
 			return casimirLayout{}, false
@@ -35,7 +35,7 @@ func casimirLayoutPlan(input *PreparedInput, regions casimirTracksPlan, kind str
 	if kind != casimirDirect {
 		return casimirLayout{}, false
 	}
-	target := input.request.Plan.Productions[regions.supply.owner]
+	target := input.request.productions[regions.supply.owner]
 	nodes := map[string]quant.FlowNode{}
 	for _, node := range input.graph.Nodes {
 		nodes[node.ID] = node
@@ -46,7 +46,7 @@ func casimirLayoutPlan(input *PreparedInput, regions casimirTracksPlan, kind str
 			c.ProductionIndex != regions.supply.owner || edge.ItemID == regions.supply.item {
 			continue
 		}
-		producer := input.request.Plan.Productions[a.ProductionIndex]
+		producer := input.request.productions[a.ProductionIndex]
 		if producer.MachineCount <= 0 || target.MachineCount%producer.MachineCount != 0 || producer.MachineCount%regions.regions != 0 {
 			continue
 		}
@@ -58,8 +58,8 @@ func casimirLayoutPlan(input *PreparedInput, regions casimirTracksPlan, kind str
 		if sErr != nil || len(source.Results) != 1 || source.Results[0] != edge.ItemID {
 			continue
 		}
-		if math.Abs(productionItemRate(producer.Capacity.GrossOutputs, edge.ItemID)-edge.RatePerMinute) > 1e-6 ||
-			math.Abs(productionItemRate(target.Capacity.GrossInputs, edge.ItemID)-edge.RatePerMinute) > 1e-6 {
+		if !exact.Equal(producer.facts.ConfiguredGrossOutputs[edge.ItemID], edgeAmount(edge)) ||
+			!exact.Equal(target.facts.ConfiguredGrossInputs[edge.ItemID], edgeAmount(edge)) {
 			continue
 		}
 		alone := true
@@ -97,12 +97,12 @@ func (b *builder) casimirDirectRows(rows []*transportRow, plan casimirLayout, re
 		return nil, refineryPairError("直供行无法按真实单件带容量配平")
 	}
 	limit := b.setting.productionRowLimit(consumer.info.MachineType)
-	for _, side := range [][]quant.ItemRate{consumer.info.Capacity.GrossInputs, consumer.info.Capacity.GrossOutputs} {
+	for _, side := range []map[int]materialRate{consumer.info.facts.SingleMachineGrossInputs, consumer.info.facts.SingleMachineGrossOutputs} {
 		for _, item := range side {
-			if !finitePositive(item.RatePerMinute) {
+			if !exact.IsPositive(item) {
 				return nil, refineryPairError("直供需可信配置毛流")
 			}
-			limit = min(limit, int(math.Floor((b.logistics.BeltCapacityPerMinute+1e-6)*float64(consumer.info.MachineCount)/item.RatePerMinute)))
+			limit = min(limit, rateFloorCount(exact.MustQuo(b.logistics.beltCapacity, item)))
 		}
 	}
 	if limit < 1 {
@@ -167,7 +167,7 @@ func casimirAllowsDirectDock(layout casimirLayout, route *transportRoute, networ
 }
 
 // casimirPairedAssembler 在实际三轨中把最大配置毛流放在中轨，成品从两外侧的实际 U 带收集。
-func (b *builder) casimirPairedAssembler(p quant.Production, r quant.Recipe) (shortRackPlan, bool) {
+func (b *builder) casimirPairedAssembler(p productionLine, r quant.Recipe) (shortRackPlan, bool) {
 	plan := shortRackPlan{outerInput: -1}
 	if p.MachineType != 2 || len(r.Items) != 3 || len(r.Results) != 1 || recipeHasMachineRecycle(r) {
 		return plan, false
@@ -181,14 +181,14 @@ func (b *builder) casimirPairedAssembler(p quant.Production, r quant.Recipe) (sh
 		return plan, false
 	}
 	in, out, err := machineInserterRates(p, r)
-	if err != nil || out[0] > inserterCapacityPerMinute(b.setting.InserterLv, 1)+1e-6 {
+	if err != nil || exact.Cmp(out[0], inserterCapacityPerMinute(b.setting.InserterLv, 1)) > 0 {
 		return plan, false
 	}
 	rails := []int{0, 1, 2}
-	sort.SliceStable(rails, func(i, j int) bool { return in[rails[i]] > in[rails[j]] })
+	sort.SliceStable(rails, func(i, j int) bool { return exact.Cmp(in[rails[i]], in[rails[j]]) > 0 })
 	rails[0], rails[1] = rails[1], rails[0]
 	for rank, item := range rails {
-		if in[item] > inserterCapacityPerMinute(b.setting.InserterLv, max(rank+1, 3-rank))+1e-6 {
+		if exact.Cmp(in[item], inserterCapacityPerMinute(b.setting.InserterLv, max(rank+1, 3-rank))) > 0 {
 			return plan, false
 		}
 	}

@@ -4,12 +4,13 @@ package build
 // 使用：直连、塔和配送共同调用；边界：普通模板不会读取密铺排数，实际物理与运输终检保持独立。
 
 import (
-	"DysonSphereBox/helper/quant"
 	"math"
+
+	"DysonSphereBox/helper/quant"
 )
 
 // layoutSpatialRows 职责：使用实际获选局部模板的重复节距细分容量组；使用：直连、配送和塔候选；边界：各原单带组独立守恒，不改变产线总数或带速。
-func (b *builder) layoutSpatialRows(p quant.Production, r quant.Recipe, counts []int, maxSpan float64) ([]int, error) {
+func (b *builder) layoutSpatialRows(p productionLine, r quant.Recipe, counts []int, maxSpan float64) ([]int, error) {
 	if rows, ok, err := b.compactProcessRowCounts(p, r, counts, maxSpan); ok || err != nil {
 		return rows, err
 	}

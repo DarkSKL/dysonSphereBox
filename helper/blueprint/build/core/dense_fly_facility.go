@@ -1,22 +1,24 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 import "DysonSphereBox/helper/blueprint"
 
 // 文件职责：创建可独立选址的配送箱、配送器、并联臂和最短实体尾带。
 // 使用：超密度配送装配；边界：所需臂数由真实计划流量和所选等级决定，机器侧尚未接线时不能单独发布。
 
 // makeDenseFlyFacility 职责：创建真实独立设施集合；使用：全场占位前；边界：不附加固定长度机器接驳长尾。
-func (b *builder) makeDenseFlyFacility(port flyIndependentPort, rate float64) (*flyTransportEndpoint, []*placed, []*placed, error) {
+func (b *builder) makeDenseFlyFacility(port flyIndependentPort, rate materialRate) (*flyTransportEndpoint, []*placed, []*placed, error) {
 	begin := len(b.all)
 	planningRate := rate
 	if b.nativeCapacityReserve {
-		planningRate *= inserterCapacityPerMinute(b.setting.InserterLv, 1) / inserterCapacityPerMinute(b.setting.InserterLv, 3)
+		planningRate = exact.Mul(planningRate, exact.MustQuo(inserterCapacityPerMinute(b.setting.InserterLv, 1), inserterCapacityPerMinute(b.setting.InserterLv, 3)))
 	}
 	storage, err := planFlyStorageArms(planningRate, b.setting.InserterLv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if rate > float64(len(storage.slots))*inserterCapacityPerMinute(b.setting.InserterLv, storage.reach)+1e-6 {
+	if exact.Cmp(rate, exact.Mul(exact.Int(int64(len(storage.slots))), inserterCapacityPerMinute(b.setting.InserterLv, storage.reach))) > 0 {
 		return nil, nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "密铺配送箱的真实并联臂能力不足，应继续拆分机器行"}
 	}
 	box := b.make(2101, 2, 0, 0)
@@ -62,7 +64,7 @@ func (b *builder) makeDenseFlyFacility(port flyIndependentPort, rate float64) (*
 }
 
 // makeDenseFlyReturnArm 职责：从出货箱未占用的真实西侧槽取回自产剂；使用：保留毛流回路；边界：槽位不得与入箱臂重复，分拣能力不足直接失败。
-func (b *builder) makeDenseFlyReturnArm(endpoint *flyTransportEndpoint, rate float64) (*placed, *placed, error) {
+func (b *builder) makeDenseFlyReturnArm(endpoint *flyTransportEndpoint, rate materialRate) (*placed, *placed, error) {
 	used := map[int8]bool{}
 	for _, arm := range endpoint.arms {
 		used[arm.record.OutputToSlot] = true
@@ -74,7 +76,7 @@ func (b *builder) makeDenseFlyReturnArm(endpoint *flyTransportEndpoint, rate flo
 			break
 		}
 	}
-	if slot < 0 || rate > inserterCapacityPerMinute(b.setting.InserterLv, 1)+1e-6 {
+	if slot < 0 || exact.Cmp(rate, inserterCapacityPerMinute(b.setting.InserterLv, 1)) > 0 {
 		return nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "自产剂回路缺少独立且足够能力的真实箱体槽位"}
 	}
 	point, _ := storageSlotPoint(endpoint.box.a, endpoint.box.record.Yaw, int(slot))

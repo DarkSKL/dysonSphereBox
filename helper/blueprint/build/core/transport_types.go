@@ -3,6 +3,8 @@ package build
 // 文件职责：定义生成器的逐物料运输证据和空间指标。
 // 使用：前端展示容量、入口与规则覆盖；边界：只汇报真实建筑与连接，不声称游戏运行验收。
 
+import "DysonSphereBox/helper/quant"
+
 // TransportLane 职责：记录规范物料边的一条实际运输路线；使用：容量与连通自检；边界：同一边可以因机器端口分组产生多条 lane。
 type TransportLane struct {
 	// EdgeID 职责：关联规范供需边；使用：画板联动；边界：不由坐标推测。
@@ -17,10 +19,19 @@ type TransportLane struct {
 	FlowKind string `json:"flowKind"`
 	// RatePerMinute 职责：记录分配后的真实每分钟流量；使用：守恒与容量；边界：不隐式换算秒。
 	RatePerMinute float64 `json:"ratePerMinute"`
+	// RatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	RatePerMinuteExact *quant.ExactNumber `json:"ratePerMinuteExact,omitempty"`
+	rate               materialRate
 	// CapacityPerMinute 记录该实体路线的单带或逐列分拣器额定总能力，不乘虚构层数。
 	CapacityPerMinute float64 `json:"capacityPerMinute"`
+	// CapacityPerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	CapacityPerMinuteExact *quant.ExactNumber `json:"capacityPerMinuteExact,omitempty"`
+	capacity               materialRate
 	// Utilization 职责：记录流量与运力比；使用：瓶颈展示；边界：不得大于一。
 	Utilization float64 `json:"utilization"`
+	// UtilizationExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	UtilizationExact *quant.ExactNumber `json:"utilizationExact,omitempty"`
+	utilization      materialRate
 	// BuildingIndices 关联真实运输实体的记录下标，含直递使用的生产机器与分拣器。
 	BuildingIndices []int `json:"buildingIndices"`
 	// InternalConnected 职责：标记内部边已验证存在实体链；使用：结果说明；边界：外部边不伪装成外界已经供货。
@@ -38,6 +49,9 @@ type BoundaryPort struct {
 	Kind string `json:"kind"`
 	// RatePerMinute 职责：记录该端口分配流量；使用：入口守恒；边界：总量严格匹配规范边。
 	RatePerMinute float64 `json:"ratePerMinute"`
+	// RatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	RatePerMinuteExact *quant.ExactNumber `json:"ratePerMinuteExact,omitempty"`
+	rate               materialRate
 	// BuildingIndex 职责：定位可继续连接的端带；使用：预览与诊断；边界：最终编号后回填。
 	BuildingIndex int `json:"buildingIndex"`
 	// AreaIndex 职责：标识最终建筑所在蓝图区域；使用：结合本地坐标定位端点；边界：不是行星世界区域编号。
@@ -66,10 +80,19 @@ type ProductionRateAnnotation struct {
 	BuildingIndex int `json:"buildingIndex"`
 	// PlannedRatePerMinute 职责：记录本行按期望利用率折算的机器毛流；使用：双速率对比；边界：含本地回流，不可累加替代规范净流边。
 	PlannedRatePerMinute float64 `json:"plannedRatePerMinute"`
+	// PlannedRatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	PlannedRatePerMinuteExact *quant.ExactNumber `json:"plannedRatePerMinuteExact,omitempty"`
+	plannedRate               materialRate
 	// PlannedNetRatePerMinute 职责：记录本行分得的期望净流量；使用：与量化账对照；边界：回流专用端口可为零。
 	PlannedNetRatePerMinute float64 `json:"plannedNetRatePerMinute"`
+	// PlannedNetRatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	PlannedNetRatePerMinuteExact *quant.ExactNumber `json:"plannedNetRatePerMinuteExact,omitempty"`
+	plannedNet                   materialRate
 	// ConfiguredRatePerMinute 职责：记录本行设备配置满负荷毛流；使用：蓝图机器带数字标注；边界：需充足供料、电力和畅通出货，不等于实测。
 	ConfiguredRatePerMinute float64 `json:"configuredRatePerMinute"`
+	// ConfiguredRatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	ConfiguredRatePerMinuteExact *quant.ExactNumber `json:"configuredRatePerMinuteExact,omitempty"`
+	configuredRate               materialRate
 	// DisplayedRatePerMinute 职责：记录实际写入游戏传送带标记的整数；使用：独立核对编码结果；边界：向上取整显示，不改变精确容量计算。
 	DisplayedRatePerMinute int `json:"displayedRatePerMinute"`
 	// Basis 职责：标识配置满负荷来源；使用：旧结果兼容；边界：缺少可信能力字段时不伪造。
@@ -159,6 +182,9 @@ type LogisticsSummary struct {
 	BeltLevel int `json:"beltLevel"`
 	// BeltCapacityPerMinute 职责：记录唯一容量表结果；使用：UI 展示；边界：始终为单带。
 	BeltCapacityPerMinute float64 `json:"beltCapacityPerMinute"`
+	// BeltCapacityPerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
+	BeltCapacityPerMinuteExact *quant.ExactNumber `json:"beltCapacityPerMinuteExact,omitempty"`
+	beltCapacity               materialRate
 	// Lanes 职责：记录各实体运输分组；使用：流量和端口追踪；边界：不制造没有建筑的装饰 lane。
 	Lanes []TransportLane `json:"lanes"`
 	// ExternalPorts 职责：记录外部边界；使用：入口统计；边界：只含玩家仍需接入的端点。

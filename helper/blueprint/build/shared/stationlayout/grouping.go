@@ -4,8 +4,6 @@ package stationlayout
 // 使用：多个物流塔组合共享的纯规划阶段；边界：不创建建筑、不修改物料图或容量拆列结果。
 
 import (
-	"math"
-
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 )
@@ -39,7 +37,7 @@ func GroupRows(counts []int, itemKinds, slots, preferredRows int) ([]int, int, e
 	if rows > perGroup {
 		rows = min(total, ((rows+perGroup-1)/perGroup)*perGroup)
 	}
-	rows = max(rows, int(math.Ceil(float64(total)/float64(longest))))
+	rows = max(rows, (total+longest-1)/longest)
 	result := make([]int, rows)
 	for i := range result {
 		result[i] = total / rows

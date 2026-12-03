@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"DysonSphereBox/utils/exact"
 )
 
 type stationHubModulesKey struct{}
@@ -40,7 +42,7 @@ func prioritizeStationHubs(specs []StationCandidateSpec) []StationCandidateSpec 
 func stationHubEligible(input *PreparedInput) bool {
 	req := input.request
 	return stationGroundModuleZone(input) && (req.Mode == 3 || req.Mode == 4) &&
-		len(req.Plan.Productions) >= 4 && !req.Setting.UseMixed && !req.Setting.EnableIntermediateBuffer &&
+		len(req.productions) >= 4 && !req.Setting.UseMixed && !req.Setting.EnableIntermediateBuffer &&
 		!req.Setting.EnableFlowMonitor && len(req.Plan.Leftovers) == 0 && !input.policy.separateBelts &&
 		(req.SurfaceLayout == nil || !req.SurfaceLayout.polarRoot)
 }
@@ -148,7 +150,7 @@ func (b *builder) groupStationHubs(ctx context.Context, units []denseSpatialUnit
 	}
 	view := make([]hubUnit, len(units))
 	owner := make(map[*placed]int, len(b.all))
-	limit := b.logistics.BeltCapacityPerMinute / 8
+	limit := exact.MustQuo(b.logistics.beltCapacity, exact.Int(8))
 	frontier := b.hubTerminalOwners()
 	for i, u := range units {
 		if err := ctx.Err(); err != nil {
@@ -169,7 +171,7 @@ func (b *builder) groupStationHubs(ctx context.Context, units []denseSpatialUnit
 		view[i].mall = len(rows) > 0 && view[i].machines > 0 && view[i].machines <= 3
 		for _, row := range rows {
 			// 小额终端配方按真实设备数和配置产率识别，避免把主要供货线和低量尾端一起拆碎。
-			view[i].mall = view[i].mall && row.info.Capacity != nil && row.info.Capacity.OutputPerMachinePerMinute*float64(row.count) <= limit
+			view[i].mall = view[i].mall && row.info.Capacity != nil && exact.Cmp(exact.Mul(row.info.facts.SingleMachineOutput, exact.Int(int64(row.count))), limit) <= 0
 			_, near := frontier[row.owner]
 			view[i].mall = view[i].mall && near
 		}
@@ -182,10 +184,10 @@ func (b *builder) groupStationHubs(ctx context.Context, units []denseSpatialUnit
 		}
 		a, hasA := owner[r.transportSource()]
 		c, hasC := owner[end]
-		if !hasA || !hasC || a == c || !finitePositive(r.rate) {
+		if !hasA || !hasC || a == c || !exact.IsPositive(r.rate) {
 			continue
 		}
-		weight := 4 + math.Sqrt(r.rate)/4
+		weight := 4 + math.Sqrt(exact.Float64(r.rate))/4
 		if r.inputRole == sprayInputRole {
 			weight *= .75
 		}

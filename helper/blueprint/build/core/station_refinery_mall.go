@@ -6,6 +6,8 @@ import (
 	"context"
 	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 type refineryMallKey struct{}
@@ -34,7 +36,7 @@ func refineryMallEligible(input *PreparedInput) bool {
 		if !knownA || !knownC || edge.FlowKind != "internal" {
 			continue
 		}
-		from, to := r.Plan.Productions[a], r.Plan.Productions[c]
+		from, to := r.productions[a], r.productions[c]
 		if from.MachineType != 2 || to.MachineType != 2 || from.MachineCount != to.MachineCount || to.MachineCount < 2 {
 			continue
 		}
@@ -67,7 +69,7 @@ func (b *builder) refineryMallFanIns(ctx context.Context, plan periodicPlan, use
 		for _, w := range wires {
 			route := w.route
 			source := route.from
-			gross := productionItemRate(consumer.info.Capacity.GrossInputs, route.edge.ItemID)
+			gross := consumer.info.facts.ConfiguredGrossInputs[route.edge.ItemID]
 			// 毛流来自原规范生产组，需要折算到一台机器。
 			if owner := consumer.owner; owner >= 0 {
 				count := 0
@@ -76,10 +78,10 @@ func (b *builder) refineryMallFanIns(ctx context.Context, plan periodicPlan, use
 						count++
 					}
 				}
-				gross /= float64(count)
+				gross = exact.MustQuo(gross, exact.Int(int64(count)))
 			}
 			if used[w.from] || source.info.MachineType != 2 || len(source.outputs) != 1 ||
-				seen[route.edge.ItemID] || math.Abs(route.rate-gross) > 1e-6 {
+				seen[route.edge.ItemID] || !exact.Equal(route.rate, gross) {
 				break
 			}
 			seen[route.edge.ItemID] = true
@@ -205,7 +207,7 @@ func refineryMallReserveFurnaceShares(plan periodicPlan) periodicPlan {
 		routes  []*transportRoute
 	}
 	edges := map[pair]*order{}
-	residualFeeders:=map[*transportRow]bool{}
+	residualFeeders := map[*transportRow]bool{}
 	var keys []pair
 	for _, r := range plan.routes {
 		if r.from == nil || r.to == nil || r.from.info.MachineType != 1 || r.to.info.MachineType != 2 || len(r.to.recipe.Items) != 1 {
@@ -233,33 +235,33 @@ func refineryMallReserveFurnaceShares(plan periodicPlan) periodicPlan {
 			continue
 		}
 		item := group.example.edge.ItemID
-		available, needed := map[*transportRow]float64{}, map[*transportRow]float64{}
+		available, needed := map[*transportRow]materialRate{}, map[*transportRow]materialRate{}
 		for _, r := range group.routes {
-			available[r.from] += r.rate
-			needed[r.to] += r.rate
+			available[r.from] = exact.Add(available[r.from], r.rate)
+			needed[r.to] = exact.Add(needed[r.to], r.rate)
 		}
 		sortable := slices.Clone(supply)
 		slices.SortStableFunc(sortable, func(a, c *transportRow) int {
-			if available[a] > available[c] {
+			if exact.Cmp(available[a], available[c]) > 0 {
 				return -1
 			}
-			if available[a] < available[c] {
+			if exact.Cmp(available[a], available[c]) < 0 {
 				return 1
 			}
 			return 0
 		})
 		var replacement []*transportRoute
-		appendPart := func(a, c *transportRow, rate float64) {
+		appendPart := func(a, c *transportRow, rate materialRate) {
 			replacement = append(replacement, &transportRoute{edge: group.example.edge, inputRole: recipeInputRole, from: a, to: c, rate: rate})
-			available[a] -= rate
-			needed[c] -= rate
+			available[a] = exact.Sub(available[a], rate)
+			needed[c] = exact.Sub(needed[c], rate)
 		}
 		valid := true
 		paired := min(2, (len(sortable)-1)/len(demand))
 		for i, c := range demand {
 			for _, a := range sortable[i*paired : i*paired+paired] {
 				amount := available[a]
-				if amount <= 1e-6 || amount > needed[c]+1e-6 || math.Abs(amount-productionItemRate(a.info.Outputs, item)) > 1e-6 {
+				if exact.Sign(amount) <= 0 || exact.Cmp(amount, needed[c]) > 0 || !exact.Equal(amount, a.info.netOutputs[item]) {
 					valid = false
 					break
 				}
@@ -271,12 +273,12 @@ func refineryMallReserveFurnaceShares(plan periodicPlan) periodicPlan {
 		}
 		for _, c := range demand {
 			for _, a := range sortable {
-				rate := min(available[a], needed[c])
-				if rate > 1e-6 {
+				rate := exact.Min(available[a], needed[c])
+				if exact.IsPositive(rate) {
 					appendPart(a, c, rate)
 				}
 			}
-			if needed[c] > 1e-6 {
+			if exact.IsPositive(needed[c]) {
 				valid = false
 				break
 			}
@@ -288,23 +290,33 @@ func refineryMallReserveFurnaceShares(plan periodicPlan) periodicPlan {
 		plan.routes = append(plan.routes, replacement...)
 		// 同一补量炉同时供应多条直递链时，下游取料次序会让它短时按额定运行。
 		// 其原料机口需承受整机毛流，规范边仍登记原计划份额。
-		branches:=map[*transportRow]int{}
-		for _,r:=range replacement{branches[r.from]++}
-		for row,n:=range branches{if n>1{residualFeeders[row]=true}}
+		branches := map[*transportRow]int{}
+		for _, r := range replacement {
+			branches[r.from]++
+		}
+		for row, n := range branches {
+			if n > 1 {
+				residualFeeders[row] = true
+			}
+		}
 	}
 	plan.wires = nil
 	for _, row := range plan.facts.rows {
 		row.outputs = nil
 	}
 	for _, r := range plan.routes {
-		if r.from==nil && residualFeeders[r.to] && r.edge.FlowKind=="external-input" {
-			row:=r.to
-			planned:=productionItemRate(row.info.Inputs,r.edge.ItemID)
-			owners:=0
-			for _,peer:=range plan.facts.rows{if peer.owner==row.owner{owners++}}
-			if planned>0 && owners>0 && row.info.Capacity!=nil{
-				full:=productionItemRate(row.info.Capacity.GrossInputs,r.edge.ItemID)/float64(owners)
-				r.residualFeedCapacity=r.rate*full/planned
+		if r.from == nil && residualFeeders[r.to] && r.edge.FlowKind == "external-input" {
+			row := r.to
+			planned := row.info.netInputs[r.edge.ItemID]
+			owners := 0
+			for _, peer := range plan.facts.rows {
+				if peer.owner == row.owner {
+					owners++
+				}
+			}
+			if exact.IsPositive(planned) && owners > 0 && row.info.Capacity != nil {
+				full := exact.MustQuo(row.info.facts.ConfiguredGrossInputs[r.edge.ItemID], exact.Int(int64(owners)))
+				r.residualFeedCapacity = exact.MustQuo(exact.Mul(r.rate, full), planned)
 			}
 		}
 		if r.from != nil {

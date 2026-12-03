@@ -9,7 +9,7 @@ import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, save
 import {requestBlueprintLibrary} from '../../pages/services/dysonSphere/blueprint-navigation'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
 import {buildFactoryLayoutRequest} from '../../pages/services/dysonSphere/factory-layout'
-import {downstreamRecipesFor, formatExactDecimalDisplay, toExactInputText, type DownstreamRecipeOption} from '../../pages/services/dysonSphere/factory-exact'
+import {addRat, divRat, downstreamRecipesFor, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, mulRat, parseExactNumber, parseExactOrNumber, ratToExactInputText, ratToExactNumberLike, ratToNumber, toExactInputText, type DownstreamRecipeOption} from '../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeOverlay} from '../../pages/services/dysonSphere/factory-graph'
 import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../pages/services/dysonSphere/blueprint-preview-host'
 import type {FactoryGenerationProgress} from '../../types/factory-progress'
@@ -159,8 +159,31 @@ export const useQuantWorkspace = () => {
   const effectiveFixedNum = computed(() => automaticSurface.value ? 2 : fixedNum.value ?? 2)
   const requestSettings = computed(() => ({fixedNum: effectiveFixedNum.value, stackResearchLab: layout.maxLays || 3, proliferateItself: sprayItself.value, mineralizeList: Object.fromEntries(mineralized.value.map(value => [value, true]))}))
   const requestScheme = computed(() => ({itemRecipeChoices: {...itemRecipeChoices}, schemeForRecipe: (detail.value?.recipes ?? []).map((_recipe, index) => recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}), costWeight: automaticSurface.value ? {space: 1, power: 0} : {space: spaceCost.value ?? 1, power: powerCost.value ?? 0}}))
-  const requestFixedSupplies = computed(() => fixedSupplies.value.map(item => ({itemId: item.itemId, ratePerMinute: item.ratePerMinute, rateExact: toExactInputText(item.rateExact || item.ratePerMinute), mode: item.mode})))
-  const requestPinnedRecipes = computed(() => pinnedRecipes.value.map(item => ({recipeId: item.recipeId, mainItemId: item.mainItemId, machineCount: item.machineCount, machineCountExact: item.machineCount ? String(Math.round(item.machineCount)) : undefined, ratePerMinute: item.ratePerMinute, rateExact: item.rateExact || (item.ratePerMinute ? toExactInputText(item.ratePerMinute) : undefined), deliverProduct: item.deliverProduct})))
+  const serializeExactRate = (rateExact: string | undefined, ratePerMinute: number | null | undefined) => {
+    const rat = parseExactOrNumber(rateExact, ratePerMinute)
+    const exactText = rateExact?.trim() || (rat ? ratToExactInputText(rat) : toExactInputText(ratePerMinute))
+    const numeric = ratePerMinute ?? (rat ? ratToNumber(rat) : 0)
+    if (rat && exactText.length > 256) {
+      return {
+        ratePerMinute: ratToNumber(rat),
+        exact: {numerator: rat.num.toString(), denominator: rat.den.toString(), decimal: ''},
+      }
+    }
+    return {ratePerMinute: numeric, rateExact: exactText}
+  }
+  const requestFixedSupplies = computed(() => fixedSupplies.value.map(item => ({itemId: item.itemId, ...serializeExactRate(item.rateExact, item.ratePerMinute), mode: item.mode})))
+  const requestPinnedRecipes = computed(() => pinnedRecipes.value.map(item => {
+    const hasRate = Boolean(item.rateExact?.trim() || (item.ratePerMinute !== undefined && item.ratePerMinute > 0))
+    const rateFields = hasRate ? serializeExactRate(item.rateExact, item.ratePerMinute) : {ratePerMinute: item.ratePerMinute, rateExact: undefined}
+    return {
+      recipeId: item.recipeId,
+      mainItemId: item.mainItemId,
+      machineCount: item.machineCount,
+      machineCountExact: item.machineCount ? String(Math.round(item.machineCount)) : undefined,
+      ...rateFields,
+      deliverProduct: item.deliverProduct,
+    }
+  }))
   const requestExtensions = computed(() => extensions.value.map(item => ({recipeId: item.recipeId, mainItemId: item.mainItemId, consumeItemId: item.consumeItemId, role: item.role, deliverProduct: item.deliverProduct})))
   // 混带与旧供剂网络开关不再由工作台控制；请求保留 DTO 字段但固定为 false。
   const requestLayout = computed(() => buildFactoryLayoutRequest(layout, density.value === 'dense' || automaticSurface.value, mode.value))
@@ -240,12 +263,22 @@ export const useQuantWorkspace = () => {
   // 自动名称：按目标物品与每分钟产量生成，无显式目标时按正算交付或定量原输入命名；多目标用「+」连接。
   // 去掉 Windows 文件名不允许的字符并限制 60 字，末尾不留空格或点号（与 Go safeWindowsName 规则一致）。
   const autoName = computed(() => {
-    let parts = targets.value.filter(target => target.itemId && target.ratePerMinute).map(target => `${itemName(target.itemId as number)} ${formatExact(undefined, target.ratePerMinute as number)}`)
+    let parts = targets.value
+      .filter(target => target.itemId && isPositiveExactValue(target.rateExact, target.ratePerMinute))
+      .map(target => {
+        const rat = parseExactOrNumber(target.rateExact, target.ratePerMinute)
+        const exactObj = rat ? (ratToExactNumberLike(rat) as quant.ExactNumber) : undefined
+        return `${itemName(target.itemId as number)} ${formatExact(exactObj, target.ratePerMinute ?? undefined)}`
+      })
     if (!parts.length && plan.value?.targets?.length) {
       parts = plan.value.targets.map(target => `${itemName(target.itemId)} ${formatExact(target.exact, target.ratePerMinute)}`)
     }
     if (!parts.length && fixedSupplies.value.length) {
-      parts = fixedSupplies.value.map(supply => `${itemName(supply.itemId)} ${formatExact(undefined, supply.ratePerMinute)}`)
+      parts = fixedSupplies.value.map(supply => {
+        const rat = parseExactOrNumber(supply.rateExact, supply.ratePerMinute)
+        const exactObj = rat ? (ratToExactNumberLike(rat) as quant.ExactNumber) : undefined
+        return `${itemName(supply.itemId)} ${formatExact(exactObj, supply.ratePerMinute)}`
+      })
     }
     if (!parts.length) return '量化产线'
     const text = parts.length > 3 ? `${parts.slice(0, 3).join(' + ')} 等 ${parts.length} 项` : parts.join(' + ')
@@ -346,16 +379,20 @@ export const useQuantWorkspace = () => {
     finally { if (version === datasetVersion) loadingDataset.value = false }
   }
   const hasAnyDriver = computed(() => targets.value.length > 0 || fixedSupplies.value.length > 0 || pinnedRecipes.value.length > 0)
+  const isValidInputRate = (rateExact: string | undefined, ratePerMinute: number | null | undefined, allowZero = false): boolean => {
+    const rat = parseExactOrNumber(rateExact, ratePerMinute)
+    return rat !== null && (allowZero ? rat.num >= 0n : rat.num > 0n)
+  }
   const targetsReady = computed(() => {
     if (!hasAnyDriver.value) return false
-    const targetsOk = targets.value.every(target => target.itemId && target.ratePerMinute && target.ratePerMinute > 0)
-    const suppliesOk = fixedSupplies.value.every(item => item.itemId > 0 && (item.mode === 'cap' ? item.ratePerMinute >= 0 : item.ratePerMinute > 0))
-    const pinsOk = pinnedRecipes.value.every(item => item.recipeId > 0 && item.mainItemId > 0 && ((item.machineCount && item.machineCount > 0) || (item.ratePerMinute && item.ratePerMinute > 0)))
+    const targetsOk = targets.value.every(target => Boolean(target.itemId) && isValidInputRate(target.rateExact, target.ratePerMinute))
+    const suppliesOk = fixedSupplies.value.every(item => item.itemId > 0 && isValidInputRate(item.rateExact, item.ratePerMinute, item.mode === 'cap'))
+    const pinsOk = pinnedRecipes.value.every(item => item.recipeId > 0 && item.mainItemId > 0 && ((item.machineCount && item.machineCount > 0) || isValidInputRate(item.rateExact, item.ratePerMinute)))
     return targetsOk && suppliesOk && pinsOk
   })
   const buildSolveRequest = (): quant.Request => new quant.Request({
     dataset: datasetKey.value,
-    targets: targets.value.map(target => ({itemId: target.itemId as number, ratePerMinute: target.ratePerMinute as number, rateExact: toExactInputText(target.rateExact || target.ratePerMinute)})),
+    targets: targets.value.map(target => ({itemId: target.itemId as number, ...serializeExactRate(target.rateExact, target.ratePerMinute)})),
     fixedSupplies: requestFixedSupplies.value.length ? requestFixedSupplies.value : undefined,
     pinnedRecipes: requestPinnedRecipes.value.length ? requestPinnedRecipes.value : undefined,
     extensions: requestExtensions.value.length ? requestExtensions.value : undefined,
@@ -535,9 +572,9 @@ export const useQuantWorkspace = () => {
     await loadCode(await file.text(), file.name.replace(/\.[^.]+$/, ''))
   }
   const recalculateImport = (): void => {
-    const positives = (inspection.value?.netRates ?? []).filter(value => value.ratePerMinute > 1e-7)
+    const positives = (inspection.value?.netRates ?? []).filter(value => isPositiveExactValue(value.exact, value.ratePerMinute))
     if (!positives.length) { error.value = {code: 'Q_E_BAD_REQUEST', message: '未识别出正的净产物，请手动添加目标'}; return }
-    targets.value = positives.slice(0, 100).map(value => ({key: ++targetCounter, itemId: value.itemId, ratePerMinute: value.ratePerMinute}))
+    targets.value = positives.slice(0, 100).map(value => ({key: ++targetCounter, itemId: value.itemId, ratePerMinute: value.ratePerMinute, rateExact: exactToInputText(value.exact)}))
     fixedSupplies.value = []
     pinnedRecipes.value = []
     extensions.value = []
@@ -669,14 +706,30 @@ export const useQuantWorkspace = () => {
   const removeTarget = (id: number): void => {
     if (canRemoveTarget.value) targets.value = targets.value.filter(target => target.itemId !== id)
   }
-  const addTargetItem = (id: number, rate = 60): void => {
+  const addTargetItem = (id: number, rate = 60, rateExact?: string): void => {
     // 若该物品曾被设为定量吃满原输入，转为显式交付目标前先移除冲突的 exact 原输入。
     if (fixedSupplies.value.some(item => item.itemId === id && item.mode === 'exact')) {
       fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== id)
     }
+    const deltaRat = parseExactOrNumber(rateExact, rate)
     const existing = targetFor(id)
-    if (existing) { existing.ratePerMinute = (existing.ratePerMinute ?? 0) + rate; existing.rateExact = undefined; return }
-    if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId: id, ratePerMinute: rate})
+    if (existing) {
+      const prevRat = parseExactOrNumber(existing.rateExact, existing.ratePerMinute ?? 0)
+      if (prevRat && deltaRat) {
+        const total = addRat(prevRat, deltaRat)
+        existing.rateExact = ratToExactInputText(total)
+        existing.ratePerMinute = ratToNumber(total)
+      } else {
+        existing.ratePerMinute = (existing.ratePerMinute ?? 0) + rate
+        existing.rateExact = undefined
+      }
+      return
+    }
+    if (targets.value.length < 100) {
+      const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
+      const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
+      targets.value.push({key: ++targetCounter, itemId: id, ratePerMinute: numericRate, rateExact: exactText})
+    }
   }
   const isExternal = (id: number): boolean => mineralized.value.includes(itemName(id))
   const toggleExternal = (id: number, external: boolean): void => {
@@ -698,18 +751,57 @@ export const useQuantWorkspace = () => {
 
   const currentItemRate = (itemId: number): number => {
     const t = targetFor(itemId)
-    if (t?.ratePerMinute && t.ratePerMinute > 0) return t.ratePerMinute
+    if (t && isPositiveExactValue(t.rateExact, t.ratePerMinute)) return t.ratePerMinute ?? 0
     const pt = plan.value?.targets?.find(item => item.itemId === itemId)
-    if (pt && pt.ratePerMinute > 0) return pt.ratePerMinute
+    if (pt && isPositiveExactValue(pt.exact ?? pt.rateExact, pt.ratePerMinute)) return pt.ratePerMinute
     const fs = fixedSupplyOf(itemId) ?? seedInputOf(itemId)
-    if (fs && fs.ratePerMinute > 0) return fs.ratePerMinute
+    if (fs && isPositiveExactValue(fs.rateExact, fs.ratePerMinute)) return fs.ratePerMinute
     const raw = plan.value?.rawInputs?.find(item => item.itemId === itemId)
-    if (raw && raw.ratePerMinute > 0) return raw.ratePerMinute
+    if (raw && isPositiveExactValue(raw.exact, raw.ratePerMinute)) return raw.ratePerMinute
     const left = plan.value?.leftovers?.find(item => item.itemId === itemId)
-    if (left && left.ratePerMinute > 0) return left.ratePerMinute
+    if (left && isPositiveExactValue(left.exact, left.ratePerMinute)) return left.ratePerMinute
     const prod = plan.value?.productions?.find(item => item.mainItemId === itemId)
-    if (prod && prod.outputCount > 0) return prod.outputCount
+    if (prod && isPositiveExactValue(prod.outputExact, prod.outputCount)) return prod.outputCount
     return 60
+  }
+
+  const currentItemExact = (itemId: number): string | undefined => {
+    const t = targetFor(itemId)
+    if (t && isPositiveExactValue(t.rateExact, t.ratePerMinute)) {
+      const r = parseExactOrNumber(t.rateExact, t.ratePerMinute)
+      return r ? ratToExactInputText(r) : t.rateExact
+    }
+    const pt = plan.value?.targets?.find(item => item.itemId === itemId)
+    if (pt && isPositiveExactValue(pt.exact, pt.ratePerMinute)) {
+      return exactToInputText(pt.exact) ?? (pt.rateExact?.trim() || undefined)
+    }
+    const fs = fixedSupplyOf(itemId) ?? seedInputOf(itemId)
+    if (fs && isPositiveExactValue(fs.rateExact, fs.ratePerMinute)) {
+      const r = parseExactOrNumber(fs.rateExact, fs.ratePerMinute)
+      return r ? ratToExactInputText(r) : fs.rateExact
+    }
+    const raw = plan.value?.rawInputs?.find(item => item.itemId === itemId)
+    if (raw && isPositiveExactValue(raw.exact, raw.ratePerMinute)) return exactToInputText(raw.exact)
+    const left = plan.value?.leftovers?.find(item => item.itemId === itemId)
+    if (left && isPositiveExactValue(left.exact, left.ratePerMinute)) return exactToInputText(left.exact)
+    const prod = plan.value?.productions?.find(item => item.mainItemId === itemId)
+    if (prod && isPositiveExactValue(prod.outputExact, prod.outputCount)) return exactToInputText(prod.outputExact)
+    return undefined
+  }
+
+  const scaledDownstreamTarget = (sourceItemId: number, option: DownstreamRecipeOption): {rate: number; rateExact?: string} => {
+    const sourceExact = currentItemExact(sourceItemId)
+    const sourceRate = currentItemRate(sourceItemId)
+    const sourceRat = parseExactOrNumber(sourceExact, sourceRate)
+    const mainRat = parseExactOrNumber(undefined, option.mainNetCount)
+    const consumeRat = parseExactOrNumber(undefined, option.consumeNetCount)
+    if (sourceRat && mainRat && consumeRat && consumeRat.num > 0n) {
+      const scaled = divRat(mulRat(sourceRat, mainRat), consumeRat)
+      if (scaled && scaled.num > 0n) {
+        return {rate: ratToNumber(scaled), rateExact: ratToExactInputText(scaled)}
+      }
+    }
+    return {rate: Math.max(0.01, (sourceRate * option.mainNetCount) / option.consumeNetCount)}
   }
 
   const selectRecipeChoiceForItem = (itemId: number, recipeId: number): void => {
@@ -718,27 +810,33 @@ export const useQuantWorkspace = () => {
     if (idx >= 0) itemRecipeChoices[itemName(itemId)] = idx + 1
   }
 
-  const addSeedInput = (itemId: number, rate = 60, mode: 'exact' | 'cap' = 'exact'): void => {
+  const addSeedInput = (itemId: number, rate = 60, mode: 'exact' | 'cap' = 'exact', rateExact?: string): void => {
     if (itemId <= 0) return
+    const deltaRat = parseExactOrNumber(rateExact, rate)
+    const addToSupply = (entry: WorkspaceFixedSupply): void => {
+      const prevRat = parseExactOrNumber(entry.rateExact, entry.ratePerMinute)
+      if (prevRat && deltaRat) {
+        const total = addRat(prevRat, deltaRat)
+        entry.rateExact = ratToExactInputText(total)
+        entry.ratePerMinute = ratToNumber(total)
+      } else {
+        entry.ratePerMinute = entry.ratePerMinute + rate
+        entry.rateExact = undefined
+      }
+    }
     const existingFixed = fixedSupplyOf(itemId)
-    if (existingFixed) {
-      existingFixed.ratePerMinute = existingFixed.ratePerMinute + rate
-      existingFixed.rateExact = undefined
-      return
-    }
+    if (existingFixed) { addToSupply(existingFixed); return }
     const existingSeed = seedInputOf(itemId)
-    if (existingSeed) {
-      existingSeed.ratePerMinute = existingSeed.ratePerMinute + rate
-      existingSeed.rateExact = undefined
-      return
-    }
+    if (existingSeed) { addToSupply(existingSeed); return }
     // 若该物品已经是当前方案的外部原料/输入，直接转为定量供给；否则作为待右键扩展的草稿原输入卡片放在画布上。
+    const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
+    const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
     const usedAsRaw = plan.value?.rawInputs?.some(item => item.itemId === itemId)
     if (usedAsRaw && mode === 'cap') {
-      fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, mode})
+      fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: numericRate, rateExact: exactText, mode})
       return
     }
-    if (seedInputs.value.length < 100) seedInputs.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, mode})
+    if (seedInputs.value.length < 100) seedInputs.value.push({key: ++targetCounter, itemId, ratePerMinute: numericRate, rateExact: exactText, mode})
   }
 
   const updateSeedInput = (itemId: number, patch: Partial<Pick<WorkspaceFixedSupply, 'ratePerMinute' | 'mode'>>): void => {
@@ -752,20 +850,23 @@ export const useQuantWorkspace = () => {
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== itemId)
   }
 
-  const setFixedSupply = (itemId: number, rate: number, mode: 'exact' | 'cap' = 'exact'): void => {
+  const setFixedSupply = (itemId: number, rate: number, mode: 'exact' | 'cap' = 'exact', rateExact?: string): void => {
     if (mode === 'exact' && targetFor(itemId)) {
       message.warning(`「${itemName(itemId)}」当前是显式交付目标，请先用右键「转为原输入并向后扩展」或移除该目标`)
       return
     }
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== itemId)
+    const exactRat = parseExactOrNumber(rateExact, rate)
+    const exactText = rateExact?.trim() ? (exactRat ? ratToExactInputText(exactRat) : rateExact.trim()) : undefined
+    const numericRate = exactRat ? ratToNumber(exactRat) : rate
     const existing = fixedSupplyOf(itemId)
     if (existing) {
-      existing.ratePerMinute = rate
-      existing.rateExact = undefined
+      existing.ratePerMinute = numericRate
+      existing.rateExact = exactText
       existing.mode = mode
       return
     }
-    if (fixedSupplies.value.length < 100) fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, mode})
+    if (fixedSupplies.value.length < 100) fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: numericRate, rateExact: exactText, mode})
   }
 
   const removeFixedSupply = (itemId: number): void => {
@@ -818,7 +919,7 @@ export const useQuantWorkspace = () => {
       const orphaned = fixedSupplyOf(targetExt.consumeItemId)
       if (orphaned) {
         fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== orphaned.itemId)
-        if (!seedInputOf(orphaned.itemId)) seedInputs.value.push({key: ++targetCounter, itemId: orphaned.itemId, ratePerMinute: orphaned.ratePerMinute, mode: orphaned.mode})
+        if (!seedInputOf(orphaned.itemId)) seedInputs.value.push({key: ++targetCounter, itemId: orphaned.itemId, ratePerMinute: orphaned.ratePerMinute, rateExact: orphaned.rateExact, mode: orphaned.mode})
         plan.value = null
         solvedSignature.value = ''
         error.value = null
@@ -838,10 +939,9 @@ export const useQuantWorkspace = () => {
     if (extensions.value.length < 100) extensions.value.push({key: ++targetCounter, ...next})
   }
 
-  // 模式 1：目标向后接续（需求倒推）—— 原目标降级为中间产线，新产物接续成为目标并按当前比例预填初始产量。
+  // 模式 1：目标向后接续（需求倒推）—— 原目标降级为中间产线，新产物接续成为目标并按当前比例无损预填初始产量。
   const extendTargetContinue = (sourceItemId: number, option: DownstreamRecipeOption): void => {
-    const sourceRate = currentItemRate(sourceItemId)
-    const initialRate = Math.max(0.01, Number(((sourceRate * option.mainNetCount) / option.consumeNetCount).toFixed(4)))
+    const next = scaledDownstreamTarget(sourceItemId, option)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
     const otherProducerExists = plan.value?.productions?.some(p => p.mainItemId === option.mainItemId && p.recipeId !== option.recipeId)
     if (otherProducerExists) {
@@ -849,19 +949,21 @@ export const useQuantWorkspace = () => {
     } else {
       selectRecipeChoiceForItem(option.mainItemId, option.recipeId)
     }
-    addTargetItem(option.mainItemId, initialRate)
+    addTargetItem(option.mainItemId, next.rate, next.rateExact)
   }
 
   // 模式 2：目标转为原输入并向后扩展（截断上游）—— 可选「定量原输入正向吃满」或「按需外供需求倒推」。
   const extendTargetAsInput = (sourceItemId: number, option: DownstreamRecipeOption, supplyMode: 'exact' | 'demand'): void => {
     const sourceRate = currentItemRate(sourceItemId)
+    const sourceExact = currentItemExact(sourceItemId)
+    const next = scaledDownstreamTarget(sourceItemId, option)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== sourceItemId)
     pinnedRecipes.value = pinnedRecipes.value.filter(item => item.mainItemId !== sourceItemId)
     extensions.value = extensions.value.filter(item => item.mainItemId !== sourceItemId)
     if (supplyMode === 'exact') {
       toggleExternal(sourceItemId, false)
-      setFixedSupply(sourceItemId, sourceRate, 'exact')
+      setFixedSupply(sourceItemId, sourceRate, 'exact', sourceExact)
       const hasTarget = Boolean(targetFor(option.mainItemId))
       upsertExtension({recipeId: option.recipeId, mainItemId: option.mainItemId, consumeItemId: sourceItemId, role: option.suggestedRole, deliverProduct: !hasTarget})
       return
@@ -869,19 +971,19 @@ export const useQuantWorkspace = () => {
     fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== sourceItemId)
     toggleExternal(sourceItemId, true)
     selectRecipeChoiceForItem(option.mainItemId, option.recipeId)
-    const initialRate = Math.max(0.01, Number(((sourceRate * option.mainNetCount) / option.consumeNetCount).toFixed(4)))
-    addTargetItem(option.mainItemId, initialRate)
+    addTargetItem(option.mainItemId, next.rate, next.rateExact)
   }
 
   // 模式 2 补充：将当前目标截断上游后作为原输入起点卡片暂留画布，方便继续右键挂载多个下游配方。
   const convertTargetToSeedInput = (sourceItemId: number): void => {
     const sourceRate = currentItemRate(sourceItemId)
+    const sourceExact = currentItemExact(sourceItemId)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
     fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== sourceItemId)
     pinnedRecipes.value = pinnedRecipes.value.filter(item => item.mainItemId !== sourceItemId)
     extensions.value = extensions.value.filter(item => item.mainItemId !== sourceItemId)
     toggleExternal(sourceItemId, false)
-    if (!seedInputOf(sourceItemId)) seedInputs.value.push({key: ++targetCounter, itemId: sourceItemId, ratePerMinute: sourceRate, mode: 'exact'})
+    if (!seedInputOf(sourceItemId)) seedInputs.value.push({key: ++targetCounter, itemId: sourceItemId, ratePerMinute: sourceRate, rateExact: sourceExact, mode: 'exact'})
     if (!hasAnyDriver.value) {
       plan.value = null
       solvedSignature.value = ''
@@ -891,15 +993,14 @@ export const useQuantWorkspace = () => {
 
   // 模式 3A：分流追加新目标 —— 保留现有目标不动，向下游分叉新增一个目标（共享上游自动扩容）。
   const extendBranchTarget = (sourceItemId: number, option: DownstreamRecipeOption): void => {
-    const sourceRate = currentItemRate(sourceItemId)
-    const initialRate = Math.max(0.01, Number(((sourceRate * option.mainNetCount) / option.consumeNetCount).toFixed(4)))
+    const next = scaledDownstreamTarget(sourceItemId, option)
     const otherProducerExists = plan.value?.productions?.some(p => p.mainItemId === option.mainItemId && p.recipeId !== option.recipeId)
     if (otherProducerExists) {
       upsertExtension({recipeId: option.recipeId, mainItemId: option.mainItemId, role: option.suggestedRole, deliverProduct: false})
     } else {
       selectRecipeChoiceForItem(option.mainItemId, option.recipeId)
     }
-    addTargetItem(option.mainItemId, initialRate)
+    addTargetItem(option.mainItemId, next.rate, next.rateExact)
   }
 
   // 模式 3B / 4 / 5：从原输入起点、过剩副产物、正算产出或锁定产线向后接消耗/循环配方（自动消解余量与多跳级联）。
@@ -908,7 +1009,7 @@ export const useQuantWorkspace = () => {
     const seed = seedInputOf(sourceItemId)
     if (seed) {
       seedInputs.value = seedInputs.value.filter(item => item.itemId !== sourceItemId)
-      setFixedSupply(sourceItemId, seed.ratePerMinute, seed.mode)
+      setFixedSupply(sourceItemId, seed.ratePerMinute, seed.mode, seed.rateExact)
     }
     // 多跳正向级联（如 铁矿 -> 铁块 -> 钢材）：若上游中间产物此前标记了派生交付，自动关闭其交付改为中间零剩余流向新下游。
     for (const ext of extensions.value) {
@@ -927,14 +1028,16 @@ export const useQuantWorkspace = () => {
     })
   }
 
-  // 将正向推算出来的派生目标提升为显式需求目标锚点。
+  // 将正向推算出来的派生目标无损提升为显式需求目标锚点（保留最简分数，不经 4 位小数截断）。
   const promoteDerivedTarget = (itemId: number): void => {
     const derived = plan.value?.derivedTargets?.find(item => item.itemId === itemId)
-    const rate = derived?.ratePerMinute ?? currentItemRate(itemId)
+    const exactRat = parseExactNumber(derived?.exact)
+    const exactText = exactRat ? ratToExactInputText(exactRat) : currentItemExact(itemId)
+    const rate = exactRat ? ratToNumber(exactRat) : (derived?.ratePerMinute ?? currentItemRate(itemId))
     for (const ext of extensions.value) {
       if (ext.mainItemId === itemId) ext.deliverProduct = false
     }
-    addTargetItem(itemId, Number(rate.toFixed(4)))
+    addTargetItem(itemId, rate, exactText)
   }
 
   // 提供给 buildFlowGraph 的叠加元数据（配方名、锚点状态、扩展标记、待扩展原输入起点）。

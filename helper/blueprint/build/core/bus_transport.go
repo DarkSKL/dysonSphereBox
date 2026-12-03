@@ -11,12 +11,13 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // busLinkUse 职责：保存一条规范边在一个总线实体路线上的精确计划份额；使用：合流/分流 lane 拆分；边界：份额之和不得超过 route.rate。
 type busLinkUse struct {
 	link *busTransportLink
-	rate float64
+	rate materialRate
 }
 
 // validateBusTransport 职责：逐规范边核对 mode6 总线端点、混带层、带容量和外部边界；使用：recordFacilityTransport；边界：共享环路通过数值与指针证据核验，不宣称游戏运行时供料。
@@ -70,14 +71,14 @@ func (b *builder) validateBusTransport() error {
 	returnByOwnerItem := map[busFlowKey][]*busTransportLink{}
 	boundaryByOwnerItem := map[busBoundaryKey][]*busTransportLink{}
 	rawByItem := map[int][]*busTransportLink{}
-	remaining := map[*busTransportLink]map[int]float64{}
-	layerLoads := map[int]float64{}
+	remaining := map[*busTransportLink]map[int]materialRate{}
+	layerLoads := map[int]materialRate{}
 	for i := range b.busLinks {
 		link := &b.busLinks[i]
 		if err := validateBusLink(link, indices, rings); err != nil {
 			return err
 		}
-		remaining[link] = map[int]float64{}
+		remaining[link] = map[int]materialRate{}
 		switch link.kind {
 		case "production-input":
 			remaining[link][link.item] = link.rate
@@ -87,11 +88,11 @@ func (b *builder) validateBusTransport() error {
 				return busLinkError(link, "生产回流没有按物品登记计划流量")
 			}
 			for _, itemRate := range link.itemRates {
-				if itemRate.ItemID <= 0 || itemRate.RatePerMinute <= 0 {
+				if itemRate.ItemID <= 0 || exact.Sign(itemAmount(itemRate)) <= 0 {
 					return busLinkError(link, "生产回流包含无效物品流量")
 				}
 				returnByOwnerItem[busFlowKey{owner: link.owner, item: itemRate.ItemID}] = append(returnByOwnerItem[busFlowKey{owner: link.owner, item: itemRate.ItemID}], link)
-				remaining[link][itemRate.ItemID] = itemRate.RatePerMinute
+				remaining[link][itemRate.ItemID] = itemAmount(itemRate)
 			}
 		case "raw-input":
 			remaining[link][link.item] = link.rate
@@ -114,7 +115,7 @@ func (b *builder) validateBusTransport() error {
 			if !ok {
 				return busEdgeError(edge, "规范边物品没有总线层映射")
 			}
-			layerLoads[layer] += edge.RatePerMinute
+			layerLoads[layer] = exact.Add(layerLoads[layer], edgeAmount(edge))
 		}
 		var sources, targets []*busTransportLink
 		sourceNode := findFlowNode(b.flowGraph.Nodes, edge.SourceNodeID)
@@ -160,25 +161,25 @@ func (b *builder) validateBusTransport() error {
 		}
 	}
 	for layer, load := range layerLoads {
-		if load > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("总线第 %d 圈规范流量 %.6f/min 超过单带容量 %.6f/min", layer+1, load, b.logistics.BeltCapacityPerMinute)}
+		if exact.Cmp(load, b.logistics.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("总线第 %d 圈规范流量 %.6f/min 超过单带容量 %.6f/min", layer+1, exact.Float64(load), exact.Float64(b.logistics.beltCapacity))}
 		}
 	}
 	for link, itemRemaining := range remaining {
 		for item, left := range itemRemaining {
-			if left > math.Max(1e-6, link.rate*1e-8) {
-				return busLinkError(link, fmt.Sprintf("物品 %d 的实体路线没有规范边消费，剩余 %.6f/min", item, left))
+			if exact.IsPositive(left) {
+				return busLinkError(link, fmt.Sprintf("物品 %d 的实体路线没有规范边消费，剩余 %.6f/min", item, exact.Float64(left)))
 			}
 		}
 	}
 	// 每条共用门控臂只按所连实体一次累计所有物品计划流，防止逐 lane 看似合格但实体过载。
-	sharedArmLoad := map[*placed]float64{}
+	sharedArmLoad := map[*placed]materialRate{}
 	for i := range b.busLinks {
 		link := &b.busLinks[i]
 		switch link.kind {
 		case "production-input", "production-return":
 			for _, arm := range link.parts {
-				sharedArmLoad[arm] += link.rate
+				sharedArmLoad[arm] = exact.Add(sharedArmLoad[arm], link.rate)
 			}
 		}
 	}
@@ -192,16 +193,16 @@ func (b *builder) validateBusTransport() error {
 		if len(link.limiterParts) == 0 {
 			continue
 		}
-		capacity := 0.
+		capacity := exact.Zero()
 		for _, arm := range link.limiterParts {
 			value, err := busInserterCapacity(arm)
 			if err != nil {
 				return err
 			}
-			capacity += value
+			capacity = exact.Add(capacity, value)
 		}
-		if capacity+1e-6 < link.rate {
-			return busLinkError(link, fmt.Sprintf("回流门控臂额定能力 %.6f/min 小于计划 %.6f/min", capacity, link.rate))
+		if exact.Cmp(capacity, link.rate) < 0 {
+			return busLinkError(link, fmt.Sprintf("回流门控臂额定能力 %.6f/min 小于计划 %.6f/min", exact.Float64(capacity), exact.Float64(link.rate)))
 		}
 	}
 	for i := range b.busLinks {
@@ -209,7 +210,7 @@ func (b *builder) validateBusTransport() error {
 		if link.kind != "raw-input" {
 			continue
 		}
-		feedCapacity, returnCapacity := 0., 0.
+		feedCapacity, returnCapacity := exact.Zero(), exact.Zero()
 		for _, arm := range link.parts {
 			if err := validateBusInserterShape(arm, 0); err != nil {
 				return err
@@ -225,18 +226,18 @@ func (b *builder) validateBusTransport() error {
 				if arm.record.FilterID != 0 {
 					return busLinkError(link, "原料外部 feed 臂不应带过滤物品")
 				}
-				feedCapacity += value
+				feedCapacity = exact.Add(feedCapacity, value)
 			} else if rings[link.layer][arm.input] && !rings[link.layer][arm.output] {
 				if int(arm.record.FilterID) != link.item {
 					return busLinkError(link, "原料回收臂过滤物品与入口不匹配")
 				}
-				returnCapacity += value
+				returnCapacity = exact.Add(returnCapacity, value)
 			} else {
 				return busLinkError(link, "原料分拣臂的方向或目标环路不匹配")
 			}
 		}
-		if feedCapacity+1e-6 < link.rate || returnCapacity+1e-6 < link.rate {
-			return busLinkError(link, fmt.Sprintf("原料过滤供给/回收臂额定能力 %.6f/%.6f/min 小于计划 %.6f/min", feedCapacity, returnCapacity, link.rate))
+		if exact.Cmp(feedCapacity, link.rate) < 0 || exact.Cmp(returnCapacity, link.rate) < 0 {
+			return busLinkError(link, fmt.Sprintf("原料过滤供给/回收臂额定能力 %.6f/%.6f/min 小于计划 %.6f/min", exact.Float64(feedCapacity), exact.Float64(returnCapacity), exact.Float64(link.rate)))
 		}
 		if !hasPortItem(link.endpoint, link.item) {
 			return busLinkError(link, "外部原料端口未标记对应物品")
@@ -278,7 +279,7 @@ type busBoundaryKey struct {
 
 // validateBusLink 职责：核对单条总线路线引用的建筑、层和速率；使用：总线收尾；边界：缺失端点或跨层引用立即失败。
 func validateBusLink(link *busTransportLink, indices map[*placed]int, rings map[int]map[*placed]bool) error {
-	if (link.item <= 0 && !(link.kind == "production-return" && link.item == -1)) || link.rate <= 0 || math.IsNaN(link.rate) || math.IsInf(link.rate, 0) {
+	if (link.item <= 0 && !(link.kind == "production-return" && link.item == -1)) || exact.Sign(link.rate) <= 0 {
 		return busLinkError(link, "物品或计划流量无效")
 	}
 	if link.endpoint == nil {
@@ -304,14 +305,14 @@ func validateBusLink(link *busTransportLink, indices map[*placed]int, rings map[
 		if len(link.itemRates) == 0 {
 			return busLinkError(link, "生产回流没有按物品登记规范流量")
 		}
-		flow := 0.
+		flow := exact.Zero()
 		for _, rate := range link.itemRates {
-			if rate.ItemID <= 0 || rate.RatePerMinute <= 0 || math.IsNaN(rate.RatePerMinute) || math.IsInf(rate.RatePerMinute, 0) {
+			if rate.ItemID <= 0 || exact.Sign(itemAmount(rate)) <= 0 {
 				return busLinkError(link, "生产回流物品计划流量无效")
 			}
-			flow += rate.RatePerMinute
+			flow = exact.Add(flow, itemAmount(rate))
 		}
-		if math.Abs(flow-link.rate) > math.Max(1e-6, link.rate*1e-8) {
+		if !exact.Equal(flow, link.rate) {
 			return busLinkError(link, "生产回流总量与逐物品计划流量不一致")
 		}
 	}
@@ -385,29 +386,28 @@ func validateBusLink(link *busTransportLink, indices map[*placed]int, rings map[
 }
 
 // consumeBusLinks 职责：按实体路线声明的计划份额分配规范边；使用：守恒核对；边界：不把总线空余带宽当成额外流量。
-func consumeBusLinks(edge quant.FlowEdge, links []*busTransportLink, remaining map[*busTransportLink]map[int]float64) ([]busLinkUse, error) {
+func consumeBusLinks(edge quant.FlowEdge, links []*busTransportLink, remaining map[*busTransportLink]map[int]materialRate) ([]busLinkUse, error) {
 	if len(links) == 0 {
 		return nil, busEdgeError(edge, "没有可消费的总线实体路线")
 	}
-	left := edge.RatePerMinute
+	left := edgeAmount(edge)
 	used := []busLinkUse{}
-	tolerance := math.Max(1e-6, edge.RatePerMinute*1e-8)
 	for _, link := range links {
 		available := remaining[link][edge.ItemID]
-		if available <= tolerance {
+		if exact.Sign(available) <= 0 {
 			continue
 		}
-		part := math.Min(left, available)
-		if part > 0 {
+		part := exact.Min(left, available)
+		if exact.IsPositive(part) {
 			used = append(used, busLinkUse{link: link, rate: part})
-			remaining[link][edge.ItemID] = available - part
-			left -= part
+			remaining[link][edge.ItemID] = exact.Sub(available, part)
+			left = exact.Sub(left, part)
 		}
-		if left <= tolerance {
+		if exact.Sign(left) <= 0 {
 			return used, nil
 		}
 	}
-	return nil, busEdgeError(edge, fmt.Sprintf("总线实体路线流量不足，尚缺 %.6f/min", left))
+	return nil, busEdgeError(edge, fmt.Sprintf("总线实体路线流量不足，尚缺 %.6f/min", exact.Float64(left)))
 }
 
 // appendBusFlowLanes 职责：将一条规范边按输入/输出实体路线拆成结果 lane；使用：前端诊断与外部端口统计；边界：每片流量不超过单带容量。
@@ -419,34 +419,34 @@ func appendBusFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sources,
 		return busEdgeError(edge, "内部边没有需求实体路线")
 	}
 	si, ti := 0, 0
-	var sourceUsed, targetUsed float64
-	left := edge.RatePerMinute
-	for left > math.Max(1e-6, edge.RatePerMinute*1e-8) {
-		for si < len(sources) && sourceUsed >= sources[si].rate-math.Max(1e-6, edge.RatePerMinute*1e-8) {
+	var sourceUsed, targetUsed materialRate
+	left := edgeAmount(edge)
+	for exact.IsPositive(left) {
+		for si < len(sources) && exact.Cmp(sourceUsed, sources[si].rate) >= 0 {
 			si++
-			sourceUsed = 0
+			sourceUsed = exact.Zero()
 		}
 		if si >= len(sources) {
 			return busEdgeError(edge, "供给实体路线拆分不足")
 		}
 		var source *busLinkUse = &sources[si]
-		part := math.Min(left, source.rate-sourceUsed)
+		part := exact.Min(left, exact.Sub(source.rate, sourceUsed))
 		var target *busLinkUse
 		if len(targets) > 0 {
-			for ti < len(targets) && targetUsed >= targets[ti].rate-math.Max(1e-6, edge.RatePerMinute*1e-8) {
+			for ti < len(targets) && exact.Cmp(targetUsed, targets[ti].rate) >= 0 {
 				ti++
-				targetUsed = 0
+				targetUsed = exact.Zero()
 			}
 			if ti >= len(targets) {
 				return busEdgeError(edge, "需求实体路线拆分不足")
 			}
 			target = &targets[ti]
-			part = math.Min(part, target.rate-targetUsed)
+			part = exact.Min(part, exact.Sub(target.rate, targetUsed))
 			if source.link.ring != nil && target.link.ring != nil && source.link.layer != target.link.layer {
 				return busEdgeError(edge, "同一规范边的总线供需端点分属不同环路")
 			}
 		}
-		if part <= 0 || part > summary.BeltCapacityPerMinute+1e-6 {
+		if exact.Sign(part) <= 0 || exact.Cmp(part, summary.beltCapacity) > 0 {
 			return busEdgeError(edge, "总线 lane 流量无效或超过单带容量")
 		}
 		links := []*busTransportLink{source.link}
@@ -462,7 +462,7 @@ func appendBusFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sources,
 		if len(buildingIndices) == 0 {
 			return busEdgeError(edge, "总线 lane 没有关联实体建筑")
 		}
-		summary.Lanes = append(summary.Lanes, TransportLane{EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID, FlowKind: edge.FlowKind, RatePerMinute: part, CapacityPerMinute: summary.BeltCapacityPerMinute, Utilization: part / summary.BeltCapacityPerMinute, BuildingIndices: buildingIndices, InternalConnected: edge.FlowKind == "internal" && target != nil})
+		summary.Lanes = append(summary.Lanes, TransportLane{EdgeID: edge.ID, ItemID: edge.ItemID, SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID, FlowKind: edge.FlowKind, rate: part, capacity: summary.beltCapacity, utilization: exact.MustQuo(part, summary.beltCapacity), BuildingIndices: buildingIndices, InternalConnected: edge.FlowKind == "internal" && target != nil})
 		if edge.FlowKind != "internal" {
 			portLink := source.link
 			if edge.FlowKind == "external-input" && source.link.kind != "raw-input" {
@@ -470,20 +470,20 @@ func appendBusFlowLanes(summary *LogisticsSummary, edge quant.FlowEdge, sources,
 			}
 			key := fmt.Sprintf("%s:%d:%d", edge.ID, portLink.endpointIndex(indices), portLink.item)
 			if index, ok := portIndex[key]; ok {
-				summary.ExternalPorts[index].RatePerMinute += part
+				summary.ExternalPorts[index].rate = exact.Add(summary.ExternalPorts[index].rate, part)
 			} else {
 				portIndex[key] = len(summary.ExternalPorts)
 				point := portLink.endpoint.a
-				summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind, RatePerMinute: part, BuildingIndex: indices[portLink.endpoint], X: point.x, Y: point.y, Z: point.z})
+				summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: edge.ID, ItemID: edge.ItemID, Kind: edge.FlowKind, rate: part, BuildingIndex: indices[portLink.endpoint], X: point.x, Y: point.y, Z: point.z})
 			}
 		}
 		if source != nil {
-			sourceUsed += part
+			sourceUsed = exact.Add(sourceUsed, part)
 		}
 		if target != nil {
-			targetUsed += part
+			targetUsed = exact.Add(targetUsed, part)
 		}
-		left = math.Max(0, left-part)
+		left = exact.Max(exact.Zero(), exact.Sub(left, part))
 	}
 	return nil
 }
@@ -613,25 +613,25 @@ func validateBusInserterShape(arm *placed, filter int) error {
 }
 
 // busInserterCapacity 职责：读取版本锁定的零科技分拣器额定上限；使用：混带臂端负载验证；边界：配置目录未知时直接失败，不声称游戏机队连续吞吐。
-func busInserterCapacity(arm *placed) (float64, error) {
+func busInserterCapacity(arm *placed) (materialRate, error) {
 	if err := validateBusInserterShape(arm, 0); err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
-	capacity, err := transport.InserterCapacityPerMinute(int(arm.record.ItemID)-2010, int(arm.record.Parameters[0]))
+	capacity, err := transport.InserterCapacityRat(int(arm.record.ItemID)-2010, int(arm.record.Parameters[0]))
 	if err != nil {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "无法读取混带分拣器额定容量：" + err.Error()}
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "无法读取混带分拣器额定容量：" + err.Error()}
 	}
 	return capacity, nil
 }
 
 // validateBusInserter 职责：核对单臂计划流量不超过已核对额定上限；使用：生产取料和回流；边界：额定值是上界条件，不等于游戏内实测。
-func validateBusInserter(arm *placed, rate float64) error {
+func validateBusInserter(arm *placed, rate materialRate) error {
 	capacity, err := busInserterCapacity(arm)
 	if err != nil {
 		return err
 	}
-	if rate > capacity+1e-6 {
-		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带分拣器 %d 跨 %d 格额定能力 %.6f/min，小于实体路线计划 %.6f/min", arm.record.ItemID, arm.record.Parameters[0], capacity, rate)}
+	if exact.Cmp(rate, capacity) > 0 {
+		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带分拣器 %d 跨 %d 格额定能力 %.6f/min，小于实体路线计划 %.6f/min", arm.record.ItemID, arm.record.Parameters[0], exact.Float64(capacity), exact.Float64(rate))}
 	}
 	return nil
 }
@@ -692,10 +692,10 @@ func busLinkError(link *busTransportLink, reason string) error {
 	if link == nil {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "总线实体路线为空：" + reason}
 	}
-	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("总线产线 %d 物品 %d %.6f/min：%s", link.owner, link.item, link.rate, reason)}
+	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("总线产线 %d 物品 %d %.6f/min：%s", link.owner, link.item, exact.Float64(link.rate), reason)}
 }
 
 // busEdgeError 职责：生成包含规范边和流量的诊断；使用：边覆盖失败；边界：保留稳定 edge ID 便于前端定位。
 func busEdgeError(edge quant.FlowEdge, reason string) error {
-	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("总线边 %s 物品 %d %.6f/min：%s", edge.ID, edge.ItemID, edge.RatePerMinute, reason)}
+	return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("总线边 %s 物品 %d %.6f/min：%s", edge.ID, edge.ItemID, exact.Float64(edgeAmount(edge)), reason)}
 }

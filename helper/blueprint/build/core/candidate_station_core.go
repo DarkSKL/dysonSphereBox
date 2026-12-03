@@ -254,7 +254,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 	req := input.request
 	plans, fieldBudget := stationRowPlans(), 0
 	dominant := false
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if p.MachineCount*2 >= req.Plan.MachineCount && p.MachineCount >= 2*req.Setting.MaxMachineInALine {
 			dominant = true
 			break
@@ -270,9 +270,9 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			return nil, err
 		}
 	} else {
-		if input.policy.sharedSupply && (dominant || options.Family == "field") && len(req.Plan.Productions) > 1 && !b.setting.EnableIntermediateBuffer &&
+		if input.policy.sharedSupply && (dominant || options.Family == "field") && len(req.productions) > 1 && !b.setting.EnableIntermediateBuffer &&
 			(req.SurfaceLayout == nil || !req.SurfaceLayout.polarRoot) && !needsByproductPriority(req.Plan, b.flowGraph, input.dataset) {
-			recycle, err := denseBlackboxHasMachineRecycle(req.Plan, input.dataset)
+			recycle, err := denseBlackboxHasMachineRecycle(req.productions, input.dataset)
 			if err != nil {
 				return nil, err
 			}
@@ -425,7 +425,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		result = append(result, specs...)
 	}
 	if options.Family != "blackbox" {
-		if dominant && fieldBudget > 0 && len(req.Plan.Productions) > 1 && len(req.Plan.Leftovers) == 0 && !input.policy.separateBelts {
+		if dominant && fieldBudget > 0 && len(req.productions) > 1 && len(req.Plan.Leftovers) == 0 && !input.policy.separateBelts {
 			// 每座塔就地服务一个配方的容量组，跨工序由实际供需塔衔接。
 			result = append([]StationCandidateSpec{{Kind: productionStationsKind, MaxSpan: 128}, {Kind: productionStationsKind, MaxSpan: 48}}, result...)
 		}
@@ -452,7 +452,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		result = append([]StationCandidateSpec{{Kind: colliderBanksKind, MaxSpan: 48, Order: 1},
 			{Kind: colliderBanksKind, MaxSpan: 72, Order: 3}}, result...)
 	}
-	if options.Family != "field" && stationHubEligible(input) && len(req.Plan.Productions) >= 8 {
+	if options.Family != "field" && stationHubEligible(input) && len(req.productions) >= 8 {
 		hub := StationCandidateSpec{Kind: "blackbox", HubModules: true, MaxSpan: 72, Order: 3,
 			MaterialOrder: true, ConsumerFirst: true, MaterialNetworks: true, IndependentStations: true}
 		hub.HubCoatedTrunks = true
@@ -478,7 +478,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			result = append([]StationCandidateSpec{ratio}, result...)
 		}
 		result = append([]StationCandidateSpec{polished}, result...)
-		if selectHubStreet(input.graph, req.Plan.Productions, hubStreetBelt(req.Setting)) != nil {
+		if selectHubStreet(input.graph, req.productions, hubStreetBelt(req.Setting)) != nil {
 			street := polished
 			street.HubProductionStreet, street.ComparePriorityHub = true, false
 			street.MaxSpan = 48
@@ -529,7 +529,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 				}
 			}
 		}
-		if len(req.Plan.Productions) >= 8 {
+		if len(req.productions) >= 8 {
 			facing := polished
 			facing.HubFaceNeighbors = true
 			result = append([]StationCandidateSpec{facing}, result...)
@@ -585,7 +585,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		ground := StationCandidateSpec{Kind: "blackbox", GroundTracks: true, MaxSpan: 24}
 		result = append([]StationCandidateSpec{ground}, result...)
 	}
-	if len(req.Plan.Productions) > 1 {
+	if len(req.productions) > 1 {
 		// 可选紧排沿用主窗口，基础规格先获得装配机会。无实际合流或少塔的重复规格在接线前退出。
 		if options.Family != "field" && input.policy.sharedSupply && !input.policy.separateBelts &&
 			!req.Setting.UseMixed && !req.Setting.EnableIntermediateBuffer && !req.Setting.EnableFlowMonitor {
@@ -947,7 +947,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		if !spec.HubModules || !spec.HubFlatLayout || !spec.MaterialNetworks || !stationHubEligible(input) {
 			return nil, hubStreetError("高流量生产街道需要真实黑盒物料网络")
 		}
-		street := selectHubStreet(input.graph, input.request.Plan.Productions, hubStreetBelt(input.request.Setting))
+		street := selectHubStreet(input.graph, input.request.productions, hubStreetBelt(input.request.Setting))
 		if street == nil {
 			return nil, hubStreetError("缺少可接续的高流量工序")
 		}
@@ -1158,7 +1158,7 @@ func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput
 	if (req.Density != densityDense && !input.policy.sharedSupply) || spec.NearbyInputPorts || b.setting.EnableIntermediateBuffer || needsByproductPriority(req.Plan, b.flowGraph, input.dataset) || req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "此输入不具备共享塔场的完整实体能力"}
 	}
-	recycle, err := denseBlackboxHasMachineRecycle(req.Plan, input.dataset)
+	recycle, err := denseBlackboxHasMachineRecycle(req.productions, input.dataset)
 	if err != nil {
 		return err
 	}
@@ -1177,7 +1177,7 @@ func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput
 		return err
 	}
 	b.denseSpatial, b.connectedGlobalPower = true, spec.Street
-	rows, routes, err := b.assembleDenseStationRows(ctx, prepared, plan, config, spec.MaxSpan, spec.Street)
+	rows, routes, err := b.assembleDenseStationRows(ctx, prepared, req.productions, plan, config, spec.MaxSpan, spec.Street)
 	if err != nil {
 		return err
 	}

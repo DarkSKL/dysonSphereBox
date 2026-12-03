@@ -4,10 +4,10 @@ package build
 
 import (
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // validateCasimirCoatedSerial 保留每行自己的喷涂机，并要求同一剂种的共享供剂实体。
@@ -21,7 +21,7 @@ func (b *builder) validateCasimirCoatedSerial(group *denseMaterialNetwork, suppl
 	}
 	base := group.rows[0]
 	shared := supply[base]
-	if shared == nil || shared.maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
+	if shared == nil || exact.Cmp(shared.maximum, b.logistics.beltCapacity) > 0 {
 		return fail("供剂配置毛流没有同一条实际带的容量证明")
 	}
 	for i, row := range group.rows {
@@ -59,16 +59,16 @@ type casimirTracksPlan struct {
 func casimirTracks(input *PreparedInput) (casimirTracksPlan, bool) {
 	req := input.request
 	if req.Mode != 4 || !req.Setting.NeedCoaterNet || req.Setting.StationInputPilerLevel > 1 ||
-		len(req.Plan.Leftovers) != 0 || len(req.Plan.Productions) < 3 {
+		len(req.Plan.Leftovers) != 0 || len(req.productions) < 3 {
 		return casimirTracksPlan{}, false
 	}
 	priorities := priorityFactoryPlan(input)
 	if len(priorities) != 1 {
 		return casimirTracksPlan{}, false
 	}
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		if p.Capacity == nil || p.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
-			math.Abs(p.ExactMachineCount-float64(p.MachineCount)) > 1e-6 {
+			!exact.Equal(p.facts.ExactMachineCount, exact.Int(int64(p.MachineCount))) {
 			return casimirTracksPlan{}, false
 		}
 		r, err := datasetRecipeForProduction(input.dataset, p)
@@ -78,7 +78,7 @@ func casimirTracks(input *PreparedInput) (casimirTracksPlan, bool) {
 	}
 	for regions := 2; regions <= 5; regions++ {
 		valid := true
-		for _, p := range req.Plan.Productions {
+		for _, p := range req.productions {
 			valid = valid && p.MachineCount >= regions && p.MachineCount%regions == 0
 		}
 		if valid {
@@ -94,28 +94,28 @@ func casimirTracks(input *PreparedInput) (casimirTracksPlan, bool) {
 // verifyCasimirTracksZone 检查每区先消化全部联产份额，再由独立进口线路补足。
 // 行在交界处可以包含多台机器，其共享路径由真实优先门规则另行验证。
 func verifyCasimirTracksZone(graph *quant.FlowGraph, rows []*transportRow, parts []transportRowAllocation, supply priorityAllocation) error {
-	local, imports := map[int]float64{}, map[int]float64{}
+	local, imports := map[int]materialRate{}, map[int]materialRate{}
 	for _, part := range parts {
 		switch part.edge {
 		case supply.localEdge:
-			local[part.to] += part.rate
+			local[part.to] = exact.Add(local[part.to], part.rate)
 		case supply.importEdge:
-			imports[part.to] += part.rate
+			imports[part.to] = exact.Add(imports[part.to], part.rate)
 		}
 	}
-	left := graph.Edges[supply.localEdge].RatePerMinute
+	left := edgeAmount(graph.Edges[supply.localEdge])
 	for i, row := range rows {
 		if row.owner != supply.owner {
 			continue
 		}
-		demand := float64(row.count) * supply.perMachine
-		own := math.Min(left, demand)
-		if math.Abs(local[i]-own) > 1e-6 || math.Abs(imports[i]-(demand-own)) > 1e-6 {
+		demand := exact.Mul(exact.Int(int64(row.count)), supply.perMachine)
+		own := exact.Min(left, demand)
+		if !exact.Equal(local[i], own) || !exact.Equal(imports[i], exact.Sub(demand, own)) {
 			return refineryPairError(fmt.Sprintf("区内物料%d第%d行来源份额未按毛能力闭合", supply.item, i))
 		}
-		left = math.Max(0, left-own)
+		left = exact.Max(exact.Zero(), exact.Sub(left, own))
 	}
-	if left > 1e-6 {
+	if exact.IsPositive(left) {
 		return refineryPairError("区内联产未完全接入实际消费行")
 	}
 	return nil

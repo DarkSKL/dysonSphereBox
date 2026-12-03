@@ -9,6 +9,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseFlyBlackboxState 职责：收集真实边界箱体及分流证据；使用：候选收尾；边界：不把内部物料边登记为远程配送。
@@ -52,9 +53,9 @@ func (b *builder) configureDenseFlyBlackbox() error {
 	policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true}
 	b.policy = &policy
 	b.directBoundaryUnits = b.prepareDenseFlyBoundaryUnits
-	b.directBoundaryLaneLimit = math.Min(b.logistics.BeltCapacityPerMinute, 3*inserterCapacityPerMinute(b.setting.InserterLv, 1))
+	b.directBoundaryLaneLimit = exact.Min(b.logistics.beltCapacity, exact.Mul(exact.Int(3), inserterCapacityPerMinute(b.setting.InserterLv, 1)))
 	if b.nativeCapacityReserve {
-		b.directBoundaryLaneLimit = math.Min(b.logistics.BeltCapacityPerMinute, 3*inserterCapacityPerMinute(b.setting.InserterLv, 3))
+		b.directBoundaryLaneLimit = exact.Min(b.logistics.beltCapacity, exact.Mul(exact.Int(3), inserterCapacityPerMinute(b.setting.InserterLv, 3)))
 	}
 	b.denseFlyBlackbox = &denseFlyBlackboxState{}
 	b.connectedCompactBelts, b.connectedGlobalPower, b.densePairedOutputs = true, true, true

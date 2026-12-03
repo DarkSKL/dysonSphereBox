@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationRow 职责：保存全场排布的局部功能实体和塔端口；使用：机器装配至统一路由；边界：外包矩形不作为独占占位。
@@ -64,7 +65,7 @@ type denseStationRoute struct {
 }
 
 // assembleDenseStationRows 职责：装配已验证机器数的实际行及供剂，暂不建局部庭院或固定塔；使用：密铺全场候选；边界：临时延后供电，最终必须全场补齐。
-func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.StationLayoutInput, plan contract.StationLayoutPlan, config contract.StationConfig, maxSpan float64, useStreets bool) ([]*denseStationRow, []denseStationRoute, error) {
+func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.StationLayoutInput, lines []productionLine, plan contract.StationLayoutPlan, config contract.StationConfig, maxSpan float64, useStreets bool) ([]*denseStationRow, []denseStationRoute, error) {
 	rows, routes := []*denseStationRow{}, []denseStationRoute{}
 	previousPower := b.setting.NeedPower
 	disabled := false
@@ -72,7 +73,7 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 	defer func() { b.setting.NeedPower = previousPower }()
 	for _, zone := range plan.Zones {
 		for _, work := range zone.Productions {
-			production, recipe := input.Plan.Productions[work.Index], input.Productions[work.Index].Recipe
+			production, recipe := lines[work.Index], input.Productions[work.Index].Recipe
 			leftovers := b.stationLeftoverKinds(work.Index)
 			counts, err := b.layoutSpatialRows(production, recipe, work.Counts, maxSpan)
 			if err != nil {
@@ -80,7 +81,7 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 			}
 			attach := func(l *line, entities []*placed) error {
 				row := &denseStationRow{line: l, entities: append([]*placed(nil), entities...)}
-				share := float64(len(l.machines)) / float64(production.MachineCount)
+				share := exact.Frac(int64(len(l.machines)), int64(production.MachineCount))
 				appendRoute := func(route stationRoute, leftover bool) {
 					row.routes = append(row.routes, len(routes))
 					routes = append(routes, denseStationRoute{stationRoute: route, row: row, leftover: leftover})
@@ -91,7 +92,7 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 					if err != nil {
 						return err
 					}
-					appendRoute(stationRoute{head: belts[0], item: item, rate: rate * share}, false)
+					appendRoute(stationRoute{head: belts[0], item: item, rate: exact.Mul(rate, share)}, false)
 				}
 				if item := productionSprayItem(production); item > 0 {
 					if l.coaterInput == nil {
@@ -101,8 +102,8 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 					if err != nil {
 						return err
 					}
-					route := stationRoute{head: l.coaterInput, item: item, rate: rate * share}
-					if route.rate == 0 && productionItemRate(production.Outputs, item) > 0 {
+					route := stationRoute{head: l.coaterInput, item: item, rate: exact.Mul(rate, share)}
+					if exact.Sign(route.rate) == 0 && exact.IsPositive(production.netOutputs[item]) {
 						route.sprayRecycle = l
 					}
 					appendRoute(route, false)
@@ -112,7 +113,7 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 					if err != nil {
 						return err
 					}
-					appendRoute(stationRoute{head: head, item: item, output: true, rate: productionItemRate(production.Outputs, item) * share}, leftovers[item])
+					appendRoute(stationRoute{head: head, item: item, output: true, rate: exact.Mul(production.netOutputs[item], share)}, leftovers[item])
 				}
 				rows = append(rows, row)
 				return nil
@@ -157,7 +158,7 @@ func (b *builder) assembleDenseStationRows(ctx context.Context, input contract.S
 }
 
 // denseStationStreetEligible 职责：选择已具备真实连续端口来源的塔街道；使用：独立街道候选；边界：喷涂/监测由共享附件构造及真实接驳证明，不改变可信生产配置。
-func (b *builder) denseStationStreetEligible(production quant.Production, recipe quant.Recipe) bool {
+func (b *builder) denseStationStreetEligible(production productionLine, recipe quant.Recipe) bool {
 	if b.setting.EnableIntermediateBuffer {
 		return false
 	}

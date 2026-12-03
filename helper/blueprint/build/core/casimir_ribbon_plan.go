@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 type casimirRibbonKey struct{}
@@ -76,11 +78,11 @@ func (b *builder) ribbonMiddleRows(rows []*transportRow, plan casimirRibbonPlan,
 	if units < 2 {
 		return nil, refineryPairError("连续工序轨无法形成多个整数份额")
 	}
-	rate := productionItemRate(source.info.Capacity.GrossOutputs, plan.upstreamItem) / float64(regions*units)
-	if !finitePositive(rate) {
+	rate := exact.MustQuo(source.info.facts.ConfiguredGrossOutputs[plan.upstreamItem], exact.Int(int64(regions*units)))
+	if !exact.IsPositive(rate) {
 		return nil, refineryPairError("连续工序轨缺少上游单份额实际产量")
 	}
-	maxUnits := int(math.Floor((b.logistics.BeltCapacityPerMinute + 1e-6) / rate))
+	maxUnits := rateFloorCount(exact.MustQuo(b.logistics.beltCapacity, rate))
 	if maxUnits < 1 || maxUnits >= units {
 		return nil, refineryPairError("连续工序轨不需要多条单件主带或单份额超带宽")
 	}
@@ -137,8 +139,8 @@ func (b *builder) ribbonTerminalRows(rows []*transportRow, plan casimirRibbonPla
 	total := 0
 	for _, group := range parts {
 		count := counts[group]
-		rate := float64(count) * productionItemRate(base.info.Capacity.GrossInputs, plan.item) / float64(base.info.MachineCount)
-		if count <= targetLimit || !finitePositive(rate) || rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		rate := exact.MustQuo(exact.Mul(exact.Int(int64(count)), base.info.facts.ConfiguredGrossInputs[plan.item]), exact.Int(int64(base.info.MachineCount)))
+		if count <= targetLimit || !exact.IsPositive(rate) || exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 			return nil, refineryPairError("三级共享轨须容纳多行且不超过一条单件带")
 		}
 		start := len(targets)
@@ -208,10 +210,10 @@ func ribbonIntakeAlreadySized(group *denseMaterialNetwork, sources []*transportR
 }
 
 func (b *builder) recordRibbonStockFloor(graph *quant.FlowGraph, rows []*transportRow) {
-	ports := 0.
+	ports := new(big.Int)
 	for _, edge := range graph.Edges {
-		if edge.FlowKind == "external-input" && finitePositive(edge.RatePerMinute) {
-			ports += math.Ceil((edge.RatePerMinute - 1e-7) / b.logistics.BeltCapacityPerMinute)
+		if edge.FlowKind == "external-input" && exact.IsPositive(edgeAmount(edge)) {
+			ports.Add(ports, exact.CeilInt(exact.MustQuo(edgeAmount(edge), b.logistics.beltCapacity)))
 		}
 	}
 	machines, arms := 0, 0
@@ -220,7 +222,7 @@ func (b *builder) recordRibbonStockFloor(graph *quant.FlowGraph, rows []*transpo
 		arms += row.count * (len(row.recipe.Items) + len(row.recipe.Results))
 	}
 	appendUniqueRuleChecks(b, LogisticsCheck{RuleID: "casimir-ribbon-floor", Status: "passed", Message: fmt.Sprintf(
-		"%d台设备，独立逐机取放轨至少%d根机器臂；逐规范进口边取整需%.0f条单件供料带", machines, arms, ports)})
+		"%d台设备，独立逐机取放轨至少%d根机器臂；逐规范进口边取整需%s条单件供料带", machines, arms, ports)})
 }
 
 func sameRibbonPartition(group *denseMaterialNetwork) (exactSupplyPartition, bool) {

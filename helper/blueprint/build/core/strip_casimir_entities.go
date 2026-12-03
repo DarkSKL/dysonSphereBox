@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/blueprint/density"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 func (p *stripCasimirProof) readEntities(ctx context.Context) error {
@@ -222,7 +223,7 @@ func (p *stripCasimirProof) readMachineArms(machine, owner int, spans map[int32]
 	used := map[int8]bool{}
 	for _, side := range []struct {
 		arms   []int
-		rates  map[int]float64
+		rates  map[int]materialRate
 		output bool
 	}{{p.inputArms[machine], stage.in, false}, {p.outputArms[machine], stage.out, true}} {
 		if len(side.arms) != len(side.rates) {
@@ -240,7 +241,7 @@ func (p *stripCasimirProof) readMachineArms(machine, owner int, spans map[int32]
 			}
 			used[slot] = true
 			actual := spans[a.Index]
-			rating, err := transport.InserterCapacityPerMinute(4, int(max(actual, a.Parameters[0])))
+			rating, err := transport.InserterCapacityRat(4, int(max(actual, a.Parameters[0])))
 			if err != nil || actual <= 0 {
 				return stripCasimirError("臂 %d 的真实跨度无单件能力证据", id)
 			}
@@ -253,7 +254,7 @@ func (p *stripCasimirProof) readMachineArms(machine, owner int, spans map[int32]
 				}
 			}
 			rate := side.rates[item]
-			if rate <= 0 || seen[item] || rate > rating+stripProofEpsilon {
+			if exact.Sign(rate) <= 0 || seen[item] || exact.Cmp(rate, rating) > 0 {
 				return stripCasimirError("机器 %d 的出料臂 %d 过滤、份额或额定跨度不符", machine, id)
 			}
 			sample, err := p.sampler.ResolveAt(a.OutputObjIdx, int(a.OutputOffset))
@@ -270,7 +271,7 @@ func (p *stripCasimirProof) readMachineArms(machine, owner int, spans map[int32]
 	// 留给读完纯料图后核销各进料臂。跨度仍来自同一最终姿态。
 	for _, id := range p.inputArms[machine] {
 		a := p.records[id]
-		rate, _ := transport.InserterCapacityPerMinute(4, int(max(spans[a.Index], a.Parameters[0])))
+		rate, _ := transport.InserterCapacityRat(4, int(max(spans[a.Index], a.Parameters[0])))
 		window, err := p.sampler.PickupWindowAt(a.InputObjIdx, int(a.InputOffset))
 		if err != nil {
 			return stripCasimirError("进料臂 %d 无实际五样本窗口：%v", id, err)
@@ -294,7 +295,7 @@ func (p *stripCasimirProof) readDraws(ctx context.Context) error {
 			arm := p.records[action.entity]
 			id := arm.OutputObjIdx
 			want := p.stages[action.owner].in[item]
-			if want <= 0 || want > action.rate+stripProofEpsilon || seen[id][item] ||
+			if exact.Sign(want) <= 0 || exact.Cmp(want, action.rate) > 0 || seen[id][item] ||
 				(arm.FilterID != 0 && int(arm.FilterID) != item) {
 				return stripCasimirError("机器 %d 的进料臂 %d 物料 %d 的过滤、份额或额定跨度不符", id, action.entity, item)
 			}

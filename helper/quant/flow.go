@@ -119,23 +119,6 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 		canonical := p
 		// 条件能力不是期望净流图的一部分，旧快照与新元数据保持稳定规范摘要。
 		canonical.Capacity = nil
-		// 下游蓝图输入归一化（normalizeProductionRateBasis）会按兼容浮点重算 ExactMachineCount/RoundingMargin，
-		// 在非二进制精确分数（如 1/3、1/60）上可能产生 1~16 ULP 尾数差；存在权威无损精确字段时统一回锚到其规范投影，
-		// 确保量化期与蓝图生成期产出的 FlowGraph.Digest 严格一致，不再误报 GEN_E_FLOW_MISMATCH。
-		if p.ExactMachineCountExact != nil {
-			r, rErr := ratFromExact(p.ExactMachineCountExact)
-			if rErr != nil {
-				return out, qerror("Q_E_FLOW", fmt.Sprintf("产线 %d 精确台数无效", i))
-			}
-			canonical.ExactMachineCount = ratFloat64(r)
-		}
-		if p.RoundingMarginExact != nil {
-			r, rErr := ratFromExact(p.RoundingMarginExact)
-			if rErr != nil {
-				return out, qerror("Q_E_FLOW", fmt.Sprintf("产线 %d 取整余量无效", i))
-			}
-			canonical.RoundingMargin = ratFloat64(r)
-		}
 		canonical.Inputs = flowItemsToDTO(d, inputs)
 		canonical.Outputs = flowItemsToDTO(d, outputs)
 		canonical.TargetItemIDs = append([]int{}, p.TargetItemIDs...)

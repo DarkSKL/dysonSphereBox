@@ -4,16 +4,17 @@ package build
 // 使用：编码前共同出口；边界：早期局部检查和物流端口存在都不能替代最终逐机证明，不改动被审计布局。
 
 import (
-	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
 	"context"
 	"fmt"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
 )
 
 // checkFinalMachineIntegrity 职责：按可信产线核对最终机器并重建每个存活物料带、臂和堆叠的能力；使用：cargo重绑后；边界：元数据丢失、重复归属、缺臂或断带均硬失败。
 func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, dataset *quant.Dataset) error {
 	alive := map[*placed]bool{}
-	actual := make([]int, len(req.Plan.Productions))
+	actual := make([]int, len(req.productions))
 	incoming := map[*placed][]*placed{}
 	for _, entity := range b.all {
 		alive[entity] = true
@@ -26,18 +27,18 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 		if entity.owner < 0 || entity.owner >= len(actual) {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "最终生产机器缺少可信产线归属"}
 		}
-		production := req.Plan.Productions[entity.owner]
+		production := req.productions[entity.owner]
 		if int(entity.record.ItemID) != production.MachineID || int(entity.record.RecipeID) != production.RecipeID {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "最终机器原型或配方与可信计划不符"}
 		}
 		actual[entity.owner]++
 	}
 	for owner, count := range actual {
-		if count != req.Plan.Productions[owner].MachineCount {
-			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: fmt.Sprintf("产线%d最终机器数量%d与计划%d不符", owner, count, req.Plan.Productions[owner].MachineCount)}
+		if count != req.productions[owner].MachineCount {
+			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: fmt.Sprintf("产线%d最终机器数量%d与计划%d不符", owner, count, req.productions[owner].MachineCount)}
 		}
 	}
-	if _, err := b.checkMachineDirectRoutes(req.Plan.Productions); err != nil {
+	if _, err := b.checkMachineDirectRoutes(req.productions); err != nil {
 		return err
 	}
 	directPorts, err := b.productionDirectLinePorts(alive)
@@ -55,11 +56,11 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "最终产线缺少实际机器登记"}
 		}
 		owner := registered.machines[0].owner
-		if owner < 0 || owner >= len(req.Plan.Productions) {
+		if owner < 0 || owner >= len(req.productions) {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "最终产线登记与计划不匹配"}
 		}
 		view := *registered
-		view.info = req.Plan.Productions[owner]
+		view.info = req.productions[owner]
 		recipe, err := datasetRecipeForProduction(dataset, view.info)
 		if err != nil {
 			return err

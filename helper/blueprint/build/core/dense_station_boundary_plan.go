@@ -6,11 +6,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationBoundaryPlan 职责：保存对外角色的最少塔分配及两个不同下界；使用：构造与结果说明；边界：物料理论下界不把当前独立lane数量当成不可降低的全局下界。
@@ -25,21 +25,21 @@ type denseStationBoundaryPlan struct {
 }
 
 // planDenseStationBoundaries 职责：在真实库存槽与十二口内搜索外部角色的最少塔数；使用：黑盒边界；边界：搜索有明确预算，未证明最优时保留实际可行分配并如实报告。
-func planDenseStationBoundaries(ctx context.Context, routes []*transportRoute, inventory stationInventory, capacity float64) (*denseStationBoundaryPlan, error) {
+func planDenseStationBoundaries(ctx context.Context, routes []*transportRoute, inventory stationInventory, capacity materialRate) (*denseStationBoundaryPlan, error) {
 	if ctx.Err() != nil {
 		return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "黑盒最少塔规划已取消"}
 	}
-	if inventory.slots <= 0 || !finitePositive(capacity) {
+	if inventory.slots <= 0 || !exact.IsPositive(capacity) {
 		return nil, &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: "黑盒塔缺少有效库存槽或带容量"}
 	}
 	plan := &denseStationBoundaryPlan{}
 	roles := []stationItem{}
-	roleRates, rolePorts := map[stationItem]float64{}, map[stationItem]int{}
+	roleRates, rolePorts := map[stationItem]materialRate{}, map[stationItem]int{}
 	for index, route := range routes {
 		if index%64 == 0 && ctx.Err() != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "黑盒对外角色规划已取消"}
 		}
-		if route == nil || route.edge.ItemID <= 0 || !finitePositive(route.rate) || route.rate > capacity+1e-6 {
+		if route == nil || route.edge.ItemID <= 0 || !exact.IsPositive(route.rate) || exact.Cmp(route.rate, capacity) > 0 {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "黑盒规范路线缺少真实单带份额"}
 		}
 		if route.from != nil && route.to != nil {
@@ -55,7 +55,7 @@ func planDenseStationBoundaries(ctx context.Context, routes []*transportRoute, i
 		role := stationItem{id: route.edge.ItemID, provide: output}
 		plan.routes = append(plan.routes, route)
 		roles = append(roles, role)
-		roleRates[role] += route.rate
+		roleRates[role] = exact.Add(roleRates[role], route.rate)
 		rolePorts[role]++
 	}
 	if len(plan.routes) == 0 {
@@ -63,7 +63,7 @@ func planDenseStationBoundaries(ctx context.Context, routes []*transportRoute, i
 	}
 	plan.roleCount = len(rolePorts)
 	for _, rate := range roleRates {
-		plan.minimumPorts += max(1, int(math.Ceil((rate-1e-8)/capacity)))
+		plan.minimumPorts += max(1, rateCeilCount(exact.MustQuo(rate, capacity)))
 	}
 	// 任一塔最多容纳 slots-1 种非翘曲器业务；原有翘曲器供需可以复用预留槽。
 	businessKinds := plan.roleCount

@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // refineryFactoryKind 是保留独立预算及回退的显式整厂候选。
@@ -22,7 +23,7 @@ type refineryFactoryKey struct{}
 func refineryFactoryEligible(input *PreparedInput) bool {
 	req := input.request
 	if !stationGroundModuleZone(input) || req.Setting.EnableIntermediateBuffer ||
-		req.Setting.EnableFlowMonitor || req.Setting.UseMixed || len(req.Plan.Productions) < 2 {
+		req.Setting.EnableFlowMonitor || req.Setting.UseMixed || len(req.productions) < 2 {
 		return false
 	}
 	nodes := map[string]int{}
@@ -37,7 +38,7 @@ func refineryFactoryEligible(input *PreparedInput) bool {
 		if edge.FlowKind != "internal" || !a || !c {
 			continue
 		}
-		left, right := req.Plan.Productions[from], req.Plan.Productions[to]
+		left, right := req.productions[from], req.productions[to]
 		lr, err := datasetRecipeForProduction(input.dataset, left)
 		if err != nil {
 			return false
@@ -48,7 +49,7 @@ func refineryFactoryEligible(input *PreparedInput) bool {
 		}
 		if _, ok := refineryPairMaterials(&transportRow{owner: from, info: left, recipe: lr},
 			&transportRow{owner: to, info: right, recipe: rr}, edge.ItemID); ok &&
-			math.Abs(edge.RatePerMinute-productionItemRate(left.Outputs, edge.ItemID)) <= 1e-6 {
+			exact.Equal(edgeAmount(edge), left.netOutputs[edge.ItemID]) {
 			isolated := true
 			for _, other := range input.graph.Edges {
 				if other.ID != edge.ID && other.ItemID == edge.ItemID &&

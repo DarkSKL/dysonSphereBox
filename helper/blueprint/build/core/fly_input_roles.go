@@ -6,19 +6,20 @@ package build
 import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // flyPortRate 职责：给真实配送端点分配其角色的计划份额；使用：同物品配方/供剂两个入口；边界：输出仍沿用净出货逻辑，自产供剂另由真实回流处理。
-func flyPortRate(p quant.Production, r quant.Recipe, port flyIndependentPort, count int) (float64, error) {
+func flyPortRate(p productionLine, r quant.Recipe, port flyIndependentPort, count int) (materialRate, error) {
 	if !port.input {
 		return flyLineRate(p, port.item, false, count), nil
 	}
 	if p.MachineCount <= 0 || count < 1 || count > p.MachineCount {
-		return 0, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "配送用途份额缺少可信机器数量"}
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "配送用途份额缺少可信机器数量"}
 	}
 	total, err := productionRoleInputRate(p, r, port.item, port.role)
 	if err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
-	return total * float64(count) / float64(p.MachineCount), nil
+	return exact.MustQuo(exact.Mul(total, exact.Int(int64(count))), exact.Int(int64(p.MachineCount))), nil
 }

@@ -101,7 +101,7 @@ func (e *ruleEnvironment) execute(kind RuleKind) error {
 	case RuleMachines:
 		b := e.entityView()
 		if b.policy.stripCasimir {
-			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request.Plan)
+			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request)
 			if err != nil {
 				return err
 			}

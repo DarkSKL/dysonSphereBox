@@ -9,17 +9,18 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // prepareDenseFlyBoundaryUnits 职责：按物料、用途及实际箱臂容量装配边界设施；使用：directBoundaryUnits回调；边界：不删除规范边，输入多去向用真实过滤臂，输出多来源用真实有向合流。
 func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transportRow) ([]denseSpatialUnit, error) {
-	if b.denseFlyBlackbox == nil || !finitePositive(b.directBoundaryLaneLimit) {
+	if b.denseFlyBlackbox == nil || !exact.IsPositive(b.directBoundaryLaneLimit) {
 		return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: "配送黑盒缺少真实边界容量规划"}
 	}
 	type boundaryGroup struct {
 		item   int
 		input  bool
-		rate   float64
+		rate   materialRate
 		routes []*transportRoute
 	}
 	groups := []*boundaryGroup{}
@@ -30,13 +31,13 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 		if route.from == nil && route.to == nil {
 			return nil, transportAllocationError(route.edge, route.rate, "配送黑盒暂不接受无生产机器的原料直接交付")
 		}
-		if route.rate > b.directBoundaryLaneLimit+1e-6 {
+		if exact.Cmp(route.rate, b.directBoundaryLaneLimit) > 0 {
 			return nil, transportAllocationError(route.edge, route.rate, "边界份额超过所选箱臂与单带共同能力")
 		}
 		input := route.from == nil
 		var chosen *boundaryGroup
 		for _, group := range groups {
-			if group.item == route.edge.ItemID && group.input == input && group.rate+route.rate <= b.directBoundaryLaneLimit+1e-6 {
+			if group.item == route.edge.ItemID && group.input == input && exact.Cmp(exact.Add(group.rate, route.rate), b.directBoundaryLaneLimit) <= 0 {
 				chosen = group
 				break
 			}
@@ -45,7 +46,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 			chosen = &boundaryGroup{item: route.edge.ItemID, input: input}
 			groups = append(groups, chosen)
 		}
-		chosen.rate += route.rate
+		chosen.rate = exact.Add(chosen.rate, route.rate)
 		chosen.routes = append(chosen.routes, route)
 	}
 	sort.SliceStable(groups, func(i, j int) bool {
@@ -116,14 +117,14 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 			ports = append(ports, denseStreetPort{item: group.item, input: !group.input, head: head, inner: middle})
 			if group.input && b.setting.EnableFlowMonitor {
 				// 所有箱臂先汇入tail[0]，随后两个地面节点构成真实监测宿主，不能在箱库存上虚标监测。
-				tail[0].record.Parameters = []int32{int32(group.item), int32(math.Ceil(group.rate))}
+				tail[0].record.Parameters = []int32{int32(group.item), beltRateLabel(group.rate)}
 				b.makeDenseFlyBoundaryMonitor(middle)
 			}
 		}
 		for _, route := range group.routes {
 			route.boundary = endpoint.delivery
 			if group.input && route.start != nil {
-				route.start.record.Parameters = []int32{int32(group.item), int32(math.Ceil(route.rate))}
+				route.start.record.Parameters = []int32{int32(group.item), beltRateLabel(route.rate)}
 			}
 		}
 		facility.entities = b.all[begin:]
@@ -143,7 +144,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 }
 
 // makeDenseFlyOppositeFacility 职责：用同一箱体对侧的真实3/4/5槽建立第二条独立带；使用：同物料双面端口；边界：仅在同方向库存上复用箱体与配送器，不保留临时箱实体或相同槽重复臂。
-func (b *builder) makeDenseFlyOppositeFacility(store *denseFlyBoundaryStore, rate float64) (*flyTransportEndpoint, []*placed, error) {
+func (b *builder) makeDenseFlyOppositeFacility(store *denseFlyBoundaryStore, rate materialRate) (*flyTransportEndpoint, []*placed, error) {
 	begin := len(b.all)
 	endpoint, tail, entities, err := b.makeDenseFlyFacility(flyIndependentPort{item: store.item, input: store.input}, rate)
 	if err != nil {
@@ -188,7 +189,7 @@ func (b *builder) attachDenseFlyBoundaryBranches(facility *denseFlyBoundaryFacil
 			side = -side
 		}
 		branch := []*placed{}
-		count := max(1, int(math.Ceil((route.rate-1e-8)/capacity)))
+		count := max(1, rateCeilCount(exact.MustQuo(route.rate, capacity)))
 		for j := 0; j < count; j++ {
 			next := b.make(2000+b.setting.BeltLv, main.a.x+direction, main.a.y, main.a.z)
 			connect(main, next)
@@ -215,7 +216,7 @@ func (b *builder) attachDenseFlyBoundaryBranches(facility *denseFlyBoundaryFacil
 			connect(monitorHost, final)
 			branch = append(branch, monitorHost, final)
 			facility.monitorHeads[route] = exit
-			exit.record.Parameters = []int32{int32(endpoint.item), int32(math.Ceil(route.rate))}
+			exit.record.Parameters = []int32{int32(endpoint.item), beltRateLabel(route.rate)}
 			b.makeDenseFlyBoundaryMonitor(monitorHost)
 			exit = final
 		}

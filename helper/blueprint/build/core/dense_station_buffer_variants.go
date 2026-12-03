@@ -30,7 +30,7 @@ func (b *builder) bufferStationExportCanMerge(req Request) bool {
 			return true
 		}
 		index, exists := production[edge.SourceNodeID]
-		if !exists || index < 0 || index >= len(req.Plan.Productions) || req.Plan.Productions[index].MachineCount != 1 {
+		if !exists || index < 0 || index >= len(req.productions) || req.productions[index].MachineCount != 1 {
 			return true
 		}
 	}
@@ -39,7 +39,7 @@ func (b *builder) bufferStationExportCanMerge(req Request) bool {
 
 // stationSingleOutputRow 职责：证明单台独立生产者不需要出货分流或输入分流器；使用：移除无缓存时的产物与双侧过滤修饰；边界：内部边、未知节点和多出口一律保留，不从目标数量推断拓扑。
 func (b *builder) stationSingleOutputRow(req Request) bool {
-	if b.flowGraph == nil || len(req.Plan.Productions) != 1 || req.Plan.Productions[0].MachineCount != 1 {
+	if b.flowGraph == nil || len(req.productions) != 1 || req.productions[0].MachineCount != 1 {
 		return false
 	}
 	production := ""

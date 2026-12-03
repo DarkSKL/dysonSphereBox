@@ -7,6 +7,7 @@ import (
 
 	buildgeometry "DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 const stripFurnaceRowCount = 9
@@ -38,17 +39,17 @@ func (b *builder) buildStripFurnaceEighteen(ctx context.Context, input *Prepared
 	if production.MachineID != 2302 || production.RecipeID != 65 || production.ProductionMode != 1 ||
 		production.IncreasePoints != 4 || productionSprayItem(production) != 1143 ||
 		stage.recipe.Items[0] != 1004 || stage.recipe.Results[0] != 1106 ||
-		math.Abs(stage.raw-2160) > 1e-6 || math.Abs(stage.outputs[0]-1080) > 1e-6 || math.Abs(stage.dose-36) > 1e-6 {
+		!exact.Equal(stage.raw, exact.Int(2160)) || !exact.Equal(stage.outputs[0], exact.Int(1080)) || !exact.Equal(stage.dose, exact.Int(36)) {
 		return stripUnit{}, stripSourceError("机型、配方、喷涂或两组配置毛流不符")
 	}
 	stage.count /= 2
-	stage.raw /= 2
-	stage.outputs[0] /= 2
-	capacity, err := transport.BeltCapacityPerMinute(b.setting.BeltLv)
+	stage.raw = exact.MustQuo(stage.raw, exact.Int(2))
+	stage.outputs[0] = exact.MustQuo(stage.outputs[0], exact.Int(2))
+	capacity, err := transport.BeltCapacityRat(b.setting.BeltLv)
 	if err != nil {
 		return stripUnit{}, err
 	}
-	if max(stage.raw, stage.outputs[0], stage.dose) > capacity {
+	if exact.Cmp(exact.Max(exact.Max(stage.raw, stage.outputs[0]), stage.dose), capacity) > 0 {
 		return stripUnit{}, stripSourceError("独立物料口超过单件地面带能力")
 	}
 	prototypes, err := b.machineDirectPrototypes([]int{production.MachineID, 2313})
@@ -220,7 +221,7 @@ func (b *builder) buildStripFurnaceRows(ctx context.Context, stage stripSourceSt
 		}
 	}
 	for _, p := range unit.ports {
-		p.tip.record.Parameters = []int32{int32(p.item), int32(math.Ceil(p.rate))}
+		p.tip.record.Parameters = []int32{int32(p.item), beltRateLabel(p.rate)}
 	}
 	lo, _ := bounds(local.all)
 	shift(local.all, -lo.x, -lo.y, 0)

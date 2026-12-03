@@ -4,11 +4,12 @@ package build
 // 依据 ProductLineBuildInfo 与 data/config 的算法和数值事实独立实现。
 
 import (
+	"math"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
-	"math"
 )
 
 // geometry 职责：定义机器槽位几何；使用：每行装配；边界：对应模型固定方向。
@@ -38,7 +39,7 @@ type geometry struct {
 // line 职责：保留一条产线的入口/机器引用；使用：配送和总线装配；边界：归属由 builder 登记。
 type line struct {
 	// packedInput 专指本行入口处由实体集装机与合流器认证的物料。
-	packedInput int
+	packedInput      int
 	colliderCorridor bool
 	// sprayStreetShared 记录两个实际取料方向共用一个同料喷涂宿主，冻结后仍须复查支配关系。
 	sprayStreetShared bool
@@ -67,7 +68,7 @@ type line struct {
 	// recipe 职责：原始配方；使用：配送槽位；边界：只读副本。
 	recipe quant.Recipe
 	// info 职责：来源产线；使用：量化对应；边界：不改机器数。
-	info quant.Production
+	info productionLine
 }
 
 // extraSpace 职责：读取分类附加间距；使用：机器行；边界：固定格整数。
@@ -109,7 +110,7 @@ func (s Setting) maxCount(typ int) int {
 }
 
 // buildLine 职责：装配基础机器行与逐产物独立输出；使用：所有生成策略；边界：通用两侧六槽，七物料研究站使用独立西侧槽，容量无解不伪造拓扑。
-func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
+func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
 	if err := b.checkGeneration("机器行装配"); err != nil {
 		return nil, err
 	}
@@ -188,11 +189,13 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
 		}
 	}
-	foundationPorts, useFoundationPorts := b.foundationTapAssemblerPorts(p,r)
-    if usesFoundryCore(b.generationCtx) {
-        if corePorts,ok:=b.compactFoundryCorePorts(p,r);ok {foundationPorts,useFoundationPorts=corePorts,true}
-    }
-    if !useFoundationPorts && !b.foundrySingleFurnaceRow(p,r,count) && b.policy.usesGroundRows() && !b.policy.separateBelts && !b.policy.lineAssembly.branchSingleRow && count >= 4 {
+	foundationPorts, useFoundationPorts := b.foundationTapAssemblerPorts(p, r)
+	if usesFoundryCore(b.generationCtx) {
+		if corePorts, ok := b.compactFoundryCorePorts(p, r); ok {
+			foundationPorts, useFoundationPorts = corePorts, true
+		}
+	}
+	if !useFoundationPorts && !b.foundrySingleFurnaceRow(p, r, count) && b.policy.usesGroundRows() && !b.policy.separateBelts && !b.policy.lineAssembly.branchSingleRow && count >= 4 {
 		casimir := false
 		if b.generationCtx != nil {
 			_, casimir = b.generationCtx.Value(casimirTracksKey{}).(casimirTracksPlan)
@@ -207,9 +210,9 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 		}
 		if tracks, ok := planStandardSharedInputs(p, r, b.setting, permitSpray, permitTwoCoaters); ok {
 			if usesFoundryCore(b.generationCtx) && tracks.sprayPrefix > 0 {
-                tracks.sprayPrefix=2
-            }
-            l, err := b.buildStandardSharedTracks(p, r, count, conf, tracks)
+				tracks.sprayPrefix = 2
+			}
+			l, err := b.buildStandardSharedTracks(p, r, count, conf, tracks)
 			if err != nil {
 				return nil, err
 			}
@@ -218,7 +221,9 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	}
 	l := &line{recipe: r, info: p}
 	ports := foundationPorts
-    if !useFoundationPorts {ports=planMachineInserters(p,r,b.setting,count)}
+	if !useFoundationPorts {
+		ports = planMachineInserters(p, r, b.setting, count)
+	}
 	if labSevenPorts(p, r) && count > ports.layers {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "七物料研究站单元必须按实际堆叠能力拆列"}
 	}
@@ -442,12 +447,16 @@ func (b *builder) finishMachineTracks(l *line, conf geometry, mode, lineIndex in
 	}
 	p, r := l.info, l.recipe
 	core := usesFoundryCore(b.generationCtx)
-    if core {b.trimFoundryTrackTails(l,start)}
-    if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
-        coatX := 2.
-        if core {coatX=1}
-        for _, row := range l.inputs {
-            c := b.make(2313, coatX, row[0].a.y, 0)
+	if core {
+		b.trimFoundryTrackTails(l, start)
+	}
+	if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
+		coatX := 2.
+		if core {
+			coatX = 1
+		}
+		for _, row := range l.inputs {
+			c := b.make(2313, coatX, row[0].a.y, 0)
 			c.record.OutputToSlot = 14
 			c.record.InputFromSlot = 15
 			c.record.OutputFromSlot = 15
@@ -477,7 +486,7 @@ func (b *builder) finishMachineTracks(l *line, conf geometry, mode, lineIndex in
 }
 
 // finishLocalLine 职责：为已装配机器单元补齐设施、供电与容量证据；使用：普通和参考密铺共同出口；边界：不重新排列机器或改写参考臂姿态。
-func (b *builder) finishLocalLine(l *line, conf geometry, p quant.Production, mode, lineIndex int, last bool, start int) (*line, error) {
+func (b *builder) finishLocalLine(l *line, conf geometry, p productionLine, mode, lineIndex int, last bool, start int) (*line, error) {
 	if b.policy != nil && b.policy.density == densityDense && b.generationCtx != nil {
 		root, _ := b.generationCtx.Value(densityPolarRootKey{}).(bool)
 		precise, _ := b.generationCtx.Value(densityPrototypeFootprintKey{}).(bool)

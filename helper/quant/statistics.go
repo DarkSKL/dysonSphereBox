@@ -5,6 +5,7 @@ package quant
 import (
 	"DysonSphereBox/helper/factory/statistics"
 	"DysonSphereBox/helper/factory/statistics/facts"
+	"DysonSphereBox/utils/exact"
 	"fmt"
 	"math/big"
 	"sort"
@@ -41,18 +42,23 @@ func (p *exactStatPower) add(other exactStatPower) {
 	p.missingCount += other.missingCount
 }
 
-// toDTO 职责：把精确功率汇总投影为 statistics.Power DTO；使用：BuildStatistics 收尾；边界：存在缺失或未知设备时 ExpectedMW 置 nil。
+// toDTO 职责：把精确功率汇总投影为同时携带无损 Rational 与兼容浮点的 statistics.Power DTO；使用：BuildStatistics 收尾；边界：存在缺失或未知设备时 ExpectedMW 与 ExpectedMWExact 均置 nil。
 func (p exactStatPower) toDTO() statistics.Power {
 	out := statistics.Power{
-		IdleMW:           ratFloat64(p.idleMW),
-		BaseWorkMW:       ratFloat64(p.baseWorkMW),
-		ConfiguredWorkMW: ratFloat64(p.configuredWorkMW),
-		KnownExpectedMW:  ratFloat64(p.knownExpectedMW),
-		UnknownCount:     p.unknownCount,
-		MissingCount:     p.missingCount,
+		IdleMW:                ratFloat64(p.idleMW),
+		IdleMWExact:           exact.FromRat(p.idleMW),
+		BaseWorkMW:            ratFloat64(p.baseWorkMW),
+		BaseWorkMWExact:       exact.FromRat(p.baseWorkMW),
+		ConfiguredWorkMW:      ratFloat64(p.configuredWorkMW),
+		ConfiguredWorkMWExact: exact.FromRat(p.configuredWorkMW),
+		KnownExpectedMW:       ratFloat64(p.knownExpectedMW),
+		KnownExpectedMWExact:  exact.FromRat(p.knownExpectedMW),
+		UnknownCount:          p.unknownCount,
+		MissingCount:          p.missingCount,
 	}
 	if p.unknownCount == 0 && p.missingCount == 0 {
 		out.ExpectedMW = statistics.Number(ratFloat64(p.knownExpectedMW))
+		out.ExpectedMWExact = exact.FromRat(p.knownExpectedMW)
 	}
 	return out
 }
@@ -209,7 +215,7 @@ func BuildStatistics(plan Result) (*statistics.Report, error) {
 		sort.Ints(ids)
 		out := make([]statistics.Rate, 0, len(ids))
 		for _, id := range ids {
-			out = append(out, statistics.Rate{ItemID: id, Name: d.ByID[id].Name, RatePerMinute: ratFloat64(m[id])})
+			out = append(out, statistics.NewRate(id, d.ByID[id].Name, m[id]))
 		}
 		return out
 	}
@@ -326,25 +332,35 @@ func BuildStatistics(plan Result) (*statistics.Report, error) {
 
 		item := d.ByID[p.MachineID]
 		report.Lines = append(report.Lines, statistics.Line{
-			ProductionIndex:   index,
-			RecipeID:          p.RecipeID,
-			MachineID:         p.MachineID,
-			MachineName:       item.Name,
-			Count:             p.MachineCount,
-			ExactCount:        ratFloat64(exactCountRat),
-			Utilization:       ratFloat64(loadRat),
-			ProliferatorMode:  p.ProliferatorMode,
-			Points:            p.IncreasePoints,
-			PowerMultiplier:   ratFloat64(powerMultRat),
-			Power:             linePower.toDTO(),
-			Inputs:            toStatRates(lineGrossIn),
-			Outputs:           toStatRates(lineGrossOut),
-			NetInputs:         toStatRates(lineNetIn),
-			NetOutputs:        toStatRates(lineNetOut),
-			ConfiguredInputs:  toStatRates(lineConfigIn),
-			ConfiguredOutputs: toStatRates(lineConfigOut),
-			Thermal:           statistics.Thermal{InputPotentialMW: ratFloat64(lineThermalIn), OutputPotentialMW: ratFloat64(lineThermalOut)},
-			JointProducts:     jointProducts,
+			ProductionIndex:      index,
+			RecipeID:             p.RecipeID,
+			MachineID:            p.MachineID,
+			MachineName:          item.Name,
+			Count:                p.MachineCount,
+			ExactCount:           ratFloat64(exactCountRat),
+			ExactCountExact:      exact.FromRat(exactCountRat),
+			Utilization:          ratFloat64(loadRat),
+			UtilizationExact:     exact.FromRat(loadRat),
+			ProliferatorMode:     p.ProliferatorMode,
+			Points:               p.IncreasePoints,
+			PowerMultiplier:      ratFloat64(powerMultRat),
+			PowerMultiplierExact: exact.FromRat(powerMultRat),
+			Power:                linePower.toDTO(),
+			Inputs:               toStatRates(lineGrossIn),
+			Outputs:              toStatRates(lineGrossOut),
+			NetInputs:            toStatRates(lineNetIn),
+			NetOutputs:           toStatRates(lineNetOut),
+			ConfiguredInputs:     toStatRates(lineConfigIn),
+			ConfiguredOutputs:    toStatRates(lineConfigOut),
+			Thermal: statistics.Thermal{
+				InputPotentialMW:       ratFloat64(lineThermalIn),
+				InputPotentialMWExact:  exact.FromRat(lineThermalIn),
+				OutputPotentialMW:      ratFloat64(lineThermalOut),
+				OutputPotentialMWExact: exact.FromRat(lineThermalOut),
+				RatedGenerationMWExact: exact.FromRat(ratZero()),
+				RatedFuelUseMWExact:    exact.FromRat(ratZero()),
+			},
+			JointProducts: jointProducts,
 		})
 
 		g := groups[p.MachineID]
@@ -402,33 +418,54 @@ func BuildStatistics(plan Result) (*statistics.Report, error) {
 		}
 		importMW, exportMW := ratZero(), ratZero()
 		var heatPtr *float64
+		var heatExact *exact.Rational
 		if m.heatValueMJ != nil {
 			heatPtr = statistics.Number(ratFloat64(m.heatValueMJ))
+			heatExact = exact.FromRat(m.heatValueMJ)
 			importMW = ratQuo(ratMul(m.imported, m.heatValueMJ), ratInt(60))
 			exportMW = ratQuo(ratMul(ratAdd(m.target, m.surplus), m.heatValueMJ), ratInt(60))
 		}
 		totalThermalIn = ratAdd(totalThermalIn, importMW)
 		totalThermalOut = ratAdd(totalThermalOut, exportMW)
 		report.Materials = append(report.Materials, statistics.Material{
-			ItemID:            m.itemID,
-			Name:              m.name,
-			Imported:          ratFloat64(m.imported),
-			Produced:          ratFloat64(m.produced),
-			Consumed:          ratFloat64(m.consumed),
-			Target:            ratFloat64(m.target),
-			Surplus:           ratFloat64(m.surplus),
-			GrossInput:        ratFloat64(m.grossInput),
-			GrossOutput:       ratFloat64(m.grossOutput),
-			LocalRecycle:      ratFloat64(m.localRecycle),
-			BalanceResidual:   ratFloat64(residual),
-			HeatValueMJ:       heatPtr,
-			ImportPotentialMW: ratFloat64(importMW),
-			ExportPotentialMW: ratFloat64(exportMW),
-			JointProduct:      m.jointProduct,
-			HasSurplus:        hasSurplus,
+			ItemID:                 m.itemID,
+			Name:                   m.name,
+			Imported:               ratFloat64(m.imported),
+			ImportedExact:          exact.FromRat(m.imported),
+			Produced:               ratFloat64(m.produced),
+			ProducedExact:          exact.FromRat(m.produced),
+			Consumed:               ratFloat64(m.consumed),
+			ConsumedExact:          exact.FromRat(m.consumed),
+			Target:                 ratFloat64(m.target),
+			TargetExact:            exact.FromRat(m.target),
+			Surplus:                ratFloat64(m.surplus),
+			SurplusExact:           exact.FromRat(m.surplus),
+			GrossInput:             ratFloat64(m.grossInput),
+			GrossInputExact:        exact.FromRat(m.grossInput),
+			GrossOutput:            ratFloat64(m.grossOutput),
+			GrossOutputExact:       exact.FromRat(m.grossOutput),
+			LocalRecycle:           ratFloat64(m.localRecycle),
+			LocalRecycleExact:      exact.FromRat(m.localRecycle),
+			BalanceResidual:        ratFloat64(residual),
+			BalanceResidualExact:   exact.FromRat(residual),
+			HeatValueMJ:            heatPtr,
+			HeatValueMJExact:       heatExact,
+			ImportPotentialMW:      ratFloat64(importMW),
+			ImportPotentialMWExact: exact.FromRat(importMW),
+			ExportPotentialMW:      ratFloat64(exportMW),
+			ExportPotentialMWExact: exact.FromRat(exportMW),
+			JointProduct:           m.jointProduct,
+			HasSurplus:             hasSurplus,
 		})
 	}
-	report.Thermal = statistics.Thermal{InputPotentialMW: ratFloat64(totalThermalIn), OutputPotentialMW: ratFloat64(totalThermalOut)}
+	report.Thermal = statistics.Thermal{
+		InputPotentialMW:       ratFloat64(totalThermalIn),
+		InputPotentialMWExact:  exact.FromRat(totalThermalIn),
+		OutputPotentialMW:      ratFloat64(totalThermalOut),
+		OutputPotentialMWExact: exact.FromRat(totalThermalOut),
+		RatedGenerationMWExact: exact.FromRat(ratZero()),
+		RatedFuelUseMWExact:    exact.FromRat(ratZero()),
+	}
 
 	groupIDs := make([]int, 0, len(groups))
 	for id := range groups {
@@ -444,12 +481,20 @@ func BuildStatistics(plan Result) (*statistics.Report, error) {
 			Category:          statistics.Category(g.itemID),
 			Count:             g.count,
 			Utilization:       statistics.Number(ratFloat64(avgUtil)),
+			UtilizationExact:  exact.FromRat(avgUtil),
 			Power:             g.power.toDTO(),
 			Inputs:            toStatRates(g.inputs),
 			Outputs:           toStatRates(g.outputs),
 			ConfiguredInputs:  toStatRates(g.configInputs),
 			ConfiguredOutputs: toStatRates(g.configOutputs),
-			Thermal:           statistics.Thermal{InputPotentialMW: ratFloat64(g.thermalIn), OutputPotentialMW: ratFloat64(g.thermalOut)},
+			Thermal: statistics.Thermal{
+				InputPotentialMW:       ratFloat64(g.thermalIn),
+				InputPotentialMWExact:  exact.FromRat(g.thermalIn),
+				OutputPotentialMW:      ratFloat64(g.thermalOut),
+				OutputPotentialMWExact: exact.FromRat(g.thermalOut),
+				RatedGenerationMWExact: exact.FromRat(ratZero()),
+				RatedFuelUseMWExact:    exact.FromRat(ratZero()),
+			},
 		})
 	}
 	return &report, nil

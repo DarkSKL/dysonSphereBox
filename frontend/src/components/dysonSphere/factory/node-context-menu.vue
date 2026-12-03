@@ -2,7 +2,7 @@
 import {ArrowRight, GitBranch, Lock, PackageOpen, Plus, RefreshCw, Search, Trash2, Unlock, X} from '@lucide/vue'
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import type {DownstreamRecipeOption} from '../../../pages/services/dysonSphere/factory-exact'
+import {exactToInputText, isPositiveExactValue, type DownstreamRecipeOption} from '../../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import ItemIcon from './item-icon.vue'
 
@@ -105,6 +105,14 @@ const menuStyle = computed(() => {
   }
 })
 
+const sourceSupplyArgs = (): {rate: number; rateExact?: string} => {
+  const exactText = isPositiveExactValue(props.node.expectedExact, props.node.expectedRate)
+    ? exactToInputText(props.node.expectedExact)
+    : undefined
+  const rate = exactText ? props.node.expectedRate : (props.node.expectedRate > 0 ? props.node.expectedRate : 60)
+  return {rate, rateExact: exactText}
+}
+
 const applyRecipe = (option: DownstreamRecipeOption): void => {
   const itemId = activeItemId.value
   if (extendMode.value === 'continue') {
@@ -118,7 +126,8 @@ const applyRecipe = (option: DownstreamRecipeOption): void => {
   } else {
     const role = props.node.kind === 'leftover' ? (option.isSelfLoop ? 'cycle' : 'consume') : option.suggestedRole
     if (props.node.kind === 'source' && !props.node.isSeedInput && !props.node.fixedSupply) {
-      props.w.setFixedSupply(itemId, props.node.expectedRate || 60, 'exact')
+      const supply = sourceSupplyArgs()
+      props.w.setFixedSupply(itemId, supply.rate, 'exact', supply.rateExact)
     }
     props.w.extendForwardConsume(itemId, option, role)
   }
@@ -202,21 +211,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
       <template v-else-if="node.kind === 'production' && node.production">
         <button v-if="!node.pinnedRecipe" type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.pinRecipe(node.production!.recipeId, node.production!.mainItemId, node.production!.machineCount))"><Lock :size="13" />锁定当前台数（{{ node.production.machineCount }} 台）</button>
         <button v-else type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.unpinRecipe(node.production!.recipeId))"><Unlock :size="13" />取消台数锁定</button>
-        <button type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.addTargetItem(node.itemId, Number(node.expectedRate.toFixed(4))))"><GitBranch :size="13" />将 {{ node.title }} 设为交付目标</button>
+        <button type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.addTargetItem(node.itemId, node.expectedRate, exactToInputText(node.expectedExact)))"><GitBranch :size="13" />将 {{ node.title }} 设为交付目标</button>
         <button v-if="node.isExtension" type="button" role="menuitem" class="ctx-action is-danger" @click="runAction(() => w.removeExtension(node.production!.recipeId))"><Trash2 :size="13" />移除此扩展产线</button>
         <button v-else type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.toggleExternal(node.itemId, true))"><PackageOpen :size="13" />改为外部供应</button>
       </template>
 
       <template v-else-if="node.kind === 'source'">
-        <button v-if="!node.isSeedInput && node.fixedSupply?.mode !== 'exact'" type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.setFixedSupply(node.itemId, Number(node.expectedRate.toFixed(4)) || 60, 'exact'))"><Lock :size="13" />锁定为定量原输入（正向吃满）</button>
-        <button v-if="!node.isSeedInput && node.fixedSupply?.mode !== 'cap'" type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.setFixedSupply(node.itemId, Number(node.expectedRate.toFixed(4)) || 60, 'cap'))"><RefreshCw :size="13" />设为限量配额（不足本地补产）</button>
+        <button v-if="!node.isSeedInput && node.fixedSupply?.mode !== 'exact'" type="button" role="menuitem" class="ctx-action" @click="runAction(() => { const s = sourceSupplyArgs(); w.setFixedSupply(node.itemId, s.rate, 'exact', s.rateExact) })"><Lock :size="13" />锁定为定量原输入（正向吃满）</button>
+        <button v-if="!node.isSeedInput && node.fixedSupply?.mode !== 'cap'" type="button" role="menuitem" class="ctx-action" @click="runAction(() => { const s = sourceSupplyArgs(); w.setFixedSupply(node.itemId, s.rate, 'cap', s.rateExact) })"><RefreshCw :size="13" />设为限量配额（不足本地补产）</button>
         <button v-if="!node.isSeedInput && node.fixedSupply" type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.removeFixedSupply(node.itemId))"><Unlock :size="13" />取消供给约束（恢复按需）</button>
         <button v-if="node.isSeedInput" type="button" role="menuitem" class="ctx-action is-danger" @click="runAction(() => w.removeSeedInput(node.itemId))"><Trash2 :size="13" />移除草稿原输入</button>
         <button v-else-if="w.isExternal(node.itemId)" type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.toggleExternal(node.itemId, false))"><RefreshCw :size="13" />改为本地生产</button>
       </template>
 
       <template v-else-if="node.kind === 'leftover'">
-        <button type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.addTargetItem(node.itemId, Number(node.expectedRate.toFixed(4))))"><Plus :size="13" />列为交付目标</button>
+        <button type="button" role="menuitem" class="ctx-action" @click="runAction(() => w.addTargetItem(node.itemId, node.expectedRate, exactToInputText(node.expectedExact)))"><Plus :size="13" />列为交付目标</button>
       </template>
     </footer>
   </div>

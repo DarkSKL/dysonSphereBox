@@ -26,7 +26,9 @@ func (b *builder) mallFurnaceRows(ctx context.Context, input *PreparedInput, pla
 	if refineryMallMode(ctx) {
 		var err error
 		tiles, err = b.refineryMallFanIns(ctx, plan, installed)
-		if err != nil { return nil, nil, err }
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if pair && len(ratios) == 0 {
 		var err error
@@ -43,7 +45,7 @@ func (b *builder) mallFurnaceRows(ctx context.Context, input *PreparedInput, pla
 	}
 	for _, owner := range b.flowGraph.ProductionOrder {
 		ids := slices.DeleteFunc(byOwner[owner], func(i int) bool { return installed[i] || reserved[i] })
-		production := input.request.Plan.Productions[owner]
+		production := input.request.productions[owner]
 		if production.MachineType != 1 || len(ids) < minimum {
 			continue
 		}
@@ -55,7 +57,7 @@ func (b *builder) mallFurnaceRows(ctx context.Context, input *PreparedInput, pla
 		if !ok {
 			continue
 		}
-		counts, err := lineCountsWithinRows(production, recipe, b.setting, input.dataset.ByID[production.MachineID].Speed, false, 2*b.setting.productionRowLimit(production.MachineType))
+		counts, err := lineCountsWithinRows(production, recipe, b.setting, false, 2*b.setting.productionRowLimit(production.MachineType))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -95,7 +97,7 @@ func (b *builder) mallFurnaceRows(ctx context.Context, input *PreparedInput, pla
 }
 
 // buildMallFurnaceRow 以共同机排算法装配真实槽位，并分别登记每台炉的臂和该料完整有向带的出口、入口。
-func (b *builder) buildMallFurnaceRow(ctx context.Context, plan periodicPlan, ids []int, p quant.Production, r quant.Recipe, geometry standardTrackPlan) (mallTile, error) {
+func (b *builder) buildMallFurnaceRow(ctx context.Context, plan periodicPlan, ids []int, p productionLine, r quant.Recipe, geometry standardTrackPlan) (mallTile, error) {
 	work := *b
 	policy := *b.policy
 	policy.groundRowGeometry = true
@@ -127,7 +129,9 @@ func (b *builder) buildMallFurnaceRow(ctx context.Context, plan periodicPlan, id
 		machine.layoutFootprint = local.facts.prototypes[position].footprint
 		if refineryMallMode(ctx) {
 			machine.densityPattern = "single-row"
-			if position < len(ids)/2*2 { machine.densityPattern = "paired-rows" }
+			if position < len(ids)/2*2 {
+				machine.densityPattern = "paired-rows"
+			}
 		}
 		tile.lines = append(tile.lines, row.line)
 		ports := &furnacePorts{row: &row}

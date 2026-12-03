@@ -4,8 +4,11 @@ package build
 // 使用：独立规则工具；边界：没有实体写入口，不重跑整条终检，前置图身份用最终数组下标表达。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"fmt"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // ruleLogisticsState 职责：保存上一物流规则的只读必要输出；使用：下一个明确依赖；边界：不保存Builder、实体指针或可写别名。
@@ -14,8 +17,8 @@ type ruleLogisticsState struct {
 	summary  *LogisticsSummary
 	warnings []string
 	// rates/totals 职责：保存逐最终实体毛负载和规范边净份额；使用：回流、容量及守恒；边界：不把毛流与净流抵消。
-	rates  map[int]float64
-	totals map[string]float64
+	rates  map[int]materialRate
+	totals map[string]materialRate
 	// deliveryChecked/deliveryEdges 职责：保留已独立检查的共享交付边；使用：生产树后续检查；边界：不是无来源的通过布尔值，绑定同内容证明及真实边索引。
 	deliveryChecked bool
 	deliveryEdges   map[[2]int]bool
@@ -26,7 +29,7 @@ func cloneRuleLogisticsState(c *finalizationCloner, source *ruleLogisticsState) 
 	if source == nil {
 		return nil
 	}
-	return &ruleLogisticsState{summary: copyFinalizationPointer(c, source.summary, c.buildLogisticsSummary), warnings: copyFinalizationSlice(c, source.warnings, c.copyString), rates: copyFinalizationMap(c, source.rates, func(v int) int { return v }, func(v float64) float64 { return v }), totals: copyFinalizationMap(c, source.totals, c.copyString, func(v float64) float64 { return v }), deliveryChecked: source.deliveryChecked, deliveryEdges: copyFinalizationMap(c, source.deliveryEdges, func(v [2]int) [2]int { return v }, func(v bool) bool { return v })}
+	return &ruleLogisticsState{summary: copyFinalizationPointer(c, source.summary, c.buildLogisticsSummary), warnings: copyFinalizationSlice(c, source.warnings, c.copyString), rates: copyFinalizationMap(c, source.rates, func(v int) int { return v }, c.cloneRate), totals: copyFinalizationMap(c, source.totals, c.copyString, c.cloneRate), deliveryChecked: source.deliveryChecked, deliveryEdges: copyFinalizationMap(c, source.deliveryEdges, func(v [2]int) [2]int { return v }, func(v bool) bool { return v })}
 }
 
 // executeLogistics 职责：执行一个具名物流规则；使用：固定分派；边界：只消费前置数值和报告，不执行未声明的其它规则。
@@ -39,13 +42,13 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 		return &blueprint.Error{Code: "GEN_E_FLOW", Message: "缺少统一物流规划"}
 	}
 	if e.logistics == nil {
-		e.logistics = &ruleLogisticsState{summary: b.logistics, warnings: append([]string(nil), b.warnings...), rates: map[int]float64{}, totals: map[string]float64{}, deliveryEdges: map[[2]int]bool{}}
+		e.logistics = &ruleLogisticsState{summary: b.logistics, warnings: append([]string(nil), b.warnings...), rates: map[int]materialRate{}, totals: map[string]materialRate{}, deliveryEdges: map[[2]int]bool{}}
 	}
 	indices := map[*placed]int{}
 	for i, p := range b.all {
 		indices[p] = i
 	}
-	rates := map[*placed]float64{}
+	rates := map[*placed]materialRate{}
 	for index, rate := range e.logistics.rates {
 		if index < 0 || index >= len(b.all) {
 			return ruleProofError("负载证明引用未知实体")
@@ -89,12 +92,12 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 		if b.policy.stripCasimir {
 			err = checkReportedLogisticsConservation(b)
 			if err == nil {
-				e.logistics.totals = make(map[string]float64, len(b.flowGraph.Edges))
+				e.logistics.totals = make(map[string]materialRate, len(b.flowGraph.Edges))
 				for _, lane := range b.logistics.Lanes {
-					e.logistics.totals[lane.EdgeID] += lane.RatePerMinute
+					e.logistics.totals[lane.EdgeID] = exact.Add(e.logistics.totals[lane.EdgeID], lane.rate)
 				}
 				for _, load := range b.logistics.PacketBelts {
-					rates[b.all[load.BuildingIndex]] = load.ItemsPerMinute
+					rates[b.all[load.BuildingIndex]] = load.itemsRate
 				}
 			}
 			break
@@ -166,7 +169,7 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	}
 	e.logistics.summary = b.logistics
 	e.logistics.warnings = append([]string(nil), b.warnings...)
-	e.logistics.rates = map[int]float64{}
+	e.logistics.rates = map[int]materialRate{}
 	for entity, rate := range rates {
 		index, exists := indices[entity]
 		if !exists {
@@ -196,7 +199,7 @@ func (e *ruleEnvironment) checkTransportTopology(b *builder) error {
 			return b.reportPackedColliderTransport(e.ctx, e.document.Buildings, e.surface)
 		}
 		if b.policy.stripCasimir {
-			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request.Plan)
+			p, err := proveStripCasimir(e.ctx, e.document.Buildings, e.surface, e.request)
 			if err != nil {
 				return err
 			}
@@ -238,7 +241,7 @@ func (e *ruleEnvironment) checkTransportTopology(b *builder) error {
 		}
 		for i, route := range actual {
 			want := expected[i]
-			if route == nil || route.edge != want.edge || route.rate != want.rate || owner(route.from) != owner(want.from) || owner(route.to) != owner(want.to) || route.start != want.start || route.end != want.end || route.boundary != want.boundary || !sameDenseMaterialNodes(route.path, want.path) {
+			if route == nil || !quant.EqualFlowEdge(route.edge, want.edge) || !exact.Equal(route.rate, want.rate) || owner(route.from) != owner(want.from) || owner(route.to) != owner(want.to) || route.start != want.start || route.end != want.end || route.boundary != want.boundary || !sameDenseMaterialNodes(route.path, want.path) {
 				return transportAllocationError(want.edge, want.rate, "冻结的实际配送路线与规范份额或真实端点不一致")
 			}
 		}

@@ -42,7 +42,7 @@ func (frame referenceProjector) project(point blueprint.Point) vector {
 }
 
 // referenceLowTrackEligible 职责：选择已有真实端口来源的低双层单元；使用：密铺机器装配；边界：其它等级必须再核对建造盒及槽位一致性，不暗改用户设备等级。
-func (b *builder) referenceLowTrackEligible(p quant.Production, r quant.Recipe) bool {
+func (b *builder) referenceLowTrackEligible(p productionLine, r quant.Recipe) bool {
 	if b.generationCtx != nil {
 		if ground, _ := b.generationCtx.Value(denseGroundTracksKey{}).(bool); ground {
 			return false
@@ -88,7 +88,7 @@ func (b *builder) referenceTrack(anchors []float64, y, z, portY, left, right flo
 }
 
 // buildReferenceLowLine 职责：参数化来源双排、同侧进出臂和0.125/0.500低层轨道；使用：四模式共同局部单元；边界：保留设备等级和物料需求，按明确行距/相位生成变体，最终重新绑定货物采样。
-func (b *builder) buildReferenceLowLine(p quant.Production, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
+func (b *builder) buildReferenceLowLine(p productionLine, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
 	template, err := loadReferenceTemplate(denseReferenceSource(p.MachineID))
 	if err != nil {
 		return nil, err

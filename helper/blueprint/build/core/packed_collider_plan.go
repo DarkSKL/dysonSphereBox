@@ -3,10 +3,10 @@ package build
 // 文件职责：按可信配方、整数设备与单件塔口容量决定是否加入实体集装候选。
 
 import (
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 const packedColliderKind = "production-stations-packed-collider"
@@ -29,7 +29,7 @@ const (
 )
 
 type packedColliderPlan struct {
-	collider, furnace             quant.Production
+	collider, furnace             productionLine
 	colliderRecipe, furnaceRecipe quant.Recipe
 	colliderOwner, furnaceOwner   int
 }
@@ -41,14 +41,14 @@ func planPackedColliders(input *PreparedInput) (packedColliderPlan, bool) {
 	if req.Mode != 4 || !stationGroundModuleZone(input) || (req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot) ||
 		input.policy.separateBelts || s.BeltLv != 3 || s.InserterLv != 4 || s.StationInputPilerLevel > 1 || s.UseMixed ||
 		!s.NeedCoaterNet || s.EnableFlowMonitor || s.EnableIntermediateBuffer || s.RequestStationWarpers ||
-		len(req.Plan.Productions) != 2 || len(req.Plan.Leftovers) != 0 || len(req.Plan.Targets) != 1 ||
+		len(req.productions) != 2 || len(req.Plan.Leftovers) != 0 || len(req.Plan.Targets) != 1 ||
 		req.Plan.Targets[0].ItemID != packedProduct || s.ColliderOtherSpace != 0 {
 		return p, false
 	}
-	for owner, production := range req.Plan.Productions {
+	for owner, production := range req.productions {
 		if production.Capacity == nil || production.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad ||
 			production.IncreasePoints != 4 || production.ProductionMode != 1 ||
-			math.Abs(production.ExactMachineCount-float64(production.MachineCount)) > 1e-6 {
+			!exact.Equal(production.facts.ExactMachineCount, exact.Int(int64(production.MachineCount))) {
 			return p, false
 		}
 		recipe, err := datasetRecipeForProduction(input.dataset, production)
@@ -76,20 +76,20 @@ func planPackedColliders(input *PreparedInput) (packedColliderPlan, bool) {
 	}
 	// 逐把分拣器及启动顺序的原版回归对应这组毛流和相向端口，量化变化须重新验证。
 	for _, v := range []struct {
-		production quant.Production
+		production productionLine
 		item       int
 		output     bool
-		each       float64
+		each       materialRate
 	}{
-		{p.collider, packedHeavy, false, packedDemandPerCollider}, {p.collider, packedContainer, false, 30},
-		{p.collider, packedIron, false, 30}, {p.collider, packedProduct, true, 15}, {p.collider, packedDose, false, 3.5},
-		{p.furnace, packedOre, false, 360}, {p.furnace, packedIron, true, 360}, {p.furnace, packedDose, false, 6},
+		{p.collider, packedHeavy, false, exact.Int(150)}, {p.collider, packedContainer, false, exact.Int(30)},
+		{p.collider, packedIron, false, exact.Int(30)}, {p.collider, packedProduct, true, exact.Int(15)}, {p.collider, packedDose, false, exact.Frac(7, 2)},
+		{p.furnace, packedOre, false, exact.Int(360)}, {p.furnace, packedIron, true, exact.Int(360)}, {p.furnace, packedDose, false, exact.Int(6)},
 	} {
-		rates := v.production.Capacity.GrossInputs
+		rates := v.production.facts.ConfiguredGrossInputs
 		if v.output {
-			rates = v.production.Capacity.GrossOutputs
+			rates = v.production.facts.ConfiguredGrossOutputs
 		}
-		if math.Abs(productionItemRate(rates, v.item)-v.each*float64(v.production.MachineCount)) > 1e-6 {
+		if !exact.Equal(rates[v.item], exact.Mul(v.each, exact.Int(int64(v.production.MachineCount)))) {
 			return p, false
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseShortPairedOutputsKey 职责：显式启用二、三去向行的紧凑双侧过滤；使用：独立密铺候选context；边界：缺省关闭，不改变既有四去向候选或普通布局。
@@ -76,7 +77,7 @@ func (b *builder) attachDensePairedOutputs(row *transportRow, belts []*placed, r
 		direction = -1
 	}
 	capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
-	if !finitePositive(capacity) {
+	if !exact.IsPositive(capacity) {
 		return cursor, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: "双侧过滤缺少所选分拣器已验证能力"}
 	}
 	armCount := 0
@@ -85,7 +86,7 @@ func (b *builder) attachDensePairedOutputs(row *transportRow, belts []*placed, r
 		if index%2 == 1 {
 			side = -side
 		}
-		count := max(1, int(math.Ceil((route.rate-1e-8)/capacity)))
+		count := max(1, rateCeilCount(exact.MustQuo(route.rate, capacity)))
 		branch := []*placed{}
 		for armIndex := 0; armIndex < count; armIndex++ {
 			main := appendMain(cursor)
@@ -107,7 +108,7 @@ func (b *builder) attachDensePairedOutputs(row *transportRow, belts []*placed, r
 		branch = append(branch, end)
 		route.start, route.path = end, branch
 		route.sharedPath = append([]*placed{}, shared...)
-		end.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+		end.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		if route.to == nil {
 			route.boundary = end
 		}

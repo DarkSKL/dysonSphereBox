@@ -3,11 +3,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // 文件职责：给竞争联产品的机排增加余料直通，把带尾接到有相同来料的另一工序。
@@ -91,10 +91,10 @@ func coproductOverflowPlans(graph *quant.FlowGraph, supply *coproductSupply) []c
 }
 
 // coproductOverflowRows 从原规范边核算两端的全部独立生产行，参与两路的同一行只计一次。
-func (b *builder) coproductOverflowRows(p coproductOverflowPlan) (donor, receiver *transportRow, maximum float64) {
+func (b *builder) coproductOverflowRows(p coproductOverflowPlan) (donor, receiver *transportRow, maximum materialRate) {
 	network := b.denseMaterialNetworks
 	if network == nil {
-		return nil, nil, 0
+		return nil, nil, exact.Zero()
 	}
 	sources := map[*transportRow]bool{}
 	for _, r := range network.canonical {
@@ -103,14 +103,14 @@ func (b *builder) coproductOverflowRows(p coproductOverflowPlan) (donor, receive
 		}
 		_, shared := network.bindings[r]
 		if shared || r.inputRole != recipeInputRole || r.priorityInput != nil || r.from == nil || r.from.owner != p.supplier || r.to.count != r.to.info.MachineCount {
-			return nil, nil, 0
+			return nil, nil, exact.Zero()
 		}
 		if r.from.info.Capacity == nil || len(r.from.recipe.Results) != 1 || r.from.recipe.Results[0] != p.item || r.from.info.MachineCount <= 0 {
-			return nil, nil, 0
+			return nil, nil, exact.Zero()
 		}
 		if !sources[r.from] {
-			full := productionItemRate(r.from.info.Capacity.GrossOutputs, p.item)
-			maximum += full * float64(r.from.count) / float64(r.from.info.MachineCount)
+			full := r.from.info.facts.ConfiguredGrossOutputs[p.item]
+			maximum = exact.Add(maximum, exact.MustQuo(exact.Mul(full, exact.Int(int64(r.from.count))), exact.Int(int64(r.from.info.MachineCount))))
 			sources[r.from] = true
 		}
 		if r.to.owner == p.donor {
@@ -119,8 +119,8 @@ func (b *builder) coproductOverflowRows(p coproductOverflowPlan) (donor, receive
 			receiver = r.to
 		}
 	}
-	if donor == nil || receiver == nil || donor.line == nil || receiver.line == nil || donor.info.IncreasePoints != receiver.info.IncreasePoints || productionSprayItem(donor.info) != productionSprayItem(receiver.info) || !finitePositive(maximum) || maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
-		return nil, nil, 0
+	if donor == nil || receiver == nil || donor.line == nil || receiver.line == nil || donor.info.IncreasePoints != receiver.info.IncreasePoints || productionSprayItem(donor.info) != productionSprayItem(receiver.info) || !exact.IsPositive(maximum) || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 {
+		return nil, nil, exact.Zero()
 	}
 	return donor, receiver, maximum
 }
@@ -198,7 +198,7 @@ func (b *builder) validateCoproductOverflow(indices map[*placed]int) error {
 		plan := coproductOverflowPlan{r.edge.ItemID, owner, r.from.owner, r.to.owner}
 		spills = append(spills, plan)
 		donor, receiver, maximum := b.coproductOverflowRows(plan)
-		if donor != r.from || receiver != r.to || math.Abs(maximum-r.rate) > 1e-6 {
+		if donor != r.from || receiver != r.to || !exact.Equal(maximum, r.rate) {
 			return fail("余料带的上游身份或配置满负荷不一致")
 		}
 		tail, entry, err := coproductSpillEndpoints(donor, receiver, r.edge.ItemID)

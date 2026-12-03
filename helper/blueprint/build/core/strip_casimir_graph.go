@@ -26,7 +26,7 @@ const (
 type stripProofAction struct {
 	kind                  stripProofKind
 	sample, entity, owner int
-	rate                  float64
+	rate                  materialRate
 	window                [5]density.CargoSample
 }
 

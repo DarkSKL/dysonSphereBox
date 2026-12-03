@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // connectedSurfaceBridge 职责：保留一条原始带边及其新增接驳链；使用：同步机器行路线证据；边界：空接驳链代表原边原样保留。
@@ -341,7 +342,7 @@ func (b *builder) connectedSurfaceRoutingError(from, to *placed, reason string) 
 		for _, path := range [][]*placed{route.path, route.sharedPath} {
 			for i := 1; i < len(path); i++ {
 				if path[i-1] == from && path[i] == to {
-					return &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("mode1物品%d、边%s、%.6f/min：%s；%s", route.edge.ItemID, route.edge.ID, route.rate, reason, endpoints)}
+					return &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("mode1物品%d、边%s、%.6f/min：%s；%s", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), reason, endpoints)}
 				}
 			}
 		}

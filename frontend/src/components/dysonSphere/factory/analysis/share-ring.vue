@@ -28,11 +28,13 @@ const active = computed(() => props.hovered ?? props.pinned)
 interface RingRow { readonly entry: ShareEntry; readonly index: number; readonly value: number; readonly share: number; readonly ratio: number }
 const rows = computed<RingRow[]>(() => {
   const metric = props.info.key
-  const list = props.entries.map((entry, index) => ({entry, index, value: shareValueOf(entry, metric)})).filter(row => row.value > 1e-9)
-  if (metric !== 'space') list.sort((a, b) => b.value - a.value || a.index - b.index)
-  const whole = list.reduce((sum, row) => sum + row.value, 0)
-  const peak = list.reduce((max, row) => Math.max(max, row.value), 0)
-  return list.map(row => ({...row, share: whole > 0 ? row.value / whole : 0, ratio: peak > 0 ? row.value / peak : 0}))
+  // 统一使用精确有理数归一化份额作为环段权重与排序依据，防止混合次正规速率（如 10⁻³²⁴ 与 4×10⁻³²⁴）量纲错配。
+  const list = props.entries
+    .map((entry, index) => ({entry, index, value: entry.shares[metric], share: entry.shares[metric]}))
+    .filter(row => row.share > 0)
+  if (metric !== 'space') list.sort((a, b) => b.share - a.share || a.index - b.index)
+  const peak = list.reduce((max, row) => Math.max(max, row.share), 0)
+  return list.map(row => ({...row, ratio: peak > 0 ? row.share / peak : 0}))
 })
 // 配色与数据分开计算：切换日夜只换颜色，不重播升起动画。null 表示空地，画成全息虚框。
 const tones = computed(() => new Map(rows.value.map(row => [row.index, shareEntryTone(props.palette, props.info.key, row.entry, row.ratio)])))

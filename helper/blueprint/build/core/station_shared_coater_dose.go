@@ -1,8 +1,9 @@
 package build
 
 import (
-	"math"
 	"slices"
+
+	"DysonSphereBox/utils/exact"
 )
 
 // stationSharedUnusedDose 识别只服务单原料行的独立剂线，确保整条链仍属本组且还没有外部接线。
@@ -86,13 +87,13 @@ func (member *denseStationSprayMember) doseRoutes() []*transportRoute {
 	return append([]*transportRoute{member.route}, member.aliases...)
 }
 
-func stationDoseConfigured(route *transportRoute) (float64, error) {
+func stationDoseConfigured(route *transportRoute) (materialRate, error) {
 	row := route.to
 	full, err := configuredRoleInputRate(row.info, row.recipe, route.edge.ItemID, sprayInputRole)
 	if err != nil {
-		return 0, err
+		return exact.Zero(), err
 	}
-	return full * float64(row.count) / float64(row.info.MachineCount), nil
+	return exact.MustQuo(exact.Mul(full, exact.Int(int64(row.count))), exact.Int(int64(row.info.MachineCount))), nil
 }
 
 func stationSharedDoseAliasReaches(row *transportRow, route, leader *transportRoute, group *denseStationSprayGroup, node *placed) bool {
@@ -169,26 +170,26 @@ func (b *builder) validateStationSharedDoseLedger() error {
 		if !affected {
 			continue
 		}
-		type charge struct{ planned, maximum float64 }
+		type charge struct{ planned, maximum materialRate }
 		ledger := map[*placed]charge{}
 		for _, member := range group.members {
 			for _, route := range member.doseRoutes() {
 				p := route.to
-				rates := make([]float64, len(p.recipe.Items))
-				total := 0.
+				rates := make([]materialRate, len(p.recipe.Items))
+				total := exact.Zero()
 				for i, item := range p.recipe.Items {
 					value, err := configuredRoleInputRate(p.info, p.recipe, item, recipeInputRole)
 					if err != nil {
 						return err
 					}
 					rates[i] = value
-					total += value
+					total = exact.Add(total, value)
 				}
 				full, err := stationDoseConfigured(route)
 				if err != nil {
 					return err
 				}
-				if !finitePositive(total) || !finitePositive(full) || route.rate > full+1e-6 {
+				if !exact.IsPositive(total) || !exact.IsPositive(full) || exact.Cmp(route.rate, full) > 0 {
 					return stationSharedCoatError("实际供剂份额超过可信逐机剂量")
 				}
 				for i, item := range p.recipe.Items {
@@ -209,24 +210,24 @@ func (b *builder) validateStationSharedDoseLedger() error {
 						return stationSharedCoatError("剂量未分配到本塔真实供剂主干上的宿主")
 					}
 					load := ledger[node]
-					load.planned += route.rate * rates[i] / total
-					load.maximum += full * rates[i] / total
+					load.planned = exact.Add(load.planned, exact.MustQuo(exact.Mul(route.rate, rates[i]), total))
+					load.maximum = exact.Add(load.maximum, exact.MustQuo(exact.Mul(full, rates[i]), total))
 					ledger[node] = load
 				}
 			}
 		}
 		maximum, planned := group.maximum, group.physical.rate
 		for _, node := range group.chain {
-			if maximum > b.logistics.BeltCapacityPerMinute+1e-6 || planned > maximum+1e-6 {
+			if exact.Cmp(maximum, b.logistics.beltCapacity) > 0 || exact.Cmp(planned, maximum) > 0 {
 				return stationSharedCoatError("真实剂带段的剩余供剂余量不足")
 			}
-			planned -= ledger[node].planned
-			maximum -= ledger[node].maximum
-			if planned < -1e-6 || maximum < -1e-6 {
+			planned = exact.Sub(planned, ledger[node].planned)
+			maximum = exact.Sub(maximum, ledger[node].maximum)
+			if exact.Sign(planned) < 0 || exact.Sign(maximum) < 0 {
 				return stationSharedCoatError("真实宿主抽取的剂量大于前置口供应")
 			}
 		}
-		if math.Abs(maximum) > 1e-6 || math.Abs(planned) > 1e-6 {
+		if exact.IsPositive(exact.Abs(maximum)) || exact.IsPositive(exact.Abs(planned)) {
 			return stationSharedCoatError("物料共喷遗漏部分已声明剂份额")
 		}
 	}
@@ -248,7 +249,7 @@ func stationSharedDosePort(route *transportRoute, links []stationTransportLink, 
 		if match != nil || link.output || link.tower != route.boundary || link.item != route.edge.ItemID ||
 			link.slot < 0 || link.slot >= 12 || link.belt == nil || !alive[link.belt] ||
 			link.belt.input != link.tower || link.belt.record.InputFromSlot != int8(link.slot) ||
-			math.Abs(link.rate-route.rate) > 1e-6 {
+			!exact.Equal(link.rate, route.rate) {
 			return false
 		}
 		match = link

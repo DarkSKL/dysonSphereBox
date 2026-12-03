@@ -23,6 +23,11 @@ func ComposePreparedInput(ctx context.Context, flow *InputFlowFacts, capacity *P
 	}
 	result := &PreparedInput{request: plan.request, requestedSetting: newFinalizationCloner().buildSetting(plan.production.facts.source.request.Setting), dataset: plan.dataset, graph: flow.graph, policy: plan.policy,
 		checks: append([]LogisticsCheck(nil), newLogisticsSummary(*flow.graph, plan.request.Setting).Checks...), nativeWorkload: workload.workload, flowFactID: flow.fingerprint, stationBanks: transport.stationBanks}
+	lines, err := bindLegacyFlow(result.request.productions, flow.graph)
+	if err != nil {
+		return nil, err
+	}
+	result.request.productions = lines
 	if err := completePreparedInputIdentity(ctx, result); err != nil {
 		return nil, err
 	}

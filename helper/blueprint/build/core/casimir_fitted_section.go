@@ -7,8 +7,6 @@ import (
 	"context"
 	"math"
 	"slices"
-
-	"DysonSphereBox/helper/quant"
 )
 
 type casimirSectionFitKey struct{}
@@ -21,7 +19,7 @@ func usesCasimirSectionFit(ctx context.Context) bool {
 	return fit
 }
 
-func fittedCasimirRack(ctx context.Context, p quant.Production, rack shortRackPlan, paired bool) bool {
+func fittedCasimirRack(ctx context.Context, p productionLine, rack shortRackPlan, paired bool) bool {
 	return usesCasimirSectionFit(ctx) && paired && p.MachineType == 2 && rack.ribbonPitch > 0 &&
 		len(rack.rails) == 3 && !rack.sharedCollider && !rack.ribbonNarrowFace
 }

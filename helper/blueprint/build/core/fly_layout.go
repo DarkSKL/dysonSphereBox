@@ -37,18 +37,18 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 			if err := b.checkGeneration("配送机器行规划"); err != nil {
 				return err
 			}
-			production := req.Plan.Productions[owner]
+			production := req.productions[owner]
 			recipe, err := datasetRecipeForProduction(dataset, production)
 			if err != nil {
 				return err
 			}
-			counts, err := layoutLineCounts(production, recipe, b.setting, dataset.ByID[production.MachineID].Speed, req.Density)
+			counts, err := layoutLineCounts(production, recipe, b.setting, req.Density)
 			if err != nil {
 				return err
 			}
 			b.owner = owner
 			completed++
-			reportProgress(ctx, "production", "正在紧凑排布"+dataset.ByID[production.MainItemID].Name+"配送产线", completed, len(req.Plan.Productions))
+			reportProgress(ctx, "production", "正在紧凑排布"+dataset.ByID[production.MainItemID].Name+"配送产线", completed, len(req.productions))
 			perGroup := 1
 			if variant.GroupRows && req.SurfaceLayout == nil {
 				perGroup = len(counts)

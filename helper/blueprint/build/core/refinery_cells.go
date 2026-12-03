@@ -6,11 +6,11 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // refineryCellsKind 标识采用等比例实际分块的炼化整厂。
@@ -29,7 +29,7 @@ func refineryCellPlan(input *PreparedInput) int {
 	}
 	for _, count := range []int{4, 3, 2} {
 		valid := true
-		for _, p := range input.request.Plan.Productions {
+		for _, p := range input.request.productions {
 			if p.MachineCount%count != 0 || p.MachineCount < count {
 				valid = false
 				break
@@ -97,9 +97,9 @@ func (b *builder) balancedRefineryCellPairRows(rows []*transportRow, regions int
 		}
 		// 原机型上限及满载带宽覆盖每一条实际毛流轨。以整厂额度计算八列，不能用净流绕过。
 		for _, row := range []*transportRow{byOwner[a], byOwner[c]} {
-			for _, list := range [][]quant.ItemRate{row.info.Capacity.GrossInputs, row.info.Capacity.GrossOutputs} {
+			for _, list := range []map[int]materialRate{row.info.facts.SingleMachineGrossInputs, row.info.facts.SingleMachineGrossOutputs} {
 				for _, entry := range list {
-					if entry.RatePerMinute*8/float64(row.info.MachineCount) > b.logistics.BeltCapacityPerMinute+1e-6 {
+					if exact.Cmp(exact.Mul(entry, exact.Int(8)), b.logistics.beltCapacity) > 0 {
 						return rows
 					}
 				}
@@ -156,15 +156,21 @@ func refineryCellRowIndex(rows []*transportRow, count int) ([]int, bool) {
 }
 
 // allocateRefineryCells 在每个实际区消费归一的规范份额，逐区机械重算，与全厂账核对。
-func (b *builder) allocateRefineryCells(ctx context.Context, rows []*transportRow, count int, capacity, boundary float64, splitRoles bool) ([]transportRowAllocation, error) {
+func (b *builder) allocateRefineryCells(ctx context.Context, rows []*transportRow, count int, capacity, boundary materialRate, splitRoles bool) ([]transportRowAllocation, error) {
 	regions, ok := refineryCellRowIndex(rows, count)
 	if !ok {
 		return nil, refineryPairError("重复区不能完整分割实际生产行")
 	}
 	copyGraph := *b.flowGraph
+	copyGraph.Digest = ""
+	copyGraph.Balances = nil
 	copyGraph.Edges = append([]quant.FlowEdge(nil), b.flowGraph.Edges...)
 	for i := range copyGraph.Edges {
-		copyGraph.Edges[i].RatePerMinute /= float64(count)
+		part, err := partitionEdge(copyGraph.Edges[i], count)
+		if err != nil {
+			return nil, err
+		}
+		copyGraph.Edges[i] = part
 	}
 	var result []transportRowAllocation
 	for region := range count {
@@ -200,12 +206,12 @@ func (b *builder) allocateRefineryCells(ctx context.Context, rows []*transportRo
 			result = append(result, p)
 		}
 	}
-	totals := make([]float64, len(copyGraph.Edges))
+	totals := make([]materialRate, len(copyGraph.Edges))
 	for _, p := range result {
-		totals[p.edge] += p.rate
+		totals[p.edge] = exact.Add(totals[p.edge], p.rate)
 	}
 	for i, expected := range b.flowGraph.Edges {
-		if math.Abs(totals[i]-expected.RatePerMinute) > math.Max(1e-7, expected.RatePerMinute*1e-8) {
+		if !exact.Equal(totals[i], edgeAmount(expected)) {
 			return nil, transportAllocationError(expected, totals[i], "实际重复区无法保持全部规范份额")
 		}
 	}
@@ -430,7 +436,7 @@ func (b *builder) dockRefineryCell(ctx context.Context, units []denseSpatialUnit
 			candidates = append(candidates, candidate{route, previous})
 		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].route.rate > candidates[j].route.rate })
+	sort.SliceStable(candidates, func(i, j int) bool { return exact.Cmp(candidates[i].route.rate, candidates[j].route.rate) > 0 })
 	occupied := map[*placed]int{}
 	for i, u := range units {
 		for _, p := range u.entities {

@@ -1,5 +1,7 @@
 package build
 
+import "DysonSphereBox/utils/exact"
+
 // 文件职责：装配及独立证明同物料的双段集装带汇流。单件塔口仍各自受额定带速约束。
 
 func (b *builder) lowerColliderBeltMerge(center vector, sources [2]*placed) *placed {
@@ -56,7 +58,7 @@ func (g *packedColliderNetwork) lowerBeltPath(start, packets, flow int, joinedSt
 			return nil, -1, packedColliderError("集装带汇合存在额外实体输入")
 		}
 		g.claimed[node] = true
-		g.ratings[node] = packedColliderBelt{packedHeavy, packets, float64(flow)}
+		g.ratings[node] = packedColliderBelt{packedHeavy, packets, exact.Int(int64(flow))}
 		path = append(path, node)
 	}
 	return path, -1, nil

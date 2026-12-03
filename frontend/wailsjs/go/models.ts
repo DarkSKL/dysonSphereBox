@@ -450,6 +450,7 @@ export namespace build {
 	    itemId: number;
 	    kind: string;
 	    ratePerMinute: number;
+	    ratePerMinuteExact?: quant.ExactNumber;
 	    buildingIndex: number;
 	    areaIndex: number;
 	    x: number;
@@ -467,6 +468,7 @@ export namespace build {
 	        this.itemId = source["itemId"];
 	        this.kind = source["kind"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.ratePerMinuteExact = this.convertValues(source["ratePerMinuteExact"], quant.ExactNumber);
 	        this.buildingIndex = source["buildingIndex"];
 	        this.areaIndex = source["areaIndex"];
 	        this.x = source["x"];
@@ -1014,8 +1016,11 @@ export namespace build {
 	    machineCount: number;
 	    buildingIndex: number;
 	    plannedRatePerMinute: number;
+	    plannedRatePerMinuteExact?: quant.ExactNumber;
 	    plannedNetRatePerMinute: number;
+	    plannedNetRatePerMinuteExact?: quant.ExactNumber;
 	    configuredRatePerMinute: number;
+	    configuredRatePerMinuteExact?: quant.ExactNumber;
 	    displayedRatePerMinute: number;
 	    basis: string;
 	
@@ -1032,11 +1037,32 @@ export namespace build {
 	        this.machineCount = source["machineCount"];
 	        this.buildingIndex = source["buildingIndex"];
 	        this.plannedRatePerMinute = source["plannedRatePerMinute"];
+	        this.plannedRatePerMinuteExact = this.convertValues(source["plannedRatePerMinuteExact"], quant.ExactNumber);
 	        this.plannedNetRatePerMinute = source["plannedNetRatePerMinute"];
+	        this.plannedNetRatePerMinuteExact = this.convertValues(source["plannedNetRatePerMinuteExact"], quant.ExactNumber);
 	        this.configuredRatePerMinute = source["configuredRatePerMinute"];
+	        this.configuredRatePerMinuteExact = this.convertValues(source["configuredRatePerMinuteExact"], quant.ExactNumber);
 	        this.displayedRatePerMinute = source["displayedRatePerMinute"];
 	        this.basis = source["basis"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TransportLane {
 	    edgeId: string;
@@ -1045,8 +1071,11 @@ export namespace build {
 	    targetNodeId: string;
 	    flowKind: string;
 	    ratePerMinute: number;
+	    ratePerMinuteExact?: quant.ExactNumber;
 	    capacityPerMinute: number;
+	    capacityPerMinuteExact?: quant.ExactNumber;
 	    utilization: number;
+	    utilizationExact?: quant.ExactNumber;
 	    buildingIndices: number[];
 	    internalConnected: boolean;
 	
@@ -1062,17 +1091,40 @@ export namespace build {
 	        this.targetNodeId = source["targetNodeId"];
 	        this.flowKind = source["flowKind"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.ratePerMinuteExact = this.convertValues(source["ratePerMinuteExact"], quant.ExactNumber);
 	        this.capacityPerMinute = source["capacityPerMinute"];
+	        this.capacityPerMinuteExact = this.convertValues(source["capacityPerMinuteExact"], quant.ExactNumber);
 	        this.utilization = source["utilization"];
+	        this.utilizationExact = this.convertValues(source["utilizationExact"], quant.ExactNumber);
 	        this.buildingIndices = source["buildingIndices"];
 	        this.internalConnected = source["internalConnected"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class PacketBeltLoad {
 	    buildingIndex: number;
 	    itemId: number;
 	    itemsPerMinute: number;
+	    itemsPerMinuteExact?: quant.ExactNumber;
 	    packetsPerMinute: number;
+	    packetsPerMinuteExact?: quant.ExactNumber;
 	    itemsPerPacket: number;
 	
 	    static createFrom(source: any = {}) {
@@ -1084,15 +1136,36 @@ export namespace build {
 	        this.buildingIndex = source["buildingIndex"];
 	        this.itemId = source["itemId"];
 	        this.itemsPerMinute = source["itemsPerMinute"];
+	        this.itemsPerMinuteExact = this.convertValues(source["itemsPerMinuteExact"], quant.ExactNumber);
 	        this.packetsPerMinute = source["packetsPerMinute"];
+	        this.packetsPerMinuteExact = this.convertValues(source["packetsPerMinuteExact"], quant.ExactNumber);
 	        this.itemsPerPacket = source["itemsPerPacket"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class LogisticsSummary {
 	    packetBelts?: PacketBeltLoad[];
 	    flowGraphDigest: string;
 	    beltLevel: number;
 	    beltCapacityPerMinute: number;
+	    beltCapacityPerMinuteExact?: quant.ExactNumber;
 	    lanes: TransportLane[];
 	    externalPorts: BoundaryPort[];
 	    rateAnnotations?: ProductionRateAnnotation[];
@@ -1110,6 +1183,7 @@ export namespace build {
 	        this.flowGraphDigest = source["flowGraphDigest"];
 	        this.beltLevel = source["beltLevel"];
 	        this.beltCapacityPerMinute = source["beltCapacityPerMinute"];
+	        this.beltCapacityPerMinuteExact = this.convertValues(source["beltCapacityPerMinuteExact"], quant.ExactNumber);
 	        this.lanes = this.convertValues(source["lanes"], TransportLane);
 	        this.externalPorts = this.convertValues(source["externalPorts"], BoundaryPort);
 	        this.rateAnnotations = this.convertValues(source["rateAnnotations"], ProductionRateAnnotation);
@@ -3749,6 +3823,27 @@ export namespace environment {
 		}
 	}
 	
+
+}
+
+export namespace exact {
+	
+	export class Rational {
+	    numerator: string;
+	    denominator: string;
+	    decimal: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Rational(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.numerator = source["numerator"];
+	        this.denominator = source["denominator"];
+	        this.decimal = source["decimal"];
+	    }
+	}
 
 }
 
@@ -8015,6 +8110,7 @@ export namespace quant {
 	    itemId: number;
 	    ratePerMinute: number;
 	    rateExact?: string;
+	    exact?: ExactNumber;
 	    mode?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -8026,8 +8122,27 @@ export namespace quant {
 	        this.itemId = source["itemId"];
 	        this.ratePerMinute = source["ratePerMinute"];
 	        this.rateExact = source["rateExact"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	        this.mode = source["mode"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class FlowBalance {
 	    itemId: number;
@@ -8288,6 +8403,7 @@ export namespace quant {
 	    machineCountExact?: string;
 	    ratePerMinute?: number;
 	    rateExact?: string;
+	    exact?: ExactNumber;
 	    deliverProduct?: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -8302,8 +8418,27 @@ export namespace quant {
 	        this.machineCountExact = source["machineCountExact"];
 	        this.ratePerMinute = source["ratePerMinute"];
 	        this.rateExact = source["rateExact"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	        this.deliverProduct = source["deliverProduct"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ProductionCapacity {
 	    basis: string;
@@ -9052,9 +9187,13 @@ export namespace statistics {
 	
 	export class Thermal {
 	    inputPotentialMw: number;
+	    inputPotentialMwExact?: exact.Rational;
 	    outputPotentialMw: number;
+	    outputPotentialMwExact?: exact.Rational;
 	    ratedGenerationMw: number;
+	    ratedGenerationMwExact?: exact.Rational;
 	    ratedFuelUseMw: number;
+	    ratedFuelUseMwExact?: exact.Rational;
 	    dissipationMw?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -9064,18 +9203,45 @@ export namespace statistics {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.inputPotentialMw = source["inputPotentialMw"];
+	        this.inputPotentialMwExact = this.convertValues(source["inputPotentialMwExact"], exact.Rational);
 	        this.outputPotentialMw = source["outputPotentialMw"];
+	        this.outputPotentialMwExact = this.convertValues(source["outputPotentialMwExact"], exact.Rational);
 	        this.ratedGenerationMw = source["ratedGenerationMw"];
+	        this.ratedGenerationMwExact = this.convertValues(source["ratedGenerationMwExact"], exact.Rational);
 	        this.ratedFuelUseMw = source["ratedFuelUseMw"];
+	        this.ratedFuelUseMwExact = this.convertValues(source["ratedFuelUseMwExact"], exact.Rational);
 	        this.dissipationMw = source["dissipationMw"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Power {
 	    idleMw: number;
+	    idleMwExact?: exact.Rational;
 	    baseWorkMw: number;
+	    baseWorkMwExact?: exact.Rational;
 	    configuredWorkMw: number;
+	    configuredWorkMwExact?: exact.Rational;
 	    knownExpectedMw: number;
+	    knownExpectedMwExact?: exact.Rational;
 	    expectedMw?: number;
+	    expectedMwExact?: exact.Rational;
 	    unknownCount: number;
 	    missingCount: number;
 	
@@ -9086,18 +9252,42 @@ export namespace statistics {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.idleMw = source["idleMw"];
+	        this.idleMwExact = this.convertValues(source["idleMwExact"], exact.Rational);
 	        this.baseWorkMw = source["baseWorkMw"];
+	        this.baseWorkMwExact = this.convertValues(source["baseWorkMwExact"], exact.Rational);
 	        this.configuredWorkMw = source["configuredWorkMw"];
+	        this.configuredWorkMwExact = this.convertValues(source["configuredWorkMwExact"], exact.Rational);
 	        this.knownExpectedMw = source["knownExpectedMw"];
+	        this.knownExpectedMwExact = this.convertValues(source["knownExpectedMwExact"], exact.Rational);
 	        this.expectedMw = source["expectedMw"];
+	        this.expectedMwExact = this.convertValues(source["expectedMwExact"], exact.Rational);
 	        this.unknownCount = source["unknownCount"];
 	        this.missingCount = source["missingCount"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Rate {
 	    itemId: number;
 	    name: string;
 	    ratePerMinute: number;
+	    exact?: exact.Rational;
 	
 	    static createFrom(source: any = {}) {
 	        return new Rate(source);
@@ -9108,7 +9298,26 @@ export namespace statistics {
 	        this.itemId = source["itemId"];
 	        this.name = source["name"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.exact = this.convertValues(source["exact"], exact.Rational);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class BuildingGroup {
 	    itemId: number;
@@ -9122,6 +9331,7 @@ export namespace statistics {
 	    power: Power;
 	    thermal: Thermal;
 	    utilization?: number;
+	    utilizationExact?: exact.Rational;
 	
 	    static createFrom(source: any = {}) {
 	        return new BuildingGroup(source);
@@ -9140,6 +9350,7 @@ export namespace statistics {
 	        this.power = this.convertValues(source["power"], Power);
 	        this.thermal = this.convertValues(source["thermal"], Thermal);
 	        this.utilization = source["utilization"];
+	        this.utilizationExact = this.convertValues(source["utilizationExact"], exact.Rational);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -9169,8 +9380,11 @@ export namespace statistics {
 	    y: number;
 	    z: number;
 	    utilization?: number;
+	    utilizationExact?: exact.Rational;
 	    expectedMw?: number;
+	    expectedMwExact?: exact.Rational;
 	    configuredWorkMw: number;
+	    configuredWorkMwExact?: exact.Rational;
 	    thermal: Thermal;
 	
 	    static createFrom(source: any = {}) {
@@ -9187,8 +9401,11 @@ export namespace statistics {
 	        this.y = source["y"];
 	        this.z = source["z"];
 	        this.utilization = source["utilization"];
+	        this.utilizationExact = this.convertValues(source["utilizationExact"], exact.Rational);
 	        this.expectedMw = source["expectedMw"];
+	        this.expectedMwExact = this.convertValues(source["expectedMwExact"], exact.Rational);
 	        this.configuredWorkMw = source["configuredWorkMw"];
+	        this.configuredWorkMwExact = this.convertValues(source["configuredWorkMwExact"], exact.Rational);
 	        this.thermal = this.convertValues(source["thermal"], Thermal);
 	    }
 	
@@ -9217,10 +9434,13 @@ export namespace statistics {
 	    machineName: string;
 	    count: number;
 	    exactCount: number;
+	    exactCountExact?: exact.Rational;
 	    utilization: number;
+	    utilizationExact?: exact.Rational;
 	    proliferatorMode: number;
 	    points: number;
 	    powerMultiplier: number;
+	    powerMultiplierExact?: exact.Rational;
 	    inputs: Rate[];
 	    outputs: Rate[];
 	    netInputs: Rate[];
@@ -9243,10 +9463,13 @@ export namespace statistics {
 	        this.machineName = source["machineName"];
 	        this.count = source["count"];
 	        this.exactCount = source["exactCount"];
+	        this.exactCountExact = this.convertValues(source["exactCountExact"], exact.Rational);
 	        this.utilization = source["utilization"];
+	        this.utilizationExact = this.convertValues(source["utilizationExact"], exact.Rational);
 	        this.proliferatorMode = source["proliferatorMode"];
 	        this.points = source["points"];
 	        this.powerMultiplier = source["powerMultiplier"];
+	        this.powerMultiplierExact = this.convertValues(source["powerMultiplierExact"], exact.Rational);
 	        this.inputs = this.convertValues(source["inputs"], Rate);
 	        this.outputs = this.convertValues(source["outputs"], Rate);
 	        this.netInputs = this.convertValues(source["netInputs"], Rate);
@@ -9280,19 +9503,31 @@ export namespace statistics {
 	    itemId: number;
 	    name: string;
 	    importedPerMinute: number;
+	    importedPerMinuteExact?: exact.Rational;
 	    producedPerMinute: number;
+	    producedPerMinuteExact?: exact.Rational;
 	    consumedPerMinute: number;
+	    consumedPerMinuteExact?: exact.Rational;
 	    targetPerMinute: number;
+	    targetPerMinuteExact?: exact.Rational;
 	    surplusPerMinute: number;
+	    surplusPerMinuteExact?: exact.Rational;
 	    grossInputPerMinute: number;
+	    grossInputPerMinuteExact?: exact.Rational;
 	    grossOutputPerMinute: number;
+	    grossOutputPerMinuteExact?: exact.Rational;
 	    localRecyclePerMinute: number;
+	    localRecyclePerMinuteExact?: exact.Rational;
 	    balanceResidualPerMinute: number;
+	    balanceResidualPerMinuteExact?: exact.Rational;
 	    jointProduct: boolean;
 	    hasSurplus: boolean;
 	    heatValueMj?: number;
+	    heatValueMjExact?: exact.Rational;
 	    importPotentialMw: number;
+	    importPotentialMwExact?: exact.Rational;
 	    exportPotentialMw: number;
+	    exportPotentialMwExact?: exact.Rational;
 	
 	    static createFrom(source: any = {}) {
 	        return new Material(source);
@@ -9303,20 +9538,50 @@ export namespace statistics {
 	        this.itemId = source["itemId"];
 	        this.name = source["name"];
 	        this.importedPerMinute = source["importedPerMinute"];
+	        this.importedPerMinuteExact = this.convertValues(source["importedPerMinuteExact"], exact.Rational);
 	        this.producedPerMinute = source["producedPerMinute"];
+	        this.producedPerMinuteExact = this.convertValues(source["producedPerMinuteExact"], exact.Rational);
 	        this.consumedPerMinute = source["consumedPerMinute"];
+	        this.consumedPerMinuteExact = this.convertValues(source["consumedPerMinuteExact"], exact.Rational);
 	        this.targetPerMinute = source["targetPerMinute"];
+	        this.targetPerMinuteExact = this.convertValues(source["targetPerMinuteExact"], exact.Rational);
 	        this.surplusPerMinute = source["surplusPerMinute"];
+	        this.surplusPerMinuteExact = this.convertValues(source["surplusPerMinuteExact"], exact.Rational);
 	        this.grossInputPerMinute = source["grossInputPerMinute"];
+	        this.grossInputPerMinuteExact = this.convertValues(source["grossInputPerMinuteExact"], exact.Rational);
 	        this.grossOutputPerMinute = source["grossOutputPerMinute"];
+	        this.grossOutputPerMinuteExact = this.convertValues(source["grossOutputPerMinuteExact"], exact.Rational);
 	        this.localRecyclePerMinute = source["localRecyclePerMinute"];
+	        this.localRecyclePerMinuteExact = this.convertValues(source["localRecyclePerMinuteExact"], exact.Rational);
 	        this.balanceResidualPerMinute = source["balanceResidualPerMinute"];
+	        this.balanceResidualPerMinuteExact = this.convertValues(source["balanceResidualPerMinuteExact"], exact.Rational);
 	        this.jointProduct = source["jointProduct"];
 	        this.hasSurplus = source["hasSurplus"];
 	        this.heatValueMj = source["heatValueMj"];
+	        this.heatValueMjExact = this.convertValues(source["heatValueMjExact"], exact.Rational);
 	        this.importPotentialMw = source["importPotentialMw"];
+	        this.importPotentialMwExact = this.convertValues(source["importPotentialMwExact"], exact.Rational);
 	        this.exportPotentialMw = source["exportPotentialMw"];
+	        this.exportPotentialMwExact = this.convertValues(source["exportPotentialMwExact"], exact.Rational);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	
 	

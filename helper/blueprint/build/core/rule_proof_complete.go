@@ -55,6 +55,9 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 	}
 	c := newFinalizationCloner()
 	logistics := copyFinalizationPointer(c, metrics.summary, c.buildLogisticsSummary)
+	if err := transferLogistics(logistics, false); err != nil {
+		return VerifiedSnapshot{}, ruleProofError(err.Error())
+	}
 	// 只读取既有检查报告；机器独立证明不在物流谱系内，在此保序合并。
 	for _, check := range byKind[RuleMachines].data.checks {
 		found := false

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 func (b *builder) routeStripLinks(ctx context.Context, wires []stripWire) error {
@@ -55,7 +56,7 @@ func (b *builder) routeStripLinks(ctx context.Context, wires []stripWire) error 
 	}
 	routes := make([]*transportRoute, 0, len(wires))
 	for i, w := range wires {
-		if w.from.input || !w.to.input || w.from.item != w.to.item || !finitePositive(w.rate) || w.rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if w.from.input || !w.to.input || w.from.item != w.to.item || !exact.IsPositive(w.rate) || exact.Cmp(w.rate, b.logistics.beltCapacity) > 0 {
 			return stripFactoryError("第%d条物料接带方向、流量或等级不匹配", i)
 		}
 		head, tail := w.from.tip, w.to.tip

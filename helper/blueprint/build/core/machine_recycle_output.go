@@ -3,6 +3,8 @@ package build
 // 文件职责：证明回流优先门的单去向净产出可以直接出货。
 // 使用：密铺省去重复过滤臂后的终检；边界：多去向仍需独立分流，不能使用优先回流口作为净出口。
 
+import "DysonSphereBox/utils/exact"
+
 import "math"
 
 // compactRecycleOutputX 职责：按实际独立出货结构缩短优先门前的预留；使用：单一回流、零补料的密铺行；边界：任一产物需要分流或自产供剂时保留原过滤区预算，门与其它端点至少相隔三格。
@@ -38,7 +40,7 @@ func (b *builder) validateRecycleDirectOutput(route *transportRoute, recycle *ma
 	fail := func(reason string) error {
 		return transportAllocationError(route.edge, route.rate, "回流净产出直连无效："+reason)
 	}
-	if b.policy == nil || b.policy.density != densityDense || recycle.row != route.from || recycle.netOutput <= 1e-8 || len(recycle.surplus) == 0 || len(route.path) == 0 {
+	if b.policy == nil || b.policy.density != densityDense || recycle.row != route.from || exact.Sign(recycle.netOutput) <= 0 || len(recycle.surplus) == 0 || len(route.path) == 0 {
 		return fail("缺少真实净产物出口")
 	}
 	count := 0
