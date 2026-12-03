@@ -7820,14 +7820,35 @@ export namespace progressjournal {
 
 export namespace quant {
 	
+	export class ExactNumber {
+	    numerator: string;
+	    denominator: string;
+	    decimal: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExactNumber(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.numerator = source["numerator"];
+	        this.denominator = source["denominator"];
+	        this.decimal = source["decimal"];
+	    }
+	}
 	export class ByproductBalance {
 	    itemId: number;
 	    name: string;
 	    producedPerMinute: number;
+	    producedExact?: ExactNumber;
 	    consumedPerMinute: number;
+	    consumedExact?: ExactNumber;
 	    importedPerMinute: number;
+	    importedExact?: ExactNumber;
 	    targetPerMinute: number;
+	    targetExact?: ExactNumber;
 	    surplusPerMinute: number;
+	    surplusExact?: ExactNumber;
 	
 	    static createFrom(source: any = {}) {
 	        return new ByproductBalance(source);
@@ -7838,17 +7859,42 @@ export namespace quant {
 	        this.itemId = source["itemId"];
 	        this.name = source["name"];
 	        this.producedPerMinute = source["producedPerMinute"];
+	        this.producedExact = this.convertValues(source["producedExact"], ExactNumber);
 	        this.consumedPerMinute = source["consumedPerMinute"];
+	        this.consumedExact = this.convertValues(source["consumedExact"], ExactNumber);
 	        this.importedPerMinute = source["importedPerMinute"];
+	        this.importedExact = this.convertValues(source["importedExact"], ExactNumber);
 	        this.targetPerMinute = source["targetPerMinute"];
+	        this.targetExact = this.convertValues(source["targetExact"], ExactNumber);
 	        this.surplusPerMinute = source["surplusPerMinute"];
+	        this.surplusExact = this.convertValues(source["surplusExact"], ExactNumber);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ItemCost {
 	    cost: number;
+	    costExact?: string;
 	    enabled: boolean;
 	    cumulative: boolean;
 	    overflowCost: number;
+	    overflowCostExact?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ItemCost(source);
@@ -7857,15 +7903,20 @@ export namespace quant {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.cost = source["cost"];
+	        this.costExact = source["costExact"];
 	        this.enabled = source["enabled"];
 	        this.cumulative = source["cumulative"];
 	        this.overflowCost = source["overflowCost"];
+	        this.overflowCostExact = source["overflowCostExact"];
 	    }
 	}
 	export class CostWeight {
 	    space?: number;
+	    spaceExact?: string;
 	    power?: number;
+	    powerExact?: string;
 	    buildingCost?: Record<string, number>;
+	    buildingCostExact?: Record<string, string>;
 	    itemExtraCost?: Record<string, ItemCost>;
 	
 	    static createFrom(source: any = {}) {
@@ -7875,8 +7926,11 @@ export namespace quant {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.space = source["space"];
+	        this.spaceExact = source["spaceExact"];
 	        this.power = source["power"];
+	        this.powerExact = source["powerExact"];
 	        this.buildingCost = source["buildingCost"];
+	        this.buildingCostExact = source["buildingCostExact"];
 	        this.itemExtraCost = this.convertValues(source["itemExtraCost"], ItemCost, true);
 	    }
 	
@@ -7920,11 +7974,69 @@ export namespace quant {
 	        this.recipeCount = source["recipeCount"];
 	    }
 	}
+	export class DerivedTarget {
+	    itemId: number;
+	    name: string;
+	    ratePerMinute: number;
+	    exact?: ExactNumber;
+	
+	    static createFrom(source: any = {}) {
+	        return new DerivedTarget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.ratePerMinute = source["ratePerMinute"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class FixedSupply {
+	    itemId: number;
+	    ratePerMinute: number;
+	    rateExact?: string;
+	    mode?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FixedSupply(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.ratePerMinute = source["ratePerMinute"];
+	        this.rateExact = source["rateExact"];
+	        this.mode = source["mode"];
+	    }
+	}
 	export class FlowBalance {
 	    itemId: number;
 	    supplyPerMinute: number;
+	    supplyExact?: ExactNumber;
 	    demandPerMinute: number;
+	    demandExact?: ExactNumber;
 	    differencePerMinute: number;
+	    differenceExact?: ExactNumber;
 	
 	    static createFrom(source: any = {}) {
 	        return new FlowBalance(source);
@@ -7934,9 +8046,30 @@ export namespace quant {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.itemId = source["itemId"];
 	        this.supplyPerMinute = source["supplyPerMinute"];
+	        this.supplyExact = this.convertValues(source["supplyExact"], ExactNumber);
 	        this.demandPerMinute = source["demandPerMinute"];
+	        this.demandExact = this.convertValues(source["demandExact"], ExactNumber);
 	        this.differencePerMinute = source["differencePerMinute"];
+	        this.differenceExact = this.convertValues(source["differenceExact"], ExactNumber);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class FlowComponent {
 	    id: string;
@@ -7962,6 +8095,7 @@ export namespace quant {
 	    sourceNodeId: string;
 	    targetNodeId: string;
 	    ratePerMinute: number;
+	    exact?: ExactNumber;
 	    flowKind: string;
 	
 	    static createFrom(source: any = {}) {
@@ -7975,8 +8109,27 @@ export namespace quant {
 	        this.sourceNodeId = source["sourceNodeId"];
 	        this.targetNodeId = source["targetNodeId"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	        this.flowKind = source["flowKind"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class FlowNode {
 	    id: string;
@@ -8074,6 +8227,7 @@ export namespace quant {
 	    itemId: number;
 	    name: string;
 	    ratePerMinute: number;
+	    exact?: ExactNumber;
 	
 	    static createFrom(source: any = {}) {
 	        return new ItemRate(source);
@@ -8084,7 +8238,26 @@ export namespace quant {
 	        this.itemId = source["itemId"];
 	        this.name = source["name"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class NaturalProduction {
 	    targetItem: string;
@@ -8108,17 +8281,46 @@ export namespace quant {
 	        this.increasePoints = source["increasePoints"];
 	    }
 	}
+	export class PinnedRecipe {
+	    recipeId: number;
+	    mainItemId: number;
+	    machineCount?: number;
+	    machineCountExact?: string;
+	    ratePerMinute?: number;
+	    rateExact?: string;
+	    deliverProduct?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PinnedRecipe(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.recipeId = source["recipeId"];
+	        this.mainItemId = source["mainItemId"];
+	        this.machineCount = source["machineCount"];
+	        this.machineCountExact = source["machineCountExact"];
+	        this.ratePerMinute = source["ratePerMinute"];
+	        this.rateExact = source["rateExact"];
+	        this.deliverProduct = source["deliverProduct"];
+	    }
+	}
 	export class ProductionCapacity {
 	    basis: string;
 	    outputPerMinute: number;
+	    outputPerMinuteExact?: ExactNumber;
 	    outputPerMachinePerMinute: number;
+	    outputPerMachinePerMinuteExact?: ExactNumber;
 	    cyclesPerMinute: number;
+	    cyclesPerMinuteExact?: ExactNumber;
 	    inputs: ItemRate[];
 	    outputs: ItemRate[];
 	    grossInputs: ItemRate[];
 	    grossOutputs: ItemRate[];
 	    utilization: number;
+	    utilizationExact?: ExactNumber;
 	    powerMw: number;
+	    powerMwExact?: ExactNumber;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProductionCapacity(source);
@@ -8128,14 +8330,19 @@ export namespace quant {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.basis = source["basis"];
 	        this.outputPerMinute = source["outputPerMinute"];
+	        this.outputPerMinuteExact = this.convertValues(source["outputPerMinuteExact"], ExactNumber);
 	        this.outputPerMachinePerMinute = source["outputPerMachinePerMinute"];
+	        this.outputPerMachinePerMinuteExact = this.convertValues(source["outputPerMachinePerMinuteExact"], ExactNumber);
 	        this.cyclesPerMinute = source["cyclesPerMinute"];
+	        this.cyclesPerMinuteExact = this.convertValues(source["cyclesPerMinuteExact"], ExactNumber);
 	        this.inputs = this.convertValues(source["inputs"], ItemRate);
 	        this.outputs = this.convertValues(source["outputs"], ItemRate);
 	        this.grossInputs = this.convertValues(source["grossInputs"], ItemRate);
 	        this.grossOutputs = this.convertValues(source["grossOutputs"], ItemRate);
 	        this.utilization = source["utilization"];
+	        this.utilizationExact = this.convertValues(source["utilizationExact"], ExactNumber);
 	        this.powerMw = source["powerMw"];
+	        this.powerMwExact = this.convertValues(source["powerMwExact"], ExactNumber);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -8161,12 +8368,16 @@ export namespace quant {
 	    recipeId: number;
 	    machineCount: number;
 	    exactMachineCount: number;
+	    exactMachineCountExact?: ExactNumber;
 	    roundingMargin: number;
+	    roundingMarginExact?: ExactNumber;
+	    runsPerMinuteExact?: ExactNumber;
 	    machineType: number;
 	    machineLv: number;
 	    beltLv: number;
 	    machineId: number;
 	    outputCount: number;
+	    outputExact?: ExactNumber;
 	    mainItemId: number;
 	    productionMode: number;
 	    increaseLv: number;
@@ -8174,6 +8385,7 @@ export namespace quant {
 	    inputs: ItemRate[];
 	    outputs: ItemRate[];
 	    powerMw: number;
+	    powerMwExact?: ExactNumber;
 	    capacity?: ProductionCapacity;
 	    targetItemIds: number[];
 	
@@ -8187,12 +8399,16 @@ export namespace quant {
 	        this.recipeId = source["recipeId"];
 	        this.machineCount = source["machineCount"];
 	        this.exactMachineCount = source["exactMachineCount"];
+	        this.exactMachineCountExact = this.convertValues(source["exactMachineCountExact"], ExactNumber);
 	        this.roundingMargin = source["roundingMargin"];
+	        this.roundingMarginExact = this.convertValues(source["roundingMarginExact"], ExactNumber);
+	        this.runsPerMinuteExact = this.convertValues(source["runsPerMinuteExact"], ExactNumber);
 	        this.machineType = source["machineType"];
 	        this.machineLv = source["machineLv"];
 	        this.beltLv = source["beltLv"];
 	        this.machineId = source["machineId"];
 	        this.outputCount = source["outputCount"];
+	        this.outputExact = this.convertValues(source["outputExact"], ExactNumber);
 	        this.mainItemId = source["mainItemId"];
 	        this.productionMode = source["productionMode"];
 	        this.increaseLv = source["increaseLv"];
@@ -8200,6 +8416,7 @@ export namespace quant {
 	        this.inputs = this.convertValues(source["inputs"], ItemRate);
 	        this.outputs = this.convertValues(source["outputs"], ItemRate);
 	        this.powerMw = source["powerMw"];
+	        this.powerMwExact = this.convertValues(source["powerMwExact"], ExactNumber);
 	        this.capacity = this.convertValues(source["capacity"], ProductionCapacity);
 	        this.targetItemIds = source["targetItemIds"];
 	    }
@@ -8251,6 +8468,26 @@ export namespace quant {
 	        this.resultCounts = source["resultCounts"];
 	        this.timeSpend = source["timeSpend"];
 	        this.proliferator = source["proliferator"];
+	    }
+	}
+	export class RecipeExtension {
+	    recipeId: number;
+	    mainItemId: number;
+	    consumeItemId?: number;
+	    role?: string;
+	    deliverProduct?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RecipeExtension(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.recipeId = source["recipeId"];
+	        this.mainItemId = source["mainItemId"];
+	        this.consumeItemId = source["consumeItemId"];
+	        this.role = source["role"];
+	        this.deliverProduct = source["deliverProduct"];
 	    }
 	}
 	export class RecipeScheme {
@@ -8370,6 +8607,8 @@ export namespace quant {
 	export class Target {
 	    itemId: number;
 	    ratePerMinute: number;
+	    rateExact?: string;
+	    exact?: ExactNumber;
 	
 	    static createFrom(source: any = {}) {
 	        return new Target(source);
@@ -8379,13 +8618,36 @@ export namespace quant {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.itemId = source["itemId"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.rateExact = source["rateExact"];
+	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Request {
 	    targets: Target[];
 	    dataset: string;
 	    scheme: Scheme;
 	    settings: Settings;
+	    fixedSupplies?: FixedSupply[];
+	    pinnedRecipes?: PinnedRecipe[];
+	    extensions?: RecipeExtension[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Request(source);
@@ -8397,6 +8659,9 @@ export namespace quant {
 	        this.dataset = source["dataset"];
 	        this.scheme = this.convertValues(source["scheme"], Scheme);
 	        this.settings = this.convertValues(source["settings"], Settings);
+	        this.fixedSupplies = this.convertValues(source["fixedSupplies"], FixedSupply);
+	        this.pinnedRecipes = this.convertValues(source["pinnedRecipes"], PinnedRecipe);
+	        this.extensions = this.convertValues(source["extensions"], RecipeExtension);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -8420,6 +8685,8 @@ export namespace quant {
 	export class Result {
 	    statistics?: statistics.Report;
 	    targets: Target[];
+	    derivedTargetItemIds: number[];
+	    derivedTargets: DerivedTarget[];
 	    dataset: string;
 	    dataVersion: string;
 	    gameVersion: string;
@@ -8431,8 +8698,10 @@ export namespace quant {
 	    leftovers: ItemRate[];
 	    byproducts: ByproductBalance[];
 	    powerMw: number;
+	    powerMwExact?: ExactNumber;
 	    machineCount: number;
 	    lpCost: number;
+	    lpCostExact?: ExactNumber;
 	    keyItems: number[];
 	    warnings: string[];
 	    amounts: Record<string, number>;
@@ -8445,6 +8714,8 @@ export namespace quant {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.statistics = this.convertValues(source["statistics"], statistics.Report);
 	        this.targets = this.convertValues(source["targets"], Target);
+	        this.derivedTargetItemIds = source["derivedTargetItemIds"];
+	        this.derivedTargets = this.convertValues(source["derivedTargets"], DerivedTarget);
 	        this.dataset = source["dataset"];
 	        this.dataVersion = source["dataVersion"];
 	        this.gameVersion = source["gameVersion"];
@@ -8456,8 +8727,10 @@ export namespace quant {
 	        this.leftovers = this.convertValues(source["leftovers"], ItemRate);
 	        this.byproducts = this.convertValues(source["byproducts"], ByproductBalance);
 	        this.powerMw = source["powerMw"];
+	        this.powerMwExact = this.convertValues(source["powerMwExact"], ExactNumber);
 	        this.machineCount = source["machineCount"];
 	        this.lpCost = source["lpCost"];
+	        this.lpCostExact = this.convertValues(source["lpCostExact"], ExactNumber);
 	        this.keyItems = source["keyItems"];
 	        this.warnings = source["warnings"];
 	        this.amounts = source["amounts"];

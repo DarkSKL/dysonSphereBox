@@ -97,8 +97,8 @@ const onFile = async (event: Event): Promise<void> => {
 // 说明：画布与格式面板共享选中节点 ID；面板读取同一份图数据，保证数值与画布一致。
 const selectedNode = ref<string | null>(null)
 const selectedData = computed(() => {
-  if (!selectedNode.value || !w.plan || w.replay) return null
-  return buildFlowGraph(w.plan, w.itemName).nodes.find(node => node.id === selectedNode.value)?.data ?? null
+  if (!selectedNode.value || w.replay || (!w.plan && !w.seedInputs.length)) return null
+  return buildFlowGraph(w.plan, w.itemName, undefined, w.flowOverlay).nodes.find(node => node.id === selectedNode.value)?.data ?? null
 })
 
 // =============== 上下分栏 ===============

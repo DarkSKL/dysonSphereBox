@@ -1,87 +1,64 @@
 package quant
 
-// 文件职责：计算单条制造执行的成本与已有产线供需。
-// 使用：直接物料平衡求解器；边界：不递归累计副产物历史，配方选择仍由用户指定。
+// 文件职责：以精确有理数解析旧版 NaturalProductionLine 为已有产线的精确最低执行量；使用：兼容历史无扩展驱动字段的旧请求并确保流图与交付账闭合；边界：不与 FixedSupplies/PinnedRecipes/Extensions 混用，零中间浮点运算。
 
-import "strings"
+import (
+	"fmt"
+	"math/big"
+)
 
-// itemCost 职责：计算单位净产出的设施成本；使用：前向和 LP；边界：不自动选择增产或设施。
-func (g *graph) itemCost(name string) float64 {
-	n := g.nodes[name]
-	if n.raw || n.invalid != "" {
-		return 0
-	}
-	extra := g.scheme.CostWeight.ItemExtraCost[name]
-	cost := 0.
-	if extra.Enabled {
-		cost = extra.Cost
-		if !extra.Cumulative {
-			return cost
-		}
-	}
-	space := 1.
-	if g.scheme.CostWeight.Space != nil {
-		space = *g.scheme.CostWeight.Space
-	}
-	speed := n.factory.Speed
-	if speed <= 0 {
-		speed = 1
-	}
-	count := 1 / n.rate / speed
-	layer := 1.
-	if strings.HasSuffix(n.factory.Name, "研究站") {
-		layer = g.settings.StackResearchLab
-	}
-	_, _, power := effects(n.scheme.IncreasePoints)
-	return cost + count*(space*n.factory.Space/layer+g.scheme.CostWeight.Power*n.factory.WorkEnergyPerTick*.00006*power+g.scheme.CostWeight.BuildingCost[n.factory.Name])
+// parsedNaturalLine 职责：记录旧版已有固定产线的配方事实、主产物及精确预置执行量；使用：material_solver 将已有产线以零新建成本下界并入守恒账本；边界：同配方重复声明时要求配置一致。
+type parsedNaturalLine struct {
+	// recipeIndex 职责：保存数据集配方序号；使用：索引与排序；边界：有效索引。
+	recipeIndex int
+	// mainItemID 职责：保存已有产线声明的主产物编号；使用：产线展示归属；边界：存在于数据集。
+	mainItemID int
+	// runs 职责：保存已有产线提供的精确每分钟执行次数；使用：产线执行下界与守恒闭合；边界：严格为正。
+	runs *big.Rat
+	// fact 职责：保存已有产线的配方事实；使用：并入活跃产线与能力构建；边界：不支持设施报错。
+	fact *recipeFact
 }
 
-// balanceNatural 职责：合入已有固定产线；使用：求解前平衡；边界：不修改真实游戏资源。
-func (g *graph) balanceNatural(needs *rates) error {
-	for _, line := range g.settings.NaturalProductionLine {
-		choices := g.dataset.Choices[line.TargetItem]
+// parseNaturalLinesExact 职责：将旧请求中声明的已有固定产线以精确有理数解析为各配方的预置运行下界；使用：旧请求兼容求解；边界：配方、设施、喷涂无效或同配方配置冲突立即报错。
+func parseNaturalLinesExact(d *Dataset, s Settings) (map[int]parsedNaturalLine, error) {
+	out := map[int]parsedNaturalLine{}
+	for _, line := range s.NaturalProductionLine {
+		choices := d.Choices[line.TargetItem]
 		if line.RecipeChoice < 1 || line.RecipeChoice > len(choices) || line.MachineCount < 0 {
-			return qerror("Q_E_BAD_REQUEST", "已有产线的配方或数量无效")
+			return nil, qerror("Q_E_BAD_REQUEST", "已有产线的配方或数量无效")
 		}
-		r := g.dataset.Recipes[choices[line.RecipeChoice-1]]
-		if line.Building < 0 || line.Building >= len(r.Factories) || line.IncreasePoints < 0 || line.IncreasePoints > 4 || line.ProductionMode < 0 || line.ProductionMode > 4 {
-			return qerror("Q_E_BAD_REQUEST", "已有产线配置无效")
+		machineRat, err := ratFromFloat(line.MachineCount)
+		if err != nil || machineRat.Sign() < 0 {
+			return nil, qerror("Q_E_BAD_REQUEST", "已有产线的机器数量无效")
 		}
-		factory := g.dataset.ByID[r.Factories[line.Building]]
-		speed := factory.Speed
-		if speed == 0 {
-			speed = 1
+		recipeIndex := choices[line.RecipeChoice-1]
+		rs := RecipeScheme{Building: line.Building, ProductionMode: line.ProductionMode, IncreasePoints: line.IncreasePoints}
+		fact, err := buildRecipeFact(d, recipeIndex, rs, s)
+		if err != nil {
+			return nil, err
 		}
-		times := 60 * line.MachineCount * speed / (r.TimeSpend / 60)
-		inScale, outScale := 1., 1.
-		if line.ProductionMode > 0 && line.IncreasePoints > 0 {
-			inc, acc, _ := effects(line.IncreasePoints)
-			switch line.ProductionMode {
-			case 1:
-				inScale, outScale = acc, acc
-			case 2:
-				outScale = inc
-			case 3:
-				outScale = acc
-			case 4:
-				outScale = float64(line.IncreasePoints) / 10
+		if fact.unsupportedFactory {
+			return nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("已有产线配方 %d (%s) 的设施 %s 不受制造产线支持", fact.recipe.ID, fact.recipe.Name, fact.factory.Name))
+		}
+		if machineRat.Sign() == 0 {
+			continue
+		}
+		runsPerMin := ratMul(machineRat, fact.runsPerMachinePerMinute)
+		targetItem := d.ByName[line.TargetItem]
+		if prev, exists := out[recipeIndex]; exists {
+			if prev.fact.scheme != fact.scheme {
+				return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("已有产线对配方 %d (%s) 声明了冲突的设备或喷涂配置", fact.recipe.ID, fact.recipe.Name))
 			}
-			total := 0.
-			for _, v := range r.ItemCounts {
-				total += v
-			}
-			spray, cost, err := sprayCost(g.dataset, line.IncreasePoints)
-			if err != nil {
-				return err
-			}
-			needs.add(spray, cost*total*times*inScale)
+			prev.runs = ratAdd(prev.runs, runsPerMin)
+			out[recipeIndex] = prev
+			continue
 		}
-		for i, id := range r.Items {
-			needs.add(g.dataset.ByID[id].Name, r.ItemCounts[i]*times*inScale)
-		}
-		for i, id := range r.Results {
-			needs.add(g.dataset.ByID[id].Name, -r.ResultCounts[i]*times*outScale)
+		out[recipeIndex] = parsedNaturalLine{
+			recipeIndex: recipeIndex,
+			mainItemID:  targetItem.ID,
+			runs:        runsPerMin,
+			fact:        fact,
 		}
 	}
-	return nil
+	return out, nil
 }

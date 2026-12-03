@@ -1,6 +1,6 @@
 package quant
 
-// 文件职责：定义与几何无关的规范物料图契约；使用：量化、画板和所有蓝图模式共享；边界：每分钟是唯一速率单位，节点顺序不是蓝图坐标。
+// 文件职责：定义与几何无关的规范物料图契约（含无损精确流量字段）；使用：量化、画板和所有蓝图模式共享；边界：每分钟是唯一速率单位，节点顺序不是蓝图坐标。
 
 // FlowGraph 职责：保存守恒物料边、确定性 SCC 和生产顺序；使用：BuildFlowGraph 及其消费者；边界：ProductionIndex 只用于映射原快照，不参与规范摘要。
 type FlowGraph struct {
@@ -12,7 +12,7 @@ type FlowGraph struct {
 	Components []FlowComponent `json:"components"`
 	// ProductionOrder 职责：返回上游到下游的原生产索引；使用：局部装配顺序；边界：同 SCC 内采用稳定语义键。
 	ProductionOrder []int `json:"productionOrder"`
-	// Balances 职责：记录逐物品供需账；使用：诊断和回归；边界：浮点容差不代表额外可用流量。
+	// Balances 职责：记录逐物品供需账；使用：诊断和回归；边界：精确模式下残差恒为 0/1。
 	Balances []FlowBalance `json:"balances"`
 	// Digest 职责：标识规范物料账和连边；使用：跨模式与数组置换回归；边界：不包含画板坐标、原索引或布局配置。
 	Digest string `json:"digest"`
@@ -44,8 +44,10 @@ type FlowEdge struct {
 	SourceNodeID string `json:"sourceNodeId"`
 	// TargetNodeID 职责：引用消费节点；使用：连接终点；边界：不将原料入口当作消费端。
 	TargetNodeID string `json:"targetNodeId"`
-	// RatePerMinute 职责：保存分配后的每分钟流量；使用：容量核算；边界：不是设备满负载额定能力。
+	// RatePerMinute 职责：保存分配后的每分钟流量浮点投影；使用：容量核算；边界：精确无损值见 Exact。
 	RatePerMinute float64 `json:"ratePerMinute"`
+	// Exact 职责：保存分配后的每分钟无损精确流量；使用：精确守恒核验与微量流展示；边界：严格为正。
+	Exact *ExactNumber `json:"exact,omitempty"`
 	// FlowKind 职责：区分 internal/external-input/target-output/leftover；使用：边界说明；边界：不改变供需账。
 	FlowKind string `json:"flowKind"`
 }
@@ -66,10 +68,16 @@ type FlowComponent struct {
 type FlowBalance struct {
 	// ItemID 职责：保存核算物品；使用：错误定位；边界：数据集有效 ID。
 	ItemID int `json:"itemId"`
-	// SupplyPerMinute 职责：累计外供及产线输出；使用：守恒检查；边界：非负有限。
+	// SupplyPerMinute 职责：累计外供及产线输出浮点投影；使用：守恒检查；边界：非负有限。
 	SupplyPerMinute float64 `json:"supplyPerMinute"`
-	// DemandPerMinute 职责：累计产线输入及目标/剩余；使用：守恒检查；边界：非负有限。
+	// SupplyExact 职责：累计外供及产线输出无损值；使用：精确核验；边界：非负。
+	SupplyExact *ExactNumber `json:"supplyExact,omitempty"`
+	// DemandPerMinute 职责：累计产线输入及目标/剩余浮点投影；使用：守恒检查；边界：非负有限。
 	DemandPerMinute float64 `json:"demandPerMinute"`
-	// DifferencePerMinute 职责：记录供给减需求的数值残差；使用：解释容差；边界：仅容许浮点误差。
+	// DemandExact 职责：累计产线输入及目标/剩余无损值；使用：精确核验；边界：非负。
+	DemandExact *ExactNumber `json:"demandExact,omitempty"`
+	// DifferencePerMinute 职责：记录供给减需求的数值残差浮点投影；使用：解释容差；边界：精确模式下恒为 0。
 	DifferencePerMinute float64 `json:"differencePerMinute"`
+	// DifferenceExact 职责：记录供给减需求的精确有理数残差；使用：精确核验；边界：精确模式下恒为 0/1。
+	DifferenceExact *ExactNumber `json:"differenceExact,omitempty"`
 }

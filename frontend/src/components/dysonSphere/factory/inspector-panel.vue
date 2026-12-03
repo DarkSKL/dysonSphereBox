@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {ArrowRightLeft, Factory, PackageOpen, Settings2, Trash2, X} from '@lucide/vue'
+import {AlertTriangle, ArrowRight, ArrowRightLeft, Factory, Lock, PackageOpen, Plus, Settings2, Trash2, Unlock, X} from '@lucide/vue'
 import {computed} from 'vue'
 import {sprayTiers, type QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
+import {exactSelfRecycleRates, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'
@@ -56,12 +57,33 @@ const surfaceMode = computed({
   set: (value: string | number | null) => { props.w.surfaceLayout.mode = String(value ?? 'autoTropic') },
 })
 
-// 选中节点对应的配方与配置；节点主产物决定配方，喷涂与设备按配方保存。
-const recipe = computed(() => props.node ? props.w.selectedRecipe(props.node.itemId) : null)
+// 选中节点对应的配方与配置；产线节点优先按 recipeId 匹配，兼容同产物多配方并存场景。
+const recipe = computed(() => props.node?.production ? props.w.recipeById(props.node.production.recipeId) : (props.node ? props.w.selectedRecipe(props.node.itemId) : null))
 const override = computed(() => props.w.overrideFor(recipe.value))
 const production = computed(() => props.node?.production)
 const capacity = computed(() => props.node?.capacity)
-const kindLabel: Record<FlowNodeData['kind'], string> = {source: '外部输入', production: '产线', target: '目标产物', leftover: '剩余副产物'}
+const selfRecycles = computed(() => exactSelfRecycleRates(production.value))
+const quickDownstream = computed(() => props.node ? props.w.downstreamRecipes(props.node.itemId).slice(0, 6) : [])
+const extensionRoleLabel: Record<'forward' | 'consume' | 'cycle', string> = {forward: '正向', consume: '消化', cycle: '闭环'}
+const nodeKindHeader = computed(() => {
+  const n = props.node
+  if (!n) return ''
+  if (n.isSeedInput) return '原输入起点（草稿）'
+  if (n.kind === 'source') {
+    if (n.fixedSupply?.mode === 'exact') return '定量原输入 · 正向吃满'
+    if (n.fixedSupply?.mode === 'cap') return '限量配额 · 不足补产'
+    return n.externalSource ? '指定外部供应' : '外部原料'
+  }
+  if (n.kind === 'target') {
+    if (n.derivedTarget && !n.hasExplicitTarget) return '正算派生交付'
+    if (n.derivedTarget && n.hasExplicitTarget) return '目标 + 正算增量'
+    return '目标产物'
+  }
+  if (n.kind === 'leftover') return '持续过剩副产物'
+  if (n.pinnedRecipe) return '锁定台数产线'
+  if (n.isExtension) return '向后扩展产线'
+  return '产线'
+})
 const importedRows = computed(() => {
   const rows = new Map<number, {recipeId: number; count: number; first: number; outputs: string}>()
   for (const machine of props.w.inspection?.machines ?? []) {
@@ -97,22 +119,33 @@ const importedRows = computed(() => {
 
     <!-- 选中节点 -->
     <template v-else-if="node">
-      <header class="inspector-head"><ItemIcon :name="node.title" :size="22" /><span class="head-title"><small>{{ node.kind === 'source' ? node.externalSource ? '指定外部供应' : '外部原料' : kindLabel[node.kind] }}</small>{{ node.title }}</span><button type="button" class="icon-button" aria-label="返回全局参数" @click="emit('clear')"><X :size="14" /></button></header>
+      <header class="inspector-head"><ItemIcon :name="node.title" :size="22" /><span class="head-title"><small>{{ nodeKindHeader }}</small>{{ node.recipeName && node.recipeName !== node.title ? node.recipeName : node.title }}</span><button type="button" class="icon-button" aria-label="返回全局参数" @click="emit('clear')"><X :size="14" /></button></header>
       <div class="inspector-body">
         <template v-if="node.kind === 'production' && production">
           <div class="metric-grid ds-bracket">
-            <div><span>期望净产出</span><strong class="type-display">{{ w.number(production.outputCount) }}<small>/min</small></strong></div>
-            <div><span>配置满负荷净产出</span><strong class="type-display">{{ capacity ? w.number(capacity.outputPerMinute) : '—' }}<small v-if="capacity">/min</small></strong></div>
+            <div :title="formatExactTooltip(production.outputExact)"><span>期望净产出</span><strong class="type-display">{{ w.formatExact(production.outputExact, production.outputCount) }}<small>/min</small></strong></div>
+            <div :title="formatExactTooltip(capacity?.outputPerMinuteExact)"><span>配置满负荷净产出</span><strong class="type-display">{{ capacity ? w.formatExact(capacity.outputPerMinuteExact, capacity.outputPerMinute) : '—' }}<small v-if="capacity">/min</small></strong></div>
             <div><span>设备</span><strong class="type-display">{{ production.machineCount }}<small>台</small></strong></div>
-            <div><span>满足期望所需负载</span><strong class="type-display">{{ capacity ? w.number(capacity.utilization * 100) : '—' }}<small v-if="capacity">%</small></strong></div>
-            <div><span>单机净产出</span><strong class="type-display">{{ capacity ? w.number(capacity.outputPerMachinePerMinute) : '—' }}<small v-if="capacity">件/min</small></strong></div>
-            <div><span>单机等效配方循环</span><strong class="type-display">{{ capacity ? w.number(capacity.cyclesPerMinute) : '—' }}<small v-if="capacity">次/min</small></strong></div>
-            <div><span>期望工作功耗</span><strong class="type-display">{{ w.number(production.powerMw) }}<small>MW</small></strong></div>
-            <div><span>满负荷工作功耗</span><strong class="type-display">{{ capacity ? w.number(capacity.powerMw) : '—' }}<small v-if="capacity">MW</small></strong></div>
+            <div :title="formatExactTooltip(capacity?.utilizationExact)"><span>满足期望所需负载</span><strong class="type-display">{{ capacity ? w.number(capacity.utilization * 100) : '—' }}<small v-if="capacity">%</small></strong></div>
+            <div :title="formatExactTooltip(capacity?.outputPerMachinePerMinuteExact)"><span>单机净产出</span><strong class="type-display">{{ capacity ? w.formatExact(capacity.outputPerMachinePerMinuteExact, capacity.outputPerMachinePerMinute) : '—' }}<small v-if="capacity">件/min</small></strong></div>
+            <div :title="formatExactTooltip(capacity?.cyclesPerMinuteExact)"><span>单机等效配方循环</span><strong class="type-display">{{ capacity ? w.formatExact(capacity.cyclesPerMinuteExact, capacity.cyclesPerMinute) : '—' }}<small v-if="capacity">次/min</small></strong></div>
+            <div :title="formatExactTooltip(production.powerMwExact)"><span>期望工作功耗</span><strong class="type-display">{{ w.formatExact(production.powerMwExact, production.powerMw) }}<small>MW</small></strong></div>
+            <div :title="formatExactTooltip(capacity?.powerMwExact)"><span>满负荷工作功耗</span><strong class="type-display">{{ capacity ? w.formatExact(capacity.powerMwExact, capacity.powerMw) : '—' }}<small v-if="capacity">MW</small></strong></div>
           </div>
+          <div v-if="selfRecycles.length" class="self-recycle-box">
+            <h3>本地自回流（净量已抵消）</h3>
+            <div class="list">
+              <div v-for="item in selfRecycles" :key="item.itemId" class="list-row" :title="`内部回流精确分数：${item.fraction}/min`"><ItemIcon :name="item.name" :size="16" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ item.decimal }}<small>/min</small></span></div>
+            </div>
+          </div>
+          <div v-if="node.pinnedRecipe" class="pin-editor">
+            <label class="field">锁定台数（正向推动）<n-input-number size="small" :value="node.pinnedRecipe.machineCount ?? production.machineCount" :min="1" :max="100000" :precision="0" @update:value="value => value && w.updatePinnedRecipe(production!.recipeId, value)"><template #suffix>台</template></n-input-number></label>
+            <n-button size="tiny" secondary block @click="w.unpinRecipe(production.recipeId)"><template #icon><Unlock :size="12" /></template>取消台数锁定</n-button>
+          </div>
+          <n-button v-else size="small" secondary block @click="w.pinRecipe(production.recipeId, production.mainItemId, production.machineCount)"><template #icon><Lock :size="13" /></template>锁定当前台数（{{ production.machineCount }} 台）</n-button>
           <p v-if="capacity" class="capacity-hint">蓝图机器带按每行整数设备的配置满负荷毛流标注，拆行后合计对应当前配置；有本地回流时，机器带毛流与此处主产物净产能不同。外部边界与跨产线线路保留期望净流分配，不代表全厂可同时满负荷。满负荷要求原料、增产剂、电力和出货畅通，游戏实际产量仍需验证。等效配方循环不一定等于游戏面板次数，也不等于物品数量。</p>
           <p v-else class="capacity-hint">此方案未提供满负荷数据，请重新计算；不以期望产量代替。</p>
-          <label class="field">配方<IconSelect size="small" :value="w.itemRecipeChoices[w.itemName(node.itemId)] ?? 1" :options="w.recipeOptions(node.itemId)" @update:value="value => w.updateRecipe(node!.itemId, Number(value))" /></label>
+          <label v-if="!node.isExtension && !node.pinnedRecipe" class="field">配方<IconSelect size="small" :value="w.itemRecipeChoices[w.itemName(node.itemId)] ?? 1" :options="w.recipeOptions(node.itemId)" @update:value="value => w.updateRecipe(node!.itemId, Number(value))" /></label>
           <label class="field">设备<IconSelect size="small" :value="override.building" :options="w.buildingOptions(recipe)" @update:value="value => w.updateOverride(recipe, {building: Number(value)})" /></label>
           <div class="field-row">
             <label class="field">喷涂<IconSelect size="small" :value="override.productionMode" :options="w.sprayModes(recipe)" @update:value="value => w.updateOverride(recipe, {productionMode: Number(value)})" /></label>
@@ -120,37 +153,84 @@ const importedRows = computed(() => {
           </div>
           <p v-if="override.productionMode > 0" class="capacity-hint">重新生成时会按量化喷涂配置包含喷涂设备、供剂支路和外部增产剂入口；入口仍需在游戏内接入持续供料。</p>
           <h3>期望输入 · 净流量 /min</h3>
-          <div class="list"><div v-for="port in node.inputs" :key="port.id" class="list-row"><ItemIcon :name="port.name" :size="18" /><span class="row-main">{{ port.name }}</span><span class="row-value type-display">{{ w.number(port.rate) }}</span></div></div>
+          <div class="list"><div v-for="port in node.inputs" :key="port.id" class="list-row" :title="formatExactTooltip(port.exact)"><ItemIcon :name="port.name" :size="18" /><span class="row-main">{{ port.name }}</span><span class="row-value type-display">{{ w.formatExact(port.exact, port.rate) }}</span></div></div>
           <h3>期望输出 · 净流量 /min</h3>
-          <div class="list"><div v-for="port in node.outputs" :key="port.id" class="list-row"><ItemIcon :name="port.name" :size="18" /><span class="row-main">{{ port.name }}</span><span class="row-value type-display">{{ w.number(port.rate) }}</span></div></div>
+          <div class="list"><div v-for="port in node.outputs" :key="port.id" class="list-row" :title="formatExactTooltip(port.exact)"><ItemIcon :name="port.name" :size="18" /><span class="row-main">{{ port.name }}</span><span class="row-value type-display">{{ w.formatExact(port.exact, port.rate) }}</span></div></div>
           <template v-if="capacity">
             <h3>设备满负荷输入 · 净流量 /min</h3>
-            <div class="list"><div v-for="item in capacity.inputs" :key="item.itemId" class="list-row"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.number(item.ratePerMinute) }}</span></div><span v-if="!capacity.inputs?.length" class="capacity-hint">无净输入</span></div>
+            <div class="list"><div v-for="item in capacity.inputs" :key="item.itemId" class="list-row" :title="formatExactTooltip(item.exact)"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.formatExact(item.exact, item.ratePerMinute) }}</span></div><span v-if="!capacity.inputs?.length" class="capacity-hint">无净输入</span></div>
             <h3>设备满负荷输出 · 净流量 /min</h3>
-            <div class="list"><div v-for="item in capacity.outputs" :key="item.itemId" class="list-row"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.number(item.ratePerMinute) }}</span></div><span v-if="!capacity.outputs?.length" class="capacity-hint">无净输出</span></div>
+            <div class="list"><div v-for="item in capacity.outputs" :key="item.itemId" class="list-row" :title="formatExactTooltip(item.exact)"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.formatExact(item.exact, item.ratePerMinute) }}</span></div><span v-if="!capacity.outputs?.length" class="capacity-hint">无净输出</span></div>
             <n-collapse class="capacity-details"><n-collapse-item title="查看满负荷机器毛物料" name="gross">
               <p class="capacity-hint">毛物料包括回流物料和供剂，不等于物流图的净流量。</p>
               <h3>毛输入 /min</h3>
-              <div class="list"><div v-for="item in capacity.grossInputs" :key="item.itemId" class="list-row"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.number(item.ratePerMinute) }}</span></div><span v-if="!capacity.grossInputs?.length" class="capacity-hint">无毛输入</span></div>
+              <div class="list"><div v-for="item in capacity.grossInputs" :key="item.itemId" class="list-row" :title="formatExactTooltip(item.exact)"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.formatExact(item.exact, item.ratePerMinute) }}</span></div><span v-if="!capacity.grossInputs?.length" class="capacity-hint">无毛输入</span></div>
               <h3>毛输出 /min</h3>
-              <div class="list"><div v-for="item in capacity.grossOutputs" :key="item.itemId" class="list-row"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.number(item.ratePerMinute) }}</span></div><span v-if="!capacity.grossOutputs?.length" class="capacity-hint">无毛输出</span></div>
+              <div class="list"><div v-for="item in capacity.grossOutputs" :key="item.itemId" class="list-row" :title="formatExactTooltip(item.exact)"><ItemIcon :name="item.name" :size="18" /><span class="row-main">{{ item.name }}</span><span class="row-value type-display">{{ w.formatExact(item.exact, item.ratePerMinute) }}</span></div><span v-if="!capacity.grossOutputs?.length" class="capacity-hint">无毛输出</span></div>
             </n-collapse-item></n-collapse>
           </template>
-          <n-button size="small" block secondary @click="w.toggleExternal(node.itemId, true)">改为外部供应</n-button>
+          <n-button v-if="node.isExtension" size="small" block secondary type="error" @click="w.removeExtension(production.recipeId); emit('clear')"><template #icon><Trash2 :size="14" /></template>移除此扩展产线</n-button>
+          <n-button v-else size="small" block secondary @click="w.toggleExternal(node.itemId, true)">改为外部供应</n-button>
         </template>
         <template v-else-if="node.kind === 'target'">
-          <label class="field">期望目标产量<n-input-number size="small" :value="node.expectedRate" :min="0.000001" :max="1000000000" :show-button="false" @update:value="value => value && w.setTargetRate(node!.itemId, value)"><template #suffix>/min</template></n-input-number></label>
-          <p class="capacity-hint">此处是期望需求。设备满负荷产能请查看对应产线；不能将单条产线的理论产能当作整个工厂的实际供给。</p>
-          <n-button size="small" block secondary :disabled="w.targets.length <= 1" @click="w.removeTarget(node.itemId); emit('clear')"><template #icon><Trash2 :size="14" /></template>移除目标</n-button>
+          <template v-if="node.derivedTarget && !node.hasExplicitTarget">
+            <div class="metric-grid single ds-bracket"><div :title="formatExactTooltip(node.expectedExact)"><span>正算派生交付</span><strong class="type-display">{{ w.formatExact(node.expectedExact, node.expectedRate) }}<small>/min</small></strong></div></div>
+            <p class="capacity-hint">此产出由上游定量原输入或锁定产线正向推算得到。可在画布右键继续向后多跳扩展，或提升为显式需求锚点。</p>
+            <n-button size="small" block secondary @click="w.promoteDerivedTarget(node.itemId)"><template #icon><Plus :size="14" /></template>提升为显式需求目标</n-button>
+            <n-button size="small" block secondary @click="w.convertTargetToSeedInput(node.itemId); emit('clear')"><template #icon><PackageOpen :size="14" /></template>截断上游转为原输入起点</n-button>
+          </template>
+          <template v-else>
+            <label class="field">期望目标产量<n-input-number size="small" :value="node.expectedRate" :min="0.000001" :max="1000000000" :show-button="false" @update:value="value => value && w.setTargetRate(node!.itemId, value)"><template #suffix>/min</template></n-input-number></label>
+            <p class="capacity-hint">此处是期望需求；右击画布上的目标卡片可向后接续新配方，或截断上游转为原输入向后扩展。</p>
+            <n-button size="small" block secondary @click="w.convertTargetToSeedInput(node.itemId); emit('clear')"><template #icon><PackageOpen :size="14" /></template>截断上游转为原输入起点</n-button>
+            <n-button size="small" block secondary :disabled="!w.canRemoveTarget" @click="w.removeTarget(node.itemId); emit('clear')"><template #icon><Trash2 :size="14" /></template>移除目标</n-button>
+          </template>
         </template>
         <template v-else-if="node.kind === 'source'">
-          <div class="metric-grid single ds-bracket"><div><span>期望外部供应</span><strong class="type-display">{{ w.number(node.expectedRate) }}<small>/min</small></strong></div></div>
-          <n-button v-if="w.isExternal(node.itemId)" size="small" block secondary @click="w.toggleExternal(node.itemId, false)">改为本地生产</n-button>
+          <template v-if="node.isSeedInput && node.fixedSupply">
+            <label class="field">原输入起点速率<n-input-number size="small" :value="node.fixedSupply.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" @update:value="value => value && w.updateSeedInput(node!.itemId, {ratePerMinute: value})"><template #suffix>/min</template></n-input-number></label>
+            <div class="mode-switch">
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'exact'}" @click="w.updateSeedInput(node.itemId, {mode: 'exact'})">正向吃满</button>
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'cap'}" @click="w.updateSeedInput(node.itemId, {mode: 'cap'})">限量配额</button>
+            </div>
+            <p class="capacity-hint">此卡片尚未挂载下游消费配方。点击下方推荐配方或在画布上右击卡片即可向后生长产线。</p>
+            <template v-if="quickDownstream.length">
+              <h3>快捷向后扩展</h3>
+              <div class="list">
+                <button v-for="opt in quickDownstream" :key="opt.recipeId" type="button" class="list-row" @click="w.extendForwardConsume(node.itemId, opt)">
+                  <ItemIcon :name="opt.mainItemName" :size="18" /><span class="row-main">{{ opt.recipeName }}</span><ArrowRight :size="12" />
+                </button>
+              </div>
+            </template>
+            <n-button size="small" block secondary type="error" @click="w.removeSeedInput(node.itemId); emit('clear')"><template #icon><Trash2 :size="14" /></template>移除原输入起点</n-button>
+          </template>
+          <template v-else-if="node.fixedSupply">
+            <label class="field">供给约束速率<n-input-number size="small" :value="node.fixedSupply.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" @update:value="value => value && w.setFixedSupply(node!.itemId, value, node!.fixedSupply!.mode)"><template #suffix>/min</template></n-input-number></label>
+            <div class="mode-switch">
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'exact'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'exact')">正向吃满</button>
+              <button type="button" class="mode-pill" :class="{'is-active': node.fixedSupply.mode === 'cap'}" @click="w.setFixedSupply(node.itemId, node.fixedSupply.ratePerMinute, 'cap')">限量配额</button>
+            </div>
+            <p class="capacity-hint">{{ node.fixedSupply.mode === 'exact' ? '正向吃满模式：严格消耗全部原输入并向后推算下游产出。' : '限量配额模式：优先吃满外供配额，不足部分自动本地补产。' }}</p>
+            <n-button size="small" block secondary @click="w.removeFixedSupply(node.itemId)"><template #icon><Unlock :size="14" /></template>取消供给约束</n-button>
+          </template>
+          <template v-else>
+            <div class="metric-grid single ds-bracket"><div :title="formatExactTooltip(node.expectedExact)"><span>期望外部供应</span><strong class="type-display">{{ w.formatExact(node.expectedExact, node.expectedRate) }}<small>/min</small></strong></div></div>
+            <n-button size="small" block secondary @click="w.setFixedSupply(node.itemId, Number(node.expectedRate.toFixed(4)) || 60, 'exact')"><template #icon><Lock :size="14" /></template>锁定为定量原输入</n-button>
+            <n-button v-if="w.isExternal(node.itemId)" size="small" block secondary @click="w.toggleExternal(node.itemId, false)">改为本地生产</n-button>
+          </template>
         </template>
         <template v-else>
-          <div class="metric-grid single ds-bracket"><div><span>预计剩余</span><strong class="type-display">{{ w.number(node.expectedRate) }}<small>/min</small></strong></div></div>
-          <p class="capacity-hint">这是每分钟持续过剩的产物。请连接外部接收或消耗设施；列为交付目标只改变用途标记，不能消除实际物料。</p>
-          <n-button size="small" block secondary @click="w.addTargetItem(node.itemId, node.expectedRate)">列为交付目标</n-button>
+          <div class="metric-grid single ds-bracket"><div :title="formatExactTooltip(node.expectedExact)"><span>预计剩余</span><strong class="type-display">{{ w.formatExact(node.expectedExact, node.expectedRate) }}<small>/min</small></strong></div></div>
+          <p class="capacity-hint">这是每分钟持续过剩的产物。可点击下方下游消化/闭环配方自动消解余量，或连接外部接收设施。</p>
+          <template v-if="quickDownstream.length">
+            <h3>下游消化 / 闭环配方</h3>
+            <div class="list">
+              <button v-for="opt in quickDownstream" :key="opt.recipeId" type="button" class="list-row" @click="w.extendForwardConsume(node.itemId, opt, opt.isSelfLoop ? 'cycle' : 'consume')">
+                <ItemIcon :name="opt.mainItemName" :size="18" /><span class="row-main">{{ opt.recipeName }}</span><ArrowRight :size="12" />
+              </button>
+            </div>
+          </template>
+          <n-button size="small" block secondary @click="w.addTargetItem(node.itemId, Number(node.expectedRate.toFixed(4)))">列为交付目标</n-button>
         </template>
       </div>
     </template>
@@ -168,10 +248,65 @@ const importedRows = computed(() => {
               <IconSelect v-model:value="target.itemId" filterable :options="w.targetOptionsFor(target.itemId)" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" />
               <n-input-number v-model:value="target.ratePerMinute" size="tiny" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" aria-label="期望目标产量"><template #suffix>/min</template></n-input-number>
             </div>
-            <button type="button" class="icon-button" :disabled="w.targets.length <= 1" aria-label="移除目标" @click="w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>
+            <button type="button" class="icon-button" :disabled="!w.canRemoveTarget" aria-label="移除目标" @click="w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>
           </div>
           <button type="button" class="target-add" :disabled="w.targets.length >= 100" @click="w.addTarget">＋ 添加目标</button>
         </div>
+
+        <!-- 定量原输入与待扩展起点 -->
+        <template v-if="w.fixedSupplies.length || w.seedInputs.length">
+          <h3><PackageOpen :size="13" />定量原输入<span class="count">{{ w.fixedSupplies.length + w.seedInputs.length }}</span></h3>
+          <div class="target-list">
+            <div v-for="supply in w.fixedSupplies" :key="`fs-${supply.key}`" class="supply-row">
+              <ItemIcon :name="w.itemName(supply.itemId)" :size="20" />
+              <div class="supply-main">
+                <span class="supply-name">{{ w.itemName(supply.itemId) }}<button type="button" class="mini-mode" @click="w.setFixedSupply(supply.itemId, supply.ratePerMinute, supply.mode === 'exact' ? 'cap' : 'exact')">{{ supply.mode === 'exact' ? '吃满' : '配额' }}</button></span>
+                <n-input-number size="tiny" :value="supply.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" @update:value="v => v && w.setFixedSupply(supply.itemId, v, supply.mode)"><template #suffix>/min</template></n-input-number>
+              </div>
+              <button type="button" class="icon-button" aria-label="移除定量原输入" @click="w.removeFixedSupply(supply.itemId)"><X :size="13" /></button>
+            </div>
+            <div v-for="seed in w.seedInputs" :key="`seed-${seed.key}`" class="supply-row is-seed">
+              <ItemIcon :name="w.itemName(seed.itemId)" :size="20" />
+              <div class="supply-main">
+                <span class="supply-name">{{ w.itemName(seed.itemId) }}<em class="mini-draft">待扩展</em></span>
+                <n-input-number size="tiny" :value="seed.ratePerMinute" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" @update:value="v => v && w.updateSeedInput(seed.itemId, {ratePerMinute: v})"><template #suffix>/min</template></n-input-number>
+              </div>
+              <button type="button" class="icon-button" aria-label="移除草稿原输入" @click="w.removeSeedInput(seed.itemId)"><X :size="13" /></button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 锁定产线台数 -->
+        <template v-if="w.pinnedRecipes.length">
+          <h3><Lock :size="13" />锁定产线<span class="count">{{ w.pinnedRecipes.length }}</span></h3>
+          <div class="chip-list">
+            <span v-for="pin in w.pinnedRecipes" :key="pin.key" class="supply-chip">
+              <ItemIcon :name="w.itemName(pin.mainItemId)" :size="16" />
+              <span>{{ w.recipeNameById(pin.recipeId) || w.itemName(pin.mainItemId) }} · {{ pin.machineCount ?? '定速' }}台</span>
+              <button type="button" class="chip-remove" aria-label="取消产线锁定" @click="w.unpinRecipe(pin.recipeId)"><X :size="11" /></button>
+            </span>
+          </div>
+        </template>
+
+        <!-- 向后扩展配方 -->
+        <template v-if="w.extensions.length">
+          <h3>向后扩展配方<span class="count">{{ w.extensions.length }}</span></h3>
+          <div class="chip-list">
+            <span v-for="ext in w.extensions" :key="ext.key" class="supply-chip">
+              <ItemIcon :name="w.itemName(ext.mainItemId)" :size="16" />
+              <span>{{ w.recipeNameById(ext.recipeId) || w.itemName(ext.mainItemId) }} · {{ extensionRoleLabel[ext.role] }}</span>
+              <button type="button" class="chip-remove" aria-label="移除扩展配方" @click="w.removeExtension(ext.recipeId)"><X :size="11" /></button>
+            </span>
+          </div>
+        </template>
+
+        <!-- 求解提醒（含自循环冷启动种子提示与持续过剩提示） -->
+        <template v-if="w.warnings.length">
+          <h3><AlertTriangle :size="13" />求解提醒<span class="count">{{ w.warnings.length }}</span></h3>
+          <div class="warning-list">
+            <p v-for="(msg, idx) in w.warnings" :key="idx" class="warning-item">{{ msg }}</p>
+          </div>
+        </template>
 
         <h3 v-if="!w.automaticSurface">计算</h3>
         <div v-if="!w.automaticSurface" class="field-row">
@@ -332,6 +467,21 @@ button.list-row:hover, .list-row.is-active { background: var(--ds-hover-bg); col
 .supply-chip { display: inline-flex; height: 22px; align-items: center; gap: 4px; border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 0 2px 0 5px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 11px; }
 .chip-remove { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; border: 0; border-radius: 2px; padding: 0; background: transparent; color: var(--ds-text-muted); cursor: pointer; }
 .chip-remove:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
+.self-recycle-box { display: flex; flex-direction: column; gap: 3px; border: 1px solid color-mix(in srgb, var(--ds-brand) 30%, var(--ds-border-subtle)); border-radius: 2px; padding: 5px 6px; background: color-mix(in srgb, var(--ds-brand) 6%, var(--ds-bg-panel-elevated)); }
+.self-recycle-box h3 { margin: 0; color: var(--ds-brand); }
+.pin-editor { display: flex; flex-direction: column; gap: 5px; }
+.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.mode-pill { height: 24px; border: 1px solid var(--ds-border-subtle); border-radius: 2px; background: var(--ds-hover-bg); color: var(--ds-text-secondary); font-size: 11px; cursor: pointer; }
+.mode-pill.is-active { border-color: var(--ds-brand); background: var(--ds-active-bg); color: var(--ds-text-primary); font-weight: 600; }
+.supply-row { display: flex; align-items: center; gap: 7px; border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 5px 4px 5px 8px; background: var(--ds-bg-panel-elevated); }
+.supply-row.is-seed { border-style: dashed; border-color: color-mix(in srgb, var(--ds-brand) 55%, var(--ds-border-subtle)); }
+.supply-main { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.supply-name { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ds-text-primary); }
+.mini-mode { margin-left: auto; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 5px; height: 17px; background: var(--ds-hover-bg); color: var(--ds-brand); font-size: 10px; font-weight: 500; cursor: pointer; }
+.mini-mode:hover { border-color: var(--ds-brand); }
+.mini-draft { margin-left: auto; font-style: normal; color: var(--ds-brand); font-size: 10px; font-weight: 400; }
+.warning-list { display: flex; flex-direction: column; gap: 4px; }
+.warning-item { margin: 0; border-left: 2px solid var(--ds-warning); border-radius: 0 2px 2px 0; padding: 5px 7px; background: color-mix(in srgb, var(--ds-warning) 9%, var(--ds-bg-panel-elevated)); color: var(--ds-text-secondary); font-size: 11px; line-height: 1.5; }
 .icon-button { display: inline-flex; width: 22px; height: 22px; flex: 0 0 auto; align-items: center; justify-content: center; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-muted); cursor: pointer; }
 .icon-button:hover:not(:disabled) { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
 .icon-button:disabled { cursor: not-allowed; opacity: .4; }

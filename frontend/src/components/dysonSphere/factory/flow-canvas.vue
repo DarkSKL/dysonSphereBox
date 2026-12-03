@@ -2,7 +2,7 @@
 import {Background} from '@vue-flow/background'
 import {useVueFlow, VueFlow, type NodeMouseEvent} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
-import {Crosshair, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Search, X} from '@lucide/vue'
+import {AlertTriangle, Crosshair, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Search, X} from '@lucide/vue'
 import {computed, nextTick, ref, shallowRef, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {buildFlowGraph, relatedFlowElements, type FlowLayoutNode} from '../../../pages/services/dysonSphere/factory-graph'
@@ -11,18 +11,22 @@ import FactoryNode, {type FactoryNodeContext} from './factory-node.vue'
 import FlowEdge from './flow-edge.vue'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'
+import NodeContextMenu from './node-context-menu.vue'
 
 const props = defineProps<{w: QuantWorkspace}>()
 const selectedNode = defineModel<string | null>('selected', {default: null})
 const flowId = 'quant-flow'
+const stageEl = ref<HTMLElement | null>(null)
 const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized} = useVueFlow(flowId)
 ensureFactoryIcons()
 
 // =============== 图数据 ===============
 // 说明：节点位置来自确定性分层；用户拖动过的节点在同一方案的后续求解中保留位置，「整理」恢复自动布局。
-// 首次渲染按估算高度布局，节点完成测量后用实际高度重排一次，避免同列节点重叠。
+// 首次渲染按估算高度布局，节点完成测量后用实际高度重排一次，避免同列节点重叠；无求解结果但存在草稿原输入时仍展示起点卡片。
 const measured = shallowRef(new Map<string, number>())
-const graph = computed(() => props.w.plan && !props.w.replay ? buildFlowGraph(props.w.plan, props.w.itemName, id => measured.value.get(id)) : {nodes: [], edges: [], notice: ''})
+const graph = computed(() => !props.w.replay && (props.w.plan || props.w.seedInputs.length)
+  ? buildFlowGraph(props.w.plan, props.w.itemName, id => measured.value.get(id), props.w.flowOverlay)
+  : {nodes: [], edges: [], notice: ''})
 const pinned = shallowRef(new Map<string, {x: number; y: number}>())
 const maxRate = computed(() => Math.max(1, ...graph.value.edges.map(edge => edge.rate)))
 const related = computed(() => relatedFlowElements(graph.value.edges, selectedNode.value))
@@ -43,25 +47,47 @@ const laneCounts = computed(() => {
 })
 const edges = computed(() => graph.value.edges.map(edge => ({
   id: edge.id, source: edge.source, target: edge.target, sourceHandle: edge.sourceHandle, targetHandle: edge.targetHandle, type: 'flow',
-  data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, label: `${edge.name} 期望 ${props.w.number(edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
+  data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
 })))
 
-// 选中节点在重算后消失（如改为外供）时清空，避免面板停留在过期节点。
-watch(graph, value => { if (selectedNode.value && !value.nodes.some(node => node.id === selectedNode.value)) selectedNode.value = null })
+// =============== 右键扩展菜单 ===============
+// 说明：右击任意卡片或点击卡片右上角「+」按钮，在画布容器内弹出下游配方扩展与锚点操作菜单。
+const contextMenu = ref<{nodeId: string; x: number; y: number; width: number; height: number} | null>(null)
+const contextMenuNode = computed(() => contextMenu.value ? graph.value.nodes.find(node => node.id === contextMenu.value?.nodeId)?.data ?? null : null)
+const closeContextMenu = (): void => { contextMenu.value = null }
+const openContextMenuAt = (nodeId: string, event: MouseEvent | TouchEvent): void => {
+  const rect = stageEl.value?.getBoundingClientRect()
+  if (!rect) return
+  const clientX = 'clientX' in event ? event.clientX : (event.touches?.[0]?.clientX ?? rect.left + 80)
+  const clientY = 'clientY' in event ? event.clientY : (event.touches?.[0]?.clientY ?? rect.top + 80)
+  selectedNode.value = nodeId
+  contextMenu.value = {nodeId, x: clientX - rect.left, y: clientY - rect.top, width: rect.width, height: rect.height}
+}
+const onNodeContextMenu = ({event, node}: NodeMouseEvent): void => {
+  event.preventDefault()
+  openContextMenuAt(node.id, event)
+}
 
-// 新方案（目标集合变化）首次出现时适配视图；同一方案内参数微调不打断用户当前视角。
+// 选中节点或右键菜单目标在重算后消失（如改为外供或转为原输入）时清空，避免面板停留在过期节点。
+watch(graph, value => {
+  if (selectedNode.value && !value.nodes.some(node => node.id === selectedNode.value)) selectedNode.value = null
+  if (contextMenu.value && !value.nodes.some(node => node.id === contextMenu.value?.nodeId)) contextMenu.value = null
+})
+
+// 新方案（目标或草稿原输入集合变化）首次出现时适配视图；同一方案内参数微调不打断用户当前视角。
 const planShape = computed(() => graph.value.nodes.map(node => node.id).sort().join('|'))
 let lastShape = ''
 let fitPending = true
 watch(planShape, shape => {
   const before = new Set(lastShape.split('|').filter(Boolean))
   const after = shape.split('|').filter(Boolean)
-  const targetsChanged = after.filter(id => id.startsWith('target:')).join('|') !== [...before].filter(id => id.startsWith('target:')).join('|')
+  const anchorsChanged = after.filter(id => id.startsWith('target:') || id.startsWith('seed:')).join('|')
+    !== [...before].filter(id => id.startsWith('target:') || id.startsWith('seed:')).join('|')
   lastShape = shape
   if (!shape) return
-  // 目标变化视为新方案并清除手动位置；配方/喷涂引入或移除节点时只重新适配视图。
-  if (targetsChanged) pinned.value = new Map()
-  if (targetsChanged || after.some(id => !before.has(id)) || after.length !== before.size) fitPending = true
+  // 目标或起点集合变化视为拓扑变更并清除手动位置；配方/喷涂引入或移除节点时只重新适配视图。
+  if (anchorsChanged) pinned.value = new Map()
+  if (anchorsChanged || after.some(id => !before.has(id)) || after.length !== before.size) fitPending = true
 })
 // 节点完成测量：记录实际高度（变化超过 2px 才更新，防止循环），首帧或新方案时适配视图。
 onNodesInitialized(async () => {
@@ -79,39 +105,52 @@ onNodesInitialized(async () => {
 })
 
 // =============== 节点交互上下文 ===============
-// 说明：节点内控件通过同一上下文修改工作区请求；配方与喷涂的选项按节点主产物取当前选择的配方。
+// 说明：节点内控件通过同一上下文修改工作区请求；产线设备与喷涂优先按配方 ID 解析，安全兼容同产物多配方并存。
 const context = computed<FactoryNodeContext>(() => ({
   format: props.w.number,
+  formatExact: props.w.formatExact,
   itemName: props.w.itemName,
   recipeOptions: props.w.recipeOptions,
   recipeChoice: id => props.w.itemRecipeChoices[props.w.itemName(id)] ?? 1,
-  buildingOptions: id => props.w.buildingOptions(props.w.selectedRecipe(id)),
-  sprayOptions: id => props.w.sprayModes(props.w.selectedRecipe(id)),
+  buildingOptions: (id, recipeId) => recipeId ? props.w.buildingOptionsForRecipe(recipeId) : props.w.buildingOptions(props.w.selectedRecipe(id)),
+  sprayOptions: (id, recipeId) => recipeId ? props.w.sprayModesForRecipe(recipeId) : props.w.sprayModes(props.w.selectedRecipe(id)),
   pointOptions: props.w.pointOptions,
-  override: id => props.w.overrideFor(props.w.selectedRecipe(id)),
+  override: (id, recipeId) => recipeId ? props.w.overrideForRecipe(recipeId) : props.w.overrideFor(props.w.selectedRecipe(id)),
   setRecipe: props.w.updateRecipe,
-  setOverride: (id, patch) => props.w.updateOverride(props.w.selectedRecipe(id), patch),
+  setOverride: (id, patch, recipeId) => recipeId ? props.w.updateOverrideByRecipe(recipeId, patch) : props.w.updateOverride(props.w.selectedRecipe(id), patch),
   setTargetRate: props.w.setTargetRate,
   removeTarget: props.w.removeTarget,
+  canRemoveTarget: props.w.canRemoveTarget,
   setExternal: props.w.toggleExternal,
   isExternal: props.w.isExternal,
+  setFixedSupply: props.w.setFixedSupply,
+  removeFixedSupply: props.w.removeFixedSupply,
+  updateSeedInput: props.w.updateSeedInput,
+  removeSeedInput: props.w.removeSeedInput,
+  updatePinnedRecipe: props.w.updatePinnedRecipe,
+  unpinRecipe: props.w.unpinRecipe,
+  removeExtension: props.w.removeExtension,
+  promoteDerivedTarget: props.w.promoteDerivedTarget,
+  openExtendMenu: (nodeId, event) => openContextMenuAt(nodeId, event),
   zoneOf: index => index === undefined || props.w.zones.length < 2 ? undefined : props.w.zoneOfProduction.get(index),
   activeZone: props.w.activeZone,
   locked: props.w.loadingDataset || props.w.importing,
 }))
 
 const onNodeClick = ({node}: NodeMouseEvent): void => {
+  closeContextMenu()
   selectedNode.value = node.id
   const index = (node.data as FlowLayoutNode['data']).productionIndex
   if (index !== undefined) props.w.selectProduction(index)
 }
-const onPaneClick = (): void => { selectedNode.value = null }
+const onPaneClick = (): void => { closeContextMenu(); selectedNode.value = null }
 const onNodeDragStop = ({node}: NodeMouseEvent): void => {
   const next = new Map(pinned.value)
   next.set(node.id, {...node.position})
   pinned.value = next
 }
 const relayout = async (): Promise<void> => {
+  closeContextMenu()
   pinned.value = new Map()
   measured.value = new Map(getNodes.value.map(node => [node.id, node.dimensions.height]))
   await nextTick()
@@ -130,9 +169,10 @@ watch(() => props.w.selectedProductions, async value => {
 })
 
 // =============== 物品面板 ===============
-// 说明：类似 draw.io 的元件库，搜索物品后点击加入目标；已有目标再次点击会累加产量。
+// 说明：支持在「目标」与「原输入」之间切换；前者加入需求目标，后者加入原输入起点卡片供右键向后扩展。
 const paletteOpen = ref(true)
 const paletteQuery = ref('')
+const paletteMode = ref<'target' | 'input'>('target')
 // 物品库视图：列表显示名称，网格只显示图标（名称在提示中）；选择记在本机，下次打开保持。
 const paletteViewKey = 'dsbox.quant.paletteView'
 const readPaletteView = (): 'list' | 'grid' => { try { return localStorage.getItem(paletteViewKey) === 'grid' ? 'grid' : 'list' } catch { return 'list' } }
@@ -140,17 +180,23 @@ const paletteView = ref<'list' | 'grid'>(readPaletteView())
 watch(paletteView, value => { try { localStorage.setItem(paletteViewKey, value) } catch { /* 存储不可用时只保留本次会话 */ } })
 
 // =============== 顶部参数栏 ===============
-// 说明：最常改的数据集、生成模式、传送带与分拣器放在画布顶部，其余参数留在格式面板。
-// icon 为图鉴中文名：生成模式取该模式的核心物流设施，传送带与分拣器取对应等级；数据集不显示物品图标。
+// 说明：最常改的数据集、生成模式放在画布顶部，其余参数留在格式面板。
 const modeOptions = [{label: '机器直连带', value: 1, icon: '传送带'}, {label: '物流配送器', value: 2, icon: '物流配送器'}, {label: '行星内物流塔', value: 3, icon: '行星内物流运输站'}, {label: '星际物流塔', value: 4, icon: '星际物流运输站'}]
 const datasetOptions = computed(() => props.w.datasets.map(item => ({label: item.name, value: item.key, icon: ''})))
 const paletteItems = computed(() => {
   const query = paletteQuery.value.trim().toLowerCase()
-  // 与右侧目标选择器共用 useQuantWorkspace.itemOptions 的可合成过滤口径，完整展示可生产物品。
-  const list = props.w.itemOptions
+  const list = paletteMode.value === 'target' ? props.w.itemOptions : props.w.inputItemOptions
   return query ? list.filter(item => item.label.toLowerCase().includes(query) || String(item.value).includes(query)) : list
 })
 const targetIds = computed(() => new Set(props.w.targets.map(target => target.itemId)))
+const inputIds = computed(() => new Set([
+  ...props.w.fixedSupplies.map(item => item.itemId),
+  ...props.w.seedInputs.map(item => item.itemId),
+]))
+const onPalettePick = (itemId: number): void => {
+  if (paletteMode.value === 'target') props.w.addTargetItem(itemId)
+  else props.w.addSeedInput(itemId)
+}
 </script>
 
 <template>
@@ -169,18 +215,22 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
         </div>
         <button type="button" class="icon-button" aria-label="收起物品库" @click="paletteOpen = false"><X :size="14" /></button>
       </header>
-      <n-input v-model:value="paletteQuery" size="small" class="palette-search flow-field" placeholder="搜索物品或 ID" clearable aria-label="搜索物品">
+      <div class="palette-tabs" role="tablist" aria-label="添加方式">
+        <button type="button" role="tab" class="palette-tab" :class="{'is-active': paletteMode === 'target'}" :aria-selected="paletteMode === 'target'" @click="paletteMode = 'target'">目标产物</button>
+        <button type="button" role="tab" class="palette-tab" :class="{'is-active': paletteMode === 'input'}" :aria-selected="paletteMode === 'input'" @click="paletteMode = 'input'">原输入</button>
+      </div>
+      <n-input v-model:value="paletteQuery" size="small" class="palette-search flow-field" :placeholder="paletteMode === 'target' ? '搜索目标物品或 ID' : '搜索原矿/中间产物'" clearable aria-label="搜索物品">
         <template #prefix><Search :size="13" /></template>
       </n-input>
       <div class="palette-list" :class="`is-${paletteView}`">
-        <button v-for="item in paletteItems" :key="item.value" type="button" class="palette-item" :class="{'is-target': targetIds.has(item.value)}" :title="`${item.label}：${targetIds.has(item.value) ? '已是目标，点击追加 60/min' : '加入目标 60/min'}`" :aria-label="`${item.label}，${targetIds.has(item.value) ? '追加 60/min' : '加入目标'}`" @click="w.addTargetItem(item.value)">
+        <button v-for="item in paletteItems" :key="item.value" type="button" class="palette-item" :class="{'is-target': paletteMode === 'target' && targetIds.has(item.value), 'is-input': paletteMode === 'input' && inputIds.has(item.value)}" :title="paletteMode === 'target' ? `${item.label}：${targetIds.has(item.value) ? '已是目标，点击追加 60/min' : '加入目标 60/min'}` : `${item.label}：${inputIds.has(item.value) ? '已是原输入，点击追加 60/min' : '添加原输入起点卡片 60/min（右键向后扩展）'}`" :aria-label="`${item.label}，${paletteMode === 'target' ? '加入目标' : '添加原输入'}`" @click="onPalettePick(item.value)">
           <ItemIcon :name="item.label" :size="paletteView === 'grid' ? 28 : 22" /><template v-if="paletteView === 'list'"><span class="palette-label">{{ item.label }}</span><Plus :size="12" /></template>
         </button>
-        <p v-if="!paletteItems.length" class="palette-empty">没有匹配的可生产物品</p>
+        <p v-if="!paletteItems.length" class="palette-empty">{{ paletteMode === 'target' ? '没有匹配的可生产物品' : '没有匹配的原料或中间产物' }}</p>
       </div>
     </aside>
 
-    <div class="flow-stage">
+    <div ref="stageEl" class="flow-stage">
       <!-- 浮动工具栏：视图控制与统计 -->
       <!-- 顶部工具栏：左侧常用参数，中间统计与同步状态，最右侧视图控制 -->
       <div class="flow-toolbar">
@@ -189,8 +239,14 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
           <IconSelect v-model:value="w.datasetKey" class="tool-select dataset" :options="datasetOptions" :loading="w.loadingDataset" :disabled="w.solving || w.generating" aria-label="数据集" />
           <IconSelect v-model:value="w.mode" class="tool-select" :options="modeOptions" aria-label="生成模式" />
         </div>
-        <span v-if="w.plan && !w.replay" class="flow-stats"><span><strong class="type-display">{{ w.plan.machineCount }}</strong> 台</span><span title="按期望速率折算的制造设备工作功耗">期望功耗 <strong class="type-display">{{ w.number(w.plan.powerMw) }}</strong> MW</span><span><strong class="type-display">{{ w.plan.productions.length }}</strong> 线</span></span>
-        <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : '' }}</span>
+        <span v-if="w.plan && !w.replay" class="flow-stats"><span><strong class="type-display">{{ w.plan.machineCount }}</strong> 台</span><span title="按精确期望速率折算的制造设备工作功耗">期望功耗 <strong class="type-display">{{ w.formatExact(w.plan.powerMwExact, w.plan.powerMw) }}</strong> MW</span><span><strong class="type-display">{{ w.plan.productions.length }}</strong> 线</span></span>
+        <n-tooltip v-if="w.warnings.length && !w.replay">
+          <template #trigger>
+            <span class="flow-warning-badge" role="status"><AlertTriangle :size="13" /><span>{{ w.warnings.length }} 条提醒</span></span>
+          </template>
+          <div class="warning-tooltip"><p v-for="(msg, idx) in w.warnings" :key="idx">{{ msg }}</p></div>
+        </n-tooltip>
+        <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
         <div class="tool-group is-view">
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
@@ -203,7 +259,7 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
         <button v-for="zone in w.zones" :key="zone.key" type="button" class="zone-chip" :class="{'is-active': w.activeZone === zone.key, 'is-muted': w.activeZone && w.activeZone !== zone.key}" :style="{'--zone': zone.color}" :aria-pressed="w.activeZone === zone.key" @click="w.focusZone(zone.key, true)"><i />{{ zone.label }}<span>{{ zone.productionIndices.length }}</span></button>
       </div>
 
-      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @pane-click="onPaneClick" @node-drag-stop="onNodeDragStop">
+      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @move-start="closeContextMenu" @node-drag-stop="onNodeDragStop">
         <Background variant="lines" :gap="20" :line-width="1" color="var(--flow-grid)" />
         <Background id="major" variant="lines" :gap="100" :line-width="1" color="var(--flow-grid-major)" />
         <template #node-factory="nodeProps"><FactoryNode :id="nodeProps.id" :data="nodeProps.data" :selected="nodeProps.selected" :context="context" /></template>
@@ -215,8 +271,9 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
         <p v-if="w.replay">导入的蓝图为只读回放，转为量化目标后可在网格中编辑。</p>
         <p v-else-if="w.solving">正在计算产线…</p>
         <p v-else-if="graph.notice" role="alert">{{ graph.notice }}</p>
-        <p v-else>从左侧物品库选择目标产物，产线会自动计算并展开为网格图。</p>
+        <p v-else>从左侧物品库选择目标产物或原输入起点，产线会自动计算并支持右键卡片向后扩展。</p>
       </div>
+      <NodeContextMenu v-if="contextMenu && contextMenuNode" :w="w" :node="contextMenuNode" :x="contextMenu.x" :y="contextMenu.y" :container-width="contextMenu.width" :container-height="contextMenu.height" @close="closeContextMenu" />
     </div>
   </section>
 </template>
@@ -228,6 +285,10 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
 .palette-head > span { flex: 1; }
 .view-switch { display: flex; gap: 2px; }
 .view-switch .icon-button.is-on { background: var(--ds-active-bg); color: var(--ds-text-primary); }
+.palette-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin: 0 8px 6px; padding: 2px; border-radius: 2px; background: var(--ds-hover-bg); }
+.palette-tab { height: 22px; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-muted); font-size: 11px; cursor: pointer; transition: background-color 140ms, color 140ms; }
+.palette-tab:hover { color: var(--ds-text-primary); }
+.palette-tab.is-active { background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-weight: 600; box-shadow: inset 0 0 0 1px var(--ds-border-default); }
 .palette-search { margin: 0 8px 6px; width: auto; }
 .palette-list { min-height: 0; flex: 1; overflow-y: auto; padding: 0 4px 8px; }
 .palette-item { display: flex; width: 100%; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; background: transparent; color: var(--ds-text-secondary); font-size: 12px; text-align: left; cursor: pointer; }
@@ -235,12 +296,13 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
 .palette-item > svg { color: var(--ds-text-muted); opacity: 0; }
 .palette-item:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
 .palette-item:hover > svg { opacity: 1; }
-.palette-item.is-target { color: var(--ds-text-primary); }
+.palette-item.is-target, .palette-item.is-input { color: var(--ds-text-primary); }
 .palette-item.is-target::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--ds-warning); }
+.palette-item.is-input::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--ds-brand); }
 .palette-list.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); align-content: start; gap: 3px; padding: 0 8px 8px; }
 .is-grid .palette-item { position: relative; aspect-ratio: 1; justify-content: center; padding: 0; background: var(--ds-hover-bg); }
 .is-grid .palette-item:hover { border-color: var(--ds-border-strong); background: var(--ds-active-bg); }
-.is-grid .palette-item.is-target::after { position: absolute; top: 3px; right: 3px; }
+.is-grid .palette-item.is-target::after, .is-grid .palette-item.is-input::after { position: absolute; top: 3px; right: 3px; }
 .palette-empty { padding: 16px 8px; color: var(--ds-text-muted); font-size: 12px; text-align: center; }
 // 画布按自身宽度响应：窄时参数选择器收缩并可横向滚动，统计与同步状态隐藏，视图按钮始终固定在最右侧。
 .flow-stage { position: relative; min-width: 0; flex: 1; container: flow-stage / inline-size; }
@@ -268,6 +330,9 @@ const targetIds = computed(() => new Set(props.w.targets.map(target => target.it
 .icon-button:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
 .flow-stats { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 10px; margin-left: 4px; white-space: nowrap; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-muted); font-size: 11px; }
 .flow-stats strong { margin-right: 2px; color: var(--ds-text-primary); font-size: 13px; }
+.flow-warning-badge { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--ds-warning) 55%, var(--ds-border-default)); border-radius: 2px; padding: 0 8px; background: color-mix(in srgb, var(--ds-warning) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-warning); font-size: 11px; white-space: nowrap; cursor: help; }
+.warning-tooltip { max-width: 340px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; line-height: 1.5; }
+.warning-tooltip p { margin: 0; }
 .flow-state { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; white-space: nowrap; }
 @container flow-stage (max-width: 980px) { .flow-state { display: none; } }
 @container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select { width: 112px; } .tool-select.dataset { width: 112px; } .tool-select.short { width: 96px; } }

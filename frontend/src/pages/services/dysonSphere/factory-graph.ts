@@ -1,16 +1,34 @@
 import type {quant} from '../../../../wailsjs/go/models'
 
 // =============== 规范物料图展示 ===============
-// 说明：只把后端守恒流图映射为画板节点、端口和坐标，不再根据产线供需另行猜测连接。
+// 说明：只把后端守恒流图映射为画板节点、端口和坐标，并叠加未消费草稿原输入起点卡与锚点语义；不猜测产线连接。
 // 边界：节点拖动仅影响展示；缺少规范图的旧快照必须重新量化，由后端重建流边。
 
 export type FlowNodeKind = 'source' | 'production' | 'target' | 'leftover'
-export interface FlowPort {id: string; itemId: number; name: string; rate: number}
+
+export interface FlowPort {
+  id: string
+  itemId: number
+  name: string
+  rate: number
+  exact?: quant.ExactNumber
+}
+
+export interface FlowNodeOverlay {
+  recipeName?: (recipeId: number) => string | undefined
+  fixedSupplyOf?: (itemId: number) => {mode: 'exact' | 'cap'; ratePerMinute: number; rateExact?: string} | undefined
+  pinnedRecipeOf?: (recipeId: number) => {machineCount?: number; ratePerMinute?: number; rateExact?: string} | undefined
+  isExtensionRecipe?: (recipeId: number) => boolean
+  seedInputs?: {itemId: number; ratePerMinute: number; rateExact?: string; mode: 'exact' | 'cap'}[]
+}
+
 export interface FlowNodeData {
   kind: FlowNodeKind
   itemId: number
   title: string
+  recipeName?: string
   expectedRate: number
+  expectedExact?: quant.ExactNumber
   related?: boolean
   dimmed?: boolean
   inputs: FlowPort[]
@@ -19,9 +37,17 @@ export interface FlowNodeData {
   production?: quant.Production
   capacity?: quant.ProductionCapacity
   externalSource?: boolean
+  derivedTarget?: boolean
+  derivedExact?: quant.ExactNumber
+  hasExplicitTarget?: boolean
+  fixedSupply?: {mode: 'exact' | 'cap'; ratePerMinute: number; rateExact?: string}
+  pinnedRecipe?: {machineCount?: number; ratePerMinute?: number; rateExact?: string}
+  isExtension?: boolean
+  isSeedInput?: boolean
 }
+
 export interface FlowLayoutNode {id: string; position: {x: number; y: number}; data: FlowNodeData}
-export interface FlowLayoutEdge {id: string; source: string; target: string; sourceHandle: string; targetHandle: string; itemId: number; name: string; rate: number; cycle: boolean}
+export interface FlowLayoutEdge {id: string; source: string; target: string; sourceHandle: string; targetHandle: string; itemId: number; name: string; rate: number; exact?: quant.ExactNumber; cycle: boolean}
 export interface FlowLayout {nodes: FlowLayoutNode[]; edges: FlowLayoutEdge[]; notice: string}
 
 // relatedFlowElements 职责：返回所选节点的有向上游和下游闭包；使用：画布关联高亮；边界：不把下游节点的其它独立上游支路纳入。
@@ -59,10 +85,10 @@ export const relatedFlowElements = (edges: FlowLayoutEdge[], selectedNode: strin
   return {edgeIds, nodeIds}
 }
 
-const COLUMN_GAP = 300
+const COLUMN_GAP = 308
 const ROW_GAP = 28
 const PORT_HEIGHT = 22
-const NODE_BASE = {source: 70, production: 195, target: 110, leftover: 70}
+const NODE_BASE = {source: 82, production: 204, target: 118, leftover: 82}
 
 export const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
 const estimateHeight = (node: FlowLayoutNode): number => NODE_BASE[node.data.kind] + Math.max(node.data.inputs.length, node.data.outputs.length, 1) * PORT_HEIGHT
@@ -78,11 +104,36 @@ function configuredCapacity(production: quant.Production | undefined): quant.Pro
 }
 
 /**
- * buildFlowGraph 展示后端的唯一规范物料图。
- * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 沿后端 SCC 层级排布。
- * measure 只修正节点视觉高度，不参与后端路线、流量分配或蓝图坐标计算。
+ * buildFlowGraph 展示后端的唯一规范物料图，并兼容呈现未接下游的草稿原输入卡片。
+ * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 注入锚点/派生/循环元数据 => 4. 沿后端 SCC 层级排布。
  */
-export function buildFlowGraph(plan: quant.Result, itemName: (id: number) => string, measure?: (id: string) => number | undefined): FlowLayout {
+export function buildFlowGraph(
+  plan: quant.Result | null,
+  itemName: (id: number) => string,
+  measure?: (id: string) => number | undefined,
+  overlay?: FlowNodeOverlay,
+): FlowLayout {
+  const seeds = overlay?.seedInputs ?? []
+  if (!plan) {
+    if (!seeds.length) return {nodes: [], edges: [], notice: ''}
+    const seedNodes: FlowLayoutNode[] = seeds.map((seed, index) => ({
+      id: `seed:${seed.itemId}`,
+      position: {x: 0, y: index * 140},
+      data: {
+        kind: 'source',
+        itemId: seed.itemId,
+        title: itemName(seed.itemId),
+        expectedRate: seed.ratePerMinute,
+        inputs: [],
+        outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute}],
+        externalSource: true,
+        fixedSupply: {mode: seed.mode, ratePerMinute: seed.ratePerMinute, rateExact: seed.rateExact},
+        isSeedInput: true,
+      },
+    }))
+    return {nodes: seedNodes, edges: [], notice: ''}
+  }
+
   const graph = plan.flowGraph
   if (!graph) return {nodes: [], edges: [], notice: '此方案没有规范物流图，请重新计算；前端不会推测供需连接。'}
 
@@ -102,41 +153,118 @@ export function buildFlowGraph(plan: quant.Result, itemName: (id: number) => str
     itemId: edge.itemId,
     name: itemName(edge.itemId),
     rate: edge.ratePerMinute,
+    exact: edge.exact,
     cycle: componentOf.get(edge.sourceNodeId) === componentOf.get(edge.targetNodeId) && cyclicComponents.has(componentOf.get(edge.sourceNodeId) ?? ''),
   }))
 
-  const ports = new Map<string, {inputs: Map<number, number>; outputs: Map<number, number>}>()
+  const ports = new Map<string, {inputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>; outputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>}>()
   for (const node of graph.nodes) ports.set(node.id, {inputs: new Map(), outputs: new Map()})
-  // 上面的完整性检查保证所有边端点都有端口容器，断言不用于接受缺失节点。
-  for (const edge of edges) {
-    const inputs = ports.get(edge.target)!.inputs
-    const outputs = ports.get(edge.source)!.outputs
-    inputs.set(edge.itemId, (inputs.get(edge.itemId) ?? 0) + edge.rate)
-    outputs.set(edge.itemId, (outputs.get(edge.itemId) ?? 0) + edge.rate)
+  const accumPort = (bucket: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>, itemId: number, rate: number, exact?: quant.ExactNumber): void => {
+    const existing = bucket.get(itemId)
+    if (!existing) bucket.set(itemId, {rate, exact, count: 1})
+    else bucket.set(itemId, {rate: existing.rate + rate, exact: undefined, count: existing.count + 1})
   }
-  const toPorts = (rates: Map<number, number>, side: 'in' | 'out'): FlowPort[] => [...rates.entries()].sort(([a], [b]) => a - b).map(([itemId, rate]) => ({id: portId(side, itemId), itemId, name: itemName(itemId), rate}))
+  for (const edge of edges) {
+    accumPort(ports.get(edge.target)!.inputs, edge.itemId, edge.rate, edge.exact)
+    accumPort(ports.get(edge.source)!.outputs, edge.itemId, edge.rate, edge.exact)
+  }
+
+  // 查找各边界精确速率索引（当端口聚合了多条边时，直接采用后端精确汇总值）。
+  const rawExactMap = new Map<number, quant.ExactNumber>()
+  for (const r of plan.rawInputs ?? []) if (r.exact) rawExactMap.set(r.itemId, r.exact)
+  const targetExactMap = new Map<number, quant.ExactNumber>()
+  for (const t of plan.targets ?? []) if (t.exact) targetExactMap.set(t.itemId, t.exact)
+  const leftoverExactMap = new Map<number, quant.ExactNumber>()
+  for (const l of plan.leftovers ?? []) if (l.exact) leftoverExactMap.set(l.itemId, l.exact)
+  const derivedMap = new Map<number, quant.DerivedTarget>()
+  for (const d of plan.derivedTargets ?? []) derivedMap.set(d.itemId, d)
+  const derivedIds = new Set(plan.derivedTargetItemIds ?? [])
+
+  const toPorts = (
+    rates: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>,
+    side: 'in' | 'out',
+    production?: quant.Production,
+    boundaryExact?: Map<number, quant.ExactNumber>,
+  ): FlowPort[] => {
+    const prodExact = new Map<number, quant.ExactNumber>()
+    if (production) {
+      for (const item of (side === 'in' ? production.inputs : production.outputs) ?? []) {
+        if (item.exact) prodExact.set(item.itemId, item.exact)
+      }
+    }
+    return [...rates.entries()].sort(([a], [b]) => a - b).map(([itemId, info]) => ({
+      id: portId(side, itemId),
+      itemId,
+      name: itemName(itemId),
+      rate: info.rate,
+      exact: prodExact.get(itemId) ?? boundaryExact?.get(itemId) ?? info.exact,
+    }))
+  }
+
+  const levels = new Map(graph.nodes.map(node => [node.id, node.level]))
   const nodes: FlowLayoutNode[] = graph.nodes.map(node => {
     const production = node.kind === 'production' ? plan.productions[node.productionIndex] : undefined
     const nodePorts = ports.get(node.id)!
-    const inputs = toPorts(nodePorts.inputs, 'in')
-    const outputs = toPorts(nodePorts.outputs, 'out')
     const kind: FlowNodeKind = node.kind === 'production' ? 'production' : node.kind === 'target-sink' ? 'target' : node.kind === 'leftover-sink' ? 'leftover' : 'source'
-    return {id: node.id, position: {x: 0, y: 0}, data: {
-      kind,
-      itemId: node.itemId,
-      title: itemName(node.itemId),
-      expectedRate: production?.outputCount ?? (kind === 'source' ? outputs : inputs).reduce((sum, port) => sum + port.rate, 0),
-      inputs,
-      outputs,
-      productionIndex: production ? node.productionIndex : undefined,
-      production,
-      // 容量是单产线在配置条件下的理论值，不向目标或外部来源节点推算吞吐。
-      capacity: configuredCapacity(production),
-      externalSource: node.kind === 'external-source',
-    }}
+    const boundaryExact = kind === 'source' ? rawExactMap : kind === 'target' ? targetExactMap : kind === 'leftover' ? leftoverExactMap : undefined
+    const inputs = toPorts(nodePorts.inputs, 'in', production, boundaryExact)
+    const outputs = toPorts(nodePorts.outputs, 'out', production, boundaryExact)
+    const derived = kind === 'target' ? derivedMap.get(node.itemId) : undefined
+    const isDerived = kind === 'target' && (derivedIds.has(node.itemId) || Boolean(derived))
+    const expectedExact = production?.outputExact ?? boundaryExact?.get(node.itemId)
+    const totalRate = production?.outputCount ?? (kind === 'source' ? outputs : inputs).reduce((sum, port) => sum + port.rate, 0)
+    const hasExplicitTarget = kind === 'target' && (!isDerived || Boolean(derived && totalRate - derived.ratePerMinute > 1e-9))
+    const recipeName = production ? overlay?.recipeName?.(production.recipeId) : undefined
+    return {
+      id: node.id,
+      position: {x: 0, y: 0},
+      data: {
+        kind,
+        itemId: node.itemId,
+        title: itemName(node.itemId),
+        recipeName,
+        expectedRate: totalRate,
+        expectedExact,
+        inputs,
+        outputs,
+        productionIndex: production ? node.productionIndex : undefined,
+        production,
+        capacity: configuredCapacity(production),
+        externalSource: node.kind === 'external-source',
+        derivedTarget: isDerived,
+        derivedExact: derived?.exact,
+        hasExplicitTarget,
+        fixedSupply: kind === 'source' ? overlay?.fixedSupplyOf?.(node.itemId) : undefined,
+        pinnedRecipe: production ? overlay?.pinnedRecipeOf?.(production.recipeId) : undefined,
+        isExtension: production ? overlay?.isExtensionRecipe?.(production.recipeId) : false,
+      },
+    }
   })
 
-  layout(nodes, edges, new Map(graph.nodes.map(node => [node.id, node.level])), node => measure?.(node.id) ?? estimateHeight(node))
+  // 把尚无消费边的草稿原输入起点挂在第 0 列，便于用户在画布中直接右键向后扩展。
+  const existingSourceItems = new Set(nodes.filter(n => n.data.kind === 'source').map(n => n.data.itemId))
+  for (const seed of seeds) {
+    if (existingSourceItems.has(seed.itemId)) continue
+    const id = `seed:${seed.itemId}`
+    levels.set(id, 0)
+    nodes.push({
+      id,
+      position: {x: 0, y: 0},
+      data: {
+        kind: 'source',
+        itemId: seed.itemId,
+        title: itemName(seed.itemId),
+        expectedRate: seed.ratePerMinute,
+        inputs: [],
+        outputs: [{id: portId('out', seed.itemId), itemId: seed.itemId, name: itemName(seed.itemId), rate: seed.ratePerMinute}],
+        externalSource: true,
+        fixedSupply: {mode: seed.mode, ratePerMinute: seed.ratePerMinute, rateExact: seed.rateExact},
+        isSeedInput: true,
+      },
+    })
+  }
+
+  layout(nodes, edges, levels, node => measure?.(node.id) ?? estimateHeight(node))
   return {nodes, edges, notice: ''}
 }
 

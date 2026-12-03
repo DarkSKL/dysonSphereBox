@@ -1,105 +1,74 @@
 package quant
 
-// 文件职责：计算与期望净流分离的配置满负荷能力；使用：Solve 结果桥梁；边界：不重写供需图，不代替游戏运输和产能验收。
+// 文件职责：保留能力口径常量并委托统一精确配方事实引擎计算满负荷能力；使用：Solve 结果桥梁与能力校验；边界：零中间浮点运算，不重写供需图，不代替游戏运输和产能验收。
 
 import (
 	"fmt"
-	"math"
+	"math/big"
 )
 
-// ProductionCapacityBasisConfiguredFullLoad 职责：标识配置推导的满负荷能力；使用：前后端能力来源说明；边界：不等于实测产量或整线已验证吞吐。
+// ProductionCapacityBasisConfiguredFullLoad 职责：标识能力来自原版配置推导；使用：前后端能力来源说明；边界：不等于实测产量或整线已验证吞吐。
 const ProductionCapacityBasisConfiguredFullLoad = "configured-full-load"
 
-// machineOutputPerMinute 职责：取得所选设备的单机净产出；使用：精确台数和满负荷能力统一基准；边界：沿用无速度原型的倍率 1 兼容语义。
-func machineOutputPerMinute(n *node) float64 {
-	speed := n.factory.Speed
-	if speed <= 0 {
-		speed = 1
+// exactRequiredMachineCount 职责：由精确需求净产出与单机精确净产出计算无损精确台数与向上取整台数；使用：测试与兼容路径；边界：全链路使用 *big.Rat，不经由 float64 除算。
+func exactRequiredMachineCount(amount, singleOutput *big.Rat) (*big.Rat, int, error) {
+	if amount == nil || amount.Sign() <= 0 || singleOutput == nil || singleOutput.Sign() <= 0 {
+		return nil, 0, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围")
 	}
-	return n.rate * speed * 60
-}
-
-// requiredMachineCount 职责：按可证明覆盖需求的额定能力向上取整；使用：Solve 整数机器规划；边界：仅用整数能力乘积消除除法舍入噪声，不用显示精度或容差吞掉真实超额。
-func requiredMachineCount(amount, singleOutput float64) (float64, int, error) {
-	exact := amount / singleOutput
-	if amount <= 0 || singleOutput <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) || math.IsNaN(singleOutput) || math.IsInf(singleOutput, 0) || math.IsNaN(exact) || math.IsInf(exact, 0) {
-		return 0, 0, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围")
-	}
-	if exact > 1000001 {
-		return 0, 0, qerror("Q_E_BAD_REQUEST", "单条产线机器数超过 100 万，请拆分目标")
-	}
-	count := max(1, int(math.Ceil(exact)))
-	if count > 1 && float64(count-1)*singleOutput >= amount {
-		count--
-	}
-	if float64(count)*singleOutput < amount {
-		count++
-	}
-	if count > 1000000 {
-		return 0, 0, qerror("Q_E_BAD_REQUEST", "单条产线机器数超过 100 万，请拆分目标")
-	}
-	if exact > float64(count) {
-		exact = float64(count)
+	exact := ratQuo(amount, singleOutput)
+	count, err := ceilMachineCount(exact)
+	if err != nil {
+		return nil, 0, err
 	}
 	return exact, count, nil
 }
 
-// productionCapacity 职责：从真实执行向量恢复整数机器毛流、净流和单机周期；使用：Solve 制造产线；边界：不从配方原始件数猜测自循环、Mod 或自定义喷涂效果。
-func productionCapacity(d *Dataset, n *node, p Production) (*ProductionCapacity, error) {
-	singleOutput := machineOutputPerMinute(n)
-	count := float64(p.MachineCount)
-	cycles := singleOutput / n.runNet
-	power := 1.
-	if n.scheme.ProductionMode > 0 {
-		_, _, power = effects(n.scheme.IncreasePoints)
+// configuredRecipeFactForProduction 职责：由 Production 原型字段独立重建唯一精确配方事实；使用：capacity_verify 与统计回退；边界：仅依赖原版原型数据，不读取请求中可伪造的流量或能力字段。
+func configuredRecipeFactForProduction(d *Dataset, p Production) (*recipeFact, error) {
+	if d == nil || !IsVanillaDatasetKey(d.Info.Key) {
+		return nil, qerror("Q_E_DATASET", "配置能力复核缺少原版数据")
 	}
-	capacity := &ProductionCapacity{
-		Basis:                     ProductionCapacityBasisConfiguredFullLoad,
-		OutputPerMinute:           singleOutput * count,
-		OutputPerMachinePerMinute: singleOutput,
-		CyclesPerMinute:           cycles,
-		GrossInputs:               []ItemRate{},
-		GrossOutputs:              []ItemRate{},
-		Utilization:               p.ExactMachineCount / count,
-		PowerMW:                   count * n.factory.WorkEnergyPerTick * .00006 * power,
+	index, exists := d.RecipeByID[p.RecipeID]
+	item, known := d.ByID[p.MainItemID]
+	if !exists || !known || p.ProliferatorMode < 0 || p.ProliferatorMode > 4 || p.ProductionMode != blueprintMode(p.ProliferatorMode) {
+		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的配方、物品或喷涂模式无效")
 	}
-	invalid := func() (*ProductionCapacity, error) {
-		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配方 %d 的配置满负荷能力超出计算范围", p.RecipeID))
-	}
-	for _, value := range []float64{singleOutput, count, cycles, capacity.OutputPerMinute} {
-		if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return invalid()
+	building, hasMain := -1, false
+	for candidate, id := range d.Recipes[index].Factories {
+		if id == p.MachineID {
+			building = candidate
 		}
 	}
-	for _, value := range []float64{capacity.Utilization, capacity.PowerMW} {
-		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return invalid()
+	for _, recipeIndex := range d.Choices[item.Name] {
+		if recipeIndex == index {
+			hasMain = true
 		}
 	}
-	if capacity.Utilization > 1 {
-		return invalid()
-	}
-	capacity.Inputs, capacity.Outputs = flows(d, n, capacity.OutputPerMinute)
-	for _, vector := range []struct {
-		rates *rates
-		out   *[]ItemRate
-	}{{n.runInputs, &capacity.GrossInputs}, {n.runOutputs, &capacity.GrossOutputs}} {
-		for _, name := range vector.rates.keys() {
-			rate := vector.rates.values[name] * cycles * count
-			if rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
-				return invalid()
-			}
-			if rate > 0 {
-				*vector.out = append(*vector.out, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: rate})
-			}
+	typ, level := MachineKind(p.MachineID)
+	pointsLevel := 0
+	if p.IncreasePoints > 0 {
+		pointsLevel = 1
+		if p.IncreasePoints >= 2 {
+			pointsLevel = 2
+		}
+		if p.IncreasePoints >= 4 {
+			pointsLevel = 3
 		}
 	}
-	for _, vector := range [][]ItemRate{capacity.Inputs, capacity.Outputs} {
-		for _, item := range vector {
-			if math.IsNaN(item.RatePerMinute) || math.IsInf(item.RatePerMinute, 0) {
-				return invalid()
-			}
-		}
+	if building < 0 || !hasMain || typ < 0 || p.MachineType != typ || p.MachineLv != level || p.IncreaseLv != pointsLevel {
+		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的机器或增产等级无效")
 	}
-	return capacity, nil
+	settings, err := normalizeSettings(Settings{})
+	if err != nil {
+		return nil, err
+	}
+	rs := RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
+	fact, err := buildRecipeFact(d, index, rs, settings)
+	if err != nil {
+		return nil, err
+	}
+	if fact.unsupportedFactory || fact.scheme.ProductionMode != p.ProliferatorMode || fact.scheme.IncreasePoints != p.IncreasePoints {
+		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配置能力复核未能恢复配方 %d 的一致执行向量", p.RecipeID))
+	}
+	return fact, nil
 }
