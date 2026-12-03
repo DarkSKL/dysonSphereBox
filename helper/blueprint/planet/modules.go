@@ -38,8 +38,9 @@ type moduleSiteCursor struct {
 	exhausted  bool
 	placedAt   Position
 	certified  bool
-	preferred  *Position // 占地已变的旧落点，须按本轮几何重验。
-	outOfOrder bool      // 使用提示时保留正常逐格搜索的起点。
+	preferred  *Position      // 占地已变的旧落点，须按本轮几何重验。
+	outOfOrder bool           // 使用提示时保留正常逐格搜索的起点。
+	offAnchor  offAnchorScope // 独立块只复用同模板、同绝对锚点的静态原版验证。
 }
 
 const moduleLongitudeStride = 5
@@ -414,9 +415,12 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			cursor := cursors[key]
 			if cursor == nil {
 				cursor = &moduleSiteCursor{}
+				if jobs != nil && !buildcore.CandidateBudgetLimited(ctx) {
+					cursor.offAnchor = offAnchorScope{&jobs.offAnchorProofs, input.Resources.SHA256, input.Resources.Tick}
+				}
 				cursors[key] = cursor
 			}
-			recordSite := resumeModuleSite(templates, *req, input.Resources, template, index, cursor)
+			recordSite := resumeModuleSite(templates, *req, input.Resources, template, index, input.Plan.BlockIDs, cursor)
 			objects, err := placeManufacturingTemplate(ctx, *req, document, generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("制造模块 %d", index+1), cursor, occupied, catalog)
 			if ctx.Err() != nil {
 				return false, ctx.Err()
@@ -799,6 +803,7 @@ func attachManufacturing(req *Request, objects []Object, ports []build.BoundaryP
 	}
 	req.Objects = append(req.Objects, objects...)
 	occupied.addFurnaces(objects, catalog)
+	occupied.addElevatedBeltObstacles(objects, catalog)
 	for _, obstacle := range extendOccupancy(Request{Objects: objects}, catalog) {
 		occupied.add(obstacle)
 	}
@@ -838,7 +843,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 				local.placementIndices, err = indexPlacement(local)
 				if err == nil {
 					local.Objects = objects
-					_, err = Build(ctx, local)
+					err = cursor.offAnchor.verify(ctx, local, document, *p)
 				}
 			}
 			if err == nil {
@@ -888,10 +893,16 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 			x := cursor.x
 			position := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
 			if len(probe.Buildings) > 0 {
+				if samplePlacement.stillBlocked(probe, position, step, sample, occupied, catalog) {
+					continue
+				}
 				sample, err = projectModuleAtLongitude(ctx, probe, position, step, module, sample)
 				if err == nil && (samplePlacement.conflicts(sample, occupied, catalog) || req.terrainConflict(sample, catalog)) {
 					continue
 				}
+			}
+			if fullPlacement.stillBlocked(document, position, step, previous, occupied, catalog) {
+				continue
 			}
 			objects, err := projectModuleAtLongitude(ctx, document, position, step, module, previous)
 			if err != nil {
@@ -903,7 +914,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 			}
 			previous = objects
 			if fullPlacement.conflicts(objects, occupied, catalog) ||
-				req.siteOccupiedAfterPlacement(ctx, objects, occupied) || req.terrainConflict(objects, catalog) {
+				req.siteOccupiedAfterPlacement(ctx, objects, occupied, catalog) || req.terrainConflict(objects, catalog) {
 				continue
 			}
 			if row != anchor {
@@ -916,7 +927,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 				}
 				local.Objects = objects
 				// Build 复核球面几何，内部 Encode 已严格解码并逐字节比对，无需重复解码。
-				if _, err := Build(ctx, local); err != nil {
+				if err := cursor.offAnchor.verify(ctx, local, document, position); err != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
@@ -934,6 +945,20 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 	}
 	cursor.exhausted = true
 	return nil, cursor.last
+}
+
+// stillBlocked 先投影上一经度实测碰撞的那栋建筑。只在同纬行的单 Area 模板上使用；
+// 若已离开障碍，整张模板照常投影并核对全部实体、带路及地形。
+func (cache *templatePlacementRadii) stillBlocked(document blueprint.Document, pos Position, step geometry.Radians, row []Object, occupied obstacleIndex, catalog *placement.Catalog) bool {
+	if !cache.scanned || cache.blockedIndex < 0 || len(document.Areas) != 1 || len(row) != len(document.Buildings) {
+		return false
+	}
+	i := cache.blockedIndex
+	obj := row[i]
+	source := &document.Buildings[i]
+	obj.First.Longitude = float64(float32(pos.Longitude) + source.LocalOffset.X*float32(step))
+	obj.Second.Longitude = float64(float32(pos.Longitude) + source.LocalOffset2.X*float32(step))
+	return occupiedObject(obj, groundRadius(catalog, obj.Building), occupied)
 }
 
 // projectModuleAtLongitude 按原版单精度次序在当前纬行重算两端经度，多 Area 按各自父链重新投影。

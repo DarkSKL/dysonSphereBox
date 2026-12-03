@@ -25,6 +25,16 @@ func productionBlockIDs(productions []quant.Production) []string {
 // SplitProductions 职责：按机器上限等负荷切分生产实例；使用：跨区域或跨星球布局；边界：非正上限采用 32，保持原方案边界和总量，取消或能力不符时不返回部分结果。
 // 逻辑流：1. 确认需要切分 => 2. 验证原配置并分配整数机器和净流 => 3. 按整数机器数切分可信额定能力 => 4. 更新流图及已有统计的生产下标。
 func SplitProductions(ctx context.Context, plan quant.Result, maxMachines int) (quant.Result, error) {
+	return splitProductions(ctx, plan, maxMachines, false)
+}
+
+// splitFactoryProductions 在扩产任务的基础单及后续倍率中使用稳定的额定前块，其他订单沿用等比例切分。
+func splitFactoryProductions(ctx context.Context, plan quant.Result, ratedBlocks bool) (quant.Result, error) {
+	return splitProductions(ctx, plan, 32, ratedBlocks)
+}
+
+// splitProductions 保留生产顺序与整数分组，按调用场景选择块内利用率。
+func splitProductions(ctx context.Context, plan quant.Result, maxMachines int, ratedBlocks bool) (quant.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return quant.Result{}, err
 	}
@@ -61,6 +71,7 @@ func SplitProductions(ctx context.Context, plan quant.Result, maxMachines int) (
 		}
 		var exact, output, power float64
 		inputRates, outputRates := make([]float64, len(production.Inputs)), make([]float64, len(production.Outputs))
+		start := len(result.Productions)
 		for allocated := 0; allocated < production.MachineCount; {
 			if err := ctx.Err(); err != nil {
 				return quant.Result{}, err
@@ -119,6 +130,9 @@ func SplitProductions(ctx context.Context, plan quant.Result, maxMachines int) (
 			part.Capacity = &blockCapacity
 			result.Productions = append(result.Productions, part)
 			allocated += count
+		}
+		if ratedBlocks {
+			fillRatedFactoryBlocks(dataset, production, result.Productions[start:])
 		}
 	}
 	graph, err := quant.BuildFlowGraphContext(ctx, result)

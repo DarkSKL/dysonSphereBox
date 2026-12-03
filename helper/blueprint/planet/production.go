@@ -63,6 +63,7 @@ type ProductionRequest struct {
 
 // ProductionResult 职责：交付整星蓝图和已验证边界能力；使用：全局规划复核；边界：缺少任何计划条件时顶层返回错误。
 type ProductionResult struct {
+	miningWitness *MiningWitness
 	// RequiredGridMW 是实际设备没有新建发电覆盖的持续用电，单独列入本星外接电网。
 	RequiredGridMW float64
 	// Result 职责：附带整星原版蓝图和锚点；使用：最终导出；边界：不拆成模块发布。
@@ -82,6 +83,20 @@ func WithTemplatePerformance(ctx context.Context, receive func(int64, build.Gene
 
 // Generate 职责：搜索存档上的落位并装配完整蓝图；使用：逐星规划回调；边界：资料、几何或物流缺口返回带物品的诊断。
 func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, error) {
+	if control, _ := ctx.Value(miningWitnessContextKey{}).(miningWitnessControl); control.prior != nil {
+		used := false
+		result, err := generateProduction(context.WithValue(ctx, miningWitnessUsedKey{}, &used), input)
+		if err == nil || !used || ctx.Err() != nil {
+			return result, err
+		}
+		// 回放影响后续制造或电网占位时，重新尝试原先不受凭证限制的全量搜索。
+		return generateProduction(WithMiningWitness(ctx, nil), input)
+	}
+	return generateProduction(ctx, input)
+}
+
+// generateProduction 按既有施工流程生成一颗星球；可选凭证只改变矿区试排入口。
+func generateProduction(ctx context.Context, input ProductionRequest) (ProductionResult, error) {
 	if receive, _ := ctx.Value(templatePerformanceKey{}).(func(int64, build.GenerationPerformance)); receive != nil {
 		ctx = build.WithPerformance(ctx, func(p build.GenerationPerformance) { receive(input.Plan.PlanetID, p) })
 	}
@@ -145,7 +160,15 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 // SurveySourceLoad 复用施工入口核验采集、取水和接收器落位，并返回这些设施的实装负荷。仅完整 Generate 能出图。
 func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoad, error) {
 	var load SourceLoad
-	_, err := generate(ctx, input, &load, nil)
+	used, _ := ctx.Value(miningWitnessUsedKey{}).(*bool)
+	if used == nil {
+		used = new(bool)
+	}
+	_, err := generate(context.WithValue(ctx, miningWitnessUsedKey{}, used), input, &load, nil)
+	if err != nil && *used && ctx.Err() == nil {
+		load = SourceLoad{}
+		_, err = generate(WithMiningWitness(ctx, nil), input, &load, nil)
+	}
 	return load, err
 }
 
@@ -309,6 +332,7 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	if err := appendReceiving(ctx, &request, input, &actual, catalog); err != nil {
 		return ProductionResult{}, err
 	}
+	baseMines := len(mining)
 	if expansion != nil {
 		stage("固体矿堆扩采")
 		mining, err = expansion.appendMiners(ctx, &request, input, mining, catalog)
@@ -316,6 +340,18 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 			return ProductionResult{}, err
 		}
 		request.mineCoverage = mining
+	}
+	if expansion != nil && expansion.trimPower && expansion.placed > 0 && plan.Power != nil {
+		return finishClusterPower(ctx, input, request, actual, mining, baseMines, catalog, stage)
+	}
+	return finishProduction(ctx, input, request, actual, mining, len(mining)-baseMines, catalog, stage)
+}
+
+// finishProduction 职责：按实际落位装配供电、校验端口并编码；使用：必需工区与可选扩采已落位；边界：只有完整通过才交付。
+func finishProduction(ctx context.Context, input ProductionRequest, request Request, actual industryplan.PlanetActual, mining []MiningCoverage, optionalMines int, catalog *placement.Catalog, stage func(string)) (ProductionResult, error) {
+	plan, options := input.Plan, input.Options
+	fail := func(item int, code, message string) (ProductionResult, error) {
+		return ProductionResult{}, &Error{PlanetID: plan.PlanetID, Item: item, Code: code, Message: message}
 	}
 	stage("供电、燃料与电网")
 	if err := appendEnergy(ctx, &request, input, &actual, catalog); err != nil {
@@ -358,10 +394,11 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	if err != nil {
 		return ProductionResult{}, err
 	}
-	if expansion != nil && expansion.placed > 0 && options.MiningStationLimit > 0 && output.StationCount > options.MiningStationLimit {
+	if options.MiningStationLimit > 0 && output.StationCount > options.MiningStationLimit && optionalMines > 0 {
 		return fail(0, "PLANET_MINING_STATIONS", "扩采矿机接驳后超过本星物流塔数量上限")
 	}
-	return ProductionResult{Result: output, Actual: actual, Mining: mining, RequiredGridMW: request.requiredGridMW}, nil
+	return ProductionResult{Result: output, Actual: actual, Mining: mining, RequiredGridMW: request.requiredGridMW,
+		miningWitness: captureMiningWitness(ctx, input, request, mining)}, nil
 }
 
 // productionMaterialPlan 职责：将边界间直通流从制造黑盒切出；使用：独立物流、采集和供电设施另行承担这些流量；边界：保留生产配方消耗、制造和联产的全部物料，不修改整星计划。
@@ -492,8 +529,9 @@ func placementConflict(objects []Object, index obstacleIndex, catalog *placement
 
 // templatePlacementRadii 只为同一次试摆中的固定实体序列保留水平半径；第一次试摆仍不分配表。
 type templatePlacementRadii struct {
-	scanned bool
-	values  []float64
+	scanned      bool
+	blockedIndex int
+	values       []float64
 }
 
 func (cache *templatePlacementRadii) conflicts(objects []Object, index obstacleIndex, catalog *placement.Catalog) bool {
@@ -501,10 +539,16 @@ func (cache *templatePlacementRadii) conflicts(objects []Object, index obstacleI
 		cache.values = make([]float64, len(objects))
 	}
 	cache.scanned = true
-	return placementConflictWithRadii(objects, index, catalog, cache.values)
+	cache.blockedIndex = firstOccupiedObject(objects, index, catalog, cache.values)
+	return cache.blockedIndex >= 0 || index.surfaceRouteConflictWithRadii(objects, catalog, cache.values) >= 0
 }
 
 func placementConflictWithRadii(objects []Object, index obstacleIndex, catalog *placement.Catalog, radii []float64) bool {
+	return firstOccupiedObject(objects, index, catalog, radii) >= 0 || index.surfaceRouteConflictWithRadii(objects, catalog, radii) >= 0
+}
+
+// firstOccupiedObject 返回第一个与现有占用冲突的实体；同一模板平移后可以先核对这个实体的新位置。
+func firstOccupiedObject(objects []Object, index obstacleIndex, catalog *placement.Catalog, radii []float64) int {
 	for i, obj := range objects {
 		radius := 0.
 		if radii != nil {
@@ -516,15 +560,22 @@ func placementConflictWithRadii(objects []Object, index obstacleIndex, catalog *
 				radii[i] = radius
 			}
 		}
-		for _, p := range []Position{obj.First, obj.Second} {
-			point, err := world(p)
-			if err != nil || index.conflicts(point, radius) || index.stationConflict(point, obj.Building.ItemID) {
-				return true
-			}
-			if p == obj.Second {
-				break
-			}
+		if occupiedObject(obj, radius, index) {
+			return i
 		}
 	}
-	return index.surfaceRouteConflictWithRadii(objects, catalog, radii) >= 0
+	return -1
+}
+
+func occupiedObject(obj Object, radius float64, index obstacleIndex) bool {
+	for _, p := range []Position{obj.First, obj.Second} {
+		point, err := world(p)
+		if err != nil || index.conflicts(point, radius) || index.stationConflict(point, obj.Building.ItemID) {
+			return true
+		}
+		if p == obj.Second {
+			break
+		}
+	}
+	return false
 }

@@ -13,17 +13,17 @@ func TestFactoryPowerReviewCacheScope(t *testing.T) {
 	input.Plan.PlanetID = 1
 	input.Plan.CanRelocate = true
 	input.Plan.DeferFactoryFallback = true
-	primary, ok := siteConstructionKey(selection, input)
+	primary, ok := siteConstructionKey(t.Context(), selection, input, constructionLimits{})
 	if !ok {
 		t.Fatal("初筛合同未生成缓存键")
 	}
 	input.Plan.DeferFactoryFallback = false
-	complete, ok := siteConstructionKey(selection, input)
+	complete, ok := siteConstructionKey(t.Context(), selection, input, constructionLimits{})
 	if !ok || complete == primary {
 		t.Fatal("补电的强制完整核验沿用了初筛缓存键")
 	}
 	input.Plan.RetryFactoryTemplates = true
-	restored, ok := siteConstructionKey(selection, input)
+	restored, ok := siteConstructionKey(t.Context(), selection, input, constructionLimits{})
 	if !ok || restored == complete || restored == primary {
 		t.Fatal("原模板恢复与未禁用快路的缓存键混用")
 	}

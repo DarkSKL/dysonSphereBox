@@ -104,6 +104,7 @@ func findLiquid(ctx context.Context, req Request, input ProductionRequest, mine 
 	grid, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	b := blueprint.Building{Index: index, ItemID: 2306, ModelIndex: 60, InputObjIdx: -1, OutputObjIdx: -1}
 	radius := recordRadius(catalog, b)
+	shore := cachedLiquidShore(ctx, req, input.Resources.Terrain)
 	for n := cursor.row; n <= 470; n++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
@@ -122,13 +123,27 @@ func findLiquid(ctx context.Context, req Request, input ProductionRequest, mine 
 		if n == cursor.row {
 			firstCol = cursor.col
 		}
+		var mask *liquidShoreChunk
 		for col := firstCol; col < width; col++ {
 			if err := ctx.Err(); err != nil {
 				return nil, 0, err
 			}
 			p := Position{Latitude: latitude, Longitude: float64(col) * float64(step)}
-			for _, yaw := range []float64{90, -90, 0, 180} {
-				if !pumpFits(p, yaw, req.wet) || req.pumpSite != nil && !req.pumpSite(p, yaw) {
+			if shore != nil && (mask == nil || col%liquidShoreChunkSize == 0) {
+				mask, err = shore.chunk(ctx, &req, n, col, width, latitude, float64(step))
+				if err != nil {
+					return nil, 0, err
+				}
+			}
+			viable := uint8(0b1111)
+			if mask != nil {
+				viable = mask[col%liquidShoreChunkSize]
+				if viable == 0 {
+					continue
+				}
+			}
+			for direction, yaw := range liquidShoreYaws {
+				if viable&(1<<direction) == 0 || mask == nil && !liquidShoreFits(&req, p, yaw) {
 					continue
 				}
 				pw, err := world(p)

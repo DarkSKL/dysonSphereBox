@@ -25,32 +25,21 @@ import (
 type verifiedConstruction struct {
 	layout planet.ProductionResult
 	parts  []ConstructionPart
+	// witness 与原图一起保存经过完整验证的矿机接驳，可传给下一档。
+	witness *planet.MiningWitness
 }
 
 // sourceSiteKey 标识采集预检的实体输入；同一任务内可复用选址结论，发船量、库存和工厂带口仍由整星实装核验。
 func sourceSiteKey(p industryplan.PlanetPlan) (string, error) {
-	type miningSite struct {
-		Item, Facility       int
-		Rate, Speed, Setting float64
-		Export               bool
-	}
 	type sourceSites struct {
 		Planet                              int64
-		Mines                               []miningSite
+		Mines                               []sourceMine
 		Receivers                           int
 		HasReceivers                        bool
 		Lenses, ImportLenses, ExportPhotons bool
 	}
-	contract := sourceSites{Planet: p.PlanetID}
-	exports := map[int]bool{}
-	for _, port := range p.Ports {
-		if port.Kind == "export" {
-			exports[port.ItemID] = true
-		}
-	}
-	for _, mine := range p.Mines {
-		contract.Mines = append(contract.Mines, miningSite{mine.ItemID, mine.FacilityID, mine.RatePerMinute, mine.SpeedMultiplier, mine.FacilityMultiplier, exports[mine.ItemID]})
-	}
+	exports := sourceExportItems(p)
+	contract := sourceSites{Planet: p.PlanetID, Mines: sourceMiningSites(p, exports)}
 	if receivers := p.Photons; receivers != nil {
 		contract.HasReceivers = true
 		contract.Receivers, contract.Lenses = receivers.Count, receivers.LensRatePerMinute > 0
@@ -144,15 +133,32 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		load planet.SourceLoad
 		err  error
 	}
+	type sourceReceiptKey struct {
+		contract string
+		witness  *planet.MiningWitness
+	}
+	// 只有勾选充分开发与最大化矿机的订单允许留存和尝试上档已核验实体。
+	miningWitnesses := req.Planning.DevelopFully && req.Planning.Mining.MaximizeOutput
+	witnessFor := func(ctx context.Context, id int64) *planet.MiningWitness {
+		if miningWitnesses {
+			if prior, ok := industryplan.ExpansionMiningArtifact(ctx, id).(*verifiedConstruction); ok && prior != nil {
+				return prior.witness
+			}
+		}
+		return nil
+	}
 	var checkedSources sync.Map
+	var miningFailures sourceFailureCache
 	world.CheckSourceSites = func(ctx context.Context, p industryplan.PlanetPlan) error {
 		if len(p.Mines) == 0 && p.Photons == nil {
 			return (planet.SourceLoad{}).CheckManufacturingPower(p, req.Options.InserterLevel)
 		}
-		key, err := sourceSiteKey(p)
+		contract, err := sourceSiteKey(p)
 		if err != nil {
 			return err
 		}
+		witness := witnessFor(ctx, p.PlanetID)
+		key := sourceReceiptKey{contract: contract, witness: witness}
 		if previous, ok := checkedSources.Load(key); ok {
 			receipt := previous.(sourceReceipt)
 			if receipt.err != nil {
@@ -160,11 +166,27 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			}
 			return receipt.load.CheckManufacturingPower(p, req.Options.InserterLevel)
 		}
+		mines := sourceMiningSites(p, sourceExportItems(p))
+		if witness == nil && ctx.Err() == nil {
+			if failure := miningFailures.lookup(p.PlanetID, mines); failure != nil {
+				return sourceError(p, failure)
+			}
+		}
 		input, err := planetInput(ctx, p)
 		if err != nil {
 			return err
 		}
-		load, err := planet.SurveySourceLoad(ctx, input)
+		surveyCtx := ctx
+		if witness != nil {
+			surveyCtx = planet.WithMiningWitness(ctx, witness)
+		}
+		load, err := planet.SurveySourceLoad(surveyCtx, input)
+		if witness != nil && ctx.Err() == nil && err == nil && load.CheckManufacturingPower(p, req.Options.InserterLevel) != nil {
+			load, err = planet.SurveySourceLoad(ctx, input)
+		}
+		if failure := planet.MiningFailureRangeFromError(err); failure != nil && witness == nil && ctx.Err() == nil {
+			miningFailures.remember(p.PlanetID, mines, failure)
+		}
 		err = sourceError(p, err)
 		var placement *industryplan.SourcePlacementError
 		if ctx.Err() == nil && (err == nil || errors.As(err, &placement)) {
@@ -176,26 +198,38 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		return load.CheckManufacturingPower(p, req.Options.InserterLevel)
 	}
 	construction, _ := ctx.Value(constructionTaskKey{}).(*ConstructionTask)
+	var sheetLimits constructionLimits
+	if tech != nil {
+		sheetLimits = constructionLimits{Enabled: true, MaxBuildings: tech.BlueprintLimit, MaxFoundation: tech.FoundationLimit}
+	}
 	validator := func(ctx context.Context, p industryplan.PlanetPlan) (industryplan.PlanetActual, error) {
 		input, err := planetInput(ctx, p)
 		if err != nil {
 			return industryplan.PlanetActual{}, err
 		}
-		var built planet.ProductionResult
+		var verified verifiedConstruction
 		var key constructionKey
 		var cacheable, reused bool
-		if construction != nil && !buildcore.CandidateBudgetLimited(ctx) {
-			key, cacheable = siteConstructionKey(selection, input)
+		witness := witnessFor(ctx, p.PlanetID)
+		needsWitness := miningWitnesses && hasWitnessMiner(p.Mines)
+		if witness == nil && construction != nil && !buildcore.CandidateBudgetLimited(ctx) {
+			key, cacheable = siteConstructionKey(ctx, selection, input, sheetLimits)
 			if cacheable {
-				built, reused = construction.load(ctx, key)
+				verified, reused = construction.load(ctx, key, needsWitness)
 			}
 		}
 		if !reused {
-			built, err = planet.Generate(ctx, input)
+			layoutCtx := ctx
+			if needsWitness {
+				layoutCtx = planet.WithMiningWitness(ctx, witness)
+			}
+			verified.layout, err = planet.Generate(layoutCtx, input)
+			verified.witness = verified.layout.MiningWitness()
 		}
 		if err != nil {
 			return industryplan.PlanetActual{}, sourceError(p, err)
 		}
+		built := &verified.layout
 		if built.StationCount < p.StationCount {
 			return industryplan.PlanetActual{}, fmt.Errorf("星球 %d 需要 %d 座星际物流站，实际布置 %d 座", p.PlanetID, p.StationCount, built.StationCount)
 		}
@@ -203,20 +237,30 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			return industryplan.PlanetActual{}, fmt.Errorf("星球 %d 的实际蓝图缺少出口货物的逐塔配船记录", p.PlanetID)
 		}
 		actual := built.Actual
+		if req.Planning.DevelopFully && input.Options.MaximizeMiningOutput {
+			actual.ConnectedMining = make(map[int]float64)
+			for _, mine := range built.Mining {
+				if mine.FacilityID == 2301 || mine.FacilityID == 2316 {
+					actual.ConnectedMining[mine.ItemID] += mine.RatePerMinute
+				}
+			}
+		}
 		if n := len(input.Resources.RelayZones); n > 0 {
 			actual.Warnings = append(actual.Warnings, fmt.Sprintf("已绕开存档中的 %d 处黑雾基地或其落地区。若施工前基地位置发生变化，请读取新存档重算。", n))
 		}
-		parts := []ConstructionPart{{Code: built.Blueprint, Buildings: built.BuildingCount, FoundationCells: built.FoundationCells, Kind: "whole"}}
-		if tech != nil && (built.BuildingCount > tech.BlueprintLimit || built.FoundationCells > tech.FoundationLimit) {
-			parts, err = splitConstructionBlueprintAt(ctx, built.Blueprint, tech.BlueprintLimit, tech.FoundationLimit, &built.Anchor.Latitude)
-			if err != nil {
-				return industryplan.PlanetActual{}, fmt.Errorf("%s的施工蓝图超过存档科技限制：%w", sites[p.PlanetID].Name, err)
+		if !reused {
+			verified.parts = []ConstructionPart{{Code: built.Blueprint, Buildings: built.BuildingCount, FoundationCells: built.FoundationCells, Kind: "whole"}}
+			if sheetLimits.Enabled && (built.BuildingCount > sheetLimits.MaxBuildings || built.FoundationCells > sheetLimits.MaxFoundation) {
+				verified.parts, err = splitConstructionBlueprintAt(ctx, built.Blueprint, sheetLimits.MaxBuildings, sheetLimits.MaxFoundation, &built.Anchor.Latitude)
+				if err != nil {
+					return industryplan.PlanetActual{}, fmt.Errorf("%s的施工蓝图超过存档科技限制：%w", sites[p.PlanetID].Name, err)
+				}
+			}
+			if cacheable && industryplan.CheckSiteWitness(p, built.Actual) == nil {
+				construction.remember(ctx, key, verified)
 			}
 		}
-		if cacheable && !reused && industryplan.CheckSiteWitness(p, built.Actual) == nil {
-			construction.remember(ctx, key, built)
-		}
-		actual.Artifact = &verifiedConstruction{layout: built, parts: parts}
+		actual.Artifact = &verified
 		return actual, nil
 	}
 	plan, err := industryplan.Plan(ctx, req.Planning, world, validator, progress)
@@ -355,4 +399,14 @@ func sortedCounts[K ~int | ~int16](items map[K]int) []ItemCount {
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ItemID < result[j].ItemID })
 	return result
+}
+
+// hasWitnessMiner 限制矿区凭证捕获范围为普通与大型固矿采集。
+func hasWitnessMiner(mines []industryplan.Mine) bool {
+	for _, mine := range mines {
+		if mine.FacilityID == 2301 || mine.FacilityID == 2316 {
+			return true
+		}
+	}
+	return false
 }

@@ -63,14 +63,14 @@ func TestDirectSitePrefixMatchesGeometryAndCertifiedCell(t *testing.T) {
 	resources := saveanalysis.PlanetResourceDetail{SHA256: "save-a", Tick: 42}
 	req := Request{PlanetID: 501, Objects: []Object{{Building: doc.Buildings[0]}}, minerals: []Obstacle{{Radius: .4}}}
 	var cursor moduleSiteCursor
-	record := resumeModuleSite(cache, req, resources, template, 0, &cursor)
+	record := resumeModuleSite(cache, req, resources, template, 0, nil, &cursor)
 	cursor.row, cursor.x = 3, 25
 	cursor.placedAt = Position{Longitude: .2, Latitude: .1}
 	record(true)
 	check := func(request Request, detail saveanalysis.PlanetResourceDetail, shape moduleTemplate, row, x int) {
 		t.Helper()
 		var next moduleSiteCursor
-		resumeModuleSite(cache, request, detail, shape, 0, &next)
+		resumeModuleSite(cache, request, detail, shape, 0, nil, &next)
 		if next.row != row || next.x != x {
 			t.Fatalf("续查起点为 %d/%d，预期 %d/%d", next.row, next.x, row, x)
 		}
@@ -103,16 +103,35 @@ func TestRepeatedModuleSiteCursor(t *testing.T) {
 	detail := saveanalysis.PlanetResourceDetail{SHA256: "snapshot", Tick: 42}
 	req := Request{PlanetID: 1504}
 	first := moduleSiteCursor{row: 3, x: 15}
-	remember := resumeModuleSite(cache, req, detail, template, 4, &first)
+	remember := resumeModuleSite(cache, req, detail, template, 4, nil, &first)
 	last := errors.New("末行带段交叉")
 	first.row, first.x, first.last, first.exhausted = 101, 0, last, true
 	remember(false)
 	for _, sample := range []struct{ block, row, x, want int }{{4, 3, 15, 101}, {3, 3, 15, 3}, {4, 3, 10, 3}} {
 		next := moduleSiteCursor{row: sample.row, x: sample.x}
-		resumeModuleSite(cache, req, detail, template, sample.block, &next)
+		resumeModuleSite(cache, req, detail, template, sample.block, nil, &next)
 		if next.row != sample.want || (next.last == last) != (sample.want == 101) {
 			t.Fatalf("工区和起点 %+v 得到行 %d、原因 %v", sample, next.row, next.last)
 		}
+	}
+}
+
+// TestModuleSiteFollowsBlockID 验证前序配方增加一块时原工区保持身份，相同索引的其他工区要重新搜索。
+func TestModuleSiteFollowsBlockID(t *testing.T) {
+	cache := &sync.Map{}
+	template := moduleTemplate{document: blueprint.Document{Buildings: []blueprint.Building{{ItemID: 2104}}}}
+	resources := saveanalysis.PlanetResourceDetail{SHA256: "snapshot", Tick: 1}
+	req := Request{PlanetID: 101}
+	var first moduleSiteCursor
+	remember := resumeModuleSite(cache, req, resources, template, 1, []string{"a:0", "b:0"}, &first)
+	first.row, first.x, first.placedAt = 1, moduleLongitudeStride*2, Position{Latitude: .2, Longitude: .3}
+	remember(true)
+	ids := []string{"a:0", "a:1", "b:0"}
+	var shifted, newBlock moduleSiteCursor
+	resumeModuleSite(cache, req, resources, template, 2, ids, &shifted)
+	resumeModuleSite(cache, req, resources, template, 1, ids, &newBlock)
+	if !shifted.certified || shifted.placedAt != first.placedAt || newBlock.certified || newBlock.preferred != nil {
+		t.Fatalf("前序增加后旧块和新块落点异于预期：%+v / %+v", shifted, newBlock)
 	}
 }
 

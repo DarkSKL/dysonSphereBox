@@ -18,6 +18,12 @@ func (e *earlySiteFeedback) Unwrap() error { return e.cause }
 // searchFingerprint 保证保底搜索的首份合同和后续修复可独立走完整原路径。
 func (p assignment) searchFingerprint(r Result) string {
 	key := fingerprint(r, p.fullSearch)
+	if len(p.miningWitnesses) > 0 {
+		key = "矿区回放/" + key
+	}
+	if p.retainedWorksites {
+		key = "沿用制造工地/" + key
+	}
 	if p.completeFeedback {
 		return "完整反馈/" + key
 	}

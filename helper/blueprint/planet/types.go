@@ -137,6 +137,10 @@ type Result struct {
 type Error struct {
 	// mineIndex 保留本次缺矿在施工清单中的顺序，供两种塔距比较已完成的采集合同。
 	mineIndex int
+	// miningRange 是同一预检前缀的可重放失败证据；其他错误与不稳定回退保持空值。
+	miningRange *MiningFailureRange
+	// coveredMinePoints 保存缺矿前接入的唯一矿点数，供按新需求生成相同诊断。
+	coveredMinePoints int
 	// AvailableRatePerMinute 职责：回传本次实际可接驳的矿区速率；使用：缩减局部合同；边界：下一轮仍须完整生成和复核，零不表示可交付。
 	AvailableRatePerMinute float64
 	// PlanetID 职责：保存来源星球；使用：定位修复；边界：单星。

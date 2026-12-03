@@ -19,6 +19,7 @@ import (
 type clusterMining struct {
 	limit, placed int
 	reverse       bool
+	trimPower     bool
 }
 
 // hasSolidMine 限定扩采设备为普通与大型固体矿机，油井和抽水站沿用订单速率。
@@ -68,7 +69,7 @@ func improvesClusterRates(previous, next []MiningCoverage) bool {
 
 // verifiedClusterMining 先核验完整扩采布局。电力、塔数或施工空间不足时，二分缩短新增矿机序列并保留通过整星核验的布局。
 func verifiedClusterMining(ctx context.Context, input ProductionRequest) (ProductionResult, error) {
-	all := clusterMining{limit: math.MaxInt}
+	all := clusterMining{limit: math.MaxInt, trimPower: true}
 	result, err := generateWithLayoutRetries(ctx, input, &all)
 	if err == nil || ctx.Err() != nil {
 		return result, err
@@ -101,7 +102,7 @@ type clusterSource struct {
 	owners    uint8
 	infinite  bool
 	exhausted bool
-	sites     map[minerSite]minerCandidate
+	search    minerSearch
 }
 
 // clusterPoints 恢复已建矿机的登记数，并只向本单使用过的同矿种、同组矿点开放扩采。
@@ -180,11 +181,11 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			owners = 1
 			reach = max(reach, recordRadius(catalog, blueprint.Building{ItemID: 2316, ModelIndex: 256})+2)
 		}
-		sources = append(sources, clusterSource{mine: mine, owners: owners, infinite: infinite[mine.ItemID], sites: map[minerSite]minerCandidate{}})
+		sources = append(sources, clusterSource{mine: mine, owners: owners, infinite: infinite[mine.ItemID]})
 	}
 	points := clusterPoints(req, input, mining)
 	neighbors := indexVeinNeighborhoods(points, reach)
-	surface := minerSurface{newObstacleIndex(extendOccupancy(*req, catalog)), newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
+	surface := newMinerSurface(*req, catalog)
 	options := input.Options
 	options.nearMineTowers = true
 	for exp.placed < limit {
@@ -197,12 +198,12 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			if source.exhausted {
 				continue
 			}
-			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, source.sites, false, &surface)
+			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, &source.search, false, surface)
 			if err != nil {
 				return nil, err
 			}
 			if rate < beltRate {
-				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, source.sites, true, &surface)
+				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, &source.search, true, surface)
 				if err != nil {
 					return nil, err
 				}
@@ -227,10 +228,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 		row, _, _ := recordMineCoverage(len(req.Objects), chosen.mine, route[0].First, points, ids, bestRate, chosen.infinite)
 		mining = append(mining, row)
 		req.Objects = append(req.Objects, route...)
-		for _, obstacle := range extendOccupancy(Request{Objects: route}, catalog) {
-			surface.occupied.add(obstacle)
-		}
-		surface.nextIndex = nextObjectIndex(route)
+		surface.add(route, catalog)
 		exp.placed++
 	}
 	return mining, ctx.Err()
