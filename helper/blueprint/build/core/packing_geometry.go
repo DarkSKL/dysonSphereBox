@@ -37,12 +37,18 @@ func boxPackingShape(kind string, box placement.Box) packingShape {
 
 // beltPackingShape 职责：用最终带半径保存实际线段；使用：带与带/建筑的跨块避碰；边界：末端可退化成球，不以无连接接触作为合法汇流。
 func beltPackingShape(first, second placement.Vector) packingShape {
+	low, high := beltPackingBounds(first, second)
+	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
+}
+
+// beltPackingBounds 职责：按原带半径生成世界包围盒；使用：轮廓和预约通道共享宽相位；边界：保留两端最值及加减顺序。
+func beltPackingBounds(first, second placement.Vector) (placement.Vector, placement.Vector) {
 	low, high := first, first
 	for i := range low {
 		low[i] = math.Min(first[i], second[i]) - .23
 		high[i] = math.Max(first[i], second[i]) + .23
 	}
-	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
+	return low, high
 }
 
 // shiftPackingShape 职责：产生候选平移后的几何视图；使用：试探位置而不移动真实建筑；边界：只做刚体平移，不改变连接和朝向。

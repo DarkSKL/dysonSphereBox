@@ -14,6 +14,63 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestLocalFuelRetainsAnEqualPartOfOutboundCoal 职责：抵消等量煤矿出入航线；使用：燃料配平回归；边界：燃料不足或不同货种时仍由实际运输补足。
+func TestLocalFuelRetainsAnEqualPartOfOutboundCoal(t *testing.T) {
+	const fromID, toID, coal, oil = 802, 2401, 1006, 1007
+	from := &location{planet: Planet{ID: fromID}, balance: map[int]float64{coal: -1320}, fleet: 7,
+		plan: PlanetPlan{OutboundVesselMW: 49, Ports: []Port{
+			{Kind: "mining", ItemID: coal, RatePerMinute: 1260},
+			{Kind: "power-fuel", ItemID: coal, RatePerMinute: 1320},
+			{Kind: "export", ItemID: coal, PeerPlanetID: toID, RatePerMinute: 1260},
+			{Kind: "export", ItemID: oil, PeerPlanetID: toID, RatePerMinute: 30},
+		}}}
+	to := &location{planet: Planet{ID: toID}, balance: map[int]float64{coal: 1500}, plan: PlanetPlan{
+		Ports: []Port{{Kind: "import", ItemID: coal, PeerPlanetID: fromID, RatePerMinute: 1260}},
+	}}
+	oilRoute := Route{FromPlanetID: fromID, ToPlanetID: toID, ItemID: oil, RatePerMinute: 30, VesselLoad: 1, VesselPowerMW: 4}
+	c := candidate{world: map[int64]*location{fromID: from, toID: to}, result: Result{Routes: []Route{
+		{FromPlanetID: fromID, ToPlanetID: toID, ItemID: coal, RatePerMinute: 1260, VesselLoad: 6, VesselPowerMW: 45, WarperRatePerMinute: 4.2},
+		oilRoute,
+	}}}
+	c.retainLocalFuel(coal)
+	if from.balance[coal] != -60 || to.balance[coal] != 240 || from.fleet != 1 || from.plan.OutboundVesselMW != 4 ||
+		!reflect.DeepEqual(c.result.Routes, []Route{oilRoute}) || len(to.plan.Ports) != 0 || len(from.plan.Ports) != 3 {
+		t.Fatalf("抵消后净流、飞船、用电与塔口不守恒：路线 %+v，始发 %+v，接收 %+v", c.result.Routes, from, to)
+	}
+	if from.plan.Ports[0].RatePerMinute != 1260 || from.plan.Ports[1].RatePerMinute != 1320 {
+		t.Fatal("矿源或燃料份额被误减")
+	}
+}
+
+// TestMiningPowerFailureReusesMatchingContract 职责：复用交替修复中的真实缺电；使用：逐星施工回归；边界：不同航线、制造或取消没有本次回执。
+func TestMiningPowerFailureReusesMatchingContract(t *testing.T) {
+	ctx, timing := WithLayoutMetrics(t.Context())
+	ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
+	base := PlanetPlan{PlanetID: 802, Power: &PowerPlan{Count: 22, PowerMW: 47.52}}
+	next := base
+	next.Power = &PowerPlan{Count: 25, PowerMW: 54}
+	changed := base
+	changed.OutboundVesselMW = 0.01
+	factory := changed
+	factory.Plan.Productions = []quant.Production{{RecipeID: 1, MachineCount: 1}}
+	var calls int
+	validate := func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		calls++
+		return PlanetActual{}, &PowerLoadError{RequiredMW: site.Power.PowerMW + 1, Err: errors.New("待补电")}
+	}
+	for _, site := range []PlanetPlan{base, next, base, next, changed, factory, factory} {
+		item := Result{Planets: []PlanetPlan{site}}
+		id, err := verifyCandidate(ctx, &item, Result{}, assignment{}, World{}, validate, func(Progress) {})
+		var power *PowerLoadError
+		if id != 802 || !errors.As(err, &power) || power.RequiredMW != site.Power.PowerMW+1 || len(item.Actuals) != 0 {
+			t.Fatalf("存在未验证的供电缺口：星球 %d，错误 %v，施工回执 %v", id, err, item.Actuals)
+		}
+	}
+	if calls != 5 || timing.Rebuilds != 5 || timing.Reuses != 2 {
+		t.Fatalf("应重建五份并准确复用两份，实际 %d 次，%+v", calls, timing)
+	}
+}
+
 // TestPowerLoadFeedbackPreservesAssignment 职责：按上一轮估算递增倍率并固定当前全部制造块；使用：多星分工回归；边界：不污染原候选映射。
 func TestPowerLoadFeedbackPreservesAssignment(t *testing.T) {
 	policy := assignment{center: 101, strategy: 2,

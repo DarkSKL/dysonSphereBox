@@ -47,6 +47,8 @@ type finalizedGeometry struct {
 	warnings []string
 	// fingerprint 职责：绑定文档与需求；使用：阶段交接；边界：报告写入不改变该指纹。
 	fingerprint [32]byte
+	// ruleRemainder 职责：记录单项私有检查中的非建筑内容；使用：避免反复序列化完整建筑数组；边界：不替代公开几何摘要。
+	ruleRemainder [32]byte
 	// previewScene 职责：保存独立最终场景与不对外暴露的旁路会话身份；使用：获选后原协议提交；边界：不参与领域校验，也不发布成功事件。
 	previewScene *generationPreviewSnapshot
 	// bytes 职责：记录封闭内容的保守保留空间；使用：产物预算；边界：不是RSS，也不计任务级旁路会话。

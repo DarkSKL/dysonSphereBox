@@ -164,6 +164,51 @@ func TestConcurrentSourceFeedback(t *testing.T) {
 	}
 }
 
+// TestSourceFallbackLetsNextCenterTryOriginalContract 职责：验证批量矿源修复的后备顺序；使用：有多个交付中心的规划回归；边界：新中心保留满额矿源的原合同，局部失败不污染新初排。
+func TestSourceFallbackLetsNextCenterTryOriginalContract(t *testing.T) {
+	req := Request{Quant: quant.Request{Targets: []quant.Target{
+		{ItemID: 1101, RatePerMinute: 60}, {ItemID: 1104, RatePerMinute: 60},
+	}}}
+	world := World{LayoutWorkers: 2}
+	for i, item := range []int{1001, 1002, 1001, 1002} {
+		world.Planets = append(world.Planets, Planet{ID: int64(101 + i), StarID: 1, Buildable: true, ResourcesKnown: true,
+			Position: [3]float64{float64(1000 * i), 0, 0}, Resources: []Resource{{ItemID: item, Kind: "solid", CapacityPerMinute: 60, UnitRatePerMinute: 30}},
+		})
+	}
+	var seeds []int64
+	world.CheckSourceSites = func(_ context.Context, site PlanetPlan) error {
+		if len(seeds) > 4 {
+			return nil
+		}
+		item := map[int64]int{101: 1001, 102: 1002}[site.PlanetID]
+		if item > 0 && sourceCapacityRate(site, item) > 30 {
+			return &SourcePlacementError{ItemID: item, AvailableRatePerMinute: 30, Err: errors.New("本轮接驳不足")}
+		}
+		return nil
+	}
+	result, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		for _, port := range site.Ports {
+			if site.PlanetID == 101 && port.Kind == "delivery" {
+				return PlanetActual{}, &PowerLoadError{RequiredMW: 1, Err: errors.New("首中心无可用电源")}
+			}
+		}
+		return PlanetActual{Ports: site.Ports}, nil
+	}, func(p Progress) {
+		if p.Phase == "assign" {
+			seeds = append(seeds, p.PlanetID)
+		}
+	})
+	if err != nil || !result.Verified || result.CenterPlanetID != 102 || len(seeds) < 5 || seeds[4] != 102 {
+		t.Fatalf("新中心未先获得原合同的核验机会：分工 %v，状态 %s，中心 %d，错误 %v，诊断 %v", seeds, result.Status, result.CenterPlanetID, err, result.Warnings)
+	}
+	for _, site := range result.Planets {
+		if site.PlanetID == 102 && sourceCapacityRate(site, 1002) == 60 {
+			return
+		}
+	}
+	t.Fatal("新中心的满额铜矿被上一分工局部反馈裁剪")
+}
+
 // TestSurveyUsesFreeWorker 核对较慢矿区仍在核验时，空闲槽可以开始后面的星球，首个失败仍按原合同次序返回。
 func TestSurveyUsesFreeWorker(t *testing.T) {
 	sites := []PlanetPlan{{PlanetID: 101, Photons: &PhotonPlan{}}, {PlanetID: 102, Photons: &PhotonPlan{}}, {PlanetID: 103, Photons: &PhotonPlan{}}}

@@ -91,9 +91,9 @@ type transportPathCacheKey struct {
 // transportEnvironment 职责：维护静态/动态分层空间哈希和路径缓存；使用：逐 lane 增量提交；边界：失败候选不污染其它排布候选。
 type transportEnvironment struct {
 	// reservedSpans及索引保护未来接口的连续短段，生命周期限定当前候选。
-	reservedSpans     []transportReservedSpan
-	reservedSpanCells map[[3]int][]int
-	reservedSpanQuery collisionQueryMarks
+	reservedSpans      []transportReservedSpan
+	reservedSpanBounds transportReservedBounds
+	reservedSpanIndex  worldSpatialIndex
 	// searchQueue 职责：复用本环境串行搜索的堆容量；使用：每轮先清空长度；边界：只保存同一节点工作区的指针，不跨候选共享。
 	searchQueue transportPathQueue
 	// searchArena/searchIndex 职责：复用本候选串行搜索的节点内存；使用：每路开启新代次；边界：不跨环境或并发共享，返回路径只含坐标值。

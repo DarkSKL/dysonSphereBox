@@ -15,12 +15,12 @@ import (
 )
 
 // writer 职责：维护小端输出；使用：二进制编码；边界：仅内存缓冲。
-type writer struct{ bytes.Buffer }
+type writer struct{ data []byte }
 
-// write 职责：按顺序写字段；使用：记录装配；边界：所有值均为固定宽度基本类型。
+// write 直接向同一负载追加小端字段。建筑参数数组连续写入，保留符号位和原顺序。
 func (w *writer) write(values ...interface{}) {
 	for _, v := range values {
-		_ = binary.Write(&w.Buffer, binary.LittleEndian, v)
+		w.data, _ = binary.Append(w.data, binary.LittleEndian, v)
 	}
 }
 
@@ -36,7 +36,7 @@ func (w *writer) content(content string) {
 		n >>= 7
 	}
 	w.write(uint8(n))
-	w.WriteString(content)
+	w.data = append(w.data, content...)
 }
 
 // building 职责：写保留原布局的建筑；使用：编解码往返；边界：新建筑默认 -102，不归一化任何角度。
@@ -78,8 +78,8 @@ func (w *writer) building(b Building) error {
 		return fail("BP_E_RECORD", "未知 recordLayout: "+layout)
 	}
 	w.write(b.OutputObjIdx, b.InputObjIdx, b.OutputToSlot, b.InputFromSlot, b.OutputFromSlot, b.InputToSlot, b.OutputOffset, b.InputOffset, b.RecipeID, b.FilterID, int16(len(b.Parameters)))
-	for _, p := range b.Parameters {
-		w.write(p)
+	if len(b.Parameters) > 0 {
+		w.write(b.Parameters)
 	}
 	if layout == "v2" {
 		w.content(b.Content)
@@ -110,7 +110,7 @@ func encodeBinary(d Document) ([]byte, error) {
 		if err := w.building(b); err != nil {
 			return nil, fmt.Errorf("建筑 %d: %w", i, err)
 		}
-		if w.Len() > maxPayloadBytes {
+		if len(w.data) > maxPayloadBytes {
 			return nil, fail("BP_E_TOO_LARGE", "建筑负载超过 64 MiB")
 		}
 	}
@@ -135,11 +135,11 @@ func encodeBinary(d Document) ([]byte, error) {
 	} else if d.Reform != nil {
 		return nil, fail("BP_E_RECORD", "旧版本不能携带地基")
 	}
-	w.Write(d.RawTail)
-	if w.Len() > maxPayloadBytes {
+	w.data = append(w.data, d.RawTail...)
+	if len(w.data) > maxPayloadBytes {
 		return nil, fail("BP_E_TOO_LARGE", "二进制负载超过 64 MiB")
 	}
-	return w.Bytes(), nil
+	return w.data, nil
 }
 
 // escapeText 职责：实现 encodeURIComponent 字节规则；使用：新写信封文字；边界：无改动字段保留原编码。

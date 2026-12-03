@@ -61,9 +61,10 @@ type PlanetResourceDetail struct {
 	// GeothermalHoles 保存厂区内仍有建造碰撞盒的黑雾地热井中心，供施工选址避让。
 	GeothermalHoles []galaxy.Vector `json:"geothermalHoles,omitempty"`
 	// SpaceCapsule 仅在原版母星仍有太空舱时提供。零向量表示档内缺少所需出生点。
-	SpaceCapsule *galaxy.Vector `json:"spaceCapsule,omitempty"`
-	RelayZones   []RelayZone    `json:"relayZones"`
-	Terrain      PlanetTerrain  `json:"terrain"`
+	SpaceCapsule  *galaxy.Vector `json:"spaceCapsule,omitempty"`
+	RelayZones    []RelayZone    `json:"relayZones"`
+	GroundEnemies []GroundEnemy  `json:"-"`
+	Terrain       PlanetTerrain  `json:"terrain"`
 }
 
 // PlanetVein 职责：保存矿点状态；使用：采矿设备定位；边界：ID、组和关联实体 ID 属于当前星球。
@@ -148,6 +149,7 @@ func (t PlanetTerrain) HeightAt(position galaxy.Vector) (float64, bool) {
 
 // planetSurface 职责：保留厂区空间数据；使用：解码和详情查询；边界：快照建成后只读。
 type planetSurface struct {
+	groundEnemies   []GroundEnemy
 	veins           []PlanetVein
 	buildings       []PlanetBuilding
 	geothermalHoles []galaxy.Vector
@@ -262,6 +264,13 @@ func (s *Snapshot) PlanetResourceDetail(planetID int64) (PlanetResourceDetail, e
 
 // PlanetResourceDetailContext 职责：按需生成可取消的星球详情；使用：布局与用户查询；边界：取消时不返回部分地表。
 func (s *Snapshot) PlanetResourceDetailContext(ctx context.Context, planetID int64) (PlanetResourceDetail, error) {
+	detail, err := s.planetResourceDetail(ctx, planetID)
+	detail.Terrain.HeightCentimeters = slices.Clone(detail.Terrain.HeightCentimeters)
+	return detail, err
+}
+
+// planetResourceDetail 组装已扫描或按种子恢复的地表；高程来自快照缓存，仅供内部只读使用。
+func (s *Snapshot) planetResourceDetail(ctx context.Context, planetID int64) (PlanetResourceDetail, error) {
 	if err := ctx.Err(); err != nil {
 		return PlanetResourceDetail{}, err
 	}
@@ -284,6 +293,7 @@ func (s *Snapshot) PlanetResourceDetailContext(ctx context.Context, planetID int
 			out.SpaceCapsule = &point
 		}
 		if surface := s.surfaces[planetID]; surface != nil {
+			out.GroundEnemies = append([]GroundEnemy(nil), surface.groundEnemies...)
 			out.VeinSource = "saved"
 			out.Buildings = append(out.Buildings, surface.buildings...)
 			out.GeothermalHoles = slices.Clone(surface.geothermalHoles)
@@ -312,7 +322,7 @@ func (s *Snapshot) PlanetResourceDetailContext(ctx context.Context, planetID int
 			out.Terrain.WaterItemID = &theme.WaterItemID
 			out.Terrain.WaterHeight = &theme.WaterHeight
 			out.Terrain.HeightSource = "unknown"
-			grid, ok, err := galaxy.TerrainHeightsContext(ctx, s.terrainPlanets[planetID], theme)
+			grid, ok, err := s.planetHeights(ctx, planetID)
 			if err != nil {
 				return PlanetResourceDetail{}, err
 			}
@@ -413,7 +423,7 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 			availabilityKnown = grid.Precision != 0
 			if resolve && !availabilityKnown {
 				var err error
-				grid, availabilityKnown, err = galaxy.TerrainHeightsContext(ctx, s.terrainPlanets[planet.PlanetID], s.themes[planet.PlanetID])
+				grid, availabilityKnown, err = s.planetHeights(ctx, planet.PlanetID)
 				if err != nil {
 					return PlanetResourceSummary{}, err
 				}
@@ -574,7 +584,7 @@ func (s *Snapshot) planetGeneratedVeins(ctx context.Context, planetID int64, gri
 	}
 	if grid.Precision == 0 {
 		var err error
-		grid, _, err = galaxy.TerrainHeightsContext(ctx, planet, theme)
+		grid, _, err = s.planetHeights(ctx, planetID)
 		if err != nil {
 			return out, err
 		}

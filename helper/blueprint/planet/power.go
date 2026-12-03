@@ -16,6 +16,9 @@ import (
 	"DysonSphereBox/helper/transport"
 )
 
+// maxFuelBatchSize 职责：限定共用一条燃料带的机组数；使用：实装和最低负荷核算；边界：较窄场地或带速限制仍可缩小分组。
+const maxFuelBatchSize = 8
+
 // appendPower 职责：验证并落位按原版燃料工作的发电机；使用：有供电合同的星球；边界：整星失败时不交付部分电厂。
 func appendPower(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
 	power := input.Plan.Power
@@ -64,10 +67,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	if power.FuelRatePerMinute+1e-6 < float64(power.Count)*ratedFuel {
 		return fail(fmt.Sprintf("%s供给低于合同所列%s的额定消耗", fuel.Name, generator.Name))
 	}
-	sorterLevel := input.Options.Setting.InserterLv
-	if sorterLevel == 0 {
-		sorterLevel = 3
-	}
+	sorterLevel := fuelSorterLevel(input.Options.Setting.InserterLv)
 	perGenerator := power.FuelRatePerMinute / float64(power.Count)
 	armCapacity, err := transport.InserterCapacityPerMinute(sorterLevel, 1)
 	if err != nil || armCapacity+1e-6 < perGenerator {
@@ -84,25 +84,33 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 			break
 		}
 	}
-	batchLimit := min(8, int(math.Floor((beltCapacity+1e-6)/perGenerator)))
+	batchLimit := min(maxFuelBatchSize, int(math.Floor((beltCapacity+1e-6)/perGenerator)))
+	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
+	startIndex := nextObjectIndex(req.Objects)
+	gridStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	// 新机组只增加占用。各组大小独立保留原顺序的搜索前缀，缩组时仍会查较小组自己的可用空隙。
+	var scanned [maxFuelBatchSize + 1]int
 	for i := 0; i < power.Count; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
-		startIndex := nextObjectIndex(req.Objects)
 		placed := 0
-		gridStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 		// 优先共塔，整组无空位时缩小到单台；不因狭窄空隙放弃原有可用落点。
 		for batch := min(batchLimit, power.Count-i); batch >= 1 && placed == 0; batch /= 2 {
+			candidate := 0
 			for _, y := range []int{0, 10, -10, 35, -35, 65, -65, 110, -110, 160, -160} {
 				latitude := float64(float32(y) * float32(gridStep))
 				step, _ := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
 				width := int(math.Round(2 * math.Pi / float64(step)))
 				for x := 0; x < width-12; x += 5 {
+					candidate++
+					if candidate <= scanned[batch] {
+						continue
+					}
 					if err := ctx.Err(); err != nil {
 						return err
 					}
+					scanned[batch] = candidate
 					p := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
 					layout, err := fuelBatch(startIndex, p, float64(step), batch, generator, int32(power.FuelItemID), sorterLevel, remote, input.Options.Setting.RequestStationWarpers, catalog)
 					if err != nil {
@@ -134,6 +142,10 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 					req.Objects = append(req.Objects, layout...)
 					req.localPorts = append(req.localPorts, build.BoundaryPort{BuildingIndex: int(layout[0].Building.Index),
 						ItemID: power.FuelItemID, Kind: "external-input", RatePerMinute: float64(batch) * perGenerator})
+					for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
+						occupied.add(obstacle)
+					}
+					startIndex = nextObjectIndex(layout)
 					placed = batch
 					break
 				}
@@ -145,8 +157,9 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 		if placed == 0 {
 			available := installedPowerCapacity(*req, power, i, ratedMW)
 			draw := actualElectricalDemand(*req, input.Plan, factCatalog)
+			cause := fail(fmt.Sprintf("已有电站和存量占用后缺少第 %d 台%s和燃料输入带的空地", i+1, generator.Name))
 			return &industryplan.PowerLoadError{RequiredMW: max(power.RequiredMW, draw), AvailableMW: &available,
-				Err: fail(fmt.Sprintf("已有电站和存量占用后缺少第 %d 台%s和燃料输入带的空地", i+1, generator.Name))}
+				Err: &industryplan.PowerSiteError{FacilityID: power.FacilityID, Placed: i, Err: cause}}
 		}
 		i += placed
 	}
@@ -166,7 +179,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	draw := actualElectricalDemand(*req, input.Plan, factCatalog)
 	available := ratedMW * float64(power.Count)
 	if draw > available+1e-6 {
-		return &industryplan.PowerLoadError{RequiredMW: draw, Err: fail(fmt.Sprintf("实际已落位设施的持续额定负荷 %.3f MW 超出 %.3f MW，需增加电厂和燃料", draw, available))}
+		return &industryplan.PowerLoadError{RequiredMW: draw, MeasuredLayout: true, Err: fail(fmt.Sprintf("实际已落位设施的持续额定负荷 %.3f MW 超出 %.3f MW，需增加电厂和燃料", draw, available))}
 	}
 	actual.Power = &industryplan.PowerPlan{FacilityID: power.FacilityID, FuelItemID: power.FuelItemID, Count: power.Count,
 		PowerMW: available, FuelRatePerMinute: ratedFuel * float64(power.Count), RequiredMW: draw}
@@ -205,11 +218,32 @@ func installedPowerCapacity(req Request, power *industryplan.PowerPlan, fuelCoun
 	return available
 }
 
+// fuelSorterLevel 职责：解释燃料分拣器档位；使用：装配和功率下限；边界：仅零值沿用旧合同的三级档。
+func fuelSorterLevel(level int) int {
+	if level == 0 {
+		return 3
+	}
+	return level
+}
+
+// isFuelPowerSource 职责：识别共用固体燃料模块的设备；使用：供电布局和额定值校验；边界：地形电源及储能走各自的装配。
+func isFuelPowerSource(facility int) bool {
+	return facility == 2204 || facility == 2210 || facility == 2211
+}
+
+// fuelPowerSource 职责：取混合合同中的燃料模块；使用：装配和负荷下限；边界：沿用最后一个燃料电源的既有约定。
+func fuelPowerSource(power *industryplan.PowerPlan) *industryplan.PowerSource {
+	for i := len(power.Sources) - 1; i >= 0; i-- {
+		if isFuelPowerSource(power.Sources[i].FacilityID) {
+			return &power.Sources[i]
+		}
+	}
+	return nil
+}
+
 // fuelGeneratorRating 职责：核对燃料类别并换算电厂额定；使用：燃料模块与供给校验；边界：只覆盖原版燃料电厂和未喷涂燃料，金色燃料棒按游戏规则翻倍功率。
 func fuelGeneratorRating(generator, fuel facts.Item) (ratedMW, ratedFuel float64, err error) {
-	switch generator.ID {
-	case 2204, 2211, 2210:
-	default:
+	if !isFuelPowerSource(generator.ID) {
 		return 0, 0, fmt.Errorf("燃料电厂模块不支持所选发电设施")
 	}
 	power := generator.Power
@@ -341,7 +375,7 @@ func fuelBlock(index int32, start Position, step float64, facility facts.Item, f
 
 // fuelBatch 职责：让同燃料电厂共用一座塔和连续带路；使用：最多八台的两列机组；边界：各台保持独立分拣器，单台沿用已验证模块，吞吐由装配入口核对。
 func fuelBatch(index int32, start Position, step float64, count int, facility facts.Item, fuel int32, sorterLevel, remote int, warpers bool, catalog *placement.Catalog) ([]Object, error) {
-	if count < 1 || count > 8 {
+	if count < 1 || count > maxFuelBatchSize {
 		return nil, fmt.Errorf("共享燃料模块须包含一至八台电厂")
 	}
 	if count == 1 {

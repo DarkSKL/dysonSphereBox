@@ -79,7 +79,7 @@ func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []Const
 			}
 			title += fmt.Sprintf("-%02d%s", i+1, kind)
 		}
-		doc, err := blueprint.Decode(part.Code, true)
+		doc, envelope, err := blueprint.ReadVerifiedEnvelope(part.Code)
 		if err != nil {
 			return err
 		}
@@ -88,9 +88,8 @@ func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []Const
 			return err
 		}
 		stationPeakMW += peak
-		doc.Name = title
-		doc.Description = fmt.Sprintf("全线交付 %s。存档 %s（%d tick）。%s / %s，经度 %.5f°，纬度 %.5f°，朝向 %.2f°。第 %d/%d 张，按此顺序在同一锚点粘贴。%s", b.Report.ExportName, b.Report.SaveName, b.Report.Tick, site.Star, site.Name, site.Longitude, site.Latitude, site.Direction, i+1, len(parts), doc.Description)
-		encoded, err := blueprint.Encode(doc, doc.EnvelopeVersion)
+		description := fmt.Sprintf("全线交付 %s。存档 %s（%d tick）。%s / %s，经度 %.5f°，纬度 %.5f°，朝向 %.2f°。第 %d/%d 张，按此顺序在同一锚点粘贴。%s", b.Report.ExportName, b.Report.SaveName, b.Report.Tick, site.Star, site.Name, site.Longitude, site.Latitude, site.Direction, i+1, len(parts), doc.Description)
+		encoded, err := envelope.Rewrite(title, description)
 		if err != nil {
 			return fmt.Errorf("%s 的蓝图标题核验失败：%w", title, err)
 		}

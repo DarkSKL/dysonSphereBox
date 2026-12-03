@@ -2,6 +2,20 @@ package industryplan
 
 // 文件职责：定义能源与戴森球规划条件；使用：工作区请求和逐星蓝图；边界：用户声明的供能不冒充存档测量值。
 
+// PowerSiteError 职责：回传本轮电源实装空间不足；使用：自动供电候选尝试其他已允许电源；边界：保留原分工后备。
+type PowerSiteError struct {
+	// FacilityID 与 Placed 分别记录失败的电源原型和同轮已实放数量。
+	FacilityID, Placed int
+	// Err 保存面向玩家的实装失败原因。
+	Err error
+}
+
+// Error 返回原本的设备与施工诊断。
+func (e *PowerSiteError) Error() string { return e.Err.Error() }
+
+// Unwrap 保留该星原始施工错误供报告分类。
+func (e *PowerSiteError) Unwrap() error { return e.Err }
+
 // EnergyChoice 职责：限定一颗星的供电方式；使用：默认策略与逐星覆盖；边界：空模式兼容旧版煤火电请求。
 type EnergyChoice struct {
 	Mode           string  `json:"mode"`           // auto 自动比较，fixed 指定，grid 接入现有电网。

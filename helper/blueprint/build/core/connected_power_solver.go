@@ -30,7 +30,9 @@ type connectedPowerChoice struct {
 	domains   []int
 	conflicts []int
 	prepared  bool
-	blocked   int
+	// sampled 仅在枚举单个耗电中心时去重，然后恢复为 false。
+	sampled bool
+	blocked int
 }
 
 // connectedPowerSolver 职责：协调空间索引、共享覆盖、前向检查与有限回溯；使用：一次独立候选；边界：搜索成功前不向 builder 添加实体，失败或预算耗尽不留下部分电塔。
@@ -109,8 +111,6 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 		}
 		centers[consumer.world] = true
 		domain := connectedPowerDomain{consumer: consumer}
-		// 两套格网可能重合；塔位只计一次，防止合法域剩余数和前向约束被重复项放大。
-		seenValues := map[int]bool{}
 		// 所有消费者共用同一半格格网，避免以各自小数中心重复生成大量相邻塔位。
 		origin := vector{math.Round(consumer.center.x*2) / 2, math.Round(consumer.center.y*2) / 2, 0}
 		add := func(point vector) error {
@@ -158,8 +158,9 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 				solver.choiceCells[key] = append(solver.choiceCells[key], number)
 				solver.conflictCells.addPoint(vector{world[0], world[1], world[2]}, connectedPowerConflictCellSize, number)
 			}
-			if !seenValues[number] {
-				seenValues[number] = true
+			// 两套格网可能重合；正式共享域沿用这里逐个追加得到的容量。
+			if choice := &solver.choices[number]; !choice.sampled {
+				choice.sampled = true
 				domain.values = append(domain.values, number)
 			}
 			return nil
@@ -196,6 +197,9 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 					}
 				}
 			}
+		}
+		for _, number := range domain.values {
+			solver.choices[number].sampled = false
 		}
 		domain.remaining = len(domain.values)
 		solver.domains = append(solver.domains, domain)

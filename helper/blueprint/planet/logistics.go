@@ -277,6 +277,59 @@ func (req *Request) stationGridSite(ctx context.Context, obstacles []Obstacle, c
 	return Position{}, false
 }
 
+// stationGridSearch 职责：在选区中持续搜索独立塔位；使用：同一调用内逐次放塔；边界：返回的每个位点自动登记为新障碍，外部占地须保持不变。
+func (req *Request) stationGridSearch(obstacles []Obstacle, catalog *placement.Catalog, allRows bool) func(context.Context) (Position, bool) {
+	index := newObstacleIndex(obstacles)
+	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
+	towerRadius := groundRadius(catalog, tower.Building)
+	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	regular := []int{0, 25, -25, 65, -65, 100, -100, 150, -150, 190, -190}
+	rows := len(regular)
+	if allRows {
+		rows += 499
+	}
+	row, col := 0, 0
+	return func(ctx context.Context) (Position, bool) {
+		for row < rows && ctx.Err() == nil {
+			latitudeRow, stride, skipRegular := 0, 5, false
+			if row < len(regular) {
+				latitudeRow = regular[row]
+			} else {
+				n := row - len(regular)
+				latitudeRow, stride = (n+1)/2, 1
+				if n%2 == 0 {
+					latitudeRow = -latitudeRow
+				}
+				skipRegular = slices.Contains(regular, latitudeRow)
+			}
+			latitude := float64(float32(latitudeRow) * float32(latitudeStep))
+			lonStep, _ := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
+			width := int(math.Round(2 * math.Pi / float64(lonStep)))
+			for col < width {
+				x := col
+				col += stride
+				if skipRegular && x%5 == 0 {
+					continue
+				}
+				p := Position{Latitude: latitude, Longitude: float64(x) * float64(lonStep)}
+				if stride == 1 && req.wet != nil {
+					if water, known := req.wet(p); !known || water {
+						continue
+					}
+				}
+				tower.First, tower.Second = p, p
+				pt, err := world(p)
+				if err == nil && !index.conflicts(pt, towerRadius) && !index.stationConflict(pt, 2104) && !req.terrainConflict([]Object{tower}, catalog) {
+					index.add(Obstacle{Position: p, Radius: towerRadius, stationItem: 2104, plannedStation: true})
+					return p, true
+				}
+			}
+			row, col = row+1, 0
+		}
+		return Position{}, false
+	}
+}
+
 // appendReceiving 职责：为进口交付和本地余料补足连通库存；使用：跨星进口或玩家外供的直通物料；边界：纯收货不请求本地物料，混合仓储只连接已有真实供给槽。
 func appendReceiving(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
 	var stations []blueprint.Building
@@ -287,6 +340,7 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 	}
 	_, localModes := localLogistics(stations)
 	handled := map[int]bool{}
+	var nextSite func(context.Context) (Position, bool)
 	for _, first := range input.Plan.Ports {
 		if first.Kind != "import" && first.Kind != "external" || handled[first.ItemID] {
 			continue
@@ -340,7 +394,10 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			p, ok := req.stationGridSite(ctx, append(extendOccupancy(*req, catalog), req.minerals...), catalog, true)
+			if nextSite == nil {
+				nextSite = req.stationGridSearch(append(extendOccupancy(*req, catalog), req.minerals...), catalog, true)
+			}
+			p, ok := nextSite(ctx)
 			if !ok {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -354,6 +411,8 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 			addActualPort(actual, port)
 		}
 	}
+	// 进口塔已经落位；本地补仓仍只查常用纬线，单独建立游标并逐塔登记。
+	var nextStorageSite func(context.Context) (Position, bool)
 	for _, want := range input.Plan.Ports {
 		if want.Kind != "storage" || want.StorageItems <= 0 {
 			continue
@@ -368,8 +427,14 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				p, ok := req.standaloneSite(append(extendOccupancy(*req, catalog), req.minerals...), catalog)
+				if nextStorageSite == nil {
+					nextStorageSite = req.stationGridSearch(append(extendOccupancy(*req, catalog), req.minerals...), catalog, false)
+				}
+				p, ok := nextStorageSite(ctx)
 				if !ok {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
 					return &Error{PlanetID: input.Plan.PlanetID, Item: want.ItemID, Code: "PLANET_STORAGE_SITE", Message: fmt.Sprintf("缺少本地仓储塔落点，还需 %d 座", copies)}
 				}
 				req.Objects = append(req.Objects, stationObject(nextObjectIndex(req.Objects), p, want.ItemID, 2, 0, input.Options.Setting.RequestStationWarpers))

@@ -526,7 +526,7 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 	}
 	low, high := world, world
 	for _, box := range boxes {
-		boxLow, boxHigh := box.Bounds()
+		boxLow, boxHigh := nativeStaticConstructionClearance(2201, box).Bounds()
 		for axis := range low {
 			low[axis], high[axis] = math.Min(low[axis], boxLow[axis]), math.Max(high[axis], boxHigh[axis])
 		}
@@ -564,7 +564,7 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 						return false, nil
 					}
 					for _, other := range obstacle.boxes {
-						if box.Overlaps(other) {
+						if nativeStaticConstructionClearance(2201, box).Overlaps(other) {
 							index.rejected[point] = true
 							return false, nil
 						}

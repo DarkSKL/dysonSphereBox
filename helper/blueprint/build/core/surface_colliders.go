@@ -42,7 +42,7 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 			if err != nil {
 				return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: fmt.Sprintf("建筑 %d：%v", record.Index, err)}
 			}
-			boxes = append(boxes, placement.OwnedBox{Owner: int(record.Index), Geometry: box})
+			boxes = append(boxes, placement.OwnedBox{Owner: int(record.Index), Geometry: nativeStaticConstructionClearance(record.ItemID, box)})
 		}
 	}
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
@@ -101,4 +101,16 @@ func surfaceColliderBox(origin vector, yaw float32, collider placement.Collider)
 		return placement.Box{}, fmt.Errorf("原型碰撞盒尺寸或世界旋转无效")
 	}
 	return box, nil
+}
+
+// nativeStaticConstructionClearance 职责：给球面单精度粘贴后的感应塔预留接触余量；
+// 边界：仅扩张静态建造盒 0.1 毫米，不改变炮塔距离、带路、设备或供电覆盖。
+func nativeStaticConstructionClearance(item int16, box placement.Box) placement.Box {
+	if item == 2201 {
+		const clearance = .0001
+		for axis := range box.HalfSize {
+			box.HalfSize[axis] += clearance
+		}
+	}
+	return box
 }

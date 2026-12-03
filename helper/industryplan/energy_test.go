@@ -4,6 +4,7 @@ package industryplan
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -13,6 +14,49 @@ import (
 	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/quant"
 )
+
+// TestAutoPowerUsesAnotherAllowedSourceAfterPhysicalCapacityFailure 职责：试排容量用尽后选原许可电源；使用：自动电源回归；边界：低负荷和手动电源保留原选择。
+func TestAutoPowerUsesAnotherAllowedSourceAfterPhysicalCapacityFailure(t *testing.T) {
+	req := Request{EnablePower: true, Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}, AllowedFacilityIDs: []int{2203, 2204}}}
+	c := energyCandidateForTest(t, req, map[int64]float64{701: 900})
+	c.req.settledAutoPower = map[int64]int{701: 2203}
+	catalog, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.world[701]
+	failed, err := c.chooseEnergy(p, 900, catalog)
+	if err != nil || failed.FacilityID != 2203 || failed.Count <= 1499 {
+		t.Fatalf("原候选未要求过量风机：%+v，%v", failed, err)
+	}
+	cause := &PowerSiteError{FacilityID: 2203, Placed: 1499, Err: errors.New("第 1500 台没有落点")}
+	previous := Result{Planets: []PlanetPlan{{PlanetID: 701, BlockIDs: []string{"生产块"}, Power: &PowerPlan{FacilityID: 2203}}}}
+	policy, ok := repairPowerSite(req, assignment{}, previous, 701, cause)
+	if !ok || policy.moves["生产块"] != 701 {
+		t.Fatalf("换电源时变更了制造：%+v", policy)
+	}
+	c.powerSiteLimits = policy.powerSiteLimits
+	got, err := c.chooseEnergy(p, 900, catalog)
+	if err != nil || got.FacilityID != 2204 || got.PowerMW < 900 || got.FuelRatePerMinute <= 0 {
+		t.Fatalf("获准的火电未满足持续供电与燃料：%+v，%v", got, err)
+	}
+	got, err = c.chooseEnergy(p, 45, catalog)
+	if err != nil || got.FacilityID != 2203 {
+		t.Fatalf("已测数量内应继续允许风电：%+v，%v", got, err)
+	}
+	previous.Planets[0].Power = &PowerPlan{FacilityID: 2204}
+	fuelSpace := 380.16
+	fuelFailure := &PowerLoadError{RequiredMW: 405, AvailableMW: &fuelSpace,
+		Err: &PowerSiteError{FacilityID: 2204, Placed: 176, Err: errors.New("第 177 台火力发电厂没有落点")}}
+	fuelFallback, ok := repairPowerSite(req, policy, previous, 701, fuelFailure)
+	if !ok || fuelFallback.powerSiteLimits[resourceSite{701, 2204}] != 176 || policy.powerSiteLimits[resourceSite{701, 2204}] != 0 {
+		t.Fatalf("未保留独立的火电空间上限：%+v", fuelFallback)
+	}
+	req.Energy.Default = EnergyChoice{Mode: "fixed", FacilityID: 2203}
+	if _, ok := repairPowerSite(req, assignment{}, previous, 701, cause); ok {
+		t.Fatal("手动指定的风电被自动换源")
+	}
+}
 
 // energyCandidateForTest 职责：建立带明确持续负荷的候选；使用：能源分配隔离测试；边界：负荷不包含隐含制造、矿业或环境修正。
 func energyCandidateForTest(t *testing.T, req Request, loads map[int64]float64) *candidate {
@@ -484,7 +528,8 @@ func TestAutoPowerChangeReleasesAuxiliaryCoal(t *testing.T) {
 		t.Fatalf("首次估算应当选燃煤：%+v，%v", initial.EnergyNeeds, initial.Warnings)
 	}
 	policy.sourceLimits = map[resourceSite]float64{{planetID: planet.ID, itemID: 1006}: requestedCoal + initial.EnergyNeeds[0].RatePerMinute}
-	result := evaluateEnergy(ctx, req, base, world, planets, ids, ids, profile, policy, func(Progress) {})
+	fuel := fuelQuantifier{request: req.Quant}
+	result := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, ids, profile, policy, func(Progress) {})
 	if len(result.Planets) != 1 || result.Planets[0].Power == nil || result.Planets[0].Power.FacilityID != 2203 || len(result.EnergyNeeds) != 0 {
 		t.Fatalf("旧燃煤备产不能阻止本轮风电方案成立：%v，%v，%+v", result.Status, result.Warnings, result.EnergyNeeds)
 	}
@@ -499,7 +544,7 @@ func TestAutoPowerChangeReleasesAuxiliaryCoal(t *testing.T) {
 	}
 	req.Energy.Overrides = []EnergyOverride{{PlanetID: planet.ID, Choice: EnergyChoice{Mode: "fixed", FacilityID: 2204, FuelItemID: 1109}}}
 	req.settledAutoPower = map[int64]int{planet.ID: 2203}
-	fixed := evaluateEnergy(ctx, req, base, world, planets, ids, ids, profile, assignment{center: planet.ID}, func(Progress) {})
+	fixed := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, ids, profile, assignment{center: planet.ID}, func(Progress) {})
 	if len(fixed.Planets) != 1 || fixed.Planets[0].Power == nil || fixed.Planets[0].Power.FacilityID != 2204 ||
 		fixed.Planets[0].Power.FuelItemID != 1109 || len(fixed.EnergyNeeds) != 1 || fixed.EnergyNeeds[0].ItemID != 1109 {
 		t.Fatalf("自动试排的电源不能覆盖玩家逐星指定的烧石墨火电：%s，%v", fixed.Status, fixed.Warnings)

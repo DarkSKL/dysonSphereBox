@@ -65,6 +65,7 @@ type moduleRegionHintKey struct {
 // WithTemplateCache 职责：在一次产业线任务中复用纯制造模板和稳定块成功选区；使用：候选修正共享；边界：每次仍重新核验星球落位、物流和产能，任务结束后释放。
 func WithTemplateCache(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, templateCacheKey{}, &sync.Map{})
+	ctx = context.WithValue(ctx, templateJobsKey{}, &templateJobs{})
 	ctx = context.WithValue(ctx, directSiteSearchKey{}, &sync.Map{})
 	return context.WithValue(ctx, moduleRegionHintsKey{}, &sync.Map{})
 }
@@ -176,8 +177,13 @@ func appendManufacturing(ctx context.Context, req *Request, input ProductionRequ
 				return err
 			}
 			prefix := *failed
-			prefix.FirstUnplaced = parents[failed.FirstUnplaced]
-			subdivided = &prefix
+			prefix.FirstUnplaced = factoryParentRow(input.Plan, parts, parents, failed.FirstUnplaced)
+			if input.Options.subdivision != nil && input.Options.subdivision.usedFastSite {
+				return &prefix
+			}
+			if prefix.FirstUnplaced >= 0 {
+				subdivided = &prefix
+			}
 			for i, count := range partCounts {
 				reported[parents[i]] += count
 			}
@@ -216,7 +222,6 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	}
 	hints, _ := ctx.Value(moduleRegionHintsKey{}).(*sync.Map)
 	cursors := map[string]*moduleSiteCursor{}
-	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
 	// 单块也可迁往其他建设星。初筛遗漏的纬带仍由原合同的中心档与全纬区后备复查。
 	relocatable := input.Plan.CanRelocate && !input.Plan.SinglePlanet
 	singleBlockTrial := relocatable && len(input.Plan.Plan.Productions) == 1
@@ -239,11 +244,44 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		independentWorkers = min(8, runtime.GOMAXPROCS(0))
 	}
 	initialObjects, initialVersion := len(req.Objects), req.GameVersion
+	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
+	var placementKey manufacturingPlacementKey
+	if jobs != nil && input.Options.subdivision != nil {
+		keyStart := time.Now()
+		placementKey = manufacturingPlacementInput(ctx, req, input, direct, parallel, independentWorkers, quickCenterTiers, powerFloor > 0)
+		jobs.placementKeyNS.Add(time.Since(keyStart).Nanoseconds())
+		if placementKey.planetID != 0 {
+			if saved, hit := jobs.placements.lookup(placementKey); hit {
+				if err := search.Checkpoint(ctx); err != nil {
+					return err
+				}
+				jobs.placementHits.Add(1)
+				jobs.placementBlocks.Add(int64(len(input.Plan.Plan.Productions)))
+				jobs.placementObjects.Add(int64(len(saved.objects)))
+				req.Objects = append(req.Objects, cloneManufacturingObjects(saved.objects)...)
+				req.GameVersion = saved.version
+				trial := input.Options.subdivision
+				trial.used = trial.used || saved.usedSubdivision
+				trial.replayed = saved.key
+				for index, row := range input.Plan.Plan.Productions {
+					if row.MachineCount > reported[index] {
+						trial.reportPlaced(ctx, row.MachineCount-reported[index])
+						reported[index] = row.MachineCount
+					}
+				}
+				return finishManufacturing(req, input, actual, saved.boundary, saved.directGroups, saved.directItems)
+			}
+			jobs.placementMisses.Add(1)
+		}
+	}
+	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
 	directGroups := 0
 	directItems := map[int]bool{}
 	misses := directSiteSearch(ctx, input)
+	fastPlan := fastSiteFirstPass(input, parallel, powerFloor, buildcore.CandidateBudgetLimited(ctx))
+	coldPairs := 0
 	var ahead *directTemplateAhead
-	if relocatable && direct != nil && misses != nil && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
+	if !fastPlan && relocatable && direct != nil && misses != nil && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
 		aheadCtx, cancel := context.WithCancel(ctx)
 		ahead = &directTemplateAhead{ctx: aheadCtx}
 		defer func() {
@@ -254,11 +292,15 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		}()
 	}
 	placedRows := make([]bool, len(input.Plan.Plan.Productions))
+	trial := input.Options.subdivision
+	cacheDirect := jobs != nil && trial != nil && !trial.retryGroupReplay &&
+		len(placedRows) >= 8 && powerFloor == 0 && input.Resources.SHA256 != "" &&
+		!buildcore.CandidateBudgetLimited(ctx)
 	markPlaced := func(index int) {
 		placedRows[index] = true
 		count := input.Plan.Plan.Productions[index].MachineCount
 		if count > reported[index] {
-			industryplan.ReportPlacedMachines(ctx, count-reported[index])
+			input.Options.subdivision.reportPlaced(ctx, count-reported[index])
 			reported[index] = count
 		}
 	}
@@ -270,12 +312,55 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			continue
 		}
 		for _, group := range direct.groups(index, placedRows, input.Plan.Plan.Productions) {
-			objects, template, err := placeDirectModules(ctx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, misses, ahead)
+			var seal placedDirectKey
+			if cacheDirect {
+				seal = directPlacementSeal(input, group, parallel, regions[0])
+				if saved, ok := jobs.directPlacements.replay(ctx, seal, req, occupied, catalog); ok {
+					attachManufacturing(req, saved.objects, saved.ports, saved.version, &occupied, catalog, &boundary)
+					trial.usedGroupReplay = true
+					jobs.placementHits.Add(1)
+					jobs.placementBlocks.Add(int64(len(group)))
+					jobs.placementObjects.Add(int64(len(saved.objects)))
+					directGroups++
+					for _, item := range saved.internalItems {
+						directItems[item] = true
+					}
+					for _, member := range group {
+						markPlaced(member)
+					}
+					// 工区回放无需启动新求解，保留本轮已经用过的直连尝试额度。
+					if ahead != nil && (misses == nil || misses.Load() < 2) {
+						ahead.prepare(input, direct, placedRows, index+1, parallel, regions[0], templates)
+					}
+					break
+				}
+			}
+			buildCtx, cancel := ctx, func() {}
+			attemptMisses := misses
+			short := false
+			if fastPlan && !hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates) {
+				trial.usedFastSite = true
+				if len(group) != 2 || coldPairs >= fastSiteColdPairs {
+					continue
+				}
+				coldPairs++
+				short = true
+				buildCtx, cancel = context.WithTimeout(ctx, fastSitePairWindow)
+				attemptMisses = nil
+			}
+			objects, template, err := placeDirectModules(buildCtx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, attemptMisses)
+			cancel()
+			if err != nil && short && ctx.Err() == nil {
+				continue
+			}
 			if err != nil {
 				return err
 			}
 			if len(objects) == 0 {
 				continue
+			}
+			if seal.planet != 0 && !trial.usedFastSite {
+				jobs.directPlacements.remember(seal, objects, template)
 			}
 			summary := template.generated.LogisticsSummary
 			attachManufacturing(req, objects, summary.ExternalPorts, template.document.GameVersion, &occupied, catalog, &boundary)
@@ -352,7 +437,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			markPlaced(index)
 			return true, nil
 		}
-		triedEquatorialRegions := false
+		triedEquatorialRegions, triedSubdivision := false, false
 		for _, region := range ordered {
 			if err := search.Checkpoint(ctx); err != nil {
 				return err
@@ -445,6 +530,37 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					}
 				}
 			}
+			if !cached && !relocatable && !input.Plan.SinglePlanet && !input.Plan.CenterRegionsOnly {
+				// 先用已通过完整实体规则的试摆模板检查当前真实落点。放不下时，本纬区仍生成完整后备形状。
+				for _, prefix := range []string{"center/", "relocate/"} {
+					if verified, found := templates.Load(prefix + key); found && verified.(moduleTemplate).err == nil {
+						placed, err = place(verified.(moduleTemplate), prefix+key, region)
+						if err != nil {
+							return err
+						}
+						break
+					}
+				}
+				if placed {
+					break
+				}
+			}
+			if !triedSubdivision && !cached && region.Position == "center" && region.Tier >= 3 && powerFloor == 0 &&
+				!input.Plan.SinglePlanet && input.Options.subdivision != nil && !input.Options.subdivision.retryWhole &&
+				production.Capacity != nil && production.MachineCount > 16 && !buildcore.CandidateBudgetLimited(ctx) {
+				// 同一占用下的整块低纬落点均未通过。先试分放两块，再付出新纬区的模板求解成本。
+				triedSubdivision = true
+				if divided, ok := placeSubdividedModule(ctx, req, input, index, parallel, regions[0], catalog, templates, &boundary); ok {
+					occupied = divided
+					input.Options.subdivision.used = true
+					markPlaced(index)
+					placed = true
+					break
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
 			if !cached && relocatable && parallel > 1 && region.Value == regions[0].Value && misses != nil && misses.Load() >= 2 && !buildcore.CandidateBudgetLimited(ctx) {
 				// 大厂的直连组合已经回退，优先并行准备接下来的独立赤道模板。真实占地仍逐块、按原顺序核验。
 				prepareIndependentBatch(generateCtx, templates, input, parallel, region, index, placedRows, key, material)
@@ -452,28 +568,32 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			}
 			var template moduleTemplate
 			if cached {
+				noteTemplateHit(ctx)
 				template = value.(moduleTemplate)
 			}
 			if !cached {
-				template, err = generateIndependentTemplate(generateCtx, input.Options, material, independentWorkers, region, timedTrial)
+				successKey := key
+				if reusableTrialKey != "" {
+					successKey = reusableTrialKey
+				}
+				template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, independentWorkers, region, timedTrial, false)
+				err = template.err
 				// 多个工作区共享内存预算。执行器拒绝派发时回到原并发核验，不能把资源限额记作纬区无解。
 				var execution *blueprint.Error
 				if independentWorkers > parallel && ctx.Err() == nil && errors.As(err, &execution) && execution.Code == "GEN_E_WORKFLOW" {
-					template, err = generateIndependentTemplate(generateCtx, input.Options, material, parallel, region, timedTrial)
+					template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, parallel, region, timedTrial, false)
+					err = template.err
 				}
 				if err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					// 缓存完整选优的成功与失败，不让同规格后续模块重新执行已经失败的生成。
-					templates.Store(key, moduleTemplate{err: err})
 					last = err
 					continue
 				}
 				if reusableTrialKey != "" {
 					key = reusableTrialKey
 				}
-				templates.Store(key, template)
 			}
 			if template.err != nil {
 				last = template.err
@@ -498,7 +618,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				message += fmt.Sprintf("。本合同至少需 %.3f MW，已规划 %.3f MW，补电或重新分工后再试其余纬区", powerFloor, input.Plan.Power.PowerMW+input.Plan.Power.ExternalGridMW)
 			}
 			failure := &industryplan.FactoryPlacementError{FirstUnplaced: index, DeferredRegions: deferredRegions || deferredPower, MinimumPowerMW: minimumMW, Err: &Error{PlanetID: req.PlanetID, Item: production.MainItemID, Code: "PLANET_FACTORY_SITE", Message: message}}
-			if directGroups == 0 {
+			if directGroups == 0 || trial != nil && trial.usedFastSite {
 				return failure
 			}
 			req.Objects, req.GameVersion = req.Objects[:initialObjects], initialVersion
@@ -509,6 +629,14 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			return err
 		}
 	}
+	if placementKey.planetID != 0 && ctx.Err() == nil && !input.Options.subdivision.usedGroupReplay && !input.Options.subdivision.usedFastSite {
+		jobs.placements.remember(placementKey, req.Objects[initialObjects:], boundary, req.GameVersion, directGroups, len(directItems), input.Options.subdivision.used)
+	}
+	return finishManufacturing(req, input, actual, boundary, directGroups, len(directItems))
+}
+
+// finishManufacturing 职责：按当前运输合同分配已落位工区；使用：原搜索及制造回放共用；边界：当前端口和塔参数总是重新核验。
+func finishManufacturing(req *Request, input ProductionRequest, actual *industryplan.PlanetActual, boundary []build.BoundaryPort, directGroups, directItems int) error {
 	buildings := make([]blueprint.Building, len(req.Objects))
 	for i := range req.Objects {
 		buildings[i] = req.Objects[i].Building
@@ -525,7 +653,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		addActualPort(actual, port)
 	}
 	if directGroups > 0 {
-		actual.Warnings = append(actual.Warnings, fmt.Sprintf("本星有 %d 组制造工序用传送带直接衔接，共输送 %d 种中间品。物流运输机需求按实际塔槽统计。", directGroups, len(directItems)))
+		actual.Warnings = append(actual.Warnings, fmt.Sprintf("本星有 %d 组制造工序用传送带直接衔接，共输送 %d 种中间品。物流运输机需求按实际塔槽统计。", directGroups, directItems))
 	}
 	return nil
 }
@@ -590,18 +718,7 @@ func prepareIndependentBatch(ctx context.Context, cache *sync.Map, input Product
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			template, err := generateManufacturingTemplate(ctx, input.Options, j.plan, parallel, region, false)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				var failure *blueprint.Error
-				if j.key != key || !errors.As(err, &failure) || failure.Code == "GEN_E_WORKFLOW" {
-					return
-				}
-				template = moduleTemplate{err: err}
-			}
-			cache.Store(j.key, template)
+			cachedIndependentTemplate(ctx, cache, j.key, j.key, input.Options, j.plan, parallel, region, false, j.key != key)
 		}()
 	}
 	workers.Wait()
@@ -613,6 +730,16 @@ func generateIndependentTemplate(ctx context.Context, opts ProductionOptions, pl
 		var cancel context.CancelFunc
 		ctx, cancel = search.WithActiveTimeout(ctx, initialTemplateWindow)
 		defer cancel()
+		template, err := generateManufacturingTemplate(ctx, opts, plan, workers, region, false)
+		if status := ctx.Err(); status != nil {
+			// 有效时窗使用取消原因，保留原 context 状态以维持模板缓存的瞬态判断。
+			issue := &blueprint.Error{Code: "GEN_E_CANCELED", Message: "蓝图生成已取消"}
+			if errors.Is(status, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+				issue = &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "独立制造模板有效时窗已耗尽"}
+			}
+			return moduleTemplate{}, fmt.Errorf("%w: %w", issue, status)
+		}
+		return template, err
 	}
 	return generateManufacturingTemplate(ctx, opts, plan, workers, region, false)
 }
@@ -671,6 +798,7 @@ func attachManufacturing(req *Request, objects []Object, ports []build.BoundaryP
 		}
 	}
 	req.Objects = append(req.Objects, objects...)
+	occupied.addFurnaces(objects, catalog)
 	for _, obstacle := range extendOccupancy(Request{Objects: objects}, catalog) {
 		occupied.add(obstacle)
 	}
@@ -741,6 +869,8 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 	}
 	local := req
 	local.Foundation = ""
+	// 本次试摆中，抽样和完整模板各自沿用原顺序的静态半径。地形、敌盒与端点始终按当前姿态复核。
+	var samplePlacement, fullPlacement templatePlacementRadii
 	for ; cursor.row < len(rows); cursor.row, cursor.x = cursor.row+1, 0 {
 		row := rows[cursor.row]
 		latitude := float64(float32(row) * float32(latitudeStep))
@@ -759,7 +889,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 			position := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
 			if len(probe.Buildings) > 0 {
 				sample, err = projectModuleAtLongitude(ctx, probe, position, step, module, sample)
-				if err == nil && (placementConflict(sample, occupied, catalog) || req.terrainConflict(sample, catalog)) {
+				if err == nil && (samplePlacement.conflicts(sample, occupied, catalog) || req.terrainConflict(sample, catalog)) {
 					continue
 				}
 			}
@@ -772,7 +902,8 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 				break
 			}
 			previous = objects
-			if req.siteOccupied(ctx, objects, occupied, catalog) || req.terrainConflict(objects, catalog) {
+			if fullPlacement.conflicts(objects, occupied, catalog) ||
+				req.siteOccupiedAfterPlacement(ctx, objects, occupied) || req.terrainConflict(objects, catalog) {
 				continue
 			}
 			if row != anchor {

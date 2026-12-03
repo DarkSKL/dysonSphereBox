@@ -20,23 +20,29 @@ type location struct {
 
 // candidate 职责：保存单个分工及船运草案；使用：有界搜索；边界：不修改共享量化结果。
 type candidate struct {
-	ctx              context.Context
-	remoteRules      func(int64, int64, int64) (bool, bool)
-	bannedRoute      string
-	excludedSources  map[resourceSite]bool
-	sourceLimits     map[resourceSite]float64
-	powerMultipliers map[int64]float64
-	req              Request
-	center           int64
-	storage          int64
-	world            map[int64]*location
-	ids              []int64
-	nearest          map[int64][]int64
-	profile          transport.VesselProfile
-	result           Result
-	failure          string
-	missing          bool
-	sphereUsed       map[int64]float64
+	estimateExportRelay bool
+	ctx                 context.Context
+	remoteRules         func(int64, int64, int64) (bool, bool)
+	bannedRoute         string
+	excludedSources     map[resourceSite]bool
+	sourceLimits        map[resourceSite]float64
+	powerMultipliers    map[int64]float64
+	req                 Request
+	center              int64
+	storage             int64
+	world               map[int64]*location
+	ids                 []int64
+	nearest             map[int64][]int64
+	profile             transport.VesselProfile
+	result              Result
+	failure             string
+	missing             bool
+	sphereUsed          map[int64]float64
+
+	// powerSiteLimits 保存自动电源候选在上一轮实际落位的数量上限。
+	powerSiteLimits  map[resourceSite]int
+	localSurplusItem int
+	surveyedMining   map[int]map[int64]float64
 }
 
 // add 职责：归并同角色同对端的净流；使用：采集、运货和交付；边界：流量只累加一次。
@@ -130,7 +136,7 @@ func (c *candidate) transfer(from, to *location, item int, desired float64) floa
 }
 
 // useResource 职责：将矿业能力分配给净需求；使用：完成内部共享后补足原料；边界：只对剩余需求配置新产能。
-func (c *candidate) useResource(to *location, item int, desired float64, used map[int64]float64, origins []int64) float64 {
+func (c *candidate) useResource(to *location, item int, desired float64, used map[int64]float64, origins []int64, surveyed map[int64]float64) float64 {
 	supplied := 0.0
 	for _, id := range origins {
 		key := resourceSite{planetID: id, itemID: item}
@@ -157,6 +163,9 @@ func (c *candidate) useResource(to *location, item int, desired float64, used ma
 			}
 			if limit, limited := c.sourceLimits[key]; limited {
 				capacity = math.Min(capacity, limit)
+			}
+			if surveyed != nil {
+				capacity = min(capacity, surveyed[id])
 			}
 			remaining := math.Min(capacity-used[id], desired-supplied)
 			if !significant(remaining) {
@@ -281,7 +290,7 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 		for _, id := range c.ids {
 			site := c.world[id]
 			if need := -site.balance[item]; significant(need) {
-				site.balance[item] += c.useResource(site, item, need, used, []int64{id})
+				site.balance[item] += c.useResource(site, item, need, used, []int64{id}, c.surveyedMining[item])
 			}
 		}
 	}
@@ -306,7 +315,15 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 		}
 		if raw && !explicit && significant(-to.balance[item]) {
 			need := -to.balance[item]
-			to.balance[item] += c.useResource(to, item, need, used, c.miningOrder(to, item, need, used))
+			order := c.miningOrder(to, item, need, used)
+			if rates := c.surveyedMining[item]; rates != nil {
+				to.balance[item] += c.useResource(to, item, need, used, order, rates)
+				need = -to.balance[item]
+			}
+			if significant(need) {
+				// 其余新增燃料或原料需求仍按当前矿点、运力及本轮实查上限正常分配。
+				to.balance[item] += c.useResource(to, item, need, used, order, nil)
+			}
 			reason = "采集或运输能力不足"
 		}
 		if significant(-to.balance[item]) {
@@ -358,7 +375,7 @@ func (c *candidate) allocateSurplus(item int) {
 			continue
 		}
 		to := c.world[c.storage]
-		if c.req.StoragePlanetID == 0 && from.planet.Buildable && (c.req.Preference == "energy" || c.req.Preference == "logistics") {
+		if c.req.StoragePlanetID == 0 && from.planet.Buildable && (c.req.Preference == "energy" || c.req.Preference == "logistics" || item == c.localSurplusItem && makesStorageItem(from.plan, item)) {
 			// 必需产耗和交付航线已经结清。自动仓储在余料所在星建足缓冲，省去只为入库的飞船行程。
 			to = from
 		}

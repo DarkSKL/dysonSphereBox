@@ -13,6 +13,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
+	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/transport"
 )
 
@@ -189,7 +190,8 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return &Error{PlanetID: req.PlanetID, Item: target.Item, Module: "电网", Code: "PLANET_POWER_GRID", Message: fmt.Sprintf("无法将设备 %d（原型 %d，经纬 %.4f, %.4f）接入火电：%v", target.Building.Index, target.Building.ItemID, target.First.Longitude, target.First.Latitude, err)}
+			failure := &Error{PlanetID: req.PlanetID, Item: target.Item, Module: "电网", Code: "PLANET_POWER_GRID", Message: fmt.Sprintf("无法将设备 %d（原型 %d，经纬 %.4f, %.4f）接入火电：%v", target.Building.Index, target.Building.ItemID, target.First.Longitude, target.First.Latitude, err)}
+			return liquidGridFailure(req, target, network, failure)
 		}
 		for _, n := range path {
 			pole := Object{Building: poleBuilding, First: n.position, Second: n.position, Item: target.Item, Module: "电网"}
@@ -205,6 +207,41 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 		}
 	}
 	return nil
+}
+
+// liquidGridFailure 将本轮未获电的采液点反馈给分工层。只有前面水泵和接驳塔均获电的连续产量可作为重试上限。
+func liquidGridFailure(req *Request, target Object, network []powerNode, cause error) error {
+	if target.Building.ItemID != 2306 {
+		return cause
+	}
+	supplied := func(position Position) bool {
+		p := powerGridPoint(position)
+		for _, node := range network {
+			radius := float32(node.cover)
+			if radius > 0 && powerGridDistanceSquared(node.point, p) <= radius*radius {
+				return true
+			}
+		}
+		return false
+	}
+	for i, failed := range req.mineCoverage {
+		if failed.BuildingIndex != int(target.Building.Index) || failed.FacilityID != 2306 || failed.ItemID != target.Item {
+			continue
+		}
+		var available float64
+		for _, mine := range req.mineCoverage[:i] {
+			if mine.ItemID != failed.ItemID || mine.FacilityID != 2306 {
+				continue
+			}
+			// 采液登记的下一个实体是它直连的接驳塔；后续重分工将重新建泵、铺带和接电。
+			if !supplied(mine.Position) || !supplied(req.Objects[mine.BuildingIndex+1].First) {
+				break
+			}
+			available += mine.RatePerMinute
+		}
+		return &industryplan.SourcePlacementError{ItemID: failed.ItemID, AvailableRatePerMinute: available, Err: cause}
+	}
+	return cause
 }
 
 // connectedFixedNodes 从首个待接节点沿固定电杆查找，只有实际连接到带电网络的分量才可以整组接入。

@@ -87,6 +87,14 @@ type verifiedLayoutsKey struct{}
 type siteCheckStats struct {
 	failures int
 	elapsed  time.Duration
+	// powerFailures 职责：保留最近两份矿源星实装缺电回执；使用：同一任务内交替修复；边界：每次按完整施工输入匹配。
+	powerFailures [2]sitePowerFailure
+}
+
+// sitePowerFailure 职责：绑定实装缺电与实际传入的合同；使用：逐星重复核验；边界：不能作为成功回执发布。
+type sitePowerFailure struct {
+	input PlanetPlan
+	err   error
 }
 
 func (s siteCheckStats) failureRate() float64 {

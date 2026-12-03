@@ -92,7 +92,12 @@ func (idx obstacleIndex) overlapsBox(box placement.Box) bool {
 
 // siteOccupied 核验完整候选的普通占位及分拣器跨矿。局部抽样仍只检查其自带的端点。
 func (req *Request) siteOccupied(ctx context.Context, objects []Object, index obstacleIndex, catalog *placement.Catalog) bool {
-	if placementConflict(objects, index, catalog) {
+	return placementConflict(objects, index, catalog) || req.siteOccupiedAfterPlacement(ctx, objects, index)
+}
+
+// siteOccupiedAfterPlacement 保留高带和分拣器臂矿检查，供已完成普通占位的模板使用。
+func (req *Request) siteOccupiedAfterPlacement(ctx context.Context, objects []Object, index obstacleIndex) bool {
+	if index.elevatedBeltConflict(objects) {
 		return true
 	}
 	arm, err := req.inserterVeinConflict(ctx, objects)

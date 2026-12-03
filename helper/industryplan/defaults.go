@@ -41,6 +41,103 @@ func compareOilCracking(ctx context.Context, req Request, world World, base quan
 	return trial, next, true
 }
 
+// compareFireIce 职责：比较用固态可燃冰联产氢和石墨烯的自动配方；使用：减少精炼油余料的施工分工。
+// 边界：仅用已解锁配方和存档已有固态矿源，保留显式选择及原配方后备，真实供给仍经接驳和施工核验。
+func compareFireIce(ctx context.Context, req Request, world World, base quant.Result) (Request, quant.Result, bool) {
+	if req.keepOilRecipe || req.Preference != "construction" || world.RecipeUnlocked == nil || !world.RecipeUnlocked(32) ||
+		!enabled(req.EnableMining, true) || req.Quant.Scheme.ItemRecipeChoices["氢"] != 0 ||
+		req.Quant.Scheme.ItemRecipeChoices["石墨烯"] != 0 || req.Quant.Settings.MineralizeList["可燃冰"] {
+		return req, base, false
+	}
+	oldOil := recipeItemRate(base.RawInputs, 1007)
+	if oldOil <= 0 || recipeItemRate(base.Leftovers, 1114) <= 0 {
+		return req, base, false
+	}
+	data, err := quant.LoadVanillaDataset(req.Quant.Dataset)
+	if err != nil {
+		return req, base, false
+	}
+	choice := slices.IndexFunc(data.Choices["氢"], func(i int) bool { return data.Recipes[i].ID == 32 })
+	if choice < 0 {
+		return req, base, false
+	}
+	trial := req
+	trial.Quant.Scheme.ItemRecipeChoices = maps.Clone(req.Quant.Scheme.ItemRecipeChoices)
+	if trial.Quant.Scheme.ItemRecipeChoices == nil {
+		trial.Quant.Scheme.ItemRecipeChoices = map[string]int{}
+	}
+	trial.Quant.Scheme.ItemRecipeChoices["氢"] = choice + 1
+	next, err := quant.Solve(ctx, trial.Quant)
+	if err != nil || next.MachineCount >= base.MachineCount || next.PowerMW >= base.PowerMW ||
+		recipeItemRate(next.RawInputs, 1007) >= oldOil || !slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) {
+		return req, base, false
+	}
+	ice := recipeItemRate(next.RawInputs, 1011)
+	if ice <= 0 || !knownRecipeOre(req, world, 1011, ice) {
+		return req, base, false
+	}
+	if combined, result, ok := compareLattice(ctx, trial, world, data, next); ok {
+		return combined, result, true
+	}
+	return trial, next, true
+}
+
+// compareLattice 职责：比较可燃冰联产和光栅石支路的组合；使用：同档已有矿源时去除剩余原油链。
+// 边界：显式选配方保持优先，整个组合仍走完整矿源、分工和施工校验。
+func compareLattice(ctx context.Context, req Request, world World, data *quant.Dataset, base quant.Result) (Request, quant.Result, bool) {
+	if req.keepLatticeRecipe || !world.RecipeUnlocked(29) || req.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] != 0 ||
+		req.Quant.Settings.MineralizeList["光栅石"] {
+		return req, base, false
+	}
+	choice := slices.IndexFunc(data.Choices["卡西米尔晶体"], func(i int) bool { return data.Recipes[i].ID == 29 })
+	if choice < 0 {
+		return req, base, false
+	}
+	trial := req
+	trial.Quant.Scheme.ItemRecipeChoices = maps.Clone(req.Quant.Scheme.ItemRecipeChoices)
+	trial.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] = choice + 1
+	next, err := quant.Solve(ctx, trial.Quant)
+	if err != nil || next.MachineCount >= base.MachineCount || next.PowerMW >= base.PowerMW ||
+		recipeItemRate(next.RawInputs, 1007) >= recipeItemRate(base.RawInputs, 1007) ||
+		!slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) {
+		return req, base, false
+	}
+	lattice := recipeItemRate(next.RawInputs, 1014)
+	ice := recipeItemRate(next.RawInputs, 1011)
+	if lattice <= 0 || !knownRecipeOre(req, world, 1014, lattice) || !knownRecipeOre(req, world, 1011, ice) {
+		return req, base, false
+	}
+	return trial, next, true
+}
+
+// recipeItemRate 汇总同种物品的量化行，比较配方前后的实际净量。
+func recipeItemRate(rows []quant.ItemRate, item int) float64 {
+	var total float64
+	for _, row := range rows {
+		if row.ItemID == item {
+			total += row.RatePerMinute
+		}
+	}
+	return total
+}
+
+// knownRecipeOre 只累计同档已经识别的固态矿。几何接驳和采集容量仍由正式施工复核。
+func knownRecipeOre(req Request, world World, item int, needed float64) bool {
+	var known float64
+	for _, p := range world.Planets {
+		if !p.Buildable {
+			continue
+		}
+		for _, r := range p.Resources {
+			if r.ItemID == item && r.Kind == "solid" && (r.Source == "saved" || r.Source == "generated") {
+				capacity, _, _ := resourceCapacity(req, r, needed)
+				known += capacity
+			}
+		}
+	}
+	return known >= needed
+}
+
 // planningDefaults 职责：优先使用可核验硅矿并接通能耗偏好的配方成本；使用：规划入口；边界：只追加硅石，实际产能与自动回退仍由资源调查负责，不修改请求引用。
 func planningDefaults(req Request, planets map[int64]Planet, canResolve bool) Request {
 	if req.Preference == "energy" && req.Quant.Scheme.CostWeight.Power == 0 {

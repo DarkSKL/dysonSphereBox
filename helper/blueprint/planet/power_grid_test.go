@@ -11,7 +11,30 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
+	"DysonSphereBox/helper/industryplan"
 )
+
+// TestLiquidGridFailureUsesPoweredPrefix 只将同货物水泵及其接驳塔均已接电的连续能力交给分工层。
+func TestLiquidGridFailureUsesPoweredPrefix(t *testing.T) {
+	near, far := Position{}, Position{Longitude: 1}
+	pump := func(index int32, p Position) Object {
+		return Object{First: p, Item: 1000, Building: blueprint.Building{Index: index, ItemID: 2306}}
+	}
+	req := Request{Objects: []Object{pump(0, near), {First: near}, pump(2, near), {First: far}, pump(4, far)}}
+	for i := 0; i < len(req.Objects); i += 2 {
+		req.mineCoverage = append(req.mineCoverage, MiningCoverage{BuildingIndex: i, FacilityID: 2306, ItemID: 1000, Position: req.Objects[i].First, RatePerMinute: 75})
+	}
+	network := []powerNode{{point: powerGridPoint(near), cover: 10.5}}
+	cause := &Error{Code: "PLANET_POWER_GRID", PlanetID: 104, Item: 1000}
+	err := liquidGridFailure(&req, req.Objects[4], network, cause)
+	var source *industryplan.SourcePlacementError
+	if !errors.As(err, &source) || !errors.Is(err, cause) || source.ItemID != 1000 || source.AvailableRatePerMinute != 75 {
+		t.Fatalf("取水反馈不符：%+v", source)
+	}
+	if got := liquidGridFailure(&req, req.Objects[1], network, cause); got != cause {
+		t.Fatalf("非水泵错误应保留：%v", got)
+	}
+}
 
 // TestFindPowerPathCoverageBoundary 职责：接受原版范围内已接通节点并拒绝范围外设备；使用：10.458 米误拒回归；边界：无新增落点可掩盖边界错误。
 func TestFindPowerPathCoverageBoundary(t *testing.T) {

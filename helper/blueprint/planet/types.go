@@ -7,6 +7,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
+	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
 
@@ -28,6 +29,8 @@ type Cell struct {
 
 // Obstacle 职责：描述存档中已占用的空间；使用：避让建筑和预建造；边界：半径采用游戏世界距离。
 type Obstacle struct {
+	// enemyBox 区分原版已实测的敌方定向碰撞盒与保守存量半径。
+	enemyBox *placement.Box
 	// Position 职责：标识占用中心；使用：球面距离；边界：与目标处于同星球。
 	Position Position
 	// Radius 职责：保守包围存量；使用：碰撞预检；边界：正世界长度。
