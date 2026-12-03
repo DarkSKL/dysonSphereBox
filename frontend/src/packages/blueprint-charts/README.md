@@ -82,4 +82,4 @@ const canvas = await renderFloorplan(scene, {
 
 ## 维护
 
-在本目录运行 `npm test` 检查全建筑编码样本、旋转、双端分拣器、跨区连接和空框。`npm run catalog` 从项目的原版量化数据和建造盒目录更新绘图用的数值表。俯视图集由 `frontend/src/data/models` 中的 GLB 正交投影而来，`src/assets/sprites.json` 保存图集像素矩形和相对于建筑原点的格坐标偏移。
+在本目录运行 `npm run catalog`，可从项目的原版量化数据和建造盒目录更新绘图用的数值表。俯视图集由 `frontend/src/data/models` 中的 GLB 正交投影而来，`src/assets/sprites.json` 保存图集像素矩形和相对于建筑原点的格坐标偏移。

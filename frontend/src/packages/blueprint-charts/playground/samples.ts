@@ -1,5 +1,5 @@
 import matrixUrl from './fixtures/matrix.txt?url'
-import buildingsUrl from '../tests/vanilla-buildings.txt?url'
+import buildingsUrl from './fixtures/vanilla-buildings.txt?url'
 import areasUrl from './fixtures/areas.txt?url'
 import emptyUrl from './fixtures/empty.txt?url'
 

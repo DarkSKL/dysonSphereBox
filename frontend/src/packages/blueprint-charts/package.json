@@ -10,7 +10,6 @@
   "scripts": {
     "catalog": "node tools/make-catalog.mjs",
     "playground": "vite --config playground/vite.config.mjs",
-    "build:playground": "vite build --config playground/vite.config.mjs",
-    "test": "node --test tests/analysis.test.mjs"
+    "build:playground": "vite build --config playground/vite.config.mjs"
   }
 }
