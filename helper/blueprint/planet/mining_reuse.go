@@ -10,6 +10,7 @@ import (
 type miningHistoryKey struct {
 	planet         int64
 	nearMineTowers bool
+	reverseHeading bool
 }
 
 type miningHistory struct {
@@ -50,7 +51,7 @@ func beginMiningReplay(ctx context.Context, req *Request, input ProductionReques
 	if cache == nil || input.Resources.SHA256 == "" || len(req.Objects) != 0 || len(input.Plan.Mines) == 0 {
 		return nil
 	}
-	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers}}
+	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers, reverseHeading: input.Options.reverseMineHeading}}
 	r.current = miningHistory{snapshot: input.Resources.SHA256, tick: input.Resources.Tick,
 		belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers}
 	if v, ok := cache.Load(r.key); ok {

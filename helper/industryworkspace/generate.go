@@ -115,7 +115,9 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			RemoteGroup: remoteGroup,
 			Name:        sites[p.PlanetID].Name, GameVersion: selection.GameVersion,
 			Foundation: req.Options.Foundation, Fuel: req.Options.Fuel, Profile: req.Planning.Profile,
-			OrbitalCollectors: req.Planning.EnableOrbitalCollectors != nil && *req.Planning.EnableOrbitalCollectors,
+			OrbitalCollectors:    req.Planning.EnableOrbitalCollectors != nil && *req.Planning.EnableOrbitalCollectors,
+			MaximizeMiningOutput: req.Planning.Mining.MaximizeOutput && (req.Planning.EnableMining == nil || *req.Planning.EnableMining),
+			MiningStationLimit:   req.Planning.Logistics.MaxStationsPerPlanet,
 			Setting: build.Setting{
 				NeedPower: &req.Options.Power, EnableIntermediateBuffer: req.Options.Buffer,
 				BeltLv: req.Options.BeltLevel, InserterLv: req.Options.InserterLevel,
@@ -281,6 +283,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 				}
 			}
 			installed := map[int]int{}
+			connectedRate := map[int]float64{}
 			coveredItems := map[int]int64{}
 			for _, mine := range result.Mining {
 				sheet.MinePlacements = append(sheet.MinePlacements, MinePlacement{
@@ -288,11 +291,15 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 					Longitude: mine.Position.Longitude * 180 / math.Pi, Latitude: mine.Position.Latitude * 180 / math.Pi, RatePerMinute: mine.RatePerMinute,
 				})
 				installed[mine.ItemID]++
+				if req.Planning.Mining.MaximizeOutput && (mine.FacilityID == 2301 || mine.FacilityID == 2316) {
+					connectedRate[mine.ItemID] += mine.RatePerMinute
+				}
 				if mine.CoveredItems != nil {
 					coveredItems[mine.ItemID] += mine.NewCoveredItems
 				}
 			}
 			for i, mine := range sheet.Mines {
+				sheet.Mines[i].ConnectedCapacityPerMinute = connectedRate[mine.ItemID]
 				if n, ok := installed[mine.ItemID]; ok {
 					sheet.Mines[i].Count = n
 				}
