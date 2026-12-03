@@ -158,7 +158,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   private rings!: RingLayer;
   private icons!: IconLayer;
   /** 各分组的图标显示开关：只决定图标是否绘制，对象、动画与队列不受影响 */
-  private iconVisibility: { belt: boolean; building: boolean } = { belt: true, building: true };
+  private iconVisibility: Record<AlgoVizIconGroup, boolean> = { beltInput: true, beltOutput: true, building: true };
   private overlay!: Overlay;
   private models!: ModelLibrary;
   private warmup!: PoolWarmup;
@@ -277,7 +277,11 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     this.options = options;
     this.maxObjects = Math.max(1, options.maxObjects ?? DEFAULT_MAX_OBJECTS);
     this.themeName = options.theme === 'dark' ? 'dark' : 'light';
-    this.iconVisibility = { belt: options.iconsVisible?.belt !== false, building: options.iconsVisible?.building !== false };
+    this.iconVisibility = {
+      beltInput: options.iconsVisible?.beltInput !== false,
+      beltOutput: options.iconsVisible?.beltOutput !== false,
+      building: options.iconsVisible?.building !== false,
+    };
     this.speed = clampSpeed(options.speed ?? 1);
     if (options.injectStyles !== false) {
       acquireStyles();
@@ -620,7 +624,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   }
 
   setIconsVisible(group: AlgoVizIconGroup, visible: boolean): void {
-    if (group !== 'belt' && group !== 'building') return;
+    if (group !== 'beltInput' && group !== 'beltOutput' && group !== 'building') return;
     const next = Boolean(visible);
     if (this.iconVisibility[group] === next) return;
     this.iconVisibility[group] = next;
@@ -881,6 +885,8 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       uTileB: { value: p.tileB },
       uGrid: { value: p.grid },
       uRim: { value: p.rim },
+      uIconInput: { value: p.iconInput },
+      uIconOutput: { value: p.iconOutput },
       uCliff: { value: p.cliff },
       uSkyTop: { value: p.skyTop },
       uSkyBottom: { value: p.skyBottom },
@@ -1517,14 +1523,19 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   // 世界图标
   // -------------------------------------------------------------------------
 
-  /** 图标所属分组：传送带节点为 belt，其余建筑为 building */
-  private iconGroup(obj: VizObject): AlgoVizIconGroup {
-    return obj.kind === 'belt' ? 'belt' : 'building';
+  /** 图标所属分组：仅具明确入口/出口角色的传送带分别归入 beltInput / beltOutput，其余带不绘制图标，非带建筑归入 building */
+  private iconGroup(obj: VizObject): AlgoVizIconGroup | null {
+    if (obj.kind === 'belt') {
+      if (obj.building.iconRole === 'input') return 'beltInput';
+      if (obj.building.iconRole === 'output') return 'beltOutput';
+      return null;
+    }
+    return 'building';
   }
 
   /** 解析对象的图标并交给写入阶段；数据由外部 icon 回调提供，槽位随开关与精灵图状态在写入时分配或释放 */
   private resolveIcon(obj: VizObject): void {
-    obj.icon = this.options.icon?.(obj.building) ?? null;
+    obj.icon = this.iconGroup(obj) ? this.options.icon?.(obj.building) ?? null : null;
   }
 
   /**
@@ -1533,7 +1544,8 @@ export class AlgorithmVizScene implements AlgorithmVizController {
    */
   private writeIcon(obj: VizObject, candidate: CandidateStage | undefined): void {
     const icon = obj.icon;
-    if (!icon || !this.icons.ready || !this.iconVisibility[this.iconGroup(obj)]) {
+    const group = this.iconGroup(obj);
+    if (!icon || !group || !this.icons.ready || !this.iconVisibility[group]) {
       if (obj.iconSlot >= 0) this.icons.release(obj);
       return;
     }
@@ -1549,7 +1561,8 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       top = (entry?.geometry ? entry.center.y + entry.size.y / 2 : obj.height) * obj.scale + 0.25;
       size = THREE.MathUtils.clamp(Math.min(obj.width, obj.depth) * 0.7, ICON_BUILDING_MIN, ICON_BUILDING_MAX);
     }
-    this.icons.set(obj.iconSlot, icon, p.x, p.y + obj.lift + top, p.z, size, obj.alpha * (1 - obj.ghost * 0.4), 0, candidate ? candidate.displaySlot + 1 : 0);
+    const style = group === 'beltInput' ? 1 : group === 'beltOutput' ? 2 : 0;
+    this.icons.set(obj.iconSlot, icon, p.x, p.y + obj.lift + top, p.z, size, obj.alpha * (1 - obj.ghost * 0.4), 0, candidate ? candidate.displaySlot + 1 : 0, style);
   }
 
   // -------------------------------------------------------------------------

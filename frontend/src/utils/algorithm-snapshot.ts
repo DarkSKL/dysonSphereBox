@@ -4,7 +4,7 @@ import type { AlgoVizArea, AlgoVizBuilding, AlgoVizOperation } from '../packages
 const fields: Record<keyof AlgoVizBuilding, true> = {
   itemId: true, modelIndex: true, x: true, y: true, z: true, x2: true, y2: true, z2: true,
   yaw: true, areaIndex: true, group: true, temporary: true, outputId: true, index: true,
-  recipeId: true, iconItemId: true,
+  recipeId: true, iconItemId: true, iconRole: true,
 };
 const buildingKeys = Object.keys(fields) as (keyof AlgoVizBuilding)[];
 

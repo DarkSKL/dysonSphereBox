@@ -58,21 +58,30 @@ export const algorithmVizIconSheet: AlgoVizIconSheet = {
 }
 
 // =============== 图标显示偏好持久化 ===============
-// 说明：量化与蓝图页和论坛平面预览共享同一份本机图标开关偏好，勾选状态跨视图保持一致。
+// 说明：量化与蓝图页和论坛平面预览共享同一份本机图标开关偏好，勾选状态跨视图保持一致；兼容旧版单一 belt 键迁移。
 const ICON_PREFS_KEY = 'dsbox.algoviz.icons'
 
 export function readAlgorithmVizIconPrefs(): Record<AlgoVizIconGroup, boolean> {
   try {
-    const saved = JSON.parse(localStorage.getItem(ICON_PREFS_KEY) ?? '{}') as Partial<Record<AlgoVizIconGroup, unknown>>
-    return {belt: saved.belt !== false, building: saved.building !== false}
+    const saved = JSON.parse(localStorage.getItem(ICON_PREFS_KEY) ?? '{}') as Record<string, unknown>
+    const legacyBelt = saved.belt !== false
+    return {
+      beltInput: typeof saved.beltInput === 'boolean' ? saved.beltInput : legacyBelt,
+      beltOutput: typeof saved.beltOutput === 'boolean' ? saved.beltOutput : legacyBelt,
+      building: saved.building !== false,
+    }
   } catch {
-    return {belt: true, building: true}
+    return {beltInput: true, beltOutput: true, building: true}
   }
 }
 
 export function saveAlgorithmVizIconPrefs(value: Record<AlgoVizIconGroup, boolean>): void {
   try {
-    localStorage.setItem(ICON_PREFS_KEY, JSON.stringify(value))
+    localStorage.setItem(ICON_PREFS_KEY, JSON.stringify({
+      beltInput: value.beltInput,
+      beltOutput: value.beltOutput,
+      building: value.building,
+    }))
   } catch {
     // 存储不可用时只保留本次会话
   }

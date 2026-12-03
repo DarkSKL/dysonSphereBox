@@ -31,6 +31,8 @@ interface PaletteSource {
   ghost: string;
   flash: string;
   select: string;
+  iconInput: string;
+  iconOutput: string;
   tiers: readonly [string, string, string];
   /** x 自发光强度、y 星空强度、z 投影不透明度、w 保留 */
   params: readonly [number, number, number, number];
@@ -59,6 +61,8 @@ const SOURCES: Readonly<Record<AlgoVizTheme, PaletteSource>> = {
     ghost: '#4cb8ff',
     flash: '#d4f6ff',
     select: '#ff9d3c',
+    iconInput: '#3ee0b0',
+    iconOutput: '#ffc15a',
     tiers: ['#f4aa3c', '#3fd38f', '#3ea8ff'],
     params: [1, 1, 0.55, 0],
   },
@@ -84,6 +88,8 @@ const SOURCES: Readonly<Record<AlgoVizTheme, PaletteSource>> = {
     ghost: '#2f8fd8',
     flash: '#ffffff',
     select: '#f08a24',
+    iconInput: '#269f6f',
+    iconOutput: '#d98a1c',
     tiers: ['#e09a2c', '#26ad78', '#2b86d6'],
     params: [0.55, 0, 0.32, 0],
   },
@@ -111,6 +117,8 @@ export interface Palette {
   ghost: THREE.Color;
   flash: THREE.Color;
   select: THREE.Color;
+  iconInput: THREE.Color;
+  iconOutput: THREE.Color;
   /** 传送带等级色：Mk.I ~ Mk.III */
   tiers: THREE.Color[];
   params: THREE.Vector4;
@@ -118,7 +126,7 @@ export interface Palette {
 
 const SINGLE_KEYS = [
   'skyTop', 'skyBottom', 'nebulaA', 'nebulaB', 'star', 'planet', 'atmosphere', 'haze', 'tileA', 'tileB',
-  'grid', 'rim', 'cliff', 'steel', 'shadow', 'light', 'belt', 'ghost', 'flash', 'select',
+  'grid', 'rim', 'cliff', 'steel', 'shadow', 'light', 'belt', 'ghost', 'flash', 'select', 'iconInput', 'iconOutput',
 ] as const;
 
 /** 解析主题调色板 */

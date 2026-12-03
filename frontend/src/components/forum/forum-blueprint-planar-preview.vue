@@ -137,16 +137,26 @@ const productionLabel = (building: AlgoVizBuilding): string => {
   const group = building.group ?? -1
   return group < 0 ? '共享设施' : `配方组 ${group + 1}`
 }
-const describe = (building: AlgoVizBuilding): string => `${itemName(building.itemId)} · ${productionLabel(building)}`
+const describe = (building: AlgoVizBuilding): string => {
+  if (building.iconRole && building.iconItemId) {
+    const roleText = building.iconRole === 'input' ? '传送带入口' : '传送带出口'
+    return `${roleText} · ${itemName(building.iconItemId)}（${itemName(building.itemId)}）`
+  }
+  return `${itemName(building.itemId)} · ${productionLabel(building)}`
+}
 
 // =============== 世界图标开关 ===============
 // 说明：与量化与蓝图页共享本机图标开关偏好；图鉴精灵或原版数据集稍后就绪时自动刷新图标贴图。
 const iconVisible = reactive(readAlgorithmVizIconPrefs())
-const anyIconVisible = computed(() => iconVisible.belt || iconVisible.building)
+const anyIconVisible = computed(() => iconVisible.beltInput || iconVisible.beltOutput || iconVisible.building)
 watch(iconVisible, saveAlgorithmVizIconPrefs)
 
 const resolveIcon = (building: AlgoVizBuilding): AlgoVizIcon | null => {
-  const itemId = building.iconItemId ?? (building.recipeId ? recipeMainItem.value.get(building.recipeId) : undefined)
+  const itemId = building.iconRole && building.iconItemId
+    ? building.iconItemId
+    : building.recipeId
+      ? recipeMainItem.value.get(building.recipeId)
+      : undefined
   return itemId ? factoryIconCell(itemName(itemId)) : null
 }
 
@@ -157,13 +167,11 @@ const setIconVisible = (group: AlgoVizIconGroup, visible: boolean): void => {
 
 function syncIconPrefsFromStorage(): void {
   const saved = readAlgorithmVizIconPrefs()
-  if (iconVisible.belt !== saved.belt) {
-    iconVisible.belt = saved.belt
-    viz?.setIconsVisible('belt', saved.belt)
-  }
-  if (iconVisible.building !== saved.building) {
-    iconVisible.building = saved.building
-    viz?.setIconsVisible('building', saved.building)
+  for (const group of ['beltInput', 'beltOutput', 'building'] as const) {
+    if (iconVisible[group] !== saved[group]) {
+      iconVisible[group] = saved[group]
+      viz?.setIconsVisible(group, saved[group])
+    }
   }
 }
 
@@ -318,7 +326,7 @@ async function ensureVizInstance(): Promise<AlgorithmVizController | null> {
     describe,
     iconSheet: algorithmVizIconSheet,
     icon: resolveIcon,
-    iconsVisible: {belt: iconVisible.belt, building: iconVisible.building},
+    iconsVisible: {beltInput: iconVisible.beltInput, beltOutput: iconVisible.beltOutput, building: iconVisible.building},
     onProgress: value => {
       progress.value = value
       if (replaying.value && !enqueuing.value && value.pending === 0 && value.animating === 0 && value.objects > 0) {
@@ -744,11 +752,14 @@ const badgeState = computed(() => {
                 </button>
               </template>
               <div class="display-menu" role="group" aria-label="图标显示">
-                <n-checkbox :checked="iconVisible.belt" size="small" @update:checked="setIconVisible('belt', $event)">
-                  传送带入口图标
+                <n-checkbox :checked="iconVisible.beltInput" size="small" @update:checked="setIconVisible('beltInput', $event)">
+                  <span class="display-item"><i class="display-dot is-input" aria-hidden="true" /><span>传送带入口图标</span></span>
+                </n-checkbox>
+                <n-checkbox :checked="iconVisible.beltOutput" size="small" @update:checked="setIconVisible('beltOutput', $event)">
+                  <span class="display-item"><i class="display-dot is-output" aria-hidden="true" /><span>传送带出口图标</span></span>
                 </n-checkbox>
                 <n-checkbox :checked="iconVisible.building" size="small" @update:checked="setIconVisible('building', $event)">
-                  建筑图标
+                  <span class="display-item"><i class="display-dot is-building" aria-hidden="true" /><span>建筑图标</span></span>
                 </n-checkbox>
               </div>
             </n-popover>
@@ -1041,6 +1052,31 @@ const badgeState = computed(() => {
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
+}
+
+.display-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.display-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 2px;
+
+  &.is-input {
+    background: var(--ds-success);
+  }
+
+  &.is-output {
+    background: var(--ds-warning);
+  }
+
+  &.is-building {
+    background: var(--ds-save-accent);
+  }
 }
 
 .planar-brief {

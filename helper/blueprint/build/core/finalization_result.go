@@ -85,8 +85,9 @@ func captureFinalizationPreview(b *builder, document blueprint.Document) *genera
 		ids[record.Index] = b.preview.objectID(b.all[i])
 	}
 	objects := make([]preview.Object, 0, len(document.Buildings))
+	links := finalBeltLinks(document.Buildings)
 	for i, record := range document.Buildings {
-		building := renderPreviewBuilding(record, b.all[i].owner, false)
+		building := renderPreviewBuilding(record, b.all[i].owner, false, links[record.Index].role())
 		building.InputObjectID, building.OutputObjectID = ids[record.InputObjIdx], ids[record.OutputObjIdx]
 		objects = append(objects, preview.Object{ID: ids[record.Index], Building: building})
 	}

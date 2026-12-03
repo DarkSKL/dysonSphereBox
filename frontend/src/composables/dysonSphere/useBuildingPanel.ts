@@ -156,9 +156,16 @@ export const useBuildingPanel = (w: BuildingPanelWorkspace, selection: Ref<AlgoV
       }
     }
 
-    // 普通建筑：机器显示配方产物与原料，带节点显示标记物品；有耗电的建筑显示功率
+    // 普通建筑：机器显示配方产物与原料，开放带节点显示出入口物品；有耗电的建筑显示功率
     const {products, inputs} = recipeItems(recipe)
-    const marker: BuildingPanelItem[] = !recipe && building.iconItemId ? [{itemId: building.iconItemId, name: w.itemName(building.iconItemId), role: 'marker'}] : []
+    const markerRole: BuildingPanelItem['role'] = building.iconRole === 'input'
+      ? 'beltInput'
+      : building.iconRole === 'output'
+        ? 'beltOutput'
+        : 'marker'
+    const marker: BuildingPanelItem[] = !recipe && building.iconItemId
+      ? [{itemId: building.iconItemId, name: w.itemName(building.iconItemId), role: markerRole}]
+      : []
     return {
       ...head,
       kind: 'brief',

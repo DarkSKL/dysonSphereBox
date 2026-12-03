@@ -116,13 +116,16 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
   const liveOperation = (taskId: string, op: FactoryPreviewOperation): AlgoVizOperation => {
     if (op.type === 'remove') return {type: 'remove', id: liveKey(taskId, op.objectId)}
     const b = op.building
+    const hasBoundaryIcon = Boolean(b.iconItemId && b.iconItemId > 0 && (b.iconRole === 'input' || b.iconRole === 'output'))
     return {type: op.type, id: liveKey(taskId, op.objectId), building: {
       itemId: b.itemId, modelIndex: b.modelIndex, x: b.localOffset.x, y: b.localOffset.y, z: b.localOffset.z,
       x2: b.localOffset2.x, y2: b.localOffset2.y, z2: b.localOffset2.z, yaw: b.yaw, areaIndex: b.areaIndex,
       group: b.productionIndex, temporary: b.isTemporary,
       outputId: b.outputObjectId ? liveKey(taskId, b.outputObjectId) : undefined,
       index: b.index >= 0 ? b.index : undefined,
-      recipeId: b.recipeId || undefined, iconItemId: b.iconItemId || undefined,
+      recipeId: b.recipeId || undefined,
+      iconItemId: hasBoundaryIcon ? b.iconItemId : undefined,
+      iconRole: hasBoundaryIcon ? b.iconRole : undefined,
     }}
   }
   const liveStage = (stage: string, coordinates: AlgoVizCoordinates, operations: AlgoVizOperation[]): string => {

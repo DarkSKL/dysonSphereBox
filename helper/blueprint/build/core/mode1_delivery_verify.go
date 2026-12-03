@@ -64,10 +64,10 @@ func (b *builder) validateMode1Deliveries() error {
 		if b.polarFrame != nil && (g.end.a.y < 0 || g.end.a.y > float64(b.polarFrame.height-1)) {
 			return fail("交付尾链越出原生球面纬向边界")
 		}
-		for _, marker := range []*placed{g.head, g.end} {
-			if len(marker.record.Parameters) != 2 || int(marker.record.Parameters[0]) != g.item || int(marker.record.Parameters[1]) != rateCeilCount(g.planned) {
-				return fail("合并交付尾链缺少聚合净流标注")
-			}
+		// 合流头已按真实带链验明，中间格不重复标注；开放交付末端保留整组净流。
+		marker := g.end.record.Parameters
+		if len(marker) != 2 || int(marker[0]) != g.item || int(marker[1]) != rateCeilCount(g.planned) {
+			return fail("开放交付末端缺少聚合净流标注")
 		}
 		for _, input := range p.inputs {
 			// 普通投影与原生球面都保留真实高度；二、三层入口不能被误当作地面交付占位。

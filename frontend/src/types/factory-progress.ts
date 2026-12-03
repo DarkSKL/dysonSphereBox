@@ -29,6 +29,9 @@ export interface FactoryGenerationProgress {
   readonly primaryAreaIndex?: number
 }
 
+/** 职责：标明传送带边界图标的角色；使用：实时预览流与平面渲染区分入口与出口；边界：内部带、歧义带和未确定临时端口不下发。 */
+export type FactoryPreviewIconRole = 'input' | 'output'
+
 /** 职责：提供动画所需的建筑姿态；使用：临时和最终场景共用；边界：不含蓝图串、参数大数组或算法失败原因。 */
 export interface FactoryPreviewBuilding extends Readonly<Pick<blueprint.Building,
   'index' | 'itemId' | 'modelIndex' | 'areaIndex' | 'localOffset' | 'localOffset2'
@@ -39,8 +42,10 @@ export interface FactoryPreviewBuilding extends Readonly<Pick<blueprint.Building
   readonly isTemporary: boolean
   /** 机器配方；后端省略零值，仅用于在建筑上方显示配方产物图标 */
   readonly recipeId?: number
-  /** 传送带标记物品；后端省略零值，仅用于在带入口与出口上方显示物品图标 */
+  /** 传送带边界标记物品；仅在开放入口或开放出口时与 iconRole 成对下发 */
   readonly iconItemId?: number
+  /** 传送带边界图标角色；仅与正数 iconItemId 成对出现 */
+  readonly iconRole?: FactoryPreviewIconRole
 }
 
 /** 职责：描述实时预览使用的嵌套区域元数据；使用：解释 Area 局部坐标；边界：不改变蓝图编解码 DTO。 */

@@ -292,21 +292,16 @@ func (b *builder) previewCheckpoint(stage string) {
 			ids[entity] = b.preview.objectID(entity)
 		}
 	}
+	b.previewEntities = ids
+	b.previewBeltPorts = b.temporaryBeltPorts()
 	objects := make([]preview.Object, 0, len(b.all))
 	for _, entity := range b.all {
 		if entity == nil {
 			continue
 		}
-		record := entity.record
-		record.Index, record.AreaIndex = -1, 0
-		record.LocalOffset = blueprint.Point{X: float32(entity.a.x), Y: float32(entity.a.y), Z: float32(entity.a.z)}
-		record.LocalOffset2 = blueprint.Point{X: float32(entity.b.x), Y: float32(entity.b.y), Z: float32(entity.b.z)}
-		building := renderPreviewBuilding(record, entity.owner, true)
-		building.InputObjectID, building.OutputObjectID = ids[entity.input], ids[entity.output]
-		objects = append(objects, preview.Object{ID: ids[entity], Building: building})
+		objects = append(objects, b.previewObject(entity))
 	}
 	b.preview.syncScene(stage, preview.Scene{Objects: objects, Frame: preview.Frame{CoordinateSystem: preview.LayoutCoordinates}})
-	b.previewEntities = ids
 	b.previewOrder = append(b.previewOrder[:0], b.all...)
 }
 
@@ -370,7 +365,7 @@ func (b *builder) previewObject(entity *placed) preview.Object {
 	record.Index, record.AreaIndex = -1, 0
 	record.LocalOffset = blueprint.Point{X: float32(entity.a.x), Y: float32(entity.a.y), Z: float32(entity.a.z)}
 	record.LocalOffset2 = blueprint.Point{X: float32(entity.b.x), Y: float32(entity.b.y), Z: float32(entity.b.z)}
-	building := renderPreviewBuilding(record, entity.owner, true)
+	building := renderPreviewBuilding(record, entity.owner, true, b.previewBeltPorts[entity])
 	building.InputObjectID, building.OutputObjectID = b.previewEntities[entity.input], b.previewEntities[entity.output]
 	return preview.Object{ID: b.previewEntities[entity], Building: building}
 }
@@ -419,9 +414,21 @@ func (b *builder) rollbackPreview() {
 	b.previewActive = false
 }
 
-// renderPreviewBuilding 职责：从建筑记录摘取渲染值；使用：临时及最终姿态共用；边界：不复制参数数组和原始编码尾部，只摘取配方与带标记物品两个图标字段，连接身份由调用方填写。
-func renderPreviewBuilding(record blueprint.Building, owner int, isTemporary bool) preview.Building {
-	return preview.Building{Index: record.Index, IsTemporary: isTemporary, ItemID: record.ItemID, ModelIndex: record.ModelIndex, AreaIndex: record.AreaIndex, LocalOffset: record.LocalOffset, LocalOffset2: record.LocalOffset2, Yaw: record.Yaw, Yaw2: record.Yaw2, Tilt: record.Tilt, Tilt2: record.Tilt2, Pitch: record.Pitch, Pitch2: record.Pitch2, InputFromSlot: record.InputFromSlot, OutputToSlot: record.OutputToSlot, ProductionIndex: owner, RecipeID: max(record.RecipeID, 0), IconItemID: previewBeltMarkerItem(record)}
+// renderPreviewBuilding 投影姿态与配方，只有已确认方向且实际标记为正的带端才携带物品图标。
+func renderPreviewBuilding(record blueprint.Building, owner int, isTemporary bool, role string) preview.Building {
+	building := preview.Building{
+		Index: record.Index, IsTemporary: isTemporary, ItemID: record.ItemID, ModelIndex: record.ModelIndex,
+		AreaIndex: record.AreaIndex, LocalOffset: record.LocalOffset, LocalOffset2: record.LocalOffset2,
+		Yaw: record.Yaw, Yaw2: record.Yaw2, Tilt: record.Tilt, Tilt2: record.Tilt2,
+		Pitch: record.Pitch, Pitch2: record.Pitch2, InputFromSlot: record.InputFromSlot, OutputToSlot: record.OutputToSlot,
+		ProductionIndex: owner, RecipeID: max(record.RecipeID, 0),
+	}
+	if role != "" {
+		if item := previewBeltMarkerItem(record); item > 0 {
+			building.IconItemID, building.IconRole = item, role
+		}
+	}
+	return building
 }
 
 // previewBeltMarkerItem 职责：取出传送带标记参数里的物品；使用：入口与出口的带标记图标；边界：只认传送带且参数不少于二的记录，其他建筑的参数含义不同，一律返回零。

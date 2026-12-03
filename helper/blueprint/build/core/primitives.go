@@ -163,6 +163,8 @@ type builder struct {
 	previewActive bool
 	// previewEntities 职责：保留最近完整预览的实体身份表；使用：路线仅追加实体时增量发布；边界：完整检查点重建，不能据此推断几何不变。
 	previewEntities map[*placed]string
+	// previewBeltPorts 缓存最近一次完整检查点确认的带端；局部增量复用，最终快照从独立记录重新计算。
+	previewBeltPorts map[*placed]string
 	// previewOrder 职责：保存已展示实体的独立顺序；使用：机器行尾部增量同步；边界：不与all共享切片，整体平移/删除仍走完整检查点。
 	previewOrder []*placed
 	// policy 职责：保存当前步骤的纯装配能力；使用：共享机器行与最终证明；边界：无生成或收尾回调，不持有候选调度。

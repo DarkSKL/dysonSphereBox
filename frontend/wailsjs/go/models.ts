@@ -7970,6 +7970,7 @@ export namespace preview {
 	    productionIndex: number;
 	    recipeId?: number;
 	    iconItemId?: number;
+	    iconRole?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Building(source);
@@ -7997,6 +7998,7 @@ export namespace preview {
 	        this.productionIndex = source["productionIndex"];
 	        this.recipeId = source["recipeId"];
 	        this.iconItemId = source["iconItemId"];
+	        this.iconRole = source["iconRole"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

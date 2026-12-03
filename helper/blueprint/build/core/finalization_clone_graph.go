@@ -1921,6 +1921,7 @@ func (c *finalizationCloner) previewBuilding(v preview.Building) preview.Buildin
 	out.LocalOffset2 = c.blueprintPoint(v.LocalOffset2)
 	out.InputObjectID = c.copyString(v.InputObjectID)
 	out.OutputObjectID = c.copyString(v.OutputObjectID)
+	out.IconRole = c.copyString(v.IconRole)
 	return out
 }
 

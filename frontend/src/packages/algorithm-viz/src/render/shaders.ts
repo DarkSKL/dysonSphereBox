@@ -485,7 +485,8 @@ export const ICON_VERTEX = /* glsl */ `
 attribute float aStage;
 uniform vec4 uStages[10];
 attribute vec4 aRect;
-attribute vec2 aIcon;
+// x 透明度、y 失败红度、z 样式（0 建筑、1 传送带入口、2 传送带出口）
+attribute vec3 aIcon;
 uniform float uWorldPerPixel;
 // x 屏幕最小边长、y 最大边长（CSS 像素）
 uniform vec2 uIconPx;
@@ -493,7 +494,7 @@ uniform vec2 uIconPx;
 uniform vec2 uIconFade;
 varying vec2 vLocal;
 varying vec4 vRect;
-varying vec2 vIcon;
+varying vec3 vIcon;
 varying float vWorldY;
 varying float vFade;
 void main() {
@@ -514,7 +515,7 @@ void main() {
   vec3 world = base + right * (position.x * size) + up * ((position.y + 0.5) * size);
   vLocal = position.xy;
   vRect = aRect;
-  vIcon = vec2(aIcon.x, max(aIcon.y, stage.w));
+  vIcon = vec3(aIcon.x, max(aIcon.y, stage.w), aIcon.z);
   vWorldY = world.y;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
@@ -524,9 +525,11 @@ export const ICON_FRAGMENT = /* glsl */ `
 ${COMMON}
 uniform sampler2D uIconMap;
 uniform vec3 uRim;
+uniform vec3 uIconInput;
+uniform vec3 uIconOutput;
 varying vec2 vLocal;
 varying vec4 vRect;
-varying vec2 vIcon;
+varying vec3 vIcon;
 varying float vWorldY;
 varying float vFade;
 void main() {
@@ -539,12 +542,16 @@ void main() {
   float d = length(max(abs(p - c) - vec2(0.3), 0.0)) - 0.1;
   float aa = max(fwidth(d), 1e-4);
   float plate = 1.0 - smoothstep(-aa, aa, d);
-  float rim = plate * smoothstep(-0.05 - aa, -0.05 + aa, d);
+  // 传送带出入口图标按角色着色（入口青绿、出口琥珀），建筑图标沿用主题冷蓝，略微加粗边界端口边框以提升远景可读性
+  float isBeltPort = step(0.5, vIcon.z);
+  vec3 accent = vIcon.z > 1.5 ? uIconOutput : (vIcon.z > 0.5 ? uIconInput : uRim);
+  float rimWidth = mix(0.05, 0.062, isBeltPort);
+  float rim = plate * smoothstep(-rimWidth - aa, -rimWidth + aa, d);
   float tailWidth = 0.13 * clamp((p.y + 0.5) / 0.22, 0.0, 1.0);
   float tail = smoothstep(-aa, aa, tailWidth - abs(p.x)) * step(p.y, -0.28) * step(-0.5, p.y);
-  vec3 plateCol = mix(uShadow, uHaze, 0.18);
-  vec3 col = mix(plateCol, uRim, rim * 0.9);
-  col = mix(col, uRim, tail * (1.0 - plate));
+  vec3 plateCol = mix(mix(uShadow, uHaze, 0.18), accent, isBeltPort * 0.10);
+  vec3 col = mix(plateCol, accent, rim * 0.92);
+  col = mix(col, accent, tail * (1.0 - plate));
   float a = max(plate * 0.88, tail * 0.95);
   // 图标占底板中央 0.6×0.6；贴图已按 flipY 上传，uv 由 iconRect 换算
   vec2 uv = clamp((p - c) / 0.6 + 0.5, 0.0, 1.0);

@@ -204,7 +204,6 @@ func (b *builder) prepareMode1Deliveries(ctx context.Context, inputs []vector) e
 		g.head = b.make(2000+b.setting.BeltLv, position.x+1, position.y, 0)
 		connect(g.head, g.end)
 		g.end.record.Parameters = []int32{int32(g.item), beltRateLabel(g.planned)}
-		g.head.record.Parameters = append([]int32{}, g.end.record.Parameters...)
 		endpoint := g.head
 		if b.setting.EnableFlowMonitor {
 			g.entry = b.make(2000+b.setting.BeltLv, position.x+2, position.y, 0)

@@ -43,9 +43,14 @@ export interface AlgoVizBuilding {
   readonly index?: number;
   /** 机器配方；由 options.icon 解析为机器上方的配方图标，缺省或 0 表示没有 */
   readonly recipeId?: number;
-  /** 传送带标记物品（原料入口、成品出口等带节点）；由 options.icon 解析为带节点上方的物品图标 */
+  /** 传送带边界标记物品（开放原料入口或成品/余量出口）；由 options.icon 解析为带节点上方的物品图标 */
   readonly iconItemId?: number;
+  /** 传送带边界图标角色；仅与正数 iconItemId 成对出现，决定分组与配色 */
+  readonly iconRole?: AlgoVizIconRole;
 }
+
+/** 传送带边界图标角色：input 为开放原料入口，output 为开放成品/余量出口 */
+export type AlgoVizIconRole = 'input' | 'output';
 
 /** 图标精灵图中的一格：左上角像素坐标，格边长见 AlgoVizIconSheet.cell */
 export interface AlgoVizIcon {
@@ -61,8 +66,13 @@ export interface AlgoVizIconSheet {
   readonly cell: number;
 }
 
-/** 图标分组：belt 为带标记的传送带入口/出口节点（显示标记物品），building 为机器建筑（显示配方产物） */
-export type AlgoVizIconGroup = 'belt' | 'building';
+/**
+ * 图标分组：
+ * - beltInput：开放原料入口传送带（iconRole === 'input'）
+ * - beltOutput：开放成品/余量出口传送带（iconRole === 'output'）
+ * - building：机器建筑（显示配方产物）
+ */
+export type AlgoVizIconGroup = 'beltInput' | 'beltOutput' | 'building';
 
 /** 各分组的显示开关；只影响图标的绘制，不改变场景对象与播放 */
 export type AlgoVizIconVisibility = Readonly<Record<AlgoVizIconGroup, boolean>>;
