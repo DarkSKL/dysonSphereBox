@@ -33,7 +33,7 @@ export function useIndustryPlanner() {
   const inspecting = ref(false)
   const form = reactive({
     center: null as number | null, warehouse: null as number | null, preference: 'construction', profile: 'standard',
-    mining: true, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
+    mining: true, maximizeMining: false, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
     power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, collectors: false, buffer: false,
     developFully: false, pauseBetweenWindows: false, technologyMode: 'save', warpEnabled: true,
     foundation: 'none', belt: 1, sorter: 1, cargo: 200, cruise: 300, warp: 1000000, warpDistance: 120000, turnaround: 10, ships: 10,
@@ -257,7 +257,7 @@ export function useIndustryPlanner() {
         energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
         enableMining: form.mining, enableOrbitalCollectors: form.collectors, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
-        mining: {facilityId: form.facility, speedMultiplier: form.miningSpeed, facilityMultiplier: form.facility === 2316 ? form.minerSpeed : 1},
+        mining: {maximizeOutput: form.mining && form.maximizeMining, facilityId: form.facility, speedMultiplier: form.miningSpeed, facilityMultiplier: form.facility === 2316 ? form.minerSpeed : 1},
         logistics: {cargoPerVessel: form.cargo, cruiseSpeed: form.cruise, warpSpeed: form.warp, warpEnabled: form.warpEnabled, warpDistance: form.warpDistance, turnaroundSeconds: form.turnaround, vesselsPerStation: form.ships},
         quant: {dataset: 'Vanilla', targets: targets.value.map(t => ({itemId: t.item, ratePerMinute: t.rate})),
           scheme: {itemRecipeChoices: Object.fromEntries(rules.value.filter(r => r.choice > 0).map(r => [itemName(r.item), r.choice])), schemeForRecipe},

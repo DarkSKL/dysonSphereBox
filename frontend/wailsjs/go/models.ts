@@ -4450,6 +4450,7 @@ export namespace industryplan {
 	    }
 	}
 	export class Mine {
+	    connectedCapacityPerMinute?: number;
 	    itemId: number;
 	    kind: string;
 	    source: string;
@@ -4467,6 +4468,7 @@ export namespace industryplan {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.connectedCapacityPerMinute = source["connectedCapacityPerMinute"];
 	        this.itemId = source["itemId"];
 	        this.kind = source["kind"];
 	        this.source = source["source"];
@@ -4480,6 +4482,7 @@ export namespace industryplan {
 	    }
 	}
 	export class MiningSettings {
+	    maximizeOutput?: boolean;
 	    facilityId: number;
 	    coveredVeins: number;
 	    speedMultiplier: number;
@@ -4491,6 +4494,7 @@ export namespace industryplan {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.maximizeOutput = source["maximizeOutput"];
 	        this.facilityId = source["facilityId"];
 	        this.coveredVeins = source["coveredVeins"];
 	        this.speedMultiplier = source["speedMultiplier"];
