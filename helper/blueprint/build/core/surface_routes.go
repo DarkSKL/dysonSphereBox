@@ -16,6 +16,15 @@ import (
 // surfaceAreaOrigin 职责：保存原生区域的经纬弧度；使用：最终坐标映射；边界：使用游戏 float32 运算。
 type surfaceAreaOrigin struct{ longitude, latitude float32 }
 
+// surfaceAreaFrameIDs 预存非负 int8 建筑区域的框架名。
+var surfaceAreaFrameIDs = func() [128]string {
+	var ids [128]string
+	for i := range ids {
+		ids[i] = regionAreaID(i)
+	}
+	return ids
+}()
+
 // surfaceWorldPositionsFor 职责：复现指定端点的建议锚点坐标；使用：第一、第二端点共用映射；边界：未知主网格拒绝，不修改记录或浮点计算顺序。
 func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Building, secondary bool) ([]vector, error) {
 	if encoding.planar {
@@ -99,7 +108,7 @@ func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Bu
 		if err != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
 		}
-		gridFrame := buildgeometry.Frame{Planet: buildgeometry.Vanilla200, ID: fmt.Sprintf("area/%d", area), Space: buildgeometry.SurfaceGrid}
+		gridFrame := buildgeometry.Frame{Planet: buildgeometry.Vanilla200, ID: surfaceAreaFrameIDs[area], Space: buildgeometry.SurfaceGrid}
 		frame := buildgeometry.SurfaceFrame{Grid: gridFrame, Origin: buildgeometry.SurfacePosition{Frame: buildgeometry.PlanetWorldFrame(), Longitude: buildgeometry.Radians(origins[area].longitude), Latitude: buildgeometry.Radians(origins[area].latitude)}, LongitudeStep: step, LatitudeStep: latitudeRadians}
 		world, err := frame.Project32(buildgeometry.GridPoint{Frame: gridFrame, East: buildgeometry.GridLength(offset.X), North: buildgeometry.GridLength(offset.Y), Height: buildgeometry.HeightLayers(offset.Z)})
 		if err != nil {
