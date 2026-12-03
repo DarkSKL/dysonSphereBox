@@ -4,6 +4,7 @@ package planet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -22,6 +23,8 @@ import (
 type ProductionOptions struct {
 	firstVerifiedLayout bool // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
 	nearMineTowers      bool // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
+	// subdivision 记录本次整星装配是否采用过独立小工区，以及原整块后备的进度。
+	subdivision *moduleSubdivision
 	// DroneCargo/DroneSpeed 使用当前存档的单机载量与速度，供本地矿料配送的飞行用电核验。
 	DroneCargo int
 	DroneSpeed float64
@@ -78,12 +81,58 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 	if receive, _ := ctx.Value(templatePerformanceKey{}).(func(int64, build.GenerationPerformance)); receive != nil {
 		ctx = build.WithPerformance(ctx, func(p build.GenerationPerformance) { receive(input.Plan.PlanetID, p) })
 	}
+	trial := &moduleSubdivision{retryFastSite: input.Plan.RetryFactoryTemplates}
+	input.Options.subdivision = trial
+	result, err := generate(ctx, input, nil)
+	if err != nil && ctx.Err() == nil && trial.usedFastSite {
+		if deferred := industryplan.DeferFastLayoutPower(ctx, err); deferred != nil {
+			return result, deferred
+		}
+		var placement *industryplan.FactoryPlacementError
+		if input.Plan.DeferFactoryFallback && errors.As(err, &placement) && placement.MinimumPowerMW == 0 &&
+			factoryTailCut(input.Plan, placement.FirstUnplaced) {
+			feedback := *placement
+			feedback.DeferredTemplates = true
+			return ProductionResult{}, &feedback
+		}
+		// 快速首轮的制造站已参与后续塔位、供电和整星校验，失败时从原设施与原组顺序重来。
+		trial.retryFastSite, trial.usedFastSite, trial.used, trial.usedGroupReplay, trial.placed = true, false, false, false, 0
+		trial.replayed = manufacturingPlacementKey{}
+		result, err = generate(ctx, input, nil)
+	}
+	if err != nil && ctx.Err() == nil && trial.usedGroupReplay {
+		// 已采用的落点可能影响后续塔位和接电。禁用本次工区回放，按原顺序完整重验。
+		trial.retryGroupReplay, trial.usedGroupReplay, trial.placed = true, false, 0
+		if jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs); jobs != nil {
+			jobs.placementFallbacks.Add(1)
+			jobs.placements.forget(trial.replayed)
+		}
+		trial.replayed = manufacturingPlacementKey{}
+		result, err = generate(ctx, input, nil)
+	}
+	if err != nil && ctx.Err() == nil && trial.replayed.planetID != 0 && shouldRetryManufacturingPlacement(err) {
+		jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
+		replayed := trial.replayed
+		jobs.placements.forget(replayed)
+		jobs.placementFallbacks.Add(1)
+		trial.replayed, trial.used, trial.placed = manufacturingPlacementKey{}, false, 0
+		// 保留模板和逐块落点提示，恢复完整装配以重验后续物流或供电与工区的相互占用。
+		result, err = generate(ctx, input, nil)
+		if err != nil && shouldRetryManufacturingPlacement(err) {
+			jobs.placements.forget(replayed)
+		}
+	}
+	if err == nil || !trial.used || ctx.Err() != nil {
+		return result, err
+	}
+	// 小工区补救可能多占塔位或用电。后续校验失败时恢复原整块与原选区顺序。
+	trial.retryWhole, trial.placed = true, 0
 	return generate(ctx, input, nil)
 }
 
 // SurveySourceLoad 复用施工入口核验采集、取水和接收器落位，并返回这些设施的实装负荷。仅完整 Generate 能出图。
-func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoadMW, error) {
-	var load SourceLoadMW
+func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoad, error) {
+	var load SourceLoad
 	_, err := generate(ctx, input, &load)
 	return load, err
 }
@@ -95,7 +144,7 @@ func CheckSourceSites(ctx context.Context, input ProductionRequest) error {
 }
 
 // generate 按合同顺序装配同一批实体。分工预检在采集段完成时退出，制造、物流和供电由完整施工核验。
-func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoadMW) (ProductionResult, error) {
+func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoad) (ProductionResult, error) {
 	stage := industryplan.NewLayoutStageTimer(ctx)
 	stage("地形与已有建筑")
 	defer stage("")
@@ -133,6 +182,17 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 		}
 		position.Height = 0
 		request.Obstacles = append(request.Obstacles, Obstacle{Position: position, Radius: zone.Radius, surfaceOnly: true})
+	}
+	for _, enemy := range detail.GroundEnemies {
+		for _, box := range savedEnemyBoxes(enemy) {
+			center, err := savePosition(galaxy.Vector{X: box.Center[0], Y: box.Center[1], Z: box.Center[2]})
+			if err != nil {
+				return fail(0, "PLANET_SNAPSHOT", "存档敌方建筑碰撞盒中心无效")
+			}
+			request.Obstacles = append(request.Obstacles, Obstacle{
+				Position: center, Radius: math.Sqrt(box.HalfSize.Dot(box.HalfSize)), enemyBox: &box,
+			})
+		}
 	}
 	if terrain := detail.Terrain; terrain.WaterItemID != nil && terrain.WaterHeight != nil {
 		dry := *terrain.WaterItemID == 0
@@ -398,8 +458,35 @@ func occupancyRadius(catalog *placement.Catalog, item int16) float64 {
 
 // placementConflict 职责：快速筛查模块与现有范围；使用：候选落位；边界：最终装配仍复核实际规则。
 func placementConflict(objects []Object, index obstacleIndex, catalog *placement.Catalog) bool {
-	for _, obj := range objects {
-		radius := groundRadius(catalog, obj.Building)
+	return placementConflictWithRadii(objects, index, catalog, nil)
+}
+
+// templatePlacementRadii 只为同一次试摆中的固定实体序列保留水平半径；第一次试摆仍不分配表。
+type templatePlacementRadii struct {
+	scanned bool
+	values  []float64
+}
+
+func (cache *templatePlacementRadii) conflicts(objects []Object, index obstacleIndex, catalog *placement.Catalog) bool {
+	if cache.scanned && cache.values == nil {
+		cache.values = make([]float64, len(objects))
+	}
+	cache.scanned = true
+	return placementConflictWithRadii(objects, index, catalog, cache.values)
+}
+
+func placementConflictWithRadii(objects []Object, index obstacleIndex, catalog *placement.Catalog, radii []float64) bool {
+	for i, obj := range objects {
+		radius := 0.
+		if radii != nil {
+			radius = radii[i]
+		}
+		if radius == 0 {
+			radius = groundRadius(catalog, obj.Building)
+			if radii != nil {
+				radii[i] = radius
+			}
+		}
 		for _, p := range []Position{obj.First, obj.Second} {
 			point, err := world(p)
 			if err != nil || index.conflicts(point, radius) || index.stationConflict(point, obj.Building.ItemID) {
@@ -410,5 +497,5 @@ func placementConflict(objects []Object, index obstacleIndex, catalog *placement
 			}
 		}
 	}
-	return index.surfaceRouteConflict(objects, catalog) >= 0
+	return index.surfaceRouteConflictWithRadii(objects, catalog, radii) >= 0
 }

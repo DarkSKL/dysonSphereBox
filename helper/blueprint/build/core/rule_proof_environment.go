@@ -67,7 +67,14 @@ func (e *ruleEnvironment) entityView() *builder {
 
 // checkUnchanged 职责：拒绝单项检查误改文档或请求；使用：签发前；边界：不为新内容重签旧指纹。
 func (e *ruleEnvironment) checkUnchanged() error {
-	fingerprint, err := finalGeometryFingerprint(e.document, e.request, e.geometry.data.rules)
+	frozen := e.geometry.data
+	if frozen.ruleRemainder != ([32]byte{}) && sameRuleBuildings(e.document.Buildings, frozen.document.Buildings) {
+		remainder, err := ruleRemainderFingerprint(e.document, e.request, frozen.rules)
+		if err == nil && remainder == frozen.ruleRemainder {
+			return nil
+		}
+	}
+	fingerprint, err := finalGeometryFingerprint(e.document, e.request, frozen.rules)
 	if err != nil {
 		return err
 	}

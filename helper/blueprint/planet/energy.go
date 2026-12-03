@@ -4,6 +4,7 @@ package planet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -146,6 +147,8 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 	}
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	firstCandidate, previousBatch := 0, 0
+	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
+	next := nextObjectIndex(req.Objects)
 	for unit := 0; unit < count; {
 		batch := 1
 		if facility == 2208 && (incoming != 0 || outgoing != 0) {
@@ -160,8 +163,6 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 			firstCandidate, previousBatch = 0, batch
 		}
 		candidate := 0
-		next := nextObjectIndex(req.Objects)
-		occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
 		placed := false
 		for y := 0; y <= 210 && !placed; y += 10 {
 			for _, sign := range []int{1, -1} {
@@ -230,6 +231,11 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 						}
 					}
 					req.Objects = append(req.Objects, objects...)
+					// 只增加本轮机组的占用。其余设备、已有建筑、矿点及专用站距仍由同一索引检查。
+					for _, obstacle := range extendOccupancy(Request{Objects: objects}, catalog) {
+						occupied.add(obstacle)
+					}
+					next = nextObjectIndex(objects)
 					if facility == 2213 {
 						for _, sample := range geothermalPoints(p) {
 							req.Protected = append(req.Protected, Cell{Longitude: sample.Longitude, Latitude: sample.Latitude})
@@ -241,7 +247,8 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 			}
 		}
 		if !placed {
-			return &Error{PlanetID: req.PlanetID, Item: facility, Code: "PLANET_POWER_SITE", Message: fmt.Sprintf("没有找到第 %d 台能源设施和物流的可用落点", unit+1)}
+			err := &Error{PlanetID: req.PlanetID, Item: facility, Code: "PLANET_POWER_SITE", Message: fmt.Sprintf("没有找到第 %d 台能源设施和物流的可用落点", unit+1)}
+			return &industryplan.PowerSiteError{FacilityID: facility, Placed: unit, Err: err}
 		}
 		unit += batch
 	}
@@ -293,6 +300,14 @@ func appendPhotons(ctx context.Context, req *Request, input ProductionRequest, a
 		lens = 1209
 	}
 	if err := placeEnergyUnits(ctx, req, input, catalog, 2208, p.Count, 1208, lens, 1208); err != nil {
+		var site *industryplan.PowerSiteError
+		if errors.As(err, &site) && site.FacilityID == 2208 && site.Placed >= 0 {
+			perReceiver := 6.
+			if lens != 0 {
+				perReceiver *= 2
+			}
+			return &industryplan.SourcePlacementError{ItemID: 1208, AvailableRatePerMinute: float64(site.Placed) * perReceiver * p.Uptime, Err: err}
+		}
 		return &industryplan.SourcePlacementError{ItemID: 1208, Err: err}
 	}
 	creditEnergyPorts(input.Plan, actual, 1208, p.RatePerMinute, false)
@@ -312,12 +327,10 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 	if req.externalGrid {
 		actual.Warnings = append(actual.Warnings, fmt.Sprintf("将蓝图电网接入已有电网，已声明可用余量 %.3f MW", power.ExternalGridMW))
 	}
-	var fuel *industryplan.PowerSource
+	fuel := fuelPowerSource(power)
 	for i := range power.Sources {
 		source := &power.Sources[i]
-		switch source.FacilityID {
-		case 2204, 2210, 2211:
-			fuel = source
+		if isFuelPowerSource(source.FacilityID) {
 			continue
 		}
 		mode, incoming, outgoing := 0, 0, 0

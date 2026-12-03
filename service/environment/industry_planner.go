@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"DysonSphereBox/core"
+	"DysonSphereBox/helper/blueprint/planet"
 	envhelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/factory"
 	"DysonSphereBox/helper/industryplan"
@@ -31,12 +32,15 @@ type IndustryPlannerService struct {
 	readContext context.Context
 	stopRead    context.CancelFunc
 	snapshot    *saveanalysis.Snapshot
-	selection   work.Selection
-	world       industryplan.World
-	tasks       factory.GenerationTasks
-	nextID      int64
-	task        work.Task
-	cancel      context.CancelFunc
+	// templates 只属于此次选档，同一快照的后续订单可使用已严格解码的制造模板。
+	templates     *planet.TemplateSession
+	constructions *work.ConstructionSession
+	selection     work.Selection
+	world         industryplan.World
+	tasks         factory.GenerationTasks
+	nextID        int64
+	task          work.Task
+	cancel        context.CancelFunc
 	// search 职责：保留暂停中的搜索栈；使用：Continue；边界：切档和新任务仍取消旧上下文。
 	search *search.Control
 	bundle *work.Bundle
@@ -100,7 +104,7 @@ func (s *IndustryPlannerService) invalidate() {
 		s.cancel = nil
 	}
 	s.epoch++
-	s.snapshot, s.bundle = nil, nil
+	s.snapshot, s.bundle, s.templates, s.constructions = nil, nil, nil, nil
 	s.search = nil
 	s.world, s.selection, s.task = industryplan.World{}, work.Selection{}, work.Task{}
 }
@@ -176,6 +180,8 @@ func (s *IndustryPlannerService) SelectSave(saveID string) (work.Selection, erro
 		return work.Selection{}, context.Canceled
 	}
 	s.snapshot, s.selection, s.world = snapshot, selection, world
+	s.templates = planet.NewTemplateSession()
+	s.constructions = &work.ConstructionSession{}
 	work.RecordOperation("select", "已读取产业线规划存档", map[string]interface{}{"stars": selection.Stars, "planets": len(selection.Sites), "tick": selection.Tick})
 	return selection, nil
 }
@@ -217,7 +223,7 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 	}
 	s.nextID++
 	id := s.nextID
-	snapshot, selection, world := s.snapshot, s.selection, s.world
+	snapshot, selection, world, templates, constructions := s.snapshot, s.selection, s.world, s.templates, s.constructions
 	s.bundle = nil
 	s.task = work.Task{ID: id}
 	s.task.SetState("running", time.Now())
@@ -235,6 +241,8 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 	})
 	s.search = control
 	s.cancel = s.tasks.RunAsync(s.readContext, func(ctx context.Context) {
+		ctx = planet.WithTemplateSession(ctx, templates)
+		ctx, construction := work.WithConstructionTask(ctx, constructions)
 		ctx = search.WithControl(ctx, control)
 		bundle, err := work.Generate(ctx, request, selection, world, snapshot, func(p industryplan.Progress) {
 			s.mu.Lock()
@@ -260,7 +268,10 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 		default:
 			s.task.SetState("ready", time.Now())
 			s.bundle = bundle
-			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{"task": id, "status": bundle.Report.Status, "planets": len(bundle.Report.Planets), "exportable": bundle.Report.Exportable})
+			if bundle.Plan.Verified && bundle.Report.Exportable {
+				construction.Commit(ctx)
+			}
+			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{"task": id, "status": bundle.Report.Status, "planets": len(bundle.Report.Planets), "exportable": bundle.Report.Exportable, "constructionSessionHits": construction.Hits()})
 		}
 	})
 	return s.task.Snapshot(time.Now()), nil

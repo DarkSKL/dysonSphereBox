@@ -33,10 +33,15 @@ func (encoding *surfaceEncoding) beginPositionSnapshot(records []blueprint.Build
 
 // surfaceWorldPositions 职责：读取当前锚点的第一端点；使用：所有原有几何检查；边界：只读阶段以外每次重算。
 func (encoding *surfaceEncoding) surfaceWorldPositions(records []blueprint.Building) ([]vector, error) {
-	if encoding.positionSnapshot.matches(records) {
-		return encoding.positionSnapshot.first, nil
+	snapshot := encoding.positionSnapshot
+	if snapshot.matches(records) && snapshot.first != nil {
+		return snapshot.first, nil
 	}
-	return encoding.surfaceWorldPositionsFor(records, false)
+	points, err := encoding.surfaceWorldPositionsFor(records, false)
+	if err == nil && snapshot.matches(records) {
+		snapshot.first = points
+	}
+	return points, err
 }
 
 // surfaceSecondPositions 职责：直接映射第二端点而不复制整份建筑结构；使用：分拣器；边界：保留原Area及float32运算顺序。

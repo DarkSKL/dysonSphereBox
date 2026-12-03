@@ -6,9 +6,61 @@ import (
 	"strings"
 	"testing"
 
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build"
+	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 )
+
+// TestMinerTransportBeltPrefix 职责：区分接驳带的固定中段和偏移末端；使用：采矿接驳回归；边界：远塔还需核对自身地形和接驳端口。
+func TestMinerTransportBeltPrefix(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	longitudeStep, err := geometry.PasteLongitudeStep32(0, geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := float64(longitudeStep)
+	miner := Object{Item: 1001, Building: blueprint.Building{ItemID: 2301, ModelIndex: 57, Yaw: 90}}
+	options := ProductionOptions{nearMineTowers: true, Setting: build.Setting{BeltLv: 1}}
+	var clear obstacleIndex
+	for _, test := range []struct {
+		name      string
+		wetColumn float64
+		tower     int
+	}{
+		{"未提供液面查询时采用短带", 0, 8},
+		{"已知干地采用短带", -1, 8},
+		{"末端偏移处有水则加长", 6.1464, 10},
+		{"固定中段有水则拒绝", 5, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := Request{}
+			if test.wetColumn != 0 {
+				req.wet = func(p Position) (bool, bool) {
+					return math.Abs(p.Longitude/step-test.wetColumn) < .001, true
+				}
+			}
+			route, rate := req.minerTransport(miner, options, clear, clear, catalog, true, 90, step)
+			if test.tower == 0 {
+				if len(route) != 0 || rate != 0 {
+					t.Fatalf("固定带点不可用，得到 %d 个实体、%.0f 件/分钟", len(route), rate)
+				}
+				return
+			}
+			if len(route) < 3 || rate != 360 || route[1].First.Longitude != float64(test.tower)*step {
+				t.Fatalf("期望 %d 格塔和黄带，得到 %d 个实体、%.0f 件/分钟", test.tower, len(route), rate)
+			}
+			tower, last := route[1].Building, route[len(route)-1].Building
+			if tower.Parameters[2] != 1 || last.OutputObjIdx != tower.Index || last.OutputToSlot != 4 {
+				t.Fatal("重新接驳后末带未连接到实际出口塔槽")
+			}
+		})
+	}
+}
 
 // TestMinerBodyAndFeetClearOre 在赤道按原型坐标区分压矿的机身、支脚和可采的空隙。
 func TestMinerBodyAndFeetClearOre(t *testing.T) {
@@ -142,5 +194,31 @@ func TestOrdinaryMinerSharedFallback(t *testing.T) {
 	_, blocked, _, err := run()
 	if err == nil || len(blocked) != 0 {
 		t.Fatal("严禁新矿机使用玩家既有矿机的矿点")
+	}
+}
+
+// TestMiningBeltLimitKeepsFirstSite 职责：验证满带后保留最先可接驳的矿机；使用：不同剩余需求的实际采集回归；边界：单带能力不随剩余需求提升。
+func TestMiningBeltLimitKeepsFirstSite(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := miningPartialInput(360)
+	input.Plan.Mines[0].SpeedMultiplier = 24
+	input.Options.Setting.BeltLv = 1
+	firstMine := func(rate float64) MiningCoverage {
+		t.Helper()
+		input.Plan.Mines[0].RatePerMinute = rate
+		req := Request{PlanetID: input.Plan.PlanetID, TerrainKnown: true}
+		var mines []MiningCoverage
+		var actual industryplan.PlanetActual
+		if err := appendMining(t.Context(), &req, input, &actual, &mines, catalog); err != nil || len(mines) == 0 {
+			t.Fatalf("采集 %.0f 件/分钟没有有效落位：%v", rate, err)
+		}
+		return mines[0]
+	}
+	single, shared := firstMine(360), firstMine(720)
+	if single.RatePerMinute != 360 || !reflect.DeepEqual(single, shared) {
+		t.Fatal("先找到的满带矿机须保持原位与原吞吐", single, shared)
 	}
 }

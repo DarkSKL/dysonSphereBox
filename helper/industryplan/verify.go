@@ -207,3 +207,8 @@ func verifyPorts(site PlanetPlan, actual PlanetActual) error {
 	}
 	return nil
 }
+
+// CheckSiteWitness 使用规划器相同的端口累加和供电合同核验本星实物证明。
+func CheckSiteWitness(site PlanetPlan, actual PlanetActual) error {
+	return verifyPorts(site, actual)
+}

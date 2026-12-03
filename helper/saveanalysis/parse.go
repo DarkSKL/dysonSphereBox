@@ -58,6 +58,9 @@ type Snapshot struct {
 	terrainStars       []galaxy.Star
 	resourceMultiplier float64
 	generatedVeins     sync.Map
+	// terrainGrids 与 planningDetails 由当前存档拥有，按需准备，避免同星重试再次生成地形。
+	terrainGrids    planetCache[galaxy.HeightGrid]
+	planningDetails planetCache[PlanetResourceDetail]
 	// resolvedResources 职责：记录完整的单球精算概要；使用：同一快照的规划与资源查看；边界：成功的未知概要也保留。
 	resolvedResources sync.Map
 }

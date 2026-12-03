@@ -71,15 +71,16 @@ func (r *reader) read(values ...interface{}) {
 		if r.err != nil {
 			return
 		}
-		size := binary.Size(v)
-		b := r.take(size)
-		if r.err != nil {
+		n, err := binary.Decode(r.data[r.pos:], binary.LittleEndian, v)
+		if err != nil {
+			// 失败时按原字段宽度报告截断偏移；成功路径直接从负载取值。
+			r.take(binary.Size(v))
+			if r.err == nil {
+				r.err = fail("BP_E_RECORD", err.Error())
+			}
 			return
 		}
-		if err := binary.Read(bytes.NewReader(b), binary.LittleEndian, v); err != nil {
-			r.err = fail("BP_E_RECORD", err.Error())
-			return
-		}
+		r.pos += n
 	}
 }
 
@@ -158,8 +159,8 @@ func (r *reader) building() Building {
 	}
 	if r.err == nil && int(count) <= (len(r.data)-r.pos)/4 {
 		b.Parameters = make([]int32, int(count))
-		for i := range b.Parameters {
-			r.read(&b.Parameters[i])
+		if count > 0 {
+			r.read(b.Parameters)
 		}
 	} else if r.err == nil {
 		r.err = fail("BP_E_TRUNCATED", "参数数量超过剩余负载")

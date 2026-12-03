@@ -11,11 +11,15 @@ import (
 
 // addShape 职责：统一追加已确定形状及其空间桶；使用：各模式登记局部轮廓；边界：不隐式平移或对齐端口，保持原始插入顺序。
 func (packing *packingIndex) addShape(shape packingShape) {
+	index := len(packing.shapes)
+	packing.shapes = append(packing.shapes, shape)
+	if packing.dense {
+		packing.addDenseShape(&shape, index)
+		return
+	}
 	if packing.cells == nil {
 		packing.cells = make(map[[3]int][]int)
 	}
-	index := len(packing.shapes)
-	packing.shapes = append(packing.shapes, shape)
 	packingShapeCells(shape, func(cell [3]int) bool {
 		packing.cells[cell] = append(packing.cells[cell], index)
 		return true
@@ -39,44 +43,30 @@ type packingIndex struct {
 	ready  bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
-	// kindCells 职责：按碰撞规则类别索引密铺形状，避免查询必定互略的类型；使用：增量只读候选筛选；边界：未知类别保留保守检查。
-	kindCells map[string]map[[3]int][]int
-	// kindCount 职责：记录已进入分类索引的形状数；使用：新增实体后补齐；边界：shapes仅追加。
-	kindCount int
+	// denseCells 职责：一个空间桶保留所有类别分组；使用：密铺试摆；边界：与普通桶分别使用。
+	denseCells map[[3]int]*densePackingCell
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
 	infillAnchors []vector
 }
 
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
-	if packing.dense {
-		packing.indexDenseKinds()
-	}
 	for _, source := range contour.shapes {
 		if ctx.Err() != nil {
 			return false
 		}
 		shape := shiftPackingShape(source, dx, dy)
 		packing.query.begin(len(packing.shapes))
-		buckets, bucketCount := [6]map[[3]int][]int{packing.cells}, 1
 		if packing.dense {
-			buckets, bucketCount = packing.denseQueryBuckets(shape.kind)
+			if !packing.denseShapeFits(&shape) {
+				return false
+			}
+			continue
 		}
 		if !packingShapeCells(shape, func(cell [3]int) bool {
-			for bucketIndex := 0; bucketIndex < bucketCount; bucketIndex++ {
-				bucket := buckets[bucketIndex]
-				for _, index := range bucket[cell] {
-					if !packing.query.seen(index) {
-						var conflict bool
-						if packing.dense {
-							conflict = denseSpatialConflict(&shape, &packing.shapes[index])
-						} else {
-							conflict = packingShapesConflict(&shape, &packing.shapes[index])
-						}
-						if conflict {
-							return false
-						}
-					}
+			for _, index := range packing.cells[cell] {
+				if !packing.query.seen(index) && packingShapesConflict(&shape, &packing.shapes[index]) {
+					return false
 				}
 			}
 			return true

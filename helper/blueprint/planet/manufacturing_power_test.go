@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"DysonSphereBox/helper/blueprint/build"
+	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
 )
@@ -15,7 +17,7 @@ import (
 func TestManufacturingPowerFloorUsesMandatoryArms(t *testing.T) {
 	plan := industryplan.PlanetPlan{Power: &industryplan.PowerPlan{PowerMW: 100},
 		Plan: quant.Result{Dataset: "vanilla", Productions: []quant.Production{{RecipeID: 17, MachineCount: 96, PowerMW: 90}}}}
-	var source SourceLoadMW
+	var source SourceLoad
 	if got := source.shortfall(plan, 3); math.Abs(got-103.824) > 1e-6 {
 		t.Fatalf("96 台石墨设备的机器加 192 把三级分拣器最低 %.6f MW", got)
 	}
@@ -42,8 +44,8 @@ func TestManufacturingPowerFloorUsesMandatoryArms(t *testing.T) {
 func TestSourceLoadRechecksCurrentContract(t *testing.T) {
 	req := Request{Objects: []Object{stationObject(0, Position{}, 1001, 1, 0, false)}}
 	load := measuredSourceLoad(req)
-	if math.Abs(float64(load)-.06) > 1e-8 {
-		t.Fatalf("采集供货塔的实装待机负荷 %.6f MW", load)
+	if math.Abs(load.mw-.06) > 1e-8 {
+		t.Fatalf("采集供货塔的实装待机负荷 %.6f MW", load.mw)
 	}
 	site := industryplan.PlanetPlan{CanRelocate: true, Power: &industryplan.PowerPlan{PowerMW: 104},
 		Plan: quant.Result{Dataset: "vanilla", Productions: []quant.Production{{RecipeID: 17, MachineCount: 96, PowerMW: 90}}}}
@@ -64,6 +66,64 @@ func TestSourceLoadRechecksCurrentContract(t *testing.T) {
 	site.CanRelocate = false
 	if err := load.CheckManufacturingPower(site, 3); err != nil {
 		t.Fatalf("完整搜索应保留实放前缀：%v", err)
+	}
+}
+
+// TestManufacturingPowerCountsMandatoryFuelEquipment 职责：对照真实电厂组合与负荷下限；使用：跨星供电回归；边界：允许现场电源和降低设备档位补足合同。
+func TestManufacturingPowerCountsMandatoryFuelEquipment(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prototypes, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thermal, _ := prototypes.Lookup(2204)
+	step, err := geometry.PasteLongitudeStep32(0, geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := []Object{stationObject(0, Position{}, 1001, 1, 0, false)}
+	load := measuredSourceLoad(Request{Objects: prefix})
+	plan := industryplan.PlanetPlan{CanRelocate: true, StationCount: 2,
+		Power: &industryplan.PowerPlan{FacilityID: 2204, FuelItemID: 1006, Count: 8, PowerMW: 17},
+		Plan:  quant.Result{Dataset: "vanilla", Productions: []quant.Production{{PowerMW: 17}}}}
+	var shortage *industryplan.PowerLoadError
+	if err := load.CheckManufacturingPower(plan, 3); !errors.As(err, &shortage) {
+		t.Fatalf("必装燃料分拣器未被提前计入：%v", err)
+	}
+	for _, groups := range [][]int{{8}, {4, 4}, {4, 2, 1, 1}} {
+		objects := append([]Object(nil), prefix...)
+		for _, count := range groups {
+			module, err := fuelBatch(int32(len(objects)), Position{}, float64(step), count, thermal, 1006, 3, 0, false, catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			objects = append(objects, module...)
+		}
+		actual := actualElectricalDemand(Request{Objects: objects}, plan, prototypes)
+		if shortage.RequiredMW > actual+1e-6 {
+			t.Fatalf("功耗下限超出实体实算，分组 %v，下限 %.6f，实算 %.6f", groups, shortage.RequiredMW, actual)
+		}
+	}
+	if err := load.CheckManufacturingPower(plan, 1); err != nil {
+		t.Fatalf("低档燃料分拣器和实际额定供给足以通过预检：%v", err)
+	}
+	plan.Power.Sources = []industryplan.PowerSource{{FacilityID: 2204, FuelItemID: 1006, Count: 8}, {FacilityID: 2213, Count: 1, PowerMW: 2}}
+	plan.Power.PowerMW = 19.28
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("合同的现场地形电源应计入可用供给：%v", err)
+	}
+	plan.Power = &industryplan.PowerPlan{PowerMW: 17.125, Sources: []industryplan.PowerSource{{FacilityID: 2213, Count: 6}}}
+	floor, _ := load.bounds(plan, 3)
+	if math.Abs(floor-17.12) > 1e-6 {
+		t.Fatalf("已有塔与新增塔合计两座，应计一次各自的待机负荷：%.6f", floor)
+	}
+	occupied := append(append([]Object(nil), prefix...), stationObject(1, Position{}, 1006, 1, 0, false))
+	floor, _ = measuredSourceLoad(Request{Objects: occupied}).bounds(plan, 3)
+	if math.Abs(floor-17.12) > 1e-6 {
+		t.Fatalf("前序占用变化后不应重复预留已落位的塔：%.6f", floor)
 	}
 }
 

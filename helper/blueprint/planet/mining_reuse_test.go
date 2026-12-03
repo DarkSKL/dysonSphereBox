@@ -55,32 +55,33 @@ func TestMiningReuseEndsAtFirstDifference(t *testing.T) {
 	write := beginMiningReplay(ctx, &req, input, point)
 	a := miningChoice{item: 1001, facility: 2301, remaining: 90, speed: 3, setting: 1}
 	b := miningChoice{item: 1001, facility: 2301, remaining: 40, speed: 3, setting: 1}
-	write.remember(a, []Object{{Item: 1001}}, []int{0}, 50)
-	write.remember(b, []Object{{Item: 1001}}, []int{1}, 50)
+	write.remember(a, []Object{{Item: 1001}}, []int{0}, 50, 1)
+	write.remember(b, []Object{{Item: 1001}}, []int{1}, 50, industryplan.MaxOrdinaryMinersPerVein)
 	write.finish()
+	owners := uint8(1)
 	read := beginMiningReplay(ctx, &req, input, point)
 	changed := a
 	changed.remaining = 91
-	if _, _, _, ok := read.restore(changed); !ok {
+	if _, _, _, ok := read.restore(changed, &owners); !ok {
 		t.Fatal("两次都需遍历全部候选，未复用已知最大速率的矿机")
 	}
 	changed = b
 	changed.remaining = 45
-	if _, _, _, ok := read.restore(changed); !ok {
-		t.Fatal("提高需求后原首个足量候选仍然足量")
+	if _, _, _, ok := read.restore(changed, &owners); !ok || owners != industryplan.MaxOrdinaryMinersPerVein {
+		t.Fatal("提高需求后须复用原首个足量候选并恢复实际搜索阶段")
 	}
 	read = beginMiningReplay(ctx, &req, input, point)
 	changed = a
 	changed.remaining = 40
-	if _, _, _, ok := read.restore(changed); ok {
+	if _, _, _, ok := read.restore(changed, &owners); ok {
 		t.Fatal("降低门槛可能选中更早的矿机")
 	}
-	if _, _, _, ok := read.restore(b); ok {
+	if _, _, _, ok := read.restore(b, &owners); ok {
 		t.Fatal("首个落位分歧后仍复用了后续矿机")
 	}
 	req.Obstacles = []Obstacle{{Radius: 3}}
 	read = beginMiningReplay(ctx, &req, input, point)
-	if _, _, _, ok := read.restore(a); ok {
+	if _, _, _, ok := read.restore(a, &owners); ok {
 		t.Fatal("初始障碍改变后仍沿用旧矿机")
 	}
 }
@@ -93,22 +94,23 @@ func TestMiningTowerDistanceReplay(t *testing.T) {
 	req := Request{PlanetID: input.Plan.PlanetID}
 	points := []veinPoint{{id: 1, item: 1001}}
 	choice := miningChoice{item: 1001, facility: 2301, remaining: 50}
+	owners := uint8(1)
 	for _, near := range []bool{false, true} {
 		input.Options.nearMineTowers = near
 		replay := beginMiningReplay(ctx, &req, input, points)
-		if _, _, _, found := replay.restore(choice); found {
+		if _, _, _, found := replay.restore(choice, &owners); found {
 			t.Fatal("尚未按本塔距施工，已取到另一套矿机")
 		}
 		distance := 15.
 		if near {
 			distance = 8
 		}
-		replay.remember(choice, []Object{{First: Position{Longitude: distance / 200}}}, []int{0}, 50)
+		replay.remember(choice, []Object{{First: Position{Longitude: distance / 200}}}, []int{0}, 50, owners)
 		replay.finish()
 	}
 	for _, near := range []bool{true, false} {
 		input.Options.nearMineTowers = near
-		objects, _, _, ok := beginMiningReplay(ctx, &req, input, points).restore(choice)
+		objects, _, _, ok := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners)
 		if !ok || len(objects) != 1 || (objects[0].First.Longitude == 8./200) != near {
 			t.Fatalf("塔距回执串用，短带 %t，实物 %+v", near, objects)
 		}
@@ -142,6 +144,48 @@ func TestMiningRetryDiscardsPartialExports(t *testing.T) {
 	actual, coverage, err := placeMining(ctx, &req, input, catalog)
 	if err == nil || len(req.Objects) != 0 || len(req.exportFeeds) != 0 || len(actual.Ports) != 0 || len(coverage) != 0 {
 		t.Fatalf("不完整的采集合同留下了实体或出货记录：%v，%d 个建筑，%+v", err, len(req.Objects), actual)
+	}
+}
+
+// TestMiningReplayRemembersExhaustedSolid 职责：验证同一矿区的确定失败复用；使用：不同需求的分工返工；边界：塔距或初始占用改变后须重查。
+func TestMiningReplayRemembersExhaustedSolid(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := miningPartialInput(90)
+	input.Resources.SHA256 = "被岸缘阻断的矿区"
+	checked := 0
+	req := Request{PlanetID: input.Plan.PlanetID, groundPad: func(Position) bool {
+		checked++
+		return false
+	}}
+	verifyFailure := func() {
+		t.Helper()
+		trial := req
+		var actual industryplan.PlanetActual
+		var coverage []MiningCoverage
+		failure := appendMining(ctx, &trial, input, &actual, &coverage, catalog)
+		issue, ok := failure.(*Error)
+		if !ok || issue.Code != "PLANET_MINING_SITE" || issue.AvailableRatePerMinute != 0 || len(trial.Objects) != 0 {
+			t.Fatalf("应保留无法接驳的实际结果：%v", failure)
+		}
+	}
+	verifyFailure()
+	initialChecks := checked
+	if initialChecks == 0 {
+		t.Fatal("首次必须核查塔的陆脚")
+	}
+	input.Plan.Mines[0].RatePerMinute = 180
+	verifyFailure()
+	if checked != initialChecks {
+		t.Fatal("加大需求不应重复检查原来就无可用落点的矿区")
+	}
+	req.Obstacles = append(req.Obstacles, Obstacle{Position: Position{Longitude: 1}, Radius: 1})
+	verifyFailure()
+	if checked <= initialChecks {
+		t.Fatal("初始占用变化后必须重新核查落点")
 	}
 }
 

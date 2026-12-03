@@ -1,0 +1,21 @@
+package planet
+
+import "DysonSphereBox/helper/blueprint/build/geometry"
+
+type nativeLandModel struct {
+	points  [][2]float64
+	stacked bool
+}
+
+// nativeFactoryPadsFit 核查正式蓝图中普通设备的原版陆脚。普通模型按自己的转角投射；堆叠设备只检查贴地底座。
+func nativeFactoryPadsFit(object Object, check func(Position) bool) bool {
+	if object.Building.ItemID >= 2001 && object.Building.ItemID <= 2014 {
+		// 输送带和分拣器由原版连接条件判定，不查询普通设备支脚表。
+		return true
+	}
+	model, ok := nativeLandModels[[2]int16{object.Building.ItemID, object.Building.ModelIndex}]
+	if !ok || model.stacked && object.First.Height > 0 {
+		return true
+	}
+	return surfacePoints(object.First, float64(object.Building.Yaw), object.First.Height*float64(geometry.LayerPitch), model.points, check)
+}

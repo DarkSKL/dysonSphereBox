@@ -26,7 +26,7 @@ func Describe(saveID string, snapshot *saveanalysis.Snapshot) (Selection, indust
 	input.RemoteRules = snapshot.RemoteAstroRules
 	input.RecipeUnlocked = snapshot.RecipeUnlocked
 	input.FactoryLandShare = func(ctx context.Context, id int64) (float64, bool) {
-		detail, err := snapshot.PlanetResourceDetailContext(ctx, id)
+		detail, err := snapshot.PlanningPlanetDetail(ctx, id)
 		if err != nil {
 			return 0, false
 		}

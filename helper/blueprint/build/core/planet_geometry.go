@@ -26,6 +26,10 @@ func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, la
 	encoding := &surfaceEncoding{areas: document.Areas, plan: &SurfacePlan{
 		GridSegment: 200, AnchorLatitudeGrid: latitude, PrimaryAreaIndex: int(document.PrimaryAreaIndex),
 	}}
+	// 终检只读取当前文档与锚点。首个需要坐标的规则仍负责原有投影错误。
+	if records := document.Buildings; len(records) > 0 {
+		encoding.positionSnapshot = &surfacePositionSnapshot{firstRecord: &records[0], count: len(records)}
+	}
 	if err := encoding.validateStaticColliders(ctx, document.Buildings); err != nil {
 		return err
 	}

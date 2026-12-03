@@ -4,6 +4,7 @@ package industryworkspace
 import (
 	"time"
 
+	"DysonSphereBox/helper/blueprint/planet"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/saveanalysis"
@@ -79,7 +80,7 @@ type Task struct {
 
 // PlanetSheet 是单星施工清单。经纬与朝向显示为度数，蓝图文件另行存放。
 type PlanetSheet struct {
-	OutboundVesselMW float64                    `json:"outboundVesselMw,omitempty"` // 本星发货的持续耗电，已计入供电核验。
+	OutboundVesselMW  float64                     `json:"outboundVesselMw,omitempty"` // 本星发货的持续耗电，已计入供电核验。
 	Fleet             []industryplan.FleetStation `json:"fleet,omitempty"`
 	Sheets            []BlueprintSheet            `json:"sheets"`
 	Modules           int                         `json:"modules"`
@@ -193,6 +194,8 @@ type Bundle struct {
 	Request Request
 	Plan    industryplan.Result
 	Codes   map[int64]string
+	// TemplateMetrics 记录本次实体生成的缓存命中与求解次数，供整单性能对照使用。
+	TemplateMetrics planet.TemplateMetrics
 }
 
 // Chunk 是单颗星球预览的连续文本片段；界面用 NextOffset 拉取后一段。

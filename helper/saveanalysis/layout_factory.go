@@ -92,9 +92,14 @@ func (r *reader) readPlanetFactory(props ...int64) *layoutPlanetFactory {
 	enemyRecycleCursor = r.number(4, true)
 	nenemyPool := r.length(enemyCursor - 1)
 	r.pendingGroundBases = nil
+	var groundFacilities []*layoutEnemyData
 	for i := int64(0); i < nenemyPool; i++ {
 		enemy := r.readEnemyData()
 		if enemy != nil && enemy.id == i+1 && enemy.planetID == planetId {
+			groundFacilities = append(groundFacilities, enemy)
+			if enemy.proto != 8120 {
+				continue
+			}
 			if r.pendingGroundBases == nil {
 				r.pendingGroundBases = map[int64]*layoutEnemyData{}
 			}
@@ -151,7 +156,27 @@ func (r *reader) readPlanetFactory(props ...int64) *layoutPlanetFactory {
 	r.readFactorySystem()
 	r.pathBuffers = nil
 	r.beltPivots = nil
-	r.readEnemyDFGroundSystem()
+	connectors := r.readEnemyDFGroundSystem().connectors
+	for _, facility := range groundFacilities {
+		stored := facility.building()
+		if !facility.localized {
+			// 未激活的下属设施只采用已确认本地化主基地中的有效保存姿态。
+			parentLocalized := false
+			for _, base := range r.groundBaseZones[planetId] {
+				if base.BaseID == facility.owner {
+					parentLocalized = base.Localized
+					break
+				}
+			}
+			if !parentLocalized || !stored.validPose() {
+				continue
+			}
+		}
+		if link, ok := connectors[facility.connectorID]; ok && link.enemyID == facility.id && link.baseID == facility.owner {
+			stored.ConnectorLength = link.length
+		}
+		r.surface.groundEnemies = append(r.surface.groundEnemies, stored)
+	}
 	r.pendingGroundBases = nil
 	r.readCombatGroundSystem()
 	r.readDefenseSystem()
@@ -762,10 +787,11 @@ func (r *reader) readCraftData(props ...int64) *layoutCraftData {
 
 // layoutEnemyData 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutEnemyData struct {
-	// 主基地只留地面原始坐标和对拍编号，其他敌实体不进入快照。
-	id, owner, planetID int64
-	localized           bool
-	position            *layoutVector3
+	// 保留静态地面敌方设施的原始实体姿态；基地编号仍由主设施关联。
+	id, owner, planetID, proto, model, connectorID int64
+	localized                                      bool
+	position                                       *layoutVector3
+	rotation                                       *layoutQuaternion
 }
 
 // readEnemyData 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
@@ -778,7 +804,7 @@ func (r *reader) readEnemyData(props ...int64) *layoutEnemyData {
 		return nil
 	}
 	proto := r.number(2, true)
-	r.skip(2) // modelIndex。
+	model := r.number(2, true) // modelIndex。
 	planetID := r.number(4, true)
 	r.skip(4) // originAstroId。
 	owner := r.number(2, true)
@@ -792,12 +818,15 @@ func (r *reader) readEnemyData(props ...int64) *layoutEnemyData {
 	}
 	if id > 0 && isSpace == 0 {
 		pos := r.readVector3()
-		if proto == 8120 && dynamic == 0 {
-			v = &layoutEnemyData{id: id, owner: owner, planetID: planetID, localized: localized, position: pos}
+		if dynamic == 0 {
+			v = &layoutEnemyData{id: id, owner: owner, planetID: planetID, proto: proto, model: model, localized: localized, position: pos}
 		}
 	}
 	if id > 0 {
-		r.readQuaternion()
+		rot := r.readQuaternion()
+		if v != nil {
+			v.rotation = rot
+		}
 	}
 	if id > 0 && dynamic != 0 {
 		r.readVector3()
@@ -818,7 +847,10 @@ func (r *reader) readEnemyData(props ...int64) *layoutEnemyData {
 		r.skip(2)
 	}
 	if id > 0 && isSpace == 0 && dynamic == 0 {
-		r.skip(2)
+		connectorID := r.number(2, false)
+		if v != nil {
+			v.connectorID = connectorID
+		}
 	}
 	if id > 0 && isSpace == 0 && dynamic == 0 {
 		r.skip(2)
@@ -1932,6 +1964,7 @@ func (r *reader) readLabComponent(props ...int64) *layoutLabComponent {
 
 // layoutEnemyDFGroundSystem 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutEnemyDFGroundSystem struct {
+	connectors map[int64]layoutDFGConnectorComponent
 }
 
 // readEnemyDFGroundSystem 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
@@ -1942,7 +1975,7 @@ func (r *reader) readEnemyDFGroundSystem(props ...int64) *layoutEnemyDFGroundSys
 	r.skip(12)
 	r.readDataPool_EnemyBuilderComponent_()
 	r.readObjectPool_DFGBaseComponent_()
-	r.readDataPool_DFGConnectorComponent_()
+	v.connectors = r.readDataPool_DFGConnectorComponent_().entries
 	r.readDataPool_DFGReplicatorComponent_()
 	r.readDataPool_DFGTurretComponent_()
 	r.readDataPool_DFGShieldComponent_()
@@ -2228,6 +2261,7 @@ func (r *reader) readGrowthPattern_DFGround_Builder(props ...int64) *layoutGrowt
 
 // layoutDataPool_DFGConnectorComponent_ 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutDataPool_DFGConnectorComponent_ struct {
+	entries map[int64]layoutDFGConnectorComponent
 }
 
 // readDataPool_DFGConnectorComponent_ 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
@@ -2241,7 +2275,13 @@ func (r *reader) readDataPool_DFGConnectorComponent_(props ...int64) *layoutData
 	recycleCursor = r.number(4, true)
 	nbuffer := r.length(cursor - 1)
 	for i := int64(0); i < nbuffer; i++ {
-		r.readDFGConnectorComponent()
+		connector := r.readDFGConnectorComponent()
+		if connector.id == i+1 && connector.enemyID > 0 && connector.baseID > 0 && connector.length > 1 && connector.length < 400 {
+			if v.entries == nil {
+				v.entries = make(map[int64]layoutDFGConnectorComponent)
+			}
+			v.entries[connector.id] = *connector
+		}
 	}
 	nrecycleIds := r.length(recycleCursor)
 	r.skip(nrecycleIds * 4)
@@ -2250,6 +2290,8 @@ func (r *reader) readDataPool_DFGConnectorComponent_(props ...int64) *layoutData
 
 // layoutDFGConnectorComponent 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutDFGConnectorComponent struct {
+	id, enemyID, baseID int64
+	length              float32
 }
 
 // readDFGConnectorComponent 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
@@ -2257,28 +2299,13 @@ func (r *reader) readDFGConnectorComponent(props ...int64) *layoutDFGConnectorCo
 	r.section = "DFGConnectorComponent"
 	v := &layoutDFGConnectorComponent{}
 	r.expect(r.number(1, false), 0, "DFGConnectorComponent.version")
-	var id int64
-	id = r.number(2, false)
-	if id > 0 {
-		r.skip(4)
-	}
-	if id > 0 {
-		r.skip(4)
-	}
-	if id > 0 {
-		r.skip(4)
-	}
-	if id > 0 {
-		r.skip(4)
-	}
-	if id > 0 {
-		r.skip(4)
-	}
-	if id > 0 {
-		r.skip(2)
-	}
-	if id > 0 {
-		r.skip(2)
+	v.id = r.number(2, false)
+	if v.id > 0 {
+		v.enemyID = r.number(4, true)
+		r.skip(4) // builderId。
+		v.baseID = r.number(4, true)
+		v.length = floatValue(r.number(4, false))
+		r.skip(8) // matterSpeed、builderAId、builderBId。
 	}
 	return v
 }

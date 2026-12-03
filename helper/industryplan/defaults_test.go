@@ -12,6 +12,68 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestCompareFireIce 验证原目标与原外供在替代量化中保持，并要求同档的已知固态矿源。
+func TestCompareFireIce(t *testing.T) {
+	req, _, err := normalize(Request{Preference: "construction", Dyson: DysonSettings{Mode: "unconfigured"},
+		Quant: quant.Request{Dataset: "Vanilla", Targets: []quant.Target{{ItemID: 1304, RatePerMinute: 600}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := quant.Solve(t.Context(), req.Quant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := World{RecipeUnlocked: func(id int) bool { return id == 32 }, Planets: []Planet{
+		{ID: 101, Buildable: true, Resources: []Resource{{ItemID: 1011, Kind: "solid", Source: "saved", Count: 600}}},
+	}}
+	trial, result, ok := compareFireIce(t.Context(), req, world, base)
+	if !ok || trial.Quant.Scheme.ItemRecipeChoices["氢"] == 0 || len(req.Quant.Scheme.ItemRecipeChoices) != 0 ||
+		!slices.Equal(result.Targets, base.Targets) || len(result.ExternalInputItemIDs) != 0 ||
+		result.MachineCount >= base.MachineCount || result.PowerMW >= base.PowerMW ||
+		!slices.ContainsFunc(result.Productions, func(p quant.Production) bool { return p.RecipeID == 32 }) {
+		t.Fatalf("已知矿源的联产没有改善同一目标：%v，%d→%d", ok, base.MachineCount, result.MachineCount)
+	}
+	t.Run("lattice_and_fire_ice", func(t *testing.T) {
+		both := world
+		both.Planets = slices.Clone(world.Planets)
+		both.Planets[0].Resources = append(slices.Clone(world.Planets[0].Resources),
+			Resource{ItemID: 1014, Kind: "solid", Source: "saved", Count: 200})
+		both.RecipeUnlocked = func(id int) bool { return id == 29 || id == 32 }
+		combined, improved, ok := compareFireIce(t.Context(), req, both, base)
+		if !ok || combined.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] == 0 ||
+			improved.MachineCount >= result.MachineCount || !slices.Equal(improved.Targets, base.Targets) ||
+			recipeItemRate(improved.RawInputs, 1007) > 0 || recipeItemRate(improved.RawInputs, 1014) <= 0 {
+			t.Fatalf("未用实档光栅石消除原油链：%v，%+v", ok, improved.RawInputs)
+		}
+		fallback := req
+		fallback.keepLatticeRecipe = true
+		restored, check, ok := compareFireIce(t.Context(), fallback, both, base)
+		if !ok || restored.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] != 0 || check.MachineCount != result.MachineCount {
+			t.Fatal("组合施工回退时未保留可燃冰支路")
+		}
+	})
+	for _, test := range []struct {
+		name   string
+		change func(*Request, *World)
+	}{
+		{"locked", func(_ *Request, w *World) { w.RecipeUnlocked = func(int) bool { return false } }},
+		{"explicit", func(r *Request, _ *World) { r.Quant.Scheme.ItemRecipeChoices = map[string]int{"石墨烯": 1} }},
+		{"fallback", func(r *Request, _ *World) { r.keepOilRecipe = true }},
+		{"only_orbital", func(_ *Request, w *World) { w.Planets[0].Resources[0].Kind = "orbital" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := req
+			w := world
+			w.Planets = slices.Clone(world.Planets)
+			w.Planets[0].Resources = slices.Clone(w.Planets[0].Resources)
+			test.change(&r, &w)
+			if _, _, replaced := compareFireIce(t.Context(), r, w, base); replaced {
+				t.Fatal("错误地替代已指定、未解锁或缺少实档矿源的配方")
+			}
+		})
+	}
+}
+
 // TestWarpDistanceMatchesBlueprintParameter 职责：保持估算与整数塔参数一致；使用：默认、原版下界和编码边界回归；边界：零保留既有缺省语义。
 func TestWarpDistanceMatchesBlueprintParameter(t *testing.T) {
 	for _, tc := range []struct{ input, want float64 }{{0, 120000}, {20000, 20000}, {60000.25, 60000}, {math.MaxInt32, math.MaxInt32}} {

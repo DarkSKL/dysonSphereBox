@@ -42,6 +42,7 @@ func freezeFinalGeometry(ctx context.Context, b *builder, req Request, dataset *
 	if err != nil {
 		return GeometrySnapshot{}, err
 	}
+	data.ruleRemainder, _ = ruleRemainderFingerprint(data.document, data.request, data.rules)
 	return GeometrySnapshot{data: data}, nil
 }
 

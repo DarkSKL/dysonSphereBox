@@ -173,12 +173,12 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			choice := miningChoice{item: mine.ItemID, facility: mine.FacilityID, speed: mine.SpeedMultiplier, setting: factor, remaining: remaining, exporting: exporting}
+			choice := miningChoice{mineIndex: mineIndex, item: mine.ItemID, facility: mine.FacilityID, speed: mine.SpeedMultiplier, setting: factor, remaining: remaining, exporting: exporting}
 			// 油井选实际速率最高的可接驳井，泵选第一段可接驳岸线。两者的单台选址都与剩余需求无关。
 			if mine.FacilityID == 2306 || mine.FacilityID == 2307 {
 				choice.remaining = 0
 			}
-			layout, ids, rate, reused := replay.restore(choice)
+			layout, ids, rate, reused := replay.restore(choice, &owners)
 			if !reused {
 				var err error
 				switch mine.FacilityID {
@@ -214,13 +214,14 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 					return err
 				}
 			}
+			if !reused && (len(layout) > 0 || (mine.FacilityID == 2301 || large) && ctx.Err() == nil) {
+				// 固矿扫完独占、共采及细网格仍无落点时，记录同一施工前缀后的确定失败。
+				replay.remember(choice, layout, ids, rate, owners)
+			}
 			if len(layout) == 0 || rate <= 0 {
 				return &Error{PlanetID: req.PlanetID, Item: mine.ItemID, Code: "PLANET_MINING_SITE",
 					mineIndex: mineIndex, AvailableRatePerMinute: mine.RatePerMinute - remaining,
 					Message: fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %.3f 件/分钟", covered, remaining)}
-			}
-			if !reused {
-				replay.remember(choice, layout, ids, rate)
 			}
 			report := MiningCoverage{BuildingIndex: len(req.Objects), ItemID: mine.ItemID, FacilityID: mine.FacilityID, Position: layout[0].First, RatePerMinute: rate}
 			var coveredItems int64
@@ -230,7 +231,6 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 					report.NewCoveredItems += v.amount
 					covered++
 				} else {
-					owners = industryplan.MaxOrdinaryMinersPerVein // 从任务内缓存恢复已共享的真实矿机时，同步恢复搜索阶段。
 					if v.newMiners == 1 {
 						sharedPoints++
 					}
@@ -433,6 +433,7 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	var best []Object
 	var bestIDs []int
 	bestRate := 0.0
+	pointRate := industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
 	lateral := []float64{0, -1, 1, -2, 2, -3, 3, -4, 4}
 	radial := []float64{3, 5, 7, 9, 11, 13, 4, 6, 8, 10, 12, 2, 14, 1, 15}
 	if fine {
@@ -483,7 +484,7 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 					if len(ids) == 0 || slices.ContainsFunc(ids, func(i int) bool { return points[i].occupied || points[i].newMiners >= owners }) {
 						continue
 					}
-					rate := float64(len(ids)) * industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
+					rate := float64(len(ids)) * pointRate
 					if rate <= bestRate {
 						continue
 					}
@@ -499,7 +500,8 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 						continue
 					}
 					rate = min(rate, capacity)
-					if rate+1e-6 >= remaining {
+					// 所有可用接驳都用同规格单带。满带时已有最大速率，同速候选仍保留先到者。
+					if rate == capacity || rate+1e-6 >= remaining {
 						return layout, ids, rate, nil
 					}
 					if rate > bestRate {
@@ -611,7 +613,7 @@ func (req *Request) minerTransport(miner Object, options ProductionOptions, occu
 		return nil, 0
 	}
 	prefab, err := catalog.Geometry(miner.Building.ItemID, miner.Building.ModelIndex)
-	if err != nil || len(prefab.PortPoses) == 0 {
+	if err != nil || len(prefab.PortPoses) == 0 || req.terrainConflict([]Object{miner}, catalog) {
 		return nil, 0
 	}
 	port := 0
@@ -655,6 +657,8 @@ func (req *Request) minerTransport(miner Object, options ProductionOptions, occu
 		// 油井与大矿机的机身可能碰到八格外的塔，沿用各自已验证的接驳距离。
 		lengths = lengths[3:]
 	}
+	// 远塔沿用同一条直线的已核验前缀。塔位、偏移的末端带点及整条路线的跨区仍逐档检查。
+	route := []Object{miner, {}}
 	for _, length := range lengths {
 		if sourceOffset >= length-2 {
 			continue
@@ -664,7 +668,7 @@ func (req *Request) minerTransport(miner Object, options ProductionOptions, occu
 			continue
 		}
 		pw, err := world(towerPoint)
-		if err != nil || occupied.conflicts(pw, towerRadius) || occupied.stationConflict(pw, towerBuilding.ItemID) || minerals.conflicts(pw, groundRadius(catalog, towerBuilding)) {
+		if err != nil || occupied.conflicts(pw, towerRadius) || occupied.stationConflict(pw, towerBuilding.ItemID) || minerals.conflicts(pw, towerRadius) {
 			continue
 		}
 		if miner.Building.ItemID == 2316 {
@@ -674,25 +678,19 @@ func (req *Request) minerTransport(miner Object, options ProductionOptions, occu
 			}
 		}
 		towerIndex := miner.Building.Index + 1
-		remote := 0
-		if exporting {
-			remote = 1
+		tower := Object{Building: towerBuilding, First: towerPoint, Second: towerPoint}
+		if req.terrainConflict([]Object{tower}, catalog) {
+			continue
 		}
-		tower := stationObject(towerIndex, towerPoint, miner.Item, 1, remote, options.Setting.RequestStationWarpers)
-		tower.Building.Parameters[192+stationSlot*4] = 2
-		route := []Object{miner, tower}
+		route[1] = tower
 		valid := true
-		for col := sourceOffset; col <= length-2; col++ {
+		for col := sourceOffset + len(route) - 2; col <= length-2; col++ {
+			last := col == length-2
 			point := offset(float64(col))
 			if col == sourceOffset {
 				point = offset(portDistance/gridSize - .025)
-			} else if col == length-2 {
+			} else if last {
 				point = offset(float64(col) + .1464)
-			}
-			w, err := world(point)
-			if err != nil || occupied.conflicts(w, beltRadius) || minerals.conflicts(w, .45) {
-				valid = false
-				break
 			}
 			index := miner.Building.Index + int32(len(route))
 			belt := blueprint.Building{Index: index, ItemID: int16(2000 + level), ModelIndex: int16(34 + level), Yaw: float32(yaw),
@@ -701,15 +699,35 @@ func (req *Request) minerTransport(miner Object, options ProductionOptions, occu
 				belt.InputObjIdx = miner.Building.Index
 				belt.InputFromSlot = int8(port)
 			}
-			if col == length-2 {
+			if last {
 				belt.OutputObjIdx, belt.OutputToSlot = towerIndex, int8(stationSlot)
 				belt.Parameters = []int32{int32(miner.Item), 0}
 			}
-			route = append(route, Object{Building: belt, First: point, Second: point, Item: miner.Item, Module: "矿区接驳"})
+			obj := Object{Building: belt, First: point, Second: point, Item: miner.Item, Module: "矿区接驳"}
+			w, err := world(point)
+			if err != nil || occupied.conflicts(w, beltRadius) || minerals.conflicts(w, .45) || req.terrainConflict([]Object{obj}, catalog) {
+				if !last {
+					// 后续塔距更远，必经同一不可用的固定带点。
+					return nil, 0
+				}
+				valid = false
+				break
+			}
+			route = append(route, obj)
 		}
-		if valid && occupied.surfaceRouteConflict(route, catalog) < 0 && !req.terrainConflict(route, catalog) {
+		if !valid {
+			continue
+		}
+		if occupied.surfaceRouteConflict(route, catalog) < 0 {
+			remote := 0
+			if exporting {
+				remote = 1
+			}
+			route[1] = stationObject(towerIndex, towerPoint, miner.Item, 1, remote, options.Setting.RequestStationWarpers)
+			route[1].Building.Parameters[192+stationSlot*4] = 2
 			return route, capacity
 		}
+		route = route[:len(route)-1]
 	}
 	return nil, 0
 }

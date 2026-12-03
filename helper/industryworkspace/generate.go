@@ -95,9 +95,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	limit := 0
 	ctx, geometryBudget := planet.WithCandidateBudget(ctx, limit)
 	ctx = planet.WithTemplateCache(ctx)
-	if req.Planning.Profile != "low" && !buildcore.CandidateBudgetLimited(ctx) {
-		world.LayoutWorkers = min(4, runtime.GOMAXPROCS(0)/4)
-	}
+	configureLayoutWorkers(&world, req.Planning.Profile, buildcore.CandidateBudgetLimited(ctx), runtime.GOMAXPROCS(0))
 	remoteGroup := snapshot.FreeRemoteGroup()
 	sites := make(map[int64]Site, len(selection.Sites))
 	for _, s := range selection.Sites {
@@ -107,7 +105,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		if err := ctx.Err(); err != nil {
 			return planet.ProductionRequest{}, err
 		}
-		detail, err := snapshot.PlanetResourceDetailContext(ctx, p.PlanetID)
+		detail, err := snapshot.PlanningPlanetDetail(ctx, p.PlanetID)
 		if err != nil {
 			return planet.ProductionRequest{}, err
 		}
@@ -141,13 +139,13 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	}
 	// 矿机与接收器按实体输入记住成功及确定的缺口。调整外运目的地后仍重新计算真实货流、仓储和供电。
 	type sourceReceipt struct {
-		load planet.SourceLoadMW
+		load planet.SourceLoad
 		err  error
 	}
 	var checkedSources sync.Map
 	world.CheckSourceSites = func(ctx context.Context, p industryplan.PlanetPlan) error {
 		if len(p.Mines) == 0 && p.Photons == nil {
-			return planet.SourceLoadMW(0).CheckManufacturingPower(p, req.Options.InserterLevel)
+			return (planet.SourceLoad{}).CheckManufacturingPower(p, req.Options.InserterLevel)
 		}
 		key, err := sourceSiteKey(p)
 		if err != nil {
@@ -175,12 +173,24 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		}
 		return load.CheckManufacturingPower(p, req.Options.InserterLevel)
 	}
+	construction, _ := ctx.Value(constructionTaskKey{}).(*ConstructionTask)
 	validator := func(ctx context.Context, p industryplan.PlanetPlan) (industryplan.PlanetActual, error) {
 		input, err := planetInput(ctx, p)
 		if err != nil {
 			return industryplan.PlanetActual{}, err
 		}
-		built, err := planet.Generate(ctx, input)
+		var built planet.ProductionResult
+		var key constructionKey
+		var cacheable, reused bool
+		if construction != nil && !buildcore.CandidateBudgetLimited(ctx) {
+			key, cacheable = siteConstructionKey(selection, input)
+			if cacheable {
+				built, reused = construction.load(ctx, key)
+			}
+		}
+		if !reused {
+			built, err = planet.Generate(ctx, input)
+		}
 		if err != nil {
 			return industryplan.PlanetActual{}, sourceError(p, err)
 		}
@@ -200,6 +210,9 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			if err != nil {
 				return industryplan.PlanetActual{}, fmt.Errorf("%s的施工蓝图超过存档科技限制：%w", sites[p.PlanetID].Name, err)
 			}
+		}
+		if cacheable && !reused && industryplan.CheckSiteWitness(p, built.Actual) == nil {
+			construction.remember(ctx, key, built)
 		}
 		actual.Artifact = &verifiedConstruction{layout: built, parts: parts}
 		return actual, nil
@@ -225,7 +238,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	if report.Profile == "" {
 		report.Profile = "standard"
 	}
-	b := &Bundle{Request: req, Plan: plan, Report: report, Codes: map[int64]string{}}
+	b := &Bundle{Request: req, Plan: plan, Report: report, Codes: map[int64]string{}, TemplateMetrics: planet.TemplateCacheMetrics(ctx)}
 	manualRoutes := len(plan.Planets) > 0 && plan.Planets[0].ManualRoutes
 	for _, route := range b.Report.Routes {
 		if route.VesselLoad <= 0 {

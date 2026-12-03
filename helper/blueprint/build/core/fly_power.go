@@ -120,7 +120,7 @@ func (b *builder) flyPowerCandidateAvailable(point vector, existing []*placed) b
 				return false
 			}
 			for _, box := range boxes {
-				if box.Overlaps(other) {
+				if nativeStaticConstructionClearance(2201, box).Overlaps(other) {
 					return false
 				}
 			}

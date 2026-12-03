@@ -13,9 +13,9 @@ import (
 const coalItemID = 1006
 const thermalFacilityID = 2204
 
-// estimatedFactoryDronePower 以本星开采和制造能满足的进料及平均航程预估初排所需电源。
+// estimatedFactoryDronePower 以本星采集及产出、厂内配送和装船中转的净额预估用电。
 // 使用原版每次满载往返的耗能；直连、外运、实际塔位及充电档位由后续实物核验结算。
-func estimatedFactoryDronePower(site *location, cargo int) float64 {
+func estimatedFactoryDronePower(site *location, cargo int, exportRelay bool) float64 {
 	if cargo <= 0 || len(site.plan.Plan.Productions) == 0 {
 		return 0
 	}
@@ -29,6 +29,15 @@ func estimatedFactoryDronePower(site *location, cargo int) float64 {
 		}
 		for _, input := range row.Inputs {
 			used[input.ItemID] += input.RatePerMinute
+		}
+	}
+	if exportRelay {
+		for _, port := range site.plan.Ports {
+			// 出口货需从本地供货塔配送到派船塔。抵扣本星同货种供给，避免跨星船运或进料重复计数。
+			switch port.Kind {
+			case "export", "external-export", "storage", "delivery":
+				used[port.ItemID] += port.RatePerMinute
+			}
 		}
 	}
 	var local float64

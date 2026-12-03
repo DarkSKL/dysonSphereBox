@@ -10,10 +10,15 @@ type Request struct {
 	energySupply []quant.ItemRate
 	// preferLowPhotonPower 只在外供光子超额时优先比较耗光子更少的自动电源。
 	preferLowPhotonPower bool
-	// 原配方施工后备只运行一次，避免自动裂解方案失败后再次选择同一配方。
+	// 原炼油配方施工后备只运行一次，避免联产或裂解失败后再次选择同一配方。
 	keepOilRecipe bool
+	// 光栅石支路施工失败后，恢复仅用可燃冰联产的版本。
+	keepLatticeRecipe bool
 	// 只在本次能源迭代回收过量辅助生产后，优先继续使用已选中的可行自动电源。
 	settledAutoPower map[int64]int
+	// 仅当前候选在重复循环中记录自动燃料机组，对反复变化的星球尝试已出现过的较高台数。
+	cyclePlants     *fuelPlantCycle
+	cyclePlantFloor map[resourceSite]int
 	// 仅给实际蓝图复核的单星试排或已确认总量不足的矿种开放共享上界。
 	probeSharedMining bool
 	sharedMiningItems map[int]bool
@@ -85,6 +90,8 @@ type World struct {
 	FactoryLandShare func(context.Context, int64) (float64, bool) `json:"-"`
 	// LayoutWorkers 由线程安全的施工入口指定可并行核验的星球数；未指定的校验器继续逐星调用。
 	LayoutWorkers int `json:"-"`
+	// LayoutVerificationWorkers 仅提高初次施工批次实际派工上限，提前反馈的分支条件仍按 LayoutWorkers，采集及改善批次仍使用原工位。
+	LayoutVerificationWorkers int `json:"-"`
 	// CheckSourceSites 在多星制造前检查实档采集、接收器和该分工的供电下限。逐星缺口交给同一分工修复流程。
 	CheckSourceSites func(context.Context, PlanetPlan) error          `json:"-"`
 	RemoteRules      func(from, to, item int64) (routed, banned bool) `json:"-"`
@@ -164,6 +171,10 @@ type PlanetPlan struct {
 	CanRelocate bool `json:"-"`
 	// CenterRegionsOnly 先恢复前四档中心的完整选优，剩余纬区仍能以原分工重试。
 	CenterRegionsOnly bool `json:"-"`
+	// DeferFactoryFallback 仅由具有原分工后备的验证器打开。
+	DeferFactoryFallback bool `json:"-"`
+	// RetryFactoryTemplates 恢复同一选区原模板，停用初次限时模板。
+	RetryFactoryTemplates bool `json:"-"`
 	// SinglePlanet 标记整次分工仅在本星施工，允许单星直连组合复用同轮的另一种已验证形状。
 	SinglePlanet bool `json:"-"`
 	// BlockIDs 职责：关联稳定生产模块；使用：局部重排；边界：与 Productions 逐项对应。

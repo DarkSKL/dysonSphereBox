@@ -1,0 +1,50 @@
+package industryworkspace
+
+import (
+	"context"
+	"testing"
+
+	"DysonSphereBox/helper/blueprint/planet"
+	"DysonSphereBox/helper/industryplan"
+)
+
+func TestConstructionSessionMergedPortWitness(t *testing.T) {
+	first := industryplan.Port{Kind: "export", ItemID: 1001, PeerPlanetID: 2102, RatePerMinute: 100, StorageItems: 200}
+	second := first
+	second.RatePerMinute, second.StorageItems = 200, 300
+	required := first
+	required.RatePerMinute, required.StorageItems = 300, 500
+	plan := industryplan.PlanetPlan{Ports: []industryplan.Port{required}}
+	built := planet.ProductionResult{Actual: industryplan.PlanetActual{Ports: []industryplan.Port{first, second}}}
+	built.Blueprint = "测试编码"
+	if err := industryplan.CheckSiteWitness(plan, built.Actual); err != nil {
+		t.Fatal(err)
+	}
+	key := constructionKey{1}
+	_, task := WithConstructionTask(t.Context(), &ConstructionSession{})
+	task.remember(t.Context(), key, built)
+	task.Commit(t.Context())
+	actual, ok := task.load(t.Context(), key)
+	if !ok || industryplan.CheckSiteWitness(plan, actual.Actual) != nil {
+		t.Fatal("合法的组合端口无法重新核验")
+	}
+}
+
+func TestConstructionSessionCancelledAndBounded(t *testing.T) {
+	session := &ConstructionSession{}
+	ctx, cancel := context.WithCancel(t.Context())
+	_, task := WithConstructionTask(ctx, session)
+	key := constructionKey{255}
+	task.pending.store(key, []byte("cancelled"))
+	cancel()
+	task.Commit(ctx)
+	if got := session.committed.load(key); got != nil {
+		t.Fatal("取消订单的回执已提交")
+	}
+	for i := 0; i <= constructionSessionEntries; i++ {
+		session.committed.store(constructionKey{byte(i)}, []byte("verified"))
+	}
+	if session.committed.order.Len() != constructionSessionEntries || session.committed.load(constructionKey{}) != nil {
+		t.Fatal("数量上限没有淘汰早期条目")
+	}
+}

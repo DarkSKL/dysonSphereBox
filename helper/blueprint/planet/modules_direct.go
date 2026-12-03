@@ -150,6 +150,9 @@ func generateDirectTemplate(ctx context.Context, input ProductionRequest, materi
 	buildCtx, cancel := context.WithTimeout(search.WithControl(ctx, nil), initialTemplateWindow)
 	defer cancel()
 	template, err := generateManufacturingTemplate(buildCtx, input.Options, material, parallel, region, input.Plan.SinglePlanet && !input.Options.firstVerifiedLayout)
+	if buildCtx.Err() != nil {
+		return moduleTemplate{err: buildCtx.Err()}
+	}
 	if err == nil && !template.hasDirectRoutes(material.FlowGraph) {
 		err = fmt.Errorf("组合缺少已核验的内部传送带或边界塔口")
 	}
@@ -161,21 +164,9 @@ func generateDirectTemplate(ctx context.Context, input ProductionRequest, materi
 
 // directTemplateAhead 只在本次整星试摆中提前计算一个后续组合。主循环选到完全相同的组合且有生成机会时才使用成功结果。
 type directTemplateAhead struct {
-	ctx      context.Context
-	key      string
-	first    int
-	done     chan struct{}
-	template moduleTemplate
-}
-
-func (a *directTemplateAhead) take(key string) (moduleTemplate, bool) {
-	if a == nil || a.done == nil || key != a.key {
-		return moduleTemplate{}, false
-	}
-	<-a.done
-	template := a.template
-	a.done, a.template = nil, moduleTemplate{}
-	return template, template.err == nil
+	ctx   context.Context
+	first int
+	done  chan struct{}
 }
 
 // prepare 遇到已能直连的大工区后，让后一个候选与下一个工区的主线程计算重叠。前一组合的落位不会由预测决定。
@@ -186,7 +177,7 @@ func (a *directTemplateAhead) prepare(input ProductionRequest, direct directModu
 		}
 		select {
 		case <-a.done:
-			a.done, a.template = nil, moduleTemplate{}
+			a.done = nil
 		default:
 			return
 		}
@@ -215,17 +206,25 @@ func (a *directTemplateAhead) prepare(input ProductionRequest, direct directModu
 		if _, cached := cache.Load(key); cached {
 			continue
 		}
-		a.key, a.first, a.done = key, group[0], make(chan struct{})
+		done := make(chan struct{})
+		a.first, a.done = group[0], done
 		go func() {
-			defer close(a.done)
-			a.template = generateDirectTemplate(a.ctx, input, material, parallel, region)
+			defer close(done)
+			cachedDirectTemplate(a.ctx, cache, key, input, material, parallel, region, true)
 		}()
 		return
 	}
 }
 
+// cachedDirectTemplate 职责：让直连预取和主流程共用生成；使用：组合进入限时生成前；边界：预取失败不消耗主流程的独立机会。
+func cachedDirectTemplate(ctx context.Context, templates *sync.Map, key string, input ProductionRequest, material quant.Result, parallel int, region build.DensityLatitudeOption, speculative bool) (moduleTemplate, bool) {
+	return buildTemplateOnce(ctx, templates, templateBuildKey{key, parallel, "direct"}, key, speculative, func() moduleTemplate {
+		return generateDirectTemplate(ctx, input, material, parallel, region)
+	})
+}
+
 // placeDirectModules 用与独立块相同的塔生成器和球面投影核验组合；一次机会限时，组合不可用不消耗任何落点、产能或端口。
-func placeDirectModules(ctx context.Context, req Request, input ProductionRequest, group []int, parallel int, region build.DensityLatitudeOption, occupied obstacleIndex, catalog *placement.Catalog, templates *sync.Map, cursors map[string]*moduleSiteCursor, misses *atomic.Int32, ahead *directTemplateAhead) ([]Object, moduleTemplate, error) {
+func placeDirectModules(ctx context.Context, req Request, input ProductionRequest, group []int, parallel int, region build.DensityLatitudeOption, occupied obstacleIndex, catalog *placement.Catalog, templates *sync.Map, cursors map[string]*moduleSiteCursor, misses *atomic.Int32) ([]Object, moduleTemplate, error) {
 	material, key, err := directTemplateInput(ctx, input, group, parallel, region)
 	if err != nil || key == "" {
 		return nil, moduleTemplate{}, err
@@ -233,21 +232,19 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 	var template moduleTemplate
 	cached, ok := templates.Load(key)
 	if ok {
+		noteTemplateHit(ctx)
 		template = cached.(moduleTemplate)
 	} else {
 		// 大厂的高流量组合及双工序后备均未成功时，先把时间留给独立块和其它纬带。
 		if misses != nil && misses.Load() >= 2 {
 			return nil, moduleTemplate{}, nil
 		}
-		var prepared bool
-		template, prepared = ahead.take(key)
-		if !prepared {
-			template = generateDirectTemplate(ctx, input, material, parallel, region)
-		}
+		var started bool
+		template, started = cachedDirectTemplate(ctx, templates, key, input, material, parallel, region, false)
+		ok = !started
 		if ctx.Err() != nil {
 			return nil, moduleTemplate{}, ctx.Err()
 		}
-		templates.Store(key, template)
 	}
 	if template.err != nil {
 		if !ok && misses != nil {

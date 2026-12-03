@@ -38,6 +38,10 @@ func TestFuelCapacityFeedbackUsesPlacedGenerators(t *testing.T) {
 	if !errors.As(err, &feedback) || feedback.AvailableMW == nil || *feedback.AvailableMW != 72 || feedback.RequiredMW != 100 {
 		t.Fatalf("未回传真实单台容量：%v，%+v", err, feedback)
 	}
+	var shortage *industryplan.PowerSiteError
+	if !errors.As(err, &shortage) || shortage.FacilityID != 2210 || shortage.Placed != 1 {
+		t.Fatalf("自动供电未取得实际落位的设备数量：%v，%+v", err, shortage)
+	}
 	var detail *Error
 	if !errors.As(err, &detail) || detail.Code != "PLANET_POWER" || actual.Power != nil || len(actual.Ports) != 0 {
 		t.Fatalf("部分供电被当作成功或丢失原错误：%v，%+v", err, actual)

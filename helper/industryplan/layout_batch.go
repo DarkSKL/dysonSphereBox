@@ -24,18 +24,35 @@ type siteLayoutCheck struct {
 
 // checkLayoutBatch 职责：按优先顺序派发独立施工合同，工位空出即接下一颗星。
 // 使用：核验一个固定分工。边界：并行工位可收齐能分别修正的缺电或矿源缺口；空间失败停止派新工，低算力入口保留逐星反馈。
+type stopAfterFirstImprovementFailure struct{}
+
 func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
+	firstOnly, _ := ctx.Value(stopAfterFirstImprovementFailure{}).(bool)
+	firstBad := len(jobs)
+	var pending map[int]context.CancelFunc
+	var discarded []bool
+	if firstOnly {
+		pending = make(map[int]context.CancelFunc, limit)
+		discarded = make([]bool, len(jobs))
+	}
 	var mu sync.Mutex
 	next, stopped := 0, false
 	work := func() {
 		for {
 			mu.Lock()
-			if next == len(jobs) || stopped || ctx.Err() != nil {
+			if next >= firstBad || stopped || ctx.Err() != nil {
 				mu.Unlock()
 				return
 			}
-			job := &jobs[next]
+			index := next
+			job := &jobs[index]
 			next++
+			jobCtx := ctx
+			var cancel context.CancelFunc
+			if firstOnly && !job.reused {
+				jobCtx, cancel = context.WithCancel(ctx)
+				pending[index] = cancel
+			}
 			id := job.input.PlanetID
 			p.PlanetID = id
 			progress(p)
@@ -44,7 +61,7 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 			reported := 0
 			if !job.reused {
 				timer := search.ActiveTimer(ctx)
-				workCtx := context.WithValue(ctx, placedMachinesKey{}, func(count int) {
+				workCtx := context.WithValue(jobCtx, placedMachinesKey{}, func(count int) {
 					mu.Lock()
 					defer mu.Unlock()
 					reported += count
@@ -60,8 +77,20 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 			}
 
 			mu.Lock()
+			if cancel != nil {
+				delete(pending, index)
+				discarded[index] = jobCtx.Err() != nil && ctx.Err() == nil && job.err != nil
+				cancel()
+			}
 			if job.err != nil {
-				if limit <= 1 || !independentSiteShortfall(job.err) {
+				if firstOnly && !discarded[index] && index < firstBad {
+					firstBad = index
+					for running, stop := range pending {
+						if running > firstBad {
+							stop()
+						}
+					}
+				} else if !firstOnly && (limit <= 1 || !independentSiteShortfall(job.err)) {
 					stopped = true
 				}
 			} else {
@@ -84,7 +113,16 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 	}
 	work()
 	workers.Wait()
-	return jobs[:next]
+	if !firstOnly {
+		return jobs[:next]
+	}
+	kept := jobs[:0]
+	for i := 0; i < next; i++ {
+		if !discarded[i] {
+			kept = append(kept, jobs[i])
+		}
+	}
+	return kept
 }
 
 // siteFailure 保存一颗星的实际施工反馈。

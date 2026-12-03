@@ -27,8 +27,10 @@ type stationObstacle struct {
 
 // obstacleIndex 职责：按世界空间 16 米体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
 type obstacleIndex struct {
-	volume, surface map[[3]int][]obstacleBox
-	stations        map[[3]int][]stationObstacle
+	elevatedFurnaces map[[3]int][]furnaceBeltBounds
+	volume, surface  map[[3]int][]obstacleBox
+	stations         map[[3]int][]stationObstacle
+	enemyBoxes       map[[3]int][]*placement.Box
 }
 
 // obstacleCell 职责：换算坐标所属体素；使用：空间哈希；边界：负坐标向下取整。
@@ -45,6 +47,10 @@ func newObstacleIndex(obstacles []Obstacle) obstacleIndex {
 
 // add 职责：将新占用登记到当前体素索引；使用：递增电网搜索；边界：存档坏数据由装配入口统一拒绝。
 func (idx *obstacleIndex) add(o Obstacle) {
+	if o.enemyBox != nil {
+		idx.addEnemyBox(o.enemyBox)
+		return
+	}
 	center, err := world(o.Position)
 	if err != nil || o.Radius <= 0 || o.Radius > 100 {
 		return
@@ -77,7 +83,7 @@ func (idx *obstacleIndex) add(o Obstacle) {
 
 // conflicts 职责：查询候选与存量的包围球冲突；使用：建筑和地基格；边界：高度参与计算。
 func (idx obstacleIndex) conflicts(p geometry.WorldPoint, radius float64) bool {
-	return overlapsObstacle(idx.volume, p, radius) || idx.surfaceConflict(p, radius)
+	return overlapsObstacle(idx.volume, p, radius) || idx.surfaceConflict(p, radius) || idx.enemySpanConflict(p, p, radius)
 }
 
 // stationConflict 按原版单精度核对塔和大型采矿机的独立站距。只对同次施工的设备双向核对。
@@ -136,7 +142,12 @@ func (idx obstacleIndex) surfaceSpanConflict(a, b Position, radius float64) bool
 
 // surfaceRouteConflict 职责：找到中间跨进基地的分拣器或带路；使用：候选与最终几何共用；边界：没有区域或模块外带口时忽略。
 func (idx obstacleIndex) surfaceRouteConflict(objects []Object, catalog *placement.Catalog) int {
-	if len(idx.surface) == 0 {
+	return idx.surfaceRouteConflictWithRadii(objects, catalog, nil)
+}
+
+// surfaceRouteConflictWithRadii 复用已通过端点核验的原型半径，当前敌盒及地表路线照常重验。
+func (idx obstacleIndex) surfaceRouteConflictWithRadii(objects []Object, catalog *placement.Catalog, radii []float64) int {
+	if len(idx.surface) == 0 && len(idx.enemyBoxes) == 0 {
 		return -1
 	}
 	belts := make(map[int32]Position)
@@ -147,12 +158,17 @@ func (idx obstacleIndex) surfaceRouteConflict(objects []Object, catalog *placeme
 	}
 	for i, obj := range objects {
 		b := obj.Building
-		radius := groundRadius(catalog, b)
-		if idx.surfaceSpanConflict(obj.First, obj.Second, radius) {
+		var radius float64
+		if radii != nil {
+			radius = radii[i]
+		} else {
+			radius = groundRadius(catalog, b)
+		}
+		if idx.routeSpanConflict(obj.First, obj.Second, radius) {
 			return i
 		}
 		if b.ItemID >= 2001 && b.ItemID <= 2003 && b.OutputObjIdx >= 0 {
-			if target, ok := belts[b.OutputObjIdx]; ok && idx.surfaceSpanConflict(obj.First, target, radius) {
+			if target, ok := belts[b.OutputObjIdx]; ok && idx.routeSpanConflict(obj.First, target, radius) {
 				return i
 			}
 		}
@@ -223,6 +239,9 @@ type placementIndices struct {
 // indexPlacement 为不可变的障碍、矿点各建立一次索引。存量半径和端点在建索引前检查。
 func indexPlacement(req Request) (*placementIndices, error) {
 	for _, obstacle := range req.Obstacles {
+		if obstacle.enemyBox != nil && obstacle.enemyBox.Valid() {
+			continue
+		}
 		if !validPosition(obstacle.Position) || !(obstacle.Radius > 0 && obstacle.Radius <= 100) {
 			return nil, &Error{PlanetID: req.PlanetID, Code: "PLANET_OBSTACLE", Message: "存量建筑位置或占用半径无效"}
 		}
@@ -285,7 +304,7 @@ func validatePlacement(ctx context.Context, req Request, records []blueprint.Bui
 			if index.surfaceConflict(p, ground) {
 				return relayError(obj)
 			}
-			if overlapsObstacle(index.volume, p, ground) || index.stationConflict(p, records[i].ItemID) {
+			if overlapsObstacle(index.volume, p, ground) || index.enemySpanConflict(p, p, ground) || index.stationConflict(p, records[i].ItemID) {
 				return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_OCCUPIED", Message: fmt.Sprintf("建筑 %d 与存量或预建造占用冲突", obj.Building.Index)}
 			}
 			item := records[i].ItemID
@@ -348,6 +367,9 @@ func (req *Request) terrainConflict(objects []Object, catalog *placement.Catalog
 			if !surfacePoints(obj.First, float64(obj.Building.Yaw), 0, pads, req.groundPad) {
 				return true
 			}
+		}
+		if req.groundPad != nil && (req.Foundation == "" || req.Foundation == "none") && !nativeFactoryPadsFit(obj, req.groundPad) {
+			return true
 		}
 		if wet == nil {
 			continue
