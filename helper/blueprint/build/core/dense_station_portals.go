@@ -36,8 +36,16 @@ func (b *builder) prepareDenseStationPortalIndex(ctx context.Context, env *trans
 	}
 	for _, tower := range towers {
 		for _, slot := range tower.reserved {
-			for _, point := range append(denseStationInner(tower.tower.a, slot), denseStationOuter(tower.tower.a, slot)) {
+			outer := denseStationOuter(tower.tower.a, slot)
+			for _, point := range append(denseStationInner(tower.tower.a, slot), outer) {
 				makePending(point)
+			}
+			if b.policy != nil && b.policy.density == densityStandard {
+				// 保护余料口整段出塔和第一格的抬升空间，避免已提交普通路线围死固定源点。
+				direction := b.stationLeftoverApproach(slot)
+				stem := vector{x: outer.x + direction.x, y: outer.y + direction.y}
+				env.reserveTransportSpan(outer, stem, tower.tower)
+				env.reserveTransportSpan(stem, vector{x: stem.x, y: stem.y, z: 1}, tower.tower)
 			}
 		}
 	}

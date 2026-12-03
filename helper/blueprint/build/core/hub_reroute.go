@@ -1,6 +1,7 @@
 package build
 
 // 文件职责：已落位后缩短无外接点的自由带，保留全部物料接口以及优先、回流和过滤实物。
+// 使用：初次寻路成功后核对可替换的独占带段；边界：保持工程净空与真实端点，未找到更短的合法走线时保留原带。
 
 import (
 	"context"
@@ -217,7 +218,8 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	trial := *b
 	trial.all = keep
 	index, err := trial.newDenseRoutePortIndex(ctx)
-	if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); err == nil && street != nil && street.interleave && !index.strictBelts {
+	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
+	if err == nil && street != nil && street.interleave && !index.strictBelts {
 		// 只为新改接段建立严净空视图，原双层线路和货物采样规则继续沿用超密模式。
 		index.strictBelts = true
 		for _, p := range keep {
@@ -234,17 +236,23 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	local.densePorts = index
 	index.boundary = env.densePorts.boundary
 	index.integerEdges = nil
-	full, oldLength := hubFreeAlternatives(&local, head, tail, previous, next, len(nodes), run.length)
-	if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
-		points := make([]vector, 0, len(nodes)-1)
-		for _, node := range nodes[1:] {
-			points = append(points, node.a)
-		}
-		short, gain := local.tightenNeighborhoodRoute(ctx, points, head, tail)
-		if gain > 0 && (len(full) == 0 || len(short)+1 < len(full) ||
-			len(short)+1 == len(full) && run.length-gain < oldLength) {
-			full = append([]vector{head.a}, short...)
-			oldLength = run.length-gain
+	var full []vector
+	var length float64
+	if b.policy.usesOrthogonalStationRoutes() {
+		full, length = local.hubOrthogonalAlternatives(head, tail, previous, next, len(nodes), run.length)
+	} else {
+		full, length = hubFreeAlternatives(&local, head, tail, previous, next, len(nodes), run.length)
+		if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
+			points := make([]vector, 0, len(nodes)-1)
+			for _, node := range nodes[1:] {
+				points = append(points, node.a)
+			}
+			short, gain := local.tightenNeighborhoodRoute(ctx, points, head, tail)
+			if gain > 0 && (len(full) == 0 || len(short)+1 < len(full) ||
+				len(short)+1 == len(full) && run.length-gain < length) {
+				full = append([]vector{head.a}, short...)
+				length = run.length - gain
+			}
 		}
 	}
 	if len(full) == 0 || ctx.Err() != nil {
@@ -263,7 +271,7 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	connect(last, tail)
 	path := append(slices.Clone(run.route.path[:offset+1]), inserted...)
 	run.route.path = append(path, run.route.path[offset+len(nodes)-1:]...)
-	return len(nodes) - len(full), run.length - oldLength
+	return len(nodes) - len(full), run.length - length
 }
 
 // hubFreeAlternatives 保持首末原朝向及坡度，比较直达、正交绕行和若干平滑过渡高度。

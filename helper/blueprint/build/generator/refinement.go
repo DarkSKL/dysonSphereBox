@@ -1,6 +1,6 @@
 package generator
 
-// 文件职责：显式枚举塔口精修参数，复用同一装配、几何和校验链。
+// 文件职责：显式枚举物流塔的摆放和端口精修参数，复用同一装配、几何和校验链。
 // 使用：includeCurrent保留完整已验证基线；边界：工具只生产规格或单个装配图，候选选择和预算由引擎维护。
 import (
 	core "DysonSphereBox/helper/blueprint/build/core"
@@ -26,14 +26,20 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	if _, err = workflow.Read(s, t.keys.verified); err != nil {
+	verified, err := workflow.Read(s, t.keys.verified)
+	if err != nil {
 		return err
 	}
 	if choice.Family != "station" {
 		return fmt.Errorf("station refinement requires station winner")
 	}
 	specs := []core.StationCandidateSpec{}
-	if args.Enabled && choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
+	if !args.Enabled {
+		return workflow.Stage(s, t.keys.refinement, specs)
+	}
+	specs = append(specs, verified.StationFrameRefinements(choice.Station)...)
+	specs = append(specs, verified.StationIndependentSupplyRefinements(choice.Station)...)
+	if choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
 		spec, err := core.RefineStationCandidate(choice.Station)
 		if err != nil {
 			return domainFailure(ctx, s, err)

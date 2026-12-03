@@ -45,12 +45,17 @@ func finalMaterialReaches(graph map[*placed][]finalMaterialEdge, from, to *place
 	if from == nil || to == nil {
 		return false
 	}
+	return visitFinalMaterial(graph, from, item, func(node *placed) bool { return node == to })
+}
+
+// visitFinalMaterial 职责：遍历真实物料带与允许的过滤边；使用：单目标和同源多目标检查；边界：已访问节点只处理一次。
+func visitFinalMaterial(graph map[*placed][]finalMaterialEdge, from *placed, item int, done func(*placed) bool) bool {
 	queue := []*placed{from}
 	seen := map[*placed]bool{from: true}
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
-		if current == to {
+		if done(current) {
 			return true
 		}
 		for _, edge := range graph[current] {
@@ -169,8 +174,36 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 	return nil
 }
 
+// finalCoaterBelts 职责：按局部坐标格索引真实带；使用：同一实体视图的逐行供剂证明；边界：坐标仅用于寻找实体，匹配仍按原始容差判定。
+type finalCoaterBelts map[[3]int][]*placed
+
+// indexFinalCoaterBelts 职责：为本次扫描收集供剂槽候选；使用：普通与密铺喷涂；边界：保留同坐标的所有实体以检出歧义。
+func indexFinalCoaterBelts(entities []*placed) finalCoaterBelts {
+	index := make(finalCoaterBelts)
+	for _, entity := range entities {
+		if surfaceIsBelt(entity.record.ItemID) {
+			point := entity.a
+			key := [3]int{int(math.Floor(point.x)), int(math.Floor(point.y)), int(math.Floor(point.z))}
+			index[key] = append(index[key], entity)
+		}
+	}
+	return index
+}
+
 // validateFinalLineCoaters 职责：证明每个实际喷涂机的供剂槽均从本行已登记入口可达；使用：喷涂顺序之外的补充核验；边界：一台有供剂不能代表整行所有喷涂机均可用。
 func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]finalMaterialEdge) error {
+	if len(l.coaters) == 0 {
+		return nil
+	}
+	alive := make(map[*placed]bool, len(entities))
+	for _, entity := range entities {
+		alive[entity] = true
+	}
+	return validateIndexedFinalLineCoaters(l, alive, indexFinalCoaterBelts(entities), graph)
+}
+
+// validateIndexedFinalLineCoaters 职责：按共享索引核对本行全部真实供剂槽；使用：批量喷涂核验；边界：必须持有当前实体视图的存活表和坐标索引。
+func validateIndexedFinalLineCoaters(l *line, alive map[*placed]bool, belts finalCoaterBelts, graph map[*placed][]finalMaterialEdge) error {
 	if len(l.coaters) == 0 {
 		return nil
 	}
@@ -178,30 +211,44 @@ func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]f
 	if item == 0 || l.coaterInput == nil {
 		return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "最终喷涂机缺少真实供剂入口"}
 	}
+	unreachable := &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "存在无法从实际入口取得增产剂的喷涂机"}
+	targets := make(map[*placed]bool, len(l.coaters))
 	for _, coater := range l.coaters {
 		angle := (float64(coater.record.Yaw) - 90) * math.Pi / 180
-		// 原生球面单元只对经向坐标做统一缩放，供剂槽必须使用同一尺度查找真实带节点。
+		// 原生球面单元只对经向坐标做统一缩放，供剂槽使用同一尺度。
 		scale := coater.nativeUnitScale
 		if scale <= 0 {
 			scale = 1
 		}
 		point := vector{coater.a.x - math.Cos(angle)*scale, coater.a.y + math.Sin(angle), coater.a.z + 1}
 		var host *placed
-		alive := false
-		for _, entity := range entities {
-			if entity == coater {
-				alive = true
-			}
-			if surfaceIsBelt(entity.record.ItemID) && flySamePoint(entity.a, point) {
-				if host != nil {
-					return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
+		const tolerance = 1e-6
+		for x := int(math.Floor(point.x - tolerance)); x <= int(math.Floor(point.x+tolerance)); x++ {
+			for y := int(math.Floor(point.y - tolerance)); y <= int(math.Floor(point.y+tolerance)); y++ {
+				for z := int(math.Floor(point.z - tolerance)); z <= int(math.Floor(point.z+tolerance)); z++ {
+					for _, entity := range belts[[3]int{x, y, z}] {
+						if !flySamePoint(entity.a, point) {
+							continue
+						}
+						if host != nil {
+							return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
+						}
+						host = entity
+					}
 				}
-				host = entity
 			}
 		}
-		if !alive || host == nil || !finalMaterialReaches(graph, l.coaterInput, host, item) {
-			return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "存在无法从实际入口取得增产剂的喷涂机"}
+		if !alive[coater] || host == nil {
+			return unreachable
 		}
+		targets[host] = true
+	}
+	// 同一行只从供剂入口遍历一次，直到证明全部宿主；过滤条件沿用其它物料路径的规则。
+	if !visitFinalMaterial(graph, l.coaterInput, item, func(node *placed) bool {
+		delete(targets, node)
+		return len(targets) == 0
+	}) {
+		return unreachable
 	}
 	return nil
 }

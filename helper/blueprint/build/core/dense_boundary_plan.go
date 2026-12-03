@@ -36,6 +36,17 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	if b.polarFrame != nil {
 		bottom, top = max(0, bottom), min(float64(b.polarFrame.height-1), top)
 	}
+	left := positions[0].x
+	for _, p := range positions {
+		left = min(left, p.x)
+	}
+	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
+	handoff := math.Floor(low.x) - 4
+	left = min(left, handoff-3)
+	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
+	if b.polarFrame != nil {
+		bottom, top = mode1NativeBoundaryRows(b.polarFrame, left, bottom, top)
+	}
 	if top < bottom {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "生产实体范围内没有独立的输入输出槽"}
 	}
@@ -48,14 +59,6 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	if len(groups) > rows || len(positions) > denseBoundaryLevels*rows-len(groups) {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: fmt.Sprintf("当前工厂高度最多容纳%d条独立原料带（三层），实际需要%d条；请提高带等级或使用物流设施", max(0, denseBoundaryLevels*rows-len(groups)), len(positions))}
 	}
-	left := positions[0].x
-	for _, p := range positions {
-		left = min(left, p.x)
-	}
-	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
-	handoff := math.Floor(low.x) - 4
-	left = min(left, handoff-3)
-	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
 	reserved := make(map[int]bool)
 	outputRows := make(map[int]bool)
 	for _, group := range groups {
@@ -122,6 +125,30 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	}
 	b.denseBoundary = plan
 	return result, nil
+}
+
+// mode1NativeBoundaryRows 职责：去掉极点收缩后无法放置相邻带头的端行；使用：直连固定短带的槽位分配。
+// 边界：用和实际边界索引一致的带段净距筛选，布局仍须检查完整静态盒、跨层带段和最终球面规则。
+func mode1NativeBoundaryRows(frame *densePolarFrame, x, bottom, top float64) (float64, float64) {
+	// 原料固定短带至少有三个连续带段，第一段与第三段没有公共端点。
+	// 在逐槽配对之前，用同一米制中心和带段净距筛除这些端行。
+	const clearance = 2 * ordinaryBeltRadius
+	index := &denseRoutePortIndex{polarFrame: frame}
+	fits := func(y float64) bool {
+		a := vector{x: x, y: y}
+		c := vector{x: x + 1, y: y}
+		first, second := index.world(a), index.world(c)
+		delta := first.Sub(second)
+		// 同纬线相邻两段的最近端点相隔一格。比较等价的地面中间带段米制长度。
+		return delta.Dot(delta) >= clearance*clearance-1e-6
+	}
+	for bottom <= top && !fits(bottom) {
+		bottom++
+	}
+	for top >= bottom && !fits(top) {
+		top--
+	}
+	return bottom, top
 }
 
 // compactDenseGroundBoundary 职责：为可在地面接入的接口去掉大型分层接入预留；使用：联合槽位已确定、端口尚未创建；边界：先按真实静态盒及节点核验所有新短带和交付尾带，不可行时保持原三层方案。

@@ -7,6 +7,8 @@ import "context"
 // transportCandidateRouteCount 职责：按明确带/臂档位与固定跨度统计实际供需路线数；使用：大厂排序探针。
 // 边界：独立规范设置及物流摘要与同一档位一致，七端口和双排仍走原规划；错误仅表示无法估计，不删除候选。
 func transportCandidateRouteCount(ctx context.Context, input *PreparedInput, spec TransportCandidateSpec, span float64) (int, error) {
+	// 探针继承已核验生产事实，与正式候选使用相同的只读份额缓存键。
+	ctx = context.WithValue(ctx, transportRowSourceKey{}, input)
 	probe, err := input.newAssembly(ctx, nil)
 	if err != nil {
 		return 0, err

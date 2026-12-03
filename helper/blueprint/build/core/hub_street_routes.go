@@ -1,12 +1,13 @@
 package build
 
-import (
-	"math"
-)
+// 文件职责：尝试连接生产街道的真实物料端口。
+// 使用：常规寻路前试排独占轨；边界：所有试排仍使用真实带长、端口与占位约束。
 
-// tryHubStreetRail tests short continuous connections at their true port
-// tangents. Low bridges recover a crossing without moving existing arms.
-func (env *transportEnvironment) tryHubStreetRail(route *transportRoute) []vector {
+import "math"
+
+// tryHubStreetRail 职责：沿实物带口切向尝试独占轨和低架跨越。
+// 使用：街道的早期直连试排；边界：超密度塔的跨排轨使用横纵腿，近端短接允许斜向，试排失败交回常规寻路。
+func (env *transportEnvironment) tryHubStreetRail(route *transportRoute, orthogonal bool) []vector {
 	source, target := route.transportSource(), route.end
 	if env.densePorts == nil || source == nil || target == nil || source.output != nil ||
 		source.a.z != 0 || target.a.z != 0 {
@@ -32,19 +33,29 @@ func (env *transportEnvironment) tryHubStreetRail(route *transportRoute) []vecto
 		a := vector{x: start.x + from.x*stem, y: start.y + from.y*stem}
 		c := vector{x: end.x + into.x*stem, y: end.y + into.y*stem}
 		dx, dy := c.x-a.x, c.y-a.y
+		var ways [][]vector
+		if orthogonal && reach > 3 {
+			ways = env.hubOrthogonalWays(a, c)
+		}
 		for _, height := range []float64{0, 1, 2, 3} {
-			near, far := a, c
-			if height > 0 {
+			var middle [][]vector
+			switch {
+			case len(ways) > 0:
+				for _, way := range ways {
+					if shape := hubOrthogonalElevation(way, height); len(shape) > 0 {
+						middle = append(middle, shape)
+					}
+				}
+			case height > 0:
 				length := math.Hypot(dx, dy)
 				if length < 2.5*height {
 					continue
 				}
 				fraction := 1.15 * height / length
-				near, far = vector{a.x + dx*fraction, a.y + dy*fraction, height}, vector{c.x - dx*fraction, c.y - dy*fraction, height}
-			}
-			middle := [][]vector{{near, far}}
-			if height == 0 {
-				middle = append(middle, []vector{a, {a.x, c.y, 0}, c}, []vector{a, {c.x, a.y, 0}, c})
+				near, far := vector{a.x + dx*fraction, a.y + dy*fraction, height}, vector{c.x - dx*fraction, c.y - dy*fraction, height}
+				middle = [][]vector{{near, far}}
+			default:
+				middle = [][]vector{{a, c}, {a, {a.x, c.y, 0}, c}, {a, {c.x, a.y, 0}, c}}
 			}
 			for _, way := range middle {
 				points := []vector{start}

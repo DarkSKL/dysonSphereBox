@@ -12,6 +12,9 @@ import (
 	"sort"
 )
 
+// denseLatitudeEdgeTolerance 职责：保存边缘位置与真实布局包络之间允许的格数；使用：原生候选锚点和最终验收；边界：不扩大允许的纬带范围。
+const denseLatitudeEdgeTolerance = 4
+
 // compareDenseLatitudeEdge 职责：第3档选边缘时优先比较实际可建包络距边界的格数；使用：已通过完整规则的直连候选择优；边界：不让更小面积覆盖用户的放置位置选择。
 func compareDenseLatitudeEdge(layout *SurfaceLayout, a, b *SurfacePlan) int {
 	if layout == nil || a == nil || b == nil {
@@ -241,9 +244,9 @@ func validateDensityLatitudePlan(layout *SurfaceLayout, plan *SurfacePlan) error
 		first, last := plan.AnchorLatitudeGrid, plan.AnchorLatitudeGrid+plan.LayoutHeight-1
 		valid := math.Abs(float64(first+last-south-north)/2) <= 5
 		if selection.position == "south" {
-			valid = first >= south && first-south <= 4
+			valid = first >= south && first-south <= denseLatitudeEdgeTolerance
 		} else if selection.position == "north" {
-			valid = last <= north && north-last <= 4
+			valid = last <= north && north-last <= denseLatitudeEdgeTolerance
 		}
 		valid = denseOffsetWindowPlanValid(layout, selection, first, last, valid)
 		if !valid {

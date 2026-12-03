@@ -364,7 +364,7 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 		}
 	}()
 	reportProgress(ctx, "validation", ruleProgressMessage(kind), 0, 0)
-	if err = checkFinalGeometry(ctx, g); err != nil {
+	if err = checkGeometryInputs(ctx, g); err != nil {
 		return RuleProof{}, err
 	}
 	if !validRuleKind(kind) {
@@ -407,7 +407,7 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if err := env.checkUnchanged(); err != nil {
 		return RuleProof{}, err
 	}
-	// 输入已在入口核对，规则只操作独占复制视图且上面已核对该视图内容；无需第三次序列化同一冻结输入。
+	// 刚执行的独占视图已与定稿时的摘要匹配，既核对了输入，也核对了规则执行后的内容。
 	if err := ctx.Err(); err != nil {
 		return RuleProof{}, err
 	}

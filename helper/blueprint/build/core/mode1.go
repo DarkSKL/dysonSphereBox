@@ -74,6 +74,11 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	if req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
 		return b.completeConnectedPower(ctx)
 	}
+	if edge, _ := ctx.Value(stationEdgePowerKey{}).(bool); edge {
+		if err := b.anchorStationEdgePower(ctx, req.SurfaceLayout); err != nil {
+			return err
+		}
+	}
 	if err := b.completeConnectedSurfacePower(ctx, req); err != nil {
 		return err
 	}
@@ -642,6 +647,14 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 				buffer.entities = append([]*placed(nil), b.all[groupBegin:]...)
 			}
 			continue
+		}
+		// 星际塔双排的地面原料回弯横过中央出货轨。先越过回弯，再在地面放置过滤支路。
+		if b.policy != nil && b.policy.mode == 4 && row.line.densePaired && trunk == row.line.output[0] {
+			b.extendDensePairFilteredOutlet(row.line)
+			group.belts = row.line.output
+			trunk = group.belts[0]
+			shared = append([]*placed(nil), group.belts...)
+			cursor = math.Min(cursor, trunk.a.x-1)
 		}
 		if !recycled && row.terminalTrunk == nil && b.usesDensePairedOutputs(row) {
 			var err error

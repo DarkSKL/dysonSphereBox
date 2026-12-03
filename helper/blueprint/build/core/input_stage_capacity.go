@@ -25,10 +25,7 @@ func ValidateInputProductionCapacity(ctx context.Context, production *Production
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := validateProductionCapacity(p, dataset); err != nil {
-			return nil, inputStageCause(ctx, err)
-		}
-		recipe, err := datasetRecipeForProduction(dataset, p)
+		recipe, err := validateProductionPorts(p, dataset)
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
@@ -73,10 +70,8 @@ func PlanMinimumInputTransport(ctx context.Context, production *ProductionInputF
 			return nil, inputStageCause(ctx, err)
 		}
 	}
-	request, err := cloneInputRequest(production.request)
-	if err != nil {
-		return nil, inputStageCause(ctx, err)
-	}
+	// 来源已封闭，后续阶段只读共享生产事实；这里只变更按值复制的设置。
+	request := production.request
 	request.Setting = setting
 	identity, err := makeInputStageIdentity(ctx, "minimum-transport-plan", inputRequestIdentity(request), production.fingerprint, capacity.fingerprint)
 	if err != nil {
@@ -108,6 +103,7 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 	if err := inputBoundaryCapacity(plan.request, plan.request.Setting); err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
+	allowParallelPorts := mallStarterEligible(plan.request, plan.policy)
 	observations := make([]transportCapacityObservation, 0, len(plan.request.Plan.Productions))
 	for _, p := range plan.request.Plan.Productions {
 		if err := ctx.Err(); err != nil {
@@ -120,7 +116,7 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 		deferred := false
 		if err := validateMachineInserterCapacity(p, recipe, plan.request.Setting); err != nil {
 			_, capacity := transportUpgradeNeeds(err)
-			if !capacity || !mallStarterEligible(plan.request, plan.policy) || !mallStarterSlotBound(p, recipe, plan.request.Setting.InserterLv) {
+			if !capacity || !allowParallelPorts || !mallStarterSlotBound(p, recipe, plan.request.Setting.InserterLv) {
 				return nil, inputStageCause(ctx, err)
 			}
 			deferred = true
@@ -129,7 +125,7 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
-		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: append([]int(nil), counts...), RequiresParallelPorts: deferred})
+		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: counts, RequiresParallelPorts: deferred})
 	}
 	stationBanks := planStationBankInputs(plan.request, plan.dataset)
 	var facts any = observations

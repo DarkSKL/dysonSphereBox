@@ -136,7 +136,7 @@ func (b *builder) validateFinalMonitorIntegrity(ctx context.Context, req Request
 		}
 	}
 	if req.Mode == 1 || b.directBoundaryUnits != nil {
-		routes := b.uniqueMaterialBoundaryRoutes(b.denseBoundaryMonitorRoutes())
+		routes := b.denseBoundaryMonitorRoutes()
 		for _, route := range routes {
 			if route != nil {
 				mark(route.path, route.edge.ItemID)

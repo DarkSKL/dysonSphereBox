@@ -146,6 +146,7 @@ func (e *ruleEnvironment) checkSprayChannels() error {
 		alive[entity] = true
 	}
 	graph := finalMachineMaterialGraph(b.all)
+	belts := indexFinalCoaterBelts(b.all)
 	b.appendProductionBufferEdges(graph)
 	filter := func(rows [][]*placed) [][]*placed {
 		out := make([][]*placed, len(rows))
@@ -178,7 +179,7 @@ func (e *ruleEnvironment) checkSprayChannels() error {
 				return err
 			}
 		}
-		if err := validateFinalLineCoaters(&view, b.all, graph); err != nil {
+		if err := validateIndexedFinalLineCoaters(&view, alive, belts, graph); err != nil {
 			return err
 		}
 	}

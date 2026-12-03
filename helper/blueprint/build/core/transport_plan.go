@@ -293,22 +293,21 @@ func validateProductionCapacity(p quant.Production, dataset *quant.Dataset) erro
 	if err := quant.VerifyProductionCapacity(dataset, p); err != nil {
 		return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: err.Error()}
 	}
-	ri, ok := dataset.RecipeByID[p.RecipeID]
-	if !ok || p.MachineCount <= 0 {
-		return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("产线配方 %d 或机器数量无效", p.RecipeID)}
+	_, err := validateProductionPorts(p, dataset)
+	return err
+}
+
+// validateProductionPorts 职责：核对整数台数和有效物料端点；使用：能力重算通过后的同版本生产事实；边界：直接调用者须先独立核对原型配置。
+func validateProductionPorts(p quant.Production, dataset *quant.Dataset) (quant.Recipe, error) {
+	if _, ok := dataset.RecipeByID[p.RecipeID]; !ok || p.MachineCount <= 0 {
+		return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("产线配方 %d 或机器数量无效", p.RecipeID)}
 	}
-	denom := p.ExactMachineCount
-	if denom <= 0 {
-		denom = float64(p.MachineCount)
+	if float64(p.MachineCount)+1e-8 < p.ExactMachineCount {
+		return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_MACHINE_CAPACITY", Message: fmt.Sprintf("配方 %d 取整机器 %d 少于精确需求 %.6f，拒绝欠能力蓝图", p.RecipeID, p.MachineCount, p.ExactMachineCount)}
 	}
-	if float64(p.MachineCount)+1e-8 < denom {
-		return &blueprint.Error{Code: "GEN_E_MACHINE_CAPACITY", Message: fmt.Sprintf("配方 %d 取整机器 %d 少于精确需求 %.6f，拒绝欠能力蓝图", p.RecipeID, p.MachineCount, denom)}
-	}
-	r := dataset.Recipes[ri]
-	if effective, err := effectiveProductionRecipe(p, r); err != nil {
-		return err
-	} else {
-		r = effective
+	r, err := datasetRecipeForProduction(dataset, p)
+	if err != nil {
+		return quant.Recipe{}, err
 	}
 	inputIDs, outputIDs := map[int]bool{}, map[int]bool{}
 	for _, id := range r.Items {
@@ -323,15 +322,15 @@ func validateProductionCapacity(p quant.Production, dataset *quant.Dataset) erro
 	}
 	for _, flow := range p.Inputs {
 		if !inputIDs[flow.ItemID] || !finitePositive(flow.RatePerMinute) {
-			return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的原料流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
+			return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的原料流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
 		}
 	}
 	for _, flow := range p.Outputs {
 		if !outputIDs[flow.ItemID] || !finitePositive(flow.RatePerMinute) {
-			return &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的产物流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
+			return quant.Recipe{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 的产物流 %d 不在配方或速率无效", p.RecipeID, flow.ItemID)}
 		}
 	}
-	return nil
+	return r, nil
 }
 
 // finitePositive 职责：检查量化流量为有限正数；使用：生成前快照校验；边界：不改变量化值或补造流量。

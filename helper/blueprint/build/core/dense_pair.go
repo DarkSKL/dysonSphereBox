@@ -124,12 +124,27 @@ func (b *builder) completeDensePair(l *line, count int, conf geometry, ports mac
 		l.inputs[0] = append(stub, l.inputs[0]...)
 		// 共用产物带跨过西侧 U 形输入时使用真实低桥，过滤端置于整个块外；不从第二排机器中抽出过滤臂。
 		outputHead := middle[0]
-		x, y := outputHead.a.x, outputHead.a.y
-		points = []vector{{x - 5, y, 0}, {x - 4, y, 0}, {x - 3, y, 1}, {x - 2, y, 1}, {x - 1, y, 1}}
-		outlet := b.byPath(points)
+		outlet := b.densePairOutletBridge(outputHead)
 		connect(outlet[len(outlet)-1], outputHead)
 		l.outputs[0] = append(outlet, middle...)
 		l.output = l.outputs[0]
 	}
 	return nil
+}
+
+// densePairOutletBridge 职责：以真实低架带跨过双排西侧的地面回弯；使用：直连与星际塔的双排出货；边界：按从外向内的顺序返回，流向由调用方接定。
+func (b *builder) densePairOutletBridge(head *placed) []*placed {
+	x, y := head.a.x, head.a.y
+	return b.byPath([]vector{{x - 5, y, 0}, {x - 4, y, 0}, {x - 3, y, 1}, {x - 2, y, 1}, {x - 1, y, 1}})
+}
+
+// extendDensePairFilteredOutlet 职责：把已反向的双排共用出货轨延至回弯外侧；使用：星际塔本地过滤装配前；边界：保留输入回弯、机器臂宿主和原出货轨，仅登记新增桥带。
+func (b *builder) extendDensePairFilteredOutlet(l *line) {
+	head := l.output[0]
+	outlet := b.densePairOutletBridge(head)
+	reverse(outlet)
+	connect(head, outlet[len(outlet)-1])
+	l.output = append(outlet, l.output...)
+	l.outputs[0] = l.output
+	l.all = append(append([]*placed(nil), l.all...), outlet...)
 }

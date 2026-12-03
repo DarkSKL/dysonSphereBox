@@ -45,6 +45,7 @@ func EnumerateTransportCandidates(ctx context.Context, input *PreparedInput, opt
 	compact := false
 	sharedRowGraph := input.request.Mode == 1 || input.request.Density == densityStandard && (input.request.Mode == 3 || input.request.Mode == 4)
 	if sharedRowGraph && options.PreferFewerRoutesAbove > 0 {
+		reportProgress(ctx, "transport-options", "正在比较运输档位的接线工作量", 0, 0)
 		baseline := TransportCandidateSpec{base.BeltLv, base.InserterLv}
 		if count, err := transportCandidateRouteCount(ctx, input, baseline, options.WorkloadRowSpan); err == nil && count >= options.PreferFewerRoutesAbove {
 			compact, loads[baseline] = true, count
@@ -98,16 +99,15 @@ func ApplyTransportCandidate(ctx context.Context, input *PreparedInput, spec Tra
 	if spec.BeltLevel < setting.BeltLv || spec.BeltLevel > 3 || spec.InserterLevel < setting.InserterLv || spec.InserterLevel > 4 {
 		return nil, fmt.Errorf("运输规格超出已验证档位范围")
 	}
-	request, err := input.RequestSnapshot()
-	if err != nil {
-		return nil, inputStageCause(ctx, err)
-	}
-	request.Setting.BeltLv, request.Setting.InserterLv = spec.BeltLevel, spec.InserterLevel
+	// 来源封闭，派生值只更新按值保存的档位设置。
+	request := input.request
+	setting.BeltLv, setting.InserterLv = spec.BeltLevel, spec.InserterLevel
 	// 只同步明确等级对应的设备事实，不把旧BeltSpeed当作可配置能力。
-	request.Setting, err = normalizeSetting(request.Setting)
+	setting, err := normalizeSetting(setting)
 	if err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
+	request.Setting = setting
 	identity, err := makeInputStageIdentity(ctx, "applied-transport-plan", inputRequestIdentity(request), input.fingerprint)
 	if err != nil {
 		return nil, err

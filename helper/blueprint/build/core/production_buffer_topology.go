@@ -46,6 +46,26 @@ func (b *builder) buildBoxSideBuffer(buffer *productionBuffer) error {
 	return nil
 }
 
+// buildTankBufferGatePort 职责：为紧凑液体缓存的分流器建立可留出球面缩放余量的短接头；使用：两个旁路门的进出槽；边界：保留第三个离壳带头、实际槽位和流向，普通缓存沿用原接头。
+func (b *builder) buildTankBufferGatePort(gate *placed, slot int8, input bool) ([]*placed, error) {
+	path, err := b.buildRecyclePort(gate, slot, input)
+	if err != nil || !b.compactBufferLayout() {
+		return path, err
+	}
+	near, transition := path[0], path[1]
+	if input {
+		near = path[len(path)-1]
+	}
+	// 两个短接点都留在槽外过渡内侧，分别给经向收缩和放大预留距离。
+	// 外端仍保留原位，避免移动罐侧拐点或全场接线接口。
+	first := near.a
+	dx, dy := transition.a.x-first.x, transition.a.y-first.y
+	near.a = vector{first.x + .15*dx, first.y + .15*dy, first.z}
+	transition.a = vector{first.x + .75*dx, first.y + .75*dy, transition.a.z}
+	near.b, transition.b = near.a, transition.a
+	return path, nil
+}
+
 // buildTankSideBuffer 职责：以优先直行分流门和主输入优先合流门连接储液罐；使用：流体缓存；边界：主带畅通时不强制入罐，满罐或关闭支路不能卡住主带。
 func (b *builder) buildTankSideBuffer(buffer *productionBuffer) error {
 	first := b.recycleGate(0, 0, 2, 0)
@@ -55,27 +75,27 @@ func (b *builder) buildTankSideBuffer(buffer *productionBuffer) error {
 	}
 	second := b.recycleGate(-gap, 0, 0, buffer.item)
 	buffer.gates = []*placed{first, second}
-	input, err := b.buildRecyclePort(first, 0, true)
+	input, err := b.buildTankBufferGatePort(first, 0, true)
 	if err != nil {
 		return err
 	}
-	straight, err := b.buildRecyclePort(first, 2, false)
+	straight, err := b.buildTankBufferGatePort(first, 2, false)
 	if err != nil {
 		return err
 	}
-	overflow, err := b.buildRecyclePort(first, 3, false)
+	overflow, err := b.buildTankBufferGatePort(first, 3, false)
 	if err != nil {
 		return err
 	}
-	merge, err := b.buildRecyclePort(second, 0, true)
+	merge, err := b.buildTankBufferGatePort(second, 0, true)
 	if err != nil {
 		return err
 	}
-	output, err := b.buildRecyclePort(second, 2, false)
+	output, err := b.buildTankBufferGatePort(second, 2, false)
 	if err != nil {
 		return err
 	}
-	returned, err := b.buildRecyclePort(second, 3, true)
+	returned, err := b.buildTankBufferGatePort(second, 3, true)
 	if err != nil {
 		return err
 	}

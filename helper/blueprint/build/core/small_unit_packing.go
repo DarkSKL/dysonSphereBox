@@ -98,7 +98,11 @@ func (b *builder) packSmallUnits(ctx context.Context, blocks []neighborBlock, he
 					if top-bottom > height {
 						continue
 					}
-					for _, x := range xs {
+					columns := xs
+					if len(f.towers) > 0 {
+						columns = smallTowerGapColumns(xs, y, f, blocks, state.poses[:], order[:step], towerGap)
+					}
+					for _, x := range columns {
 						left, right := min(state.left, x), max(state.right, x+f.width)
 						w, h := right-left, top-bottom
 						if len(next) == beam && float64(w*h) > next[beam-1].cost {
@@ -147,6 +151,32 @@ func (b *builder) packSmallUnits(ctx context.Context, blocks []neighborBlock, he
 		poses[i].y -= best.bottom
 	}
 	return poses, best.cost, nil
+}
+
+// smallTowerGapColumns 职责：为当前摆位行补充塔间净距圆两侧的最邻近整格列；
+// 使用：轮廓边缘靠拢的试排；边界：仍须逐塔核对净距并检查实体轮廓，碰撞规则不变。
+func smallTowerGapColumns(columns []int, y int, frame neighborFrame, blocks []neighborBlock, poses []neighborPose, fixed []int, gap float64) []int {
+	var added []int
+	for _, index := range fixed {
+		p := poses[index]
+		for _, a := range frame.towers {
+			for _, c := range blocks[index].frames[p.turn].towers {
+				dy := float64(y-p.y) + a.y - c.y
+				if math.Abs(dy) >= gap {
+					continue
+				}
+				dx := math.Sqrt(gap*gap - dy*dy)
+				center := float64(p.x) + c.x - a.x
+				added = append(added, int(math.Floor(center-dx)), int(math.Ceil(center+dx)))
+			}
+		}
+	}
+	if len(added) == 0 {
+		return columns
+	}
+	added = append(added, columns...)
+	slices.Sort(added)
+	return slices.Compact(added)
 }
 
 // smallPlacementFits 检查已放刚体的离散外框和所有真实塔中心，允许不同高度单元就近填空。

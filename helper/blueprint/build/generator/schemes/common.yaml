@@ -131,7 +131,7 @@ subflows:
     flow:
       - id: strict-spec
         tool: surface.enumerate@1
-        with: {strategy: strict, expandAdjacent: false, preciseFootprint: false}
+        with: {strategy: strict, expandAdjacent: false, preciseFootprint: false, nativeEdgeFirst: true}
       - id: strict-or-native
         candidates:
           fallbackOn: [GEN_E_CONNECTED_PREPARATION, GEN_E_SHAPE, GEN_E_COLLISION, GEN_E_SURFACE_ROUTING, GEN_E_DENSITY_LAYOUT, GEN_E_SURFACE_CAPACITY, GEN_E_DENSITY_STREET_SEAM]
@@ -181,10 +181,11 @@ subflows:
         candidates:
           selection: first
           parallel: 1
-          # 先在原选区内寻找完整合格工厂；只有有界尝试未成功才进入实际许可的相邻纬带。
-          items: [{alternative: strict}, {alternative: adjacent}]
+          # 单带预估会把塔厂拉得过长时，先在原锚点试装一个已授权窗口。
+          items: {$state: surface.adjacent-trials}
           inputs:
             alternative: {type: string, required: true}
+            probe: {type: boolean, required: true}
           flow:
             - id: alternative
               switch:
@@ -193,6 +194,7 @@ subflows:
                   adjacent:
                     - id: expanded
                       call: expanded
+                      with: {probe: {$input: probe}}
                   strict:
                     - id: single-band-attempt
                       candidates:
@@ -210,12 +212,15 @@ subflows:
                     fail: unknown-surface-alternative
   # 跨带几何候选读取上方的深度、偏移和矩形参数。expandAdjacent 仍需原请求已允许跨纬带。
   expanded:
+    inputs:
+      probe: {type: boolean, default: false}
     flow:
       - id: adjacent-specs
         tool: surface.enumerate@1
         with:
           strategy: native
           expandAdjacent: true
+          firstWindowOnly: {$input: probe}
           preciseFootprint: false
           includeBandFallback: false
           adjacentDepths: {$param: adjacentDepths}
@@ -225,7 +230,7 @@ subflows:
           compareTurnedRows: {$param: compareTurnedRows}
       - id: plan-search-passes
         tool: search.plan-passes@1
-        with: {primary: {$param: primaryLayoutsPerSurface}}
+        with: {primary: {$param: primaryLayoutsPerSurface}, firstOnly: {$input: probe}}
       - id: surface-search-order
         call: expanded-fair
   expanded-fair:
@@ -251,8 +256,8 @@ subflows:
         candidates:
           selection: first
           parallel: 1
-          # 单带已先行尝试；跨带使用任务剩余预算，按 reserveMs（毫秒）为汇合与编码预留时间，总任务截止不延长。
-          reserveMs: 20000
+          # 各布局候选已完成几何终检，余时留给最后的区域汇合与编码。
+          reserveMs: 1500
           timeoutFailure: GEN_E_SURFACE_CAPACITY
           items: {$state: surface.candidates}
           inputs:

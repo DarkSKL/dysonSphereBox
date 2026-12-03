@@ -58,6 +58,8 @@ type DistributorCandidateSpec struct {
 	RowSpan float64 `json:"rowSpan" min:"0" max:"10000" unit:"grid"`
 	// RowPacking 职责：保留普通功能行阵及其接线间距；使用：显式普通策略；边界：不改变碰撞或球面许可。
 	RowPacking bool `json:"rowPacking"`
+	// LargeField 职责：启用大型球面黑盒的装箱余量和机排；使用：大厂优先组；边界：保持公开密度及最终规则。
+	LargeField bool `json:"largeField,omitempty"`
 	// MaterialOrder 职责：启用物料邻接排序；使用：普通配送；边界：不改变生产计划。
 	MaterialOrder bool `json:"materialOrder"`
 	// ConsumerFirst 职责：选择消费者优先物料排序；使用：MaterialOrder；边界：单独为真无效并拒绝。
@@ -76,7 +78,7 @@ type DistributorCandidateSpec struct {
 	HeightLimit float64 `json:"heightLimit" min:"0" unit:"grid"`
 	// GroupRows 职责：保留 mode5 整组基线；使用：逐行装配；边界：不改变机器数量。
 	GroupRows bool `json:"groupRows"`
-	// Compact 职责：启用 mode5 真实轮廓压缩；使用：逐行装配；边界：不选择其他候选。
+	// Compact 职责：启用真实轮廓紧凑装配；使用：mode5 逐行布局或普通大厂优先候选；边界：保留实际端口和完整规则。
 	Compact bool `json:"compact"`
 	// SurfacePairs 职责：启用 mode5 球面反向交错；使用：自动球面布局；边界：仍须后续完整终检。
 	SurfacePairs bool `json:"surfacePairs"`
@@ -240,7 +242,7 @@ func validateDistributorCandidateParameters(spec DistributorCandidateSpec) error
 	if err := validateDistributorFieldStrategy(strategy, spec.Topology); err != nil {
 		return err
 	}
-	if spec.HeightLimit != 0 || spec.GroupRows || spec.Compact || spec.SurfacePairs {
+	if spec.HeightLimit != 0 || spec.GroupRows || spec.SurfacePairs || spec.Compact && (!spec.LargeField || spec.Topology != DistributorStandardField) {
 		return distributorSpecError("全场配送不消费 mode5 空间策略")
 	}
 	if spec.Topology == DistributorStandardField {
@@ -340,7 +342,9 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 				streetAfter = topology.GroupID
 			}
 		}
-		if options.GroundFallback && len(groundAfter) > 0 {
+		groundRequired, _ := ctx.Value(denseGroundTracksKey{}).(bool)
+		// 球面规格已要求地面轨时，地面备用与非街道主组装配相同。
+		if options.GroundFallback && len(groundAfter) > 0 && !(groundRequired && seenGroups[string(DistributorDenseBlackbox)]) {
 			topology := DistributorCandidateSpec{Topology: DistributorDenseBlackbox, Ground: true, Fallback: distributorFallback(groundAfter)}
 			topology.GroupID = distributorGroupID(topology)
 			if !seenGroups[topology.GroupID] {
@@ -368,6 +372,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 			}
 		}
 	}
+	specs = prioritizeLargeDistributor(input, specs)
 	for _, spec := range specs {
 		if err := validateDistributorSpec(input, spec); err != nil {
 			return nil, err
@@ -493,6 +498,9 @@ func validateDistributorSpec(input *PreparedInput, spec DistributorCandidateSpec
 	if err := validateDistributorCandidateParameters(spec); err != nil {
 		return err
 	}
+	if spec.LargeField && (!largeDistributorField(input) || spec.Street || (spec.Topology != DistributorStandardField && spec.Topology != DistributorDenseBlackbox)) {
+		return distributorSpecError("大厂候选需要适用的球面黑盒")
+	}
 	if spec.Topology == DistributorInternalMode5 {
 		if input.request.Mode != 5 {
 			return distributorSpecError("内部 mode5 规格与输入模式不符")
@@ -527,6 +535,9 @@ func distributorDetachedSurfaceSupported(req Request) bool {
 // newDistributorAssembly 职责：应用唯一规格并创建短时装配内存；使用：单次求解与局部测量共用；边界：禁用历史获胜者剪枝，不共享可变实体。
 func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec DistributorCandidateSpec) (*builder, context.Context, error) {
 	ctx = context.WithValue(ctx, denseFlyFacilityPruneDisabledKey{}, true)
+	if spec.LargeField {
+		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, spec)
+	}
 	if spec.RowPacking {
 		ctx = context.WithValue(ctx, denseBalancedFrameKey{}, false)
 	}
@@ -572,6 +583,9 @@ func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec Dist
 func assembleDistributorSpec(ctx context.Context, b *builder, input *PreparedInput, spec DistributorCandidateSpec) error {
 	switch spec.Topology {
 	case DistributorStandardField, DistributorDenseBlackbox:
+		if spec.LargeField && spec.Compact {
+			return b.assembleCompactLargeDistributor(ctx, input, spec.Scale)
+		}
 		return b.assembleDenseFlyBlackbox(ctx, input.request, input.dataset, spec.Scale, spec.Street)
 	case DistributorDenseDetached:
 		return b.assembleDenseFlyLayout(ctx, input.request, input.dataset, spec.Scale, spec.Street)

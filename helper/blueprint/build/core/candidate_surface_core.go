@@ -41,6 +41,10 @@ type SurfaceCandidateSpec struct {
 
 // SurfaceSearchOptions 职责：接受方案中的球面枚举策略参数；使用：枚举工具显式传参；边界：没有隐藏执行、回退或候选择优。
 type SurfaceSearchOptions struct {
+	// FirstWindowOnly 只发布最先枚举的合法窗口供试装；后继完整搜索仍可使用同一枚举器。
+	FirstWindowOnly bool `json:"firstWindowOnly"`
+	// NativeEdgeFirst 允许赤道环边缘的大型直连厂先在原生窗口内布置机排，以减少平面紧排后重定位造成的碰撞。
+	NativeEdgeFirst bool `json:"nativeEdgeFirst"`
 	// LargestOffsetFirst 职责：先尝试当前许可内最大的偏移窗口；使用：跨带大厂容量策略；边界：默认false，只重排已有窗口，不增加范围或省略单带验证。
 	LargestOffsetFirst bool `json:"largestOffsetFirst"`
 	// AllowOffsetWindows 职责：启用许可内偏移窗口候选；使用：显式YAML参数；边界：默认false，不能扩大原跨带授权。
@@ -158,6 +162,8 @@ func enumerateSurfaceCandidatesAtDepth(ctx context.Context, input *PreparedInput
 	// 仅改变既有窗口顺序，不增加许可区域、不删除原窗口，最终形状与物理规则仍逐项执行。
 	if !options.ExpandAdjacent && denseNativeLargeRequest(ctx, req) || options.ExpandAdjacent && req.Density == densityStandard && req.Plan.MachineCount >= req.search.LargeLayoutThreshold {
 		sort.Sort(sort.Reverse(sort.IntSlice(extents)))
+	} else if !options.ExpandAdjacent {
+		prioritizeFlyPolarEdgeWindow(input, selection, extents)
 	}
 	seenExtents := map[int]bool{}
 	specs := []SurfaceCandidateSpec{}
@@ -220,7 +226,22 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		return nil, err
 	}
 	if !options.ExpandAdjacent || options.Strategy == "strict" {
-		return enumerateSurfaceCandidatesAtDepth(ctx, input, options)
+		specs, err := enumerateSurfaceCandidatesAtDepth(ctx, input, options)
+		if err == nil && options.NativeEdgeFirst && options.Strategy == "strict" && input.preferNativeEdgeWindow() {
+			native := options
+			native.Strategy, native.ExpandAdjacent, native.IncludeBandFallback = "native", false, false
+			windows, err := enumerateSurfaceCandidatesAtDepth(ctx, input, native)
+			if err != nil {
+				return nil, err
+			}
+			if len(windows) > 0 {
+				specs = append(windows[:1:1], specs...)
+			}
+		}
+		if options.FirstWindowOnly && len(specs) > 1 {
+			specs = specs[:1]
+		}
+		return specs, err
 	}
 	depths := options.AdjacentDepths
 	if len(depths) == 0 {
@@ -239,6 +260,10 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		if err != nil {
 			return nil, err
 		}
+		// 轮转的首项来自第一个非空深度，其余窗口留到完整搜索。
+		if options.FirstWindowOnly && len(values) > 0 {
+			return values[:1], nil
+		}
 		groups = append(groups, values)
 	}
 	result := []SurfaceCandidateSpec{}
@@ -255,6 +280,17 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		}
 	}
 	return result, nil
+}
+
+// preferNativeEdgeWindow 职责：识别足以占用原生窗口的大型赤道环边缘直连厂。使用：单带首轮在真实球面步距上同时落机与供电。边界：仍保留严格投影及完整备用组，不改变建造纬度。
+func (input *PreparedInput) preferNativeEdgeWindow() bool {
+	req := input.request
+	if req.Mode != 1 || req.Density != densityDense || req.SurfaceLayout == nil || len(req.search.NativeWindowRows) == 0 {
+		return false
+	}
+	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+	return ok && selection.tier == 1 && selection.position != "center" &&
+		denseAdjacentIdealRows(input.nativeWorkload) >= req.search.NativeWindowRows[0]
 }
 
 // PrepareSurfaceCandidate 为已验证的输入派生地理分支。产线和配置来自封闭只读的父快照，各分支独立持有其改写的选区。

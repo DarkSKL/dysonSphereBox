@@ -204,8 +204,10 @@ func ObserveCandidate(ctx context.Context, kind, path string, ordinal int, verif
 		if verified == nil {
 			return nil
 		}
-		if err := CompleteValidatedObservation(ctx, *verified); err != nil {
-			return err
+		if state.root != nil {
+			if err := CompleteValidatedObservation(ctx, *verified); err != nil {
+				return err
+			}
 		}
 		for _, entry := range state.matching(canonical) {
 			if entry.path == canonical {

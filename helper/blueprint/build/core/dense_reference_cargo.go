@@ -137,10 +137,23 @@ func preserveDenseCargoNeighborhoods(all []*placed, required map[*placed]bool) {
 	}
 }
 
+// hasReferenceCargo 职责：识别需要重绑或校验的参考臂；使用：恢复整图和构建索引前；边界：缺少目标的参考臂仍进入正式报错路径。
+func hasReferenceCargo(entities []*placed) bool {
+	for _, p := range entities {
+		if p == nil || p.densityPattern == "reference-low-arm" || p.densityCargo.enabled {
+			return true
+		}
+	}
+	return false
+}
+
 // rebindReferenceCargo 职责：从最终记录重建货物曲线并事务式重绑参考臂；使用：供电清理后、最终规则前；边界：不跨物料、截断offset或忽略未知邻域。
 func (b *builder) rebindReferenceCargo(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) error {
 	if len(records) != len(b.all) {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "货物重绑的实体与记录数量不一致"}
+	}
+	if !hasReferenceCargo(b.all) {
+		return nil
 	}
 	indices := make(map[*placed]int, len(b.all))
 	byRecordIndex := make(map[int32]*placed, len(b.all))
@@ -154,9 +167,6 @@ func (b *builder) rebindReferenceCargo(ctx context.Context, encoding *surfaceEnc
 		if p.densityCargo.enabled {
 			arms = append(arms, i)
 		}
-	}
-	if len(arms) == 0 {
-		return nil
 	}
 	if encoding == nil {
 		encoding = newPlanarRuleEncoding()

@@ -298,6 +298,9 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 	if err := b.placeDenseSpatialUnits(ctx, units, limit); err != nil {
 		return err
 	}
+	if err := b.preflightFlySingleBand(req); err != nil {
+		return err
+	}
 	if err := b.routeDenseFlyStreets(ctx, streetWorks); err != nil {
 		return err
 	}

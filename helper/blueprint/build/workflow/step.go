@@ -312,6 +312,10 @@ func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) e
 		if e != nil {
 			return e
 		}
+		size, e := safeSize(id.def, x)
+		if e != nil {
+			return e
+		}
 		serial++
 		deps := copyDeps(s.reads)
 		// 同键变换仍依赖旧值的来源；不能因去掉自身依赖而把派生值变成无来源常量。
@@ -321,7 +325,7 @@ func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) e
 			}
 		}
 		delete(deps, id)
-		next[id] = slot{value: x, version: serial, deps: deps}
+		next[id] = slot{value: x, bytes: size, version: serial, deps: deps}
 		if !id.def.options.Diagnostic {
 			changed = true
 		}

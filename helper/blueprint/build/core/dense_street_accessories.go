@@ -405,6 +405,7 @@ func (b *builder) commitDenseStreetAccessories(assembly *denseStreetAssembly) er
 		}
 	}
 	graph := finalMachineMaterialGraph(b.all)
+	belts := indexFinalCoaterBelts(b.all)
 	for _, l := range assembly.street.groups {
 		if err := validateLineMachineInserters(l, b.setting); err != nil {
 			return err
@@ -412,7 +413,7 @@ func (b *builder) commitDenseStreetAccessories(assembly *denseStreetAssembly) er
 		if err := validateLineSprayOrder(l); err != nil {
 			return err
 		}
-		if err := validateFinalLineCoaters(l, b.all, graph); err != nil {
+		if err := validateIndexedFinalLineCoaters(l, alive, belts, graph); err != nil {
 			return err
 		}
 		for _, arm := range l.all {

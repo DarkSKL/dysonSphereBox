@@ -30,8 +30,10 @@ type hubStreetPlan struct {
 	tower  *placed
 	seam   bool
 	// interleave 与 units 只在本次候选放置阶段保留实际刚体组成。
-	interleave bool
+	interleave      bool
 	interleaveUnits []denseSpatialUnit
+	// compactBanks 职责：选择紧排街道姿态；使用：布线前原有刚体；边界：无效姿态仍由独立候选退出。
+	compactBanks bool
 }
 
 func hubStreetBelt(setting Setting) float64 {
@@ -280,6 +282,9 @@ func (b *builder) groupHubStreet(ctx context.Context, units []denseSpatialUnit, 
 	}
 	plan.seam = placed
 	if !placed {
+		if plan.compactBanks {
+			return nil, hubStreetError("紧排未找到保留中央通道的对向机排")
+		}
 		if err := b.placeDenseSpatialUnits(ctx, region, limit); err != nil {
 			return nil, err
 		}

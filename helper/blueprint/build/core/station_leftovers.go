@@ -133,7 +133,7 @@ func (b *builder) prepareStationLeftovers(ctx context.Context, enabled bool, blo
 				outer = denseStationOuter(towers[towerIndex].a, slot)
 				inner = denseStationInner(towers[towerIndex].a, slot)
 			}
-			direction := stationApproach(slot)
+			direction := b.stationLeftoverApproach(slot)
 			for _, point := range append(inner, outer, vector{outer.x + direction.x, outer.y + direction.y, 0}) {
 				future[beltCell(point)] = true
 			}
@@ -172,12 +172,12 @@ func (b *builder) prepareStationLeftovers(ctx context.Context, enabled bool, blo
 		}
 		slot := reserved[towerIndex][used[towerIndex]]
 		used[towerIndex]++
-		target := vector{math.Floor(minimum.x) - 5, math.Ceil(selectedRawHead.a.y) + 2 + 3*float64(index), 0}
+		targets := []vector{{math.Floor(minimum.x) - 5, math.Ceil(selectedRawHead.a.y) + 2 + 3*float64(index), 0}}
 		if b.denseSpatial {
-			target = b.denseStationLeftoverTarget(selectedRawHead, minimum, maximum)
+			targets = b.denseStationLeftoverTargets(selectedRawHead, minimum, maximum)
 		}
 		b.owner = link.owner
-		if err = b.addStationLeftover(ctx, use, selectedRawHead, matched, slot, target, blockBegin, future); err != nil {
+		if err = b.addStationLeftover(ctx, use, selectedRawHead, matched, slot, targets, blockBegin, future); err != nil {
 			return err
 		}
 	}

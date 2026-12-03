@@ -5,6 +5,7 @@ package quant
 import (
 	"fmt"
 	"math/big"
+	"slices"
 )
 
 // ProductionCapacityBasisConfiguredFullLoad 职责：标识能力来自原版配置推导；使用：前后端能力来源说明；边界：不等于实测产量或整线已验证吞吐。
@@ -30,20 +31,16 @@ func configuredRecipeFactForProduction(d *Dataset, p Production) (*recipeFact, e
 	}
 	index, exists := d.RecipeByID[p.RecipeID]
 	item, known := d.ByID[p.MainItemID]
-	if !exists || !known || p.ProliferatorMode < 0 || p.ProliferatorMode > 4 || p.ProductionMode != blueprintMode(p.ProliferatorMode) {
+	if !exists || index < 0 || index >= len(d.Recipes) || !known || d.ExternalOnly[item.Name] || p.ProliferatorMode < 0 || p.ProliferatorMode > 4 || p.ProductionMode != blueprintMode(p.ProliferatorMode) {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的配方、物品或喷涂模式无效")
 	}
-	building, hasMain := -1, false
+	building := -1
 	for candidate, id := range d.Recipes[index].Factories {
 		if id == p.MachineID {
 			building = candidate
 		}
 	}
-	for _, recipeIndex := range d.Choices[item.Name] {
-		if recipeIndex == index {
-			hasMain = true
-		}
-	}
+	hasMain := slices.Contains(d.Choices[item.Name], index)
 	typ, level := MachineKind(p.MachineID)
 	pointsLevel := 0
 	if p.IncreasePoints > 0 {

@@ -153,6 +153,7 @@ func surfaceAnchorCandidates(mode string, segment, preferred int, expand bool, w
 
 // reanchorSurfaceEncoding 职责：同步切换建议纬圈、区域段数和预检状态；使用：候选静态碰撞失败时重试；边界：全部建筑局部坐标、连接与区域尺寸保持不变。
 func (encoding *surfaceEncoding) reanchorSurfaceEncoding(latitude int) {
+	encoding.positionSnapshot = nil
 	encoding.plan.AnchorLatitudeGrid = latitude
 	encoding.plan.SelectedLatitudeGrid = latitude
 	encoding.plan.LatitudeDegrees = float64(latitude) * 360 / float64(encoding.plan.GridSegment*5)
@@ -181,22 +182,32 @@ func (encoding *surfaceEncoding) validateAnchorCandidates(ctx context.Context, r
 		if len(encoding.areas) == 1 {
 			encoding.reanchorSurfaceEncoding(latitude)
 		}
-		lastError = encoding.validateBeltDistancesContext(ctx, records)
-		if lastError == nil {
-			encoding.plan.BeltConnectionsChecked = true
-			lastError = encoding.validateStaticColliders(ctx, records)
-		}
-		if lastError == nil {
-			lastError = encoding.validateDynamicFacilities(ctx, records)
-		}
-		if lastError == nil {
-			lastError = encoding.validateSplitterClearance(ctx, records)
-		}
-		if lastError == nil || !surfaceAnchorRetryable(lastError) {
+		lastError = encoding.checkAnchor(ctx, records)
+		if lastError == nil || len(encoding.areas) != 1 || !surfaceAnchorRetryable(lastError) {
 			return lastError
 		}
 	}
 	return lastError
+}
+
+// checkAnchor 职责：在一个固定锚点上共用建筑的世界坐标；使用：整块布局预检；边界：坐标只在当前只读检查中有效，多区域的相对位置已固定。
+func (encoding *surfaceEncoding) checkAnchor(ctx context.Context, records []blueprint.Building) error {
+	restore, err := encoding.beginPositionSnapshot(records)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	if err := encoding.validateBeltDistancesContext(ctx, records); err != nil {
+		return err
+	}
+	encoding.plan.BeltConnectionsChecked = true
+	if err := encoding.validateStaticColliders(ctx, records); err != nil {
+		return err
+	}
+	if err := encoding.validateDynamicFacilities(ctx, records); err != nil {
+		return err
+	}
+	return encoding.validateSplitterClearance(ctx, records)
 }
 
 // applyRecords 职责：将最终编号记录转换为所属 Area 的 float32 局部坐标；使用：编码前；边界：不改变连接编号或原始装配视图，量化后越界拒绝。
