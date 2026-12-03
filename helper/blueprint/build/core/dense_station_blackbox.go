@@ -133,6 +133,10 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		limit = limits[spec.HeightChoice]
 	}
 	err = candidate.assembleConnectedVariant(ctx, req, dataset, limit, true)
+	if err == nil && (req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar") {
+		// 平面黑盒不经过球面补电入口，必须在已裁剪的真实塔出料带上单独完成外供监测。
+		err = candidate.completeBoundaryFlowMonitors(ctx, req.Mode)
+	}
 	if err == nil && candidate.denseLatitudeSpan > 0 {
 		low, high := bounds(candidate.all)
 		if math.Ceil(high.y-low.y)+1 > candidate.denseLatitudeSpan+1e-6 {

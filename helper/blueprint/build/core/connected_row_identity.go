@@ -51,7 +51,7 @@ func connectedExecutionRows(ctx context.Context, input *PreparedInput, span floa
 }
 
 // deduplicateConnectedRows 职责：合并只有跨度、容量或街道分组身份不同的真实等价规格；使用：直连枚举；边界：其余策略完整保留，折行仅在必要条件确定不成立时排除。
-func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs []ConnectedCandidateSpec, flowAwareRowThreshold int) ([]ConnectedCandidateSpec, error) {
+func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs []ConnectedCandidateSpec, flowAwareRowThreshold int, materialNetworks bool) ([]ConnectedCandidateSpec, error) {
 	type rowPlanKey struct {
 		span     float64
 		capacity bool
@@ -81,6 +81,11 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 			return nil, err
 		}
 		identity := candidateKey{spec: spec}
+		if r.Setting.EnableIntermediateBuffer && !materialNetworks {
+			// 缓存关闭生产分流树，储液罐旁路和终端供料门使用固定型号。
+			// 分流开关还控制产物主带续接，因此只合并不可达的型号差异。
+			identity.spec.SplitterModel = 0
+		}
 		if input.request.Density != densityDense && !spec.SpatialRows && input.geometry.Strategy != "native-window" {
 			if oneRow {
 				// 唯一机器行总从空行架原点落位，软列高只会在摆放第二个单元时影响几何。

@@ -64,6 +64,12 @@ type candidateIndex struct {
 	Index int `json:"index"`
 }
 
+// surfaceAlternative 职责：将估算得到的窗口试装顺序交给工作流。使用：有邻带许可的请求。边界：每个分支仍需独立执行布局和完整校验。
+type surfaceAlternative struct {
+	Alternative string `json:"alternative"`
+	Probe       bool   `json:"probe"`
+}
+
 // indexProvider 职责：为强类型规格表生成稳定下标；使用：登记属性目录；边界：只能读取注册的当前作用域产物。
 func indexProvider[T any](name string, key workflow.ArtifactKey[[]T]) workflow.StateProvider {
 	return workflow.StateProvider{Name: name, Type: reflect.TypeFor[[]candidateIndex](), Requires: []workflow.Artifact{key.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
@@ -165,6 +171,7 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	providers := []workflow.StateProvider{
 		candidatePassProvider(a.searchPasses),
 		distributorGroupProvider(a.distributor),
+		distributorLargeFieldProvider(a.choice),
 		stationTrialSets(a.station),
 		refinementProvider(a),
 		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), indexProvider("connected.candidates", a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
@@ -194,6 +201,13 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 			return "", fmt.Errorf("unregistered generation mode")
 		}),
 		inputProvider("surface.class", a.transport, func(v *core.PreparedInput) (string, error) { return v.SurfaceClass(), nil }),
+		inputProvider("surface.adjacent-trials", a.transport, func(v *core.PreparedInput) ([]surfaceAlternative, error) {
+			trials := []surfaceAlternative{{Alternative: "strict"}, {Alternative: "adjacent"}}
+			if v.PreferAdjacentWindow() {
+				trials = append([]surfaceAlternative{{Alternative: "adjacent", Probe: true}}, trials...)
+			}
+			return trials, nil
+		}),
 		inputProvider("surface.strategy", a.transport, func(v *core.PreparedInput) (string, error) {
 			req, err := v.RequestSnapshot()
 			if err != nil {

@@ -38,6 +38,7 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 		return workflow.Stage(s, t.keys.refinement, specs)
 	}
 	specs = append(specs, verified.StationFrameRefinements(choice.Station)...)
+	specs = append(specs, verified.StationIndependentSupplyRefinements(choice.Station)...)
 	if choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
 		spec, err := core.RefineStationCandidate(choice.Station)
 		if err != nil {

@@ -49,7 +49,13 @@ func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request
 	if _, err := b.validateNativeSurfaceCandidates(ctx, req, encoding, records); err != nil {
 		return err
 	}
-	// 当前锚点已通过无塔机器及路线几何；供电后不再平移或重选坐标系。
+	if northAnchor, _ := ctx.Value(connectedPolarNorthAnchorKey{}).(bool); northAnchor && encoding.rootCoordinates {
+		encoding, err = b.refreshConnectedPolarEnvelope(ctx, req.SurfaceLayout, encoding)
+		if err != nil {
+			return err
+		}
+	}
+	// 固定实际实体的区域原点；供电后不再平移或重选坐标系。
 	encoding.anchorCandidates = []int{encoding.plan.AnchorLatitudeGrid}
 	b.connectedPowerEncoding = encoding
 	if err := b.completeConnectedPower(ctx); err != nil {

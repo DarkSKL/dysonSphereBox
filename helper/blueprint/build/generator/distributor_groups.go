@@ -47,6 +47,18 @@ func distributorGroups(specs []core.DistributorCandidateSpec) ([]workflow.Candid
 	return groups, nil
 }
 
+// distributorLargeFieldProvider 职责：让优先试装的配送大厂在关闭备用组前核验形状。
+// 使用：配送候选完成装配和规则检查之后；边界：只读当前候选规格，保留旧组项的 index 参数格式。
+func distributorLargeFieldProvider(key workflow.ArtifactKey[selection]) workflow.StateProvider {
+	return workflow.StateProvider{Name: "distributor.large-field", Type: reflect.TypeFor[bool](), Requires: []workflow.Artifact{key.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
+		choice, err := workflow.Read(s, key)
+		if err != nil {
+			return nil, err
+		}
+		return choice.Family == "distributor" && choice.Distributor.LargeField, nil
+	}}
+}
+
 // distributorGroupProvider 职责：声明只读规格到引擎组参数的属性；使用：YAML groups引用；边界：无法访问工具目录、调度器或其他候选状态。
 func distributorGroupProvider(key workflow.ArtifactKey[[]core.DistributorCandidateSpec]) workflow.StateProvider {
 	return workflow.StateProvider{Name: "distributor.groups", Type: reflect.TypeFor[[]workflow.CandidateGroup](), Requires: []workflow.Artifact{key.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {

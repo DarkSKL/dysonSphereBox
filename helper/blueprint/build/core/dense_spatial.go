@@ -223,6 +223,9 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 			contour.shapes = append(contour.shapes, shape)
 		}
 	}
+	if field, ok := largeDistributorAssembly(ctx); ok && !field.Compact {
+		contour = largeDistributorContour(contour, b.policy.density == densityStandard)
+	}
 	priority := func(kind string) int {
 		switch kind {
 		case "static":

@@ -305,6 +305,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		}
 		return area(parts[i]) > area(parts[j])
 	})
+	northEdgeSeed, _ := ctx.Value(connectedPolarNorthAnchorKey{}).(bool)
+	northEdgeSeed = northEdgeSeed && flexibleLatitude && !fixedPositions && prioritizeConnectedPolarNorthUnit(parts)
 	boxes := []placement.Box{}
 	nodes := []surfaceBeltNodeProbe{}
 	belts := []surfaceBeltSpan{}
@@ -322,28 +324,33 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	reportProgress(ctx, "surface-pack", "正在校验并装箱球面生产单元", 0, len(parts))
 	for partNumber, seed := range parts {
 		found := false
+		northAnchor := northEdgeSeed && partNumber == 0
+		tryPlanarSeed := seedFirst && !northAnchor
 		// 保存经向紧凑的完整单元状态；最终近方形比较使用真实物理包络，不能用极区根网格比例替代。
 		var bestCommit func()
 		bestRight := math.Inf(1)
 		latitudeCount := 1
 		if flexibleLatitude && !fixedPositions {
 			latitudeCount = b.polarFrame.height
-			if seedFirst {
+			if tryPlanarSeed {
 				latitudeCount++
 			}
 			// 非极区边缘请求保留一个完整单元锚定在该边缘；否则只缩短经向会把所有单元移向赤道，最后被位置规则全部拒绝。
 			if partNumber == 0 && b.polarFrame.compactLongitude && selection.tier < 5 && (b.polarFrame.position == "north" || b.polarFrame.position == "south") {
 				latitudeCount = min(latitudeCount, 5)
 			}
+			if northAnchor {
+				latitudeCount = min(latitudeCount, connectedPolarNorthAnchorRows(b.polarFrame, selection))
+			}
 
 		}
 		for latitude := 0; latitude < latitudeCount && !found; latitude++ {
 			part := seed
-			seedAttempt := seedFirst && latitude == 0 && !fixedPositions
+			seedAttempt := tryPlanarSeed && latitude == 0 && !fixedPositions
 			if flexibleLatitude && !fixedPositions {
 				low, high := bounds(seed.unit.entities)
 				scanLatitude := latitude
-				if seedFirst {
+				if tryPlanarSeed {
 					scanLatitude--
 				}
 				target := float64(scanLatitude)

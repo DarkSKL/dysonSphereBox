@@ -82,12 +82,18 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 			b.denseMaxSpan = span
 		}
 	}
+	if field, ok := largeDistributorAssembly(ctx); ok {
+		b.configureLargeDistributorRows(field.Compact)
+	}
 	// 机器数只给有限搜索边长，输入短轨、过滤臂及真实箱体同样需要进入该空间；评分仍按最终实际包络收紧。
 	limit := math.Max(24, math.Ceil(math.Sqrt(float64(req.Plan.MachineCount)*32)*scale))
 	if err := b.prepareConnectedRows(ctx, req, dataset, limit, true); err != nil {
 		return err
 	}
-	if err := b.routeTransport(ctx); err != nil {
+	if err := b.preflightFlySingleBand(req); err != nil {
+		return err
+	}
+	if err := b.routeFlyBlackbox(ctx, req); err != nil {
 		return err
 	}
 	if err := b.commitDenseConnectedStreets(); err != nil {

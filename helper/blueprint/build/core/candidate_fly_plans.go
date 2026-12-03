@@ -82,7 +82,21 @@ func normalizeDistributorCandidateSpecs(ctx context.Context, input *PreparedInpu
 		ok    bool
 	}
 	measured := map[distributorBudgetIdentity]measurement{}
-	seen := map[distributorBudgetIdentity]bool{}
+	// 仅多个不同尺度共用同一几何策略时，才需要装配模块来判断取整预算是否相同。
+	firstScale := make(map[distributorBudgetIdentity]float64, len(specs))
+	compareScale := make(map[distributorBudgetIdentity]bool)
+	for _, spec := range specs {
+		if spec.Topology == DistributorInternalMode5 {
+			continue
+		}
+		key := distributorIdentity(spec, input.request)
+		if scale, exists := firstScale[key]; !exists {
+			firstScale[key] = spec.Scale
+		} else if scale != spec.Scale {
+			compareScale[key] = true
+		}
+	}
+	seen := make(map[distributorBudgetIdentity]bool, len(specs))
 	out := make([]DistributorCandidateSpec, 0, len(specs))
 	for _, spec := range specs {
 		if err := ctx.Err(); err != nil {
@@ -91,6 +105,8 @@ func normalizeDistributorCandidateSpecs(ctx context.Context, input *PreparedInpu
 		key := distributorIdentity(spec, input.request)
 		if spec.Topology == DistributorInternalMode5 {
 			key.budget = spec.HeightLimit
+		} else if !compareScale[key] {
+			key.budget, key.raw = spec.Scale, true
 		} else {
 			m, found := measured[key]
 			if !found {

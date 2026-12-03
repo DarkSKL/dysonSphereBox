@@ -26,5 +26,13 @@ subflows:
               call: geometry/finalize
             - id: validate
               call: rules/validate
+            - id: require-shape-before-fallback
+              switch:
+                value: {$state: distributor.large-field}
+                cases:
+                  "true":
+                    - id: validate-shape
+                      tool: factory.check-candidate-shape@1
+                otherwise: []
       - id: select-final
         tool: factory.select@1

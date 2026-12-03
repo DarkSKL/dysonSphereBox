@@ -25,6 +25,8 @@ type candidateWindowConfig struct {
 // candidatePassArgs 职责：给出第一轮每表面要比较的主布局数；使用：YAML调节探索宽度；边界：0明确关闭分轮，不放宽任何计算预算。
 type candidatePassArgs struct {
 	Primary int `json:"primary"`
+	// FirstOnly 只试首轮主布局，未命中时由外层保留的完整搜索接手。
+	FirstOnly bool `json:"firstOnly"`
 }
 
 // validateCandidatePass 职责：在配置编译时拒绝非法主布局数；使用：反射目录和运行入口共用；边界：不运行任何候选。
@@ -53,6 +55,9 @@ func (tool *candidatePassPlanner) Plan(ctx context.Context, step *workflow.StepC
 	passes := []candidateWindowArgs{{}}
 	if args.Primary > 0 && input.Mode() != 2 && input.Mode() != 5 {
 		passes = []candidateWindowArgs{{Limit: args.Primary}, {Start: args.Primary}}
+		if args.FirstOnly {
+			passes = passes[:1]
+		}
 	}
 	return workflow.Stage(step, tool.output, passes)
 }

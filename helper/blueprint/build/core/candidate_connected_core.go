@@ -37,6 +37,10 @@ type ConnectedCandidateSpec struct {
 	MallCells MallCellSpec `json:"mallCells"`
 	// MachineDirect 指定小型单机制造组的拓扑、偏好和位置种子；空值沿用普通行。
 	MachineDirect *MachineDirectSpec `json:"machineDirect,omitempty"`
+	// TurnNativeRows 职责：比较原生窗口内封闭短行的竖置布局；使用：极区直连；边界：不旋转共享设施或改变原料边界方向。
+	TurnNativeRows bool `json:"turnNativeRows,omitempty"`
+	// PolarNorthAnchor 职责：先放一条较窄的生产行锚定北缘；使用：授权扩带的密铺直连；边界：保留普通装箱候选。
+	PolarNorthAnchor bool `json:"polarNorthAnchor,omitempty"`
 	// SpatialRows 职责：启用共同的独立短行装箱；使用：普通模式近方形候选；边界：物理间距仍由原密度策略决定。
 	SpatialRows bool `json:"spatialRows"`
 	// ObjectiveBound 职责：保存当前步骤的明确剪枝界；使用：可选安全剪枝；边界：不从全局胜者读取。
@@ -252,7 +256,8 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if err := validateConnectedSearchOptions(options, input.request.Density == densityDense); err != nil {
 		return nil, err
 	}
-	if denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold {
+	materialNetworks := denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold
+	if materialNetworks {
 		ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
 	}
 	assembly, err := input.newAssembly(ctx, nil)
@@ -285,9 +290,22 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		planned = connectedSurfaceHeightSeeds(ctx, input, planned)
 	}
 	planned = deduplicateConnectedCandidates(ctx, input.request, planned, keys, capacityKeys)
-	planned, err = deduplicateConnectedRows(ctx, input, planned, options.FlowAwareRowThreshold)
+	planned, err = deduplicateConnectedRows(ctx, input, planned, options.FlowAwareRowThreshold, materialNetworks)
 	if err != nil {
 		return nil, err
+	}
+	if connectedPolarWindow(input) && input.request.Plan.MachineCount == 1 {
+		for _, spec := range planned {
+			if !spec.Street && !spec.Refine && !spec.CapacityFill && !spec.ProducerSplits && !spec.TranslateCompact && !spec.BentRows {
+				spec.TurnNativeRows = true
+				planned = append(planned, spec)
+			}
+		}
+	}
+	if input.geometry.Strategy == "native-window" && input.PreferAdjacentConnectedPolarWindow() && len(planned) > 0 {
+		seed := planned[0]
+		seed.PolarNorthAnchor = true
+		planned = append([]ConnectedCandidateSpec{seed}, planned...)
 	}
 	specs := make([]ConnectedCandidateSpec, 0, len(planned)*len(options.InputGroups))
 	if !input.policy.separateBelts && machineDirectEligible(input.request) {
@@ -312,7 +330,7 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		seenGroups[group] = true
 		for _, spec := range planned {
 			spec.LegacyInputs = group == ConnectedConcentratedInputs
-			spec.MaterialNetworks = denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold
+			spec.MaterialNetworks = materialNetworks
 			specs = append(specs, spec)
 		}
 	}
@@ -379,7 +397,19 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	candidate.connectedLegacyInputs = spec.LegacyInputs
 	candidate.connectedHorizontalPacking = spec.Horizontal
 	candidate.connectedGlobalPower = spec.GlobalPower
+	if spec.PolarNorthAnchor {
+		if input.geometry.Strategy != "native-window" || !input.PreferAdjacentConnectedPolarWindow() {
+			return nil, fmt.Errorf("北极北缘锚定需要已授权的密铺直连原生窗口")
+		}
+		ctx = context.WithValue(ctx, connectedPolarNorthAnchorKey{}, true)
+	}
 	if input.request.Density == densityDense || input.geometry.Strategy == "native-window" || spec.SpatialRows {
+		if spec.TurnNativeRows {
+			if !connectedPolarWindow(input) {
+				return nil, fmt.Errorf("原生短行策略需要直连极区窗口")
+			}
+			ctx = context.WithValue(ctx, denseLocalRectangleTurnKey{}, true)
+		}
 		if spec.MaterialNetworks {
 			ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
 		}

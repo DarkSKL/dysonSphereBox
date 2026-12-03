@@ -1,11 +1,13 @@
-// 文件职责：调用真实量化及蓝图工作流并核对发布产物。使用：每个回归子进程执行一次；边界：所有验证为离线数值及编码证据。
 package main
+
+// 文件职责：调用真实量化及蓝图工作流并核对发布产物。使用：每个回归子进程执行一次。边界：只验收离线数值与编码证据。
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"DysonSphereBox/helper/blueprint"
@@ -41,20 +43,34 @@ type caseResult struct {
 	RawInputs       []quant.ItemRate   `json:"rawInputs,omitempty"`
 	PlannedMachines int                `json:"plannedMachines,omitempty"`
 	// 单位为格网面积，实体分类取自严格解码的最终记录。
-	EnvelopeAreaGrid2          float64       `json:"envelopeAreaGrid2,omitempty"`
-	OccupiedAreaGrid2          float64       `json:"occupiedAreaGrid2,omitempty"`
-	BuildingFootprintAreaGrid2 float64       `json:"buildingFootprintAreaGrid2,omitempty"`
-	EnvelopeAspectRatio        float64       `json:"envelopeAspectRatio,omitempty"`
-	TowerCount                 int           `json:"towerCount,omitempty"`
-	EntityCount                int           `json:"entityCount,omitempty"`
-	EntityCountsByItem         map[int16]int `json:"entityCountsByItem,omitempty"`
-	VerifiedMachines           int           `json:"verifiedMachines,omitempty"`
-	BlueprintBytes             int           `json:"blueprintBytes,omitempty"`
-	AreaCount                  int           `json:"areaCount,omitempty"`
-	WinnerCandidateID          string        `json:"winnerCandidateId,omitempty"`
-	CoordinateSpace            string        `json:"coordinateSpace,omitempty"`
-	DensityApplied             *bool         `json:"densityApplied,omitempty"`
-	AuditPassed                []string      `json:"auditPassed,omitempty"`
+	EnvelopeAreaGrid2          float64 `json:"envelopeAreaGrid2,omitempty"`
+	OccupiedAreaGrid2          float64 `json:"occupiedAreaGrid2,omitempty"`
+	BuildingFootprintAreaGrid2 float64 `json:"buildingFootprintAreaGrid2,omitempty"`
+	EnvelopeAspectRatio        float64 `json:"envelopeAspectRatio,omitempty"`
+	TowerCount                 int     `json:"towerCount,omitempty"`
+	// GridLayout 职责：记录逐区的编码尺寸和实际占地。使用：面积、空隙及矩形对照。边界：多区局部网格不合成一个宽高。
+	GridLayout *verifiedGridLayout `json:"gridLayout,omitempty"`
+	// ShapeAspectLimit、ShapeAccepted 职责：记录获选方案生效的形状门槛和结论。使用：区分近方形与连续生产带特例。边界：缺少策略证据时无法通过。
+	ShapeAspectLimit float64 `json:"shapeAspectLimit,omitempty"`
+	ShapeAccepted    *bool   `json:"shapeAccepted,omitempty"`
+	// ProductionRates、BoundaryRates 职责：记录每分钟配置产能及对外计划流量。使用：按产线或物料比较。边界：均为离线证据。
+	ProductionRates []verifiedProductionRate   `json:"productionRates,omitempty"`
+	BoundaryRates   map[string]map[int]float64 `json:"boundaryRates,omitempty"`
+	// DistributorCount 职责：记录已解码的配送器数量。使用：配送模式验收。边界：单独计数，不计入物流塔。
+	DistributorCount   int           `json:"distributorCount,omitempty"`
+	EntityCount        int           `json:"entityCount,omitempty"`
+	EntityCountsByItem map[int16]int `json:"entityCountsByItem,omitempty"`
+	VerifiedMachines   int           `json:"verifiedMachines,omitempty"`
+	BlueprintBytes     int           `json:"blueprintBytes,omitempty"`
+	AreaCount          int           `json:"areaCount,omitempty"`
+	WinnerCandidateID  string        `json:"winnerCandidateId,omitempty"`
+	CoordinateSpace    string        `json:"coordinateSpace,omitempty"`
+	// SurfacePlan 职责：保留实际锚点与原生纬带。使用：按回归用例核对放置区域。边界：平面结果缺省。
+	SurfacePlan    *build.SurfacePlan `json:"surfacePlan,omitempty"`
+	DensityApplied *bool              `json:"densityApplied,omitempty"`
+	AuditPassed    []string           `json:"auditPassed,omitempty"`
+	// Options 职责：汇报可选设施及配置的最终证据。使用：回归对照。边界：生成未返回蓝图时缺省。
+	Options *verifiedOptions `json:"options,omitempty"`
 }
 
 // evaluate 职责：编排并计量单例。使用：子进程；边界：超时、真实求解失败、真实生成失败及发布核验失败各自保留。
@@ -110,7 +126,7 @@ func evaluate(input caseInput, label string, timeout time.Duration, concurrency 
 		row.recordError("verification_failed", err)
 		return row
 	}
-	if row.InputCapacityMS == nil || *row.InputCapacityMS < 0 || *row.InputCapacityMS > 10000 {
+	if row.InputCapacityMS == nil || !(*row.InputCapacityMS >= 0 && *row.InputCapacityMS <= 10000) {
 		row.recordError("verification_failed", fmt.Errorf("物料与设备端口的 10 秒核验门槛未通过"))
 		return row
 	}
@@ -131,7 +147,8 @@ func (r *caseResult) recordError(status string, err error) {
 	}
 }
 
-// verifyPublishedBlueprint 职责：严格解码、检查最终面积和物流塔、复核产能。使用：成功生成后；边界：从解码记录统计实体，不模拟游戏运行。
+// verifyPublishedBlueprint 职责：核对发布蓝图及其报告。使用：生成成功后。边界：失败时保留已取得的诊断。
+// 逻辑流：1. 严格解码并核对来源和布局度量 => 2. 验证物流、密度及坐标域 => 3. 以最终制造实体复算配置产能。
 func verifyPublishedBlueprint(plan quant.Result, result build.Result, row *caseResult) error {
 	row.WinnerCandidateID, row.BlueprintBytes = result.WinnerCandidateID, len(result.Blueprint)
 	document, err := blueprint.Decode(result.Blueprint, true)
@@ -140,90 +157,127 @@ func verifyPublishedBlueprint(plan quant.Result, result build.Result, row *caseR
 	}
 	row.EntityCount, row.AreaCount = len(document.Buildings), len(document.Areas)
 	row.EntityCountsByItem = document.Summary.ItemCounts
-	stationID := int16(2103)
-	if row.Case.Mode == 4 {
-		stationID = 2104
-	}
 	row.TowerCount = row.EntityCountsByItem[2103] + row.EntityCountsByItem[2104]
-	if row.TowerCount == 0 || row.EntityCountsByItem[stationID] != row.TowerCount {
-		return fmt.Errorf("塔原型 %d 及数量不符合模式 %d", stationID, row.Case.Mode)
-	}
-	if !document.ChecksumValid || row.EntityCount != result.BuildingCount || row.AreaCount == 0 || row.AreaCount != result.Areas || result.SourcePlanID != plan.PlanID {
+	row.DistributorCount = row.EntityCountsByItem[2107]
+	row.SurfacePlan = result.SurfacePlan
+	if !document.ChecksumValid || row.EntityCount == 0 || row.EntityCount != result.BuildingCount ||
+		row.AreaCount == 0 || row.AreaCount != result.Areas || plan.PlanID == "" || result.SourcePlanID != plan.PlanID {
 		return fmt.Errorf("编码校验、实体、区域计数或方案来源不一致")
 	}
 	if result.Statistics == nil || result.Statistics.Space == nil || result.LogisticsSummary == nil {
 		return fmt.Errorf("缺少发布布局度量")
 	}
-	space := result.Statistics.Space
+	stats := result.Statistics
+	if stats.BuildingCount != row.EntityCount || stats.PlanID != plan.PlanID || stats.DataVersion != plan.DataVersion ||
+		len(stats.Buildings) != len(row.EntityCountsByItem) {
+		return fmt.Errorf("建筑统计的总数、原型分类或方案来源不一致")
+	}
+	counted := make(map[int]bool, len(stats.Buildings))
+	for _, group := range stats.Buildings {
+		if counted[group.ItemID] || group.Count <= 0 || row.EntityCountsByItem[int16(group.ItemID)] != group.Count ||
+			int(int16(group.ItemID)) != group.ItemID {
+			return fmt.Errorf("原型 %d 的建筑统计与解码记录不一致", group.ItemID)
+		}
+		counted[group.ItemID] = true
+	}
+	space := stats.Space
 	row.EnvelopeAreaGrid2, row.OccupiedAreaGrid2 = space.EnvelopeAreaGrid2, space.OccupiedAreaGrid2
 	row.BuildingFootprintAreaGrid2 = space.BuildingFootprintAreaGrid2
 	metrics := result.LogisticsSummary.Metrics
 	row.EnvelopeAspectRatio = metrics.EnvelopeAspectRatio
-	if space.AreaCount != row.AreaCount || !positive(row.EnvelopeAreaGrid2) || !positive(row.OccupiedAreaGrid2) ||
-		!positive(row.BuildingFootprintAreaGrid2) || !positive(row.EnvelopeAspectRatio) || metrics.RouteCrossings != 0 {
+	var envelope float64
+	for i, area := range document.Areas {
+		if int(area.Index) != i || area.Height <= 0 || area.Width <= 0 {
+			return fmt.Errorf("编码区域 %d 的编号或尺寸无效", i)
+		}
+		envelope += float64(area.Width) * float64(area.Height)
+	}
+	if space.AreaCount != row.AreaCount || space.EnvelopeAreaGrid2 != envelope || metrics.EnvelopeArea != envelope ||
+		!positive(row.OccupiedAreaGrid2) || space.OccupiedAreaGrid2 != metrics.FootprintArea ||
+		!positive(row.BuildingFootprintAreaGrid2) || !positive(row.EnvelopeAspectRatio) || row.EnvelopeAspectRatio < 1 || metrics.RouteCrossings != 0 {
 		return fmt.Errorf("布局包络、占地、区域或路线交叉数据异常")
 	}
-	if result.RuleAudit == nil || result.RuleAudit.QuantDataVersion != plan.DataVersion || result.RuleAudit.CoordinateSpace != "planet-surface" ||
-		result.DensityReport == nil || result.DensityReport.Requested != row.Case.Density {
-		return fmt.Errorf("缺少匹配本次数据和密度的球面数值核验")
-	}
-	row.DensityApplied = &result.DensityReport.Applied
-	row.CoordinateSpace = result.RuleAudit.CoordinateSpace
-	passed := map[string]bool{}
-	for _, check := range result.RuleAudit.Checks {
-		if check.Status == "passed" {
-			row.AuditPassed = append(row.AuditPassed, check.RuleID)
-			passed[check.RuleID] = true
-		}
-	}
-	for _, required := range []string{"final-references", "pasted-connection-slots", "static-build-colliders", "station-spacing-ports"} {
-		if !passed[required] {
-			return fmt.Errorf("缺少已通过的硬规则 %s", required)
-		}
-	}
-	return verifyMachines(plan, result, document.Buildings, row)
-}
-
-// verifyMachines 职责：从解码实体和绑定逐行核对设备、配方和满负荷能力。使用：容量验收；边界：期望需求沿用可信量化，额定能力按原版原型重算。
-func verifyMachines(plan quant.Result, result build.Result, buildings []blueprint.Building, row *caseResult) error {
-	dataset, err := quant.LoadVanillaDataset(plan.Dataset)
+	density, err := build.NormalizeDensity(row.Case.Density)
 	if err != nil {
 		return err
 	}
-	if len(result.Bindings) != len(plan.Productions) || result.Statistics.ProductionMachineCount != plan.MachineCount {
-		return fmt.Errorf("量化、生成绑定或统计的制造设备数量不匹配")
+	layout, err := build.NormalizeSurfaceLayout(&row.Case.Surface)
+	if err != nil {
+		return err
 	}
-	seenProductions := make(map[int]bool, len(result.Bindings))
-	seenMachines := make(map[int]bool, plan.MachineCount)
-	for _, binding := range result.Bindings {
-		index := binding.ProductionIndex
-		if index < 0 || index >= len(plan.Productions) || seenProductions[index] {
-			return fmt.Errorf("产线绑定 %d 无效或重复", index)
+	if err := verifyRuleAudit(plan, result, layout, density, row); err != nil {
+		return err
+	}
+	if err := verifySurface(document, result, layout); err != nil {
+		return err
+	}
+	if err := verifyGridLayout(document, result, row); err != nil {
+		return err
+	}
+	if err := verifyDensity(plan, result, density, row); err != nil {
+		return err
+	}
+	if err := verifyLogistics(plan, document.Buildings, result.LogisticsSummary, row); err != nil {
+		return err
+	}
+	if err := verifyMachines(plan, result, document.Buildings, row); err != nil {
+		return err
+	}
+	return verifyOptions(plan, result, document.Buildings, row)
+}
+
+// verifyRuleAudit 职责：校验坐标域和最终几何规则的公开证据。使用：解码后。边界：硬规则必须通过，游戏运行与关闭供电时的覆盖仍属未核验。
+func verifyRuleAudit(plan quant.Result, result build.Result, layout *build.SurfaceLayout, density string, row *caseResult) error {
+	audit := result.RuleAudit
+	if audit == nil || plan.DataVersion == "" || audit.QuantDataVersion != plan.DataVersion ||
+		audit.Profile.Version == "" || audit.Profile.GameVersion == "" || audit.Coverage != "partial-numeric" {
+		return fmt.Errorf("缺少匹配量化数据及规则版本的数值审计")
+	}
+	row.CoordinateSpace = audit.CoordinateSpace
+	coordinateSpace := "equatorial-tangent"
+	if layout != nil {
+		coordinateSpace = "planet-surface"
+	}
+	if audit.CoordinateSpace != coordinateSpace {
+		return fmt.Errorf("坐标域 %q 与请求要求的 %q 不符", audit.CoordinateSpace, coordinateSpace)
+	}
+	statuses := make(map[string]string, len(audit.Checks))
+	for _, check := range result.RuleAudit.Checks {
+		if _, exists := statuses[check.RuleID]; exists || (check.Status != "passed" && check.Status != "unverified") {
+			return fmt.Errorf("最终规则 %q 重复或状态 %q 无效", check.RuleID, check.Status)
 		}
-		seenProductions[index] = true
-		production := plan.Productions[index]
-		capacity, err := quant.ValidatedProductionCapacity(dataset, production)
-		if err != nil {
-			return err
-		}
-		if len(binding.MachineIndices) != production.MachineCount || production.Capacity == nil ||
-			capacity.OutputPerMachinePerMinute*float64(len(binding.MachineIndices))+1e-7 < production.OutputCount {
-			return fmt.Errorf("产线 %d 配方 %d 的实体台数或能力不足", index, production.RecipeID)
-		}
-		for _, entity := range binding.MachineIndices {
-			if entity < 0 || entity >= len(buildings) || seenMachines[entity] ||
-				int(buildings[entity].ItemID) != production.MachineID || int(buildings[entity].RecipeID) != production.RecipeID {
-				return fmt.Errorf("产线 %d 的实体 %d 无效、重复或原型/配方不匹配", index, entity)
-			}
-			seenMachines[entity] = true
+		statuses[check.RuleID] = check.Status
+		if check.Status == "passed" {
+			row.AuditPassed = append(row.AuditPassed, check.RuleID)
 		}
 	}
-	for index, entity := range buildings {
-		if kind, _ := quant.MachineKind(int(entity.ItemID)); kind > 0 && !seenMachines[index] {
-			return fmt.Errorf("制造实体 %d 无产线绑定", index)
+	requiredRules := []string{"final-references", "pasted-connection-slots", "static-build-colliders",
+		"station-spacing-ports", "belt-distance-occupancy", "inserter-slot-geometry",
+		"splitter-conservative-clearance", "power-node-spacing"}
+	if density == "dense" {
+		requiredRules = append(requiredRules, "storage-roof-clearance")
+	}
+	// 部分密铺候选仍使用普通带间规则。只在报告采用单次粘贴规则时要求配套节点证明。
+	if strings.HasSuffix(audit.Profile.Version, "-dense-single-paste") {
+		if density != "dense" {
+			return fmt.Errorf("普通布局报告了密铺单次粘贴规则")
+		}
+		requiredRules = append(requiredRules, "dense-blueprint-belt-nodes")
+	} else if statuses["dense-blueprint-belt-nodes"] == "passed" {
+		return fmt.Errorf("带节点通过记录与规则配置版本不符")
+	}
+	powerStatus := "passed"
+	if row.Case.Setting.NeedPower != nil && !*row.Case.Setting.NeedPower {
+		powerStatus = "unverified"
+	}
+	if statuses["power-coverage"] != powerStatus || statuses["game-placement-runtime"] != "unverified" {
+		return fmt.Errorf("供电或游戏运行规则的审计状态不符")
+	}
+	for _, required := range requiredRules {
+		if statuses[required] != "passed" {
+			return fmt.Errorf("缺少已通过的硬规则 %s", required)
 		}
 	}
-	row.VerifiedMachines = len(seenMachines)
 	return nil
 }
 

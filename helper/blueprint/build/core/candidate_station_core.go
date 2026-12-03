@@ -166,6 +166,8 @@ type StationCandidateSpec struct {
 	BalancedFrame bool `json:"balancedFrame"`
 	// SharedInputs 职责：启用共享原料轨；使用：边界聚合；边界：保留物料角色和容量。
 	SharedInputs bool `json:"sharedInputs"`
+	// IndependentSupply 职责：试排独立塔口供料；使用：已核验的小型普通塔精修；边界：保留物料图及用户设置。
+	IndependentSupply bool `json:"independentSupply,omitempty"`
 	// RefineryCollinear 职责：启用同侧炼油轨；使用：真实炼油资格；边界：不替代其它机器模板。
 	RefineryCollinear bool `json:"refineryCollinear"`
 	// ChemicalFour 职责：启用四端化工模板；使用：既有资格；边界：炼油候选同时保留该能力以支持混合工厂。
@@ -562,10 +564,26 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			standardSupply := req.Density == densityStandard && spec.Order == 2 && !spec.Street && !spec.MaterialNetworks
 			if denseSupply || standardSupply {
 				spec.WholeRowSupply, spec.NearbyInputPorts = true, true
+				if denseSupply && stationEquatorEdge(req.SurfaceLayout) {
+					// 地面行由整排供料候选先试装，沿用既有物料排序及附近塔口分配。
+					ground := spec
+					ground.GroundTracks, ground.Street = true, false
+					ground.Rotation, ground.Groups = 0, 0
+					ground.LatitudeSpan = 0
+					ground.MaxSpan = 48
+					short := ground
+					short.MaxSpan, short.Order = 36, 2
+					result = append([]StationCandidateSpec{ground, short}, result...)
+				}
 				result = append([]StationCandidateSpec{spec}, result...)
 				break
 			}
 		}
+	}
+	if options.Family != "field" && denseNarrowStationGroundRows(input) {
+		// 邻带窗口先试独立地面机排，避免低轨机距在异段经度网格内耗尽首轮接线预算。
+		ground := StationCandidateSpec{Kind: "blackbox", GroundTracks: true, MaxSpan: 24}
+		result = append([]StationCandidateSpec{ground}, result...)
 	}
 	if len(req.Plan.Productions) > 1 {
 		// 可选紧排沿用主窗口，基础规格先获得装配机会。无实际合流或少塔的重复规格在接线前退出。
@@ -598,6 +616,18 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		return nil, err
 	}
 	return prioritizeStationHubs(ordered), nil
+}
+
+// denseNarrowStationGroundRows 职责：为大型窄纬塔场选择地面机排。
+// 使用：相邻纬带获准且实际进入原生窗口之后；边界：单带、高纬缓存和其它密度候选沿用原几何。
+func denseNarrowStationGroundRows(input *PreparedInput) bool {
+	req := input.request
+	if req.Density != densityDense || input.geometry.Strategy != "native-window" || !input.geometry.ExpandAdjacent ||
+		req.SurfaceLayout == nil || req.Plan.MachineCount < req.search.LargeLayoutThreshold || req.Setting.EnableIntermediateBuffer {
+		return false
+	}
+	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+	return ok && selection.tier == 3
 }
 
 // ProductionTrialClass 将可直接装配的定形行、需搜索局部几何的重复制造组、通用全厂布局分开调度。
@@ -684,6 +714,12 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	}
 	if spec.InputFingerprint != input.fingerprint || spec.Density != input.request.Density || spec.StationID != config.StationID {
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "物流塔候选规格不属于此规范输入"}
+	}
+	if spec.IndependentSupply {
+		if input.RequiresNativeSurface() || !spec.permitsIndependentSupply(input.request, input.policy) {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "独立供料精修需要已启用监测与共享供料的小型普通塔"}
+		}
+		input = input.WithProductionBelts(false, false, false)
 	}
 	if spec.Kind == mallCellKind {
 		if !mallCellsEligible(input) || spec.MallCells.MachinesPerCell < 2 || spec.MallCells.MachinesPerCell > machineDirectMaxRows ||
@@ -1069,6 +1105,16 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		return b, b.assembleProductionStations(ctx, input, config, spec)
 	}
 	if spec.Kind == "blackbox" || spec.Kind == refineryFactoryKind || spec.Kind == priorityFactoryKind || spec.Kind == refineryCellsKind {
+		edgePower := spec.WholeRowSupply && stationEquatorEdge(input.request.SurfaceLayout)
+		if spec.GroundTracks && (edgePower || denseNarrowStationGroundRows(input)) {
+			// 同时应用地面机排的拆行和机距，原容量与逐边检查仍由黑盒装配执行。
+			policy := *b.policy
+			policy.groundRowGeometry = true
+			b.policy = &policy
+			if edgePower {
+				ctx = context.WithValue(ctx, stationEdgePowerKey{}, true)
+			}
+		}
 		if spec.RowPacking || spec.Kind == priorityFactoryKind && spec.Order == 1 {
 			ctx = b.configureStandardStationRows(ctx)
 			b.generationCtx = ctx

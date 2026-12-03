@@ -24,8 +24,9 @@ func main() { os.Exit(run()) }
 // run 职责：读取参数并分派父进程或单例子进程；使用：完整批次、区间或单例；边界：标准输出只写数据行。
 func run() int {
 	seed := flag.Uint64("seed", defaultSeed, "随机种子")
+	suite := flag.String("suite", "paired", "抽样方案：paired 为塔模式配对，mixed 为 60 组独立配置")
 	first := flag.Int("from", 1, "首个用例编号")
-	last := flag.Int("to", 30, "最后用例编号（包含）")
+	last := flag.Int("to", 0, "最后用例编号（包含），缺省为整批")
 	timeout := flag.Duration("timeout", 45*time.Second, "单次生成超时")
 	concurrency := flag.Int("candidate-concurrency", 0, "单任务候选并发上限，0 使用生产默认配置")
 	output := flag.String("output", "", "JSONL 报告路径，空值使用标准输出")
@@ -48,13 +49,29 @@ func run() int {
 		}
 		return 0
 	}
-	if *first < 1 || *first > *last || *last > 30 {
-		fmt.Fprintln(os.Stderr, "用例范围须位于 1–30")
-		return 2
-	}
 	dataset, err := quant.LoadVanillaDataset("Vanilla")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	var cases []caseInput
+	switch *suite {
+	case "mixed":
+		cases = drawMixedCases(*seed, dataset)
+	case "paired":
+		for _, input := range drawCases(*seed, dataset) {
+			cases = append(cases, input.withDensity("standard"), input.withDensity("dense"))
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "未知抽样方案", *suite)
+		return 2
+	}
+	maxID := cases[len(cases)-1].ID
+	if *last == 0 {
+		*last = maxID
+	}
+	if *first < 1 || *first > *last || *last > maxID {
+		fmt.Fprintf(os.Stderr, "用例范围须位于 1–%d\n", maxID)
 		return 2
 	}
 	executable, err := os.Executable()
@@ -74,20 +91,21 @@ func run() int {
 	}
 	encoder := json.NewEncoder(out)
 	passed, failed := 0, 0
-	for _, input := range drawCases(*seed, dataset)[*first-1 : *last] {
-		for _, density := range []string{"standard", "dense"} {
-			row := runCase(executable, input.withDensity(density), *label, *timeout, *concurrency)
-			if err := encoder.Encode(row); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 2
-			}
-			fmt.Fprintf(os.Stderr, "%02d %-8s %-18s %-16s %.1fms towers=%d area=%.1f %s\n",
-				row.Case.ID, density, row.Case.Family, row.Status, row.TotalMS, row.TowerCount, row.EnvelopeAreaGrid2, row.ErrorCode)
-			if row.Status == "passed" {
-				passed++
-			} else {
-				failed++
-			}
+	for _, input := range cases {
+		if input.ID < *first || input.ID > *last {
+			continue
+		}
+		row := runCase(executable, input, *label, *timeout, *concurrency)
+		if err := encoder.Encode(row); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Fprintf(os.Stderr, "%02d %-8s %-18s %-16s %.1fms towers=%d area=%.1f %s\n",
+			row.Case.ID, input.Density, row.Case.Family, row.Status, row.TotalMS, row.TowerCount, row.EnvelopeAreaGrid2, row.ErrorCode)
+		if row.Status == "passed" {
+			passed++
+		} else {
+			failed++
 		}
 	}
 	fmt.Fprintf(os.Stderr, "%d passed, %d failed\n", passed, failed)

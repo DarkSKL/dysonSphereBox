@@ -142,6 +142,33 @@ func (input *PreparedInput) RequiresNativeSurface() bool {
 	return ok && (selection.tier >= 4 || input.nativeWorkload >= input.request.search.LargeLayoutThreshold)
 }
 
+// PreferAdjacentWindow 职责：识别需要先试装原锚点邻带窗口的工厂。使用：塔厂和大型配送厂比较单带形状预算，直连使用极区边缘条件。边界：仅影响获准邻带的搜索顺序。
+func (input *PreparedInput) PreferAdjacentWindow() bool {
+	req := input.request
+	if req.Density != densityDense || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent {
+		return false
+	}
+	switch req.Mode {
+	case 1:
+		return input.PreferAdjacentConnectedPolarWindow()
+	case 2:
+		selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+		if !ok || selection.tier < 2 || selection.tier > 3 || req.Plan.MachineCount < req.search.LargeLayoutThreshold {
+			return false
+		}
+	case 3, 4:
+	default:
+		return false
+	}
+	band, _, err := densityLayoutBand(req.SurfaceLayout)
+	if err != nil {
+		return false
+	}
+	height := float64(band.high - band.low + 1)
+	side := float64(denseAdjacentIdealRows(input.nativeWorkload))
+	return side*side > req.shape.MaxAspect*height*height
+}
+
 // newAssembly 职责：根据只读领域输入创建当前步骤的短时装配状态；使用：单候选核心；边界：不注册工作区、不创建候选调度或重试。
 func (input *PreparedInput) newAssembly(ctx context.Context, preview *generationPreview) (*builder, error) {
 	assembly, err := newBuilder(input.request.Setting)

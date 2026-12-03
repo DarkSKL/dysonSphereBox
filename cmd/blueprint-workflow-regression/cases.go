@@ -15,10 +15,10 @@ type caseInput struct {
 	// Seed 和 ID 用于重放与跨版本配对。
 	Seed uint64 `json:"seed"`
 	ID   int    `json:"case"`
-	// Family 和 Scale 描述产线类型及该类型内的目标规模。
+	// Family 和 Scale 在配对批次标记类型与规模，在混合批次标记主产物及外供方式。
 	Family string `json:"family"`
 	Scale  string `json:"scale"`
-	// Mode 为行星塔（3）或星际塔（4），Density 为同配置的两种布局密度。
+	// Mode 和 Density 保存本次实际请求的公开物流模式与布局密度。
 	Mode    int    `json:"mode"`
 	Density string `json:"density"`
 	// Quant、Setting、Surface 是公开入口使用的输入，记录所有显式覆盖项。
