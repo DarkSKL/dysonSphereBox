@@ -63,6 +63,8 @@ func (r Request) deliveryPlanet(index int, itemID int) int64 {
 
 // MiningSettings 职责：描述固体矿设备与科技；使用：由资源点数估算新建设备；边界：速率采用件/分钟。
 type MiningSettings struct {
+	// MaximizeOutput 职责：启用已用固矿矿堆的扩采；使用：逐星施工时核对出矿带；边界：旧请求按目标布矿。
+	MaximizeOutput     bool    `json:"maximizeOutput,omitempty"`
 	FacilityID         int     `json:"facilityId"`
 	CoveredVeins       float64 `json:"coveredVeins"`
 	SpeedMultiplier    float64 `json:"speedMultiplier"`
@@ -146,6 +148,9 @@ type Port struct {
 
 // Mine 职责：记录外部布置的矿产采集设施；使用：逐星球交付与复核；边界：记录速率依据与可知的耗尽时间。
 type Mine struct {
+	// ConnectedCapacityPerMinute 汇总启用矿区扩采后所有矿机的实际出带额定能力，计划消耗仍取 RatePerMinute。
+	ConnectedCapacityPerMinute float64 `json:"connectedCapacityPerMinute,omitempty"`
+
 	ItemID        int     `json:"itemId"`
 	Kind          string  `json:"kind"`
 	Source        string  `json:"source"`

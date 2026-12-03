@@ -111,9 +111,8 @@ func placeMining(ctx context.Context, req *Request, input ProductionRequest, cat
 	return actual, coverage, nil
 }
 
-// appendMining 职责：放置真实矿机和接驳；使用：逐星可验证矿业流量；边界：仅按每矿点基础速率计数。
-func appendMining(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, mining *[]MiningCoverage, catalog *placement.Catalog) error {
-	priorPorts := append([]industryplan.Port(nil), actual.Ports...)
+// miningVeinPoints 从同一份存档构造采集和碰撞依据，供合同选址与选中的矿堆扩采共用。
+func miningVeinPoints(req *Request, input ProductionRequest) []veinPoint {
 	points := make([]veinPoint, 0, len(input.Resources.Veins))
 	for _, vein := range input.Resources.Veins {
 		p, err := savePosition(vein.Position)
@@ -134,6 +133,13 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 		}
 		points = append(points, point)
 	}
+	return points
+}
+
+// appendMining 职责：放置真实矿机和接驳；使用：逐星可验证矿业流量；边界：仅按每矿点基础速率计数。
+func appendMining(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, mining *[]MiningCoverage, catalog *placement.Catalog) error {
+	priorPorts := append([]industryplan.Port(nil), actual.Ports...)
+	points := miningVeinPoints(req, input)
 	infinite := map[int]bool{}
 	for _, resource := range input.Resources.Planet.Resources {
 		infinite[int(resource.ItemID)] = resource.Infinite
@@ -174,6 +180,9 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 				return err
 			}
 			choice := miningChoice{mineIndex: mineIndex, item: mine.ItemID, facility: mine.FacilityID, speed: mine.SpeedMultiplier, setting: factor, remaining: remaining, exporting: exporting}
+			if input.Options.MaximizeMiningOutput && (mine.FacilityID == 2301 || large) {
+				choice.remaining = math.Inf(1) // 即使一台已能完成小订单，也继续比较可接出的速率，满带即可定点。
+			}
 			// 油井选实际速率最高的可接驳井，泵选第一段可接驳岸线。两者的单台选址都与剩余需求无关。
 			if mine.FacilityID == 2306 || mine.FacilityID == 2307 {
 				choice.remaining = 0
@@ -198,16 +207,16 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 					if sites == nil {
 						sites = make(map[minerSite]minerCandidate)
 					}
-					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, remaining, owners, sites, false)
+					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, false, nil)
 					// 只有独占落点已耗尽且合同仍缺货，才复核本图新普通矿机用过的矿点。已占空地只会增加。
 					if err == nil && len(layout) == 0 && mine.FacilityID == 2301 && owners == 1 && slices.ContainsFunc(points, func(p veinPoint) bool {
 						return p.item == int64(mine.ItemID) && p.newMiners > 0 && p.newMiners < industryplan.MaxOrdinaryMinersPerVein
 					}) {
 						owners = industryplan.MaxOrdinaryMinersPerVein
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, remaining, owners, sites, false)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, false, nil)
 					}
 					if err == nil && len(layout) == 0 {
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, remaining, owners, sites, true)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, sites, true, nil)
 					}
 				}
 				if err != nil {
@@ -223,29 +232,9 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 					mineIndex: mineIndex, AvailableRatePerMinute: mine.RatePerMinute - remaining,
 					Message: fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %.3f 件/分钟", covered, remaining)}
 			}
-			report := MiningCoverage{BuildingIndex: len(req.Objects), ItemID: mine.ItemID, FacilityID: mine.FacilityID, Position: layout[0].First, RatePerMinute: rate}
-			var coveredItems int64
-			for _, i := range ids {
-				v := &points[i]
-				if v.newMiners == 0 {
-					report.NewCoveredItems += v.amount
-					covered++
-				} else {
-					if v.newMiners == 1 {
-						sharedPoints++
-					}
-				}
-				if mine.FacilityID == 2301 {
-					v.newMiners++
-				} else {
-					v.occupied = true
-				}
-				report.VeinIDs = append(report.VeinIDs, v.id)
-				coveredItems += v.amount
-			}
-			if (mine.FacilityID == 2301 || mine.FacilityID == 2316) && !infinite[mine.ItemID] {
-				report.CoveredItems = &coveredItems
-			}
+			report, fresh, shared := recordMineCoverage(len(req.Objects), mine, layout[0].First, points, ids, rate, infinite[mine.ItemID])
+			covered += fresh
+			sharedPoints += shared
 			*mining = append(*mining, report)
 			req.Objects = append(req.Objects, layout...)
 			// 采集接驳的第二条记录为带路直连的同物品库存塔。
@@ -321,6 +310,33 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 		}
 	}
 	return nil
+}
+
+// recordMineCoverage 登记落位后的实际覆盖，返回首采点数和首次共采点数。每个有限矿点只向整星储量贡献一次。
+func recordMineCoverage(index int, mine industryplan.Mine, pos Position, points []veinPoint, ids []int, rate float64, infinite bool) (MiningCoverage, int, int) {
+	row := MiningCoverage{BuildingIndex: index, ItemID: mine.ItemID, FacilityID: mine.FacilityID, Position: pos, RatePerMinute: rate}
+	var total int64
+	fresh, shared := 0, 0
+	for _, i := range ids {
+		v := &points[i]
+		if v.newMiners == 0 {
+			row.NewCoveredItems += v.amount
+			fresh++
+		} else if v.newMiners == 1 {
+			shared++
+		}
+		if mine.FacilityID == 2301 {
+			v.newMiners++
+		} else {
+			v.occupied = true
+		}
+		row.VeinIDs = append(row.VeinIDs, v.id)
+		total += v.amount
+	}
+	if (mine.FacilityID == 2301 || mine.FacilityID == 2316) && !infinite {
+		row.CoveredItems = &total
+	}
+	return row, fresh, shared
 }
 
 // miningStockSurplus 职责：核对真实矿源在制造、供电和外送后的可储存余量；使用：直连矿区塔库存分配；边界：进口仍须由整星终检证明，不把额定制造容量当作实际工艺消耗。
@@ -405,16 +421,24 @@ type minerCandidate struct {
 	ids   []int
 }
 
+// minerSurface 保存同一轮落点的实体、矿物索引及下一建筑编号。每接好一条新矿带，扩采只追加新占用。
+type minerSurface struct {
+	occupied, minerals obstacleIndex
+	nextIndex          int32
+}
+
 // findMiner 职责：枚举实际矿点附近的原版矿机位姿；使用：当前物品还缺矿；边界：混矿、已占用矿和不真实的接驳直接排除。
-func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining float64, owners uint8, sites map[minerSite]minerCandidate, fine bool) ([]Object, []int, float64, error) {
-	occupied := newObstacleIndex(extendOccupancy(req, catalog))
-	minerals := newObstacleIndex(req.minerals)
+func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining float64, owners uint8, sites map[minerSite]minerCandidate, fine bool, surface *minerSurface) ([]Object, []int, float64, error) {
+	if surface == nil {
+		surface = &minerSurface{newObstacleIndex(extendOccupancy(req, catalog)), newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
+	}
+	occupied, minerals := surface.occupied, surface.minerals
 	large := mine.FacilityID == 2316
 	model := int16(57)
 	if large {
 		model = 256
 	}
-	indices := nextObjectIndex(req.Objects)
+	indices := surface.nextIndex
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	base := blueprint.Building{Index: indices, ItemID: int16(mine.FacilityID), ModelIndex: model, InputObjIdx: -1, OutputObjIdx: -1}
 	if large {
@@ -434,6 +458,10 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	var bestIDs []int
 	bestRate := 0.0
 	pointRate := industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
+	headings := [4]float64{90, -90, 0, 180}
+	if options.reverseMineHeading {
+		headings = [4]float64{-90, 90, 180, 0}
+	}
 	lateral := []float64{0, -1, 1, -2, 2, -3, 3, -4, 4}
 	radial := []float64{3, 5, 7, 9, 11, 13, 4, 6, 8, 10, 12, 2, 14, 1, 15}
 	if fine {
@@ -457,7 +485,7 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 			if err != nil {
 				continue
 			}
-			for _, yaw := range []float64{90, -90, 0, 180} {
+			for _, yaw := range headings {
 				east, north := math.Round(math.Sin(yaw*math.Pi/180)), math.Round(math.Cos(yaw*math.Pi/180))
 				for _, dx := range radial {
 					candidateLatitude := latitude + north*dx*float64(latitudeStep)

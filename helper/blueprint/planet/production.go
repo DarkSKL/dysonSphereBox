@@ -23,6 +23,7 @@ import (
 type ProductionOptions struct {
 	firstVerifiedLayout bool // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
 	nearMineTowers      bool // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
+	reverseMineHeading  bool // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。
 	// subdivision 记录本次整星装配是否采用过独立小工区，以及原整块后备的进度。
 	subdivision *moduleSubdivision
 	// DroneCargo/DroneSpeed 使用当前存档的单机载量与速度，供本地矿料配送的飞行用电核验。
@@ -36,6 +37,9 @@ type ProductionOptions struct {
 	Fuel bool
 	// OrbitalCollectors 职责：标记轨道采集条件；使用：边界诊断；边界：原版不能在气态巨星粘贴。
 	OrbitalCollectors bool
+	// MaximizeMiningOutput 启用已用固矿矿堆扩采。MiningStationLimit 沿用本单的星球物流塔上限，零表示未设置。
+	MaximizeMiningOutput bool
+	MiningStationLimit   int
 	// Profile 职责：选择低算力或标准搜索；使用：工厂候选并发与落点探测；边界：全局候选预算由父任务持有。
 	Profile string
 	// RemoteGroup 职责：携带已核查的原版星际专用分组掩码；使用：实际远程供需塔；边界：零表示由玩家配置配对。
@@ -81,9 +85,17 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 	if receive, _ := ctx.Value(templatePerformanceKey{}).(func(int64, build.GenerationPerformance)); receive != nil {
 		ctx = build.WithPerformance(ctx, func(p build.GenerationPerformance) { receive(input.Plan.PlanetID, p) })
 	}
+	if input.Options.MaximizeMiningOutput && hasSolidMine(input.Plan.Mines) {
+		return generateWithClusterMining(ctx, input)
+	}
+	return generateWithLayoutRetries(ctx, input, nil)
+}
+
+// generateWithLayoutRetries 对每档扩采数量独立执行制造布局和回放后备，避免沿用上一档的试排状态。
+func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, expansion *clusterMining) (ProductionResult, error) {
 	trial := &moduleSubdivision{retryFastSite: input.Plan.RetryFactoryTemplates}
 	input.Options.subdivision = trial
-	result, err := generate(ctx, input, nil)
+	result, err := generate(ctx, input, nil, expansion)
 	if err != nil && ctx.Err() == nil && trial.usedFastSite {
 		if deferred := industryplan.DeferFastLayoutPower(ctx, err); deferred != nil {
 			return result, deferred
@@ -98,7 +110,7 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 		// 快速首轮的制造站已参与后续塔位、供电和整星校验，失败时从原设施与原组顺序重来。
 		trial.retryFastSite, trial.usedFastSite, trial.used, trial.usedGroupReplay, trial.placed = true, false, false, false, 0
 		trial.replayed = manufacturingPlacementKey{}
-		result, err = generate(ctx, input, nil)
+		result, err = generate(ctx, input, nil, expansion)
 	}
 	if err != nil && ctx.Err() == nil && trial.usedGroupReplay {
 		// 已采用的落点可能影响后续塔位和接电。禁用本次工区回放，按原顺序完整重验。
@@ -108,7 +120,7 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 			jobs.placements.forget(trial.replayed)
 		}
 		trial.replayed = manufacturingPlacementKey{}
-		result, err = generate(ctx, input, nil)
+		result, err = generate(ctx, input, nil, expansion)
 	}
 	if err != nil && ctx.Err() == nil && trial.replayed.planetID != 0 && shouldRetryManufacturingPlacement(err) {
 		jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
@@ -117,7 +129,7 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 		jobs.placementFallbacks.Add(1)
 		trial.replayed, trial.used, trial.placed = manufacturingPlacementKey{}, false, 0
 		// 保留模板和逐块落点提示，恢复完整装配以重验后续物流或供电与工区的相互占用。
-		result, err = generate(ctx, input, nil)
+		result, err = generate(ctx, input, nil, expansion)
 		if err != nil && shouldRetryManufacturingPlacement(err) {
 			jobs.placements.forget(replayed)
 		}
@@ -127,13 +139,13 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 	}
 	// 小工区补救可能多占塔位或用电。后续校验失败时恢复原整块与原选区顺序。
 	trial.retryWhole, trial.placed = true, 0
-	return generate(ctx, input, nil)
+	return generate(ctx, input, nil, expansion)
 }
 
 // SurveySourceLoad 复用施工入口核验采集、取水和接收器落位，并返回这些设施的实装负荷。仅完整 Generate 能出图。
 func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoad, error) {
 	var load SourceLoad
-	_, err := generate(ctx, input, &load)
+	_, err := generate(ctx, input, &load, nil)
 	return load, err
 }
 
@@ -144,7 +156,11 @@ func CheckSourceSites(ctx context.Context, input ProductionRequest) error {
 }
 
 // generate 按合同顺序装配同一批实体。分工预检在采集段完成时退出，制造、物流和供电由完整施工核验。
-func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoad) (ProductionResult, error) {
+func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoad, expansion *clusterMining) (ProductionResult, error) {
+	if expansion != nil {
+		// 同一扩采数量遇到工区重排时从空图重新登记，以本轮实接数核对塔数、供电和下一次回退。
+		expansion.placed = 0
+	}
 	stage := industryplan.NewLayoutStageTimer(ctx)
 	stage("地形与已有建筑")
 	defer stage("")
@@ -265,6 +281,8 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 		request.protectVein(vein)
 	}
 	stage("矿区与液体采集")
+	input.Options.MaximizeMiningOutput = expansion != nil
+	input.Options.reverseMineHeading = expansion != nil && expansion.reverse
 	actual, mining, err := placeMining(ctx, &request, input, catalog)
 	if err != nil {
 		return ProductionResult{}, err
@@ -290,6 +308,14 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	stage("收发站与配船")
 	if err := appendReceiving(ctx, &request, input, &actual, catalog); err != nil {
 		return ProductionResult{}, err
+	}
+	if expansion != nil {
+		stage("固体矿堆扩采")
+		mining, err = expansion.appendMiners(ctx, &request, input, mining, catalog)
+		if err != nil {
+			return ProductionResult{}, err
+		}
+		request.mineCoverage = mining
 	}
 	stage("供电、燃料与电网")
 	if err := appendEnergy(ctx, &request, input, &actual, catalog); err != nil {
@@ -331,6 +357,9 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	output, err := Build(ctx, request)
 	if err != nil {
 		return ProductionResult{}, err
+	}
+	if expansion != nil && expansion.placed > 0 && options.MiningStationLimit > 0 && output.StationCount > options.MiningStationLimit {
+		return fail(0, "PLANET_MINING_STATIONS", "扩采矿机接驳后超过本星物流塔数量上限")
 	}
 	return ProductionResult{Result: output, Actual: actual, Mining: mining, RequiredGridMW: request.requiredGridMW}, nil
 }
