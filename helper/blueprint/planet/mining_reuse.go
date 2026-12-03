@@ -14,6 +14,7 @@ import (
 type miningHistoryKey struct {
 	planet         int64
 	nearMineTowers bool
+	reverseHeading bool
 }
 
 // miningHistory 职责：持有冻结的占用及采矿结果；使用：同星同塔距的下一轮采集；边界：保留最近一次前缀。
@@ -57,7 +58,7 @@ func beginMiningReplay(ctx context.Context, req *Request, input ProductionReques
 	if cache == nil || input.Resources.SHA256 == "" || len(req.Objects) != 0 || len(input.Plan.Mines) == 0 {
 		return nil
 	}
-	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers}}
+	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers, reverseHeading: input.Options.reverseMineHeading}}
 	r.current = miningHistory{snapshot: input.Resources.SHA256, foundation: req.Foundation, tick: input.Resources.Tick,
 		belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers,
 		largeMiner: slices.ContainsFunc(input.Plan.Mines, func(m industryplan.Mine) bool { return m.FacilityID == 2316 })}

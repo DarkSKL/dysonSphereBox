@@ -337,6 +337,9 @@ func (b *Bundle) instructions() string {
 			fmt.Fprintf(&out, "  采集设施 #%d　%s　经度 %.5f° 纬度 %.5f°　覆盖 %d 个矿点　额定 %.3f 件/分钟\n", m.BuildingIndex, item(m.FacilityID), m.Longitude, m.Latitude, len(m.VeinIDs), m.RatePerMinute)
 		}
 		for _, mine := range p.Mines {
+			if mine.ConnectedCapacityPerMinute > 0 {
+				fmt.Fprintf(&out, "  %s　订单采集 %.4g 件/分，出矿带合计额定 %.4g 件/分。额外矿石进入矿区物流塔。\n", item(mine.ItemID), mine.RatePerMinute, mine.ConnectedCapacityPerMinute)
+			}
 			if mine.CoveredItems != nil && mine.AvailableMinutes != nil {
 				fmt.Fprintf(&out, "  %s　覆盖余量 %d 件，按目标 %.4g 件/分及 100%% 耗矿折合 %.1f 分钟。单个矿点枯竭后请复核采速。\n", item(mine.ItemID), *mine.CoveredItems, mine.RatePerMinute, *mine.AvailableMinutes)
 			}

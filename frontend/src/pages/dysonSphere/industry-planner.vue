@@ -159,7 +159,11 @@ const phaseLabel = computed(() => {
           </template>
         </section>
         <details class="control-section"><summary>建造与量化设置</summary>
-          <div class="check-list"><n-checkbox v-model:checked="w.form.mining">新建采矿设施</n-checkbox><n-checkbox v-model:checked="w.form.logistics">规划星际运输</n-checkbox><n-checkbox v-model:checked="w.form.storage">储存剩余副产物</n-checkbox><n-checkbox v-model:checked="w.form.spray">增产剂喷涂</n-checkbox><n-checkbox v-model:checked="w.form.buffer">中转箱与储液罐</n-checkbox></div>
+          <div class="check-list">
+            <n-checkbox v-model:checked="w.form.mining">新建采矿设施</n-checkbox>
+            <n-tooltip><template #trigger><n-checkbox :checked="w.form.mining && w.form.maximizeMining" :disabled="!w.form.mining" @update:checked="w.form.maximizeMining = $event">最大化矿机产出</n-checkbox></template>在本单供电和物流塔上限内，尽量提高已用固体矿堆的出矿带总产能。额外矿石进入矿区物流塔。</n-tooltip>
+            <n-checkbox v-model:checked="w.form.logistics">规划星际运输</n-checkbox><n-checkbox v-model:checked="w.form.storage">储存剩余副产物</n-checkbox><n-checkbox v-model:checked="w.form.spray">增产剂喷涂</n-checkbox><n-checkbox v-model:checked="w.form.buffer">中转箱与储液罐</n-checkbox>
+          </div>
           <label>优化偏好<n-select size="small" v-model:value="w.form.preference" :options="preferences"/></label>
           <label>计算档位<n-select size="small" v-model:value="w.form.profile" :options="[{label:'标准',value:'standard'},{label:'低算力',value:'low'}]"/></label>
           <n-checkbox v-model:checked="w.form.pauseBetweenWindows">分段计算，每 3 分钟暂停</n-checkbox>
