@@ -22,6 +22,7 @@ import LabWindow from './panel/lab-window.vue'
 import StationWindow from './panel/station-window.vue'
 
 const props = defineProps<{w: QuantWorkspace; active: boolean}>()
+const emit = defineEmits<{ready: []}>()
 
 // =============== 场景与数据源 ===============
 // 说明：挂载时创建 three.js 场景，数据源把生成事件与结果翻译为场景操作；卸载时释放 WebGL 资源。
@@ -188,6 +189,7 @@ onMounted(async () => {
   viz.beginGeneration(props.w.generationTaskId)
   viz.setViewLocked(props.w.generating)
   void feed.sync()
+  emit('ready')
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)

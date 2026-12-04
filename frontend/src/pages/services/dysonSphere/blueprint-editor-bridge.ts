@@ -80,7 +80,9 @@ export interface BlueprintViewerBridgeApi {
   beginPreview(): void
   applyPreviewDelta(event: unknown): boolean
   commitPreview(blueprint: string): unknown
+  beginPreviewReplay(): void
   finishPreviewReplay(): void
+  finishPreviewClear(): boolean
   discardPreview(): void
   isReady(): boolean
   getPreviewing(): boolean
@@ -88,9 +90,22 @@ export interface BlueprintViewerBridgeApi {
 }
 
 // =============== 空白蓝图 ===============
-// 说明：仅包含星球主体、没有任何建筑的合法蓝图；预览器首次加载与增量预览前清场都用它。
-// 边界：加载失败时正式场景可能仍是旧蓝图，调用方必须终止后续预览动作。
+// 说明：仅包含星球主体、没有任何建筑的合法蓝图；预览器首次加载（还没有任何 code 时）用它先渲染星球主体。
+// 边界：增量预览不再用它清场（那会把星球一起重建）；只在分批清场失败时作为兜底重建空场景。
 export const BLANK_BLUEPRINT = 'BLUEPRINT:1,10,0,0,0,0,0,0,639273500692970000,0.10.35.29104,%E6%96%B0%E8%93%9D%E5%9B%BE,,,,"H4sIAAAAAAAAA2NiYGDgAGJmBggQAGI2KJuR4T8DwwmoMBtUCAgA9wEkuTQAAAA="7FFF389CC152F6E763D8B8B72DF4D44A'
+
+// =============== 分批清场参数 ===============
+// 说明：deleteBuilding 每次调用都会触发一次整场景重建（库文档 4.10 明确"要删很多目标请合并成一次调用"），
+//       所以批次数按规模自适应：大场景合并成一次，只有中小场景才拆批，做出"逐批摘掉"的渐进感。
+// 边界：单批目标数 = 总栋数 / 批次数；批与批之间隔 CLEAR_TICK_MS，让出一帧给渲染与算法页动画。
+const CLEAR_TICK_MS = 200
+
+/**
+ * 分批清场的批次数。
+ * 说明：栋数越多单次重建越贵（库文档 4.10：3 万级每次重建是秒级开销），分批只会成倍放大总耗时，
+ *       因此 6000 栋以上直接一次删完；1200 栋以下才按 300 栋一批拆开，最多 4 批。
+ */
+const clearBatches = (total: number): number => total > 6000 ? 1 : total > 1200 ? 2 : Math.min(4, Math.max(1, Math.ceil(total / 300)))
 
 // =============== 预览器模块加载 ===============
 // 说明：按需导入本地 ESM 产物；库以 import.meta.url 定位同目录的 models/、img/，开发期无需额外配置。
@@ -172,11 +187,19 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private committedCode: string | null = null
 
   // =============== 量差动画提交闸门 ===============
-  // 说明：量差动画播放期间到达的 commitPreview（完整蓝图）先缓存，等预览转发层在动画收尾时调用 finishPreviewReplay 再原子提交；
-  //       动画期间到达的 code 变化同理跳过，避免整份蓝图提前覆盖动画画面。
-  // 边界：没有播放过差量时 commitPreview 立即提交；beginPreview / discardPreview / 释放实例都会清空缓存。
+  // 说明：从本轮开始重放差量起，到转发层在动画收尾时调用 finishPreviewReplay 为止，到达的 commitPreview（完整蓝图）先缓存；
+  //       这段时间内的 code 变化同理跳过，避免整份蓝图提前覆盖动画画面。
+  // 边界：闸门必须在动画真正开始之前就合上（beginPreviewReplay），否则 generate() 的完整蓝图会在转发层等待算法舞台的空档里
+  //       直接落到场景上，重放时的 add 全部变成"重复新增"被库拒绝，动画就放不出来了；没有重放过差量时 commitPreview 立即提交，
+  //       beginPreview / discardPreview / 释放实例都会清空缓存与闸门。
   private replayingDeltas = false
+  private replayPending = false
   private pendingCommitBlueprint: string | null = null
+
+  // =============== 分批清场计划 ===============
+  // 说明：保存单批上限和定时器，每次删除前从正式场景读取当前建筑 ID。
+  // 边界：提交、丢弃、卸载和全量重载都要先停定时器，避免清场误删新场景。
+  private clearPlan: {batch: number; timer: number} | null = null
 
   // =============== 全站实例协调 ===============
   // 说明：claimBlueprintPreview 用函数身份判断"是否同一个预览实例"，每次都传新闭包会被误判为另一个实例、
@@ -219,7 +242,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   // =============== 输入同步 ===============
 
-  /** code / revision 变化入口：空编码清场；跳过标记与量差动画期间不重载 */
+  /** 同步蓝图编码，只跳过已提交或已暂存的结果。 */
   load(): void {
     const {code} = this.host.inputs.blueprint()
     // 仅跳过本轮已提交或等待动画收尾的编码；导入其他蓝图时即时接管。
@@ -279,25 +302,20 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   // =============== 增量预览 API ===============
   // 说明：对接后端 preview-delta 事件流；所有调用走主题隔离，避免第三方库写入 html[data-theme]。
-  // 边界：调用顺序由上层协调层负责（beginPreview → 提交生成 → applyPreviewDelta → commitPreview/discardPreview）。
+  // 边界：调用顺序由上层协调层负责（beginPreview → 提交生成 → applyPreviewDelta → commitPreview/discardPreview）；
+  //       转发层另有 beginPreviewReplay 提前合闸、finishPreviewReplay 收尾放行，把完整蓝图压到动画播完之后。
   //       beginPreview 前保存并清空旧正式场景；commitPreview 后丢弃快照；discardPreview 恢复旧场景。
   beginPreview(): void {
     if (!this.viewer) return
     this.finishPreviewReplay()
+    if (this.previewSnapshot) this.discardPreview()
     this.committedCode = null
-    // 新一轮量差动画：清空上一轮缓存的待提交蓝图与动画标记
-    this.replayingDeltas = false
-    this.pendingCommitBlueprint = null
     // 保存旧蓝图快照（编码 + 建筑数），供 discardPreview 恢复
     this.previewSnapshot = {code: this.host.inputs.blueprint().code, buildingCount: this.buildingCount}
-    // 清空正式场景：库的 beginPreview 保留旧场景，这里用空白蓝图清场，避免与预览层叠加
-    // 关键：清空失败时正式场景还是旧蓝图，不能继续 beginPreview
-    if (!this.loadBlankBlueprint()) {
-      this.previewSnapshot = null
-      return
-    }
-    this.setBuildingCount(0)
-    this.isolate(() => this.viewer?.beginPreview())
+    // 清空正式场景：库的 beginPreview 保留旧场景，这里把建筑按 ID 分批摘掉。
+    // 不再整份加载空白蓝图——那会把星球和相机一起重建，且把内部数据整份替换成空蓝图；
+    // 剩余目标在"响应到达、准备切页"时由 finishPreviewClear 合并成一次调用删完。
+    if (this.startClear()) this.isolate(() => this.viewer?.beginPreview())
   }
 
   applyPreviewDelta(event: unknown): boolean {
@@ -312,9 +330,20 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     return applied
   }
 
+  /**
+   * 合上提交闸门：本轮已有差量进入缓存、确定会重放时由转发层调用。
+   * 说明：转发层要等算法舞台播完才切回蓝图预览并开始重放，这段空档里 generate() 的完整蓝图随时会到达；
+   *       闸门必须在那一刻之前合上，否则整份蓝图先落进场景，重放就变成了对全量场景的重复新增。
+   * 边界：只在 viewer 就绪时生效；finishPreviewReplay / discardPreview / beginPreview / 释放实例都会打开。
+   */
+  beginPreviewReplay(): void {
+    if (!this.getPreviewing()) return
+    this.replayPending = true
+  }
+
   commitPreview(blueprint: string): unknown {
-    // 量差动画仍在播放：只缓存完整蓝图，等 finishPreviewReplay 在动画播完后提交，避免整份蓝图提前覆盖动画
-    if (this.replayingDeltas) {
+    // 差量已就绪待重放、或动画正在播放：只缓存完整蓝图，等 finishPreviewReplay 在动画播完后提交，避免整份蓝图提前覆盖动画
+    if (this.replayingDeltas || this.replayPending) {
       this.pendingCommitBlueprint = blueprint
       return {ok: true}
     }
@@ -324,16 +353,30 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   /** 量差动画收尾：预览转发层在重放结束（含被打断）时调用，此刻才加载动画期间缓存的完整蓝图 */
   finishPreviewReplay(): void {
     this.replayingDeltas = false
+    this.replayPending = false
     const blueprint = this.pendingCommitBlueprint
     this.pendingCommitBlueprint = null
     if (blueprint !== null && !this.commitBlueprint(blueprint)?.ok) this.load()
+  }
 
+  /**
+   * 立刻删完剩余的清场目标：转发层在"响应已到、准备切到蓝图预览并开始重放"时调用。
+   * 说明：渐进清场把重建开销摊在生成期间，这里把剩下的建筑合并成**一次** deleteBuilding 调用删完，
+   *       保证切页那一帧正式场景已经空了，重放不会与上一轮的旧建筑叠在一起。
+   * 边界：删除失败时尝试加载空白蓝图；清场仍失败则由转发层提交正式结果。
+   */
+  finishPreviewClear(): boolean {
+    this.stopClear()
+    const ids = this.buildingIds()
+    return ids.length === 0 || this.removeBuildings(ids)
   }
 
   discardPreview(): void {
+    this.stopClear() // 先停清场：下面要按快照整份重载，继续按旧 ID 删会把恢复回来的建筑删掉
     this.isolate(() => this.viewer?.discardPreview())
-    // 丢弃待提交的完整蓝图与动画标记，避免悬挂状态吞掉下一次 code 变化
+    // 丢弃待提交的完整蓝图、动画标记与闸门，避免悬挂状态吞掉下一次 code 变化
     this.replayingDeltas = false
+    this.replayPending = false
     this.pendingCommitBlueprint = null
     // 恢复旧蓝图快照：重新加载旧编码（无编码时回退空白蓝图）、还原建筑数与选中态
     const snapshot = this.previewSnapshot
@@ -407,6 +450,60 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.host.events.onStateChange(this.getState())
   }
 
+  // =============== 分批清场 ===============
+
+  /** 按建筑 ID（`BlueprintBuilding.index`）列出当前正式场景的全部建筑；数据未就绪时返回空数组 */
+  private buildingIds(): number[] {
+    const buildings = this.viewer?.getBlueprintData()?.buildings ?? []
+    const ids: number[] = []
+    for (const building of buildings) ids.push(building.index)
+    return ids
+  }
+
+  /** 开始分批清场：首批立即执行，其余按 CLEAR_TICK_MS 摊到算法页播放期间；无建筑则直接归零 */
+  private startClear(): boolean {
+    this.stopClear()
+    const total = this.buildingIds().length
+    if (total === 0) {
+      this.setBuildingCount(0)
+      return true
+    }
+    this.clearPlan = {batch: Math.ceil(total / clearBatches(total)), timer: 0}
+    return this.pumpClear()
+  }
+
+  /** 推进一批；每次读取当前建筑 ID，删完后停止定时器。 */
+  private pumpClear(): boolean {
+    const plan = this.clearPlan
+    if (!plan) return false
+    const ids = this.buildingIds()
+    if (ids.length <= plan.batch) return this.finishPreviewClear()
+    if (!this.removeBuildings(ids.slice(-plan.batch))) return false
+    if (this.clearPlan) plan.timer = window.setTimeout(() => this.pumpClear(), CLEAR_TICK_MS)
+    return true
+  }
+
+  /** 停掉未完成的清场计划；整份替换场景的路径必须先调用，避免按旧 ID 删到新场景上 */
+  private stopClear(): void {
+    if (this.clearPlan && this.clearPlan.timer) window.clearTimeout(this.clearPlan.timer)
+    this.clearPlan = null
+  }
+
+  /**
+   * 删除一批建筑 ID；返回是否成功。
+   * 说明：删除失败时停止分批并尝试加载空白蓝图。调用方根据返回值决定能否重放。
+   */
+  private removeBuildings(ids: number[]): boolean {
+    const outcome = this.isolate(() => this.viewer?.deleteBuilding(1, ids))
+    if (!outcome?.ok) {
+      this.stopClear()
+      console.warn('[blueprint-preview] 分批清场失败，退回空白蓝图清场', outcome)
+      if (!this.loadBlankBlueprint()) return false
+    }
+    this.setBuildingCount(this.buildingIds().length)
+    return true
+  }
+
   /** 说明：把正式场景切回空白蓝图；返回是否成功，失败已上报 PREVIEW_E_CLEAR。 */
   private loadBlankBlueprint(): boolean {
     if (!this.viewer) return false
@@ -420,6 +517,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 完整蓝图原子替换：成功后正式场景即新蓝图，跳过 code 变化触发的全量重载 */
   private commitBlueprint(blueprint: string): BlueprintLoadOutcome | undefined {
+    this.stopClear() // 新场景整份替换，未完成的分批清场没有意义，且会按旧 ID 删到新场景上
     const outcome = this.isolate(() => this.viewer?.commitPreview(blueprint))
     const ok = outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === true
     if (!ok) {
@@ -452,6 +550,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   /** 释放预览器实例、尺寸观察与全部悬挂状态 */
   private teardown(): void {
     this.loadVersion++
+    this.stopClear()
     if (this.pendingResizeFrame) window.cancelAnimationFrame(this.pendingResizeFrame)
     this.pendingResizeFrame = 0
     window.clearTimeout(this.resizeSettleTimer)
@@ -464,6 +563,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.previewSnapshot = null
     this.committedCode = null
     this.replayingDeltas = false
+    this.replayPending = false
     this.pendingCommitBlueprint = null
     this.setLoading(false)
   }
@@ -502,6 +602,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 蓝图加载器入口：无编码时先加载空白蓝图渲染星球主体，真实编码到达后由 load() 重新加载 */
   private async loadCurrentBlueprint(): Promise<void> {
+    this.stopClear() // 整份重载会替换场景与数据，未完成的分批清场必须作废
     const container = this.host.inputs.container()
     if (!this.active || !container) return
     if (!this.hasRenderableSize()) return

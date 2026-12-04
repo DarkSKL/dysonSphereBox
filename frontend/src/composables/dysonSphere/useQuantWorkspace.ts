@@ -19,6 +19,8 @@ import {algorithmFollow, algorithmFollowKey} from './useAlgorithmFeed'
 
 // 职责：预览库六动作契约；使用：页面把 BlueprintViewerPanel 暴露的方法注册进来；边界：只描述协调层需要的最小集合。
 export interface FactoryPreviewApi {
+  /** 首轮差量生成前准备平面舞台，加载超时后仍继续生成。 */
+  prepareAlgorithm?(signal: AbortSignal): Promise<void>
   beginPreview(): void
   /** 只接受单候选单场景差量（页面转发层已按获选候选过滤、重写对象 ID 并剥离候选字段）；v4 多候选过滤不在本层。 */
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
@@ -850,6 +852,7 @@ export const useQuantWorkspace = () => {
       if (disposed || generationObserver !== observer || signature !== generationSignature.value || plan.value?.planId !== source) return
       // 预览差量只负责画面更新，不能覆盖真实算法阶段或把候选开始误显示成整次任务状态。
       if (progress.kind && progress.kind !== 'phase' && progress.kind !== 'building-batch') return
+      if (!progress.message) return
       if (progress.kind === 'building-batch' && progress.previewBatch) {
         const moduleName = progress.previewBatch.module.name || '共享设施'
         progressWriter.push(`${progress.message} · ${moduleName} ${progress.current}/${progress.total}`)
@@ -863,11 +866,13 @@ export const useQuantWorkspace = () => {
     // 生命周期与调试开关、协议版本解耦：viewer 就绪且本次请求会推进预览（v4 单候选过程）时，
     // 先 beginPreview 保存快照，成功时 commitPreview 原子替换，避免 code 变化触发全量重载闪白。
     const usePreviewLifecycle = viewerReady && wantDeltas
-    if (usePreviewLifecycle) {
-      try { previewApi!.beginPreview() } catch { /* Viewer 未就绪或已释放：继续走旧链路 */ }
-    }
     try {
       if (denseLatitudeError.value) throw new FactoryError('GEN_E_DENSITY_REGION', denseLatitudeError.value)
+      if (usePreviewLifecycle && previewApi) {
+        await previewApi.prepareAlgorithm?.(observer.signal)
+        if (disposed || generationObserver !== observer || observer.signal.aborted) return
+        try { previewApi?.beginPreview() } catch { /* Viewer 未就绪或已释放：继续走旧链路 */ }
+      }
       let result: build.Result
       try {
         result = await run(wantDeltas)

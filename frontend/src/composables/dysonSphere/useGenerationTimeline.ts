@@ -1,5 +1,7 @@
 import {computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef} from 'vue'
+import {useMessage} from 'naive-ui'
 import {observeRawFactoryGenerationEvents} from '../../pages/services/dysonSphere/factory-progress'
+import {downloadJson} from '../../utils/download-json'
 import {isFactoryGenerationProgressEvent} from '../../utils/factory-preview-protocol'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
 
@@ -44,6 +46,7 @@ const integer = (value: unknown): number => typeof value === 'number' && Number.
 // 使用：调试侧栏调用；暂停只停止追加，不取消订阅；KeepAlive 停用期间仍继续记录。
 // 边界：无 Wails 运行时（纯 Vite 预览）时静默为空列表。
 export const useGenerationTimeline = () => {
+  const message = useMessage()
   const entries = shallowRef<GenerationTimelineEntry[]>([])
   const previewEntries = shallowRef<GenerationTimelineEntry[]>([])
   const paused = ref(false)
@@ -53,6 +56,9 @@ export const useGenerationTimeline = () => {
   const completeCount = ref(0)
   let nextId = 0
   let stop: (() => void) | undefined
+  // 调试侧栏只缓存当前任务的最近差量，收到完成事件时导出同一任务的样例。
+  let sampleTaskId = ''
+  let sampleDeltas: unknown[] = []
   // 高频原始事件先写有界缓冲；响应式列表每帧发布一次，仍保留最新500项和完整计数。
   let pending: GenerationTimelineEntry[] = []
   let pendingPreviews: GenerationTimelineEntry[] = []
@@ -86,9 +92,29 @@ export const useGenerationTimeline = () => {
       valid: isFactoryGenerationProgressEvent(payload),
       payload,
     }
+    if (entry.kind === 'search-start' && entry.valid) {
+      sampleTaskId = entry.taskId
+      sampleDeltas = []
+    }
     if (entry.kind === 'preview-delta' || entry.kind === 'preview-complete') {
       if (entry.kind === 'preview-delta') deltas++
       else completes++
+      if (entry.valid && entry.taskId && entry.taskId === sampleTaskId) {
+        if (entry.kind === 'preview-delta') {
+          sampleDeltas.push(payload)
+          if (sampleDeltas.length > TIMELINE_LIMIT) sampleDeltas.shift()
+        } else if (sampleDeltas.length) {
+          const sample = sampleDeltas
+          sampleDeltas = []
+          sampleTaskId = ''
+          try {
+            downloadJson(sample, `preview-delta-${entry.taskId.slice(0, 8)}-${Date.now()}.json`)
+            message.success(`已自动保存 ${sample.length} 条预览差量`)
+          } catch {
+            message.warning('预览差量自动保存失败，可在事件详情中手动保存')
+          }
+        }
+      }
       pendingPreviews.push(entry)
       if (pendingPreviews.length > TIMELINE_LIMIT * 2) pendingPreviews = pendingPreviews.slice(-TIMELINE_LIMIT)
     }
@@ -99,6 +125,7 @@ export const useGenerationTimeline = () => {
   }
   const clear = (): void => {
     writer.cancel()
+    sampleTaskId = ''; sampleDeltas = []
     pending = []; pendingPreviews = []; received = deltas = completes = 0
     entries.value = []; previewEntries.value = []; dropped.value = 0; deltaCount.value = 0; completeCount.value = 0; selected.value = null
   }
