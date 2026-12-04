@@ -326,8 +326,14 @@ func TestMineOnlyBlueprint(t *testing.T) {
 			doc.Buildings[len(doc.Buildings)-1].OutputObjIdx != doc.Buildings[1].Index {
 			t.Fatalf("原型 %d 端口链缺失", facility)
 		}
-		if facility == 2316 && (doc.Buildings[0].Parameters[329] != 17000 || math.Abs(got.Mining[0].RatePerMinute-122.4) > 1e-8) {
-			t.Fatalf("大型采矿机的原版运行档位或实际科技速率不符")
+		if facility == 2316 {
+			slot := doc.Buildings[0].Parameters
+			if slot[0] != 1001 || slot[1] != 0 || slot[3] != 10000 || slot[196] != 1 || slot[197] != 1 || doc.Buildings[1].Parameters[1] != 1 {
+				t.Fatal("大型采矿机应由带口送入本地供货塔，矿机自身仅存矿")
+			}
+			if slot[329] != 17000 || math.Abs(got.Mining[0].RatePerMinute-122.4) > 1e-8 {
+				t.Fatal("大型采矿机的原版运行档位或实际科技速率不符")
+			}
 		}
 		if got.Mining[0].CoveredItems == nil || *got.Mining[0].CoveredItems != 5000 {
 			t.Fatal("未按实际矿点提供有限固矿剩余件数")

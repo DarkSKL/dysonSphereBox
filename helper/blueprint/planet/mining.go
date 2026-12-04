@@ -499,7 +499,8 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	base := blueprint.Building{Index: indices, ItemID: int16(mine.FacilityID), ModelIndex: model, InputObjIdx: -1, OutputObjIdx: -1}
 	if large {
 		base.Parameters = make([]int32, 2048)
-		base.Parameters[0], base.Parameters[1], base.Parameters[3] = int32(mine.ItemID), 1, 10000
+		// 矿机库存设为本地仓储。全部出矿经核验过的带路进入接驳塔，由塔按合同配送。
+		base.Parameters[0], base.Parameters[3] = int32(mine.ItemID), 10000
 		base.Parameters[192+4], base.Parameters[193+4] = 1, 1
 		// BuildingParameters.ApplyPrebuildParametersToEntity 的原版索引为 320+9，10000 表示 100%。
 		base.Parameters[329] = int32(math.Round(mine.FacilityMultiplier * 10000))
