@@ -1,6 +1,6 @@
 package build
 
-// 文件职责：在固定小厂机身的真实终端排布与布线前应用同窗口成品成本界。
+// 文件职责：在固定小厂机身的真实终端排布与布线前应用同窗口成品占地界。
 // 使用：严格单纬带的单机直递候选；边界：允许跨区重排、未知投影及边缘优先比较时沿用完整流程。
 
 import (
@@ -22,8 +22,8 @@ func WithSmallConnectedComparisonScope(ctx context.Context, scope string) contex
 	return context.WithValue(ctx, smallConnectedComparisonScopeKey{}, scope)
 }
 
-// smallConnectedPartialUpper 职责：读取同组已通过完整规则的最小成本；使用：局部形状下界；边界：空组、可扩带及非指定原版单区请求返回零。
-func smallConnectedPartialUpper(ctx context.Context, req Request, b *builder) float64 {
+// smallConnectedPartialAreaUpper 职责：读取同组已通过完整规则的最小占地；使用：局部形状下界；边界：空组、可扩带及非指定原版单区请求返回零。
+func smallConnectedPartialAreaUpper(ctx context.Context, req Request, b *builder) float64 {
 	layout := req.SurfaceLayout
 	if !machineDirectObjectiveScope(req) || layout.Mode != "explicitTropic" || layout.GridSegment != 200 || layout.ExpandAdjacent ||
 		len(b.surfaceBlocks) != 0 || b.connectedPowerEncoding != nil || b.surfaceBusEncoding != nil {
@@ -35,7 +35,7 @@ func smallConnectedPartialUpper(ctx context.Context, req Request, b *builder) fl
 		return 0
 	}
 	objectives.mu.Lock()
-	upper := objectives.cost[scope]
+	upper := objectives.areaUpper[scope]
 	objectives.mu.Unlock()
 	return upper
 }
@@ -77,29 +77,17 @@ func smallDirectAreaLower(req Request, wide, high float64) float64 {
 	return (max(0, math.Ceil((1-delta)*wide-delta-projectionAllowance)) + 1) * (max(0, math.Ceil(high-projectionAllowance)) + 1)
 }
 
-// rejectMachineDirectPartial 职责：在几何仍只会增加实体时比较真实成本下界；使用：单机整块局部验证与全场寻路之前。
+// rejectMachineDirectPartial 职责：在固定实体跨度后比较占地下界；使用：单机整块局部验证与全场寻路之前。
 // 边界：只有严格差于本窗口成品才结束；并列、未知或未有成品时继续原流程。
-func (b *builder) rejectMachineDirectPartial(ctx context.Context, req Request, mandatory int) error {
-	upper := smallConnectedPartialUpper(ctx, req, b)
+func (b *builder) rejectMachineDirectPartial(ctx context.Context, req Request) error {
+	upper := smallConnectedPartialAreaUpper(ctx, req, b)
 	if upper <= 0 {
 		return nil
 	}
 	lo, hi := bounds(b.all)
-	lower := smallDirectAreaLower(req, hi.x-lo.x, hi.y-lo.y) * float64(len(b.all)+mandatory)
-	if lower > upper {
-		return &blueprint.Error{Code: "GEN_I_DENSITY_DOMINATED", Message: fmt.Sprintf("单机组必留实体与单区包络成本下界 %.0f 严格高于本组终检成品 %.0f", lower, upper)}
+	lower := smallDirectAreaLower(req, hi.x-lo.x, hi.y-lo.y)
+	if envelopeAreaDominated(lower, upper) {
+		return &blueprint.Error{Code: "GEN_I_DENSITY_DOMINATED", Message: fmt.Sprintf("单机组单区包络面积下界 %.0f 严格高于本组终检成品 %.0f", lower, upper)}
 	}
 	return nil
-}
-
-// machineDirectPendingEntityLower 职责：核对仍需落位的单独臂和真实物料带的最小实体数；使用：固定箱位置已计入前缀时。
-// 边界：同物料可共带，故每物料仅计一带，独立逐机槽仍各须一个臂。
-func machineDirectPendingEntityLower(terminals []machineDirectTerminal) int {
-	items := make(map[int]bool, len(terminals))
-	for _, terminal := range terminals {
-		if !terminal.out || terminal.route.to != nil {
-			items[terminal.route.edge.ItemID] = true
-		}
-	}
-	return len(terminals) + len(items)
 }

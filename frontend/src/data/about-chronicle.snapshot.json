@@ -3,7 +3,7 @@
   "repo": "dyson-sphere-box",
   "branch": "master",
   "source": "build-snapshot",
-  "generatedAt": "2026-12-04T07:46:24.673Z",
+  "generatedAt": "2026-12-04T10:34:29.682Z",
   "latestSha": "59a5bfa9c014ede4d89baafd324ed8b0ccb36638",
   "totalCommits": 168,
   "commits": [
@@ -14,10 +14,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "init",
-      "parentCount": 0,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 0
     },
     {
       "sha": "96202b2b5e60c97a336ca75971faf98286f495ab",
@@ -26,10 +23,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "初始化项目",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "40acd55dab5efeb76a3df840ccc02d4b211fb1a0",
@@ -38,10 +32,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "2026/6/6",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f488c99e32534482f124f56d0008b6bb57488637",
@@ -50,10 +41,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "初始化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "977c420e7ef62eea682678738cab1c66f72f40fa",
@@ -62,10 +50,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "初始化配置相关",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "616d1aa74b3e23d513bdb1ed576669706b6cb28e",
@@ -73,12 +58,8 @@
       "timestamp": "2026-06-07T02:44:37+08:00",
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
-      "subject": "docs: 完善开源项目 README 与许可证",
-      "parentCount": 1,
-      "body": "- 重写 README，补充项目介绍、功能、开发、构建和贡献说明\n- 添加 MIT License",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "subject": "docs: 完善开源项目 README 与许可证 - 重写 README，补充项目介绍、功能、开发、构建和贡献说明 - 添加 MIT License",
+      "parentCount": 1
     },
     {
       "sha": "8ff1e69edfa939529a4f7baf0c88148276d28fc6",
@@ -87,10 +68,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "ModMarketplace接口对接完成",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2729e440f6168e2f03698f06d78d617b9de7a292",
@@ -99,10 +77,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "1.0.0",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "358847829f6f84d03b20c357ef3b88a02136eca7",
@@ -111,10 +86,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "一键打包脚本",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2e4ad46c9239e0760119bc4e5e8fafb7eb605c04",
@@ -123,10 +95,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "基于 go-selfUpdate + Gitee 的自动更新方案",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "ba2287dab2fd6fc879711e99282fe66083bd358a",
@@ -135,10 +104,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "进入设置页时获取更新",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "7286e45d5aafab3db3798b499cd2d067d28caa45",
@@ -147,10 +113,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "设计日志模块",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2245c55a9edefb0f6b6e84e75f646e6615256fce",
@@ -159,10 +122,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "日志模块设计完成",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "a7507eaa24452c2d37d1c25c28a53b2cf4f8e6d2",
@@ -171,10 +131,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "服务器一键启动初步实现",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2c3b9e8490fc5bee3249be52c2b88c97b4e962a8",
@@ -183,10 +140,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "开服设置模块设计完成",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "79775f9ddb193f8019ab75460ff205f78bd57a1f",
@@ -195,10 +149,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "开服页面UI优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2f226d76fe5650533093ebb4f52f3bbb62ae0822",
@@ -206,12 +157,8 @@
       "timestamp": "2026-06-09T17:04:18+08:00",
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
-      "subject": "这一版本已经接入了比较完整的基础工作流：支持自动或手动识别游戏目录，检查和管理 BepInEx 前置环境，读取远端 Mod 整合包列表，并执行整合包安装、卸载和本地安装状态记录。同时新增了 Nebula 无头服务器相关能力，可以检测开服环境、准备基础文件、配置端口与存档参数，并启动或停止服务器进程。",
-      "parentCount": 1,
-      "body": "应用还内置了系统日志页面，用于追踪配置、安装、更新和开服等关键操作；设置页支持 HTTP BaseURL 配置、BepInEx 状态管理，以及基于 Gitee Release 的应用更新检查与自更新。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "subject": "这一版本已经接入了比较完整的基础工作流：支持自动或手动识别游戏目录，检查和管理 BepInEx 前置环境，读取远端 Mod 整合包列表，并执行整合包安装、卸载和本地安装状态记录。同时新增了 Nebula 无头服务器相关能力，可以检测开服环境、准备基础文件、配置端口与存档参数，并启动或停止服务器进程。 应用还内置了系统日志页面，用于追踪配置、安装、更新和开服等关键操作；设置页支持 HTTP BaseURL 配置、BepInEx 状态管理，以及基于 Gitee Release 的应用更新检查与自更新。",
+      "parentCount": 1
     },
     {
       "sha": "38ac05af1ac3bab2f5e0885f90097be997fbc849",
@@ -220,10 +167,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化关于我们的信息展示",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "c0fda40bcd4a411bc3fdfd5332f55e9583890a97",
@@ -232,10 +176,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "部分前端页面修正",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "7c0f2652294f26f6f0f1c95b5b2e3f7b631e6d09",
@@ -244,10 +185,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "接入蓝图生成器页面",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "4227849aa9c90c2ce07df582f28e94ec93478e48",
@@ -256,10 +194,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "页面优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "7d3883ca8028951830751bd1d5ee4545e3796e10",
@@ -268,10 +203,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "mod页面新增导入",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f65c60b4224d8582791b45b83d7d891d6548070e",
@@ -280,10 +212,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "初步适配 Thunderstore 渠道的MOD",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "daec852f992214b930d87a16362f27ce16f0a4ea",
@@ -292,10 +221,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "完善mod安装逻辑",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "378bd92fafbfe33c0648743ecbdb966afd4e18a0",
@@ -304,10 +230,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "MOD下载记录完善",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "8ffe840fbe45c0bf7de4a3ac1529639b36b6bc30",
@@ -316,10 +239,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化开发skill",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6cdfc906a66c59589385e537c00b16fad1d0fe91",
@@ -328,10 +248,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "项目化优化，增加代码可读性",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "ae2e089a088cc8c390ba62f1a5a26761fa9c221f",
@@ -340,10 +257,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "readme同步",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9ecd3ea5bb63c8c02c1745bf7a842e697945376f",
@@ -352,10 +266,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "临时",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "4ef9f859ecfc8ca6f7ea833fa21b1e3223f3bd4c",
@@ -364,10 +275,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "Add saved theme toggle with Deep Space Console styling",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "ce186bf16a7ec92db65be03399a14db18ccbb8d8",
@@ -376,10 +284,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "部分样式优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "76f6e76ad4c98c009ae46edabbbcfbc3d5d202c9",
@@ -388,10 +293,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "最小桌面尺寸约束",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b8ecd3353f79d775dc20742e6ba96d85f703cdfb",
@@ -400,10 +302,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "部分UI优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2d66ca7dd3ec35918d71cf7255b81e09f0768e40",
@@ -412,10 +311,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "部分卡片引发变形，已修复",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "dab45ecc59ad03e29da1d06a93a3e34ec8f8f33a",
@@ -424,10 +320,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "禁用了程序缩放",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "a9e2085fb07ea6136a4169b98f174198dcb2d098",
@@ -436,10 +329,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "资源管理初步实现",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2b70b05f06e18d2aa9c5304be135be462daf2269",
@@ -448,10 +338,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "完善资源管理",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "25ca974652d4defff354a7f76219ff8d70bdd0b0",
@@ -460,10 +347,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "修复x509认证问题",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "fb5331f9196115f9d7e28ef6c289b46f591fbd56",
@@ -472,10 +356,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "修复x509认证问题",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "93d737077f9499f2b1c4ca2e7f4c99d7b9be0a42",
@@ -484,10 +365,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "集成蓝图预览功能",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2d62db15dd7c3d7141a942d17e5b3534d2b2e51a",
@@ -496,10 +374,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "1.4.0 漫游引导实现",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "e1ccc14acc003d661435977fb2db6978c78e416a",
@@ -508,10 +383,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "修复因蓝图预览导致的日夜切换错误bug",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9b99f4f7a8a08012bd875ebc5582a36268ced3b4",
@@ -521,10 +393,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "修复游戏路径校验和设置状态同步",
       "parentCount": 1,
-      "body": "- 统一以 DSPGAME.exe 作为游戏目录有效性判断依据\n- 增加设置页实时校验、并发请求保护和保存前复核\n- 修复选择目录、自动获取与手动保存后的状态同步\n- 阻止无效目录被保存或误提示成功\n- 移除本机硬编码默认游戏路径",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 统一以 DSPGAME.exe 作为游戏目录有效性判断依据\n- 增加设置页实时校验、并发请求保护和保存前复核\n- 修复选择目录、自动获取与手动保存后的状态同步\n- 阻止无效目录被保存或误提示成功\n- 移除本机硬编码默认游戏路径"
     },
     {
       "sha": "2df16b2eb84e8072653ed66c5af539ca50d92d0f",
@@ -533,10 +402,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "UI2.0框架搭建完毕",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "1ff3533824b14029fbe9aa8881e5e0a692753f37",
@@ -546,10 +412,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "移除私有服务器模组市场，接入账号服务并统一客户端命名",
       "parentCount": 1,
-      "body": "模组市场\n  - 移除走私有服务器（ServerAddress）的 official 市场来源：分页接口、\n    下载计数上报、相对 URL 补全、GetPackageList 绑定\n  - 移除旧版数字 ID 整合包安装器 installer/legacy 及其 InstallPackage、\n    UninstallPackage、ListInstalledPackageIds 绑定、审计和 DTO\n  - 旧表模型 mod_dependencies 等不再参与 AutoMigrate；卸载 BepInEx 时\n    不再清理旧表，去掉 ClearedRecords 字段\n  - 删除 ModSourceOfficial、LegacyID、PackageID/依赖 ID 等残留字段和分支\n  - 市场默认来源改为 Thunderstore，Thunderstore 仍直连 thunderstore.io\n  - artifact 下载地址只接受绝对 HTTP(S) URL\n\n  私有服务器与账号\n  - 新增 AccountService、ServerService（连接测试），配置项\n    System/ServerAddress 取代 System/BaseURL\n  - core.GLOBAL.HTTPClient 更名为 ServerClient，InitHTTPClient/\n    NewServerHTTPClient 同步更名，明确只用于访问私有应用服务器\n\n  其它\n  - 通用安装、卸载、清理日志文案由“Thunderstore Mod 包”改为“Mod 包”\n  - 清理注释中“官方/国内源”指代私有服务器的误导措辞\n  - 重新生成 Wails 绑定，更新 AGENTS.md\n\n  - 账号和服务器部分： 这部分改动在我接手之前就已经在工作区里了，上面只根据看到的文件名和函数写了概要。MainLayout.vue、settings\n    .vue、style.scss、scene.ts、docs/ 这些 UI 和文档改动我没有细看，所以没写进去，你可以自己补一行。\n  - 为什么没拆成两次提交： 我这次在 core/* 和 service/system/configure.go\n    里做的改名，和账号服务那部分改的是同一批文件。拆开会比较麻烦，所以建议一次提交。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "模组市场\n  - 移除走私有服务器（ServerAddress）的 official 市场来源：分页接口、\n    下载计数上报、相对 URL 补全、GetPackageList 绑定\n  - 移除旧版数字 ID 整合包安装器 installer/legacy 及其 InstallPackage、\n    UninstallPackage、ListInstalledPackageIds 绑定、审计和 DTO\n  - 旧表模型 mod_dependencies 等不再参与 AutoMigrate；卸载 BepInEx 时\n    不再清理旧表，去掉 ClearedRecords 字段\n  - 删除 ModSourceOfficial、LegacyID、PackageID/依赖 ID 等残留字段和分支\n  - 市场默认来源改为 Thunderstore，Thunderstore 仍直连 thunderstore.io\n  - artifact 下载地址只接受绝对 HTTP(S) URL\n\n  私有服务器与账号\n  - 新增 AccountService、ServerService（连接测试），配置项\n    System/ServerAddress 取代 System/BaseURL\n  - core.GLOBAL.HTTPClient 更名为 ServerClient，InitHTTPClient/\n    NewServerHTTPClient 同步更名，明确只用于访问私有应用服务器\n\n  其它\n  - 通用安装、卸载、清理日志文案由“Thunderstore Mod 包”改为“Mod 包”\n  - 清理注释中“官方/国内源”指代私有服务器的误导措辞\n  - 重新生成 Wails 绑定，更新 AGENTS.md\n\n  - 账号和服务器部分： 这部分改动在我接手之前就已经在工作区里了，上面只根据看到的文件名和函数写了概要。MainLayout.vue、settings\n    .vue、style.scss、scene.ts、docs/ 这些 UI 和文档改动我没有细看，所以没写进去，你可以自己补一行。\n  - 为什么没拆成两次提交： 我这次在 core/* 和 service/system/configure.go\n    里做的改名，和账号服务那部分改的是同一批文件。拆开会比较麻烦，所以建议一次提交。"
     },
     {
       "sha": "3a0fcb62b5171e45eb19c0f9f0a2beffb74eee39",
@@ -557,12 +420,9 @@
       "timestamp": "2026-10-01T17:53:16+08:00",
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
-      "subject": "后端（Mod 安装器 V2）：",
+      "subject": "后端（Mod 安装器 V2）：   - 依赖解析改为按 Owner-Name 识别组件：普通 Mod 已装的依赖直接复用本地版本，     没装的取 Thunderstore 最新 active 版本；只有 Modpacks 按清单锁定版本   - 新增 marketplace.ResolveLatestRemotePackage，用来解析最新 active 版本   - 插件目录统一用 r2modman 的 Owner-Name 命名，移除旧的目录前缀推断逻辑   - 新增 versionreplace：升级时先备份旧版本多出来的文件，再删除，并留下恢复记录   - installstore 提交版本替换时，合并共享组件关联、迁移主包入口，并展开传递依赖   - 新增 operationguard，让安装、卸载和 BepInEx 安装/卸载/更新一个接一个执行   - 重新安装同一版本时直接跳过（install_reuse）；重试前先恢复中断的会话，     准备阶段失败时清理本次会话   - 文件冲突改为按安装顺序覆盖，后装的组件获得文件所有权   - 卸载时把共享组件的文件记录交给剩下的使用方（uninstall/records）   - 会话清理、manifest、快照与进度事件随上述流程一起调整",
       "parentCount": 1,
-      "body": "- 依赖解析改为按 Owner-Name 识别组件：普通 Mod 已装的依赖直接复用本地版本，\n    没装的取 Thunderstore 最新 active 版本；只有 Modpacks 按清单锁定版本\n  - 新增 marketplace.ResolveLatestRemotePackage，用来解析最新 active 版本\n  - 插件目录统一用 r2modman 的 Owner-Name 命名，移除旧的目录前缀推断逻辑\n  - 新增 versionreplace：升级时先备份旧版本多出来的文件，再删除，并留下恢复记录\n  - installstore 提交版本替换时，合并共享组件关联、迁移主包入口，并展开传递依赖\n  - 新增 operationguard，让安装、卸载和 BepInEx 安装/卸载/更新一个接一个执行\n  - 重新安装同一版本时直接跳过（install_reuse）；重试前先恢复中断的会话，\n    准备阶段失败时清理本次会话\n  - 文件冲突改为按安装顺序覆盖，后装的组件获得文件所有权\n  - 卸载时把共享组件的文件记录交给剩下的使用方（uninstall/records）\n  - 会话清理、manifest、快照与进度事件随上述流程一起调整\n\n  核心：\n  - ConfigUnit.Set 改用 map 赋值，空字符串可以真正清空配置\n\n  前端：\n  - 模组页重构：工具栏显示 BepInEx 状态，卡片网格 4～7 列自适应，\n    游戏路径无效时用遮罩挡住列表，并给出跳转游戏设置的入口\n  - 游戏设置页拆出游戏目录、BepInEx 两个分区组件，并新增 services/dysonSphere/game.ts\n  - 系统设置的分区、服务器、更新区块改版，新增只读值框 value-box\n  - 首页戴森球建造进度跟随本地时间循环（useBuildCycle），太阳帆粒子数随进度变化；\n    先读完主题再初始化场景，避免夜间首屏闪成日间配色",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "核心：\n  - ConfigUnit.Set 改用 map 赋值，空字符串可以真正清空配置\n\n  前端：\n  - 模组页重构：工具栏显示 BepInEx 状态，卡片网格 4～7 列自适应，\n    游戏路径无效时用遮罩挡住列表，并给出跳转游戏设置的入口\n  - 游戏设置页拆出游戏目录、BepInEx 两个分区组件，并新增 services/dysonSphere/game.ts\n  - 系统设置的分区、服务器、更新区块改版，新增只读值框 value-box\n  - 首页戴森球建造进度跟随本地时间循环（useBuildCycle），太阳帆粒子数随进度变化；\n    先读完主题再初始化场景，避免夜间首屏闪成日间配色"
     },
     {
       "sha": "a00efd059c1dbb5bd06e1f9a1af64c8d66567d97",
@@ -571,10 +431,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "移除蓝图生成器选项",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "44e983655ae219de95a55375f9c55aba950f64f1",
@@ -584,10 +441,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "添加资源页面环境管理界面",
       "parentCount": 1,
-      "body": "在DysonSphereBox资源页面（environment.vue）中，扩展mod/blueprint/目录的保存标签页、上下文菜单、对话框和资源卡片功能，并与客户端管理的资源库并行支持Surface Marketplace安装的插件。\n\n- 添加由安装程序管理的目录检测功能，以确保环境同步、启用/禁用以及删除操作不会与Thunderstore安装的插件目录发生冲突\n- 新增ListInstalledPackages查询/服务，使资源页面能够显示并卸载Marketplace安装的插件\n- 修复blueprint启用数量统计，改为使用整个库的统计数据，而非当前文件夹中的项目",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "在DysonSphereBox资源页面（environment.vue）中，扩展mod/blueprint/目录的保存标签页、上下文菜单、对话框和资源卡片功能，并与客户端管理的资源库并行支持Surface Marketplace安装的插件。\n\n- 添加由安装程序管理的目录检测功能，以确保环境同步、启用/禁用以及删除操作不会与Thunderstore安装的插件目录发生冲突\n- 新增ListInstalledPackages查询/服务，使资源页面能够显示并卸载Marketplace安装的插件\n- 修复blueprint启用数量统计，改为使用整个库的统计数据，而非当前文件夹中的项目"
     },
     {
       "sha": "fbff7d5311d6bf5cad4d3331766b306d661636f8",
@@ -597,10 +451,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "fast：扩展无头服务器控制台和资源可视化系统",
       "parentCount": 1,
-      "body": "- 新增开服工作台页面，显示真实进程状态、网络趋势图表、依赖关系检查以及基于新无头服务日志/归档端点的实时日志控制台，取代原有的占位页。\n- 重构模块依赖检测机制，通过“所有者名称”与V2安装记录匹配已安装组件，而非仅依据目录存在性，并优化进程/端口匹配逻辑，避免误报。\n- 将.dsv文件与其配套的.server文件分组管理，便于复制、移动或删除，确保多人游戏保存数据在环境操作期间不会被遗弃。\n- 引入项目范围的字体规范（Source Han Sans SC、Oxanium、JetBrains Mono），并提供UI视觉标准参考文档，同时为资源卡片添加保存/文件夹装饰符号。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 新增开服工作台页面，显示真实进程状态、网络趋势图表、依赖关系检查以及基于新无头服务日志/归档端点的实时日志控制台，取代原有的占位页。\n- 重构模块依赖检测机制，通过“所有者名称”与V2安装记录匹配已安装组件，而非仅依据目录存在性，并优化进程/端口匹配逻辑，避免误报。\n- 将.dsv文件与其配套的.server文件分组管理，便于复制、移动或删除，确保多人游戏保存数据在环境操作期间不会被遗弃。\n- 引入项目范围的字体规范（Source Han Sans SC、Oxanium、JetBrains Mono），并提供UI视觉标准参考文档，同时为资源卡片添加保存/文件夹装饰符号。"
     },
     {
       "sha": "ee790a1dad15b8d3e5fb4fd3bcdde4c19204a70a",
@@ -610,10 +461,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat(multiplayer): 增加多人联机大厅与 P2P 连接",
       "parentCount": 1,
-      "body": "实现房间创建、加入、邀请与成员管理，接入 WebSocket 控制链路和 go-libp2p 点对点连接。\n\n增加 TCP/UDP 端口转发、双观测节点 NAT 预检、链路诊断与状态展示。\n\n同步 Wails 绑定、导航注册、账号会话联动、防火墙规则与依赖配置。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "实现房间创建、加入、邀请与成员管理，接入 WebSocket 控制链路和 go-libp2p 点对点连接。\n\n增加 TCP/UDP 端口转发、双观测节点 NAT 预检、链路诊断与状态展示。\n\n同步 Wails 绑定、导航注册、账号会话联动、防火墙规则与依赖配置。"
     },
     {
       "sha": "56dba9501e41b6fea9b1dabca08cf6c71aae6868",
@@ -622,10 +470,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "移除无意义代码",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "1167e3b4b48b9556bfcd12141d280a211477c6fd",
@@ -635,10 +480,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 完善统一诊断日志并新增社区导航",
       "parentCount": 1,
-      "body": "统一前后端日志采集、索引与诊断导出，支持默认全选的多选筛选和单条日志删除；优化日志吸顶工具栏，并将联机入口移至社区。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "统一前后端日志采集、索引与诊断导出，支持默认全选的多选筛选和单条日志删除；优化日志吸顶工具栏，并将联机入口移至社区。"
     },
     {
       "sha": "8d3ae6290fd62f45e41ac0e89d48ffe5f1b67d02",
@@ -647,10 +489,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(logging): 过滤框架噪声并合并重复故障",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "7c73c800d37954b2c1847d362974bfac8ff7dfca",
@@ -659,10 +498,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(logging): 补齐账号诊断并过滤正常运行握手",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b0ae7604e5c346b47ce9d1e02dfd2e7c1b07ae5a",
@@ -672,10 +508,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat(client): 接入原生中继并完善账号资料与联机界面",
       "parentCount": 1,
-      "body": "对齐四字段资料部分更新和可选字段清空，修复会话与强制改密视图边界，更新 Wails 绑定和接口文档。接入 Relay v2/DCUtR 能力及失败策略，整理多人界面组件，更新本地导航图标及许可。\n\n验证：隔离账号 HTTP/SFC 行为验证、Go build、目标包 vet、Wails 生成和前端类型检查/构建通过。全量 vet 仍有历史重复 JSON tag 和 unsafe.Pointer 问题，公网/Nebula/Wails可视验收待部署验证。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "对齐四字段资料部分更新和可选字段清空，修复会话与强制改密视图边界，更新 Wails 绑定和接口文档。接入 Relay v2/DCUtR 能力及失败策略，整理多人界面组件，更新本地导航图标及许可。\n\n验证：隔离账号 HTTP/SFC 行为验证、Go build、目标包 vet、Wails 生成和前端类型检查/构建通过。全量 vet 仍有历史重复 JSON tag 和 unsafe.Pointer 问题，公网/Nebula/Wails可视验收待部署验证。"
     },
     {
       "sha": "1fd9df5b875cf8d1a0578b86749d7664eca7f940",
@@ -685,10 +518,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat(client): 接入管理策略、原生 AutoNAT 诊断与头像即时上传",
       "parentCount": 1,
-      "body": "- 服务端管理策略（session.policy）接入：动态准入/维护/人数上限\n  替换中继授权，关房/移出/维护事件统一走通知与大厅控件禁用\n- NAT 诊断由双观测节点一致性判断改为官方 AutoNAT 整体入站结果，\n  观测改为逐传输（TCP/QUIC）独立拨号并修复旧实现的变量遮蔽/竞态问题\n- link.trace 新增结构化 diagnostic 附件，补充拨号候选、逐地址错误\n  和原生 DCUtR 真实事件证据，便于房间导出排障\n- 账号资料页支持头像选择即时上传并持久化，不再通过 setSelfInfo\n  回传头像地址，避免资料保存回滚头像\n- 联机页面与关于页面 UI 调整；未登录时社区/联机入口置灰提示登录",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 服务端管理策略（session.policy）接入：动态准入/维护/人数上限\n  替换中继授权，关房/移出/维护事件统一走通知与大厅控件禁用\n- NAT 诊断由双观测节点一致性判断改为官方 AutoNAT 整体入站结果，\n  观测改为逐传输（TCP/QUIC）独立拨号并修复旧实现的变量遮蔽/竞态问题\n- link.trace 新增结构化 diagnostic 附件，补充拨号候选、逐地址错误\n  和原生 DCUtR 真实事件证据，便于房间导出排障\n- 账号资料页支持头像选择即时上传并持久化，不再通过 setSelfInfo\n  回传头像地址，避免资料保存回滚头像\n- 联机页面与关于页面 UI 调整；未登录时社区/联机入口置灰提示登录"
     },
     {
       "sha": "b9fae43c0962843ce207e1cee5e5fc6e66755603",
@@ -698,10 +528,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "减少日志噪音，增加头像显示，并改进主机端口探测功能",
       "parentCount": 1,
-      "body": "- 抑制常规/成功的审计条目（如生命周期就绪、主题配置、无头模式启动/停止跳过、清理开始、更新检查成功等），使诊断信息仅显示可操作的事件\n- 仅在游戏路径或配置值实际发生变化时记录更改\n- 在侧边栏按钮和玩家自己的多人游戏座位中显示已解析的账户头像，并在加载失败时优雅地降级处理\n- 在 HostForwarder 中添加主动 TCP 探测，使房间视图能反映游戏是否真正处于监听状态，即使没有对等节点连接\n- 将默认服务器地址更改为托管的 dysonbox.cn 端点\n- 移除未使用的 Wails 构建/安装器框架及 macOS 的 plist 文件",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 抑制常规/成功的审计条目（如生命周期就绪、主题配置、无头模式启动/停止跳过、清理开始、更新检查成功等），使诊断信息仅显示可操作的事件\n- 仅在游戏路径或配置值实际发生变化时记录更改\n- 在侧边栏按钮和玩家自己的多人游戏座位中显示已解析的账户头像，并在加载失败时优雅地降级处理\n- 在 HostForwarder 中添加主动 TCP 探测，使房间视图能反映游戏是否真正处于监听状态，即使没有对等节点连接\n- 将默认服务器地址更改为托管的 dysonbox.cn 端点\n- 移除未使用的 Wails 构建/安装器框架及 macOS 的 plist 文件"
     },
     {
       "sha": "6a59f2577ce1ca9083834bc0802759dbeedb7fcd",
@@ -710,10 +537,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat(client): 完善公告通知历史浮窗",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9a1ea0932e970e4d04427b60766b392d89e257e8",
@@ -723,10 +547,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "refactor(multiplayer): 改进控制链路错误处理与诊断信息清理",
       "parentCount": 1,
-      "body": "改进联机控制链路各环节的错误反馈质量：扩展 URL 正则覆盖 WebSocket 协议、在拨号与握手失败时保存清洗后的原因、增强 libp2p 监听失败的诊断信息、统一断连消息的脱敏限长处理。同时简化账号浮窗（移除单独重试按钮、调整启动恢复逻辑以避免空资料状态）、优化联机与模组页面工具栏样式（吸顶半透明工具栏、简洁图标提示、调整配色与间距）。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "改进联机控制链路各环节的错误反馈质量：扩展 URL 正则覆盖 WebSocket 协议、在拨号与握手失败时保存清洗后的原因、增强 libp2p 监听失败的诊断信息、统一断连消息的脱敏限长处理。同时简化账号浮窗（移除单独重试按钮、调整启动恢复逻辑以避免空资料状态）、优化联机与模组页面工具栏样式（吸顶半透明工具栏、简洁图标提示、调整配色与间距）。"
     },
     {
       "sha": "a7bcba86e5ea50f5291c1d5b4389ab37734e51bc",
@@ -735,10 +556,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat(client): add mod description translation v1",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "60812de204ab952470fe0dfa8c6f68641461e893",
@@ -748,10 +566,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "使用“生长-脉冲-淡出”循环随机化账户模态框的电路轨迹",
       "parentCount": 1,
-      "body": "- 将原有的四条固定电路路径替换为五个垂直条带，每个条带内包含一条随机生成的折线（由水平、垂直和45度线段组成），使品牌图形不再重复相同的线条。\n- 每条轨迹依次执行一次生长、脉冲和淡出动画。当循环结束时，在同一条带中重新生成新的轨迹，并通过ID进行关联，确保组件重新挂载时动画可从头开始。\n- 添加一个随轨迹前端移动的生长提示点，通过偏移路径实现，仅在支持的设备上显示。\n- 每次打开模态框时重新生成轨迹，并在低运动模式下禁用新动画。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 将原有的四条固定电路路径替换为五个垂直条带，每个条带内包含一条随机生成的折线（由水平、垂直和45度线段组成），使品牌图形不再重复相同的线条。\n- 每条轨迹依次执行一次生长、脉冲和淡出动画。当循环结束时，在同一条带中重新生成新的轨迹，并通过ID进行关联，确保组件重新挂载时动画可从头开始。\n- 添加一个随轨迹前端移动的生长提示点，通过偏移路径实现，仅在支持的设备上显示。\n- 每次打开模态框时重新生成轨迹，并在低运动模式下禁用新动画。"
     },
     {
       "sha": "3a230dfa8f384b5b501b7b143358e845fdf7e1bf",
@@ -760,10 +575,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "补全脚本摁键",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "542b371c2a4124273bbd6b80844ef50957a82569",
@@ -772,10 +584,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化脚本",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "e761ddce79eb05748c37724ef6d0a8b4d6248dda",
@@ -784,10 +593,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "完善联机链路与游戏端口识别及应用更新体验",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "dedcc6fbd8628254eb998ce867033cef9abbb085",
@@ -797,10 +603,7 @@
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "feat: 新增戴森球离线图鉴模块",
       "parentCount": 1,
-      "body": "新增图鉴导航、十分类目录、搜索筛选和实体关联详情。\n接入固定版本离线元数据，附转换、校验脚本与来源许可说明。\n为隐藏窗口或被取消的主题动画增加切换与保存降级。\n\n游戏图片资源包保持本地可选，不随源码提交。\n验证：frontend/npm run build；node scripts/encyclopedia/verify.mjs。",
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "body": "新增图鉴导航、十分类目录、搜索筛选和实体关联详情。\n接入固定版本离线元数据，附转换、校验脚本与来源许可说明。\n为隐藏窗口或被取消的主题动画增加切换与保存降级。\n\n游戏图片资源包保持本地可选，不随源码提交。\n验证：frontend/npm run build；node scripts/encyclopedia/verify.mjs。"
     },
     {
       "sha": "9708d4a8561c80d19ad4392802d90f76bc26607a",
@@ -810,10 +613,7 @@
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "build: 内置图鉴图片素材并随程序打包",
       "parentCount": 1,
-      "body": "将实体精灵图和十个分类图标纳入 Git，取消图片目录排除。\n随素材提供来源说明及 FactorioLab 仓库许可证，更新维护脚本和文档。\n前端构建与 Go 嵌入清单已确认包含全部素材文件。",
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "body": "将实体精灵图和十个分类图标纳入 Git，取消图片目录排除。\n随素材提供来源说明及 FactorioLab 仓库许可证，更新维护脚本和文档。\n前端构建与 Go 嵌入清单已确认包含全部素材文件。"
     },
     {
       "sha": "07d4785e325c9e14a3f3ff6c47e0c6e530203de4",
@@ -823,10 +623,7 @@
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "feat(factory): 实现本地量化计算与蓝图生成工作区",
       "parentCount": 1,
-      "body": "新增纯 Go 保序配方图、成本与两阶段单纯形，嵌入 12 份授权数据集；实现严格蓝图编解码、MD5F、六种布局与本地 Wails 服务。接入量化页面、导入反算、方案 JSON 导出、蓝图库往返和唯一预览宿主，修复重复加载及纹理释放。\n\n验证包含 22 个参考量化用例、36 个基础行几何、164 个混料配比、两种塔参数、28 份社区蓝图无损往返、Go 测试、前端构建和 50 次模型加载。完整索引副本通过 Windows amd64 无 cgo 编译。保留原有本机兼容文件；Windows 原生对话框与实际游戏粘贴/产能未验证，详见交付与回滚说明。",
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "body": "新增纯 Go 保序配方图、成本与两阶段单纯形，嵌入 12 份授权数据集；实现严格蓝图编解码、MD5F、六种布局与本地 Wails 服务。接入量化页面、导入反算、方案 JSON 导出、蓝图库往返和唯一预览宿主，修复重复加载及纹理释放。\n\n验证包含 22 个参考量化用例、36 个基础行几何、164 个混料配比、两种塔参数、28 份社区蓝图无损往返、Go 测试、前端构建和 50 次模型加载。完整索引副本通过 Windows amd64 无 cgo 编译。保留原有本机兼容文件；Windows 原生对话框与实际游戏粘贴/产能未验证，详见交付与回滚说明。"
     },
     {
       "sha": "118830ea215dcc2fcfb79ce77ae757434c7bd8cd",
@@ -835,10 +632,7 @@
       "authorName": "南萤",
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "fix(ui): 修复账号弹窗溢出并增加量化蓝图入口",
-      "parentCount": 1,
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "parentCount": 1
     },
     {
       "sha": "b3726a1c81df884367b55a27f9886846c34ac0a8",
@@ -847,10 +641,7 @@
       "authorName": "南萤",
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "fix(blueprint): 支持左键拖动旋转并避免拖动误选",
-      "parentCount": 1,
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "parentCount": 1
     },
     {
       "sha": "44ec2e80aa52089a7be0f779152742c206a674c3",
@@ -859,10 +650,7 @@
       "authorName": "南萤",
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "fix(blueprint): 生成失败弹窗通知并就地保留错误",
-      "parentCount": 1,
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "parentCount": 1
     },
     {
       "sha": "98c55c7ed4f6b14f0629d8efb7f8bbde0bd0c090",
@@ -871,10 +659,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "chore: remove test files",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "88f81e0209ae517a584f1e1ecd8e2956ef914222",
@@ -883,10 +668,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "文件同步逻辑优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "70ebbea7c9dd671f598c2144d6fd7cf593aca41a",
@@ -895,10 +677,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: add guarded spherical blueprint placement planning",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9f42e8e9933171f6cd52e8ec1e1d8ef85754a5d0",
@@ -907,10 +686,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: extract blueprint port geometry from game assets",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "433709480325becbbb6f48af7092f4bd65df849e",
@@ -919,10 +695,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: preserve planar blueprint layout for surface anchors",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6a5dad1c5ce85a5525027c0d94eb4c29f27c6978",
@@ -931,10 +704,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: synchronize planar blueprint anchor collision checks",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "8a965c9398b48a7a48c8962761e7ca9415ecc2b6",
@@ -944,10 +714,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 完善量化蓝图生成与预览交互",
       "parentCount": 1,
-      "body": "修正大气采集站气体倍率映射，优化球面布局、物流接驳与生成任务接替。\n\n接入真实生成进度，统一10000建筑自动预览阈值，增加蓝图入库后启用确认，调整导航图标及滚动布局。\n\n补充更新日志，清理量化蓝图测试、夹具与验证脚本。前后端构建通过。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "修正大气采集站气体倍率映射，优化球面布局、物流接驳与生成任务接替。\n\n接入真实生成进度，统一10000建筑自动预览阈值，增加蓝图入库后启用确认，调整导航图标及滚动布局。\n\n补充更新日志，清理量化蓝图测试、夹具与验证脚本。前后端构建通过。"
     },
     {
       "sha": "403256ccdde6d7c539423966574d4524f6294ad1",
@@ -956,10 +723,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "同步readme",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "ea9c55b98f1f8a90a816b96cb0588405d54ee82c",
@@ -968,10 +732,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化用户登录逻辑，补全默认头像方案",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "868a905c0d45523963e3f8f024fd1987798f65ba",
@@ -980,10 +741,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化登录逻辑",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9d6437876df5283d43791f84e304574846d5171a",
@@ -992,10 +750,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "临时存放",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "92be60ef575915f9b0238f96f20bb4a9b9859f95",
@@ -1004,10 +759,7 @@
       "authorName": "南萤",
       "authorEmail": "15207217+suwwll@user.noreply.gitee.com",
       "subject": "临时提交-2阶段",
-      "parentCount": 1,
-      "authorLogin": "suwwll",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1745410840619393451/15207217_suwwll_1745410840.png",
-      "authorUrl": "https://gitee.com/suwwll"
+      "parentCount": 1
     },
     {
       "sha": "10d85617a58954709d16998c779e105e23d44309",
@@ -1017,10 +769,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "refactor: 清理测试文件并对齐补充需求进度标注",
       "parentCount": 1,
-      "body": "- 删除全部 *_test.go 文件（45 个），不再保留 Go 测试代码\n- 移除非原版量化数据集 JSON，仅保留 Vanilla\n- 补充需求 1-18 逐条对齐并追加到当前实现进度文档\n- 保留立体路由、生成进度协议、喷涂器和 mode 1/2 布局优化实现\n- go build ./... 验证通过",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 删除全部 *_test.go 文件（45 个），不再保留 Go 测试代码\n- 移除非原版量化数据集 JSON，仅保留 Vanilla\n- 补充需求 1-18 逐条对齐并追加到当前实现进度文档\n- 保留立体路由、生成进度协议、喷涂器和 mode 1/2 布局优化实现\n- go build ./... 验证通过"
     },
     {
       "sha": "60da091328f3ebf58e9ce7c34269d4947cc088c1",
@@ -1030,10 +779,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat(blueprint): 完善紧凑布局、立体运输与单网供电",
       "parentCount": 1,
-      "body": "按蓝图生成优化补充需求收尾本轮实现，维持 Vanilla、公开模式 1–4、\n自动球面与旧平面兼容范围，同步更新日志、实现进度及事件协议。\n\n主要变更：\n- 补齐直连水平紧凑排布、配送球面组合块、物流塔环绕和矩形空洞回填。\n- 完善普通喷涂、自产增产剂供给和剩余产物原料侧回收。\n- 支持原料入口与机器带流速监测，并纳入朝向、占位和供电终检。\n- 展示期望/满负荷毛流与蓝图整数标记，提供有向上下游高亮和动画。\n- 补齐原版物品图标，新增候选诊断、性能观测与独立进程资源测量工具。\n\n核心算法：\n- 从原版配方和设备原型重算能力，复核精确台数及满负荷字段；\n  规范供需图分配净流，机器行按整数设备满负荷毛流和带宽均衡拆分。\n- 从真实包络推导有限宽高候选，结合纬带装箱与空洞回填；\n  完整终检后按形状、面积、带长及真实升降成本选优，共享四分钟期限。\n- 有界三维 A* 复用已有 XY 走廊，整数权重循环桶势场提供平面下界；\n  合流采用下游合法锚点反向多源搜索，保留独立物料、输入槽及真实接线。\n- 最终球面坐标下枚举合法地面塔位，以最小剩余域、共享覆盖评分、\n  前向检查和有限回溯联合补电；分拣器按实体首端判定 10.5 米覆盖。\n- 最终 Area/锚点确定后补漏并按 22.5 米距离桥接内部电网，\n  保护消费者覆盖与连接骨架去除冗余塔，再重建编号并完整审计。\n- 仅发布最终成功蓝图的请求隔离预览；失败或取消撤回新增实体，\n  候选证据与性能统计保留实际搜索和明确的未测量边界。\n\n清理与验证：\n- 删除本轮尚未跟踪的 48 个 *_test.go，源码范围内 test 后缀文件清零；\n  历史 Go 回归只保留记录，测量工具文档同步移除已删除测试入口。\n- npm run build、go build ./...、Go 格式核对通过。\n- 图逻辑 14/14、原版图标 173/173、测量工具专项 go vet 通过。\n- 排除生成 models.ts 后差异空白检查通过，保留其 24 处生成行尾空白。\n\n已知边界：\n- 配送球面形状在清理前仍未达原门槛；指定四目标约 71% 利用率\n  不代表所有模式均达到 70%，按既定范围暂停后续空间优化。\n- 游戏内放置、真实通电、分层输送、自产剂启动和持续产量待用户验收；\n  内部单网仍需外部电源，当前编译不作为 Go 行为回归或游戏实测证明。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "按蓝图生成优化补充需求收尾本轮实现，维持 Vanilla、公开模式 1–4、\n自动球面与旧平面兼容范围，同步更新日志、实现进度及事件协议。\n\n主要变更：\n- 补齐直连水平紧凑排布、配送球面组合块、物流塔环绕和矩形空洞回填。\n- 完善普通喷涂、自产增产剂供给和剩余产物原料侧回收。\n- 支持原料入口与机器带流速监测，并纳入朝向、占位和供电终检。\n- 展示期望/满负荷毛流与蓝图整数标记，提供有向上下游高亮和动画。\n- 补齐原版物品图标，新增候选诊断、性能观测与独立进程资源测量工具。\n\n核心算法：\n- 从原版配方和设备原型重算能力，复核精确台数及满负荷字段；\n  规范供需图分配净流，机器行按整数设备满负荷毛流和带宽均衡拆分。\n- 从真实包络推导有限宽高候选，结合纬带装箱与空洞回填；\n  完整终检后按形状、面积、带长及真实升降成本选优，共享四分钟期限。\n- 有界三维 A* 复用已有 XY 走廊，整数权重循环桶势场提供平面下界；\n  合流采用下游合法锚点反向多源搜索，保留独立物料、输入槽及真实接线。\n- 最终球面坐标下枚举合法地面塔位，以最小剩余域、共享覆盖评分、\n  前向检查和有限回溯联合补电；分拣器按实体首端判定 10.5 米覆盖。\n- 最终 Area/锚点确定后补漏并按 22.5 米距离桥接内部电网，\n  保护消费者覆盖与连接骨架去除冗余塔，再重建编号并完整审计。\n- 仅发布最终成功蓝图的请求隔离预览；失败或取消撤回新增实体，\n  候选证据与性能统计保留实际搜索和明确的未测量边界。\n\n清理与验证：\n- 删除本轮尚未跟踪的 48 个 *_test.go，源码范围内 test 后缀文件清零；\n  历史 Go 回归只保留记录，测量工具文档同步移除已删除测试入口。\n- npm run build、go build ./...、Go 格式核对通过。\n- 图逻辑 14/14、原版图标 173/173、测量工具专项 go vet 通过。\n- 排除生成 models.ts 后差异空白检查通过，保留其 24 处生成行尾空白。\n\n已知边界：\n- 配送球面形状在清理前仍未达原门槛；指定四目标约 71% 利用率\n  不代表所有模式均达到 70%，按既定范围暂停后续空间优化。\n- 游戏内放置、真实通电、分层输送、自产剂启动和持续产量待用户验收；\n  内部单网仍需外部电源，当前编译不作为 Go 行为回归或游戏实测证明。"
     },
     {
       "sha": "ac9872cb9277ab7ee846aca53132f91b1bbcd056",
@@ -1042,10 +788,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化蓝图生成器前端设计方案",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "a0f0190f50136763305038c037638ae0897dc2e5",
@@ -1054,10 +797,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "修复房间内头像尺寸",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b1b1e769a9c54a48f3690bedaa5c9996d5a289c2",
@@ -1066,10 +806,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "删除无意义文件",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f6329b59c17820f6dca885ef4bc269ef38a3ccd7",
@@ -1078,10 +815,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化代码结构，为后续接入超密度蓝图生成准备",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "54283f00ade28757e5d0fb60bb91ab3b6e018e11",
@@ -1090,10 +824,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "方案文档",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "799cafac2d06450073d6e4c8bce07876d7224b15",
@@ -1102,10 +833,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "补充方案说明",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "651718d5295fcbf4a1a318021027d1c755e17d0f",
@@ -1114,10 +842,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 实现超密度蓝图生成与密度分析",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6d30e4857a57e384a735835e7a9e3b1173ee19a2",
@@ -1126,10 +851,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "test: 固定超密度矩阵回退基线与图片验收流程",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "bce8a7580002cfd39a9bc82d9bf115d3a42042ae",
@@ -1138,10 +860,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "对齐普通模式和超密度模式塔建筑的布局方案",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "92f1b548d8a974c66f4bc0438085f881e2896043",
@@ -1150,10 +869,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 保持超密度赤道边缘建筑正交朝向",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "e09fe9f4f7bc0677e6b79acc334972e9ab5f9634",
@@ -1162,10 +878,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 接入前两档纬带位置与第2档单塔布局",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "00bb591d4bb9a32157b7a3eeab9350372956f949",
@@ -1174,10 +887,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 适配第3档窄纬布局并保持最少物流设施",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "4cf72ecb11572853b31abf36f1d5b3c056295fe8",
@@ -1186,10 +896,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "chore: 记录第4档失败试验并补充分拣器角度诊断",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2cc222ba5a832910dd13cad83d094009e0f4865d",
@@ -1198,10 +905,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 修复第3档南边缘360矩阵分拣器偏角",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "cb3c255cea43e34fc7565a0ac22471962eec8273",
@@ -1210,10 +914,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 增加第4档制造单元原生端口适配",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "0257b8e269dfc3d0c1fbd58f68665427b99abf33",
@@ -1231,10 +932,7 @@
       "authorName": "志同道合",
       "authorEmail": "1700278198@qq.com",
       "subject": "feat: 新增 JSON 下载工具并集成到事件时间线组件",
-      "parentCount": 1,
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "parentCount": 1
     },
     {
       "sha": "47ce3b82b4471c24cf6ae159577bab2875024bf3",
@@ -1253,10 +951,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "清理测试文件",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "aedf087b5b7f8fb22ef611a3c4d96d758138a10b",
@@ -1285,10 +980,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "Merge branch 'feature-2.0/20261104-超密度蓝图方案' into ZHDH-2.0/20261107-超密度蓝图+蓝图预览",
       "parentCount": 2,
-      "body": "合并超密度蓝图方案与量化蓝图架构优化+蓝图预览：\n- useGenerationTimeline：采用调试模式门控（debugMode + emitPreviewDeltas 默认关闭），保留差量自动保存\n- useQuantWorkspace：保留实时预览四步生命周期与任务令牌竞态防护，合入超密度 density/denseLatitude 请求参数与 GEN_E_DENSITY_PROFILE/GEN_E_DENSITY_REGION 校验；emitDeltas 统一为 debugMode && emitPreviewDeltas；跟随 feature 移除 researchStack（堆叠层数改由 layout.maxLays），采用多选 selectedBuildings 模型\n- blueprint-generator：导入合并（FactoryPreviewApi + generationDebugOptions）",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "合并超密度蓝图方案与量化蓝图架构优化+蓝图预览：\n- useGenerationTimeline：采用调试模式门控（debugMode + emitPreviewDeltas 默认关闭），保留差量自动保存\n- useQuantWorkspace：保留实时预览四步生命周期与任务令牌竞态防护，合入超密度 density/denseLatitude 请求参数与 GEN_E_DENSITY_PROFILE/GEN_E_DENSITY_REGION 校验；emitDeltas 统一为 debugMode && emitPreviewDeltas；跟随 feature 移除 researchStack（堆叠层数改由 layout.maxLays），采用多选 selectedBuildings 模型\n- blueprint-generator：导入合并（FactoryPreviewApi + generationDebugOptions）"
     },
     {
       "sha": "9f36c5afac6981ac4433b49d627af1f7d6e000bb",
@@ -1297,10 +989,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "平面预览器方案",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "4694bad49e22c6e4b879ea33a2455457ed50dc3a",
@@ -1310,10 +999,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "feat: 启用增量预览调试模式并完善预览层就绪逻辑",
       "parentCount": 1,
-      "body": "开启 generationDebugOptions 的 debugMode 和 emitPreviewDeltas 为 true，完善增量预览链路：\n1. 新增 isReady 接口判断 viewer 实例是否就绪，未就绪时静默回退静态预览\n2. 调整 commitPreview 和 code 更新顺序，避免闪白和多余重载\n3. 新增预览快照机制，处理预览层切换时的蓝图叠加问题\n4. 新增 isReady 接口暴露给上层，支持预览状态判断",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "开启 generationDebugOptions 的 debugMode 和 emitPreviewDeltas 为 true，完善增量预览链路：\n1. 新增 isReady 接口判断 viewer 实例是否就绪，未就绪时静默回退静态预览\n2. 调整 commitPreview 和 code 更新顺序，避免闪白和多余重载\n3. 新增预览快照机制，处理预览层切换时的蓝图叠加问题\n4. 新增 isReady 接口暴露给上层，支持预览状态判断"
     },
     {
       "sha": "030791a0fd577bab295cb0423aa87f4c9cdc47a6",
@@ -1323,10 +1009,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "feat: 预加载蓝图预览器以缩短首次渲染时间",
       "parentCount": 1,
-      "body": "优化蓝图页面加载顺序，提前预加载预览器模块，调整流程图挂载时机，避免初始化顺序倒置，减少首次渲染等待时长。",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "优化蓝图页面加载顺序，提前预加载预览器模块，调整流程图挂载时机，避免初始化顺序倒置，减少首次渲染等待时长。"
     },
     {
       "sha": "91c031bd9c331b9661e37d9ec6da5817ec7b81d8",
@@ -1336,10 +1019,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "feat(blueprint): 预览器首次加载用空白蓝图渲染星球主体，优化加载顺序与空态显示",
       "parentCount": 1,
-      "body": "- 修改预览器 ready 事件参数，新增 blank 标记区分空白蓝图\n- 新增 loadBlankBlueprint 函数封装空白蓝图加载逻辑\n- 调整空态样式，避免遮挡星球主体并添加背景\n- 修改加载逻辑，无编码时先渲染空白蓝图再加载实际内容\n- 修复增量预览时旧蓝图叠加问题，优化预览协调逻辑",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "- 修改预览器 ready 事件参数，新增 blank 标记区分空白蓝图\n- 新增 loadBlankBlueprint 函数封装空白蓝图加载逻辑\n- 调整空态样式，避免遮挡星球主体并添加背景\n- 修改加载逻辑，无编码时先渲染空白蓝图再加载实际内容\n- 修复增量预览时旧蓝图叠加问题，优化预览协调逻辑"
     },
     {
       "sha": "4b3307f64aa44c6cae63cf181eeff152ddf55740",
@@ -1348,10 +1028,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "v4预览协议优化",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "1e527c6f6bd6a13388efe2df780cb9f6b1c83502",
@@ -1360,10 +1037,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "热力图设计",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6bc4680e5a387be94a4c05d0dbfd09c6414649ca",
@@ -1372,10 +1046,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化经纬度选择器",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "73322acf7b7f50b19af012226d580dd7c68730a8",
@@ -1384,10 +1055,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 接入第4档整厂布局并校正流速监测方向",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "29904a50de3f1ee1a3b52f0d96b2f20a6bc444de",
@@ -1396,10 +1064,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化选择器",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "46ccad3a7510ac9e1c4cf0cfb4330b0486f6d559",
@@ -1408,10 +1073,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 合并高纬大产线的同物料原料入口",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "da1a2c5c23bd9aec1d9e1b9b3ff101002ac0bc73",
@@ -1421,10 +1083,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 接入第5档极区布局并清理开发产物",
       "parentCount": 1,
-      "body": "在目标球面中落位、布线和校验极区整厂，开放五档27个位置选项。保留144组有效蓝图、球面图片与验收记录，并按要求移除开发测试和临时产物。运输船60/min默认完整链仍超时，已在验收记录中明确列为未完成项。",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "在目标球面中落位、布线和校验极区整厂，开放五档27个位置选项。保留144组有效蓝图、球面图片与验收记录，并按要求移除开发测试和临时产物。运输船60/min默认完整链仍超时，已在验收记录中明确列为未完成项。"
     },
     {
       "sha": "b0aa495417dbad26ae0217aa9a2cff7ef179da47",
@@ -1433,10 +1092,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf: 加速极区实体占位并增加大厂经纬搜索",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "a6bfeda9961e7481d53b63fa61f2d2682cda02ed",
@@ -1445,10 +1101,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 接入炼油厂同侧三轨与球面带长适配",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "107c13ccb7cdae29d10ae87da949fd1c7a92d55e",
@@ -1457,10 +1110,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 统一大厂目标球面坐标并修复赤道运输船整厂",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f2898c06a4c4881a088904997a23c88707a8b62c",
@@ -1469,10 +1119,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 补齐球面供电窄缝采样与大厂边缘排向",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "e72c91e55b13a90199a004d7115e9041d28a45eb",
@@ -1481,10 +1128,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 增加四物料化工候选并完善正交球面布局",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "8e3cd259bcee13edc36632a6068c910c0ab8395f",
@@ -1493,10 +1137,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 增加同线错相炼油候选并约束绕线代价",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "9f2db6f6b70906d906647cf5f2a601820c548af1",
@@ -1505,10 +1146,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 修复矩阵密铺球面预算与检测器宿主保留",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "807dfcedfe4e5fbaa48148eac8768303abece347",
@@ -1517,10 +1155,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 为短容量组增加有界街道接缝搜索",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b128fbb349165a6c32dc3b12c946ad4f41b36b67",
@@ -1529,10 +1164,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 约束原生塔场候选并细化带节点占用预筛选",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "a8785b1c3bc03956d3c622c4223297b24f6cdbbc",
@@ -1550,10 +1182,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 使用真实分拣器动态盒细化原生球面装箱",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b13e079d7981a6487f962ce6655072f9c7b9fc8e",
@@ -1562,10 +1191,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 合并密铺塔原料入口并保护串供采样曲线",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "d12008b215d7eba01842f4e427aed17476909f94",
@@ -1574,10 +1200,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 为球面大厂增加保留供电空间的矩形候选",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "8259140096bf5a075c7d54a113c5c8ea3b45998b",
@@ -1587,10 +1210,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "feat: 新增蓝图预览单候选转发层，适配v4协议",
       "parentCount": 1,
-      "body": "实现蓝图生成事件的单候选转发逻辑，过滤多候选流、重写对象ID以适配viewer单场景渲染，新增调试观测面板及相关文档说明，优化预览生命周期协调逻辑。",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "实现蓝图生成事件的单候选转发逻辑，过滤多候选流、重写对象ID以适配viewer单场景渲染，新增调试观测面板及相关文档说明，优化预览生命周期协调逻辑。"
     },
     {
       "sha": "57d11905890fc7a5fadc6e5ba90ac45a3540bcb1",
@@ -1599,10 +1219,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 修正堆叠研究站接电与完整路线代价",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "1461c884a8d59e2e9a366e0cab37ab64f90f0355",
@@ -1611,10 +1228,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 按真实带容量合并原料入口并构建实体分流网络",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "76abc8f9b464efba8c0e3efc01b2842588729b35",
@@ -1623,10 +1237,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 压缩塔产线过滤接头并联合优化占地和线长",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b504d2859d64a430222418154d3c149eb6cb4528",
@@ -1635,10 +1246,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix: 按真实三形态原型约束分流器净空与接头",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2bf90cd9c21bf295bc3bebe029314a9c3522a9c8",
@@ -1647,10 +1255,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 实现真实分流树、左侧交付与折行候选",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6cf3609bea0d0cc1a2968c2f927189ce8f726234",
@@ -1659,10 +1264,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf: 优化蓝图供电净空索引与几何查询分配",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f2d467c80ade0d6a48eb52dc15e341bb37b111cb",
@@ -1671,10 +1273,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 用整列短行与空洞填充压缩超密度塔产线",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "3f40dd308fc45609d0581dfc62dffaeabaa304d2",
@@ -1683,10 +1282,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf: 优化大型多候选算法可视化的帧预算与对象索引",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "0269e5192a6fe621c82918d197fd03d900b3c96f",
@@ -1695,10 +1291,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(blueprint): 修复全一级能量矩阵大厂生成失败",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "b54808abe1cb716730aa025365222b6e32deff09",
@@ -1707,10 +1300,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(factory): 修复跳过卡顿并完整展示算法蓝图",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "671d31fed864e33f7b65e4a93f4c28865cb29e78",
@@ -1719,10 +1309,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf(blueprint): 连续调度候选并即时回收淘汰预览",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "08ae5c99ba388711f7a105e0abbf44424b1ec5d9",
@@ -1731,10 +1318,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf(blueprint): 缩小球面装箱碰撞候选并惰性变换实体",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6c784630e7f23050551259a93d5a4566fd682199",
@@ -1743,10 +1327,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "docs(blueprint): 补齐球面装箱性能与结果对照证据",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "2509901f1b566368c997209a442ad243a3461a7f",
@@ -1755,10 +1336,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf(blueprint): 索引寻路与路径净距并增量发布路线预览",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "f365f68e77c11d72e6b40d878cf162448eee0e55",
@@ -1767,10 +1345,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "perf(blueprint): 保留大厂球面布局并协调实体与并发预算",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "6d30241267056889c078c8c2b016d91997daab1f",
@@ -1779,10 +1354,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(blueprint): 紧凑分层输入输出并隔离接口带段",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "3ae766171b1d535117d4e2cb49e20165bcb6a48d",
@@ -1791,10 +1363,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "fix(blueprint): 缩短单层原料接口并优先保留直出候选",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "5f2b79c730ed0f857441904fb9ac377b05d469d5",
@@ -1804,10 +1373,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "feat: 新增蓝图预览标签组合式函数并重构预览分发逻辑",
       "parentCount": 1,
-      "body": "新增 useBlueprintPreviewTabs 组合式函数，集中维护预览与算法可视化标签状态及切换命令；重构蓝图预览分发层，改为全量缓存候选差量并在生成完成后异步重放，解决预览动画与完整蓝图提交的时序冲突。同时调整事件时间线组件，移除过时的候选跟踪字段，适配新的预览状态结构。",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
+      "body": "新增 useBlueprintPreviewTabs 组合式函数，集中维护预览与算法可视化标签状态及切换命令；重构蓝图预览分发层，改为全量缓存候选差量并在生成完成后异步重放，解决预览动画与完整蓝图提交的时序冲突。同时调整事件时间线组件，移除过时的候选跟踪字段，适配新的预览状态结构。"
     },
     {
       "sha": "3ca99e749bbe583b45b16bd6a261832a2566a580",
@@ -1824,12 +1390,8 @@
       "timestamp": "2026-11-12T18:00:33+08:00",
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
-      "subject": "添加可配置的世界图标和无缝传送带可视化效果",
-      "parentCount": 1,
-      "body": "- 显示配方和传送带标记图标，并支持持久化可见性控制\n- 改进传送带连接、流动连续性以及重放存储容量",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "subject": "添加可配置的世界图标和无缝传送带可视化效果 - 显示配方和传送带标记图标，并支持持久化可见性控制 - 改进传送带连接、流动连续性以及重放存储容量",
+      "parentCount": 1
     },
     {
       "sha": "2e6ea47cd6857a5e12713292ddb65bae6b9ecb9c",
@@ -1838,10 +1400,79 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "添加模型压缩配置文件和多人游戏头像",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
+    },
+    {
+      "sha": "1bf3a424afc7b5f0aa366cdcd3f2cd5df42d07aa",
+      "date": "2026-11-12",
+      "timestamp": "2026-11-12T22:47:46+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "紧急推送修复更新错误",
+      "parentCount": 1
+    },
+    {
+      "sha": "b48f9aa2a5bc62ce3c49defc8f73a8a3c663c0ca",
+      "date": "2026-11-13",
+      "timestamp": "2026-11-13T12:08:39+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "优化相关平面预览器渲染",
+      "parentCount": 1
+    },
+    {
+      "sha": "de9187f334e8c505103cd2f4cbe79bd187848c14",
+      "date": "2026-11-13",
+      "timestamp": "2026-11-13T13:11:29+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "优化蓝图生成与可视化集成",
+      "parentCount": 1
+    },
+    {
+      "sha": "ee6dbe911e9cbb029de4e9f66f332e8ff172dd39",
+      "date": "2026-11-13",
+      "timestamp": "2026-11-13T16:08:19+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "fix: 完善更新下载进度展示并支持普通模式本地回流",
+      "parentCount": 1
+    },
+    {
+      "sha": "eaecf914dfee6ea3314fb8ffb9563725c82c0124",
+      "date": "2026-11-13",
+      "timestamp": "2026-11-13T23:55:51+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "feat(environment): 支持 r2modman Profile 托管与模组管理",
+      "parentCount": 1
+    },
+    {
+      "sha": "44d15c40e0899f0e257e4b181ec9f5bfa6c52042",
+      "date": "2026-11-14",
+      "timestamp": "2026-11-14T01:24:52+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "feat: 支持市场模组更新与蓝图运输设备自动升档",
+      "parentCount": 1
+    },
+    {
+      "sha": "45c7bc3280fcd6faaf0e15fdcdfc4cfa2e27f0a4",
+      "date": "2026-11-15",
+      "timestamp": "2026-11-15T01:38:22+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "优化联机问题",
+      "parentCount": 1
+    },
+    {
+      "sha": "d77b9237f20c56af0f1129f0245cdde5b2422f5f",
+      "date": "2026-11-15",
+      "timestamp": "2026-11-15T21:36:41+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "feat(factory): 支持副产物平衡、中转缓存与蓝图统计",
+      "parentCount": 1
     },
     {
       "sha": "bfb5165953d1862a529105c34a901b4270329aae",
@@ -1851,106 +1482,7 @@
       "authorEmail": "1700278198@qq.com",
       "subject": "refactor(blueprint): 拆分蓝图预览面板为独立组合式桥接层",
       "parentCount": 1,
-      "body": "重构蓝图预览组件，将原有庞大的 viewer-panel.vue 拆分为三层：新增 blueprint-editor-bridge.ts 作为纯 TS 桥接层，新增 useBlueprintViewer.ts 作为 Vue 组合式封装，原有组件仅保留容器与事件映射。移除对 UMD 脚本的依赖，改用 ESM 构建，优化主题隔离逻辑与增量预览状态管理，提升代码可维护性。",
-      "authorLogin": "ZHONF",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1793239720157157285/11951957_zhonf_1793239720.png",
-      "authorUrl": "https://gitee.com/ZHONF"
-    },
-    {
-      "sha": "1bf3a424afc7b5f0aa366cdcd3f2cd5df42d07aa",
-      "date": "2026-11-12",
-      "timestamp": "2026-11-12T22:47:46+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "紧急推送修复更新错误",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "b48f9aa2a5bc62ce3c49defc8f73a8a3c663c0ca",
-      "date": "2026-11-13",
-      "timestamp": "2026-11-13T12:08:39+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "优化相关平面预览器渲染",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "de9187f334e8c505103cd2f4cbe79bd187848c14",
-      "date": "2026-11-13",
-      "timestamp": "2026-11-13T13:11:29+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "优化蓝图生成与可视化集成",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "ee6dbe911e9cbb029de4e9f66f332e8ff172dd39",
-      "date": "2026-11-13",
-      "timestamp": "2026-11-13T16:08:19+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "fix: 完善更新下载进度展示并支持普通模式本地回流",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "eaecf914dfee6ea3314fb8ffb9563725c82c0124",
-      "date": "2026-11-13",
-      "timestamp": "2026-11-13T23:55:51+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "feat(environment): 支持 r2modman Profile 托管与模组管理",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "44d15c40e0899f0e257e4b181ec9f5bfa6c52042",
-      "date": "2026-11-14",
-      "timestamp": "2026-11-14T01:24:52+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "feat: 支持市场模组更新与蓝图运输设备自动升档",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "45c7bc3280fcd6faaf0e15fdcdfc4cfa2e27f0a4",
-      "date": "2026-11-15",
-      "timestamp": "2026-11-15T01:38:22+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "优化联机问题",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
-    },
-    {
-      "sha": "d77b9237f20c56af0f1129f0245cdde5b2422f5f",
-      "date": "2026-11-15",
-      "timestamp": "2026-11-15T21:36:41+08:00",
-      "authorName": "DarkSKL",
-      "authorEmail": "18214780622@163.com",
-      "subject": "feat(factory): 支持副产物平衡、中转缓存与蓝图统计",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "重构蓝图预览组件，将原有庞大的 viewer-panel.vue 拆分为三层：新增 blueprint-editor-bridge.ts 作为纯 TS 桥接层，新增 useBlueprintViewer.ts 作为 Vue 组合式封装，原有组件仅保留容器与事件映射。移除对 UMD 脚本的依赖，改用 ESM 构建，优化主题隔离逻辑与增量预览状态管理，提升代码可维护性。"
     },
     {
       "sha": "30759d5c0ac4df42dfc887014cc4ccc18695c0ea",
@@ -1960,10 +1492,7 @@
       "authorEmail": "18214780622@163.com",
       "subject": "refactor(blueprint): 重构生成工作流与共享算法，优化候选可视化",
       "parentCount": 1,
-      "body": "- 使用 YAML 组织普通、超密度及地理子模式的参数和工作链\n- 拆分输入、装配、几何、校验与结果步骤，增加工作流跟踪\n- 抽离公共布局和接线逻辑，优化候选去重、空间索引与缓存\n- 修复球面窗口约束、快照重复计量及取消时的状态交接\n- 优化分拣器计算和普通模式分流器接头，减少无效寻路\n- 实时预览固定为 3×3 九槽，保留建筑与淘汰动画，移除最佳/获选标签",
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "body": "- 使用 YAML 组织普通、超密度及地理子模式的参数和工作链\n- 拆分输入、装配、几何、校验与结果步骤，增加工作流跟踪\n- 抽离公共布局和接线逻辑，优化候选去重、空间索引与缓存\n- 修复球面窗口约束、快照重复计量及取消时的状态交接\n- 优化分拣器计算和普通模式分流器接头，减少无效寻路\n- 实时预览固定为 3×3 九槽，保留建筑与淘汰动画，移除最佳/获选标签"
     },
     {
       "sha": "52f5f09ffe49ff16104364d26904851444907808",
@@ -1972,10 +1501,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat(blueprint): 优化大规模工厂球面候选、路由与形状验收",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "0531770a905dcaa48713453b59a8eb565273165f",
@@ -1984,10 +1510,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat(blueprint): 新增量化分析与星际塔翘曲器补给",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "ac889f0794054ef9f2e550734abdb8691018eee4",
@@ -1996,10 +1519,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "合并立体蓝图增量预览，复用压缩模型并按需加载预览资源",
-      "parentCount": 2,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 2
     },
     {
       "sha": "b80957c3c0888f5834c3ae8747491c878b35d754",
@@ -2008,10 +1528,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "feat(factory): 支持全局选择加速与额外产出增产剂并优化分析面板加载",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "72aeb2443c9ed5eafff856efb355c19c65dee1b1",
@@ -2020,10 +1537,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "清理开发文件",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     },
     {
       "sha": "59a5bfa9c014ede4d89baafd324ed8b0ccb36638",
@@ -2032,10 +1546,7 @@
       "authorName": "DarkSKL",
       "authorEmail": "18214780622@163.com",
       "subject": "优化markdown渲染",
-      "parentCount": 1,
-      "authorLogin": "DarkSKL",
-      "authorAvatar": "https://foruda.gitee.com/avatar/1720186073234200707/13790593_darkskl_1720186073.png",
-      "authorUrl": "https://gitee.com/DarkSKL"
+      "parentCount": 1
     }
   ],
   "tags": [
@@ -2145,7 +1656,7 @@
       "focusModules": [
         "蓝图引擎",
         "模组管理",
-        "本地资源库"
+        "应用更新"
       ]
     },
     {
@@ -2167,7 +1678,6 @@
       "aliases": [
         "1700278198@qq.com",
         "sharedvalues@foxmail.com",
-        "zhonf",
         "志同道合"
       ],
       "focusModules": [

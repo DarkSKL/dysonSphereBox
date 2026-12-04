@@ -27,7 +27,7 @@ func (b *builder) makeMachineDirectStore(count int, center machineDirectPose, st
 
 // checkPackedMachineDirectStore 职责：对已固定的机器和唯一交付箱运行一次完整静态碰撞规则；使用：端口递归前。
 // 边界：试排仅追加带和臂，不能移动机器或箱位。多交付口保留逐次验证，实际带占用和臂盒仍逐次检查。
-func (b *builder) checkPackedMachineDirectStore(ctx context.Context, req Request, facts machineDirectFacts, packing machineDirectPacking, terminals []machineDirectTerminal, poles int) (bool, error) {
+func (b *builder) checkPackedMachineDirectStore(ctx context.Context, req Request, facts machineDirectFacts, packing machineDirectPacking) (bool, error) {
 	count := 0
 	for _, route := range b.transportRoutes {
 		if route.to == nil {
@@ -45,7 +45,7 @@ func (b *builder) checkPackedMachineDirectStore(ctx context.Context, req Request
 	defer func() { b.all, b.owner = b.all[:begin], owner }()
 	x, y, yaw := packing.collection[0], packing.collection[1], packing.collection[2]
 	b.makeMachineDirectStore(len(facts.rows), machineDirectPose{x: x, y: y, yaw: yaw, placed: true}, facts.storage, packing, true)
-	if err := b.rejectMachineDirectPartial(ctx, req, machineDirectPendingEntityLower(terminals)+poles); err != nil {
+	if err := b.rejectMachineDirectPartial(ctx, req); err != nil {
 		return false, err
 	}
 	records, _, _, err := b.records()

@@ -263,9 +263,10 @@ func FlowEdgeExactRate(edge FlowEdge) (*big.Rat, error) {
 	return r, nil
 }
 
-// EqualFlowEdge 职责：按语义和精确流量比较两条规范流边是否等价（替代含指针结构体的 == 比较）；使用：蓝图证明器在 JSON 往返或深拷贝后核对边身份；边界：按 ID、物品、端点、类型与精确分数比较。
+// EqualFlowEdge 职责：比较规范物料边的语义和精确流量；使用：蓝图终检在快照往返后核对份额；边界：同物品、同端点的边仍须匹配消费等级及顺位。
 func EqualFlowEdge(a, b FlowEdge) bool {
-	if a.ID != b.ID || a.ItemID != b.ItemID || a.SourceNodeID != b.SourceNodeID || a.TargetNodeID != b.TargetNodeID || a.FlowKind != b.FlowKind {
+	if a.ID != b.ID || a.ItemID != b.ItemID || a.SourceNodeID != b.SourceNodeID || a.TargetNodeID != b.TargetNodeID ||
+		a.FlowKind != b.FlowKind || a.ConsumptionTier != b.ConsumptionTier || a.ConsumptionOrder != b.ConsumptionOrder {
 		return false
 	}
 	ra, errA := parseExactNumberInput(a.Exact, a.RatePerMinute)

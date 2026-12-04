@@ -48,6 +48,10 @@ func ValidateStationSearchOptions(options StationSearchOptions) error {
 
 // StationCandidateSpec 职责：保存一个塔候选实际消费的全部策略值；使用：跨步骤只读交接；边界：无建筑指针、回调或工作流身份，不携带旧编号。
 type StationCandidateSpec struct {
+	// ProductionPacking 职责：选择黑盒内部接头和机排策略；使用：与同族塔布局比较；边界：塔数、供需槽和容量仍须按原规则验收。
+	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
+	// CascadeModel 指定塔黑盒内多级净产出通道的真实分流模型；使用：同组评分；边界：零值保留原规格。
+	CascadeModel int16 `json:"cascadeModel,omitempty"`
 	// WholeRowSupply 优先试装满载生产行按下游机排分货、同时排出副产物的塔口布局。
 	WholeRowSupply bool `json:"wholeRowSupply,omitempty"`
 	// CoproductOverflow 将已过全部取料臂的同源余料接回联产消费工序的上游。
@@ -608,6 +612,12 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			}
 		}
 	}
+	result = cascadeCandidates(input.graph, result, func(spec *StationCandidateSpec) *int16 {
+		if spec.Kind != "blackbox" {
+			return nil
+		}
+		return &spec.CascadeModel
+	})
 	if len(result) == 0 {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "所选塔布局族在当前纬圈、附件和物料约束下没有可用规格"}
 	}
@@ -615,7 +625,8 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 	if err != nil {
 		return nil, err
 	}
-	return prioritizeStationHubs(ordered), nil
+	ordered = prioritizeStationHubs(ordered)
+	return ordered, nil
 }
 
 // denseNarrowStationGroundRows 职责：为大型窄纬塔场选择地面机排。
@@ -912,6 +923,11 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		}
 		ctx = context.WithValue(ctx, hubRerouteKey{}, true)
 	}
+	ctx, err = cascadeCandidateContext(ctx, input.graph, spec.CascadeModel)
+	if err != nil {
+		return nil, err
+	}
+	ctx = spec.ProductionPacking.apply(ctx)
 	ctx = spec.algorithmContext(ctx, input.request)
 	if spec.BackfillOuterRow {
 		if spec.Kind != "blackbox" || spec.Density != densityDense || !spec.MaterialOrder || spec.LatitudeSpan <= 0 || input.geometry.Strategy != "native-window" {
@@ -1229,23 +1245,14 @@ func (b *builder) assembleStationField(ctx context.Context, input *PreparedInput
 	return nil
 }
 
-// BetterStationCandidate 职责：在达标布局中先节省塔，超密度再比较长斜带数，随后比较包络；使用：两种塔的终检归约；边界：同分保留原序。
+// BetterStationCandidate 职责：在达标布局中先节省塔，再减小全区包络；使用：两种塔的终检归约；边界：长斜带数仅在同面积时裁决。
 func BetterStationCandidate(aSpec StationCandidateSpec, aTowers int, a LayoutMetrics, bSpec StationCandidateSpec, bTowers int, b LayoutMetrics) bool {
 	return betterLayoutCandidate(a, aTowers, b, bTowers, true)
 }
 
-// BetterStationRefinement 职责：比较同塔数就近接驳的精修结果；使用：引擎归约可选精修；边界：面积不增，优先消除长斜带，斜段数相同时要求带长下降。
+// BetterStationRefinement 职责：比较同塔数就近接驳的精修结果；使用：引擎归约可选精修；边界：沿用完整终检后共同排序，塔数不同不替换基线。
 func BetterStationRefinement(candidateTowers int, candidate LayoutMetrics, baseTowers int, base LayoutMetrics) bool {
-	if candidateTowers != baseTowers || candidate.EnvelopeArea > base.EnvelopeArea+1e-6 ||
-		candidate.stationDiagonalRuns > base.stationDiagonalRuns ||
-		candidate.stationDiagonalRuns == base.stationDiagonalRuns && candidate.TotalBeltLengthMeters >= base.TotalBeltLengthMeters-1e-6 {
-		return false
-	}
-	if candidate.EnvelopeAspectRatio == 0 && base.EnvelopeAspectRatio == 0 {
-		candidate.EnvelopeAspectRatio, base.EnvelopeAspectRatio = 1, 1
-		return validLayoutCandidateCost(candidate, candidateTowers) && validLayoutCandidateCost(base, baseTowers)
-	}
-	return betterLayoutCandidate(candidate, candidateTowers, base, baseTowers, true)
+	return candidateTowers == baseTowers && betterLayoutCandidate(candidate, candidateTowers, base, baseTowers, true)
 }
 
 // StationCandidateTowerCount 职责：直接读取不可变定稿中的真实塔数；使用：最终验证后的评分；边界：不返回内部记录，不把零值快照当作可行结果。

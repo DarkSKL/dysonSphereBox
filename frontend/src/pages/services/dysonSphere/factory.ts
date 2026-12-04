@@ -1,4 +1,4 @@
-import {Decode, DecodeWorkspaceCode, DescribeDataset, Encode, EncodeWorkspaceCode, ExportBlueprint, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
+import {Decode, DecodeWorkspaceCode, DescribeDataset, Encode, EncodeWorkspaceCode, ExportBlueprint, ExportReportPNG, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
 import {blueprint, build, factorycontract, quant} from '../../../../wailsjs/go/models'
 import type {FactoryGenerationProgress} from '../../../types/factory-progress'
 import {observeFactoryGeneration} from './factory-progress'
@@ -86,6 +86,43 @@ export const WORKSPACE_CODE_PREFIX = 'DSBPLAN:'
 export const isWorkspacePlanCode = (text: string): boolean => text.replace(/^\uFEFF/, '').trimStart().startsWith(WORKSPACE_CODE_PREFIX)
 export const exportFactoryBlueprint = async (name: string, code: string): Promise<string> => { ready(); return ExportBlueprint(name, code) }
 export const exportFactoryWorkspace = async (request: factorycontract.WorkspaceRequest): Promise<string> => { ready(); return ExportWorkspace(request) }
+
+// =============== 蓝图工程报告 PNG 导出 ===============
+// 说明：桌面端优先通过 Go 原生保存对话框原子落盘；纯浏览器开发模式自动回退为标准文件下载，避免阻断界面调试。
+const blobToDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('无法读取工程报告图片数据'))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('读取工程报告图片失败'))
+    reader.readAsDataURL(blob)
+  })
+
+const sanitizePngFileName = (name: string): string => {
+  const base = name.trim().replace(/[<>:"/\\|?*]/g, '_').replace(/\.png$/i, '').slice(0, 96).replace(/[\s.]+$/, '')
+  return `${base || '蓝图工程报告'}.png`
+}
+
+export const exportFactoryReportPNG = async (name: string, blob: Blob): Promise<string> => {
+  const bridge = window as Window & {go?: {factory?: {Service?: {ExportReportPNG?: unknown}}}}
+  if (typeof bridge.go?.factory?.Service?.ExportReportPNG === 'function') {
+    const dataUrl = await blobToDataUrl(blob)
+    return ExportReportPNG(name, dataUrl)
+  }
+  const fileName = sanitizePngFileName(name)
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  try {
+    link.click()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  return fileName
+}
 export const encodeFactoryWorkspaceCode = async (request: factorycontract.WorkspaceCodeEncodeRequest): Promise<factorycontract.WorkspaceCodeEncodeResult> => {
   ready()
   return unwrap(await EncodeWorkspaceCode(request))

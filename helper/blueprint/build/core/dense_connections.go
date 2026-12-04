@@ -18,6 +18,9 @@ func (b *builder) canConnectOutputBelt() bool {
 
 // validateDirectOutput 职责：逐段核对无中转臂的出货链；使用：直连和空间布局的物流终检；边界：按实际机器槽、独立物料轨及去向证明。
 func (b *builder) validateDirectOutput(route *transportRoute) error {
+	if route.cascade != nil {
+		return b.validateCascadeDirectOutput(route)
+	}
 	if route.from != nil && route.from.terminalShare != nil {
 		return b.checkTerminalShareRoute(route, nil)
 	}

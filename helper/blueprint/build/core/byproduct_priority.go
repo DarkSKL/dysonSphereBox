@@ -28,9 +28,10 @@ type byproductPriorityInput struct {
 	feed *transportRoute
 }
 
-// coupledProductionSource 职责：识别受其他产物牵制的联产源；使用：优先入口分配；边界：所有多产物来源同等优先，不按配方名称猜测。
+// coupledProductionSource 职责：识别进入消费优先侧的厂内来源；使用：优先入口分配。
+// 边界：有级联时同物品的厂内净出货已汇成同一股，其余路线保留原有联产判定。
 func coupledProductionSource(route *transportRoute) bool {
-	return route.from != nil && len(route.from.recipe.Results) > 1
+	return route.from != nil && (route.edge.ConsumptionTier > 0 || len(route.from.recipe.Results) > 1)
 }
 
 // needsByproductPriority 职责：识别规范图中同消费者的联产与补充来源；使用：排除无法证明输入优先的旧塔场候选；边界：读取重建图而非请求自带边。

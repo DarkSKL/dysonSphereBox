@@ -131,6 +131,8 @@ type SearchCandidateDiagnostic struct {
 
 // LayoutMetrics 职责：记录候选预算内可复现的空间和路线指标；使用：紧凑度回归；边界：有界启发式不等于数学全局最优。
 type LayoutMetrics struct {
+	// productionGap 职责：保存最终蓝图生产空框和分布；使用：同任务归约；边界：内部值，不写入 JSON。
+	productionGap productionGapMetrics
 	// stationDiagonalRuns 记录超密度塔布局中跨排长斜带的实际段数，短端口接驳不计。
 	stationDiagonalRuns int
 	// entityCount 只来自当前候选的最终建筑记录，供占地及实体总成本排序。

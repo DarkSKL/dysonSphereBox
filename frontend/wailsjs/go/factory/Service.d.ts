@@ -21,6 +21,8 @@ export function EncodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeEncodeRequ
 
 export function ExportBlueprint(arg1:string,arg2:string):Promise<string>;
 
+export function ExportReportPNG(arg1:string,arg2:string):Promise<string>;
+
 export function ExportWorkspace(arg1:factorycontract.WorkspaceRequest):Promise<string>;
 
 export function Generate(arg1:build.Request):Promise<factorycontract.GenerateResponse>;

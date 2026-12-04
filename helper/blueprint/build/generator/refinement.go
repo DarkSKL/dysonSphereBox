@@ -101,7 +101,7 @@ func (t *toolset) SelectValidated(ctx context.Context, s *workflow.StepContext, 
 	return workflow.Stage(s, t.keys.selected, selectedFactory{verified})
 }
 
-// refinementComparison 职责：仅接受同塔数、面积不增且实际线长下降的精修；使用：引擎只读比较；边界：二者必须已验证，平局保留基线。
+// refinementComparison 职责：按共同占地顺序接受同塔数精修；使用：引擎只读比较；边界：二者必须已验证，平局保留基线。
 func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, error) {
 	first, err := workflow.SnapshotRead(a, r.keys.verified, "")
 	if err != nil {
@@ -127,6 +127,9 @@ func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, erro
 
 // observationVerified 职责：为观察器选择当前阶段已验证的完整产物；使用：内外层候选事件；边界：只读快照查询，最终封装优先于过渡产物。
 func (r *runtime) observationVerified(snapshot *workflow.FrozenSnapshot) (core.VerifiedSnapshot, error) {
+	if approved, err := workflow.SnapshotRead(snapshot, r.keys.approved, ""); err == nil {
+		return approved.Verified, nil
+	}
 	if selected, err := workflow.SnapshotRead(snapshot, r.keys.selected, ""); err == nil {
 		return selected.Verified, nil
 	}

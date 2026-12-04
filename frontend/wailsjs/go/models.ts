@@ -8575,6 +8575,8 @@ export namespace quant {
 	    ratePerMinute: number;
 	    exact?: ExactNumber;
 	    flowKind: string;
+	    consumptionTier?: number;
+	    consumptionOrder?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new FlowEdge(source);
@@ -8589,6 +8591,8 @@ export namespace quant {
 	        this.ratePerMinute = source["ratePerMinute"];
 	        this.exact = this.convertValues(source["exact"], ExactNumber);
 	        this.flowKind = source["flowKind"];
+	        this.consumptionTier = source["consumptionTier"];
+	        this.consumptionOrder = source["consumptionOrder"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -9146,6 +9150,7 @@ export namespace quant {
 	    fixedSupplies?: FixedSupply[];
 	    pinnedRecipes?: PinnedRecipe[];
 	    extensions?: RecipeExtension[];
+	    deliverItemIds?: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Request(source);
@@ -9160,6 +9165,7 @@ export namespace quant {
 	        this.fixedSupplies = this.convertValues(source["fixedSupplies"], FixedSupply);
 	        this.pinnedRecipes = this.convertValues(source["pinnedRecipes"], PinnedRecipe);
 	        this.extensions = this.convertValues(source["extensions"], RecipeExtension);
+	        this.deliverItemIds = source["deliverItemIds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -9184,6 +9190,7 @@ export namespace quant {
 	    statistics?: statistics.Report;
 	    targets: Target[];
 	    derivedTargetItemIds: number[];
+	    deliverItemIds?: number[];
 	    derivedTargets: DerivedTarget[];
 	    dataset: string;
 	    dataVersion: string;
@@ -9213,6 +9220,7 @@ export namespace quant {
 	        this.statistics = this.convertValues(source["statistics"], statistics.Report);
 	        this.targets = this.convertValues(source["targets"], Target);
 	        this.derivedTargetItemIds = source["derivedTargetItemIds"];
+	        this.deliverItemIds = source["deliverItemIds"];
 	        this.derivedTargets = this.convertValues(source["derivedTargets"], DerivedTarget);
 	        this.dataset = source["dataset"];
 	        this.dataVersion = source["dataVersion"];

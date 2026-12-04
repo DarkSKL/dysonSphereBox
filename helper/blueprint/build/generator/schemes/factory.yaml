@@ -75,9 +75,72 @@ flow:
             index: {$input: index}
         - id: choose-surface
           call: common/surface
-  - id: validate-selected-regions
-    call: common/selected-regions
+        - id: validate-selected-regions
+          call: common/selected-regions
+      fallback:
+        - id: packing-only
+          tool: production-packing.begin-fallback@1
+        - id: packing-fallback-attempts
+          candidates:
+            # 原有运输、选区及回退全部失败后才使用这段独立优化时限。
+            selection: first
+            parallel: 1
+            timeoutMs: 18000
+            reserveMs: 1500
+            timeoutFailure: optimization-deadline
+            advanceOn: [GEN_E_INSERTER_CAPACITY, GEN_E_BELT_CAPACITY, GEN_E_PORT_CAPACITY, GEN_E_OVERFLOW]
+            items: {$state: transport.candidates}
+            inputs:
+              index: {type: integer, required: true}
+            flow:
+              - id: prepare-transport
+                call: input/prepare-transport
+                with: {index: {$input: index}}
+              - id: choose-surface
+                call: common/surface
+              - id: validate-selected-regions
+                call: common/selected-regions
+  - id: prepare-production-packing
+    tool: production-packing.prepare@1
+  - id: available-production-packing
+    switch:
+      value: {$state: production-packing.available}
+      cases:
+        "true":
+          - id: improve-production-packing
+            call: improve-production-packing
+      otherwise: []
   - id: encode-winner
     tool: blueprint.encode@1
   - id: compose-result
     call: result/compose
+subflows:
+  improve-production-packing:
+    flow:
+      - id: complete-packing-candidates
+        candidates:
+          # 已完成区域验收的基线参与比较，失败或用尽局部时限时继续使用它。
+          comparator: layout
+          includeCurrent: true
+          parallel: 3
+          timeoutMs: 12000
+          reserveMs: 1500
+          items: {$state: production-packing.candidates}
+          inputs:
+            specification: {type: object, required: true}
+            maximumEnvelopeArea: {type: number, required: true}
+          flow:
+            - id: solve
+              tool: production-packing.assemble@1
+              with: {specification: {$input: specification}}
+            - id: finalize
+              call: geometry/finalize
+            - id: validate
+              call: rules/validate
+            - id: check-shape
+              tool: factory.check-candidate-shape@1
+              with: {maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
+            - id: select-final
+              tool: factory.select@1
+            - id: validate-selected-regions
+              call: common/selected-regions

@@ -73,6 +73,17 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 		return nil
 	}
 	if req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
+		if req.Mode == 1 && b.cascadeTransport != nil && b.setting.EnableFlowMonitor {
+			// 级联使用全局供电，先固定监测器，再统一为全部真实设施选塔。
+			originalPower := b.setting.NeedPower
+			disabled := false
+			b.setting.NeedPower = &disabled
+			err := b.completeBoundaryFlowMonitors(ctx, req.Mode)
+			b.setting.NeedPower = originalPower
+			if err != nil {
+				return err
+			}
+		}
 		return b.completeConnectedPower(ctx)
 	}
 	if edge, _ := ctx.Value(stationEdgePowerKey{}).(bool); edge {
@@ -92,6 +103,16 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 // prepareConnectedRows 职责：装配统一机器行和逐物品过滤端口但不决定全局运输拓扑；使用：直连带与可扩展混带环路共用局部几何；边界：调用方必须继续完成全图路由与最终规则，不能直接编码半成品。
 func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool) error {
 	b.generationCtx = ctx
+	if hasCascadeOutputs(b.flowGraph) {
+		b.denseSpatial, b.connectedGlobalPower = true, true
+		b.denseStreetCandidate = false
+		b.denseProducerSplits = nil
+		policy := *b.policy
+		policy.branchChains = false
+		policy.neighborPacking = false
+		policy.logistics.reportSharedPath = true
+		b.policy = &policy
+	}
 	if b.setting.EnableIntermediateBuffer {
 		b.denseSpatial, b.connectedGlobalPower = true, true
 	}
@@ -124,11 +145,15 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			return err
 		}
 	}
-	pairUnits, pairedRows, err := b.assembleRefineryPairs(ctx, cofedRows)
-	if err != nil {
-		return err
+	var pairedRows map[*transportRow]bool
+	if b.cascadeTransport == nil {
+		var pairUnits []denseSpatialUnit
+		pairUnits, pairedRows, err = b.assembleRefineryPairs(ctx, cofedRows)
+		if err != nil {
+			return err
+		}
+		denseUnits = append(denseUnits, pairUnits...)
 	}
-	denseUnits = append(denseUnits, pairUnits...)
 	var foundationCells map[*transportRow]int
 	var foundationCoreFlip map[*transportRow]bool
 	if active, _ := foundationTracks(ctx); active {
@@ -342,12 +367,16 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 	if err != nil {
 		return err
 	}
+	denseUnits, err = b.prepareCascadeTransport(ctx, denseUnits)
+	if err != nil {
+		return err
+	}
 	if b.directBoundaryUnits != nil {
 		if !b.denseSpatial {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "黑盒边界设施必须参与全场密铺占位"}
 		}
 		for _, route := range b.transportRoutes {
-			if route.to != nil && !route.localCofeed && len(route.directArms) == 0 {
+			if route.to != nil && route.cascade == nil && !route.localCofeed && len(route.directArms) == 0 {
 				route.end = route.to.inputEndpoint(route.edge.ItemID, route.inputRole)
 				if route.priorityInput != nil {
 					route.end = route.priorityInput
@@ -506,7 +535,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 	b.surfaceBlocks = nil
 	b.zones = planZones(req.Plan)
 	for _, route := range b.transportRoutes {
-		if route.to != nil && !route.localCofeed && len(route.directArms) == 0 {
+		if route.to != nil && route.cascade == nil && !route.localCofeed && len(route.directArms) == 0 {
 			if b.policy != nil && b.policy.connectedRows.keepAssignedRouteEnd && route.end != nil {
 				continue
 			}
@@ -630,7 +659,9 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			cursor = trunk.a.x - 1
 		}
 		// 独立产物轨只有一个去向时，原带末端即可出货。机器上的分拣器已经完成取放及多产物过滤。
-		if b.canConnectOutputBelt() && (!recycled || b.policy != nil && b.policy.density == densityDense) && len(group.routes) == 1 && productionSprayItem(row.info) != group.routes[0].edge.ItemID {
+		directOutput := !recycled || group.routes[0].edge.FlowKind == cascadeSegmentKind ||
+			b.policy != nil && b.policy.density == densityDense || b.canCompactRecycleDirectOutput(row, group.routes[0].edge.ItemID)
+		if len(group.routes) == 1 && directOutput && b.canConnectOutputBelt() && productionSprayItem(row.info) != group.routes[0].edge.ItemID {
 			route := group.routes[0]
 			route.start, route.path = trunk, []*placed{trunk}
 			route.sharedPath = append([]*placed(nil), group.belts[1:]...)

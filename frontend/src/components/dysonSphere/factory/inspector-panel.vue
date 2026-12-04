@@ -43,7 +43,26 @@ const facilityTitle = (facility: FacilityToggle): string => facilityDisabled(fac
   ? `${facility.label}（仅星际物流塔模式可用）`
   : `${facility.label}：${props.w.layout[facility.key] ? '已开启' : '已关闭'}${facility.hint ? `。${facility.hint}` : ''}`
 const merges = [{label: '纵向单列', value: 1, icon: ''}, {label: '按宽度换列', value: 2, icon: ''}]
-const stationCargoLayers = [1, 2, 3, 4].map(value => ({value, label: value === 1 ? '1 层（未升级）' : `${value} 层（科技 ${value - 1} 级）`}))
+// =============== 存档物流站输出层数（点击循环计数） ===============
+// 说明：仅行星内/星际物流塔模式生效；默认 1 层（未升级、无角标），每次点击依次切至 2 → 3 → 4 层，满 4 层后再点归零恢复 1 层未升级。
+const stationPilerDisabled = computed(() => props.w.mode !== 3 && props.w.mode !== 4)
+const stationPilerLevel = computed(() => {
+  const raw = Math.trunc(props.w.layout.stationInputPilerLevel || 1)
+  return raw >= 2 && raw <= 4 ? raw : 1
+})
+const stationPilerActive = computed(() => !stationPilerDisabled.value && stationPilerLevel.value > 1)
+const cycleStationPilerLevel = (): void => {
+  if (stationPilerDisabled.value) return
+  const current = stationPilerLevel.value
+  props.w.layout.stationInputPilerLevel = current <= 1 ? 2 : current >= 4 ? 1 : current + 1
+}
+const stationPilerTitle = computed(() => {
+  if (stationPilerDisabled.value) return '存档物流站输出层数（仅行星内/星际物流塔模式可用）'
+  const level = stationPilerLevel.value
+  if (level <= 1) return '存档物流站输出层数：1 层（未升级）。点击切换为 2 层（科技 1 级）'
+  if (level < 4) return `存档物流站输出层数：${level} 层（科技 ${level - 1} 级）。点击切换为 ${level + 1} 层`
+  return '存档物流站输出层数：4 层（科技 3 级 · 已满）。再次点击归零恢复 1 层（未升级）'
+})
 const densityOptions: {label: string; value: 'standard' | 'dense'; code: string}[] = [{label: '普通', value: 'standard', code: 'STD'}, {label: '超密度', value: 'dense', code: 'DENSE'}]
 // 超密度经纬位置由球体选择器呈现；纬带几何来自后端选项，未提供选项时值为空以显示占位提示。
 const latitudeZone = computed({
@@ -245,10 +264,10 @@ const importedRows = computed(() => {
           <div v-for="target in w.targets" :key="target.key" class="target-card ds-bracket">
             <ItemIcon :name="target.itemId ? w.itemName(target.itemId) : ''" :size="26" />
             <div class="target-main">
-              <IconSelect v-model:value="target.itemId" filterable :options="w.targetOptionsFor(target.itemId)" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" />
+              <IconSelect :value="target.itemId" filterable :options="w.targetOptionsFor(target.itemId)" :icon-size="0" placeholder="选择物品" class="target-item" aria-label="目标物品" @update:value="v => w.setTargetItem(target.key, v === null ? null : Number(v))" />
               <n-input-number v-model:value="target.ratePerMinute" size="tiny" :min="0.000001" :max="1000000000" :show-button="false" class="target-rate" aria-label="期望目标产量" @update:value="target.rateExact = undefined"><template #suffix>/min</template></n-input-number>
             </div>
-            <button type="button" class="icon-button" :disabled="!w.canRemoveTarget" aria-label="移除目标" @click="w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>
+            <button type="button" class="icon-button" :disabled="!w.canRemoveTarget" aria-label="移除目标" @click="target.itemId ? w.removeTarget(target.itemId) : w.targets.splice(w.targets.indexOf(target), 1)"><X :size="13" /></button>
           </div>
           <button type="button" class="target-add" :disabled="w.targets.length >= 100" @click="w.addTarget">＋ 添加目标</button>
         </div>
@@ -282,7 +301,7 @@ const importedRows = computed(() => {
           <div class="chip-list">
             <span v-for="pin in w.pinnedRecipes" :key="pin.key" class="supply-chip">
               <ItemIcon :name="w.itemName(pin.mainItemId)" :size="16" />
-              <span>{{ w.recipeNameById(pin.recipeId) || w.itemName(pin.mainItemId) }} · {{ pin.machineCount ?? '定速' }}台</span>
+              <span>{{ w.recipeNameById(pin.recipeId) || w.itemName(pin.mainItemId) }} · {{ pin.machineCount ? `${pin.machineCount}台` : `定速 ${pin.rateExact ?? pin.ratePerMinute}/min` }}</span>
               <button type="button" class="chip-remove" aria-label="取消产线锁定" @click="w.unpinRecipe(pin.recipeId)"><X :size="11" /></button>
             </span>
           </div>
@@ -347,16 +366,26 @@ const importedRows = computed(() => {
           </div>
         </div>
         <!-- ~ 生成选项 -->
-        <!-- * 说明：图标开关控制附加设施与星际塔补货。 -->
-        <!-- * 交互：点击切换启用并触发已有的蓝图重新生成；启用时边框高亮，关闭时边框灰暗；悬停查看当前状态，中转缓存附带缓存说明。 -->
-        <!-- * 依赖：facilityToggles 读写布局选项；工作区模式决定开关是否可用。 -->
-        <!-- * 边界：附加设施与补货仅影响生成蓝图。 -->
+        <!-- * 说明：图标按钮控制附加设施、星际塔补货及物流站集装输出层数。 -->
+        <!-- * 交互：前四项点击开关切换；第五项集装图标点击循环计数（未升级 → 2 → 3 → 4 → 归零恢复未升级）并显示角标。 -->
+        <!-- * 依赖：facilityToggles 与 stationInputPilerLevel 读写布局选项；工作区模式决定星际补货与物流站集装是否可用。 -->
+        <!-- * 边界：附加设施、补货与集装层数仅影响生成蓝图。 -->
         <h3>生成选项</h3>
-        <label v-if="w.mode === 3 || w.mode === 4" class="field">存档物流站输出层数
-          <n-select v-model:value="w.layout.stationInputPilerLevel" size="small" :options="stationCargoLayers" aria-label="存档物流站输出层数" />
-        </label>
         <div class="tile-group toggle-group" role="group" aria-label="生成选项">
           <button v-for="facility in facilityToggles" :key="facility.key" type="button" class="tile" :class="{'is-active': !facilityDisabled(facility) && w.layout[facility.key]}" :disabled="facilityDisabled(facility)" :aria-pressed="!facilityDisabled(facility) && w.layout[facility.key]" :title="facilityTitle(facility)" :aria-label="facility.label" @click="w.layout[facility.key] = !w.layout[facility.key]"><ItemIcon :name="facility.icon" :size="22" /></button>
+          <button
+            type="button"
+            class="tile counter-tile"
+            :class="{'is-active': stationPilerActive}"
+            :disabled="stationPilerDisabled"
+            :aria-pressed="stationPilerActive"
+            :title="stationPilerTitle"
+            :aria-label="`存档物流站输出层数，当前 ${stationPilerLevel} 层`"
+            @click="cycleStationPilerLevel"
+          >
+            <ItemIcon name="自动集装机" :size="22" />
+            <span v-if="stationPilerActive" class="tile-badge type-display" aria-hidden="true">{{ stationPilerLevel }}</span>
+          </button>
         </div>
         <template v-if="w.density === 'dense'">
           <!-- 经纬位置来自后端能力目录；旧后端不提供伪造选项。 -->
@@ -415,6 +444,8 @@ h3 { display: flex; align-items: center; gap: 5px; margin: 8px 0 0; color: var(-
 .tile { display: flex; width: 32px; height: 32px; align-items: center; justify-content: center; border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 0; background: var(--ds-hover-bg); cursor: pointer; transition: border-color 150ms, background 150ms; }
 .tile:hover:not(:disabled) { border-color: var(--ds-text-muted); }
 .tile:disabled { cursor: not-allowed; opacity: .4; }
+.counter-tile { position: relative; }
+.tile-badge { position: absolute; right: -1px; bottom: -1px; display: inline-flex; min-width: 14px; height: 14px; align-items: center; justify-content: center; border: 1px solid var(--ds-bg-panel); border-radius: 2px; padding: 0 2px; background: var(--ds-brand); color: var(--ds-brand-contrast-text); font-size: 9.5px; font-weight: 700; line-height: 1; pointer-events: none; }
 .spray-presets { display: grid; gap: 4px; }
 .spray-presets .tile-group { flex: none; flex-wrap: nowrap; }
 .spray-tile { position: relative; }

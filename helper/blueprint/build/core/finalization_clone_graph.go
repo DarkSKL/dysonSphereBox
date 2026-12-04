@@ -272,6 +272,7 @@ func (c *finalizationCloner) quantFlowEdge(v quant.FlowEdge) quant.FlowEdge {
 // buildTransportRoute 职责：复制transportRoute的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildTransportRoute(v transportRoute) transportRoute {
 	out := v
+	out.cascade = copyFinalizationPointer(c, v.cascade, c.buildCascadeTransportBinding)
 	for i, arm := range v.machineEnds {
 		out.machineEnds[i] = copyFinalizationPointer(c, arm, c.buildPlaced)
 	}
@@ -303,14 +304,29 @@ func (c *finalizationCloner) buildTransportRoute(v transportRoute) transportRout
 	return out
 }
 
+// buildCascadeTransportBinding 职责：冻结级联份额的实际分段。使用：候选快照和独立核验。边界：保留同图的实体及路线身份。
+func (c *finalizationCloner) buildCascadeTransportBinding(v cascadeTransportBinding) cascadeTransportBinding {
+	return cascadeTransportBinding{
+		source: copyFinalizationPointer(c, v.source, c.buildTransportRoute),
+		upstream: copyFinalizationSlice(c, v.upstream, func(route *transportRoute) *transportRoute {
+			return copyFinalizationPointer(c, route, c.buildTransportRoute)
+		}),
+		target: copyFinalizationPointer(c, v.target, c.buildTransportRoute),
+		head:   copyFinalizationPointer(c, v.head, c.buildPlaced),
+	}
+}
+
 // buildMode1DeliveryGroup 职责：复制mode1DeliveryGroup的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildMode1DeliveryGroup(v mode1DeliveryGroup) mode1DeliveryGroup {
 	out := v
 	out.members = copyFinalizationSlice(c, v.members, func(v *transportRoute) *transportRoute {
 		return copyFinalizationPointer(c, v, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
 	})
-	out.sources = copyFinalizationMap(c, v.sources, func(v *transportRow) *transportRow {
-		return copyFinalizationPointer(c, v, func(v transportRow) transportRow { return c.buildTransportRow(v) })
+	out.sources = copyFinalizationMap(c, v.sources, func(v mode1DeliverySource) mode1DeliverySource {
+		return mode1DeliverySource{
+			row:     copyFinalizationPointer(c, v.row, c.buildTransportRow),
+			channel: copyFinalizationPointer(c, v.channel, c.buildPlaced),
+		}
 	}, c.cloneRate)
 	out.head = copyFinalizationPointer(c, v.head, func(v placed) placed { return c.buildPlaced(v) })
 	out.end = copyFinalizationPointer(c, v.end, func(v placed) placed { return c.buildPlaced(v) })
@@ -1668,6 +1684,7 @@ func (c *finalizationCloner) quantByproductBalance(v quant.ByproductBalance) qua
 // quantResult 职责：复制Result的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) quantResult(v quant.Result) quant.Result {
 	out := v
+	out.DeliverItemIDs = slices.Clone(v.DeliverItemIDs)
 	out.DerivedTargetItemIDs = slices.Clone(v.DerivedTargetItemIDs)
 	out.DerivedTargets = copyFinalizationSlice(c, v.DerivedTargets, func(t quant.DerivedTarget) quant.DerivedTarget { t.Exact = c.quantExactNumber(t.Exact); return t })
 	out.Statistics = copyFinalizationPointer(c, v.Statistics, func(v statistics.Report) statistics.Report { return c.statisticsReport(v) })

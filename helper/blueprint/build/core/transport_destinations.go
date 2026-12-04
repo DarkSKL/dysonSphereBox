@@ -15,7 +15,7 @@ var transportNeighborOffsets = [...]vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0,
 type transportDestinationQueue struct{ transportPathQueue }
 
 // destinationBefore 按代价估计、长度下界、已行代价和插入顺序进行共同的严格排序。
-func destinationBefore(a,b *transportPathNode) bool {
+func destinationBefore(a, b *transportPathNode) bool {
 	if a.score != b.score {
 		return a.score < b.score
 	}
@@ -28,8 +28,8 @@ func destinationBefore(a,b *transportPathNode) bool {
 	return a.order < b.order
 }
 
-func (q transportDestinationQueue) Less(i,j int) bool {
-	return destinationBefore(q.transportPathQueue[i],q.transportPathQueue[j])
+func (q transportDestinationQueue) Less(i, j int) bool {
+	return destinationBefore(q.transportPathQueue[i], q.transportPathQueue[j])
 }
 
 // transportDestination 职责：把整数接驳点与其真实后缀代价绑定；使用：完整端口及合流路线比较；边界：length只计接驳点之后的节点，reused只允许在目标处复用已有带。
@@ -81,7 +81,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		recordPerformanceSearch(ctx, steps, false)
 	}()
 	inside := func(v vector) bool {
-		return v.x >= env.minimum.x && v.x <= env.maximum.x && v.y >= env.minimum.y && v.y <= env.maximum.y && v.z >= 0 && v.z <= env.routeHeightLimit(v, source, target) && !env.reservedByOther(v, source, target)
+		return v.x >= env.minimum.x && v.x <= env.maximum.x && v.y >= env.minimum.y && v.y <= env.maximum.y && v.z+1e-6 >= env.minimum.z && v.z <= env.routeHeightLimit(v, source, target) && !env.reservedByOther(v, source, target)
 	}
 	if ctx.Err() != nil || !inside(start) {
 		return nil, -1, 0

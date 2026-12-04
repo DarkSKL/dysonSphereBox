@@ -69,6 +69,7 @@ func Solve(parent context.Context, req Request) (Result, error) {
 	}
 	sum := sha256.Sum256(canonicalBytes)
 	out.PlanID = hex.EncodeToString(sum[:16])
+	out.DeliverItemIDs = solved.deliverItemIDs
 
 	// 1. 组装制造产线并累计精确功耗与兼容 Amounts。
 	totalPower := ratZero()

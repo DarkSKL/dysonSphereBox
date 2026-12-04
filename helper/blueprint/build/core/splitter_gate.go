@@ -23,6 +23,8 @@ type splitterGateSpec struct {
 	origin  vector
 	input   int8
 	outputs []int8
+	// priorityOutput 职责：启用首个输出槽的抢占；使用：级联门；边界：独立布尔值允许优先槽号为0。
+	priorityOutput bool
 }
 
 // splitterGateAssembly 职责：保存已注册共同门及完整有向接头；使用：原料/产物树装配；边界：input外向内、outputs内向外，元数据不替代最终实际图核验。
@@ -34,6 +36,8 @@ type splitterGateAssembly struct {
 	outputSlots     []int8
 	model           int16
 	links           map[int8]*splitterGatePortLink
+	// priorityOutput 职责：保留首输出的优先角色；使用：冻结后复核参数；边界：普通门为false且参数必须全零。
+	priorityOutput bool
 }
 
 // splitterGatePortLink 职责：保存一个端口不可裁除的真实节点及流向；使用：共同门最终证明；边界：位置必须从当前gate姿态和只读profile重算。
@@ -188,8 +192,9 @@ func (b *builder) buildSplitterGate(ctx context.Context, spec splitterGateSpec) 
 	begin := len(b.all)
 	gate := b.make(2020, spec.origin.x, spec.origin.y, spec.origin.z)
 	gate.record.ModelIndex, gate.record.Yaw, gate.record.Yaw2 = spec.model, spec.yaw, spec.yaw
-	gate.record.Parameters = make([]int32, 6)
-	module := &splitterGateAssembly{gate: gate, model: spec.model, inputSlot: spec.input, outputSlots: append([]int8{}, spec.outputs...), outputs: map[int8][]*placed{}, links: map[int8]*splitterGatePortLink{}}
+	parameters := splitterGateParameters(spec.priorityOutput, spec.outputs[0])
+	gate.record.Parameters = parameters[:]
+	module := &splitterGateAssembly{gate: gate, model: spec.model, inputSlot: spec.input, outputSlots: append([]int8{}, spec.outputs...), outputs: map[int8][]*placed{}, links: map[int8]*splitterGatePortLink{}, priorityOutput: spec.priorityOutput}
 	gate.splitterGate = module
 	startAdvance, leadSpacing := b.splitterGateSpacing()
 	add := func(slot int8, input bool) []*placed {
@@ -230,13 +235,10 @@ func (b *builder) validateSplitterGateAssembly(module *splitterGateAssembly, ali
 		return fail("真实本体或保护身份改变")
 	}
 	gate := module.gate
-	for _, parameter := range gate.record.Parameters {
-		if parameter != 0 {
-			return fail("无优先/过滤参数改变")
-		}
-	}
 	profile, err := loadSplitterPortProfile(module.model)
-	if err != nil || math.IsNaN(float64(gate.record.Yaw)) || math.IsInf(float64(gate.record.Yaw), 0) || math.Abs(math.Remainder(float64(gate.record.Yaw), 90)) > 1e-5 {
+	position := gate.a.x + gate.a.y + gate.a.z
+	if err != nil || math.IsNaN(position) || math.IsInf(position, 0) ||
+		math.IsNaN(float64(gate.record.Yaw)) || math.IsInf(float64(gate.record.Yaw), 0) || math.Abs(math.Remainder(float64(gate.record.Yaw), 90)) > 1e-5 {
 		return fail("模型或正交姿态未覆盖")
 	}
 	expected := map[int8]bool{module.inputSlot: true}
@@ -248,6 +250,12 @@ func (b *builder) validateSplitterGateAssembly(module *splitterGateAssembly, ali
 			return fail("指定角色重复或越界")
 		}
 		expected[slot] = true
+	}
+	parameters := splitterGateParameters(module.priorityOutput, module.outputSlots[0])
+	for i, parameter := range gate.record.Parameters {
+		if parameter != parameters[i] {
+			return fail("输出优先槽或过滤参数不符合端口角色")
+		}
 	}
 	owned := map[*placed]bool{}
 	for _, entity := range module.entities {

@@ -26,11 +26,11 @@ type runtime struct {
 
 // layoutComparison 职责：应用各领域真实的双方比较规则；使用：引擎稳定归约；边界：只消费已验证快照，同分保留原序。
 func (r *runtime) layoutComparison(a, b *workflow.FrozenSnapshot) (int, error) {
-	first, err := workflow.SnapshotRead(a, r.keys.verified, "")
+	first, err := r.observationVerified(a)
 	if err != nil {
 		return 0, err
 	}
-	second, err := workflow.SnapshotRead(b, r.keys.verified, "")
+	second, err := r.observationVerified(b)
 	if err != nil {
 		return 0, err
 	}
@@ -112,6 +112,9 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 	ctx, cancel := context.WithTimeout(parent, workBudget)
 	defer cancel()
 	ctx, observer := core.BeginObservation(ctx, req)
+	if req.HasProductionPackingChoices() {
+		ctx = core.WithProductionGapObjective(ctx)
+	}
 	ctx = core.WithSmallConnectedObjectives(ctx, req)
 	defer func() { observer.Finish(ctx, &result, err) }()
 	instance, err := workflow.NewInstance(r.keys.all)
@@ -119,6 +122,9 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 		return result, nil, err
 	}
 	if err = workflow.Seed(instance, r.keys.request, "", req.WithLayoutSearch(r.search)); err != nil {
+		return result, nil, publicError(ctx, err)
+	}
+	if err = workflow.Seed(instance, r.keys.packingFallback, "", false); err != nil {
 		return result, nil, publicError(ctx, err)
 	}
 	// 自动模式为大型计划保留内存余量；显式并发选择仍由请求决定，不改变全局GOMAXPROCS。

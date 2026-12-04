@@ -72,6 +72,7 @@ var solutionFailures = []string{
 	"GEN_E_SPRAY_ORDER", "GEN_E_POWER_NETWORK", "GEN_E_POWER_COVERAGE", "GEN_E_MONITOR", "GEN_E_MACHINE_INTEGRITY", "GEN_I_DENSITY_DOMINATED", "GEN_I_DENSITY_EQUIVALENT",
 	"GEN_E_SURFACE", "GEN_E_CONNECTIVITY", "GEN_E_ROUTE", "GEN_E_STORAGE_CLEARANCE", "GEN_E_FLOW_MONITOR", "GEN_E_DENSITY_FACILITIES",
 	"GEN_E_DENSITY_MERGE", "GEN_E_DENSITY_PORT", "GEN_E_DENSITY_STREET_CARGO", "GEN_E_DENSITY_STREET_PARITY", "GEN_E_DENSITY_STREET_PHASE", "GEN_E_DENSITY_STREET_SCOPE",
+	"GEN_E_REGION_COORDINATES", "GEN_E_REGION_FACTS", "GEN_E_REGION_RANGE", "GEN_E_REGION_REFERENCE",
 }
 
 // PlanTransport 职责：产生有限档位规格；使用：外层升档候选前；边界：不执行规格。
@@ -132,6 +133,14 @@ func (t *toolset) PlanConnected(ctx context.Context, s *workflow.StepContext, ar
 	specs, err := core.EnumerateConnectedCandidates(ctx, input, args)
 	if err != nil {
 		return domainFailure(ctx, s, err)
+	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback {
+		specs, err = packingFallbackSpecs(core.ConnectedProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
 	}
 	return workflow.Stage(s, t.keys.connected, specs)
 }
@@ -206,6 +215,14 @@ func (t *toolset) PlanStation(ctx context.Context, s *workflow.StepContext, args
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback {
+		specs, err = packingFallbackSpecs(core.StationProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
+	}
 	return workflow.Stage(s, t.keys.station, specs)
 }
 
@@ -248,6 +265,18 @@ func (t *toolset) PlanDistributor(ctx context.Context, s *workflow.StepContext, 
 	specs, err := core.EnumerateDistributorCandidates(ctx, input, args)
 	if err != nil {
 		return domainFailure(ctx, s, err)
+	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback {
+		specs, err = packingFallbackSpecs(core.DistributorProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
+		for i := range specs {
+			// 原有备用因果已在主搜索中结束；每项紧排均为新的物理解。
+			specs[i].Fallback = core.DistributorFallback{}
+		}
 	}
 	return workflow.Stage(s, t.keys.distributor, specs)
 }

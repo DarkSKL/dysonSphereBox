@@ -29,6 +29,7 @@ func (b *builder) trimConnectedTails() error {
 	}
 	b.preserveDenseMaterialNetworkTracks(required)
 	b.preserveDenseProducerSplits(required)
+	b.preserveCascadeTransport(required)
 	for _, route := range b.denseStreetRoutes {
 		required[route.start], required[route.end] = true, true
 		for _, node := range route.path {
@@ -116,7 +117,11 @@ func (b *builder) trimConnectedTails() error {
 			}
 		}
 	}
-	for _, route := range b.transportRoutes {
+	physicalOutputs := b.transportRoutes
+	if extra := b.cascadeRoutingRoutes(); len(extra) != 0 {
+		physicalOutputs = append(append([]*transportRoute{}, physicalOutputs...), extra...)
+	}
+	for _, route := range physicalOutputs {
 		if route.from == nil || len(route.filters) == 0 {
 			continue
 		}
@@ -166,7 +171,7 @@ func (b *builder) trimConnectedTails() error {
 	for _, l := range lines {
 		l.all = keep(l.all)
 	}
-	for _, route := range b.transportRoutes {
+	for _, route := range physicalOutputs {
 		route.sharedPath = keep(route.sharedPath)
 	}
 	b.all = keep(b.all)

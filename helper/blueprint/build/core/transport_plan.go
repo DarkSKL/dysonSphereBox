@@ -48,6 +48,8 @@ type transportRow struct {
 
 // transportRoute 职责：在重排期间保留规范 lane 与真实指针；使用：装配、路由和最终编号；边界：不以建筑位置反推物品。
 type transportRoute struct {
+	// cascade 保存规范份额跨越真实门的上游分段，末段仍由模式边界适配器拥有。
+	cascade *cascadeTransportBinding
 	// mallPortBand 和 mallGrossRate 来自局部逐机端口规划。最终载荷由真实路线和可信配方独立重算。
 	mallPortBand  [2]uint8
 	mallGrossRate [2]materialRate
@@ -273,6 +275,9 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			route.to = rows[part.to]
 		}
 		b.transportRoutes = append(b.transportRoutes, route)
+	}
+	if hasCascadeOutputs(b.flowGraph) {
+		return rows, b.planCascadeTransport(ctx, rows)
 	}
 	if ratio, _ := ctx.Value(nativeOutputRatioKey{}).(bool); ratio {
 		if err := b.planNativeRatioRoutes(rows); err != nil {

@@ -6,6 +6,7 @@ package factory
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -33,5 +34,10 @@ func MatchQuantSnapshot(trusted, candidate quant.Result) bool {
 	trusted.Statistics, candidate.Statistics = nil, nil
 	// 外供来源标记同样由服务保存的求解请求派生；旧工作区缺字段不改变真实原料数量。
 	trusted.ExternalInputItemIDs, candidate.ExternalInputItemIDs = nil, nil
+	// 交付选择属于输入意图，只有空切片和省略在旧快照中等价。
+	if !slices.Equal(trusted.DeliverItemIDs, candidate.DeliverItemIDs) {
+		return false
+	}
+	trusted.DeliverItemIDs, candidate.DeliverItemIDs = nil, nil
 	return reflect.DeepEqual(trusted, candidate)
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, defineAsyncComponent, reactive, ref, watch} from 'vue'
-import {Copy, Download, FileInput, FolderOpen, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
+import {Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
@@ -19,6 +19,7 @@ import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
 const loadAlgorithmStage = () => import('../../components/dysonSphere/factory/algorithm-stage.vue')
 const loadAnalysisStage = () => import('../../components/dysonSphere/factory/analysis/analysis-stage.vue')
 const EventTimeline = defineAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
+const BlueprintReportModal = defineAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
 
 // 说明：BlueprintViewerPanel defineExpose 暴露的完整方法签名；页面只需要 resetCamera 和预览四动作，其余为类型完整性。
 interface ViewerPanelExpose {
@@ -103,10 +104,22 @@ const submitImportText = (): void => {
 // =============== 选中节点 ===============
 // 说明：画布与格式面板共享选中节点 ID；面板读取同一份图数据，保证数值与画布一致。
 const selectedNode = ref<string | null>(null)
+const cascadeOpen = ref(false)
+const cascadeActive = computed(() => w.oilCycle.active || w.deliverItemIds.length > 0)
 const selectedData = computed(() => {
   if (!selectedNode.value || w.replay || (!w.plan && !w.seedInputs.length)) return null
   return buildFlowGraph(w.plan, w.itemName, undefined, w.flowOverlay).nodes.find(node => node.id === selectedNode.value)?.data ?? null
 })
+
+// =============== 蓝图工程报告弹窗 ===============
+// 说明：点击顶栏「导出报告」时按需挂载导出台，接入 blueprint-charts 预览并导出高清 PNG 工程图纸。
+const reportVisible = ref(false)
+const reportMounted = ref(false)
+const openReportModal = (): void => {
+  if (!w.code) return
+  reportMounted.value = true
+  reportVisible.value = true
+}
 
 // =============== 上下分栏 ===============
 // 说明：拖动分隔条调整网格与预览高度，比例限制在 30%–80%；双击分隔条恢复默认。
@@ -142,16 +155,28 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? '修改参数后自动计算并生成预览，点击暂停' : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
         <n-button v-if="!w.autoRun" size="small" :loading="w.solving" :disabled="w.loadingDataset || !w.detail || w.generating || w.importing" @click="w.calculate">计算</n-button>
         <span class="bar-divider" />
+        <n-button
+          v-if="!w.replay && (w.supportsOilCycle || w.deliverItemIds.length || w.activeDeliverableItems.length)"
+          size="small"
+          :type="cascadeActive ? 'primary' : 'default'"
+          :secondary="cascadeActive || cascadeOpen"
+          :quaternary="!cascadeActive && !cascadeOpen"
+          aria-label="油氢多级"
+          :aria-expanded="cascadeOpen"
+          :title="cascadeOpen ? '收起油氢与多级出口控制舱' : '展开油氢双出口闭环与多级优先出口控制舱'"
+          @click="cascadeOpen = !cascadeOpen"
+        ><template #icon><Layers :size="14" /></template>油氢多级</n-button>
         <n-button size="small" quaternary aria-label="导入反算" :title="'导入蓝图反算或方案编码'" @click="w.importVisible = true"><template #icon><FileInput :size="14" /></template>导入反算</n-button>
         <n-button size="small" quaternary aria-label="蓝图库" :title="'蓝图库'" @click="w.openLibrary"><template #icon><FolderOpen :size="14" /></template>蓝图库</n-button>
         <n-button size="small" quaternary aria-label="导出方案" :title="'导出或导入量化方案分享编码'" :disabled="!w.hasAnyDriver || w.replay || !w.detail || w.loadingDataset || w.solving" :loading="w.planCodeEncoding" @click="w.exportWorkspace"><template #icon><Share2 :size="14" /></template>导出方案</n-button>
+        <n-button size="small" quaternary aria-label="导出报告" :title="w.code ? '预览并导出蓝图俯视图与工程分析 PNG 报告' : '等待蓝图生成或导入后即可导出工程报告'" :disabled="!w.code || w.loadingDataset" @click="openReportModal"><template #icon><FileImage :size="14" /></template>导出报告</n-button>
       </div>
     </header>
     <n-alert v-if="w.error" type="error" closable class="bench-alert" @close="w.error = null"><GenerationError :failure="w.error" /></n-alert>
 
     <!-- ~ 上层：网格节点图 -->
     <div class="bench-graph">
-      <FlowCanvas v-model:selected="selectedNode" :w="w" class="graph-canvas" />
+      <FlowCanvas v-model:selected="selectedNode" v-model:cascade-open="cascadeOpen" :w="w" class="graph-canvas" />
       <InspectorPanel :w="w" :node="selectedData" @clear="selectedNode = null" />
     </div>
 
@@ -227,6 +252,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
     </n-modal>
 
     <PlanCodeModal :w="w" />
+    <BlueprintReportModal v-if="reportMounted" v-model:show="reportVisible" :w="w" />
   </section>
 </template>
 

@@ -5,6 +5,7 @@ package workspacecode
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
@@ -30,6 +31,9 @@ type payload struct {
 	Density    string                  `json:"y,omitempty"`
 	Setting    fields                  `json:"s,omitempty"`
 	Surface    fields                  `json:"a,omitempty"`
+
+	// DeliverItems 职责：记录显式选择交付的本地物品 ID；使用：回放时由量化校验；边界：省略表示旧版默认行为。
+	DeliverItems []int `json:"o,omitempty"`
 }
 
 // validMode 限定页面支持的四种布局模式。零只在协议内部表示被省略的默认模式。
@@ -61,10 +65,11 @@ func Encode(ctx context.Context, req contract.WorkspaceCodeEncodeRequest) (strin
 	if err != nil {
 		return "", err
 	}
-	if _, err = quant.Solve(ctx, req.Request); err != nil {
+	plan, err := quant.Solve(ctx, req.Request)
+	if err != nil {
 		return "", err
 	}
-	p := payload{Version: 1, Name: req.Name}
+	p := payload{Version: 1, Name: req.Name, DeliverItems: plan.DeliverItemIDs}
 	if req.Mode != 1 {
 		p.Mode = req.Mode
 	}
@@ -194,9 +199,11 @@ func Decode(ctx context.Context, code string) (*contract.WorkspaceCodeDecodeResu
 	if err = p.restoreScheme(req, d); err != nil {
 		return nil, err
 	}
+	req.DeliverItemIDs = p.DeliverItems
 	out.Plan, err = quant.Solve(ctx, *req)
 	if err != nil {
 		return nil, err
 	}
+	req.DeliverItemIDs = slices.Clone(out.Plan.DeliverItemIDs)
 	return out, nil
 }

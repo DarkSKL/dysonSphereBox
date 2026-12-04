@@ -270,6 +270,8 @@ type Request struct {
 	PinnedRecipes []PinnedRecipe `json:"pinnedRecipes,omitempty"`
 	// Extensions 职责：保存显式启用的额外配方（向后扩展、副产物消化、油氢闭环）；使用：打破一物一配方；边界：最多 100 项。
 	Extensions []RecipeExtension `json:"extensions,omitempty"`
+	// DeliverItemIDs 职责：指定本地物品的余量交付意图；使用：免除其溢出处理成本并在内部消耗和显式需求结算后出货；边界：只能选择已激活配方的正净产物。
+	DeliverItemIDs []int `json:"deliverItemIds,omitempty"`
 }
 
 // Production 职责：承载量化到生成的产线桥梁；使用：量化边界；边界：兼容既有浮点字段并提供无损精确字段，不访问系统资源。
@@ -378,6 +380,8 @@ type Result struct {
 	Targets []Target `json:"targets"`
 	// DerivedTargetItemIDs 职责：标识含正算派生交付的目标物品 ID 集合；使用：画布区分原目标锚点与正算产出；边界：已排序去重，子集于 Targets。
 	DerivedTargetItemIDs []int `json:"derivedTargetItemIds"`
+	// DeliverItemIDs 职责：回显规范化后的显式交付选择；使用：快照复核与工作区回放；边界：升序去重，零余量的有效选择仍保留。
+	DeliverItemIDs []int `json:"deliverItemIds,omitempty"`
 	// DerivedTargets 职责：保存每项派生交付的精确增量明细；使用：当同物品兼有显式目标与派生增量时区分两部分来源；边界：不重复入账物料守恒。
 	DerivedTargets []DerivedTarget `json:"derivedTargets"`
 	// Dataset 职责：保存数据集键；使用：引擎传递；边界：不隐式改变单位。

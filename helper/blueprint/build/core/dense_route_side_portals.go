@@ -17,6 +17,11 @@ func (env *transportEnvironment) denseSidePortals(endpoint, source, target *plac
 // findDenseTransportPath 为边界供料和交付先找低层完整路线，再使用全高度和侧向备用接驳。
 // 其它路线直接使用完整高度。每次试算都计入搜索开销，返回前恢复候选原有的高度范围。
 func (env *transportEnvironment) findDenseTransportPath(ctx context.Context, route *transportRoute, tail []*placed, incoming map[*placed]int, preferred vector) (points []vector, tailIndex, expanded, maximum, searches int) {
+	if floor := cascadeOverflowFloor(route); floor > env.minimum.z {
+		previous := env.minimum.z
+		env.minimum.z = floor
+		defer func() { env.minimum.z = previous }()
+	}
 	fullHeight := env.maximum.z
 	limits := []float64{fullHeight}
 	if env.densePorts.boundary != nil && (route.from == nil || route.to == nil) && fullHeight > 4 {

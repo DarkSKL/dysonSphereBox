@@ -9,7 +9,8 @@ import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, save
 import {requestBlueprintLibrary} from '../../pages/services/dysonSphere/blueprint-navigation'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
 import {buildFactoryLayoutRequest} from '../../pages/services/dysonSphere/factory-layout'
-import {addRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, mulRat, parseExactNumber, parseExactOrNumber, ratToExactInputText, ratToExactNumberLike, ratToNumber, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../pages/services/dysonSphere/factory-exact'
+import {addRat, compareRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, makeRat, mulRat, ONE_RAT, parseExactNumber, parseExactOrNumber, parseExactText, ratToExactInputText, ratToExactNumberLike, ratToNumber, subRat, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../pages/services/dysonSphere/factory-exact'
+import {analyzeOilHydrogenCycle, computeActiveLocalDeliverableItems, extractCascadeChecks, normalizeDeliverItemIds, OIL_CYCLE_ITEMS, OIL_CYCLE_RECIPES, resolveRateInput, supportsOilHydrogenCycle, type OilCycleApplyParams} from '../../pages/services/dysonSphere/factory-oil-cycle'
 import type {FlowNodeOverlay} from '../../pages/services/dysonSphere/factory-graph'
 import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../pages/services/dysonSphere/blueprint-preview-host'
 import type {FactoryGenerationProgress} from '../../types/factory-progress'
@@ -38,6 +39,12 @@ export type WorkspaceTarget = {key: number; itemId: number | null; ratePerMinute
 export type WorkspaceFixedSupply = {key: number; itemId: number; ratePerMinute: number; rateExact?: string; mode: 'exact' | 'cap'}
 export type WorkspacePinnedRecipe = {key: number; recipeId: number; mainItemId: number; machineCount?: number; ratePerMinute?: number; rateExact?: string; deliverProduct?: boolean}
 export type WorkspaceExtension = {key: number; recipeId: number; mainItemId: number; consumeItemId?: number; role: 'forward' | 'consume' | 'cycle'; deliverProduct: boolean}
+export interface PartialConsumeSpec {
+  mode: 'machines' | 'consumeRate'
+  machineCount?: number
+  consumeRateText?: string
+  reduceExplicitTarget?: boolean
+}
 type ExportSnapshot = {code: string; name: string; revision: number; generated: build.Result | null}
 export type PreviewState = 'idle' | 'loading' | 'ready' | 'stale' | 'error' | 'empty'
 
@@ -59,19 +66,21 @@ export const useQuantWorkspace = () => {
   const fixedSupplies = ref<WorkspaceFixedSupply[]>([])
   const pinnedRecipes = ref<WorkspacePinnedRecipe[]>([])
   const extensions = ref<WorkspaceExtension[]>([])
+  const deliverItemIds = ref<number[]>([])
   const seedInputs = ref<WorkspaceFixedSupply[]>([])
   const itemRecipeChoices = reactive<Record<string, number>>({})
   const recipeOverrides = reactive<Record<number, RecipeOverride>>({})
   const mineralized = ref<string[]>([])
 
   // =============== 工作区请求撤销 / 重做 ===============
-  // 说明：仅对量化请求层参数做轻量快照，支持画布扩展、切换设备/喷涂、锁台数、外供等操作一键 Ctrl+Z 撤回。
+  // 说明：仅对量化请求层参数做轻量快照，支持画布扩展、切换设备/喷涂、锁台数、外供与多级交付等操作一键 Ctrl+Z 撤回。
   // 边界：数据集切换或导入反算清空历史；同一复合原子操作通过 withUndo 合并为单步历史。
   interface QuantRequestSnapshot {
     targets: WorkspaceTarget[]
     fixedSupplies: WorkspaceFixedSupply[]
     pinnedRecipes: WorkspacePinnedRecipe[]
     extensions: WorkspaceExtension[]
+    deliverItemIds: number[]
     seedInputs: WorkspaceFixedSupply[]
     itemRecipeChoices: Record<string, number>
     recipeOverrides: Record<number, RecipeOverride>
@@ -85,6 +94,7 @@ export const useQuantWorkspace = () => {
     fixedSupplies: fixedSupplies.value.map(item => ({...item})),
     pinnedRecipes: pinnedRecipes.value.map(item => ({...item})),
     extensions: extensions.value.map(item => ({...item})),
+    deliverItemIds: [...deliverItemIds.value],
     seedInputs: seedInputs.value.map(item => ({...item})),
     itemRecipeChoices: {...itemRecipeChoices},
     recipeOverrides: Object.fromEntries(Object.entries(recipeOverrides).map(([k, v]) => [Number(k), {...v}])),
@@ -95,6 +105,7 @@ export const useQuantWorkspace = () => {
     fixedSupplies.value = snap.fixedSupplies.map(item => ({...item}))
     pinnedRecipes.value = snap.pinnedRecipes.map(item => ({...item}))
     extensions.value = snap.extensions.map(item => ({...item}))
+    deliverItemIds.value = [...snap.deliverItemIds]
     seedInputs.value = snap.seedInputs.map(item => ({...item}))
     Object.keys(itemRecipeChoices).forEach(key => delete itemRecipeChoices[key])
     Object.assign(itemRecipeChoices, snap.itemRecipeChoices)
@@ -273,6 +284,7 @@ export const useQuantWorkspace = () => {
     }
   }))
   const requestExtensions = computed(() => extensions.value.map(item => ({recipeId: item.recipeId, mainItemId: item.mainItemId, consumeItemId: item.consumeItemId, role: item.role, deliverProduct: item.deliverProduct})))
+  const requestDeliverItemIds = computed(() => normalizeDeliverItemIds(deliverItemIds.value))
   // 混带与旧供剂网络开关不再由工作台控制；请求保留 DTO 字段但固定为 false。
   const requestLayout = computed(() => buildFactoryLayoutRequest(layout, density.value === 'dense' || automaticSurface.value, mode.value))
   const denseLatitudeOptions = computed(() => detail.value?.densityLatitudeOptions ?? [])
@@ -288,7 +300,7 @@ export const useQuantWorkspace = () => {
   const requestSurfaceLayout = computed(() => density.value === 'dense'
     ? {mode: 'explicitTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true, latitudeZone: denseLatitudeZone.value}
     : {...surfaceLayout, mode: surfaceLayout.mode === 'explicitTropic' ? 'autoTropic' : surfaceLayout.mode})
-  const querySignature = computed(() => JSON.stringify([datasetKey.value, targets.value.map(({itemId, ratePerMinute, rateExact}) => ({itemId, ratePerMinute, rateExact})), requestFixedSupplies.value, requestPinnedRecipes.value, requestExtensions.value, requestSettings.value, requestScheme.value]))
+  const querySignature = computed(() => JSON.stringify([datasetKey.value, targets.value.map(({itemId, ratePerMinute, rateExact}) => ({itemId, ratePerMinute, rateExact})), requestFixedSupplies.value, requestPinnedRecipes.value, requestExtensions.value, requestDeliverItemIds.value, requestSettings.value, requestScheme.value]))
   const generationSignature = computed(() => JSON.stringify([querySignature.value, mode.value, density.value, detail.value?.densityProfileVersion, requestLayout.value, requestSurfaceLayout.value]))
   const quantStale = computed(() => Boolean(plan.value && solvedSignature.value !== querySignature.value))
   const previewStale = computed(() => Boolean(code.value && !replay.value && (generatedSignature.value !== generationSignature.value || generating.value || generationFailed.value)))
@@ -387,7 +399,27 @@ export const useQuantWorkspace = () => {
     return recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}
   }
   const overrideForRecipe = (recipeId: number): RecipeOverride => overrideFor(recipeById(recipeId))
-  const updateRecipe = (id: number, choice: number): void => withUndo(() => { itemRecipeChoices[itemName(id)] = choice })
+  // 按与 Go material_solver.go 一致的活跃配方闭包裁剪 deliverItemIds，消除任意编辑后残留的无效或外供物品声明。
+  const pruneDeliverItemIds = (): void => {
+    if (!deliverItemIds.value.length || !detail.value) return
+    const valid = computeActiveLocalDeliverableItems(detail.value, {
+      targets: targets.value,
+      fixedSupplies: fixedSupplies.value,
+      pinnedRecipes: pinnedRecipes.value,
+      extensions: extensions.value,
+      mineralized: mineralized.value,
+      itemRecipeChoices,
+      overrideForRecipe,
+    })
+    const next = normalizeDeliverItemIds(deliverItemIds.value.filter(id => valid.has(id)))
+    if (next.length !== deliverItemIds.value.length || next.some((id, idx) => id !== deliverItemIds.value[idx])) {
+      deliverItemIds.value = next
+    }
+  }
+  const updateRecipe = (id: number, choice: number): void => withUndo(() => {
+    itemRecipeChoices[itemName(id)] = choice
+    pruneDeliverItemIds()
+  })
   const updateOverride = (recipe: quant.Recipe | null, patch: Partial<RecipeOverride>): void => withUndo(() => {
     const index = detail.value?.recipes.findIndex(value => value.id === recipe?.id) ?? -1
     if (index >= 0) recipeOverrides[index] = {...overrideFor(recipe), ...patch}
@@ -463,6 +495,7 @@ export const useQuantWorkspace = () => {
       fixedSupplies.value = []
       pinnedRecipes.value = []
       extensions.value = []
+      deliverItemIds.value = []
       seedInputs.value = []
       clearHistory()
       plan.value = null
@@ -487,6 +520,7 @@ export const useQuantWorkspace = () => {
     fixedSupplies: requestFixedSupplies.value.length ? requestFixedSupplies.value : undefined,
     pinnedRecipes: requestPinnedRecipes.value.length ? requestPinnedRecipes.value : undefined,
     extensions: requestExtensions.value.length ? requestExtensions.value : undefined,
+    deliverItemIds: requestDeliverItemIds.value.length ? [...requestDeliverItemIds.value] : undefined,
     scheme: requestScheme.value,
     settings: requestSettings.value,
   })
@@ -692,6 +726,7 @@ export const useQuantWorkspace = () => {
         role: ext.role === 'consume' || ext.role === 'cycle' ? ext.role : 'forward',
         deliverProduct: Boolean(ext.deliverProduct),
       }))
+      deliverItemIds.value = normalizeDeliverItemIds(req.deliverItemIds ?? decoded.plan?.deliverItemIds ?? [])
       seedInputs.value = []
 
       Object.keys(itemRecipeChoices).forEach(key => delete itemRecipeChoices[key])
@@ -940,6 +975,7 @@ export const useQuantWorkspace = () => {
     fixedSupplies.value = []
     pinnedRecipes.value = []
     extensions.value = []
+    deliverItemIds.value = []
     seedInputs.value = []
     clearHistory()
     customName.value = ''
@@ -1067,7 +1103,17 @@ export const useQuantWorkspace = () => {
   })
   const canRemoveTarget = computed(() => targets.value.length > 1 || fixedSupplies.value.length > 0 || pinnedRecipes.value.length > 0)
   const removeTarget = (id: number): void => withUndo(() => {
-    if (canRemoveTarget.value) targets.value = targets.value.filter(target => target.itemId !== id)
+    if (canRemoveTarget.value) {
+      targets.value = targets.value.filter(target => target.itemId !== id)
+      deliverItemIds.value = deliverItemIds.value.filter(item => item !== id)
+      pruneDeliverItemIds()
+    }
+  })
+  const setTargetItem = (targetKey: number, itemId: number | null): void => withUndo(() => {
+    const target = targets.value.find(entry => entry.key === targetKey)
+    if (!target) return
+    target.itemId = itemId
+    pruneDeliverItemIds()
   })
   const addTargetItem = (id: number, rate = 60, rateExact?: string): void => withUndo(() => {
     // 若该物品曾被设为定量吃满原输入，转为显式交付目标前先移除冲突的 exact 原输入。
@@ -1099,10 +1145,16 @@ export const useQuantWorkspace = () => {
     const label = itemName(id)
     mineralized.value = external ? [...new Set([...mineralized.value, label])] : mineralized.value.filter(value => value !== label)
     if (!external) fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== id)
+    pruneDeliverItemIds()
   })
   const openLibrary = (): void => { requestBlueprintLibrary(); void router.push('/dysonSphere/environment') }
   const addTarget = (): void => withUndo(() => { if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId: null, ratePerMinute: 60}) })
-  const setExternal = (id: number | null): void => withUndo(() => { if (id && !mineralized.value.includes(itemName(id))) mineralized.value.push(itemName(id)) })
+  const setExternal = (id: number | null): void => withUndo(() => {
+    if (id && !mineralized.value.includes(itemName(id))) {
+      mineralized.value.push(itemName(id))
+      pruneDeliverItemIds()
+    }
+  })
 
   // =============== 定量原输入、锁定产线与右键向后扩展 ===============
   // 说明：统一维护卡片向后生长（目标接续、目标转原输入、分流双目标、吃满余量、锁定台数、过剩消化与油氢闭环）的原子状态切换。
@@ -1172,7 +1224,8 @@ export const useQuantWorkspace = () => {
   const selectRecipeChoiceForItem = (itemId: number, recipeId: number): void => {
     const choices = (detail.value?.recipes ?? []).filter(recipe => recipe.results.includes(itemId))
     const idx = choices.findIndex(recipe => recipe.id === recipeId)
-    if (idx >= 0) itemRecipeChoices[itemName(itemId)] = idx + 1
+    if (idx === 0) delete itemRecipeChoices[itemName(itemId)]
+    else if (idx > 0) itemRecipeChoices[itemName(itemId)] = idx + 1
   }
 
   const addSeedInput = (itemId: number, rate = 60, mode: 'exact' | 'cap' = 'exact', rateExact?: string): void => withUndo(() => {
@@ -1220,6 +1273,7 @@ export const useQuantWorkspace = () => {
       message.warning(`「${itemName(itemId)}」当前是显式交付目标，请先通过「转为原输入」或移除该目标`)
       return
     }
+    if (mode === 'exact') deliverItemIds.value = deliverItemIds.value.filter(item => item !== itemId)
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== itemId)
     const exactRat = parseExactOrNumber(rateExact, rate)
     const exactText = rateExact?.trim() ? (exactRat ? ratToExactInputText(exactRat) : rateExact.trim()) : undefined
@@ -1236,13 +1290,16 @@ export const useQuantWorkspace = () => {
 
   const removeFixedSupply = (itemId: number): void => withUndo(() => {
     fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== itemId)
-    // 移除后若原方案没有任何目标或锁定产线，清理仅依赖该输入的孤立扩展配方。
+    // 移除后若原方案没有任何目标或锁定产线，清理仅依赖该输入的孤立扩展配方与多级交付声明。
     if (!targets.value.length && !fixedSupplies.value.length && !pinnedRecipes.value.length) {
       extensions.value = []
+      deliverItemIds.value = []
       plan.value = null
       solvedSignature.value = ''
       error.value = null
+      return
     }
+    pruneDeliverItemIds()
   })
 
   const pinRecipe = (recipeId: number, mainItemId: number, machineCount: number): void => withUndo(() => {
@@ -1270,10 +1327,13 @@ export const useQuantWorkspace = () => {
     pinnedRecipes.value = pinnedRecipes.value.filter(item => item.recipeId !== recipeId)
     if (!targets.value.length && !fixedSupplies.value.length && !pinnedRecipes.value.length) {
       extensions.value = []
+      deliverItemIds.value = []
       plan.value = null
       solvedSignature.value = ''
       error.value = null
+      return
     }
+    pruneDeliverItemIds()
   })
 
   const removeExtension = (recipeId: number): void => withUndo(() => {
@@ -1284,19 +1344,22 @@ export const useQuantWorkspace = () => {
       const orphaned = fixedSupplyOf(targetExt.consumeItemId)
       if (orphaned) {
         fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== orphaned.itemId)
+        deliverItemIds.value = []
         if (!seedInputOf(orphaned.itemId)) seedInputs.value.push({key: ++targetCounter, itemId: orphaned.itemId, ratePerMinute: orphaned.ratePerMinute, rateExact: orphaned.rateExact, mode: orphaned.mode})
         plan.value = null
         solvedSignature.value = ''
         error.value = null
+        return
       }
     }
+    pruneDeliverItemIds()
   })
 
   const upsertExtension = (next: Omit<WorkspaceExtension, 'key'>): void => {
     const existing = extensions.value.find(item => item.recipeId === next.recipeId)
     if (existing) {
       existing.mainItemId = next.mainItemId
-      if (next.consumeItemId) existing.consumeItemId = next.consumeItemId
+      if (next.consumeItemId !== undefined) existing.consumeItemId = next.consumeItemId
       existing.role = next.role
       existing.deliverProduct = next.deliverProduct
       return
@@ -1305,14 +1368,25 @@ export const useQuantWorkspace = () => {
   }
 
   // 模式 1：目标向后接续（需求倒推）—— 原目标降级为中间产线，新产物接续成为目标并按所选基准无损预填初始产量。
+  // 边界：若上游已有产线以主产物或副产物形式联产新目标（如等离子精炼联产精炼油与氢，用户从氢接续重整精炼产精炼油），
+  // 需同时用 consumeItemId 声明严格消化原目标（零剩余），避免 LP 直接用上游联产满足新目标而将刚选中的下游配方置零。
   const extendTargetContinue = (sourceItemId: number, option: DownstreamRecipeOption, rateOverride?: {rate: number; rateExact?: string}): void => withUndo(() => {
     const next = rateOverride ?? scaledDownstreamTarget(sourceItemId, option)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
-    const otherProducerExists = plan.value?.productions?.some(p => p.mainItemId === option.mainItemId && p.recipeId !== option.recipeId)
-    if (otherProducerExists) {
-      upsertExtension({recipeId: option.recipeId, mainItemId: option.mainItemId, role: option.suggestedRole, deliverProduct: false})
-    } else {
+    deliverItemIds.value = deliverItemIds.value.filter(item => item !== sourceItemId)
+    const otherMainProducerExists = Boolean(plan.value?.productions?.some(p => p.mainItemId === option.mainItemId && p.recipeId !== option.recipeId))
+    const otherCoProducerExists = Boolean(plan.value?.productions?.some(p => p.recipeId !== option.recipeId && (p.outputs ?? []).some(o => o.itemId === option.mainItemId)))
+    if (!otherMainProducerExists) {
       selectRecipeChoiceForItem(option.mainItemId, option.recipeId)
+    }
+    if (otherMainProducerExists || otherCoProducerExists) {
+      upsertExtension({
+        recipeId: option.recipeId,
+        mainItemId: option.mainItemId,
+        consumeItemId: sourceItemId,
+        role: option.suggestedRole,
+        deliverProduct: false,
+      })
     }
     addTargetItem(option.mainItemId, next.rate, next.rateExact)
   })
@@ -1323,6 +1397,7 @@ export const useQuantWorkspace = () => {
     const sourceExact = currentItemExact(sourceItemId)
     const next = rateOverride ?? scaledDownstreamTarget(sourceItemId, option)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
+    deliverItemIds.value = deliverItemIds.value.filter(item => item !== sourceItemId)
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== sourceItemId)
     pinnedRecipes.value = pinnedRecipes.value.filter(item => item.mainItemId !== sourceItemId)
     extensions.value = extensions.value.filter(item => item.mainItemId !== sourceItemId)
@@ -1344,16 +1419,20 @@ export const useQuantWorkspace = () => {
     const sourceRate = currentItemRate(sourceItemId)
     const sourceExact = currentItemExact(sourceItemId)
     targets.value = targets.value.filter(item => item.itemId !== sourceItemId)
+    deliverItemIds.value = deliverItemIds.value.filter(item => item !== sourceItemId)
     fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== sourceItemId)
     pinnedRecipes.value = pinnedRecipes.value.filter(item => item.mainItemId !== sourceItemId)
     extensions.value = extensions.value.filter(item => item.mainItemId !== sourceItemId)
     toggleExternal(sourceItemId, false)
     if (!seedInputOf(sourceItemId)) seedInputs.value.push({key: ++targetCounter, itemId: sourceItemId, ratePerMinute: sourceRate, rateExact: sourceExact, mode: 'exact'})
     if (!hasAnyDriver.value) {
+      deliverItemIds.value = []
       plan.value = null
       solvedSignature.value = ''
       error.value = null
+      return
     }
+    pruneDeliverItemIds()
   })
 
   // 模式 3A：分流追加新目标 —— 保留现有目标不动，向下游分叉新增一个目标（支持按吃满余量 / 下游 1 台 / 等量 / 自定义速率无损构造）。
@@ -1380,6 +1459,7 @@ export const useQuantWorkspace = () => {
     for (const ext of extensions.value) {
       if (ext.mainItemId === sourceItemId && ext.deliverProduct) ext.deliverProduct = false
     }
+    deliverItemIds.value = deliverItemIds.value.filter(item => item !== sourceItemId)
     const alreadyTarget = Boolean(targetFor(option.mainItemId))
     const alreadyConsumedDownstream = extensions.value.some(ext => ext.consumeItemId === option.mainItemId)
     const isExactSource = fixedSupplyOf(option.mainItemId)?.mode === 'exact'
@@ -1405,12 +1485,326 @@ export const useQuantWorkspace = () => {
     addTargetItem(itemId, rate, exactText)
   })
 
-  // 提供给 buildFlowGraph 的叠加元数据（配方名、锚点状态、扩展标记、待扩展原输入起点）。
+  // =============== 多级自消耗与显式余量交付 ===============
+  // 说明：通过顶层 deliverItemIds 统一声明“厂内优先消耗后，余量继续作为正式多级出口”，覆盖普通配方、锁定产线、扩展配方与油氢双出口场景。
+  const isDeliverItem = (itemId: number): boolean => deliverItemIds.value.includes(itemId)
+
+  const toggleDeliverItem = (itemId: number, enabled?: boolean): void => withUndo(() => {
+    const nextEnabled = enabled ?? !isDeliverItem(itemId)
+    if (nextEnabled) {
+      if (isExternal(itemId) || fixedSupplyOf(itemId)?.mode === 'exact') {
+        message.warning(`「${itemName(itemId)}」当前为外部供给，不能声明为本地派生出口`)
+        return
+      }
+      deliverItemIds.value = normalizeDeliverItemIds([...deliverItemIds.value, itemId])
+      // 若此前有扩展把该物品锁成严格零余量且无显式目标，提示用户或放开严格零余量以便余量出口生效。
+      if (!targetFor(itemId)) {
+        for (const ext of extensions.value) {
+          if (ext.consumeItemId === itemId) ext.consumeItemId = undefined
+        }
+      }
+      return
+    }
+    deliverItemIds.value = deliverItemIds.value.filter(id => id !== itemId)
+  })
+
+  // 模式 6：部分消耗 · 余量继续向后出品 —— 挂载固定规模的下游消费产线（L3），不锁定原物品零余量，并保留源物品在 deliverItemIds 中继续向后出品（L4）。
+  const extendPartialConsume = (sourceItemId: number, option: DownstreamRecipeOption, spec: PartialConsumeSpec): boolean => {
+    // 先完成全部输入与配方比校验，再进入 withUndo 修改状态，避免非法输入误动草稿原输入或提前关闭菜单。
+    const unit = estimateDownstream(option)
+    const ratio = unit?.mainPerConsume ?? divRat(
+      parseExactOrNumber(undefined, option.mainNetCount) ?? ONE_RAT,
+      parseExactOrNumber(undefined, option.consumeNetCount) ?? ONE_RAT,
+    )
+    if (!ratio || ratio.num <= 0n) return false
+
+    let consumeRat = parseExactText(spec.consumeRateText)
+    let addedMainRat: ReturnType<typeof parseExactText> = null
+    let addedMachines: number | undefined
+
+    if (spec.mode === 'machines') {
+      const rawMachines = spec.machineCount ?? 1
+      if (!Number.isFinite(rawMachines) || rawMachines < 1) {
+        message.warning('请输入有效的正整数台数')
+        return false
+      }
+      addedMachines = Math.max(1, Math.round(rawMachines))
+      if (unit) {
+        consumeRat = mulRat(makeRat(BigInt(addedMachines), 1n), unit.consumePerMachine)
+        addedMainRat = mulRat(makeRat(BigInt(addedMachines), 1n), unit.mainPerMachine)
+      }
+    } else {
+      if (!consumeRat || consumeRat.num <= 0n) {
+        message.warning('请输入有效的正消耗速率（支持小数或分数，如 10 或 1/3）')
+        return false
+      }
+      addedMainRat = mulRat(consumeRat, ratio)
+    }
+
+    withUndo(() => {
+      const seed = seedInputOf(sourceItemId)
+      if (seed) {
+        seedInputs.value = seedInputs.value.filter(item => item.itemId !== sourceItemId)
+        setFixedSupply(sourceItemId, seed.ratePerMinute, seed.mode, seed.rateExact)
+      }
+
+      const existingPin = pinnedRecipeOf(option.recipeId)
+      const shouldDeliverMain = !targetFor(option.mainItemId) && fixedSupplyOf(option.mainItemId)?.mode !== 'exact'
+      if (existingPin) {
+        if (spec.mode === 'machines' && addedMachines && existingPin.machineCount && !existingPin.rateExact && !existingPin.ratePerMinute) {
+          existingPin.machineCount += addedMachines
+        } else if (addedMainRat && addedMainRat.num > 0n) {
+          const prevRat = existingPin.machineCount && unit
+            ? mulRat(makeRat(BigInt(existingPin.machineCount), 1n), unit.mainPerMachine)
+            : parseExactOrNumber(existingPin.rateExact, existingPin.ratePerMinute)
+          const totalMain = prevRat ? addRat(prevRat, addedMainRat) : addedMainRat
+          existingPin.machineCount = undefined
+          existingPin.ratePerMinute = ratToNumber(totalMain)
+          existingPin.rateExact = ratToExactInputText(totalMain)
+        }
+        if (existingPin.deliverProduct === undefined) existingPin.deliverProduct = shouldDeliverMain
+      } else if (pinnedRecipes.value.length < 100) {
+        if (spec.mode === 'machines' && addedMachines) {
+          pinnedRecipes.value.push({
+            key: ++targetCounter,
+            recipeId: option.recipeId,
+            mainItemId: option.mainItemId,
+            machineCount: addedMachines,
+            deliverProduct: shouldDeliverMain,
+          })
+        } else if (addedMainRat && addedMainRat.num > 0n) {
+          pinnedRecipes.value.push({
+            key: ++targetCounter,
+            recipeId: option.recipeId,
+            mainItemId: option.mainItemId,
+            ratePerMinute: ratToNumber(addedMainRat),
+            rateExact: ratToExactInputText(addedMainRat),
+            deliverProduct: shouldDeliverMain,
+          })
+        }
+      }
+
+      // 若存在对该源物品的严格零余量扩展，解除该配方锁定；无显式目标时同时释放同源物品上的其余零余量锁定，确保余量可向后出品。
+      const hasExplicitSourceTarget = Boolean(targetFor(sourceItemId))
+      for (const ext of extensions.value) {
+        if (ext.consumeItemId === sourceItemId && (ext.recipeId === option.recipeId || !hasExplicitSourceTarget)) {
+          ext.consumeItemId = undefined
+        }
+      }
+
+      // 仅对本地可生产净产出物品声明多级交付；外部供给或原矿不写入 deliverItemIds。
+      const sourceIsExternalSupply = isExternal(sourceItemId) || Boolean(fixedSupplyOf(sourceItemId))
+      const sourceLocallyProduced = Boolean(
+        plan.value?.productions?.some(p => (p.outputs ?? []).some(o => o.itemId === sourceItemId))
+        || (targetFor(sourceItemId) && craftableItemIds.value.has(sourceItemId)),
+      )
+      if (!sourceIsExternalSupply && sourceLocallyProduced) {
+        deliverItemIds.value = normalizeDeliverItemIds([...deliverItemIds.value, sourceItemId])
+      }
+
+      // 显式目标节点若选择“从当前出口切出部分消耗”，无损扣减目标余量；若新消耗不小于当前目标，保留原出口并向上游扩容。
+      const explicitTarget = targetFor(sourceItemId)
+      if (spec.reduceExplicitTarget && explicitTarget && consumeRat && consumeRat.num > 0n) {
+        const curRat = parseExactOrNumber(explicitTarget.rateExact, explicitTarget.ratePerMinute)
+        if (curRat && compareRat(curRat, consumeRat) > 0) {
+          const remRat = subRat(curRat, consumeRat)
+          explicitTarget.rateExact = ratToExactInputText(remRat)
+          explicitTarget.ratePerMinute = ratToNumber(remRat)
+        } else if (curRat) {
+          message.info(`消耗量不低于当前「${itemName(sourceItemId)}」目标，已保留原出口并自动向上游扩容`)
+        }
+      }
+
+      // 无显式目标时（如正推模式），确保没有扩展把 sourceItemId 锁成零剩余，以允许余量继续在 L4 出口交付。
+      if (!targetFor(sourceItemId)) {
+        for (const ext of extensions.value) {
+          if (ext.consumeItemId === sourceItemId) ext.consumeItemId = undefined
+        }
+      }
+      pruneDeliverItemIds()
+    })
+    return true
+  }
+
+  // =============== 油氢双出口闭环（重整精炼 + X 射线裂解）编排 ===============
+  const supportsOilCycle = computed(() => supportsOilHydrogenCycle(detail.value))
+  const oilCycle = computed(() => analyzeOilHydrogenCycle({
+    detail: detail.value,
+    plan: plan.value,
+    targets: targets.value,
+    fixedSupplies: fixedSupplies.value,
+    pinnedRecipes: pinnedRecipes.value,
+    extensions: extensions.value,
+    mineralized: mineralized.value,
+    itemRecipeChoices,
+    deliverItemIds: deliverItemIds.value,
+    itemName,
+    recipeNameById,
+    overrideForRecipe,
+    fixedDecimals: effectiveFixedNum.value,
+  }))
+
+  const applyOilCyclePreset = (params: OilCycleApplyParams & {replaceUnrelated?: boolean}): void => withUndo(() => {
+    if (!supportsOilCycle.value) return
+    const cycleRecipes = new Set<number>([
+      OIL_CYCLE_RECIPES.plasmaRefining,
+      OIL_CYCLE_RECIPES.xrayCracking,
+      OIL_CYCLE_RECIPES.reformingRefine,
+    ])
+    const cycleSupplyItems = new Set<number>([
+      OIL_CYCLE_ITEMS.crudeOil,
+      OIL_CYCLE_ITEMS.refinedOil,
+      OIL_CYCLE_ITEMS.coal,
+    ])
+
+    if (params.replaceUnrelated) {
+      targets.value = []
+      fixedSupplies.value = []
+      pinnedRecipes.value = []
+      extensions.value = []
+      seedInputs.value = []
+      deliverItemIds.value = []
+      mineralized.value = []
+    } else {
+      fixedSupplies.value = fixedSupplies.value.filter(fs => !cycleSupplyItems.has(fs.itemId))
+      seedInputs.value = seedInputs.value.filter(seed => !cycleSupplyItems.has(seed.itemId))
+      pinnedRecipes.value = pinnedRecipes.value.filter(pin => !cycleRecipes.has(pin.recipeId))
+      extensions.value = extensions.value.filter(ext => !cycleRecipes.has(ext.recipeId))
+    }
+
+    const setMineral = (itemId: number, enabled: boolean): void => {
+      const label = itemName(itemId)
+      mineralized.value = enabled ? [...new Set([...mineralized.value, label])] : mineralized.value.filter(v => v !== label)
+    }
+    const upsertTarget = (itemId: number, rate: number, rateExact?: string): void => {
+      const existing = targetFor(itemId)
+      if (existing) {
+        existing.ratePerMinute = rate
+        existing.rateExact = rateExact
+        return
+      }
+      if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, rateExact})
+    }
+
+    setMineral(OIL_CYCLE_ITEMS.graphite, false)
+    setMineral(OIL_CYCLE_ITEMS.hydrogen, false)
+    setMineral(OIL_CYCLE_ITEMS.crudeOil, false)
+    setMineral(OIL_CYCLE_ITEMS.coal, false)
+    selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.graphite, OIL_CYCLE_RECIPES.xrayCracking)
+
+    if (params.controlMode === 'dual-target') {
+      const g = resolveRateInput(params.graphiteExact, params.graphiteRate, oilCycle.value.graphiteRate || 60)
+      const h = resolveRateInput(params.hydrogenExact, params.hydrogenRate, oilCycle.value.hydrogenRate)
+      upsertTarget(OIL_CYCLE_ITEMS.graphite, g.rat.num > 0n ? g.rate : 60, g.rat.num > 0n ? g.rateExact : undefined)
+      if (h.rat.num > 0n) {
+        upsertTarget(OIL_CYCLE_ITEMS.hydrogen, h.rate, h.rateExact)
+      } else {
+        targets.value = targets.value.filter(t => t.itemId !== OIL_CYCLE_ITEMS.hydrogen)
+      }
+
+      if (params.route === 'crude') {
+        setMineral(OIL_CYCLE_ITEMS.refinedOil, false)
+        selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.refinedOil, OIL_CYCLE_RECIPES.plasmaRefining)
+        selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.hydrogen, OIL_CYCLE_RECIPES.plasmaRefining)
+      } else {
+        setMineral(OIL_CYCLE_ITEMS.refinedOil, true)
+        // 外油路线必须将氢配方指向 X 射线裂解，避免上游展开把等离子精炼拉入活跃集合。
+        selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.hydrogen, OIL_CYCLE_RECIPES.xrayCracking)
+      }
+      // 精确双目标逆推为 #121 附加零余量氢约束（配合显式 H 目标实现精确配比）。
+      upsertExtension({
+        recipeId: OIL_CYCLE_RECIPES.reformingRefine,
+        mainItemId: OIL_CYCLE_ITEMS.refinedOil,
+        consumeItemId: OIL_CYCLE_ITEMS.hydrogen,
+        role: 'cycle',
+        deliverProduct: false,
+      })
+      const nextDeliver = h.rat.num > 0n
+        ? [...deliverItemIds.value, OIL_CYCLE_ITEMS.graphite, OIL_CYCLE_ITEMS.hydrogen]
+        : [...deliverItemIds.value.filter(id => id !== OIL_CYCLE_ITEMS.hydrogen), OIL_CYCLE_ITEMS.graphite]
+      deliverItemIds.value = normalizeDeliverItemIds(nextDeliver)
+      pruneDeliverItemIds()
+      return
+    }
+
+    // 正向供给模式（原油/外供精炼油 + 煤矿正推，不给 #121 绑定 ConsumeItemID=1120，使余氢自然进入 L4 派生交付）。
+    targets.value = targets.value.filter(
+      t => t.itemId !== OIL_CYCLE_ITEMS.graphite
+        && t.itemId !== OIL_CYCLE_ITEMS.hydrogen
+        && (params.route !== 'refined-oil' || t.itemId !== OIL_CYCLE_ITEMS.refinedOil),
+    )
+    const oil = resolveRateInput(params.oilSupplyExact, params.oilSupplyRate, oilCycle.value.oilSupplyRate || 30)
+    const coal = resolveRateInput(params.coalSupplyExact, params.coalSupplyRate, oilCycle.value.coalSupplyRate)
+    const safeOilRate = oil.rat.num > 0n ? oil.rate : 30
+    const safeOilExact = oil.rat.num > 0n ? oil.rateExact : undefined
+    setMineral(OIL_CYCLE_ITEMS.refinedOil, false)
+
+    if (params.route === 'crude') {
+      selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.refinedOil, OIL_CYCLE_RECIPES.plasmaRefining)
+      selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.hydrogen, OIL_CYCLE_RECIPES.plasmaRefining)
+      fixedSupplies.value.push({key: ++targetCounter, itemId: OIL_CYCLE_ITEMS.crudeOil, ratePerMinute: safeOilRate, rateExact: safeOilExact, mode: 'exact'})
+      upsertExtension({
+        recipeId: OIL_CYCLE_RECIPES.plasmaRefining,
+        mainItemId: OIL_CYCLE_ITEMS.refinedOil,
+        consumeItemId: OIL_CYCLE_ITEMS.crudeOil,
+        role: 'forward',
+        deliverProduct: false,
+      })
+    } else {
+      selectRecipeChoiceForItem(OIL_CYCLE_ITEMS.hydrogen, OIL_CYCLE_RECIPES.xrayCracking)
+      fixedSupplies.value.push({key: ++targetCounter, itemId: OIL_CYCLE_ITEMS.refinedOil, ratePerMinute: safeOilRate, rateExact: safeOilExact, mode: 'exact'})
+    }
+
+    if (coal.rat.num > 0n) {
+      fixedSupplies.value.push({key: ++targetCounter, itemId: OIL_CYCLE_ITEMS.coal, ratePerMinute: coal.rate, rateExact: coal.rateExact, mode: 'exact'})
+      upsertExtension({
+        recipeId: OIL_CYCLE_RECIPES.reformingRefine,
+        mainItemId: OIL_CYCLE_ITEMS.refinedOil,
+        consumeItemId: OIL_CYCLE_ITEMS.coal,
+        role: 'cycle',
+        deliverProduct: false,
+      })
+    }
+    upsertExtension({
+      recipeId: OIL_CYCLE_RECIPES.xrayCracking,
+      mainItemId: OIL_CYCLE_ITEMS.graphite,
+      consumeItemId: OIL_CYCLE_ITEMS.refinedOil,
+      role: 'forward',
+      deliverProduct: true,
+    })
+    deliverItemIds.value = normalizeDeliverItemIds([
+      ...deliverItemIds.value.filter(id => params.route !== 'refined-oil' || id !== OIL_CYCLE_ITEMS.refinedOil),
+      OIL_CYCLE_ITEMS.graphite,
+      OIL_CYCLE_ITEMS.hydrogen,
+    ])
+    pruneDeliverItemIds()
+  })
+
+  // 当前请求活跃本地配方正净产出物品清单（供外部多级优先出口面板选择与切换）。
+  const activeDeliverableItems = computed(() => {
+    if (!detail.value) return [] as {itemId: number; name: string}[]
+    const set = computeActiveLocalDeliverableItems(detail.value, {
+      targets: targets.value,
+      fixedSupplies: fixedSupplies.value,
+      pinnedRecipes: pinnedRecipes.value,
+      extensions: extensions.value,
+      mineralized: mineralized.value,
+      itemRecipeChoices,
+      overrideForRecipe,
+    })
+    return [...set].sort((a, b) => a - b).map(itemId => ({itemId, name: itemName(itemId)}))
+  })
+
+  // 蓝图生成结果中的多级优先与排内自回流预检汇总。
+  const cascadeLogisticsChecks = computed(() => extractCascadeChecks(generated.value?.logisticsSummary))
+
+  // 提供给 buildFlowGraph 的叠加元数据（配方名、锚点状态、扩展标记、多级交付标记、待扩展原输入起点）。
   const flowOverlay = computed<FlowNodeOverlay>(() => ({
     recipeName: recipeNameById,
     fixedSupplyOf: id => fixedSupplyOf(id),
     pinnedRecipeOf: id => pinnedRecipeOf(id),
     isExtensionRecipe,
+    isDeliverItem,
     seedInputs: seedInputs.value.map(({itemId, ratePerMinute, rateExact, mode: m}) => ({itemId, ratePerMinute, rateExact, mode: m})),
   }))
 
@@ -1445,7 +1839,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof routeLibraryItemId.value === 'string') void loadLibraryItem(routeLibraryItemId.value) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; encodeVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-return {generationTaskId, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, hasAnyDriver, canRemoveTarget, setTargetRate, removeTarget, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+  return {generationTaskId, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, hasAnyDriver, canRemoveTarget, setTargetRate, setTargetItem, removeTarget, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

@@ -20,13 +20,15 @@ type machineRecycle struct {
 	netOutput       materialRate
 	source, surplus []*placed
 	intake          []*placed
-	// outputGate/inputGate 职责：保存回流优先出口和可选新料合流门；使用：装配与终检；边界：密铺零净补料时inputGate为空，回料直接进入机器带。
+	// outputGate/inputGate 职责：保存有竞争去向或来料时的优先门；使用：装配与终检；边界：省门须经零净进出料与实体直连证明。
 	outputGate, inputGate *placed
 	fresh, returned       *placed
 	// freshPath/returnedPath 职责：保存外端到真实槽口的完整带链；使用：连通与毛流复核；边界：不计入规范净流边。
 	freshPath, returnedPath []*placed
 	outputSlot              int8
 	route                   *transportRoute
+	// compact 职责：保留紧凑接头来源；使用：净出口接线和冻结后核验；边界：仍须证明净出口的实体与容量。
+	compact bool
 }
 
 // recipeHasMachineRecycle 职责：识别配方层面同物品输入与输出；使用：选择支持本地回流的模式；边界：不把不同生产节点的SCC误作设备内部循环。
@@ -46,7 +48,7 @@ func (b *builder) prepareMachineRecycles(row *transportRow) error {
 	return b.prepareMachineRecyclesWithClosedIntake(row, false)
 }
 
-// prepareMachineRecyclesWithClosedIntake 仅为已证明无新料的组合复用直接回机入口。
+// prepareMachineRecyclesWithClosedIntake 职责：装配每种回流物料的进出门；使用：机器行或组合行；边界：关闭新料入口必须证明净补料为零。
 func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, closedIntake bool) error {
 	if !recipeHasMachineRecycle(row.recipe) {
 		return nil
@@ -56,6 +58,7 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 		return err
 	}
 	share := exact.Frac(int64(row.count), int64(row.info.MachineCount))
+	compact := !closedIntake && b.canCompactMachineRecycles(row)
 	inputCursor := math.Inf(1)
 	for _, input := range row.inputs {
 		inputCursor = math.Min(inputCursor, input.a.x-4)
@@ -90,8 +93,15 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 		if exact.Cmp(grossIn, b.logistics.beltCapacity) > 0 || exact.Cmp(grossOut, b.logistics.beltCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配方%d回流物品%d机器行毛输入/输出%.3f/%.3f超过单带容量%.3f/min", row.recipe.ID, item, exact.Float64(grossIn), exact.Float64(grossOut), exact.Float64(b.logistics.beltCapacity))}
 		}
-		entry := &machineRecycle{row: row, item: item, rate: rate, netInput: exact.Max(exact.Zero(), exact.Sub(grossIn, grossOut)), netOutput: exact.Max(exact.Zero(), exact.Sub(grossOut, grossIn))}
-		if err := b.prepareRecycleIntake(entry, stub, inputCursor, closedIntake); err != nil {
+		entry := &machineRecycle{row: row, item: item, rate: rate, netInput: exact.Max(exact.Zero(), exact.Sub(grossIn, grossOut)), netOutput: exact.Max(exact.Zero(), exact.Sub(grossOut, grossIn)), compact: compact}
+		intakeX := inputCursor
+		if compact && exact.IsPositive(entry.netInput) {
+			intakeX, err = b.findCompactRecycleGate(row, entry, stub[0].a.x-3, inputCursor, true, flows.recycle)
+			if err != nil {
+				return err
+			}
+		}
+		if err := b.prepareRecycleIntake(entry, stub, intakeX, closedIntake || compact); err != nil {
 			return err
 		}
 		row.inputs[item] = entry.fresh
@@ -101,43 +111,19 @@ func (b *builder) prepareMachineRecyclesWithClosedIntake(row *transportRow, clos
 			x = b.compactRecycleOutputX(row, x)
 		}
 		for _, previous := range row.recycles {
-			x = math.Min(x, previous.outputGate.a.x-4)
+			if previous.outputGate != nil {
+				x = math.Min(x, previous.outputGate.a.x-4)
+			}
 		}
-		trunk := output[0]
-		for trunk.a.x > x+3 {
-			belt := b.make(2000+b.setting.BeltLv, trunk.a.x-1, trunk.a.y, 0)
-			connect(trunk, belt)
-			entry.source = append(entry.source, belt)
-			trunk = belt
-		}
-		surplusSlot := int8(1)
-		if trunk.a.y < row.line.machines[0].a.y {
-			surplusSlot = 3
-		}
-		// 优先回流沿原出货带向西继续，净产品向机器侧引出；不能把北侧
-		// 优先端放在下一种外轨产物的横带上（真实配方58的石墨轨）。
-		entry.outputSlot = 2
-		// 输出优先口必须允许同物料在回路满载时从另一口溢出。原版过滤会把该物料锁在优先口。
-		entry.outputGate = b.recycleGate(x, trunk.a.y, entry.outputSlot, 0)
-		gateInput, err := b.buildRecyclePort(entry.outputGate, 0, true)
-		if err != nil {
-			return err
-		}
-		connect(trunk, gateInput[0])
-		entry.source = append(entry.source, gateInput...)
-		returnOutput, err := b.buildRecyclePort(entry.outputGate, entry.outputSlot, false)
-		if err != nil {
-			return err
-		}
-		start := returnOutput[0]
-		start.record.Parameters = []int32{int32(item), beltRateLabel(rate)}
-		if exact.IsPositive(entry.netOutput) {
-			entry.surplus, err = b.buildRecyclePort(entry.outputGate, surplusSlot, false)
+		if compact && exact.IsPositive(entry.netOutput) {
+			x, err = b.findCompactRecycleGate(row, entry, output[0].a.x-3, x, false, flows.recycle)
 			if err != nil {
 				return err
 			}
 		}
-		entry.route = &transportRoute{edge: quant.FlowEdge{ID: fmt.Sprintf("machine-recycle:%d:%d:%d", row.owner, len(b.machineRecycles), item), ItemID: item, FlowKind: "machine-recycle"}, rate: rate, from: row, to: row, start: start, routingEntry: returnOutput[len(returnOutput)-1], end: entry.returned, path: returnOutput}
+		if err := b.prepareRecycleOutput(entry, output[0], x); err != nil {
+			return err
+		}
 		row.recycles = append(row.recycles, entry)
 		b.machineRecycles = append(b.machineRecycles, entry)
 		inputCursor -= 4
@@ -185,11 +171,8 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 		if !exact.IsPositive(want) || !exact.Equal(entry.rate, want) {
 			return &blueprint.Error{Code: "GEN_E_FLOW", Message: "机器回流份额与毛输入/输出的共同部分不守恒"}
 		}
-		if err := validateRecycleGate(entry.outputGate, entry.outputSlot, 0, entry.row.quarterTurns, indices); err != nil {
-			return err
-		}
 		route := entry.route
-		if len(route.path) < 2 || route.start != route.path[0] || route.end != entry.returned || route.path[len(route.path)-1] != entry.returned || route.start.input != entry.outputGate || route.start.record.InputFromSlot != entry.outputSlot {
+		if len(route.path) < 2 || route.start != route.path[0] || route.end != entry.returned || route.path[len(route.path)-1] != entry.returned {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流带没有从优先出货口连接到优先回料口"}
 		}
 		if err := validateBusFabricChain(route.path, indices); err != nil {
@@ -209,20 +192,11 @@ func (b *builder) validateMachineRecycles(indices map[*placed]int, beltLoads map
 		for i, j := 0, len(output)-1; i < j; i, j = i+1, j-1 {
 			producer[i], producer[j] = producer[j], producer[i]
 		}
-		if len(producer) == 0 || producer[len(producer)-1].output != entry.outputGate || producer[len(producer)-1].record.OutputToSlot != 0 {
-			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器毛出货带没有抵达回流优先门"}
-		}
 		if err := validateBusFabricChain(producer, indices); err != nil {
 			return err
 		}
-		surplusSlot := int8(1)
-		origin := entry.row.line.machines[0].a
-		localGate := denseRotateVector(vector{entry.outputGate.a.x - origin.x, entry.outputGate.a.y - origin.y, 0}, -entry.row.quarterTurns)
-		if localGate.y < 0 {
-			surplusSlot = 3
-		}
-		if exact.IsPositive(entry.netOutput) && (len(entry.surplus) == 0 || entry.surplus[0].input != entry.outputGate || entry.surplus[0].record.InputFromSlot != surplusSlot) {
-			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流物品的净产物没有独立出口"}
+		if err := validateRecycleOutput(entry, producer, indices); err != nil {
+			return err
 		}
 		// 回流链、共同毛出货段和共同机器进料段各叠加一次；新料与净出口按独立容量
 		// 核算，不能以未承诺的逐帧速度限制假装库存和启动已经验证。

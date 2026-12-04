@@ -21,14 +21,20 @@ type mode1DeliveryIdentity struct {
 	first, start *placed
 }
 
+// mode1DeliverySource 职责：唯一标识一个实际出货来源。使用：交付带合流预算。边界：旧图按行，级联图按汇流后限带宽的子通道。
+type mode1DeliverySource struct {
+	row     *transportRow
+	channel *placed
+}
+
 // mode1DeliveryGroup 职责：登记同物料容量组、独立共享尾带和唯一监测；使用：路由及终检；边界：head/end在创建时固定身份，不能从成员路径末节点反推。
 type mode1DeliveryGroup struct {
 	item    int
 	members []*transportRoute
 	// maximum/planned职责：区分配置毛能力与规范净产量；使用：实际带宽和监测期望；边界：不得互相替代。
 	maximum, planned materialRate
-	// sources职责：按真实生产行去重毛贡献；使用：多个规范份额共享上游时；边界：不同生产行不得互相抵消。
-	sources map[*transportRow]materialRate
+	// sources 职责：按实际来源去重容量贡献。使用：多个规范份额共用末端。边界：生产行或并行主带分别累加。
+	sources map[mode1DeliverySource]materialRate
 	// head/end职责：固定真实尾链身份；使用：路由、裁尾和终检；边界：不能从可变path反推。
 	head, end *placed
 	// entry 职责：在监测开启时固定监测宿主的同高上游；使用：确保尾部不因转弯失去有效采样点；边界：未开启监测时为空。
@@ -67,14 +73,14 @@ func (b *builder) planMode1DeliveryGroups(ctx context.Context) ([]*mode1Delivery
 		if route.from == nil || route.to != nil {
 			continue
 		}
-		full, e := b.stationOutputMaximum(route)
+		source, full, e := b.mode1DeliverySourceMaximum(route)
 		if e != nil {
 			return nil, e
 		}
 		var chosen *mode1DeliveryGroup
 		for _, g := range groups {
 			extra := full
-			if _, known := g.sources[route.from]; known {
+			if _, known := g.sources[source]; known {
 				extra = exact.Zero()
 			}
 			if g.item == route.edge.ItemID && exact.Cmp(exact.Add(g.maximum, extra), b.logistics.beltCapacity) <= 0 && exact.Cmp(exact.Add(g.planned, route.rate), b.logistics.beltCapacity) <= 0 {
@@ -83,17 +89,40 @@ func (b *builder) planMode1DeliveryGroups(ctx context.Context) ([]*mode1Delivery
 			}
 		}
 		if chosen == nil {
-			chosen = &mode1DeliveryGroup{item: route.edge.ItemID, sources: map[*transportRow]materialRate{}}
+			chosen = &mode1DeliveryGroup{item: route.edge.ItemID, sources: map[mode1DeliverySource]materialRate{}}
 			groups = append(groups, chosen)
 		}
-		if _, known := chosen.sources[route.from]; !known {
-			chosen.sources[route.from] = full
+		if _, known := chosen.sources[source]; !known {
+			chosen.sources[source] = full
 			chosen.maximum = exact.Add(chosen.maximum, full)
 		}
 		chosen.planned = exact.Add(chosen.planned, route.rate)
 		chosen.members = append(chosen.members, route)
 	}
 	return groups, nil
+}
+
+// mode1DeliverySourceMaximum 职责：确定交付段所接的真实行或级联子通道及其上界。使用：规划和独立核验。
+// 边界：溢流带可能承受运行中的整带回压，不以计划净量压低容量。
+func (b *builder) mode1DeliverySourceMaximum(route *transportRoute) (mode1DeliverySource, materialRate, error) {
+	if link := route.cascade; link != nil {
+		for _, segment := range link.upstream {
+			if segment.end == nil {
+				continue
+			}
+			port := segment.end.splitterPortLink
+			if port == nil || !port.input || !port.assembly.priorityOutput {
+				continue
+			}
+			if segment.end == link.head {
+				return mode1DeliverySource{channel: link.head}, b.logistics.beltCapacity, nil
+			}
+			break
+		}
+		return mode1DeliverySource{}, exact.Zero(), transportAllocationError(route.edge, route.rate, "交付路线缺少真实级联子通道")
+	}
+	full, err := b.stationOutputMaximum(route)
+	return mode1DeliverySource{row: route.from}, full, err
 }
 
 // mode1DeliveryPositions 职责：分配原料同侧的独立地面交付槽；使用：交付实体创建之前；边界：普通及密铺直连读取联合边界计划，兼容调用保留原有独立槽，不把高层入口当成地面占位。

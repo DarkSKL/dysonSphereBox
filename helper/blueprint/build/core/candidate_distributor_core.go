@@ -42,6 +42,10 @@ type DistributorFallback struct {
 
 // DistributorCandidateSpec 职责：完整解释一个配送候选；使用：外部隔离候选及单次求解；边界：纯值参数，不保存实体、Builder 或已有获胜者。
 type DistributorCandidateSpec struct {
+	// ProductionPacking 职责：选择接头与机排的几何优化；使用：配送黑盒内部；边界：配送设施仍使用原有端口与库存规则。
+	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
+	// CascadeModel 指定黑盒内多级净产出通道的分流模型；使用：独立模型比较；边界：零值沿用原配送候选。
+	CascadeModel int16 `json:"cascadeModel,omitempty"`
 	// ID 职责：提供枚举内稳定身份；使用：诊断；边界：不参与几何运算。
 	ID string `json:"id"`
 	// GroupID 职责：标识同拓扑策略组；使用：引擎归约及备用条件；边界：与街道容量组数不同。
@@ -309,7 +313,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 		if err != nil {
 			return nil, err
 		}
-		detached := distributorDetachedSurfaceSupported(req) && !recycle &&
+		detached := distributorDetachedSurfaceSupported(req) && !recycle && !hasCascadeOutputs(input.graph) &&
 			!b.setting.EnableIntermediateBuffer && !needsByproductPriority(req.Plan, b.flowGraph, dataset)
 		street := b.hasDenseFlyStreet(req, dataset)
 		strategies := options.Dense
@@ -381,6 +385,14 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 	specs, err = normalizeDistributorCandidateSpecs(ctx, input, specs)
 	if err != nil {
 		return nil, err
+	}
+	if req.Mode == 2 {
+		specs = cascadeCandidates(input.graph, specs, func(spec *DistributorCandidateSpec) *int16 {
+			if spec.Topology != DistributorDenseBlackbox && spec.Topology != DistributorStandardField {
+				return nil
+			}
+			return &spec.CascadeModel
+		})
 	}
 	for i := range specs {
 		specs[i].ID = fmt.Sprintf("%s/%d", specs[i].GroupID, i)
@@ -534,6 +546,11 @@ func distributorDetachedSurfaceSupported(req Request) bool {
 
 // newDistributorAssembly 职责：应用唯一规格并创建短时装配内存；使用：单次求解与局部测量共用；边界：禁用历史获胜者剪枝，不共享可变实体。
 func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec DistributorCandidateSpec) (*builder, context.Context, error) {
+	ctx, err := cascadeCandidateContext(ctx, input.graph, spec.CascadeModel)
+	if err != nil {
+		return nil, ctx, err
+	}
+	ctx = spec.ProductionPacking.apply(ctx)
 	ctx = context.WithValue(ctx, denseFlyFacilityPruneDisabledKey{}, true)
 	if spec.LargeField {
 		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, spec)

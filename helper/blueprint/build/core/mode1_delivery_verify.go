@@ -48,7 +48,7 @@ func (b *builder) validateMode1Deliveries() error {
 	colors := map[*placed]int{}
 	allowed := map[*placed]bool{}
 	arms := map[*placed]bool{}
-	loads := map[*placed]map[*transportRow]materialRate{}
+	loads := map[*placed]map[mode1DeliverySource]materialRate{}
 	seenRoutes := map[*transportRoute]bool{}
 	step := 1.
 	if b.nativeLatitudeScaled && b.nativeLongitudeScale > 0 {
@@ -80,7 +80,7 @@ func (b *builder) validateMode1Deliveries() error {
 				return fail("交付口没有与原料入口保持独立同侧边界")
 			}
 		}
-		fulls := map[*transportRow]materialRate{}
+		fulls := map[mode1DeliverySource]materialRate{}
 		net, maximum := exact.Zero(), exact.Zero()
 		for _, r := range g.members {
 			id, ok := p.identities[r]
@@ -103,16 +103,21 @@ func (b *builder) validateMode1Deliveries() error {
 			if !hasStart || !hasHead {
 				return fail("成员未经过自己的物理起点或预定合流头")
 			}
-			full, e := b.stationOutputMaximum(r)
+			source, full, e := b.mode1DeliverySourceMaximum(r)
 			if e != nil {
 				return e
 			}
-			if _, known := fulls[r.from]; !known {
-				fulls[r.from] = full
+			if _, known := fulls[source]; !known {
+				fulls[source] = full
 				maximum = exact.Add(maximum, full)
 			}
 			net = exact.Add(net, r.rate)
-			for _, node := range append(append([]*placed{}, actual...), r.sharedPath...) {
+			checked := actual
+			// 级联主带和机器毛流由独立规则核验，交付容量从溢流带开始。
+			if r.cascade == nil {
+				checked = append(append([]*placed{}, actual...), r.sharedPath...)
+			}
+			for _, node := range checked {
 				if !alive[node] {
 					return fail("份额引用蓝图外实体")
 				}
@@ -128,9 +133,9 @@ func (b *builder) validateMode1Deliveries() error {
 				colors[node] = g.item
 				allowed[node] = true
 				if loads[node] == nil {
-					loads[node] = map[*transportRow]materialRate{}
+					loads[node] = map[mode1DeliverySource]materialRate{}
 				}
-				loads[node][r.from] = full
+				loads[node][source] = full
 			}
 			for _, arm := range r.filters {
 				arms[arm] = true
@@ -153,8 +158,8 @@ func (b *builder) validateMode1Deliveries() error {
 		if len(fulls) != len(g.sources) || !exact.Equal(net, g.planned) || !exact.Equal(maximum, g.maximum) || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 || exact.Cmp(net, maximum) > 0 {
 			return fail("来源配置毛能力或净份额不守恒/超带宽")
 		}
-		for row, full := range fulls {
-			if !exact.Equal(g.sources[row], full) {
+		for source, full := range fulls {
+			if !exact.Equal(g.sources[source], full) {
 				return fail("配置来源与计划不一致")
 			}
 		}

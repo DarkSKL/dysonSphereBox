@@ -46,20 +46,20 @@ func layoutShapeCost(preferred, area, aspect float64) float64 {
 
 // validLayoutCandidateCost 职责：核对排序会使用的真实设施和线路代价；使用：拒绝NaN、负数和无穷大绕过比较；边界：不校验实体或推测缺失线路。
 func validLayoutCandidateCost(metrics LayoutMetrics, facilities int) bool {
-	return facilities >= 0 && validLayoutShape(metrics) && !math.IsInf(layoutShapeObjective(metrics), 0) &&
+	return facilities >= 0 && metrics.entityCount >= 0 && validLayoutShape(metrics) && !math.IsInf(layoutShapeObjective(metrics), 0) &&
 		metrics.TotalBeltLengthMeters >= 0 && !math.IsNaN(metrics.TotalBeltLengthMeters) && !math.IsInf(metrics.TotalBeltLengthMeters, 0) &&
 		metrics.InternalBeltLength >= 0 && !math.IsNaN(metrics.InternalBeltLength) && !math.IsInf(metrics.InternalBeltLength, 0) &&
 		metrics.BeltCount >= 0 && metrics.CrossLayerConnections >= 0 && metrics.CrossAreaConnections >= 0 && metrics.ExternalInputCount >= 0
 }
 
-// BetterLayoutCandidate 职责：按近方形达标档、真实设施数、共同形状代价、面积和线路稳定排序；使用：各生产模式完整终检后的唯一比较器，无设施差异时两侧均传0。
+// BetterLayoutCandidate 职责：按近方形达标档、真实设施数及最终包络面积稳定排序；使用：各生产模式完整终检后的共同比较器，无设施差异时两侧均传0。
 // 边界：不读取密度、拓扑或缓存ShapeObjective，不奖励填带降低BlankRatio；双方均未达标时只选较优失败形状，调用方须用LayoutShapeAccepted单独记录验收。
-// 逻辑流：1. 排除无效度量 => 2. 优先验收达标 => 3. 同档节省真实设施 => 4. 比较面积/最长边和实际带长 => 5. 同分保留原候选。
+// 逻辑流：1. 排除无效度量 => 2. 优先验收达标 => 3. 同档节省真实设施 => 4. 比较全 Area 包络面积 => 5. 同面积按几何和线路裁决。
 func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int) bool {
 	return betterLayoutCandidate(a, facilitiesA, b, facilitiesB, false)
 }
 
-// betterLayoutCandidate 职责：统一布局与预览的择优顺序；使用：形状达标后优先少塔，在同塔数下优先消除密铺跨排长斜带；边界：普通布局沿用原有面积和实体成本。
+// betterLayoutCandidate 职责：统一布局与预览的占地择优顺序；使用：按验收和设施分档后的共同归约；边界：长斜带、生产空白和线路成本仅改变同面积的顺序。
 func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int, stationLayout bool) bool {
 	if !validLayoutCandidateCost(a, facilitiesA) {
 		return false
@@ -71,34 +71,30 @@ func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 	if acceptedA != acceptedB {
 		return acceptedA
 	}
-	if acceptedA && stationLayout {
-		if facilitiesA != facilitiesB {
-			return facilitiesA < facilitiesB
-		}
-		if a.stationDiagonalRuns != b.stationDiagonalRuns {
-			return a.stationDiagonalRuns < b.stationDiagonalRuns
-		}
-		if a.EnvelopeArea != b.EnvelopeArea {
-			return a.EnvelopeArea < b.EnvelopeArea
-		}
-	}
-	if acceptedA && (a.entityCount > 0 || b.entityCount > 0) {
-		if a.entityCount == 0 || b.entityCount == 0 {
-			return a.entityCount > 0
-		}
-		// 面积及建筑数都来自同一份成品。两项乘积对两者相同比例的节省给出相同权重，
-		// 使节省一座塔但增加数千段带的布局也按真实总成本竞争。
-		x, y := a.EnvelopeArea*float64(a.entityCount), b.EnvelopeArea*float64(b.entityCount)
-		if x != y {
-			return x < y
-		}
-	}
 	if facilitiesA != facilitiesB {
 		return facilitiesA < facilitiesB
 	}
-	// 合格候选先节省整厂包络；同面积才按走线和形状裁决。逐项排序在并行归约中仍然传递。
-	if acceptedA && a.EnvelopeArea != b.EnvelopeArea {
-		return a.EnvelopeArea < b.EnvelopeArea
+	if acceptedA {
+		if a.EnvelopeArea != b.EnvelopeArea {
+			return a.EnvelopeArea < b.EnvelopeArea
+		}
+		if stationLayout && a.stationDiagonalRuns != b.stationDiagonalRuns {
+			return a.stationDiagonalRuns < b.stationDiagonalRuns
+		}
+		if a.productionGap.enabled != b.productionGap.enabled {
+			return a.productionGap.enabled
+		}
+		if a.productionGap.enabled {
+			if x, y := productionGapCost(a), productionGapCost(b); x != y {
+				return x < y
+			}
+		}
+		if a.entityCount != b.entityCount {
+			if a.entityCount == 0 || b.entityCount == 0 {
+				return a.entityCount > 0
+			}
+			return a.entityCount < b.entityCount
+		}
 	}
 	// 不用成对epsilon判等，避免A≈B、B≈C但A不≈C造成归约顺序改变胜者。
 	for _, cost := range [][2]float64{
@@ -117,6 +113,11 @@ func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 		}
 	}
 	return false
+}
+
+// envelopeAreaDominated 职责：比较候选占地下界与已验收成品面积；使用：固定几何剪枝；边界：没有成品上界或面积相等时继续搜索。
+func envelopeAreaDominated(lower, upper float64) bool {
+	return upper > 0 && lower > upper
 }
 
 // LayoutShapePolicy 职责：定义工作流任务的形状验收策略；使用：输入归一工具；边界：控制形状评分与有限搜索，不改变实体物理规则。

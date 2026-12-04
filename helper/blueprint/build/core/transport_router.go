@@ -166,7 +166,11 @@ func (b *builder) transportRoutingRoutes() []*transportRoute {
 	routes := append([]*transportRoute{}, b.denseProducerSplitRoutes()...)
 	routes = append(routes, b.productionBufferRoutes()...)
 	routes = append(routes, b.byproductPriorityRoutes()...)
+	routes = append(routes, b.cascadeRoutingRoutes()...)
 	for _, route := range b.transportRoutes {
+		if route.cascade != nil && route.to != nil {
+			continue
+		}
 		if !route.placedJoin && !route.localCofeed && len(route.directArms) == 0 {
 			routes = append(routes, route)
 		}
@@ -737,6 +741,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if err := b.commitProductionBuffers(); err != nil {
 		return err
 	}
+	if err := b.commitCascadeTransport(); err != nil {
+		return err
+	}
 	if err := b.commitByproductPriorityInputs(); err != nil {
 		return err
 	}
@@ -789,7 +796,7 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 		return append([]vector{}, path...), 0
 	}
 	allowed := func(v vector) bool {
-		if v.x < env.minimum.x || v.y < env.minimum.y || v.x > env.maximum.x || v.y > env.maximum.y || v.z < 0 || v.z > transportMaxHeight || env.blocked[beltCell(v)] && v != start && v != end {
+		if v.x < env.minimum.x || v.y < env.minimum.y || v.x > env.maximum.x || v.y > env.maximum.y || v.z+1e-6 < env.minimum.z || v.z > transportMaxHeight || env.blocked[beltCell(v)] && v != start && v != end {
 			return false
 		}
 		for owner := range env.reserved[beltCell(v)] {

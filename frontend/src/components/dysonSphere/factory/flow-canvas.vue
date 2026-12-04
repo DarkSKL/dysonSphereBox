@@ -2,11 +2,12 @@
 import {Background} from '@vue-flow/background'
 import {useVueFlow, VueFlow, type NodeMouseEvent} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
-import {AlertTriangle, Crosshair, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Redo2, Search, Undo2, X} from '@lucide/vue'
+import {AlertTriangle, Crosshair, Layers, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Redo2, Search, Undo2, X} from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {buildFlowGraph, relatedFlowElements, type FlowLayoutNode} from '../../../pages/services/dysonSphere/factory-graph'
 import {ensureFactoryIcons} from '../../../pages/services/dysonSphere/factory-icons'
+import CascadeDock from './cascade-dock.vue'
 import FactoryNode, {type FactoryNodeContext} from './factory-node.vue'
 import FlowEdge from './flow-edge.vue'
 import IconSelect from './icon-select.vue'
@@ -15,6 +16,7 @@ import NodeContextMenu from './node-context-menu.vue'
 
 const props = defineProps<{w: QuantWorkspace}>()
 const selectedNode = defineModel<string | null>('selected', {default: null})
+const cascadeOpen = defineModel<boolean>('cascadeOpen', {default: false})
 const flowId = 'quant-flow'
 const stageEl = ref<HTMLElement | null>(null)
 const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized, viewport} = useVueFlow(flowId)
@@ -47,7 +49,7 @@ const laneCounts = computed(() => {
 })
 const edges = computed(() => graph.value.edges.map(edge => ({
   id: edge.id, source: edge.source, target: edge.target, sourceHandle: edge.sourceHandle, targetHandle: edge.targetHandle, type: 'flow',
-  data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
+  data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, consumptionTier: edge.consumptionTier, consumptionOrder: edge.consumptionOrder, label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
 })))
 
 // =============== 向后扩展面板与拖线交互 ===============
@@ -412,6 +414,17 @@ const onPalettePick = (itemId: number): void => {
           </template>
           <div class="warning-tooltip"><p v-for="(msg, idx) in w.warnings" :key="idx">{{ msg }}</p></div>
         </n-tooltip>
+        <n-tooltip v-if="!w.replay && !w.previewStale && w.cascadeLogisticsChecks.cascade">
+          <template #trigger>
+            <button type="button" class="flow-cascade-badge" :class="w.cascadeLogisticsChecks.cascade.passed ? 'is-ok' : 'is-fail'" :aria-expanded="cascadeOpen" @click="cascadeOpen = !cascadeOpen">
+              <Layers :size="13" /><span>{{ w.cascadeLogisticsChecks.cascade.passed ? '多级优先已核验' : '多级优先未通过' }}</span>
+            </button>
+          </template>
+          <div class="warning-tooltip">
+            <p><code class="type-mono">{{ w.cascadeLogisticsChecks.cascade.ruleId }}</code></p>
+            <p>{{ w.cascadeLogisticsChecks.cascade.message || '已完成物理优先口与末级溢流出口结构校验。' }}</p>
+          </div>
+        </n-tooltip>
         <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
         <div class="tool-group is-view">
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canUndo || w.replay" aria-label="撤销" @click="closeContextMenu(); w.undo()"><Undo2 :size="14" /></button></template>撤销 (Ctrl+Z)</n-tooltip>
@@ -462,6 +475,8 @@ const onPalettePick = (itemId: number): void => {
       <div v-if="dragWire" class="drag-wire-badge" :style="{left: `${dragWire.badgeX}px`, top: `${dragWire.badgeY}px`}">
         <ItemIcon :name="dragWire.itemName" :size="14" /><span>松开，扩展{{ dragWire.itemName }}</span>
       </div>
+      <!-- 外置油氢与多级出口控制舱（抽离自右侧计算与布局面板，按需展开） -->
+      <CascadeDock v-model:open="cascadeOpen" :w="w" />
     </div>
   </section>
 </template>
@@ -525,10 +540,13 @@ const onPalettePick = (itemId: number): void => {
 .flow-stats { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 10px; margin-left: 4px; white-space: nowrap; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-muted); font-size: 11px; }
 .flow-stats strong { margin-right: 2px; color: var(--ds-text-primary); font-size: 13px; }
 .flow-warning-badge { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--ds-warning) 55%, var(--ds-border-default)); border-radius: 2px; padding: 0 8px; background: color-mix(in srgb, var(--ds-warning) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-warning); font-size: 11px; white-space: nowrap; cursor: help; }
+.flow-cascade-badge { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 5px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 8px; background: var(--ds-bg-panel-elevated); font-size: 11px; white-space: nowrap; cursor: pointer; }
+.flow-cascade-badge.is-ok { border-color: var(--ds-success-border); background: color-mix(in srgb, var(--ds-success) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-success); }
+.flow-cascade-badge.is-fail { border-color: var(--ds-error-border); background: color-mix(in srgb, var(--ds-error) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-error); }
 .warning-tooltip { max-width: 340px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; line-height: 1.5; }
 .warning-tooltip p { margin: 0; }
 .flow-state { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; white-space: nowrap; }
-@container flow-stage (max-width: 980px) { .flow-state { display: none; } }
+@container flow-stage (max-width: 980px) { .flow-state { display: none; } .flow-cascade-badge span { display: none; } .flow-cascade-badge { padding: 0 6px; } }
 @container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select { width: 112px; } .tool-select.dataset { width: 112px; } .tool-select.short { width: 96px; } }
 .flow-state.is-busy { color: var(--ds-brand); }
 .flow-empty { position: relative; display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ds-text-muted); font-size: 13px; text-align: center; }

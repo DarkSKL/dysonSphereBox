@@ -67,6 +67,8 @@ type solvedMaterialPlan struct {
 	explicitTargetOrder []int
 	// explicitDemands 职责：保存原请求显式目标精确速率；使用：与派生交付合并；边界：严格为正。
 	explicitDemands map[int]*big.Rat
+	// deliverItemIDs 职责：保存经闭包校验的显式交付选择；使用：结果投影与指纹；边界：按 ID 升序去重，不随余量变化。
+	deliverItemIDs []int
 	// derivedDeliveries 职责：保存正算/消化派生交付精确增量；使用：Result.DerivedTargets；边界：严格为正且来源于本地制造。
 	derivedDeliveries map[int]*big.Rat
 	// leftovers 职责：保存最终持续剩余副产物精确速率；使用：Result.Leftovers；边界：严格为正。
@@ -535,6 +537,17 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 		registerRecipe(fact, itemID)
 	}
 
+	selectedDeliveries, err := validateDeliverItems(d, req.DeliverItemIDs, activeRecipes, fixedSupplies)
+	if err != nil {
+		return nil, err
+	}
+	// 可交付的本地余量有实际出货口，沿用原有交付物品的免溢出成本；严格消化仍要求精确零剩余。
+	for _, id := range selectedDeliveries {
+		if !zeroSurplusItems[id] {
+			deliverableItems[id] = true
+		}
+	}
+
 	// 7. 确立物品与配方的稳定确定性顺序。
 	itemOrder := make([]int, 0, len(activeItems))
 	addedItem := map[int]bool{}
@@ -787,7 +800,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 			return nil, qerror("Q_E_INFEASIBLE", fmt.Sprintf("物品 %s 未满足零剩余约束，残余 %s/min", d.ByID[id].Name, remaining.RatString()))
 		}
 		if remaining.Sign() > 0 {
-			// 仅对显式启用派生交付、非定量原输入、且确实由本地制造产生净正供给的物品转入派生交付。
+			// 回代后只允许本地正净产物进入余量交付，进口与显式需求继续独立核算。
 			isExactSupply := fixedSupplies[id].mode == "exact"
 			if deliverableItems[id] && !isExactSupply && localNet.Sign() > 0 && imported.Sign() == 0 {
 				derivedDeliveries[id] = remaining
@@ -803,6 +816,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 	}
 
 	// 12. 构造包含完整无损精确值的规范请求指纹载荷（确保 15 与 15.0000000000000000001 指纹不同）。
+	req.DeliverItemIDs = selectedDeliveries
 	canonicalPayload := buildCanonicalRequestFingerprint(d, req, settings, explicitTargetOrder, explicitDemands, fixedSupplies, pinnedRecipes)
 
 	return &solvedMaterialPlan{
@@ -816,6 +830,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 		unsupportedFactory:      unsupportedExternal,
 		explicitTargetOrder:     explicitTargetOrder,
 		explicitDemands:         explicitDemands,
+		deliverItemIDs:          selectedDeliveries,
 		derivedDeliveries:       derivedDeliveries,
 		leftovers:               leftovers,
 		lpCost:                  totalLPCost,
@@ -911,14 +926,18 @@ func buildCanonicalRequestFingerprint(
 		Extensions    []extEntry    `json:"extensions,omitempty"`
 		Scheme        Scheme        `json:"scheme"`
 		Settings      Settings      `json:"settings"`
+
+		// DeliverItemIDs 职责：把交付意图纳入方案身份；使用：以已验证的规范顺序参与哈希；边界：空值省略以保持历史指纹。
+		DeliverItemIDs []int `json:"deliverItemIds,omitempty"`
 	}{
-		Dataset:       d.Info.Key,
-		DataVersion:   d.Info.DataVersion,
-		Targets:       targets,
-		FixedSupplies: supplies,
-		PinnedRecipes: pins,
-		Extensions:    exts,
-		Scheme:        req.Scheme,
-		Settings:      settings,
+		Dataset:        d.Info.Key,
+		DataVersion:    d.Info.DataVersion,
+		Targets:        targets,
+		FixedSupplies:  supplies,
+		PinnedRecipes:  pins,
+		Extensions:     exts,
+		Scheme:         req.Scheme,
+		Settings:       settings,
+		DeliverItemIDs: req.DeliverItemIDs,
 	}
 }

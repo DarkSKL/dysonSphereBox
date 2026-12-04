@@ -50,6 +50,10 @@ type FlowEdge struct {
 	Exact *ExactNumber `json:"exact,omitempty"`
 	// FlowKind 职责：区分 internal/external-input/target-output/leftover；使用：边界说明；边界：不改变供需账。
 	FlowKind string `json:"flowKind"`
+	// ConsumptionTier 职责：标记闭环核心（1）、其它内耗（2）或出口（3）；使用：勾选交付且存在多级消费的物品；边界：0 表示采用原有配对。
+	ConsumptionTier int `json:"consumptionTier,omitempty"`
+	// ConsumptionOrder 职责：保存同物品从 1 开始的消费端全局顺位；使用：同端点的多条来边共用顺位；边界：不适用时为 0。
+	ConsumptionOrder int `json:"consumptionOrder,omitempty"`
 }
 
 // FlowComponent 职责：保存不可拆掉循环边的布局组；使用：拓扑排布；边界：组顺序是 DAG 顺序，不代表循环运输已验证。

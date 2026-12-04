@@ -30,6 +30,10 @@ export function ExportBlueprint(arg1, arg2) {
   return window['go']['factory']['Service']['ExportBlueprint'](arg1, arg2);
 }
 
+export function ExportReportPNG(arg1, arg2) {
+  return window['go']['factory']['Service']['ExportReportPNG'](arg1, arg2);
+}
+
 export function ExportWorkspace(arg1) {
   return window['go']['factory']['Service']['ExportWorkspace'](arg1);
 }

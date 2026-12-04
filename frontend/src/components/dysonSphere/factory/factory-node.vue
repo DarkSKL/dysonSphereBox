@@ -296,9 +296,10 @@ const onExtendMouseDown = (event: MouseEvent, itemId = props.data.itemId): void 
         ><template #suffix>台</template></n-input-number>
       </div>
 
-      <!-- 本地自回流提示条（仅自循环配方出现） -->
+      <!-- 本地自回流提示条（仅自循环配方出现；参与多级优先分配时标注 L1 层级） -->
       <div v-if="selfRecycles.length" class="fnode-substrip is-recycle">
         <RefreshCw :size="10" />
+        <em v-if="data.hasCascadeEdges" class="recycle-tier type-display" title="L1 机器排内毛流自回流">L1</em>
         <span v-for="entry in selfRecycles" :key="entry.itemId" :title="`内部回流精确分数：${entry.fraction}/min`">自回流 {{ entry.name }} {{ entry.decimal }}/min</span>
       </div>
 
@@ -366,9 +367,10 @@ const onExtendMouseDown = (event: MouseEvent, itemId = props.data.itemId): void 
           v-for="port in data.outputs"
           :key="port.id"
           class="port-row is-drag nodrag"
-          :title="`${formatExactTooltip(port.exact) || port.name}（轻点或向右拖出扩展下游）`"
+          :title="`${formatExactTooltip(port.exact) || port.name}${port.deliverDeclared ? ' · 已声明多级优先出口' : ''}（轻点或向右拖出扩展下游）`"
           @mousedown.stop="e => onExtendMouseDown(e, port.itemId)"
         >
+          <i v-if="data.kind === 'production' && data.outputs.length > 1 && port.deliverDeclared" class="port-deliver-dot" aria-label="已声明多级优先出口" title="已声明多级优先出口" />
           <span class="port-rate type-display">{{ context.formatExact(port.exact, port.rate) }}</span><span class="port-name">{{ port.name }}</span><ItemIcon :name="port.name" :size="15" />
           <Handle :id="port.id" type="source" :position="Position.Right" class="port-handle" :connectable="false" />
         </div>
@@ -554,6 +556,7 @@ const onExtendMouseDown = (event: MouseEvent, itemId = props.data.itemId): void 
 // 条件附带条（锁定台数输入 / 自回流提示 / 非产线速率微调）
 .fnode-substrip { display: flex; align-items: center; gap: 6px; padding: 3px 10px 6px 12px; color: var(--ds-text-secondary); font-size: 10.5px; }
 .fnode-substrip.is-recycle { flex-wrap: wrap; color: var(--ds-text-muted); font-size: 10px; }
+.recycle-tier { padding: 0 4px; border: 1px solid color-mix(in srgb, var(--ds-brand) 45%, transparent); border-radius: 2px; background: color-mix(in srgb, var(--ds-brand) 12%, transparent); color: var(--ds-brand); font-size: 9px; font-style: normal; font-weight: 700; line-height: 13px; }
 .substrip-label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; color: var(--ds-brand); }
 .substrip-input { width: 84px; flex: 1; }
 .fnode-inline-edit { padding: 0 10px 7px 12px; }
@@ -572,6 +575,7 @@ const onExtendMouseDown = (event: MouseEvent, itemId = props.data.itemId): void 
 .port-row { position: relative; display: flex; height: 22px; max-width: 100%; align-items: center; gap: 5px; padding: 0 12px; }
 .port-name { min-width: 0; overflow: hidden; color: var(--ds-text-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .port-rate { flex: 0 0 auto; color: var(--ds-text-primary); font-size: 11px; }
+.port-deliver-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--ds-success); box-shadow: 0 0 0 1px var(--ds-success-border); }
 .port-handle { width: 7px !important; height: 7px !important; min-width: 0 !important; min-height: 0 !important; border: 1px solid var(--ds-bg-panel-elevated) !important; border-radius: 1px !important; background: var(--ds-text-muted) !important; transition: background-color 140ms ease, box-shadow 140ms ease; }
 .port-col.is-in .port-handle { left: -4px !important; }
 .port-col.is-out .port-handle { right: -4px !important; }

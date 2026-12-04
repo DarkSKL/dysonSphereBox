@@ -3,9 +3,119 @@ package build
 // 文件职责：证明回流优先门的单去向净产出可以直接出货。
 // 使用：密铺省去重复过滤臂后的终检；边界：多去向仍需独立分流，不能使用优先回流口作为净出口。
 
-import "DysonSphereBox/utils/exact"
+import (
+	"fmt"
+	"math"
 
-import "math"
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
+)
+
+// prepareRecycleOutput 职责：构造独立的优先回流口和按净流声明的出货口；使用：原位装配及局部门位试摆；边界：不把净货过滤到优先回流口。
+func (b *builder) prepareRecycleOutput(entry *machineRecycle, trunk *placed, x float64) error {
+	if entry.compact && !exact.IsPositive(entry.netOutput) {
+		// 毛产物全部回机时仅有一个去向，机器出货带本身就是回流起点。
+		b.bindMachineRecycleOutput(entry, []*placed{trunk})
+		return nil
+	}
+	for trunk.a.x > x+3 {
+		belt := b.make(2000+b.setting.BeltLv, trunk.a.x-1, trunk.a.y, 0)
+		connect(trunk, belt)
+		entry.source = append(entry.source, belt)
+		trunk = belt
+	}
+	surplusSlot := int8(1)
+	if trunk.a.y < entry.row.line.machines[0].a.y {
+		surplusSlot = 3
+	}
+	// 优先回流沿原出货带向西，净货从机器侧离开；过滤设为零以允许同料溢出。
+	entry.outputSlot = 2
+	entry.outputGate = b.recycleGate(x, trunk.a.y, entry.outputSlot, 0)
+	gateInput, err := b.buildRecyclePort(entry.outputGate, 0, true)
+	if err != nil {
+		return err
+	}
+	connect(trunk, gateInput[0])
+	entry.source = append(entry.source, gateInput...)
+	returnOutput, err := b.buildRecyclePort(entry.outputGate, entry.outputSlot, false)
+	if err != nil {
+		return err
+	}
+	returnOutput[0].record.Parameters = []int32{int32(entry.item), beltRateLabel(entry.rate)}
+	if exact.IsPositive(entry.netOutput) {
+		entry.surplus, err = b.buildRecyclePort(entry.outputGate, surplusSlot, false)
+		if err != nil {
+			return err
+		}
+	}
+	b.bindMachineRecycleOutput(entry, returnOutput)
+	return nil
+}
+
+// bindMachineRecycleOutput 职责：建立回机毛流的有向路线；使用：独占原出货口或优先门接头；边界：不登记为跨生产节点净边。
+func (b *builder) bindMachineRecycleOutput(entry *machineRecycle, prefix []*placed) {
+	entry.route = &transportRoute{
+		edge: quant.FlowEdge{ID: fmt.Sprintf("machine-recycle:%d:%d:%d", entry.row.owner, len(b.machineRecycles), entry.item), ItemID: entry.item, FlowKind: "machine-recycle"},
+		rate: entry.rate, from: entry.row, to: entry.row,
+		start: prefix[0], routingEntry: prefix[len(prefix)-1], end: entry.returned, path: prefix,
+	}
+}
+
+// validateRecycleOutput 职责：区分全部回机与有出货竞争的优先门并检查真实来源；使用：机器回流终检；边界：省门必须独立证明毛出货没有净流或其它分支。
+func validateRecycleOutput(entry *machineRecycle, producer []*placed, indices map[*placed]int) error {
+	fail := func(reason string) error {
+		return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "机器回流出口无效：" + reason}
+	}
+	if len(producer) == 0 {
+		return fail("缺少实际机器出货链")
+	}
+	tail := producer[len(producer)-1]
+	if entry.outputGate == nil {
+		facts := entry.row.info.facts
+		if !entry.compact || exact.IsPositive(entry.netOutput) ||
+			exact.Cmp(facts.ExpectedGrossOutputs[entry.item], facts.ExpectedRecipeInputs[entry.item]) > 0 ||
+			len(entry.source) != 0 || len(entry.surplus) != 0 || entry.route.start != tail {
+			return fail("省去回流门要求全部毛出货从机器原带直接回机")
+		}
+		for _, output := range entry.row.outputs {
+			if output.edge.ItemID == entry.item {
+				return fail("已有净出货路线需要独立出口")
+			}
+		}
+		return nil
+	}
+	gate := entry.outputGate
+	if err := validateRecycleGate(gate, entry.outputSlot, 0, entry.row.quarterTurns, indices); err != nil {
+		return err
+	}
+	if tail.output != gate || tail.record.OutputToSlot != 0 ||
+		entry.route.start.input != gate || entry.route.start.record.InputFromSlot != entry.outputSlot {
+		return fail("机器毛出货或回流优先槽未接到门上")
+	}
+	if exact.IsPositive(entry.netOutput) {
+		slot := int8(1)
+		origin := entry.row.line.machines[0].a
+		localGate := denseRotateVector(vector{gate.a.x - origin.x, gate.a.y - origin.y, 0}, -entry.row.quarterTurns)
+		if localGate.y < 0 {
+			slot = 3
+		}
+		if len(entry.surplus) == 0 || entry.surplus[0].input != gate || entry.surplus[0].record.InputFromSlot != slot {
+			return fail("净产物没有独立出口")
+		}
+	}
+	return nil
+}
+
+// canCompactRecycleDirectOutput 职责：标明紧凑回流行有已装配的独立正净出口；使用：唯一去向选择；边界：缓存、供剂和多去向仍由通用出货装配处理。
+func (b *builder) canCompactRecycleDirectOutput(row *transportRow, item int) bool {
+	for _, entry := range row.recycles {
+		if entry.item == item && entry.compact && exact.IsPositive(entry.netOutput) && len(entry.surplus) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // compactRecycleOutputX 职责：按实际独立出货结构缩短优先门前的预留；使用：单一回流、零补料的密铺行；边界：任一产物需要分流或自产供剂时保留原过滤区预算，门与其它端点至少相隔三格。
 func (b *builder) compactRecycleOutputX(row *transportRow, fallback float64) float64 {
@@ -40,7 +150,7 @@ func (b *builder) validateRecycleDirectOutput(route *transportRoute, recycle *ma
 	fail := func(reason string) error {
 		return transportAllocationError(route.edge, route.rate, "回流净产出直连无效："+reason)
 	}
-	if b.policy == nil || b.policy.density != densityDense || recycle.row != route.from || exact.Sign(recycle.netOutput) <= 0 || len(recycle.surplus) == 0 || len(route.path) == 0 {
+	if b.policy == nil || (b.policy.density != densityDense && route.edge.FlowKind != cascadeSegmentKind && !recycle.compact) || recycle.row != route.from || recycle.outputGate == nil || exact.Sign(recycle.netOutput) <= 0 || len(recycle.surplus) == 0 || len(route.path) == 0 {
 		return fail("缺少真实净产物出口")
 	}
 	count := 0

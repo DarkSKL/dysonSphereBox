@@ -335,3 +335,29 @@ func (s *Service) ExportWorkspace(req contract.WorkspaceRequest) (string, error)
 	factoryHelper.RecordWorkspaceExport(len(req.Request.Targets))
 	return target, nil
 }
+
+// ExportReportPNG 职责：校验并保存前端 blueprint-charts 渲染的工程报告 PNG 图片；使用：量化与蓝图页面的「导出报告」弹窗点击导出时调用；边界：依赖已初始化桌面运行时，仅允许通过原生对话框保存 .png 文件，用户取消返回空路径且不报错。
+// 逻辑流：1. 解码并校验 PNG 魔数头与体积上限 => 2. 弹出原生保存对话框选择 .png 路径 => 3. 原子写入磁盘 => 4. 失败记录错误日志，成功记录导出审计并返回保存路径。
+func (s *Service) ExportReportPNG(name, pngBase64 string) (string, error) {
+	raw, err := factoryHelper.DecodePNGPayload(pngBase64)
+	if err != nil {
+		return "", err
+	}
+	if core.GLOBAL.RuntimeContext == nil {
+		return "", fmt.Errorf("桌面运行时尚未初始化")
+	}
+	target, err := runtime.SaveFileDialog(core.GLOBAL.RuntimeContext, runtime.SaveDialogOptions{
+		Title:           "导出蓝图工程报告",
+		DefaultFilename: factoryHelper.ExportReportName(name),
+		Filters:         []runtime.FileFilter{{DisplayName: "蓝图工程报告 (*.png)", Pattern: "*.png"}},
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	if err = factoryHelper.ExportPNG(target, raw); err != nil {
+		systemHelper.RecordFailure("factory", "report", "export", "导出蓝图工程报告失败", err, map[string]interface{}{"bytes": len(raw)})
+		return "", err
+	}
+	factoryHelper.RecordReportExport(len(raw))
+	return target, nil
+}

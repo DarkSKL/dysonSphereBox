@@ -20,7 +20,7 @@ func (t *toolset) DescribeRegions(ctx context.Context, s *workflow.StepContext, 
 	}
 	regions, err := core.GeometryRegionsContext(ctx, selected.Verified.Geometry())
 	if err != nil {
-		return err
+		return domainFailure(ctx, s, err)
 	}
 	return workflow.Stage(s, t.keys.regions, regions)
 }
@@ -33,7 +33,7 @@ func (t *toolset) CheckRegion(ctx context.Context, s *workflow.StepContext, args
 	}
 	report, err := core.CheckGeometryRegion(ctx, selected.Verified.Geometry(), s.Region(), args)
 	if err != nil {
-		return err
+		return domainFailure(ctx, s, err)
 	}
 	return workflow.Stage(s, t.keys.regionReport, report)
 }

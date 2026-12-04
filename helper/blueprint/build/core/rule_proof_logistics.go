@@ -5,6 +5,7 @@ package build
 
 import (
 	"fmt"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -61,9 +62,19 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	case RuleTransportTopology:
 		err = e.checkTransportTopology(b)
 	case RuleByproductPriority:
+		b.logistics.Checks = slices.DeleteFunc(b.logistics.Checks, func(check LogisticsCheck) bool {
+			return check.RuleID == "cascade-output-priority"
+		})
 		err = b.validateFinalPriorityReach()
 		if err == nil {
 			err = b.validateByproductPriorityInputs()
+		}
+		if err == nil && (len(e.request.Plan.DeliverItemIDs) > 0 || hasCascadeOutputs(b.flowGraph)) {
+			var graph quant.FlowGraph
+			graph, err = quant.BuildFlowGraphContext(e.ctx, e.request.Plan)
+			if err == nil {
+				err = b.validateCascadePriorityReach(&graph, e.document.Buildings)
+			}
 		}
 	case RuleBuffers:
 		err = b.validateProductionBuffers()
@@ -311,6 +322,17 @@ func (e *ruleEnvironment) measureLayout() error {
 	if metrics.EnvelopeAspectRatio > metrics.acceptedAspect && e.request.shape.UniformStripAspect > metrics.acceptedAspect &&
 		uniformProductionStrip(e.document.Buildings, *metrics) {
 		metrics.acceptedAspect = e.request.shape.UniformStripAspect
+	}
+	if productionGapObjectiveEnabled(e.ctx) && LayoutShapeAccepted(*metrics) {
+		var plan *SurfacePlan
+		if surface != nil && e.request.Density == densityDense {
+			plan = surface.plan
+		}
+		gap, err := measureProductionGap(e.ctx, e.document, plan)
+		if err != nil {
+			return err
+		}
+		metrics.productionGap = gap
 	}
 	e.logistics.summary = b.logistics
 	return nil

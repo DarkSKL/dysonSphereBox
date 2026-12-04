@@ -34,7 +34,11 @@ type ConnectedObjectiveBound struct {
 
 // ConnectedCandidateSpec 职责：描述一个完整且可解释的直连空间策略；使用：单次求解；边界：只包含值，不持有实体、胜者或调度回调。
 type ConnectedCandidateSpec struct {
-	MallCells MallCellSpec `json:"mallCells"`
+	// ProductionPacking 职责：比较接驳和机排的占地；使用：公共行装配；边界：零值使用原规格。
+	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
+	// CascadeModel 指定多级净产出通道的真实分流模型；使用：独立候选比较；边界：零值沿用原布局。
+	CascadeModel int16        `json:"cascadeModel,omitempty"`
+	MallCells    MallCellSpec `json:"mallCells"`
 	// MachineDirect 指定小型单机制造组的拓扑、偏好和位置种子；空值沿用普通行。
 	MachineDirect *MachineDirectSpec `json:"machineDirect,omitempty"`
 	// TurnNativeRows 职责：比较原生窗口内封闭短行的竖置布局；使用：极区直连；边界：不旋转共享设施或改变原料边界方向。
@@ -289,6 +293,15 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if options.SurfaceHeightSeeds {
 		planned = connectedSurfaceHeightSeeds(ctx, input, planned)
 	}
+	if hasCascadeOutputs(input.graph) {
+		// 级联机排、分流门和供电统一落位，普通行的水平回填及独立街道在此拓扑中不会执行。
+		// 先消除这些不生效的参数，避免同一组真实排布随三种门模型重复占用候选预算。
+		for i := range planned {
+			spec := &planned[i]
+			spec.Compact, spec.Horizontal, spec.GlobalPower = false, false, true
+			spec.Street, spec.StreetRotation, spec.StreetGroupLimit = false, 0, 0
+		}
+	}
 	planned = deduplicateConnectedCandidates(ctx, input.request, planned, keys, capacityKeys)
 	planned, err = deduplicateConnectedRows(ctx, input, planned, options.FlowAwareRowThreshold, materialNetworks)
 	if err != nil {
@@ -337,6 +350,12 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	specs = cascadeCandidates(input.graph, specs, func(spec *ConnectedCandidateSpec) *int16 {
+		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
+			return nil
+		}
+		return &spec.CascadeModel
+	})
 	return specs, nil
 }
 
@@ -360,6 +379,11 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 			return nil, fmt.Errorf("直连目标界必须包含有限正面积及有效长宽比")
 		}
 	}
+	ctx, err := cascadeCandidateContext(ctx, input.graph, spec.CascadeModel)
+	if err != nil {
+		return nil, err
+	}
+	ctx = spec.ProductionPacking.apply(ctx)
 	candidate, err := input.newAssembly(ctx, preview)
 	if err != nil {
 		return nil, err
@@ -403,7 +427,7 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		}
 		ctx = context.WithValue(ctx, connectedPolarNorthAnchorKey{}, true)
 	}
-	if input.request.Density == densityDense || input.geometry.Strategy == "native-window" || spec.SpatialRows {
+	if input.request.Density == densityDense || input.geometry.Strategy == "native-window" || spec.SpatialRows || spec.ProductionPacking.ClusterRows {
 		if spec.TurnNativeRows {
 			if !connectedPolarWindow(input) {
 				return nil, fmt.Errorf("原生短行策略需要直连极区窗口")

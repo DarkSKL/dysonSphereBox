@@ -149,6 +149,10 @@ type builder struct {
 	productionBuffers []*productionBuffer
 	// byproductInputs 职责：登记联产物料优先于补料的真实合流；使用：装配和终检；边界：不替代机器内部催化剂回流。
 	byproductInputs []*byproductPriorityInput
+	// cascadeTransport 保存当前候选的分级供给装配工作集。终检证据随规范路线冻结。
+	cascadeTransport *cascadeTransportPlan
+	// cascadeProofAlive 在固定实体视图中复用存活索引，每个独立终检视图自行初始化。
+	cascadeProofAlive map[*placed]bool
 	// mode1Deliveries 职责：保存独立左侧成品/副产物交付组和被冻结的真实末端；使用：mode1路由、裁尾与终检；边界：不接管塔、配送或混带边界。
 	mode1Deliveries *mode1DeliveryPlan
 	// denseBoundary 职责：保存普通和密铺直连原料及交付端的联合位置；使用：边界创建和局部严格避碰；边界：不跨候选复用。

@@ -28,33 +28,35 @@ type selectedFactory struct {
 
 // artifacts 职责：固定生产域键目录；使用：每个无状态工具接收器；边界：键只描述权限，不保存任务数据。
 type artifacts struct {
-	modeStages     modeArtifacts
-	resultStages   resultArtifacts
-	ruleStages     ruleArtifacts
-	inputStages    inputArtifacts
-	geometryStages geometryArtifacts
-	request        workflow.ArtifactKey[core.Request]
-	base           workflow.ArtifactKey[*core.PreparedInput]
-	transport      workflow.ArtifactKey[*core.PreparedInput]
-	input          workflow.ArtifactKey[*core.PreparedInput]
-	transportSpecs workflow.ArtifactKey[[]core.TransportCandidateSpec]
-	searchWindow   workflow.ArtifactKey[candidateWindowArgs]
-	searchPasses   workflow.ArtifactKey[[]candidateWindowArgs]
-	surfaceSpecs   workflow.ArtifactKey[[]core.SurfaceCandidateSpec]
-	connected      workflow.ArtifactKey[[]core.ConnectedCandidateSpec]
-	station        workflow.ArtifactKey[[]core.StationCandidateSpec]
-	distributor    workflow.ArtifactKey[[]core.DistributorCandidateSpec]
-	bus            workflow.ArtifactKey[[]core.BusCandidateSpec]
-	choice         workflow.ArtifactKey[selection]
-	geometry       workflow.ArtifactKey[core.GeometrySnapshot]
-	verified       workflow.ArtifactKey[core.VerifiedSnapshot]
-	encoded        workflow.ArtifactKey[core.EncodedSnapshot]
-	selected       workflow.ArtifactKey[selectedFactory]
-	refinement     workflow.ArtifactKey[[]core.StationCandidateSpec]
-	regions        workflow.ArtifactKey[[]core.RegionDescriptor]
-	regionReport   workflow.ArtifactKey[core.RegionValidation]
-	approved       workflow.ArtifactKey[selectedFactory]
-	all            []workflow.Artifact
+	modeStages      modeArtifacts
+	resultStages    resultArtifacts
+	ruleStages      ruleArtifacts
+	inputStages     inputArtifacts
+	geometryStages  geometryArtifacts
+	request         workflow.ArtifactKey[core.Request]
+	base            workflow.ArtifactKey[*core.PreparedInput]
+	transport       workflow.ArtifactKey[*core.PreparedInput]
+	input           workflow.ArtifactKey[*core.PreparedInput]
+	transportSpecs  workflow.ArtifactKey[[]core.TransportCandidateSpec]
+	searchWindow    workflow.ArtifactKey[candidateWindowArgs]
+	searchPasses    workflow.ArtifactKey[[]candidateWindowArgs]
+	surfaceSpecs    workflow.ArtifactKey[[]core.SurfaceCandidateSpec]
+	connected       workflow.ArtifactKey[[]core.ConnectedCandidateSpec]
+	station         workflow.ArtifactKey[[]core.StationCandidateSpec]
+	distributor     workflow.ArtifactKey[[]core.DistributorCandidateSpec]
+	bus             workflow.ArtifactKey[[]core.BusCandidateSpec]
+	choice          workflow.ArtifactKey[selection]
+	packingSpecs    workflow.ArtifactKey[[]packingSpecArgs]
+	packingFallback workflow.ArtifactKey[bool]
+	geometry        workflow.ArtifactKey[core.GeometrySnapshot]
+	verified        workflow.ArtifactKey[core.VerifiedSnapshot]
+	encoded         workflow.ArtifactKey[core.EncodedSnapshot]
+	selected        workflow.ArtifactKey[selectedFactory]
+	refinement      workflow.ArtifactKey[[]core.StationCandidateSpec]
+	regions         workflow.ArtifactKey[[]core.RegionDescriptor]
+	regionReport    workflow.ArtifactKey[core.RegionValidation]
+	approved        workflow.ArtifactKey[selectedFactory]
+	all             []workflow.Artifact
 }
 
 // cloneValue 职责：复制纯值领域容器；使用：请求与公开规格列表；边界：不用于含私有证据/预览身份的封闭核心快照。
@@ -171,6 +173,12 @@ func newArtifacts() (artifacts, error) {
 		return a, err
 	}
 	if a.choice, err = addArtifact(&a.all, "candidate.specification", cloneValue[selection], valueBytes[selection], false); err != nil {
+		return a, err
+	}
+	if a.packingSpecs, err = addArtifact(&a.all, "search.production-packing", cloneValue[[]packingSpecArgs], valueBytes[[]packingSpecArgs], true); err != nil {
+		return a, err
+	}
+	if a.packingFallback, err = addArtifact(&a.all, "search.production-packing-fallback", cloneValue[bool], valueBytes[bool], false); err != nil {
 		return a, err
 	}
 	if a.geometry, err = addImmutableArtifact(&a.all, "factory.geometry", func(v core.GeometrySnapshot) int64 { return v.EstimatedBytes() }, false); err != nil {

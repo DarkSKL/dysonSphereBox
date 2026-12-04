@@ -16,9 +16,9 @@ let copiedTimer: number | undefined
 
 const modeLabelMap: Record<number, string> = {
   1: '机器直连带',
-  2: '星内物流塔',
-  3: '星际物流塔',
-  4: '星际物流塔（带翘曲）',
+  2: '物流配送器',
+  3: '行星内物流塔',
+  4: '星际物流塔',
 }
 
 const summaryChips = computed(() => {
@@ -27,6 +27,7 @@ const summaryChips = computed(() => {
   if (props.w.fixedSupplies.length) chips.push(`${props.w.fixedSupplies.length} 项定量输入`)
   if (props.w.pinnedRecipes.length) chips.push(`${props.w.pinnedRecipes.length} 条锁定产线`)
   if (props.w.extensions.length) chips.push(`${props.w.extensions.length} 项扩展配方`)
+  if (props.w.deliverItemIds.length) chips.push(`${props.w.deliverItemIds.length} 项多级出口`)
   chips.push(props.w.density === 'dense' ? '超密度布局' : '普通布局')
   chips.push(modeLabelMap[props.w.mode] ?? '机器直连带')
   return chips

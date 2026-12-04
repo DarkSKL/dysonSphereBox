@@ -472,7 +472,7 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 		outward = vector{x: 1}
 	}
 	inside := func(p vector) bool {
-		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z >= 0 && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
+		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z+1e-6 >= env.minimum.z && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
 	}
 	// 本轮枚举的端口、边界及占位固定，同一候选点只需检查一次，带段和路径自身净距仍逐条核对。
 	pointClear := make(map[vector]bool)
@@ -621,6 +621,9 @@ func (env *transportEnvironment) densePathClear(points []vector, source, target 
 	lastLinks := env.densePorts.linkedPortBuildings(target, false)
 	self := newDenseRouteSelfIndex(len(points))
 	for i, point := range points {
+		if point.z+1e-6 < env.minimum.z {
+			return false
+		}
 		var reused *placed
 		if i == 0 {
 			reused = source

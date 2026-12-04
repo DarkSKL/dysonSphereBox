@@ -8,12 +8,17 @@ import (
 	"sort"
 )
 
-// orderFlowComponents 职责：写入 SCC、层级及原产线索引序；使用：BuildFlowGraphContext；边界：只改变图派生字段，不修改边的流量或方向。
-func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
-	adj := map[string][]string{}
-	for _, edge := range graph.Edges {
-		adj[edge.SourceNodeID] = append(adj[edge.SourceNodeID], edge.TargetNodeID)
-	}
+// flowTopology 职责：保存 SCC 成员、层级、循环标志和缩并顺序；使用：潜在关系与实际配对共用；边界：成员和层级只在对应图中有效。
+type flowTopology struct {
+	groups  [][]string
+	member  map[string]int
+	level   []int
+	cyclic  []bool
+	ordered []int
+}
+
+// analyzeFlowTopology 职责：求确定性 SCC 和缩并图的最长拓扑层级；使用：配对前的潜在关系和配对后的真实边；边界：节点须覆盖邻接表端点，保留自环标记。
+func analyzeFlowTopology(ctx context.Context, ids []string, adj map[string][]string) (flowTopology, error) {
 	for id := range adj {
 		sort.Strings(adj[id])
 	}
@@ -56,10 +61,10 @@ func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
 		}
 		return nil
 	}
-	for _, node := range graph.Nodes {
-		if index[node.ID] == 0 {
-			if err := visit(node.ID); err != nil {
-				return err
+	for _, id := range ids {
+		if index[id] == 0 {
+			if err := visit(id); err != nil {
+				return flowTopology{}, err
 			}
 		}
 	}
@@ -76,13 +81,16 @@ func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
 		children[i] = map[int]bool{}
 		cyclic[i] = len(group) > 1
 	}
-	for _, edge := range graph.Edges {
-		a, b := member[edge.SourceNodeID], member[edge.TargetNodeID]
-		if a == b {
-			cyclic[a] = true
-		} else if !children[a][b] {
-			children[a][b] = true
-			indegree[b]++
+	for source, targets := range adj {
+		a := member[source]
+		for _, target := range targets {
+			b := member[target]
+			if a == b {
+				cyclic[a] = true
+			} else if !children[a][b] {
+				children[a][b] = true
+				indegree[b]++
+			}
 		}
 	}
 	ready := []int{}
@@ -94,7 +102,7 @@ func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
 	ordered := []int{}
 	for len(ready) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return flowTopology{}, err
 		}
 		sort.Ints(ready)
 		current := ready[0]
@@ -115,16 +123,33 @@ func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
 			}
 		}
 	}
+	return flowTopology{groups: groups, member: member, level: level, cyclic: cyclic, ordered: ordered}, nil
+}
+
+// orderFlowComponents 职责：写入实际 SCC、层级及原产线索引序；使用：BuildFlowGraphContext；边界：只改变图派生字段，不修改边的流量或方向。
+func orderFlowComponents(ctx context.Context, graph *FlowGraph) error {
+	adj := map[string][]string{}
+	for _, edge := range graph.Edges {
+		adj[edge.SourceNodeID] = append(adj[edge.SourceNodeID], edge.TargetNodeID)
+	}
+	ids := make([]string, 0, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		ids = append(ids, node.ID)
+	}
+	topology, err := analyzeFlowTopology(ctx, ids, adj)
+	if err != nil {
+		return err
+	}
 	byID := map[string]FlowNode{}
 	for i := range graph.Nodes {
 		node := &graph.Nodes[i]
-		group := member[node.ID]
-		node.Level, node.ComponentID = level[group], fmt.Sprintf("scc:%d", group)
+		group := topology.member[node.ID]
+		node.Level, node.ComponentID = topology.level[group], fmt.Sprintf("scc:%d", group)
 		byID[node.ID] = *node
 	}
-	for _, group := range ordered {
-		graph.Components = append(graph.Components, FlowComponent{ID: fmt.Sprintf("scc:%d", group), NodeIDs: groups[group], Level: level[group], Cyclic: cyclic[group]})
-		for _, id := range groups[group] {
+	for _, group := range topology.ordered {
+		graph.Components = append(graph.Components, FlowComponent{ID: fmt.Sprintf("scc:%d", group), NodeIDs: topology.groups[group], Level: topology.level[group], Cyclic: topology.cyclic[group]})
+		for _, id := range topology.groups[group] {
 			if node := byID[id]; node.Kind == "production" {
 				graph.ProductionOrder = append(graph.ProductionOrder, node.ProductionIndex)
 			}

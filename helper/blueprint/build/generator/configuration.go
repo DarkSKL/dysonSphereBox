@@ -135,7 +135,8 @@ func compileSources(files []schemeSource) (*runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	limits := workflow.Limits{Candidates: 4096, StateBytes: 1 << 30, Parallel: 10, Steps: 65536, Nodes: 16384, CallDepth: 32, Depth: 48}
+	// 主搜索和紧排备用复用同一套子流。编译会展开两棵静态树，执行步数、候选额度和并发仍共享原上限。
+	limits := workflow.Limits{Candidates: 4096, StateBytes: 1 << 30, Parallel: 10, Steps: 65536, Nodes: 32768, CallDepth: 32, Depth: 48}
 	var main *workflow.Document
 	libraries := []*workflow.Document{}
 	for _, file := range files {
@@ -166,7 +167,7 @@ func compileSources(files []schemeSource) (*runtime, error) {
 	if err = search.Validate(); err != nil {
 		return nil, fmt.Errorf("factory.parameters.layoutSearch: %w", err)
 	}
-	plan, err := workflow.Compile(main, registry, workflow.CompileOptions{Initial: []workflow.Artifact{a.request.Ref()}, Libraries: libraries, Limits: limits})
+	plan, err := workflow.Compile(main, registry, workflow.CompileOptions{Initial: []workflow.Artifact{a.request.Ref(), a.packingFallback.Ref()}, Libraries: libraries, Limits: limits})
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,7 @@ export interface FlowPort {
   name: string
   rate: number
   exact?: quant.ExactNumber
+  deliverDeclared?: boolean
 }
 
 export interface FlowNodeOverlay {
@@ -20,6 +21,7 @@ export interface FlowNodeOverlay {
   fixedSupplyOf?: (itemId: number) => {mode: 'exact' | 'cap'; ratePerMinute: number; rateExact?: string} | undefined
   pinnedRecipeOf?: (recipeId: number) => {machineCount?: number; ratePerMinute?: number; rateExact?: string} | undefined
   isExtensionRecipe?: (recipeId: number) => boolean
+  isDeliverItem?: (itemId: number) => boolean
   seedInputs?: {itemId: number; ratePerMinute: number; rateExact?: string; mode: 'exact' | 'cap'}[]
 }
 
@@ -45,10 +47,12 @@ export interface FlowNodeData {
   pinnedRecipe?: {machineCount?: number; ratePerMinute?: number; rateExact?: string}
   isExtension?: boolean
   isSeedInput?: boolean
+  deliverDeclared?: boolean
+  hasCascadeEdges?: boolean
 }
 
 export interface FlowLayoutNode {id: string; position: {x: number; y: number}; data: FlowNodeData}
-export interface FlowLayoutEdge {id: string; source: string; target: string; sourceHandle: string; targetHandle: string; itemId: number; name: string; rate: number; exact?: quant.ExactNumber; cycle: boolean}
+export interface FlowLayoutEdge {id: string; source: string; target: string; sourceHandle: string; targetHandle: string; itemId: number; name: string; rate: number; exact?: quant.ExactNumber; cycle: boolean; consumptionTier?: number; consumptionOrder?: number}
 export interface FlowLayout {nodes: FlowLayoutNode[]; edges: FlowLayoutEdge[]; notice: string}
 
 // relatedFlowElements 职责：返回所选节点的有向上游和下游闭包；使用：画布关联高亮；边界：不把下游节点的其它独立上游支路纳入。
@@ -161,18 +165,33 @@ export function buildFlowGraph(
   }
   const cyclicComponents = new Set((graph.components ?? []).filter(component => component.cyclic).map(component => component.id))
   const componentOf = new Map(graph.nodes.map(node => [node.id, node.componentId]))
-  const edges: FlowLayoutEdge[] = graph.edges.map(edge => ({
-    id: edge.edgeId,
-    source: edge.sourceNodeId,
-    target: edge.targetNodeId,
-    sourceHandle: portId('out', edge.itemId),
-    targetHandle: portId('in', edge.itemId),
-    itemId: edge.itemId,
-    name: itemName(edge.itemId),
-    rate: edge.ratePerMinute,
-    exact: edge.exact,
-    cycle: componentOf.get(edge.sourceNodeId) === componentOf.get(edge.targetNodeId) && cyclicComponents.has(componentOf.get(edge.sourceNodeId) ?? ''),
-  }))
+  const cascadeNodeIds = new Set<string>()
+  const edges: FlowLayoutEdge[] = graph.edges.map(edge => {
+    const tier = edge.consumptionTier && edge.consumptionTier > 0 ? edge.consumptionTier : undefined
+    const order = edge.consumptionOrder && edge.consumptionOrder > 0 ? edge.consumptionOrder : undefined
+    if (tier) {
+      cascadeNodeIds.add(edge.sourceNodeId)
+      cascadeNodeIds.add(edge.targetNodeId)
+    }
+    return {
+      id: edge.edgeId,
+      source: edge.sourceNodeId,
+      target: edge.targetNodeId,
+      sourceHandle: portId('out', edge.itemId),
+      targetHandle: portId('in', edge.itemId),
+      itemId: edge.itemId,
+      name: itemName(edge.itemId),
+      rate: edge.ratePerMinute,
+      exact: edge.exact,
+      cycle: componentOf.get(edge.sourceNodeId) === componentOf.get(edge.targetNodeId) && cyclicComponents.has(componentOf.get(edge.sourceNodeId) ?? ''),
+      consumptionTier: tier,
+      consumptionOrder: order,
+    }
+  })
+
+  const planDeliverSet = new Set(plan.deliverItemIds ?? [])
+  const isDeliverDeclared = (itemId: number): boolean =>
+    overlay?.isDeliverItem ? overlay.isDeliverItem(itemId) : planDeliverSet.has(itemId)
 
   const ports = new Map<string, {inputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>; outputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>}>()
   for (const node of graph.nodes) ports.set(node.id, {inputs: new Map(), outputs: new Map()})
@@ -221,6 +240,7 @@ export function buildFlowGraph(
       name: itemName(itemId),
       rate: info.rate,
       exact: prodExact.get(itemId) ?? boundaryExact?.get(itemId) ?? info.exact,
+      deliverDeclared: side === 'out' && isDeliverDeclared(itemId) ? true : undefined,
     }))
   }
 
@@ -269,6 +289,8 @@ export function buildFlowGraph(
         fixedSupply: kind === 'source' ? overlay?.fixedSupplyOf?.(node.itemId) : undefined,
         pinnedRecipe: production ? overlay?.pinnedRecipeOf?.(production.recipeId) : undefined,
         isExtension: production ? overlay?.isExtensionRecipe?.(production.recipeId) : false,
+        deliverDeclared: isDeliverDeclared(node.itemId) ? true : undefined,
+        hasCascadeEdges: cascadeNodeIds.has(node.id) ? true : undefined,
       },
     }
   })

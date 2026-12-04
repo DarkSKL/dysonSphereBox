@@ -1,6 +1,6 @@
 package build
 
-// 文件职责：从一个已通过形状与实体终检的候选取得成本上界，拒绝同一比较组内必败的小厂直递方案。
+// 文件职责：从已通过形状与实体终检的候选取得占地上界，拒绝同一比较组内必败的小厂直递方案。
 // 使用：小型单机组的区域固定后；边界：状态只保存在单次任务与比较窗口，候选成功仍须完整终检。
 
 import (
@@ -13,8 +13,8 @@ import (
 
 type machineDirectObjectiveKey struct{}
 type machineDirectObjectives struct {
-	mu   sync.Mutex
-	cost map[string]float64
+	mu        sync.Mutex
+	areaUpper map[string]float64
 }
 
 // WithSmallConnectedObjectives 职责：为小型直连任务保留比较组上界；使用：生成入口；边界：超出单机组适配范围时沿用原搜索。
@@ -22,7 +22,7 @@ func WithSmallConnectedObjectives(ctx context.Context, req Request) context.Cont
 	if !machineDirectEligible(req) || req.Plan.MachineCount > machineDirectMaxRows {
 		return ctx
 	}
-	return context.WithValue(ctx, machineDirectObjectiveKey{}, &machineDirectObjectives{cost: map[string]float64{}})
+	return context.WithValue(ctx, machineDirectObjectiveKey{}, &machineDirectObjectives{areaUpper: map[string]float64{}})
 }
 
 func machineDirectObjectiveScope(req Request) bool {
@@ -30,7 +30,7 @@ func machineDirectObjectiveScope(req Request) bool {
 		return false
 	}
 	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
-	// 这档的比较器先看纬带边缘，不能仅用面积与建筑数证明。
+	// 这档的比较器先看纬带边缘，不能仅用面积证明支配。
 	return !ok || selection.tier != 3 || selection.position == "center"
 }
 
@@ -42,18 +42,17 @@ func (snapshot VerifiedSnapshot) RememberSmallConnectedObjective(ctx context.Con
 		return
 	}
 	metrics := snapshot.Metrics()
-	if !LayoutShapeAccepted(metrics) || metrics.entityCount != len(data.document.Buildings) || metrics.EnvelopeArea <= 0 {
+	if !LayoutShapeAccepted(metrics) {
 		return
 	}
-	cost := metrics.EnvelopeArea * float64(metrics.entityCount)
 	objectives.mu.Lock()
 	defer objectives.mu.Unlock()
-	if old := objectives.cost[scope]; old <= 0 || cost < old {
-		objectives.cost[scope] = cost
+	if old := objectives.areaUpper[scope]; old <= 0 || metrics.EnvelopeArea < old {
+		objectives.areaUpper[scope] = metrics.EnvelopeArea
 	}
 }
 
-// SmallConnectedObjectivePruning 职责：以固定包络及必留实体数比较同组已终检的实体面积乘积；使用：普通定位后或密铺绑定货物后。
+// SmallConnectedObjectivePruning 职责：以固定包络比较同组已终检的最小占地；使用：普通定位后或密铺绑定货物后。
 // 边界：密铺迁移前允许改变包络，故延后至记录与区域皆固定，再省去连续纬度范围扫描；同分保留原比较流程。
 func (draft GeometryDraft) SmallConnectedObjectivePruning(ctx context.Context, scope string) error {
 	objectives, _ := ctx.Value(machineDirectObjectiveKey{}).(*machineDirectObjectives)
@@ -68,39 +67,28 @@ func (draft GeometryDraft) SmallConnectedObjectivePruning(ctx context.Context, s
 	if encoding == nil || encoding.rootCoordinates || len(encoding.areas) != 1 {
 		return nil
 	}
-	fixed := 0
 	switch draft.data.phase {
 	case geometryPositioned:
 		if data.request.Density != densityStandard || encoding.packed {
 			return nil
 		}
-		for _, entity := range draft.data.records {
-			if !surfaceIsPowerNode(entity.ItemID) {
-				fixed++
-			}
-		}
-		if data.request.Setting.NeedPower == nil || *data.request.Setting.NeedPower {
-			// 普通后续阶段可删冗余电杆，已有制造组至少需一个供电节点。
-			fixed++
-		}
 	case geometryCargoBound:
 		if data.request.Density != densityDense {
 			return nil
 		}
-		fixed = len(draft.data.records)
 	default:
 		return nil
 	}
 	area := encoding.areas[0]
-	if area.Width <= 0 || area.Height <= 0 || fixed <= 0 {
+	if area.Width <= 0 || area.Height <= 0 {
 		return nil
 	}
-	lower := float64(area.Width) * float64(area.Height) * float64(fixed)
+	lower := float64(area.Width) * float64(area.Height)
 	objectives.mu.Lock()
-	upper := objectives.cost[scope]
+	upper := objectives.areaUpper[scope]
 	objectives.mu.Unlock()
-	if lower > upper && upper > 0 {
-		return &blueprint.Error{Code: "GEN_I_DENSITY_DOMINATED", Message: fmt.Sprintf("单机候选的固定区域与实体成本下界 %.0f 高于本组完整终检上界 %.0f", lower, upper)}
+	if envelopeAreaDominated(lower, upper) {
+		return &blueprint.Error{Code: "GEN_I_DENSITY_DOMINATED", Message: fmt.Sprintf("单机候选的固定区域面积 %.0f 高于本组完整终检上界 %.0f", lower, upper)}
 	}
 	return nil
 }

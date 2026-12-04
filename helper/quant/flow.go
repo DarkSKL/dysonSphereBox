@@ -1,7 +1,7 @@
 package quant
 
 // 文件职责：以精确有理数从可信量化净流量重建规范物料供需图；使用：Solve 和蓝图生成入口；边界：忽略输入 FlowGraph，精确模式下零容差守恒且保留任意微小正流，旧无精确字段快照保留浮点容差兼容。
-// 逻辑流：1. 校验并按精确有理数规范化产线、外供、目标与剩余 => 2. 逐物品做精确供需守恒核对 => 3. 按联产优先规则执行有理数稳定贪心配对 => 4. Tarjan SCC 缩并排序 => 5. 生成与数组顺序无关的规范摘要。
+// 逻辑流：1. 规范化产线、外供、目标与剩余 => 2. 对存在厂内及出口需求的勾选物品推断潜在闭环 => 3. 核对精确守恒并稳定配对 => 4. 对实际边做 Tarjan SCC 缩并排序 => 5. 生成与数组顺序无关的规范摘要。
 
 import (
 	"context"
@@ -54,6 +54,9 @@ type flowEndpoint struct {
 	node string
 	// rate 职责：保存精确尚待分配量；使用：有理数配对消减；边界：精确归零才移出。
 	rate *big.Rat
+	// tier 和 order 职责：保存消费端级别与顺位；使用：配对时复制到来边；边界：非分级消费端为零。
+	tier  int
+	order int
 }
 
 // flowRateItem 职责：保存单物品规范化后的精确速率与是否全部具备无损来源标记；使用：BuildFlowGraphContext 内部配对；边界：不向外导出。
@@ -219,6 +222,15 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 	}
 	sort.Ints(items)
 
+	prioritized := deliveryCompetition(plan.DeliverItemIDs, offers, needs, nodes)
+	var potential flowTopology
+	if len(prioritized) > 0 {
+		potential, err = potentialFlowTopology(ctx, items, offers, needs, nodes)
+		if err != nil {
+			return out, err
+		}
+	}
+
 	for _, itemID := range items {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -251,7 +263,7 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 			DifferencePerMinute: ratFloat64(diff),
 			DifferenceExact:     exactFromRat(diff),
 		})
-		// 生产端点先于边界，联产优先满足厂内需求，单物品按稳定节点做有理数贪心配对；余额精确归零才移出端点。
+		// 联产优先于其它本地产出，补给排在本地产出之后；没有竞争的物品沿用原有规范顺序。
 		os, ns := offers[itemID], needs[itemID]
 		priority := func(endpoint flowEndpoint) int {
 			node := nodes[endpoint.node]
@@ -264,37 +276,11 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 			}
 			return 1
 		}
-		sort.SliceStable(os, func(i, j int) bool { return priority(os[i]) < priority(os[j]) })
-		oi, ni := 0, 0
-		for oi < len(os) && ni < len(ns) {
-			rate := ratMin(os[oi].rate, ns[ni].rate)
-			if rate.Sign() > 0 {
-				kind := "internal"
-				if nodes[os[oi].node].Kind != "production" {
-					kind = "external-input"
-				} else if nodes[ns[ni].node].Kind == "target-sink" {
-					kind = "target-output"
-				} else if nodes[ns[ni].node].Kind == "leftover-sink" {
-					kind = "leftover"
-				}
-				out.Edges = append(out.Edges, FlowEdge{
-					ID:            fmt.Sprintf("flow:%d:%s>%s", itemID, os[oi].node, ns[ni].node),
-					ItemID:        itemID,
-					SourceNodeID:  os[oi].node,
-					TargetNodeID:  ns[ni].node,
-					RatePerMinute: ratFloat64(rate),
-					Exact:         exactFromRat(rate),
-					FlowKind:      kind,
-				})
-			}
-			os[oi].rate = ratSub(os[oi].rate, rate)
-			ns[ni].rate = ratSub(ns[ni].rate, rate)
-			if os[oi].rate.Sign() <= 0 {
-				oi++
-			}
-			if ns[ni].rate.Sign() <= 0 {
-				ni++
-			}
+		if prioritized[itemID] {
+			pairDeliveryFlow(&out, itemID, os, ns, nodes, potential, priority)
+		} else {
+			sort.SliceStable(os, func(i, j int) bool { return priority(os[i]) < priority(os[j]) })
+			pairFlowEndpoints(&out, itemID, os, ns, nodes)
 		}
 	}
 

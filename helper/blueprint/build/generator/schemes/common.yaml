@@ -41,6 +41,7 @@ subflows:
         tool: geometry.describe-regions@1
       - id: each-real-region
         regions:
+          reset: true
           items: {$state: factory.region-ids}
           flow:
             - id: actual-latitude-class

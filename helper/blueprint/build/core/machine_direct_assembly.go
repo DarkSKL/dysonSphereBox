@@ -248,12 +248,8 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 	}
 	var ports []machineDirectPort
 	var local map[*transportRoute]bool
-	poles := 0
-	if b.setting.NeedPower == nil || *b.setting.NeedPower {
-		poles = 1
-	}
 	if fit, ok := ctx.Value(machineDirectPackingKey{}).(machineDirectPacking); ok {
-		fit.collectionStaticChecked, err = b.checkPackedMachineDirectStore(ctx, req, f, fit, terminals, poles)
+		fit.collectionStaticChecked, err = b.checkPackedMachineDirectStore(ctx, req, f, fit)
 		if err != nil {
 			return err
 		}
@@ -320,7 +316,7 @@ func (b *builder) assembleMachineDirect(ctx context.Context, req Request, datase
 			pending = append(pending, wire)
 		}
 	}
-	if err := b.rejectMachineDirectPartial(ctx, req, poles); err != nil {
+	if err := b.rejectMachineDirectPartial(ctx, req); err != nil {
 		return err
 	}
 	if err := b.routeTransportRoutes(ctx, nil, true, pending); err != nil {
