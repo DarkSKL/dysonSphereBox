@@ -109,6 +109,39 @@ func TestSplitProductionsUnchangedAndInvalid(t *testing.T) {
 	}
 }
 
+// TestRatedFactoryBlocksKeepContracts 检查两种净需求共用完整额定块，尾块、联产和循环原料仍对上原合同。
+func TestRatedFactoryBlocksKeepContracts(t *testing.T) {
+	for _, tc := range []struct {
+		item, recipe, mode, points int
+		rate                       float64
+	}{
+		{1101, 1, 0, 0, 3855}, {1305, 52, 0, 0, 750}, {1114, 16, 2, 4, 2414.0625}, {1109, 58, 1, 4, 1950},
+	} {
+		plan := moduleTestPlan(t, tc.item, tc.recipe, tc.rate, tc.mode, tc.points)
+		next := moduleTestPlan(t, tc.item, tc.recipe, tc.rate+1, tc.mode, tc.points)
+		got, err := splitProductions(t.Context(), plan, 16, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := splitProductions(t.Context(), next, 16, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkModuleTotals(t, plan, got, 16, false)
+		checkModuleTotals(t, next, changed, 16, false)
+		shared := min(len(got.Productions), len(changed.Productions)) - 1
+		if shared < 1 {
+			t.Fatalf("配方 %d 的两笔订单没有可比较的完整制造块", tc.recipe)
+		}
+		for i := range shared {
+			block := got.Productions[i]
+			if !reflect.DeepEqual(block, changed.Productions[i]) || math.Abs(block.Capacity.Utilization-1) > 1e-12 {
+				t.Fatalf("配方 %d 的常规块 %d 没有固定为同一额定合同", tc.recipe, i)
+			}
+		}
+	}
+}
+
 // TestSplitProductionsMissingParentCapacity 职责：证明旧快照的子块能力也来自原型重建；使用：可信父能力切分回归；边界：子块不共享可变额定流数组。
 func TestSplitProductionsMissingParentCapacity(t *testing.T) {
 	plan := moduleTestPlan(t, 1114, 16, 2414.0625, 2, 4)
@@ -168,6 +201,11 @@ func moduleTestPlan(t *testing.T, item, recipe int, rate float64, mode, points i
 // checkModuleConservation 职责：逐原产线汇总切片及额定能力；使用：单配方和完整制造链对拍；边界：允许浮点运算舍入，不允许少机器或少物料。
 func checkModuleConservation(t *testing.T, plan, got quant.Result, limit int) {
 	t.Helper()
+	checkModuleTotals(t, plan, got, limit, true)
+}
+
+func checkModuleTotals(t *testing.T, plan, got quant.Result, limit int, equalLoad bool) {
+	t.Helper()
 	dataset, err := quant.LoadDataset(plan.Dataset)
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +241,9 @@ func checkModuleConservation(t *testing.T, plan, got quant.Result, limit int) {
 			}
 			closeTo("单机产能", part.Capacity.OutputPerMachinePerMinute, original.Capacity.OutputPerMachinePerMinute)
 			closeTo("单机周期", part.Capacity.CyclesPerMinute, original.Capacity.CyclesPerMinute)
-			closeTo("相同利用率", part.Capacity.Utilization, original.Capacity.Utilization)
+			if equalLoad {
+				closeTo("相同利用率", part.Capacity.Utilization, original.Capacity.Utilization)
+			}
 			for i, value := range []float64{part.ExactMachineCount, part.OutputCount, part.PowerMW, part.RoundingMargin, part.Capacity.OutputPerMinute, part.Capacity.PowerMW} {
 				sums[i] += value
 			}
