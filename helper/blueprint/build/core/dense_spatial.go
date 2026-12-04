@@ -5,6 +5,7 @@ package build
 
 import (
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"context"
 	"fmt"
@@ -278,6 +279,7 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 		})
 	}
 	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense, cells: map[[3]int][]int{}}
+	gpu := layoutgpu.FromContext(ctx)
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}
 	for number, unit := range ordered {
@@ -316,6 +318,9 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 				// 大厂仍保留同一搜索预算，但覆盖完整纬向范围；不能把预算全部耗在前几行。
 				columns = max(2, budget/(maxY+1))
 			}
+			// 设备按同一候选坐标系生成碰撞证据，仍按原次序逐格比较。
+			witnesses := packing.gpuWitnesses(ctx, gpu, contour, low, maxX+1, min(maxY+1, (budget+columns-1)/columns))
+			var rejected int64
 			for y := 0; y <= maxY && attempts < budget; y++ {
 				for column := 0; column < columns && attempts < budget; column++ {
 					x := column
@@ -343,6 +348,10 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && (wire > bestWire || wire == bestWire && aspect >= bestAspect)) {
 						continue
 					}
+					if witnesses.conflicts(x, y, dx, dy, contour.shapes, packing.shapes) {
+						rejected++
+						continue
+					}
 					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
 						continue
 					}
@@ -351,6 +360,9 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 					bestX, bestY, bestTurns = dx, dy, turns
 					bestHigh, bestContour = vector{xHigh, yHigh, 0}, contour
 				}
+			}
+			if rejected > 0 {
+				gpu.Rejected(rejected)
 			}
 			rotatePlacedQuarter(unit.entities, 1)
 		}

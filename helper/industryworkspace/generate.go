@@ -15,6 +15,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint/build"
 	buildcore "DysonSphereBox/helper/blueprint/build/core"
+	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 	"DysonSphereBox/helper/blueprint/planet"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
@@ -84,6 +85,11 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	limit := 0
 	ctx, geometryBudget := planet.WithCandidateBudget(ctx, limit)
 	ctx = planet.WithTemplateCache(ctx)
+	var gpu *layoutgpu.Session
+	if req.Options.UseGPU {
+		ctx, gpu = layoutgpu.WithSession(ctx)
+		defer gpu.Close()
+	}
 	configureLayoutWorkers(&world, req.Planning.Profile, buildcore.CandidateBudgetLimited(ctx), runtime.GOMAXPROCS(0))
 	remoteGroup := snapshot.FreeRemoteGroup()
 	sites := make(map[int64]Site, len(selection.Sites))
@@ -276,6 +282,10 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		Targets: req.Planning.Quant.Targets, Profile: req.Planning.Profile, Preference: plan.Preference, ScoreBasis: plan.ScoreBasis,
 		Candidates: plan.Candidates, Repairs: plan.Repairs, LayoutCandidates: geometryBudget.Used(), ResourcesInspected: plan.ResourcesInspected,
 		Routes: plan.Routes, External: plan.External, Warnings: plan.Warnings, Planets: []PlanetSheet{},
+	}
+	if gpu != nil {
+		device := gpu.Report()
+		report.GPU = &device
 	}
 	report.ExportName = productionName(dataset, report.Targets, report.AchievedTargets)
 	if len(changes) > 0 && report.Status == "ready" {

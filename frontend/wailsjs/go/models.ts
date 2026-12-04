@@ -4876,6 +4876,7 @@ export namespace industryworkspace {
 	export class Options {
 	    technologyMode?: string;
 	    continuous?: boolean;
+	    useGPU?: boolean;
 	    power: boolean;
 	    spray: boolean;
 	    fuel: boolean;
@@ -4892,6 +4893,7 @@ export namespace industryworkspace {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.technologyMode = source["technologyMode"];
 	        this.continuous = source["continuous"];
+	        this.useGPU = source["useGPU"];
 	        this.power = source["power"];
 	        this.spray = source["spray"];
 	        this.fuel = source["fuel"];
@@ -4988,6 +4990,7 @@ export namespace industryworkspace {
 		}
 	}
 	export class Report {
+	    gpu?: layoutgpu.Report;
 	    saveName: string;
 	    technology?: saveanalysis.PlanningTechnology;
 	    technologyChanges: string[];
@@ -5028,6 +5031,7 @@ export namespace industryworkspace {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gpu = this.convertValues(source["gpu"], layoutgpu.Report);
 	        this.saveName = source["saveName"];
 	        this.technology = this.convertValues(source["technology"], saveanalysis.PlanningTechnology);
 	        this.technologyChanges = source["technologyChanges"];
@@ -5265,6 +5269,31 @@ export namespace industryworkspace {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace layoutgpu {
+
+	export class Report {
+	    device?: string;
+	    batches: number;
+	    cacheHits?: number;
+	    rejected: number;
+	    fallback?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.device = source["device"];
+	        this.batches = source["batches"];
+	        this.cacheHits = source["cacheHits"];
+	        this.rejected = source["rejected"];
+	        this.fallback = source["fallback"];
+	    }
 	}
 
 }

@@ -4,6 +4,7 @@ package industryworkspace
 import (
 	"time"
 
+	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 	"DysonSphereBox/helper/blueprint/planet"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
@@ -16,6 +17,7 @@ type Options struct {
 	TechnologyMode string `json:"technologyMode,omitempty"` // save 采用存档有效科技，custom 使用模拟输入。
 	// Continuous 让计时窗到期后接着算；未传此项的旧请求保留分段续算。
 	Continuous    bool   `json:"continuous,omitempty"`
+	UseGPU        bool   `json:"useGPU,omitempty"` // 勾选时由 GPU 批量筛查制造区候选。
 	Power         bool   `json:"power"`
 	Spray         bool   `json:"spray"`
 	Fuel          bool   `json:"fuel"`
@@ -151,6 +153,7 @@ type ItemCount struct {
 
 // Report 记录可导出方案和交付成立的外供条件，省略大体积建筑数组。
 type Report struct {
+	GPU                *layoutgpu.Report                `json:"gpu,omitempty"` // 本单实际设备、完成批次与回退原因。
 	SaveName           string                           `json:"saveName"`
 	Technology         *saveanalysis.PlanningTechnology `json:"technology,omitempty"`
 	TechnologyChanges  []string                         `json:"technologyChanges"`

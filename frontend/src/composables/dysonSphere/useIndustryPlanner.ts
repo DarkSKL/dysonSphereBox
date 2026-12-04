@@ -35,7 +35,7 @@ export function useIndustryPlanner() {
     center: null as number | null, warehouse: null as number | null, preference: 'construction', profile: 'standard',
     mining: true, maximizeMining: false, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
     power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, collectors: false, buffer: false,
-    developFully: false, pauseBetweenWindows: false, technologyMode: 'save', warpEnabled: true,
+    developFully: false, pauseBetweenWindows: false, useGPU: false, technologyMode: 'save', warpEnabled: true,
     foundation: 'none', belt: 1, sorter: 1, cargo: 200, cruise: 300, warp: 1000000, warpDistance: 120000, turnaround: 10, ships: 10,
     externalItems: [] as number[],
   })
@@ -263,7 +263,7 @@ export function useIndustryPlanner() {
           scheme: {itemRecipeChoices: Object.fromEntries(rules.value.filter(r => r.choice > 0).map(r => [itemName(r.item), r.choice])), schemeForRecipe},
           settings: {miningSpeedMultiple: form.miningSpeed, mineralizeList: Object.fromEntries(externalItems.value.map(id => [itemName(id), true])),
             directResourceItemIds: directRules.value.map(r => r.item)}}},
-      options: {technologyMode: form.technologyMode, continuous: !form.pauseBetweenWindows, power: form.power, spray: form.spray, fuel: form.fuel, buffer: form.buffer, foundation: form.foundation, beltLevel: form.belt, inserterLevel: form.sorter},
+      options: {technologyMode: form.technologyMode, continuous: !form.pauseBetweenWindows, useGPU: form.useGPU, power: form.power, spray: form.spray, fuel: form.fuel, buffer: form.buffer, foundation: form.foundation, beltLevel: form.belt, inserterLevel: form.sorter},
     })
     // 旧版生成模型只复制已知字段，构造完成后再将可选上限交给 Wails。
     const dysonRequest: industryplan.DysonSettings & {externalPhotonLimitPerMinute?: number} = payload.planning.dyson

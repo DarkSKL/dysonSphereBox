@@ -166,6 +166,7 @@ const phaseLabel = computed(() => {
           </div>
           <label>优化偏好<n-select size="small" v-model:value="w.form.preference" :options="preferences"/></label>
           <label>计算档位<n-select size="small" v-model:value="w.form.profile" :options="[{label:'标准',value:'standard'},{label:'低算力',value:'low'}]"/></label>
+          <n-checkbox v-model:checked="w.form.useGPU">使用 GPU 加速生成</n-checkbox>
           <n-checkbox v-model:checked="w.form.pauseBetweenWindows">分段计算，每 3 分钟暂停</n-checkbox>
           <label>固体采矿设备<n-select size="small" v-model:value="w.form.facility" :options="[{label:'小型采矿机',value:2301},{label:'大型采矿机',value:2316}]"/></label>
           <label>采矿科技倍率<n-input-number size="small" v-model:value="w.form.miningSpeed" :disabled="w.form.technologyMode==='save'" :min=".1" :step=".1"/></label>
@@ -223,7 +224,7 @@ const phaseLabel = computed(() => {
             <div v-if="w.task && (w.task.state==='running' || w.paused)" class="run-time" role="timer" aria-live="off" title="按本次分工和本机速度估算，重排布局时会更新。暂停时间不计入用时。">
               <b>{{estimateLabel}}</b><span>已计算 {{duration(w.task.elapsedSeconds)}}</span>
             </div>
-            <span v-else-if="w.report && w.task">计算用时 {{duration(w.task.elapsedSeconds)}}</span>
+            <span v-else-if="w.report && w.task">计算用时 {{duration(w.task.elapsedSeconds)}}<template v-if="w.report.gpu"> · {{w.report.gpu.device || 'CPU'}}<template v-if="w.report.gpu.batches"> · GPU 筛查 {{w.report.gpu.batches}} 批</template><template v-if="w.report.gpu.fallback"> · {{w.report.gpu.fallback}}，已转 CPU</template><template v-else-if="!w.report.gpu.batches"> · 本单无需批量筛查</template></template></span>
             <span v-else-if="!w.running">按存档资源、已有建筑与所选条件安排新产线。</span>
           </div>
           <n-button v-if="w.running||w.paused" size="small" :disabled="w.task?.state==='cancelling'" @click="w.cancel">取消</n-button>
