@@ -16,18 +16,18 @@ func TestGroundEnemyRotatedBoxAndRoute(t *testing.T) {
 	box := placement.Box{Center: center, HalfSize: placement.Vector{10, .25, .25},
 		Axes: [3]placement.Vector{{halfDiagonal, 0, halfDiagonal}, {0, 1, 0}, {-halfDiagonal, 0, halfDiagonal}}}
 	var idx obstacleIndex
-	idx.addEnemyBox(&box)
+	idx.enemyBoxes.add(&box)
 	point := func(v placement.Vector) geometry.WorldPoint {
 		return geometry.WorldPoint{X: geometry.WorldLength(v[0]), Y: geometry.WorldLength(v[1]), Z: geometry.WorldLength(v[2])}
 	}
 	inside := point(center.Add(box.Axes[0].Scale(8)))
 	adjacent := point(center.Add(box.Axes[2].Scale(.8)))
-	if !idx.enemySpanConflict(inside, inside, .45) || idx.enemySpanConflict(adjacent, adjacent, .45) {
+	if !idx.enemyBoxes.spanConflict(inside, inside, .45) || idx.enemyBoxes.spanConflict(adjacent, adjacent, .45) {
 		t.Fatal("转动长盒端点或相邻净空核验异常")
 	}
 	// 两端均在盒外，线段跨负三维桶边界并穿过旋转盒。
 	first, last := point(center.Add(placement.Vector{-15, 0, 0})), point(center.Add(placement.Vector{15, 0, 0}))
-	if idx.enemySpanConflict(first, first, .45) || idx.enemySpanConflict(last, last, .45) || !idx.enemySpanConflict(first, last, .45) {
+	if idx.enemyBoxes.spanConflict(first, first, .45) || idx.enemyBoxes.spanConflict(last, last, .45) || !idx.enemyBoxes.spanConflict(first, last, .45) {
 		t.Fatal("跨桶线段需检测中部相交，两端应保持净空")
 	}
 }
@@ -77,14 +77,14 @@ func TestGroundEnemyNativeRailLengthKeepsNearbyClear(t *testing.T) {
 			t.Fatalf("轨道 %d 的原版局部尺寸或已核实世界姿态不同：%+v", c.id, box)
 		}
 		var idx obstacleIndex
-		idx.addEnemyBox(&box)
+		idx.enemyBoxes.add(&box)
 		point := func(p placement.Vector) geometry.WorldPoint {
 			return geometry.WorldPoint{X: geometry.WorldLength(p[0]), Y: geometry.WorldLength(p[1]), Z: geometry.WorldLength(p[2])}
 		}
 		nearEnd := box.Center.Add(box.Axes[2].Scale(box.HalfSize[2] - .1))
 		adjacent := point(nearEnd.Add(box.Axes[0].Scale(.8)))
 		end := point(nearEnd)
-		if !idx.enemySpanConflict(end, end, .23) || idx.enemySpanConflict(adjacent, adjacent, .23) {
+		if !idx.enemyBoxes.spanConflict(end, end, .23) || idx.enemyBoxes.spanConflict(adjacent, adjacent, .23) {
 			t.Fatalf("轨道 %d 的末端冲突或旁边净空不同", c.id)
 		}
 		enemy.ConnectorLength = 0

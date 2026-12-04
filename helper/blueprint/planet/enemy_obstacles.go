@@ -10,24 +10,27 @@ import (
 	"DysonSphereBox/helper/saveanalysis"
 )
 
-func (idx *obstacleIndex) addEnemyBox(box *placement.Box) {
-	if idx.enemyBoxes == nil {
-		idx.enemyBoxes = make(map[[3]int][]*placement.Box)
+// obstacleBoxes 按原版定向盒的世界范围登记。查询端点和立柱可共用同一条线段到盒距离规则。
+type obstacleBoxes map[[3]int][]*placement.Box
+
+func (boxes *obstacleBoxes) add(box *placement.Box) {
+	if *boxes == nil {
+		*boxes = make(obstacleBoxes)
 	}
 	low, high := box.Bounds()
 	for x := obstacleCell(low[0]); x <= obstacleCell(high[0]); x++ {
 		for y := obstacleCell(low[1]); y <= obstacleCell(high[1]); y++ {
 			for z := obstacleCell(low[2]); z <= obstacleCell(high[2]); z++ {
 				key := [3]int{x, y, z}
-				idx.enemyBoxes[key] = append(idx.enemyBoxes[key], box)
+				(*boxes)[key] = append((*boxes)[key], box)
 			}
 		}
 	}
 }
 
-// enemySpanConflict 以原版盒的窄相位核对候选端点或连接段，不把敌方体素整格禁用。
-func (idx obstacleIndex) enemySpanConflict(a, b geometry.WorldPoint, radius float64) bool {
-	if len(idx.enemyBoxes) == 0 {
+// spanConflict 以原版盒的窄相位核对候选端点或连接段。
+func (boxes obstacleBoxes) spanConflict(a, b geometry.WorldPoint, radius float64) bool {
+	if len(boxes) == 0 {
 		return false
 	}
 	first := placement.Vector{float64(a.X), float64(a.Y), float64(a.Z)}
@@ -35,7 +38,7 @@ func (idx obstacleIndex) enemySpanConflict(a, b geometry.WorldPoint, radius floa
 	for x := obstacleCell(min(first[0], second[0]) - radius); x <= obstacleCell(max(first[0], second[0])+radius); x++ {
 		for y := obstacleCell(min(first[1], second[1]) - radius); y <= obstacleCell(max(first[1], second[1])+radius); y++ {
 			for z := obstacleCell(min(first[2], second[2]) - radius); z <= obstacleCell(max(first[2], second[2])+radius); z++ {
-				for _, box := range idx.enemyBoxes[[3]int{x, y, z}] {
+				for _, box := range boxes[[3]int{x, y, z}] {
 					if box.SegmentDistanceSquared(first, second) <= radius*radius {
 						return true
 					}
@@ -58,7 +61,7 @@ func (idx obstacleIndex) routeSpanConflict(a, b Position, radius float64) bool {
 		return true
 	}
 	second, err := world(b)
-	return err != nil || idx.enemySpanConflict(first, second, radius)
+	return err != nil || idx.enemyBoxes.spanConflict(first, second, radius)
 }
 
 // enemyRotation 把 Unity 的 x/y/z/w 旋转应用于局部数值轴。

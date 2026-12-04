@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/industryplan"
@@ -159,5 +160,52 @@ func TestPowerGridCoveredStationBlueprint(t *testing.T) {
 	document, err := blueprint.Decode(built.Blueprint, true)
 	if err != nil || len(document.Buildings) != 3 {
 		t.Fatalf("严格解码失败: %v", err)
+	}
+}
+
+// TestPowerGridAdvancedMiner 在两个朝向都保留机翼占地，并在原版供电距离内接通矿机旁的电杆。
+func TestPowerGridAdvancedMiner(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceFacts, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		yaw          float32
+		front, under Position
+	}{
+		{0, Position{Latitude: .04}, Position{Latitude: -.04}},
+		{90, Position{Longitude: .04}, Position{Longitude: -.04}},
+	} {
+		miner := Object{Building: blueprint.Building{Index: 0, ItemID: 2316, ModelIndex: 256,
+			Yaw: tc.yaw, Yaw2: tc.yaw, InputObjIdx: -1, OutputObjIdx: -1}}
+		var boxes obstacleBoxes
+		if err := addPowerMinerBoxes(&boxes, miner, catalog); err != nil {
+			t.Fatal(err)
+		}
+		for p, blocked := range map[Position]bool{miner.First: true, tc.front: false, tc.under: true} {
+			a, _ := world(p)
+			p.Height += 5.8 / float64(geometry.LayerPitch)
+			b, _ := world(p)
+			if boxes.spanConflict(a, b, .45) != blocked {
+				t.Fatalf("朝向 %v，杆位 %+v 的占用应为 %t", tc.yaw, p, blocked)
+			}
+		}
+		p := Position{Longitude: .2}
+		req := Request{PlanetID: 101, Objects: []Object{miner, {First: p, Second: p,
+			Building: blueprint.Building{Index: 1, ItemID: 2203, ModelIndex: 53, InputObjIdx: -1, OutputObjIdx: -1}}}}
+		if err := connectPowerGrid(context.Background(), &req, catalog, deviceFacts); err != nil {
+			t.Fatal(err)
+		}
+		last := req.Objects[len(req.Objects)-1]
+		if last.Building.ItemID != 2201 || powerGridDistanceSquared(powerGridPoint(last.First), powerGridPoint(miner.First)) > 10.5*10.5 {
+			t.Fatalf("朝向 %v 的大矿机没有获得电杆覆盖", tc.yaw)
+		}
+		if _, err := Build(context.Background(), req); err != nil {
+			t.Fatalf("朝向 %v 的矿机和电杆无法施工：%v", tc.yaw, err)
+		}
 	}
 }

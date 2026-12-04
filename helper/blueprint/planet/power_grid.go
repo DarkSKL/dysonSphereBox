@@ -3,17 +3,18 @@ package planet
 // 文件职责：连通原版火电与新建设施；使用：整星装配前；边界：无法连通则返回具体用电设备。
 
 import (
-	"DysonSphereBox/helper/industryplan/search"
 	"container/heap"
 	"context"
 	"fmt"
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/industryplan"
+	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/transport"
 )
 
@@ -126,7 +127,15 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 	}
 	// 原版杆体从地面延伸到盒顶。带高于盒顶的部分按实际垂直余量判断。
 	poleHeight := float64(poleShapes[0].Position[1]+poleShapes[0].Extents[1]) / float64(geometry.LayerPitch)
+	var minerBoxes obstacleBoxes
 	for _, object := range req.Objects {
+		if object.Building.ItemID == 2316 {
+			// 大矿机向后伸出的机翼超过电杆的供电半径。按本图确定的朝向登记机身和支脚。
+			if err := addPowerMinerBoxes(&minerBoxes, object, catalog); err != nil {
+				return err
+			}
+			continue
+		}
 		radius := groundRadius(catalog, object.Building)
 		first, second := object.First, object.Second
 		if object.Building.ItemID >= 2001 && object.Building.ItemID <= 2003 {
@@ -163,6 +172,14 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 			if err != nil || occupied.conflicts(w, poleRadius) || nodeSpacing.conflicts(w, 0) {
 				return false
 			}
+			if len(minerBoxes) > 0 {
+				top := p
+				top.Height += poleHeight
+				end, err := world(top)
+				if err != nil || minerBoxes.spanConflict(w, end, poleRadius) {
+					return false
+				}
+			}
 			probe := Object{Building: poleBuilding, First: p, Second: p}
 			return !req.terrainConflict([]Object{probe}, catalog)
 		}
@@ -198,13 +215,38 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 			pole.Building.Index = index
 			index++
 			req.Objects = append(req.Objects, pole)
-			occupied.add(Obstacle{Position: n.position, Radius: groundRadius(catalog, poleBuilding)})
+			occupied.add(Obstacle{Position: n.position, Radius: poleRadius})
 			nodeSpacing.add(Obstacle{Position: n.position, Radius: 3.55})
 			network = append(network, n)
 		}
 		if isNode {
 			network = append(network, powerNode{target.First, targetPoint, targetReach, targetCover})
 		}
+	}
+	return nil
+}
+
+// addPowerMinerBoxes 使用终检的模型与球面旋转登记本图大矿机。电杆整根立柱须避开整体建造盒和伸出盒外的机翼。
+func addPowerMinerBoxes(index *obstacleBoxes, miner Object, catalog *placement.Catalog) error {
+	b := miner.Building
+	origin, err := world(miner.First)
+	if err != nil {
+		return err
+	}
+	shapes, err := catalog.Shapes(b.ItemID, b.ModelIndex)
+	if err != nil {
+		return err
+	}
+	if envelope, ok := catalog.BuildEnvelope(b.ItemID, b.ModelIndex); ok {
+		shapes = append(shapes, envelope)
+	}
+	point := placement.Vector{float64(origin.X), float64(origin.Y), float64(origin.Z)}
+	for _, shape := range shapes {
+		box, err := buildcore.CrossGroupSurfaceBox(point, b.Yaw, shape)
+		if err != nil {
+			return err
+		}
+		index.add(&box)
 	}
 	return nil
 }

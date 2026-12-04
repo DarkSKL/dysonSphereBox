@@ -32,7 +32,7 @@ type obstacleIndex struct {
 	elevatedBelts     map[[3]int][]crossGroupBelt
 	volume, surface   map[[3]int][]obstacleBox
 	stations          map[[3]int][]stationObstacle
-	enemyBoxes        map[[3]int][]*placement.Box
+	enemyBoxes        obstacleBoxes
 }
 
 // obstacleCell 职责：换算坐标所属体素；使用：空间哈希；边界：负坐标向下取整。
@@ -50,7 +50,7 @@ func newObstacleIndex(obstacles []Obstacle) obstacleIndex {
 // add 职责：将新占用登记到当前体素索引；使用：递增电网搜索；边界：存档坏数据由装配入口统一拒绝。
 func (idx *obstacleIndex) add(o Obstacle) {
 	if o.enemyBox != nil {
-		idx.addEnemyBox(o.enemyBox)
+		idx.enemyBoxes.add(o.enemyBox)
 		return
 	}
 	center, err := world(o.Position)
@@ -85,7 +85,7 @@ func (idx *obstacleIndex) add(o Obstacle) {
 
 // conflicts 职责：查询候选与存量的包围球冲突；使用：建筑和地基格；边界：高度参与计算。
 func (idx obstacleIndex) conflicts(p geometry.WorldPoint, radius float64) bool {
-	return overlapsObstacle(idx.volume, p, radius) || idx.surfaceConflict(p, radius) || idx.enemySpanConflict(p, p, radius)
+	return overlapsObstacle(idx.volume, p, radius) || idx.surfaceConflict(p, radius) || idx.enemyBoxes.spanConflict(p, p, radius)
 }
 
 // stationConflict 按原版单精度核对塔和大型采矿机的独立站距。只对同次施工的设备双向核对。
@@ -306,7 +306,7 @@ func validatePlacement(ctx context.Context, req Request, records []blueprint.Bui
 			if index.surfaceConflict(p, ground) {
 				return relayError(obj)
 			}
-			if overlapsObstacle(index.volume, p, ground) || index.enemySpanConflict(p, p, ground) || index.stationConflict(p, records[i].ItemID) {
+			if overlapsObstacle(index.volume, p, ground) || index.enemyBoxes.spanConflict(p, p, ground) || index.stationConflict(p, records[i].ItemID) {
 				return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_OCCUPIED", Message: fmt.Sprintf("建筑 %d 与存量或预建造占用冲突", obj.Building.Index)}
 			}
 			item := records[i].ItemID
