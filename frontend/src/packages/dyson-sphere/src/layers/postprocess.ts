@@ -1,16 +1,16 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Palette } from '../internal/palette';
 
 /**
- * 后处理：RenderPass → Bloom → OutputPass（色彩空间转换）。
- * 低画质下仅关闭 Bloom，保持同一条渲染管线，画面色彩一致。
+ * 场景、原位泛光和屏幕输出只需要一个 HDR 场景目标。模板与深度供场景内遮挡使用，
+ * 后续 pass 只采样颜色；在 D3D 上逐帧解析多采样模板会阻塞整条渲染管线。
  */
 export class PostProcess {
-  private readonly composer: EffectComposer;
+  private readonly target = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, stencilBuffer: true, resolveDepthBuffer: false, resolveStencilBuffer: false,
+  });
   private readonly bloomPass: UnrealBloomPass;
   private readonly outputPass: OutputPass;
 
@@ -22,20 +22,17 @@ export class PostProcess {
   private viewScale = 1;
   private blueprintMode = false;
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
-    // 半浮点缓冲，保留恒星等高亮区域的 HDR 信息供 Bloom 使用
-    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, stencilBuffer: true });
-    this.composer = new EffectComposer(renderer, rt);
+  constructor(private readonly renderer: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private readonly camera: THREE.Camera) {
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.7, 0.45, 0.6);
     this.outputPass = new OutputPass();
-    this.composer.addPass(new RenderPass(scene, camera));
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(this.outputPass);
+    this.outputPass.renderToScreen = true;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
-    this.composer.setPixelRatio(pixelRatio);
-    this.composer.setSize(width, height);
+    const w = Math.max(1, Math.floor(width * pixelRatio)), h = Math.max(1, Math.floor(height * pixelRatio));
+    if (w === this.target.width && h === this.target.height) return;
+    this.target.setSize(w, h);
+    this.bloomPass.setSize(w, h);
   }
 
   setEnabled(enabled: boolean): void {
@@ -50,11 +47,9 @@ export class PostProcess {
 
   /** MSAA 采样数；后处理管线不走画布自带抗锯齿，细梁需要这里的多重采样 */
   setSamples(samples: number): void {
-    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      if (rt.samples !== samples) {
-        rt.samples = samples;
-        rt.dispose();
-      }
+    if (this.target.samples !== samples) {
+      this.target.samples = samples;
+      this.target.dispose();
     }
   }
 
@@ -92,13 +87,18 @@ export class PostProcess {
     );
   }
 
-  render(dt: number): void {
-    this.composer.render(dt);
+  render(): void {
+    const { renderer, target } = this;
+    renderer.setRenderTarget(target);
+    renderer.render(this.scene, this.camera);
+    // UnrealBloomPass 在自己的临时纹理中模糊，最后加回 readBuffer；OutputPass 直接输出到屏幕。
+    if (this.bloomPass.enabled && this.bloomPass.strength > 0) this.bloomPass.render(renderer, target, target, 0, false);
+    this.outputPass.render(renderer, target, target, 0, false);
   }
 
   dispose(): void {
     this.bloomPass.dispose();
     this.outputPass.dispose();
-    this.composer.dispose();
+    this.target.dispose();
   }
 }

@@ -5,6 +5,9 @@ const read = async path => JSON.parse((await readFile(new URL(path, import.meta.
 const vanilla = await read('../../../../../helper/quant/data/Vanilla.json')
 const catalog = await read('../../../../../helper/blueprint/build/placement/game-colliders-25955035.json')
 const facts = await read('../../../../../helper/factory/statistics/facts/game-25955035.json')
+const encItems = await read('../../../data/encyclopedia/item.json')
+const encBuildings = await read('../../../data/encyclopedia/building.json')
+const encResources = await read('../../../data/encyclopedia/resource.json')
 if (facts.source.gameVersion !== vanilla.gameVersion || catalog.source.gameVersion !== vanilla.gameVersion) {
   throw new Error('量化配方、建造盒和电力原型的游戏版本不一致')
 }
@@ -37,15 +40,37 @@ function outline({pos, ext, q}) {
 }
 
 const factories = new Set(vanilla.recipes.flatMap(r => r.Factories))
-const items = {}, speeds = {}, recipes = {}, models = {}, power = {}
+const items = {}, speeds = {}, recipes = {}, models = {}, power = {}, icons = {}
+// 对齐主应用 factory-icons.ts 的图鉴译名别名，为产能分析物品映射到 icons.webp 精灵坐标。
+const iconAliases = {
+  '极速分拣器': '急速分拣器', '极速传送带': '急速传送带', '钢材': '钢', '机枪弹箱': 'df-magnum-ammo-box',
+  '电弧熔炉': '电磁熔炉', '蓄电器（满）': '蓄电器 (满)', '全息信标': '信号塔', '近程电浆塔': '近程等离子体塔',
+  '低速传送带': '传送带', '低速分拣器': '分拣器', '流速器': '流速监测器', '物流运输站': '行星内物流运输站',
+  '制造台 Mk.IV': '重组式制造台', '熔炉 Mk.III': '负熵熔炉', '化工厂 Mk.II': '量子化工厂',
+  '矩阵研究站 Mk.II': '自演化研究站', '激光灯塔': '信号塔',
+}
+const iconByKey = new Map()
+for (const list of [encItems, encBuildings, encResources]) {
+  for (const entry of list) {
+    if (!entry.icon) continue
+    iconByKey.set(entry.id, [entry.icon.x, entry.icon.y])
+    const zh = entry.name?.zh?.replace(/\s/g, ' ')
+    if (zh && !iconByKey.has(zh)) iconByKey.set(zh, [entry.icon.x, entry.icon.y])
+  }
+}
 for (const item of vanilla.items) {
   items[item.ID] = item.Name
   if (item.ID >= 2000 && factories.has(item.ID) && item.Speed > 0) speeds[item.ID] = item.Speed
+  const normalized = item.Name.replace(/\s/g, ' ')
+  const coord = iconByKey.get(iconAliases[normalized] ?? normalized)
+  if (coord) icons[item.ID] = coord
 }
 for (const r of vanilla.recipes) {
   if (r.Type <= 0) continue
   recipes[r.ID] = {
-    factories: r.Factories, outputs: Object.fromEntries(r.Results.map((id,i) => [id,r.ResultCounts[i]])),
+    factories: r.Factories,
+    inputs: Object.fromEntries(r.Items.map((id, i) => [id, r.ItemCounts[i]])),
+    outputs: Object.fromEntries(r.Results.map((id, i) => [id, r.ResultCounts[i]])),
     ticks: r.Type === 8 ? 0 : r.TimeSpend,
   }
 }
@@ -68,7 +93,7 @@ for (const item of facts.items) {
   power[item.ID] = rating
 }
 // 每个物品、配方或模型占一行，原型更新时便于核对差异。
-const tables = Object.entries({items, speeds, recipes, models, power}).map(([name, table]) => {
+const tables = Object.entries({items, icons, speeds, recipes, models, power}).map(([name, table]) => {
   const rows = Object.entries(table).map(([id, value]) => '    '+JSON.stringify(id)+': '+JSON.stringify(value))
   return '  "'+name+'": {\n'+rows.join(',\n')+'\n  }'
 })

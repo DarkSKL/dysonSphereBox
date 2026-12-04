@@ -76,61 +76,32 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
 
     <div v-else class="home-bands">
       <!-- ~ 第一层：顶部 3D 景深层叠轮播 -->
-      <!-- * 说明：首次加载展示 3D 翼展骨架；异常展示独立重试条；空数据时呈现紧凑焦点空态，有数据时切换完整 3D 轮播 -->
+      <!-- * 说明：首次加载展示昼夜配对的 3D 景深哑光占位底图与轻柔扫光；异常展示独立重试条；空数据时呈现紧凑焦点空态，有数据时切换完整 3D 轮播 -->
       <!-- * 边界：轮播异常或空态均不阻断下方讨论墙加载与浏览 -->
       <div v-if="bannersLoading && !bannersLoaded" class="banner-skeleton-stage" role="status" aria-label="正在读取社区轮播">
         <div class="banner-skeleton-deck" aria-hidden="true">
-          <div class="banner-skeleton-wing is-left">
-            <div class="banner-skeleton-wing-fill ds-skel ds-skel-on-dark-soft" />
-          </div>
+          <div class="banner-skeleton-wing is-left" />
 
           <article class="banner-skeleton-center">
             <div class="banner-skeleton-media">
-              <svg class="banner-skeleton-orbit" viewBox="0 0 420 260" fill="none">
-                <circle cx="318" cy="132" r="106" stroke="currentColor" stroke-opacity="0.14" stroke-width="1" />
-                <circle cx="318" cy="132" r="74" stroke="currentColor" stroke-opacity="0.22" stroke-dasharray="4 6" stroke-width="1" />
-                <circle cx="318" cy="132" r="38" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" />
-                <ellipse cx="318" cy="132" rx="134" ry="42" transform="rotate(-18 318 132)" stroke="currentColor" stroke-opacity="0.18" stroke-width="1" />
-                <circle cx="318" cy="132" r="6" fill="currentColor" fill-opacity="0.32" />
-              </svg>
-              <div class="banner-skeleton-scrim" />
+              <div class="banner-skeleton-sheen" />
               <div class="banner-skeleton-rim" />
             </div>
 
             <div class="banner-skeleton-overlay">
-              <div class="banner-skeleton-top">
-                <div class="banner-skeleton-window">
-                  <span class="banner-skeleton-dot ds-skel ds-skel-on-dark ds-skel-circle" />
-                  <span class="ds-skel ds-skel-on-dark" style="width: 96px; height: 10px;" />
-                </div>
-                <span class="banner-skeleton-counter ds-skel ds-skel-on-dark-soft ds-skel-round" />
-              </div>
-
               <div class="banner-skeleton-copy">
-                <span class="ds-skel ds-skel-on-dark" style="width: 72%; height: 22px;" />
-                <span class="ds-skel ds-skel-on-dark-soft" style="width: 86%; height: 13px; margin-top: 10px;" />
-                <span class="ds-skel ds-skel-on-dark-soft" style="width: 58%; height: 13px; margin-top: 6px;" />
-              </div>
-
-              <div class="banner-skeleton-footer">
-                <span class="banner-skeleton-cta">
-                  <span class="ds-skel ds-skel-on-dark ds-skel-circle" style="width: 12px; height: 12px;" />
-                  <span class="ds-skel ds-skel-on-dark" style="width: 56px; height: 11px;" />
-                </span>
+                <span class="banner-skeleton-title ds-skel" />
+                <span class="banner-skeleton-sub ds-skel ds-skel-soft" />
               </div>
             </div>
-
-            <span class="banner-skeleton-corner ds-skel ds-skel-on-dark" />
           </article>
 
-          <div class="banner-skeleton-wing is-right">
-            <div class="banner-skeleton-wing-fill ds-skel ds-skel-on-dark-soft" />
-          </div>
+          <div class="banner-skeleton-wing is-right" />
         </div>
         <div class="banner-skeleton-dots" aria-hidden="true">
-          <span class="is-active ds-skel" />
-          <span class="ds-skel ds-skel-soft" />
-          <span class="ds-skel ds-skel-soft" />
+          <span class="is-active" />
+          <span />
+          <span />
         </div>
       </div>
 
@@ -154,13 +125,6 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
       />
 
       <section v-else class="banner-empty-stage" aria-label="社区焦点轮播空状态">
-        <svg class="banner-empty-orbit" viewBox="0 0 360 180" fill="none" aria-hidden="true">
-          <circle cx="272" cy="90" r="82" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
-          <circle cx="272" cy="90" r="54" stroke="currentColor" stroke-opacity="0.24" stroke-dasharray="4 6" stroke-width="1" />
-          <ellipse cx="272" cy="90" rx="108" ry="30" transform="rotate(-16 272 90)" stroke="currentColor" stroke-opacity="0.2" stroke-width="1" />
-          <circle cx="272" cy="90" r="6" fill="currentColor" fill-opacity="0.34" />
-        </svg>
-
         <div class="banner-empty-copy">
           <span class="banner-empty-kicker type-display">COMMUNITY DISPATCH</span>
           <h2 class="banner-empty-title">
@@ -420,119 +384,116 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
   border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
-  background: #070d1a;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
+  background-color: var(--ds-bg-panel);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.08);
 }
 
 :root[data-theme='dark'] .banner-skeleton-center {
+  background-color: #050a14;
   box-shadow: 0 14px 38px rgb(0 0 0 / 0.52);
 }
 
+// 轮播骨架底图：日间为纯无彩色哑光浮雕，夜间为深空戴森环地平线静帧；仅叠加一道柔和光带扫掠。
 .banner-skeleton-media {
   position: absolute;
   inset: 0;
-  color: rgb(140 190 255 / 0.72);
-  background:
-    linear-gradient(to right, rgb(255 255 255 / 0.038) 1px, transparent 1px) 0 0 / 28px 28px,
-    linear-gradient(to bottom, rgb(255 255 255 / 0.038) 1px, transparent 1px) 0 0 / 28px 28px,
-    radial-gradient(ellipse 62% 76% at 78% 48%, rgb(76 194 255 / 0.16), transparent 72%),
-    linear-gradient(128deg, #060b16 0%, #0e192e 100%);
+  background-image: url('../../assets/images/community/banner-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
-.banner-skeleton-orbit {
-  position: absolute;
-  right: 0;
-  top: 0;
-  height: 100%;
-  width: auto;
-  pointer-events: none;
+:root[data-theme='dark'] .banner-skeleton-media {
+  background-image: url('../../assets/images/community/banner-loading-dark.webp');
 }
 
-.banner-skeleton-scrim {
+.banner-skeleton-sheen {
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(100deg, rgb(4 8 18 / 0.86) 0%, rgb(4 8 18 / 0.54) 48%, rgb(4 8 18 / 0.14) 80%, rgb(4 8 18 / 0.3) 100%),
-    linear-gradient(to top, rgb(4 8 18 / 0.42) 0%, transparent 45%);
+  overflow: hidden;
+  pointer-events: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 -35%;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      104deg,
+      transparent 30%,
+      rgb(255 255 255 / 0.36) 50%,
+      transparent 70%
+    );
+    animation: banner-loading-sheen 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+
+:root[data-theme='dark'] .banner-skeleton-sheen::after {
+  background: linear-gradient(
+    104deg,
+    transparent 30%,
+    rgb(168 214 255 / 0.09) 50%,
+    transparent 70%
+  );
+}
+
+@keyframes banner-loading-sheen {
+  100% {
+    transform: translateX(100%);
+  }
 }
 
 .banner-skeleton-rim {
   position: absolute;
   inset: 0;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45);
   pointer-events: none;
+}
+
+:root[data-theme='dark'] .banner-skeleton-rim {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.09);
 }
 
 .banner-skeleton-overlay {
   position: relative;
   z-index: 2;
   height: 100%;
-  padding: 18px 24px;
+  padding: 24px 28px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-}
-
-.banner-skeleton-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 22px;
-}
-
-.banner-skeleton-window {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
-  border-radius: 4px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(5 10 22 / 0.46);
-}
-
-.banner-skeleton-dot {
-  width: 6px;
-  height: 6px;
-}
-
-.banner-skeleton-counter {
-  width: 48px;
-  height: 21px;
-  border: 1px solid rgb(255 255 255 / 0.12);
+  justify-content: center;
 }
 
 .banner-skeleton-copy {
-  max-width: min(520px, 76%);
-}
-
-.banner-skeleton-footer {
-  min-height: 30px;
+  max-width: min(340px, 46%);
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.banner-skeleton-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 4px;
-  border: 1px solid rgb(255 255 255 / 0.22);
-  background: rgb(255 255 255 / 0.09);
+.banner-skeleton-title {
+  width: clamp(168px, 78%, 248px);
+  height: 16px;
+  border-radius: 3px;
 }
 
-.banner-skeleton-corner {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  z-index: 3;
-  width: 56px;
-  height: 23px;
-  border-radius: 4px 0 0 0;
+.banner-skeleton-sub {
+  width: clamp(124px, 56%, 184px);
+  height: 10px;
+  border-radius: 3px;
 }
 
+:root[data-theme='dark'] .banner-skeleton-title {
+  background: rgb(210 228 255 / 0.11);
+  --ds-skel-active-shine: rgb(168 214 255 / 0.16);
+}
+
+:root[data-theme='dark'] .banner-skeleton-sub {
+  background: rgb(210 228 255 / 0.065);
+  --ds-skel-active-shine: rgb(168 214 255 / 0.14);
+}
+
+// 左右 3D 景深侧翼：使用柔和对称的哑光渐变底面烘托居中主视觉，避免侧翼重复露出主图的地平线弧影造成视觉重影。
 .banner-skeleton-wing {
   position: absolute;
   top: 0;
@@ -542,12 +503,8 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
   border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
-  background:
-    linear-gradient(to right, rgb(255 255 255 / 0.03) 1px, transparent 1px) 0 0 / 28px 28px,
-    linear-gradient(to bottom, rgb(255 255 255 / 0.03) 1px, transparent 1px) 0 0 / 28px 28px,
-    linear-gradient(128deg, #070d1a 0%, #101c33 100%);
-  opacity: 0.54;
-  filter: saturate(0.76) brightness(0.78);
+  background: linear-gradient(135deg, #ededef 0%, #e1e1e5 100%);
+  opacity: 0.78;
 
   &.is-left {
     transform: translate3d(-30%, 0, -60px) scale(0.84) rotateY(4deg);
@@ -558,10 +515,10 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
   }
 }
 
-.banner-skeleton-wing-fill {
-  width: 100%;
-  height: 100%;
-  border-radius: 0;
+:root[data-theme='dark'] .banner-skeleton-wing {
+  border-color: rgb(140 170 230 / 0.12);
+  background: linear-gradient(135deg, #09101f 0%, #0d172b 100%);
+  opacity: 0.72;
 }
 
 .banner-skeleton-dots {
@@ -574,11 +531,18 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
     width: 16px;
     height: 4px;
     border-radius: 2px;
+    background: var(--ds-border-subtle);
 
     &.is-active {
       width: 36px;
+      background: var(--ds-border-default);
     }
   }
+}
+
+.ds-page-animations-off .banner-skeleton-sheen::after {
+  display: none;
+  animation: none;
 }
 
 .banner-error-strip {
@@ -613,20 +577,30 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
   align-items: center;
   justify-content: space-between;
   gap: 16px 24px;
-  background:
-    linear-gradient(to right, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 26px 26px,
-    linear-gradient(to bottom, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 26px 26px,
-    color-mix(in srgb, var(--ds-bg-panel) 84%, transparent);
+  background-color: var(--ds-bg-panel);
+  background-image:
+    linear-gradient(
+      96deg,
+      color-mix(in srgb, var(--ds-bg-panel) 94%, transparent) 0%,
+      color-mix(in srgb, var(--ds-bg-panel) 78%, transparent) 52%,
+      color-mix(in srgb, var(--ds-bg-panel) 28%, transparent) 100%
+    ),
+    url('../../assets/images/community/banner-loading-light.webp');
+  background-size: cover;
+  background-position: right center;
+  background-repeat: no-repeat;
 }
 
-.banner-empty-orbit {
-  position: absolute;
-  right: 8px;
-  top: 0;
-  height: 100%;
-  width: auto;
-  color: var(--ds-brand);
-  pointer-events: none;
+:root[data-theme='dark'] .banner-empty-stage {
+  background-color: #050a14;
+  background-image:
+    linear-gradient(
+      96deg,
+      rgb(5 10 20 / 0.9) 0%,
+      rgb(5 10 20 / 0.68) 54%,
+      rgb(5 10 20 / 0.24) 100%
+    ),
+    url('../../assets/images/community/banner-loading-dark.webp');
 }
 
 .banner-empty-copy {
@@ -1025,6 +999,11 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
   }
 
   .rail-progress-more.is-loading {
+    animation: none;
+  }
+
+  .banner-skeleton-sheen::after {
+    display: none;
     animation: none;
   }
 }

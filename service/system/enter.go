@@ -26,6 +26,8 @@ type ServiceGroup struct {
 	AnnouncementService
 	// NotificationService 职责：提供收件箱；使用：全局消息入口；边界：注册时不建立连接。
 	NotificationService
+	// ChronicleService 职责：提供星纪页 Gitee 主分支记录缓存读取与在线同步；使用：星纪页双层数据加载；边界：注册时不发起网络请求。
+	ChronicleService
 }
 
 // RegisterServices 返回系统领域需要绑定给前端的服务实例。
@@ -43,5 +45,6 @@ func (serviceGroup *ServiceGroup) RegisterServices() []interface{} {
 		&serviceGroup.AccountService,
 		&serviceGroup.AnnouncementService,
 		&serviceGroup.NotificationService,
+		&serviceGroup.ChronicleService,
 	}
 }

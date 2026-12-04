@@ -71,9 +71,12 @@ export class DysonSphereScene implements DysonSphereController {
   private camera!: THREE.PerspectiveCamera;
   private background!: BackgroundLayer;
   private star!: StarLayer;
-  private shell!: ShellLayer;
+  private shell: ShellLayer | null = null;
   private blueprint: BlueprintDisplay | null = null;
-  private swarm!: SwarmLayer;
+  private swarm: SwarmLayer | null = null;
+  private defaultParams: DysonSphereParams | null = null;
+  private pointScale = 400;
+  private pixelWorld = 0.002;
   private achievements!: AchievementLayer;
   private post!: PostProcess;
   private overlay!: Overlay;
@@ -86,6 +89,8 @@ export class DysonSphereScene implements DysonSphereController {
 
   // --- 交互状态 ---
   private readonly pointer = new THREE.Vector2();
+  private readonly clientPointer = new THREE.Vector2();
+  private pointerMoved = false;
   private pointerInside = false;
   private pointerHover = -1;
   private focusHover = -1;
@@ -208,8 +213,8 @@ export class DysonSphereScene implements DysonSphereController {
         this.blueprintElevation = Math.asin(THREE.MathUtils.clamp(facing.y, -1, 1));
       }
     }
-    this.shell.group.visible = !next;
-    this.swarm.group.visible = !next;
+    if (this.shell) this.shell.group.visible = !next;
+    if (this.swarm) this.swarm.group.visible = !next;
     this.star.group.scale.setScalar(next?.starScale ?? 1);
     this.star.setBlueprintMode(!!next);
     this.post.setBlueprintMode(!!next);
@@ -312,7 +317,8 @@ export class DysonSphereScene implements DysonSphereController {
 
   replayBuild(): void {
     if (this.disposed || !this.supported) return;
-    this.shell.replay();
+    if (!this.blueprint) this.syncDefaultLayers();
+    this.shell?.replay();
   }
 
   resetView(): void {
@@ -337,8 +343,8 @@ export class DysonSphereScene implements DysonSphereController {
       this.star.dispose();
       this.blueprint?.dispose();
       this.blueprint = null;
-      this.shell.dispose();
-      this.swarm.dispose();
+      this.shell?.dispose();
+      this.swarm?.dispose();
       this.achievements.dispose();
       this.post.dispose();
       this.renderer.dispose();
@@ -368,10 +374,8 @@ export class DysonSphereScene implements DysonSphereController {
 
     this.background = new BackgroundLayer();
     this.star = new StarLayer();
-    this.shell = new ShellLayer();
-    this.swarm = new SwarmLayer();
     this.achievements = new AchievementLayer();
-    this.scene.add(this.background.group, this.star.group, this.shell.group, this.swarm.group, this.achievements.group);
+    this.scene.add(this.background.group, this.star.group, this.achievements.group);
     this.post = new PostProcess(renderer, this.scene, this.camera);
 
     this.overlay = new Overlay(this.container, {
@@ -423,13 +427,31 @@ export class DysonSphereScene implements DysonSphereController {
     if (changed('nebulaIntensity')) this.background.setNebulaIntensity(p.nebulaIntensity);
     if (changed('starColor')) this.star.setColor(p.starColor);
     if (changed('starPulse')) this.star.setPulse(p.starPulse);
-    if (changed('shellLevel')) this.shell.setLevel(p.shellLevel);
-    if (changed('progress')) this.shell.setProgress(p.progress);
-    if (changed('particleCount') || changed('orbitLayers')) this.swarm.setConfig(p.particleCount, p.orbitLayers);
-    if (changed('attractStrength') || changed('attractRadius') || changed('returnSpeed')) {
+    if (changed('bloomStrength') || changed('bloomThreshold')) this.post.setBloom(p.bloomStrength, p.bloomThreshold);
+  }
+
+  /** 默认球首次可见时建模；滑块连发和蓝图模式中积累的参数，在下一次可见帧合并应用。 */
+  private syncDefaultLayers(): void {
+    const p = this.params, prev = this.defaultParams;
+    if (p === prev) return;
+    if (!this.shell || !this.swarm) {
+      this.shell = new ShellLayer();
+      this.swarm = new SwarmLayer();
+      this.scene.add(this.shell.group, this.swarm.group);
+      this.shell.setViewport(this.pointScale);
+      this.swarm.setViewport(this.pointScale, this.pixelWorld);
+      this.shell.applyPalette(this.palette);
+      this.swarm.applyPalette(this.palette);
+    }
+    if (prev?.shellLevel !== p.shellLevel) this.shell.setLevel(p.shellLevel);
+    if (prev?.progress !== p.progress) this.shell.setProgress(p.progress);
+    if (prev?.particleCount !== p.particleCount || prev?.orbitLayers !== p.orbitLayers) {
+      this.swarm.setConfig(p.particleCount, p.orbitLayers);
+    }
+    if (prev?.attractStrength !== p.attractStrength || prev?.attractRadius !== p.attractRadius || prev?.returnSpeed !== p.returnSpeed) {
       this.swarm.setAttractorParams(p.attractStrength, p.attractRadius, p.returnSpeed);
     }
-    if (changed('bloomStrength') || changed('bloomThreshold')) this.post.setBloom(p.bloomStrength, p.bloomThreshold);
+    this.defaultParams = p;
   }
 
   private rebuildAchievements(): void {
@@ -447,9 +469,9 @@ export class DysonSphereScene implements DysonSphereController {
     const p = this.palette;
     this.background.applyPalette(p);
     this.star.applyPalette(p);
-    this.shell.applyPalette(p);
+    this.shell?.applyPalette(p);
     if (this.blueprint) this.blueprint.daylight.value = p.over;
-    this.swarm.applyPalette(p);
+    this.swarm?.applyPalette(p);
     this.achievements.applyPalette(p);
     this.post.applyPalette(p);
   }
@@ -476,8 +498,8 @@ export class DysonSphereScene implements DysonSphereController {
   // -------------------------------------------------------------------------
 
   private readonly onPointerMove = (e: PointerEvent): void => {
-    const rect = this.container.getBoundingClientRect();
-    this.pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    this.clientPointer.set(e.clientX, e.clientY);
+    this.pointerMoved = true;
     this.pointerInside = e.target === this.renderer.domElement;
     const drag = this.orbitDrag;
     if (drag && e.pointerId === drag.id) {
@@ -526,7 +548,12 @@ export class DysonSphereScene implements DysonSphereController {
     // 只处理画布上的点击；卡片、隐藏按钮的点击自行处理
     if (e.target !== this.renderer.domElement) return;
     // 点击空白处：关闭卡片，同时在点击位置把聚拢的粒子炸开
-    if (this.pointerHover < 0 && this.interaction.pointerAttract && !this.reducedMotion.matches) {
+    this.clientPointer.set(e.clientX, e.clientY);
+    this.pointerMoved = true;
+    this.pointerInside = true;
+    this.readPointerPosition();
+    this.updatePointer();
+    if (this.swarm && !this.blueprint && !this.orbitDrag && this.pointerHover < 0 && this.interaction.pointerAttract && !this.reducedMotion.matches) {
       const hit = this.pointerOnPlane();
       if (hit) this.swarm.burst(hit);
     }
@@ -590,10 +617,19 @@ export class DysonSphereScene implements DysonSphereController {
 
   /** 鼠标射线与引力平面（过恒星中心、垂直于视线）的交点 */
   private pointerOnPlane(): THREE.Vector3 | null {
-    this.raycaster.setFromCamera(this.pointer, this.camera);
     this.camera.getWorldDirection(this._v);
     this.plane.setFromNormalAndCoplanarPoint(this._v, this.star.group.position);
     return this.raycaster.ray.intersectPlane(this.plane, this.hitPoint);
+  }
+
+  /** 相机视差与拾取共用本帧指针坐标，中键拖动直接使用事件位移。 */
+  private readPointerPosition(): void {
+    if (!this.pointerMoved || this.orbitDrag) return;
+    const rect = this.container.getBoundingClientRect();
+    if (rect.width && rect.height) this.pointer.set(
+      (this.clientPointer.x - rect.left) * 2 / rect.width - 1, 1 - (this.clientPointer.y - rect.top) * 2 / rect.height,
+    );
+    this.pointerMoved = false;
   }
 
   /** 每帧更新鼠标拾取与引力点 */
@@ -601,16 +637,18 @@ export class DysonSphereScene implements DysonSphereController {
     // 中键旋转视角时不拾取、不吸引，避免旋转过程中粒子和提示框跟着鼠标乱动
     if (!this.pointerInside || this.orbitDrag) {
       this.pointerHover = -1;
-      this.swarm.setAttractor(null, false);
+      this.swarm?.setAttractor(null, false);
     } else {
       this.raycaster.setFromCamera(this.pointer, this.camera);
       this.pointerHover = this.achievements.pick(this.raycaster);
-      const attract = this.interaction.pointerAttract && !this.reducedMotion.matches;
-      const hit = this.pointerOnPlane();
-      // 悬停成就节点时不吸引，避免节点周围粒子聚拢干扰阅读
-      this.swarm.setAttractor(hit, attract && hit !== null && this.pointerHover < 0);
+      if (this.swarm && !this.blueprint) {
+        const attract = this.interaction.pointerAttract && !this.reducedMotion.matches && this.pointerHover < 0;
+        const hit = attract ? this.pointerOnPlane() : null;
+        this.swarm.setAttractor(hit, hit !== null);
+      }
     }
-    this.container.style.cursor = this.orbitDrag ? 'grabbing' : this.pointerHover >= 0 ? 'pointer' : '';
+    const cursor = this.orbitDrag ? 'grabbing' : this.pointerHover >= 0 ? 'pointer' : '';
+    if (this.container.style.cursor !== cursor) this.container.style.cursor = cursor;
 
     const hovered = this.pointerHover >= 0 ? this.pointerHover : this.focusHover;
     if (hovered !== this.hovered) {
@@ -636,7 +674,7 @@ export class DysonSphereScene implements DysonSphereController {
     if (w === this.width && h === this.height) return;
     this.resize();
     if (this.running) {
-      this.post.render(0);
+      this.post.render();
       this.overlay.update(this.screenOf, this.width, this.height);
     }
   }
@@ -649,8 +687,7 @@ export class DysonSphereScene implements DysonSphereController {
     this.width = w;
     this.height = h;
 
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h, false);
+    this.renderer.setDrawingBufferSize(w, h, dpr);
     this.post.setSize(w, h, dpr);
 
     const aspect = w / h;
@@ -666,8 +703,10 @@ export class DysonSphereScene implements DysonSphereController {
     const pointScale = (h * dpr) / (2 * tanHalf);
     // 距离 1 处一个 CSS 像素对应的世界长度，用于按像素宽度绘制轨道带
     const pixelWorld = (2 * tanHalf) / h;
-    this.shell.setViewport(pointScale);
-    this.swarm.setViewport(pointScale, pixelWorld);
+    this.pointScale = pointScale;
+    this.pixelWorld = pixelWorld;
+    this.shell?.setViewport(pointScale);
+    this.swarm?.setViewport(pointScale, pixelWorld);
     this.achievements.setViewport(pointScale);
     this.background.setViewport(w, h, dpr, FOCUS_X);
   }
@@ -725,12 +764,12 @@ export class DysonSphereScene implements DysonSphereController {
   private readonly tick = (now: number): void => {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.tick);
-    const dt = Math.min((now - this.lastNow) / 1000, 0.1);
+    const elapsed = (now - this.lastNow) / 1000;
     this.lastNow = now;
-    this.frame(dt);
+    this.frame(Math.min(elapsed, 0.1));
 
     this.fpsFrames++;
-    this.fpsTime += dt;
+    this.fpsTime += elapsed;
     if (this.fpsTime >= 0.5) {
       this.options.onStats?.({ fps: this.fpsFrames / this.fpsTime });
       this.fpsFrames = 0;
@@ -752,6 +791,8 @@ export class DysonSphereScene implements DysonSphereController {
       this.applyPaletteToLayers();
     }
 
+    if (!this.blueprint) this.syncDefaultLayers();
+    this.readPointerPosition();
     this.updateCamera(dt, motion);
     this.updatePointer();
 
@@ -760,13 +801,13 @@ export class DysonSphereScene implements DysonSphereController {
       y: this.parallax.y - this.dragEl * 0.8,
     });
     this.star.update(t, this.camera, motion);
-    if (!this.blueprint) {
+    if (!this.blueprint && this.shell && this.swarm) {
       this.shell.update(dt, t, spin, this.camera, reduced);
       this.swarm.update(dt, t, this.camera, spin, this.interaction.pointerAttract && !reduced);
     }
     this.achievements.update(dt, t, this.camera, spin);
 
-    this.post.render(dt);
+    this.post.render();
     this.overlay.update(this.screenOf, this.width, this.height);
   }
 }

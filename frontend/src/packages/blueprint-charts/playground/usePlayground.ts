@@ -1,7 +1,7 @@
 import {computed, onScopeDispose, reactive, ref, shallowRef, watch} from 'vue'
 import {
   analyzeBlueprint, defaultFloorplanLayers, renderFloorplan,
-  type FloorplanScene, type RenderOptions,
+  type FloorplanScene, type FloorplanTheme, type RenderOptions,
 } from '../src'
 import {samples} from './samples'
 
@@ -9,8 +9,12 @@ interface BlueprintSource {code: string; label: string; sample: string}
 interface Preview {canvas: HTMLCanvasElement; scene: FloorplanScene; label: string; title: string}
 
 const errorText = (err: unknown) => err instanceof Error ? err.message : String(err)
-const initialSettings = () => ({
-  title: '', width: '1440', height: '', area: '', itemId: '', buildingList: true, occupancy: 'production' as FloorplanScene['occupancy'],
+const readInitialTheme = (): FloorplanTheme => {
+  const param = new URLSearchParams(location.search).get('theme')
+  return param === 'dark' ? 'dark' : 'light'
+}
+const initialSettings = (theme: FloorplanTheme = 'light') => ({
+  title: '', theme, width: '1440', height: '', area: '', itemId: '', buildingList: true, occupancy: 'production' as FloorplanScene['occupancy'],
 })
 
 /** 协调输入、异步分析和出图。尺寸与图层变化复用已解析场景，界面仅接收最新请求的完整画布。 */
@@ -19,7 +23,7 @@ export function usePlayground() {
   const source = shallowRef<BlueprintSource | null>(null)
   const scene = shallowRef<FloorplanScene | null>(null)
   const preview = shallowRef<Preview | null>(null)
-  const settings = reactive(initialSettings())
+  const settings = reactive(initialSettings(readInitialTheme()))
   const layers = reactive({...defaultFloorplanLayers})
   const reading = ref(false), analyzing = ref(false), painting = ref(false), exporting = ref(false)
   const sourceError = ref(''), analysisError = ref(''), paintError = ref(''), exportError = ref('')
@@ -129,8 +133,19 @@ export function usePlayground() {
     cleanup(() => { clearTimeout(timer); job.abort() })
   })
 
+  // =============== 主题同步 ===============
+  // 说明：切换图表日夜主题时同步测试页宿主 data-theme 与地址栏参数，便于直接核对两套效果图。
+  watch(() => settings.theme, theme => {
+    document.documentElement.dataset.theme = theme
+    const url = new URL(location.href)
+    if (theme === 'dark') url.searchParams.set('theme', 'dark')
+    else url.searchParams.delete('theme')
+    history.replaceState(history.state, '', url)
+  }, {immediate: true})
+
   const renderOptions = computed<RenderOptions>(() => ({
     title: settings.title.trim() || undefined,
+    theme: settings.theme,
     buildingList: settings.buildingList,
     width: settings.width.trim() ? Number(settings.width) : undefined,
     height: settings.height.trim() ? Number(settings.height) : undefined,
@@ -161,7 +176,8 @@ export function usePlayground() {
   })
 
   function resetSettings() {
-    Object.assign(settings, initialSettings())
+    const keepTheme = settings.theme
+    Object.assign(settings, initialSettings(keepTheme))
     Object.assign(layers, defaultFloorplanLayers)
   }
 

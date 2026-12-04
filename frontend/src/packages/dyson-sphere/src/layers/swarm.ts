@@ -2,25 +2,13 @@ import * as THREE from 'three';
 import { PREMULT_OUTPUT } from '../internal/shaders';
 import { damp, gaussian, hemiMaterials, hemiPair, mulberry32, RENDER_ORDER, type HemiMaterials } from '../internal/utils';
 import type { Palette } from '../internal/palette';
-import { OrbitRibbon } from './orbits';
+import { CLUMPS, MAX_ORBIT_LAYERS, OrbitRibbons } from './orbits';
 
-export const MAX_ORBIT_LAYERS = 12;
 const INNER_RADIUS = 2.3;
 const OUTER_RADIUS = 3.05;
-// 每条轨道上的太阳帆簇数（游戏中太阳帆是一批批发射的，沿轨道成段分布）
-const CLUMPS = 9;
-
-/** 开普勒式角速度：内圈快、外圈慢（与着色器保持一致） */
-function orbitOmega(radius: number): number {
-  return 0.55 * Math.pow(radius / 2.6, -1.5);
-}
 
 const SWARM_VERT = /* glsl */ `
-attribute float aOrbit;
-attribute float aRadius;
-attribute float aPhase;
-attribute float aLift;
-attribute float aSeed;
+attribute vec2 aOrbitSeed;
 uniform mat3 uOrbitMats[${MAX_ORBIT_LAYERS}];
 uniform float uOrbitTime;
 uniform float uTime;
@@ -39,6 +27,8 @@ varying float vHeat;
 varying float vGlint;
 varying float vFacing;
 void main() {
+  float aRadius = position.x, aPhase = position.y, aLift = position.z;
+  float aOrbit = aOrbitSeed.x, aSeed = aOrbitSeed.y;
   float omega = 0.55 * pow(aRadius / 2.6, -1.5) * (0.97 + aSeed * 0.06);
   float ang = aPhase + uOrbitTime * omega;
   vec3 local = vec3(cos(ang) * aRadius, aLift, sin(ang) * aRadius);
@@ -143,13 +133,12 @@ export class SwarmLayer {
 
   private readonly uniforms;
   private readonly materials: HemiMaterials;
-  private points: THREE.Points[] = [];
-  private geometry: THREE.BufferGeometry | null = null;
-  private ribbons: OrbitRibbon[] = [];
-  private readonly ribbonGroup = new THREE.Group();
-  private palette: Palette | null = null;
-  private pixel = 0.002;
-  private readonly heads: number[] = [];
+  private readonly points;
+  private geometry = new THREE.BufferGeometry();
+  private particles = new THREE.InterleavedBuffer(new Float32Array(0), 5);
+  private generated = 0;
+  private random = mulberry32(2024);
+  private readonly ribbons: OrbitRibbons;
 
   constructor() {
     for (let i = 0; i < MAX_ORBIT_LAYERS; i++) this.orbitMats.push(new THREE.Matrix3());
@@ -173,7 +162,9 @@ export class SwarmLayer {
       uOver: { value: 0 },
     };
     this.materials = hemiMaterials(this.uniforms, SWARM_VERT, SWARM_FRAG);
-    this.group.add(this.ribbonGroup);
+    this.ribbons = new OrbitRibbons(this.orbitMats);
+    this.points = hemiPair(m => new THREE.Points(this.geometry, m), this.materials, RENDER_ORDER.swarmNear, RENDER_ORDER.swarmFar);
+    this.group.add(...this.ribbons.meshes, ...this.points);
   }
 
   /** 按层数重新生成轨道平面；使用固定随机种子，层数变化时保持稳定 */
@@ -191,73 +182,63 @@ export class SwarmLayer {
       this.clumpPhase[i] = rand() * Math.PI * 2;
     }
 
-    this.ribbons.forEach((r) => {
-      this.ribbonGroup.remove(...r.meshes);
-      r.dispose();
-    });
-    this.ribbons = [];
-    for (let i = 0; i < layers; i++) {
-      const ribbon = new OrbitRibbon({
-        matrix: this.orbitMats[i],
-        radius: this.orbitRadii[i],
-        widthPx: 2.2,
-        base: 0.1,
-        trailLen: 0.45,
-        trailGain: 0.55,
-        orderFront: RENDER_ORDER.swarmOrbitNear,
-        orderBack: RENDER_ORDER.swarmOrbitFar,
-      });
-      ribbon.setPixel(this.pixel);
-      this.ribbonGroup.add(...ribbon.meshes);
-      this.ribbons.push(ribbon);
-    }
-    if (this.palette) this.applyPalette(this.palette);
+    this.ribbons.configure(layers, this.orbitRadii, this.clumpPhase);
   }
 
-  /** 设置粒子数与轨道层数；两者都未变化时不重建 */
+  /** 粒子参数按确定的顺序追加，缩小数量只收缩绘制范围，再次拉高时可直接复用。 */
   setConfig(count: number, layers: number): void {
     layers = THREE.MathUtils.clamp(Math.round(layers), 1, MAX_ORBIT_LAYERS);
     if (count === this.count && layers === this.layers) return;
-    if (layers !== this.layers) this.buildOrbits(layers);
+    if (layers !== this.layers) {
+      this.buildOrbits(layers);
+      this.generated = 0;
+      this.random = mulberry32(2024);
+    }
     this.count = count;
     this.layers = layers;
 
-    this.points.forEach((p) => this.group.remove(p));
-    this.geometry?.dispose();
+    if (count > this.particles.count) this.reserveParticles(count);
+    this.geometry.setDrawRange(0, count);
+    for (const points of this.points) points.visible = count > 0;
+    if (count <= this.generated) return;
 
-    const rand = mulberry32(2024);
-    const orbit = new Float32Array(count);
-    const radius = new Float32Array(count);
-    const phase = new Float32Array(count);
-    const lift = new Float32Array(count);
-    const seed = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
+    const rand = this.random;
+    for (let i = this.generated; i < count; i++) {
       const l = Math.floor(rand() * layers);
-      orbit[i] = l;
       // 细轨道带：径向与法向的散布都很小
-      radius[i] = this.orbitRadii[l] + gaussian(rand) * 0.028;
-      lift[i] = gaussian(rand) * 0.01;
+      const radius = this.orbitRadii[l] + gaussian(rand) * 0.028;
+      const lift = gaussian(rand) * 0.01;
+      let phase: number;
       // 70% 的太阳帆成簇（簇头密、簇尾拖长），其余均匀散布在轨道上
       if (rand() < 0.7) {
         const clump = Math.floor(rand() * CLUMPS);
         const tail = -Math.pow(rand(), 1.8) * 0.9;
-        phase[i] = this.clumpPhase[l] + (clump / CLUMPS) * Math.PI * 2 + tail + gaussian(rand) * 0.05;
+        phase = this.clumpPhase[l] + (clump / CLUMPS) * Math.PI * 2 + tail + gaussian(rand) * 0.05;
       } else {
-        phase[i] = rand() * Math.PI * 2;
+        phase = rand() * Math.PI * 2;
       }
-      seed[i] = rand();
+      const k = i * 5, data = this.particles.array;
+      data[k] = radius;
+      data[k + 1] = phase;
+      data[k + 2] = lift;
+      data[k + 3] = l;
+      data[k + 4] = rand();
     }
-    const geo = new THREE.BufferGeometry();
-    // position 仅用于占位，实际位置在着色器中计算
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
-    geo.setAttribute('aOrbit', new THREE.BufferAttribute(orbit, 1));
-    geo.setAttribute('aRadius', new THREE.BufferAttribute(radius, 1));
-    geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
-    geo.setAttribute('aLift', new THREE.BufferAttribute(lift, 1));
-    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
-    this.geometry = geo;
-    this.points = hemiPair((m) => new THREE.Points(geo, m), this.materials, RENDER_ORDER.swarmNear, RENDER_ORDER.swarmFar);
-    this.group.add(...this.points);
+    this.particles.addUpdateRange(this.generated * 5, (count - this.generated) * 5);
+    this.particles.needsUpdate = true;
+    this.generated = count;
+  }
+
+  private reserveParticles(count: number): void {
+    const capacity = THREE.MathUtils.ceilPowerOfTwo(count);
+    const array = new Float32Array(capacity * 5);
+    array.set(this.particles.array.subarray(0, this.generated * 5));
+    this.particles = new THREE.InterleavedBuffer(array, 5).setUsage(THREE.DynamicDrawUsage);
+    this.geometry.dispose();
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(this.particles, 3, 0));
+    this.geometry.setAttribute('aOrbitSeed', new THREE.InterleavedBufferAttribute(this.particles, 2, 3));
+    for (const points of this.points) points.geometry = this.geometry;
   }
 
   setAttractorParams(strength: number, radius: number, returnSpeed: number): void {
@@ -288,17 +269,15 @@ export class SwarmLayer {
   /** pointScale：点精灵换算系数；pixelWorld：距离 1 处一个 CSS 像素的世界长度 */
   setViewport(pointScale: number, pixelWorld: number): void {
     this.uniforms.uPointScale.value = pointScale;
-    this.pixel = pixelWorld;
-    this.ribbons.forEach((r) => r.setPixel(pixelWorld));
+    this.ribbons.setPixel(pixelWorld);
   }
 
   applyPalette(p: Palette): void {
-    this.palette = p;
     this.uniforms.uColor.value.copy(p.swarm);
     this.uniforms.uHot.value.copy(p.swarmHot);
     this.uniforms.uAlpha.value = p.swarmAlpha;
     this.uniforms.uOver.value = p.over;
-    this.ribbons.forEach((r) => r.setStyle(p.orbitLine, p.swarmHot, p.orbitLineAlpha, p.over));
+    this.ribbons.setStyle(p.orbitLine, p.swarmHot, p.orbitLineAlpha, p.over);
   }
 
   update(dt: number, time: number, camera: THREE.Camera, spinSpeed: number, attractEnabled: boolean): void {
@@ -306,14 +285,7 @@ export class SwarmLayer {
     this.uniforms.uOrbitTime.value = this.orbitTime;
     this.uniforms.uTime.value = time;
 
-    // 每条轨道带的拖尾跟随太阳帆簇头
-    this.ribbons.forEach((r, i) => {
-      const base = this.clumpPhase[i] + this.orbitTime * orbitOmega(this.orbitRadii[i]);
-      this.heads.length = 0;
-      for (let c = 0; c < CLUMPS; c++) this.heads.push(base + (c / CLUMPS) * Math.PI * 2);
-      r.setHeads(this.heads);
-      r.update(time);
-    });
+    this.ribbons.update(time, this.orbitTime);
 
     this.uniforms.uBurstAge.value = Math.min(this.uniforms.uBurstAge.value + dt, 99);
     this.burstCooldown = Math.max(this.burstCooldown - dt, 0);
@@ -328,8 +300,8 @@ export class SwarmLayer {
   }
 
   dispose(): void {
-    this.geometry?.dispose();
-    this.ribbons.forEach((r) => r.dispose());
+    this.geometry.dispose();
+    this.ribbons.dispose();
     this.materials.forEach((m) => m.dispose());
   }
 }

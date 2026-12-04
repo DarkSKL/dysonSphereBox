@@ -18,7 +18,7 @@
     min-height: 62px; padding: 10px 24px; border-bottom: 1px solid var(--ds-border-default);
     background: var(--ds-bg-panel-elevated);
   }
-  .heading, .preview-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .heading, .preview-heading, .topbar-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .workspace {
     flex: 1; min-height: 0; display: grid; grid-template-columns: 326px minmax(0, 1fr);
   }
@@ -36,9 +36,10 @@
   .field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; }
   .field input, select, .code-input {
     display: block; width: 100%; min-width: 0; margin: 0;
-    color: var(--ds-text-primary); background: #fff; border: 1px solid var(--ds-border-default);
+    color: var(--ds-text-primary); background: var(--ds-bg-panel); border: 1px solid var(--ds-border-default);
     border-radius: 4px; font: inherit;
   }
+  select option { background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); }
   .field input, select { height: 34px; padding: 4px 9px; }
   select { cursor: pointer; }
   input::placeholder, textarea::placeholder { color: var(--ds-text-muted); opacity: 1; }
@@ -75,8 +76,9 @@
   .source-name { min-width: 0; color: var(--ds-text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .scale-options { display: flex; flex-shrink: 0; border: 1px solid var(--ds-border-default); border-radius: 4px; }
   .scale-options button {
+    display: inline-flex; align-items: center; gap: 5px;
     border: 0; background: transparent; color: var(--ds-text-secondary); cursor: pointer;
-    padding: 4px 9px; font: 12px/1.5 var(--ds-font-ui);
+    padding: 4px 10px; font: 12px/1.5 var(--ds-font-ui);
   }
   .scale-options button + button { border-left: 1px solid var(--ds-border-default); }
   .scale-options button:hover { background: var(--ds-hover-bg); }

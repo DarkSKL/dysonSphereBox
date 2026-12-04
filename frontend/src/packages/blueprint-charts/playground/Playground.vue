@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, onMounted, ref, watch} from 'vue'
-import {NButton, NCheckbox, NConfigProvider, type GlobalThemeOverrides} from 'naive-ui'
-import {Download, DraftingCompass, FileUp, RotateCcw} from '@lucide/vue'
+import {darkTheme, NButton, NCheckbox, NConfigProvider, type GlobalThemeOverrides} from 'naive-ui'
+import {Download, DraftingCompass, FileUp, Moon, RotateCcw, Sun} from '@lucide/vue'
 import type {FloorplanLayer} from '../src'
 import {samples} from './samples'
 import {usePlayground} from './usePlayground'
@@ -13,10 +13,16 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const codeInput = ref<HTMLTextAreaElement | null>(null)
 const canvasHost = ref<HTMLDivElement | null>(null)
 const fit = ref(true)
-const controlsTheme: GlobalThemeOverrides = {common: {
-  primaryColor: '#1c1c1e', primaryColorHover: '#3a3a3d', primaryColorPressed: '#000000', primaryColorSuppl: '#3a3a3d',
-  borderRadius: '4px', fontFamily: 'var(--ds-font-ui)',
-}}
+const naiveTheme = computed(() => settings.theme === 'dark' ? darkTheme : null)
+const controlsTheme = computed<GlobalThemeOverrides>(() => settings.theme === 'dark'
+  ? {common: {
+      primaryColor: '#4cc2ff', primaryColorHover: '#7dd4ff', primaryColorPressed: '#2a9be6', primaryColorSuppl: '#4cc2ff',
+      borderRadius: '4px', fontFamily: 'var(--ds-font-ui)',
+    }}
+  : {common: {
+      primaryColor: '#1c1c1e', primaryColorHover: '#3a3a3d', primaryColorPressed: '#000000', primaryColorSuppl: '#3a3a3d',
+      borderRadius: '4px', fontFamily: 'var(--ds-font-ui)',
+    }})
 const layerChoices: {key: FloorplanLayer; name: string}[] = [
   {key: 'buildings', name: '建筑'}, {key: 'directions', name: '方向箭头'},
   {key: 'belts', name: '传送带'}, {key: 'sorters', name: '分拣器'},
@@ -46,14 +52,24 @@ onMounted(() => {
 </script>
 
 <template>
-  <NConfigProvider :theme-overrides="controlsTheme" class="playground">
-    <!-- 工具栏：导出按钮使用屏幕里已成功生成的同一张画布。 -->
+  <NConfigProvider :theme="naiveTheme" :theme-overrides="controlsTheme" class="playground">
+    <!-- 工具栏：支持切换日夜成图主题，导出按钮使用屏幕里已成功生成的同一张画布。 -->
     <header class="topbar">
       <div class="heading"><DraftingCompass :size="24" aria-hidden="true"/><h1>蓝图图表测试</h1></div>
-      <NButton :disabled="!canExport" :loading="exporting" @click="download">
-        <template #icon><Download :size="16" aria-hidden="true"/></template>
-        导出 PNG
-      </NButton>
+      <div class="topbar-actions">
+        <div class="scale-options" role="group" aria-label="图表日夜主题">
+          <button type="button" :aria-pressed="settings.theme === 'light'" @click="settings.theme = 'light'">
+            <Sun :size="13" aria-hidden="true"/>日间
+          </button>
+          <button type="button" :aria-pressed="settings.theme === 'dark'" @click="settings.theme = 'dark'">
+            <Moon :size="13" aria-hidden="true"/>夜间
+          </button>
+        </div>
+        <NButton :disabled="!canExport" :loading="exporting" @click="download">
+          <template #icon><Download :size="16" aria-hidden="true"/></template>
+          导出 PNG
+        </NButton>
+      </div>
     </header>
 
     <main class="workspace">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ArrowUpRight, MessageSquare} from '@lucide/vue'
-import {computed, ref, watch} from 'vue'
+import {computed, nextTick, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
 import ForumTitleBadge from '../forum/forum-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
@@ -28,13 +28,29 @@ const emit = defineEmits<{
 }>()
 
 const coverFailed = ref(false)
+const coverLoaded = ref(false)
+const coverImgRef = ref<HTMLImageElement | null>(null)
 const avatarFailed = ref(false)
+
+/** 检查浏览器已缓存的封面图是否已解码完成，避免命中内存缓存时短暂滞留占位层。 */
+function syncCachedCoverState(): void {
+  const img = coverImgRef.value
+  if (img && img.complete && img.naturalWidth > 0) {
+    coverLoaded.value = true
+  }
+}
 
 watch(() => props.post.coverResourceId, () => {
   coverFailed.value = false
+  coverLoaded.value = false
+  void nextTick(syncCachedCoverState)
 })
 watch([() => props.post.authorAvatar, () => props.serverAddress], () => {
   avatarFailed.value = false
+})
+
+onMounted(() => {
+  syncCachedCoverState()
 })
 
 const coverUrl = computed(() => (
@@ -63,7 +79,7 @@ function openPost(): void {
   <!-- * 说明：封面框内展示单行资源类型角标、累计回复数与分类竖标；下方展示单行省略标题及作者时间 -->
   <!-- * 交互：整卡点击或键盘回车打开对应帖子详情，悬停时封面平滑微放大并触发括角生长 -->
   <!-- * 依赖：ForumPostSummary、论坛鉴权媒体地址与账号头像解析工具 -->
-  <!-- * 边界：无封面帖渲染深空网格排版底板，保证日夜主题下文字对比清晰 -->
+  <!-- * 边界：封面下载中展示哑光压印占位并平滑淡入；无封面帖渲染哑光排版底板，保证日夜主题下文字对比清晰 -->
   <article
     class="post-card"
     :class="{'is-featured': Boolean(post.isFeatured)}"
@@ -74,12 +90,20 @@ function openPost(): void {
     @keydown.space.prevent="openPost"
   >
     <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !coverUrl}">
+      <div
+        v-if="coverUrl && !coverLoaded"
+        class="cover-loading-art"
+        aria-hidden="true"
+      />
       <img
         v-if="coverUrl"
         :key="coverUrl"
+        ref="coverImgRef"
         :src="coverUrl"
+        :class="{'is-loaded': coverLoaded}"
         alt=""
         loading="lazy"
+        @load="coverLoaded = true"
         @error="coverFailed = true"
       />
       <div v-else class="cover-fallback" aria-hidden="true">
@@ -224,12 +248,74 @@ function openPost(): void {
   }
 
   img {
+    position: relative;
+    z-index: 0;
     display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity: 0;
+    transition:
+      opacity 220ms ease-out,
+      transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    &.is-loaded {
+      opacity: 1;
+    }
   }
+}
+
+// 封面下载中占位：复用昼夜配对的哑光压印底图与轻柔扫光，与卡片骨架态保持无缝衔接。
+.cover-loading-art {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background-color: var(--ds-bg-panel);
+  background-image: url('../../assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 -40%;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(255 255 255 / 0.32) 50%,
+      transparent 72%
+    );
+    animation: post-cover-loading-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    pointer-events: none;
+  }
+}
+
+:root[data-theme='dark'] .cover-loading-art {
+  background-color: #080e1a;
+  background-image: url('../../assets/images/community/card-loading-dark.webp');
+
+  &::after {
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(168 214 255 / 0.085) 50%,
+      transparent 72%
+    );
+  }
+}
+
+@keyframes post-cover-loading-sheen {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .cover-loading-art::after {
+  display: none;
+  animation: none;
 }
 
 .cover-fallback {
@@ -239,11 +325,29 @@ function openPost(): void {
   flex-direction: column;
   justify-content: center;
   padding: 18px 14px 26px;
-  background:
-    linear-gradient(to right, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
-    linear-gradient(to bottom, var(--ds-border-subtle) 1px, transparent 1px) 0 0 / 22px 22px,
-    var(--ds-bg-panel);
+  background-color: var(--ds-bg-panel);
+  background-image:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, transparent) 0%,
+      color-mix(in srgb, var(--ds-bg-panel) 54%, transparent) 100%
+    ),
+    url('../../assets/images/community/banner-loading-light.webp');
+  background-size: cover;
+  background-position: right center;
+  background-repeat: no-repeat;
   transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme='dark'] .cover-fallback {
+  background-color: #080e1a;
+  background-image:
+    linear-gradient(
+      135deg,
+      rgb(8 14 26 / 0.82) 0%,
+      rgb(8 14 26 / 0.44) 100%
+    ),
+    url('../../assets/images/community/banner-loading-dark.webp');
 }
 
 .fallback-kicker {
@@ -270,6 +374,7 @@ function openPost(): void {
 .cover-grad {
   position: absolute;
   inset: auto 0 0 0;
+  z-index: 1;
   height: 48%;
   background: linear-gradient(to top, rgb(4 8 18 / 0.78), transparent);
   pointer-events: none;
@@ -472,6 +577,11 @@ function openPost(): void {
   .hover-fab {
     transition: none;
     transform: none;
+  }
+
+  .cover-loading-art::after {
+    display: none;
+    animation: none;
   }
 }
 </style>

@@ -157,9 +157,16 @@ function ensureFrontendDeps() {
     return;
   }
   console.log('[dev] 检测到前端依赖缺失或 package.json 变更，正在执行 npm install ...');
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const res = spawnSync(npmCmd, ['install'], {cwd: FRONTEND_DIR, stdio: 'inherit'});
+  // Windows 下 Node.js 20.12+/22+/24+ 禁止直接 spawnSync('.cmd')（返回 EINVAL），且 shell:true 传 args 会触发 DEP0190；统一经由 ComSpec 调用。
+  const res = process.platform === 'win32'
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm', 'install'], {cwd: FRONTEND_DIR, stdio: 'inherit'})
+    : spawnSync('npm', ['install'], {cwd: FRONTEND_DIR, stdio: 'inherit'});
+  if (res.error) {
+    console.error('[dev] 启动 npm install 失败:', res.error.message);
+    process.exit(1);
+  }
   if (res.status !== 0) {
+    console.error(`[dev] npm install 执行失败（code=${res.status ?? 'null'}）。`);
     process.exit(res.status ?? 1);
   }
   writeFileSync(md5Path, actualMd5);

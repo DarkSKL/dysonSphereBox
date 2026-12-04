@@ -4,6 +4,7 @@ import type {AnalysisOptions, FloorplanScene, RenderOptions} from './types'
 export type * from './types'
 export {analyzeFloorplanDocument} from './analyze'
 export {summarizeBuildingInventory} from './inventory'
+export {summarizeAreaProduction} from './production'
 export {defaultFloorplanLayers} from './render'
 export {renderFloorplan}
 

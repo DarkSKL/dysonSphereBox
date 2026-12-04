@@ -9,6 +9,7 @@
     "typecheck": "vue-tsc --noEmit --incremental --tsBuildInfoFile .cache/vue-tsc.tsbuildinfo",
     "models:prepare": "node tools/model-compression/prepare.mjs",
     "models:compare": "node tools/model-compression/prepare.mjs --compare",
+    "sync:chronicle": "node tools/sync-chronicle.mjs --force",
     "preview": "vite preview"
   },
   "dependencies": {

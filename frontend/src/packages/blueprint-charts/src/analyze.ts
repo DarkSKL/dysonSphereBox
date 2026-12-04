@@ -4,6 +4,7 @@ import vanilla from './data/vanilla.json'
 import {OccupancyGrid} from './occupancy'
 import {eastGridScale, projectFootprint} from './footprints'
 import {measureAreaInventory} from './inventory'
+import {measureAreaProduction} from './production'
 import {includeSpriteBounds} from './sprites'
 import type {AnalysisOptions, ChartBuilding, ChartSegment, FloorplanArea, FloorplanScene} from './types'
 
@@ -164,9 +165,10 @@ export function analyzeFloorplanDocument(doc: BlueprintData, options: AnalysisOp
     }
     buildings.sort((a, b) => a.position.z - b.position.z || a.index - b.index)
     const inventory = measureAreaInventory(area, records, buildings, byId, latitude, occupancy, grid)
+    const production = measureAreaProduction(records)
     return {index: area.index, width, height, bounds: {x: left, y: bottom, width: right-left, height: top-bottom},
       buildings, belts, sorters, transfers: transfers.get(area.index)!, isolatedBelts, emptyRects: grid.emptyRects(),
-      occupancyCellSize: grid.step, occupiedGridArea: grid.occupiedArea, footprintScale: latitude === undefined ? 'nominal' : 'latitude', inventory}
+      occupancyCellSize: grid.step, occupiedGridArea: grid.occupiedArea, footprintScale: latitude === undefined ? 'nominal' : 'latitude', inventory, production}
   })
   return {title: doc.header.shortDesc || '工厂蓝图', gameVersion: doc.header.gameVersion, checksum: '',
     primaryAreaIndex: doc.primaryAreaIdx, occupancy, stats, areas, product, unknownModels: [...unknown].sort((a,b) => a-b)}

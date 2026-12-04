@@ -50,6 +50,37 @@ export interface BuildingInventory {
   /** 区内跨类型去重，多 Area 分别测量后相加。 */
   readonly footprintGrid2: number
 }
+/** 单区按已配置生产设施统计的理论毛输入/毛输出速率（件/分，未喷涂基础满载）与物流站边界配置。 */
+export interface AreaProductionData {
+  readonly grossInputs: Readonly<Record<number, number>>
+  readonly grossOutputs: Readonly<Record<number, number>>
+  readonly stationDemands: readonly number[]
+  readonly stationSupplies: readonly number[]
+  readonly configuredMachines: number
+  readonly unratedMachines: number
+}
+/** 汇总后的单种物料净输入或净输出条目。 */
+export interface ProductionFlowRow {
+  readonly itemId: number
+  readonly name: string
+  /** 净流量绝对值（件/分）。 */
+  readonly ratePerMinute: number
+  /** 毛输入与毛输出（件/分），用于区分纯外部原料、主产物与整数机台差额。 */
+  readonly grossInput: number
+  readonly grossOutput: number
+  /** primary: 主产物；boundary: 纯外部原料/纯最终产出/物流塔明确配置项；residual: 机台取整造成的中间品微差。 */
+  readonly tier: 'primary' | 'boundary' | 'residual'
+  readonly stationLinked: boolean
+}
+/** 所选 Area 合并后的理论产能平衡结果。 */
+export interface ProductionBalance {
+  readonly inputs: readonly ProductionFlowRow[]
+  readonly outputs: readonly ProductionFlowRow[]
+  readonly totalInputRate: number
+  readonly totalOutputRate: number
+  readonly configuredMachines: number
+  readonly unratedMachines: number
+}
 export interface FloorplanArea {
   readonly index: number
   readonly width: number
@@ -67,6 +98,8 @@ export interface FloorplanArea {
   readonly footprintScale: 'latitude' | 'nominal'
   /** 旧版本持久化的场景可能没有此字段。 */
   readonly inventory?: BuildingInventory
+  /** 单区理论产能基础数据，供多区合并或单区净流分析复用。 */
+  readonly production?: AreaProductionData
 }
 export interface FloorplanScene {
   readonly title: string
@@ -95,6 +128,7 @@ export interface AnalysisOptions {
   readonly signal?: AbortSignal
 }
 export type FloorplanLayer = 'grid' | 'emptyRects' | 'belts' | 'sorters' | 'buildings' | 'footprints' | 'stations' | 'product' | 'directions'
+export type FloorplanTheme = 'light' | 'dark'
 export interface FloorplanOverlay {
   /** 每个可见 Area 绘制一次。画布已裁剪至地图，使用 CSS 像素，project 将局部格坐标转成画布坐标。 */
   draw(ctx: CanvasRenderingContext2D, area: FloorplanArea, scene: FloorplanScene,
@@ -102,6 +136,8 @@ export interface FloorplanOverlay {
 }
 export interface RenderOptions {
   readonly title?: string
+  /** 图表日夜配色主题；默认沿用日间工程制图风格。 */
+  readonly theme?: FloorplanTheme
   /** 在图的右侧绘制当前所选 Area 的建筑清单，与布局图一起导出。 */
   readonly buildingList?: boolean
   readonly width?: number

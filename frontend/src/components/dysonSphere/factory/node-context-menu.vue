@@ -20,16 +20,14 @@ const props = defineProps<{
   y: number
   flipped?: boolean
   originY?: number
-  containerWidth: number
-  containerHeight: number
 }>()
 const emit = defineEmits<{(event: 'close'): void}>()
 
-const PANEL_W = 340
 const PANEL_H = 444
 
 const searchInput = ref<HTMLInputElement | null>(null)
 const gridWrap = ref<HTMLElement | null>(null)
+const isGridScrollable = ref(false)
 const query = ref('')
 const customRateText = ref('60')
 const kbdIndex = ref(0)
@@ -263,18 +261,24 @@ const estimateFor = (option: DownstreamRecipeOption): PreviewEstimate | null => 
 const activePreview = computed(() => activeOption.value ? estimateFor(activeOption.value) : null)
 
 // =============== 浮层位置与触发原点 ===============
+// 说明：面板位于 VueFlow 缩放层（#zoom-pane）内，直接使用画布流坐标定位，与流程图节点卡片同步缩放与平移。
 const panelStyle = computed(() => {
-  const maxX = Math.max(10, props.containerWidth - PANEL_W - 10)
-  const maxY = Math.max(46, props.containerHeight - PANEL_H - 10)
-  const left = Math.min(Math.max(10, props.x), maxX)
-  const top = Math.min(Math.max(46, props.y), maxY)
   const originY = Math.min(Math.max(0, props.originY ?? 18), PANEL_H)
   return {
-    left: `${left}px`,
-    top: `${top}px`,
+    left: `${props.x}px`,
+    top: `${props.y}px`,
     '--origin': `${props.flipped ? '100%' : '0'} ${originY}px`,
   }
 })
+
+// 仅在配方网格存在纵向溢出时阻止画布滚轮缩放，使列表滚动与画布缩放互不干扰。
+const syncGridScrollable = (): void => {
+  const el = gridWrap.value
+  isGridScrollable.value = Boolean(el && el.scrollHeight > el.clientHeight + 1)
+}
+watch(groupedRecipes, () => {
+  void nextTick(syncGridScrollable)
+}, {immediate: true})
 
 // 普通原输入切换为正向吃满时严格保留无损精确速率（防止 10^-324 退化回 60）。
 const sourceSupplyArgs = (): {rate: number; rateExact?: string} => {
@@ -324,6 +328,20 @@ const applyRecipe = (option: DownstreamRecipeOption, keepOpen = false): void => 
 }
 
 // =============== 键盘网格导航 ===============
+// 边界：仅滚动内部 gridWrap 容器，避免 scrollIntoView 或 focus 触发外层 overflow:hidden 的 .vue-flow 意外滚动偏移。
+const scrollActiveTileIntoGrid = (): void => {
+  const container = gridWrap.value
+  const tile = container?.querySelector<HTMLElement>('.xp-tile.is-kbd')
+  if (!container || !tile) return
+  const tileTop = tile.offsetTop
+  const tileBottom = tileTop + tile.offsetHeight
+  if (tileTop < container.scrollTop) {
+    container.scrollTop = Math.max(0, tileTop - 4)
+  } else if (tileBottom > container.scrollTop + container.clientHeight) {
+    container.scrollTop = tileBottom - container.clientHeight + 4
+  }
+}
+
 const onSearchKeyDown = (event: KeyboardEvent): void => {
   const list = groupedRecipes.value.flat
   const stepMap: Record<string, number> = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: 6, ArrowUp: -6}
@@ -331,9 +349,7 @@ const onSearchKeyDown = (event: KeyboardEvent): void => {
   if (step !== undefined && list.length) {
     event.preventDefault()
     kbdIndex.value = Math.min(Math.max(0, kbdIndex.value + step), list.length - 1)
-    void nextTick(() => {
-      gridWrap.value?.querySelector('.xp-tile.is-kbd')?.scrollIntoView({block: 'nearest'})
-    })
+    void nextTick(scrollActiveTileIntoGrid)
     return
   }
   if (event.key === 'Enter' && list[kbdIndex.value]) {
@@ -348,18 +364,21 @@ const onWindowKeyDown = (event: KeyboardEvent): void => {
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeyDown)
-  void nextTick(() => searchInput.value?.focus())
+  void nextTick(() => {
+    syncGridScrollable()
+    searchInput.value?.focus({preventScroll: true})
+  })
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 </script>
 
 <template>
   <!-- ~ 卡片向后扩展面板 -->
-  <!-- * 说明：四层极简切角面板（搜索、基准/模式、6 列图标网格、图文配方预览），从卡片触发处原点弹出 -->
+  <!-- * 说明：四层极简切角面板（搜索、基准/模式、6 列图标网格、图文配方预览），渲染在 VueFlow 缩放层内，与节点卡片同步缩放 -->
   <!-- * 交互：自动聚焦搜索，方向键在图标间移动，Enter 立即添加，Shift+点击/Enter 连续分叉不关闭 -->
   <!-- * 依赖：useQuantWorkspace 下游配方查询、精确单机速率估算与原子扩展方法 -->
-  <!-- * 边界：内容退进 1px 并按切角裁切，底部预览区不覆盖外边框；无下游配方时展示空提示 -->
-  <div class="xpanel" :style="panelStyle" role="dialog" :aria-label="`${w.itemName(activeItemId)} 向后扩展`" @click.stop @mousedown.stop @contextmenu.prevent.stop>
+  <!-- * 边界：带 nopan/nodrag 避免误拖画布，仅在网格溢出时加 nowheel；内容退进 1px 并按切角裁切，无下游配方时展示空提示 -->
+  <div class="xpanel nopan nodrag" :style="panelStyle" role="dialog" :aria-label="`${w.itemName(activeItemId)} 向后扩展`" @click.stop @mousedown.stop @dblclick.stop @contextmenu.prevent.stop>
     <div class="xp-inner">
       <!-- 第一层：搜索 -->
       <div class="xp-search">
@@ -528,7 +547,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
       </div>
 
       <!-- 第三层：6 列配方图标网格 -->
-      <div ref="gridWrap" class="xp-grid-wrap">
+      <div ref="gridWrap" class="xp-grid-wrap" :class="{nowheel: isGridScrollable}">
         <div v-if="groupedRecipes.flat.length" class="xp-grid">
           <div v-if="groupedRecipes.parts.length && groupedRecipes.buildings.length" class="xp-group">产线组件</div>
           <button
@@ -603,11 +622,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --recess-bg: color-mix(in srgb, var(--ds-bg-panel) 78%, var(--ds-bg-shell));
   position: absolute;
-  z-index: 30;
+  z-index: 2000;
   width: 340px;
   color: var(--ds-text-primary);
   font-size: 12px;
   isolation: isolate;
+  pointer-events: auto;
+  cursor: default;
   transform-origin: var(--origin, 0 0);
   filter: drop-shadow(0 18px 36px rgb(0 0 0 / 0.42));
   animation: xpanel-in 170ms var(--ease-out) both;
@@ -656,7 +677,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 .xp-hint-tag.is-muted { color: var(--ds-text-secondary); }
 .xp-hint-text { min-width: 0; color: var(--ds-text-secondary); }
 
-.xp-grid-wrap { max-height: 220px; overflow-y: auto; padding: 4px 12px 12px; }
+.xp-grid-wrap { position: relative; max-height: 220px; overflow-y: auto; padding: 4px 12px 12px; }
 .xp-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
 .xp-group { grid-column: 1 / -1; padding: 8px 1px 2px; color: var(--ds-text-muted); font-size: 10px; }
 .xp-tile { position: relative; display: flex; height: 50px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 2px; border: 1px solid transparent; border-radius: 2px; background: var(--recess-bg); color: var(--ds-text-secondary); cursor: pointer; transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease, transform 100ms var(--ease-out); }

@@ -15,6 +15,7 @@ const GENERATED_DTS_FILES = [
 ];
 const VUE_TSC_BIN = resolve(FRONTEND_DIR, 'node_modules/vue-tsc/bin/vue-tsc.js');
 const VITE_BIN = resolve(FRONTEND_DIR, 'node_modules/vite/bin/vite.js');
+const SYNC_CHRONICLE_SCRIPT = resolve(FRONTEND_DIR, 'tools/sync-chronicle.mjs');
 
 /** 计算自动生成声明文件的内容哈希快照，用于识别构建期间是否发生变化。 */
 function snapshotGeneratedDts() {
@@ -38,6 +39,10 @@ function runNodeScript(scriptPath, args) {
     child.on('exit', code => resolveExit(code ?? 1));
   });
 }
+
+// 打包前先基于 Gitee 远端主分支刷新星纪内嵌快照；远端不可达时脚本会自动保留既有快照而不阻断构建。
+const syncCode = await runNodeScript(SYNC_CHRONICLE_SCRIPT, []);
+if (syncCode !== 0) process.exit(syncCode);
 
 const vueTscArgs = ['--noEmit', '--incremental', '--tsBuildInfoFile', '.cache/vue-tsc.tsbuildinfo'];
 const beforeDtsSnapshot = snapshotGeneratedDts();

@@ -3,8 +3,8 @@ import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   IconAdjustmentsHorizontal,
   IconFileText,
+  IconGitBranch,
   IconHome,
-  IconInfoCircle,
   IconMessage2,
   IconMessages,
   IconNetwork,
@@ -38,7 +38,7 @@ export interface WorkspaceNavigationDefinition {
 /** 全局导航入口由快捷栏渲染，统一使用 Tabler 图标，不混入游戏选项列表。 */
 export const globalNavigationEntries: readonly NavigationEntry[] = [
   { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },
-  { key: 'system-about', label: '关于我们', to: '/system/about', icon: IconInfoCircle },
+  { key: 'system-about', label: '星纪', to: '/system/about', icon: IconGitBranch },
   { key: 'global-settings', label: '全局设置', to: '/system/settings', icon: IconAdjustmentsHorizontal },
 ]
 

@@ -20,7 +20,7 @@ import {
 
 // =============== 社区首页 3D 景深层叠轮播 ===============
 // 说明：支持 1 条全宽展示、2 条全宽平滑切换、3 条及以上 3D 景深左右翼展层叠轮播；
-//       内置自动轮播进度条、键盘方向键与水平拖拽切屏、以及戴森球星轨几何回退底板。
+//       内置自动轮播进度条、键盘方向键与水平拖拽切屏、以及深空地平线哑光回退底图。
 // 边界：不直接发请求或打开外链，所有点击动作经 select 事件交给组合式状态编排；
 //       悬停、聚焦、切离页面或系统开启减少动态时自动暂停轮播推进。
 
@@ -268,20 +268,15 @@ onBeforeUnmount(() => {
         @keydown.space.prevent="handleSlideActivate(item, index)"
       >
         <div class="banner-media" aria-hidden="true">
-          <!-- ~ 戴森球星轨几何回退底板 -->
-          <!-- * 说明：封面加载中或加载失败时呈现与条目类型呼应的深空星轨视觉，避免黑框空白 -->
-          <div class="banner-fallback-art" :class="`kind-${item.kind}`">
-            <svg class="fallback-orbit-svg" viewBox="0 0 420 260" fill="none">
-              <circle cx="318" cy="132" r="106" stroke="currentColor" stroke-opacity="0.18" stroke-width="1" />
-              <circle cx="318" cy="132" r="74" stroke="currentColor" stroke-opacity="0.28" stroke-dasharray="4 6" stroke-width="1" />
-              <circle cx="318" cy="132" r="38" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.2" />
-              <ellipse cx="318" cy="132" rx="134" ry="42" transform="rotate(-18 318 132)" stroke="currentColor" stroke-opacity="0.24" stroke-width="1" />
-              <ellipse cx="318" cy="132" rx="120" ry="34" transform="rotate(24 318 132)" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
-              <circle cx="318" cy="132" r="8" fill="currentColor" fill-opacity="0.45" />
-              <circle cx="248" cy="96" r="2.5" fill="currentColor" fill-opacity="0.7" />
-              <circle cx="384" cy="164" r="2" fill="currentColor" fill-opacity="0.55" />
-            </svg>
-          </div>
+          <!-- ~ 深空地平线哑光回退底图 -->
+          <!-- * 说明：封面下载中或无图/失败时展示戴森环地平线哑光底图与克制的条目氛围光，下载中叠加轻柔扫光 -->
+          <div
+            class="banner-fallback-art"
+            :class="[
+              `kind-${item.kind}`,
+              {'is-image-loading': Boolean(imageSrc) && !imageStates.get(imageKey)},
+            ]"
+          />
 
           <img
             v-if="imageSrc && imageStates.get(imageKey) !== 'failed'"
@@ -581,48 +576,58 @@ onBeforeUnmount(() => {
 .banner-fallback-art {
   position: absolute;
   inset: 0;
-  color: #4cc2ff;
-  background:
-    linear-gradient(to right, rgb(255 255 255 / 0.04) 1px, transparent 1px) 0 0 / 28px 28px,
-    linear-gradient(to bottom, rgb(255 255 255 / 0.04) 1px, transparent 1px) 0 0 / 28px 28px,
-    radial-gradient(ellipse 62% 76% at 78% 48%, rgb(76 194 255 / 0.34), transparent 72%),
-    linear-gradient(128deg, #060b16 0%, #0e192e 100%);
+  overflow: hidden;
+  background-color: #050a14;
+  background-image:
+    radial-gradient(ellipse 56% 74% at 84% 58%, rgb(76 194 255 / 0.14), transparent 72%),
+    url('../../assets/images/community/banner-loading-dark.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 
   &.kind-event {
-    color: #ffc15a;
-    background:
-      linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      radial-gradient(ellipse 62% 76% at 78% 48%, rgb(255 193 90 / 0.36), transparent 72%),
-      linear-gradient(128deg, #0b0d17 0%, #1d1620 100%);
+    background-image:
+      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(255 193 90 / 0.16), transparent 72%),
+      url('../../assets/images/community/banner-loading-dark.webp');
   }
 
   &.kind-promotion {
-    color: #3ee0b0;
-    background:
-      linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      radial-gradient(ellipse 62% 76% at 78% 48%, rgb(62 224 176 / 0.34), transparent 72%),
-      linear-gradient(128deg, #050c14 0%, #0d2125 100%);
+    background-image:
+      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(62 224 176 / 0.14), transparent 72%),
+      url('../../assets/images/community/banner-loading-dark.webp');
   }
 
   &.kind-featured {
-    color: #a78bfa;
-    background:
-      linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px) 0 0 / 28px 28px,
-      radial-gradient(ellipse 62% 76% at 78% 48%, rgb(139 124 255 / 0.36), transparent 72%),
-      linear-gradient(128deg, #070a18 0%, #171530 100%);
+    background-image:
+      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(139 124 255 / 0.16), transparent 72%),
+      url('../../assets/images/community/banner-loading-dark.webp');
+  }
+
+  &.is-image-loading::after {
+    content: '';
+    position: absolute;
+    inset: 0 -35%;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      104deg,
+      transparent 30%,
+      rgb(168 214 255 / 0.1) 50%,
+      transparent 70%
+    );
+    animation: banner-fallback-sheen 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    pointer-events: none;
   }
 }
 
-.fallback-orbit-svg {
-  position: absolute;
-  right: 0;
-  top: 0;
-  height: 100%;
-  width: auto;
-  pointer-events: none;
+@keyframes banner-fallback-sheen {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .banner-fallback-art.is-image-loading::after {
+  display: none;
+  animation: none;
 }
 
 .banner-scrim {
@@ -981,6 +986,11 @@ onBeforeUnmount(() => {
   .banner-dot-fill {
     animation: none;
     transform: scaleX(1);
+  }
+
+  .banner-fallback-art.is-image-loading::after {
+    display: none;
+    animation: none;
   }
 }
 </style>

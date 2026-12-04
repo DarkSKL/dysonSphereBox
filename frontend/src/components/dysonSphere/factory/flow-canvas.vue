@@ -17,7 +17,7 @@ const props = defineProps<{w: QuantWorkspace}>()
 const selectedNode = defineModel<string | null>('selected', {default: null})
 const flowId = 'quant-flow'
 const stageEl = ref<HTMLElement | null>(null)
-const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized} = useVueFlow(flowId)
+const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized, viewport} = useVueFlow(flowId)
 ensureFactoryIcons()
 
 // =============== 图数据 ===============
@@ -51,11 +51,32 @@ const edges = computed(() => graph.value.edges.map(edge => ({
 })))
 
 // =============== 向后扩展面板与拖线交互 ===============
-// 说明：支持点击卡片右下角「+」、右键卡片或从输出端口/「+」向右拖线松手弹出四层扩展面板，面板原点对准触发位置。
+// 说明：支持点击卡片右下角「+」、右键卡片或从输出端口/「+」向右拖线松手弹出四层扩展面板，面板渲染在 VueFlow 缩放层内，与节点卡片同步缩放与平移。
 const PANEL_W = 340
-const PANEL_H = 420
-const contextMenu = ref<{nodeId: string; itemId?: number; x: number; y: number; flipped: boolean; originY: number; width: number; height: number} | null>(null)
+const PANEL_H = 444
+const PANEL_GAP = 12
+interface ExtendPanelState {
+  nodeId: string
+  itemId?: number
+  // anchor === 'node' 时 x/y 为相对宿主节点的流坐标偏移，节点移动或重排时保持跟随；anchor === 'canvas' 时为画布流坐标。
+  anchor: 'node' | 'canvas'
+  x: number
+  y: number
+  flipped: boolean
+  originY: number
+}
+const contextMenu = ref<ExtendPanelState | null>(null)
 const contextMenuNode = computed(() => contextMenu.value ? graph.value.nodes.find(node => node.id === contextMenu.value?.nodeId)?.data ?? null : null)
+const contextMenuPos = computed(() => {
+  const menu = contextMenu.value
+  if (!menu) return null
+  if (menu.anchor === 'canvas') return {x: menu.x, y: menu.y}
+  const live = findNode(menu.nodeId)
+  const fallback = graph.value.nodes.find(node => node.id === menu.nodeId)
+  const baseX = live?.position.x ?? fallback?.position.x ?? 0
+  const baseY = live?.position.y ?? fallback?.position.y ?? 0
+  return {x: baseX + menu.x, y: baseY + menu.y}
+})
 const dragWire = ref<{path: string; badgeX: number; badgeY: number; itemName: string} | null>(null)
 let cleanupDragListeners: (() => void) | null = null
 let suppressNextNodeClick = false
@@ -67,20 +88,52 @@ const clampNum = (value: number, lo: number, hi: number): number => Math.min(Mat
 const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: number; y: number}}): void => {
   const rect = stageEl.value?.getBoundingClientRect()
   if (!rect) return
-  const nodeDom = stageEl.value?.querySelector<HTMLElement>(`.vue-flow__node[data-id="${CSS.escape(nodeId)}"]`)
-  const nr = nodeDom?.getBoundingClientRect()
-  let left = options?.at ? options.at.x : (nr ? nr.right - rect.left + 10 : 80)
-  let top = options?.at ? options.at.y : (nr ? nr.top - rect.top : 80)
-  let flipped = false
-  if (!options?.at && nr && left + PANEL_W > rect.width - 10) {
-    left = nr.left - rect.left - PANEL_W - 10
-    flipped = true
+  const {x: vx, y: vy, zoom: rawZoom} = viewport.value
+  const zoom = rawZoom || 1
+  // 将当前画布可视区（避开顶部工具栏）换算为流坐标，仅在打开瞬间计算初始停靠边与防裁切位置，之后随画布自由缩放平移。
+  const viewMinX = (10 - vx) / zoom
+  const viewMaxX = (rect.width - 10 - vx) / zoom
+  const viewMinY = (46 - vy) / zoom
+  const viewMaxY = (rect.height - 10 - vy) / zoom
+
+  if (options?.at) {
+    const left = clampNum(options.at.x, viewMinX, viewMaxX - PANEL_W)
+    const top = clampNum(options.at.y, viewMinY, viewMaxY - PANEL_H)
+    selectedNode.value = nodeId
+    contextMenu.value = {nodeId, itemId: options.itemId, anchor: 'canvas', x: left, y: top, flipped: false, originY: 16}
+    return
   }
-  left = clampNum(left, 10, rect.width - PANEL_W - 10)
-  top = clampNum(top, 46, rect.height - PANEL_H - 10)
-  const originY = options?.at || !nr ? 16 : clampNum(nr.bottom - rect.top - 14 - top, 0, PANEL_H)
+
+  const live = findNode(nodeId)
+  const fallback = graph.value.nodes.find(node => node.id === nodeId)
+  const nodeX = live?.position.x ?? fallback?.position.x ?? viewMinX + 40
+  const nodeY = live?.position.y ?? fallback?.position.y ?? viewMinY + 20
+  const nodeW = live?.dimensions.width || (fallback?.data.kind === 'production' ? 252 : 224)
+  const nodeH = live?.dimensions.height || 160
+
+  let left = nodeX + nodeW + PANEL_GAP
+  let top = nodeY
+  let flipped = false
+  if (left + PANEL_W > viewMaxX) {
+    const leftCandidate = nodeX - PANEL_W - PANEL_GAP
+    if (leftCandidate >= viewMinX || nodeX - viewMinX > viewMaxX - (nodeX + nodeW)) {
+      left = leftCandidate
+      flipped = true
+    }
+  }
+  left = clampNum(left, viewMinX, viewMaxX - PANEL_W)
+  top = clampNum(top, viewMinY, viewMaxY - PANEL_H)
+  const originY = clampNum(nodeY + nodeH - 14 - top, 0, PANEL_H)
   selectedNode.value = nodeId
-  contextMenu.value = {nodeId, itemId: options?.itemId, x: left, y: top, flipped, originY, width: rect.width, height: rect.height}
+  contextMenu.value = {
+    nodeId,
+    itemId: options?.itemId,
+    anchor: 'node',
+    x: left - nodeX,
+    y: top - nodeY,
+    flipped,
+    originY,
+  }
 }
 
 const openContextMenuAt = (nodeId: string, _event: MouseEvent | TouchEvent, itemId?: number): void => {
@@ -123,7 +176,14 @@ const startExtendDrag = (nodeId: string, itemId: number, event: MouseEvent): voi
     if (moved) {
       const cx = ev.clientX - rect.left
       const cy = ev.clientY - rect.top
-      openExtendPanel(nodeId, {itemId, at: {x: cx + 10, y: cy - 30}})
+      const zoom = viewport.value.zoom || 1
+      openExtendPanel(nodeId, {
+        itemId,
+        at: {
+          x: (cx - viewport.value.x) / zoom + 10,
+          y: (cy - viewport.value.y) / zoom - 30,
+        },
+      })
     } else if (contextMenu.value?.nodeId === nodeId && (contextMenu.value.itemId ?? contextMenuNode.value?.itemId) === itemId) {
       closeContextMenu()
     } else {
@@ -367,11 +427,26 @@ const onPalettePick = (itemId: number): void => {
         <button v-for="zone in w.zones" :key="zone.key" type="button" class="zone-chip" :class="{'is-active': w.activeZone === zone.key, 'is-muted': w.activeZone && w.activeZone !== zone.key}" :style="{'--zone': zone.color}" :aria-pressed="w.activeZone === zone.key" @click="w.focusZone(zone.key, true)"><i />{{ zone.label }}<span>{{ zone.productionIndices.length }}</span></button>
       </div>
 
-      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @move-start="closeContextMenu" @node-drag-stop="onNodeDragStop">
+      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @node-drag-stop="onNodeDragStop">
         <Background variant="lines" :gap="20" :line-width="1" color="var(--flow-grid)" />
         <Background id="major" variant="lines" :gap="100" :line-width="1" color="var(--flow-grid-major)" />
         <template #node-factory="nodeProps"><FactoryNode :id="nodeProps.id" :data="nodeProps.data" :selected="nodeProps.selected" :context="context" /></template>
         <template #edge-flow="edgeProps"><FlowEdge v-bind="edgeProps" /></template>
+        <!-- 扩展面板挂载到 VueFlow 缩放层，与节点卡片同步缩放与平移 -->
+        <template #zoom-pane>
+          <NodeContextMenu
+            v-if="contextMenu && contextMenuNode && contextMenuPos"
+            :key="contextMenu.nodeId"
+            :w="w"
+            :node="contextMenuNode"
+            :initial-item-id="contextMenu.itemId"
+            :x="contextMenuPos.x"
+            :y="contextMenuPos.y"
+            :flipped="contextMenu.flipped"
+            :origin-y="contextMenu.originY"
+            @close="closeContextMenu"
+          />
+        </template>
       </VueFlow>
       <div v-else class="flow-empty">
         <Background variant="lines" :gap="20" :line-width="1" color="var(--flow-grid)" />
@@ -387,19 +462,6 @@ const onPalettePick = (itemId: number): void => {
       <div v-if="dragWire" class="drag-wire-badge" :style="{left: `${dragWire.badgeX}px`, top: `${dragWire.badgeY}px`}">
         <ItemIcon :name="dragWire.itemName" :size="14" /><span>松开，扩展{{ dragWire.itemName }}</span>
       </div>
-      <NodeContextMenu
-        v-if="contextMenu && contextMenuNode"
-        :w="w"
-        :node="contextMenuNode"
-        :initial-item-id="contextMenu.itemId"
-        :x="contextMenu.x"
-        :y="contextMenu.y"
-        :flipped="contextMenu.flipped"
-        :origin-y="contextMenu.originY"
-        :container-width="contextMenu.width"
-        :container-height="contextMenu.height"
-        @close="closeContextMenu"
-      />
     </div>
   </section>
 </template>

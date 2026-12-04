@@ -115,6 +115,21 @@ export function forEachPaintTriangle(slots: number, draw: DrawTriangle): void {
   }
 }
 
+// 四种游戏网格的单位球顶点与蓝图内容无关。只缓存坐标模板，各显示实例独占自己的颜色与 GPU 资源。
+const grids = new Map<number, { unit: Float32Array; trianglesPerCell: number }>();
+
+function paintGrid(slots: number) {
+  const cached = grids.get(slots);
+  if (cached) return cached;
+  const positions: number[] = [];
+  forEachPaintTriangle(slots, (_id, a, b, c) => {
+    positions.push(a.x, a.y, -a.z, b.x, b.y, -b.z, c.x, c.y, -c.z);
+  });
+  const grid = { unit: new Float32Array(positions), trianglesPerCell: slots === 54912 ? 2 : 1 };
+  grids.set(slots, grid);
+  return grid;
+}
+
 export function buildBlueprintPaint(layer: BlueprintLayer, radius: number): THREE.Mesh | null {
   if (!layer.cellColors) return null;
   const rgba = atob(layer.cellColors);
@@ -124,25 +139,37 @@ export function buildBlueprintPaint(layer: BlueprintLayer, radius: number): THRE
   }
   if (!painted) return null;
 
-  const positions: number[] = [];
-  const colors: number[] = [];
+  const { unit, trianglesPerCell } = paintGrid(rgba.length / 4);
+  const stride = trianglesPerCell * 9;
+  const cells = unit.length / stride;
+  let count = 0;
+  for (let i = 0; i < cells; i++) if (rgba.charCodeAt(i * 4 + 3)) count++;
+  if (!count) return null;
+
+  const positions = new Float32Array(count * stride);
+  const colors = new Float32Array(count * trianglesPerCell * 12);
   const tint = new THREE.Color();
-  forEachPaintTriangle(rgba.length / 4, (id, a, b, c) => {
+  let vertex = 0;
+  for (let id = 0; id < cells; id++) {
     const k = id * 4;
     const alpha = rgba.charCodeAt(k + 3);
-    if (!alpha) return;
+    if (!alpha) continue;
     tint.setRGB(rgba.charCodeAt(k) / 255, rgba.charCodeAt(k+1) / 255, rgba.charCodeAt(k+2) / 255, THREE.SRGBColorSpace);
     const bright = alpha > 127;
     if (bright) tint.multiplyScalar(1.6);
-    for (const p of [a, b, c]) {
-      positions.push(p.x * radius, p.y * radius, -p.z * radius);
-      colors.push(tint.r, tint.g, tint.b, (bright ? alpha - 127 : alpha) / 127);
+    const opacity = (bright ? alpha - 127 : alpha) / 127;
+    for (let src = id * stride; src < (id + 1) * stride; src += 3, vertex++) {
+      const dest = vertex * 3;
+      positions[dest] = unit[src] * radius;
+      positions[dest + 1] = unit[src + 1] * radius;
+      positions[dest + 2] = unit[src + 2] * radius;
+      tint.toArray(colors, vertex * 4);
+      colors[vertex * 4 + 3] = opacity;
     }
-  });
-  if (!positions.length) return null;
+  }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
   const material = new THREE.MeshBasicMaterial({
     vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false,
     stencilWrite: true, stencilWriteMask: 0, stencilFunc: THREE.EqualStencilFunc, stencilRef: 200 + layer.id,
