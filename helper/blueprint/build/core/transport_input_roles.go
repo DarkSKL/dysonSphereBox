@@ -50,6 +50,10 @@ func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role pr
 	if b.canConnectOutputBelt() && row.info.IncreasePoints == 0 && !recipeHasMachineRecycle(row.recipe) {
 		length = 1
 	}
+	if shortProductionBelts(b.generationCtx) && b.policy != nil && b.policy.mode == 1 && b.canConnectOutputBelt() &&
+		role == recipeInputRole && row.info.IncreasePoints == 0 && !b.setting.EnableIntermediateBuffer {
+		length = 1
+	}
 	if b.policy != nil && b.policy.connectedRows.reservePerRouteInputStubs {
 		count := 0
 		for _, route := range b.transportRoutes {
@@ -60,6 +64,12 @@ func (b *builder) prepareConnectedInputStub(row *transportRow, item int, role pr
 		length = max(length, count*3+2)
 	}
 	if b.generationCtx != nil {
+		if local, _ := b.generationCtx.Value(compactFlyDockKey{}).(bool); local && !recipeHasMachineRecycle(row.recipe) {
+			// 单元近接再按实际切线布线，只给独占入口预制一格接头。
+			if !b.policy.connectedRows.reservePerRouteInputStubs {
+				length = 1
+			}
+		}
 		if _, foundry := b.generationCtx.Value(planarFoundryProfileKey{}).(int); foundry {
 			length = 1
 		}

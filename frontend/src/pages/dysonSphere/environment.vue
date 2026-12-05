@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import {AlertCircle, Archive, ChevronRight, FolderOpen, Layers, ListChecks, Package, RefreshCw, Search, Store} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {OnFileDrop, OnFileDropOff} from '../../../wailsjs/runtime/runtime'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
-import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import BlueprintIconGroup from '../../components/dysonSphere/environment/blueprint-icon-group.vue'
 import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
@@ -24,6 +23,9 @@ import {getBepInExStatus} from '../services/dysonSphere/game'
 import {formatDate, formatFileSize} from '../../utils/format'
 
 definePage({ meta: { layout: 'main', title: '资源', keepAlive: true } })
+
+const BlueprintReportModal = defineAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
+const blueprintReportMounted = ref(false)
 
 const router = useRouter()
 const message = useMessage()
@@ -56,6 +58,7 @@ const {
   mods,
   selectedModDetail,
   selectedBlueprintDetail,
+  loadingBlueprintItem,
   blueprintPage,
   saves,
   modSearch,
@@ -650,8 +653,13 @@ const packDetailVisible = computed({
   },
 })
 
-const blueprintDetailVisible = computed({
-  get: () => selectedBlueprintDetail.value !== null || isLoadingBlueprintDetail.value,
+const isSphereBlueprintDetail = computed(
+  () => selectedBlueprintDetail.value?.kind === 'sphere'
+    || (isLoadingBlueprintDetail.value && loadingBlueprintItem.value?.blueprintKind === 'sphere'),
+)
+
+const sphereBlueprintDetailVisible = computed({
+  get: () => isSphereBlueprintDetail.value && (selectedBlueprintDetail.value !== null || isLoadingBlueprintDetail.value),
   set: (visible: boolean) => {
     if (!visible) {
       env.closeBlueprintDetail()
@@ -659,8 +667,31 @@ const blueprintDetailVisible = computed({
   },
 })
 
-const isSphereBlueprintDetail = computed(
-  () => selectedBlueprintDetail.value?.kind === 'sphere' && Boolean(selectedBlueprintDetail.value?.sphere),
+const factoryBlueprintReportVisible = computed({
+  get: () => !isSphereBlueprintDetail.value && (selectedBlueprintDetail.value !== null || isLoadingBlueprintDetail.value),
+  set: (visible: boolean) => {
+    if (!visible) {
+      env.closeBlueprintDetail()
+    }
+  },
+})
+
+const blueprintDetailVisible = computed(
+  () => factoryBlueprintReportVisible.value || sphereBlueprintDetailVisible.value,
+)
+
+watch(factoryBlueprintReportVisible, visible => {
+  if (visible) blueprintReportMounted.value = true
+})
+
+const factoryBlueprintReportCode = computed(() => {
+  const detail = selectedBlueprintDetail.value
+  if (!detail || detail.kind === 'sphere') return ''
+  return detail.previewCode || detail.code
+})
+
+const factoryBlueprintReportTitle = computed(
+  () => selectedBlueprintDetail.value?.item.name || loadingBlueprintItem.value?.name || '工厂蓝图',
 )
 
 const blueprintDetailSummary = computed(() => {
@@ -1416,15 +1447,37 @@ watch(activeTab, (tab) => {
       </template>
     </n-modal>
 
-    <!-- ~ 蓝图详情抽屉 -->
-    <!-- * 说明：工厂蓝图嵌入 dsp-blueprint-editor 模型预览，戴森球 DYBP 蓝图嵌入三维戴森球预览 -->
-    <!-- * 边界：只读预览；工厂蓝图优先使用后端归一化后的 previewCode 以兼容旧版 v1/-101 编码，不修改磁盘源文件 -->
-    <n-drawer v-if="isPageActive" v-model:show="blueprintDetailVisible" width="50vw" placement="right" :trap-focus="false">
+    <!-- ~ 工厂蓝图详情（基于蓝图工程报告视图） -->
+    <!-- * 说明：工厂蓝图直接以工程报告审阅台打开，呈现俯视排线图、产能分析、分组建筑清单及无损 PNG 导出能力 -->
+    <!-- * 边界：只读预览；优先使用后端归一化后的 previewCode 以兼容旧版 v1/-101 编码，不修改磁盘源文件 -->
+    <BlueprintReportModal
+      v-if="blueprintReportMounted"
+      v-model:show="factoryBlueprintReportVisible"
+      :code="factoryBlueprintReportCode"
+      :title="factoryBlueprintReportTitle"
+      :loading="isLoadingBlueprintDetail"
+      :active="isPageActive"
+      heading="蓝图详情"
+    >
+      <template #header-actions>
+        <n-button
+          v-if="selectedBlueprintDetail && !isSphereBlueprintDetail"
+          size="tiny"
+          secondary
+          @click="openBlueprintInGenerator"
+        >
+          在生成器中打开
+        </n-button>
+      </template>
+    </BlueprintReportModal>
+
+    <!-- ~ 戴森球蓝图详情抽屉 -->
+    <!-- * 说明：戴森球 / 戴森云 DYBP 蓝图保留三维戴森球预览 -->
+    <n-drawer v-if="isPageActive" v-model:show="sphereBlueprintDetailVisible" width="50vw" placement="right" :trap-focus="false">
       <n-drawer-content closable body-content-style="padding: 0; height: 100%; overflow: hidden;">
         <template #header>
           <div class="blueprint-detail-header">
             <strong>蓝图详情</strong>
-            <n-button v-if="selectedBlueprintDetail && !isSphereBlueprintDetail" size="tiny" @click="openBlueprintInGenerator">在生成器中打开</n-button>
             <span v-if="selectedBlueprintDetail" class="blueprint-detail-meta">
               {{ blueprintDetailSummary }}
             </span>
@@ -1432,15 +1485,8 @@ watch(activeTab, (tab) => {
         </template>
         <n-spin :show="isLoadingBlueprintDetail" :size="38" :rotate="false" class="blueprint-detail-spin" content-style="height: 100%;">
           <template #icon><OrbitalLoader size="md" /></template>
-          <div v-if="selectedBlueprintDetail" class="blueprint-detail-body">
-            <SpherePreviewPanel
-              v-if="isSphereBlueprintDetail && selectedBlueprintDetail.sphere"
-              :blueprint="selectedBlueprintDetail.sphere"
-            />
-            <BlueprintViewerPanel
-              v-else
-              :code="selectedBlueprintDetail.previewCode || selectedBlueprintDetail.code"
-            />
+          <div v-if="selectedBlueprintDetail?.sphere" class="blueprint-detail-body">
+            <SpherePreviewPanel :blueprint="selectedBlueprintDetail.sphere" />
           </div>
         </n-spin>
       </n-drawer-content>

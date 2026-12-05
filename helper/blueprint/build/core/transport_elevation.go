@@ -70,3 +70,14 @@ func (env *transportEnvironment) transportPathCost(path []vector) float64 {
 	}
 	return total
 }
+
+// retainedTailCosts 职责：计算各合流点之后的既有轨道成本；使用：整数格和侧向合流目标共用；边界：短带候选只计新铺设的实体，原路线策略保留全程通行成本。
+func (env *transportEnvironment) retainedTailCosts(tail []*placed) []float64 {
+	costs := make([]float64, len(tail))
+	if !env.marginalBelts {
+		for i := len(tail) - 2; i >= 0; i-- {
+			costs[i] = costs[i+1] + env.transportStepCost(tail[i].a, tail[i+1].a)
+		}
+	}
+	return costs
+}

@@ -88,14 +88,29 @@ func PositionGeometry(ctx context.Context, snapshot AssemblySnapshot) (GeometryD
 
 // RepairGeometryPower 职责：按最终坐标补齐覆盖与内部电网；使用：定位之后；边界：不裁剪、不运行其它业务步骤。
 func RepairGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
+	if err := draft.checkPhase(ctx, geometryPositioned); err != nil {
+		return GeometryDraft{}, err
+	}
+	source := draft.data.assembly.data
+	reportProgress(ctx, "power", "正在按最终坐标补齐覆盖并连接内部电网", 0, 0)
+	needPower := source.evidence.setting.NeedPower
+	if needPower != nil && !*needPower {
+		return advanceUnchangedGeometry(ctx, draft, geometryPositioned, geometryPowerRepaired)
+	}
+	missing, split, err := finalPowerDeficit(ctx, draft.data.surface, draft.data.records)
+	if err != nil {
+		return GeometryDraft{}, err
+	}
+	if !missing && !split {
+		return advanceUnchangedGeometry(ctx, draft, geometryPositioned, geometryPowerRepaired)
+	}
 	work, err := restoreGeometry(ctx, draft, geometryPositioned)
 	if err != nil {
 		return GeometryDraft{}, err
 	}
 	b, surface, records, bindings, shared := work.builder, work.surface, work.records, work.bindings, work.shared
 	ctx = b.generationCtx
-	reportProgress(ctx, "power", "正在按最终坐标补齐覆盖并连接内部电网", 0, 0)
-	addedPoles, err := b.repairFinalPower(ctx, surface, records)
+	addedPoles, err := b.repairFinalPowerDeficit(ctx, surface, missing)
 	if err != nil {
 		return GeometryDraft{}, err
 	}
@@ -117,6 +132,18 @@ func RepairGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraf
 
 // PruneGeometryPower 职责：在保留真实覆盖和连通的条件下裁剪电杆；使用：补电之后；边界：不省略最终电力规则。
 func PruneGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
+	if err := draft.checkPhase(ctx, geometryPowerRepaired); err != nil {
+		return GeometryDraft{}, err
+	}
+	evidence := draft.data.assembly.data.evidence
+	reportProgress(ctx, "power", "正在按最终覆盖与电网连接去除冗余感应塔", 0, 0)
+	plan, err := geometryPowerPrunePlan(ctx, evidence.setting, evidence.all, draft.data.surface, draft.data.records)
+	if err != nil {
+		return GeometryDraft{}, err
+	}
+	if len(plan.RemovedPoleIndices) == 0 {
+		return finishUnprunedPower(ctx, draft)
+	}
 	work, err := restoreGeometry(ctx, draft, geometryPowerRepaired)
 	if err != nil {
 		return GeometryDraft{}, err
@@ -124,8 +151,7 @@ func PruneGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraft
 	b, surface, records, bindings, shared := work.builder, work.surface, work.records, work.bindings, work.shared
 	addedPoles := work.addedPoles
 	ctx = b.generationCtx
-	reportProgress(ctx, "power", "正在按最终覆盖与电网连接去除冗余感应塔", 0, 0)
-	removedPoles, err := b.pruneFinalPower(ctx, surface, records)
+	removedPoles, err := b.applyFinalPowerPrune(ctx, surface, plan)
 	if err != nil {
 		return GeometryDraft{}, err
 	}
@@ -141,8 +167,8 @@ func PruneGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraft
 		}
 	}
 	if b.logistics != nil {
-		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "final-power-repair", Status: "passed", Message: fmt.Sprintf("按最终坐标补建 %d 座地面感应塔，消费者覆盖与内部单网随后共同终检", addedPoles)})
-		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "final-power-prune", Status: "passed", Message: fmt.Sprintf("按最终坐标去除 %d 座冗余感应塔，保留消费者覆盖和原电网连接", removedPoles)})
+		checks := finalPowerChangeChecks(addedPoles, removedPoles)
+		b.logistics.Checks = append(b.logistics.Checks, checks[:]...)
 	}
 
 	work.surface, work.records, work.bindings, work.shared, work.removedPoles = surface, records, bindings, shared, removedPoles
@@ -151,6 +177,22 @@ func PruneGeometryPower(ctx context.Context, draft GeometryDraft) (GeometryDraft
 
 // RelocateGeometry 职责：完成当前固定工厂的表面重定位；使用：电力几何固定后；边界：不切换模式、运输等级或其它工厂候选。
 func RelocateGeometry(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
+	if err := draft.checkPhase(ctx, geometryPowerPruned); err != nil {
+		return GeometryDraft{}, err
+	}
+	req := draft.data.assembly.data.request
+	if denseNativeLatitude(req) || req.Density != densityDense || req.SurfaceLayout == nil || req.SurfaceLayout.LatitudeZone == "" {
+		// 原生区域已按真实位置装箱，普通工厂也无需二次投影；照常核验原生纬带，并按同一实体集重算分区。
+		if denseNativeLatitude(req) {
+			if draft.data.surface == nil {
+				return GeometryDraft{}, &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "原生布局缺少球面坐标"}
+			}
+			if err := validateDensityLatitudePlan(req.SurfaceLayout, draft.data.surface.plan); err != nil {
+				return GeometryDraft{}, err
+			}
+		}
+		return finalizedZonesOnly(ctx, draft)
+	}
 	work, err := restoreGeometry(ctx, draft, geometryPowerPruned)
 	if err != nil {
 		return GeometryDraft{}, err
@@ -277,14 +319,13 @@ func AnnotateGeometryRates(ctx context.Context, draft GeometryDraft) (GeometryDr
 
 // FreezeGeometry 职责：构造唯一待校验文档并封闭实际关系图；使用：所有变换完成后；边界：不执行完整校验，也不授予编码权限。
 func FreezeGeometry(ctx context.Context, draft GeometryDraft) (GeometrySnapshot, error) {
-	work, err := restoreGeometry(ctx, draft, geometryRatesAnnotated)
-	if err != nil {
+	if err := draft.checkPhase(ctx, geometryRatesAnnotated); err != nil {
 		return GeometrySnapshot{}, err
 	}
-	b, req, dataset := work.builder, work.request, work.dataset
-	surface, records, bindings, shared, zones := work.surface, work.records, work.bindings, work.shared, work.zones
-	ctx = b.generationCtx
-	minimum, maximum := bounds(b.all)
+	data := draft.data
+	assembly := data.assembly.data
+	req, surface := assembly.request, data.surface
+	minimum, maximum := bounds(assembly.evidence.all)
 	width, height := math.Ceil(maximum.x-minimum.x)+1, math.Ceil(maximum.y-minimum.y)+1
 	if width > 32767 || height > 32767 {
 		return GeometrySnapshot{}, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "蓝图尺寸超过区域整数上限"}
@@ -308,7 +349,7 @@ func FreezeGeometry(ctx context.Context, draft GeometryDraft) (GeometrySnapshot,
 			dragHeight += int32(area.Height)
 		}
 	}
-	document := blueprint.Document{EnvelopeVersion: 1, BinaryVersion: 2, Patch: 1, Name: name, GameVersion: dataset.Info.GameVersion, Description: "戴森球盒子生成；需确认所有原料及副产物出口", DragBoxSize: blueprint.PointInt{X: dragWidth, Y: dragHeight}, PrimaryAreaIndex: primaryArea, CursorTargetArea: primaryArea, Areas: areas, Buildings: records}
+	document := blueprint.Document{EnvelopeVersion: 1, BinaryVersion: 2, Patch: 1, Name: name, GameVersion: assembly.catalog.dataset.Info.GameVersion, Description: "戴森球盒子生成；需确认所有原料及副产物出口", DragBoxSize: blueprint.PointInt{X: dragWidth, Y: dragHeight}, PrimaryAreaIndex: primaryArea, CursorTargetArea: primaryArea, Areas: areas, Buildings: data.records}
 	if req.Density == densityDense {
 		document.Description += "；密铺按整图单次粘贴规则生成，已有场景接入和连续拖拽复制需另行验证"
 		document.Description += densityLatitudePlacementHint(surfacePlan)
@@ -318,9 +359,9 @@ func FreezeGeometry(ctx context.Context, draft GeometryDraft) (GeometrySnapshot,
 	for _, target := range req.Plan.Targets {
 		iconItems = append(iconItems, target.ItemID)
 	}
-	document, err = blueprint.WithItemIcons(document, iconItems)
+	document, err := blueprint.WithItemIcons(document, iconItems)
 	if err != nil {
 		return GeometrySnapshot{}, err
 	}
-	return freezeFinalGeometry(ctx, b, req, dataset, surface, document, bindings, shared, zones)
+	return freezeFinalGeometry(ctx, data, document)
 }

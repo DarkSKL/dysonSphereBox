@@ -45,6 +45,10 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	left = min(left, handoff-3)
 	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
 	if b.polarFrame != nil {
+		bottom, top, err = b.mode1NativeMonitoredBoundaryRows(ctx, bottom, top)
+		if err != nil {
+			return nil, err
+		}
 		bottom, top = mode1NativeBoundaryRows(b.polarFrame, left, bottom, top)
 	}
 	if top < bottom {
@@ -125,6 +129,25 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	}
 	b.denseBoundary = plan
 	return result, nil
+}
+
+// mode1NativeMonitoredBoundaryRows 职责：给直连东西向接口的监测器预留原型纬向占地；使用：分配监测带所在整数行前。
+// 边界：只约束接口槽位，不扩大原生窗口或改变带段和监测器的正式几何校验。
+func (b *builder) mode1NativeMonitoredBoundaryRows(ctx context.Context, bottom, top float64) (float64, float64, error) {
+	overflow, _ := ctx.Value(mode1MonitorBoundaryRetryKey{}).(*mode1MonitorBoundaryOverflow)
+	if overflow == nil || !b.setting.EnableFlowMonitor {
+		return bottom, top, nil
+	}
+	footprint, err := prototypeLayoutFootprint(2030, b.models[2030])
+	if err != nil {
+		return 0, 0, err
+	}
+	// 东向入料与西向交付的方向相反。监测器局部经向外包旋转成纬向外包，两种朝向都要容纳。
+	inset := math.Ceil(math.Max(-footprint[0].x, footprint[1].x))
+	if overflow.north {
+		return bottom, min(top, float64(b.polarFrame.height-1)-inset), nil
+	}
+	return max(bottom, inset), top, nil
 }
 
 // mode1NativeBoundaryRows 职责：去掉极点收缩后无法放置相邻带头的端行；使用：直连固定短带的槽位分配。

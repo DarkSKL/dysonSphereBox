@@ -118,7 +118,7 @@ func (b *builder) trimConnectedTails() error {
 		}
 	}
 	physicalOutputs := b.transportRoutes
-	if extra := b.cascadeRoutingRoutes(); len(extra) != 0 {
+	if extra := b.cascadePhysicalRoutes(); len(extra) != 0 {
 		physicalOutputs = append(append([]*transportRoute{}, physicalOutputs...), extra...)
 	}
 	for _, route := range physicalOutputs {

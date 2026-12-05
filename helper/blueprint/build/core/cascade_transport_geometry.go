@@ -213,7 +213,7 @@ func (b *builder) connectCascadeSource(ctx context.Context, spec splitterGateSpe
 
 // preserveCascadeTransport 职责：保护净出货真实首尾及路由段。使用：通用带尾裁剪。边界：不保留机器末端未使用带。
 func (b *builder) preserveCascadeTransport(required map[*placed]bool) {
-	for _, route := range b.cascadeRoutingRoutes() {
+	for _, route := range b.cascadePhysicalRoutes() {
 		required[route.start], required[route.end] = true, true
 		for _, node := range route.path {
 			required[node] = true

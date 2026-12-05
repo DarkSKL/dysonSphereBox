@@ -49,6 +49,8 @@ type RunOptions struct {
 	Scorers map[string]ScoreFunc
 	// Comparators 职责：提供具名双方比较器；使用：复杂真实领域选优；边界：运行开始复制目录，工具无法访问。
 	Comparators map[string]Comparator
+	// StopConditions 职责：比较当前完整胜者与本批初始已验证基线；使用：显式 stopWhen；边界：只能停止尚未派发的后续波。
+	StopConditions map[string]func(winner, baseline *FrozenSnapshot) (bool, error)
 	// Observe 职责：同步报告候选生命周期；使用：服务预览适配；边界：错误或 panic 致命，回调可能并发调用。
 	Observe func(CandidateEvent) error
 	// Timeout 职责：任务总时限；使用：服务取消联动；边界：零值四分钟，负值拒绝。
@@ -186,6 +188,11 @@ func Run(ctx context.Context, p *Plan, i *BlueprintInstance, options RunOptions)
 		comparators[k] = v
 	}
 	options.Comparators = comparators
+	conditions := make(map[string]func(*FrozenSnapshot, *FrozenSnapshot) (bool, error), len(options.StopConditions))
+	for key, test := range options.StopConditions {
+		conditions[key] = test
+	}
+	options.StopConditions = conditions
 	i.mu.Lock()
 	if i.running {
 		i.mu.Unlock()
@@ -431,14 +438,19 @@ func (e *executor) call(ctx context.Context, n *compiledNode, w *workspace, inpu
 	if w.counted {
 		step.reserve = e.budget.resize
 	}
-	values, err := resolve(ctx, e.plan.registry, n.args, inputs, w.instance, w.region, w.candidate, path, step)
-	if err != nil {
-		return err
-	}
-	tr.EffectiveParameters, _ = json.Marshal(values)
-	args, err := t.bind(values.(map[string]any), path)
-	if err != nil {
-		return err
+	args := n.fixedArgs
+	if args.IsValid() {
+		tr.EffectiveParameters = append(json.RawMessage(nil), n.fixedJSON...)
+	} else {
+		values, resolveErr := resolve(ctx, e.plan.registry, n.args, inputs, w.instance, w.region, w.candidate, path, step)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		tr.EffectiveParameters, _ = json.Marshal(values)
+		args, err = t.bind(values.(map[string]any), path)
+		if err != nil {
+			return err
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return err

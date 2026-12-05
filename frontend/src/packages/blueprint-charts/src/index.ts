@@ -5,7 +5,7 @@ export type * from './types'
 export {analyzeFloorplanDocument} from './analyze'
 export {summarizeBuildingInventory} from './inventory'
 export {summarizeAreaProduction} from './production'
-export {defaultFloorplanLayers} from './render'
+export {defaultFloorplanLayers, NATIVE_SPRITE_PIXELS_PER_GRID, planFloorplanLayout, renderFloorplanTiled} from './render'
 export {renderFloorplan}
 
 /** 解码并校验游戏蓝图，返回可供不同图表复用的场景。取消或结束时释放该请求的 Worker。 */

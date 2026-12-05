@@ -37,6 +37,12 @@ subflows:
   # 逐区检查最终工厂。下方 boundarySampleLimit 仅限制报告保留的跨区引用条数：正整数取前 N 条，0 保留全部。所有引用都会检查。
   selected-regions:
     flow:
+      - id: check-real-regions
+        call: check-real-regions
+      - id: validate-complete-factory
+        tool: factory.validate-regions@1
+  check-real-regions:
+    flow:
       - id: describe-real-regions
         tool: geometry.describe-regions@1
       - id: each-real-region
@@ -71,8 +77,6 @@ subflows:
                 otherwise:
                   - id: unknown-region-class
                     fail: unverified-region-class
-      - id: validate-complete-factory
-        tool: factory.validate-regions@1
   surface:
     flow:
       - id: common-defaults
@@ -265,7 +269,7 @@ subflows:
             index: {type: integer, required: true}
           flow:
             - id: apply
-              tool: surface.prepare@1
+              tool: surface.prepare-expanded@1
               with: {index: {$input: index}}
             - id: layout
               call: layout

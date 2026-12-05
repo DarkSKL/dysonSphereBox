@@ -76,8 +76,13 @@ func (frame densePolarFrame) geometryFrame() buildgeometry.SurfaceFrame {
 
 // blockNode 职责：在真实球面净距球内登记整数格障碍；使用：原有及新增带节点；边界：平面候选保持既有行为，空间步长按当前纬度计算。
 func (index *denseRoutePortIndex) blockNode(blocked map[vector]bool, p vector) {
+	index.visitBlockedNodes(p, func(cell vector) { blocked[cell] = true })
+}
+
+// visitBlockedNodes 职责：枚举与节点净距冲突的整数格；使用：同步路由占位和索引；边界：保持原平面及原生的米制判断。
+func (index *denseRoutePortIndex) visitBlockedNodes(p vector, block func(vector)) {
 	if index.polarFrame == nil {
-		blockDenseBeltNode(blocked, p)
+		visitBlockedBeltCells(p, block)
 		return
 	}
 	frame := index.polarFrame
@@ -90,7 +95,7 @@ func (index *denseRoutePortIndex) blockNode(blocked map[vector]bool, p vector) {
 				q := vector{x, y, z}
 				delta := index.world(q).Sub(world)
 				if delta.Dot(delta) < .35*.35 {
-					blocked[q] = true
+					block(q)
 				}
 			}
 		}
@@ -146,12 +151,20 @@ func (b *builder) placePolarUnitFrames(ctx context.Context, units []denseSpatial
 		}
 	}
 	height := budget.high - budget.low + 1
+	var flyGrid ProductionPackingOptions
+	if b.denseFlyBlackbox != nil && b.denseFlyBlackbox.placedSupplyCells {
+		flyGrid = productionPackingOptions(ctx)
+		if flyGrid.GridHeight > 0 {
+			height = min(height, flyGrid.GridHeight)
+		}
+	}
 	if turn, _ := ctx.Value(denseLocalRectangleTurnKey{}).(bool); turn {
 		denseLocalRectangleRotateRows(units, height)
 	}
 	low, high := bounds(b.all)
 	// 按实体包络加接线余量定位，不能因借用较大搜索预算而偏离所选中心或边缘。
-	if !compact {
+	localFlyShelves := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && b.policy.density == densityStandard
+	if !compact || localFlyShelves {
 		height = min(height, int(math.Ceil(high.y-low.y))+5)
 	}
 	frame, err := newDensePolarLayoutFrame(selection, bands, height, expand, flipHemisphere, compact, denseOffsetContext(ctx))
@@ -167,6 +180,10 @@ func (b *builder) placePolarUnitFrames(ctx context.Context, units []denseSpatial
 		frame.position = selection.position
 		aspect, _ := ctx.Value(denseLocalRectangleAspectKey{}).(float64)
 		frame.longitudeBudget = denseTargetLongitudeBudget(frame, units, aspect)
+		if flyGrid.GridWidth > 0 {
+			// 用候选明确的包络搜索原生落点，完整终检仍按实际编码面积验收。
+			frame.longitudeBudget = math.Min(frame.longitudeBudget, float64(flyGrid.GridWidth)-1)
+		}
 	}
 	// 均衡候选将逐单元重新装箱；临时平面整体高度不代表最终纬向容量。
 	if !compact && high.y-low.y+1 > float64(height) {
@@ -221,7 +238,13 @@ func (b *builder) placePolarUnitFrames(ctx context.Context, units []denseSpatial
 			return err
 		}
 	}
-	return b.repairPolarUnitOccupancy(ctx, units)
+	if err := b.repairPolarUnitOccupancy(ctx, units); err != nil {
+		return err
+	}
+	if productionPackingOptions(ctx).InsetPolarUnits {
+		return b.insetPolarUnits(ctx, units)
+	}
+	return nil
 }
 
 // densePolarMirrorSelection 职责：统一镜像候选的原选区方向；使用：枚举去重和实际frame；边界：不扩大许可，不改变实体。

@@ -4539,6 +4539,22 @@ export namespace factorycontract {
 		    return a;
 		}
 	}
+	export class ReportStitchSession {
+	    sessionId: string;
+	    tileWidth: number;
+	    bandHeight: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReportStitchSession(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.tileWidth = source["tileWidth"];
+	        this.bandHeight = source["bandHeight"];
+	    }
+	}
 	export class WorkspaceCodeDecodeRequest {
 	    code: string;
 	

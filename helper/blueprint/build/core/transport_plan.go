@@ -16,9 +16,11 @@ import (
 
 // transportRow 职责：保存一组机器与其明确物料端口；使用：流量分配和装配；边界：同一量化产线可以拆行但不复制机器。
 type transportRow struct {
-	terminalShare   *terminalShareFactory
-	terminalTrunk   *transportRoute
-	nativeRatio     bool
+	terminalShare *terminalShareFactory
+	terminalTrunk *transportRoute
+	nativeRatio   bool
+	// processCell 为整机分配后的工序单元编号，零表示不指定本地物流分配。
+	processCell     int
 	supplyPartition exactSupplyPartition
 	ribbonPartition exactSupplyPartition
 	// priorityPartitionItem 冻结明确整机分段候选的物料声明；零保留每行实际来源校验。
@@ -241,11 +243,21 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 	rows = supply.splitRows(rows)
 	priority, _ := ctx.Value(priorityFactoryKey{}).([]priorityAllocation)
 	rows = splitPriorityFactoryRows(rows, priority)
+	if usesStationProcessCells(ctx) {
+		cellRows, err := b.planStationProcessRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		rows = cellRows
+	}
 	allocations, err := b.allocateTransportRows(ctx, req, dataset, rows)
 	if err != nil {
 		return nil, err
 	}
-	if req.Mode >= 3 && !wideband && len(priority) == 0 && ctx.Value(quadrantPlanKey{}) == nil {
+	if usesStationProcessCells(ctx) {
+		b.recordStationProcessAllocation(rows, allocations)
+	}
+	if req.Mode >= 3 && !usesStationProcessCells(ctx) && !wideband && len(priority) == 0 && ctx.Value(quadrantPlanKey{}) == nil {
 		if aligned := splitSharedOutputRows(rows, allocations, req, b.flowGraph); aligned != nil {
 			rows = aligned
 			allocations, err = b.allocateTransportRows(ctx, req, dataset, rows)

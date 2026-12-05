@@ -12,8 +12,14 @@ import (
 type transportCorridorPotential struct {
 	version, minX, minY, width, height int
 	root                               [2]int
-	distances                          []int
+	distances                          []uint32
 }
+
+// 预计算最多 transportSearchLimit 个格，单边权重至多5。最高位保存走廊归属，余位足以精确存储四分之一格成本。
+const (
+	corridorDistanceFlag = uint32(1 << 31)
+	corridorDistanceMask = corridorDistanceFlag - 1
+)
 
 // prepareTransportHeuristic 职责：以有界整数权重最短路强化走廊下界；使用：每路首个端口候选，邻格复用同一势场；边界：过大平面回退曼哈顿，不增加三维展开上限，取消不发布部分势场。
 func (env *transportEnvironment) prepareTransportHeuristic(ctx context.Context, target vector) {
@@ -34,37 +40,38 @@ func (env *transportEnvironment) prepareTransportHeuristic(ctx context.Context, 
 	if width <= 0 || height <= 0 || width > transportSearchLimit/height || root[0] < minX || root[0] >= minX+width || root[1] < minY || root[1] >= minY+height {
 		return
 	}
-	field := &transportCorridorPotential{version: env.version, minX: minX, minY: minY, width: width, height: height, root: root, distances: make([]int, width*height)}
-	corridors := make([]bool, width*height)
+	field := &transportCorridorPotential{version: env.version, minX: minX, minY: minY, width: width, height: height, root: root, distances: make([]uint32, width*height)}
+	for i := range field.distances {
+		field.distances[i] = corridorDistanceMask
+	}
 	for column, occupied := range env.beltCorridors {
 		x, y := column[0]-minX, column[1]-minY
 		if occupied && x >= 0 && x < width && y >= 0 && y < height {
-			corridors[y*width+x] = true
+			field.distances[y*width+x] |= corridorDistanceFlag
 		}
 	}
-	for i := range field.distances {
-		field.distances[i] = math.MaxInt
-	}
 	start := (root[1]-minY)*width + root[0] - minX
-	field.distances[start] = 0
+	field.distances[start] &= corridorDistanceFlag
 	// 权重只可能为四分之一格的 4/5，使用六个循环桶，避免为每格分配堆节点。
-	var buckets [6][]int
-	buckets[0] = append(buckets[0], start)
-	pending, distance, expanded := 1, 0, 0
+	var buckets [6][]uint32
+	buckets[0] = append(buckets[0], uint32(start))
+	pending, expanded := 1, 0
+	distance := uint32(0)
 	for pending > 0 {
 		if expanded%4096 == 0 && ctx.Err() != nil {
 			return
 		}
-		bucket := distance % len(buckets)
+		bucket := distance % 6
 		if len(buckets[bucket]) == 0 {
 			distance++
 			continue
 		}
 		last := len(buckets[bucket]) - 1
-		index := buckets[bucket][last]
+		index := int(buckets[bucket][last])
 		buckets[bucket] = buckets[bucket][:last]
 		pending--
-		if field.distances[index] != distance {
+		current := field.distances[index]
+		if current&corridorDistanceMask != distance {
 			continue
 		}
 		expanded++
@@ -75,14 +82,15 @@ func (env *transportEnvironment) prepareTransportHeuristic(ctx context.Context, 
 				continue
 			}
 			next := ny*width + nx
-			cost := 5
-			if corridors[index] && corridors[next] {
+			nextValue := field.distances[next]
+			cost := uint32(5)
+			if current&nextValue&corridorDistanceFlag != 0 {
 				cost = 4
 			}
 			candidate := distance + cost
-			if candidate < field.distances[next] {
-				field.distances[next] = candidate
-				buckets[candidate%len(buckets)] = append(buckets[candidate%len(buckets)], next)
+			if candidate < nextValue&corridorDistanceMask {
+				field.distances[next] = nextValue&corridorDistanceFlag | candidate
+				buckets[candidate%6] = append(buckets[candidate%6], uint32(next))
 				pending++
 			}
 		}
@@ -102,5 +110,5 @@ func (field *transportCorridorPotential) distanceAt(point vector) (float64, bool
 	if x < 0 || x >= field.width || y < 0 || y >= field.height {
 		return 0, false
 	}
-	return float64(field.distances[y*field.width+x]) / 4, true
+	return float64(field.distances[y*field.width+x]&corridorDistanceMask) / 4, true
 }

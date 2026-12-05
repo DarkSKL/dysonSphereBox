@@ -1,8 +1,6 @@
 import { onBeforeUnmount, reactive, watch } from 'vue'
-import type { AlgoVizProgress } from '../../packages/algorithm-viz/src'
 import { observeFactoryGenerationEvents } from '../../pages/services/dysonSphere/factory-progress'
 import type { FactoryGenerationProgress, FactoryPreviewOperation } from '../../types/factory-progress'
-import { useAlgorithmActivity } from './useAlgorithmActivity'
 import type { BlueprintPreviewTabs } from './useBlueprintPreviewTabs'
 import type { QuantWorkspace } from './useQuantWorkspace'
 
@@ -10,7 +8,7 @@ import type { QuantWorkspace } from './useQuantWorkspace'
 // 职责：在预算内缓存生成期间的候选差量；在 preview-complete 时根据 winnerCandidateId 取出对应数据，
 //       重写对象身份后全量下发（Replay）给 viewer，发送完成后清理缓存。
 // 使用：量化与蓝图页面在 setup 中调用，退订随组件卸载；返回的状态供调试侧栏观测。
-// 边界：v3 不参与；不消费 preview-snapshot 分块；最终画面仍由 commitPreview 提交，但推迟到本层重放动画结束后执行。
+// 边界：v3 不参与；不消费 preview-snapshot 分块；立体标签可见时重放，否则由 commitPreview 直接提交最终画面。
 
 export interface BlueprintPreviewTarget {
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
@@ -21,11 +19,7 @@ export interface BlueprintPreviewTarget {
   getPreviewStats?(): unknown
 }
 
-export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'waiting-playback' | 'replaying'
-
-// 舞台没有整轮结束事件。先给异步挂载和结果入队留出时间，再等队列收敛；暂停或卡住时按超时放行。
-const sceneBusy = (progress: AlgoVizProgress): boolean =>
-  progress.pending > 0 || progress.animating > 0 || progress.falling > 0 || progress.candidates > 1
+export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
 
 export interface BlueprintPreviewStats {
   events?: number
@@ -101,12 +95,9 @@ export const useBlueprintPreviewFeed = (
   // 缓存只用于获选方案的动画。超过预算时释放本轮缓存，仍由正式蓝图完成渲染。
   const cachePool = new Map<string, FactoryGenerationProgress[]>()
   const operationBudget = 50000
-  const activity = useAlgorithmActivity()
   let bufferedOperations = 0
   let timer: number | undefined
-  let cancelPlaybackWait: (() => void) | undefined
   let replayTarget: BlueprintPreviewTarget | null = null
-  let autoSwitched = false
 
   const refreshStats = (): void => {
     state.stats = (target()?.getPreviewStats?.() ?? null) as BlueprintPreviewStats | null
@@ -118,58 +109,28 @@ export const useBlueprintPreviewFeed = (
   const stopReplay = (): void => {
     window.clearTimeout(timer)
     timer = undefined
-    cancelPlaybackWait?.()
-    cancelPlaybackWait = undefined
     replayTarget?.finishPreviewReplay()
     replayTarget = null
     clearBuffer()
     state.phase = 'idle'
-    if (autoSwitched) tabs.showPreviewTab()
-    autoSwitched = false
   }
 
-  // 页面切走或任务被替换时取消等待，确保旧候选不会在下一轮生成中落到场景上。
-  const waitForPlayback = (replay: () => void): void => {
-    let grace: number | undefined
-    const clean = (): void => {
-      window.clearTimeout(grace)
-      window.clearTimeout(timeout)
-      unwatch()
-    }
-    const finish = (): void => {
-      clean()
-      cancelPlaybackWait = undefined
-      replay()
-    }
-    const check = (): void => {
-      if (tabs.tab.value !== 'algorithm' || tabs.userSwitched.value) { finish(); return }
-      const progress = activity.latest.value
-      if (w.generating || (progress && sceneBusy(progress))) {
-        window.clearTimeout(grace)
-        grace = undefined
-      } else {
-        grace ??= window.setTimeout(finish, 500)
-      }
-    }
-    const unwatch = watch([activity.latest, tabs.tab, tabs.userSwitched, () => w.generating], check, {flush: 'post'})
-    const timeout = window.setTimeout(finish, 20_000)
-    cancelPlaybackWait = clean
-    check()
-  }
-
-  // 只重放获选候选，其他候选的差量在确认获选时立即释放。
+  // 确认获选后释放缓存。立体标签可见时重放获选方案，切走后放行最终蓝图。
   const replayWinner = (candidateId: string): void => {
     const panel = replayTarget
     const events = cachePool.get(candidateId)
-    clearBuffer()
-    if (!panel?.getPreviewing() || !events?.length) {
+    if (!visible() || tabs.tab.value !== 'preview' || !panel?.getPreviewing() || !events?.length) {
       stopReplay()
       state.phase = 'wait-result'
       return
     }
+    clearBuffer()
     let index = 0
     const advance = (): void => {
-      if (target() !== panel || !panel.getPreviewing()) { stopReplay(); return }
+      if (tabs.tab.value !== 'preview' || target() !== panel || !panel.getPreviewing()) {
+        stopReplay()
+        return
+      }
       try {
         if (!panel.applyPreviewDelta(singleSceneDelta(candidateId, events[index++]))) {
           state.discarded++
@@ -188,25 +149,16 @@ export const useBlueprintPreviewFeed = (
         stopReplay()
       }
     }
-    const replay = (): void => {
-      try {
-        if (target() !== panel || !panel.getPreviewing() || !panel.finishPreviewClear()) {
-          stopReplay()
-          return
-        }
-        if (autoSwitched) tabs.showPreviewTab()
-        state.phase = 'replaying'
-        advance()
-      } catch {
-        state.discarded++
+    try {
+      if (target() !== panel || !panel.finishPreviewClear()) {
         stopReplay()
+        return
       }
-    }
-    if (tabs.tab.value === 'algorithm' && !tabs.userSwitched.value) {
-      state.phase = 'waiting-playback'
-      waitForPlayback(replay)
-    } else {
-      replay()
+      state.phase = 'replaying'
+      advance()
+    } catch {
+      state.discarded++
+      stopReplay()
     }
   }
 
@@ -246,7 +198,6 @@ export const useBlueprintPreviewFeed = (
         replayTarget = target()
         replayTarget?.beginPreviewReplay()
         tabs.showAlgorithmTab()
-        autoSwitched = tabs.tab.value === 'algorithm' && !tabs.userSwitched.value
       }
       let events = cachePool.get(id)
       if (!events) {

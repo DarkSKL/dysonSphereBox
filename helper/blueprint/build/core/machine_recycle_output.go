@@ -25,12 +25,8 @@ func (b *builder) prepareRecycleOutput(entry *machineRecycle, trunk *placed, x f
 		entry.source = append(entry.source, belt)
 		trunk = belt
 	}
-	surplusSlot := int8(1)
-	if trunk.a.y < entry.row.line.machines[0].a.y {
-		surplusSlot = 3
-	}
-	// 优先回流沿原出货带向西，净货从机器侧离开；过滤设为零以允许同料溢出。
-	entry.outputSlot = 2
+	prioritySlot, surplusSlot := recycleOutputSlots(entry, trunk.a.y-entry.row.line.machines[0].a.y)
+	entry.outputSlot = prioritySlot
 	entry.outputGate = b.recycleGate(x, trunk.a.y, entry.outputSlot, 0)
 	gateInput, err := b.buildRecyclePort(entry.outputGate, 0, true)
 	if err != nil {
@@ -51,6 +47,18 @@ func (b *builder) prepareRecycleOutput(entry *machineRecycle, trunk *placed, x f
 	}
 	b.bindMachineRecycleOutput(entry, returnOutput)
 	return nil
+}
+
+// recycleOutputSlots 职责：选择回流优先槽和独立净出货槽；使用：装配和实物方向复核；边界：只有短轴排的同侧毛流允许优先转向近处回机带。
+func recycleOutputSlots(entry *machineRecycle, localY float64) (priority, surplus int8) {
+	priority, surplus = 2, 1
+	if localY < 0 {
+		surplus = 3
+	}
+	if entry.compact && entry.row.line.recycleRack && exact.IsPositive(entry.netOutput) {
+		return surplus, priority
+	}
+	return priority, surplus
 }
 
 // bindMachineRecycleOutput 职责：建立回机毛流的有向路线；使用：独占原出货口或优先门接头；边界：不登记为跨生产节点净边。
@@ -86,7 +94,13 @@ func validateRecycleOutput(entry *machineRecycle, producer []*placed, indices ma
 		return nil
 	}
 	gate := entry.outputGate
-	if err := validateRecycleGate(gate, entry.outputSlot, 0, entry.row.quarterTurns, indices); err != nil {
+	origin := entry.row.line.machines[0].a
+	localGate := denseRotateVector(vector{gate.a.x - origin.x, gate.a.y - origin.y, 0}, -entry.row.quarterTurns)
+	prioritySlot, surplusSlot := recycleOutputSlots(entry, localGate.y)
+	if entry.outputSlot != prioritySlot {
+		return fail("回流优先槽与机器排实际方向不匹配")
+	}
+	if err := validateRecycleGate(gate, prioritySlot, 0, entry.row.quarterTurns, indices); err != nil {
 		return err
 	}
 	if tail.output != gate || tail.record.OutputToSlot != 0 ||
@@ -94,13 +108,7 @@ func validateRecycleOutput(entry *machineRecycle, producer []*placed, indices ma
 		return fail("机器毛出货或回流优先槽未接到门上")
 	}
 	if exact.IsPositive(entry.netOutput) {
-		slot := int8(1)
-		origin := entry.row.line.machines[0].a
-		localGate := denseRotateVector(vector{gate.a.x - origin.x, gate.a.y - origin.y, 0}, -entry.row.quarterTurns)
-		if localGate.y < 0 {
-			slot = 3
-		}
-		if len(entry.surplus) == 0 || entry.surplus[0].input != gate || entry.surplus[0].record.InputFromSlot != slot {
+		if len(entry.surplus) == 0 || entry.surplus[0].input != gate || entry.surplus[0].record.InputFromSlot != surplusSlot {
 			return fail("净产物没有独立出口")
 		}
 	}

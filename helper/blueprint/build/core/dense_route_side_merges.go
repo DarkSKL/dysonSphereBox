@@ -25,10 +25,7 @@ func (env *transportEnvironment) findDenseTransportSideMerge(ctx context.Context
 		return
 	}
 	source := route.transportSource()
-	costs := make([]float64, len(tail))
-	for i := len(tail) - 2; i >= 0; i-- {
-		costs[i] = costs[i+1] + env.transportPathCost([]vector{tail[i].a, tail[i+1].a})
-	}
+	costs := env.retainedTailCosts(tail)
 	anchors := []denseSideMergeAnchor{}
 	fallback := vector{x: -1}
 	if route.to != nil {

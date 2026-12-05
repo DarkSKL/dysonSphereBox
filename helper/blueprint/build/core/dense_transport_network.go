@@ -246,6 +246,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			for len(chosen) < maximumGroup {
 				best := -1
 				for i, candidate := range pending {
+					if candidate.row.processCell != chosen[0].row.processCell {
+						continue
+					}
 					if layout.kind == casimirDirect && item == layout.item &&
 						soleProducer[denseMaterialInputKey{candidate.row, item}] != soleProducer[denseMaterialInputKey{chosen[0].row, item}] {
 						continue

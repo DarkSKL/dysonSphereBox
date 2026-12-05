@@ -212,6 +212,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 	}
 	groupCtx, cancel := context.WithCancelCause(searchCtx)
 	scheduled := 0
+	satisfied := false
 	defer func() {
 		for index := scheduled; index < len(bound); index++ {
 			event := e.eventFor(n, parent, fmt.Sprintf("%s/candidate:%06d", path, index), path, "candidate", "skipped")
@@ -222,6 +223,8 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 				event.Selection = "parent-canceled"
 			} else if groupCtx.Err() != nil {
 				event.Selection = "local-search-stopped"
+			} else if satisfied {
+				event.Selection = "stop-condition-satisfied"
 			}
 			e.emitExecution(event)
 		}
@@ -264,6 +267,11 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 		cancel(failure)
 	}
 	var best *candidateResult
+	stopCondition := e.options.StopConditions[spec.StopWhen]
+	if spec.StopWhen != "" && stopCondition == nil {
+		return nil, fmt.Errorf("%s: stop condition %q is not registered", path, spec.StopWhen)
+	}
+	var reference *FrozenSnapshot
 	defer func() {
 		if winner != best {
 			e.releaseResult(best)
@@ -275,6 +283,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 			return nil, err
 		}
 		best.context = groupCtx
+		reference = best.snapshot
 		if spec.SettleMs > 0 {
 			settleOnce.Do(func() {
 				settleTimer = time.AfterFunc(time.Duration(spec.SettleMs)*time.Millisecond, func() { cancel(localSettle) })
@@ -436,6 +445,13 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 			if first {
 				stop = true
 			}
+		}
+		if stopCondition != nil && best != nil && !best.baseline && !localStopped {
+			stop, err = stopCondition(best.snapshot, reference)
+			if err != nil {
+				return nil, err
+			}
+			satisfied = stop
 		}
 		if localStopped {
 			break

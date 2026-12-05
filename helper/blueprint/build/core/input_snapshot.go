@@ -20,6 +20,8 @@ type PreparedInput struct {
 	requestedSetting Setting
 	// dataset 职责：保存本任务独立的数据集；使用：设备/配方查询；边界：不引用可由量化调用者修改的全局缓存。
 	dataset *quant.Dataset
+	// datasetBytes 职责：给各几何版本计量同一份只读数据集；使用：运输和地理分支按值继承；边界：数值与首次冻结输入的容量口径一致。
+	datasetBytes int64
 	// graph 职责：保存重新核算的规范流图；使用：候选只读访问；边界：不信任请求自带流边。
 	graph *quant.FlowGraph
 	// policy 职责：保存可信模式的纯装配能力值；使用：核心创建装配器；边界：无生成、终检或重试回调。
@@ -154,6 +156,12 @@ func (input *PreparedInput) PreferAdjacentWindow() bool {
 		return input.PreferAdjacentConnectedPolarWindow()
 	case 2:
 		selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+		// 多工序配送的平面试算会把多带原料逐份接好后再投影。选区中心已经许可原生窗口且厂宽估计达到首个配置窗口时，先在实际经纬格上接一次。
+		if ok && selection.tier == 1 && selection.position == "center" && len(req.productions) > 1 &&
+			len(req.search.NativeWindowRows) > 0 && denseAdjacentIdealRows(input.nativeWorkload) >= req.search.NativeWindowRows[0] &&
+			parallelFactoryImports(req) {
+			return true
+		}
 		if !ok || selection.tier < 2 || selection.tier > 3 || req.Plan.MachineCount < req.search.LargeLayoutThreshold {
 			return false
 		}

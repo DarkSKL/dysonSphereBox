@@ -421,6 +421,7 @@ func (c *finalizationCloner) buildPlaced(v placed) placed {
 	out.splitterPortLink = copyFinalizationPointer(c, v.splitterPortLink, func(v splitterGatePortLink) splitterGatePortLink { return c.buildSplitterGatePortLink(v) })
 	out.splitterGate = copyFinalizationPointer(c, v.splitterGate, func(v splitterGateAssembly) splitterGateAssembly { return c.buildSplitterGateAssembly(v) })
 	out.flowMonitorHost = copyFinalizationPointer(c, v.flowMonitorHost, func(v placed) placed { return c.buildPlaced(v) })
+	out.nativeAlignedDoseHost = copyFinalizationPointer(c, v.nativeAlignedDoseHost, func(v placed) placed { return c.buildPlaced(v) })
 	out.densityCargo = c.buildDenseCargoTarget(v.densityCargo)
 	out.layoutFootprint = copyFinalizationPointer(c, v.layoutFootprint, func(v [2]vector) [2]vector {
 		return func(v [2]vector) [2]vector {

@@ -24,7 +24,6 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 		return err
 	}
 	boxes := []placement.OwnedBox{}
-	descriptions := make(map[int32]string, len(records))
 	for i, record := range records {
 		if err := ctx.Err(); err != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "静态建筑碰撞检查已取消或超时"}
@@ -32,7 +31,6 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 		if surfaceIsBelt(record.ItemID) || record.ItemID >= 2011 && record.ItemID <= 2014 {
 			continue
 		}
-		descriptions[record.Index] = fmt.Sprintf("物品 %d / 模型 %d / Area %d / 局部(%.3f,%.3f,%.3f)", record.ItemID, record.ModelIndex, record.AreaIndex, record.LocalOffset.X, record.LocalOffset.Y, record.LocalOffset.Z)
 		shapes, err := catalog.Shapes(record.ItemID, record.ModelIndex)
 		if err != nil {
 			return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
@@ -54,12 +52,23 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
 	if left >= 0 {
-		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, descriptions[int32(left)], right, descriptions[int32(right)], catalog.Version())}
+		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, describeStaticCollider(records, left), right, describeStaticCollider(records, right), catalog.Version())}
 	}
 	encoding.plan.StaticCollidersChecked = true
 	encoding.plan.ColliderGameVersion = catalog.Version()
 	encoding.plan.CollisionCoverage = "staticBuildColliders"
 	return nil
+}
+
+// describeStaticCollider 职责：仅为发生冲突的建筑生成诊断；使用：静态盒检查失败后；边界：重复编号取最后一条参与静态检查的记录，与原诊断映射一致。
+func describeStaticCollider(records []blueprint.Building, owner int) string {
+	for i := len(records) - 1; i >= 0; i-- {
+		r := &records[i]
+		if int(r.Index) == owner && !surfaceIsBelt(r.ItemID) && !(r.ItemID >= 2011 && r.ItemID <= 2014) {
+			return fmt.Sprintf("物品 %d / 模型 %d / Area %d / 局部(%.3f,%.3f,%.3f)", r.ItemID, r.ModelIndex, r.AreaIndex, r.LocalOffset.X, r.LocalOffset.Y, r.LocalOffset.Z)
+		}
+	}
+	return ""
 }
 
 // surfaceColliderBox 职责：将 Unity 局部建造盒按球面切线朝向变换；使用：静态占位登记；边界：只采用最终首端中心和 yaw，输入几何不合法时拒绝。

@@ -3,16 +3,27 @@ import {useMessage} from 'naive-ui'
 import {
   analyzeBlueprint,
   defaultFloorplanLayers,
+  NATIVE_SPRITE_PIXELS_PER_GRID,
+  planFloorplanLayout,
   renderFloorplan,
+  renderFloorplanTiled,
   summarizeAreaProduction,
   summarizeBuildingInventory,
   type FloorplanLayer,
+  type FloorplanLayoutSummary,
   type FloorplanScene,
   type FloorplanTheme,
   type RenderOptions,
 } from '../../packages/blueprint-charts/src'
-import {formatFlowRate} from '../../packages/blueprint-charts/src/production'
-import {exportFactoryReportPNG} from '../../pages/services/dysonSphere/factory'
+import {formatFlowRate, itemNameOf} from '../../packages/blueprint-charts/src/production'
+import {
+  abortFactoryReportStitch,
+  appendFactoryReportTile,
+  beginFactoryReportStitch,
+  exportFactoryReportPNG,
+  finishFactoryReportStitch,
+  hasDesktopReportStitchBridge,
+} from '../../pages/services/dysonSphere/factory'
 import {useThemeMode} from '../useThemeMode'
 
 // =============== 蓝图工程报告预设与常量 ===============
@@ -34,10 +45,17 @@ export interface ReportPresetOption {
 }
 
 export interface ReportWidthPreset {
-  readonly key: 'standard' | 'hd' | 'uhd'
+  readonly key: 'standard' | 'hd' | 'uhd' | 'native'
   readonly label: string
-  readonly width: number
+  readonly width?: number
+  readonly badge: string
+  readonly nativeScale?: boolean
   readonly hint: string
+}
+
+export interface ReportExportProgress {
+  readonly done: number
+  readonly total: number
 }
 
 export interface ReportHighlightOption {
@@ -52,14 +70,24 @@ export interface ReportPreview {
   readonly canvas: HTMLCanvasElement
   readonly scene: FloorplanScene
   readonly title: string
+  /** 预览画布实际像素尺寸（用于舞台缩放定位）。 */
   readonly width: number
   readonly height: number
+  /** 最终导出无损 PNG 真实像素尺寸（原画模式下可能大于预览画布）。 */
+  readonly exportWidth: number
+  readonly exportHeight: number
+  readonly nativeScale: boolean
+  readonly previewDownscaled: boolean
+  readonly tileCount: number
   readonly theme: FloorplanTheme
 }
 
 export interface ReportTelemetry {
   readonly canvasWidth: number
   readonly canvasHeight: number
+  readonly nativeScale: boolean
+  readonly tileCount: number
+  readonly previewDownscaled: boolean
   readonly entities: number
   readonly machines: number
   readonly stations: number
@@ -73,9 +101,10 @@ export interface ReportTelemetry {
 }
 
 export const REPORT_WIDTH_PRESETS: readonly ReportWidthPreset[] = [
-  {key: 'standard', label: '标准', width: 1600, hint: '1600 px · 适合即时查阅与群聊分享'},
-  {key: 'hd', label: '高清', width: 2400, hint: '2400 px · 适合社区发帖与密集排线'},
-  {key: 'uhd', label: '超清', width: 3600, hint: '3600 px · 适合巨型全厂蓝图归档'},
+  {key: 'standard', label: '标准', width: 1600, badge: '1600', hint: '1600 px · 适合即时查阅与群聊分享'},
+  {key: 'hd', label: '高清', width: 2400, badge: '2400', hint: '2400 px · 适合社区发帖与密集排线'},
+  {key: 'uhd', label: '超清', width: 3600, badge: '3600', hint: '3600 px · 适合大型产线蓝图归档'},
+  {key: 'native', label: '原画材质', badge: `${NATIVE_SPRITE_PIXELS_PER_GRID}px/格`, nativeScale: true, hint: `原生 ${NATIVE_SPRITE_PIXELS_PER_GRID}px/格贴图不压缩，导出时强制分块无损拼接完整大图`},
 ]
 
 export const REPORT_LAYER_ITEMS: readonly ReportLayerMeta[] = [
@@ -160,6 +189,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     title: string
     width: string
     height: string
+    nativeScale: boolean
     occupancy: FloorplanScene['occupancy']
     highlight: ReportHighlightValue
     area: string
@@ -169,6 +199,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     title: '',
     width: '1600',
     height: '',
+    nativeScale: false,
     occupancy: 'production',
     highlight: 'auto',
     area: '',
@@ -182,9 +213,11 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
   const analyzing = ref(false)
   const painting = ref(false)
   const exporting = ref(false)
+  const exportProgress = ref<ReportExportProgress | null>(null)
   const copying = ref(false)
   const copied = ref(false)
   let copiedTimer: number | undefined
+  let exportAbort: AbortController | undefined
 
   const analysisError = ref('')
   const paintError = ref('')
@@ -211,6 +244,11 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     painting.value = false
   }
 
+  const stopExport = (): void => {
+    exportAbort?.abort()
+    exportAbort = undefined
+  }
+
   // 首次打开或用户尚未手动指定图表主题时，自动跟随应用当前日夜模式。
   watch(options.visible, open => {
     if (open && !userPickedTheme.value) {
@@ -219,6 +257,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     if (!open) {
       stopAnalyze()
       stopRender()
+      stopExport()
       copied.value = false
       window.clearTimeout(copiedTimer)
     }
@@ -237,6 +276,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
       autoProductName.value = null
       if (typeof settings.highlight === 'number') settings.highlight = 'auto'
       if (!next.trim()) {
+        settings.title = ''
         scene.value = null
         preview.value = null
         lastAnalyzedKey = ''
@@ -262,7 +302,8 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
   const applyPreset = (key: Exclude<ReportPresetKey, 'custom'>): void => {
     const target = REPORT_PRESETS.find(item => item.key === key)
     if (!target) return
-    Object.assign(layers, target.layers)
+    const keepRecipeIcons = layers.recipeIcons
+    Object.assign(layers, target.layers, {recipeIcons: keepRecipeIcons})
   }
 
   const toggleLayer = (key: FloorplanLayer): void => {
@@ -270,18 +311,25 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
   }
 
   const activeWidthPreset = computed<ReportWidthPreset['key'] | 'custom'>(() => {
+    if (settings.nativeScale) return 'native'
     if (settings.height.trim()) return 'custom'
     const numeric = Number(settings.width.trim())
-    return REPORT_WIDTH_PRESETS.find(item => item.width === numeric)?.key ?? 'custom'
+    return REPORT_WIDTH_PRESETS.find(item => !item.nativeScale && item.width === numeric)?.key ?? 'custom'
   })
 
-  const applyWidthPreset = (width: number): void => {
-    settings.width = String(width)
+  const applyWidthPreset = (preset: ReportWidthPreset): void => {
+    if (preset.nativeScale) {
+      settings.nativeScale = true
+      return
+    }
+    settings.nativeScale = false
+    settings.width = String(preset.width ?? 1600)
     settings.height = ''
   }
 
   // =============== 尺寸输入校验 ===============
   const dimensionError = computed(() => {
+    if (settings.nativeScale) return ''
     const rawW = settings.width.trim()
     const rawH = settings.height.trim()
     const parsedW = rawW ? Number(rawW) : 1600
@@ -359,11 +407,23 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     title: effectiveTitle.value,
     theme: settings.theme,
     buildingList: settings.buildingList,
-    width: settings.width.trim() ? Number(settings.width.trim()) : 1600,
-    height: settings.height.trim() ? Number(settings.height.trim()) : undefined,
+    nativeScale: settings.nativeScale,
+    width: settings.nativeScale ? undefined : (settings.width.trim() ? Number(settings.width.trim()) : 1600),
+    height: settings.nativeScale ? undefined : (settings.height.trim() ? Number(settings.height.trim()) : undefined),
     areaIndex: settings.area === '' ? undefined : Number(settings.area),
     layers: {...layers},
   }))
+
+  // 实时预估最终导出画布像素尺寸与分块数（原画模式下无需等待全量渲染即可准确回显）。
+  const layoutSummary = computed<FloorplanLayoutSummary | null>(() => {
+    const currentScene = scene.value
+    if (!currentScene || dimensionError.value) return null
+    try {
+      return planFloorplanLayout(currentScene, renderOptions.value)
+    } catch {
+      return null
+    }
+  })
 
   const runRender = (force = false): void => {
     const currentScene = scene.value
@@ -385,6 +445,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
 
     renderTimer = window.setTimeout(async () => {
       try {
+        const planned = planFloorplanLayout(currentScene, opts)
         const canvas = await renderFloorplan(currentScene, opts)
         if (token !== renderToken) return
         lastRenderedKey = renderKey
@@ -394,6 +455,11 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
           title: opts.title ?? currentScene.title,
           width: canvas.width,
           height: canvas.height,
+          exportWidth: planned.width,
+          exportHeight: planned.height,
+          nativeScale: planned.nativeScale,
+          previewDownscaled: canvas.width !== planned.width || canvas.height !== planned.height,
+          tileCount: planned.tileCount,
           theme: opts.theme ?? 'light',
         }
       } catch (err) {
@@ -461,7 +527,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     }
     const intermediates = [...grossOutputs.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])
     for (const [id, rate] of intermediates) {
-      addItem(id, `物品 ${id}`, rate)
+      addItem(id, itemNameOf(id) ?? `物品 ${id}`, rate)
     }
     return list
   })
@@ -502,8 +568,11 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
       ? current.scene.stats.stations
       : selectedAreas.reduce((sum, area) => sum + area.buildings.filter(b => b.stationNumber !== undefined).length, 0)
     return {
-      canvasWidth: current.width,
-      canvasHeight: current.height,
+      canvasWidth: current.exportWidth,
+      canvasHeight: current.exportHeight,
+      nativeScale: current.nativeScale,
+      tileCount: current.tileCount,
+      previewDownscaled: current.previewDownscaled,
       entities: entityCount,
       machines: machineCount,
       stations: stationCount,
@@ -529,6 +598,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     settings.title = ''
     settings.width = '1600'
     settings.height = ''
+    settings.nativeScale = false
     settings.occupancy = 'production'
     settings.highlight = 'auto'
     settings.area = ''
@@ -542,21 +612,99 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     else runRender(true)
   }
 
+  // 在浏览器侧将所有原画分块拼接到单张离屏 Canvas（用于剪贴板复制或非桌面端回退下载）。
+  const stitchTilesInBrowser = async (
+    currentScene: FloorplanScene,
+    opts: RenderOptions,
+    planned: FloorplanLayoutSummary,
+    signal?: AbortSignal,
+    onProgress?: (p: ReportExportProgress) => void,
+  ): Promise<Blob> => {
+    const maxBrowserEdge = 16384
+    const maxBrowserPixels = 64 * 1024 * 1024
+    if (planned.width > maxBrowserEdge || planned.height > maxBrowserEdge || planned.width * planned.height > maxBrowserPixels) {
+      throw new Error(`原画尺寸（${planned.width} × ${planned.height} px）超出浏览器单画布上限，请在桌面端点击「导出 PNG」使用后端强制分块拼接`)
+    }
+    const merged = document.createElement('canvas')
+    merged.width = planned.width
+    merged.height = planned.height
+    const mctx = merged.getContext('2d')
+    if (!mctx) throw new Error('当前环境无法创建拼接画布')
+    await renderFloorplanTiled(currentScene, {
+      ...opts,
+      signal,
+      onTile: async chunk => {
+        const bitmap = await createImageBitmap(chunk.blob)
+        try {
+          mctx.drawImage(bitmap, chunk.x, chunk.y)
+        } finally {
+          bitmap.close()
+        }
+        onProgress?.({done: chunk.index, total: chunk.total})
+      },
+    })
+    return canvasToPngBlob(merged)
+  }
+
   const exportPng = async (): Promise<boolean> => {
     const current = preview.value
     if (!current || !canExport.value || exporting.value) return false
     exporting.value = true
+    exportProgress.value = null
     actionError.value = ''
+    const controller = new AbortController()
+    exportAbort = controller
+    let activeSessionId = ''
     try {
+      const opts = renderOptions.value
+      // 原画材质模式强制走分块无损拼接管线（桌面端走 Go 行带流式直写磁盘，不压缩且不受浏览器单画布限制）。
+      if (settings.nativeScale) {
+        const planned = planFloorplanLayout(current.scene, opts)
+        if (hasDesktopReportStitchBridge()) {
+          const session = await beginFactoryReportStitch(current.title, planned.width, planned.height)
+          if (!session.sessionId) return false
+          activeSessionId = session.sessionId
+          const totalTiles = Math.ceil(planned.width / session.tileWidth) * Math.ceil(planned.height / session.bandHeight)
+          exportProgress.value = {done: 0, total: totalTiles}
+          await renderFloorplanTiled(current.scene, {
+            ...opts,
+            tileWidth: session.tileWidth,
+            bandHeight: session.bandHeight,
+            signal: controller.signal,
+            onTile: async chunk => {
+              await appendFactoryReportTile(activeSessionId, chunk.x, chunk.y, chunk.blob)
+              exportProgress.value = {done: chunk.index, total: chunk.total}
+            },
+          })
+          const savedPath = await finishFactoryReportStitch(activeSessionId)
+          activeSessionId = ''
+          message.success(`原画材质工程报告已拼接导出（${planned.width} × ${planned.height} px）：${extractFileName(savedPath)}`)
+          return true
+        }
+        exportProgress.value = {done: 0, total: planned.tileCount}
+        const blob = await stitchTilesInBrowser(current.scene, opts, planned, controller.signal, p => { exportProgress.value = p })
+        const savedPath = await exportFactoryReportPNG(current.title, blob)
+        if (!savedPath) return false
+        message.success(`原画材质工程报告已拼接导出：${extractFileName(savedPath)}`)
+        return true
+      }
+
       const blob = await canvasToPngBlob(current.canvas)
       const savedPath = await exportFactoryReportPNG(current.title, blob)
       if (!savedPath) return false
       message.success(`工程报告已导出：${extractFileName(savedPath)}`)
       return true
     } catch (err) {
-      actionError.value = errorMessageOf(err)
+      if (activeSessionId) {
+        await abortFactoryReportStitch(activeSessionId)
+      }
+      if (!controller.signal.aborted) {
+        actionError.value = errorMessageOf(err)
+      }
       return false
     } finally {
+      if (exportAbort === controller) exportAbort = undefined
+      exportProgress.value = null
       exporting.value = false
     }
   }
@@ -570,12 +718,24 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
       if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
         throw new Error('当前运行环境不支持直接复制图片，请点击「导出 PNG」保存文件')
       }
-      const blob = await canvasToPngBlob(current.canvas)
+      let blob: Blob
+      if (settings.nativeScale) {
+        const opts = renderOptions.value
+        const planned = planFloorplanLayout(current.scene, opts)
+        if (planned.width > MAX_CANVAS_EDGE || planned.height > MAX_CANVAS_EDGE || planned.width * planned.height > MAX_CANVAS_PIXELS) {
+          throw new Error(`原画尺寸过大（${planned.width} × ${planned.height} px），超出剪贴板位图上限，请点击「导出 PNG」使用强制分块拼接保存`)
+        }
+        blob = current.previewDownscaled
+          ? await stitchTilesInBrowser(current.scene, opts, planned)
+          : await canvasToPngBlob(current.canvas)
+      } else {
+        blob = await canvasToPngBlob(current.canvas)
+      }
       await navigator.clipboard.write([new ClipboardItem({'image/png': blob})])
       copied.value = true
       window.clearTimeout(copiedTimer)
       copiedTimer = window.setTimeout(() => { copied.value = false }, 2200)
-      message.success('工程报告图片已复制到剪贴板')
+      message.success(settings.nativeScale ? '原画材质工程报告已复制到剪贴板' : '工程报告图片已复制到剪贴板')
       return true
     } catch (err) {
       actionError.value = errorMessageOf(err)
@@ -588,6 +748,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
   onScopeDispose(() => {
     stopAnalyze()
     stopRender()
+    stopExport()
     window.clearTimeout(copiedTimer)
   })
 
@@ -596,6 +757,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     layers,
     scene,
     preview,
+    layoutSummary,
     telemetry,
     activePreset,
     activeWidthPreset,
@@ -606,6 +768,7 @@ export const useBlueprintReport = (options: UseBlueprintReportOptions) => {
     painting,
     busy,
     exporting,
+    exportProgress,
     copying,
     copied,
     dimensionError,

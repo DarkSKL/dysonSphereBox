@@ -104,7 +104,7 @@ func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r qua
 			continue
 		}
 		seen[limit] = true
-		candidate, err := b.buildDenseStreetRows(ctx, p, r, counts, limit, attachments)
+		candidate, err := b.memoDenseStreet(ctx, p, r, counts, limit, attachments)
 		if err != nil {
 			lastError = err
 			continue
@@ -219,6 +219,15 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 	}
 	// 偶数组先完整填列，奇数组随后交替旋转补齐另一排；容量组身份与台数不变。
 	sort.SliceStable(order, func(i, j int) bool { return counts[order[i]]%2 < counts[order[j]]%2 })
+	if b.policy.mode == 1 && (p.MachineType == 1 || p.MachineType == 2) && probe.usesCapacityPairedTracks(p, r) {
+		pairedPitch, err := capacityPairedTrackPitch(p.MachineType, work.setting.extraSpace(p.MachineType))
+		if err != nil {
+			return nil, err
+		}
+		if !denseStreetParityFits(counts, order, perStreet, pitch, pairedPitch, probeLine.machines[0].a.x, probeLine.machines[1].a.x) {
+			return nil, denseStreetParityError()
+		}
+	}
 	rowCounts := [2]int{}
 	extraX := 0.
 	baseY := 0.
@@ -303,7 +312,7 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 			if math.IsInf(moveX, 1) {
 				moveX = shiftX
 			} else if math.Abs(moveX-shiftX) > 1e-5 {
-				return nil, &blueprint.Error{Code: "GEN_E_DENSITY_STREET_PARITY", Message: "容量组的奇偶布局无法按同一周期接续两排"}
+				return nil, denseStreetParityError()
 			}
 		}
 		shift(l.all, moveX, baseY, 0)
@@ -312,6 +321,8 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 		var accepted bool
 		var lastError error
 		seam := denseStreetSeam{group: group, rotated: rotated, street: number / perStreet, baseY: baseY}
+		// 每次接缝试探只平移本段的带节点；固定段的世界位置和桶可直接复用。
+		fixedNodes := newDenseStreetNodeIndex(work.all, l.all)
 		// 先保留已验收的小接缝；短容量组无解时，再搜索一个机器周期，仍保留全部采样节点与真实臂姿态。
 		for pass := 0; pass < 2 && !accepted; pass++ {
 			steps := 20
@@ -335,7 +346,7 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 					}
 					shiftDenseStreetBelts(l, phase-currentPhase)
 					currentPhase = phase
-					lastError = denseStreetNodeSeparation(work.all, l.all)
+					lastError = fixedNodes.checkSeparation(l.all)
 					if lastError != nil {
 						continue
 					}
@@ -575,6 +586,12 @@ func (b *builder) validateDenseStreetCore(ctx context.Context, accessoryStage ..
 	if err != nil {
 		return err
 	}
+	// 货物重绑完成后，所有本地规则读取同一次平面投影。
+	restore, err := encoding.beginPositionSnapshot(records)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	if err = encoding.validateBeltDistancesContext(ctx, records); err != nil {
 		return err
 	}
@@ -613,48 +630,4 @@ func denseStreetMachineYBounds(all []*placed) (float64, float64, error) {
 		return 0, 0, &blueprint.Error{Code: "GEN_E_DENSITY_STREET_SCOPE", Message: "街道缺少真实生产机器"}
 	}
 	return low, high, nil
-}
-
-// denseStreetNodeSeparation 职责：核对不同容量段的同高节点至少保留0.35米独立相位；使用：允许带段重叠但不能合并节点；边界：异高节点仍须通过实际球面去重/碰撞规则，不把0.25米原始分层扩大成禁止区。
-func denseStreetNodeSeparation(all, current []*placed) error {
-	members := map[*placed]bool{}
-	for _, entity := range current {
-		members[entity] = true
-	}
-	world := func(p *placed) vector {
-		return vector{p.a.x * planarGridLength, p.a.y * planarGridLength, p.a.z * 1.3333333}
-	}
-	cell := func(p vector) [3]int {
-		return [3]int{int(math.Floor(p.x / .35)), int(math.Floor(p.y / .35)), int(math.Floor(p.z / .35))}
-	}
-	cells := map[[3]int][]vector{}
-	for _, entity := range all {
-		if surfaceIsBelt(entity.record.ItemID) && !members[entity] {
-			p := world(entity)
-			key := cell(p)
-			cells[key] = append(cells[key], p)
-		}
-	}
-	for _, entity := range current {
-		if !surfaceIsBelt(entity.record.ItemID) {
-			continue
-		}
-		point := world(entity)
-		key := cell(point)
-		for x := -1; x <= 1; x++ {
-			for y := -1; y <= 1; y++ {
-				for z := -1; z <= 1; z++ {
-					for _, other := range cells[[3]int{key[0] + x, key[1] + y, key[2] + z}] {
-						if math.Abs(point.z-other.z) > 1e-6 {
-							continue
-						}
-						if math.Pow(point.x-other.x, 2)+math.Pow(point.y-other.y, 2)+math.Pow(point.z-other.z, 2) < .35*.35-1e-9 {
-							return &blueprint.Error{Code: "GEN_E_DENSITY_STREET_PHASE", Message: "相邻容量段的节点相位小于0.35米，不能合并独立带"}
-						}
-					}
-				}
-			}
-		}
-	}
-	return nil
 }

@@ -39,7 +39,13 @@ func (b *builder) bufferStationExportCanMerge(req Request) bool {
 
 // stationSingleOutputRow 职责：证明单台独立生产者不需要出货分流或输入分流器；使用：移除无缓存时的产物与双侧过滤修饰；边界：内部边、未知节点和多出口一律保留，不从目标数量推断拓扑。
 func (b *builder) stationSingleOutputRow(req Request) bool {
-	if b.flowGraph == nil || len(req.productions) != 1 || req.productions[0].MachineCount != 1 {
+	return len(req.productions) == 1 && req.productions[0].MachineCount == 1 && b.stationSingleOutputEdge()
+}
+
+// stationSingleOutputEdge 职责：证明唯一生产者只有一个规范对外产物流；
+// 使用：检查出货修饰的必要条件；边界：多生产者、未知边和内部流均保留原探索。
+func (b *builder) stationSingleOutputEdge() bool {
+	if b.flowGraph == nil {
 		return false
 	}
 	production := ""
@@ -69,6 +75,26 @@ func (b *builder) stationSingleOutputRow(req Request) bool {
 		}
 	}
 	return outputs == 1
+}
+
+// stripInactiveStreetOutputModifiers 职责：消除不可能改变多去向过滤的塔街道修饰；使用：按实际有效规格去重之前；
+// 边界：只处理独立的无喷剂单产物工厂。塔分段按同一带容量分配及验证，每行对唯一边至多生成一份；共享塔口仍可跨行合并。
+func stripInactiveStreetOutputModifiers(spec *StationCandidateSpec) int {
+	if !spec.Street || spec.Kind != "blackbox" ||
+		spec.Quadrants || spec.WidebandRails || spec.CasimirTracks || spec.HubModules ||
+		spec.NativeOutputRatios || spec.ProductionPacking.ProcessCells || spec.SprayStreets {
+		return 0
+	}
+	inactive := 0
+	if spec.ProducerSplits {
+		spec.ProducerSplits, spec.SplitterModel = false, 0
+		inactive++
+	}
+	if spec.PairedOutputs {
+		spec.PairedOutputs = false
+		inactive++
+	}
+	return inactive
 }
 
 // normalizeStationPlans 职责：移除已证明不可用的修饰后保留具名计划顺序；使用：塔候选装配之前；边界：共享出口无合流原本返回错误，此处只去掉该修饰，保留压缩等其余能力并重新完整验证。

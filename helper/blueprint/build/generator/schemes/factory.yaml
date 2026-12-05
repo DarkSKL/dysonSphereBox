@@ -4,6 +4,8 @@ schemaVersion: 1
 id: factory
 # 单任务启动时读取；截止时间同时约束子步骤。
 parameters:
+  # 短带精修在完成一波实体与区域验收后，同时达到两个相对节省目标即可交付当前胜者。
+  packingGoals: {areaReductionPercent: 10, beltReductionPercent: 30}
   # 布局搜索策略在任务开始时冻结，旧方案可只覆盖其中几项。
   layoutSearch:
     # 大厂布局门槛（正整数）。机器数达到此值时采用大厂候选排序和窗口策略。
@@ -32,7 +34,7 @@ parameters:
     # 自动并发切换阈值（机器台数，正整数）。计划达到此数时使用下一项。
     largePlanMachines: 256
     # 大厂自动模式的计算槽数（1～10）。调大可同时试算更多候选，也会增加内存占用。手动并发和预览协议仍有各自的限制。
-    largePlanParallel: 1
+    largePlanParallel: 4
     # 首档机器数以内的任务总时限（1～86400 秒）。
     baseSeconds: 240
     # 每档包含的机器台数（正整数）。按当前设置，2048 台用基础时限，2049 台首次追加预算。
@@ -110,11 +112,70 @@ flow:
           - id: improve-production-packing
             call: improve-production-packing
       otherwise: []
+  - id: prepare-short-belts
+    tool: production-packing.prepare@1
+    with: {shortBelts: true}
+  - id: short-belt-candidates
+    call: compare-short-belts
+  - id: prepare-supply-windows
+    tool: production-packing.prepare@1
+    with: {tightenSupply: true, fitStations: true}
+  - id: tighten-supply-windows
+    switch:
+      value: {$state: production-packing.available}
+      cases:
+        "true":
+          - id: compare
+            call: compare-short-belts
+      otherwise: []
   - id: encode-winner
     tool: blueprint.encode@1
   - id: compose-result
     call: result/compose
 subflows:
+  compare-short-belts:
+    flow:
+      - id: measured-candidates
+        candidates:
+          # 从已通过区域验收的成品派生。候选必须同时满足成品的占地和三维带长上界。
+          items: {$state: production-packing.short-belts}
+          comparator: short-belts
+          stopWhen: packing-targets
+          includeCurrent: true
+          parallel: 2
+          timeoutMs: 30000
+          reserveMs: 1500
+          inputs:
+            specification: {type: object, required: true}
+            maximumEnvelopeArea: {type: number, required: true}
+            maximumBeltLengthMeters: {type: number, required: true}
+            maximumFacilities: {type: integer, required: true}
+          flow:
+            - id: assemble
+              call: assemble-packing
+              with: {specification: {$input: specification}, maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
+            - id: check-cost
+              tool: production-packing.check-cost@1
+              with: {maximumEnvelopeArea: {$input: maximumEnvelopeArea}, maximumBeltLengthMeters: {$input: maximumBeltLengthMeters}, maximumFacilities: {$input: maximumFacilities}}
+            - id: validate
+              call: rules/validate
+            - id: check-shape
+              tool: factory.check-candidate-shape@1
+            - id: select-final
+              tool: factory.select@1
+            - id: validate-selected-regions
+              call: common/selected-regions
+  assemble-packing:
+    inputs:
+      specification: {type: object, required: true}
+      maximumEnvelopeArea: {type: number, required: true}
+    flow:
+      - id: solve
+        tool: production-packing.assemble@1
+        with: {specification: {$input: specification}, maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
+      - id: finalize
+        call: geometry/finalize
+        with: {maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
   improve-production-packing:
     flow:
       - id: complete-packing-candidates
@@ -130,11 +191,12 @@ subflows:
             specification: {type: object, required: true}
             maximumEnvelopeArea: {type: number, required: true}
           flow:
-            - id: solve
-              tool: production-packing.assemble@1
-              with: {specification: {$input: specification}}
-            - id: finalize
-              call: geometry/finalize
+            - id: assemble
+              call: assemble-packing
+              with: {specification: {$input: specification}, maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
+            - id: check-cost
+              tool: production-packing.check-cost@1
+              with: {maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
             - id: validate
               call: rules/validate
             - id: check-shape

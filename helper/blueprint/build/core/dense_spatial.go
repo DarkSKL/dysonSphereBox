@@ -311,6 +311,8 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		// 经向只给搜索预算，实际候选仍按真实包络和线路评分；不能让纬向预算同时封死合法长矩形。
 		widthLimit = math.Max(widthLimit, math.Max(maximumWidth, math.Ceil(area/math.Max(1, heightLimit)*1.25)))
 	}
+	options := productionPackingOptions(ctx)
+	netOrder := options.GroupConnectedUnits
 	ordered := append([]denseSpatialUnit(nil), units...)
 	var production *productionPlacement
 	if compactProductionLayout(ctx) {
@@ -329,7 +331,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 	}
 	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense && !compactProcessActive(ctx) || b.policy.nodePacking, cells: map[[3]int][]int{}}
 	// 生产主体作为坐标起点。后续真实接头可从西侧接入，整体落定后再恢复非负平面坐标。
-	west := 0.
+	west, south := 0., 0.
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}
 	scorePacking := b.policy.shape.packingCost
@@ -351,7 +353,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		bestArea, bestWire, bestAspect := math.Inf(1), math.Inf(1), math.Inf(1)
 		bestScore := math.Inf(1)
 		bestX, bestY, bestTurns := 0., 0., -1
-		bestWest := west
+		bestWest, bestSouth := west, south
 		bestHigh := vector{}
 		var bestContour packingContour
 		for turns := 0; turns < 4; turns++ {
@@ -376,9 +378,14 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 				continue
 			}
 			maxX, maxY := int(math.Ceil(packing.high.x)+1), max(0, int(math.Max(heightLimit, height)-height))
-			minX := 0
+			minX, minY := 0, 0
 			if production != nil {
 				minX = int(math.Floor(west - width))
+			}
+			if netOrder {
+				// 从生产网络的中心向四侧铺开。只枚举合并后仍处于同一纬向预算内的原点。
+				minY = int(math.Ceil(max(south-height, packing.high.y-heightLimit)))
+				maxY = int(math.Floor(min(packing.high.y+1, south+heightLimit-height)))
 			}
 			maxWidth := math.Max(widthLimit, math.Max(packing.high.x-west, width))
 			if stationClearance > 0 {
@@ -386,17 +393,23 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 				maxWidth = math.Max(maxWidth, float64(maxX)+width-west)
 			}
 			if !packing.ready {
-				minX, maxX, maxY = 0, 0, 0
+				minX, maxX, minY, maxY = 0, 0, 0, 0
+			}
+			if minY > maxY {
+				rotatePlacedQuarter(unit.entities, 1)
+				continue
 			}
 			attempts := 0
 			budget := b.policy.search.PackingAttempts
 			totalColumns := maxX - minX + 1
 			columns := totalColumns
-			if columns > budget/(maxY+1) {
+			rows := maxY - minY + 1
+			forbidden := packing.forbiddenPackingOrigins(ctx, contour, low, minX, maxX, minY, maxY)
+			if columns > budget/rows {
 				// 大厂仍保留同一搜索预算，但覆盖完整纬向范围；不能把预算全部耗在前几行。
-				columns = max(2, budget/(maxY+1))
+				columns = max(2, budget/rows)
 			}
-			for y := 0; y <= maxY && attempts < budget; y++ {
+			for y := minY; y <= maxY && attempts < budget; y++ {
 				for column := 0; column < columns && attempts < budget; column++ {
 					x := minX + column
 					if columns < totalColumns {
@@ -407,6 +420,9 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 						rotatePlacedQuarter(unit.entities, 4-turns)
 						return false, err
 					}
+					if forbidden.blocks(x, y) {
+						continue
+					}
 					dx, dy := float64(x)-math.Floor(low.x), float64(y)-math.Floor(low.y)
 					xHigh, yHigh := math.Max(packing.high.x, float64(x)+width), math.Max(packing.high.y, float64(y)+height)
 					xLow := math.Min(west, float64(x))
@@ -414,9 +430,11 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					if layoutWidth > maxWidth {
 						continue
 					}
-					area := layoutWidth * yHigh
+					yLow := min(south, float64(y))
+					layoutHeight := yHigh - yLow
+					area := layoutWidth * layoutHeight
 					wire := denseSpatialWireCost(wires, dx, dy)
-					aspect := math.Max(layoutWidth, yHigh) / math.Max(1, math.Min(layoutWidth, yHigh))
+					aspect := math.Max(layoutWidth, layoutHeight) / math.Max(1, math.Min(layoutWidth, layoutHeight))
 					weightedWire := 0.
 					if b.denseSpatialOrder >= 2 {
 						weightedWire = wire
@@ -434,7 +452,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					bestArea, bestWire, bestAspect = area, wire, aspect
 					bestScore = score
 					bestX, bestY, bestTurns = dx, dy, turns
-					bestWest = xLow
+					bestWest, bestSouth = xLow, yLow
 					bestHigh, bestContour = vector{xHigh, yHigh, 0}, contour
 				}
 			}
@@ -459,7 +477,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 						return false, err
 					}
 					dx, dy := baseX+float64(ix)/4, baseY+float64(iy)/4
-					if low.y+dy < 0 || (production == nil && low.x+dx < 0) {
+					if !netOrder && low.y+dy < 0 || (production == nil && low.x+dx < 0) {
 						continue
 					}
 					xHigh, yHigh := math.Max(packing.high.x, math.Ceil(high.x)+dx+1), math.Max(packing.high.y, math.Ceil(high.y)+dy+1)
@@ -468,11 +486,16 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 						xLow = math.Min(west, math.Floor(low.x)+dx)
 					}
 					layoutWidth := xHigh - xLow
-					if yHigh > math.Max(heightLimit, packing.high.y) || layoutWidth > math.Max(widthLimit, packing.high.x-west) {
+					yLow := south
+					if netOrder {
+						yLow = min(south, math.Floor(low.y)+dy)
+					}
+					layoutHeight := yHigh - yLow
+					if layoutHeight > math.Max(heightLimit, packing.high.y-south) || layoutWidth > math.Max(widthLimit, packing.high.x-west) {
 						continue
 					}
-					area := layoutWidth * yHigh
-					aspect := math.Max(layoutWidth, yHigh) / math.Max(1, math.Min(layoutWidth, yHigh))
+					area := layoutWidth * layoutHeight
+					aspect := math.Max(layoutWidth, layoutHeight) / math.Max(1, math.Min(layoutWidth, layoutHeight))
 					wire := denseSpatialWireCost(wires, dx, dy)
 					weightedWire := 0.
 					if b.denseSpatialOrder >= 2 {
@@ -489,7 +512,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 						continue
 					}
 					bestArea, bestWire, bestAspect, bestScore = area, wire, aspect, score
-					bestWest = xLow
+					bestWest, bestSouth = xLow, yLow
 					bestX, bestY, bestHigh = dx, dy, vector{xHigh, yHigh, 0}
 				}
 			}
@@ -511,14 +534,14 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		}
 		packing.register(bestContour, bestX, bestY)
 		packing.high, packing.ready = bestHigh, true
-		west = bestWest
+		west, south = bestWest, bestSouth
 		reportProgress(ctx, "dense-placement", "正在按真实占位交错排布生产设备", number+1, len(ordered))
 	}
-	if production != nil && west < 0 {
-		offset := -math.Floor(west)
+	if production != nil && (west < 0 || south < 0) {
+		dx, dy := -math.Floor(west), -math.Floor(south)
 		for _, entity := range b.all {
 			if placedEntities[entity] {
-				shift([]*placed{entity}, offset, 0, 0)
+				shift([]*placed{entity}, dx, dy, 0)
 			}
 		}
 	}

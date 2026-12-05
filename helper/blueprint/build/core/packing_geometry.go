@@ -12,6 +12,8 @@ import (
 type packingShape struct {
 	// gridPort 职责：把连续位姿下的路由出口柱对齐到真正整数接驳点；使用：密铺微调；边界：不移动实际端口或偷改机器坐标。
 	gridPort bool
+	// denseClass 职责：缓存登记形状分类；使用：密铺空间桶过滤；边界：普通索引不依赖此位。
+	denseClass denseShapeClass
 	// kind 职责：区分静态、分拣器、带、供电间距和端口净空；使用：应用不同碰撞规则；边界：未知类别不被当作安全。
 	kind string
 	// box 职责：保存静态/动态盒或端口预留柱；使用：窄相位；边界：带段使用 span。
@@ -37,18 +39,18 @@ func boxPackingShape(kind string, box placement.Box) packingShape {
 
 // beltPackingShape 职责：用最终带半径保存实际线段；使用：带与带/建筑的跨块避碰；边界：末端可退化成球，不以无连接接触作为合法汇流。
 func beltPackingShape(first, second placement.Vector) packingShape {
-	low,high:=beltPackingBounds(first,second)
+	low, high := beltPackingBounds(first, second)
 	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
 }
 
 // beltPackingBounds 计算真实半径的三轴外框；带索引只需外框和端点，无须复制机器定向盒。
-func beltPackingBounds(first, second placement.Vector) (placement.Vector,placement.Vector) {
+func beltPackingBounds(first, second placement.Vector) (placement.Vector, placement.Vector) {
 	low, high := first, first
 	for i := range low {
 		low[i] = math.Min(first[i], second[i]) - .23
 		high[i] = math.Max(first[i], second[i]) + .23
 	}
-	return low,high
+	return low, high
 }
 
 // shiftPackingShape 职责：产生候选平移后的几何视图；使用：试探位置而不移动真实建筑；边界：只做刚体平移，不改变连接和朝向。

@@ -53,8 +53,17 @@ func (b *builder) referenceLowTrackEligible(p productionLine, r quant.Recipe) bo
 
 // referenceTrack 职责：建立带来源锚点的单物料低层轨道及整数地面外端口；使用：参考密铺；边界：小于0.2格的锚点统一复用节点，引用由调用方重新绑定，不重复创建将被游戏合并的节点。
 func referenceTrackPoints(anchors []float64, y, z, portY, machineLeft, machineRight float64) []vector {
+	return referenceTrackPointsWithEnd(anchors, y, z, portY, machineLeft, machineRight, false)
+}
+
+// referenceTrackPointsWithEnd 职责：在真实取放点后的连续直带结束轨道，或保留参考模板的地面远端。
+// 使用：独占容量组的同侧进出轨；边界：剪短后保留目标后方的两格货物采样段，只有本地带已承担全部机位时调用。
+func referenceTrackPointsWithEnd(anchors []float64, y, z, portY, machineLeft, machineRight float64, finishAtArms bool) []vector {
 	sort.Float64s(anchors)
 	start, end := math.Min(math.Floor(anchors[0])-2, machineLeft-2), math.Max(math.Ceil(anchors[len(anchors)-1])+2, machineRight+2)
+	if finishAtArms {
+		end = math.Ceil(anchors[len(anchors)-1]) + 2
+	}
 	points := []vector{{0, portY, 0}}
 	appendTo := func(target vector) {
 		from := points[len(points)-1]
@@ -78,13 +87,10 @@ func referenceTrackPoints(anchors []float64, y, z, portY, machineLeft, machineRi
 		}
 	}
 	appendTo(vector{end, y, z})
-	appendTo(vector{end + 6, portY, 0})
+	if !finishAtArms {
+		appendTo(vector{end + 6, portY, 0})
+	}
 	return points
-}
-
-// referenceTrack 职责：把局部参考轨道落实为独立实体链；使用：输入与输出；边界：各物料不共享节点。
-func (b *builder) referenceTrack(anchors []float64, y, z, portY, left, right float64) []*placed {
-	return b.byPath(referenceTrackPoints(anchors, y, z, portY, left, right))
 }
 
 // buildReferenceLowLine 职责：参数化来源双排、同侧进出臂和0.125/0.500低层轨道；使用：四模式共同局部单元；边界：保留设备等级和物料需求，按明确行距/相位生成变体，最终重新绑定货物采样。
@@ -105,6 +111,10 @@ func (b *builder) buildReferenceLowLine(p productionLine, r quant.Recipe, count,
 	originX := 8.
 	if tightPorts {
 		originX = 5
+		if _, bulk := stationBulkProcessPlanFrom(b.generationCtx); bulk {
+			// 大宗工序保留两侧不同低层轨的地面接头和取放采样，首台向接头靠近。
+			originX = 3.5
+		}
 	}
 	if p.IncreasePoints > 0 {
 		originX = 12
@@ -114,6 +124,16 @@ func (b *builder) buildReferenceLowLine(p productionLine, r quant.Recipe, count,
 		return nil, err
 	}
 	rowMargin, secondRowX := .04, 0.
+	capacityPair := count > 1 && b.usesCapacityPairedTracks(p, r)
+	if capacityPair {
+		pitch, err = capacityPairedTrackPitch(p.MachineType, b.setting.extraSpace(p.MachineType))
+		if _, bulk := stationBulkProcessPlanFrom(b.generationCtx); bulk {
+			pitch, err = denseLineSpacing(p.MachineType, b.setting.extraSpace(p.MachineType))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	if len(r.Items)+len(r.Results) >= 3 {
 		rowMargin = 1.2
 		if p.MachineType == 2 && len(r.Items) == 2 {
@@ -172,8 +192,8 @@ func (b *builder) buildReferenceLowLine(p productionLine, r quant.Recipe, count,
 	if tightPorts {
 		inputY, outputY = math.Floor(bandY)-1, math.Ceil(bandY)+1
 	}
-	l.inputs = [][]*placed{b.referenceTrack(anchors[0], bandY, .125, inputY, machineLeft, machineRight)}
-	l.outputs = [][]*placed{b.referenceTrack(anchors[1], bandY, .5, outputY, machineLeft, machineRight)}
+	l.inputs = [][]*placed{b.byPath(referenceTrackPointsWithEnd(anchors[0], bandY, .125, inputY, machineLeft, machineRight, capacityPair))}
+	l.outputs = [][]*placed{b.byPath(referenceTrackPointsWithEnd(anchors[1], bandY, .5, outputY, machineLeft, machineRight, capacityPair))}
 	l.output = l.outputs[0]
 	for number := 0; number < count; number++ {
 		if err := b.checkGeneration("参考低双层带密铺单元"); err != nil {

@@ -87,7 +87,7 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
-	centers, err := finalPowerPruneCenters(&poll, records, byIndex, positions)
+	centers, err := finalPowerConsumerCenters(ctx, records, byIndex, positions)
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
@@ -341,84 +341,41 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	return result, nil
 }
 
-// finalPowerPruneCenters 职责：复用最终审计的实体接电位置与底层供电语义；使用：覆盖计数；边界：分拣器首端不取中点，研究站链记忆化避免逐层反复扫描全部建筑。
-func finalPowerPruneCenters(poll *finalPowerPrunePoll, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
-	centers := append([]vector(nil), positions...)
-	base, visiting := make([]int, len(records)), make([]bool, len(records))
-	for i := range base {
-		base[i] = -1
-	}
-	for i, record := range records {
-		if err := poll.check(); err != nil {
-			return nil, err
-		}
-		if record.ItemID != 2901 || record.RecipeID <= 0 {
-			continue
-		}
-		current, path := i, make([]int, 0)
-		for base[current] < 0 {
-			if err := poll.check(); err != nil {
-				return nil, err
-			}
-			if visiting[current] {
-				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
-			}
-			visiting[current] = true
-			path = append(path, current)
-			if records[current].InputObjIdx < 0 {
-				base[current] = current
-				break
-			}
-			j, exists := byIndex[records[current].InputObjIdx]
-			if !exists || records[j].ItemID != record.ItemID || records[j].RecipeID != record.RecipeID {
-				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
-			}
-			current = j
-		}
-		for _, j := range path {
-			base[j], visiting[j] = base[current], false
-		}
-		centers[i] = positions[base[current]]
-	}
-	return centers, nil
-}
-
-// pruneFinalPower 职责：原子应用最终电塔去冗余并重映射块区间；使用：finish 完成锚点重试后、重建 records 前；边界：不移动实体或缩小 Area，不替代重建后的最终审计。
-func (b *builder) pruneFinalPower(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) (int, error) {
+// geometryPowerPrunePlan 职责：在固定实体序列上核对覆盖并规划可删除的塔；使用：几何阶段先对冻结值查询；边界：计划仅含原索引，变更由下一步的私有工作图执行。
+func geometryPowerPrunePlan(ctx context.Context, setting Setting, entities []*placed, encoding *surfaceEncoding, records []blueprint.Building) (finalPowerPrune, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := finalPowerPruneCancelled(ctx); err != nil {
-		return 0, err
+		return finalPowerPrune{}, err
 	}
-	if b.setting.NeedPower != nil && !*b.setting.NeedPower {
-		return 0, nil
+	if setting.NeedPower != nil && !*setting.NeedPower {
+		return finalPowerPrune{}, nil
 	}
-	if len(b.all) != len(records) {
-		return 0, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余的建筑记录与装配器数量不一致"}
+	if len(entities) != len(records) {
+		return finalPowerPrune{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余的建筑记录与装配器数量不一致"}
 	}
 	poll := finalPowerPrunePoll{ctx: ctx}
 	hasPole := false
-	for i, entity := range b.all {
+	for i, entity := range entities {
 		if err := poll.check(); err != nil {
-			return 0, err
+			return finalPowerPrune{}, err
 		}
 		if entity == nil || records[i].Index != int32(i) || records[i].ItemID != entity.record.ItemID {
-			return 0, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余要求与装配器同序的最新记录"}
+			return finalPowerPrune{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余要求与装配器同序的最新记录"}
 		}
 		hasPole = hasPole || records[i].ItemID == 2201
 	}
 	if !hasPole {
 		// 关闭自动供电的蓝图无需进入覆盖裁剪；是否要求覆盖仍由最终请求规则决定。
-		return 0, finalPowerPruneCancelled(ctx)
+		return finalPowerPrune{}, finalPowerPruneCancelled(ctx)
 	}
-	plan, err := planFinalPowerPrune(ctx, encoding, records)
-	if err != nil {
-		return 0, err
-	}
-	if len(plan.RemovedPoleIndices) == 0 {
-		return 0, nil
-	}
+	return planFinalPowerPrune(ctx, encoding, records)
+}
+
+// applyFinalPowerPrune 职责：原子应用已核对序号的删塔计划；使用：有实际删塔时恢复私有图；边界：重映射区间、设备引用和区域权威记录后仍要完成最终规则。
+func (b *builder) applyFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, plan finalPowerPrune) (int, error) {
+	poll := finalPowerPrunePoll{ctx: ctx}
 	removed := make(map[*placed]bool, len(plan.RemovedPoleIndices))
 	for _, index := range plan.RemovedPoleIndices {
 		removed[b.all[int(index)]] = true

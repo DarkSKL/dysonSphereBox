@@ -21,27 +21,28 @@ type denseRouteWorldRecent [256]struct {
 
 // denseRouteWorldCache 职责：绑定完整固定框架与精确输入位模式；使用：重复查询带中心；边界：输出按值保存，框架变化立即失效，索引本身仍由候选独占。
 type denseRouteWorldCache struct {
-	frame  densePolarFrame
-	points map[[3]uint64]placement.Vector
-	recent *denseRouteWorldRecent
+	frame   densePolarFrame
+	points  map[[3]uint64]placement.Vector
+	recent  *denseRouteWorldRecent
 	lattice *denseRouteWorldLattice
+	grid    *denseRouteWorldGrid
 }
 
 // denseRouteWorldLattice 为 A* 反复访问的整数邻格保留 4096 个直接寻址槽。精确键包含整格三轴；
 // 分数、负零和超出紧凑表示范围的坐标继续使用完整 float64 位模式。
 type denseRouteWorldLattice [4096]struct {
-	key uint32
+	key   uint32
 	point placement.Vector
 }
 
-func worldLatticeKey(p vector)(uint32,bool){
-	x,y,z:=int32(p.x),int32(p.y),int32(p.z)
-	if float64(x)!=p.x || float64(y)!=p.y || float64(z)!=p.z ||
-		x < -2048 || x>=2048 || y < -2048 || y>=2048 || z < -32 || z>=32 ||
-		x==0 && math.Signbit(p.x) || y==0 && math.Signbit(p.y) || z==0 && math.Signbit(p.z){
-		return 0,false
+func worldLatticeKey(p vector) (uint32, bool) {
+	x, y, z := int32(p.x), int32(p.y), int32(p.z)
+	if float64(x) != p.x || float64(y) != p.y || float64(z) != p.z ||
+		x < -2048 || x >= 2048 || y < -2048 || y >= 2048 || z < -32 || z >= 32 ||
+		x == 0 && math.Signbit(p.x) || y == 0 && math.Signbit(p.y) || z == 0 && math.Signbit(p.z) {
+		return 0, false
 	}
-	return 1<<30 | uint32(x+2048)<<18 | uint32(y+2048)<<6 | uint32(z+32),true
+	return 1<<30 | uint32(x+2048)<<18 | uint32(y+2048)<<6 | uint32(z+32), true
 }
 
 // cachedWorld 职责：返回与原float32球面转换逐位一致的带中心；使用：仅非nil原生frame的内部入口。
@@ -56,16 +57,31 @@ func (index *denseRoutePortIndex) cachedWorld(p vector) placement.Vector {
 		if cache.recent != nil {
 			clear(cache.recent[:])
 		}
-		if cache.lattice!=nil{clear(cache.lattice[:])}
+		if cache.lattice != nil {
+			clear(cache.lattice[:])
+		}
+		cache.grid = nil
 		cache.frame = *index.polarFrame
 	}
-	if cache.lattice==nil && len(cache.points)>=96{cache.lattice=new(denseRouteWorldLattice)}
-	var gridKey,gridSlot uint32
-	if cache.lattice!=nil {
-		if key,ok:=worldLatticeKey(p);ok {
-			gridKey=key
-			gridSlot=(key*0x9e3779b1)>>20
-			if entry:=&cache.lattice[gridSlot];entry.key==gridKey{return entry.point}
+	if index.strictBelts && index.integerEdges != nil {
+		if cache.grid == nil || cache.grid.slots != index.integerEdges {
+			cache.grid = newDenseRouteWorldGrid(index.integerEdges)
+		}
+		if world, ok := cache.grid.read(index.polarFrame, p); ok {
+			return world
+		}
+	}
+	if cache.lattice == nil && len(cache.points) >= 96 {
+		cache.lattice = new(denseRouteWorldLattice)
+	}
+	var gridKey, gridSlot uint32
+	if cache.lattice != nil {
+		if key, ok := worldLatticeKey(p); ok {
+			gridKey = key
+			gridSlot = (key * 0x9e3779b1) >> 20
+			if entry := &cache.lattice[gridSlot]; entry.key == gridKey {
+				return entry.point
+			}
 		}
 	}
 	key := [3]uint64{math.Float64bits(p.x), math.Float64bits(p.y), math.Float64bits(p.z)}
@@ -92,9 +108,9 @@ func (index *denseRoutePortIndex) cachedWorld(p vector) placement.Vector {
 		entry := &cache.recent[slot]
 		entry.key, entry.world, entry.valid = key, point, true
 	}
-	if gridKey!=0{
-		entry:=&cache.lattice[gridSlot]
-		entry.key,entry.point=gridKey,point
+	if gridKey != 0 {
+		entry := &cache.lattice[gridSlot]
+		entry.key, entry.point = gridKey, point
 	}
 	return point
 }

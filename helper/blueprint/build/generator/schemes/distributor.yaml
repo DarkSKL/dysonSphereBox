@@ -5,6 +5,69 @@ flow:
   - id: entry
     call: search
 subflows:
+  # 保险先完成所有规则和区域验收。原圈仍按原有窗口和时限核实，归约优先交付其成功成品。
+  # 原圈已有同级保险时，状态提供器省略后续邻带全遍历。已授权优先的首项试装仍保留。
+  insured-surface:
+    flow:
+      - id: recovery-and-original
+        candidates:
+          comparator: layout
+          parallel: 1
+          reserveMs: 4500
+          items: {$state: distributor.surface-branches}
+          inputs:
+            recovery: {type: boolean, required: true}
+            compareApproved: {type: boolean, required: true}
+          flow:
+            - id: surface-path
+              switch:
+                value: {$input: recovery}
+                cases:
+                  "true":
+                    - id: recovery
+                      call: recovery-surface
+                  "false":
+                    - id: original
+                      call: common/selected-surface
+                otherwise:
+                  - id: invalid-surface-path
+                    fail: unsupported-surface-alternative
+            - id: validate-regions-before-selection
+              switch:
+                value: {$input: compareApproved}
+                cases:
+                  "true":
+                    - id: check-real-regions
+                      call: common/check-real-regions
+                    - id: validate-regions
+                      tool: distributor.validate-regions@1
+                otherwise: []
+  recovery-surface:
+    flow:
+      - id: bounded-recovery
+        candidates:
+          selection: first
+          parallel: 1
+          timeoutMs: 25000
+          timeoutFailure: GEN_E_SURFACE_CAPACITY
+          items: [{}]
+          flow:
+            - id: strict-specs
+              tool: surface.enumerate@1
+              with: {strategy: strict, expandAdjacent: false, preciseFootprint: false, nativeEdgeFirst: true}
+            - id: strict-windows
+              candidates:
+                selection: first
+                parallel: 1
+                items: {$state: surface.candidates}
+                inputs:
+                  index: {type: integer, required: true}
+                flow:
+                  - id: apply
+                    tool: surface.prepare@1
+                    with: {index: {$input: index}}
+                  - id: layout
+                    call: standard/recovery-layout
   # 调整配送布局组合请编辑 standard.yaml 或 dense.yaml 中的 distributor 策略表。本文件控制这些组的试算和择优。
   search:
     flow:

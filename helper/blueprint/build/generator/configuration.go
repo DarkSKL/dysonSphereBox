@@ -42,6 +42,19 @@ var configurationCache struct {
 	value       *runtime
 }
 
+// embeddedRuntime 职责：为程序随附的静态配置只装载一次；使用：默认生成与诊断；边界：外部方案仍逐请求核对内容指纹，可随时切回内置配置。
+var embeddedRuntime = sync.OnceValues(func() (*runtime, error) {
+	source, err := fs.Sub(schemeFiles, "schemes")
+	if err != nil {
+		return nil, err
+	}
+	files, _, err := readSchemeSources(source)
+	if err != nil {
+		return nil, err
+	}
+	return compileSources(files)
+})
+
 // readSchemeSources 职责：以明确上限读取一个目录的所有方案；使用：任务启动；边界：拒绝软链接和非普通文件，不递归扫描用户目录。
 func readSchemeSources(source fs.FS) ([]schemeSource, string, error) {
 	entries, err := fs.ReadDir(source, ".")
@@ -94,21 +107,18 @@ func readSchemeSources(source fs.FS) ([]schemeSource, string, error) {
 
 // loadRuntime 职责：读取明确配置源并缓存其完整编译快照；使用：每次新生成；边界：外部配置错误直接失败，不静默采用内置方案。
 func loadRuntime() (*runtime, error) {
-	var source fs.FS
 	configured := strings.TrimSpace(os.Getenv("DSBOX_BLUEPRINT_WORKFLOWS"))
 	if configured == "" {
-		source, _ = fs.Sub(schemeFiles, "schemes")
-	} else {
-		if !filepath.IsAbs(configured) {
-			exe, err := os.Executable()
-			if err != nil {
-				return nil, err
-			}
-			configured = filepath.Join(filepath.Dir(exe), configured)
-		}
-		source = os.DirFS(filepath.Clean(configured))
+		return embeddedRuntime()
 	}
-	files, fingerprint, err := readSchemeSources(source)
+	if !filepath.IsAbs(configured) {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		configured = filepath.Join(filepath.Dir(exe), configured)
+	}
+	files, fingerprint, err := readSchemeSources(os.DirFS(filepath.Clean(configured)))
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +177,15 @@ func compileSources(files []schemeSource) (*runtime, error) {
 	if err = search.Validate(); err != nil {
 		return nil, fmt.Errorf("factory.parameters.layoutSearch: %w", err)
 	}
+	goals, err := workflow.BindDocumentParameter(main, "packingGoals", packingGoals{AreaReductionPercent: 10, BeltReductionPercent: 30})
+	if err != nil {
+		return nil, err
+	}
 	plan, err := workflow.Compile(main, registry, workflow.CompileOptions{Initial: []workflow.Artifact{a.request.Ref(), a.packingFallback.Ref()}, Libraries: libraries, Limits: limits})
 	if err != nil {
 		return nil, err
 	}
-	return &runtime{keys: a, plan: plan, registry: registry, execution: execution, search: search}, nil
+	return &runtime{keys: a, plan: plan, registry: registry, execution: execution, search: search, packingGoals: goals}, nil
 }
 
 // ConfigurationSchema 职责：从真实注册工具导出可执行配置Schema；使用：编辑器、CLI和配置回归；边界：不复制一份手写工具参数定义。

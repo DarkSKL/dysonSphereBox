@@ -48,6 +48,9 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 		boundary = exact.Min(boundary, b.directBoundaryLaneLimit)
 	}
 	splitRoles := req.Mode == 1 || b.directBoundaryUnits != nil
+	if usesStationProcessCells(ctx) {
+		return planTransportAllocations(ctx, b.flowGraph, rows, capacity, boundary, splitRoles, false)
+	}
 	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
 		return b.allocateRefineryCells(ctx, rows, plan.regions, capacity, boundary, splitRoles)
 	}
@@ -200,6 +203,9 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 		left, err := quant.FlowEdgeExactRate(edge)
 		if err != nil {
 			return nil, err
+		}
+		if usesStationProcessCells(ctx) && hasFrom && hasTo {
+			allocations, left = allocateProcessCellEdge(allocations, index, rows, from[edge.ItemID], to[edge.ItemID], left, limit)
 		}
 		if matchWhole && hasFrom && hasTo && (len(from[edge.ItemID]) == 0 || rows[from[edge.ItemID][0].row].partitionForItem(edge.ItemID).group == 0) {
 			allocations, left = matchWholeTransportRows(allocations, index, from[edge.ItemID], to[edge.ItemID], left, limit)

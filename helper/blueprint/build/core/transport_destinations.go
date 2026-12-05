@@ -74,14 +74,26 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	if weight > 1 {
 		env.guidedCalls++
 	}
+	integerStart := transportGoalExactGrid(start)
+	denseCost := env.densePorts != nil && !env.densePorts.strictBelts
+	cellOf := beltCell
+	if integerStart {
+		cellOf = integerTransportCell
+	}
 	steps := 0
 	defer func() {
 		env.totalExpanded += steps
 		env.maxExpanded = max(env.maxExpanded, steps)
 		recordPerformanceSearch(ctx, steps, false)
 	}()
+	insideBounds := func(v vector) bool {
+		return v.x >= env.minimum.x && v.x <= env.maximum.x && v.y >= env.minimum.y && v.y <= env.maximum.y && v.z+1e-6 >= env.minimum.z && v.z <= env.routeHeightLimit(v, source, target)
+	}
 	inside := func(v vector) bool {
-		return v.x >= env.minimum.x && v.x <= env.maximum.x && v.y >= env.minimum.y && v.y <= env.maximum.y && v.z+1e-6 >= env.minimum.z && v.z <= env.routeHeightLimit(v, source, target) && !env.reservedByOther(v, source, target)
+		return insideBounds(v) && !env.transportCellReserved(beltCell(v), source, target)
+	}
+	insideApproach := func(v vector) bool {
+		return insideBounds(v) && !env.transportCellReserved(v, source, target)
 	}
 	if ctx.Err() != nil || !inside(start) {
 		return nil, -1, 0
@@ -99,7 +111,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		old, exists := goalSet[candidate.point]
 		if !exists {
 			// 一个合法入边仍可能只通向封闭死路；仅以同一有向规则证明短链无解时才排除目标。
-			if !env.transportGoalHasApproach(ctx, start, candidate.point, source, target, inside, approachProofs) {
+			if !env.transportGoalHasApproach(ctx, start, candidate.point, source, target, insideApproach, approachProofs) {
 				continue
 			}
 			goals = append(goals, candidate.point)
@@ -131,10 +143,15 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	}
 	heuristicGoals := transportHeuristicGoals(goalSuffixes)
 	allowed := func(v vector) bool {
-		if !inside(v) {
+		if !insideBounds(v) {
 			return false
 		}
-		if !env.blocked[beltCell(v)] || v == start {
+		cell := cellOf(v)
+		flags := env.transportCellFlags(cell)
+		if flags&routeCellReserved != 0 && env.transportCellReserved(cell, source, target) {
+			return false
+		}
+		if flags&routeCellBlocked == 0 || v == start {
 			return true
 		}
 		goal, exists := goalAt(v)
@@ -165,10 +182,14 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			horizontal := math.Abs(point.x-goal.x) + math.Abs(point.y-goal.y)
 			vertical := math.Abs(point.z - goal.z)
 			length = min(length, int(math.Ceil(horizontal+vertical))+suffix.length)
+			elevation := vertical * 1.5
+			if denseCost {
+				elevation = min(elevation+denseRouteHeightPenalty*horizontal*min(point.z, goal.z), (point.z+goal.z)*1.5)
+			}
 			if hasPotential && goalHasPotential[i] {
 				horizontal = max(horizontal, math.Abs(potential-goalPotentials[i]))
 			}
-			cost = min(cost, horizontal+env.transportElevationLowerBound(point, goal)+suffix.cost)
+			cost = min(cost, horizontal+elevation+suffix.cost)
 		}
 		return cost, length
 	}
@@ -202,7 +223,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			if cost < bestCost || cost == bestCost && length < bestLength {
 				best, bestGoal, bestCost, bestLength = current, selected, cost, length
 			}
-			if env.blocked[beltCell(current.point)] && current.point != start {
+			if env.blocked[cellOf(current.point)] && current.point != start {
 				continue
 			}
 		}
@@ -215,7 +236,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			}
 			distance, length := 0., current.length+1
 			if old != nil {
-				distance = current.distance + env.transportStepCost(current.point, point)
+				distance = current.distance + env.destinationStepCost(current.point, point, integerStart, denseCost)
 				// 已知不能改善的邻边无需再做静态净空；发现新节点或确实松弛时仍执行全部几何规则。
 				if old.distance < distance || old.distance == distance && old.length <= length {
 					continue
@@ -243,7 +264,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				}
 				continue
 			}
-			distance = current.distance + env.transportStepCost(current.point, point)
+			distance = current.distance + env.destinationStepCost(current.point, point, integerStart, denseCost)
 			remainingCost, remainingLength := heuristic(point)
 			serial++
 			node := arena.add(transportPathNode{point: point, parent: current, distance: distance, score: distance + weight*remainingCost, order: serial, length: length, lengthEstimate: length + remainingLength, heuristicCost: remainingCost, heuristicLength: remainingLength})

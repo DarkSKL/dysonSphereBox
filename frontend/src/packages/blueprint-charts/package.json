@@ -8,8 +8,6 @@
   "types": "./src/index.ts",
   "exports": { ".": "./src/index.ts" },
   "scripts": {
-    "catalog": "node tools/make-catalog.mjs",
-    "playground": "vite --config playground/vite.config.mjs",
-    "build:playground": "vite build --config playground/vite.config.mjs"
+    "catalog": "node tools/make-catalog.mjs"
   }
 }

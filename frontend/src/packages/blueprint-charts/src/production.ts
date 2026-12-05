@@ -28,6 +28,44 @@ export function itemIconCoord(itemId: number): readonly [number, number] | undef
   return coord && coord.length >= 2 ? [coord[0], coord[1]] : undefined
 }
 
+/** 按原版物品编号查询中文名称；未收录返回 undefined。 */
+export function itemNameOf(itemId: number): string | undefined {
+  return names[itemId]
+}
+
+/**
+ * 推导配方在建造设备上展示的全部有效产物物品编号（按主产物优先顺序排列）。
+ * 说明：过滤净产出非正的自回流中间项（如重整精炼消耗并回收精炼油仅留正净产出的精炼油）；多产物联产配方优先排列非氢主产物（如等离子精炼→[精炼油, 氢]、X射线裂解→[高能石墨, 氢]、高效石墨烯→[石墨烯, 氢]、质能储存→[反物质, 氢]）。
+ */
+export function recipeProductIds(recipeId: number, buildingItemId?: number): readonly number[] {
+  if (!(recipeId > 0)) return []
+  const recipe = recipes[recipeId]
+  if (!recipe) return []
+  if (buildingItemId !== undefined && !recipe.factories.includes(buildingItemId)) return []
+  const entries = Object.entries(recipe.outputs)
+    .map(([key, outCount]) => {
+      const id = Number(key)
+      const net = outCount - (recipe.inputs[id] ?? 0)
+      return {id, outCount, net}
+    })
+    .filter(entry => entry.id > 0 && entry.outCount > 0)
+  if (!entries.length) return []
+  const positiveNet = entries.filter(entry => entry.net > 0)
+  const pool = positiveNet.length ? positiveNet : entries
+  pool.sort((a, b) =>
+    Number(a.id === 1120) - Number(b.id === 1120)
+    || b.net - a.net
+    || b.outCount - a.outCount
+    || a.id - b.id,
+  )
+  return pool.map(entry => entry.id)
+}
+
+/** 推导配方主产物物品编号（多产物取首位主产物）。 */
+export function recipePrimaryProductId(recipeId: number, buildingItemId?: number): number | undefined {
+  return recipeProductIds(recipeId, buildingItemId)[0]
+}
+
 function activeRecipeOf(building: BlueprintBuilding): RecipeEntry | undefined {
   const recipe = recipes[building.recipeId]
   return recipe?.factories.includes(building.itemId) && building.parameters?.researchMode !== 2 ? recipe : undefined

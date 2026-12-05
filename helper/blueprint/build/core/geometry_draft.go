@@ -20,7 +20,7 @@ type assemblySnapshotData struct {
 	controls               assemblyControls
 	policy                 *assemblyPolicy
 	request                Request
-	dataset                *quant.Dataset
+	catalog                geometryCatalog
 	context                geometryContext
 	models                 map[int]int16
 	warnings               []string
@@ -36,6 +36,12 @@ type assemblySnapshotData struct {
 	preview                *generationPreview
 	previewEntities        map[*placed]string
 	bytes                  int64
+}
+
+// geometryCatalog 职责：保存装配入口已隔离的配方原型；使用：所有几何阶段共享只读查询；边界：不对外返回数据集引用，各阶段仍计入完整保留量。
+type geometryCatalog struct {
+	dataset *quant.Dataset
+	bytes   int64
 }
 
 // GeometryDraft 职责：封闭保存几何阶段的当前内容与阶段号；使用：独立反射工具交接；边界：不能跳过阶段或修改已发布快照。
@@ -76,7 +82,7 @@ const (
 type geometryWork struct {
 	builder      *builder
 	request      Request
-	dataset      *quant.Dataset
+	catalog      geometryCatalog
 	context      geometryContext
 	surface      *surfaceEncoding
 	records      []blueprint.Building
@@ -104,11 +110,11 @@ func (draft GeometryDraft) EstimatedBytes() int64 {
 }
 
 // freezeAssembly 职责：切断全部装配图别名并只保存值语义；使用：联合装配结束；边界：测量探针不能充当真实装配，闭包和旧ctx不会进入快照。
-func freezeAssembly(ctx context.Context, b *builder, req Request, dataset *quant.Dataset) (AssemblySnapshot, error) {
+func freezeAssembly(ctx context.Context, b *builder, req Request, input *PreparedInput) (AssemblySnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return AssemblySnapshot{}, err
 	}
-	if b == nil || dataset == nil || b.candidateExtentProbe != nil {
+	if b == nil || input == nil || input.dataset == nil || input.datasetBytes <= 0 || b.candidateExtentProbe != nil {
 		return AssemblySnapshot{}, fmt.Errorf("完整装配快照缺少真实状态或仍处于测量探针")
 	}
 	values, err := captureGeometryContext(ctx)
@@ -116,17 +122,20 @@ func freezeAssembly(ctx context.Context, b *builder, req Request, dataset *quant
 		return AssemblySnapshot{}, err
 	}
 	c := newFinalizationCloner()
-	data := captureAssemblyData(b, req, dataset, values, c)
+	// LoadInputDatasetFacts 已切断量化缓存的全部可写别名；候选和各定稿阶段只读同一份原型，不需要再拷贝整个数据集。
+	catalog := geometryCatalog{dataset: input.dataset, bytes: input.datasetBytes}
+	data := captureAssemblyData(b, req, catalog, values, c)
 	// 克隆器已经逐项保守计入当前图的值和容器；事务层另计暂存/提交副本，不能在这里再次翻倍。
 	data.bytes = c.retainedBytes(4096)
 	return AssemblySnapshot{data}, nil
 }
 
 // captureAssemblyData 职责：使用同一克隆器保存所有几何阶段所需关系；使用：装配及中间产物冻结；边界：业务规则仍由各独立步骤执行。
-func captureAssemblyData(b *builder, req Request, dataset *quant.Dataset, values geometryContext, c *finalizationCloner) *assemblySnapshotData {
+func captureAssemblyData(b *builder, req Request, catalog geometryCatalog, values geometryContext, c *finalizationCloner) *assemblySnapshotData {
+	c.bytes += catalog.bytes
 	data := &assemblySnapshotData{
 		evidence: captureFinalizationEvidence(b, c), controls: captureAssemblyControls(b), policy: cloneAssemblyPolicy(b.policy),
-		request: c.buildRequest(req), dataset: copyFinalizationPointer(c, dataset, c.quantDataset), context: values,
+		request: c.buildRequest(req), catalog: catalog, context: values,
 		models: b.models, warnings: copyFinalizationSlice(c, b.warnings, c.copyString),
 		coaterLinks: copyFinalizationMap(c, b.coaterLinks, func(v int) int { return v }, func(values []*placed) []*placed { return clonePlacedSlice(c, values) }),
 		zones:       copyFinalizationSlice(c, b.zones, c.buildZone), zoneRanges: copyFinalizationSlice(c, b.zoneRanges, func(v zoneRange) zoneRange { return v }),
@@ -175,16 +184,13 @@ func (data *assemblySnapshotData) restoreAssembly(ctx context.Context, c *finali
 	b.connectedBestObjective = copyFinalizationPointer(c, data.connectedBestObjective, c.buildLayoutMetrics)
 	b.preview, b.previewEntities = data.preview, copyFinalizationMap(c, data.previewEntities, func(v *placed) *placed { return copyFinalizationPointer(c, v, c.buildPlaced) }, c.copyString)
 	b.generationCtx = data.context.apply(ctx)
-	return &geometryWork{builder: b, request: c.buildRequest(data.request), dataset: copyFinalizationPointer(c, data.dataset, c.quantDataset), context: data.context}
+	return &geometryWork{builder: b, request: c.buildRequest(data.request), catalog: data.catalog, context: data.context}
 }
 
 // restoreGeometry 职责：核对阶段并创建独占临时图；使用：各明确业务步骤；边界：不能对原产物做原地修改。
 func restoreGeometry(ctx context.Context, draft GeometryDraft, expected geometryPhase) (*geometryWork, error) {
-	if err := ctx.Err(); err != nil {
+	if err := draft.checkPhase(ctx, expected); err != nil {
 		return nil, err
-	}
-	if draft.data == nil || draft.data.assembly.data == nil || draft.data.phase != expected {
-		return nil, fmt.Errorf("几何步骤缺少正确前置阶段：需要%d", expected)
 	}
 	c := newFinalizationCloner()
 	work := draft.data.assembly.data.restoreAssembly(ctx, c)
@@ -203,7 +209,7 @@ func freezeGeometryWork(ctx context.Context, work *geometryWork, phase geometryP
 		return GeometryDraft{}, err
 	}
 	c := newFinalizationCloner()
-	assembly := captureAssemblyData(work.builder, work.request, work.dataset, work.context, c)
+	assembly := captureAssemblyData(work.builder, work.request, work.catalog, work.context, c)
 	data := &geometryDraftData{assembly: AssemblySnapshot{assembly}, phase: phase, surface: copyFinalizationPointer(c, work.surface, c.buildSurfaceEncoding), records: copyFinalizationSlice(c, work.records, c.blueprintBuilding), bindings: copyFinalizationSlice(c, work.bindings, c.buildProductionBinding), shared: copyFinalizationSlice(c, work.shared, func(v int) int { return v }), zones: copyFinalizationSlice(c, work.zones, c.buildZone), addedPoles: work.addedPoles, removedPoles: work.removedPoles}
 	data.bytes = c.retainedBytes(4096)
 	assembly.bytes = data.bytes

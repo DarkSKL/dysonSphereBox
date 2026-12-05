@@ -16,6 +16,36 @@ import (
 
 // assembleStationBlackbox 职责：按一个具名规格装配真实直连核心与对外物流塔；使用：普通和密铺共用单次求解；边界：不新建候选、不枚举、不终检或编码。
 func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Request, dataset *quant.Dataset, config contract.StationConfig, spec StationCandidateSpec) error {
+	if spec.ProductionPacking.ProcessCells {
+		if spec.Kind != "blackbox" || spec.Quadrants || spec.Street || spec.CasimirTracks || spec.WidebandRails ||
+			spec.BranchChains || !processCellGraph(candidate.flowGraph) {
+			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "工序单元需要无专用回流或分区的通用塔黑盒"}
+		}
+		options := spec.ProductionPacking
+		if req.Density == densityDense {
+			// 密铺的多个工序单元可交错利用实体空隙，仍由真实物流端点引导整体落位。
+			options.GroupConnectedUnits = true
+			if plan, ok := stationBulkProcess(candidate.flowGraph, candidate.logistics.beltCapacity); ok {
+				ctx = context.WithValue(ctx, stationBulkProcessKey{}, plan)
+				ctx = context.WithValue(ctx, stationInputAssignmentKey{}, true)
+				options.PairedRows = true
+			}
+		} else {
+			// 普通候选先按实际主体摆两侧工序列，保留共用塔与外接带口的周边空间。
+			options.ClusterRows, options.CompactPorts = true, true
+			if options.StandardPairedRows {
+				shape := compactStationProcessShapeFor(candidate.flowGraph, candidate.logistics.beltCapacity)
+				ctx = context.WithValue(ctx, compactStationProcessKey{}, shape)
+				options.GroupConnectedUnits = true
+			}
+		}
+		ctx = options.apply(ctx)
+		ctx = context.WithValue(ctx, stationProcessCellsKey{}, true)
+		ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
+		ctx = context.WithValue(ctx, denseStationSharedInputsKey{}, true)
+		ctx = context.WithValue(ctx, denseStationSharedOutputsKey{}, true)
+		ctx = context.WithValue(ctx, independentStationPlacementKey{}, true)
+	}
 	// 装配能力只在本步骤内按值复制，避免修改只读输入策略。
 	if spec.CompactProcess {
 		if !spec.TerminalSupplyShares {
@@ -26,6 +56,17 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 	}
 	if spec.ShortenFreeBelts {
 		ctx = context.WithValue(ctx, hubFreeBeltShortcutsKey{}, true)
+	}
+	short := shortProductionBelts(ctx) && spec.Kind == "blackbox" && !spec.Street && !spec.Quadrants
+	if short {
+		ctx = shortLogisticsContext(ctx)
+		if req.Density == densityDense {
+			ctx = WithNativeStationBackfill(ctx)
+			if !spec.SharedOutputs && !spec.HubModules {
+				ctx = context.WithValue(ctx, denseSpatialCompactKey{}, true)
+				ctx = context.WithValue(ctx, denseShortPairedOutputsKey{}, true)
+			}
+		}
 	}
 	policy := *candidate.policy
 	policy.lineAssembly = lineAssemblyCapabilities{reverseOutputRows: true, writeInputParameters: true, useLocalLinePower: true}
@@ -77,6 +118,9 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 	candidate.policy = &policy
 	candidate.denseSpatial, candidate.connectedCompactBelts, candidate.connectedGlobalPower = true, true, true
 	candidate.denseSpatialOrder, candidate.denseMaxSpan, candidate.denseRefine = spec.Order, spec.MaxSpan, spec.Refine
+	if short && req.Density == densityDense && !spec.HubModules && !spec.SharedOutputs {
+		candidate.denseMaxSpan = shortLogisticsRowSpan(req.Plan.MachineCount, candidate.denseMaxSpan)
+	}
 	if spec.CompactProcess {
 		candidate.denseSpatialOrder = 2
 	}
@@ -100,6 +144,19 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		}
 		candidate.directBoundaryAttach = candidate.attachDenseStationSprayExits
 		candidate.directBoundaryCommit = candidate.commitDenseStationSprayNetwork
+	}
+	if short && !spec.HubModules && !compactProductionLayout(ctx) && !compactProductionPorts(ctx) {
+		attach := candidate.directBoundaryAttach
+		candidate.directBoundaryAttach = func(units []denseSpatialUnit) ([]denseSpatialUnit, error) {
+			var err error
+			if attach != nil {
+				units, err = attach(units)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return candidate.dockLogisticsBoundaries(ctx, units)
+		}
 	}
 
 	candidate.directBoundaryUnits = func(ctx context.Context, rows []*transportRow) ([]denseSpatialUnit, error) {
@@ -128,7 +185,7 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		}
 		return candidate.buildDenseStationBoundaries(ctx, config, spec.LinearTowers)
 	}
-	limits, err := candidate.layoutHeightCandidates(ctx, req, dataset, true)
+	limits, err := candidate.stationLayoutHeightCandidates(ctx, req, dataset, spec)
 	if err != nil {
 		return err
 	}
@@ -139,7 +196,19 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 	if len(limits) > spec.HeightChoice {
 		limit = limits[spec.HeightChoice]
 	}
-	err = candidate.assembleConnectedVariant(ctx, req, dataset, limit, true)
+	err = candidate.prepareConnectedRows(ctx, req, dataset, limit, true)
+	if err == nil && spec.SmallStationFit {
+		err = candidate.compactSmallStationTowers(ctx, spec.SmallStationFitRank)
+	}
+	if err == nil {
+		err = candidate.rejectOrdinaryStationEnvelope(ctx, req)
+	}
+	if err == nil && (short || spec.SmallStationFit) {
+		err = candidate.shortenStationRadialEnds(ctx)
+	}
+	if err == nil {
+		err = candidate.completePreparedConnected(ctx, req)
+	}
 	if err == nil && (req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar") {
 		// 平面黑盒不经过球面补电入口，必须在已裁剪的真实塔出料带上单独完成外供监测。
 		err = candidate.completeBoundaryFlowMonitors(ctx, req.Mode)
@@ -162,6 +231,11 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 	plan, err := planDenseStationBoundaries(ctx, boundaryRoutes, stationInventory{config.ItemSlots, b.warperStock}, b.logistics.beltCapacity)
 	if err != nil {
 		return nil, err
+	}
+	if bulk, active := stationBulkProcessPlanFrom(ctx); active {
+		reassignBulkProcessTowerPorts(plan, bulk, stationInventory{config.ItemSlots, b.warperStock})
+	} else if usesCompactStationProcessCells(ctx) {
+		reassignStationProcessPorts(plan, stationInventory{config.ItemSlots, b.warperStock})
 	}
 	if _, active := ribbonPlan(ctx); active {
 		tracks, _ := ctx.Value(casimirTracksKey{}).(casimirTracksPlan)
@@ -201,6 +275,10 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 		if b.policy.contourPacking {
 			// 独立塔可整体转向机组，少量接口先占同一面，给另外三面留出可用机位。
 			slots = []int{10, 9, 11, 1, 2, 0, 7, 6, 8, 4, 3, 5}
+		}
+		_, bulk := stationBulkProcessPlanFrom(ctx)
+		if usesStationProcessCells(ctx) && (b.policy.density == densityStandard || bulk) {
+			slots = processCellTowerSlots(stock.routes, plan.routes)
 		}
 		zone, _ := ctx.Value(densityLatitudeKey{}).(string)
 		if selection, ok := densityLatitudeSelectionFor(zone); ok && selection.tier == 5 {

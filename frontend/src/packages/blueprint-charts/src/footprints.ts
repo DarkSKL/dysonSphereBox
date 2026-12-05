@@ -10,6 +10,21 @@ export function eastGridScale(y: number, segments: number, latitude: number | un
   return meters > 1e-4 ? nominalGrid / meters : 1
 }
 
+/**
+ * 将蓝图根局部网格坐标 (x, y) 映射到东西/南北等距的真实地表平面坐标（单位：标称格距）。
+ * 说明：高纬区每根网格经向跨度随 cos(lat) 收窄，按 1 / eastGridScale(y) 收敛经向坐标后，
+ *       所有建筑模型、物流塔圆环与产物图标均保持 1:1 无挤压比例，且带路与分拣器精确贴合接口。
+ */
+export function toPhysicalPoint(
+  x: number,
+  y: number,
+  projection: {readonly originLatitude: number; readonly segments: number; readonly centerX: number} | undefined,
+): {x: number; y: number} {
+  if (!projection || projection.segments <= 0) return {x, y}
+  const scale = eastGridScale(y, projection.segments, projection.originLatitude)
+  return {x: projection.centerX + (x - projection.centerX) / scale, y}
+}
+
 /** 按实际位置和 yaw 投影原型建造盒；默认取建筑原点，也可取带路或分拣器的另一端。 */
 export function projectFootprint(b: BlueprintBuilding, eastScale: number, point = b.localOffset[0], degrees = b.yaw[0]) {
   const model = models[b.modelIndex]

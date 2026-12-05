@@ -97,9 +97,16 @@ func (b *builder) stationCandidateSpecs(ctx context.Context, req Request, datase
 		recipes[index] = recipe
 		recycle = recycle || recipeHasMachineRecycle(recipe)
 	}
+	singleStreetOutput := req.Mode == 4 && req.Density == densityDense && len(recipes) == 1 && !recycle &&
+		len(recipes[0].Results) == 1 && req.productions[0].IncreasePoints == 0 &&
+		!hasCascadeOutputs(b.flowGraph) && b.stationSingleOutputEdge()
 	specs := make([]StationCandidateSpec, 0, len(normalized))
 	for _, plan := range normalized {
-		specs = append(specs, b.resolveStationPlan(ctx, req, plan, recipes, recycle))
+		spec := b.resolveStationPlan(ctx, req, plan, recipes, recycle)
+		if singleStreetOutput {
+			inactive += stripInactiveStreetOutputModifiers(&spec)
+		}
+		specs = append(specs, spec)
 	}
 	unique := candidates.StableUnique(specs, func(spec StationCandidateSpec) StationCandidateSpec { return spec })
 	recordCandidatePlans(ctx, scope, len(plans), len(unique), inactive)

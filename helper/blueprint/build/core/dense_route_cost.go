@@ -19,13 +19,14 @@ func (env *transportEnvironment) findDenseTransportPrefixPath(ctx context.Contex
 		env.densePorts.blockNode(cells, point)
 		for cell := range cells {
 			if cell != start && !env.blocked[cell] {
-				env.blocked[cell], added[cell] = true, true
+				env.setTransportCellBlocked(cell, true)
+				added[cell] = true
 			}
 		}
 	}
 	defer func() {
 		for point := range added {
-			delete(env.blocked, point)
+			env.removeTransportCellBlock(point)
 		}
 	}()
 	goals := []transportDestination{}
@@ -33,10 +34,7 @@ func (env *transportEnvironment) findDenseTransportPrefixPath(ctx context.Contex
 	indices := []int{}
 	if len(tail) > 0 {
 		// 从后向前一次累加真实有向旧尾链，避免把分数节点截断或按最近锚点零成本比较。
-		costs := make([]float64, len(tail))
-		for i := len(tail) - 2; i >= 0; i-- {
-			costs[i] = costs[i+1] + env.transportPathCost([]vector{tail[i].a, tail[i+1].a})
-		}
+		costs := env.retainedTailCosts(tail)
 		first := 0
 		for i, node := range tail {
 			if node.a.z > env.routeHeightLimit(node.a, source, target) {
@@ -79,28 +77,28 @@ func (env *transportEnvironment) findDenseTransportPrefixPath(ctx context.Contex
 		} else {
 			candidate = append(candidate, suffixes[selected][1:]...)
 		}
-		mergeIndex:=indices[selected]
-		if mergeIndex>0 {
-			trimmed,j,ok:=env.shortenOverlappingMerge(ctx,source,candidate[1:],tail,mergeIndex,incoming)
+		mergeIndex := indices[selected]
+		if mergeIndex > 0 {
+			trimmed, j, ok := env.shortenOverlappingMerge(ctx, source, candidate[1:], tail, mergeIndex, incoming)
 			if !ok {
-				goals=append(goals[:selected],goals[selected+1:]...)
-				suffixes=append(suffixes[:selected],suffixes[selected+1:]...)
-				indices=append(indices[:selected],indices[selected+1:]...)
+				goals = append(goals[:selected], goals[selected+1:]...)
+				suffixes = append(suffixes[:selected], suffixes[selected+1:]...)
+				indices = append(indices[:selected], indices[selected+1:]...)
 				continue
 			}
-			if j!=mergeIndex {
-				candidate=append([]vector{source.a},trimmed...)
-				mergeIndex=j
-				endpoint=tail[j]
+			if j != mergeIndex {
+				candidate = append([]vector{source.a}, trimmed...)
+				mergeIndex = j
+				endpoint = tail[j]
 			}
 		}
 		if env.densePathClear(candidate, source, endpoint) {
 			full, tailIndex = candidate, mergeIndex
 			cost, length = env.transportPathCost(candidate), len(candidate)
 			if tailIndex >= 0 {
-				cost,length=cost+goals[selected].cost,length+goals[selected].length
-				for j:=tailIndex;j<indices[selected];j++ {
-					cost+=env.transportPathCost([]vector{tail[j].a,tail[j+1].a})
+				cost, length = cost+goals[selected].cost, length+goals[selected].length
+				for j := tailIndex; !env.marginalBelts && j < indices[selected]; j++ {
+					cost += env.transportPathCost([]vector{tail[j].a, tail[j+1].a})
 					length++
 				}
 			}

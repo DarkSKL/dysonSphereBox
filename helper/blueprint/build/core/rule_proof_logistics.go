@@ -17,20 +17,31 @@ type ruleLogisticsState struct {
 	// summary/warnings 职责：保留实际报告；使用：后续度量和最终组装；边界：复制后写入，不改前置证明。
 	summary  *LogisticsSummary
 	warnings []string
-	// rates/totals 职责：保存逐最终实体毛负载和规范边净份额；使用：回流、容量及守恒；边界：不把毛流与净流抵消。
+	// rates/totals 职责：保存逐最终实体毛负载和规范边净份额；使用：回流、容量及守恒；边界：各规则发布后只读，增加负载的规则发布新账本。
 	rates  map[int]materialRate
 	totals map[string]materialRate
+	// loadBytes 职责：计量共享负载账；使用：各证明保守估算；边界：复用时仍计入全部保留量。
+	loadBytes int64
 	// deliveryChecked/deliveryEdges 职责：保留已独立检查的共享交付边；使用：生产树后续检查；边界：不是无来源的通过布尔值，绑定同内容证明及真实边索引。
 	deliveryChecked bool
 	deliveryEdges   map[[2]int]bool
 }
 
-// cloneRuleLogisticsState 职责：复制必要报告和数值索引；使用：单项检查交接；边界：不共享可变map或切片。
+// cloneRuleLogisticsState 职责：复制各规则能修改的报告和交付索引；使用：单项检查交接；边界：已发布的负载账只读共享。
 func cloneRuleLogisticsState(c *finalizationCloner, source *ruleLogisticsState) *ruleLogisticsState {
 	if source == nil {
 		return nil
 	}
-	return &ruleLogisticsState{summary: copyFinalizationPointer(c, source.summary, c.buildLogisticsSummary), warnings: copyFinalizationSlice(c, source.warnings, c.copyString), rates: copyFinalizationMap(c, source.rates, func(v int) int { return v }, c.cloneRate), totals: copyFinalizationMap(c, source.totals, c.copyString, c.cloneRate), deliveryChecked: source.deliveryChecked, deliveryEdges: copyFinalizationMap(c, source.deliveryEdges, func(v [2]int) [2]int { return v }, func(v bool) bool { return v })}
+	c.bytes += source.loadBytes
+	return &ruleLogisticsState{
+		summary:         copyFinalizationPointer(c, source.summary, c.buildLogisticsSummary),
+		warnings:        copyFinalizationSlice(c, source.warnings, c.copyString),
+		rates:           source.rates,
+		totals:          source.totals,
+		loadBytes:       source.loadBytes,
+		deliveryChecked: source.deliveryChecked,
+		deliveryEdges:   copyFinalizationMap(c, source.deliveryEdges, func(v [2]int) [2]int { return v }, func(v bool) bool { return v }),
+	}
 }
 
 // executeLogistics 职责：执行一个具名物流规则；使用：固定分派；边界：只消费前置数值和报告，不执行未声明的其它规则。
@@ -45,16 +56,24 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	if e.logistics == nil {
 		e.logistics = &ruleLogisticsState{summary: b.logistics, warnings: append([]string(nil), b.warnings...), rates: map[int]materialRate{}, totals: map[string]materialRate{}, deliveryEdges: map[[2]int]bool{}}
 	}
-	indices := map[*placed]int{}
-	for i, p := range b.all {
-		indices[p] = i
-	}
-	rates := map[*placed]materialRate{}
-	for index, rate := range e.logistics.rates {
-		if index < 0 || index >= len(b.all) {
-			return ruleProofError("负载证明引用未知实体")
+	var indices map[*placed]int
+	switch kind {
+	case RuleDeliveries, RuleMaterialNetworks, RuleRoutes, RuleRecycles, RuleSharedCapacity, RuleSelfSpray:
+		indices = make(map[*placed]int, len(b.all))
+		for i, p := range b.all {
+			indices[p] = i
 		}
-		rates[b.all[index]] = rate
+	}
+	var rates map[*placed]materialRate
+	switch kind {
+	case RuleRoutes, RuleRecycles, RuleSelfSpray, RuleSharedCapacity:
+		rates = make(map[*placed]materialRate, len(e.logistics.rates))
+		for index, rate := range e.logistics.rates {
+			if index < 0 || index >= len(b.all) {
+				return ruleProofError("负载证明引用未知实体")
+			}
+			rates[b.all[index]] = rate
+		}
 	}
 	policy := b.policy.logistics
 	var err error
@@ -180,13 +199,22 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 	}
 	e.logistics.summary = b.logistics
 	e.logistics.warnings = append([]string(nil), b.warnings...)
-	e.logistics.rates = map[int]materialRate{}
-	for entity, rate := range rates {
-		index, exists := indices[entity]
-		if !exists {
-			return ruleProofError("共享带证明引用蓝图外实体")
+	// 路线和两类回流都会更新毛负载，容量规则消费最后发布的版本。
+	switch kind {
+	case RuleRoutes, RuleRecycles, RuleSelfSpray:
+		e.logistics.rates = make(map[int]materialRate, len(rates))
+		for entity, rate := range rates {
+			index, exists := indices[entity]
+			if !exists {
+				return ruleProofError("共享带证明引用蓝图外实体")
+			}
+			e.logistics.rates[index] = rate
 		}
-		e.logistics.rates[index] = rate
+		// 发布一次独立有理数账本，其他检查之间可共享，避免每项重复复制同一负载。
+		loads := newFinalizationCloner()
+		e.logistics.rates = copyFinalizationMap(loads, e.logistics.rates, func(v int) int { return v }, loads.cloneRate)
+		e.logistics.totals = copyFinalizationMap(loads, e.logistics.totals, loads.copyString, loads.cloneRate)
+		e.logistics.loadBytes = loads.retainedBytes(0)
 	}
 	return nil
 }

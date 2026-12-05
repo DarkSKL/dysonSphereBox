@@ -212,6 +212,7 @@ func planShortMachineRack(p productionLine, r quant.Recipe, setting Setting, pol
 
 // buildShortMachineRack 将法向相对的真实槽接到整数货物锚点。朝向来自原型，设备数量及配方与请求相同。
 func (b *builder) buildShortMachineRack(p productionLine, r quant.Recipe, count int, plan shortRackPlan) (*line, error) {
+	begin := len(b.all)
 	g, n := plan.geometry, len(plan.rails)
 	paired := plan.paired && count > 1
 	columns := count
@@ -406,6 +407,11 @@ func (b *builder) buildShortMachineRack(p productionLine, r quant.Recipe, count 
 		if err := b.buildColliderCorridor(l, g, count, machinePosition); err != nil {
 			return nil, err
 		}
+	}
+	if shortProductionBelts(b.generationCtx) && b.policy.lineAssembly.reverseOutputRows &&
+		!plan.corridor && !plan.sharedCollider && !plan.outerOutput && plan.outerInput < 0 &&
+		!usesFoundryCore(b.generationCtx) {
+		b.trimMachineTrackEnds(l, begin)
 	}
 	return l, nil
 }

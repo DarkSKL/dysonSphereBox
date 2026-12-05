@@ -216,7 +216,11 @@ func enumerateSurfaceCandidatesAtDepth(ctx context.Context, input *PreparedInput
 	if err != nil {
 		return nil, err
 	}
-	return deduplicateDenseLocalRectangleBounds(req, denseInterleaveOffsetSpecs(specs, extra, denseAdjacentIdealRows(req.Plan.MachineCount) > maxDenseCenteredExtent(selection, bands)))
+	result, err := deduplicateDenseLocalRectangleBounds(req, denseInterleaveOffsetSpecs(specs, extra, denseAdjacentIdealRows(req.Plan.MachineCount) > maxDenseCenteredExtent(selection, bands)))
+	if err == nil && options.ExpandAdjacent {
+		prioritizeBufferedStationEdgeWindow(input, selection, result)
+	}
+	return result, err
 }
 
 // EnumerateSurfaceCandidates 职责：按深度轮转保留每层主窗口，再轮转其余布局变体。

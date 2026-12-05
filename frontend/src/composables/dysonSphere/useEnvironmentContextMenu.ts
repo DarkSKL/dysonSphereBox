@@ -338,7 +338,7 @@ export const useEnvironmentContextMenu = (
     if (blueprint) {
       switch (action) {
         case 'blueprint-detail':
-          return env.loadBlueprintDetail(blueprint.id)
+          return env.loadBlueprintDetail(blueprint.id, blueprint)
         case 'blueprint-enter-folder':
           return env.enterBlueprintFolder(blueprint.id)
         case 'blueprint-export':

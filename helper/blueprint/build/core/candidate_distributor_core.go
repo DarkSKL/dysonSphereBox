@@ -64,6 +64,8 @@ type DistributorCandidateSpec struct {
 	RowPacking bool `json:"rowPacking"`
 	// LargeField 职责：启用大型球面黑盒的装箱余量和机排；使用：大厂优先组；边界：保持公开密度及最终规则。
 	LargeField bool `json:"largeField,omitempty"`
+	// Recovery 职责：标记独立无解保险；使用：整棵原选区搜索与已终检保险结果归约；边界：不切换机器排或提高装备。
+	Recovery bool `json:"recovery,omitempty"`
 	// MaterialOrder 职责：启用物料邻接排序；使用：普通配送；边界：不改变生产计划。
 	MaterialOrder bool `json:"materialOrder"`
 	// ConsumerFirst 职责：选择消费者优先物料排序；使用：MaterialOrder；边界：单独为真无效并拒绝。
@@ -92,6 +94,8 @@ type DistributorCandidateSpec struct {
 
 // DistributorSearchOptions 职责：集中配置配送枚举参数；使用：工具默认值和显式配置覆盖；边界：零值不偷偷填充默认表，空切片表示不枚举对应策略。
 type DistributorSearchOptions struct {
+	// RecoveryOnly 职责：从本窗口的普通策略表派生独立保险种子；使用：原选区保险工作链；边界：主搜索仍消费未经替换的原枚举。
+	RecoveryOnly bool `json:"recoveryOnly,omitempty"`
 	// Standard 职责：提供普通全场策略；使用：mode2 standard；边界：返回规格不引用此切片。
 	Standard []distributor.FieldStrategy `json:"standard"`
 	// StandardRows 职责：提供追加的普通功能行阵策略；使用：显式生产参数；边界：不替代Standard原候选，空表不追加。
@@ -227,6 +231,10 @@ func validateDistributorTopologyFields(spec DistributorCandidateSpec) error {
 
 // validateDistributorCandidateParameters 职责：集中校验具名规格的静态策略关系；使用：单规格校验复用；边界：不读取输入或改变装配行为。
 func validateDistributorCandidateParameters(spec DistributorCandidateSpec) error {
+	if spec.ProductionPacking.LocalSupplyCells &&
+		(spec.Street || spec.Topology != DistributorStandardField && spec.Topology != DistributorDenseBlackbox) {
+		return distributorSpecError("局部供给单元仅用于独立配送黑盒")
+	}
 	if spec.RowPacking && spec.Topology != DistributorStandardField {
 		return distributorSpecError("rowPacking仅适用于普通配送")
 	}
@@ -270,6 +278,9 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 	}
 	if err := ValidateDistributorSearchOptions(options); err != nil {
 		return nil, err
+	}
+	if options.RecoveryOnly {
+		return distributorRecoverySpecs(input, options)
 	}
 	b, err := input.newAssembly(ctx, nil)
 	if err != nil {
@@ -438,7 +449,7 @@ func AssembleDistributorCandidate(ctx context.Context, input *PreparedInput, spe
 		}
 		return AssemblySnapshot{}, err
 	}
-	geometry, err := freezeAssembly(ctx, b, input.request, input.dataset)
+	geometry, err := freezeAssembly(ctx, b, input.request, input)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -473,6 +484,10 @@ func DistributorCandidateMetrics(validation FinalValidation) (LayoutMetrics, err
 
 // BetterDistributorCandidate 职责：将所有配送拓扑的最终比较交给共同形状规则；使用：引擎归约完整终检结果；边界：规格不改变验收线或排序次序，设施数必须来自真实定稿，不保存获胜者。
 func BetterDistributorCandidate(spec DistributorCandidateSpec, facilities int, metrics LayoutMetrics, other DistributorCandidateSpec, otherFacilities int, otherMetrics LayoutMetrics) bool {
+	if spec.Recovery != other.Recovery {
+		// 两边都已通过整厂规则和区域验证。保险只在原搜索没有可采用的成品时交付。
+		return !spec.Recovery
+	}
 	return BetterLayoutCandidate(metrics, facilities, otherMetrics, otherFacilities)
 }
 
@@ -600,7 +615,7 @@ func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec Dist
 func assembleDistributorSpec(ctx context.Context, b *builder, input *PreparedInput, spec DistributorCandidateSpec) error {
 	switch spec.Topology {
 	case DistributorStandardField, DistributorDenseBlackbox:
-		if spec.LargeField && spec.Compact {
+		if spec.LargeField && spec.Compact && !spec.ProductionPacking.LocalSupplyCells {
 			return b.assembleCompactLargeDistributor(ctx, input, spec.Scale)
 		}
 		return b.assembleDenseFlyBlackbox(ctx, input.request, input.dataset, spec.Scale, spec.Street)

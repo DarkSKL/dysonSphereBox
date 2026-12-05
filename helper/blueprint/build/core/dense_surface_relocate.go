@@ -400,6 +400,9 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 		if err := validateRelocatedSurface(ctx, req, candidate, records); err != nil {
 			return err
 		}
+		if _, err := proveSurfaceSprayChannels(ctx, candidate, records); err != nil {
+			return err
+		}
 		return b.validateCargoAtAnchor(candidate, records, &topology)
 	}
 	if err := check(encoding); err != nil {

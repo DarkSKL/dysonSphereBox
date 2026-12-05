@@ -362,9 +362,7 @@ func checkReportedLogisticsConservation(b *builder) error {
 func measureLogisticsLayout(b *builder, records []blueprint.Building, areas []blueprint.Area) error {
 	summary := b.logistics
 	summary.Metrics.entityCount = len(records)
-	for _, area := range areas {
-		summary.Metrics.EnvelopeArea += float64(area.Width) * float64(area.Height)
-	}
+	summary.Metrics.EnvelopeArea = documentEnvelopeArea(areas)
 	updateLayoutShapeMetrics(summary, areas)
 	if b.policy != nil && b.policy.density == densityDense {
 		summary.Metrics.ShapeObjective = layoutShapeObjective(summary.Metrics)

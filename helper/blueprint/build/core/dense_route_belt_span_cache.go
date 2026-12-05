@@ -3,7 +3,7 @@ package build
 // 文件职责：跨带段登记复用整数邻边的动态净空结论。
 // 使用：无端口权限的正交整数邻边通过静态检查之后；边界：只读当前索引的带段桶，分数边、动态节点和预留段由原入口检查。
 
-// denseBeltSpanCacheBits 职责：限制缓存为 16K 个直映槽；使用：按有向边键选槽；边界：冲突槽覆盖旧项。
+// denseBeltSpanCacheBits 职责：限制稀疏后备缓存为 16K 个直映槽；使用：分页缓存到达上限后；边界：冲突槽覆盖旧项。
 const denseBeltSpanCacheBits = 14
 
 // denseBeltSpanCacheEntry 职责：保存一次精确查询的结果与桶覆盖；使用：同边跨版本查询；边界：桶坐标装不下时通过项只能在同版本复用。
@@ -15,8 +15,38 @@ type denseBeltSpanCacheEntry struct {
 	coverage uint8
 }
 
-// denseBeltSpanCache 职责：有界保存有向边净空；使用：同一串行路由索引；边界：每槽 16 字节，坐标框架或槽表更换时随索引重建。
-type denseBeltSpanCache [1 << denseBeltSpanCacheBits]denseBeltSpanCacheEntry
+// 带段缓存分配只跟实际访问的格点增长；超过16MiB时后续页走原直映表。
+const (
+	denseBeltSpanPageBits  = 7
+	denseBeltSpanPageCells = 1 << denseBeltSpanPageBits
+	denseBeltSpanMaxPages  = (16 << 20) / (denseBeltSpanPageCells * 6 * 16)
+)
+
+// denseBeltSpanPage 职责：为一组已访问的格保存六条有向边；使用：避免搜索区域中的哈希槽互相驱逐；边界：空槽与旧版本仍由令牌识别。
+type denseBeltSpanPage [denseBeltSpanPageCells][6]denseBeltSpanCacheEntry
+
+// denseBeltSpanCache 职责：有界保存有向边净空；使用：同一串行路由索引；边界：网格更换即重建，页满回退同义后备缓存。
+type denseBeltSpanCache struct {
+	grid      *denseIntegerEdgeCache
+	pages     []*denseBeltSpanPage
+	allocated int
+	recent    [1 << denseBeltSpanCacheBits]denseBeltSpanCacheEntry
+}
+
+// beltSpanEntry 职责：按整数格编号和方向返回精确缓存槽；使用：重复整段净空核验；边界：分页与后备槽复用相同索引版本规则。
+func (cache *denseBeltSpanCache) beltSpanEntry(slot int, direction, key uint32) *denseBeltSpanCacheEntry {
+	pageNumber := slot >> denseBeltSpanPageBits
+	page := cache.pages[pageNumber]
+	if page == nil && cache.allocated < denseBeltSpanMaxPages {
+		page = new(denseBeltSpanPage)
+		cache.pages[pageNumber] = page
+		cache.allocated++
+	}
+	if page != nil {
+		return &page[slot&(denseBeltSpanPageCells-1)][direction]
+	}
+	return &cache.recent[key*0x9e3779b1>>(32-denseBeltSpanCacheBits)]
+}
 
 // rememberCells 职责：压缩精确检查已算出的闭合桶范围；使用：保存通过结果；边界：任一轴超出表示范围则保留同版本缓存。
 func (entry *denseBeltSpanCacheEntry) rememberCells(cells worldSpatialRange) {
@@ -63,12 +93,13 @@ func (index *denseRoutePortIndex) cachedBeltSpanClear(first, second vector, slot
 		clear, _ := index.indexedBeltSpanClear(first, second, 0)
 		return clear
 	}
-	if index.beltSpanCache == nil {
-		index.beltSpanCache = new(denseBeltSpanCache)
+	if index.beltSpanCache == nil || index.beltSpanCache.grid != index.integerEdges {
+		grid := index.integerEdges
+		index.beltSpanCache = &denseBeltSpanCache{grid: grid, pages: make([]*denseBeltSpanPage, (len(grid.states)+denseBeltSpanPageCells-1)/denseBeltSpanPageCells)}
 	}
-	key := (uint32(slot)*6 + integerEdgeDirection(first, second, shift)) << 1
-	bucket := key * 0x9e3779b1 >> (32 - denseBeltSpanCacheBits)
-	entry := &index.beltSpanCache[bucket]
+	direction := integerEdgeDirection(first, second, shift)
+	key := (uint32(slot)*6 + direction) << 1
+	entry := index.beltSpanCache.beltSpanEntry(slot, direction, key)
 	token := uint64(revision)<<32 | uint64(key)
 	if entry.token&^1 == token {
 		return entry.token&1 != 0

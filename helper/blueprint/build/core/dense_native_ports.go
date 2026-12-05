@@ -52,6 +52,9 @@ func (b *builder) alignNativeInserterPorts(ctx context.Context, encoding *surfac
 	if err = b.alignNativeTankPorts(ctx, &trial, result); err != nil {
 		return nil, err
 	}
+	if err = b.alignNativeSprayChannels(ctx, &trial, result); err != nil {
+		return nil, err
+	}
 	if err = b.rebindReferenceCargo(ctx, &trial, result); err != nil {
 		return nil, err
 	}
@@ -67,7 +70,7 @@ func (b *builder) alignNativeInserterPorts(ctx context.Context, encoding *surfac
 	if b.policy != nil {
 		mode, density = b.policy.mode, b.policy.density
 	}
-	if _, err = validateFinalPlanetRules(ctx, Request{Mode: mode, Density: density, Setting: Setting{NeedPower: &disabled}}, &trial, result); err != nil {
+	if err = checkNativeRelocatedRemainder(ctx, Request{Mode: mode, Density: density, Setting: Setting{NeedPower: &disabled}}, &trial, result); err != nil {
 		return nil, err
 	}
 	if err = b.validateRelocatedCargoOffsets(&trial, result); err != nil {
@@ -78,6 +81,29 @@ func (b *builder) alignNativeInserterPorts(ctx context.Context, encoding *surfac
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "native-inserter-ports", Status: "passed", Message: fmt.Sprintf("%d根机器臂以最小端点修正通过原生槽位、真实货物采样和动态几何检查", adjusted)})
 	}
 	return result, nil
+}
+
+// checkNativeRelocatedRemainder 职责：补验同一原生锚点上重定位预检未覆盖的规则。
+// 使用：alignNativeInserterPorts 的 validateRelocatedSurface 成功后立即调用；边界：期间记录、锚点与规则上下文不变，最终工作流仍独立签发全部证明。
+func checkNativeRelocatedRemainder(ctx context.Context, req Request, encoding *surfaceEncoding, records []blueprint.Building) error {
+	if err := ctx.Err(); err != nil {
+		return previewContextError(err)
+	}
+	if _, err := verifiedRuleProfile(); err != nil {
+		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
+	}
+	for _, kind := range [...]RuleKind{RuleReferences, RulePastedSlots, RuleStationPorts, RuleStorageRoof} {
+		if _, err := executePlanetRule(ctx, kind, req, encoding, records); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return previewContextError(err)
+	}
+	// 旧预检在复查静态盒时写入此标记；该检查已由紧接在前的重定位预检执行。
+	encoding.plan.CollisionCoverage = "staticBuildColliders"
+	recordCandidatePlans(ctx, "native-relocated-rule-overlap", 13, 4, 0)
+	return nil
 }
 
 // nativeSingleAreaPoint 职责：将真实槽位位置反算为当前单Area坐标；使用：局部端点对齐；边界：仅200分段球面，环向取与原端点最近的等价位置，不调整高度。

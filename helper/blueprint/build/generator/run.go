@@ -17,11 +17,12 @@ import (
 // runtime 职责：只读保存工具及冻结执行计划；使用：任务共享；边界：不保存进行中的任务状态。
 type runtime struct {
 	// execution 与编译计划来自同一次文件装载。
-	execution executionPolicy
-	search    core.LayoutSearchPolicy
-	keys      artifacts
-	plan      *workflow.Plan
-	registry  *workflow.Registry
+	execution    executionPolicy
+	search       core.LayoutSearchPolicy
+	packingGoals packingGoals
+	keys         artifacts
+	plan         *workflow.Plan
+	registry     *workflow.Registry
 }
 
 // layoutComparison 职责：应用各领域真实的双方比较规则；使用：引擎稳定归约；边界：只消费已验证快照，同分保留原序。
@@ -87,6 +88,39 @@ func (r *runtime) layoutComparison(a, b *workflow.FrozenSnapshot) (int, error) {
 	return 0, nil
 }
 
+// shortBeltComparison 职责：比较通过基线双上界的短带成品；使用：独立精修归约；边界：不读取未验证的预估走线。
+func (r *runtime) shortBeltComparison(a, b *workflow.FrozenSnapshot) (int, error) {
+	candidate, err := r.observationVerified(a)
+	if err != nil {
+		return 0, err
+	}
+	incumbent, err := r.observationVerified(b)
+	if err != nil {
+		return 0, err
+	}
+	better, err := core.PreferShortBelts(candidate, incumbent)
+	if better {
+		return -1, nil
+	}
+	return 0, err
+}
+
+// packingTargetsReached 职责：判定整厂是否同时达到方案库配置的占地及带长目标；使用：启动下一波精修之前；
+// 边界：只读取完成区域及全厂核验的已选候选，零长纯直递工厂也按实物上界判断。
+func (r *runtime) packingTargetsReached(winner, baseline *workflow.FrozenSnapshot) (bool, error) {
+	a, err := workflow.SnapshotRead(winner, r.keys.approved, "")
+	if err != nil {
+		return false, err
+	}
+	b, err := workflow.SnapshotRead(baseline, r.keys.approved, "")
+	if err != nil {
+		return false, err
+	}
+	current, initial := a.Verified.Metrics(), b.Verified.Metrics()
+	return current.EnvelopeArea*100 <= initial.EnvelopeArea*float64(100-r.packingGoals.AreaReductionPercent) &&
+		current.TotalBeltLengthMeters*100 <= initial.TotalBeltLengthMeters*float64(100-r.packingGoals.BeltReductionPercent), nil
+}
+
 // Generate 职责：以唯一任务实例执行全部生产YAML；使用：公开生成门面；边界：任何失败只返回空领域结果，旧引擎不可回退。
 func Generate(parent context.Context, req core.Request) (result core.Result, err error) {
 	result, _, err = GenerateDetailed(parent, req)
@@ -112,6 +146,11 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 	ctx, cancel := context.WithTimeout(parent, workBudget)
 	defer cancel()
 	ctx, observer := core.BeginObservation(ctx, req)
+	var surfaceAttempts *surfaceExhaustion
+	if req.Mode == 2 && req.SurfaceLayout != nil && req.SurfaceLayout.ExpandAdjacent {
+		surfaceAttempts = &surfaceExhaustion{}
+		ctx = context.WithValue(ctx, surfaceExhaustionKey{}, surfaceAttempts)
+	}
 	if req.HasProductionPackingChoices() {
 		ctx = core.WithProductionGapObjective(ctx)
 	}
@@ -134,8 +173,13 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 		ObserveExecution: WorkflowExecutionObserver(ctx),
 		Parallel:         observer.CandidateSlots(parallel),
 		Score:            func(*workflow.FrozenSnapshot) ([]float64, error) { return []float64{0}, nil },
-		Comparators:      map[string]workflow.Comparator{"layout": r.layoutComparison, "station-refinement": r.refinementComparison},
+		Comparators:      map[string]workflow.Comparator{"layout": r.layoutComparison, "short-belts": r.shortBeltComparison, "station-refinement": r.refinementComparison},
+		StopConditions:   map[string]func(*workflow.FrozenSnapshot, *workflow.FrozenSnapshot) (bool, error){"packing-targets": r.packingTargetsReached},
 		Observe: func(event workflow.CandidateEvent) error {
+			if surfaceAttempts != nil {
+				surfaceAttempts.observe(event)
+				surfaceAttempts.observeDistributorInsurance(event, r.keys)
+			}
 			var verified *core.VerifiedSnapshot
 			if event.Snapshot != nil {
 				value, readErr := r.observationVerified(event.Snapshot)

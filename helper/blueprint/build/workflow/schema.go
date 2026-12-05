@@ -156,7 +156,7 @@ func documentSchema(r *Registry) map[string]any {
 		"items":          expressionSchema(map[string]any{"type": "array", "items": with, "minItems": 0}),
 		"includeCurrent": map[string]any{"type": "boolean"},
 		"groups":         map[string]any{"anyOf": []any{map[string]any{"type": "array", "items": groupSchema}, map[string]any{"$ref": "#/$defs/reference"}}},
-		"inputs":         inputs, "flow": nodes, "parallel": map[string]any{"type": "integer", "minimum": 0}, "scorer": str, "comparator": str,
+		"inputs":         inputs, "flow": nodes, "parallel": map[string]any{"type": "integer", "minimum": 0}, "scorer": str, "comparator": str, "stopWhen": str,
 		"selection": map[string]any{"enum": []string{"best", "first"}}, "timeoutMs": map[string]any{"type": "integer", "minimum": 0, "maximum": 86400000},
 		"reserveMs": reserveSchema,
 		"settleMs":  map[string]any{"type": "integer", "minimum": 0, "maximum": 86400000}, "timeoutFailure": str, "advanceOn": stringList, "fallback": nodes, "fallbackOn": stringList,
@@ -165,6 +165,10 @@ func documentSchema(r *Registry) map[string]any {
 	candidateSchema["if"] = map[string]any{"required": []string{"groups"}}
 	candidateSchema["then"] = map[string]any{"properties": map[string]any{"selection": map[string]any{"const": "best"}, "settleMs": map[string]any{"const": 0}, "advanceOn": map[string]any{"maxItems": 0}}}
 	candidateSchema["allOf"] = []any{map[string]any{"if": map[string]any{"required": []string{"includeCurrent"}, "properties": map[string]any{"includeCurrent": map[string]any{"const": true}}}, "then": map[string]any{"not": map[string]any{"required": []string{"groups"}}, "properties": map[string]any{"selection": map[string]any{"const": "best"}}}, "else": map[string]any{"properties": map[string]any{"items": map[string]any{"minItems": 1}}}}}
+	candidateSchema["allOf"] = append(candidateSchema["allOf"].([]any), map[string]any{
+		"if":   map[string]any{"required": []string{"stopWhen"}},
+		"then": map[string]any{"required": []string{"includeCurrent"}, "properties": map[string]any{"includeCurrent": map[string]any{"const": true}}},
+	})
 	variants = append(variants, action("sequence", nodes, nil), action("fail", str, nil), action("call", str, map[string]any{"with": with}),
 		action("switch", obj(map[string]any{"value": map[string]any{}, "cases": map[string]any{"type": "object", "additionalProperties": nodes}, "otherwise": nodes}, "value", "cases", "otherwise"), nil),
 		action("regions", obj(map[string]any{"items": expressionSchema(map[string]any{"type": "array", "items": str, "minItems": 1}), "flow": nodes, "reset": map[string]any{"type": "boolean"}}, "items", "flow"), nil), action("candidates", candidateSchema, nil))

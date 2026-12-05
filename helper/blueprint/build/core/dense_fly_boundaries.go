@@ -12,18 +12,23 @@ import (
 	"DysonSphereBox/utils/exact"
 )
 
+// denseFlyBoundaryGroup 职责：保存一面的同物料同方向份额；使用：箱臂规划及供给配对；边界：实际容量由带宽和箱臂共同限制。
+type denseFlyBoundaryGroup struct {
+	item   int
+	input  bool
+	rate   materialRate
+	routes []*transportRoute
+}
+
 // prepareDenseFlyBoundaryUnits 职责：按物料、用途及实际箱臂容量装配边界设施；使用：directBoundaryUnits回调；边界：不删除规范边，输入多去向用真实过滤臂，输出多来源用真实有向合流。
-func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transportRow) ([]denseSpatialUnit, error) {
+func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*transportRow) ([]denseSpatialUnit, error) {
 	if b.denseFlyBlackbox == nil || !exact.IsPositive(b.directBoundaryLaneLimit) {
 		return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: "配送黑盒缺少真实边界容量规划"}
 	}
-	type boundaryGroup struct {
-		item   int
-		input  bool
-		rate   materialRate
-		routes []*transportRoute
+	if err := rememberFlyDoseHosts(rows); err != nil {
+		return nil, err
 	}
-	groups := []*boundaryGroup{}
+	groups := []*denseFlyBoundaryGroup{}
 	for _, route := range b.transportRoutes {
 		if route.from != nil && route.to != nil {
 			continue
@@ -35,7 +40,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 			return nil, transportAllocationError(route.edge, route.rate, "边界份额超过所选箱臂与单带共同能力")
 		}
 		input := route.from == nil
-		var chosen *boundaryGroup
+		var chosen *denseFlyBoundaryGroup
 		for _, group := range groups {
 			if group.item == route.edge.ItemID && group.input == input && exact.Cmp(exact.Add(group.rate, route.rate), b.directBoundaryLaneLimit) <= 0 {
 				chosen = group
@@ -43,7 +48,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 			}
 		}
 		if chosen == nil {
-			chosen = &boundaryGroup{item: route.edge.ItemID, input: input}
+			chosen = &denseFlyBoundaryGroup{item: route.edge.ItemID, input: input}
 			groups = append(groups, chosen)
 		}
 		chosen.rate = exact.Add(chosen.rate, route.rate)
@@ -55,7 +60,11 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 		}
 		return groups[i].item < groups[j].item
 	})
+	if b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells {
+		pairFlySupplyFaces(groups)
+	}
 	b.owner = -1
+	root, _ := ctx.Value(densityPolarRootKey{}).(bool)
 	for _, group := range groups {
 		if err := b.checkGeneration("配送黑盒边界设施规划"); err != nil {
 			return nil, err
@@ -83,18 +92,29 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 		if err != nil {
 			return nil, err
 		}
-		// 两个真实同高节点把箱臂处的出入口引到箱外，后续portal据其已有有向邻边选择向外方向。
-		direction := math.Copysign(1, tail[0].a.x-endpoint.box.a.x)
-		middle := b.make(2000+b.setting.BeltLv, tail[0].a.x+direction, tail[0].a.y, tail[0].a.z)
-		head := b.make(2000+b.setting.BeltLv, tail[0].a.x+2*direction, tail[0].a.y, tail[0].a.z)
-		if group.input {
-			connect(tail[0], middle)
-			connect(middle, head)
-		} else {
-			connect(head, middle)
-			connect(middle, tail[0])
+		// 箱臂接头外保留真实出入方向。无监测和分流附件时只需一个节点；
+		// 附件及原生投影保留两节点，确保监测直带与球面臂端接驳净空。
+		armHead := tail[0]
+		direction := math.Copysign(1, armHead.a.x-endpoint.box.a.x)
+		inner := armHead
+		localHead := b.denseFlyBlackbox.localSupplyCells &&
+			(!b.denseFlyBlackbox.placedSupplyCells || productionPackingOptions(ctx).GridWidth > 0) && group.input
+		if (root || !shortProductionBelts(ctx)) && !localHead || group.input && (b.setting.EnableFlowMonitor || len(group.routes) > 1) {
+			inner = b.make(2000+b.setting.BeltLv, armHead.a.x+direction, armHead.a.y, armHead.a.z)
+			if group.input {
+				connect(armHead, inner)
+			} else {
+				connect(inner, armHead)
+			}
+			tail = append([]*placed{inner}, tail...)
 		}
-		endpoint.link, endpoint.belts = head, append([]*placed{middle}, tail...)
+		head := b.make(2000+b.setting.BeltLv, inner.a.x+direction, inner.a.y, inner.a.z)
+		if group.input {
+			connect(inner, head)
+		} else {
+			connect(head, inner)
+		}
+		endpoint.link, endpoint.belts = head, tail
 		facility := &denseFlyBoundaryFacility{store: store, endpoint: endpoint, routes: group.routes, branches: map[*transportRoute][]*placed{}, monitorHeads: map[*transportRoute]*placed{}}
 		ports := []denseStreetPort{}
 		if group.input && len(group.routes) > 1 {
@@ -114,11 +134,11 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, _ []*transpo
 				}
 				route.sharedPath = append(route.sharedPath, endpoint.belts...)
 			}
-			ports = append(ports, denseStreetPort{item: group.item, input: !group.input, head: head, inner: middle})
+			ports = append(ports, denseStreetPort{item: group.item, input: !group.input, head: head, inner: inner})
 			if group.input && b.setting.EnableFlowMonitor {
-				// 所有箱臂先汇入tail[0]，随后两个地面节点构成真实监测宿主，不能在箱库存上虚标监测。
-				tail[0].record.Parameters = []int32{int32(group.item), beltRateLabel(group.rate)}
-				b.makeDenseFlyBoundaryMonitor(middle)
+				// 先汇合全部箱臂，再在后继的直带宿主监测整路流量。
+				armHead.record.Parameters = []int32{int32(group.item), beltRateLabel(group.rate)}
+				b.makeDenseFlyBoundaryMonitor(inner)
 			}
 		}
 		for _, route := range group.routes {

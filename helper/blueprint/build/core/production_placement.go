@@ -41,6 +41,8 @@ type productionPlacement struct {
 	wires      [][]denseSpatialWire
 	boundary   [][]productionPlacementPort
 	body       productionPlacementBounds
+	// shortBelts 让实际接线对参与整场排布，门的外壳和剩余端口继续参加完整净空检验。
+	shortBelts bool
 }
 
 // productionPlacementPort 职责：记录需到西边界的真实端点及相邻内带。使用：模式一姿态评分。边界：方向信息只用于计算额外转向代价。
@@ -71,6 +73,7 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 		footprints: map[*placed]*[2]vector{},
 		wires:      make([][]denseSpatialWire, len(ordered)),
 		boundary:   make([][]productionPlacementPort, len(ordered)),
+		shortBelts: shortProductionBelts(ctx) && (b.policy.mode == 1 || productionPackingOptions(ctx).GroupConnectedUnits),
 	}
 	prototypes := map[[2]int16]*[2]vector{}
 	owners := map[*placed]int{}
@@ -133,6 +136,17 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 		connections[i], connections[j] = append(connections[i], j), append(connections[j], i)
 		wires[i] = append(wires[i], denseSpatialWire{moving: source, fixed: target, weight: route.placementWeight})
 		wires[j] = append(wires[j], denseSpatialWire{moving: target, fixed: source, weight: route.placementWeight})
+	}
+	if productionPackingOptions(ctx).GroupConnectedUnits {
+		order, err := connectedPlacementOrder(ctx, connections)
+		if err != nil {
+			return nil, err
+		}
+		source := append([]denseSpatialUnit(nil), ordered...)
+		for i, unit := range order {
+			ordered[i], p.wires[i], p.boundary[i] = source[unit], wires[unit], boundary[unit]
+		}
+		return p, nil
 	}
 	type priority struct {
 		index, depth int
@@ -202,6 +216,10 @@ func (p *productionPlacement) score(index int, body productionPlacementBounds, d
 		}
 	}
 	score := policy.packingCost(area, aspect, wire)
+	if p.shortBelts {
+		// 按厂区的线性尺度计价：同样一格端口偏移在大包络中的面积代价也更高。
+		score = policy.packingCost(area, aspect, 0) + wire*math.Sqrt(area)
+	}
 	if body.valid {
 		width, height := p.body.union(body, dx, dy).size()
 		score += layoutShapeCost(policy.PreferredAspect, width*height, math.Max(width, height)/math.Min(width, height))

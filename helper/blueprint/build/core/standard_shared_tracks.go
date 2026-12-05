@@ -73,6 +73,7 @@ func planStandardSharedInputs(p productionLine, recipe quant.Recipe, setting Set
 
 // buildStandardSharedTracks 将已核验的南北槽位接到同一组整数格地面带；奇数台的最后一列只建一台。
 func (b *builder) buildStandardSharedTracks(p productionLine, recipe quant.Recipe, count int, conf geometry, plan standardTrackPlan) (*line, error) {
+	begin := len(b.all)
 	ports := plan.ports
 	l := &line{info: p, recipe: recipe, sprayStreetShared: plan.sprayPrefix != 0 && len(recipe.Items) == 1}
 	pitch := machineSpacing(p.MachineType, conf, b.setting.extraSpace(p.MachineType))
@@ -170,6 +171,10 @@ func (b *builder) buildStandardSharedTracks(p productionLine, recipe quant.Recip
 		connect(south, corner[0])
 		connect(corner[len(corner)-1], northFeed[0])
 		l.inputs[0] = append(append(tracks[0], corner...), northFeed...)
+	}
+	if shortProductionBelts(b.generationCtx) && b.policy != nil && b.policy.lineAssembly.reverseOutputRows &&
+		!usesFoundryCore(b.generationCtx) {
+		b.trimMachineTrackEnds(l, begin)
 	}
 	return l, nil
 }

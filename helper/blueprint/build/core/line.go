@@ -45,6 +45,10 @@ type line struct {
 	sprayStreetShared bool
 	// shortAxisRack 的供电按实际短轴产线统一补齐，避免套用不同朝向的固定杆位。
 	shortAxisRack bool
+	// recycleRack 职责：标记端面与侧槽轨的实际几何；使用：选择并复核回收优先门的物理方向；边界：不改变毛流。
+	recycleRack bool
+	// standardCompactPaired 职责：标识中央共轨的普通相向机器排；使用：整厂叠排和最终真实跨度核验；边界：不改变任何密铺标记或规则。
+	standardCompactPaired bool
 	// machineDirect 表示该行由机器端口路线证明覆盖，空普通带位由显式实体臂替代。
 	machineDirect bool
 	// referenceLowTracks 职责：标识来源型紧凑轨道单元；使用：局部容量与供电；边界：包括低层轨道及同侧地面三轨，不跳过最终规则。
@@ -129,7 +133,7 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 	if b.denseRefineryEligible(p, r) {
 		return b.buildDenseRefineryLine(p, r, count, mode, lineIndex, last)
 	}
-	if b.referenceChemicalFourEligible(p, r) || b.referenceLowTrackEligible(p, r) {
+	if b.referenceChemicalFourEligible(p, r) || b.referenceLowTrackEligible(p, r) || (count > 1 && b.usesCapacityPairedTracks(p, r)) {
 		return b.buildReferenceLowLine(p, r, count, mode, lineIndex, last)
 	}
 	start := len(b.all)
@@ -140,6 +144,21 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 	conf, ok := facts.geometry[p.MachineType]
 	if !ok {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "配方机器或输入数量不支持当前布局"}
+	}
+	if l, err := b.buildRecycleRack(p, r, count, conf); l != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+	}
+	if count > 1 {
+		if plan, ok := b.planStandardCompactPair(p, r); ok {
+			l, err := b.buildStandardCompactPair(p, r, count, plan)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
 	}
 	if b.generationCtx != nil {
 		if layout, ok := b.generationCtx.Value(casimirLayoutKey{}).(casimirLayout); ok && layout.kind == casimirPaired && layout.consumer == b.owner {
@@ -251,6 +270,12 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 		ground = int(math.Ceil(float64(count) / float64(ports.layers)))
 	}
 	spacing := b.setting.productionRowPitch(p.MachineType, conf, b.policy)
+	shortTracks := shortProductionBelts(b.generationCtx) && b.policy != nil && b.policy.lineAssembly.reverseOutputRows &&
+		!b.policy.separateBelts && !b.policy.lineAssembly.useFlyTransport &&
+		!usesFoundryCore(b.generationCtx) && !useFoundationPorts && pairCount == 0
+	if shortTracks && b.policy.usesGroundRows() {
+		spacing = conf.Space + float64(b.setting.extraSpace(p.MachineType))
+	}
 	if b.policy != nil && b.policy.density == densityDense && !b.policy.groundRowGeometry {
 		var err error
 		spacing, err = denseLineSpacing(p.MachineType, b.setting.extraSpace(p.MachineType))
@@ -434,6 +459,9 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 		if err := b.completeDensePair(l, pairCount, conf, ports, spacing, pre); err != nil {
 			return nil, err
 		}
+	}
+	if shortTracks {
+		b.trimMachineTrackEnds(l, start)
 	}
 	return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
 }

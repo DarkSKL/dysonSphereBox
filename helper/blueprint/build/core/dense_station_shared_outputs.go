@@ -61,6 +61,7 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 	result := make([]*transportRoute, 0, len(b.transportRoutes))
 	cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int)
 	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
+	_, bulk := stationBulkProcessPlanFrom(ctx)
 	merged := false
 	for _, route := range b.transportRoutes {
 		if err := ctx.Err(); err != nil {
@@ -87,6 +88,9 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 		}
 		var selected *denseStationOutputGroup
 		for _, group := range plan.groups {
+			if !bulk && route.from.processCell != group.representative.from.processCell {
+				continue
+			}
 			if regions != nil && regions[route.from] != regions[group.representative.from] {
 				continue
 			}
@@ -122,7 +126,7 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 		plan.byRoute[route] = selected
 	}
 	if !merged {
-		if byproductOnly || regions != nil {
+		if byproductOnly || regions != nil || usesStationProcessCells(ctx) {
 			return b.transportRoutes, nil
 		}
 		return nil, &blueprint.Error{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "当前出口没有可合并的同物品带，保留既有候选"}

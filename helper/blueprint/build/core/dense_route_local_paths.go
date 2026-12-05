@@ -145,7 +145,7 @@ func (env *transportEnvironment) findDenseLocalTransportPath(ctx context.Context
 		if anchor >= 0 {
 			probe.end = tail[anchor]
 			suffixLength = len(tail) - anchor - 1
-			for i := anchor; i+1 < len(tail); i++ {
+			for i := anchor; !env.marginalBelts && i+1 < len(tail); i++ {
 				suffixCost += env.transportPathCost([]vector{tail[i].a, tail[i+1].a})
 			}
 		}

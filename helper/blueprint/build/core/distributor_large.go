@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // largeDistributorFieldKey 职责：传递大厂几何策略；使用：单候选装配；边界：生命周期仅限该候选。
@@ -30,6 +33,70 @@ func largeDistributorField(input *PreparedInput) bool {
 	}
 	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
 	return ok && selection.tier <= 3 && req.SurfaceLayout.polarRoot && input.geometry.ExpandAdjacent
+}
+
+// DistributorRecoveryEligible 职责：识别需并行供送同一种原料的大型普通球面配送；
+// 使用：独立保险分支的请求级资格；边界：只读取冻结计划与所选装备，不改变高低纬合法窗口。
+func (input *PreparedInput) DistributorRecoveryEligible() bool {
+	if input == nil || input.graph == nil {
+		return false
+	}
+	req := input.request
+	layout := req.SurfaceLayout
+	if req.Mode != 2 || req.Density != densityStandard || req.search == nil ||
+		req.Plan.MachineCount < req.search.LargeLayoutThreshold || layout == nil ||
+		layout.Mode == "planar" || layout.GridSegment != 200 {
+		return false
+	}
+	belt, err := transport.BeltCapacityRat(req.Setting.BeltLv)
+	if err != nil {
+		return false
+	}
+	arm, err := transport.InserterCapacityRat(req.Setting.InserterLv, 1)
+	if err != nil {
+		return false
+	}
+	capacity := exact.Min(belt, exact.Mul(exact.Int(3), arm))
+	byItem := make(map[int]materialRate)
+	for _, edge := range input.graph.Edges {
+		if edge.FlowKind != "external-input" {
+			continue
+		}
+		rate, err := quant.FlowEdgeExactRate(edge)
+		if err != nil {
+			return false
+		}
+		byItem[edge.ItemID] = exact.Add(byItem[edge.ItemID], rate)
+	}
+	for _, rate := range byItem {
+		if exact.Cmp(rate, capacity) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// distributorRecoverySpecs 职责：派生一份已配置普通全场策略的局部供给与相向双排组合；
+// 使用：严格选区保险；边界：不借用行阵或紧凑大厂的额外几何，不省略正常列表或改写用户容量。
+func distributorRecoverySpecs(input *PreparedInput, options DistributorSearchOptions) ([]DistributorCandidateSpec, error) {
+	if !input.DistributorRecoveryEligible() || len(options.Standard) == 0 {
+		return nil, distributorSpecError("当前选区没有合资格的普通配送保险种子")
+	}
+	const group = "standard-field-recovery"
+	spec := distributorStrategySpec(DistributorCandidateSpec{
+		ID:       group + "/0",
+		GroupID:  group,
+		Topology: DistributorStandardField,
+		Recovery: true,
+		ProductionPacking: ProductionPackingOptions{
+			LocalSupplyCells:   true,
+			StandardPairedRows: true,
+		},
+	}, options.Standard[0])
+	if err := validateDistributorSpec(input, spec); err != nil {
+		return nil, err
+	}
+	return []DistributorCandidateSpec{spec}, nil
 }
 
 // prioritizeLargeDistributor 职责：先试有限的大厂独立机排，失败时恢复原组；使用：候选规格验证前；边界：仅启用现有密度的黑盒，不覆盖显式禁用的拓扑。

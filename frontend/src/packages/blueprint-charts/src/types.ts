@@ -19,6 +19,8 @@ export interface ChartBuilding {
   readonly name: string
   readonly modelIndex: number
   readonly recipeId: number
+  /** 当前生效配方的有效产物物品编号列表（主产物在前，多产物联产合组展示）；研究态研究站或未配置配方的设备缺省。 */
+  readonly productItemIds?: readonly number[]
   readonly position: GridPoint
   readonly yaw: number
   /** 当地经向和纬向的格长不同时，将模型的东西投影换算为 Area 局部格。 */
@@ -81,12 +83,20 @@ export interface ProductionBalance {
   readonly configuredMachines: number
   readonly unratedMachines: number
 }
+/** 高纬保角地表投影参数：将根网格经向坐标按 cos(lat) 换算为等比例物理坐标，消除建筑横向挤压。 */
+export interface AreaLatitudeProjection {
+  readonly originLatitude: number
+  readonly segments: number
+  readonly centerX: number
+}
+
 export interface FloorplanArea {
   readonly index: number
   readonly width: number
   readonly height: number
-  /** 含越出编码矩形的可见建筑和连接端点。 */
+  /** 含越出编码矩形的可见建筑和连接端点（启用保角投影时为真实物理平面外接框）。 */
   readonly bounds: GridRect
+  readonly projection?: AreaLatitudeProjection
   readonly buildings: readonly ChartBuilding[]
   readonly belts: readonly ChartSegment[]
   readonly sorters: readonly ChartSegment[]
@@ -127,7 +137,7 @@ export interface AnalysisOptions {
   readonly occupancy?: FloorplanScene['occupancy']
   readonly signal?: AbortSignal
 }
-export type FloorplanLayer = 'grid' | 'emptyRects' | 'belts' | 'sorters' | 'buildings' | 'footprints' | 'stations' | 'product' | 'directions'
+export type FloorplanLayer = 'grid' | 'emptyRects' | 'belts' | 'sorters' | 'buildings' | 'footprints' | 'stations' | 'product' | 'directions' | 'recipeIcons'
 export type FloorplanTheme = 'light' | 'dark'
 export interface FloorplanOverlay {
   /** 每个可见 Area 绘制一次。画布已裁剪至地图，使用 CSS 像素，project 将局部格坐标转成画布坐标。 */
@@ -142,10 +152,44 @@ export interface RenderOptions {
   readonly buildingList?: boolean
   readonly width?: number
   readonly height?: number
+  /** 原画材质模式：严格按贴图原生 32px/格 比例布局，不压缩画幅；支持超大画布强制分块拼接导出。 */
+  readonly nativeScale?: boolean
+  /** 原画模式单画布交互预览边长上限（像素）；超出时预览等比缩至该上限，导出仍按原画尺寸无损拼接。 */
+  readonly maxPreviewEdge?: number
   /** 指定单区；默认分区绘制完整蓝图。 */
   readonly areaIndex?: number
   readonly layers?: Partial<Record<FloorplanLayer, boolean>>
   readonly overlays?: readonly FloorplanOverlay[]
   /** 在建筑原点及其实际 yaw 坐标系中绘制图标（像素单位，北向上）。返回 true 使用该图标。 */
   readonly drawBuilding?: (ctx: CanvasRenderingContext2D, building: ChartBuilding, pixelsPerGrid: number) => boolean
+}
+
+/** 布局规划只读摘要：提前暴露最终导出像素尺寸、原生每格像素数与推荐分块估算，供预览与强制拼接共用。 */
+export interface FloorplanLayoutSummary {
+  readonly width: number
+  readonly height: number
+  readonly pixelsPerGrid: number
+  readonly nativeScale: boolean
+  readonly tileWidth: number
+  readonly bandHeight: number
+  readonly tileCount: number
+}
+
+/** 分块渲染单块回调载荷（严格按行带自上而下、从左到右产出）。 */
+export interface FloorplanTileChunk {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly index: number
+  readonly total: number
+  readonly blob: Blob
+}
+
+/** 分块无损渲染配置。 */
+export interface TiledRenderOptions extends RenderOptions {
+  readonly tileWidth?: number
+  readonly bandHeight?: number
+  readonly signal?: AbortSignal
+  readonly onTile: (chunk: FloorplanTileChunk) => Promise<void> | void
 }

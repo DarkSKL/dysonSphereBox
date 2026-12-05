@@ -106,6 +106,16 @@ type ChunkResult struct {
 	Done bool `json:"done"`
 }
 
+// ReportStitchSession 职责：返回已通过原生保存对话框确认的工程报告分块拼接会话参数；使用：原画材质分块导出；边界：用户取消保存时 SessionID 为空字符串。
+type ReportStitchSession struct {
+	// SessionID 职责：唯一标识本次磁盘流式拼接会话；使用：后续 Append/Finish/Abort 调用；边界：空串表示用户取消保存。
+	SessionID string `json:"sessionId"`
+	// TileWidth 职责：建议单个横向分块最大宽度（像素）；使用：前端分块渲染步长；边界：正整数。
+	TileWidth int `json:"tileWidth"`
+	// BandHeight 职责：当前行带最大高度（像素），与后端单带流式缓存严格一致；使用：前端逐带送图；边界：正整数。
+	BandHeight int `json:"bandHeight"`
+}
+
 // WorkspaceRequest 职责：保存可复核的计算方案快照；使用：导出方案 JSON；边界：不包含账号、文件路径或实际资源库内容。
 type WorkspaceRequest struct {
 	// Density 职责：保存独立密度选项；使用：导出工作区；边界：缺省普通，未知枚举拒绝。

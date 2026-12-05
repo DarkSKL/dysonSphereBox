@@ -318,6 +318,16 @@
                         }
                       ]
                     },
+                    "bufferedShelfRecovery": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
                     "capacityFill": {
                       "anyOf": [
                         {
@@ -1318,7 +1328,153 @@
                                               }
                                             ]
                                           },
+                                          "compactFlyCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
                                           "compactPorts": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "exchangeUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "gridHeight": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 32767,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "gridWidth": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 32767,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "groupConnectedUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "insetPolarUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "localSupplyCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "matchInputs": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "pairedRows": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "processCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "recycleRack": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "shortBelts": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "standardPairedRows": {
                                             "anyOf": [
                                               {
                                                 "type": "boolean"
@@ -1330,6 +1486,16 @@
                                           }
                                         },
                                         "type": "object"
+                                      },
+                                      {
+                                        "$ref": "#/$defs/reference"
+                                      }
+                                    ]
+                                  },
+                                  "recovery": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
                                       },
                                       {
                                         "$ref": "#/$defs/reference"
@@ -1616,6 +1782,16 @@
                             ]
                           },
                           "type": "array"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "recoveryOnly": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
                         },
                         {
                           "$ref": "#/$defs/reference"
@@ -2139,7 +2315,153 @@
                                               }
                                             ]
                                           },
+                                          "compactFlyCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
                                           "compactPorts": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "exchangeUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "gridHeight": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 32767,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "gridWidth": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 32767,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "groupConnectedUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "insetPolarUnits": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "localSupplyCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "matchInputs": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "pairedRows": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "processCells": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "recycleRack": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "shortBelts": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "standardPairedRows": {
                                             "anyOf": [
                                               {
                                                 "type": "boolean"
@@ -2151,6 +2473,16 @@
                                           }
                                         },
                                         "type": "object"
+                                      },
+                                      {
+                                        "$ref": "#/$defs/reference"
+                                      }
+                                    ]
+                                  },
+                                  "recovery": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
                                       },
                                       {
                                         "$ref": "#/$defs/reference"
@@ -2274,6 +2606,35 @@
               "type": "string"
             },
             "tool": {
+              "const": "distributor.validate-regions@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
               "const": "factory.check-candidate-shape@1"
             },
             "with": {
@@ -2281,6 +2642,21 @@
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "maximumBeltLengthMeters": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
                     "maximumEnvelopeArea": {
                       "anyOf": [
                         {
@@ -2290,6 +2666,23 @@
                             }
                           ],
                           "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "maximumFacilities": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": -1
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
                         },
                         {
                           "$ref": "#/$defs/reference"
@@ -2572,7 +2965,23 @@
               "anyOf": [
                 {
                   "additionalProperties": false,
-                  "properties": {},
+                  "properties": {
+                    "maximumEnvelopeArea": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
                   "type": "object"
                 },
                 {
@@ -4011,6 +4420,21 @@
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "maximumEnvelopeArea": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
                     "specification": {
                       "anyOf": [
                         {
@@ -4063,7 +4487,153 @@
                                         }
                                       ]
                                     },
+                                    "compactFlyCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "compactPorts": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "exchangeUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "gridHeight": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 32767,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "gridWidth": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 32767,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "groupConnectedUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "insetPolarUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "localSupplyCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "matchInputs": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "pairedRows": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "processCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "recycleRack": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "shortBelts": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "standardPairedRows": {
                                       "anyOf": [
                                         {
                                           "type": "boolean"
@@ -4711,7 +5281,153 @@
                                                 }
                                               ]
                                             },
+                                            "compactFlyCells": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
                                             "compactPorts": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "exchangeUnits": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "gridHeight": {
+                                              "anyOf": [
+                                                {
+                                                  "allOf": [
+                                                    {
+                                                      "maximum": 32767,
+                                                      "minimum": 0
+                                                    }
+                                                  ],
+                                                  "maximum": 9223372036854775807,
+                                                  "minimum": -9223372036854775808,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "gridWidth": {
+                                              "anyOf": [
+                                                {
+                                                  "allOf": [
+                                                    {
+                                                      "maximum": 32767,
+                                                      "minimum": 0
+                                                    }
+                                                  ],
+                                                  "maximum": 9223372036854775807,
+                                                  "minimum": -9223372036854775808,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "groupConnectedUnits": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "insetPolarUnits": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "localSupplyCells": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "matchInputs": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "pairedRows": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "processCells": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "recycleRack": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "shortBelts": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "standardPairedRows": {
                                               "anyOf": [
                                                 {
                                                   "type": "boolean"
@@ -4815,6 +5531,28 @@
                                       "anyOf": [
                                         {
                                           "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "smallStationFit": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "smallStationFitRank": {
+                                      "anyOf": [
+                                        {
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
                                         },
                                         {
                                           "$ref": "#/$defs/reference"
@@ -4988,13 +5726,121 @@
               "type": "string"
             },
             "tool": {
+              "const": "production-packing.check-cost@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "maximumBeltLengthMeters": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "maximumEnvelopeArea": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "maximumFacilities": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": -1
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
               "const": "production-packing.prepare@1"
             },
             "with": {
               "anyOf": [
                 {
                   "additionalProperties": false,
-                  "properties": {},
+                  "properties": {
+                    "fitStations": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "shortBelts": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "tightenSupply": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
                   "type": "object"
                 },
                 {
@@ -6833,7 +7679,153 @@
                                         }
                                       ]
                                     },
+                                    "compactFlyCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "compactPorts": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "exchangeUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "gridHeight": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 32767,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "gridWidth": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 32767,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "groupConnectedUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "insetPolarUnits": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "localSupplyCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "matchInputs": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "pairedRows": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "processCells": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "recycleRack": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "shortBelts": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "standardPairedRows": {
                                       "anyOf": [
                                         {
                                           "type": "boolean"
@@ -6937,6 +7929,28 @@
                               "anyOf": [
                                 {
                                   "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
+                            "smallStationFit": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
+                            "smallStationFitRank": {
+                              "anyOf": [
+                                {
+                                  "maximum": 9223372036854775807,
+                                  "minimum": -9223372036854775808,
+                                  "type": "integer"
                                 },
                                 {
                                   "$ref": "#/$defs/reference"
@@ -7542,6 +8556,53 @@
               "type": "string"
             },
             "tool": {
+              "const": "surface.prepare-expanded@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "index": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
               "const": "surface.prepare@1"
             },
             "with": {
@@ -7882,6 +8943,23 @@
                       }
                     }
                   }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "stopWhen"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "includeCurrent": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "includeCurrent"
+                    ]
+                  }
                 }
               ],
               "if": {
@@ -8063,6 +9141,10 @@
                   "maximum": 86400000,
                   "minimum": 0,
                   "type": "integer"
+                },
+                "stopWhen": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "timeoutFailure": {
                   "minLength": 1,

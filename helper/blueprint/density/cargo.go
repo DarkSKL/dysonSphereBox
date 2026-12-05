@@ -44,6 +44,8 @@ type CargoOptions struct {
 	Boundaries []CargoBoundary
 	// PlanarUp 职责：指定平面候选的固定向上方向；使用：切平面几何预检；边界：nil代表球面径向，非nil必须为有限非零向量。
 	PlanarUp *CargoPoint
+	// PlanarSamples 职责：复用平面曲线的只读样本；使用：同次请求重复试摆；边界：仅固定法向生效。
+	PlanarSamples *CargoPlanarSamples
 }
 
 // CargoBinding 职责：返回足够接近目标的实际采样及可编码引用；使用：重写分拣器带端；边界：位置只属于调用方允许的主链锚点。
@@ -108,6 +110,8 @@ type CargoSampler struct {
 	paths map[int32]cargoPathLinks
 	// up 职责：可选固定平面法向；使用：兼容平面诊断；边界：nil使用径向法向。
 	up *CargoPoint
+	// planarSamples 职责：共享固定法向的基础曲线；使用：通过邻接检查后；边界：不共享侧支校验。
+	planarSamples *CargoPlanarSamples
 	// mu 职责：保护曲线缓存；使用：并行候选查询；边界：不保护外部可写对象。
 	mu sync.Mutex
 	// cache 职责：复用段计算结果；使用：同一位置多臂引用；边界：构造后记录不可变化。
@@ -130,6 +134,7 @@ func NewCargoSampler(records []blueprint.Building, positions []CargoPoint, optio
 			return nil, fmt.Errorf("%w：平面向上方向", ErrCargoGeometry)
 		}
 		s.up = &up
+		s.planarSamples = option.PlanarSamples
 	}
 	byIndex := make(map[int32]blueprint.Building, len(records))
 	for i, record := range records {
@@ -446,6 +451,13 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 		next = neighbor.position
 	}
 	up := s.upAt(center)
+	var key cargoPlanarSampleKey
+	if s.planarSamples != nil {
+		key = makeCargoPlanarSampleKey(previous, center, next, up, hasPrevious, hasNext)
+		if samples, ok := s.planarSamples.load(key); ok {
+			return samples, nil
+		}
+	}
 	c, err := measureCargoBase(index, previous, center, next, up, hasPrevious, hasNext)
 	if err != nil {
 		return cargoSegment{}, err
@@ -461,6 +473,9 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 		}
 		point := cargoBezier(c.left, c.controlA, c.controlB, c.right, t)
 		result.samples[c.leftCount+offset] = cargoAdd(point, cargoScale(s.upAt(point), .15))
+	}
+	if s.planarSamples != nil {
+		s.planarSamples.store(key, result)
 	}
 	return result, nil
 }

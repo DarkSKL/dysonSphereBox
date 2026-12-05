@@ -98,7 +98,8 @@ func completePreparedInputIdentity(ctx context.Context, input *PreparedInput) er
 		if err != nil {
 			return inputStageCause(ctx, err)
 		}
-		input.factBytes = 4 * (int64(len(data)) + int64(len(graph)))
+		input.datasetBytes = 4 * int64(len(data))
+		input.factBytes = input.datasetBytes + 4*int64(len(graph))
 	}
 	if err := ctx.Err(); err != nil {
 		return err

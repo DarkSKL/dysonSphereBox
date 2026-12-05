@@ -34,14 +34,20 @@ func (c *finalizationCloner) retainedBytes(overhead int64) int64 {
 
 // seedPlacedGraph 职责：以连续内存预登记实际实体图的复制身份；使用：冻结及规则独占视图；边界：仍复制全部可变字段，图外引用继续由通用复制器处理。
 func (c *finalizationCloner) seedPlacedGraph(source []*placed) {
+	if len(source) == 0 {
+		return
+	}
+	if len(c.pointers) == 0 {
+		c.pointers = make(map[any]any, len(source))
+	}
 	unseen := make([]*placed, 0, len(source))
-	unique := make(map[*placed]bool, len(source))
 	for _, node := range source {
-		if node == nil || unique[node] {
+		if node == nil {
 			continue
 		}
-		unique[node] = true
 		if _, exists := c.pointers[node]; !exists {
+			// 预登记本轮发现的唯一节点，所有占位都会在复制字段之前替换成真实地址。
+			c.pointers[node] = nil
 			unseen = append(unseen, node)
 		}
 	}

@@ -12,6 +12,8 @@ toolDefaults:
     surfaceHeightSeeds: {$param: surfaceHeightSeeds}
     # true 允许枚举共享行布局。下方 $state 字段读取公共、模式与地理覆盖合并后的跨度、分组、朝向和排序。
     sharedRows: true
+    # 大型普通缓存工厂在既有空间候选之后试装限纬行阵。
+    bufferedShelfRecovery: true
     # 普通共享短行的排序候选，每项 0～3，最多四项。空列表关闭这类扩展。
     # 0、2 优先大单元，1、3 沿用输入顺序，2、3 还计入估算线长。
     sharedRowOrders: [0, 3]

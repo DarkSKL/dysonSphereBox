@@ -14,7 +14,7 @@ import (
 
 // canCompactMachineRecycles 职责：限定可重复试摆出货的行；使用：回流装配开始前；边界：缓存和其它专用净出口保留原装配路径。
 func (b *builder) canCompactMachineRecycles(row *transportRow) bool {
-	return compactProductionPorts(b.generationCtx) && b.canConnectOutputBelt() &&
+	return (compactProductionPorts(b.generationCtx) || shortProductionBelts(b.generationCtx)) && b.canConnectOutputBelt() &&
 		b.policy != nil && b.policy.logistics.validateConnectedRoutes && !b.setting.EnableIntermediateBuffer &&
 		row.terminalShare == nil && row.terminalTrunk == nil && b.denseMaterialNetworks == nil
 }

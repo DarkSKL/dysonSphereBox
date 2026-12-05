@@ -189,9 +189,8 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   // =============== 量差动画提交闸门 ===============
   // 说明：从本轮开始重放差量起，到转发层在动画收尾时调用 finishPreviewReplay 为止，到达的 commitPreview（完整蓝图）先缓存；
   //       这段时间内的 code 变化同理跳过，避免整份蓝图提前覆盖动画画面。
-  // 边界：闸门必须在动画真正开始之前就合上（beginPreviewReplay），否则 generate() 的完整蓝图会在转发层等待算法舞台的空档里
-  //       直接落到场景上，重放时的 add 全部变成"重复新增"被库拒绝，动画就放不出来了；没有重放过差量时 commitPreview 立即提交，
-  //       beginPreview / discardPreview / 释放实例都会清空缓存与闸门。
+  // 边界：转发层收集候选差量时合上闸门，开始重放后保留到动画收尾，跳过重放时立即放行完整蓝图。
+  //       beginPreview / discardPreview / 释放实例也会清空缓存与闸门。
   private replayingDeltas = false
   private replayPending = false
   private pendingCommitBlueprint: string | null = null
@@ -314,7 +313,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.previewSnapshot = {code: this.host.inputs.blueprint().code, buildingCount: this.buildingCount}
     // 清空正式场景：库的 beginPreview 保留旧场景，这里把建筑按 ID 分批摘掉。
     // 不再整份加载空白蓝图——那会把星球和相机一起重建，且把内部数据整份替换成空蓝图；
-    // 剩余目标在"响应到达、准备切页"时由 finishPreviewClear 合并成一次调用删完。
+    // 需要重放时，剩余目标由 finishPreviewClear 合并成一次调用删完。
     if (this.startClear()) this.isolate(() => this.viewer?.beginPreview())
   }
 
@@ -331,9 +330,8 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   }
 
   /**
-   * 合上提交闸门：本轮已有差量进入缓存、确定会重放时由转发层调用。
-   * 说明：转发层要等算法舞台播完才切回蓝图预览并开始重放，这段空档里 generate() 的完整蓝图随时会到达；
-   *       闸门必须在那一刻之前合上，否则整份蓝图先落进场景，重放就变成了对全量场景的重复新增。
+   * 合上提交闸门：本轮已有差量进入缓存时由转发层调用。
+   * 说明：完整蓝图等待重放决定，避免正式结果提前写入场景，导致后续差量重复新增建筑。
    * 边界：只在 viewer 就绪时生效；finishPreviewReplay / discardPreview / beginPreview / 释放实例都会打开。
    */
   beginPreviewReplay(): void {
@@ -360,9 +358,9 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   }
 
   /**
-   * 立刻删完剩余的清场目标：转发层在"响应已到、准备切到蓝图预览并开始重放"时调用。
+   * 立刻删完剩余的清场目标：转发层在立体预览准备重放时调用。
    * 说明：渐进清场把重建开销摊在生成期间，这里把剩下的建筑合并成**一次** deleteBuilding 调用删完，
-   *       保证切页那一帧正式场景已经空了，重放不会与上一轮的旧建筑叠在一起。
+   *       让重放从空场景开始，避免旧建筑和本轮候选叠在一起。
    * 边界：删除失败时尝试加载空白蓝图；清场仍失败则由转发层提交正式结果。
    */
   finishPreviewClear(): boolean {

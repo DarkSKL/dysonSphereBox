@@ -5,21 +5,26 @@ import {chamferedRectPath, drawCornerBrackets, drawIsoCube, type ChartFonts, typ
 import type {BuildingInventory, BuildingInventoryRow, FloorplanArea, FloorplanScene, GridRect, ProductionBalance, ProductionFlowRow} from './types'
 
 // =============== 右侧蓝图工程分析面板 ===============
-// 说明：采用「上区产能分析（净输入 / 净输出）+ 下区建筑清单（分组明细 + 合计）」的双段结构，
+// 说明：采用「上区产能分析（上方需求输入矩阵 ↓ 下方产出输出矩阵）+ 下区建筑清单（分组明细 + 合计）」的双段结构，
 //       视觉延续「量化与蓝图」的切角外壳、括角刻线、Oxanium 表格数字与蓝/青/金/紫四口径语义色。
-// 大数据策略：
-//   1. 输入/输出自动区分为「核心边界项（主产物 / 纯原料 / 物流塔配置）」与「次级/余量项」；
-//   2. 核心项采用双列精读格（附混合对数微条，跨越 4 个数量级仍可读），单条时自动铺满整行；
-//   3. 条目过多时，次级项自动收敛为 4 列紧凑图标速率格，最多展示 2 行，超出部分合并为「+N 项 · 速率」聚合格；
-//   4. 数值超大时自动切换 k / M / G 紧凑工程单位，彻底杜绝纵向爆炸与横向文字溢出。
+// 产能分析布局策略：
+//   1. 输入与输出均采用 7 列定宽切角物料卡（真实物品图标 + 简称 + 底部独立速率条），直观呈现「输入 ↓ 输出」产线转化关系；
+//   2. 单行（≤7 项）水平居中与中置下行箭头对齐，多行按列左对齐保持纵列秩序；
+//   3. 主产物采用翡翠高亮外框与「主」角标，中间品补口与余量副产物以轻量化边框与「补 / 余」角标柔和区分；
+//   4. 最多 3 行（21 格），超出部分自动收敛到末格「+N 项」聚合格，大数值自动切换 k / M / G 紧凑单位，彻底杜绝溢出。
 
 const numbers = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2})
 const integers = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 0})
 const ITEM_SPRITE_CELL = 64
-const MAX_PRIMARY_INPUTS = 8
-const MAX_PRIMARY_OUTPUTS = 4
-const SECONDARY_COLS = 4
-const MAX_SECONDARY_SLOTS = SECONDARY_COLS * 2
+const FLOW_TILE_COLS = 7
+const MAX_FLOW_ROWS = 3
+const MAX_FLOW_SLOTS = FLOW_TILE_COLS * MAX_FLOW_ROWS
+const FLOW_TILE_H = 74
+const FLOW_TILE_GAP_X = 5
+const FLOW_TILE_GAP_Y = 5
+const FLOW_BAND_HEAD_H = 18
+const FLOW_BAND_HEAD_GAP = 6
+const FLOW_ARROW_BRIDGE_H = 28
 
 type GroupKey = 'production' | 'logistics' | 'power' | 'storage' | 'other'
 interface InventoryGroup {
@@ -41,17 +46,13 @@ interface PanelContext {
 interface FlowBandPlan {
   readonly kind: 'input' | 'output'
   readonly label: string
+  readonly rateHint: string
   readonly totalCount: number
-  readonly totalRate: number
-  readonly primary: readonly ProductionFlowRow[]
-  readonly secondaryVisible: readonly ProductionFlowRow[]
+  readonly visible: readonly ProductionFlowRow[]
   readonly overflowCount: number
   readonly overflowRate: number
-  readonly maxPrimaryRate: number
-  readonly primaryCols: 1 | 2
-  readonly primaryRowH: number
-  readonly primaryRows: number
-  readonly secondaryRows: number
+  readonly slotCount: number
+  readonly rowCount: number
   readonly height: number
 }
 
@@ -133,65 +134,43 @@ function percentText(part: number, total: number): string {
 }
 
 /**
- * 为单侧物流流向（净输入 / 净输出）规划分层密度布局：
- * - 优先把主产物、纯外部原料、物流塔配置项放入双列精读区（上限 8/4 项）；
- * - 其余或超出项自动折叠为最多 2 行的 4 列紧凑图标速率矩阵，再超出时末格合并为「+N 项」。
+ * 为单侧物流流向（净输入 / 净输出）规划统一 7 列物料卡布局：
+ * - 所有物料按优先级（主产物 → 核心边界 → 中间品补口/余量）排布在统一矩阵中；
+ * - 超过 3 行（21 格）时自动将末尾隐藏项收敛为「+N 项」聚合格，防止超大型综合蓝图撑爆高度。
  */
 function planFlowBand(
   kind: 'input' | 'output',
   rows: readonly ProductionFlowRow[],
-  totalRate: number,
 ): FlowBandPlan | null {
   if (!rows.length) return null
-  const primaryCap = kind === 'input' ? MAX_PRIMARY_INPUTS : MAX_PRIMARY_OUTPUTS
-  const boundaryRows = rows.filter(r => r.tier !== 'residual')
-  // 若全部都是中间品差额（极少见），仍取前几项进入主区展示，避免主区为空。
-  const primaryCount = boundaryRows.length > 0
-    ? Math.min(boundaryRows.length, primaryCap)
-    : Math.min(rows.length, kind === 'input' ? 6 : 2)
-  const primary = rows.slice(0, primaryCount)
-  const rest = rows.slice(primaryCount)
-
-  let secondaryVisible: readonly ProductionFlowRow[] = []
+  let visible: readonly ProductionFlowRow[]
   let overflowCount = 0
   let overflowRate = 0
-  if (rest.length > 0) {
-    if (rest.length <= MAX_SECONDARY_SLOTS) {
-      secondaryVisible = rest
-    } else {
-      secondaryVisible = rest.slice(0, MAX_SECONDARY_SLOTS - 1)
-      const hidden = rest.slice(MAX_SECONDARY_SLOTS - 1)
-      overflowCount = hidden.length
-      overflowRate = hidden.reduce((sum, r) => sum + r.ratePerMinute, 0)
-    }
+  if (rows.length <= MAX_FLOW_SLOTS) {
+    visible = rows
+  } else {
+    visible = rows.slice(0, MAX_FLOW_SLOTS - 1)
+    const hidden = rows.slice(MAX_FLOW_SLOTS - 1)
+    overflowCount = hidden.length
+    overflowRate = hidden.reduce((sum, r) => sum + r.ratePerMinute, 0)
   }
 
-  const primaryCols: 1 | 2 = primary.length === 1 ? 1 : 2
-  const primaryRowH = primary.length <= 2 ? 32 : 28
-  const primaryRows = Math.ceil(primary.length / primaryCols)
-  const secondarySlotCount = secondaryVisible.length + (overflowCount > 0 ? 1 : 0)
-  const secondaryRows = secondarySlotCount > 0 ? Math.ceil(secondarySlotCount / SECONDARY_COLS) : 0
-  const maxPrimaryRate = primary.reduce((m, r) => Math.max(m, r.ratePerMinute), 0)
+  const slotCount = visible.length + (overflowCount > 0 ? 1 : 0)
+  const rowCount = Math.ceil(slotCount / FLOW_TILE_COLS)
+  const gridH = rowCount * FLOW_TILE_H + Math.max(0, rowCount - 1) * FLOW_TILE_GAP_Y
+  const height = FLOW_BAND_HEAD_H + FLOW_BAND_HEAD_GAP + gridH
 
-  const headerH = 20
-  const primaryH = primaryRows * primaryRowH + Math.max(0, primaryRows - 1) * 4
-  const secondaryH = secondaryRows > 0 ? 18 + secondaryRows * 23 + Math.max(0, secondaryRows - 1) * 4 : 0
-  const height = headerH + 4 + primaryH + (secondaryH > 0 ? 6 + secondaryH : 0)
-
+  const hasResidual = rows.some(r => r.tier === 'residual')
   return {
     kind,
-    label: kind === 'input' ? '净输入' : '净输出',
+    label: kind === 'input' ? '输入需求' : '输出产物',
+    rateHint: hasResidual ? (kind === 'input' ? '补 · 中间品差额' : '余 · 余量 / 副产物') : '',
     totalCount: rows.length,
-    totalRate,
-    primary,
-    secondaryVisible,
+    visible,
     overflowCount,
     overflowRate,
-    maxPrimaryRate,
-    primaryCols,
-    primaryRowH,
-    primaryRows,
-    secondaryRows,
+    slotCount,
+    rowCount,
     height,
   }
 }
@@ -218,8 +197,8 @@ function summarizePanel(
   const hasGeneration = inventory.rows.some(r => r.generationWatts > 0 || r.dischargeWatts > 0)
   const designWidth = hasGeneration ? 508 : 472
   const production = summarizeAreaProduction(areas, primaryProductId)
-  const inputBand = planFlowBand('input', production.inputs, production.totalInputRate)
-  const outputBand = planFlowBand('output', production.outputs, production.totalOutputRate)
+  const inputBand = planFlowBand('input', production.inputs)
+  const outputBand = planFlowBand('output', production.outputs)
 
   const buckets = new Map<GroupKey, BuildingInventoryRow[]>()
   let totalCount = 0, totalGeneration = 0, totalDemand = 0, missingPower = 0, missingFootprints = 0
@@ -291,8 +270,8 @@ function measureLayout(summary: PanelSummary, rowCount: number): PanelMetrics {
   if (!hasFlow) {
     capSectionH = 56
   } else {
-    const bandGap = summary.inputBand && summary.outputBand ? 12 : 0
-    capSectionH = 26 + 8 + (summary.inputBand?.height ?? 0) + bandGap + (summary.outputBand?.height ?? 0) + 12
+    const bridgeH = summary.inputBand && summary.outputBand ? FLOW_ARROW_BRIDGE_H : 0
+    capSectionH = 26 + 6 + (summary.inputBand?.height ?? 0) + bridgeH + (summary.outputBand?.height ?? 0) + 12
   }
   const bldSectionHeadH = 32
   const tableHeadH = 26
@@ -454,7 +433,11 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
   return `${text.slice(0, end)}…`
 }
 
-/** 绘制单侧物流流向区（核心双列精读格 + 可选 4 列次级紧凑图标速率格 + 溢出聚合格）。 */
+/**
+ * 绘制单侧物流流向矩阵（上方输入需求 / 下方输出产物）：
+ * - 统一采用 7 列定宽切角物料卡，每卡依次展示真实游戏物品图标、物品名称与底部独立 Oxanium 速率槽；
+ * - 单行时水平居中对齐中置下行箭头，多行时保持 7 列左对齐网格；主产物与中间品补口/余量通过边框与左上角微标区分。
+ */
 function drawFlowBand(
   ctx: CanvasRenderingContext2D,
   plan: FlowBandPlan,
@@ -469,194 +452,215 @@ function drawFlowBand(
   const accent = isInput ? palette.accentBuilding : palette.accentProduction
   const accentText = isInput ? (palette.dark ? '#7cd4ff' : '#1f5086') : palette.accentProductionText
   const softFill = isInput
-    ? (palette.dark ? 'rgba(76, 194, 255, 0.085)' : 'rgba(47, 98, 159, 0.06)')
-    : (palette.dark ? 'rgba(62, 224, 176, 0.09)' : 'rgba(2, 114, 91, 0.065)')
-  const highlightBorder = isInput
-    ? (palette.dark ? 'rgba(76, 194, 255, 0.34)' : 'rgba(47, 98, 159, 0.28)')
-    : (palette.dark ? 'rgba(62, 224, 176, 0.44)' : 'rgba(2, 114, 91, 0.36)')
+    ? (palette.dark ? 'rgba(76, 194, 255, 0.09)' : 'rgba(47, 98, 159, 0.065)')
+    : (palette.dark ? 'rgba(62, 224, 176, 0.11)' : 'rgba(2, 114, 91, 0.075)')
+  const rateStripPrimaryFill = palette.dark ? 'rgba(62, 224, 176, 0.15)' : 'rgba(2, 114, 91, 0.11)'
+  const boundaryBorder = isInput
+    ? (palette.dark ? 'rgba(76, 194, 255, 0.36)' : 'rgba(47, 98, 159, 0.30)')
+    : (palette.dark ? 'rgba(62, 224, 176, 0.38)' : 'rgba(2, 114, 91, 0.30)')
+  const residualBorder = palette.dark ? 'rgba(140, 170, 230, 0.18)' : '#d2dae4'
+  const residualStripFill = palette.dark ? 'rgba(140, 170, 230, 0.065)' : '#e9edf3'
+  const primaryBorder = palette.dark ? 'rgba(62, 224, 176, 0.60)' : 'rgba(2, 114, 91, 0.52)'
 
-  // 1. 流向子标题行（色标 + 名称 + 总种数与总速率）
-  const headMid = y + 10
+  // 1. 流向微标题行（色标 + 流向名称 + 项数 | 右侧角标图例说明）
+  const headMid = y + FLOW_BAND_HEAD_H / 2
   ctx.fillStyle = accent
-  ctx.fillRect(x, headMid - 3.5, 5, 7)
+  ctx.fillRect(x, headMid - 4, 4, 8)
 
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
   ctx.fillStyle = palette.textPrimary
-  ctx.font = `600 11.5px ${fonts.ui}`
-  ctx.fillText(plan.label, x + 9, headMid + 0.5)
+  ctx.font = `600 11px ${fonts.ui}`
+  ctx.fillText(plan.label, x + 8, headMid + 0.5)
+  const labelW = ctx.measureText(plan.label).width
 
   ctx.fillStyle = palette.textMuted
-  ctx.font = `400 10.5px ${fonts.ui}`
-  const labelW = ctx.measureText(plan.label).width
-  const primaryOnly = plan.secondaryVisible.length === 0 && plan.overflowCount === 0
-  ctx.fillText(`·  ${plan.totalCount} 种${primaryOnly ? '' : `（核心 ${plan.primary.length}）`}`, x + 13 + labelW, headMid + 0.5)
+  ctx.font = `400 10px ${fonts.ui}`
+  ctx.fillText(`·  ${plan.totalCount} 项`, x + 12 + labelW, headMid + 0.5)
 
-  ctx.textAlign = 'right'
-  ctx.fillStyle = accentText
-  ctx.font = `600 11.5px ${fonts.display}`
-  ctx.fillText(`总计 ${formatFlowRate(plan.totalRate, true)}`, x + width, headMid + 0.5)
-
-  let cursorY = y + 24
-
-  // 2. 核心边界项（1 列满宽或 2 列精读格，带游戏物品图标 + 名称 + Oxanium 速率 + 混合对数 2px 微条）
-  const gap = 6
-  const cellW = plan.primaryCols === 1 ? width : (width - gap) / 2
-  const rowH = plan.primaryRowH
-  const iconSize = rowH >= 32 ? 20 : 17
-
-  for (const [index, row] of plan.primary.entries()) {
-    const colIdx = index % plan.primaryCols
-    const rowIdx = Math.floor(index / plan.primaryCols)
-    const cx = x + colIdx * (cellW + gap)
-    const cy = cursorY + rowIdx * (rowH + 4)
-    const midY = cy + (rowH - 2) / 2
-    const isPrimary = row.tier === 'primary'
-
-    // 平整工程浅底槽（主产物加强边界线）
-    ctx.fillStyle = isPrimary ? softFill : palette.panelRecessed
-    ctx.fillRect(cx, cy, cellW, rowH)
-    ctx.strokeStyle = isPrimary ? highlightBorder : palette.panelDividerSubtle
-    ctx.lineWidth = 1
-    ctx.strokeRect(cx + 0.5, cy + 0.5, cellW - 1, rowH - 1)
-
-    // 真实游戏物品图标
-    drawItemIcon(ctx, itemIcons, row.itemId, cx + 6, midY - iconSize / 2, iconSize, accent)
-
-    // 右侧精确速率（大数值自动 k/M 紧凑）
-    const rateStr = formatFlowRate(row.ratePerMinute, false)
-    ctx.textBaseline = 'middle'
+  if (plan.rateHint) {
     ctx.textAlign = 'right'
-    ctx.fillStyle = isPrimary ? accentText : palette.textPrimary
-    ctx.font = `600 ${rowH >= 32 ? '13px' : '12px'} ${fonts.display}`
-    const rateW = ctx.measureText(rateStr).width
-    ctx.fillText(rateStr, cx + cellW - 7, midY + 0.5)
-
-    // 物品名称与主产物小标（徽标紧随名称之后，保持右侧数值区独立对齐）
-    const nameX = cx + 6 + iconSize + 6
-    const tagText = '主产物'
-    ctx.font = `600 9px ${fonts.ui}`
-    const tagW = isPrimary ? ctx.measureText(tagText).width + 8 : 0
-    const availNameW = cellW - (nameX - cx) - rateW - (isPrimary ? tagW + 14 : 12)
-    ctx.textAlign = 'left'
-    ctx.fillStyle = palette.textPrimary
-    ctx.font = `${isPrimary ? 600 : 500} ${rowH >= 32 ? '12px' : '11.5px'} ${fonts.ui}`
-    const drawnName = truncateText(ctx, row.name, availNameW)
-    ctx.fillText(drawnName, nameX, midY + 0.5)
-
-    if (isPrimary) {
-      const drawnNameW = ctx.measureText(drawnName).width
-      const bx = nameX + drawnNameW + 6
-      if (bx + tagW <= cx + cellW - 7 - rateW - 6) {
-        ctx.fillStyle = softFill
-        ctx.fillRect(bx, midY - 7, tagW, 14)
-        ctx.strokeStyle = highlightBorder
-        ctx.lineWidth = 0.8
-        ctx.strokeRect(bx + 0.5, midY - 6.5, tagW - 1, 13)
-        ctx.textAlign = 'center'
-        ctx.fillStyle = accentText
-        ctx.font = `600 9px ${fonts.ui}`
-        ctx.fillText(tagText, bx + tagW / 2, midY + 0.5)
-      }
-    }
-
-    // 底部 2px 混合对数流量比例条（应对 17,520 vs 486 跨数量级落差）
-    const ratio = scaledBarRatio(row.ratePerMinute, plan.maxPrimaryRate)
-    ctx.fillStyle = palette.trackBg
-    ctx.fillRect(cx + 1, cy + rowH - 2, cellW - 2, 2)
-    ctx.fillStyle = accent
-    ctx.globalAlpha = isPrimary ? 0.95 : 0.72
-    ctx.fillRect(cx + 1, cy + rowH - 2, Math.max(3, (cellW - 2) * ratio), 2)
-    ctx.globalAlpha = 1
-  }
-
-  cursorY += plan.primaryRows * rowH + Math.max(0, plan.primaryRows - 1) * 4
-
-  // 3. 次级 / 溢出紧凑 4 列矩阵（最多 2 行，超出自动聚合到末格，避免数据过大撑爆高度）
-  if (plan.secondaryRows > 0) {
-    cursorY += 6
-    const restCount = plan.secondaryVisible.length + plan.overflowCount
-    const restRate = plan.secondaryVisible.reduce((s, r) => s + r.ratePerMinute, 0) + plan.overflowRate
-    const isResidualOnly = plan.secondaryVisible.every(r => r.tier === 'residual')
-    const subTitle = isResidualOnly
-      ? (isInput ? `中间品差额 · ${restCount} 项` : `余量 / 副产物 · ${restCount} 项`)
-      : `其余${plan.label} · ${restCount} 项`
-
-    ctx.textBaseline = 'middle'
-    ctx.textAlign = 'left'
     ctx.fillStyle = palette.textMuted
-    ctx.font = `400 10px ${fonts.ui}`
-    ctx.fillText(subTitle, x, cursorY + 7)
-    ctx.textAlign = 'right'
-    ctx.font = `500 10px ${fonts.display}`
-    ctx.fillText(`小计 ${formatFlowRate(restRate, true)}`, x + width, cursorY + 7)
-
-    cursorY += 18
-    const chipGap = 4
-    const chipW = (width - chipGap * (SECONDARY_COLS - 1)) / SECONDARY_COLS
-    const chipH = 23
-    const chipIcon = 14
-
-    for (const [idx, row] of plan.secondaryVisible.entries()) {
-      const colIdx = idx % SECONDARY_COLS
-      const rowIdx = Math.floor(idx / SECONDARY_COLS)
-      const cx = x + colIdx * (chipW + chipGap)
-      const cy = cursorY + rowIdx * (chipH + chipGap)
-      const midY = cy + chipH / 2
-
-      ctx.fillStyle = palette.panelRecessed
-      ctx.fillRect(cx, cy, chipW, chipH)
-      ctx.strokeStyle = palette.panelDividerSubtle
-      ctx.lineWidth = 0.8
-      ctx.strokeRect(cx + 0.5, cy + 0.5, chipW - 1, chipH - 1)
-
-      drawItemIcon(ctx, itemIcons, row.itemId, cx + 4, midY - chipIcon / 2, chipIcon, accent)
-
-      const rateStr = formatFlowRate(row.ratePerMinute, true)
-      ctx.textBaseline = 'middle'
-      ctx.textAlign = 'right'
-      ctx.fillStyle = palette.textPrimary
-      ctx.font = `600 10px ${fonts.display}`
-      const rw = ctx.measureText(rateStr).width
-      ctx.fillText(rateStr, cx + chipW - 4.5, midY + 0.5)
-
-      const nx = cx + 4 + chipIcon + 4
-      const nw = chipW - (nx - cx) - rw - 10
-      ctx.textAlign = 'left'
-      ctx.fillStyle = palette.textSecondary
-      ctx.font = `400 10px ${fonts.ui}`
-      ctx.fillText(truncateText(ctx, row.name, nw), nx, midY + 0.5)
-    }
-
-    // 超出 8 项时的末格聚合块（明确给出被折叠种数与合计流量）
-    if (plan.overflowCount > 0) {
-      const idx = plan.secondaryVisible.length
-      const colIdx = idx % SECONDARY_COLS
-      const rowIdx = Math.floor(idx / SECONDARY_COLS)
-      const cx = x + colIdx * (chipW + chipGap)
-      const cy = cursorY + rowIdx * (chipH + chipGap)
-      const midY = cy + chipH / 2
-
-      ctx.fillStyle = softFill
-      ctx.fillRect(cx, cy, chipW, chipH)
-      ctx.strokeStyle = highlightBorder
-      ctx.lineWidth = 0.8
-      ctx.setLineDash([3, 2])
-      ctx.strokeRect(cx + 0.5, cy + 0.5, chipW - 1, chipH - 1)
-      ctx.setLineDash([])
-
-      ctx.textBaseline = 'middle'
-      ctx.textAlign = 'left'
-      ctx.fillStyle = accentText
-      ctx.font = `600 10px ${fonts.display}`
-      ctx.fillText(`+${plan.overflowCount} 项`, cx + 6, midY + 0.5)
-
-      ctx.textAlign = 'right'
-      ctx.fillStyle = palette.textMuted
-      ctx.font = `500 10px ${fonts.display}`
-      ctx.fillText(formatFlowRate(plan.overflowRate, true), cx + chipW - 5, midY + 0.5)
-    }
+    ctx.font = `400 9.5px ${fonts.ui}`
+    ctx.fillText(plan.rateHint, x + width, headMid + 0.5)
   }
+
+  // 2. 7 列定宽切角物料卡矩阵（单行水平居中呼应下行箭头，多行按网格左对齐）
+  const gridTop = y + FLOW_BAND_HEAD_H + FLOW_BAND_HEAD_GAP
+  const tileW = (width - FLOW_TILE_GAP_X * (FLOW_TILE_COLS - 1)) / FLOW_TILE_COLS
+  const tileH = FLOW_TILE_H
+  const rateStripH = 21
+  const iconSize = 27
+  const chamfer = 4
+  const rowOriginX = plan.rowCount === 1
+    ? x + (width - (plan.slotCount * tileW + Math.max(0, plan.slotCount - 1) * FLOW_TILE_GAP_X)) / 2
+    : x
+
+  const prevSmooth = ctx.imageSmoothingEnabled
+  const prevQuality = ctx.imageSmoothingQuality
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+
+  for (const [idx, row] of plan.visible.entries()) {
+    const colIdx = idx % FLOW_TILE_COLS
+    const rowIdx = Math.floor(idx / FLOW_TILE_COLS)
+    const cx = rowOriginX + colIdx * (tileW + FLOW_TILE_GAP_X)
+    const cy = gridTop + rowIdx * (tileH + FLOW_TILE_GAP_Y)
+    const isPrimary = row.tier === 'primary'
+    const isResidual = row.tier === 'residual'
+
+    // 卡片内区裁剪绘制（底色 + 顶部语义细线 + 底部速率槽）
+    ctx.save()
+    chamferedRectPath(ctx, cx + 0.5, cy + 0.5, tileW - 1, tileH - 1, chamfer)
+    ctx.fillStyle = isPrimary ? softFill : palette.panelRecessed
+    ctx.fill()
+    ctx.clip()
+
+    if (isPrimary || !isResidual) {
+      ctx.fillStyle = accent
+      ctx.globalAlpha = isPrimary ? 0.95 : 0.78
+      ctx.fillRect(cx, cy, tileW, 2)
+      ctx.globalAlpha = 1
+    }
+
+    const stripY = cy + tileH - rateStripH
+    ctx.fillStyle = isPrimary ? rateStripPrimaryFill : (isResidual ? residualStripFill : palette.panelHeaderBg)
+    ctx.fillRect(cx, stripY, tileW, rateStripH)
+    ctx.fillStyle = isPrimary ? primaryBorder : (isResidual ? residualBorder : palette.panelDividerSubtle)
+    ctx.globalAlpha = isPrimary ? 0.45 : (isResidual ? 0.7 : 1)
+    ctx.fillRect(cx, stripY, tileW, 1)
+    ctx.globalAlpha = 1
+    ctx.restore()
+
+    // 卡片切角外框
+    chamferedRectPath(ctx, cx + 0.5, cy + 0.5, tileW - 1, tileH - 1, chamfer)
+    ctx.strokeStyle = isPrimary ? primaryBorder : (isResidual ? residualBorder : boundaryBorder)
+    ctx.lineWidth = isPrimary ? 1.15 : (isResidual ? 0.9 : 1)
+    ctx.stroke()
+
+    // 左上角层级微标（主产物「主」、中间品差额「补」、余量副产物「余」）
+    if (isPrimary || isResidual) {
+      const badgeText = isPrimary ? '主' : (isInput ? '补' : '余')
+      const bw = 12
+      const bh = 11
+      const bx = cx + 2.5
+      const by = cy + 3.5
+      ctx.fillStyle = isPrimary ? softFill : palette.panelHeaderBg
+      ctx.fillRect(bx, by, bw, bh)
+      ctx.strokeStyle = isPrimary ? primaryBorder : residualBorder
+      ctx.lineWidth = 0.75
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1)
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'center'
+      ctx.fillStyle = isPrimary ? accentText : palette.textMuted
+      ctx.font = `600 8px ${fonts.ui}`
+      ctx.fillText(badgeText, bx + bw / 2, by + bh / 2 + 0.4)
+    }
+
+    // 居中游戏物品图标
+    drawItemIcon(ctx, itemIcons, row.itemId, cx + (tileW - iconSize) / 2, cy + 7, iconSize, accent)
+
+    // 居中物品名称（窄卡截断防溢出）
+    ctx.textBaseline = 'middle'
+    ctx.textAlign = 'center'
+    ctx.fillStyle = isResidual ? palette.textSecondary : palette.textPrimary
+    ctx.font = `${isPrimary ? 600 : 500} 9px ${fonts.ui}`
+    ctx.fillText(truncateText(ctx, row.name, tileW - 6), cx + tileW / 2, cy + 44)
+
+    // 底部需求 / 产出数值（优先精确值，超宽自动切紧凑单位）
+    ctx.font = `600 12px ${fonts.display}`
+    const fullRate = formatFlowRate(row.ratePerMinute, false)
+    const rateStr = ctx.measureText(fullRate).width <= tileW - 7
+      ? fullRate
+      : formatFlowRate(row.ratePerMinute, true)
+    ctx.fillStyle = isResidual ? palette.textPrimary : accentText
+    ctx.fillText(rateStr, cx + tileW / 2, cy + tileH - rateStripH / 2 + 0.5, tileW - 6)
+  }
+
+  // 超出 21 项时的末格聚合卡
+  if (plan.overflowCount > 0) {
+    const idx = plan.visible.length
+    const colIdx = idx % FLOW_TILE_COLS
+    const rowIdx = Math.floor(idx / FLOW_TILE_COLS)
+    const cx = rowOriginX + colIdx * (tileW + FLOW_TILE_GAP_X)
+    const cy = gridTop + rowIdx * (tileH + FLOW_TILE_GAP_Y)
+
+    ctx.save()
+    chamferedRectPath(ctx, cx + 0.5, cy + 0.5, tileW - 1, tileH - 1, chamfer)
+    ctx.fillStyle = softFill
+    ctx.fill()
+    ctx.strokeStyle = boundaryBorder
+    ctx.lineWidth = 0.9
+    ctx.setLineDash([3, 2])
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.restore()
+
+    ctx.textBaseline = 'middle'
+    ctx.textAlign = 'center'
+    ctx.fillStyle = accentText
+    ctx.font = `700 11.5px ${fonts.display}`
+    ctx.fillText(`+${plan.overflowCount}`, cx + tileW / 2, cy + 25)
+    ctx.fillStyle = palette.textMuted
+    ctx.font = `400 9px ${fonts.ui}`
+    ctx.fillText('更多物料', cx + tileW / 2, cy + 40)
+    ctx.fillStyle = palette.textSecondary
+    ctx.font = `500 10px ${fonts.display}`
+    ctx.fillText(formatFlowRate(plan.overflowRate, true), cx + tileW / 2, cy + tileH - rateStripH / 2 + 0.5, tileW - 6)
+  }
+
+  ctx.imageSmoothingEnabled = prevSmooth
+  ctx.imageSmoothingQuality = prevQuality
+}
+
+/** 绘制「输入需求 ↓ 输出产物」中置流向转化箭头桥接带。 */
+function drawFlowArrowBridge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  palette: FloorplanPalette,
+) {
+  const midX = x + width / 2
+  const midY = y + FLOW_ARROW_BRIDGE_H / 2
+  const badgeW = 34
+  const badgeH = 18
+
+  // 左右结构引导细线
+  ctx.save()
+  ctx.strokeStyle = palette.panelDividerSubtle
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(x, midY + 0.5)
+  ctx.lineTo(midX - badgeW / 2 - 8, midY + 0.5)
+  ctx.moveTo(midX + badgeW / 2 + 8, midY + 0.5)
+  ctx.lineTo(x + width, midY + 0.5)
+  ctx.stroke()
+
+  // 中央切角箭头徽标
+  chamferedRectPath(ctx, midX - badgeW / 2, midY - badgeH / 2, badgeW, badgeH, 3.5)
+  ctx.fillStyle = palette.panelHeaderBg
+  ctx.fill()
+  ctx.strokeStyle = palette.panelBorder
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  // 向下几何转化箭头（输入蓝 → 输出青视觉过渡）
+  const grad = ctx.createLinearGradient(midX, midY - 5, midX, midY + 5)
+  grad.addColorStop(0, palette.accentBuilding)
+  grad.addColorStop(1, palette.accentProduction)
+  ctx.strokeStyle = grad
+  ctx.lineWidth = 1.7
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.beginPath()
+  ctx.moveTo(midX, midY - 4.8)
+  ctx.lineTo(midX, midY + 4.4)
+  ctx.moveTo(midX - 3.8, midY + 1.1)
+  ctx.lineTo(midX, midY + 4.8)
+  ctx.lineTo(midX + 3.8, midY + 1.1)
+  ctx.stroke()
+  ctx.restore()
 }
 
 // =============== 主绘制入口 ===============
@@ -770,9 +774,8 @@ export function drawInventoryPanel(
         fy += summary.inputBand.height
       }
       if (summary.inputBand && summary.outputBand) {
-        ctx.fillStyle = palette.panelDividerSubtle
-        ctx.fillRect(pad, fy + 6, innerW, 1)
-        fy += 12
+        drawFlowArrowBridge(ctx, pad, fy, innerW, palette)
+        fy += FLOW_ARROW_BRIDGE_H
       }
       if (summary.outputBand) {
         drawFlowBand(ctx, summary.outputBand, pad, fy, innerW, palette, fonts, itemIcons)

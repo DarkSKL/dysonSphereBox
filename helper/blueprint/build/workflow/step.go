@@ -5,6 +5,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 )
@@ -95,15 +96,7 @@ func (s *StepContext) check() error {
 
 // Read 职责：读取固定作用域的类型化副本；使用：工具；边界：不返回实例原始 map/slice/指针。
 func Read[T any](s *StepContext, key ArtifactKey[T]) (T, error) {
-	var zero T
-	if s == nil || key.def == nil {
-		return zero, fmt.Errorf("invalid step or key")
-	}
-	region := ""
-	if key.def.options.Regional {
-		region = s.region
-	}
-	return readAt(s, key, region, false)
+	return readAt(s, key, "", false)
 }
 
 // ReadRegion 职责：读取明确目标区域副本；使用：根工具声明 AllRegions 后汇合；边界：区域工具不能越区、未知区域不能读取。
@@ -111,9 +104,46 @@ func ReadRegion[T any](s *StepContext, key ArtifactKey[T], region string) (T, er
 	return readAt(s, key, region, true)
 }
 
-// readAt 职责：执行权限、版本与克隆检查；使用：泛型读取入口；边界：暂存值不构成前置阶段的正式产物。
+// readAt 职责：克隆整个已发布领域值；使用：普通及全区域读取；边界：与按项读取共用作用域和版本证据。
 func readAt[T any](s *StepContext, key ArtifactKey[T], region string, all bool) (T, error) {
-	var zero T
+	return readProjection(s, key, region, all, func(value T) (T, error) {
+		x, err := safeClone(key.def, value)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return x.(T), nil
+	})
+}
+
+// ReadItem 职责：仅复制冻结列表中需要的一项；使用：从当前公共候选表装配一个规格；
+// 边界：保留整个列表的版本依赖和原有深复制器，工具拿不到原始切片与其它元素。
+func ReadItem[T any](s *StepContext, key ArtifactKey[[]T], index int) (T, error) {
+	return readProjection(s, key, "", false, func(list []T) (T, error) {
+		var zero T
+		if index < 0 || index >= len(list) {
+			return zero, fmt.Errorf("artifact %s index %d out of range", key.def.name, index)
+		}
+		copy, err := safeClone(key.def, list[index:index+1:index+1])
+		if err != nil {
+			return zero, err
+		}
+		items := copy.([]T)
+		if len(items) != 1 {
+			return zero, fmt.Errorf("artifact %s cloner changed item count", key.def.name)
+		}
+		return items[0], nil
+	})
+}
+
+// ListLength 职责：读取冻结规格表的长度；使用：只需枚举下标的属性；边界：记录列表版本，不分配或泄露任何领域值。
+func ListLength[T any](s *StepContext, key ArtifactKey[[]T]) (int, error) {
+	return readProjection(s, key, "", false, func(list []T) (int, error) { return len(list), nil })
+}
+
+// readProjection 职责：以统一权限和生命周期读取正式槽位；使用：内核限定的三种复制/计数操作；边界：不向工具开放自定义投影，取消和越权不会发布依赖。
+func readProjection[T, R any](s *StepContext, key ArtifactKey[T], region string, all bool, project func(T) (R, error)) (R, error) {
+	var zero R
 	if s == nil || key.def == nil {
 		return zero, fmt.Errorf("invalid step or key")
 	}
@@ -121,6 +151,9 @@ func readAt[T any](s *StepContext, key ArtifactKey[T], region string, all bool) 
 	defer s.mu.Unlock()
 	if e := s.check(); e != nil {
 		return zero, e
+	}
+	if !all && key.def.options.Regional {
+		region = s.region
 	}
 	if all {
 		if s.region != "" || !key.def.options.Regional || !contains(s.spec.AllRegions, key) || !hasRegion(s.regions, region) {
@@ -140,12 +173,12 @@ func readAt[T any](s *StepContext, key ArtifactKey[T], region string, all bool) 
 	if !ok || v.consumed {
 		return zero, s.deny("missing or invalid artifact " + key.def.name)
 	}
-	x, e := safeClone(key.def, v.value)
+	x, e := project(v.value.(T))
 	if e != nil {
 		return zero, s.deny(e.Error())
 	}
 	s.reads[id] = v.version
-	return x.(T), nil
+	return x, nil
 }
 
 // Stage 职责：克隆领域结果到步骤暂存区；使用：工具成功前；边界：仅固定作用域，最终提交由引擎完成。
@@ -175,14 +208,11 @@ func Stage[T any](s *StepContext, key ArtifactKey[T], value T) error {
 		if e != nil {
 			return s.deny(e.Error())
 		}
-		if n > (int64(^uint64(0)>>1)-256)/2 {
+		if n > int64(^uint64(0)>>1)-256 {
 			return s.deny("staging size overflow")
 		}
-		reserved = 2 * (n + 128)
-		if key.def.sharedClone {
-			// 暂存和提交持有同一封闭图；仍为整个输出预留一份，既有输入直到原子提交才释放。
-			reserved = n + 256
-		}
+		// Stage 取得私有副本；提交转交这份副本的所有权。旧值仍在工作区预算内直到原子提交。
+		reserved = n + 256
 		if e = s.reserve(reserved); e != nil {
 			return s.deny(e.Error())
 		}
@@ -298,21 +328,14 @@ func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) e
 			return fmt.Errorf("declared artifact %s was not staged", a.artifact().name)
 		}
 	}
-	next := map[slotID]slot{}
-	for id, v := range i.slots {
-		next[id] = v
-	}
+	next := maps.Clone(i.slots)
 	serial := i.serial
 	changed := false
 	for id, value := range s.staged {
 		if !i.defs[id.def] {
 			return fmt.Errorf("artifact not registered in instance")
 		}
-		x, e := safeClone(id.def, value)
-		if e != nil {
-			return e
-		}
-		size, e := safeSize(id.def, x)
+		size, e := safeSize(id.def, value)
 		if e != nil {
 			return e
 		}
@@ -325,7 +348,7 @@ func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) e
 			}
 		}
 		delete(deps, id)
-		next[id] = slot{value: x, bytes: size, version: serial, deps: deps}
+		next[id] = slot{value: value, bytes: size, version: serial, deps: deps}
 		if !id.def.options.Diagnostic {
 			changed = true
 		}

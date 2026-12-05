@@ -43,6 +43,9 @@ func (b *builder) joinNeighborProductionRows(ctx context.Context, units []denseS
 		if !sa || !sc || a == c || r.priorityInput != nil || r.routingEntry != nil || r.inputRole != recipeInputRole || r.edge.FlowKind != "internal" || r.placedJoin || r.start == nil || r.start.output != nil || len(r.path) == 0 || r.path[len(r.path)-1] != r.start {
 			continue
 		}
+		if r.from.processCell != r.to.processCell {
+			continue
+		}
 		if plan := b.denseMaterialNetworks; plan != nil && len(plan.members[r]) > 0 {
 			layout, _ := ctx.Value(casimirLayoutKey{}).(casimirLayout)
 			if !casimirAllowsDirectDock(layout, r, plan) {
@@ -164,6 +167,12 @@ func consumptionHeading(a, c vector) (vector, bool) {
 }
 
 func (b *builder) tryConsumptionJoin(ctx context.Context, a, c denseSpatialUnit, join *transportRoute, previous *placed) (denseSpatialUnit, bool, error) {
+	return b.tryConsumptionJoinWithPhase(ctx, a, c, join, previous, false)
+}
+
+// tryConsumptionJoinWithPhase 职责：将独占带头沿已知切线直接对接；使用：整格生产接驳和保留分数槽偏移的级联门。
+// 边界：允许分数平移时仍整体移动目标单元，并使用相同真实带段、碰撞和容量核验。
+func (b *builder) tryConsumptionJoinWithPhase(ctx context.Context, a, c denseSpatialUnit, join *transportRoute, previous *placed, allowFractional bool) (denseSpatialUnit, bool, error) {
 	if previous == nil || join.start == nil || join.end == nil || join.start.output != nil || join.end.output == nil || join.start.a.z != join.end.a.z || len(join.path) == 0 || join.path[len(join.path)-1] != join.start {
 		return a, false, nil
 	}
@@ -179,7 +188,7 @@ func (b *builder) tryConsumptionJoin(ctx context.Context, a, c denseSpatialUnit,
 	if turn == 4 {
 		return a, false, nil
 	}
-	// 端点的相位必须容许整数步接驳。机器、喷涂机、接线端均不单独挪动。
+	// 对接带按整数步生成，原型接口的分数相位通过目标整体平移对齐。
 	local := &builder{all: c.entities}
 	initial := local.rememberNeighborPlacement([]denseSpatialUnit{c})
 	rotatePlacedQuarter(c.entities, turn)
@@ -203,7 +212,7 @@ func (b *builder) tryConsumptionJoin(ctx context.Context, a, c denseSpatialUnit,
 		}
 		dx := join.start.a.x + float64(steps)*dir.x - join.end.a.x
 		dy := join.start.a.y + float64(steps)*dir.y - join.end.a.y
-		if math.Abs(dx-math.Round(dx)) > 1e-6 || math.Abs(dy-math.Round(dy)) > 1e-6 {
+		if !allowFractional && (math.Abs(dx-math.Round(dx)) > 1e-6 || math.Abs(dy-math.Round(dy)) > 1e-6) {
 			break
 		}
 		w := max(ahi.x, chi.x+dx) - min(alo.x, clo.x+dx) + 1

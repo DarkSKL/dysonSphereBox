@@ -82,7 +82,9 @@ type nativeBackfillPose struct {
 // 逻辑流：1. 寻找撑宽外缘的单元 => 2. 恢复单元尺度后四分之一圈旋转 => 3. 按真实占位和物料端点试摆 => 4. 球面净空失败则恢复原姿态。
 func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSpatialUnit, preciseNodes bool) {
 	frame := b.polarFrame
-	if b.policy == nil || b.policy.density != densityDense || b.policy.records != recordStationBlackbox ||
+	localFlyCells := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells
+	tightFlyCells := localFlyCells && b.denseFlyBlackbox.placedSupplyCells
+	if b.policy == nil || b.policy.density != densityDense || b.policy.records != recordStationBlackbox && !localFlyCells ||
 		!frame.compactLongitude || frame.position != "center" || len(units) < 2 {
 		return
 	}
@@ -98,7 +100,7 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 			movingIndex, low, high, right = i, a, c, c.x
 		}
 	}
-	if movingIndex < 0 || high.x-low.x <= high.y-low.y {
+	if movingIndex < 0 || !tightFlyCells && high.x-low.x <= high.y-low.y {
 		return
 	}
 	moving := units[movingIndex]
@@ -136,8 +138,12 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 			fixed[entity] = true
 		}
 	}
-	if right-otherRight < 2 || otherRight < 1 || ctx.Err() != nil {
+	if !tightFlyCells && right-otherRight < 2 || otherRight < 1 || ctx.Err() != nil {
 		return
+	}
+	if tightFlyCells {
+		// 即使有多个单元踩在同一外缘，也可逐个将它们移至真实内侧空位。
+		otherRight = math.Min(otherRight, right-1)
 	}
 	grid := nativeBackfillGrid{width: int(math.Floor(otherRight)), height: frame.height}
 	grid.counts = make([]int, (grid.width+2)*(grid.height+2))
@@ -155,6 +161,10 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 	grid.integrate()
 	wires := b.denseSpatialUnitWires(moving, fixed)
 	before := denseSpatialWireCost(wires, 0, 0)
+	if tightFlyCells {
+		// 允许内移引入少量尚未装配的距离，最终按实际带长与已验收布局比较。
+		before = before*1.12 + 4
+	}
 	committed := false
 	defer func() {
 		if !committed {
@@ -163,7 +173,27 @@ func (b *builder) backfillNativeStationEdge(ctx context.Context, units []denseSp
 			}
 		}
 	}()
-	for _, turns := range []int{1, 3} {
+	if tightFlyCells {
+		// 同纬度内直接挪一小段可复用原生格距，也能填入外包矩形误判为拥挤的窄隙。
+		for _, shiftX := range []float64{-4, -3, -2, -1, -.5} {
+			if low.x+shiftX < 0 || denseSpatialWireCost(wires, shiftX, 0) > before {
+				continue
+			}
+			shift(moving.entities, shiftX, 0, 0)
+			if _, err := b.packPolarUnitGeometry(ctx, units, preciseNodes, true); err == nil {
+				committed = true
+				return
+			}
+			for entity, pose := range original {
+				*entity = pose
+			}
+		}
+	}
+	orientations := []int{1, 3}
+	if tightFlyCells {
+		orientations = []int{0, 1, 3, 2}
+	}
+	for _, turns := range orientations {
 		for entity, pose := range original {
 			*entity = pose
 			entity.a.x = (entity.a.x - low.x) / pose.nativeUnitScale

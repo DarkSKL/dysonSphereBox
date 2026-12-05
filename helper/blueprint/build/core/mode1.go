@@ -35,6 +35,11 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	if err := b.prepareStationTransportEntries(ctx); err != nil {
 		return err
 	}
+	if (req.Mode == 3 || req.Mode == 4) && b.directBoundaryUnits != nil && b.connectedGlobalPower {
+		if err := b.preflightFixedRoutingGeometry(ctx, req); err != nil {
+			return err
+		}
+	}
 	if usesCasimirSectionFit(ctx) && b.connectedGlobalPower {
 		// 先安置真实地面供电设施。公共布线绕开实际电塔，最终球面再证覆盖。
 		if err := b.completeConnectedPower(ctx); err != nil {
@@ -414,14 +419,20 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			denseUnits[i].entities = entities
 		}
 		layout, _ := ctx.Value(casimirLayoutKey{}).(casimirLayout)
-		if b.policy.neighborPacking && (b.policy.density == densityStandard || layout.kind == casimirDirect || compactProcessActive(ctx)) && !b.policy.contourPacking {
+		if usesStationProcessCells(ctx) || b.policy.neighborPacking && (b.policy.density == densityStandard || layout.kind == casimirDirect || compactProcessActive(ctx)) && !b.policy.contourPacking {
 			denseUnits, err = b.joinNeighborProductionRows(ctx, denseUnits)
 			if err != nil {
 				return err
 			}
 		}
-		if tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool); tight {
+		if tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool); tight || req.Mode == 1 && shortProductionBelts(ctx) {
 			denseUnits, err = b.dockPriorityFactoryGates(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+		}
+		if req.Mode == 1 && shortProductionBelts(ctx) {
+			denseUnits, err = b.dockProductionCascadePorts(ctx, denseUnits)
 			if err != nil {
 				return err
 			}
@@ -481,7 +492,9 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		} else if clearance, regional := ctx.Value(refineryFactoryKey{}).(int); regional && len(denseUnits) >= 10 {
 			err = b.placeRefineryFactory(ctx, denseUnits, clearance)
 		} else {
-			if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil {
+			if usesStationProcessCells(ctx) {
+				denseUnits, err = b.groupStationProcessCells(ctx, denseUnits, heightLimit)
+			} else if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil {
 				denseUnits, err = b.groupHubStreet(ctx, denseUnits, heightLimit, street)
 			} else {
 				denseUnits, err = b.groupStationHubs(ctx, denseUnits, heightLimit)
@@ -489,7 +502,19 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			if err != nil {
 				return err
 			}
-			denseUnits, err = b.placeProductionUnits(ctx, denseUnits, heightLimit)
+			var alignedPairs bool
+			alignedPairs, err = b.placeStandardCompactPairColumn(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+			if !alignedPairs {
+				denseUnits, err = b.placeProductionUnits(ctx, denseUnits, heightLimit)
+			}
+			polarRoot, _ := ctx.Value(densityPolarRootKey{}).(bool)
+			compactProcessEnvelope := usesStationProcessCells(ctx) && b.policy.density == densityStandard
+			if err == nil && !alignedPairs && !polarRoot && b.polarFrame == nil && (compactProcessEnvelope || req.Mode == 1 && shortProductionBelts(ctx)) {
+				err = b.compactDenseSpatialUnits(ctx, denseUnits, denseLatitudeHeightLimit(ctx, heightLimit))
+			}
 			if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); err == nil && street != nil && street.interleave {
 				denseUnits = street.interleaveUnits
 				err = b.refineHubInterleaved(ctx, denseUnits, heightLimit)
@@ -498,7 +523,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		if err != nil {
 			return err
 		}
-		// 此时各单元已经放定。及早淘汰伸出整排的候选，避免围绕这段长尾继续全厂寻路。
+		// 及早淘汰伸出整排的候选，避免围绕这段长尾继续全厂寻路。
 		if orient, _ := ctx.Value(hubOrientKey{}).(bool); orient {
 			if err := b.orientHubRows(ctx, denseUnits); err != nil {
 				return err
@@ -530,6 +555,15 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		if err := b.placePolarUnitFrames(ctx, denseUnits); err != nil {
 			return err
 		}
+		if req.Mode == 1 && shortProductionBelts(ctx) {
+			b.compactMode1ChemicalEnd(denseUnits)
+		}
+		if productionPackingOptions(ctx).ExchangeUnits {
+			if err := b.exchangeProductionUnits(ctx, denseUnits); err != nil {
+				return err
+			}
+		}
+		// 此时各单元已经放定，原生坐标内的换位也已完成。
 	}
 	// 规范边全部接好后已成为整体物理图，不能再由旧的逐产线块装箱移动并拉断跨块路线。
 	b.surfaceBlocks = nil
@@ -806,6 +840,13 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 	world := func(v vector) placement.Vector {
 		return placement.Vector{v.x * planarGridLength, v.z*1.3333333 + .2, v.y * planarGridLength}
 	}
+	bulkMargin := stationBulkPlacementMargin(ctx)
+	if usesCompactStationProcessCells(ctx) {
+		// 普通双面细轨在局部装箱时给相向机器留出球面收缩余量。
+		bulkMargin = max(bulkMargin, .20)
+	}
+	form, compact := compactStationProcessShapeFrom(ctx)
+	singleProcessTower := compact && form.cells == 1
 	for _, p := range block {
 		if ctx.Err() != nil {
 			return out, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "机器行轮廓登记已取消或超时"}
@@ -828,6 +869,15 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 			return out, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 		}
 		for shapeIndex, shape := range shapes {
+			if p.record.RecipeID > 0 {
+				shape.Extents[0] += bulkMargin
+				shape.Extents[2] += bulkMargin
+			}
+			if singleProcessTower && surfaceIsStation(p.record.ItemID) {
+				// 单塔周边有多个低位实物轨时，给不可移动的供需塔留出球面投影余量。
+				shape.Extents[0] += .25
+				shape.Extents[2] += .25
+			}
 			if b.setting.EnableIntermediateBuffer && (p.record.ItemID == 2101 || p.record.ItemID == 2106) {
 				// 缓存只在装箱阶段增加少量球面收缩余量；实际碰撞盒和最终验收仍读取原型。
 				shape.Extents[0] += .25

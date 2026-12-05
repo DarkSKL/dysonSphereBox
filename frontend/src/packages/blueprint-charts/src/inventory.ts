@@ -47,7 +47,8 @@ function transportFootprints(b: BlueprintBuilding, byId: ReadonlyMap<number, Blu
 /** 逐类型统计本区的实体与投影，复用同一份栅格生成全区并集和布局空框。 */
 export function measureAreaInventory(area: BlueprintArea, records: readonly BlueprintBuilding[],
   fixedBuildings: readonly ChartBuilding[], byId: ReadonlyMap<number, BlueprintBuilding>,
-  latitude: number | undefined, emptySpace: FloorplanScene['occupancy'], emptySpaceGrid: OccupancyGrid): BuildingInventory {
+  latitude: number | undefined, emptySpace: FloorplanScene['occupancy'], emptySpaceGrid: OccupancyGrid,
+  gridWidth = area.size.x, gridHeight = area.size.y): BuildingInventory {
   const groups = new Map<number, BlueprintBuilding[]>()
   for (const b of records) {
     const group = groups.get(b.itemId)
@@ -55,8 +56,8 @@ export function measureAreaInventory(area: BlueprintArea, records: readonly Blue
     else groups.set(b.itemId, [b])
   }
   const fixed = new Map(fixedBuildings.map(b => [b.index,b]))
-  const union = new OccupancyGrid(area.size.x, area.size.y)
-  const byType = new OccupancyGrid(area.size.x, area.size.y)
+  const union = new OccupancyGrid(gridWidth, gridHeight)
+  const byType = new OccupancyGrid(gridWidth, gridHeight)
   const rows: BuildingInventoryRow[] = []
   for (const [itemId, group] of groups) {
     const row = rowFor(itemId)

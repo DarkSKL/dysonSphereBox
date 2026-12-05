@@ -54,12 +54,17 @@ func denseTransportObstacles(ctx context.Context, entities []*placed) (map[vecto
 
 // blockDenseBeltNode 职责：只屏蔽与真实带节点过近的整数候选；使用：已有低轨和新路由节点；边界：0.35米保证不直接借同点合并，不以整条粗管禁止同批跨带。
 func blockDenseBeltNode(blocked map[vector]bool, point vector) {
+	visitBlockedBeltCells(point, func(cell vector) { blocked[cell] = true })
+}
+
+// visitBlockedBeltCells 职责：枚举平面节点球内的整数格；使用：原占位图及密铺直连视图；边界：保留原净距。
+func visitBlockedBeltCells(point vector, block func(vector)) {
 	for x := math.Floor(point.x); x <= math.Ceil(point.x); x++ {
 		for y := math.Floor(point.y); y <= math.Ceil(point.y); y++ {
 			for z := math.Max(0, math.Floor(point.z)); z <= math.Ceil(point.z); z++ {
 				dx, dy, dz := (x-point.x)*planarGridLength, (y-point.y)*planarGridLength, (z-point.z)*1.3333333
 				if dx*dx+dy*dy+dz*dz < .35*.35 {
-					blocked[vector{x, y, z}] = true
+					block(vector{x, y, z})
 				}
 			}
 		}

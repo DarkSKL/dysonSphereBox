@@ -668,6 +668,12 @@ func (env *transportEnvironment) findDenseTransportPathPrimary(ctx context.Conte
 		targetPortals = env.densePortals(target, source, target, fallback, false, route.to == nil && route.edge.FlowKind == "leftover" && route.boundary == route.end)
 	}
 	tried := map[vector]bool{}
+	bounded, excluded := 0, 0
+	defer func() {
+		if bounded > 0 {
+			recordCandidatePlans(ctx, "transport-prefix-cost-floor", bounded, bounded-excluded, 0)
+		}
+	}()
 	initialHeight := math.Min(transportMaxHeight, math.Max(0, math.Ceil(source.a.z)))
 	for height := initialHeight; height <= env.maximum.z; height++ {
 		var best []vector
@@ -681,8 +687,16 @@ func (env *transportEnvironment) findDenseTransportPathPrimary(ctx context.Conte
 				continue
 			}
 			tried[start] = true
-			if env.transportPathCost(prefix.points) > bestCost {
+			prefixCost := env.transportPathCost(prefix.points)
+			if prefixCost > bestCost {
 				continue
+			}
+			if len(tail) == 0 && !math.IsInf(bestCost, 1) {
+				bounded++
+				if !env.densePrefixCanBeat(prefix.points, prefixCost, bestCost, targetPortals) {
+					excluded++
+					continue
+				}
 			}
 			full, selected, cost, length, steps, peak, calls := env.findDenseTransportPrefixPath(ctx, route, tail, incoming, prefix, targetPortals)
 			expanded, maximum, searches = expanded+steps, max(maximum, peak), searches+calls

@@ -57,11 +57,19 @@ func (b *builder) repairPolarUnitOccupancy(ctx context.Context, units []denseSpa
 func (b *builder) repairPolarUnitGeometry(ctx context.Context, units []denseSpatialUnit, preciseNodes bool) error {
 	visited := map[*placed]map[int]bool{}
 	limit := max(128, min(2048, len(units)*8))
+	tightFlyCells := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.placedSupplyCells
+	backfillTried := false
 	for attempt := 0; attempt < limit; attempt++ {
 		blocked, err := b.packPolarUnitGeometry(ctx, units, preciseNodes, false)
 		if err == nil {
-			if attempt == 0 && !preciseNodes && nativeStationBackfillEnabled(ctx) {
+			if (attempt == 0 && !preciseNodes || tightFlyCells && !backfillTried) && nativeStationBackfillEnabled(ctx) {
+				backfillTried = true
 				b.backfillNativeStationEdge(ctx, units, preciseNodes)
+				if tightFlyCells {
+					for range 3 {
+						b.backfillNativeStationEdge(ctx, units, preciseNodes)
+					}
+				}
 			}
 			length := len(b.all)
 			if err := b.resamplePolarLocalBelts(ctx, units); err != nil {
@@ -155,7 +163,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	selection, _ := densityLatitudeSelectionFor(zone)
 	// 大厂先复用已经通过平面全场装箱的完整单元排布，并以真实球面几何复核；局部经向避让失败才完整扫描经纬。
 	// 均衡原生方案也须保留这个起点，不能无条件丢弃第一次装箱结果，重复从零压缩整个工厂。
-	seedFirst := flexibleLatitude && len(units) >= 64 && b.policy != nil && b.polarFrame.position != ""
+	localFlyCells := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells
+	seedFirst := flexibleLatitude && (len(units) >= 64 || localFlyCells) && b.policy != nil && b.polarFrame.position != ""
 	makePart := func(unit denseSpatialUnit, dynamic bool) (polarUnitOccupancy, error) {
 		part := polarUnitOccupancy{unit: unit}
 		part.low, part.high = bounds(unit.entities)
@@ -306,6 +315,18 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		return area(parts[i]) > area(parts[j])
 	})
 	northEdgeSeed, _ := ctx.Value(connectedPolarNorthAnchorKey{}).(bool)
+	options := productionPackingOptions(ctx)
+	var network *productionPlacement
+	var neighbors map[*placed]bool
+	if options.GroupConnectedUnits && flexibleLatitude && !fixedPositions && b.polarFrame.position == "center" {
+		network, err = b.orderNativeProductionUnits(ctx, parts)
+		if err != nil {
+			return nil, err
+		}
+		if network != nil {
+			neighbors = make(map[*placed]bool, len(b.all))
+		}
+	}
 	northEdgeSeed = northEdgeSeed && flexibleLatitude && !fixedPositions && prioritizeConnectedPolarNorthUnit(parts)
 	boxes := []placement.Box{}
 	nodes := []surfaceBeltNodeProbe{}
@@ -326,6 +347,25 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		found := false
 		northAnchor := northEdgeSeed && partNumber == 0
 		tryPlanarSeed := seedFirst && !northAnchor
+		seedOrigin := seed.low
+		if network != nil {
+			if wires := network.placedWires(partNumber, neighbors); len(wires) > 0 {
+				// 先在已落位实物端口的加权中位数附近试装。原始纬度枚举和完整球面碰撞检查仍作后备。
+				dx, dy := hubWireMedian(wires)
+				maxX := longitudeLimit - 1 - (seed.high.x - seed.low.x)
+				if options.GridWidth > 0 {
+					maxX = min(maxX, float64(options.GridWidth-1)-(seed.high.x-seed.low.x))
+				}
+				seedOrigin.x = max(0, min(maxX, seed.low.x+dx))
+				height := b.polarFrame.height
+				if options.GridHeight > 0 {
+					height = min(height, options.GridHeight)
+				}
+				bottom := float64(b.polarFrame.height-height) / 2
+				seedOrigin.y = max(bottom, min(bottom+float64(height-1)-(seed.high.y-seed.low.y), seed.low.y+dy))
+				tryPlanarSeed = true
+			}
+		}
 		// 保存经向紧凑的完整单元状态；最终近方形比较使用真实物理包络，不能用极区根网格比例替代。
 		var bestCommit func()
 		bestRight := math.Inf(1)
@@ -360,7 +400,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					target = float64(b.polarFrame.height-1-latitude) - (high.y - low.y)
 				}
 				if seedAttempt {
-					target = seed.low.y
+					target = seedOrigin.y
 				}
 				dy := target - low.y
 				if low.y+dy < 0 || high.y+dy > float64(b.polarFrame.height-1) {
@@ -424,7 +464,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					dx = -dx
 				}
 				if seedAttempt {
-					dx += seed.low.x
+					dx += seedOrigin.x
 				} else if flexibleLatitude && !fixedPositions {
 					dx = float64(attempt) / 4
 					if part.high.x+dx >= longitudeLimit || part.high.x+dx >= bestRight {
@@ -665,6 +705,11 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		}
 		if !found {
 			return &seed.unit, &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "极区球面单元在本次经纬位置搜索内未找到无冲突位置"}
+		}
+		if network != nil {
+			for _, p := range seed.unit.entities {
+				neighbors[p] = true
+			}
 		}
 		reportProgress(ctx, "surface-pack", "正在校验并装箱球面生产单元", partNumber+1, len(parts))
 	}

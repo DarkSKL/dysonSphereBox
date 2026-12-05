@@ -28,23 +28,39 @@ import ItemIcon from './item-icon.vue'
 
 // =============== 蓝图工程报告导出台 ===============
 // 职责：接入 blueprint-charts 库，提供所见即所得的蓝图工程俯视图审阅、图层/画幅/主题精调与原生 PNG 导出能力。
-// 边界：不修改工作区蓝图编码、不修改应用全局日夜主题；弹窗关闭或页面失活时自动释放后台解析任务。
+// 使用：蓝图生成器传入量化工作区 w；蓝图资源库等独立入口直接传入 code / title / loading / active。
+// 边界：不修改工作区或磁盘蓝图编码、不修改应用全局日夜主题；弹窗关闭或页面失活时自动释放后台解析任务。
 
-const props = defineProps<{w: QuantWorkspace}>()
+const props = withDefaults(defineProps<{
+  w?: QuantWorkspace
+  code?: string
+  title?: string
+  loading?: boolean
+  active?: boolean
+  heading?: string
+  itemName?: (id: number) => string
+}>(), {
+  code: '',
+  title: '',
+  loading: false,
+  active: true,
+  heading: '蓝图工程报告',
+})
 const show = defineModel<boolean>('show', {default: false})
 
-const blueprintCode = computed(() => props.w.code)
-const blueprintTitle = computed(() => props.w.name || props.w.sourceName || '工厂蓝图')
+const blueprintCode = computed(() => props.code || props.w?.code || '')
+const blueprintTitle = computed(() => props.title || props.w?.name || props.w?.sourceName || '工厂蓝图')
+const hostActive = computed(() => (props.w ? props.w.active : props.active))
 
 const report = reactive(useBlueprintReport({
   code: blueprintCode,
   defaultTitle: blueprintTitle,
   visible: show,
-  itemName: id => props.w.itemName(id),
+  itemName: props.itemName ?? (props.w ? id => props.w!.itemName(id) : undefined),
 }))
 
 // 页面进入 KeepAlive 失活态时自动收起弹窗，防止残留后台任务或遮挡其它页面。
-watch(() => props.w.active, active => {
+watch(hostActive, active => {
   if (!active && show.value) show.value = false
 })
 
@@ -262,12 +278,19 @@ const renderHighlightLabel = (option: SelectOption): VNodeChild => {
 const telemetryDetailTooltip = computed(() => {
   const t = report.telemetry
   if (!t) return ''
-  const lines = [
+  const lines = []
+  if (t.nativeScale) {
+    lines.push(`原画材质：32 px/格 无损不压缩（导出强制分块拼接，共 ${t.tileCount} 块）`)
+    if (t.previewDownscaled) {
+      lines.push(`预览画布已等比适配以保持缩放流畅，导出 PNG 为完整 ${t.canvasWidth} × ${t.canvasHeight} px 原画`)
+    }
+  }
+  lines.push(
     `统计范围：${t.scopeLabel} · ${t.buildingTypes} 类建筑`,
     `实体总数：${t.entities.toLocaleString('zh-CN')}（生产设备 ${t.machines.toLocaleString('zh-CN')} 台，物流塔 ${t.stations} 座）`,
     `去重占地：${t.footprintGrid2.toLocaleString('zh-CN')} 格²`,
     `额定耗电：${report.formatCompactWatts(t.totalDemandWatts)}`,
-  ]
+  )
   if (t.totalGenerationWatts > 0) {
     lines.push(`额定发电：${report.formatCompactWatts(t.totalGenerationWatts)}`)
   }
@@ -277,10 +300,32 @@ const telemetryDetailTooltip = computed(() => {
   return lines.join('\n')
 })
 
+const stageBusy = computed(() => props.loading || report.busy)
+const canRunExport = computed(() => !props.loading && report.canExport)
+
 const stageStatusText = computed(() => {
+  if (props.loading) return '正在读取蓝图文件…'
+  if (report.exportProgress) {
+    return `正在强制分块无损拼接（${report.exportProgress.done} / ${report.exportProgress.total} 块）…`
+  }
+  if (report.exporting) return '正在编码无损 PNG…'
   if (report.analyzing) return '正在解析蓝图结构…'
   if (report.painting) return '正在渲染高清工程图纸…'
   return ''
+})
+
+const exportProgressRatio = computed(() => {
+  const p = report.exportProgress
+  if (!p || p.total <= 0) return null
+  return Math.max(0.04, Math.min(1, p.done / p.total))
+})
+
+const exportButtonText = computed(() => {
+  if (report.exportProgress) {
+    return `拼接 ${report.exportProgress.done}/${report.exportProgress.total}`
+  }
+  if (report.exporting) return '导出中…'
+  return report.settings.nativeScale ? '拼接导出 PNG' : '导出 PNG'
 })
 </script>
 
@@ -308,31 +353,43 @@ const stageStatusText = computed(() => {
           <span class="studio-emblem" aria-hidden="true">
             <DraftingCompass :size="15" />
           </span>
-          <h2 id="report-studio-title">蓝图工程报告</h2>
+          <h2 id="report-studio-title">{{ heading }}</h2>
           <span class="head-sep" aria-hidden="true" />
           <span class="studio-doc-name" :title="report.effectiveTitle">{{ report.effectiveTitle }}</span>
-          <span v-if="w.replay" class="studio-badge is-neutral">导入回放</span>
-          <span v-else-if="w.generating" class="studio-badge is-live">
-            <OrbitalLoader size="xs" inline label="工作区正在生成新蓝图" />
-          </span>
-          <span v-else-if="w.previewStale" class="studio-badge is-warn" title="工作区参数已改动，当前图纸对应上一次成功生成的蓝图">
-            上次结果
-          </span>
+          <template v-if="w">
+            <span v-if="w.replay" class="studio-badge is-neutral">导入回放</span>
+            <span v-else-if="w.generating" class="studio-badge is-live">
+              <OrbitalLoader size="xs" inline label="工作区正在生成新蓝图" />
+            </span>
+            <span v-else-if="w.previewStale" class="studio-badge is-warn" title="工作区参数已改动，当前图纸对应上一次成功生成的蓝图">
+              上次结果
+            </span>
+          </template>
         </div>
-        <button type="button" class="studio-close" aria-label="关闭蓝图工程报告" @click="show = false">
-          <X :size="15" />
-        </button>
+        <div class="studio-head-actions">
+          <slot name="header-actions" />
+          <button type="button" class="studio-close" aria-label="关闭蓝图工程报告" @click="show = false">
+            <X :size="15" />
+          </button>
+        </div>
       </header>
 
       <!-- 主体双栏工作区：左图纸审阅舞台 + 右参数控制轨 -->
       <div class="studio-body">
         <!-- ~ 左侧：交互式图纸舞台 -->
-        <div class="studio-stage" :aria-busy="report.busy">
-          <!-- 顶部无阻塞扫光进度条 -->
-          <div v-if="report.busy" class="stage-progress" role="progressbar" :aria-valuetext="stageStatusText" />
+        <div class="studio-stage" :aria-busy="stageBusy || report.exporting">
+          <!-- 顶部无阻塞扫光/分块拼接进度条 -->
+          <div
+            v-if="stageBusy || report.exporting"
+            class="stage-progress"
+            :class="{'is-determinate': exportProgressRatio !== null}"
+            :style="exportProgressRatio !== null ? {'--progress': String(exportProgressRatio)} : undefined"
+            role="progressbar"
+            :aria-valuetext="stageStatusText"
+          />
 
           <!-- 上次结果非阻塞提醒条 -->
-          <div v-if="!w.replay && w.previewStale && !w.generating" class="stage-banner is-warn">
+          <div v-if="w && !w.replay && w.previewStale && !w.generating" class="stage-banner is-warn">
             <AlertTriangle :size="13" />
             <span>{{ w.generationFailed ? '最近一次蓝图生成未成功，当前预览基于上次成功结果。' : '工作区量化参数已变动，当前图纸基于上次成功结果。' }}</span>
             <button
@@ -378,7 +435,7 @@ const stageStatusText = computed(() => {
               class="sheet-plate"
               :class="[
                 report.preview?.theme === 'dark' ? 'is-sheet-dark' : 'is-sheet-light',
-                {'is-updating': report.busy},
+                {'is-updating': stageBusy},
               ]"
               :style="sheetPlateStyle"
             >
@@ -387,13 +444,13 @@ const stageStatusText = computed(() => {
 
             <!-- 首次加载占位态 -->
             <div v-if="!report.preview" class="stage-empty">
-              <OrbitalLoader v-if="report.busy" size="md" />
+              <OrbitalLoader v-if="stageBusy" size="md" />
               <DraftingCompass v-else :size="24" class="empty-ico" />
-              <p>{{ report.busy ? stageStatusText : (report.problem || '准备生成蓝图工程报告…') }}</p>
+              <p>{{ stageBusy ? stageStatusText : (report.problem || '准备生成蓝图工程报告…') }}</p>
             </div>
 
-            <!-- 局部重绘轻量角标提示 -->
-            <div v-if="report.preview && report.busy" class="stage-busy-chip">
+            <!-- 局部重绘/分块拼接轻量角标提示 -->
+            <div v-if="report.preview && (stageBusy || report.exporting)" class="stage-busy-chip">
               <OrbitalLoader size="xs" inline :label="stageStatusText" />
             </div>
           </div>
@@ -403,6 +460,9 @@ const stageStatusText = computed(() => {
             <div v-if="report.telemetry" class="stage-telemetry" :title="telemetryDetailTooltip">
               <span class="tele-item is-strong type-display">
                 {{ report.telemetry.canvasWidth }} × {{ report.telemetry.canvasHeight }} px
+              </span>
+              <span v-if="report.telemetry.nativeScale" class="tele-native-badge">
+                原画 1:1
               </span>
               <span class="tele-sep" aria-hidden="true" />
               <span class="tele-item">
@@ -441,7 +501,7 @@ const stageStatusText = computed(() => {
                 :class="{'is-active': zoomMode === 'manual' && zoomPercent === 100}"
                 :aria-pressed="zoomMode === 'manual' && zoomPercent === 100"
                 :disabled="!report.preview"
-                title="100% 原始像素检验（快捷键 1 或双击图纸）"
+                :title="report.preview?.previewDownscaled ? '100% 预览画布像素（原画过大已适配预览，导出仍为完整无损原画）' : '100% 原始像素检验（快捷键 1 或双击图纸）'"
                 @click="setNativeZoom"
               >100%</button>
               <span class="zoom-sep" aria-hidden="true" />
@@ -508,9 +568,9 @@ const stageStatusText = computed(() => {
             <section class="rail-section">
               <div class="section-head">
                 <span class="section-title">画幅规格</span>
-                <span class="section-hint">导出与预览 1:1 一致</span>
+                <span class="section-hint">{{ report.settings.nativeScale ? '不压缩 · 强制分块拼接' : '导出与预览 1:1 一致' }}</span>
               </div>
-              <div class="width-presets" role="group" aria-label="预设画幅宽度">
+              <div class="width-presets" role="group" aria-label="预设画幅规格">
                 <button
                   v-for="item in REPORT_WIDTH_PRESETS"
                   :key="item.key"
@@ -518,14 +578,27 @@ const stageStatusText = computed(() => {
                   class="preset-tile"
                   :class="{'is-active': report.activeWidthPreset === item.key}"
                   :aria-pressed="report.activeWidthPreset === item.key"
+                  :disabled="report.exporting"
                   :title="item.hint"
-                  @click="report.applyWidthPreset(item.width)"
+                  @click="report.applyWidthPreset(item)"
                 >
                   <span class="tile-name">{{ item.label }}</span>
-                  <span class="tile-val type-display">{{ item.width }}</span>
+                  <span class="tile-val type-display">{{ item.badge }}</span>
                 </button>
               </div>
-              <div class="dim-grid">
+              <div v-if="report.settings.nativeScale" class="native-spec-box">
+                <div class="native-spec-row">
+                  <span class="field-label">导出原画尺寸</span>
+                  <span class="native-spec-dim type-mono">
+                    {{ report.layoutSummary ? `${report.layoutSummary.width} × ${report.layoutSummary.height} px` : '计算中…' }}
+                  </span>
+                </div>
+                <p class="native-spec-note">
+                  <span>原生 32px/格不压缩 · 强制分块拼接（{{ report.layoutSummary?.tileCount ?? 1 }} 块）</span>
+                  <span v-if="report.preview?.previewDownscaled" class="native-spec-preview-tag">· 舞台等比预览</span>
+                </p>
+              </div>
+              <div v-else class="dim-grid">
                 <label class="dim-field">
                   <span class="field-label">宽度</span>
                   <span class="dim-input-wrap">
@@ -534,6 +607,7 @@ const stageStatusText = computed(() => {
                       class="dim-input type-mono"
                       inputmode="numeric"
                       placeholder="1600"
+                      :disabled="report.exporting"
                       aria-label="图表宽度（像素）"
                     />
                     <span class="dim-unit type-mono">px</span>
@@ -547,6 +621,7 @@ const stageStatusText = computed(() => {
                       class="dim-input type-mono"
                       inputmode="numeric"
                       placeholder="自动"
+                      :disabled="report.exporting"
                       aria-label="图表高度（像素，留空自动按比例）"
                     />
                     <span class="dim-unit type-mono">px</span>
@@ -585,6 +660,13 @@ const stageStatusText = computed(() => {
                   <span class="layer-label">{{ item.label }}</span>
                 </button>
               </div>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">设备产物图标</span>
+                  <span class="switch-desc">在建造设备上同比缩放渲染配方产物图标</span>
+                </span>
+                <n-switch v-model:value="report.layers.recipeIcons" size="small" aria-label="设备产物图标" />
+              </label>
             </section>
 
             <!-- 分区 4：标注与口径 -->
@@ -661,6 +743,7 @@ const stageStatusText = computed(() => {
                 <n-button
                   size="small"
                   quaternary
+                  :disabled="report.exporting"
                   aria-label="恢复默认导出设置"
                   @click="report.resetSettings"
                 >
@@ -674,7 +757,7 @@ const stageStatusText = computed(() => {
               <n-button
                 size="small"
                 secondary
-                :disabled="!report.canExport"
+                :disabled="!canRunExport || report.exporting"
                 :loading="report.copying"
                 @click="report.copyImage"
               >
@@ -687,12 +770,12 @@ const stageStatusText = computed(() => {
               <n-button
                 size="small"
                 type="primary"
-                :disabled="!report.canExport"
+                :disabled="!canRunExport"
                 :loading="report.exporting"
                 @click="report.exportPng"
               >
                 <template #icon><Download :size="14" /></template>
-                导出 PNG
+                {{ exportButtonText }}
               </n-button>
             </div>
           </footer>
@@ -813,6 +896,12 @@ const stageStatusText = computed(() => {
   background: var(--ds-warning-bg);
   color: var(--ds-warning);
 }
+.studio-head-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
 .studio-close {
   display: inline-flex;
   width: 28px;
@@ -868,6 +957,11 @@ const stageStatusText = computed(() => {
   background: var(--ds-brand);
   transform-origin: left;
   animation: studio-scan 1.3s linear infinite;
+}
+.stage-progress.is-determinate::after {
+  animation: none;
+  transform: scaleX(var(--progress, 0.04));
+  transition: transform 140ms ease;
 }
 .stage-banner {
   position: relative;
@@ -1045,6 +1139,20 @@ const stageStatusText = computed(() => {
 .tele-item.is-power strong {
   color: var(--ds-warning);
 }
+.tele-native-badge {
+  display: inline-flex;
+  height: 18px;
+  flex: 0 0 auto;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 42%, transparent);
+  border-radius: 2px;
+  padding: 0 5px;
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
 .tele-sep {
   width: 1px;
   height: 12px;
@@ -1217,13 +1325,13 @@ const stageStatusText = computed(() => {
 // 画幅预设与宽高输入
 .width-presets {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   margin-bottom: 9px;
 }
 .preset-tile {
   display: flex;
-  height: 40px;
+  height: 38px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -1235,9 +1343,13 @@ const stageStatusText = computed(() => {
   cursor: pointer;
   transition: border-color 140ms, background-color 140ms, color 140ms;
 }
-.preset-tile:hover {
+.preset-tile:hover:not(:disabled) {
   border-color: var(--ds-border-default);
   color: var(--ds-text-primary);
+}
+.preset-tile:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .preset-tile.is-active {
   border-color: var(--ds-border-strong);
@@ -1247,6 +1359,40 @@ const stageStatusText = computed(() => {
 .tile-name { font-size: 11.5px; font-weight: 600; line-height: 1.2; }
 .tile-val { color: var(--ds-text-muted); font-size: 10.5px; line-height: 1.2; }
 .preset-tile.is-active .tile-val { color: var(--ds-brand); }
+
+.native-spec-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-subtle));
+  border-radius: 2px;
+  padding: 7px 9px;
+  background: var(--ds-bg-panel);
+}
+.native-spec-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.native-spec-dim {
+  color: var(--ds-brand);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.native-spec-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  margin: 0;
+  color: var(--ds-text-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.native-spec-preview-tag {
+  white-space: nowrap;
+}
 
 .dim-grid {
   display: grid;

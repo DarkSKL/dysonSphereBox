@@ -77,7 +77,7 @@ subflows:
             - id: geographic-default
               tool: mode.geography@1
       - id: surface-workchain
-        call: common/selected-surface
+        call: distributor/insured-surface
   # 按物流族选择工作链。standardRowPacking 启用普通行阵装箱，standardRowSpans 提供对应的候选跨度。
   layout:
     flow:
@@ -97,6 +97,31 @@ subflows:
               with: {separate: {$input: separate}, supply: {$input: supply}, nearby: {$input: nearby}}
             - id: assemble-layout
               call: by-family
+            - id: verify-layout
+              tool: factory.check-shape@1
+  # 沿用普通模式的真实生产带策略。候选叶有独立输入，保险标记在调用配送枚举时显式绑定。
+  recovery-layout:
+    flow:
+      - id: production-belts
+        candidates:
+          selection: first
+          parallel: 1
+          items: {$state: factory.production-belt-options}
+          inputs:
+            separate: {type: boolean, required: true}
+            supply: {type: boolean, required: true}
+            nearby: {type: boolean, required: true}
+          flow:
+            - id: line-layout
+              tool: factory.production-belts@1
+              with: {separate: {$input: separate}, supply: {$input: supply}, nearby: {$input: nearby}}
+            - id: assemble-recovery
+              tool: distributor.enumerate@1
+              with:
+                recoveryOnly: true
+                standard: {$param: distributorStrategies}
+            - id: distributor-recovery
+              call: distributor/search
             - id: verify-layout
               tool: factory.check-shape@1
   by-family:

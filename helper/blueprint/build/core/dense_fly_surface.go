@@ -6,6 +6,7 @@ package build
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
@@ -48,14 +49,41 @@ func prioritizeFlyPolarEdgeWindow(input *PreparedInput, selection densityLatitud
 // routeFlyBlackbox 职责：在密铺原生极区优先连接短接驳；使用：边界和机器端点均已落位的配送黑盒。
 // 边界：顺序取自实际球面距离，仍由同一寻路器提交全部规范份额，并执行完整终检。
 func (b *builder) routeFlyBlackbox(ctx context.Context, req Request) error {
-	if req.Density != densityDense || b.polarFrame == nil || req.SurfaceLayout == nil {
+	compactFly := productionPackingOptions(ctx).CompactFlyCells
+	if compactFly && req.Density == densityStandard {
+		// 普通厂先保留已经成功的合流和入口顺序，短带只替换后加独占路段。
 		return b.routeTransport(ctx)
 	}
-	selection, _ := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
-	if selection.tier != 5 {
-		return b.routeTransport(ctx)
+	if b.denseFlyBlackbox != nil && b.denseFlyBlackbox.placedSupplyCells {
+		// 本地阶段已经使用当前器件朝向完成匹配，不能再按无方向距离改派剩余箱口。
+		declared := productionPackingOptions(ctx)
+		declared.MatchInputs = false
+		ctx = declared.apply(ctx)
+		if declared.GridWidth > 0 && declared.GridHeight > 0 {
+			low, _ := bounds(b.all)
+			x, y := int(math.Floor(low.x)), int(math.Floor(low.y))
+			ctx = context.WithValue(ctx, machineDirectPackingKey{}, machineDirectPacking{
+				envelope: [4]int{x, y, x + declared.GridWidth - 1, y + declared.GridHeight - 1},
+			})
+		}
+	}
+	if b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && req.Density == densityStandard {
+		// 局部单元已接通独占外供，其余真实物流采用原路由的距离策略。
+		return b.routeTransportWithStrategy(ctx, nil, false)
 	}
 	routes := b.transportRoutingRoutes()
+	if compactFly {
+		// 已近接的缓存进带仍由公共收尾核验，不再次占用路由器。
+		routes = slices.DeleteFunc(routes, func(r *transportRoute) bool { return r.placedJoin })
+	}
+	zone := ""
+	if req.SurfaceLayout != nil {
+		zone = req.SurfaceLayout.LatitudeZone
+	}
+	selection, _ := densityLatitudeSelectionFor(zone)
+	if req.Density != densityDense || b.polarFrame == nil || selection.tier != 5 {
+		return b.routeTransportRoutes(ctx, nil, !compactFly && b.busFabric == nil, routes)
+	}
 	reportProgress(ctx, "routing-inputs", "正在准备全图物流边界入口", 0, len(routes))
 	lengths := make(map[*transportRoute]float64, len(routes))
 	for _, route := range routes {
@@ -66,7 +94,7 @@ func (b *builder) routeFlyBlackbox(ctx context.Context, req Request) error {
 		}
 	}
 	sort.SliceStable(routes, func(i, j int) bool { return lengths[routes[i]] < lengths[routes[j]] })
-	return b.routeTransportRoutes(ctx, nil, b.busFabric == nil, routes)
+	return b.routeTransportRoutes(ctx, nil, !compactFly && b.busFabric == nil, routes)
 }
 
 // preflightFlySingleBand 职责：及早拒绝固定设施已超出所选极区的候选；使用：密铺单带装配完成而全场尚未接线时。

@@ -92,7 +92,10 @@ type transportPathCacheKey struct {
 
 // transportEnvironment 职责：维护静态/动态分层空间哈希和路径缓存；使用：逐 lane 增量提交；边界：失败候选不污染其它排布候选。
 type transportEnvironment struct {
-	compactSteps []vector
+	cellGrid *transportCellGrid
+	// marginalBelts 职责：按新增带段计算同料合流成本；使用：独立短带候选；边界：共享尾链的容量、方向和可达性仍按整条路线验证。
+	marginalBelts bool
+	compactSteps  []vector
 	// reservedSpans及索引保护未来接口的连续短段，生命周期限定当前候选。
 	reservedSpans     []transportReservedSpan
 	reservedSpanCells map[[3]int][]int
@@ -102,8 +105,10 @@ type transportEnvironment struct {
 	// searchQueue 职责：复用本环境串行搜索的堆容量；使用：每轮先清空长度；边界：只保存同一节点工作区的指针，不跨候选共享。
 	searchQueue transportPathQueue
 	// searchArena/searchIndex 职责：复用本候选串行搜索的节点内存；使用：每路开启新代次；边界：不跨环境或并发共享，返回路径只含坐标值。
-	searchArena      transportNodeArena
-	searchIndex      transportSearchIndex
+	searchArena transportNodeArena
+	searchIndex transportSearchIndex
+	// goalProofMemo 职责：跨同一条路线的前缀试探复用可核对的反向证明；使用：整数多目标寻路；边界：离开当前固定占位阶段立即释放。
+	goalProofMemo    *transportGoalProofMemo
 	blocked          map[vector]bool
 	reserved         map[vector]map[*placed]bool
 	cache            map[transportPathCacheKey][]vector
@@ -231,6 +236,12 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if err := b.prepareLeftoverBoundaries(ctx, inputPositions); err != nil {
 		return err
 	}
+	options := productionPackingOptions(ctx)
+	if options.MatchInputs {
+		if err := b.matchTransportInputs(ctx, routes); err != nil {
+			return err
+		}
+	}
 	b.previewCheckpoint("routing")
 	minimum, maximum := bounds(b.all)
 	var buildingBlocked map[vector]bool
@@ -345,7 +356,11 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 	incoming := map[*placed][]*placed{}
 	incomingCounts := map[*placed]int{}
+	if preciseRouting && b.policy.mode == 1 && b.policy.density == densityDense {
+		env.buildTransportCellGrid()
+	}
 	orthogonalStationRails := b.policy.usesOrthogonalStationRoutes()
+	env.marginalBelts = shortProductionBelts(ctx)
 	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx) && foundryTrackProfile(ctx) != foundrySharedTaps && !orthogonalStationRails
 	var cornerCutChains [][]*placed
 	for _, p := range b.all {
@@ -508,7 +523,13 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 			if compactProcessActive(ctx) && b.policy.density == densityDense && len(tail) > 0 && route.priorityInput != nil {
 				mergeCounts = compactDenseSideMergeCounts(tail, mergeCounts)
 			}
-			points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, mergeCounts, preferred)
+			tailIndex = -1
+			if env.marginalBelts && len(tail) == 0 && mergeCounts[route.end] == 0 && cascadeOverflowFloor(route) == 0 {
+				points = env.tryHubStreetRail(route, orthogonalStationRails)
+			}
+			if len(points) == 0 {
+				points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, mergeCounts, preferred)
+			}
 			if primary != nil && primary != route && (tailIndex < 0 || !compactDrainAnchors(primary.path)[tail[tailIndex]]) {
 				return transportAllocationError(route.edge, route.rate, "联产取用行的主货路缺少可复核的直带侧入口")
 			}
@@ -656,11 +677,11 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		for _, point := range points {
 			if preciseRouting {
-				env.densePorts.blockNode(env.blocked, point)
+				env.densePorts.visitBlockedNodes(point, func(cell vector) { env.setTransportCellBlocked(cell, true) })
 			} else {
 				env.blocked[beltCell(point)] = true
 			}
-			env.beltCorridors[beltColumn(point)] = true
+			env.addTransportBeltColumn(beltColumn(point))
 		}
 		if env.densePorts != nil {
 			env.densePorts.addNode(source)

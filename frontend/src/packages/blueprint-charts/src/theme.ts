@@ -76,6 +76,9 @@ export interface FloorplanPalette {
   readonly productSorter: string
   readonly productDiamondFill: string
   readonly productDiamondStroke: string
+  readonly machineIconBg: string
+  readonly machineIconBorder: string
+  readonly machineIconHighlightBorder: string
   readonly footprintFill: string
   readonly footprintStroke: string
   readonly directionArrow: string
@@ -148,6 +151,9 @@ const LIGHT_PALETTE: FloorplanPalette = {
   productSorter: '#235e4a',
   productDiamondFill: '#ffffff',
   productDiamondStroke: '#1b5575',
+  machineIconBg: 'rgba(20, 27, 38, 0.80)',
+  machineIconBorder: 'rgba(255, 255, 255, 0.78)',
+  machineIconHighlightBorder: '#28a0dc',
   footprintFill: 'rgba(94, 84, 160, 0.18)',
   footprintStroke: '#5e54a0',
   directionArrow: '#22384c',
@@ -220,6 +226,9 @@ const DARK_PALETTE: FloorplanPalette = {
   productSorter: '#3ee0b0',
   productDiamondFill: '#f0faff',
   productDiamondStroke: '#3eaef0',
+  machineIconBg: 'rgba(7, 12, 22, 0.82)',
+  machineIconBorder: 'rgba(150, 186, 238, 0.50)',
+  machineIconHighlightBorder: '#4cc2ff',
   footprintFill: 'rgba(145, 135, 228, 0.2)',
   footprintStroke: '#9b91ea',
   directionArrow: '#8cd6ff',

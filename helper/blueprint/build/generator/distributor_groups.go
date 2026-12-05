@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 
 	core "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/workflow"
@@ -55,17 +56,61 @@ func distributorLargeFieldProvider(key workflow.ArtifactKey[selection]) workflow
 		if err != nil {
 			return nil, err
 		}
-		return choice.Family == "distributor" && choice.Distributor.LargeField, nil
+		return choice.Family == "distributor" && (choice.Distributor.LargeField || choice.Distributor.Recovery), nil
 	}}
 }
 
+// distributorSurfaceBranch 职责：描述普通地理入口的固定分支；使用：先试保险再开放原搜索；
+// 边界：资格不足时只有原搜索，不提前执行其区域验收。
+type distributorSurfaceBranch struct {
+	Recovery        bool `json:"recovery"`
+	CompareApproved bool `json:"compareApproved"`
+}
+
+// distributorSurfaceProvider 职责：查询当前运输档位是否需要独立保险；使用：普通地理入口；
+// 边界：正常入口已有机会执行一次保险，紧排备用阶段不重复。
+func distributorSurfaceProvider(a artifacts) workflow.StateProvider {
+	return workflow.StateProvider{
+		Name: "distributor.surface-branches", Type: reflect.TypeFor[[]distributorSurfaceBranch](),
+		Requires: []workflow.Artifact{a.base.Ref(), a.packingFallback.Ref()},
+		Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
+			input, err := workflow.Read(s, a.base)
+			if err != nil {
+				return nil, err
+			}
+			fallback, err := workflow.Read(s, a.packingFallback)
+			if err != nil {
+				return nil, err
+			}
+			if fallback || !input.DistributorRecoveryEligible() {
+				return []distributorSurfaceBranch{{}}, nil
+			}
+			return []distributorSurfaceBranch{{Recovery: true, CompareApproved: true}, {CompareApproved: true}}, nil
+		},
+	}
+}
+
 // distributorGroupProvider 职责：声明只读规格到引擎组参数的属性；使用：YAML groups引用；边界：无法访问工具目录、调度器或其他候选状态。
-func distributorGroupProvider(key workflow.ArtifactKey[[]core.DistributorCandidateSpec]) workflow.StateProvider {
-	return workflow.StateProvider{Name: "distributor.groups", Type: reflect.TypeFor[[]workflow.CandidateGroup](), Requires: []workflow.Artifact{key.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
+func distributorGroupProvider(key workflow.ArtifactKey[[]core.DistributorCandidateSpec], inputKey workflow.ArtifactKey[*core.PreparedInput]) workflow.StateProvider {
+	return workflow.StateProvider{Name: "distributor.groups", Type: reflect.TypeFor[[]workflow.CandidateGroup](), Requires: []workflow.Artifact{key.Ref(), inputKey.Ref()}, Resolve: func(ctx context.Context, s *workflow.StepContext) (any, error) {
 		specs, err := workflow.Read(s, key)
 		if err != nil {
 			return nil, err
 		}
-		return distributorGroups(specs)
+		groups, err := distributorGroups(specs)
+		if err == nil {
+			if state := surfaceExhaustionFrom(ctx); state != nil {
+				if parent, ok := strings.CutSuffix(s.Node(), "/$state:distributor.groups"); ok {
+					input, err := workflow.Read(s, inputKey)
+					if err != nil {
+						return nil, err
+					}
+					if state.visitDistributorGroups(parent, input.Fingerprint(), specs, groups) {
+						return []workflow.CandidateGroup{}, nil
+					}
+				}
+			}
+		}
+		return groups, err
 	}}
 }

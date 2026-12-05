@@ -207,17 +207,19 @@ func connectedPowerCandidateOffsets(radius float64) []vector {
 
 // connectedPowerConsumerCenter 职责：取得与最终供电审计一致的实体接电位置；使用：全局补电；边界：分拣器与游戏一致使用首端，研究站只沿同物品同配方的有效 input 指针落到底层，拒绝循环或悬空链。
 func connectedPowerConsumerCenter(entity *placed, present map[*placed]bool) (vector, error) {
-	if entity.record.ItemID != 2901 || entity.record.RecipeID <= 0 {
+	if !powerResearchLab(entity.record) {
 		return entity.a, nil
 	}
-	current, seen := entity, map[*placed]bool{}
+	current := entity
 	for current.input != nil || current.record.InputObjIdx >= 0 {
 		next := current.input
-		if next == nil || !present[next] || seen[next] || next.record.ItemID != entity.record.ItemID || next.record.RecipeID != entity.record.RecipeID {
+		if next == nil || !present[next] || !validPowerLabSupport(current.record, next.record, current.a, next.a) {
 			return vector{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "堆叠研究站的底层供电连接无效"}
 		}
-		seen[current] = true
 		current = next
+	}
+	if current.a.z != 0 {
+		return vector{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "堆叠研究站缺少接地底层"}
 	}
 	return current.a, nil
 }
@@ -532,6 +534,11 @@ func (index *connectedPowerIndex) poleGeometry(point vector) (placement.Vector, 
 
 // available 职责：按设施间距、静态盒和当前候选的带臂规则检查塔位；使用：局部空间桶窄相位；边界：既有候选保留粗筛，均衡候选使用正式节点形状和同批分拣器互免，不省略静态盒或真实供电终检。
 func (index *connectedPowerIndex) available(point vector) (bool, error) {
+	return index.availableWithShape(point, nil)
+}
+
+// availableWithShape 职责：复用刚完成净空判定的塔位姿态；使用：构造联合供电的固定合法域；边界：只有通过当前占位索引才写入塔位，提交仍重查动态占位。
+func (index *connectedPowerIndex) availableWithShape(point vector, accepted *connectedPowerChoice) (bool, error) {
 	if index.rejected[point] || !index.insideArea(point) {
 		return false, nil
 	}
@@ -540,10 +547,14 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 		return false, err
 	}
 	low, high := world, world
+	boxLow, boxHigh := placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 	for _, box := range boxes {
-		boxLow, boxHigh := box.Bounds()
+		lo, hi := box.Bounds()
 		for axis := range low {
-			low[axis], high[axis] = math.Min(low[axis], boxLow[axis]), math.Max(high[axis], boxHigh[axis])
+			low[axis], high[axis] = math.Min(low[axis], lo[axis]), math.Max(high[axis], hi[axis])
+			if accepted != nil {
+				boxLow[axis], boxHigh[axis] = math.Min(boxLow[axis], lo[axis]), math.Max(boxHigh[axis], hi[axis])
+			}
 		}
 	}
 	minimum, maximum := connectedPowerObstacleCell(low[0], low[2]), connectedPowerObstacleCell(high[0], high[2])
@@ -559,7 +570,7 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 				if seenCount%64 == 0 && index.ctx.Err() != nil {
 					return false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
-				obstacle := index.obstacles[number]
+				obstacle := &index.obstacles[number]
 				if surfaceIsPowerNode(obstacle.entity.record.ItemID) {
 					other := index.poleWorlds[obstacle.entity]
 					delta := world.Sub(other)
@@ -587,6 +598,9 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 				}
 			}
 		}
+	}
+	if accepted != nil {
+		*accepted = connectedPowerChoice{point: point, world: world, boxes: boxes, low: boxLow, high: boxHigh}
 	}
 	return true, nil
 }

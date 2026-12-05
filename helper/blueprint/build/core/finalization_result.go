@@ -73,23 +73,22 @@ func (c *finalizationCloner) previewCopy(source *generationPreviewSnapshot) *gen
 }
 
 // captureFinalizationPreview 职责：在装配器消亡前保留稳定预览身份和最终姿态；使用：定稿冻结；边界：不把未验证候选标为成功、不发布场景，所有领域写入仍在冻结前完成。
-func captureFinalizationPreview(b *builder, document blueprint.Document) *generationPreviewSnapshot {
-	if b.preview == nil || !b.previewActive {
-		return nil
-	}
-	if len(document.Buildings) != len(b.all) {
+func captureFinalizationPreview(session *generationPreview, entities []*placed, document blueprint.Document) *generationPreviewSnapshot {
+	if len(document.Buildings) != len(entities) {
 		return nil
 	}
 	ids := make(map[int32]string, len(document.Buildings))
 	for i, record := range document.Buildings {
-		ids[record.Index] = b.preview.objectID(b.all[i])
+		// 新增实体可在此取得展示 ID；已发布的物理图仍为只读。
+		marker := placed{previewID: entities[i].previewID}
+		ids[record.Index] = session.objectID(&marker)
 	}
 	objects := make([]preview.Object, 0, len(document.Buildings))
 	links := finalBeltLinks(document.Buildings)
 	for i, record := range document.Buildings {
-		building := renderPreviewBuilding(record, b.all[i].owner, false, links[record.Index].role())
+		building := renderPreviewBuilding(record, entities[i].owner, false, links[record.Index].role())
 		building.InputObjectID, building.OutputObjectID = ids[record.InputObjIdx], ids[record.OutputObjIdx]
 		objects = append(objects, preview.Object{ID: ids[record.Index], Building: building})
 	}
-	return &generationPreviewSnapshot{session: b.preview, scene: preview.Scene{Objects: objects, Frame: preview.Frame{CoordinateSystem: preview.AreaCoordinates, Areas: previewAreas(document.Areas), PrimaryAreaIndex: document.PrimaryAreaIndex}}}
+	return &generationPreviewSnapshot{session: session, scene: preview.Scene{Objects: objects, Frame: preview.Frame{CoordinateSystem: preview.AreaCoordinates, Areas: previewAreas(document.Areas), PrimaryAreaIndex: document.PrimaryAreaIndex}}}
 }

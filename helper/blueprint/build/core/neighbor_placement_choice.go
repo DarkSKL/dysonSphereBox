@@ -72,6 +72,11 @@ func (b *builder) predictedWiring() (float64, float64) {
 // placeProductionUnits 把邻接排与原轮廓排放到同一实体基线上比较。邻接排须同时不增包络和估算走线，
 // 或在原候选确实不能摆放时作为独立方案通过，后续仍完成真实路由和终态几何审计。
 func (b *builder) placeProductionUnits(ctx context.Context, units []denseSpatialUnit, limit float64) ([]denseSpatialUnit, error) {
+	if b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && b.policy.density == densityStandard {
+		if machines, _ := ctx.Value(generationWorkloadKey{}).(int); machines >= b.policy.search.LargeLayoutThreshold {
+			return b.placeFlySupplyCellShelves(ctx, units, limit)
+		}
+	}
 	if compactProductionLayout(ctx) {
 		// 保持附属门独立，先由实体轮廓排主体，再找可用接线位置。
 		return units, b.placeDenseSpatialUnits(ctx, units, limit)

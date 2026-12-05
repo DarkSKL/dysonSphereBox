@@ -378,6 +378,23 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if g.data.proofIdentity == nil {
 		return RuleProof{}, ruleProofError("几何定稿缺少独立证明身份")
 	}
+	g.data.ruleInputCheck.Do(func() {
+		// Once 在异常退出时也会标记完成，确保后继规则仍能拒绝未完成的摘要核对。
+		completed := false
+		defer func() {
+			if !completed {
+				g.data.ruleInputError = ruleProofError("冻结实体摘要核对异常退出")
+			}
+		}()
+		g.data.ruleInputError = g.checkFingerprint()
+		completed = true
+	})
+	if g.data.ruleInputError != nil {
+		return RuleProof{}, g.data.ruleInputError
+	}
+	if err := ctx.Err(); err != nil {
+		return RuleProof{}, err
+	}
 	profile, err := verifiedRuleProfile()
 	if err != nil {
 		return RuleProof{}, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
@@ -412,7 +429,7 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if err := env.checkUnchanged(); err != nil {
 		return RuleProof{}, err
 	}
-	// 刚执行的独占视图已与定稿时的摘要匹配，既核对了输入，也核对了规则执行后的内容。
+	// 规则输入已核对正式摘要，独占文档及需求也已核对未被规则修改。
 	if err := ctx.Err(); err != nil {
 		return RuleProof{}, err
 	}

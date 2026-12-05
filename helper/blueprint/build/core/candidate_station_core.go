@@ -110,6 +110,10 @@ type StationCandidateSpec struct {
 	BranchChains bool `json:"branchChains,omitempty"`
 	// ContourPacking 允许独立产线及塔占用对方轮廓的真实空位。
 	ContourPacking bool `json:"contourPacking,omitempty"`
+	// SmallStationFit 职责：启用小型厂的独立实体轮廓靠拢；使用：旧成品之后的候选；边界：保持生产行、塔库存及规范流。
+	SmallStationFit bool `json:"smallStationFit,omitempty"`
+	// SmallStationFitRank 职责：选择近端塔落点的有界序号；使用：小厂轮廓候选；边界：序号只用于实际预检通过的点。
+	SmallStationFitRank int `json:"smallStationFitRank,omitempty"`
 	// HalfOffsetRack 给短面三轨机列增加半格相位的备选，保留整数轨候选供同窗比较。
 	HalfOffsetRack bool `json:"halfOffsetRack,omitempty"`
 	// WarperStock 随候选保留到精修和终检；零值表示关闭。
@@ -726,6 +730,10 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.InputFingerprint != input.fingerprint || spec.Density != input.request.Density || spec.StationID != config.StationID {
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "物流塔候选规格不属于此规范输入"}
 	}
+	if spec.SmallStationFit && (spec.SmallStationFitRank < 0 ||
+		(input.geometry.Strategy != "strict" && input.geometry.Strategy != "native-window") || !spec.permitsSmallStationFit(input.request)) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "就近塔试排需要小型单纬带塔黑盒"}
+	}
 	if spec.IndependentSupply {
 		if input.RequiresNativeSurface() || !spec.permitsIndependentSupply(input.request, input.policy) {
 			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "独立供料精修需要已启用监测与共享供料的小型普通塔"}
@@ -1161,7 +1169,7 @@ func AssembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	}
 	req := input.request
 	req.warperStock = spec.WarperStock
-	geometry, err := freezeAssembly(b.generationCtx, b, req, input.dataset)
+	geometry, err := freezeAssembly(b.generationCtx, b, req, input)
 	if err != nil {
 		b.rollbackPreview()
 	}

@@ -18,7 +18,11 @@ func (env *transportEnvironment) tryHubStreetRail(route *transportRoute, orthogo
 	if reach > 42 {
 		return nil
 	}
-	from := env.densePorts.outward(source, denseRotateVector(vector{x: -1}, route.from.quarterTurns), true)
+	preferred := denseExternalStep(route)
+	if route.from != nil {
+		preferred = denseRotateVector(vector{x: -1}, route.from.quarterTurns)
+	}
+	from := env.densePorts.outward(source, preferred, true)
 	targetTurns := 0
 	if route.to != nil {
 		targetTurns = route.to.quarterTurns

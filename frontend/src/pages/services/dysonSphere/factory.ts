@@ -1,4 +1,4 @@
-import {Decode, DecodeWorkspaceCode, DescribeDataset, Encode, EncodeWorkspaceCode, ExportBlueprint, ExportReportPNG, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
+import {AbortReportStitch, AppendReportTile, BeginReportStitch, Decode, DecodeWorkspaceCode, DescribeDataset, Encode, EncodeWorkspaceCode, ExportBlueprint, ExportReportPNG, ExportWorkspace, FinishReportStitch, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
 import {blueprint, build, factorycontract, quant} from '../../../../wailsjs/go/models'
 import type {FactoryGenerationProgress} from '../../../types/factory-progress'
 import {observeFactoryGeneration} from './factory-progress'
@@ -122,6 +122,35 @@ export const exportFactoryReportPNG = async (name: string, blob: Blob): Promise<
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   return fileName
+}
+
+// =============== 原画材质蓝图工程报告分块拼接桥接 ===============
+// 说明：桌面端通过 Go 逐行带流式无损 PNG 拼接直写磁盘，避免浏览器单画布尺寸上限与整图内存放大。
+export const hasDesktopReportStitchBridge = (): boolean => {
+  const bridge = window as Window & {go?: {factory?: {Service?: {BeginReportStitch?: unknown; AppendReportTile?: unknown; FinishReportStitch?: unknown}}}}
+  return typeof bridge.go?.factory?.Service?.BeginReportStitch === 'function'
+    && typeof bridge.go?.factory?.Service?.AppendReportTile === 'function'
+    && typeof bridge.go?.factory?.Service?.FinishReportStitch === 'function'
+}
+
+export const beginFactoryReportStitch = async (name: string, width: number, height: number): Promise<factorycontract.ReportStitchSession> =>
+  BeginReportStitch(name, width, height)
+
+export const appendFactoryReportTile = async (sessionId: string, x: number, y: number, blob: Blob): Promise<void> => {
+  const dataUrl = await blobToDataUrl(blob)
+  return AppendReportTile(sessionId, x, y, dataUrl)
+}
+
+export const finishFactoryReportStitch = async (sessionId: string): Promise<string> =>
+  FinishReportStitch(sessionId)
+
+export const abortFactoryReportStitch = async (sessionId: string): Promise<void> => {
+  if (!sessionId) return
+  try {
+    await AbortReportStitch(sessionId)
+  } catch {
+    /* 清理失败不影响错误上抛 */
+  }
 }
 export const encodeFactoryWorkspaceCode = async (request: factorycontract.WorkspaceCodeEncodeRequest): Promise<factorycontract.WorkspaceCodeEncodeResult> => {
   ready()

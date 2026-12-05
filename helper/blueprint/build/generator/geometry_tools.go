@@ -14,8 +14,6 @@ type geometryTransform struct {
 	input  workflow.ArtifactKey[core.GeometryDraft]
 	output workflow.ArtifactKey[core.GeometryDraft]
 	apply  func(context.Context, core.GeometryDraft) (core.GeometryDraft, error)
-	// compareFixedGeometry 在测量连续纬带前比较已稳定的面积与实体数量。
-	compareFixedGeometry bool
 }
 
 // Apply 职责：执行当前节点的唯一几何转换；使用：反射白名单调用；边界：成功后才暂存输出，失败不改输入。
@@ -24,16 +22,37 @@ func (t *geometryTransform) Apply(ctx context.Context, s *workflow.StepContext, 
 	if err != nil {
 		return err
 	}
-	if t.compareFixedGeometry {
-		if err := input.SmallConnectedObjectivePruning(ctx, connectedPhysicalComparisonGroup(s.Node())); err != nil {
-			return domainFailure(ctx, s, err)
-		}
-	}
 	output, err := t.apply(ctx, input)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
 	return workflow.Stage(s, t.output, output)
+}
+
+// geometryRangeArgs 职责：把当前精修的已验收占地上界传给范围步骤；使用：定稿流程；
+// 边界：普通候选缺省为零，继续沿用原有范围验证。
+type geometryRangeArgs struct {
+	MaximumEnvelopeArea float64 `json:"maximumEnvelopeArea" min:"0"`
+}
+
+// MeasureGeometryRange 职责：先核对固定编码面积，再测量连续安全起点；
+// 使用：货物绑定之后；边界：只提前淘汰最终必定超出上界的叶。
+func (t *toolset) MeasureGeometryRange(ctx context.Context, s *workflow.StepContext, args geometryRangeArgs) error {
+	draft, err := workflow.Read(s, t.keys.geometryStages.cargoBound)
+	if err != nil {
+		return err
+	}
+	if err := draft.CheckPackingAreaBeforeRange(ctx, args.MaximumEnvelopeArea); err != nil {
+		return domainFailure(ctx, s, err)
+	}
+	if err := draft.SmallConnectedObjectivePruning(ctx, connectedPhysicalComparisonGroup(s.Node())); err != nil {
+		return domainFailure(ctx, s, err)
+	}
+	output, err := core.ComputeGeometryRange(ctx, draft)
+	if err != nil {
+		return domainFailure(ctx, s, err)
+	}
+	return workflow.Stage(s, t.keys.geometryStages.rangeComputed, output)
 }
 
 // PositionGeometry 职责：把装配图定位到目标坐标；使用：几何子流首节点；边界：不运行补电、重定位或规则终检。
@@ -73,6 +92,9 @@ func geometryToolSpecs(a artifacts, implementation string) []workflow.ToolSpec {
 		return workflow.ToolSpec{ID: id, Receiver: t, Method: method, Implementation: implementation, Reads: []workflow.Artifact{read}, Requires: []workflow.Artifact{read}, Consumes: []workflow.Artifact{read}, Writes: []workflow.Artifact{write}, Provides: []workflow.Artifact{write}, Role: workflow.Transform, FailureCodes: solutionFailures}
 	}
 	specs := []workflow.ToolSpec{endpoint("geometry.position@1", "PositionGeometry", g.assembly.Ref(), g.positioned.Ref()), endpoint("geometry.freeze@1", "FreezeGeometry", g.ratesAnnotated.Ref(), a.geometry.Ref())}
+	measureRange := endpoint("geometry.measure-range@1", "MeasureGeometryRange", g.cargoBound.Ref(), g.rangeComputed.Ref())
+	measureRange.Defaults = defaults(geometryRangeArgs{})
+	specs = append(specs, measureRange)
 	transforms := []struct {
 		id            string
 		input, output workflow.ArtifactKey[core.GeometryDraft]
@@ -83,14 +105,13 @@ func geometryToolSpecs(a artifacts, implementation string) []workflow.ToolSpec {
 		{"geometry.relocate@1", g.powerPruned, g.relocated, core.RelocateGeometry},
 		{"monitors.align@1", g.relocated, g.monitorsAligned, core.AlignGeometryMonitors},
 		{"cargo.bind@1", g.monitorsAligned, g.cargoBound, core.BindGeometryCargo},
-		{"geometry.measure-range@1", g.cargoBound, g.rangeComputed, core.ComputeGeometryRange},
 		{"transport.bind-records@1", g.rangeComputed, g.transportBound, core.BindGeometryTransport},
 		{"transport.commit-priorities@1", g.transportBound, g.prioritiesCommitted, core.CommitGeometryPriorities},
 		{"production.annotate-rates@1", g.prioritiesCommitted, g.ratesAnnotated, core.AnnotateGeometryRates},
 	}
 	for _, transform := range transforms {
 		spec := endpoint(transform.id, "Apply", transform.input.Ref(), transform.output.Ref())
-		spec.Receiver = &geometryTransform{input: transform.input, output: transform.output, apply: transform.apply, compareFixedGeometry: transform.id == "geometry.measure-range@1"}
+		spec.Receiver = &geometryTransform{input: transform.input, output: transform.output, apply: transform.apply}
 		specs = append(specs, spec)
 	}
 	return specs

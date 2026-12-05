@@ -163,10 +163,25 @@ func (b *builder) newCascadeRoute(item int, from, to *transportRow) *transportRo
 	return route
 }
 
-// cascadeRoutingRoutes 职责：返回全部辅助段。使用：布线和空间评分。边界：规范输出路线继续由所在模式布线。
-func (b *builder) cascadeRoutingRoutes() []*transportRoute {
+// cascadePhysicalRoutes 职责：返回全部辅助实体线路；使用：带尾保留和容量证据；边界：含装箱前已完成的短接。
+func (b *builder) cascadePhysicalRoutes() []*transportRoute {
 	if b.cascadeTransport == nil {
 		return nil
 	}
 	return b.cascadeTransport.routes
+}
+
+// cascadeRoutingRoutes 职责：返回尚待接线的级联辅助段；使用：公共布线和端点距离评分；边界：已接段仍保留在实际级联链。
+func (b *builder) cascadeRoutingRoutes() []*transportRoute {
+	routes := b.cascadePhysicalRoutes()
+	if !shortProductionBelts(b.generationCtx) {
+		return routes
+	}
+	pending := make([]*transportRoute, 0, len(routes))
+	for _, route := range routes {
+		if !route.placedJoin {
+			pending = append(pending, route)
+		}
+	}
+	return pending
 }

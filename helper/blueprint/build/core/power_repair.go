@@ -52,20 +52,31 @@ func (b *builder) repairFinalPower(ctx context.Context, encoding *surfaceEncodin
 	if err := finalPowerPruneCancelled(ctx); err != nil {
 		return 0, err
 	}
+	missing, split, err := finalPowerDeficit(ctx, encoding, records)
+	if err != nil || !missing && !split {
+		return 0, err
+	}
+	return b.repairFinalPowerDeficit(ctx, encoding, missing)
+}
+
+// finalPowerDeficit 职责：用最终坐标只读判断是否要补塔或桥接；使用：装箱预审及不可变几何阶段；边界：覆盖之外的规则错误原样返回。
+func finalPowerDeficit(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) (missing, split bool, err error) {
 	rules := encoding
 	if rules == nil {
 		rules = newPlanarRuleEncoding()
 	}
 	networks, coverageErr := validateFinalPowerCoverage(ctx, rules, records)
-	if coverageErr == nil && networks <= 1 {
-		return 0, nil
-	}
 	if coverageErr != nil {
 		failure, valid := coverageErr.(*blueprint.Error)
 		if !valid || failure.Code != "GEN_E_POWER_COVERAGE" {
-			return 0, coverageErr
+			return false, false, coverageErr
 		}
 	}
+	return coverageErr != nil, networks > 1, nil
+}
+
+// repairFinalPowerDeficit 职责：在独占装配图上应用确需执行的电网修复；使用：覆盖检查已经指出缺口或多网时；边界：提交前再次以新实体复核，失败撤回全部新增设施。
+func (b *builder) repairFinalPowerDeficit(ctx context.Context, encoding *surfaceEncoding, missing bool) (added int, err error) {
 	begin, previousEncoding := len(b.all), b.connectedPowerEncoding
 	owner, previousContext := b.owner, b.generationCtx
 	var previousAreas map[*placed]int
@@ -86,7 +97,7 @@ func (b *builder) repairFinalPower(ctx context.Context, encoding *surfaceEncodin
 			added = 0
 		}
 	}()
-	if coverageErr != nil {
+	if missing {
 		if err = b.completeConnectedPower(ctx); err != nil {
 			return 0, err
 		}
@@ -107,7 +118,11 @@ func (b *builder) repairFinalPower(ctx context.Context, encoding *surfaceEncodin
 			return 0, err
 		}
 	}
-	networks, err = validateFinalPowerCoverage(ctx, rules, final)
+	rules := encoding
+	if rules == nil {
+		rules = newPlanarRuleEncoding()
+	}
+	networks, err := validateFinalPowerCoverage(ctx, rules, final)
 	if err != nil {
 		return 0, err
 	}

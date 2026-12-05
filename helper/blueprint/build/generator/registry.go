@@ -23,6 +23,10 @@ func parameterValue(v reflect.Value) any {
 			if !f.IsExported() {
 				continue
 			}
+			// 可选指针的缺省是未声明；显式零上界仍会进入参数契约。
+			if v.Field(i).Kind() == reflect.Pointer && v.Field(i).IsNil() {
+				continue
+			}
 			name := f.Name
 			for _, tag := range []string{"json", "yaml"} {
 				if n := strings.Split(f.Tag.Get(tag), ",")[0]; n != "" {
@@ -35,6 +39,8 @@ func parameterValue(v reflect.Value) any {
 			}
 		}
 		return out
+	case reflect.Pointer:
+		return parameterValue(v.Elem())
 	case reflect.Slice, reflect.Array:
 		out := make([]any, v.Len())
 		for i := range out {
@@ -73,11 +79,11 @@ type surfaceAlternative struct {
 // indexProvider 职责：为强类型规格表生成稳定下标；使用：登记属性目录；边界：只能读取注册的当前作用域产物。
 func indexProvider[T any](name string, key workflow.ArtifactKey[[]T]) workflow.StateProvider {
 	return workflow.StateProvider{Name: name, Type: reflect.TypeFor[[]candidateIndex](), Requires: []workflow.Artifact{key.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
-		values, err := workflow.Read(s, key)
+		count, err := workflow.ListLength(s, key)
 		if err != nil {
 			return nil, err
 		}
-		indices := make([]candidateIndex, len(values))
+		indices := make([]candidateIndex, count)
 		for index := range indices {
 			indices[index].Index = index
 		}
@@ -106,7 +112,7 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	spec := func(id, method string, reads, writes []workflow.Artifact, args any, role workflow.Role) workflow.ToolSpec {
 		var values map[string]any
 		switch args.(type) {
-		case indexArgs, refinementSpecArgs, packingSpecArgs:
+		case indexArgs, refinementSpecArgs, packingCandidateInput:
 		default:
 			values = defaults(args)
 		}
@@ -119,23 +125,26 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		spec("transport.enumerate@1", "PlanTransport", one(a.base.Ref()), one(a.transportSpecs.Ref()), core.TransportSearchOptions{}, workflow.Transform),
 		spec("surface.enumerate@1", "PlanSurface", one(a.transport.Ref()), one(a.surfaceSpecs.Ref()), core.DefaultSurfaceSearchOptions(), workflow.Transform),
 		spec("surface.prepare@1", "ApplySurface", []workflow.Artifact{a.transport.Ref(), a.surfaceSpecs.Ref()}, one(a.input.Ref()), indexArgs{}, workflow.Transform),
+		spec("surface.prepare-expanded@1", "ApplyExpandedSurface", []workflow.Artifact{a.transport.Ref(), a.surfaceSpecs.Ref(), a.searchWindow.Ref(), a.packingFallback.Ref(), a.searchPassProbe.Ref()}, one(a.input.Ref()), indexArgs{}, workflow.Transform),
 		spec("connected.enumerate@1", "PlanConnected", []workflow.Artifact{a.input.Ref(), a.packingFallback.Ref()}, one(a.connected.Ref()), core.DefaultConnectedSearchOptions(), workflow.Transform),
 		spec("connected.concentrate-inputs@1", "ConcentrateInputs", one(a.connected.Ref()), one(a.connected.Ref()), emptyArgs{}, workflow.Transform),
 		spec("connected.assemble@1", "AssembleConnected", []workflow.Artifact{a.input.Ref(), a.connected.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
 		spec("station.enumerate@1", "PlanStation", []workflow.Artifact{a.input.Ref(), a.packingFallback.Ref()}, one(a.station.Ref()), core.DefaultStationSearchOptions(), workflow.Transform),
 		spec("station.assemble@1", "AssembleStation", []workflow.Artifact{a.input.Ref(), a.station.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
 		spec("distributor.enumerate@1", "PlanDistributor", []workflow.Artifact{a.input.Ref(), a.packingFallback.Ref()}, one(a.distributor.Ref()), core.DefaultDistributorSearchOptions(), workflow.Transform),
+		spec("distributor.validate-regions@1", "ValidateRegions", one(a.selected.Ref()), one(a.approved.Ref()), emptyArgs{}, workflow.Validate),
 		spec("distributor.assemble@1", "AssembleDistributor", []workflow.Artifact{a.input.Ref(), a.distributor.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
 		spec("bus.enumerate@1", "PlanBus", one(a.input.Ref()), one(a.bus.Ref()), busArgs{Tighten: true}, workflow.Transform),
 		spec("bus.assemble@1", "AssembleBus", []workflow.Artifact{a.input.Ref(), a.bus.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
 		spec("station.prepare-refinement@1", "PrepareRefinement", []workflow.Artifact{a.verified.Ref(), a.choice.Ref()}, one(a.refinement.Ref()), refinementArgs{Enabled: true}, workflow.Diagnostic),
 		spec("station.assemble-spec@1", "AssembleStationSpec", one(a.input.Ref()), []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, refinementSpecArgs{}, workflow.Transform),
 		spec("production-packing.begin-fallback@1", "BeginPackingFallback", one(a.base.Ref()), one(a.packingFallback.Ref()), emptyArgs{}, workflow.Transform),
-		spec("production-packing.prepare@1", "PreparePacking", []workflow.Artifact{a.choice.Ref(), a.input.Ref(), a.packingFallback.Ref(), a.approved.Ref()}, one(a.packingSpecs.Ref()), emptyArgs{}, workflow.Transform),
-		spec("production-packing.assemble@1", "AssemblePacking", one(a.input.Ref()), []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, packingSpecArgs{}, workflow.Transform),
+		spec("production-packing.prepare@1", "PreparePacking", []workflow.Artifact{a.choice.Ref(), a.input.Ref(), a.packingFallback.Ref(), a.approved.Ref()}, one(a.packingSpecs.Ref()), packingPassArgs{}, workflow.Transform),
+		spec("production-packing.assemble@1", "AssemblePacking", one(a.input.Ref()), []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, packingCandidateInput{}, workflow.Transform),
 		spec("factory.select@1", "SelectValidated", []workflow.Artifact{a.verified.Ref(), a.choice.Ref()}, one(a.selected.Ref()), emptyArgs{}, workflow.Validate),
 		spec("factory.check-shape@1", "CheckShape", one(a.selected.Ref()), nil, emptyArgs{}, workflow.Validate),
 		spec("factory.check-candidate-shape@1", "CheckCandidateShape", one(a.verified.Ref()), nil, candidateShapeArgs{}, workflow.Validate),
+		spec("production-packing.check-cost@1", "CheckPackingCost", one(a.geometry.Ref()), nil, candidateShapeArgs{}, workflow.Diagnostic),
 		spec("geometry.describe-regions@1", "DescribeRegions", one(a.selected.Ref()), one(a.regions.Ref()), emptyArgs{}, workflow.Diagnostic),
 		spec("geometry.check-region@1", "CheckRegion", one(a.selected.Ref()), one(a.regionReport.Ref()), core.RegionCheckOptions{}, workflow.Diagnostic),
 		spec("factory.validate-regions@1", "ValidateRegions", one(a.selected.Ref()), one(a.approved.Ref()), emptyArgs{}, workflow.Validate),
@@ -164,10 +173,13 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		if validate, exists := validators[specs[index].ID]; exists {
 			specs[index].Validate = validate
 		}
-		if specs[index].ID == "factory.validate-regions@1" {
+		if specs[index].ID == "factory.validate-regions@1" || specs[index].ID == "distributor.validate-regions@1" {
 			specs[index].AllRegions = []workflow.Artifact{a.regionReport.Ref()}
 			specs[index].Requires = append(specs[index].Requires, a.regionReport.Ref())
-			specs[index].Consumes = []workflow.Artifact{a.selected.Ref(), a.regionReport.Ref()}
+			specs[index].Consumes = []workflow.Artifact{a.regionReport.Ref()}
+			if specs[index].ID == "factory.validate-regions@1" {
+				specs[index].Consumes = append(specs[index].Consumes, a.selected.Ref())
+			}
 		}
 		if specs[index].ID == "factory.select@1" {
 			specs[index].Consumes = []workflow.Artifact{a.verified.Ref()}
@@ -178,11 +190,19 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	}
 	providers := []workflow.StateProvider{
 		candidatePassProvider(a.searchPasses),
-		distributorGroupProvider(a.distributor),
+		distributorGroupProvider(a.distributor, a.input),
 		distributorLargeFieldProvider(a.choice),
+		distributorSurfaceProvider(a),
 		stationTrialSets(a.station),
 		refinementProvider(a),
-		packingSpecProvider(a),
+		packingSpecProvider(a, "production-packing.candidates", func(s packingSpec, baseline core.VerifiedSnapshot) packingCandidateInput {
+			return packingCandidateInput{Specification: s, MaximumEnvelopeArea: baseline.Metrics().EnvelopeArea}
+		}),
+		packingSpecProvider(a, "production-packing.short-belts", func(s packingSpec, baseline core.VerifiedSnapshot) shortBeltCandidateInput {
+			m := baseline.Metrics()
+			return shortBeltCandidateInput{Specification: s, MaximumEnvelopeArea: m.EnvelopeArea, MaximumBeltLengthMeters: m.TotalBeltLengthMeters,
+				MaximumFacilities: baseline.ShortBeltFacilityLimit()}
+		}),
 		packingAvailableProvider(a.packingSpecs),
 		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), indexProvider("connected.candidates", a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
 		inputProvider("factory.production-belt-options", a.input, func(v *core.PreparedInput) ([]lineLayoutArgs, error) {
@@ -211,13 +231,7 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 			return "", fmt.Errorf("unregistered generation mode")
 		}),
 		inputProvider("surface.class", a.transport, func(v *core.PreparedInput) (string, error) { return v.SurfaceClass(), nil }),
-		inputProvider("surface.adjacent-trials", a.transport, func(v *core.PreparedInput) ([]surfaceAlternative, error) {
-			trials := []surfaceAlternative{{Alternative: "strict"}, {Alternative: "adjacent"}}
-			if v.PreferAdjacentWindow() {
-				trials = append([]surfaceAlternative{{Alternative: "adjacent", Probe: true}}, trials...)
-			}
-			return trials, nil
-		}),
+		distributorAwareAdjacentTrials(a.transport),
 		inputProvider("surface.strategy", a.transport, func(v *core.PreparedInput) (string, error) {
 			req, err := v.RequestSnapshot()
 			if err != nil {

@@ -214,29 +214,9 @@ func validateIndexedFinalLineCoaters(l *line, alive map[*placed]bool, belts fina
 	unreachable := &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "存在无法从实际入口取得增产剂的喷涂机"}
 	targets := make(map[*placed]bool, len(l.coaters))
 	for _, coater := range l.coaters {
-		angle := (float64(coater.record.Yaw) - 90) * math.Pi / 180
-		// 原生球面单元只对经向坐标做统一缩放，供剂槽使用同一尺度。
-		scale := coater.nativeUnitScale
-		if scale <= 0 {
-			scale = 1
-		}
-		point := vector{coater.a.x - math.Cos(angle)*scale, coater.a.y + math.Sin(angle), coater.a.z + 1}
-		var host *placed
-		const tolerance = 1e-6
-		for x := int(math.Floor(point.x - tolerance)); x <= int(math.Floor(point.x+tolerance)); x++ {
-			for y := int(math.Floor(point.y - tolerance)); y <= int(math.Floor(point.y+tolerance)); y++ {
-				for z := int(math.Floor(point.z - tolerance)); z <= int(math.Floor(point.z+tolerance)); z++ {
-					for _, entity := range belts[[3]int{x, y, z}] {
-						if !flySamePoint(entity.a, point) {
-							continue
-						}
-						if host != nil {
-							return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
-						}
-						host = entity
-					}
-				}
-			}
+		host, err := assembledCoaterDoseHost(coater, belts)
+		if err != nil {
+			return err
 		}
 		if !alive[coater] || host == nil {
 			return unreachable
@@ -251,4 +231,32 @@ func validateIndexedFinalLineCoaters(l *line, alive map[*placed]bool, belts fina
 		return unreachable
 	}
 	return nil
+}
+
+// assembledCoaterDoseHost 职责：查找装配中的供剂带身份；使用：平面装配检查及原生槽位校正；边界：仿射坐标只标识预期连接，不能证明粘贴后物理槽位。
+func assembledCoaterDoseHost(coater *placed, belts finalCoaterBelts) (*placed, error) {
+	angle := (float64(coater.record.Yaw) - 90) * math.Pi / 180
+	scale := coater.nativeUnitScale
+	if scale <= 0 {
+		scale = 1
+	}
+	point := vector{coater.a.x - math.Cos(angle)*scale, coater.a.y + math.Sin(angle), coater.a.z + 1}
+	var host *placed
+	const tolerance = 1e-6
+	for x := int(math.Floor(point.x - tolerance)); x <= int(math.Floor(point.x+tolerance)); x++ {
+		for y := int(math.Floor(point.y - tolerance)); y <= int(math.Floor(point.y+tolerance)); y++ {
+			for z := int(math.Floor(point.z - tolerance)); z <= int(math.Floor(point.z+tolerance)); z++ {
+				for _, entity := range belts[[3]int{x, y, z}] {
+					if !flySamePoint(entity.a, point) {
+						continue
+					}
+					if host != nil {
+						return nil, &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
+					}
+					host = entity
+				}
+			}
+		}
+	}
+	return host, nil
 }

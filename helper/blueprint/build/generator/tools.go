@@ -107,17 +107,14 @@ func (t *toolset) ApplySurface(ctx context.Context, s *workflow.StepContext, arg
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.surfaceSpecs)
+	spec, err := workflow.ReadItem(s, t.keys.surfaceSpecs, args.Index)
 	if err != nil {
 		return err
 	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("surface candidate index out of range")
-	}
-	if err = recordSpecification(s, "surface", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "surface", spec); err != nil {
 		return err
 	}
-	prepared, err := core.PrepareSurfaceCandidate(ctx, input, specs[args.Index])
+	prepared, err := core.PrepareSurfaceCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
@@ -175,22 +172,19 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.connected)
+	spec, err := workflow.ReadItem(s, t.keys.connected, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("connected candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return err
 	}
-	if err = recordSpecification(s, "connected", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "connected", spec); err != nil {
 		return err
 	}
 	ctx = core.WithSmallConnectedComparisonScope(ctx, connectedPhysicalComparisonGroup(s.Node()))
-	geometry, err := core.AssembleConnectedCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleConnectedCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
@@ -199,7 +193,7 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 			return err
 		}
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -232,25 +226,22 @@ func (t *toolset) AssembleStation(ctx context.Context, s *workflow.StepContext, 
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.station)
+	spec, err := workflow.ReadItem(s, t.keys.station, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("station candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return err
 	}
-	if err = recordSpecification(s, "station", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "station", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleStationCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleStationCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "station", Station: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "station", Station: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -268,7 +259,7 @@ func (t *toolset) PlanDistributor(ctx context.Context, s *workflow.StepContext, 
 	}
 	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
 		return err
-	} else if fallback {
+	} else if fallback && !args.RecoveryOnly {
 		specs, err = packingFallbackSpecs(core.DistributorProductionPackingVariants(input, nil, specs))
 		if err != nil {
 			return domainFailure(ctx, s, err)
@@ -287,25 +278,22 @@ func (t *toolset) AssembleDistributor(ctx context.Context, s *workflow.StepConte
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.distributor)
+	spec, err := workflow.ReadItem(s, t.keys.distributor, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("distributor candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return err
 	}
-	if err = recordSpecification(s, "distributor", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "distributor", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleDistributorCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleDistributorCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "distributor", Distributor: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "distributor", Distributor: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -330,25 +318,22 @@ func (t *toolset) AssembleBus(ctx context.Context, s *workflow.StepContext, args
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.bus)
+	spec, err := workflow.ReadItem(s, t.keys.bus, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("bus candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return err
 	}
-	if err = recordSpecification(s, "bus", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "bus", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleBusCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleBusCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "bus", Bus: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "bus", Bus: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)

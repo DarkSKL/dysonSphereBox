@@ -6,6 +6,7 @@ package build
 
 import (
 	"context"
+	"sync"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -47,6 +48,10 @@ type finalizedGeometry struct {
 	warnings []string
 	// fingerprint 职责：绑定文档与需求；使用：阶段交接；边界：报告写入不改变该指纹。
 	fingerprint [32]byte
+	// ruleInputCheck 职责：为同一定稿核对一次正式摘要；使用：首个独立规则执行前；边界：只缓存不可变输入的核对，最终批准和编码继续独立核对。
+	ruleInputCheck sync.Once
+	// ruleInputError 职责：保存首次正式摘要核对结果；使用：所有规则读取；边界：仅在 ruleInputCheck 内写入。
+	ruleInputError error
 	// previewScene 职责：保存独立最终场景与不对外暴露的旁路会话身份；使用：获选后原协议提交；边界：不参与领域校验，也不发布成功事件。
 	previewScene *generationPreviewSnapshot
 	// bytes 职责：记录封闭内容的保守保留空间；使用：产物预算；边界：不是RSS，也不计任务级旁路会话。
@@ -187,7 +192,7 @@ func finalGeometryFingerprint(document blueprint.Document, request Request, rule
 	return content, nil
 }
 
-// checkGeometryInputs 职责：检查规则所需的定稿输入；使用：读取规则视图前；边界：内容摘要由读取该视图的规则在签发前核对。
+// checkGeometryInputs 职责：检查规则所需的定稿输入；使用：读取规则视图前；边界：这里只检查取消和产物完整性。
 func checkGeometryInputs(ctx context.Context, snapshot GeometrySnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "最终快照处理已取消或超时"}
@@ -203,6 +208,11 @@ func checkFinalGeometry(ctx context.Context, snapshot GeometrySnapshot) error {
 	if err := checkGeometryInputs(ctx, snapshot); err != nil {
 		return err
 	}
+	return snapshot.checkFingerprint()
+}
+
+// checkFingerprint 职责：核对定稿是否绑定正式摘要；使用：规则输入及最终批准；边界：纯计算，不缓存取消。
+func (snapshot GeometrySnapshot) checkFingerprint() error {
 	digest, err := finalGeometryFingerprint(snapshot.data.document, snapshot.data.request, snapshot.data.rules)
 	if err != nil {
 		return err

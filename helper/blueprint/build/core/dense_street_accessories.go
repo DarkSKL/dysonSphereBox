@@ -287,7 +287,11 @@ func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []bluep
 		byIndex[records[i].Index] = entity
 	}
 	up := density.CargoPoint{0, 1, 0}
-	sampler, err := density.NewCargoSampler(records, world, density.CargoOptions{PlanarUp: &up})
+	options := density.CargoOptions{PlanarUp: &up}
+	if registry, _ := ctx.Value(candidateRegistryKey{}).(*candidateRegistry); registry != nil {
+		options.PlanarSamples = &registry.streetSamples
+	}
+	sampler, err := density.NewCargoSampler(records, world, options)
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,22 @@ import (
 	"DysonSphereBox/utils/exact"
 )
 
+// parallelFactoryImports 职责：从真实原矿或外部供给识别需要多带并行的原料；使用：选择先在原生窗口试算的配送工厂；
+// 边界：只影响已授权窗口的顺序，不能改带档位、选区或缩减后续规格。
+func parallelFactoryImports(req Request) bool {
+	capacity, err := transport.BeltCapacityRat(req.Setting.BeltLv)
+	if err != nil {
+		return false
+	}
+	for _, item := range req.Plan.RawInputs {
+		amount, err := quant.ItemRateExact(item)
+		if err == nil && amount.Cmp(capacity) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // inputBoundaryCapacity 职责：比较外供每物品最少带数与许可纬带三层接口的理论上限；使用：排除所有几何候选都无法补救的低档位。
 // 边界：只用于显式选区的直连方案，不以当前小候选的高度强迫升档；平面、塔及配送模式不适用此下界。
 func inputBoundaryCapacity(req Request, setting Setting) error {

@@ -17,6 +17,12 @@ func (packing *packingIndex) addShape(shape packingShape) {
 		packing.cells = make(map[[3]int][]int)
 	}
 	index := len(packing.shapes)
+	if shape.kind == "static" && !shape.gridPort {
+		packing.staticShapeIDs = append(packing.staticShapeIDs, index)
+	}
+	if packing.dense {
+		shape.denseClass = denseShapeKind(shape.kind)
+	}
 	packing.shapes = append(packing.shapes, shape)
 	cells := packingShapeCellRange(shape)
 	if index == 0 {
@@ -42,6 +48,9 @@ func (packing *packingIndex) register(contour packingContour, dx, dy float64) {
 
 // packingIndex 职责：维护已放置产线的真实几何空间哈希；使用：有界轮廓靠拢；边界：最终物流路由和球面规则仍由统一出口验证。
 type packingIndex struct {
+	// staticShapeIDs 和 forbiddenOrigins 在同一装箱候选内复用；使用：排除已证明与静态实体重叠的整格原点；边界：未标记的格仍做全套轮廓检查。
+	staticShapeIDs   []int
+	forbiddenOrigins []int32
 	// dense 职责：使用同次密铺带间规则及节点净距；使用：全场密铺索引；边界：普通轮廓检查不改变。
 	dense  bool
 	shapes []packingShape
@@ -54,19 +63,12 @@ type packingIndex struct {
 	ready        bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
-	// kindCells 职责：按碰撞规则类别索引密铺形状，避免查询必定互略的类型；使用：增量只读候选筛选；边界：未知类别保留保守检查。
-	kindCells map[string]map[[3]int][]int
-	// kindCount 职责：记录已进入分类索引的形状数；使用：新增实体后补齐；边界：shapes仅追加。
-	kindCount int
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
 	infillAnchors []vector
 }
 
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
-	if packing.dense {
-		packing.indexDenseKinds()
-	}
 	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
 	for i := range contour.shapes {
 		if ctx.Err() != nil {
@@ -91,36 +93,35 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 			continue
 		}
 		packing.query.begin(len(packing.shapes))
-		buckets, bucketCount := [6]map[[3]int][]int{packing.cells}, 1
+		var denseMask denseShapeClass
 		if packing.dense {
-			buckets, bucketCount = packing.denseQueryBuckets(source.kind)
+			denseMask = denseShapeQueryMask(denseShapeKind(source.kind))
 		}
-		// 保留原 x、y、z、类别和插入顺序，只有桶实际命中才构造完整窄相位用形状。
+		// 每个空间桶只查一次；有潜在冲突类别命中时才构造完整窄相位用形状。
 		for x := cells.low[0]; x <= cells.high[0]; x++ {
 			for y := cells.low[1]; y <= cells.high[1]; y++ {
 				for z := cells.low[2]; z <= cells.high[2]; z++ {
-					for bucketIndex := 0; bucketIndex < bucketCount; bucketIndex++ {
-						var indices []int
-						if packed := packing.compactCells; packed != nil {
-							indices = packed.indices(x, y, z)
-						} else {
-							indices = buckets[bucketIndex][[3]int{x, y, z}]
+					var indices []int
+					if packed := packing.compactCells; packed != nil {
+						indices = packed.indices(x, y, z)
+					} else {
+						indices = packing.cells[[3]int{x, y, z}]
+					}
+					for _, index := range indices {
+						other := &packing.shapes[index]
+						if packing.dense && other.denseClass&denseMask == 0 || packing.query.seen(index) {
+							continue
 						}
-						for _, index := range indices {
-							if packing.query.seen(index) {
-								continue
-							}
-							if !shifted {
-								shape = shiftPackingShape(*source, dx, dy)
-								shifted = true
-							}
-							if packing.dense {
-								if denseSpatialConflict(&shape, &packing.shapes[index]) {
-									return false
-								}
-							} else if packingShapesConflict(&shape, &packing.shapes[index]) {
+						if !shifted {
+							shape = shiftPackingShape(*source, dx, dy)
+							shifted = true
+						}
+						if packing.dense {
+							if denseSpatialConflict(&shape, other) {
 								return false
 							}
+						} else if packingShapesConflict(&shape, other) {
+							return false
 						}
 					}
 				}

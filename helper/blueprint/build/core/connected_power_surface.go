@@ -12,13 +12,8 @@ import (
 // completeConnectedSurfacePower 职责：统一监测器、球面锚点、地面补电和分区计数；使用：全局补电独立候选；边界：不扩大 Area、不重选补电后的锚点，任一失败由候选整体丢弃。
 // 逻辑流：1. 完成边界监测 => 2. 审计无塔几何并固定映射 => 3. 地面联合补电 => 4. 更新最终实体计数。
 func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request) error {
-	originalPower := b.setting.NeedPower
-	disabled := false
-	b.setting.NeedPower = &disabled
-	monitorErr := b.completeBoundaryFlowMonitors(ctx, req.Mode)
-	b.setting.NeedPower = originalPower
-	if monitorErr != nil {
-		return monitorErr
+	if err := b.completeMonitorsBeforeGlobalPower(ctx, req.Mode); err != nil {
+		return err
 	}
 	if req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
 		return &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "全局球面补电候选缺少球面布局参数"}
@@ -63,4 +58,13 @@ func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request
 	}
 	encoding.plan.Bands[0].BuildingCount = len(b.all)
 	return nil
+}
+
+// completeMonitorsBeforeGlobalPower 职责：在全场补电前固定独立监测器与其宿主；使用：球面与平面全场候选；边界：保留监测器净空和带链检查，调用者必须为全部消费者补电。
+func (b *builder) completeMonitorsBeforeGlobalPower(ctx context.Context, mode int) error {
+	originalPower := b.setting.NeedPower
+	disabled := false
+	b.setting.NeedPower = &disabled
+	defer func() { b.setting.NeedPower = originalPower }()
+	return b.completeBoundaryFlowMonitors(ctx, mode)
 }

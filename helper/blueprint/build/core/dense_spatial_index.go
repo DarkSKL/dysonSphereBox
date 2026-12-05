@@ -1,69 +1,76 @@
 package build
 
-// 文件职责：让密铺宽相位跳过规则明确互略的对象类别，保留相同的窄相位结果。
-// 使用：候选私有空间索引；边界：不是新的碰撞规则，不跨请求共享查询状态。
+// 文件职责：表达密铺空间索引的形状类别及原有宽相位关系。
+// 使用：同一空间桶内按掩码排除互略类别；边界：候选冲突仍由原窄相位决定。
 
-// denseShapeKind 职责：归一内部类别键；使用：索引未知类别；边界：未知形状仍参与所有保守查询。
-func denseShapeKind(kind string) string {
+// denseShapeClass 职责：为可单独过滤的形状类别分配位；使用：空间桶查询；边界：未知类别使用独立保守类别。
+type denseShapeClass uint16
+
+// 类别位用于组合宽相位掩码，各类别的真实几何规则由窄相位执行。
+const (
+	denseShapeStatic denseShapeClass = 1 << iota
+	denseShapeSplitter
+	denseShapeInserter
+	denseShapeBelt
+	denseShapePort
+	denseShapePower
+	denseShapeNode
+	denseShapeMonitor
+	denseShapeMonitorArm
+	denseShapeRoof
+	denseShapeUnknown
+)
+
+// denseShapeKind 职责：把登记时的形状标签映射为单个类别位；使用：密铺索引；边界：保持未知类别保守处理。
+func denseShapeKind(kind string) denseShapeClass {
 	switch kind {
-	case "static", "splitter-selection", "inserter", "belt", "port", "power", "dense-node", "dense-monitor", "dense-monitor-arm", "storage-roof":
-		return kind
-	default:
-		return "unknown"
-	}
-}
-
-// indexDenseKinds 职责：为新增形状追加分类桶；使用：形状库存只追加时的延迟索引；边界：不改实体顺序或已有空间桶。
-func (packing *packingIndex) indexDenseKinds() {
-	if packing.kindCells == nil {
-		packing.kindCells = map[string]map[[3]int][]int{}
-	}
-	for packing.kindCount < len(packing.shapes) {
-		index := packing.kindCount
-		shape := packing.shapes[index]
-		kind := denseShapeKind(shape.kind)
-		if packing.kindCells[kind] == nil {
-			packing.kindCells[kind] = map[[3]int][]int{}
-		}
-		bucket := packing.kindCells[kind]
-		packingShapeCells(shape, func(cell [3]int) bool { bucket[cell] = append(bucket[cell], index); return true })
-		packing.kindCount++
-	}
-}
-
-// denseQueryBuckets 职责：按既有denseSpatialConflict分派可能冲突类别；使用：缩小宽相位枚举；边界：未知查询回退完整索引。
-func (packing *packingIndex) denseQueryBuckets(kind string) (buckets [6]map[[3]int][]int, count int) {
-	var kinds []string
-	switch kind {
-	case "dense-monitor":
-		kinds = []string{"dense-monitor-arm"}
-	case "dense-monitor-arm":
-		kinds = []string{"dense-monitor"}
-	case "dense-node":
-		kinds = []string{"dense-node", "storage-roof"}
-	case "storage-roof":
-		kinds = []string{"dense-node", "belt"}
-	case "power":
-		kinds = []string{"power", "unknown"}
 	case "static":
-		kinds = []string{"static", "splitter-selection", "belt", "port", "unknown"}
+		return denseShapeStatic
 	case "splitter-selection":
-		kinds = []string{"static", "splitter-selection", "inserter", "belt", "port", "unknown"}
+		return denseShapeSplitter
 	case "inserter":
-		kinds = []string{"inserter", "splitter-selection", "port", "unknown"}
+		return denseShapeInserter
 	case "belt":
-		kinds = []string{"static", "splitter-selection", "port", "unknown", "storage-roof"}
+		return denseShapeBelt
 	case "port":
-		kinds = []string{"static", "splitter-selection", "inserter", "belt", "port", "unknown"}
+		return denseShapePort
+	case "power":
+		return denseShapePower
+	case "dense-node":
+		return denseShapeNode
+	case "dense-monitor":
+		return denseShapeMonitor
+	case "dense-monitor-arm":
+		return denseShapeMonitorArm
+	case "storage-roof":
+		return denseShapeRoof
 	default:
-		buckets[0] = packing.cells
-		return buckets, 1
+		return denseShapeUnknown
 	}
-	for _, key := range kinds {
-		if bucket := packing.kindCells[key]; len(bucket) > 0 {
-			buckets[count] = bucket
-			count++
-		}
+}
+
+// denseShapeQueryMask 职责：给出原分类桶允许进入窄相位的类别；使用：每个活动形状查询前；边界：未知活动形状检查完整桶。
+func denseShapeQueryMask(kind denseShapeClass) denseShapeClass {
+	switch kind {
+	case denseShapeMonitor:
+		return denseShapeMonitorArm
+	case denseShapeMonitorArm:
+		return denseShapeMonitor
+	case denseShapeNode:
+		return denseShapeNode | denseShapeRoof
+	case denseShapeRoof:
+		return denseShapeNode | denseShapeBelt
+	case denseShapePower:
+		return denseShapePower | denseShapeUnknown
+	case denseShapeStatic:
+		return denseShapeStatic | denseShapeSplitter | denseShapeBelt | denseShapePort | denseShapeUnknown
+	case denseShapeSplitter, denseShapePort:
+		return denseShapeStatic | denseShapeSplitter | denseShapeInserter | denseShapeBelt | denseShapePort | denseShapeUnknown
+	case denseShapeInserter:
+		return denseShapeInserter | denseShapeSplitter | denseShapePort | denseShapeUnknown
+	case denseShapeBelt:
+		return denseShapeStatic | denseShapeSplitter | denseShapePort | denseShapeUnknown | denseShapeRoof
+	default:
+		return ^denseShapeClass(0)
 	}
-	return
 }

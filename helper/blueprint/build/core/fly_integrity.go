@@ -373,7 +373,7 @@ func (b *builder) validateFlyFacilityLink(endpoint *flyTransportEndpoint, mode i
 			}
 			point.x = endpoint.box.a.x + (point.x-endpoint.box.a.x)*scale
 		}
-		if !ok || !flySamePoint(point, boxPoint) || !flySamePoint(belt.a, beltPoint) {
+		if !ok || !flySamePoint(point, boxPoint) || !b.flyStorageBeltAnchor(endpoint.input, arm, belt, beltPoint) {
 			return flyEndpointFailure(endpoint, "箱体分拣器端点未对齐真实槽位或所属带节点")
 		}
 		if endpoint.input && arm.record.OutputToSlot != -1 || !endpoint.input && arm.record.InputFromSlot != -1 {
@@ -387,6 +387,39 @@ func (b *builder) validateFlyFacilityLink(endpoint *flyTransportEndpoint, mode i
 		}
 	}
 	return nil
+}
+
+// usesRadialFlyStorageArm 职责：识别要求原生径向带端的配送箱臂；使用：选择分拣器姿态候选。
+// 边界：仅短带黑盒的真实箱带连接，机器臂及带间过滤臂仍使用原求解域。
+func (b *builder) usesRadialFlyStorageArm(arm *placed) bool {
+	if b.denseFlyBlackbox == nil || !(b.denseFlyBlackbox.shortBelts || b.denseFlyBlackbox.localSupplyCells) || arm.input == nil || arm.output == nil {
+		return false
+	}
+	in, out := arm.input.record.ItemID, arm.output.record.ItemID
+	return in == 2101 && surfaceIsBelt(out) || out == 2101 && surfaceIsBelt(in)
+}
+
+// flyStorageBeltAnchor 职责：核对箱臂所引用的真实带节点；使用：配送黑盒箱臂的本地链证明。
+// 边界：只有已通过原生跨度实测的分拣器可沿同一球面径向调整几何端点；
+// 带节点索引由调用方核对，格位、货物偏移及箱侧槽位均不得移动。
+func (b *builder) flyStorageBeltAnchor(input bool, arm, belt *placed, endpoint vector) bool {
+	if flySamePoint(belt.a, endpoint) {
+		return true
+	}
+	if !b.nativeLatitudeScaled || b.denseFlyBlackbox == nil || !(b.denseFlyBlackbox.shortBelts || b.denseFlyBlackbox.localSupplyCells) ||
+		arm.nativeInserterSpan <= 0 || len(arm.record.Parameters) == 0 || arm.record.Parameters[0] != arm.nativeInserterSpan {
+		return false
+	}
+	offset := arm.record.InputOffset
+	if input {
+		offset = arm.record.OutputOffset
+	}
+	if offset != 0 || float32(belt.a.x) != float32(endpoint.x) || float32(belt.a.y) != float32(endpoint.y) {
+		return false
+	}
+	// 两端共享编码后的经纬射线，仅允许原生分拣器求解所支持的径向摆幅。
+	const nativeBeltVerticalAdjustment = .32
+	return math.Abs(belt.a.z-endpoint.z) <= nativeBeltVerticalAdjustment+1e-6
 }
 
 // flySamePoint 职责：比较本地装配端点；使用：指针接线已确认后的槽位几何核对；边界：不会依据坐标建立任何连接。

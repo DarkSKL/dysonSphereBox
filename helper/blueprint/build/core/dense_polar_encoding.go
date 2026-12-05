@@ -21,12 +21,14 @@ func (b *builder) preparePolarRootEncoding(ctx context.Context, layout *SurfaceL
 	if b.polarFrame == nil {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: "目标球面路由没有固定的原生单元坐标"}
 	}
-	if b.polarFrame.flipHemisphere {
+	mirrored := b.polarFrame.flipHemisphere
+	if mirrored {
 		// 同时反转经度、纬度和本地朝向，对应真实球面刚体旋转；不剪切单元或镜像槽位。
 		// 所有实体引用和取货相对量随整体旋转，目标半球仍重新核验几何、跨度及实际采样。
 		_, high := bounds(b.all)
 		last := int(math.Ceil(high.y))
 		rotatePlacedQuarter(b.all, 2)
+		rotatePolarRecycleRows(b.machineRecycles)
 		shift(b.all, math.Ceil(high.x), float64(last), 0)
 		b.polarFrame.start = -b.polarFrame.start - last
 		b.polarFrame.height = last + 1
@@ -57,7 +59,8 @@ func (b *builder) preparePolarRootEncoding(ctx context.Context, layout *SurfaceL
 	// 仅消除仿射运算的浮点尾差，真实建造盒纬界仍由正式终检复核。
 	low.y, high.y = normalizeDenseLatitudeRoundoff(b.all, low.y, high.y)
 	if low.y < 0 {
-		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "极区线路越过原生南侧边界"}
+		failure := &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "极区线路越过原生南侧边界"}
+		return nil, b.markMode1MonitorBoundaryOverflow(failure, mirrored)
 	}
 	shiftX := -math.Floor(low.x)
 	shift(b.all, shiftX, 0, 0)
@@ -99,6 +102,19 @@ func (b *builder) preparePolarRootEncoding(ctx context.Context, layout *SurfaceL
 	encoding.plan.Bands[0].BuildingCount = len(b.all)
 	b.nativeLatitudeScaled = true
 	return encoding, ctx.Err()
+}
+
+// rotatePolarRecycleRows 职责：同步半周旋转后回流机排的局部方向；使用：原生编码翻转半球时。
+// 边界：多种回流共享同一机排时只旋转一次，实际门参数和槽位仍由回流终检逐项核对。
+func rotatePolarRecycleRows(recycles []*machineRecycle) {
+	seen := make(map[*transportRow]bool, len(recycles))
+	for _, entry := range recycles {
+		if entry == nil || entry.row == nil || seen[entry.row] {
+			continue
+		}
+		seen[entry.row] = true
+		entry.row.quarterTurns = (entry.row.quarterTurns + 2) % 4
+	}
 }
 
 // entityBounds 职责：取得实体坐标允许的完整包络；使用：原生端点修正；边界：常规单区保持既有规则。

@@ -41,7 +41,7 @@ type artifactDef struct {
 	options ArtifactOptions
 	clone   func(any) (any, error)
 	size    func(any) int64
-	// sharedClone 职责：声明克隆仅复制封闭不可变句柄；使用：暂存预算；边界：只能由专用构造器设置，可变产物仍须预留两份。
+	// sharedClone 职责：声明读取仅复制封闭不可变句柄；使用：比较快照的读取预算；边界：只能由专用构造器设置。
 	sharedClone bool
 }
 

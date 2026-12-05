@@ -1,47 +1,45 @@
 package build
 
-// 文件职责：封闭复制已经完成逐步变换的实体与关系图并建立内容指纹。
+// 文件职责：组合已经冻结的实体、区域与关系证据，并建立最终内容指纹。
 // 使用：geometry.freeze节点的最终复制边界；边界：不编排几何步骤、不执行规则或编码，实际变换位于geometry_steps.go。
 
 import (
 	"context"
 
 	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/quant"
 )
 
-// freezeFinalGeometry 职责：隔离已定稿记录、请求和全部关系图证据；使用：几何构造完成后；边界：不信任旧规则缓存，不保留可变装配器。
-func freezeFinalGeometry(ctx context.Context, b *builder, req Request, dataset *quant.Dataset, surface *surfaceEncoding, document blueprint.Document, bindings []ProductionBinding, shared []int, zones []Zone) (GeometrySnapshot, error) {
-	rules, err := captureFinalizationRuleContext(ctx)
-	if err != nil {
-		return GeometrySnapshot{}, err
-	}
+// freezeFinalGeometry 职责：在最后一份不可变草稿上发布正式文档；使用：完成速率标注后；
+// 边界：共享的记录和图始终私有只读，区域验收标记独立，预览不会改写旧阶段。编码仍需核对内容指纹和完整证明。
+func freezeFinalGeometry(ctx context.Context, draft *geometryDraftData, document blueprint.Document) (GeometrySnapshot, error) {
+	assembly := draft.assembly.data
 	c := newFinalizationCloner()
 	data := &finalizedGeometry{
 		proofIdentity: new(ruleProofIdentity),
-		document:      c.blueprintDocument(document),
-		request:       c.buildRequest(req),
-		rules:         rules,
-		dataset:       copyFinalizationPointer(c, dataset, c.quantDataset),
-		evidence:      captureFinalizationEvidence(b, c),
-		surface:       copyFinalizationPointer(c, surface, c.buildSurfaceEncoding),
-		bindings:      copyFinalizationSlice(c, bindings, c.buildProductionBinding),
-		shared:        copyFinalizationSlice(c, shared, func(v int) int { return v }),
-		zones:         copyFinalizationSlice(c, zones, c.buildZone),
-		warnings:      copyFinalizationSlice(c, b.warnings, c.copyString),
+		document:      document, request: assembly.request, rules: assembly.context.Rules, dataset: assembly.catalog.dataset,
+		evidence: assembly.evidence, bindings: draft.bindings, shared: draft.shared, zones: draft.zones, warnings: assembly.warnings,
 	}
-	data.previewScene = c.previewCopy(captureFinalizationPreview(b, data.document))
-	data.bytes = c.retainedBytes(4096)
-	if data.surface != nil {
-		data.surface.positionSnapshot = nil
-		data.surface.plan.BeltConnectionsChecked = false
-		data.surface.plan.StaticCollidersChecked = false
-		data.surface.plan.CollisionCoverage = "none"
+	if draft.surface != nil {
+		view := *draft.surface
+		view.plan = copyFinalizationPointer(c, view.plan, c.buildSurfacePlan)
+		view.positionSnapshot = nil
+		view.plan.BeltConnectionsChecked, view.plan.StaticCollidersChecked = false, false
+		view.plan.CollisionCoverage = "none"
+		data.surface = &view
 	}
-	data.fingerprint, err = finalGeometryFingerprint(data.document, data.request, data.rules)
+	if assembly.controls.previewActive && assembly.preview != nil {
+		data.previewScene = c.previewCopy(captureFinalizationPreview(assembly.preview, assembly.evidence.all, document))
+	}
+	c.bytes += int64(len(document.Name)+len(document.Description)+len(document.GameVersion)) + 4096
+	data.bytes = c.retainedBytes(draft.bytes)
+	if err := ctx.Err(); err != nil {
+		return GeometrySnapshot{}, err
+	}
+	digest, err := finalGeometryFingerprint(data.document, data.request, data.rules)
 	if err != nil {
 		return GeometrySnapshot{}, err
 	}
+	data.fingerprint = digest
 	return GeometrySnapshot{data: data}, nil
 }
 

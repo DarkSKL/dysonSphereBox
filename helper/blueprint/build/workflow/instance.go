@@ -5,6 +5,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 )
@@ -102,6 +103,8 @@ func Seed[T any](i *BlueprintInstance, key ArtifactKey[T], region string, value 
 	if e != nil {
 		return e
 	}
+	// 已冻结的快照和兄弟候选可以持有当前表，所有发布操作都先建立下一张表。
+	i.slots = maps.Clone(i.slots)
 	i.serial++
 	i.slots[slotID{key.def, region}] = slot{value: v, bytes: size, version: i.serial}
 	if !key.def.options.Diagnostic {
@@ -179,21 +182,9 @@ func SnapshotRead[T any](s *FrozenSnapshot, key ArtifactKey[T], region string) (
 	return x.(T), nil
 }
 
-// snapshotLocked 职责：完整克隆权威状态；使用：冻结和候选复制；边界：任一领域克隆失败则整个快照失败。
+// snapshotLocked 职责：固定已发布的整张只读槽表；使用：冻结和候选分叉；边界：Seed 和步骤提交写入新表，领域读取仍返回私有副本。
 func (i *BlueprintInstance) snapshotLocked(validated bool) (*FrozenSnapshot, error) {
-	s := &FrozenSnapshot{origin: i.origin, identity: i.identity, slots: map[slotID]slot{}, revision: i.revision, validated: validated, regions: append([]string(nil), i.regions...)}
-	for id, v := range i.slots {
-		if !v.consumed {
-			x, e := safeClone(id.def, v.value)
-			if e != nil {
-				return nil, e
-			}
-			v.value = x
-		}
-		v.deps = copyDeps(v.deps)
-		s.slots[id] = v
-	}
-	return s, nil
+	return &FrozenSnapshot{origin: i.origin, identity: i.identity, slots: i.slots, revision: i.revision, validated: validated, regions: i.regions}, nil
 }
 
 // Freeze 职责：取得与最终验证同版本的冻结快照；使用：成功编码；边界：没有验证或内容变化后一律拒绝。
@@ -232,11 +223,7 @@ func (i *BlueprintInstance) Snapshot() (*FrozenSnapshot, error) {
 
 // copyDeps 职责：复制版本证据；使用：事务快照；边界：内部 map 不共享可变别名。
 func copyDeps(src map[slotID]uint64) map[slotID]uint64 {
-	out := map[slotID]uint64{}
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(src)
 }
 
 // clone 职责：创建隔离候选工作区；使用：引擎；边界：完整复制所有产物，不能仅复制部分建筑。
@@ -251,19 +238,7 @@ func (i *BlueprintInstance) clone() (*BlueprintInstance, int64, error) {
 	if e != nil {
 		return nil, 0, e
 	}
-	defs := map[*artifactDef]bool{}
-	for d := range i.defs {
-		defs[d] = true
-	}
-	validation := map[string]uint64{}
-	for region, version := range i.regionalValidation {
-		validation[region] = version
-	}
-	regionDeps := map[string]map[slotID]uint64{}
-	for region, deps := range i.regionalValidationDeps {
-		regionDeps[region] = copyDeps(deps)
-	}
-	return &BlueprintInstance{origin: i.origin, scopeEpoch: atomic.LoadUint64(&i.scopeEpoch), identity: i.identity, defs: defs, slots: s.slots, revision: i.revision, serial: i.serial, validated: i.validated, hasValidation: i.hasValidation, regions: s.regions, regionalValidation: validation, validationDeps: copyDeps(i.validationDeps), regionalValidationDeps: regionDeps}, n, nil
+	return &BlueprintInstance{origin: i.origin, scopeEpoch: atomic.LoadUint64(&i.scopeEpoch), identity: i.identity, defs: i.defs, slots: s.slots, revision: i.revision, serial: i.serial, validated: i.validated, hasValidation: i.hasValidation, regions: s.regions, regionalValidation: maps.Clone(i.regionalValidation), validationDeps: i.validationDeps, regionalValidationDeps: maps.Clone(i.regionalValidationDeps)}, n, nil
 }
 
 // stateSize 职责：计算保守候选保留体积；使用：预算；边界：大小器故障不允许继续搜索。
@@ -271,8 +246,8 @@ func stateSize(slots map[slotID]slot) (int64, error) {
 	return stateStorageSize(slots, false)
 }
 
-// stateCloneSize 职责：估算已有计量所有者存活时的额外快照空间；使用：候选工作区旁的比较快照。
-// 边界：只省略显式不可变共享图，可变领域值和管理容器仍完整计量；不能用于独立存活的工作区。
+// stateCloneSize 职责：为与工作区同时存活的比较快照保留读取预算；使用：即使共享已发布槽位，评分器仍可通过 SnapshotRead 克隆可变领域值。
+// 边界：只有明确声明为不可变的值可省去这笔预留，独立工作区始终按完整保留量计。
 func stateCloneSize(slots map[slotID]slot) (int64, error) {
 	return stateStorageSize(slots, true)
 }
@@ -306,11 +281,7 @@ func (i *BlueprintInstance) adopt(ctx context.Context, candidate *BlueprintInsta
 		return fmt.Errorf("candidate belongs to another task")
 	}
 	candidate.mu.Lock()
-	slots := make(map[slotID]slot, len(candidate.slots))
-	for id, value := range candidate.slots {
-		value.deps = copyDeps(value.deps)
-		slots[id] = value
-	}
+	slots := candidate.slots
 	revision, serial, validated, hasValidation := candidate.revision, candidate.serial, candidate.validated, candidate.validationValid("")
 	epoch := atomic.LoadUint64(&candidate.scopeEpoch)
 	origin := candidate.origin

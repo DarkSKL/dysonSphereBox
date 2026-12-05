@@ -6,7 +6,6 @@ package build
 import (
 	"context"
 	"math"
-	"slices"
 )
 
 // transportGoalProbeNodes 职责：限制必要条件预检的状态数；使用：固定栈队列；边界：超过即未知，不增加或替代主路预算。
@@ -43,8 +42,24 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 	if open, known := proofs[goal]; known {
 		return open
 	}
+	memo := env.goalProofMemo
+	var memoKey transportGoalProofKey
+	if memo != nil {
+		memoKey = env.goalProofKey(goal, source, target)
+		memo.calls++
+		if proof, ok := memo.entries[memoKey]; ok && proof.applies(start, env.blocked) {
+			memo.hits++
+			proofs.remember(goal, proof.open)
+			return proof.open
+		}
+	}
 	var visited [transportGoalProbeNodes]vector
+	var discovered [2 * transportGoalProbeNodes]uint32
+	var blocked [transportGoalProbeNodes]vector
+	blockedCount := 0
 	visited[0] = goal
+	key := transportGoalProbeKey(goal, goal)
+	discovered[transportGoalProbeSlot(key, &discovered)] = key
 	count := 1
 	for head := 0; head < count; head++ {
 		if ctx.Err() != nil {
@@ -58,10 +73,24 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 		}
 		for _, delta := range transportNeighborOffsets {
 			previous := vector{current.x + delta.x, current.y + delta.y, current.z + delta.z}
-			if slices.Contains(visited[:count], previous) {
+			key := transportGoalProbeKey(goal, previous)
+			slot := transportGoalProbeSlot(key, &discovered)
+			if discovered[slot] != 0 {
 				continue
 			}
-			if !inside(previous) || env.blocked[beltCell(previous)] && previous != start || !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) {
+			if !inside(previous) {
+				continue
+			}
+			if env.blocked[previous] && previous != start {
+				if memo != nil && blockedCount <= len(blocked) {
+					if blockedCount < len(blocked) {
+						blocked[blockedCount] = previous
+					}
+					blockedCount++
+				}
+				continue
+			}
+			if !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) {
 				continue
 			}
 			if previous == start {
@@ -70,10 +99,14 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 			}
 			if count == len(visited) {
 				// 还有未核对节点时只能判为未知，保留原主路搜索。
+				if memo != nil && ctx.Err() == nil {
+					memo.store(memoKey, true, visited[1:count], previous, nil)
+				}
 				proofs.remember(goal, true)
 				return true
 			}
 			visited[count] = previous
+			discovered[slot] = key
 			count++
 		}
 	}
@@ -81,5 +114,24 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 	for _, point := range visited[:count] {
 		proofs.remember(point, false)
 	}
+	if memo != nil && blockedCount <= len(blocked) && ctx.Err() == nil {
+		memo.store(memoKey, false, visited[:count], vector{}, blocked[:blockedCount])
+	}
 	return false
+}
+
+// transportGoalProbeKey 职责：编码反向探测的相对格点；使用：不超过64节点的有界队列；边界：各轴最多偏移64格，零保留为空槽。
+func transportGoalProbeKey(origin, point vector) uint32 {
+	const offset = transportGoalProbeNodes
+	x, y, z := uint32(point.x-origin.x+offset), uint32(point.y-origin.y+offset), uint32(point.z-origin.z+offset)
+	return 1<<24 | x<<16 | y<<8 | z
+}
+
+// transportGoalProbeSlot 职责：查询无碰撞的已发现格点键；使用：候选入边检查前后；边界：最多一半槽位占用，哈希冲突逐槽比较。
+func transportGoalProbeSlot(key uint32, table *[2 * transportGoalProbeNodes]uint32) int {
+	slot := int(key * 0x9e3779b1 >> 25)
+	for table[slot] != 0 && table[slot] != key {
+		slot = (slot + 1) & (len(table) - 1)
+	}
+	return slot
 }

@@ -37,6 +37,8 @@ type Service struct {
 	generation factoryHelper.GenerationTasks
 	// artifacts 职责：管理大串临时文件；使用：分片读取；边界：不访问用户指定路径。
 	artifacts factoryHelper.Artifacts
+	// reportStitches 职责：管理原画工程报告分块流式 PNG 拼接会话；使用：Begin/Append/Finish/AbortReportStitch；边界：零值可用，异常自动清理临时文件。
+	reportStitches factoryHelper.ReportStitchStore
 }
 
 // ListDatasets 职责：返回原版游戏量化数据集；使用：页面初始化；边界：不暴露外部 Mod 数据，不运行联网发现。
@@ -360,4 +362,46 @@ func (s *Service) ExportReportPNG(name, pngBase64 string) (string, error) {
 	}
 	factoryHelper.RecordReportExport(len(raw))
 	return target, nil
+}
+
+// BeginReportStitch 职责：打开原生保存框并创建工程报告分块流式 PNG 拼接会话；使用：原画材质模式点击「导出 PNG」时调用；边界：用户取消时返回空 SessionID 且不报错。
+func (s *Service) BeginReportStitch(name string, width, height int) (contract.ReportStitchSession, error) {
+	if core.GLOBAL.RuntimeContext == nil {
+		return contract.ReportStitchSession{}, fmt.Errorf("桌面运行时尚未初始化")
+	}
+	target, err := runtime.SaveFileDialog(core.GLOBAL.RuntimeContext, runtime.SaveDialogOptions{
+		Title:           "导出原画材质蓝图工程报告",
+		DefaultFilename: factoryHelper.ExportReportName(name),
+		Filters:         []runtime.FileFilter{{DisplayName: "蓝图工程报告 (*.png)", Pattern: "*.png"}},
+	})
+	if err != nil || target == "" {
+		return contract.ReportStitchSession{}, err
+	}
+	sid, tileW, bandH, err := s.reportStitches.Begin(target, width, height)
+	if err != nil {
+		systemHelper.RecordFailure("factory", "report", "stitch_begin", "初始化原画报告拼接失败", err, map[string]interface{}{"width": width, "height": height})
+		return contract.ReportStitchSession{}, err
+	}
+	return contract.ReportStitchSession{SessionID: sid, TileWidth: tileW, BandHeight: bandH}, nil
+}
+
+// AppendReportTile 职责：向指定拼接会话写入单个分块 PNG；使用：前端逐行带自左向右流式提交分块；边界：须严格按行带顺序写入，单块失败可立即中止清理。
+func (s *Service) AppendReportTile(sessionID string, tileX, tileY int, pngBase64 string) error {
+	return s.reportStitches.AppendTile(sessionID, tileX, tileY, pngBase64)
+}
+
+// FinishReportStitch 职责：提交末行带并原子落盘生成完整无损 PNG；使用：全部原画分块提交完成后调用；边界：成功后记录导出审计日志并返回最终路径。
+func (s *Service) FinishReportStitch(sessionID string) (string, error) {
+	target, written, err := s.reportStitches.Finish(sessionID)
+	if err != nil {
+		systemHelper.RecordFailure("factory", "report", "stitch_finish", "完成原画报告拼接失败", err, map[string]interface{}{"sessionId": sessionID})
+		return "", err
+	}
+	factoryHelper.RecordReportExport(int(written))
+	return target, nil
+}
+
+// AbortReportStitch 职责：中止并清理未完成的原画报告拼接临时文件；使用：前端取消导出、关闭弹窗或分块异常时调用；边界：幂等安全。
+func (s *Service) AbortReportStitch(sessionID string) {
+	s.reportStitches.Abort(sessionID)
 }

@@ -31,6 +31,8 @@ type placed struct {
 	nativeInserterSpan int32
 	// nativeUnitScale 职责：保存原生局部单元的经向格距补偿；使用：箱体槽位证明；边界：不代表碰撞已通过。
 	nativeUnitScale float64
+	// nativeAlignedDoseHost 职责：保留投影或原生校正前指定的供剂带身份；使用：比较终检中实际匹配的宿主；边界：不能自证通道或流量。
+	nativeAlignedDoseHost *placed
 	// layoutFootprint 职责：保存已核对原型在Yaw零度下的局部格网外包；使用：旋转后的宽高预算；边界：只读共享，不替代真实建造盒。
 	layoutFootprint *[2]vector
 	// densityPattern 职责：记录实际机器局部布局来源；使用：获选候选的密度报告；边界：仅生成器写入，不能由请求自证。
