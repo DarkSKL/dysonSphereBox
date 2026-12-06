@@ -8,7 +8,7 @@ import {
   X,
 } from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import type {
   ForumMyTitleCenter,
@@ -17,11 +17,13 @@ import type {
 } from '../../types/forum'
 import {resolveBannerImageUrl} from '../../utils/community'
 import ForumTitleBadge from './forum-title-badge.vue'
+import {useForumAuthor} from '../../services/forum-repository'
+import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 
 // =============== 静谧分栏头衔陈列室（方案 A） ===============
 // 说明：采用「左固定名片预览舞台 + 右极简无框索引列表」的分栏架构，左侧专注呈现封面、叙事与铭刻日期，右侧仅展示已解锁头衔并直接支持一键切换佩戴，等级星轨与经验规则通过顶栏悬浮弹窗按需展开，不挤压列表空间。
 // 交互：单击右侧已解锁条目或使用方向键在左侧实时试戴；点击行右侧「切换」按钮、双击条目或按回车即时佩戴；点击顶栏等级条以悬浮弹窗查看 6 级星轨与经验规则。
-// 边界：头衔封面缺失或加载失败时回退安静的星轨微光氛围；旧版服务端返回 unsupported 时展示温和兼容提示；窄屏下平滑折叠为单栏。
+// 边界：预览优先显示本人横幅，横幅和头衔底图都不可用时显示星轨背景；旧版服务端返回 unsupported 时展示温和兼容提示；窄屏下平滑折叠为单栏。
 
 type TitleTabKey = 'all' | 'level' | 'achievement' | 'honor'
 
@@ -154,9 +156,12 @@ function handleCoverError(code: string): void {
   failedCovers.value = {...failedCovers.value, [code]: true}
 }
 
-const stageCoverUrl = computed(() => (
-  inspectedItem.value ? resolveTitleCover(inspectedItem.value.code, inspectedItem.value.coverImage) : ''
-))
+const {profile: ownProfile} = useForumAuthor(() => props.show ? accountUser.value?.ID : undefined)
+const {coverUrl: stageCoverUrl, onError: onStageCoverError} = useForumAuthorCover(
+  () => accountUser.value?.ID,
+  () => ownProfile.value?.banner,
+  () => inspectedItem.value?.coverImage,
+)
 
 const stageBadge = computed<ForumTitleBadgeData | null>(() => {
   const item = inspectedItem.value
@@ -363,12 +368,12 @@ function closeModal(): void {
             <div class="stage-hero" :class="{'has-cover': Boolean(stageCoverUrl)}">
               <Transition name="cover-fade">
                 <img
-                  v-if="stageCoverUrl && inspectedItem"
+                  v-if="stageCoverUrl"
                   :key="stageCoverUrl"
                   class="stage-hero-img"
                   :src="stageCoverUrl"
                   alt=""
-                  @error="handleCoverError(inspectedItem.code)"
+                  @error="onStageCoverError"
                 />
               </Transition>
 

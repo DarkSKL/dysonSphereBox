@@ -1,7 +1,8 @@
 import {computed, onScopeDispose, ref, shallowRef, watch} from 'vue'
 
 import {accountSessionKey} from '../../pages/services/account'
-import {feedbackCall, FeedbackError} from '../../services/feedback'
+import {FeedbackError} from '../../services/feedback'
+import {commitFeedback} from '../../services/feedback-repository'
 import type {StarDetail, StarWrite} from '../../types/feedback'
 
 export type EditorMode = 'publish' | 'edit' | 'supplement' | 'comment'
@@ -88,13 +89,13 @@ export function useFeedbackEditor(
       let result: StarWrite | undefined
       switch (target.mode) {
         case 'publish':
-          result = await feedbackCall('Publish', {requestId, body, showName})
+          result = await commitFeedback('Publish', {requestId, body, showName})
           break
         case 'edit':
-          result = await feedbackCall('Edit', {requestId, body, starId: target.starId, bodyVersion})
+          result = await commitFeedback('Edit', {requestId, body, starId: target.starId, bodyVersion})
           break
         default:
-          await feedbackCall('Reply', {requestId, body, starId: target.starId, bodyVersion, kind: target.mode})
+          await commitFeedback('Reply', {requestId, body, starId: target.starId, bodyVersion, kind: target.mode})
       }
       if (scope !== generation) return
       close(true)

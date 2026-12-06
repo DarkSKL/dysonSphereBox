@@ -1,11 +1,12 @@
 import {useDialog, useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref} from 'vue'
 import {
-  CancelRemotePackageInstall, ContinueRemotePackageInstall, ListInstalledPackages,
+  CancelRemotePackageInstall, ContinueRemotePackageInstall,
   ListInstallProgressSnapshots, UninstallRemotePackage,
 } from '../../../wailsjs/go/modDependence/InstallerService'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import type {contract, updates} from '../../../wailsjs/go/models'
+import {installedMods} from '../../services/installed-mod-repository'
 import {checkInstalledModUpdates, updateInstalledMod} from '../../services/mod-updates'
 import type {InstalledModUpdateTask} from '../../types/mod-update'
 import type {InstallProgressPayload} from '../../types/mod'
@@ -21,7 +22,8 @@ const packageIdentity = (key: string): string => key.split(':').slice(0, 3).join
 export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
   const message = useMessage()
   const dialog = useDialog()
-  const installedPackages = ref<contract.InstalledPackageSummary[]>([])
+  const installedQuery = installedMods.use(() => true)
+  const installedPackages = computed(() => installedQuery.data.value ?? [])
   const isLoadingInstalledPackages = ref(false)
   const uninstallingPackageKeys = ref<Record<string, boolean>>({})
   const selectedInstalledPackageKey = ref('')
@@ -123,9 +125,8 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
     isLoadingInstalledPackages.value = true
     loading = (async (): Promise<void> => {
       try {
-        const list = await ListInstalledPackages()
+        const list = await installedMods.load(true, true)
         if (disposed) return
-        installedPackages.value = list
         const keys = new Set(list.map((pack) => pack.packageKey))
         packageUpdates.value = Object.fromEntries(Object.entries(packageUpdates.value).filter(([key]) => keys.has(key)))
         for (const [key, task] of Object.entries(updateTasks)) {

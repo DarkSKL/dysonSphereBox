@@ -8,12 +8,10 @@ import {
   verifiedAccountSession,
 } from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
-import {
-  fetchMySponsorAcknowledgment,
-  fetchSponsorAcknowledgments,
-  SponsorError,
-  updateMySponsorAcknowledgment,
-} from '../../services/sponsor'
+import {isCancelledError, useQueries} from '@tanstack/vue-query'
+import {queryClient} from '../../services/query'
+import {SponsorError} from '../../services/sponsor'
+import {sponsorRepository} from '../../services/sponsor-repository'
 import type {
   SponsorAcknowledgmentTierGroup,
   SponsorAcknowledgmentVisibility,
@@ -74,10 +72,15 @@ function mergeTierGroups(
 
 export function useCreditsPage() {
   // =============== 公开致谢名单状态 ===============
-  const groups = ref<SponsorAcknowledgmentTierGroup[]>([])
   const currentPage = ref(0)
-  const totalSponsors = ref(0)
-  const asOf = ref('')
+  const pageKey = (page: number) => [page, DEFAULT_PAGE_SIZE] as const
+  const pages = useQueries({queries: computed(() => Array.from({length: currentPage.value}, (_, index) =>
+    sponsorRepository.acknowledgments.options(pageKey(index + 1)),
+  ))}, queryClient)
+  const groups = computed(() => pages.value.reduce<SponsorAcknowledgmentTierGroup[]>((all, page) =>
+    mergeTierGroups(all, page.data?.list ?? []), []))
+  const totalSponsors = computed(() => pages.value[0]?.data?.total ?? 0)
+  const asOf = computed(() => pages.value[0]?.data?.asOf ?? '')
   const listLoading = ref(false)
   const listRefreshing = ref(false)
   const loadingMore = ref(false)
@@ -85,7 +88,8 @@ export function useCreditsPage() {
   const listErrorReason = ref('')
 
   // =============== 个人致谢设置状态 ===============
-  const mySettings = ref<SponsorMyAcknowledgment | null>(null)
+  const settingsQuery = sponsorRepository.myAcknowledgment.use(() => true)
+  const mySettings = computed(() => settingsQuery.data.value ?? null)
   const myLoading = ref(false)
   const mySaving = ref(false)
   const myError = ref('')
@@ -94,6 +98,14 @@ export function useCreditsPage() {
   const draftVisibility = ref<SponsorAcknowledgmentVisibility>('hidden')
   const draftDisplayName = ref('')
   const draftMessage = ref('')
+
+  watch(mySettings, (value, previous) => {
+    if (value && (!previous || (
+      draftVisibility.value === previous.visibility &&
+      draftDisplayName.value === previous.displayName &&
+      draftMessage.value === (previous.canSetMessage ? previous.message : '')
+    ))) syncDraftFromSettings(value)
+  })
 
   let listSeq = 0
   let mySeq = 0
@@ -161,14 +173,11 @@ export function useCreditsPage() {
     listErrorReason.value = ''
 
     try {
-      const res = await fetchSponsorAcknowledgments({page: 1, pageSize: DEFAULT_PAGE_SIZE})
+      const res = await sponsorRepository.acknowledgments.load(pageKey(1), mode === 'refresh')
       if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value) return
-      groups.value = res.list.map(group => ({...group, sponsors: [...group.sponsors]}))
       currentPage.value = res.page
-      totalSponsors.value = res.total
-      asOf.value = res.asOf
     } catch (error) {
-      if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value) return
+      if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value || isCancelledError(error)) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '读取赞助致谢名单失败，请稍后重试。')
       listError.value = err.message
       listErrorReason.value = err.reason
@@ -191,14 +200,11 @@ export function useCreditsPage() {
     listError.value = ''
 
     try {
-      const res = await fetchSponsorAcknowledgments({page: nextPage, pageSize: DEFAULT_PAGE_SIZE})
+      const res = await sponsorRepository.acknowledgments.load(pageKey(nextPage))
       if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value) return
-      groups.value = mergeTierGroups(groups.value, res.list)
       currentPage.value = res.page
-      totalSponsors.value = res.total
-      asOf.value = res.asOf
     } catch (error) {
-      if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value) return
+      if (seq !== listSeq || serverAddr !== serverEffectiveAddress.value || isCancelledError(error)) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '加载更多赞助者失败，请稍后重试。')
       listError.value = err.message
       listErrorReason.value = err.reason
@@ -213,7 +219,6 @@ export function useCreditsPage() {
   /** 读取当前已验证账号的致谢展示意愿与星际寄语资格。 */
   const loadMyAcknowledgment = async (): Promise<void> => {
     if (!isVerifiedAccount.value) {
-      mySettings.value = null
       myError.value = ''
       mySaveFeedback.value = ''
       return
@@ -224,14 +229,13 @@ export function useCreditsPage() {
     myError.value = ''
 
     try {
-      const data = await fetchMySponsorAcknowledgment()
+      const data = await sponsorRepository.myAcknowledgment.load(true, true)
       if (seq !== mySeq || sessionKey !== accountSessionKey.value) return
-      mySettings.value = data
       syncDraftFromSettings(data)
     } catch (error) {
       if (seq !== mySeq || sessionKey !== accountSessionKey.value) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '读取个人致谢设置失败，请稍后重试。')
-      if (err.reason === 'stale' || err.reason === 'canceled') return
+      if (isCancelledError(error) || err.reason === 'stale' || err.reason === 'canceled') return
       myError.value = err.message
     } finally {
       if (seq === mySeq) {
@@ -259,13 +263,12 @@ export function useCreditsPage() {
 
     try {
       const canSubmitMessage = Boolean(mySettings.value?.canSetMessage)
-      const updated = await updateMySponsorAcknowledgment({
+      const updated = await sponsorRepository.updateAcknowledgment({
         visibility: targetVisibility,
         displayName: targetVisibility === 'named' ? draftDisplayName.value.trim() : '',
         message: targetVisibility === 'named' && canSubmitMessage ? draftMessage.value.trim() : '',
       })
       if (sessionKey !== accountSessionKey.value) return false
-      mySettings.value = updated
       syncDraftFromSettings(updated)
       if (updated.visibility === 'hidden') {
         mySaveFeedback.value = '已撤回公开展示，你的信息已从致谢名单中移除。'
@@ -274,18 +277,16 @@ export function useCreditsPage() {
       } else {
         mySaveFeedback.value = '已保存署名致谢设置，公开名单已同步更新。'
       }
-      // 立即刷新第 1 页公开名单，让用户实时看到自己在榜单中的最新呈现
-      void loadPublicAcknowledgments('refresh')
       return true
     } catch (error) {
       if (sessionKey !== accountSessionKey.value) return false
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '保存致谢设置失败，请稍后重试。')
-      if (err.reason === 'stale' || err.reason === 'canceled') return false
+      if (isCancelledError(error) || err.reason === 'stale' || err.reason === 'canceled') return false
       // 保存失败时保留草稿文本，便于用户直接修改后重新提交
       myError.value = err.message
       return false
     } finally {
-      mySaving.value = false
+      if (sessionKey === accountSessionKey.value) mySaving.value = false
     }
   }
 
@@ -319,7 +320,8 @@ export function useCreditsPage() {
   watch(accountSessionKey, (nextKey, prevKey) => {
     if (nextKey === prevKey) return
     mySeq += 1
-    mySettings.value = null
+    myLoading.value = false
+    mySaving.value = false
     myError.value = ''
     mySaveFeedback.value = ''
     draftVisibility.value = 'hidden'
@@ -332,10 +334,8 @@ export function useCreditsPage() {
 
   watch(serverEffectiveAddress, (nextAddr, prevAddr) => {
     if (nextAddr === prevAddr) return
-    groups.value = []
+    loadingMore.value = false
     currentPage.value = 0
-    totalSponsors.value = 0
-    asOf.value = ''
     void loadPublicAcknowledgments('initial')
   })
 

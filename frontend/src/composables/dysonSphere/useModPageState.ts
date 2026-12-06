@@ -2,11 +2,12 @@ import { HelpCircle } from '@lucide/vue'
 import { NButton, NTooltip, useDialog, useMessage } from 'naive-ui'
 import { computed, h, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { CancelRemotePackageInstall, ContinueRemotePackageInstall, InstallRemotePackage, ListInstalledPackageKeys, ListInstallProgressSnapshots, UninstallRemotePackage } from '../../../wailsjs/go/modDependence/InstallerService'
+import { CancelRemotePackageInstall, ContinueRemotePackageInstall, InstallRemotePackage, ListInstallProgressSnapshots, UninstallRemotePackage } from '../../../wailsjs/go/modDependence/InstallerService'
 import { GetRemotePackageList, RefreshRemotePackageList, ResolveThunderstorePackage } from '../../../wailsjs/go/modDependence/MarketplaceService'
 import { contract, modDependence } from '../../../wailsjs/go/models'
 import { EventsOn } from '../../../wailsjs/runtime/runtime'
 import { gameDirectory, getBepInExStatus, installBepInEx, loadGameDirectory } from '../../pages/services/dysonSphere/game'
+import { installedMods } from '../../services/installed-mod-repository'
 import { consumePendingForumModTarget, pendingForumModTarget } from '../../services/forum'
 import type { InstallConflictAction, InstallProgressPayload } from '../../types/mod'
 import { formatDownloadSpeed, formatErrorMessage } from '../../utils/format'
@@ -42,7 +43,10 @@ export const useModPageState = () => {
   const isLoadingPackages = ref(false)
   const packageLoadError = ref('')
   const loadMoreTarget = ref<HTMLElement | null>(null)
-  const installedPackageKeys = ref<Record<string, boolean>>({})
+  const installedQuery = installedMods.use(() => true)
+  const installedPackageKeys = computed<Record<string, boolean>>(() =>
+    Object.fromEntries((installedQuery.data.value ?? []).map((pack) => [pack.packageKey, true])),
+  )
   const installingPackageKeys = ref<Record<string, boolean>>({})
   const failedPackageKeys = ref<Record<string, boolean>>({})
   const packageProgress = ref<Record<string, number>>({})
@@ -179,7 +183,6 @@ export const useModPageState = () => {
 
   const markPackageFailure = (key: string, error: unknown): void => {
   const errorMessage = formatErrorMessage(error)
-  installedPackageKeys.value[key] = false
   installingPackageKeys.value[key] = false
   failedPackageKeys.value[key] = true
   packageProgress.value[key] = 100
@@ -239,7 +242,6 @@ export const useModPageState = () => {
 
   if (state === 'uninstalled') {
     installingPackageKeys.value[key] = false
-    installedPackageKeys.value[key] = false
     failedPackageKeys.value[key] = false
     packageDownloadSpeeds.value[key] = ''
     packageFailureMessages.value[key] = ''
@@ -303,18 +305,13 @@ export const useModPageState = () => {
   // =============== 本地安装状态 ===============
 // 说明：从本地 SQLite 读取已安装模组 ID，并映射到市场卡片状态。
 // 边界：状态读取失败不阻止市场列表展示，只清空本地安装标记并给出轻提示。
-  const syncInstalledPackageKeys = async (): Promise<void> => {
-  try {
-    const keys = await ListInstalledPackageKeys()
-    installedPackageKeys.value = keys.reduce<Record<string, boolean>>((result, key) => {
-      result[key] = true
-      return result
-    }, {})
-  } catch (error) {
-    installedPackageKeys.value = {}
-    message.warning(`本地安装状态读取失败：${formatErrorMessage(error)}`)
+  const syncInstalledPackageKeys = async (force = false): Promise<void> => {
+    try {
+      await installedMods.load(true, force)
+    } catch (error) {
+      message.warning(`本地安装状态读取失败：${formatErrorMessage(error)}`)
+    }
   }
-}
 
   // =============== 滚动加载 ===============
 // 说明：用 IntersectionObserver 监听列表底部哨兵，进入可视区后请求下一页。
@@ -351,12 +348,11 @@ export const useModPageState = () => {
   packageProgressStatus.value[key] = '准备卸载'
   try {
     const result = await UninstallRemotePackage(key)
-    installedPackageKeys.value[key] = false
     failedPackageKeys.value[key] = false
     packageProgress.value[key] = 100
     packageProgressStatus.value[key] = result.message || '卸载完成'
     message.success(result.message || '模组已卸载')
-    await syncInstalledPackageKeys()
+    await syncInstalledPackageKeys(true)
   } catch (error) {
     failedPackageKeys.value[key] = true
     packageFailureMessages.value[key] = formatErrorMessage(error)
@@ -415,13 +411,12 @@ export const useModPageState = () => {
     if (!isCurrentPackageOperation(key, operationVersion)) {
       return
     }
-    installedPackageKeys.value[key] = true
     failedPackageKeys.value[key] = false
     packageConflicts.value[key] = undefined
     packageProgress.value[key] = 100
     packageProgressStatus.value[key] = result.message || '安装完成'
     message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys()
+    await syncInstalledPackageKeys(true)
   } catch (error) {
     if (!isCurrentPackageOperation(key, operationVersion)) {
       return
@@ -566,13 +561,12 @@ export const useModPageState = () => {
     if (!isCurrentPackageOperation(key, operationVersion)) {
       return
     }
-    installedPackageKeys.value[key] = true
     packageProgress.value[key] = 100
     packageProgressStatus.value[key] = result.message || '安装完成'
     isBepInExInstalled.value = result.bepInExStatus.installed
     bepInExVersion.value = result.bepInExStatus.installedVersion
     message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys()
+    await syncInstalledPackageKeys(true)
   } catch (error) {
     if (!isCurrentPackageOperation(key, operationVersion)) {
       return

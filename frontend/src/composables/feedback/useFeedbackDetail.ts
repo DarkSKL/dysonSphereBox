@@ -1,35 +1,44 @@
-import {onScopeDispose, ref, shallowRef, watch, type Ref} from 'vue'
+import {computed, onScopeDispose, ref, watch, type Ref} from 'vue'
 
 import {accountSessionKey} from '../../pages/services/account'
-import {feedbackCall, FeedbackError} from '../../services/feedback'
+import {isCancelledError} from '@tanstack/vue-query'
+import {FeedbackError} from '../../services/feedback'
+import {commitFeedback, feedbackRepository} from '../../services/feedback-repository'
 import type {StarDetail} from '../../types/feedback'
 
 const DISCUSSION_PAGE_SIZE = 20
 
 // =============== 独立详情与可见性 ===============
 // 说明：星图移动不切换阅读目标，重新取数只更新当前目标、页码和会话。
-export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (starId: string) => void, onSeen: () => void) {
+export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (starId: string) => void) {
   const target = ref('')
   const highlightedEntry = ref('')
-  const detail = shallowRef<StarDetail | null>(null)
   const page = ref(1)
   const busy = ref(false)
-  const error = ref('')
   const unavailable = ref(false)
+  const query = feedbackRepository.detail.use(() => target.value
+    ? [target.value, page.value, DISCUSSION_PAGE_SIZE] : undefined,
+    () => foreground.value && !unavailable.value)
+  const detail = computed(() => {
+    const data = query.data.value
+    return !unavailable.value && data?.starId === target.value && !data.withdrawn ? data : null
+  })
+  const error = computed(() => {
+    if (unavailable.value) return '这颗星已不可用。'
+    const failure = query.error.value
+    if (!failure || isCancelledError(failure)) return ''
+    return failure instanceof Error ? failure.message : '详情加载失败。'
+  })
   let selection = 0
-  let inFlight: Promise<void> | undefined
   let lastSeenVersion = ''
 
   function close(): void {
     selection++
     target.value = ''
     highlightedEntry.value = ''
-    detail.value = null
     page.value = 1
     busy.value = false
-    error.value = ''
     unavailable.value = false
-    inFlight = undefined
     lastSeenVersion = ''
   }
 
@@ -52,11 +61,10 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
     if (!newest || newest.length < lastSeenVersion.length ||
       (newest.length === lastSeenVersion.length && newest <= lastSeenVersion)) return
     try {
-      await feedbackCall('Seen', {starId: snapshot.starId, reviewVersion: newest})
+      await commitFeedback('Seen', {starId: snapshot.starId, reviewVersion: newest})
       if (scope === selection) {
         if (newest.length > lastSeenVersion.length || (newest.length === lastSeenVersion.length && newest > lastSeenVersion)) {
           lastSeenVersion = newest
-          onSeen()
         }
       }
     } catch {
@@ -65,47 +73,36 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
   }
 
   function clearUnavailable(starId: string): void {
-    if (target.value !== starId) return
+    if (target.value !== starId || unavailable.value) return
     selection++
-    inFlight = undefined
     busy.value = false
-    detail.value = null
     unavailable.value = true
-    error.value = '这颗星已不可用。'
     onUnavailable(starId)
   }
 
-  function refresh(quiet = false, force = false): Promise<void> {
-    if (!target.value || (unavailable.value && quiet)) return Promise.resolve()
-    if (inFlight && !force) return inFlight
+  async function refresh(quiet = false, force = false): Promise<void> {
+    if (!target.value || (unavailable.value && quiet)) return
     const scope = ++selection
     const starId = target.value
     busy.value = !quiet
-    const request = feedbackCall('Detail', {starId, page: page.value, pageSize: DISCUSSION_PAGE_SIZE})
-      .then((snapshot) => {
-        if (scope !== selection) return
-        if (snapshot.withdrawn) {
-          clearUnavailable(starId)
-          return
-        }
-        detail.value = snapshot
-        unavailable.value = false
-        error.value = ''
-        void markSeen(snapshot, scope)
-      })
-      .catch((failure: unknown) => {
-        if (scope !== selection) return
-        if (failure instanceof FeedbackError && failure.reason === 'unavailable') clearUnavailable(starId)
-        else error.value = failure instanceof Error ? failure.message : '详情加载失败。'
-      })
-      .finally(() => {
-        if (scope !== selection) return
-        busy.value = false
-        inFlight = undefined
-      })
-    inFlight = request
-    return request
+    unavailable.value = false
+    try {
+      await feedbackRepository.detail.load([starId, page.value, DISCUSSION_PAGE_SIZE], force || quiet)
+    } catch {
+      // 当前目标的查询错误由详情面板展示。
+    } finally {
+      if (scope === selection) busy.value = false
+    }
   }
+
+  watch([query.data, query.dataUpdatedAt, query.error], ([data, , failure]) => {
+    if (!target.value) return
+    if (data?.withdrawn || (failure instanceof FeedbackError && failure.reason === 'unavailable')) {
+      clearUnavailable(target.value)
+    } else if (data?.starId === target.value) {
+      void markSeen(data, selection)
+    }
+  })
 
   function changePage(next: number): void {
     page.value = next

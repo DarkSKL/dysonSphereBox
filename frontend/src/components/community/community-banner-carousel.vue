@@ -324,6 +324,14 @@ onBeforeUnmount(() => {
         <span class="banner-corner-tag" :class="`kind-${item.kind}`">
           {{ bannerKindLabel(item.kind) }}
         </span>
+        <span
+          v-if="count > 2"
+          class="banner-corner-tag is-wing-left"
+          :class="`kind-${item.kind}`"
+          aria-hidden="true"
+        >
+          {{ bannerKindLabel(item.kind) }}
+        </span>
       </article>
 
       <template v-if="count > 1">
@@ -574,39 +582,54 @@ onBeforeUnmount(() => {
 }
 
 .banner-fallback-art {
+  --fallback-glow: rgb(76 194 255 / 0.14);
   position: absolute;
   inset: 0;
   overflow: hidden;
   background-color: #050a14;
   background-image:
-    radial-gradient(ellipse 56% 74% at 84% 58%, rgb(76 194 255 / 0.14), transparent 72%),
+    radial-gradient(ellipse 56% 74% at 84% 58%, var(--fallback-glow), transparent 72%),
     url('../../assets/images/community/banner-loading-dark.webp');
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
 
   &.kind-event {
-    background-image:
-      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(255 193 90 / 0.16), transparent 72%),
-      url('../../assets/images/community/banner-loading-dark.webp');
+    --fallback-glow: rgb(255 193 90 / 0.16);
   }
 
   &.kind-promotion {
-    background-image:
-      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(62 224 176 / 0.14), transparent 72%),
-      url('../../assets/images/community/banner-loading-dark.webp');
+    --fallback-glow: rgb(62 224 176 / 0.14);
   }
 
   &.kind-featured {
+    --fallback-glow: rgb(139 124 255 / 0.16);
+  }
+
+  // 说明：回退底图将戴森环主体与氛围光置于右侧以为居中主图文案预留左侧暗部留白；
+  //       卡片退入左侧翼展位（pos-prev）时，仅左侧约四分之一露出，故通过静态水平镜像层平滑淡入，
+  //       使左翼对称呈现星环、地平线与分类氛围光，同时避免直接翻转 scaleX 产生横向压扁动画。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     background-image:
-      radial-gradient(ellipse 56% 74% at 84% 58%, rgb(139 124 255 / 0.16), transparent 72%),
+      radial-gradient(ellipse 56% 74% at 84% 58%, var(--fallback-glow), transparent 72%),
       url('../../assets/images/community/banner-loading-dark.webp');
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    transform: scaleX(-1);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 340ms ease;
   }
 
   &.is-image-loading::after {
     content: '';
     position: absolute;
     inset: 0 -35%;
+    z-index: 1;
     transform: translateX(-100%);
     background: linear-gradient(
       104deg,
@@ -617,6 +640,10 @@ onBeforeUnmount(() => {
     animation: banner-fallback-sheen 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
     pointer-events: none;
   }
+}
+
+.banner-slide.pos-prev .banner-fallback-art::before {
+  opacity: 1;
 }
 
 @keyframes banner-fallback-sheen {
@@ -779,10 +806,32 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: #ffffff;
   background: rgb(14 140 206 / 0.92);
+  pointer-events: none;
+  transition: opacity 200ms ease;
 
   &.kind-event { background: rgb(196 112 18 / 0.94); }
   &.kind-promotion { background: rgb(14 148 130 / 0.92); }
   &.kind-featured { background: rgb(95 92 214 / 0.92); }
+
+  // 说明：左侧翼展位（pos-prev）右下角标被居中主图遮挡，通过独立左下角标对称展示分类并在切位时平滑淡入淡出。
+  &.is-wing-left {
+    left: 0;
+    right: auto;
+    padding: 4px 13px 4px 11px;
+    border-top-left-radius: 0;
+    border-top-right-radius: 4px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+}
+
+.banner-slide.pos-prev .banner-corner-tag:not(.is-wing-left) {
+  opacity: 0;
+}
+
+.banner-slide.pos-prev .banner-corner-tag.is-wing-left {
+  opacity: 1;
+  transition: opacity 220ms ease 190ms;
 }
 
 // 全高两侧边缘切换控制区：无边框方块，默认完全隐藏，仅在光标浮至对应边缘或键盘聚焦时展现柔光幕与细线箭标。
@@ -972,8 +1021,11 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .banner-slide,
+  .banner-fallback-art::before,
   .banner-scrim,
   .banner-overlay,
+  .banner-corner-tag,
+  .banner-slide.pos-prev .banner-corner-tag.is-wing-left,
   .banner-dot,
   .banner-nav-zone,
   .banner-nav-zone::before,

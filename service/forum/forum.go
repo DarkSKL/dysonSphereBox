@@ -356,18 +356,17 @@ func (service *ForumService) GetResource(input api.ResourceActionRequest) (api.R
 	return forumHelper.DoJSON[api.Resource](service.callerContext(), api.ResourceAPI, call)
 }
 
-// FetchBlueprintCode 复核蓝图资源可用性并返回可复制的蓝图编码。
-// 职责：兼容 inline 蓝图编码与托管 .txt 蓝图文件，托管文件下载后执行长度、SHA-256 与 UTF-8 校验。
-// 使用：蓝图资源卡点击「复制编码」时调用。
+// FetchBlueprintCode 复核蓝图资源可用性并返回可复制或预览的蓝图编码。
+// 职责：单次复核资源后兼容 inline 蓝图编码与托管 .txt 蓝图文件，托管文件复用同会话下载并执行长度、SHA-256 与 UTF-8 校验。
+// 使用：蓝图资源卡点击「复制编码」或加载平面预览时调用。
 // 边界：已下架蓝图拒绝获取；托管临时文件读取后立即清理。
 func (service *ForumService) FetchBlueprintCode(input api.ResourceActionRequest) (api.BlueprintCodeResult, error) {
-	resource, err := service.GetResource(input)
+	ctx := service.callerContext()
+	verified, err := forumHelper.VerifyResource(ctx, input.SessionKey, input.ResourceID, "blueprint")
 	if err != nil {
 		return api.BlueprintCodeResult{}, err
 	}
-	if resource.Type != "blueprint" {
-		return api.BlueprintCodeResult{}, forumHelper.InvalidInput("目标资源不是蓝图")
-	}
+	resource := verified.Resource
 	if resource.Source == "inline" {
 		if strings.TrimSpace(resource.BlueprintCode) == "" {
 			return api.BlueprintCodeResult{}, forumHelper.InvalidInput("蓝图编码为空")
@@ -375,7 +374,7 @@ func (service *ForumService) FetchBlueprintCode(input api.ResourceActionRequest)
 		return api.BlueprintCodeResult{Name: resource.Name, BlueprintCode: resource.BlueprintCode}, nil
 	}
 
-	download, err := forumHelper.DownloadVerifiedFile(service.callerContext(), input.SessionKey, input.ResourceID, "blueprint", ".txt")
+	download, err := forumHelper.DownloadCapturedFile(ctx, verified, ".txt")
 	if err != nil {
 		return api.BlueprintCodeResult{}, err
 	}
@@ -389,18 +388,17 @@ func (service *ForumService) FetchBlueprintCode(input api.ResourceActionRequest)
 }
 
 // ImportBlueprint 复核蓝图资源并导入到客户端蓝图库。
-// 职责：复用 EnvironmentManagerService 的 QuickImportBlueprint（内联）或 ImportBlueprintFiles（托管文件）导入并保留既有冲突保护。
+// 职责：单次复核资源后复用 EnvironmentManagerService 的 QuickImportBlueprint（内联）或 ImportBlueprintFiles（托管文件）导入并保留既有冲突保护。
 // 使用：蓝图资源卡点击「导入蓝图库」时调用。
 // 边界：仅导入到客户端蓝图镜像库，不直接覆盖游戏蓝图目录；同名异内容时返回冲突提示。
-// 逻辑流：1. 复核资源可用性 => 2. 内联编码直接 QuickImportBlueprint / 托管文件下载校验后 ImportBlueprintFiles => 3. 清理临时目录并记录操作日志。
+// 逻辑流：1. 单次复核资源可用性 => 2. 内联编码直接 QuickImportBlueprint / 托管文件同会话下载校验后 ImportBlueprintFiles => 3. 清理临时目录并记录操作日志。
 func (service *ForumService) ImportBlueprint(input api.ResourceActionRequest) (api.ResourceImportResult, error) {
-	resource, err := service.GetResource(input)
+	ctx := service.callerContext()
+	verified, err := forumHelper.VerifyResource(ctx, input.SessionKey, input.ResourceID, "blueprint")
 	if err != nil {
 		return api.ResourceImportResult{}, err
 	}
-	if resource.Type != "blueprint" {
-		return api.ResourceImportResult{}, forumHelper.InvalidInput("目标资源不是蓝图")
-	}
+	resource := verified.Resource
 
 	envService := &environment.EnvironmentManagerService{}
 	if resource.Source == "inline" {
@@ -421,7 +419,7 @@ func (service *ForumService) ImportBlueprint(input api.ResourceActionRequest) (a
 		}, nil
 	}
 
-	download, err := forumHelper.DownloadVerifiedFile(service.callerContext(), input.SessionKey, input.ResourceID, "blueprint", ".txt")
+	download, err := forumHelper.DownloadCapturedFile(ctx, verified, ".txt")
 	if err != nil {
 		return api.ResourceImportResult{}, err
 	}

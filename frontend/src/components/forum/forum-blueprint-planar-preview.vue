@@ -917,7 +917,7 @@ const badgeState = computed(() => {
   position: absolute;
   top: 10px;
   left: 12px;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -986,7 +986,7 @@ const badgeState = computed(() => {
   position: absolute;
   top: 10px;
   right: 12px;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 4px;

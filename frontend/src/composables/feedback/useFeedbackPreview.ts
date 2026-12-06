@@ -2,6 +2,7 @@ import {computed, onScopeDispose, shallowRef, watch, type Ref} from 'vue'
 
 import {accountSessionKey} from '../../pages/services/account'
 import {feedbackCall, FeedbackError} from '../../services/feedback'
+import {feedbackRepository} from '../../services/feedback-repository'
 import type {Coordinates, DisplayStar, MyStar, StarDetail, StarPreview} from '../../types/feedback'
 
 interface Hover {id: string; anchor?: Coordinates}
@@ -182,7 +183,7 @@ export function useFeedbackPreview(active: Ref<boolean>, onUnavailable: (starId:
     slot.retryName = performance.now() + RETRY_MS
     try {
       // 老回执缺少署名时只为当前命中或邻近目标补查。只保留原文首行和服务端可展示署名。
-      const detail = await feedbackCall('Detail', {starId: slot.id, page: 1, pageSize: 1})
+      const detail = await feedbackRepository.detail.load([slot.id, 1, 1])
       if (valid(slot, scope)) acceptDetail(slot, detail)
     } catch (failure) {
       if (valid(slot, scope) && failure instanceof FeedbackError && failure.reason === 'unavailable') forget(slot)

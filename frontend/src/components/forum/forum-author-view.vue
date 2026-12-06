@@ -37,8 +37,8 @@ import {
   uploadAccountAvatar,
 } from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
-import {buildForumAuthorBannerUrl, buildForumMediaUrl} from '../../services/forum'
-import {resolveBannerImageUrl} from '../../utils/community'
+import {buildForumMediaUrl} from '../../services/forum'
+import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 import type {
   ForumAuthorProfile,
   ForumLocalDraftSummary,
@@ -112,7 +112,6 @@ const emit = defineEmits<{
   (event: 'open-compose'): void
   (event: 'upload-banner', payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): void
   (event: 'delete-banner'): void
-  (event: 'profile-updated'): void
   (event: 'open-titles'): void
 }>()
 
@@ -123,8 +122,6 @@ const avatarFailed = ref(false)
 const avatarPickerRef = ref<HTMLInputElement>()
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
-const bannerFailed = ref(false)
-const titleCoverFailed = ref(false)
 const bannerDragOver = ref(false)
 const bannerPickerRef = ref<HTMLInputElement>()
 const bannerCropperOpen = ref(false)
@@ -175,14 +172,6 @@ watch(rawAvatarSource, () => {
   avatarFailed.value = false
 })
 
-watch(() => props.profile?.banner, () => {
-  bannerFailed.value = false
-})
-
-watch(() => props.profile?.equippedTitle?.coverImage, () => {
-  titleCoverFailed.value = false
-})
-
 watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
   avatarCropperOpen.value = false
   pendingAvatarFile.value = null
@@ -225,27 +214,21 @@ const hasTitleAsideCard = computed(() => (
   props.isSelf || Boolean(props.profile?.level) || authorUnlockedTitles.value.length > 0
 ))
 
-const resolvedTitleCoverUrl = computed(() => {
-  if (titleCoverFailed.value) return ''
-  const raw = props.profile?.equippedTitle?.coverImage?.trim() || ''
-  if (!raw) return ''
-  return resolveBannerImageUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
-})
+// =============== 主页封面与头衔底图合并策略 ===============
+// 说明：区分用户自定义横幅与头衔默认封面；当未设置自定义封面（或加载失败回退）时，将顶部横幅与底部资料区合为整卡统一底图，避免同一头衔封面上下重复渲染。
+const {customUrl: resolvedCustomBannerUrl, titleUrl: resolvedTitleCoverUrl, onError: onAuthorCoverError} = useForumAuthorCover(
+  () => props.profile?.authorId,
+  () => props.profile?.banner,
+  () => props.profile?.equippedTitle?.coverImage,
+)
 
-const resolvedBannerUrl = computed(() => {
-  if (!bannerFailed.value && props.profile?.authorId && props.profile?.banner?.trim()) {
-    return buildForumAuthorBannerUrl(props.profile.authorId, props.profile.banner)
-  }
-  return resolvedTitleCoverUrl.value
-})
+const isUnifiedTitleCover = computed(() => (
+  !resolvedCustomBannerUrl.value && Boolean(resolvedTitleCoverUrl.value)
+))
 
-function handleBannerImgError(): void {
-  if (hasCustomBanner.value && !bannerFailed.value) {
-    bannerFailed.value = true
-  } else {
-    titleCoverFailed.value = true
-  }
-}
+const hasBannerVisual = computed(() => (
+  Boolean(resolvedCustomBannerUrl.value) || isUnifiedTitleCover.value
+))
 
 // =============== 封面右上角扩展菜单 ===============
 // 说明：将上传/更换封面与恢复默认封面收纳到单个扩展图标按钮中；恢复默认前需二次确认弹窗。
@@ -317,7 +300,6 @@ async function handleAvatarCropConfirm(file: File): Promise<void> {
     avatarFailed.value = false
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
-    emit('profile-updated')
     message.success('头像已上传并保存')
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
@@ -384,7 +366,6 @@ async function commitInlineEdit(): Promise<void> {
     const updated = await updateSelfInfo({[field]: nextValue})
     editingField.value = null
     inlineDraft.value = ''
-    emit('profile-updated')
     if (!updated) {
       message.warning('资料已保存，最新账号信息读取失败，可稍后重试。')
     } else if (field === 'nickName') {
@@ -738,11 +719,28 @@ function onSearchInput(event: Event): void {
       <!-- 主内容 -->
       <template v-else-if="profile">
         <!-- ~ 顶部整宽作者名片卡 -->
-        <header class="author-card profile-card">
+        <!-- * 说明：有自定义封面时顶部横幅与底部头衔氛围层各自渲染；使用默认头衔封面时合并为整卡统一底图，避免上下重复渲染同一封面 -->
+        <!-- * 交互：本人主页支持拖拽或点击右上角菜单上传/恢复封面，点击头像上传裁剪，双击昵称与联系方式行内编辑 -->
+        <!-- * 依赖：resolvedCustomBannerUrl、resolvedTitleCoverUrl、isUnifiedTitleCover 与 hasBannerVisual -->
+        <!-- * 边界：自定义封面加载失败时自动回退至头衔默认合并封面；头衔封面也不可用时回退无图渐进底色 -->
+        <header class="author-card profile-card" :class="{'is-unified-cover': isUnifiedTitleCover}">
+          <!-- 默认头衔封面整卡底图：横跨顶部横幅与底部资料区作为同一画面渲染 -->
+          <div v-if="isUnifiedTitleCover" class="profile-unified-cover">
+            <img
+              :key="resolvedTitleCoverUrl"
+              class="profile-unified-cover-img"
+              :src="resolvedTitleCoverUrl"
+              :alt="`${profile.nickName || '戴森球玩家'}的主页封面`"
+              draggable="false"
+              @error="onAuthorCoverError"
+            />
+            <div class="profile-unified-cover-top-scrim" aria-hidden="true" />
+          </div>
+
           <div
             class="profile-banner"
             :class="{
-              'has-image': Boolean(resolvedBannerUrl),
+              'has-image': hasBannerVisual,
               'is-editable': isSelf,
               'is-drag-over': bannerDragOver,
             }"
@@ -751,15 +749,15 @@ function onSearchInput(event: Event): void {
             @drop.prevent.stop="handleBannerDrop"
           >
             <img
-              v-if="resolvedBannerUrl"
-              :key="resolvedBannerUrl"
+              v-if="resolvedCustomBannerUrl"
+              :key="resolvedCustomBannerUrl"
               class="profile-banner-img"
-              :src="resolvedBannerUrl"
+              :src="resolvedCustomBannerUrl"
               :alt="`${profile.nickName || '戴森球玩家'}的主页封面`"
               draggable="false"
-              @error="handleBannerImgError"
+              @error="onAuthorCoverError"
             />
-            <div v-if="resolvedBannerUrl" class="profile-banner-scrim" aria-hidden="true" />
+            <div v-if="resolvedCustomBannerUrl" class="profile-banner-scrim" aria-hidden="true" />
 
             <input
               v-if="isSelf"
@@ -785,7 +783,7 @@ function onSearchInput(event: Event): void {
                 <button
                   type="button"
                   class="banner-menu-btn"
-                  :class="{'over-image': Boolean(resolvedBannerUrl)}"
+                  :class="{'over-image': hasBannerVisual}"
                   :disabled="bannerUploading"
                   :title="bannerUploading ? '正在保存封面…' : '封面操作'"
                   :aria-label="bannerUploading ? '正在保存封面' : '封面操作'"
@@ -802,15 +800,24 @@ function onSearchInput(event: Event): void {
           <!-- * 交互：点击头像即时上传，双击昵称/邮箱/手机或点击编辑图标进入行内编辑，Enter 保存、Esc 取消 -->
           <!-- * 依赖：accountUser、accountAvatarUploading、uploadAccountAvatar 与 updateSelfInfo -->
           <!-- * 边界：非本人视角隐藏邮箱、手机与全部编辑控件；上传/保存中锁定重复提交 -->
-          <div class="profile-body" :class="{'has-title-backdrop': Boolean(resolvedTitleCoverUrl)}">
-            <!-- 头衔专属封面氛围背景层：在名称与佩戴头衔后方柔和铺陈，不裁剪上方悬垂头像 -->
-            <div v-if="resolvedTitleCoverUrl" class="profile-title-backdrop" aria-hidden="true">
+          <div
+            class="profile-body"
+            :class="{
+              'has-title-backdrop': Boolean(resolvedTitleCoverUrl) && !isUnifiedTitleCover,
+              'has-unified-cover': isUnifiedTitleCover,
+            }"
+          >
+            <!-- 默认封面合并过渡层：承接整卡底图并在资料区柔和收敛，保证文字高对比且无中缝断层 -->
+            <div v-if="isUnifiedTitleCover" class="profile-unified-veil" aria-hidden="true" />
+
+            <!-- 自定义封面模式下的头衔专属封面氛围背景层：与顶部自定义封面区分呈现，不裁剪上方悬垂头像 -->
+            <div v-else-if="resolvedTitleCoverUrl" class="profile-title-backdrop" aria-hidden="true">
               <img
                 :key="resolvedTitleCoverUrl"
                 :src="resolvedTitleCoverUrl"
                 alt=""
                 loading="lazy"
-                @error="titleCoverFailed = true"
+                @error="onAuthorCoverError"
               />
             </div>
 
@@ -1072,7 +1079,7 @@ function onSearchInput(event: Event): void {
                 </div>
 
                 <div v-if="isSelf" class="profile-actions">
-                  <n-button secondary @click="emit('open-titles')">
+                  <n-button secondary class="profile-title-action-btn" @click="emit('open-titles')">
                     <template #icon><Award :size="15" /></template>
                     切换头衔
                   </n-button>
@@ -1483,7 +1490,38 @@ function onSearchInput(event: Event): void {
 
 // =============== 顶部知乎风格个人资料卡 ===============
 .profile-card {
+  position: relative;
+  isolation: isolate;
   overflow: hidden;
+
+  &.is-unified-cover .profile-banner {
+    background: transparent;
+    border-bottom-color: transparent;
+  }
+}
+
+.profile-unified-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.profile-unified-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 60%;
+  display: block;
+}
+
+.profile-unified-cover-top-scrim {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 76px;
+  background: linear-gradient(to bottom, rgba(8, 12, 20, 0.24) 0%, transparent 100%);
+  pointer-events: none;
 }
 
 .profile-banner {
@@ -1499,7 +1537,7 @@ function onSearchInput(event: Event): void {
     content: '';
     position: absolute;
     inset: 6px;
-    z-index: 3;
+    z-index: 4;
     border: 1.5px dashed var(--ds-brand);
     border-radius: 4px;
     pointer-events: none;
@@ -1529,7 +1567,7 @@ function onSearchInput(event: Event): void {
 .profile-banner-drop-hint {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1603,6 +1641,55 @@ function onSearchInput(event: Event): void {
   padding: 0 24px 20px;
 }
 
+.profile-unified-veil {
+  --unified-veil-rise: 44px;
+  --unified-veil-left: 96%;
+  --unified-veil-mid: 93%;
+  --unified-veil-right-mid: 80%;
+  --unified-veil-right: 66%;
+  position: absolute;
+  top: calc(-1 * var(--unified-veil-rise));
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ds-bg-panel-elevated) var(--unified-veil-left), transparent) 0%,
+    color-mix(in srgb, var(--ds-bg-panel-elevated) var(--unified-veil-mid), transparent) 38%,
+    color-mix(in srgb, var(--ds-bg-panel-elevated) var(--unified-veil-right-mid), transparent) 64%,
+    color-mix(in srgb, var(--ds-bg-panel-elevated) var(--unified-veil-right), transparent) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgb(0 0 0 / 0.08) calc(var(--unified-veil-rise) * 0.28),
+    rgb(0 0 0 / 0.34) calc(var(--unified-veil-rise) * 0.6),
+    rgb(0 0 0 / 0.74) calc(var(--unified-veil-rise) * 0.92),
+    rgb(0 0 0 / 0.95) calc(var(--unified-veil-rise) + 6px),
+    #000 calc(var(--unified-veil-rise) + 12px),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgb(0 0 0 / 0.08) calc(var(--unified-veil-rise) * 0.28),
+    rgb(0 0 0 / 0.34) calc(var(--unified-veil-rise) * 0.6),
+    rgb(0 0 0 / 0.74) calc(var(--unified-veil-rise) * 0.92),
+    rgb(0 0 0 / 0.95) calc(var(--unified-veil-rise) + 6px),
+    #000 calc(var(--unified-veil-rise) + 12px),
+    #000 100%
+  );
+}
+
+:root[data-theme='dark'] .profile-unified-veil {
+  --unified-veil-left: 94%;
+  --unified-veil-mid: 89%;
+  --unified-veil-right-mid: 72%;
+  --unified-veil-right: 54%;
+}
+
 .profile-title-backdrop {
   position: absolute;
   inset: 0;
@@ -1647,7 +1734,7 @@ function onSearchInput(event: Event): void {
 
 .profile-avatar-box {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   width: 118px;
   height: 118px;
   margin-top: -50px;
@@ -1713,7 +1800,7 @@ function onSearchInput(event: Event): void {
 
 .profile-main {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   flex: 1;
   min-width: 0;
   padding-top: 12px;
@@ -1855,6 +1942,16 @@ function onSearchInput(event: Event): void {
   }
 }
 
+.profile-card.is-unified-cover .contact-chip.is-empty {
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 68%, transparent);
+  backdrop-filter: blur(4px);
+
+  &:hover,
+  &:focus-within {
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 86%, transparent);
+  }
+}
+
 .contact-icon {
   color: var(--ds-text-muted);
   flex-shrink: 0;
@@ -1993,6 +2090,10 @@ function onSearchInput(event: Event): void {
   color: var(--ds-text-muted);
 }
 
+.profile-card.is-unified-cover .profile-meta {
+  color: var(--ds-text-secondary);
+}
+
 .meta-item {
   display: inline-flex;
   align-items: center;
@@ -2004,6 +2105,25 @@ function onSearchInput(event: Event): void {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.profile-card.is-unified-cover .profile-title-action-btn {
+  --n-color: color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, transparent) !important;
+  --n-color-hover: color-mix(in srgb, var(--ds-bg-panel-elevated) 95%, transparent) !important;
+  --n-color-pressed: var(--ds-bg-panel) !important;
+  --n-color-focus: color-mix(in srgb, var(--ds-bg-panel-elevated) 95%, transparent) !important;
+  --n-border: 1px solid var(--ds-border-default) !important;
+  --n-border-hover: 1px solid var(--ds-border-strong) !important;
+  --n-border-pressed: 1px solid var(--ds-border-strong) !important;
+  --n-border-focus: 1px solid var(--ds-border-strong) !important;
+  backdrop-filter: blur(6px);
+}
+
+:root[data-theme='dark'] .profile-card.is-unified-cover .profile-title-action-btn {
+  --n-color: color-mix(in srgb, var(--ds-bg-panel-elevated) 78%, rgb(255 255 255 / 0.14)) !important;
+  --n-color-hover: color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, rgb(255 255 255 / 0.22)) !important;
+  --n-color-pressed: color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, rgb(255 255 255 / 0.1)) !important;
+  --n-color-focus: color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, rgb(255 255 255 / 0.22)) !important;
 }
 
 .confirm-text {
@@ -2672,6 +2792,10 @@ function onSearchInput(event: Event): void {
     height: 152px;
   }
 
+  .profile-unified-veil {
+    --unified-veil-rise: 38px;
+  }
+
   .author-columns {
     grid-template-columns: 1fr;
   }
@@ -2685,6 +2809,17 @@ function onSearchInput(event: Event): void {
 @container author-shell (max-width: 560px) {
   .profile-banner {
     height: 128px;
+  }
+
+  .profile-unified-veil {
+    --unified-veil-rise: 32px;
+    --unified-veil-right-mid: 88%;
+    --unified-veil-right: 80%;
+  }
+
+  :root[data-theme='dark'] .profile-unified-veil {
+    --unified-veil-right-mid: 82%;
+    --unified-veil-right: 72%;
   }
 
   .profile-body {

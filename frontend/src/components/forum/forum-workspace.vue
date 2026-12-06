@@ -44,12 +44,13 @@ import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/servi
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumReply} from '../../types/forum'
-import {resolveBannerImageUrl} from '../../utils/community'
+import {useForumAuthor} from '../../services/forum-repository'
+import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 社区论坛与个人主页共享工作区 ===============
 // 说明：按 entry 模式分别承接社区「论坛」与「个人」两个侧边栏子页，共享详情阅读、发帖编辑与作者主页视图。
-// 边界：不在页面顶部渲染重复子导航；两个页面通过 KeepAlive 各自保活，并以变更代次保持数据一致。
+// 边界：不在页面顶部渲染重复子导航；两个页面通过 KeepAlive 各自保活，并订阅同一论坛仓库。
 const props = defineProps<{
   readonly entry: ForumEntryMode
 }>()
@@ -197,19 +198,13 @@ async function handleUploadAuthorBanner(payload: {fileName: string; contentBase6
   payload.done(ok)
 }
 
-// =============== 帖子详情作者头衔专属封面背景 ===============
-// 说明：当作者所佩戴头衔配置了 coverImage 时，在篇首署名条后方铺陈柔和渐变封面，凸显头衔仪式感且不遮挡正文阅读。
-const detailTitleCoverFailed = ref(false)
-watch(() => postDetail.value?.authorTitle?.coverImage, () => {
-  detailTitleCoverFailed.value = false
-})
-
-const detailTitleCoverUrl = computed(() => {
-  if (detailTitleCoverFailed.value) return ''
-  const raw = postDetail.value?.authorTitle?.coverImage?.trim() || ''
-  if (!raw) return ''
-  return resolveBannerImageUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
-})
+// 篇首署名和页尾博主卡共用作者档案与封面回退规则。
+const {profile: detailAuthor} = useForumAuthor(() => viewMode.value === 'detail' ? postDetail.value?.authorId : undefined)
+const {coverUrl: detailAuthorCoverUrl, onError: onDetailCoverError} = useForumAuthorCover(
+  () => postDetail.value?.authorId,
+  () => detailAuthor.value?.banner,
+  () => postDetail.value?.authorTitle?.coverImage,
+)
 
 const privateStatusCopy = computed(() => {
   const meta = detailPrivateMeta.value
@@ -1276,14 +1271,14 @@ onBeforeUnmount(() => {
 
                       <h1 class="article-title">{{ postDetail.title }}</h1>
 
-                      <div class="article-meta" :class="{'has-title-cover': Boolean(detailTitleCoverUrl)}">
-                        <div v-if="detailTitleCoverUrl" class="article-meta-backdrop" aria-hidden="true">
+                      <div class="article-meta" :class="{'has-title-cover': Boolean(detailAuthorCoverUrl)}">
+                        <div v-if="detailAuthorCoverUrl" class="article-meta-backdrop" aria-hidden="true">
                           <img
-                            :key="detailTitleCoverUrl"
-                            :src="detailTitleCoverUrl"
+                            :key="detailAuthorCoverUrl"
+                            :src="detailAuthorCoverUrl"
                             alt=""
                             loading="lazy"
-                            @error="detailTitleCoverFailed = true"
+                            @error="onDetailCoverError"
                           />
                         </div>
                         <button type="button" class="author-link-inline is-article" @click="openAuthor(postDetail.authorId)">
@@ -1735,7 +1730,6 @@ onBeforeUnmount(() => {
             @open-compose="forum.openCompose()"
             @upload-banner="handleUploadAuthorBanner"
             @delete-banner="forum.deleteMyProfileBanner()"
-            @profile-updated="forum.handleSelfProfileUpdated()"
             @open-titles="forum.openTitleDrawer()"
           />
           </div>
@@ -1772,8 +1766,8 @@ onBeforeUnmount(() => {
       :error="myTitlesError"
       :unsupported="myTitlesUnsupported"
       :equipping-code="equippingTitleCode"
-      :display-name="accountUser?.nickName?.trim() || authorProfile?.nickName || '戴森球玩家'"
-      :avatar-source="accountUser?.headerImg ?? authorProfile?.avatar ?? ''"
+      :display-name="accountUser?.nickName?.trim() || '戴森球玩家'"
+      :avatar-source="accountUser?.headerImg ?? ''"
       @refresh="forum.loadMyTitles(true)"
       @equip="forum.equipTitle"
     />

@@ -1,6 +1,6 @@
-import {watch} from 'vue'
+import {effectScope, watch} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
-import {fetchForumTitleStylesheet} from '../../services/forum'
+import {forumRepository} from '../../services/forum-repository'
 
 // =============== 社区头衔动态样式表控制器 ===============
 // 说明：按当前已验证账号会话向客户端 Go 层拉取服务端受控编译后的头衔自定义 CSS，并以单一 <style> 节点热注入页面。
@@ -8,10 +8,8 @@ import {fetchForumTitleStylesheet} from '../../services/forum'
 
 const STYLE_ELEMENT_ID = 'ds-forum-custom-title-styles'
 
-let currentVersion = ''
-let currentSessionKey = ''
-let loadSequence = 0
-let watcherInitialized = false
+const stylesheetScope = effectScope(true)
+let installed = false
 
 function applyStylesheetToDocument(css: string): void {
   if (typeof document === 'undefined') return
@@ -32,66 +30,29 @@ function applyStylesheetToDocument(css: string): void {
   }
 }
 
-/** 清空已注入的自定义头衔样式，供注销或切换服务器时隔离状态。 */
-export function clearForumTitleStylesheet(): void {
-  loadSequence += 1
-  currentVersion = ''
-  currentSessionKey = ''
-  applyStylesheetToDocument('')
-}
-
-/** 从服务端拉取并热更新头衔自定义 CSS；版本号一致时跳过重复 DOM 写入。 */
-export async function syncForumTitleStylesheet(force = false): Promise<void> {
-  const sessionKey = accountSessionKey.value
-  if (!sessionKey) {
-    clearForumTitleStylesheet()
-    return
-  }
-  if (!force && currentSessionKey === sessionKey && currentVersion !== '') {
-    return
-  }
-  const sequence = ++loadSequence
+async function syncForumTitleStylesheet(force = false): Promise<void> {
+  if (!accountSessionKey.value) return
   try {
-    const result = await fetchForumTitleStylesheet(force)
-    if (sequence !== loadSequence || sessionKey !== accountSessionKey.value) return
-    const nextVersion = (result.version || '').trim()
-    const nextCSS = result.css || ''
-    if (currentSessionKey === sessionKey && nextVersion && nextVersion === currentVersion) {
-      return
-    }
-    currentSessionKey = sessionKey
-    currentVersion = nextVersion || 'empty'
-    applyStylesheetToDocument(nextCSS)
+    await forumRepository.titleStyles.load(true, force)
   } catch {
-    // 旧版服务端或瞬时网络异常时静默保留内置预设头衔样式，不弹出干扰报错
-    if (sequence === loadSequence && sessionKey !== currentSessionKey) {
-      applyStylesheetToDocument('')
-    }
+    // 旧服务端或网络异常时保留当前会话已加载的头衔样式。
   }
 }
 
-/** 注册全局会话监听并触发一次头衔自定义样式表同步，可在社区首页与论坛工作区安全重复调用。 */
+/** 社区首次访问时订阅共享样式表，在整应用生命周期内维护一个样式节点。 */
 export function useForumTitleStylesheet() {
-  if (!watcherInitialized) {
-    watcherInitialized = true
-    watch(
-      accountSessionKey,
-      (nextKey, prevKey) => {
-        if (nextKey !== prevKey) {
-          clearForumTitleStylesheet()
-        }
-        if (nextKey) {
-          void syncForumTitleStylesheet(false)
-        }
-      },
-      {immediate: true},
-    )
-  } else if (accountSessionKey.value) {
-    void syncForumTitleStylesheet(false)
+  if (!installed) {
+    installed = true
+    stylesheetScope.run(() => {
+      const stylesheet = forumRepository.titleStyles.use(() => true)
+      watch(accountSessionKey, () => applyStylesheetToDocument(''), {flush: 'sync'})
+      watch(stylesheet.data, (data) => applyStylesheetToDocument(data?.css ?? ''), {immediate: true})
+    })
   }
-
-  return {
-    syncForumTitleStylesheet,
-    clearForumTitleStylesheet,
-  }
+  return {syncForumTitleStylesheet}
 }
+
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  stylesheetScope.stop()
+  applyStylesheetToDocument('')
+})

@@ -295,13 +295,6 @@ export const forumSelfStudioTarget = shallowRef<{
   force?: boolean
 } | null>(null)
 
-// 说明：记录发帖、编辑、删帖、草稿或封面变更代次，供保活的论坛页与个人页在切换激活时同步刷新缓存。
-export const forumMutationRevision = ref(0)
-
-export function markForumDataMutated(): void {
-  forumMutationRevision.value += 1
-}
-
 export interface PublishForumPostPayload {
   coverJpeg?: string
   requestId: string

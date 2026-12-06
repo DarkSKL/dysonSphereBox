@@ -33,6 +33,14 @@ type MultipartFilePart struct {
 	File      InspectedFile
 }
 
+// VerifiedResource 职责：保存已在固定账号会话内实时复核的资源元数据与会话作用域；使用：蓝图读取或导入先区分 inline 与 upload 再按需续用同一会话下载；边界：不暴露凭据，仅用于单次操作内衔接下载。
+type VerifiedResource struct {
+	// Resource 职责：服务端返回的最新可见资源元数据；使用：业务层校验类型与来源；边界：仅代表本次复核快照。
+	Resource forumAPI.Resource
+	// session 职责：锁定首次复核时的账号会话作用域；使用：后续流式下载核对未切号或切服；边界：不导出给上层。
+	session request.Session
+}
+
 // VerifiedDownload 职责：交付经长度与 SHA-256 校验的文件；使用：导入或读取；边界：调用方负责 Cleanup。
 type VerifiedDownload struct {
 	Resource forumAPI.Resource
@@ -117,8 +125,9 @@ func streamFilePart(ctx context.Context, writer *multipart.Writer, part Multipar
 	return err
 }
 
-// DownloadVerifiedFile 职责：实时复核并下载托管文件；使用：蓝图、存档或 Mod 导入；边界：两步固定同一会话，允许该会话续期。
-func DownloadVerifiedFile(ctx context.Context, sessionKey string, resourceID uint, expectedType, requiredExt string) (*VerifiedDownload, error) {
+// VerifyResource 职责：在固定账号会话内实时复核单个可见资源的最新元数据并校验资源类型；使用：蓝图获取、蓝图导入以及托管文件下载前调用；边界：仅发起一次资源元数据查询，不直接下载文件内容。
+// 逻辑流：1. 校验资源 ID 并捕获会话 => 2. 调用 ResourceAPI 核对最新元数据 => 3. 校验预期类型并返回绑定会话的复核结果。
+func VerifyResource(ctx context.Context, sessionKey string, resourceID uint, expectedType string) (*VerifiedResource, error) {
 	input, err := IDInput(sessionKey, resourceID)
 	if err != nil {
 		return nil, err
@@ -136,18 +145,33 @@ func DownloadVerifiedFile(ctx context.Context, sessionKey string, resourceID uin
 	if expectedType != "" && resource.Type != expectedType {
 		return nil, InvalidInput("目标资源类型与当前操作不匹配")
 	}
+	return &VerifiedResource{Resource: resource, session: initial}, nil
+}
+
+// DownloadCapturedFile 职责：基于 VerifyResource 已复核的资源和锁定会话流式下载并校验托管文件；使用：已核对过 inline/upload 来源的蓝图读取与导入流程；边界：避免重复查询资源元数据，切号或切服时拒绝下载并清理临时目录。
+// 逻辑流：1. 校验 upload 来源 => 2. 在原会话作用域内捕获下载凭据 => 3. 流式下载并验证长度与 SHA-256 => 4. 失败清理临时目录，成功返回文件路径。
+func DownloadCapturedFile(ctx context.Context, verified *VerifiedResource, requiredExt string) (*VerifiedDownload, error) {
+	if verified == nil || verified.Resource.ID == 0 {
+		return nil, InvalidInput("缺少有效的资源复核结果")
+	}
+	resource := verified.Resource
 	if resource.Source != "upload" {
 		return nil, InvalidInput("该资源不是可下载的托管文件")
 	}
-	access, err := adapter.Capture(forumAPI.DownloadAPI, initial.Scope.ID)
-	if err != nil || access.Scope != initial.Scope {
+	adapter := account.ServerRequests()
+	access, err := adapter.Capture(forumAPI.DownloadAPI, verified.session.Scope.ID)
+	if err != nil || access.Scope != verified.session.Scope {
 		return nil, failure("stale", "账号会话已切换")
+	}
+	input, err := IDInput(verified.session.Scope.ID, resource.ID)
+	if err != nil {
+		return nil, err
 	}
 	input.Session = &access
 	var download *VerifiedDownload
 	err = request.Stream(ctx, adapter, forumAPI.DownloadAPI, input, func(_ context.Context, resp *http.Response) error {
 		var writeErr error
-		download, writeErr = saveVerifiedDownload(resp, resource, resourceID, requiredExt)
+		download, writeErr = saveVerifiedDownload(resp, resource, resource.ID, requiredExt)
 		return writeErr
 	})
 	if err != nil {
@@ -155,6 +179,15 @@ func DownloadVerifiedFile(ctx context.Context, sessionKey string, resourceID uin
 		return nil, forumRequestFailure(forumAPI.DownloadAPI, err)
 	}
 	return download, nil
+}
+
+// DownloadVerifiedFile 职责：实时复核并下载托管文件；使用：存档或托管 Mod 导入；边界：复核与下载固定同一会话，允许该会话续期。
+func DownloadVerifiedFile(ctx context.Context, sessionKey string, resourceID uint, expectedType, requiredExt string) (*VerifiedDownload, error) {
+	verified, err := VerifyResource(ctx, sessionKey, resourceID, expectedType)
+	if err != nil {
+		return nil, err
+	}
+	return DownloadCapturedFile(ctx, verified, requiredExt)
 }
 
 // saveVerifiedDownload 核对元数据、流式写入临时文件，并验证最终长度和摘要。

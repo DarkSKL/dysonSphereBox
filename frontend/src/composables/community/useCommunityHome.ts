@@ -1,3 +1,4 @@
+import {isCancelledError, useQueries} from '@tanstack/vue-query'
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
@@ -6,13 +7,12 @@ import {accountSessionKey, verifiedAccountSession} from '../../pages/services/ac
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {CommunityError, fetchCommunityBanners} from '../../services/community'
 import {
-  fetchForumPostDetail,
-  fetchForumPosts,
   ForumError,
   forumReviewTarget,
 } from '../../services/forum'
 import type {CommunityBannerItem} from '../../types/community'
-import type {ForumPostSummary} from '../../types/forum'
+import {forumRepository, useForumAttribution} from '../../services/forum-repository'
+import {queryClient} from '../../services/query'
 import {isSafeExternalHttpsUrl} from '../../utils/community'
 import {formatErrorMessage} from '../../utils/format'
 import {useForumTitleStylesheet} from '../forum/useForumTitleStylesheet'
@@ -72,20 +72,34 @@ export function useCommunityHome() {
   })
 
   // =============== 大家正在聊状态 ===============
-  const posts = ref<ForumPostSummary[]>([])
-  const postsTotal = ref(0)
-  const postsPage = ref(1)
-  const postsServerExhausted = ref(false)
+  const postsPage = ref(0)
   const postsLoading = ref(false)
   const postsLoadingMore = ref(false)
   const postsError = ref('')
-  const postsLoaded = ref(false)
+  const discussionKey = (page: number) => [0, 0, '', false, 'hot', page, discussionPageSize] as const
+  const discussionQueries = useQueries({queries: computed(() => Array.from({length: postsPage.value}, (_, index) =>
+    forumRepository.posts.options(discussionKey(index + 1)),
+  ))}, queryClient)
+  const posts = useForumAttribution(() => {
+    const seen = new Set<number>()
+    return discussionQueries.value.flatMap(({data}) => (data?.list ?? []).filter((post) => {
+      if (seen.has(post.id)) return false
+      seen.add(post.id)
+      return true
+    }))
+  })
+  const lastDiscussionPage = computed(() => discussionQueries.value.at(-1)?.data)
+  const postsTotal = computed(() => discussionQueries.value[0]?.data?.total ?? 0)
+  const postsLoaded = computed(() => !!discussionQueries.value[0]?.data)
+  const postsHasMore = computed(() => {
+    const last = lastDiscussionPage.value
+    return !!last && (last.list?.length ?? 0) >= discussionPageSize
+      && postsPage.value * discussionPageSize < postsTotal.value
+  })
 
   let postsSequence = 0
   let lastLoadMoreErrorAt = 0
-
   const loadMoreErrorCooldownMs = 3000
-  const postsHasMore = computed(() => !postsServerExhausted.value && posts.value.length < postsTotal.value)
 
   // =============== 排期定时器管理 ===============
   function clearBannerTimers(): void {
@@ -188,7 +202,6 @@ export function useCommunityHome() {
     if (reset) {
       postsLoading.value = true
       postsError.value = ''
-      postsServerExhausted.value = false
       lastLoadMoreErrorAt = 0
     } else {
       if (lastLoadMoreErrorAt > 0 && performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs) {
@@ -198,37 +211,13 @@ export function useCommunityHome() {
     }
 
     try {
-      const result = await fetchForumPosts({
-        categoryId: 0,
-        page: targetPage,
-        pageSize: discussionPageSize,
-        sort: 'hot',
-        force,
-      })
+      await forumRepository.posts.load(discussionKey(targetPage), force)
       if (!isCurrent()) return
-      const incoming = result.list ?? []
-      if (reset) {
-        posts.value = incoming
-      } else {
-        // 热度排序会随新回复变化，横滑追加分页按帖子 ID 去重避免重复卡片。
-        const existingIds = new Set(posts.value.map((item) => item.id))
-        const appended = incoming.filter((item) => !existingIds.has(item.id))
-        posts.value = [...posts.value, ...appended]
-      }
-      const nextTotal = result.total ?? posts.value.length
-      const nextPage = result.page || targetPage
-      postsTotal.value = nextTotal
-      postsPage.value = nextPage
-      postsServerExhausted.value = (
-        incoming.length === 0
-        || incoming.length < discussionPageSize
-        || nextPage * discussionPageSize >= nextTotal
-      )
+      postsPage.value = targetPage
       lastLoadMoreErrorAt = 0
-      postsLoaded.value = true
       postsError.value = ''
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isCancelledError(error)) return
       const text = formatErrorMessage(error)
       if (reset) {
         postsError.value = text
@@ -291,7 +280,7 @@ export function useCommunityHome() {
       const sessionKey = accountSessionKey.value
       busyBannerId.value = banner.id
       try {
-        await fetchForumPostDetail(postId, true)
+        await forumRepository.detail.load(postId, true)
         if (sessionKey !== accountSessionKey.value) return
         forumReviewTarget.value = {
           sessionKey,
@@ -370,14 +359,10 @@ export function useCommunityHome() {
     bannersFetchedAtMono = 0
     nextChangeAtMono = Number.POSITIVE_INFINITY
     effectiveExpiresAtMono = 0
-    posts.value = []
-    postsTotal.value = 0
-    postsPage.value = 1
-    postsServerExhausted.value = false
+    postsPage.value = 0
     postsLoading.value = false
     postsLoadingMore.value = false
     postsError.value = ''
-    postsLoaded.value = false
     lastLoadMoreErrorAt = 0
   }
 

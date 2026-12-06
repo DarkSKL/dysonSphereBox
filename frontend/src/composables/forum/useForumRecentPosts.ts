@@ -1,5 +1,6 @@
-import {computed, readonly, ref, watch} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {verifiedAccountSession} from '../../pages/services/account'
+import {useForumAttribution} from '../../services/forum-repository'
 import type {ForumPostDetail, ForumPostStatus} from '../../types/forum'
 import {communityCategoryToneClass} from '../../utils/community'
 
@@ -213,7 +214,7 @@ function closeOtherRecentPosts(keepPostId: number): void {
 
 export function useForumRecentPosts() {
   return {
-    recentPosts: readonly(recentPosts),
+    recentPosts: useForumAttribution(() => recentPosts.value),
     recordRecentPost,
     removeRecentPost,
     closeOtherRecentPosts,

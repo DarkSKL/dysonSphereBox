@@ -19,6 +19,7 @@
     "@iconify/vue": "^5.0.3",
     "@lucide/vue": "^1.17.0",
     "@tabler/icons-vue": "^3.49.0",
+    "@tanstack/vue-query": "^5.108.6",
     "@tiptap/extension-link": "^2.27.3",
     "@tiptap/extension-placeholder": "^2.27.3",
     "@tiptap/pm": "^2.27.3",

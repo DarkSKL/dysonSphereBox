@@ -1,3 +1,4 @@
+import {isCancelledError} from '@tanstack/vue-query'
 import {computed, onBeforeUnmount, onMounted, ref, watch, type Ref} from 'vue'
 import {
   accountIsAuthenticated,
@@ -9,17 +10,13 @@ import {
 } from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {
-  claimSponsorOrder,
   createSponsorCheckout,
-  fetchSponsorCatalog,
   SponsorError,
-  verifySponsor,
 } from '../../services/sponsor'
-import {syncSponsorVerification} from './useSponsorAccess'
+import {sponsorRepository} from '../../services/sponsor-repository'
 import type {
   SponsorActiveCheckout,
   SponsorCatalogLevel,
-  SponsorCatalogResult,
   SponsorMembershipState,
   SponsorPendingGuestSelection,
   SponsorSelection,
@@ -56,13 +53,15 @@ export function useSponsorCard(options: {
   readonly onOpenUrl: (url: string) => void
 }) {
   // =============== 核心数据与加载态 ===============
-  const guestCatalog = ref<SponsorCatalogResult | null>(null)
+  const catalogQuery = sponsorRepository.catalog.use(() => true, () => false)
+  const guestCatalog = computed(() => catalogQuery.data.value ?? null)
   const catalogLoading = ref(false)
   const catalogRefreshing = ref(false)
   const catalogError = ref('')
   const catalogErrorReason = ref('')
 
-  const verification = ref<SponsorVerification | null>(null)
+  const verificationQuery = sponsorRepository.verification.use(() => true, () => false)
+  const verification = computed(() => verificationQuery.data.value ?? null)
   const loading = ref(false)
   const refreshing = ref(false)
   const loadError = ref('')
@@ -262,8 +261,6 @@ export function useSponsorCard(options: {
     } else {
       reconcileSelection(data.levels)
     }
-    verification.value = data
-    syncSponsorVerification(accountSessionKey.value, data)
     loadError.value = ''
     loadErrorReason.value = ''
 
@@ -282,7 +279,6 @@ export function useSponsorCard(options: {
     verifySequence += 1
     clearReturnTimers()
     clearCooldownTimer()
-    verification.value = null
     loading.value = false
     refreshing.value = false
     loadError.value = ''
@@ -310,7 +306,6 @@ export function useSponsorCard(options: {
 
   const resetGuestCatalog = (): void => {
     catalogSequence += 1
-    guestCatalog.value = null
     catalogLoading.value = false
     catalogRefreshing.value = false
     catalogError.value = ''
@@ -332,11 +327,10 @@ export function useSponsorCard(options: {
     catalogErrorReason.value = ''
 
     try {
-      const data = await fetchSponsorCatalog()
+      const data = await sponsorRepository.catalog.load(true, mode === 'refresh')
       if (seq !== catalogSequence || serverAddr !== serverEffectiveAddress.value || isVerifiedAccount.value) {
         return false
       }
-      guestCatalog.value = data
       reconcileSelection(data.levels)
       return true
     } catch (error) {
@@ -375,14 +369,13 @@ export function useSponsorCard(options: {
     }
 
     try {
-      const data = await verifySponsor()
+      const data = await sponsorRepository.verification.load(true, true)
       if (seq !== verifySequence || currentKey !== accountSessionKey.value) return false
-      applyVerification(data)
-      return true
+      return Boolean(data)
     } catch (error) {
       if (seq !== verifySequence || currentKey !== accountSessionKey.value) return false
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '读取赞助信息失败，请稍后重试。')
-      if (err.reason === 'stale' || err.reason === 'canceled') return false
+      if (isCancelledError(error) || err.reason === 'stale' || err.reason === 'canceled') return false
       if (mode !== 'poll' || !verification.value) {
         loadError.value = err.message
         loadErrorReason.value = err.reason
@@ -474,7 +467,7 @@ export function useSponsorCard(options: {
     } catch (error) {
       if (currentKey !== accountSessionKey.value) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '生成赞助链接失败，请稍后重试。')
-      if (err.reason === 'stale' || err.reason === 'canceled') return
+      if (isCancelledError(error) || err.reason === 'stale' || err.reason === 'canceled') return
       checkoutError.value = err.message
       if (fixedLevel && err.reason === 'businessFailed') {
         void loadSponsorData('refresh')
@@ -512,12 +505,11 @@ export function useSponsorCard(options: {
     const baseline = captureBaseline(verification.value)
 
     try {
-      const updated = await claimSponsorOrder(trimmed)
+      const updated = await sponsorRepository.claim(trimmed)
       if (currentKey !== accountSessionKey.value) return
       checkoutBaseline = baseline
       awaitingPaymentReturn.value = false
       clearReturnTimers()
-      applyVerification(updated)
       claimOrderNo.value = ''
       membershipUpdated.value = updated.membership.isActive
       claimNotice.value = updated.membership.isActive
@@ -526,7 +518,7 @@ export function useSponsorCard(options: {
     } catch (error) {
       if (currentKey !== accountSessionKey.value) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '订单认领失败，请稍后重试。')
-      if (err.reason === 'stale' || err.reason === 'canceled') return
+      if (isCancelledError(error) || err.reason === 'stale' || err.reason === 'canceled') return
       claimError.value = err.message
       if (err.reason === 'rateLimited' && err.retryAfterSeconds > 0) {
         startClaimCooldown(err.retryAfterSeconds)
@@ -581,6 +573,10 @@ export function useSponsorCard(options: {
   }
 
   // =============== 生命周期与会话/服务器联动 ===============
+  watch([verification, options.isOpen], ([data, open]) => {
+    if (data && open) applyVerification(data)
+  }, {immediate: true})
+
   watch(options.isOpen, (open) => {
     if (open) {
       checkoutError.value = ''

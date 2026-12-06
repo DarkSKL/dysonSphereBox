@@ -663,17 +663,25 @@ export async function uploadAccountAvatar(file: File): Promise<AccountUser> {
   }
 }
 
-// updateSelfInfo 部分更新当前用户资料，并在保存成功后统一刷新全局用户。
-// 说明：省略字段保持原值，显式空字符串清除头像和联系方式；返回最新用户，刷新失败时返回 null。
+// updateSelfInfo 保存后发布 Go 会话快照中的用户资料，供所有视图直接订阅。
+// 说明：省略字段保持原值，显式空字符串清除头像和联系方式；回执只应用于原会话。
 export async function updateSelfInfo(payload: {
   nickName?: string
   headerImg?: ''
   phone?: string
   email?: string
 }): Promise<AccountUser | null> {
+  const revision = sessionRevision
   await callAccount(() => SetSelfInfo(system.AccountSelfInfoRequest.createFrom(payload)))
+  if (revision !== sessionRevision) return null
+  if (currentUser.value) {
+    // Go 已将成功提交的字段写入会话镜像。同步到共享用户并拒绝更早启动的远端资料读取。
+    const confirmed = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))
+    applyAccountUser(system.AccountUser.createFrom({...currentUser.value, ...confirmed}))
+    return currentUser.value
+  }
   const result = await refreshAccountSession({force: true, reason: 'profile'})
-  return result.ok && currentUser.value ? currentUser.value : null
+  return result.ok && revision === sessionRevision ? currentUser.value : null
 }
 
 // updateSelfSetting 覆盖保存个人界面配置。

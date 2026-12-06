@@ -2,7 +2,8 @@ import {computed, nextTick, onActivated, onDeactivated, onMounted, onScopeDispos
 import {useRoute} from 'vue-router'
 
 import {accountSessionKey} from '../../pages/services/account'
-import {feedbackCall, FeedbackError, feedbackDeepLinkRevision} from '../../services/feedback'
+import {FeedbackError, feedbackDeepLinkRevision} from '../../services/feedback'
+import {commitFeedback} from '../../services/feedback-repository'
 import {reviewLabels, type Coordinates, type DisplayStar, type GalaxyPosition, type MyStar} from '../../types/feedback'
 import {HOME_CAMERA, includeStar, projectVisibleStars, usefulZoomLimit} from './galaxy-camera'
 import {useFeedbackDetail} from './useFeedbackDetail'
@@ -33,10 +34,10 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   const previewActive = computed(() => foreground.value && !map.error.value)
   const preview = useFeedbackPreview(previewActive, id => {
     if (recentlySaved.value?.starId === id) recentlySaved.value = null
-    if (privateStars.value.has(id)) personal.forgetMapStar(id)
+    if (privateStars.value.has(id)) void personal.loadMine(undefined, true)
     map.removeStar(id)
   })
-  const detail = useFeedbackDetail(foreground, onUnavailable, () => { void personal.loadMine(undefined, true) })
+  const detail = useFeedbackDetail(foreground, onUnavailable)
   const personal = useFeedbackPersonal(openDetail)
   const editor = useFeedbackEditor((mode, result, body) => {
     status.value = mode === 'publish' ? '已提交审核，可在「我的星星」查看进展。'
@@ -47,14 +48,13 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
         newComment: false, createdAt: new Date().toISOString(),
       }
       if (result.reviewState !== 'approved') map.removeStar(result.starId)
-    } else map.refreshNow()
+    }
     if (mode === 'publish' && result) {
       locate(result)
       showPanel('mine')
       void personal.loadMine(1)
     } else {
-      void detail.refresh(false, true)
-      void personal.loadMine(undefined, true)
+      map.refreshNow()
     }
   }, (reason, starId) => {
     if (reason === 'unavailable') detail.clearUnavailable(starId)
@@ -182,17 +182,15 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
     actionError.value = ''
     try {
       if (action === 'withdraw') {
-        await feedbackCall('Withdraw', {starId: star.starId})
+        await commitFeedback('Withdraw', {starId: star.starId})
         if (scope !== accountSessionKey.value) return
         detail.clearUnavailable(star.starId)
         status.value = '已撤回这颗星。'
       } else {
-        const result = await feedbackCall('Like', {
+        await commitFeedback('Like', {
           starId: star.starId, bodyVersion: star.original.bodyVersion, liked: !star.liked,
         })
         if (scope !== accountSessionKey.value) return
-        if (detail.detail.value?.starId === star.starId) detail.detail.value = {...detail.detail.value, ...result}
-        void detail.refresh(true, true)
         map.refreshNow()
       }
     } catch (failure) {
