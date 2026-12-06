@@ -17,7 +17,7 @@ import {algorithmFollow, algorithmFollowKey} from './useAlgorithmFeed'
 // 职责：预览库六动作契约；使用：页面把 BlueprintViewerPanel 暴露的方法注册进来；边界：只描述协调层需要的最小集合。
 export interface FactoryPreviewApi {
   beginPreview(): void
-  /** 只接受单候选单场景差量（页面转发层已按候选1 过滤、重写对象 ID 并剥离候选字段）；v4 多候选过滤不在本层。 */
+  /** 只接受单候选单场景差量（页面转发层已按获选候选过滤、重写对象 ID 并剥离候选字段）；v4 多候选过滤不在本层。 */
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
   commitPreview(blueprint: string): unknown
   discardPreview(): void
@@ -26,6 +26,12 @@ export interface FactoryPreviewApi {
 }
 
 type RecipeOverride = {building: number; increasePoints: number; productionMode: number}
+type GlobalSprayMode = 0 | 1 | 2
+export const sprayTiers = [
+  {label: '1 点', value: 1, icon: '增产剂 Mk.I'},
+  {label: '2 点', value: 2, icon: '增产剂 Mk.II'},
+  {label: '4 点', value: 4, icon: '增产剂 Mk.III'},
+] as const
 type WorkspaceTarget = {key: number; itemId: number | null; ratePerMinute: number | null}
 type ExportSnapshot = {code: string; name: string; revision: number; generated: build.Result | null}
 export type PreviewState = 'idle' | 'loading' | 'ready' | 'stale' | 'error' | 'empty'
@@ -46,7 +52,6 @@ export const useQuantWorkspace = () => {
   const itemRecipeChoices = reactive<Record<string, number>>({})
   const recipeOverrides = reactive<Record<number, RecipeOverride>>({})
   const mineralized = ref<string[]>([])
-  const miningSpeed = ref<number | null>(1)
   const fixedNum = ref<number | null>(2)
   const sprayItself = ref(false)
   const spaceCost = ref<number | null>(1)
@@ -59,7 +64,7 @@ export const useQuantWorkspace = () => {
   const denseLatitudeZone = ref('equator')
   // 蓝图名称：默认按目标自动生成（如「电磁矩阵 60 + 能量矩阵 60」）；用户手动修改后保持手动值，清空即恢复自动。
   const customName = ref('')
-  const layout = reactive({beltLv: 1, inserterLv: 1, maxLays: 3, maxMachineInALine: 15, blockWidthLimit: 50, mergeType: 2, needPower: true, enableFlowMonitor: false, useMixed: false, mix2: false, needCoaterNet: false})
+  const layout = reactive({beltLv: 1, inserterLv: 1, maxLays: 3, maxMachineInALine: 15, blockWidthLimit: 50, mergeType: 2, needPower: true, enableFlowMonitor: false, enableIntermediateBuffer: false, requestStationWarpers: false, useMixed: false, mix2: false, needCoaterNet: false})
   const surfaceLayout = reactive({mode: 'autoTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true})
   const plan = ref<quant.Result | null>(null)
   const generated = ref<build.Result | null>(null)
@@ -114,10 +119,10 @@ export const useQuantWorkspace = () => {
   // 自动球面布局固定使用默认量化精度与成本，不暴露平面优化参数；平面兼容模式仍可调节。
   const automaticSurface = computed(() => surfaceLayout.mode !== 'planar')
   const effectiveFixedNum = computed(() => automaticSurface.value ? 2 : fixedNum.value ?? 2)
-  const requestSettings = computed(() => ({miningSpeedMultiple: miningSpeed.value ?? 1, fixedNum: effectiveFixedNum.value, stackResearchLab: layout.maxLays || 3, proliferateItself: sprayItself.value, mineralizeList: Object.fromEntries(mineralized.value.map(value => [value, true]))}))
+  const requestSettings = computed(() => ({fixedNum: effectiveFixedNum.value, stackResearchLab: layout.maxLays || 3, proliferateItself: sprayItself.value, mineralizeList: Object.fromEntries(mineralized.value.map(value => [value, true]))}))
   const requestScheme = computed(() => ({itemRecipeChoices: {...itemRecipeChoices}, schemeForRecipe: (detail.value?.recipes ?? []).map((_recipe, index) => recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}), costWeight: automaticSurface.value ? {space: 1, power: 0} : {space: spaceCost.value ?? 1, power: powerCost.value ?? 0}}))
   // 混带与旧供剂网络开关不再由工作台控制；请求保留 DTO 字段但固定为 false。
-  const requestLayout = computed(() => buildFactoryLayoutRequest(layout, density.value === 'dense' || automaticSurface.value))
+  const requestLayout = computed(() => buildFactoryLayoutRequest(layout, density.value === 'dense' || automaticSurface.value, mode.value))
   const denseLatitudeOptions = computed(() => detail.value?.densityLatitudeOptions ?? [])
   const denseLatitudeOption = computed(() => denseLatitudeOptions.value.find(option => option.value === denseLatitudeZone.value))
   const denseLatitudeError = computed(() => {
@@ -127,8 +132,9 @@ export const useQuantWorkspace = () => {
     if (!denseLatitudeOptions.value.length) return '当前后端尚未提供建造位置选项。请重启应用或开发服务，再刷新页面。'
     return denseLatitudeOption.value ? '' : '当前建造位置不可用，请重新选择。'
   })
+  // 超密度以选择的位置为放置基准，允许后端比较跨相邻纬带的完整矩形；最终已验证范围由结果说明。
   const requestSurfaceLayout = computed(() => density.value === 'dense'
-    ? {mode: 'explicitTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: false, latitudeZone: denseLatitudeZone.value}
+    ? {mode: 'explicitTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true, latitudeZone: denseLatitudeZone.value}
     : {...surfaceLayout, mode: surfaceLayout.mode === 'explicitTropic' ? 'autoTropic' : surfaceLayout.mode})
   const querySignature = computed(() => JSON.stringify([datasetKey.value, targets.value.map(({itemId, ratePerMinute}) => ({itemId, ratePerMinute})), requestSettings.value, requestScheme.value]))
   const generationSignature = computed(() => JSON.stringify([querySignature.value, mode.value, density.value, detail.value?.densityProfileVersion, requestLayout.value, requestSurfaceLayout.value]))
@@ -228,8 +234,38 @@ export const useQuantWorkspace = () => {
       if (recipe.type === recipeType && building >= 0) recipeOverrides[index] = {...(recipeOverrides[index] ?? {productionMode: 0, increasePoints: 0}), building}
     })
   }
+  // 全局喷涂仅管理支持加速或额外产出的配方。能力位 1、2 分别对应这两种模式。
+  const sprayRecipes = computed(() => (detail.value?.recipes ?? [])
+    .map((recipe, index) => ({mask: recipe.proliferator, index}))
+    .filter(({mask}) => mask & 3))
+  const sprayAvailable = (mode: GlobalSprayMode): boolean => !loadingDataset.value && sprayRecipes.value.some(({mask}) => mode === 0 || (mask & mode) !== 0)
+  const applicableSprayMode = (mask: number, mode: GlobalSprayMode) => (mask & mode) !== 0 ? mode : 0
+  // 从逐配方设置反推高亮。后端将启用喷涂时的默认点数解释为 4；混合配置不对应全局档位。
+  const selectedSpray = computed(() => {
+    const sprayed = sprayRecipes.value.find(({index}) => recipeOverrides[index]?.productionMode)
+    const first = sprayed && recipeOverrides[sprayed.index]
+    const mode = first?.productionMode ?? 0
+    if (mode !== 0 && mode !== 1 && mode !== 2) return null
+    const points = mode ? first?.increasePoints || 4 : 0
+    const matches = sprayRecipes.value.every(({mask, index}) => {
+      const override = recipeOverrides[index]
+      const actual = override?.productionMode ?? 0
+      return actual === applicableSprayMode(mask, mode) && (!actual || (override.increasePoints || 4) === points)
+    })
+    return matches ? {mode, points} : null
+  })
+  const selectSpray = (mode: GlobalSprayMode, points: number): void => {
+    if (!sprayAvailable(mode)) return
+    for (const {mask, index} of sprayRecipes.value) {
+      const productionMode = applicableSprayMode(mask, mode)
+      const increasePoints = productionMode ? points : 0
+      const current = recipeOverrides[index]
+      if (current?.productionMode === productionMode && current.increasePoints === increasePoints) continue
+      recipeOverrides[index] = {building: current?.building ?? 0, productionMode, increasePoints}
+    }
+  }
   const sprayModes = (recipe: quant.Recipe | null): {label: string; value: number; icon: string}[] => [{label: '不喷涂', value: 0, icon: ''}, ...[{label: '加速', value: 1, icon: '增产剂 Mk.III'}, {label: '额外产出', value: 2, icon: '增产剂 Mk.III'}, {label: '透镜', value: 3, icon: '引力透镜'}, {label: '分馏', value: 4, icon: '分馏塔'}].filter(value => Boolean((recipe?.proliferator ?? 0) & (1 << (value.value - 1))))]
-  const pointOptions = computed(() => [{label: '默认', value: 0, icon: ''}, {label: '1 点', value: 1, icon: '增产剂 Mk.I'}, {label: '2 点', value: 2, icon: '增产剂 Mk.II'}, {label: '4 点', value: 4, icon: '增产剂 Mk.III'}])
+  const pointOptions = computed(() => [{label: '默认', value: 0, icon: ''}, ...sprayTiers])
 
   const loadDataset = async (): Promise<void> => {
     const version = ++datasetVersion
@@ -300,14 +336,14 @@ export const useQuantWorkspace = () => {
     const debugDeltas = generationDebugOptions.debugMode && generationDebugOptions.emitPreviewDeltas
     const followKey = algorithmFollowKey(mode.value, density.value)
     const followDeltas = algorithmFollow.active && !algorithmFollow.unsupported.has(followKey)
-    const wantDeltas = debugDeltas || followDeltas
+    const viewerReady = Boolean(previewApi?.isReady() && active.value && showPreview.value)
+    const wantDeltas = debugDeltas || followDeltas || (viewerReady && !algorithmFollow.unsupported.has(followKey))
     // 协议版本与差量发射同源：只要本次请求要推进蓝图过程预览（调试差量或算法可视化跟随），就必须请求 v4。
     // v3 的多候选共用同一预览通知器，差量是"每个候选依次全量替换"的合并流，蓝图无法只留一个候选。
-    const requestV4 = wantDeltas
     // 阶段事件每秒可达数十条：只保留最新文案，每帧写入一次响应式状态
     progressWriter.cancel()
     const onProgress = (progress: FactoryGenerationProgress): void => {
-        if (progress.taskId && progress.taskId !== generationTaskId.value) return
+      if (progress.taskId && progress.taskId !== generationTaskId.value) return
       if (disposed || generationObserver !== observer || signature !== generationSignature.value || plan.value?.planId !== source) return
       // 预览差量只负责画面更新，不能覆盖真实算法阶段或把候选开始误显示成整次任务状态。
       if (progress.kind && progress.kind !== 'phase' && progress.kind !== 'building-batch') return
@@ -317,12 +353,12 @@ export const useQuantWorkspace = () => {
         : progress.total > 0 ? `${progress.message} · ${progress.current}/${progress.total}` : progress.message
       if (text) progressWriter.push(text)
     }
-      const run = (emitPreviewDeltas: boolean): Promise<build.Result> => generateFactory(new build.Request({plan: sourcePlan, mode: mode.value, density: density.value, setting: requestLayout.value, surfaceLayout: requestSurfaceLayout.value, name: name.value, emitPreviewDeltas, previewProtocolVersion: requestV4 && emitPreviewDeltas ? 4 : 3, emitBlueprintProgress: requestV4 ? false : undefined}), onProgress, observer.signal, taskId => { generationTaskId.value = taskId })
+    const run = (emitPreviewDeltas: boolean): Promise<build.Result> => generateFactory(new build.Request({plan: sourcePlan, mode: mode.value, density: density.value, setting: requestLayout.value, surfaceLayout: requestSurfaceLayout.value, name: name.value, emitPreviewDeltas, previewProtocolVersion: emitPreviewDeltas ? 4 : 3, emitBlueprintProgress: emitPreviewDeltas ? false : undefined}), onProgress, observer.signal, taskId => { generationTaskId.value = taskId })
     // =============== 第一步：先开预览，再提交请求 ===============
     // 顺序不能颠倒——后端会在生成过程中陆续推 preview-delta，请求发出后开头的差量会在 beginPreview 前到达，漏掉会导致画面缺一块。
     // 生命周期与调试开关、协议版本解耦：viewer 就绪且本次请求会推进预览（v4 单候选过程）时，
     // 先 beginPreview 保存快照，成功时 commitPreview 原子替换，避免 code 变化触发全量重载闪白。
-    const usePreviewLifecycle = Boolean(previewApi && previewApi.isReady() && wantDeltas)
+    const usePreviewLifecycle = viewerReady && wantDeltas
     if (usePreviewLifecycle) {
       try { previewApi!.beginPreview() } catch { /* Viewer 未就绪或已释放：继续走旧链路 */ }
     }
@@ -343,7 +379,7 @@ export const useQuantWorkspace = () => {
         result = await run(false)
       }
       if (disposed || generationObserver !== observer) return
-      if (signature !== generationSignature.value || result.sourcePlanId !== source || plan.value?.planId !== source) { if (active.value && !autoRun.value) message.warning('参数已变化，本次结果未替换预览，请重新量化或生成'); return }
+      if (signature !== generationSignature.value || result.sourcePlanId !== source || plan.value?.planId !== source) { discardActivePreview(); if (active.value && !autoRun.value) message.warning('参数已变化，本次结果未替换预览，请重新量化或生成'); return }
       if (result.logisticsSummary && sourcePlan.flowGraph && result.logisticsSummary.flowGraphDigest !== sourcePlan.flowGraph.digest) throw new FactoryError('GEN_E_FLOW_MISMATCH', '生成物流摘要与量化物料图不一致，本次结果未替换预览。')
       if (result.densityReport?.requested !== density.value || result.densityReport?.profileVersion !== detail.value?.densityProfileVersion) throw new FactoryError('GEN_E_DENSITY_PROFILE', '生成规则或密度与当前工作区不一致，请刷新数据集后重新生成。')
       if (density.value === 'dense' && result.surfacePlan?.latitudeZone !== denseLatitudeZone.value) throw new FactoryError('GEN_E_DENSITY_REGION', '生成结果的建造地区与所选位置不一致，本次结果未替换预览。请重启应用或开发服务后重新生成。')
@@ -357,7 +393,7 @@ export const useQuantWorkspace = () => {
       selectedProductions.value = []
       // 先置为 loading；commitPreview 成功后 emit('ready') 会置为 ready，失败则靠 code 变化触发的全量重载 emit ready
       resetPreviewState(result.buildingCount)
-      if (usePreviewLifecycle && previewApi) {
+      if (usePreviewLifecycle && previewApi && showPreview.value) {
         // commitPreview 内部先建后换，不会闪白。commit 成功后预览层自动切换为正式场景，旧 temp 层被清掉。
         try { previewApi.commitPreview(result.blueprint) } catch { /* commit 失败不影响数据，只是画面回退到临时层 */ }
       }
@@ -391,6 +427,8 @@ export const useQuantWorkspace = () => {
     try {
       const value = await inspectFactoryBlueprint(text.trim().replace(/^\uFEFF/, ''), dataset)
       if (disposed || version !== importVersion || dataset !== datasetKey.value) return
+      generationTaskId.value = ''
+      discardActivePreview()
       inspection.value = value
       plan.value = null
       generated.value = null
@@ -582,7 +620,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof route.query.itemId === 'string') void loadLibraryItem(route.query.itemId) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-  return {generationTaskId, machineChoices, selectedMachine, selectMachine, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, autoRun, targetsReady, setTargetRate, removeTarget, addTargetItem, isExternal, toggleExternal, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, mineralized, miningSpeed, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+return {generationTaskId, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, autoRun, targetsReady, setTargetRate, removeTarget, addTargetItem, isExternal, toggleExternal, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

@@ -4,10 +4,12 @@ import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
-import {contract, environment} from '../../../wailsjs/go/models'
+import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {OnFileDrop, OnFileDropOff} from '../../../wailsjs/runtime/runtime'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
+import MarketResourceCard from '../../components/dysonSphere/environment/market-resource-card.vue'
+import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
 import type {ResourceCardTone} from '../../types/environment'
 import {useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
 import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmentDialogs'
@@ -21,9 +23,28 @@ definePage({ meta: { layout: 'main', title: '资源', keepAlive: true } })
 const router = useRouter()
 const message = useMessage()
 const env = useEnvironmentState()
-const installed = useInstalledModState()
+const installed = useInstalledModState(async () => { await Promise.all([env.loadMods(), env.loadOverview()]) })
 const dialogs = useEnvironmentDialogs()
-const contextMenu = useEnvironmentContextMenu(env, dialogs, installed)
+// =============== 外部 Profile 托管入口 ===============
+// 说明：Profile 面板读取盒子持久快照，显式同步才扫描 R2；工具栏直接下拉切换，摘要单列 R2 数量。
+const r2Panel = ref<{refresh: () => Promise<void>, syncProfiles: () => Promise<void>, selectProfile: (path: string) => Promise<void>, selectDirectory: () => Promise<void>} | null>(null)
+const r2Busy = ref(false)
+const r2Profiles = ref<r2modman.Profile[]>([])
+const r2ProfilePath = ref('')
+// 说明：未发现 Profile 且没有持久快照时不渲染 R2 控件；面板仍负责静默加载和显式同步发现。
+const hasR2Profiles = computed(() => r2Profiles.value.length > 0 || Boolean(r2ProfilePath.value))
+const r2Summary = ref({total: 0, enabled: 0, disabled: 0})
+const r2ProfileOptions = computed(() => [
+  ...r2Profiles.value.map((profile) => ({label: profile.name, value: profile.path})),
+  {label: '手动定位 Profile 目录…', value: '__manual_profile__'},
+])
+// 说明：下拉选择直接切换持久快照，手动定位仅弹系统目录选择器。
+const selectR2Profile = async (path: string): Promise<void> => {
+  if (path === '__manual_profile__') await r2Panel.value?.selectDirectory()
+  else await r2Panel.value?.selectProfile(path)
+}
+const openModSync = async (): Promise<void> => { await syncLocalMods() }
+const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync)
 
 const {
   activeTab,
@@ -50,6 +71,7 @@ const {
   enabledBlueprintCount,
 } = env
 const {installedPackages, isLoadingInstalledPackages, uninstallingPackageKeys, selectedInstalledPackage} = installed
+const {packageUpdates, updateTasks, isCheckingUpdates, hasActiveOperation} = installed
 const {textDialog, confirmDialog, quickImportDialog} = dialogs
 const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
 
@@ -79,7 +101,7 @@ const activeTabSummary = computed(() => {
   if (activeTab.value === 'mods') {
     const enabled = enabledModCount.value + installedPackages.value.length
     const total = mods.value.length + installedPackages.value.length
-    return `${enabled} 启用 · ${disabledModCount.value} 禁用 · ${total} 总计`
+    return `${enabled} 启用 · ${disabledModCount.value} 禁用 · ${total} 本机${r2Summary.value.total ? ` · R2 ${r2Summary.value.enabled}/${r2Summary.value.total} 启用` : ''}`
   }
   if (activeTab.value === 'blueprints') {
     const totalFolders = blueprintPage.value?.totalFolders ?? 0
@@ -200,15 +222,16 @@ const scheduleSearch = (loader: () => Promise<void>): void => {
 }
 
 // =============== 工具栏同步 ===============
-// 说明：搜索栏右侧的同步按钮；模组、蓝图先纳管游戏侧新增资源再校验状态，存档重新扫描真实目录。
-// 边界：同步进行中禁用按钮，避免重复提交；模组同步后额外刷新市场安装列表。
+// 说明：模组同步纳管游戏目录并更新 R2 持久快照；蓝图纳管真实目录，存档重新扫描。
+// 边界：Profile 与本机资源分别操作，不向游戏目录复制 R2 模组。
 const syncKindByTab = {mods: 'mod', blueprints: 'blueprint', saves: 'save'} as const
-const syncLabelByTab = {mods: '同步本机模组', blueprints: '同步本机蓝图', saves: '重新扫描存档'} as const
+const syncLabelByTab = {mods: '同步模组 / r2modman Profile', blueprints: '同步本机蓝图', saves: '重新扫描存档'} as const
+const isSyncingModSources = ref(false)
 
 const isSyncingActiveTab = computed(() => (
   activeTab.value === 'saves'
     ? isLoadingSaves.value
-    : isRunningInitialSync.value || isRefreshingManagedState.value
+    : isRunningInitialSync.value || isRefreshingManagedState.value || (activeTab.value === 'mods' && (r2Busy.value || isSyncingModSources.value || hasActiveOperation.value))
 ))
 const syncButtonLabel = computed(() => syncLabelByTab[activeTab.value])
 
@@ -217,10 +240,22 @@ const syncActiveTab = async (): Promise<void> => {
     return
   }
   const tab = activeTab.value
-  await env.syncEnvironmentResources(syncKindByTab[tab])
   if (tab === 'mods') {
-    await installed.loadInstalledPackages()
+    await openModSync()
+    return
   }
+  await env.syncEnvironmentResources(syncKindByTab[tab])
+}
+
+// 说明：同一同步入口并行更新本机资源与 R2 快照，不把 Profile 作为游戏目录复制目标。
+const syncLocalMods = async (): Promise<void> => {
+  if (isSyncingModSources.value || isRunningInitialSync.value || isRefreshingManagedState.value || r2Busy.value || hasActiveOperation.value) return
+  isSyncingModSources.value = true
+  try {
+    await Promise.all([env.syncEnvironmentResources('mod'), r2Panel.value?.syncProfiles()])
+    await installed.loadInstalledPackages(false)
+    await installed.checkUpdates(true)
+  } finally { isSyncingModSources.value = false }
 }
 
 watch(modSearch, () => activeTab.value === 'mods' && scheduleSearch(env.loadMods))
@@ -390,7 +425,7 @@ const uninstallSelectedPackage = (): void => {
 const refreshCurrentView = async (): Promise<void> => {
   await env.refreshActiveTab()
   if (activeTab.value === 'mods') {
-    await installed.loadInstalledPackages()
+    await Promise.all([installed.loadInstalledPackages(), r2Panel.value?.refresh()])
   }
   await refreshBepInExReady()
 }
@@ -493,6 +528,17 @@ watch(activeTab, (tab) => {
         </n-input>
 
         <div class="environment-toolbar-actions">
+          <n-select
+            v-if="hasR2Profiles"
+            size="small"
+            class="w-48 max-w-full"
+            :value="r2ProfilePath || null"
+            :options="r2ProfileOptions"
+            :disabled="isSyncingActiveTab"
+            placeholder="选择 Profile"
+            aria-label="切换 r2modman Profile"
+            @update:value="selectR2Profile"
+          />
           <button
             type="button"
             class="environment-sync-button"
@@ -536,8 +582,8 @@ watch(activeTab, (tab) => {
           <p v-if="modSearch.trim()">没有匹配的资源库模组。</p>
           <p v-else>
             资源库里还没有模组，可以拖入 zip 导入，或点击
-            <button type="button" :disabled="isRunningInitialSync" @click="env.runInitialSync('mod')">一键同步</button>
-            纳管游戏目录里已有的模组。
+            <button type="button" :disabled="isSyncingActiveTab" @click="openModSync">一键同步</button>
+            纳管游戏目录或直接管理 r2modman Profile。
           </p>
         </div>
         <div v-else class="environment-grid">
@@ -561,28 +607,59 @@ watch(activeTab, (tab) => {
         <h2 class="environment-section-title">
           <span>模组市场</span>
           <em>{{ installedPackages.length }}</em>
-          <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
+          <span class="ml-auto flex items-center gap-3">
+            <n-button
+              v-if="installedPackages.some((pack) => pack.source === 'thunderstore')"
+              text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation"
+              title="检查已安装模组的可用更新" @click="installed.checkUpdates(true, true)"
+            >
+              <template #icon><RefreshCw :size="12" :stroke-width="1.8" /></template>
+              检查更新
+            </n-button>
+            <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
+          </span>
         </h2>
         <div v-if="!isLoadingInstalledPackages && filteredInstalledPackages.length === 0" class="environment-empty is-compact">
           <Store :size="22" :stroke-width="1.7" />
           <p>{{ modSearch.trim() ? '没有匹配的市场模组。' : '还没有从模组市场安装的模组。' }}</p>
         </div>
         <div v-else class="environment-grid">
-          <ResourceCard
+          <!-- * 说明：升级徽标使用旧包到新版的检查结果，进度沿用安装器真实 targetKey 映射 -->
+          <MarketResourceCard
             v-for="pack in filteredInstalledPackages"
             :key="pack.packageKey"
-            :name="packTitle(pack)"
-            :meta="pack.version || '未知版本'"
-            status="已启用"
-            tone="enabled"
-            :operating="uninstallingPackageKeys[pack.packageKey] || false"
-            :title="pack.description || packTitle(pack)"
-            @click="installed.openInstalledPackage(pack.packageKey)"
+            :package-key="pack.packageKey"
+            :title="packTitle(pack)"
+            :version="pack.version || '未知版本'"
+            :description="pack.description || ''"
+            :update-version="packageUpdates[pack.packageKey]?.latestVersion || ''"
+            :update-disabled="hasActiveOperation"
+            :updating="Boolean(updateTasks[pack.packageKey]?.running || updateTasks[pack.packageKey]?.requesting)"
+            :uninstalling="uninstallingPackageKeys[pack.packageKey] || false"
+            :progress="updateTasks[pack.packageKey]?.percent || 0"
+            :progress-status="updateTasks[pack.packageKey]?.status || ''"
+            :download-speed="updateTasks[pack.packageKey]?.downloadSpeed || ''"
+            :failure-message="updateTasks[pack.packageKey]?.failureMessage || ''"
+            :conflicted="Boolean(updateTasks[pack.packageKey]?.conflict)"
+            @open="installed.openInstalledPackage"
+            @update="installed.updateInstalledPackage"
+            @cancel="installed.cancelPackageUpdate"
+            @repair="installed.repairPackageUpdate"
             @contextmenu="contextMenu.open($event, {kind: 'market', pack})"
-          >
-            <Store :size="24" :stroke-width="1.7" />
-          </ResourceCard>
+          />
         </div>
+
+        <!-- ~ r2modman Profile -->
+        <!-- * 说明：在模组市场下方展示盒子持久保存的所选 Profile；交互：卡片启停、详情与移除 -->
+        <!-- * 依赖：R2ModmanService 持久快照；边界：普通页面进入不扫描 R2 目录 -->
+        <R2ModmanPanel
+          ref="r2Panel"
+          :query="modSearch"
+          @summary="r2Summary = $event"
+          @busy="r2Busy = $event"
+          @profiles="r2Profiles = $event"
+          @profile-path="r2ProfilePath = $event"
+        />
       </div>
     </section>
 
@@ -931,6 +1008,7 @@ watch(activeTab, (tab) => {
           <n-button
             type="error"
             secondary
+            :disabled="hasActiveOperation"
             :loading="selectedInstalledPackage ? uninstallingPackageKeys[selectedInstalledPackage.packageKey] : false"
             @click="uninstallSelectedPackage"
           >

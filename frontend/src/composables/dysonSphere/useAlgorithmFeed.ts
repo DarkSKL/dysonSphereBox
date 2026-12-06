@@ -6,6 +6,7 @@ import {observeFactoryGenerationEvents} from '../../pages/services/dysonSphere/f
 import type {FactoryPreviewArea, FactoryPreviewOperation} from '../../types/factory-progress'
 import {isFactoryGenerationProgressEvent} from '../../utils/factory-preview-protocol'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
+import {SnapshotContents, sameSnapshotAreas} from '../../utils/algorithm-snapshot'
 import {ALGORITHM_REPLAY_CHUNK as CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay, type AlgorithmMirrorEntry} from '../../utils/algorithm-replay'
 import type {QuantWorkspace} from './useQuantWorkspace'
 
@@ -39,7 +40,11 @@ export interface AlgorithmPhase {
 
 export type AlgorithmFeedSource = 'idle' | 'live' | 'replay'
 
-const LIVE_STAGE_LABELS: Record<string, string> = {layout: '布局装配', assembly: '装配机器行', routing: '连接物料路线'}
+const LIVE_STAGE_LABELS: Record<string, string> = {
+  layout: '布局装配', assembly: '装配机器行', routing: '连接物料路线',
+  rules: '校验建筑与物流', power: '完善供电网络', records: '整理建筑归属',
+  surface: '适配行星网格', 'surface-retry': '调整纬带布局',
+}
 
 const liveAreas = (areas?: readonly FactoryPreviewArea[]): AlgoVizArea[] | undefined => areas?.length
   ? areas.map(area => ({index: area.index, parentIndex: area.parentIndex, anchorX: area.anchorLocalOffset.x, anchorY: area.anchorLocalOffset.y, width: area.size.x, height: area.size.y}))
@@ -61,10 +66,14 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
   let liveTask = ''
   let liveComplete = false
   let liveWinner = ''
+  let liveBest = ''
   let liveV4 = false
   let streamNotice = ''
   const candidateSequences = new Map<string, number>()
-  const snapshots = new Map<string, {revision: number; count: number; chunks: Map<number, readonly FactoryPreviewOperation[]>; areas?: readonly AlgoVizArea[]}>()
+  const snapshots = new Map<string, SnapshotContents>()
+  // 只有已提交的正式快照能复用；任何后续差量或清场都会撤销此资格。
+  let bestSnapshot: {candidateId: string; areas?: readonly AlgoVizArea[]} | null = null
+  const snapshotRevisions = new Map<string, number>()
   let phaseStage = ''
   let phaseTask = ''
   let lastSourceKey = ''
@@ -90,7 +99,15 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
     const transition = animate && mirror.size <= CHUNK
     mirror.clear()
     candidateObjects.clear()
+    bestSnapshot = null
+    liveBest = ''
     getViz()?.reset({animate: transition})
+  }
+  // 已结束候选的镜像不保留全体历史；当前最佳及正式快照可独立恢复完整场景。
+  const forgetCandidate = (id: string): void => {
+    if (bestSnapshot?.candidateId === id) bestSnapshot = null
+    for (const object of candidateObjects.get(id) ?? []) mirror.delete(object)
+    candidateObjects.delete(id)
   }
 
   // =============== 实时差量 ===============
@@ -122,7 +139,7 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
     if (event.stage === 'preview-stream-end' && event.taskId === liveTask && liveV4 && !liveComplete) {
       liveComplete = true
       getViz()?.failSearch()
-      notice.value = '本次计算未成功，继续演示候选退场过程'
+      notice.value = '本次计算未成功，已清理候选预览'
       return
     }
     if (event.stage === 'preview-stream-incomplete') {
@@ -146,6 +163,7 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
         notice.value = ''
         candidateSequences.clear()
         snapshots.clear()
+        snapshotRevisions.clear()
         decodeVersion++
         decoding.value = false
         source.value = 'live'
@@ -154,6 +172,12 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
       if (event.taskId !== liveTask) return
       const viz = getViz()
       if (!viz) return
+      if (event.kind === 'candidate-best-cleared') {
+        forgetCandidate(liveBest)
+        liveBest = ''
+        viz.setBestCandidate(null)
+        return
+      }
       const failStream = (message: string): void => {
         liveTask = ''
         liveV4 = false
@@ -175,20 +199,26 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
         viz.beginCandidate(event.candidateId, event.candidateOrdinal ?? 1)
       } else if (event.kind === 'candidate-finish' && event.candidateId && event.candidateStatus) {
         viz.finishCandidate(event.candidateId, event.candidateStatus)
-        if (event.candidateStatus !== 'valid') {
-          for (const id of candidateObjects.get(event.candidateId) ?? []) mirror.delete(id)
-          candidateObjects.delete(event.candidateId)
+        if (event.candidateStatus !== 'valid' || event.candidateId !== liveBest) {
+          forgetCandidate(event.candidateId)
           snapshots.delete(event.candidateId)
         }
+        if (event.candidateId === liveBest && event.candidateStatus !== 'valid') liveBest = ''
       } else if (event.kind === 'preview-snapshot' && event.candidateId && event.operations) {
         const revision = event.snapshotRevision ?? 0
+        if (revision <= (snapshotRevisions.get(event.candidateId) ?? 0)) { failStream('候选快照版本没有递增，等待正式结果回放'); return }
         const count = event.chunkCount ?? 0
-        const snapshot = snapshots.get(event.candidateId) ?? {revision, count, chunks: new Map<number, readonly FactoryPreviewOperation[]>(), areas: liveAreas(event.areas)}
+        const areas = liveAreas(event.areas)
+        const snapshot = snapshots.get(event.candidateId) ?? new SnapshotContents(revision, count, areas,
+          bestSnapshot?.candidateId === event.candidateId && sameSnapshotAreas(bestSnapshot.areas, areas))
         const index = event.chunkIndex ?? 0
-        if (snapshot.revision !== revision || snapshot.count !== count || snapshot.chunks.has(index)) { failStream('候选最终快照分块冲突，等待正式结果回放'); return }
-        snapshot.chunks.set(index, event.operations)
+        const operations = event.operations.map(op => liveOperation(`${event.taskId}:${event.candidateId}`, op))
+        if (snapshot.revision !== revision || snapshot.count !== count || !snapshot.add(index, operations, mirror)) { failStream('候选最终快照分块或对象身份冲突，等待正式结果回放'); return }
         snapshots.set(event.candidateId, snapshot)
       } else if (event.kind === 'preview-delta' && event.candidateId && event.operations) {
+        if (bestSnapshot?.candidateId === event.candidateId) bestSnapshot = null
+        const receiving = snapshots.get(event.candidateId)
+        if (receiving) receiving.unchanged = false
         const coordinates: AlgoVizCoordinates = event.coordinateSystem === 'blueprint-area-local-v1' ? 'area' : 'layout'
         const operations = event.operations.map(op => liveOperation(`${event.taskId}:${event.candidateId}`, op))
         const changes = new Map<string, boolean>()
@@ -197,32 +227,48 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
           if (operation.type === 'add' ? exists : !exists) { failStream('候选对象变化不连续，等待正式结果回放'); return }
           changes.set(operation.id, operation.type !== 'remove')
         }
-        commit(operations, {candidateId: event.candidateId, coordinates, areas: liveAreas(event.areas), stage: LIVE_STAGE_LABELS[event.stage] ?? event.stage, pace: 'cinematic'})
-      } else if (event.kind === 'preview-complete') {
+        commit(operations, {candidateId: event.candidateId, coordinates, areas: liveAreas(event.areas), stage: LIVE_STAGE_LABELS[event.stage] ?? event.stage, pace: 'follow'})
+      } else if (event.kind === 'preview-complete' || event.kind === 'candidate-best') {
         const candidateId = event.candidateId ?? ''
+        if (event.kind === 'preview-complete' && event.winnerCandidateId !== candidateId) { failStream('获选身份与最终快照不一致，等待正式结果回放'); return }
         const snapshot = snapshots.get(candidateId)
         if (!snapshot || snapshot.revision !== event.snapshotRevision || snapshot.chunks.size !== snapshot.count || snapshot.count !== event.chunkCount) {
           failStream('候选最终快照不完整，等待正式结果回放')
           return
         }
-        const records: FactoryPreviewOperation[] = []
-        for (let index = 0; index < snapshot.count; index++) records.push(...(snapshot.chunks.get(index) ?? []))
-        if (records.length !== event.buildingCount || new Set(records.map(operation => operation.objectId)).size !== records.length) {
+        if (snapshot.size !== event.buildingCount) {
           failStream('候选最终快照建筑数量不一致，等待正式结果回放')
           return
         }
-        const operations = records.map(operation => liveOperation(`${event.taskId}:${candidateId}`, operation))
-        mirror.clear()
-        candidateObjects.clear()
-        commit(operations, {candidateId, coordinates: 'area', areas: snapshot.areas, pace: 'cinematic', snapshot: true})
+        const unchanged = snapshot.unchanged && bestSnapshot?.candidateId === candidateId
+          && candidateObjects.get(candidateId)?.size === snapshot.size
+        viz.beginCandidate(candidateId, event.candidateOrdinal ?? 1)
+        if (unchanged) {
+          // 最佳与最终确认可以指向同一内容；保留已在播放的快照游标和动画，仍执行全部终态检查。
+          if (event.kind === 'preview-complete') for (const id of candidateObjects.keys()) if (id !== candidateId) forgetCandidate(id)
+        } else {
+          if (event.kind === 'preview-complete') { mirror.clear(); candidateObjects.clear() }
+          else { if (liveBest && liveBest !== candidateId) forgetCandidate(liveBest); forgetCandidate(candidateId) }
+          commit(snapshot.operations(), {candidateId, coordinates: 'area', areas: snapshot.areas, pace: 'follow', snapshot: true})
+        }
+        bestSnapshot = {candidateId, areas: snapshot.areas}
+        snapshotRevisions.set(candidateId, snapshot.revision)
+        snapshots.delete(candidateId)
+        liveBest = candidateId
+        viz.setBestCandidate(candidateId)
+        if (event.kind === 'candidate-best') return
         snapshots.clear()
         liveComplete = true
         liveWinner = event.winnerCandidateId ?? ''
         if (w.generated?.winnerCandidateId === liveWinner) viz.finalizeSearch(liveWinner)
       } else if (event.kind === 'search-failed') {
         liveComplete = true
+        liveBest = ''
+        mirror.clear()
+        candidateObjects.clear()
+        snapshots.clear()
         viz.failSearch()
-        notice.value = '本次搜索未找到可用方案，继续演示各候选的失败过程'
+        notice.value = '本次搜索未找到可用方案，已清理候选预览'
       }
       return
     }

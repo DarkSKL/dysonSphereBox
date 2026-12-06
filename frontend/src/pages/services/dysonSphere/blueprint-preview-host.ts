@@ -9,4 +9,3 @@ export const claimBlueprintPreview = (dispose: () => void): (() => void) => {
   releaseCurrent = dispose
   return () => { if (releaseCurrent === dispose) releaseCurrent = null }
 }
-

@@ -1796,4 +1796,3 @@ console.log(m.serializeBlueprint(d).length === s.length);
 | 跨进程数据   | 手工还原 `Date` / `Uint8Array` | `loadBlueprintJSON` / `exportBlueprintJSON`                 |
 | 低端机降级   | 重新出包关闭动画                   | `previewAnimation: 'off'`                                   |
 | 资产路径    | 写死 CDN / publicPath        | `configureAssetBaseUrl` + 自动探测                              |
-

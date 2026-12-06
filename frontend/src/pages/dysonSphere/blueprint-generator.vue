@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import {computed, reactive, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, reactive, ref, watch} from 'vue'
 import {Copy, Download, FileInput, FileJson, FolderOpen, Pause, Play, RotateCcw, Save, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
-import AlgorithmStage from '../../components/dysonSphere/factory/algorithm-stage.vue'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
 import FlowCanvas from '../../components/dysonSphere/factory/flow-canvas.vue'
 import InspectorPanel from '../../components/dysonSphere/factory/inspector-panel.vue'
-import EventTimeline from '../../components/dysonSphere/factory/event-timeline.vue'
 import {useQuantWorkspace, type FactoryPreviewApi, type PreviewState} from '../../composables/dysonSphere/useQuantWorkspace'
 import {useBlueprintPreviewFeed} from '../../composables/dysonSphere/useBlueprintPreviewFeed'
 import {useBlueprintPreviewTabs, type PreviewTab} from '../../composables/dysonSphere/useBlueprintPreviewTabs'
 import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
 import {buildFlowGraph} from '../services/dysonSphere/factory-graph'
+
+import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
+
+const loadAlgorithmStage = () => import('../../components/dysonSphere/factory/algorithm-stage.vue')
+const loadAnalysisStage = () => import('../../components/dysonSphere/factory/analysis/analysis-stage.vue')
+const EventTimeline = defineAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
 
 // 说明：BlueprintViewerPanel defineExpose 暴露的完整方法签名；页面只需要 resetCamera 和预览四动作，其余为类型完整性。
 interface ViewerPanelExpose {
@@ -46,6 +50,15 @@ const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void
   if (!value.blank) w.onPreviewReady(value)
 }
 const flowGraphReady = computed(() => previewerRendered.value || !w.showPreview || w.previewState === 'error' || Boolean(w.error))
+// =============== 预览标签页 ===============
+// 说明：标签状态与切换命令集中在 useBlueprintPreviewTabs；数据层收到候选数据时切到平面预览，播完后切回蓝图预览。
+// 切走时预览只隐藏不卸载，避免重建 WebGL 视图；平面预览与量化分析在首次切换时挂载，之后同样只隐藏。
+const {tab: previewTab, algorithmMounted, analysisMounted, previewTabs, selectTab} = useBlueprintPreviewTabs()
+const showTab = (key: PreviewTab): void => selectTab(key)
+
+// 预览转发层的可见判定：页面激活且预览未折叠即可；算法页显示期间仍要缓冲差量，不能按标签页门控。
+const previewVisible = (): boolean => w.active && w.showPreview
+
 // =============== 预览协调 ===============
 // 说明：把 Viewer 暴露的 beginPreview/applyPreviewDelta/commitPreview/discardPreview 注册给 workspace，
 // workspace 在生成时自动编排四步生命周期（begin → 提交生成 → 边收边 apply → commit / discard）。
@@ -57,7 +70,7 @@ watch(viewer, (panel) => {
       applyPreviewDelta: (event) => panel.applyPreviewDelta(event),
       commitPreview: (blueprint) => panel.commitPreview(blueprint),
       discardPreview: () => panel.discardPreview(),
-      isReady: () => panel.isReady(),
+      isReady: () => previewVisible() && panel.isReady(),
     }
     w.registerPreviewApi(api)
   } else {
@@ -65,7 +78,7 @@ watch(viewer, (panel) => {
   }
 }, {immediate: true})
 // 转发层：按协议版本把生成事件拆为单场景差量；v4 只跟踪一个候选并重写对象 ID。生命周期仍由工作区负责。
-const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value)
+const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewVisible)
 const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
 const previewStatus = computed(() => {
   if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
@@ -88,12 +101,6 @@ const selectedData = computed(() => {
   if (!selectedNode.value || !w.plan || w.replay) return null
   return buildFlowGraph(w.plan, w.itemName).nodes.find(node => node.id === selectedNode.value)?.data ?? null
 })
-
-// =============== 预览标签页 ===============
-// 说明：标签状态与切换命令集中在 useBlueprintPreviewTabs；数据层收到候选数据时切到平面预览器，播完后切回蓝图预览。
-// 切走时预览只隐藏不卸载，避免重建 WebGL 视图；平面预览器在首次切换时挂载，之后同样只隐藏。
-const {tab: previewTab, algorithmMounted, previewTabs, selectTab} = useBlueprintPreviewTabs()
-const showTab = (key: PreviewTab): void => selectTab(key)
 
 // =============== 上下分栏 ===============
 // 说明：拖动分隔条调整网格与预览高度，比例限制在 30%–80%；双击分隔条恢复默认。
@@ -155,7 +162,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
           <button v-for="tab in previewTabs" :id="`preview-tab-${tab.key}`" :key="tab.key" type="button" role="tab" class="preview-tab" :class="{'is-active': previewTab === tab.key}" :aria-selected="previewTab === tab.key" :aria-controls="`preview-panel-${tab.key}`" @click="showTab(tab.key)">{{ tab.label }}</button>
         </div>
         <span class="bar-divider" aria-hidden="true" />
-        <!-- 算法活动热力图：仅在「平面预览器」下显示，占满标签右侧到操作区之间的空间 -->
+        <!-- 算法活动热力图：仅在「平面预览」下显示，占满标签右侧到操作区之间的空间 -->
         <AlgorithmHeatmap v-if="previewTab === 'algorithm'" />
         <!-- 多目标归属只用于查看与聚焦，真实上下游路线由统一流图决定，不要求用户手工跨区分送。 -->
         <div v-if="previewTab === 'preview' && w.zones.length > 1 && !w.replay" class="preview-zones" role="group" aria-label="蓝图分区">
@@ -173,7 +180,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <div v-if="w.generating" class="preview-progress" role="progressbar" aria-label="蓝图生成进度" :aria-valuetext="w.generationProgress || '正在准备生成'" />
       </header>
       <div class="preview-body">
-        <div class="preview-stage">
+        <div id="preview-panel-preview" class="preview-stage" :class="{'is-hidden': previewTab !== 'preview'}" role="tabpanel" aria-labelledby="preview-tab-preview" :aria-hidden="previewTab !== 'preview'">
           <!-- * 加载顺序：预览器随页面激活即挂载并预加载 ESM（不再等 code），空态由下方覆盖层呈现 -->
           <BlueprintViewerPanel v-if="w.active && w.showPreview" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive :selected-buildings="w.previewStale ? [] : w.selectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
           <div v-if="!w.code || !w.showPreview" class="preview-empty">
@@ -185,8 +192,14 @@ const resizeByKey = (event: KeyboardEvent): void => {
           </div>
           <div v-if="w.previewStale && w.code" class="preview-overlay">{{ w.generationFailed ? '最近一次生成未成功，当前显示上次成功结果' : w.generating ? '正在生成，当前显示上次成功结果' : `参数已改变，${w.autoRun ? '正在刷新预览…' : '点击「生成」刷新预览'}` }}</div>
         </div>
-        <!-- 平面预览器：首次切换到该标签时才创建场景，之后保持挂载以保留舞台与播放进度 -->
-        <div v-if="algorithmMounted" v-show="previewTab === 'algorithm'" id="preview-panel-algorithm" class="preview-algorithm" role="tabpanel" aria-labelledby="preview-tab-algorithm"><AlgorithmStage :w="w" :active="previewTab === 'algorithm'" /></div>
+        <!-- 平面预览：首次切换到该标签时才创建场景，之后保持挂载以保留舞台与播放进度 -->
+        <div v-if="algorithmMounted" v-show="previewTab === 'algorithm'" id="preview-panel-algorithm" class="preview-algorithm" role="tabpanel" aria-labelledby="preview-tab-algorithm">
+          <LazyPanel label="平面预览" :load="loadAlgorithmStage" :w="w" :active="previewTab === 'algorithm'" />
+        </div>
+        <!-- 量化分析：首次切换时挂载，子标签切换四个基于全厂整体的图表页；之后保持挂载以保留子标签与口径选择 -->
+        <div v-if="analysisMounted" v-show="previewTab === 'analysis'" id="preview-panel-analysis" class="preview-analysis" role="tabpanel" aria-labelledby="preview-tab-analysis">
+          <LazyPanel label="量化分析" :load="loadAnalysisStage" :w="w" :active="previewTab === 'analysis'" />
+        </div>
       </div>
     </section>
 
@@ -247,7 +260,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
 .preview-tab.is-active::after { transform: scaleX(1); }
 // 隐藏而非卸载：保留预览尺寸与 WebGL 上下文，切回时无需重建。
 .preview-stage.is-hidden { visibility: hidden; pointer-events: none; }
-.preview-algorithm { position: absolute; inset: 0; }
+.preview-algorithm, .preview-analysis { position: absolute; inset: 0; }
 .preview-body { position: relative; display: flex; min-height: 0; flex: 1; }
 .preview-stage { position: relative; min-width: 0; flex: 1; }
 // 空态覆盖在已挂载的预览器之上：不遮挡空白蓝图渲染出的星球主体，仅给提示文字加底。

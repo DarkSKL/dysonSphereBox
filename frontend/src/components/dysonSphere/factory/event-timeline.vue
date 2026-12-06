@@ -16,9 +16,9 @@ const props = defineProps<{canGenerate: boolean; generating: boolean; feed: Blue
 const emit = defineEmits<{generate: []}>()
 // 调试：转发层阶段的中文标签；未跟踪候选时显示"—"。
 const phaseLabels: Record<BlueprintPreviewFeedState['phase'], string> = {
-  'idle': '等待首个差量', 'tracking': '跟踪单候选', 'wait-result': '等待正式结果',
-  buffering: '',
-  replaying: ''
+  'idle': '等待首个差量', 'wait-result': '等待正式结果',
+  buffering: '收集候选差量',
+  replaying: '回放获选方案'
 }
 const phaseText = computed(() => phaseLabels[props.feed.state.phase] ?? props.feed.state.phase)
 
@@ -105,12 +105,12 @@ const saveDetail = (): void => {
     <!-- 采集开关：控制下一次生成是否请求 preview-delta；默认关闭，避免大蓝图事件量与预览快照缺失导致的生成失败 -->
     <label v-if="!collapsed" class="timeline-option">
       <n-switch v-model:value="generationDebugOptions.emitPreviewDeltas" size="small" />
-      <span class="option-text"><span>采集预览差量</span><small>下次生成生效 · 请求 v4，蓝图只跟随候选1；无法提供完整快照时自动降级</small></span>
+      <span class="option-text"><span>采集预览差量</span><small>下次生成生效 · 请求 v4，立体预览回放获选方案；无法提供完整快照时自动降级</small></span>
     </label>
     <div v-if="!collapsed" class="timeline-test">
       <n-button size="small" secondary block :loading="generating" :disabled="!canGenerate || generating" @click="generateWithDeltas">重新生成并采集差量</n-button>
       <n-button size="tiny" quaternary block :type="previewOnly ? 'primary' : 'default'" @click="previewOnly = !previewOnly">{{ previewOnly ? '只看预览事件 · 显示全部事件' : '只看预览事件' }}</n-button>
-      <small>预览完成时自动保存整段差量 JSON，无需手动下载</small>
+      <small>点击事件可查看或保存该条 JSON</small>
       <small v-if="!canGenerate">请先完成量化计算</small>
       <small v-else-if="testActive && !deltaCount && entries.length && !generating">本次未收到 preview-delta，可切换查看全部事件定位阶段</small>
     </div>

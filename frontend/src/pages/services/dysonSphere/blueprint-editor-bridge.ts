@@ -5,6 +5,7 @@
 // 边界：纯 TS、不依赖 Vue；只通过端口读取宿主快照（容器、蓝图编码、主题）并回调事件，不持有 DOM 之外的 UI 状态。
 //       第三方库会改写 html[data-theme]，所有库调用必须经 isolate() 包裹，主题快照恢复不得外移。
 
+import editorUrl from '../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js?url'
 import {claimBlueprintPreview} from './blueprint-preview-host'
 import {enableBlueprintPreviewInteraction} from './blueprint-preview-interaction'
 import type {
@@ -14,17 +15,6 @@ import type {
 } from '../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js'
 
 type BlueprintEditorModule = typeof import('../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js')
-// =============== 模型资产映射 ===============
-// 说明：库产物里的 models/ 不随宿主构建复制，直接复用应用的 src/data/models 单份模型，
-//       用 ?url 让 Vite 接管 GLB 地址（开发原版、打包按所选档位压缩 + 内容哈希），再交给库的映射钩子。
-// 边界：键必须是库内部使用的相对路径（models/xxx.glb）；未命中的路径仍回退库的默认拼接。
-//       不得在库目录里另存一份模型副本：那会绕过 model-compression 插件，把原版模型整份打进发布包。
-const bundledModelUrls: Record<string, string> = {}
-for (const [filePath, url] of Object.entries(
-  import.meta.glob<string>('../../../data/models/*.glb', {query: '?url', import: 'default', eager: true}),
-)) {
-  bundledModelUrls[`models/${filePath.split('/').pop()}`] = url
-}
 
 // =============== 宿主端口 ===============
 
@@ -118,17 +108,16 @@ const CLEAR_TICK_MS = 200
 const clearBatches = (total: number): number => total > 6000 ? 1 : total > 1200 ? 2 : Math.min(4, Math.max(1, Math.ceil(total / 300)))
 
 // =============== 预览器模块加载 ===============
-// 说明：按需导入本地 ESM 产物；库以 import.meta.url 定位同目录的 models/、img/，开发期无需额外配置。
-//       导入完成后立即注册模型地址映射，保证首次创建实例前钩子已就位。
+// 说明：按需导入本地 ESM 产物；库从 configureAssetBaseUrl 指定的根目录读取 models/、img/、basis/。
+//       模型由 model-compression 插件在构建时输出到 blueprint/models，开发期中间件转发到 src/data/models。
 // 边界：缓存导入 Promise 避免重复求值；失败时清空缓存，让下一次加载可以重试。
 let blueprintEditorModule: Promise<BlueprintEditorModule> | null = null
 
 const ensureBlueprintEditor = (): Promise<BlueprintEditorModule> => {
   if (!blueprintEditorModule) {
-    blueprintEditorModule = import('../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js')
-      .then((module) => {
-        // 未命中即返回 null → 回退库的默认拼接
-        module.configureAssetUrlMapper(path => bundledModelUrls[path] ?? null)
+    blueprintEditorModule = (import(/* @vite-ignore */ editorUrl) as Promise<BlueprintEditorModule>)
+      .then(module => {
+        module.configureAssetBaseUrl(import.meta.env.BASE_URL + 'blueprint/')
         return module
       })
       .catch((error: unknown) => {
@@ -181,7 +170,6 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private buildingCount = 0
 
   private resizeObserver: ResizeObserver | null = null
-  private pendingLoadFrame = 0
   private pendingResizeFrame = 0
   private resizeSettleTimer = 0
   private lastSize = {width: 0, height: 0}
@@ -192,12 +180,12 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   // =============== 增量预览快照 ===============
   // 说明：库的 beginPreview 不会清空正式场景（保留上一次成功结果）。为避免旧蓝图与预览层叠加，
-  //       这里在 beginPreview 前保存旧蓝图编码与建筑数，用空白蓝图清场；commitPreview 后丢弃快照，
+  //       这里在 beginPreview 前保存旧蓝图编码与建筑数并分批清场；commitPreview 后丢弃快照，
   //       discardPreview 时用快照恢复旧蓝图。
   // 边界：只在 viewer 实例就绪时操作；快照随 commit/discard 清除，释放实例时统一清空。
   private previewSnapshot: {code: string; buildingCount: number} | null = null
   // commitPreview 成功后正式场景已替换为新蓝图，code 变化触发的全量重载应跳过，避免闪白与多余加载遮罩
-  private skipNextCodeReload = false
+  private committedCode: string | null = null
 
   // =============== 量差动画提交闸门 ===============
   // 说明：从本轮开始重放差量起，到转发层在动画收尾时调用 finishPreviewReplay 为止，到达的 commitPreview（完整蓝图）先缓存；
@@ -257,20 +245,15 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   // =============== 输入同步 ===============
 
-  /** code / revision 变化入口：空编码清场；跳过标记与量差动画期间不重载 */
+  /** code / revision 变化入口：跳过已提交 / 待提交编码与量差重放期间的全量重载 */
   load(): void {
     const {code} = this.host.inputs.blueprint()
-    if (!code) {
-      this.teardown()
-      this.setBuildingCount(0)
-      return
-    }
-    // commitPreview 成功后正式场景已替换为新蓝图，跳过此次全量重载，避免闪白与加载遮罩；
-    // 量差待重放 / 正在重放期间同理：完整蓝图已缓存，等 finishPreviewReplay 在动画收尾时替换场景。
-    if (this.skipNextCodeReload || this.replayingDeltas || this.replayPending) {
-      this.skipNextCodeReload = false
-      return
-    }
+    // commitPreview 成功或等待动画收尾的编码：正式场景已经是（或将要成为）它，跳过全量重载避免闪白；
+    // 导入其他蓝图时即时接管。
+    if (code === this.committedCode || code === this.pendingCommitBlueprint) return
+    if (this.replayPending || this.replayingDeltas) return
+    this.committedCode = null
+    if (this.previewSnapshot) this.discardPreview()
     void this.loadCurrentBlueprint()
   }
 
@@ -329,6 +312,8 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   //       beginPreview 前保存并清空旧正式场景；commitPreview 后丢弃快照；discardPreview 恢复旧场景。
   beginPreview(): void {
     if (!this.viewer) return
+    this.finishPreviewReplay()
+    this.committedCode = null
     // 新一轮量差动画：清空上一轮缓存的待提交蓝图、动画标记与闸门
     this.replayingDeltas = false
     this.replayPending = false
@@ -369,7 +354,6 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     // 差量已就绪待重放、或动画正在播放：只缓存完整蓝图，等 finishPreviewReplay 在动画播完后提交，避免整份蓝图提前覆盖动画
     if (this.replayingDeltas || this.replayPending) {
       this.pendingCommitBlueprint = blueprint
-      this.skipNextCodeReload = true
       return {ok: true}
     }
     return this.commitBlueprint(blueprint)
@@ -381,9 +365,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.replayPending = false
     const blueprint = this.pendingCommitBlueprint
     this.pendingCommitBlueprint = null
-    if (blueprint !== null) this.commitBlueprint(blueprint)
-    // 动画期间的 code 变化已在 load 中跳过，这里清掉跳过标记，保证后续导入等加载照常执行
-    this.skipNextCodeReload = false
+    if (blueprint !== null && !this.commitBlueprint(blueprint)?.ok) this.load()
   }
 
   /**
@@ -415,7 +397,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       this.isolate(() => this.viewer!.loadBlueprint(restoreCode))
       this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? snapshot.buildingCount)
       this.selectBuildings(this.host.inputs.selectedBuildings())
-      this.host.events.onReady({buildingCount: this.buildingCount})
+      this.host.events.onReady({buildingCount: this.buildingCount, blank: !snapshot.code})
     }
   }
 
@@ -581,11 +563,11 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     const outcome = this.isolate(() => this.viewer?.commitPreview(blueprint))
     const ok = outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === true
     if (!ok) {
-      // commit 失败：不设跳过标记，code 变化会触发全量重载作为兜底
+      // commit 失败：不设已提交标记，code 变化会触发全量重载作为兜底
       return outcome
     }
     // commitPreview 内部先建后换，正式场景已替换为新蓝图；跳过 code 变化触发的全量重载
-    this.skipNextCodeReload = true
+    this.committedCode = blueprint
     this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? 0)
     this.previewSnapshot = null
     const maxBuildings = this.host.inputs.maxBuildings()
@@ -611,8 +593,6 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private teardown(): void {
     this.loadVersion++
     this.stopClear()
-    if (this.pendingLoadFrame) window.cancelAnimationFrame(this.pendingLoadFrame)
-    this.pendingLoadFrame = 0
     if (this.pendingResizeFrame) window.cancelAnimationFrame(this.pendingResizeFrame)
     this.pendingResizeFrame = 0
     window.clearTimeout(this.resizeSettleTimer)
@@ -623,7 +603,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.releaseHost?.()
     this.releaseHost = null
     this.previewSnapshot = null
-    this.skipNextCodeReload = false
+    this.committedCode = null
     this.replayingDeltas = false
     this.replayPending = false
     this.pendingCommitBlueprint = null
@@ -643,6 +623,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.lastSize = next
     this.isolate(() => {
       this.viewer?.setSize(next.width, next.height)
+      // 立即重绘一帧，避免尺寸变化后残留旧画布内容
       this.viewer?.toDataURL?.()
     })
   }
@@ -685,9 +666,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       const currentContainer = this.host.inputs.container()
       if (!currentContainer) return
       phase = 'render'
-      // 清理旧实例
-      this.releaseViewer()
-      // 创建新实例
+      // 创建新实例（已存在则复用，loadBlueprint 会整份替换场景）
       if (!this.viewer) {
         // 登记释放函数，保持全站唯一预览实例
         this.releaseHost = claimBlueprintPreview(this.disposeRef)
@@ -706,12 +685,12 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
         const canvas = this.viewer.getCanvas?.()
         if (canvas) this.releaseInteraction = enableBlueprintPreviewInteraction(this.viewer, canvas)
       }
-      // this.setRenderSettings(false, 1024)
       // 加载蓝图模型：无编码时用空白蓝图先渲染星球主体，保证预览器先于流程图出画面
       if (blank) {
         if (!this.loadBlankBlueprint()) return
       } else {
-        this.isolate(() => this.viewer?.loadBlueprint(code))
+        const outcome = this.isolate(() => this.viewer!.loadBlueprint(code))
+        if (!outcome.ok) throw new Error(outcome.error.message)
       }
       this.setBuildingCount(this.viewer.getBlueprintData()?.buildings.length ?? 0)
       // 强制重置尺寸并同步画布尺寸
@@ -720,7 +699,6 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       this.resetCamera()
       // 回填选中态与渲染参数
       this.selectBuildings(this.host.inputs.selectedBuildings())
-      // this.setRenderSettings(true, 1024)
       // 提示建筑数量
       const maxBuildings = this.host.inputs.maxBuildings()
       if (this.buildingCount > maxBuildings) {

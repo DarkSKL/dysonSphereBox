@@ -805,6 +805,7 @@ export namespace build {
 		}
 	}
 	export class GenerationPerformance {
+	    candidateDeduplication?: candidates.Report;
 	    candidateDetails: PerformanceCandidate[];
 	    scope: string;
 	    outcome: string;
@@ -822,6 +823,7 @@ export namespace build {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidateDeduplication = this.convertValues(source["candidateDeduplication"], candidates.Report);
 	        this.candidateDetails = this.convertValues(source["candidateDetails"], PerformanceCandidate);
 	        this.scope = source["scope"];
 	        this.outcome = source["outcome"];
@@ -1174,6 +1176,8 @@ export namespace build {
 	    maxLays: number;
 	    needPower?: boolean;
 	    enableFlowMonitor: boolean;
+	    requestStationWarpers?: boolean;
+	    enableIntermediateBuffer: boolean;
 	    beltSpeed: number;
 	    smelterMaxCount: number;
 	    workbenchMaxCount: number;
@@ -1206,6 +1210,8 @@ export namespace build {
 	        this.maxLays = source["maxLays"];
 	        this.needPower = source["needPower"];
 	        this.enableFlowMonitor = source["enableFlowMonitor"];
+	        this.requestStationWarpers = source["requestStationWarpers"];
+	        this.enableIntermediateBuffer = source["enableIntermediateBuffer"];
 	        this.beltSpeed = source["beltSpeed"];
 	        this.smelterMaxCount = source["smelterMaxCount"];
 	        this.workbenchMaxCount = source["workbenchMaxCount"];
@@ -1462,6 +1468,8 @@ export namespace build {
 	    }
 	}
 	export class Result {
+	    candidateDeduplication?: candidates.Report;
+	    statistics?: statistics.Report;
 	    winnerCandidateId?: string;
 	    densityReport?: DensityReport;
 	    blueprintRef?: string;
@@ -1485,6 +1493,8 @@ export namespace build {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidateDeduplication = this.convertValues(source["candidateDeduplication"], candidates.Report);
+	        this.statistics = this.convertValues(source["statistics"], statistics.Report);
 	        this.winnerCandidateId = source["winnerCandidateId"];
 	        this.densityReport = this.convertValues(source["densityReport"], DensityReport);
 	        this.blueprintRef = source["blueprintRef"];
@@ -1529,6 +1539,89 @@ export namespace build {
 	
 	
 	
+
+}
+
+export namespace candidates {
+	
+	export class Counts {
+	    requested: number;
+	    executed: number;
+	    reused: number;
+	    uncached: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Counts(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requested = source["requested"];
+	        this.executed = source["executed"];
+	        this.reused = source["reused"];
+	        this.uncached = source["uncached"];
+	    }
+	}
+	export class Stage {
+	    scope: string;
+	    proposed: number;
+	    unique: number;
+	    skipped: number;
+	    inactiveModifiers: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Stage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.scope = source["scope"];
+	        this.proposed = source["proposed"];
+	        this.unique = source["unique"];
+	        this.skipped = source["skipped"];
+	        this.inactiveModifiers = source["inactiveModifiers"];
+	    }
+	}
+	export class Report {
+	    stages: Stage[];
+	    proposed: number;
+	    unique: number;
+	    skipped: number;
+	    inactiveModifiers: number;
+	    finalRules: Counts;
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.stages = this.convertValues(source["stages"], Stage);
+	        this.proposed = source["proposed"];
+	        this.unique = source["unique"];
+	        this.skipped = source["skipped"];
+	        this.inactiveModifiers = source["inactiveModifiers"];
+	        this.finalRules = this.convertValues(source["finalRules"], Counts);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -5207,6 +5300,30 @@ export namespace progressjournal {
 
 export namespace quant {
 	
+	export class ByproductBalance {
+	    itemId: number;
+	    name: string;
+	    producedPerMinute: number;
+	    consumedPerMinute: number;
+	    importedPerMinute: number;
+	    targetPerMinute: number;
+	    surplusPerMinute: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ByproductBalance(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.producedPerMinute = source["producedPerMinute"];
+	        this.consumedPerMinute = source["consumedPerMinute"];
+	        this.importedPerMinute = source["importedPerMinute"];
+	        this.targetPerMinute = source["targetPerMinute"];
+	        this.surplusPerMinute = source["surplusPerMinute"];
+	    }
+	}
 	export class ItemCost {
 	    cost: number;
 	    enabled: boolean;
@@ -5781,6 +5898,7 @@ export namespace quant {
 		}
 	}
 	export class Result {
+	    statistics?: statistics.Report;
 	    targets: Target[];
 	    dataset: string;
 	    dataVersion: string;
@@ -5791,6 +5909,7 @@ export namespace quant {
 	    externalInputItemIds: number[];
 	    flowGraph?: FlowGraph;
 	    leftovers: ItemRate[];
+	    byproducts: ByproductBalance[];
 	    powerMw: number;
 	    machineCount: number;
 	    lpCost: number;
@@ -5804,6 +5923,7 @@ export namespace quant {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.statistics = this.convertValues(source["statistics"], statistics.Report);
 	        this.targets = this.convertValues(source["targets"], Target);
 	        this.dataset = source["dataset"];
 	        this.dataVersion = source["dataVersion"];
@@ -5814,6 +5934,7 @@ export namespace quant {
 	        this.externalInputItemIds = source["externalInputItemIds"];
 	        this.flowGraph = this.convertValues(source["flowGraph"], FlowGraph);
 	        this.leftovers = this.convertValues(source["leftovers"], ItemRate);
+	        this.byproducts = this.convertValues(source["byproducts"], ByproductBalance);
 	        this.powerMw = source["powerMw"];
 	        this.machineCount = source["machineCount"];
 	        this.lpCost = source["lpCost"];
@@ -5845,6 +5966,101 @@ export namespace quant {
 
 }
 
+export namespace r2modman {
+	
+	export class Mod {
+	    name: string;
+	    displayName: string;
+	    author: string;
+	    version: string;
+	    description: string;
+	    websiteUrl: string;
+	    dependencies: string[];
+	    enabled: boolean;
+	    canManage: boolean;
+	    canDisable: boolean;
+	    disableWith: string[];
+	    disableReason: string;
+	    canRemove: boolean;
+	    removeReason: string;
+	    warning: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Mod(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.displayName = source["displayName"];
+	        this.author = source["author"];
+	        this.version = source["version"];
+	        this.description = source["description"];
+	        this.websiteUrl = source["websiteUrl"];
+	        this.dependencies = source["dependencies"];
+	        this.enabled = source["enabled"];
+	        this.canManage = source["canManage"];
+	        this.canDisable = source["canDisable"];
+	        this.disableWith = source["disableWith"];
+	        this.disableReason = source["disableReason"];
+	        this.canRemove = source["canRemove"];
+	        this.removeReason = source["removeReason"];
+	        this.warning = source["warning"];
+	    }
+	}
+	export class Profile {
+	    name: string;
+	    path: string;
+	    modCount: number;
+	    enabledCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Profile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.modCount = source["modCount"];
+	        this.enabledCount = source["enabledCount"];
+	    }
+	}
+	export class ProfileState {
+	    profile?: Profile;
+	    mods: Mod[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ProfileState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profile = this.convertValues(source["profile"], Profile);
+	        this.mods = this.convertValues(source["mods"], Mod);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace server {
 	
 	export class ProbeResult {
@@ -5863,6 +6079,372 @@ export namespace server {
 	        this.message = source["message"];
 	    }
 	}
+
+}
+
+export namespace statistics {
+	
+	export class Thermal {
+	    inputPotentialMw: number;
+	    outputPotentialMw: number;
+	    ratedGenerationMw: number;
+	    ratedFuelUseMw: number;
+	    dissipationMw?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Thermal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.inputPotentialMw = source["inputPotentialMw"];
+	        this.outputPotentialMw = source["outputPotentialMw"];
+	        this.ratedGenerationMw = source["ratedGenerationMw"];
+	        this.ratedFuelUseMw = source["ratedFuelUseMw"];
+	        this.dissipationMw = source["dissipationMw"];
+	    }
+	}
+	export class Power {
+	    idleMw: number;
+	    baseWorkMw: number;
+	    configuredWorkMw: number;
+	    knownExpectedMw: number;
+	    expectedMw?: number;
+	    unknownCount: number;
+	    missingCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Power(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.idleMw = source["idleMw"];
+	        this.baseWorkMw = source["baseWorkMw"];
+	        this.configuredWorkMw = source["configuredWorkMw"];
+	        this.knownExpectedMw = source["knownExpectedMw"];
+	        this.expectedMw = source["expectedMw"];
+	        this.unknownCount = source["unknownCount"];
+	        this.missingCount = source["missingCount"];
+	    }
+	}
+	export class Rate {
+	    itemId: number;
+	    name: string;
+	    ratePerMinute: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Rate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.ratePerMinute = source["ratePerMinute"];
+	    }
+	}
+	export class BuildingGroup {
+	    itemId: number;
+	    name: string;
+	    category: string;
+	    count: number;
+	    inputs: Rate[];
+	    outputs: Rate[];
+	    configuredInputs: Rate[];
+	    configuredOutputs: Rate[];
+	    power: Power;
+	    thermal: Thermal;
+	    utilization?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BuildingGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.count = source["count"];
+	        this.inputs = this.convertValues(source["inputs"], Rate);
+	        this.outputs = this.convertValues(source["outputs"], Rate);
+	        this.configuredInputs = this.convertValues(source["configuredInputs"], Rate);
+	        this.configuredOutputs = this.convertValues(source["configuredOutputs"], Rate);
+	        this.power = this.convertValues(source["power"], Power);
+	        this.thermal = this.convertValues(source["thermal"], Thermal);
+	        this.utilization = source["utilization"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class HeatmapEntry {
+	    buildingIndex: number;
+	    itemId: number;
+	    productionIndex: number;
+	    areaIndex: number;
+	    x: number;
+	    y: number;
+	    z: number;
+	    utilization?: number;
+	    expectedMw?: number;
+	    configuredWorkMw: number;
+	    thermal: Thermal;
+	
+	    static createFrom(source: any = {}) {
+	        return new HeatmapEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.buildingIndex = source["buildingIndex"];
+	        this.itemId = source["itemId"];
+	        this.productionIndex = source["productionIndex"];
+	        this.areaIndex = source["areaIndex"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.z = source["z"];
+	        this.utilization = source["utilization"];
+	        this.expectedMw = source["expectedMw"];
+	        this.configuredWorkMw = source["configuredWorkMw"];
+	        this.thermal = this.convertValues(source["thermal"], Thermal);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Line {
+	    productionIndex: number;
+	    recipeId: number;
+	    machineId: number;
+	    machineName: string;
+	    count: number;
+	    exactCount: number;
+	    utilization: number;
+	    proliferatorMode: number;
+	    points: number;
+	    powerMultiplier: number;
+	    inputs: Rate[];
+	    outputs: Rate[];
+	    netInputs: Rate[];
+	    netOutputs: Rate[];
+	    configuredInputs: Rate[];
+	    configuredOutputs: Rate[];
+	    jointProducts: number[];
+	    power: Power;
+	    thermal: Thermal;
+	
+	    static createFrom(source: any = {}) {
+	        return new Line(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.productionIndex = source["productionIndex"];
+	        this.recipeId = source["recipeId"];
+	        this.machineId = source["machineId"];
+	        this.machineName = source["machineName"];
+	        this.count = source["count"];
+	        this.exactCount = source["exactCount"];
+	        this.utilization = source["utilization"];
+	        this.proliferatorMode = source["proliferatorMode"];
+	        this.points = source["points"];
+	        this.powerMultiplier = source["powerMultiplier"];
+	        this.inputs = this.convertValues(source["inputs"], Rate);
+	        this.outputs = this.convertValues(source["outputs"], Rate);
+	        this.netInputs = this.convertValues(source["netInputs"], Rate);
+	        this.netOutputs = this.convertValues(source["netOutputs"], Rate);
+	        this.configuredInputs = this.convertValues(source["configuredInputs"], Rate);
+	        this.configuredOutputs = this.convertValues(source["configuredOutputs"], Rate);
+	        this.jointProducts = source["jointProducts"];
+	        this.power = this.convertValues(source["power"], Power);
+	        this.thermal = this.convertValues(source["thermal"], Thermal);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Material {
+	    itemId: number;
+	    name: string;
+	    importedPerMinute: number;
+	    producedPerMinute: number;
+	    consumedPerMinute: number;
+	    targetPerMinute: number;
+	    surplusPerMinute: number;
+	    grossInputPerMinute: number;
+	    grossOutputPerMinute: number;
+	    localRecyclePerMinute: number;
+	    balanceResidualPerMinute: number;
+	    jointProduct: boolean;
+	    hasSurplus: boolean;
+	    heatValueMj?: number;
+	    importPotentialMw: number;
+	    exportPotentialMw: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Material(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.name = source["name"];
+	        this.importedPerMinute = source["importedPerMinute"];
+	        this.producedPerMinute = source["producedPerMinute"];
+	        this.consumedPerMinute = source["consumedPerMinute"];
+	        this.targetPerMinute = source["targetPerMinute"];
+	        this.surplusPerMinute = source["surplusPerMinute"];
+	        this.grossInputPerMinute = source["grossInputPerMinute"];
+	        this.grossOutputPerMinute = source["grossOutputPerMinute"];
+	        this.localRecyclePerMinute = source["localRecyclePerMinute"];
+	        this.balanceResidualPerMinute = source["balanceResidualPerMinute"];
+	        this.jointProduct = source["jointProduct"];
+	        this.hasSurplus = source["hasSurplus"];
+	        this.heatValueMj = source["heatValueMj"];
+	        this.importPotentialMw = source["importPotentialMw"];
+	        this.exportPotentialMw = source["exportPotentialMw"];
+	    }
+	}
+	
+	
+	export class Space {
+	    buildingFootprintAreaGrid2: number;
+	    envelopeAreaGrid2: number;
+	    occupiedAreaGrid2: number;
+	    utilization: number;
+	    beltCount: number;
+	    totalBeltLengthMeters: number;
+	    areaCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Space(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.buildingFootprintAreaGrid2 = source["buildingFootprintAreaGrid2"];
+	        this.envelopeAreaGrid2 = source["envelopeAreaGrid2"];
+	        this.occupiedAreaGrid2 = source["occupiedAreaGrid2"];
+	        this.utilization = source["utilization"];
+	        this.beltCount = source["beltCount"];
+	        this.totalBeltLengthMeters = source["totalBeltLengthMeters"];
+	        this.areaCount = source["areaCount"];
+	    }
+	}
+	export class Report {
+	    schemaVersion: string;
+	    scope: string;
+	    planId: string;
+	    dataVersion: string;
+	    gameVersion: string;
+	    factsVersion: string;
+	    buildingCount: number;
+	    productionMachineCount: number;
+	    productionLineCount: number;
+	    buildings: BuildingGroup[];
+	    lines: Line[];
+	    materials: Material[];
+	    power: Power;
+	    thermal: Thermal;
+	    hasSurplus: boolean;
+	    surplusItemCount: number;
+	    space?: Space;
+	    heatmap: HeatmapEntry[];
+	    notes: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.schemaVersion = source["schemaVersion"];
+	        this.scope = source["scope"];
+	        this.planId = source["planId"];
+	        this.dataVersion = source["dataVersion"];
+	        this.gameVersion = source["gameVersion"];
+	        this.factsVersion = source["factsVersion"];
+	        this.buildingCount = source["buildingCount"];
+	        this.productionMachineCount = source["productionMachineCount"];
+	        this.productionLineCount = source["productionLineCount"];
+	        this.buildings = this.convertValues(source["buildings"], BuildingGroup);
+	        this.lines = this.convertValues(source["lines"], Line);
+	        this.materials = this.convertValues(source["materials"], Material);
+	        this.power = this.convertValues(source["power"], Power);
+	        this.thermal = this.convertValues(source["thermal"], Thermal);
+	        this.hasSurplus = source["hasSurplus"];
+	        this.surplusItemCount = source["surplusItemCount"];
+	        this.space = this.convertValues(source["space"], Space);
+	        this.heatmap = this.convertValues(source["heatmap"], HeatmapEntry);
+	        this.notes = source["notes"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 
 }
 
@@ -6383,6 +6965,391 @@ export namespace updater {
 	        this.targetVersion = source["targetVersion"];
 	        this.message = source["message"];
 	        this.check = this.convertValues(source["check"], CheckResult);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace updates {
+	
+	export class PackageUpdate {
+	    packageKey: string;
+	    currentVersion: string;
+	    latestVersion: string;
+	    latestPackage: modDependence.RemoteModPackageDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new PackageUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.packageKey = source["packageKey"];
+	        this.currentVersion = source["currentVersion"];
+	        this.latestVersion = source["latestVersion"];
+	        this.latestPackage = this.convertValues(source["latestPackage"], modDependence.RemoteModPackageDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace workflowjournal {
+	
+	export class NodeDescription {
+	    source: string;
+	    schemaID?: string;
+	    control?: Record<string, any>;
+	    path: string;
+	    parentPath?: string;
+	    id: string;
+	    type: string;
+	    relation: string;
+	    tool?: string;
+	    call?: string;
+	    children?: string[];
+	    parameters?: Record<string, any>;
+	    parameterSchema?: Record<string, any>;
+	    parameterSources?: Record<string, string>;
+	    parametersTruncated?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NodeDescription(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source = source["source"];
+	        this.schemaID = source["schemaID"];
+	        this.control = source["control"];
+	        this.path = source["path"];
+	        this.parentPath = source["parentPath"];
+	        this.id = source["id"];
+	        this.type = source["type"];
+	        this.relation = source["relation"];
+	        this.tool = source["tool"];
+	        this.call = source["call"];
+	        this.children = source["children"];
+	        this.parameters = source["parameters"];
+	        this.parameterSchema = source["parameterSchema"];
+	        this.parameterSources = source["parameterSources"];
+	        this.parametersTruncated = source["parametersTruncated"];
+	    }
+	}
+	export class ToolDescription {
+	    schemaTruncated?: boolean;
+	    id: string;
+	    implementation?: string;
+	    traceFields?: string[];
+	    parameterSchema?: Record<string, any>;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolDescription(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.schemaTruncated = source["schemaTruncated"];
+	        this.id = source["id"];
+	        this.implementation = source["implementation"];
+	        this.traceFields = source["traceFields"];
+	        this.parameterSchema = source["parameterSchema"];
+	    }
+	}
+	export class PlanDescription {
+	    tools?: ToolDescription[];
+	    id: string;
+	    fingerprint: string;
+	    nodes: NodeDescription[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanDescription(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tools = this.convertValues(source["tools"], ToolDescription);
+	        this.id = source["id"];
+	        this.fingerprint = source["fingerprint"];
+	        this.nodes = this.convertValues(source["nodes"], NodeDescription);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Description {
+	    code: string;
+	    message: string;
+	    graph?: PlanDescription;
+	
+	    static createFrom(source: any = {}) {
+	        return new Description(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.graph = this.convertValues(source["graph"], PlanDescription);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExecutionEvent {
+	    sequence: number;
+	    timestamp: string;
+	    fingerprint: string;
+	    instanceID: string;
+	    path: string;
+	    definitionPath: string;
+	    parentPath?: string;
+	    type: string;
+	    status: string;
+	    tool?: string;
+	    candidate: number;
+	    region?: string;
+	    revisionBefore: number;
+	    revisionAfter: number;
+	    effectiveParameters?: Record<string, any>;
+	    parameterSources?: Record<string, string>;
+	    durationMs: number;
+	    selection?: string;
+	    failure?: string;
+	    failureCode?: string;
+	    parametersTruncated?: boolean;
+	    eventsLost?: number;
+	    diagnostics?: string[];
+	    diagnosticsTruncated?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExecutionEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sequence = source["sequence"];
+	        this.timestamp = source["timestamp"];
+	        this.fingerprint = source["fingerprint"];
+	        this.instanceID = source["instanceID"];
+	        this.path = source["path"];
+	        this.definitionPath = source["definitionPath"];
+	        this.parentPath = source["parentPath"];
+	        this.type = source["type"];
+	        this.status = source["status"];
+	        this.tool = source["tool"];
+	        this.candidate = source["candidate"];
+	        this.region = source["region"];
+	        this.revisionBefore = source["revisionBefore"];
+	        this.revisionAfter = source["revisionAfter"];
+	        this.effectiveParameters = source["effectiveParameters"];
+	        this.parameterSources = source["parameterSources"];
+	        this.durationMs = source["durationMs"];
+	        this.selection = source["selection"];
+	        this.failure = source["failure"];
+	        this.failureCode = source["failureCode"];
+	        this.parametersTruncated = source["parametersTruncated"];
+	        this.eventsLost = source["eventsLost"];
+	        this.diagnostics = source["diagnostics"];
+	        this.diagnosticsTruncated = source["diagnosticsTruncated"];
+	    }
+	}
+	export class Event {
+	    taskId: string;
+	    sequence: number;
+	    event: ExecutionEvent;
+	
+	    static createFrom(source: any = {}) {
+	        return new Event(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.taskId = source["taskId"];
+	        this.sequence = source["sequence"];
+	        this.event = this.convertValues(source["event"], ExecutionEvent);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class Page {
+	    code: string;
+	    message: string;
+	    taskId: string;
+	    events: Event[];
+	    next: number;
+	    firstSequence: number;
+	    lastSequence: number;
+	    gap: boolean;
+	    complete: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Page(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.taskId = source["taskId"];
+	        this.events = this.convertValues(source["events"], Event);
+	        this.next = source["next"];
+	        this.firstSequence = source["firstSequence"];
+	        this.lastSequence = source["lastSequence"];
+	        this.gap = source["gap"];
+	        this.complete = source["complete"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Snapshot {
+	    code: string;
+	    message: string;
+	    taskId: string;
+	    state: string;
+	    fingerprint: string;
+	    trackingAvailable: boolean;
+	    trackingErrorCode?: string;
+	    trackingErrorMessage?: string;
+	    startedAt: string;
+	    finishedAt: string;
+	    firstSequence: number;
+	    lastSequence: number;
+	    droppedEvents: number;
+	    lostEvents: number;
+	    engineEventsLost: number;
+	    eventCount: number;
+	    retainedBytes: number;
+	    errorCode?: string;
+	    errorMessage?: string;
+	    graph?: PlanDescription;
+	
+	    static createFrom(source: any = {}) {
+	        return new Snapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.taskId = source["taskId"];
+	        this.state = source["state"];
+	        this.fingerprint = source["fingerprint"];
+	        this.trackingAvailable = source["trackingAvailable"];
+	        this.trackingErrorCode = source["trackingErrorCode"];
+	        this.trackingErrorMessage = source["trackingErrorMessage"];
+	        this.startedAt = source["startedAt"];
+	        this.finishedAt = source["finishedAt"];
+	        this.firstSequence = source["firstSequence"];
+	        this.lastSequence = source["lastSequence"];
+	        this.droppedEvents = source["droppedEvents"];
+	        this.lostEvents = source["lostEvents"];
+	        this.engineEventsLost = source["engineEventsLost"];
+	        this.eventCount = source["eventCount"];
+	        this.retainedBytes = source["retainedBytes"];
+	        this.errorCode = source["errorCode"];
+	        this.errorMessage = source["errorMessage"];
+	        this.graph = this.convertValues(source["graph"], PlanDescription);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

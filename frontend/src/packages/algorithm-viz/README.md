@@ -120,7 +120,7 @@ interface AlgoVizOptions {
   icon?: (b: AlgoVizBuilding) => { x: number; y: number } | null;          // 解析建筑的图标格，null 为没有
   iconsVisible?: { belt?: boolean; building?: boolean };                    // 初始显示开关，默认都显示
   onSelect?: (s: AlgoVizSelection | null) => void;
-  onSelectionMove?: (screen: { x: number; y: number }) => void; // 选中建筑的屏幕位置变化，每帧最多一次
+  onSelectionMove?: (screen: AlgoVizScreenAnchor) => void; // 投影位置、轮廓或比例变化，每帧最多一次
   onProgress?: (p: AlgoVizProgress) => void; // 最多每 100ms 一次
   onStats?: (s: AlgoVizStats) => void;
 }
@@ -147,7 +147,8 @@ interface AlgoVizOptions {
 
 - 左键拖动：旋转视角，松手吸附到最近的 90° 档位；方向键 ← → 同样旋转
 - 右键或 Shift + 左键拖动：平移；滚轮：以指针为锚点缩放；双击空白：复位视角
-- 点击建筑：选中并回调 `onSelect`；之后相机或建筑移动导致其屏幕位置变化时回调 `onSelectionMove`，供详情面板跟随建筑；Esc 取消选中
+- 点击建筑：选中并回调 `onSelect`；之后相机或建筑改变投影时回调 `onSelectionMove`，供详情面板吸附建筑并跟随缩放；Esc 取消选中
+- `AlgoVizScreenAnchor` 包含容器内 CSS 像素坐标 `x/y`、投影轮廓 `bounds`（`left/top/right/bottom`）、每世界单位的像素数 `pixelsPerUnit` 与可见性 `visible`；以建筑中心缩放时，即使坐标未变也会通知比例变化
 - `prefers-reduced-motion`：关闭下落与流动动画，操作直接落定
 - 容器不可见或页面隐藏时暂停渲染
 
@@ -162,7 +163,6 @@ src/
   defaults.ts       单位换算、速度范围、画质档位
   styles.ts         覆盖层样式与注入
   scene.ts          场景实现（队列节奏、对象动画、实例写入、交互、渲染循环）
-  mock.ts           演示数据 createDemoBatches
   internal/         调色板、等距相机、操作队列、对象姿态、覆盖层、数学工具、图标槽位簿记
   render/           着色器、模型库（KTX2 贴图）、实例池、方块平台、天空背景、投影与涟漪、世界图标
 ```
@@ -172,3 +172,10 @@ src/
 ```bash
 npm run typecheck   # 严格模式类型检查（tsc -p tsconfig.json --noEmit）
 ```
+
+
+## 实时候选展示（2026-11-16）
+
+实时使用固定3×3共9个显示槽（包含最佳和退场平台），原槽回收后新候选原地升起。`beginCandidate`排入显示等候；`finishCandidate`后，非当前最佳的舞台停止装配、变红下坠并按帧预算释放。`setBestCandidate(id)`只接受后台的真实最佳事件，`null`撤销当前最佳。最佳及最终结果通过完整`snapshot`批次恢复，不补播已结束候选的历史队列。使用方须先`beginCandidate`并`enqueue`快照，再设置最佳；任务级最终确认仍调用`finalizeSearch`。
+
+平台移动复用局部矩阵；真实建筑/连接/模型变化继续重算局部几何。暂停不阻止失效候选释放，现有非候选蓝图回放接口不变。协议字段见[蓝图预览协议v4](../../../../docs/蓝图预览协议-v4.md)。
