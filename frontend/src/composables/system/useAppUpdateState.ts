@@ -1,7 +1,7 @@
 import {computed, ref} from 'vue'
 import {updater} from '../../../wailsjs/go/models'
 import {CheckAppUpdate, UpdateAppSelf} from '../../../wailsjs/go/system/UpdateService'
-import {EventsOn} from '../../../wailsjs/runtime/runtime'
+import {EventsOn, Quit} from '../../../wailsjs/runtime/runtime'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 更新包下载进度 ===============
@@ -55,8 +55,54 @@ const preparedTargetVersion = ref('')
 const appUpdateCheckedAt = ref<Date | null>(null)
 const isCheckingAppUpdate = ref(false)
 const isUpdatingApp = ref(false)
+// 下载校验完成后自动倒计时退出安装（默认 5 秒），用户可立即重启或点“稍后”取消自动退出。
+const AUTO_RESTART_DELAY_SECONDS = 5
+const autoRestartSeconds = ref<number | null>(null)
+const isRestartingApp = ref(false)
+let autoRestartTimer: ReturnType<typeof setInterval> | null = null
 let hasCheckedAppUpdateInProgramSession = false
 let appUpdateCheckPromise: Promise<updater.CheckResult> | null = null
+
+// =============== 自动退出与重启交接 ===============
+// 说明：下载并校验完成后自动倒计时调用 Wails Quit()，进入 App.beforeClose 交接更新助手完成替换并重启；
+//       倒计时挂载在模块级，切换设置页或关闭弹窗后依然可靠执行，除非用户主动取消。
+const cancelAutoRestartCountdown = (): void => {
+  if (autoRestartTimer !== null) {
+    clearInterval(autoRestartTimer)
+    autoRestartTimer = null
+  }
+  autoRestartSeconds.value = null
+}
+
+const quitAndInstallUpdate = (): void => {
+  if (isRestartingApp.value) return
+  cancelAutoRestartCountdown()
+  isRestartingApp.value = true
+  try {
+    Quit()
+  } catch {
+    isRestartingApp.value = false
+  }
+}
+
+const startAutoRestartCountdown = (seconds = AUTO_RESTART_DELAY_SECONDS): void => {
+  cancelAutoRestartCountdown()
+  if (isRestartingApp.value) return
+  const initial = Math.max(0, Math.floor(seconds))
+  if (initial === 0) {
+    quitAndInstallUpdate()
+    return
+  }
+  autoRestartSeconds.value = initial
+  autoRestartTimer = setInterval(() => {
+    const remaining = (autoRestartSeconds.value ?? 1) - 1
+    if (remaining <= 0) {
+      quitAndInstallUpdate()
+      return
+    }
+    autoRestartSeconds.value = remaining
+  }, 1000)
+}
 
 // =============== 应用更新运行期状态 ===============
 // 说明：缓存本次程序周期内的自动更新检查结果，避免设置页反复进入时重复请求远端。
@@ -117,7 +163,10 @@ export const useAppUpdateState = () => {
       })
       const result = await UpdateAppSelf()
       appUpdateInfo.value = result.check
-      if (result.prepared) preparedTargetVersion.value = result.targetVersion || result.check.latestVersion
+      if (result.prepared) {
+        preparedTargetVersion.value = result.targetVersion || result.check.latestVersion
+        startAutoRestartCountdown()
+      }
       return result
     } finally {
       stopProgress?.()
@@ -132,12 +181,17 @@ export const useAppUpdateState = () => {
     appUpdateCheckedAt,
     isCheckingAppUpdate,
     isUpdatingApp,
+    isRestartingApp,
+    autoRestartSeconds,
     appUpdateProgress,
     appUpdatePercentage,
     appUpdateLabel,
     appUpdateDetail,
     checkAppUpdate,
     updateAppSelf,
+    startAutoRestartCountdown,
+    cancelAutoRestartCountdown,
+    quitAndInstallUpdate,
   }
 }
 

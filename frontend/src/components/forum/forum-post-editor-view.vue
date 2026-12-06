@@ -131,18 +131,29 @@ const widthMode = ref<DocWidthMode>(readInitialWidthMode())
 const compactInsert = computed(() => studioWidth.value < 1080)
 const leftIsOverlay = computed(() => studioWidth.value < 960)
 const rightIsOverlay = computed(() => studioWidth.value < 1320)
-// 说明：当左侧悬浮目录卡片展开且画布居中后的左侧自然留白不足以避开卡片时，为滚动区补充左内边距避免正文被遮挡。
-const floatingOutlineNeedsClearance = computed(() => {
-  if (!leftOpen.value || leftIsOverlay.value) return false
-  const rightDocked = rightOpen.value && !rightIsOverlay.value ? 288 : 0
-  const canvasWidth = Math.max(0, studioWidth.value - rightDocked)
-  const paperWidth = !isPlainMode.value && editorMode.value === 'source' && showSourcePreview.value
+const paperLayoutWidth = computed(() => (
+  !isPlainMode.value && editorMode.value === 'source' && showSourcePreview.value
     ? 1380
     : widthMode.value === 'wide'
       ? 1120
       : 820
-  return (canvasWidth - paperWidth) / 2 < 262
+))
+
+const canvasSideMargin = computed(() => {
+  const rightDocked = rightOpen.value && !rightIsOverlay.value ? 288 : 0
+  const canvasWidth = Math.max(0, studioWidth.value - rightDocked)
+  return (canvasWidth - paperLayoutWidth.value) / 2
 })
+
+// 说明：当左侧悬浮目录卡片展开且画布居中后的左侧自然留白不足以避开卡片时，为滚动区补充左内边距避免正文被遮挡。
+const floatingOutlineNeedsClearance = computed(() => (
+  leftOpen.value && !leftIsOverlay.value && canvasSideMargin.value < 262
+))
+
+// 说明：当左侧目录折叠且画布左侧留白不足以避开左上角「目录」唤出按钮时，为滚动区增加顶部避让，避免遮挡帖子大标题。
+const reopenButtonNeedsClearance = computed(() => (
+  !leftOpen.value && canvasSideMargin.value < 96
+))
 
 let resizeObserver: ResizeObserver | null = null
 
@@ -1122,6 +1133,8 @@ onMounted(() => {
     studioWidth.value = root.clientWidth || 1440
     syncAutoPanelVisibility(studioWidth.value)
     resizeObserver = new ResizeObserver((entries) => {
+      // 退场动画期间节点已冻结为 inert，跳过宽度回调以避免退场画面抖动。
+      if (root.closest('[inert]')) return
       const width = entries[0]?.contentRect.width
       if (!width) return
       studioWidth.value = width
@@ -1370,7 +1383,10 @@ onBeforeUnmount(() => {
         <div
           ref="canvasScrollRef"
           class="doc-canvas-scroll"
-          :class="{'has-outline-clearance': floatingOutlineNeedsClearance}"
+          :class="{
+            'has-outline-clearance': floatingOutlineNeedsClearance,
+            'has-reopen-clearance': reopenButtonNeedsClearance,
+          }"
           @scroll.passive="handleCanvasScroll"
         >
           <div
@@ -2068,10 +2084,16 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   scroll-behavior: smooth;
   padding: 28px clamp(24px, 4vw, 64px) 0;
-  transition: padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 180ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &.has-outline-clearance {
     padding-left: 262px;
+  }
+
+  &.has-reopen-clearance {
+    padding-top: 56px;
   }
 }
 

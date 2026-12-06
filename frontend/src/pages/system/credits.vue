@@ -6,7 +6,6 @@ import {
 } from '@lucide/vue'
 import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import SponsorPopover from '../../components/system/about/sponsor-popover.vue'
 import MarqueeWall from '../../components/system/credits/marquee-wall.vue'
 import MyAcknowledgmentPopover from '../../components/system/credits/my-acknowledgment-popover.vue'
@@ -20,9 +19,8 @@ import type {SponsorAcknowledgmentVisibility} from '../../types/sponsor'
 definePage({meta: {layout: 'main', title: '致谢', fullBleed: true}})
 
 // =============== 独立致谢页 · 纯致谢墙 ===============
-// 说明：移除下方冗余的分级与静态目录表格，聚焦纯粹的全幅横向致谢墙体验：
-//       上方为简洁居中页头与「成为赞助者 / 管理我的致谢」入口，中段铺展全视口宽度横向滚动墙
-//       （用户赞助卡片左侧带真实头像，开源与社区鸣谢保持纯排版），底部保留一行克制的免责说明。
+// 说明：聚焦纯粹的全幅横向致谢墙体验：上方仅保留简洁居中标题、一行感谢文案及句末赞助爱心入口；
+//       「管理我的致谢」收敛至右上角工具图标，按需展开互斥切角浮卡；中段铺展全视口横向滚动墙，底部保留一行免责说明。
 // 使用：注册在全局系统导航栏（与日志、星纪、全局设置同级），路由为 /system/credits。
 // 边界：挂载时同步服务器有效地址以支持相对路径头像解析；账号登录弹窗打开期间保护切角浮卡不被误收起。
 
@@ -39,6 +37,14 @@ const sponsorPopoverOpen = computed(() => activeOverlay.value === 'sponsor')
 
 const isBusyRefreshing = computed(() => (
   credits.listRefreshing.value || credits.listLoading.value || credits.myLoading.value
+))
+
+const mySettingsTooltip = computed(() => (
+  credits.mySettings.value?.listed ? '管理我的致谢（已上榜）' : '管理我的致谢'
+))
+
+const refreshTooltip = computed(() => (
+  credits.listError.value ? `${credits.listError.value}，点击重试` : '刷新致谢墙'
 ))
 
 // =============== 浮卡开关与事件联动 ===============
@@ -154,17 +160,39 @@ onBeforeUnmount(() => {
           <span class="dock-sep" aria-hidden="true" />
         </template>
 
-        <button
-          type="button"
-          class="dock-refresh-btn"
-          :class="{ 'is-spinning': isBusyRefreshing }"
-          :disabled="isBusyRefreshing"
-          title="刷新致谢墙"
-          aria-label="刷新致谢墙"
-          @click.stop="handleRefreshAll"
-        >
-          <RefreshCw :size="13" :stroke-width="1.85" />
-        </button>
+        <n-tooltip v-else placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="dock-icon-btn"
+              data-popover-trigger
+              :aria-label="mySettingsTooltip"
+              :aria-expanded="myPopoverOpen"
+              aria-haspopup="dialog"
+              @click.stop="toggleMyPopover"
+            >
+              <SlidersHorizontal :size="14" :stroke-width="1.85" />
+              <span v-if="credits.mySettings.value?.listed" class="dock-live-dot" aria-hidden="true" />
+            </button>
+          </template>
+          {{ mySettingsTooltip }}
+        </n-tooltip>
+
+        <n-tooltip placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="dock-icon-btn"
+              :class="{ 'is-spinning': isBusyRefreshing, 'is-warn': Boolean(credits.listError.value) && !isBusyRefreshing }"
+              :disabled="isBusyRefreshing"
+              :aria-label="refreshTooltip"
+              @click.stop="handleRefreshAll"
+            >
+              <RefreshCw :size="13.5" :stroke-width="1.85" />
+            </button>
+          </template>
+          {{ refreshTooltip }}
+        </n-tooltip>
       </div>
 
       <MyAcknowledgmentPopover
@@ -208,52 +236,25 @@ onBeforeUnmount(() => {
       <header class="credits-hero">
         <h1 class="hero-title">致谢</h1>
         <p class="hero-desc">
-          戴森球盒子免费开源，感谢每一位赞助者与开源社区伙伴的支持。
+          <span>戴森球盒子免费开源，感谢每一位赞助者与开源社区伙伴的支持。</span>
+          <n-tooltip placement="right">
+            <template #trigger>
+              <button
+                type="button"
+                class="hero-sponsor-heart"
+                :class="{ 'is-active': sponsorPopoverOpen }"
+                data-popover-trigger
+                aria-label="成为赞助者"
+                :aria-expanded="sponsorPopoverOpen"
+                aria-haspopup="dialog"
+                @click="toggleSponsorPopover"
+              >
+                <Heart :size="15" :stroke-width="2" />
+              </button>
+            </template>
+            成为赞助者
+          </n-tooltip>
         </p>
-
-        <div class="hero-actions">
-          <button
-            type="button"
-            class="hero-primary-btn"
-            data-popover-trigger
-            :aria-expanded="sponsorPopoverOpen"
-            @click="toggleSponsorPopover"
-          >
-            <Heart :size="14" :stroke-width="2" class="hero-heart" />
-            <span>成为赞助者</span>
-          </button>
-
-          <button
-            type="button"
-            class="hero-secondary-btn"
-            data-popover-trigger
-            :aria-expanded="myPopoverOpen"
-            @click="toggleMyPopover"
-          >
-            <span v-if="credits.mySettings.value?.listed" class="live-dot" aria-hidden="true" />
-            <SlidersHorizontal v-else :size="13" :stroke-width="1.85" />
-            <span>{{ credits.mySettings.value?.listed ? '我的致谢 · 已上榜' : '管理我的致谢' }}</span>
-          </button>
-        </div>
-
-        <p class="hero-footnote">
-          赞助者默认不公开显示，已赞助账号可在「我的致谢」随时开启或撤回。
-        </p>
-
-        <div v-if="credits.listLoading.value && credits.groups.value.length === 0" class="hero-status">
-          <OrbitalLoader size="xs" inline label="正在同步赞助名单…" />
-        </div>
-
-        <div v-else-if="credits.listError.value" class="hero-warn-line">
-          <span>{{ credits.listError.value }}</span>
-          <button
-            type="button"
-            class="hero-retry-link"
-            @click="credits.loadPublicAcknowledgments('refresh')"
-          >
-            重试
-          </button>
-        </div>
       </header>
 
       <!-- 2. 全幅横向致谢墙主体 -->
@@ -301,10 +302,6 @@ onBeforeUnmount(() => {
   --wall-name-cocreate: #0c6f63;
   --wall-name-ecosystem: #3b6a55;
   --wall-name-modders: #543a7c;
-  --primary-cta-bg: #18181a;
-  --primary-cta-hover: #2c2c30;
-  --primary-cta-ink: #f6f6f7;
-  --primary-cta-heart: #f0be4a;
 
   --sp-max-height: calc(100vh - 134px);
   --ack-max-height: calc(100vh - 134px);
@@ -335,10 +332,6 @@ onBeforeUnmount(() => {
   --wall-name-cocreate: #7ed7ff;
   --wall-name-ecosystem: #4be0c0;
   --wall-name-modders: #c8baff;
-  --primary-cta-bg: #eef0f7;
-  --primary-cta-hover: #ffffff;
-  --primary-cta-ink: #080d17;
-  --primary-cta-heart: #c98600;
 }
 
 // =============== 右上角操作锚点 ===============
@@ -423,34 +416,61 @@ onBeforeUnmount(() => {
   color: var(--wall-gold);
 }
 
-.dock-refresh-btn {
+.dock-icon-btn {
+  position: relative;
   appearance: none;
   display: grid;
   width: 28px;
   height: 28px;
   place-items: center;
   border: 0;
-  border-radius: 3px;
+  border-radius: 4px;
   background: transparent;
   color: var(--ds-text-muted);
   cursor: pointer;
   transition:
     background-color 160ms ease,
-    color 160ms ease;
+    color 160ms ease,
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.dock-refresh-btn:hover:not(:disabled) {
-  background: var(--ds-hover-bg);
-  color: var(--ds-text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .dock-icon-btn:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
 }
 
-.dock-refresh-btn:disabled {
+.dock-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.dock-icon-btn:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 2px;
+}
+
+.dock-icon-btn:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.dock-refresh-btn.is-spinning svg {
+.dock-icon-btn.is-warn {
+  color: var(--ds-warning);
+}
+
+.dock-icon-btn.is-spinning svg {
   animation: credits-spin 0.9s linear infinite;
+}
+
+.dock-live-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--wall-teal);
 }
 
 // =============== 纯致谢墙舞台 ===============
@@ -469,9 +489,9 @@ onBeforeUnmount(() => {
 .credits-hero {
   display: flex;
   flex: none;
-  max-width: 640px;
+  max-width: 680px;
   margin: 0 auto;
-  padding: clamp(28px, 4.5vh, 48px) 32px 12px;
+  padding: clamp(26px, 4.5vh, 46px) 32px 10px;
   flex-direction: column;
   align-items: center;
   text-align: center;
@@ -487,70 +507,68 @@ onBeforeUnmount(() => {
 }
 
 .hero-desc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   margin: 12px 0 0;
   color: var(--ds-text-secondary);
   font-size: 14px;
   line-height: 1.65;
 }
 
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 22px;
-}
-
-.hero-primary-btn {
+// 句末赞助爱心入口：保持文案克制纯净，仅以一枚低饱和暖金爱心承接「成为赞助者」浮卡入口。
+.hero-sponsor-heart {
   appearance: none;
-  display: inline-flex;
-  height: 36px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 18px;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: var(--primary-cta-bg);
-  color: var(--primary-cta-ink);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 160ms ease;
-}
-
-.hero-primary-btn:hover {
-  background: var(--primary-cta-hover);
-}
-
-.hero-heart {
-  color: var(--primary-cta-heart);
-}
-
-.hero-secondary-btn {
-  appearance: none;
-  display: inline-flex;
-  height: 36px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 15px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 3px;
-  background: var(--wall-surface);
-  color: var(--ds-text-primary);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  margin-left: 2px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wall-gold);
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease;
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.hero-secondary-btn:hover {
-  border-color: var(--ds-border-strong);
-  background: var(--wall-surface-elevated);
+.hero-sponsor-heart svg {
+  fill: transparent;
+  transition: fill 160ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hero-sponsor-heart:hover {
+    background: color-mix(in srgb, var(--wall-gold) 14%, transparent);
+    transform: scale(1.1);
+  }
+
+  .hero-sponsor-heart:hover svg {
+    fill: color-mix(in srgb, var(--wall-gold) 36%, transparent);
+  }
+}
+
+.hero-sponsor-heart:active {
+  transform: scale(0.92);
+}
+
+.hero-sponsor-heart:focus-visible {
+  outline: 2px solid var(--wall-gold);
+  outline-offset: 2px;
+}
+
+.hero-sponsor-heart.is-active {
+  background: color-mix(in srgb, var(--wall-gold) 18%, transparent);
+}
+
+.hero-sponsor-heart.is-active svg {
+  fill: var(--wall-gold);
 }
 
 .live-dot {
@@ -558,47 +576,6 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--wall-teal);
-}
-
-.hero-footnote {
-  margin: 14px 0 0;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.hero-status {
-  margin-top: 12px;
-}
-
-.hero-warn-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 4px 10px;
-  border: 1px solid var(--ds-warning-border);
-  border-radius: 3px;
-  background: var(--wall-surface);
-  color: var(--ds-warning);
-  font-size: 11.5px;
-}
-
-.hero-retry-link {
-  appearance: none;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ds-text-primary);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hero-retry-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 // =============== 底部克制免责说明 ===============
@@ -628,9 +605,25 @@ onBeforeUnmount(() => {
   }
 }
 
+.credits-page.is-motion-off .dock-icon-btn.is-spinning svg {
+  animation: none;
+}
+
+.credits-page.is-motion-off .hero-sponsor-heart,
+.credits-page.is-motion-off .dock-icon-btn {
+  transition: none;
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dock-refresh-btn.is-spinning svg {
+  .dock-icon-btn.is-spinning svg {
     animation: none;
+  }
+
+  .hero-sponsor-heart,
+  .dock-icon-btn {
+    transition: none;
+    transform: none;
   }
 }
 </style>

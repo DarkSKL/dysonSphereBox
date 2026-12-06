@@ -7,10 +7,10 @@ import {
   IconHeartHandshake,
   IconHome,
   IconMessage2,
-  IconMessages,
   IconNetwork,
   IconUser,
 } from '@tabler/icons-vue'
+import CommunityPlanetsIcon from './community-planets-icon.vue'
 import FeedbackNebulaIcon from './feedback-nebula-icon.vue'
 import {gameNavigationIcons} from './game-icons'
 
@@ -38,9 +38,9 @@ export interface WorkspaceNavigationDefinition {
 
 /** 全局导航入口由快捷栏渲染，统一使用 Tabler 图标，不混入游戏选项列表。 */
 export const globalNavigationEntries: readonly NavigationEntry[] = [
-  { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },
   { key: 'system-about', label: '星纪', to: '/system/about', icon: IconGitBranch },
   { key: 'system-credits', label: '致谢', to: '/system/credits', icon: IconHeartHandshake },
+  { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },
   { key: 'global-settings', label: '全局设置', to: '/system/settings', icon: IconAdjustmentsHorizontal },
 ]
 
@@ -54,11 +54,11 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     icon: gameNavigationIcons.planet,
     navigation: [
       { key: 'home', label: '首页', to: '/dysonSphere', icon: gameNavigationIcons.home },
-      { key: 'headless', label: '开服', to: '/dysonSphere/headless', icon: gameNavigationIcons.headless },
       { key: 'mods', label: '模组', to: '/dysonSphere/mod', icon: gameNavigationIcons.mods },
       { key: 'resources', label: '资源', to: '/dysonSphere/environment', icon: gameNavigationIcons.resources },
       { key: 'factory', label: '量化与蓝图', to: '/dysonSphere/blueprint-generator', icon: gameNavigationIcons.factory },
       { key: 'encyclopedia', label: '图鉴', to: '/dysonSphere/encyclopedia', icon: gameNavigationIcons.encyclopedia },
+      { key: 'headless', label: '开服', to: '/dysonSphere/headless', icon: gameNavigationIcons.headless },
       { key: 'settings', label: '游戏设置', to: '/dysonSphere/settings', icon: gameNavigationIcons.settings },
     ],
   },
@@ -67,12 +67,12 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     label: '社区',
     shortLabel: '社区',
     to: '/community',
-    icon: IconMessages,
+    icon: CommunityPlanetsIcon,
     requiresAuth: true,
     navigation: [
       { key: 'home', label: '首页', to: '/community', icon: IconHome, requiresAuth: true },
-      { key: 'multiplayer', label: '联机', to: '/community/multiplayer', icon: IconNetwork, requiresAuth: true },
       { key: 'forum', label: '论坛', to: '/community/forum', icon: IconMessage2, requiresAuth: true },
+      { key: 'multiplayer', label: '联机', to: '/community/multiplayer', icon: IconNetwork, requiresAuth: true },
       { key: 'feedback', label: '反馈星系', to: '/community/feedback', icon: FeedbackNebulaIcon, requiresAuth: true },
       { key: 'profile', label: '个人', to: '/community/profile', icon: IconUser, requiresAuth: true },
     ],

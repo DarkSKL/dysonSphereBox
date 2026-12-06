@@ -2,7 +2,7 @@
 import {CloudDownload, ExternalLink, LogOut, RefreshCw} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, onMounted, ref} from 'vue'
-import {BrowserOpenURL, Quit} from '../../../../wailsjs/runtime/runtime'
+import {BrowserOpenURL} from '../../../../wailsjs/runtime/runtime'
 import {useAppUpdateState} from '../../../composables/system/useAppUpdateState'
 import {useAppVersion} from '../../../composables/useAppVersion'
 import {formatErrorMessage} from '../../../utils/format'
@@ -21,10 +21,14 @@ const {
   appUpdateCheckedAt,
   isCheckingAppUpdate,
   isUpdatingApp,
+  isRestartingApp,
+  autoRestartSeconds,
   appUpdateDetail,
   preparedTargetVersion,
   checkAppUpdate,
   updateAppSelf,
+  cancelAutoRestartCountdown,
+  quitAndInstallUpdate,
 } = useAppUpdateState()
 const checkError = ref('')
 const lastCheckAt = ref<Date | null>(null)
@@ -66,6 +70,12 @@ const valueText = computed(() => {
     case 'error':
       return `检查更新失败：${checkErrorInfo.value.summary}`
     case 'prepared':
+      if (isRestartingApp.value) {
+        return `正在退出并安装 ${preparedTargetVersion.value}，完成后自动重新打开…`
+      }
+      if (autoRestartSeconds.value !== null) {
+        return `${preparedTargetVersion.value} 已就绪，${autoRestartSeconds.value} 秒后自动退出安装并重启`
+      }
       return `${preparedTargetVersion.value} 已准备好，退出后安装并自动重新打开`
     default:
       return `当前版本 ${appVersion.value}`
@@ -106,7 +116,7 @@ const handleUpdate = async (): Promise<void> => {
   try {
     const result = await updateAppSelf()
     if (result.prepared) {
-      message.success(result.message || '更新包已准备好，退出后安装并自动重新打开应用。')
+      message.success(result.message || '更新包已准备好，5 秒后将自动退出安装并重新打开应用。')
     } else {
       message.info(result.message || '当前已是最新版本。')
     }
@@ -131,6 +141,13 @@ const openReleasePage = (): void => {
   <SettingsSection id="settings-update" title="应用更新">
     <SettingsValueBox :tone="valueTone" :title="valueText">{{ valueText }}</SettingsValueBox>
     <n-button
+      v-if="status === 'prepared' && autoRestartSeconds !== null && !isRestartingApp"
+      @click="cancelAutoRestartCountdown"
+    >
+      稍后退出
+    </n-button>
+    <n-button
+      v-else
       :loading="isCheckingAppUpdate"
       :disabled="isUpdatingApp || status === 'prepared'"
       @click="runCheck(true)"
@@ -140,11 +157,20 @@ const openReleasePage = (): void => {
       </template>
       检查
     </n-button>
-    <n-button v-if="status === 'prepared'" type="primary" secondary @click="Quit">
+    <n-button
+      v-if="status === 'prepared'"
+      type="primary"
+      secondary
+      :loading="isRestartingApp"
+      :disabled="isRestartingApp"
+      @click="quitAndInstallUpdate"
+    >
       <template #icon>
         <LogOut :size="15" :stroke-width="1.8" />
       </template>
-      退出并更新
+      <span class="update-restart-label">
+        {{ isRestartingApp ? '正在重启…' : autoRestartSeconds !== null ? `立即更新 (${autoRestartSeconds}s)` : '退出并更新' }}
+      </span>
     </n-button>
     <n-popconfirm v-else positive-text="立即更新" negative-text="取消" @positive-click="handleUpdate">
       <template #trigger>
@@ -208,6 +234,10 @@ const openReleasePage = (): void => {
 <style scoped lang="scss">
 .update-progress-hint {
   color: var(--ds-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-restart-label {
   font-variant-numeric: tabular-nums;
 }
 

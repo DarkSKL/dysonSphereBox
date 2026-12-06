@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {Settings2} from '@lucide/vue'
+import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
 import SphereDrawer from '../../components/dysonSphere/home/sphere-drawer.vue'
 import SphereScene from '../../components/dysonSphere/home/sphere-scene.vue'
@@ -10,8 +11,13 @@ import {
   resolveHomeSphereParams,
   useHomeSphereConfig,
 } from '../../composables/dysonSphere/useHomeSphereConfig'
+import {useSponsorAccess} from '../../composables/system/useSponsorAccess'
 
 definePage({ meta: { layout: 'main', title: '首页', fullBleed: true } })
+
+const message = useMessage()
+const {isLoggedIn, isActiveSponsor, sponsorVerification, checkSponsorAccess} = useSponsorAccess()
+const openingEditor = ref(false)
 
 // =============== 建造进度与场景参数 ===============
 // 说明：默认进度跟随本地时间日循环（08:00 为 0%，22:00 为 100%），亦可在右侧抽屉手动调节全部场景参数。
@@ -41,6 +47,48 @@ function handleCloseDrawer(): void {
   flushConfigSave()
   close()
 }
+
+// =============== 戴森球定制赞助鉴权 ===============
+// 说明：未登录时隐藏右上角自定义球壳入口；已登录用户点击时实时核验赞助身份，仅赞助用户可展开定制抽屉。
+const showEditorEntry = computed(() => !editing.value && isLoggedIn.value)
+
+async function handleOpenEditor(): Promise<void> {
+  if (restoring.value || openingEditor.value || !isLoggedIn.value) return
+  openingEditor.value = true
+  try {
+    const result = await checkSponsorAccess()
+    if (result.status === 'allowed') {
+      editing.value = true
+      return
+    }
+    if (result.status === 'not_sponsor') {
+      message.warning('戴森球定制功能仅限赞助用户开放')
+      return
+    }
+    if (result.status === 'error' && result.reason !== 'stale' && result.reason !== 'canceled') {
+      message.warning(result.message || '无法验证赞助状态，请稍后重试')
+    }
+  } finally {
+    openingEditor.value = false
+  }
+}
+
+watch(isLoggedIn, (loggedIn) => {
+  if (loggedIn) {
+    // 静默预热赞助状态，已赞助用户点击入口时可即时展开抽屉。
+    void checkSponsorAccess()
+    return
+  }
+  if (editing.value) {
+    handleCloseDrawer()
+  }
+}, {immediate: true})
+
+watch([sponsorVerification, isActiveSponsor], ([snapshot, active]) => {
+  if (editing.value && snapshot && !active) {
+    handleCloseDrawer()
+  }
+})
 
 watch(editing, async open => {
   if (!open) {
@@ -87,21 +135,23 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ~ 球壳设置入口 -->
-    <!-- * 说明：在首页内容区右上角提供图标入口，抽屉打开时自动隐藏让出顶栏关闭位 -->
-    <!-- * 交互：悬停角落或键盘聚焦时显示图标，激活后从右侧滑出参数抽屉 -->
-    <!-- * 依赖：蓝图恢复期间由 restoring 禁用入口 -->
-    <!-- * 边界：悬停区域局限在角落，其他位置继续响应场景操作 -->
-    <div v-if="!editing" ref="editorButton" class="home-editor-corner">
+    <!-- * 说明：在首页内容区右上角提供图标入口，未登录时隐藏，抽屉打开时自动隐藏让出顶栏关闭位 -->
+    <!-- * 交互：悬停角落或键盘聚焦时显示图标，点击核验赞助身份后展开定制抽屉，非赞助用户弹出权限提示 -->
+    <!-- * 依赖：蓝图恢复期间由 restoring 禁用入口，赞助鉴权由 useSponsorAccess 提供 -->
+    <!-- * 边界：悬停区域局限在角落，其他位置继续响应场景操作；退出登录时自动收起已打开的抽屉 -->
+    <div v-if="showEditorEntry" ref="editorButton" class="home-editor-corner">
       <n-tooltip placement="bottom-end">
         <template #trigger>
           <n-button
             class="home-editor-button"
+            :class="{'is-checking': openingEditor}"
             quaternary
             circle
             size="small"
             aria-label="自定义球壳"
-            :disabled="restoring"
-            @click="editing = true"
+            :loading="openingEditor"
+            :disabled="restoring || openingEditor"
+            @click="handleOpenEditor"
           >
             <template #icon><Settings2 :size="18" aria-hidden="true" /></template>
           </n-button>
@@ -215,7 +265,8 @@ onBeforeUnmount(() => {
   }
 
   &:hover .home-editor-button,
-  .home-editor-button:focus-visible {
+  .home-editor-button:focus-visible,
+  .home-editor-button.is-checking {
     opacity: 1;
   }
 }

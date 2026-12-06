@@ -635,17 +635,18 @@ onBeforeUnmount(() => {
   <!-- * 交互：论坛广场与个人主页由社区侧边栏分Tab承载；列表与详情所有作者署名均可点击进入对应主页 -->
   <!-- * 边界：未验证账号会话时仅显示登录提示态；退出登录自动销毁受限视图并清空本地草稿内存引用 -->
   <section class="forum-view-host" :aria-label="props.entry === 'profile' ? '社区个人主页' : '社区论坛'">
-    <div v-if="!isAuthenticated" class="forum-page">
+    <div v-if="!isAuthenticated" class="forum-page is-padded">
       <div class="forum-empty-gate">
         <h2>{{ props.entry === 'profile' ? '登录后查看个人主页' : '登录后进入社区论坛' }}</h2>
         <p>点击左侧栏头像登录戴森球盒子账号，即可浏览讨论、分享蓝图与模组，或管理你的创作内容。</p>
       </div>
     </div>
 
-    <div v-else class="forum-page" :class="{'is-compose': viewMode === 'compose'}">
+    <div v-else class="forum-page">
       <PageTransition>
         <!-- ~ 视图一：论坛广场列表 -->
-        <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-view">
+        <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-frame">
+          <div class="forum-stage-view">
           <header class="forum-command-rail">
             <nav class="category-tabs" role="tablist" aria-label="论坛分类">
               <button
@@ -949,6 +950,7 @@ onBeforeUnmount(() => {
             <PenSquare :size="16" aria-hidden="true" />
             <span>发布帖子</span>
           </button>
+          </div>
         </div>
 
         <!-- ~ 视图二：自适应文章阅读与作者私读（宽屏双栏 + 窄屏正文优先单栏与按需目录抽屉） -->
@@ -956,7 +958,8 @@ onBeforeUnmount(() => {
         <!-- * 交互：滚动阅读同步更新目录高亮、阅读进度与吸顶精简栏；点击目录项、最近打开标签或作者名可即时定位/切换 -->
         <!-- * 依赖：postDetail、detailPrivateMeta、recentPosts、ForumDetailSidebar、ForumDetailToc、ForumDetailRecentTabs、ForumBodyRenderer 与 ForumEditor -->
         <!-- * 边界：窄屏下短帖无分级标题时不展示空目录占位，正文结束直接衔接回复讨论区 -->
-        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-view">
+        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-frame">
+          <div class="forum-stage-view">
           <div ref="detailScrollRef" class="editorial-scroll" @scroll.passive="handleDetailScroll">
             <div ref="editorialStageRef" class="editorial-stage">
               <div class="editorial-layout">
@@ -1675,10 +1678,12 @@ onBeforeUnmount(() => {
               />
             </aside>
           </Transition>
+          </div>
         </div>
 
         <!-- ~ 视图三：作者主页（本人主页集成帖子管理与本地草稿箱，访客视角展示公开帖子流） -->
-        <div v-else-if="viewMode === 'author'" key="author" class="forum-stage-view">
+        <div v-else-if="viewMode === 'author'" key="author" class="forum-stage-frame">
+          <div class="forum-stage-view">
           <ForumAuthorView
             :profile="authorProfile"
             :profile-loading="authorProfileLoading"
@@ -1733,6 +1738,7 @@ onBeforeUnmount(() => {
             @profile-updated="forum.handleSelfProfileUpdated()"
             @open-titles="forum.openTitleDrawer()"
           />
+          </div>
         </div>
 
         <!-- ~ 视图四：金山文档风宽屏发帖与编辑工作台 -->
@@ -1811,13 +1817,23 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  padding: 0;
   color: var(--ds-text-primary);
 
-  // 发帖与编辑工作台采用全幅铺满布局，去除外围页面留白以最大化宽屏写作画布与三栏空间。
-  &.is-compose {
-    padding: 0;
+  &.is-padded {
+    padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
   }
+}
+
+// 说明：将常规视图外围留白归属到各过渡分支自身，确保发帖工作台（全幅）与常规视图之间执行 out-in 过渡时，
+//       退场视图不会因父容器 padding 立即跳变而发生内缩、拉伸或触发二次排版。
+.forum-stage-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  overflow: hidden;
 }
 
 .forum-stage-view {

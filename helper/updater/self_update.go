@@ -52,6 +52,6 @@ func PrepareAppUpdate(ctx context.Context, report progress.Reporter) (*UpdateRes
 	}
 	return &UpdateResult{
 		Prepared: true, TargetVersion: release.Version(),
-		Message: "更新包已下载并校验，退出后将安装并自动重新打开应用。", Check: *check,
+		Message: "更新包已下载并校验，5 秒后将自动退出安装并重新打开应用。", Check: *check,
 	}, prepared, nil
 }

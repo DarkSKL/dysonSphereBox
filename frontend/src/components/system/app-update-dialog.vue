@@ -2,7 +2,6 @@
 import {CloudDownload, LogOut} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed} from 'vue'
-import {Quit} from '../../../wailsjs/runtime/runtime'
 import {useAppUpdateState} from '../../composables/system/useAppUpdateState'
 import {formatErrorMessage} from '../../utils/format'
 import ReleaseNotes from './release-notes.vue'
@@ -11,17 +10,42 @@ import AppUpdateButton from './app-update-button.vue'
 const props = defineProps<{readonly show: boolean}>()
 const emit = defineEmits<{(event: 'update:show', value: boolean): void}>()
 const message = useMessage()
-const {appUpdateInfo, isUpdatingApp, appUpdateDetail, preparedTargetVersion, updateAppSelf} = useAppUpdateState()
+const {
+  appUpdateInfo,
+  isUpdatingApp,
+  isRestartingApp,
+  autoRestartSeconds,
+  appUpdateDetail,
+  preparedTargetVersion,
+  updateAppSelf,
+  cancelAutoRestartCountdown,
+  quitAndInstallUpdate,
+} = useAppUpdateState()
 const title = computed(() => `发现新版本 ${appUpdateInfo.value?.latestVersion || ''}`.trim())
+const isModalLocked = computed(() => isUpdatingApp.value || isRestartingApp.value)
+const restartStatusText = computed(() => {
+  const version = preparedTargetVersion.value
+  if (!version) return ''
+  if (isRestartingApp.value) return `正在退出并安装 ${version}，完成后将自动重新打开应用…`
+  if (autoRestartSeconds.value !== null) {
+    return `${version} 已下载并校验，${autoRestartSeconds.value} 秒后自动退出安装并重新打开应用…`
+  }
+  return `${version} 已下载并校验。退出后安装更新，完成后自动重新打开应用。`
+})
+const restartButtonText = computed(() => {
+  if (isRestartingApp.value) return '正在退出并更新…'
+  if (autoRestartSeconds.value !== null) return `立即退出并更新 (${autoRestartSeconds.value}s)`
+  return '退出并更新'
+})
 
 // =============== 应用更新弹窗动作 ===============
 // 说明：在标题栏版本提示打开后展示发布说明，并由弹窗底部按钮执行现有自更新流程。
-// 边界：更新失败时保留弹窗和说明；准备完成后提示退出安装，并将主操作替换为退出并更新。
+// 边界：更新失败时保留弹窗和说明；准备完成后自动倒计时退出安装并重启，用户也可立即重启或取消倒计时。
 const handleUpdate = async (): Promise<void> => {
   try {
     const result = await updateAppSelf()
     if (result.prepared) {
-      message.success(result.message || '更新包已准备好，退出后安装并自动重新打开应用。')
+      message.success(result.message || '更新包已准备好，5 秒后将自动退出安装并重新打开应用。')
       return
     }
 
@@ -35,16 +59,16 @@ const handleUpdate = async (): Promise<void> => {
 <template>
   <!-- ~ 应用更新内容弹窗 -->
   <!-- * 说明：展示新版本发布说明和唯一的更新主操作，供标题栏版本提示打开 -->
-  <!-- * 交互：更新期间阻止关闭；下载完成后退出安装并自动重新打开 -->
+  <!-- * 交互：更新与交接退出期间阻止关闭；下载校验完成后自动倒计时退出安装并重新打开，支持立即重启或取消倒计时 -->
   <!-- * 依赖：共享更新检查结果、useAppUpdateState 与 Wails Quit 运行时 -->
   <!-- * 边界：发布说明按 Markdown 渲染并清洗，链接只放行 https 且交给系统浏览器打开 -->
   <n-modal
     :show="props.show"
     preset="card"
     :title="title"
-    :mask-closable="!isUpdatingApp"
-    :close-on-esc="!isUpdatingApp"
-    :closable="!isUpdatingApp"
+    :mask-closable="!isModalLocked"
+    :close-on-esc="!isModalLocked"
+    :closable="!isModalLocked"
     style="width: min(620px, calc(100vw - 32px));"
     @update:show="emit('update:show', $event)"
   >
@@ -55,23 +79,33 @@ const handleUpdate = async (): Promise<void> => {
       </header>
       <ReleaseNotes class="app-update-dialog-notes" :source="appUpdateInfo?.releaseNotes" empty-text="该版本没有附带更新说明。" />
       <p v-if="preparedTargetVersion" class="app-update-dialog-restart" role="status">
-        {{ preparedTargetVersion }} 已下载并校验。退出后安装更新，完成后自动重新打开应用。
+        {{ restartStatusText }}
       </p>
     </section>
 
     <template #footer>
       <div class="app-update-dialog-footer">
         <span v-if="isUpdatingApp" class="app-update-dialog-detail" role="status">{{ appUpdateDetail }}</span>
-        <n-button
-          v-if="preparedTargetVersion"
-          type="primary"
-          @click="Quit"
-        >
-          <template #icon>
-            <LogOut :size="15" :stroke-width="1.8" />
-          </template>
-          退出并更新
-        </n-button>
+        <template v-if="preparedTargetVersion">
+          <n-button
+            v-if="autoRestartSeconds !== null && !isRestartingApp"
+            secondary
+            @click="cancelAutoRestartCountdown"
+          >
+            稍后退出
+          </n-button>
+          <n-button
+            type="primary"
+            :loading="isRestartingApp"
+            :disabled="isRestartingApp"
+            @click="quitAndInstallUpdate"
+          >
+            <template #icon>
+              <LogOut :size="15" :stroke-width="1.8" />
+            </template>
+            <span class="app-update-dialog-restart-label">{{ restartButtonText }}</span>
+          </n-button>
+        </template>
         <AppUpdateButton
           v-else
           :disabled="!appUpdateInfo?.hasUpdate || !appUpdateInfo.assetName"
@@ -126,6 +160,11 @@ const handleUpdate = async (): Promise<void> => {
   margin: 0;
   color: var(--ds-success);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-dialog-restart-label {
+  font-variant-numeric: tabular-nums;
 }
 
 .app-update-dialog-footer {

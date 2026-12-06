@@ -15,6 +15,7 @@ import {
   SponsorError,
   verifySponsor,
 } from '../../services/sponsor'
+import {syncSponsorVerification} from './useSponsorAccess'
 import type {
   SponsorActiveCheckout,
   SponsorCatalogLevel,
@@ -262,6 +263,7 @@ export function useSponsorCard(options: {
       reconcileSelection(data.levels)
     }
     verification.value = data
+    syncSponsorVerification(accountSessionKey.value, data)
     loadError.value = ''
     loadErrorReason.value = ''
 
