@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from '@lucide/vue'
-import {computed, onBeforeUnmount, onDeactivated, ref, watch, watchPostEffect} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch, watchPostEffect} from 'vue'
 import ForumAuthorView from './forum-author-view.vue'
 import ForumBodyRenderer from './forum-body-renderer.vue'
 import ForumDetailRecentTabs from './forum-detail-recent-tabs.vue'
@@ -32,9 +32,10 @@ import ForumDetailToc from './forum-detail-toc.vue'
 import ForumEditor from './forum-editor.vue'
 import {buildOutlineTree, type DocOutlineHeading} from './forum-editor-types'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumPostEditorView from './forum-post-editor-view.vue'
 import ForumReportModal from './forum-report-modal.vue'
-import ForumTitleBadge from './forum-title-badge.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import ForumTitleDrawer from './forum-title-drawer.vue'
 import OrbitalLoader from '../common/orbital-loader.vue'
 import PageTransition from '../layout/page-transition.vue'
@@ -55,7 +56,9 @@ const props = defineProps<{
   readonly entry: ForumEntryMode
 }>()
 
-const forum = useForumState(props.entry)
+const listStageRef = ref<HTMLElement | null>(null)
+const listScroll = () => listStageRef.value?.querySelector<HTMLElement>('.chronicle-list')
+const forum = useForumState(props.entry, () => listScroll()?.scrollTop ?? 0)
 const {
   viewMode,
   backButtonLabel,
@@ -75,6 +78,11 @@ const {
   postsPageSize,
   postsLoading,
   postsError,
+  pendingPostsUpdate,
+  animatePosts,
+  animateAuthorPosts,
+  animateMyPosts,
+  detailRemoved,
   currentPostId,
   recentPosts,
   postDetail,
@@ -134,6 +142,14 @@ const {
 function handlePostsSearchInput(event: Event): void {
   const target = event.target as HTMLInputElement
   forum.setPostsSearch(target.value)
+}
+
+async function applyListUpdate(): Promise<void> {
+  if (!await forum.applyPendingPosts()) return
+  await nextTick()
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    || Boolean(listScroll()?.closest('.ds-page-animations-off'))
+  listScroll()?.scrollTo({top: 0, behavior: reduceMotion ? 'instant' : 'smooth'})
 }
 
 // =============== 详情确认弹窗与头像解析 ===============
@@ -738,7 +754,18 @@ onBeforeUnmount(() => {
             </div>
           </header>
 
-          <div class="chronicle-stage">
+          <div ref="listStageRef" class="chronicle-stage">
+            <Transition name="forum-cache-notice">
+              <button
+                v-if="pendingPostsUpdate"
+                type="button"
+                class="forum-list-update"
+                @click="applyListUpdate"
+              >
+                <RefreshCw :size="13" aria-hidden="true" />
+                发现新动态 · 点击更新
+              </button>
+            </Transition>
             <div v-if="postsError" class="forum-state-box is-error">
               <p>{{ postsError }}</p>
               <n-button size="small" secondary @click="forum.refreshList()">重新加载</n-button>
@@ -780,75 +807,74 @@ onBeforeUnmount(() => {
               </li>
             </ul>
 
-            <div v-else-if="posts.length === 0" class="forum-state-box is-empty">
-              <template v-if="postsOnlyFeatured && postsSearch.trim()">
-                <h3>没有找到与「{{ postsSearch.trim() }}」相关的精华帖</h3>
-                <p>可尝试清空关键词、切换到全部分类，或关闭「只看精华」查看全部讨论。</p>
-                <div class="state-actions">
-                  <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
-                  <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
-                    查看全部帖子
+            <ForumQuietPostList v-else class="chronicle-list" :animate="animatePosts">
+              <li v-if="posts.length === 0" key="empty" class="forum-state-box is-empty">
+                <template v-if="postsOnlyFeatured && postsSearch.trim()">
+                  <h3>没有找到与「{{ postsSearch.trim() }}」相关的精华帖</h3>
+                  <p>可尝试清空关键词、切换到全部分类，或关闭「只看精华」查看全部讨论。</p>
+                  <div class="state-actions">
+                    <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
+                    <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
+                      查看全部帖子
+                    </n-button>
+                    <n-button
+                      v-if="selectedCategoryId !== 0"
+                      size="small"
+                      secondary
+                      @click="forum.selectCategory(0)"
+                    >
+                      在全部分类中搜索
+                    </n-button>
+                  </div>
+                </template>
+                <template v-else-if="postsOnlyFeatured">
+                  <h3>{{ selectedCategoryId === 0 ? '目前还没有官方精华帖' : '当前分类下还没有精华帖' }}</h3>
+                  <p>
+                    {{
+                      selectedCategoryId === 0
+                        ? '高质量蓝图、深度攻略与社区推荐讨论经管理员设精后会置顶展示于此。'
+                        : '可以查看全部分类的精华推荐，或关闭筛选浏览该分类的全部帖子。'
+                    }}
+                  </p>
+                  <div class="state-actions">
+                    <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
+                      查看全部帖子
+                    </n-button>
+                    <n-button
+                      v-if="selectedCategoryId !== 0"
+                      size="small"
+                      secondary
+                      @click="forum.selectCategory(0)"
+                    >
+                      查看全部分类精华
+                    </n-button>
+                  </div>
+                </template>
+                <template v-else-if="postsSearch.trim()">
+                  <h3>没有找到与「{{ postsSearch.trim() }}」相关的帖子</h3>
+                  <p>换个关键词试试，或切换到「全部」分类查看更多讨论。</p>
+                  <div class="state-actions">
+                    <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
+                    <n-button
+                      v-if="selectedCategoryId !== 0"
+                      size="small"
+                      type="primary"
+                      secondary
+                      @click="forum.selectCategory(0)"
+                    >
+                      在全部分类中搜索
+                    </n-button>
+                  </div>
+                </template>
+                <template v-else>
+                  <h3>当前分类下还没有讨论</h3>
+                  <p>发布第一篇帖子，支持在正文中插入截图、视频、蓝图、模组与主存档。</p>
+                  <n-button type="primary" secondary @click="forum.openCompose()">
+                    <template #icon><PenSquare :size="15" /></template>
+                    发布第一篇帖子
                   </n-button>
-                  <n-button
-                    v-if="selectedCategoryId !== 0"
-                    size="small"
-                    secondary
-                    @click="forum.selectCategory(0)"
-                  >
-                    在全部分类中搜索
-                  </n-button>
-                </div>
-              </template>
-              <template v-else-if="postsOnlyFeatured">
-                <h3>{{ selectedCategoryId === 0 ? '目前还没有官方精华帖' : '当前分类下还没有精华帖' }}</h3>
-                <p>
-                  {{
-                    selectedCategoryId === 0
-                      ? '高质量蓝图、深度攻略与社区推荐讨论经管理员设精后会置顶展示于此。'
-                      : '可以查看全部分类的精华推荐，或关闭筛选浏览该分类的全部帖子。'
-                  }}
-                </p>
-                <div class="state-actions">
-                  <n-button size="small" type="primary" secondary @click="forum.setPostsOnlyFeatured(false)">
-                    查看全部帖子
-                  </n-button>
-                  <n-button
-                    v-if="selectedCategoryId !== 0"
-                    size="small"
-                    secondary
-                    @click="forum.selectCategory(0)"
-                  >
-                    查看全部分类精华
-                  </n-button>
-                </div>
-              </template>
-              <template v-else-if="postsSearch.trim()">
-                <h3>没有找到与「{{ postsSearch.trim() }}」相关的帖子</h3>
-                <p>换个关键词试试，或切换到「全部」分类查看更多讨论。</p>
-                <div class="state-actions">
-                  <n-button size="small" secondary @click="forum.setPostsSearch('')">清空搜索</n-button>
-                  <n-button
-                    v-if="selectedCategoryId !== 0"
-                    size="small"
-                    type="primary"
-                    secondary
-                    @click="forum.selectCategory(0)"
-                  >
-                    在全部分类中搜索
-                  </n-button>
-                </div>
-              </template>
-              <template v-else>
-                <h3>当前分类下还没有讨论</h3>
-                <p>发布第一篇帖子，支持在正文中插入截图、视频、蓝图、模组与主存档。</p>
-                <n-button type="primary" secondary @click="forum.openCompose()">
-                  <template #icon><PenSquare :size="15" /></template>
-                  发布第一篇帖子
-                </n-button>
-              </template>
-            </div>
-
-            <ul v-else class="chronicle-list">
+                </template>
+              </li>
               <li
                 v-for="item in posts"
                 :key="item.id"
@@ -907,7 +933,7 @@ onBeforeUnmount(() => {
                         @error="handleAvatarError"
                       />
                       <span>{{ item.authorName }}</span>
-                      <ForumTitleBadge v-if="item.authorTitle" :title="item.authorTitle" size="xs" />
+                      <UserTitleBadge v-if="item.authorTitle" :title="item.authorTitle" size="xs" />
                     </button>
                     <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
                   </div>
@@ -919,7 +945,7 @@ onBeforeUnmount(() => {
                   <span class="reply-unit">回复</span>
                 </div>
               </li>
-            </ul>
+            </ForumQuietPostList>
 
             <footer v-if="postsTotal > postsPageSize" class="chronicle-pager">
               <n-pagination
@@ -955,6 +981,10 @@ onBeforeUnmount(() => {
         <!-- * 边界：窄屏下短帖无分级标题时不展示空目录占位，正文结束直接衔接回复讨论区 -->
         <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-frame">
           <div class="forum-stage-view">
+          <div v-if="detailRemoved && postDetail" class="forum-detail-unavailable">
+            <span role="status">这篇帖子已不可见，你仍可阅读当前打开的内容。</span>
+            <n-button text size="small" @click="forum.leaveRemovedDetail()">返回列表</n-button>
+          </div>
           <div ref="detailScrollRef" class="editorial-scroll" @scroll.passive="handleDetailScroll">
             <div ref="editorialStageRef" class="editorial-stage">
               <div class="editorial-layout">
@@ -1289,7 +1319,7 @@ onBeforeUnmount(() => {
                             @error="handleAvatarError"
                           />
                           <span class="meta-author">{{ postDetail.authorName }}</span>
-                          <ForumTitleBadge v-if="postDetail.authorTitle" :title="postDetail.authorTitle" size="sm" />
+                          <UserTitleBadge v-if="postDetail.authorTitle" :title="postDetail.authorTitle" size="sm" />
                         </button>
                         <span class="meta-sep" aria-hidden="true">·</span>
                         <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
@@ -1450,7 +1480,7 @@ onBeforeUnmount(() => {
                                   @error="handleAvatarError"
                                 />
                                 <strong>{{ reply.authorName }}</strong>
-                                <ForumTitleBadge v-if="reply.authorTitle" :title="reply.authorTitle" size="xs" />
+                                <UserTitleBadge v-if="reply.authorTitle" :title="reply.authorTitle" size="xs" />
                               </button>
                               <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
                               <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
@@ -1505,7 +1535,7 @@ onBeforeUnmount(() => {
                             <template #icon><RotateCcw :size="14" /></template>
                             清空草稿
                           </n-button>
-                          <n-button type="primary" size="small" :loading="replyDraft.submitting" @click="forum.submitReply()">
+                          <n-button type="primary" size="small" :loading="replyDraft.submitting" :disabled="detailRemoved" @click="forum.submitReply()">
                             <template #icon><Send :size="14" /></template>
                             {{ replyDraft.lastError ? '重试发送' : '发送回复' }}
                           </n-button>
@@ -1561,7 +1591,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="floating-icon-btn ds-bracket-hover"
                   :class="{'is-spinning': detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'}"
-                  :disabled="detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'"
+                  :disabled="detailRemoved || detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'"
                   aria-label="刷新帖子"
                   @click="forum.refreshCurrentDetail()"
                 >
@@ -1688,6 +1718,7 @@ onBeforeUnmount(() => {
             :posts-page="authorPostsPage"
             :posts-page-size="authorPostsPageSize"
             :posts-loading="authorPostsLoading"
+            :animate-posts="animateAuthorPosts"
             :posts-error="authorPostsError"
             :search="authorSearch"
             :sort="authorSort"
@@ -1702,6 +1733,7 @@ onBeforeUnmount(() => {
             :my-posts-page="myPostsPage"
             :my-posts-page-size="myPostsPageSize"
             :my-posts-loading="myPostsLoading"
+            :animate-my-posts="animateMyPosts"
             :my-posts-error="myPostsError"
             :deleting-post-id="deletingPostId"
             :local-drafts="localDrafts"
@@ -2070,10 +2102,75 @@ onBeforeUnmount(() => {
 
 // =============== 广场帖子流 ===============
 .chronicle-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+
+// 独立浮层保留列表几何尺寸，用户应用新数据后再主动回到顶部。
+.forum-list-update,
+.forum-detail-unavailable {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font-size: 13px;
+}
+
+.forum-list-update {
+  position: absolute;
+  inset: 8px auto auto 50%;
+  z-index: 2;
+  translate: -50% 0;
+  white-space: nowrap;
+
+  &:hover {
+    border-color: var(--ds-brand);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
+}
+
+.forum-detail-unavailable {
+  flex: none;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+
+  :deep(.n-button) {
+    flex: none;
+  }
+}
+
+.forum-cache-notice-enter-active,
+.forum-cache-notice-leave-active {
+  transition: opacity 140ms ease;
+}
+
+.forum-cache-notice-enter-from,
+.forum-cache-notice-leave-to {
+  opacity: 0;
+}
+
+:global(.ds-page-animations-off) .forum-cache-notice-enter-active,
+:global(.ds-page-animations-off) .forum-cache-notice-leave-active {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .forum-cache-notice-enter-active,
+  .forum-cache-notice-leave-active {
+    transition: none;
+  }
 }
 
 .chronicle-list,

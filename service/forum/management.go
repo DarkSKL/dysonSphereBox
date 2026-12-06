@@ -96,7 +96,7 @@ func (service *ForumService) MyPostDetail(input api.PostDetailRequest) (api.MyPo
 // 使用：「我的帖子」空间进度卡、筛选计数、顶栏未通过提醒红点及本人主页「创作管理」卡调用。
 // 边界：仅反映当前已验证账号，写操作后自动失效缓存并可实时刷新。
 func (service *ForumService) MyOverview(input api.SessionRequest) (api.MyOverview, error) {
-	return forumHelper.QueryMyOverview(service.callerContext(), input.SessionKey, input.Force)
+	return forumHelper.QueryMyOverview(service.callerContext(), input)
 }
 
 // UpdatePost 以 multipart/form-data 编辑已发布帖子或修改重提待审/驳回帖。

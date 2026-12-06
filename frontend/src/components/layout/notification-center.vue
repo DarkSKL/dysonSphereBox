@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {Bell, Gift, Megaphone, RotateCw, X} from '@lucide/vue'
+import {Bell, CheckCheck, Gift, Loader2, Megaphone, RotateCw, X} from '@lucide/vue'
 import {useAnnouncements} from '../../composables/useAnnouncements'
 import {useNotifications} from '../../composables/useNotifications'
 import {accountSessionKey} from '../../pages/services/account'
@@ -30,7 +30,28 @@ const triggerLabel = computed(() => {
   return ['消息中心', unread ? `${unread} 条未读站内信` : '', latest ? '有待查阅公告' : ''].filter(Boolean).join('，')
 })
 const counterLabel = computed(() => notifications.unreadCount.value > 99 ? '99+' : String(notifications.unreadCount.value))
-const refreshing = computed(() => tab.value === 'announcement' ? announcements.historyLoading.value : notifications.listLoading.value)
+const hasUnreadInbox = computed(() => (
+  notifications.unreadCount.value > 0 ||
+  Boolean(notifications.inbox.value?.list.some((item) => !item.readAt && !item.recalledAt))
+))
+const refreshing = computed(() => (
+  tab.value === 'announcement'
+    ? announcements.historyLoading.value
+    : (notifications.listLoading.value || notifications.markingAllRead.value)
+))
+const markAllDisabled = computed(() => (
+  notifications.markingAllRead.value ||
+  notifications.listLoading.value ||
+  !hasUnreadInbox.value
+))
+const markAllTitle = computed(() => {
+  if (notifications.markingAllRead.value) return '正在全部标为已读…'
+  return hasUnreadInbox.value ? '全部已读' : '暂无未读站内信'
+})
+const markAllAriaLabel = computed(() => {
+  if (notifications.markingAllRead.value) return '正在将全部未读站内信标为已读'
+  return hasUnreadInbox.value ? '将全部未读站内信标为已读' : '全部已读，当前暂无未读站内信'
+})
 
 // =============== 侧栏操作与焦点 ===============
 // 说明：点按或聚焦到外部时收起；键盘关闭时将焦点还给铃铛。
@@ -76,6 +97,9 @@ const dismissFromKeyboard = (event: KeyboardEvent): void => {
 const refreshCurrentTab = (): void => {
   if (tab.value === 'announcement') void announcements.loadHistory()
   else notifications.refresh()
+}
+const markAllInboxRead = (): void => {
+  void notifications.markAllRead()
 }
 
 // =============== 公告列表与查阅 ===============
@@ -196,9 +220,25 @@ onBeforeUnmount(() => {
         tabindex="-1"
         @keydown.esc.capture="dismissFromKeyboard"
       >
+        <!-- ~ 侧栏头部操作 -->
+        <!-- * 说明：站内信分类下在刷新按钮左侧提供一键已读图标按钮，公告需逐条阅读确认故不展示 -->
+        <!-- * 交互：有未读站内信时一键批量标为已读；无未读、列表加载或提交中保持禁用 -->
+        <!-- * 依赖：应用级站内信未读计数与批量标读状态 -->
+        <!-- * 边界：仅操作当前账号的桌面可见未读站内信，不绕过公告人工查阅回执 -->
         <header class="notification-drawer-header">
           <h2 id="notification-drawer-title">消息中心</h2>
           <div class="notification-drawer-actions">
+            <button
+              v-if="tab === 'inbox'"
+              type="button"
+              :title="markAllTitle"
+              :aria-label="markAllAriaLabel"
+              :disabled="markAllDisabled"
+              @click="markAllInboxRead"
+            >
+              <Loader2 v-if="notifications.markingAllRead.value" :size="16" :stroke-width="1.8" class="notification-action-spin" aria-hidden="true" />
+              <CheckCheck v-else :size="17" :stroke-width="1.8" aria-hidden="true" />
+            </button>
             <button type="button" title="刷新" aria-label="刷新当前消息列表" :disabled="refreshing" @click="refreshCurrentTab">
               <RotateCw :size="16" :stroke-width="1.8" aria-hidden="true" />
             </button>
@@ -487,6 +527,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--ds-text-secondary);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .notification-drawer-actions button:hover:not(:disabled) {
@@ -501,6 +542,22 @@ onBeforeUnmount(() => {
 .notification-drawer-actions button:disabled {
   color: var(--ds-text-disabled);
   cursor: default;
+}
+
+.notification-action-spin {
+  animation: notification-action-spin 0.9s linear infinite;
+}
+
+@keyframes notification-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-action-spin {
+    animation: none;
+  }
 }
 
 .notification-tabs {

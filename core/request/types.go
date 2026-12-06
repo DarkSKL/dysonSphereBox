@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	api "DysonSphereBox/apiDefinition"
 	"DysonSphereBox/core/requestcache"
@@ -38,6 +39,12 @@ type Input struct {
 	SessionKey string
 	Session    *Session
 	Force      bool
+	// SnapshotOnly 职责：仅读内存快照；使用：消费后台变化事件；边界：不可与 Force 同时启用。
+	SnapshotOnly bool
+	// SnapshotAge 职责：接收快照自真实读取起的年龄；使用：轮播按服务器排期校准；边界：可空，只在成功交付时写入。
+	SnapshotAge *time.Duration
+	// SnapshotEqual 职责：比较影响视图的业务响应字节；使用：带服务端时钟采样的轮播；边界：空值比较完整业务数据。
+	SnapshotEqual func([]byte, []byte) bool
 }
 
 // Parameters 职责：公开可归一化的调用参数；使用：BeforeMiddleware；边界：会话、强刷和传输详情由适配器掌控。
@@ -96,4 +103,14 @@ func (adapter *Adapter) Capture(desc *api.ApiDesc, expectedKey string) (Session,
 		return Session{}, err
 	}
 	return adapter.capture(&p.desc, expectedKey)
+}
+
+// SetOnCacheUpdate 职责：注册后台重验变更发布者；使用：桌面生命周期；边界：仅发送快照标识。
+func (adapter *Adapter) SetOnCacheUpdate(emit func(requestcache.Update)) {
+	adapter.cache.SetOnUpdate(emit)
+}
+
+// MarkStale 职责：标记原会话的视图快照；使用：业务通知桥；边界：不主动联网或清空快照。
+func (adapter *Adapter) MarkStale(scope requestcache.Scope, methods ...string) {
+	adapter.cache.MarkStale(scope, methods...)
 }

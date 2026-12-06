@@ -109,6 +109,22 @@ src/components/user/avatar.vue -> <UserAvatar />
 
 Keep components page-agnostic. If a component only belongs to one page and is not reused, place it near the page only after creating a clear subdirectory pattern.
 
+## 共享状态与静默刷新
+
+### 前端状态归属
+
+- Go 或应用服务器返回的业务数据，以及跨页共享的业务状态，统一由 `frontend/src/services/*-repository.ts` 管理。使用 `services/query.ts` 的 `queryClient` 与 `scopedQueries`。沿用论坛、赞助、反馈与已安装模组仓库的模式，按 `accountSessionKey`、`serverEffectiveAddress` 或设备作用域隔离。切换作用域时作废旧结果与在途投影。
+- 页面、组件和局部 composable 订阅仓库数据并用 computed 派生视图。实体快照、分页列表、请求中和已加载状态均来自仓库查询，禁止在页面或局部 composable 另存副本或另设缓存标志。局部状态用于弹窗、筛选、页码、滚动、选中项、未提交表单和草稿、动画及交互定时器。账号会话、主题、更新、通知中心、服务器配置各由一个全局模块维护。
+- 同域的业务写入经对应仓库的 action 提交。成功后按接口和目标同步关联查询。composable 组织用户动作和生命周期信号，业务查询仍由仓库管理。下架后保留已打开正文等阅读保护，由仓库提供仅限当前阅读视图的保留投影，离开或切号即释放。
+
+### Go 请求状态与前端投影
+
+- Go 请求适配器与 `core/requestcache` 管理真实读取完成时间、重验冷却期、快照 TTL、在途请求合并、失败退避和标脏。接口在 `apiDefinition` 声明策略。`RevalidateAfter = 0` 沿用硬缓存，启用后在冷却期直接读快照。超过冷却期或收到标脏且快照仍有效时立即交付旧快照，并在原会话上下文后台重验。硬过期转入正常前台读取。SSE 仅标脏，成功写入按已声明的失效关系处理，原会话失效后丢弃旧结果。
+- 使用已校验业务数据的字节判断变化。协议包含采样时间时按实际界面内容和排期判断。内容相同只续期，后台临时失败保留快照，确认详情不可见时移除快照。`system:cacheUpdated` 只发布 `{ sessionKey, api, target, removed }`。事件消费者核对会话和查询目标，以 `force=false` 且仅快照模式回读。快照缺失时等待后续自然触发。手动刷新、明确写后失效和精确排期边界可绕过快照。
+- Go 托管的仓库查询使用 `staleTime: 0`。页面在激活、聚焦、重新可见、返回列表或低频前台心跳时请求 Go 裁决。非活跃、不可见或编辑中的视图暂停自动刷新。轮播按服务器时间、Go 快照年龄和本地单调时钟计算排期，渲染已过期条目时按排期过滤。
+- 静默更新保留现有内容、分页和滚动位置。列表顶部可自动应用，向下阅读时显示低干扰的更新入口，由用户应用并回到顶部。详情下架时保留已打开的正文和草稿，用非阻塞提示提供返回入口，并清理对应的最近打开记录。使用日夜主题语义颜色、4px 圆角，并遵守 `prefers-reduced-motion` 与 `.ds-page-animations-off`。
+- 纵向帖子列表使用带稳定行 ID 的 `<TransitionGroup>`。`:css` 和 FLIP 补位只在同一查询键的后台增量投影时启用。首读、切号、切筛选、搜索和翻页关闭过渡。退场行锁定当前位置并脱离文档流，关闭指针交互与括角悬停光效。进退场和补位仅过渡 `transform` 与 `opacity`。减少动态效果或全局关闭动画时直接更新。横向双行讨论流保持原有网格位置和滚动交互。
+
 ## Styling Rules
 
 Visual direction:

@@ -95,7 +95,7 @@ func warmCommunity(ctx context.Context, session warmupSession) {
 	}()
 	go func() {
 		defer first.Done()
-		_, _ = forumHelper.QueryCategories(ctx, key, false)
+		_, _ = forumHelper.QueryCategories(ctx, forumAPI.SessionRequest{SessionKey: key})
 	}()
 	go func() {
 		defer first.Done()
@@ -126,7 +126,7 @@ func warmCommunity(ctx context.Context, session warmupSession) {
 		})
 	}
 	second.Go(func() error {
-		_, _ = forumHelper.QueryMyOverview(ctx, key, false)
+		_, _ = forumHelper.QueryMyOverview(ctx, forumAPI.SessionRequest{SessionKey: key})
 		return nil
 	})
 	second.Go(func() error {

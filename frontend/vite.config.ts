@@ -22,6 +22,8 @@ export default defineConfig({
   optimizeDeps: {
     // 预构建首屏和懒加载重页面的常见 ESM 依赖，避免开发期切页触发整页重载。
     include: [
+      'three/examples/jsm/loaders/GLTFLoader.js',
+      'three/examples/jsm/loaders/KTX2Loader.js',
       'three/examples/jsm/postprocessing/EffectComposer.js',
       'three/examples/jsm/postprocessing/RenderPass.js',
       'three/examples/jsm/postprocessing/UnrealBloomPass.js',
@@ -32,7 +34,6 @@ export default defineConfig({
       'echarts/renderers',
       'vue-echarts',
       '@antv/g6',
-      '@antv/f2',
       '@vue-flow/core',
       '@vue-flow/background',
     ],

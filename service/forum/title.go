@@ -14,7 +14,7 @@ import (
 // 使用：「我的头衔」界面进入或手动刷新时调用。
 // 边界：仅查询当前已验证会话，旧服务端未提供接口时返回可识别的错误。
 func (service *ForumService) MyTitles(input api.SessionRequest) (api.MyTitleCenter, error) {
-	center, err := forumHelper.QueryMyTitles(service.callerContext(), input.SessionKey, input.Force)
+	center, err := forumHelper.QueryMyTitles(service.callerContext(), input)
 	if err != nil {
 		return api.MyTitleCenter{}, err
 	}
@@ -26,7 +26,7 @@ func (service *ForumService) MyTitles(input api.SessionRequest) (api.MyTitleCent
 // 使用：论坛界面加载或强制刷新动态头衔样式时调用。
 // 边界：由论坛辅助层核验会话及处理缓存，旧服务端未提供接口时返回 unsupported 错误。
 func (service *ForumService) TitleStylesheet(input api.SessionRequest) (api.TitleStylesheet, error) {
-	return forumHelper.QueryTitleStylesheet(service.callerContext(), input.SessionKey, input.Force)
+	return forumHelper.QueryTitleStylesheet(service.callerContext(), input)
 }
 
 // EquipMyTitle 切换当前账号佩戴的头衔。

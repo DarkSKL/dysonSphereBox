@@ -27,6 +27,7 @@ export interface CommunityBannerItem {
 
 export interface CommunityBannerListResult {
   serverTime: string
+  snapshotAgeMs: number
   nextChangeAt?: string
   items: CommunityBannerItem[]
 }

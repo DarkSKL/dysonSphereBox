@@ -2,7 +2,7 @@
 import {ArrowUpRight, MessageSquare} from '@lucide/vue'
 import {computed, nextTick, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
-import ForumTitleBadge from '../forum/forum-title-badge.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
@@ -158,7 +158,7 @@ function openPost(): void {
             @error="avatarFailed = true"
           />
           <span class="author-name">{{ post.authorName }}</span>
-          <ForumTitleBadge v-if="post.authorTitle" :title="post.authorTitle" size="xs" />
+          <UserTitleBadge v-if="post.authorTitle" :title="post.authorTitle" size="xs" />
         </span>
         <time class="post-time type-mono" :datetime="post.createdAt">{{ compactTime }}</time>
       </div>
@@ -537,16 +537,17 @@ function openPost(): void {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  padding-top: 2px;
   font-size: 11px;
   color: var(--ds-text-muted);
 }
 
 .post-author {
+  flex: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  overflow: hidden;
 }
 
 .author-avatar {
@@ -560,6 +561,7 @@ function openPost(): void {
 }
 
 .author-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

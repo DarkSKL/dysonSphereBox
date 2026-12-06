@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	api "DysonSphereBox/apiDefinition"
+	forumAPI "DysonSphereBox/apiDefinition/forum"
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/request"
@@ -144,4 +145,22 @@ func projectProfile(access request.Session, userID uint, apply func()) error {
 	}
 	apply()
 	return nil
+}
+
+// ConfigureCacheUpdates 职责：桥接原会话的后台视图变化；使用：桌面生命周期；边界：同会话详情下架时标脏公开列表，前端只收轻量标识。
+func ConfigureCacheUpdates(emit func(requestcache.Update)) {
+	if emit == nil {
+		serverRequests.SetOnCacheUpdate(nil)
+		return
+	}
+	serverRequests.SetOnCacheUpdate(func(update requestcache.Update) {
+		generation, subject, server, _, ctx, _, ok := VerifiedSession()
+		if !ok || ctx.Err() != nil || ScopeKey(generation, subject, server) != update.SessionKey {
+			return
+		}
+		if update.Removed && update.API == forumAPI.PostDetailAPI.ID {
+			serverRequests.MarkStale(requestcache.Scope{ID: update.SessionKey, Context: ctx}, forumAPI.PostsAPI.ID)
+		}
+		emit(update)
+	})
 }

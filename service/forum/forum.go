@@ -42,7 +42,7 @@ func (service *ForumService) callerContext() context.Context {
 // 使用：论坛页面加载、刷新或账号切换后调用。
 // 边界：失效会话拒绝请求；返回非 nil 切片。
 func (service *ForumService) Categories(input api.SessionRequest) ([]api.Category, error) {
-	items, err := forumHelper.QueryCategories(service.callerContext(), input.SessionKey, input.Force)
+	items, err := forumHelper.QueryCategories(service.callerContext(), input)
 	if err != nil {
 		return nil, err
 	}

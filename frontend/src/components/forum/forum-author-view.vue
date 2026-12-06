@@ -25,9 +25,10 @@ import {computed, h, nextTick, onDeactivated, ref, watch, type Component, type V
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
-import ForumTitleBadge from './forum-title-badge.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import {
   accountAvatarUploading,
   accountUser,
@@ -64,6 +65,7 @@ const props = withDefaults(defineProps<{
   readonly postsPage: number
   readonly postsPageSize: number
   readonly postsLoading: boolean
+  readonly animatePosts: boolean
   readonly postsError: string
   readonly search: string
   readonly sort: ForumAuthorSort
@@ -78,6 +80,7 @@ const props = withDefaults(defineProps<{
   readonly myPostsPage: number
   readonly myPostsPageSize: number
   readonly myPostsLoading: boolean
+  readonly animateMyPosts: boolean
   readonly myPostsError: string
   readonly deletingPostId: number
   readonly localDrafts: ForumLocalDraftSummary[]
@@ -926,7 +929,7 @@ function onSearchInput(event: Event): void {
                     </button>
                   </div>
 
-                  <ForumTitleBadge
+                  <UserTitleBadge
                     v-if="profile.equippedTitle"
                     :title="profile.equippedTitle"
                     size="md"
@@ -1107,6 +1110,7 @@ function onSearchInput(event: Event): void {
             :posts-page="myPostsPage"
             :posts-page-size="myPostsPageSize"
             :posts-loading="myPostsLoading"
+            :animate-posts="animateMyPosts"
             :posts-error="myPostsError"
             :overview="overview"
             :deleting-post-id="deletingPostId"
@@ -1211,18 +1215,17 @@ function onSearchInput(event: Event): void {
               </li>
             </ul>
 
-            <div v-else-if="posts.length === 0" class="feed-state">
-              <template v-if="search.trim()">
-                <p class="state-title">没有找到与「{{ search.trim() }}」相关的帖子</p>
-                <p class="state-desc">换个关键词试试，或查看该作者的全部公开内容。</p>
-                <n-button size="small" secondary @click="emit('update:search', '')">清空搜索</n-button>
-              </template>
-              <template v-else>
-                <p class="state-title">该作者还没有发布公开帖子</p>
-              </template>
-            </div>
-
-            <ul v-else class="feed-list">
+            <ForumQuietPostList v-else class="feed-list" :animate="animatePosts">
+              <li v-if="posts.length === 0" key="empty" class="feed-state">
+                <template v-if="search.trim()">
+                  <p class="state-title">没有找到与「{{ search.trim() }}」相关的帖子</p>
+                  <p class="state-desc">换个关键词试试，或查看该作者的全部公开内容。</p>
+                  <n-button size="small" secondary @click="emit('update:search', '')">清空搜索</n-button>
+                </template>
+                <template v-else>
+                  <p class="state-title">该作者还没有发布公开帖子</p>
+                </template>
+              </li>
               <li
                 v-for="item in posts"
                 :key="item.id"
@@ -1269,7 +1272,7 @@ function onSearchInput(event: Event): void {
                   </template>
                 </div>
               </li>
-            </ul>
+            </ForumQuietPostList>
 
             <footer v-if="postsTotal > postsPageSize" class="feed-pager">
               <n-pagination
@@ -1319,7 +1322,7 @@ function onSearchInput(event: Event): void {
                   <span class="aside-titles-count type-display">{{ authorUnlockedTitles.length }}</span>
                 </div>
                 <div class="aside-titles-wall">
-                  <ForumTitleBadge
+                  <UserTitleBadge
                     v-for="item in visibleAuthorTitles"
                     :key="item.code"
                     :title="{
@@ -2728,7 +2731,8 @@ function onSearchInput(event: Event): void {
 .aside-titles-wall {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 10px 8px;
+  padding-top: 2px;
 }
 
 .aside-titles-more {

@@ -2037,6 +2037,7 @@ export namespace community {
 		}
 	}
 	export class BannerListResult {
+	    snapshotAgeMs: number;
 	    serverTime: string;
 	    nextChangeAt?: string;
 	    items: BannerItem[];
@@ -2047,6 +2048,7 @@ export namespace community {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.snapshotAgeMs = source["snapshotAgeMs"];
 	        this.serverTime = source["serverTime"];
 	        this.nextChangeAt = source["nextChangeAt"];
 	        this.items = this.convertValues(source["items"], BannerItem);
@@ -2073,6 +2075,7 @@ export namespace community {
 	export class BannerRequest {
 	    sessionKey: string;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new BannerRequest(source);
@@ -2082,6 +2085,7 @@ export namespace community {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionKey = source["sessionKey"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 
@@ -5625,6 +5629,7 @@ export namespace forum {
 	    sessionKey: string;
 	    authorId: number;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AuthorProfileRequest(source);
@@ -5635,6 +5640,7 @@ export namespace forum {
 	        this.sessionKey = source["sessionKey"];
 	        this.authorId = source["authorId"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	
@@ -6079,6 +6085,7 @@ export namespace forum {
 	    page: number;
 	    pageSize: number;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new MyPostListRequest(source);
@@ -6092,6 +6099,7 @@ export namespace forum {
 	        this.page = source["page"];
 	        this.pageSize = source["pageSize"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	export class MyPostSummary {
@@ -6355,6 +6363,7 @@ export namespace forum {
 	    sessionKey: string;
 	    postId: number;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new PostDetailRequest(source);
@@ -6365,6 +6374,7 @@ export namespace forum {
 	        this.sessionKey = source["sessionKey"];
 	        this.postId = source["postId"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	export class PostListRequest {
@@ -6377,6 +6387,7 @@ export namespace forum {
 	    pageSize: number;
 	    sort?: string;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new PostListRequest(source);
@@ -6393,6 +6404,7 @@ export namespace forum {
 	        this.pageSize = source["pageSize"];
 	        this.sort = source["sort"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	export class PostSummary {
@@ -6684,6 +6696,8 @@ export namespace forum {
 	    postId: number;
 	    page: number;
 	    pageSize: number;
+	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ReplyListRequest(source);
@@ -6695,6 +6709,8 @@ export namespace forum {
 	        this.postId = source["postId"];
 	        this.page = source["page"];
 	        this.pageSize = source["pageSize"];
+	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	export class ReplyPage {
@@ -6814,6 +6830,7 @@ export namespace forum {
 	export class SessionRequest {
 	    sessionKey: string;
 	    force?: boolean;
+	    snapshotOnly?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SessionRequest(source);
@@ -6823,6 +6840,7 @@ export namespace forum {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionKey = source["sessionKey"];
 	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
 	

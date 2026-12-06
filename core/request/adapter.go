@@ -36,30 +36,28 @@ func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input I
 	if err != nil {
 		return result, err
 	}
+	if c.input.SnapshotOnly && (c.input.Force || c.plan.freshness == nil) {
+		return result, &Error{Kind: InvalidInput}
+	}
 	if c.plan.freshness == nil && !c.plan.desc.ShareRequest {
 		result, _, err = fetchJSON[T](ctx, adapter, c)
 		return result, err
 	}
 	method := c.cacheMethod()
 	load := func(work context.Context) (requestcache.Result, error) {
-		value, metadata, err := fetchJSON[T](work, adapter, c)
+		_, metadata, err := fetchJSON[T](work, adapter, c)
 		if err != nil {
-			return requestcache.Result{}, err
+			return requestcache.Result{Removed: c.plan.desc.Cache.RemoveOnNotFound && isNotFound(err)}, err
 		}
 		data := requestcache.Result{Data: metadata.data}
 		if c.plan.freshness != nil {
-			ttl := c.plan.freshness(metadata.header, time.Now(), method.CacheFor)
-			if ttl > 0 {
-				if snapshot, err := json.Marshal(value); err == nil {
-					data.Data, data.FreshFor = snapshot, ttl
-				}
-			}
+			data.FreshFor = c.plan.freshness(metadata.header, time.Now(), method.CacheFor)
 		}
 		return data, nil
 	}
 	// 已失效的并发读取只允许在原会话重试一次。
 	for range 2 {
-		raw, err := adapter.cache.Read(ctx, c.session.Scope, method, c.input.Force, load)
+		snapshot, err := adapter.cache.Read(ctx, c.session.Scope, method, c.input.Force, load)
 		if errors.Is(err, requestcache.ErrInvalidated) {
 			continue
 		}
@@ -71,8 +69,8 @@ func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input I
 			}
 			return result, err
 		}
-		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &result); err != nil {
+		if len(snapshot.Data) > 0 {
+			if err := json.Unmarshal(snapshot.Data, &result); err != nil {
 				var zero T
 				return zero, &Error{Kind: InvalidData}
 			}
@@ -80,6 +78,9 @@ func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input I
 		if err := c.check(ctx); err != nil {
 			var zero T
 			return zero, err
+		}
+		if c.input.SnapshotAge != nil {
+			*c.input.SnapshotAge = time.Since(snapshot.FetchedAt)
 		}
 		return result, nil
 	}
@@ -180,7 +181,11 @@ func (c call) cacheMethod() requestcache.Method {
 	policy := c.plan.desc.Cache
 	method := requestcache.Method{
 		Name: c.plan.desc.ID, Parameters: c.path + "?" + c.query, CacheFor: policy.TTL,
-		ShareRequest: c.plan.desc.ShareRequest,
+		ShareRequest: c.plan.desc.ShareRequest, RevalidateAfter: policy.RevalidateAfter,
+		SnapshotOnly: c.input.SnapshotOnly, Target: c.input.Target, SnapshotEqual: c.input.SnapshotEqual,
+	}
+	if c.query != "" {
+		method.Target += "?" + c.query
 	}
 	for _, source := range policy.HitSource {
 		target := ""

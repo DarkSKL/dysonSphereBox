@@ -1,18 +1,21 @@
 import {isCancelledError, useQueries} from '@tanstack/vue-query'
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, onScopeDispose, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
-import {CommunityError, fetchCommunityBanners} from '../../services/community'
+import {CommunityError} from '../../services/community'
 import {
   ForumError,
   forumReviewTarget,
 } from '../../services/forum'
 import type {CommunityBannerItem} from '../../types/community'
-import {forumRepository, useForumAttribution} from '../../services/forum-repository'
+import {forumRepository, matchesForumPage, useForumAttribution} from '../../services/forum-repository'
 import {queryClient} from '../../services/query'
+import {communityRepository} from '../../services/community-repository'
+import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
+import {useForegroundRefresh} from './useForegroundRefresh'
 import {isSafeExternalHttpsUrl} from '../../utils/community'
 import {formatErrorMessage} from '../../utils/format'
 import {useForumTitleStylesheet} from '../forum/useForumTitleStylesheet'
@@ -22,12 +25,6 @@ import {useAnnouncements} from '../useAnnouncements'
 // 说明：编排社区首页两层视图（顶部 3D 景深轮播 + 下方「大家正在聊」双行横滑讨论墙）的数据加载、排期刷新与点击跳转。
 // 边界：轮播与帖子各自独立请求和容错；所有快照仅在当前已验证账号作用域内生效，切号或登出立即清空状态与定时器。
 
-interface TrackedBanner {
-  readonly item: CommunityBannerItem
-  readonly endsAtMono: number
-}
-
-const defaultBannerTtlMs = 3 * 60 * 1000
 const discussionPageSize = 12
 
 export function useCommunityHome() {
@@ -41,27 +38,34 @@ export function useCommunityHome() {
   const nowMono = ref(performance.now())
 
   // =============== 轮播状态与排期边界 ===============
-  const trackedBanners = ref<TrackedBanner[]>([])
-  const bannersLoading = ref(false)
-  const bannersLoaded = ref(false)
-  const bannersError = ref('')
-  const bannersUnsupported = ref(false)
+  const bannerRepo = communityRepository.banners
+  const bannerQuery = bannerRepo.use(() => true, () => false)
+  const bannersLoading = bannerQuery.isFetching
+  const bannersUnsupported = computed(() => bannerQuery.error.value instanceof CommunityError
+    && bannerQuery.error.value.reason === 'unsupported')
+  const bannersLoaded = computed(() => bannerQuery.data.value !== undefined || bannersUnsupported.value)
+  const bannersError = computed(() => bannerQuery.error.value && !bannersUnsupported.value
+    ? formatErrorMessage(bannerQuery.error.value) : '')
   const activeBannerIndex = ref(0)
   const busyBannerId = ref(0)
-
-  let bannersSequence = 0
-  let bannersFetchedAtMono = 0
-  let nextChangeAtMono = Number.POSITIVE_INFINITY
-  let effectiveExpiresAtMono = 0
   let scheduleTimer: ReturnType<typeof setTimeout> | undefined
   let expiryTickTimer: ReturnType<typeof setInterval> | undefined
 
-  // 过滤掉本地单调时钟判定已过期的轮播条目，离线时也能自动收起到期项。
-  const visibleBanners = computed<CommunityBannerItem[]>(() => (
-    trackedBanners.value
-      .filter((entry) => entry.endsAtMono > nowMono.value)
-      .map((entry) => entry.item)
-  ))
+  function toMonotonic(raw?: string): number {
+    const data = bannerQuery.data.value
+    const time = raw ? Date.parse(raw) : NaN
+    return data && Number.isFinite(time)
+      ? data.serverTimeMono + time - Date.parse(data.serverTime)
+      : Number.POSITIVE_INFINITY
+  }
+
+  const nextChangeAt = computed(() => {
+    const snapshot = bannerQuery.data.value
+    const next = toMonotonic(snapshot?.nextChangeAt)
+    return snapshot && next > snapshot.serverTimeMono ? next : Number.POSITIVE_INFINITY
+  })
+  const visibleBanners = computed<CommunityBannerItem[]>(() =>
+    (bannerQuery.data.value?.items ?? []).filter((banner) => toMonotonic(banner.endsAt) > nowMono.value))
 
   watch(visibleBanners, (list) => {
     if (!list.length) {
@@ -72,13 +76,10 @@ export function useCommunityHome() {
   })
 
   // =============== 大家正在聊状态 ===============
-  const postsPage = ref(0)
-  const postsLoading = ref(false)
-  const postsLoadingMore = ref(false)
-  const postsError = ref('')
+  const postsPage = ref(1)
   const discussionKey = (page: number) => [0, 0, '', false, 'hot', page, discussionPageSize] as const
   const discussionQueries = useQueries({queries: computed(() => Array.from({length: postsPage.value}, (_, index) =>
-    forumRepository.posts.options(discussionKey(index + 1)),
+    forumRepository.posts.options(discussionKey(index + 1), false),
   ))}, queryClient)
   const posts = useForumAttribution(() => {
     const seen = new Set<number>()
@@ -90,7 +91,12 @@ export function useCommunityHome() {
   })
   const lastDiscussionPage = computed(() => discussionQueries.value.at(-1)?.data)
   const postsTotal = computed(() => discussionQueries.value[0]?.data?.total ?? 0)
-  const postsLoaded = computed(() => !!discussionQueries.value[0]?.data)
+  const postsLoading = computed(() => Boolean(discussionQueries.value[0]?.isFetching))
+  const postsLoadingMore = computed(() => postsPage.value > 1 && Boolean(discussionQueries.value.at(-1)?.isFetching))
+  const postsError = computed(() => {
+    const error = discussionQueries.value[0]?.error
+    return error ? formatErrorMessage(error) : ''
+  })
   const postsHasMore = computed(() => {
     const last = lastDiscussionPage.value
     return !!last && (last.list?.length ?? 0) >= discussionPageSize
@@ -114,122 +120,64 @@ export function useCommunityHome() {
     if (!active.value || !isAuthenticated.value || bannersUnsupported.value) return
 
     // 有到期时间窗时定期推进本地单调时钟，确保离线或静置时过期条目及时收起。
-    const hasExpiringBanner = trackedBanners.value.some((entry) => Number.isFinite(entry.endsAtMono))
+    const hasExpiringBanner = bannerQuery.data.value?.items.some((item) => Boolean(item.endsAt))
     if (hasExpiringBanner) {
       expiryTickTimer = setInterval(() => {
         nowMono.value = performance.now()
       }, 15_000)
     }
 
-    if (Number.isFinite(nextChangeAtMono)) {
-      const delay = Math.max(500, Math.round(nextChangeAtMono - performance.now()) + 250)
+    if (Number.isFinite(nextChangeAt.value)) {
+      const delay = Math.max(500, Math.round(nextChangeAt.value - performance.now()) + 250)
       scheduleTimer = setTimeout(() => {
-        if (!active.value || !isAuthenticated.value) return
-        if (document.visibilityState === 'visible') {
-          void loadBanners(true)
-        }
+        if (canRefresh()) refreshBannerSchedule()
       }, Math.min(delay, 2_147_483_647))
     }
   }
 
-  // =============== 数据请求：轮播 ===============
+  watch(bannerQuery.data, () => {
+    nowMono.value = performance.now()
+    armBannerTimers()
+  })
+
+  function refreshBannerSchedule(): void {
+    clearTimeout(scheduleTimer)
+    nowMono.value = performance.now()
+    void bannerRepo.sync(true, {force: true}).catch(() => undefined)
+  }
+
   async function loadBanners(force = false): Promise<void> {
     if (!isAuthenticated.value) return
-    const sessionKey = accountSessionKey.value
-    const sequence = ++bannersSequence
-    const isCurrent = () => sessionKey === accountSessionKey.value && sequence === bannersSequence
-    if (!bannersLoaded.value || force) {
-      bannersLoading.value = true
-    }
-    bannersError.value = ''
-    const requestStartedAt = performance.now()
-
     try {
-      const result = await fetchCommunityBanners(force)
-      if (!isCurrent()) return
-      const serverNowMs = Date.parse(result.serverTime)
-      const validServerClock = Number.isFinite(serverNowMs)
-
-      trackedBanners.value = (result.items ?? []).map((item) => {
-        let endsAtMono = Number.POSITIVE_INFINITY
-        if (validServerClock && item.endsAt) {
-          const endMs = Date.parse(item.endsAt)
-          if (Number.isFinite(endMs)) {
-            endsAtMono = requestStartedAt + (endMs - serverNowMs)
-          }
-        }
-        return {item, endsAtMono}
-      })
-
-      nextChangeAtMono = Number.POSITIVE_INFINITY
-      if (validServerClock && result.nextChangeAt) {
-        const nextMs = Date.parse(result.nextChangeAt)
-        if (Number.isFinite(nextMs) && nextMs > serverNowMs) {
-          nextChangeAtMono = requestStartedAt + (nextMs - serverNowMs)
-        }
-      }
-      bannersFetchedAtMono = requestStartedAt
-      effectiveExpiresAtMono = Math.min(requestStartedAt + defaultBannerTtlMs, nextChangeAtMono)
-      nowMono.value = performance.now()
-      bannersUnsupported.value = false
-      bannersLoaded.value = true
-      armBannerTimers()
+      await bannerRepo.load(true, force)
     } catch (error) {
-      if (!isCurrent()) return
-      if (error instanceof CommunityError && error.reason === 'unsupported') {
-        trackedBanners.value = []
-        bannersUnsupported.value = true
-        bannersLoaded.value = true
-        bannersError.value = ''
-        clearBannerTimers()
-        return
+      if (force && bannerQuery.data.value && !isCancelledError(error)) {
+        message.error(formatErrorMessage(error))
       }
-      bannersError.value = formatErrorMessage(error)
-    } finally {
-      if (isCurrent()) bannersLoading.value = false
     }
   }
 
-  // =============== 数据请求：大家正在聊 ===============
   async function loadPosts(reset = true, force = false): Promise<void> {
-    if (!isAuthenticated.value) return
-    if (!reset && (postsLoading.value || postsLoadingMore.value || !postsHasMore.value)) return
+    if (!isAuthenticated.value || (!force && (postsLoading.value || postsLoadingMore.value))) return
+    if (!reset && (!postsHasMore.value || performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs && lastLoadMoreErrorAt > 0)) return
     const targetPage = reset ? 1 : postsPage.value + 1
     const sessionKey = accountSessionKey.value
     const sequence = ++postsSequence
     const isCurrent = () => sessionKey === accountSessionKey.value && sequence === postsSequence
-
-    if (reset) {
-      postsLoading.value = true
-      postsError.value = ''
-      lastLoadMoreErrorAt = 0
-    } else {
-      if (lastLoadMoreErrorAt > 0 && performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs) {
-        return
-      }
-      postsLoadingMore.value = true
-    }
+    if (!reset) postsPage.value = targetPage
 
     try {
       await forumRepository.posts.load(discussionKey(targetPage), force)
       if (!isCurrent()) return
       postsPage.value = targetPage
       lastLoadMoreErrorAt = 0
-      postsError.value = ''
     } catch (error) {
       if (!isCurrent() || isCancelledError(error)) return
-      const text = formatErrorMessage(error)
-      if (reset) {
-        postsError.value = text
-      } else {
+      if (!reset) {
+        postsPage.value = targetPage - 1
         lastLoadMoreErrorAt = performance.now()
-        message.error(text)
       }
-    } finally {
-      if (isCurrent()) {
-        postsLoading.value = false
-        postsLoadingMore.value = false
-      }
+      if (!reset || (force && posts.value.length)) message.error(formatErrorMessage(error))
     }
   }
 
@@ -325,74 +273,68 @@ export function useCommunityHome() {
   }
 
   // =============== 前台恢复、缓存页激活与账号切换 ===============
-  function checkBannerFreshness(): void {
-    if (!active.value || !isAuthenticated.value || bannersUnsupported.value) return
+  function canRefresh(): boolean {
+    return active.value && isAuthenticated.value && document.visibilityState === 'visible'
+  }
+
+  function refreshVisible(): void {
+    if (!canRefresh()) return
     nowMono.value = performance.now()
-    if (!bannersLoaded.value) {
-      void loadBanners(false)
-      return
+    if (!bannersUnsupported.value) {
+      if (!bannersLoaded.value) {
+        if (!bannersLoading.value) void loadBanners()
+      } else if (nowMono.value >= nextChangeAt.value) {
+        if (!bannersLoading.value) refreshBannerSchedule()
+      } else {
+        armBannerTimers()
+        void bannerRepo.sync(true).catch(() => undefined)
+      }
     }
-    if (nowMono.value >= effectiveExpiresAtMono || (bannersFetchedAtMono > 0 && nowMono.value - bannersFetchedAtMono >= defaultBannerTtlMs)) {
-      void loadBanners(true)
+    if (!discussionQueries.value[0]?.data) {
+      if (!postsLoading.value) void loadPosts()
     } else {
-      armBannerTimers()
+      for (let page = 1; page <= postsPage.value; page++) {
+        if (discussionQueries.value[page - 1]?.data) {
+          void forumRepository.posts.sync(discussionKey(page)).catch(() => undefined)
+        }
+      }
     }
+    void forumRepository.titleStyles.sync(true).catch(() => undefined)
   }
 
-  function handleForegroundResume(): void {
-    if (document.visibilityState === 'visible') {
-      checkBannerFreshness()
+  const stopUpdates = onCommunityCacheUpdate(({api, target, removed}) => {
+    if (!canRefresh() || removed) return
+    if (api === 'community.banners') {
+      void bannerRepo.sync(true, {snapshotOnly: true}).catch(() => undefined)
+    } else if (api === 'forum.posts') {
+      for (let page = 1; page <= postsPage.value; page++) {
+        const key = discussionKey(page)
+        if (matchesForumPage(target, key)) void forumRepository.posts.sync(key, {snapshotOnly: true}).catch(() => undefined)
+      }
     }
-  }
-
-  function resetAllState(): void {
-    clearBannerTimers()
-    bannersSequence++
-    postsSequence++
-    trackedBanners.value = []
-    bannersLoading.value = false
-    bannersLoaded.value = false
-    bannersError.value = ''
-    bannersUnsupported.value = false
-    activeBannerIndex.value = 0
-    busyBannerId.value = 0
-    bannersFetchedAtMono = 0
-    nextChangeAtMono = Number.POSITIVE_INFINITY
-    effectiveExpiresAtMono = 0
-    postsPage.value = 0
-    postsLoading.value = false
-    postsLoadingMore.value = false
-    postsError.value = ''
-    lastLoadMoreErrorAt = 0
-  }
+  })
+  onScopeDispose(stopUpdates)
+  useForegroundRefresh(canRefresh, refreshVisible)
 
   function activatePage(): void {
+    if (active.value) return
     active.value = true
-    window.addEventListener('focus', handleForegroundResume)
-    document.addEventListener('visibilitychange', handleForegroundResume)
-    if (!isAuthenticated.value) return
-    checkBannerFreshness()
-    if (!postsLoaded.value && !postsLoading.value) {
-      void loadPosts(true, false)
-    }
+    refreshVisible()
   }
 
   function deactivatePage(): void {
     active.value = false
     clearBannerTimers()
-    window.removeEventListener('focus', handleForegroundResume)
-    document.removeEventListener('visibilitychange', handleForegroundResume)
   }
 
-  watch(accountSessionKey, (nextKey, prevKey) => {
-    if (nextKey === prevKey) return
-    resetAllState()
-    if (nextKey && active.value) {
-      void Promise.all([
-        loadBanners(false),
-        loadPosts(true, false),
-      ])
-    }
+  watch(accountSessionKey, () => {
+    clearBannerTimers()
+    postsSequence++
+    activeBannerIndex.value = 0
+    busyBannerId.value = 0
+    postsPage.value = 1
+    lastLoadMoreErrorAt = 0
+    refreshVisible()
   })
 
   onMounted(activatePage)

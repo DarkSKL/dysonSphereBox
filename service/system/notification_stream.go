@@ -7,7 +7,10 @@ import (
 	"math/rand/v2"
 	"time"
 
+	communityAPI "DysonSphereBox/apiDefinition/community"
+	forumAPI "DysonSphereBox/apiDefinition/forum"
 	systemConstant "DysonSphereBox/constant/system"
+	"DysonSphereBox/core/requestcache"
 	"DysonSphereBox/helper/system/account"
 	"DysonSphereBox/helper/system/notification"
 )
@@ -74,6 +77,10 @@ func (s *NotificationService) keepConnected(parent context.Context, initial noti
 		started := time.Now()
 		session.Stream(ctx, func(event string) {
 			if ctx.Err() == nil && session.Context.Err() == nil {
+				switch event {
+				case systemConstant.NotificationConnected, systemConstant.NotificationMessage, systemConstant.NotificationRecall:
+					s.markCommunityStale(session)
+				}
 				emit(session.Key, event)
 			}
 		})
@@ -90,4 +97,13 @@ func (s *NotificationService) keepConnected(parent context.Context, initial noti
 		}
 		backoff = min(backoff*2, 30*time.Second)
 	}
+}
+
+// 职责：将可信通知解释为社区数据可能变化；使用：收到建连、通知或撤回帧时；边界：原会话只标脏，后续视图读取才会重验。
+func (s *NotificationService) markCommunityStale(session notification.Session) {
+	account.ServerRequests().MarkStale(requestcache.Scope{ID: session.Key, Context: session.Context},
+		forumAPI.CategoriesAPI.ID, forumAPI.PostsAPI.ID, forumAPI.PostDetailAPI.ID, forumAPI.RepliesAPI.ID,
+		forumAPI.AuthorProfileAPI.ID, forumAPI.MyPostsAPI.ID, forumAPI.MyPostDetailAPI.ID, forumAPI.MyOverviewAPI.ID,
+		forumAPI.MyTitlesAPI.ID, forumAPI.TitleStylesheetAPI.ID, communityAPI.BannersAPI.ID,
+	)
 }

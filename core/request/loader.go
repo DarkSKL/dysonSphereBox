@@ -187,7 +187,9 @@ func validateDesc(desc *api.ApiDesc) error {
 	if desc.Timeout < 0 || desc.UploadTimeout < 0 || desc.RequestLimit < 0 || desc.ResponseLimit < 0 {
 		return fmt.Errorf("超时或请求大小限制无效")
 	}
-	if desc.Cache.Mode > api.ViewSnapshot || desc.Cache.TTL < 0 || (desc.Cache.Mode == api.CacheOff) != (desc.Cache.TTL == 0) {
+	if desc.Cache.Mode > api.ViewSnapshot || desc.Cache.TTL < 0 || (desc.Cache.Mode == api.CacheOff) != (desc.Cache.TTL == 0) ||
+		desc.Cache.RevalidateAfter < 0 || desc.Cache.RevalidateAfter > desc.Cache.TTL ||
+		(desc.Cache.RemoveOnNotFound && desc.Cache.RevalidateAfter == 0) {
 		return fmt.Errorf("缓存模式和有效期不匹配")
 	}
 	if desc.Cache.Mode != api.CacheOff || desc.ShareRequest || len(desc.Cache.HitSource) > 0 {

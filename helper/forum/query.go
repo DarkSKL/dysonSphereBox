@@ -40,8 +40,8 @@ func init() {
 }
 
 // QueryCategories 职责：读取论坛分类；使用：列表和发帖表单；边界：Force 跳过进程内视图快照。
-func QueryCategories(ctx context.Context, sessionKey string, force bool) ([]api.Category, error) {
-	return DoJSON[[]api.Category](ctx, api.CategoriesAPI, request.Input{SessionKey: sessionKey, Force: force})
+func QueryCategories(ctx context.Context, input api.SessionRequest) ([]api.Category, error) {
+	return DoJSON[[]api.Category](ctx, api.CategoriesAPI, request.Input{SessionKey: input.SessionKey, Force: input.Force, SnapshotOnly: input.SnapshotOnly})
 }
 
 // QueryPosts 职责：按分类、作者、关键词、精华状态与排序查询公开帖子分页。
@@ -75,7 +75,7 @@ func QueryPosts(ctx context.Context, input api.PostListRequest) (api.PostPage, e
 		query.Set("onlyFeatured", "true")
 	}
 	return DoJSON[api.PostPage](ctx, api.PostsAPI, request.Input{
-		SessionKey: input.SessionKey, Query: query, Force: input.Force, Target: target,
+		SessionKey: input.SessionKey, Query: query, Force: input.Force, SnapshotOnly: input.SnapshotOnly, Target: target,
 	})
 }
 
@@ -85,17 +85,18 @@ func QueryPostDetail(ctx context.Context, input api.PostDetailRequest) (api.Post
 	if err != nil {
 		return api.PostDetail{}, err
 	}
-	query.Force = input.Force
+	query.Force, query.SnapshotOnly = input.Force, input.SnapshotOnly
 	return DoJSON[api.PostDetail](ctx, api.PostDetailAPI, query)
 }
 
-// QueryReplies 职责：按帖子读取回复分页；使用：详情评论区；边界：只共享等价在途请求。
+// QueryReplies 职责：按帖子读取回复分页；使用：详情评论区；边界：同会话内复用回复快照，并支持写后失效。
 func QueryReplies(ctx context.Context, input api.ReplyListRequest) (api.ReplyPage, error) {
 	query, err := IDInput(input.SessionKey, input.PostID)
 	if err != nil {
 		return api.ReplyPage{}, err
 	}
 	query.Query = pageValues(input.Page, input.PageSize)
+	query.Force, query.SnapshotOnly = input.Force, input.SnapshotOnly
 	return DoJSON[api.ReplyPage](ctx, api.RepliesAPI, query)
 }
 
@@ -105,7 +106,7 @@ func QueryAuthorProfile(ctx context.Context, input api.AuthorProfileRequest) (ap
 	if err != nil {
 		return api.AuthorProfile{}, err
 	}
-	call.Force = input.Force
+	call.Force, call.SnapshotOnly = input.Force, input.SnapshotOnly
 	return DoJSON[api.AuthorProfile](ctx, api.AuthorProfileAPI, call)
 }
 
@@ -127,7 +128,7 @@ func QueryMyPosts(ctx context.Context, input api.MyPostListRequest) (api.MyPostP
 		query.Set("keyword", keyword)
 	}
 	return DoJSON[api.MyPostPage](ctx, api.MyPostsAPI, request.Input{
-		SessionKey: input.SessionKey, Query: query, Force: input.Force,
+		SessionKey: input.SessionKey, Query: query, Force: input.Force, SnapshotOnly: input.SnapshotOnly,
 	})
 }
 
@@ -137,13 +138,13 @@ func QueryMyPostDetail(ctx context.Context, input api.PostDetailRequest) (api.My
 	if err != nil {
 		return api.MyPostDetail{}, err
 	}
-	call.Force = input.Force
+	call.Force, call.SnapshotOnly = input.Force, input.SnapshotOnly
 	return DoJSON[api.MyPostDetail](ctx, api.MyPostDetailAPI, call)
 }
 
 // QueryMyOverview 职责：读取当前登录作者托管空间配额与各状态帖子计数；使用：创作管理台空间条、状态计数与本人主页创作卡；边界：仅限当前已验证会话。
-func QueryMyOverview(ctx context.Context, sessionKey string, force bool) (api.MyOverview, error) {
-	return DoJSON[api.MyOverview](ctx, api.MyOverviewAPI, request.Input{SessionKey: sessionKey, Force: force})
+func QueryMyOverview(ctx context.Context, input api.SessionRequest) (api.MyOverview, error) {
+	return DoJSON[api.MyOverview](ctx, api.MyOverviewAPI, request.Input{SessionKey: input.SessionKey, Force: input.Force, SnapshotOnly: input.SnapshotOnly})
 }
 
 // IDInput 职责：绑定正整数资源、作者或帖子 ID；使用：论坛动态路由和失效目标；边界：零 ID 在联网前拒绝。

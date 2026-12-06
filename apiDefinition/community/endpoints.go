@@ -29,8 +29,9 @@ var (
 		ShareRequest: true,
 		Timeout:      10 * time.Second,
 		Cache: api.CachePolicy{
-			Mode: api.ViewSnapshot,
-			TTL:  3 * time.Minute,
+			Mode:            api.ViewSnapshot,
+			TTL:             3 * time.Minute,
+			RevalidateAfter: 45 * time.Second,
 		},
 		Envelope: api.EnvelopePolicy{
 			RequireMessage: true,

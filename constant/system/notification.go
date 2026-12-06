@@ -4,6 +4,8 @@ package system
 
 // 职责：区分全局通知变化；使用：流读取器与应用级事件桥；边界：事件不能作为站内信内容。
 const (
+	// CacheUpdatedRuntimeEvent 职责：命名快照更新事件；使用：桌面转发后台重验结果；边界：只发送会话、接口、目标及移除标记。
+	CacheUpdatedRuntimeEvent = "system:cacheUpdated"
 	// NotificationRuntimeEvent 职责：命名 Wails 事件；使用：全局会话监听；边界：只发作用域和原因。
 	NotificationRuntimeEvent = "system:notifications"
 	// NotificationConnected 职责：表示收到建连首帧；使用：首次和每次重连后校准；边界：每条连接一次。

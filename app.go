@@ -9,6 +9,7 @@ import (
 	"DysonSphereBox/constant/logging"
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core/diagnostics"
+	"DysonSphereBox/core/requestcache"
 	logStore "DysonSphereBox/helper/system/logging"
 	appUpdater "DysonSphereBox/helper/updater"
 	"DysonSphereBox/service"
@@ -65,6 +66,9 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	core.GLOBAL.RuntimeContext = ctx
 
+	accountHelper.ConfigureCacheUpdates(func(update requestcache.Update) {
+		runtime.EventsEmit(ctx, systemConstant.CacheUpdatedRuntimeEvent, update)
+	})
 	err := accountHelper.ServerRequests().Loader.LoadAll(boxAPI.Endpoints()...)
 	if err == nil {
 		err = core.InitDatabase(databaseTemplate)
@@ -119,6 +123,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 // 使用：Wails 框架在应用退出时自动调用。
 // 边界：关闭失败只记录到控制台，避免退出流程二次 panic。
 func (a *App) shutdown(ctx context.Context) {
+	accountHelper.ConfigureCacheUpdates(nil)
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
 	accountHelper.StopServerRequests()
 	if a.stopCommunityWarmup != nil {

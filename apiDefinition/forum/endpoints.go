@@ -39,31 +39,31 @@ const (
 	transferTimeout = 15 * time.Minute
 )
 
-// 职责：声明论坛各视图的读取策略；使用：论坛辅助层执行读取；边界：回复与私有帖子详情仅合并在途请求，列表、档案、个人创作与成长视图支持会话内短时快照与强制刷新。
+// 职责：声明论坛各视图的读取策略；使用：论坛辅助层执行读取；边界：论坛快照仅限当前可信会话，支持后台重验和显式强刷。
 var (
-	// CategoriesAPI 职责：查询论坛启用分类列表（5 分钟视图缓存）；使用：QueryCategories；边界：Force 可跳过缓存。
-	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 5*time.Minute, false,
+	// CategoriesAPI 职责：查询论坛启用分类列表（2 分钟冷却与 10 分钟快照）；使用：QueryCategories；边界：Force 可跳过缓存。
+	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 2*time.Minute, 10*time.Minute, false,
 		api.CacheSource{API: EquipMyTitleID})
-	// PostsAPI 职责：分页查询可见帖子列表（2 分钟视图缓存）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
-	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 2*time.Minute, true,
+	// PostsAPI 职责：分页查询可见帖子列表（20 秒冷却与 5 分钟快照）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
+	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 20*time.Second, 5*time.Minute, true,
 		api.CacheSource{API: PublishPostID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: EquipMyTitleID})
-	// PostDetailAPI 职责：读取单篇公开帖子详情（1 分钟视图缓存）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
-	PostDetailAPI = forumQuery("forum.postDetail", "读取帖子详情", PathPostDetail, time.Minute, false,
+	// PostDetailAPI 职责：读取单篇公开帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
+	PostDetailAPI = postDetailQuery("forum.postDetail", "读取帖子详情", PathPostDetail, 15*time.Second, 3*time.Minute,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// RepliesAPI 职责：分页查询单帖回复（仅合并在途请求）；使用：QueryReplies；边界：新回复、删帖或切换头衔后失效。
-	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 0, true,
+	// RepliesAPI 职责：分页查询单帖回复（15 秒冷却与 3 分钟快照）；使用：QueryReplies；边界：新回复、删帖或切换头衔后失效。
+	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 15*time.Second, 3*time.Minute, true,
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（2 分钟视图缓存）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
-	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 2*time.Minute, false,
+	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（30 秒冷却与 5 分钟快照）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
+	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 30*time.Second, 5*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
@@ -71,34 +71,34 @@ var (
 		api.CacheSource{API: UploadMyBannerID},
 		api.CacheSource{API: DeleteMyBannerID},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（2 分钟视图缓存 + 在途合并）；使用：QueryMyPosts；边界：仅限当前登录会话，Force 可跳过缓存，发帖、编辑、删帖、回复或切换头衔后失效。
-	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 2*time.Minute, true,
+	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（15 秒冷却与 5 分钟快照）；使用：QueryMyPosts；边界：仅限当前登录会话，Force 可跳过缓存，发帖、编辑、删帖、回复或切换头衔后失效。
+	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 15*time.Second, 5*time.Minute, true,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（实时读取 + 在途合并）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
-	MyPostDetailAPI = forumQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 0, false,
+	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
+	MyPostDetailAPI = postDetailQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 15*time.Second, 3*time.Minute,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（2 分钟视图缓存 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入或切换头衔后失效。
-	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 2*time.Minute, false,
+	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（20 秒冷却与 5 分钟快照 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入或切换头衔后失效。
+	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 20*time.Second, 5*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyTitlesAPI 职责：读取当前账号完整头衔与成长中心（1 分钟视图缓存）；使用：QueryMyTitles；边界：Force 可跳过缓存，发帖、回复、编辑、删帖或切换头衔后失效。
-	MyTitlesAPI = forumQuery("forum.myTitles", "读取我的头衔与成长", PathMyTitles, time.Minute, false,
+	// MyTitlesAPI 职责：读取当前账号完整头衔与成长中心（30 秒冷却与 5 分钟快照）；使用：QueryMyTitles；边界：Force 可跳过缓存，发帖、回复、编辑、删帖或切换头衔后失效。
+	MyTitlesAPI = forumQuery("forum.myTitles", "读取我的头衔与成长", PathMyTitles, 30*time.Second, 5*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: PublishReplyID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: EquipMyTitleID})
-	// TitleStylesheetAPI 职责：声明头衔样式表的读取策略；使用：QueryTitleStylesheet；边界：缓存两分钟，支持强制刷新，佩戴变更后失效。
-	TitleStylesheetAPI = forumQuery("forum.titleStylesheet", "读取论坛头衔自定义样式表", PathTitleStylesheet, 2*time.Minute, false,
+	// TitleStylesheetAPI 职责：声明头衔样式表的读取策略；使用：QueryTitleStylesheet；边界：2 分钟冷却与 10 分钟快照，支持强制刷新，佩戴变更后失效。
+	TitleStylesheetAPI = forumQuery("forum.titleStylesheet", "读取论坛头衔自定义样式表", PathTitleStylesheet, 2*time.Minute, 10*time.Minute, false,
 		api.CacheSource{API: EquipMyTitleID})
 )
 
@@ -152,16 +152,23 @@ func forumJSON(id, description, method, path string) *api.ApiDesc {
 // 职责：构造论坛只读查询策略。
 // 使用：分类、列表、详情、回复、作者档案与个人创作视图声明。
 // 边界：ttl 为 0 时仅合并在途请求，不保留进程内缓存。
-func forumQuery(id, description, path string, ttl time.Duration, paged bool, sources ...api.CacheSource) *api.ApiDesc {
+func forumQuery(id, description, path string, revalidateAfter, ttl time.Duration, paged bool, sources ...api.CacheSource) *api.ApiDesc {
 	desc := forumJSON(id, description, http.MethodGet, path)
 	desc.ShareRequest = true
 	desc.Cache.HitSource = sources
 	if ttl > 0 {
-		desc.Cache.Mode, desc.Cache.TTL = api.ViewSnapshot, ttl
+		desc.Cache.Mode, desc.Cache.TTL, desc.Cache.RevalidateAfter = api.ViewSnapshot, ttl, revalidateAfter
 	}
 	if paged {
 		desc.BeforeMiddleware = []api.MiddlewareID{NormalizePage}
 	}
+	return desc
+}
+
+// 职责：为帖子详情启用不可见检测；使用：公开与私读详情声明；边界：只有确认下架的后台重验发移除事件。
+func postDetailQuery(id, description, path string, revalidateAfter, ttl time.Duration, sources ...api.CacheSource) *api.ApiDesc {
+	desc := forumQuery(id, description, path, revalidateAfter, ttl, false, sources...)
+	desc.Cache.RemoveOnNotFound = true
 	return desc
 }
 

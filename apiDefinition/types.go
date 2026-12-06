@@ -46,9 +46,13 @@ type CacheSource struct {
 
 // CachePolicy 职责：配置结果复用及写后失效；使用：加载器装配内存查询；边界：TTL 是复用时间上限。
 type CachePolicy struct {
-	Mode      CacheMode
-	TTL       time.Duration
-	HitSource []CacheSource
+	Mode CacheMode
+	TTL  time.Duration
+	// RevalidateAfter 职责：定义成功读取后的冷却期；使用：启用视图后台重验；边界：零值保持硬缓存行为。
+	RevalidateAfter time.Duration
+	// RemoveOnNotFound 职责：声明下架语义；使用：会失去可见性的详情；边界：仅后台重验确认 404 或业务 notFound 时发布移除提示。
+	RemoveOnNotFound bool
+	HitSource        []CacheSource
 }
 
 // ResponseMode 职责：选择响应适配；使用：适配器选择有界解码或流式消费；边界：零值为统一 JSON 外壳。

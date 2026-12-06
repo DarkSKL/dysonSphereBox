@@ -81,3 +81,20 @@ func (s *NotificationService) MarkRead(sessionKey, id string) (systemAPI.Notific
 	}
 	return result, err
 }
+
+// MarkAllRead 职责：批量确认当前账号全部未读站内信；使用：消息中心一键已读操作；边界：仅处理桌面可见且未撤回的未读投递，无未读时返回影响零行。
+func (s *NotificationService) MarkAllRead(sessionKey string) (systemAPI.NotificationReadResult, error) {
+	ctx, err := s.requestContext(sessionKey)
+	if err != nil {
+		return systemAPI.NotificationReadResult{}, err
+	}
+	result, err := notification.MarkAllUnread(ctx, sessionKey)
+	if result.Affected > 0 {
+		if err == nil {
+			account.RecordStateChange("notificationReadAll", "已全部标记站内信为已读")
+		} else {
+			account.RecordStateChange("notificationReadAll", "已批量标记部分站内信为已读")
+		}
+	}
+	return result, err
+}

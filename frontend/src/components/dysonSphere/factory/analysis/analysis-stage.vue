@@ -5,11 +5,11 @@ import {useAnalysisPalette} from '../../../../composables/dysonSphere/useAnalysi
 import {factoryStatisticsOf, type FactoryStatistics} from '../../../../types/factory-statistics'
 import ShareOverview from './share-overview.vue'
 import LazyPanel from '../lazy-panel.vue'
+import LineLoad from './line-load.vue'
 import MaterialLedger from './material-ledger.vue'
 
-// G6 和 F2 仅在对应子标签首次打开时加载，整体占比可先绘制。
+// G6 仅在电力构成子标签首次打开时按需加载，其余轻量子页直接渲染。
 const loadPowerRange = () => import('./power-range.vue')
-const loadLineLoad = () => import('./line-load.vue')
 
 // =============== 量化分析 ===============
 // 说明：预览区「量化分析」标签：左侧子标签切换图表页；视觉沿用平面预览的戴森球深空与纪念碑谷几何。
@@ -104,7 +104,7 @@ const emptyText = computed(() => {
           <template v-if="visited.has(entry.key)">
             <ShareOverview v-if="entry.key === 'share'" :stats="stats" :palette="palette" />
             <LazyPanel v-else-if="entry.key === 'power'" label="电力构成" :load="loadPowerRange" :stats="stats" :palette="palette" />
-            <LazyPanel v-else-if="entry.key === 'lines'" label="产线负载" :load="loadLineLoad" :stats="stats" :palette="palette" :plan="plan" :item-name="w.itemName" />
+            <LineLoad v-else-if="entry.key === 'lines'" :stats="stats" :palette="palette" :plan="plan" :item-name="w.itemName" />
             <MaterialLedger v-else :stats="stats" :palette="palette" />
           </template>
         </div>

@@ -633,6 +633,8 @@ type SessionRequest struct {
 	SessionKey string `json:"sessionKey"`
 	// Force 职责：显式刷新读取；使用：Wails 调用方跳过进程内快照；边界：仅用于客户端请求策略。
 	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // AuthorProfileRequest 描述查询作者公开档案的客户端入参。
@@ -646,6 +648,8 @@ type AuthorProfileRequest struct {
 	AuthorID uint `json:"authorId"`
 	// Force 职责：显式跳过短时缓存；使用：手动刷新作者页；边界：仅客户端使用。
 	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // PostListRequest 描述公开帖子分页查询参数。
@@ -671,6 +675,8 @@ type PostListRequest struct {
 	Sort string `json:"sort,omitempty"`
 	// Force 职责：显式刷新分页；使用：Wails 调用方跳过内存结果；边界：不发送给论坛服务器。
 	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // MyPostListRequest 描述「我的帖子」分页查询参数。
@@ -690,6 +696,8 @@ type MyPostListRequest struct {
 	PageSize int `json:"pageSize"`
 	// Force 职责：显式刷新；使用：客户端控制；边界：不发送给服务端。
 	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // PostDetailRequest 描述单篇帖子公开或私有详情查询参数。
@@ -703,6 +711,8 @@ type PostDetailRequest struct {
 	PostID uint `json:"postId"`
 	// Force 职责：显式核对最新详情；使用：资源状态变化后重新读取；边界：仅用于客户端请求策略。
 	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // DeletePostRequest 描述删除作者自己帖子的请求参数。
@@ -729,6 +739,10 @@ type ReplyListRequest struct {
 	Page int `json:"page"`
 	// PageSize 职责：每页数量；使用：分页查询；边界：默认 20，最大 100。
 	PageSize int `json:"pageSize"`
+	// Force 职责：绕过已保存的快照；使用：手动刷新或写后重新读取；边界：不发送给服务端。
+	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：回读 Go 快照；使用：轻事件投影；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
 // PublishBlueprintInput 描述发帖或编辑时以内联编码提交的蓝图信息。

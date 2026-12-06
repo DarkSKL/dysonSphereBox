@@ -1,11 +1,21 @@
 package notification
 
-// 职责：转换站内信分页用于桌面桥接；使用：通知服务；边界：投递 ID 在 JavaScript 中始终保留十进制字符串。
+// 职责：转换站内信分页用于桌面桥接，并执行批量标读未读站内信；使用：通知服务；边界：投递 ID 在 JavaScript 中始终保留十进制字符串。
 
 import (
+	"context"
+	"errors"
+	"net/url"
 	"strconv"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
+)
+
+const (
+	// markAllPageSize 与服务端桌面收件箱单页上限保持一致，减少批量标读往返次数。
+	markAllPageSize = 100
+	// markAllMaxBatches 防止服务端返回异常分页时陷入无限循环，单次最多处理 5000 条未读。
+	markAllMaxBatches = 50
 )
 
 // InboxEntry 职责：提供无精度损失的投递数据；使用：消息列表和标读；边界：业务 ID 保持服务端字符串格式。
@@ -50,4 +60,51 @@ func ToInboxPage(page systemAPI.NotificationPage) InboxPage {
 		})
 	}
 	return InboxPage{Page: page.Page, PageSize: page.PageSize, Total: page.Total, List: entries}
+}
+
+// MarkAllUnread 职责：分批查询并确认当前账号全部桌面可见未读站内信；使用：通知服务一键已读入口；边界：受单次批次上限保护，仅提交未撤回且未读的投递 ID，出现重复或零进展时立即结束。
+// 逻辑流：1. 按 unread=true 拉取当前首页未读投递 => 2. 过滤已撤回与已提交 ID 后批量调用 markRead => 3. 累计影响行数并在清空或无进展时返回。
+func MarkAllUnread(ctx context.Context, sessionKey string) (systemAPI.NotificationReadResult, error) {
+	seen := make(map[uint64]struct{})
+	var totalAffected int64
+	for batch := 0; batch < markAllMaxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return systemAPI.NotificationReadResult{Affected: totalAffected}, err
+		}
+		query := url.Values{
+			"page":     {"1"},
+			"pageSize": {strconv.Itoa(markAllPageSize)},
+			"unread":   {"true"},
+		}
+		page, err := Request[systemAPI.NotificationPage](ctx, sessionKey, systemAPI.NotificationInboxAPI, query, nil)
+		if err != nil {
+			return systemAPI.NotificationReadResult{Affected: totalAffected}, err
+		}
+		if page.Page < 1 || page.PageSize < 1 || page.Total < 0 {
+			return systemAPI.NotificationReadResult{Affected: totalAffected}, errors.New("消息分页响应无效")
+		}
+		ids := make([]uint64, 0, len(page.List))
+		for _, entry := range page.List {
+			if entry.ID == 0 || entry.ReadAt != "" || entry.RecalledAt != "" {
+				continue
+			}
+			if _, exists := seen[entry.ID]; exists {
+				continue
+			}
+			seen[entry.ID] = struct{}{}
+			ids = append(ids, entry.ID)
+		}
+		if len(ids) == 0 {
+			break
+		}
+		result, err := Request[systemAPI.NotificationReadResult](ctx, sessionKey, systemAPI.NotificationReadAPI, nil, &systemAPI.NotificationReadRequest{IDs: ids})
+		if err != nil {
+			return systemAPI.NotificationReadResult{Affected: totalAffected}, err
+		}
+		totalAffected += result.Affected
+		if result.Affected == 0 || page.Total <= int64(len(page.List)) || len(page.List) < page.PageSize {
+			break
+		}
+	}
+	return systemAPI.NotificationReadResult{Affected: totalAffected}, nil
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {Calendar, ChevronRight, UserRound} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
-import ForumTitleBadge from './forum-title-badge.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {forumRepository, useForumAuthor} from '../../services/forum-repository'
@@ -128,7 +128,7 @@ const shouldRender = computed(() => (
                 {{ displayName }}
               </button>
               <span v-else class="author-name-static" :title="displayName">{{ displayName }}</span>
-              <ForumTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
+              <UserTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
               <span v-if="isOwnPost" class="author-self-tag">本人</span>
             </div>
             <div class="author-sub-line">
@@ -258,7 +258,7 @@ const shouldRender = computed(() => (
             >
               {{ displayName }}
             </button>
-            <ForumTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
+            <UserTitleBadge v-if="effectiveAuthorTitle" :title="effectiveAuthorTitle" size="xs" />
             <span v-if="isOwnPost" class="author-self-tag">本人</span>
             <span
               v-if="authorProfileLoading && !authorProfile"

@@ -9,16 +9,18 @@ import type {
 } from '../../types/forum'
 import {resolveBannerImageUrl} from '../../utils/community'
 
-// =============== 社区头衔统一展示胶囊（含挂件贴纸与悬停藏品卡） ===============
-// 说明：全站唯一头衔外显组件，按服务端下发的 style、可选内置 icon、附加挂件图（ornamentImage）与 data-title-code 受控 CSS 渲染。
-// 交互：clickable 为 true 时可点击触发外部动作；开启 richTooltip 且头衔带有描述/获取时间/封面背景时，悬停呈现精致头衔信息浮卡。
-// 边界：头衔为空时不渲染；挂件或封面图片加载失败静默回退不破图；xs 高密度列表自动收敛挂件尺寸避免遮挡上下行。
+// =============== 专属用户头衔展示组件（全站统一外观与精密挂件排布） ===============
+// 说明：全站唯一的用户头衔渲染入口，统一处理档位皮肤、内置徽标、精密镶嵌挂件（ornamentImage）、
+// 服务端受控自定义样式钩子（.ds-title-badge[data-title-code]）以及悬停藏品浮卡。
+// 使用：论坛列表、帖子详情署名条、回复列表、博主资料卡、作者主页、头衔陈列室及社区首页卡片均复用本组件；
+// 所有尺寸（xs / sm / md）严格沿用一致的挂件方位与比例，常态沉稳静止，悬停时呈现克制的微机械响应。
+// 边界：头衔为空或名称为空时不渲染；挂件或封面加载失败静默降级不破图；保持零特异性默认样式以便服务端自定义 CSS 覆盖。
 
-export type ForumTitleBadgeSize = 'xs' | 'sm' | 'md'
+export type UserTitleBadgeSize = 'xs' | 'sm' | 'md'
 
 const props = withDefaults(defineProps<{
   readonly title?: ForumTitleBadge | null
-  readonly size?: ForumTitleBadgeSize
+  readonly size?: UserTitleBadgeSize
   readonly clickable?: boolean
   readonly tooltip?: string
   readonly richTooltip?: boolean
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   (event: 'click', e: MouseEvent): void
 }>()
 
+// =============== 枚举校验与媒体回退状态 ===============
 const allowedStyles = new Set<ForumTitleStyle>(['basic', 'advanced', 'rare', 'sponsor', 'official'])
 const allowedIcons = new Set<ForumTitleIcon>(['none', 'star', 'shield', 'crown', 'spark', 'orbit'])
 const allowedPositions = new Set<Exclude<ForumTitleOrnamentPosition, ''>>(['top-left', 'top-right', 'left', 'right'])
@@ -49,6 +52,7 @@ watch(() => props.title?.coverImage, () => {
   coverFailed.value = false
 })
 
+// =============== 头衔展示派生信息 ===============
 const resolvedName = computed(() => props.title?.name?.trim() ?? '')
 const resolvedCode = computed(() => props.title?.code?.trim() ?? '')
 const resolvedCategory = computed(() => props.title?.category?.trim() ?? '')
@@ -80,14 +84,11 @@ const resolvedOrnamentPosition = computed<Exclude<ForumTitleOrnamentPosition, ''
   return 'top-right'
 })
 
-// 左侧或紧凑列表态存在真实挂件图片时优先展示挂件，避免与左侧矢量图标拥挤；右侧挂件保留左侧图标以维持视觉平衡。
+// 仅当存在左侧/左上挂件时隐藏内置左侧图标，避免同侧叠加拥挤；右侧/右上挂件保留左侧图标，且所有尺寸保持一致。
 const hasOrnament = computed(() => Boolean(resolvedOrnamentUrl.value))
 
 const resolvedIcon = computed<Exclude<ForumTitleIcon, ''>>(() => {
-  if (
-    hasOrnament.value
-    && (props.size === 'xs' || resolvedOrnamentPosition.value === 'left' || resolvedOrnamentPosition.value === 'top-left')
-  ) {
+  if (hasOrnament.value && (resolvedOrnamentPosition.value === 'left' || resolvedOrnamentPosition.value === 'top-left')) {
     return 'none'
   }
   const raw = props.title?.icon?.trim() as ForumTitleIcon | undefined
@@ -127,7 +128,6 @@ const categoryLabel = computed(() => {
 
 const showRichPopover = computed(() => (
   props.richTooltip
-  && props.size !== 'xs'
   && Boolean(resolvedDescription.value || formattedGrantDate.value || resolvedCoverUrl.value)
 ))
 
@@ -138,6 +138,13 @@ const resolvedTooltip = computed(() => {
 
 const iconSize = computed(() => (props.size === 'xs' ? 9.5 : props.size === 'sm' ? 10.5 : 11.5))
 
+const badgeClasses = computed(() => [
+  `is-${props.size}`,
+  `style-${resolvedStyle.value}`,
+  {'is-clickable': props.clickable, 'has-ornament': hasOrnament.value},
+  hasOrnament.value ? `ornament-${resolvedOrnamentPosition.value}` : '',
+])
+
 function handleClick(event: MouseEvent): void {
   if (!props.clickable) return
   emit('click', event)
@@ -145,11 +152,11 @@ function handleClick(event: MouseEvent): void {
 </script>
 
 <template>
-  <!-- ~ 头衔展示胶囊与可选悬停浮卡 -->
-  <!-- * 说明：渲染头衔本体、可选挂件贴纸及受控自定义 CSS 钩子；非列表紧凑态下悬停可检视头衔描述、获取时间与专属封面 -->
-  <!-- * 交互：clickable 为 true 时呈现按钮语义；悬停延迟 220ms 展示藏品浮卡，避免扫过误触 -->
-  <!-- * 依赖：ForumTitleBadge、resolveBannerImageUrl 与全局 --ds-title-* Token -->
-  <!-- * 边界：图片失效自动隐藏对应图层，保证胶囊本身在任何环境下可读 -->
+  <!-- ~ 专属用户头衔胶囊与可选悬停藏品浮卡 -->
+  <!-- * 说明：全站统一渲染用户头衔胶囊、按方位等比缩放的悬浮挂件贴纸及服务端自定义 CSS 钩子 -->
+  <!-- * 交互：clickable 为 true 时呈现按钮语义；开启 richTooltip 时悬停 220ms 展示含封面、描述与铭刻时间的藏品浮卡 -->
+  <!-- * 依赖：ForumTitleBadge 数据契约、resolveBannerImageUrl 与全局 --ds-title-* Token -->
+  <!-- * 边界：图片失效自动隐藏对应图层，不破坏头衔文本可读性；外层容器避免 overflow:hidden 裁切悬出挂件 -->
   <n-popover
     v-if="resolvedName && showRichPopover"
     trigger="hover"
@@ -164,12 +171,7 @@ function handleClick(event: MouseEvent): void {
         :is="clickable ? 'button' : 'span'"
         :type="clickable ? 'button' : undefined"
         class="ds-title-badge"
-        :class="[
-          `is-${size}`,
-          `style-${resolvedStyle}`,
-          {'is-clickable': clickable, 'has-ornament': hasOrnament},
-          hasOrnament ? `ornament-${resolvedOrnamentPosition}` : '',
-        ]"
+        :class="badgeClasses"
         :data-title-code="resolvedCode || undefined"
         :data-title-style="resolvedStyle"
         :data-title-category="resolvedCategory || undefined"
@@ -230,18 +232,13 @@ function handleClick(event: MouseEvent): void {
     </div>
   </n-popover>
 
-  <!-- 紧凑无浮卡直出模式（xs 列表或抽屉内已有完整详情卡时使用） -->
+  <!-- 无浮卡直出模式（头衔陈列室已展开完整详情舞台，或无附加元数据） -->
   <component
     :is="clickable ? 'button' : 'span'"
     v-else-if="resolvedName"
     :type="clickable ? 'button' : undefined"
     class="ds-title-badge"
-    :class="[
-      `is-${size}`,
-      `style-${resolvedStyle}`,
-      {'is-clickable': clickable, 'has-ornament': hasOrnament},
-      hasOrnament ? `ornament-${resolvedOrnamentPosition}` : '',
-    ]"
+    :class="badgeClasses"
     :data-title-code="resolvedCode || undefined"
     :data-title-style="resolvedStyle"
     :data-title-category="resolvedCategory || undefined"
@@ -294,10 +291,6 @@ function handleClick(event: MouseEvent): void {
   letter-spacing: 0;
 }
 
-:where(.ds-title-badge.is-xs) {
-  border-radius: 3px;
-}
-
 :where(.ds-title-badge.style-basic) {
   background: var(--ds-title-basic-bg);
   border-color: var(--ds-title-basic-border);
@@ -346,18 +339,29 @@ function handleClick(event: MouseEvent): void {
   flex-shrink: 0;
   user-select: none;
   isolation: isolate;
-  transition: border-color 140ms ease, filter 140ms ease, transform 140ms ease;
+  transition:
+    border-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    filter 180ms ease,
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 
+  // xs / sm / md 统一按等比缩放，同时在镶嵌挂件一侧预留安全间距，避免贴撞相邻标签或时间戳。
   &.is-xs {
-    height: 18px;
-    padding: 0 5px;
+    height: 19px;
+    padding: 0 6px;
     font-size: 10.5px;
-    gap: 2.5px;
+    gap: 3px;
 
-    &.has-ornament {
-      padding-left: 4px;
-      padding-right: 5px;
-      gap: 3px;
+    &.has-ornament.ornament-left,
+    &.has-ornament.ornament-top-left {
+      padding-left: 18px;
+      margin-left: 4px;
+    }
+
+    &.has-ornament.ornament-right,
+    &.has-ornament.ornament-top-right {
+      padding-right: 18px;
+      margin-right: 4px;
     }
   }
 
@@ -369,12 +373,14 @@ function handleClick(event: MouseEvent): void {
 
     &.has-ornament.ornament-left,
     &.has-ornament.ornament-top-left {
-      padding-left: 20px;
+      padding-left: 21px;
+      margin-left: 4px;
     }
 
     &.has-ornament.ornament-right,
     &.has-ornament.ornament-top-right {
-      padding-right: 20px;
+      padding-right: 21px;
+      margin-right: 5px;
     }
   }
 
@@ -386,24 +392,22 @@ function handleClick(event: MouseEvent): void {
 
     &.has-ornament.ornament-left,
     &.has-ornament.ornament-top-left {
-      padding-left: 25px;
+      padding-left: 26px;
+      margin-left: 5px;
     }
 
     &.has-ornament.ornament-right,
     &.has-ornament.ornament-top-right {
-      padding-right: 25px;
+      padding-right: 26px;
+      margin-right: 6px;
     }
   }
 
   &.is-clickable {
     cursor: pointer;
 
-    &:hover {
-      filter: brightness(1.06);
-    }
-
     &:active {
-      transform: translateY(0.5px);
+      transform: scale(0.97);
     }
 
     &:focus-visible {
@@ -418,6 +422,7 @@ function handleClick(event: MouseEvent): void {
   z-index: 1;
   flex-shrink: 0;
   display: block;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 180ms ease;
 }
 
 .title-label {
@@ -427,121 +432,204 @@ function handleClick(event: MouseEvent): void {
   text-overflow: ellipsis;
 }
 
-// =============== 附加挂件贴纸（宠物 / 机甲 / 星体） ===============
+// =============== 精密镶嵌挂件（常态静谧，悬停呈现克制的微机械响应） ===============
+// 说明：取消高频列表中的常驻上下弹跳，改为精密锚定；挂件以贴近铭牌的支点作 transform-origin，
+// 仅在精准指针悬停或键盘聚焦时触发可中断的微抬升与金属光泽提亮，兼顾阅读静谧感与精致触感。
 .title-ornament {
+  position: absolute;
   pointer-events: none;
   object-fit: contain;
   display: block;
   flex-shrink: 0;
   z-index: 3;
-  filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.28));
-}
-
-// xs 紧凑列表行内嵌迷你挂件，不撑破行高
-.ds-title-badge.is-xs .title-ornament {
-  position: relative;
-  width: 14px;
-  height: 14px;
-}
-
-.ds-title-badge.is-sm .title-ornament {
-  position: absolute;
-  width: 22px;
-  height: 22px;
-  animation: ds-ornament-bob 3.2s ease-in-out infinite;
+  will-change: transform, filter;
+  filter:
+    drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.24))
+    drop-shadow(0 3px 6px rgb(0 0 0 / 0.14));
+  transition:
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    filter 200ms ease;
 
   &.pos-top-left {
-    left: -5px;
-    top: -8px;
+    transform-origin: 78% 82%;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
   }
 
   &.pos-top-right {
-    right: -6px;
-    top: -8px;
+    transform-origin: 22% 82%;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+
+  &.pos-left {
+    transform-origin: 85% 50%;
+    transform: translate3d(0, -50%, 0) scale(1);
+  }
+
+  &.pos-right {
+    transform-origin: 15% 50%;
+    transform: translate3d(0, -50%, 0) scale(1);
+  }
+}
+
+:root[data-theme='dark'] .title-ornament {
+  filter:
+    drop-shadow(0 1px 2px rgb(0 0 0 / 0.64))
+    drop-shadow(0 3px 7px rgb(0 0 0 / 0.34));
+}
+
+.ds-title-badge.is-xs .title-ornament {
+  width: 19px;
+  height: 19px;
+
+  &.pos-top-left {
+    left: -4px;
+    top: -5px;
+  }
+
+  &.pos-top-right {
+    right: -5px;
+    top: -5px;
   }
 
   &.pos-left {
     left: -5px;
     top: 50%;
-    transform: translateY(-50%);
-    animation: ds-ornament-center-bob 3.2s ease-in-out infinite;
+  }
+
+  &.pos-right {
+    right: -5px;
+    top: 50%;
+  }
+}
+
+.ds-title-badge.is-sm .title-ornament {
+  width: 23px;
+  height: 23px;
+
+  &.pos-top-left {
+    left: -5px;
+    top: -7px;
+  }
+
+  &.pos-top-right {
+    right: -6px;
+    top: -7px;
+  }
+
+  &.pos-left {
+    left: -6px;
+    top: 50%;
   }
 
   &.pos-right {
     right: -6px;
     top: 50%;
-    transform: translateY(-50%);
-    animation: ds-ornament-center-bob 3.2s ease-in-out infinite;
   }
 }
 
 .ds-title-badge.is-md .title-ornament {
-  position: absolute;
-  width: 28px;
-  height: 28px;
-  animation: ds-ornament-bob 3.2s ease-in-out infinite;
+  width: 29px;
+  height: 29px;
 
   &.pos-top-left {
-    left: -6px;
-    top: -11px;
+    left: -7px;
+    top: -10px;
   }
 
   &.pos-top-right {
     right: -8px;
-    top: -11px;
+    top: -10px;
   }
 
   &.pos-left {
-    left: -6px;
+    left: -7px;
     top: 50%;
-    transform: translateY(-50%);
-    animation: ds-ornament-center-bob 3.2s ease-in-out infinite;
   }
 
   &.pos-right {
     right: -8px;
     top: 50%;
-    transform: translateY(-50%);
-    animation: ds-ornament-center-bob 3.2s ease-in-out infinite;
   }
 }
 
-@keyframes ds-ornament-bob {
-  0%,
-  100% {
-    transform: translateY(0);
+@media (hover: hover) and (pointer: fine) {
+  .ds-title-badge:hover,
+  .ds-title-badge:focus-visible {
+    .title-emblem {
+      transform: scale(1.07);
+    }
+
+    .title-ornament {
+      filter:
+        drop-shadow(0 2px 3px rgb(0 0 0 / 0.28))
+        drop-shadow(0 5px 10px rgb(0 0 0 / 0.16))
+        brightness(1.06)
+        contrast(1.03);
+    }
+
+    .title-ornament.pos-top-left {
+      transform: translate3d(-0.5px, -1.5px, 0) scale(1.08) rotate(3deg);
+    }
+
+    .title-ornament.pos-top-right {
+      transform: translate3d(0.5px, -1.5px, 0) scale(1.08) rotate(-3deg);
+    }
+
+    .title-ornament.pos-left {
+      transform: translate3d(-1px, -50%, 0) scale(1.08);
+    }
+
+    .title-ornament.pos-right {
+      transform: translate3d(1px, -50%, 0) scale(1.08);
+    }
   }
 
-  50% {
-    transform: translateY(-2.5px);
-  }
-}
-
-@keyframes ds-ornament-center-bob {
-  0%,
-  100% {
-    transform: translateY(-50%);
+  :root[data-theme='dark'] .ds-title-badge:hover .title-ornament,
+  :root[data-theme='dark'] .ds-title-badge:focus-visible .title-ornament {
+    filter:
+      drop-shadow(0 2px 4px rgb(0 0 0 / 0.72))
+      drop-shadow(0 5px 12px rgb(0 0 0 / 0.42))
+      brightness(1.08)
+      contrast(1.04);
   }
 
-  50% {
-    transform: translateY(calc(-50% - 2px));
+  .ds-title-badge.is-clickable:hover {
+    filter: brightness(1.05);
+  }
+
+  .ds-title-badge.is-clickable:active {
+    .title-ornament.pos-top-left,
+    .title-ornament.pos-top-right {
+      transform: translate3d(0, 0, 0) scale(1.02) rotate(0deg);
+    }
+
+    .title-ornament.pos-left,
+    .title-ornament.pos-right {
+      transform: translate3d(0, -50%, 0) scale(1.02);
+    }
   }
 }
 
 // =============== 悬停头衔藏品浮卡 ===============
 .title-hover-card {
-  width: 248px;
-  border-radius: 5px;
+  width: 256px;
+  border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.28);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.26);
+}
+
+:root[data-theme='dark'] .title-hover-card {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    0 16px 40px rgb(0 0 0 / 0.56);
 }
 
 .hover-cover-wrap {
   position: relative;
-  height: 74px;
+  height: 82px;
   overflow: hidden;
   background: var(--ds-bg-panel);
 }
@@ -550,13 +638,19 @@ function handleClick(event: MouseEvent): void {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
   display: block;
 }
 
 .hover-cover-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, transparent 25%, var(--ds-bg-panel-elevated) 100%);
+  background: linear-gradient(
+    180deg,
+    transparent 34%,
+    color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, transparent) 80%,
+    var(--ds-bg-panel-elevated) 100%
+  );
 }
 
 .hover-card-body {
@@ -598,9 +692,33 @@ function handleClick(event: MouseEvent): void {
   padding-top: 2px;
 }
 
+:global(.ds-page-animations-off) .ds-title-badge,
+:global(.ds-page-animations-off) .title-emblem,
+:global(.ds-page-animations-off) .title-ornament {
+  transition: none !important;
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ds-title-badge,
+  .title-emblem,
   .title-ornament {
+    transition: opacity 150ms ease, filter 150ms ease !important;
     animation: none !important;
+  }
+
+  .ds-title-badge:hover .title-ornament.pos-top-left,
+  .ds-title-badge:hover .title-ornament.pos-top-right,
+  .ds-title-badge:focus-visible .title-ornament.pos-top-left,
+  .ds-title-badge:focus-visible .title-ornament.pos-top-right {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+
+  .ds-title-badge:hover .title-ornament.pos-left,
+  .ds-title-badge:hover .title-ornament.pos-right,
+  .ds-title-badge:focus-visible .title-ornament.pos-left,
+  .ds-title-badge:focus-visible .title-ornament.pos-right {
+    transform: translate3d(0, -50%, 0) scale(1);
   }
 }
 </style>

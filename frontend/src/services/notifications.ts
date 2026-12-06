@@ -1,4 +1,4 @@
-import {GetInbox, GetUnread, MarkRead} from '../../wailsjs/go/system/NotificationService'
+import {GetInbox, GetUnread, MarkAllRead, MarkRead} from '../../wailsjs/go/system/NotificationService'
 import type {notification, system} from '../../wailsjs/go/models'
 
 export type InboxEntry = notification.InboxEntry
@@ -17,4 +17,8 @@ export function fetchNotificationInbox(key: string, page: number): Promise<Inbox
 
 export function markNotificationRead(key: string, id: string): Promise<system.NotificationReadResult> {
   return MarkRead(key, id)
+}
+
+export function markAllNotificationsRead(key: string): Promise<system.NotificationReadResult> {
+  return MarkAllRead(key)
 }

@@ -1,5 +1,6 @@
-import {effectScope, watch} from 'vue'
+import {effectScope, onScopeDispose, watch} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
+import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
 import {forumRepository} from '../../services/forum-repository'
 
 // =============== 社区头衔动态样式表控制器 ===============
@@ -44,6 +45,9 @@ export function useForumTitleStylesheet() {
   if (!installed) {
     installed = true
     stylesheetScope.run(() => {
+      onScopeDispose(onCommunityCacheUpdate(({api}) => {
+        if (api === 'forum.titleStylesheet') void forumRepository.titleStyles.sync(true, {snapshotOnly: true}).catch(() => undefined)
+      }))
       const stylesheet = forumRepository.titleStyles.use(() => true)
       watch(accountSessionKey, () => applyStylesheetToDocument(''), {flush: 'sync'})
       watch(stylesheet.data, (data) => applyStylesheetToDocument(data?.css ?? ''), {immediate: true})

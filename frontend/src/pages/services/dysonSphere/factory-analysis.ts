@@ -119,7 +119,7 @@ export interface ShareMetricInfo {
   readonly short: string
 }
 export const SHARE_METRICS: readonly ShareMetricInfo[] = [
-  {key: 'building', code: '01', label: '建筑占比', short: '建筑'},
+  {key: 'building', code: '01', label: '建筑数量', short: '建筑'},
   {key: 'power', code: '02', label: '电力占比', short: '电力'},
   {key: 'production', code: '03', label: '生产占比', short: '生产'},
   {key: 'space', code: '04', label: '空间利用率', short: '空间'},

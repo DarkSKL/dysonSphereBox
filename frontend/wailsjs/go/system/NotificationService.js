@@ -10,6 +10,10 @@ export function GetUnread(arg1) {
   return window['go']['system']['NotificationService']['GetUnread'](arg1);
 }
 
+export function MarkAllRead(arg1) {
+  return window['go']['system']['NotificationService']['MarkAllRead'](arg1);
+}
+
 export function MarkRead(arg1, arg2) {
   return window['go']['system']['NotificationService']['MarkRead'](arg1, arg2);
 }

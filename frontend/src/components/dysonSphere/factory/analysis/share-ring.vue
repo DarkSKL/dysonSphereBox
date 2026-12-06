@@ -8,7 +8,7 @@ import {computed, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
 import ItemIcon from '../item-icon.vue'
 import {analysisReducedMotion, mixHex, rampAt, shareEntryTone, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
 import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
-import {formatInteger, formatPercent, formatShare, formatValue, shareReadingOf, shareValueOf, splitPower, type ShareEntry, type ShareMetricInfo, type ShareSpaceSummary} from '../../../../pages/services/dysonSphere/factory-analysis'
+import {formatInteger, formatPercent, formatShare, formatValue, shareReadingOf, splitPower, type ShareEntry, type ShareMetricInfo, type ShareSpaceSummary} from '../../../../pages/services/dysonSphere/factory-analysis'
 import {RING_RISE, RING_SCAN, RING_SQUASH, RING_START, fitRing, ringArcLength, ringPieces, ringPoint, ringSpans, ringTicks, type RingBlock, type RingPiece} from '../../../../pages/services/dysonSphere/analysis/iso-ring'
 
 // =============== 整体占比环形卡片 ===============
@@ -194,8 +194,16 @@ const hud = computed(() => {
 })
 
 // =============== 读数 ===============
-// 说明：环心的全息读数位于环孔正中；默认是本口径合计，悬停或固定时换成该项的占比、名称与数值。
+// 说明：环心的全息读数位于环孔正中；建筑口径聚焦与图例均优先展示实际台数（座），其余口径展示占比。
 const focusRow = computed(() => (active.value === null ? null : rows.value.find(row => row.index === active.value) ?? null))
+const focusReadout = computed<{value: string; unit: string; name: string; sub: string} | null>(() => {
+  const row = focusRow.value
+  if (!row) return null
+  if (props.info.key === 'building' && row.entry.kind === 'building') {
+    return {value: formatInteger(row.entry.count), unit: '座', name: row.entry.name, sub: `占 ${formatShare(row.share)}`}
+  }
+  return {value: formatShare(row.share), unit: '', name: row.entry.name, sub: shareReadingOf(row.entry, props.info.key)}
+})
 const headline = computed<{value: string; unit: string; caption: string}>(() => {
   const count = rows.value.length
   const key = props.info.key
@@ -211,7 +219,7 @@ const readoutStyle = computed(() => {
   const f = frame.value
   if (!f) return {}
   const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
-  return {left: `${f.cx}px`, top: `${f.cy - f.height * RING_RISE * 0.75}px`, width: `${f.inner * 1.7}px`, '--readout-size': `${clamp(f.outer * 0.19, 14, 30)}px`, '--caption-size': `${clamp(f.outer * 0.085, 9.5, 12)}px`}
+  return {left: `${f.cx}px`, top: `${f.cy - f.height * RING_RISE * 0.9}px`, width: `${f.inner * 1.82}px`, '--readout-size': `${clamp(f.outer * 0.2, 12.5, 28)}px`, '--caption-size': `${clamp(f.outer * 0.085, 9.5, 11.5)}px`}
 })
 const groundShadow = computed(() => (props.palette.dark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(27, 35, 51, 0.2)'))
 // 卡片没有边框，连接台地的那张靠更亮的底座光晕区分。
@@ -219,7 +227,7 @@ const glowStrength = computed(() => (props.palette.dark ? 0.24 : 0.16) * (props.
 const ariaLabel = computed(() => {
   const list = rows.value
   if (!list.length) return `${props.info.label}：${headline.value.caption}`
-  const parts = list.slice(0, 12).map(row => `${row.entry.name} ${formatShare(row.share)}`)
+  const parts = list.slice(0, 12).map(row => (props.info.key === 'building' ? `${row.entry.name} ${shareReadingOf(row.entry, 'building')}` : `${row.entry.name} ${formatShare(row.share)}`))
   return `${props.info.label}：${parts.join('，')}${list.length > 12 ? `，另有 ${list.length - 12} 项` : ''}`
 })
 
@@ -296,10 +304,10 @@ const onClick = (event: MouseEvent): void => {
         <template v-if="scene">
           <span v-for="icon in scene.icons" :key="icon.key" class="ring-icon" :style="{left: `${icon.x}px`, top: `${icon.y}px`, opacity: 1 - icon.dim * 0.65, transform: `translate(-50%, -50%) scale(${icon.pop})`}"><ItemIcon :name="icon.name" :size="icon.size" /></span>
           <div class="ring-readout" :style="readoutStyle" aria-hidden="true">
-            <template v-if="focusRow">
-              <strong class="type-display">{{ formatShare(focusRow.share) }}</strong>
-              <span class="readout-name">{{ focusRow.entry.name }}</span>
-              <small>{{ shareReadingOf(focusRow.entry, info.key) }}</small>
+            <template v-if="focusReadout">
+              <strong class="type-display">{{ focusReadout.value }}<em v-if="focusReadout.unit">{{ focusReadout.unit }}</em></strong>
+              <span class="readout-name">{{ focusReadout.name }}</span>
+              <small>{{ focusReadout.sub }}</small>
             </template>
             <template v-else>
               <strong class="type-display">{{ headline.value }}<em v-if="headline.unit">{{ headline.unit }}</em></strong>
@@ -309,17 +317,18 @@ const onClick = (event: MouseEvent): void => {
         </template>
       </div>
 
-      <!-- 图例：全部条目按环上顺序列出，小方块与块同色，数值为精确占比 -->
+      <!-- 图例：全部条目按环上顺序列出，小方块与块同色；建筑口径直出数量（座），其余口径展示精确占比 -->
       <ul v-if="legend.length" class="ring-legend" :aria-label="`${info.label}图例`">
         <li v-for="row in legend" :key="row.index">
-          <button type="button" class="legend-row" :class="{'is-active': active === row.index, 'is-pinned': pinned === row.index, 'is-muted': active !== null && active !== row.index}" :data-entry="row.index" :aria-pressed="pinned === row.index" :aria-label="`${row.entry.name} · ${shareReadingOf(row.entry, info.key)} · ${formatShare(row.share)}`">
+          <button type="button" class="legend-row" :class="{'is-active': active === row.index, 'is-pinned': pinned === row.index, 'is-muted': active !== null && active !== row.index}" :data-entry="row.index" :aria-pressed="pinned === row.index" :title="`${row.entry.name} · ${shareReadingOf(row.entry, info.key)}（占 ${formatShare(row.share)}）`" :aria-label="`${row.entry.name} · ${shareReadingOf(row.entry, info.key)} · ${formatShare(row.share)}`">
             <svg class="legend-cube" :class="{'is-ghost': !row.cube}" viewBox="0 0 10 11" aria-hidden="true">
               <template v-if="row.cube"><path d="M5 .6 9.4 3 5 5.4.6 3Z" :fill="row.cube.top" /><path d="M.6 3 5 5.4v5L.6 8Z" :fill="row.cube.left" /><path d="M9.4 3 5 5.4v5L9.4 8Z" :fill="row.cube.right" /></template>
               <path v-else d="M5 .6 9.4 3v5L5 10.4.6 8V3Z" />
             </svg>
             <ItemIcon :name="row.entry.icon" :size="16" />
             <span class="legend-name">{{ row.entry.name }}</span>
-            <span class="legend-share type-display">{{ formatShare(row.share) }}</span>
+            <span v-if="info.key === 'building' && row.entry.kind === 'building'" class="legend-share type-display">{{ formatInteger(row.entry.count) }}<em>座</em></span>
+            <span v-else class="legend-share type-display">{{ formatShare(row.share) }}</span>
           </button>
         </li>
       </ul>
@@ -367,13 +376,13 @@ const onClick = (event: MouseEvent): void => {
 .ring-icon { position: absolute; z-index: 2; display: flex; pointer-events: none; transition: opacity 120ms; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.22)); }
 
 // 环心读数：Oxanium 数字，夜间带一圈面板色光晕，压在底座光源与扫描线上仍清晰。
-.ring-readout { position: absolute; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; transform: translate(-50%, -50%); pointer-events: none; }
-.ring-readout strong { color: var(--ds-text-primary); font-size: var(--readout-size); font-weight: 600; line-height: 1.08; white-space: nowrap; text-shadow: 0 0 10px var(--ds-bg-panel), 0 0 2px var(--ds-bg-panel); }
+.ring-readout { position: absolute; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 0; text-align: center; transform: translate(-50%, -50%); pointer-events: none; }
+.ring-readout strong { color: var(--ds-text-primary); font-size: var(--readout-size); font-weight: 600; line-height: 1.06; white-space: nowrap; text-shadow: 0 0 10px var(--ds-bg-panel), 0 0 2px var(--ds-bg-panel); }
 .ring-readout em { margin-left: 3px; color: var(--ds-text-secondary); font-size: .46em; font-style: normal; font-weight: 500; }
-.ring-readout small { max-width: 100%; overflow: hidden; color: var(--ds-text-muted); font-size: var(--caption-size); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.readout-name { max-width: 100%; overflow: hidden; color: var(--ds-text-secondary); font-size: var(--caption-size); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.ring-readout small { max-width: 100%; overflow: hidden; color: var(--ds-text-muted); font-size: var(--caption-size); line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 0 8px var(--ds-bg-panel), 0 0 2px var(--ds-bg-panel); }
+.readout-name { max-width: 100%; overflow: hidden; color: var(--ds-text-secondary); font-size: var(--caption-size); line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 0 8px var(--ds-bg-panel), 0 0 2px var(--ds-bg-panel); }
 
-// 图例：行高 24px，与块同色的等距小方块 + 图标 + 名称 + 占比；超出时在卡片内滚动，底部渐隐。
+// 图例：行高 24px，与块同色的等距小方块 + 图标 + 名称 + 数量或占比；超出时在卡片内滚动，底部渐隐。
 .ring-legend { align-self: center; max-height: 100%; min-height: 0; margin: 0; padding: 4px 0 12px; overflow-x: hidden; overflow-y: auto; list-style: none; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent); }
 .legend-row { display: grid; width: 100%; min-height: 24px; grid-template-columns: 10px 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; border: 0; border-radius: 2px; padding: 2px 6px; background: transparent; color: var(--ds-text-secondary); font: inherit; font-size: 11.5px; text-align: left; cursor: pointer; transition: background-color 120ms, color 120ms, opacity 160ms; }
 .legend-row:hover, .legend-row.is-active { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
@@ -383,7 +392,8 @@ const onClick = (event: MouseEvent): void => {
 .legend-cube { width: 10px; height: 11px; }
 .legend-cube.is-ghost { fill: none; stroke: var(--hud-line); stroke-dasharray: 2 1.5; stroke-width: .9; }
 .legend-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.legend-share { color: var(--ds-text-primary); font-size: 11.5px; font-weight: 600; }
+.legend-share { color: var(--ds-text-primary); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.legend-share em { margin-left: 2px; color: var(--ds-text-muted); font-family: var(--ds-font-ui); font-size: 10px; font-style: normal; font-weight: 400; }
 
 // 窄卡片：收起图例，环占满卡片；读数与悬停仍给出每项占比。
 @container ring-card (max-width: 340px) {

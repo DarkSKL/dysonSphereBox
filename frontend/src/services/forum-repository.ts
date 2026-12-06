@@ -1,34 +1,90 @@
 import {useQueries} from '@tanstack/vue-query'
-import {computed} from 'vue'
+import {computed, shallowRef, watch} from 'vue'
 import {accountSessionKey, accountUser} from '../pages/services/account'
-import type {ForumAuthorProfile, ForumPage, ForumPostSummary, ForumTitleBadge} from '../types/forum'
+import type {ForumAuthorProfile, ForumPage, ForumPostDetail, ForumMyPostDetail, ForumPostSummary, ForumTitleBadge} from '../types/forum'
 import * as api from './forum'
-import {queryClient, refreshQueries as refresh, scopedQueries} from './query'
+import {queryClient, scopedQueries} from './query'
 
 // 查询键包含已验证会话，公共帖子与作者私读详情各有独立条目。
-const resource = scopedQueries('forum', accountSessionKey)
+const resource = scopedQueries('forum', accountSessionKey, true)
 
-type PostsKey = readonly [categoryId: number, authorId: number, keyword: string, featured: boolean,
+export type PostsKey = readonly [categoryId: number, authorId: number, keyword: string, featured: boolean,
   sort: '' | NonNullable<api.FetchForumPostsInput['sort']>, page: number, size: number]
-type MyPostsKey = readonly [status: NonNullable<api.FetchForumMyPostsInput['status']>,
+export type MyPostsKey = readonly [status: NonNullable<api.FetchForumMyPostsInput['status']>,
   keyword: string, page: number, size: number]
-type RepliesKey = readonly [postId: number, page: number, size: number]
+export type RepliesKey = readonly [postId: number, page: number, size: number]
 
 /** 论坛实体和分页视图的共享查询，查询键保留完整筛选与分页语义。 */
 export const forumRepository = {
-  categories: resource('categories', (_: true, force) => api.fetchForumCategories(force)),
+  categories: resource('categories', (_: true, force, snapshotOnly) => api.fetchForumCategories(force, snapshotOnly)),
   authors: resource('author', api.fetchForumAuthorProfile),
-  posts: resource('posts', ([categoryId, authorId, keyword, onlyFeatured, sort, page, pageSize]: PostsKey, force) =>
-    api.fetchForumPosts({categoryId, authorId, keyword, onlyFeatured, sort: sort || undefined, page, pageSize, force})),
+  posts: resource('posts', ([categoryId, authorId, keyword, onlyFeatured, sort, page, pageSize]: PostsKey, force, snapshotOnly) =>
+    api.fetchForumPosts({categoryId, authorId, keyword, onlyFeatured, sort: sort || undefined, page, pageSize, force, snapshotOnly})),
   detail: resource('detail', api.fetchForumPostDetail),
-  replies: resource('replies', ([postId, page, size]: RepliesKey) => api.fetchForumReplies(postId, page, size)),
-  myPosts: resource('my-posts', ([status, keyword, page, pageSize]: MyPostsKey, force) =>
-    api.fetchForumMyPosts({status, keyword, page, pageSize, force})),
+  replies: resource('replies', ([postId, page, size]: RepliesKey, force, snapshotOnly) => api.fetchForumReplies(postId, page, size, force, snapshotOnly)),
+  myPosts: resource('my-posts', ([status, keyword, page, pageSize]: MyPostsKey, force, snapshotOnly) =>
+    api.fetchForumMyPosts({status, keyword, page, pageSize, force, snapshotOnly})),
   myDetail: resource('my-detail', api.fetchForumMyPostDetail),
-  overview: resource('overview', (_: true, force) => api.fetchForumMyOverview(force)),
-  titles: resource('titles', (_: true, force) => api.fetchForumMyTitles(force)),
-  titleStyles: resource('title-styles', (_: true, force) => api.fetchForumTitleStylesheet(force)),
+  overview: resource('overview', (_: true, force, snapshotOnly) => api.fetchForumMyOverview(force, snapshotOnly)),
+  titles: resource('titles', (_: true, force, snapshotOnly) => api.fetchForumMyTitles(force, snapshotOnly)),
+  titleStyles: resource('title-styles', (_: true, force, snapshotOnly) => api.fetchForumTitleStylesheet(force, snapshotOnly)),
   drafts: resource('drafts', (_: true) => api.listForumLocalDrafts()),
+}
+
+/** 提取事件中的实际分页筛选，按 Go 的默认值归一化当前查询键。 */
+export function matchesForumPage(
+  target: string, key: PostsKey | MyPostsKey | RepliesKey,
+): boolean {
+  const [id, query] = target.split('?', 2)
+  const current = new URLSearchParams(query)
+  const expected = new URLSearchParams()
+  if (key.length === 7) {
+    const [category, author, keyword, featured, sort, page, size] = key
+    if (category) expected.set('categoryId', String(category))
+    if (author) expected.set('authorId', String(author))
+    if (keyword) expected.set('keyword', keyword)
+    if (featured) expected.set('onlyFeatured', 'true')
+    if (sort && sort !== 'latest') expected.set('sort', sort)
+    expected.set('page', String(page))
+    expected.set('pageSize', String(size))
+  } else if (key.length === 4) {
+    const [status, keyword, page, size] = key
+    if (status !== 'all') expected.set('status', status)
+    if (keyword) expected.set('keyword', keyword)
+    expected.set('page', String(page))
+    expected.set('pageSize', String(size))
+  } else {
+    const [post, page, size] = key
+    if (id !== String(post)) return false
+    expected.set('page', String(page))
+    expected.set('pageSize', String(size))
+  }
+  current.sort()
+  expected.sort()
+  return current.toString() === expected.toString()
+}
+
+/** 已打开的阅读视图可以保留下架前的正文，后续访问使用共享查询的正常结果。 */
+export function useRetainedForumDetail() {
+  const retained = shallowRef<ForumPostDetail | null>(null)
+  const retainedPrivate = shallowRef<ForumMyPostDetail | null>(null)
+  const release = () => {
+    retained.value = null
+    retainedPrivate.value = null
+  }
+  watch(accountSessionKey, release, {flush: 'sync'})
+  return {
+    data: computed(() => retainedPrivate.value ?? retained.value),
+    privateData: computed(() => retainedPrivate.value),
+    retainPrivate(detail: ForumMyPostDetail) { retainedPrivate.value = detail },
+    retain(detail: ForumPostDetail) { retained.value = detail },
+    release,
+  }
+}
+
+/** 从共享查询移除已确认不可见的详情，避免后来打开该详情时复用旧数据。 */
+export function forgetForumDetail(postId: number, privateDetail: boolean): void {
+  queryClient.removeQueries((privateDetail ? forumRepository.myDetail : forumRepository.detail).filter(postId))
 }
 
 interface Attribution {
@@ -84,27 +140,28 @@ export function refreshForumContent(postId = 0, visibility: 'unchanged' | 'priva
   if (visibility !== 'unchanged') {
     void hidePublicPost(postId)
   } else {
-    void refresh(repo.posts.filter())
+    void repo.posts.refresh()
   }
-  void refresh(repo.myPosts.filter())
-  void refresh(repo.overview.filter())
-  void refresh(repo.titles.filter())
+  void repo.myPosts.refresh()
+  void repo.overview.refresh()
+  void repo.titles.refresh()
   const self = accountUser.value?.ID
-  if (self) void refresh(repo.authors.filter(self))
+  if (self) void repo.authors.refresh(self)
   if (postId > 0) {
-    if (visibility === 'unchanged') void refresh(repo.detail.filter(postId))
+    if (visibility === 'unchanged') void repo.detail.refresh(postId)
     if (visibility === 'deleted') void queryClient.resetQueries(repo.myDetail.filter(postId))
-    else void refresh(repo.myDetail.filter(postId))
+    else void repo.myDetail.refresh(postId)
     const scope = accountSessionKey.value
-    void refresh({...repo.replies.filter(), predicate: (query) => {
+    void repo.replies.refresh(undefined, (query) => {
       const key = query.queryKey[3]
       return query.queryKey[1] === scope && Array.isArray(key) && key[0] === postId
-    }})
+    })
   }
 }
 
 /** 封面、佩戴和内容写入在服务成功后统一更新仓库。 */
 export const forumActions = {
+  report: api.reportForumTarget,
   async uploadBanner(fileName: string, content: string): Promise<void> {
     const scope = accountSessionKey.value
     const result = await api.uploadForumMyBanner(fileName, content)
@@ -124,8 +181,8 @@ export const forumActions = {
     if (key[1] === accountSessionKey.value) {
       queryClient.setQueryData(key, result)
       const id = accountUser.value?.ID
-      if (id) void refresh(forumRepository.authors.filter(id))
-      void refresh(forumRepository.titleStyles.filter())
+      if (id) void forumRepository.authors.refresh(id)
+      void forumRepository.titleStyles.refresh()
     }
     return result
   },
@@ -157,13 +214,13 @@ export const forumActions = {
   async saveDraft(payload: api.SaveForumLocalDraftPayload) {
     const scope = accountSessionKey.value
     const draft = await api.saveForumLocalDraft(payload)
-    if (scope === accountSessionKey.value) void refresh(forumRepository.drafts.filter())
+    if (scope === accountSessionKey.value) void forumRepository.drafts.refresh()
     return draft
   },
   async deleteDraft(id: number): Promise<void> {
     const scope = accountSessionKey.value
     await api.deleteForumLocalDraft(id)
-    if (scope === accountSessionKey.value) void refresh(forumRepository.drafts.filter())
+    if (scope === accountSessionKey.value) void forumRepository.drafts.refresh()
   },
 }
 
@@ -175,7 +232,7 @@ async function syncBanner(banner: string): Promise<void> {
   await queryClient.cancelQueries(authors.filter(id))
   if (key[1] !== accountSessionKey.value) return
   queryClient.setQueryData<ForumAuthorProfile>(key, (current) => current && {...current, banner})
-  void queryClient.invalidateQueries(authors.filter(id))
+  void authors.refresh(id)
 }
 
 async function hidePublicPost(id: number): Promise<void> {
@@ -190,5 +247,5 @@ async function hidePublicPost(id: number): Promise<void> {
     if (!page?.list?.some((post) => post.id === id)) return page
     return {...page, list: page.list.filter((post) => post.id !== id)}
   })
-  await queryClient.invalidateQueries(publicLists)
+  await forumRepository.posts.refresh()
 }

@@ -18,8 +18,8 @@ import (
 // 职责：向论坛读取策略绑定当前会话与强制刷新选项。
 // 使用：ForumService.MyTitles 在进入或刷新成长中心时调用。
 // 边界：Force 跳过进程内快照，旧服务端的 HTTP 404 按统一规则映射为 unsupported。
-func QueryMyTitles(ctx context.Context, sessionKey string, force bool) (api.MyTitleCenter, error) {
-	return DoJSON[api.MyTitleCenter](ctx, api.MyTitlesAPI, request.Input{SessionKey: sessionKey, Force: force})
+func QueryMyTitles(ctx context.Context, input api.SessionRequest) (api.MyTitleCenter, error) {
+	return DoJSON[api.MyTitleCenter](ctx, api.MyTitlesAPI, request.Input{SessionKey: input.SessionKey, Force: input.Force, SnapshotOnly: input.SnapshotOnly})
 }
 
 // QueryTitleStylesheet 读取服务端编译的头衔自定义样式表及内容版本。
@@ -27,8 +27,8 @@ func QueryMyTitles(ctx context.Context, sessionKey string, force bool) (api.MyTi
 // 使用：ForumService.TitleStylesheet 在论坛界面加载或刷新头衔样式时调用。
 // 边界：统一请求层处理鉴权和缓存，将旧服务端的 HTTP 404 映射为 unsupported。
 // 逻辑流：1. 核验会话 => 2. 读取快照或按刷新选项请求服务端 => 3. 返回样式表或统一论坛错误。
-func QueryTitleStylesheet(ctx context.Context, sessionKey string, force bool) (api.TitleStylesheet, error) {
-	return DoJSON[api.TitleStylesheet](ctx, api.TitleStylesheetAPI, request.Input{SessionKey: sessionKey, Force: force})
+func QueryTitleStylesheet(ctx context.Context, input api.SessionRequest) (api.TitleStylesheet, error) {
+	return DoJSON[api.TitleStylesheet](ctx, api.TitleStylesheetAPI, request.Input{SessionKey: input.SessionKey, Force: input.Force, SnapshotOnly: input.SnapshotOnly})
 }
 
 // EquipMyTitle 提交当前账号的头衔佩戴选择。

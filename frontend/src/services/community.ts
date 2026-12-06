@@ -49,7 +49,7 @@ function assertBridgeMethod(name: keyof typeof communityBindings): void {
 }
 
 /** 读取社区首页生效轮播及排期边界，force=true 时跳过 Go 进程内快照。 */
-export async function fetchCommunityBanners(force = false): Promise<CommunityBannerListResult> {
+export async function fetchCommunityBanners(force = false, snapshotOnly = false): Promise<CommunityBannerListResult> {
   const sessionKey = accountSessionKey.value
   if (!sessionKey) {
     throw new CommunityError('stale', errorLabels.stale)
@@ -57,13 +57,14 @@ export async function fetchCommunityBanners(force = false): Promise<CommunityBan
   assertBridgeMethod('Banners')
   try {
     const result = await communityBindings.Banners(
-      communityModels.BannerRequest.createFrom({sessionKey, force}),
+      communityModels.BannerRequest.createFrom({sessionKey, force, snapshotOnly}),
     )
     if (sessionKey !== accountSessionKey.value) {
       throw new CommunityError('stale', errorLabels.stale)
     }
     return {
       serverTime: result.serverTime,
+      snapshotAgeMs: result.snapshotAgeMs ?? 0,
       nextChangeAt: result.nextChangeAt || undefined,
       items: (result.items ?? []) as CommunityBannerListResult['items'],
     }

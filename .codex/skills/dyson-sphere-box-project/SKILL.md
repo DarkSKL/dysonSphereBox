@@ -26,6 +26,10 @@ Read `references/project-standards.md` when implementing or reviewing non-trivia
 
 Before creating, changing, or reviewing frontend typography, UI layout, controls, theme colors, or visual states, read [界面视觉规范](references/ui-visual-standards.md). It defines the project's font roles, day/night palette, token ownership, and UI verification requirements. Use current source to verify token values and asset paths.
 
+## Shared Frontend State and Quiet Refresh
+
+前端业务数据统一进入 [共享状态与静默刷新](references/project-standards.md#共享状态与静默刷新) 规定的响应式仓库。为 Go 请求层管理的视图配置作用域查询与静默回读。页面、组件和局部 composable 只维护交互状态、未提交草稿与视图生命周期。纵向列表同一查询的静默增量优先使用受控 `<TransitionGroup>`，切换筛选、翻页、切号和首次加载均直接显示。
+
 ## Installed Stack
 
 Use the libraries already installed in this project:

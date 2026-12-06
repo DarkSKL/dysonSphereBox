@@ -7,4 +7,6 @@ export function GetInbox(arg1:string,arg2:number,arg3:number):Promise<notificati
 
 export function GetUnread(arg1:string):Promise<system.NotificationUnread>;
 
+export function MarkAllRead(arg1:string):Promise<system.NotificationReadResult>;
+
 export function MarkRead(arg1:string,arg2:string):Promise<system.NotificationReadResult>;

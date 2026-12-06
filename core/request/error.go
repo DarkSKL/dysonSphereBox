@@ -6,7 +6,9 @@ package request
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 )
 
 // ErrorKind 职责：识别失败阶段；使用：业务错误映射；边界：HTTP 状态和业务码分别保存。
@@ -46,4 +48,19 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("请求失败 %s (HTTP %d, code %d)", e.Kind, e.Status, e.Code)
 	}
 	return fmt.Sprintf("请求失败 %s", e.Kind)
+}
+
+// 职责：识别详情不可见的协议结果；使用：显式声明下架语义的后台重验；边界：鉴权与临时错误均保留快照。
+func isNotFound(err error) bool {
+	var failure *Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+	if failure.Status == http.StatusNotFound {
+		return true
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	return failure.Code == 7 && json.Unmarshal(failure.Data, &payload) == nil && payload.Reason == "notFound"
 }

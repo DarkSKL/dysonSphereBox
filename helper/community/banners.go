@@ -6,7 +6,9 @@ package community
 // 逻辑流：1. 经 DoJSON 请求 /client/community/banners => 2. 校验 serverTime 与可选 nextChangeAt 为合法 UTC 时间 => 3. 逐条过滤非法动作与不安全链接 => 4. 保证 Items 非 nil 后返回。
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"math/big"
 	"net/url"
 	"strings"
@@ -21,9 +23,11 @@ import (
 // 使用：service/community.CommunityService.Banners 调用；排期到点或目标失效时传入 Force=true。
 // 边界：单条轮播字段不合规时丢弃该条而不阻塞其余合法轮播；serverTime 非法视为协议无效。
 func QueryBanners(ctx context.Context, input api.BannerRequest) (api.BannerListResult, error) {
+	var age time.Duration
 	result, err := DoJSON[api.BannerListResult](ctx, api.BannersAPI, request.Input{
-		SessionKey: input.SessionKey,
-		Force:      input.Force,
+		SessionKey:   input.SessionKey,
+		Force:        input.Force,
+		SnapshotOnly: input.SnapshotOnly, SnapshotAge: &age, SnapshotEqual: equalBannerViews,
 	})
 	if err != nil {
 		return api.BannerListResult{}, err
@@ -44,8 +48,22 @@ func QueryBanners(ctx context.Context, input api.BannerRequest) (api.BannerListR
 			validItems = append(validItems, normalized)
 		}
 	}
+	result.SnapshotAgeMs = max(0, age.Milliseconds())
 	result.Items = validItems
 	return result, nil
+}
+
+// 职责：对比轮播条目与排期；使用：后台重验判断是否发布更新；边界：服务端当前时间仅用于在读取时校准排期。
+func equalBannerViews(previous, current []byte) bool {
+	type view struct {
+		Items        json.RawMessage `json:"items"`
+		NextChangeAt json.RawMessage `json:"nextChangeAt"`
+	}
+	var oldView, newView view
+	if json.Unmarshal(previous, &oldView) != nil || json.Unmarshal(current, &newView) != nil {
+		return bytes.Equal(previous, current)
+	}
+	return bytes.Equal(oldView.Items, newView.Items) && bytes.Equal(oldView.NextChangeAt, newView.NextChangeAt)
 }
 
 // sanitizeBannerItem 校验并规范化单条轮播数据。

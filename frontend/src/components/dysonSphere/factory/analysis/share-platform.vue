@@ -5,7 +5,7 @@ import {LocateFixed, RotateCcw, RotateCw, ScanEye} from '@lucide/vue'
 import ItemIcon from '../item-icon.vue'
 import {analysisReducedMotion, rampAt, shareEntryTone, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
 import {ensureFactoryIcons, factoryIconCanvas, factoryIconImageReady, factoryIconsReady} from '../../../../pages/services/dysonSphere/factory-icons'
-import {SHARE_METRICS, allocateTiles, categoryLabel, formatInteger, formatPower, formatShare, formatValue, layoutPlatform, regionAnchor, shareMetricsOf, shareValueOf, type ShareEntry, type ShareMetric} from '../../../../pages/services/dysonSphere/factory-analysis'
+import {allocateTiles, categoryLabel, formatInteger, formatPower, formatShare, formatValue, layoutPlatform, regionAnchor, splitPower, type ShareEntry, type ShareMetric} from '../../../../pages/services/dysonSphere/factory-analysis'
 import {formatExactDecimalDisplay} from '../../../../pages/services/dysonSphere/factory-exact'
 
 // =============== 整体占比台地（three.js） ===============
@@ -484,20 +484,79 @@ watch(() => props.palette, () => { applyPalette(); kick() })
 watch(() => [factoryIconsReady.value, factoryIconImageReady.value] as const, () => { buildVisuals(); applyPalette(); kick() })
 
 // =============== 浮层内容 ===============
-// 说明：设施展示建筑与电力，生产物品只展示生产，空间构成只展示空间利用率。
+// 说明：紧凑单段卡片：左侧裸图标，中栏名称与次级摘要，右侧当前口径主读数与占比；顶边 2px 进度线兼作占比指示，不额外占高。
+interface TipSummary {
+  readonly value: string
+  readonly unit: string
+  readonly sub: string
+  readonly shareText: string
+  readonly shareRatio: number
+}
+const tipEl = ref<HTMLElement | null>(null)
+const hostSize = shallowRef({width: 0, height: 0})
 const tipEntry = computed(() => (tip.value ? props.entries[tip.value.entry] ?? null : null))
-const tipMetrics = computed(() => {
+const tipPinned = computed(() => tip.value !== null && tip.value.entry === props.pinned)
+const formatTipShare = (share: number): string => (!(share > 0) ? '0%' : formatShare(share))
+const metricAccent = (key: ShareMetric): string => rampAt(props.palette.shareRamps[key], props.palette.dark ? 0.92 : 0.64)
+const tipTone = computed(() => {
+  const value = tip.value
   const entry = tipEntry.value
-  return entry ? SHARE_METRICS.filter(item => shareMetricsOf(entry).includes(item.key)) : []
+  if (!value || !entry) return metricAccent(props.metric)
+  return shareEntryTone(props.palette, props.metric, entry, shareRatio(value.entry)) ?? metricAccent(props.metric)
 })
-const kindLabel = (entry: ShareEntry): string => (entry.kind === 'product' ? '生产物品' : entry.kind === 'space' ? '空间构成' : categoryLabel(entry.category))
-const tipHint = (entry: ShareEntry): string => (entry.kind === 'product' ? '点击聚焦这个物品区域' : entry.kind === 'space' ? '点击聚焦这片区域' : '点击聚焦这个建筑群')
+const tipSummary = computed<TipSummary | null>(() => {
+  const entry = tipEntry.value
+  if (!entry) return null
+  if (entry.kind === 'building') {
+    const category = categoryLabel(entry.category)
+    if (props.metric === 'power') {
+      const power = splitPower(entry.powerMw)
+      return {
+        value: power.value, unit: power.unit,
+        sub: `${category} · ${formatInteger(entry.count)} 座`,
+        shareText: formatTipShare(entry.shares.power),
+        shareRatio: Math.min(1, Math.max(0, entry.shares.power)),
+      }
+    }
+    return {
+      value: formatInteger(entry.count), unit: '座',
+      sub: entry.powerMw > 0 ? `${category} · ${formatPower(entry.powerMw)}` : category,
+      shareText: formatTipShare(entry.shares.building),
+      shareRatio: Math.min(1, Math.max(0, entry.shares.building)),
+    }
+  }
+  if (entry.kind === 'product') {
+    return {
+      value: entry.productionExact ? formatExactDecimalDisplay(entry.productionExact, entry.productionRate, 3) : formatValue(entry.productionRate),
+      unit: '件/min',
+      sub: '生产物品',
+      shareText: formatTipShare(entry.shares.production),
+      shareRatio: Math.min(1, Math.max(0, entry.shares.production)),
+    }
+  }
+  return {
+    value: formatInteger(entry.areaGrid2), unit: '格²',
+    sub: '空间构成 · 格网近似',
+    shareText: formatTipShare(entry.shares.space),
+    shareRatio: Math.min(1, Math.max(0, entry.shares.space)),
+  }
+})
 const subject = computed(() => (props.metric === 'production' ? '物品产出' : props.metric === 'space' ? '空间占用' : '建筑'))
+// 浮层避让：优先放在指针右下方，空间不足时翻到对侧并钳制在画布内（底部留出操作提示栏高度，避免遮挡文字）。
 const tipStyle = computed(() => {
   const value = tip.value
   if (!value) return {}
-  const flip = value.x > width - 240
-  return {left: `${flip ? value.x - 14 : value.x + 14}px`, top: `${Math.min(value.y + 14, Math.max(8, height - 150))}px`, transform: flip ? 'translateX(-100%)' : 'none'}
+  const w = hostSize.value.width || width
+  const h = hostSize.value.height || height
+  const pad = 8
+  const bottomReserve = 24
+  const tipW = tipEl.value?.offsetWidth || 210
+  const tipH = tipEl.value?.offsetHeight || 48
+  const rawLeft = value.x + 14 + tipW <= w - pad ? value.x + 14 : value.x - tipW - 14
+  const rawTop = value.y + 14 + tipH <= h - bottomReserve ? value.y + 14 : value.y - tipH - 12
+  const left = Math.max(pad, Math.min(Math.max(pad, w - tipW - pad), rawLeft))
+  const top = Math.max(pad, Math.min(Math.max(pad, h - tipH - bottomReserve), rawTop))
+  return {left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, '--tip-accent': tipTone.value}
 })
 
 // =============== 生命周期 ===============
@@ -519,6 +578,7 @@ onMounted(() => {
     if (nextWidth === width && nextHeight === height) return
     width = nextWidth
     height = nextHeight
+    hostSize.value = {width: nextWidth, height: nextHeight}
     if (!renderer || !width || !height) return
     // 全景状态随尺寸重新取景；聚焦中保持当前镜头，只更新画幅比例。
     if (focusEntry === undefined) { rebuildFocus(); return }
@@ -559,19 +619,34 @@ onBeforeUnmount(() => {
   <!-- * 交互：悬停区域平齐并联动占比环；点击固定聚焦；支持拖动旋转、滚轮缩放和双击复位 -->
   <!-- * 依赖：three.js 正交等距相机；插画取自图鉴精灵 -->
   <!-- * 边界：只表达整体构成，不表示蓝图中的实际位置；WebGL 不可用时仍可查看右侧占比环 -->
-  <div ref="host" class="platform">
+  <div ref="host" class="platform" :class="{'is-dark': palette.dark}">
     <canvas ref="canvas" class="platform-canvas" role="img" :aria-label="`全厂${subject}构成等距平台`" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="onPointerLeave" @wheel.prevent="onWheel" @dblclick="resetView" />
 
-    <!-- 悬停浮层：设施展示建筑和电力，生产物品展示产出，空间构成展示面积与占包络比例。 -->
-    <div v-if="tip && tipEntry" class="platform-tip" :style="tipStyle" role="tooltip">
-      <header><ItemIcon :name="tipEntry.icon" :size="24" /><span><strong>{{ tipEntry.name }}</strong><small>{{ kindLabel(tipEntry) }}</small></span></header>
-      <dl :class="{'is-single': tipMetrics.length === 1}">
-        <div v-for="item in tipMetrics" :key="item.key" :class="{'is-current': item.key === metric}"><dt>{{ item.label }}</dt><dd class="type-display">{{ formatShare(tipEntry.shares[item.key]) }}</dd></div>
-      </dl>
-      <p v-if="tipEntry.kind === 'building'">建筑 {{ formatInteger(tipEntry.count) }} 座 · 额定 {{ formatPower(tipEntry.powerMw) }}</p>
-      <p v-else-if="tipEntry.kind === 'product'">产出 {{ tipEntry.productionExact ? formatExactDecimalDisplay(tipEntry.productionExact, tipEntry.productionRate, 3) : formatValue(tipEntry.productionRate) }} 件/min</p>
-      <p v-else>面积 {{ formatInteger(tipEntry.areaGrid2) }} 格²（格网近似）</p>
-      <p class="tip-hint">{{ tipHint(tipEntry) }}</p>
+    <!-- ~ 台地悬停卡片 -->
+    <!-- * 说明：紧凑单段卡片：左侧裸图标，中栏名称/分类与次级摘要，右侧当前口径主读数与占比，顶边 2px 细轨编码占比 -->
+    <!-- * 交互：随指针避让边界与底部提示栏，已聚焦条目在名称旁显示聚焦标识 -->
+    <!-- * 依赖：tip、tipEntry、tipSummary 与当前台地口径 metric -->
+    <!-- * 边界：pointer-events 透传不拦截旋转与点击；长名称自动省略，避免遮挡台地 -->
+    <div v-if="tip && tipEntry && tipSummary" ref="tipEl" class="platform-tip" :style="tipStyle" role="tooltip">
+      <div class="tip-rail" aria-hidden="true">
+        <i :style="{width: `${tipSummary.shareRatio > 0 ? Math.max(4, tipSummary.shareRatio * 100) : 0}%`}" />
+      </div>
+      <div class="tip-body">
+        <ItemIcon class="tip-icon" :name="tipEntry.icon" :size="24" />
+        <div class="tip-info">
+          <div class="tip-row">
+            <span class="tip-name-group">
+              <strong class="tip-name">{{ tipEntry.name }}</strong>
+              <span v-if="tipPinned" class="tip-badge">已聚焦</span>
+            </span>
+            <span class="tip-value type-display"><strong>{{ tipSummary.value }}</strong><em>{{ tipSummary.unit }}</em></span>
+          </div>
+          <div class="tip-row is-sub">
+            <span class="tip-meta">{{ tipSummary.sub }}</span>
+            <span class="tip-share type-display">{{ tipSummary.shareText }}</span>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 右上：视角工具 -->
@@ -591,25 +666,63 @@ onBeforeUnmount(() => {
 .platform { position: relative; width: 100%; height: 100%; min-height: 220px; overflow: hidden; }
 .platform-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .platform-canvas:active { cursor: grabbing; }
-.platform-tip { position: absolute; z-index: 3; width: 224px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 8px 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 11px; line-height: 1.6; pointer-events: none; box-shadow: 0 6px 18px rgb(0 0 0 / 0.28); }
-.platform-tip header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.platform-tip header span { display: flex; min-width: 0; flex-direction: column; line-height: 1.3; }
-.platform-tip strong { overflow: hidden; color: var(--ds-text-primary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.platform-tip small { color: var(--ds-text-muted); font-size: 10px; }
-.platform-tip dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin: 0 0 6px; }
-.platform-tip dl.is-single { grid-template-columns: minmax(0, 1fr); }
-.platform-tip dl div { border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 2px 4px; text-align: center; }
-.platform-tip dl div.is-current { border-color: var(--ds-brand); }
-.platform-tip dt { color: var(--ds-text-muted); font-size: 10px; }
-.platform-tip dd { margin: 0; color: var(--ds-text-primary); font-size: 13px; font-weight: 600; }
-.platform-tip p { margin: 0; }
-.platform-tip .tip-hint { margin-top: 4px; color: var(--ds-text-muted); font-size: 10px; }
+
+// 台地悬停卡片：单段紧凑布局（裸图标 + 名称/次级摘要 + 右侧主读数/占比），顶边 2px 进度轨零高度呈现占比。
+.platform-tip {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 184px;
+  max-width: min(252px, calc(100% - 16px));
+  overflow: hidden;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 96%, transparent);
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 5px 14px rgb(0 0 0 / 0.11);
+}
+.platform.is-dark .platform-tip {
+  border-color: color-mix(in srgb, var(--tip-accent, var(--ds-brand)) 28%, var(--ds-border-default));
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 92%, transparent);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.4);
+}
+.tip-rail { height: 2px; background: var(--ds-border-subtle); }
+.tip-rail i { display: block; height: 100%; background: var(--tip-accent, var(--ds-brand)); }
+.tip-body { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 6px 10px 7px 8px; }
+.tip-icon { flex: 0 0 auto; }
+.tip-info { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.tip-row { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 10px; }
+.tip-row.is-sub { align-items: center; }
+.tip-name-group { display: inline-flex; min-width: 0; align-items: center; gap: 5px; }
+.tip-name { overflow: hidden; color: var(--ds-text-primary); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.tip-badge {
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--tip-accent, var(--ds-brand)) 42%, transparent);
+  border-radius: 2px;
+  padding: 0 4px;
+  background: color-mix(in srgb, var(--tip-accent, var(--ds-brand)) 12%, transparent);
+  color: var(--ds-text-primary);
+  font-size: 9.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.tip-value { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tip-value strong { color: var(--ds-text-primary); font-size: 13px; font-weight: 600; line-height: 1.1; }
+.tip-value em { margin-left: 2px; color: var(--ds-text-muted); font-family: var(--ds-font-ui); font-size: 10px; font-style: normal; font-weight: 400; }
+.tip-meta { overflow: hidden; color: var(--ds-text-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.tip-share { flex: 0 0 auto; color: var(--ds-text-secondary); font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 .platform-tools { position: absolute; top: 6px; right: 8px; z-index: 2; display: flex; gap: 4px; }
 .tool { display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0; background: color-mix(in srgb, var(--ds-bg-panel-elevated) 90%, transparent); color: var(--ds-text-secondary); cursor: pointer; transition: border-color 150ms, color 150ms; }
 .tool:hover:not(:disabled) { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
 .tool.is-on { border-color: var(--ds-brand); color: var(--ds-brand); }
 .tool:disabled { cursor: not-allowed; opacity: .45; }
 .tool:focus-visible { outline: 1px solid var(--ds-brand); outline-offset: 1px; }
-.platform-hint { position: absolute; bottom: 4px; left: 10px; margin: 0; color: var(--ds-text-muted); font-size: 10px; pointer-events: none; }
+.platform-hint { position: absolute; right: 10px; bottom: 4px; left: 10px; margin: 0; overflow: hidden; color: var(--ds-text-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .platform-message { position: absolute; right: 0; bottom: 24px; left: 0; margin: 0; color: var(--ds-text-muted); font-size: 12px; text-align: center; pointer-events: none; }
 </style>

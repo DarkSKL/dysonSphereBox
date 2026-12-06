@@ -16,7 +16,7 @@ import type {
   ForumTitleBadge as ForumTitleBadgeData,
 } from '../../types/forum'
 import {resolveBannerImageUrl} from '../../utils/community'
-import ForumTitleBadge from './forum-title-badge.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import {useForumAuthor} from '../../services/forum-repository'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 
@@ -290,7 +290,7 @@ function closeModal(): void {
   <!-- ~ 静谧分栏头衔陈列室 -->
   <!-- * 说明：宽屏左右分栏模态窗口，左侧唯一名片预览舞台承接封面、描述与铭刻日期，右侧已解锁头衔列表直接支持一键切换，顶栏等级条以悬浮弹窗查看成长轨 -->
   <!-- * 交互：单击试戴、点击右侧切换或双击佩戴、方向键切换行、顶栏点击等级进度以悬浮弹窗查看星轨与经验规则 -->
-  <!-- * 依赖：ForumMyTitleCenter、ForumTitleBadge、resolveBannerImageUrl 与全局 --ds-* 主题 Token -->
+  <!-- * 依赖：ForumMyTitleCenter、UserTitleBadge、resolveBannerImageUrl 与全局 --ds-* 主题 Token -->
   <!-- * 边界：无封面头衔以柔和星轨底纹呈现；窄屏自动堆叠为单栏；加载与异常态保持容器稳定不跳动 -->
   <n-modal
     :show="show"
@@ -402,7 +402,7 @@ function closeModal(): void {
                   <div class="stage-name-col">
                     <div class="stage-username">{{ displayName }}</div>
                     <div class="stage-badge-slot">
-                      <ForumTitleBadge
+                      <UserTitleBadge
                         v-if="stageBadge"
                         :title="stageBadge"
                         size="md"
@@ -604,7 +604,7 @@ function closeModal(): void {
               </span>
 
               <span class="row-specimen">
-                <ForumTitleBadge
+                <UserTitleBadge
                   :title="{
                     code: item.code,
                     name: item.name,

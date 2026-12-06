@@ -4,6 +4,7 @@ import {accountSessionKey, syncNotificationSession} from '../pages/services/acco
 import {
   fetchNotificationInbox,
   fetchNotificationUnread,
+  markAllNotificationsRead,
   markNotificationRead,
   type InboxEntry,
   type InboxPage,
@@ -32,6 +33,7 @@ const moreError = ref('')
 const listLoading = ref(false)
 const listError = ref('')
 const actionError = ref('')
+const markingAllRead = ref(false)
 const unreadCount = computed(() => unread.value?.total ?? 0)
 const hasUnread = computed(() => unreadCount.value > 0 || announcements.hasUnread.value)
 const optimisticReadAt = new Map<string, string>()
@@ -42,24 +44,24 @@ function isCurrent(current: RefreshScope): boolean {
   return scope === current && current.key === accountSessionKey.value
 }
 
-// 本地同步单条站内信的已读时间，避免点击展开后等待重拉整页列表造成闪烁。
-function patchInboxEntryReadAt(id: string, readAt: string): void {
+// 本地同步站内信条目的已读时间，避免点击展开或一键已读后等待重拉整页列表造成闪烁。
+function patchInboxEntriesReadAt(ids: ReadonlySet<string>, readAt: string): void {
   const currentInbox = inbox.value
-  if (!currentInbox) return
+  if (!currentInbox || !ids.size) return
   let changed = false
   const list = currentInbox.list.map((item) => {
-    if (item.ID !== id || item.readAt === readAt) return item
+    if (!ids.has(item.ID) || item.readAt === readAt) return item
     changed = true
     return {...item, readAt} as InboxEntry
   })
   if (changed) inbox.value = {page: currentInbox.page, list}
 }
 
-// 后端查询没有前端副作用，只有请求归属与当前页面匹配时才更新数据。
+// 后端查询没有前端副作用，只有请求归属与当前页面匹配且未处于一键已读提交期间时才更新未读数。
 async function loadCount(current: RefreshScope): Promise<void> {
   try {
     const count = await fetchNotificationUnread(current.key)
-    if (isCurrent(current)) unread.value = count
+    if (isCurrent(current) && !markingAllRead.value) unread.value = count
   } catch {
     if (isCurrent(current)) void syncNotificationSession(current.key)
   }
@@ -157,6 +159,7 @@ export function installNotificationSync(): () => void {
     listLoading.value = false
     listError.value = ''
     actionError.value = ''
+    markingAllRead.value = false
     syncAnnouncement = false
     announcements.resetSession()
     if (key) {
@@ -220,20 +223,23 @@ export function useNotifications() {
     const current = scope
     if (!current || entry.readAt || entry.recalledAt || optimisticReadAt.has(entry.ID)) return
     const readAt = new Date().toISOString()
+    const target = new Set([entry.ID])
     optimisticReadAt.set(entry.ID, readAt)
     actionError.value = ''
-    patchInboxEntryReadAt(entry.ID, readAt)
+    patchInboxEntriesReadAt(target, readAt)
     if (unread.value && unread.value.total > 0) {
       unread.value = {...unread.value, total: Math.max(0, unread.value.total - 1)}
     }
     try {
       await markNotificationRead(current.key, entry.ID)
-      optimisticReadAt.delete(entry.ID)
-      if (isCurrent(current)) refresh(true, false)
-    } catch (error) {
-      optimisticReadAt.delete(entry.ID)
       if (isCurrent(current)) {
-        patchInboxEntryReadAt(entry.ID, '')
+        optimisticReadAt.delete(entry.ID)
+        refresh(true, false)
+      }
+    } catch (error) {
+      if (isCurrent(current)) {
+        optimisticReadAt.delete(entry.ID)
+        patchInboxEntriesReadAt(target, '')
         actionError.value = error instanceof Error ? error.message : String(error)
         refresh(true, false)
         void syncNotificationSession(current.key)
@@ -241,5 +247,49 @@ export function useNotifications() {
     }
   }
 
-  return {unreadCount, hasUnread, inbox, listRevision, hasMore, moreError, listLoading, listError, actionError, setPanelOpen, setAnnouncementTab, loadMore, markRead, refresh}
+  // =============== 一键已读 ===============
+  // 说明：批量确认当前账号全部桌面可见未读站内信；先乐观清空本地未读态，完成后以服务端未读数为准，失败时回滚并同步列表。
+  async function markAllRead(): Promise<boolean> {
+    const current = scope
+    if (!current || markingAllRead.value) return false
+    const pendingIDs = (inbox.value?.list ?? [])
+      .filter((entry) => !entry.readAt && !entry.recalledAt && !optimisticReadAt.has(entry.ID))
+      .map((entry) => entry.ID)
+    if (unreadCount.value <= 0 && pendingIDs.length === 0) return false
+    const readAt = new Date().toISOString()
+    const pendingSet = new Set(pendingIDs)
+    const previousUnread = unread.value
+    markingAllRead.value = true
+    actionError.value = ''
+    for (const id of pendingIDs) optimisticReadAt.set(id, readAt)
+    patchInboxEntriesReadAt(pendingSet, readAt)
+    if (unread.value) {
+      unread.value = {...unread.value, total: 0, categories: {}}
+    }
+    try {
+      await markAllNotificationsRead(current.key)
+      if (isCurrent(current)) {
+        for (const id of pendingIDs) optimisticReadAt.delete(id)
+        markingAllRead.value = false
+        refresh(true, false)
+      }
+      return true
+    } catch (error) {
+      if (isCurrent(current)) {
+        for (const id of pendingIDs) optimisticReadAt.delete(id)
+        markingAllRead.value = false
+        patchInboxEntriesReadAt(pendingSet, '')
+        unread.value = previousUnread
+        actionError.value = error instanceof Error ? error.message : String(error)
+        refresh(true, panelOpen.value)
+        void syncNotificationSession(current.key)
+      }
+      return false
+    }
+  }
+
+  return {
+    unreadCount, hasUnread, inbox, listRevision, hasMore, moreError, listLoading, listError, actionError, markingAllRead,
+    setPanelOpen, setAnnouncementTab, loadMore, markRead, markAllRead, refresh,
+  }
 }

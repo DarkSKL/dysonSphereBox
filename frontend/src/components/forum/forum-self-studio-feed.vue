@@ -13,6 +13,7 @@ import {
 import type {DropdownOption} from 'naive-ui'
 import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumQuietPostList from './forum-quiet-post-list.vue'
 import type {ForumMySection} from '../../composables/forum/useForumState'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {
@@ -39,6 +40,7 @@ const props = defineProps<{
   readonly postsPage: number
   readonly postsPageSize: number
   readonly postsLoading: boolean
+  readonly animatePosts: boolean
   readonly postsError: string
   readonly overview: ForumMyOverview | null
   readonly deletingPostId: number
@@ -365,24 +367,23 @@ function handleCoverError(postId: number): void {
         </li>
       </ul>
 
-      <div v-else-if="posts.length === 0" class="feed-state">
-        <template v-if="search.trim()">
-          <p class="state-title">没有找到与「{{ search.trim() }}」相关的帖子</p>
-          <p class="state-desc">尝试缩短关键词，或切换回「全部」状态查看。</p>
-          <n-button size="small" secondary @click="emit('update:search', '')">清空搜索</n-button>
-        </template>
-        <template v-else-if="status !== 'all'">
-          <p class="state-title">当前状态下没有帖子</p>
-          <n-button size="small" secondary @click="emit('update:status', 'all')">查看全部帖子</n-button>
-        </template>
-        <template v-else>
-          <p class="state-title">你还没有发布过帖子</p>
-          <p class="state-desc">分享你的戴森球蓝图、产线设计或实用模组给社区伙伴。</p>
-          <n-button size="small" type="primary" @click="emit('open-compose')">发布第一篇帖子</n-button>
-        </template>
-      </div>
-
-      <ul v-else class="manage-list">
+      <ForumQuietPostList v-else class="manage-list" :animate="animatePosts">
+        <li v-if="posts.length === 0" key="empty" class="feed-state">
+          <template v-if="search.trim()">
+            <p class="state-title">没有找到与「{{ search.trim() }}」相关的帖子</p>
+            <p class="state-desc">尝试缩短关键词，或切换回「全部」状态查看。</p>
+            <n-button size="small" secondary @click="emit('update:search', '')">清空搜索</n-button>
+          </template>
+          <template v-else-if="status !== 'all'">
+            <p class="state-title">当前状态下没有帖子</p>
+            <n-button size="small" secondary @click="emit('update:status', 'all')">查看全部帖子</n-button>
+          </template>
+          <template v-else>
+            <p class="state-title">你还没有发布过帖子</p>
+            <p class="state-desc">分享你的戴森球蓝图、产线设计或实用模组给社区伙伴。</p>
+            <n-button size="small" type="primary" @click="emit('open-compose')">发布第一篇帖子</n-button>
+          </template>
+        </li>
         <li
           v-for="item in posts"
           :key="item.id"
@@ -464,7 +465,7 @@ function handleCoverError(postId: number): void {
             </n-dropdown>
           </div>
         </li>
-      </ul>
+      </ForumQuietPostList>
 
       <footer v-if="postsTotal > postsPageSize" class="feed-pager">
         <n-pagination

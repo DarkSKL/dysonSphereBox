@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import {computed, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
-import {Area, Axis, Canvas, Chart, Line, Point, createRef, jsx} from '@antv/f2'
+import {computed, ref, shallowRef, watch} from 'vue'
 import AnalysisPage from './analysis-page.vue'
 import ItemIcon from '../item-icon.vue'
 import type {quant} from '../../../../../wailsjs/go/models'
@@ -11,10 +10,10 @@ import {buildLineRows, formatPercent, formatPower, formatValue, sprayModeLabel} 
 import {formatExactDecimalDisplay, formatExactTooltip} from '../../../../pages/services/dysonSphere/factory-exact'
 
 // =============== 产线负载 ===============
-// 说明：AntV F2 雷达图。每条产线一根辐条，半径 = 期望产量 ÷ 整数设备满载产能（0–100%）；产线按负载从高到低自 12 点顺时针排列，
+// 说明：纯 SVG 极坐标雷达图。每条产线一根辐条，半径 = 期望产量 ÷ 整数设备满载产能（0–100%）；产线按负载从高到低自 12 点顺时针排列，
 //       图形向内收的那一段就是取整浪费最多的产线。琥珀虚线环为按设备台数加权的平均负载，雷达扫描线只作装饰。
 // 交互：指针靠近哪根辐条就高亮哪条产线，浮层给出设备、需求台数、喷涂与功率；辐条末端是产物图标。
-// 依赖：F2 绘制网格、面积、折线与数据点；图标、平均环、悬停高亮与浮层是同一像素坐标下的 HTML / SVG 覆盖层，坐标取自 F2 渲染后的极坐标系。
+// 依赖：网格、面积、折线、数据点、平均环与高亮均在同一 SVG 坐标系内同步计算，无重型第三方渲染器依赖。
 // 边界：负载是静态预测，逐线满载不代表全厂可同时满产；少于 3 条产线时雷达图围不出面积，改用列表。
 const props = defineProps<{stats: FactoryStatistics; palette: AnalysisPalette; plan: quant.Result | null; itemName: (id: number) => string}>()
 ensureFactoryIcons()
@@ -23,12 +22,9 @@ const rows = computed(() => buildLineRows(props.stats, props.plan, props.itemNam
 const machines = computed(() => rows.value.reduce((total, row) => total + row.count, 0))
 const average = computed(() => (machines.value > 0 ? rows.value.reduce((total, row) => total + row.utilization * row.count, 0) / machines.value : 0))
 const asRadar = computed(() => rows.value.length >= 3)
-// F2 的分类值必须唯一：同一产物可能有多条产线，用排序后的序号作分类，显示名放在覆盖层。
-const records = computed(() => rows.value.map((row, rank) => ({line: `L${rank}`, load: Math.min(1, Math.max(0, row.utilization))})))
 
 // =============== 画幅 ===============
 const plot = ref<HTMLElement | null>(null)
-const canvasEl = ref<HTMLCanvasElement | null>(null)
 const size = shallowRef({width: 0, height: 0})
 watch(plot, (element, _previous, onCleanup) => {
   if (!element) return
@@ -54,6 +50,7 @@ const colors = computed(() => {
   const ramp = p.shareRamps.building
   return {
     line: rampAt(ramp, p.dark ? 0.95 : 0.82),
+    areaOpacity: p.dark ? 0.2 : 0.14,
     grid: p.dark ? 'rgba(134, 211, 255, 0.14)' : 'rgba(47, 98, 159, 0.16)',
     rim: p.dark ? 'rgba(134, 211, 255, 0.34)' : 'rgba(47, 98, 159, 0.34)',
     halo: p.dark ? '#0b111d' : '#f4f6fa',
@@ -62,138 +59,77 @@ const colors = computed(() => {
   }
 })
 
-// =============== F2 雷达图 ===============
-// 说明：分类轴只画辐条与外圈多边形，不画文字（图标由覆盖层放在辐条末端）；数值轴画 25% 一档的多边形网格，刻度文字沿 12 点辐条。
-// 边界：F2 文档用 JSX 书写，这里在 .vue 中直接调用同一个 jsx 函数；其经典签名要求组件构造参数与通用 IProps 兼容，
-//       F2 的泛型组件不满足，故经由宽松签名调用，运行时行为不变。
-const h = jsx as unknown as (type: unknown, config: Record<string, unknown> | null, ...children: unknown[]) => ReturnType<typeof jsx>
-const chartRef = createRef<Chart>()
-const buildTree = (context: CanvasRenderingContext2D, width: number, height: number) => {
-  const p = props.palette
-  const c = colors.value
-  const pad = iconSize.value + 18
-  return h(Canvas, {context, pixelRatio: Math.min(2, window.devicePixelRatio || 1), width, height, animate: false, theme: {fontFamily: p.fontDisplay, fontSize: 10}},
-    h(Chart, {
-      ref: chartRef, data: records.value, coord: {type: 'polar'}, style: {padding: [pad, pad, pad, pad]},
-      scale: {line: {type: 'cat', values: records.value.map(record => record.line)}, load: {min: 0, max: 1, nice: false, tickCount: 5}},
-    },
-      h(Axis, {field: 'line', grid: 'line', style: {label: null, tickLine: null, grid: {stroke: c.grid, lineWidth: 1, lineDash: [2, 4]}, line: {stroke: c.rim, lineWidth: 1}}}),
-      h(Axis, {
-        field: 'load', grid: 'line', formatter: (value: number) => `${Math.round(value * 100)}%`,
-        style: {line: null, tickLine: null, labelOffset: 5, grid: {stroke: c.grid, lineWidth: 1}, label: (_text: string, index: number) => ({fill: index === 0 ? 'transparent' : p.muted, fontSize: 9})},
-      }),
-      h(Area, {x: 'line', y: 'load', color: c.line, style: {fillOpacity: p.dark ? 0.2 : 0.14}}),
-      h(Line, {x: 'line', y: 'load', color: c.line, size: 1.6, style: {lineJoin: 'round', shadowColor: p.dark ? c.line : 'transparent', shadowBlur: p.dark ? 8 : 0}}),
-      h(Point, {x: 'line', y: 'load', size: 3.2, color: {field: 'load', callback: c.point}, style: {stroke: c.halo, lineWidth: 1}}),
-    ),
-  )
-}
-
-// 渲染串行化：F2 的 render / update / resize 都是异步的，连续的数据、主题与尺寸变化只消费最新状态；卸载后不再触碰画布。
+// =============== SVG 雷达几何 ===============
+// 说明：以 12 点（-π/2）为起点顺时针均分辐条，统一产出多边形网格、数据面积、数据点、平均环与图标坐标。
+const GRID_LEVELS = [0.25, 0.5, 0.75, 1] as const
 interface Spoke { readonly angle: number; readonly ux: number; readonly uy: number }
 interface RadarGeometry { readonly cx: number; readonly cy: number; readonly radius: number; readonly spokes: readonly Spoke[] }
-const geometry = shallowRef<RadarGeometry | null>(null)
-const failed = ref(false)
-let canvas: Canvas | null = null
-let boundTo: HTMLCanvasElement | null = null
-let drawn = {width: 0, height: 0}
-let running = false
-let again = false
-let disposed = false
-const release = (): void => {
-  canvas?.destroy()
-  canvas = null
-  boundTo = null
-  drawn = {width: 0, height: 0}
-  geometry.value = null
-}
-// 覆盖层坐标直接读 F2 的极坐标系：圆心、半径与每个分类的辐条方向，不自行推算角度，图标与网格不会错位。
-const readGeometry = (): void => {
-  const chart = chartRef.current
-  if (!chart) return
-  const coord = chart.getCoord() as unknown as {center?: {x: number; y: number}; radius?: number; convertPoint: (point: {x: number; y: number}) => {x: number; y: number}}
-  const scale = chart.getScale('line')
-  const center = coord.center
-  const radius = coord.radius ?? 0
-  if (!center || !(radius > 0)) return
-  geometry.value = {cx: center.x, cy: center.y, radius, spokes: records.value.map(record => {
-    const end = coord.convertPoint({x: scale.scale(record.line), y: 1})
-    const dx = end.x - center.x
-    const dy = end.y - center.y
-    const length = Math.hypot(dx, dy) || 1
-    return {angle: Math.atan2(dy, dx), ux: dx / length, uy: dy / length}
-  })}
-}
-const draw = async (): Promise<void> => {
-  if (running) { again = true; return }
-  running = true
-  try {
-    do {
-      again = false
-      const element = canvasEl.value
-      const {width, height} = size.value
-      if (!asRadar.value || !element) { release(); continue }
-      if (width < 120 || height < 120) continue
-      if (canvas && boundTo !== element) release()
-      const context = element.getContext('2d')
-      if (!context) { failed.value = true; continue }
-      const tree = buildTree(context, width, height)
-      if (!canvas) {
-        canvas = new Canvas(tree.props)
-        boundTo = element
-        await canvas.render()
-      } else {
-        // F2 的 resize 会先按旧图形绘制一次；在更新树之前统一调整底图和布局，只提交最终画面。
-        if (drawn.width !== width || drawn.height !== height) {
-          canvas.context.canvas.resize(width, height)
-          canvas.updateLayout(tree.props)
-        }
-        await canvas.update(tree.props)
-      }
-      if (disposed) return
-      canvas.context.canvas.render()
-      drawn = {width, height}
-      readGeometry()
-      failed.value = false
-    } while (again && !disposed)
-  } catch (error) {
-    if (!disposed) { failed.value = true; console.error('F2 产线负载雷达图绘制失败', error) }
-  } finally {
-    running = false
-  }
-}
-watch([records, () => props.palette, size, iconSize, canvasEl], () => { void draw() }, {flush: 'post'})
-onBeforeUnmount(() => {
-  disposed = true
-  release()
+const clamp01 = (value: number): number => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0))
+const geometry = computed<RadarGeometry | null>(() => {
+  if (!asRadar.value) return null
+  const {width, height} = size.value
+  const count = rows.value.length
+  if (width < 120 || height < 120 || count < 3) return null
+  const pad = iconSize.value + 20
+  const radius = Math.min(width, height) / 2 - pad
+  if (!(radius >= 28)) return null
+  const cx = width / 2
+  const cy = height / 2
+  const spokes: Spoke[] = rows.value.map((_row, rank) => {
+    const angle = -Math.PI / 2 + (rank * Math.PI * 2) / count
+    return {angle, ux: Math.cos(angle), uy: Math.sin(angle)}
+  })
+  return {cx, cy, radius, spokes}
 })
-
-// =============== 覆盖层 ===============
-// 说明：辐条末端立产物图标；平均负载画成与网格同形的琥珀虚线多边形，标签贴在 12 点辐条右侧；悬停时补一根亮辐条和数据点光圈。
-const overlay = computed(() => {
+const radar = computed(() => {
   const g = geometry.value
   if (!g || g.spokes.length !== rows.value.length) return null
-  const reach = g.radius + iconSize.value / 2 + 8
   const at = (spoke: Spoke, ratio: number): [number, number] => [g.cx + spoke.ux * g.radius * ratio, g.cy + spoke.uy * g.radius * ratio]
+  const formatPts = (points: readonly [number, number][]): string => points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  const ring = (ratio: number): string => formatPts(g.spokes.map(spoke => at(spoke, ratio)))
+  const reach = g.radius + iconSize.value / 2 + 8
+  const points = g.spokes.map((spoke, rank) => {
+    const load = clamp01(rows.value[rank].utilization)
+    const [x, y] = at(spoke, load)
+    return {rank, x, y, fill: colors.value.point(load)}
+  })
   return {
+    rings: GRID_LEVELS.map(level => ({
+      level,
+      outer: level === 1,
+      points: ring(level),
+      label: `${Math.round(level * 100)}%`,
+      lx: g.cx - 6,
+      ly: g.cy - g.radius * level + 3,
+    })),
+    spokes: g.spokes.map((spoke, rank) => {
+      const [x2, y2] = at(spoke, 1)
+      return {rank, x2, y2}
+    }),
+    dataPolygon: formatPts(points.map(point => [point.x, point.y])),
+    points,
     icons: g.spokes.map((spoke, rank) => ({rank, name: rows.value[rank].name, x: g.cx + spoke.ux * reach, y: g.cy + spoke.uy * reach})),
-    average: g.spokes.map(spoke => at(spoke, average.value).map(value => value.toFixed(1)).join(',')).join(' '),
-    averageLabel: {x: g.cx + 6, y: g.cy - g.radius * average.value - 4},
+    average: ring(clamp01(average.value)),
+    averageLabel: {x: g.cx + 6, y: g.cy - g.radius * clamp01(average.value) - 4},
     at,
   }
 })
+
+// =============== 悬停与浮层 ===============
 const hovered = ref<number | null>(null)
-const tip = shallowRef<{x: number; y: number; left: boolean; above: boolean} | null>(null)
+const tipEl = ref<HTMLElement | null>(null)
+const tip = shallowRef<{x: number; y: number} | null>(null)
 const focus = computed(() => {
   const g = geometry.value
-  const layer = overlay.value
+  const layer = radar.value
   const rank = hovered.value
   if (!g || !layer || rank === null || !rows.value[rank]) return null
   const spoke = g.spokes[rank]
-  const [px, py] = layer.at(spoke, rows.value[rank].utilization)
+  const [px, py] = layer.at(spoke, clamp01(rows.value[rank].utilization))
   const [ex, ey] = layer.at(spoke, 1)
-  return {row: rows.value[rank], px, py, ex, ey}
+  return {rank, row: rows.value[rank], px, py, ex, ey}
 })
+watch(rows, () => { hovered.value = null })
 // 指针按角度吸附到最近的辐条：只在雷达外圈与图标范围内响应，靠近圆心时不判定。
 const onMove = (event: PointerEvent): void => {
   const g = geometry.value
@@ -212,40 +148,59 @@ const onMove = (event: PointerEvent): void => {
     if (delta < closest) { closest = delta; best = rank }
   })
   hovered.value = best
-  tip.value = {x, y, left: x > rect.width - 300, above: y > rect.height * 0.55}
+  tip.value = {x, y}
 }
 const onLeave = (): void => { hovered.value = null }
 const tipStyle = computed(() => {
   const value = tip.value
   if (!value) return {}
-  return {left: `${value.x}px`, top: `${value.y}px`, transform: `translate(${value.left ? 'calc(-100% - 16px)' : '16px'}, ${value.above ? 'calc(-100% - 12px)' : '16px'})`}
+  const {width, height} = size.value
+  const pad = 8
+  const tipW = tipEl.value?.offsetWidth || 260
+  const tipH = tipEl.value?.offsetHeight || 156
+  const rawLeft = value.x + 16 + tipW <= width - pad ? value.x + 16 : value.x - tipW - 16
+  const rawTop = value.y + 16 + tipH <= height - pad ? value.y + 16 : value.y - tipH - 12
+  const left = Math.max(pad, Math.min(Math.max(pad, width - tipW - pad), rawLeft))
+  const top = Math.max(pad, Math.min(Math.max(pad, height - tipH - pad), rawTop))
+  return {left: `${Math.round(left)}px`, top: `${Math.round(top)}px`}
 })
 const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent(average.value)}，${rows.value.map(row => `${row.name} ${formatPercent(row.utilization)}`).join('，')}`)
 </script>
 
 <template>
   <!-- ~ 产线负载 -->
-  <!-- * 说明：F2 雷达图，每条产线一根辐条，半径为负载；琥珀虚线为台数加权平均，辐条末端为产物图标 -->
+  <!-- * 说明：SVG 极坐标雷达图，每条产线一根辐条，半径为负载；琥珀虚线为台数加权平均，辐条末端为产物图标 -->
   <!-- * 交互：指针靠近辐条高亮该产线并显示设备、需求台数、喷涂与功率 -->
   <!-- * 依赖：统计报告 lines；主产物名称取自同一量化方案 -->
   <!-- * 边界：静态预测，不代表游戏实测；少于 3 条产线时改用列表 -->
   <AnalysisPage>
-    <div class="radar">
+    <div class="radar" :class="{'is-dark': palette.dark}">
       <div ref="plot" class="radar-plot" :class="{'has-focus': focus}" @pointermove="onMove" @pointerleave="onLeave">
         <template v-if="asRadar">
-          <canvas ref="canvasEl" class="radar-canvas" role="img" :aria-label="ariaLabel" />
           <!-- 雷达扫描：沿外接圆缓慢旋转的渐隐扇面，只作装饰 -->
           <div v-if="geometry" class="radar-sweep" :style="{left: `${geometry.cx}px`, top: `${geometry.cy}px`, width: `${geometry.radius * 2}px`, height: `${geometry.radius * 2}px`, '--sweep': colors.line}" aria-hidden="true" />
-          <svg v-if="overlay" class="radar-overlay" aria-hidden="true">
-            <polygon class="average-ring" :points="overlay.average" :stroke="colors.average" />
-            <text class="average-label type-display" :x="overlay.averageLabel.x" :y="overlay.averageLabel.y" :fill="colors.average">平均 {{ formatPercent(average) }}</text>
-            <template v-if="focus">
-              <line class="focus-spoke" :x1="geometry!.cx" :y1="geometry!.cy" :x2="focus.ex" :y2="focus.ey" :stroke="colors.line" />
-              <circle class="focus-ring" :cx="focus.px" :cy="focus.py" r="7" :stroke="colors.line" />
-            </template>
+          <svg v-if="geometry && radar" class="radar-svg" :viewBox="`0 0 ${size.width} ${size.height}`" role="img" :aria-label="ariaLabel">
+            <!-- 多边形网格与径向辐条 -->
+            <g class="radar-grid" aria-hidden="true">
+              <line v-for="spoke in radar.spokes" :key="`spoke-${spoke.rank}`" class="grid-spoke" :x1="geometry.cx" :y1="geometry.cy" :x2="spoke.x2" :y2="spoke.y2" :stroke="colors.grid" />
+              <polygon v-for="ring in radar.rings" :key="`ring-${ring.level}`" class="grid-ring" :points="ring.points" :stroke="ring.outer ? colors.rim : colors.grid" />
+              <text v-for="ring in radar.rings" :key="`tick-${ring.level}`" class="grid-tick type-display" :x="ring.lx" :y="ring.ly" :fill="palette.muted">{{ ring.label }}</text>
+            </g>
+            <!-- 负载面积、折线与数据点 -->
+            <g class="radar-data" :style="{'--line-glow': colors.line}">
+              <polygon class="radar-area" :points="radar.dataPolygon" :fill="colors.line" :fill-opacity="colors.areaOpacity" />
+              <polygon class="radar-line" :points="radar.dataPolygon" :stroke="colors.line" />
+              <polygon class="average-ring" :points="radar.average" :stroke="colors.average" />
+              <text class="average-label type-display" :x="radar.averageLabel.x" :y="radar.averageLabel.y" :fill="colors.average">平均 {{ formatPercent(average) }}</text>
+              <template v-if="focus">
+                <line class="focus-spoke" :x1="geometry.cx" :y1="geometry.cy" :x2="focus.ex" :y2="focus.ey" :stroke="colors.line" />
+                <circle class="focus-ring" :cx="focus.px" :cy="focus.py" r="7" :stroke="colors.line" />
+              </template>
+              <circle v-for="point in radar.points" :key="`pt-${point.rank}`" class="radar-point" :cx="point.x" :cy="point.y" :r="hovered === point.rank ? 4.4 : 3.2" :fill="point.fill" :stroke="colors.halo" />
+            </g>
           </svg>
-          <template v-if="overlay">
-            <span v-for="icon in overlay.icons" :key="icon.rank" class="radar-icon" :class="{'is-active': hovered === icon.rank}" :style="{left: `${icon.x}px`, top: `${icon.y}px`}"><ItemIcon :name="icon.name" :size="iconSize" /></span>
+          <template v-if="radar">
+            <span v-for="icon in radar.icons" :key="icon.rank" class="radar-icon" :class="{'is-active': hovered === icon.rank}" :style="{left: `${icon.x}px`, top: `${icon.y}px`}"><ItemIcon :name="icon.name" :size="iconSize" /></span>
           </template>
           <!-- 左上角摘要：台数加权平均负载与规模 -->
           <div class="radar-summary">
@@ -265,10 +220,9 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
           </li>
         </ul>
         <p v-else class="radar-empty">当前方案没有产线</p>
-        <p v-if="failed" class="radar-empty">图表暂时无法显示</p>
 
         <!-- 浮层：产物 + 负载，下方为设备、需求台数、喷涂、功率与净输出 -->
-        <div v-if="focus && tip" class="radar-tip" :style="tipStyle" role="tooltip">
+        <div v-if="focus && tip" ref="tipEl" class="radar-tip" :style="tipStyle" role="tooltip">
           <header><ItemIcon :name="focus.row.name" :size="20" /><strong>{{ focus.row.name }}</strong><span class="type-display">{{ formatPercent(focus.row.utilization, 1) }}</span></header>
           <div class="tip-row"><span>设备</span><b><ItemIcon :name="focus.row.machineName" :size="16" />{{ focus.row.machineName }} × {{ focus.row.count }}</b></div>
           <div class="tip-row" :title="formatExactTooltip(focus.row.idleExact, ' 台')"><span>需求台数</span><b class="type-display">{{ formatExactDecimalDisplay(focus.row.exactExact, focus.row.exact, 3) }}（多出 {{ formatExactDecimalDisplay(focus.row.idleExact, focus.row.idle, 3) }}）</b></div>
@@ -291,11 +245,16 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
 <style scoped lang="scss">
 .radar { position: absolute; inset: 0; display: flex; flex-direction: column; container-type: inline-size; }
 .radar-plot { position: relative; min-height: 0; flex: 1; overflow: hidden; }
-.radar-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 // 扫描扇面：亮边在前、尾迹渐隐，顺时针一圈 9 秒；透明度很低，不改变数据面积的读数。
 .radar-sweep { position: absolute; z-index: 1; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0deg 300deg, color-mix(in srgb, var(--sweep) 14%, transparent) 356deg, color-mix(in srgb, var(--sweep) 30%, transparent) 359.5deg, transparent 360deg); transform: translate(-50%, -50%); animation: radar-sweep 9s linear infinite; pointer-events: none; }
-.radar-overlay { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.radar-svg { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.grid-spoke { stroke-width: 1; stroke-dasharray: 2 4; }
+.grid-ring { fill: none; stroke-width: 1; }
+.grid-tick { font-size: 9px; text-anchor: end; }
+.radar-line { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+.radar.is-dark .radar-line { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--line-glow) 75%, transparent)); }
+.radar-point { stroke-width: 1.1; transition: r 120ms; }
 .average-ring { fill: none; stroke-width: 1.2; stroke-dasharray: 5 4; opacity: .9; }
 .average-label { font-size: 10px; font-weight: 600; }
 .focus-spoke { stroke-width: 1.2; opacity: .85; }
@@ -320,8 +279,8 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
 .radar-list small { color: var(--ds-text-muted); }
 .radar-empty { position: absolute; inset: 0; display: grid; margin: 0; place-items: center; color: var(--ds-text-muted); font-size: 12px; pointer-events: none; }
 
-// 浮层：与物料统计页同一套圆角卡片样式。
-.radar-tip { position: absolute; z-index: 5; min-width: 230px; max-width: 320px; border: 1px solid var(--ds-border-default); border-radius: 8px; padding: 10px 12px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 12px; box-shadow: 0 12px 30px rgb(0 0 0 / 0.3); pointer-events: none; }
+// 浮层：与物料统计页同一套卡片样式。
+.radar-tip { position: absolute; z-index: 5; min-width: 230px; max-width: 320px; border: 1px solid var(--ds-border-default); border-radius: 4px; padding: 10px 12px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 12px; box-shadow: 0 12px 30px rgb(0 0 0 / 0.3); pointer-events: none; }
 .radar-tip header { display: flex; min-width: 0; align-items: center; gap: 7px; margin-bottom: 4px; }
 .radar-tip header strong { overflow: hidden; color: var(--ds-text-primary); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .radar-tip header span { flex: 0 0 auto; margin-left: auto; padding-left: 12px; color: var(--ds-text-primary); font-size: 14px; font-weight: 600; }
@@ -343,6 +302,6 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
 }
 @media (prefers-reduced-motion: reduce) {
   .radar-sweep { display: none; }
-  .radar-icon { transition: none; }
+  .radar-icon, .radar-point { transition: none; }
 }
 </style>

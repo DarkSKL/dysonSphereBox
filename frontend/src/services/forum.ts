@@ -148,9 +148,9 @@ export function createForumRequestId(): string {
 }
 
 /** 读取论坛分类，显式刷新时跳过 Go 层已保存的结果。 */
-export async function fetchForumCategories(force = false): Promise<ForumCategory[]> {
+export async function fetchForumCategories(force = false, snapshotOnly = false): Promise<ForumCategory[]> {
   return runSessionCall('Categories', (sessionKey) =>
-    forumBindings.Categories(forumModels.SessionRequest.createFrom({sessionKey, force})),
+    forumBindings.Categories(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumCategory[]>
 }
 
@@ -163,6 +163,7 @@ export interface FetchForumPostsInput {
   page: number
   pageSize: number
   force?: boolean
+  snapshotOnly?: boolean
 }
 
 /** 读取公开帖子分页列表，支持按分类、作者、关键词、仅看精华及排序条件筛选。 */
@@ -179,15 +180,16 @@ export async function fetchForumPosts(
       page: input.page,
       pageSize: input.pageSize,
       force: Boolean(input.force),
+      snapshotOnly: input.snapshotOnly,
       sessionKey,
     })),
   ) as Promise<ForumPage<ForumPostSummary>>
 }
 
 /** 读取作者公开主页资料与创作统计。 */
-export async function fetchForumAuthorProfile(authorId: number, force = false): Promise<ForumAuthorProfile> {
+export async function fetchForumAuthorProfile(authorId: number, force = false, snapshotOnly = false): Promise<ForumAuthorProfile> {
   return runSessionCall('AuthorProfile', (sessionKey) =>
-    forumBindings.AuthorProfile(forumModels.AuthorProfileRequest.createFrom({sessionKey, authorId, force})),
+    forumBindings.AuthorProfile(forumModels.AuthorProfileRequest.createFrom({sessionKey, authorId, force, snapshotOnly})),
   ) as Promise<ForumAuthorProfile>
 }
 
@@ -215,6 +217,7 @@ export interface FetchForumMyPostsInput {
   page: number
   pageSize: number
   force?: boolean
+  snapshotOnly?: boolean
 }
 
 /** 读取当前登录作者的「我的帖子」分页列表。 */
@@ -227,28 +230,29 @@ export async function fetchForumMyPosts(input: FetchForumMyPostsInput): Promise<
       page: input.page,
       pageSize: input.pageSize,
       force: Boolean(input.force),
+      snapshotOnly: input.snapshotOnly,
     })),
   ) as Promise<ForumPage<ForumMyPostSummary>>
 }
 
 /** 读取作者私有帖子完整详情，用于编辑回填及待审/驳回/下架帖私读。 */
-export async function fetchForumMyPostDetail(postId: number, force = false): Promise<ForumMyPostDetail> {
+export async function fetchForumMyPostDetail(postId: number, force = false, snapshotOnly = false): Promise<ForumMyPostDetail> {
   return runSessionCall('MyPostDetail', (sessionKey) =>
-    forumBindings.MyPostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force})),
+    forumBindings.MyPostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force, snapshotOnly})),
   ) as Promise<ForumMyPostDetail>
 }
 
 /** 读取当前登录作者的托管配额与各状态帖子统计。 */
-export async function fetchForumMyOverview(force = false): Promise<ForumMyOverview> {
+export async function fetchForumMyOverview(force = false, snapshotOnly = false): Promise<ForumMyOverview> {
   return runSessionCall('MyOverview', (sessionKey) =>
-    forumBindings.MyOverview(forumModels.SessionRequest.createFrom({sessionKey, force})),
+    forumBindings.MyOverview(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumMyOverview>
 }
 
 /** 读取当前登录用户的永久头衔库、当前佩戴状态与等级成长进度。 */
-export async function fetchForumMyTitles(force = false): Promise<ForumMyTitleCenter> {
+export async function fetchForumMyTitles(force = false, snapshotOnly = false): Promise<ForumMyTitleCenter> {
   return runSessionCall('MyTitles', (sessionKey) =>
-    forumBindings.MyTitles(forumModels.SessionRequest.createFrom({sessionKey, force})),
+    forumBindings.MyTitles(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumMyTitleCenter>
 }
 
@@ -260,22 +264,22 @@ export async function equipForumMyTitle(titleCode: string): Promise<ForumMyTitle
 }
 
 /** 读取服务端聚合编译后的头衔自定义 CSS 与内容版本号。 */
-export async function fetchForumTitleStylesheet(force = false): Promise<ForumTitleStylesheet> {
+export async function fetchForumTitleStylesheet(force = false, snapshotOnly = false): Promise<ForumTitleStylesheet> {
   return runSessionCall('TitleStylesheet', (sessionKey) =>
-    forumBindings.TitleStylesheet(forumModels.SessionRequest.createFrom({sessionKey, force})),
+    forumBindings.TitleStylesheet(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumTitleStylesheet>
 }
 
 /** 读取帖子详情，刷新资源状态时跳过 Go 层已保存的结果。 */
-export async function fetchForumPostDetail(postId: number, force = false): Promise<ForumPostDetail> {
+export async function fetchForumPostDetail(postId: number, force = false, snapshotOnly = false): Promise<ForumPostDetail> {
   return runSessionCall('PostDetail', (sessionKey) =>
-    forumBindings.PostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force})),
+    forumBindings.PostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force, snapshotOnly})),
   ) as Promise<ForumPostDetail>
 }
 
-export async function fetchForumReplies(postId: number, page: number, pageSize: number): Promise<ForumPage<ForumReply>> {
+export async function fetchForumReplies(postId: number, page: number, pageSize: number, force = false, snapshotOnly = false): Promise<ForumPage<ForumReply>> {
   return runSessionCall('Replies', (sessionKey) =>
-    forumBindings.Replies(forumModels.ReplyListRequest.createFrom({sessionKey, postId, page, pageSize})),
+    forumBindings.Replies(forumModels.ReplyListRequest.createFrom({sessionKey, postId, page, pageSize, force, snapshotOnly})),
   ) as Promise<ForumPage<ForumReply>>
 }
 
