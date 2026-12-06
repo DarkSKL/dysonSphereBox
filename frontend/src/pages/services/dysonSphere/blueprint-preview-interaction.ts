@@ -1,14 +1,54 @@
 // =============== 蓝图预览输入适配 ===============
 // 说明：当前随包预览库的控制器映射为左键旋转，这里改为左键拖动平移、右键拖动旋转，并保留滚轮缩放；同时区分拖动和建筑单击。
+//       键盘补充 WASD 上下左右平移、Q/E 左右旋转：按住期间按帧连续作用，松手即停。
 // 边界：仅适配已固定版本的 controls 映射，不改第三方包、相机或蓝图；实例释放前移除监听并恢复原设置。
+//       宿主没有 three 依赖，向量全部复用相机/目标点上的 three 实例方法，按结构化类型访问，不 import three。
+interface PreviewVector {
+  clone(): PreviewVector
+  set(x: number, y: number, z: number): PreviewVector
+  setFromMatrixColumn(matrix: unknown, index: number): PreviewVector
+  copy(vector: PreviewVector): PreviewVector
+  add(vector: PreviewVector): PreviewVector
+  sub(vector: PreviewVector): PreviewVector
+  multiplyScalar(scalar: number): PreviewVector
+  length(): number
+  x: number
+  y: number
+  z: number
+}
+
+interface PreviewCamera {
+  /** 透视相机垂直视场角（度），平移换算需要；正交相机不存在该字段时键盘平移不生效 */
+  fov: number
+  matrix: unknown
+  position: PreviewVector
+}
+
 interface PreviewControls {
   mouseButtons: {LEFT: number; MIDDLE: number; RIGHT: number}
   touches: {ONE: number}
+  /** 被控相机与旋转目标点，键盘平移/旋转直接写这两个对象再调 update() */
+  object: PreviewCamera
+  target: PreviewVector
+  update(): void
 }
 
 const MOUSE_BUTTON = {LEFT: 0, RIGHT: 2} as const
 // 控制器沿用 Three.js 的动作编号：ROTATE = 0、DOLLY = 1、PAN = 2。
 const CONTROL_ACTION = {ROTATE: 0, PAN: 2} as const
+
+// =============== 键盘控制参数 ===============
+// 说明：平移沿用 OrbitControls 的视口换算（每帧移动 PAN_PIXELS_PER_FRAME 个屏幕像素对应的世界距离），
+//       距离目标越远移动越快；旋转为固定角速度，两者都按帧推进、与键盘重复事件无关。
+const PAN_PIXELS_PER_FRAME = 10
+const ROTATE_RADIANS_PER_FRAME = Math.PI / 180 * 1.5
+const PREVIEW_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
+
+// 键盘监听挂在 window 上（canvas 不一定持有焦点），输入控件内的按键一律放行，不抢占文本输入
+const isEditableTarget = (target: unknown): boolean => {
+  if (!(target instanceof HTMLElement)) return false
+  return target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
@@ -18,10 +58,14 @@ const resolveControls = (viewer: unknown): PreviewControls => {
   const host = isRecord(viewer) ? viewer : null
   const core = isRecord(host?.core) ? host.core : null
   const controls = host?.controls ?? core?.controls ?? null
+  const camera = isRecord(controls) && isRecord(controls.object) ? controls.object : null
   if (!isRecord(controls) || !isRecord(controls.mouseButtons) || !isRecord(controls.touches)
     || typeof controls.mouseButtons.LEFT !== 'number' || typeof controls.mouseButtons.RIGHT !== 'number'
-    || typeof controls.touches.ONE !== 'number') {
-    throw new Error('当前蓝图预览库不支持自定义拖动操作，请检查预览库版本。')
+    || typeof controls.touches.ONE !== 'number'
+    // 键盘控制额外依赖相机（position / fov / matrix）、目标点与 update；缺失时同样按不兼容处理
+    || !camera || typeof camera.fov !== 'number' || !isRecord(camera.position)
+    || !isRecord(controls.target) || typeof controls.update !== 'function') {
+    throw new Error('当前蓝图预览库不支持自定义拖动与键盘操作，请检查预览库版本。')
   }
   return controls as unknown as PreviewControls
 }
@@ -37,6 +81,73 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
   controls.mouseButtons.RIGHT = CONTROL_ACTION.ROTATE
   controls.touches.ONE = CONTROL_ACTION.PAN
   canvas.style.touchAction = 'none'
+
+  // =============== 键盘平移 / 旋转 ===============
+  // 说明：W/S 沿镜头上/下、A/D 沿镜头左/右平移，Q/E 绕目标点左/右旋转；按住期间由 rAF 逐帧推进，松手即停。
+  // 边界：只响应未按修饰键、且不在输入控件内的按键；window blur 清空按键，避免切窗后持续移动。
+  const pressedKeys = new Set<string>()
+  let keyboardFrame = 0
+
+  // 平移：取相机矩阵第 0/1 列作为镜头右/上方向，相机与目标点同步位移，保持轨道距离与朝向不变
+  const panCamera = (horizontal: number, vertical: number): void => {
+    const camera = controls.object
+    const target = controls.target
+    if (canvas.clientHeight <= 0) return
+    const targetDistance = camera.position.clone().sub(target).length()
+    if (targetDistance === 0) return
+    const unit = 2 * targetDistance * Math.tan((camera.fov / 2) * Math.PI / 180) / canvas.clientHeight * PAN_PIXELS_PER_FRAME
+    const right = camera.position.clone().setFromMatrixColumn(camera.matrix, 0)
+    const up = camera.position.clone().setFromMatrixColumn(camera.matrix, 1)
+    const delta = right.multiplyScalar(horizontal * unit).add(up.multiplyScalar(vertical * unit))
+    camera.position.add(delta)
+    target.add(delta)
+  }
+
+  // 旋转：绕目标点竖直轴改方位角，半径与俯仰角不变；方向与 OrbitControls rotateLeft 一致（Q 左转 = 方位角减小）
+  const rotateCamera = (direction: number): void => {
+    const camera = controls.object
+    const target = controls.target
+    const offset = camera.position.clone().sub(target)
+    const radius = offset.length()
+    if (radius === 0) return
+    const phi = Math.acos(Math.min(1, Math.max(-1, offset.y / radius)))
+    const theta = Math.atan2(offset.x, offset.z) + direction * ROTATE_RADIANS_PER_FRAME
+    offset.set(
+      radius * Math.sin(phi) * Math.sin(theta),
+      radius * Math.cos(phi),
+      radius * Math.sin(phi) * Math.cos(theta),
+    )
+    camera.position.copy(target).add(offset)
+  }
+
+  const tickKeyboard = (): void => {
+    keyboardFrame = 0
+    if (pressedKeys.size === 0) return
+    const horizontal = (pressedKeys.has('KeyD') ? 1 : 0) - (pressedKeys.has('KeyA') ? 1 : 0)
+    const vertical = (pressedKeys.has('KeyW') ? 1 : 0) - (pressedKeys.has('KeyS') ? 1 : 0)
+    const rotation = (pressedKeys.has('KeyE') ? 1 : 0) - (pressedKeys.has('KeyQ') ? 1 : 0)
+    if (horizontal !== 0 || vertical !== 0) panCamera(horizontal, vertical)
+    if (rotation !== 0) rotateCamera(rotation)
+    if (horizontal !== 0 || vertical !== 0 || rotation !== 0) controls.update()
+    keyboardFrame = requestAnimationFrame(tickKeyboard)
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (isEditableTarget(event.target) || !PREVIEW_KEYS.has(event.code)) return
+    event.preventDefault()
+    pressedKeys.add(event.code)
+    if (!keyboardFrame) keyboardFrame = requestAnimationFrame(tickKeyboard)
+  }
+  const onKeyUp = (event: KeyboardEvent): void => {
+    pressedKeys.delete(event.code)
+  }
+  const onWindowBlur = (): void => {
+    pressedKeys.clear()
+  }
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('blur', onWindowBlur)
 
   let pointer: {id: number; x: number; y: number; moved: boolean} | null = null
   let suppressClick = false
@@ -74,6 +185,12 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
     canvas.removeEventListener('pointerup', onPointerUp, true)
     canvas.removeEventListener('pointercancel', onPointerCancel, true)
     canvas.removeEventListener('click', onClick, true)
+    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keyup', onKeyUp)
+    window.removeEventListener('blur', onWindowBlur)
+    if (keyboardFrame) cancelAnimationFrame(keyboardFrame)
+    keyboardFrame = 0
+    pressedKeys.clear()
     controls.mouseButtons.LEFT = previousLeft
     controls.mouseButtons.RIGHT = previousRight
     controls.touches.ONE = previousTouch

@@ -17,6 +17,7 @@ const emit = defineEmits<{generate: []}>()
 // 调试：转发层阶段的中文标签；未跟踪候选时显示"—"。
 const phaseLabels: Record<BlueprintPreviewFeedState['phase'], string> = {
   'idle': '等待首个差量', 'wait-result': '等待正式结果',
+  tracking: '跟踪候选差量',
   buffering: '收集候选差量',
   replaying: '回放获选方案'
 }

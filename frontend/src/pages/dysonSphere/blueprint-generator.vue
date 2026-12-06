@@ -78,7 +78,7 @@ watch(viewer, (panel) => {
   }
 }, {immediate: true})
 // 转发层：按协议版本把生成事件拆为单场景差量；v4 只跟踪一个候选并重写对象 ID。生命周期仍由工作区负责。
-const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewVisible)
+const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value)
 const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
 const previewStatus = computed(() => {
   if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
