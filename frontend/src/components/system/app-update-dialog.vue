@@ -7,12 +7,11 @@ import {useAppUpdateState} from '../../composables/system/useAppUpdateState'
 import {formatErrorMessage} from '../../utils/format'
 import ReleaseNotes from './release-notes.vue'
 import AppUpdateButton from './app-update-button.vue'
-import AppUpdateProgress from './app-update-progress.vue'
 
 const props = defineProps<{readonly show: boolean}>()
 const emit = defineEmits<{(event: 'update:show', value: boolean): void}>()
 const message = useMessage()
-const {appUpdateInfo, isUpdatingApp, preparedTargetVersion, updateAppSelf} = useAppUpdateState()
+const {appUpdateInfo, isUpdatingApp, appUpdateDetail, preparedTargetVersion, updateAppSelf} = useAppUpdateState()
 const title = computed(() => `发现新版本 ${appUpdateInfo.value?.latestVersion || ''}`.trim())
 
 // =============== 应用更新弹窗动作 ===============
@@ -55,7 +54,6 @@ const handleUpdate = async (): Promise<void> => {
         <span v-if="appUpdateInfo?.publishedAt" class="app-update-dialog-date">{{ appUpdateInfo.publishedAt }}</span>
       </header>
       <ReleaseNotes class="app-update-dialog-notes" :source="appUpdateInfo?.releaseNotes" empty-text="该版本没有附带更新说明。" />
-      <AppUpdateProgress />
       <p v-if="preparedTargetVersion" class="app-update-dialog-restart" role="status">
         {{ preparedTargetVersion }} 已下载并校验。退出后安装更新，完成后自动重新打开应用。
       </p>
@@ -63,6 +61,7 @@ const handleUpdate = async (): Promise<void> => {
 
     <template #footer>
       <div class="app-update-dialog-footer">
+        <span v-if="isUpdatingApp" class="app-update-dialog-detail" role="status">{{ appUpdateDetail }}</span>
         <n-button
           v-if="preparedTargetVersion"
           type="primary"
@@ -135,6 +134,12 @@ const handleUpdate = async (): Promise<void> => {
   align-items: center;
   justify-content: flex-end;
   gap: 8px 16px;
+}
+
+.app-update-dialog-detail {
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 </style>

@@ -49,6 +49,11 @@ func InitDatabase(databaseTemplate []byte) error {
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 
+	if err := db.Exec("PRAGMA busy_timeout = 5000;").Error; err != nil {
+		_ = closeDatabase(db)
+		return fmt.Errorf("set sqlite busy timeout: %w", err)
+	}
+
 	if err := db.Exec("PRAGMA foreign_keys = OFF;").Error; err != nil {
 		_ = closeDatabase(db)
 		return fmt.Errorf("disable sqlite foreign keys for migration: %w", err)

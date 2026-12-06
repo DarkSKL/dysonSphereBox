@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
 )
 
@@ -29,6 +30,11 @@ var needChangePasswordState struct {
 var sessionMutationState = struct {
 	sync.Mutex
 	generation uint64
+	// tokenOwner 区分数据库生命周期；仅成功读写后信任镜像，同代次只保留最近一次被替换的凭据。
+	tokenOwner    *core.Configure
+	tokenLoaded   bool
+	cachedToken   string
+	previousToken string
 	// subject 职责：保存服务端验证过的精确ID；使用：公告捕获；边界：不经JS数值转换。
 	subject string
 	// ctx/cancel 职责：取消旧代次在途请求；使用：替换会话；边界：取消不能撤回已送达写入。
@@ -42,6 +48,24 @@ var sessionMutationState = struct {
 	// stopping 阻止桌面关闭后重新捕获可信业务作用域。
 	stopping bool
 }{generation: rand.Uint64()}
+
+// sessionRuntime 在桌面绑定前设置；无桌面宿主时直接使用现有数据库。
+var sessionRuntime struct {
+	ready <-chan struct{}
+	emit  func(reason, message string)
+}
+
+// ConfigureSessionRuntime 职责：接入启动屏障和事件出口；使用：桌面构造时调用一次；边界：须在启动请求与后台观察者前设置。
+func ConfigureSessionRuntime(ready <-chan struct{}, emit func(reason, message string)) {
+	sessionRuntime.ready, sessionRuntime.emit = ready, emit
+}
+
+// emitSessionChange 职责：向桌面报告已提交的变更；使用：释放会话锁后调用；边界：只广播原因和可读提示。
+func emitSessionChange(reason, message string) {
+	if sessionRuntime.emit != nil {
+		sessionRuntime.emit(reason, message)
+	}
+}
 
 // sessionUserState 职责：缓存当前已验证账号的用户资料，供统一会话快照直接返回。
 // 使用：登录、获取当前用户和头像上传成功后写入；SessionState 读取；清除会话、切服或 401 时清空。
@@ -117,19 +141,37 @@ func sessionReady() bool {
 }
 
 // Token 返回当前保存的账号 token。
-// 职责：读取 Account/Token 配置。
+// 职责：读取当前数据库对应的凭据镜像。
 // 使用：Request 附加鉴权头、Logout 判断是否需要请求服务端时调用。
-// 边界：配置未初始化或读取失败时返回空字符串，视为未登录。
+// 边界：返回值仅代表可用凭据，账号状态由 SessionState 判定。
 func Token() string {
-	if core.GLOBAL.Configure == nil || core.GLOBAL.Configure.AccountToken == nil {
-		return ""
-	}
-
-	token, err := core.GLOBAL.Configure.AccountToken.Get()
-	if err != nil {
-		return ""
-	}
+	sessionMutationState.Lock()
+	defer sessionMutationState.Unlock()
+	token, _ := tokenLocked()
 	return token
+}
+
+// tokenLocked 职责：首次成功读取后缓存凭据；使用：持锁捕获会话及请求；边界：读取失败时允许下次重试。
+func tokenLocked() (string, bool) {
+	if sessionMutationState.stopping || !sessionReady() {
+		return "", false
+	}
+	if sessionMutationState.tokenOwner != nil && sessionMutationState.tokenOwner != core.GLOBAL.Configure {
+		sessionMutationState.generation++
+		invalidateLocked()
+		setNeedChangePassword(false)
+		sessionMutationState.tokenLoaded = false
+		sessionMutationState.cachedToken = ""
+	}
+	sessionMutationState.tokenOwner = core.GLOBAL.Configure
+	if !sessionMutationState.tokenLoaded {
+		token, err := core.GLOBAL.Configure.AccountToken.Get()
+		if err != nil {
+			return "", false
+		}
+		sessionMutationState.cachedToken, sessionMutationState.tokenLoaded = token, true
+	}
+	return sessionMutationState.cachedToken, true
 }
 
 // SaveToken 保存服务端签发的账号 token。
@@ -139,17 +181,26 @@ func Token() string {
 func SaveToken(token string) error {
 	sessionMutationState.Lock()
 	defer sessionMutationState.Unlock()
+	if err := saveTokenValue(token); err != nil {
+		return err
+	}
 	sessionMutationState.generation++
 	invalidateLocked()
-	return saveTokenValue(token)
+	setNeedChangePassword(false)
+	return nil
 }
 
 // saveTokenValue 职责：写入 token 配置；使用：持有会话锁的替换或续期流程；边界：不变更会话代次。
 func saveTokenValue(token string) error {
-	if core.GLOBAL.Configure == nil || core.GLOBAL.Configure.AccountToken == nil {
+	if sessionMutationState.stopping || !sessionReady() {
 		return errors.New("configure account token is not initialized")
 	}
-	return core.GLOBAL.Configure.AccountToken.Set(token)
+	if err := core.GLOBAL.Configure.AccountToken.Set(token); err != nil {
+		return err
+	}
+	sessionMutationState.tokenOwner = core.GLOBAL.Configure
+	sessionMutationState.cachedToken, sessionMutationState.tokenLoaded = token, true
+	return nil
 }
 
 // ClearSession 清除本地账号会话。
@@ -158,13 +209,24 @@ func saveTokenValue(token string) error {
 // 边界：只清除客户端状态，不通知服务端作废 token。
 func ClearSession() error {
 	sessionMutationState.Lock()
+	err := clearSessionLocked()
+	sessionMutationState.Unlock()
+	if err == nil {
+		emitSessionChange(systemConstant.AccountSessionChangeCleared, "本地账号会话已清除。")
+		notifySessionCleared()
+	}
+	return err
+}
+
+// clearSessionLocked 职责：提交清除后换代；使用：持锁退出、失效、登录和切服；边界：落库失败时保留原作用域并返回错误。
+func clearSessionLocked() error {
+	if err := saveTokenValue(""); err != nil {
+		return err
+	}
 	sessionMutationState.generation++
 	invalidateLocked()
 	setNeedChangePassword(false)
-	err := saveTokenValue("")
-	sessionMutationState.Unlock()
-	notifySessionCleared()
-	return err
+	return nil
 }
 
 // notifySessionCleared 职责：在会话锁外通知连接清理；使用：主动注销或服务器401；边界：回调不得再次清除会话。
@@ -179,13 +241,16 @@ func notifySessionCleared() {
 
 // VerifiedSession 职责：捕获已验证主体、HTTP目标、token及可取消代次；使用：公告GET/POST；边界：token仅留Go内存。
 func VerifiedSession() (generation uint64, subject, serverKey, token string, ctx context.Context, client *core.HTTPClient, ok bool) {
+	if sessionRuntime.ready != nil {
+		<-sessionRuntime.ready
+	}
 	sessionMutationState.Lock()
 	defer sessionMutationState.Unlock()
 	if sessionMutationState.stopping {
 		return
 	}
 	client = core.GLOBAL.ServerClient
-	token = Token()
+	token, _ = tokenLocked()
 	if client == nil || token == "" || sessionMutationState.subject == "" || needPasswordLocked() {
 		return
 	}
@@ -210,6 +275,12 @@ func StopServerRequests() {
 	sessionMutationState.Lock()
 	defer sessionMutationState.Unlock()
 	sessionMutationState.stopping = true
+	sessionMutationState.tokenLoaded = false
+	sessionMutationState.tokenOwner = nil
+	sessionMutationState.cachedToken, sessionMutationState.previousToken = "", ""
+	sessionMutationState.subject = ""
+	clearSessionUser()
+	setNeedChangePassword(false)
 	if sessionMutationState.cancel != nil {
 		sessionMutationState.cancel()
 	}
@@ -259,24 +330,22 @@ func OnSessionCleared(hook func()) {
 func SessionState() systemAPI.AccountSessionState {
 	sessionMutationState.Lock()
 	defer sessionMutationState.Unlock()
-	needChangePasswordState.Lock()
-	defer needChangePasswordState.Unlock()
-
-	ready := sessionReady()
-	authenticated := Token() != ""
+	token, ready := tokenLocked()
+	authenticated := token != ""
+	needPassword := needPasswordLocked()
 	subjectID := sessionMutationState.subject
 	serverKey := ""
-	if core.GLOBAL.ServerClient != nil {
+	if !sessionMutationState.stopping && core.GLOBAL.ServerClient != nil {
 		serverKey = core.GLOBAL.ServerClient.BaseURL()
 	}
-	verified := authenticated && !needChangePasswordState.value && subjectID != ""
+	verified := authenticated && !needPassword && subjectID != ""
 	status := systemAPI.AccountSessionStatusAnonymous
 	switch {
 	case !ready:
 		status = systemAPI.AccountSessionStatusInitializing
 	case !authenticated:
 		status = systemAPI.AccountSessionStatusAnonymous
-	case needChangePasswordState.value:
+	case needPassword:
 		status = systemAPI.AccountSessionStatusPasswordRequired
 	case subjectID != "":
 		status = systemAPI.AccountSessionStatusAuthenticated
@@ -291,7 +360,7 @@ func SessionState() systemAPI.AccountSessionState {
 		Ready:              ready,
 		Authenticated:      authenticated,
 		Verified:           verified,
-		NeedChangePassword: needChangePasswordState.value,
+		NeedChangePassword: needPassword,
 		Status:             status,
 		SubjectID:          subjectID,
 		Generation:         strconv.FormatUint(sessionMutationState.generation, 10),
@@ -302,6 +371,7 @@ func SessionState() systemAPI.AccountSessionState {
 
 // invalidateLocked 职责：作废可信身份、缓存用户并取消旧请求；使用：持锁的代次切换；边界：不写配置。
 func invalidateLocked() {
+	sessionMutationState.previousToken = ""
 	if sessionMutationState.cancel != nil {
 		sessionMutationState.cancel()
 	}
@@ -318,14 +388,15 @@ func SwapServer(client *core.HTTPClient) error {
 		sessionMutationState.Unlock()
 		return nil
 	}
+	if err := clearSessionLocked(); err != nil {
+		sessionMutationState.Unlock()
+		return err
+	}
 	core.GLOBAL.ServerClient = client
-	sessionMutationState.generation++
-	invalidateLocked()
-	setNeedChangePassword(false)
-	err := saveTokenValue("")
 	sessionMutationState.Unlock()
+	emitSessionChange(systemConstant.AccountSessionChangeSwapped, "服务器已切换。")
 	notifySessionCleared()
-	return err
+	return nil
 }
 
 // setNeedChangePassword 更新强制改密状态。

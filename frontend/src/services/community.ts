@@ -1,6 +1,6 @@
 import * as communityBindings from '../../wailsjs/go/community/CommunityService'
 import {community as communityModels} from '../../wailsjs/go/models'
-import {accountSessionKey, resetAccountSession} from '../pages/services/account'
+import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import type {CommunityBannerListResult} from '../types/community'
 
 // =============== 社区首页 Wails 服务封装 ===============
@@ -73,7 +73,7 @@ export async function fetchCommunityBanners(force = false): Promise<CommunityBan
     }
     const failure = normalizeCommunityError(error)
     if (failure.reason === 'unauthorized' || failure.reason === 'passwordRequired' || failure.reason === 'stale') {
-      resetAccountSession()
+      void syncAccountSessionFromBackend(failure.reason, failure.message)
     }
     throw failure
   }

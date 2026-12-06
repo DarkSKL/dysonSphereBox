@@ -22,11 +22,20 @@ func accountRequest[T any](ctx context.Context, desc *api.ApiDesc, input request
 	status, code := 0, 0
 	if failure := request.Details(err); failure != nil {
 		status, code = failure.Status, failure.Code
-		err = accountFailure(failure)
+		err = accountRequestError{error: accountFailure(failure), cause: failure}
 	}
 	recordRequestFailure(desc.Method, desc.URL, "accountResponse", status, code, err)
 	return result, err
 }
+
+// accountRequestError 保留可读提示与请求失败阶段，供会话同步区分迟到、失效和离线。
+type accountRequestError struct {
+	error
+	cause *request.Error
+}
+
+// Unwrap 允许同步流程读取原始阶段，前端仍使用映射后的提示。
+func (e accountRequestError) Unwrap() error { return e.cause }
 
 // accountFailure 保留账号界面的可读错误，日志仍由现有脱敏诊断生成。
 func accountFailure(failure *request.Error) error {
@@ -34,6 +43,9 @@ func accountFailure(failure *request.Error) error {
 	case request.Unavailable:
 		return errors.New("服务器连接尚未初始化")
 	case request.Unauthorized, request.AuthRequired:
+		if failure.Message != "" {
+			return errors.New(failure.Message)
+		}
 		return errors.New("登录已失效，请重新登录。")
 	case request.Stale:
 		return errors.New("账号会话或服务器已切换，请重试。")

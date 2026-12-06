@@ -128,6 +128,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/system/credits': RouteRecordInfo<
+      '/system/credits',
+      '/system/credits',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/system/dashboard': RouteRecordInfo<
       '/system/dashboard',
       '/system/dashboard',
@@ -249,6 +256,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/system/about.vue': {
       routes:
         | '/system/about'
+      views:
+        | never
+    }
+    'src/pages/system/credits.vue': {
+      routes:
+        | '/system/credits'
       views:
         | never
     }

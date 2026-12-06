@@ -1,6 +1,6 @@
 import {ref} from 'vue'
 import * as feedbackBindings from '../../wailsjs/go/feedback/FeedbackService'
-import {accountSessionKey, resetAccountSession} from '../pages/services/account'
+import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import type {
   FeedbackNotice, MapSnapshot, MyStar, Page, ReviewState, StarDetail, StarPreview, StarWrite,
 } from '../types/feedback'
@@ -88,7 +88,7 @@ export async function feedbackCall<K extends Operation>(
     if (sessionKey !== accountSessionKey.value) throw new FeedbackError('stale', errorLabels.stale)
     const failure = error instanceof FeedbackError ? error : normalizeError(error)
     if (failure.reason === 'unauthorized' || failure.reason === 'passwordRequired' || failure.reason === 'stale') {
-      resetAccountSession()
+      void syncAccountSessionFromBackend(failure.reason, failure.message)
     }
     throw failure
   }

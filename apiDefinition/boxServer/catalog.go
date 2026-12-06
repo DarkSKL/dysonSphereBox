@@ -10,6 +10,7 @@ import (
 	"DysonSphereBox/apiDefinition/feedback"
 	"DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/apiDefinition/modTranslation"
+	"DysonSphereBox/apiDefinition/sponsor"
 	"DysonSphereBox/apiDefinition/system"
 )
 
@@ -19,5 +20,6 @@ func Endpoints() []*api.ApiDesc {
 	endpoints = append(endpoints, community.Endpoints()...)
 	endpoints = append(endpoints, forum.Endpoints()...)
 	endpoints = append(endpoints, feedback.Endpoints()...)
+	endpoints = append(endpoints, sponsor.Endpoints()...)
 	return append(endpoints, modTranslation.TranslateBatchAPI)
 }

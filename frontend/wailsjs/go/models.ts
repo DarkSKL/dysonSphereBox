@@ -9570,6 +9570,401 @@ export namespace sphereblueprint {
 
 }
 
+export namespace sponsor {
+	
+	export class AcknowledgmentSponsor {
+	    displayName: string;
+	    avatar?: string;
+	    anonymous: boolean;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AcknowledgmentSponsor(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.displayName = source["displayName"];
+	        this.avatar = source["avatar"];
+	        this.anonymous = source["anonymous"];
+	        this.message = source["message"];
+	    }
+	}
+	export class AcknowledgmentTierGroup {
+	    level: number;
+	    code: string;
+	    name: string;
+	    minAmountCents: number;
+	    totalSponsors: number;
+	    sponsors: AcknowledgmentSponsor[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AcknowledgmentTierGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.minAmountCents = source["minAmountCents"];
+	        this.totalSponsors = source["totalSponsors"];
+	        this.sponsors = this.convertValues(source["sponsors"], AcknowledgmentSponsor);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AcknowledgmentsRequest {
+	    page?: number;
+	    pageSize?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AcknowledgmentsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	    }
+	}
+	export class AcknowledgmentsResult {
+	    page: number;
+	    pageSize: number;
+	    total: number;
+	    list: AcknowledgmentTierGroup[];
+	    asOf: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AcknowledgmentsResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	        this.total = source["total"];
+	        this.list = this.convertValues(source["list"], AcknowledgmentTierGroup);
+	        this.asOf = source["asOf"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Binding {
+	    bound: boolean;
+	    provider: string;
+	    afdianUserId: string;
+	    afdianName: string;
+	    boundAt?: string;
+	    canUnbind: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Binding(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.bound = source["bound"];
+	        this.provider = source["provider"];
+	        this.afdianUserId = source["afdianUserId"];
+	        this.afdianName = source["afdianName"];
+	        this.boundAt = source["boundAt"];
+	        this.canUnbind = source["canUnbind"];
+	    }
+	}
+	export class CatalogLevel {
+	    level: number;
+	    code: string;
+	    name: string;
+	    description: string;
+	    minAmountCents: number;
+	    hasPlanId: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogLevel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.minAmountCents = source["minAmountCents"];
+	        this.hasPlanId = source["hasPlanId"];
+	    }
+	}
+	export class CatalogResult {
+	    levels: CatalogLevel[];
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.levels = this.convertValues(source["levels"], CatalogLevel);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CheckoutRequest {
+	    sessionKey: string;
+	    level?: number;
+	    planId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CheckoutRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.level = source["level"];
+	        this.planId = source["planId"];
+	    }
+	}
+	export class CheckoutResult {
+	    checkoutUrl: string;
+	    customOrderId: string;
+	    expireAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CheckoutResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.checkoutUrl = source["checkoutUrl"];
+	        this.customOrderId = source["customOrderId"];
+	        this.expireAt = source["expireAt"];
+	    }
+	}
+	export class ClaimRequest {
+	    sessionKey: string;
+	    outTradeNo: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ClaimRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.outTradeNo = source["outTradeNo"];
+	    }
+	}
+	export class Membership {
+	    state: string;
+	    isActive: boolean;
+	    isPermanent: boolean;
+	    level: number;
+	    levelCode: string;
+	    levelName: string;
+	    accumulatedCents: number;
+	    thresholdCents: number;
+	    nextLevelCents?: number;
+	    remainingCents: number;
+	    entitlements: string[];
+	    unlockedAt?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Membership(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.isActive = source["isActive"];
+	        this.isPermanent = source["isPermanent"];
+	        this.level = source["level"];
+	        this.levelCode = source["levelCode"];
+	        this.levelName = source["levelName"];
+	        this.accumulatedCents = source["accumulatedCents"];
+	        this.thresholdCents = source["thresholdCents"];
+	        this.nextLevelCents = source["nextLevelCents"];
+	        this.remainingCents = source["remainingCents"];
+	        this.entitlements = source["entitlements"];
+	        this.unlockedAt = source["unlockedAt"];
+	    }
+	}
+	export class MyAcknowledgmentRequest {
+	    sessionKey: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MyAcknowledgmentRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	    }
+	}
+	export class MyAcknowledgmentResult {
+	    eligible: boolean;
+	    canSetMessage: boolean;
+	    listed: boolean;
+	    visibility: string;
+	    displayName: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MyAcknowledgmentResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.eligible = source["eligible"];
+	        this.canSetMessage = source["canSetMessage"];
+	        this.listed = source["listed"];
+	        this.visibility = source["visibility"];
+	        this.displayName = source["displayName"];
+	        this.message = source["message"];
+	    }
+	}
+	export class PublicLevel {
+	    level: number;
+	    code: string;
+	    name: string;
+	    description: string;
+	    minAmountCents: number;
+	    planId: string;
+	    hasPlanId: boolean;
+	    entitlements: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PublicLevel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.minAmountCents = source["minAmountCents"];
+	        this.planId = source["planId"];
+	        this.hasPlanId = source["hasPlanId"];
+	        this.entitlements = source["entitlements"];
+	    }
+	}
+	export class UpdateMyAcknowledgmentRequest {
+	    sessionKey: string;
+	    visibility: string;
+	    displayName?: string;
+	    message?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateMyAcknowledgmentRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.visibility = source["visibility"];
+	        this.displayName = source["displayName"];
+	        this.message = source["message"];
+	    }
+	}
+	export class VerificationResult {
+	    userId: number;
+	    binding: Binding;
+	    membership: Membership;
+	    levels: PublicLevel[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VerificationResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.userId = source["userId"];
+	        this.binding = this.convertValues(source["binding"], Binding);
+	        this.membership = this.convertValues(source["membership"], Membership);
+	        this.levels = this.convertValues(source["levels"], PublicLevel);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VerifyRequest {
+	    sessionKey: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VerifyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	    }
+	}
+
+}
+
 export namespace statistics {
 	
 	export class Thermal {

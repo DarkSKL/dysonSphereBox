@@ -232,6 +232,8 @@ type AccountLoginResult struct {
 type AccountCurrentUserData struct {
 	// UserInfo 职责：当前用户；使用：返回给前端；边界：无。
 	UserInfo AccountUser `json:"userInfo"`
+	// NeedChangePassword 职责：同步服务端改密要求；使用：复验当前账号；边界：旧服务端省略时保留本地状态。
+	NeedChangePassword *bool `json:"needChangePassword,omitempty"`
 }
 
 // AccountSelfInfoRequest 是修改个人资料接口请求体。

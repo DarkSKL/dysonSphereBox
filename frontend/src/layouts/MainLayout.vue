@@ -26,13 +26,17 @@ import OrbitalLoader from '../components/common/orbital-loader.vue'
 import NotificationCenter from '../components/layout/notification-center.vue'
 import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
+  accountAutoLoginInProgress,
   accountIsAuthenticated,
+  accountIsSyncing,
+  accountModalRequestCount,
+  accountNeedsPasswordChange,
   accountSessionKey,
   accountSessionReady,
   accountSessionStatus,
   accountUser,
   defaultAvatarUrl,
-  refreshAccountSession,
+  nudgeAccountRecovery,
   resolveAvatarUrl,
   verifiedAccountSession,
 } from '../pages/services/account'
@@ -44,12 +48,95 @@ const message = useMessage()
 const isGlobalMenuOpen = ref(false)
 const isAccountModalOpen = ref(false)
 const isAccountAuthenticated = accountIsAuthenticated
-const accountDisplayName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '已登录')
-const accountEntryTitle = computed(() => isAccountAuthenticated.value ? accountDisplayName.value : '登录或注册账号')
-// 快捷栏复用账号头像解析规则；登录、换图或切换账号后重新加载，失败时保留用户图标。
+
+// =============== 头像自动登录与会话视觉状态 ===============
+// 说明：把账号同步阶段归一为左上角头像的清晰视觉态，消除“未验证却显示已登录”的表意割裂，
+//       并在自动登录/登录核验完成瞬间播放一次克制的星环锁定反馈。
+type AvatarVisualState =
+  | 'anonymous'
+  | 'verifying'
+  | 'reconnecting'
+  | 'offline'
+  | 'verified'
+  | 'passwordRequired'
+  | 'expired'
+  | 'error'
+
+const avatarVisualState = computed<AvatarVisualState>(() => {
+  const status = accountSessionStatus.value
+  if (verifiedAccountSession.value) return 'verified'
+  if (accountNeedsPasswordChange.value || status === 'passwordRequired') return 'passwordRequired'
+  if (status === 'offline') return accountIsSyncing.value ? 'reconnecting' : 'offline'
+  if (accountAutoLoginInProgress.value) return 'verifying'
+  if (status === 'expired') return 'expired'
+  if (status === 'error') return 'error'
+  return 'anonymous'
+})
+
+const isAvatarOrbitActive = computed(() => (
+  avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting'
+))
+
+const avatarBadgeTone = computed<'warning' | 'error' | null>(() => {
+  switch (avatarVisualState.value) {
+    case 'offline':
+    case 'reconnecting':
+    case 'passwordRequired':
+      return 'warning'
+    case 'expired':
+    case 'error':
+      return 'error'
+    default:
+      return null
+  }
+})
+
+// 自动登录或手动登录完成核验时触发一次性星环锁定脉冲（420ms），随后自动复位。
+const avatarLockInPulse = ref(false)
+let avatarLockInTimer: ReturnType<typeof setTimeout> | null = null
+const triggerAvatarLockIn = (): void => {
+  if (avatarLockInTimer !== null) clearTimeout(avatarLockInTimer)
+  avatarLockInPulse.value = false
+  requestAnimationFrame(() => {
+    avatarLockInPulse.value = true
+    avatarLockInTimer = setTimeout(() => {
+      avatarLockInPulse.value = false
+      avatarLockInTimer = null
+    }, 480)
+  })
+}
+
+watch(accountSessionKey, (nextKey, prevKey) => {
+  if (nextKey && nextKey !== prevKey) {
+    triggerAvatarLockIn()
+  }
+})
+
+const accountDisplayName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '账号信息')
+const accountEntryTitle = computed(() => {
+  switch (avatarVisualState.value) {
+    case 'verifying':
+      return '正在自动登录…'
+    case 'reconnecting':
+      return '正在重新连接账号…'
+    case 'offline':
+      return '账号离线待验证（点击重试）'
+    case 'passwordRequired':
+      return '需要先修改账号密码'
+    case 'expired':
+      return '登录已过期，点击重新登录'
+    case 'error':
+      return '账号服务初始化异常，点击重试'
+    case 'verified':
+      return accountDisplayName.value
+    default:
+      return '登录或注册账号'
+  }
+})
+// 快捷栏复用账号头像解析规则；仅在已取得用户资料时加载真实头像，失败时回退默认头像。
 const accountAvatarFailed = ref(false)
-const accountAvatarSource = computed(() => isAccountAuthenticated.value
-  ? resolveAvatarUrl(accountUser.value?.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
+const accountAvatarSource = computed(() => isAccountAuthenticated.value && accountUser.value?.headerImg
+  ? resolveAvatarUrl(accountUser.value.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
   : '')
 watch([accountAvatarSource, () => accountUser.value?.ID], () => { accountAvatarFailed.value = false })
 const globalMenuTrigger = ref<HTMLButtonElement | null>(null)
@@ -71,13 +158,18 @@ const currentWorkspaceNavigation = computed(() => currentWorkspace.value?.naviga
 const requiresWorkspaceSession = computed(() => Boolean(currentWorkspace.value?.requiresAuth))
 const workspaceAllowed = computed(() => !requiresWorkspaceSession.value || !!accountSessionKey.value)
 const workspaceGateText = computed(() => {
+  if (avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting') return '正在自动验证账号…'
   if (accountSessionStatus.value === 'passwordRequired') return '请先修改账号密码，再进入社区。'
-  if (accountSessionStatus.value === 'offline' || accountSessionStatus.value === 'pending') return '账号暂未完成验证。请在账号窗口重试。'
+  if (accountSessionStatus.value === 'offline') return '当前暂无法连接账号服务器，正在后台重试，也可在账号窗口手动重试。'
+  if (accountSessionStatus.value === 'expired') return '登录状态已过期，请重新登录后访问社区。'
   return accountSessionReady.value ? '登录并验证账号后，即可访问社区。' : '正在验证账号…'
 })
 watch([workspaceAllowed, accountSessionReady], ([allowed, ready]) => {
   if (!allowed && ready) isAccountModalOpen.value = true
 }, {immediate: true})
+watch(accountModalRequestCount, (count) => {
+  if (count > 0) isAccountModalOpen.value = true
+})
 const activeNavIndex = computed(() => {
   const workspace = currentWorkspace.value
   return workspace ? findWorkspaceNavIndex(workspace, route.path) : -1
@@ -151,6 +243,25 @@ const isEntryLocked = (entry: {readonly requiresAuth?: boolean}): boolean => (
 const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boolean, readonly label: string}): void => {
   if (!isEntryLocked(entry)) return
   event.preventDefault()
+  if (avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting') {
+    message.info(`正在自动登录验证，完成后即可进入${entry.label}`)
+    return
+  }
+  if (avatarVisualState.value === 'offline') {
+    message.warning(`当前暂无法连接账号服务器，请稍候或在账号窗口重试后再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
+  if (avatarVisualState.value === 'passwordRequired') {
+    message.warning(`请先修改账号密码，再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
+  if (avatarVisualState.value === 'expired') {
+    message.warning(`登录状态已过期，请重新登录后使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
   message.warning(`请先登录账号，再使用${entry.label}`)
   isAccountModalOpen.value = true
 }
@@ -158,13 +269,9 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
 const title = computed(() => route.meta.title || '戴森球盒子')
 const themeToggleTitle = computed(() => (isDarkMode.value ? '切换到日间模式' : '切换到夜间模式'))
 
-// 说明：启动时服务器暂时不可达会保留 token 但无法取得已验证身份；回到窗口或网络恢复时重新走统一刷新。
-// 边界：离线状态即使保留了缓存用户也强制重新验证，避免只读本地快照而永远停在离线阶段。
+// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复立即触发账号自愈并重置退避节奏。
 const retryAccountSync = (): void => {
-  const status = accountSessionStatus.value
-  if (accountIsAuthenticated.value && (status === 'offline' || status === 'pending' || !verifiedAccountSession.value)) {
-    void refreshAccountSession({force: status === 'offline', reason: 'focus-retry'})
-  }
+  nudgeAccountRecovery('focus-retry')
 }
 
 onMounted(() => {
@@ -177,6 +284,10 @@ onMounted(() => {
   void tryAutoStartGlobalTutorial()
 })
 onBeforeUnmount(() => {
+  if (avatarLockInTimer !== null) {
+    clearTimeout(avatarLockInTimer)
+    avatarLockInTimer = null
+  }
   window.removeEventListener('focus', retryAccountSync)
   window.removeEventListener('online', retryAccountSync)
 })
@@ -234,22 +345,56 @@ const closeWindow = (): void => {
     <!-- * 依赖：依赖游戏注册表、全局导航入口、Vue Router 与本地图标组件 -->
     <!-- * 边界：会话信息不可用时头像仍可打开登录弹窗；当前仅支持戴森球计划 -->
     <aside class="app-quick-rail" aria-label="快捷入口">
+      <!-- ~ 账号头像入口与自动登录星环 -->
+      <!-- * 说明：圆形头像承载账号入口，外圈星环与角标直观呈现自动登录验证、离线重连、核验锁定与异常提醒 -->
+      <!-- * 交互：点击打开账号弹窗；悬停提示随真实会话阶段变化；自动登录完成后播放一次性星环锁定确认 -->
+      <!-- * 依赖：依赖 avatarVisualState、isAvatarOrbitActive、avatarLockInPulse 与 accountAvatarSource -->
+      <!-- * 边界：仅使用 transform/opacity 驱动动效，无 token 游客态静默不闪烁，低动态模式退化为柔和透明度指示 -->
       <button
         type="button"
         class="app-rail-avatar"
+        :class="[`is-${avatarVisualState}`, {'is-lockin': avatarLockInPulse}]"
         :title="accountEntryTitle"
         :aria-label="accountEntryTitle"
+        :aria-busy="isAvatarOrbitActive || undefined"
         @click="handleUserEntry"
       >
-        <img
-          v-if="accountAvatarSource && !accountAvatarFailed"
-          :key="accountAvatarSource"
-          :src="accountAvatarSource"
-          alt=""
-          referrerpolicy="no-referrer"
-          @error="accountAvatarFailed = true"
+        <span class="app-rail-avatar-orbit-wrap" :class="{'is-visible': isAvatarOrbitActive}" aria-hidden="true">
+          <svg class="app-rail-avatar-orbit" viewBox="0 0 52 52" fill="none">
+            <defs>
+              <linearGradient id="ds-rail-avatar-orbit-tail" x1="2.82" y1="32.21" x2="26" y2="2" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                <stop offset="55%" stop-color="currentColor" stop-opacity="0.48" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="1" />
+              </linearGradient>
+            </defs>
+            <circle class="app-rail-avatar-track" cx="26" cy="26" r="24" />
+            <path class="app-rail-avatar-arc" d="M 2.82 32.21 A 24 24 0 0 1 26 2" stroke="url(#ds-rail-avatar-orbit-tail)" />
+            <circle class="app-rail-avatar-node" cx="26" cy="2" r="1.9" />
+          </svg>
+        </span>
+
+        <span class="app-rail-avatar-lockin" aria-hidden="true" />
+
+        <span class="app-rail-avatar-core">
+          <Transition name="app-rail-avatar-swap" mode="out-in">
+            <img
+              v-if="accountAvatarSource && !accountAvatarFailed"
+              :key="accountAvatarSource"
+              :src="accountAvatarSource"
+              alt=""
+              referrerpolicy="no-referrer"
+              @error="accountAvatarFailed = true"
+            />
+            <img v-else key="default-avatar" :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
+          </Transition>
+        </span>
+
+        <span
+          class="app-rail-avatar-badge"
+          :class="[avatarBadgeTone ? `is-${avatarBadgeTone}` : '', {'is-visible': Boolean(avatarBadgeTone)}]"
+          aria-hidden="true"
         />
-        <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
       </button>
 
       <div class="app-rail-divider" />
@@ -296,7 +441,7 @@ const closeWindow = (): void => {
         </button>
 
         <!-- 动画作用在子按钮上，Transition 无法从根节点推断时长，需显式声明（含最长错峰延迟）。 -->
-        <Transition name="app-rail-global-menu" :duration="{enter: 320, leave: 150}">
+        <Transition name="app-rail-global-menu" :duration="{enter: 360, leave: 150}">
           <nav
             v-if="isGlobalMenuOpen"
             id="app-global-menu"
@@ -569,8 +714,13 @@ const closeWindow = (): void => {
   color: var(--ds-brand);
 }
 
-// 用户头像：圆形入口与方形游戏标签区分，未登录时使用中性色。
+// =============== 用户头像与自动登录星环 ===============
+// 说明：圆形入口与方形游戏标签区分；自动登录验证期间外圈旋转星环运行于合成层（仅 transform/opacity），
+//       核验完成瞬间释放一次性成功锁定脉冲，离线/过期/改密以克制角标呈现，日间严守中性石墨灰阶不溢蓝。
 .app-rail-avatar {
+  --avatar-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  position: relative;
   display: grid;
   width: 42px;
   height: 42px;
@@ -582,23 +732,248 @@ const closeWindow = (): void => {
   background: var(--ds-bg-panel);
   color: var(--ds-text-muted);
   cursor: pointer;
+  overflow: visible;
   transition:
     border-color 160ms ease,
-    color 160ms ease;
+    color 160ms ease,
+    transform 140ms var(--avatar-ease-out);
 }
 
-.app-rail-avatar:hover {
+.app-rail-avatar.is-verified {
   border-color: var(--ds-border-strong);
+}
+
+.app-rail-avatar.is-verifying {
+  border-color: transparent;
   color: var(--ds-brand);
 }
 
-.app-rail-avatar img {
+.app-rail-avatar.is-reconnecting {
+  border-color: transparent;
+  color: var(--ds-warning);
+}
+
+.app-rail-avatar.is-offline,
+.app-rail-avatar.is-passwordRequired {
+  border-color: var(--ds-warning-border);
+}
+
+.app-rail-avatar.is-expired,
+.app-rail-avatar.is-error {
+  border-color: var(--ds-error-border);
+}
+
+.app-rail-avatar:active {
+  transform: scale(0.95);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-rail-avatar:hover {
+    border-color: var(--ds-border-strong);
+    color: var(--ds-brand);
+  }
+
+  .app-rail-avatar.is-verifying:hover,
+  .app-rail-avatar.is-reconnecting:hover {
+    border-color: transparent;
+  }
+}
+
+.app-rail-avatar-core {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.app-rail-avatar-core img {
   display: block;
   width: 100%;
   height: 100%;
   min-height: 0;
   border-radius: inherit;
   object-fit: cover;
+}
+
+.app-rail-avatar.is-verifying .app-rail-avatar-core img,
+.app-rail-avatar.is-reconnecting .app-rail-avatar-core img {
+  animation: app-rail-avatar-breathe 1800ms ease-in-out infinite;
+}
+
+.app-rail-avatar-orbit-wrap {
+  position: absolute;
+  z-index: 2;
+  inset: -5px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.94);
+  pointer-events: none;
+  transition:
+    opacity 180ms var(--avatar-ease-out),
+    transform 220ms var(--avatar-ease-out);
+}
+
+.app-rail-avatar-orbit-wrap.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.app-rail-avatar-orbit {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+  animation: app-rail-avatar-spin 1050ms linear infinite;
+  animation-play-state: paused;
+}
+
+.app-rail-avatar-orbit-wrap.is-visible .app-rail-avatar-orbit {
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.app-rail-avatar-track {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  opacity: 0.16;
+}
+
+.app-rail-avatar-arc {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.app-rail-avatar-node {
+  fill: currentColor;
+}
+
+:root[data-theme='dark'] .app-rail-avatar.is-verifying .app-rail-avatar-orbit-wrap {
+  filter: drop-shadow(0 0 3px var(--ds-brand-glow));
+}
+
+.app-rail-avatar-lockin {
+  position: absolute;
+  z-index: 2;
+  inset: -3px;
+  border: 1.5px solid var(--ds-success);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+.app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+  animation: app-rail-avatar-lockin 420ms var(--avatar-ease-out) forwards;
+}
+
+.app-rail-avatar-badge {
+  position: absolute;
+  z-index: 3;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ds-bg-shell);
+  opacity: 0;
+  transform: scale(0.82);
+  pointer-events: none;
+  transition:
+    opacity 160ms var(--avatar-ease-out),
+    transform 180ms var(--avatar-ease-out),
+    background-color 160ms ease;
+}
+
+.app-rail-avatar-badge.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.app-rail-avatar-badge.is-warning {
+  background-color: var(--ds-warning);
+}
+
+.app-rail-avatar-badge.is-error {
+  background-color: var(--ds-error);
+}
+
+.app-rail-avatar-swap-enter-active,
+.app-rail-avatar-swap-leave-active {
+  transition:
+    opacity 200ms var(--avatar-ease-out),
+    transform 220ms var(--avatar-ease-out);
+}
+
+.app-rail-avatar-swap-enter-from {
+  opacity: 0;
+  transform: scale(0.94);
+}
+
+.app-rail-avatar-swap-leave-to {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+@keyframes app-rail-avatar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes app-rail-avatar-breathe {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 0.94;
+  }
+}
+
+@keyframes app-rail-avatar-lockin {
+  0% {
+    opacity: 0.68;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-rail-avatar-orbit {
+    animation: none;
+  }
+
+  .app-rail-avatar.is-verifying .app-rail-avatar-core img,
+  .app-rail-avatar.is-reconnecting .app-rail-avatar-core img {
+    animation: none;
+    opacity: 0.78;
+  }
+
+  .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+    animation: none;
+  }
+
+  .app-rail-avatar-swap-enter-from,
+  .app-rail-avatar-swap-leave-to {
+    transform: none;
+  }
+}
+
+:global(.ds-page-animations-off) .app-rail-avatar-orbit,
+:global(.ds-page-animations-off) .app-rail-avatar.is-verifying .app-rail-avatar-core img,
+:global(.ds-page-animations-off) .app-rail-avatar.is-reconnecting .app-rail-avatar-core img,
+:global(.ds-page-animations-off) .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+  animation: none;
 }
 
 .app-rail-divider {

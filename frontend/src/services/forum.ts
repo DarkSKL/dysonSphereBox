@@ -1,7 +1,7 @@
 import {ref, shallowRef} from 'vue'
 import * as forumBindings from '../../wailsjs/go/forum/ForumService'
 import {forum as forumModels} from '../../wailsjs/go/models'
-import {accountSessionKey, resetAccountSession, verifiedAccountSession} from '../pages/services/account'
+import {accountSessionKey, syncAccountSessionFromBackend, verifiedAccountSession} from '../pages/services/account'
 import type {
   ForumAuthorProfile,
   ForumCategory,
@@ -100,7 +100,7 @@ async function runSessionCall<T>(methodName: keyof typeof forumBindings, invoke:
     }
     const failure = normalizeForumError(error)
     if (failure.reason === 'unauthorized' || failure.reason === 'passwordRequired' || failure.reason === 'stale') {
-      resetAccountSession()
+      void syncAccountSessionFromBackend(failure.reason, failure.message)
     }
     throw failure
   }

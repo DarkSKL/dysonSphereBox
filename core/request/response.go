@@ -11,9 +11,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/diagnostics"
 )
 
 // envelope 保留公共协议字段，使用指针区分成功码零与字段缺失。
@@ -74,7 +76,7 @@ func readEnvelope(c call, resp *http.Response) (envelope, error) {
 func decodeJSON[T any](ctx context.Context, c call, resp *http.Response) (result T, raw json.RawMessage, err error) {
 	status := resp.StatusCode
 	if status == http.StatusUnauthorized && c.plan.authenticated {
-		return result, nil, c.rejectUnauthorized(ctx, status)
+		return result, nil, c.rejectUnauthorized(ctx, resp)
 	}
 	if status == http.StatusNotFound && !c.plan.desc.Envelope.RenewOnHTTPError {
 		return result, nil, &Error{Kind: HTTPFailed, Status: status}
@@ -141,11 +143,29 @@ func (c call) accept(ctx context.Context, update AuthUpdate) error {
 }
 
 // rejectUnauthorized 处理无需 JSON 外壳的明确鉴权拒绝。
-func (c call) rejectUnauthorized(ctx context.Context, status int) error {
-	if err := c.accept(ctx, AuthUpdate{Unauthorized: true}); err != nil {
+func (c call) rejectUnauthorized(ctx context.Context, resp *http.Response) error {
+	// 401 本身即可判定失效。代理或旧服务端可能只返回 msg，或返回非 JSON。
+	const fallback = "登录已失效，请重新登录。"
+	msg := fallback
+	var body struct {
+		Msg string `json:"msg"`
+	}
+	limit := min(c.plan.desc.ResponseLimit, 64<<10)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err == nil && len(raw) <= limit && utf8.Valid(raw) && json.Unmarshal(raw, &body) == nil {
+		hint := strings.TrimSpace(body.Msg)
+		// 防止异常服务器在可读提示中回显本次鉴权头或续期凭据。
+		refreshed := resp.Header.Get(systemAPI.AccountNewTokenHeader)
+		if hint != "" && (c.session.Credential == "" || !strings.Contains(hint, c.session.Credential)) &&
+			(refreshed == "" || !strings.Contains(hint, refreshed)) {
+			msg = diagnostics.CleanText(hint)
+		}
+	}
+	// 状态头已确认 401，读取可选文案期间的调用超时不能吞掉失效处理；accept 仍校验原会话。
+	if err := c.accept(context.WithoutCancel(ctx), AuthUpdate{Unauthorized: true, Message: msg}); err != nil {
 		return err
 	}
-	return &Error{Kind: Unauthorized, Status: status}
+	return &Error{Kind: Unauthorized, Status: resp.StatusCode, Message: msg}
 }
 
 // isPasswordRequired 按接口约定从明确业务码和可选标志识别强制改密。

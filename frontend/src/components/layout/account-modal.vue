@@ -4,7 +4,9 @@ import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import {
+  accountAutoLoginInProgress,
   accountIsAuthenticated,
+  accountIsSyncing,
   accountLastError,
   accountNeedsPasswordChange,
   accountSessionReady,
@@ -77,7 +79,7 @@ const avatarSource = computed(() => (
   resolveAvatarUrl(user.value?.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
 ))
 watch(avatarSource, () => { avatarFailed.value = false })
-// 会话在编辑资料时失效（401、切换服务器），回到登录表单
+// 会话在编辑资料、改密或打开窗口期间失效（401、切换服务器），平稳回到登录表单并补拉验证码
 watch(isAuthenticated, (authenticated) => {
   if (!authenticated) {
     avatarUploadError.value = ''
@@ -89,6 +91,16 @@ watch(isAuthenticated, (authenticated) => {
     password.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
+    if (props.open) void refreshCaptcha()
+    return
+  }
+  if (!authenticated && props.open && !captchaInfo.value && !isRefreshingCaptcha.value && accountSessionReady.value) {
+    void refreshCaptcha()
+  }
+})
+// 启动引导完成且确认未登录时，若账号弹窗正打开且尚无验证码，立刻补拉一次验证码。
+watch(accountSessionReady, (ready) => {
+  if (ready && props.open && !isAuthenticated.value && mode.value !== 'changePassword' && !captchaInfo.value && !isRefreshingCaptcha.value) {
     void refreshCaptcha()
   }
 })
@@ -205,11 +217,13 @@ watch(
       if (canLeavePasswordChange.value && (mode.value === 'editProfile' || mode.value === 'changePassword')) {
         mode.value = 'login'
       }
-      if (!isAuthenticated.value && mode.value !== 'changePassword') {
+      // 仅在确认未处于初始化/自动登录验证期时才立即拉验证码，避免尚未判定是否有持久化 token 时多余请求。
+      const waitingInitialBootstrap = !accountSessionReady.value && (accountSessionStatus.value === 'idle' || accountSessionStatus.value === 'initializing' || accountSessionStatus.value === 'syncing')
+      if (!isAuthenticated.value && mode.value !== 'changePassword' && !waitingInitialBootstrap) {
         void refreshCaptcha()
       }
       // 已持有 token 但尚未验证、资料缺失或上次同步离线时，打开账号入口即走统一刷新，不再要求用户额外点击。
-      if (isAuthenticated.value && (accountSessionStatus.value !== 'authenticated' || !user.value || needsUserRefresh.value)) {
+      if (isAuthenticated.value && !accountIsSyncing.value && (accountSessionStatus.value !== 'authenticated' || !user.value || needsUserRefresh.value)) {
         void reloadUser()
       }
       await nextTick()
@@ -592,13 +606,22 @@ const signOut = async (): Promise<void> => {
                     <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
                   </span>
                   <div class="account-profile-identity">
-                    <strong :title="displayName">{{ displayName || (isLoadingUser ? '正在读取…' : '账号信息暂不可用') }}</strong>
+                    <strong :title="displayName">{{ displayName || ((isLoadingUser || accountAutoLoginInProgress) ? '正在自动登录验证…' : '暂未连接账号服务器') }}</strong>
                     <span v-if="user?.userName">@{{ user.userName }}</span>
+                    <span v-else-if="accountSessionStatus === 'offline'">{{ accountLastError || '网络恢复后将自动重连，也可手动重试。' }}</span>
                   </div>
                 </div>
 
                 <div class="account-profile-actions">
-                  <button type="button" class="account-secondary" :disabled="!user" @click="startEditProfile">
+                  <button
+                    v-if="!user && !isLoadingUser && !accountAutoLoginInProgress"
+                    type="button"
+                    class="account-secondary"
+                    @click="reloadUser"
+                  >
+                    <RefreshCw :size="15" :stroke-width="1.8" /><span>重新验证</span>
+                  </button>
+                  <button v-else type="button" class="account-secondary" :disabled="!user" @click="startEditProfile">
                     <PencilLine :size="15" :stroke-width="1.8" /><span>编辑资料</span>
                   </button>
                   <button type="button" class="account-secondary" @click="startChangePassword">

@@ -49,7 +49,11 @@ type App struct {
 // 使用：main.go 启动时创建一次，并与 service.RegisterServices 一起绑定给前端。
 // 边界：不初始化数据库、不读取配置、不创建业务服务实例。
 func NewApp() *App {
-	return &App{databaseReady: make(chan struct{})}
+	app := &App{databaseReady: make(chan struct{})}
+	accountHelper.ConfigureSessionRuntime(app.databaseReady, func(reason, message string) {
+		runtime.EventsEmit(app.ctx, systemConstant.AccountSessionRuntimeEvent, reason, message)
+	})
+	return app
 }
 
 // startup 在 Wails 启动时初始化全局基础设施。
@@ -65,13 +69,13 @@ func (a *App) startup(ctx context.Context) {
 	if err == nil {
 		err = core.InitDatabase(databaseTemplate)
 	}
+	close(a.databaseReady)
 	if err == nil {
 		service.ServiceGroupApp.SystemServiceGroup.StartNotifications(ctx, func(key, event string) {
 			runtime.EventsEmit(ctx, systemConstant.NotificationRuntimeEvent, key, event)
 		})
 		a.stopCommunityWarmup = communityHelper.StartWarmup(ctx)
 	}
-	close(a.databaseReady)
 	if err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "初始化客户端基础设施失败", Level: logging.Fatal, Source: "backend.startup", Reason: "请求目录、数据库、迁移或服务器配置初始化返回错误", Namespace: "system.lifecycle.initializeFailed", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err), "result": "failed"}})
 		panic(fmt.Errorf("init client infrastructure: %w", err))

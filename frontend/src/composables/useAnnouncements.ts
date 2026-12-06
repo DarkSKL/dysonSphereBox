@@ -15,7 +15,7 @@ import {
 } from '../pages/services/announcement'
 import {renderAnnouncement} from '../utils/announcement-content'
 import {serverEffectiveAddress} from '../pages/services/server'
-import {accountSessionKey, getAccountSessionRevision} from '../pages/services/account'
+import {accountSessionKey, getAccountSessionRevision, syncAccountSessionFromBackend} from '../pages/services/account'
 
 // =============== 共享公告状态 ===============
 // 说明：启动弹窗与历史入口共用账号作用域；查看和关闭只更新展示，用户按钮才提交已读。
@@ -78,6 +78,14 @@ const currentScope = (): string => {
   return sessionKey ? `${getAccountSessionRevision()}/${sessionKey}/${serverEffectiveAddress.value}` : ''
 }
 
+// 公告接口返回会话失效、强制改密或作用域过期时，触发无闪烁后端状态对齐。
+const syncOnAnnouncementAuthFailure = (cause: unknown): void => {
+  const failure = parseAnnouncementFailure(cause)
+  if (failure.kind === 'unauthorized' || failure.kind === 'passwordRequired' || failure.kind === 'stale') {
+    void syncAccountSessionFromBackend(failure.kind, failure.message)
+  }
+}
+
 // =============== 公告查询与用户操作 ===============
 // 说明：所有异步结果同时核对请求次序和账号代次；旧响应不得修改当前展示或查阅状态。
 export function useAnnouncements() {
@@ -124,6 +132,7 @@ export function useAnnouncements() {
       if (open.value) presentedVersions.add(version)
     } catch (cause) {
       if (sequence !== requestSequence || scope !== currentScope()) return
+      syncOnAnnouncementAuthFailure(cause)
       if (manual) {
         error.value = cause instanceof Error ? cause.message : String(cause)
         open.value = true
@@ -236,6 +245,7 @@ export function useAnnouncements() {
       historyHasMore.value = more
     } catch (cause) {
       if (sequence === historySequence && scope === currentScope()) {
+        syncOnAnnouncementAuthFailure(cause)
         const target = append ? historyMoreError : historyError
         target.value = cause instanceof Error ? cause.message : String(cause)
       }
@@ -389,6 +399,7 @@ export function useAnnouncements() {
       return {ok: true}
     } catch (cause) {
       if (sequence !== directDetailSequence || scope !== currentScope()) return {ok: false, reason: 'stale'}
+      syncOnAnnouncementAuthFailure(cause)
       const failure = parseAnnouncementFailure(cause)
       if (failure.kind === 'announcementUnavailable') {
         closeDirectDetail()

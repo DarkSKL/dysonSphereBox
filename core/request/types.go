@@ -66,6 +66,8 @@ type Session struct {
 type AuthUpdate struct {
 	Refreshed    string
 	Unauthorized bool
+	// Message 是可向用户展示的鉴权提示，仅用于同步会话失效原因。
+	Message      string
 	NeedPassword bool
 	Success      bool
 	Data         json.RawMessage

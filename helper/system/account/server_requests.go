@@ -35,13 +35,20 @@ func ScopeKey(generation uint64, subject, server string) string {
 
 // captureServerSession 按接口认证门槛捕获原会话，登录与注销仍按账号状态机建立边界。
 func captureServerSession(desc *api.ApiDesc, expectedKey string) (request.Session, error) {
+	if sessionRuntime.ready != nil {
+		<-sessionRuntime.ready
+	}
 	var snapshot requestSnapshot
 	subject := ""
 	switch {
 	case desc.Auth == api.AuthVerified:
 		g, user, _, token, ctx, client, ok := VerifiedSession()
 		if !ok {
-			if SessionState().NeedChangePassword {
+			state := SessionState()
+			if !state.Ready {
+				return request.Session{}, &request.Error{Kind: request.Unavailable}
+			}
+			if state.NeedChangePassword {
 				return request.Session{}, &request.Error{Kind: request.PasswordRequired}
 			}
 			return request.Session{}, &request.Error{Kind: request.AuthRequired}
@@ -49,7 +56,11 @@ func captureServerSession(desc *api.ApiDesc, expectedKey string) (request.Sessio
 		subject = user
 		snapshot = requestSnapshot{generation: g, token: token, ctx: ctx, client: client, verified: true}
 	case desc.SessionAction == api.SessionLogin:
-		snapshot = beginLoginRequest()
+		var err error
+		snapshot, err = beginLoginRequest()
+		if err != nil {
+			return request.Session{}, err
+		}
 	case desc.SessionAction == api.SessionLogout:
 		var err error
 		snapshot, err = beginLogoutRequest()
@@ -61,6 +72,9 @@ func captureServerSession(desc *api.ApiDesc, expectedKey string) (request.Sessio
 		}
 	default:
 		snapshot = captureRequest()
+		if desc.Auth == api.AuthToken && !snapshot.tokenReady {
+			return request.Session{}, &request.Error{Kind: request.Unavailable}
+		}
 	}
 	if snapshot.client == nil {
 		return request.Session{}, &request.Error{Kind: request.Unavailable}
@@ -73,7 +87,7 @@ func captureServerSession(desc *api.ApiDesc, expectedKey string) (request.Sessio
 		Mode: desc.Auth, Action: desc.SessionAction, Subject: subject, Generation: snapshot.generation, Transport: snapshot.client,
 		Scope: requestcache.Scope{ID: key, Context: snapshot.ctx},
 		Current: func() error {
-			if err := ensureRequestCurrent(snapshot); err != nil {
+			if err := ensureRequestCurrent(snapshot, desc.SessionAction); err != nil {
 				return &request.Error{Kind: request.Stale}
 			}
 			return nil
@@ -111,15 +125,10 @@ func acceptServerAuth(snapshot requestSnapshot, action api.SessionAction, update
 			if json.Unmarshal(update.Data, &data) != nil || data.UserInfo.ID == 0 {
 				return errors.New("账号验证未返回有效用户ID")
 			}
-			user = &data.UserInfo
+			user, password = &data.UserInfo, data.NeedChangePassword
 		}
 	}
-	err := acceptAccountResponse(snapshot, update.Refreshed, update.Unauthorized, update.NeedPassword,
-		user, token, password, update.Success && action == api.SessionChangePassword)
-	if err != nil && snapshot.verified {
-		return &request.Error{Kind: request.Stale}
-	}
-	return err
+	return acceptAccountResponse(snapshot, update, action, user, token, password)
 }
 
 // projectProfile 应用服务端已确认的资料更新，锁内核对接收方仍为原账号和服务器。

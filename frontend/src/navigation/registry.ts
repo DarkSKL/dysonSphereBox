@@ -4,6 +4,7 @@ import {
   IconAdjustmentsHorizontal,
   IconFileText,
   IconGitBranch,
+  IconHeartHandshake,
   IconHome,
   IconMessage2,
   IconMessages,
@@ -39,6 +40,7 @@ export interface WorkspaceNavigationDefinition {
 export const globalNavigationEntries: readonly NavigationEntry[] = [
   { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },
   { key: 'system-about', label: '星纪', to: '/system/about', icon: IconGitBranch },
+  { key: 'system-credits', label: '致谢', to: '/system/credits', icon: IconHeartHandshake },
   { key: 'global-settings', label: '全局设置', to: '/system/settings', icon: IconAdjustmentsHorizontal },
 ]
 

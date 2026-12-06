@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/service/forum"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
+	"DysonSphereBox/service/sponsor"
 	"DysonSphereBox/service/system"
 )
 
@@ -42,6 +43,8 @@ type ServiceGroup struct {
 	ForumServiceGroup forum.ServiceGroup
 	// CommunityServiceGroup 职责：聚合社区首页轮播桥接服务；使用：根注册器；边界：注册时不访问服务器。
 	CommunityServiceGroup community.ServiceGroup
+	// SponsorServiceGroup 职责：聚合赞助核验、建链与订单认领桥接服务；使用：根注册器；边界：注册时不访问服务器。
+	SponsorServiceGroup sponsor.ServiceGroup
 }
 
 // RegisterServices 返回需要绑定到 Wails 的全部服务实例。
@@ -60,5 +63,6 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
+	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
 	return services
 }

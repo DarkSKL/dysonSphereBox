@@ -8,6 +8,7 @@ import (
 	"context"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/request"
 )
 
 // SyncSession 同步当前账号会话并返回前端可直接消费的完整快照。
@@ -37,24 +38,26 @@ func SyncSession(ctx context.Context, force bool) (*systemAPI.AccountSessionSnap
 	}
 
 	if _, err := CurrentUser(ctx); err != nil {
-		return sessionSnapshotAfterFailure(err), nil
+		return sessionSnapshotAfterFailure(state.Generation, err), nil
 	}
 	return &systemAPI.AccountSessionSnapshot{Session: SessionState()}, nil
 }
 
 // sessionSnapshotAfterFailure 职责：把验证失败归类为可保留登录态的离线或必须重新登录的过期；使用：SyncSession 请求失败分支；边界：不自行清除 token，清理由账号请求的 401 处理完成。
-func sessionSnapshotAfterFailure(cause error) *systemAPI.AccountSessionSnapshot {
+func sessionSnapshotAfterFailure(generation string, cause error) *systemAPI.AccountSessionSnapshot {
 	state := SessionState()
-	message := ""
-	if cause != nil {
-		message = cause.Error()
-	}
+	failure := request.Details(cause)
 	switch {
-	case !state.Authenticated:
+	case !state.Ready:
+		return &systemAPI.AccountSessionSnapshot{Session: state, Message: "客户端正在初始化账号会话，请稍候重试。"}
+	case !state.Authenticated && failure != nil && failure.Kind == request.Unauthorized:
 		// 401 已在统一请求层清除 token；这里只把结果标记为过期，供前端提示重新登录。
 		state.Status = systemAPI.AccountSessionStatusExpired
 		state.Verified = false
 		state.User = nil
+	case generation != state.Generation || (failure != nil && failure.Kind == request.Stale):
+		// 切服、主动退出或续期后的迟到响应不能改变新会话的可用状态。
+		return &systemAPI.AccountSessionSnapshot{Session: state}
 	case state.NeedChangePassword:
 		state.Status = systemAPI.AccountSessionStatusPasswordRequired
 		state.Verified = false
@@ -63,5 +66,5 @@ func sessionSnapshotAfterFailure(cause error) *systemAPI.AccountSessionSnapshot 
 		// 本次刷新失败不再让公告、翻译等已验证能力突然消失。
 		state.Status = systemAPI.AccountSessionStatusOffline
 	}
-	return &systemAPI.AccountSessionSnapshot{Session: state, Message: message}
+	return &systemAPI.AccountSessionSnapshot{Session: state, Message: cause.Error()}
 }

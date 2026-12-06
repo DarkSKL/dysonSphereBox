@@ -11,7 +11,6 @@ import SettingsSection from './section.vue'
 import SettingsValueBox, {type SettingsValueTone} from './value-box.vue'
 import ReleaseNotes from '../release-notes.vue'
 import AppUpdateButton from '../app-update-button.vue'
-import AppUpdateProgress from '../app-update-progress.vue'
 
 type UpdateStatus = 'idle' | 'checking' | 'latest' | 'available' | 'error' | 'prepared'
 
@@ -22,6 +21,7 @@ const {
   appUpdateCheckedAt,
   isCheckingAppUpdate,
   isUpdatingApp,
+  appUpdateDetail,
   preparedTargetVersion,
   checkAppUpdate,
   updateAppSelf,
@@ -158,7 +158,8 @@ const openReleasePage = (): void => {
       将下载并校验 {{ appUpdateInfo?.assetName }}。退出应用后安装更新，完成后自动重新打开。
     </n-popconfirm>
     <template #hint>
-      当前运行环境：{{ platformText }}　上次检查：{{ lastCheckedText }}
+      <span v-if="isUpdatingApp" class="update-progress-hint" role="status">{{ appUpdateDetail }}</span>
+      <template v-else>当前运行环境：{{ platformText }}　上次检查：{{ lastCheckedText }}</template>
     </template>
 
     <!-- ~ 发布说明 -->
@@ -167,7 +168,6 @@ const openReleasePage = (): void => {
     <!-- * 依赖：依赖检查结果中的 releaseName、publishedAt、releaseNotes 与 releaseUrl -->
     <!-- * 边界：说明共用更新弹窗的 Markdown 渲染和外链处理，空正文显示提示 -->
     <template #after>
-      <AppUpdateProgress />
       <!-- ~ 检查失败说明 -->
       <!-- * 说明：值框给出可读原因，这里补全处理建议与后端原始错误，避免单行值框截断 -->
       <!-- * 交互：原始错误默认折叠，需要排障时展开；重新检查仍使用行内“检查”按钮 -->
@@ -206,6 +206,11 @@ const openReleasePage = (): void => {
 </template>
 
 <style scoped lang="scss">
+.update-progress-hint {
+  color: var(--ds-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .update-error {
   margin-top: 12px;
   border: 1px solid var(--ds-error-border);
