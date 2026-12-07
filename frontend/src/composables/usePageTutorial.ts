@@ -30,18 +30,30 @@ const TOUR_STAGE_RADIUS = 4;
 const isTutorialRunning = ref(false);
 let activeDriver: Driver | null = null;
 let activePageKey: TutorialPageKey | null = null;
+let startSequence = 0;
 const autoRetryTimers = new Map<TutorialPageKey, number>();
 const autoRetryCounts = new Map<TutorialPageKey, number>();
 
-// =============== 教程实例清理 ===============
-// 说明：销毁当前 Driver.js 实例，避免路由切换后残留遮罩。
-const destroyTutorial = (): void => {
-  if (activeDriver?.isActive()) {
-    activeDriver.destroy();
+// =============== 教程运行态复位 ===============
+// 说明：统一归零全局 Driver 引用与运行标志；传入 expectedDriver 时仅当仍是当前实例才复位，避免旧回调误清新实例。
+const resetTutorialState = (expectedDriver?: Driver): void => {
+  if (expectedDriver && activeDriver && activeDriver !== expectedDriver) {
+    return;
   }
   activeDriver = null;
   activePageKey = null;
   isTutorialRunning.value = false;
+};
+
+// =============== 教程实例清理 ===============
+// 说明：程序主动销毁当前 Driver.js 实例（如切路由、卸载或打开账号弹窗），同时作废在途启动等待，不写入跳过状态。
+const destroyTutorial = (): void => {
+  startSequence += 1;
+  const currentDriver = activeDriver;
+  resetTutorialState();
+  if (currentDriver?.isActive()) {
+    currentDriver.destroy();
+  }
 };
 
 // =============== 等待页面稳定 ===============
@@ -113,8 +125,13 @@ const clearAutoRetry = (pageKey: TutorialPageKey): void => {
 };
 
 const isTutorialSettled = async (definition: TutorialDefinition): Promise<boolean> => {
-  const progress = await GetTutorialProgress(definition.pageKey, definition.version);
-  return progress.completed || progress.skipped;
+  try {
+    const progress = await GetTutorialProgress(definition.pageKey, definition.version);
+    return Boolean(progress?.completed || progress?.skipped);
+  } catch (error) {
+    console.warn('[tutorial] 查询教程进度失败：', error);
+    return true;
+  }
 };
 
 // =============== 页面教程控制 ===============
@@ -145,81 +162,119 @@ export const usePageTutorial = (pageKey: TutorialPageKey): PageTutorialControlle
       return;
     }
 
-    if (!options.ignoreProgress) {
-      if (await isTutorialSettled(definition)) {
-        clearAutoRetry(definition.pageKey);
+    const sequence = ++startSequence;
+    try {
+      if (!options.ignoreProgress) {
+        if (await isTutorialSettled(definition)) {
+          if (sequence === startSequence) {
+            clearAutoRetry(definition.pageKey);
+          }
+          return;
+        }
+        if (sequence !== startSequence || isTutorialRunning.value) {
+          return;
+        }
+      }
+
+      await waitForTutorialTargets(options.delayMs ?? DEFAULT_START_DELAY_MS);
+      if (sequence !== startSequence || isTutorialRunning.value) {
         return;
       }
-    }
 
-    await waitForTutorialTargets(options.delayMs ?? DEFAULT_START_DELAY_MS);
-    const steps = resolveAvailableSteps(definition.steps);
-    if (steps.length === 0) {
-      console.warn(`[tutorial] ${definition.pageKey} 没有可用引导目标，已跳过启动。`);
-      return;
-    }
+      const steps = resolveAvailableSteps(definition.steps);
+      if (steps.length === 0) {
+        console.warn(`[tutorial] ${definition.pageKey} 没有可用引导目标，已跳过启动。`);
+        return;
+      }
 
-    clearAutoRetry(definition.pageKey);
-    destroyTutorial();
-    isTutorialRunning.value = true;
-    activePageKey = definition.pageKey;
+      clearAutoRetry(definition.pageKey);
+      const previousDriver = activeDriver;
+      resetTutorialState();
+      if (previousDriver?.isActive()) {
+        previousDriver.destroy();
+      }
+      isTutorialRunning.value = true;
+      activePageKey = definition.pageKey;
 
-    const driverObj = driver({
-      animate: true,
-      allowClose: true,
-      allowKeyboardControl: true,
-      allowScroll: true,
-      disableActiveInteraction: false,
-      overlayOpacity: 0.62,
-      popoverClass: 'driverjs-theme-dsb',
-      stagePadding: TOUR_STAGE_PADDING,
-      stageRadius: TOUR_STAGE_RADIUS,
-      showButtons: ['previous', 'next', 'close'],
-      showProgress: true,
-      progressText: '{{current}} / {{total}}',
-      nextBtnText: '下一步',
-      prevBtnText: '上一步',
-      doneBtnText: '完成教程',
-      steps,
-      onCloseClick: () => {
-        void (async () => {
-          await markTutorialSkipped(definition);
-          destroyTutorial();
-        })();
-      },
-      onDoneClick: () => {
-        void (async () => {
-          await markTutorialCompleted(definition);
-          destroyTutorial();
-        })();
-      },
-      onDestroyed: () => {
-        if (activePageKey === definition.pageKey) {
-          activeDriver = null;
-          activePageKey = null;
-          isTutorialRunning.value = false;
+      let finalized = false;
+      let driverObj!: Driver;
+      // 统一收口用户触发的完成或关闭（含按钮、Esc 与点击遮罩）：
+      // 先可靠复位运行态再调用 driverObj.destroy()，规避 400ms 动画期内关闭跳过 onDestroyed 导致状态永久卡死。
+      const finishTutorial = (reason: 'complete' | 'skip'): void => {
+        if (finalized) {
+          return;
         }
-      },
-    });
+        finalized = true;
+        resetTutorialState(driverObj);
+        if (driverObj.isActive()) {
+          driverObj.destroy();
+        }
+        if (reason === 'complete') {
+          void markTutorialCompleted(definition);
+        } else {
+          void markTutorialSkipped(definition);
+        }
+      };
 
-    activeDriver = driverObj;
-    driverObj.drive();
+      driverObj = driver({
+        animate: true,
+        allowClose: true,
+        allowKeyboardControl: true,
+        allowScroll: true,
+        disableActiveInteraction: false,
+        overlayOpacity: 0.62,
+        popoverClass: 'driverjs-theme-dsb',
+        stagePadding: TOUR_STAGE_PADDING,
+        stageRadius: TOUR_STAGE_RADIUS,
+        showButtons: ['previous', 'next', 'close'],
+        showProgress: true,
+        progressText: '{{current}} / {{total}}',
+        nextBtnText: '下一步',
+        prevBtnText: '上一步',
+        doneBtnText: '完成教程',
+        steps,
+        onCloseClick: () => {
+          finishTutorial('skip');
+        },
+        onDoneClick: () => {
+          finishTutorial('complete');
+        },
+        onDestroyStarted: () => {
+          finishTutorial('skip');
+        },
+        onDestroyed: () => {
+          resetTutorialState(driverObj);
+        },
+      });
+
+      activeDriver = driverObj;
+      driverObj.drive();
+    } catch (error) {
+      console.warn(`[tutorial] 启动 ${definition.pageKey} 引导失败：`, error);
+      if (activePageKey === definition.pageKey) {
+        resetTutorialState();
+      }
+    }
   };
 
   const tryAutoStartTutorial = async (): Promise<void> => {
-    if (!definition.autoStart) {
-      return;
-    }
-    if (definition.pageKey !== 'global' && !(await isTutorialSettled(tutorialRegistry.global))) {
-      scheduleAutoRetry();
-      return;
-    }
-    if (isTutorialRunning.value) {
-      scheduleAutoRetry();
-      return;
-    }
+    try {
+      if (!definition.autoStart) {
+        return;
+      }
+      if (definition.pageKey !== 'global' && !(await isTutorialSettled(tutorialRegistry.global))) {
+        scheduleAutoRetry();
+        return;
+      }
+      if (isTutorialRunning.value) {
+        scheduleAutoRetry();
+        return;
+      }
 
-    await startTutorial();
+      await startTutorial();
+    } catch (error) {
+      console.warn(`[tutorial] 自动启动 ${definition.pageKey} 引导失败：`, error);
+    }
   };
 
   const restartTutorial = async (): Promise<void> => {

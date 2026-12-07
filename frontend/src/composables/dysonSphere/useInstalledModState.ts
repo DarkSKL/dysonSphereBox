@@ -1,5 +1,5 @@
-import {useDialog, useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref} from 'vue'
+import {NButton, useDialog, useMessage} from 'naive-ui'
+import {computed, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref} from 'vue'
 import {
   CancelRemotePackageInstall, ContinueRemotePackageInstall,
   ListInstallProgressSnapshots, UninstallRemotePackage,
@@ -213,15 +213,96 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
     }
   }
 
-  // 说明：异常冲突沿用安装器的明确覆盖选择，正常版本替换按既有策略自动完成。
+  // 说明：调用安装器 fail 决策终止挂起的更新冲突并清理临时文件；后端以终止错误返回，需通过快照核实冲突是否已解除。
+  const abandonPackageUpdate = async (key: string): Promise<void> => {
+    const task = updateTasks[key]
+    if (disposed || !task?.conflict || task.requesting) return
+    const targetKey = task.targetKey
+    task.requesting = true
+    task.running = false
+    task.status = '正在放弃更新'
+    let terminateError: unknown = null
+    try {
+      await ContinueRemotePackageInstall(targetKey, 'fail')
+    } catch (error) {
+      terminateError = error
+    }
+    try {
+      let snapshots: contract.InstallProgressSnapshot[] | null = null
+      try {
+        snapshots = await ListInstallProgressSnapshots()
+      } catch {
+        snapshots = null
+      }
+      const remainingConflict = snapshots?.find(
+        (snapshot) => snapshot.packageKey === targetKey && snapshot.state === 'conflict',
+      )
+      const errorText = terminateError ? formatErrorMessage(terminateError) : ''
+      const terminatedWithoutSnapshot = snapshots === null
+        && (errorText.includes('用户选择终止安装') || errorText.includes('没有待处理的安装冲突') || errorText.includes('没有可继续处理的安装冲突'))
+      if (remainingConflict || (snapshots === null && !terminatedWithoutSnapshot)) {
+        if (!disposed) {
+          if (remainingConflict) {
+            applyProgress(remainingConflict as InstallProgressPayload)
+          }
+          if (active) {
+            message.error(`放弃更新失败：${errorText || '冲突状态未能清理'}`)
+          }
+        }
+        return
+      }
+      // 后端冲突已清理：移除本地冲突任务并解除全局 hasActiveOperation 锁定。
+      delete updateTasks[key]
+      if (!disposed) {
+        await loadInstalledPackages()
+        await onUpdated?.()
+        if (active) message.info('已放弃本次模组更新')
+      }
+    } finally {
+      if (updateTasks[key]) {
+        updateTasks[key].requesting = false
+      }
+    }
+  }
+
+  // 说明：异常冲突提供覆盖继续、放弃更新与暂不处理三个明确决策，避免冲突态永久阻塞资源库操作。
   const repairPackageUpdate = (key: string): void => {
     const task = updateTasks[key]
     if (!task?.conflict || task.requesting) return
-    dialog.warning({
-      title: '继续模组更新', content: task.conflict.message || '目标文件存在冲突，是否覆盖并继续更新？',
-      positiveText: '覆盖并继续', negativeText: '暂不处理',
-      onPositiveClick: () => { void executeUpdate(key, true) },
+    let closeDialog: (() => void) | undefined
+    const conflictDialog = dialog.warning({
+      title: '处理模组更新冲突',
+      content: task.conflict.message || '目标文件存在冲突，请选择覆盖并继续，或放弃本次更新以恢复其它模组操作。',
+      action: () => [
+        h(NButton, {
+          size: 'small',
+          type: 'primary',
+          onClick: () => {
+            closeDialog?.()
+            void executeUpdate(key, true)
+          },
+        }, {default: () => '覆盖并继续'}),
+        h(NButton, {
+          size: 'small',
+          type: 'error',
+          secondary: true,
+          onClick: () => {
+            closeDialog?.()
+            void abandonPackageUpdate(key)
+          },
+        }, {default: () => '放弃更新'}),
+        h(NButton, {
+          size: 'small',
+          secondary: true,
+          onClick: () => {
+            closeDialog?.()
+          },
+        }, {default: () => '暂不处理'}),
+      ],
     })
+    closeDialog = () => {
+      conflictDialog.destroy()
+    }
   }
 
   // =============== 卸载与生命周期 ===============
@@ -252,6 +333,6 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
     installedPackages, isLoadingInstalledPackages, uninstallingPackageKeys, selectedInstalledPackage,
     packageUpdates, isCheckingUpdates, hasActiveOperation, updateTasks,
     loadInstalledPackages, openInstalledPackage, closeInstalledPackage, uninstallInstalledPackage,
-    checkUpdates, updateInstalledPackage, cancelPackageUpdate, repairPackageUpdate,
+    checkUpdates, updateInstalledPackage, cancelPackageUpdate, repairPackageUpdate, abandonPackageUpdate,
   }
 }

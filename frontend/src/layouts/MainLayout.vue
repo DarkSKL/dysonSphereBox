@@ -24,17 +24,20 @@ import AnnouncementModal from '../components/layout/announcement-modal.vue'
 import CosmicBackdrop from '../components/layout/cosmic-backdrop.vue'
 import OrbitalLoader from '../components/common/orbital-loader.vue'
 import NotificationCenter from '../components/layout/notification-center.vue'
+import TutorialLauncher from '../components/tutorial/launcher.vue'
 import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
   accountAutoLoginInProgress,
   accountIsAuthenticated,
   accountIsSyncing,
+  accountLastError,
   accountModalRequestCount,
   accountNeedsPasswordChange,
   accountSessionKey,
   accountSessionReady,
   accountSessionStatus,
   accountUser,
+  bootstrapAccountSession,
   defaultAvatarUrl,
   nudgeAccountRecovery,
   resolveAvatarUrl,
@@ -147,8 +150,15 @@ const {appVersion, loadAppVersion} = useAppVersion()
 const {appUpdateInfo, checkAppUpdate} = useAppUpdateState()
 const hasAppUpdate = computed(() => Boolean(appUpdateInfo.value?.hasUpdate && appUpdateInfo.value.assetName))
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
-const {isTutorialRunning, tryAutoStartTutorial: tryAutoStartGlobalTutorial} = usePageTutorial('global')
+const {
+  isTutorialRunning,
+  tryAutoStartTutorial: tryAutoStartGlobalTutorial,
+  destroyTutorial: destroyGlobalTutorial,
+} = usePageTutorial('global')
 const announcements = useAnnouncements()
+const isRetryingAccountBootstrap = ref(false)
+let pendingAutoGlobalTutorial = false
+let autoGlobalTutorialInFlight = false
 
 // =============== 当前工作区上下文 ===============
 // 说明：根据当前路由解析游戏或社区工作区，第二层菜单读取对应注册数据；全局页面不挂载子菜单。
@@ -157,12 +167,49 @@ const currentWorkspaceNavigation = computed(() => currentWorkspace.value?.naviga
 // 工作区的授权同时管控直达、历史导航和当前页面。会话失效时立即卸载业务视图。
 const requiresWorkspaceSession = computed(() => Boolean(currentWorkspace.value?.requiresAuth))
 const workspaceAllowed = computed(() => !requiresWorkspaceSession.value || !!accountSessionKey.value)
+const isWorkspaceGateError = computed(() => (
+  accountSessionStatus.value === 'error' && !isRetryingAccountBootstrap.value
+))
 const workspaceGateText = computed(() => {
+  if (isRetryingAccountBootstrap.value) return '正在重新初始化账号服务…'
   if (avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting') return '正在自动验证账号…'
+  if (accountSessionStatus.value === 'error') {
+    return accountLastError.value || '账号服务初始化失败，请重试或打开账号窗口检查连接。'
+  }
   if (accountSessionStatus.value === 'passwordRequired') return '请先修改账号密码，再进入社区。'
   if (accountSessionStatus.value === 'offline') return '当前暂无法连接账号服务器，正在后台重试，也可在账号窗口手动重试。'
   if (accountSessionStatus.value === 'expired') return '登录状态已过期，请重新登录后访问社区。'
   return accountSessionReady.value ? '登录并验证账号后，即可访问社区。' : '正在验证账号…'
+})
+const handleRetryAccountBootstrap = async (): Promise<void> => {
+  if (isRetryingAccountBootstrap.value) return
+  isRetryingAccountBootstrap.value = true
+  try {
+    await bootstrapAccountSession()
+  } finally {
+    isRetryingAccountBootstrap.value = false
+  }
+}
+const scheduleAutoGlobalTutorial = (): void => {
+  if (isAccountModalOpen.value) {
+    pendingAutoGlobalTutorial = true
+    return
+  }
+  pendingAutoGlobalTutorial = false
+  autoGlobalTutorialInFlight = true
+  void tryAutoStartGlobalTutorial().finally(() => {
+    autoGlobalTutorialInFlight = false
+  })
+}
+watch(isAccountModalOpen, (opened) => {
+  if (opened) {
+    if (autoGlobalTutorialInFlight) {
+      pendingAutoGlobalTutorial = true
+    }
+    destroyGlobalTutorial()
+  } else if (pendingAutoGlobalTutorial) {
+    scheduleAutoGlobalTutorial()
+  }
 })
 watch([workspaceAllowed, accountSessionReady], ([allowed, ready]) => {
   if (!allowed && ready) isAccountModalOpen.value = true
@@ -210,6 +257,13 @@ const closeGlobalMenu = (restoreFocus = false): void => {
   if (restoreFocus) {
     globalMenuTrigger.value?.focus()
   }
+}
+
+const handleGlobalMenuEscape = (event: KeyboardEvent): void => {
+  if (!isGlobalMenuOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeGlobalMenu(true)
 }
 
 const handleDocumentPointerDown = (event: PointerEvent): void => {
@@ -262,6 +316,11 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
     isAccountModalOpen.value = true
     return
   }
+  if (avatarVisualState.value === 'error') {
+    message.error(`账号服务初始化失败，请重试后再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
   message.warning(`请先登录账号，再使用${entry.label}`)
   isAccountModalOpen.value = true
 }
@@ -281,7 +340,7 @@ onMounted(() => {
   window.addEventListener('focus', retryAccountSync)
   window.addEventListener('online', retryAccountSync)
   void loadThemeMode()
-  void tryAutoStartGlobalTutorial()
+  scheduleAutoGlobalTutorial()
 })
 onBeforeUnmount(() => {
   if (avatarLockInTimer !== null) {
@@ -419,50 +478,54 @@ const closeWindow = (): void => {
       </nav>
 
       <div class="app-rail-spacer" />
-      <!-- ~ 全局入口 -->
-      <!-- * 说明：底部列表按钮向上展开一列与其同尺寸的快捷按钮，承载日志、关于和全局设置 -->
-      <!-- * 交互：点击切换展开；点击外部、选择入口或按 Escape 收起；悬停或聚焦时在右侧显示名称 -->
-      <!-- * 依赖：依赖 globalNavigationEntries、Vue Router 与 Tabler 导航图标 -->
-      <!-- * 边界：收起时列表不渲染，避免隐藏按钮进入 Tab 顺序；当前处于全局页面时触发按钮保持选中态 -->
-      <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc.prevent.stop="closeGlobalMenu(true)">
-        <button
-          ref="globalMenuTrigger"
-          type="button"
-          class="app-rail-button app-rail-menu-button"
-          :class="{'is-selected': isGlobalRouteActive}"
-          :title="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
-          :aria-label="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
-          aria-controls="app-global-menu"
-          :aria-expanded="isGlobalMenuOpen"
-          :data-tour="currentWorkspace ? undefined : 'main-nav'"
-          @click="toggleGlobalMenu"
-        >
-          <List :size="19" :stroke-width="1.8" class="app-rail-menu-icon" />
-        </button>
-
-        <!-- 动画作用在子按钮上，Transition 无法从根节点推断时长，需显式声明（含最长错峰延迟）。 -->
-        <Transition name="app-rail-global-menu" :duration="{enter: 360, leave: 150}">
-          <nav
-            v-if="isGlobalMenuOpen"
-            id="app-global-menu"
-            class="app-rail-global-menu"
-            aria-label="全局入口"
+      <!-- ~ 快捷栏底部操作（全局菜单与教程重看） -->
+      <!-- * 说明：底部列表按钮向上展开星纪、致谢、日志与全局设置，下方固定应用框架教程重看问号按钮 -->
+      <!-- * 交互：点击切换全局菜单；仅菜单展开时拦截 Escape 并归还焦点；问号按钮随时重看应用教程 -->
+      <!-- * 依赖：依赖 globalNavigationEntries、TutorialLauncher、Vue Router 与 Tabler 导航图标 -->
+      <!-- * 边界：收起时菜单列表不渲染，避免隐藏按钮进入 Tab 顺序；向上展开不遮挡下方教程按钮 -->
+      <div class="app-rail-footer">
+        <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc="handleGlobalMenuEscape">
+          <button
+            ref="globalMenuTrigger"
+            type="button"
+            class="app-rail-button app-rail-menu-button"
+            :class="{'is-selected': isGlobalRouteActive}"
+            :title="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
+            :aria-label="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
+            aria-controls="app-global-menu"
+            :aria-expanded="isGlobalMenuOpen"
+            :data-tour="currentWorkspace ? undefined : 'main-nav'"
+            @click="toggleGlobalMenu"
           >
-            <RouterLink
-              v-for="(item, index) in globalNavigationEntries"
-              :key="item.key"
-              :to="item.to"
-              class="app-rail-button app-rail-global-link"
-              :style="{'--item-order': globalNavigationEntries.length - 1 - index}"
-              :aria-label="item.label"
-              :aria-current="route.path === item.to ? 'page' : undefined"
-              @click="closeGlobalMenu()"
+            <List :size="19" :stroke-width="1.8" class="app-rail-menu-icon" />
+          </button>
+
+          <!-- 动画作用在子按钮上，Transition 无法从根节点推断时长，需显式声明（含最长错峰延迟）。 -->
+          <Transition name="app-rail-global-menu" :duration="{enter: 360, leave: 150}">
+            <nav
+              v-if="isGlobalMenuOpen"
+              id="app-global-menu"
+              class="app-rail-global-menu"
+              aria-label="全局入口"
             >
-              <component :is="item.icon" :size="19" :stroke="1.8" aria-hidden="true" />
-              <span class="app-rail-tip" aria-hidden="true">{{ item.label }}</span>
-            </RouterLink>
-          </nav>
-        </Transition>
+              <RouterLink
+                v-for="(item, index) in globalNavigationEntries"
+                :key="item.key"
+                :to="item.to"
+                class="app-rail-button app-rail-global-link"
+                :style="{'--item-order': globalNavigationEntries.length - 1 - index}"
+                :aria-label="item.label"
+                :aria-current="route.path === item.to ? 'page' : undefined"
+                @click="closeGlobalMenu()"
+              >
+                <component :is="item.icon" :size="19" :stroke="1.8" aria-hidden="true" />
+                <span class="app-rail-tip" aria-hidden="true">{{ item.label }}</span>
+              </RouterLink>
+            </nav>
+          </Transition>
+        </div>
+
+        <TutorialLauncher />
       </div>
     </aside>
 
@@ -603,12 +666,25 @@ const closeWindow = (): void => {
             <!-- * 边界：门禁关闭时不会保留受限内容。 -->
             <slot v-if="workspaceAllowed" />
             <section v-else class="workspace-auth-gate" aria-labelledby="workspace-auth-title">
-              <h1 id="workspace-auth-title">社区</h1>
-              <p v-if="!accountSessionReady">
+              <h1 id="workspace-auth-title">{{ currentWorkspace?.label || '社区' }}</h1>
+              <p v-if="isRetryingAccountBootstrap || (!accountSessionReady && !isWorkspaceGateError)">
                 <OrbitalLoader size="sm" inline :label="workspaceGateText" />
               </p>
-              <p v-else role="status">{{ workspaceGateText }}</p>
-              <n-button size="small" @click="handleUserEntry">打开账号窗口</n-button>
+              <p v-else :role="isWorkspaceGateError ? 'alert' : 'status'" :class="{'is-error': isWorkspaceGateError}">
+                {{ workspaceGateText }}
+              </p>
+              <div class="workspace-auth-actions">
+                <n-button
+                  v-if="accountSessionStatus === 'error'"
+                  size="small"
+                  type="primary"
+                  :loading="isRetryingAccountBootstrap"
+                  @click="handleRetryAccountBootstrap"
+                >
+                  重试
+                </n-button>
+                <n-button size="small" @click="handleUserEntry">打开账号窗口</n-button>
+              </div>
             </section>
           </main>
         </section>
@@ -623,7 +699,7 @@ const closeWindow = (): void => {
   --app-sidebar-width: 232px;
   position: relative;
   display: flex;
-  min-width: 720px;
+  min-width: 0;
   width: 100%;
   height: 100vh;
   overflow: hidden;
@@ -652,7 +728,11 @@ const closeWindow = (): void => {
   pointer-events: none;
 }
 
+// 工作区主体创建独立层叠上下文并固定在 z-index: 0，确保内部页面的粘性头或画布浮层绝不压过标题栏与右侧消息抽屉。
 .app-workspace-body {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -990,6 +1070,13 @@ const closeWindow = (): void => {
   gap: 8px;
 }
 
+.app-rail-footer {
+  display: grid;
+  flex: 0 0 auto;
+  justify-items: center;
+  gap: 8px;
+}
+
 .app-rail-global {
   position: relative;
   display: grid;
@@ -1207,7 +1294,7 @@ const closeWindow = (): void => {
   transform: translateX(-50%);
 }
 
-// 快捷栏底色为半透明，悬浮在其上的全局入口使用实色面板，避免与下方按钮叠色。
+// 快捷栏底色为半透明，悬浮在其上的全局入口始终使用不透明实色底叠加状态层，避免 hover 或激活态透出下方快捷栏按钮。
 .app-rail-global-link {
   position: relative;
   background: var(--ds-bg-panel);
@@ -1215,8 +1302,15 @@ const closeWindow = (): void => {
 
 .app-rail-global-link:hover:not(.router-link-active) {
   border-color: var(--ds-border-default);
-  background: var(--ds-hover-bg);
+  background: linear-gradient(var(--ds-hover-bg), var(--ds-hover-bg)), var(--ds-bg-panel);
   color: var(--ds-text-primary);
+}
+
+.app-rail-global-link.router-link-active,
+.app-rail-global-link.router-link-active:hover {
+  border-color: var(--ds-border-strong);
+  background: linear-gradient(var(--ds-active-bg), var(--ds-active-bg)), var(--ds-bg-panel);
+  color: var(--ds-brand);
 }
 
 // 名称提示：悬停或键盘聚焦时在按钮右侧出现，不占用快捷栏宽度。
@@ -1419,6 +1513,14 @@ const closeWindow = (): void => {
 
   h1 { margin: 0; font-size: 20px; font-weight: 650; }
   p { margin: 8px 0 14px; color: var(--ds-text-secondary); }
+  p.is-error { color: var(--ds-error); }
+}
+
+.workspace-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .app-version-pill,
@@ -1569,6 +1671,10 @@ const closeWindow = (): void => {
     --app-sidebar-width: 56px;
   }
 
+  .app-workspace {
+    --app-header-height: 48px;
+  }
+
   .app-shell.is-sidebar-collapsed {
     --app-sidebar-width: 56px;
   }
@@ -1593,7 +1699,7 @@ const closeWindow = (): void => {
   }
 
   .app-header {
-    height: 48px;
+    height: var(--app-header-height);
     gap: 8px;
     padding: 0 8px;
   }

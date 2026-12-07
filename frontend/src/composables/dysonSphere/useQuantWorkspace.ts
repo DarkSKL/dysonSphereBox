@@ -72,6 +72,7 @@ export const useQuantWorkspace = () => {
   const seedInputs = ref<WorkspaceFixedSupply[]>([])
   const itemRecipeChoices = reactive<Record<string, number>>({})
   const recipeOverrides = reactive<Record<number, RecipeOverride>>({})
+  const machinePreference = reactive<Record<number, number>>({})
   const mineralized = ref<string[]>([])
 
   // =============== 工作区请求撤销 / 重做 ===============
@@ -86,6 +87,7 @@ export const useQuantWorkspace = () => {
     seedInputs: WorkspaceFixedSupply[]
     itemRecipeChoices: Record<string, number>
     recipeOverrides: Record<number, RecipeOverride>
+    machinePreference: Record<number, number>
     mineralized: string[]
   }
   const undoStack = ref<QuantRequestSnapshot[]>([])
@@ -100,6 +102,7 @@ export const useQuantWorkspace = () => {
     seedInputs: seedInputs.value.map(item => ({...item})),
     itemRecipeChoices: {...itemRecipeChoices},
     recipeOverrides: Object.fromEntries(Object.entries(recipeOverrides).map(([k, v]) => [Number(k), {...v}])),
+    machinePreference: {...machinePreference},
     mineralized: [...mineralized.value],
   })
   const applyRequestSnapshot = (snap: QuantRequestSnapshot): void => {
@@ -113,6 +116,8 @@ export const useQuantWorkspace = () => {
     Object.assign(itemRecipeChoices, snap.itemRecipeChoices)
     Object.keys(recipeOverrides).forEach(key => delete recipeOverrides[Number(key)])
     for (const [k, v] of Object.entries(snap.recipeOverrides)) recipeOverrides[Number(k)] = {...v}
+    Object.keys(machinePreference).forEach(key => delete machinePreference[Number(key)])
+    Object.assign(machinePreference, snap.machinePreference)
     mineralized.value = [...snap.mineralized]
     if (!targets.value.length && !fixedSupplies.value.length && !pinnedRecipes.value.length) {
       plan.value = null
@@ -430,7 +435,6 @@ export const useQuantWorkspace = () => {
   const buildingOptions = (recipe: quant.Recipe | null): {label: string; value: number; icon: string}[] => (recipe?.factories ?? []).map((id, index) => ({label: itemName(id), value: index, icon: itemName(id)}))
   const buildingOptionsForRecipe = (recipeId: number) => buildingOptions(recipeById(recipeId))
   // 设备类型偏好：按配方类型（1 熔炼、2 化工、4 制造、15 矩阵）汇总可选设施，选中后写入该类型全部配方的设备序号；缺少该设施的配方保持原选择。
-  const machinePreference = reactive<Record<number, number>>({})
   const machineChoices = (recipeType: number): {label: string; value: number; icon: string}[] => {
     const ids: number[] = []
     for (const recipe of detail.value?.recipes ?? []) if (recipe.type === recipeType) for (const id of recipe.factories) if (!ids.includes(id)) ids.push(id)

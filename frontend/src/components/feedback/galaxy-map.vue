@@ -70,6 +70,7 @@ let flowElapsed = 0
 let lastAmbientFrame: number | undefined
 let ambientElapsed = 0
 let observer: ResizeObserver | undefined
+let dprQuery: MediaQueryList | undefined
 let glows: ReturnType<typeof createStarGlows> | undefined
 let glowsMode = ''
 // 云雾亮度的缓动状态：数量变化时在约 0.45 秒内趋近目标，避免 0→1→少量→密集之间亮度跳变。减少动态效果时直接到位。
@@ -201,6 +202,27 @@ function resize(): void {
   canvas.value.height = Math.round(size.value.height * pixelRatio)
   emit('change', props.camera, size.value)
   scheduleDraw()
+}
+
+// =============== DPR 变化监听 ===============
+// 说明：跨不同缩放比例显示器拖动窗口时，通过 matchMedia 递归追踪 devicePixelRatio 变化并重建画布分辨率。
+function unbindDprListener(): void {
+  if (!dprQuery) return
+  dprQuery.removeEventListener('change', onDprChange)
+  dprQuery = undefined
+}
+
+function bindDprListener(): void {
+  unbindDprListener()
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  const dpr = window.devicePixelRatio || 1
+  dprQuery = window.matchMedia(`(resolution: ${dpr}dppx)`)
+  dprQuery.addEventListener('change', onDprChange)
+}
+
+function onDprChange(): void {
+  bindDprListener()
+  resize()
 }
 
 // =============== 镜头与命中 ===============
@@ -356,6 +378,7 @@ watch(() => props.active, (active) => {
 onMounted(() => {
   document.addEventListener('visibilitychange', syncMotion)
   reduced.addEventListener('change', syncMotion)
+  bindDprListener()
   observer = new ResizeObserver(resize)
   if (stage.value) observer.observe(stage.value)
   resize()
@@ -363,6 +386,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncMotion)
   reduced.removeEventListener('change', syncMotion)
+  unbindDprListener()
   pauseFlow()
   observer?.disconnect()
   cancelAnimationFrame(frame)

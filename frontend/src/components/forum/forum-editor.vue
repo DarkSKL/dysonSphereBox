@@ -86,6 +86,12 @@ const modModalOpen = ref(false)
 const saveModalOpen = ref(false)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
+const failedPreviewUrls = ref<Record<string, boolean>>({})
+
+function markPreviewImageFailed(url?: string): void {
+  if (!url || failedPreviewUrls.value[url]) return
+  failedPreviewUrls.value = {...failedPreviewUrls.value, [url]: true}
+}
 
 // 标记是否由编辑器内部更新，避免循环回写重置光标。
 let syncingFromEditor = false
@@ -539,21 +545,21 @@ const visibleTrayItems = computed(() => (
   <div class="forum-editor" :class="{'is-disabled': disabled}">
     <div class="editor-toolbar">
       <div class="toolbar-group" v-if="editorMode === 'wysiwyg' && editor">
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('heading', {level: 2})}" title="二级标题" @click="editor.chain().focus().toggleHeading({level: 2}).run()"><Heading2 :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('heading', {level: 3})}" title="三级标题" @click="editor.chain().focus().toggleHeading({level: 3}).run()"><Heading3 :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('bold')}" title="加粗" @click="editor.chain().focus().toggleBold().run()"><Bold :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('italic')}" title="斜体" @click="editor.chain().focus().toggleItalic().run()"><Italic :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('strike')}" title="删除线" @click="editor.chain().focus().toggleStrike().run()"><Strikethrough :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('code')}" title="行内代码" @click="editor.chain().focus().toggleCode().run()"><Code :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('codeBlock')}" title="代码块" @click="editor.chain().focus().toggleCodeBlock().run()"><Code2 :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('blockquote')}" title="引用" @click="editor.chain().focus().toggleBlockquote().run()"><Quote :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('bulletList')}" title="无序列表" @click="editor.chain().focus().toggleBulletList().run()"><List :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('orderedList')}" title="有序列表" @click="editor.chain().focus().toggleOrderedList().run()"><ListOrdered :size="15" /></button>
-        <button type="button" class="tool-btn" :class="{'is-active': editor.isActive('link')}" title="插入链接" @click="openLinkModal"><Link2 :size="15" /></button>
-        <button type="button" class="tool-btn" title="分割线" @click="editor.chain().focus().setHorizontalRule().run()"><Minus :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('heading', {level: 2})}" title="二级标题" @click="editor.chain().focus().toggleHeading({level: 2}).run()"><Heading2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('heading', {level: 3})}" title="三级标题" @click="editor.chain().focus().toggleHeading({level: 3}).run()"><Heading3 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('bold')}" title="加粗" @click="editor.chain().focus().toggleBold().run()"><Bold :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('italic')}" title="斜体" @click="editor.chain().focus().toggleItalic().run()"><Italic :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('strike')}" title="删除线" @click="editor.chain().focus().toggleStrike().run()"><Strikethrough :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('code')}" title="行内代码" @click="editor.chain().focus().toggleCode().run()"><Code :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('codeBlock')}" title="代码块" @click="editor.chain().focus().toggleCodeBlock().run()"><Code2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('blockquote')}" title="引用" @click="editor.chain().focus().toggleBlockquote().run()"><Quote :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('bulletList')}" title="无序列表" @click="editor.chain().focus().toggleBulletList().run()"><List :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('orderedList')}" title="有序列表" @click="editor.chain().focus().toggleOrderedList().run()"><ListOrdered :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('link')}" title="插入链接" @click="openLinkModal"><Link2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" title="分割线" @click="editor.chain().focus().setHorizontalRule().run()"><Minus :size="15" /></button>
         <span class="toolbar-divider" />
-        <button type="button" class="tool-btn" :disabled="!editor.can().undo()" title="撤销" @click="editor.chain().focus().undo().run()"><Undo2 :size="15" /></button>
-        <button type="button" class="tool-btn" :disabled="!editor.can().redo()" title="重做" @click="editor.chain().focus().redo().run()"><Redo2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled || !editor.can().undo()" title="撤销" @click="editor.chain().focus().undo().run()"><Undo2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled || !editor.can().redo()" title="重做" @click="editor.chain().focus().redo().run()"><Redo2 :size="15" /></button>
       </div>
 
       <span v-if="editorMode === 'wysiwyg'" class="toolbar-divider" />
@@ -592,12 +598,13 @@ const visibleTrayItems = computed(() => (
       <div class="toolbar-spacer" />
 
       <div class="mode-switch">
-        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'wysiwyg'}" @click="switchEditorMode('wysiwyg')">可视化编辑</button>
-        <button type="button" class="mode-btn" :class="{'is-active': editorMode === 'source'}" @click="switchEditorMode('source')">Markdown</button>
+        <button type="button" class="mode-btn" :disabled="disabled" :class="{'is-active': editorMode === 'wysiwyg'}" @click="switchEditorMode('wysiwyg')">可视化编辑</button>
+        <button type="button" class="mode-btn" :disabled="disabled" :class="{'is-active': editorMode === 'source'}" @click="switchEditorMode('source')">Markdown</button>
         <button
           v-if="editorMode === 'source'"
           type="button"
           class="mode-btn"
+          :disabled="disabled"
           :class="{'is-active': showSourcePreview}"
           title="切换实时预览"
           @click="showSourcePreview = !showSourcePreview"
@@ -628,7 +635,18 @@ const visibleTrayItems = computed(() => (
           <div v-if="seg.kind === 'html'" class="preview-prose" v-html="seg.html" />
           <div v-else class="preview-slot-chip" :class="{'is-unbound': !seg.bound}">
             <template v-if="seg.bound && /^image[1-8]$/.test(seg.slot) && bindings.images[seg.slot]?.previewUrl">
-              <img :src="bindings.images[seg.slot].previewUrl" :alt="slotDisplayName(seg.slot)" class="preview-inline-img" />
+              <img
+                v-if="!failedPreviewUrls[bindings.images[seg.slot].previewUrl!]"
+                :key="bindings.images[seg.slot].previewUrl"
+                :src="bindings.images[seg.slot].previewUrl"
+                :alt="slotDisplayName(seg.slot)"
+                class="preview-inline-img"
+                @error="markPreviewImageFailed(bindings.images[seg.slot].previewUrl)"
+              />
+              <span v-else class="preview-img-fallback">
+                <AlertTriangle :size="14" />
+                <span>图片预览加载失败</span>
+              </span>
               <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
             </template>
             <template v-else-if="seg.bound && seg.slot === 'video' && bindings.video?.previewUrl">
@@ -636,7 +654,18 @@ const visibleTrayItems = computed(() => (
               <span class="preview-slot-caption">{{ slotDisplayName('video') }}</span>
             </template>
             <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'image'">
-              <img :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)" :alt="slotDisplayName(seg.slot)" class="preview-inline-img" />
+              <img
+                v-if="!failedPreviewUrls[buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)]"
+                :key="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
+                :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
+                :alt="slotDisplayName(seg.slot)"
+                class="preview-inline-img"
+                @error="markPreviewImageFailed(buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id))"
+              />
+              <span v-else class="preview-img-fallback">
+                <AlertTriangle :size="14" />
+                <span>图片预览加载失败</span>
+              </span>
               <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
             </template>
             <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'video'">
@@ -666,10 +695,10 @@ const visibleTrayItems = computed(() => (
         <span v-if="editorMode === 'source'" class="chip-slot">[[resource:{{ item.slot }}]]</span>
         <span class="chip-name" :title="item.label">{{ item.label }}</span>
         <span class="chip-detail">{{ item.detail }}</span>
-        <button v-if="!item.referenced" type="button" class="chip-action is-insert" @click="insertSlotTag(item.slot)">
+        <button v-if="!item.referenced" type="button" class="chip-action is-insert" :disabled="disabled" @click="insertSlotTag(item.slot)">
           <Plus :size="12" />插入正文
         </button>
-        <button type="button" class="chip-action is-remove" title="移除附件" @click="removeBinding(item.slot, true)">
+        <button type="button" class="chip-action is-remove" :disabled="disabled" title="移除附件" @click="removeBinding(item.slot, true)">
           <Trash2 :size="12" />
         </button>
       </div>
@@ -989,6 +1018,18 @@ const visibleTrayItems = computed(() => (
   max-height: 180px;
   object-fit: contain;
   border-radius: 4px;
+}
+
+.preview-img-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px dashed var(--ds-border-default);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-muted);
+  font-size: 12px;
 }
 
 .preview-inline-video {

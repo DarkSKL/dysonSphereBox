@@ -266,7 +266,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       && (detailRemoved.value || !(error instanceof ForumError && error.reason === 'notFound')) ? [detail] : []
   })
   const postDetail = computed(() => attributedDetail.value[0] ?? null)
-  watch([viewMode, currentPostId, detailSource], () => retainedDetail.release(), {flush: 'sync'})
+  watch([viewMode, currentPostId, detailSource], () => {
+    retainedDetail.release()
+    pendingReplyLocate = null
+  }, {flush: 'sync'})
   const detailPrivateMeta = computed<ForumDetailPrivateMeta | null>(() => {
     if (detailSource.value !== 'private') return null
     const detail = retainedDetail.privateData.value ?? privateDetail.data.value
@@ -354,8 +357,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
 
   let detailSequence = 0
   let repliesSequence = 0
+  let replySubmitSequence = 0
   let editDetailSequence = 0
   let reviewPollSequence = 0
+  let pendingReplyLocate: {postId: number; replyId: number; page: number} | null = null
   let postsSearchTimer: ReturnType<typeof setTimeout> | null = null
   let authorSearchTimer: ReturnType<typeof setTimeout> | null = null
   let mySearchTimer: ReturnType<typeof setTimeout> | null = null
@@ -376,6 +381,11 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     if (!data) return
     const last = Math.max(1, Math.ceil(data.total / myPostsPageSize))
     if (myPostsPage.value > last) void loadMyPosts(last)
+  })
+  watch(repliesQuery.data, (data) => {
+    if (!data || !repliesEnabled.value || detailRemoved.value) return
+    const last = Math.max(1, Math.ceil(data.total / Math.max(1, repliesPageSize.value)))
+    if (repliesPage.value > last) void loadReplies(currentPostId.value, last)
   })
 
   // =============== 发帖与编辑草稿状态 ===============
@@ -867,23 +877,39 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   async function loadReplies(postId = currentPostId.value, page = repliesPage.value, replyId = 0, force = false): Promise<void> {
-    if (!postId || !isAuthenticated.value || detailPrivateMeta.value) return
+    if (!postId || !isAuthenticated.value || detailPrivateMeta.value || detailRemoved.value) return
     const key = accountSessionKey.value
     const sequence = ++repliesSequence
     const current = () => key === accountSessionKey.value && sequence === repliesSequence && postId === currentPostId.value && viewMode.value === 'detail'
+    const initialPage = page
+    pendingReplyLocate = null
     replyLookupError.value = ''
     focusedReplyId.value = 0
     locatingReply.value = Boolean(replyId)
     try {
       if (replyId) {
         repliesEnabled.value = false
-        page = await findReplyPage(postId, replyId, current) ?? page
-        if (!current() || !active.value) return
+        const foundPage = await findReplyPage(postId, replyId, current)
+        if (!current()) return
+        if (!active.value) {
+          // 页面失活时保留待定位回复上下文，待重新激活后继续定位与加载，防止 repliesEnabled 永久停在 false。
+          pendingReplyLocate = {postId, replyId, page: initialPage}
+          return
+        }
+        page = foundPage ?? page
       }
       repliesPage.value = page
       repliesEnabled.value = true
       const result = await repo.replies.load([postId, page, repliesPageSize.value], force)
       if (!current()) return
+      const lastPage = Math.max(1, Math.ceil(result.total / Math.max(1, repliesPageSize.value)))
+      if (page > lastPage) {
+        if (replyId && active.value) {
+          message.warning('该回复当前不可见，已打开所属帖子。')
+        }
+        await loadReplies(postId, lastPage, 0, force)
+        return
+      }
       if (replyId && active.value) {
         if (result.list?.some((reply) => reply.id === replyId)) focusedReplyId.value = replyId
         else message.warning('该回复当前不可见，已打开所属帖子。')
@@ -896,6 +922,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   function changeRepliesPage(page: number): void {
+    if (detailRemoved.value) return
     repliesPage.value = page
     void loadReplies(currentPostId.value, page)
   }
@@ -1473,10 +1500,12 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   function resetReplyDraft(): void {
+    replySubmitSequence++
     replyDraft.body = ''
     clearBindings(replyDraft.bindings)
     replyDraft.requestId = createForumRequestId()
     replyDraft.lastSubmittedSignature = ''
+    replyDraft.submitting = false
     replyDraft.lastError = ''
   }
 
@@ -1759,6 +1788,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       replyDraft.requestId = createForumRequestId()
     }
     replyDraft.lastSubmittedSignature = signature
+    const seq = ++replySubmitSequence
     replyDraft.submitting = true
     replyDraft.lastError = ''
     const key = accountSessionKey.value
@@ -1778,46 +1808,54 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
 
       if (key !== accountSessionKey.value) return
       message.success('回复已发送')
-      resetReplyDraft()
+      if (seq === replySubmitSequence) resetReplyDraft()
     } catch (error) {
       if (key !== accountSessionKey.value) return
       const text = formatErrorMessage(error)
-      replyDraft.lastError = text
-      if (error instanceof ForumError && error.reason === 'conflict') {
-        replyDraft.requestId = createForumRequestId()
+      if (seq === replySubmitSequence) {
+        replyDraft.lastError = text
+        if (error instanceof ForumError && error.reason === 'conflict') {
+          replyDraft.requestId = createForumRequestId()
+        }
       }
       message.error(text)
     } finally {
-      if (key === accountSessionKey.value) replyDraft.submitting = false
+      if (key === accountSessionKey.value && seq === replySubmitSequence) replyDraft.submitting = false
     }
   }
 
   // =============== 举报处理 ===============
   function openReport(target: ForumReportTarget): void {
+    if (detailRemoved.value) return
     reportTarget.value = target
     reportModalOpen.value = true
   }
 
   async function submitReport(reason: string): Promise<void> {
     if (!reportTarget.value || reportSubmitting.value) return
+    const key = accountSessionKey.value
+    const target = reportTarget.value
     reportSubmitting.value = true
     try {
-      await forumActions.report(reportTarget.value.targetType, reportTarget.value.targetId, reason)
+      await forumActions.report(target.targetType, target.targetId, reason)
+      if (key !== accountSessionKey.value) return
       message.success('举报已提交，感谢你的反馈')
       reportModalOpen.value = false
       reportTarget.value = null
     } catch (error) {
+      if (key !== accountSessionKey.value) return
       message.error(formatErrorMessage(error))
     } finally {
-      reportSubmitting.value = false
+      if (key === accountSessionKey.value) reportSubmitting.value = false
     }
   }
 
   // =============== 游戏资源复用（蓝图/存档/模组） ===============
-  async function handleResourceError(error: unknown): Promise<void> {
+  async function handleResourceError(error: unknown, sessionKey = accountSessionKey.value): Promise<void> {
+    if (sessionKey !== accountSessionKey.value) return
     if (error instanceof ForumError && error.reason === 'notFound') {
       message.warning('该资源已下架或不可用，已为你刷新最新状态。')
-      if (currentPostId.value > 0) {
+      if (currentPostId.value > 0 && !detailRemoved.value) {
         await refreshCurrentDetail()
       }
       return
@@ -1830,68 +1868,83 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   async function handleCopyBlueprint(resource: ForumResource): Promise<void> {
-    const key = `${resource.id}:copy-blueprint`
+    const actionKey = `${resource.id}:copy-blueprint`
     if (busyResourceAction.value) return
-    busyResourceAction.value = key
+    const key = accountSessionKey.value
+    busyResourceAction.value = actionKey
     try {
       const result = await fetchForumBlueprintCode(resource.id)
+      if (key !== accountSessionKey.value) return
       await navigator.clipboard.writeText(result.blueprintCode)
+      if (key !== accountSessionKey.value) return
       message.success(`已复制蓝图「${result.name}」的编码`)
     } catch (error) {
-      await handleResourceError(error)
+      if (key !== accountSessionKey.value) return
+      await handleResourceError(error, key)
     } finally {
-      busyResourceAction.value = ''
+      if (key === accountSessionKey.value && busyResourceAction.value === actionKey) busyResourceAction.value = ''
     }
   }
 
   async function handleImportBlueprint(resource: ForumResource): Promise<void> {
-    const key = `${resource.id}:import-blueprint`
+    const actionKey = `${resource.id}:import-blueprint`
     if (busyResourceAction.value) return
-    busyResourceAction.value = key
+    const key = accountSessionKey.value
+    busyResourceAction.value = actionKey
     try {
       const result = await importForumBlueprint(resource.id)
+      if (key !== accountSessionKey.value) return
       message.success(result.message || `蓝图「${result.name}」已导入资源库`)
     } catch (error) {
-      await handleResourceError(error)
+      if (key !== accountSessionKey.value) return
+      await handleResourceError(error, key)
     } finally {
-      busyResourceAction.value = ''
+      if (key === accountSessionKey.value && busyResourceAction.value === actionKey) busyResourceAction.value = ''
     }
   }
 
   async function handleImportSave(resource: ForumResource): Promise<void> {
-    const key = `${resource.id}:import-save`
+    const actionKey = `${resource.id}:import-save`
     if (busyResourceAction.value) return
-    busyResourceAction.value = key
+    const key = accountSessionKey.value
+    busyResourceAction.value = actionKey
     try {
       const result = await importForumSave(resource.id)
+      if (key !== accountSessionKey.value) return
       message.success(result.message || `存档「${result.name}」已导入`)
     } catch (error) {
-      await handleResourceError(error)
+      if (key !== accountSessionKey.value) return
+      await handleResourceError(error, key)
     } finally {
-      busyResourceAction.value = ''
+      if (key === accountSessionKey.value && busyResourceAction.value === actionKey) busyResourceAction.value = ''
     }
   }
 
   async function handleImportMod(resource: ForumResource): Promise<void> {
-    const key = `${resource.id}:import-mod`
+    const actionKey = `${resource.id}:import-mod`
     if (busyResourceAction.value) return
-    busyResourceAction.value = key
+    const key = accountSessionKey.value
+    busyResourceAction.value = actionKey
     try {
       const result = await importForumMod(resource.id)
+      if (key !== accountSessionKey.value) return
       message.success(result.message || `模组「${result.name}」已导入本地库`)
     } catch (error) {
-      await handleResourceError(error)
+      if (key !== accountSessionKey.value) return
+      await handleResourceError(error, key)
     } finally {
-      busyResourceAction.value = ''
+      if (key === accountSessionKey.value && busyResourceAction.value === actionKey) busyResourceAction.value = ''
     }
   }
 
   async function handleOpenThunderstore(resource: ForumResource): Promise<void> {
-    const key = `${resource.id}:open-thunderstore`
+    const actionKey = `${resource.id}:open-thunderstore`
     if (busyResourceAction.value) return
-    busyResourceAction.value = key
+    const key = accountSessionKey.value
+    busyResourceAction.value = actionKey
     try {
       const latest = await verifyForumResource(resource.id)
+      if (key !== accountSessionKey.value) return
       if (!latest.namespace || !latest.packageName) {
         message.warning('该模组资源缺少 Thunderstore 包坐标信息')
         return
@@ -1904,9 +1957,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       })
       await router.push('/dysonSphere/mod')
     } catch (error) {
-      await handleResourceError(error)
+      if (key !== accountSessionKey.value) return
+      await handleResourceError(error, key)
     } finally {
-      busyResourceAction.value = ''
+      if (key === accountSessionKey.value && busyResourceAction.value === actionKey) busyResourceAction.value = ''
     }
   }
 
@@ -2027,7 +2081,28 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     }).catch(() => undefined)
   }
 
-  function refreshVisible(): void {
+  // 在重新激活详情视图时恢复因失活中断的回复定位或未启用的回复加载，避免 repliesEnabled 停在 false。
+  function resumePendingRepliesIfNeeded(): boolean {
+    if (!isAuthenticated.value || viewMode.value !== 'detail' || !currentPostId.value) return false
+    if (detailRemoved.value || detailReviewWaiting.value || detailPrivateMeta.value) return false
+    const canLoadRepliesForSource = detailSource.value === 'public'
+      || (detailSource.value === 'private' && privateDetail.data.value?.status === 'published')
+    if (!canLoadRepliesForSource) return false
+
+    if (pendingReplyLocate && pendingReplyLocate.postId === currentPostId.value) {
+      const pending = pendingReplyLocate
+      pendingReplyLocate = null
+      void loadReplies(pending.postId, pending.page, pending.replyId)
+      return true
+    }
+    if (!repliesEnabled.value && !locatingReply.value && !replyLookupError.value) {
+      void loadReplies(currentPostId.value, repliesPage.value)
+      return true
+    }
+    return false
+  }
+
+  function refreshVisible(skipReplies = false): void {
     if (!canRefresh()) return
     void repo.titleStyles.sync(true).catch(() => undefined)
     if (viewMode.value === 'list') {
@@ -2048,7 +2123,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     } else if (canRefreshReading()) {
       const authorId = postDetail.value?.authorId
       void syncDetail()
-      if (repliesKey.value) void repo.replies.sync(repliesKey.value).catch(() => undefined)
+      if (!skipReplies && repliesKey.value) void repo.replies.sync(repliesKey.value).catch(() => undefined)
       if (authorId) void repo.authors.sync(authorId).catch(() => undefined)
     }
     if (titlesEnabled.value || isOwnAuthorProfile.value || postDetail.value?.authorId === currentUserId.value) {
@@ -2157,7 +2232,8 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
         void retryPostReviewCheck()
         return
       }
-      refreshVisible()
+      const resumedReplies = resumePendingRepliesIfNeeded()
+      refreshVisible(resumedReplies)
       return
     }
 
@@ -2167,7 +2243,8 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     } else if (viewMode.value === 'author' && !currentAuthorId.value && currentUserId.value > 0) {
       void openSelfProfile({resetStack: true, force: false})
     } else {
-      refreshVisible()
+      const resumedReplies = resumePendingRepliesIfNeeded()
+      refreshVisible(resumedReplies)
     }
   })
   onDeactivated(() => {
@@ -2184,6 +2261,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     detailSequence++
     repliesSequence++
     editDetailSequence++
+    pendingReplyLocate = null
     navStack.value = []
     postsKey.value = undefined
     authorPostsKey.value = undefined
@@ -2214,11 +2292,14 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     titleDrawerOpen.value = false
     equippingTitleCode.value = null
 
+    busyResourceAction.value = ''
     reportModalOpen.value = false
     reportTarget.value = null
+    reportSubmitting.value = false
     viewMode.value = entry === 'profile' ? 'author' : 'list'
     postDraft.submitting = false
     postDraft.savingDraft = false
+    replyDraft.submitting = false
     resetPostDraft()
     resetReplyDraft()
     if (nextKey) {

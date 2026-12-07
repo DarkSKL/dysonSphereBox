@@ -15,6 +15,8 @@ const themeMode = ref<ThemeMode>(DEFAULT_THEME_MODE);
 const isThemeReady = ref(false);
 const isSavingThemeMode = ref(false);
 let loadThemeModePromise: Promise<void> | null = null;
+// 主题切换代次：覆盖 460ms View Transition 与持久化全过程，防止快速连点时旧过渡中止后反写旧主题或并发写库。
+let themeChangeSequence = 0;
 
 // =============== 主题值归一 ===============
 // 说明：约束数据库读取值只落到 light/dark，避免历史脏数据影响渲染。
@@ -62,12 +64,16 @@ export const useThemeMode = () => {
     if (!loadThemeModePromise) {
       loadThemeModePromise = GetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY)
         .then((storedTheme) => {
-          themeMode.value = normalizeThemeMode(storedTheme);
-          applyThemeMode(themeMode.value);
+          if (themeChangeSequence === 0) {
+            themeMode.value = normalizeThemeMode(storedTheme);
+            applyThemeMode(themeMode.value);
+          }
         })
         .catch(() => {
-          themeMode.value = DEFAULT_THEME_MODE;
-          applyThemeMode(themeMode.value);
+          if (themeChangeSequence === 0) {
+            themeMode.value = DEFAULT_THEME_MODE;
+            applyThemeMode(themeMode.value);
+          }
         })
         .finally(() => {
           isThemeReady.value = true;
@@ -77,55 +83,76 @@ export const useThemeMode = () => {
     await loadThemeModePromise;
   };
 
-  const saveThemeMode = async (mode: ThemeMode): Promise<void> => {
-    isSavingThemeMode.value = true;
-    try {
-      await SetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY, mode);
-    } finally {
-      isSavingThemeMode.value = false;
-    }
-  };
-
+  // 说明：过渡锁覆盖整个 View Transition（460ms）及后端配置保存期间，仅最新序号允许写回与释放锁。
   const setThemeMode = async (mode: ThemeMode, point?: ThemeTogglePoint): Promise<void> => {
     if (themeMode.value === mode) {
       return;
     }
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    // Wails 后台窗口可能保持 hidden；此时 View Transition 会跳过，直接切换以保证主题状态和保存一致。
-    const canAnimate = Boolean(document.startViewTransition && point && !reduceMotion && document.visibilityState === 'visible');
-
-    if (!canAnimate) {
-      themeMode.value = mode;
-      applyThemeMode(mode);
-      await saveThemeMode(mode);
-      return;
-    }
-
-    const transition = document.startViewTransition?.(async () => {
-      themeMode.value = mode;
-      applyThemeMode(mode);
-      await nextTick();
-    });
-
-    if (!transition || !point) {
-      await saveThemeMode(mode);
-      return;
-    }
-
+    const sequence = ++themeChangeSequence;
+    isSavingThemeMode.value = true;
     try {
-      await transition.ready;
-      await animateThemeReveal(point);
-      await transition.finished;
-    } catch {
-      // 动画属于展示增强；被后台切换或系统取消时仍完成主题应用，保存错误继续交由调用方提示。
-      themeMode.value = mode;
-      applyThemeMode(mode);
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // Wails 后台窗口可能保持 hidden；此时 View Transition 会跳过，直接切换以保证主题状态和保存一致。
+      const canAnimate = Boolean(document.startViewTransition && point && !reduceMotion && document.visibilityState === 'visible');
+
+      if (!canAnimate) {
+        themeMode.value = mode;
+        applyThemeMode(mode);
+        await SetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY, mode);
+        return;
+      }
+
+      const transition = document.startViewTransition?.(async () => {
+        if (sequence !== themeChangeSequence) {
+          return;
+        }
+        themeMode.value = mode;
+        applyThemeMode(mode);
+        await nextTick();
+      });
+
+      if (!transition || !point) {
+        if (sequence !== themeChangeSequence) {
+          return;
+        }
+        themeMode.value = mode;
+        applyThemeMode(mode);
+        await SetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY, mode);
+        return;
+      }
+
+      try {
+        await transition.ready;
+        if (sequence !== themeChangeSequence) {
+          return;
+        }
+        await animateThemeReveal(point);
+        await transition.finished;
+      } catch {
+        // 动画属于展示增强；仅当本轮仍是最新切换请求时才兜底应用主题，避免旧过渡中止后反写旧主题。
+        if (sequence !== themeChangeSequence) {
+          return;
+        }
+        themeMode.value = mode;
+        applyThemeMode(mode);
+      }
+
+      if (sequence !== themeChangeSequence) {
+        return;
+      }
+      await SetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY, mode);
+    } finally {
+      if (sequence === themeChangeSequence) {
+        isSavingThemeMode.value = false;
+      }
     }
-    await saveThemeMode(mode);
   };
 
   const toggleThemeMode = async (point?: ThemeTogglePoint): Promise<void> => {
+    if (isSavingThemeMode.value) {
+      return;
+    }
     await setThemeMode(isDarkMode.value ? 'light' : 'dark', point);
   };
 

@@ -62,9 +62,19 @@ const emit = defineEmits<{
   (event: 'delete-draft', draftId: number): void
 }>()
 
-const failedCovers = ref<Record<number, boolean>>({})
+// 按帖子 ID 记录失败时的封面地址，静默刷新仅清理已移除或封面 URL 已变更的条目，避免重复请求已知裂图。
+const failedCovers = ref<Record<number, string>>({})
 const deleteTarget = ref<ForumMyPostSummary | null>(null)
 const deleteDraftTarget = ref<ForumLocalDraftSummary | null>(null)
+
+function coverUrlOf(item: Pick<ForumMyPostSummary, 'coverResourceId'>): string {
+  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
+}
+
+function isCoverFailed(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId'>): boolean {
+  const url = coverUrlOf(item)
+  return Boolean(url && failedCovers.value[item.id] === url)
+}
 
 const postSkeletonRows = [
   {hasThumb: true, titleWidth: '64%', hasStatus: false, catWidth: '52px', hasReplies: true, hasStorage: true},
@@ -79,8 +89,27 @@ const draftSkeletonRows = [
   {titleWidth: '46%', excerptWidths: ['88%', '70%'], hasExtra: true},
 ] as const
 
-watch(() => props.posts, () => {
-  failedCovers.value = {}
+watch(() => props.posts, (list) => {
+  const current = failedCovers.value
+  const keys = Object.keys(current)
+  if (!keys.length) return
+  const activeUrls = new Map<number, string>()
+  for (const post of list) {
+    const url = coverUrlOf(post)
+    if (url) activeUrls.set(post.id, url)
+  }
+  const next: Record<number, string> = {}
+  let changed = false
+  for (const key of keys) {
+    const id = Number(key)
+    const failedUrl = current[id]
+    if (activeUrls.get(id) === failedUrl) {
+      next[id] = failedUrl
+    } else {
+      changed = true
+    }
+  }
+  if (changed) failedCovers.value = next
 })
 
 onDeactivated(() => {
@@ -233,8 +262,10 @@ function onSearchInput(event: Event): void {
   emit('update:search', target.value)
 }
 
-function handleCoverError(postId: number): void {
-  failedCovers.value = {...failedCovers.value, [postId]: true}
+function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId'>): void {
+  const url = coverUrlOf(item)
+  if (!url || failedCovers.value[item.id] === url) return
+  failedCovers.value = {...failedCovers.value, [item.id]: url}
 }
 </script>
 
@@ -391,15 +422,16 @@ function handleCoverError(postId: number): void {
           :class="{'is-featured': Boolean(item.isFeatured), 'ds-bracket-hover': Boolean(item.isFeatured)}"
         >
           <div
-            v-if="item.coverResourceId && !failedCovers[item.id]"
+            v-if="item.coverResourceId && !isCoverFailed(item)"
             class="row-thumb"
             @click="emit('open-post', item)"
           >
             <img
-              :src="buildForumMediaUrl(item.coverResourceId)"
+              :key="coverUrlOf(item)"
+              :src="coverUrlOf(item)"
               alt=""
               loading="lazy"
-              @error="handleCoverError(item.id)"
+              @error="handleCoverError(item)"
             />
           </div>
 

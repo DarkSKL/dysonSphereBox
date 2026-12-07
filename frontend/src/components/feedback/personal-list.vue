@@ -17,7 +17,7 @@ const emit = defineEmits<{
   retry: []
 }>()
 const current = computed(() => props.mode === 'mine' ? props.mine : props.notices)
-const pageCount = computed(() => Math.max(1, Math.ceil(current.value.total / current.value.pageSize)))
+const pageCount = computed(() => Math.max(1, Math.ceil((current.value.total || 0) / Math.max(1, current.value.pageSize || 1))))
 const showInitialSkeleton = computed(() => props.busy && !(current.value.list?.length))
 const mineSkeletonRows = [
   {titleWidth: '84%', hasNew: true},

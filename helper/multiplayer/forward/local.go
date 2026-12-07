@@ -408,6 +408,14 @@ func (forwarder *LocalForwarder) readUDP(conn *net.UDPConn, index int, offset in
 		}
 		key := strconv.Itoa(index) + "/" + strconv.Itoa(offset) + "/" + source.String()
 		forwarder.mu.Lock()
+		if forwarder.closed {
+			forwarder.mu.Unlock()
+			return
+		}
+		if !forwarder.available || forwarder.closing {
+			forwarder.mu.Unlock()
+			continue
+		}
 		session := forwarder.sessions[key]
 		if session == nil {
 			session = newLocalUDPSession(forwarder, conn, source, Header{V: mpConstant.HandshakeVersion,

@@ -10,6 +10,7 @@ import (
 	"DysonSphereBox/helper/modDependence/gamepath"
 	"DysonSphereBox/helper/modDependence/headless"
 	headlessContract "DysonSphereBox/helper/modDependence/headless/contract"
+	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 	"sync"
 )
 
@@ -18,7 +19,7 @@ import (
 // 使用：开服页检测并准备启动 Nebula 无头服务器所需的本地文件、依赖和端口状态。
 // 边界：服务层只决定调用顺序和日志记录，具体文件写入、进程检测和端口检测由 helper 完成。
 type HeadlessService struct {
-	// operationMutex 职责：串行化设置与进程变更；使用：公开操作方法加锁；边界：不锁定 Mod 安装器。
+	// operationMutex 职责：串行化设置与进程变更；使用：公开操作方法加锁；边界：涉及 BepInEx 写入的环境准备需额外获取全局 operationguard。
 	operationMutex sync.Mutex
 }
 
@@ -80,7 +81,7 @@ func (service *HeadlessService) PrepareEnvironment() (*headlessContract.Headless
 	return service.prepareEnvironment()
 }
 
-// prepareEnvironment 职责：在操作锁内准备基础环境；使用：Prepare/Start 共用；边界：调用方持锁，运行时禁止覆盖环境。
+// prepareEnvironment 职责：在操作锁与全局 operationguard 内准备基础环境；使用：Prepare/Start 共用；边界：调用方持 operationMutex，运行时禁止覆盖环境，且与 Mod 安装器 V2 和 BepInEx 卸载互斥。
 func (service *HeadlessService) prepareEnvironment() (*headlessContract.HeadlessPrepareResult, error) {
 	status, err := service.inspectEnvironment()
 	if err != nil {
@@ -89,6 +90,12 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 	if status.ProcessRunning {
 		return &headlessContract.HeadlessPrepareResult{GameDir: status.GameDir, Message: "服务器已在运行", Status: *status}, nil
 	}
+	release, err := operationguard.Acquire()
+	if err != nil {
+		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)
+		return nil, err
+	}
+	defer release()
 	bepInExResult, err := bepinexInstall.InstallBepInEx()
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)

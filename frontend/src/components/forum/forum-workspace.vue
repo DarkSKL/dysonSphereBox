@@ -202,12 +202,32 @@ function handleCloseOtherRecentTabs(): void {
 }
 
 async function confirmDeleteCurrentDetail(): Promise<void> {
+  if (detailRemoved.value) {
+    detailDeleteConfirmOpen.value = false
+    return
+  }
   const targetId = postDetail.value?.id
   detailDeleteConfirmOpen.value = false
   if (targetId) {
     await forum.deleteMyPost(targetId)
   }
 }
+
+watch(detailRemoved, (removed) => {
+  if (removed) {
+    detailDeleteConfirmOpen.value = false
+    reportModalOpen.value = false
+  }
+})
+
+// 详情主封面 URL 与裂图兜底状态：按封面 URL 维度重置，避免静默刷新反复重试同一裂图。
+const detailCoverUrl = computed(() => (
+  postDetail.value?.coverResourceId ? buildForumMediaUrl(postDetail.value.coverResourceId) : ''
+))
+const detailCoverFailed = ref(false)
+watch(detailCoverUrl, () => {
+  detailCoverFailed.value = false
+})
 
 async function handleUploadAuthorBanner(payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): Promise<void> {
   const ok = await forum.uploadMyProfileBanner(payload.fileName, payload.contentBase64)
@@ -1206,6 +1226,7 @@ onBeforeUnmount(() => {
                         v-if="detailPrivateMeta.canEdit"
                         size="small"
                         type="primary"
+                        :disabled="detailRemoved"
                         @click="forum.openEditPost(postDetail.id)"
                       >
                         {{ detailPrivateMeta.status === 'rejected' ? '修改并重提' : '修改内容' }}
@@ -1215,6 +1236,7 @@ onBeforeUnmount(() => {
                         size="small"
                         secondary
                         type="error"
+                        :disabled="detailRemoved"
                         :loading="deletingPostId === postDetail.id"
                         @click="detailDeleteConfirmOpen = true"
                       >
@@ -1265,7 +1287,14 @@ onBeforeUnmount(() => {
 
                   <section class="editorial-surface editorial-article-surface">
                     <header ref="articleHeader" class="article-header" :class="{'is-featured': Boolean(postDetail.isFeatured)}">
-                      <img v-if="postDetail.coverResourceId" class="article-cover" :src="buildForumMediaUrl(postDetail.coverResourceId)" alt="文章封面" />
+                      <img
+                        v-if="detailCoverUrl && !detailCoverFailed"
+                        :key="detailCoverUrl"
+                        class="article-cover"
+                        :src="detailCoverUrl"
+                        alt="文章封面"
+                        @error="detailCoverFailed = true"
+                      />
 
                       <div class="article-top-strip">
                         <div class="article-category">
@@ -1326,11 +1355,11 @@ onBeforeUnmount(() => {
 
                         <div class="article-meta-right">
                           <template v-if="isOwnPostDetail && !detailPrivateMeta">
-                            <button type="button" class="meta-action-btn" @click="forum.openEditPost(postDetail.id)">
+                            <button type="button" class="meta-action-btn" :disabled="detailRemoved" @click="forum.openEditPost(postDetail.id)">
                               <Pencil :size="13" aria-hidden="true" />
                               <span>编辑</span>
                             </button>
-                            <button type="button" class="meta-action-btn is-danger" @click="detailDeleteConfirmOpen = true">
+                            <button type="button" class="meta-action-btn is-danger" :disabled="detailRemoved" @click="detailDeleteConfirmOpen = true">
                               <Trash2 :size="13" aria-hidden="true" />
                               <span>删除</span>
                             </button>
@@ -1339,6 +1368,7 @@ onBeforeUnmount(() => {
                             v-else-if="!detailPrivateMeta"
                             type="button"
                             class="meta-action-btn is-danger"
+                            :disabled="detailRemoved"
                             @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
                           >
                             <Flag :size="12.5" aria-hidden="true" />
@@ -1398,6 +1428,7 @@ onBeforeUnmount(() => {
                           v-if="!detailPrivateMeta"
                           type="button"
                           class="meta-action-btn"
+                          :disabled="detailRemoved"
                           @click="jumpToDetailSection('composer')"
                         >
                           <PenLine :size="13" aria-hidden="true" />
@@ -1407,6 +1438,7 @@ onBeforeUnmount(() => {
                           v-if="isOwnPostDetail && (!detailPrivateMeta || detailPrivateMeta.canEdit)"
                           type="button"
                           class="meta-action-btn"
+                          :disabled="detailRemoved"
                           @click="forum.openEditPost(postDetail.id)"
                         >
                           <Pencil :size="13" aria-hidden="true" />
@@ -1430,7 +1462,7 @@ onBeforeUnmount(() => {
 
                       <div v-if="repliesError" class="forum-state-box is-error">
                         <p>{{ repliesError }}</p>
-                        <n-button size="small" secondary @click="forum.loadReplies()">重试</n-button>
+                        <n-button size="small" secondary :disabled="detailRemoved" @click="forum.loadReplies()">重试</n-button>
                       </div>
 
                       <ul v-else-if="repliesLoading && replies.length === 0" class="reply-stream" role="status" aria-label="正在加载回复">
@@ -1488,6 +1520,7 @@ onBeforeUnmount(() => {
                             <button
                               type="button"
                               class="reply-report-btn"
+                              :disabled="detailRemoved"
                               @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
                             >
                               <Flag :size="12" />举报
@@ -1511,6 +1544,7 @@ onBeforeUnmount(() => {
                           :page="repliesPage"
                           :page-size="repliesPageSize"
                           :item-count="repliesTotal"
+                          :disabled="detailRemoved"
                           @update:page="forum.changeRepliesPage"
                         />
                       </footer>
@@ -1527,11 +1561,11 @@ onBeforeUnmount(() => {
                         :bindings="replyDraft.bindings"
                         mode="reply"
                         :min-height="140"
-                        :disabled="replyDraft.submitting"
+                        :disabled="replyDraft.submitting || detailRemoved"
                         placeholder="输入回复内容（支持 Markdown 与最多 4 张图片）…"
                       >
                         <template #actions>
-                          <n-button secondary size="small" :disabled="replyDraft.submitting" @click="forum.resetReplyDraft()">
+                          <n-button secondary size="small" :disabled="replyDraft.submitting || detailRemoved" @click="forum.resetReplyDraft()">
                             <template #icon><RotateCcw :size="14" /></template>
                             清空草稿
                           </n-button>
@@ -1606,6 +1640,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="floating-icon-btn ds-bracket-hover"
+                  :disabled="detailRemoved"
                   aria-label="编辑帖子"
                   @click="forum.openEditPost(postDetail.id)"
                 >
@@ -1620,6 +1655,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="floating-icon-btn is-danger ds-bracket-hover"
+                  :disabled="detailRemoved"
                   aria-label="删除帖子"
                   @click="detailDeleteConfirmOpen = true"
                 >
@@ -1634,6 +1670,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="floating-icon-btn is-danger ds-bracket-hover"
+                  :disabled="detailRemoved"
                   aria-label="举报帖子"
                   @click="forum.openReport({targetType: 'post', targetId: postDetail.id, title: postDetail.title})"
                 >
@@ -3204,14 +3241,19 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 
-  &:hover {
+  &:hover:not(:disabled) {
     background: var(--ds-hover-bg);
     color: var(--ds-text-primary);
   }
 
-  &.is-danger:hover {
+  &.is-danger:hover:not(:disabled) {
     background: var(--ds-error-bg);
     color: var(--ds-error);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 }
 
@@ -3392,10 +3434,15 @@ onBeforeUnmount(() => {
   opacity: 0.72;
   transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
 
-  &:hover {
+  &:hover:not(:disabled) {
     opacity: 1;
     color: var(--ds-error);
     background: var(--ds-error-bg);
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
   }
 }
 

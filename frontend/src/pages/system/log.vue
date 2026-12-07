@@ -30,6 +30,12 @@ const timeLabel = (value: string): string => { const date = new Date(value); ret
 const resultLabel = (entry: LogEntry): string => typeof entry.data.result === 'string' ? entry.data.result : ''
 const changePage = (value: number): void => { query.page = value; void logs.load() }
 const changeSize = (value: number): void => { query.pageSize = value; void logs.load(true) }
+const dateRangeValue = computed<[number, number] | null>(() => {
+  if (!query.from || !query.to) return null
+  const from = Date.parse(query.from)
+  const to = Date.parse(query.to)
+  return Number.isFinite(from) && Number.isFinite(to) ? [from, to] : null
+})
 const changeRange = (value: [number, number] | null): void => { query.from = value ? new Date(value[0]).toISOString() : ''; query.to = value ? new Date(value[1]).toISOString() : ''; void logs.load(true) }
 const runSearch = (): void => { window.clearTimeout(searchTimer); if (query.keyword === searchValue.value) return; query.keyword = searchValue.value; void logs.load(true) }
 watch(searchValue, () => { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(runSearch, 250) })
@@ -74,7 +80,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
                 <div class="logs-filter-label"><span>触发者</span><n-button text size="tiny" :disabled="query.handlers.length === handlerOptions.length" @click="query.handlers = handlerOptions.map(option => option.value); logs.load(true)">全选</n-button></div>
                 <n-select v-model:value="query.handlers" multiple :max-tag-count="'responsive'" :options="handlerOptions" placeholder="未选择触发者（无结果）" clearable aria-label="触发者" @update:value="logs.load(true)" />
               </div>
-              <div class="logs-filter-field"><div class="logs-filter-label"><span>时间范围</span></div><n-date-picker type="datetimerange" clearable aria-label="日志时间范围" @update:value="changeRange" /></div>
+              <div class="logs-filter-field"><div class="logs-filter-label"><span>时间范围</span></div><n-date-picker :value="dateRangeValue" type="datetimerange" clearable aria-label="日志时间范围" @update:value="changeRange" /></div>
               <n-input v-model:value="query.source" placeholder="来源，如 backend.http" clearable aria-label="记录来源" />
               <n-input v-model:value="query.operationId" placeholder="操作关联号" clearable aria-label="操作关联号" />
               <n-input v-model:value="query.sessionId" placeholder="运行会话号" clearable aria-label="运行会话号" />

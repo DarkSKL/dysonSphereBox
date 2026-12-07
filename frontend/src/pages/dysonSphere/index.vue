@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {Settings2} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import SphereDrawer from '../../components/dysonSphere/home/sphere-drawer.vue'
 import SphereScene from '../../components/dysonSphere/home/sphere-scene.vue'
 import {useBuildCycle} from '../../composables/dysonSphere/useBuildCycle'
@@ -16,8 +16,11 @@ import {useSponsorAccess} from '../../composables/system/useSponsorAccess'
 definePage({ meta: { layout: 'main', title: '首页', fullBleed: true } })
 
 const message = useMessage()
-const {isLoggedIn, isActiveSponsor, sponsorVerification, checkSponsorAccess} = useSponsorAccess()
+const {sessionKey, isLoggedIn, isActiveSponsor, sponsorVerification, accessExpiresAt, hasFreshAccess, checkSponsorAccess} = useSponsorAccess()
 const openingEditor = ref(false)
+let editorSession = ''
+let editorRevision = 0
+let sponsorTimer: ReturnType<typeof setTimeout> | undefined
 
 // =============== 建造进度与场景参数 ===============
 // 说明：默认进度跟随本地时间日循环（08:00 为 0%，22:00 为 100%），亦可在右侧抽屉手动调节全部场景参数。
@@ -44,6 +47,8 @@ const {appearance, savingAppearance, appearanceError, setPart, editing, restorin
 })
 
 function handleCloseDrawer(): void {
+  editorRevision += 1
+  editorSession = ''
   flushConfigSave()
   close()
 }
@@ -53,11 +58,15 @@ function handleCloseDrawer(): void {
 const showEditorEntry = computed(() => !editing.value && isLoggedIn.value)
 
 async function handleOpenEditor(): Promise<void> {
-  if (restoring.value || openingEditor.value || !isLoggedIn.value) return
+  if (restoring.value || saving.value || openingEditor.value || !isLoggedIn.value) return
+  const session = sessionKey.value
+  const revision = editorRevision
   openingEditor.value = true
   try {
     const result = await checkSponsorAccess()
+    if (revision !== editorRevision || session !== sessionKey.value) return
     if (result.status === 'allowed') {
+      editorSession = session
       editing.value = true
       return
     }
@@ -73,21 +82,55 @@ async function handleOpenEditor(): Promise<void> {
   }
 }
 
-watch(isLoggedIn, (loggedIn) => {
-  if (loggedIn) {
-    // 静默预热赞助状态，已赞助用户点击入口时可即时展开抽屉。
+// 当前抽屉只属于打开它的会话。等待核验期间关闭抽屉或切号时，迟到的结果不得重新放行。
+async function recheckEditor(): Promise<boolean> {
+  if (!editing.value || editorSession !== sessionKey.value) return false
+  const revision = editorRevision
+  const result = await checkSponsorAccess({force: true})
+  if (revision !== editorRevision || !editing.value || editorSession !== sessionKey.value) return false
+  if (result.status === 'allowed') return true
+  if (result.status !== 'error' || !hasFreshAccess()) handleCloseDrawer()
+  if (result.status === 'error' && result.reason !== 'stale') message.warning(result.message)
+  return false
+}
+
+// 拖动中的滑块依赖当前有效快照；显式应用、重置及外观保存获取一次最新核验。
+function patchEditorConfig(patch: Parameters<typeof patchConfig>[0], immediate?: boolean): void {
+  if (immediate) {
+    void saveEditorChange(() => patchConfig(patch, true))
+  } else if (editing.value && editorSession === sessionKey.value && hasFreshAccess()) {
+    patchConfig(patch)
+  }
+}
+
+async function saveEditorChange(action: () => void | Promise<void>): Promise<void> {
+  const revision = editorRevision
+  if (await recheckEditor() && revision === editorRevision && editing.value && editorSession === sessionKey.value) {
+    await action()
+  }
+}
+
+function refreshEditorOnForeground(): void {
+  if (!document.hidden && editing.value) void recheckEditor()
+}
+
+watch(sessionKey, (key) => {
+  if (editing.value) handleCloseDrawer()
+  if (key) {
+    // 静默预热当前会话的权益快照。
     void checkSponsorAccess()
-    return
   }
-  if (editing.value) {
-    handleCloseDrawer()
-  }
-}, {immediate: true})
+}, {immediate: true, flush: 'sync'})
 
 watch([sponsorVerification, isActiveSponsor], ([snapshot, active]) => {
   if (editing.value && snapshot && !active) {
     handleCloseDrawer()
   }
+})
+
+watch([editing, accessExpiresAt], ([open, expiresAt]) => {
+  clearTimeout(sponsorTimer)
+  if (open && expiresAt) sponsorTimer = setTimeout(refreshEditorOnForeground, Math.max(0, expiresAt - Date.now()))
 })
 
 watch(editing, async open => {
@@ -98,7 +141,16 @@ watch(editing, async open => {
   }
 })
 
+onMounted(() => {
+  window.addEventListener('focus', refreshEditorOnForeground)
+  document.addEventListener('visibilitychange', refreshEditorOnForeground)
+})
+
 onBeforeUnmount(() => {
+  editorRevision += 1
+  clearTimeout(sponsorTimer)
+  window.removeEventListener('focus', refreshEditorOnForeground)
+  document.removeEventListener('visibilitychange', refreshEditorOnForeground)
   flushConfigSave()
 })
 </script>
@@ -150,7 +202,7 @@ onBeforeUnmount(() => {
             size="small"
             aria-label="自定义球壳"
             :loading="openingEditor"
-            :disabled="restoring || openingEditor"
+            :disabled="restoring || saving || openingEditor"
             @click="handleOpenEditor"
           >
             <template #icon><Settings2 :size="18" aria-hidden="true" /></template>
@@ -177,17 +229,17 @@ onBeforeUnmount(() => {
       :has-saved="hasSaved"
       :show-hidden="showHidden"
       :error="error"
-      @patch-config="patchConfig"
-      @reset-config="resetConfig"
+      @patch-config="patchEditorConfig"
+      @reset-config="saveEditorChange(resetConfig)"
       @replay-build="scene?.replayBuild()"
       @reset-view="scene?.resetView()"
-      @part="setPart"
+      @part="(part, visible) => saveEditorChange(() => setPart(part, visible))"
       @inspect="inspect"
       @discard="discardPreview"
       @hidden="toggleHidden"
       @close="handleCloseDrawer"
-      @apply="commit()"
-      @reset="commit(true)"
+      @apply="saveEditorChange(commit)"
+      @reset="saveEditorChange(() => commit(true))"
     />
   </section>
 </template>

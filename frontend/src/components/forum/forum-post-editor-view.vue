@@ -24,7 +24,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
@@ -185,8 +185,58 @@ function toggleWidthMode(): void {
   }
 }
 
+// =============== Markdown 表格检测（防止 TipTap 可视化损毁表格） ===============
+// 说明：TipTap 当前未启用表格扩展，将 GFM 表格载入可视化编辑器会破坏表格结构；
+//       因此识别标准 GFM 表格（含引用块内嵌表格、排除围栏代码块内示例），在载入时自动切源码模式并在手动切回可视化时拦阻提示。
+function splitMarkdownTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/\\\|/g, '\u0000')
+  const unwrapped = trimmed.replace(/^\|/, '').replace(/\|$/, '')
+  return unwrapped.split('|').map((cell) => cell.trim())
+}
+
+function hasMarkdownTable(markdown: string): boolean {
+  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n')
+  let fenceChar = ''
+  let fenceLen = 0
+  let prevLine = ''
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^(?:\s*>\s?)+/, '')
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]
+      if (!fenceChar) {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+        prevLine = ''
+        continue
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fenceChar = ''
+        fenceLen = 0
+        prevLine = ''
+        continue
+      }
+    }
+    if (fenceChar) continue
+
+    if (prevLine && /^\s*[\s|:-]*\|[\s|:-]*$/.test(line) && prevLine.includes('|')) {
+      const delimCells = splitMarkdownTableCells(line)
+      const headerCells = splitMarkdownTableCells(prevLine)
+      const validDelim = delimCells.length > 0 && delimCells.every((cell) => /^:?-+:?$/.test(cell))
+      const validHeader = headerCells.length === delimCells.length && headerCells.some((cell) => cell.length > 0)
+      if (validDelim && validHeader) {
+        return true
+      }
+    }
+    prevLine = line.trim() ? line : ''
+  }
+  return false
+}
+
 // =============== 编辑状态、作者资料与文案映射 ===============
-const editorMode = ref<DocEditorMode>('wysiwyg')
+const initialHasTable = props.draft.bodyFormat !== 'plain' && hasMarkdownTable(props.draft.body || '')
+const editorMode = ref<DocEditorMode>(initialHasTable ? 'source' : 'wysiwyg')
 const showSourcePreview = ref(true)
 const reviewNoticeDismissed = ref(false)
 const blueprintModalOpen = ref(false)
@@ -197,8 +247,15 @@ const linkUrlInput = ref('')
 const clearConfirmOpen = ref(false)
 const activeHeadingId = ref('')
 const outlineHeadings = ref<DocOutlineHeading[]>([])
+const failedPreviewUrls = ref<Record<string, boolean>>({})
+const isActive = ref(true)
 let syncingFromEditor = false
 let headingHighlightTimer: ReturnType<typeof setTimeout> | null = null
+
+function markPreviewImageFailed(url?: string): void {
+  if (!url || failedPreviewUrls.value[url]) return
+  failedPreviewUrls.value = {...failedPreviewUrls.value, [url]: true}
+}
 
 const isEditing = computed(() => props.draft.editingPostId > 0)
 const isRejectedEdit = computed(() => isEditing.value && props.draft.editingStatus === 'rejected')
@@ -526,7 +583,7 @@ function syncActiveHeadingFromSelection(): void {
 }
 
 const editor = useEditor({
-  content: markdownToTiptapHtml(props.draft.body || ''),
+  content: initialHasTable ? '' : markdownToTiptapHtml(props.draft.body || ''),
   editable: !props.draft.submitting,
   editorProps: {
     transformPastedHTML(html: string): string {
@@ -579,13 +636,20 @@ watch(() => props.draft.submitting, (disabled) => {
 
 watch(() => props.draft.editingPostId, () => {
   reviewNoticeDismissed.value = false
+  failedPreviewUrls.value = {}
 })
 
-// 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回 TipTap 与标题高度。
+// 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回 TipTap 与标题高度；
+// 若正文含 GFM Markdown 表格，则自动切至源码模式，防止 TipTap 解析损毁表格结构。
 watch(
   () => [props.draft.body, props.draft.loadingEditDetail, props.draft.bodyFormat] as const,
   ([nextBody, loading, format]) => {
     if (loading || format !== 'markdown') {
+      refreshOutline()
+      return
+    }
+    if (!syncingFromEditor && editorMode.value === 'wysiwyg' && hasMarkdownTable(nextBody || '')) {
+      editorMode.value = 'source'
       refreshOutline()
       return
     }
@@ -626,6 +690,10 @@ function handleTitleEnter(): void {
 // =============== 模式切换（可视化 <-> Markdown 源码） ===============
 function switchEditorMode(target: DocEditorMode): void {
   if (editorMode.value === target || isPlainMode.value) return
+  if (target === 'wysiwyg' && hasMarkdownTable(props.draft.body || '')) {
+    message.warning('当前正文包含 Markdown 表格，请在 Markdown 源码模式编辑以防格式丢失')
+    return
+  }
   editorMode.value = target
   if (target === 'wysiwyg') {
     editor.value?.commands.setContent(markdownToTiptapHtml(props.draft.body || ''), false)
@@ -1116,8 +1184,18 @@ function resourceKindLabel(type: ForumResource['type']): string {
 }
 
 // =============== 键盘快捷键（Ctrl+S 存草稿）与生命周期 ===============
+// 仅在组件处于活跃状态、根节点真实挂载可见且未处于退场 inert 冻结态时才接管 Ctrl+S，防止 KeepAlive 切页后误拦截。
+function isEditorShortcutActive(): boolean {
+  if (!isActive.value) return false
+  const root = studioRootRef.value
+  if (!root || !root.isConnected || root.offsetParent === null) return false
+  if (root.closest('[inert]')) return false
+  return true
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (!isEditorShortcutActive()) return
     event.preventDefault()
     if (!isEditing.value && !props.draft.submitting && !props.draft.croppingCover) {
       emit('save-draft')
@@ -1126,6 +1204,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(() => {
+  isActive.value = true
   void nextTick(autoResizeTitle)
   window.addEventListener('keydown', handleKeydown)
   const root = studioRootRef.value
@@ -1144,7 +1223,16 @@ onMounted(() => {
   }
 })
 
+onActivated(() => {
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
 onBeforeUnmount(() => {
+  isActive.value = false
   window.removeEventListener('keydown', handleKeydown)
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -1652,7 +1740,18 @@ onBeforeUnmount(() => {
                         :data-preview-slot="seg.slot"
                       >
                         <template v-if="seg.bound && /^image[1-8]$/.test(seg.slot) && draft.bindings.images[seg.slot]?.previewUrl">
-                          <img :src="draft.bindings.images[seg.slot].previewUrl" :alt="slotDisplayName(seg.slot)" class="preview-img" />
+                          <img
+                            v-if="!failedPreviewUrls[draft.bindings.images[seg.slot].previewUrl!]"
+                            :key="draft.bindings.images[seg.slot].previewUrl"
+                            :src="draft.bindings.images[seg.slot].previewUrl"
+                            :alt="slotDisplayName(seg.slot)"
+                            class="preview-img"
+                            @error="markPreviewImageFailed(draft.bindings.images[seg.slot].previewUrl)"
+                          />
+                          <span v-else class="preview-img-fallback">
+                            <AlertTriangle :size="14" />
+                            <span>图片预览加载失败</span>
+                          </span>
                           <span class="preview-caption type-mono">{{ slotDisplayName(seg.slot) }}</span>
                         </template>
                         <template v-else-if="seg.bound && seg.slot === 'video' && draft.bindings.video?.previewUrl">
@@ -1660,7 +1759,18 @@ onBeforeUnmount(() => {
                           <span class="preview-caption type-mono">{{ slotDisplayName('video') }}</span>
                         </template>
                         <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'image'">
-                          <img :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)" :alt="slotDisplayName(seg.slot)" class="preview-img" />
+                          <img
+                            v-if="!failedPreviewUrls[buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)]"
+                            :key="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
+                            :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
+                            :alt="slotDisplayName(seg.slot)"
+                            class="preview-img"
+                            @error="markPreviewImageFailed(buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id))"
+                          />
+                          <span v-else class="preview-img-fallback">
+                            <AlertTriangle :size="14" />
+                            <span>图片预览加载失败</span>
+                          </span>
                           <span class="preview-caption type-mono">{{ slotDisplayName(seg.slot) }}</span>
                         </template>
                         <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'video'">
@@ -2788,6 +2898,18 @@ onBeforeUnmount(() => {
   max-height: 280px;
   object-fit: contain;
   border-radius: 4px;
+}
+
+.preview-img-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px dashed var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-muted);
+  font-size: 12px;
 }
 
 .preview-video {

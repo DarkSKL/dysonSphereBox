@@ -109,7 +109,17 @@ function createPipeline(gl: WebGLRenderingContext, theme: GalaxyTheme) {
   const right = uniform('right'), down = uniform('down'), clipScale = uniform('clipScale')
   const pixelScale = uniform('pixelScale'), exposure = uniform('exposure'), pixelRatio = uniform('pixelRatio')
   const phaseTime = uniform('time'), shadowClock = uniform('shadowClock'), halfViewport = uniform('halfViewport')
-  gl.uniform1f(uniform('maxSize'), Math.min(256, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]))
+  const pointSizeRange: unknown = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)
+  const maxPointSize =
+    pointSizeRange &&
+    typeof pointSizeRange === 'object' &&
+    'length' in pointSizeRange &&
+    Number((pointSizeRange as ArrayLike<number>).length) >= 2 &&
+    Number.isFinite((pointSizeRange as ArrayLike<number>)[1]) &&
+    (pointSizeRange as ArrayLike<number>)[1] > 0
+      ? (pointSizeRange as ArrayLike<number>)[1]
+      : 64
+  gl.uniform1f(uniform('maxSize'), Math.min(256, maxPointSize))
   let uploaded: Float32Array | undefined
   return {
     setTheme(next: GalaxyTheme) {

@@ -227,7 +227,7 @@ func (forwarder *HostForwarder) admit(stream network.Stream, header Header, udp 
 	remote := stream.Conn().RemotePeer()
 	forwarder.mu.Lock()
 	defer forwarder.mu.Unlock()
-	if forwarder.closing || forwarder.blocked[remote] || !forwarder.host.Gater.Allowed(remote) ||
+	if forwarder.stopped || forwarder.closing || forwarder.blocked[remote] || !forwarder.host.Gater.Allowed(remote) ||
 		((stream.Conn().Stat().Limited || p2p.IsCircuit(stream.Conn().RemoteMultiaddr())) && !forwarder.host.RelayFallback()) {
 		return mpConstant.StatusUnauthorized, mpAPI.PortDecl{}
 	}
@@ -363,8 +363,17 @@ func (forwarder *HostForwarder) handleUDP(stream network.Stream) {
 		forwarder.traceAccept(remote, status, mpConstant.ProtoUDP, header, started)
 		return
 	}
-	key := udpKey{peer: stream.Conn().RemotePeer(), sid: header.SID}
+	key := udpKey{peer: remote, sid: header.SID}
 	forwarder.mu.Lock()
+	_, admitted := forwarder.streams[remote][stream]
+	if forwarder.stopped || forwarder.closing || forwarder.blocked[remote] || !admitted {
+		forwarder.mu.Unlock()
+		forwarder.release(stream, false)
+		_, _ = stream.Write([]byte{mpConstant.StatusUnauthorized})
+		_ = stream.Close()
+		forwarder.traceAccept(remote, mpConstant.StatusUnauthorized, mpConstant.ProtoUDP, header, started)
+		return
+	}
 	session := forwarder.sessions[key]
 	if session == nil {
 		if forwarder.udpCount[key.peer] >= mpConstant.MaxUDPSessionsPerPeer {
@@ -397,8 +406,9 @@ func (forwarder *HostForwarder) handleUDP(stream network.Stream) {
 	}
 	forwarder.traceAccept(remote, mpConstant.StatusOK, mpConstant.ProtoUDP, header, started)
 	_ = stream.SetDeadline(time.Time{})
-	session.attach(stream)
-	session.readStream(stream)
+	if session.attach(stream) {
+		session.readStream(stream)
+	}
 	forwarder.release(stream, false)
 }
 
@@ -492,8 +502,14 @@ func (session *hostUDPSession) dial() error {
 }
 
 // attach 把新 stream 挂到会话（接回）。
-func (session *hostUDPSession) attach(stream network.Stream) {
+// 职责：替换当前 stream 并更新活跃时间；使用：handleUDP；边界：会话已关闭时直接 Reset stream 并返回 false。
+func (session *hostUDPSession) attach(stream network.Stream) bool {
 	session.mu.Lock()
+	if session.closed {
+		session.mu.Unlock()
+		_ = stream.Reset()
+		return false
+	}
 	old := session.stream
 	session.stream = stream
 	session.lastActive = time.Now()
@@ -501,6 +517,7 @@ func (session *hostUDPSession) attach(stream network.Stream) {
 	if old != nil && old != stream {
 		_ = old.Reset()
 	}
+	return true
 }
 
 // idleFor 返回空闲时长。

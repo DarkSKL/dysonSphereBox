@@ -116,9 +116,15 @@ const galaxyState = computed(() => galaxyStatus({
 // 说明：星星详情与发布一颗星统一采用居中弹窗卡片；我的星星与作者提醒继续使用右侧工作面板。
 const isDetailOpen = computed(() => panel.value === 'detail')
 const isPublishOpen = computed(() => panel.value === 'publish' && openedEditor.value?.mode === 'publish')
+const isModalOpen = computed(() => isDetailOpen.value || isPublishOpen.value)
 const isSidePanelOpen = computed(() => panel.value === 'mine' || panel.value === 'notices')
 const selectedMapPoint = computed(() => target.value ? points.value.find(star => star.starId === target.value) ?? null : null)
 const frozenDetail = shallowRef<StarDetailData | null>(null)
+
+// 切换目标星时立即清空冻结详情，避免新星加载中或失败后关闭卡片退场闪现上一颗星的旧内容。
+watch(target, (next, prev) => {
+  if (next !== prev && next) frozenDetail.value = null
+}, {flush: 'sync'})
 
 // 卡片退场期间冻结最后一份可用详情，防止详情置空导致淡出帧闪烁。
 watch([isDetailOpen, selectedStar, unavailable], ([opened, current, isUnavailable]) => {
@@ -266,13 +272,13 @@ function openFromList(starId: string): void {
       <GalaxyMap ref="mapView" :sources="points" :stars="visibleStars" :camera="camera" :arrivals="arrivals" :hovered="hovered"
         :menu-open="!!actionMenu" @menu="openActions" @dismiss-menu="dismissActions"
         :tooltip-id="showQuote ? 'feedback-star-quote' : undefined" @approach="preview.approach"
-        :active="foreground" :selected="!unavailable ? target : ''" @change="updateCamera"
+        :active="foreground" :focused="isModalOpen" :inert="isModalOpen" :selected="!unavailable ? target : ''" @change="updateCamera"
         @zoom="zoom" @home="resetCamera" @hover="hover" @open="openDetail" @browse="toggleBrowse" @crowd="showCrowd" />
-      <MapStatus ref="mapStatus" :kind="statusKind" :message="mapError" :retrying="retrying" @retry="retryMap" @publish="publishFromEmpty"
+      <MapStatus ref="mapStatus" :inert="isModalOpen" :kind="statusKind" :message="mapError" :retrying="retrying" @retry="retryMap" @publish="publishFromEmpty"
         @locate="locateSelected" @home="resetCamera" />
       <StarQuote v-if="showQuote && quote && anchor" :quote="quote" :anchor="anchor"
         @hold="preview.hold" @leave="preview.leave" @contextmenu.prevent="openActions({x: $event.clientX, y: $event.clientY})" />
-      <VisibleStars class="scene-stars" :opened="browse || crowdIds.length > 0" :stars="crowdIds.length ? crowd : visibleStars"
+      <VisibleStars class="scene-stars" :inert="isModalOpen" :opened="browse || crowdIds.length > 0" :stars="crowdIds.length ? crowd : visibleStars"
         :heading="crowdIds.length ? '附近的星' : '当前视野'" :quote="quote"
         @close="crowdIds.length ? closeCrowd() : toggleBrowse()" @open="openFromList" @preview="hover" />
 
@@ -303,6 +309,7 @@ function openFromList(starId: string): void {
         :active-mode="cardComposerMode"
         :map-hint="detailMapHint"
         @close="closePanel"
+        @cancel-mode="editor.close()"
         @retry="detail.refresh()"
         @locate="locateSelected"
         :minimap-stars="points"

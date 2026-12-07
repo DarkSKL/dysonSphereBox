@@ -13,14 +13,14 @@ export const tutorialRegistry: Record<TutorialPageKey, TutorialDefinition> = {
       {
         selector: TOUR_SELECTORS.mainBrand,
         title: '工作区切换',
-        description: '左侧图标栏提供戴森球计划和社区入口：游戏工作区管理开服、模组与资源，社区提供联机功能。',
+        description: '左侧图标栏提供戴森球计划与社区入口：游戏工作区涵盖模组、资源、量化蓝图、图鉴与开服；社区提供社区首页、论坛、联机、反馈星系与个人主页等功能。',
         side: 'right',
         align: 'center',
       },
       {
         selector: TOUR_SELECTORS.mainNav,
         title: '导航层级',
-        description: '左侧列表按钮可打开日志、关于和全局设置；进入游戏或社区后，旁边的选项栏显示对应工作区的功能。',
+        description: '左侧列表按钮可打开星纪、致谢、日志与全局设置；进入游戏或社区后，旁边的选项栏显示对应工作区的功能。',
         side: 'right',
         align: 'start',
       },

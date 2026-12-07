@@ -49,6 +49,7 @@ export interface BlueprintPreviewFeedState {
 export interface BlueprintPreviewFeed {
   state: BlueprintPreviewFeedState
   refreshStats(): void
+  finishTask(): void
 }
 
 /** 重写操作的 objectId 并同步内部引用 */
@@ -106,6 +107,7 @@ export const useBlueprintPreviewFeed = (
   let timer: number | undefined
   let replayTarget: BlueprintPreviewTarget | null = null
   let cancelPlaybackWait: (() => void) | undefined
+  let ownsAlgorithmTab = false
 
   const refreshStats = (): void => {
     state.stats = (target()?.getPreviewStats?.() ?? null) as BlueprintPreviewStats | null
@@ -121,6 +123,8 @@ export const useBlueprintPreviewFeed = (
     replayTarget?.finishPreviewReplay()
     replayTarget = null
     clearBuffer()
+    if (ownsAlgorithmTab) tabs.showPreviewTab()
+    ownsAlgorithmTab = false
     state.phase = 'idle'
   }
 
@@ -173,7 +177,7 @@ export const useBlueprintPreviewFeed = (
 
   // 正式结果入队可能晚于完成事件，先等真实的收敛通知；暂停播放时按超时放行。
   const waitForAlgorithm = (candidateId: string): void => {
-    if (!tabs.autoAlgorithmActive.value) {
+    if (!ownsAlgorithmTab || !tabs.autoAlgorithmActive.value) {
       replayWinner(candidateId)
       return
     }
@@ -182,6 +186,7 @@ export const useBlueprintPreviewFeed = (
     const finish = (): void => {
       cancelPlaybackWait?.()
       if (visible()) tabs.showPreviewTab()
+      ownsAlgorithmTab = false
       replayWinner(candidateId)
     }
     const unwatch = watch([latest, tabs.autoAlgorithmActive], ([progress, autoActive]) => {
@@ -239,7 +244,10 @@ export const useBlueprintPreviewFeed = (
       if (!replayTarget) {
         replayTarget = target()
         replayTarget?.beginPreviewReplay()
-        tabs.showAlgorithmTab()
+        if (tabs.tab.value === 'preview') {
+          tabs.showAlgorithmTab()
+          ownsAlgorithmTab = tabs.autoAlgorithmActive.value
+        }
       }
       let events = cachePool.get(id)
       if (!events) {
@@ -259,7 +267,7 @@ export const useBlueprintPreviewFeed = (
     state.applied = state.discarded = 0
     state.stats = null
   }, {flush: 'sync'})
-  watch(visible, shown => { if (!shown) stopReplay() })
+  watch([visible, () => w.generationFailed], ([shown, failed]) => { if (!shown || failed) stopReplay() })
   onBeforeUnmount(() => { stop(); stopReplay() })
-  return {state, refreshStats}
+  return {state, refreshStats, finishTask: stopReplay}
 }

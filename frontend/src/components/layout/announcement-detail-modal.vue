@@ -51,27 +51,106 @@ watch(() => announcements.directDetail.value?.revision, async () => {
 })
 
 let expiryTimer: ReturnType<typeof setInterval> | undefined
-watch(announcements.directDetailOpen, (opened) => {
+let verifyTimer: ReturnType<typeof setTimeout> | undefined
+let attrObserver: MutationObserver | undefined
+let childObserver: MutationObserver | undefined
+
+const isModalActive = (): boolean => props.open && announcements.directDetailOpen.value
+
+const clearVerifyTimer = (): void => {
+  if (verifyTimer !== undefined) {
+    clearTimeout(verifyTimer)
+    verifyTimer = undefined
+  }
+}
+
+const scheduleVerify = (): void => {
+  clearVerifyTimer()
+  verifyTimer = setTimeout(() => {
+    verifyTimer = undefined
+    if (isModalActive()) void verify()
+  }, 50)
+}
+
+const isOcclusionNode = (node: Node): boolean => {
+  if (!(node instanceof Element)) return false
+  return node.matches('.driver-overlay, .driver-active-element')
+    || Boolean(node.querySelector('.driver-overlay, .driver-active-element'))
+}
+
+// 仅响应教程遮罩或外部祖先容器的可见性变更，忽略本弹窗内部按钮/正文属性变化以避免高频 IPC 死循环。
+const handleMutations = (mutations: MutationRecord[]): void => {
+  if (!isModalActive()) return
+  const modalCard = body.value?.closest('.n-modal') ?? null
+  for (const mutation of mutations) {
+    if (mutation.type === 'childList') {
+      for (const node of Array.from(mutation.addedNodes)) {
+        if (isOcclusionNode(node)) {
+          scheduleVerify()
+          return
+        }
+      }
+      for (const node of Array.from(mutation.removedNodes)) {
+        if (isOcclusionNode(node)) {
+          scheduleVerify()
+          return
+        }
+      }
+      continue
+    }
+    const target = mutation.target
+    if (!(target instanceof Element)) continue
+    if (modalCard && modalCard.contains(target)) continue
+    if (
+      target === document.body
+      || (body.value && target.contains(body.value))
+      || target.matches('.driver-overlay, .driver-active-element')
+    ) {
+      scheduleVerify()
+      return
+    }
+  }
+}
+
+const disconnectObservers = (): void => {
+  clearVerifyTimer()
+  attrObserver?.disconnect()
+  childObserver?.disconnect()
+}
+
+const connectObservers = (): void => {
+  if (!attrObserver || !childObserver) return
+  attrObserver.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['class', 'style']})
+  childObserver.observe(document.body, {childList: true})
+}
+
+watch([() => props.open, announcements.directDetailOpen], ([hostOpen, detailOpen]) => {
   clearInterval(expiryTimer)
   expiryTimer = undefined
-  if (opened) {
+  if (hostOpen && detailOpen) {
+    connectObservers()
+    expiryTimer = setInterval(() => {
+      void verify()
+    }, 1000)
+  } else {
+    disconnectObservers()
+  }
+})
+
+onMounted(() => {
+  attrObserver = new MutationObserver(handleMutations)
+  childObserver = new MutationObserver(handleMutations)
+  if (isModalActive()) {
+    connectObservers()
     expiryTimer = setInterval(() => {
       void verify()
     }, 1000)
   }
-})
-
-let observer: MutationObserver | undefined
-onMounted(() => {
-  observer = new MutationObserver(() => {
-    if (props.open && announcements.directDetailOpen.value) afterEnter()
-  })
-  observer.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['class', 'style']})
   document.addEventListener('visibilitychange', afterEnter)
 })
 onBeforeUnmount(() => {
   clearInterval(expiryTimer)
-  observer?.disconnect()
+  disconnectObservers()
   document.removeEventListener('visibilitychange', afterEnter)
 })
 </script>

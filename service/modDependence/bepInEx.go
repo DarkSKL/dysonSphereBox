@@ -5,20 +5,32 @@ package modDependence
 // 边界：服务层只编排 helper 和审计日志；具体下载、解压、文件校验由 helper 子包负责。
 
 import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"DysonSphereBox/core"
+	environmentHelper "DysonSphereBox/helper/environment"
 	bepinexAudit "DysonSphereBox/helper/modDependence/audit/bepinex"
 	bepinexContract "DysonSphereBox/helper/modDependence/bepinex/contract"
 	bepinexInstall "DysonSphereBox/helper/modDependence/bepinex/install"
 	"DysonSphereBox/helper/modDependence/bepinex/remote"
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
 	bepinexUninstall "DysonSphereBox/helper/modDependence/bepinex/uninstall"
+	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/gamepath"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
+	v2ProgressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
+	environmentModel "DysonSphereBox/model/environment"
+	installedModel "DysonSphereBox/model/modDependence/installed"
+	"gorm.io/gorm"
 )
 
 // BepInExService 提供前端可调用的 BepInEx 安装、卸载、检测和更新能力。
-// 职责：编排 BepInEx 前置框架相关 Wails 服务方法并记录操作日志。
+// 职责：编排 BepInEx 前置框架相关 Wails 服务方法、卸载后的数据库记录清理并记录操作日志。
 // 使用：设置页、Mod 页或开服准备流程需要检测/安装/卸载 BepInEx 时调用。
-// 边界：服务层负责记录操作日志，具体文件下载、解压和状态检测由 helper 层完成。
+// 边界：服务层负责记录操作日志与事务编排，具体文件下载、解压和状态检测由 helper 层完成。
 type BepInExService struct {
 }
 
@@ -43,9 +55,10 @@ func (service *BepInExService) Install() (*bepinexContract.BepInExInstallResult,
 }
 
 // Uninstall 卸载当前游戏目录中的 BepInEx 前置框架。
-// 职责：触发 BepInEx 卸载并记录卸载结果。
+// 职责：触发 BepInEx 文件卸载，并在实际移除后事务清理 V2 安装表与环境 Mod 同步记录，最后记录审计日志。
 // 使用：设置页用户明确移除前置框架时调用。
-// 边界：卸载流程由 helper 清理文件和安装记录，服务层只负责日志和结果透传。
+// 边界：仅当 result.Removed 为真时清理数据库记录；跳过卸载或文件删除失败时不触碰安装记录与环境同步表。
+// 逻辑流：1. 获取全局操作锁 => 2. 调用卸载 helper 删除 BepInEx 文件 => 3. 若实际移除则在事务内清理 V2 安装记录并重置环境 Mod 同步状态 => 4. 清空内存进度快照并记录审计。
 func (service *BepInExService) Uninstall() (*bepinexContract.BepInExUninstallResult, error) {
 	release, err := operationguard.Acquire()
 	if err != nil {
@@ -57,9 +70,129 @@ func (service *BepInExService) Uninstall() (*bepinexContract.BepInExUninstallRes
 		bepinexAudit.RecordBepInExFailure("uninstall", "BepInEx 卸载失败", err)
 		return nil, err
 	}
+	if result != nil && result.Removed {
+		if err := service.cleanupRecordsAfterUninstall(result.GameDir); err != nil {
+			bepinexAudit.RecordBepInExFailure("uninstall", "BepInEx 卸载后清理安装记录失败", err)
+			return nil, err
+		}
+		v2ProgressSnapshot.Clear()
+	}
 
 	bepinexAudit.RecordBepInExUninstallSuccess(result)
 	return result, nil
+}
+
+// cleanupRecordsAfterUninstall 在 BepInEx 卸载成功后同步清理 V2 安装记录和环境 Mod 同步状态。
+// 职责：在单个事务内清空 V2 安装表，删除指向该游戏 BepInEx 目录的 Mod 同步记录，并将对应环境 Mod 重置为 disabled。
+// 使用：BepInExService.Uninstall 在确认 result.Removed 为真且仍持有 operationguard 锁时调用。
+// 边界：只清理 Mod 同步记录，不触碰蓝图记录与客户端资源库镜像文件；数据库未初始化时返回错误。
+// 逻辑流：1. 清空 mod_installed_* 四张表 => 2. 筛选并删除指向该游戏 BepInEx 目录的 mod 同步文件记录 => 3. 将无剩余同步记录的受影响或遗留已启用 Mod 项重置为 disabled。
+func (service *BepInExService) cleanupRecordsAfterUninstall(gameDir string) error {
+	if core.GLOBAL.DB == nil {
+		return fmt.Errorf("database is not initialized")
+	}
+	bepInExDir := strings.ToLower(filepath.Clean(filepath.Join(strings.TrimSpace(gameDir), "BepInEx")))
+	now := time.Now()
+
+	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledFile{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledPackageComponent{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledComponent{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledPackage{}).Error; err != nil {
+			return err
+		}
+
+		syncedMods := make([]environmentModel.EnvSyncedFile, 0)
+		if err := tx.Where("kind = ?", "mod").Find(&syncedMods).Error; err != nil {
+			return err
+		}
+		matchedFileIDs := make([]uint, 0, len(syncedMods))
+		affectedItemSet := make(map[string]struct{})
+		remainingItemSet := make(map[string]struct{})
+		for _, record := range syncedMods {
+			if service.syncedFileBelongsToBepInExDir(bepInExDir, record) {
+				matchedFileIDs = append(matchedFileIDs, record.ID)
+				if record.ItemID != "" {
+					affectedItemSet[record.ItemID] = struct{}{}
+				}
+			} else if record.ItemID != "" {
+				remainingItemSet[record.ItemID] = struct{}{}
+			}
+		}
+
+		if len(matchedFileIDs) > 0 {
+			if err := tx.Where("id IN ?", matchedFileIDs).Delete(&environmentModel.EnvSyncedFile{}).Error; err != nil {
+				return err
+			}
+		}
+
+		resetItemIDs := make([]string, 0, len(affectedItemSet))
+		for itemID := range affectedItemSet {
+			if _, stillSynced := remainingItemSet[itemID]; !stillSynced {
+				resetItemIDs = append(resetItemIDs, itemID)
+			}
+		}
+		if len(resetItemIDs) > 0 {
+			if err := tx.Model(&environmentModel.EnvItem{}).
+				Where("id IN ? AND kind = ?", resetItemIDs, "mod").
+				Updates(map[string]interface{}{
+					"state":      environmentHelper.EnvironmentStateDisabled,
+					"updated_at": now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+
+		// 若存在已标记为 enabled 但无其它有效同步记录的 Mod 项，一并复位为 disabled 避免残留假启用态。
+		enabledMods := make([]environmentModel.EnvItem, 0)
+		if err := tx.Where("kind = ? AND state = ?", "mod", environmentHelper.EnvironmentStateEnabled).Find(&enabledMods).Error; err != nil {
+			return err
+		}
+		orphanEnabledIDs := make([]string, 0, len(enabledMods))
+		for _, item := range enabledMods {
+			if _, stillSynced := remainingItemSet[item.ID]; !stillSynced {
+				orphanEnabledIDs = append(orphanEnabledIDs, item.ID)
+			}
+		}
+		if len(orphanEnabledIDs) > 0 {
+			if err := tx.Model(&environmentModel.EnvItem{}).
+				Where("id IN ? AND kind = ?", orphanEnabledIDs, "mod").
+				Updates(map[string]interface{}{
+					"state":      environmentHelper.EnvironmentStateDisabled,
+					"updated_at": now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// syncedFileBelongsToBepInExDir 判断一条环境 Mod 同步记录是否指向被卸载的 BepInEx 目录。
+// 职责：按 Windows 大小写不敏感路径规则检查 TargetRootPath 与 TargetPath 是否位于目标 BepInEx 目录内。
+// 使用：cleanupRecordsAfterUninstall 筛选待清理的 environment_synced_files 记录时调用。
+// 边界：bepInExDir 必须是已清洗并转小写的绝对路径；仅做路径归属判断，不访问文件系统。
+func (service *BepInExService) syncedFileBelongsToBepInExDir(lowerBepInExDir string, record environmentModel.EnvSyncedFile) bool {
+	if lowerBepInExDir == "" {
+		return false
+	}
+	if root := strings.TrimSpace(record.TargetRootPath); root != "" {
+		if fileops.IsSubPath(lowerBepInExDir, strings.ToLower(filepath.Clean(root))) {
+			return true
+		}
+	}
+	if target := strings.TrimSpace(record.TargetPath); target != "" {
+		if fileops.IsSubPath(lowerBepInExDir, strings.ToLower(filepath.Clean(target))) {
+			return true
+		}
+	}
+	return false
 }
 
 // Update 更新或补装 BepInEx 前置框架。

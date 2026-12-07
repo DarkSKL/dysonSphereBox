@@ -35,6 +35,8 @@ import (
 type options struct {
 	socketURL      func() (string, error)
 	token          func() string
+	// dialTarget 职责：原子捕获同一会话快照下的控制链路地址与 token；使用：runSession 拨号前优先调用；边界：为空时回退 socketURL 与 token 以兼容测试替身。
+	dialTarget     func() (string, string, error)
 	listenAddrs    []string
 	emit           func(State)
 	firewall       func() bool
@@ -264,11 +266,22 @@ func (c *controller) startHost() (*p2p.Host, int, error) {
 	return nil, 0, fmt.Errorf("libp2p 监听失败：%w", lastErr)
 }
 
+// resolveDialTarget 职责：获取本次控制链路拨号使用的地址与凭据；使用：runSession 每次拨号前调用；边界：优先使用原子快照函数避免切服竞态。
+func (c *controller) resolveDialTarget() (string, string, error) {
+	if c.opts.dialTarget != nil {
+		return c.opts.dialTarget()
+	}
+	url, err := c.opts.socketURL()
+	if err != nil {
+		return "", "", err
+	}
+	return url, c.opts.token(), nil
+}
+
 // runSession 建立一次控制链路并阻塞到断开。
 // 返回：是否曾经在线、断开/拒绝码、是否不应自动重连。
 func (c *controller) runSession(stop chan struct{}) (bool, int, bool) {
-	url, err := c.opts.socketURL()
-	if err != nil {
+	if _, _, err := c.resolveDialTarget(); err != nil {
 		c.setConnectionMessage(stop, "联机服务器地址无效："+err.Error())
 		return false, mpConstant.CodeNotConnected, true
 	}
@@ -278,8 +291,20 @@ func (c *controller) runSession(stop chan struct{}) (bool, int, bool) {
 			c.setConnectionMessage(stop, "启动本机联机监听失败："+err.Error())
 			return false, mpConstant.CodeNotConnected, false
 		}
+		select {
+		case <-stop:
+			_ = h.Close()
+			return false, 0, true
+		default:
+		}
+		url, token, err := c.resolveDialTarget()
+		if err != nil {
+			_ = h.Close()
+			c.setConnectionMessage(stop, "联机服务器地址无效："+err.Error())
+			return false, mpConstant.CodeNotConnected, true
+		}
 		sess := &session{host: h, port: port, stop: make(chan struct{}), initialized: make(chan struct{}), firstReport: make(chan struct{}), autoNATReachability: "unknown"}
-		conn, err := socket.Dial(context.Background(), socket.Config{URL: url, Token: c.opts.token()},
+		conn, err := socket.Dial(context.Background(), socket.Config{URL: url, Token: token},
 			func(frame *mpAPI.ActiveFrame) (int, string) { return c.handleEvent(sess, frame) })
 		if err != nil {
 			_ = h.Close()

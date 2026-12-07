@@ -63,16 +63,23 @@ type blueprintLibraryMigrationResult struct {
 	Changed bool
 }
 
+// blueprintPathRollbackRecord 描述蓝图迁移过程中执行过的单次游戏侧原地重命名。
+// 职责：记录重命名前后绝对路径，便于后续步骤失败时按逆序恢复原路径大小写。
+// 使用：confirmBlueprintMigrationWithoutOperation 在 Windows 仅大小写重命名分支维护回滚栈。
+// 边界：只记录游戏侧蓝图根目录内实际完成的重命名步骤，不持久化。
+type blueprintPathRollbackRecord struct {
+	// OldPath 职责：保存重命名前的路径；使用：失败回滚目标；边界：与 NewPath 仅大小写不同。
+	OldPath string
+	// NewPath 职责：保存重命名后的路径；使用：失败回滚源路径；边界：必须位于当前 BlueprintRoot 内。
+	NewPath string
+}
+
 // GetOverview 返回环境管理概览。
 // 职责：聚合 AppData、ModRoot、BlueprintRoot、SaveRoot 和只读计数。
-// 使用：环境页初始化和刷新顶部状态时调用。
-// 边界：目录不存在时返回空计数和明确状态，不自动创建目录。
+// 使用：环境页初始化、刷新顶部状态以及论坛选择器读取本地目录状态时调用。
+// 边界：只读查询，不触发中断操作恢复以免并发破坏在途环境写操作；中断恢复收敛于应用启动与显式 RecoverInterruptedOperations；目录不存在时返回空计数和明确状态，不自动创建目录。
 // 逻辑流：1. 解析各类根目录 => 2. 扫描客户端资源库和真实存档 => 3. 统计首次同步预览 => 4. 返回前端概览 DTO。
 func (service *EnvironmentManagerService) GetOverview() (EnvironmentOverview, error) {
-	if _, err := service.RecoverInterruptedOperations(); err != nil {
-		return EnvironmentOverview{}, err
-	}
-
 	return service.getOverviewWithoutRecovery()
 }
 
@@ -397,6 +404,7 @@ func (service *EnvironmentManagerService) RunInitialSync(request EnvironmentInit
 	if err != nil {
 		return EnvironmentInitialSyncResult{}, err
 	}
+	defer activeEnvironmentOperations.releaseOperation(operationID)
 
 	result := EnvironmentInitialSyncResult{Kind: kind, Failures: []string{}}
 	resolver := environmentHelper.Resolver{}
@@ -1106,13 +1114,13 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 		newName += selected.Extension
 	}
 	newPath := filepath.Join(filepath.Dir(oldPath), newName)
-	if sameCleanPath(oldPath, newPath) {
+	if filepath.Clean(oldPath) == filepath.Clean(newPath) {
 		return selected.ParentID, nil
 	}
-	if pathExists(newPath) {
+	if !service.sameBlueprintTargetPath(oldPath, newPath) && pathExists(newPath) {
 		return "", fmt.Errorf("目标名称已存在")
 	}
-	if err := os.Rename(oldPath, newPath); err != nil {
+	if err := service.renamePathSafely(oldPath, newPath); err != nil {
 		return "", fmt.Errorf("重命名蓝图资源失败: %w", err)
 	}
 	return selected.ParentID, nil
@@ -1468,9 +1476,9 @@ func (service *EnvironmentManagerService) deleteSaveWithoutOperation(saveId stri
 }
 
 // updateClientMirrorFromGameWithoutOperation 执行用游戏侧更新客户端镜像的真实文件操作。
-// 职责：把同步记录里的游戏侧目标文件重新复制回客户端镜像目录，并用新 hash 覆盖数据库证据。
+// 职责：校验当前根目录已确认且全部同步记录归属当前根目录后，把游戏侧目标文件重新复制回客户端镜像目录并刷新数据库证据。
 // 使用：UpdateClientMirrorFromGame 的 operation wrapper 调用。
-// 边界：不创建 operation 记录；只支持有同步记录的 Mod 和蓝图文件。
+// 边界：不创建 operation 记录；当前根目录未确认、路径变更或记录缺失时拒绝执行，绝不读取旧目录回写镜像。
 func (service *EnvironmentManagerService) updateClientMirrorFromGameWithoutOperation(itemId string, kind string) (EnvironmentOperationResult, error) {
 	records, err := service.loadSyncedFilesByItem(itemId, kind)
 	if err != nil {
@@ -1478,6 +1486,9 @@ func (service *EnvironmentManagerService) updateClientMirrorFromGameWithoutOpera
 	}
 	if len(records) == 0 {
 		return EnvironmentOperationResult{}, fmt.Errorf("未找到同步记录")
+	}
+	if err := service.validateConflictResolutionTargetRoot(kind, records); err != nil {
+		return EnvironmentOperationResult{}, err
 	}
 	for _, record := range records {
 		if !utils.FileExists(record.TargetPath) {
@@ -1500,9 +1511,9 @@ func (service *EnvironmentManagerService) updateClientMirrorFromGameWithoutOpera
 }
 
 // restoreGameFromClientMirrorWithoutOperation 执行用客户端镜像恢复游戏侧的真实文件操作。
-// 职责：把客户端镜像覆盖回游戏侧目标文件，并刷新同步记录证据。
+// 职责：校验当前根目录已确认且全部同步记录归属当前根目录后，把客户端镜像覆盖回游戏侧目标文件并刷新同步记录证据。
 // 使用：RestoreGameFromClientMirror 的 operation wrapper 调用。
-// 边界：不创建 operation 记录；恢复失败时保留原文件状态并返回错误。
+// 边界：不创建 operation 记录；根目录未确认、根目录已变更或任一记录路径越界时拒绝写入，避免覆盖旧目录或未确认目录。
 func (service *EnvironmentManagerService) restoreGameFromClientMirrorWithoutOperation(itemId string, kind string) (EnvironmentOperationResult, error) {
 	records, err := service.loadSyncedFilesByItem(itemId, kind)
 	if err != nil {
@@ -1510,6 +1521,9 @@ func (service *EnvironmentManagerService) restoreGameFromClientMirrorWithoutOper
 	}
 	if len(records) == 0 {
 		return EnvironmentOperationResult{}, fmt.Errorf("未找到同步记录")
+	}
+	if err := service.validateConflictResolutionTargetRoot(kind, records); err != nil {
+		return EnvironmentOperationResult{}, err
 	}
 	for _, record := range records {
 		if !utils.FileExists(record.SourcePath) {
@@ -1529,6 +1543,45 @@ func (service *EnvironmentManagerService) restoreGameFromClientMirrorWithoutOper
 		return EnvironmentOperationResult{}, err
 	}
 	return service.loadConflictOperationResult(itemId, kind, "游戏侧已用客户端镜像恢复")
+}
+
+// resolveTargetRootForKind 解析指定同步资源类型的当前目标根目录状态。
+// 职责：按 mod 或 blueprint 返回包含路径与 NeedConfirm 标记的根目录解析结果。
+// 使用：冲突修复等写入流程在操作前校验目录确认状态时调用。
+// 边界：仅支持 mod、blueprint；其它类型返回错误。
+func (service *EnvironmentManagerService) resolveTargetRootForKind(kind string) (environmentHelper.RootResolution, error) {
+	resolver := environmentHelper.Resolver{}
+	switch kind {
+	case "mod":
+		return resolver.ResolveModRoot(), nil
+	case "blueprint":
+		return resolver.ResolveBlueprintRoot(), nil
+	default:
+		return environmentHelper.RootResolution{}, fmt.Errorf("不支持的同步记录类型: %s", kind)
+	}
+}
+
+// validateConflictResolutionTargetRoot 校验冲突修复前的目标根目录确认状态及同步记录归属一致性。
+// 职责：确认当前根目录已生效且不需要用户确认，并逐条核对 TargetRootPath 与 TargetPath 与当前根目录一致。
+// 使用：updateClientMirrorFromGameWithoutOperation 与 restoreGameFromClientMirrorWithoutOperation 在复制任何文件前调用。
+// 边界：只做只读校验，不修改文件或数据库；任一记录根目录已变更或路径不匹配即拒绝执行，防止向旧目录或未确认目录写入。
+func (service *EnvironmentManagerService) validateConflictResolutionTargetRoot(kind string, records []environmentModel.EnvSyncedFile) error {
+	targetRoot, err := service.resolveTargetRootForKind(kind)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(targetRoot.Path) == "" || targetRoot.NeedConfirm {
+		if kind == "blueprint" {
+			return fmt.Errorf("当前蓝图根目录尚未确认或不可用，请先确认目录后再处理冲突")
+		}
+		return fmt.Errorf("当前 Mod 根目录尚未配置或未确认，请先确认目录后再处理冲突")
+	}
+	for _, record := range records {
+		if !sameCleanPath(record.TargetRootPath, targetRoot.Path) || !service.syncedRecordTargetMatchesCurrentRoot(record, targetRoot.Path) {
+			return fmt.Errorf("同步记录对应的目标根目录已变更或路径不匹配，请先确认当前目录或解除同步记录后重新同步: %s", record.TargetPath)
+		}
+	}
+	return nil
 }
 
 // unlinkEnvironmentSyncRecordWithoutOperation 执行解除同步记录的真实数据库清理逻辑。
@@ -2237,7 +2290,7 @@ func (service *EnvironmentManagerService) previewBlueprintMigrationWithoutOperat
 			OldTargetPath:   filepath.Join(blueprintRoot.Path, filepath.FromSlash(oldRelativePath)),
 			NewTargetPath:   filepath.Join(blueprintRoot.Path, filepath.FromSlash(newRelativePath)),
 		}
-		if entry.OldRelativePath != entry.NewRelativePath && pathExists(entry.NewTargetPath) {
+		if !service.sameBlueprintTargetPath(entry.OldTargetPath, entry.NewTargetPath) && pathExists(entry.NewTargetPath) {
 			entry.Conflict = true
 			entry.ConflictReason = "目标路径已存在"
 			preview.Conflicts++
@@ -2250,9 +2303,10 @@ func (service *EnvironmentManagerService) previewBlueprintMigrationWithoutOperat
 }
 
 // confirmBlueprintMigrationWithoutOperation 执行蓝图迁移的文件与数据库提交。
-// 职责：按预览条目复制新游戏侧文件、刷新同步记录、移动客户端镜像，并安全删除旧游戏侧文件。
+// 职责：按预览条目复制或原地大小写重命名游戏侧文件、移动客户端镜像、刷新同步记录并安全删除旧游戏侧文件。
 // 使用：ConfirmBlueprintMigration 的 operation wrapper 调用。
-// 边界：不创建 operation 记录；失败返回错误，旧文件删除失败时标记 conflict。
+// 边界：不创建 operation 记录；任意复制、镜像移动或数据库提交失败会回滚本轮新写入的游戏侧文件与原地重命名，避免遗留孤儿文件；旧文件清理失败时按新 ItemID 标记 conflict。
+// 逻辑流：1. 重新生成并校验迁移预览 => 2. 逐项校验旧文件指纹并复制或原地重命名游戏侧目标（记录回滚清单）=> 3. 迁移客户端镜像并绑定新 ItemID => 4. 提交数据库事务（失败则回滚镜像与游戏侧）=> 5. 安全删除旧游戏侧目标（失败按新 ItemID 标冲突）。
 func (service *EnvironmentManagerService) confirmBlueprintMigrationWithoutOperation(itemId string, operation string, targetParentId string, targetName string) (EnvironmentOperationResult, error) {
 	preview, err := service.previewBlueprintMigrationWithoutOperation(itemId, operation, targetParentId, targetName)
 	if err != nil {
@@ -2274,17 +2328,35 @@ func (service *EnvironmentManagerService) confirmBlueprintMigrationWithoutOperat
 		return EnvironmentOperationResult{}, fmt.Errorf("蓝图目录尚未确认")
 	}
 	commitEntries := make([]blueprintMigrationCommitEntry, 0, len(preview.Entries))
+	copiedPlans := make([]environmentHelper.SyncedFilePlan, 0, len(preview.Entries))
+	renamedTargets := make([]blueprintPathRollbackRecord, 0)
+	renamedSegments := make(map[string]struct{})
+	rollbackGameTargets := func() {
+		for index := len(copiedPlans) - 1; index >= 0; index-- {
+			copied := copiedPlans[index]
+			_ = environmentHelper.RemoveFileIfHashMatches(copied.TargetPath, copied.SHA256)
+			_ = environmentHelper.RemoveEmptyParents(blueprintRoot.Path, filepath.Dir(copied.TargetPath))
+		}
+		for index := len(renamedTargets) - 1; index >= 0; index-- {
+			renamed := renamedTargets[index]
+			_ = service.renamePathSafely(renamed.NewPath, renamed.OldPath)
+		}
+	}
+
 	for _, entry := range preview.Entries {
 		oldRecord, err := service.loadSyncedBlueprintRecord(entry.ItemID, entry.OldTargetPath)
 		if err != nil {
+			rollbackGameTargets()
 			return EnvironmentOperationResult{}, err
 		}
 		if oldRecord.SHA256 == "" {
+			rollbackGameTargets()
 			_ = service.markEnvItemState(entry.ItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
 			return EnvironmentOperationResult{}, fmt.Errorf("缺少旧同步 hash，拒绝迁移: %s", entry.OldTargetPath)
 		}
-		oldHash, _, err := environmentHelper.HashFileWhenVisible(entry.OldTargetPath)
+		oldHash, oldSize, err := environmentHelper.HashFileWhenVisible(entry.OldTargetPath)
 		if err != nil {
+			rollbackGameTargets()
 			if os.IsNotExist(err) {
 				_ = service.markEnvItemState(entry.ItemID, "blueprint", environmentHelper.EnvironmentStateMissing)
 				return EnvironmentOperationResult{}, fmt.Errorf("旧游戏侧蓝图不存在，已标记为不可用，请复核状态后重新启用或解除同步记录: %s", entry.OldTargetPath)
@@ -2293,13 +2365,36 @@ func (service *EnvironmentManagerService) confirmBlueprintMigrationWithoutOperat
 			return EnvironmentOperationResult{}, fmt.Errorf("读取旧游戏侧蓝图失败，拒绝迁移: %w", err)
 		}
 		if oldHash != oldRecord.SHA256 {
+			rollbackGameTargets()
 			_ = service.markEnvItemState(entry.ItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
 			return EnvironmentOperationResult{}, fmt.Errorf("旧游戏侧蓝图已被修改，拒绝迁移: %s", entry.OldTargetPath)
 		}
 		sourcePath := filepath.Join(libraryRoot, filepath.FromSlash(entry.OldRelativePath))
-		plan, err := environmentHelper.CopySingleFileSafely(sourcePath, entry.NewTargetPath, entry.NewRelativePath)
-		if err != nil {
-			return EnvironmentOperationResult{}, err
+		var plan environmentHelper.SyncedFilePlan
+		if service.sameBlueprintTargetPath(entry.OldTargetPath, entry.NewTargetPath) {
+			rollbacks, renameErr := service.renameBlueprintCaseOnlyTarget(blueprintRoot.Path, entry.OldRelativePath, entry.NewRelativePath, renamedSegments)
+			if renameErr != nil {
+				rollbackGameTargets()
+				return EnvironmentOperationResult{}, fmt.Errorf("重命名游戏侧蓝图路径失败: %w", renameErr)
+			}
+			renamedTargets = append(renamedTargets, rollbacks...)
+			plan = environmentHelper.SyncedFilePlan{
+				SourcePath:   sourcePath,
+				TargetPath:   entry.NewTargetPath,
+				RelativePath: filepath.ToSlash(filepath.Clean(entry.NewRelativePath)),
+				SHA256:       oldHash,
+				FileSize:     oldSize,
+			}
+		} else {
+			existedBeforeCopy := pathExists(entry.NewTargetPath)
+			plan, err = environmentHelper.CopySingleFileSafely(sourcePath, entry.NewTargetPath, entry.NewRelativePath)
+			if err != nil {
+				rollbackGameTargets()
+				return EnvironmentOperationResult{}, err
+			}
+			if !existedBeforeCopy {
+				copiedPlans = append(copiedPlans, plan)
+			}
 		}
 		commitEntries = append(commitEntries, blueprintMigrationCommitEntry{
 			PreviewEntry: entry,
@@ -2309,34 +2404,44 @@ func (service *EnvironmentManagerService) confirmBlueprintMigrationWithoutOperat
 	}
 	migrationResult, err := service.applyBlueprintLibraryMigrationNode(itemId, operation, targetParentId, targetName)
 	if err != nil {
+		rollbackGameTargets()
 		return EnvironmentOperationResult{}, err
 	}
 	if err := service.attachBlueprintMigrationNewResources(libraryRoot, commitEntries); err != nil {
 		if migrationResult.Changed {
-			_ = os.Rename(migrationResult.NewPath, migrationResult.OldPath)
+			_ = service.renamePathSafely(migrationResult.NewPath, migrationResult.OldPath)
 		}
+		rollbackGameTargets()
 		return EnvironmentOperationResult{}, err
+	}
+	migratedItemIDs := make(map[string]string, len(commitEntries))
+	for _, commitEntry := range commitEntries {
+		if commitEntry.NewResource.ID != "" {
+			migratedItemIDs[commitEntry.PreviewEntry.ItemID] = commitEntry.NewResource.ID
+		}
 	}
 	if err := service.commitBlueprintMigrationRecords(commitEntries, blueprintRoot.Path); err != nil {
 		if migrationResult.Changed {
-			_ = os.Rename(migrationResult.NewPath, migrationResult.OldPath)
+			_ = service.renamePathSafely(migrationResult.NewPath, migrationResult.OldPath)
 		}
+		rollbackGameTargets()
 		return EnvironmentOperationResult{}, err
 	}
-	for _, entry := range preview.Entries {
-		oldRecord := environmentModel.EnvSyncedFile{}
-		for _, commitEntry := range commitEntries {
-			if commitEntry.PreviewEntry.ItemID == entry.ItemID && sameCleanPath(commitEntry.PreviewEntry.OldTargetPath, entry.OldTargetPath) {
-				oldRecord = commitEntry.OldRecord
-				break
-			}
+	for _, commitEntry := range commitEntries {
+		entry := commitEntry.PreviewEntry
+		if service.sameBlueprintTargetPath(entry.OldTargetPath, entry.NewTargetPath) {
+			continue
 		}
-		if err := environmentHelper.RemoveFileIfHashMatches(entry.OldTargetPath, oldRecord.SHA256); err != nil {
-			_ = service.markEnvItemState(entry.ItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
+		conflictItemID := migratedItemIDs[entry.ItemID]
+		if conflictItemID == "" {
+			conflictItemID = entry.ItemID
+		}
+		if err := environmentHelper.RemoveFileIfHashMatches(entry.OldTargetPath, commitEntry.OldRecord.SHA256); err != nil {
+			_ = service.markEnvItemState(conflictItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
 			return EnvironmentOperationResult{}, fmt.Errorf("迁移已写入新目标，但清理旧目标失败: %w", err)
 		}
 		if err := environmentHelper.RemoveEmptyParents(blueprintRoot.Path, filepath.Dir(entry.OldTargetPath)); err != nil {
-			_ = service.markEnvItemState(entry.ItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
+			_ = service.markEnvItemState(conflictItemID, "blueprint", environmentHelper.EnvironmentStateConflict)
 			return EnvironmentOperationResult{}, fmt.Errorf("迁移已写入新目标，但清理旧目录失败: %w", err)
 		}
 	}
@@ -2554,7 +2659,87 @@ func (service *EnvironmentManagerService) renamedBlueprintLibraryPath(oldPath st
 		newName += extension
 	}
 	newPath := filepath.Join(filepath.Dir(oldPath), newName)
-	return newPath, !sameCleanPath(oldPath, newPath)
+	return newPath, filepath.Clean(oldPath) != filepath.Clean(newPath)
+}
+
+// sameBlueprintTargetPath 判断两个蓝图路径在当前操作系统下是否指向同一文件系统位置。
+// 职责：在 Windows 大小写不敏感文件系统上识别仅大小写变化的原地重命名，避免误判目标冲突或误删源文件。
+// 使用：previewBlueprintMigrationWithoutOperation、confirmBlueprintMigrationWithoutOperation 与 renameBlueprintLibraryNode 调用。
+// 边界：Windows 使用 EqualFold 比较清理后的路径，其它平台保持大小写敏感比较。
+func (service *EnvironmentManagerService) sameBlueprintTargetPath(left string, right string) bool {
+	cleanLeft := filepath.Clean(left)
+	cleanRight := filepath.Clean(right)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(cleanLeft, cleanRight)
+	}
+	return cleanLeft == cleanRight
+}
+
+// renamePathSafely 执行兼容 Windows 仅大小写变更的文件或目录重命名。
+// 职责：普通重命名直接调用 os.Rename；Windows 下源与目标仅大小写不同时，通过同级临时名两步重命名以兼容目录与各类文件系统。
+// 使用：renameBlueprintLibraryNode、renameBlueprintCaseOnlyTarget 以及蓝图迁移失败回滚调用。
+// 边界：两步重命名第二步失败时会尝试恢复原名，不删除用户文件；不校验目标是否存在冲突，冲突校验由调用方负责。
+func (service *EnvironmentManagerService) renamePathSafely(oldPath string, newPath string) error {
+	cleanOld := filepath.Clean(oldPath)
+	cleanNew := filepath.Clean(newPath)
+	if cleanOld == cleanNew {
+		return nil
+	}
+	if runtime.GOOS == "windows" && strings.EqualFold(cleanOld, cleanNew) {
+		tempPath := filepath.Join(filepath.Dir(cleanOld), fmt.Sprintf("%s.dsbox-rename-%d", filepath.Base(cleanOld), time.Now().UnixNano()))
+		if err := os.Rename(cleanOld, tempPath); err != nil {
+			return err
+		}
+		if err := os.Rename(tempPath, cleanNew); err != nil {
+			_ = os.Rename(tempPath, cleanOld)
+			return err
+		}
+		return nil
+	}
+	return os.Rename(cleanOld, cleanNew)
+}
+
+// renameBlueprintCaseOnlyTarget 在 Windows 仅大小写变化场景下逐级原地重命名游戏侧蓝图路径片段。
+// 职责：同时支持单个蓝图文件名大小写调整以及父文件夹改大小写，并返回本次执行的回滚记录切片。
+// 使用：confirmBlueprintMigrationWithoutOperation 在 sameBlueprintTargetPath 命中时调用。
+// 边界：仅操作 blueprintRoot 内部路径，利用 renamedSegments 去重共享父目录重命名；中途失败会先回滚本次已完成的片段重命名。
+func (service *EnvironmentManagerService) renameBlueprintCaseOnlyTarget(blueprintRoot string, oldRelativePath string, newRelativePath string, renamedSegments map[string]struct{}) ([]blueprintPathRollbackRecord, error) {
+	oldParts := strings.Split(filepath.ToSlash(filepath.Clean(oldRelativePath)), "/")
+	newParts := strings.Split(filepath.ToSlash(filepath.Clean(newRelativePath)), "/")
+	if len(oldParts) != len(newParts) {
+		return nil, fmt.Errorf("蓝图仅大小写重命名路径层级不一致: %s -> %s", oldRelativePath, newRelativePath)
+	}
+	rollbacks := make([]blueprintPathRollbackRecord, 0, len(oldParts))
+	for index := 0; index < len(oldParts); index++ {
+		if oldParts[index] == newParts[index] {
+			continue
+		}
+		segmentKey := strings.ToLower(strings.Join(newParts[:index+1], "/"))
+		if _, alreadyRenamed := renamedSegments[segmentKey]; alreadyRenamed {
+			continue
+		}
+		parentDir := blueprintRoot
+		if index > 0 {
+			parentDir = filepath.Join(blueprintRoot, filepath.Join(newParts[:index]...))
+		}
+		fromPath := filepath.Join(parentDir, oldParts[index])
+		toPath := filepath.Join(parentDir, newParts[index])
+		if !fileops.IsSubPath(blueprintRoot, fromPath) || !fileops.IsSubPath(blueprintRoot, toPath) {
+			for rollbackIdx := len(rollbacks) - 1; rollbackIdx >= 0; rollbackIdx-- {
+				_ = service.renamePathSafely(rollbacks[rollbackIdx].NewPath, rollbacks[rollbackIdx].OldPath)
+			}
+			return nil, fmt.Errorf("蓝图重命名路径越界: %s", toPath)
+		}
+		if err := service.renamePathSafely(fromPath, toPath); err != nil {
+			for rollbackIdx := len(rollbacks) - 1; rollbackIdx >= 0; rollbackIdx-- {
+				_ = service.renamePathSafely(rollbacks[rollbackIdx].NewPath, rollbacks[rollbackIdx].OldPath)
+			}
+			return nil, err
+		}
+		renamedSegments[segmentKey] = struct{}{}
+		rollbacks = append(rollbacks, blueprintPathRollbackRecord{OldPath: fromPath, NewPath: toPath})
+	}
+	return rollbacks, nil
 }
 
 // resolveBlueprintMigrationBasePath 计算蓝图迁移后的根相对路径。

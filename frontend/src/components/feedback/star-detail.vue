@@ -45,11 +45,11 @@ function onBodyMouseDown(event: MouseEvent): void {
 function onEditKeydown(event: KeyboardEvent): void {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault()
-    emit('submit')
+    if (!props.editDisabled) emit('submit')
   } else if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    emit('cancelEdit')
+    if (!props.editDisabled) emit('cancelEdit')
   }
 }
 
@@ -72,7 +72,7 @@ const official = computed(() => groupedReplies('official', props.detail.official
 const supplements = computed(() => groupedReplies('supplement', props.detail.supplements).sort((left, right) =>
   left.createdAt.localeCompare(right.createdAt) || left.id.length - right.id.length || left.id.localeCompare(right.id)))
 const comments = computed(() => groupedReplies('comment', []))
-const lastPage = computed(() => Math.max(1, Math.ceil(props.detail.replies.total / props.detail.replies.pageSize)))
+const lastPage = computed(() => Math.max(1, Math.ceil((props.detail.replies.total || 0) / Math.max(1, props.detail.replies.pageSize || 1))))
 
 function isAnonymousName(name: string | undefined): boolean {
   const trimmed = name?.trim() ?? ''

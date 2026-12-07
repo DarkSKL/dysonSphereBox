@@ -65,8 +65,10 @@ const refreshStatus = async (initial = false): Promise<void> => {
   if (statusRequestActive) return
   statusRequestActive = true
   try {
-    const retainDraft = settingsDirty.value
     const next = await getHeadlessEnvironmentStatus()
+    // 必须在 await 返回后、覆写 status.value 之前实时判定草稿是否已修改，
+    // 既避免查询期间用户输入被旧配置覆写，又保证未编辑草稿可同步外部配置变化。
+    const retainDraft = settingsDirty.value
     status.value = next
     if (!retainDraft || initial) {
       hostPortDraft.value = String(next.hostPort || 8469)

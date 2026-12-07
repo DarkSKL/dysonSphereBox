@@ -44,6 +44,7 @@ func main() {
 	app := NewApp()
 	service.ServiceGroupApp.SystemServiceGroup.ConfigurationService.DatabaseReady = app.databaseReady
 	service.ServiceGroupApp.SystemServiceGroup.AccountService.DatabaseReady = app.databaseReady
+	service.ServiceGroupApp.SystemServiceGroup.TutorialService.DatabaseReady = app.databaseReady
 	services := append([]interface{}{app}, service.RegisterServices()...)
 
 	err := wails.Run(&options.App{

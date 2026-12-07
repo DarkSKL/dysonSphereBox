@@ -76,6 +76,7 @@ const pickingLocal = ref(false)
 
 const detailCache = ref<Record<string, BlueprintDetailEntry>>({})
 let loadSequence = 0
+let confirmSequence = 0
 
 // =============== 内联蓝图编码表单状态 ===============
 const inlineName = ref('')
@@ -250,7 +251,13 @@ async function ensureBlueprintDetail(item: environment.EnvironmentBlueprintItem)
 }
 
 watch(() => props.show, (open) => {
-  if (!open) return
+  confirmSequence++
+  confirming.value = false
+  if (!open) {
+    loadSequence++
+    loading.value = false
+    return
+  }
   keyword.value = ''
   loadError.value = ''
   if (props.initial?.mode === 'inline') {
@@ -293,9 +300,11 @@ function navigateToFolder(parentId: string): void {
 
 async function handlePickLocalFile(): Promise<void> {
   if (pickingLocal.value || confirming.value) return
+  const seq = ++confirmSequence
   pickingLocal.value = true
   try {
     const result = await selectForumResourceFile('blueprint')
+    if (!props.show || seq !== confirmSequence) return
     if (result.canceled || !result.files.length) return
     const file = result.files[0]
     emit('confirm', {
@@ -305,7 +314,9 @@ async function handlePickLocalFile(): Promise<void> {
     })
     emit('update:show', false)
   } catch (error) {
-    message.error(formatErrorMessage(error))
+    if (props.show && seq === confirmSequence) {
+      message.error(formatErrorMessage(error))
+    }
   } finally {
     pickingLocal.value = false
   }
@@ -329,9 +340,12 @@ async function confirmSelection(): Promise<void> {
   const ext = (item.extension || '').toLowerCase()
 
   if (ext === '.bp') {
+    const seq = ++confirmSequence
     confirming.value = true
     try {
       const detail = await ensureBlueprintDetail(item)
+      // 异步解析返回后确认弹窗仍打开且属于当前确认请求，避免用户中途关闭后静默插入。
+      if (!props.show || seq !== confirmSequence) return
       const trimmedCode = detail?.code?.trim() || ''
       if (!trimmedCode) {
         message.error('无法读取该 .bp 蓝图编码，请改用 .txt 蓝图或手动粘贴编码。')
@@ -348,7 +362,9 @@ async function confirmSelection(): Promise<void> {
       })
       emit('update:show', false)
     } finally {
-      confirming.value = false
+      if (seq === confirmSequence) {
+        confirming.value = false
+      }
     }
     return
   }

@@ -1,4 +1,4 @@
-import {computed, nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
 import {cachedCatalog, encyclopediaGuides, encyclopediaManifest, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../pages/services/encyclopedia/catalog'
@@ -11,7 +11,7 @@ import type {EncyclopediaCategory, EncyclopediaEntry, EncyclopediaKey, Encyclope
 // 说明：图鉴按页面路径缓存，详情和筛选快照通过 URL 同步到同一个视图实例。
 const encyclopediaPath = '/dysonSphere/encyclopedia'
 const view = reactive({search: '', achievementSearch: '', category: defaultEncyclopediaCategory, tag: '', page: 1, showNames: false})
-const detailTrail: EncyclopediaKey[] = []
+const detailTrail = ref<EncyclopediaKey[]>([])
 const warnedQueries = new Set<string>()
 let visited = false
 let detailOrigin: {type: 'entry' | 'guide'; id: string} | undefined
@@ -70,7 +70,7 @@ export function useEncyclopediaState() {
   })
   const selectedGuide = computed(() => encyclopediaGuides.find(guide => guide.id === route.query.guide))
   const drawerOpen = computed(() => Boolean(selectedEntry.value || selectedGuide.value))
-  const canGoBack = computed(() => drawerOpen.value && detailTrail.length > 0)
+  const canGoBack = computed(() => drawerOpen.value && detailTrail.value.length > 0)
 
   // =============== 详情与 URL 同步 ===============
   // 说明：显式保存筛选快照到详情链接；刷新、快速关系跳转和关闭抽屉均保持当前浏览上下文。
@@ -81,22 +81,22 @@ export function useEncyclopediaState() {
     if (!resolveCatalogEntry(key)) { message.warning('这个关联条目暂未收录'); return }
     if (selectedEntry.value && `${selectedEntry.value.kind}:${selectedEntry.value.id}` === key) return
     if (!selectedEntry.value && !selectedGuide.value) detailOrigin = {type: 'entry', id: key}
-    if (remember && selectedEntry.value) detailTrail.push(`${selectedEntry.value.kind}:${selectedEntry.value.id}`)
+    if (remember && selectedEntry.value) detailTrail.value.push(`${selectedEntry.value.kind}:${selectedEntry.value.id}`)
     const separator = key.indexOf(':')
     void router.replace({path: '/dysonSphere/encyclopedia', query: {...viewQuery(), kind: key.slice(0, separator), id: key.slice(separator + 1)}})
   }
   function openGuide(id: string): void {
-    detailTrail.length = 0
+    detailTrail.value = []
     detailOrigin = {type: 'guide', id}
     void router.replace({path: '/dysonSphere/encyclopedia', query: {...viewQuery(), guide: id}})
   }
   function closeDetail(): void {
-    detailTrail.length = 0
+    detailTrail.value = []
     focusOriginAfterClose = true
     void router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
   }
   function backDetail(): void {
-    const previous = detailTrail.pop()
+    const previous = detailTrail.value.pop()
     if (previous) openEntry(previous, false)
   }
   function selectCategory(category: EncyclopediaCategory): void {
@@ -175,8 +175,24 @@ export function useEncyclopediaState() {
     }
     await syncDetailRoute()
   }
+  watch(() => route.path, (path) => {
+    if (path !== encyclopediaPath) {
+      detailTrail.value = []
+    }
+  })
+
+  watch(drawerOpen, (open) => {
+    if (!open) {
+      detailTrail.value = []
+    }
+  })
+
   onMounted(() => { void loadLocalIconPack(); void load() })
-  onBeforeUnmount(() => { active = false })
+  onDeactivated(() => { detailTrail.value = [] })
+  onBeforeUnmount(() => {
+    active = false
+    detailTrail.value = []
+  })
 
   return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, selectTag, selectPage, retry: load}
 }

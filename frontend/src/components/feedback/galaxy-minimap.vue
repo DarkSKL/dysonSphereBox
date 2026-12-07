@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 
 import {DISK_RADIUS} from '../../composables/feedback/galaxy-camera'
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
@@ -87,8 +87,35 @@ function draw(): void {
   }
 }
 
+let dprQuery: MediaQueryList | undefined
+
+// =============== DPR 变化监听 ===============
+// 说明：跨高分屏拖动窗口时递归监听 devicePixelRatio 变化，自动按新像素比重绘缩略图保持清晰。
+function unbindDprListener(): void {
+  if (!dprQuery) return
+  dprQuery.removeEventListener('change', onDprChange)
+  dprQuery = undefined
+}
+
+function bindDprListener(): void {
+  unbindDprListener()
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  const dpr = window.devicePixelRatio || 1
+  dprQuery = window.matchMedia(`(resolution: ${dpr}dppx)`)
+  dprQuery.addEventListener('change', onDprChange)
+}
+
+function onDprChange(): void {
+  bindDprListener()
+  draw()
+}
+
 watch([() => props.stars, () => props.selected, theme], draw, {flush: 'post'})
-onMounted(draw)
+onMounted(() => {
+  bindDprListener()
+  draw()
+})
+onBeforeUnmount(unbindDprListener)
 </script>
 
 <template>

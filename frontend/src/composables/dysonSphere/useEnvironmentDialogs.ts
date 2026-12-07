@@ -80,8 +80,11 @@ export const useEnvironmentDialogs = () => {
     quickImportDialog.value = {visible: true, name: '', code: '', isSubmitting: false, submit}
   }
 
-  // 说明：返回值供 Naive UI positive-click 使用，false 表示保持弹窗打开。
+  // 说明：返回值供 Naive UI positive-click 使用，false 表示保持弹窗打开；提交中防重入避免连按 Enter/连点并发触发或提前关窗。
   const submitTextDialog = async (): Promise<boolean> => {
+    if (textDialog.value.isSubmitting) {
+      return false
+    }
     const value = textDialog.value.value.trim()
     if (!value) {
       message.warning('名称不能为空。')
@@ -105,6 +108,9 @@ export const useEnvironmentDialogs = () => {
   }
 
   const submitConfirmDialog = async (): Promise<boolean> => {
+    if (confirmDialog.value.isSubmitting) {
+      return false
+    }
     const submit = confirmDialog.value.submit
     if (!submit) {
       confirmDialog.value.visible = false
@@ -123,6 +129,9 @@ export const useEnvironmentDialogs = () => {
   }
 
   const submitQuickImportDialog = async (): Promise<boolean> => {
+    if (quickImportDialog.value.isSubmitting) {
+      return false
+    }
     const name = quickImportDialog.value.name.trim()
     const code = quickImportDialog.value.code.trim()
     if (!name || !code) {

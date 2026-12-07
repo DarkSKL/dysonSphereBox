@@ -14,6 +14,11 @@ const restartCurrentTutorial = async (): Promise<void> => {
 </script>
 
 <template>
+  <!-- ~ 应用框架教程重看入口 -->
+  <!-- * 说明：固定在左侧快捷栏底部的问号按钮，样式与快捷栏按钮保持一致 -->
+  <!-- * 交互：点击后忽略本地完成/跳过记录，立即重新播放应用框架引导 -->
+  <!-- * 依赖：usePageTutorial('global') 与 main-tutorial-launcher 引导目标选择器 -->
+  <!-- * 边界：不拦截外部快捷键，窄屏同步缩小至 38px 匹配快捷栏节奏 -->
   <button
     type="button"
     class="tutorial-launcher-button"
@@ -22,35 +27,44 @@ const restartCurrentTutorial = async (): Promise<void> => {
     data-tour="main-tutorial-launcher"
     @click="restartCurrentTutorial"
   >
-    <CircleHelp :size="16" :stroke-width="1.9" />
+    <CircleHelp :size="19" :stroke-width="1.8" aria-hidden="true" />
   </button>
 </template>
 
 <style scoped lang="scss">
 .tutorial-launcher-button {
   display: grid;
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 auto;
   place-items: center;
-  border: 1px solid var(--ds-border-default);
+  border: 1px solid transparent;
   border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-muted);
+  background: transparent;
+  color: var(--ds-nav-text);
+  cursor: pointer;
   transition:
     border-color 160ms ease,
-    background 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
+    background-color 160ms ease,
+    color 160ms ease;
   --wails-draggable: no-drag;
 }
 
 .tutorial-launcher-button:hover {
   border-color: var(--ds-border-strong);
-  background: var(--ds-hover-bg);
+  background: var(--ds-active-bg);
   color: var(--ds-brand);
 }
 
-.tutorial-launcher-button:active {
-  transform: translateY(1px);
+.tutorial-launcher-button:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .tutorial-launcher-button {
+    width: 38px;
+    height: 38px;
+  }
 }
 </style>

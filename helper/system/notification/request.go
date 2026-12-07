@@ -31,9 +31,15 @@ func Request[T any](ctx context.Context, sessionKey string, desc *api.ApiDesc, q
 }
 
 // notificationFailure 映射认证和收件箱响应错误，避免把请求详情直接交给界面。
+// 职责：区分超时、会话切换取消、鉴权失效和业务错误，统一转换为用户可读的中文提示。
+// 使用：由 Request 在底层请求返回错误时调用。
+// 边界：不透传原始网络栈或会话凭据细节。
 func notificationFailure(err error) error {
 	failure := request.Details(err)
 	if failure == nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("消息请求超时，请稍后重试")
+		}
 		return errors.New("账号会话已切换或请求已取消")
 	}
 	switch failure.Kind {

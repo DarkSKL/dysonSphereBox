@@ -175,9 +175,9 @@ export function useHomeSphereBlueprint(render: (model: SphereBlueprint | null) =
   }
 
   function close(): void {
-    if (saving.value) return
-    discardPreview()
     editing.value = false
+    // 已授权并开始写入的操作仍需接收结果，避免已落库的蓝图与内存状态分离。
+    if (!saving.value) discardPreview()
   }
 
   function setAvailable(available: boolean): void {

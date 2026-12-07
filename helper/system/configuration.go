@@ -7,6 +7,7 @@ package system
 import (
 	"errors"
 	"reflect"
+	"strings"
 
 	"DysonSphereBox/core"
 )
@@ -22,6 +23,11 @@ type ConfigUnitInfo struct {
 	Group string `json:"group"`
 	// Key 职责：保存配置在数据库中的键名；使用：GetConfig/SetConfig 定位配置项；边界：不能为空，否则配置读写会失去稳定身份。
 	Key string `json:"key"`
+}
+
+// IsPrivateConfig 职责：识别仅由后端管理的账号配置；使用：通用配置读写及列表共用；边界：账号命名空间保留给会话与凭据。
+func IsPrivateConfig(group string) bool {
+	return strings.EqualFold(strings.TrimSpace(group), "Account")
 }
 
 // GetConfigUnits 返回前端可操作的配置项清单。
@@ -44,6 +50,9 @@ func GetConfigUnits() ([]ConfigUnitInfo, error) {
 		}
 
 		configUnit := field.Interface().(*core.ConfigUnit)
+		if IsPrivateConfig(configUnit.Group) {
+			continue
+		}
 		units = append(units, ConfigUnitInfo{
 			Name:  configureType.Field(index).Name,
 			Group: configUnit.Group,

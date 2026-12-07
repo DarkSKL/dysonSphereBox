@@ -105,6 +105,9 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 
 	resources := make([]ModResource, 0, len(entries))
 	for _, entry := range entries {
+		if entry.IsDir() && isTemporaryEnvironmentDir(entry.Name()) {
+			continue
+		}
 		fullPath := filepath.Join(libraryRoot, entry.Name())
 		if !entry.IsDir() {
 			if strings.EqualFold(filepath.Ext(entry.Name()), ".dll") {
@@ -180,6 +183,9 @@ func ScanBlueprints(libraryRoot string) ([]BlueprintResource, error) {
 		}
 
 		if entry.IsDir() {
+			if isTemporaryEnvironmentDir(entry.Name()) {
+				return filepath.SkipDir
+			}
 			sizeBytes, updatedAt := scanPathSummary(path)
 			resources = append(resources, BlueprintResource{
 				ID:           stableIDFromPath("bpf", relativePath),
@@ -246,7 +252,7 @@ func ScanSaves(saveRoot string) ([]SaveResource, error) {
 			return nil
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".dsbox-tmp" {
+			if isTemporaryEnvironmentDir(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -312,7 +318,13 @@ func CountBlueprintFiles(root string) int {
 	}
 	count := 0
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if path != root && isTemporaryEnvironmentDir(entry.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
@@ -334,6 +346,9 @@ func scanPathSummary(root string) (int64, time.Time) {
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
+		}
+		if entry.IsDir() && path != root && isTemporaryEnvironmentDir(entry.Name()) {
+			return filepath.SkipDir
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -364,6 +379,15 @@ func stringFromManifest(manifest map[string]interface{}, key string) string {
 		return ""
 	}
 	return text
+}
+
+// isTemporaryEnvironmentDir 判断目录是否属于环境管理写入或同步过程的临时目录。
+// 职责：过滤 .dsbox-write-*、.dsbox-tmp 及 .dsbox.* 前缀临时目录，避免被扫描为普通用户目录。
+// 使用：ScanBlueprints、ScanMods、ScanSaves、CountBlueprintFiles 与 scanPathSummary 遍历目录时调用。
+// 边界：只按目录名做只读过滤，不删除任何文件或目录。
+func isTemporaryEnvironmentDir(name string) bool {
+	lowerName := strings.ToLower(name)
+	return lowerName == ".dsbox-tmp" || strings.HasPrefix(lowerName, ".dsbox-write-") || strings.HasPrefix(lowerName, ".dsbox.")
 }
 
 // isTemporarySaveFile 判断存档扫描应忽略的临时文件。

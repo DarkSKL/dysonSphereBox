@@ -215,15 +215,15 @@ function toggleEntry(entry: InboxEntry, event: MouseEvent): void {
   scheduleScrollIntoView(entry.ID, event.currentTarget)
 }
 
-// 打开反馈星系深链，同页重复打开时重新定位到对应反馈。
+// 打开反馈星系深链，无论同页还是跨页导航均同步推进重开信号，确保再次打开同一颗星必然命中。
 async function openFeedback(entry: InboxEntry): Promise<void> {
   if (!canOpenFeedback(entry) || !accountSessionKey.value) return
   const key = accountSessionKey.value
   try {
     const failure = await router.push({name: '/community/feedback', query: {star: entry.bizID}})
     if (accountSessionKey.value !== key) return
-    if (isNavigationFailure(failure, NavigationFailureType.duplicated)) reopenFeedbackDeepLink()
-    else if (failure) throw failure
+    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
+    reopenFeedbackDeepLink()
     emit('navigate')
   } catch {
     if (accountSessionKey.value === key) message.error('无法打开反馈详情，请重试。')

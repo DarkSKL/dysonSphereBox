@@ -1,6 +1,6 @@
 import {isCancelledError, useQueries} from '@tanstack/vue-query'
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, onScopeDispose, ref, watch} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
@@ -35,7 +35,6 @@ export function useCommunityHome() {
 
   const isAuthenticated = computed(() => Boolean(verifiedAccountSession.value && accountSessionKey.value))
   const active = ref(false)
-  const nowMono = ref(performance.now())
 
   // =============== 轮播状态与排期边界 ===============
   const bannerRepo = communityRepository.banners
@@ -48,24 +47,35 @@ export function useCommunityHome() {
     ? formatErrorMessage(bannerQuery.error.value) : '')
   const activeBannerIndex = ref(0)
   const busyBannerId = ref(0)
+  const visibleBanners = shallowRef<CommunityBannerItem[]>([])
   let scheduleTimer: ReturnType<typeof setTimeout> | undefined
   let expiryTickTimer: ReturnType<typeof setInterval> | undefined
 
   function toMonotonic(raw?: string): number {
-    const data = bannerQuery.data.value
+    const anchor = communityRepository.getBannerClockAnchor()
     const time = raw ? Date.parse(raw) : NaN
-    return data && Number.isFinite(time)
-      ? data.serverTimeMono + time - Date.parse(data.serverTime)
+    return anchor && Number.isFinite(time)
+      ? anchor.serverTimeMono + time - anchor.serverTimeMs
       : Number.POSITIVE_INFINITY
   }
 
-  const nextChangeAt = computed(() => {
+  function resolveNextChangeAt(): number {
     const snapshot = bannerQuery.data.value
+    const anchor = communityRepository.getBannerClockAnchor()
     const next = toMonotonic(snapshot?.nextChangeAt)
-    return snapshot && next > snapshot.serverTimeMono ? next : Number.POSITIVE_INFINITY
-  })
-  const visibleBanners = computed<CommunityBannerItem[]>(() =>
-    (bannerQuery.data.value?.items ?? []).filter((banner) => toMonotonic(banner.endsAt) > nowMono.value))
+    return snapshot && anchor && next > anchor.serverTimeMono ? next : Number.POSITIVE_INFINITY
+  }
+
+  // 仅在轮播条目引用或到期状态真实变化时更新数组引用，避免静默心跳与定时检查反复重建列表触发裂图重试。
+  function syncVisibleBanners(now = performance.now()): void {
+    const items = bannerQuery.data.value?.items ?? []
+    const next = items.filter((banner) => toMonotonic(banner.endsAt) > now)
+    const prev = visibleBanners.value
+    if (prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+      return
+    }
+    visibleBanners.value = next
+  }
 
   watch(visibleBanners, (list) => {
     if (!list.length) {
@@ -77,6 +87,7 @@ export function useCommunityHome() {
 
   // =============== 大家正在聊状态 ===============
   const postsPage = ref(1)
+  const loadingMorePosts = ref(false)
   const discussionKey = (page: number) => [0, 0, '', false, 'hot', page, discussionPageSize] as const
   const discussionQueries = useQueries({queries: computed(() => Array.from({length: postsPage.value}, (_, index) =>
     forumRepository.posts.options(discussionKey(index + 1), false),
@@ -89,18 +100,27 @@ export function useCommunityHome() {
       return true
     }))
   })
-  const lastDiscussionPage = computed(() => discussionQueries.value.at(-1)?.data)
+  const loadedMaxPage = computed(() => {
+    let maxLoaded = 0
+    for (let i = 0; i < discussionQueries.value.length; i++) {
+      if (discussionQueries.value[i]?.data) maxLoaded = i + 1
+      else break
+    }
+    return maxLoaded
+  })
   const postsTotal = computed(() => discussionQueries.value[0]?.data?.total ?? 0)
   const postsLoading = computed(() => Boolean(discussionQueries.value[0]?.isFetching))
-  const postsLoadingMore = computed(() => postsPage.value > 1 && Boolean(discussionQueries.value.at(-1)?.isFetching))
+  const postsLoadingMore = computed(() => loadingMorePosts.value)
   const postsError = computed(() => {
     const error = discussionQueries.value[0]?.error
     return error ? formatErrorMessage(error) : ''
   })
   const postsHasMore = computed(() => {
-    const last = lastDiscussionPage.value
+    const loaded = loadedMaxPage.value
+    if (loaded === 0) return false
+    const last = discussionQueries.value[loaded - 1]?.data
     return !!last && (last.list?.length ?? 0) >= discussionPageSize
-      && postsPage.value * discussionPageSize < postsTotal.value
+      && loaded * discussionPageSize < postsTotal.value
   })
 
   let postsSequence = 0
@@ -119,16 +139,17 @@ export function useCommunityHome() {
     clearBannerTimers()
     if (!active.value || !isAuthenticated.value || bannersUnsupported.value) return
 
-    // 有到期时间窗时定期推进本地单调时钟，确保离线或静置时过期条目及时收起。
+    // 有到期时间窗时定期核对过期边界，仅当条目真正跨过到期时刻才更新可见列表。
     const hasExpiringBanner = bannerQuery.data.value?.items.some((item) => Boolean(item.endsAt))
     if (hasExpiringBanner) {
       expiryTickTimer = setInterval(() => {
-        nowMono.value = performance.now()
+        syncVisibleBanners()
       }, 15_000)
     }
 
-    if (Number.isFinite(nextChangeAt.value)) {
-      const delay = Math.max(500, Math.round(nextChangeAt.value - performance.now()) + 250)
+    const changeAt = resolveNextChangeAt()
+    if (Number.isFinite(changeAt)) {
+      const delay = Math.max(500, Math.round(changeAt - performance.now()) + 250)
       scheduleTimer = setTimeout(() => {
         if (canRefresh()) refreshBannerSchedule()
       }, Math.min(delay, 2_147_483_647))
@@ -136,20 +157,30 @@ export function useCommunityHome() {
   }
 
   watch(bannerQuery.data, () => {
-    nowMono.value = performance.now()
+    syncVisibleBanners()
     armBannerTimers()
-  })
+  }, {immediate: true})
 
   function refreshBannerSchedule(): void {
     clearTimeout(scheduleTimer)
-    nowMono.value = performance.now()
-    void bannerRepo.sync(true, {force: true}).catch(() => undefined)
+    scheduleTimer = undefined
+    syncVisibleBanners()
+    const sessionKey = accountSessionKey.value
+    void bannerRepo.sync(true, {force: true})
+      .catch(() => undefined)
+      .finally(() => {
+        if (sessionKey !== accountSessionKey.value) return
+        syncVisibleBanners()
+        armBannerTimers()
+      })
   }
 
   async function loadBanners(force = false): Promise<void> {
     if (!isAuthenticated.value) return
     try {
       await bannerRepo.load(true, force)
+      syncVisibleBanners()
+      armBannerTimers()
     } catch (error) {
       if (force && bannerQuery.data.value && !isCancelledError(error)) {
         message.error(formatErrorMessage(error))
@@ -160,11 +191,12 @@ export function useCommunityHome() {
   async function loadPosts(reset = true, force = false): Promise<void> {
     if (!isAuthenticated.value || (!force && (postsLoading.value || postsLoadingMore.value))) return
     if (!reset && (!postsHasMore.value || performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs && lastLoadMoreErrorAt > 0)) return
-    const targetPage = reset ? 1 : postsPage.value + 1
+    const loadedPage = Math.max(1, loadedMaxPage.value)
+    const targetPage = reset ? 1 : loadedPage + 1
     const sessionKey = accountSessionKey.value
     const sequence = ++postsSequence
     const isCurrent = () => sessionKey === accountSessionKey.value && sequence === postsSequence
-    if (!reset) postsPage.value = targetPage
+    loadingMorePosts.value = !reset
 
     try {
       await forumRepository.posts.load(discussionKey(targetPage), force)
@@ -172,12 +204,17 @@ export function useCommunityHome() {
       postsPage.value = targetPage
       lastLoadMoreErrorAt = 0
     } catch (error) {
-      if (!isCurrent() || isCancelledError(error)) return
+      if (!isCurrent()) return
+      postsPage.value = Math.max(1, loadedMaxPage.value)
+      if (isCancelledError(error)) return
       if (!reset) {
-        postsPage.value = targetPage - 1
         lastLoadMoreErrorAt = performance.now()
       }
       if (!reset || (force && posts.value.length)) message.error(formatErrorMessage(error))
+    } finally {
+      if (isCurrent()) {
+        loadingMorePosts.value = false
+      }
     }
   }
 
@@ -279,11 +316,12 @@ export function useCommunityHome() {
 
   function refreshVisible(): void {
     if (!canRefresh()) return
-    nowMono.value = performance.now()
+    const now = performance.now()
+    syncVisibleBanners(now)
     if (!bannersUnsupported.value) {
       if (!bannersLoaded.value) {
         if (!bannersLoading.value) void loadBanners()
-      } else if (nowMono.value >= nextChangeAt.value) {
+      } else if (now >= resolveNextChangeAt()) {
         if (!bannersLoading.value) refreshBannerSchedule()
       } else {
         armBannerTimers()
@@ -332,7 +370,9 @@ export function useCommunityHome() {
     postsSequence++
     activeBannerIndex.value = 0
     busyBannerId.value = 0
+    visibleBanners.value = []
     postsPage.value = 1
+    loadingMorePosts.value = false
     lastLoadMoreErrorAt = 0
     refreshVisible()
   })

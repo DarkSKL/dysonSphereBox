@@ -24,17 +24,24 @@ export function useSponsorAccess() {
   const query = sponsorRepository.verification.use(() => true, () => false)
   const sponsorVerification = computed(() => query.data.value ?? null)
   const isActiveSponsor = computed(() => isSponsorMemberActive(sponsorVerification.value))
+  const accessExpiresAt = computed(() => isActiveSponsor.value && query.dataUpdatedAt.value
+    ? query.dataUpdatedAt.value + ACTIVE_SPONSOR_CACHE_TTL_MS : 0)
+
+  // 触发编辑或保存时读取实际时间，避免后台挂起导致计时器未及时推进。
+  const hasFreshAccess = (): boolean => isLoggedIn.value && Date.now() < accessExpiresAt.value
 
   async function checkSponsorAccess(options: {readonly force?: boolean} = {}): Promise<SponsorAccessCheckResult> {
     const key = accountSessionKey.value
     if (!isLoggedIn.value || !key) return {status: 'unauthenticated'}
     const current = sponsorVerification.value
-    if (!options.force && current && isActiveSponsor.value
-      && Date.now() - query.dataUpdatedAt.value < ACTIVE_SPONSOR_CACHE_TTL_MS) {
+    if (!options.force && current && hasFreshAccess()) {
       return {status: 'allowed', verification: current}
     }
     try {
       const data = await sponsorRepository.verification.load(true, true)
+      if (key !== accountSessionKey.value || !isLoggedIn.value) {
+        return {status: 'error', reason: 'stale', message: '赞助状态已变化，请重试。'}
+      }
       return isSponsorMemberActive(data)
         ? {status: 'allowed', verification: data}
         : {status: 'not_sponsor', verification: data}
@@ -49,5 +56,6 @@ export function useSponsorAccess() {
     }
   }
 
-  return {isLoggedIn, sponsorVerification, isActiveSponsor, checkingSponsor: query.isFetching, checkSponsorAccess}
+  return {sessionKey: accountSessionKey, isLoggedIn, sponsorVerification, isActiveSponsor,
+    accessExpiresAt, hasFreshAccess, checkingSponsor: query.isFetching, checkSponsorAccess}
 }

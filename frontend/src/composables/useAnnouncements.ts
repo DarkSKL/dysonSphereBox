@@ -14,7 +14,7 @@ import {
   type NoticeItem,
 } from '../pages/services/announcement'
 import {renderAnnouncement} from '../utils/announcement-content'
-import {serverEffectiveAddress} from '../pages/services/server'
+import {DEFAULT_SERVER_ADDRESS, serverEffectiveAddress} from '../pages/services/server'
 import {accountSessionKey, getAccountSessionRevision, syncAccountSessionFromBackend} from '../pages/services/account'
 
 // =============== 共享公告状态 ===============
@@ -122,7 +122,7 @@ export function useAnnouncements() {
       if (!manual && item.value?.id === latest.item.id && item.value.revision === latest.item.revision) return
       item.value = latest.item
       if (latest.item.contentFormat !== 'html' && latest.item.contentFormat !== 'markdown') throw new Error('公告格式不受支持')
-      const configuredServer = serverEffectiveAddress.value || 'http://127.0.0.1:8888'
+      const configuredServer = serverEffectiveAddress.value || DEFAULT_SERVER_ADDRESS
       html.value = renderAnnouncement(latest.item.contentFormat, latest.item.content, new URL(configuredServer).origin)
       ready.value = false
       visibleReady.value = Boolean(html.value)
@@ -134,7 +134,7 @@ export function useAnnouncements() {
       if (sequence !== requestSequence || scope !== currentScope()) return
       syncOnAnnouncementAuthFailure(cause)
       if (manual) {
-        error.value = cause instanceof Error ? cause.message : String(cause)
+        error.value = parseAnnouncementFailure(cause).message
         open.value = true
       }
     } finally {
@@ -247,7 +247,7 @@ export function useAnnouncements() {
       if (sequence === historySequence && scope === currentScope()) {
         syncOnAnnouncementAuthFailure(cause)
         const target = append ? historyMoreError : historyError
-        target.value = cause instanceof Error ? cause.message : String(cause)
+        target.value = parseAnnouncementFailure(cause).message
       }
     } finally {
       if (sequence === historySequence && scope === currentScope()) historyLoading.value = false
@@ -275,31 +275,58 @@ export function useAnnouncements() {
       if (sequence !== historySequence || detailSequence !== historyDetailSequence || scope !== currentScope()) return
       historyDetail.value = detail
       historyExpiresAtMono = detail.endsAt ? historyRequestStartedAt + Date.parse(detail.endsAt) - historyServerTime : Number.POSITIVE_INFINITY
-      const configuredServer = serverEffectiveAddress.value || 'http://127.0.0.1:8888'
+      const configuredServer = serverEffectiveAddress.value || DEFAULT_SERVER_ADDRESS
       if (detail.contentFormat !== 'html' && detail.contentFormat !== 'markdown') throw new Error('公告格式不受支持')
       const rendered = renderAnnouncement(detail.contentFormat, detail.content, new URL(configuredServer).origin)
       historyDetailHtml.value = rendered
       historyDetailError.value = rendered ? '' : '公告正文无法显示。'
     } catch (cause) {
-      if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) historyDetailError.value = cause instanceof Error ? cause.message : String(cause)
+      if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) {
+        syncOnAnnouncementAuthFailure(cause)
+        historyDetailError.value = parseAnnouncementFailure(cause).message
+      }
     } finally {
       if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) historyDetailLoading.value = false
     }
   }
   const isHistoryExpired = (): boolean => historyExpiresAtMono <= performance.now()
-  // 正文真实可见只解锁按钮和延迟图片，过期条目依然允许查看。
+  // 正文真实可见只解锁按钮和延迟图片，过期条目依然允许查看；异步检查完成后一次性写入最终状态避免按钮闪断。
   const verifyHistoryVisible = async (element: HTMLElement | null): Promise<void> => {
     const sequence = historyDetailSequence
-    historyDetailReady.value = false
-    if (!element || !historyDetailOpen.value || !historyDetailHtml.value || document.visibilityState !== 'visible') return
-    try { if (await WindowIsMinimised()) return } catch { return }
-    if (sequence !== historyDetailSequence || !element.isConnected || document.visibilityState !== 'visible' || !historyDetailOpen.value) return
+    if (!element || !historyDetailOpen.value || !historyDetailHtml.value || document.visibilityState !== 'visible') {
+      historyDetailReady.value = false
+      return
+    }
+    try {
+      if (await WindowIsMinimised()) {
+        if (sequence === historyDetailSequence) historyDetailReady.value = false
+        return
+      }
+    } catch {
+      if (sequence === historyDetailSequence) historyDetailReady.value = false
+      return
+    }
+    if (sequence !== historyDetailSequence) return
+    if (!element.isConnected || document.visibilityState !== 'visible' || !historyDetailOpen.value || !historyDetailHtml.value) {
+      historyDetailReady.value = false
+      return
+    }
     const rect = element.getBoundingClientRect()
     const visible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
     const style = getComputedStyle(element)
-    if (!visible || style.visibility !== 'visible' || style.display === 'none' || document.querySelector('.driver-overlay, .driver-active-element')) return
-    element.querySelectorAll<HTMLImageElement>('img[data-announcement-src]').forEach((image) => image.src = image.dataset.announcementSrc ?? '')
-    historyDetailReady.value = !isHistoryExpired()
+    const readyToAck = visible
+      && style.visibility === 'visible'
+      && style.display !== 'none'
+      && !document.querySelector('.driver-overlay, .driver-active-element')
+    if (readyToAck) {
+      element.querySelectorAll<HTMLImageElement>('img[data-announcement-src]').forEach((image) => {
+        const targetSrc = image.dataset.announcementSrc ?? ''
+        if (targetSrc && image.getAttribute('src') !== targetSrc) {
+          image.src = targetSrc
+        }
+      })
+    }
+    historyDetailReady.value = readyToAck && !isHistoryExpired()
   }
   const acknowledgeHistory = async (): Promise<void> => {
     const selected = historyDetail.value
@@ -315,7 +342,10 @@ export function useAnnouncements() {
         applyReadReceipt(selected.id, selected.revision, receipt.firstReadAt)
       }
     } catch (cause) {
-      if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) historyDetailError.value = cause instanceof Error ? cause.message : String(cause)
+      if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) {
+        syncOnAnnouncementAuthFailure(cause)
+        historyDetailError.value = parseAnnouncementFailure(cause).message
+      }
     } finally {
       if (sequence === historySequence && detailSequence === historyDetailSequence && scope === currentScope()) historyDetailPending.value = false
     }
@@ -348,7 +378,10 @@ export function useAnnouncements() {
         item.value = null
       }
     } catch (cause) {
-      if (sequence === requestSequence && currentScope() === scope) error.value = cause instanceof Error ? cause.message : String(cause)
+      if (sequence === requestSequence && currentScope() === scope) {
+        syncOnAnnouncementAuthFailure(cause)
+        error.value = parseAnnouncementFailure(cause).message
+      }
     }
     finally {
       if (sequence === requestSequence && currentScope() === scope) pending.value = false
@@ -386,7 +419,7 @@ export function useAnnouncements() {
       if (entry.contentFormat !== 'html' && entry.contentFormat !== 'markdown') {
         throw new Error('公告格式不受支持')
       }
-      const configuredServer = serverEffectiveAddress.value || 'http://127.0.0.1:8888'
+      const configuredServer = serverEffectiveAddress.value || DEFAULT_SERVER_ADDRESS
       const rendered = renderAnnouncement(entry.contentFormat, entry.content, new URL(configuredServer).origin)
       if (!rendered) throw new Error('公告正文无法显示。')
       directExpiresAtMono = entry.endsAt
@@ -413,18 +446,43 @@ export function useAnnouncements() {
       }
     }
   }
+  // 说明：全部前置与异步窗口最小化校验完成后一次性写入 directDetailReady，避免触发按钮禁用闪断与 MutationObserver 循环。
   const verifyDirectVisible = async (element: HTMLElement | null): Promise<void> => {
     const sequence = directDetailSequence
-    directDetailReady.value = false
-    if (!element || !directDetailOpen.value || !directDetailHtml.value || document.visibilityState !== 'visible') return
-    try { if (await WindowIsMinimised()) return } catch { return }
-    if (sequence !== directDetailSequence || !element.isConnected || document.visibilityState !== 'visible' || !directDetailOpen.value) return
+    if (!element || !directDetailOpen.value || !directDetailHtml.value || document.visibilityState !== 'visible') {
+      directDetailReady.value = false
+      return
+    }
+    try {
+      if (await WindowIsMinimised()) {
+        if (sequence === directDetailSequence) directDetailReady.value = false
+        return
+      }
+    } catch {
+      if (sequence === directDetailSequence) directDetailReady.value = false
+      return
+    }
+    if (sequence !== directDetailSequence) return
+    if (!element.isConnected || document.visibilityState !== 'visible' || !directDetailOpen.value || !directDetailHtml.value) {
+      directDetailReady.value = false
+      return
+    }
     const rect = element.getBoundingClientRect()
     const visible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
     const style = getComputedStyle(element)
-    if (!visible || style.visibility !== 'visible' || style.display === 'none' || document.querySelector('.driver-overlay, .driver-active-element')) return
-    element.querySelectorAll<HTMLImageElement>('img[data-announcement-src]').forEach((image) => image.src = image.dataset.announcementSrc ?? '')
-    directDetailReady.value = !isDirectExpired()
+    const readyToAck = visible
+      && style.visibility === 'visible'
+      && style.display !== 'none'
+      && !document.querySelector('.driver-overlay, .driver-active-element')
+    if (readyToAck) {
+      element.querySelectorAll<HTMLImageElement>('img[data-announcement-src]').forEach((image) => {
+        const targetSrc = image.dataset.announcementSrc ?? ''
+        if (targetSrc && image.getAttribute('src') !== targetSrc) {
+          image.src = targetSrc
+        }
+      })
+    }
+    directDetailReady.value = readyToAck && !isDirectExpired()
   }
   const acknowledgeDirect = async (): Promise<void> => {
     const selected = directDetail.value
@@ -441,6 +499,7 @@ export function useAnnouncements() {
       }
     } catch (cause) {
       if (sequence !== directDetailSequence || scope !== currentScope()) return
+      syncOnAnnouncementAuthFailure(cause)
       const failure = parseAnnouncementFailure(cause)
       if (failure.kind === 'revisionChanged') {
         // 服务端版本已更新：重拉最新详情并等待用户手动确认。

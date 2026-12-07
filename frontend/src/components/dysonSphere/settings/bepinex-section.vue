@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {CloudDownload, RefreshCw, Trash2} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, ref, watch} from 'vue'
+import {computed, onActivated, ref, watch} from 'vue'
 import {
   gameDirectory,
   gameDirectoryLoaded,
@@ -138,6 +138,16 @@ watch(
   },
   {immediate: true},
 )
+
+// 说明：游戏设置页被 KeepAlive 缓存，用户从模组页或开服页安装/卸载 BepInEx 后切回时需重新检测本地状态。
+// 边界：目录未加载、未配置有效目录或当前正在执行安装/卸载时跳过。
+onActivated(() => {
+  if (!gameDirectoryLoaded.value || !gameDirectory.value || isOperating.value) return
+  void refreshStatus()
+  if (!latestPackage.value) {
+    void refreshLatest()
+  }
+})
 
 // =============== 安装与卸载 ===============
 // 说明：安装会从 Thunderstore 下载最新 BepInEx；文件不完整时重新安装修复。

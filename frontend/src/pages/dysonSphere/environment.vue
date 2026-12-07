@@ -183,6 +183,21 @@ const modStatus = (mod: environment.EnvironmentModItem): string => {
 
 const packTitle = (pack: contract.InstalledPackageSummary): string => pack.displayName || pack.name || pack.packageKey
 
+// =============== 市场更新冲突恢复入口 ===============
+// 说明：当某个市场模组更新停留在冲突态且用户选择暂不处理时，在分区顶部与详情底部保留直接处理或放弃入口，避免全局操作长期锁定。
+const conflictedUpdateTask = computed(() => (
+  Object.values(updateTasks).find((task) => Boolean(task.conflict)) ?? null
+))
+const conflictedUpdateTitle = computed(() => {
+  const task = conflictedUpdateTask.value
+  if (!task) return ''
+  const pack = installedPackages.value.find((item) => item.packageKey === task.packageKey)
+  return pack ? packTitle(pack) : task.packageKey
+})
+const selectedPackageUpdateTask = computed(() => (
+  selectedInstalledPackage.value ? updateTasks[selectedInstalledPackage.value.packageKey] ?? null : null
+))
+
 // =============== 多选与批量删除 ===============
 // 说明：支持工具栏按钮、右键菜单及 Ctrl/Cmd+点击 进入多选，Shift+点击 连续框选；仅作用于当前可见列表。
 // 边界：切换标签、切换蓝图目录或页面失活时自动退出多选；批量删除前统一经过二次确认弹窗。
@@ -987,6 +1002,33 @@ watch(activeTab, (tab) => {
               <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
             </span>
           </h2>
+          <!-- ~ 市场更新冲突提示条 -->
+          <!-- * 说明：展示当前阻塞其它模组操作的冲突更新，并提供直接处理冲突或放弃更新入口 -->
+          <!-- * 交互：点击处理冲突弹出决策窗口；点击放弃更新终止冲突并恢复其它模组操作 -->
+          <!-- * 依赖：依赖 conflictedUpdateTask、installed.repairPackageUpdate 与 installed.abandonPackageUpdate -->
+          <!-- * 边界：无冲突任务时不渲染；请求提交期间禁用按钮防重复提交 -->
+          <div v-if="conflictedUpdateTask" class="environment-notice" role="status">
+            <AlertCircle :size="15" :stroke-width="1.8" />
+            <span>模组「{{ conflictedUpdateTitle }}」更新遇到文件冲突，处理或放弃后可继续其它模组操作。</span>
+            <n-button
+              size="tiny"
+              type="primary"
+              secondary
+              :disabled="conflictedUpdateTask.requesting"
+              @click="installed.repairPackageUpdate(conflictedUpdateTask.packageKey)"
+            >
+              处理冲突
+            </n-button>
+            <n-button
+              size="tiny"
+              type="error"
+              secondary
+              :loading="conflictedUpdateTask.requesting"
+              @click="installed.abandonPackageUpdate(conflictedUpdateTask.packageKey)"
+            >
+              放弃更新
+            </n-button>
+          </div>
           <div v-if="!isLoadingInstalledPackages && filteredInstalledPackages.length === 0" class="environment-empty is-compact">
             <Store :size="22" :stroke-width="1.7" />
             <p>{{ modSearch.trim() ? '没有匹配的市场模组。' : '还没有从模组市场安装的模组。' }}</p>
@@ -1434,6 +1476,24 @@ watch(activeTab, (tab) => {
       </div>
       <template #footer>
         <div class="environment-detail-actions">
+          <template v-if="selectedInstalledPackage && selectedPackageUpdateTask?.conflict">
+            <n-button
+              type="primary"
+              secondary
+              :disabled="selectedPackageUpdateTask.requesting"
+              @click="installed.repairPackageUpdate(selectedInstalledPackage.packageKey)"
+            >
+              处理冲突
+            </n-button>
+            <n-button
+              type="error"
+              secondary
+              :loading="selectedPackageUpdateTask.requesting"
+              @click="installed.abandonPackageUpdate(selectedInstalledPackage.packageKey)"
+            >
+              放弃更新
+            </n-button>
+          </template>
           <n-button
             type="error"
             secondary
@@ -1916,6 +1976,7 @@ watch(activeTab, (tab) => {
 .environment-detail-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 }
 
 .blueprint-detail-header {

@@ -133,7 +133,8 @@ const bannerPickerRef = ref<HTMLInputElement>()
 const bannerCropperOpen = ref(false)
 const bannerResetConfirmOpen = ref(false)
 const pendingBannerFile = ref<File | null>(null)
-const failedCovers = ref<Record<number, boolean>>({})
+// 按帖子 ID 记录失败时的封面地址，静默刷新仅清理已移除或封面 URL 已变更的条目，避免重复请求已知裂图。
+const failedCovers = ref<Record<number, string>>({})
 const showAllAuthorTitles = ref(false)
 const acceptedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 
@@ -199,8 +200,36 @@ watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
   showAllAuthorTitles.value = false
 })
 
-watch(() => props.posts, () => {
-  failedCovers.value = {}
+function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId'>): string {
+  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
+}
+
+function isCoverFailed(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): boolean {
+  const url = coverUrlOf(item)
+  return Boolean(url && failedCovers.value[item.id] === url)
+}
+
+watch(() => props.posts, (list) => {
+  const current = failedCovers.value
+  const keys = Object.keys(current)
+  if (!keys.length) return
+  const activeUrls = new Map<number, string>()
+  for (const post of list) {
+    const url = coverUrlOf(post)
+    if (url) activeUrls.set(post.id, url)
+  }
+  const next: Record<number, string> = {}
+  let changed = false
+  for (const key of keys) {
+    const id = Number(key)
+    const failedUrl = current[id]
+    if (activeUrls.get(id) === failedUrl) {
+      next[id] = failedUrl
+    } else {
+      changed = true
+    }
+  }
+  if (changed) failedCovers.value = next
 })
 
 const resolvedAvatar = computed(() => {
@@ -524,8 +553,10 @@ function formatResourceSummary(types?: ForumPostResourceKind[]): string {
   return labels.length ? `附带${labels.join('、')}` : ''
 }
 
-function handleCoverError(postId: number): void {
-  failedCovers.value = {...failedCovers.value, [postId]: true}
+function handleCoverError(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): void {
+  const url = coverUrlOf(item)
+  if (!url || failedCovers.value[item.id] === url) return
+  failedCovers.value = {...failedCovers.value, [item.id]: url}
 }
 
 function onSearchInput(event: Event): void {
@@ -1208,13 +1239,14 @@ function onSearchInput(event: Event): void {
                   <h3 class="item-title">{{ item.title }}</h3>
                 </div>
 
-                <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !failedCovers[item.id])}">
-                  <div v-if="item.coverResourceId && !failedCovers[item.id]" class="item-cover">
+                <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !isCoverFailed(item))}">
+                  <div v-if="item.coverResourceId && !isCoverFailed(item)" class="item-cover">
                     <img
-                      :src="buildForumMediaUrl(item.coverResourceId)"
+                      :key="coverUrlOf(item)"
+                      :src="coverUrlOf(item)"
                       alt=""
                       loading="lazy"
-                      @error="handleCoverError(item.id)"
+                      @error="handleCoverError(item)"
                     />
                   </div>
                   <p v-if="item.excerpt" class="item-excerpt">{{ item.excerpt }}</p>

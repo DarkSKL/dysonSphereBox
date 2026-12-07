@@ -85,6 +85,8 @@ func InitDatabase(databaseTemplate []byte) error {
 		return err
 	}
 
+	ServerClientMu.Lock()
+	defer ServerClientMu.Unlock()
 	GLOBAL.DB = db
 	GLOBAL.DBPath = dbPath
 	GLOBAL.Configure = InitConfigure()
@@ -107,6 +109,8 @@ func InitDatabase(databaseTemplate []byte) error {
 // 使用：应用退出或测试清理时调用。
 // 边界：数据库未初始化时直接返回 nil；不删除数据库文件。
 func CloseDatabase() error {
+	ServerClientMu.Lock()
+	defer ServerClientMu.Unlock()
 	if GLOBAL.DB == nil {
 		return nil
 	}

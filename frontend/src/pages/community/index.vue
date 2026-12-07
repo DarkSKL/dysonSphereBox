@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {AlertCircle, ArrowRight, ChevronRight, PenSquare, RefreshCw} from '@lucide/vue'
-import {computed, ref} from 'vue'
+import {computed, nextTick, ref, watch} from 'vue'
 import CommunityBannerCarousel from '../../components/community/community-banner-carousel.vue'
 import CommunityPostCard from '../../components/community/community-post-card.vue'
 import CommunityPostCardSkeleton from '../../components/community/community-post-card-skeleton.vue'
 import {useBlockScrollRail} from '../../composables/community/useBlockScrollRail'
 import {useCommunityHome} from '../../composables/community/useCommunityHome'
+import {accountSessionKey} from '../../pages/services/account'
 
 definePage({meta: {layout: 'main', title: '首页', keepAlive: true}})
 
@@ -60,6 +61,18 @@ const {
 
 const showRailProgress = computed(() => posts.value.length > 0 && (blockCount.value > 1 || postsHasMore.value))
 const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
+
+// 刷新首页或切换账号作用域时将讨论墙横滑轨道复位到起点，避免停留在已失效区块。
+async function handleRefreshAll(): Promise<void> {
+  rail.resetToStart()
+  await home.refreshAll()
+  await nextTick()
+  rail.resetToStart()
+}
+
+watch(accountSessionKey, () => {
+  rail.resetToStart()
+})
 </script>
 
 <template>
@@ -184,7 +197,7 @@ const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
                     :class="{'is-spinning': postsLoading || bannersLoading}"
                     :disabled="postsLoading || bannersLoading"
                     aria-label="刷新社区首页"
-                    @click="home.refreshAll()"
+                    @click="handleRefreshAll()"
                   >
                     <RefreshCw :size="14" aria-hidden="true" />
                   </button>

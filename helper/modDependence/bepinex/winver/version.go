@@ -6,16 +6,24 @@ package winver
 
 import (
 	"DysonSphereBox/utils"
+	"encoding/binary"
 	"fmt"
 	"golang.org/x/sys/windows"
+	"runtime"
 	"unsafe"
 )
+
+// vsFixedFileInfoSignature 标识 Windows VS_FIXEDFILEINFO 结构的固定魔数。
+// 职责：供 ReadWindowsFileVersion 校验查询到的版本资源头部是否合法。
+// 使用：从版本缓冲区按小端序读取 Signature 后与该常量比对。
+// 边界：不匹配时视为版本资源无效，直接返回空版本号。
+const vsFixedFileInfoSignature uint32 = 0xFEEF04BD
 
 // ReadWindowsFileVersion 读取 Windows PE 文件版本号。
 // 职责：通过 version.dll 读取 DLL 的 VS_FIXEDFILEINFO 版本字段。
 // 使用：readBepInExVersion 优先读取 BepInEx.dll 文件版本时调用。
-// 边界：仅在 Windows API 可用且文件存在时返回版本；任何读取失败都返回空字符串。
-// 逻辑流：1. 校验文件存在 => 2. 调用 GetFileVersionInfoSizeW 获取缓冲区大小 => 3. 读取版本资源 => 4. 查询根版本结构 => 5. 格式化四段版本号。
+// 边界：仅在 Windows API 可用且文件存在时返回版本；任何读取失败或指针越界都返回空字符串，不将 uintptr 强转为 unsafe.Pointer。
+// 逻辑流：1. 校验文件存在 => 2. 调用 GetFileVersionInfoSizeW 获取缓冲区大小 => 3. 读取版本资源 => 4. 查询根版本结构偏移并校验边界 => 5. 按小端序解析并格式化四段版本号。
 func ReadWindowsFileVersion(path string) string {
 	if !utils.FileExists(path) {
 		return ""
@@ -25,6 +33,7 @@ func ReadWindowsFileVersion(path string) string {
 	if err != nil {
 		return ""
 	}
+	defer runtime.KeepAlive(pathPtr)
 
 	versionDLL := windows.NewLazySystemDLL("version.dll")
 	getFileVersionInfoSizeW := versionDLL.NewProc("GetFileVersionInfoSizeW")
@@ -37,6 +46,7 @@ func ReadWindowsFileVersion(path string) string {
 	}
 
 	buffer := make([]byte, size)
+	defer runtime.KeepAlive(buffer)
 	ok, _, _ := getFileVersionInfoW.Call(
 		uintptr(unsafe.Pointer(pathPtr)),
 		0,
@@ -51,6 +61,7 @@ func ReadWindowsFileVersion(path string) string {
 	if err != nil {
 		return ""
 	}
+	defer runtime.KeepAlive(rootPtr)
 
 	var fixedInfoPtr uintptr
 	var fixedInfoLength uint32
@@ -60,28 +71,45 @@ func ReadWindowsFileVersion(path string) string {
 		uintptr(unsafe.Pointer(&fixedInfoPtr)),
 		uintptr(unsafe.Pointer(&fixedInfoLength)),
 	)
-	if ok == 0 || fixedInfoPtr == 0 || fixedInfoLength < uint32(unsafe.Sizeof(vsFixedFileInfo{})) {
+	fixedInfoSize := unsafe.Sizeof(vsFixedFileInfo{})
+	if ok == 0 || fixedInfoPtr == 0 || fixedInfoLength < uint32(fixedInfoSize) {
 		return ""
 	}
 
-	fixedInfo := (*vsFixedFileInfo)(unsafe.Pointer(fixedInfoPtr))
-	if fixedInfo.Signature != 0xFEEF04BD {
+	basePtr := uintptr(unsafe.Pointer(&buffer[0]))
+	if fixedInfoPtr < basePtr {
 		return ""
 	}
+	offset := fixedInfoPtr - basePtr
+	if offset > uintptr(len(buffer)) || uintptr(len(buffer))-offset < fixedInfoSize {
+		return ""
+	}
+
+	raw := buffer[offset : offset+fixedInfoSize]
+	signatureOffset := unsafe.Offsetof(vsFixedFileInfo{}.Signature)
+	fileVersionMSOffset := unsafe.Offsetof(vsFixedFileInfo{}.FileVersionMS)
+	fileVersionLSOffset := unsafe.Offsetof(vsFixedFileInfo{}.FileVersionLS)
+
+	signature := binary.LittleEndian.Uint32(raw[signatureOffset : signatureOffset+4])
+	if signature != vsFixedFileInfoSignature {
+		return ""
+	}
+	fileVersionMS := binary.LittleEndian.Uint32(raw[fileVersionMSOffset : fileVersionMSOffset+4])
+	fileVersionLS := binary.LittleEndian.Uint32(raw[fileVersionLSOffset : fileVersionLSOffset+4])
 
 	return fmt.Sprintf(
 		"%d.%d.%d.%d",
-		fixedInfo.FileVersionMS>>16,
-		fixedInfo.FileVersionMS&0xffff,
-		fixedInfo.FileVersionLS>>16,
-		fixedInfo.FileVersionLS&0xffff,
+		fileVersionMS>>16,
+		fileVersionMS&0xffff,
+		fileVersionLS>>16,
+		fileVersionLS&0xffff,
 	)
 }
 
-// vsFixedFileInfo 映射 Windows VS_FIXEDFILEINFO 二进制结构。
-// 职责：承载 version.dll 返回的固定版本资源字段。
-// 使用：ReadWindowsFileVersion 将 unsafe 指针转换为该结构后读取 FileVersionMS/LS。
-// 边界：仅用于 Windows 文件版本读取，不应作为业务 DTO 或持久化模型。
+// vsFixedFileInfo 映射 Windows VS_FIXEDFILEINFO 二进制结构布局。
+// 职责：声明 version.dll 返回的固定版本资源字段顺序与尺寸，供安全偏移计算使用。
+// 使用：ReadWindowsFileVersion 通过 unsafe.Sizeof 与 unsafe.Offsetof 计算字段偏移，再以小端序从字节切片解析。
+// 边界：仅用于 Windows 文件版本读取布局描述，禁止将其与 uintptr 强转，也不应作为业务 DTO 或持久化模型。
 type vsFixedFileInfo struct {
 	// Signature 职责：标识版本结构签名；使用：读取前校验必须为 0xFEEF04BD；边界：不匹配时视为无效版本资源。
 	Signature uint32

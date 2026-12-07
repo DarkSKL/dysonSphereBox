@@ -14,6 +14,8 @@ import (
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
+
+	"gorm.io/gorm"
 )
 
 // needChangePasswordState 保存当前会话是否需要先修改密码。
@@ -28,7 +30,7 @@ var needChangePasswordState struct {
 // sessionMutationState 职责：串行会话替换与响应副作用，记录登录/退出/切服代次。
 // 使用：SaveToken、请求快照及响应接受检查；边界：随机起点隔离重启前后的 WebView 缓存，静默续期保留当前代次。
 var sessionMutationState = struct {
-	sync.Mutex
+	*sync.Mutex
 	generation uint64
 	// tokenOwner 区分数据库生命周期；仅成功读写后信任镜像，同代次只保留最近一次被替换的凭据。
 	tokenOwner    *core.Configure
@@ -47,7 +49,7 @@ var sessionMutationState = struct {
 	changed chan struct{}
 	// stopping 阻止桌面关闭后重新捕获可信业务作用域。
 	stopping bool
-}{generation: rand.Uint64()}
+}{Mutex: &core.ServerClientMu, generation: rand.Uint64()}
 
 // sessionRuntime 在桌面绑定前设置；无桌面宿主时直接使用现有数据库。
 var sessionRuntime struct {
@@ -392,22 +394,66 @@ func invalidateLocked() {
 	clearSessionUser()
 }
 
-// SwapServer 职责：原子切换HTTP目标及会话；使用：配置写入成功后；边界：同基址不清会话、不换客户端。
-func SwapServer(client *core.HTTPClient) error {
+// CurrentServerBaseURL 职责：读取当前应用服务器基址；使用：联机等不需要账号快照的调用方；边界：未初始化或已停止时返回空字符串。
+func CurrentServerBaseURL() string {
 	sessionMutationState.Lock()
-	if core.GLOBAL.ServerClient.BaseURL() == client.BaseURL() {
-		sessionMutationState.Unlock()
-		return nil
+	defer sessionMutationState.Unlock()
+	if sessionMutationState.stopping || core.GLOBAL.ServerClient == nil {
+		return ""
 	}
-	if err := clearSessionLocked(); err != nil {
-		sessionMutationState.Unlock()
-		return err
+	return core.GLOBAL.ServerClient.BaseURL()
+}
+
+// CurrentServerDialCredentials 职责：在同一把会话锁内原子读取当前服务器基址与账号 token；使用：联机控制链路拨号前捕获一致的服务器与凭据快照；边界：未初始化或已停止时返回空串，避免切服瞬间旧地址混用新会话凭据。
+func CurrentServerDialCredentials() (string, string) {
+	sessionMutationState.Lock()
+	defer sessionMutationState.Unlock()
+	if sessionMutationState.stopping || core.GLOBAL.ServerClient == nil {
+		return "", ""
 	}
-	core.GLOBAL.ServerClient = client
+	token, _ := tokenLocked()
+	return core.GLOBAL.ServerClient.BaseURL(), token
+}
+
+// SwapServer 职责：原子提交服务器地址和会话凭据，随后更新运行态；使用：设置保存规范化地址时；边界：同基址不清会话、不换客户端。
+func SwapServer(address string, client *core.HTTPClient) (bool, error) {
+	sessionMutationState.Lock()
+	changed, err := persistServerLocked(address, client)
 	sessionMutationState.Unlock()
-	emitSessionChange(systemConstant.AccountSessionChangeSwapped, "服务器已切换。")
-	notifySessionCleared()
-	return nil
+	if err == nil && changed {
+		emitSessionChange(systemConstant.AccountSessionChangeSwapped, "服务器已切换。")
+		notifySessionCleared()
+	}
+	return changed, err
+}
+
+// persistServerLocked 职责：在同一事务保存地址及清除旧凭据；使用：持有会话锁的切服流程；边界：事务失败时保留原客户端、代次和缓存。
+func persistServerLocked(address string, client *core.HTTPClient) (bool, error) {
+	db, configure := core.GLOBAL.DB, core.GLOBAL.Configure
+	if sessionMutationState.stopping || db == nil || configure == nil || client == nil {
+		return false, errors.New("服务器配置尚未就绪")
+	}
+	current := core.GLOBAL.ServerClient
+	changed := current == nil || current.BaseURL() != client.BaseURL()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := configure.ServerAddress.SetWithDB(tx, address); err != nil {
+			return err
+		}
+		if changed {
+			return configure.AccountToken.SetWithDB(tx, "")
+		}
+		return nil
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	sessionMutationState.tokenOwner = configure
+	sessionMutationState.cachedToken, sessionMutationState.tokenLoaded = "", true
+	sessionMutationState.generation++
+	core.GLOBAL.ServerClient = client
+	invalidateLocked()
+	setNeedChangePassword(false)
+	return true, nil
 }
 
 // setNeedChangePassword 更新强制改密状态。

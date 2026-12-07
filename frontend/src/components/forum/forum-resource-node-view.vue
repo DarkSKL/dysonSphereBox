@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {AlertTriangle, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2} from '@lucide/vue'
 import {NodeViewWrapper, type NodeViewProps} from '@tiptap/vue-3'
-import {computed} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumDraftBindings, ForumResource} from '../../types/forum'
 import {isNumericResourceSlot} from '../../utils/forum-markdown'
@@ -36,6 +36,18 @@ const takenDownInfo = computed(() => (
 const isBound = computed(() => Boolean(
   imageFile.value || videoFile.value || blueprintDraft.value || modDraft.value || saveFile.value || remoteResource.value,
 ))
+
+// 图片预览裂图兜底状态：仅当实际预览地址变更时重置，避免无效 URL 反复重绘。
+const remoteImageUrl = computed(() => (
+  remoteResource.value && remoteResource.value.type === 'image'
+    ? buildForumMediaUrl(remoteResource.value.id)
+    : ''
+))
+const activeImageUrl = computed(() => imageFile.value?.previewUrl || remoteImageUrl.value)
+const imageFailed = ref(false)
+watch(activeImageUrl, () => {
+  imageFailed.value = false
+})
 
 function removeLocalAndNode(): void {
   const currentSlot = slot.value
@@ -91,8 +103,17 @@ function remoteResourceSubtext(res: ForumResource): string {
           </button>
         </div>
         <div class="node-image-frame">
-          <img v-if="imageFile.previewUrl" :src="imageFile.previewUrl" :alt="imageFile.name" draggable="false" />
-          <div v-else class="node-preview-fallback">图片已选择（{{ imageFile.name }}）</div>
+          <img
+            v-if="imageFile.previewUrl && !imageFailed"
+            :key="imageFile.previewUrl"
+            :src="imageFile.previewUrl"
+            :alt="imageFile.name"
+            draggable="false"
+            @error="imageFailed = true"
+          />
+          <div v-else class="node-preview-fallback">
+            {{ imageFailed ? `图片预览加载失败（${imageFile.name}）` : `图片已选择（${imageFile.name}）` }}
+          </div>
         </div>
       </div>
     </template>
@@ -111,7 +132,17 @@ function remoteResourceSubtext(res: ForumResource): string {
           </button>
         </div>
         <div class="node-image-frame">
-          <img :src="buildForumMediaUrl(remoteResource.id)" :alt="remoteResource.name || '图片'" draggable="false" />
+          <img
+            v-if="remoteImageUrl && !imageFailed"
+            :key="remoteImageUrl"
+            :src="remoteImageUrl"
+            :alt="remoteResource.name || '图片'"
+            draggable="false"
+            @error="imageFailed = true"
+          />
+          <div v-else class="node-preview-fallback">
+            图片加载失败（{{ remoteResource.name || `资源 #${remoteResource.id}` }}）
+          </div>
         </div>
       </div>
     </template>

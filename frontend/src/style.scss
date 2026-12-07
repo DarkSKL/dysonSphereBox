@@ -585,6 +585,27 @@ samp,
   box-shadow: 0 18px 42px rgb(5 20 50 / 0.2), 0 0 0 1px var(--ds-border-subtle);
 }
 
+// 覆写 Driver.js 默认纯白三角箭头，使四向指示箭头在日夜主题下与气泡底色保持一致。
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-left {
+  border-color: transparent;
+  border-left-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-right {
+  border-color: transparent;
+  border-right-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-top {
+  border-color: transparent;
+  border-top-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-bottom {
+  border-color: transparent;
+  border-bottom-color: var(--ds-bg-panel-elevated);
+}
+
 .driver-popover.driverjs-theme-dsb .driver-popover-title {
   color: var(--ds-text-primary);
   font-size: 15px;

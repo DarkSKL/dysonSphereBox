@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {computed, defineAsyncComponent, reactive, ref, watch} from 'vue'
-import {Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
+import {computed, defineAsyncComponent, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
+import {Calculator, Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
@@ -55,6 +55,8 @@ const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void
 const tabs = useBlueprintPreviewTabs()
 const {tab: previewTab, previewTabs, algorithmMounted, algorithmReady, analysisMounted, selectTab} = tabs
 const previewAvailable = (): boolean => w.active && w.showPreview
+// 差量转发只处理当前任务；新任务检查预览能力前，先归还上一轮自动切开的标签。
+const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable, tabs)
 
 // =============== 预览协调 ===============
 // 说明：把 Viewer 暴露的 beginPreview/applyPreviewDelta/commitPreview/discardPreview 注册给 workspace，
@@ -83,16 +85,19 @@ watch(viewer, (panel) => {
       beginPreview: () => panel.beginPreview(),
       applyPreviewDelta: (event) => panel.applyPreviewDelta(event),
       commitPreview: (blueprint) => panel.commitPreview(blueprint),
-      discardPreview: () => panel.discardPreview(),
-      isReady: () => previewAvailable() && previewTab.value === 'preview' && panel.isReady(),
+      discardPreview: () => {
+        try { panel.discardPreview() } finally { previewFeed.finishTask() }
+      },
+      isReady: () => {
+        previewFeed.finishTask()
+        return previewAvailable() && previewTab.value === 'preview' && panel.isReady()
+      },
     }
     w.registerPreviewApi(api)
   } else {
     w.registerPreviewApi(undefined)
   }
 }, {immediate: true})
-// 转发层：按协议版本把生成事件拆为单场景差量；v4 只跟踪一个候选并重写对象 ID。生命周期仍由工作区负责。
-const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable, tabs)
 const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
 const previewStatus = computed(() => {
   if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
@@ -137,17 +142,35 @@ const openReportModal = (): void => {
 // 说明：拖动分隔条调整网格与预览高度，比例限制在 30%–80%；双击分隔条恢复默认。
 const split = ref(58)
 const host = ref<HTMLElement | null>(null)
+let stopResize: (() => void) | undefined
 const startResize = (event: PointerEvent): void => {
+  if (event.button !== 0 || stopResize) return
   const target = event.currentTarget as HTMLElement
-  target.setPointerCapture(event.pointerId)
+  const pointerId = event.pointerId
+  target.setPointerCapture(pointerId)
   const move = (next: PointerEvent): void => {
+    if (next.pointerId !== pointerId) return
     const rect = host.value?.getBoundingClientRect()
-    if (rect) split.value = Math.min(80, Math.max(30, (next.clientY - rect.top) / rect.height * 100))
+    if (rect?.height) split.value = Math.min(80, Math.max(30, (next.clientY - rect.top) / rect.height * 100))
   }
-  const stop = (): void => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', stop) }
+  const finish = (next: PointerEvent): void => {
+    if (next.pointerId === pointerId) stopResize?.()
+  }
+  stopResize = () => {
+    stopResize = undefined
+    target.removeEventListener('pointermove', move)
+    target.removeEventListener('pointerup', finish)
+    target.removeEventListener('pointercancel', finish)
+    target.removeEventListener('lostpointercapture', finish)
+    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId)
+  }
   target.addEventListener('pointermove', move)
-  target.addEventListener('pointerup', stop)
+  target.addEventListener('pointerup', finish)
+  target.addEventListener('pointercancel', finish)
+  target.addEventListener('lostpointercapture', finish)
 }
+onBeforeUnmount(() => stopResize?.())
+onDeactivated(() => stopResize?.())
 const resizeByKey = (event: KeyboardEvent): void => {
   if (event.key === 'ArrowUp') split.value = Math.max(30, split.value - 4)
   if (event.key === 'ArrowDown') split.value = Math.min(80, split.value + 4)
@@ -164,8 +187,8 @@ const resizeByKey = (event: KeyboardEvent): void => {
     <header class="bench-bar">
       <div class="bench-title"><h1>量化与蓝图</h1></div>
       <div class="bench-actions">
-        <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? '修改参数后自动计算并生成预览，点击暂停' : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
-        <n-button v-if="!w.autoRun" size="small" :loading="w.solving" :disabled="w.loadingDataset || !w.detail || w.generating || w.importing" @click="w.calculate">计算</n-button>
+        <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary :aria-label="w.autoRun ? '实时' : '已暂停'" @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? '修改参数后自动计算并生成预览，点击暂停' : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
+        <n-tooltip v-if="!w.autoRun"><template #trigger><span class="bar-action-trigger"><n-button size="small" aria-label="计算" :loading="w.solving" :disabled="w.loadingDataset || !w.detail || w.generating || w.importing" @click="w.calculate"><template #icon><Calculator :size="14" /></template>计算</n-button></span></template>按当前参数执行一次量化计算</n-tooltip>
         <span class="bar-divider" />
         <n-button
           v-if="!w.replay && (w.supportsOilCycle || w.deliverItemIds.length || w.activeDeliverableItems.length)"
@@ -282,6 +305,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
 .bench-bar { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .bench-title h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .bench-actions { display: flex; min-width: 0; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+.bar-action-trigger { display: inline-flex; }
 .bench-title { flex: 0 0 auto; }
 .bar-divider { width: 1px; height: 18px; margin: 0 4px; background: var(--ds-border-default); }
 .bench-alert { margin-bottom: 8px; }
@@ -330,6 +354,6 @@ const resizeByKey = (event: KeyboardEvent): void => {
 .import-detect { margin: 8px 0 0; color: var(--ds-success); font-size: 12px; }
 .import-actions { display: flex; justify-content: space-between; margin: 16px 0; }
 @keyframes preview-progress-travel { from { transform: translateX(-35%) scaleX(.35); } to { transform: translateX(100%) scaleX(.35); } }
-@media (max-width: 1099px) { .bench-actions :deep(.n-button__content) { display: none; } .bench-actions :deep(.n-button__icon) { margin: 0; } }
+@media (max-width: 1099px) { .bench-actions :deep(.n-button:has(.n-button__icon) .n-button__content) { display: none; } .bench-actions :deep(.n-button__icon) { margin: 0; } }
 @media (prefers-reduced-motion: reduce) { .preview-progress::after { animation: none; transform: scaleX(1); opacity: .65; } .bench-splitter span { transition: none; } .preview-tab, .preview-tab::after { transition: none; } }
 </style>

@@ -172,11 +172,11 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
   <!-- * 说明：SVG 极坐标雷达图，每条产线一根辐条，半径为负载；琥珀虚线为台数加权平均，辐条末端为产物图标 -->
   <!-- * 交互：指针靠近辐条高亮该产线并显示设备、需求台数、喷涂与功率 -->
   <!-- * 依赖：统计报告 lines；主产物名称取自同一量化方案 -->
-  <!-- * 边界：静态预测，不代表游戏实测；少于 3 条产线时改用列表 -->
+  <!-- * 边界：静态预测，不代表游戏实测；少于 3 条产线或绘图区过小时改用列表 -->
   <AnalysisPage>
     <div class="radar" :class="{'is-dark': palette.dark}">
       <div ref="plot" class="radar-plot" :class="{'has-focus': focus}" @pointermove="onMove" @pointerleave="onLeave">
-        <template v-if="asRadar">
+        <template v-if="geometry && radar">
           <!-- 雷达扫描：沿外接圆缓慢旋转的渐隐扇面，只作装饰 -->
           <div v-if="geometry" class="radar-sweep" :style="{left: `${geometry.cx}px`, top: `${geometry.cy}px`, width: `${geometry.radius * 2}px`, height: `${geometry.radius * 2}px`, '--sweep': colors.line}" aria-hidden="true" />
           <svg v-if="geometry && radar" class="radar-svg" :viewBox="`0 0 ${size.width} ${size.height}`" role="img" :aria-label="ariaLabel">
@@ -209,8 +209,8 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
             <small>{{ rows.length }} 条产线 · {{ machines }} 台设备</small>
           </div>
         </template>
-        <!-- 少于 3 条产线：雷达图围不出面积，逐条列出负载 -->
-        <ul v-else-if="rows.length" class="radar-list">
+        <!-- 辐条不足或空间不足时，逐条列出负载 -->
+        <ul v-else-if="rows.length" class="radar-list" tabindex="0" aria-label="产线负载列表">
           <li v-for="row in rows" :key="row.index">
             <ItemIcon :name="row.name" :size="22" />
             <span class="list-name">{{ row.name }}</span>
@@ -270,8 +270,8 @@ const ariaLabel = computed(() => `产线负载雷达图：平均 ${formatPercent
 .radar-summary strong { color: var(--ds-text-primary); font-size: 24px; font-weight: 600; line-height: 1.1; }
 .radar-summary small { color: var(--ds-text-muted); font-size: 11px; }
 
-.radar-list { display: flex; height: 100%; box-sizing: border-box; flex-direction: column; justify-content: center; gap: 10px; margin: 0; padding: 16px 24px; list-style: none; }
-.radar-list li { display: grid; grid-template-columns: 22px minmax(80px, 160px) minmax(0, 1fr) 44px auto; align-items: center; gap: 10px; color: var(--ds-text-secondary); font-size: 12px; }
+.radar-list { display: flex; height: 100%; box-sizing: border-box; flex-direction: column; justify-content: safe center; gap: 10px; margin: 0; padding: 16px 24px; overflow: auto; list-style: none; }
+.radar-list li { display: grid; flex: 0 0 auto; grid-template-columns: 22px minmax(80px, 160px) minmax(0, 1fr) 44px auto; align-items: center; gap: 10px; color: var(--ds-text-secondary); font-size: 12px; }
 .list-name { overflow: hidden; color: var(--ds-text-primary); text-overflow: ellipsis; white-space: nowrap; }
 .list-bar { height: 8px; overflow: hidden; border-radius: 4px; background: var(--ds-hover-bg); }
 .list-bar i { display: block; height: 100%; border-radius: 4px; }

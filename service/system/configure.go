@@ -36,6 +36,9 @@ func (model *ConfigurationService) waitForDatabase() {
 // 使用：前端初始化设置表单或业务服务需要读取动态配置时调用。
 // 边界：配置不存在时返回空字符串；数据库未初始化时由 ConfigUnit 返回错误。
 func (model *ConfigurationService) GetConfig(group string, key string) (string, error) {
+	if systemHelper.IsPrivateConfig(group) {
+		return "", fmt.Errorf("账号凭据及内部账号配置不能通过通用配置读取")
+	}
 	model.waitForDatabase()
 	return core.InitConfigUnit(group, key).Get()
 }
@@ -47,6 +50,9 @@ func (model *ConfigurationService) GetConfig(group string, key string) (string, 
 // 非空时必须是 http/https 基础地址；其它配置只写入数据库。
 // 逻辑流：1. 按配置键归一化值或拒绝无效值 => 2. 服务器地址交给 setServerAddress 刷新 GLOBAL.ServerClient => 3. 写入 ConfigUnit => 4. 记录配置变更结果。
 func (model *ConfigurationService) SetConfig(group string, key string, value string) error {
+	if systemHelper.IsPrivateConfig(group) {
+		return fmt.Errorf("账号凭据及内部账号配置不能通过通用配置修改")
+	}
 	model.waitForDatabase()
 	switch {
 	case group == "Game" && key == "StartupFilePath":
@@ -75,10 +81,9 @@ func (model *ConfigurationService) SetConfig(group string, key string, value str
 }
 
 // setServerAddress 保存服务器连接地址并刷新全局 HTTP 客户端。
-// 职责：校验并归一化地址，先构造新客户端再持久化，成功后替换 GLOBAL.ServerClient；生效地址变化时清除账号会话。
+// 职责：校验地址并交给账号会话原子切换；使用成功结果记录生效地址变更。
 // 使用：SetConfig 命中 System/ServerAddress 时调用。
 // 边界：空值表示恢复默认地址；格式无效时不写入配置、不替换客户端。
-// 逻辑流：1. 归一化地址 => 2. 构造新 ServerClient 校验格式 => 3. 写入 ConfigUnit => 4. 替换 GLOBAL.ServerClient => 5. 地址变化时清除账号会话 => 6. 记录日志。
 func (model *ConfigurationService) setServerAddress(group string, key string, value string) error {
 	value = strings.TrimSpace(value)
 	if value != "" {
@@ -98,16 +103,12 @@ func (model *ConfigurationService) setServerAddress(group string, key string, va
 		return err
 	}
 
-	if err := core.InitConfigUnit(group, key).Set(value); err != nil {
+	changed, err := accountHelper.SwapServer(value, httpClient)
+	if err != nil {
 		systemHelper.RecordSetConfigFailure(group, key, err)
 		return err
 	}
-
-	previousAddress := core.GLOBAL.ServerClient.BaseURL()
-	if err := accountHelper.SwapServer(httpClient); err != nil {
-		return err
-	}
-	if previousAddress != httpClient.BaseURL() {
+	if changed {
 		systemHelper.RecordSetConfigSuccess(group, key)
 	}
 
@@ -119,5 +120,6 @@ func (model *ConfigurationService) setServerAddress(group string, key string, va
 // 使用：前端渲染配置表单或配置项列表时调用。
 // 边界：只返回 helper 定义的配置清单，不读取具体配置值。
 func (model *ConfigurationService) GetConfigUnits() ([]systemHelper.ConfigUnitInfo, error) {
+	model.waitForDatabase()
 	return systemHelper.GetConfigUnits()
 }

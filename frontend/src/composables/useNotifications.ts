@@ -13,13 +13,18 @@ import {
 import {useAnnouncements} from './useAnnouncements'
 
 // =============== 应用级消息状态 ===============
-// 说明：切换账号时整体作废同步队列；连续 SSE 事件合并为当前一轮和至多一轮补查。
+// 说明：切换账号时整体作废同步队列；连续 SSE 事件合并为当前一轮和至多一轮补查；
+//       通过 inboxRevision/countRevision 隔离在途读取与单条/批量标读竞态，避免旧列表响应回写未读态。
 interface RefreshScope {
   key: string
   unread: boolean
   list: boolean
   more: boolean
   running: boolean
+  inboxRevision: number
+  countRevision: number
+  pendingWrites: number
+  staleInboxMode: 'none' | 'refresh' | 'more'
 }
 
 const announcements = useAnnouncements()
@@ -57,18 +62,58 @@ function patchInboxEntriesReadAt(ids: ReadonlySet<string>, readAt: string): void
   if (changed) inbox.value = {page: currentInbox.page, list}
 }
 
-// 后端查询没有前端副作用，只有请求归属与当前页面匹配且未处于一键已读提交期间时才更新未读数。
+// 一键已读完成后将本地已加载列表中的所有未读且未撤回条目统一标为已读，防止并发分页或中间态遗漏。
+function patchAllLoadedInboxEntriesRead(readAt: string): void {
+  const currentInbox = inbox.value
+  if (!currentInbox) return
+  let changed = false
+  const list = currentInbox.list.map((item) => {
+    if (item.readAt || item.recalledAt) return item
+    changed = true
+    return {...item, readAt} as InboxEntry
+  })
+  if (changed) inbox.value = {page: currentInbox.page, list}
+}
+
+// 写操作结束后若此前有被丢弃的在途列表刷新/翻页请求，待全部写入完成后统一补拉一次最新数据。
+function scheduleStaleInboxRecovery(current: RefreshScope): void {
+  if (current.pendingWrites > 0) {
+    refresh(true, false)
+    return
+  }
+  const staleMode = current.staleInboxMode
+  current.staleInboxMode = 'none'
+  if (staleMode === 'refresh') {
+    refresh(true, panelOpen.value)
+    return
+  }
+  if (staleMode === 'more' && panelOpen.value && !announcementTab.value && hasMore.value) {
+    current.more = true
+    refresh(true, false)
+    return
+  }
+  refresh(true, false)
+}
+
+// 后端查询没有前端副作用，只有请求归属与当前页面匹配、未处于一键已读提交期间且计数代次未变更时才更新未读数。
 async function loadCount(current: RefreshScope): Promise<void> {
+  const startCountRevision = current.countRevision
   try {
     const count = await fetchNotificationUnread(current.key)
-    if (isCurrent(current) && !markingAllRead.value) unread.value = count
+    if (isCurrent(current) && !markingAllRead.value && startCountRevision === current.countRevision) {
+      unread.value = count
+    }
   } catch {
-    if (isCurrent(current)) void syncNotificationSession(current.key)
+    if (isCurrent(current) && startCountRevision === current.countRevision) {
+      void syncNotificationSession(current.key)
+    }
   }
 }
 
-// 续载只读取下一批；刷新重读已经展示的范围，使新增、撤回及已读状态同步生效。
+// 续载只读取下一批；刷新重读已经展示的范围，使新增、撤回及已读状态同步生效；
+// 若请求期间发生单条标读或一键已读（inboxRevision 变更），丢弃旧快照避免覆盖本地已读状态。
 async function loadInbox(current: RefreshScope, append: boolean): Promise<void> {
+  const startInboxRevision = current.inboxRevision
   const previous = inbox.value
   const last = previous?.page ?? 1
   const first = append ? last + 1 : 1
@@ -84,12 +129,22 @@ async function loadInbox(current: RefreshScope, append: boolean): Promise<void> 
     for (let page = first; page <= end; page++) {
       const result = await fetchNotificationInbox(current.key, page)
       if (!isCurrent(current)) return
+      if (startInboxRevision !== current.inboxRevision) {
+        if (current.pendingWrites > 0) {
+          current.staleInboxMode = append && current.staleInboxMode === 'none' ? 'more' : 'refresh'
+        } else if (panelOpen.value) {
+          if (append && !current.list) current.more = true
+          else current.list = true
+        }
+        return
+      }
       for (const entry of result.list) {
         const pendingReadAt = !entry.readAt && !entry.recalledAt ? optimisticReadAt.get(entry.ID) : undefined
         entries.set(entry.ID, pendingReadAt ? ({...entry, readAt: pendingReadAt} as InboxEntry) : entry)
       }
       const remaining = result.list.length > 0 && page * result.pageSize < result.total
       if (!remaining || page === end) {
+        if (startInboxRevision !== current.inboxRevision) return
         inbox.value = {page, list: [...entries.values()]}
         hasMore.value = remaining
         if (!append) listRevision.value += 1
@@ -97,7 +152,7 @@ async function loadInbox(current: RefreshScope, append: boolean): Promise<void> 
       }
     }
   } catch (error) {
-    if (isCurrent(current)) {
+    if (isCurrent(current) && startInboxRevision === current.inboxRevision) {
       const target = append ? moreError : listError
       target.value = error instanceof Error ? error.message : String(error)
       void syncNotificationSession(current.key)
@@ -147,7 +202,19 @@ function flushAnnouncements(): void {
 // 说明：在账号引导前接收 Wails 事件；账号首次可用时补查，即使连接或事件先于界面初始化。
 export function installNotificationSync(): () => void {
   const disposeScope = watch(accountSessionKey, (key) => {
-    scope = key ? {key, unread: false, list: false, more: false, running: false} : undefined
+    scope = key
+      ? {
+          key,
+          unread: false,
+          list: false,
+          more: false,
+          running: false,
+          inboxRevision: 0,
+          countRevision: 0,
+          pendingWrites: 0,
+          staleInboxMode: 'none',
+        }
+      : undefined
     unread.value = null
     inbox.value = null
     listRevision.value = 0
@@ -218,12 +285,16 @@ export function useNotifications() {
   }
 
   // =============== 自动标读 ===============
-  // 说明：点击未读站内信即乐观标为已读并按条目去重提交，支持连续点选多条；失败时回滚本地状态并同步未读数。
+  // 说明：点击未读站内信即乐观标为已读并按条目去重提交，支持连续点选多条；
+  //       写入前后递增 inboxRevision/countRevision 防止在途旧列表响应把条目覆写回未读态，失败时回滚并同步未读数。
   async function markRead(entry: InboxEntry): Promise<void> {
     const current = scope
     if (!current || entry.readAt || entry.recalledAt || optimisticReadAt.has(entry.ID)) return
     const readAt = new Date().toISOString()
     const target = new Set([entry.ID])
+    current.inboxRevision += 1
+    current.countRevision += 1
+    current.pendingWrites += 1
     optimisticReadAt.set(entry.ID, readAt)
     actionError.value = ''
     patchInboxEntriesReadAt(target, readAt)
@@ -234,21 +305,28 @@ export function useNotifications() {
       await markNotificationRead(current.key, entry.ID)
       if (isCurrent(current)) {
         optimisticReadAt.delete(entry.ID)
-        refresh(true, false)
+        current.inboxRevision += 1
+        current.countRevision += 1
+        current.pendingWrites = Math.max(0, current.pendingWrites - 1)
+        scheduleStaleInboxRecovery(current)
       }
     } catch (error) {
       if (isCurrent(current)) {
         optimisticReadAt.delete(entry.ID)
+        current.inboxRevision += 1
+        current.countRevision += 1
+        current.pendingWrites = Math.max(0, current.pendingWrites - 1)
         patchInboxEntriesReadAt(target, '')
         actionError.value = error instanceof Error ? error.message : String(error)
-        refresh(true, false)
+        scheduleStaleInboxRecovery(current)
         void syncNotificationSession(current.key)
       }
     }
   }
 
   // =============== 一键已读 ===============
-  // 说明：批量确认当前账号全部桌面可见未读站内信；先乐观清空本地未读态，完成后以服务端未读数为准，失败时回滚并同步列表。
+  // 说明：批量确认当前账号全部桌面可见未读站内信；写入前后递增 inboxRevision/countRevision 阻止旧列表/旧计数回写，
+  //       完成后补齐本地所有已加载未读条目并按需补刷，失败时回滚并同步列表。
   async function markAllRead(): Promise<boolean> {
     const current = scope
     if (!current || markingAllRead.value) return false
@@ -259,6 +337,9 @@ export function useNotifications() {
     const readAt = new Date().toISOString()
     const pendingSet = new Set(pendingIDs)
     const previousUnread = unread.value
+    current.inboxRevision += 1
+    current.countRevision += 1
+    current.pendingWrites += 1
     markingAllRead.value = true
     actionError.value = ''
     for (const id of pendingIDs) optimisticReadAt.set(id, readAt)
@@ -270,13 +351,21 @@ export function useNotifications() {
       await markAllNotificationsRead(current.key)
       if (isCurrent(current)) {
         for (const id of pendingIDs) optimisticReadAt.delete(id)
+        patchAllLoadedInboxEntriesRead(readAt)
+        current.inboxRevision += 1
+        current.countRevision += 1
+        current.pendingWrites = Math.max(0, current.pendingWrites - 1)
         markingAllRead.value = false
-        refresh(true, false)
+        scheduleStaleInboxRecovery(current)
       }
       return true
     } catch (error) {
       if (isCurrent(current)) {
         for (const id of pendingIDs) optimisticReadAt.delete(id)
+        current.inboxRevision += 1
+        current.countRevision += 1
+        current.pendingWrites = Math.max(0, current.pendingWrites - 1)
+        current.staleInboxMode = 'none'
         markingAllRead.value = false
         patchInboxEntriesReadAt(pendingSet, '')
         unread.value = previousUnread

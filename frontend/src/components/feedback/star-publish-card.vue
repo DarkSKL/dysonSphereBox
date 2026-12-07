@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {AlertCircle, SendHorizontal, X} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
-import {computed, nextTick, ref, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
 import {accountUser} from '../../pages/services/account'
@@ -32,12 +32,96 @@ const emit = defineEmits<{
 // 交互：打开自动聚焦正文输入框，Ctrl/Cmd + Enter 快捷提交；点击遮罩、关闭图标或 Esc 收起并保留草稿。
 // 边界：提交审核期间禁止关闭，遮罩点击要求按下与抬起均落在遮罩自身，避免划选文字拖出误关。
 const theme = useGalaxyTheme()
+const cardRef = ref<HTMLElement>()
 const inputRef = ref<InputInst>()
+const active = ref(true)
 let pointerStartedOnBackdrop = false
+let keydownBound = false
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]',
+].join(',')
 
 const currentNickName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '我的昵称')
 const publishIdentityLabel = computed(() => (props.showName ? `以 ${currentNickName.value} 署名发布` : '匿名发布'))
 const canSubmit = computed(() => props.valid && !props.disabled && !props.saving)
+
+// =============== 焦点循环陷阱与全局快捷键 ===============
+// 说明：在弹窗打开且页面处于激活态期间注册 window 级 keydown 监听，统一承接 Escape 关闭与 Tab 焦点循环。
+// 边界：页面被 KeepAlive 缓存或弹窗关闭时立即注销；外层全局抽屉/弹窗聚焦时不拦截其按键。
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.tabIndex < 0 || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') {
+      return false
+    }
+    if (el.closest('[inert], [hidden]')) return false
+    return el.offsetParent !== null || el.getClientRects().length > 0
+  })
+}
+
+function handleModalKeydown(event: KeyboardEvent): void {
+  const container = cardRef.value
+  if (!props.open || !active.value || !container?.isConnected) return
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (activeEl?.closest('.n-modal-container, .n-drawer-container')) return
+
+  if (event.key === 'Escape') {
+    if (event.defaultPrevented || event.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    requestClose()
+    return
+  }
+
+  if (event.key === 'Tab') {
+    const focusables = getFocusableElements(container)
+    if (!focusables.length) {
+      event.preventDefault()
+      container.focus({preventScroll: true})
+      return
+    }
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const inside = activeEl ? container.contains(activeEl) : false
+
+    if (!inside) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus({preventScroll: true})
+    } else if (event.shiftKey) {
+      if (activeEl === first || activeEl === container) {
+        event.preventDefault()
+        last.focus({preventScroll: true})
+      }
+    } else if (activeEl === last) {
+      event.preventDefault()
+      first.focus({preventScroll: true})
+    }
+  }
+}
+
+function syncKeydownListener(enabled: boolean): void {
+  if (enabled && !keydownBound) {
+    window.addEventListener('keydown', handleModalKeydown)
+    keydownBound = true
+  } else if (!enabled && keydownBound) {
+    window.removeEventListener('keydown', handleModalKeydown)
+    keydownBound = false
+  }
+}
+
+watch(
+  [() => props.open, active],
+  ([opened, isActive]) => {
+    syncKeydownListener(opened && isActive)
+  },
+  {immediate: true},
+)
 
 watch(
   () => props.open,
@@ -48,6 +132,16 @@ watch(
   },
   {immediate: true},
 )
+
+onActivated(() => {
+  active.value = true
+})
+onDeactivated(() => {
+  active.value = false
+})
+onBeforeUnmount(() => {
+  syncKeydownListener(false)
+})
 
 function onBackdropPointerDown(): void {
   pointerStartedOnBackdrop = true
@@ -90,13 +184,14 @@ function onKeydown(event: KeyboardEvent): void {
       @pointerdown.self="onBackdropPointerDown"
       @click.self="onBackdropClick"
       @wheel.stop
-      @keydown.esc.stop.prevent="requestClose"
     >
       <section
+        ref="cardRef"
         class="star-publish-card ds-bracket"
         role="dialog"
         aria-modal="true"
         aria-labelledby="feedback-publish-card-title"
+        tabindex="-1"
         @pointerdown="onCardPointerDown"
       >
         <header class="publish-header">
@@ -234,6 +329,10 @@ function onKeydown(event: KeyboardEvent): void {
 
   &.ds-bracket::after {
     z-index: 4;
+  }
+
+  &:focus {
+    outline: none;
   }
 }
 

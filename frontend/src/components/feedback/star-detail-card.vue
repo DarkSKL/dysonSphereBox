@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {AlertCircle, Compass, FilePlus2, RotateCw, Trash2, X} from '@lucide/vue'
-import {computed, nextTick, ref, shallowRef, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
 import {accountUser} from '../../pages/services/account'
@@ -57,6 +57,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
+  cancelMode: []
   retry: []
   locate: []
   supplement: []
@@ -70,7 +71,10 @@ const emit = defineEmits<{
 // 说明：复用星图双主题色板；卡片退场期间保留最后一帧星体信息，避免关闭过渡时文字突然变空。
 // 边界：不发起业务请求，离场结束后清空快照。
 const theme = useGalaxyTheme()
+const cardRef = ref<HTMLElement>()
 const heading = ref<HTMLElement>()
+const withdrawBtnRef = ref<HTMLButtonElement>()
+const active = ref(true)
 const snapshot = shallowRef<HeaderSnapshot | null>(null)
 
 function isAnonymousDisplay(name: string | undefined): boolean {
@@ -149,15 +153,147 @@ const minimapSelected = computed(() => {
   return source ? {x: source.x, y: source.y, z: source.z} : null
 })
 
-// =============== 焦点接管与遮罩关闭守卫 ===============
-// 说明：打开或切星时聚焦卡片标题以便 Escape 立即生效；仅当按下与抬起均落在遮罩自身才关闭，防止划选正文拖出边界误关。
+// =============== 焦点接管、循环陷阱与遮罩关闭守卫 ===============
+// 说明：打开或切星时聚焦卡片标题；通过 window 级 keydown 统一承接 Escape 关闭与 Tab 焦点循环，
+//       确保收起留言框、行内编辑或撤回确认条后焦点归还卡片，不再掉落到 body 导致 Escape 失效。
+// 边界：仅当按下与抬起均落在遮罩自身才关闭；页面被 KeepAlive 缓存或弹窗关闭时立即注销全局监听。
 let pointerStartedOnBackdrop = false
+let keydownBound = false
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]',
+].join(',')
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.tabIndex < 0 || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') {
+      return false
+    }
+    if (el.closest('[inert], [hidden]')) return false
+    return el.offsetParent !== null || el.getClientRects().length > 0
+  })
+}
+
+function focusCardContainer(preferred?: HTMLElement | null): void {
+  if (preferred && preferred.isConnected && !preferred.hasAttribute('disabled') && preferred.getAttribute('aria-disabled') !== 'true') {
+    preferred.focus({preventScroll: true})
+    return
+  }
+  if (heading.value?.isConnected) {
+    heading.value.focus({preventScroll: true})
+    return
+  }
+  cardRef.value?.focus({preventScroll: true})
+}
+
+function restoreFocusToCard(preferred?: HTMLElement | null): void {
+  void nextTick(() => {
+    if (!props.open || !cardRef.value?.isConnected) return
+    const current = document.activeElement
+    if (current instanceof HTMLElement && current !== document.body && cardRef.value.contains(current)) return
+    focusCardContainer(preferred)
+  })
+}
+
+function handleModalKeydown(event: KeyboardEvent): void {
+  const container = cardRef.value
+  if (!props.open || !active.value || !container?.isConnected) return
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  // 若当前聚焦在更高层级的全局弹窗或抽屉中（如通知中心、账号弹窗），不劫持其键盘交互。
+  if (activeEl?.closest('.n-modal-container, .n-drawer-container')) return
+
+  if (event.key === 'Escape') {
+    if (event.defaultPrevented || event.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (props.writing) return
+    if (props.confirmWithdraw) {
+      emit('cancelWithdraw')
+      restoreFocusToCard(withdrawBtnRef.value)
+      return
+    }
+    if (props.activeMode) {
+      emit('cancelMode')
+      restoreFocusToCard()
+      return
+    }
+    emit('close')
+    return
+  }
+
+  if (event.key === 'Tab') {
+    const focusables = getFocusableElements(container)
+    if (!focusables.length) {
+      event.preventDefault()
+      focusCardContainer()
+      return
+    }
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const inside = activeEl ? container.contains(activeEl) : false
+
+    if (!inside) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus({preventScroll: true})
+    } else if (event.shiftKey) {
+      if (activeEl === first || activeEl === container || activeEl === heading.value) {
+        event.preventDefault()
+        last.focus({preventScroll: true})
+      }
+    } else if (activeEl === last) {
+      event.preventDefault()
+      first.focus({preventScroll: true})
+    }
+  }
+}
+
+function syncKeydownListener(enabled: boolean): void {
+  if (enabled && !keydownBound) {
+    window.addEventListener('keydown', handleModalKeydown)
+    keydownBound = true
+  } else if (!enabled && keydownBound) {
+    window.removeEventListener('keydown', handleModalKeydown)
+    keydownBound = false
+  }
+}
+
+watch(
+  [() => props.open, active],
+  ([opened, isActive]) => {
+    syncKeydownListener(opened && isActive)
+  },
+  {immediate: true},
+)
 
 watch([() => props.open, () => props.starId], ([opened]) => {
   pointerStartedOnBackdrop = false
   if (!opened) return
-  void nextTick(() => heading.value?.focus({preventScroll: true}))
+  void nextTick(() => focusCardContainer())
 }, {immediate: true})
+
+watch(() => props.activeMode, (next, prev) => {
+  if (props.open && prev && !next) restoreFocusToCard()
+})
+
+watch(() => props.confirmWithdraw, (next, prev) => {
+  if (props.open && prev && !next) restoreFocusToCard(withdrawBtnRef.value)
+})
+
+onActivated(() => {
+  active.value = true
+})
+onDeactivated(() => {
+  active.value = false
+})
+onBeforeUnmount(() => {
+  syncKeydownListener(false)
+})
 
 function onBackdropPointerDown(): void {
   pointerStartedOnBackdrop = true
@@ -177,6 +313,7 @@ function requestClose(): void {
   if (props.writing) return
   if (props.confirmWithdraw) {
     emit('cancelWithdraw')
+    restoreFocusToCard(withdrawBtnRef.value)
     return
   }
   emit('close')
@@ -188,7 +325,7 @@ function onAfterLeave(): void {
 }
 
 defineExpose({
-  focusHeading: () => heading.value?.focus({preventScroll: true}),
+  focusHeading: () => focusCardContainer(),
 })
 </script>
 
@@ -206,16 +343,17 @@ defineExpose({
       @pointerdown.self="onBackdropPointerDown"
       @click.self="onBackdropClick"
       @wheel.stop
-      @keydown.esc.stop.prevent="requestClose"
     >
       <!-- 右上角星图缩略图：纯展示，不拦截指针 -->
       <GalaxyMinimap v-if="minimapStars.length" :stars="minimapStars" :selected="minimapSelected" />
 
       <section
+        ref="cardRef"
         class="star-detail-card ds-bracket"
         role="dialog"
         aria-modal="true"
         aria-labelledby="feedback-star-card-title"
+        tabindex="-1"
         :style="{'--star-accent': starAccent}"
         @pointerdown="onCardPointerDown"
       >
@@ -290,6 +428,7 @@ defineExpose({
               <n-tooltip v-if="hasOwnerTools" :delay="220" placement="bottom">
                 <template #trigger>
                   <button
+                    ref="withdrawBtnRef"
                     type="button"
                     class="tool-icon-btn is-danger"
                     :class="{'is-active': confirmWithdraw}"
@@ -453,6 +592,10 @@ defineExpose({
 
   &.ds-bracket::after {
     z-index: 4;
+  }
+
+  &:focus {
+    outline: none;
   }
 }
 

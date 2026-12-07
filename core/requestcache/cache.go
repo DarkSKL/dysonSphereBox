@@ -203,9 +203,10 @@ func (cache *Cache) Read(caller context.Context, scope Scope, method Method, for
 		return cache.deliver(caller, current, result, err)
 	}
 
-	// 每条查询记录持有自己的合并组，写后失效使新读取进入新的组。
+	// 每条查询记录持有自己的合并组，写后失效使新读取进入新的组；
+	// 仅非强刷读取与后台重验共用 "" 合并组，显式强刷保留独立的 "true" 合并组以确保发出新请求。
 	flightKey := strconv.FormatBool(force)
-	if method.RevalidateAfter > 0 {
+	if method.RevalidateAfter > 0 && !force {
 		flightKey = ""
 	}
 	ready := current.shared.DoChan(flightKey, func() (any, error) {

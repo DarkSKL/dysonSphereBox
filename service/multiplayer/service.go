@@ -27,13 +27,17 @@ func defaultController() *controller {
 	defaultControllerOnce.Do(func() {
 		defaultControllerRef = newController(options{
 			socketURL: func() (string, error) {
-				base := ""
-				if core.GLOBAL.ServerClient != nil {
-					base = core.GLOBAL.ServerClient.BaseURL()
-				}
-				return mpAPI.SocketURL(base)
+				return mpAPI.SocketURL(accountHelper.CurrentServerBaseURL())
 			},
 			token: accountHelper.Token,
+			dialTarget: func() (string, string, error) {
+				baseURL, token := accountHelper.CurrentServerDialCredentials()
+				socketURL, err := mpAPI.SocketURL(baseURL)
+				if err != nil {
+					return "", "", err
+				}
+				return socketURL, token, nil
+			},
 			emit: func(state State) {
 				if core.GLOBAL.RuntimeContext != nil {
 					runtime.EventsEmit(core.GLOBAL.RuntimeContext, mpConstant.StateEventName, state)

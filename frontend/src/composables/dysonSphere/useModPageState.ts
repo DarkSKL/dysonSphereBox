@@ -48,6 +48,7 @@ export const useModPageState = () => {
     Object.fromEntries((installedQuery.data.value ?? []).map((pack) => [pack.packageKey, true])),
   )
   const installingPackageKeys = ref<Record<string, boolean>>({})
+  const cancellingPackageKeys = ref<Record<string, boolean>>({})
   const failedPackageKeys = ref<Record<string, boolean>>({})
   const packageProgress = ref<Record<string, number>>({})
   const packageProgressStatus = ref<Record<string, string>>({})
@@ -63,6 +64,7 @@ export const useModPageState = () => {
   let loadMoreObserver: IntersectionObserver | null = null
   let disposeInstallProgressListener: (() => void) | null = null
   let searchRefreshTimer: number | undefined
+  let packageQuerySeq = 0
 
   const selectedPack = computed<modDependence.RemoteModPackageDTO | undefined>(() => {
   return packageList.value.find((pack) => pack.key === selectedPackKey.value)
@@ -112,13 +114,15 @@ export const useModPageState = () => {
 })
 
   // =============== 模组列表 ===============
-// 说明：维护远端模组分页数据，滚动到底部时追加下一页。
-// 边界：接口失败时保留已加载数据，首屏失败展示重试入口。
+// 说明：维护远端模组分页数据，滚动到底部时追加下一页；重置查询（搜索/切源/刷新）通过递增序列号抢占旧请求。
+// 边界：仅触底分页在加载中防重复；响应与收尾均核对 packageQuerySeq，丢弃旧源或旧关键词的迟到结果。
   const loadPackagePage = async (page: number, replace = false, showFeedback = false): Promise<void> => {
-  if (isLoadingPackages.value) {
+  if (!replace && isLoadingPackages.value) {
     return
   }
+  const requestSeq = ++packageQuerySeq
   if (isManualSource.value) {
+    isLoadingPackages.value = false
     packageLoadError.value = ''
     packageList.value = []
     currentPage.value = 1
@@ -130,13 +134,17 @@ export const useModPageState = () => {
     return
   }
 
+  const source = selectedSource.value
+  const keyword = searchKeyword.value.trim()
   isLoadingPackages.value = true
   packageLoadError.value = ''
   try {
-    const keyword = searchKeyword.value.trim()
     const result = showFeedback && replace
-      ? await RefreshRemotePackageList(selectedSource.value, page, pageSize, keyword)
-      : await GetRemotePackageList(selectedSource.value, page, pageSize, keyword)
+      ? await RefreshRemotePackageList(source, page, pageSize, keyword)
+      : await GetRemotePackageList(source, page, pageSize, keyword)
+    if (requestSeq !== packageQuerySeq) {
+      return
+    }
     const nextList = result.list ?? []
 
     if (replace) {
@@ -160,12 +168,17 @@ export const useModPageState = () => {
     }
     await syncInstalledPackageKeys()
   } catch (error) {
+    if (requestSeq !== packageQuerySeq) {
+      return
+    }
     packageLoadError.value = formatErrorMessage(error)
     if (showFeedback) {
       message.error(`模组加载失败：${packageLoadError.value}`)
     }
   } finally {
-    isLoadingPackages.value = false
+    if (requestSeq === packageQuerySeq) {
+      isLoadingPackages.value = false
+    }
   }
 }
 
@@ -277,6 +290,10 @@ export const useModPageState = () => {
 }
 
   const refreshPackages = async (showFeedback = true): Promise<void> => {
+  if (searchRefreshTimer !== undefined) {
+    window.clearTimeout(searchRefreshTimer)
+    searchRefreshTimer = undefined
+  }
   await loadPackagePage(1, true, showFeedback)
   await nextTick()
   observeLoadMoreTarget()
@@ -290,6 +307,10 @@ export const useModPageState = () => {
     window.clearTimeout(searchRefreshTimer)
   }
   searchRefreshTimer = window.setTimeout(() => {
+    searchRefreshTimer = undefined
+    if (!canOpenModPage.value) {
+      return
+    }
     void refreshPackages(false)
   }, 300)
 }
@@ -385,19 +406,28 @@ export const useModPageState = () => {
   })
 }
 
+  // 说明：仅在后端确认接受取消后才推进操作版本号；取消失败时恢复安装态并重新对齐后端快照，避免卡片永久卡死。
   const cancelInstall = async (key: string): Promise<void> => {
-  if (!installingPackageKeys.value[key]) {
+  if (!installingPackageKeys.value[key] || cancellingPackageKeys.value[key]) {
     return
   }
 
-  nextPackageOperationVersion(key)
+  cancellingPackageKeys.value[key] = true
+  const previousStatus = packageProgressStatus.value[key]
   packageProgressStatus.value[key] = '正在取消安装'
   try {
     await CancelRemotePackageInstall(key)
+    nextPackageOperationVersion(key)
     markPackageFailure(key, new Error('安装已取消'))
     message.warning('已取消安装。')
   } catch (error) {
     message.error(`取消安装失败：${formatErrorMessage(error)}`)
+    packageProgressStatus.value[key] = previousStatus
+    installingPackageKeys.value[key] = false
+    await restoreInstallProgressSnapshots()
+    await syncInstalledPackageKeys(true)
+  } finally {
+    cancellingPackageKeys.value[key] = false
   }
 }
 
@@ -568,7 +598,7 @@ export const useModPageState = () => {
     message.success(result.message || '模组安装完成')
     await syncInstalledPackageKeys(true)
   } catch (error) {
-    if (!isCurrentPackageOperation(key, operationVersion)) {
+    if (!isCurrentPackageOperation(key, operationVersion) || cancellingPackageKeys.value[key]) {
       return
     }
     await restoreInstallProgressSnapshots()
@@ -599,9 +629,14 @@ export const useModPageState = () => {
   // =============== 来源切换 ===============
 // 说明：切换来源时重置分页与选中状态，统一使用包 key 映射安装状态。
   const handleSourceChange = async (): Promise<void> => {
+  if (searchRefreshTimer !== undefined) {
+    window.clearTimeout(searchRefreshTimer)
+    searchRefreshTimer = undefined
+  }
   selectedPackKey.value = ''
   dialogVisible.value = false
   packageList.value = []
+  cancellingPackageKeys.value = {}
   failedPackageKeys.value = {}
   packageFailureMessages.value = {}
   packageConflicts.value = {}
@@ -750,11 +785,13 @@ export const useModPageState = () => {
   }
 })
   onBeforeUnmount(() => {
+  packageQuerySeq += 1
   loadMoreObserver?.disconnect()
   disposeInstallProgressListener?.()
   disposeInstallProgressListener = null
   if (searchRefreshTimer !== undefined) {
     window.clearTimeout(searchRefreshTimer)
+    searchRefreshTimer = undefined
   }
 })
 

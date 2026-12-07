@@ -13,6 +13,8 @@ const listeners = new Set<(update: CommunityCacheUpdate) => void>()
 
 /** 在账号引导前安装唯一 Wails 监听，隔离切号与退出后的事件。 */
 export function installCommunityCacheSync(): () => void {
+  const runtime = (window as Window & {runtime?: {EventsOnMultiple?: unknown}}).runtime
+  if (typeof runtime?.EventsOnMultiple !== 'function') return () => undefined
   return EventsOn('system:cacheUpdated', (update?: CommunityCacheUpdate) => {
     if (!update?.sessionKey || update.sessionKey !== accountSessionKey.value) return
     if (typeof update.api !== 'string' || typeof update.target !== 'string') return

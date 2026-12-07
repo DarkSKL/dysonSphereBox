@@ -44,11 +44,10 @@ const PAN_PIXELS_PER_FRAME = 10
 const ROTATE_RADIANS_PER_FRAME = Math.PI / 180 * 1.5
 const PREVIEW_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
 
-// 键盘监听挂在 window 上（canvas 不一定持有焦点），输入控件内的按键一律放行，不抢占文本输入
-const isEditableTarget = (target: unknown): boolean => {
-  if (!(target instanceof HTMLElement)) return false
-  return target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
-}
+// 宿主页的弹窗可能已打开、尚未转移焦点；遮罩或模态元素可见时暂停背景相机。
+const hasOpenModal = (): boolean => Array.from(document.querySelectorAll<HTMLElement>(
+  ':modal, [aria-modal="true"], .n-modal-mask',
+)).some(element => element.getClientRects().length > 0 && window.getComputedStyle(element).visibility === 'visible')
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
@@ -76,18 +75,21 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
   const previousRight = controls.mouseButtons.RIGHT
   const previousTouch = controls.touches.ONE
   const previousTouchAction = canvas.style.touchAction
+  const previousTabIndex = canvas.getAttribute('tabindex')
   // 左键拖动平移、右键拖动旋转；单指拖动与左键保持一致，双指缩放旋转沿用控制器默认值。
   controls.mouseButtons.LEFT = CONTROL_ACTION.PAN
   controls.mouseButtons.RIGHT = CONTROL_ACTION.ROTATE
   controls.touches.ONE = CONTROL_ACTION.PAN
   canvas.style.touchAction = 'none'
+  canvas.tabIndex = 0
 
   // =============== 键盘平移 / 旋转 ===============
   // 说明：W/S 沿镜头上/下、A/D 沿镜头左/右平移，Q/E 绕目标点左/右旋转；按住期间由 rAF 逐帧推进，松手即停。
   // 边界：仅可见画布接收无修饰键的操作，输入控件保留原有按键行为；窗口失焦时清空按键。
   const pressedKeys = new Set<string>()
   let keyboardFrame = 0
-  const isCanvasVisible = (): boolean => canvas.clientHeight > 0 && window.getComputedStyle(canvas).visibility === 'visible'
+  const ownsKeyboard = (): boolean => document.activeElement === canvas && canvas.clientHeight > 0
+    && window.getComputedStyle(canvas).visibility === 'visible' && !hasOpenModal()
 
   // 平移：取相机矩阵第 0/1 列作为镜头右/上方向，相机与目标点同步位移，保持轨道距离与朝向不变
   const panCamera = (horizontal: number, vertical: number): void => {
@@ -123,7 +125,7 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
 
   const tickKeyboard = (): void => {
     keyboardFrame = 0
-    if (!isCanvasVisible()) pressedKeys.clear()
+    if (!ownsKeyboard()) pressedKeys.clear()
     if (pressedKeys.size === 0) return
     const horizontal = (pressedKeys.has('KeyD') ? 1 : 0) - (pressedKeys.has('KeyA') ? 1 : 0)
     const vertical = (pressedKeys.has('KeyW') ? 1 : 0) - (pressedKeys.has('KeyS') ? 1 : 0)
@@ -135,8 +137,11 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
   }
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.ctrlKey || event.metaKey || event.altKey || !PREVIEW_KEYS.has(event.code)) return
-    if (isEditableTarget(event.target) || !isCanvasVisible()) return
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      clearKeyboard()
+      return
+    }
+    if (event.target !== canvas || !PREVIEW_KEYS.has(event.code) || !ownsKeyboard()) return
     event.preventDefault()
     pressedKeys.add(event.code)
     if (!keyboardFrame) keyboardFrame = requestAnimationFrame(tickKeyboard)
@@ -144,17 +149,21 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
   const onKeyUp = (event: KeyboardEvent): void => {
     pressedKeys.delete(event.code)
   }
-  const onWindowBlur = (): void => {
+  const clearKeyboard = (): void => {
     pressedKeys.clear()
+    if (keyboardFrame) cancelAnimationFrame(keyboardFrame)
+    keyboardFrame = 0
   }
-  window.addEventListener('keydown', onKeyDown)
-  window.addEventListener('keyup', onKeyUp)
-  window.addEventListener('blur', onWindowBlur)
+  canvas.addEventListener('keydown', onKeyDown)
+  canvas.addEventListener('keyup', onKeyUp)
+  canvas.addEventListener('blur', clearKeyboard)
+  window.addEventListener('blur', clearKeyboard)
 
   let pointer: {id: number; x: number; y: number; moved: boolean} | null = null
   let suppressClick = false
   const onPointerDown = (event: PointerEvent): void => {
     suppressClick = false
+    if (event.button === MOUSE_BUTTON.LEFT || event.button === MOUSE_BUTTON.RIGHT) canvas.focus({preventScroll: true})
     if (event.button !== MOUSE_BUTTON.LEFT) return
     pointer = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false}
   }
@@ -187,15 +196,16 @@ export const enableBlueprintPreviewInteraction = (viewer: unknown, canvas: HTMLC
     canvas.removeEventListener('pointerup', onPointerUp, true)
     canvas.removeEventListener('pointercancel', onPointerCancel, true)
     canvas.removeEventListener('click', onClick, true)
-    window.removeEventListener('keydown', onKeyDown)
-    window.removeEventListener('keyup', onKeyUp)
-    window.removeEventListener('blur', onWindowBlur)
-    if (keyboardFrame) cancelAnimationFrame(keyboardFrame)
-    keyboardFrame = 0
-    pressedKeys.clear()
+    canvas.removeEventListener('keydown', onKeyDown)
+    canvas.removeEventListener('keyup', onKeyUp)
+    canvas.removeEventListener('blur', clearKeyboard)
+    window.removeEventListener('blur', clearKeyboard)
+    clearKeyboard()
     controls.mouseButtons.LEFT = previousLeft
     controls.mouseButtons.RIGHT = previousRight
     controls.touches.ONE = previousTouch
     canvas.style.touchAction = previousTouchAction
+    if (previousTabIndex === null) canvas.removeAttribute('tabindex')
+    else canvas.setAttribute('tabindex', previousTabIndex)
   }
 }

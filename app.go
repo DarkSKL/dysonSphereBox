@@ -118,13 +118,24 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	return false
 }
 
-// shutdown 在 Wails 退出时释放数据库等基础设施资源。
-// 职责：关闭数据库连接并释放应用级基础设施。
+// shutdown 在 Wails 退出时释放联机连接与数据库等基础设施资源。
+// 职责：优雅断开多人联机、关闭通知与工厂任务，并关闭数据库连接释放应用级基础设施。
 // 使用：Wails 框架在应用退出时自动调用。
-// 边界：关闭失败只记录到控制台，避免退出流程二次 panic。
+// 边界：多人联机断开限时等待避免阻塞退出；关闭失败只记录诊断日志，避免退出流程二次 panic。
 func (a *App) shutdown(ctx context.Context) {
 	accountHelper.ConfigureCacheUpdates(nil)
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
+	disconnectDone := make(chan struct{})
+	go func() {
+		defer close(disconnectDone)
+		defer diagnostics.CapturePanic("backend.shutdown.multiplayer")
+		service.ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService.Disconnect()
+	}()
+	select {
+	case <-disconnectDone:
+	case <-time.After(2 * time.Second):
+		diagnostics.Default.Record(logging.Entry{Action: "等待多人联机断开超时", Level: logging.Warn, Source: "backend.shutdown", Reason: "联机控制链路未在关闭期限内完成断开", Namespace: "multiplayer.session.shutdown", Handler: logging.System})
+	}
 	accountHelper.StopServerRequests()
 	if a.stopCommunityWarmup != nil {
 		a.stopCommunityWarmup()

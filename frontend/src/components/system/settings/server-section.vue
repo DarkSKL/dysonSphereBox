@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {PlugZap, RotateCcw, Save} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {accountIsAuthenticated, resetAccountSession} from '../../../pages/services/account'
 import {
   DEFAULT_SERVER_ADDRESS,
@@ -23,6 +23,8 @@ const isProbing = ref(false)
 const probeResult = ref<ServerProbeResult | null>(null)
 // 记录最近一次已知生效地址；账号会话晚到校准地址时，用它判断草稿是否仍未被用户改动。
 let lastEffectiveAddress = ''
+// 连接测试请求序号：输入框变更、新测试发起、保存或卸载时递增，丢弃过期探针结果。
+let probeSequence = 0
 
 // =============== 地址草稿状态 ===============
 // 说明：输入框展示当前生效地址，编辑内容只存在草稿中；点击保存后才写入 System/ServerAddress。
@@ -69,22 +71,42 @@ watch(serverEffectiveAddress, (address) => {
   lastEffectiveAddress = address
 })
 
-// 地址变化后旧的测试结果不再代表当前草稿，直接清除
+// 地址变化后立即作废在途探测并清除旧结论，防止慢响应乱序覆盖新草稿状态
 watch(draftAddress, () => {
+  probeSequence += 1
+  isProbing.value = false
   probeResult.value = null
 })
 
+onBeforeUnmount(() => {
+  probeSequence += 1
+})
+
 // =============== 连接测试 ===============
-// 说明：只对草稿地址做只读探测，不保存配置；探测结论展示在提示行，不弹出错误消息。
+// 说明：只对草稿地址做只读探测，不保存配置；按请求序号与目标地址校验丢弃过期探针结果。
 const handleProbe = async (): Promise<void> => {
   if (draftValidation.value.error || isProbing.value) {
     return
   }
+  const targetAddress = draftValidation.value.address
+  const sequence = ++probeSequence
   isProbing.value = true
+  probeResult.value = null
   try {
-    probeResult.value = await probeServerAddress(draftValidation.value.address)
+    const result = await probeServerAddress(targetAddress)
+    if (sequence !== probeSequence || draftValidation.value.address !== targetAddress) {
+      return
+    }
+    probeResult.value = result
+  } catch (error) {
+    if (sequence !== probeSequence || draftValidation.value.address !== targetAddress) {
+      return
+    }
+    probeResult.value = {ok: false, latencyMs: 0, message: formatErrorMessage(error)}
   } finally {
-    isProbing.value = false
+    if (sequence === probeSequence) {
+      isProbing.value = false
+    }
   }
 }
 
@@ -95,6 +117,9 @@ const handleSave = async (): Promise<void> => {
   if (!hasPendingChange.value || isSaving.value) {
     return
   }
+  probeSequence += 1
+  isProbing.value = false
+  probeResult.value = null
   isSaving.value = true
   try {
     const wasAuthenticated = accountIsAuthenticated.value

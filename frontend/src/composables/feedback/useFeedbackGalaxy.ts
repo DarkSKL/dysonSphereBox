@@ -1,5 +1,5 @@
 import {computed, nextTick, onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch} from 'vue'
-import {useRoute} from 'vue-router'
+import {useRoute, useRouter} from 'vue-router'
 
 import {accountSessionKey} from '../../pages/services/account'
 import {FeedbackError, feedbackDeepLinkRevision} from '../../services/feedback'
@@ -14,10 +14,21 @@ import {useGalaxyMap} from './useGalaxyMap'
 
 type Panel = 'detail' | 'publish' | 'mine' | 'notices' | ''
 
+// 判断服务端列表中的正文版本是否已追平或新于本地刚刚提交的版本（版本号为精确十进制字符串）。
+function isVersionAtLeast(current: string, expected: string): boolean {
+  if (!expected) return true
+  if (!current) return false
+  if (/^\d+$/.test(current) && /^\d+$/.test(expected)) {
+    return current.length > expected.length || (current.length === expected.length && current >= expected)
+  }
+  return current === expected
+}
+
 // =============== 页面编排 ===============
 // 说明：统一处理前台生命周期、选择和写入后校准。地图和详情分别维护相机与阅读状态。
 export function useFeedbackGalaxy(restoreFocus?: () => void) {
   const route = useRoute()
+  const router = useRouter()
   const active = ref(false)
   const visible = ref(!document.hidden)
   const foreground = computed(() => active.value && visible.value && !!accountSessionKey.value)
@@ -51,6 +62,7 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
     }
     if (mode === 'publish' && result) {
       locate(result)
+      if (result.reviewState === 'approved') map.refreshNow()
       showPanel('mine')
       void personal.loadMine(1)
     } else {
@@ -64,7 +76,8 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   const privateStars = computed(() => {
     const owned = new Map((personal.mine.value.page.list ?? []).map((star) => [star.starId, star]))
     const saved = recentlySaved.value
-    if (saved && !owned.has(saved.starId)) owned.set(saved.starId, saved)
+    // 最新本地写入快照优先覆盖 mine 里的旧记录，防止刚编辑送审的星在 mine 刷新前瞬间消失。
+    if (saved) owned.set(saved.starId, saved)
     const publicIDs = new Set(map.points.value.map((star) => star.starId))
     return new Map([...owned].filter(([id, star]) => !publicIDs.has(id) && !star.withdrawn &&
       (star.reviewState === 'pending' || star.reviewState === 'manual')))
@@ -81,13 +94,28 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   const currentCollection = computed(() => panel.value === 'mine' ? personal.mine.value : personal.notices.value)
   let previousFocus: HTMLElement | null = null
   let deepLink = ''
+  let handledDeepLinkRevision = feedbackDeepLinkRevision()
   let ticks = 0
   let timer: number | undefined
+
+  // 关闭详情后同步移除地址中的 star 查询参数，防止窗口切回前台时误把已关闭卡片重新弹出。
+  function clearDeepLinkQuery(): void {
+    if (route.name !== '/community/feedback' || route.query.star === undefined) return
+    const query = {...route.query}
+    delete query.star
+    void router.replace({name: '/community/feedback', query}).catch(() => undefined)
+  }
 
   function showPanel(mode: Panel): void {
     dismissActions()
     if (!panel.value && mode) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (mode !== 'detail') detail.close()
+    if (mode !== 'detail') {
+      if (panel.value === 'detail') {
+        deepLink = ''
+        clearDeepLinkQuery()
+      }
+      detail.close()
+    }
     if (mode !== 'detail' && mode !== 'publish') editor.close()
     panel.value = mode
     actionError.value = ''
@@ -237,6 +265,7 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
 
   function leave(): void {
     active.value = false
+    deepLink = ''
   }
 
   watch([points, map.snapshotVersion, previewActive], ([current, version, enabled]) => {
@@ -250,7 +279,10 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   })
   watch(detail.detail, value => { if (value) preview.primeDetail(value) })
   watch(personal.mine, ({page}) => {
-    if (recentlySaved.value && page.list?.some((star) => star.starId === recentlySaved.value?.starId)) recentlySaved.value = null
+    const saved = recentlySaved.value
+    if (!saved) return
+    const matched = page.list?.find((star) => star.starId === saved.starId)
+    if (matched && isVersionAtLeast(matched.bodyVersion, saved.bodyVersion)) recentlySaved.value = null
   })
   watch(foreground, (isForeground) => {
     window.clearInterval(timer)
@@ -259,15 +291,22 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
     sync()
     timer = window.setInterval(sync, 2000)
   }, {flush: 'post'})
-  watch([foreground, () => route.query.star, feedbackDeepLinkRevision], ([isForeground, id, revision], [, , previousRevision]) => {
-    if (isForeground && route.name === '/community/feedback' && typeof id === 'string' && /^\d+$/.test(id) && (id !== deepLink || revision !== previousRevision)) {
+  watch([foreground, () => route.query.star, feedbackDeepLinkRevision], ([isForeground, id, revision]) => {
+    if (route.name !== '/community/feedback' || typeof id !== 'string' || !/^\d+$/.test(id)) {
+      deepLink = ''
+      return
+    }
+    if (!isForeground || writing.value || editor.saving.value) return
+    if (id !== deepLink || revision !== handledDeepLinkRevision) {
       deepLink = id
+      handledDeepLinkRevision = revision
       openDetail(id)
     }
   }, {flush: 'post'})
   watch(accountSessionKey, () => {
     dismissActions()
     deepLink = ''
+    handledDeepLinkRevision = feedbackDeepLinkRevision()
     recentlySaved.value = null
     previousFocus = null
     panel.value = ''

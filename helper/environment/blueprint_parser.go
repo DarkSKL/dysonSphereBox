@@ -216,6 +216,21 @@ type BlueprintItemGroup struct {
 	Count int `json:"count"`
 }
 
+// 蓝图二进制解析安全上限常量用于防止畸形或恶意蓝图触发 OOM 崩溃。
+// 职责：限制 gzip 解压体积、单蓝图建筑数量、单建筑最小字节下界以及建筑切片初始预分配容量。
+// 使用：decodeBlueprintPayload 与 readBlueprintBinary 在读取解压数据与预分配切片前强制校验。
+// 边界：只拦截异常体积或数量声明，不改变正常蓝图的字段解析规则。
+const (
+	// maxBlueprintDecompressedBytes 职责：限制单份蓝图 gzip 解压后的最大允许字节数（64 MiB）；使用：decodeBlueprintPayload 配合 io.LimitReader；边界：超出即拒绝解析并返回明确错误。
+	maxBlueprintDecompressedBytes = 64 << 20
+	// maxBlueprintBuildingCount 职责：限制单份蓝图允许解析的最大建筑数量；使用：readBlueprintBinary 校验 buildingCount；边界：超出即判定为异常或损坏蓝图。
+	maxBlueprintBuildingCount = 1_000_000
+	// minBlueprintBuildingBytes 职责：表示已知全部蓝图格式下单个建筑记录的最小字节数（49 字节）；使用：readBlueprintBinary 结合剩余字节数校验 buildingCount 合理性；边界：仅作下界估算，不代表实际建筑固定长度。
+	minBlueprintBuildingBytes = 49
+	// initialBlueprintBuildingCap 职责：限制建筑切片的初始预分配容量；使用：readBlueprintBinary 构造 buildings 切片；边界：大蓝图按需扩容，避免单次申请过大连续内存。
+	initialBlueprintBuildingCap = 4096
+)
+
 // 常见物品名称映射集中保存蓝图详情的轻量中文显示名。
 // 职责：覆盖最常见物流建筑，提升详情页可读性。
 // 使用：readBlueprintBuilding 和 buildBlueprintSummary 调用。
@@ -437,9 +452,9 @@ func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 }
 
 // decodeBlueprintPayload 解码并解压蓝图 payload。
-// 职责：处理 Base64 与 gzip 两层编码。
+// 职责：处理 Base64 与 gzip 两层编码，并强制限制解压后的最大字节体积。
 // 使用：ParseBlueprintCode 调用。
-// 边界：返回解压后的原始二进制，不解释其中字段。
+// 边界：返回解压后的原始二进制，不解释其中字段；超出 maxBlueprintDecompressedBytes 立即拒绝防止 OOM。
 func decodeBlueprintPayload(payloadBase64 string) ([]byte, error) {
 	compressed, err := base64.StdEncoding.DecodeString(payloadBase64)
 	if err != nil {
@@ -452,9 +467,13 @@ func decodeBlueprintPayload(payloadBase64 string) ([]byte, error) {
 	}
 	defer gzipReader.Close()
 
-	payload, err := io.ReadAll(gzipReader)
+	limitedReader := io.LimitReader(gzipReader, maxBlueprintDecompressedBytes+1)
+	payload, err := io.ReadAll(limitedReader)
 	if err != nil {
 		return nil, fmt.Errorf("蓝图 gzip 解压失败: %w", err)
+	}
+	if len(payload) > maxBlueprintDecompressedBytes {
+		return nil, fmt.Errorf("蓝图解压后体积超过上限（最大允许 %d MiB）", maxBlueprintDecompressedBytes>>20)
 	}
 	return payload, nil
 }
@@ -513,8 +532,19 @@ func readBlueprintBinary(reader *blueprintBinaryReader) (BlueprintBinary, error)
 	if buildingCount < 0 {
 		return BlueprintBinary{}, fmt.Errorf("蓝图建筑数量无效: %d", buildingCount)
 	}
+	if int(buildingCount) > maxBlueprintBuildingCount {
+		return BlueprintBinary{}, fmt.Errorf("蓝图建筑数量超出上限: %d（最大允许 %d）", buildingCount, maxBlueprintBuildingCount)
+	}
+	maxPossibleBuildings := reader.remaining() / minBlueprintBuildingBytes
+	if int(buildingCount) > maxPossibleBuildings {
+		return BlueprintBinary{}, fmt.Errorf("蓝图建筑数量与二进制数据长度不匹配: 声明 %d 个，剩余字节最多容纳 %d 个", buildingCount, maxPossibleBuildings)
+	}
 
-	buildings := make([]BlueprintBuilding, 0, int(buildingCount))
+	initialCap := int(buildingCount)
+	if initialCap > initialBlueprintBuildingCap {
+		initialCap = initialBlueprintBuildingCap
+	}
+	buildings := make([]BlueprintBuilding, 0, initialCap)
 	for index := 0; index < int(buildingCount); index++ {
 		building, err := readBlueprintBuilding(reader)
 		if err != nil {
@@ -853,6 +883,9 @@ func readBlueprintBuildingCommon(reader *blueprintBinaryReader, building *Bluepr
 	}
 	if parameterCount < 0 {
 		return fmt.Errorf("建筑参数数量无效: %d", parameterCount)
+	}
+	if int(parameterCount)*4 > reader.remaining() {
+		return fmt.Errorf("建筑参数数量超出剩余数据长度: %d", parameterCount)
 	}
 	parameters := make([]int32, 0, int(parameterCount))
 	for index := 0; index < int(parameterCount); index++ {

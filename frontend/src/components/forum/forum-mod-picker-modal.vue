@@ -36,22 +36,37 @@ const marketSkeletonRows = [
 ] as const
 
 const parsedUrl = computed(() => parseThunderstoreUrl(urlInput.value))
+let loadSequence = 0
 
 async function loadMarketPackages(): Promise<void> {
+  const seq = ++loadSequence
   loading.value = true
   loadError.value = ''
   try {
     const result = await GetRemotePackageList('thunderstore', 1, 20, keyword.value.trim())
+    if (seq !== loadSequence) return
     packages.value = result.list ?? []
+    if (selectedPack.value && !packages.value.some((pack) => pack.key === selectedPack.value?.key)) {
+      selectedPack.value = null
+    }
   } catch {
+    if (seq !== loadSequence) return
     loadError.value = '读取 Thunderstore 模组市场失败，请稍后重试或改用粘贴链接。'
   } finally {
-    loading.value = false
+    if (seq === loadSequence) {
+      loading.value = false
+    }
   }
 }
 
 watch(() => props.show, (open) => {
-  if (!open) return
+  if (!open) {
+    loadSequence++
+    loading.value = false
+    return
+  }
+  selectedPack.value = null
+  loadError.value = ''
   if (props.initial?.mode === 'thunderstore' && props.initial.url && !props.initial.namespace) {
     activeTab.value = 'url'
     urlInput.value = props.initial.url

@@ -12,6 +12,7 @@ import {
   accountLastError,
   accountModalRequestCount,
   accountNeedsPasswordChange,
+  accountSessionKey,
   accountSessionReady,
   accountSessionStatus,
   accountUser,
@@ -62,15 +63,17 @@ const isSubmitting = ref(false)
 const isRefreshingCaptcha = ref(false)
 const showPassword = ref(false)
 const firstField = ref<HTMLInputElement | null>(null)
+const modalCard = ref<HTMLElement | null>(null)
+let previousFocus: HTMLElement | null = null
 const bindEmailReturnMode = ref<'login' | 'editProfile'>('login')
 const pendingBindEmailTarget = ref(false)
-// 发码与提交的视图代次：切换模式、关闭弹窗或变更邮箱时递增，确保在途旧响应不会污染当前视图或新邮箱。
-const emailCodeRequestSeq = ref(0)
-const sendingEmailCodeSeq = ref(0)
-const isSendingEmailCode = computed(() => (
-  sendingEmailCodeSeq.value !== 0 && sendingEmailCodeSeq.value === emailCodeRequestSeq.value
-))
+// 代次限制响应更新当前视图，在途锁保留到对应请求完成。
+let emailCodeRequestSeq = 0
+let captchaRequestSeq = 0
 let submitRequestSeq = 0
+let signingOutAfterPasswordChange = false
+let serverRevision = 0
+let disposed = false
 
 const isAuthenticated = accountIsAuthenticated
 const user = accountUser
@@ -118,15 +121,11 @@ const canLeavePasswordChange = computed(() => isAuthenticated.value && !accountN
 const passwordAccountName = computed(() => username.value.trim() || user.value?.userName || '')
 
 // =============== 邮箱发码倒计时与敏感草稿清理 ===============
-// 说明：按「用途 + 归一化邮箱」隔离重发冷却截止时间戳，避免更换邮箱时倒计时串场；
-//       变更邮箱时立即清空旧验证码与旧发送提示并作废在途发码回执，同时保留旧邮箱自身的冷却记录。
+// 说明：在途锁和冷却以服务器、用途、归一化邮箱和绑定会话隔离。换邮箱时保留原请求的锁。
 const cooldownDeadlines = reactive<Record<string, number>>({})
+const inFlightEmailCodes = reactive(new Set<string>())
 const cooldownNow = ref(Date.now())
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
-
-const cooldownKeyOf = (scope: EmailCooldownScope, normalizedEmail: string): string => (
-  `${scope}:${normalizedEmail}`
-)
 
 const pruneExpiredCooldowns = (now: number): boolean => {
   let hasActive = false
@@ -165,18 +164,9 @@ const syncCooldownTimer = (): void => {
   }
 }
 
-const startEmailCooldown = (scope: EmailCooldownScope, normalizedEmail: string, seconds: number): void => {
-  if (!normalizedEmail) return
-  const safeSeconds = Math.max(1, Math.ceil(seconds))
-  cooldownDeadlines[cooldownKeyOf(scope, normalizedEmail)] = Date.now() + safeSeconds * 1000
-  syncCooldownTimer()
-}
-
-const clearScopeCooldowns = (scope: EmailCooldownScope): void => {
-  const prefix = `${scope}:`
-  for (const key of Object.keys(cooldownDeadlines)) {
-    if (key.startsWith(prefix)) delete cooldownDeadlines[key]
-  }
+const startEmailCooldown = (key: string, seconds: number): void => {
+  const deadline = Date.now() + Math.max(1, Math.ceil(seconds)) * 1000
+  cooldownDeadlines[key] = Math.max(cooldownDeadlines[key] ?? 0, deadline)
   syncCooldownTimer()
 }
 
@@ -188,12 +178,18 @@ const activeEmailCooldownScope = computed<EmailCooldownScope | null>(() => {
 })
 
 const normalizedEmailInput = computed(() => normalizeAccountEmail(emailInput.value))
-
-const activeEmailCooldownSeconds = computed(() => {
+const activeEmailKey = computed(() => {
   const scope = activeEmailCooldownScope.value
   const email = normalizedEmailInput.value
-  if (!scope || !email) return 0
-  const deadline = cooldownDeadlines[cooldownKeyOf(scope, email)] ?? 0
+  if (!scope || !email) return ''
+  const bindingSession = scope === 'bindEmail' ? accountSessionKey.value : ''
+  if (scope === 'bindEmail' ? !bindingSession : isAuthenticated.value) return ''
+  return JSON.stringify([serverEffectiveAddress.value, scope, email, bindingSession])
+})
+const isSendingEmailCode = computed(() => inFlightEmailCodes.has(activeEmailKey.value))
+
+const activeEmailCooldownSeconds = computed(() => {
+  const deadline = cooldownDeadlines[activeEmailKey.value] ?? 0
   return Math.max(0, Math.ceil((deadline - cooldownNow.value) / 1000))
 })
 
@@ -202,11 +198,10 @@ const formatDurationText = (seconds: number): string => {
   return safe % 60 === 0 ? `${safe / 60} 分钟` : `${safe} 秒`
 }
 
-// 变更邮箱地址时立刻清空旧验证码、旧发码提示并作废此前在途的发码请求，避免串场；旧邮箱的冷却记录仍按邮箱独立保留。
+// 换邮箱时清除旧验证码和提示，原请求仍可为有效服务器及会话记录冷却。
 watch(normalizedEmailInput, (next, prev) => {
   if (next === prev || !activeEmailCooldownScope.value) return
-  emailCodeRequestSeq.value += 1
-  sendingEmailCodeSeq.value = 0
+  emailCodeRequestSeq += 1
   emailCode.value = ''
   emailCodeSentHint.value = ''
   if (emailPrefilledFromLegacy.value && next !== normalizeAccountEmail(legacyUnverifiedEmail.value)) {
@@ -214,11 +209,9 @@ watch(normalizedEmailInput, (next, prev) => {
   }
 })
 
-// 清理密码、邮箱验证码与图形验证码等临时敏感输入，同时作废在途发码与提交回调，避免切换或关闭后污染状态。
+// 清理临时敏感输入与旧发码提示，保留本次提交的收尾回调。
 const clearSensitiveInputs = (): void => {
-  emailCodeRequestSeq.value += 1
-  sendingEmailCodeSeq.value = 0
-  submitRequestSeq += 1
+  emailCodeRequestSeq += 1
   showPassword.value = false
   password.value = ''
   newPassword.value = ''
@@ -227,6 +220,28 @@ const clearSensitiveInputs = (): void => {
   emailCodeSentHint.value = ''
   captchaValue.value = ''
 }
+
+// 关闭、切服或意外失去账号时作废提交；本人提交造成的资料更新仅清理敏感草稿。
+const invalidateSubmission = (): void => { submitRequestSeq += 1 }
+
+const captchaScope = computed(() => {
+  if (!props.open || !accountSessionReady.value || isAuthenticated.value) return ''
+  if (mode.value !== 'login' && mode.value !== 'register' && mode.value !== 'resetPassword') return ''
+  return JSON.stringify([serverEffectiveAddress.value, mode.value])
+})
+watch(captchaScope, scope => {
+  captchaRequestSeq += 1
+  captchaInfo.value = null
+  captchaValue.value = ''
+  isRefreshingCaptcha.value = false
+  if (scope) void refreshCaptcha()
+}, {immediate: true})
+
+watch(serverEffectiveAddress, () => {
+  serverRevision += 1
+  invalidateSubmission()
+  clearSensitiveInputs()
+}, {flush: 'sync'})
 
 // =============== 账号资料 ===============
 // 说明：资料编辑仅包含昵称与手机，永不通过 SetSelfInfo 提交邮箱；头像加载失败回退为默认图。
@@ -254,25 +269,22 @@ watch(isAuthenticated, (authenticated) => {
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
     pendingBindEmailTarget.value = false
-    clearScopeCooldowns('bindEmail')
     emailPrefilledFromLegacy.value = false
   }
   if (!authenticated && (mode.value === 'editProfile' || mode.value === 'changePassword' || mode.value === 'bindEmail')) {
+    if (!signingOutAfterPasswordChange) invalidateSubmission()
     mode.value = 'login'
     clearSensitiveInputs()
     emailInput.value = ''
-    if (props.open) void refreshCaptcha()
-    return
-  }
-  if (!authenticated && props.open && !captchaInfo.value && !isRefreshingCaptcha.value && accountSessionReady.value) {
-    void refreshCaptcha()
   }
 })
-// 启动引导完成且确认未登录时，若账号弹窗正打开且尚无验证码，立刻补拉一次验证码。
-watch(accountSessionReady, (ready) => {
-  if (ready && props.open && !isAuthenticated.value && mode.value !== 'changePassword' && !captchaInfo.value && !isRefreshingCaptcha.value) {
-    void refreshCaptcha()
-  }
+watch(accountSessionKey, (key, previous) => {
+  if (mode.value !== 'bindEmail' || !previous || key === previous) return
+  invalidateSubmission()
+  clearSensitiveInputs()
+  emailInput.value = ''
+  emailPrefilledFromLegacy.value = false
+  mode.value = accountNeedsPasswordChange.value ? 'changePassword' : 'login'
 })
 // 受保护接口返回 409/10001 时立即切到改密视图，恢复会话、绑定邮箱和资料编辑共用此入口。
 watch(accountNeedsPasswordChange, (required) => {
@@ -382,10 +394,27 @@ const handleCircuitEnd = (event: AnimationEvent, trace: CircuitTrace): void => {
 // =============== 弹窗生命周期 ===============
 // 说明：管理 Escape 关闭、验证码加载、外部目标子视图消费、首个输入框聚焦和页面滚动锁定。
 const handleKeydown = (event: KeyboardEvent): void => {
-  if (props.open && event.key === 'Escape' && !avatarCropperOpen.value) {
+  const card = modalCard.value
+  if (!props.open || !card || avatarCropperOpen.value) return
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
     emit('close')
+  } else if (event.key === 'Tab') {
+    const fields = Array.from(card.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]'))
+      .filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0
+        && getComputedStyle(element).visibility === 'visible')
+    const current = fields.indexOf(document.activeElement as HTMLElement)
+    if (current < 0 || (event.shiftKey ? current === 0 : current === fields.length - 1)) {
+      event.preventDefault()
+      const nextField = fields[event.shiftKey ? fields.length - 1 : 0] ?? card
+      nextField.focus()
+    }
   }
 }
+
+// 表单之外的账号概览也要接管焦点，使 Escape 和 Tab 保持在当前模态层内。
+const focusModal = (): void => { (firstField.value ?? modalCard.value)?.focus({preventScroll: true}) }
 
 const applyExternalModalTarget = (): boolean => {
   const target = consumeAccountModalTarget()
@@ -412,20 +441,26 @@ watch(
       // 弹窗已打开时外部再次请求进入特定子视图（如个人主页点击绑定邮箱），直接消费并切换。
       if (reqCount !== prevReqCount && applyExternalModalTarget()) {
         await nextTick()
-        firstField.value?.focus()
+        if (props.open) focusModal()
       }
       return
     }
     document.body.classList.toggle('account-modal-open', open)
     if (!open) {
       pendingBindEmailTarget.value = false
+      invalidateSubmission()
       clearSensitiveInputs()
       if (!isUploadingAvatar.value) {
         avatarCropperOpen.value = false
         pendingAvatarFile.value = null
       }
+      const restoreFocus = previousFocus
+      previousFocus = null
+      await nextTick()
+      if (!props.open && restoreFocus?.isConnected) restoreFocus.focus({preventScroll: true})
       return
     }
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // 启动引导可能因后端尚未初始化而超时；打开账号入口时重新启动一次，随后由会话状态决定展示登录或资料。
     if (!accountSessionReady.value) void bootstrapAccountSession()
     void loadServerAddress().catch(() => { avatarFailed.value = true })
@@ -440,17 +475,12 @@ watch(
       mode.value = 'login'
     }
     applyExternalModalTarget()
-    // 仅在确认未处于初始化/自动登录验证期时才立即拉验证码，避免尚未判定是否有持久化 token 时多余请求。
-    const waitingInitialBootstrap = !accountSessionReady.value && (accountSessionStatus.value === 'idle' || accountSessionStatus.value === 'initializing' || accountSessionStatus.value === 'syncing')
-    if (!isAuthenticated.value && mode.value !== 'changePassword' && !waitingInitialBootstrap) {
-      void refreshCaptcha()
-    }
     // 已持有 token 但尚未验证、资料缺失或上次同步离线时，打开账号入口即走统一刷新，不再要求用户额外点击。
     if (isAuthenticated.value && !accountIsSyncing.value && (accountSessionStatus.value !== 'authenticated' || !user.value || needsUserRefresh.value)) {
       void reloadUser()
     }
     await nextTick()
-    firstField.value?.focus()
+    if (props.open) focusModal()
   },
   {immediate: true},
 )
@@ -472,21 +502,24 @@ watch(mode, (next, prev) => {
   }
 })
 
-window.addEventListener('keydown', handleKeydown)
+window.addEventListener('keydown', handleKeydown, true)
 onBeforeUnmount(() => {
+  disposed = true
+  captchaRequestSeq += 1
+  invalidateSubmission()
   stopCooldownTimer()
   clearSensitiveInputs()
   document.body.classList.remove('account-modal-open')
-  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('keydown', handleKeydown, true)
 })
 
 // =============== 模式切换与验证码 ===============
 // 说明：登录、注册与重置密码切换时清空密码和验证码草稿并刷新一次性图形验证码。
 const toggleMode = (): void => {
+  if (isSubmitting.value) return
   mode.value = mode.value === 'login' ? 'register' : 'login'
   clearSensitiveInputs()
   emailPrefilledFromLegacy.value = false
-  void refreshCaptcha()
 }
 
 const startResetPassword = (): void => {
@@ -494,7 +527,6 @@ const startResetPassword = (): void => {
   mode.value = 'resetPassword'
   clearSensitiveInputs()
   emailPrefilledFromLegacy.value = false
-  void refreshCaptcha()
 }
 
 const backToLogin = (): void => {
@@ -502,19 +534,24 @@ const backToLogin = (): void => {
   mode.value = 'login'
   clearSensitiveInputs()
   emailPrefilledFromLegacy.value = false
-  void refreshCaptcha()
 }
 
 async function refreshCaptcha(): Promise<void> {
+  const scope = captchaScope.value
+  if (!scope) return
+  const revision = serverRevision
+  const request = ++captchaRequestSeq
+  const isCurrent = (): boolean => !disposed && request === captchaRequestSeq && scope === captchaScope.value && revision === serverRevision
   isRefreshingCaptcha.value = true
   captchaInfo.value = null
   captchaValue.value = ''
   try {
-    captchaInfo.value = await fetchCaptcha()
+    const next = await fetchCaptcha()
+    if (isCurrent()) captchaInfo.value = next
   } catch (error) {
-    message.error(`验证码加载失败：${error instanceof Error ? error.message : String(error)}`)
+    if (isCurrent()) message.error(`验证码加载失败：${error instanceof Error ? error.message : String(error)}`)
   } finally {
-    isRefreshingCaptcha.value = false
+    if (isCurrent()) isRefreshingCaptcha.value = false
   }
 }
 
@@ -528,12 +565,12 @@ const isEmailLocallyValid = (raw: string): boolean => {
 const isEmailCodeLocallyValid = (raw: string): boolean => /^\d{6}$/.test(raw.trim())
 
 // =============== 邮箱验证码发送 ===============
-// 说明：统一处理注册、重置密码（强制图形验证码）及已登录首次绑定（免图形验证码）的发码与按邮箱隔离的冷却倒计时。
-// 边界：在途发码按请求代次和目标邮箱校验，旧响应绝不污染切换后的页面或新邮箱，但仍为原邮箱记录冷却时间；
-//       匿名发码消耗一次性图形验证码，请求结束后强制刷新新图形验证码；重置回执文案保持中性，不透露账号是否存在。
+// 说明：统一发送注册、找回和首次绑定验证码，匿名请求独占一次性图形码。
+// 边界：回执按原服务器及会话登记冷却，只有当前表单显示提示，找回回执保持中性。
 const requestEmailVerificationCode = async (): Promise<void> => {
   const scope = activeEmailCooldownScope.value
-  if (!scope || isSendingEmailCode.value || isSubmitting.value || activeEmailCooldownSeconds.value > 0) return
+  const key = activeEmailKey.value
+  if (!scope || !key || inFlightEmailCodes.has(key) || isSubmitting.value || activeEmailCooldownSeconds.value > 0) return
 
   const normalizedEmail = normalizeAccountEmail(emailInput.value)
   if (!isEmailLocallyValid(normalizedEmail)) {
@@ -542,40 +579,48 @@ const requestEmailVerificationCode = async (): Promise<void> => {
   }
 
   const requiresGraphicCaptcha = scope === 'register' || scope === 'reset'
+  const initialCaptchaScope = captchaScope.value
   const sentCaptchaId = captchaInfo.value?.captchaId ?? ''
-  if (requiresGraphicCaptcha && (!sentCaptchaId || !captchaValue.value.trim())) {
+  const sentCaptchaValue = captchaValue.value.trim()
+  if (requiresGraphicCaptcha && (!sentCaptchaId || !sentCaptchaValue)) {
     message.warning('发码前请先输入图形验证码。')
     return
   }
 
-  const requestSeq = ++emailCodeRequestSeq.value
-  sendingEmailCodeSeq.value = requestSeq
+  const requestSeq = ++emailCodeRequestSeq
+  const revision = serverRevision
+  const bindingSession = accountSessionKey.value
+  const isSameScope = (): boolean => !disposed && revision === serverRevision
+    && (scope === 'bindEmail' ? bindingSession === accountSessionKey.value : !isAuthenticated.value)
   const isCurrentRequest = (): boolean => (
-    requestSeq === emailCodeRequestSeq.value
+    requestSeq === emailCodeRequestSeq
     && props.open
-    && activeEmailCooldownScope.value === scope
-    && normalizedEmailInput.value === normalizedEmail
+    && key === activeEmailKey.value
+    && isSameScope()
   )
-  let consumedCaptcha = false
+  inFlightEmailCodes.add(key)
+  if (requiresGraphicCaptcha) {
+    captchaInfo.value = null
+    captchaValue.value = ''
+  }
   try {
     if (scope === 'bindEmail') {
       const receipt = await sendBindEmailCode(normalizedEmail)
       const waitSeconds = receipt.retryAfterSeconds > 0 ? receipt.retryAfterSeconds : 60
-      startEmailCooldown('bindEmail', normalizedEmail, waitSeconds)
+      if (isSameScope()) startEmailCooldown(key, waitSeconds)
       if (!isCurrentRequest()) return
       const expireText = formatDurationText(receipt.expiresInSeconds || 600)
       emailCodeSentHint.value = `验证码已发送至该邮箱，${expireText}内有效。`
       message.success('绑定验证码已发送，请查收邮件。')
     } else {
-      consumedCaptcha = true
       const receipt = await sendEmailCode({
         purpose: scope,
         email: normalizedEmail,
         captchaId: sentCaptchaId,
-        captcha: captchaValue.value.trim(),
+        captcha: sentCaptchaValue,
       })
       const waitSeconds = receipt.retryAfterSeconds > 0 ? receipt.retryAfterSeconds : 60
-      startEmailCooldown(scope, normalizedEmail, waitSeconds)
+      if (isSameScope()) startEmailCooldown(key, waitSeconds)
       if (!isCurrentRequest()) return
       const expireText = formatDurationText(receipt.expiresInSeconds || 600)
       if (scope === 'reset') {
@@ -588,8 +633,8 @@ const requestEmailVerificationCode = async (): Promise<void> => {
     }
   } catch (error) {
     if (error instanceof AccountApiError) {
-      if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0) {
-        startEmailCooldown(scope, normalizedEmail, error.retryAfterSeconds)
+      if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0 && isSameScope()) {
+        startEmailCooldown(key, error.retryAfterSeconds)
       }
       if (!isCurrentRequest()) return
       if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0) {
@@ -609,11 +654,10 @@ const requestEmailVerificationCode = async (): Promise<void> => {
       message.error(error instanceof Error ? error.message : String(error))
     }
   } finally {
-    if (sendingEmailCodeSeq.value === requestSeq) {
-      sendingEmailCodeSeq.value = 0
-    }
-    // 一次性图形验证码已在服务端消耗：当前仍处于该图形码实例时立即刷新，避免切邮箱后复用废码。
-    if (consumedCaptcha && props.open && !isAuthenticated.value && captchaInfo.value?.captchaId === sentCaptchaId) {
+    inFlightEmailCodes.delete(key)
+    // 有新图或另一轮刷新在途时，旧发码请求不接管当前验证码。
+    if (requiresGraphicCaptcha && isSameScope() && captchaScope.value === initialCaptchaScope
+      && !captchaInfo.value && !isRefreshingCaptcha.value) {
       await refreshCaptcha()
     }
   }
@@ -638,7 +682,7 @@ const formatAccountSubmitError = (error: unknown): string => {
 // =============== 表单提交 ===============
 // 说明：按契约执行登录、邮箱验证注册、邮箱重置密码、首次绑定邮箱与原密码改密；敏感输入成功后立即清空。
 const submit = async (): Promise<void> => {
-  if (isSubmitting.value) return
+  if (isSubmitting.value || isSendingEmailCode.value) return
 
   if (mode.value === 'bindEmail') {
     const normalizedEmail = normalizeAccountEmail(emailInput.value)
@@ -658,7 +702,6 @@ const submit = async (): Promise<void> => {
       if (reqSeq !== submitRequestSeq) return
       clearSensitiveInputs()
       emailPrefilledFromLegacy.value = false
-      clearScopeCooldowns('bindEmail')
       message.success('邮箱已验证并绑定。')
       mode.value = bindEmailReturnMode.value === 'editProfile' ? 'editProfile' : 'login'
     } catch (error) {
@@ -716,7 +759,6 @@ const submit = async (): Promise<void> => {
       emailInput.value = ''
       mode.value = 'login'
       message.success('密码已重置，请使用用户名和新密码重新登录。')
-      await refreshCaptcha()
     } catch (error) {
       if (reqSeq !== submitRequestSeq) return
       message.error(formatAccountSubmitError(error))
@@ -792,22 +834,27 @@ const submit = async (): Promise<void> => {
       clearSensitiveInputs()
       emailInput.value = ''
       mode.value = 'login'
-      await refreshCaptcha()
       return
     }
 
     if (mode.value === 'changePassword') {
+      const owner = user.value?.ID
+      const revision = serverRevision
       await changeAccountPassword(password.value, newPassword.value)
+      // 关闭弹窗只取消界面回执；已完成的改密仍应登出原账号。
+      if (revision !== serverRevision || !isAuthenticated.value || owner !== user.value?.ID) return
+      signingOutAfterPasswordChange = true
       try {
         await logoutAccount()
       } catch {
         // 密码已修改且本地会话已由 logoutAccount 清除，继续要求重新登录。
+      } finally {
+        signingOutAfterPasswordChange = false
       }
       if (reqSeq !== submitRequestSeq) return
       clearSensitiveInputs()
       mode.value = 'login'
       message.success('密码已修改，请重新登录。')
-      await refreshCaptcha()
       return
     }
 
@@ -843,12 +890,12 @@ const submit = async (): Promise<void> => {
 }
 
 const isPasswordLocallyValid = (value: string, accountName: string): boolean => {
-  const classes = [/[A-Za-z]/.test(value), /\d/.test(value), /[^A-Za-z0-9\s]/.test(value)]
+  const classes = [/\p{L}/u.test(value), /\p{Nd}/u.test(value), /[\p{P}\p{S}]/u.test(value)]
   const commonPasswords = new Set(['password123', '12345678', 'admin123'])
   return new TextEncoder().encode(value).length <= 72
-    && value.length >= 8
+    && Array.from(value).length >= 8
     && classes.filter(Boolean).length >= 2
-    && !/\s/.test(value)
+    && !/[\p{White_Space}\p{Cc}]/u.test(value)
     && !(accountName && value.toLowerCase().includes(accountName.toLowerCase()))
     && !commonPasswords.has(value.toLowerCase())
 }
@@ -997,7 +1044,6 @@ const signOut = async (): Promise<void> => {
     emailInput.value = ''
     message.success('已退出登录。')
     mode.value = 'login'
-    await refreshCaptcha()
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
   }
@@ -1010,13 +1056,16 @@ const signOut = async (): Promise<void> => {
   <!-- * 交互：点击遮罩或关闭按钮退出，切换模式清空敏感草稿，Enter 提交当前表单，Escape 关闭弹窗 -->
   <!-- * 依赖：依赖 open、account 全局响应式状态与 useMessage -->
   <!-- * 边界：只经 Wails 账号服务调用服务器，token、密码与验证码不持久化；绑定后邮箱只读，无解绑/换绑入口 -->
+  <Teleport to="body">
   <Transition name="account-modal">
     <div v-if="open" class="account-modal-backdrop" @pointerdown.self="emit('close')">
       <section
+        ref="modalCard"
         class="account-modal-card"
         :class="{'is-register': isRegisterLayout}"
         role="dialog"
         aria-modal="true"
+        tabindex="-1"
         :aria-labelledby="titleId"
         @pointerdown.stop
       >
@@ -1504,9 +1553,11 @@ const signOut = async (): Promise<void> => {
       </section>
     </div>
   </Transition>
+  </Teleport>
 
   <AvatarCropperModal
     v-model:show="avatarCropperOpen"
+    :z-index="2600"
     :file="pendingAvatarFile"
     :uploading="isUploadingAvatar"
     @reselect="pendingAvatarFile = $event"
@@ -1521,7 +1572,7 @@ const signOut = async (): Promise<void> => {
 
 .account-modal-backdrop {
   position: fixed;
-  z-index: 100;
+  z-index: 2500;
   inset: 0;
   display: grid;
   place-items: center;

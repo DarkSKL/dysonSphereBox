@@ -441,6 +441,45 @@ export function useEnvironmentState() {
     await runInitialSyncInternal(kind, true)
   }
 
+  // =============== 操作后列表同步 ===============
+  // 说明：后端写入接口返回的列表均为无筛选全量数据；当搜索词非空时按当前搜索词回源重查，避免覆盖用户的筛选结果。
+  // 边界：移动或迁移蓝图变更当前目录时，需先同步 currentBlueprintParentId 再按当前搜索词刷新。
+  const applyModsAfterMutation = async (nextMods?: environment.EnvironmentModItem[]): Promise<void> => {
+    if (modSearch.value.trim()) {
+      await loadMods()
+    } else if (nextMods) {
+      mods.value = nextMods
+    } else {
+      await loadMods()
+    }
+  }
+
+  const applyBlueprintsAfterMutation = async (
+    nextPage?: environment.EnvironmentBlueprintPage,
+    syncParentId = false,
+  ): Promise<void> => {
+    if (syncParentId && nextPage) {
+      currentBlueprintParentId.value = nextPage.parentId
+    }
+    if (blueprintSearch.value.trim()) {
+      await loadBlueprints()
+    } else if (nextPage) {
+      blueprintPage.value = nextPage
+    } else {
+      await loadBlueprints()
+    }
+  }
+
+  const applySavesAfterMutation = async (nextSaves?: environment.EnvironmentSaveItem[]): Promise<void> => {
+    if (saveSearch.value.trim()) {
+      await loadSaves()
+    } else if (nextSaves) {
+      saves.value = nextSaves
+    } else {
+      await loadSaves()
+    }
+  }
+
   const toggleMod = async (mod: environment.EnvironmentModItem): Promise<void> => {
     await withEnvResourceOperation(mod.id, async () => {
       try {
@@ -460,11 +499,7 @@ export function useEnvironmentState() {
   const importMod = async (paths: string[]): Promise<void> => {
     try {
       const result = await importEnvironmentMod(paths)
-      if (result.mods) {
-        mods.value = result.mods
-      } else {
-        await loadMods()
-      }
+      await applyModsAfterMutation(result.mods)
       message.success(result.message)
       await loadOverview()
     } catch (error) {
@@ -504,11 +539,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(mod.id, async () => {
       try {
         const result = await deleteEnvironmentMod(mod.id)
-        if (result.mods) {
-          mods.value = result.mods
-        } else {
-          await loadMods()
-        }
+        await applyModsAfterMutation(result.mods)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -526,11 +557,7 @@ export function useEnvironmentState() {
         const result = blueprint.state === 'enabled'
           ? await disableEnvironmentBlueprint(blueprint.id)
           : await enableEnvironmentBlueprint(blueprint.id)
-        if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -543,11 +570,7 @@ export function useEnvironmentState() {
   const createBlueprintFolder = async (name = '新建文件夹'): Promise<void> => {
     try {
       const result = await createEnvironmentBlueprintFolder(currentBlueprintParentId.value, name)
-      if (result.blueprintPage) {
-        blueprintPage.value = result.blueprintPage
-      } else {
-        await loadBlueprints()
-      }
+      await applyBlueprintsAfterMutation(result.blueprintPage)
       message.success(result.message)
       await loadOverview()
     } catch (error) {
@@ -558,11 +581,7 @@ export function useEnvironmentState() {
   const importBlueprintFiles = async (paths: string[]): Promise<void> => {
     try {
       const result = await importEnvironmentBlueprintFiles(currentBlueprintParentId.value, paths)
-      if (result.blueprintPage) {
-        blueprintPage.value = result.blueprintPage
-      } else {
-        await loadBlueprints()
-      }
+      await applyBlueprintsAfterMutation(result.blueprintPage)
       message.success(result.message)
       await loadOverview()
     } catch (error) {
@@ -587,11 +606,7 @@ export function useEnvironmentState() {
   const quickImportBlueprint = async (name: string, code: string): Promise<void> => {
     try {
       const result = await quickImportEnvironmentBlueprint(currentBlueprintParentId.value, name, code)
-      if (result.blueprintPage) {
-        blueprintPage.value = result.blueprintPage
-      } else {
-        await loadBlueprints()
-      }
+      await applyBlueprintsAfterMutation(result.blueprintPage)
       message.success(result.message)
       await loadOverview()
     } catch (error) {
@@ -603,11 +618,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await renameEnvironmentBlueprintItem(itemId, name)
-        if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -620,12 +631,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await moveEnvironmentBlueprintItem(itemId, targetParentId)
-        if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-          currentBlueprintParentId.value = result.blueprintPage.parentId
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage, true)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -640,12 +646,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(preview.itemId, async () => {
       try {
         const result = await confirmEnvironmentBlueprintMigration(preview)
-        if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-          currentBlueprintParentId.value = result.blueprintPage.parentId
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage, true)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -658,11 +659,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await deleteEnvironmentBlueprintItem(itemId)
-        if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -701,7 +698,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(saveId, async () => {
       try {
         const result = await renameEnvironmentSave(saveId, name)
-        saves.value = result.saves ?? []
+        await applySavesAfterMutation(result.saves)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -713,7 +710,7 @@ export function useEnvironmentState() {
   const importSaves = async (paths: string[]): Promise<void> => {
     try {
       const result = await importEnvironmentSaves(paths)
-      saves.value = result.saves ?? []
+      await applySavesAfterMutation(result.saves)
       message.success(result.message)
       await loadOverview()
     } catch (error) {
@@ -765,7 +762,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(saveId, async () => {
       try {
         const result = await deleteEnvironmentSave(saveId)
-        saves.value = result.saves ?? []
+        await applySavesAfterMutation(result.saves)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -828,13 +825,7 @@ export function useEnvironmentState() {
       '批量删除模组失败',
       () => batchDeleteEnvironmentMods(itemIds),
       async (result) => {
-        if (modSearch.value.trim()) {
-          await loadMods()
-        } else if (result.mods) {
-          mods.value = result.mods
-        } else {
-          await loadMods()
-        }
+        await applyModsAfterMutation(result.mods)
       },
     )
   }
@@ -847,13 +838,7 @@ export function useEnvironmentState() {
       '批量删除蓝图失败',
       () => batchDeleteEnvironmentBlueprints(currentBlueprintParentId.value, itemIds),
       async (result) => {
-        if (blueprintSearch.value.trim()) {
-          await loadBlueprints()
-        } else if (result.blueprintPage) {
-          blueprintPage.value = result.blueprintPage
-        } else {
-          await loadBlueprints()
-        }
+        await applyBlueprintsAfterMutation(result.blueprintPage)
       },
     )
   }
@@ -866,13 +851,7 @@ export function useEnvironmentState() {
       '批量删除存档失败',
       () => batchDeleteEnvironmentSaves(saveIds),
       async (result) => {
-        if (saveSearch.value.trim()) {
-          await loadSaves()
-        } else if (result.saves) {
-          saves.value = result.saves
-        } else {
-          await loadSaves()
-        }
+        await applySavesAfterMutation(result.saves)
       },
     )
   }
@@ -881,7 +860,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await updateEnvironmentClientMirrorFromGame(itemId, kind)
-        applyEnvironmentOperationResult(result, kind)
+        await applyEnvironmentOperationResult(result, kind)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -894,7 +873,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await restoreEnvironmentGameFromClientMirror(itemId, kind)
-        applyEnvironmentOperationResult(result, kind)
+        await applyEnvironmentOperationResult(result, kind)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -907,7 +886,7 @@ export function useEnvironmentState() {
     await withEnvResourceOperation(itemId, async () => {
       try {
         const result = await unlinkEnvironmentSyncRecord(itemId, kind)
-        applyEnvironmentOperationResult(result, kind)
+        await applyEnvironmentOperationResult(result, kind)
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -916,22 +895,24 @@ export function useEnvironmentState() {
     })
   }
 
-  const applyEnvironmentOperationResult = (
+  const applyEnvironmentOperationResult = async (
     result: environment.EnvironmentOperationResult,
     kind: 'mod' | 'blueprint',
-  ): void => {
+  ): Promise<void> => {
     if (kind === 'mod') {
-      if (result.mods) {
+      if (modSearch.value.trim()) {
+        await loadMods()
+      } else if (result.mods) {
         mods.value = result.mods
       } else if (result.mod) {
         const updatedMod = result.mod
         mods.value = mods.value.map((modResource) => (modResource.id === updatedMod.id ? updatedMod : modResource))
+      } else {
+        await loadMods()
       }
       return
     }
-    if (result.blueprintPage) {
-      blueprintPage.value = result.blueprintPage
-    }
+    await applyBlueprintsAfterMutation(result.blueprintPage)
   }
 
   const notifyReadonlyStage = (action: string): void => {
