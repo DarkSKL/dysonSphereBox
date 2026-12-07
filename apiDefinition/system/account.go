@@ -21,6 +21,14 @@ const (
 	// 使用：AccountService.Register 调用。
 	// 边界：注册成功不会签发 token。
 	APIURLRegister = "/base/register"
+	// APIURLEmailCode 职责：描述匿名邮箱发码路径；使用：注册与重置密码；边界：请求须提交图形验证码，无需鉴权。
+	APIURLEmailCode = "/base/emailCode"
+	// APIURLResetPassword 职责：描述邮箱重置密码路径；使用：忘记密码；边界：无需原密码或登录 token。
+	APIURLResetPassword = "/base/resetPassword"
+	// APIURLUserEmailCode 职责：描述账号首次绑定邮箱发码路径；使用：已登录用户；边界：验证码绑定当前会话用户。
+	APIURLUserEmailCode = "/user/emailCode"
+	// APIURLBindEmail 职责：描述首次绑定邮箱路径；使用：提交已收到的邮箱验证码；边界：仅作用于当前账号。
+	APIURLBindEmail = "/user/bindEmail"
 	// APIURLLogin 是登录的接口路径（POST，公开）。
 	// 职责：描述 `POST /base/login` 接口的相对路径。
 	// 使用：AccountService.Login 调用。
@@ -34,7 +42,7 @@ const (
 	// APIURLSetSelfInfo 是修改个人资料的接口路径（PUT，需 x-token）。
 	// 职责：描述 `PUT /user/setSelfInfo` 接口的相对路径。
 	// 使用：AccountService.SetSelfInfo 调用。
-	// 边界：仅更新四个资料字段；省略或 null 保持原值，空字符串可清除头像和联系方式。
+	// 边界：仅更新昵称、头像、手机号；邮箱须经首次验证绑定。
 	APIURLSetSelfInfo = "/user/setSelfInfo"
 	// APIURLUploadAvatar 职责：描述头像上传并持久化的接口；使用：AccountService.UploadAvatar 发起 POST multipart file；边界：必须携带 x-token，成功返回 data.user。
 	APIURLUploadAvatar = "/user/uploadAvatar"
@@ -62,6 +70,8 @@ const (
 const (
 	// AccountCodeSuccess 职责：标记业务成功；使用：判断响应是否成功；边界：成功只看 code，不只看 HTTP 状态。
 	AccountCodeSuccess = 0
+	// AccountCodeBusinessFailed 职责：识别可分类的业务失败；使用：解析 data.reason；边界：HTTP 状态可能为 200 或失败状态。
+	AccountCodeBusinessFailed = 7
 	// AccountCodeNeedChangePassword 职责：标记需要先修改密码（HTTP 409）；使用：设置会话的强制改密状态；边界：此时只能调用改密、获取信息与注销。
 	AccountCodeNeedChangePassword = 10001
 	// AccountTokenHeader 职责：请求鉴权头名称；使用：已登录请求附加 token；边界：`/base/*` 公开接口不附加。
@@ -100,22 +110,22 @@ type AccountResponse struct {
 	Code int `json:"code"`
 	// Data 职责：业务数据原文；使用：成功时解码为具体 DTO；边界：失败或无数据接口可能为 null。
 	Data json.RawMessage `json:"data"`
-	// Msg 职责：服务端提示消息；使用：失败时直接展示给用户；边界：成功时仅作参考。
+	// Msg 职责：描述协议的提示字段；使用：识别响应外壳；边界：账号错误由本地文案提供。
 	Msg string `json:"msg"`
 }
 
 // AccountCaptcha 是验证码接口返回的数据。
 // 职责：描述验证码图片、ID、位数与登录是否需要验证码。
-// 使用：前端账号弹窗展示验证码并在登录/注册时回传 CaptchaID。
+// 使用：前端账号弹窗展示验证码并在登录或匿名发邮箱验证码时回传 CaptchaID。
 // 边界：验证码一次性，提交校验一次即作废。
 type AccountCaptcha struct {
-	// CaptchaID 职责：验证码 ID；使用：登录/注册提交时回传；边界：约 180 秒过期。
+	// CaptchaID 职责：验证码 ID；使用：登录或匿名发码时回传；边界：约 180 秒过期。
 	CaptchaID string `json:"captchaId"`
 	// PicPath 职责：验证码图片 data URL；使用：直接作为 img src；边界：不落盘。
 	PicPath string `json:"picPath"`
 	// CaptchaLength 职责：验证码位数；使用：限制输入框长度；边界：纯数字。
 	CaptchaLength int `json:"captchaLength"`
-	// OpenCaptcha 职责：登录是否需要验证码；使用：前端决定登录表单是否显示验证码；边界：注册始终需要验证码。
+	// OpenCaptcha 职责：登录是否需要验证码；使用：前端决定登录表单是否显示验证码；边界：匿名邮箱发码独立要求图形验证码。
 	OpenCaptcha bool `json:"openCaptcha"`
 }
 
@@ -136,8 +146,10 @@ type AccountUser struct {
 	HeaderImg string `json:"headerImg"`
 	// Phone 职责：手机号；使用：资料展示；边界：可为空。
 	Phone string `json:"phone"`
-	// Email 职责：邮箱；使用：资料展示；边界：可为空。
+	// Email 职责：服务端历史邮箱字段；使用：已验证邮箱缺失时作为表单提示；边界：单凭此字段不能判断已绑定。
 	Email string `json:"email"`
+	// VerifiedEmail 职责：服务端已验证的邮箱；使用：账号资料和首次绑定状态；边界：未验证时为 null。
+	VerifiedEmail *string `json:"verifiedEmail"`
 	// AuthorityID 职责：当前角色 ID；使用：诊断权限问题；边界：注册用户为 1001。
 	AuthorityID uint `json:"authorityId"`
 	// Enable 职责：账号状态；使用：1 正常，2 冻结；边界：不在客户端做权限判断。
@@ -149,18 +161,18 @@ type AccountUser struct {
 }
 
 // AccountRegisterRequest 是注册接口请求体。
-// 职责：描述注册所需用户名、密码与验证码。
-// 使用：前端经 AccountService.Register 传入，后端原样转发。
-// 边界：格式校验以服务端为准，前端本地校验只做提前提示。
+// 职责：描述注册所需用户名、密码、邮箱与邮箱验证码。
+// 使用：前端经 AccountService.Register 传入，后端归一化邮箱与邮箱验证码。
+// 边界：图形验证码只用于发码，注册不会签发登录凭据。
 type AccountRegisterRequest struct {
 	// Username 职责：用户名；使用：注册登录名；边界：字段为全小写 username。
 	Username string `json:"username"`
 	// Password 职责：密码；使用：注册密码；边界：不记录日志。
 	Password string `json:"password"`
-	// Captcha 职责：验证码；使用：服务端校验；边界：必填。
-	Captcha string `json:"captcha"`
-	// CaptchaID 职责：验证码 ID；使用：服务端校验；边界：必填。
-	CaptchaID string `json:"captchaId"`
+	// Email 职责：注册邮箱；使用：服务端核对邮箱验证码；边界：发送前归一化。
+	Email string `json:"email"`
+	// EmailCode 职责：六位邮箱验证码；使用：验证注册邮箱；边界：保留前导零，不落盘。
+	EmailCode string `json:"emailCode"`
 	// NickName 职责：昵称；使用：缺省等于用户名；边界：可选。
 	NickName string `json:"nickName,omitempty"`
 }
@@ -239,7 +251,7 @@ type AccountCurrentUserData struct {
 // AccountSelfInfoRequest 是修改个人资料接口请求体。
 // 职责：描述可修改的资料字段。
 // 使用：前端经 AccountService.SetSelfInfo 传入。
-// 边界：省略或 null 保持原值；显式空字符串清除头像、手机、邮箱，昵称不能清空；不接受身份或权限字段。
+// 边界：省略或 null 保持原值；显式空字符串可清除头像和手机，昵称不能清空；邮箱由绑定接口处理。
 type AccountSelfInfoRequest struct {
 	// NickName 职责：昵称；使用：更新资料；边界：可选。
 	NickName *string `json:"nickName,omitempty"`
@@ -247,8 +259,6 @@ type AccountSelfInfoRequest struct {
 	HeaderImg *string `json:"headerImg,omitempty"`
 	// Phone 职责：手机号；使用：更新资料；边界：可选。
 	Phone *string `json:"phone,omitempty"`
-	// Email 职责：邮箱；使用：更新资料；边界：可选。
-	Email *string `json:"email,omitempty"`
 }
 
 // AccountChangePasswordRequest 是修改密码接口请求体。
@@ -294,4 +304,85 @@ type AccountSessionSnapshot struct {
 	Session AccountSessionState `json:"session"`
 	// Message 职责：本次同步的失败或提示文本；使用：前端展示离线、改密或过期原因；边界：成功且无需提示时为空字符串。
 	Message string `json:"message,omitempty"`
+}
+
+// 邮箱验证场景与业务失败原因。
+// 职责：集中声明服务端邮箱协议枚举；使用：发码与错误映射；边界：服务端仍负责验证流程。
+const (
+	// AccountEmailCodePurposeRegister 职责：标识注册发码；使用：匿名邮箱验证码接口；边界：仅能用于创建账号。
+	AccountEmailCodePurposeRegister = "register"
+	// AccountEmailCodePurposeReset 职责：标识重置发码；使用：忘记密码；边界：回执不反映账号是否存在。
+	AccountEmailCodePurposeReset = "reset"
+	// AccountReasonInvalidRequest 职责：标识无效请求；使用：提示检查表单参数；边界：不回显输入。
+	AccountReasonInvalidRequest = "invalidRequest"
+	// AccountReasonInvalidEmail 职责：标识邮箱格式无效；使用：发码与提交失败；边界：不回显邮箱。
+	AccountReasonInvalidEmail = "invalidEmail"
+	// AccountReasonEmailBindingRequired 职责：标识需要先绑定邮箱；使用：引导进入绑定流程；边界：只用于已登录账号。
+	AccountReasonEmailBindingRequired = "emailBindingRequired"
+	// AccountReasonUsernameInUse 职责：标识用户名已占用；使用：注册失败提示；边界：不返回其他账号资料。
+	AccountReasonUsernameInUse = "usernameInUse"
+	// AccountReasonInvalidPassword 职责：标识密码强度校验失败；使用：提示调整密码；边界：不回显输入。
+	AccountReasonInvalidPassword = "invalidPassword"
+	// AccountReasonEmailAlreadyBound 职责：标识账号已有验证邮箱；使用：首次绑定错误提示；边界：此接口只支持首次绑定。
+	AccountReasonEmailAlreadyBound = "emailAlreadyBound"
+	// AccountReasonEmailInUse 职责：标识邮箱已被使用；使用：注册或首次绑定失败；边界：不返回占用账号资料。
+	AccountReasonEmailInUse = "emailInUse"
+	// AccountReasonInvalidEmailCode 职责：标识邮箱验证码无效；使用：注册、绑定和重置失败；边界：不回显验证码。
+	AccountReasonInvalidEmailCode = "invalidEmailCode"
+	// AccountReasonInvalidCaptcha 职责：标识图形验证码无效；使用：匿名发码失败；边界：不回显图形验证码。
+	AccountReasonInvalidCaptcha = "invalidCaptcha"
+	// AccountReasonEmailUnavailable 职责：标识邮箱不可用；使用：邮箱业务错误；边界：匿名重置发码回执不暴露账号状态。
+	AccountReasonEmailUnavailable = "emailUnavailable"
+	// AccountReasonRateLimited 职责：标识请求限频；使用：读取消费者可见的等待时间；边界：等待秒数由服务端回执提供。
+	AccountReasonRateLimited = "rateLimited"
+)
+
+// AccountSendEmailCodeRequest 职责：携带匿名邮箱发码输入；使用：注册与忘记密码；边界：图形验证码仅用于本次请求。
+type AccountSendEmailCodeRequest struct {
+	// Purpose 职责：选择验证码用途；使用：注册或重置；边界：仅接受约定的用途枚举。
+	Purpose string `json:"purpose"`
+	// Email 职责：指定收件邮箱；使用：发码；边界：发送前归一化，不记录日志。
+	Email string `json:"email"`
+	// CaptchaID 职责：绑定图形验证码挑战；使用：提交发码；边界：仅用于本次校验。
+	CaptchaID string `json:"captchaId"`
+	// Captcha 职责：提交图形验证码答案；使用：服务端校验；边界：不落盘、不记录日志。
+	Captcha string `json:"captcha"`
+}
+
+// AccountEmailCodeReceipt 职责：返回验证码有效期与重发间隔；使用：账号弹窗倒计时；边界：不含验证码或邮箱正文。
+type AccountEmailCodeReceipt struct {
+	// ExpiresInSeconds 职责：验证码有效期；使用：输入提示；边界：单位秒。
+	ExpiresInSeconds int64 `json:"expiresInSeconds"`
+	// RetryAfterSeconds 职责：发码后重试间隔；使用：重发按钮倒计时；边界：单位秒。
+	RetryAfterSeconds int64 `json:"retryAfterSeconds"`
+}
+
+// AccountResetPasswordRequest 职责：携带邮箱重置密码输入；使用：忘记密码表单；边界：无需登录，敏感字段只用于本次提交。
+type AccountResetPasswordRequest struct {
+	// Email 职责：指定已验证邮箱；使用：服务端定位账号；边界：发送前归一化。
+	Email string `json:"email"`
+	// EmailCode 职责：提交六位重置验证码；使用：服务端校验；边界：保留前导零，不落盘。
+	EmailCode string `json:"emailCode"`
+	// NewPassword 职责：指定新密码；使用：服务端保存；边界：保持原始输入，不记录日志。
+	NewPassword string `json:"newPassword"`
+}
+
+// AccountSendBindEmailCodeRequest 职责：指定首次绑定邮箱收件人；使用：当前账号发码；边界：账号身份取自 token。
+type AccountSendBindEmailCodeRequest struct {
+	// Email 职责：指定收件邮箱；使用：服务端向该地址发码；边界：发送前归一化。
+	Email string `json:"email"`
+}
+
+// AccountBindEmailRequest 职责：携带邮箱绑定输入；使用：首次绑定邮箱；边界：验证码与当前会话用户绑定。
+type AccountBindEmailRequest struct {
+	// Email 职责：指定待绑定邮箱；使用：服务端校验验证码；边界：发送前归一化。
+	Email string `json:"email"`
+	// EmailCode 职责：提交六位绑邮箱验证码；使用：服务端校验；边界：不落盘、不记录日志。
+	EmailCode string `json:"emailCode"`
+}
+
+// AccountBindEmailData 职责：承载绑定后的用户；使用：确认并同步客户端会话；边界：需要有效用户 ID 与已验证邮箱。
+type AccountBindEmailData struct {
+	// User 职责：服务端确认的账号资料；使用：写入当前会话缓存并返回前端；边界：无认证凭据。
+	User AccountUser `json:"user"`
 }

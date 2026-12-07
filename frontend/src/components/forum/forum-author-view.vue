@@ -17,6 +17,7 @@ import {
   Phone,
   RotateCcw,
   Search,
+  ShieldCheck,
   UserRound,
   X,
 } from '@lucide/vue'
@@ -32,7 +33,9 @@ import UserTitleBadge from '../common/user-title-badge.vue'
 import {
   accountAvatarUploading,
   accountUser,
+  accountVerifiedEmail,
   defaultAvatarUrl,
+  requestOpenAccountModal,
   resolveAvatarUrl,
   updateSelfInfo,
   uploadAccountAvatar,
@@ -118,7 +121,7 @@ const emit = defineEmits<{
   (event: 'open-titles'): void
 }>()
 
-type InlineProfileField = 'nickName' | 'email' | 'phone'
+type InlineProfileField = 'nickName' | 'phone'
 
 const message = useMessage()
 const avatarFailed = ref(false)
@@ -151,11 +154,20 @@ const selfProfileManageSkeletonRows = [
 const selfProfileStatusSkeletons = [52, 64, 58, 58, 56] as const
 
 // =============== 本人资料行内编辑状态 ===============
-// 说明：支持点击头像即时上传，以及双击昵称、邮箱、手机在主页头部直接修改并同步全局账号状态。
+// 说明：支持点击头像即时上传，以及双击昵称、手机在主页头部直接修改并同步全局账号状态；邮箱仅支持首次验证绑定，已验证后只读。
 const editingField = ref<InlineProfileField | null>(null)
 const inlineDraft = ref('')
 const profileSaving = ref(false)
 const inlineInputRef = ref<HTMLInputElement | null>(null)
+const selfVerifiedEmail = accountVerifiedEmail
+const selfLegacyEmail = computed(() => (
+  selfVerifiedEmail.value ? '' : (accountUser.value?.email?.trim() ?? '')
+))
+
+function openEmailBinding(): void {
+  if (!props.isSelf || selfVerifiedEmail.value) return
+  requestOpenAccountModal('bindEmail')
+}
 
 const displayedNickName = computed(() => {
   if (props.isSelf) {
@@ -352,11 +364,6 @@ async function commitInlineEdit(): Promise<void> {
       message.warning('昵称需填写 1 至 32 个字符。')
       return
     }
-  } else if (field === 'email') {
-    if (new TextEncoder().encode(nextValue).length > 254) {
-      message.warning('邮箱地址不能超过 254 字节。')
-      return
-    }
   } else if (field === 'phone') {
     if (nextValue && (nextValue.length > 32 || !/^[0-9+ ()-]+$/.test(nextValue) || !/[0-9]/.test(nextValue))) {
       message.warning('请输入有效的手机号。')
@@ -373,8 +380,6 @@ async function commitInlineEdit(): Promise<void> {
       message.warning('资料已保存，最新账号信息读取失败，可稍后重试。')
     } else if (field === 'nickName') {
       message.success('昵称已更新')
-    } else if (field === 'email') {
-      message.success(nextValue ? '邮箱已更新' : '邮箱已清除')
     } else {
       message.success(nextValue ? '手机号已更新' : '手机号已清除')
     }
@@ -940,68 +945,26 @@ function onSearchInput(event: Event): void {
                   <span v-if="isSelf" class="self-badge">我的主页</span>
                 </div>
 
-                <!-- 本人主页最右侧账号联系信息（邮箱 / 手机，支持行内修改） -->
+                <!-- 本人主页最右侧账号联系信息（已验证邮箱只读或跳转首次绑定 / 手机支持行内修改） -->
                 <div v-if="isSelf && accountUser" class="profile-contact-strip" aria-label="账号联系信息">
-                  <div v-if="editingField === 'email'" class="inline-edit-box is-contact">
-                    <Mail :size="13" class="inline-field-icon" aria-hidden="true" />
-                    <input
-                      ref="inlineInputRef"
-                      v-model="inlineDraft"
-                      type="email"
-                      maxlength="254"
-                      class="inline-edit-input is-contact"
-                      placeholder="输入邮箱，留空可清除"
-                      aria-label="修改邮箱"
-                      :disabled="profileSaving"
-                      @keydown.enter.prevent="commitInlineEdit"
-                      @keydown.esc.prevent="cancelInlineEdit"
-                      @blur="handleInlineBlur('email')"
-                    />
-                    <button
-                      type="button"
-                      class="inline-edit-btn is-confirm"
-                      title="保存 (Enter)"
-                      aria-label="保存邮箱"
-                      :disabled="profileSaving"
-                      @mousedown.prevent
-                      @click="commitInlineEdit"
-                    >
-                      <Loader2 v-if="profileSaving" :size="12" class="is-spin" />
-                      <Check v-else :size="13" />
-                    </button>
-                    <button
-                      type="button"
-                      class="inline-edit-btn"
-                      title="取消 (Esc)"
-                      aria-label="取消修改邮箱"
-                      :disabled="profileSaving"
-                      @mousedown.prevent
-                      @click="cancelInlineEdit"
-                    >
-                      <X :size="13" />
-                    </button>
-                  </div>
                   <div
+                    v-if="selfVerifiedEmail"
+                    class="contact-chip is-readonly"
+                    :title="`${selfVerifiedEmail}（已验证邮箱，不可修改）`"
+                  >
+                    <ShieldCheck :size="13" class="contact-icon is-verified" aria-hidden="true" />
+                    <span class="contact-value">{{ selfVerifiedEmail }}</span>
+                  </div>
+                  <button
                     v-else
-                    class="contact-chip"
-                    :class="{'is-empty': !accountUser.email}"
-                    :title="accountUser.email ? `${accountUser.email}（双击修改邮箱）` : '点击设置邮箱'"
-                    @dblclick="startInlineEdit('email')"
-                    @click="!accountUser.email && startInlineEdit('email')"
+                    type="button"
+                    class="contact-chip is-empty is-bind-trigger"
+                    :title="selfLegacyEmail ? `历史资料邮箱 ${selfLegacyEmail} 尚未验证，点击完成首次绑定` : '点击完成首次邮箱验证绑定'"
+                    @click="openEmailBinding"
                   >
                     <Mail :size="13" class="contact-icon" aria-hidden="true" />
-                    <span class="contact-value">{{ accountUser.email || '设置邮箱' }}</span>
-                    <button
-                      type="button"
-                      class="contact-edit-btn"
-                      :title="accountUser.email ? '修改邮箱' : '设置邮箱'"
-                      :aria-label="accountUser.email ? '修改邮箱' : '设置邮箱'"
-                      :disabled="profileSaving"
-                      @click.stop="startInlineEdit('email')"
-                    >
-                      <Pencil :size="11" />
-                    </button>
-                  </div>
+                    <span class="contact-value">{{ selfLegacyEmail ? '验证并绑定邮箱' : '绑定邮箱' }}</span>
+                  </button>
 
                   <div v-if="editingField === 'phone'" class="inline-edit-box is-contact">
                     <Phone :size="13" class="inline-field-icon" aria-hidden="true" />
@@ -1943,6 +1906,23 @@ function onSearchInput(event: Event): void {
       color: var(--ds-text-secondary);
     }
   }
+
+  &.is-readonly {
+    padding-right: 8px;
+    cursor: default;
+
+    &:hover {
+      border-color: var(--ds-border-subtle);
+      background: var(--ds-bg-panel);
+      color: var(--ds-text-secondary);
+    }
+  }
+
+  &.is-bind-trigger {
+    padding-right: 8px;
+    font: inherit;
+    font-size: 12.5px;
+  }
 }
 
 .profile-card.is-unified-cover .contact-chip.is-empty {
@@ -1958,6 +1938,10 @@ function onSearchInput(event: Event): void {
 .contact-icon {
   color: var(--ds-text-muted);
   flex-shrink: 0;
+
+  &.is-verified {
+    color: var(--ds-success);
+  }
 }
 
 .contact-value {

@@ -10481,6 +10481,20 @@ export namespace statistics {
 
 export namespace system {
 	
+	export class AccountBindEmailRequest {
+	    email: string;
+	    emailCode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountBindEmailRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.email = source["email"];
+	        this.emailCode = source["emailCode"];
+	    }
+	}
 	export class AccountCaptcha {
 	    captchaId: string;
 	    picPath: string;
@@ -10511,6 +10525,20 @@ export namespace system {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.password = source["password"];
 	        this.newPassword = source["newPassword"];
+	    }
+	}
+	export class AccountEmailCodeReceipt {
+	    expiresInSeconds: number;
+	    retryAfterSeconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountEmailCodeReceipt(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.expiresInSeconds = source["expiresInSeconds"];
+	        this.retryAfterSeconds = source["retryAfterSeconds"];
 	    }
 	}
 	export class AccountLoginRequest {
@@ -10585,6 +10613,7 @@ export namespace system {
 	    headerImg: string;
 	    phone: string;
 	    email: string;
+	    verifiedEmail?: string;
 	    authorityId: number;
 	    enable: number;
 	    originSetting: Record<string, any>;
@@ -10603,6 +10632,7 @@ export namespace system {
 	        this.headerImg = source["headerImg"];
 	        this.phone = source["phone"];
 	        this.email = source["email"];
+	        this.verifiedEmail = source["verifiedEmail"];
 	        this.authorityId = source["authorityId"];
 	        this.enable = source["enable"];
 	        this.originSetting = source["originSetting"];
@@ -10648,8 +10678,8 @@ export namespace system {
 	export class AccountRegisterRequest {
 	    username: string;
 	    password: string;
-	    captcha: string;
-	    captchaId: string;
+	    email: string;
+	    emailCode: string;
 	    nickName?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -10660,16 +10690,31 @@ export namespace system {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.username = source["username"];
 	        this.password = source["password"];
-	        this.captcha = source["captcha"];
-	        this.captchaId = source["captchaId"];
+	        this.email = source["email"];
+	        this.emailCode = source["emailCode"];
 	        this.nickName = source["nickName"];
+	    }
+	}
+	export class AccountResetPasswordRequest {
+	    email: string;
+	    emailCode: string;
+	    newPassword: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountResetPasswordRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.email = source["email"];
+	        this.emailCode = source["emailCode"];
+	        this.newPassword = source["newPassword"];
 	    }
 	}
 	export class AccountSelfInfoRequest {
 	    nickName?: string;
 	    headerImg?: string;
 	    phone?: string;
-	    email?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AccountSelfInfoRequest(source);
@@ -10680,7 +10725,36 @@ export namespace system {
 	        this.nickName = source["nickName"];
 	        this.headerImg = source["headerImg"];
 	        this.phone = source["phone"];
+	    }
+	}
+	export class AccountSendBindEmailCodeRequest {
+	    email: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountSendBindEmailCodeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.email = source["email"];
+	    }
+	}
+	export class AccountSendEmailCodeRequest {
+	    purpose: string;
+	    email: string;
+	    captchaId: string;
+	    captcha: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountSendEmailCodeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.purpose = source["purpose"];
+	        this.email = source["email"];
+	        this.captchaId = source["captchaId"];
+	        this.captcha = source["captcha"];
 	    }
 	}
 	export class AccountSessionSnapshot {

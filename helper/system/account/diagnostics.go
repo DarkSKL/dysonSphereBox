@@ -7,9 +7,17 @@ import (
 	"DysonSphereBox/core/diagnostics"
 )
 
-// recordRequestFailure 职责：记录接口、失败阶段与原始错误链；使用：账号 helper 的错误分支；边界：接口路径是静态契约，不包含请求内容，不能替代 HTTP 传输证据。
-func recordRequestFailure(method, path, stage string, status, code int, err error) {
-	diagnostics.Default.Record(logging.Entry{Action: "账号接口处理失败", Level: logging.Error, Source: "backend.account", Reason: "账号接口的业务校验、解析或会话持久化返回错误", Namespace: "system.account.requestFailed", Handler: logging.Unknown, Data: map[string]interface{}{"method": method, "path": path, "stage": stage, "statusCode": status, "businessCode": code, "result": "failed", "error": diagnostics.ErrorData(err)}})
+// recordRequestFailure 职责：记录账号请求的脱敏失败元数据；使用：请求 helper；边界：禁止将原始错误链、凭据或邮箱正文写入日志。
+func recordRequestFailure(method, path, stage string, failure *accountRequestError) {
+	data := map[string]interface{}{
+		"method": method, "path": path, "stage": stage, "result": "failed",
+		"statusCode": 0, "businessCode": 0, "reason": failure.Reason,
+		"retryAfterSeconds": failure.RetryAfterSeconds, "message": failure.PlainMessage(),
+	}
+	if failure.cause != nil {
+		data["statusCode"], data["businessCode"] = failure.cause.Status, failure.cause.Code
+	}
+	diagnostics.Default.Record(logging.Entry{Action: "账号接口处理失败", Level: logging.Error, Source: "backend.account", Reason: "账号接口处理返回错误", Namespace: "system.account.requestFailed", Handler: logging.Unknown, Data: data})
 }
 
 // RecordStateChange 职责：保留账号操作完成后的关键状态；使用：服务确认结果后调用；边界：不记录成功读取、账号资料或认证凭据。

@@ -66,5 +66,5 @@ func sessionSnapshotAfterFailure(generation string, cause error) *systemAPI.Acco
 		// 本次刷新失败不再让公告、翻译等已验证能力突然消失。
 		state.Status = systemAPI.AccountSessionStatusOffline
 	}
-	return &systemAPI.AccountSessionSnapshot{Session: state, Message: cause.Error()}
+	return &systemAPI.AccountSessionSnapshot{Session: state, Message: accountErrorMessage(cause)}
 }

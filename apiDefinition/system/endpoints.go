@@ -13,7 +13,15 @@ import (
 
 // 账号接口区分公开凭证获取和持有 Token 的会话建立、维护。
 var (
-	CaptchaAPI        = accountAPI("account.captcha", "获取验证码", http.MethodPost, APIURLCaptcha, api.AuthNone, api.SessionUnchanged)
+	CaptchaAPI = accountAPI("account.captcha", "获取验证码", http.MethodPost, APIURLCaptcha, api.AuthNone, api.SessionUnchanged)
+	// EmailCodeAPI 职责：发送注册或重置验证码；使用：匿名账号表单；边界：不携带 token。
+	EmailCodeAPI = accountAPI("account.emailCode", "发送匿名邮箱验证码", http.MethodPost, APIURLEmailCode, api.AuthNone, api.SessionUnchanged)
+	// ResetPasswordAPI 职责：提交邮箱重置；使用：忘记密码；边界：成功不登录。
+	ResetPasswordAPI = accountAPI("account.resetPassword", "邮箱重置密码", http.MethodPost, APIURLResetPassword, api.AuthNone, api.SessionUnchanged)
+	// UserEmailCodeAPI 职责：发送首次绑定验证码；使用：账号资料；边界：通过当前 token 绑定收件人。
+	UserEmailCodeAPI = accountAPI("account.userEmailCode", "发送首次绑定邮箱验证码", http.MethodPost, APIURLUserEmailCode, api.AuthToken, api.SessionUnchanged)
+	// BindEmailAPI 职责：校验邮箱验证码并绑定；使用：账号资料；边界：返回当前账号的最新资料。
+	BindEmailAPI      = accountAPI("account.bindEmail", "首次绑定邮箱", http.MethodPost, APIURLBindEmail, api.AuthToken, api.SessionUnchanged)
 	RegisterAPI       = accountAPI("account.register", "注册账号", http.MethodPost, APIURLRegister, api.AuthNone, api.SessionUnchanged)
 	LoginAPI          = accountAPI("account.login", "登录账号", http.MethodPost, APIURLLogin, api.AuthNone, api.SessionLogin)
 	CurrentUserAPI    = accountAPI("account.currentUser", "验证并读取账号", http.MethodGet, APIURLGetUserInfo, api.AuthToken, api.SessionVerify)
@@ -53,7 +61,7 @@ var (
 // accountAPI 为账号接口复用统一外壳和可信认证应答策略。
 func accountAPI(id, description, method, path string, auth api.AuthMode, action api.SessionAction) *api.ApiDesc {
 	return &api.ApiDesc{
-		ID: id, Description: description, URL: path, Method: method, Auth: auth, SessionAction: action,
+		ID: id, Description: description, URL: path, Method: method, Auth: auth, SessionAction: action, Sensitive: true,
 		Envelope: api.EnvelopePolicy{RenewOnHTTPError: true},
 	}
 }
@@ -77,7 +85,7 @@ func notificationAPI(id, description, method, path string) *api.ApiDesc {
 // Endpoints 职责：提供系统请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
-		CaptchaAPI, RegisterAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
+		CaptchaAPI, EmailCodeAPI, RegisterAPI, ResetPasswordAPI, UserEmailCodeAPI, BindEmailAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
 		LatestNoticeAPI, NoticeHistoryAPI, NoticeDetailAPI, MarkNoticeReadAPI,
 		NotificationUnreadAPI, NotificationInboxAPI, NotificationReadAPI, NotificationStreamAPI,
 	}

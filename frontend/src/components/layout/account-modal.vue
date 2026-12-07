@@ -1,27 +1,36 @@
 <script setup lang="ts">
-import {ArrowRight, Camera, Eye, EyeOff, LockKeyhole, LogOut, Mail, PencilLine, Phone, RefreshCw, UserRound, X} from '@lucide/vue'
+import {ArrowRight, Camera, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Mail, PencilLine, Phone, RefreshCw, ShieldCheck, UserRound, X} from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import {
+  AccountApiError,
   accountAutoLoginInProgress,
+  accountAvatarUploading,
   accountIsAuthenticated,
   accountIsSyncing,
   accountLastError,
+  accountModalRequestCount,
   accountNeedsPasswordChange,
   accountSessionReady,
   accountSessionStatus,
   accountUser,
-  accountAvatarUploading,
+  accountVerifiedEmail,
+  bindAccountEmail,
   bootstrapAccountSession,
   changeAccountPassword,
+  consumeAccountModalTarget,
   defaultAvatarUrl,
   fetchCaptcha,
   loginAccount,
   logoutAccount,
+  normalizeAccountEmail,
   refreshAccountSession,
   registerAccount,
+  resetAccountPassword,
   resolveAvatarUrl,
+  sendBindEmailCode,
+  sendEmailCode,
   updateSelfInfo,
   uploadAccountAvatar,
   type CaptchaInfo,
@@ -32,39 +41,198 @@ interface AccountModalProps {
   readonly open: boolean
 }
 
+type AccountModalMode = 'login' | 'register' | 'resetPassword' | 'changePassword' | 'editProfile' | 'bindEmail'
+type EmailCooldownScope = 'register' | 'reset' | 'bindEmail'
+
 const props = defineProps<AccountModalProps>()
 const emit = defineEmits<{close: []}>()
 const message = useMessage()
-const mode = ref<'login' | 'register' | 'changePassword' | 'editProfile'>('login')
+const mode = ref<AccountModalMode>('login')
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const newPassword = ref('')
+const emailInput = ref('')
+const emailCode = ref('')
+const emailCodeSentHint = ref('')
+const emailPrefilledFromLegacy = ref(false)
 const captchaValue = ref('')
 const captchaInfo = ref<CaptchaInfo | null>(null)
 const isSubmitting = ref(false)
 const isRefreshingCaptcha = ref(false)
 const showPassword = ref(false)
 const firstField = ref<HTMLInputElement | null>(null)
-const requiresCaptcha = computed(() => mode.value === 'register' || (mode.value === 'login' && (!captchaInfo.value || captchaInfo.value.openCaptcha)))
+const bindEmailReturnMode = ref<'login' | 'editProfile'>('login')
+const pendingBindEmailTarget = ref(false)
+// 发码与提交的视图代次：切换模式、关闭弹窗或变更邮箱时递增，确保在途旧响应不会污染当前视图或新邮箱。
+const emailCodeRequestSeq = ref(0)
+const sendingEmailCodeSeq = ref(0)
+const isSendingEmailCode = computed(() => (
+  sendingEmailCodeSeq.value !== 0 && sendingEmailCodeSeq.value === emailCodeRequestSeq.value
+))
+let submitRequestSeq = 0
+
 const isAuthenticated = accountIsAuthenticated
-// 已登录时 login/register 均视为账号信息视图；改密与编辑资料是从账号信息进入的子视图
-const isShowingProfile = computed(() => isAuthenticated.value && (mode.value === 'login' || mode.value === 'register'))
 const user = accountUser
+const verifiedEmail = accountVerifiedEmail
+// 历史未验证资料邮箱：仅作为首次绑定邮箱时的输入提示，不可用于找回密码或充当已绑定状态。
+const legacyUnverifiedEmail = computed(() => {
+  if (verifiedEmail.value) return ''
+  return user.value?.email?.trim() ?? ''
+})
+// 已登录时登录/注册/重置视图均回落为账号概览；改密、编辑资料与首次绑定邮箱是从账号信息进入的子视图。
+const isShowingProfile = computed(() => (
+  isAuthenticated.value && (mode.value === 'login' || mode.value === 'register' || mode.value === 'resetPassword')
+))
+// 匿名注册和重置密码的发码阶段始终强制图形验证码（忽略 openCaptcha）；登录仍按 openCaptcha 开关控制。
+const requiresCaptcha = computed(() => (
+  !isAuthenticated.value && (
+    mode.value === 'register'
+    || mode.value === 'resetPassword'
+    || (mode.value === 'login' && (!captchaInfo.value || captchaInfo.value.openCaptcha))
+  )
+))
+const isRegisterLayout = computed(() => !isShowingProfile.value && mode.value === 'register')
+const isDenseAuthForm = computed(() => !isShowingProfile.value && (mode.value === 'register' || mode.value === 'resetPassword'))
 const formTransitionName = computed(() => mode.value === 'login' ? 'account-form-backward' : 'account-form-forward')
 const viewTransitionName = computed(() => mode.value === 'editProfile' ? 'account-edit-open' : 'account-edit-return')
-const titleId = computed(() => isShowingProfile.value ? 'account-profile-title' : mode.value === 'login' ? 'account-login-title' : mode.value === 'register' ? 'account-register-title' : mode.value === 'changePassword' ? 'account-password-title' : 'account-edit-title')
+const titleId = computed(() => (
+  isShowingProfile.value
+    ? 'account-profile-title'
+    : mode.value === 'login'
+      ? 'account-login-title'
+      : mode.value === 'register'
+        ? 'account-register-title'
+        : mode.value === 'resetPassword'
+          ? 'account-reset-title'
+          : mode.value === 'bindEmail'
+            ? 'account-bind-email-title'
+            : mode.value === 'changePassword'
+              ? 'account-password-title'
+              : 'account-edit-title'
+))
 const displayName = computed(() => user.value?.nickName || user.value?.userName || '')
 // 自愿改密可返回账号信息；登录后被要求强制改密时不提供返回入口
 const canLeavePasswordChange = computed(() => isAuthenticated.value && !accountNeedsPasswordChange.value)
 // 改密校验“不含用户名”时，恢复会话后登录输入框为空，改用当前用户的登录名
 const passwordAccountName = computed(() => username.value.trim() || user.value?.userName || '')
 
+// =============== 邮箱发码倒计时与敏感草稿清理 ===============
+// 说明：按「用途 + 归一化邮箱」隔离重发冷却截止时间戳，避免更换邮箱时倒计时串场；
+//       变更邮箱时立即清空旧验证码与旧发送提示并作废在途发码回执，同时保留旧邮箱自身的冷却记录。
+const cooldownDeadlines = reactive<Record<string, number>>({})
+const cooldownNow = ref(Date.now())
+let cooldownTimer: ReturnType<typeof setInterval> | null = null
+
+const cooldownKeyOf = (scope: EmailCooldownScope, normalizedEmail: string): string => (
+  `${scope}:${normalizedEmail}`
+)
+
+const pruneExpiredCooldowns = (now: number): boolean => {
+  let hasActive = false
+  for (const key of Object.keys(cooldownDeadlines)) {
+    if (cooldownDeadlines[key] <= now) {
+      delete cooldownDeadlines[key]
+    } else {
+      hasActive = true
+    }
+  }
+  return hasActive
+}
+
+const stopCooldownTimer = (): void => {
+  if (cooldownTimer !== null) {
+    clearInterval(cooldownTimer)
+    cooldownTimer = null
+  }
+}
+
+const syncCooldownTimer = (): void => {
+  const now = Date.now()
+  cooldownNow.value = now
+  if (!pruneExpiredCooldowns(now)) {
+    stopCooldownTimer()
+    return
+  }
+  if (cooldownTimer === null) {
+    cooldownTimer = setInterval(() => {
+      const current = Date.now()
+      cooldownNow.value = current
+      if (!pruneExpiredCooldowns(current)) {
+        stopCooldownTimer()
+      }
+    }, 500)
+  }
+}
+
+const startEmailCooldown = (scope: EmailCooldownScope, normalizedEmail: string, seconds: number): void => {
+  if (!normalizedEmail) return
+  const safeSeconds = Math.max(1, Math.ceil(seconds))
+  cooldownDeadlines[cooldownKeyOf(scope, normalizedEmail)] = Date.now() + safeSeconds * 1000
+  syncCooldownTimer()
+}
+
+const clearScopeCooldowns = (scope: EmailCooldownScope): void => {
+  const prefix = `${scope}:`
+  for (const key of Object.keys(cooldownDeadlines)) {
+    if (key.startsWith(prefix)) delete cooldownDeadlines[key]
+  }
+  syncCooldownTimer()
+}
+
+const activeEmailCooldownScope = computed<EmailCooldownScope | null>(() => {
+  if (mode.value === 'register') return 'register'
+  if (mode.value === 'resetPassword') return 'reset'
+  if (mode.value === 'bindEmail') return 'bindEmail'
+  return null
+})
+
+const normalizedEmailInput = computed(() => normalizeAccountEmail(emailInput.value))
+
+const activeEmailCooldownSeconds = computed(() => {
+  const scope = activeEmailCooldownScope.value
+  const email = normalizedEmailInput.value
+  if (!scope || !email) return 0
+  const deadline = cooldownDeadlines[cooldownKeyOf(scope, email)] ?? 0
+  return Math.max(0, Math.ceil((deadline - cooldownNow.value) / 1000))
+})
+
+const formatDurationText = (seconds: number): string => {
+  const safe = Math.max(1, Math.round(seconds))
+  return safe % 60 === 0 ? `${safe / 60} 分钟` : `${safe} 秒`
+}
+
+// 变更邮箱地址时立刻清空旧验证码、旧发码提示并作废此前在途的发码请求，避免串场；旧邮箱的冷却记录仍按邮箱独立保留。
+watch(normalizedEmailInput, (next, prev) => {
+  if (next === prev || !activeEmailCooldownScope.value) return
+  emailCodeRequestSeq.value += 1
+  sendingEmailCodeSeq.value = 0
+  emailCode.value = ''
+  emailCodeSentHint.value = ''
+  if (emailPrefilledFromLegacy.value && next !== normalizeAccountEmail(legacyUnverifiedEmail.value)) {
+    emailPrefilledFromLegacy.value = false
+  }
+})
+
+// 清理密码、邮箱验证码与图形验证码等临时敏感输入，同时作废在途发码与提交回调，避免切换或关闭后污染状态。
+const clearSensitiveInputs = (): void => {
+  emailCodeRequestSeq.value += 1
+  sendingEmailCodeSeq.value = 0
+  submitRequestSeq += 1
+  showPassword.value = false
+  password.value = ''
+  newPassword.value = ''
+  confirmPassword.value = ''
+  emailCode.value = ''
+  emailCodeSentHint.value = ''
+  captchaValue.value = ''
+}
+
 // =============== 账号资料 ===============
-// 说明：资料草稿只在进入编辑时从当前用户复制；头像加载失败回退为图标，头像地址变化后重新尝试。
-const profileKeys = ['nickName', 'email', 'phone'] as const
+// 说明：资料编辑仅包含昵称与手机，永不通过 SetSelfInfo 提交邮箱；头像加载失败回退为默认图。
+const profileKeys = ['nickName', 'phone'] as const
 type ProfileKey = typeof profileKeys[number]
-const profileDraft = reactive<Record<ProfileKey, string>>({nickName: '', email: '', phone: ''})
+const profileDraft = reactive<Record<ProfileKey, string>>({nickName: '', phone: ''})
 const avatarFileField = ref<HTMLInputElement | null>(null)
 const avatarUploadError = ref('')
 const avatarCropperOpen = ref(false)
@@ -79,18 +247,20 @@ const avatarSource = computed(() => (
   resolveAvatarUrl(user.value?.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
 ))
 watch(avatarSource, () => { avatarFailed.value = false })
-// 会话在编辑资料、改密或打开窗口期间失效（401、切换服务器），平稳回到登录表单并补拉验证码
+// 会话在编辑资料、绑定邮箱、改密或打开窗口期间失效（401、切换服务器），平稳回到登录表单并清理敏感输入。
 watch(isAuthenticated, (authenticated) => {
   if (!authenticated) {
     avatarUploadError.value = ''
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
+    pendingBindEmailTarget.value = false
+    clearScopeCooldowns('bindEmail')
+    emailPrefilledFromLegacy.value = false
   }
-  if (!authenticated && (mode.value === 'editProfile' || mode.value === 'changePassword')) {
+  if (!authenticated && (mode.value === 'editProfile' || mode.value === 'changePassword' || mode.value === 'bindEmail')) {
     mode.value = 'login'
-    password.value = ''
-    newPassword.value = ''
-    confirmPassword.value = ''
+    clearSensitiveInputs()
+    emailInput.value = ''
     if (props.open) void refreshCaptcha()
     return
   }
@@ -104,9 +274,28 @@ watch(accountSessionReady, (ready) => {
     void refreshCaptcha()
   }
 })
-// 受保护接口返回 409/10001 时立即切到改密视图，恢复会话和资料编辑共用此入口。
+// 受保护接口返回 409/10001 时立即切到改密视图，恢复会话、绑定邮箱和资料编辑共用此入口。
 watch(accountNeedsPasswordChange, (required) => {
-  if (required && isAuthenticated.value) mode.value = 'changePassword'
+  if (required && isAuthenticated.value) {
+    pendingBindEmailTarget.value = false
+    clearSensitiveInputs()
+    mode.value = 'changePassword'
+  }
+})
+// 若当前会话已检测到验证邮箱，则禁止停留在首次绑定视图，立即回到账号信息。
+watch(verifiedEmail, (bound) => {
+  if (bound && mode.value === 'bindEmail') {
+    clearSensitiveInputs()
+    mode.value = bindEmailReturnMode.value === 'editProfile' ? 'editProfile' : 'login'
+  }
+})
+// 外部直接请求打开首次绑定邮箱时，等待账号资料就绪后自动进入绑定视图。
+watch(user, (current) => {
+  if (!pendingBindEmailTarget.value || !props.open || !current) return
+  pendingBindEmailTarget.value = false
+  if (!accountNeedsPasswordChange.value && !verifiedEmail.value) {
+    startBindEmail('login')
+  }
 })
 // 品牌区换位动画：切到注册时向左移出、从右侧移入；回到登录时向右移出、从左侧移入。
 // 为空表示不播放，弹窗每次打开时重置，避免挂载时重放上一次的换位动画。
@@ -191,51 +380,88 @@ const handleCircuitEnd = (event: AnimationEvent, trace: CircuitTrace): void => {
 }
 
 // =============== 弹窗生命周期 ===============
-// 说明：管理 Escape 关闭、验证码加载、首个输入框聚焦和页面滚动锁定。
+// 说明：管理 Escape 关闭、验证码加载、外部目标子视图消费、首个输入框聚焦和页面滚动锁定。
 const handleKeydown = (event: KeyboardEvent): void => {
   if (props.open && event.key === 'Escape' && !avatarCropperOpen.value) {
     emit('close')
   }
 }
 
+const applyExternalModalTarget = (): boolean => {
+  const target = consumeAccountModalTarget()
+  if (target !== 'bindEmail') return false
+  if (!isAuthenticated.value || accountNeedsPasswordChange.value) return false
+  if (!user.value) {
+    pendingBindEmailTarget.value = true
+    return false
+  }
+  if (verifiedEmail.value) {
+    message.info('当前账号已绑定验证邮箱。')
+    return false
+  }
+  startBindEmail('login')
+  return true
+}
+
 watch(
-  () => props.open,
-  async (open) => {
+  [() => props.open, accountModalRequestCount],
+  async ([open, reqCount], prev) => {
+    const prevOpen = prev?.[0] ?? false
+    const prevReqCount = prev?.[1] ?? 0
+    if (open && prevOpen) {
+      // 弹窗已打开时外部再次请求进入特定子视图（如个人主页点击绑定邮箱），直接消费并切换。
+      if (reqCount !== prevReqCount && applyExternalModalTarget()) {
+        await nextTick()
+        firstField.value?.focus()
+      }
+      return
+    }
     document.body.classList.toggle('account-modal-open', open)
-    if (!open && !isUploadingAvatar.value) {
-      avatarCropperOpen.value = false
-      pendingAvatarFile.value = null
+    if (!open) {
+      pendingBindEmailTarget.value = false
+      clearSensitiveInputs()
+      if (!isUploadingAvatar.value) {
+        avatarCropperOpen.value = false
+        pendingAvatarFile.value = null
+      }
+      return
     }
-    if (open) {
-      // 启动引导可能因后端尚未初始化而超时；打开账号入口时重新启动一次，随后由会话状态决定展示登录或资料。
-      if (!accountSessionReady.value) void bootstrapAccountSession()
-      void loadServerAddress().catch(() => { avatarFailed.value = true })
-      artMotion.value = null
-      circuitTraces.value = seedCircuitTraces()
-      if (accountNeedsPasswordChange.value) mode.value = 'changePassword'
-      // 重新打开时从账号信息开始，强制改密状态除外
-      if (canLeavePasswordChange.value && (mode.value === 'editProfile' || mode.value === 'changePassword')) {
-        mode.value = 'login'
-      }
-      // 仅在确认未处于初始化/自动登录验证期时才立即拉验证码，避免尚未判定是否有持久化 token 时多余请求。
-      const waitingInitialBootstrap = !accountSessionReady.value && (accountSessionStatus.value === 'idle' || accountSessionStatus.value === 'initializing' || accountSessionStatus.value === 'syncing')
-      if (!isAuthenticated.value && mode.value !== 'changePassword' && !waitingInitialBootstrap) {
-        void refreshCaptcha()
-      }
-      // 已持有 token 但尚未验证、资料缺失或上次同步离线时，打开账号入口即走统一刷新，不再要求用户额外点击。
-      if (isAuthenticated.value && !accountIsSyncing.value && (accountSessionStatus.value !== 'authenticated' || !user.value || needsUserRefresh.value)) {
-        void reloadUser()
-      }
-      await nextTick()
-      firstField.value?.focus()
+    // 启动引导可能因后端尚未初始化而超时；打开账号入口时重新启动一次，随后由会话状态决定展示登录或资料。
+    if (!accountSessionReady.value) void bootstrapAccountSession()
+    void loadServerAddress().catch(() => { avatarFailed.value = true })
+    artMotion.value = null
+    circuitTraces.value = seedCircuitTraces()
+    if (accountNeedsPasswordChange.value) mode.value = 'changePassword'
+    // 重新打开时先回到账号信息或登录，再消费外部目标子视图（如从个人主页直接进入首次绑定邮箱），避免双 watcher 竞态。
+    if (canLeavePasswordChange.value && (mode.value === 'editProfile' || mode.value === 'changePassword' || mode.value === 'bindEmail')) {
+      mode.value = 'login'
     }
+    if (!isAuthenticated.value && mode.value === 'resetPassword') {
+      mode.value = 'login'
+    }
+    applyExternalModalTarget()
+    // 仅在确认未处于初始化/自动登录验证期时才立即拉验证码，避免尚未判定是否有持久化 token 时多余请求。
+    const waitingInitialBootstrap = !accountSessionReady.value && (accountSessionStatus.value === 'idle' || accountSessionStatus.value === 'initializing' || accountSessionStatus.value === 'syncing')
+    if (!isAuthenticated.value && mode.value !== 'changePassword' && !waitingInitialBootstrap) {
+      void refreshCaptcha()
+    }
+    // 已持有 token 但尚未验证、资料缺失或上次同步离线时，打开账号入口即走统一刷新，不再要求用户额外点击。
+    if (isAuthenticated.value && !accountIsSyncing.value && (accountSessionStatus.value !== 'authenticated' || !user.value || needsUserRefresh.value)) {
+      void reloadUser()
+    }
+    await nextTick()
+    firstField.value?.focus()
   },
   {immediate: true},
 )
 
-// 品牌区只在注册模式位于右侧，其余模式（登录、改密、账号信息）位于左侧；仅跨越两侧时播放换位动画
+// 品牌区只在未登录的注册模式位于右侧，其余模式（登录、重置密码、改密、首次绑定邮箱、账号信息）位于左侧；仅跨越两侧时播放换位动画
 watch(mode, (next, prev) => {
   if (next === 'editProfile' || prev === 'editProfile') {
+    artMotion.value = null
+    return
+  }
+  if (isAuthenticated.value) {
     artMotion.value = null
     return
   }
@@ -248,19 +474,34 @@ watch(mode, (next, prev) => {
 
 window.addEventListener('keydown', handleKeydown)
 onBeforeUnmount(() => {
+  stopCooldownTimer()
+  clearSensitiveInputs()
   document.body.classList.remove('account-modal-open')
   window.removeEventListener('keydown', handleKeydown)
 })
 
 // =============== 模式切换与验证码 ===============
-// 说明：登录和注册共用用户名、密码与一次性验证码状态；切换时重新获取验证码。
+// 说明：登录、注册与重置密码切换时清空密码和验证码草稿并刷新一次性图形验证码。
 const toggleMode = (): void => {
   mode.value = mode.value === 'login' ? 'register' : 'login'
-  showPassword.value = false
-  password.value = ''
-  newPassword.value = ''
-  confirmPassword.value = ''
-  captchaValue.value = ''
+  clearSensitiveInputs()
+  emailPrefilledFromLegacy.value = false
+  void refreshCaptcha()
+}
+
+const startResetPassword = (): void => {
+  if (isSubmitting.value) return
+  mode.value = 'resetPassword'
+  clearSensitiveInputs()
+  emailPrefilledFromLegacy.value = false
+  void refreshCaptcha()
+}
+
+const backToLogin = (): void => {
+  if (isSubmitting.value) return
+  mode.value = 'login'
+  clearSensitiveInputs()
+  emailPrefilledFromLegacy.value = false
   void refreshCaptcha()
 }
 
@@ -277,10 +518,214 @@ async function refreshCaptcha(): Promise<void> {
   }
 }
 
+const isEmailLocallyValid = (raw: string): boolean => {
+  const normalized = normalizeAccountEmail(raw)
+  return Boolean(normalized)
+    && new TextEncoder().encode(normalized).length <= 254
+    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)
+}
+
+const isEmailCodeLocallyValid = (raw: string): boolean => /^\d{6}$/.test(raw.trim())
+
+// =============== 邮箱验证码发送 ===============
+// 说明：统一处理注册、重置密码（强制图形验证码）及已登录首次绑定（免图形验证码）的发码与按邮箱隔离的冷却倒计时。
+// 边界：在途发码按请求代次和目标邮箱校验，旧响应绝不污染切换后的页面或新邮箱，但仍为原邮箱记录冷却时间；
+//       匿名发码消耗一次性图形验证码，请求结束后强制刷新新图形验证码；重置回执文案保持中性，不透露账号是否存在。
+const requestEmailVerificationCode = async (): Promise<void> => {
+  const scope = activeEmailCooldownScope.value
+  if (!scope || isSendingEmailCode.value || isSubmitting.value || activeEmailCooldownSeconds.value > 0) return
+
+  const normalizedEmail = normalizeAccountEmail(emailInput.value)
+  if (!isEmailLocallyValid(normalizedEmail)) {
+    message.warning('请输入有效的邮箱地址。')
+    return
+  }
+
+  const requiresGraphicCaptcha = scope === 'register' || scope === 'reset'
+  const sentCaptchaId = captchaInfo.value?.captchaId ?? ''
+  if (requiresGraphicCaptcha && (!sentCaptchaId || !captchaValue.value.trim())) {
+    message.warning('发码前请先输入图形验证码。')
+    return
+  }
+
+  const requestSeq = ++emailCodeRequestSeq.value
+  sendingEmailCodeSeq.value = requestSeq
+  const isCurrentRequest = (): boolean => (
+    requestSeq === emailCodeRequestSeq.value
+    && props.open
+    && activeEmailCooldownScope.value === scope
+    && normalizedEmailInput.value === normalizedEmail
+  )
+  let consumedCaptcha = false
+  try {
+    if (scope === 'bindEmail') {
+      const receipt = await sendBindEmailCode(normalizedEmail)
+      const waitSeconds = receipt.retryAfterSeconds > 0 ? receipt.retryAfterSeconds : 60
+      startEmailCooldown('bindEmail', normalizedEmail, waitSeconds)
+      if (!isCurrentRequest()) return
+      const expireText = formatDurationText(receipt.expiresInSeconds || 600)
+      emailCodeSentHint.value = `验证码已发送至该邮箱，${expireText}内有效。`
+      message.success('绑定验证码已发送，请查收邮件。')
+    } else {
+      consumedCaptcha = true
+      const receipt = await sendEmailCode({
+        purpose: scope,
+        email: normalizedEmail,
+        captchaId: sentCaptchaId,
+        captcha: captchaValue.value.trim(),
+      })
+      const waitSeconds = receipt.retryAfterSeconds > 0 ? receipt.retryAfterSeconds : 60
+      startEmailCooldown(scope, normalizedEmail, waitSeconds)
+      if (!isCurrentRequest()) return
+      const expireText = formatDurationText(receipt.expiresInSeconds || 600)
+      if (scope === 'reset') {
+        emailCodeSentHint.value = `若该邮箱已绑定有效账号，验证码已发送（${expireText}内有效，${waitSeconds} 秒后可重发）。`
+        message.success('若该邮箱已绑定有效账号，验证码已发送，请查收邮件。')
+      } else {
+        emailCodeSentHint.value = `验证码已发送至该邮箱，${expireText}内有效。`
+        message.success('邮箱验证码已发送，请查收邮件。')
+      }
+    }
+  } catch (error) {
+    if (error instanceof AccountApiError) {
+      if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0) {
+        startEmailCooldown(scope, normalizedEmail, error.retryAfterSeconds)
+      }
+      if (!isCurrentRequest()) return
+      if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0) {
+        message.warning(`${error.message}（约 ${error.retryAfterSeconds} 秒后可重试）`)
+      } else if (scope === 'bindEmail' && error.reason === 'emailAlreadyBound') {
+        void refreshAccountSession({force: true, reason: 'email-already-bound'})
+        clearSensitiveInputs()
+        mode.value = bindEmailReturnMode.value === 'editProfile' ? 'editProfile' : 'login'
+        message.info(error.message)
+      } else if (accountNeedsPasswordChange.value) {
+        clearSensitiveInputs()
+        mode.value = 'changePassword'
+      } else {
+        message.error(error.message)
+      }
+    } else if (isCurrentRequest()) {
+      message.error(error instanceof Error ? error.message : String(error))
+    }
+  } finally {
+    if (sendingEmailCodeSeq.value === requestSeq) {
+      sendingEmailCodeSeq.value = 0
+    }
+    // 一次性图形验证码已在服务端消耗：当前仍处于该图形码实例时立即刷新，避免切邮箱后复用废码。
+    if (consumedCaptcha && props.open && !isAuthenticated.value && captchaInfo.value?.captchaId === sentCaptchaId) {
+      await refreshCaptcha()
+    }
+  }
+}
+
+const formatAccountSubmitError = (error: unknown): string => {
+  if (!(error instanceof AccountApiError)) {
+    return error instanceof Error ? error.message : String(error)
+  }
+  if (error.reason === 'rateLimited' && error.retryAfterSeconds > 0) {
+    return `${error.message}（约 ${error.retryAfterSeconds} 秒后可重试）`
+  }
+  if (error.reason === 'invalidEmailCode') {
+    return '邮箱验证码无效或已过期，请核对 6 位验证码或重新发送。'
+  }
+  if (error.reason === 'invalidPassword') {
+    return '新密码不符合安全策略（至少 8 位且含两类字符，不含用户名或常见弱口令），请修改后重试。'
+  }
+  return error.message
+}
+
 // =============== 表单提交 ===============
-// 说明：按接口规范执行注册、登录、强制改密和退出；已提交的验证码不会重复使用。
+// 说明：按契约执行登录、邮箱验证注册、邮箱重置密码、首次绑定邮箱与原密码改密；敏感输入成功后立即清空。
 const submit = async (): Promise<void> => {
   if (isSubmitting.value) return
+
+  if (mode.value === 'bindEmail') {
+    const normalizedEmail = normalizeAccountEmail(emailInput.value)
+    const code = emailCode.value.trim()
+    if (!isEmailLocallyValid(normalizedEmail)) {
+      message.warning('请输入有效的邮箱地址。')
+      return
+    }
+    if (!isEmailCodeLocallyValid(code)) {
+      message.warning('请输入 6 位数字邮箱验证码。')
+      return
+    }
+    const reqSeq = ++submitRequestSeq
+    isSubmitting.value = true
+    try {
+      await bindAccountEmail(normalizedEmail, code)
+      if (reqSeq !== submitRequestSeq) return
+      clearSensitiveInputs()
+      emailPrefilledFromLegacy.value = false
+      clearScopeCooldowns('bindEmail')
+      message.success('邮箱已验证并绑定。')
+      mode.value = bindEmailReturnMode.value === 'editProfile' ? 'editProfile' : 'login'
+    } catch (error) {
+      if (reqSeq !== submitRequestSeq) return
+      if (error instanceof AccountApiError && error.reason === 'emailAlreadyBound') {
+        void refreshAccountSession({force: true, reason: 'email-already-bound'})
+        clearSensitiveInputs()
+        mode.value = bindEmailReturnMode.value === 'editProfile' ? 'editProfile' : 'login'
+        message.info(error.message)
+      } else if (accountNeedsPasswordChange.value) {
+        clearSensitiveInputs()
+        mode.value = 'changePassword'
+      } else {
+        message.error(formatAccountSubmitError(error))
+      }
+    } finally {
+      isSubmitting.value = false
+    }
+    return
+  }
+
+  if (mode.value === 'resetPassword') {
+    const normalizedEmail = normalizeAccountEmail(emailInput.value)
+    const code = emailCode.value.trim()
+    if (!isEmailLocallyValid(normalizedEmail)) {
+      message.warning('请输入有效的已验证邮箱。')
+      return
+    }
+    if (!isEmailCodeLocallyValid(code)) {
+      message.warning('请输入 6 位数字邮箱验证码。')
+      return
+    }
+    if (!newPassword.value) {
+      message.warning('请输入新密码。')
+      return
+    }
+    if (newPassword.value !== confirmPassword.value) {
+      message.warning('两次输入的新密码不一致。')
+      return
+    }
+    if (!isPasswordLocallyValid(newPassword.value, '')) {
+      message.warning('新密码至少 8 位，且需包含字母、数字、符号中的两类，不含空白字符。')
+      return
+    }
+    const reqSeq = ++submitRequestSeq
+    isSubmitting.value = true
+    try {
+      await resetAccountPassword({
+        email: normalizedEmail,
+        emailCode: code,
+        newPassword: newPassword.value,
+      })
+      if (reqSeq !== submitRequestSeq) return
+      clearSensitiveInputs()
+      emailInput.value = ''
+      mode.value = 'login'
+      message.success('密码已重置，请使用用户名和新密码重新登录。')
+      await refreshCaptcha()
+    } catch (error) {
+      if (reqSeq !== submitRequestSeq) return
+      message.error(formatAccountSubmitError(error))
+    } finally {
+      isSubmitting.value = false
+    }
+    return
+  }
+
   const accountName = username.value.trim()
   if (mode.value !== 'changePassword' && !accountName) {
     message.warning('请输入用户名。')
@@ -302,6 +747,14 @@ const submit = async (): Promise<void> => {
     message.warning('该用户名为系统保留，请更换。')
     return
   }
+  if (mode.value === 'register' && !isEmailLocallyValid(emailInput.value)) {
+    message.warning('请输入有效的邮箱地址。')
+    return
+  }
+  if (mode.value === 'register' && !isEmailCodeLocallyValid(emailCode.value)) {
+    message.warning('请输入 6 位数字邮箱验证码。')
+    return
+  }
   if (mode.value === 'register' && password.value !== confirmPassword.value) {
     message.warning('两次输入的密码不一致。')
     return
@@ -318,25 +771,27 @@ const submit = async (): Promise<void> => {
     message.warning('新密码至少 8 位，且需包含字母、数字、符号中的两类，不含空白字符或用户名。')
     return
   }
-  if (requiresCaptcha.value && (!captchaInfo.value || !captchaValue.value.trim())) {
+  const usedLoginCaptcha = mode.value === 'login' && requiresCaptcha.value
+  if (usedLoginCaptcha && (!captchaInfo.value || !captchaValue.value.trim())) {
     message.warning('请输入验证码。')
     return
   }
 
-  const usedCaptcha = requiresCaptcha.value
+  const reqSeq = ++submitRequestSeq
   isSubmitting.value = true
   try {
     if (mode.value === 'register') {
       await registerAccount({
         username: accountName,
         password: password.value,
-        captcha: captchaValue.value.trim(),
-        captchaId: captchaInfo.value!.captchaId,
+        email: normalizeAccountEmail(emailInput.value),
+        emailCode: emailCode.value.trim(),
       })
+      if (reqSeq !== submitRequestSeq) return
       message.success('注册成功，请登录。')
+      clearSensitiveInputs()
+      emailInput.value = ''
       mode.value = 'login'
-      password.value = ''
-      confirmPassword.value = ''
       await refreshCaptcha()
       return
     }
@@ -348,10 +803,9 @@ const submit = async (): Promise<void> => {
       } catch {
         // 密码已修改且本地会话已由 logoutAccount 清除，继续要求重新登录。
       }
+      if (reqSeq !== submitRequestSeq) return
+      clearSensitiveInputs()
       mode.value = 'login'
-      password.value = ''
-      newPassword.value = ''
-      confirmPassword.value = ''
       message.success('密码已修改，请重新登录。')
       await refreshCaptcha()
       return
@@ -360,14 +814,14 @@ const submit = async (): Promise<void> => {
     const result = await loginAccount({
       username: accountName,
       password: password.value,
-      ...(usedCaptcha && captchaInfo.value
+      ...(usedLoginCaptcha && captchaInfo.value
         ? {captcha: captchaValue.value.trim(), captchaId: captchaInfo.value.captchaId}
         : {}),
     })
+    if (reqSeq !== submitRequestSeq) return
+    clearSensitiveInputs()
     if (result.needChangePassword) {
       mode.value = 'changePassword'
-      newPassword.value = ''
-      confirmPassword.value = ''
       message.warning('此账号需要先修改密码。')
       return
     }
@@ -375,12 +829,14 @@ const submit = async (): Promise<void> => {
     message.success('登录成功。')
     emit('close')
   } catch (error) {
+    if (reqSeq !== submitRequestSeq) return
     if (accountNeedsPasswordChange.value) {
+      clearSensitiveInputs()
       mode.value = 'changePassword'
     } else {
-      message.error(error instanceof Error ? error.message : String(error))
+      message.error(formatAccountSubmitError(error))
     }
-    if (usedCaptcha) await refreshCaptcha()
+    if (usedLoginCaptcha) await refreshCaptcha()
   } finally {
     isSubmitting.value = false
   }
@@ -398,7 +854,7 @@ const isPasswordLocallyValid = (value: string, accountName: string): boolean => 
 }
 
 // =============== 账号信息子视图 ===============
-// 说明：编辑资料与自愿改密都从账号信息进入，返回时清空密码输入，不保留敏感草稿。
+// 说明：编辑资料、首次绑定邮箱与自愿改密都从账号信息进入，返回时清空密码与验证码输入，不保留敏感草稿。
 async function reloadUser(): Promise<void> {
   if (isLoadingUser.value) return
   isLoadingUser.value = true
@@ -424,6 +880,28 @@ const startEditProfile = (): void => {
   avatarUploadError.value = ''
   avatarFailed.value = false
   mode.value = 'editProfile'
+}
+
+const startBindEmail = (returnTo: 'login' | 'editProfile' = 'login'): void => {
+  if (!user.value || verifiedEmail.value || isSubmitting.value || isSendingEmailCode.value) return
+  clearSensitiveInputs()
+  bindEmailReturnMode.value = returnTo
+  const legacy = legacyUnverifiedEmail.value
+  emailInput.value = legacy
+  emailPrefilledFromLegacy.value = Boolean(legacy)
+  mode.value = 'bindEmail'
+}
+
+const leaveBindEmail = (): void => {
+  if (isSubmitting.value) return
+  clearSensitiveInputs()
+  emailPrefilledFromLegacy.value = false
+  if (bindEmailReturnMode.value === 'editProfile' && user.value) {
+    for (const key of profileKeys) profileDraft[key] = user.value[key] ?? ''
+    mode.value = 'editProfile'
+    return
+  }
+  mode.value = 'login'
 }
 
 // 选图后先进入 1:1 裁剪弹窗确认再上传；失败保留当前已保存头像，可重新选图或重试。
@@ -462,23 +940,18 @@ const uploadCroppedAvatar = async (file: File): Promise<void> => {
 }
 
 const startChangePassword = (): void => {
-  showPassword.value = false
-  password.value = ''
-  newPassword.value = ''
-  confirmPassword.value = ''
+  clearSensitiveInputs()
   mode.value = 'changePassword'
 }
 
 const backToProfile = (): void => {
-  if (isSubmitting.value) return
-  showPassword.value = false
-  password.value = ''
-  newPassword.value = ''
-  confirmPassword.value = ''
+  if (isSubmitting.value || isSendingEmailCode.value) return
+  clearSensitiveInputs()
+  emailPrefilledFromLegacy.value = false
   mode.value = 'login'
 }
 
-// saveProfile 只提交变化资料；永不回传头像草稿，避免回滚即时上传结果。
+// saveProfile 只提交昵称与手机号的变化字段；永不回传头像草稿，也不经 SetSelfInfo 提交邮箱。
 const saveProfile = async (): Promise<void> => {
   if (isSubmitting.value || isUploadingAvatar.value) return
   const current = user.value
@@ -486,11 +959,6 @@ const saveProfile = async (): Promise<void> => {
   const nickLength = Array.from(next.nickName).length
   if (!nickLength || nickLength > 32) {
     message.warning('昵称需填写 1 至 32 个字符。')
-    return
-  }
-  // 邮箱格式由服务端统一校验，避免客户端拒绝兼容的合法邮箱。
-  if (new TextEncoder().encode(next.email).length > 254) {
-    message.warning('邮箱地址不能超过 254 字节。')
     return
   }
   if (next.phone && (next.phone.length > 32 || !/^[0-9+ ()-]+$/.test(next.phone) || !/[0-9]/.test(next.phone))) {
@@ -525,6 +993,8 @@ const saveProfile = async (): Promise<void> => {
 const signOut = async (): Promise<void> => {
   try {
     await logoutAccount()
+    clearSensitiveInputs()
+    emailInput.value = ''
     message.success('已退出登录。')
     mode.value = 'login'
     await refreshCaptcha()
@@ -536,15 +1006,15 @@ const signOut = async (): Promise<void> => {
 
 <template>
   <!-- ~ 账号登录注册弹窗 -->
-  <!-- * 说明：登录、注册与账号概览使用品牌分栏；编辑资料使用独立表单，隐藏品牌文案与电路装饰 -->
-  <!-- * 交互：点击遮罩或关闭按钮退出，点击切换入口改变模式，Enter 提交当前表单，Escape 关闭弹窗 -->
-  <!-- * 依赖：依赖 open、表单状态与 useMessage -->
-  <!-- * 边界：只经 Wails 账号服务调用服务器，token 不进入前端；会话失效时返回登录表单 -->
+  <!-- * 说明：登录、注册、重置密码、首次绑定邮箱与账号概览使用品牌分栏；编辑资料使用独立居中表单，隐藏品牌装饰 -->
+  <!-- * 交互：点击遮罩或关闭按钮退出，切换模式清空敏感草稿，Enter 提交当前表单，Escape 关闭弹窗 -->
+  <!-- * 依赖：依赖 open、account 全局响应式状态与 useMessage -->
+  <!-- * 边界：只经 Wails 账号服务调用服务器，token、密码与验证码不持久化；绑定后邮箱只读，无解绑/换绑入口 -->
   <Transition name="account-modal">
     <div v-if="open" class="account-modal-backdrop" @pointerdown.self="emit('close')">
       <section
         class="account-modal-card"
-        :class="{'is-register': mode === 'register'}"
+        :class="{'is-register': isRegisterLayout}"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="titleId"
@@ -585,11 +1055,15 @@ const signOut = async (): Promise<void> => {
                 <h2 v-if="isShowingProfile" id="account-profile-title">账号信息</h2>
                 <h2 v-else-if="mode === 'login'" id="account-login-title">欢迎回来</h2>
                 <h2 v-else-if="mode === 'register'" id="account-register-title">创建账号</h2>
+                <h2 v-else-if="mode === 'resetPassword'" id="account-reset-title">重置密码</h2>
+                <h2 v-else-if="mode === 'bindEmail'" id="account-bind-email-title">首次绑定邮箱</h2>
                 <h2 v-else-if="mode === 'changePassword'" id="account-password-title">修改密码</h2>
                 <h2 v-else id="account-edit-title">编辑资料</h2>
                 <p v-if="isShowingProfile">管理你的工程师档案与登录安全。</p>
                 <p v-else-if="mode === 'login'">使用用户名登录后继续管理你的戴森球工程。</p>
-                <p v-else-if="mode === 'register'">建立你的工程师档案，保存每一次跃迁。</p>
+                <p v-else-if="mode === 'register'">通过邮箱验证码创建你的工程师档案。</p>
+                <p v-else-if="mode === 'resetPassword'">仅支持此前验证过的邮箱；历史未验证邮箱不可用，若无法找回请联系管理员。</p>
+                <p v-else-if="mode === 'bindEmail'">验证并绑定邮箱后可用于找回密码，绑定后不可修改或解绑。</p>
                 <p v-else-if="mode === 'changePassword'">设置新密码后需要重新登录。</p>
                 <p v-else>昵称会在联机大厅与房间中显示。</p>
                 <!-- ~ 会话过期提示：服务器明确拒绝原 token 后展示，仅用于登录视图 -->
@@ -598,7 +1072,11 @@ const signOut = async (): Promise<void> => {
                 </p>
               </div>
 
-              <!-- ~ 账号概览：仅保留头像、昵称与账号操作，联系方式在编辑资料中管理 -->
+              <!-- ~ 账号概览 -->
+              <!-- * 说明：展示头像、昵称、已验证邮箱只读状态或首次绑定入口，以及资料/改密/退出操作 -->
+              <!-- * 交互：未绑定验证邮箱时可进入首次绑定；已绑定时仅只读展示，不提供解绑或换绑 -->
+              <!-- * 依赖：user、verifiedEmail、accountAutoLoginInProgress -->
+              <!-- * 边界：未同步到 user 时隐藏邮箱状态行，提供重新验证按钮 -->
               <div v-if="isShowingProfile" class="account-profile">
                 <div class="account-profile-card">
                   <span class="account-avatar" aria-hidden="true">
@@ -610,6 +1088,22 @@ const signOut = async (): Promise<void> => {
                     <span v-if="user?.userName">@{{ user.userName }}</span>
                     <span v-else-if="accountSessionStatus === 'offline'">{{ accountLastError || '网络恢复后将自动重连，也可手动重试。' }}</span>
                   </div>
+                </div>
+
+                <!-- ~ 邮箱验证状态行：已绑定只读，未绑定提供首次绑定入口 -->
+                <div v-if="user" class="account-email-banner" :class="{'is-verified': Boolean(verifiedEmail)}">
+                  <ShieldCheck v-if="verifiedEmail" :size="15" :stroke-width="1.9" class="account-email-banner-icon is-verified" aria-hidden="true" />
+                  <Mail v-else :size="15" :stroke-width="1.8" class="account-email-banner-icon" aria-hidden="true" />
+                  <div class="account-email-banner-copy">
+                    <span v-if="verifiedEmail" class="account-email-banner-value" :title="`${verifiedEmail}（已验证，不可修改）`">{{ verifiedEmail }}</span>
+                    <span v-else class="account-email-banner-value is-unbound" :title="legacyUnverifiedEmail ? `历史资料邮箱：${legacyUnverifiedEmail}（未验证）` : '尚未绑定验证邮箱'">
+                      {{ legacyUnverifiedEmail ? `${legacyUnverifiedEmail}（未验证）` : '未绑定验证邮箱' }}
+                    </span>
+                  </div>
+                  <span v-if="verifiedEmail" class="account-verified-badge">已验证</span>
+                  <button v-else type="button" class="account-inline-action" @click="startBindEmail('login')">
+                    首次绑定
+                  </button>
                 </div>
 
                 <div class="account-profile-actions">
@@ -634,7 +1128,11 @@ const signOut = async (): Promise<void> => {
                 </button>
               </div>
 
-              <!-- ~ 编辑资料：只提交变化字段；联系方式留空可清除，昵称必填 -->
+              <!-- ~ 编辑资料 -->
+              <!-- * 说明：只提交昵称与手机变化字段，永不通过 SetSelfInfo 提交邮箱 -->
+              <!-- * 交互：验证邮箱在已绑定时只读展示；未绑定时引导进入首次绑定流程 -->
+              <!-- * 依赖：profileDraft、verifiedEmail、legacyUnverifiedEmail、updateSelfInfo -->
+              <!-- * 边界：绑定后邮箱无编辑、清空、解绑或换绑控件 -->
               <form v-else-if="mode === 'editProfile'" class="account-form account-profile-form" @submit.prevent="saveProfile">
                 <!-- ~ 头像更换：点击头像选图后进入 1:1 裁剪弹窗确认上传；上传中禁用重复操作，失败保留原头像并提示重试 -->
                 <div class="account-avatar-editor">
@@ -655,13 +1153,36 @@ const signOut = async (): Promise<void> => {
                     <input ref="firstField" v-model="profileDraft.nickName" type="text" autocomplete="nickname" maxlength="32" placeholder="1 至 32 个字符" />
                   </span>
                 </label>
-                <label class="account-field">
-                  <span>邮箱</span>
-                  <span class="account-input-wrap">
-                    <Mail :size="16" :stroke-width="1.8" />
-                    <input v-model="profileDraft.email" type="email" autocomplete="email" placeholder="可选" />
+                <div class="account-field">
+                  <span class="account-field-head">
+                    <span>验证邮箱</span>
+                    <span v-if="verifiedEmail" class="account-verified-badge">已验证</span>
+                    <span v-else class="account-unbound-badge">未绑定</span>
                   </span>
-                </label>
+                  <div class="account-input-wrap is-readonly">
+                    <ShieldCheck v-if="verifiedEmail" :size="16" :stroke-width="1.8" class="account-verified-icon" aria-hidden="true" />
+                    <Mail v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
+                    <span
+                      class="account-readonly-value"
+                      :class="{'is-muted': !verifiedEmail}"
+                      :title="verifiedEmail || (legacyUnverifiedEmail ? `${legacyUnverifiedEmail}（未验证）` : '尚未绑定验证邮箱')"
+                    >
+                      {{ verifiedEmail || (legacyUnverifiedEmail ? `${legacyUnverifiedEmail}（未验证）` : '尚未绑定验证邮箱') }}
+                    </span>
+                    <button
+                      v-if="!verifiedEmail"
+                      type="button"
+                      class="account-inline-action"
+                      :disabled="isSubmitting || isUploadingAvatar"
+                      @click="startBindEmail('editProfile')"
+                    >
+                      去绑定
+                    </button>
+                  </div>
+                  <span class="account-field-note">
+                    {{ verifiedEmail ? '验证邮箱绑定后不可修改或解绑。' : '未验证邮箱不可用于找回密码，请通过验证码完成首次绑定。' }}
+                  </span>
+                </div>
                 <label class="account-field">
                   <span>手机</span>
                   <span class="account-input-wrap">
@@ -669,7 +1190,7 @@ const signOut = async (): Promise<void> => {
                     <input v-model="profileDraft.phone" type="tel" autocomplete="tel" placeholder="可选" />
                   </span>
                 </label>
-                <div class="account-form-meta"><span>昵称必填，邮箱和手机留空可清除。</span></div>
+                <div class="account-form-meta"><span>昵称必填，手机留空可清除；邮箱仅支持首次验证绑定。</span></div>
                 <div class="account-form-actions">
                   <button type="button" class="account-secondary" :disabled="isSubmitting" @click="backToProfile">返回</button>
                   <button type="submit" class="account-submit" :disabled="isSubmitting || isUploadingAvatar">
@@ -679,7 +1200,175 @@ const signOut = async (): Promise<void> => {
                 </div>
               </form>
 
-              <form v-else class="account-form" @submit.prevent="submit">
+              <!-- ~ 首次绑定邮箱 -->
+              <!-- * 说明：为已登录且尚未绑定验证邮箱的老账号发送 6 位数字验证码并完成首次绑定 -->
+              <!-- * 交互：若账号存在历史未验证 email 则自动预填提示，可直接发送验证码或更换地址 -->
+              <!-- * 依赖：sendBindEmailCode、bindAccountEmail、activeEmailCooldownSeconds -->
+              <!-- * 边界：不展示图形验证码；绑定成功后自动同步全局账号资料并返回来源视图 -->
+              <form v-else-if="mode === 'bindEmail'" class="account-form" @submit.prevent="submit">
+                <label class="account-field">
+                  <span>绑定邮箱</span>
+                  <span class="account-input-wrap">
+                    <Mail :size="16" :stroke-width="1.8" />
+                    <input
+                      ref="firstField"
+                      v-model="emailInput"
+                      type="email"
+                      autocomplete="email"
+                      maxlength="254"
+                      placeholder="输入要绑定的邮箱地址"
+                    />
+                  </span>
+                  <span v-if="emailPrefilledFromLegacy" class="account-field-note">
+                    已带入历史资料邮箱作为提示，可直接验证或修改后绑定。
+                  </span>
+                </label>
+
+                <div class="account-code-row">
+                  <label class="account-field account-code-field">
+                    <span>邮箱验证码</span>
+                    <span class="account-input-wrap">
+                      <KeyRound :size="15" :stroke-width="1.8" />
+                      <input
+                        v-model="emailCode"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        maxlength="6"
+                        class="account-code-input"
+                        placeholder="6 位数字验证码"
+                      />
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    class="account-code-send"
+                    :disabled="isSendingEmailCode || isSubmitting || activeEmailCooldownSeconds > 0"
+                    @click="requestEmailVerificationCode"
+                  >
+                    {{ isSendingEmailCode ? '发送中…' : activeEmailCooldownSeconds > 0 ? `${activeEmailCooldownSeconds}s` : '发送验证码' }}
+                  </button>
+                </div>
+
+                <div v-if="emailCodeSentHint" class="account-sent-hint" role="status">
+                  {{ emailCodeSentHint }}
+                </div>
+
+                <div class="account-form-meta">
+                  <span>验证码 10 分钟内有效，绑定后不可解绑或换绑。</span>
+                </div>
+
+                <div class="account-form-actions">
+                  <button type="button" class="account-secondary" :disabled="isSubmitting" @click="leaveBindEmail">返回</button>
+                  <button type="submit" class="account-submit" :disabled="isSubmitting || isSendingEmailCode">
+                    <span>确认绑定</span>
+                    <ArrowRight :size="17" :stroke-width="1.8" />
+                  </button>
+                </div>
+              </form>
+
+              <!-- ~ 匿名重置密码 -->
+              <!-- * 说明：通过已验证邮箱 + 图形验证码发码 + 6 位邮箱验证码设置新密码，无需原密码或登录态 -->
+              <!-- * 交互：发码强制校验图形验证码，发码后展示不泄露账号存在性的通用提示 -->
+              <!-- * 依赖：sendEmailCode(purpose=reset)、resetAccountPassword、refreshCaptcha -->
+              <!-- * 边界：重置成功后清空敏感草稿并返回登录视图，由用户使用用户名与新密码重新登录 -->
+              <form v-else-if="mode === 'resetPassword'" class="account-form is-dense" @submit.prevent="submit">
+                <label class="account-field">
+                  <span>已验证邮箱</span>
+                  <span class="account-input-wrap">
+                    <Mail :size="16" :stroke-width="1.8" />
+                    <input
+                      ref="firstField"
+                      v-model="emailInput"
+                      type="email"
+                      autocomplete="email"
+                      maxlength="254"
+                      placeholder="输入账号已验证的邮箱"
+                    />
+                  </span>
+                </label>
+
+                <div class="account-captcha-row">
+                  <label class="account-field account-captcha-field">
+                    <span>图形验证码</span>
+                    <span class="account-input-wrap">
+                      <input v-model="captchaValue" type="text" inputmode="numeric" autocomplete="off" :maxlength="captchaInfo?.captchaLength || 6" placeholder="用于发送邮箱验证码" />
+                    </span>
+                  </label>
+                  <button type="button" class="account-captcha-image" :disabled="isRefreshingCaptcha" title="点击刷新验证码" @click="refreshCaptcha">
+                    <img v-if="captchaInfo?.picPath" :src="captchaInfo.picPath" alt="验证码，点击刷新" />
+                    <RefreshCw v-else :size="18" :class="{'is-spinning': isRefreshingCaptcha}" />
+                  </button>
+                </div>
+
+                <div class="account-code-row">
+                  <label class="account-field account-code-field">
+                    <span>邮箱验证码</span>
+                    <span class="account-input-wrap">
+                      <KeyRound :size="15" :stroke-width="1.8" />
+                      <input
+                        v-model="emailCode"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        maxlength="6"
+                        class="account-code-input"
+                        placeholder="6 位数字验证码"
+                      />
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    class="account-code-send"
+                    :disabled="isSendingEmailCode || isSubmitting || isRefreshingCaptcha || activeEmailCooldownSeconds > 0"
+                    @click="requestEmailVerificationCode"
+                  >
+                    {{ isSendingEmailCode ? '发送中…' : activeEmailCooldownSeconds > 0 ? `${activeEmailCooldownSeconds}s` : '发送验证码' }}
+                  </button>
+                </div>
+
+                <div v-if="emailCodeSentHint" class="account-sent-hint" role="status">
+                  {{ emailCodeSentHint }}
+                </div>
+
+                <label class="account-field">
+                  <span>新密码</span>
+                  <span class="account-input-wrap">
+                    <LockKeyhole :size="16" :stroke-width="1.8" />
+                    <input v-model="newPassword" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" placeholder="至少 8 位，含两类字符" />
+                    <button type="button" class="account-input-action" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
+                      <EyeOff v-if="showPassword" :size="16" :stroke-width="1.8" />
+                      <Eye v-else :size="16" :stroke-width="1.8" />
+                    </button>
+                  </span>
+                </label>
+
+                <label class="account-field">
+                  <span>确认新密码</span>
+                  <span class="account-input-wrap">
+                    <LockKeyhole :size="16" :stroke-width="1.8" />
+                    <input v-model="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入新密码" />
+                  </span>
+                </label>
+
+                <div class="account-form-meta">
+                  <span>重置后请使用用户名和新密码重新登录。</span>
+                </div>
+
+                <div class="account-form-actions">
+                  <button type="button" class="account-secondary" :disabled="isSubmitting" @click="backToLogin">返回登录</button>
+                  <button type="submit" class="account-submit" :disabled="isSubmitting || isSendingEmailCode">
+                    <span>重置密码</span>
+                    <ArrowRight :size="17" :stroke-width="1.8" />
+                  </button>
+                </div>
+              </form>
+
+              <!-- ~ 登录 / 邮箱验证注册 / 原密码修改密码 -->
+              <!-- * 说明：登录沿用按需图形验证码并提供忘记密码入口；注册要求图形验证码发邮箱码后提交注册；改密沿用旧密码流程 -->
+              <!-- * 依赖：loginAccount、sendEmailCode(purpose=register)、registerAccount、changeAccountPassword -->
+              <!-- * 边界：注册提交只发送 email 与 emailCode，不再提交图形验证码 -->
+              <form v-else class="account-form" :class="{'is-dense': isDenseAuthForm}" @submit.prevent="submit">
                 <label v-if="mode !== 'changePassword'" class="account-field">
                   <span>用户名</span>
                   <span class="account-input-wrap">
@@ -688,8 +1377,64 @@ const signOut = async (): Promise<void> => {
                   </span>
                 </label>
 
+                <label v-if="mode === 'register'" class="account-field">
+                  <span>邮箱</span>
+                  <span class="account-input-wrap">
+                    <Mail :size="16" :stroke-width="1.8" />
+                    <input v-model="emailInput" type="email" autocomplete="email" maxlength="254" placeholder="用于验证账号与找回密码" />
+                  </span>
+                </label>
+
+                <div v-if="mode === 'register' && requiresCaptcha" class="account-captcha-row">
+                  <label class="account-field account-captcha-field">
+                    <span>图形验证码</span>
+                    <span class="account-input-wrap">
+                      <input v-model="captchaValue" type="text" inputmode="numeric" autocomplete="off" :maxlength="captchaInfo?.captchaLength || 6" placeholder="用于发送邮箱验证码" />
+                    </span>
+                  </label>
+                  <button type="button" class="account-captcha-image" :disabled="isRefreshingCaptcha" title="点击刷新验证码" @click="refreshCaptcha">
+                    <img v-if="captchaInfo?.picPath" :src="captchaInfo.picPath" alt="验证码，点击刷新" />
+                    <RefreshCw v-else :size="18" :class="{'is-spinning': isRefreshingCaptcha}" />
+                  </button>
+                </div>
+
+                <div v-if="mode === 'register'" class="account-code-row">
+                  <label class="account-field account-code-field">
+                    <span>邮箱验证码</span>
+                    <span class="account-input-wrap">
+                      <KeyRound :size="15" :stroke-width="1.8" />
+                      <input
+                        v-model="emailCode"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        maxlength="6"
+                        class="account-code-input"
+                        placeholder="6 位数字验证码"
+                      />
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    class="account-code-send"
+                    :disabled="isSendingEmailCode || isSubmitting || isRefreshingCaptcha || activeEmailCooldownSeconds > 0"
+                    @click="requestEmailVerificationCode"
+                  >
+                    {{ isSendingEmailCode ? '发送中…' : activeEmailCooldownSeconds > 0 ? `${activeEmailCooldownSeconds}s` : '发送验证码' }}
+                  </button>
+                </div>
+
+                <div v-if="mode === 'register' && emailCodeSentHint" class="account-sent-hint" role="status">
+                  {{ emailCodeSentHint }}
+                </div>
+
                 <label class="account-field">
-                  <span>{{ mode === 'changePassword' ? '当前密码' : '密码' }}</span>
+                  <span class="account-field-head">
+                    <span>{{ mode === 'changePassword' ? '当前密码' : '密码' }}</span>
+                    <button v-if="mode === 'login'" type="button" class="account-forgot-button" @click="startResetPassword">
+                      忘记密码？
+                    </button>
+                  </span>
                   <span class="account-input-wrap">
                     <LockKeyhole :size="16" :stroke-width="1.8" />
                     <input v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" :placeholder="mode === 'changePassword' ? '请输入当前密码' : '请输入密码'" />
@@ -716,7 +1461,7 @@ const signOut = async (): Promise<void> => {
                   </span>
                 </label>
 
-                <div v-if="requiresCaptcha" class="account-captcha-row">
+                <div v-if="mode === 'login' && requiresCaptcha" class="account-captcha-row">
                   <label class="account-field account-captcha-field">
                     <span>验证码</span>
                     <span class="account-input-wrap">
@@ -730,14 +1475,15 @@ const signOut = async (): Promise<void> => {
                 </div>
 
                 <div class="account-form-meta">
-                  <span v-if="mode === 'register'">注册验证码始终必填</span>
+                  <span v-if="mode === 'register'">发码需填图形验证码，注册后需手动登录</span>
                   <span v-else-if="mode === 'login' && captchaInfo && !captchaInfo.openCaptcha">登录暂不要求验证码</span>
-                  <span v-else>验证码仅可使用一次</span>
+                  <span v-else-if="mode === 'login'">验证码仅可使用一次</span>
+                  <span v-else>密码至少 8 位且包含两类字符</span>
                 </div>
 
                 <div :class="{'account-form-actions': mode === 'changePassword' && canLeavePasswordChange}">
                   <button v-if="mode === 'changePassword' && canLeavePasswordChange" type="button" class="account-secondary" :disabled="isSubmitting" @click="backToProfile">返回</button>
-                  <button type="submit" class="account-submit" :disabled="isSubmitting || isRefreshingCaptcha">
+                  <button type="submit" class="account-submit" :disabled="isSubmitting || isSendingEmailCode || (mode === 'login' && requiresCaptcha && isRefreshingCaptcha)">
                     <span>{{ mode === 'login' ? '登录工程台' : mode === 'register' ? '创建工程师账号' : '修改密码并继续' }}</span>
                     <ArrowRight :size="17" :stroke-width="1.8" />
                   </button>
@@ -802,8 +1548,8 @@ const signOut = async (): Promise<void> => {
 
   position: relative;
   width: min(760px, calc(100vw - 32px));
-  // 常规高度按最长的注册表单确定，所有模式共用；低窗口缩到可视区内，由表单面板承接纵向滚动。
-  height: min(540px, calc(100vh - 48px));
+  // 常规高度按包含邮箱验证步骤的注册表单确定，所有模式共用；低窗口缩到可视区内，由表单面板承接纵向滚动。
+  height: min(616px, calc(100vh - 48px));
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
   border-radius: 8px;
@@ -1087,6 +1833,21 @@ const signOut = async (): Promise<void> => {
   margin-top: 18px;
 }
 
+.account-form.is-dense {
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.account-form.is-dense .account-field {
+  gap: 4px;
+}
+
+.account-form.is-dense .account-input-wrap,
+.account-form.is-dense .account-captcha-image,
+.account-form.is-dense .account-code-send {
+  height: 34px;
+}
+
 .account-field {
   display: grid;
   min-width: 0;
@@ -1095,6 +1856,20 @@ const signOut = async (): Promise<void> => {
   font-size: 11px;
   font-weight: 650;
   line-height: 1.4;
+}
+
+.account-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-field-note {
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
 }
 
 .account-input-wrap {
@@ -1109,6 +1884,91 @@ const signOut = async (): Promise<void> => {
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-muted);
   transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.account-input-wrap.is-readonly {
+  background: var(--ds-bg-panel);
+  border-color: var(--ds-border-subtle);
+}
+
+.account-input-wrap.is-readonly:focus-within {
+  border-color: var(--ds-border-default);
+  box-shadow: none;
+}
+
+.account-readonly-value {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-readonly-value.is-muted {
+  color: var(--ds-text-muted);
+  font-weight: 400;
+}
+
+.account-verified-icon {
+  color: var(--ds-success);
+}
+
+.account-verified-badge,
+.account-unbound-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.account-verified-badge {
+  border: 1px solid color-mix(in srgb, var(--ds-success) 34%, transparent);
+  background: color-mix(in srgb, var(--ds-success) 12%, transparent);
+  color: var(--ds-success);
+}
+
+.account-unbound-badge {
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-muted);
+}
+
+.account-inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.account-inline-action:hover:not(:disabled) {
+  border-color: var(--ds-brand);
+  background: var(--ds-hover-bg);
+  color: var(--ds-brand);
+}
+
+.account-inline-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .account-input-wrap:focus-within {
@@ -1127,6 +1987,11 @@ const signOut = async (): Promise<void> => {
   font-size: 13px;
 }
 
+.account-input-wrap input.account-code-input {
+  font-family: var(--ds-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .account-input-wrap > svg {
   flex: 0 0 16px;
 }
@@ -1138,28 +2003,129 @@ const signOut = async (): Promise<void> => {
 
 .account-input-action,
 .account-text-button,
-.account-switch-button {
+.account-switch-button,
+.account-forgot-button {
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--ds-text-muted);
+  font: inherit;
   cursor: pointer;
+}
+
+.account-forgot-button {
+  color: var(--ds-text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .account-input-action:hover,
 .account-text-button:hover,
-.account-switch-button:hover {
+.account-switch-button:hover,
+.account-forgot-button:hover {
   color: var(--ds-brand);
 }
 
-.account-captcha-row {
+.account-captcha-row,
+.account-code-row {
   display: flex;
   align-items: end;
   gap: 10px;
 }
 
-.account-captcha-field {
+.account-captcha-field,
+.account-code-field {
   flex: 1 1 0;
+}
+
+.account-code-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 36px;
+  flex: 0 0 112px;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.account-code-send:hover:not(:disabled) {
+  border-color: var(--ds-brand);
+  background: var(--ds-hover-bg);
+  color: var(--ds-brand);
+}
+
+.account-code-send:focus-visible,
+.account-inline-action:focus-visible,
+.account-forgot-button:focus-visible {
+  outline: 2px solid var(--ds-focus-ring);
+  outline-offset: 2px;
+}
+
+.account-code-send:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.account-sent-hint {
+  color: var(--ds-success);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.account-email-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+}
+
+.account-email-banner.is-verified {
+  border-color: color-mix(in srgb, var(--ds-success) 26%, var(--ds-border-default));
+}
+
+.account-email-banner-icon {
+  flex: 0 0 15px;
+  color: var(--ds-text-muted);
+}
+
+.account-email-banner-icon.is-verified {
+  color: var(--ds-success);
+}
+
+.account-email-banner-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.account-email-banner-value {
+  display: block;
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-email-banner-value.is-unbound {
+  color: var(--ds-text-muted);
+  font-weight: 400;
 }
 
 .account-captcha-image {
@@ -1709,7 +2675,9 @@ const signOut = async (): Promise<void> => {
   .account-close,
   .account-secondary,
   .account-submit,
-  .account-submit svg {
+  .account-submit svg,
+  .account-code-send,
+  .account-inline-action {
     transition: none;
   }
 

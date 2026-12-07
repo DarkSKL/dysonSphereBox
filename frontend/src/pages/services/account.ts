@@ -7,12 +7,16 @@
 import {computed, ref} from 'vue'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import {
+  BindEmail,
   ChangePassword,
   GetCaptcha,
   GetSessionState,
   Login,
   Logout,
   Register,
+  ResetPassword,
+  SendBindEmailCode,
+  SendEmailCode,
   SetSelfInfo,
   SetSelfSetting,
   SyncSession,
@@ -25,6 +29,9 @@ import {applyServerAddressFromSession, loadServerAddress, serverAddressReady} fr
 export type CaptchaInfo = system.AccountCaptcha
 export type AccountUser = system.AccountUser
 export type AccountSession = system.AccountSessionState
+export type EmailCodePurpose = 'register' | 'reset'
+export type EmailCodeReceipt = system.AccountEmailCodeReceipt
+export type AccountModalTarget = 'default' | 'bindEmail'
 
 // defaultAvatarUrl 是账号无头像、头像解析失败或图片加载失败时统一使用的默认头像。
 // 使用：快捷栏、账号弹窗和联机座位只在该地址为空或加载失败时渲染它。
@@ -75,8 +82,9 @@ const lastError = ref('')
 const bootstrapDone = ref(false)
 const isSyncingSession = ref(false)
 const avatarUploading = ref(false)
-// 供任意业务浮层（如赞助卡片）主动唤起主布局的账号登录弹窗，只递增序号不存储弹窗内部状态。
+// 供任意业务浮层（如赞助卡片、个人主页绑定邮箱入口）主动唤起主布局的账号弹窗，只保存一次性目标视图与递增序号。
 const accountModalRequestTick = ref(0)
+const accountModalTarget = ref<AccountModalTarget>('default')
 
 // authoritativeEpoch 只由“远端同步、显式登录/注销/切服、后端广播”递增；
 // 普通本地轻快照（syncSessionState）不递增它，避免公开接口（如拉验证码）吞掉正在进行的自登录验证。
@@ -121,21 +129,69 @@ export const accountAutoLoginInProgress = computed(() => (
 export const accountLastError = computed(() => lastError.value)
 export const accountAvatarUploading = computed(() => avatarUploading.value)
 export const accountModalRequestCount = computed(() => accountModalRequestTick.value)
+export const accountVerifiedEmail = computed(() => getAccountVerifiedEmail(currentUser.value))
 
-/** 请求主壳层打开账号登录/资料弹窗，供星纪赞助卡片等子页面复用。 */
-export function requestOpenAccountModal(): void {
+/** 归一化邮箱地址（去除首尾空白并转小写），与服务端唯一约束保持一致。 */
+export function normalizeAccountEmail(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+/** 读取服务端已确认的验证邮箱；旧资料中的未验证 email 不计入已绑定状态。 */
+export function getAccountVerifiedEmail(user: AccountUser | null | undefined): string {
+  return typeof user?.verifiedEmail === 'string' ? user.verifiedEmail.trim() : ''
+}
+
+/** 请求主壳层打开账号弹窗；可选指定首次绑定邮箱等目标子视图，消费后自动复位。 */
+export function requestOpenAccountModal(target: AccountModalTarget = 'default'): void {
+  accountModalTarget.value = target
   accountModalRequestTick.value += 1
 }
 
+/** 读取并消费外部唤起账号弹窗时指定的目标子视图。 */
+export function consumeAccountModalTarget(): AccountModalTarget {
+  const target = accountModalTarget.value
+  accountModalTarget.value = 'default'
+  return target
+}
+
 export class AccountApiError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly reason = 'requestFailed',
+    readonly retryAfterSeconds = 0,
+  ) {
     super(message)
     this.name = 'AccountApiError'
   }
 }
 
+const accountErrorLabels: Record<string, string> = {
+  invalidRequest: '请求参数无效，请检查后重试。',
+  invalid: '账号请求参数无效，请检查后重试。',
+  invalidEmail: '邮箱格式无效，请检查后重试。',
+  invalidCaptcha: '图形验证码无效或已过期，请刷新后重试。',
+  invalidEmailCode: '邮箱验证码无效或已过期，请重试。',
+  emailInUse: '该邮箱已被其他账号使用，请更换邮箱。',
+  emailAlreadyBound: '当前账号已绑定验证邮箱，不支持重复绑定。',
+  emailBindingRequired: '当前账号需先完成邮箱验证绑定。',
+  usernameInUse: '该用户名已被使用，请更换。',
+  invalidPassword: '密码不符合安全要求，请调整后重试。',
+  emailUnavailable: '邮件服务暂不可用或邮箱不可达，请稍后重试。',
+  rateLimited: '操作过于频繁，请稍后再试。',
+  unauthorized: '登录已失效，请重新登录。',
+  passwordRequired: '请先修改账号密码。',
+  stale: '账号会话或服务器已切换，请重试。',
+  unavailable: '服务器连接尚未初始化。',
+  transport: '无法连接账号服务器，请稍后重试。',
+  timeout: '账号请求超时，请稍后重试。',
+  canceled: '账号请求已取消。',
+  readFailed: '账号响应读取失败，请稍后重试。',
+  invalidEnvelope: '账号响应格式无效。',
+  invalidData: '账号响应字段格式无效。',
+}
+
 // =============== 通用状态处理 ===============
-// 说明：把后端返回的阶段、原始错误统一转换为可展示文本；账号数据只通过 applySessionState 写入全局状态。
+// 说明：把后端返回的阶段、结构化 JSON 错误或原始异常统一转换为 AccountApiError；密码与验证码绝不进入错误文本。
 const statusOf = (state: AccountSession): AccountStatus => {
   if (state.status && accountStatuses.has(state.status as AccountStatus)) return state.status as AccountStatus
   if (!state.ready) return 'initializing'
@@ -144,11 +200,36 @@ const statusOf = (state: AccountSession): AccountStatus => {
   return state.verified ? 'authenticated' : 'pending'
 }
 
-const errorMessage = (error: unknown): string => {
-  if (error instanceof Error) return error.message
-  const text = String(error ?? '').trim()
-  return text || '账号请求失败'
+export function parseAccountError(error: unknown): AccountApiError {
+  if (error instanceof AccountApiError) return error
+  const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
+  const raw = (typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : String(error ?? '')).trim()
+  if (raw.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        const payload = parsed as {reason?: unknown; message?: unknown; retryAfterSeconds?: unknown}
+        const reason = typeof payload.reason === 'string' && payload.reason.trim()
+          ? payload.reason.trim()
+          : 'requestFailed'
+        const readableMessage = typeof payload.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : (accountErrorLabels[reason] || '账号请求失败，请稍后重试。')
+        const retryAfterSeconds = typeof payload.retryAfterSeconds === 'number'
+          && Number.isFinite(payload.retryAfterSeconds)
+          && payload.retryAfterSeconds > 0
+          ? Math.ceil(payload.retryAfterSeconds)
+          : 0
+        return new AccountApiError(readableMessage, reason, retryAfterSeconds)
+      }
+    } catch {
+      // 非 JSON 错误文本回退到纯文本提示
+    }
+  }
+  return new AccountApiError(raw || '账号请求失败，请稍后重试。')
 }
+
+const errorMessage = (error: unknown): string => parseAccountError(error).message
 
 const delay = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
@@ -576,29 +657,99 @@ async function callAccount<T>(action: () => Promise<T>, options: {syncAfter?: bo
 
   try {
     const result = await action()
-    if (revision !== sessionRevision) throw new AccountApiError('账号会话已切换。')
+    if (revision !== sessionRevision) throw new AccountApiError('账号会话已切换。', 'stale')
     return result
   } catch (error) {
-    throw new AccountApiError(errorMessage(error))
+    throw parseAccountError(error)
   } finally {
     if (syncAfter && revision === sessionRevision) await syncSessionState(revision)
   }
 }
 
 // =============== 公开认证接口 ===============
-// 说明：验证码、注册和登录不携带 token；验证码与注册不影响登录会话，严禁触发尾随 syncSessionState 干扰自动登录。
+// 说明：验证码、发码、注册、重置密码与登录不携带 token；公开接口严禁触发尾随 syncSessionState 干扰自动登录。
 export function fetchCaptcha(): Promise<CaptchaInfo> {
   return callAccount(() => GetCaptcha(), {syncAfter: false})
 }
 
-// registerAccount 按文档字段创建账号，注册成功后不会自动登录。
+// sendEmailCode 发送匿名邮箱验证码（注册或重置密码），发码阶段强制校验图形验证码。
+export function sendEmailCode(payload: {
+  purpose: EmailCodePurpose
+  email: string
+  captchaId: string
+  captcha: string
+}): Promise<EmailCodeReceipt> {
+  return callAccount(
+    () => SendEmailCode(system.AccountSendEmailCodeRequest.createFrom({
+      purpose: payload.purpose,
+      email: normalizeAccountEmail(payload.email),
+      captchaId: payload.captchaId.trim(),
+      captcha: payload.captcha.trim(),
+    })),
+    {syncAfter: false},
+  )
+}
+
+// registerAccount 按邮箱验证契约创建账号，注册成功后不会自动登录。
 export function registerAccount(payload: {
   username: string
   password: string
-  captcha: string
-  captchaId: string
+  nickName?: string
+  email: string
+  emailCode: string
 }): Promise<AccountUser> {
-  return callAccount(() => Register(system.AccountRegisterRequest.createFrom(payload)), {syncAfter: false})
+  return callAccount(
+    () => Register(system.AccountRegisterRequest.createFrom({
+      username: payload.username.trim(),
+      password: payload.password,
+      ...(payload.nickName?.trim() ? {nickName: payload.nickName.trim()} : {}),
+      email: normalizeAccountEmail(payload.email),
+      emailCode: payload.emailCode.trim(),
+    })),
+    {syncAfter: false},
+  )
+}
+
+// resetAccountPassword 凭已验证邮箱与 6 位邮箱验证码重置密码；无需登录与原密码。
+export function resetAccountPassword(payload: {
+  email: string
+  emailCode: string
+  newPassword: string
+}): Promise<void> {
+  return callAccount(
+    () => ResetPassword(system.AccountResetPasswordRequest.createFrom({
+      email: normalizeAccountEmail(payload.email),
+      emailCode: payload.emailCode.trim(),
+      newPassword: payload.newPassword,
+    })),
+    {syncAfter: false},
+  )
+}
+
+// sendBindEmailCode 向当前已登录且尚未绑定邮箱的用户发送首次绑定验证码。
+export function sendBindEmailCode(email: string): Promise<EmailCodeReceipt> {
+  return callAccount(
+    () => SendBindEmailCode(system.AccountSendBindEmailCodeRequest.createFrom({
+      email: normalizeAccountEmail(email),
+    })),
+  )
+}
+
+// bindAccountEmail 提交 6 位邮箱验证码完成首次绑定，成功后立即同步全局账号用户快照。
+export async function bindAccountEmail(email: string, emailCode: string): Promise<AccountUser> {
+  const revision = sessionRevision
+  const userID = currentUser.value?.ID
+  const user = await callAccount(
+    () => BindEmail(system.AccountBindEmailRequest.createFrom({
+      email: normalizeAccountEmail(email),
+      emailCode: emailCode.trim(),
+    })),
+  )
+  if (revision !== sessionRevision || !accountIsAuthenticated.value || (userID && user.ID !== userID)) {
+    throw new AccountApiError('账号会话已变化，请重新打开账号窗口确认绑定状态。', 'stale')
+  }
+  applyAccountUser(user)
+  return user
 }
 
 // loginAccount 登录，token 由后端保存；直接原子应用登录响应附带的会话快照与用户资料，不依赖额外 GetSessionState IPC。
@@ -664,12 +815,11 @@ export async function uploadAccountAvatar(file: File): Promise<AccountUser> {
 }
 
 // updateSelfInfo 保存后发布 Go 会话快照中的用户资料，供所有视图直接订阅。
-// 说明：省略字段保持原值，显式空字符串清除头像和联系方式；回执只应用于原会话。
+// 说明：仅提交昵称、头像清空和手机号，不提交 email；省略字段保持原值，回执只应用于原会话。
 export async function updateSelfInfo(payload: {
   nickName?: string
   headerImg?: ''
   phone?: string
-  email?: string
 }): Promise<AccountUser | null> {
   const revision = sessionRevision
   await callAccount(() => SetSelfInfo(system.AccountSelfInfoRequest.createFrom(payload)))

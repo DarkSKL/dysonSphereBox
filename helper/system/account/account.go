@@ -7,6 +7,7 @@ package account
 import (
 	"context"
 	"errors"
+	"strings"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	"DysonSphereBox/core/request"
@@ -29,6 +30,11 @@ func Captcha(ctx context.Context) (*systemAPI.AccountCaptcha, error) {
 // 使用：账号弹窗注册模式提交时调用。
 // 边界：注册成功不会登录，也不保存 token。
 func Register(ctx context.Context, payload systemAPI.AccountRegisterRequest) (*systemAPI.AccountUser, error) {
+	payload.Email = normalizeEmail(payload.Email)
+	payload.EmailCode = strings.TrimSpace(payload.EmailCode)
+	if err := validateEmailCode(payload.Email, payload.EmailCode); err != nil {
+		return nil, err
+	}
 	data, err := accountRequest[systemAPI.AccountRegisterData](ctx, systemAPI.RegisterAPI, request.Input{Payload: payload})
 	if err != nil {
 		return nil, err
@@ -69,7 +75,7 @@ func CurrentUser(ctx context.Context) (*systemAPI.AccountUser, error) {
 // SetSelfInfo 修改当前用户资料。
 // 职责：转发资料修改请求。
 // 使用：账号资料编辑时调用。
-// 边界：nil 字段不更新，非 nil 空字符串清除头像和联系方式；需要最新资料时由调用方重新获取。
+// 边界：nil 字段不更新，非 nil 空字符串清除头像和手机号；需要最新资料时由调用方重新获取。
 func SetSelfInfo(ctx context.Context, payload systemAPI.AccountSelfInfoRequest) error {
 	access, err := ServerRequests().Capture(systemAPI.SetSelfInfoAPI, "")
 	if err != nil {

@@ -84,9 +84,9 @@ func (service *AccountService) GetCurrentUser() (*systemAPI.AccountUser, error) 
 }
 
 // SetSelfInfo 修改当前用户资料。
-// 职责：部分更新昵称、头像、手机、邮箱四个白名单字段。
+// 职责：部分更新昵称、头像与手机号。
 // 使用：账号资料编辑时调用。
-// 边界：省略或 null 不更新；空字符串可清除头像和联系方式，身份和权限由服务端 JWT 决定。
+// 边界：省略或 null 不更新；空字符串可清除头像和手机号；邮箱验证走首次绑定入口。
 func (service *AccountService) SetSelfInfo(payload systemAPI.AccountSelfInfoRequest) error {
 	service.waitForDatabase()
 	err := accountHelper.SetSelfInfo(context.Background(), payload)
@@ -147,4 +147,36 @@ func (service *AccountService) SyncSession(force bool) (*systemAPI.AccountSessio
 func (service *AccountService) GetSessionState() systemAPI.AccountSessionState {
 	service.waitForDatabase()
 	return accountHelper.SessionState()
+}
+
+// SendEmailCode 职责：发送注册或重置用邮箱验证码；使用：匿名账号表单；边界：回执只报告倒计时。
+func (service *AccountService) SendEmailCode(payload systemAPI.AccountSendEmailCodeRequest) (*systemAPI.AccountEmailCodeReceipt, error) {
+	service.waitForDatabase()
+	return accountHelper.SendEmailCode(context.Background(), payload)
+}
+
+// ResetPassword 职责：通过已发送的邮箱验证码重置密码；使用：忘记密码表单；边界：成功后记录操作结果，不登录。
+func (service *AccountService) ResetPassword(payload systemAPI.AccountResetPasswordRequest) error {
+	service.waitForDatabase()
+	err := accountHelper.ResetPassword(context.Background(), payload)
+	if err == nil {
+		accountHelper.RecordStateChange("passwordReset", "账号邮箱重置密码完成")
+	}
+	return err
+}
+
+// SendBindEmailCode 职责：发送首次绑定邮箱验证码；使用：已登录账号资料表单；边界：验证对象是当前账号和请求邮箱。
+func (service *AccountService) SendBindEmailCode(payload systemAPI.AccountSendBindEmailCodeRequest) (*systemAPI.AccountEmailCodeReceipt, error) {
+	service.waitForDatabase()
+	return accountHelper.SendBindEmailCode(context.Background(), payload)
+}
+
+// BindEmail 职责：首次绑定邮箱并返回最新用户；使用：账号资料提交邮箱验证码；边界：只更新原会话，操作日志不含邮箱。
+func (service *AccountService) BindEmail(payload systemAPI.AccountBindEmailRequest) (*systemAPI.AccountUser, error) {
+	service.waitForDatabase()
+	user, err := accountHelper.BindEmail(context.Background(), payload)
+	if err == nil {
+		accountHelper.RecordStateChange("emailBound", "账号首次绑定邮箱完成")
+	}
+	return user, err
 }

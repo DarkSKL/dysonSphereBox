@@ -92,13 +92,17 @@ func decodeJSON[T any](ctx context.Context, c call, resp *http.Response) (result
 		return result, nil, err
 	}
 	code := *data.Code
+	hint := ""
+	if !c.plan.desc.Sensitive {
+		hint = message(data)
+	}
 	update := AuthUpdate{Refreshed: resp.Header.Get(systemAPI.AccountNewTokenHeader)}
 	if c.plan.authenticated && status == http.StatusConflict && code == systemAPI.AccountCodeNeedChangePassword && c.isPasswordRequired(data.Data) {
 		update.NeedPassword = true
 		if err := c.accept(ctx, update); err != nil {
 			return result, nil, err
 		}
-		return result, nil, &Error{Kind: PasswordRequired, Status: status, Code: code, Message: message(data)}
+		return result, nil, &Error{Kind: PasswordRequired, Status: status, Code: code, Message: hint}
 	}
 	if status == http.StatusOK && code == systemAPI.AccountCodeSuccess {
 		if c.plan.desc.Envelope.ObjectData && (len(data.Data) == 0 || data.Data[0] != '{') {
@@ -123,10 +127,10 @@ func decodeJSON[T any](ctx context.Context, c call, resp *http.Response) (result
 		return zero, nil, err
 	}
 	if status != http.StatusOK {
-		return result, nil, &Error{Kind: HTTPFailed, Status: status, Code: code, Message: message(data), Data: data.Data, Protocol: true}
+		return result, nil, &Error{Kind: HTTPFailed, Status: status, Code: code, Message: hint, Data: data.Data, Protocol: true}
 	}
 	if !update.Success {
-		return result, nil, &Error{Kind: BusinessFailed, Status: status, Code: code, Message: message(data), Data: data.Data, Protocol: true}
+		return result, nil, &Error{Kind: BusinessFailed, Status: status, Code: code, Message: hint, Data: data.Data, Protocol: true}
 	}
 	return result, data.Data, nil
 }
@@ -147,18 +151,20 @@ func (c call) rejectUnauthorized(ctx context.Context, resp *http.Response) error
 	// 401 本身即可判定失效。代理或旧服务端可能只返回 msg，或返回非 JSON。
 	const fallback = "登录已失效，请重新登录。"
 	msg := fallback
-	var body struct {
-		Msg string `json:"msg"`
-	}
-	limit := min(c.plan.desc.ResponseLimit, 64<<10)
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-	if err == nil && len(raw) <= limit && utf8.Valid(raw) && json.Unmarshal(raw, &body) == nil {
-		hint := strings.TrimSpace(body.Msg)
-		// 防止异常服务器在可读提示中回显本次鉴权头或续期凭据。
-		refreshed := resp.Header.Get(systemAPI.AccountNewTokenHeader)
-		if hint != "" && (c.session.Credential == "" || !strings.Contains(hint, c.session.Credential)) &&
-			(refreshed == "" || !strings.Contains(hint, refreshed)) {
-			msg = diagnostics.CleanText(hint)
+	if !c.plan.desc.Sensitive {
+		var body struct {
+			Msg string `json:"msg"`
+		}
+		limit := min(c.plan.desc.ResponseLimit, 64<<10)
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+		if err == nil && len(raw) <= limit && utf8.Valid(raw) && json.Unmarshal(raw, &body) == nil {
+			hint := strings.TrimSpace(body.Msg)
+			// 防止异常服务器在可读提示中回显本次鉴权头或续期凭据。
+			refreshed := resp.Header.Get(systemAPI.AccountNewTokenHeader)
+			if hint != "" && (c.session.Credential == "" || !strings.Contains(hint, c.session.Credential)) &&
+				(refreshed == "" || !strings.Contains(hint, refreshed)) {
+				msg = diagnostics.CleanText(hint)
+			}
 		}
 	}
 	// 状态头已确认 401，读取可选文案期间的调用超时不能吞掉失效处理；accept 仍校验原会话。

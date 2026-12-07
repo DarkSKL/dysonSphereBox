@@ -17,6 +17,7 @@ import (
 
 	api "DysonSphereBox/apiDefinition"
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/diagnostics"
 	"DysonSphereBox/core/requestcache"
 	"DysonSphereBox/utils"
 )
@@ -229,6 +230,9 @@ func (c call) send(ctx context.Context) (*http.Response, error) {
 			return nil, &Error{Kind: InvalidInput}
 		}
 		body, contentType = bytes.NewReader(data), "application/json"
+	}
+	if c.plan.desc.Sensitive {
+		ctx = diagnostics.WithoutTransportErrorDetails(ctx)
 	}
 	req, err := c.session.Transport.NewRequest(ctx, c.plan.desc.Method, strings.TrimPrefix(c.path, "/"), body)
 	if err != nil {

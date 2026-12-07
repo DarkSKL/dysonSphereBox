@@ -82,12 +82,13 @@ var sessionUserState struct {
 func setSessionUser(user *systemAPI.AccountUser) {
 	sessionUserState.Lock()
 	defer sessionUserState.Unlock()
-	if user == nil {
-		sessionUserState.value = nil
-		return
+	next, previous := cloneAccountUser(user), sessionUserState.value
+	// 首次绑定在同一账号内不可撤销，保留已确认邮箱以防较早发出的资料读取迟到。
+	if next != nil && previous != nil && next.ID == previous.ID && next.VerifiedEmail == nil && previous.VerifiedEmail != nil {
+		email := *previous.VerifiedEmail
+		next.Email, next.VerifiedEmail = email, &email
 	}
-	copy := *user
-	sessionUserState.value = &copy
+	sessionUserState.value = next
 }
 
 // CurrentSessionUser 返回缓存的当前用户副本。
@@ -97,10 +98,23 @@ func setSessionUser(user *systemAPI.AccountUser) {
 func CurrentSessionUser() *systemAPI.AccountUser {
 	sessionUserState.Lock()
 	defer sessionUserState.Unlock()
-	if sessionUserState.value == nil {
+	return cloneAccountUser(sessionUserState.value)
+}
+
+// 职责：复制会话用户及其可空文本字段；使用：缓存写入和快照交付；边界：nil 保持未登录，调用方不能通过指针修改缓存。
+func cloneAccountUser(user *systemAPI.AccountUser) *systemAPI.AccountUser {
+	if user == nil {
 		return nil
 	}
-	copy := *sessionUserState.value
+	copy := *user
+	if user.VerifiedEmail != nil {
+		email := *user.VerifiedEmail
+		copy.VerifiedEmail = &email
+	}
+	if user.PasswordUpdatedAt != nil {
+		updatedAt := *user.PasswordUpdatedAt
+		copy.PasswordUpdatedAt = &updatedAt
+	}
 	return &copy
 }
 
@@ -129,9 +143,6 @@ func applySessionUserInfo(payload systemAPI.AccountSelfInfoRequest) {
 	}
 	if payload.Phone != nil {
 		sessionUserState.value.Phone = *payload.Phone
-	}
-	if payload.Email != nil {
-		sessionUserState.value.Email = *payload.Email
 	}
 }
 
