@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ArrowUpRight, MessageSquare} from '@lucide/vue'
-import {computed, nextTick, onMounted, ref, watch} from 'vue'
+import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
@@ -15,13 +15,18 @@ import {
 
 // =============== 社区首页通透帖子卡片 ===============
 // 说明：采用网易云无底框通透卡片风格：16:9 封面独立成帧并承载资源角标与回复热度，标题与作者直接浮于深空画布上。
-// 边界：无封面或图片加载失败时切换深空排版默认卡面；作者头像解析失败回退至盒子默认头像。
+// 边界：无封面或图片加载失败时切换深空排版默认卡面；监听含会话代次的完整封面地址并在页面重新激活或显式刷新时重试失败封面。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly post: ForumPostSummary
   readonly serverAddress: string
   readonly serverAddressReady: boolean
-}>()
+  readonly active?: boolean
+  readonly retryEpoch?: number
+}>(), {
+  active: true,
+  retryEpoch: 0,
+})
 
 const emit = defineEmits<{
   (event: 'open', postId: number): void
@@ -29,8 +34,13 @@ const emit = defineEmits<{
 
 const coverFailed = ref(false)
 const coverLoaded = ref(false)
+const coverAttempt = ref(0)
 const coverImgRef = ref<HTMLImageElement | null>(null)
 const avatarFailed = ref(false)
+
+const rawCoverUrl = computed(() => (
+  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId) : ''
+))
 
 /** 检查浏览器已缓存的封面图是否已解码完成，避免命中内存缓存时短暂滞留占位层。 */
 function syncCachedCoverState(): void {
@@ -40,10 +50,35 @@ function syncCachedCoverState(): void {
   }
 }
 
-watch(() => props.post.coverResourceId, () => {
+watch(coverImgRef, () => {
+  syncCachedCoverState()
+})
+
+/** 仅对加载失败的封面触发重试，已正常显示的封面保持稳定不闪烁。 */
+function retryFailedCover(): void {
+  if (!coverFailed.value || !rawCoverUrl.value) {
+    if (rawCoverUrl.value && !coverLoaded.value) {
+      void nextTick(syncCachedCoverState)
+    }
+    return
+  }
   coverFailed.value = false
   coverLoaded.value = false
+  coverAttempt.value += 1
   void nextTick(syncCachedCoverState)
+}
+
+watch(rawCoverUrl, () => {
+  coverFailed.value = false
+  coverLoaded.value = false
+  coverAttempt.value = 0
+  void nextTick(syncCachedCoverState)
+})
+watch(() => props.active, (isActive) => {
+  if (isActive) retryFailedCover()
+})
+watch(() => props.retryEpoch, (next, prev) => {
+  if (next !== prev) retryFailedCover()
 })
 watch([() => props.post.authorAvatar, () => props.serverAddress], () => {
   avatarFailed.value = false
@@ -53,8 +88,15 @@ onMounted(() => {
   syncCachedCoverState()
 })
 
+onActivated(() => {
+  retryFailedCover()
+})
+
 const coverUrl = computed(() => (
-  props.post.coverResourceId && !coverFailed.value ? buildForumMediaUrl(props.post.coverResourceId) : ''
+  rawCoverUrl.value && !coverFailed.value ? rawCoverUrl.value : ''
+))
+const coverRenderKey = computed(() => (
+  coverUrl.value ? `${coverUrl.value}#${coverAttempt.value}` : ''
 ))
 const avatarUrl = computed(() => (
   !avatarFailed.value ? resolveAvatarUrl(props.post.authorAvatar, props.serverAddress, props.serverAddressReady) : ''
@@ -97,12 +139,12 @@ function openPost(): void {
       />
       <img
         v-if="coverUrl"
-        :key="coverUrl"
+        :key="coverRenderKey"
         ref="coverImgRef"
         :src="coverUrl"
         :class="{'is-loaded': coverLoaded}"
         alt=""
-        loading="lazy"
+        decoding="async"
         @load="coverLoaded = true"
         @error="coverFailed = true"
       />

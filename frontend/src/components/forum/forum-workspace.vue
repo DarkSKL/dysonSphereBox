@@ -19,6 +19,7 @@ import {
   Send,
   Trash2,
   X,
+  ZoomIn,
 } from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch, watchPostEffect} from 'vue'
 import ForumAuthorView from './forum-author-view.vue'
@@ -220,14 +221,46 @@ watch(detailRemoved, (removed) => {
   }
 })
 
-// 详情主封面 URL 与裂图兜底状态：按封面 URL 维度重置，避免静默刷新反复重试同一裂图。
+// 详情主封面 URL、加载态、大图预览与裂图兜底状态：按含会话代次的完整 URL 维度重置，支持点击放大查看原图与手动刷新重试。
 const detailCoverUrl = computed(() => (
   postDetail.value?.coverResourceId ? buildForumMediaUrl(postDetail.value.coverResourceId) : ''
 ))
 const detailCoverFailed = ref(false)
+const detailCoverLoaded = ref(false)
+const detailCoverAttempt = ref(0)
+const detailCoverLightboxOpen = ref(false)
+const detailCoverImgRef = ref<HTMLImageElement | null>(null)
+const detailCoverRenderKey = computed(() => (
+  detailCoverUrl.value ? `${detailCoverUrl.value}#${detailCoverAttempt.value}` : ''
+))
+
+function syncCachedDetailCover(): void {
+  const img = detailCoverImgRef.value
+  if (img && img.complete && img.naturalWidth > 0) {
+    detailCoverLoaded.value = true
+  }
+}
+
+watch(detailCoverImgRef, () => {
+  syncCachedDetailCover()
+})
+
 watch(detailCoverUrl, () => {
   detailCoverFailed.value = false
+  detailCoverLoaded.value = false
+  detailCoverAttempt.value = 0
+  detailCoverLightboxOpen.value = false
+  void nextTick(syncCachedDetailCover)
 })
+
+function handleRefreshCurrentDetail(): void {
+  if (detailCoverFailed.value && detailCoverUrl.value) {
+    detailCoverFailed.value = false
+    detailCoverLoaded.value = false
+    detailCoverAttempt.value += 1
+  }
+  void forum.refreshCurrentDetail()
+}
 
 async function handleUploadAuthorBanner(payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): Promise<void> {
   const ok = await forum.uploadMyProfileBanner(payload.fileName, payload.contentBase64)
@@ -615,6 +648,7 @@ watch([viewMode, currentPostId], () => {
   showBackToTop.value = false
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
+  detailCoverLightboxOpen.value = false
   titlePinned.value = false
   activeTocAnchorId.value = 'article-top'
   readingProgress.value = 0
@@ -646,6 +680,7 @@ onDeactivated(() => {
   reportModalOpen.value = false
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
+  detailCoverLightboxOpen.value = false
   if (scrollRafId) {
     cancelAnimationFrame(scrollRafId)
     scrollRafId = 0
@@ -1286,15 +1321,41 @@ onBeforeUnmount(() => {
                   </div>
 
                   <section class="editorial-surface editorial-article-surface">
-                    <header ref="articleHeader" class="article-header" :class="{'is-featured': Boolean(postDetail.isFeatured)}">
-                      <img
+                    <header
+                      ref="articleHeader"
+                      class="article-header"
+                      :class="{
+                        'is-featured': Boolean(postDetail.isFeatured),
+                        'has-cover': Boolean(detailCoverUrl && !detailCoverFailed),
+                      }"
+                    >
+                      <!-- ~ 帖子详情定高全幅封面横幅 -->
+                      <!-- * 说明：全幅铺满正文面板顶部并严格限制最大高度，兼顾首屏阅读空间与视觉张力 -->
+                      <!-- * 交互：点击或回车打开原图大图预览；加载中展示哑光底板并平滑淡入，失败时自动折叠不留空白 -->
+                      <button
                         v-if="detailCoverUrl && !detailCoverFailed"
-                        :key="detailCoverUrl"
-                        class="article-cover"
-                        :src="detailCoverUrl"
-                        alt="文章封面"
-                        @error="detailCoverFailed = true"
-                      />
+                        type="button"
+                        class="article-cover-hero ds-bracket-hover"
+                        aria-label="查看完整封面原图"
+                        @click="detailCoverLightboxOpen = true"
+                      >
+                        <img
+                          :key="detailCoverRenderKey"
+                          ref="detailCoverImgRef"
+                          class="article-cover-image"
+                          :class="{'is-loaded': detailCoverLoaded}"
+                          :src="detailCoverUrl"
+                          alt="文章封面"
+                          decoding="async"
+                          @load="detailCoverLoaded = true"
+                          @error="detailCoverFailed = true"
+                        />
+                        <span class="article-cover-scrim" aria-hidden="true" />
+                        <span class="article-cover-zoom" aria-hidden="true">
+                          <ZoomIn :size="12.5" />
+                          <span>查看原图</span>
+                        </span>
+                      </button>
 
                       <div class="article-top-strip">
                         <div class="article-category">
@@ -1627,7 +1688,7 @@ onBeforeUnmount(() => {
                   :class="{'is-spinning': detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'}"
                   :disabled="detailRemoved || detailLoading || repliesLoading || detailReviewWaiting?.phase === 'polling'"
                   aria-label="刷新帖子"
-                  @click="forum.refreshCurrentDetail()"
+                  @click="handleRefreshCurrentDetail"
                 >
                   <RefreshCw :size="15" />
                 </button>
@@ -1840,6 +1901,18 @@ onBeforeUnmount(() => {
       @refresh="forum.loadMyTitles(true)"
       @equip="forum.equipTitle"
     />
+
+    <!-- 详情页封面原图预览弹窗 -->
+    <n-modal
+      v-model:show="detailCoverLightboxOpen"
+      preset="card"
+      :title="postDetail ? `${postDetail.title} · 封面原图` : '文章封面'"
+      style="width: min(92vw, 980px);"
+    >
+      <div v-if="detailCoverUrl && !detailCoverFailed" class="article-cover-lightbox">
+        <img :src="detailCoverUrl" alt="文章封面原图" />
+      </div>
+    </n-modal>
 
     <!-- 详情页删帖确认弹窗 -->
     <n-modal
@@ -2368,14 +2441,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.article-cover {
-  display: block;
-  width: min(100%, 960px);
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  border-radius: 4px;
-}
-
 .row-center {
   min-width: 0;
   display: flex;
@@ -2668,7 +2733,9 @@ onBeforeUnmount(() => {
 }
 
 .editorial-article-surface {
-  padding: 24px 30px 20px;
+  --article-pad-top: 24px;
+  --article-pad-x: 30px;
+  padding: var(--article-pad-top) var(--article-pad-x) 20px;
 }
 
 .editorial-discussion-surface {
@@ -2925,12 +2992,7 @@ onBeforeUnmount(() => {
   padding-bottom: 16px;
   border-bottom: 1px solid var(--ds-border-subtle);
 
-  .article-cover {
-    width: 100%;
-    margin-bottom: 18px;
-  }
-
-  // 精华帖篇首：以两端羽化的星金细线收束篇首。
+  // 精华帖篇首：以两端羽化的星金细线收束篇首；含封面时同步点亮封面舞台边缘。
   &.is-featured {
     border-bottom-color: transparent;
 
@@ -2944,6 +3006,139 @@ onBeforeUnmount(() => {
       background: var(--ds-featured-hairline);
       pointer-events: none;
     }
+
+    .article-cover-hero {
+      border-bottom-color: var(--ds-featured-border);
+      --bracket-color: var(--ds-featured-accent);
+      --bracket-size: 18px;
+
+      &::after {
+        --bracket-len: 10px;
+      }
+    }
+  }
+}
+
+// =============== 详情页定高全幅封面横幅 ===============
+// 说明：严格限制最大高度（桌面 ≤ 236px），全幅铺满正文面板顶缘，悬停微缩放并支持点击查看完整 16:9 原图。
+.article-cover-hero {
+  --bracket-color: rgb(255 255 255 / 0.88);
+  --bracket-size: 16px;
+  appearance: none;
+  position: relative;
+  display: block;
+  width: calc(100% + var(--article-pad-x) * 2);
+  height: clamp(180px, 28cqi, 236px);
+  max-height: 236px;
+  padding: 0;
+  margin: calc(var(--article-pad-top) * -1) calc(var(--article-pad-x) * -1) 18px;
+  border: none;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  border-radius: 3px 3px 0 0;
+  overflow: hidden;
+  background: var(--ds-bg-panel);
+  cursor: zoom-in;
+  outline: none;
+  user-select: none;
+
+  &::after {
+    z-index: 4;
+  }
+
+  &:hover,
+  &:focus-visible {
+    &::after {
+      --bracket-len: var(--bracket-size);
+    }
+
+    .article-cover-image {
+      transform: scale(1.02);
+    }
+
+    .article-cover-zoom {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ds-brand);
+  }
+}
+
+:root[data-theme='dark'] .article-cover-hero {
+  --bracket-color: var(--ds-brand);
+  background: #060b16;
+}
+
+.article-cover-image {
+  position: relative;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition:
+    opacity 200ms ease-out,
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-loaded {
+    opacity: 1;
+  }
+}
+
+.article-cover-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(to top, rgb(4 8 18 / 0.36) 0%, transparent 44%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+.article-cover-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 3px;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  background: rgb(5 10 22 / 0.7);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.article-cover-lightbox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  img {
+    display: block;
+    max-width: 100%;
+    max-height: 76vh;
+    border-radius: 4px;
+    object-fit: contain;
+  }
+}
+
+:global(.ds-page-animations-off) {
+  .article-cover-image,
+  .article-cover-zoom {
+    transition: none;
   }
 }
 
@@ -3129,6 +3324,8 @@ onBeforeUnmount(() => {
   .featured-filter-btn,
   .featured-filter-icon,
   .forum-compose-fab,
+  .article-cover-image,
+  .article-cover-zoom,
   .reading-bar-enter-active,
   .reading-bar-leave-active,
   .reading-bar-progress,
@@ -3137,6 +3334,11 @@ onBeforeUnmount(() => {
   .toc-drawer-enter-active,
   .toc-drawer-leave-active {
     transition: none;
+  }
+
+  .article-cover-hero:hover .article-cover-image,
+  .article-cover-hero:focus-visible .article-cover-image {
+    transform: none;
   }
 
   .forum-compose-fab:hover {
@@ -3494,7 +3696,9 @@ onBeforeUnmount(() => {
   }
 
   .editorial-article-surface {
-    padding: 20px 22px 18px;
+    --article-pad-top: 20px;
+    --article-pad-x: 22px;
+    padding: var(--article-pad-top) var(--article-pad-x) 18px;
   }
 
   .editorial-discussion-surface {
@@ -3518,7 +3722,15 @@ onBeforeUnmount(() => {
   }
 
   .editorial-article-surface {
-    padding: 16px 16px 14px;
+    --article-pad-top: 16px;
+    --article-pad-x: 16px;
+    padding: var(--article-pad-top) var(--article-pad-x) 14px;
+  }
+
+  .article-cover-hero {
+    height: clamp(152px, 42cqi, 196px);
+    max-height: 196px;
+    margin-bottom: 14px;
   }
 
   .editorial-discussion-surface {

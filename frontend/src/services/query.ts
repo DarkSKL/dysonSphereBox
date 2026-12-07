@@ -87,11 +87,14 @@ export function scopedQueries(domain: string, scope: Readonly<Ref<string>>, back
         if (query?.state.fetchStatus === 'fetching') await query.promise?.catch(() => undefined)
         if (scope.value !== expectedScope) return
         const state = queryClient.getQueryState<T>(queryKey)
-        const result = await fetch(key, force, snapshotOnly)
+        const effectiveForce = force || (!snapshotOnly && Boolean(state?.isInvalidated))
+        const result = await fetch(key, effectiveForce, snapshotOnly)
         if (scope.value !== expectedScope || queryClient.getQueryState(queryKey) !== state) return
         const projected = replaceEqualDeep(state?.data, result)
         const changed = projected !== state?.data
-        if ((changed && apply()) || (!changed && state?.error)) queryClient.setQueryData(queryKey, projected)
+        if ((changed && apply()) || (!changed && (state?.error || (effectiveForce && state?.isInvalidated)))) {
+          queryClient.setQueryData(queryKey, projected)
+        }
         return result
       })()
       syncReads.set(hash, read)

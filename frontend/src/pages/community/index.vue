@@ -61,11 +61,13 @@ const {
 
 const showRailProgress = computed(() => posts.value.length > 0 && (blockCount.value > 1 || postsHasMore.value))
 const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
+const coverRetryEpoch = ref(0)
 
-// 刷新首页或切换账号作用域时将讨论墙横滑轨道复位到起点，避免停留在已失效区块。
+// 刷新首页或切换账号作用域时将讨论墙横滑轨道复位到起点，避免停留在已失效区块；同时允许先前加载失败的帖子封面重试。
 async function handleRefreshAll(): Promise<void> {
   rail.resetToStart()
   await home.refreshAll()
+  coverRetryEpoch.value += 1
   await nextTick()
   rail.resetToStart()
 }
@@ -248,6 +250,8 @@ watch(accountSessionKey, () => {
                 :post="item"
                 :server-address="serverAddress"
                 :server-address-ready="serverAddressReady"
+                :active="active"
+                :retry-epoch="coverRetryEpoch"
                 @open="home.openPost"
               />
 

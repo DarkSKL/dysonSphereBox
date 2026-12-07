@@ -523,12 +523,6 @@ onBeforeUnmount(() => {
     pointer-events: none;
   }
 
-  // 说明：主图左侧通常为文案预留暗部留白；退到左侧翼展位（pos-prev）时，保持中心变换原点平稳左移并适度推近主体画面，
-  //       避免左翼仅露出暗部留白而显得像未渲染的灰块；切回居中主图时平滑回拉到完整构图且无原点跳变。
-  &.pos-prev .banner-media img {
-    transform: translateX(-34%) scale(1.72);
-  }
-
   &.pos-center:hover .banner-media img,
   &.pos-single:hover .banner-media img,
   &.pos-pair-active:hover .banner-media img {
