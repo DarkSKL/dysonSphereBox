@@ -5,7 +5,6 @@
 // 边界：纯 TS、不依赖 Vue；只通过端口读取宿主快照（容器、蓝图编码、主题）并回调事件，不持有 DOM 之外的 UI 状态。
 //       第三方库会改写 html[data-theme]，所有库调用必须经 isolate() 包裹，主题快照恢复不得外移。
 
-import editorUrl from '../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js?url'
 import {claimBlueprintPreview} from './blueprint-preview-host'
 import {enableBlueprintPreviewInteraction} from './blueprint-preview-interaction'
 import type {
@@ -108,8 +107,9 @@ const CLEAR_TICK_MS = 200
 const clearBatches = (total: number): number => total > 6000 ? 1 : total > 1200 ? 2 : Math.min(4, Math.max(1, Math.ceil(total / 300)))
 
 // =============== 预览器模块加载 ===============
-// 说明：按需导入本地 ESM 产物；库以 import.meta.url 定位同目录的 models/、img/，开发期无需额外配置。
+// 说明：让 Vite 输出本地 ESM 产物，库从 blueprint/ 读取模型、图标与解码器。
 // 边界：缓存导入 Promise 避免重复求值；失败时清空缓存，让下一次加载可以重试。
+const editorUrl = new URL('../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js', import.meta.url).href
 let blueprintEditorModule: Promise<BlueprintEditorModule> | null = null
 
 const ensureBlueprintEditor = (): Promise<BlueprintEditorModule> => {

@@ -1,4 +1,4 @@
-import {ref, watch} from 'vue'
+import {computed, ref, watch} from 'vue'
 
 type PreviewTab = 'preview' | 'algorithm' | 'analysis'
 
@@ -17,6 +17,7 @@ export const useBlueprintPreviewTabs = () => {
   const algorithmReady = ref(false)
   const analysisMounted = ref(false)
   const userSwitched = ref(false)
+  const autoAlgorithmActive = computed(() => tab.value === 'algorithm' && !userSwitched.value)
   watch(tab, value => {
     if (value === 'algorithm') algorithmMounted.value = true
     if (value === 'analysis') analysisMounted.value = true
@@ -30,7 +31,10 @@ export const useBlueprintPreviewTabs = () => {
   const showAlgorithmTab = (): void => {
     if (algorithmReady.value && !userSwitched.value && tab.value === 'preview') tab.value = 'algorithm'
   }
-  return {tab, previewTabs, algorithmMounted, algorithmReady, analysisMounted, selectTab, resetTabIntent, showAlgorithmTab}
+  const showPreviewTab = (): void => {
+    if (autoAlgorithmActive.value) tab.value = 'preview'
+  }
+  return {tab, previewTabs, algorithmMounted, algorithmReady, analysisMounted, selectTab, resetTabIntent, autoAlgorithmActive, showAlgorithmTab, showPreviewTab}
 }
 
 export type BlueprintPreviewTabs = ReturnType<typeof useBlueprintPreviewTabs>

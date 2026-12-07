@@ -8,7 +8,7 @@ Read [.codex/skills/dyson-sphere-box-project/SKILL.md](.codex/skills/dyson-spher
 
 ## Commands and verification
 
-The current `go.mod` declares **Go 1.24.11**, with Wails **v2.12.0**. The README's Go 1.23 requirement is outdated. Development requires Node/npm, Wails CLI v2, and Windows WebView2. Wails uses npm even though pnpm workspace and lock files are also present.
+The current `go.mod` declares **Go 1.25.0**, with Wails **v2.17.0**. The README's Go 1.23 requirement is outdated. Development requires Node/npm, Wails CLI v2, and Windows WebView2. Wails uses npm even though pnpm workspace and lock files are also present.
 
 | Working directory | Command | Purpose |
 | --- | --- | --- |

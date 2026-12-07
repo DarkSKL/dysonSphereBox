@@ -1,6 +1,8 @@
 import { onBeforeUnmount, reactive, watch } from 'vue'
+import type { AlgoVizProgress } from '../../packages/algorithm-viz/src'
 import { observeFactoryGenerationEvents } from '../../pages/services/dysonSphere/factory-progress'
 import type { FactoryGenerationProgress, FactoryPreviewOperation } from '../../types/factory-progress'
+import { useAlgorithmActivity } from './useAlgorithmActivity'
 import type { BlueprintPreviewTabs } from './useBlueprintPreviewTabs'
 import type { QuantWorkspace } from './useQuantWorkspace'
 
@@ -8,7 +10,7 @@ import type { QuantWorkspace } from './useQuantWorkspace'
 // 职责：在预算内缓存生成期间的候选差量；在 preview-complete 时根据 winnerCandidateId 取出对应数据，
 //       重写对象身份后全量下发（Replay）给 viewer，发送完成后清理缓存。
 // 使用：量化与蓝图页面在 setup 中调用，退订随组件卸载；返回的状态供调试侧栏观测。
-// 边界：v3 不参与；不消费 preview-snapshot 分块；立体标签可见时重放，否则由 commitPreview 直接提交最终画面。
+// 边界：v3 不参与；自动切入平面预览时等待舞台播完，再回到立体预览重放；尊重用户手动切换。
 
 export interface BlueprintPreviewTarget {
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
@@ -19,7 +21,7 @@ export interface BlueprintPreviewTarget {
   getPreviewStats?(): unknown
 }
 
-export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
+export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'settling' | 'replaying'
 
 export interface BlueprintPreviewStats {
   events?: number
@@ -79,6 +81,10 @@ const singleSceneDelta = (candidateId: string, event: FactoryGenerationProgress)
   }
 }
 
+const sceneBusy = (progress: AlgoVizProgress | null): boolean => Boolean(progress && (
+  progress.pending > 0 || progress.animating > 0 || progress.falling > 0 || progress.candidates > 1
+))
+
 export const useBlueprintPreviewFeed = (
   w: QuantWorkspace,
   target: () => BlueprintPreviewTarget | null,
@@ -94,10 +100,12 @@ export const useBlueprintPreviewFeed = (
 
   // 缓存只用于获选方案的动画。超过预算时释放本轮缓存，仍由正式蓝图完成渲染。
   const cachePool = new Map<string, FactoryGenerationProgress[]>()
+  const {latest} = useAlgorithmActivity()
   const operationBudget = 50000
   let bufferedOperations = 0
   let timer: number | undefined
   let replayTarget: BlueprintPreviewTarget | null = null
+  let cancelPlaybackWait: (() => void) | undefined
 
   const refreshStats = (): void => {
     state.stats = (target()?.getPreviewStats?.() ?? null) as BlueprintPreviewStats | null
@@ -107,6 +115,7 @@ export const useBlueprintPreviewFeed = (
     bufferedOperations = 0
   }
   const stopReplay = (): void => {
+    cancelPlaybackWait?.()
     window.clearTimeout(timer)
     timer = undefined
     replayTarget?.finishPreviewReplay()
@@ -127,7 +136,7 @@ export const useBlueprintPreviewFeed = (
     clearBuffer()
     let index = 0
     const advance = (): void => {
-      if (tabs.tab.value !== 'preview' || target() !== panel || !panel.getPreviewing()) {
+      if (!visible() || tabs.tab.value !== 'preview' || target() !== panel || !panel.getPreviewing()) {
         stopReplay()
         return
       }
@@ -159,6 +168,39 @@ export const useBlueprintPreviewFeed = (
     } catch {
       state.discarded++
       stopReplay()
+    }
+  }
+
+  // 正式结果入队可能晚于完成事件，先等真实的收敛通知；暂停播放时按超时放行。
+  const waitForAlgorithm = (candidateId: string): void => {
+    if (!tabs.autoAlgorithmActive.value) {
+      replayWinner(candidateId)
+      return
+    }
+    state.phase = 'settling'
+    let busySeen = sceneBusy(latest.value)
+    const finish = (): void => {
+      cancelPlaybackWait?.()
+      if (visible()) tabs.showPreviewTab()
+      replayWinner(candidateId)
+    }
+    const unwatch = watch([latest, tabs.autoAlgorithmActive], ([progress, autoActive]) => {
+      if (!autoActive) {
+        finish()
+      } else if (sceneBusy(progress)) {
+        busySeen = true
+        window.clearTimeout(grace)
+      } else if (progress && busySeen) {
+        finish()
+      }
+    })
+    const grace = busySeen ? undefined : window.setTimeout(finish, 500)
+    const timeout = window.setTimeout(finish, 20000)
+    cancelPlaybackWait = () => {
+      unwatch()
+      window.clearTimeout(grace)
+      window.clearTimeout(timeout)
+      cancelPlaybackWait = undefined
     }
   }
 
@@ -206,7 +248,7 @@ export const useBlueprintPreviewFeed = (
       }
       events.push(event)
     } else if (event.kind === 'preview-complete') {
-      replayWinner(event.winnerCandidateId ?? '')
+      waitForAlgorithm(event.winnerCandidateId ?? '')
     }
   }
 
