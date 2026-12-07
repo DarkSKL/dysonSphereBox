@@ -22,6 +22,7 @@ import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import {
   formatCompactDate,
   formatCompactDateTime,
+  isAbsoluteNativePath,
   joinNativePath,
   normalizePathForCompare,
 } from './forum-editor-types'
@@ -111,7 +112,12 @@ function resolveFormatLabel(item: environment.EnvironmentBlueprintItem): string 
 
 function resolveBlueprintLibraryPath(item: environment.EnvironmentBlueprintItem): string {
   const cachedPath = detailCache.value[item.id]?.detail?.libraryPath
-  if (cachedPath) return cachedPath
+  if (cachedPath) {
+    // GetBlueprintDetail 返回的 libraryPath 是相对 appDataRoot 的路径（如 blueprints/foo.txt），必须补齐根目录后再传给上传校验。
+    return isAbsoluteNativePath(cachedPath)
+      ? cachedPath
+      : joinNativePath(appDataRoot.value, cachedPath)
+  }
   return joinNativePath(appDataRoot.value, 'blueprints', item.relativePath)
 }
 
@@ -184,6 +190,9 @@ async function loadBlueprintDirectory(parentId: string, refreshOverview = false)
   const seq = ++loadSequence
   loading.value = true
   loadError.value = ''
+  if (refreshOverview) {
+    detailCache.value = {}
+  }
   try {
     if (refreshOverview || !appDataRoot.value) {
       const overview = await GetOverview()
@@ -260,6 +269,7 @@ watch(() => props.show, (open) => {
   }
   keyword.value = ''
   loadError.value = ''
+  detailCache.value = {}
   if (props.initial?.mode === 'inline') {
     activeTab.value = 'inline'
     inlineName.value = props.initial.name

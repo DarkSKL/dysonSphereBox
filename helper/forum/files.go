@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/modDependence/fileops"
 )
 
 // 论坛各类托管文件体积上限，与服务端契约保持一致。
@@ -53,12 +54,16 @@ type InspectedFile struct {
 // 边界：仅读取文件头（蓝图文件读取全文检查 UTF-8），不修改原文件。
 // 逻辑流：1. 校验路径与普通文件状态 => 2. 校验扩展名与上限 => 3. 读取文件头识别 MIME/编码 => 4. 返回 InspectedFile。
 func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
-	cleanPath := strings.TrimSpace(rawPath)
+	cleanPath := resolveLocalFilePath(kind, rawPath)
 	if cleanPath == "" {
 		return InspectedFile{}, InvalidInput("请选择有效文件")
 	}
 	info, err := os.Stat(cleanPath)
 	if err != nil {
+		base := strings.TrimSpace(filepath.Base(cleanPath))
+		if base != "" && base != "." && base != string(filepath.Separator) {
+			return InspectedFile{}, InvalidInput(fmt.Sprintf("无法读取所选文件（%s），请确认文件仍然存在", base))
+		}
 		return InspectedFile{}, InvalidInput("无法读取所选文件，请确认文件仍然存在")
 	}
 	if info.IsDir() {
@@ -132,6 +137,36 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 	default:
 		return InspectedFile{}, InvalidInput("不支持的文件类型")
 	}
+}
+
+// resolveLocalFilePath 规范化待检验的本地路径，并兼容历史草稿中相对蓝图库路径（blueprints/...）。
+// 职责：将旧版前端误传或草稿落库的相对蓝图库路径安全解析回便携版 appData/blueprints 下的绝对路径。
+// 使用：InspectLocalFile 读取文件元数据前调用。
+// 边界：仅在 kind 为 blueprint、路径非绝对路径且严格位于 appData/blueprints 子树内时改写，阻止路径穿越。
+func resolveLocalFilePath(kind, rawPath string) string {
+	cleanPath := strings.TrimSpace(rawPath)
+	if cleanPath == "" || filepath.IsAbs(cleanPath) || kind != "blueprint" {
+		return cleanPath
+	}
+	normalized := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(cleanPath)), "./")
+	const blueprintsPrefix = "blueprints/"
+	if !strings.HasPrefix(strings.ToLower(normalized), blueprintsPrefix) {
+		return cleanPath
+	}
+	relativePath := normalized[len(blueprintsPrefix):]
+	if relativePath == "" {
+		return cleanPath
+	}
+	resolver := environmentHelper.Resolver{}
+	blueprintsRoot, err := resolver.LibraryRoot("blueprints")
+	if err != nil {
+		return cleanPath
+	}
+	candidate := filepath.Join(blueprintsRoot, filepath.FromSlash(relativePath))
+	if !fileops.IsSubPath(blueprintsRoot, candidate) {
+		return cleanPath
+	}
+	return candidate
 }
 
 // detectImageMIME 读取文件头并验证是否为服务端支持的 JPEG/PNG/GIF/WebP 图片。

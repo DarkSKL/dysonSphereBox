@@ -97,6 +97,7 @@ declare module 'vue' {
     ForumForumDetailSidebar: typeof import('./components/forum/forum-detail-sidebar.vue')['default']
     ForumForumDetailToc: typeof import('./components/forum/forum-detail-toc.vue')['default']
     ForumForumEditor: typeof import('./components/forum/forum-editor.vue')['default']
+    ForumForumEditorBubbleMenu: typeof import('./components/forum/forum-editor-bubble-menu.vue')['default']
     ForumForumEditorInspector: typeof import('./components/forum/forum-editor-inspector.vue')['default']
     ForumForumEditorOutline: typeof import('./components/forum/forum-editor-outline.vue')['default']
     ForumForumEditorToolbar: typeof import('./components/forum/forum-editor-toolbar.vue')['default']

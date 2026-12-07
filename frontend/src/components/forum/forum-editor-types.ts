@@ -231,8 +231,14 @@ export function resolveForumCategoryTone(category?: Partial<Pick<ForumCategory, 
 }
 
 // =============== 资源选择器路径与时间格式化 ===============
-// 说明：拼接托管资源库根目录与相对路径，保持与操作系统原生分隔符一致；同时提供路径归一化与紧凑时间文案。
-// 边界：纯字符串与日期计算，不访问文件系统。
+// 说明：拼接托管资源库根目录与相对路径，保持与操作系统原生分隔符一致；同时提供绝对路径判断、路径归一化与紧凑时间文案。
+// 边界：纯字符串与日期计算，不访问文件系统；不得对各路径段执行 trim，避免破坏目录或文件名合法前导空格。
+export function isAbsoluteNativePath(rawPath: string | undefined): boolean {
+  const trimmed = (rawPath || '').trim()
+  if (!trimmed) return false
+  return /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('/')
+}
+
 export function joinNativePath(root: string, ...segments: string[]): string {
   const trimmedRoot = (root || '').trim()
   if (!trimmedRoot) return ''
@@ -240,7 +246,6 @@ export function joinNativePath(root: string, ...segments: string[]): string {
   const cleanRoot = trimmedRoot.replace(/[\\/]+$/, '')
   const normalizedParts = segments
     .flatMap((seg) => (seg || '').split(/[\\/]+/))
-    .map((part) => part.trim())
     .filter((part) => part.length > 0 && part !== '.')
   if (!normalizedParts.length) return cleanRoot
   return `${cleanRoot}${sep}${normalizedParts.join(sep)}`

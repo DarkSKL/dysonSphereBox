@@ -53,9 +53,10 @@ import {
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import ForumCoverPicker from './forum-cover-picker.vue'
+import ForumEditorBubbleMenu, {type BubbleSourceAction} from './forum-editor-bubble-menu.vue'
 import ForumEditorInspector from './forum-editor-inspector.vue'
 import ForumEditorOutline from './forum-editor-outline.vue'
-import ForumEditorToolbar, {type SourceFormatAction} from './forum-editor-toolbar.vue'
+import ForumEditorToolbar from './forum-editor-toolbar.vue'
 import type {
   DocAttachmentItem,
   DocEditorMode,
@@ -107,6 +108,7 @@ const message = useMessage()
 // =============== 容器响应式宽度与三栏布局控制 ===============
 // 说明：监听编辑器根容器真实宽度（而非仅 window 宽度），以便在应用侧边栏展开/收起时精准适配三栏与工具条密度。
 const studioRootRef = ref<HTMLElement | null>(null)
+const canvasHostRef = ref<HTMLElement | null>(null)
 const canvasScrollRef = ref<HTMLElement | null>(null)
 const titleTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const sourceTextareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -813,54 +815,84 @@ function locateAttachmentInBody(slot: string): void {
 }
 
 // =============== Markdown 源码快捷格式插入 ===============
-function applySourceFormat(action: SourceFormatAction): void {
+function applySourceFormat(
+  action: BubbleSourceAction,
+  payload?: {href?: string; range?: {start: number; end: number}},
+): void {
   const textarea = sourceTextareaRef.value
   const current = props.draft.body || ''
-  const start = textarea?.selectionStart ?? current.length
-  const end = textarea?.selectionEnd ?? current.length
+  const start = payload?.range?.start ?? textarea?.selectionStart ?? current.length
+  const end = payload?.range?.end ?? textarea?.selectionEnd ?? current.length
   const selected = current.slice(start, end)
   const before = current.slice(0, start)
   const after = current.slice(end)
 
-  const wrapInline = (prefix: string, suffix: string, fallback: string): void => {
-    const inner = selected || fallback
-    const next = `${before}${prefix}${inner}${suffix}${after}`
-    props.draft.body = next
-    const selStart = start + prefix.length
-    const selEnd = selStart + inner.length
+  const restoreRange = (selStart: number, selEnd: number): void => {
     void nextTick(() => {
       textarea?.focus()
       textarea?.setSelectionRange(selStart, selEnd)
     })
+  }
+
+  const wrapInline = (prefix: string, suffix: string, fallback: string): void => {
+    if (selected && selected.startsWith(prefix) && selected.endsWith(suffix) && selected.length > prefix.length + suffix.length) {
+      const unwrapped = selected.slice(prefix.length, selected.length - suffix.length)
+      props.draft.body = `${before}${unwrapped}${after}`
+      restoreRange(start, start + unwrapped.length)
+      return
+    }
+    if (selected && before.endsWith(prefix) && after.startsWith(suffix)) {
+      const nextBefore = before.slice(0, before.length - prefix.length)
+      const nextAfter = after.slice(suffix.length)
+      props.draft.body = `${nextBefore}${selected}${nextAfter}`
+      restoreRange(nextBefore.length, nextBefore.length + selected.length)
+      return
+    }
+    const inner = selected || fallback
+    props.draft.body = `${before}${prefix}${inner}${suffix}${after}`
+    const selStart = start + prefix.length
+    restoreRange(selStart, selStart + inner.length)
+  }
+
+  const setHeadingLine = (level: number): void => {
+    const lineStart = current.lastIndexOf('\n', Math.max(0, start - 1)) + 1
+    const lineEndIdx = current.indexOf('\n', end)
+    const lineEnd = lineEndIdx === -1 ? current.length : lineEndIdx
+    const block = current.slice(lineStart, lineEnd)
+    const replaced = block
+      .split('\n')
+      .map((line) => {
+        const cleaned = line.replace(/^\s{0,3}#{1,6}\s+/, '')
+        return level > 0 ? `${'#'.repeat(level)} ${cleaned}` : cleaned
+      })
+      .join('\n')
+    props.draft.body = `${current.slice(0, lineStart)}${replaced}${current.slice(lineEnd)}`
+    restoreRange(lineStart, lineStart + replaced.length)
   }
 
   const prependLine = (prefix: string, fallback: string): void => {
     const linePrefix = before && !before.endsWith('\n') ? '\n' : ''
     const inner = selected || fallback
-    const next = `${before}${linePrefix}${prefix}${inner}${after}`
-    props.draft.body = next
+    props.draft.body = `${before}${linePrefix}${prefix}${inner}${after}`
     const selStart = before.length + linePrefix.length + prefix.length
-    const selEnd = selStart + inner.length
-    void nextTick(() => {
-      textarea?.focus()
-      textarea?.setSelectionRange(selStart, selEnd)
-    })
+    restoreRange(selStart, selStart + inner.length)
   }
 
   switch (action) {
     case 'paragraph':
+      setHeadingLine(0)
       return
     case 'h1':
-      prependLine('# ', '一级标题')
+      setHeadingLine(1)
       return
     case 'h2':
-      prependLine('## ', '二级标题')
+      setHeadingLine(2)
       return
     case 'h3':
-      prependLine('### ', '三级标题')
+      setHeadingLine(3)
       return
     case 'h4':
-      prependLine('#### ', '四级标题')
+      setHeadingLine(4)
       return
     case 'bold':
       wrapInline('**', '**', '加粗文本')
@@ -889,9 +921,25 @@ function applySourceFormat(action: SourceFormatAction): void {
     case 'hr':
       prependLine('\n---\n', '')
       return
-    case 'link':
-      wrapInline('[', '](https://example.com)', '链接文字')
+    case 'link': {
+      const targetHref = payload?.href?.trim() || 'https://example.com'
+      const inner = selected || '链接文字'
+      const wrapped = `[${inner}](${targetHref})`
+      props.draft.body = `${before}${wrapped}${after}`
+      restoreRange(start + 1, start + 1 + inner.length)
       return
+    }
+    case 'clearFormat': {
+      if (!selected) return
+      const cleaned = selected
+        .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?)/gm, '')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+        .replace(/(\*\*|~~|`)([\s\S]*?)\1/g, '$2')
+        .replace(/\*([^*]+)\*/g, '$1')
+      props.draft.body = `${before}${cleaned}${after}`
+      restoreRange(start, start + cleaned.length)
+      return
+    }
   }
 }
 
@@ -1451,7 +1499,20 @@ onBeforeUnmount(() => {
       </Transition>
 
       <!-- 居中无框文档纸面画布 -->
-      <main class="doc-canvas-host">
+      <main ref="canvasHostRef" class="doc-canvas-host">
+        <!-- 选区悬浮快捷格式条（划词或键盘选中文本时就近浮现） -->
+        <ForumEditorBubbleMenu
+          v-if="!isPlainMode && !draft.loadingEditDetail && !draft.editLoadError"
+          :editor="editor"
+          :editor-mode="editorMode"
+          :host-el="canvasHostRef"
+          :scroll-el="canvasScrollRef"
+          :source-textarea="sourceTextareaRef"
+          :disabled="draft.submitting"
+          :active="isActive"
+          @source-format="applySourceFormat"
+        />
+
         <!-- 左侧目录折叠后的左上角唤出按钮（与悬浮卡片左上角对齐） -->
         <n-tooltip v-if="!leftOpen" placement="right">
           <template #trigger>
