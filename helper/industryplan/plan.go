@@ -1993,18 +1993,17 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		return c.result
 	}
 	c.result.Score, c.result.ScoreBasis = c.score()
-	if enabled(req.EnableStorage, true) {
-		var sitesWithStorage int
-		for _, site := range c.result.Planets {
-			if slices.ContainsFunc(site.Ports, func(port Port) bool { return port.Kind == "storage" }) {
-				c.result.StoragePlanetID = site.PlanetID
-				sitesWithStorage++
-			}
+	// 仓星和缓冲条件共用实际施工端口，不沿用量化阶段的余料估算。
+	var sitesWithStorage int
+	for _, site := range c.result.Planets {
+		if slices.ContainsFunc(site.Ports, func(port Port) bool { return port.Kind == "storage" }) {
+			c.result.StoragePlanetID = site.PlanetID
+			sitesWithStorage++
 		}
-		if sitesWithStorage > 1 {
-			c.result.StoragePlanetID = 0
-			c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("余料按施工清单分别暂存在 %d 颗星球，请逐星留出仓容并持续消纳。", sitesWithStorage))
-		}
+	}
+	if sitesWithStorage > 1 {
+		c.result.StoragePlanetID = 0
+		c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("余料按施工清单分别暂存在 %d 颗星球，请逐星留出仓容并持续消纳。", sitesWithStorage))
 	}
 	for _, external := range c.result.External {
 		if external.Kind == "resource-data" {
@@ -2020,7 +2019,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 	if len(c.result.Routes) > 0 {
 		c.result.Warnings = append(c.result.Warnings, "航时和船队吞吐采用存档坐标及可调船运参数估算")
 	}
-	if enabled(req.EnableStorage, true) && len(base.Leftovers) > 0 {
+	if sitesWithStorage > 0 {
 		c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("副产物仓储覆盖 %.4g 分钟，装满前须清理或持续消耗", req.StorageMinutes))
 		if c.result.Status == "ready" {
 			c.result.Status = "conditional"

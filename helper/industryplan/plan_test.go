@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -363,10 +364,18 @@ func TestResourceEvidenceStates(t *testing.T) {
 	}
 }
 
-func TestSurplusStorageUsesOnePlanetByDefault(t *testing.T) {
-	for _, preference := range []string{"construction", "energy", "logistics", "game-load"} {
-		t.Run(preference, func(t *testing.T) {
-			req, profile, err := normalize(Request{Preference: preference, StorageMinutes: 60})
+// TestSurplusStorageUsesOnePlanet 职责：核实缺省或指定固定仓时只用一颗星；使用：余料分配回归；边界：禁航不改为产地分仓。
+func TestSurplusStorageUsesOnePlanet(t *testing.T) {
+	for _, request := range []Request{
+		{Preference: "construction"}, {Preference: "energy"}, {Preference: "logistics"}, {Preference: "game-load"},
+		{Preference: "energy", StoragePlanetID: 101, AllowDistributedStorage: true},
+	} {
+		name := request.Preference
+		if request.StoragePlanetID != 0 {
+			name = "fixed-warehouse-overrides-distribution"
+		}
+		t.Run(name, func(t *testing.T) {
+			req, profile, err := normalize(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -396,8 +405,8 @@ func TestSurplusStorageUsesOnePlanetByDefault(t *testing.T) {
 			c.remoteRules = func(int64, int64, int64) (bool, bool) { return false, true }
 			c.world[201].balance[1122] = 15
 			c.allocateSurplus(1122)
-			if c.failure == "" {
-				t.Fatal("禁航后仍返回集中入库成功")
+			if want := "星球 201 的余料（物品 1122）还有 15 件/分钟无法入库，仓储地点为星球 101"; c.failure != want {
+				t.Fatalf("禁航告警应提供可替换的星球与物品标识：%q", c.failure)
 			}
 			for _, port := range c.world[201].plan.Ports {
 				if port.Kind == "storage" {
@@ -405,6 +414,31 @@ func TestSurplusStorageUsesOnePlanetByDefault(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStorageBufferFollowsPlannedPorts 职责：核实实际入仓决定缓冲说明和条件交付；使用：规划结算回归；边界：量化余料估算不能代替端口。
+func TestStorageBufferFollowsPlannedPorts(t *testing.T) {
+	const id = 101
+	const warning = "副产物仓储覆盖 60 分钟，装满前须清理或持续消耗"
+	req, profile, err := normalize(Request{Quant: quant.Request{Targets: []quant.Target{{ItemID: 1120, RatePerMinute: 1}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{id}
+	planets := map[int64]Planet{id: {ID: id, StarID: 1, Buildable: true}}
+	base := quant.Result{Productions: []quant.Production{{MainItemID: 1120, Outputs: []quant.ItemRate{{ItemID: 1120, RatePerMinute: 2}}}}}
+	policy := assignment{center: id}
+	result := evaluate(t.Context(), req, base, planets, ids, ids, profile, policy, nil)
+	if result.StoragePlanetID != id || result.Status != "conditional" || !slices.Contains(result.Warnings, warning) {
+		t.Fatalf("实际入仓应提示清仓条件：仓星 %d，状态 %s，说明 %v", result.StoragePlanetID, result.Status, result.Warnings)
+	}
+	// 交付消耗全部产出，即使输入估算有余料也无需建仓或提示清仓。
+	req.Quant.Targets[0].RatePerMinute = 2
+	base.Leftovers = []quant.ItemRate{{ItemID: 1120, RatePerMinute: 1}}
+	result = evaluate(t.Context(), req, base, planets, ids, ids, profile, policy, nil)
+	if result.StoragePlanetID != 0 || result.Status != "ready" || slices.Contains(result.Warnings, warning) {
+		t.Fatalf("无实际仓储不应提示清仓条件：仓星 %d，状态 %s，说明 %v", result.StoragePlanetID, result.Status, result.Warnings)
 	}
 }
 

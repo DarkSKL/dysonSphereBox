@@ -453,7 +453,7 @@ func (c *candidate) allocateSurplus(item int) {
 		}
 		if left := rate - sent; left > quant.FlowTolerance(rate, rate) {
 			if !distribute || !from.planet.Buildable {
-				c.failure = fmt.Sprintf("星球 %d 的副产物 %d 还有 %.6g/min 无法运到仓储星球 %d", id, item, left, to.planet.ID)
+				c.failure = fmt.Sprintf("星球 %d 的余料（物品 %d）还有 %.6g 件/分钟无法入库，仓储地点为星球 %d", id, item, left, to.planet.ID)
 				if c.bannedRoute != "" {
 					c.result.Warnings = append(c.result.Warnings, c.bannedRoute)
 				}
