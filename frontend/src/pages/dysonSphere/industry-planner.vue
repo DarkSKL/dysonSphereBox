@@ -226,11 +226,14 @@ const phaseLabel = computed(() => {
           <button type="button" :aria-pressed="view==='relationships'" @click="view='relationships'"><GitFork :size="15" aria-hidden="true"/> 关系图与决策</button>
           <button type="button" :aria-pressed="view==='stars'" @click="view='stars'"><Orbit :size="15" aria-hidden="true"/> 存档星图</button>
         </header>
-        <div v-if="w.selection && view==='relationships'" class="planning-telemetry">
-          <RelationshipGraph :key="w.task?.id ?? w.selection.snapshotId" :report="w.report" :graph="w.traceGraph" :task-id="w.task?.id" :gap-focus="gapFocus" :targets="w.targets" :item-name="w.itemName" :site-name="w.siteName" @locate="locatePlanet"/>
-          <DecisionTimeline :events="w.traceEvents" :truncated="w.traceTruncated" :task-id="w.task?.id" :site-name="w.siteName" :item-name="w.itemName" @locate="locatePlanet"/>
+        <!-- ~ 切星图时停用关系图，拖动布局只保留在当前存档和任务内。 -->
+        <div v-if="w.selection" v-show="view==='relationships'" class="planning-telemetry">
+          <KeepAlive :key="`${w.selection.snapshotId}/${w.task?.id ?? ''}`">
+            <RelationshipGraph v-if="view==='relationships'" :report="w.report" :graph="w.traceGraph" :task-id="w.task?.id" :gap-focus="gapFocus" :targets="w.targets" :item-name="w.itemName" :site-name="w.siteName" @locate="locatePlanet"/>
+          </KeepAlive>
+          <DecisionTimeline v-if="view==='relationships'" :events="w.traceEvents" :truncated="w.traceTruncated" :task-id="w.task?.id" :site-name="w.siteName" :item-name="w.itemName" @locate="locatePlanet"/>
         </div>
-        <div v-else class="map-wrap">
+        <div v-if="!w.selection || view==='stars'" class="map-wrap">
           <StarMap v-if="w.selection" ref="starMap" :selection="w.selection" :report="w.report" :selected="w.resourceSite" :orbit-enabled="orbitEnabled" :loading="w.busy" :inspector="inspector" @select="(id:number)=>w.resourceSite=id" @system-change="(open:boolean)=>systemOpen=open"/>
           <div v-else class="empty-map"><Orbit :size="56" :stroke-width=".8"/><h2>{{w.busy?'正在读取星区':'从一份存档开始'}}</h2><p>选择顶部存档，查看资源与可建设星球。</p><n-button v-if="!w.saves.length&&!w.busy" size="small" @click="w.openDirectory(true)">选择存档目录</n-button></div>
           <!-- ~ 星球详情悬浮窗 -->

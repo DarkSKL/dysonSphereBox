@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowReactive, useId, watch} from 'vue'
 import {Background} from '@vue-flow/background'
-import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent, type NodeDragEvent, type XYPosition} from '@vue-flow/core'
+import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent, type NodeChange, type XYPosition} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import {ArrowDownToLine, ArrowRight, Box, Crosshair, Focus, GitFork, Maximize2, Minimize2, Minus, Orbit, Plus, TriangleAlert} from '@lucide/vue'
 import type {industryworkspace, industryplan} from '../../../../wailsjs/go/models'
@@ -23,7 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{locate: [id: number]}>()
 const flowId = `industry-${useId()}`
-const {fitView, zoomIn, zoomOut, getNodes, setCenter, getViewport} = useVueFlow(flowId)
+const {fitView, zoomIn, zoomOut, getNodes, findNode, setCenter, getViewport} = useVueFlow(flowId)
 const mode = ref<'materials' | 'routes'>('materials')
 const pickedMode = ref(false), allRoutes = ref(false), routeFocus = ref<number | null>(null)
 const expanded = ref(false), expandButton = ref<HTMLButtonElement>()
@@ -168,8 +168,15 @@ const manualPositions = shallowReactive(new Map<string, XYPosition>())
 const nodes = computed(() => autoNodes.value.map(node => ({
   ...node, position: manualPositions.get(`${layoutKey.value}/${node.id}`) ?? node.position,
 })))
-function rememberPositions({nodes: moved}: NodeDragEvent): void {
-  for (const node of moved) manualPositions.set(`${layoutKey.value}/${node.id}`, {...node.position})
+function rememberPositions(changes: NodeChange[]): void {
+  // 鼠标拖动结束时从画布取坐标，键盘移动的事件直接带坐标。
+  for (const change of changes) {
+    if (change.type !== 'position' || change.dragging !== false) continue
+    const position = change.position ?? findNode(change.id)?.position
+    if (!position) continue
+    markManual()
+    manualPositions.set(`${layoutKey.value}/${change.id}`, {...position})
+  }
 }
 
 function edge(id: string, source: string, target: string, label: string, active: boolean, quiet: boolean, dashed = false, side = 0) {
@@ -375,7 +382,7 @@ async function focusGap(itemId: number): Promise<void> {
     </div>
     <div ref="viewport" class="graph-viewport">
       <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".001" :max-zoom="2" :nodes-connectable="false" :zoom-on-double-click="false" :delete-key-code="null"
-        @node-drag-start="markManual" @node-drag-stop="rememberPositions"
+        @node-drag-start="markManual" @nodes-change="rememberPositions"
         @edge-click="selectEdge" @pane-click="clearSelection" @nodes-initialized="onNodesInitialized" @move="userMoved" @move-end="userMoved">
         <Background pattern-color="#203f4a" :gap="24" :size="1"/>
         <template #edge-reciprocal="edgeProps"><ReciprocalRouteEdge v-bind="edgeProps"/></template>
