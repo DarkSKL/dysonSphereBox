@@ -10,7 +10,16 @@ import (
 
 type batchSourceSurveyKey struct{}
 
-// BatchSourceSurvey 报告当前实际采集预检是否可收集多个不足矿种。仅为大型整线分工加速，不改变实体核验。
+// withBatchSourceSurvey 职责：在高负荷订单中收齐同一候选的独立施工反馈，避免按星反复派工。
+// 使用：完成基础量化后启用。边界：大小矿机均按原设备实摆，未开启最大化或未到原有规模阈值时沿用普通派工。
+func withBatchSourceSurvey(ctx context.Context, req Request, machines int) context.Context {
+	if req.Mining.MaximizeOutput && machines >= 16384 {
+		return context.WithValue(ctx, batchSourceSurveyKey{}, true)
+	}
+	return ctx
+}
+
+// BatchSourceSurvey 报告当前实际采集预检是否可收集多个不足矿种。使用：高负荷整线分工；边界：不改变实体核验。
 func BatchSourceSurvey(ctx context.Context) bool {
 	on, _ := ctx.Value(batchSourceSurveyKey{}).(bool)
 	return on

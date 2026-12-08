@@ -176,7 +176,7 @@ func (encoding *surfaceEncoding) validateBeltDistancesContext(ctx context.Contex
 			// 与 5.3/16/28 比较；这些已经是平方阈值，不可再次平方放宽。
 			limit := float32(16)
 			if otherBelt {
-				limit = 5.3
+				limit = buildgeometry.BeltLinkDistanceSquared
 			} else if records[j].ItemID == 2307 {
 				limit = 28
 			}

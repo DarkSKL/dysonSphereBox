@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, h, nextTick, reactive, ref, useId} from 'vue'
-import type {SelectOption} from 'naive-ui'
+import type {CascaderOption, SelectOption} from 'naive-ui'
 import {ChevronDown, Crosshair, FolderOpen, GitFork, Info, Orbit, Plus, X} from '@lucide/vue'
 import {industryplan} from '../../../wailsjs/go/models'
 import {useIndustryPlanner} from '../../composables/dysonSphere/useIndustryPlanner'
@@ -22,11 +22,26 @@ const renderTargetItem=(option:SelectOption, selected:boolean)=>selected ? Strin
   h(ItemIcon,{name:String(option.label),size:16}),
   h('span',{class:'truncate'},String(option.label)),
 ])
+// 星球选项省略重复的星系前缀，搜索仍支持从存档复制的原名。
+const renderSiteLabel=(option:CascaderOption)=>h('span',{title:option.label},option.label)
+const filterSite=(pattern:string,option:CascaderOption,path:CascaderOption[])=>{
+  const query=pattern.trim().toLowerCase().replace(/\s*›\s*/g,' / ')
+  return (typeof option.value==='number' && w.siteName(option.value).toLowerCase().includes(query)) ||
+    path.map(node=>node.label).join(' / ').toLowerCase().includes(query)
+}
 // =============== 工作区状态 ===============
 // 说明：检查窗由用户开合；重新选星只更新窗口内容。生成与预览仍由用户触发。
 const inspectorOpen=ref(false)
 const inspectorId=useId()
 const inspector=ref<HTMLElement|null>(null)
+const systemOpen=ref(false)
+const starMap=ref<InstanceType<typeof StarMap> | null>(null)
+function selectMapPlanet(id:number|null) {
+  // 返回银河后，重选同一颗星球也能再次进入它所在的星系。
+  if (id===w.resourceSite) starMap.value?.showPlanet(id)
+  w.resourceSite=id
+}
+const orbitEnabled=ref(!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 const view=ref<'relationships'|'stars'>('relationships')
 const visualSwitch=ref<HTMLElement|null>(null)
 const gapFocus=ref<{itemId:number}|null>(null)
@@ -128,7 +143,7 @@ const phaseLabel = computed(() => {
                 </n-input-number>
               </div>
               <div class="target-destination">
-                <label>交付至<n-select v-model:value="target.delivery" size="tiny" filterable clearable :options="w.sites" placeholder="中心星球" aria-label="交付星球" /></label>
+                <label>交付至<n-cascader v-model:value="target.delivery" class="target-planet-select" size="small" expand-trigger="click" check-strategy="child" separator=" › " filterable clearable :options="w.deliverySites" :filter="filterSite" :render-label="renderSiteLabel" placeholder="中心星球" aria-label="交付星球" /></label>
                 <n-button size="tiny" quaternary class="target-remove" aria-label="移除目标" title="移除目标" @click="w.targets.splice(index,1)"><template #icon><X :size="14" /></template></n-button>
               </div>
             </div>
@@ -215,7 +230,7 @@ const phaseLabel = computed(() => {
           <DecisionTimeline :events="w.traceEvents" :truncated="w.traceTruncated" :task-id="w.task?.id" :site-name="w.siteName" :item-name="w.itemName" @locate="locatePlanet"/>
         </div>
         <div v-else class="map-wrap">
-          <StarMap v-if="w.selection" :selection="w.selection" :report="w.report" :selected="w.resourceSite" :loading="w.busy" :inspector="inspector" @select="(id:number)=>w.resourceSite=id"/>
+          <StarMap v-if="w.selection" ref="starMap" :selection="w.selection" :report="w.report" :selected="w.resourceSite" :orbit-enabled="orbitEnabled" :loading="w.busy" :inspector="inspector" @select="(id:number)=>w.resourceSite=id" @system-change="(open:boolean)=>systemOpen=open"/>
           <div v-else class="empty-map"><Orbit :size="56" :stroke-width=".8"/><h2>{{w.busy?'正在读取星区':'从一份存档开始'}}</h2><p>选择顶部存档，查看资源与可建设星球。</p><n-button v-if="!w.saves.length&&!w.busy" size="small" @click="w.openDirectory(true)">选择存档目录</n-button></div>
           <!-- ~ 星球详情悬浮窗 -->
           <!-- * 交互：标题按钮通过鼠标或键盘开合，选星只更新标题与内容。 -->
@@ -230,7 +245,8 @@ const phaseLabel = computed(() => {
             <div :id="inspectorId" class="inspector-drawer" :inert="!inspectorOpen">
               <div class="inspector-scroll">
                 <div class="inspector-content">
-                  <n-select size="small" filterable clearable v-model:value="w.resourceSite" :options="w.allSites" placeholder="搜索或点击星球" aria-label="搜索星球" />
+                  <n-cascader :value="w.resourceSite" class="min-w-0" size="small" placement="bottom-end" expand-trigger="click" check-strategy="child" separator=" › " filterable clearable :options="w.inspectSites" :filter="filterSite" :render-label="renderSiteLabel" placeholder="搜索或点击星球" aria-label="搜索星球" @update:value="selectMapPlanet" />
+                  <n-checkbox v-if="systemOpen" v-model:checked="orbitEnabled" size="small">公转动画</n-checkbox>
                   <template v-if="w.currentResources">
                     <p class="inspector-meta">{{w.currentResources.gas?'气态巨星':'固态星球'}} · {{sources[w.currentResources.source]??'资料待确认'}}</p>
                     <div v-if="selectedPlan" class="planet-summary"><strong>{{selectedPlan.modules}} 个制造模块</strong><span>{{number(selectedPlan.buildings)}} 座建筑</span><span>{{number(selectedPlan.power?.powerMw??selectedPlan.powerMw)}} MW</span><n-button v-for="(s,i) in selectedPlan.sheets" :key="s.id" size="small" @click="w.showPreview(s.id)">预览施工图 {{i+1}}</n-button></div>
@@ -352,7 +368,7 @@ const phaseLabel = computed(() => {
 .target-unit{font-size:10px;font-weight:500;color:var(--ds-text-secondary)}
 .target-destination{display:flex;align-items:center;gap:5px;padding-top:5px;border-top:1px solid var(--ds-border-subtle)}
 .target-destination label{display:flex;flex:1;min-width:0;align-items:center;gap:8px;white-space:nowrap}
-.target-destination :deep(.n-select){flex:1;min-width:0}
+.target-planet-select{flex:1;min-width:0}
 .target-destination :deep(.n-base-selection){--n-border:1px solid transparent!important;--n-color:transparent!important;--n-padding-single-left:3px!important}
 .target-remove{color:var(--ds-text-secondary)}
 .label-line{display:inline-flex;align-items:center;gap:4px}.label-info{color:var(--ds-text-muted);cursor:help}.label-info:hover,.label-info:focus-visible{color:var(--ds-brand);outline:none}

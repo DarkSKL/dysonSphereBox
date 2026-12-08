@@ -1,6 +1,6 @@
 package planet
 
-// 文件职责：核对大矿机各朝向的独立带链以及受阻侧口的实际容量。使用：采矿接驳回归。边界：原版实贴另按真实存档核验。
+// 文件职责：核对普通矿机的出带跨度、大矿机各朝向的带链及容量。使用：采矿接驳回归。边界：原版实贴另按真实存档核验。
 
 import (
 	"math"
@@ -11,6 +11,31 @@ import (
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 )
+
+// TestOrdinaryMinerBeltSpanAt2501 职责：复现 2501 星北极普通矿机首段超长；使用：矿口接驳回归；边界：首节与塔端保持原位，仅补中间整数格。
+func TestOrdinaryMinerBeltSpanAt2501(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	latitude := 241 * float64(latStep)
+	lonStep, _ := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
+	step := float64(lonStep)
+	p := Position{Latitude: latitude, Longitude: -16 * step}
+	miner := Object{First: p, Second: p, Item: 1002, Building: blueprint.Building{
+		ItemID: 2301, ModelIndex: 57, Yaw: -90, Yaw2: -90, InputObjIdx: -1, OutputObjIdx: -1}}
+	req := Request{PlanetID: 2501, TerrainKnown: true}
+	options := ProductionOptions{Setting: build.Setting{BeltLv: 1}}
+	route, capacity := req.minerTransport(miner, options, obstacleIndex{}, obstacleIndex{}, catalog, false, -90, step)
+	if len(route) != 15 || capacity != 360 || route[3].First.Longitude != p.Longitude-2*step || route[4].First.Longitude != p.Longitude-3*step {
+		t.Fatalf("首节与原第二节未按整数格补带：带数 %d，流量 %.0f", len(route)-2, capacity)
+	}
+	req.Objects = route
+	if _, err := Build(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestLargeMinerBeltOutlets 检查三条可独立追踪的传送带；一边或两边遇到障碍时只启用实际连通的槽位。
 func TestLargeMinerBeltOutlets(t *testing.T) {

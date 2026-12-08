@@ -25,7 +25,7 @@ type stationObstacle struct {
 	planned bool
 }
 
-// obstacleIndex 职责：按世界空间 16 米体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
+// obstacleIndex 职责：按世界空间体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
 type obstacleIndex struct {
 	// manufacturingPrefix 标明此索引含已验证输入及随后按同规则追加的全部制造前缀。
 	manufacturingPrefix bool
@@ -38,6 +38,9 @@ type obstacleIndex struct {
 
 // obstacleCell 职责：换算坐标所属体素；使用：空间哈希；边界：负坐标向下取整。
 func obstacleCell(value float64) int { return int(math.Floor(value / 16)) }
+
+// stationCell 职责：为稀疏的物流塔使用较宽的体素；使用：登记塔中心和查找站距邻域；边界：只减少查桶次数，不替代原版距离判定。
+func stationCell(value float64) int { return int(math.Floor(value / 64)) }
 
 // obstacleCellKey 将原版球面 16 米体素的三个坐标打包。超出 256 格跨度的点即使落入同桶也按实际距离核验。
 func obstacleCellKey(x, y, z int) uint32 {
@@ -67,7 +70,7 @@ func (idx *obstacleIndex) add(o Obstacle) {
 		if idx.stations == nil {
 			idx.stations = make(map[[3]int][]stationObstacle)
 		}
-		key := [3]int{obstacleCell(float64(center.X)), obstacleCell(float64(center.Y)), obstacleCell(float64(center.Z))}
+		key := [3]int{stationCell(float64(center.X)), stationCell(float64(center.Y)), stationCell(float64(center.Z))}
 		idx.stations[key] = append(idx.stations[key], stationObstacle{center, o.stationItem, o.plannedStation})
 	}
 	target := &idx.volume
@@ -104,9 +107,9 @@ func (idx obstacleIndex) stationConflict(p geometry.WorldPoint, item int16) bool
 		return false
 	}
 	x, y, z := float64(p.X), float64(p.Y), float64(p.Z)
-	for ix := obstacleCell(x - 29); ix <= obstacleCell(x+29); ix++ {
-		for iy := obstacleCell(y - 29); iy <= obstacleCell(y+29); iy++ {
-			for iz := obstacleCell(z - 29); iz <= obstacleCell(z+29); iz++ {
+	for ix := stationCell(x - 29); ix <= stationCell(x+29); ix++ {
+		for iy := stationCell(y - 29); iy <= stationCell(y+29); iy++ {
+			for iz := stationCell(z - 29); iz <= stationCell(z+29); iz++ {
 				for _, other := range idx.stations[[3]int{ix, iy, iz}] {
 					limit := placement.StationSpacingSquared(item, other.item, other.planned)
 					dx, dy, dz := float32(p.X)-float32(other.center.X), float32(p.Y)-float32(other.center.Y), float32(p.Z)-float32(other.center.Z)

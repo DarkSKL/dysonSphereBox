@@ -69,7 +69,24 @@ export function useIndustryPlanner() {
   const siteById = computed(() => new Map((selection.value?.sites ?? []).map(s => [s.id, s])))
   const siteName = (id: number) => { const site = siteById.value.get(id); return site ? site.star + ' / ' + site.name : String(id) }
   const sites = computed(() => (selection.value?.sites ?? []).filter(s => !s.gas).map(s => ({label: siteName(s.id), value: s.id})))
-  const allSites = computed(() => (selection.value?.sites ?? []).map(s => ({label: siteName(s.id), value: s.id})))
+  // 选择器按恒星 ID 分组，只在二级选项提交原有的数字星球 ID。
+  const groupSites = (solidOnly: boolean) => {
+    const groups = new Map<number, {label: string; value: string; children: Choice[]}>()
+    for (const site of selection.value?.sites ?? []) {
+      if (solidOnly && site.gas) continue
+      let group = groups.get(site.starId)
+      if (!group) {
+        group = {label: site.star, value: `star:${site.starId}`, children: []}
+        groups.set(site.starId, group)
+      }
+      const prefix = site.star + ' - '
+      const label = site.name.startsWith(prefix) ? site.name.slice(prefix.length) : site.name
+      group.children.push({label, value: site.id})
+    }
+    return [...groups.values()]
+  }
+  const deliverySites = computed(() => groupSites(true))
+  const inspectSites = computed(() => groupSites(false))
   const currentResources = computed(() => resourceSite.value ? siteById.value.get(resourceSite.value) : undefined)
   async function inspectResources() {
     const selected = selection.value, id = resourceSite.value
@@ -362,7 +379,7 @@ export function useIndustryPlanner() {
   })
   onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
-  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, allSites, resourceSite, currentResources,
+  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, deliverySites, inspectSites, resourceSite, currentResources,
     rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

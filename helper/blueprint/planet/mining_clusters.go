@@ -208,12 +208,13 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			if source.exhausted {
 				continue
 			}
-			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, &source.search, false, surface)
+			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), 0, source.owners, &source.search, false, surface)
 			if err != nil {
 				return nil, err
 			}
 			if rate < beltRate*float64(miningOutletCount(options, source.mine.FacilityID)) {
-				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, &source.search, true, surface)
+				// 同速仍选粗格的已验结果。细扫只需为能提高接出量的位姿试接带。
+				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), rate, source.owners, &source.search, true, surface)
 				if err != nil {
 					return nil, err
 				}

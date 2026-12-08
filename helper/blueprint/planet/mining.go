@@ -342,16 +342,16 @@ nextMine:
 						surface = newMinerSurface(*req, catalog)
 					}
 					fineFirst := large && input.Options.minePacking.item == mine.ItemID && input.Options.minePacking.fineFirst
-					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, fineFirst, surface)
+					layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, 0, owners, &search, fineFirst, surface)
 					// 只有独占落点已耗尽且合同仍缺货，才复核本图新普通矿机用过的矿点。已占空地只会增加。
 					if err == nil && len(layout) == 0 && mine.FacilityID == 2301 && owners == 1 && slices.ContainsFunc(points, func(p veinPoint) bool {
 						return p.item == int64(mine.ItemID) && p.newMiners > 0 && p.newMiners < industryplan.MaxOrdinaryMinersPerVein
 					}) {
 						owners = industryplan.MaxOrdinaryMinersPerVein
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, false, surface)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, 0, owners, &search, false, surface)
 					}
 					if err == nil && len(layout) == 0 {
-						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, owners, &search, !fineFirst, surface)
+						layout, ids, rate, err = findMiner(ctx, *req, input.Options, mine, points, neighborhoods, catalog, exporting, choice.remaining, 0, owners, &search, !fineFirst, surface)
 					}
 				}
 				if err != nil {
@@ -592,8 +592,9 @@ func (surface *minerSurface) add(layout []Object, catalog *placement.Catalog) {
 	surface.nextIndex = max(surface.nextIndex, nextObjectIndex(layout))
 }
 
-// findMiner 职责：枚举实际矿点附近的原版矿机位姿；使用：当前物品还缺矿；边界：混矿、已占用矿和不真实的接驳直接排除。
-func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining float64, owners uint8, search *minerSearch, fine bool, surface *minerSurface) ([]Object, []int, float64, error) {
+// findMiner 职责：枚举实际矿点附近的原版矿机位姿；使用：当前物品还缺矿，扩采细扫可传入已接通的速率下限。
+// 边界：拒绝混矿、占矿与无有效出带的接驳，最优候选不能严格超过下限时返回空结果。
+func findMiner(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, neighborhoods veinNeighborhoods, catalog *placement.Catalog, exporting bool, remaining, beatRate float64, owners uint8, search *minerSearch, fine bool, surface *minerSurface) ([]Object, []int, float64, error) {
 	occupied, minerals := surface.occupied, surface.minerals
 	large := mine.FacilityID == 2316
 	model := int16(57)
@@ -649,7 +650,7 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 		rate := float64(len(ids)) * pointRate
 		// 首条带接通后，同规格矿机即使每个允许的出口都接通，也只能达到该总带速。
 		possible := min(rate, outletLimit)
-		if possible < bestRate || possible == bestRate && (!pack || len(ids) >= len(bestIDs)) || slices.ContainsFunc(ids, func(i int) bool { return points[i].occupied || points[i].newMiners >= owners }) {
+		if possible <= beatRate || possible < bestRate || possible == bestRate && (!pack || len(ids) >= len(bestIDs)) || slices.ContainsFunc(ids, func(i int) bool { return points[i].occupied || points[i].newMiners >= owners }) {
 			continue
 		}
 		if occupied.conflicts(site.point, minerRadius) || large && occupied.stationConflict(site.point, base.ItemID) {
@@ -669,6 +670,9 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 			layout, lanes = req.addMinerSideBelts(layout, occupied, minerals, catalog, rate, capacity)
 		}
 		rate = min(rate, float64(lanes)*capacity)
+		if rate <= beatRate {
+			continue
+		}
 		// 部分侧口受阻仍可用该候选。达到整机出带上限或本单需求时，保留最先接通的位置。
 		// 带已满而扫描范围仍多占矿点时，后备搜索继续找同等带速、正好够用的位姿，余下矿点可供下一台使用。
 		if rate+1e-6 >= remaining || rate == float64(maxLanes)*capacity && (!pack || pointRate*float64(len(ids)-1) < rate) {
@@ -827,6 +831,17 @@ func (req *Request) minerTransportAtDistances(miner Object, options ProductionOp
 	}
 	gridSize := 200 * (math.Abs(east)*math.Cos(miner.First.Latitude)*step + math.Abs(north)*float64(latStep))
 	sourceOffset := max(1, int(math.Round(portDistance/gridSize)))
+	sourcePoint := portDistance/gridSize - .025
+	if miner.Building.ItemID == 2301 && sourceOffset > 1 && sourcePoint < float64(sourceOffset) {
+		// 极区经格有时变宽，矿口出口仍保留在原端口。若首段超原版跨度，补上原来被跳过的整数格。
+		first, firstErr := world(offset(sourcePoint))
+		second, secondErr := world(offset(float64(sourceOffset + 1)))
+		if firstErr == nil && secondErr == nil {
+			if distance, err := geometry.DistanceSquared32(first, second); err == nil && distance > geometry.BeltLinkDistanceSquared {
+				sourceOffset--
+			}
+		}
+	}
 	// 大型采矿机本身也参与站距检查，接驳塔在同一批次中尚未将它纳入占用索引。
 	var minerCenter geometry.WorldPoint
 	if miner.Building.ItemID == 2316 {
@@ -874,7 +889,7 @@ func (req *Request) minerTransportAtDistances(miner Object, options ProductionOp
 			last := col == length-2
 			point := offset(float64(col))
 			if col == sourceOffset {
-				point = offset(portDistance/gridSize - .025)
+				point = offset(sourcePoint)
 			} else if last {
 				point = offset(float64(col) + .1464)
 			}

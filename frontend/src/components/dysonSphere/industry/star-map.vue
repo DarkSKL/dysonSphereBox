@@ -7,17 +7,21 @@ import {ArrowLeft, ChevronRight, LocateFixed, Minus, Orbit, Plus} from '@lucide/
 import type {industryworkspace} from '../../../../wailsjs/go/models'
 
 // =============== 存档三维星图 ===============
-// 说明：银河与恒星内两级浏览共用一个相机；坐标来自同一存档快照，球体大小仅为示意。
+// 说明：银河与恒星内两级浏览共用一个相机；公转从存档快照位置开始，轨道和球体大小仅为示意。
 // 边界：只展示规划路线和选择星球，不在前端计算产量或修改存档；缓存页停用时停止渲染。
 // 星图固定使用深空配色；星体形态和纹理表达类别，选中态只用于当前检查的星球。
 const props = defineProps<{
   selection: industryworkspace.Selection
   report: industryworkspace.Report | null
   selected: number | null
+  orbitEnabled: boolean
   loading?: boolean
   inspector?: HTMLElement | null
 }>()
-const emit = defineEmits<{(e: 'select', id: number): void}>()
+const emit = defineEmits<{
+  (e: 'select', id: number): void
+  (e: 'system-change', open: boolean): void
+}>()
 
 interface MapNode {
   id: number
@@ -32,7 +36,9 @@ interface MapNode {
 interface MapBody {
   id: number
   point: THREE.Vector3
+  light: THREE.Vector3
   radius: number
+  reach: number
   hover: string
   label: string
   priority: number
@@ -44,6 +50,15 @@ interface ScreenBody {body: MapBody; x: number; y: number; r: number}
 interface MapLabel {id: number; text: string; x: number; y: number; selected: boolean; hovered: boolean; star: boolean}
 interface MapMarker {id: number; x: number; y: number; size: number; selected: boolean; hovered: boolean}
 interface Rect {x: number; y: number; w: number; h: number}
+interface MapOrbit {
+  body: MapBody
+  parent: MapBody
+  radial: THREE.Vector3
+  tangent: THREE.Vector3
+  line: THREE.LineLoop
+  speed: number
+}
+interface MovingRoute {from: THREE.Vector3; to: THREE.Vector3; vertices: THREE.BufferAttribute}
 
 const host = ref<HTMLDivElement | null>(null)
 const starId = ref<number | null>(null)
@@ -64,6 +79,7 @@ const scene = new THREE.Scene(), bodies = new THREE.Group(), lines = new THREE.G
 const focusCenter = new THREE.Vector3()
 let mapBodies: MapBody[] = [], extent = 70, dragStart = {x: 0, y: 0}
 let rightPress: {id: number; x: number; y: number; moved: boolean} | null = null
+let hoverPointer: PointerEvent | null = null
 const CLICK_SLOP = 5
 const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
 const measure = document.createElement('canvas').getContext('2d')
@@ -125,18 +141,37 @@ function disposeGroup(group: THREE.Group): void {
     group.remove(object)
   }
 }
-// 以父天体为圆心、经过子天体的近水平圆，示意轨道；倾角取自存档坐标，不代表真实轨道根数。
-function orbit(center: THREE.Vector3, point: THREE.Vector3): THREE.Vector3[] {
-  const radial = point.clone().sub(center), radius = radial.length()
-  if (radius < 1e-6) return []
-  const u = radial.normalize(), up = new THREE.Vector3(0, 1, 0)
-  let normal = up.clone().addScaledVector(u, -up.dot(u))
+// =============== 恒星系轨道示意 ===============
+// 说明：公转和轨道线使用同一组局部基向量。先算母星，再算卫星，选点和标签直接使用球体的新坐标。
+// 边界：动画停在当前相位，切换恒星系才回到存档位置；半径和周期不代表真实游戏时间。
+const mapOrbits: MapOrbit[] = [], movingRoutes: MovingRoute[] = []
+const ambientLight = new THREE.Vector3(-.45, .6, .7)
+let orbitReach = 0, orbitTime = 0, lastOrbitFrame: number | null = null
+
+function orbitBasis(center: THREE.Vector3, point: THREE.Vector3) {
+  const radial = point.clone().sub(center)
+  if (radial.lengthSq() < 1e-12) return
+  const u = radial.clone().normalize()
+  let normal = new THREE.Vector3(0, 1, 0).addScaledVector(u, -u.y)
   if (normal.lengthSq() < 1e-6) normal = new THREE.Vector3(1, 0, 0).addScaledVector(u, -u.x)
-  const v = normal.normalize().cross(u)
-  return Array.from({length: 128}, (_, i) => {
-    const a = i * Math.PI / 64
-    return center.clone().addScaledVector(u, Math.cos(a) * radius).addScaledVector(v, Math.sin(a) * radius)
-  })
+  return {radial, tangent: normal.normalize().cross(radial)}
+}
+function orbitOffset(out: THREE.Vector3, radial: THREE.Vector3, tangent: THREE.Vector3, angle: number): THREE.Vector3 {
+  return out.copy(radial).multiplyScalar(Math.cos(angle)).addScaledVector(tangent, Math.sin(angle))
+}
+function lightAt(light: THREE.Vector3, point: THREE.Vector3): THREE.Vector3 {
+  return light.copy(point).negate().normalize().add(ambientLight).normalize()
+}
+function updateOrbits(): void {
+  for (const {body, parent, radial, tangent, line, speed} of mapOrbits) {
+    orbitOffset(body.point, radial, tangent, orbitTime * speed).add(parent.point)
+    lightAt(body.light, body.point)
+    line.position.copy(parent.point)
+  }
+  for (const {from, to, vertices} of movingRoutes) {
+    vertices.setXYZ(0, from.x, from.y, from.z).setXYZ(1, to.x, to.y, to.z)
+    vertices.needsUpdate = true
+  }
 }
 function measureLabels(): void {
   if (measure) measure.font = '700 12px ' + labelFont
@@ -155,14 +190,20 @@ function resetCamera(): void {
   controls.enableDamping = damping
   controls.target.copy(focusCenter)
   const direction = new THREE.Vector3(.8, 1, 1.15).normalize()
-  const right = camera.up.clone().cross(direction).normalize()
-  const up = direction.clone().cross(right)
   const halfHeight = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
   let distance = 4
-  for (const body of mapBodies) {
-    const point = body.point.clone().sub(focusCenter)
-    const fit = Math.max(Math.abs(point.dot(right)) / camera.aspect, Math.abs(point.dot(up))) / halfHeight
-    distance = Math.max(distance, point.dot(direction) + fit * 1.22)
+  // 恒星系以整圈轨道取景，等待行星转到另一侧也不会超出初始视野。
+  if (orbitReach) {
+    const halfAngle = Math.atan(halfHeight * Math.min(1, camera.aspect))
+    distance = Math.max(distance, orbitReach * 1.08 / Math.sin(halfAngle))
+  } else {
+    const right = camera.up.clone().cross(direction).normalize()
+    const up = direction.clone().cross(right)
+    for (const body of mapBodies) {
+      const point = body.point.clone().sub(focusCenter)
+      const fit = Math.max(Math.abs(point.dot(right)) / camera.aspect, Math.abs(point.dot(up))) / halfHeight
+      distance = Math.max(distance, point.dot(direction) + fit * 1.22)
+    }
   }
   camera.position.copy(focusCenter).addScaledVector(direction, distance)
   camera.near = .05; camera.far = Math.max(2000, extent * 20); camera.clearViewOffset()
@@ -182,6 +223,7 @@ function zoom(factor: number): void {
 function rebuild(reset = false): void {
   if (!renderer || !camera) return
   disposeGroup(bodies); disposeGroup(lines); mapBodies = []
+  mapOrbits.length = 0; movingRoutes.length = 0; orbitReach = 0
   const system = star.value
   const origin = system?.position ?? {x: 0, y: 0, z: 0}
   const scale = system ? 1 / 1800 : 1 / 2400000
@@ -202,6 +244,7 @@ function rebuild(reset = false): void {
   for (const node of nodes) positions.set(node.id, new THREE.Vector3(node.position.x - origin.x, node.position.y - origin.y, node.position.z - origin.z).multiplyScalar(scale))
   const bounds = new THREE.Box3().setFromPoints([...positions.values()])
   bounds.getCenter(focusCenter)
+  if (system) focusCenter.set(0, 0, 0)
   extent = Math.max(5, bounds.getSize(new THREE.Vector3()).length() / 2)
   // 卫星离母星的真实距离远小于示意半径，按比例绘制会被母星盖住（如天钩二 2 号星藏在 1 号星内），无法辨认也点不到。
   // 恒星系视图中把过近的卫星沿原方向推到母星半径之外；轨道本就是示意，不影响星球之间的远近关系。
@@ -229,7 +272,7 @@ function rebuild(reset = false): void {
     const palette = node.gas ? gasColors : rockyColors
     const tint = new THREE.Color(appearance?.color ?? palette[node.id % palette.length])
     const surface = appearance ? (node.stellar?.kind === 4 ? 'blackHole' : 'star') : node.gas ? 'gas' : 'rocky'
-    const light = point.clone().negate().normalize().add(new THREE.Vector3(-.45, .6, .7)).normalize()
+    const light = lightAt(new THREE.Vector3(), point)
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 28, 20), celestialMaterial(surface, tint, node.id, light))
     mesh.position.copy(point); bodies.add(mesh)
     if (appearance) {
@@ -240,22 +283,33 @@ function rebuild(reset = false): void {
     }
     const priority = selected ? 100 : appearance && (system || node.stellar?.starId === 1) ? 50 : (node.stellar?.kind ?? 0) > 0 ? 40 : system ? 30 : 10
     mapBodies.push({
-      id: node.id, point, radius, label: node.label, priority, width: 0,
+      id: node.id, point: mesh.position, light, radius, reach: 0, label: node.label, priority, width: 0,
       hover: appearance ? `${node.name} · ${appearance.name}` : `${node.name}${node.gas ? ' · 气态巨星' : node.moon ? ' · 卫星' : ' · 固态星球'}`,
       selected, star: !!appearance,
     })
   }
   measureLabels()
+  const placements = new Map(mapBodies.map(body => [body.id, body]))
   if (system) {
+    // 存档按母星先于卫星的顺序提供天体，逐个更新即可让卫星绕自己的母星公转。
     for (const node of nodes) {
-      const parent = node.parent == null ? undefined : positions.get(node.parent), child = positions.get(node.id)
-      if (!parent || !child) continue
-      const points = orbit(parent, child)
-      if (!points.length) continue
+      const parent = node.parent == null ? undefined : placements.get(node.parent)
+      if (!parent) continue
+      const body = placements.get(node.id)!
+      const basis = orbitBasis(parent.point, body.point)
+      if (!basis) continue
+      const {radial, tangent} = basis
+      const radius = radial.length()
+      body.reach = parent.reach + radius
+      orbitReach = Math.max(orbitReach, body.reach + body.radius)
+      const points = Array.from({length: 128}, (_, i) => orbitOffset(new THREE.Vector3(), radial, tangent, i * Math.PI / 64))
       const focused = node.id === props.selected
       const opacity = focused ? .75 : node.moon ? .29 : .43
-      lines.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points),
-        new THREE.LineBasicMaterial({color: focused ? selectedColor : orbitColor, transparent: true, opacity, depthWrite: false})))
+      const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineBasicMaterial({color: focused ? selectedColor : orbitColor, transparent: true, opacity, depthWrite: false}))
+      lines.add(line)
+      const speed = node.moon ? .3 : .17 / Math.sqrt(THREE.MathUtils.clamp(radius / extent, .35, 2))
+      mapOrbits.push({body, parent, radial, tangent, line, speed})
     }
   }
   const seen = new Set<string>()
@@ -264,18 +318,29 @@ function rebuild(reset = false): void {
     if (!from || !to) continue
     const a = system ? from.id : from.starId, b = system ? to.id : to.starId
     const key = [a, b].sort((x, y) => x - y).join(':')
-    if (a === b || seen.has(key) || !positions.has(a) || !positions.has(b)) continue
+    const start = placements.get(a)?.point, end = placements.get(b)?.point
+    if (a === b || seen.has(key) || !start || !end) continue
     seen.add(key)
     const focused = from.id === props.selected || to.id === props.selected
-    const geometry = new THREE.BufferGeometry().setFromPoints([positions.get(a)!, positions.get(b)!])
-    lines.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({color: focused ? selectedColor : routeColor, transparent: true, opacity: focused ? .9 : .45})))
+    const vertices = new THREE.Float32BufferAttribute([...start.toArray(), ...end.toArray()], 3)
+    const geometry = new THREE.BufferGeometry().setAttribute('position', vertices)
+    const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({color: focused ? selectedColor : routeColor, transparent: true, opacity: focused ? .9 : .45}))
+    if (system) {
+      vertices.setUsage(THREE.DynamicDrawUsage)
+      line.frustumCulled = false
+      movingRoutes.push({from: start, to: end, vertices})
+    }
+    lines.add(line)
   }
+  if (system) updateOrbits()
   if (reset) resetCamera()
   invalidate()
 }
 function enterSystem(id: number | null): void {
+  orbitTime = 0; lastOrbitFrame = null
   starId.value = id; hoveredId.value = null; tooltip.value = null
-  rightPress = null
+  rightPress = null; hoverPointer = null
+  emit('system-change', id != null)
   labelSlots.clear(); visibleLabels.value = []
   rebuild(true)
 }
@@ -320,20 +385,27 @@ function pointerMove(event: PointerEvent): void {
   if (rightPress?.id === event.pointerId && Math.hypot(event.clientX - rightPress.x, event.clientY - rightPress.y) > CLICK_SLOP) {
     rightPress.moved = true
   }
-  if (event.buttons) { tooltip.value = null; return }
+  if (event.buttons || event.target !== renderer?.domElement) { pointerLeave(); return }
+  hoverPointer = event
+  updateHover(event)
+}
+function updateHover(event: PointerEvent): void {
   const body = pick(event)
   const id = body?.id ?? null
   if (id !== hoveredId.value) { hoveredId.value = id; invalidate() }
   if (!body || !host.value) { tooltip.value = null; return }
   const rect = host.value.getBoundingClientRect()
   const x = event.clientX - rect.left, y = event.clientY - rect.top
-  tooltip.value = {
+  const next = {
     title: body.hover,
     action: !star.value ? '点击进入恒星系' : body.id > 0 ? (body.id === props.selected ? '当前选择' : '点击查看星球详情') : '恒星',
     x: Math.max(8, Math.min(x + 14, rect.width - 228)), y: Math.max(8, Math.min(y + 16, rect.height - 60)),
   }
+  const previous = tooltip.value
+  if (!previous || previous.title !== next.title || previous.action !== next.action || previous.x !== next.x || previous.y !== next.y) tooltip.value = next
 }
 function pointerLeave(): void {
+  hoverPointer = null
   tooltip.value = null
   if (hoveredId.value != null) { hoveredId.value = null; invalidate() }
 }
@@ -353,15 +425,26 @@ function pointerUp(event: PointerEvent): void {
   else if (hit.id > 0) emit('select', hit.id)
 }
 
-// 相机和内容发生变化时才绘制。阻尼旋转会继续触发 change，静止时为后台规划留出算力。
+// 银河和暂停公转时只在相机和内容变化时绘制，为后台规划留出算力。
 function invalidate(): void {
   if (active && !frame) frame = requestAnimationFrame(render)
 }
-function render(): void {
+function render(time: number): void {
   frame = 0
   if (!active || !renderer || !camera || !host.value) return
+  const animating = props.orbitEnabled && mapOrbits.length > 0
+  if (animating) {
+    // 忽略窗口隐藏或暂停时跨过的时间，不在恢复时跳相位。
+    if (lastOrbitFrame != null) {
+      orbitTime += Math.min(time - lastOrbitFrame, 100) / 1000
+      updateOrbits()
+    }
+    lastOrbitFrame = time
+  }
   controls?.update(); renderer.render(scene, camera)
+  if (hoverPointer) updateHover(hoverPointer)
   layoutOverlay(host.value.clientWidth || 1, host.value.clientHeight || 1)
+  if (animating) invalidate()
 }
 function overlaps(a: Rect, b: Rect, pad: number): boolean {
   return a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y
@@ -503,8 +586,7 @@ onMounted(() => {
   controls.addEventListener('start', startInteract); controls.addEventListener('end', endInteract)
   scene.add(lines, bodies); resize()
   const selected = props.selection.sites.find(s => s.id === props.selected)
-  if (selected) enterSystem(selected.starId)
-  else rebuild(true)
+  enterSystem(selected?.starId ?? null)
   // 按浮窗实际外边界避让，过渡中的尺寸变化和无过渡的开合都由同一监听处理。
   observer = new ResizeObserver(entries => resize(entries.some(entry => entry.target === props.inspector)))
   observer.observe(host.value)
@@ -517,14 +599,20 @@ watch(() => props.inspector, (element, previous) => {
   else resize(true)
 })
 watch(() => [props.report, props.selected], () => rebuild())
+watch(() => props.orbitEnabled, () => { lastOrbitFrame = null; invalidate() })
 watch(() => props.selection.snapshotId, () => enterSystem(null))
-watch(() => props.selected, id => {
+function showPlanet(id: number | null): void {
   if (id == null) return
   const selected = props.selection.sites.find(s => s.id === id)
   if (selected && starId.value !== selected.starId) enterSystem(selected.starId)
-})
+}
+defineExpose({showPlanet})
+watch(() => props.selected, showPlanet)
 onActivated(() => { active = true; invalidate() })
-onDeactivated(() => { active = false; cancelAnimationFrame(frame); frame = 0 })
+onDeactivated(() => {
+  active = false; cancelAnimationFrame(frame); frame = 0; lastOrbitFrame = null
+  pointerLeave()
+})
 onBeforeUnmount(() => {
   active = false; cancelAnimationFrame(frame); clearTimeout(settleTimer); observer?.disconnect()
   motionPreference.removeEventListener('change', updateMotionPreference)

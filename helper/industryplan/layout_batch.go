@@ -26,9 +26,21 @@ type siteLayoutCheck struct {
 // 使用：核验一个固定分工。边界：并行工位可收齐能分别修正的缺电或矿源缺口；空间失败停止派新工，低算力入口保留逐星反馈。
 type stopAfterFirstImprovementFailure struct{}
 
+// stopOnFinalGeometry 职责：标记可在原版几何终检失败后提前结束的初次工批。
+// 使用：大型并行分工试排；边界：完整反馈后备不启用，独立欠矿、欠电仍尽量收齐。
+type stopOnFinalGeometry struct{}
+
 func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
 	firstOnly, _ := ctx.Value(stopAfterFirstImprovementFailure{}).(bool)
+	stopGeometry, _ := ctx.Value(stopOnFinalGeometry{}).(bool)
 	firstBad := len(jobs)
+	geometryFailure := len(jobs)
+	workContext := ctx
+	var stopWork context.CancelFunc
+	if stopGeometry && !firstOnly && limit > 1 {
+		workContext, stopWork = context.WithCancel(ctx)
+		defer stopWork()
+	}
 	var pending map[int]context.CancelFunc
 	var discarded []bool
 	if firstOnly {
@@ -47,7 +59,7 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 			index := next
 			job := &jobs[index]
 			next++
-			jobCtx := ctx
+			jobCtx := workContext
 			var cancel context.CancelFunc
 			if firstOnly && !job.reused {
 				jobCtx, cancel = context.WithCancel(ctx)
@@ -87,7 +99,10 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 				cancel()
 			}
 			if job.err != nil {
-				if firstOnly && !discarded[index] && index < firstBad {
+				if geometryFailure < len(jobs) {
+					// 取消后的失败即使被生成器包装成其它错误，也不参与下一轮分工。
+					discarded[index] = true
+				} else if firstOnly && !discarded[index] && index < firstBad {
 					firstBad = index
 					for running, stop := range pending {
 						if running > firstBad {
@@ -95,6 +110,13 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 						}
 					}
 				} else if !firstOnly && (limit <= 1 || !independentSiteShortfall(job.err)) {
+					var geometry *SiteGeometryError
+					if stopWork != nil && !stopped && ctx.Err() == nil && errors.As(job.err, &geometry) {
+						// 确定已无法交付的工批先修几何。保留已收回的独立缺口和全部通过的实物。
+						geometryFailure = index
+						discarded = make([]bool, len(jobs))
+						stopWork()
+					}
 					stopped = true
 				}
 			} else {
@@ -117,8 +139,13 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 	}
 	work()
 	workers.Wait()
-	if !firstOnly {
+	if !firstOnly && geometryFailure == len(jobs) {
 		return jobs[:next]
+	}
+	if geometryFailure < len(jobs) {
+		// 把终检原因提到补电等独立缺口前面，免得先补电后又完整重做这份坏图。
+		jobs[0], jobs[geometryFailure] = jobs[geometryFailure], jobs[0]
+		discarded[0], discarded[geometryFailure] = discarded[geometryFailure], discarded[0]
 	}
 	kept := jobs[:0]
 	for i := 0; i < next; i++ {
@@ -199,7 +226,8 @@ func layoutBatchFailure(jobs []siteLayoutCheck) (int64, error) {
 		if first == 0 {
 			first = job.input.PlanetID
 			failures.first = fmt.Errorf("星球 %d：%w", first, job.err)
-			if !local {
+			var geometry *SiteGeometryError
+			if !local && !errors.As(job.err, &geometry) {
 				return first, failures.first
 			}
 		} else if local {

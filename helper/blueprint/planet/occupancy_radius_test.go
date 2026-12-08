@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/saveanalysis"
 	"DysonSphereBox/helper/saveanalysis/galaxy"
@@ -90,6 +91,38 @@ func TestStationSpacingAt3402(t *testing.T) {
 		err := validatePlacement(t.Context(), req, []blueprint.Building{tower.Building})
 		if (err != nil) != tc.collides {
 			t.Errorf("原星塔距纬度偏移 %.6f，终检=%v", tc.offset, err)
+		}
+	}
+}
+
+// TestStationSpacingBuckets 职责：核对宽体素查找与逐站距离判断一致；使用：覆盖正负坐标的跨桶候选；边界：存档站与同批新站的阈值仍由原版规则区分。
+func TestStationSpacingBuckets(t *testing.T) {
+	items := []int16{2103, 2104, 2316}
+	for _, position := range []Position{{Latitude: .32, Longitude: .32}, {Latitude: -.32, Longitude: -.32}} {
+		center, err := world(position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, saved := range items {
+			for _, planned := range []bool{false, true} {
+				index := newObstacleIndex([]Obstacle{{Position: position, Radius: 1, stationItem: saved, plannedStation: planned}})
+				for _, candidate := range items {
+					limit := placement.StationSpacingSquared(candidate, saved, planned)
+					for _, offset := range []geometry.WorldLength{-30, -29, -28, -25, -15, 0, 14, 24, 28, 29, 30} {
+						points := [3]geometry.WorldPoint{center, center, center}
+						points[0].X += offset
+						points[1].Y += offset
+						points[2].Z += offset
+						for _, p := range points {
+							dx, dy, dz := float32(p.X)-float32(center.X), float32(p.Y)-float32(center.Y), float32(p.Z)-float32(center.Z)
+							want := dx*dx+dy*dy+dz*dz < limit
+							if got := index.stationConflict(p, candidate); got != want {
+								t.Fatalf("位置 %v 站型 %d/%d 同批 %t：查桶 %t，逐站 %t", p, candidate, saved, planned, got, want)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }

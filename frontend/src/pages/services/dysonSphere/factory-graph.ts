@@ -80,10 +80,11 @@ function configuredCapacity(production: quant.Production | undefined): quant.Pro
 
 /**
  * buildFlowGraph 展示后端的唯一规范物料图。
- * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 沿后端 SCC 层级排布。
+ * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 按 SCC 排布。
  * measure 只修正节点视觉高度，不参与后端路线、流量分配或蓝图坐标计算。
+ * align 控制从来源还是产出端阅读，工厂工作台保留后端的来源层级。
  */
-export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productions'>, itemName: (id: number) => string, measure?: (id: string) => number | undefined): FlowLayout {
+export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productions'>, itemName: (id: number) => string, measure?: (id: string) => number | undefined, align: 'sources' | 'outputs' = 'sources'): FlowLayout {
   const graph = plan.flowGraph
   if (!graph) return {nodes: [], edges: [], notice: '此方案没有规范物流图，请重新计算；前端不会推测供需连接。'}
 
@@ -137,7 +138,10 @@ export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productio
     }}
   })
 
-  layout(nodes, edges, new Map(graph.nodes.map(node => [node.id, node.level])), node => measure?.(node.id) ?? estimateHeight(node))
+  const levels = align === 'outputs' && graph.components?.length
+    ? outputAlignedLevels(graph, componentOf)
+    : new Map(graph.nodes.map(node => [node.id, node.level]))
+  layout(nodes, edges, levels, node => measure?.(node.id) ?? estimateHeight(node))
   return {nodes, edges, notice: ''}
 }
 
@@ -194,8 +198,31 @@ export function groupProductionBlocks(flow: FlowLayout): FlowLayout {
 }
 
 // =============== 画板分层 ===============
-// 说明：后端完成 SCC 缩并与上游到下游层级；前端只在同列按已知上游的流量重心排序，减少视觉交叉。
+// 说明：复用后端 SCC 拓扑；列内按已知上游的流量重心排序，减少视觉交叉。
 // 边界：循环边完整保留并用虚线标识，不以 DFS 回边删除真实依赖，不把坐标回传为生成输入。
+
+/** 跨星总览从产出端反推最晚列位。通往多个工序的物料以最靠左的下游为准，避免回头。 */
+function outputAlignedLevels(graph: quant.FlowGraph, componentOf: ReadonlyMap<string, string>): Map<string, number> {
+  const parents = new Map<string, Set<string>>()
+  for (const edge of graph.edges) {
+    const from = componentOf.get(edge.sourceNodeId)!, to = componentOf.get(edge.targetNodeId)!
+    if (from === to) continue
+    const incoming = parents.get(to)
+    if (incoming) incoming.add(from)
+    else parents.set(to, new Set([from]))
+  }
+  const rightmost = graph.components.reduce((max, component) => Math.max(max, component.level), 0)
+  const columns = new Map<string, number>()
+  for (const {id} of graph.components.slice().reverse()) {
+    const column = columns.get(id) ?? rightmost
+    columns.set(id, column)
+    for (const parent of parents.get(id) ?? []) {
+      columns.set(parent, Math.min(columns.get(parent) ?? rightmost, column - 1))
+    }
+  }
+  return new Map(graph.nodes.map(node => [node.id, columns.get(node.componentId) ?? node.level]))
+}
+
 function layout(nodes: FlowLayoutNode[], edges: FlowLayoutEdge[], levels: Map<string, number>, nodeHeight: (node: FlowLayoutNode) => number): void {
   const columns = new Map<number, FlowLayoutNode[]>()
   for (const node of nodes) {

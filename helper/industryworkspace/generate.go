@@ -242,6 +242,10 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			verified.witness = verified.layout.MiningWitness()
 		}
 		if err != nil {
+			var failure *planet.Error
+			if errors.As(err, &failure) && failure.Code == "PLANET_GEOMETRY" {
+				return industryplan.PlanetActual{}, &industryplan.SiteGeometryError{Err: err}
+			}
 			return industryplan.PlanetActual{}, sourceError(p, err)
 		}
 		built := &verified.layout

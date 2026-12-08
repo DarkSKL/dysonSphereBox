@@ -6,7 +6,61 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
+
+// TestGeometryBatchPreservesMeasuredPower 职责：核对几何终检退件不会被较早欠电盖住。
+// 使用：高负荷初次并行核验回归；边界：前面已收到的欠电保留，取消中产生的错误不参与修复。
+func TestGeometryBatchPreservesMeasuredPower(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, stopOnFinalGeometry{}, true)
+	jobs := []siteLayoutCheck{{input: PlanetPlan{PlanetID: 101}}, {input: PlanetPlan{PlanetID: 102}},
+		{input: PlanetPlan{PlanetID: 103}}, {input: PlanetPlan{PlanetID: 104}}, {input: PlanetPlan{PlanetID: 105}}}
+	laterStarted := make(chan struct{})
+	hard := &SiteGeometryError{Err: errors.New("带距超过原版限制")}
+	measured := &PowerLoadError{RequiredMW: 120, Err: errors.New("实装欠电")}
+	check := func(work context.Context, input PlanetPlan) (PlanetActual, error) {
+		switch input.PlanetID {
+		case 102:
+			return PlanetActual{}, measured
+		case 103:
+			select {
+			case <-laterStarted:
+				return PlanetActual{}, hard
+			case <-work.Done():
+				return PlanetActual{}, work.Err()
+			}
+		case 104:
+			close(laterStarted)
+		case 105:
+			t.Error("几何确定失败后不应再派新工位")
+		}
+		<-work.Done()
+		return PlanetActual{}, &SourcePlacementError{ItemID: 1006, Err: work.Err()}
+	}
+	checked := checkLayoutBatch(ctx, jobs, 3, check, Progress{}, func(Progress) {})
+	first, err := layoutBatchFailure(checked)
+	var batch *siteFeedbackBatch
+	if ctx.Err() != nil || len(checked) != 2 || first != 103 || !errors.Is(err, hard) ||
+		!errors.As(err, &batch) || len(batch.others) != 1 || batch.others[0].planetID != 102 || batch.others[0].err != measured {
+		t.Fatalf("硬错误、真实欠电或取消边界失效：checked=%v，first=%d，err=%v", checked, first, err)
+	}
+	powered, failed := spillTestSite(102, "保留"), spillTestSite(103, "迁移")
+	powered.Power = &PowerPlan{RequiredMW: 100, PowerMW: 100}
+	book := Result{Planets: []PlanetPlan{powered, failed}}
+	planets := map[int64]Planet{102: {ID: 102, Buildable: true}, 103: {ID: 103, Buildable: true}, 104: {ID: 104, Buildable: true}}
+	ids := []int64{102, 103, 104}
+	single, ok := repairAssignment(assignment{}, book, first, err, planets, ids)
+	host := single.moves["迁移"]
+	if !ok || host == 0 || host == 103 {
+		t.Fatalf("应先尝试迁移失败工地的工序：%+v", single)
+	}
+	combined, ok := repairAssignment(single, book, batch.others[0].planetID, batch.others[0].err, planets, ids)
+	if !ok || combined.moves["迁移"] != host || combined.powerMultipliers[102] != 1.2 || len(single.powerMultipliers) != 0 {
+		t.Fatalf("同批补电应保留变更和单项后备：%+v", combined)
+	}
+}
 
 // TestExpansionCollectsSitePowerInOneBatch 验证从已验工地开始增产时，一轮回执包含每个独立欠电点。
 func TestExpansionCollectsSitePowerInOneBatch(t *testing.T) {

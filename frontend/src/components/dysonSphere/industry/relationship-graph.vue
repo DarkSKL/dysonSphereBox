@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowReactive, useId, watch} from 'vue'
 import {Background} from '@vue-flow/background'
-import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent} from '@vue-flow/core'
+import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent, type NodeDragEvent, type XYPosition} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import {ArrowDownToLine, ArrowRight, Box, Crosshair, Focus, GitFork, Maximize2, Minimize2, Minus, Orbit, Plus, TriangleAlert} from '@lucide/vue'
 import type {industryworkspace, industryplan} from '../../../../wailsjs/go/models'
@@ -33,7 +33,7 @@ const number = (n: number) => n.toLocaleString('zh-CN', n > 0 && n < .001 ? {max
 const targets = computed(() => props.targets.filter(t => t.item != null && t.rate != null && t.rate > 0))
 const isReport = computed(() => props.report !== null)
 const showBlocks = ref(false)
-const individual = computed(() => props.graph ? buildFlowGraph(props.graph, props.itemName, () => 72) : null)
+const individual = computed(() => props.graph ? buildFlowGraph(props.graph, props.itemName, () => 72, 'outputs') : null)
 const summary = computed(() => individual.value ? groupProductionBlocks(individual.value) : null)
 const materials = computed(() => showBlocks.value ? individual.value : summary.value)
 const gaps = computed(() => props.report?.resourceGaps ?? [])
@@ -147,7 +147,7 @@ const localRouteNodes = computed(() => {
 })
 
 // ~ 同一套寻路画布显示规范边或实际运输，节点位置稳定，任务状态轮询不触发布局。
-const nodes = computed(() => mode.value === 'materials'
+const autoNodes = computed(() => mode.value === 'materials'
   ? (materials.value?.nodes ?? []).map(node => ({
     id: node.id, position: node.position, type: 'telemetry', selected: selected.value === node.id,
     data: {title: node.data.title, item: node.data.itemId, label: node.data.group ? `制造 · ${node.data.group.blocks} 块` : node.data.externalSource ? '外部供应' : nodeLabels[node.data.kind],
@@ -159,6 +159,18 @@ const nodes = computed(() => mode.value === 'materials'
     id: `planet:${id}`, position: {x: (index % Math.max(2, Math.ceil(Math.sqrt(routePlanets.value.length)))) * 268, y: Math.floor(index / Math.max(2, Math.ceil(Math.sqrt(routePlanets.value.length)))) * 142}, type: 'telemetry',
     selected: selectedPlanetId.value === id, data: {title: props.siteName(id), label: '施工或运输站点', kind: 'planet'},
   })))
+
+// 只覆盖拖动过的节点；汇总、逐块和各运输焦点分别记住自己的布局。
+const layoutKey = computed(() => mode.value === 'materials'
+  ? (showBlocks.value ? 'blocks' : 'summary')
+  : (scopedRoutes.value ? `focus:${focusPlanet.value}` : 'network'))
+const manualPositions = shallowReactive(new Map<string, XYPosition>())
+const nodes = computed(() => autoNodes.value.map(node => ({
+  ...node, position: manualPositions.get(`${layoutKey.value}/${node.id}`) ?? node.position,
+})))
+function rememberPositions({nodes: moved}: NodeDragEvent): void {
+  for (const node of moved) manualPositions.set(`${layoutKey.value}/${node.id}`, {...node.position})
+}
 
 function edge(id: string, source: string, target: string, label: string, active: boolean, quiet: boolean, dashed = false, side = 0) {
   const color = active ? '#87eeeb' : '#588ca7'
@@ -256,7 +268,7 @@ watch(shape, () => {
   if (selected.value && !nodes.value.some(row => row.id === selected.value)) selected.value = null
   if (mode.value === 'routes' && fitPending) queueFit()
 })
-watch(() => props.taskId, () => { clearSelection(); manualViewport = false; fitPending = true; pickedMode.value = false; allRoutes.value = false; routeFocus.value = null; mode.value = 'materials' })
+watch(() => props.taskId, () => { manualPositions.clear(); clearSelection(); manualViewport = false; fitPending = true; pickedMode.value = false; allRoutes.value = false; routeFocus.value = null; mode.value = 'materials' })
 // ~ 只重适配局部运输图，且不覆盖玩家已经手动移动或缩放过的画布。
 watch([viewport, mode, scopedRoutes], ([element, displayedMode, scoped], _, cleanup) => {
   if (!element || displayedMode !== 'routes' || !scoped) return
@@ -362,7 +374,8 @@ async function focusGap(itemId: number): Promise<void> {
       </div>
     </div>
     <div ref="viewport" class="graph-viewport">
-      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".001" :max-zoom="2" :nodes-draggable="false" :nodes-connectable="false" :zoom-on-double-click="false" :delete-key-code="null"
+      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".001" :max-zoom="2" :nodes-connectable="false" :zoom-on-double-click="false" :delete-key-code="null"
+        @node-drag-start="markManual" @node-drag-stop="rememberPositions"
         @edge-click="selectEdge" @pane-click="clearSelection" @nodes-initialized="onNodesInitialized" @move="userMoved" @move-end="userMoved">
         <Background pattern-color="#203f4a" :gap="24" :size="1"/>
         <template #edge-reciprocal="edgeProps"><ReciprocalRouteEdge v-bind="edgeProps"/></template>
@@ -447,6 +460,7 @@ button{font:inherit}
 .graph-tools button{display:grid;place-content:center;width:25px;height:24px}.graph-tools button:hover,.graph-tools button:focus-visible{color:var(--telemetry-accent);background:var(--telemetry-highlight)}
 .graph-node{position:relative;display:grid;gap:3px;justify-items:start;width:192px;min-height:68px;padding:6px 9px;border:1px solid #2d5164;background:#102534;color:#dbedf5;text-align:left;--bracket-size:7px;box-shadow:0 3px 14px #030b11aa}
 .graph-node.target{border-color:#4b8f87;background:#10333b}.graph-node.leftover{border-style:dashed}.graph-node.planet{min-height:55px}
+.graph-node{cursor:grab}.graph-node:active{cursor:grabbing}
 .graph-node.route-local{min-height:68px;gap:2px;padding:5px 7px}
 .graph-node.route-focal{border-color:#72bfb7;background:#12343d}
 .graph-node.route-local .node-title strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:12px}

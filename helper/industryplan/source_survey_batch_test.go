@@ -8,6 +8,21 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestBatchSurveyDependsOnMachineLoadNotMinerSize 职责：核对大小矿机共享高负荷批反馈阈值。
+// 使用：最大化订单的候选派工回归。边界：低负荷和未最大化的施工不改变派工。
+func TestBatchSurveyDependsOnMachineLoadNotMinerSize(t *testing.T) {
+	for _, facility := range []int{2301, 2316} {
+		req := Request{Mining: MiningSettings{FacilityID: facility, MaximizeOutput: true}}
+		if BatchSourceSurvey(withBatchSourceSurvey(t.Context(), req, 16383)) || !BatchSourceSurvey(withBatchSourceSurvey(t.Context(), req, 16384)) {
+			t.Fatalf("矿机 %d 应仅在达到负荷阈值时合并反馈", facility)
+		}
+		req.Mining.MaximizeOutput = false
+		if BatchSourceSurvey(withBatchSourceSurvey(t.Context(), req, 32768)) {
+			t.Fatalf("矿机 %d 未开启最大化，不应改变反馈派工", facility)
+		}
+	}
+}
+
 // TestRepairReopensUnsurveyedSources 缩紧已查矿源后，订单才应精算真正能补缺的下一颗星。
 func TestRepairReopensUnsurveyedSources(t *testing.T) {
 	const coal = 1006

@@ -152,6 +152,19 @@ func (e *FactoryPlacementError) Error() string { return e.Err.Error() }
 // Unwrap 职责：保留容量失败的原始原因；使用：错误分类；边界：不将普通生成错误改为容量不足。
 func (e *FactoryPlacementError) Unwrap() error { return e.Err }
 
+// SiteGeometryError 职责：标识本星实物未能通过原版几何终检；使用：提前结束初次并行工批。
+// 边界：仅拒绝这份图纸，不能推断该星所有采集或制造布局均不可行。
+type SiteGeometryError struct {
+	// Err 保存原版严格检查的具体原因，供调度与玩家诊断使用。
+	Err error
+}
+
+// Error 保留几何终检文案；使用：工批进度；边界：不将终检原因转成资源容量。
+func (e *SiteGeometryError) Error() string { return e.Err.Error() }
+
+// Unwrap 暴露底层几何错误；使用：诊断和错误分类；边界：不更动底层回执。
+func (e *SiteGeometryError) Unwrap() error { return e.Err }
+
 // evaluated 职责：随候选保留星球分工来源；使用：失败后定点重排；边界：不保存蓝图。
 type evaluated struct {
 	result Result
@@ -375,9 +388,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		return evaluated{result: result, policy: policy}, improvesConstructionServices(seed.result, result) && !hasExtraUnfundedMining(seed.result, result)
 	}
 	ctx = context.WithValue(ctx, factoryEquipmentKey{}, newFactoryEquipmentCache())
-	if req.Mining.MaximizeOutput && req.Mining.FacilityID == 2316 && base.MachineCount >= 16384 {
-		ctx = context.WithValue(ctx, batchSourceSurveyKey{}, true)
-	}
+	ctx = withBatchSourceSurvey(ctx, req, base.MachineCount)
 	if ctx.Value(verifiedLayoutsKey{}) == nil {
 		ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{})
 		ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
@@ -1390,10 +1401,11 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	var checked []siteLayoutCheck
 	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
-	early := false
+	early, shortGeometry := false, false
 	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
-	batchFeedback := compactDevelopmentCheck(ctx) ||
-		!previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
+	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
+	compact := compactDevelopmentCheck(ctx)
+	batchFeedback := compact || openBatchFeedback
 	if len(foldHosts) != 0 {
 		// 被迁入的工地必须先能容纳新增合同。若其中一颗失败，无须启动其它星球的大厂施工。
 		n := 0
@@ -1412,7 +1424,12 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		if policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && !jobs[0].reused {
 			checked, early = checkFleetRepairBatch(ctx, jobs, workers, validate, p, progress)
 		} else {
-			checked = checkLayoutBatch(ctx, jobs, workers, validate, p, progress)
+			batchContext := ctx
+			shortGeometry = openBatchFeedback && !policy.retainedWorksites && !compact
+			if shortGeometry {
+				batchContext = context.WithValue(ctx, stopOnFinalGeometry{}, true)
+			}
+			checked = checkLayoutBatch(batchContext, jobs, workers, validate, p, progress)
 		}
 	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
 		checked, early = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
@@ -1465,6 +1482,8 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		return 0, err
 	}
 	id, failure := layoutBatchFailure(checked)
+	var geometry *SiteGeometryError
+	early = early || shortGeometry && errors.As(failure, &geometry)
 	if batchFeedback && !policy.retainedWorksites && failure != nil {
 		failure = collectFactoryTails(failure, checked)
 	}
