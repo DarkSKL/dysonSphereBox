@@ -1,6 +1,7 @@
 """Copy published DysonSphereBox releases from Gitee to GitHub."""
 
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -15,6 +17,7 @@ from urllib.request import Request, urlopen
 
 GITEE_REPO = "https://gitee.com/api/v5/repos/Dark-Skl/dyson-sphere-box"
 GITEE_FILES = "https://gitee.com/Dark-Skl/dyson-sphere-box/releases/download/"
+USER_AGENT = "DysonSphereBox-release-sync"
 ASSETS = (
     "DysonSphereBox_windows_amd64.zip",
     "DysonSphereBox_windows_arm64.zip",
@@ -23,7 +26,7 @@ ASSETS = (
 
 
 def request(url, method="GET", *, body=None, asset=None, github=False):
-    headers = {"User-Agent": "DysonSphereBox-release-sync"}
+    headers = {"User-Agent": USER_AGENT}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -66,18 +69,35 @@ def sha256(path):
         return hashlib.file_digest(content, "sha256").hexdigest()
 
 
+def download_file(url, output_path, tag):
+    for attempt in range(1, 4):
+        try:
+            with (
+                urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=45) as response,
+                output_path.open("wb") as output,
+            ):
+                shutil.copyfileobj(response, output)
+                length = response.headers.get("Content-Length")
+                if length and output.tell() != int(length):
+                    raise OSError("Incomplete download")
+            return
+        except (OSError, IncompleteRead) as error:
+            permanent = isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504)
+            if permanent or attempt == 3:
+                raise ValueError(f"Download failed for {output_path.name}: {error}") from error
+            print(f"{tag}: retrying {output_path.name} after {error}", flush=True)
+            sleep(3 * attempt)
+
+
 def download_assets(source, directory):
-    tag = quote(source["tag_name"], safe="")
+    tag = source["tag_name"]
+    encoded_tag = quote(tag, safe="")
     files = {asset["name"]: asset["browser_download_url"] for asset in source["assets"]}
     for name in ASSETS:
-        if files.get(name) != f"{GITEE_FILES}{tag}/{name}":
+        if files.get(name) != f"{GITEE_FILES}{encoded_tag}/{name}":
             raise ValueError(f"Gitee is missing the expected attachment {name}")
-        with (
-            urlopen(Request(files[name], headers={"User-Agent": "DysonSphereBox-release-sync"}),
-                    timeout=90) as response,
-            (directory / name).open("wb") as output,
-        ):
-            shutil.copyfileobj(response, output)
+        print(f"{tag}: downloading {name} from Gitee", flush=True)
+        download_file(files[name], directory / name, tag)
 
     checksums = {}
     for line in (directory / "checksums.txt").read_text(encoding="utf-8-sig").splitlines():
