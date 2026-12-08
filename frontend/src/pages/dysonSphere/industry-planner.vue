@@ -22,6 +22,11 @@ const renderTargetItem=(option:SelectOption, selected:boolean)=>selected ? Strin
   h(ItemIcon,{name:String(option.label),size:16}),
   h('span',{class:'truncate'},String(option.label)),
 ])
+// 与量化工坊一致，支持用物品名或数字 ID 搜索可合成成品。
+const filterByproductProduct=(pattern:string,option:SelectOption)=>{
+  const query=pattern.trim().toLowerCase()
+  return String(option.label).toLowerCase().includes(query) || String(option.value).includes(query)
+}
 // 星球选项省略重复的星系前缀，搜索仍支持从存档复制的原名。
 const renderSiteLabel=(option:CascaderOption)=>h('span',{title:option.label},option.label)
 const filterSite=(pattern:string,option:CascaderOption,path:CascaderOption[])=>{
@@ -153,6 +158,22 @@ const phaseLabel = computed(() => {
             </n-button>
           </div>
         </section>
+        <!-- ~ 副产物加工 -->
+        <!-- * 说明：可从剩余副产物加工额外交付，不改变交付目标。 -->
+        <!-- * 交互：勾选后搜索并按优先顺序选择成品，同时选择辅料来源。 -->
+        <!-- * 依赖：沿用量化中的可合成物品；产量由本次存档规划核验。 -->
+        <!-- * 边界：未选择成品时不提交；剩余副产物是否入库由仓储设置独立控制。 -->
+        <section class="control-section" aria-label="副产物加工">
+          <n-checkbox v-model:checked="w.form.processByproducts">用副产物加工物品</n-checkbox>
+          <template v-if="w.form.processByproducts">
+            <n-select v-model:value="w.form.byproductProductIds" size="small" class="min-w-0" multiple filterable clearable
+              :options="w.byproductProductOptions" :filter="filterByproductProduct" :render-label="renderTargetItem"
+              aria-label="副产物加工成品" placeholder="搜索成品名称或 ID" />
+            <p class="hint">先选的物品优先加工，实际产量以规划结果为准。</p>
+            <label>辅料来源<n-select v-model:value="w.form.byproductMaterialSource" size="small"
+              :options="[{label:'只用剩余物料',value:'leftovers'},{label:'允许产线补齐辅料',value:'supplement'}]" aria-label="副产物加工辅料来源" /></label>
+          </template>
+        </section>
         <section class="control-section">
           <label>中心星球<n-select size="small" filterable clearable v-model:value="w.form.center" :options="w.sites" placeholder="自动选择"/></label>
           <label v-if="w.selection?.technology">
@@ -282,10 +303,10 @@ const phaseLabel = computed(() => {
           <n-button v-if="w.paused" type="primary" @click="w.resume">继续计算</n-button>
           <n-button v-else type="primary" :loading="w.running" :disabled="!w.ready||w.busy||w.running" @click="startPlan">生成规划</n-button>
         </div>
-        <p v-if="w.directResourceError||w.error" class="problem" role="alert">{{w.directResourceError||w.error}}</p>
+        <p v-if="w.byproductProductError||w.directResourceError||w.error" class="problem" role="alert">{{w.byproductProductError||w.directResourceError||w.error}}</p>
         <p v-if="w.task?.state==='cancelled'" class="hint result-message">规划已取消，可以调整条件后重新生成。</p>
         <p v-if="w.exported" class="hint result-message">已导出至 {{w.exported}}</p>
-        <PlanResult v-if="w.report" :report="w.report" :item-name="w.itemName" :site-name="w.siteName" :exporting="w.exporting" @preview="w.showPreview" @export="w.exportPack" @select-gap="locateGap" @select-planet="locatePlanet"/>
+        <PlanResult v-if="w.report" :report="w.report" :byproduct-requested="w.form.processByproducts" :item-name="w.itemName" :site-name="w.siteName" :exporting="w.exporting" @preview="w.showPreview" @export="w.exportPack" @select-gap="locateGap" @select-planet="locatePlanet"/>
       </section>
     </div>
     <n-modal :show="w.previewId!=null" @update:show="(open:boolean)=>{if(!open)w.closePreview()}"><div class="planet-preview"><div class="section-title"><h2>{{w.previewName}}</h2><n-button size="small" @click="w.closePreview">关闭</n-button></div><ViewerPanel v-if="w.previewCode" :code="w.previewCode" interactive/><p v-else-if="w.previewError">{{w.previewError}}</p><n-spin v-else size="small"/></div></n-modal>

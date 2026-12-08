@@ -44,24 +44,27 @@ type Request struct {
 	Energy EnergySettings `json:"energy"`
 	Dyson  DysonSettings  `json:"dyson"`
 	// DevelopFully 在原始交付量下尽量合并施工星球，最终工包通过核验后才可交付。
-	DevelopFully            bool              `json:"developFully"`
-	Quant                   quant.Request     `json:"quant"`
-	CenterPlanetID          int64             `json:"centerPlanetId"`
-	DeliveryPlanetIDs       map[int]int64     `json:"deliveryPlanetIds"`
-	TargetPlanetIDs         []int64           `json:"targetPlanetIds,omitempty"`
-	Preference              string            `json:"preference"`
-	Profile                 string            `json:"profile"`
-	EnableMining            *bool             `json:"enableMining"`
-	EnableOrbitalCollectors *bool             `json:"enableOrbitalCollectors"`
-	EnableLogistics         *bool             `json:"enableLogistics"`
-	EnableStorage           *bool             `json:"enableStorage"`
-	EnablePower             bool              `json:"enablePower"`
-	EnableFuel              bool              `json:"enableFuel"`
-	StoragePlanetID         int64             `json:"storagePlanetId"`
-	AllowDistributedStorage bool              `json:"allowDistributedStorage,omitempty"`
-	StorageMinutes          float64           `json:"storageMinutes"`
-	Mining                  MiningSettings    `json:"mining"`
-	Logistics               LogisticsSettings `json:"logistics"`
+	DevelopFully            bool          `json:"developFully"`
+	Quant                   quant.Request `json:"quant"`
+	CenterPlanetID          int64         `json:"centerPlanetId"`
+	DeliveryPlanetIDs       map[int]int64 `json:"deliveryPlanetIds"`
+	TargetPlanetIDs         []int64       `json:"targetPlanetIds,omitempty"`
+	Preference              string        `json:"preference"`
+	Profile                 string        `json:"profile"`
+	EnableMining            *bool         `json:"enableMining"`
+	EnableOrbitalCollectors *bool         `json:"enableOrbitalCollectors"`
+	EnableLogistics         *bool         `json:"enableLogistics"`
+	EnableStorage           *bool         `json:"enableStorage"`
+	EnablePower             bool          `json:"enablePower"`
+	EnableFuel              bool          `json:"enableFuel"`
+	StoragePlanetID         int64         `json:"storagePlanetId"`
+	AllowDistributedStorage bool          `json:"allowDistributedStorage,omitempty"`
+	// ByproductProductIDs 按选择顺序用主订单的净余料加工成品；空列表关闭加工。
+	ByproductProductIDs      []int             `json:"byproductProductIds,omitempty"`
+	AllowByproductSupplement bool              `json:"allowByproductSupplement,omitempty"`
+	StorageMinutes           float64           `json:"storageMinutes"`
+	Mining                   MiningSettings    `json:"mining"`
+	Logistics                LogisticsSettings `json:"logistics"`
 }
 
 // canDistributeStorage 仅在玩家允许分仓且未指定仓储星时启用产地暂存。
@@ -371,6 +374,7 @@ type Result struct {
 	settledAutoPower  map[int64]int
 	AchievedTargets   []quant.Target  `json:"achievedTargets"`
 	ExtraTargets      []quant.Target  `json:"extraTargets"`
+	ByproductProducts []quant.Target  `json:"byproductProducts,omitempty"`
 	ExpansionNote     string          `json:"expansionNote"`
 	ExpansionRange    *ExpansionRange `json:"expansionRange,omitempty"`
 	// EnergyNeeds 职责：回传发电燃料与透镜的制造需求；使用：能源供应链闭合；边界：不作为玩家净交付。

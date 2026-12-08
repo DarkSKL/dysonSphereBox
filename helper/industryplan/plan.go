@@ -1772,7 +1772,7 @@ func centerOrder(req Request, base quant.Result, planets map[int64]Planet, build
 			capacity, _, _ := resourceCapacity(req, resource, demand[resource.ItemID])
 			score[id] += math.Min(capacity, demand[resource.ItemID])
 		}
-		for index, target := range base.Targets {
+		for index, target := range req.Quant.Targets {
 			if location := req.deliveryPlanet(index, target.ItemID); location != 0 {
 				score[id] -= math.Log1p(distance(planet, planets[location])) * target.RatePerMinute
 			}
@@ -1881,14 +1881,20 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 			}
 		}
 	}
+	deliver := func(id int64, target quant.Target) {
+		c.world[id].balance[target.ItemID] -= target.RatePerMinute
+		c.world[id].add(Port{ItemID: target.ItemID, Kind: "delivery", RatePerMinute: target.RatePerMinute})
+		items[target.ItemID] = true
+	}
 	for index, target := range req.Quant.Targets {
 		id := req.deliveryPlanet(index, target.ItemID)
 		if id == 0 {
 			id = assignment.center
 		}
-		c.world[id].balance[target.ItemID] -= target.RatePerMinute
-		c.world[id].add(Port{ItemID: target.ItemID, Kind: "delivery", RatePerMinute: target.RatePerMinute})
-		items[target.ItemID] = true
+		deliver(id, target)
+	}
+	for _, product := range base.ByproductTargets {
+		deliver(assignment.center, product)
 	}
 	// 先采集/制造辅助燃料并汇集至中心，确保这部分采矿负荷进入本轮电源计算。
 	for _, supply := range req.energySupply {

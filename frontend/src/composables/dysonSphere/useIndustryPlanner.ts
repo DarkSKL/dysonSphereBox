@@ -39,12 +39,22 @@ export function useIndustryPlanner() {
   const form = reactive({
     center: null as number | null, warehouse: null as number | 'distributed' | null, preference: 'construction', profile: 'standard',
     mining: true, maximizeMining: false, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
+    processByproducts: false, byproductProductIds: [] as number[], byproductMaterialSource: 'leftovers' as 'leftovers' | 'supplement',
     power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, collectors: false, buffer: false,
     developFully: false, pauseBetweenWindows: false, useGPU: false, technologyMode: 'save', warpEnabled: true,
     foundation: 'none', belt: 1, sorter: 1, cargo: 200, cruise: 300, warp: 1000000, warpDistance: 120000, turnaround: 10, ships: 10,
     externalItems: [] as number[],
   })
   const items = computed<Choice[]>(() => (detail.value?.items ?? []).map(x => ({value: x.id, label: x.name})))
+
+  // =============== 副产物加工选项 ===============
+  // 说明：沿用量化工坊的可合成物品范围，排除原矿和虚拟供给；是否能用本单的副产物加工由后端核验。
+  const byproductProductOptions = computed<Choice[]>(() => {
+    const products = new Set((detail.value?.recipes ?? []).filter(recipe => recipe.type !== -1).flatMap(recipe => recipe.results))
+    return (detail.value?.items ?? []).filter(item => item.type !== 1 && products.has(item.id)).map(item => ({value: item.id, label: item.name}))
+  })
+  const byproductProductError = computed(() => form.processByproducts && !form.byproductProductIds.length ? '请选择至少一种要用副产物加工的物品' : '')
+
   const energy = reactive({default: {mode:'auto', facilityId:2211, fuelItemId:0, gridCapacityMw:0, chargePlanetId:0, solarFactor:1, solarDuty:.5, nightSeconds:300}, allowedFacilityIds:[] as number[], overrides:[] as industryplan.EnergyOverride[]})
   const dyson = reactive({
     mode: 'unconfigured', supplies: [] as industryplan.DysonSupply[], lenses: true,
@@ -137,7 +147,7 @@ export function useIndustryPlanner() {
     }
     ruleItem.value = null
   }
-  const ready = computed(() => Boolean(selection.value && detail.value && !directResourceError.value && targets.value.length && targets.value.every(t => t.item && t.rate && t.rate > 0)))
+  const ready = computed(() => Boolean(selection.value && detail.value && !directResourceError.value && !byproductProductError.value && targets.value.length && targets.value.every(t => t.item && t.rate && t.rate > 0)))
   const running = computed(() => ['running', 'cancelling'].includes(task.value?.state ?? ''))
   const paused = computed(() => task.value?.state === 'paused')
   let version = 0, pageSerial = 0, directorySerial = 0, initialized = false
@@ -175,6 +185,7 @@ export function useIndustryPlanner() {
   const clearSelection = () => {
     ++pageSerial; discard(); saveId.value = null; selection.value = null; resourceSite.value = null
     form.center = null; form.warehouse = null
+    form.processByproducts = false; form.byproductProductIds = []; form.byproductMaterialSource = 'leftovers'
     energy.overrides = []; energy.default.chargePlanetId = 0
     dyson.supplies = []
     for (const t of targets.value) t.delivery = null
@@ -279,6 +290,8 @@ export function useIndustryPlanner() {
       saveId: saveId.value, snapshotId: selection.value?.snapshotId,
       planning: {centerPlanetId: form.center ?? 0, storagePlanetId: typeof form.warehouse === 'number' ? form.warehouse : 0,
         allowDistributedStorage: form.warehouse === 'distributed', preference: form.preference, profile: form.profile,
+        byproductProductIds: form.processByproducts ? [...form.byproductProductIds] : undefined,
+        allowByproductSupplement: form.processByproducts && form.byproductMaterialSource === 'supplement' ? true : undefined,
         energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
         enableMining: form.mining, enableOrbitalCollectors: form.collectors, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
@@ -381,6 +394,6 @@ export function useIndustryPlanner() {
   onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
   return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, deliverySites, inspectSites, resourceSite, currentResources,
-    rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
+    rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, byproductProductOptions, byproductProductError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

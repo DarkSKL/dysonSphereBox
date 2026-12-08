@@ -22,8 +22,8 @@ type developmentSeed struct {
 	profile transport.VesselProfile
 }
 
-// Plan 生成并核验原订单。充分开发沿用同一份基准，在有限的撤站候选中选择更少的已验工地。
-func Plan(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
+// planOrder 生成并核验一份订单。充分开发沿用同一份基准，在撤站候选中选择更少的已验工地。
+func planOrder(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
 	develop := req.DevelopFully && validate != nil
 	req.DevelopFully, req.retainDevelopmentSeed = false, develop
 	if develop {
@@ -69,7 +69,7 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		trialProgress = func(Progress) {}
 	}
 	accept := func(next Result, drop int64, moves ...DevelopmentRelocation) bool {
-		if !next.Verified || ctx.Err() != nil {
+		if !next.Verified || ctx.Err() != nil || !retainsByproductOutput(best.Plan, next.Plan) {
 			report.UnresolvedTrials++
 			return false
 		}

@@ -64,7 +64,7 @@ func (g *graph) exactMaterialColumn(name string) map[string]*big.Rat {
 }
 
 // exactMaterialSolution 职责：用原始有理数重算获选基变量；使用：浮点优化之后；边界：只求当前基的精确解，矛盾或负值必须失败，不把超额需求吞成浮点容差。
-func exactMaterialSolution(ctx context.Context, columns []map[string]*big.Rat, names []string, demand *rates, basis []int) ([]*big.Rat, error) {
+func exactMaterialSolution(ctx context.Context, columns []map[string]*big.Rat, names []string, demand func(string) *big.Rat, basis []int) ([]*big.Rat, error) {
 	count := len(columns)
 	variables, slack := []int{}, map[int]bool{}
 	for _, index := range basis {
@@ -86,7 +86,7 @@ func exactMaterialSolution(ctx context.Context, columns []map[string]*big.Rat, n
 				values[i].Set(value)
 			}
 		}
-		values[len(variables)] = materialNumber(demand.values[name])
+		values[len(variables)] = new(big.Rat).Set(demand(name))
 		matrix = append(matrix, values)
 	}
 	for column := range variables {
@@ -131,4 +131,25 @@ func exactMaterialSolution(ctx context.Context, columns []map[string]*big.Rat, n
 		out[index].Set(matrix[i][len(variables)])
 	}
 	return out, nil
+}
+
+// solveMaterialProgram 职责：将精确的配方向量和需求交给现有 LP，再复核获选基；使用：原订单与余料工序共用；边界：不更改输入向量与需求，调用方核对净余量。
+func solveMaterialProgram(ctx context.Context, names []string, columns []map[string]*big.Rat, demand func(string) *big.Rat, costs []float64) ([]*big.Rat, float64, error) {
+	a, b := make([][]float64, len(names)), make([]float64, len(names))
+	for i, name := range names {
+		a[i] = make([]float64, len(columns))
+		b[i], _ = demand(name).Float64()
+		for j, column := range columns {
+			if value := column[name]; value != nil {
+				a[i][j], _ = value.Float64()
+			}
+		}
+	}
+	var basis []int
+	_, cost, err := minimize(ctx, a, b, costs, &basis)
+	if err != nil {
+		return nil, 0, err
+	}
+	solved, err := exactMaterialSolution(ctx, columns, names, demand, basis)
+	return solved, cost, err
 }

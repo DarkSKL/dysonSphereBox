@@ -4782,6 +4782,8 @@ export namespace industryplan {
 	    enableFuel: boolean;
 	    storagePlanetId: number;
 	    allowDistributedStorage?: boolean;
+	    byproductProductIds?: number[];
+	    allowByproductSupplement?: boolean;
 	    storageMinutes: number;
 	    mining: MiningSettings;
 	    logistics: LogisticsSettings;
@@ -4809,6 +4811,8 @@ export namespace industryplan {
 	        this.enableFuel = source["enableFuel"];
 	        this.storagePlanetId = source["storagePlanetId"];
 	        this.allowDistributedStorage = source["allowDistributedStorage"];
+	        this.byproductProductIds = source["byproductProductIds"];
+	        this.allowByproductSupplement = source["allowByproductSupplement"];
 	        this.storageMinutes = source["storageMinutes"];
 	        this.mining = this.convertValues(source["mining"], MiningSettings);
 	        this.logistics = this.convertValues(source["logistics"], LogisticsSettings);
@@ -5269,6 +5273,7 @@ export namespace industryworkspace {
 	    issues: Issue[];
 	    achievedTargets: quant.Target[];
 	    extraTargets: quant.Target[];
+	    byproductProducts?: quant.Target[];
 	    expansionNote: string;
 	    resourcesInspected: number;
 	    limitStage?: string;
@@ -5312,6 +5317,7 @@ export namespace industryworkspace {
 	        this.issues = this.convertValues(source["issues"], Issue);
 	        this.achievedTargets = this.convertValues(source["achievedTargets"], quant.Target);
 	        this.extraTargets = this.convertValues(source["extraTargets"], quant.Target);
+	        this.byproductProducts = this.convertValues(source["byproductProducts"], quant.Target);
 	        this.expansionNote = source["expansionNote"];
 	        this.resourcesInspected = source["resourcesInspected"];
 	        this.limitStage = source["limitStage"];

@@ -564,6 +564,7 @@ func (c *candidate) estimateFuel(item int, estimates *energyEstimates) fuelEstim
 
 // estimateUnitFuel 只取静态配方成本，实际每一轮资源预留仍由 energyScore 单独执行。
 func estimateUnitFuel(ctx context.Context, q quant.Request, item int) fuelEstimate {
+	q = q.WithByproductProducts(nil, false)
 	q.Targets = []quant.Target{{ItemID: item, RatePerMinute: 1}}
 	plan, err := quant.Solve(ctx, q)
 	estimate := fuelEstimate{plan: plan, powerMW: plan.PowerMW, err: err}

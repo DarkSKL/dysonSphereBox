@@ -6,7 +6,7 @@ import PlanetConditions from './planet-conditions.vue'
 import ResourceGaps from './resource-gaps.vue'
 // =============== 结果摘要与按需施工清单 ===============
 // 说明：所有产量与设施由后台核验；默认折叠长清单，预览只加载选中星球。
-const props=defineProps<{report:IndustryReport;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
+const props=defineProps<{report:IndustryReport;byproductRequested:boolean;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
 defineEmits<{(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void;(e:'select-gap',itemId:number):void;(e:'select-planet',planetId:number):void}>()
 const statuses:Record<string,string>={ready:'规划已通过核验',conditional:'规划已通过核验，需满足所列条件',missing_data:'资源资料不足',infeasible:'当前条件无法达标',layout_not_found:'尚未找到完整布局',budget_exhausted:'当前分工未找到可用布局'}
 const resultStatus=computed(()=>{
@@ -91,6 +91,9 @@ const externalPhotons=computed(()=>props.report.externalPhotonSupply ? 0 : (prop
 const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.ports??[])
   .filter(port=>(port.kind==='storage'||(port.kind==='external-export'&&!port.peerPlanetId))&&port.ratePerMinute>0)
   .map(port=>({site:site.id,item:port.itemId,rate:port.ratePerMinute,minutes:(port.storageItems??0)/port.ratePerMinute}))))
+// 副产物加工诊断直接展示在额外交付旁，不重复列入折叠的施工说明。
+const byproductWarnings=computed(()=>(props.report.warnings??[]).filter(warning=>warning.startsWith('副产物加工')))
+const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warning=>!warning.startsWith('副产物加工')))
 </script>
 
 <template>
@@ -115,6 +118,18 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
     </p>
     <div class="target-totals"><span v-for="(target,index) in report.targets" :key="index">{{itemName(target.itemId)}}目标 <strong>{{number(target.ratePerMinute)}}</strong> 件/分</span></div>
     <p v-if="report.achievedTargets?.length">{{report.exportable?'满足所列条件后的规划净产量':'目前已核验的规划净产量'}} · <span v-for="(target,index) in report.achievedTargets" :key="index">{{itemName(target.itemId)}} {{number(target.ratePerMinute)}} 件/分　</span></p>
+    <!-- ~ 副产物加工结果 -->
+    <!-- * 说明：单列副产物加工获得的额外交付。 -->
+    <!-- * 依赖：各成品产量仅取自 report.byproductProducts。 -->
+    <!-- * 边界：没有核验产量时展示本轮诊断，不把选中物品视作交付。 -->
+    <section v-if="byproductRequested||report.byproductProducts?.length||byproductWarnings.length" aria-label="副产物加工结果">
+      <h3>{{report.byproductProducts?.length?'副产物加工 · 规划额外交付':'副产物加工'}}</h3>
+      <div v-if="report.byproductProducts?.length" class="target-totals">
+        <span v-for="product in report.byproductProducts" :key="product.itemId">{{itemName(product.itemId)}} <strong class="type-display">{{number(product.ratePerMinute)}}</strong> 件/分</span>
+      </div>
+      <p v-else-if="!byproductWarnings.length">{{report.exportable?'本次规划没有可行的副产物加工方案。':'主产线尚未通过核验，本次没有确认的额外交付。'}}</p>
+      <p v-for="warning in byproductWarnings" :key="warning">{{warning}}</p>
+    </section>
     <p v-if="report.exportable&&deliverySites.length">实际交付地点 · <span v-for="row in deliverySites" :key="row.planet+'-'+row.item">{{siteName(row.planet)}} 收取{{itemName(row.item)}} {{number(row.rate)}} 件/分　</span></p>
     <p v-if="report.exportable&&generation.length">配套供电 · {{generation.map(([id,count])=>itemName(id)+' × '+number(count)).join('、')}}</p>
     <p v-if="report.exportable&&(photonSites.length||externalPhotons)">临界光子来源 · <span v-for="site in photonSites" :key="site.id">{{site.name}} 接收 {{number(site.rate)}} 个/分　</span><span v-if="externalPhotons">玩家外供 {{number(externalPhotons)}} 个/分</span></p>
@@ -146,7 +161,7 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
       </details>
     </section>
     <ResourceGaps v-if="report.resourceGaps?.length" :gaps="report.resourceGaps" :advice="report.fogAdvice ?? []" :item-name="itemName" :site-name="siteName" @select-gap="$emit('select-gap', $event)" @select-planet="$emit('select-planet', $event)" />
-    <details v-if="report.warnings?.length"><summary>施工与运行说明 · {{report.warnings.length}} 项</summary><ul><li v-for="warning in report.warnings" :key="warning">{{warning}}</li></ul></details>
+    <details v-if="constructionWarnings.length"><summary>施工与运行说明 · {{constructionWarnings.length}} 项</summary><ul><li v-for="warning in constructionWarnings" :key="warning">{{warning}}</li></ul></details>
     <details v-for="id in otherSites" :key="id"><summary>{{siteName(id)}} · 外部配套</summary><PlanetConditions :entries="conditions.get(id)??[]" :item-name="itemName" :site-name="siteName"/></details>
     <details v-if="routes.length" @toggle="mountedRoutes ||= isOpen($event)">
       <summary>{{report.exportable?'运输线路':'候选运输线路'}} · {{routes.length}} 组</summary>

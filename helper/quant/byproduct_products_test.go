@@ -1,0 +1,112 @@
+package quant
+
+// 文件职责：核对原版配方的余料加工收支；使用：量化回归；边界：仅检查数学流量，不代替施工与实机验收。
+
+import (
+	"slices"
+	"testing"
+)
+
+// TestByproductProductsUsesOriginalNetSurplus 职责：验证扣除原订单的余料、顺序竞争和补料上游；使用：等量比较供需图及原料；边界：不低估同种余料的间接用量。
+func TestByproductProductsUsesOriginalNetSurplus(t *testing.T) {
+	request := Request{
+		Targets:  []Target{{ItemID: 1120, RatePerMinute: 30}, {ItemID: 1114, RatePerMinute: 15}},
+		Settings: Settings{MineralizeList: map[string]bool{"精炼油": true}},
+	}
+	base, err := Solve(t.Context(), request)
+	if err != nil || byproductTestRate(base.Leftovers, 1114) != 45 {
+		t.Fatalf("氢主线应剩余 45 精炼油，实际 %v，错误 %v", base.Leftovers, err)
+	}
+	tests := []struct {
+		name        string
+		ids         []int
+		onlySurplus bool
+		want        []Target
+		coal        float64
+		plastic     float64
+	}{
+		{name: "只用净余料时无石墨", ids: []int{1115}, onlySurplus: true},
+		{name: "先塑料吃掉全部精炼油", ids: []int{1115, 1116, 1115}, want: []Target{{1115, 22.5}}, coal: 45, plastic: 22.5},
+		{name: "顺序反转则硫酸优先", ids: []int{1116, 1115}, want: []Target{{1116, 30}}},
+		{name: "有机晶体的塑料也消耗余油", ids: []int{1117}, want: []Target{{1117, 9}}, coal: 36, plastic: 18},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Solve(t.Context(), request.WithByproductProducts(tc.ids, tc.onlySurplus))
+			if err != nil || !slices.Equal(got.ByproductTargets, tc.want) {
+				t.Fatalf("额外交付 %v，应为 %v，错误 %v", got.ByproductTargets, tc.want, err)
+			}
+			if len(got.Targets) != len(request.Targets)+len(tc.want) || !slices.Equal(got.Targets[:len(request.Targets)], request.Targets) {
+				t.Fatalf("原目标未保留：%v", got.Targets)
+			}
+			if len(tc.want) == 0 {
+				if got.PlanID != base.PlanID || got.FlowGraph.Digest != base.FlowGraph.Digest {
+					t.Fatal("没有可加工余料时，不应改变原方案")
+				}
+				return
+			}
+			if got.Amounts["氢"] != base.Amounts["氢"] || byproductTestRate(got.RawInputs, 1007) != byproductTestRate(base.RawInputs, 1007) || byproductTestRate(got.RawInputs, 1114) != 0 || byproductTestRate(got.Leftovers, 1114) != 0 {
+				t.Fatalf("原主线改变或精炼油未使用真实剩余：执行量 %v，原料 %v，余料 %v", got.Amounts, got.RawInputs, got.Leftovers)
+			}
+			if byproductTestRate(got.RawInputs, 1006) != tc.coal || got.Amounts["塑料"] != tc.plastic {
+				t.Fatalf("补料未按所选配方生产：执行量 %v，原料 %v", got.Amounts, got.RawInputs)
+			}
+		})
+	}
+}
+
+// TestByproductProductsKeepsNewCoproductsOutOfBudget 职责：检查净配方抵扣与原余量隔离；使用：用 X 射线裂解的回氢复现；边界：新增氢只留在最终收支，不给下一个可选工序造料。
+func TestByproductProductsKeepsNewCoproductsOutOfBudget(t *testing.T) {
+	d, err := LoadDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice := slices.Index(d.Choices["高能石墨"], d.RecipeByID[58]) + 1
+	request := Request{
+		Targets: []Target{{ItemID: 1120, RatePerMinute: 30}},
+		Scheme:  Scheme{ItemRecipeChoices: map[string]int{"高能石墨": choice}},
+	}
+	for _, onlySurplus := range []bool{true, false} {
+		got, err := Solve(t.Context(), request.WithByproductProducts([]int{1109, 1801}, onlySurplus))
+		want := []Target{{ItemID: 1109, RatePerMinute: 60}}
+		if err != nil || !slices.Equal(got.ByproductTargets, want) || byproductTestRate(got.Leftovers, 1120) != 60 || byproductTestRate(got.RawInputs, 1007) != 60 {
+			t.Fatalf("只能用原有精炼油裂解出 60 石墨，氢需保留为剩余，实际交付 %v，剩余 %v，原料 %v，错误 %v", got.ByproductTargets, got.Leftovers, got.RawInputs, err)
+		}
+		if !slices.ContainsFunc(got.Productions, func(p Production) bool { return p.RecipeID == 58 && p.OutputCount == 60 }) {
+			t.Fatalf("未实际使用所选裂解配方：%v", got.Productions)
+		}
+	}
+	locked := request.WithUnlockedRecipes(func(id int) bool { return id == 16 })
+	got, err := Solve(t.Context(), locked.WithByproductProducts([]int{1109}, true))
+	if err != nil || len(got.ByproductTargets) != 0 || byproductTestRate(got.Leftovers, 1114) != 60 {
+		t.Fatalf("锁定的可选配方不应影响原订单：目标 %v，余料 %v，错误 %v", got.Targets, got.Leftovers, err)
+	}
+}
+
+// TestByproductProductsKeepsAuxiliarySupplySettings 职责：验证补料遵守存档与外供设置；使用：量化可选工序回归；边界：不把锁定的辅料默认变为外供。
+func TestByproductProductsKeepsAuxiliarySupplySettings(t *testing.T) {
+	request := Request{Targets: []Target{{ItemID: 1120, RatePerMinute: 30}}}.
+		WithUnlockedRecipes(func(id int) bool { return id == 16 || id == 23 }).
+		WithByproductProducts([]int{1115}, false)
+	locked, err := Solve(t.Context(), request)
+	if err != nil || len(locked.ByproductTargets) != 0 || byproductTestRate(locked.Leftovers, 1114) != 60 {
+		t.Fatalf("默认不补供未解锁的石墨：交付 %v，剩余 %v，错误 %v", locked.ByproductTargets, locked.Leftovers, err)
+	}
+	request.Settings.MineralizeList = map[string]bool{"高能石墨": true}
+	external, err := Solve(t.Context(), request)
+	if err != nil || !slices.Equal(external.ByproductTargets, []Target{{ItemID: 1115, RatePerMinute: 30}}) ||
+		byproductTestRate(external.RawInputs, 1109) != 30 || !slices.Equal(external.ExternalInputItemIDs, []int{1109}) {
+		t.Fatalf("仅消耗玩家明确外供的石墨：交付 %v，原料 %v，错误 %v", external.ByproductTargets, external.RawInputs, err)
+	}
+}
+
+// byproductTestRate 职责：汇总指定物品的量化字段；使用：比较回归测试的原料及余料；边界：不涉及设施或路线容量。
+func byproductTestRate(rows []ItemRate, id int) float64 {
+	var result float64
+	for _, row := range rows {
+		if row.ItemID == id {
+			result += row.RatePerMinute
+		}
+	}
+	return result
+}

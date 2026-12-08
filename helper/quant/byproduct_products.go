@@ -1,0 +1,222 @@
+package quant
+
+// 文件职责：用原订单的净剩余核算额外加工；使用：有可选余料产品的 Solve；边界：不重选主订单、不把新联产计为加工预算。
+
+import (
+	"context"
+	"maps"
+	"math"
+	"math/big"
+)
+
+// useByproductProducts 职责：顺序叠加通过守恒核对的耗余料工序；使用：原订单执行量确定后；边界：每种产品只处理一次，无法制造的候选不影响原订单。
+func (g *graph) useByproductProducts(ctx context.Context, req Request, executions, leftovers map[string]*big.Rat) ([]Target, float64) {
+	available := maps.Clone(leftovers)
+	seen := map[int]bool{}
+	var targets []Target
+	var cost float64
+	for _, id := range req.byproductProducts {
+		if ctx.Err() != nil {
+			break
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		amount, extraCost := g.useByproductProduct(ctx, req, g.dataset.ByID[id].Name, available, executions, leftovers)
+		if amount > 0 {
+			targets = append(targets, Target{ItemID: id, RatePerMinute: amount})
+			cost += extraCost
+		}
+	}
+	// 新联产可以替代同种原料原有的外部输入，但不能回补原订单的可选加工预算。
+	if len(targets) != 0 {
+		for name, remaining := range leftovers {
+			if rate := executions[name]; g.nodes[name].raw && rate != nil && remaining.Sign() > 0 {
+				reduction := rate
+				if remaining.Cmp(rate) < 0 {
+					reduction = remaining
+				}
+				executions[name] = new(big.Rat).Sub(rate, reduction)
+				leftovers[name] = new(big.Rat).Sub(remaining, reduction)
+			}
+		}
+	}
+	return targets, cost
+}
+
+// useByproductProduct 职责：找出单个候选可交付的净产量并仅提交可行增量；使用：按选定顺序逐一计算；边界：消费已分配的余量不允许进口或靠新联产补回。
+// 逻辑流：1. 从已选配方取净消耗 => 2. 约束原订单余量并展开允许的辅料 => 3. 最大化额外交付并按原成本补料 => 4. 精确核对收支后更新余额。
+func (g *graph) useByproductProduct(ctx context.Context, req Request, product string, available, executions, leftovers map[string]*big.Rat) (float64, float64) {
+	n := g.nodes[product]
+	if n == nil || n.raw || !g.byproductUsableRecipe(req, n) {
+		return 0, 0
+	}
+	direct := g.exactMaterialColumn(product)
+	inputColumn := make(map[string]*big.Rat)
+	hasSurplus := false
+	for name, coefficient := range direct {
+		if coefficient.Sign() >= 0 {
+			continue
+		}
+		if remaining := available[name]; remaining != nil {
+			if remaining.Sign() <= 0 {
+				return 0, 0
+			}
+			hasSurplus = true
+		} else if req.onlySurplusInputs {
+			return 0, 0
+		}
+		inputColumn[name] = coefficient
+	}
+	if !hasSurplus {
+		return 0, 0
+	}
+
+	variables := []string{product}
+	columns := []map[string]*big.Rat{direct}
+	// 可选工序自身的新产出不会给该工序或辅料循环供料。辅料不能生产原先有余的种类供本轮抵扣。
+	constraints := []map[string]*big.Rat{inputColumn}
+	active := map[string]bool{}
+	for name := range inputColumn {
+		active[name] = true
+	}
+	if !req.onlySurplusInputs {
+		seen := map[string]bool{product: true}
+		var queue []string
+		for _, name := range n.runInputs.keys() {
+			if inputColumn[name] != nil {
+				queue = append(queue, name)
+			}
+		}
+		for i := 0; i < len(queue); i++ {
+			name := queue[i]
+			if seen[name] || available[name] != nil {
+				continue
+			}
+			seen[name] = true
+			aux := g.nodes[name]
+			if aux == nil || !g.byproductUsableRecipe(req, aux) {
+				continue
+			}
+			column := g.exactMaterialColumn(name)
+			filtered := make(map[string]*big.Rat, len(column))
+			for item, coefficient := range column {
+				if coefficient.Sign() != 0 && (coefficient.Sign() < 0 || available[item] == nil) {
+					filtered[item] = coefficient
+					active[item] = true
+				}
+			}
+			for _, item := range aux.runInputs.keys() {
+				if coefficient := column[item]; coefficient != nil && coefficient.Sign() < 0 {
+					queue = append(queue, item)
+				}
+			}
+			variables = append(variables, name)
+			columns = append(columns, column)
+			constraints = append(constraints, filtered)
+		}
+	}
+	rows := make([]string, 0, len(active))
+	for _, name := range g.order {
+		if active[name] {
+			rows = append(rows, name)
+		}
+	}
+	objective := make([]float64, len(variables))
+	objective[0] = -1
+	demand := func(name string) *big.Rat { return new(big.Rat).Neg(materialValue(available, name)) }
+	solved, _, err := solveMaterialProgram(ctx, rows, constraints, demand, objective)
+	if err != nil {
+		return 0, 0
+	}
+	output, _ := solved[0].Float64()
+	if output <= 1e-8 || math.IsInf(output, 0) {
+		return 0, 0
+	}
+	var cost float64
+	for i, name := range variables {
+		objective[i] = g.materialCost(name, g.order, columns[i])
+		if math.IsInf(objective[i], 0) || math.IsNaN(objective[i]) {
+			return 0, 0
+		}
+	}
+	if len(variables) > 1 {
+		// 固定可交付的最大产量，以原量化成本选择足够的辅料，避免在同样产量下多造机器。
+		quantity := solved[0]
+		atQuantity := func(name string) *big.Rat {
+			balance := demand(name)
+			return balance.Sub(balance, new(big.Rat).Mul(materialValue(inputColumn, name), quantity))
+		}
+		auxiliary, _, err := solveMaterialProgram(ctx, rows, constraints[1:], atQuantity, objective[1:])
+		if err != nil {
+			return 0, 0
+		}
+		copy(solved[1:], auxiliary)
+	}
+	for _, name := range rows {
+		remaining := new(big.Rat).Neg(demand(name))
+		for i, column := range constraints {
+			if coefficient := column[name]; coefficient != nil {
+				remaining.Add(remaining, new(big.Rat).Mul(coefficient, solved[i]))
+			}
+		}
+		if remaining.Sign() < 0 {
+			return 0, 0
+		}
+	}
+
+	delta := make(map[string]*big.Rat)
+	used := make(map[string]*big.Rat)
+	for i, name := range variables {
+		if solved[i].Sign() <= 0 {
+			continue
+		}
+		rate, _ := solved[i].Float64()
+		cost += rate * objective[i]
+		if node := g.nodes[name]; !node.raw {
+			total, _ := new(big.Rat).Add(materialValue(executions, name), solved[i]).Float64()
+			if _, _, err := requiredMachineCount(total, machineOutputPerMinute(node)); err != nil {
+				return 0, 0
+			}
+		}
+		for item, coefficient := range columns[i] {
+			if i == 0 && item == product {
+				continue // 该净产出已整体分配给新增交付。
+			}
+			change := new(big.Rat).Mul(coefficient, solved[i])
+			delta[item] = new(big.Rat).Add(materialValue(delta, item), change)
+			if available[item] != nil && change.Sign() < 0 {
+				used[item] = new(big.Rat).Sub(materialValue(used, item), change)
+			}
+		}
+	}
+	if math.IsInf(cost, 0) || math.IsNaN(cost) {
+		return 0, 0
+	}
+	for i, name := range variables {
+		if solved[i].Sign() > 0 {
+			executions[name] = new(big.Rat).Add(materialValue(executions, name), solved[i])
+		}
+	}
+	for item, quantity := range used {
+		available[item] = new(big.Rat).Sub(available[item], quantity)
+	}
+	for item, change := range delta {
+		leftovers[item] = new(big.Rat).Add(materialValue(leftovers, item), change)
+	}
+	return output, cost
+}
+
+// byproductUsableRecipe 职责：识别符合当前存档和量化配置的制造或原料供给；使用：可选工序构图；边界：未解锁的制造配方不阻塞原订单。
+func (g *graph) byproductUsableRecipe(req Request, n *node) bool {
+	return n.raw || n.invalid == "" && n.runNet > 0 && (req.recipeUnlocked == nil || req.recipeUnlocked(g.dataset.Recipes[n.recipe].ID))
+}
+
+// materialValue 职责：读有理数物料账；使用：汇总净额或计算配料约束；边界：缺省视为零，返回值不能作为可变接收器。
+func materialValue(values map[string]*big.Rat, name string) *big.Rat {
+	if value := values[name]; value != nil {
+		return value
+	}
+	return new(big.Rat)
+}

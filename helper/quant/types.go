@@ -180,6 +180,10 @@ type Settings struct {
 type Request struct {
 	// recipeUnlocked 由存档规划入口提供，并随燃料、透镜等辅助目标的请求副本传递。普通量化和模拟无需存档。
 	recipeUnlocked func(int) bool
+	// byproductProducts 职责：记录订单外的可选耗余料产品；使用：产业规划入口设置；边界：不进入普通量化请求协议。
+	byproductProducts []int
+	// onlySurplusInputs 职责：区分直接配料必须已有剩余与允许补齐辅料；使用：可选工序；边界：已受余量限制的物料始终不能补供。
+	onlySurplusInputs bool
 	// Targets 职责：保存目标集合；使用：引擎传递；边界：不隐式改变单位。
 	Targets []Target `json:"targets"`
 	// Dataset 职责：保存数据集键；使用：引擎传递；边界：不隐式改变单位。
@@ -270,8 +274,10 @@ type ItemRate struct {
 type Result struct {
 	// Statistics 职责：提供派生分析数据；使用：后续分析页；边界：可重算，旧快照可缺省，不能作为生成权威输入。
 	Statistics *statistics.Report `json:"statistics,omitempty"`
-	// Targets 职责：保存原目标；使用：总线区分净导出与内部流量；边界：不从产线顺序推测。
+	// Targets 职责：保存完整净交付目标；使用：总线区分净导出与内部流量；边界：原始目标在前，实际可做的耗余料产品在后。
 	Targets []Target `json:"targets"`
+	// ByproductTargets 职责：保存实际做出的额外净目标；使用：产业规划区分原订单与余料加工；边界：不重复写入量化 JSON，完整净交付见 Targets。
+	ByproductTargets []Target `json:"-"`
 	// Dataset 职责：保存数据集键；使用：引擎传递；边界：不隐式改变单位。
 	Dataset string `json:"dataset"`
 	// DataVersion 职责：保存数据指纹；使用：引擎传递；边界：不隐式改变单位。

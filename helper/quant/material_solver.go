@@ -10,12 +10,24 @@ import (
 	"math/big"
 )
 
+// materialResult 职责：保存精确回代后交给制造桥梁的流量及额外目标；使用：Solve；边界：不携带整机满负荷速率。
+type materialResult struct {
+	// amounts 职责：承载各配方及原料执行量；使用：构造制造桥梁；边界：不含满负荷溢出。
+	amounts *rates
+	// surplus 职责：承载所有净剩余；使用：生成真实持续出口；边界：已扣除额外交付。
+	surplus *rates
+	// cost 职责：合计求解成本；使用：量化诊断；边界：不是游戏运行成本。
+	cost float64
+	// byproductTargets 职责：记录可选工序交付；使用：和原订单合并；边界：不包含未做的候选。
+	byproductTargets []Target
+}
+
 // calculateMaterials 职责：联立求解目标、全部原料及副产物；使用：量化主流程；边界：只扩展目标连通的已选配方，所有回代残差必须满足守恒。
-// 逻辑流：1. 展开已选配方依赖及联产 => 2. 每物品建立净供需约束 => 3. 有界LP => 4. 外供只补真实缺口 => 5. 回代剩余。
-func (g *graph) calculateMaterials(ctx context.Context, requested *rates) (*rates, *rates, float64, error) {
+// 逻辑流：1. 展开已选配方 => 2. 联立净供需 => 3. 外供只补真实缺口 => 4. 回代剩余 => 5. 按余量叠加可选工序。
+func (g *graph) calculateMaterials(ctx context.Context, requested *rates, req Request) (materialResult, error) {
 	needs := requested.clone()
 	if err := g.balanceNatural(needs); err != nil {
-		return nil, nil, 0, err
+		return materialResult{}, err
 	}
 	active := map[string]bool{}
 	queue := append([]string(nil), needs.keys()...)
@@ -27,7 +39,7 @@ func (g *graph) calculateMaterials(ctx context.Context, requested *rates) (*rate
 		}
 		n := g.nodes[name]
 		if n == nil {
-			return nil, nil, 0, qerror("Q_E_NO_RECIPE", "物料没有来源: "+name)
+			return materialResult{}, qerror("Q_E_NO_RECIPE", "物料没有来源: "+name)
 		}
 		active[name] = true
 		if n.raw || n.invalid != "" {
@@ -37,46 +49,27 @@ func (g *graph) calculateMaterials(ctx context.Context, requested *rates) (*rate
 		queue = append(queue, n.runOutputs.keys()...)
 	}
 	names, variables := []string{}, []string{}
-	rows := map[string]int{}
 	for _, name := range g.order {
 		if !active[name] {
 			continue
 		}
-		rows[name] = len(names)
 		names = append(names, name)
 		if n := g.nodes[name]; n.raw || n.invalid == "" && n.runNet > 0 {
 			variables = append(variables, name)
 		}
 	}
-	a := make([][]float64, len(names))
 	exactColumns := make([]map[string]*big.Rat, len(variables))
-	demand, costs := make([]float64, len(names)), make([]float64, len(variables))
-	for i, name := range names {
-		a[i] = make([]float64, len(variables))
-		demand[i] = needs.values[name]
-	}
+	costs := make([]float64, len(variables))
 	for column, name := range variables {
 		exactColumns[column] = g.exactMaterialColumn(name)
-		for item, value := range exactColumns[column] {
-			a[rows[item]][column], _ = value.Float64()
-		}
-		costs[column] = g.itemCost(name)
-		// 过剩成本作用于最终净余量；常数项不影响最优解，输入抵扣必须与输出一起计入。
-		for row, item := range names {
-			costs[column] += a[row][column] * g.scheme.CostWeight.ItemExtraCost[item].OverflowCost
-		}
+		costs[column] = g.materialCost(name, names, exactColumns[column])
 		if math.IsNaN(costs[column]) || math.IsInf(costs[column], 0) {
-			return nil, nil, 0, qerror("Q_E_BAD_REQUEST", "物料平衡成本包含非有限值")
+			return materialResult{}, qerror("Q_E_BAD_REQUEST", "物料平衡成本包含非有限值")
 		}
 	}
-	var basis []int
-	_, cost, err := minimize(ctx, a, demand, costs, &basis)
+	solved, cost, err := solveMaterialProgram(ctx, names, exactColumns, func(name string) *big.Rat { return materialNumber(needs.values[name]) }, costs)
 	if err != nil {
-		return nil, nil, 0, err
-	}
-	solved, err := exactMaterialSolution(ctx, exactColumns, names, needs, basis)
-	if err != nil {
-		return nil, nil, 0, err
+		return materialResult{}, err
 	}
 	// 同一配方的多个主产物只是相同执行向量的不同单位；统一到单位成本最低的表述，避免重复制造行及浮点择基改变几何。
 	for i, name := range variables {
@@ -130,11 +123,10 @@ func (g *graph) calculateMaterials(ctx context.Context, requested *rates) (*rate
 		}
 		solved[column] = deficit
 	}
-	result, surplus := newRates(), newRates()
+	executions, leftovers := map[string]*big.Rat{}, map[string]*big.Rat{}
 	for column, name := range variables {
 		if solved[column].Sign() > 0 {
-			value, _ := solved[column].Float64()
-			result.set(name, value)
+			executions[name] = solved[column]
 		}
 	}
 	for _, name := range names {
@@ -145,12 +137,41 @@ func (g *graph) calculateMaterials(ctx context.Context, requested *rates) (*rate
 			}
 		}
 		if remaining.Sign() < 0 {
-			return nil, nil, 0, qerror("Q_E_INFEASIBLE", fmt.Sprintf("物料平衡回代缺少%s %s/min", name, new(big.Rat).Neg(remaining).FloatString(9)))
+			return materialResult{}, qerror("Q_E_INFEASIBLE", fmt.Sprintf("物料平衡回代缺少%s %s/min", name, new(big.Rat).Neg(remaining).FloatString(9)))
 		}
 		if remaining.Sign() > 0 {
+			leftovers[name] = remaining
+		}
+	}
+	var targets []Target
+	if len(req.byproductProducts) != 0 && len(leftovers) != 0 {
+		var extraCost float64
+		targets, extraCost = g.useByproductProducts(ctx, req, executions, leftovers)
+		cost += extraCost
+	}
+	result, surplus := newRates(), newRates()
+	for _, name := range g.order {
+		if execution := executions[name]; execution != nil && execution.Sign() > 0 {
+			value, _ := execution.Float64()
+			result.set(name, value)
+		}
+		if remaining := leftovers[name]; remaining != nil && remaining.Sign() > 0 {
 			value, _ := remaining.Float64()
 			surplus.set(name, value)
 		}
 	}
-	return result, surplus, cost, nil
+	return materialResult{amounts: result, surplus: surplus, cost: cost, byproductTargets: targets}, nil
+}
+
+// materialCost 职责：计算制造及净溢出成本；使用：原订单与补料的 LP 目标；边界：需求常数不会改变最优解。
+func (g *graph) materialCost(name string, names []string, column map[string]*big.Rat) float64 {
+	cost := g.itemCost(name)
+	for _, item := range names {
+		var rate float64
+		if coefficient := column[item]; coefficient != nil {
+			rate, _ = coefficient.Float64()
+		}
+		cost += rate * g.scheme.CostWeight.ItemExtraCost[item].OverflowCost
+	}
+	return cost
 }

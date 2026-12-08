@@ -176,6 +176,7 @@ type Report struct {
 	Issues             []Issue                          `json:"issues"`
 	AchievedTargets    []quant.Target                   `json:"achievedTargets"`
 	ExtraTargets       []quant.Target                   `json:"extraTargets"`
+	ByproductProducts  []quant.Target                   `json:"byproductProducts,omitempty"`
 	ExpansionNote      string                           `json:"expansionNote"`
 	ResourcesInspected int                              `json:"resourcesInspected"`
 	LimitStage         string                           `json:"limitStage,omitempty"`   // 本轮停止的搜索阶段，供页面提供相应操作。

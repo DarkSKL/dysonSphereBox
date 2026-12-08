@@ -293,7 +293,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	report := Report{
 		Development: plan.Development,
 		SaveName:    selection.SaveName, Technology: tech, TechnologyChanges: changes, LayoutMetrics: *metrics,
-		AchievedTargets: plan.AchievedTargets, ExtraTargets: plan.ExtraTargets, ExpansionNote: plan.ExpansionNote,
+		AchievedTargets: plan.AchievedTargets, ExtraTargets: plan.ExtraTargets, ByproductProducts: plan.ByproductProducts, ExpansionNote: plan.ExpansionNote,
 		SnapshotID: selection.SnapshotID, Tick: selection.Tick, GameVersion: selection.GameVersion,
 		Status: plan.Status, CenterPlanetID: plan.CenterPlanetID, StoragePlanetID: plan.StoragePlanetID,
 		LimitStage: plan.LimitStage, ResourceGaps: plan.ResourceGaps, ExternalPhotonSupply: plan.ExternalPhotonSupply,

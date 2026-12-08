@@ -33,6 +33,13 @@ func (req Request) WithUnlockedRecipes(unlocked func(int) bool) Request {
 	return req
 }
 
+// WithByproductProducts 职责：开启按列表顺序消耗原订单余料的可选工序；使用：提交产业请求时设置候选产品；边界：空列表关闭，不改变原订单净交付。
+func (req Request) WithByproductProducts(productIDs []int, onlySurplusInputs bool) Request {
+	req.byproductProducts = slices.Clone(productIDs)
+	req.onlySurplusInputs = onlySurplusInputs
+	return req
+}
+
 // unlockedChoices 职责：替换尚未解锁的默认制造配方；使用：存档模式构图前；边界：保留玩家显式选择，实际执行时再报告锁定配方，外供及未使用的配方不阻塞规划。
 func (req Request) unlockedChoices(d *Dataset) map[string]int {
 	choices := maps.Clone(req.Scheme.ItemRecipeChoices)
@@ -88,22 +95,25 @@ func Solve(parent context.Context, req Request) (Result, error) {
 	if ctx.Err() != nil {
 		return out, qerror("Q_E_TIMEOUT", "量化超过 5 秒")
 	}
-	amounts, surplus, cost, err := g.calculateMaterials(ctx, needs)
+	materials, err := g.calculateMaterials(ctx, needs, req)
 	if err != nil {
 		return out, err
 	}
-	out.Targets = append([]Target{}, req.Targets...)
+	amounts, surplus := materials.amounts, materials.surplus
+	out.ByproductTargets = materials.byproductTargets
+	out.Targets = append(slices.Clone(req.Targets), out.ByproductTargets...)
 	out.Dataset = d.Info.Key
 	out.DataVersion = d.Info.DataVersion
 	out.GameVersion = d.Info.GameVersion
-	out.LPCost = cost
+	out.LPCost = materials.cost
 	out.Amounts = amounts.values
 	req.Dataset = d.Info.Key
 	req.Settings = g.settings
 	canonical, err := json.Marshal(struct {
-		Request Request
-		Version string
-	}{req, d.Info.DataVersion})
+		Request          Request
+		Version          string
+		ByproductTargets []Target `json:"byproductTargets,omitempty"`
+	}{req, d.Info.DataVersion, out.ByproductTargets})
 	if err != nil {
 		return out, qerror("Q_E_BAD_REQUEST", "配置包含非有限值")
 	}

@@ -151,6 +151,9 @@ func compactWorksiteTerms(req Request, prior, next Result) bool {
 	for _, target := range req.Quant.Targets {
 		wants[target.ItemID] += target.RatePerMinute
 	}
+	for _, product := range next.Plan.ByproductTargets {
+		wants[product.ItemID] += product.RatePerMinute
+	}
 	for item, want := range wants {
 		if got := rates[item]; !finite(got) || math.Abs(want-got) > quant.FlowTolerance(want, got) {
 			return false

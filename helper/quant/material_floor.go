@@ -76,7 +76,7 @@ func RawInputFloor(ctx context.Context, req Request, rawID int) (float64, error)
 	if _, _, err = minimize(ctx, matrix, limits, objective, &basis); err != nil {
 		return 0, err
 	}
-	prices, err := exactMaterialSolution(ctx, exact, names, bounds, basis)
+	prices, err := exactMaterialSolution(ctx, exact, names, func(name string) *big.Rat { return materialNumber(bounds.values[name]) }, basis)
 	if err != nil {
 		return 0, err
 	}

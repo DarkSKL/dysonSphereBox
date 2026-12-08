@@ -245,6 +245,9 @@ func (b *Bundle) instructions() string {
 	for _, target := range b.Report.Targets {
 		fmt.Fprintf(&out, "交付目标　%s　%s 件/分钟\n", item(target.ItemID), constructionRate(target.RatePerMinute))
 	}
+	for _, product := range b.Report.ByproductProducts {
+		fmt.Fprintf(&out, "副产物加工　%s　%s 件/分钟\n", item(product.ItemID), constructionRate(product.RatePerMinute))
+	}
 	deliveryLabel := "实际交付"
 	if slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.OrbitalSupply != nil }) {
 		deliveryLabel = "满足外供等条件后的规划净交付"
