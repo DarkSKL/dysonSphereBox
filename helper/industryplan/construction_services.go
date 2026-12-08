@@ -26,7 +26,7 @@ func excessWarehouseItem(req Request, r Result) int {
 
 // excessWarehouseItemOn 选择有跨星运入的自产余料。若实摆已经缺少该物品的仓位，无需再用规划塔数预估空地。
 func excessWarehouseItemOn(req Request, r Result, onlyPlanet int64, measuredItem int) int {
-	if req.StoragePlanetID != 0 || !enabled(req.EnableStorage, true) || req.Preference != "construction" {
+	if !req.canDistributeStorage() || req.Preference != "construction" {
 		return 0
 	}
 	perTower, err := transport.StationItemCapacity(2104)

@@ -97,7 +97,7 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
   <!-- ~ 摘要不展示候选预算、内部错误码或建筑实体编号 -->
   <section class="industry-result">
     <div class="result-head"><h2 role="status">{{resultStatus}}</h2><div v-if="report.exportable" class="export-actions"><n-button size="small" type="primary" :loading="exporting" @click="$emit('export',report.blueprintCount===1?'file':'library')">{{report.blueprintCount===1?'保存蓝图 TXT':'写入游戏蓝图库'}}</n-button><n-button v-if="report.blueprintCount>1" size="small" :disabled="exporting" @click="$emit('export','file')">导出分享 ZIP</n-button></div></div>
-    <p>{{report.saveName}}<template v-if="report.centerPlanetId"> · 规划中心 <strong>{{siteName(report.centerPlanetId)}}</strong></template></p>
+    <p>{{report.saveName}}<template v-if="report.centerPlanetId"> · 规划中心 <strong>{{siteName(report.centerPlanetId)}}</strong></template><template v-if="report.exportable&&report.storagePlanetId"> · 副产物仓储星 <strong>{{siteName(report.storagePlanetId)}}</strong></template></p>
     <p>{{report.planets?.length??0}} 颗{{report.exportable?'建设':'候选'}}星球 · {{report.blueprintCount}} 张施工图 · {{routes.length}} 组星球间运输<span v-if="routes.length">（{{routeSettings.pairs}} 对星球，按方向分组） · {{report.routes.length}} 项货运 · 预计 {{number(warpers)}} 翘曲器/分</span></p>
     <p v-if="report.exportable&&report.planets.length>1">{{constructionRoles.manufacturing}} 颗星承担制造，{{constructionRoles.mining}} 颗星承担采集<span v-if="constructionRoles.both">，其中 {{constructionRoles.both}} 颗两者兼有</span>。</p>
     <p v-for="change in report.technologyChanges" :key="change">模拟条件 · {{change}}</p>

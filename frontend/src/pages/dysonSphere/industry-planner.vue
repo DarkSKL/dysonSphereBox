@@ -52,6 +52,7 @@ const startPlan=()=>{gapFocus.value=null;view.value='relationships';void w.start
 const selectedPlan=computed(()=>w.report?.planets.find(p=>p.id===w.resourceSite))
 const selectedEnergy=computed(()=>w.energy.overrides.findIndex(p=>p.planetId===w.resourceSite))
 const starOptions=computed(()=>(w.selection?.starSystems??[]).map(s=>({label:s.name,value:s.starId})))
+const warehouseOptions=computed<SelectOption[]>(()=>[{label:'自动集中到一颗星球',value:0},{label:'允许分散暂存',value:'distributed'},...w.sites])
 const receiverOptions=(id:number)=>(w.selection?.sites??[]).filter(p=>!p.gas&&p.starId===id).map(p=>({label:p.name,value:p.id}))
 const addSphere=()=>w.dyson.supplies.push(new industryplan.DysonSupply({starId:starOptions.value[0]?.value??0,planetIds:[],availableMw:1000,efficiency:.8,uptime:1}))
 const preferences=[{label:'建造简单',value:'construction'},{label:'减少运输',value:'logistics'},{label:'减少能耗',value:'energy'},{label:'减少游戏负载',value:'game-load'}]
@@ -203,7 +204,7 @@ const phaseLabel = computed(() => {
           <label>采矿科技倍率<n-input-number size="small" v-model:value="w.form.miningSpeed" :disabled="w.form.technologyMode==='save'" :min=".1" :step=".1"/></label>
           <label v-if="w.form.facility===2316">大矿机工作倍率<n-input-number size="small" v-model:value="w.form.minerSpeed" :min="1" :max="3" :step=".1"/></label>
           <label>地基<n-select size="small" v-model:value="w.form.foundation" :options="foundations"/></label>
-          <template v-if="w.form.storage"><label>余料仓储星<n-select size="small" v-model:value="w.form.warehouse" :options="w.sites" filterable clearable placeholder="自动选择"/></label><label>空仓缓冲 · 分钟<n-input-number size="small" v-model:value="w.form.minutes" :min="1"/></label></template>
+          <template v-if="w.form.storage"><label>副产物仓储星<n-select size="small" v-model:value="w.form.warehouse" :options="warehouseOptions" filterable clearable placeholder="自动集中到一颗星球"/></label><label>空仓缓冲 · 分钟<n-input-number size="small" v-model:value="w.form.minutes" :min="1"/></label></template>
           <template v-if="w.form.spray"><label>喷涂方式<n-select size="small" v-model:value="w.form.sprayMode" :options="[{label:'额外产出',value:2},{label:'生产加速',value:1}]"/></label><label>增产等级<n-select size="small" v-model:value="w.form.sprayPoints" :options="[1,2,4].map(value=>({label:value+' 点',value}))"/></label></template>
           <div class="two-fields"><label>传送带<n-select size="small" v-model:value="w.form.belt" :options="levels.slice(0,3)"/></label><label>分拣器<n-select size="small" v-model:value="w.form.sorter" :options="levels"/></label></div>
         </details>

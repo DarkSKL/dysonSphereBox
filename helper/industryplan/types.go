@@ -58,9 +58,15 @@ type Request struct {
 	EnablePower             bool              `json:"enablePower"`
 	EnableFuel              bool              `json:"enableFuel"`
 	StoragePlanetID         int64             `json:"storagePlanetId"`
+	AllowDistributedStorage bool              `json:"allowDistributedStorage,omitempty"`
 	StorageMinutes          float64           `json:"storageMinutes"`
 	Mining                  MiningSettings    `json:"mining"`
 	Logistics               LogisticsSettings `json:"logistics"`
+}
+
+// canDistributeStorage 仅在玩家允许分仓且未指定仓储星时启用产地暂存。
+func (r Request) canDistributeStorage() bool {
+	return enabled(r.EnableStorage, true) && r.StoragePlanetID == 0 && r.AllowDistributedStorage
 }
 
 // deliveryPlanet 优先使用交付行指定的星球，兼容按物品设置目的地的规划请求。

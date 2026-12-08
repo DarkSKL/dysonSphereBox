@@ -4781,6 +4781,7 @@ export namespace industryplan {
 	    enablePower: boolean;
 	    enableFuel: boolean;
 	    storagePlanetId: number;
+	    allowDistributedStorage?: boolean;
 	    storageMinutes: number;
 	    mining: MiningSettings;
 	    logistics: LogisticsSettings;
@@ -4807,6 +4808,7 @@ export namespace industryplan {
 	        this.enablePower = source["enablePower"];
 	        this.enableFuel = source["enableFuel"];
 	        this.storagePlanetId = source["storagePlanetId"];
+	        this.allowDistributedStorage = source["allowDistributedStorage"];
 	        this.storageMinutes = source["storageMinutes"];
 	        this.mining = this.convertValues(source["mining"], MiningSettings);
 	        this.logistics = this.convertValues(source["logistics"], LogisticsSettings);

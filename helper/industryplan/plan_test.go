@@ -363,10 +363,55 @@ func TestResourceEvidenceStates(t *testing.T) {
 	}
 }
 
-// TestAutomaticSurplusStorageUsesItsProductionPlanet 核对自动仓在各余料来源按同一缓冲时长备仓，节省只为入库的星际运输。
-func TestAutomaticSurplusStorageUsesItsProductionPlanet(t *testing.T) {
+func TestSurplusStorageUsesOnePlanetByDefault(t *testing.T) {
+	for _, preference := range []string{"construction", "energy", "logistics", "game-load"} {
+		t.Run(preference, func(t *testing.T) {
+			req, profile, err := normalize(Request{Preference: preference, StorageMinutes: 60})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := candidate{req: req, profile: profile, storage: 101, ids: []int64{101, 201},
+				world: map[int64]*location{
+					101: {planet: Planet{ID: 101, Buildable: true}, balance: map[int]float64{1114: 25}},
+					201: {planet: Planet{ID: 201, Buildable: true, Position: [3]float64{10000}}, balance: map[int]float64{1114: 50, 1120: 10}},
+				},
+			}
+			c.allocateSurplus(1114)
+			c.allocateSurplus(1120)
+			stored := map[int]int{}
+			for id, site := range c.world {
+				for _, port := range site.plan.Ports {
+					if port.Kind == "storage" {
+						if id != c.storage {
+							t.Fatalf("余料被分到了星球 %d", id)
+						}
+						stored[port.ItemID] += port.StorageItems
+					}
+				}
+			}
+			if c.failure != "" || len(c.result.Routes) != 2 || stored[1114] != 75*60 || stored[1120] != 10*60 {
+				t.Fatalf("集中仓未收齐两种余料：库存 %v，航线 %+v，错误 %s", stored, c.result.Routes, c.failure)
+			}
+			// 存档禁航时，不能把无法送达的新余料改成在产地入库。
+			c.remoteRules = func(int64, int64, int64) (bool, bool) { return false, true }
+			c.world[201].balance[1122] = 15
+			c.allocateSurplus(1122)
+			if c.failure == "" {
+				t.Fatal("禁航后仍返回集中入库成功")
+			}
+			for _, port := range c.world[201].plan.Ports {
+				if port.Kind == "storage" {
+					t.Fatal("禁航后改在产地分仓")
+				}
+			}
+		})
+	}
+}
+
+// TestDistributedSurplusStorageUsesItsProductionPlanet 核对允许分仓时，各产地按同一缓冲时长暂存。
+func TestDistributedSurplusStorageUsesItsProductionPlanet(t *testing.T) {
 	c := candidate{
-		req: Request{Preference: "energy", StorageMinutes: 60}, storage: 101, ids: []int64{101, 201},
+		req: Request{Preference: "energy", StorageMinutes: 60, AllowDistributedStorage: true}, storage: 101, ids: []int64{101, 201},
 		world: map[int64]*location{
 			101: {planet: Planet{ID: 101, Buildable: true}, balance: map[int]float64{1114: 25}},
 			201: {planet: Planet{ID: 201, Buildable: true}, balance: map[int]float64{1114: 50}},

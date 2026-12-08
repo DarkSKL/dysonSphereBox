@@ -37,7 +37,7 @@ export function useIndustryPlanner() {
   const resourceSite = ref<number | null>(null)
   const inspecting = ref(false)
   const form = reactive({
-    center: null as number | null, warehouse: null as number | null, preference: 'construction', profile: 'standard',
+    center: null as number | null, warehouse: null as number | 'distributed' | null, preference: 'construction', profile: 'standard',
     mining: true, maximizeMining: false, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
     power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, collectors: false, buffer: false,
     developFully: false, pauseBetweenWindows: false, useGPU: false, technologyMode: 'save', warpEnabled: true,
@@ -277,7 +277,8 @@ export function useIndustryPlanner() {
     const {mode, supplies, lenses, externalPhotonLimitPerMinute} = dyson
     const payload = new industryworkspace.Request({
       saveId: saveId.value, snapshotId: selection.value?.snapshotId,
-      planning: {centerPlanetId: form.center ?? 0, storagePlanetId: form.warehouse ?? 0, preference: form.preference, profile: form.profile,
+      planning: {centerPlanetId: form.center ?? 0, storagePlanetId: typeof form.warehouse === 'number' ? form.warehouse : 0,
+        allowDistributedStorage: form.warehouse === 'distributed', preference: form.preference, profile: form.profile,
         energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
         enableMining: form.mining, enableOrbitalCollectors: form.collectors, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,

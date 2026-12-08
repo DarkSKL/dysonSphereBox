@@ -1993,7 +1993,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		return c.result
 	}
 	c.result.Score, c.result.ScoreBasis = c.score()
-	if enabled(req.EnableStorage, true) && len(base.Leftovers) > 0 {
+	if enabled(req.EnableStorage, true) {
 		var sitesWithStorage int
 		for _, site := range c.result.Planets {
 			if slices.ContainsFunc(site.Ports, func(port Port) bool { return port.Kind == "storage" }) {

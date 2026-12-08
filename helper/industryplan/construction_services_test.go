@@ -22,6 +22,10 @@ func TestRepairWarehousePowerSiteRetainsContract(t *testing.T) {
 	original := assignment{sourceLimits: map[resourceSite]float64{{warehouse, 1006}: 9720}}
 	available := 0.0
 	cause := &PowerLoadError{RequiredMW: 3413, AvailableMW: &available, Err: &PowerSiteError{FacilityID: 2210, Err: errors.New("无燃料机组空地")}}
+	if _, changed := repairWarehousePowerSite(req, original, book, warehouse, cause); changed {
+		t.Fatal("默认集中仓不能在施工修复时变为分仓")
+	}
+	req.AllowDistributedStorage = true
 	next, changed := repairWarehousePowerSite(req, original, book, warehouse, cause)
 	if !changed || next.localSurplusItem != item || next.moves["original"] != warehouse || next.moves["producer"] != producer ||
 		next.sourceLimits[resourceSite{warehouse, 1006}] != 9720 || original.localSurplusItem != 0 || len(original.moves) != 0 {
@@ -58,7 +62,7 @@ func TestRepairStorageAlongsideFactoryAndPower(t *testing.T) {
 	for _, id := range buildable {
 		planets[id] = Planet{ID: id, StarID: 1, Buildable: true, DrySurface: true}
 	}
-	req := Request{Preference: "construction"}
+	req := Request{Preference: "construction", AllowDistributedStorage: true}
 	missing := &StorageSiteError{ItemID: 1122, Err: errors.New("收货塔还需 6 座")}
 	jobs := []siteLayoutCheck{{input: storage, err: missing}, {input: producer, err: &FactoryPlacementError{FirstUnplaced: 1, Err: errors.New("空间不足")}},
 		{input: powered, err: &PowerLoadError{RequiredMW: 2540.712, MeasuredLayout: true, Err: errors.New("供电不足")}}}

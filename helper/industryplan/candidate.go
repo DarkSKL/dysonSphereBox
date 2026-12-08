@@ -430,6 +430,7 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 
 // allocateSurplus 职责：在必需供给路线完成后分配剩余副产物；使用：全局仓储；边界：仓储不能提前耗尽生产和交付所需船队。
 func (c *candidate) allocateSurplus(item int) {
+	distribute := c.req.canDistributeStorage()
 	for _, id := range c.ids {
 		from := c.world[id]
 		rate := from.balance[item]
@@ -442,8 +443,7 @@ func (c *candidate) allocateSurplus(item int) {
 			continue
 		}
 		to := c.world[c.storage]
-		if c.req.StoragePlanetID == 0 && from.planet.Buildable && (c.req.Preference == "energy" || c.req.Preference == "logistics" || item == c.localSurplusItem && makesStorageItem(from.plan, item)) {
-			// 必需产耗和交付航线已经结清。自动仓储在余料所在星建足缓冲，省去只为入库的飞船行程。
+		if distribute && from.planet.Buildable && (c.req.Preference == "energy" || c.req.Preference == "logistics" || item == c.localSurplusItem && makesStorageItem(from.plan, item)) {
 			to = from
 		}
 		c.bannedRoute = ""
@@ -452,8 +452,8 @@ func (c *candidate) allocateSurplus(item int) {
 			c.store(to, item, sent)
 		}
 		if left := rate - sent; left > quant.FlowTolerance(rate, rate) {
-			if c.req.StoragePlanetID != 0 || !from.planet.Buildable {
-				c.failure = fmt.Sprintf("物品 %d 无法按 %.6g/min 运到仓储星球 %d", item, rate, to.planet.ID)
+			if !distribute || !from.planet.Buildable {
+				c.failure = fmt.Sprintf("星球 %d 的副产物 %d 还有 %.6g/min 无法运到仓储星球 %d", id, item, left, to.planet.ID)
 				if c.bannedRoute != "" {
 					c.result.Warnings = append(c.result.Warnings, c.bannedRoute)
 				}
