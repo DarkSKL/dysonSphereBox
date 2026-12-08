@@ -226,38 +226,38 @@ func copyDeps(src map[slotID]uint64) map[slotID]uint64 {
 	return maps.Clone(src)
 }
 
-// clone 职责：创建隔离候选工作区；使用：引擎；边界：完整复制所有产物，不能仅复制部分建筑。
-func (i *BlueprintInstance) clone() (*BlueprintInstance, int64, error) {
+// clone 职责：创建隔离候选工作区；使用：已为容器预留预算的候选调度；边界：共享只读槽表，写入时发布新表。
+func (i *BlueprintInstance) clone() *BlueprintInstance {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	s, e := i.snapshotLocked(i.validationValid(""))
-	if e != nil {
-		return nil, 0, e
-	}
-	n, e := stateSize(s.slots)
-	if e != nil {
-		return nil, 0, e
-	}
-	return &BlueprintInstance{origin: i.origin, scopeEpoch: atomic.LoadUint64(&i.scopeEpoch), identity: i.identity, defs: i.defs, slots: s.slots, revision: i.revision, serial: i.serial, validated: i.validated, hasValidation: i.hasValidation, regions: s.regions, regionalValidation: maps.Clone(i.regionalValidation), validationDeps: i.validationDeps, regionalValidationDeps: maps.Clone(i.regionalValidationDeps)}, n, nil
+	return &BlueprintInstance{origin: i.origin, scopeEpoch: atomic.LoadUint64(&i.scopeEpoch), identity: i.identity, defs: i.defs, slots: i.slots, revision: i.revision, serial: i.serial, validated: i.validated, hasValidation: i.hasValidation, regions: i.regions, regionalValidation: maps.Clone(i.regionalValidation), validationDeps: i.validationDeps, regionalValidationDeps: maps.Clone(i.regionalValidationDeps)}
 }
 
-// stateSize 职责：计算保守候选保留体积；使用：预算；边界：大小器故障不允许继续搜索。
-func stateSize(slots map[slotID]slot) (int64, error) {
-	return stateStorageSize(slots, false)
+// stateContainerSize 职责：估计实例及槽表管理开销；使用：为工作区分叉和提交预留预算；边界：不包含槽位的领域数据。
+func stateContainerSize(slots map[slotID]slot) int64 {
+	return 128 + int64(len(slots))*128
+}
+
+// stateSize 职责：计算本工作区拥有的保留体积；使用：初始状态、提交与获选交接；边界：同版本继承槽由仍存活的父链计量。
+func stateSize(slots, inherited map[slotID]slot) (int64, error) {
+	return stateStorageSize(slots, inherited, false)
 }
 
 // stateCloneSize 职责：为与工作区同时存活的比较快照保留读取预算；使用：即使共享已发布槽位，评分器仍可通过 SnapshotRead 克隆可变领域值。
-// 边界：只有明确声明为不可变的值可省去这笔预留，独立工作区始终按完整保留量计。
+// 边界：只有明确声明为不可变的值可省去读取预留，冻结快照本身仍共享槽表。
 func stateCloneSize(slots map[slotID]slot) (int64, error) {
-	return stateStorageSize(slots, true)
+	return stateStorageSize(slots, nil, true)
 }
 
 // stateStorageSize 职责：统一计算完整保留量或依附所有者的克隆增量；使用：预算入口；边界：溢出及领域计量错误均拒绝。
-func stateStorageSize(slots map[slotID]slot, cloneOnly bool) (int64, error) {
+func stateStorageSize(slots, inherited map[slotID]slot, cloneOnly bool) (int64, error) {
 	// 固定容器和每槽管理开销纳入估算，领域大小器只负责自身保留对象。
-	total := int64(128) + int64(len(slots))*128
+	total := stateContainerSize(slots)
 	for id, s := range slots {
 		if s.consumed || cloneOnly && id.def.sharedClone {
+			continue
+		}
+		if previous, ok := inherited[id]; ok && previous.version == s.version {
 			continue
 		}
 		n := s.bytes

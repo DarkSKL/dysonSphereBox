@@ -36,11 +36,11 @@ var localSettle = errors.New("candidate settle period elapsed")
 
 // release 职责：归还候选状态预算；使用：淘汰或采用后；边界：每个工作区仅释放一次。
 func (e *executor) release(w *workspace) {
-	if w != nil && w.counted {
+	if w != nil {
 		_ = e.budget.resize(-w.retained)
-		w.counted = false
 		w.retained = 0
 		w.instance = nil
+		w.inherited = nil
 	}
 }
 
@@ -63,27 +63,16 @@ func (e *executor) releaseResult(r *candidateResult) {
 	r.score = nil
 }
 
-// candidateWork 职责：预留预算再克隆候选；使用：调度波次；边界：任一领域克隆失败致命且释放预留。
+// candidateWork 职责：预留容器预算后分叉；使用：调度波次；边界：父工作区在全部子候选结算前保留其槽位预算。
 func (e *executor) candidateWork(parent *workspace, index int) (*workspace, error) {
 	parent.instance.mu.Lock()
-	expected, err := stateSize(parent.instance.slots)
+	size := stateContainerSize(parent.instance.slots)
 	parent.instance.mu.Unlock()
-	if err != nil {
+	if err := e.budget.resize(size); err != nil {
 		return nil, err
 	}
-	if err = e.budget.resize(expected); err != nil {
-		return nil, err
-	}
-	instance, size, err := parent.instance.clone()
-	if err != nil {
-		_ = e.budget.resize(-expected)
-		return nil, err
-	}
-	if err = e.budget.resize(size - expected); err != nil {
-		_ = e.budget.resize(-expected)
-		return nil, err
-	}
-	return &workspace{instance: instance, region: parent.region, candidate: index, retained: size, counted: true}, nil
+	instance := parent.instance.clone()
+	return &workspace{instance: instance, region: parent.region, candidate: index, retained: size, inherited: instance.slots}, nil
 }
 
 // better 职责：比较有限有序指标；使用：按输入顺序归约；边界：完全相同保留较早输入。

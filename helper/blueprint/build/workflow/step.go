@@ -295,7 +295,7 @@ func (s *StepContext) expire() {
 }
 
 // commit 职责：校验基线并原子发布全部产物；使用：工具成功后；边界：取消、权限错误、克隆故障及预算失败均零发布。
-func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) error {
+func (s *StepContext) commit(ctx context.Context, inherited map[slotID]slot, checkSize func(int64) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer func() { s.active = false }()
@@ -411,7 +411,7 @@ func (s *StepContext) commit(ctx context.Context, checkSize func(int64) error) e
 	}
 	// 逻辑流：候选新状态先完整计算与计量，再核对取消，最后一次替换正式槽位。
 	if checkSize != nil {
-		n, e := stateSize(next)
+		n, e := stateSize(next, inherited)
 		if e != nil {
 			return e
 		}
