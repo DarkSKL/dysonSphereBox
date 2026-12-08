@@ -7,6 +7,7 @@ import (
 	"context"
 	"iter"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint/build/geometry"
 )
@@ -48,9 +49,11 @@ type minerSeedSites struct {
 
 // minerSearch 绑定同一矿区占地时间线。使用：同物品、机型和朝向的连续放置；边界：换星或回滚占地时另建。
 type minerSearch struct {
-	sites       map[minerSite]*minerCandidate
-	seedIndices []int
-	seeds       [2][]minerSeedSites
+	reverseSeeds bool
+	pass         uint64 // 每次 findMiner 固定本轮矿权、接驳和占地，下一矿机或共采后备另起一轮。
+	sites        map[minerSite]*minerCandidate
+	seedIndices  []int
+	seeds        [2][]minerSeedSites
 }
 
 // candidates 先交付已知位姿，再按原顺序续扫新位姿。占用上限变松时，原来被跳过的 seed 仍回到原位置。
@@ -71,6 +74,9 @@ func (search *minerSearch) candidates(ctx context.Context, item int, points []ve
 				if points[i].item == int64(item) && points[i].kind != 7 {
 					search.seedIndices = append(search.seedIndices, i)
 				}
+			}
+			if search.reverseSeeds {
+				slices.Reverse(search.seedIndices)
 			}
 		}
 		if search.seeds[mode] == nil {

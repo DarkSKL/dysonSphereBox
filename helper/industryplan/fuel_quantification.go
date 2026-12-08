@@ -12,6 +12,8 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+type unitFuelQuantifierKey struct{}
+
 // fuelQuantCacheSize 职责：限制保留的生产图数量；使用：超过时淘汰最早写入项；边界：只影响重算次数。
 const fuelQuantCacheSize = 16
 
@@ -21,6 +23,29 @@ type fuelQuantifier struct {
 	ratedBlocks bool
 	entries     map[string]fuelQuantResult
 	order       []string
+	unitQuotes  map[int]fuelEstimate
+	geometry    []*candidateGeometry
+}
+
+// unitQuote 复用本轮固定配方中 1 件/分燃料的静态量化，不缓存取消或失败。
+func (f *fuelQuantifier) unitQuote(ctx context.Context, item int) fuelEstimate {
+	if err := ctx.Err(); err != nil {
+		return fuelEstimate{err: err}
+	}
+	if quote, found := f.unitQuotes[item]; found {
+		return quote
+	}
+	quote := estimateUnitFuel(ctx, f.request, item)
+	if err := ctx.Err(); err != nil {
+		return fuelEstimate{err: err}
+	}
+	if quote.err == nil {
+		if f.unitQuotes == nil {
+			f.unitQuotes = make(map[int]fuelEstimate)
+		}
+		f.unitQuotes[item] = quote
+	}
+	return quote
 }
 
 // fuelQuantResult 职责：保留矿源核查和施工分工各自使用的量化视图；使用：按顺序传入原调用点；边界：两份结果均只读。

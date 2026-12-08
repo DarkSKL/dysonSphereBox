@@ -7,11 +7,41 @@ import (
 	"context"
 	"iter"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
 	"DysonSphereBox/helper/blueprint/build/geometry"
 )
+
+// TestReverseMinerSeedsPreservesNativeCandidateSet 改变煤矿位姿的先后，不增加位姿、变更朝向或改用已占矿点。
+func TestReverseMinerSeedsPreservesNativeCandidateSet(t *testing.T) {
+	points := []veinPoint{{item: 1006, p: Position{Longitude: .4}}, {item: 1006, p: Position{Longitude: 1.6}},
+		{item: 1006, p: Position{Longitude: 2.4}, occupied: true}, {item: 1001, p: Position{Longitude: 3.5}}}
+	type location struct {
+		pos Position
+		yaw float64
+	}
+	measure := func(Position, float64) *minerCandidate { return &minerCandidate{} }
+	run := func(reverse bool) (map[location]bool, location) {
+		s := minerSearch{reverseSeeds: reverse}
+		var first location
+		found := map[location]bool{}
+		for pose := range s.candidates(t.Context(), 1006, points, 1, true, false, measure) {
+			at := location{pose.position, pose.yaw}
+			if len(found) == 0 {
+				first = at
+			}
+			found[at] = true
+		}
+		return found, first
+	}
+	a, x := run(false)
+	b, y := run(true)
+	if len(a) == 0 || !reflect.DeepEqual(a, b) || x == y {
+		t.Fatalf("候选顺序或集合异常：%d/%d，%+v / %+v", len(a), len(b), x, y)
+	}
+}
 
 // minerReference 枚举优化前的几何与缓存读取顺序。使用：同输入作逐项对照；边界：保留原来的浮点运算和查表。
 func minerReference(ctx context.Context, points []veinPoint, owners uint8, fine, reverse bool, sites map[minerSite]*minerCandidate, measure func(Position, float64) *minerCandidate) iter.Seq[minerPose] {

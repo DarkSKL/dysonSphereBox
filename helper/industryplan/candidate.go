@@ -16,24 +16,37 @@ type location struct {
 	balance map[int]float64
 	plan    PlanetPlan
 	fleet   float64
+	// centerPenalty 与分工候选位置绑定，所有制造块共用。
+	centerPenalty float64
+	centerKnown   bool
+	miningCaps    map[int]miningContributionCap // 每候选固定的地质和科技，不含动态来源约束或余额。
+}
+
+type miningContributionCap struct {
+	value float64
+	found bool
 }
 
 // candidate 职责：保存单个分工及船运草案；使用：有界搜索；边界：不修改共享量化结果。
 type candidate struct {
 	estimateExportRelay bool
+	miningBeltLevel     int // 即使关闭额外负荷预估，矿区机位仍不能超出实装传送带总速率。
 	ctx                 context.Context
 	remoteRules         func(int64, int64, int64) (bool, bool)
 	bannedRoute         string
 	excludedSources     map[resourceSite]bool
 	sourceLimits        map[resourceSite]float64
+	prioritySolid       int
 	powerMultipliers    map[int64]float64
 	powerMargins        map[resourceSite]retainedPowerMargin
+	checkedGenerators   map[int64]PowerSource
 	req                 Request
 	center              int64
 	storage             int64
 	world               map[int64]*location
 	ids                 []int64
 	nearest             map[int64][]int64
+	geometry            *candidateGeometry
 	profile             transport.VesselProfile
 	result              Result
 	failure             string
@@ -46,6 +59,7 @@ type candidate struct {
 	surveyedMining   map[int]map[int64]float64
 	// preferredMiningRoutes 保存上档已验收的直采航线作为新订单优先顺序。
 	preferredMiningRoutes map[int][]Route
+	measuredCoalLocal     map[int64]float64
 }
 
 // add 职责：归并同角色同对端的净流；使用：采集、运货和交付；边界：流量只累加一次。
@@ -76,15 +90,28 @@ func (planet Planet) dispatchRadius() float64 {
 
 // orderFor 职责：按距离及 ID 构造稳定供给顺序；使用：星球需求撮合；边界：原始候选顺序不改动。
 func (c *candidate) orderFor(id int64) []int64 {
+	if c.geometry != nil {
+		if order := c.geometry.orderFor(id); order != nil {
+			return order
+		}
+	}
 	if order := c.nearest[id]; order != nil {
 		return order
 	}
-	order := slices.Clone(c.ids)
-	sort.SliceStable(order, func(i, j int) bool {
-		first, second := c.world[order[i]].planet, c.world[order[j]].planet
-		to := c.world[id].planet
-		return distance(first, to) < distance(second, to)
-	})
+	type neighbor struct {
+		id   int64
+		dist float64
+	}
+	to := c.world[id].planet
+	ranked := make([]neighbor, len(c.ids))
+	for i, from := range c.ids {
+		ranked[i] = neighbor{from, distance(c.world[from].planet, to)}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].dist < ranked[j].dist })
+	order := make([]int64, len(ranked))
+	for i, body := range ranked {
+		order[i] = body.id
+	}
 	if c.nearest == nil {
 		c.nearest = map[int64][]int64{}
 	}
@@ -157,7 +184,8 @@ func (c *candidate) useResource(to *location, item int, desired float64, used ma
 			if !from.planet.ResourcesKnown && resource.Kind != "orbital" && enabled(c.req.EnableMining, true) {
 				c.missing = true
 			}
-			capacity, unit, facility := siteResourceCapacity(c.req, id, resource, used[id]+desired-supplied)
+			capacity, unit, facility := c.miningCapacity(id, resource, used[id]+desired-supplied)
+			unit = miningUnitWithOutlets(c.req, max(c.miningBeltLevel, c.req.ConstructionBeltLevel), facility, unit)
 			if !finite(capacity) || !finite(unit) || unit <= 0 || capacity <= 0 {
 				if facility != 0 && resource.Count > 0 && (resource.RemainingItems == nil || *resource.RemainingItems > 0) {
 					c.missing = true
@@ -216,32 +244,56 @@ func (c *candidate) miningContribution(site *location, item int, used, demand fl
 	if demand <= 0 || c.excludedSources[key] {
 		return 0
 	}
-	for _, resource := range site.planet.Resources {
-		if resource.ItemID == item {
-			capacity, _, _ := siteResourceCapacity(c.req, site.planet.ID, resource, used+demand)
-			if limit, ok := c.sourceLimits[key]; ok {
-				capacity = min(capacity, limit)
+	entry, cached := site.miningCaps[item]
+	if !cached {
+		cache := true
+		for _, resource := range site.planet.Resources {
+			if resource.ItemID != item {
+				continue
 			}
-			return max(0, min(demand, capacity-used))
+			entry.value, _, _ = c.miningCapacity(site.planet.ID, resource, used+demand)
+			entry.found = true
+			// 液面只有本次需求数，没有静态泵数上界。每次沿用原算式，包括浮点边界。
+			cache = resource.Kind != "liquid"
+			break
+		}
+		if cache {
+			if site.miningCaps == nil {
+				site.miningCaps = make(map[int]miningContributionCap)
+			}
+			site.miningCaps[item] = entry
 		}
 	}
-	return 0
+	if !entry.found {
+		return 0
+	}
+	if limit, ok := c.sourceLimits[key]; ok {
+		entry.value = min(entry.value, limit)
+	}
+	return max(0, min(demand, entry.value-used))
 }
 
 // miningOrder 优先本地矿、再复用已开工矿区。需要新增矿区时，按可承担的缺口选矿，等量优先同系近星。
 func (c *candidate) miningOrder(to *location, item int, desired float64, used map[int64]float64) []int64 {
-	order := slices.Clone(c.orderFor(to.planet.ID))
+	nearest := c.orderFor(to.planet.ID)
 	type rank struct {
-		class        int
+		id           int64
 		contribution float64
+		class        int
 		near         bool
 	}
-	ranks := make(map[int64]rank, len(order))
-	for _, id := range order {
+	ranks := make([]rank, len(nearest))
+	demand := desired
+	if item == c.prioritySolid {
+		demand = math.MaxFloat64
+	}
+	for i, id := range nearest {
 		s := c.world[id]
-		r := rank{class: 3, contribution: c.miningContribution(s, item, used[id], desired), near: s.planet.StarID == to.planet.StarID}
+		r := rank{id: id, class: 3, contribution: c.miningContribution(s, item, used[id], demand), near: s.planet.StarID == to.planet.StarID}
 		if significant(r.contribution) {
 			switch {
+			case item == c.prioritySolid:
+				r.class = 2
 			case id == to.planet.ID:
 				r.class = 0
 			case len(s.plan.Mines) > 0 || len(s.plan.Plan.Productions) > 0 || len(s.plan.Ports) > 0:
@@ -250,10 +302,10 @@ func (c *candidate) miningOrder(to *location, item int, desired float64, used ma
 				r.class = 2
 			}
 		}
-		ranks[id] = r
+		ranks[i] = r
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := ranks[order[i]], ranks[order[j]]
+	sort.SliceStable(ranks, func(i, j int) bool {
+		a, b := ranks[i], ranks[j]
 		if a.class != b.class {
 			return a.class < b.class
 		}
@@ -265,6 +317,10 @@ func (c *candidate) miningOrder(to *location, item int, desired float64, used ma
 		}
 		return a.near && !b.near
 	})
+	order := make([]int64, len(ranks))
+	for i, row := range ranks {
+		order[i] = row.id
+	}
 	return order
 }
 
@@ -290,13 +346,20 @@ func (c *candidate) allocate(item int, raw, explicit, fuel bool) {
 	}
 	// 无制造余产可调拨时，先把各星本地矿供给本地用矿工序，再用剩余矿量跨星供货。
 	if raw && !explicit && !slices.ContainsFunc(c.ids, func(id int64) bool { return significant(c.world[id].balance[item]) }) {
-		for _, id := range c.ids {
-			site := c.world[id]
-			if need := -site.balance[item]; significant(need) {
-				site.balance[item] += c.useResource(site, item, need, used, []int64{id}, c.surveyedMining[item])
+		if item == coalItemID && c.measuredCoalLocal != nil {
+			c.reserveSurveyedMiningRoutes(item, used)
+			c.shareCoalIncrement(used)
+		} else {
+			if item != c.prioritySolid {
+				for _, id := range c.ids {
+					site := c.world[id]
+					if need := -site.balance[item]; significant(need) {
+						site.balance[item] += c.useResource(site, item, need, used, []int64{id}, c.surveyedMining[item])
+					}
+				}
 			}
+			c.reserveSurveyedMiningRoutes(item, used)
 		}
-		c.reserveSurveyedMiningRoutes(item, used)
 	}
 	for _, id := range c.ids {
 		to := c.world[id]

@@ -40,9 +40,14 @@ const offAnchorProofLimit = 4096
 
 // verify 始终复查当前占地；相同模板及锚点曾通过 Build 时，区域、连接、原版静态几何与编码已经证明。
 func (scope offAnchorScope) verify(ctx context.Context, request Request, doc blueprint.Document, at Position) error {
+	return scope.verifyAfterPlacement(ctx, request, doc, at, false)
+}
+
+// verifyAfterPlacement 只在调用栈已完成同一前缀及严格地形检查时复用动态结果。
+func (scope offAnchorScope) verifyAfterPlacement(ctx context.Context, request Request, doc blueprint.Document, at Position, placementVerified bool) error {
 	if scope.proofs == nil || scope.snapshot == "" || request.Gas || request.Foundation != "" ||
 		len(doc.Buildings) != len(request.Objects) || len(doc.Buildings) == 0 || len(doc.Areas) == 0 {
-		_, err := Build(ctx, request)
+		_, err := buildPlanet(ctx, request, placementVerified)
 		return err
 	}
 	cache := scope.proofs
@@ -58,6 +63,10 @@ func (scope offAnchorScope) verify(ctx context.Context, request Request, doc blu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if placementVerified {
+			cache.hits.Add(1)
+			return nil
+		}
 		records := make([]blueprint.Building, len(request.Objects))
 		for i, obj := range request.Objects {
 			// validatePlacement 只读取这些记录的原型、模型和重排后的编号，真实位置与参数仍来自当前 Objects。
@@ -66,7 +75,7 @@ func (scope offAnchorScope) verify(ctx context.Context, request Request, doc blu
 		cache.hits.Add(1)
 		return validatePlacement(ctx, request, records)
 	}
-	if _, err := Build(ctx, request); err != nil {
+	if _, err := buildPlanet(ctx, request, placementVerified); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

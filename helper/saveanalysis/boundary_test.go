@@ -46,6 +46,43 @@ func TestReaderBoundaries(t *testing.T) {
 	}
 }
 
+// TestDecodeMatchesVerifiedSaveBuild 职责：核对档头格式与构建号；使用：兼容性回归；边界：合成档头通过后仍拒绝未知子段，不代替整档验证。
+func TestDecodeMatchesVerifiedSaveBuild(t *testing.T) {
+	cases := []struct {
+		name          string
+		format, build uint32
+		want          string
+	}{
+		{"v7_29151", 7, 29151, "AccountData.version"},
+		{"v8_29642", 8, 29642, "AccountData.version"},
+		{"v8_29659", 8, 29659, "AccountData.version"},
+		{"v7与v8构建混用", 7, 29659, "不支持的游戏版本 0.10.35.29659"},
+		{"v8与v7构建混用", 8, 29151, "不支持的游戏版本 0.10.35.29151"},
+		{"未知构建", 8, 29660, "不支持的游戏版本 0.10.35.29660"},
+		{"未知档头格式", 9, 29659, "GameSave.version"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			versionOffset := 20
+			if tc.format == 8 {
+				versionOffset++
+			}
+			header := make([]byte, versionOffset+40)
+			copy(header, "VFSAVE")
+			binary.LittleEndian.PutUint64(header[6:], uint64(len(header)))
+			binary.LittleEndian.PutUint32(header[14:], tc.format)
+			binary.LittleEndian.PutUint32(header[versionOffset+4:], 10)
+			binary.LittleEndian.PutUint32(header[versionOffset+8:], 35)
+			binary.LittleEndian.PutUint32(header[versionOffset+12:], tc.build)
+			// 档头后依次是 tick、保留字段和空截图，最后放入未知的账号区段版本。
+			binary.LittleEndian.PutUint32(header[versionOffset+36:], 1)
+			if _, err := Decode(header); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("格式 %d 构建 %d 应报告 %s，得到 %v", tc.format, tc.build, tc.want, err)
+			}
+		})
+	}
+}
+
 // TestIndexAndWindows 职责：验证厂区关联、空槽过滤、容量解码、缺失记录和缓存隔离；使用：查询回归；边界：统计和物流来自同一合成快照。
 func TestIndexAndWindows(t *testing.T) {
 	totals := make([]int64, 14)

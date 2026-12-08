@@ -31,7 +31,7 @@ func TestSphereDryHostsReserveReceivers(t *testing.T) {
 	if !sphereDryEnabled(req, seed.result) {
 		t.Fatal("自供大单未获选")
 	}
-	policy, added, ok := dryFactorySeed(t.Context(), seed, seed.result, planets, []int64{101, 102, 103, 104}, world, req, true)
+	policy, added, ok := dryFactorySeed(t.Context(), seed, seed.result, planets, []int64{101, 102, 103, 104}, world, req, avoidReceiverSites)
 	if !ok || added != 1 || !slices.Equal(policy.dryFactoryHosts, []int64{103, 104}) {
 		t.Fatalf("实际承接点未知或占用接收星：%v, %d, %v", ok, added, policy.dryFactoryHosts)
 	}

@@ -157,7 +157,7 @@ func localCargoBudget(req *Request, group *localCargoSlots, cargo, speed float64
 			d.nearest = min(d.nearest, arc)
 		}
 	}
-	endBudget := func(points []localDroneEndpoint) float64 {
+	endBudget := func(points, peers []localDroneEndpoint) float64 {
 		sort.SliceStable(points, func(i, j int) bool { return points[i].arc > points[j].arc })
 		var energy float64
 		left := rate
@@ -169,12 +169,12 @@ func localCargoBudget(req *Request, group *localCargoSlots, cargo, speed float64
 			energy += min(left, p.rate) / cargo * (.8 + .04*p.arc) / 60
 			left -= min(left, p.rate)
 			// CalcLocalSingleTripTime 每程包含巡航与两次起降。兼有供需的塔，其机器也可能去上游取货。
-			fleet[p.tower] += min(rate, p.rate) / cargo * droneTripMinutes(p.arc, speed)
+			fleet[p.tower] += localDispatchLoad(req, p, peers, rate, cargo, speed)
 			req.Objects[p.tower].Building.Parameters[330] = 0
 		}
 		return energy
 	}
-	sourceMW, sinkMW := endBudget(group.sources), endBudget(group.sinks)
+	sourceMW, sinkMW := endBudget(group.sources, group.sinks), endBudget(group.sinks, group.sources)
 	return rate, min(sourceMW, sinkMW)
 }
 
@@ -207,7 +207,7 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 		rate, mw := localCargoBudget(req, group, float64(cargo), speed, sending, fleet)
 		if rate > 0 {
 			if need, available := hardLocalFleetFloor(group, float64(cargo), speed); need > float64(available)+1e-7 {
-				return &Error{PlanetID: req.PlanetID, Item: item, Code: "PLANET_LOCAL_FLEET", Message: fmt.Sprintf("%s的实际带口每分钟必须接货。即使全部满载并走最近塔对，至少需要 %.1f 架无人机，所有可派机的现有供需塔合计只有 %d 个机位，需分散工序或增设接驳塔。", name, need, available)}
+				return localFleetFailure(req.PlanetID, item, int(math.Ceil(need)), available, fmt.Sprintf("%s的实际带口每分钟必须接货。即使全部满载并走最近塔对，至少需要 %.1f 架无人机，所有可派机的现有供需塔合计只有 %d 个机位，需分散工序或增设接驳塔。", name, need, available))
 			}
 			power += mw
 			details = append(details, fmt.Sprintf("%s %.1f 件/分", name, rate))
@@ -252,6 +252,42 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 				}
 			}
 		}
+		if maxDrones > 100 {
+			tower := -1
+			for _, i := range slices.Sorted(maps.Keys(sending)) {
+				if tower < 0 || fleet[i] > fleet[tower] {
+					tower = i
+				}
+			}
+			item, largest := 0, 0.0
+			var contributors []string
+			for _, id := range slices.Sorted(maps.Keys(slots)) {
+				g := slots[id]
+				if !g.active {
+					continue
+				}
+				load := 0.0
+				for i, side := range [][]localDroneEndpoint{g.sources, g.sinks} {
+					peers := g.sinks
+					if i == 1 {
+						peers = g.sources
+					}
+					for _, p := range side {
+						if p.tower == tower {
+							hours := localDispatchLoad(req, p, peers, g.rate, float64(cargo), speed)
+							load += hours
+							if hours > 0 {
+								contributors = append(contributors, fmt.Sprintf("%d %s %.1f 件/分 × %.2f 架时/时", id, []string{"本供", "本需"}[i], min(g.rate, p.rate), hours))
+							}
+						}
+					}
+				}
+				if load > largest {
+					item, largest = id, load
+				}
+			}
+			return localFleetFailure(req.PlanetID, item, maxDrones, 100, fmt.Sprintf("本地配送未找到可核验的派机方案：塔号 %d 按实际距离需预留 %d 架，原版只有 100 个机位（%s）。需缩短塔对距离、分塔或分散工序后再生成。", req.Objects[tower].Building.Index, maxDrones, strings.Join(contributors, "、")))
+		}
 		for tower := range sending {
 			req.Objects[tower].Building.Parameters[326] = 100
 		}
@@ -261,12 +297,9 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 			if mixedFleet {
 				count = int(math.Ceil(fleet[tower])) + 1
 			}
-			drones[tower] = min(count, 100)
+			drones[tower] = count
 		}
 		req.droneChargingMW = droneStationCharging(slots, drones, float64(cargo), speed, power)
-		if maxDrones > 100 {
-			direction = "按不限距离配对，单塔运力预算最高 %d 架，超过 100 个机位。当前目标有运力条件：须缩短相应塔的无人机距离、分流到其他塔，并实测吞吐后再按此产量开工。"
-		}
 		actual.Warnings = append(actual.Warnings, fmt.Sprintf("本地无人机持续用电已预留 %.3f MW（%s）。每架满载 %d 件。%s配对塔均关闭无人机自动补充。须与原有同货种物流隔离，开工先备货和充电。", power, strings.Join(details, "、"), cargo, fmt.Sprintf(direction, maxDrones)))
 		if mixedFleet {
 			var locations []string
@@ -281,6 +314,11 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 		actual.Warnings = append(actual.Warnings, fmt.Sprintf("以下货物还有本地供需塔，尚无法从现有蓝图带路定出配送电耗：%s。开工时须核对实际配对、配机和持续供电。", strings.Join(unknown, "、")))
 	}
 	return nil
+}
+
+// localFleetFailure 将派机证据反馈给分工器，保留原来的星球和物品诊断。
+func localFleetFailure(planetID int64, item, required, capacity int, message string) error {
+	return &industryplan.LocalFleetError{ItemID: item, Required: required, Capacity: capacity, Err: &Error{PlanetID: planetID, Item: item, Code: "PLANET_LOCAL_FLEET", Message: message}}
 }
 
 // ilsDroneArc 与原版用两停机坪平均半径乘圆心角一致。型号 50 地表原点半径 200.2 m，停机坪沿径向高 26 m。

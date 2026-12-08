@@ -43,5 +43,7 @@ func (r *reader) readPlanningTechnology() {
 	r.skip(16) // 配送器速度、运量和配送角度。
 	t.MiningCostRate, t.MiningSpeed = float64(scalar()), float64(scalar())
 	r.technology = t
+	r.skip(170 - (r.offset - start))
+	r.darkFog.dropScale = scalar()
 	r.skip(234 - (r.offset - start))
 }

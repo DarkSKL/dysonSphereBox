@@ -18,8 +18,11 @@ type OwnedBox struct {
 	Geometry Box
 }
 
-// cell 职责：索引世界八米立方格；使用：宽相位；边界：世界 XYZ 天然涵盖经度缝，不再以局部 X 取模。
-type cell [3]int
+// cellKey 将三个世界格坐标无损打包。已核验的范围为每轴 ±125000，各占 18 位。
+func cellKey(x, y, z int) uint64 {
+	const bias = 1 << 17
+	return uint64(x+bias)<<36 | uint64(y+bias)<<18 | uint64(z+bias)
+}
 
 // ConflictStatistics 职责：记录一次索引检查的真实工作；使用：FirstConflictWithStatistics 性能诊断；边界：候选按局部去重后的不同建筑形状对计数，不跨调用去重。
 type ConflictStatistics struct {
@@ -42,8 +45,11 @@ func FirstConflictWithStatistics(ctx context.Context, boxes []OwnedBox) (left, r
 
 // firstConflict 职责：执行共享的空间哈希和 OBB 窄相位；使用：两种公开入口；边界：可选计数器不参与碰撞判断。
 func firstConflict(ctx context.Context, boxes []OwnedBox, statistics *ConflictStatistics) (int, int, error) {
-	occupied := map[cell][]int{}
-	for i, box := range boxes {
+	occupied := map[uint64][]int{}
+	// 以当前盒编号加一作访问标记；同一对盒跨多个格时只运行一次窄相位。
+	visited := make([]int, len(boxes))
+	for i := range boxes {
+		box := &boxes[i]
 		if err := ctx.Err(); err != nil {
 			return -1, -1, err
 		}
@@ -51,7 +57,7 @@ func firstConflict(ctx context.Context, boxes []OwnedBox, statistics *ConflictSt
 			return -1, -1, fmt.Errorf("建筑 %d 的碰撞盒无效", box.Owner)
 		}
 		low, high := box.Geometry.Bounds()
-		var minimum, maximum cell
+		var minimum, maximum [3]int
 		cellCount := 1
 		for dimension := 0; dimension < 3; dimension++ {
 			if math.Abs(low[dimension]) > 1e6 || math.Abs(high[dimension]) > 1e6 {
@@ -65,25 +71,25 @@ func firstConflict(ctx context.Context, boxes []OwnedBox, statistics *ConflictSt
 			}
 			cellCount *= count
 		}
-		seen := map[int]struct{}{}
 		for x := minimum[0]; x <= maximum[0]; x++ {
 			for y := minimum[1]; y <= maximum[1]; y++ {
 				for z := minimum[2]; z <= maximum[2]; z++ {
-					key := cell{x, y, z}
-					for _, j := range occupied[key] {
-						if _, checked := seen[j]; checked || box.Owner == boxes[j].Owner {
+					key := cellKey(x, y, z)
+					bucket := occupied[key]
+					for _, j := range bucket {
+						if visited[j] == i+1 || box.Owner == boxes[j].Owner {
 							continue
 						}
-						seen[j] = struct{}{}
+						visited[j] = i + 1
 						if statistics != nil {
 							statistics.CandidatePairs++
 							statistics.NarrowPhaseChecks++
 						}
-						if box.Geometry.Overlaps(boxes[j].Geometry) {
+						if BoxesOverlap(&box.Geometry, &boxes[j].Geometry) {
 							return boxes[j].Owner, box.Owner, nil
 						}
 					}
-					occupied[key] = append(occupied[key], i)
+					occupied[key] = append(bucket, i)
 				}
 			}
 		}

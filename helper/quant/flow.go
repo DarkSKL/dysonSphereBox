@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -52,10 +53,19 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 		return out, qerror("Q_E_FLOW", "生产节点超过 10000 上限，请拆分目标")
 	}
 	productions := make([]flowProduction, 0, len(plan.Productions))
+	var last Production
 	for i, p := range plan.Productions {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
+		p.Capacity = nil // 额定能力不参与净流图。
+		if i > 0 && sameFlowProduction(last, p) {
+			previous := productions[len(productions)-1]
+			previous.index = i
+			productions = append(productions, previous)
+			continue
+		}
+		last = p
 		if _, ok := d.ByID[p.MainItemID]; !ok {
 			return out, qerror("Q_E_FLOW", fmt.Sprintf("产线 %d 引用无效主产物 %d", i, p.MainItemID))
 		}
@@ -70,7 +80,6 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 		inputs, outputs = netFlowRates(inputs, outputs)
 		canonical := p
 		// 条件能力不是期望净流图的一部分，旧快照与新元数据必须保持同一规范摘要。
-		canonical.Capacity = nil
 		canonical.Inputs, canonical.Outputs = inputs, outputs
 		canonical.TargetItemIDs = append([]int{}, p.TargetItemIDs...)
 		sort.Ints(canonical.TargetItemIDs)
@@ -236,6 +245,21 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 	digest := sha256.Sum256(canonical)
 	out.Digest = hex.EncodeToString(digest[:])
 	return out, nil
+}
+
+// sameFlowProduction 判断邻接生产块能否共用规范化净流数据。JSON 保留生产标量的负零，必须逐位比较。
+func sameFlowProduction(a, b Production) bool {
+	return a.RecipeID == b.RecipeID && a.MachineCount == b.MachineCount &&
+		a.ProliferatorMode == b.ProliferatorMode && a.MachineType == b.MachineType &&
+		a.MachineLv == b.MachineLv && a.BeltLv == b.BeltLv && a.MachineID == b.MachineID &&
+		a.MainItemID == b.MainItemID && a.ProductionMode == b.ProductionMode &&
+		a.IncreaseLv == b.IncreaseLv && a.IncreasePoints == b.IncreasePoints &&
+		math.Float64bits(a.ExactMachineCount) == math.Float64bits(b.ExactMachineCount) &&
+		math.Float64bits(a.RoundingMargin) == math.Float64bits(b.RoundingMargin) &&
+		math.Float64bits(a.OutputCount) == math.Float64bits(b.OutputCount) &&
+		math.Float64bits(a.PowerMW) == math.Float64bits(b.PowerMW) &&
+		slices.Equal(a.Inputs, b.Inputs) && slices.Equal(a.Outputs, b.Outputs) &&
+		slices.Equal(a.TargetItemIDs, b.TargetItemIDs)
 }
 
 // FlowTolerance 职责：统一供需与路线账浮点容差；使用：纯流量校验；边界：不能用于放行真实欠供、负数或带速超载。

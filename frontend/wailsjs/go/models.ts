@@ -4092,6 +4092,86 @@ export namespace galaxy {
 
 export namespace industryplan {
 	
+	export class DevelopmentRelocation {
+	    fromPlanetId: number;
+	    toPlanetId: number;
+	    machines: number;
+	    mines?: quant.ItemRate[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DevelopmentRelocation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fromPlanetId = source["fromPlanetId"];
+	        this.toPlanetId = source["toPlanetId"];
+	        this.machines = source["machines"];
+	        this.mines = this.convertValues(source["mines"], quant.ItemRate);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DevelopmentReport {
+	    relocations?: DevelopmentRelocation[];
+	    baselinePlanetIds: number[];
+	    baselinePlanets: number;
+	    finalPlanets: number;
+	    removedPlanetIds: number[];
+	    attempts: number;
+	    unresolvedTrials: number;
+	    completed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DevelopmentReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.relocations = this.convertValues(source["relocations"], DevelopmentRelocation);
+	        this.baselinePlanetIds = source["baselinePlanetIds"];
+	        this.baselinePlanets = source["baselinePlanets"];
+	        this.finalPlanets = source["finalPlanets"];
+	        this.removedPlanetIds = source["removedPlanetIds"];
+	        this.attempts = source["attempts"];
+	        this.unresolvedTrials = source["unresolvedTrials"];
+	        this.completed = source["completed"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DysonSupply {
 	    starId: number;
 	    planetIds: number[];
@@ -4244,11 +4324,11 @@ export namespace industryplan {
 	export class OrbitalCandidate {
 	    planetId: number;
 	    name?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new OrbitalCandidate(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.planetId = source["planetId"];
@@ -4257,16 +4337,16 @@ export namespace industryplan {
 	}
 	export class OrbitalSupply {
 	    candidates?: OrbitalCandidate[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new OrbitalSupply(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.candidates = this.convertValues(source["candidates"], OrbitalCandidate);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4308,7 +4388,7 @@ export namespace industryplan {
 	        this.kind = source["kind"];
 	        this.orbitalSupply = this.convertValues(source["orbitalSupply"], OrbitalSupply);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4331,11 +4411,11 @@ export namespace industryplan {
 	    requiredPerMinute: number;
 	    limitPerMinute?: number;
 	    shortfallPerMinute: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ExternalPhotonSupply(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requiredPerMinute = source["requiredPerMinute"];
@@ -4501,6 +4581,8 @@ export namespace industryplan {
 	        this.facilityMultiplier = source["facilityMultiplier"];
 	    }
 	}
+	
+	
 	export class PhotonPlan {
 	    count: number;
 	    ratePerMinute: number;
@@ -4636,6 +4718,52 @@ export namespace industryplan {
 	        this.planetId = source["planetId"];
 	    }
 	}
+	export class ProgressTrace {
+	    Kind: string;
+	    Reason: string;
+	    ExpansionFactor: number;
+	    Quant?: quant.Result;
+	    ItemID: number;
+	    DroneBudget: number;
+	    DroneCapacity: number;
+	    ToPlanetID: number;
+	    MachineCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProgressTrace(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Kind = source["Kind"];
+	        this.Reason = source["Reason"];
+	        this.ExpansionFactor = source["ExpansionFactor"];
+	        this.Quant = this.convertValues(source["Quant"], quant.Result);
+	        this.ItemID = source["ItemID"];
+	        this.DroneBudget = source["DroneBudget"];
+	        this.DroneCapacity = source["DroneCapacity"];
+	        this.ToPlanetID = source["ToPlanetID"];
+	        this.MachineCount = source["MachineCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Request {
 	    energy: EnergySettings;
 	    dyson: DysonSettings;
@@ -4706,6 +4834,8 @@ export namespace industryplan {
 	    itemId: number;
 	    requiredPerMinute: number;
 	    availablePerMinute: number;
+	    shortfallPerMinute: number;
+	    knownRemainingItems?: number;
 	    pendingPlanets: number;
 	    unknownPlanets: number;
 	
@@ -4718,6 +4848,8 @@ export namespace industryplan {
 	        this.itemId = source["itemId"];
 	        this.requiredPerMinute = source["requiredPerMinute"];
 	        this.availablePerMinute = source["availablePerMinute"];
+	        this.shortfallPerMinute = source["shortfallPerMinute"];
+	        this.knownRemainingItems = source["knownRemainingItems"];
 	        this.pendingPlanets = source["pendingPlanets"];
 	        this.unknownPlanets = source["unknownPlanets"];
 	    }
@@ -4819,6 +4951,140 @@ export namespace industryworkspace {
 	        this.remote = source["remote"];
 	    }
 	}
+	export class ExpansionProgress {
+	    verifiedFactor?: number;
+	    trialFactor?: number;
+	    target?: quant.Target;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExpansionProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.verifiedFactor = source["verifiedFactor"];
+	        this.trialFactor = source["trialFactor"];
+	        this.target = this.convertValues(source["target"], quant.Target);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FogFarmSite {
+	    planetId: number;
+	    baseId: number;
+	    level: number;
+	    longitude: number;
+	    latitude: number;
+	    gapCount: number;
+	    reducedByTheme?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new FogFarmSite(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.planetId = source["planetId"];
+	        this.baseId = source["baseId"];
+	        this.level = source["level"];
+	        this.longitude = source["longitude"];
+	        this.latitude = source["latitude"];
+	        this.gapCount = source["gapCount"];
+	        this.reducedByTheme = source["reducedByTheme"];
+	    }
+	}
+	export class FogRecoveryOption {
+	    itemId: number;
+	    collectPerMinute: number;
+	    replacesPerMinute: number;
+	    minimumLevel: number;
+	    sites?: FogFarmSite[];
+	    message?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FogRecoveryOption(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.collectPerMinute = source["collectPerMinute"];
+	        this.replacesPerMinute = source["replacesPerMinute"];
+	        this.minimumLevel = source["minimumLevel"];
+	        this.sites = this.convertValues(source["sites"], FogFarmSite);
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FogAdvice {
+	    itemId: number;
+	    message?: string;
+	    options?: FogRecoveryOption[];
+	
+	    static createFrom(source: any = {}) {
+	        return new FogAdvice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.message = source["message"];
+	        this.options = this.convertValues(source["options"], FogRecoveryOption);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
 	export class Issue {
 	    cause: string;
 	    action: string;
@@ -4990,6 +5256,7 @@ export namespace industryworkspace {
 		}
 	}
 	export class Report {
+	    development?: industryplan.DevelopmentReport;
 	    gpu?: layoutgpu.Report;
 	    saveName: string;
 	    technology?: saveanalysis.PlanningTechnology;
@@ -5004,6 +5271,7 @@ export namespace industryworkspace {
 	    resourcesInspected: number;
 	    limitStage?: string;
 	    resourceGaps?: industryplan.ResourceGap[];
+	    fogAdvice?: FogAdvice[];
 	    layoutCandidates: number;
 	    remoteGroup?: number;
 	    scoreBasis: string;
@@ -5031,6 +5299,7 @@ export namespace industryworkspace {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.development = this.convertValues(source["development"], industryplan.DevelopmentReport);
 	        this.gpu = this.convertValues(source["gpu"], layoutgpu.Report);
 	        this.saveName = source["saveName"];
 	        this.technology = this.convertValues(source["technology"], saveanalysis.PlanningTechnology);
@@ -5045,6 +5314,7 @@ export namespace industryworkspace {
 	        this.resourcesInspected = source["resourcesInspected"];
 	        this.limitStage = source["limitStage"];
 	        this.resourceGaps = this.convertValues(source["resourceGaps"], industryplan.ResourceGap);
+	        this.fogAdvice = this.convertValues(source["fogAdvice"], FogAdvice);
 	        this.layoutCandidates = source["layoutCandidates"];
 	        this.remoteGroup = source["remoteGroup"];
 	        this.scoreBasis = source["scoreBasis"];
@@ -5236,6 +5506,7 @@ export namespace industryworkspace {
 	    elapsedSeconds: number;
 	    estimate?: TimeEstimate;
 	    expanding: boolean;
+	    expansion?: ExpansionProgress;
 	
 	    static createFrom(source: any = {}) {
 	        return new Task(source);
@@ -5250,6 +5521,7 @@ export namespace industryworkspace {
 	        this.elapsedSeconds = source["elapsedSeconds"];
 	        this.estimate = this.convertValues(source["estimate"], TimeEstimate);
 	        this.expanding = source["expanding"];
+	        this.expansion = this.convertValues(source["expansion"], ExpansionProgress);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -5270,22 +5542,134 @@ export namespace industryworkspace {
 		    return a;
 		}
 	}
+	
+	export class TraceGraph {
+	    flowGraph?: quant.FlowGraph;
+	    productions: quant.Production[];
+	    selected: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TraceGraph(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.flowGraph = this.convertValues(source["flowGraph"], quant.FlowGraph);
+	        this.productions = this.convertValues(source["productions"], quant.Production);
+	        this.selected = source["selected"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class TraceEvent {
+	    sequence: number;
+	    elapsedMs: number;
+	    kind: string;
+	    planetId?: number;
+	    completed?: number;
+	    total?: number;
+	    reason?: string;
+	    expansionFactor?: number;
+	    itemId?: number;
+	    droneBudget?: number;
+	    droneCapacity?: number;
+	    toPlanetId?: number;
+	    machineCount?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TraceEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sequence = source["sequence"];
+	        this.elapsedMs = source["elapsedMs"];
+	        this.kind = source["kind"];
+	        this.planetId = source["planetId"];
+	        this.completed = source["completed"];
+	        this.total = source["total"];
+	        this.reason = source["reason"];
+	        this.expansionFactor = source["expansionFactor"];
+	        this.itemId = source["itemId"];
+	        this.droneBudget = source["droneBudget"];
+	        this.droneCapacity = source["droneCapacity"];
+	        this.toPlanetId = source["toPlanetId"];
+	        this.machineCount = source["machineCount"];
+	    }
+	}
+	export class Trace {
+	    task: Task;
+	    lastSequence: number;
+	    truncated: boolean;
+	    events: TraceEvent[];
+	    graph?: TraceGraph;
+	    developmentProgress?: TraceEvent;
+	
+	    static createFrom(source: any = {}) {
+	        return new Trace(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.task = this.convertValues(source["task"], Task);
+	        this.lastSequence = source["lastSequence"];
+	        this.truncated = source["truncated"];
+	        this.events = this.convertValues(source["events"], TraceEvent);
+	        this.graph = this.convertValues(source["graph"], TraceGraph);
+	        this.developmentProgress = this.convertValues(source["developmentProgress"], TraceEvent);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 
 }
 
 export namespace layoutgpu {
-
+	
 	export class Report {
 	    device?: string;
 	    batches: number;
 	    cacheHits?: number;
 	    rejected: number;
 	    fallback?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.device = source["device"];

@@ -18,6 +18,70 @@ import (
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
 
+// TestNativeConveyorSlots 职责：回归同带串联不能写进下游出口；使用：共同装配层；边界：塔口和显式侧向合流保持原样。
+func TestNativeConveyorSlots(t *testing.T) {
+	records := []blueprint.Building{
+		{Index: 0, ItemID: 2001, InputObjIdx: -1, OutputObjIdx: 1},
+		{Index: 1, ItemID: 2002, InputObjIdx: 0, OutputObjIdx: 2, OutputToSlot: 3},
+		{Index: 2, ItemID: 2003, InputObjIdx: 1, OutputObjIdx: 3},
+		{Index: 3, ItemID: 2104, InputObjIdx: -1, OutputObjIdx: -1},
+		{Index: 4, ItemID: 2001, InputObjIdx: -1, OutputObjIdx: 2, OutputToSlot: 2},
+	}
+	normalizeConveyorSlots(records)
+	if records[0].OutputFromSlot != 0 || records[0].OutputToSlot != 1 || records[1].InputToSlot != 1 ||
+		records[1].OutputToSlot != 3 || records[2].InputToSlot != 3 || records[2].OutputToSlot != 0 ||
+		records[4].OutputToSlot != 2 {
+		t.Fatalf("原版传送带端口不符：%+v", records)
+	}
+}
+
+// TestBuildRenumbersBeltLinks 核对整星装配的连续编号和乱序编号生成同一条原版带，并按原分类拒绝重复、悬空和自连。
+func TestBuildRenumbersBeltLinks(t *testing.T) {
+	build := func(ids [3]int32, firstOutput int32) (Result, error) {
+		objects := make([]Object, len(ids))
+		for i, id := range ids {
+			p := Position{Longitude: float64(i) * 2 * math.Pi / 1000}
+			b := blueprint.Building{Index: id, ItemID: 2001, ModelIndex: 35, InputObjIdx: -1, OutputObjIdx: -1}
+			if i > 0 {
+				b.InputObjIdx = ids[i-1]
+			}
+			if i+1 < len(ids) {
+				b.OutputObjIdx = ids[i+1]
+			}
+			objects[i] = Object{Building: b, First: p, Second: p}
+		}
+		objects[0].Building.OutputObjIdx = firstOutput
+		return Build(t.Context(), Request{PlanetID: 101, GameVersion: "0.10.35.29151", Objects: objects})
+	}
+	dense := [3]int32{0, 1, 2}
+	original, err := build(dense, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][3]int32{{0, 9, 3}, {2, 0, 1}} {
+		got, err := build(ids, ids[1])
+		if err != nil || got.Blueprint != original.Blueprint {
+			t.Fatalf("编号 %v 改变了实体或带路：%v", ids, err)
+		}
+	}
+	for _, invalid := range []struct {
+		ids  [3]int32
+		link int32
+		code string
+	}{
+		{[3]int32{0, 1, 0}, 1, "PLANET_INDEX"},
+		{[3]int32{2, 0, 2}, 0, "PLANET_INDEX"},
+		{dense, -2, "PLANET_LINK"}, {dense, 3, "PLANET_LINK"}, {dense, 0, "PLANET_LINK"},
+		{[3]int32{0, 9, 3}, 1, "PLANET_LINK"}, {[3]int32{2, 0, 1}, 2, "PLANET_LINK"},
+	} {
+		_, err := build(invalid.ids, invalid.link)
+		var issue *Error
+		if !errors.As(err, &issue) || issue.Code != invalid.code {
+			t.Fatalf("编号 %v、输出 %d：得到 %v，应为 %s", invalid.ids, invalid.link, err, invalid.code)
+		}
+	}
+}
+
 // TestBuildGeometryAndFoundation 职责：核对跨纬带装配、独立投影与保护地基；使用：装配回归；边界：样例是两台原版风机。
 func TestBuildGeometryAndFoundation(t *testing.T) {
 	ctx := context.Background()

@@ -352,10 +352,7 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 		if err := appendTransit(ctx, req, input, actual, catalog); err != nil {
 			return err
 		}
-		if err := appendFleetStations(ctx, req, input, catalog, actual); err != nil {
-			return err
-		}
-		if err := accountLocalFreight(req, input, actual); err != nil {
+		if err := appendCommissionedFleet(ctx, req, input, catalog, actual); err != nil {
 			return err
 		}
 		facts, err := facts.Load()

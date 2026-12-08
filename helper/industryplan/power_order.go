@@ -19,6 +19,24 @@ type measuredPowerReview struct {
 	deferred atomic.Bool
 }
 
+// distributedPowerReview 只对已分散制造的大单暂缓快布局已实测的欠电后备。普通布局与单星原路径仍保留。
+func distributedPowerReview(ctx context.Context, policy assignment, sites []PlanetPlan) (context.Context, *measuredPowerReview) {
+	if policy.completeMeasuredPower || policy.retainedWorksites || !BatchSourceSurvey(ctx) || manufacturingSiteCount(sites) < 2 {
+		return ctx, nil
+	}
+	review := &measuredPowerReview{}
+	return context.WithValue(ctx, measuredPowerReviewKey{}, review), review
+}
+
+// distributedPowerFallback 允许原合同完整重摆，避免把某个快布局的实测负荷当成该合同所有布局的下界。
+func distributedPowerFallback(policy assignment, review *measuredPowerReview) (assignment, bool) {
+	if review == nil || !review.deferred.Load() {
+		return policy, false
+	}
+	policy.completeMeasuredPower = true
+	return policy, true
+}
+
 type deferredMeasuredPower struct {
 	cause error
 }
@@ -46,7 +64,7 @@ func verifyMeasuredPowerFirst(
 	verify func(context.Context, *Result, assignment) (int64, error),
 	adjust func(int64, Result, error) (evaluated, bool),
 ) (evaluated, Result, int64, error) {
-	if current.single || len(item.Planets) < 2 || !hasSingleManufacturingSite(item.Planets) {
+	if current.single || len(item.Planets) < 2 || manufacturingSiteCount(item.Planets) != 1 {
 		badSite, err := verify(ctx, &item, current.policy)
 		return current, item, badSite, err
 	}
@@ -81,25 +99,21 @@ func verifyMeasuredPowerFirst(
 	return current, original, originalSite, originalErr
 }
 
-// hasSingleManufacturingSite 按有实装制造设备的星球计数，同星多行只算一个工地。
-func hasSingleManufacturingSite(sites []PlanetPlan) bool {
-	found := false
+// manufacturingSiteCount 按制造设备数判断是否有实际制造分工；同星多行只算一个工地，区分零、一、多星即可。
+func manufacturingSiteCount(sites []PlanetPlan) int {
+	count := 0
 	for _, site := range sites {
-		manufacturing := false
 		for _, row := range site.Plan.Productions {
 			if row.MachineCount > 0 {
-				manufacturing = true
+				count++
+				if count == 2 {
+					return count
+				}
 				break
 			}
 		}
-		if manufacturing {
-			if found {
-				return false
-			}
-			found = true
-		}
 	}
-	return found
+	return count
 }
 
 func increasedMeasuredSupply(original, updated Result, planet int64, required float64) bool {

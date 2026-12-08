@@ -48,7 +48,7 @@ func surfacePowerNodeConflict(ctx context.Context, records []blueprint.Building,
 	if len(records) != len(positions) {
 		return -1, -1, fmt.Errorf("电力节点坐标数量不一致")
 	}
-	occupied := worldSpatialIndex{}
+	occupied := worldPointSpatialIndex{}
 	for i, left := range records {
 		if ctx.Err() != nil {
 			return -1, -1, ctx.Err()

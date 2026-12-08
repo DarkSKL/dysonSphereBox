@@ -19,6 +19,9 @@ import (
 
 // ReadChunk 按字节读取只含 ASCII 的蓝图编码；偏移越界不能返回空的成功预览。
 func (b *Bundle) ReadChunk(planetID int64, offset int) (Chunk, error) {
+	if !b.Report.Exportable {
+		return Chunk{}, fmt.Errorf("完整施工方案尚未生成")
+	}
 	code, ok := b.Codes[planetID]
 	if !ok || code == "" || offset < 0 || offset >= len(code) {
 		return Chunk{}, fmt.Errorf("这颗星球没有可读的蓝图片段")

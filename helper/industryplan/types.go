@@ -7,8 +7,14 @@ import (
 
 // Request 职责：定义全新产线与全球规划设置；使用：调用 Plan；边界：固定量化配方与设备。
 type Request struct {
+	// retainDevelopmentSeed 让普通基准额外留存其实际配方和分工，供本次同产量撤站试排。
+	retainDevelopmentSeed bool
+	// organicOpeningSurvey 只给先行的新工艺设置联合矿源让步，不改变普通或完整复验的限制。
+	organicOpeningSurvey *organicOpeningSurvey
 	// retainedMiningCapacity 仅在同一快照的获选分工中承认此前实装矿口的下界。
 	retainedMiningCapacity map[resourceSite]float64
+	// coalMiningUpper 仅在获选域与当前施工设置通过校验后参与逐星派矿，零值也是已证上界。
+	coalMiningUpper map[int64]float64
 	// autoExpansionCenter 保留首轮自动选址的语义。扩产锁定同一交付中心时，制造仍可在获选旱星间分担。
 	autoExpansionCenter bool
 	energySupply        []quant.ItemRate
@@ -37,7 +43,7 @@ type Request struct {
 	// Energy、Dyson 职责：保存电源和光子前提；使用：完整规划；边界：只对本次快照生效。
 	Energy EnergySettings `json:"energy"`
 	Dyson  DysonSettings  `json:"dyson"`
-	// DevelopFully 职责：在获选星球扩充同一目标链；使用：可选充分开发；边界：不增加无关产品。
+	// DevelopFully 在原始交付量下尽量合并施工星球，最终工包通过核验后才可交付。
 	DevelopFully            bool              `json:"developFully"`
 	Quant                   quant.Request     `json:"quant"`
 	CenterPlanetID          int64             `json:"centerPlanetId"`
@@ -99,11 +105,13 @@ type World struct {
 	// LayoutVerificationWorkers 仅提高初次施工批次实际派工上限，提前反馈的分支条件仍按 LayoutWorkers，采集及改善批次仍使用原工位。
 	LayoutVerificationWorkers int `json:"-"`
 	// CheckSourceSites 在多星制造前检查实档采集、接收器和该分工的供电下限。逐星缺口交给同一分工修复流程。
-	CheckSourceSites func(context.Context, PlanetPlan) error          `json:"-"`
-	RemoteRules      func(from, to, item int64) (routed, banned bool) `json:"-"`
-	RecipeUnlocked   func(id int) bool                                `json:"-"`
-	SnapshotID       string                                           `json:"snapshotId"`
-	Planets          []Planet                                         `json:"planets"`
+	CheckSourceSites func(context.Context, PlanetPlan) error `json:"-"`
+	// FixedMiningUpper 核对本次选定星域的新采固矿上界；无完整覆盖时保持未知。
+	FixedMiningUpper func(context.Context, []Planet, int, MiningSettings) (map[int64]float64, error) `json:"-"`
+	RemoteRules      func(from, to, item int64) (routed, banned bool)                                `json:"-"`
+	RecipeUnlocked   func(id int) bool                                                               `json:"-"`
+	SnapshotID       string                                                                          `json:"snapshotId"`
+	Planets          []Planet                                                                        `json:"planets"`
 	// ResolveResources 按需要精算一个候选星球，不在页面选档时展开整个星系的地形。
 	ResolveResources func(context.Context, int64) ([]Resource, bool, error) `json:"-"`
 	// CachedResources 职责：读取当前快照已精算的资源；使用：跨任务复用；边界：可选，found 表示完成，known 表示有可用的确定数据。
@@ -139,6 +147,8 @@ type Resource struct {
 	BaseRatePerMinute float64  `json:"baseRatePerMinute"`
 	CapacityPerMinute float64  `json:"capacityPerMinute"`
 	UnitRatePerMinute float64  `json:"unitRatePerMinute"`
+	// OilWellRatesPerMinute 保存存档可用井的基础速率；单井出带核对只在新建采集分工中使用。
+	OilWellRatesPerMinute []float64 `json:"-"`
 }
 
 // Port 职责：描述星球边界净流量；使用：布局验证；边界：速率采用件/分钟，星际角色保留对端星球。
@@ -299,26 +309,64 @@ type Progress struct {
 	SimpleLayout bool `json:"-"`
 	// RepairReason 保留真实存档验收需要的首个布局失败原因，不作为界面文案。
 	RepairReason string `json:"-"`
+	// Trace 只在有明确决策或回执时携带展示信息，不影响估时及核验。
+	Trace *ProgressTrace `json:"-"`
 }
 
 // ResourceGap 说明全星区采集能力与原料需求的差额，供布局前判断；可用速率仍须通过矿机落位复核。
 type ResourceGap struct {
-	ItemID             int     `json:"itemId"`             // 所需原料。
-	RequiredPerMinute  float64 `json:"requiredPerMinute"`  // 量化后的净需求。
-	AvailablePerMinute float64 `json:"availablePerMinute"` // 已查明矿点按当前矿速估算的采集上限。
-	PendingPlanets     int     `json:"pendingPlanets"`     // 可能供给该原料、尚可精算的星球。
-	UnknownPlanets     int     `json:"unknownPlanets"`     // 已查询但仍无法确认供给的星球。
+	ItemID              int      `json:"itemId"`                        // 所需原料。
+	RequiredPerMinute   float64  `json:"requiredPerMinute"`             // 量化后的净需求。
+	AvailablePerMinute  float64  `json:"availablePerMinute"`            // 已查明矿点按当前矿速估算的采集上限。
+	ShortfallPerMinute  float64  `json:"shortfallPerMinute"`            // 需求减已查采速上限；调查完成后才是确定缺口下界。
+	KnownRemainingItems *float64 `json:"knownRemainingItems,omitempty"` // 已查空闲固矿点剩余件数，液体、无限或数量尚不明时省略。
+	PendingPlanets      int      `json:"pendingPlanets"`                // 可能供给该原料、尚可精算的星球。
+	UnknownPlanets      int      `json:"unknownPlanets"`                // 已查询但仍无法确认供给的星球。
+}
+
+// ExpansionRange 记录同一批建设星实际通过和试算失败的目标倍率，供施工包复核充分开发的收敛情况。
+type ExpansionRange struct {
+	VerifiedFactor float64 `json:"verifiedFactor"`
+	RejectedFactor float64 `json:"rejectedFactor,omitempty"`
+	RejectedStatus string  `json:"rejectedStatus,omitempty"`
+	Converged      bool    `json:"converged"` // 已实际收敛到目标区间，不包括仍未查清的试算。
+}
+
+// DevelopmentReport 记录同一订单的已验工地集合与合并搜索结果，供展示和导出复核。
+// 次数描述本次候选搜索，不能作为所有可能分工中的最优性证明。
+type DevelopmentReport struct {
+	// Relocations 按验收顺序列出整站合并时由哪颗星接手原工序和矿量。
+	Relocations       []DevelopmentRelocation `json:"relocations,omitempty"`
+	BaselinePlanetIDs []int64                 `json:"baselinePlanetIds"` // 普通方案通过施工复核的星球。
+	BaselinePlanets   int                     `json:"baselinePlanets"`   // 普通方案的施工星数。
+	FinalPlanets      int                     `json:"finalPlanets"`      // 最终已验工包的施工星数。
+	RemovedPlanetIDs  []int64                 `json:"removedPlanetIds"`  // 普通方案有施工、最终方案无需施工的星球。
+	Attempts          int                     `json:"attempts"`          // 实际尝试的撤站分工数。
+	UnresolvedTrials  int                     `json:"unresolvedTrials"`  // 未取得完整施工证明的试排数。
+	Completed         bool                    `json:"completed"`         // 本轮候选处理完毕，且最终方案已通过核验。
+}
+
+// DevelopmentRelocation 是一笔通过整星施工复核的迁移；矿量取撤出星在原合同中的供量。
+type DevelopmentRelocation struct {
+	FromPlanetID int64            `json:"fromPlanetId"`    // 本次撤出的工地。
+	ToPlanetID   int64            `json:"toPlanetId"`      // 接手本项工序或分摊矿量的在用星。
+	Machines     int              `json:"machines"`        // 转移的制造设备台数。
+	Mines        []quant.ItemRate `json:"mines,omitempty"` // 转移的矿种与额定供量，单位件/分钟。
 }
 
 // Result 职责：返回完整全局路线与经核对的星球切片；使用：规划调用方；边界：带前提的交付必须显示条件。
 type Result struct {
+	developmentSeed *developmentSeed
+	// Development 只在启用固定目标工地合并时提供，普通订单没有撤站回执。
+	Development       *DevelopmentReport `json:"development,omitempty"`
 	miningSnapshotID  string
 	expansionSeed     *assignment
 	postPowerShipping map[int64]float64
 	settledAutoPower  map[int64]int
-	AchievedTargets   []quant.Target `json:"achievedTargets"`
-	ExtraTargets      []quant.Target `json:"extraTargets"`
-	ExpansionNote     string         `json:"expansionNote"`
+	AchievedTargets   []quant.Target  `json:"achievedTargets"`
+	ExtraTargets      []quant.Target  `json:"extraTargets"`
+	ExpansionNote     string          `json:"expansionNote"`
+	ExpansionRange    *ExpansionRange `json:"expansionRange,omitempty"`
 	// EnergyNeeds 职责：回传发电燃料与透镜的制造需求；使用：能源供应链闭合；边界：不作为玩家净交付。
 	EnergyNeeds        []quant.ItemRate       `json:"-"`
 	ResourcesInspected int                    `json:"resourcesInspected"`

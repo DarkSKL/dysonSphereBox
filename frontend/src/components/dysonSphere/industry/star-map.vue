@@ -501,7 +501,10 @@ onMounted(() => {
   motionPreference.addEventListener('change', updateMotionPreference)
   controls.addEventListener('change', invalidate)
   controls.addEventListener('start', startInteract); controls.addEventListener('end', endInteract)
-  scene.add(lines, bodies); resize(); rebuild(true)
+  scene.add(lines, bodies); resize()
+  const selected = props.selection.sites.find(s => s.id === props.selected)
+  if (selected) enterSystem(selected.starId)
+  else rebuild(true)
   // 按浮窗实际外边界避让，过渡中的尺寸变化和无过渡的开合都由同一监听处理。
   observer = new ResizeObserver(entries => resize(entries.some(entry => entry.target === props.inspector)))
   observer.observe(host.value)

@@ -90,15 +90,24 @@ func (encoding *surfaceEncoding) validateBeltCrossingsAtWorld(ctx context.Contex
 		}
 		low, high := polarSpanBounds(span, radius)
 		cells := worldSpatialBounds(low, high, 8)
+		// 两条带各有一个半径。另一段的两端都落在扩张盒同一侧时，整段均与本段分离。
+		margin := placement.Vector{radius, radius, radius}
+		queryLow, queryHigh := low.Sub(margin), high.Add(margin)
 		var collision error
 		occupied.any(cells, func(index int) bool {
 			candidates++
-			other := spans[index]
+			other := &spans[index]
+			for axis := range queryLow {
+				from, to := other.ends[0][axis], other.ends[1][axis]
+				if from < queryLow[axis] && to < queryLow[axis] || from > queryHigh[axis] && to > queryHigh[axis] {
+					return false
+				}
+			}
 			if span.indices[0] == other.indices[0] || span.indices[0] == other.indices[1] || span.indices[1] == other.indices[0] || span.indices[1] == other.indices[1] {
 				return false
 			}
 			narrow++
-			if surfaceSpanDistanceSquared(span, other) < 4*radius*radius-1e-6 {
+			if surfaceSpanDistanceSquared(span, *other) < 4*radius*radius-1e-6 {
 				collision = &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("无连接的传送带路线交叉：建筑 %d→%d 与 %d→%d，(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)/(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)", other.indices[0], other.indices[1], span.indices[0], span.indices[1], other.ends[0][0], other.ends[0][1], other.ends[0][2], other.ends[1][0], other.ends[1][1], other.ends[1][2], span.ends[0][0], span.ends[0][1], span.ends[0][2], span.ends[1][0], span.ends[1][1], span.ends[1][2])}
 				return true
 			}

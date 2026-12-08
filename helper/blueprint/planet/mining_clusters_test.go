@@ -12,6 +12,19 @@ import (
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
 
+func TestClusterReverseDominatedKeepsFullLayoutFallback(t *testing.T) {
+	extra := func(rate float64) []MiningCoverage { return []MiningCoverage{{ItemID: 1001, RatePerMinute: rate}} }
+	trial := clusterMining{incumbent: extra(360)}
+	if !trial.reverseDominated(extra(360), nil) || trial.reverseDominated(extra(720), nil) {
+		t.Fatal("同等矿路可以早退，实际增益必须完整核验")
+	}
+	for _, fallback := range []moduleSubdivision{{usedFastSite: true}, {used: true}, {usedGroupReplay: true}, {replayed: manufacturingPlacementKey{planetID: 1202}}} {
+		if trial.reverseDominated(extra(360), &fallback) {
+			t.Fatal("末段失败有机会切换工区、从而改变矿路时不能提前丢弃")
+		}
+	}
+}
+
 // TestClusterMiningSelectable 核对同一任务内开关切换、不同矿堆、被占用矿点、实际矿机和合同端口。
 func TestClusterMiningSelectable(t *testing.T) {
 	input := miningPartialInput(60)
@@ -96,7 +109,7 @@ func TestClusterMiningPowerLimit(t *testing.T) {
 	}
 }
 
-// TestClusterMiningLarge 在低速传送带和分离落点上验证大型矿机的独占矿点、工作倍率与单带容量。
+// TestClusterMiningLarge 在低速传送带和分离落点上验证大型矿机的独占矿点、工作倍率与实际多带容量。
 func TestClusterMiningLarge(t *testing.T) {
 	input := miningPartialInput(60)
 	input.Plan.Mines[0].FacilityID = 2316
@@ -106,7 +119,7 @@ func TestClusterMiningLarge(t *testing.T) {
 	input.Resources.Veins[0].GroupID = 9
 	second := input.Resources.Veins[0]
 	second.ID = 2
-	// 常规朝东的第一座塔会挡住第二矿点的大矿机。换向后两个矿点分别可接一条满载黄带。
+	// 常规朝东的第一座塔会挡住第二矿点的大矿机。换向后两处矿点都可独立接驳。
 	second.Position = galaxy.Vector{X: 200 * math.Sin(.24), Z: -200 * math.Cos(.24)}
 	input.Resources.Veins = append(input.Resources.Veins, second)
 	result, err := Generate(WithTemplateCache(t.Context()), input)
@@ -114,8 +127,19 @@ func TestClusterMiningLarge(t *testing.T) {
 		t.Fatalf("分离矿点应各落一台大型矿机：%v，实际 %+v，诊断 %v", err, result.Mining, result.Actual.Warnings)
 	}
 	seen := map[int64]bool{}
+	doc, err := blueprint.Decode(result.Blueprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := miningWitnessKeyFor(input.Plan.Mines[0])
 	for _, row := range result.Mining {
-		if row.FacilityID != 2316 || len(row.VeinIDs) != 1 || seen[row.VeinIDs[0]] || row.RatePerMinute != 360 {
+		var objects []Object
+		for _, b := range doc.Buildings[row.BuildingIndex:] {
+			objects = append(objects, Object{Building: b})
+		}
+		belts, valid := scanMiningWitnessBelts(objects)
+		if row.FacilityID != 2316 || len(row.VeinIDs) != 1 || seen[row.VeinIDs[0]] || !valid ||
+			row.RatePerMinute <= 360 || row.RatePerMinute != belts.rate(key, 1) {
 			t.Fatalf("大型矿机覆盖或黄带限速不符：%+v", row)
 		}
 		seen[row.VeinIDs[0]] = true

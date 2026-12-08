@@ -1,63 +1,77 @@
 package galaxy
 
-// 文件职责：实现行星地形所需的带种子三维单纯形噪声。
-// 使用：原版地形算法；边界：保留原版梯度、随机交换与运算顺序。
+// 文件职责：求取地形的三维单纯形噪声。使用：按种子初始化只读置换和梯度。
+// 边界：轴值相等时保持原有的 X、Y、Z 优先级，各角点按原顺序相加。
 import "math"
 
-// simplexNoise 职责：保存地形梯度置换；使用：单球高度求值；边界：置换表构建后只读。
-type simplexNoise [512]int
-
-// newSimplexNoise 职责：由种子建立原版置换表；使用：选择地形算法时初始化；边界：独立于其他地形随机流。
-func newSimplexNoise(seed int32) *simplexNoise {
-	var permutation simplexNoise
-	random := newRandom(seed)
-	for i := 0; i < 256; i++ {
-		permutation[i] = i
-	}
-	for i := 0; i < 256; i++ {
-		j := int(random.unit() * 256)
-		permutation[i], permutation[j] = permutation[j], permutation[i]
-	}
-	copy(permutation[256:], permutation[:256])
-	return &permutation
+type simplexNoise struct {
+	permutation [256]uint8
+	gradients   [256]Vector
 }
 
-// noise 职责：计算单个三维噪声值；使用：地形及 FBM；边界：使用原版缩放系数。
-func (p *simplexNoise) noise(x, y, z float64) float64 {
-	const pointSpacing = 1.0 / 6
-	skew := (x + y + z) * (1.0 / 3)
-	i, j, k := int(math.Floor(x+skew)), int(math.Floor(y+skew)), int(math.Floor(z+skew))
-	unskew := float64(i+j+k) * pointSpacing
-	origin := Vector{x - (float64(i) - unskew), y - (float64(j) - unskew), z - (float64(k) - unskew)}
-
-	axes := [3]int{0, 1, 2}
-	coords := [3]float64{origin.X, origin.Y, origin.Z}
-	for a := 1; a < len(axes); a++ {
-		for b := a; b > 0 && coords[axes[b]] > coords[axes[b-1]]; b-- {
-			axes[b], axes[b-1] = axes[b-1], axes[b]
-		}
+// newSimplexNoise 按游戏随机序列生成置换，并为每个最终索引预取其三维梯度。
+func newSimplexNoise(seed int32) *simplexNoise {
+	noise := new(simplexNoise)
+	random := newRandom(seed)
+	for i := range noise.permutation {
+		noise.permutation[i] = uint8(i)
 	}
-	gradients := [...]Vector{
+	for i := range noise.permutation {
+		j := int(random.unit() * 256)
+		noise.permutation[i], noise.permutation[j] = noise.permutation[j], noise.permutation[i]
+	}
+	directions := [...]Vector{
 		{1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0},
 		{1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1},
 		{0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1},
 	}
-	i, j, k = i&255, j&255, k&255
-	corner, sum := [3]int{}, 0.0
-	for n := 0; n < 4; n++ {
-		dx := origin.X - float64(corner[0]) + float64(n)*pointSpacing
-		dy := origin.Y - float64(corner[1]) + float64(n)*pointSpacing
-		dz := origin.Z - float64(corner[2]) + float64(n)*pointSpacing
-		attenuation := .6 - dx*dx - dy*dy - dz*dz
-		if attenuation >= 0 {
-			gradient := gradients[p[i+corner[0]+p[j+corner[1]+p[k+corner[2]]]]%12]
-			attenuation *= attenuation
-			sum += attenuation * attenuation * (gradient.X*dx + gradient.Y*dy + gradient.Z*dz)
-		}
-		if n < 3 {
-			corner[axes[n]] = 1
-		}
+	for i, v := range noise.permutation {
+		noise.gradients[i] = directions[v%12]
 	}
+	return noise
+}
+
+// cornerNoise 取一个角对噪声的贡献。uint8 加法对应原来复制两份的周期为 256 的置换表。
+func (p *simplexNoise) cornerNoise(i, j, k uint8, x, y, z float64) float64 {
+	attenuation := .6 - x*x - y*y - z*z
+	if attenuation < 0 {
+		return 0
+	}
+	gradient := p.gradients[i+p.permutation[j+p.permutation[k]]]
+	attenuation *= attenuation
+	return attenuation * attenuation * (gradient.X*x + gradient.Y*y + gradient.Z*z)
+}
+
+// noise 直接确定四面体的两个中间角，负坐标和相等分量沿用原版取整与顺序。
+func (p *simplexNoise) noise(x, y, z float64) float64 {
+	const spacing = 1.0 / 6
+	skew := (x + y + z) * (1.0 / 3)
+	i, j, k := int(math.Floor(x+skew)), int(math.Floor(y+skew)), int(math.Floor(z+skew))
+	unskew := float64(i+j+k) * spacing
+	x -= float64(i) - unskew
+	y -= float64(j) - unskew
+	z -= float64(k) - unskew
+	var x1, y1, z1, x2, y2, z2 uint8
+	if x >= y {
+		if y >= z {
+			x1, x2, y2 = 1, 1, 1
+		} else if x >= z {
+			x1, x2, z2 = 1, 1, 1
+		} else {
+			z1, x2, z2 = 1, 1, 1
+		}
+	} else if x >= z {
+		y1, x2, y2 = 1, 1, 1
+	} else if y >= z {
+		y1, y2, z2 = 1, 1, 1
+	} else {
+		z1, y2, z2 = 1, 1, 1
+	}
+	a, b, c := uint8(i), uint8(j), uint8(k)
+	sum := p.cornerNoise(a, b, c, x, y, z)
+	sum += p.cornerNoise(a+x1, b+y1, c+z1, x-float64(x1)+spacing, y-float64(y1)+spacing, z-float64(z1)+spacing)
+	sum += p.cornerNoise(a+x2, b+y2, c+z2, x-float64(x2)+2*spacing, y-float64(y2)+2*spacing, z-float64(z2)+2*spacing)
+	sum += p.cornerNoise(a+1, b+1, c+1, x-1+3*spacing, y-1+3*spacing, z-1+3*spacing)
 	return sum * 32.696434
 }
 

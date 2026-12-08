@@ -21,8 +21,11 @@ func (r *reader) readGameSave(props ...int64) *layoutGameSave {
 	var fileLength int64
 	fileLength = r.number(8, true)
 	v.fileLength = fileLength
-	r.expect(r.number(4, true), 7, "GameSave.version")
+	r.readSaveFormat()
 	r.skip(2)
+	if r.saveFormat == 8 {
+		r.skip(1) // 环境伤害模式。
+	}
 	var majorGameVersion int64
 	majorGameVersion = r.number(4, true)
 	v.majorGameVersion = majorGameVersion
@@ -152,7 +155,7 @@ type layoutGameDesc struct {
 func (r *reader) readGameDesc(props ...int64) *layoutGameDesc {
 	r.section = "GameDesc"
 	v := &layoutGameDesc{}
-	r.expect(r.number(4, true), 10, "GameDesc.version")
+	r.expectSaveVersion(10, 11, "GameDesc.version")
 	r.skip(24)
 	var galaxyAlgo int64
 	galaxyAlgo = r.number(4, true)
@@ -174,9 +177,14 @@ func (r *reader) readGameDesc(props ...int64) *layoutGameDesc {
 	for i := int64(0); i < nsavedThemeIds; i++ {
 		v.savedThemeIDs = append(v.savedThemeIDs, r.number(4, true))
 	}
-	r.skip(3)
+	r.skip(1)
+	r.darkFog.combatEnabled = r.number(1, false) == 0 // isPeaceMode
+	r.skip(1)
 	r.readCombatSettings()
 	r.skip(4)
+	if r.saveFormat == 8 {
+		r.skip(2) // 环境伤害开关。
+	}
 	return v
 }
 
@@ -275,10 +283,13 @@ type layoutGamePrefsData struct {
 func (r *reader) readGamePrefsData(props ...int64) *layoutGamePrefsData {
 	r.section = "GamePrefsData"
 	v := &layoutGamePrefsData{}
-	r.expect(r.number(4, true), 21, "GamePrefsData.version")
+	r.expectSaveVersion(21, 22, "GamePrefsData.version")
 	r.readVectorLF3()
 	r.readQuaternion()
 	r.skip(17)
+	if r.saveFormat == 8 {
+		r.skip(1) // 铺设地基时保留植被。
+	}
 	var numReplicatorMultipliers int64
 	numReplicatorMultipliers = r.number(4, true)
 	nreplicatorMultipliers := r.length(numReplicatorMultipliers)
@@ -305,7 +316,15 @@ func (r *reader) readGamePrefsData(props ...int64) *layoutGamePrefsData {
 	var numEnemyDropBans int64
 	numEnemyDropBans = r.number(4, true)
 	nenemyDropBans := r.length(numEnemyDropBans)
-	r.skip(nenemyDropBans * 4)
+	if nenemyDropBans > 0 {
+		r.darkFog.globalBans = make(map[int64]bool)
+		for i := int64(0); i < nenemyDropBans; i++ {
+			r.darkFog.globalBans[r.number(4, true)] = true
+		}
+	}
+	if r.saveFormat == 8 {
+		r.readDarkFogLocalSettings()
+	}
 	var numTrackedEnemyClusters int64
 	numTrackedEnemyClusters = r.number(4, true)
 	ntrackedEnemyClusters := r.length(numTrackedEnemyClusters)
@@ -332,6 +351,9 @@ func (r *reader) readGamePrefsData(props ...int64) *layoutGamePrefsData {
 	numGreenPrebuildWarningPlanetIds = r.number(4, true)
 	ngreenPrebuildWarningPlanetIds := r.length(numGreenPrebuildWarningPlanetIds)
 	r.skip(ngreenPrebuildWarningPlanetIds * 4)
+	if r.saveFormat == 8 {
+		r.skip(13) // 星图显示、自动标记和植被缩放范围。
+	}
 	return v
 }
 
@@ -447,7 +469,7 @@ type layoutGameHistoryData struct {
 func (r *reader) readGameHistoryData(props ...int64) *layoutGameHistoryData {
 	r.section = "GameHistoryData"
 	v := &layoutGameHistoryData{}
-	r.expect(r.number(4, true), 20, "GameHistoryData.version")
+	r.expectSaveVersion(20, 21, "GameHistoryData.version")
 	var numRecipeUnlocked int64
 	numRecipeUnlocked = r.number(4, true)
 	nrecipeUnlocked := r.length(numRecipeUnlocked)
@@ -458,7 +480,12 @@ func (r *reader) readGameHistoryData(props ...int64) *layoutGameHistoryData {
 	var numEnemyDropItemUnlocked int64
 	numEnemyDropItemUnlocked = r.number(4, true)
 	nenemyDropItemUnlocked := r.length(numEnemyDropItemUnlocked)
-	r.skip(nenemyDropItemUnlocked * 4)
+	if nenemyDropItemUnlocked > 0 {
+		r.darkFog.unlockedItems = make(map[int64]bool)
+		for i := int64(0); i < nenemyDropItemUnlocked; i++ {
+			r.darkFog.unlockedItems[r.number(4, true)] = true
+		}
+	}
 	var numTutorialUnlocked int64
 	numTutorialUnlocked = r.number(4, true)
 	ntutorialUnlocked := r.length(numTutorialUnlocked)
@@ -510,6 +537,14 @@ func (r *reader) readGameHistoryData(props ...int64) *layoutGameHistoryData {
 		r.readKeyValuePair_int32__int32_()
 	}
 	r.skip(2)
+	if r.saveFormat == 8 {
+		n := r.length(r.number(4, true))
+		for i := int64(0); i < n; i++ {
+			r.skip(4) // 装饰的字典键。
+			r.expect(r.number(4, true), 0, "DoodadSaveData.version")
+			r.skip(12) // 原型和装饰准备完成的时刻。
+		}
+	}
 	return v
 }
 

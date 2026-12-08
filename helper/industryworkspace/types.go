@@ -73,11 +73,23 @@ type Task struct {
 	ElapsedSeconds int64                 `json:"elapsedSeconds"`
 	Estimate       *TimeEstimate         `json:"estimate,omitempty"`
 	Expanding      bool                  `json:"expanding"`
+	Expansion      *ExpansionProgress    `json:"expansion,omitempty"`
 
 	activeSince                   time.Time
 	activeTime, roundStart        time.Duration
+	siteProgressAt                time.Duration
 	workDone, workTotal, furthest int
 	simpleLayout                  bool
+	trace                         *taskTrace
+	expansion                     ExpansionProgress
+}
+
+// ExpansionProgress 是当前任务的扩产档位，与滚动决策回执的保留数量无关。
+// 单目标使用冻结的本单目标换算净产量，多目标只显示所有目标共同的倍率。
+type ExpansionProgress struct {
+	VerifiedFactor float64       `json:"verifiedFactor,omitempty"`
+	TrialFactor    float64       `json:"trialFactor,omitempty"`
+	Target         *quant.Target `json:"target,omitempty"`
 }
 
 // PlanetSheet 是单星施工清单。经纬与朝向显示为度数，蓝图文件另行存放。
@@ -153,7 +165,8 @@ type ItemCount struct {
 
 // Report 记录可导出方案和交付成立的外供条件，省略大体积建筑数组。
 type Report struct {
-	GPU                *layoutgpu.Report                `json:"gpu,omitempty"` // 本单实际设备、完成批次与回退原因。
+	Development        *industryplan.DevelopmentReport  `json:"development,omitempty"` // 同一订单合并前后实际通过核验的工地。
+	GPU                *layoutgpu.Report                `json:"gpu,omitempty"`         // 本单实际设备、完成批次与回退原因。
 	SaveName           string                           `json:"saveName"`
 	Technology         *saveanalysis.PlanningTechnology `json:"technology,omitempty"`
 	TechnologyChanges  []string                         `json:"technologyChanges"`
@@ -167,6 +180,7 @@ type Report struct {
 	ResourcesInspected int                              `json:"resourcesInspected"`
 	LimitStage         string                           `json:"limitStage,omitempty"`   // 本轮停止的搜索阶段，供页面提供相应操作。
 	ResourceGaps       []industryplan.ResourceGap       `json:"resourceGaps,omitempty"` // 已确认的采集速率与目标原料需求之差。
+	FogAdvice          []FogAdvice                      `json:"fogAdvice,omitempty"`    // 本档可用于补足缺口的战利品与基地，不计入交付量。
 	LayoutCandidates   int                              `json:"layoutCandidates"`
 	RemoteGroup        int                              `json:"remoteGroup,omitempty"`
 	ScoreBasis         string                           `json:"scoreBasis"`

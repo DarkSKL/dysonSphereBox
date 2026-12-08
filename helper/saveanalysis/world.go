@@ -7,6 +7,14 @@ import (
 	"fmt"
 )
 
+// PlanetThemeID 职责：查询由存档生成参数确认的原版主题；使用：按主题判定环境行为；边界：未知主题返回零。
+func (s *Snapshot) PlanetThemeID(planetID int64) int64 {
+	if s == nil {
+		return 0
+	}
+	return int64(s.themes[planetID].ID)
+}
+
 // StarLink 职责：描述恒星身份；使用：星球和球体关联；边界：基础名与玩家覆盖分开。
 type StarLink struct {
 	// StarID 职责：保存所属恒星标识；使用：关联星球与球体；边界：从 1 开始，不是数组下标。

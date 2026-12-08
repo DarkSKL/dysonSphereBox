@@ -318,8 +318,11 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 				// 大厂仍保留同一搜索预算，但覆盖完整纬向范围；不能把预算全部耗在前几行。
 				columns = max(2, budget/(maxY+1))
 			}
-			// 设备按同一候选坐标系生成碰撞证据，仍按原次序逐格比较。
-			witnesses := packing.gpuWitnesses(ctx, gpu, contour, low, maxX+1, min(maxY+1, (budget+columns-1)/columns))
+			var witnesses packingWitnesses
+			gpuWarmup := 0
+			if gpu != nil && !packing.dense && packing.ready {
+				gpuWarmup = packingGPUWarmupCandidates
+			}
 			var rejected int64
 			for y := 0; y <= maxY && attempts < budget; y++ {
 				for column := 0; column < columns && attempts < budget; column++ {
@@ -347,6 +350,13 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 					score := b.policy.shape.packingCost(area, aspect, weightedWire)
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && (wire > bestWire || wire == bestWire && aspect >= bestAspect)) {
 						continue
+					}
+					if gpuWarmup > 0 {
+						gpuWarmup--
+						if gpuWarmup == 0 {
+							// 设备沿用整数候选坐标系，只给原双精度检查提供相交证据。
+							witnesses = packing.gpuWitnesses(ctx, gpu, contour, low, maxX+1, min(maxY+1, (budget+columns-1)/columns))
+						}
 					}
 					if witnesses.conflicts(x, y, dx, dy, contour.shapes, packing.shapes) {
 						rejected++

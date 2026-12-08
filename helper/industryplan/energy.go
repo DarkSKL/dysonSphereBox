@@ -157,17 +157,38 @@ func photonPrecondition(req Request, base quant.Result) (string, string) {
 	return "", ""
 }
 
+// seedRepairFuel 以已结算分工的耗料引导矿源、运输及补电局部修复；边界：它不是已实装供给，失败仍回到原始需求闭环。
+func seedRepairFuel(policy assignment, previous Result, cause error) assignment {
+	if policy.retainedWorksites || len(previous.EnergyNeeds) == 0 {
+		return policy
+	}
+	var source *SourcePlacementError
+	var fleet *LocalFleetError
+	var power *PowerLoadError
+	var site *PowerSiteError
+	if errors.As(cause, &source) || errors.As(cause, &fleet) || errors.As(cause, &power) || errors.As(cause, &site) {
+		policy.initialFuel = slices.Clone(previous.EnergyNeeds)
+	}
+	return policy
+}
+
 // evaluateEnergy 职责：让发电的燃料生产与新增采矿也进入负荷；使用：分工候选；边界：不把燃料辅助目标作为用户交付。
 func (fuel *fuelQuantifier) evaluateEnergy(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
 	if !policy.retainedWorksites {
 		req.retainedMiningCapacity = nil
+	}
+	if len(policy.sourceLimits) != 0 || len(policy.excludedSources) != 0 {
+		// 修复已降低的矿区合同不得继续按理论速率扣账。必要时提前调查还能填补差额的星球。
+		if _, _, err := resolveCandidateResources(ctx, req, world, base, planets, ids, len(ids), progress, policy); err != nil {
+			return Result{Status: "missing_data", Warnings: []string{err.Error()}}
+		}
 	}
 	if len(policy.initialFuel) > 0 && req.EnableFuel && req.EnablePower {
 		warm := req
 		warm.energySupply = policy.initialFuel
 		// 供应项与真正加入量化的辅助目标须一致。重算矿源、运输、电耗和机组消耗，收敛后才返回。
 		seed, err := fuel.resolve(ctx, warm.energySupply, func(unsplit quant.Result) error {
-			_, _, err := resolveCandidateResources(ctx, warm, world, unsplit, planets, ids, len(ids), progress)
+			_, _, err := resolveCandidateResources(ctx, warm, world, unsplit, planets, ids, len(ids), progress, policy)
 			return err
 		})
 		if err == nil {
@@ -224,6 +245,7 @@ func (fuel *fuelQuantifier) evaluateEnergyPolicy(ctx context.Context, req Reques
 
 // settleEnergy 职责：完成一个分工的燃料量化与运输反馈；使用：普通或节省外供光子的电源策略；边界：只在收支稳定后把光子超额候选标为不可行。
 func (fuel *fuelQuantifier) settleEnergy(ctx context.Context, req Request, base quant.Result, world World, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, policy assignment, progress func(Progress)) Result {
+	ctx = context.WithValue(ctx, unitFuelQuantifierKey{}, fuel)
 	var afterTrim map[string]bool
 	for {
 		if search.Checkpoint(ctx) != nil {
@@ -289,7 +311,7 @@ func (fuel *fuelQuantifier) settleEnergy(ctx context.Context, req Request, base 
 		}
 		var err error
 		base, err = fuel.resolve(ctx, req.energySupply, func(unsplit quant.Result) error {
-			_, _, err := resolveCandidateResources(ctx, req, world, unsplit, planets, ids, len(ids), progress)
+			_, _, err := resolveCandidateResources(ctx, req, world, unsplit, planets, ids, len(ids), progress, policy)
 			return err
 		})
 		if err != nil {
@@ -431,11 +453,16 @@ func (c *candidate) sourceFor(site *location, choice EnergyChoice, mw float64, c
 		if fuel == 1804 {
 			source.Factor = 2
 		}
-		source.Count = int(math.Ceil(mw / (unit * source.Factor)))
+		perPlant := float64(device.Power.FuelUse) * 3600 * source.Factor / float64(item.HeatValue)
+		rated := unit * source.Factor
+		source.Count = int(math.Ceil(mw / rated))
 		if choice.Mode == "auto" && len(c.req.cyclePlantFloor) > 0 {
 			source.Count = max(source.Count, c.req.cyclePlantFloor[resourceSite{planetID: site.planet.ID, itemID: id}])
 		}
-		source.PowerMW = float64(source.Count) * unit * source.Factor
+		if c.req.ConstructionInserterLevel > 0 {
+			source.Count = fuelPlantCount(catalog, mw, rated, perPlant, c.req.ConstructionInserterLevel, source.Count)
+		}
+		source.PowerMW = float64(source.Count) * rated
 		source.FuelRatePerMinute = float64(source.Count) * float64(device.Power.FuelUse) * 3600 * source.Factor / float64(item.HeatValue)
 		return source, nil
 	case 2208:
@@ -491,7 +518,7 @@ func (c *candidate) sourceFor(site *location, choice EnergyChoice, mw float64, c
 	return source, nil
 }
 
-// fuelEstimate 职责：缓存一件每分钟燃料的上游成本；使用：同一候选的各星电源比较；边界：使用精确机器量，避免把单位需求的取整误差线性放大。
+// fuelEstimate 职责：只读的一件每分钟燃料量化；使用：同一轮分工中的电源比较；边界：使用精确机器量，不含矿源、运输或光子额度。
 type fuelEstimate struct {
 	plan     quant.Result
 	machines float64
@@ -513,15 +540,31 @@ func newEnergyEstimates() *energyEstimates {
 }
 
 func (c *candidate) estimateFuel(item int, estimates *energyEstimates) fuelEstimate {
-	if cached, found := estimates.fuels[item]; found {
-		return cached
-	}
-	q := c.req.Quant
-	q.Targets = []quant.Target{{ItemID: item, RatePerMinute: 1}}
 	ctx := c.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return fuelEstimate{err: err}
+	}
+	if cached, found := estimates.fuels[item]; found {
+		return cached
+	}
+	var estimate fuelEstimate
+	if fuel, ok := ctx.Value(unitFuelQuantifierKey{}).(*fuelQuantifier); ok {
+		estimate = fuel.unitQuote(ctx, item)
+	} else {
+		estimate = estimateUnitFuel(ctx, c.req.Quant, item)
+	}
+	if ctx.Err() == nil {
+		estimates.fuels[item] = estimate
+	}
+	return estimate
+}
+
+// estimateUnitFuel 只取静态配方成本，实际每一轮资源预留仍由 energyScore 单独执行。
+func estimateUnitFuel(ctx context.Context, q quant.Request, item int) fuelEstimate {
+	q.Targets = []quant.Target{{ItemID: item, RatePerMinute: 1}}
 	plan, err := quant.Solve(ctx, q)
 	estimate := fuelEstimate{plan: plan, powerMW: plan.PowerMW, err: err}
 	for _, line := range plan.Productions {
@@ -529,7 +572,6 @@ func (c *candidate) estimateFuel(item int, estimates *energyEstimates) fuelEstim
 	}
 	// 与主负荷核算相同的分拣臂预留，最终仍须按实际设备复核。
 	estimate.powerMW += estimate.machines * .054
-	estimates.fuels[item] = estimate
 	return estimate
 }
 
@@ -551,7 +593,8 @@ func (c *candidate) availableFuelRaw(item int, catalog *facts.Catalog) (availabl
 			if resource.ItemID != item {
 				continue
 			}
-			capacity, unit, facility := siteResourceCapacity(c.req, id, resource, math.MaxFloat64)
+			capacity, unit, facility := c.miningCapacity(id, resource, math.MaxFloat64)
+			unit = miningUnitWithOutlets(c.req, max(c.miningBeltLevel, c.req.ConstructionBeltLevel), facility, unit)
 			if limit, known := c.sourceLimits[resourceSite{planetID: id, itemID: item}]; known {
 				capacity = min(capacity, limit)
 			}
@@ -795,15 +838,26 @@ func (c *candidate) planEnergy() error {
 		}
 	}
 	loads := map[int64]float64{}
-	for _, id := range c.ids {
-		site := c.world[id]
+	mineRelays := c.mineRelayPower()
+	siteLoad := func(id int64, site *location) float64 {
 		arms := float64(site.plan.Plan.MachineCount) * .054
 		if len(c.ids) > 1 && c.req.ConstructionInserterLevel > 0 {
 			arms = max(arms, MinimumFactoryInserterMW(catalog, c.req.Quant.Dataset, site.plan.Plan.Productions, c.req.ConstructionInserterLevel))
-			arms = estimatedFactoryEquipmentMW(catalog, c.req, site, arms)
+			arms = estimatedFactoryEquipmentMW(c.ctx, catalog, c.req, site, arms)
 		}
-		droneMW := estimatedFactoryDronePower(site, c.req.ConstructionDroneCargo, c.estimateExportRelay)
-		loads[id] = (powerDemand(catalog, site) + c.req.postPowerShipping[id] + arms + droneMW) * max(1, c.powerMultipliers[id])
+		droneMW := estimatedFactoryDronePower(site, c.req.ConstructionDroneCargo, c.estimateExportRelay) + mineRelays[id]
+		return (powerDemand(catalog, site) + c.req.postPowerShipping[id] + arms + droneMW) * max(1, c.powerMultipliers[id])
+	}
+	hasHubs := c.req.EnablePower && slices.ContainsFunc(c.ids, func(id int64) bool {
+		choice := c.req.energyChoice(id)
+		return choice.Mode == "fixed" && choice.FacilityID == 2209
+	})
+	for _, id := range c.ids {
+		site := c.world[id]
+		if hasHubs {
+			// 跨星充放电可能给前序星球追加负荷，需要所有工地的初始账。
+			loads[id] = siteLoad(id, site)
+		}
 		if p := site.plan.Photons; p != nil {
 			consume(site, 1209, p.LensRatePerMinute)
 		}
@@ -851,6 +905,10 @@ func (c *candidate) planEnergy() error {
 	}
 	for _, id := range c.ids {
 		site, mw := c.world[id], loads[id]
+		if !hasHubs {
+			// 普通分工的选电按原星球顺序执行；前一星已经不合约时，不再估算候选后续的全厂辅机。
+			mw = siteLoad(id, site)
+		}
 		if mw <= 0 {
 			continue
 		}
@@ -880,6 +938,11 @@ func (c *candidate) planEnergy() error {
 		power := site.plan.Power
 		power.Sources = append(power.Sources, source)
 		power.RequiredMW = mw
+		if level := c.req.ConstructionInserterLevel; level > 0 && source.FuelItemID != 0 && source.Count > 0 &&
+			(source.FacilityID == 2204 || source.FacilityID == 2210 || source.FacilityID == 2211) {
+			arms, towers := FuelFeedMinimum(catalog, source.Count, source.FuelRatePerMinute/float64(source.Count), level)
+			power.RequiredMW += arms + float64(towers)*fuelFeedTowerMW(catalog)
+		}
 		power.PowerMW += source.PowerMW
 		power.Count += source.Count
 		power.FacilityID = source.FacilityID
@@ -927,9 +990,13 @@ func (c *candidate) retainLocalFuel(item int) {
 		if !significant(rate) {
 			continue
 		}
+		remaining := route.RatePerMinute - rate
+		if !significant(remaining) {
+			// 与建航线时的最小净流一致。燃料逐星扣除后的舍入尾差不能再占用一对塔口或一艘船。
+			rate, remaining = route.RatePerMinute, 0
+		}
 		from.balance[item] += rate
 		to.balance[item] -= rate
-		remaining := route.RatePerMinute - rate
 		share := remaining / route.RatePerMinute
 		from.fleet = max(0, from.fleet-route.VesselLoad*(1-share))
 		from.plan.OutboundVesselMW = max(0, from.plan.OutboundVesselMW-route.VesselPowerMW*(1-share))
@@ -950,8 +1017,11 @@ func (site *location) reduceFuelPort(port Port) {
 		old := &site.plan.Ports[i]
 		if old.ItemID == port.ItemID && old.Kind == port.Kind && old.PeerPlanetID == port.PeerPlanetID {
 			old.RatePerMinute = max(0, old.RatePerMinute-port.RatePerMinute)
-			if old.RatePerMinute == 0 && old.StorageItems == 0 {
-				site.plan.Ports = slices.Delete(site.plan.Ports, i, i+1)
+			if !significant(old.RatePerMinute) {
+				old.RatePerMinute = 0
+				if old.StorageItems == 0 {
+					site.plan.Ports = slices.Delete(site.plan.Ports, i, i+1)
+				}
 			}
 			return
 		}

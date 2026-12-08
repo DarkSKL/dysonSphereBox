@@ -78,9 +78,8 @@ func (idx obstacleIndex) overlapsBox(box placement.Box) bool {
 	for x := obstacleCell(low[0]); x <= obstacleCell(high[0]); x++ {
 		for y := obstacleCell(low[1]); y <= obstacleCell(high[1]); y++ {
 			for z := obstacleCell(low[2]); z <= obstacleCell(high[2]); z++ {
-				for _, sphere := range idx.volume[[3]int{x, y, z}] {
-					p := placement.Vector{float64(sphere.center.X), float64(sphere.center.Y), float64(sphere.center.Z)}
-					if box.SegmentDistanceSquared(p, p) <= sphere.radius*sphere.radius {
+				for _, sphere := range idx.volume[obstacleCellKey(x, y, z)] {
+					if box.SegmentDistanceSquared(sphere.center, sphere.center) <= sphere.radius*sphere.radius {
 						return true
 					}
 				}
@@ -97,7 +96,7 @@ func (req *Request) siteOccupied(ctx context.Context, objects []Object, index ob
 
 // siteOccupiedAfterPlacement 保留高带和分拣器臂矿检查，供已完成普通占位的模板使用。
 func (req *Request) siteOccupiedAfterPlacement(ctx context.Context, objects []Object, index obstacleIndex, catalog *placement.Catalog) bool {
-	if index.elevatedBeltConflict(objects) || index.crossGroupElevatedBeltConflict(objects, catalog) {
+	if index.crossGroupElevatedBeltConflict(objects, catalog) {
 		return true
 	}
 	arm, err := req.inserterVeinConflict(ctx, objects)

@@ -4,13 +4,104 @@ package planet
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/industryplan/search"
 )
+
+// appendCommissionedFleet 先沿用原有共享船槽。仅实际机位证明超限时，从同一布局重新分配专用中继。
+func appendCommissionedFleet(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog, actual *industryplan.PlanetActual) error {
+	run := func(input ProductionRequest) error {
+		if err := appendFleetStations(ctx, req, input, catalog, actual); err != nil {
+			return err
+		}
+		return accountLocalFreight(req, input, actual)
+	}
+	if len(input.Plan.OutboundFleet) == 0 || input.Options.DroneCargo <= 0 || input.Options.DroneSpeed <= 0 {
+		return run(input)
+	}
+	// 这两个步骤只修改既有物流设备参数、追加塔和更新实际派机回执。
+	params := map[int][]int32{}
+	count := len(req.Objects)
+	for i, o := range req.Objects {
+		switch o.Building.ItemID {
+		case 2103, 2104, 2316:
+			params[i] = slices.Clone(o.Building.Parameters)
+		}
+	}
+	priorFleet, warningCount := actual.Fleet, len(actual.Warnings)
+	err := run(input)
+	var failed *industryplan.LocalFleetError
+	if err == nil || ctx.Err() != nil || !errors.As(err, &failed) || failed.Capacity != 100 || failed.ItemID <= 0 {
+		return err
+	}
+	hasRelay := func(item int, shared bool) bool {
+		for _, o := range req.Objects {
+			if o.Building.ItemID == 2104 && isLocalRelay(&o.Building, item) && (!shared || hasOtherLocalCargo(&o.Building, item)) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasRelay(failed.ItemID, false) {
+		return err
+	}
+	restore := func() {
+		req.Objects = req.Objects[:count]
+		for i, p := range params {
+			req.Objects[i].Building.Parameters = slices.Clone(p)
+		}
+		actual.Fleet, actual.Warnings = priorFleet, actual.Warnings[:warningCount]
+		req.dronePowerMW, req.droneChargingMW = 0, nil
+	}
+	restore()
+	input.Options.dedicatedRelayItem = failed.ItemID
+	if retry := run(input); retry != nil {
+		var next *industryplan.LocalFleetError
+		fallback := err
+		if errors.As(retry, &next) {
+			if next.Required < failed.Required {
+				fallback = retry
+			}
+			// 首次分流可能让另一种货物接管超限塔。保留新的证据，只从同一实物前缀再试一次。
+			if ctx.Err() == nil && next.Capacity == 100 && next.ItemID > 0 && next.ItemID != failed.ItemID &&
+				hasRelay(next.ItemID, true) {
+				restore()
+				input.Options.secondRelayItem = next.ItemID
+				if run(input) == nil {
+					fallback = nil
+				}
+			}
+		}
+		if fallback != nil {
+			restore()
+			return fallback
+		}
+	}
+	if limit := input.Options.MiningStationLimit; limit > 0 {
+		count := 0
+		for _, o := range req.Objects {
+			if o.Building.ItemID == 2104 {
+				count++
+			}
+		}
+		if count > limit {
+			restore()
+			return err
+		}
+	}
+	ids := fmt.Sprint(failed.ItemID)
+	if second := input.Options.secondRelayItem; second > 0 {
+		ids += fmt.Sprintf("、%d", second)
+	}
+	actual.Warnings = append(actual.Warnings, fmt.Sprintf("物品 %s 已改用独立的本地接货中继或原有直供塔，重新核对本地机位、远程货槽及发船上限。", ids))
+	return nil
+}
 
 // appendFleetStations 在矿区、制造和接驳完成后，按实际远供槽、货物船时与每塔共享船位分配出航船队。
 func appendFleetStations(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog, actual ...*industryplan.PlanetActual) error {

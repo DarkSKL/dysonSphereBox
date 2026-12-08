@@ -42,18 +42,34 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		}
 		return candidate.buildDenseStationBoundaries(ctx, config, spec.LinearTowers)
 	}
-	limits, err := candidate.layoutHeightCandidates(ctx, req, dataset, true)
-	if err != nil {
-		return err
+	// 独立种子保留入场时的供电设置。机器行装配过程中会暂时关闭局部布电。
+	seed := &builder{setting: candidate.setting, policy: candidate.policy, flowGraph: candidate.flowGraph, preview: candidate.preview}
+	measure := func() (float64, error) {
+		limits, err := seed.layoutHeightCandidates(ctx, req, dataset, true)
+		if err != nil {
+			return 0, err
+		}
+		if len(limits) == 0 {
+			return 0, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔候选缺少真实占位高度"}
+		}
+		if spec.HeightChoice < len(limits) {
+			return limits[spec.HeightChoice], nil
+		}
+		return limits[0], nil
 	}
-	if len(limits) == 0 {
-		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔候选缺少真实占位高度"}
+	limit := 0.
+	if !req.FirstVerifiedLayout || spec.Street || candidate.directBoundaryExtentScale == 0 || req.SurfaceLayout == nil || req.SurfaceLayout.LatitudeZone == "" {
+		var err error
+		limit, err = measure()
+		if err != nil {
+			return err
+		}
+		measure = nil
 	}
-	limit := limits[0]
-	if len(limits) > spec.HeightChoice {
-		limit = limits[spec.HeightChoice]
+	err := candidate.prepareRowsWithHeight(ctx, req, dataset, limit, true, measure)
+	if err == nil {
+		err = candidate.completePreparedConnected(ctx, req)
 	}
-	err = candidate.assembleConnectedVariant(ctx, req, dataset, limit, true)
 	if err == nil && candidate.denseLatitudeSpan > 0 {
 		low, high := bounds(candidate.all)
 		if math.Ceil(high.y-low.y)+1 > candidate.denseLatitudeSpan+1e-6 {

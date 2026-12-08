@@ -88,6 +88,28 @@ func TestFindPowerPathNodeBoundary(t *testing.T) {
 	}
 }
 
+// TestFindPowerPathRechecksBlockedPositionOnNextSearch 核验同一格点只在当前不变障碍下复用，下一次可重新通电。
+func TestFindPowerPathRechecksBlockedPositionOnNextSearch(t *testing.T) {
+	start, target := Position{}, Position{Longitude: .13}
+	starts := []powerNode{{position: start, point: powerGridPoint(start), connect: 22.5, cover: 10.5}}
+	checks := map[Position]int{}
+	_, err := findPowerPathWithRadii(t.Context(), starts, powerGridPoint(target), 0, 22.5, 10.5,
+		func(p Position) bool { checks[p]++; return false }, powerGridPoint, []float64{20, 20})
+	if err == nil || len(checks) == 0 {
+		t.Fatalf("阻挡前缀应无可用路径，查询 %d，错误 %v", len(checks), err)
+	}
+	for p, times := range checks {
+		if times != 1 {
+			t.Fatalf("格点 %+v 重复检查了 %d 次", p, times)
+		}
+	}
+	path, err := findPowerPath(t.Context(), starts, powerGridPoint(target), 0, 22.5, 10.5,
+		func(Position) bool { return true }, powerGridPoint)
+	if err != nil || len(path) == 0 || checks[path[0].position] != 1 {
+		t.Fatalf("解除原有障碍应重新经该点通电：%v，%v", path, err)
+	}
+}
+
 // TestFixedNodesConnectFromFarEnd 核验工区另一端接电的情况；间距刚刚过界的孤立杆不能混入已接通分量。
 func TestFixedNodesConnectFromFarEnd(t *testing.T) {
 	node := func(x float64) powerNode { return powerNode{point: placement.Vector{x, 0, 0}, connect: 22.5} }
@@ -98,6 +120,26 @@ func TestFixedNodesConnectFromFarEnd(t *testing.T) {
 	}
 	if got := connectedFixedNodes(t.Context(), network, []powerNode{node(67.51), node(45.01), node(22.51)}); len(got) != 0 {
 		t.Fatalf("断开 0.01 游戏米的固定分量不应获电：%v", got)
+	}
+}
+
+// TestPowerCoverageIndex 核对跨体素、负坐标、原版半径边缘和新增电杆的查询与逐节点检查一致。
+func TestPowerCoverageIndex(t *testing.T) {
+	var index powerCoverageIndex
+	nodes := []powerNode{{point: placement.Vector{-16, 3, 0}, cover: 10.5}, {point: placement.Vector{32, -16, 0}, cover: 0}}
+	queries := []placement.Vector{{-26.5, 3, 0}, {-26.50001, 3, 0}, {-5.5, 3, 0}, {-7, 12, 0}, {32, -16, 0}, {32.01, -16, 0}, {48, 8, 1}}
+	for pass := 0; pass < 2; pass++ {
+		for _, p := range queries {
+			covered := false
+			for _, node := range nodes {
+				r := float32(node.cover)
+				covered = covered || powerGridDistanceSquared(node.point, p) <= r*r
+			}
+			if got := index.covers(nodes, p); got != covered {
+				t.Fatalf("节点数 %d、坐标 %v，分桶判定 %v，逐节点判定 %v", len(nodes), p, got, covered)
+			}
+		}
+		nodes = append(nodes, powerNode{point: placement.Vector{47, 8, 1}, cover: 4.5})
 	}
 }
 
@@ -207,5 +249,30 @@ func TestPowerGridAdvancedMiner(t *testing.T) {
 		if _, err := Build(context.Background(), req); err != nil {
 			t.Fatalf("朝向 %v 的矿机和电杆无法施工：%v", tc.yaw, err)
 		}
+	}
+}
+
+// TestPowerShoreHopUsesNativeConnection 验证两岸间20米步幅不够、但合法较长步幅能让水泵进入覆盖。
+func TestPowerShoreHopUsesNativeConnection(t *testing.T) {
+	start := Position{}
+	target := powerGridPoint(Position{Longitude: .15})
+	point := powerGridPoint
+	origin := point(start)
+	shore := snapToGround(origin.Add(placement.Vector{21, 0, 0}))
+	fixed := []powerNode{{position: start, point: origin, connect: 22.5, cover: 10.5}}
+	available := func(p Position) bool { return p == shore }
+	if _, err := findPowerPath(t.Context(), fixed, target, 0, 22.5, 10.5, available, point); err == nil {
+		t.Fatal("原20米候选不应飞越测试水面")
+	}
+	path, err := findPowerPathWithRadii(t.Context(), fixed, target, 0, 22.5, 10.5, available, point, []float64{22.25, 21, 20, 15, 10, 6, 4.5})
+	if err != nil || len(path) != 1 || path[0].position != shore || powerGridDistanceSquared(origin, path[0].point) > 22.5*22.5 || powerGridDistanceSquared(target, path[0].point) > 10.5*10.5 {
+		t.Fatalf("新岸位未按原版连接/覆盖：%+v %v", path, err)
+	}
+	if _, err := findPowerPathWithRadii(t.Context(), fixed, target, 0, 20, 10.5, available, point, []float64{22.25, 21}); err != nil {
+		t.Fatal("已连接旧杆仍按其原版长度接电", err)
+	}
+	fixed[0].connect = 20
+	if _, err := findPowerPathWithRadii(t.Context(), fixed, target, 0, 20, 10.5, available, point, []float64{22.25, 21}); err == nil {
+		t.Fatal("补搜步幅不应放宽旧杆和新杆的连接距离")
 	}
 }

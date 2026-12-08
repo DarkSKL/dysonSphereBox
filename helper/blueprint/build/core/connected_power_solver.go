@@ -117,28 +117,30 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 			if point.z != 0 {
 				return nil
 			}
-			covered, err := index.withinCover(point, consumer.world)
-			if err != nil {
-				return err
-			}
-			if !covered {
-				return nil
-			}
 			number, exists := positions[point]
-			if !exists {
-				available, err := index.available(point)
+			if exists {
+				// 固定工区的同一塔位只投影和核对净空一次。各耗电中心仍用自己的三维距离判断覆盖。
+				if number < 0 || !index.covers(solver.choices[number].world, consumer.world) {
+					return nil
+				}
+			} else {
+				covered, err := index.withinCover(point, consumer.world)
+				if err != nil {
+					return err
+				}
+				if !covered {
+					return nil
+				}
+				world, boxes, available, err := index.availablePole(point)
 				if err != nil {
 					return err
 				}
 				if !available {
+					positions[point] = -1
 					return nil
 				}
 				number = len(solver.choices)
 				positions[point] = number
-				world, boxes, err := index.poleGeometry(point)
-				if err != nil {
-					return err
-				}
 				low, high := placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 				for _, box := range boxes {
 					lo, hi := box.Bounds()

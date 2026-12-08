@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"DysonSphereBox/helper/blueprint/build"
+	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/quant"
@@ -224,7 +225,7 @@ func cachedDirectTemplate(ctx context.Context, templates *sync.Map, key string, 
 }
 
 // placeDirectModules 用与独立块相同的塔生成器和球面投影核验组合；一次机会限时，组合不可用不消耗任何落点、产能或端口。
-func placeDirectModules(ctx context.Context, req Request, input ProductionRequest, group []int, parallel int, region build.DensityLatitudeOption, occupied obstacleIndex, catalog *placement.Catalog, templates *sync.Map, cursors map[string]*moduleSiteCursor, misses *atomic.Int32) ([]Object, moduleTemplate, error) {
+func placeDirectModules(ctx context.Context, req Request, input ProductionRequest, group []int, parallel int, region build.DensityLatitudeOption, occupied obstacleIndex, catalog *placement.Catalog, templates *sync.Map, cursors map[string]*moduleSiteCursor, misses *atomic.Int32, short bool) ([]Object, moduleTemplate, error) {
 	material, key, err := directTemplateInput(ctx, input, group, parallel, region)
 	if err != nil || key == "" {
 		return nil, moduleTemplate{}, err
@@ -240,7 +241,13 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 			return nil, moduleTemplate{}, nil
 		}
 		var started bool
-		template, started = cachedDirectTemplate(ctx, templates, key, input, material, parallel, region, false)
+		if short {
+			template, started = buildFastDirectTemplateOnce(ctx, templates, key, parallel, func() moduleTemplate {
+				return generateDirectTemplate(ctx, input, material, parallel, region)
+			})
+		} else {
+			template, started = cachedDirectTemplate(ctx, templates, key, input, material, parallel, region, false)
+		}
 		ok = !started
 		if ctx.Err() != nil {
 			return nil, moduleTemplate{}, ctx.Err()
@@ -260,6 +267,9 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 		cursor := cursors[siteKey]
 		if cursor == nil {
 			cursor = &moduleSiteCursor{}
+			if jobs, ok := ctx.Value(templateJobsKey{}).(*templateJobs); ok && !buildcore.CandidateBudgetLimited(ctx) {
+				cursor.offAnchor = offAnchorScope{&jobs.offAnchorProofs, input.Resources.SHA256, input.Resources.Tick}
+			}
 			cursors[siteKey] = cursor
 		}
 		recordPrefix := resumeModuleSite(templates, req, input.Resources, shape, group[0], input.Plan.BlockIDs, cursor)

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 )
@@ -69,6 +70,22 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 		}
 		high, limitCause = mid, err
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, fmt.Sprintf("已在原订单之外接入 %d 台固体矿机。继续扩采时遇到限制：%v", low, limitCause))
+	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
 	return best, nil
+}
+
+// optionalMiningLimitNotice 只描述已验工区以外的扩采限制，不把被淘汰候选的供电故障归到成品。
+func optionalMiningLimitNotice(extra int, limit error) string {
+	var power *industryplan.PowerLoadError
+	var placement *Error
+	var geometry *blueprint.Error
+	if errors.As(limit, &power) || errors.As(limit, &placement) && (placement.Code == "PLANET_POWER" ||
+		placement.Code == "PLANET_POWER_SITE" || placement.Code == "PLANET_POWER_GRID") ||
+		errors.As(limit, &geometry) && (geometry.Code == "GEN_E_POWER_COVERAGE" || geometry.Code == "GEN_E_POWER_NETWORK") {
+		if extra == 0 {
+			return "已核验本单施工。额外矿机未通过供电核验，未纳入施工清单。"
+		}
+		return fmt.Sprintf("已核验新建工区，另接入 %d 台固体矿机。更多矿机未通过供电核验，未纳入施工清单。", extra)
+	}
+	return fmt.Sprintf("已在原订单之外接入 %d 台固体矿机。继续扩采时遇到限制：%v", extra, limit)
 }

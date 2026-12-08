@@ -93,7 +93,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		old, exists := goalSet[candidate.point]
 		if !exists {
 			// 一个合法入边仍可能只通向封闭死路；仅以同一有向规则证明短链无解时才排除目标。
-			if !env.transportGoalHasApproach(ctx, start, candidate.point, source, target, inside) {
+			if !env.transportGoalHasApproach(ctx, start, candidate.point, source, target, inside, goals) {
 				continue
 			}
 			goals = append(goals, candidate.point)

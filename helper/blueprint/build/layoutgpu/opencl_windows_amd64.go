@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sort"
 	"unsafe"
 
@@ -45,6 +46,8 @@ type clDevice struct {
 	context, queue, program, kernel uintptr
 	input, output                   uintptr
 	staging                         []Bounds
+	residentMoving                  int
+	dimensions                      [4]uint32
 }
 
 func clError(op string, code int32) error { return fmt.Errorf("OpenCL %s（%d）", op, code) }
@@ -190,8 +193,16 @@ func (d *clDevice) close() {
 // witnesses 复用设备缓冲区，同步传输确保驱动不会持有返回后的 Go 切片。
 func (d *clDevice) witnesses(moving, fixed []Bounds, width, height int) ([]uint32, error) {
 	result := make([]uint32, width*height)
-	d.staging = append(append(d.staging[:0], moving...), fixed...)
-	status, _, _ := writeBuffer.Call(d.queue, d.input, 1, 0, uintptr(len(d.staging))*unsafe.Sizeof(Bounds{}), uintptr(unsafe.Pointer(&d.staging[0])), 0, 0, 0)
+	// 固定轮廓仍在同一设备地址且逐项相等时，只上传本轮移动轮廓。
+	// 形状数量或固定布局变化则仍以单次上传提交两组轮廓。
+	upload := moving
+	if d.residentMoving != len(moving) || !slices.Equal(d.staging[d.residentMoving:], fixed) {
+		d.staging = append(append(d.staging[:0], moving...), fixed...)
+		d.residentMoving = len(moving)
+		upload = d.staging
+	}
+	status, _, _ := writeBuffer.Call(d.queue, d.input, 1, 0, uintptr(len(upload))*unsafe.Sizeof(Bounds{}), uintptr(unsafe.Pointer(&upload[0])), 0, 0, 0)
+	runtime.KeepAlive(upload)
 	if int32(status) != 0 {
 		return nil, clError("上传轮廓", int32(status))
 	}
@@ -202,9 +213,12 @@ func (d *clDevice) witnesses(moving, fixed []Bounds, width, height int) ([]uint3
 		return nil, clError("清空候选表", int32(status))
 	}
 	dimensions := [4]uint32{uint32(len(moving)), uint32(len(fixed)), uint32(width), uint32(height)}
-	status, _, _ = setArg.Call(d.kernel, 2, unsafe.Sizeof(dimensions), uintptr(unsafe.Pointer(&dimensions)))
-	if int32(status) != 0 {
-		return nil, clError("设置格网参数", int32(status))
+	if dimensions != d.dimensions {
+		status, _, _ = setArg.Call(d.kernel, 2, unsafe.Sizeof(dimensions), uintptr(unsafe.Pointer(&dimensions)))
+		if int32(status) != 0 {
+			return nil, clError("设置格网参数", int32(status))
+		}
+		d.dimensions = dimensions
 	}
 	work := uintptr(len(moving)) * uintptr(len(fixed))
 	status, _, _ = runKernel.Call(d.queue, d.kernel, 1, 0, uintptr(unsafe.Pointer(&work)), 0, 0, 0, 0)

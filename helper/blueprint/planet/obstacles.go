@@ -14,7 +14,7 @@ import (
 
 // obstacleBox 职责：保留存档占位及保守半径；使用：球面快速筛选；边界：不修改对象。
 type obstacleBox struct {
-	center geometry.WorldPoint
+	center placement.Vector
 	radius float64
 }
 
@@ -27,16 +27,22 @@ type stationObstacle struct {
 
 // obstacleIndex 职责：按世界空间 16 米体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
 type obstacleIndex struct {
-	elevatedFurnaces  map[[3]int][]furnaceBeltBounds
-	beltBuildingBoxes map[[3]int][]furnaceBeltBounds
-	elevatedBelts     map[[3]int][]crossGroupBelt
-	volume, surface   map[[3]int][]obstacleBox
-	stations          map[[3]int][]stationObstacle
-	enemyBoxes        obstacleBoxes
+	// manufacturingPrefix 标明此索引含已验证输入及随后按同规则追加的全部制造前缀。
+	manufacturingPrefix bool
+	beltBuildingBoxes   map[[3]int][]beltBuildingBounds
+	elevatedBelts       map[[3]int][]crossGroupBelt
+	volume, surface     map[uint32][]obstacleBox
+	stations            map[[3]int][]stationObstacle
+	enemyBoxes          obstacleBoxes
 }
 
 // obstacleCell 职责：换算坐标所属体素；使用：空间哈希；边界：负坐标向下取整。
 func obstacleCell(value float64) int { return int(math.Floor(value / 16)) }
+
+// obstacleCellKey 将原版球面 16 米体素的三个坐标打包。超出 256 格跨度的点即使落入同桶也按实际距离核验。
+func obstacleCellKey(x, y, z int) uint32 {
+	return uint32(uint8(x))<<16 | uint32(uint8(y))<<8 | uint32(uint8(z))
+}
 
 // newObstacleIndex 职责：载入已知存档范围；使用：反复布局查询；边界：无效数据由装配入口拒绝。
 func newObstacleIndex(obstacles []Obstacle) obstacleIndex {
@@ -70,14 +76,18 @@ func (idx *obstacleIndex) add(o Obstacle) {
 		center = surfacePoint(center)
 	}
 	if *target == nil {
-		*target = make(map[[3]int][]obstacleBox)
+		*target = make(map[uint32][]obstacleBox)
 	}
 	x, y, z := float64(center.X), float64(center.Y), float64(center.Z)
-	for ix := obstacleCell(x - o.Radius); ix <= obstacleCell(x+o.Radius); ix++ {
-		for iy := obstacleCell(y - o.Radius); iy <= obstacleCell(y+o.Radius); iy++ {
-			for iz := obstacleCell(z - o.Radius); iz <= obstacleCell(z+o.Radius); iz++ {
-				key := [3]int{ix, iy, iz}
-				(*target)[key] = append((*target)[key], obstacleBox{center, o.Radius})
+	box := obstacleBox{placement.Vector{x, y, z}, o.Radius}
+	x0, x1 := obstacleCell(x-o.Radius), obstacleCell(x+o.Radius)
+	y0, y1 := obstacleCell(y-o.Radius), obstacleCell(y+o.Radius)
+	z0, z1 := obstacleCell(z-o.Radius), obstacleCell(z+o.Radius)
+	for ix := x0; ix <= x1; ix++ {
+		for iy := y0; iy <= y1; iy++ {
+			for iz := z0; iz <= z1; iz++ {
+				key := obstacleCellKey(ix, iy, iz)
+				(*target)[key] = append((*target)[key], box)
 			}
 		}
 	}
@@ -187,16 +197,19 @@ func surfacePoint(p geometry.WorldPoint) geometry.WorldPoint {
 }
 
 // overlapsObstacle 职责：执行单一三维体素集合的相交查询；使用：普通占用及已投影地表区；边界：使用游戏米。
-func overlapsObstacle(boxes map[[3]int][]obstacleBox, p geometry.WorldPoint, radius float64) bool {
+func overlapsObstacle(boxes map[uint32][]obstacleBox, p geometry.WorldPoint, radius float64) bool {
 	if len(boxes) == 0 {
 		return false
 	}
 	x, y, z := float64(p.X), float64(p.Y), float64(p.Z)
-	for ix := obstacleCell(x - radius); ix <= obstacleCell(x+radius); ix++ {
-		for iy := obstacleCell(y - radius); iy <= obstacleCell(y+radius); iy++ {
-			for iz := obstacleCell(z - radius); iz <= obstacleCell(z+radius); iz++ {
-				for _, other := range boxes[[3]int{ix, iy, iz}] {
-					dx, dy, dz := float64(p.X-other.center.X), float64(p.Y-other.center.Y), float64(p.Z-other.center.Z)
+	x0, x1 := obstacleCell(x-radius), obstacleCell(x+radius)
+	y0, y1 := obstacleCell(y-radius), obstacleCell(y+radius)
+	z0, z1 := obstacleCell(z-radius), obstacleCell(z+radius)
+	for ix := x0; ix <= x1; ix++ {
+		for iy := y0; iy <= y1; iy++ {
+			for iz := z0; iz <= z1; iz++ {
+				for _, other := range boxes[obstacleCellKey(ix, iy, iz)] {
+					dx, dy, dz := x-other.center[0], y-other.center[1], z-other.center[2]
 					r := radius + other.radius
 					if dx*dx+dy*dy+dz*dz < r*r {
 						return true
@@ -210,27 +223,14 @@ func overlapsObstacle(boxes map[[3]int][]obstacleBox, p geometry.WorldPoint, rad
 
 // recordRadius 职责：获取原型建造盒的保守球；使用：存量避让；边界：动态建筑最少预留一格，未知原型由最终几何复核。
 func recordRadius(catalog *placement.Catalog, building blueprint.Building) float64 {
-	r := .65
-	if shapes, err := catalog.Shapes(building.ItemID, building.ModelIndex); err == nil {
-		for _, shape := range shapes {
-			magnitude := func(v [3]float32) float64 {
-				return math.Sqrt(float64(v[0])*float64(v[0]) + float64(v[1])*float64(v[1]) + float64(v[2])*float64(v[2]))
-			}
-			r = max(r, magnitude(shape.Position)+magnitude(shape.Extents))
-		}
-	}
-	return r
+	radius, _ := catalog.ColliderRadii(building.ItemID, building.ModelIndex)
+	return max(.65, radius)
 }
 
 // groundRadius 职责：计算原型地表水平投影包围；使用：地基和不占物流塔空间的地面电杆；边界：不把设备高度当横向半径。
 func groundRadius(catalog *placement.Catalog, building blueprint.Building) float64 {
-	radius := .45
-	if boxes, err := catalog.Shapes(building.ItemID, building.ModelIndex); err == nil {
-		for _, box := range boxes {
-			radius = max(radius, math.Hypot(float64(box.Position[0]), float64(box.Position[2]))+math.Hypot(float64(box.Extents[0]), float64(box.Extents[2])))
-		}
-	}
-	return radius
+	_, radius := catalog.ColliderRadii(building.ItemID, building.ModelIndex)
+	return max(.45, radius)
 }
 
 // placementIndices 保存分别适用存量建筑规则和矿点规则的只读空间索引。
@@ -240,15 +240,23 @@ type placementIndices struct {
 
 // indexPlacement 为不可变的障碍、矿点各建立一次索引。存量半径和端点在建索引前检查。
 func indexPlacement(req Request) (*placementIndices, error) {
-	for _, obstacle := range req.Obstacles {
+	if !validPlacementObstacles(req.Obstacles) {
+		return nil, &Error{PlanetID: req.PlanetID, Code: "PLANET_OBSTACLE", Message: "存量建筑位置或占用半径无效"}
+	}
+	return &placementIndices{newObstacleIndex(req.Obstacles), newObstacleIndex(req.minerals)}, nil
+}
+
+// validPlacementObstacles 使用与整星入口相同的索引输入校验，不把无效数据视为可忽略的空桶。
+func validPlacementObstacles(obstacles []Obstacle) bool {
+	for _, obstacle := range obstacles {
 		if obstacle.enemyBox != nil && obstacle.enemyBox.Valid() {
 			continue
 		}
 		if !validPosition(obstacle.Position) || !(obstacle.Radius > 0 && obstacle.Radius <= 100) {
-			return nil, &Error{PlanetID: req.PlanetID, Code: "PLANET_OBSTACLE", Message: "存量建筑位置或占用半径无效"}
+			return false
 		}
 	}
-	return &placementIndices{newObstacleIndex(req.Obstacles), newObstacleIndex(req.minerals)}, nil
+	return true
 }
 
 // validatePlacement 检查实际双端点、地面和已知障碍，保留物品与模块定位。
@@ -312,6 +320,9 @@ func validatePlacement(ctx context.Context, req Request, records []blueprint.Bui
 			item := records[i].ItemID
 			if item != 2301 && item != 2316 && item != 2307 && minerals.conflicts(p, ground) {
 				return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_VEIN_OCCUPIED", Message: fmt.Sprintf("建筑 %d 占用了需保留的矿点", obj.Building.Index)}
+			}
+			if position == obj.Second {
+				break
 			}
 		}
 	}

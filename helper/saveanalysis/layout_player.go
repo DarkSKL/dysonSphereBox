@@ -11,7 +11,7 @@ type layoutPlayer struct {
 func (r *reader) readPlayer(props ...int64) *layoutPlayer {
 	r.section = "Player"
 	v := &layoutPlayer{}
-	r.expect(r.number(4, true), 7, "Player.version")
+	r.expect(r.number(4, true), r.saveFormat, "Player.version")
 	r.skip(17)
 	r.readVector3()
 	r.readVectorLF3()
@@ -25,7 +25,27 @@ func (r *reader) readPlayer(props ...int64) *layoutPlayer {
 	r.readPlayerNavigation()
 	r.readVegetableCollection()
 	r.skip(8)
+	if r.saveFormat == 8 {
+		r.readItemChecklist()
+	}
 	return v
+}
+
+// readItemChecklist 职责：消费玩家物料清单及分页；使用：Player v8；边界：不把清单需求当作实际库存。
+func (r *reader) readItemChecklist() {
+	r.expect(r.number(4, true), 0, "ItemChecklist.version")
+	n := r.length(r.number(4, true))
+	for i := int64(0); i < n; i++ {
+		r.expect(r.number(4, true), 0, "ItemChecklistPage.version")
+		for field := 0; field < 2; field++ {
+			if r.length(r.number(4, true)) != 0 {
+				r.string()
+			}
+		}
+		r.skip(12) // 页行数、列数与数组容量。
+		r.skip(r.length(r.number(4, true)) * 8)
+	}
+	r.skip(4) // 清单布局。
 }
 
 // layoutMecha 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
@@ -682,10 +702,14 @@ type layoutPlayerNavigation struct {
 func (r *reader) readPlayerNavigation(props ...int64) *layoutPlayerNavigation {
 	r.section = "PlayerNavigation"
 	v := &layoutPlayerNavigation{}
-	r.expect(r.number(4, true), 2, "PlayerNavigation.version")
+	r.expectSaveVersion(2, 3, "PlayerNavigation.version")
 	r.skip(5)
 	r.readVectorLF3()
-	r.skip(47)
+	r.skip(8) // 指示天体与敌方实体。
+	if r.saveFormat == 8 {
+		r.skip(4) // 装饰目标键，未指向装饰时为零。
+	}
+	r.skip(39)
 	return v
 }
 

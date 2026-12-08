@@ -21,13 +21,13 @@ func TestFrozenAFElevatedBeltCrossesOtherFurnace(t *testing.T) {
 	if placementConflict([]Object{belt}, idx, catalog) {
 		t.Fatal("old broad check unexpectedly rejects actual witness")
 	}
-	idx.addFurnaces([]Object{furnace}, catalog)
-	if !idx.elevatedBeltConflict([]Object{belt}) {
+	idx.addElevatedBeltObstacles([]Object{furnace}, catalog)
+	if !idx.crossGroupElevatedBeltConflict([]Object{belt}, catalog) {
 		t.Fatal("missed captured elevated belt collision")
 	}
 	belt.First.Longitude += .10
 	belt.Second = belt.First
-	if idx.elevatedBeltConflict([]Object{belt}) {
+	if idx.crossGroupElevatedBeltConflict([]Object{belt}, catalog) {
 		t.Fatal("rejected a separated belt")
 	}
 }

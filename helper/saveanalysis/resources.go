@@ -45,6 +45,8 @@ type PlanetResource struct {
 	AvailableAmount *int64   `json:"availableAmount"`
 	AvailableRate   *float64 `json:"availableRate"`
 	Infinite        bool     `json:"infinite"`
+	// OilWellRates 存放可用油井逐口基础速率（件/秒）。仅供规划内部扣单带上限，不扩展桌面 DTO。
+	OilWellRates []float64 `json:"-"`
 }
 
 // PlanetResourceDetail 职责：定位矿点和存档占用；使用：单球布局；边界：Position 为星球局部 Unity 坐标，单位为游戏米。
@@ -188,7 +190,7 @@ func (s *Snapshot) PlanetResources() PlanetResourceView {
 	return s.planetResourceView(true)
 }
 
-// PlanetResourceCatalog 职责：返回全星系已知资源和候选矿种；使用：选档和初选；边界：候选不执行高度或矿点生成。
+// PlanetResourceCatalog 职责：返回只由存档确定的资源和候选矿种；使用：选档和初选；边界：候选不借用其它订单缓存的矿点。
 func (s *Snapshot) PlanetResourceCatalog() PlanetResourceView {
 	return s.planetResourceView(false)
 }
@@ -241,6 +243,7 @@ func clonePlanetResourceSummary(summary PlanetResourceSummary) PlanetResourceSum
 	summary.Resources = slices.Clone(summary.Resources)
 	for i := range summary.Resources {
 		row := &summary.Resources[i]
+		row.OilWellRates = slices.Clone(row.OilWellRates)
 		for _, value := range []**int64{&row.Amount, &row.Count, &row.OccupiedCount, &row.OccupiedAmount, &row.AvailableCount, &row.AvailableAmount} {
 			if *value != nil {
 				copy := **value
@@ -410,6 +413,7 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 	type total struct {
 		kind, amount, count, occupied, occupiedAmount int64
 		available, availableAmount                    int64
+		oilWellRates                                  []float64
 	}
 	totals := make(map[int64]total)
 	surface := s.surfaces[planet.PlanetID]
@@ -446,6 +450,9 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 				(!pending || !relayBurial(vein.Position, grid, surface.terrain.ModData, baseZones)) {
 				sum.available++
 				sum.availableAmount += vein.Amount
+				if vein.VeinType == 7 {
+					sum.oilWellRates = append(sum.oilWellRates, oilRate(vein.Amount))
+				}
 			}
 			totals[vein.ItemID] = sum
 		}
@@ -455,6 +462,10 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 			if itemID := veinItemID(group.VeinType); itemID != 0 {
 				sum := totals[itemID]
 				sum.kind, sum.amount, sum.count = group.VeinType, sum.amount+group.Amount, sum.count+group.Count
+				if len(zones) == 0 && group.VeinType == 7 && group.Count == 1 {
+					// 存档扫描没有厂区，单井矿群的记录已足以确定这一口井的基础速率。
+					sum.oilWellRates = append(sum.oilWellRates, oilRate(group.Amount))
+				}
 				totals[itemID] = sum
 			}
 		}
@@ -467,8 +478,6 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 				if err != nil {
 					return PlanetResourceSummary{}, err
 				}
-			} else if cached, ok := s.generatedVeins.Load(planet.PlanetID); ok {
-				generated = cached.(generatedPlanetVeins)
 			}
 			if generated.ok {
 				counts, amounts := make(map[int64]int64), make(map[int64]int64)
@@ -487,6 +496,9 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 							sum := totals[vein.ItemID]
 							sum.available++
 							sum.availableAmount += vein.Amount
+							if vein.VeinType == 7 {
+								sum.oilWellRates = append(sum.oilWellRates, oilRate(vein.Amount))
+							}
 							totals[vein.ItemID] = sum
 						}
 					}
@@ -501,9 +513,10 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 			if err != nil {
 				return PlanetResourceSummary{}, err
 			}
-		} else if cached, ok := s.generatedVeins.Load(planet.PlanetID); ok {
-			generated = cached.(generatedPlanetVeins)
-		} else {
+		}
+		if !generated.ok {
+			// 地形精算不能提供数量时，主题给出的可能矿种仍是缺口判断所需的范围。
+			// 不要只剩已知地表液体，让上层把未知矿种解释成确定不存在。
 			p := s.terrainPlanets[planet.PlanetID]
 			if p.ID != 0 {
 				for _, kind := range galaxy.CandidateVeinTypes(p, s.terrainStars[p.StarID-1], s.themes[planet.PlanetID]) {
@@ -527,6 +540,9 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 				if !vein.IsSurfaceMiningBlocked() {
 					sum.available++
 					sum.availableAmount += vein.Amount
+					if vein.VeinType == 7 {
+						sum.oilWellRates = append(sum.oilWellRates, oilRate(vein.Amount))
+					}
 				}
 				totals[vein.ItemID] = sum
 			}
@@ -547,9 +563,14 @@ func (s *Snapshot) planetResourceSummary(ctx context.Context, planet PlanetLink,
 			entry.Kind, entry.Unit = "oil", "oil_amount_raw"
 			rate, occupiedRate := oilRate(sum.amount), oilRate(sum.occupiedAmount)
 			entry.Rate, entry.OccupiedRate = &rate, &occupiedRate
+			expectedWells := sum.count - sum.occupied
 			if availabilityKnown {
 				availableRate := oilRate(sum.availableAmount)
 				entry.AvailableRate = &availableRate
+				expectedWells = sum.available
+			}
+			if int64(len(sum.oilWellRates)) == expectedWells {
+				entry.OilWellRates = sum.oilWellRates
 			}
 			entry.Infinite = false
 		}

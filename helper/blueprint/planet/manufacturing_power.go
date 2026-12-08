@@ -33,7 +33,7 @@ func measuredSourceLoad(req Request) SourceLoad {
 // bounds 职责：合计当前合同的必装设备负荷与供给上界；使用：布局前判定欠电；边界：备选构型、地形、配送及实装空间不在此推断。
 func (load SourceLoad) bounds(plan industryplan.PlanetPlan, inserter int) (floor, supply float64) {
 	power := plan.Power
-	if power == nil || power.PowerMW <= 0 || len(plan.Plan.Productions) == 0 {
+	if power == nil || power.PowerMW <= 0 {
 		return 0, 0
 	}
 	catalog, err := facts.Load()
@@ -50,14 +50,14 @@ func (load SourceLoad) bounds(plan industryplan.PlanetPlan, inserter int) (floor
 	if count > 0 {
 		generator, _ := catalog.Lookup(facility)
 		fuelItem, _ := catalog.Lookup(fuel)
-		if rated, _, err := fuelGeneratorRating(generator, fuelItem); err == nil {
+		if rated, perPlant, err := fuelGeneratorRating(generator, fuelItem); err == nil {
 			supply = max(supply, rated*float64(count)+power.ExternalGridMW)
-			// 不论每塔带几台机组，每台都需要当前档位的一把燃料分拣器。
-			arm, _ := catalog.Lookup(2010 + fuelSorterLevel(inserter))
-			if arm.Power != nil && arm.Power.Work > 0 {
-				floor += float64(arm.Power.Work) * .00006 * float64(count)
+			if power.FuelRatePerMinute > 0 {
+				perPlant = power.FuelRatePerMinute / float64(count)
 			}
-			fuelTowers = 1 + (count-1)/maxFuelBatchSize
+			arms, towers := industryplan.FuelFeedMinimum(catalog, count, perPlant, inserter)
+			floor += arms
+			fuelTowers = towers
 		}
 	}
 	// 燃料塔可以计入总站数。同一座塔的待机负荷只计算一次；已落位的塔已经计入 load.mw。

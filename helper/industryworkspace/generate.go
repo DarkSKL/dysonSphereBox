@@ -85,6 +85,9 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	limit := 0
 	ctx, geometryBudget := planet.WithCandidateBudget(ctx, limit)
 	ctx = planet.WithTemplateCache(ctx)
+	if req.Planning.DevelopFully {
+		ctx = planet.WithManufacturingPrefixReplay(ctx)
+	}
 	var gpu *layoutgpu.Session
 	if req.Options.UseGPU {
 		ctx, gpu = layoutgpu.WithSession(ctx)
@@ -124,11 +127,17 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		}
 		return planet.ProductionRequest{Plan: p, Resources: detail, Options: options}, nil
 	}
+	if req.Planning.DevelopFully && req.Options.BeltLevel == 1 && req.Options.Foundation == "none" {
+		world.FixedMiningUpper = func(ctx context.Context, domain []industryplan.Planet, item int, mining industryplan.MiningSettings) (map[int64]float64, error) {
+			return fixedMiningCapacity(ctx, domain, item, mining, selection.SnapshotID, world.LayoutWorkers, planetInput)
+		}
+	}
 	sourceError := func(p industryplan.PlanetPlan, err error) error {
 		var failure *planet.Error
 		if errors.As(err, &failure) && failure.Code == "PLANET_MINING_SITE" {
 			return &industryplan.SourcePlacementError{
 				ItemID: failure.Item, Err: err, AvailableRatePerMinute: failure.AvailableRatePerMinute,
+				OtherMines:  failure.SurveyShortfalls(),
 				Description: fmt.Sprintf("在%s采集%s时，%s", sites[p.PlanetID].Name, dataset.ByID[failure.Item].Name, failure.Message),
 			}
 		}
@@ -269,12 +278,17 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		actual.Artifact = &verified
 		return actual, nil
 	}
+	ctx, stageWarmDevelopment := construction.withWarmDevelopment(ctx, req, selection)
 	plan, err := industryplan.Plan(ctx, req.Planning, world, validator, progress)
 	if err != nil {
 		return nil, err
 	}
+	if progress != nil {
+		progress(industryplan.Progress{Phase: "packaging"})
+	}
 	report := Report{
-		SaveName: selection.SaveName, Technology: tech, TechnologyChanges: changes, LayoutMetrics: *metrics,
+		Development: plan.Development,
+		SaveName:    selection.SaveName, Technology: tech, TechnologyChanges: changes, LayoutMetrics: *metrics,
 		AchievedTargets: plan.AchievedTargets, ExtraTargets: plan.ExtraTargets, ExpansionNote: plan.ExpansionNote,
 		SnapshotID: selection.SnapshotID, Tick: selection.Tick, GameVersion: selection.GameVersion,
 		Status: plan.Status, CenterPlanetID: plan.CenterPlanetID, StoragePlanetID: plan.StoragePlanetID,
@@ -383,6 +397,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		b.Report.Planets = append(b.Report.Planets, sheet)
 	}
 	b.annotateOrbitalSupply(world, sites, dataset)
+	b.annotateFogAdvice(snapshot, selection)
 	b.Plan.External, b.Plan.Status = b.Report.External, b.Report.Status
 	if len(b.Report.Warnings) > 0 {
 		RecordOperation("diagnostics", "已保存规划诊断", map[string]interface{}{"warnings": b.Report.Warnings})
@@ -393,12 +408,18 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		b.Report.Planets[i].Warnings = clean
 		b.Report.Issues = append(b.Report.Issues, issues...)
 	}
-	b.Report.Exportable = plan.Verified && (b.Report.Status == "ready" || b.Report.Status == "conditional") && len(b.Codes) > 0
+	b.Report.Exportable = permitsConstructionExport(req.Planning.DevelopFully, plan) && (b.Report.Status == "ready" || b.Report.Status == "conditional") && len(b.Codes) > 0
 	for _, site := range b.Report.Planets {
 		b.Report.Exportable = b.Report.Exportable && len(site.Sheets) > 0
 	}
 	b.Plan.Actuals = nil
+	stageWarmDevelopment(b)
 	return b, nil
+}
+
+// permitsConstructionExport 普通订单实摆通过即可交付；充分开发还须完成同目标的合并与复核。
+func permitsConstructionExport(developFully bool, plan industryplan.Result) bool {
+	return plan.Verified && (!developFully || plan.Development != nil && plan.Development.Completed)
 }
 
 // sortedCounts 保留可重现的施工材料顺序，供清单与 ZIP 共用。

@@ -174,10 +174,14 @@ func (point SurfacePosition) Validate() error {
 	if point.Frame.Space != PlanetWorld {
 		return fmt.Errorf("球面位置需要球心世界框架")
 	}
-	if err := finite(float64(point.Longitude), float64(point.Latitude), float64(point.Height)); err != nil {
+	return validateSurfaceCoordinates(point.Longitude, point.Latitude, point.Height)
+}
+
+func validateSurfaceCoordinates(longitude, latitude Radians, height HeightLayers) error {
+	if err := finite(float64(longitude), float64(latitude), float64(height)); err != nil {
 		return err
 	}
-	if math.Abs(float64(point.Latitude)) > math.Pi/2+1e-7 {
+	if math.Abs(float64(latitude)) > math.Pi/2+1e-7 {
 		return fmt.Errorf("纬度超过已核对的球面范围")
 	}
 	return nil

@@ -38,6 +38,10 @@ export function GetTask(arg1) {
   return window['go']['environment']['IndustryPlannerService']['GetTask'](arg1);
 }
 
+export function GetTrace(arg1, arg2) {
+  return window['go']['environment']['IndustryPlannerService']['GetTrace'](arg1, arg2);
+}
+
 export function InspectResources(arg1, arg2, arg3) {
   return window['go']['environment']['IndustryPlannerService']['InspectResources'](arg1, arg2, arg3);
 }

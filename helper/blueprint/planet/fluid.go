@@ -94,13 +94,16 @@ type liquidSiteCursor struct{ row, col int }
 
 // findLiquid 职责：搜索满足原版泵四陆点和四液点的真实岸线；使用：抽水和硫酸开采；边界：同一次必须找到不跨障碍的接驳路径。
 func findLiquid(ctx context.Context, req Request, input ProductionRequest, mine industryplan.Mine, catalog *placement.Catalog, exporting bool, cursor *liquidSiteCursor) ([]Object, float64, error) {
+	return findLiquidOnSurface(ctx, req, input, mine, catalog, exporting, cursor, newMinerSurface(req, catalog))
+}
+
+// findLiquidOnSurface 沿同一岸线游标使用逐台追加的真实障碍索引。
+func findLiquidOnSurface(ctx context.Context, req Request, input ProductionRequest, mine industryplan.Mine, catalog *placement.Catalog, exporting bool, cursor *liquidSiteCursor, surface *minerSurface) ([]Object, float64, error) {
 	liquid := input.Resources.Terrain.WaterItemID
 	if req.wet == nil || liquid == nil || int64(mine.ItemID) != *liquid || *liquid != 1000 && *liquid != 1116 {
 		return nil, 0, &Error{PlanetID: req.PlanetID, Item: mine.ItemID, Code: "PLANET_LIQUID_UNKNOWN", Message: "抽水站所需的水或硫酸液面无法验证"}
 	}
-	occupied := newObstacleIndex(extendOccupancy(req, catalog))
-	minerals := newObstacleIndex(req.minerals)
-	index := nextObjectIndex(req.Objects)
+	occupied, minerals, index := surface.occupied, surface.minerals, surface.nextIndex
 	grid, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	b := blueprint.Building{Index: index, ItemID: 2306, ModelIndex: 60, InputObjIdx: -1, OutputObjIdx: -1}
 	radius := recordRadius(catalog, b)
@@ -190,12 +193,16 @@ func pumpFits(p Position, yaw float64, wet func(Position) (bool, bool)) bool {
 
 // pumpLandClear 核对水泵模型 60 的四个陆侧支脚。
 func pumpLandClear(p Position, yaw float64, check func(Position) bool) bool {
-	return surfacePoints(p, yaw, 0, [][2]float64{{-.7, 2.8}, {.7, 2.8}, {1.05, 1.95}, {-1.05, 1.95}}, check)
+	return surfacePoints(p, yaw, 0, pumpLandOffsets[:], check)
 }
+
+// 泵的碰撞模型点既用于原判定，也用于固定纬行的查询；不得分别维护两套脚点。
+var pumpLandOffsets = [4][2]float64{{-.7, 2.8}, {.7, 2.8}, {1.05, 1.95}, {-1.05, 1.95}}
+var pumpIntakeOffsets = [4][2]float64{{-.4, -2.6}, {.4, -2.6}, {-1.25, -1.8}, {1.25, -1.8}}
 
 // pumpIntakeClear 在原版模型 60 的四个取水点检查深度；铺地时同样保留这四处水面。
 func pumpIntakeClear(p Position, yaw, waterLevel float64, check func(Position) bool) bool {
-	return surfacePoints(p, yaw, waterLevel, [][2]float64{{-.4, -2.6}, {.4, -2.6}, {-1.25, -1.8}, {1.25, -1.8}}, check)
+	return surfacePoints(p, yaw, waterLevel, pumpIntakeOffsets[:], check)
 }
 
 // surfaceRadiusAt 职责：读取施工射线在原版地表三角形的交点；使用：塔脚和水泵；边界：缺少网格时返回未知。

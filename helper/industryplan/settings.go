@@ -143,8 +143,8 @@ func resourceCapacity(req Request, res Resource, demand float64) (capacity, unit
 		}
 		return capacity, math.Min(res.Count, req.Mining.CoveredVeins) * pointRate, facility
 	}
-	if res.Kind == "oil" && res.Count > 0 && res.BaseRatePerMinute > 0 {
-		total := res.BaseRatePerMinute * req.Mining.SpeedMultiplier
+	if res.Kind == "oil" && res.Count > 0 {
+		total := oilBeltCapacity(req, res)
 		return total, total / res.Count, facility
 	}
 	if res.BaseRatePerMinute > 0 && res.UnitRatePerMinute > 0 {
@@ -153,12 +153,62 @@ func resourceCapacity(req Request, res Resource, demand float64) (capacity, unit
 	return 0, 0, facility
 }
 
+// oilBeltCapacity 计算每口可用井各自通过一条指定等级带的速率。布局仍要验证每座萃取站的实物接驳。
+func oilBeltCapacity(req Request, res Resource) float64 {
+	total := res.BaseRatePerMinute * req.Mining.SpeedMultiplier
+	if !finite(total) || total < 0 {
+		total = 0
+	}
+	belt, err := transport.BeltCapacityPerMinute(req.ConstructionBeltLevel)
+	if err != nil {
+		return total // 老合同未提供建造带速时保持原汇总口径。
+	}
+	if res.Count == float64(len(res.OilWellRatesPerMinute)) {
+		sum, complete := 0., true
+		for _, rate := range res.OilWellRatesPerMinute {
+			if !finite(rate) || rate < 0 {
+				complete = false
+				break
+			}
+			sum += min(rate*req.Mining.SpeedMultiplier, belt)
+		}
+		if complete {
+			return sum
+		}
+	}
+	// 没有逐井记录时只收紧可证明的上界，不假设各井流量或平均油量相同。
+	return min(total, res.Count*belt)
+}
+
 // SolidMiningRate 根据固矿机的原版采矿周期、科技速度和工作档位，计算每个覆盖矿点的件/分。
 func SolidMiningRate(facilityID int, speed, setting float64) float64 {
 	if facilityID == 2316 {
 		return 60 * speed * setting
 	}
 	return 30 * speed
+}
+
+// MaxLargeMinerOutlets 是最大化模式给大型矿机搜索的出带口数。实际接通几口仍由实物核验。
+const MaxLargeMinerOutlets = 3
+
+// miningUnitWithOutlets 不把单机矿点开采额定值当成已接出速率；足量机位至少受当前带速和可用出口数限制。
+func miningUnitWithOutlets(req Request, beltLevel, facility int, unit float64) float64 {
+	if beltLevel <= 0 {
+		return unit
+	}
+	switch facility {
+	case 2301, 2306, 2307, 2316:
+	default:
+		return unit
+	}
+	belt, err := transport.BeltCapacityPerMinute(beltLevel)
+	if err != nil {
+		return unit
+	}
+	if facility == 2316 && req.Mining.MaximizeOutput {
+		belt *= MaxLargeMinerOutlets
+	}
+	return min(unit, belt)
 }
 
 // significant 职责：过滤量化容差内的数值误差；使用：净流与校验；边界：只接受正余量。

@@ -78,7 +78,7 @@ func TestPlacementUsesRemainingLocalSupply(t *testing.T) {
 			}
 			line := quant.Production{Inputs: []quant.ItemRate{{ItemID: item, RatePerMinute: 60}}}
 			for _, strategy := range []int{1, 2, 3} {
-				if got := c.placement(line, []int64{101, 102}, strategy, map[int]bool{item: true}, nil).planet.ID; got != tc.want {
+				if got := c.placement(line, []int64{101, 102}, strategy, map[int]bool{item: true}, nil, &placementScores{}).planet.ID; got != tc.want {
 					t.Errorf("策略 %d 选择了 %d，应使用 %d", strategy, got, tc.want)
 				}
 			}
@@ -92,7 +92,7 @@ func TestPlacementUsesRemainingLocalSupply(t *testing.T) {
 	line := quant.Production{Inputs: []quant.ItemRate{{ItemID: item, RatePerMinute: 60}}}
 	raw := map[int]bool{item: true}
 	for _, inputs := range []struct{ raw, external map[int]bool }{{nil, nil}, {raw, raw}} {
-		if got := c.placement(line, []int64{101, 102}, 1, inputs.raw, inputs.external).planet.ID; got != 101 {
+		if got := c.placement(line, []int64{101, 102}, 1, inputs.raw, inputs.external, &placementScores{}).planet.ID; got != 101 {
 			t.Fatalf("显式外供或区内制造的物品吸引了采矿选址：%d", got)
 		}
 	}
@@ -344,5 +344,141 @@ func TestRouteRestrictions(t *testing.T) {
 	routes = append(routes, Route{FromPlanetID: 102, ToPlanetID: 201, ItemID: 1120, VesselLoad: 1})
 	if !needsStationRoutes(routes) {
 		t.Fatal("多源多目的同品物流仍允许普通共组匹配")
+	}
+}
+
+// TestOilCapacityDoesNotShareOneWellsBelt 核对不同井速、带速、科技倍率及旧汇总数据的容量口径。
+func TestOilCapacityDoesNotShareOneWellsBelt(t *testing.T) {
+	oil := Resource{ItemID: 1007, Kind: "oil", Count: 3, BaseRatePerMinute: 990,
+		OilWellRatesPerMinute: []float64{10, 180, 800}}
+	req := Request{Mining: MiningSettings{SpeedMultiplier: 2}}
+	for _, tc := range []struct {
+		belt int
+		want float64
+	}{{1, 740}, {2, 1100}, {3, 1980}, {0, 1980}} {
+		req.ConstructionBeltLevel = tc.belt
+		total, unit, facility := resourceCapacity(req, oil, 4000)
+		if total != tc.want || unit != tc.want/3 || facility != 2307 {
+			t.Fatalf("传送带 %d 的逐井容量 %g/%g，预期 %g/%g", tc.belt, total, unit, tc.want, tc.want/3)
+		}
+	}
+	req.ConstructionBeltLevel = 1
+	legacy := oil
+	legacy.OilWellRatesPerMinute = nil
+	if total, _, _ := resourceCapacity(req, legacy, 2000); total != 1080 {
+		t.Fatalf("旧总量和井数应只决定可证的上界，实际 %g", total)
+	}
+	legacy.CapacityPerMinute, legacy.UnitRatePerMinute = 250, 100
+	if total, _, _ := resourceCapacity(req, legacy, 2000); total != 250 {
+		t.Fatalf("本地已测合同不应被地质容量覆盖，实际 %g", total)
+	}
+	disabled := false
+	req.EnableMining = &disabled
+	if total, _, _ := resourceCapacity(req, oil, 2000); total != 0 {
+		t.Fatalf("关闭采集不能计入油井，实际 %g", total)
+	}
+}
+
+// TestOilBeltRemainsInOrdinaryAssignment 用正常规划入口核对未启用能耗预估时仍按所选二级带派原料。
+func TestOilBeltRemainsInOrdinaryAssignment(t *testing.T) {
+	const oil = 1007
+	ore := Resource{ItemID: oil, Kind: "oil", Source: "saved", Count: 1, BaseRatePerMinute: 1000,
+		OilWellRatesPerMinute: []float64{1000}}
+	world := World{Planets: []Planet{
+		{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true, Resources: []Resource{ore}},
+		{ID: 102, StarID: 1, Buildable: true, ResourcesKnown: true, Position: [3]float64{50000}, Resources: []Resource{ore}},
+	}}
+	req := Request{CenterPlanetID: 101, ConstructionBeltLevel: 2, ConstructionDroneCargo: 70,
+		Quant: quant.Request{Dataset: "Vanilla", Targets: []quant.Target{{ItemID: oil, RatePerMinute: 1000}}}}
+	result, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		return PlanetActual{Ports: site.Ports}, nil
+	}, nil)
+	if err != nil || !result.Verified {
+		t.Fatalf("原始分工入口未结清油料：%+v %v", result, err)
+	}
+	allocated := map[int64]float64{}
+	for _, site := range result.Planets {
+		for _, mine := range site.Mines {
+			if mine.ItemID == oil {
+				allocated[site.PlanetID] += mine.RatePerMinute
+			}
+		}
+	}
+	if allocated[101] != 720 || allocated[102] != 280 {
+		t.Fatalf("关闭辅机负荷预估后没有保留二级带上限：%+v", allocated)
+	}
+}
+
+// TestOrdinaryCachedResourceDoesNotPromoteUnselectedCenter 核对其它订单的富矿缓存不改变本轮自动中心。
+func TestOrdinaryCachedResourceDoesNotPromoteUnselectedCenter(t *testing.T) {
+	testCachedResourceDoesNotPromoteUnselectedCenter(t, false)
+}
+
+// TestResourceRefinementWithLiquidOnlyHint 职责：验证液体提示不会掩盖未知矿种；使用：资源预检回归；边界：不检查实摆采量。
+func TestResourceRefinementWithLiquidOnlyHint(t *testing.T) {
+	const ore = 1001
+	planets := map[int64]Planet{
+		101: {ID: 101, Buildable: true, ResourcesKnown: true},
+		102: {ID: 102, Buildable: true, Resources: []Resource{{ItemID: 1000, Kind: "liquid"}}},
+	}
+	world := World{ResolveResources: func(_ context.Context, id int64) ([]Resource, bool, error) {
+		if id != 102 {
+			t.Fatalf("意外精算星球 %d", id)
+		}
+		return []Resource{{ItemID: ore, Kind: "solid", CapacityPerMinute: 60, UnitRatePerMinute: 30}}, true, nil
+	}}
+	req := Request{CenterPlanetID: 101}
+	base := quant.Result{Dataset: "Vanilla", RawInputs: []quant.ItemRate{{ItemID: ore, RatePerMinute: 60}}}
+	inspected, limited, err := resolveCandidateResources(t.Context(), req, world, base, planets, []int64{101, 102}, 1, func(Progress) {})
+	if err != nil || limited || inspected != 1 || !planets[102].ResourcesKnown {
+		t.Fatalf("只有地表液体提示的待精算星应能补充矿源：勘察=%d 超限=%v 星球=%+v 错误=%v", inspected, limited, planets[102], err)
+	}
+}
+
+// TestFullDevelopmentCachedResourceDoesNotPromoteUnselectedCenter 核对充分开发的首次基线不借上个订单替它选星。
+func TestFullDevelopmentCachedResourceDoesNotPromoteUnselectedCenter(t *testing.T) {
+	testCachedResourceDoesNotPromoteUnselectedCenter(t, true)
+}
+
+func testCachedResourceDoesNotPromoteUnselectedCenter(t *testing.T, developFully bool) {
+	t.Helper()
+	req := Request{Profile: "low", DevelopFully: developFully, Quant: quant.Request{Targets: []quant.Target{{ItemID: 1101, RatePerMinute: 60}}}}
+	hints := []Resource{{ItemID: 1001, Kind: "solid", Source: "candidate"}}
+	rich := []Resource{{ItemID: 1001, Kind: "solid", Count: 40, Source: "saved"}}
+	cache := map[int64][]Resource{}
+	var opened []int64
+	world := World{
+		Planets: []Planet{
+			{ID: 101, StarID: 1, Radius: 200, Position: [3]float64{100}, Buildable: true, HasFactory: true, Resources: hints},
+			{ID: 102, StarID: 1, Radius: 200, Position: [3]float64{1000}, Buildable: true, Resources: hints},
+		},
+		CachedResources: func(id int64) ([]Resource, bool, bool) {
+			resources, found := cache[id]
+			return resources, found, found
+		},
+		ResolveResources: func(_ context.Context, id int64) ([]Resource, bool, error) {
+			opened = append(opened, id)
+			cache[id] = rich
+			return rich, true, nil
+		},
+	}
+	cold, err := Plan(t.Context(), req, world, nil, nil)
+	if err != nil || cold.CenterPlanetID != 101 || cold.ResourcesInspected != 1 || !reflect.DeepEqual(opened, []int64{101}) {
+		t.Fatalf("冷态应只勘察先排中的星球，中心=%d 勘察=%d 调用=%v 错误=%v", cold.CenterPlanetID, cold.ResourcesInspected, opened, err)
+	}
+	// 模拟另一笔订单预热了同档、更优先建厂但本轮无须勘察的 102。
+	cache[102] = rich
+	hot, err := Plan(t.Context(), req, world, nil, nil)
+	if err != nil || hot.CenterPlanetID != cold.CenterPlanetID || hot.ResourcesInspected != 0 || !reflect.DeepEqual(opened, []int64{101}) {
+		t.Fatalf("热态只应复用原有勘察点，中心=%d 勘察=%d 调用=%v 错误=%v", hot.CenterPlanetID, hot.ResourcesInspected, opened, err)
+	}
+	if !reflect.DeepEqual(cold.Planets, hot.Planets) || !reflect.DeepEqual(cold.Routes, hot.Routes) {
+		t.Fatal("资源缓存改变了同一请求的分工或运输合同")
+	}
+	// 存档原本已经明确的资源不是历史缓存，仍可在初始评分时改变选星。
+	world.Planets[1].Resources, world.Planets[1].ResourcesKnown = rich, true
+	known, err := Plan(t.Context(), req, world, nil, nil)
+	if err != nil || known.CenterPlanetID != 102 {
+		t.Fatalf("忽略了存档原本已探明的矿星，中心=%d 错误=%v", known.CenterPlanetID, err)
 	}
 }

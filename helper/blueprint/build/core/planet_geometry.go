@@ -26,6 +26,11 @@ func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, la
 	encoding := &surfaceEncoding{areas: document.Areas, plan: &SurfacePlan{
 		GridSegment: 200, AnchorLatitudeGrid: latitude, PrimaryAreaIndex: int(document.PrimaryAreaIndex),
 	}}
+	if witness, _ := ctx.Value(planetBeltConflictKey{}).(*PlanetBeltConflict); witness != nil && ctx.Err() == nil {
+		if err := witness.recheck(encoding, document.Buildings); err != nil {
+			return err
+		}
+	}
 	// 终检只读取当前文档与锚点。首个需要坐标的规则仍负责原有投影错误。
 	if records := document.Buildings; len(records) > 0 {
 		encoding.positionSnapshot = &surfacePositionSnapshot{firstRecord: &records[0], count: len(records)}

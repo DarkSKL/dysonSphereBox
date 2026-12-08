@@ -1,49 +1,120 @@
 package industryplan
 
-import "DysonSphereBox/helper/factory/statistics/facts"
+import (
+	"maps"
+
+	"DysonSphereBox/helper/factory/statistics/facts"
+)
 
 type retainedPowerMargin struct {
-	fuelID int
-	mw     float64
+	fuelID           int
+	mw               float64
+	auxiliaryMW      float64
+	previousMachines int
 }
 
-// retainedFactoryPowerMargins 读取实际验收的同星发电余额，仅用于自动供电的已有制造工地。
+// retainCheckedGenerators 职责：在大型分工返工时带回已通过逐星施工的机组。使用：优先尝试保持供电的候选。
+// 边界：只取本轮确有制造、由自动单一燃料机组供电的实物；普通修复仍单独排队，储能和外电不作为容量证据。
+func retainCheckedGenerators(req Request, policy assignment, previous Result) (assignment, bool) {
+	if req.Preference != "construction" || !req.EnablePower || !req.EnableFuel || policy.retainedWorksites {
+		return policy, false
+	}
+	changed := false
+	for _, site := range previous.Planets {
+		if len(site.Plan.Productions) == 0 || req.energyChoice(site.PlanetID).Mode != "auto" {
+			continue
+		}
+		power := previous.Actuals[site.PlanetID].Power
+		if power == nil || len(power.Sources) != 1 || power.ExternalGridMW != 0 {
+			continue
+		}
+		source := power.Sources[0]
+		if source.FuelItemID <= 0 || source.Count < 2 || source.Count != power.Count || source.FacilityID != power.FacilityID ||
+			source.FuelItemID != power.FuelItemID || source.Mode != "" || !finite(source.PowerMW) || source.PowerMW <= 0 ||
+			!finite(power.RequiredMW) || power.RequiredMW <= 0 || power.RequiredMW > source.PowerMW {
+			continue
+		}
+		if old := policy.checkedGenerators[site.PlanetID]; old == source {
+			continue
+		}
+		if !changed {
+			policy.checkedGenerators = maps.Clone(policy.checkedGenerators)
+			if policy.checkedGenerators == nil {
+				policy.checkedGenerators = make(map[int64]PowerSource)
+			}
+			changed = true
+		}
+		policy.checkedGenerators[site.PlanetID] = source
+	}
+	return policy, changed
+}
+
+// retainedFactoryPowerMargins 读取已验工地的发电余额及辅机实耗，供同域扩产选择机组。
 func retainedFactoryPowerMargins(req Request, previous Result) map[resourceSite]retainedPowerMargin {
 	if !req.EnablePower || !previous.Verified {
 		return nil
 	}
 	var margins map[resourceSite]retainedPowerMargin
+	catalog, catalogErr := facts.Load()
 	for _, site := range previous.Planets {
 		p := previous.Actuals[site.PlanetID].Power
 		if len(site.Plan.Productions) == 0 || req.energyChoice(site.PlanetID).Mode != "auto" ||
 			p == nil || p.Count <= 0 || p.FacilityID <= 0 || p.ExternalGridMW != 0 || !finite(p.RequiredMW) || p.RequiredMW <= 0 {
 			continue
 		}
-		if spare := p.PowerMW - p.RequiredMW; finite(spare) && spare > 0 {
+		if spare := p.PowerMW - p.RequiredMW; finite(spare) && spare >= 0 {
 			if margins == nil {
 				margins = make(map[resourceSite]retainedPowerMargin)
 			}
-			margins[resourceSite{planetID: site.PlanetID, itemID: p.FacilityID}] = retainedPowerMargin{fuelID: p.FuelItemID, mw: spare}
+			margin := retainedPowerMargin{fuelID: p.FuelItemID, mw: spare}
+			if catalogErr == nil && site.Power != nil && site.Plan.MachineCount > 0 && p.FuelItemID > 0 && len(p.Sources) == 1 {
+				// 从上档实测总负荷扣除已能按合同重算的制造、矿机和发船用电。
+				// 留下的分拣器、塔和无人机等辅机负荷只用于下一档选择机组。
+				rest := p.RequiredMW - powerDemand(catalog, &location{plan: site})
+				if finite(rest) && rest > 0 {
+					margin.auxiliaryMW, margin.previousMachines = rest, site.Plan.MachineCount
+				}
+			}
+			margins[resourceSite{planetID: site.PlanetID, itemID: p.FacilityID}] = margin
 		}
 	}
 	return margins
 }
 
-// sourceWithRetainedMargin 只在已核验电源仍承担当轮制造时用其备用额度试排机组。
-// 实际功率、燃料和设备数量仍由原方案重新计算，备用功率不计入负荷或用电报告。
+// sourceWithRetainedMargin 按已验工地的用电和备用额度为本档试排机组；燃料、用电及建造数量仍须完整核验。
 func (c *candidate) sourceWithRetainedMargin(site *location, choice EnergyChoice, required float64, catalog *facts.Catalog, source PowerSource) PowerSource {
+	// 新增制造和货运重新结清后，同一工地上一轮已摆好的最后一台可抵御小幅负荷摆动。
+	// 只保留相差一台且单位容量相同的原机组，燃料、配送设备和采集会按新合同一起计算。
+	if old, ok := c.checkedGenerators[site.planet.ID]; ok && choice.Mode == "auto" && len(site.plan.Plan.Productions) > 0 &&
+		source.Count > 0 && old.Count == source.Count+1 && source.FacilityID == old.FacilityID &&
+		source.FuelItemID == old.FuelItemID && source.Factor == old.Factor {
+		unit := source.PowerMW / float64(source.Count)
+		if unit > 0 && old.PowerMW-source.PowerMW > 0 && old.PowerMW-source.PowerMW <= unit+1e-6 {
+			extra, err := c.sourceFor(site, choice, source.PowerMW+unit/2, catalog)
+			if err == nil && extra.Count == old.Count && extra.FuelItemID == old.FuelItemID {
+				return extra
+			}
+		}
+	}
 	margin, ok := c.powerMargins[resourceSite{planetID: site.planet.ID, itemID: source.FacilityID}]
 	if !ok || choice.Mode != "auto" || source.FuelItemID != margin.fuelID || source.Count <= 0 ||
 		source.PowerMW <= 0 || len(site.plan.Plan.Productions) == 0 {
 		return source
 	}
 	unit := source.PowerMW / float64(source.Count)
-	withMargin := required + min(margin.mw, unit)
+	estimated := required
+	if margin.previousMachines > 0 && site.plan.Plan.MachineCount > 0 {
+		// 已迁走的工序按剩余机台比例折回。燃料开采与运输继续闭合，本档真实图纸重新计量。
+		share := min(1., float64(site.plan.Plan.MachineCount)/float64(margin.previousMachines))
+		work := powerDemand(catalog, site) + c.req.postPowerShipping[site.planet.ID]
+		estimated = max(required, work+share*margin.auxiliaryMW)
+	}
+	withMargin := estimated + min(margin.mw, unit)
 	if withMargin <= source.PowerMW {
 		return source
 	}
 	extra, err := c.sourceFor(site, choice, withMargin, catalog)
-	if err == nil && extra.Count == source.Count+1 {
+	if err == nil && extra.Count > source.Count && (estimated > required || extra.Count == source.Count+1) {
 		return extra
 	}
 	return source

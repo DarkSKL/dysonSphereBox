@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -125,6 +126,29 @@ func TestResolvedResourceCache(t *testing.T) {
 	}
 }
 
+func TestUnresolvedVeinGeometryKeepsThemeCandidates(t *testing.T) {
+	s := &Snapshot{
+		worldView:      WorldView{Planets: []PlanetLink{{PlanetID: 104, StarID: 1}}},
+		terrainPlanets: map[int64]galaxy.Planet{104: {ID: 104, StarID: 1}},
+		terrainStars:   []galaxy.Star{{}},
+		themes:         map[int64]galaxy.SurfaceTheme{104: {ID: 1, WaterItemID: 1000}},
+	}
+	// 地形版本不能提供可验证的矿坐标，但原版主题和液面已知。
+	s.generatedVeins.Store(int64(104), generatedPlanetVeins{})
+	summary, err := s.ResolvePlanetResources(t.Context(), 104)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ironCandidate, waterKnown bool
+	for _, row := range summary.Resources {
+		ironCandidate = ironCandidate || row.ItemID == 1001 && row.Source == "candidate" && row.AvailableCount == nil
+		waterKnown = waterKnown || row.ItemID == 1000 && row.Source == "generated"
+	}
+	if summary.Source != "candidate" || !ironCandidate || !waterKnown {
+		t.Fatalf("精算失败时丢失候选矿种或凭空加入已知量：%+v", summary)
+	}
+}
+
 // TestAvailableDeposits 职责：验证地质总量和可选容量保持独立；使用：覆盖埋矿与多矿机重叠；边界：普通地形高差保留。
 func TestAvailableDeposits(t *testing.T) {
 	planet := PlanetLink{PlanetID: 101, StarID: 1, HasFactory: true}
@@ -166,6 +190,34 @@ func TestAvailableDeposits(t *testing.T) {
 		math.Abs(*oil.Rate-2.4) > 1e-6 || math.Abs(*oil.AvailableRate-.4) > 1e-6 || math.Abs(*oil.OccupiedRate-1.2) > 1e-6 {
 		t.Fatalf("原油速率概要错误：%+v", oil)
 	}
+	if len(oil.OilWellRates) != 1 || oil.OilWellRates[0] != *oil.AvailableRate {
+		t.Fatalf("逐井基础率不应包含已占用和埋藏的井：%+v", oil.OilWellRates)
+	}
+}
+
+func TestScannedOilKeepsOnlyCompleteWellRates(t *testing.T) {
+	p := PlanetLink{PlanetID: 104, StarID: 1}
+	groups := []PlanetVeinGroup{{VeinType: 7, Count: 1, Amount: 10000}, {VeinType: 7, Count: 1, Amount: 20000}}
+	s := &Snapshot{scanned: map[int64]*scannedPlanet{p.PlanetID: {groups: groups}}}
+	check := func(expected int) PlanetResourceSummary {
+		t.Helper()
+		row, err := s.planetResourceSummary(t.Context(), p, false, galaxy.HeightGrid{})
+		if err != nil || len(row.Resources) != 1 || len(row.Resources[0].OilWellRates) != expected {
+			t.Fatalf("扫描油井的基础速率和完整度不符：%+v %v", row, err)
+		}
+		return row
+	}
+	row := check(2)
+	clone := clonePlanetResourceSummary(row)
+	clone.Resources[0].OilWellRates[0] = 0
+	if row.Resources[0].OilWellRates[0] != oilRate(10000) {
+		t.Fatal("缓存副本改坏了原逐井列表")
+	}
+	groups[1].Count = 2
+	check(0) // 只知道两口合计，不能凭平均速率伪造单井。
+	groups[1].Count = 1
+	s.virtualRelayZones = map[int64][]RelayZone{p.PlanetID: {{Depth: 60}}}
+	check(0) // 未定位的中继区附近不能仅从扫描数据断定油井可用。
 }
 
 // TestRelayScanAvailability 核对已扫描目录只公布地质总量，并在精化命中后扣除埋矿。
@@ -184,6 +236,10 @@ func TestRelayScanAvailability(t *testing.T) {
 	s.generatedVeins.Store(planet.PlanetID, generatedPlanetVeins{ok: true, veins: []PlanetVein{
 		{ItemID: 1001, Amount: 100, PredictedBurial: true}, {ItemID: 1001, Amount: 200},
 	}})
+	warmCatalog, err := s.planetResourceSummary(context.Background(), planet, false, galaxy.HeightGrid{})
+	if err != nil || !reflect.DeepEqual(before, warmCatalog) {
+		t.Fatalf("矿点缓存改变同一快照的候选目录：冷 %+v，热 %+v：%v", before, warmCatalog, err)
+	}
 	after, err := s.planetResourceSummary(context.Background(), planet, true, galaxy.HeightGrid{})
 	if err != nil || after.Source != "saved" || len(after.Resources) != 1 {
 		t.Fatalf("扫描精化状态不符：%+v %v", after, err)

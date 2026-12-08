@@ -43,6 +43,8 @@ type packingIndex struct {
 	ready  bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
+	// 普通轮廓的相邻平移常被同一部件挡住，下次从该下标开始；新轮廓仍逐件核对。
+	firstOrdinaryShape int
 	// denseCells 职责：一个空间桶保留所有类别分组；使用：密铺试摆；边界：与普通桶分别使用。
 	denseCells map[[3]int]*densePackingCell
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
@@ -51,27 +53,55 @@ type packingIndex struct {
 
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
-	for _, source := range contour.shapes {
+	first := packing.firstOrdinaryShape
+	if packing.dense || first >= len(contour.shapes) {
+		first = 0
+	}
+	for offset := range contour.shapes {
 		if ctx.Err() != nil {
 			return false
 		}
-		shape := shiftPackingShape(source, dx, dy)
-		packing.query.begin(len(packing.shapes))
+		i := first + offset
+		if i >= len(contour.shapes) {
+			i -= len(contour.shapes)
+		}
+		shape := shiftPackingShape(contour.shapes[i], dx, dy)
 		if packing.dense {
+			packing.query.begin(len(packing.shapes))
 			if !packing.denseShapeFits(&shape) {
 				return false
 			}
 			continue
 		}
-		if !packingShapeCells(shape, func(cell [3]int) bool {
-			for _, index := range packing.cells[cell] {
-				if !packing.query.seen(index) && packingShapesConflict(&shape, &packing.shapes[index]) {
-					return false
+		if !packing.ordinaryShapeFits(&shape) {
+			packing.firstOrdinaryShape = i
+			return false
+		}
+	}
+	return true
+}
+
+// ordinaryShapeFits 按登记时相同的坐标顺序查询；单桶内每个形状仅登记一次，不必写去重标记。
+func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
+	r := worldSpatialBounds(shape.low, shape.high, 4)
+	if r.low == r.high {
+		for _, index := range packing.cells[r.low] {
+			if packingShapesConflict(shape, &packing.shapes[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	packing.query.begin(len(packing.shapes))
+	for x := r.low[0]; x <= r.high[0]; x++ {
+		for y := r.low[1]; y <= r.high[1]; y++ {
+			for z := r.low[2]; z <= r.high[2]; z++ {
+				for _, index := range packing.cells[[3]int{x, y, z}] {
+					if !packing.query.seen(index) && packingShapesConflict(shape, &packing.shapes[index]) {
+						return false
+					}
 				}
 			}
-			return true
-		}) {
-			return false
 		}
 	}
 	return true

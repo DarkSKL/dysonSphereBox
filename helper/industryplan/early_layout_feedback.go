@@ -4,6 +4,9 @@ package industryplan
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
 	"DysonSphereBox/helper/industryplan/search"
@@ -18,11 +21,17 @@ func (e *earlySiteFeedback) Unwrap() error { return e.cause }
 // searchFingerprint 保证保底搜索的首份合同和后续修复可独立走完整原路径。
 func (p assignment) searchFingerprint(r Result) string {
 	key := fingerprint(r, p.fullSearch)
+	if len(p.coalFirstSites) > 0 {
+		key = fmt.Sprintf("煤先施工%v/%s", slices.Sorted(maps.Keys(p.coalFirstSites)), key)
+	}
 	if len(p.miningWitnesses) > 0 {
 		key = "矿区回放/" + key
 	}
 	if p.retainedWorksites {
 		key = "沿用制造工地/" + key
+	}
+	if p.completeMeasuredPower {
+		key = "完整实测供电/" + key
 	}
 	if p.completeFeedback {
 		return "完整反馈/" + key
@@ -50,7 +59,11 @@ func checkEarlyLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit in
 			job := &jobs[index]
 			id := job.input.PlanetID
 			p.PlanetID = id
-			progress(p)
+			if !job.reused {
+				publishLayoutTrace(progress, p, "site-start", false)
+			} else {
+				progress(p)
+			}
 			mu.Unlock()
 			reported := 0
 			if !job.reused {
@@ -75,7 +88,7 @@ func checkEarlyLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit in
 				p.Completed++
 				p.WorkDone += layoutWork(job.input) - reported
 				p.PlanetID = id
-				progress(p)
+				publishLayoutTrace(progress, p, "site-checked", job.reused)
 			} else if batch.Err() == nil {
 				completed[index] = true
 				// 中止后的错误即使转换成内部超时，也不能作为新分工中的容量证据。

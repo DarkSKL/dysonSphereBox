@@ -27,6 +27,7 @@ func (m *LayoutMetrics) recordAdjustment(err error) {
 	var power *PowerLoadError
 	var mine *SourcePlacementError
 	var factory *FactoryPlacementError
+	var fleet *LocalFleetError
 	switch {
 	case errors.As(err, &power):
 		label = "实装负荷需要增配电源与燃料"
@@ -37,6 +38,8 @@ func (m *LayoutMetrics) recordAdjustment(err error) {
 		label = "可接驳矿点达不到原定采速"
 	case errors.As(err, &factory):
 		label = "当前选区未找到整段制造的可用落点"
+	case errors.As(err, &fleet):
+		label = "当前本地配送的无人机位预算超限"
 	}
 	if m.Adjustments == nil {
 		m.Adjustments = make(map[string]int)
@@ -170,7 +173,7 @@ func singlePlanetRequest(req Request, base quant.Result, id int64) (Request, boo
 	if req.EnablePower && choice.Mode == "fixed" && choice.FacilityID == 2209 {
 		return req, false
 	}
-	if enabled(req.EnableStorage, true) && len(base.Leftovers) > 0 && req.StoragePlanetID != 0 && req.StoragePlanetID != id {
+	if enabled(req.EnableStorage, true) && !req.EnablePower && len(base.Leftovers) > 0 && req.StoragePlanetID != 0 && req.StoragePlanetID != id {
 		return req, false
 	}
 	local := expansionReferences(req, map[int64]bool{id: true})
@@ -183,7 +186,7 @@ func singlePlanetDelivery(req Request, item Result, id int64) bool {
 	if item.Status != "ready" && item.Status != "conditional" || len(item.Planets) != 1 || item.Planets[0].PlanetID != id || len(item.Routes) != 0 {
 		return false
 	}
-	if item.StoragePlanetID != 0 && req.StoragePlanetID != 0 && item.StoragePlanetID != req.StoragePlanetID {
+	if !respectsExplicitStorage(req, item) {
 		return false
 	}
 	for _, external := range item.External {

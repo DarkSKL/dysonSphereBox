@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"math/bits"
 	"slices"
 	"unsafe"
 
@@ -49,7 +50,7 @@ type miningWitnessIdentity struct {
 	snapshotID, foundation string
 	planetID, tick         int64
 	belt                   int
-	warpers                bool
+	warpers, multiBelt     bool
 }
 
 // miningWitnessMine 保留对应矿种和真实设备倍率。
@@ -84,7 +85,13 @@ func (result ProductionResult) MiningWitness() *MiningWitness {
 // miningWitnessIdentityFor 按当前星球输入匹配原始布局的不可变条件。
 func miningWitnessIdentityFor(input ProductionRequest) miningWitnessIdentity {
 	return miningWitnessIdentity{snapshotID: input.Resources.SHA256, planetID: input.Plan.PlanetID, tick: input.Resources.Tick,
-		foundation: input.Options.Foundation, belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers}
+		foundation: input.Options.Foundation, belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers,
+		multiBelt: input.Options.multiBeltMining && hasLargeMining(input.Plan.Mines)}
+}
+
+// hasLargeMining 只在合同包含大型采矿机时区分多带策略，普通矿机布局不会受该选项影响。
+func hasLargeMining(mines []industryplan.Mine) bool {
+	return slices.ContainsFunc(mines, func(mine industryplan.Mine) bool { return mine.FacilityID == 2316 })
 }
 
 // miningWitnessKeyFor 保持与原采矿入口相同的设备及速度默认值。
@@ -121,27 +128,102 @@ func captureMiningWitness(ctx context.Context, input ProductionRequest, request 
 		if int(miner.Building.ItemID) != row.FacilityID || miner.Item != row.ItemID || tower.Building.ItemID != 2104 {
 			continue
 		}
-		for end := start + 2; end < len(request.Objects); end++ {
-			belt := request.Objects[end].Building
-			if belt.ItemID < 2001 || belt.ItemID > 2003 {
-				break
-			}
-			if end == start+2 && belt.InputObjIdx != miner.Building.Index {
-				break
-			}
-			if belt.OutputObjIdx == tower.Building.Index {
-				witness.routes[key] = append(witness.routes[key], miningWitnessRoute{copyMineObjects(request.Objects[start : end+1]), slices.Clone(row.VeinIDs), row.RatePerMinute})
-				break
-			}
-			if end+1 >= len(request.Objects) || belt.OutputObjIdx != request.Objects[end+1].Building.Index {
-				break
-			}
+		belts, ok := scanMiningWitnessBelts(request.Objects[start:])
+		if !ok || !belts.matchPorts(miner.Building, tower.Building) || !witness.identity.multiBelt && bits.OnesCount16(belts.stationSlots) != 1 ||
+			math.Abs(belts.rate(key, len(row.VeinIDs))-row.RatePerMinute) > 1e-6 {
+			continue
 		}
+		witness.routes[key] = append(witness.routes[key], miningWitnessRoute{copyMineObjects(request.Objects[start : start+belts.end]), slices.Clone(row.VeinIDs), row.RatePerMinute})
 	}
 	if len(witness.routes) == 0 {
 		return nil
 	}
 	return witness
+}
+
+// miningWitnessBelts 核对一个矿机和一座接驳塔之间的独立同级输送带。
+type miningWitnessBelts struct {
+	end, level   int
+	stationSlots uint16
+	sourceSlots  uint8
+}
+
+// scanMiningWitnessBelts 按实体顺序还原完整的中心带及侧带，不把未接塔的残带计入能力。
+func scanMiningWitnessBelts(objects []Object) (belts miningWitnessBelts, ok bool) {
+	if len(objects) < 3 {
+		return belts, false
+	}
+	miner, tower := objects[0].Building, objects[1].Building
+	outputs := 1
+	if miner.ItemID == 2316 {
+		outputs = 3
+	} else if miner.ItemID != 2301 {
+		return belts, false
+	}
+	if tower.ItemID != 2104 || miner.Index < 0 || tower.Index < 0 || miner.Index == tower.Index {
+		return belts, false
+	}
+	belts.end = 2
+	belts.level = int(objects[2].Building.ItemID) - 2000
+	if _, err := transport.BeltCapacityPerMinute(belts.level); err != nil {
+		return belts, false
+	}
+	for belts.end < len(objects) && objects[belts.end].Building.InputObjIdx == miner.Index {
+		slot := int(objects[belts.end].Building.InputFromSlot)
+		if slot < 0 || slot >= outputs || belts.sourceSlots&(1<<slot) != 0 {
+			return belts, false
+		}
+		belts.sourceSlots |= 1 << slot
+		for {
+			belt := &objects[belts.end].Building
+			if belt.ItemID != int16(2000+belts.level) || belt.Index == miner.Index || belt.Index == tower.Index {
+				return belts, false
+			}
+			belts.end++
+			if belt.OutputObjIdx == tower.Index {
+				to := int(belt.OutputToSlot)
+				if to < 0 || to >= 12 || belts.stationSlots&(1<<to) != 0 {
+					return belts, false
+				}
+				belts.stationSlots |= 1 << to
+				break
+			}
+			if belts.end >= len(objects) || belt.OutputObjIdx != objects[belts.end].Building.Index {
+				return belts, false
+			}
+			incoming := objects[belts.end].Building.InputObjIdx
+			if incoming != -1 && incoming != belt.Index {
+				return belts, false
+			}
+		}
+	}
+	return belts, belts.stationSlots != 0
+}
+
+// matchPorts 核对已配置的出口及塔输入全部由实际带路连接，不把禁用端口或残缺路径计入凭证。
+func (belts miningWitnessBelts) matchPorts(miner, tower blueprint.Building) bool {
+	if miner.ItemID == 2316 {
+		for slot := range 3 {
+			i := 192 + slot*4
+			want := belts.sourceSlots&(1<<slot) != 0
+			if i+1 >= len(miner.Parameters) || (miner.Parameters[i] == 1) != want || want && miner.Parameters[i+1] != 1 {
+				return false
+			}
+		}
+	}
+	for slot := range 12 {
+		i := 192 + slot*4
+		if i >= len(tower.Parameters) || (tower.Parameters[i] == 2) != (belts.stationSlots&(1<<slot) != 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// rate 严格受实际接通带数与已核对矿点产量共同限制。
+func (belts miningWitnessBelts) rate(key miningWitnessMine, count int) float64 {
+	perBelt, _ := transport.BeltCapacityPerMinute(belts.level)
+	return min(perBelt*float64(bits.OnesCount16(belts.stationSlots)), float64(count)*industryplan.SolidMiningRate(key.facility, key.speed, key.setting))
 }
 
 // miningWitnessReplay 是一次独立试排的游标；不得写入已经核验的共享凭证。
@@ -190,6 +272,11 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 		return nil, nil, 0, errMiningWitnessMiss
 	}
 	previous := replay.witness.routes[key][at]
+	belts, ok := scanMiningWitnessBelts(previous.objects)
+	if !ok || belts.end != len(previous.objects) || !belts.matchPorts(previous.objects[0].Building, previous.objects[1].Building) ||
+		!input.Options.multiBeltMining && bits.OnesCount16(belts.stationSlots) != 1 {
+		return nil, nil, 0, errMiningWitnessMiss
+	}
 	layout := copyMineObjects(previous.objects)
 	miner := layout[0]
 	large := mine.FacilityID == 2316
@@ -212,12 +299,7 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 			return nil, nil, 0, errMiningWitnessMiss
 		}
 	}
-	level := int(layout[2].Building.ItemID) - 2000
-	beltRate, err := transport.BeltCapacityPerMinute(level)
-	if err != nil {
-		return nil, nil, 0, errMiningWitnessMiss
-	}
-	rate := min(beltRate, float64(len(ids))*industryplan.SolidMiningRate(key.facility, key.speed, key.setting))
+	rate := belts.rate(key, len(ids))
 	if math.Abs(rate-previous.rate) > 1e-6 {
 		return nil, nil, 0, errMiningWitnessMiss
 	}
@@ -233,7 +315,7 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 		if err != nil || surface.occupied.conflicts(pt, radius) ||
 			(i == 1 || i == 0 && large) && surface.occupied.stationConflict(pt, obj.Building.ItemID) ||
 			i == 1 && surface.minerals.conflicts(pt, radius) ||
-			i >= 2 && (obj.Building.ItemID != int16(2000+level) || surface.minerals.conflicts(pt, .45)) {
+			i >= 2 && surface.minerals.conflicts(pt, .45) {
 			return nil, nil, 0, errMiningWitnessMiss
 		}
 	}
@@ -261,16 +343,17 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 		}
 		b.Index = number + int32(i)
 	}
-	slot := int(layout[len(layout)-1].Building.OutputToSlot)
-	if slot < 0 || slot >= 12 {
-		return nil, nil, 0, errMiningWitnessMiss
-	}
 	remote := 0
 	if exporting {
 		remote = 1
 	}
-	layout[1] = stationObject(number+1, layout[1].First, mine.ItemID, 1, remote, input.Options.Setting.RequestStationWarpers)
-	layout[1].Building.Parameters[192+slot*4] = 2
+	parameters := stationObject(number+1, layout[1].First, mine.ItemID, 1, remote, input.Options.Setting.RequestStationWarpers).Building.Parameters
+	for slot := range 12 {
+		if belts.stationSlots&(1<<slot) != 0 {
+			parameters[192+slot*4] = 2
+		}
+	}
+	layout[1].Building.Parameters = parameters // 保留塔的真实端点、朝向及重编后的原版编号。
 	replay.next[key]++
 	return layout, ids, rate, nil
 }
@@ -297,7 +380,7 @@ func tryMiningWitness(ctx context.Context, req *Request, input ProductionRequest
 // witnessMiningNeighborhoods 保持相同的矿体碰撞搜索范围；大型矿机仍扩充邻域。
 func witnessMiningNeighborhoods(points []veinPoint, mines []industryplan.Mine, catalog *placement.Catalog) veinNeighborhoods {
 	reach := float64(minerScanRadius)
-	if slices.ContainsFunc(mines, func(mine industryplan.Mine) bool { return mine.FacilityID == 2316 }) {
+	if hasLargeMining(mines) {
 		reach = max(reach, recordRadius(catalog, blueprint.Building{ItemID: 2316, ModelIndex: 256})+2)
 	}
 	return indexVeinNeighborhoods(points, reach)

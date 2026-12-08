@@ -1,4 +1,4 @@
-import {AuthorizeRead, Cancel, ChooseDirectory, Continue, ExportPack, ExportToLibrary, GetDirectory, GetReport, GetTask, InspectResources, ListSaves, ReadBlueprint, RevokeRead, SelectSave, Start} from '../../wailsjs/go/environment/IndustryPlannerService'
+import {AuthorizeRead, Cancel, ChooseDirectory, Continue, ExportPack, ExportToLibrary, GetDirectory, GetReport, GetTrace, InspectResources, ListSaves, ReadBlueprint, RevokeRead, SelectSave, Start} from '../../wailsjs/go/environment/IndustryPlannerService'
 import {industryworkspace} from '../../wailsjs/go/models'
 
 // =============== 本地规划桥接 ===============
@@ -13,7 +13,7 @@ export type IndustryReport = industryworkspace.Report & {
 
 // 生成的 GetReport 直接返回 Wails DTO，旧报告可以没有持续外供摘要。
 const getReport: (id: number) => Promise<IndustryReport> = GetReport
-export const industryService = {authorize: AuthorizeRead, cancel: Cancel, choose: ChooseDirectory, resume: Continue, export: ExportPack, library: ExportToLibrary, directory: GetDirectory, report: getReport, task: GetTask, inspect: InspectResources, saves: ListSaves, revoke: RevokeRead, select: SelectSave, start: Start}
+export const industryService = {authorize: AuthorizeRead, cancel: Cancel, choose: ChooseDirectory, resume: Continue, export: ExportPack, library: ExportToLibrary, directory: GetDirectory, report: getReport, trace: GetTrace, inspect: InspectResources, saves: ListSaves, revoke: RevokeRead, select: SelectSave, start: Start}
 
 /** 顺序读取原版编码。切换预览、任务或选档时立即停止后续桥接。 */
 export async function readIndustryBlueprint(task: number, planet: number, signal: AbortSignal): Promise<string> {

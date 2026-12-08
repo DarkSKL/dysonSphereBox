@@ -97,7 +97,7 @@ func LoadDataset(key string) (*Dataset, error) {
 			for _, id := range recipe.Results {
 				d.ExternalOnly[d.ByID[id].Name] = true
 				for _, facility := range recipe.Factories {
-					if facility == 2301 || facility == 2316 || facility == 2306 {
+					if facility == 2301 || facility == 2316 || facility == 2306 || facility == 2307 {
 						d.groundSources[id] = true
 					}
 				}
@@ -134,6 +134,9 @@ func LoadDataset(key string) (*Dataset, error) {
 	actual, _ := datasetCache.LoadOrStore(key, d)
 	return actual.(*Dataset), nil
 }
+
+// HasGroundSource 判断原版物品能否由矿机、抽水站或原油萃取站采集。供全星区缺口核算识别零矿源，不表示本存档含有这种矿。
+func (d *Dataset) HasGroundSource(itemID int) bool { return d.groundSources[itemID] }
 
 // ListDatasets 职责：返回唯一可供用户选择的原版数据集；使用：工作区初始化；边界：不扫描目录或暴露外部数据组合。
 func ListDatasets() ([]DatasetInfo, error) {

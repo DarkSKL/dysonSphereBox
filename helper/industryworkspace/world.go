@@ -129,6 +129,12 @@ func resourceCapacity(v saveanalysis.PlanetResource) industryplan.Resource {
 		}
 		r.BaseRatePerMinute = math.Max(0, rate) * 60
 	}
+	if r.Kind == "oil" && len(v.OilWellRates) > 0 {
+		r.OilWellRatesPerMinute = make([]float64, len(v.OilWellRates))
+		for index, rate := range v.OilWellRates {
+			r.OilWellRatesPerMinute[index] = rate * 60
+		}
+	}
 	return r
 }
 

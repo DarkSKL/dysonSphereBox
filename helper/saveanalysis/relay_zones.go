@@ -15,6 +15,8 @@ type RelayZone struct {
 	// BaseID 和 EnemyID 配对标识已实体化的地面基地；虚拟基地两者均为0。
 	BaseID  int64 `json:"baseId,omitempty"`
 	EnemyID int64 `json:"enemyId,omitempty"`
+	// Level 职责：保存地面基地的进化等级；使用：掉落门槛；边界：仅 Realized 为真时有效，零级是有效值。
+	Level int64 `json:"level"`
 	// Realized 表示原始厂区存在地面基地；Localized 表示已执行原版地表本地化。
 	Realized  bool `json:"realized"`
 	Localized bool `json:"localized"`
@@ -64,7 +66,7 @@ func (r *reader) recordVirtualRelay(planetID, hiveID, relayID int64, p *layoutVe
 }
 
 // recordGroundBase 职责：保留核对了双向组件编号的地面主基地；使用：厂区解析；边界：已本地化的基地只保留原版主基地占地。
-func (r *reader) recordGroundBase(enemy *layoutEnemyData, baseID, hiveID, relayID int64) {
+func (r *reader) recordGroundBase(enemy *layoutEnemyData, baseID, hiveID, relayID, level int64) {
 	p := enemy.position
 	x, y, z := float64(floatValue(p.x)), float64(floatValue(p.y)), float64(floatValue(p.z))
 	length := math.Sqrt(x*x + y*y + z*z)
@@ -80,6 +82,6 @@ func (r *reader) recordGroundBase(enemy *layoutEnemyData, baseID, hiveID, relayI
 	}
 	r.groundBaseZones[enemy.planetID] = append(r.groundBaseZones[enemy.planetID], RelayZone{
 		PlanetID: enemy.planetID, HiveAstroID: hiveID, RelayID: relayID, BaseID: baseID, EnemyID: enemy.id,
-		Realized: true, Localized: enemy.localized, Position: galaxy.Vector{X: x, Y: y, Z: z}, Radius: radius, Depth: depth,
+		Realized: true, Localized: enemy.localized, Level: level, Position: galaxy.Vector{X: x, Y: y, Z: z}, Radius: radius, Depth: depth,
 	})
 }

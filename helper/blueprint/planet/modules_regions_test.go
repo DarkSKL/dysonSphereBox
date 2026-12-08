@@ -266,7 +266,7 @@ func TestTimedTemplateSurvivesPause(t *testing.T) {
 		t.Fatal("缺少北第四纬区")
 	}
 	t.Run("有效计算耗尽", func(t *testing.T) {
-		ctx := search.WithControl(t.Context(), search.New(time.Hour, nil))
+		ctx := search.WithControl(WithTemplateCache(t.Context()), search.New(time.Hour, nil))
 		ctx = build.WithWorkflowStart(ctx, func(workflow.PlanDescription) error {
 			// 可暂停的父任务一直运行。让本次模板在工作流登记阶段用完自己的计算预算。
 			select {
@@ -276,10 +276,22 @@ func TestTimedTemplateSurvivesPause(t *testing.T) {
 				return t.Context().Err()
 			}
 		})
-		_, err := generateIndependentTemplate(ctx, opts, plan, 2, region, true)
+		cache := &sync.Map{}
+		key := templateBuildKey{"timed-trial/shape", 2, "independent-timed"}
+		first := cachedIndependentTemplate(ctx, cache, key.shape, "shape", opts, plan, 2, region, true, false)
 		var issue *blueprint.Error
-		if ctx.Err() != nil || !errors.As(err, &issue) || issue.Code != "GEN_E_TIMEOUT" {
-			t.Fatalf("试摆时窗耗尽后模板返回 %v，父任务返回 %v", err, ctx.Err())
+		if ctx.Err() != nil || !errors.As(first.err, &issue) || issue.Code != "GEN_E_TIMEOUT" {
+			t.Fatalf("试摆时窗耗尽后模板返回 %v，父任务返回 %v", first.err, ctx.Err())
+		}
+		_, repeated := buildTemplateOnce(ctx, cache, key, "shape", false, func() moduleTemplate {
+			t.Fatal("同一限时合约不应重新等12秒")
+			return moduleTemplate{}
+		})
+		if repeated {
+			t.Fatal("已用完完整快窗的结果没有复用")
+		}
+		if _, found := cache.Load("shape"); found {
+			t.Fatal("限时耗尽不应写入完整搜索键")
 		}
 	})
 	for _, action := range []string{"继续", "取消"} {

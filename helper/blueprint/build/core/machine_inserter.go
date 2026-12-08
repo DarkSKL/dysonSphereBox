@@ -91,6 +91,11 @@ func machineInserterPlanError(p quant.Production, recipe quant.Recipe, setting S
 	if err != nil {
 		return err
 	}
+	return checkMachineInserterRates(recipe, setting, plan, inputs, outputs)
+}
+
+// checkMachineInserterRates 复用本行已核验的单机流量。降低堆叠层数只改变槽位负荷，不改变单机配方。
+func checkMachineInserterRates(recipe quant.Recipe, setting Setting, plan machineInserterPlan, inputs, outputs []float64) error {
 	for index, port := range plan.inputs {
 		rate := inputs[index] * float64(plan.layers)
 		capacity := float64(len(port.slots)) * inserterCapacityPerMinute(setting.InserterLv, port.reach)
@@ -127,15 +132,17 @@ func planMachineInserters(p quant.Production, recipe quant.Recipe, setting Setti
 		baseline.capacityError = err
 		return baseline
 	}
-	baseline.capacityError = machineInserterPlanError(p, recipe, setting, baseline)
+	baseline.capacityError = checkMachineInserterRates(recipe, setting, baseline, inputs, outputs)
 	if baseline.capacityError == nil {
 		return baseline
 	}
 	rates := append(append([]float64{}, inputs...), outputs...)
 	for stack := layers; stack >= 1; stack-- {
-		original := defaultMachineInserters(recipe, stack)
-		if machineInserterPlanError(p, recipe, setting, original) == nil {
-			return original
+		if stack != layers {
+			original := defaultMachineInserters(recipe, stack)
+			if checkMachineInserterRates(recipe, setting, original, inputs, outputs) == nil {
+				return original
+			}
 		}
 		bestScore := math.MaxInt
 		best := machineInserterPlan{}

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import {computed, h, reactive, ref, useId} from 'vue'
+import {computed, h, nextTick, reactive, ref, useId} from 'vue'
 import type {SelectOption} from 'naive-ui'
-import {ChevronDown, Crosshair, FolderOpen, Info, Orbit, Plus, X} from '@lucide/vue'
+import {ChevronDown, Crosshair, FolderOpen, GitFork, Info, Orbit, Plus, X} from '@lucide/vue'
 import {industryplan} from '../../../wailsjs/go/models'
 import {useIndustryPlanner} from '../../composables/dysonSphere/useIndustryPlanner'
 import PlanResult from '../../components/dysonSphere/industry/plan-result.vue'
 import StarMap from '../../components/dysonSphere/industry/star-map.vue'
+import RelationshipGraph from '../../components/dysonSphere/industry/relationship-graph.vue'
+import DecisionTimeline from '../../components/dysonSphere/industry/decision-timeline.vue'
 import EnergyChoice from '../../components/dysonSphere/industry/energy-choice.vue'
 import ViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import ItemIcon from '../../components/dysonSphere/factory/item-icon.vue'
@@ -25,6 +27,13 @@ const renderTargetItem=(option:SelectOption, selected:boolean)=>selected ? Strin
 const inspectorOpen=ref(false)
 const inspectorId=useId()
 const inspector=ref<HTMLElement|null>(null)
+const view=ref<'relationships'|'stars'>('relationships')
+const visualSwitch=ref<HTMLElement|null>(null)
+const gapFocus=ref<{itemId:number}|null>(null)
+const revealView=()=>{void nextTick(()=>visualSwitch.value?.scrollIntoView({block:'start'}))}
+const locatePlanet=(id:number)=>{w.resourceSite=id;inspectorOpen.value=true;view.value='stars';revealView()}
+const locateGap=(itemId:number)=>{gapFocus.value={itemId};view.value='relationships';revealView()}
+const startPlan=()=>{gapFocus.value=null;view.value='relationships';void w.start()}
 const selectedPlan=computed(()=>w.report?.planets.find(p=>p.id===w.resourceSite))
 const selectedEnergy=computed(()=>w.energy.overrides.findIndex(p=>p.planetId===w.resourceSite))
 const starOptions=computed(()=>(w.selection?.starSystems??[]).map(s=>({label:s.name,value:s.starId})))
@@ -33,7 +42,7 @@ const addSphere=()=>w.dyson.supplies.push(new industryplan.DysonSupply({starId:s
 const preferences=[{label:'建造简单',value:'construction'},{label:'减少运输',value:'logistics'},{label:'减少能耗',value:'energy'},{label:'减少游戏负载',value:'game-load'}]
 const foundations=[{label:'不铺地基',value:'none'},{label:'仅施工区域',value:'construction'},{label:'整星陆地区域',value:'planet'}]
 const levels=[1,2,3,4].map(value=>({value,label:'Mk.'+['I','II','III','IV'][value-1]}))
-const phases:Record<string,string>={quant:'计算物料平衡',resources:'调查矿源',assign:'安排星球分工',blueprint:'生成并核验蓝图',repair:'调整局部布局',verified:'核验完成',expand:'开发选中星球的剩余空间'}
+const phases:Record<string,string>={quant:'计算物料平衡',resources:'调查矿源',assign:'安排星球分工',blueprint:'生成并核验蓝图',repair:'调整局部布局',verified:'本轮核验通过',consolidate:'优化同目标施工分工',packaging:'整理规划报告'}
 const sources:Record<string,string>={saved:'存档记录',generated:'已核对资源',candidate:'待精算矿点',unknown:'资料不足'}
 const number=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 // =============== 存档选项 ===============
@@ -53,7 +62,7 @@ const saveOptions=computed(()=>{
 })
 
 // =============== 生成进度 ===============
-// 说明：显示后台排除暂停后的用时。充分开发按当前扩产轮次显示预计范围。
+// 说明：显示后台排除暂停后的用时。工地优化保持交付目标不变。
 function duration(seconds:number, approximate = false) {
   if (seconds < 60) return `${seconds} 秒`
   const minutes = approximate ? Math.ceil(seconds / 60) : Math.floor(seconds / 60)
@@ -63,9 +72,16 @@ function duration(seconds:number, approximate = false) {
 }
 const estimateLabel = computed(() => {
   const task = w.task
-  if (!task?.estimate) return '正在按目标估算时间…'
+  const phase = task?.progress.phase
+  if (!task?.estimate) {
+    if (phase === 'blueprint') return '正在核验本批施工，暂不估时'
+    if (phase === 'consolidate') return '正在尝试减少施工星球，暂不估时'
+    if (phase === 'repair') return '正在重排工地，暂不估时'
+    if (phase === 'verified' || phase === 'packaging') return '正在整理本轮核验结果'
+    return '正在按目标估算时间…'
+  }
   const low = duration(task.estimate.minSeconds, true), high = duration(task.estimate.maxSeconds, true)
-  const scope = task.expanding ? '本轮扩产' : w.form.developFully ? '目标产线' : ''
+  const scope = phase === 'blueprint' ? '本批施工' : phase === 'consolidate' ? '本轮工地优化' : '目标产线'
   return `${scope}预计还需 ${low === high ? low : `${low} 至 ${high}`}`
 })
 const phaseLabel = computed(() => {
@@ -127,7 +143,7 @@ const phaseLabel = computed(() => {
             <span class="label-line">规划科技<n-tooltip><template #trigger><Info :size="12" class="label-info" tabindex="0" aria-label="存档科技详情"/></template>存档采矿 ×{{number(w.selection.technology.miningSpeed)}} · 运输船 {{w.selection.technology.shipCargo}} 件/艘 · 运输机 {{w.selection.technology.droneCargo}} 件/架<br/>单图最多 {{number(w.selection.technology.blueprintLimit)}} 座建筑、{{number(w.selection.technology.foundationLimit)}} 格地基</n-tooltip></span>
             <n-select size="small" :value="w.form.technologyMode" :options="[{label:'使用存档科技',value:'save'},{label:'手动模拟科技',value:'custom'}]" @update:value="w.setTechnology"/>
           </label>
-          <n-tooltip placement="right"><template #trigger><n-checkbox v-model:checked="w.form.developFully">充分开发规划星球</n-checkbox></template>先满足目标，再利用这些星球的剩余空间按比例扩产，额外产量单独列出</n-tooltip>
+          <n-tooltip placement="right"><template #trigger><n-checkbox v-model:checked="w.form.developFully">充分开发规划星球</n-checkbox></template>保持设定的交付量不变，优先用足规划星球的矿源和可施工空间，尽量减少需要施工的星球。</n-tooltip>
         </section>
         <section class="control-section">
           <div class="section-title"><h2>能源</h2><n-checkbox v-model:checked="w.form.power">配套供电</n-checkbox></div>
@@ -190,7 +206,15 @@ const phaseLabel = computed(() => {
         </details>
       </aside>
       <section class="visual-workspace" :class="{'has-report':!!w.report}">
-        <div class="map-wrap">
+        <header v-if="w.selection" ref="visualSwitch" class="visual-switch" aria-label="工作台视角">
+          <button type="button" :aria-pressed="view==='relationships'" @click="view='relationships'"><GitFork :size="15" aria-hidden="true"/> 关系图与决策</button>
+          <button type="button" :aria-pressed="view==='stars'" @click="view='stars'"><Orbit :size="15" aria-hidden="true"/> 存档星图</button>
+        </header>
+        <div v-if="w.selection && view==='relationships'" class="planning-telemetry">
+          <RelationshipGraph :key="w.task?.id ?? w.selection.snapshotId" :report="w.report" :graph="w.traceGraph" :task-id="w.task?.id" :gap-focus="gapFocus" :targets="w.targets" :item-name="w.itemName" :site-name="w.siteName" @locate="locatePlanet"/>
+          <DecisionTimeline :events="w.traceEvents" :truncated="w.traceTruncated" :task-id="w.task?.id" :site-name="w.siteName" :item-name="w.itemName" @locate="locatePlanet"/>
+        </div>
+        <div v-else class="map-wrap">
           <StarMap v-if="w.selection" :selection="w.selection" :report="w.report" :selected="w.resourceSite" :loading="w.busy" :inspector="inspector" @select="(id:number)=>w.resourceSite=id"/>
           <div v-else class="empty-map"><Orbit :size="56" :stroke-width=".8"/><h2>{{w.busy?'正在读取星区':'从一份存档开始'}}</h2><p>选择顶部存档，查看资源与可建设星球。</p><n-button v-if="!w.saves.length&&!w.busy" size="small" @click="w.openDirectory(true)">选择存档目录</n-button></div>
           <!-- ~ 星球详情悬浮窗 -->
@@ -226,15 +250,22 @@ const phaseLabel = computed(() => {
             </div>
             <span v-else-if="w.report && w.task">计算用时 {{duration(w.task.elapsedSeconds)}}<template v-if="w.report.gpu"> · {{w.report.gpu.device || 'CPU'}}<template v-if="w.report.gpu.batches"> · GPU 筛查 {{w.report.gpu.batches}} 批</template><template v-if="w.report.gpu.fallback"> · {{w.report.gpu.fallback}}，已转 CPU</template><template v-else-if="!w.report.gpu.batches"> · 本单无需批量筛查</template></template></span>
             <span v-else-if="!w.running">按存档资源、已有建筑与所选条件安排新产线。</span>
+            <div v-if="w.developmentProgress && (w.task?.state==='running' || w.paused)" class="run-time" aria-label="工地优化进度" aria-live="off">
+              <span><b>同目标工地数</b> 基准 {{w.developmentProgress.total}} 颗 → 已核验 {{w.developmentProgress.completed}} 颗</span>
+              <span v-if="w.developmentProgress.planetId">
+                <b>{{w.developmentProgress.kind==='consolidate-accepted'?'最近通过撤站核验':'最近试排撤站'}}</b>
+                <n-button size="tiny" text @click="locatePlanet(w.developmentProgress.planetId)">{{w.siteName(w.developmentProgress.planetId)}}</n-button>
+              </span>
+            </div>
           </div>
           <n-button v-if="w.running||w.paused" size="small" :disabled="w.task?.state==='cancelling'" @click="w.cancel">取消</n-button>
           <n-button v-if="w.paused" type="primary" @click="w.resume">继续计算</n-button>
-          <n-button v-else type="primary" :loading="w.running" :disabled="!w.ready||w.busy||w.running" @click="w.start">生成规划</n-button>
+          <n-button v-else type="primary" :loading="w.running" :disabled="!w.ready||w.busy||w.running" @click="startPlan">生成规划</n-button>
         </div>
         <p v-if="w.directResourceError||w.error" class="problem" role="alert">{{w.directResourceError||w.error}}</p>
         <p v-if="w.task?.state==='cancelled'" class="hint result-message">规划已取消，可以调整条件后重新生成。</p>
         <p v-if="w.exported" class="hint result-message">已导出至 {{w.exported}}</p>
-        <PlanResult v-if="w.report" :report="w.report" :item-name="w.itemName" :site-name="w.siteName" :exporting="w.exporting" @preview="w.showPreview" @export="w.exportPack"/>
+        <PlanResult v-if="w.report" :report="w.report" :item-name="w.itemName" :site-name="w.siteName" :exporting="w.exporting" @preview="w.showPreview" @export="w.exportPack" @select-gap="locateGap" @select-planet="locatePlanet"/>
       </section>
     </div>
     <n-modal :show="w.previewId!=null" @update:show="(open:boolean)=>{if(!open)w.closePreview()}"><div class="planet-preview"><div class="section-title"><h2>{{w.previewName}}</h2><n-button size="small" @click="w.closePreview">关闭</n-button></div><ViewerPanel v-if="w.previewCode" :code="w.previewCode" interactive/><p v-else-if="w.previewError">{{w.previewError}}</p><n-spin v-else size="small"/></div></n-modal>
@@ -251,6 +282,16 @@ const phaseLabel = computed(() => {
 .control-section{padding:16px;border-bottom:1px solid var(--ds-border-subtle);display:grid;gap:10px}.section-title{justify-content:space-between}.sphere-source,.recipe{display:grid;gap:8px;padding:10px 0;border-bottom:1px solid var(--ds-border-subtle)}.target-row>:first-child{flex:1;min-width:0}label{display:grid;gap:5px;font-size:12px;color:var(--ds-text-secondary)}.two-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0}.check-list{display:grid;gap:8px}.hint{font-size:12px;line-height:1.65;color:var(--ds-text-secondary)}details.control-section{display:block}summary{display:flex;gap:7px;align-items:center;cursor:pointer;list-style:none;font-size:13px;font-weight:600}summary::before{content:'›';display:inline-block;font-size:17px;line-height:1;transition:transform .15s}details[open]>summary::before{transform:rotate(90deg)}details[open]>summary{margin-bottom:12px}details.control-section>label,details.control-section>.two-fields,details.control-section>.target-row,details.control-section>.check-list{margin-bottom:10px}
 .visual-workspace{min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column;container-type:inline-size}
 .visual-workspace>*{flex:none}
+.visual-switch{display:flex;gap:3px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--ds-border-default);background:var(--ds-bg-sidebar)}
+.visual-switch button{display:inline-flex;gap:6px;align-items:center;padding:6px 9px;color:var(--ds-text-secondary);border-radius:2px;font-size:12px}
+.visual-switch button:hover,.visual-switch button[aria-pressed=true]{background:var(--ds-hover-bg);color:var(--ds-text-primary)}
+.visual-switch button[aria-pressed=true]{box-shadow:inset 0 -1px var(--ds-brand)}
+.planning-telemetry{
+  --telemetry-panel:var(--ds-bg-panel);--telemetry-line:var(--ds-border-default);--telemetry-text:var(--ds-text-primary);--telemetry-muted:var(--ds-text-secondary);
+  --telemetry-accent:var(--ds-brand);--telemetry-highlight:var(--ds-hover-bg);--telemetry-alert:var(--ds-warning);
+  display:grid;grid-template-columns:minmax(0,1fr) clamp(194px,26%,255px);height:clamp(360px,57vh,655px);border-bottom:1px solid var(--ds-border-default);
+}
+@container (max-width:570px){.planning-telemetry{height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(300px,auto) minmax(150px,235px)}}
 .map-wrap{--map-inspector-width:min(248px,48%);position:relative;flex:1 0 auto;min-height:300px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr;border-bottom:1px solid var(--ds-border-default)}
 .map-wrap>.star-map,.map-wrap>.empty-map{height:auto;min-height:0}
 .visual-workspace.has-report>.map-wrap{min-height:clamp(360px,58vh,720px);flex-grow:0}
@@ -305,7 +346,7 @@ const phaseLabel = computed(() => {
 .target-empty button{margin-top:5px}
 .target-card{display:grid;gap:8px;padding:9px 10px 7px;border-radius:2px;background:var(--ds-bg-panel-elevated)}
 .target-card:hover,.target-card:focus-within{--bracket-color:var(--ds-brand)}
-.target-main{display:grid;grid-template-columns:auto minmax(0,1fr) 78px;align-items:center;gap:6px}
+.target-main{--target-rate-width:116px;display:grid;grid-template-columns:auto minmax(0,1fr) var(--target-rate-width);align-items:center;gap:6px}
 .target-item :deep(.n-base-selection){--n-border:1px solid transparent!important;--n-color:transparent!important;--n-text-color:var(--ds-text-primary)!important;--n-padding-single-left:2px!important;--n-font-size:14px!important;font-weight:700}
 .target-rate :deep(.n-input){--n-color:var(--ds-hover-bg)!important;--n-border:1px solid transparent!important;--n-font-size:17px!important;--n-padding-left:6px!important;--n-padding-right:5px!important;font-family:var(--ds-font-display);font-weight:650;font-variant-numeric:tabular-nums}
 .target-unit{font-size:10px;font-weight:500;color:var(--ds-text-secondary)}
@@ -317,10 +358,10 @@ const phaseLabel = computed(() => {
 .label-line{display:inline-flex;align-items:center;gap:4px}.label-info{color:var(--ds-text-muted);cursor:help}.label-info:hover,.label-info:focus-visible{color:var(--ds-brand);outline:none}
 @media(prefers-reduced-motion:reduce){summary::before,.inspector-drawer,.inspector-toggle svg{transition:none}}
 @media(max-width:1150px){.directory-mode{display:none}}
-@container (max-width:245px){
+@container (max-width:280px){
   .target-main{grid-template-columns:auto minmax(0,1fr);column-gap:8px;row-gap:2px}
   .target-main>.factory-item-icon{grid-row:span 2}
-  .target-rate{width:100px}
+  .target-rate{width:min(100%,var(--target-rate-width))}
 }
 @container (max-width:520px){.inspector{top:54px;width:min(220px,44%);max-height:39%}}
 @media(max-width:800px){

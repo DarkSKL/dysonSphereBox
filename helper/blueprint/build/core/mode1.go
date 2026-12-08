@@ -17,14 +17,6 @@ import (
 // betterTransportCandidate 职责：把直连及局部排布比较交给共同形状规则；使用：两侧设施数无差异时；边界：不修改实体或物料。
 func betterTransportCandidate(a, b LayoutMetrics) bool { return BetterLayoutCandidate(a, 0, b, 0) }
 
-// assembleConnectedVariant 职责：在不改变机器、端口和规范 lane 的前提下装配一种空间候选；使用：基线与轮廓靠拢对比；边界：所有候选仍须完成寻路和 finish 的严格规则检查。
-func (b *builder) assembleConnectedVariant(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool) error {
-	if err := b.prepareConnectedRows(ctx, req, dataset, heightLimit, compact); err != nil {
-		return err
-	}
-	return b.completePreparedConnected(ctx, req)
-}
-
 // completePreparedConnected 职责：在已完成排布的真实端口图上接线并补齐附件；使用：直连及复用该装配能力的模式。
 // 边界：不重新装箱；集中或就近入口的差异只在这一阶段生效，之后仍须完整几何与物理规则。
 func (b *builder) completePreparedConnected(ctx context.Context, req Request) error {
@@ -106,6 +98,12 @@ func (b *builder) preflightStrictStationCapacity(req Request) error {
 
 // prepareConnectedRows 职责：装配统一机器行和逐物品过滤端口但不决定全局运输拓扑；使用：直连带与可扩展混带环路共用局部几何；边界：调用方必须继续完成全图路由与最终规则，不能直接编码半成品。
 func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool) error {
+	return b.prepareRowsWithHeight(ctx, req, dataset, heightLimit, compact, nil)
+}
+
+// prepareRowsWithHeight 职责：构造真实机器行与边界，再确定摆位高度。使用：普通入口给定高度，跨星黑盒可延迟测量。
+// 边界：仅在真实单元保证触及纬带上限时省略高度估算；其余仍按当前合同试装，布线、碰撞和终检照常执行。
+func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool, measureHeight func() (float64, error)) error {
 	b.generationCtx = ctx
 	if b.setting.EnableIntermediateBuffer {
 		b.denseSpatial, b.connectedGlobalPower = true, true
@@ -361,7 +359,13 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 			if len(b.byproductInputs) > 0 {
 				scale = math.Max(scale, 1.2)
 			}
-			heightLimit = math.Max(heightLimit, math.Max(shortest+4, math.Ceil(math.Sqrt(area)*scale)))
+			floor := math.Max(shortest+4, math.Ceil(math.Sqrt(area)*scale))
+			if measureHeight != nil && floor < denseLatitudeHeightLimit(ctx, math.Inf(1)) {
+				if heightLimit, err = measureHeight(); err != nil {
+					return err
+				}
+			}
+			heightLimit = math.Max(heightLimit, floor)
 			if b.candidateExtentProbe != nil {
 				b.candidateExtentProbe.area, b.candidateExtentProbe.shortest = area, shortest
 				b.candidateExtentProbe.byproducts = len(b.byproductInputs) > 0

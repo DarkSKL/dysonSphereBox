@@ -47,18 +47,24 @@ type fleetHold struct {
 type fleetSource struct{ object, slot int }
 
 type fleetDispatch struct {
-	req      *Request
-	cargo    []industryplan.FleetCargo
-	left     []float64
-	holds    []fleetHold
-	sources  map[int][]fleetSource
-	rates    map[int]float64
-	capacity int
+	req       *Request
+	cargo     []industryplan.FleetCargo
+	left      []float64
+	holds     []fleetHold
+	sources   map[int][]fleetSource
+	rates     map[int]float64
+	capacity  int
+	dedicated int // 机位复核退回后，只对拖累本地机队的货物启用专用中继。
+	second    int
+}
+
+func (a *fleetDispatch) dedicatedFor(item int) bool {
+	return item > 0 && (item == a.dedicated || item == a.second)
 }
 
 // dispatchFleet 在真实货槽上求可行配船。先仅使用现有远供槽，再利用可接货的空槽，均不足才新建转运塔。
 func dispatchFleet(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog) ([]industryplan.FleetStation, error) {
-	a := fleetDispatch{req: req, cargo: input.Plan.OutboundFleet, capacity: input.Plan.VesselsPerStation, sources: map[int][]fleetSource{}, rates: map[int]float64{}}
+	a := fleetDispatch{req: req, cargo: input.Plan.OutboundFleet, capacity: input.Plan.VesselsPerStation, sources: map[int][]fleetSource{}, rates: map[int]float64{}, dedicated: input.Options.dedicatedRelayItem, second: input.Options.secondRelayItem}
 	if a.capacity == 0 {
 		a.capacity = 10
 	}
@@ -136,7 +142,15 @@ func dispatchFleet(ctx context.Context, req *Request, input ProductionRequest, c
 		if !a.enableSource(item, -1) {
 			return nil, &Error{PlanetID: req.PlanetID, Item: item, Code: "PLANET_FLEET_ROUTE", Message: "现有发货船位不足，新增转运塔没有可实际接货的本地供给槽"}
 		}
-		pos, ok := req.stationGridSite(ctx, append(extendOccupancy(*req, catalog), req.minerals...), catalog, true)
+		obstacles := append(extendOccupancy(*req, catalog), req.minerals...)
+		var pos Position
+		var ok bool
+		if a.dedicatedFor(item) {
+			pos, ok = a.dedicatedRelaySite(ctx, obstacles, catalog, item)
+		}
+		if !ok {
+			pos, ok = req.stationGridSite(ctx, obstacles, catalog, true)
+		}
 		if !ok {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -237,6 +251,9 @@ func (a *fleetDispatch) slot(h *fleetHold, item int, allowSlot bool) (int, bool)
 				return n, true
 			}
 			if p[1] == 2 {
+				if a.dedicatedFor(item) && hasOtherLocalCargo(b, item) {
+					return 0, false
+				}
 				_, ok := a.source(item, h.object)
 				return n, ok
 			}
@@ -254,6 +271,11 @@ func (a *fleetDispatch) slot(h *fleetHold, item int, allowSlot bool) (int, bool)
 		return 0, false
 	}
 	if allowSlot {
+		if a.dedicatedFor(item) && hasOtherLocalCargo(b, item) ||
+			a.dedicated > 0 && item != a.dedicated && isLocalRelay(b, a.dedicated) ||
+			a.second > 0 && item != a.second && isLocalRelay(b, a.second) {
+			return 0, false
+		}
 		if _, ok := a.source(item, h.object); ok {
 			for n := range 5 {
 				if b.Parameters[n*6] == 0 {
@@ -263,6 +285,23 @@ func (a *fleetDispatch) slot(h *fleetHold, item int, allowSlot bool) (int, bool)
 		}
 	}
 	return 0, false
+}
+
+// hasOtherLocalCargo 只将供需槽视作会消耗同一塔的本地机位，保留无本地运输的直接远供。
+func hasOtherLocalCargo(b *blueprint.Building, item int) bool {
+	for n := range 5 {
+		p := b.Parameters[n*6:]
+		if p[0] > 0 && int(p[0]) != item && (p[1] == 1 || p[1] == 2) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalRelay 区分本需远供中继与沿传送带直接上船的本供远供塔。
+func isLocalRelay(b *blueprint.Building, item int) bool {
+	n := stationSlot(b, item)
+	return n >= 0 && b.Parameters[n*6+1] == 2 && b.Parameters[n*6+2] == 1
 }
 
 // augment 沿货物→可发该货的塔→该塔已承担的其他货物找增广路。满塔上的货可挪到兼容的余量塔，避免贪心重复占用船位。

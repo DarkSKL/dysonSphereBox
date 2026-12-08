@@ -75,7 +75,7 @@ func TestGroundEnemyStaticRecordOnly(t *testing.T) {
 }
 
 func TestGroundEnemySaveBuildGate(t *testing.T) {
-	r := reader{}
+	r := reader{saveFormat: 7}
 	header := &layoutGameSave{minorGameVersion: 10, releaseGameVersion: 35, buildGameVersion: 29151}
 	r.gameVersion(header)
 	header.buildGameVersion--

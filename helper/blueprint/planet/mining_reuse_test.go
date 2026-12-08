@@ -7,7 +7,82 @@ import (
 
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
+	"DysonSphereBox/helper/saveanalysis"
 )
+
+// TestMiningPackingModesRetainIndependentHistory 保持3种后备依次进行后各自仍可读取真实矿机前缀。
+func TestMiningPackingModesRetainIndependentHistory(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	input := miningPartialInput(300)
+	input.Resources.SHA256 = "同一原版快照"
+	input.Plan.Mines[0].FacilityID = 2316
+	input.Options.multiBeltMining = true
+	req := Request{PlanetID: input.Plan.PlanetID}
+	points := []veinPoint{{id: 3, item: 1006}}
+	choice := miningChoice{item: 1006, facility: 2316, remaining: 300, speed: 1.5, setting: 1}
+	orders := []minePacking{{item: 1006, fineFirst: true}, {item: 1006}, {item: 1006, fineFirst: true, reverseSeeds: true}}
+	for i, order := range orders {
+		input.Options.minePacking = order
+		distinct := float64(i+1) * 90
+		write := beginMiningReplay(ctx, &req, input, points)
+		write.remember(choice, []Object{{Item: 1006}}, []int{0}, distinct, 1, liquidSiteCursor{})
+		write.finish()
+	}
+	for i, order := range orders {
+		input.Options.minePacking = order
+		owners := uint8(1)
+		if _, _, rate, reused := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners, nil); !reused || rate != float64(i+1)*90 {
+			t.Fatalf("第%d种原版扫序没有保留自己的回执：%t %g", i, reused, rate)
+		}
+	}
+	// 相同扫描档位但不是同一矿种，不允许借用旧施工。
+	input.Options.minePacking = minePacking{item: 1003, fineFirst: true}
+	owners := uint8(1)
+	if _, _, _, reused := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners, nil); reused {
+		t.Fatal("扫描顺序相同不能覆盖物品身份校验")
+	}
+}
+
+// TestLiquidMiningHistoryRestoresCursorAndExhaustion 核对同一水泵前缀的岸线游标和终止；液位、矿源前缀或出带改变时不可复用。
+func TestLiquidMiningHistoryRestoresCursorAndExhaustion(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	input := miningPartialInput(75)
+	liquid, level := int64(1000), 0.01
+	input.Resources.SHA256 = "真液面身份样例"
+	input.Resources.Terrain = saveanalysis.PlanetTerrain{WaterItemID: &liquid, WaterHeight: &level,
+		HeightSource: "generated", HeightPrecision: 200, HeightCentimeters: []uint16{20000, 20001}}
+	req := Request{PlanetID: input.Plan.PlanetID,
+		wet: func(Position) (bool, bool) { return true, true }, pumpSite: func(Position, float64) bool { return true }}
+	choice := miningChoice{item: 1000, facility: 2306, speed: 1.5, setting: 1, exporting: true}
+	cursor := liquidSiteCursor{row: 75, col: 24}
+	write := beginMiningReplay(ctx, &req, input, nil)
+	write.remember(choice, []Object{{Item: 1000}}, nil, 75, 1, cursor)
+	write.remember(choice, nil, nil, 0, 1, cursor)
+	write.finish()
+	owners := uint8(1)
+	read := beginMiningReplay(ctx, &req, input, nil)
+	var got liquidSiteCursor
+	if objects, _, rate, reused := read.restore(choice, &owners, &got); !reused || rate != 75 || len(objects) != 1 || got != cursor {
+		t.Fatalf("应连同原岸线游标恢复第一台水泵：%v、%v、%+v", reused, rate, got)
+	}
+	if objects, _, rate, reused := read.restore(choice, &owners, &got); !reused || rate != 0 || len(objects) != 0 {
+		t.Fatalf("同一岸线耗尽证据未复用：%v、%v", reused, rate)
+	}
+	changed := choice
+	changed.exporting = false
+	if _, _, _, reused := beginMiningReplay(ctx, &req, input, nil).restore(changed, &owners, &got); reused {
+		t.Fatal("供货塔变更后不能复用岸线耗尽证据")
+	}
+	req.Obstacles = []Obstacle{{Position: Position{}, Radius: 3}}
+	if _, _, _, reused := beginMiningReplay(ctx, &req, input, nil).restore(choice, &owners, &got); reused {
+		t.Fatal("障碍改变后不能沿用已放水泵")
+	}
+	req.Obstacles = nil
+	level = 0.02
+	if _, _, _, reused := beginMiningReplay(ctx, &req, input, nil).restore(choice, &owners, &got); reused {
+		t.Fatal("水位改变后不能沿用已放水泵")
+	}
+}
 
 // TestMiningReuseRechecksContracts 比对同矿区两次真实接驳，改变交付对端后须重建回执；开采条件变化后不能沿用旧矿点。
 func TestMiningReuseRechecksContracts(t *testing.T) {
@@ -55,33 +130,33 @@ func TestMiningReuseEndsAtFirstDifference(t *testing.T) {
 	write := beginMiningReplay(ctx, &req, input, point)
 	a := miningChoice{item: 1001, facility: 2301, remaining: 90, speed: 3, setting: 1}
 	b := miningChoice{item: 1001, facility: 2301, remaining: 40, speed: 3, setting: 1}
-	write.remember(a, []Object{{Item: 1001}}, []int{0}, 50, 1)
-	write.remember(b, []Object{{Item: 1001}}, []int{1}, 50, industryplan.MaxOrdinaryMinersPerVein)
+	write.remember(a, []Object{{Item: 1001}}, []int{0}, 50, 1, liquidSiteCursor{})
+	write.remember(b, []Object{{Item: 1001}}, []int{1}, 50, industryplan.MaxOrdinaryMinersPerVein, liquidSiteCursor{})
 	write.finish()
 	owners := uint8(1)
 	read := beginMiningReplay(ctx, &req, input, point)
 	changed := a
 	changed.remaining = 91
-	if _, _, _, ok := read.restore(changed, &owners); !ok {
+	if _, _, _, ok := read.restore(changed, &owners, nil); !ok {
 		t.Fatal("两次都需遍历全部候选，未复用已知最大速率的矿机")
 	}
 	changed = b
 	changed.remaining = 45
-	if _, _, _, ok := read.restore(changed, &owners); !ok || owners != industryplan.MaxOrdinaryMinersPerVein {
+	if _, _, _, ok := read.restore(changed, &owners, nil); !ok || owners != industryplan.MaxOrdinaryMinersPerVein {
 		t.Fatal("提高需求后须复用原首个足量候选并恢复实际搜索阶段")
 	}
 	read = beginMiningReplay(ctx, &req, input, point)
 	changed = a
 	changed.remaining = 40
-	if _, _, _, ok := read.restore(changed, &owners); ok {
+	if _, _, _, ok := read.restore(changed, &owners, nil); ok {
 		t.Fatal("降低门槛可能选中更早的矿机")
 	}
-	if _, _, _, ok := read.restore(b, &owners); ok {
+	if _, _, _, ok := read.restore(b, &owners, nil); ok {
 		t.Fatal("首个落位分歧后仍复用了后续矿机")
 	}
 	req.Obstacles = []Obstacle{{Radius: 3}}
 	read = beginMiningReplay(ctx, &req, input, point)
-	if _, _, _, ok := read.restore(a, &owners); ok {
+	if _, _, _, ok := read.restore(a, &owners, nil); ok {
 		t.Fatal("初始障碍改变后仍沿用旧矿机")
 	}
 }
@@ -98,21 +173,47 @@ func TestMiningTowerDistanceReplay(t *testing.T) {
 	for _, near := range []bool{false, true} {
 		input.Options.nearMineTowers = near
 		replay := beginMiningReplay(ctx, &req, input, points)
-		if _, _, _, found := replay.restore(choice, &owners); found {
+		if _, _, _, found := replay.restore(choice, &owners, nil); found {
 			t.Fatal("尚未按本塔距施工，已取到另一套矿机")
 		}
 		distance := 15.
 		if near {
 			distance = 8
 		}
-		replay.remember(choice, []Object{{First: Position{Longitude: distance / 200}}}, []int{0}, 50, owners)
+		replay.remember(choice, []Object{{First: Position{Longitude: distance / 200}}}, []int{0}, 50, owners, liquidSiteCursor{})
 		replay.finish()
 	}
 	for _, near := range []bool{true, false} {
 		input.Options.nearMineTowers = near
-		objects, _, _, ok := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners)
+		objects, _, _, ok := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners, nil)
 		if !ok || len(objects) != 1 || (objects[0].First.Longitude == 8./200) != near {
 			t.Fatalf("塔距回执串用，短带 %t，实物 %+v", near, objects)
+		}
+	}
+}
+
+// TestMiningMultiBeltHistoryIdentity 仅在大型矿机线路会改变时隔离两种带路策略，普通采矿保持原复用。
+func TestMiningMultiBeltHistoryIdentity(t *testing.T) {
+	for _, facility := range []int{2301, 2316} {
+		ctx := WithTemplateCache(t.Context())
+		input := miningPartialInput(50)
+		input.Resources.SHA256 = "多带身份样例"
+		input.Plan.Mines[0].FacilityID = facility
+		req := Request{PlanetID: input.Plan.PlanetID}
+		points := []veinPoint{{id: 1, item: 1001}}
+		choice := miningChoice{item: 1001, facility: facility, remaining: 50}
+		write := beginMiningReplay(ctx, &req, input, points)
+		write.remember(choice, []Object{{Item: 1001}}, []int{0}, 50, 1, liquidSiteCursor{})
+		write.finish()
+		input.Options.multiBeltMining = true
+		owners := uint8(1)
+		_, _, _, ok := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners, nil)
+		if ok != (facility == 2301) {
+			t.Fatalf("设施 %d 切换多带后的前缀命中=%t", facility, ok)
+		}
+		input.Options.multiBeltMining = false
+		if _, _, _, old := beginMiningReplay(ctx, &req, input, points).restore(choice, &owners, nil); !old {
+			t.Fatalf("设施 %d 恢复旧策略后无法读取原前缀", facility)
 		}
 	}
 }

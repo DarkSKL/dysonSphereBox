@@ -262,13 +262,33 @@ func decodeBinary(data []byte) (Document, error) {
 	return d, nil
 }
 
-// unzip 职责：限量解压；使用：信封输入；边界：拒绝损坏 gzip 与超过上限的内容。
-func unzip(data []byte) ([]byte, error) {
+// unzip 职责：限量解压并核验 gzip；使用：外部信封及编码自检。自检可逐块对照现有原文，避免再持有一份整星负载。
+func unzip(data, expected []byte) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fail("BP_E_PAYLOAD", "gzip 头无效")
 	}
 	defer gz.Close()
+	if expected != nil {
+		if len(expected) > maxPayloadBytes {
+			return nil, fail("BP_E_TOO_LARGE", "解压负载超过 64 MiB")
+		}
+		var chunk [32 << 10]byte
+		offset := 0
+		for {
+			n, err := gz.Read(chunk[:])
+			if n > len(expected)-offset || !bytes.Equal(chunk[:n], expected[offset:offset+n]) {
+				return nil, fail("BP_E_PAYLOAD", "解压负载与编码原文不一致")
+			}
+			offset += n
+			if err == io.EOF && offset == len(expected) {
+				return expected, nil
+			}
+			if err != nil {
+				return nil, fail("BP_E_PAYLOAD", "gzip 负载损坏或长度不符")
+			}
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(gz, maxPayloadBytes+1))
 	if err != nil {
 		return nil, fail("BP_E_PAYLOAD", "gzip 负载损坏")
@@ -300,6 +320,11 @@ func ticksTime(ticks string) string {
 
 // Decode 职责：严格解析内存蓝图串；使用：导入、检查、编码自检；边界：strict 仅控制 MD5F，结构错误始终失败。
 func Decode(text string, strict bool) (Document, error) {
+	return decodeEnvelope(text, strict, nil)
+}
+
+// decodeEnvelope 职责：读取信封、校验和及建筑记录；使用：公开解析和编码自检共用。只有本次编码生成的原文可参与流式对照。
+func decodeEnvelope(text string, strict bool, expected []byte) (Document, error) {
 	d := Document{}
 	text = strings.TrimSpace(text)
 	if len(text) > MaxTextBytes {
@@ -336,7 +361,7 @@ func Decode(text string, strict bool) (Document, error) {
 	if err != nil {
 		return d, fail("BP_E_BASE64", "负载 base64 无效")
 	}
-	raw, err := unzip(packed)
+	raw, err := unzip(packed, expected)
 	if err != nil {
 		return d, err
 	}

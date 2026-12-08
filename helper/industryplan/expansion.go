@@ -1,98 +1,119 @@
 package industryplan
 
-// 文件职责：在已验证的获选星球内扩产；使用：充分开发选项；边界：保留最近可施工结果，不改变用户原始目标和供能声明。
+// 文件职责：从已验合同恢复制造块、矿口、能源和运输分工；使用：局部候选复核。
+// 边界：保留工地只提供试排起点，任何新分工仍需实摆。
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"maps"
 	"math"
 	"slices"
 	"strings"
 
-	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/quant"
 )
 
-// Plan 职责：先验证净交付，再按需充分开发获选星球；使用：完整规划入口；边界：扩产始终保留最近一次可施工结果。
-func Plan(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
-	if req.DevelopFully && validate != nil {
-		// 同档同选项的连续倍率共享逐星实物。完整星球合同相同才可取用，修复记录只用来安排检验次序。
-		ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{})
-		ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
+type expansionOilKey struct{}
+
+// observeExpansionOil 保存同一读档任务的原油实接反馈。合并同批多星，忽略零速率与取消。
+// 不将一次带路布局的失败当整颗星上界，也不用于结束扩产。
+func observeExpansionOil(ctx context.Context, first int64, cause error) {
+	observeExpansionCoal(ctx, first, cause)
+	hints, _ := ctx.Value(expansionOilKey{}).(map[int64]float64)
+	if hints == nil || cause == nil || ctx.Err() != nil {
+		return
 	}
-	best, err := planOnce(ctx, req, world, validate, progress, nil)
-	if err != nil {
-		return best, err
-	}
-	if best.Verified {
-		best.AchievedTargets = slices.Clone(req.Quant.Targets)
-		best.miningSnapshotID = world.SnapshotID
-	}
-	if !req.DevelopFully || !best.Verified {
-		return best, nil
-	}
-	selected := map[int64]bool{}
-	for _, p := range best.Planets {
-		selected[p.PlanetID] = true
-	}
-	fixed := world
-	fixed.Planets = nil
-	for _, p := range world.Planets {
-		if selected[p.ID] {
-			fixed.Planets = append(fixed.Planets, p)
+	keep := func(planet int64, item int, rate float64) {
+		if planet <= 0 || item != 1007 || !finite(rate) || !significant(rate) {
+			return
+		}
+		if prior := hints[planet]; prior == 0 || rate < prior {
+			hints[planet] = rate
 		}
 	}
-	req = expansionReferences(req, selected)
-	base := slices.Clone(req.Quant.Targets)
-	req.autoExpansionCenter = req.CenterPlanetID == 0
-	req.CenterPlanetID = best.CenterPlanetID
-	req.DevelopFully = false
-	factor := expansionProbe(best)
-	bounds := expansionBounds{low: 1, nearFirst: factor < 2}
-	for {
-		if err := search.Checkpoint(ctx); err != nil {
-			return Result{}, err
-		}
-		q := req
-		q.Quant.Targets = slices.Clone(base)
-		for i := range q.Quant.Targets {
-			q.Quant.Targets[i].RatePerMinute *= factor
-		}
-		if progress != nil {
-			progress(Progress{Phase: "expand"})
-		}
-		next, err := planOnce(ctx, q, fixed, validate, progress, &best)
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
-		if err != nil {
-			return best, err
-		}
-		if next.Verified {
-			best = next
-			best.AchievedTargets = slices.Clone(q.Quant.Targets)
-			best.miningSnapshotID = world.SnapshotID
-			bounds.low = factor
-		} else if expansionCanSetUpper(next) {
-			bounds.high = factor
-			best.ExpansionNote = "已保留选中星球上通过全部核验的增产方案；继续扩产受到资源、运输或可用布局限制"
-		} else {
-			best.ExpansionNote = fmt.Sprintf("扩产尚未收敛：倍率 %.9g 的试算未能确定可行性（状态 %q，阶段 %q）；已保留通过全部核验的方案", factor, next.Status, next.LimitStage)
-			break
-		}
-		if bounds.closed() {
-			break
-		}
-		factor = bounds.next(factor)
-	}
-	best.ExtraTargets = nil
-	for i, target := range best.AchievedTargets {
-		if extra := target.RatePerMinute - base[i].RatePerMinute; extra > quant.FlowTolerance(0, 0) {
-			best.ExtraTargets = append(best.ExtraTargets, quant.Target{ItemID: target.ItemID, RatePerMinute: extra})
+	add := func(planet int64, err error) {
+		var source *SourcePlacementError
+		if errors.As(err, &source) {
+			keep(planet, source.ItemID, source.AvailableRatePerMinute)
+			for _, limit := range source.OtherMines {
+				keep(planet, limit.ItemID, limit.AvailableRatePerMinute)
+			}
 		}
 	}
-	return best, nil
+	add(first, cause)
+	var batch *siteFeedbackBatch
+	if errors.As(cause, &batch) {
+		for _, row := range batch.others {
+			add(row.planetID, row.err)
+		}
+	}
+}
+
+// expansionOilPolicy 将失败油口的实接量限制在首选试摆候选中；未加此限额的旧分工始终允许继续开矿。
+func expansionOilPolicy(ctx context.Context, policy assignment, planets map[int64]Planet) (assignment, bool) {
+	hints, _ := ctx.Value(expansionOilKey{}).(map[int64]float64)
+	changed := false
+	for id, rate := range hints {
+		planet, selected := planets[id]
+		key := resourceSite{planetID: id, itemID: 1007}
+		if !selected || !planet.Buildable || policy.excludedSources[key] {
+			continue
+		}
+		if prior, exists := policy.sourceLimits[key]; exists && prior <= rate {
+			continue
+		}
+		if !changed {
+			policy.sourceLimits = maps.Clone(policy.sourceLimits)
+			if policy.sourceLimits == nil {
+				policy.sourceLimits = map[resourceSite]float64{}
+			}
+			changed = true
+		}
+		policy.sourceLimits[key] = rate
+	}
+	return policy, changed
+}
+
+// expansionPowerRetry 为失败的普通分工尝试上一档实际建成的电源，并从上一档燃料账暖启。
+// 不带旧矿限、厂址或机组数量；本档原料和出船仍须重新算足。
+func expansionPowerRetry(req Request, policy assignment, prior Result, base quant.Result) (assignment, bool) {
+	if !prior.Verified || req.Preference != "construction" || !req.EnablePower || !req.EnableFuel || len(prior.EnergyNeeds) == 0 {
+		return policy, false
+	}
+	var preferred map[int64]int
+	for id, actual := range prior.Actuals {
+		power := actual.Power
+		if power == nil || power.ExternalGridMW != 0 || len(power.Sources) != 1 || req.energyChoice(id).Mode != "auto" || policy.preferredAutoPower[id] != 0 {
+			continue
+		}
+		source := power.Sources[0]
+		if source.Mode != "" || source.FacilityID <= 0 || source.FuelItemID <= 0 || source.Count <= 0 ||
+			power.FacilityID != source.FacilityID || source.PowerMW < power.RequiredMW ||
+			len(req.Energy.AllowedFacilityIDs) > 0 && !slices.Contains(req.Energy.AllowedFacilityIDs, source.FacilityID) {
+			continue
+		}
+		if preferred == nil {
+			preferred = make(map[int64]int)
+			maps.Copy(preferred, policy.preferredAutoPower)
+		}
+		preferred[id] = source.FacilityID
+	}
+	if len(preferred) == 0 || len(prior.AchievedTargets) == 0 {
+		return policy, false
+	}
+	first := prior.AchievedTargets[0]
+	for _, target := range base.Targets {
+		if target.ItemID == first.ItemID && first.RatePerMinute > 0 && target.RatePerMinute > 0 && finite(target.RatePerMinute/first.RatePerMinute) {
+			policy.preferredAutoPower = preferred
+			policy.initialFuel = slices.Clone(prior.EnergyNeeds)
+			for i := range policy.initialFuel {
+				policy.initialFuel[i].RatePerMinute *= target.RatePerMinute / first.RatePerMinute
+			}
+			return policy, true
+		}
+	}
+	return policy, false
 }
 
 // expansionCanSetUpper 仅接受完整试算的确定失败，资料或搜索预算不足只表示区间尚未收敛。
@@ -100,7 +121,74 @@ func expansionCanSetUpper(trial Result) bool {
 	return trial.LimitStage == "" && (trial.Status == "infeasible" || trial.Status == "layout_not_found")
 }
 
-const expansionTolerance = 1.02
+const (
+	expansionTolerance   = 1.02
+	expansionInitialStep = 1. / 64
+	expansionInitialJump = 1 + 2*expansionInitialStep
+)
+
+// expansionOpening 只负责首跳的后备。未决档不能提供任何上界，也不立即重复相同试算。
+type expansionOpening struct {
+	baseline, jump, unresolved float64
+}
+
+func (o *expansionOpening) reconsider(factor float64, result Result) bool {
+	if o.jump == 0 || o.jump != factor {
+		return false
+	}
+	o.jump = 0
+	if result.Verified {
+		return false
+	}
+	if !expansionCanSetUpper(result) {
+		o.unresolved = factor
+	}
+	return true
+}
+
+func (o expansionOpening) avoidUnresolved(low, next float64) float64 {
+	if next == o.unresolved {
+		return (low + next) / 2
+	}
+	return next
+}
+
+// expansionFirstCoalJump 只用本次规划已完成的勘查安排第一档，不把单矿余量当成联合可行性。
+func expansionFirstCoalJump(ctx context.Context, book Result, baseline float64) bool {
+	evidence, _ := ctx.Value(expansionCoalKey{}).(*expansionCoalEvidence)
+	if baseline != 1+expansionInitialStep || !book.Verified || book.miningSnapshotID == "" || evidence == nil {
+		return false
+	}
+	demand, connected := map[int]float64{}, map[int]float64{}
+	extra := 0.
+	for _, site := range book.Planets {
+		actual := book.Actuals[site.PlanetID].ConnectedMining
+		for _, mine := range site.Mines {
+			if mine.FacilityID == 2301 || mine.FacilityID == 2316 {
+				demand[mine.ItemID] += mine.RatePerMinute
+			}
+		}
+		for item, rate := range actual {
+			connected[item] += rate
+		}
+		// 同一星的单矿、联合勘查是备选证据，不叠加其矿量。
+		known := max(evidence.checked[site.PlanetID], evidence.scouted[site.PlanetID])
+		extra += max(0, known-actual[coalItemID])
+	}
+	for item, rate := range demand {
+		if item != coalItemID && connected[item] < rate*expansionInitialJump-quant.FlowTolerance(connected[item], rate) {
+			return false
+		}
+	}
+	coal := demand[coalItemID]
+	measured := connected[coalItemID]
+	if coal <= 0 || measured < coal-quant.FlowTolerance(measured, coal) || extra <= 0 {
+		return false
+	}
+	// 预留15%余量给同域制造和物流变化；失败时仍须经过原来的完整核验。
+	headroom := .85 * (extra + max(0, measured-coal))
+	return headroom >= coal*(expansionInitialJump-1)
+}
 
 type expansionBounds struct {
 	low, high float64
@@ -152,7 +240,7 @@ func expansionProbe(book Result) float64 {
 			factor = min(factor, connected[id]/rate)
 		}
 	}
-	return max(1+1./64, math.Floor(factor*64)/64)
+	return max(1+expansionInitialStep, math.Floor(factor*64)/64)
 }
 
 // expansionAssignment 先用上一档实际建成的制造分工试算。新增同配方块按已有块的分布追加，
@@ -180,6 +268,16 @@ func expansionAssignment(previous Result, base quant.Result) assignment {
 		policy.dryFactoryHosts = slices.Clone(seed.dryFactoryHosts)
 		policy.estimateLocalPower, policy.estimateExportRelay = seed.estimateLocalPower, seed.estimateExportRelay
 		policy.localSurplusItem, policy.factoryLand = seed.localSurplusItem, seed.factoryLand
+		if previous.Verified {
+			for _, site := range previous.Planets {
+				if seed.coalFirstSites[site.PlanetID] && len(site.Mines) > 0 && site.Mines[0].ItemID == coalItemID && site.Mines[0].Kind == "solid" {
+					if policy.coalFirstSites == nil {
+						policy.coalFirstSites = map[int64]bool{}
+					}
+					policy.coalFirstSites[site.PlanetID] = true
+				}
+			}
+		}
 	}
 	for _, site := range previous.Planets {
 		if site.Power != nil && site.Power.FacilityID > 0 {

@@ -17,6 +17,11 @@ type band struct{ low, high, segments int }
 
 // Build 职责：生成一份原版整星蓝图；使用：已经落位的生产与物流对象；边界：任何必需校验失败则不返回蓝图。
 func Build(ctx context.Context, request Request) (Result, error) {
+	return buildPlanet(ctx, request, false)
+}
+
+// buildPlanet 接受同一栈已完整检查过的制造落点。所有正式整星导出仍从 Build 进入并重验占地。
+func buildPlanet(ctx context.Context, request Request, placementVerified bool) (Result, error) {
 	fail := func(object Object, code, message string) (Result, error) {
 		return Result{}, &Error{PlanetID: request.PlanetID, Item: object.Item, Module: object.Module, Code: code, Message: message}
 	}
@@ -42,21 +47,31 @@ func Build(ctx context.Context, request Request) (Result, error) {
 	step := float64(latitudeStep)
 	low, high := 249, -249
 	records := make([]blueprint.Building, len(request.Objects))
-	indices := make(map[int32]int, len(records))
-	for i, obj := range request.Objects {
+	var indices map[int32]int
+	for i := range request.Objects {
+		obj := &request.Objects[i]
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
 		if !validPosition(obj.First) || !validPosition(obj.Second) {
-			return fail(obj, "PLANET_POSITION", "建筑端点缺少有效经纬或高度")
+			return fail(*obj, "PLANET_POSITION", "建筑端点缺少有效经纬或高度")
 		}
 		if obj.Building.Index < 0 {
-			return fail(obj, "PLANET_INDEX", "建筑编号须为非负数")
+			return fail(*obj, "PLANET_INDEX", "建筑编号须为非负数")
 		}
-		if _, exists := indices[obj.Building.Index]; exists {
-			return fail(obj, "PLANET_INDEX", "建筑编号重复")
+		// 连续编号可直接定位记录。遇到第一个乱序或稀疏编号时，补建此前的映射再统一检查重复。
+		if indices == nil && int(obj.Building.Index) != i {
+			indices = make(map[int32]int, len(records))
+			for j := 0; j < i; j++ {
+				indices[int32(j)] = j
+			}
 		}
-		indices[obj.Building.Index] = i
+		if indices != nil {
+			if _, exists := indices[obj.Building.Index]; exists {
+				return fail(*obj, "PLANET_INDEX", "建筑编号重复")
+			}
+			indices[obj.Building.Index] = i
+		}
 		for _, p := range []Position{obj.First, obj.Second} {
 			row := int(math.Round(p.Latitude / step))
 			low, high = min(low, row), max(high, row)
@@ -112,7 +127,8 @@ func Build(ctx context.Context, request Request) (Result, error) {
 	if err := validateAreaAnchor(anchor, bands, step); err != nil {
 		return fail(Object{}, "PLANET_AREA_GRID", err.Error())
 	}
-	for i, obj := range request.Objects {
+	for i := range request.Objects {
+		obj := &request.Objects[i]
 		n := 0
 		row := int(math.Round(obj.First.Latitude / step))
 		for row > bands[n].high {
@@ -130,16 +146,23 @@ func Build(ctx context.Context, request Request) (Result, error) {
 			if *link == -1 {
 				continue
 			}
-			target, exists := indices[*link]
+			target := int(*link)
+			exists := target >= 0 && target < len(records)
+			if indices != nil {
+				target, exists = indices[*link]
+			}
 			if !exists || target == i {
-				return fail(obj, "PLANET_LINK", fmt.Sprintf("连接引用 %d 无效", *link))
+				return fail(*obj, "PLANET_LINK", fmt.Sprintf("连接引用 %d 无效", *link))
 			}
 			*link = int32(target)
 		}
 		records[i] = record
 	}
-	if err := validatePlacement(ctx, request, records); err != nil {
-		return Result{}, err
+	normalizeConveyorSlots(records)
+	if !placementVerified {
+		if err := validatePlacement(ctx, request, records); err != nil {
+			return Result{}, err
+		}
 	}
 	doc := blueprint.Document{EnvelopeVersion: 1, BinaryVersion: 2, Patch: 1,
 		Name: request.Name, GameVersion: request.GameVersion, Areas: areas, Buildings: records,
@@ -183,6 +206,38 @@ func Build(ctx context.Context, request Request) (Result, error) {
 	return result, nil
 }
 
+// normalizeConveyorSlots 职责：补齐生成链中省略的同类传送带输入槽；使用：整星记录重编号后、原版编码前。
+// 边界：槽 0 是带的出口，不可作为入槽；已经声明的侧向合流和非传送带的端口不改动。
+func normalizeConveyorSlots(records []blueprint.Building) {
+	isBelt := func(b *blueprint.Building) bool { return b.ItemID >= 2001 && b.ItemID <= 2003 }
+	for i := range records {
+		b := &records[i]
+		if !isBelt(b) || b.OutputObjIdx < 0 {
+			continue
+		}
+		next := &records[b.OutputObjIdx]
+		if !isBelt(next) {
+			continue
+		}
+		reciprocal := next.InputObjIdx == b.Index
+		if b.OutputToSlot == 0 {
+			b.OutputToSlot = 1
+			if reciprocal && next.InputToSlot > 0 {
+				b.OutputToSlot = next.InputToSlot
+			}
+		}
+		if reciprocal && next.InputToSlot == 0 {
+			next.InputToSlot = b.OutputToSlot
+		}
+	}
+	for i := range records {
+		b := &records[i]
+		if isBelt(b) && b.InputObjIdx >= 0 && b.InputToSlot == 0 && isBelt(&records[b.InputObjIdx]) {
+			b.InputToSlot = 1
+		}
+	}
+}
+
 // validateAreaAnchor 职责：复核原版纬带及经纬格锚点容差；使用：整星编码的发布门；边界：不接收旋转或任意自定义行星。
 func validateAreaAnchor(anchor Position, bands []band, latitudeStep float64) error {
 	latIndex := float64(float32(anchor.Latitude) / float32(latitudeStep))
@@ -211,14 +266,42 @@ func validateAreaAnchor(anchor Position, bands []band, latitudeStep float64) err
 // longitudeExtent 职责：选择最宽空白经区作为接缝；使用：缩小拖拽框和保证单次放置；边界：原点吸附至主纬带格。
 func longitudeExtent(objects []Object, step float64) (origin, span float64) {
 	values := make([]float64, 0, len(objects)*2)
-	for _, o := range objects {
-		values = append(values, positiveAngle(o.First.Longitude), positiveAngle(o.Second.Longitude))
+	low, high := math.Inf(1), math.Inf(-1)
+	westEnd, eastStart := math.Inf(-1), math.Inf(1)
+	negativeZero := false
+	for i := range objects {
+		obj := &objects[i]
+		first := positiveAngle(obj.First.Longitude)
+		second := first
+		if math.Float64bits(obj.First.Longitude) != math.Float64bits(obj.Second.Longitude) {
+			second = positiveAngle(obj.Second.Longitude)
+		}
+		values = append(values, first, second)
+		for _, v := range [...]float64{first, second} {
+			low, high = min(low, v), max(high, v)
+			if v < math.Pi {
+				westEnd = max(westEnd, v)
+			} else {
+				eastStart = min(eastStart, v)
+			}
+			negativeZero = negativeZero || v == 0 && math.Signbit(v)
+		}
 	}
-	slices.Sort(values)
-	next, widest := values[0], values[0]+2*math.Pi-values[len(values)-1]
-	for i := 1; i < len(values); i++ {
-		if gap := values[i] - values[i-1]; gap > widest {
-			widest, next = gap, values[i]
+	// 模块多位于连续的半球内。用两半球的端点证明最大的空隙；遇到不能证明的内部并列仍用原排序。
+	next := low
+	wrap := low + 2*math.Pi - high
+	switch {
+	case !negativeZero && wrap >= high-low:
+	case !negativeZero && eastStart <= high && westEnd >= low &&
+		eastStart-westEnd > max(wrap, westEnd-low, high-eastStart):
+		next = eastStart
+	default:
+		slices.Sort(values)
+		next = values[0]
+		for i := 1; i < len(values); i++ {
+			if gap := values[i] - values[i-1]; gap > wrap {
+				wrap, next = gap, values[i]
+			}
 		}
 	}
 	origin = math.Floor(next/step) * step
@@ -257,6 +340,12 @@ func validPosition(p Position) bool {
 
 // positiveAngle 职责：将经度折叠到正向回环；使用：统一原版 Area 的本地零经度；边界：不改变球面位置。
 func positiveAngle(v float64) float64 {
+	if v >= 0 && v < 2*math.Pi {
+		return v
+	}
+	if v < 0 && v > -2*math.Pi {
+		return v + 2*math.Pi
+	}
 	v = math.Mod(v, 2*math.Pi)
 	if v < 0 {
 		v += 2 * math.Pi

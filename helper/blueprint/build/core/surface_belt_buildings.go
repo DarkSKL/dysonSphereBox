@@ -123,7 +123,7 @@ func JoinPlanetCoaterBelts(ctx context.Context, doc blueprint.Document, latitude
 	if err != nil {
 		return err
 	}
-	var belts worldSpatialIndex
+	var belts worldPointSpatialIndex
 	for i, b := range doc.Buildings {
 		if surfaceIsBelt(b.ItemID) {
 			belts.addPoint(positions[i], 4, i)
@@ -185,6 +185,7 @@ func (encoding *surfaceEncoding) validateBeltBuildingOccupancy(ctx context.Conte
 		byIndex[record.Index] = i
 	}
 	// 游戏预览按记录顺序用带 output 回填 input；原始蓝图只写单向带连接，不能据此误判末端和塔口跳数。
+	original := records
 	records = append([]blueprint.Building(nil), records...)
 	for _, record := range records {
 		if target, exists := byIndex[record.OutputObjIdx]; exists && surfaceIsBelt(record.ItemID) && surfaceIsBelt(records[target].ItemID) {
@@ -266,7 +267,10 @@ func (encoding *surfaceEncoding) validateBeltBuildingOccupancy(ctx context.Conte
 				return false
 			}
 
-			collision = &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("传送带 %d（局部 %v）侵占建筑 %d（物品 %d，局部 %v）的建造盒且不满足连接/附加通道规则；带输入%d:%d、输出%d:%d，建筑朝向%.2f°", record.Index, record.LocalOffset, records[box.Owner].Index, records[box.Owner].ItemID, records[box.Owner].LocalOffset, record.InputObjIdx, record.InputFromSlot, record.OutputObjIdx, record.OutputToSlot, records[box.Owner].Yaw)}
+			if witness, _ := ctx.Value(planetBeltConflictKey{}).(*PlanetBeltConflict); witness != nil {
+				witness.remember(original, i, box.Owner, input, output, record.InputObjIdx, through)
+			}
+			collision = surfaceBeltCollision(&record, &records[box.Owner])
 			return true
 		})
 		if collision != nil {
@@ -274,4 +278,8 @@ func (encoding *surfaceEncoding) validateBeltBuildingOccupancy(ctx context.Conte
 		}
 	}
 	return nil
+}
+
+func surfaceBeltCollision(belt, building *blueprint.Building) error {
+	return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("传送带 %d（局部 %v）侵占建筑 %d（物品 %d，局部 %v）的建造盒且不满足连接/附加通道规则；带输入%d:%d、输出%d:%d，建筑朝向%.2f°", belt.Index, belt.LocalOffset, building.Index, building.ItemID, building.LocalOffset, belt.InputObjIdx, belt.InputFromSlot, belt.OutputObjIdx, belt.OutputToSlot, building.Yaw)}
 }

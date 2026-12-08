@@ -88,17 +88,19 @@ func (c *constructionCache) storeLocked(entry constructionEntry) {
 
 // ConstructionSession 职责：持有选档内的已验实物。使用：成功选档时创建。边界：换档释放。
 type ConstructionSession struct {
-	committed constructionCache
+	committed   constructionCache
+	development constructionWarmCache
 }
 
 type constructionTaskKey struct{}
 
 // ConstructionTask 职责：单次订单先复用自己已核验的施工。使用：任务结束成功后提交；边界：取消和未验证整单的回执不发布。
 type ConstructionTask struct {
-	session *ConstructionSession
-	pending constructionCache
-	hits    atomic.Int64
-	local   atomic.Int64
+	session     *ConstructionSession
+	pending     constructionCache
+	hits        atomic.Int64
+	local       atomic.Int64
+	development constructionWarmEntry
 }
 
 // WithConstructionTask 给逐星验证器注入订单私有的待提交缓存。
@@ -122,6 +124,9 @@ func (task *ConstructionTask) Commit(ctx context.Context) {
 	}
 	for e := task.pending.order.Front(); e != nil; e = e.Next() {
 		committed.storeLocked(e.Value.(constructionEntry))
+	}
+	if task.development.hint != nil {
+		task.session.development.store(task.development)
 	}
 }
 

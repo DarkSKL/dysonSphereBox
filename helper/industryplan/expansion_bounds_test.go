@@ -66,7 +66,7 @@ func TestExpansionBoundsNarrowBracketAlwaysClosesInTwoTrials(t *testing.T) {
 	}
 }
 
-func TestExpansionCancellationCannotCloseBracket(t *testing.T) {
+func TestDevelopmentCancellationDoesNotPublishCompletion(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	req := Request{DevelopFully: true, CenterPlanetID: 101, Profile: "low",
@@ -79,12 +79,12 @@ func TestExpansionCancellationCannotCloseBracket(t *testing.T) {
 	out, err := Plan(ctx, req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
 		return PlanetActual{Ports: site.Ports, Power: site.Power}, nil
 	}, func(p Progress) {
-		if p.Phase == "expand" {
+		if p.Trace != nil && p.Trace.Kind == "consolidate-start" {
 			starts++
 			cancel()
 		}
 	})
-	if starts != 1 || !errors.Is(err, context.Canceled) || out.Verified {
+	if starts != 1 || !errors.Is(err, context.Canceled) || out.Development != nil {
 		t.Fatalf("cancellation was reported as successful completion: starts %d verified %v err %v", starts, out.Verified, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
 
@@ -57,6 +58,11 @@ type Object struct {
 
 // Request 职责：承载单星蓝图装配输入；使用：Build；边界：建筑须已经匹配真实落点，地基依赖可信地形。
 type Request struct {
+	// projectedPoleRepair 只在本合同还将完整连接真实电网时允许移动离锚模块内的冲突杆。
+	projectedPoleRepair bool
+	avoidFinalPole      *storagePolePlacementFailure
+	// finalPoleShift 表示生成末端批准了与暂存制造几何不同的电杆位置。
+	finalPoleShift bool
 	// manufacturingOccupancy 只供同一次连续追加制造块时计算占地前缀。
 	manufacturingOccupancy *manufacturingOccupancy
 	// placementIndices 只供同一制造块在固定前序占地下逐格复核，整星编码自行检查全部占地。
@@ -138,7 +144,8 @@ type Error struct {
 	// mineIndex 保留本次缺矿在施工清单中的顺序，供两种塔距比较已完成的采集合同。
 	mineIndex int
 	// miningRange 是同一预检前缀的可重放失败证据；其他错误与不稳定回退保持空值。
-	miningRange *MiningFailureRange
+	miningRange      *MiningFailureRange
+	surveyShortfalls []industryplan.SourcePlacementLimit
 	// coveredMinePoints 保存缺矿前接入的唯一矿点数，供按新需求生成相同诊断。
 	coveredMinePoints int
 	// AvailableRatePerMinute 职责：回传本次实际可接驳的矿区速率；使用：缩减局部合同；边界：下一轮仍须完整生成和复核，零不表示可交付。

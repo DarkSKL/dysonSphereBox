@@ -86,3 +86,37 @@ func TestFuelQuantifierKeepsExactInputs(t *testing.T) {
 		t.Fatalf("配方锁定的量化失败不应缓存：%v", err)
 	}
 }
+
+// TestUnitFuelQuoteKeepsSettingsAndCancellation 核对同轮复用、递归换配置隔离，以及命中时仍能取消。
+func TestUnitFuelQuoteKeepsSettingsAndCancellation(t *testing.T) {
+	const item = 1803
+	q := quant.Request{Dataset: "Vanilla", Settings: quant.Settings{MineralizeList: map[string]bool{"湮灭约束球": true, "钛合金": true}}}
+	fuel := &fuelQuantifier{request: q}
+	c := candidate{req: Request{Quant: q}, ctx: context.WithValue(t.Context(), unitFuelQuantifierKey{}, fuel)}
+	first := c.estimateFuel(item, newEnergyEstimates())
+	second := c.estimateFuel(item, newEnergyEstimates())
+	if first.err != nil || len(first.plan.RawInputs) == 0 || second.err != nil ||
+		len(second.plan.RawInputs) == 0 || &first.plan.RawInputs[0] != &second.plan.RawInputs[0] || len(fuel.unitQuotes) != 1 {
+		t.Fatal("不同候选没有复用同一份已解算的燃料静态成本")
+	}
+	unshared := estimateUnitFuel(t.Context(), q, item)
+	if !reflect.DeepEqual(first, unshared) {
+		t.Fatalf("复用报价改变了配方、原料或功率：%+v / %+v", first, unshared)
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	cancel()
+	c.ctx = ctx
+	if hit := c.estimateFuel(item, newEnergyEstimates()); !errors.Is(hit.err, context.Canceled) || len(fuel.unitQuotes) != 1 {
+		t.Fatalf("命中时忽略了取消或改写了报价：%v", hit.err)
+	}
+	locked := &fuelQuantifier{request: q.WithUnlockedRecipes(func(id int) bool { return id != 44 })}
+	if quote := locked.unitQuote(t.Context(), item); quote.err == nil || len(locked.unitQuotes) != 0 {
+		t.Fatal("递归候选复用了另一轮的配方解锁")
+	}
+	external := q
+	external.Settings.MineralizeList = map[string]bool{"反物质燃料棒": true}
+	externalFuel := &fuelQuantifier{request: external}
+	if quote := externalFuel.unitQuote(t.Context(), item); quote.err != nil || quote.machines != 0 || quote.powerMW != 0 {
+		t.Fatalf("外供配置继承了内制报价：%+v", quote)
+	}
+}

@@ -1,0 +1,100 @@
+package industryplan
+
+// 文件职责：验证同批制造失败保留每星的成功前缀和原分工。使用：高负荷分工修复回归。边界：使用少量工序隔离迁移逻辑。
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+// TestExpansionCollectsSitePowerInOneBatch 验证从已验工地开始增产时，一轮回执包含每个独立欠电点。
+func TestExpansionCollectsSitePowerInOneBatch(t *testing.T) {
+	ctx := context.WithValue(context.Background(), batchSourceSurveyKey{}, true)
+	book := Result{}
+	book.Plan.MachineCount = 4096
+	for _, id := range []int64{301, 2501, 4703, 5103} {
+		book.Planets = append(book.Planets, PlanetPlan{PlanetID: id})
+	}
+	validate := func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		return PlanetActual{}, &PowerLoadError{RequiredMW: float64(site.PlanetID), Err: errors.New("工地欠电")}
+	}
+	first, err := verifyCandidate(ctx, &book, Result{}, assignment{retainedWorksites: true}, World{LayoutWorkers: 2}, validate, func(Progress) {})
+	var batch *siteFeedbackBatch
+	if first != 301 || !errors.As(err, &batch) || len(batch.others) != len(book.Planets)-1 {
+		t.Fatalf("扩产遗漏欠电工地，首星 %d，反馈 %v", first, err)
+	}
+	for i, failure := range batch.others {
+		var load *PowerLoadError
+		if failure.planetID != book.Planets[i+1].PlanetID || !errors.As(failure.err, &load) || load.RequiredMW != float64(failure.planetID) {
+			t.Fatalf("工地欠电回执与合同不符：%+v", failure)
+		}
+	}
+}
+
+// TestMoveFailedFactoryTails 同时回收两颗结束试排的星，另一颗缺电的星不被当作制造容量不足。
+func TestMoveFailedFactoryTails(t *testing.T) {
+	one := spillTestSite(101, "a", "b", "c")
+	two := spillTestSite(102, "d", "e")
+	three := spillTestSite(103)
+	four := spillTestSite(104)
+	book := Result{Planets: []PlanetPlan{one, two, three, four}}
+	issue := &FactoryPlacementError{FirstUnplaced: 1, Err: errors.New("第2块未放下")}
+	jobs := []siteLayoutCheck{{input: one, err: issue}, {input: two, err: issue}, {input: three, err: &PowerLoadError{RequiredMW: 50, Err: errors.New("补电")}}}
+	failure := collectFactoryTails(issue, jobs)
+	var batch *siteFeedbackBatch
+	if !errors.As(failure, &batch) || len(batch.factoryCuts) != 2 || batch.factoryCuts[101] != 1 || batch.factoryCuts[102] != 1 {
+		t.Fatalf("无法对回原工序的反馈 %v", failure)
+	}
+	world := map[int64]Planet{}
+	ids := []int64{101, 102, 103, 104}
+	for _, id := range ids {
+		world[id] = Planet{ID: id, StarID: 1, Buildable: true, DrySurface: true}
+	}
+	original := assignment{moves: map[string]int64{"a": 101, "d": 102}}
+	next, ok := repairFactoryWorksites(original, book, batch, world, ids)
+	if !ok || next.moves["a"] != 101 || next.moves["d"] != 102 || !next.fullFactories[101] || !next.fullFactories[102] {
+		t.Fatal("已放下的工序没有留在原星", next)
+	}
+	for _, block := range []string{"b", "c", "e"} {
+		if target := next.moves[block]; target != 103 && target != 104 {
+			t.Fatalf("后缀 %s 回到失败星 %d", block, target)
+		}
+	}
+	if len(original.moves) != 2 || original.fullFactories != nil || book.Planets[2].Plan.MachineCount != 0 || book.Planets[3].Plan.MachineCount != 0 {
+		t.Fatal("已确认的单星后备或原账本被写入")
+	}
+	if _, ok := repairFactoryWorksites(original, book, batch, world, ids[:2]); ok {
+		t.Fatal("承接星均无空间不应发布这组迁移")
+	}
+}
+
+// TestMixedFactoryPowerFeedback 核对两种回执的先后顺序和原分工的保留，实测欠电不能把已迁走的后缀移回原星。
+func TestMixedFactoryPowerFeedback(t *testing.T) {
+	factory := spillTestSite(101, "a", "b")
+	powered := spillTestSite(102, "c")
+	powered.Power = &PowerPlan{RequiredMW: 100, PowerMW: 100}
+	host := spillTestSite(103)
+	book := Result{Planets: []PlanetPlan{factory, powered, host}}
+	space := &FactoryPlacementError{FirstUnplaced: 1, Err: errors.New("后缀放不下")}
+	power := &PowerLoadError{RequiredMW: 120, MeasuredLayout: true, Err: errors.New("供电不足")}
+	spatial, electric := siteLayoutCheck{input: factory, err: space}, siteLayoutCheck{input: powered, err: power}
+	world := map[int64]Planet{}
+	ids := []int64{101, 102, 103}
+	for _, id := range ids {
+		world[id] = Planet{ID: id, Buildable: true, StarID: 1, DrySurface: true}
+	}
+	for _, jobs := range [][]siteLayoutCheck{{spatial, electric}, {electric, spatial}} {
+		_, first := layoutBatchFailure(jobs)
+		var batch *siteFeedbackBatch
+		if !errors.As(collectFactoryTails(first, jobs), &batch) || len(batch.factoryCuts) != 1 || batch.factoryPower[102] != 120 {
+			t.Fatal("未收齐同批迁厂与补电回执")
+		}
+		original := assignment{moves: map[string]int64{"a": 101, "b": 101, "c": 102}}
+		next, ok := repairFactoryWorksites(original, book, batch, world, ids)
+		if !ok || next.powerMultipliers[102] != 1.2 || next.moves["a"] != 101 || next.moves["b"] == 101 || next.moves["c"] != 102 ||
+			len(original.powerMultipliers) != 0 || original.moves["b"] != 101 {
+			t.Fatalf("混合回执丢失，其中分工 %v，供电 %v", next.moves, next.powerMultipliers)
+		}
+	}
+}

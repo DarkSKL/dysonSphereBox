@@ -14,19 +14,17 @@ import (
 )
 
 // surfaceAreaOrigin 职责：保存原生区域的经纬弧度；使用：最终坐标映射；边界：使用游戏 float32 运算。
-type surfaceAreaOrigin struct{ longitude, latitude float32 }
-
-// surfaceAreaFrameIDs 预存非负 int8 建筑区域的框架名。
-var surfaceAreaFrameIDs = func() [128]string {
-	var ids [128]string
-	for i := range ids {
-		ids[i] = regionAreaID(i)
-	}
-	return ids
-}()
+type surfaceAreaOrigin struct {
+	longitude, latitude float32
+	longitudeStep       float32
+}
 
 // surfaceWorldPositionsFor 职责：复现指定端点的建议锚点坐标；使用：第一、第二端点共用映射；边界：未知主网格拒绝，不修改记录或浮点计算顺序。
 func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Building, secondary bool) ([]vector, error) {
+	var first []vector
+	if snapshot := encoding.positionSnapshot; secondary && snapshot.matches(records) {
+		first = snapshot.first
+	}
 	if encoding.planar {
 		positions := make([]vector, len(records))
 		for i, record := range records {
@@ -36,6 +34,10 @@ func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Bu
 			}
 			if record.AreaIndex != 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "切平面规则适配不支持未经球面映射的多 Area"}
+			}
+			if first != nil && sameSurfaceOffset(record.LocalOffset, offset) {
+				positions[i] = first[i]
+				continue
 			}
 			world, err := planarWorldPoint(vector{float64(offset.X), float64(offset.Y), float64(offset.Z)}, buildgeometry.BaseLift)
 			if err != nil {
@@ -95,7 +97,9 @@ func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Bu
 		}
 	}
 	positions := make([]vector, len(records))
-	for i, record := range records {
+	var projection buildgeometry.SurfaceProjection32
+	for i := range records {
+		record := &records[i]
 		offset := record.LocalOffset
 		if secondary {
 			offset = record.LocalOffset2
@@ -104,19 +108,33 @@ func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Bu
 		if area < 0 || area >= len(origins) {
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: "建筑区域索引无效"}
 		}
-		step, err := buildgeometry.PasteLongitudeStep32(buildgeometry.Radians(origins[area].latitude), buildgeometry.Vanilla200)
-		if err != nil {
-			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
+		if first != nil && sameSurfaceOffset(record.LocalOffset, offset) {
+			positions[i] = first[i]
+			continue
 		}
-		gridFrame := buildgeometry.Frame{Planet: buildgeometry.Vanilla200, ID: surfaceAreaFrameIDs[area], Space: buildgeometry.SurfaceGrid}
-		frame := buildgeometry.SurfaceFrame{Grid: gridFrame, Origin: buildgeometry.SurfacePosition{Frame: buildgeometry.PlanetWorldFrame(), Longitude: buildgeometry.Radians(origins[area].longitude), Latitude: buildgeometry.Radians(origins[area].latitude)}, LongitudeStep: step, LatitudeStep: latitudeRadians}
-		world, err := frame.Project32(buildgeometry.GridPoint{Frame: gridFrame, East: buildgeometry.GridLength(offset.X), North: buildgeometry.GridLength(offset.Y), Height: buildgeometry.HeightLayers(offset.Z)})
+		// Area 的锚点和步长在此次映射内固定；首次用到再求值以保留原错误顺序。
+		origin := &origins[area]
+		if origin.longitudeStep == 0 {
+			step, err := buildgeometry.PasteLongitudeStep32(buildgeometry.Radians(origin.latitude), buildgeometry.Vanilla200)
+			if err != nil {
+				return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
+			}
+			origin.longitudeStep = float32(step)
+		}
+		lon := origin.longitude + offset.X*origin.longitudeStep
+		lat := origin.latitude + offset.Y*latitudeStep
+		world, err := projection.World32(buildgeometry.Radians(lon), buildgeometry.Radians(lat), buildgeometry.HeightLayers(offset.Z))
 		if err != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
 		}
 		positions[i] = vector{float64(world.X), float64(world.Y), float64(world.Z)}
 	}
 	return positions, nil
+}
+
+// sameSurfaceOffset 仅在两端的原始局部坐标逐位相同时允许共享投影，保留有符号零。
+func sameSurfaceOffset(a, b blueprint.Point) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) && math.Float32bits(a.Y) == math.Float32bits(b.Y) && math.Float32bits(a.Z) == math.Float32bits(b.Z)
 }
 
 // validateBeltDistancesContext 职责：检查球面带接线距离并响应生成取消；使用：候选锚点预检；边界：只验证已知距离，不能替代路线或端口碰撞规则。

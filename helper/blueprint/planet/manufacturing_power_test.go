@@ -69,6 +69,18 @@ func TestSourceLoadRechecksCurrentContract(t *testing.T) {
 	}
 }
 
+// TestMineOnlyPreflightChecksKnownFuelLoad 纯矿星也应在预检发现由已落位负荷和必备燃料设备确定的不足。
+func TestMineOnlyPreflightChecksKnownFuelLoad(t *testing.T) {
+	site := industryplan.PlanetPlan{CanRelocate: true, Power: &industryplan.PowerPlan{
+		FacilityID: 2210, FuelItemID: 1803, Count: 1, FuelRatePerMinute: .6, PowerMW: 72,
+	}}
+	load := SourceLoad{mw: 72.046}
+	var shortage *industryplan.PowerLoadError
+	if err := load.CheckManufacturingPower(site, 1); !errors.As(err, &shortage) || math.Abs(shortage.RequiredMW-72.124) > 1e-9 {
+		t.Fatalf("纯矿星应先补充已确认的供电缺额：%v", err)
+	}
+}
+
 // TestManufacturingPowerCountsMandatoryFuelEquipment 职责：对照真实电厂组合与负荷下限；使用：跨星供电回归；边界：允许现场电源和降低设备档位补足合同。
 func TestManufacturingPowerCountsMandatoryFuelEquipment(t *testing.T) {
 	catalog, err := placement.LoadCatalog()
@@ -93,7 +105,8 @@ func TestManufacturingPowerCountsMandatoryFuelEquipment(t *testing.T) {
 	if err := load.CheckManufacturingPower(plan, 3); !errors.As(err, &shortage) {
 		t.Fatalf("必装燃料分拣器未被提前计入：%v", err)
 	}
-	for _, groups := range [][]int{{8}, {4, 4}, {4, 2, 1, 1}} {
+	// 单台火电使用 60 煤/分，一条一级带至多接六台。
+	for _, groups := range [][]int{{6, 2}, {4, 4}, {4, 2, 1, 1}} {
 		objects := append([]Object(nil), prefix...)
 		for _, count := range groups {
 			module, err := fuelBatch(int32(len(objects)), Position{}, float64(step), count, thermal, 1006, 3, 0, false, catalog)
@@ -107,9 +120,15 @@ func TestManufacturingPowerCountsMandatoryFuelEquipment(t *testing.T) {
 			t.Fatalf("功耗下限超出实体实算，分组 %v，下限 %.6f，实算 %.6f", groups, shortage.RequiredMW, actual)
 		}
 	}
-	if err := load.CheckManufacturingPower(plan, 1); err != nil {
-		t.Fatalf("低档燃料分拣器和实际额定供给足以通过预检：%v", err)
+	if err := load.CheckManufacturingPower(plan, 1); err == nil {
+		t.Fatal("一级燃料带无法八台共塔，新增第二座塔后仍须补电")
 	}
+	plan.Power.Sources = []industryplan.PowerSource{{FacilityID: 2204, FuelItemID: 1006, Count: 8}}
+	plan.Power.ExternalGridMW = .05
+	if err := load.CheckManufacturingPower(plan, 1); err != nil {
+		t.Fatalf("实际额定供给和外电足以覆盖两座燃料塔：%v", err)
+	}
+	plan.Power.ExternalGridMW = 0
 	plan.Power.Sources = []industryplan.PowerSource{{FacilityID: 2204, FuelItemID: 1006, Count: 8}, {FacilityID: 2213, Count: 1, PowerMW: 2}}
 	plan.Power.PowerMW = 19.28
 	if err := load.CheckManufacturingPower(plan, 3); err != nil {

@@ -1,9 +1,9 @@
 package industryplan
 
 import (
-	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/quant"
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -44,8 +44,55 @@ func estimatedFactoryDronePower(site *location, cargo int, exportRelay bool) flo
 	for _, id := range slices.Sorted(maps.Keys(used)) {
 		local += min(used[id], supplied[id])
 	}
-	arc := (site.planet.dispatchRadius() + 26.2) * math.Pi / 2
-	return local / float64(cargo) * (.8 + .04*arc) / 60
+	return forecastDroneMW(site.planet, local, cargo)
+}
+
+// forecastDroneMW 按半个半球的典型配送弧长估算满载往返功耗，实际供需塔定位后另算。
+func forecastDroneMW(planet Planet, rate float64, cargo int) float64 {
+	arc := (planet.dispatchRadius() + 26.2) * math.Pi / 2
+	return rate / float64(cargo) * (.8 + .04*arc) / 60
+}
+
+// mineRelayPower 为可能需要中转的纯采矿星预留无人机电力。某种固矿的远运船时超过矿机配套塔的船位时，
+// 后续派船塔会从带连矿塔取货。按实际外运速率预算，多个目的地共用一次采矿额度。
+func (c *candidate) mineRelayPower() map[int64]float64 {
+	if !c.estimateExportRelay || c.req.ConstructionDroneCargo <= 0 || c.req.Logistics.VesselsPerStation <= 0 {
+		return nil
+	}
+	type cargoFlow struct{ rate, vessels float64 }
+	flows := map[resourceSite]cargoFlow{}
+	for _, route := range c.result.Routes {
+		if route.VesselLoad <= 0 || len(c.world[route.FromPlanetID].plan.Plan.Productions) > 0 {
+			continue
+		}
+		key := resourceSite{route.FromPlanetID, route.ItemID}
+		flow := flows[key]
+		flows[key] = cargoFlow{flow.rate + route.RatePerMinute, flow.vessels + route.VesselLoad}
+	}
+	loads := map[int64]float64{}
+	for _, id := range c.ids {
+		site := c.world[id]
+		var rate float64
+		for _, mine := range site.plan.Mines {
+			flow := flows[resourceSite{id, mine.ItemID}]
+			if mine.FacilityID != 2316 || mine.Count < 1 || flow.rate <= 0 {
+				continue
+			}
+			// 配套塔只能按自己的出带份额直发。同星矿簇的产量不同，总船位够时一座高产矿塔仍可能需要中转。
+			busiest := flow.vessels / float64(mine.Count)
+			if c.req.ConstructionBeltLevel > 0 && mine.Count > 1 {
+				feed := miningUnitWithOutlets(c.req, c.req.ConstructionBeltLevel, mine.FacilityID, min(flow.rate, mine.RatePerMinute))
+				busiest = max(busiest, flow.vessels*feed/flow.rate)
+			}
+			if busiest > float64(c.req.Logistics.VesselsPerStation)+1e-9 {
+				rate += min(mine.RatePerMinute, flow.rate)
+			}
+		}
+		if rate > 0 {
+			loads[id] = forecastDroneMW(site.planet, rate, c.req.ConstructionDroneCargo)
+		}
+	}
+	return loads
 }
 
 // MinimumFactoryInserterMW 按原配方的进出货种与可选档位，核算非堆叠制造设备必须安装的分拣器负荷。
@@ -85,27 +132,35 @@ func MinimumFactoryInserterMW(catalog *facts.Catalog, dataset string, rows []qua
 
 // estimatedFactoryEquipmentMW 按施工带速和堆叠机位估算初排辅机用电，供分担大单的建设星选电源。
 // 使用：常规矿区按一机一塔、制造按每块一塔估算待机。边界：组合工区、配船、接收器及实际塔数由实物复算。
-func estimatedFactoryEquipmentMW(catalog *facts.Catalog, req Request, site *location, minimumArms float64) float64 {
-	if req.ConstructionBeltLevel <= 0 || req.ConstructionInserterLevel <= 0 || len(site.plan.Plan.Productions) == 0 {
+func estimatedFactoryEquipmentMW(ctx context.Context, catalog *facts.Catalog, req Request, site *location, minimumArms float64) float64 {
+	if req.ConstructionBeltLevel <= 0 || req.ConstructionInserterLevel <= 0 {
 		return minimumArms
 	}
-	data, err := quant.LoadDataset(req.Quant.Dataset)
-	if err != nil {
-		return minimumArms
-	}
-	arm, _ := catalog.Lookup(2010 + req.ConstructionInserterLevel)
-	coater, _ := catalog.Lookup(2313)
-	tower, _ := catalog.Lookup(2104)
-	if arm.Power == nil || coater.Power == nil || tower.Power == nil {
-		return minimumArms
-	}
-	arms, coaters := buildcore.EstimateFactoryAccessories(data, site.plan.Plan.Productions, req.ConstructionBeltLevel, req.ConstructionInserterLevel)
-	towers := len(site.plan.Plan.Productions)
+	rows := site.plan.Plan.Productions
+	towers := len(rows)
 	for _, mine := range site.plan.Mines {
 		towers += mine.Count
 	}
-	return max(minimumArms, float64(arms)*float64(arm.Power.Work)*.00006) +
-		(float64(coaters)*float64(coater.Power.Work)+float64(towers)*float64(tower.Power.Idle))*.00006
+	tower, _ := catalog.Lookup(2104)
+	var towerMW float64
+	if tower.Power != nil {
+		towerMW = float64(towers) * float64(tower.Power.Idle) * .00006
+	}
+	if len(rows) == 0 {
+		return minimumArms + towerMW
+	}
+	data, err := quant.LoadDataset(req.Quant.Dataset)
+	if err != nil {
+		return minimumArms + towerMW
+	}
+	arm, _ := catalog.Lookup(2010 + req.ConstructionInserterLevel)
+	coater, _ := catalog.Lookup(2313)
+	if arm.Power == nil || coater.Power == nil {
+		return minimumArms + towerMW
+	}
+	cache, _ := ctx.Value(factoryEquipmentKey{}).(*factoryEquipmentCache)
+	arms, coaters := cache.accessories(data, rows, req.ConstructionBeltLevel, req.ConstructionInserterLevel)
+	return max(minimumArms, float64(arms)*float64(arm.Power.Work)*.00006) + float64(coaters)*float64(coater.Power.Work)*.00006 + towerMW
 }
 
 // powerDemand 汇总本星制造、采集与已分配航线的满载派船负荷，物流塔同时充电的上限另列。
@@ -120,7 +175,12 @@ func powerDemand(catalog *facts.Catalog, site *location) float64 {
 	}
 	for _, mine := range site.plan.Mines {
 		if item, ok := catalog.Lookup(mine.FacilityID); ok && item.Power != nil {
-			mw += float64(mine.Count) * float64(item.Power.Work) * 0.00006
+			draw := float64(mine.Count) * float64(item.Power.Work) * .00006
+			if mine.FacilityID == 2316 {
+				setting := max(1, mine.FacilityMultiplier)
+				draw *= setting * setting
+			}
+			mw += draw
 		}
 	}
 	return mw

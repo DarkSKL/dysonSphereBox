@@ -96,3 +96,71 @@ func TestMiningRouteReservationKeepsNormalFallback(t *testing.T) {
 		t.Fatalf("无优先航线的普通候选改变：%+v", ordinary.result.Routes)
 	}
 }
+
+// TestPreserveSurveyedWorksites 核对实际矿源修复锁定未受影响工序，同时尊重新一轮已经改派的工序。
+func TestPreserveSurveyedWorksites(t *testing.T) {
+	const coal = 1006
+	book := Result{
+		Planets: []PlanetPlan{
+			{PlanetID: 101, BlockIDs: []string{"stay", "move"}, Mines: []Mine{{ItemID: coal, Kind: "solid", RatePerMinute: 360}}},
+			{PlanetID: 102, BlockIDs: []string{"keep"}},
+		},
+		Routes: []Route{{FromPlanetID: 101, ToPlanetID: 102, ItemID: coal, RatePerMinute: 360}},
+	}
+	ordinary := assignment{moves: map[string]int64{"move": 103}, changed: map[string]bool{"move": true},
+		sourceLimits: map[resourceSite]float64{{101, coal}: 120}, surveyedMining: map[int]map[int64]float64{coal: {101: 120}}}
+	retained := preserveSurveyedWorksites(ordinary, book)
+	if retained.moves["stay"] != 101 || retained.moves["keep"] != 102 || retained.moves["move"] != 103 ||
+		retained.sourceLimits[resourceSite{101, coal}] != 120 || retained.surveyedMining[coal][101] != 120 ||
+		len(retained.preferredMiningRoutes[coal]) != 1 || ordinary.preferredMiningRoutes != nil || len(ordinary.moves) != 1 {
+		t.Fatalf("锁定工地丢了实测上限、刚改派的工序，或污染普通后备：%+v", retained)
+	}
+}
+
+// TestCoalIncrementRetainsOldShipmentBeforeSharing 防止旧发运量被同星新需求提前吃掉。
+func TestCoalIncrementRetainsOldShipmentBeforeSharing(t *testing.T) {
+	const coal = coalItemID
+	prepare := func() *candidate {
+		c := energyCandidateForTest(t, Request{}, map[int64]float64{101: 0, 102: 0, 103: 0})
+		c.ids = []int64{101, 102, 103}
+		for _, id := range c.ids {
+			site := c.world[id]
+			site.planet.StarID = 1
+			site.planet.Position = [3]float64{float64(id-100) * 10000, 0, 0}
+			if id != 103 {
+				site.planet.Resources = []Resource{{ItemID: coal, Kind: "solid", Source: "saved", CapacityPerMinute: 200, UnitRatePerMinute: 30}}
+			}
+		}
+		c.surveyedMining = map[int]map[int64]float64{coal: {101: 100, 102: 60}}
+		c.preferredMiningRoutes = map[int][]Route{coal: {{FromPlanetID: 101, ToPlanetID: 103, RatePerMinute: 80, VesselPowerMW: 999, VesselLoad: 999}}}
+		c.world[101].balance[coal], c.world[103].balance[coal] = -80, -80
+		return c
+	}
+	old, grown := prepare(), prepare()
+	grown.measuredCoalLocal = map[int64]float64{101: 20}
+	old.allocate(coal, true, false, false)
+	grown.allocate(coal, true, false, false)
+	shipped := func(c *candidate, from, to int64) float64 {
+		var rate float64
+		for _, r := range c.result.Routes {
+			if r.FromPlanetID == from && r.ToPlanetID == to {
+				rate += r.RatePerMinute
+				if r.VesselLoad <= 0 || r.VesselLoad >= 999 || r.VesselPowerMW <= 0 || r.VesselPowerMW >= 999 {
+					t.Fatalf("增量航线沿用了旧船时或用电：%+v", r)
+				}
+			}
+		}
+		return rate
+	}
+	if shipped(old, 101, 103) != 20 || shipped(grown, 101, 103) != 80 || shipped(grown, 102, 101) != 60 ||
+		grown.world[101].balance[coal] != 0 || grown.world[103].balance[coal] != 0 || len(grown.result.External) != 0 {
+		t.Fatalf("旧分配=%+v，增量分配=%+v", old.result.Routes, grown.result.Routes)
+	}
+	blocked := prepare()
+	blocked.measuredCoalLocal = map[int64]float64{101: 20}
+	blocked.remoteRules = func(from, to, item int64) (bool, bool) { return true, from == 101 && to == 103 }
+	blocked.allocate(coal, true, false, false)
+	if shipped(blocked, 101, 103) != 0 || shipped(blocked, 102, 103) != 80 || blocked.world[103].balance[coal] != 0 {
+		t.Fatal("旧禁运配对不能绕过，有限已测量不足时原名义矿补缺应继续可达")
+	}
+}

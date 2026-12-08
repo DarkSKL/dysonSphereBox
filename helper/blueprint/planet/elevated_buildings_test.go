@@ -72,3 +72,32 @@ func TestCrossGroupAssemblerBeltUsesNativeBox(t *testing.T) {
 		t.Fatal("rejected a belt above assembler clearance")
 	}
 }
+
+// TestCrossGroupTeslaBeltUsesNativeBox 复现 2802 两个制造区的同经纬塔和第三层横向黄带。
+func TestCrossGroupTeslaBeltUsesNativeBox(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := Position{Longitude: 0.6220353841781616, Latitude: -0.11938052624464035}
+	tower := Object{Building: blueprint.Building{Index: 3356, ItemID: 2201, ModelIndex: 44, Yaw: 90, InputObjIdx: -1, OutputObjIdx: -1}, First: at, Second: at}
+	belts := make([]Object, 3)
+	for i := range belts {
+		p := Position{Longitude: at.Longitude + float64(i-1)*0.006283164, Latitude: -0.11938051879405975, Height: 3}
+		index := int32(38314 + i)
+		belts[i] = Object{Building: blueprint.Building{Index: index, ItemID: 2001, ModelIndex: 35, InputObjIdx: index - 1, OutputObjIdx: index + 1}, First: p, Second: p}
+	}
+	var builtTower, builtBelts obstacleIndex
+	builtTower.addElevatedBeltObstacles([]Object{tower}, catalog)
+	builtBelts.addElevatedBeltObstacles(belts, catalog)
+	if !builtTower.crossGroupElevatedBeltConflict(belts, catalog) || !builtBelts.crossGroupElevatedBeltConflict([]Object{tower}, catalog) {
+		t.Fatal("未识别双向的跨工区带塔冲突")
+	}
+	for i := range belts {
+		belts[i].First.Height = 10
+		belts[i].Second = belts[i].First
+	}
+	if builtTower.crossGroupElevatedBeltConflict(belts, catalog) {
+		t.Fatal("错误拒绝高于塔盒的传送带")
+	}
+}

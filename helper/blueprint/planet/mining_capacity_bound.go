@@ -6,9 +6,15 @@ package planet
 import (
 	"errors"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/industryplan"
 )
+
+// SurveyShortfalls 返回本次完整矿区合同的其它局部不足。仅规划试排可使用，不代表矿星总采速。
+func (e *Error) SurveyShortfalls() []industryplan.SourcePlacementLimit {
+	return slices.Clone(e.surveyShortfalls)
+}
 
 // MiningFailureRange 保存确定性矿机序列的耗尽回执。使用：同一存档与施工前缀；边界：低需求仍可能选择不同位姿。
 type MiningFailureRange struct {
@@ -60,5 +66,7 @@ func exhaustedMiningRange(issue *Error, mine industryplan.Mine) *MiningFailureRa
 		available >= 0 && available == math.Trunc(available) && mine.RatePerMinute > available+2e-6 && mine.RatePerMinute <= 1<<32) {
 		return nil
 	}
-	return &MiningFailureRange{issue: *issue}
+	failure := *issue
+	failure.surveyShortfalls = nil // 额外矿种的联合证据只能用于完全相同的矿序及速率。
+	return &MiningFailureRange{issue: failure}
 }

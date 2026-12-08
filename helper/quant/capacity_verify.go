@@ -6,7 +6,18 @@ package quant
 import (
 	"fmt"
 	"math"
+	"sync"
 )
+
+// capacityRecipeKey 标识内置数据中已核准的执行向量。台数、负荷与玩家传入的物料流始终逐行重算。
+type capacityRecipeKey struct {
+	dataset      *Dataset
+	item, recipe int
+	scheme       RecipeScheme
+}
+
+// capacityRecipes 仅复用从只读内置原型构图成功的节点。合法原型、设备和喷涂组合限定条目数。
+var capacityRecipes sync.Map
 
 // VerifyProductionCapacity 职责：独立重算并逐项复核蓝图配置能力；使用：生成端接收量化快照；边界：旧快照可缺少Capacity，供剂一律不假定未生成的自喷设施。
 func VerifyProductionCapacity(d *Dataset, p Production) error {
@@ -84,11 +95,36 @@ func configuredProductionCapacity(d *Dataset, p Production) (*ProductionCapacity
 	if building < 0 || choice == 0 || typ < 0 || p.MachineType != typ || p.MachineLv != level || p.IncreaseLv != pointsLevel {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的机器或增产等级无效")
 	}
+	rs := RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
+	key := capacityRecipeKey{d, p.MainItemID, index, rs}
+	embedded, _ := datasetCache.Load("Vanilla")
+	var n *node
+	if embedded == d {
+		if saved, ok := capacityRecipes.Load(key); ok {
+			n = saved.(*node)
+		}
+	}
+	if n == nil {
+		var err error
+		n, err = capacityRecipeNode(d, item, index, choice, rs)
+		if err != nil {
+			return nil, err
+		}
+		if embedded == d {
+			capacityRecipes.Store(key, n)
+		}
+	}
+	p.ExactMachineCount = p.OutputCount / machineOutputPerMinute(n)
+	return productionCapacity(d, n, p)
+}
+
+// capacityRecipeNode 按原版默认倍率隔离单条配方。复核只读取图的执行向量，不保留请求中的产量或容量切片。
+func capacityRecipeNode(d *Dataset, item Item, index, choice int, rs RecipeScheme) (*node, error) {
 	scheme := Scheme{ItemRecipeChoices: map[string]int{item.Name: choice}, SchemeForRecipe: make([]RecipeScheme, len(d.Recipes))}
-	scheme.SchemeForRecipe[index] = RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
+	scheme.SchemeForRecipe[index] = rs
 	external := make(map[string]bool, len(d.Items))
 	for _, material := range d.Items {
-		if material.ID != p.MainItemID {
+		if material.ID != item.ID {
 			external[material.Name] = true
 		}
 	}
@@ -97,11 +133,10 @@ func configuredProductionCapacity(d *Dataset, p Production) (*ProductionCapacity
 		return nil, err
 	}
 	n := g.nodes[item.Name]
-	if n == nil || n.invalid != "" || n.recipe != index || n.scheme.ProductionMode != p.ProliferatorMode || n.scheme.IncreasePoints != p.IncreasePoints {
+	if n == nil || n.invalid != "" || n.recipe != index || n.scheme.ProductionMode != rs.ProductionMode || n.scheme.IncreasePoints != rs.IncreasePoints {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核未能恢复一致的执行向量")
 	}
-	p.ExactMachineCount = p.OutputCount / machineOutputPerMinute(n)
-	return productionCapacity(d, n, p)
+	return n, nil
 }
 
 // capacityFinitePositive 职责：排除非正或非有限的配置数值；使用：能力可信性复核；边界：不做取整或修复。

@@ -2126,54 +2126,33 @@ func (r *reader) readDFGBaseComponent(props ...int64) *layoutDFGBaseComponent {
 	r.section = "DFGBaseComponent"
 	v := &layoutDFGBaseComponent{}
 	r.expect(r.number(1, false), 2, "DFGBaseComponent.version")
-	var id int64
-	id = r.number(2, false)
-	if id > 0 {
-		enemyID := r.number(4, true)
-		r.skip(4) // builderId。
-		relayID := r.number(4, true)
-		r.skip(4) // relayEnemyId。
-		hiveID := r.number(4, true)
-		r.skip(20) // ruinId、ticks、activeTick、turboTicks、turboRepress。
-		if enemy := r.pendingGroundBases[enemyID]; enemy != nil && enemy.owner == id {
-			r.recordGroundBase(enemy, id, hiveID, relayID)
-		}
+	id := r.number(2, false)
+	if id == 0 {
+		return v
 	}
-	if id > 0 {
-		nforms := r.length(3)
-		for i := int64(0); i < nforms; i++ {
-			r.readEnemyFormation()
-		}
+	enemyID := r.number(4, true)
+	r.skip(4) // builderId。
+	relayID := r.number(4, true)
+	r.skip(4) // relayEnemyId。
+	hiveID := r.number(4, true)
+	r.skip(20) // ruinId、ticks、activeTick、turboTicks、turboRepress。
+	for i := 0; i < 3; i++ {
+		r.readEnemyFormation()
 	}
-	if id > 0 {
-		r.readEvolveData()
+	evolve := r.readEvolveData()
+	if enemy := r.pendingGroundBases[enemyID]; enemy != nil && enemy.owner == id {
+		r.recordGroundBase(enemy, id, hiveID, relayID, evolve.level)
 	}
-	if id > 0 {
-		r.readHatredList()
+	r.readHatredList()
+	nincomingSkills := r.length(r.number(4, true))
+	for i := int64(0); i < nincomingSkills; i++ {
+		r.readKeyValuePair_int32__int32_()
 	}
-	var incomingSkillsCursor int64
-	if id > 0 {
-		incomingSkillsCursor = r.number(4, true)
+	npbuilder := r.length(r.number(4, true))
+	for i := int64(0); i < npbuilder; i++ {
+		r.readGrowthPattern_DFGround_Builder()
 	}
-	if id > 0 {
-		nincomingSkills := r.length(incomingSkillsCursor)
-		for i := int64(0); i < nincomingSkills; i++ {
-			r.readKeyValuePair_int32__int32_()
-		}
-	}
-	var numPbuilders int64
-	if id > 0 {
-		numPbuilders = r.number(4, true)
-	}
-	if id > 0 {
-		npbuilder := r.length(numPbuilders)
-		for i := int64(0); i < npbuilder; i++ {
-			r.readGrowthPattern_DFGround_Builder()
-		}
-	}
-	if id > 0 {
-		r.skip(4)
-	}
+	r.skip(4)
 	return v
 }
 
@@ -2205,6 +2184,7 @@ func (r *reader) readEnemyFormation(props ...int64) *layoutEnemyFormation {
 
 // layoutEvolveData 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutEvolveData struct {
+	level int64 // 原版进化等级，仅地面基地调用方把它作为地面掉落门槛。
 }
 
 // readEvolveData 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
@@ -2212,7 +2192,8 @@ func (r *reader) readEvolveData(props ...int64) *layoutEvolveData {
 	r.section = "EvolveData"
 	v := &layoutEvolveData{}
 	r.expect(r.number(1, false), 1, "EvolveData.version")
-	r.skip(48)
+	v.level = r.number(4, true)
+	r.skip(44)
 	return v
 }
 

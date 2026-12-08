@@ -4,8 +4,50 @@ import (
 	"math"
 	"testing"
 
+	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/quant"
 )
+
+// TestRepairKeepsOneVerifiedGenerator 核对分工减少一台时的实物、供电和燃料合同，并保留无额外机组的后备。
+func TestRepairKeepsOneVerifiedGenerator(t *testing.T) {
+	const planet, facility, fuel = 17, 2210, 1803
+	req := Request{Preference: "construction", EnablePower: true, EnableFuel: true,
+		Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}, AllowedFacilityIDs: []int{facility}}}
+	source := PowerSource{FacilityID: facility, FuelItemID: fuel, Factor: 1, Count: 25, PowerMW: 1800, FuelRatePerMinute: 15}
+	book := Result{Planets: []PlanetPlan{{PlanetID: planet, Plan: quant.Result{Productions: []quant.Production{{MachineCount: 32}}}}},
+		Actuals: map[int64]PlanetActual{planet: {Power: &PowerPlan{FacilityID: facility, FuelItemID: fuel, Count: source.Count,
+			PowerMW: 1800, RequiredMW: 1727.6, Sources: []PowerSource{source}}}}}
+	plain := assignment{}
+	retained, ok := retainCheckedGenerators(req, plain, book)
+	if !ok || len(plain.checkedGenerators) != 0 {
+		t.Fatal("实物机组没有作为独立的可回退分工")
+	}
+	catalog, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		load  float64
+		input assignment
+		want  int
+	}{{1700, retained, 25}, {1700, plain, 24}, {1600, retained, 23}, {1810, retained, 26}} {
+		c := energyCandidateForTest(t, req, map[int64]float64{planet: test.load})
+		c.checkedGenerators = test.input.checkedGenerators
+		choice := EnergyChoice{Mode: "auto", FacilityID: facility}
+		p, err := c.sourceFor(c.world[planet], choice, test.load, catalog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = c.sourceWithRetainedMargin(c.world[planet], choice, test.load, catalog, p)
+		if p.Count != test.want || p.PowerMW < test.load || math.Abs(p.FuelRatePerMinute-.6*float64(test.want)) > 1e-8 {
+			t.Fatalf("真实负荷 %v，机组数预期 %d，实得 %+v", test.load, test.want, p)
+		}
+	}
+	delete(book.Actuals, planet)
+	if _, ok := retainCheckedGenerators(req, plain, book); ok {
+		t.Fatal("尚未通过的工地不能保留机组")
+	}
+}
 
 func TestRetainedPowerMargin1302(t *testing.T) {
 	const planet, facility, fuel = 1302, 2210, 1803
@@ -118,5 +160,46 @@ func TestRetainedPowerMarginClosesFuelAndMining(t *testing.T) {
 	}
 	if math.Abs(mined-consumed) > 1e-6 || consumed != reserved.Power.FuelRatePerMinute {
 		t.Fatalf("reserve not supported by mining and fuel ports: mined %g consumed %g", mined, consumed)
+	}
+}
+
+// TestRetainedAuxiliaryLoad 以上档工地拆出辅机实耗，再按本档制造与货运选择机组，核对剩余工序和燃料。
+func TestRetainedAuxiliaryLoad(t *testing.T) {
+	const planet, facility, fuel = 301, 2210, 1803
+	req := Request{EnablePower: true, Energy: EnergySettings{
+		Default: EnergyChoice{Mode: "auto"}, AllowedFacilityIDs: []int{facility},
+	}}
+	source := PowerSource{FacilityID: facility, FuelItemID: fuel, Count: 14, PowerMW: 1008}
+	old := PlanetPlan{PlanetID: planet, OutboundVesselMW: 100, Plan: quant.Result{
+		MachineCount: 10, Productions: []quant.Production{{MachineCount: 10, PowerMW: 600}},
+	}, Power: &PowerPlan{FacilityID: facility}}
+	prior := Result{Verified: true, Planets: []PlanetPlan{old}, Actuals: map[int64]PlanetActual{
+		planet: {Power: &PowerPlan{Sources: []PowerSource{source}, FacilityID: facility, FuelItemID: fuel, Count: 14, PowerMW: 1008, RequiredMW: 1000}},
+	}}
+	for _, tc := range []struct {
+		name                 string
+		machines, wantUnits  int
+		factory, ships, late float64
+	}{
+		{"保持机台重算出船", 10, 17, 650, 170, 30},
+		{"工序减半", 5, 8, 325, 85, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := energyCandidateForTest(t, req, map[int64]float64{planet: tc.factory})
+			site := c.world[planet]
+			site.plan.Plan.MachineCount = tc.machines
+			site.plan.OutboundVesselMW = tc.ships
+			c.req.postPowerShipping = map[int64]float64{planet: tc.late}
+			c.powerMargins = retainedFactoryPowerMargins(req, prior)
+			if err := c.planEnergy(); err != nil {
+				t.Fatal(err)
+			}
+			p := site.plan.Power
+			ordinaryLoad := tc.factory + tc.ships + tc.late + float64(tc.machines)*.054
+			if p.Count != tc.wantUnits || math.Abs(p.RequiredMW-ordinaryLoad) > 1e-9 ||
+				math.Abs(p.FuelRatePerMinute-float64(tc.wantUnits)*.6) > 1e-9 {
+				t.Fatalf("机组、需求或燃料未随新合同重算：%+v", p)
+			}
+		})
 	}
 }

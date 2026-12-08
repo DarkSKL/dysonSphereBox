@@ -80,3 +80,21 @@ func siteResourceCapacity(req Request, id int64, res Resource, demand float64) (
 	}
 	return capacity, unit, facility
 }
+
+// miningCapacity 使用真实的订单带级。是否启用辅机功耗预估不改变采集设备能够接出的材料流量。
+func (c *candidate) miningCapacity(id int64, res Resource, demand float64) (capacity, unit float64, facility int) {
+	req := c.req
+	if c.miningBeltLevel > 0 {
+		req.ConstructionBeltLevel = c.miningBeltLevel
+	}
+	capacity, unit, facility = siteResourceCapacity(req, id, res, demand)
+	if res.ItemID == coalItemID && facility == 2316 && retainedSolidResource(res) {
+		if upper, known := req.coalMiningUpper[id]; known {
+			if upper == 0 {
+				return 0, 0, 0 // 已查明没有合法接带位，这颗星不会触发资料未知的反馈。
+			}
+			capacity = min(capacity, upper)
+		}
+	}
+	return capacity, unit, facility
+}

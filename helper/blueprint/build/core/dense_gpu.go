@@ -10,6 +10,10 @@ import (
 	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 )
 
+// packingGPUWarmupCandidates 在评分实际留下足够候选后再派发，避免为已被面积或路线评分排除的整片格网同步读回。
+// 使用：仅普通制造轮廓的单个朝向；边界：率先经过的格点使用原 CPU 窄相位，设备结果仍逐对校验。
+const packingGPUWarmupCandidates = 128
+
 type witnessShapes struct {
 	bounds  []layoutgpu.Bounds
 	indices []int

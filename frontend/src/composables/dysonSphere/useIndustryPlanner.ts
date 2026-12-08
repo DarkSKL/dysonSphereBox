@@ -21,6 +21,11 @@ export function useIndustryPlanner() {
   const selection = shallowRef<industryworkspace.Selection | null>(null)
   const task = shallowRef<industryworkspace.Task | null>(null)
   const report = shallowRef<IndustryReport | null>(null)
+  const developmentProgress = shallowRef<industryworkspace.TraceEvent | null>(null)
+  const traceEvents = shallowRef<industryworkspace.TraceEvent[]>([])
+  const traceGraph = shallowRef<industryworkspace.TraceGraph | null>(null)
+  const traceTruncated = ref(false)
+  let traceSequence = 0, pollSerial = 0
   const error = ref(''), exported = ref(''), busy = ref(false), exporting = ref(false), active = ref(true)
   const targets = ref<Target[]>([])
   let nextTargetKey = 0
@@ -130,6 +135,8 @@ export function useIndustryPlanner() {
     const previous = task.value
     if (previous && ['running', 'paused'].includes(previous.state)) void api.cancel(previous.id).catch(() => {})
     report.value = null; task.value = null; exported.value = ''; error.value = ''
+    developmentProgress.value = null
+    traceEvents.value = []; traceGraph.value = null; traceTruncated.value = false; traceSequence = 0
   }
   watch([form, targets, rules, energy, dyson], discard, {deep: true, flush: 'sync'})
 
@@ -274,16 +281,26 @@ export function useIndustryPlanner() {
   }
   async function poll(token: number, id: number) {
     if (!active.value || token !== version) return
+    const serial = ++pollSerial
     try {
-      const update = await api.task(id)
-      if (token !== version) return
+      const delta = await api.trace(id, traceSequence)
+      if (token !== version || serial !== pollSerial || !active.value) return
+      const update = delta.task
+      if (delta.events.length) {
+        const events = delta.truncated ? delta.events : [...traceEvents.value, ...delta.events]
+        traceTruncated.value ||= delta.truncated || events.length > 160
+        traceEvents.value = events.slice(-160)
+      }
+      developmentProgress.value = delta.developmentProgress ?? null
+      traceSequence = delta.lastSequence
+      if (delta.graph) traceGraph.value = delta.graph
       task.value = update
       if (update.state === 'ready') {
         const result = await api.report(id)
-        if (token === version) report.value = result
+        if (token === version && serial === pollSerial) report.value = result
       } else if (update.state === 'failed') error.value = update.error || '规划失败'
       else if (running.value && active.value) timer = setTimeout(() => { void poll(token, id) }, 450)
-    } catch (e) { if (token === version) error.value = issue(e) }
+    } catch (e) { if (token === version && serial === pollSerial && active.value) error.value = issue(e) }
   }
   async function start() {
     if (!ready.value) return
@@ -302,6 +319,7 @@ export function useIndustryPlanner() {
     const previous = task.value, token = version
     if (!previous || !running.value && !paused.value) return
     stopTimer()
+    ++pollSerial
     task.value = new industryworkspace.Task({...previous, state: 'cancelling'})
     try { await api.cancel(previous.id) } catch (e) { if (token === version) error.value = issue(e) }
     if (token === version) await poll(token, previous.id)
@@ -310,6 +328,7 @@ export function useIndustryPlanner() {
     const previous = task.value, token = version
     if (!previous || !paused.value || busy.value) return
     busy.value = true; error.value = ''; stopTimer()
+    ++pollSerial
     try {
       const next = await api.resume(previous.id)
       if (token !== version) { await api.cancel(next.id); return }
@@ -328,7 +347,7 @@ export function useIndustryPlanner() {
   }
   const previewName = computed(() => report.value?.planets?.flatMap(site => site.sheets ?? []).find(sheet => sheet.id === previewId.value)?.name ?? '')
   async function exportPack(destination: 'file' | 'library' = 'file') {
-    if (!task.value || !report.value?.exportable) return
+    if (task.value?.state !== 'ready' || !report.value?.exportable) return
     const token = version
     exporting.value = true
     try { const path = await (destination === 'library' ? api.library : api.export)(task.value.id); if (token === version && path) exported.value = path }
@@ -339,11 +358,11 @@ export function useIndustryPlanner() {
   onActivated(async () => {
     active.value = true; stopTimer()
     if (initialized) await refreshDefaultDirectory()
-    if (active.value && task.value && running.value) void poll(version, task.value.id)
+    if (active.value && task.value && (running.value || task.value.state === 'ready' && !report.value)) void poll(version, task.value.id)
   })
-  onDeactivated(() => { active.value = false; stopTimer(); closePreview() })
+  onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
-  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, allSites, resourceSite, currentResources,
+  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, allSites, resourceSite, currentResources,
     rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

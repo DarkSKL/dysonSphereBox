@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,31 +41,42 @@ type assignment struct {
 	factoryLand map[int64]float64
 	// verifyFirst 优先复核上一轮失败星球，避免为尚未修好的方案先重建其他星球。
 	verifyFirst int64
+	// verifyFleetFirst 在上一轮只有本地机位超额时先核完这一星，再派其它工地。
+	verifyFleetFirst bool
 	// canOpenHost 表示跨星方案还有新的建设星可承接制造，候选仍须通过真实布局。
 	canOpenHost bool
 	// completeFeedback 为该后备分工及其修复保留原来的整批等待。
 	completeFeedback bool
+	// completeMeasuredPower 保留同一施工合同的完整制造后备，不把快速布局的一次实测负荷当作下限。
+	completeMeasuredPower bool
 	// fullSearch 记录已恢复完整选优的星球和查到的纬区。
 	fullSearch map[int64]factorySearchDepth
 	moves      map[string]int64
 	changed    map[string]bool
 	// excludedSources 只排除已由真实落位证明不可用的星球与物品组合。
 	excludedSources map[resourceSite]bool
-	// sourceLimits 保留矿区已验证可用的部分产能；剩余缺口由其他来源承担。
+	// sourceLimits 限制本候选的取矿量，来自已接矿区容量或超额货运的试分流；剩余需求交给其他来源。
 	sourceLimits map[resourceSite]float64
+	// prioritySolid 让某个实测吃紧矿种的备选先排大矿源，避免多个矿种争用同一批小矿区。
+	prioritySolid int
 	// fullFactories 保留本次修复中制造容量已满的星球；已成功前缀可以留下，但不再加入新模块。
 	fullFactories map[int64]bool
 	// powerMultipliers 按实装负荷修正本星供电估算，不改变既有制造分工。
 	powerMultipliers map[int64]float64
 	// powerMargins 只供优先扩产分工尝试延续实装备用功率。
 	powerMargins map[resourceSite]retainedPowerMargin
+	// checkedGenerators 只保留同一次大单里已经实摆通过的自动燃料机组；用于修复时避免在供电边缘反复拆装一台。
+	checkedGenerators map[int64]PowerSource
 	// powerSiteLimits 是自动换电源支路的本星实放数量，原候选仍可迁移工序。
 	powerSiteLimits  map[resourceSite]int
 	localSurplusItem int
 	surveyedMining   map[int]map[int64]float64
 	// preferredMiningRoutes 先沿用上一档已接矿区到各工地的运输量，余额继续按当前航线规则分配。
 	preferredMiningRoutes map[int][]Route
-	// initialFuel 保存上档已建机组的燃料账，供扩产的量化闭环从邻近负荷开始。
+	// measuredCoalLocal 保存上档煤矿自用量；非 nil 时保留旧煤路，再共享实测余量。
+	measuredCoalLocal map[int64]float64
+	coalFirstSites    map[int64]bool
+	// initialFuel 保存已结算候选的燃料账，供扩产或局部修复从邻近负荷重新闭环。
 	initialFuel []quant.ItemRate
 	// retainedWorksites 表示从获选实物构建的分工。先验证已有工地，初排聚类仍由普通后备候选执行。
 	retainedWorksites bool
@@ -87,8 +99,16 @@ type SourcePlacementError struct {
 	Err    error
 	// AvailableRatePerMinute 为失败前已接通的实际速率；零表示没有可保留的采集能力。
 	AvailableRatePerMinute float64
+	// OtherMines 在同一预检保持已摆实体继续探查后所得；只作为联合修复候选，不排除单项修复。
+	OtherMines []SourcePlacementLimit
 	// Description 带有星球和物品名称的玩家提示；底层错误仍供诊断和换矿源使用。
 	Description string
+}
+
+// SourcePlacementLimit 是在特定施工前缀下实接的部分矿量。
+type SourcePlacementLimit struct {
+	ItemID                 int
+	AvailableRatePerMinute float64
 }
 
 func (e *SourcePlacementError) Error() string {
@@ -141,6 +161,11 @@ type evaluated struct {
 
 // planOnce 职责：联合量化、分工、运力分配与实际蓝图复核；使用：共享同一父 context；边界：时间窗暂停保留搜索栈。
 func planOnce(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), incumbent *Result) (out Result, err error) {
+	if req.organicOpeningSurvey != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = req.organicOpeningSurvey.scope(ctx)
+		defer cancel()
+	}
 	submitted := req
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -152,7 +177,13 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	if err != nil {
 		return Result{}, err
 	}
-	planets, ids, buildable, err := validateWorld(req, world)
+	// 首次选星只看存档本来就已知的资源与本轮勘察。上一订单的缓存仅兑现本轮已选中的勘察；
+	// 充分开发也一样，因为首份通过的星球随后会成为不可变的扩产域。
+	initialWorld := world
+	if incumbent == nil && world.ResolveResources != nil {
+		initialWorld.CachedResources = nil
+	}
+	planets, ids, buildable, err := validateWorld(req, initialWorld)
 	if err != nil {
 		return Result{}, err
 	}
@@ -236,7 +267,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 		}()
 	}
-	progress(Progress{Phase: "quant", Completed: 1, Total: 1, WorkTotal: 1 + base.MachineCount, SimpleLayout: simpleLayout(base)})
+	progress(Progress{Phase: "quant", Completed: 1, Total: 1, WorkTotal: 1 + base.MachineCount, SimpleLayout: simpleLayout(base), Trace: &ProgressTrace{Kind: "quant-ready", Quant: &base}})
 	if err := validateDirectResources(req, planets, world.ResolveResources != nil); err != nil {
 		return Result{}, err
 	}
@@ -271,6 +302,14 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			req = allowSharedMining(req, base, planets, ids, validate)
 			break
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if blocked, ok := fixedCoalShortfall(ctx, &req, base, incumbent); ok {
+		blocked.ResourcesInspected = inspected
+		progress(Progress{Trace: &ProgressTrace{Kind: "process-resource-gap", ItemID: coalItemID, Reason: blocked.Warnings[0]}})
+		return blocked, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -322,6 +361,23 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	centers := centerOrder(req, base, planets, buildable)
 	// 单星、重分工和换位共享最终量化配置。回退配方会重新调用 planOnce，并建立独立量化器。
 	fuel := fuelQuantifier{request: req.Quant, ratedBlocks: ratedBlocks}
+	// 自动仓可将自产余料留在制造星。比较实际燃料与运输的新分工，原合同交给调用方保留。
+	localWarehouse := func(seed evaluated) (evaluated, bool) {
+		policy := seed.policy
+		if policy.localSurplusItem != 0 {
+			return seed, false
+		}
+		policy.localSurplusItem = excessWarehouseItem(req, seed.result)
+		if policy.localSurplusItem == 0 {
+			return seed, false
+		}
+		result := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+		return evaluated{result: result, policy: policy}, improvesConstructionServices(seed.result, result) && !hasExtraUnfundedMining(seed.result, result)
+	}
+	ctx = context.WithValue(ctx, factoryEquipmentKey{}, newFactoryEquipmentCache())
+	if req.Mining.MaximizeOutput && req.Mining.FacilityID == 2316 && base.MachineCount >= 16384 {
+		ctx = context.WithValue(ctx, batchSourceSurveyKey{}, true)
+	}
 	if ctx.Value(verifiedLayoutsKey{}) == nil {
 		ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{})
 		ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
@@ -361,7 +417,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			policy := assignment{center: id}
 			singleEvaluations++
 			item := fuel.evaluateEnergy(ctx, localReq, base, world, planets, localIDs, localIDs, profile, policy, progress)
-			progress(Progress{Phase: "assign", Completed: singleEvaluations, Total: len(centers), PlanetID: id})
+			progress(Progress{Phase: "assign", Completed: singleEvaluations, Total: len(centers), PlanetID: id, Trace: &ProgressTrace{Kind: "center-probe"}})
 			if singlePlanetDelivery(req, item, id) {
 				return evaluated{result: item, policy: policy, single: true}, true, nil
 			}
@@ -380,6 +436,8 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	var rejected Result
 	inspectedAssignments := 0
 	initialSeed, closedZeroPhoton := true, false
+	expansionPowerRetried := map[[2]int64]bool{}
+	expansionCoalTried := map[[2]int64]bool{}
 	nextCandidate := func(end int) (evaluated, bool) {
 		for inspectedAssignments < end && ctx.Err() == nil {
 			if search.Checkpoint(ctx) != nil {
@@ -387,8 +445,35 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 			assignment := assignments[inspectedAssignments]
 			inspectedAssignments++
-			item := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, assignment, progress)
-			progress(Progress{Phase: "assign", Completed: inspectedAssignments, Total: len(assignments), PlanetID: assignment.center})
+			var item Result
+			coalKey := [2]int64{assignment.center, int64(assignment.strategy)}
+			if incumbent != nil && req.Preference == "construction" && !expansionCoalTried[coalKey] {
+				if hinted, ok := expansionCoalRetry(ctx, assignment, incumbent, planets); ok {
+					expansionCoalTried[coalKey] = true
+					trial := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, hinted, progress)
+					if (trial.Status == "ready" || trial.Status == "conditional") && len(trial.Planets) > 0 && !seen[hinted.searchFingerprint(trial)] {
+						// 提示图必须经过全部实摆；原分工先不量化，但仍可在失败后原样生成。
+						assignments = append(assignments, assignment)
+						item, assignment = trial, hinted
+					}
+				}
+			}
+			if item.Status == "" {
+				item = fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, assignment, progress)
+			}
+			if incumbent != nil && !assignment.retainedWorksites && settledRepairRejection(item) {
+				// 只给同中心同策略的普通后备一次实装供电暖启；过量风机不是整线不可行的证明。
+				powerKey := [2]int64{assignment.center, int64(assignment.strategy)}
+				if !expansionPowerRetried[powerKey] {
+					if warm, ok := expansionPowerRetry(req, assignment, *incumbent, base); ok {
+						expansionPowerRetried[powerKey] = true
+						if alternative := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, warm, progress); alternative.Status == "ready" || alternative.Status == "conditional" {
+							item, assignment = alternative, warm
+						}
+					}
+				}
+			}
+			progress(Progress{Phase: "assign", Completed: inspectedAssignments, Total: len(assignments), PlanetID: assignment.center, Trace: &ProgressTrace{Kind: "assignment-probe"}})
 			if initialSeed && zeroPhotonImpossible && len(candidates) == 0 && closedZeroPhotonRejection(item) {
 				item.Warnings = append(item.Warnings, "光子需求和缺口来自本候选已结算的全线账目。当前目标在零光子外供时没有可行的配方或联产来源，因此无需继续尝试其他星球分工。")
 				rejected, closedZeroPhoton = item, true
@@ -439,8 +524,36 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		return Result{}, err
 	}
 	next := 0
+	retainedFirst := !single && incumbent != nil && incumbent.Verified && len(incumbent.Planets) > 1 && req.Preference == "construction"
+	var retainedPending []retainedExpansionSeed
+	coalOrderProbed := false
+	freshExpansionSourcesProbed := false
+	coalExchangesProbed := map[int64]bool{}
+	resumeRetained := func() {
+		evaluate := func(policy assignment) Result {
+			return fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+		}
+		pending := nextRetainedExpansion(ctx, &retainedPending, incumbent, planets, evaluate)
+		if !coalOrderProbed && len(pending) > 0 && pending[0].policy.measuredCoalLocal != nil && world.CheckSourceSites != nil &&
+			significant(unsurveyedCoal(pending[0].result, pending[0].policy.surveyedMining[coalItemID])) {
+			coalOrderProbed = true
+			if scoped, ok := probeRetainedCoalOrder(ctx, pending[0].policy, pending[0].result, planets, world.CheckSourceSites, req.ConstructionBeltLevel); ok {
+				trial := evaluate(scoped)
+				if improvesRetainedCoalCoverage(pending[0].result, trial, pending[0].policy.surveyedMining[coalItemID], scoped.surveyedMining[coalItemID]) {
+					candidates = append(candidates, evaluated{result: trial, policy: scoped})
+					if len(scoped.miningWitnesses) > 0 {
+						scoped.miningWitnesses = nil
+						candidates = append(candidates, evaluated{result: trial, policy: scoped})
+					}
+				}
+			}
+		}
+		candidates = append(candidates, pending...)
+	}
 	if !single {
-		seedCandidates()
+		if !retainedFirst {
+			seedCandidates()
+		}
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
@@ -461,12 +574,13 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 		}
 		prioritizeSphereSpread(req, candidates)
-		if incumbent != nil && incumbent.Verified && len(incumbent.Planets) > 1 && req.Preference == "construction" {
+		if retainedFirst {
 			policy := expansionAssignment(*incumbent, base)
 			policies := []assignment{policy}
 			if balanced, changed := distributeExpansionBlocks(policy, *incumbent, base, req, planets); changed {
 				policies = append([]assignment{balanced}, policies...)
 			}
+
 			for _, fixed := range slices.Clone(policies) {
 				// 上档矿口是可直接兑现的额度。新增燃料或原矿可以另开矿区，同时保留已施工的工厂和航线。
 				if len(fixed.sourceLimits) != 0 {
@@ -484,22 +598,30 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 			}
 			policies = append(withMargins, policies...)
-			var retained []evaluated
-			for _, policy := range policies {
-				trial := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
-				if trial.Status == "ready" || trial.Status == "conditional" {
-					primary := evaluated{result: trial, policy: policy}
-					retained = append(retained, primary)
-					if len(policy.miningWitnesses) > 0 {
-						plain := primary
-						plain.policy.miningWitnesses = nil
-						retained = append(retained, plain)
-					}
-					// 先取首个能结清运输与燃料的固定工地合同。需要迁厂时交给下方完整的普通分工搜索。
-					break
-				}
+			// 先试上一档量到的真实出油口；精确合同依旧全量验证。若失败，未限额的固定工地与普通分工都可继续。
+			if hinted, ok := expansionOilPolicy(ctx, policies[0], planets); ok {
+				retainedPending = append(retainedPending, retainedExpansionSeed{policy: hinted})
 			}
-			candidates = append(retained, candidates...)
+			for _, policy := range policies {
+				if len(policy.sourceLimits) == 0 {
+					retainedPending = append(retainedPending, retainedExpansionSeed{policy: policy, coalIncrement: true})
+					// 只用已有联合失败量收紧煤口，原不设限的同工地候选仍紧随其后。
+					retainedPending = append(retainedPending, retainedExpansionSeed{policy: policy, coalGrowth: true})
+				}
+				retainedPending = append(retainedPending, retainedExpansionSeed{policy: policy})
+			}
+			if fed, changed := spreadExpansionInputBlocks(policies[0], *incumbent, base, planets); changed {
+				// 作为固定工地候选的后备，不把输入分摊与电源、矿序启发组合展开。
+				// 新增需求可以另开矿区，但仍需实体核验；之前的保留合同保持原次序。
+				fed.sourceLimits, fed.powerMargins = nil, margins
+				retainedPending = append(retainedPending, retainedExpansionSeed{policy: fed})
+			}
+			retainedPending = withRetainedCoalFallback(retainedPending)
+			resumeRetained()
+			if len(candidates) == 0 {
+				seedCandidates()
+				retainedFirst = false
+			}
 		}
 		if len(candidates) == 0 {
 			if limited && rejected.Status == "missing_data" {
@@ -508,13 +630,51 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			return rejected, nil
 		}
 		current, next = candidates[0], 1
+		if incumbent == nil && validate != nil && req.Preference == "construction" {
+			if priority := tightestSolidInput(req, base, planets, ids); priority != 0 {
+				preferred := current.policy
+				preferred.prioritySolid = priority
+				var surveyed int
+				// 流体探测使用首选分工已经计入辅助燃料的需求。固矿仍沿用基础目标的探测深度。
+				supplyPlan := current.result.Plan
+				if len(supplyPlan.RawInputs) == 0 {
+					supplyPlan = base
+				}
+				preferred, surveyed = scoutPrioritySource(ctx, req, world, base, planets, ids, preferred, priority, "solid", progress)
+				inspected += surveyed
+				if base.MachineCount >= 24576 {
+					preferred, surveyed = scoutPrioritySource(ctx, req, world, supplyPlan, planets, ids, preferred, 1007, "oil", progress)
+					inspected += surveyed
+					preferred, surveyed = scoutPrioritySource(ctx, req, world, supplyPlan, planets, ids, preferred, 1000, "liquid", progress)
+					inspected += surveyed
+				}
+				if err := ctx.Err(); err != nil {
+					return Result{}, err
+				}
+				trial := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, preferred, progress)
+				if len(trial.Planets) > 0 && rank(trial.Status) <= rank(current.result.Status) &&
+					preferred.searchFingerprint(trial) != current.policy.searchFingerprint(current.result) {
+					// 原分工仍是后备；先尝试分配矿压最大的物品不改变需求，也不视为可行性证据。
+					current, next = evaluated{result: trial, policy: preferred}, 0
+				}
+			}
+		}
 	}
 	initialSeed = false
+	var expansionRepairEnergy repairEnergyAttempts
+	var retainedSourceHistory retainedSourceRepairs
+	retainedSurveyMerged := false
 	var previous, failed Result
+	var retainedFullSearch []evaluated
+	retainedGrowthMoved := map[string]bool{}
+	var retainedPrefix retainedPrefixRepair
 	var lastFailure int64
+	lastSingleFleet := false
 	originalBatches := map[int64]bool{}
+	originalMeasuredBatches := map[string]bool{}
 	surveyedCenters := map[int64]bool{}
-	sphereDryCenters := map[int64]bool{}
+	dryCenters := map[int64]bool{}
+	preliminaryDryCenters := map[int64]bool{}
 	var failures []string
 	defer func() {
 		if !out.Verified && len(failures) > 0 {
@@ -547,17 +707,24 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			return item, nil
 		}
 		current.policy.verifyFirst = lastFailure
+		current.policy.verifyFleetFirst = lastSingleFleet
 		current.policy.canOpenHost = !current.single && len(item.Planets) > 1 && len(buildable) > len(current.policy.fullFactories)+1
+		// 聚类和旱星分工询问同一批矿区。每个实际分工单独勘查一次，下一轮若有换址仍重新取证。
+		surveyCurrent := sync.OnceValue(func() error {
+			sites := slices.Clone(item.Planets)
+			for i := range sites {
+				sites[i].CanRelocate = current.policy.canOpenHost && current.policy.fullSearch[sites[i].PlanetID] == quickFactorySearch
+			}
+			id, err := surveySourceSites(withMiningArtifacts(ctx, current.policy.miningWitnesses), sites, world)
+			observeExpansionOil(ctx, id, err)
+			return err
+		})
 		// 大单先确定同批矿区均可接驳，再用这些建设星按物料联系分担制造。
 		// 匹配当前供电/采矿下限的回执由读档会话内的任务缓存复用，输出仍经全星施工。
 		if !current.single && !current.policy.retainedWorksites && !surveyedCenters[current.policy.center] && world.CheckSourceSites != nil &&
 			len(current.policy.fullFactories) == 0 && req.Preference == "construction" && len(item.Planets) >= 3 &&
 			peakFactoryUnits(item) >= max(2048, 2*item.Plan.MachineCount/len(item.Planets)) {
-			surveys := slices.Clone(item.Planets)
-			for i := range surveys {
-				surveys[i].CanRelocate = current.policy.canOpenHost && current.policy.fullSearch[surveys[i].PlanetID] == quickFactorySearch
-			}
-			if _, surveyErr := surveySourceSites(withMiningArtifacts(ctx, current.policy.miningWitnesses), surveys, world); surveyErr == nil {
+			if surveyCurrent() == nil {
 				surveyedCenters[current.policy.center] = true
 				if grouped, ok := clusteredConstructionSeed(ctx, current, planets, world, req); ok {
 					layout := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, grouped, progress)
@@ -575,13 +742,8 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 						if len(alternatives) > 0 {
 							retained = alternatives[0]
 						}
-						if excess := excessWarehouseItem(req, retained.result); excess != 0 {
-							distributed := retained.policy
-							distributed.localSurplusItem = excess
-							placed := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, distributed, progress)
-							if improvesConstructionServices(retained.result, placed) {
-								alternatives = append(alternatives, evaluated{result: placed, policy: distributed})
-							}
+						if distributed, better := localWarehouse(retained); better {
+							alternatives = append(alternatives, distributed)
 						}
 						// 只把实际下降的候选放到原计划之前，原矿源、仓储顺序与完整回退仍可恢复。
 						alternatives = append([]evaluated{originalGrouped}, alternatives...)
@@ -618,22 +780,59 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 			}
 		}
-		if !current.single && !current.policy.retainedWorksites && !sphereDryCenters[current.policy.center] && len(current.policy.fullFactories) == 0 &&
-			sphereDryEnabled(req, current.result) && world.CheckSourceSites != nil {
-			surveys := slices.Clone(item.Planets)
-			for i := range surveys {
-				surveys[i].CanRelocate = current.policy.canOpenHost && current.policy.fullSearch[surveys[i].PlanetID] == quickFactorySearch
-			}
-			if _, err := surveySourceSites(withMiningArtifacts(ctx, current.policy.miningWitnesses), surveys, world); err == nil {
-				sphereDryCenters[current.policy.center] = true
-				if dry, added, ok := dryFactorySeed(ctx, current, item, planets, buildable, world, req, true); ok {
-					dry.surveyedMining = surveyedMineRates(item)
+		sphereDry := sphereDryEnabled(req, item)
+		// 大单有时无法在同样数量的星球上完成第一次聚类。直接用已勘查的资源星分摊过载工地，原合同留作后备。
+		largeDry := BatchSourceSurvey(ctx) && req.Preference == "construction" && peakFactoryUnits(item) > 2*dryFactoryTargetUnits
+		if !current.single && !current.policy.retainedWorksites && !dryCenters[current.policy.center] && len(current.policy.fullFactories) == 0 &&
+			(sphereDry || largeDry) && world.CheckSourceSites != nil {
+			surveyErr := surveyCurrent()
+			allowPartial := largeDry && !sphereDry && !preliminaryDryCenters[current.policy.center]
+			if supply, ok := drySeedSupply(item, surveyErr, allowPartial); ok {
+				if surveyErr == nil {
+					dryCenters[current.policy.center] = true
+				} else {
+					preliminaryDryCenters[current.policy.center] = true
+				}
+				mode := balanceDryFactories
+				if sphereDry {
+					mode = avoidReceiverSites
+				}
+				if dry, added, ok := dryFactorySeed(ctx, current, item, planets, buildable, world, req, mode); ok {
+					dry.surveyedMining = supply
+					if surveyErr == nil && largeDry && !sphereDry {
+						dry.preferredMiningRoutes = miningRoutesAfterSourceSurvey(item)
+					}
 					layout := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, dry, progress)
-					if acceptableDryConstruction(item, layout, added) && dry.searchFingerprint(layout) != current.policy.searchFingerprint(item) {
+					eligible := acceptableDryConstruction(item, layout, added)
+					freightCapped := false
+					if !sphereDry {
+						eligible = acceptableBalancedConstruction(item, layout, added, dry.dryFactoryHosts)
+						if !eligible && largeDry {
+							if partial, ok := dryFreightOverflow(ctx, current.policy, dry, item, planets, req); ok {
+								known := maps.Clone(planets)
+								trial := fuel.evaluateEnergy(ctx, req, base, world, known, ids, buildable, profile, partial, progress)
+								if acceptableBalancedConstruction(item, trial, added, partial.dryFactoryHosts) && freightNotIncreased(item, trial) {
+									maps.Copy(planets, known)
+									dry, layout, eligible = partial, trial, true
+									freightCapped = true
+								}
+							}
+						}
+					}
+					if eligible && dry.searchFingerprint(layout) != current.policy.searchFingerprint(item) {
 						key := dry.searchFingerprint(layout)
 						if !tried[key] {
 							candidates = slices.Insert(candidates, next, current)
 							delete(tried, current.policy.searchFingerprint(item))
+							// 拆散的制造工区可能仍把全部副产物运往一处。只优先实算后降低峰值的自动分仓，原工区合同继续待验。
+							seed := evaluated{result: layout, policy: dry}
+							if distributed, better := localWarehouse(seed); better && (!freightCapped || freightNotIncreased(item, distributed.result)) {
+								localKey := distributed.policy.searchFingerprint(distributed.result)
+								if localKey != key && !tried[localKey] {
+									candidates = slices.Insert(candidates, next, seed)
+									dry, layout, key = distributed.policy, distributed.result, localKey
+								}
+							}
 							tried[key] = true
 							current = evaluated{result: layout, policy: dry}
 							continue
@@ -644,9 +843,13 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		var badSite int64
 		var verifyErr error
-		current, item, badSite, verifyErr = verifyMeasuredPowerFirst(ctx, current, item,
+		verifyCtx, measuredReview := distributedPowerReview(ctx, current.policy, item.Planets)
+		originalMeasured := current
+		current, item, badSite, verifyErr = verifyMeasuredPowerFirst(verifyCtx, current, item,
 			func(checkCtx context.Context, candidate *Result, policy assignment) (int64, error) {
-				return verifyCandidate(checkCtx, candidate, previous, policy, world, validate, progress)
+				id, err := verifyCandidate(checkCtx, candidate, previous, policy, world, validate, progress)
+				observeExpansionOil(ctx, id, err)
+				return id, err
 			},
 			func(site int64, original Result, cause error) (evaluated, bool) {
 				var measured *PowerLoadError
@@ -657,7 +860,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				if !ok {
 					return evaluated{}, false
 				}
-				progress(Progress{Phase: "repair", Completed: repairs, PlanetID: site, RepairReason: cause.Error()})
+				progress(Progress{Phase: "repair", Completed: repairs, PlanetID: site, RepairReason: cause.Error(), Trace: repairTrace(cause)})
 				rebuilt := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
 				key := option.searchFingerprint(rebuilt)
 				if (rebuilt.Status != "ready" && rebuilt.Status != "conditional") || tried[key] ||
@@ -666,8 +869,19 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 				tried[key] = true
 				option.verifyFirst = site
+				option.verifyFleetFirst = false
 				return evaluated{result: rebuilt, policy: option}, true
 			})
+		if verifyErr != nil {
+			if policy, ok := distributedPowerFallback(originalMeasured.policy, measuredReview); ok {
+				originalMeasured.policy = policy
+				key := policy.searchFingerprint(originalMeasured.result)
+				if !originalMeasuredBatches[key] {
+					originalMeasuredBatches[key] = true
+					candidates = slices.Insert(candidates, next, originalMeasured)
+				}
+			}
+		}
 		var early *earlySiteFeedback
 		if verifyErr != nil && !current.policy.retainedWorksites && errors.As(verifyErr, &early) && !originalBatches[current.policy.center] {
 			originalBatches[current.policy.center] = true
@@ -706,23 +920,20 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 			}
 			item.Verified = true
-			if req.Preference == "construction" && (req.DevelopFully || incumbent != nil) {
+			if req.retainDevelopmentSeed || req.Preference == "construction" && incumbent != nil {
 				seed := current.policy
 				item.expansionSeed = &seed
 			}
-			for i := range item.Planets {
-				site := &item.Planets[i]
-				if fleet := item.Actuals[site.PlanetID].Fleet; len(fleet) > 0 {
-					site.VesselCount = 0
-					for _, station := range fleet {
-						site.VesselCount += station.Vessels
-					}
-				}
+			if req.retainDevelopmentSeed {
+				item.developmentSeed = &developmentSeed{request: req, base: base, planets: planets, profile: profile}
 			}
+			finalizeVerifiedFleet(&item)
 			progress(Progress{Phase: "verified", Completed: len(item.Planets), Total: len(item.Planets)})
 			return item, nil
 		}
 		lastFailure = badSite
+		var batchFailure *siteFeedbackBatch
+		lastSingleFleet = overCapacityLocalFleet(verifyErr) && !errors.As(verifyErr, &batchFailure)
 		if timing != nil {
 			timing.recordAdjustment(verifyErr)
 			repairElapsed = search.ActiveTimer(ctx)
@@ -742,7 +953,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		failures = append(failures, fmt.Sprintf("第 %d 次布局　%s", repairs+1, strings.Join(lines, "\n")))
 		failed = item
 		firstReason, _, _ := strings.Cut(verifyErr.Error(), "\n")
-		progress(Progress{Phase: "repair", Completed: repairs, PlanetID: badSite, RepairReason: firstReason})
+		progress(Progress{Phase: "repair", Completed: repairs, PlanetID: badSite, RepairReason: firstReason, Trace: repairTrace(verifyErr)})
 		if current.single {
 			var power *PowerLoadError
 			if errors.As(verifyErr, &power) && power.AvailableMW == nil {
@@ -777,66 +988,207 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				assignments = append(assignments, powered)
 			}
 		}
-		if !current.policy.retainedWorksites && errors.As(verifyErr, &placement) && (placement.DeferredRegions || placement.DeferredTemplates) && placement.MinimumPowerMW == 0 && current.policy.fullSearch[badSite] < allFactoryRegions {
-			// 同星初筛后先试四档完整选优；原合同仍可恢复全部纬区。单星无承接点，直接查全。
-			fallback := current.policy
-			fallback.fullSearch = maps.Clone(fallback.fullSearch)
-			if fallback.fullSearch == nil {
-				fallback.fullSearch = map[int64]factorySearchDepth{}
+		if errors.As(verifyErr, &placement) {
+			single := current.single || len(item.Planets) == 1
+			if fallback, ok := nextFactorySearch(current.policy, badSite, placement, single); ok {
+				if incumbent != nil && !single {
+					if moved, block, ok := retainedPrefix.offer(current.policy, previous, *incumbent, badSite, placement, planets); ok {
+						alternative := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, moved, progress)
+						key := moved.searchFingerprint(alternative)
+						if (alternative.Status == "ready" || alternative.Status == "conditional") && len(alternative.Planets) > 0 && !tried[key] {
+							// 保留原合同和剩余纬区。未施工的承接候选不能覆盖现有成功回执。
+							fallback.verifyFirst = badSite
+							retainedFullSearch = queueRetainedFullSearch(retainedFullSearch, evaluated{result: current.result, policy: fallback})
+							tried[key] = true
+							current = evaluated{result: alternative, policy: moved}
+							if move := retainedFactoryMoveTrace(previous, badSite, moved.moves[block], block); move != nil {
+								progress(Progress{Phase: "repair", PlanetID: badSite, RepairReason: firstReason, Trace: move})
+							}
+							continue
+						}
+					}
+				}
+				if incumbent != nil && !single && current.policy.fullSearch[badSite] == quickFactorySearch {
+					if growth, block, moved := repairRetainedFactoryGrowth(current.policy, previous, *incumbent, badSite, placement, planets); moved && !retainedGrowthMoved[block] {
+						retainedGrowthMoved[block] = true
+						alternative := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, growth, progress)
+						key := growth.searchFingerprint(alternative)
+						if (alternative.Status == "ready" || alternative.Status == "conditional") && len(alternative.Planets) > 0 && !tried[key] {
+							// 增量迁出只是额外候选；原合同下一档慢搜仍可恢复。
+							fallback.verifyFirst = badSite
+							retainedFullSearch = queueRetainedFullSearch(retainedFullSearch, evaluated{result: current.result, policy: fallback})
+							tried[key] = true
+							current = evaluated{result: alternative, policy: growth}
+							if move := retainedFactoryMoveTrace(previous, badSite, growth.moves[block], block); move != nil {
+								progress(Progress{Phase: "repair", PlanetID: badSite, RepairReason: firstReason, Trace: move})
+							}
+							continue
+						}
+					}
+				}
+				if current.policy.retainedWorksites && !single && fallback.fullSearch[badSite] == allFactoryRegions {
+					// 全纬区可能需要多套新模板，排在其他保留工地及第一组普通候选之后。
+					fallback.verifyFirst = badSite
+					retainedFullSearch = queueRetainedFullSearch(retainedFullSearch, evaluated{result: current.result, policy: fallback})
+				} else if single || current.policy.retainedWorksites {
+					// 同一份已量化的保留工地合同只换搜索档。成功星仍可用完整回执，其他候选保持原队列。
+					current.policy = fallback
+					continue
+				} else {
+					assignments = slices.Insert(assignments, inspectedAssignments, fallback)
+				}
 			}
-			depth := fallback.fullSearch[badSite]
-			switch {
-			case depth == quickFactorySearch && placement.DeferredTemplates:
-				fallback.fullSearch[badSite] = retryQuickFactorySearch
-			case depth < centerFactorySearch:
-				fallback.fullSearch[badSite] = centerFactorySearch
-			default:
-				fallback.fullSearch[badSite] = allFactoryRegions
-			}
-			if current.single || len(item.Planets) == 1 {
-				fallback.fullSearch[badSite] = allFactoryRegions
-				current.policy = fallback
-				continue
-			}
-			assignments = slices.Insert(assignments, inspectedAssignments, fallback)
 		}
 		current.policy.fullSearch = nil
 		policy, ok := repairAssignment(current.policy, previous, badSite, verifyErr, planets, buildable)
 		var options []assignment
+		var batch *siteFeedbackBatch
+		if errors.As(verifyErr, &batch) && batch.storage.planetID != 0 {
+			if local, distributed := repairWarehouseBatch(req, current.policy, previous, batch, planets, buildable); distributed {
+				options = append(options, local)
+			}
+		}
+		if local, distributed := repairWarehousePowerSite(req, current.policy, previous, badSite, verifyErr); distributed {
+			options = append(options, local)
+		}
 		if alternative, switched := repairPowerSite(req, current.policy, previous, badSite, verifyErr); switched {
 			options = append(options, alternative)
 		}
 		deferPartialSource := -1
 		if ok {
 			repairs := []assignment{policy}
-			var batch *siteFeedbackBatch
 			var source *SourcePlacementError
-			if errors.As(verifyErr, &batch) {
-				combined, changed := policy, false
+			combined, changed := combineSourcePlacementLimits(policy, previous, badSite, verifyErr, planets, buildable)
+			if batch != nil {
 				for _, extra := range batch.others {
 					if adjusted, applied := repairAssignment(combined, previous, extra.planetID, extra.err, planets, buildable); applied {
 						combined, changed = adjusted, true
 					}
+					if adjusted, applied := combineSourcePlacementLimits(combined, previous, extra.planetID, extra.err, planets, buildable); applied {
+						combined, changed = adjusted, true
+					}
 				}
-				if changed {
-					repairs = []assignment{combined, policy}
-					if errors.As(batch.first, &source) && source.ItemID > 0 {
-						deferPartialSource = len(options)
+			}
+			if changed {
+				repairs = []assignment{combined, policy}
+				if batch != nil {
+					if powered, applies := repairMeasuredBatchPower(current.policy, previous, badSite, batch); applies {
+						repairs = []assignment{combined, powered, policy}
+					}
+				}
+				if errors.As(verifyErr, &source) && source.ItemID > 0 {
+					deferPartialSource = len(options)
+				}
+			}
+			if incumbent != nil && policy.retainedWorksites && len(coalExchangesProbed) < 4 {
+				id, shortage := nextRetainedCoalExchange(req, *incumbent, coalExchangesProbed, badSite, verifyErr, batch)
+				if shortage != nil {
+					coalExchangesProbed[id] = true
+					if exchanged, found := probeRetainedCoalExchange(ctx, req, profile, world, combined, *incumbent, planets, id, shortage); found {
+						repairs = slices.Insert(repairs, 0, exchanged)
+						if deferPartialSource >= 0 {
+							deferPartialSource++
+						}
+					}
+				}
+			}
+			if incumbent != nil && policy.retainedWorksites && !freshExpansionSourcesProbed &&
+				errors.As(verifyErr, &source) && largeFreshSourceShortfall(req, previous, badSite, source) {
+				freshExpansionSourcesProbed = true
+				if fresh, found := probeExpansionFreshSources(ctx, req, profile, world, combined, previous, *incumbent, planets); found {
+					// 经过实摆的新入口作为本轮联合候选，原矿口修复仍独立排队。
+					repairs = append([]assignment{fresh}, repairs...)
+					if deferPartialSource >= 0 {
+						deferPartialSource++
+					}
+				}
+			}
+			if incumbent != nil && errors.As(verifyErr, &source) {
+				if paired, ok := retainedSourceHistory.offer(repairs[0], previous, *incumbent, badSite, source, batch); ok {
+					repairs = slices.Insert(repairs, 0, paired)
+					if deferPartialSource >= 0 {
+						deferPartialSource++
+					}
+				}
+			}
+			if batch != nil && len(batch.surveyedMining) > 0 && !policy.retainedWorksites {
+				preferred := combined
+				preferred.surveyedMining = batch.surveyedMining
+				preferredOptions := []assignment{preferred}
+				// 初排尚未分散的中心不固定。已平衡工地另外试保留制造位置和原航线，不替换原矿源优先候选。
+				if BatchSourceSurvey(ctx) && len(current.policy.dryFactoryHosts) > 0 {
+					preferredOptions = slices.Insert(preferredOptions, 0, preserveSurveyedWorksites(preferred, previous))
+				}
+				repairs = append(preferredOptions, repairs...)
+				if deferPartialSource >= 0 {
+					deferPartialSource += len(preferredOptions)
+				}
+			} else if batch != nil && policy.retainedWorksites && !retainedSurveyMerged && errors.As(verifyErr, &source) {
+				if preferred, accepted := mergeRetainedSurveyedSources(repairs[0], batch.surveyedMining, source.ItemID); accepted {
+					retainedSurveyMerged = true
+					if surveyedGainsCoverShortfalls(repairs[0], preferred, previous, badSite, source, batch) {
+						repairs = slices.Insert(repairs, 0, preferred)
+						if deferPartialSource >= 0 {
+							deferPartialSource++
+						}
+					} else {
+						// 小的正增量仍可试，但不能抢占已有实测缺额的联合修复。
+						repairs = append(repairs, preferred)
 					}
 				}
 			}
 			if !current.policy.fullFactories[badSite] {
 				if spread, changed := distributeFactoryOverflow(policy, previous, badSite, planets); changed {
-					repairs = []assignment{spread, policy}
+					// 分散制造只是一个新增候选，不丢弃同批已取得的补电和矿源修复。
+					repairs = slices.Insert(repairs, 0, spread)
 					deferPartialSource = -1
+				}
+			}
+			if batch != nil && len(batch.factoryCuts) > 0 {
+				if grouped, ok := repairFactoryWorksites(current.policy, previous, batch, planets, buildable); ok {
+					repairs = append([]assignment{grouped}, repairs...)
+				}
+			}
+			if BatchSourceSurvey(ctx) && world.CheckSourceSites != nil && len(previous.Planets) > 1 &&
+				!policy.retainedWorksites && (errors.As(verifyErr, &placement) || batch != nil && len(batch.factoryCuts) > 0) {
+				// 制造错误发生在整批矿源通过后。优先保留当前已接通的供给，再按新工厂目的地补货。
+				// 联合迁厂也可采用这份矿源优先级；普通迁厂后备不会被覆盖。
+				preferred := repairs[0]
+				preferred.surveyedMining = surveyedMineRates(previous)
+				if len(preferred.surveyedMining) > 0 {
+					preferred.preferredMiningRoutes = miningRoutesAfterSourceSurvey(previous)
+					repairs = append([]assignment{preferred}, repairs...)
 				}
 			}
 			options = append(options, repairs...)
 		}
 		if len(options) > 0 {
+			if BatchSourceSurvey(ctx) {
+				if stable, changed := retainCheckedGenerators(req, options[0], previous); changed {
+					options = slices.Insert(options, 0, stable)
+					if deferPartialSource >= 0 {
+						deferPartialSource++
+					}
+				}
+			}
 			repaired := false
 			for i, option := range options {
-				local := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
+				if BatchSourceSurvey(ctx) {
+					option = seedRepairFuel(option, previous, verifyErr)
+				}
+				evaluateRepair := func() Result {
+					return fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
+				}
+				var local Result
+				if incumbent != nil {
+					var triedInput bool
+					local, triedInput = expansionRepairEnergy.run(ctx, planets, option, evaluateRepair)
+					if !triedInput {
+						continue
+					}
+				} else {
+					local = evaluateRepair()
+				}
 				key := option.searchFingerprint(local)
 				if (local.Status != "ready" && local.Status != "conditional") || len(local.Planets) == 0 || tried[key] {
 					continue
@@ -858,7 +1210,27 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		if len(candidates) == 0 {
 			seedCandidates()
 		}
+		pickedRetainedFullSearch := false
 		for {
+			if next == len(candidates) && retainedFirst {
+				resumeRetained()
+				if next == len(candidates) {
+					// 只在所有保留分工及其修复都未通过后，才结算原来的跨星普通分工首组。
+					checked := candidates
+					candidates = nil
+					seedCandidates()
+					candidates = append(checked, candidates...)
+					retainedFirst = false
+				}
+			}
+			if next == len(candidates) && len(retainedFullSearch) > 0 {
+				// 同一份已量化合同只改选区，不让未纳入各种矿源字段的普通指纹吞掉候选。
+				current = retainedFullSearch[0]
+				retainedFullSearch[0] = evaluated{}
+				retainedFullSearch = retainedFullSearch[1:]
+				lastFailure, lastSingleFleet, pickedRetainedFullSearch = current.policy.verifyFirst, false, true
+				break
+			}
 			if next == len(candidates) {
 				candidate, ok := nextCandidate(len(assignments))
 				if !ok {
@@ -874,6 +1246,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
+		if pickedRetainedFullSearch {
+			continue
+		}
 		if next == len(candidates) {
 			break
 		}
@@ -887,7 +1262,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	return failed, nil
 }
 
-// verifyCandidate 职责：逐星球回收蓝图反馈；使用：初选和修复；边界：仅复用完整合同相同的成功回执。
+// verifyCandidate 职责：逐星球回收蓝图反馈；使用：初选和修复；边界：仅复用物理合同相同且实装供电足够的成功回执。
 func verifyCandidate(ctx context.Context, item *Result, previous Result, policy assignment, world World, validate Validator, progress func(Progress)) (int64, error) {
 	ctx = withMiningArtifacts(ctx, policy.miningWitnesses)
 	item.Actuals = map[int64]PlanetActual{}
@@ -903,18 +1278,34 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		depth := policy.fullSearch[site.PlanetID]
 		site.CanRelocate = depth == retryQuickFactorySearch || depth == quickFactorySearch &&
 			(policy.canOpenHost || available > 1 || available == 1 && policy.fullFactories[site.PlanetID])
-		site.DeferFactoryFallback = depth == quickFactorySearch && site.CanRelocate && len(item.Planets) > 1 && !previous.Verified && canDeferFactoryDuringReview(ctx)
+		site.DeferFactoryFallback = depth == quickFactorySearch && site.CanRelocate && len(item.Planets) > 1 &&
+			(!previous.Verified || compactDevelopmentCheck(ctx)) && canDeferFactoryDuringReview(ctx)
 		site.RetryFactoryTemplates = depth == retryQuickFactorySearch
 		site.SinglePlanet = len(item.Planets) == 1
 		site.CenterRegionsOnly = depth == centerFactorySearch && !site.SinglePlanet
 		return site
 	}
-	if world.CheckSourceSites != nil && len(item.Planets) > 1 {
+	survey := func(proven map[int64]bool) (int64, error) {
+		if world.CheckSourceSites == nil || len(item.Planets) < 2 {
+			return 0, nil
+		}
 		surveys := make([]PlanetPlan, len(item.Planets))
 		for i, site := range item.Planets {
 			surveys[i] = layoutInput(site)
 		}
-		if id, err := surveySourceSites(ctx, surveys, world); err != nil {
+		id, failure := surveySourceSites(ctx, surveys, world, proven)
+		if opening, ok := ctx.Value(openingSurveyKey{}).(*openingSurvey); ok && ctx.Err() == nil {
+			opening.observe(failure)
+		}
+		if opening, ok := ctx.Value(organicOpeningSurveyKey{}).(*organicOpeningSurvey); ok && ctx.Err() == nil {
+			opening.observe(id, failure)
+		}
+		return id, failure
+	}
+	reuseSurvey := world.CheckSourceSites != nil && len(item.Planets) > 1 && (policy.retainedWorksites || previous.Verified)
+	if !reuseSurvey {
+		// 普通分工先查矿，避免大量矿口不成立时反复比较尚未能动工的制造合同。
+		if id, err := survey(nil); err != nil {
 			return id, err
 		}
 	}
@@ -935,12 +1326,16 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	timing, _ := ctx.Value(layoutTimingKey{}).(*layoutTiming)
 	checks, _ := ctx.Value(siteCheckStatsKey{}).(map[int64]siteCheckStats)
+	foldHosts, _ := ctx.Value(foldHostsKey{}).(map[int64]bool)
 	sites := item.Planets
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
 		// 先复查刚失败的星球，再按每秒实查时间发现的失败数排序。无记录及同分时先查小工地。
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
+			if first, second := foldHosts[a.PlanetID], foldHosts[b.PlanetID]; first != second {
+				return first
+			}
 			if a.PlanetID == policy.verifyFirst || b.PlanetID == policy.verifyFirst {
 				return a.PlanetID == policy.verifyFirst && b.PlanetID != policy.verifyFirst
 			}
@@ -956,14 +1351,26 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	p := Progress{Phase: "blueprint", Total: len(sites), WorkTotal: total, SimpleLayout: simpleLayout(item.Plan)}
 	jobs := make([]siteLayoutCheck, len(sites))
+	var provenSources map[int64]bool
 	for i, site := range sites {
 		old, ok := verified[site.PlanetID]
-		if !ok || !reflect.DeepEqual(old.site, site) {
+		if ok {
+			old.actual, ok = old.actualFor(site, policy.retainedWorksites && previous.Verified)
+		}
+		if !ok {
 			old, ok = incumbent[site.PlanetID]
-			ok = ok && reflect.DeepEqual(old.site, site)
+			if ok {
+				old.actual, ok = old.actualFor(site, policy.retainedWorksites && previous.Verified)
+			}
 		}
 		input := layoutInput(site)
 		job := siteLayoutCheck{input: input, reused: ok, actual: old.actual}
+		if ok && reuseSurvey {
+			if provenSources == nil {
+				provenSources = make(map[int64]bool)
+			}
+			provenSources[site.PlanetID] = true
+		}
 		if !ok && policy.miningWitnesses[site.PlanetID] == nil {
 			for _, saved := range checks[site.PlanetID].powerFailures {
 				if saved.err != nil && reflect.DeepEqual(saved.input, input) {
@@ -974,10 +1381,40 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		}
 		jobs[i] = job
 	}
+	if reuseSurvey {
+		// 只复用本轮完整匹配的成功回执，失败缓存不能跳过独立预检。
+		if id, err := survey(provenSources); err != nil {
+			return id, err
+		}
+
+	}
 	var checked []siteLayoutCheck
 	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
 	early := false
-	if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
+	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
+	batchFeedback := compactDevelopmentCheck(ctx) ||
+		!previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
+	if len(foldHosts) != 0 {
+		// 被迁入的工地必须先能容纳新增合同。若其中一颗失败，无须启动其它星球的大厂施工。
+		n := 0
+		for n < len(jobs) && foldHosts[jobs[n].input.PlanetID] {
+			n++
+		}
+		checked = checkLayoutBatch(ctx, jobs[:n], workers, validate, p, progress)
+		if _, err := layoutBatchFailure(checked); err == nil && ctx.Err() == nil {
+			for _, job := range checked {
+				p.Completed++
+				p.WorkDone += layoutWork(job.input)
+			}
+			checked = append(checked, checkLayoutBatch(ctx, jobs[n:], workers, validate, p, progress)...)
+		}
+	} else if batchFeedback {
+		if policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && !jobs[0].reused {
+			checked, early = checkFleetRepairBatch(ctx, jobs, workers, validate, p, progress)
+		} else {
+			checked = checkLayoutBatch(ctx, jobs, workers, validate, p, progress)
+		}
+	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
 		checked, early = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
 	} else if previous.Verified && world.LayoutWorkers > 1 && item.Plan.MachineCount >= 2048 {
 		checked = checkImprovedLayout(ctx, jobs, world.LayoutWorkers, validate, p, progress)
@@ -1028,6 +1465,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		return 0, err
 	}
 	id, failure := layoutBatchFailure(checked)
+	if batchFeedback && !policy.retainedWorksites && failure != nil {
+		failure = collectFactoryTails(failure, checked)
+	}
 	if failure != nil && early {
 		return id, &earlySiteFeedback{failure}
 	}
@@ -1059,29 +1499,12 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 			if site.PlanetID != badSite || site.Power == nil {
 				continue
 			}
-			old := max(1, policy.powerMultipliers[badSite])
-			planned := site.Power.RequiredMW
-			if !finite(planned) || planned <= 0 || !finite(powerError.RequiredMW) || powerError.RequiredMW <= planned || !finite(old) {
+			adjusted, ok := policy.withMeasuredPower(site, powerError.RequiredMW)
+			if !ok {
 				return policy, false
 			}
-			next := old * powerError.RequiredMW / planned
-			if !finite(next) || next <= old {
-				return policy, false
-			}
-			policy.powerMultipliers = maps.Clone(policy.powerMultipliers)
-			if policy.powerMultipliers == nil {
-				policy.powerMultipliers = map[int64]float64{}
-			}
-			policy.powerMultipliers[badSite] = next
-			policy.moves = maps.Clone(policy.moves)
-			if policy.moves == nil {
-				policy.moves = map[string]int64{}
-			}
-			for _, current := range previous.Planets {
-				for _, blockID := range current.BlockIDs {
-					policy.moves[blockID] = current.PlanetID
-				}
-			}
+			policy = adjusted
+			policy.moves = policy.fixedBlockMoves(previous)
 			return policy, true
 		}
 		return policy, false
@@ -1108,6 +1531,17 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 			return policy, true
 		}
 		return policy, false
+	}
+	var freight *LocalFleetError
+	if errors.As(cause, &freight) && len(buildable) > 1 {
+		for _, site := range previous.Planets {
+			if site.PlanetID == badSite {
+				if next, changed := freight.divertMineExports(policy, site); changed {
+					return next, true
+				}
+				break
+			}
+		}
 	}
 	if policy.retainedWorksites {
 		// 已验分工只修复原地矿源和供电。迁移未摆下的后缀属于普通分工的搜索空间。
@@ -1149,6 +1583,7 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 	}
 	var move quant.Production
 	moveID := ""
+	var impact float64
 	used := map[int64]bool{}
 	for _, site := range previous.Planets {
 		used[site.PlanetID] = true
@@ -1157,9 +1592,15 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 		}
 		for i, line := range site.Plan.Productions {
 			blockID := site.BlockIDs[i]
-			if !policy.changed[blockID] && line.MachineCount > move.MachineCount {
+			score := float64(line.MachineCount)
+			if freight != nil && freight.ItemID > 0 {
+				// 物流反馈优先迁移真实占用该物料带口的工序。
+				score = math.Abs(recipeItemRate(line.Outputs, freight.ItemID) - recipeItemRate(line.Inputs, freight.ItemID))
+			}
+			if !policy.changed[blockID] && score > impact {
 				move = line
 				moveID = blockID
+				impact = score
 			}
 		}
 	}
@@ -1170,12 +1611,7 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 	if selected == 0 {
 		return policy, false
 	}
-	policy.moves = map[string]int64{}
-	for _, site := range previous.Planets {
-		for _, blockID := range site.BlockIDs {
-			policy.moves[blockID] = site.PlanetID
-		}
-	}
+	policy.moves = policy.fixedBlockMoves(previous)
 	policy.moves[moveID] = selected
 	policy.changed = maps.Clone(policy.changed)
 	if policy.changed == nil {
@@ -1336,17 +1772,25 @@ func centerOrder(req Request, base quant.Result, planets map[int64]Planet, build
 
 // evaluate 职责：对一个分工同时结清所有物料；使用：候选搜索；边界：只输出可重建逐星球守恒图的切片。
 func evaluate(ctx context.Context, req Request, base quant.Result, planets map[int64]Planet, ids, buildable []int64, profile transport.VesselProfile, assignment assignment, rules func(int64, int64, int64) (bool, bool)) Result {
+	miningBeltLevel := req.ConstructionBeltLevel
 	if !assignment.estimateLocalPower {
 		req.ConstructionDroneCargo = 0
 		req.ConstructionBeltLevel = 0
 	}
 	result := Result{CenterPlanetID: assignment.center, Plan: base, Preference: req.Preference, Status: "ready", Logistics: req.Logistics}
 	c := candidate{ctx: ctx, req: req, center: assignment.center, ids: ids, world: make(map[int64]*location, len(ids)), profile: profile, result: result}
+	if shared, _ := ctx.Value(unitFuelQuantifierKey{}).(*fuelQuantifier); shared != nil {
+		c.geometry = shared.geometryFor(ids, planets)
+	}
+	c.miningBeltLevel = miningBeltLevel
 	c.excludedSources = assignment.excludedSources
 	c.sourceLimits = assignment.sourceLimits
+	c.prioritySolid = assignment.prioritySolid
 	c.surveyedMining = assignment.surveyedMining
 	c.preferredMiningRoutes = assignment.preferredMiningRoutes
+	c.measuredCoalLocal = assignment.measuredCoalLocal
 	c.powerMultipliers = assignment.powerMultipliers
+	c.checkedGenerators = assignment.checkedGenerators
 	if assignment.retainedWorksites {
 		c.powerMargins = assignment.powerMargins
 	}
@@ -1373,6 +1817,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 	for _, id := range assignment.moves {
 		usedFactories[id] = true
 	}
+	var scores placementScores
 	for index, p := range base.Productions {
 		blockID := blockIDs[index]
 		site := c.world[assignment.moves[blockID]]
@@ -1381,8 +1826,9 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 			if len(assignment.dryFactoryHosts) != 0 {
 				strategy = 3
 			}
-			site = c.placement(p, hosts, strategy, raw, explicit)
+			site = c.placement(p, hosts, strategy, raw, explicit, &scores)
 			if assignment.fullFactories[site.planet.ID] {
+				scores.values = scores.values[:0]
 				destination := factoryDestination(site.planet.ID, usedFactories, assignment.fullFactories, planets, hosts)
 				if destination == 0 {
 					c.result.Status = "layout_not_found"
@@ -1391,6 +1837,9 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 				}
 				site = c.world[destination]
 			}
+		} else {
+			// 指定工地改变了该星的余额，下一块重新给全部候选评分。
+			scores.values = scores.values[:0]
 		}
 		usedFactories[site.planet.ID] = true
 		site.plan.BlockIDs = append(site.plan.BlockIDs, blockID)
@@ -1442,6 +1891,10 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		}
 	}
 	itemOrder := slices.Sorted(maps.Keys(items))
+	if i := slices.Index(itemOrder, c.prioritySolid); i > 0 {
+		copy(itemOrder[1:i+1], itemOrder[:i])
+		itemOrder[0] = c.prioritySolid
+	}
 	for _, item := range itemOrder {
 		if ctx.Err() != nil {
 			return c.result
@@ -1554,13 +2007,26 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 			c.result.Status = "conditional"
 		}
 	}
+	for i := range c.result.Planets {
+		if assignment.coalFirstSites[c.result.Planets[i].PlanetID] {
+			c.result.Planets[i] = coalFirstOnSite(c.result.Planets[i])
+		}
+	}
 	return c.result
 }
 
-// placement 职责：在固定中心及外围就近策略中为整条产线选址；使用：候选构建；边界：不拆分整数机器或重复生产。
-func (c *candidate) placement(production quant.Production, buildable []int64, strategy int, raw, external map[int]bool) *location {
+// placementScores 供同一分工的相邻制造块复用。候选星序、策略、可用矿区和外供声明在这次分工内固定。
+type placementScores struct {
+	values          []float64
+	inputs, outputs []quant.ItemRate
+	last            int
+}
+
+// placement 职责：在固定中心及外围就近策略中为整条产线选址；使用：候选构建；边界：保留逐项评分和同分顺序。
+func (c *candidate) placement(production quant.Production, buildable []int64, strategy int, raw, external map[int]bool, scores *placementScores) *location {
 	center := c.world[c.center]
 	if strategy == 0 {
+		scores.values = scores.values[:0]
 		return center
 	}
 	if strategy < 3 {
@@ -1572,30 +2038,45 @@ func (c *candidate) placement(production quant.Production, buildable []int64, st
 			}
 		}
 		if receiver != 0 {
+			scores.values = scores.values[:0]
 			return c.world[receiver]
 		}
 	}
-	best, bestScore := center, math.Inf(-1)
-	for _, id := range buildable {
-		site := c.world[id]
-		score := 0.0
-		for _, in := range production.Inputs {
-			balance := site.balance[in.ItemID]
-			localOutput := min(in.RatePerMinute, max(0, balance))
-			score += localOutput * float64(strategy)
-			if raw[in.ItemID] && !external[in.ItemID] {
-				score += c.miningContribution(site, in.ItemID, max(0, -balance), in.RatePerMinute-localOutput)
+	// 相邻块的进出料相同，只有刚接单的星球改变了余额；其余星球对这一块的评分逐位相同。
+	repeat := len(scores.values) == len(buildable) && slices.Equal(scores.inputs, production.Inputs) && slices.Equal(scores.outputs, production.Outputs)
+	if !repeat {
+		scores.values = slices.Grow(scores.values[:0], len(buildable))[:len(buildable)]
+		scores.inputs, scores.outputs = production.Inputs, production.Outputs
+	}
+	bestID, bestScore := c.center, math.Inf(-1)
+	changed := scores.last
+	for i, id := range buildable {
+		if !repeat || i == changed {
+			site := c.world[id]
+			if !site.centerKnown {
+				site.centerPenalty = math.Log1p(distance(center.planet, site.planet))
+				site.centerKnown = true
 			}
+			score := 0.0
+			for _, in := range production.Inputs {
+				balance := site.balance[in.ItemID]
+				localOutput := min(in.RatePerMinute, max(0, balance))
+				score += localOutput * float64(strategy)
+				if raw[in.ItemID] && !external[in.ItemID] {
+					score += c.miningContribution(site, in.ItemID, max(0, -balance), in.RatePerMinute-localOutput)
+				}
+			}
+			for _, out := range production.Outputs {
+				score += math.Min(out.RatePerMinute, math.Max(0, -site.balance[out.ItemID]))
+			}
+			scores.values[i] = score - site.centerPenalty/float64(strategy)
 		}
-		for _, out := range production.Outputs {
-			score += math.Min(out.RatePerMinute, math.Max(0, -site.balance[out.ItemID]))
-		}
-		score -= math.Log1p(distance(center.planet, site.planet)) / float64(strategy)
+		score := scores.values[i]
 		if score > bestScore || score == bestScore && id == c.center {
-			best, bestScore = site, score
+			bestID, bestScore, scores.last = id, score, i
 		}
 	}
-	return best
+	return c.world[bestID]
 }
 
 // rank 职责：优先无附加前提的候选；使用：排序；边界：缺资源数据的方案仍可作为带条件草案验证。

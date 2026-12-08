@@ -21,6 +21,7 @@ var diagnosticCode = regexp.MustCompile(`\b(?:GEN_|PLANET_|Q_|BP_)[A-Z0-9_]+\b`)
 var technicalDetail = regexp.MustCompile(`(?:设备|原型|星球|物品)\s+\d+|\b(?:external-input|external-output|power-fuel|resource-shortfall)\b`)
 var namedResource = regexp.MustCompile(`(?:星球|物品)\s+\d+`)
 var receivingSite = regexp.MustCompile(`\bPLANET_PORT_SITE\s+星球\s+(\d+)\s+物品\s+(\d+)`)
+var localFleetBudget = regexp.MustCompile(`按实际距离需预留 (\d+) 架，原版只有 (\d+) 个机位`)
 
 // PlayerIssue 职责：映射已知故障类别；使用：同一错误的 UI 出口；边界：未知内部错误要求查看日志，不伪造原因。
 func PlayerIssue(message string) Issue {
@@ -42,6 +43,8 @@ func PlayerIssue(message string) Issue {
 		cause := "本地物流塔的无人机机位不足以完成需要的配送"
 		if start := strings.Index(message, "即使全部满载并走最近塔对"); start >= 0 {
 			cause = cause + "。" + strings.Split(message[start:], "，需分散工序")[0]
+		} else if budget := localFleetBudget.FindStringSubmatch(message); len(budget) == 3 {
+			cause = fmt.Sprintf("当前布局的一座物流塔按航程需预留 %s 架无人机，可用 %s 个机位", budget[1], budget[2])
 		}
 		return Issue{cause, "分散制造工序或增加接驳塔，重新规划后再施工"}
 	case strings.Contains(message, "PLANET_STATION_CHARGE"):

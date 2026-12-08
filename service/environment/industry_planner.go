@@ -225,7 +225,7 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 	id := s.nextID
 	snapshot, selection, world, templates, constructions := s.snapshot, s.selection, s.world, s.templates, s.constructions
 	s.bundle = nil
-	s.task = work.Task{ID: id}
+	s.task = work.NewTask(id, request.Planning)
 	s.task.SetState("running", time.Now())
 	var control *search.Control
 	control = search.New(3*time.Minute, func() {
@@ -247,7 +247,9 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 		bundle, err := work.Generate(ctx, request, selection, world, snapshot, func(p industryplan.Progress) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if s.task.ID == id && s.task.State == "running" {
+			// 暂停与刚完成的整档回执可能交错，只接收档位边界；不恢复活动计时。
+			gradeBoundary := p.Trace != nil && (p.Trace.Kind == "expand" || p.Trace.Kind == "expansion-verified" || p.Trace.Kind == "expansion-trial-ended")
+			if s.task.ID == id && (s.task.State == "running" || s.task.State == "paused" && gradeBoundary) {
 				s.task.Observe(p, time.Now())
 			}
 		})
@@ -267,6 +269,7 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 			systemhelper.RecordFailure("industryplan", "workspace", "generate", "跨星球规划失败", err, map[string]interface{}{"task": id})
 		default:
 			s.task.SetState("ready", time.Now())
+			s.task.FinishTrace(bundle.Plan)
 			s.bundle = bundle
 			if bundle.Plan.Verified && bundle.Report.Exportable {
 				construction.Commit(ctx)
@@ -314,6 +317,19 @@ func (s *IndustryPlannerService) GetTask(id int64) (work.Task, error) {
 		return work.Task{}, fmt.Errorf("该规划已被新的任务替代")
 	}
 	return s.task.Snapshot(time.Now()), nil
+}
+
+// GetTrace 职责：读取当前任务及真实规划回执；使用：工作台轮询；边界：只允许读取同一任务。
+func (s *IndustryPlannerService) GetTrace(id, after int64) (work.Trace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkRoot(); err != nil {
+		return work.Trace{}, err
+	}
+	if id == 0 || id != s.task.ID {
+		return work.Trace{}, fmt.Errorf("该规划已被新的任务替代")
+	}
+	return s.task.TraceSince(after, time.Now()), nil
 }
 
 func (s *IndustryPlannerService) completed(id int64) (*work.Bundle, error) {

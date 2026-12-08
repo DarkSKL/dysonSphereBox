@@ -35,7 +35,7 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 		byIndex[records[i].Index] = i
 	}
 	poles := []int{}
-	occupied := worldSpatialIndex{}
+	occupied := worldPointSpatialIndex{}
 
 	parents := make([]int, len(records))
 	for i := range parents {

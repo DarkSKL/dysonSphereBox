@@ -5,8 +5,14 @@ package planet
 
 import (
 	buildcore "DysonSphereBox/helper/blueprint/build/core"
+	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 )
+
+type beltBuildingBounds struct {
+	low, high placement.Vector
+	box       placement.Box
+}
 
 type crossGroupBelt struct {
 	point, before, after placement.Vector
@@ -17,8 +23,8 @@ func (b crossGroupBelt) hits(box placement.Box) bool {
 	return buildcore.CrossGroupBeltHits(b.point, b.before, b.after, b.through, box)
 }
 
-func crossGroupPoint(object Object) (placement.Vector, bool) {
-	v, err := world(object.First)
+func crossGroupPoint(p Position, projection *geometry.SurfaceProjection32) (placement.Vector, bool) {
+	v, err := projection.World32(geometry.Radians(p.Longitude), geometry.Radians(p.Latitude), geometry.HeightLayers(p.Height))
 	return placement.Vector{float64(v.X), float64(v.Y), float64(v.Z)}, err == nil
 }
 
@@ -26,12 +32,13 @@ func crossGroupCell(v placement.Vector) [3]int {
 	return [3]int{obstacleCell(v[0]), obstacleCell(v[1]), obstacleCell(v[2])}
 }
 
-// elevatedBeltBuildingBoxes 使用分流器与制造台 Mk.I 的真实型号和朝向。跨独立工区没有原版短接边。
-func elevatedBeltBuildingBoxes(object Object, catalog *placement.Catalog, visit func(furnaceBeltBounds) bool) bool {
-	if object.Building.ItemID != 2020 && object.Building.ItemID != 2303 {
+// elevatedBeltBuildingBoxes 使用电弧炉、分流器、制造台 Mk.I 和特斯拉塔的真实型号和朝向。
+func elevatedBeltBuildingBoxes(object *Object, catalog *placement.Catalog, visit func(beltBuildingBounds) bool) bool {
+	b := &object.Building
+	if b.ItemID != 2020 && b.ItemID != 2303 && b.ItemID != 2201 && !(b.ItemID == 2302 && b.ModelIndex == 62) {
 		return false
 	}
-	origin, valid := crossGroupPoint(object)
+	origin, valid := crossGroupPoint(object.First, nil)
 	shapes, err := catalog.Shapes(object.Building.ItemID, object.Building.ModelIndex)
 	if !valid || err != nil {
 		return false
@@ -46,14 +53,14 @@ func elevatedBeltBuildingBoxes(object Object, catalog *placement.Catalog, visit 
 		for axis := range low {
 			low[axis], high[axis] = low[axis]-margin, high[axis]+margin
 		}
-		if visit(furnaceBeltBounds{low: low, high: high, box: box}) {
+		if visit(beltBuildingBounds{low: low, high: high, box: box}) {
 			return true
 		}
 	}
 	return false
 }
 
-func visitBeltBuildingCells(bounds furnaceBeltBounds, visit func([3]int) bool) bool {
+func visitBeltBuildingCells(bounds beltBuildingBounds, visit func([3]int) bool) bool {
 	lo, hi := crossGroupCell(bounds.low), crossGroupCell(bounds.high)
 	for x := lo[0]; x <= hi[0]; x++ {
 		for y := lo[1]; y <= hi[1]; y++ {
@@ -67,7 +74,7 @@ func visitBeltBuildingCells(bounds furnaceBeltBounds, visit func([3]int) bool) b
 	return false
 }
 
-func crossGroupBeltBoundsHit(point placement.Vector, bound furnaceBeltBounds) bool {
+func crossGroupBeltBoundsHit(point placement.Vector, bound beltBuildingBounds) bool {
 	return point[0] >= bound.low[0] && point[0] <= bound.high[0] &&
 		point[1] >= bound.low[1] && point[1] <= bound.high[1] &&
 		point[2] >= bound.low[2] && point[2] <= bound.high[2]
@@ -80,27 +87,28 @@ func visitElevatedBelts(objects []Object, probe func(placement.Vector) bool, vis
 		incoming map[int32]int32
 	}
 	var links *edges
+	var projection geometry.SurfaceProjection32
 	isBelt := func(item int16) bool { return item >= 2001 && item <= 2003 }
-	for _, object := range objects {
-		b := object.Building
+	for i := range objects {
+		object := &objects[i]
+		b := &object.Building
 		if !isBelt(b.ItemID) || object.First.Height < 1 {
 			continue
 		}
-		point, valid := crossGroupPoint(object)
+		point, valid := crossGroupPoint(object.First, &projection)
 		if !valid || !probe(point) {
 			continue
 		}
 		if links == nil {
 			links = &edges{make(map[int32]int), make(map[int32]int32)}
-			for j, peer := range objects {
-				if isBelt(peer.Building.ItemID) {
-					links.belts[peer.Building.Index] = j
-				}
-			}
 			// 原版终检以实体顺序把出口反填为对端的输入边。
-			for _, peer := range objects {
-				if _, target := links.belts[peer.Building.OutputObjIdx]; isBelt(peer.Building.ItemID) && target {
-					links.incoming[peer.Building.OutputObjIdx] = peer.Building.Index
+			for j := range objects {
+				peer := &objects[j].Building
+				if isBelt(peer.ItemID) {
+					links.belts[peer.Index] = j
+					if peer.OutputObjIdx >= 0 {
+						links.incoming[peer.OutputObjIdx] = peer.Index
+					}
 				}
 			}
 		}
@@ -113,8 +121,8 @@ func visitElevatedBelts(objects []Object, probe func(placement.Vector) bool, vis
 		next, hasNext := links.belts[b.OutputObjIdx]
 		if hasPrevious && hasNext {
 			var beforeOK, afterOK bool
-			belt.before, beforeOK = crossGroupPoint(objects[previous])
-			belt.after, afterOK = crossGroupPoint(objects[next])
+			belt.before, beforeOK = crossGroupPoint(objects[previous].First, &projection)
+			belt.after, afterOK = crossGroupPoint(objects[next].First, &projection)
 			if !beforeOK || !afterOK {
 				continue
 			}
@@ -129,10 +137,10 @@ func visitElevatedBelts(objects []Object, probe func(placement.Vector) bool, vis
 
 // addElevatedBeltObstacles 在区内联接完成后登记已放工区。候选查询在登记前完成。
 func (idx *obstacleIndex) addElevatedBeltObstacles(objects []Object, catalog *placement.Catalog) {
-	for _, object := range objects {
-		elevatedBeltBuildingBoxes(object, catalog, func(bounds furnaceBeltBounds) bool {
+	for i := range objects {
+		elevatedBeltBuildingBoxes(&objects[i], catalog, func(bounds beltBuildingBounds) bool {
 			if idx.beltBuildingBoxes == nil {
-				idx.beltBuildingBoxes = make(map[[3]int][]furnaceBeltBounds)
+				idx.beltBuildingBoxes = make(map[[3]int][]beltBuildingBounds)
 			}
 			return visitBeltBuildingCells(bounds, func(cell [3]int) bool {
 				idx.beltBuildingBoxes[cell] = append(idx.beltBuildingBoxes[cell], bounds)
@@ -153,8 +161,12 @@ func (idx *obstacleIndex) addElevatedBeltObstacles(objects []Object, catalog *pl
 // crossGroupElevatedBeltConflict 只比较双方来自不同独立工区的实体。两者没有跨工区短接边。
 func (idx obstacleIndex) crossGroupElevatedBeltConflict(objects []Object, catalog *placement.Catalog) bool {
 	if len(idx.elevatedBelts) != 0 {
-		for _, object := range objects {
-			if elevatedBeltBuildingBoxes(object, catalog, func(bounds furnaceBeltBounds) bool {
+		for i := range objects {
+			// 电弧炉沿用已落位炉盒筛选新带的方向，新增炉体的整星装配仍有原版终检。
+			if objects[i].Building.ItemID == 2302 {
+				continue
+			}
+			if elevatedBeltBuildingBoxes(&objects[i], catalog, func(bounds beltBuildingBounds) bool {
 				return visitBeltBuildingCells(bounds, func(cell [3]int) bool {
 					for _, belt := range idx.elevatedBelts[cell] {
 						if crossGroupBeltBoundsHit(belt.point, bounds) && belt.hits(bounds.box) {

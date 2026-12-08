@@ -9,10 +9,41 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// payloadCompressor 复用默认 gzip 字典，用于并发施工的临时及成品图纸。每次写入独占缓冲区。
+type payloadCompressor struct {
+	buffer bytes.Buffer
+	writer *gzip.Writer
+}
+
+// payloadCompressors 只保留压缩器的工作内存；交付的字节由本次 Encode 持有。
+var payloadCompressors = sync.Pool{New: func() any {
+	c := &payloadCompressor{}
+	c.writer = gzip.NewWriter(&c.buffer)
+	return c
+}}
+
+// compressPayload 以同一压缩级和头字段写出原版负载，归还工位前移走底层字节。
+func compressPayload(raw []byte) ([]byte, error) {
+	c := payloadCompressors.Get().(*payloadCompressor)
+	c.writer.Reset(&c.buffer)
+	if _, err := c.writer.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := c.writer.Close(); err != nil {
+		return nil, err
+	}
+	packed := c.buffer.Bytes()
+	c.buffer = bytes.Buffer{}
+	payloadCompressors.Put(c)
+	return packed, nil
+}
 
 // writer 职责：维护小端输出；使用：二进制编码；边界：仅内存缓冲。
 type writer struct{ data []byte }
@@ -20,7 +51,30 @@ type writer struct{ data []byte }
 // write 直接向同一负载追加小端字段。建筑参数数组连续写入，保留符号位和原顺序。
 func (w *writer) write(values ...interface{}) {
 	for _, v := range values {
-		w.data, _ = binary.Append(w.data, binary.LittleEndian, v)
+		switch n := v.(type) {
+		case int8:
+			w.data = append(w.data, byte(n))
+		case uint8:
+			w.data = append(w.data, n)
+		case int16:
+			w.data = binary.LittleEndian.AppendUint16(w.data, uint16(n))
+		case int32:
+			w.data = binary.LittleEndian.AppendUint32(w.data, uint32(n))
+		case uint32:
+			w.data = binary.LittleEndian.AppendUint32(w.data, n)
+		case float32:
+			w.data = binary.LittleEndian.AppendUint32(w.data, math.Float32bits(n))
+		case Point:
+			w.data = binary.LittleEndian.AppendUint32(w.data, math.Float32bits(n.X))
+			w.data = binary.LittleEndian.AppendUint32(w.data, math.Float32bits(n.Y))
+			w.data = binary.LittleEndian.AppendUint32(w.data, math.Float32bits(n.Z))
+		case []int32:
+			for _, value := range n {
+				w.data = binary.LittleEndian.AppendUint32(w.data, uint32(value))
+			}
+		default:
+			w.data, _ = binary.Append(w.data, binary.LittleEndian, v)
+		}
 	}
 }
 
@@ -100,7 +154,8 @@ func encodeBinary(d Document) ([]byte, error) {
 	if d.BinaryVersion < 0 || d.BinaryVersion > 2 {
 		return nil, fail("BP_E_PAYLOAD", "不支持的二进制版本")
 	}
-	w := writer{}
+	// 按常规建筑记录估计容量，不包含可变参数和内容。
+	w := writer{data: make([]byte, 0, min(maxPayloadBytes, 32+14*len(d.Areas)+50*len(d.Buildings)))}
 	w.write(d.BinaryVersion, d.CursorOffset, d.CursorTargetArea, d.DragBoxSize, d.PrimaryAreaIndex, uint8(len(d.Areas)))
 	for _, a := range d.Areas {
 		w.write(a)
@@ -230,21 +285,15 @@ func Encode(d Document, envelope int) (EncodeResult, error) {
 	}
 	var packed []byte
 	if len(d.OriginalGzip) > 0 {
-		original, err := unzip(d.OriginalGzip)
-		if err == nil && bytes.Equal(original, raw) {
+		if _, err := unzip(d.OriginalGzip, raw); err == nil {
 			packed = d.OriginalGzip
 		}
 	}
 	if packed == nil {
-		var b bytes.Buffer
-		gz := gzip.NewWriter(&b)
-		if _, err := gz.Write(raw); err != nil {
+		packed, err = compressPayload(raw)
+		if err != nil {
 			return result, err
 		}
-		if err := gz.Close(); err != nil {
-			return result, err
-		}
-		packed = b.Bytes()
 	}
 	text := "BLUEPRINT:" + strings.Join(fields, ",") + "\"" + base64.StdEncoding.EncodeToString(packed)
 	checksum := MD5F([]byte(text))
@@ -255,7 +304,7 @@ func Encode(d Document, envelope int) (EncodeResult, error) {
 	if len(text) > MaxTextBytes {
 		return result, fail("BP_E_TOO_LARGE", "编码结果超过 8 MiB")
 	}
-	decoded, err := Decode(text, true)
+	decoded, err := decodeEnvelope(text, true, raw)
 	if err != nil {
 		return result, fmt.Errorf("%w: %v", fail("BP_E_SELFCHECK", "编码后不能严格解析"), err)
 	}

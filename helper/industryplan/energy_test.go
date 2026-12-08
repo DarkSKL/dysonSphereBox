@@ -374,6 +374,34 @@ func TestEnergyAutomaticFuelSharesDysonRemainder(t *testing.T) {
 	}
 }
 
+// TestEnergyFuelQuotesDoNotCarrySupplyBetweenCandidates 核对同一份配方报价不沿用另一候选的光子和燃料预留。
+func TestEnergyFuelQuotesDoNotCarrySupplyBetweenCandidates(t *testing.T) {
+	catalog, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{EnableFuel: true,
+		Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}, AllowedFacilityIDs: []int{2210}},
+		Quant:  quant.Request{Settings: quant.Settings{MineralizeList: map[string]bool{"湮灭约束球": true, "钛合金": true}}},
+		Dyson:  DysonSettings{Mode: "sphere", Supplies: []DysonSupply{{StarID: 1, PlanetIDs: []int64{101}, AvailableMW: 240, Efficiency: 1, Uptime: 1}}}}
+	fuel := &fuelQuantifier{request: req.Quant}
+	ctx := context.WithValue(t.Context(), unitFuelQuantifierKey{}, fuel)
+	a := energyCandidateForTest(t, req, map[int64]float64{101: 72})
+	b := energyCandidateForTest(t, req, map[int64]float64{101: 72})
+	a.ctx, b.ctx = ctx, ctx
+	estimatesA, estimatesB := newEnergyEstimates(), newEnergyEstimates()
+	b.sphereUsed[1] = 240
+	if _, err := a.chooseEnergyEstimated(a.world[101], 72, catalog, estimatesA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.chooseEnergyEstimated(b.world[101], 72, catalog, estimatesB); err == nil {
+		t.Fatal("复用了另一候选的未耗光子额度")
+	}
+	if len(fuel.unitQuotes) == 0 || len(estimatesA.selected) == 0 || len(estimatesB.selected) != 0 || len(estimatesB.raw) != 0 {
+		t.Fatal("复用了另一候选的燃料或矿源预留")
+	}
+}
+
 // TestEnergyAutomaticRejectsNegativeNetGeneration 职责：拒绝燃料制造耗电大于其供电的反馈环；使用：能源守恒边界；边界：负荷为单位燃料估价的合成输入。
 func TestEnergyAutomaticRejectsNegativeNetGeneration(t *testing.T) {
 	catalog, err := facts.Load()

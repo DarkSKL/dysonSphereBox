@@ -83,13 +83,17 @@ func (shore *liquidShore) chunk(ctx context.Context, req *Request, row, col, wid
 	}
 	mask := new(liquidShoreChunk)
 	start := group * liquidShoreChunkSize
+	var probes [len(liquidShoreYaws)]liquidShoreProbes
+	for direction, yaw := range liquidShoreYaws {
+		probes[direction] = projectLiquidShoreProbes(latitude, yaw)
+	}
 	for index := start; index < min(width, start+len(mask)); index++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		p := Position{Latitude: latitude, Longitude: float64(index) * step}
 		for direction, yaw := range liquidShoreYaws {
-			if liquidShoreFits(req, p, yaw) {
+			if probes[direction].fit(p.Longitude, req.wet) && req.pumpSite(p, yaw) {
 				mask[index-start] |= 1 << direction
 			}
 		}
@@ -99,6 +103,34 @@ func (shore *liquidShore) chunk(ctx context.Context, req *Request, row, col, wid
 	}
 	existing, _ := shore.chunks.LoadOrStore(key, mask)
 	return existing.(*liquidShoreChunk), nil
+}
+
+// liquidShoreProbes 保存一条纬行内的八个原版普通地表探针。下标偶数为陆脚，奇数为取液口。
+type liquidShoreProbes [8]Position
+
+// projectLiquidShoreProbes 只复用经度偏移和绝对纬度；初筛取液探针仍在原模型零液位上投影。
+func projectLiquidShoreProbes(latitude, yaw float64) (probes liquidShoreProbes) {
+	for start, points := range [2][][2]float64{pumpLandOffsets[:], pumpIntakeOffsets[:]} {
+		index := start
+		surfacePoints(Position{Latitude: latitude}, yaw, 0, points, func(probe Position) bool {
+			probes[index] = probe
+			index += 2
+			return true
+		})
+	}
+	return probes
+}
+
+// fit 交替查陆与液，让整段干地或液面在一两个样本内淘汰；仍要求八个探针全部已知且符合。
+func (probes *liquidShoreProbes) fit(longitude float64, wet func(Position) (bool, bool)) bool {
+	for i, spot := range probes {
+		spot.Longitude = longitude + spot.Longitude
+		water, known := wet(spot)
+		if !known || water != (i%2 != 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // liquidShoreFits 只判断固定地形，保持四陆点四取水点的检查顺序。

@@ -28,12 +28,23 @@ func TerrainSurfaceRadius(grid HeightGrid, modData []byte, direction Vector) (fl
 	for {
 		nx, ny := x, y
 		best := vertices[index(x, y)].diff(p).square()
-		for j := max(0, y-1); j <= min(side-1, y+1); j++ {
-			for i := max(0, x-1); i <= min(side-1, x+1); i++ {
-				if dist := vertices[index(i, j)].diff(p).square(); dist < best {
+		// 按原行列次序比较；中心点已有同一距离，严格小于判断下不必重算。
+		left, right := max(0, x-1), min(side-1, x+1)
+		top, bottom := max(0, y-1), min(side-1, y+1)
+		// 切出连续行，避免每一邻点重复计算行偏移。
+		row := offset + top*stride
+		for j := top; j <= bottom; j++ {
+			points := vertices[row+left : row+right+1]
+			for dx, vertex := range points {
+				i := left + dx
+				if i == x && j == y {
+					continue
+				}
+				if dist := vertex.diff(p).square(); dist < best {
 					best, nx, ny = dist, i, j
 				}
 			}
+			row += stride
 		}
 		if nx == x && ny == y {
 			break

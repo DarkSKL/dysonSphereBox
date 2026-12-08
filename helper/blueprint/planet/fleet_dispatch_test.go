@@ -4,11 +4,98 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
+	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 )
+
+// TestFleetRetriesOverloadedSharedRelay 职责：核验超机位时才重排中继；使用：同一船时送货合同；边界：不扩充船位或放松塔数上限。
+func TestFleetRetriesOverloadedSharedRelay(t *testing.T) {
+	const item, other = 1002, 1001
+	const rate = 7500
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{0, 2} {
+		shared := stationObject(1, Position{Longitude: math.Pi}, other, 1, 1, false)
+		req := Request{PlanetID: 1202, Objects: []Object{stationObject(0, Position{}, item, 1, 1, false), shared},
+			localPorts: []build.BoundaryPort{{BuildingIndex: 0, ItemID: item, Kind: "target-output", RatePerMinute: rate}}}
+		req.addFleetFeed(0, item, rate)
+		input := ProductionRequest{Options: ProductionOptions{DroneCargo: 70, DroneSpeed: 16, MiningStationLimit: limit},
+			Plan: industryplan.PlanetPlan{PlanetID: req.PlanetID, VesselsPerStation: 10,
+				OutboundFleet: []industryplan.FleetCargo{{ItemID: item, VesselLoad: 14}},
+				Ports:         []industryplan.Port{{ItemID: item, Kind: "export", RatePerMinute: rate}}}}
+		var actual industryplan.PlanetActual
+		original := slices.Clone(req.Objects[1].Building.Parameters)
+		err := appendCommissionedFleet(context.Background(), &req, input, catalog, &actual)
+		if limit > 0 {
+			var blocked *industryplan.LocalFleetError
+			if !errors.As(err, &blocked) {
+				t.Fatalf("超出用户两塔上限仍允许重试通过：%v", err)
+			}
+			if len(req.Objects) != 2 || !slices.Equal(req.Objects[1].Building.Parameters, original) || len(actual.Warnings) != 0 || len(actual.Fleet) != 0 {
+				t.Fatal("退件必须恢复原塔、货槽及派船回执")
+			}
+			continue
+		}
+		if err != nil || len(req.Objects) != 3 || len(actual.Fleet) != 2 || len(actual.Warnings) != 2 {
+			t.Fatalf("未生成带完整配送回执的专用中继：%v、塔数=%d、船队=%v、说明=%v", err, len(req.Objects), actual.Fleet, actual.Warnings)
+		}
+		if stationSlot(&req.Objects[1].Building, item) >= 0 || !isLocalRelay(&req.Objects[2].Building, item) ||
+			ilsDroneArc(req.Objects[0].First, req.Objects[2].First) >= 226.2 || actual.Fleet[0].Vessels+actual.Fleet[1].Vessels != 14 {
+			t.Fatalf("未隔离原共享塔、缩短实际飞行距离或保留14个原船位：%+v", actual.Fleet)
+		}
+	}
+}
+
+func TestFleetRetriesSecondOverloadedRelay(t *testing.T) {
+	const rate = 7500
+	const first, second = 1002, 1003
+	firstSource := stationObject(0, Position{}, first, 1, 1, false)
+	secondSource := stationObject(1, Position{Longitude: .4}, second, 1, 1, false)
+	shared := stationObject(2, Position{Longitude: math.Pi}, 1001, 1, 1, false)
+	req := Request{PlanetID: 1202, Objects: []Object{firstSource, secondSource, shared},
+		localPorts: []build.BoundaryPort{
+			{BuildingIndex: 0, ItemID: first, Kind: "target-output", RatePerMinute: rate},
+			{BuildingIndex: 1, ItemID: second, Kind: "target-output", RatePerMinute: rate},
+		}}
+	req.addFleetFeed(0, first, rate)
+	req.addFleetFeed(1, second, rate)
+	input := ProductionRequest{Options: ProductionOptions{DroneCargo: 70, DroneSpeed: 16},
+		Plan: industryplan.PlanetPlan{PlanetID: req.PlanetID, VesselsPerStation: 10,
+			OutboundFleet: []industryplan.FleetCargo{{ItemID: first, VesselLoad: 14}, {ItemID: second, VesselLoad: 14}},
+			Ports: []industryplan.Port{{ItemID: first, Kind: "export", RatePerMinute: rate},
+				{ItemID: second, Kind: "export", RatePerMinute: rate}}}}
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual industryplan.PlanetActual
+	if err := appendCommissionedFleet(t.Context(), &req, input, catalog, &actual); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, warning := range actual.Warnings {
+		found = found || (strings.Contains(warning, "1002、1003") || strings.Contains(warning, "1003、1002"))
+	}
+	loads := map[int]float64{}
+	for _, row := range actual.Fleet {
+		if row.Vessels > 10 {
+			t.Fatal("重试不能突破原版船位")
+		}
+		for _, c := range row.Cargo {
+			loads[c.ItemID] += c.VesselLoad
+		}
+	}
+	if !found || loads[first] != 14 || loads[second] != 14 {
+		t.Fatalf("双专用回执或原船量缺失：%v / %v", actual.Warnings, loads)
+	}
+}
 
 // dispatchFixture 按每种货的实际出口组装分配合同，用实体塔槽和逐塔整数船数核对结果。
 func dispatchFixture(t *testing.T, req *Request, cargo []industryplan.FleetCargo, capacity int) []industryplan.FleetStation {

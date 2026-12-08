@@ -99,7 +99,7 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
-	occupied := worldSpatialIndex{}
+	occupied := worldPointSpatialIndex{}
 	neighbors := make([][]int, len(poles))
 	poleByIndex := make(map[int32]int, len(poles))
 	pinned := make([]bool, len(poles))

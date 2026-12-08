@@ -153,6 +153,7 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 	index := nextObjectIndex(req.Objects)
 	poleRadius := groundRadius(catalog, poleBuilding)
 	var joined map[Position]bool
+	var supply powerCoverageIndex
 	for ordinal, target := range targets {
 		if err := search.Checkpoint(ctx); err != nil {
 			return err
@@ -161,6 +162,9 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 		fact, _ := deviceFacts.Lookup(int(target.Building.ItemID))
 		isNode := fact.Power != nil && fact.Power.Node
 		if isNode && joined[target.First] {
+			continue
+		}
+		if !isNode && supply.covers(network, targetPoint) {
 			continue
 		}
 		targetReach, targetCover := 0.0, 0.0
@@ -184,6 +188,13 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 			return !req.terrainConflict([]Object{probe}, catalog)
 		}
 		path, err := findPowerPath(ctx, network, targetPoint, targetReach, reach, cover, available, point)
+		if err != nil && ctx.Err() == nil && target.Building.ItemID == 2306 && reach > 21.5 {
+			// 岸线间可能跨过 20 米但仍在原版电杆通电距离内。仅原搜失败的水泵补查较长步幅。
+			if alternate, retry := findPowerPathWithRadii(ctx, network, targetPoint, targetReach, reach, cover, available, point,
+				[]float64{reach - .25, reach - 1.5, 20, 15, 10, 6, 4.5}); retry == nil {
+				path, err = alternate, nil
+			}
+		}
 		if err != nil && isNode && targetReach > 0 && ctx.Err() == nil {
 			// 设备登记顺序与电线连通无关，工区内部已摆好的杆可能从另一端接入。
 			var fixed []powerNode
@@ -224,6 +235,43 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 		}
 	}
 	return nil
+}
+
+// powerCoverageIndex 只登记当前已接电节点的供电范围，新增杆在下一次用电设备查询前加入。
+// 节点间连线和未获电设备的绕障仍走完整寻路，已有覆盖只需命中一个节点。
+type powerCoverageIndex struct {
+	indexed int
+	cells   map[uint32][]int
+}
+
+// covers 按地表归一后的世界点定位 16 米体素，再按原版单精度半径核对命中的节点。
+func (idx *powerCoverageIndex) covers(network []powerNode, target placement.Vector) bool {
+	if idx.cells == nil {
+		idx.cells = make(map[uint32][]int)
+	}
+	for i := idx.indexed; i < len(network); i++ {
+		node := &network[i]
+		// 只为分桶向外取整一米，包住单精度相减舍入边界。是否供电仍由下方平方距离判断。
+		reach := math.Floor(node.cover) + 1
+		for x := obstacleCell(node.point[0] - reach); x <= obstacleCell(node.point[0]+reach); x++ {
+			for y := obstacleCell(node.point[1] - reach); y <= obstacleCell(node.point[1]+reach); y++ {
+				for z := obstacleCell(node.point[2] - reach); z <= obstacleCell(node.point[2]+reach); z++ {
+					key := obstacleCellKey(x, y, z)
+					idx.cells[key] = append(idx.cells[key], i)
+				}
+			}
+		}
+	}
+	idx.indexed = len(network)
+	key := obstacleCellKey(obstacleCell(target[0]), obstacleCell(target[1]), obstacleCell(target[2]))
+	for _, i := range idx.cells[key] {
+		node := &network[i]
+		radius := float32(node.cover)
+		if powerGridDistanceSquared(node.point, target) <= radius*radius {
+			return true
+		}
+	}
+	return false
 }
 
 // addPowerMinerBoxes 使用终检的模型与球面旋转登记本图大矿机。电杆整根立柱须避开整体建造盒和伸出盒外的机翼。
@@ -330,6 +378,12 @@ func connectedFixedNodes(ctx context.Context, network, fixed []powerNode) []powe
 // findPowerPath 职责：寻找可绕过矿区或液面的原版节点链；使用：电网组件连接；边界：按真实半径及单精度平方距离判断连接与覆盖。
 func findPowerPath(ctx context.Context, starts []powerNode, target placement.Vector, targetReach, reach, cover float64,
 	available func(Position) bool, point func(Position) placement.Vector) ([]powerNode, error) {
+	return findPowerPathWithRadii(ctx, starts, target, targetReach, reach, cover, available, point, []float64{20, 15, 10, 6, 4.5})
+}
+
+// findPowerPathWithRadii 用相同原版距离、占位与地形规则核对给定步幅。单次搜索中 available 仅由位置决定，吸附后的实际距离必须仍可通电。
+func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target placement.Vector, targetReach, reach, cover float64,
+	available func(Position) bool, point func(Position) placement.Vector, radii []float64) ([]powerNode, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -394,11 +448,19 @@ func findPowerPath(ctx context.Context, starts []powerNode, target placement.Vec
 			along = unitVector(up.Cross(placement.Vector{0, 1, 0}))
 		}
 		across := along.Cross(up)
-		for _, radius := range []float64{20, 15, 10, 6, 4.5} {
+		for _, radius := range radii {
 			for _, angle := range []float64{0, -.3, .3, -.65, .65, -1, 1, -1.57, 1.57, -2.25, 2.25, math.Pi} {
 				s, c := math.Sincos(angle)
 				p := snapToGround(current.node.point.Add(along.Scale(radius * c)).Add(across.Scale(radius * s)))
-				if seen[p] || !available(p) {
+				if seen[p] {
+					continue
+				}
+				if !available(p) {
+					// 已占用或不符地形的格点与来路无关。只在本次搜索记忆，
+					// 并限制失败点占用；节点间距及父链仍须按来路核对。
+					if len(seen) < 65536 {
+						seen[p] = true
+					}
 					continue
 				}
 				v := point(p)

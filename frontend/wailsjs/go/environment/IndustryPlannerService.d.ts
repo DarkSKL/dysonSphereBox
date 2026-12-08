@@ -22,6 +22,8 @@ export function GetReport(arg1:number):Promise<industryworkspace.Report>;
 
 export function GetTask(arg1:number):Promise<industryworkspace.Task>;
 
+export function GetTrace(arg1:number,arg2:number):Promise<industryworkspace.Trace>;
+
 export function InspectResources(arg1:string,arg2:string,arg3:number):Promise<saveanalysis.PlanetResourceSummary>;
 
 export function ListSaves():Promise<Array<environment.EnvironmentSaveItem>>;

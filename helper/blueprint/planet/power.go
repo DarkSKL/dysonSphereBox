@@ -17,7 +17,38 @@ import (
 )
 
 // maxFuelBatchSize 职责：限定共用一条燃料带的机组数；使用：实装和最低负荷核算；边界：较窄场地或带速限制仍可缩小分组。
-const maxFuelBatchSize = 8
+const maxFuelBatchSize = industryplan.FuelFeedMaxGenerators
+
+// fuelBatchSiteRows 返回旧位置走廊和只在大型人造恒星工区失败后使用的第二组选址行。
+func fuelBatchSiteRows(dense bool) []int {
+	if !dense {
+		return []int{0, 10, -10, 35, -35, 65, -65, 110, -110, 160, -160}
+	}
+	rows := make([]int, 0, 77)
+	for y := 0; y <= 190; y += 5 {
+		rows = append(rows, y)
+		if y != 0 {
+			rows = append(rows, -y)
+		}
+	}
+	return rows
+}
+
+// fuelBatchSiteStart 将补充行的经格起点错开一个相位。原行同相位已经穷尽时跳过重试。
+func fuelBatchSiteStart(row int, dense bool) (int, bool) {
+	if !dense {
+		return 0, true
+	}
+	y := max(row, -row)
+	x := (y / 5) % 5
+	if x == 0 {
+		switch y {
+		case 0, 10, 35, 65, 110, 160:
+			return 0, false
+		}
+	}
+	return x, true
+}
 
 // appendPower 职责：验证并落位按原版燃料工作的发电机；使用：有供电合同的星球；边界：整星失败时不交付部分电厂。
 func appendPower(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
@@ -26,10 +57,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 		if err := appendTransit(ctx, req, input, actual, catalog); err != nil {
 			return err
 		}
-		if err := appendFleetStations(ctx, req, input, catalog, actual); err != nil {
-			return err
-		}
-		if err := accountLocalFreight(req, input, actual); err != nil {
+		if err := appendCommissionedFleet(ctx, req, input, catalog, actual); err != nil {
 			return err
 		}
 		factCatalog, err := facts.Load()
@@ -67,7 +95,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	if power.FuelRatePerMinute+1e-6 < float64(power.Count)*ratedFuel {
 		return fail(fmt.Sprintf("%s供给低于合同所列%s的额定消耗", fuel.Name, generator.Name))
 	}
-	sorterLevel := fuelSorterLevel(input.Options.Setting.InserterLv)
+	sorterLevel := industryplan.FuelFeedSorterLevel(input.Options.Setting.InserterLv)
 	perGenerator := power.FuelRatePerMinute / float64(power.Count)
 	armCapacity, err := transport.InserterCapacityPerMinute(sorterLevel, 1)
 	if err != nil || armCapacity+1e-6 < perGenerator {
@@ -84,73 +112,90 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 			break
 		}
 	}
-	batchLimit := min(maxFuelBatchSize, int(math.Floor((beltCapacity+1e-6)/perGenerator)))
+	batchLimit := industryplan.FuelFeedBatchLimit(perGenerator)
 	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
 	startIndex := nextObjectIndex(req.Objects)
 	gridStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	// 新机组只增加占用。各组大小独立保留原顺序的搜索前缀，缩组时仍会查较小组自己的可用空隙。
-	var scanned [maxFuelBatchSize + 1]int
+	var scanned [2][maxFuelBatchSize + 1]int
+	gridRows := [2][]int{fuelBatchSiteRows(false)}
+	allowExtra := power.FacilityID == 2210 && power.Count > batchLimit
 	for i := 0; i < power.Count; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		placed := 0
 		// 优先共塔，整组无空位时缩小到单台；不因狭窄空隙放弃原有可用落点。
-		for batch := min(batchLimit, power.Count-i); batch >= 1 && placed == 0; batch /= 2 {
-			candidate := 0
-			for _, y := range []int{0, 10, -10, 35, -35, 65, -65, 110, -110, 160, -160} {
-				latitude := float64(float32(y) * float32(gridStep))
-				step, _ := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
-				width := int(math.Round(2 * math.Pi / float64(step)))
-				for x := 0; x < width-12; x += 5 {
-					candidate++
-					if candidate <= scanned[batch] {
+		for phase := range gridRows {
+			if placed > 0 {
+				break
+			}
+			if phase == 1 && !allowExtra {
+				break
+			}
+			if gridRows[phase] == nil {
+				gridRows[phase] = fuelBatchSiteRows(true)
+			}
+			for batch := min(batchLimit, power.Count-i); batch >= 1 && placed == 0; batch /= 2 {
+				candidate := 0
+				for _, y := range gridRows[phase] {
+					latitude := float64(float32(y) * float32(gridStep))
+					step, _ := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
+					width := int(math.Round(2 * math.Pi / float64(step)))
+					start, use := fuelBatchSiteStart(y, phase == 1)
+					if !use {
 						continue
 					}
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					scanned[batch] = candidate
-					p := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
-					layout, err := fuelBatch(startIndex, p, float64(step), batch, generator, int32(power.FuelItemID), sorterLevel, remote, input.Options.Setting.RequestStationWarpers, catalog)
-					if err != nil {
-						return fail(err.Error())
-					}
-					if req.terrainConflict(layout, catalog) || req.siteOccupied(ctx, layout, occupied, catalog) {
-						continue
-					}
-					valid := true
-					for _, object := range layout {
-						if object.Building.ItemID != int16(2010+sorterLevel) {
+					for x := start; x < width-12; x += 5 {
+						candidate++
+						if candidate <= scanned[phase][batch] {
 							continue
 						}
-						capacity, capacityErr := transport.InserterCapacityPerMinute(sorterLevel, int(object.Building.Parameters[0]))
-						if capacityErr != nil || capacity+1e-6 < perGenerator {
-							valid = false
-							break
+						if err := ctx.Err(); err != nil {
+							return err
 						}
-					}
-					if !valid {
-						continue
-					}
-					if _, err := Build(ctx, Request{PlanetID: req.PlanetID, Objects: layout}); err != nil {
-						if ctx.Err() != nil {
-							return ctx.Err()
+						scanned[phase][batch] = candidate
+						p := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
+						layout, err := fuelBatch(startIndex, p, float64(step), batch, generator, int32(power.FuelItemID), sorterLevel, remote, input.Options.Setting.RequestStationWarpers, catalog)
+						if err != nil {
+							return fail(err.Error())
 						}
-						continue
+						if req.terrainConflict(layout, catalog) || req.siteOccupied(ctx, layout, occupied, catalog) {
+							continue
+						}
+						valid := true
+						for _, object := range layout {
+							if object.Building.ItemID != int16(2010+sorterLevel) {
+								continue
+							}
+							capacity, capacityErr := transport.InserterCapacityPerMinute(sorterLevel, int(object.Building.Parameters[0]))
+							if capacityErr != nil || capacity+1e-6 < perGenerator {
+								valid = false
+								break
+							}
+						}
+						if !valid {
+							continue
+						}
+						if _, err := Build(ctx, Request{PlanetID: req.PlanetID, Objects: layout}); err != nil {
+							if ctx.Err() != nil {
+								return ctx.Err()
+							}
+							continue
+						}
+						req.Objects = append(req.Objects, layout...)
+						req.localPorts = append(req.localPorts, build.BoundaryPort{BuildingIndex: int(layout[0].Building.Index),
+							ItemID: power.FuelItemID, Kind: "external-input", RatePerMinute: float64(batch) * perGenerator})
+						for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
+							occupied.add(obstacle)
+						}
+						startIndex = nextObjectIndex(layout)
+						placed = batch
+						break
 					}
-					req.Objects = append(req.Objects, layout...)
-					req.localPorts = append(req.localPorts, build.BoundaryPort{BuildingIndex: int(layout[0].Building.Index),
-						ItemID: power.FuelItemID, Kind: "external-input", RatePerMinute: float64(batch) * perGenerator})
-					for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
-						occupied.add(obstacle)
+					if placed != 0 {
+						break
 					}
-					startIndex = nextObjectIndex(layout)
-					placed = batch
-					break
-				}
-				if placed != 0 {
-					break
 				}
 			}
 		}
@@ -167,10 +212,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	if err := appendTransit(ctx, req, input, actual, catalog); err != nil {
 		return err
 	}
-	if err := appendFleetStations(ctx, req, input, catalog, actual); err != nil {
-		return err
-	}
-	if err := accountLocalFreight(req, input, actual); err != nil {
+	if err := appendCommissionedFleet(ctx, req, input, catalog, actual); err != nil {
 		return err
 	}
 	if err := connectPowerGrid(ctx, req, catalog, factCatalog); err != nil {
@@ -216,14 +258,6 @@ func installedPowerCapacity(req Request, power *industryplan.PowerPlan, fuelCoun
 		installed[key] -= count
 	}
 	return available
-}
-
-// fuelSorterLevel 职责：解释燃料分拣器档位；使用：装配和功率下限；边界：仅零值沿用旧合同的三级档。
-func fuelSorterLevel(level int) int {
-	if level == 0 {
-		return 3
-	}
-	return level
 }
 
 // isFuelPowerSource 职责：识别共用固体燃料模块的设备；使用：供电布局和额定值校验；边界：地形电源及储能走各自的装配。

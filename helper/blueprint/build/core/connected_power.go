@@ -315,7 +315,13 @@ func (index *connectedPowerIndex) withinCover(point vector, center placement.Vec
 	if err != nil {
 		return false, err
 	}
-	return world.Sub(center).Dot(world.Sub(center)) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4), nil
+	return index.covers(world, center), nil
+}
+
+// covers 按原版三维距离核验已投影的候选塔心和耗电中心。
+func (index *connectedPowerIndex) covers(world, center placement.Vector) bool {
+	delta := world.Sub(center)
+	return delta.Dot(delta) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4)
 }
 
 // insideArea 职责：拒绝会扩张固定球面坐标系的候选塔位；使用：补电域枚举和提交；边界：兼容切平面候选不附加区域限制，实体的非有限数值另由原索引拒绝。
@@ -517,12 +523,18 @@ func (index *connectedPowerIndex) poleGeometry(point vector) (placement.Vector, 
 
 // available 职责：按设施间距、静态盒和当前候选的带臂规则检查塔位；使用：局部空间桶窄相位；边界：既有候选保留粗筛，均衡候选使用正式节点形状和同批分拣器互免，不省略静态盒或真实供电终检。
 func (index *connectedPowerIndex) available(point vector) (bool, error) {
+	_, _, ok, err := index.availablePole(point)
+	return ok, err
+}
+
+// availablePole 在净空通过时返回本次已核对的世界坐标及原型盒，供有限域登记原样使用。
+func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector, []placement.Box, bool, error) {
 	if index.rejected[point] || !index.insideArea(point) {
-		return false, nil
+		return placement.Vector{}, nil, false, nil
 	}
 	world, boxes, err := index.poleGeometry(point)
 	if err != nil {
-		return false, err
+		return placement.Vector{}, nil, false, err
 	}
 	low, high := world, world
 	for _, box := range boxes {
@@ -542,7 +554,7 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 				}
 				seenCount++
 				if seenCount%64 == 0 && index.ctx.Err() != nil {
-					return false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
+					return placement.Vector{}, nil, false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
 				obstacle := index.obstacles[number]
 				if surfaceIsPowerNode(obstacle.entity.record.ItemID) {
@@ -551,27 +563,27 @@ func (index *connectedPowerIndex) available(point vector) (bool, error) {
 					minimum := math.Sqrt(float64(surfacePowerDistanceLimit(2201, obstacle.entity.record.ItemID))) + 1e-4
 					if delta.Dot(delta) < minimum*minimum {
 						index.rejected[point] = true
-						return false, nil
+						return placement.Vector{}, nil, false, nil
 					}
 				}
 				for _, box := range boxes {
 					if obstacle.nodeProbe != nil && obstacle.nodeProbe.overlapsBox(box) {
 						index.rejected[point] = true
-						return false, nil
+						return placement.Vector{}, nil, false, nil
 					}
 					if obstacle.radius > 0 && collisionSegmentWithinRadius(box, obstacle.first, obstacle.second, obstacle.radius*obstacle.radius) {
 						index.rejected[point] = true
-						return false, nil
+						return placement.Vector{}, nil, false, nil
 					}
 					for _, other := range obstacle.boxes {
 						if nativeStaticConstructionClearance(2201, box).Overlaps(other) {
 							index.rejected[point] = true
-							return false, nil
+							return placement.Vector{}, nil, false, nil
 						}
 					}
 				}
 			}
 		}
 	}
-	return true, nil
+	return world, boxes, true, nil
 }

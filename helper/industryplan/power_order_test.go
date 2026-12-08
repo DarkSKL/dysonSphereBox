@@ -83,3 +83,60 @@ func TestMeasuredPowerOnlyDefersCompletedLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestDistributedMeasuredPowerKeepsIndependentOriginalFallback(t *testing.T) {
+	base := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+	policy := assignment{moves: map[string]int64{"a": 4502, "b": 4601}}
+	sites := []PlanetPlan{
+		{PlanetID: 4502, Plan: quant.Result{Productions: []quant.Production{{MachineCount: 470}}}},
+		{PlanetID: 4601, Plan: quant.Result{Productions: []quant.Production{{MachineCount: 32}}}},
+		{PlanetID: 31},
+	}
+	ctx, review := distributedPowerReview(base, policy, sites)
+	if review == nil {
+		t.Fatal("分散制造候选没有建立欠电反馈")
+	}
+	geometry := errors.New("静态构筑碰撞")
+	if DeferFastLayoutPower(ctx, geometry) != nil {
+		t.Fatal("几何失败不能暂缓成可合并的欠电")
+	}
+	if _, ok := distributedPowerFallback(policy, review); ok {
+		t.Fatal("未发生快布局欠电不应创建后备")
+	}
+	measuredA := &PowerLoadError{RequiredMW: 1738.272, MeasuredLayout: true, Err: errors.New("工地a暂缺电")}
+	measuredB := &PowerLoadError{RequiredMW: 145.375, MeasuredLayout: true, Err: errors.New("工地b暂缺电")}
+	siteA := PlanetPlan{PlanetID: 4502, Power: &PowerPlan{RequiredMW: 1725}}
+	siteB := PlanetPlan{PlanetID: 4601, Power: &PowerPlan{RequiredMW: 143}}
+	_, err := layoutBatchFailure([]siteLayoutCheck{
+		{input: siteA, err: DeferFastLayoutPower(ctx, measuredA)},
+		{input: siteB, err: DeferFastLayoutPower(ctx, measuredB)},
+	})
+	var group *siteFeedbackBatch
+	if !errors.As(err, &group) || !errors.Is(group.first, measuredA) || len(group.others) != 1 || !errors.Is(group.others[0].err, measuredB) {
+		t.Fatalf("快布局实测不能按原样进入同批补电：%v", err)
+	}
+	fallback, ok := distributedPowerFallback(policy, review)
+	if !ok || !fallback.completeMeasuredPower || policy.completeMeasuredPower || !reflect.DeepEqual(fallback.moves, policy.moves) {
+		t.Fatalf("后备改变了原工位或不允许完整原合同：%+v", fallback)
+	}
+	if fallback.searchFingerprint(Result{}) == policy.searchFingerprint(Result{}) {
+		t.Fatal("原合同完整后备被分工去重丢弃")
+	}
+	ctx, review = distributedPowerReview(base, fallback, sites)
+	if review != nil || DeferFastLayoutPower(ctx, measuredA) != nil {
+		t.Fatal("原合同的另一同星布局仍可采用低负荷完整路径")
+	}
+	for _, ignored := range []struct {
+		ctx    context.Context
+		policy assignment
+		sites  []PlanetPlan
+	}{
+		{base, assignment{retainedWorksites: true}, sites},
+		{t.Context(), policy, sites},
+		{base, assignment{dryFactoryHosts: []int64{4502, 4601}}, []PlanetPlan{sites[0], sites[2]}},
+	} {
+		if _, review = distributedPowerReview(ignored.ctx, ignored.policy, ignored.sites); review != nil {
+			t.Fatal("未开启大单并行、正在保留工地或只有单个制造星时不得暂缓")
+		}
+	}
+}

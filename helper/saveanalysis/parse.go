@@ -23,6 +23,7 @@ type planetRecord struct {
 
 // Snapshot 职责：保存一次解析的紧凑索引；使用：重复查询物品；边界：解析数据只读，按需生成的缓存仅属于当前快照。
 type Snapshot struct {
+	darkFog darkFogFacts // 已保存的黑雾掉落规则与历史。
 	// capsuleRemoved 来自原版太空舱的两个历史特征键，供母星施工使用。
 	capsuleRemoved bool
 	stations       []*layoutStationComponent
@@ -123,6 +124,7 @@ func Decode(data []byte) (snapshot *Snapshot, err error) {
 		r.fail("厂区与统计数量不一致")
 	}
 	s := r.buildIndex(header.gameTick, fmt.Sprintf("%x", sha256.Sum256(data)))
+	s.darkFog = r.darkFog
 	s.lines = r.lines
 	s.stations = r.stations
 	s.technology = r.technology

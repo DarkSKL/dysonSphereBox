@@ -229,6 +229,43 @@ func (req *Request) standaloneSite(obstacles []Obstacle, catalog *placement.Cata
 	return req.stationGridSite(context.Background(), obstacles, catalog, false)
 }
 
+// dedicatedRelaySite 优先让新增专用中继靠近真实供货塔。位置只是候选，配送预算仍按每对原版距离重新核验。
+func (a *fleetDispatch) dedicatedRelaySite(ctx context.Context, obstacles []Obstacle, catalog *placement.Catalog, item int) (Position, bool) {
+	peers := a.sources[item]
+	if len(peers) == 0 {
+		return Position{}, false
+	}
+	index := newObstacleIndex(obstacles)
+	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
+	radius := groundRadius(catalog, tower.Building)
+	latStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	best := math.Inf(1)
+	var result Position
+	for row := -225; row <= 225 && ctx.Err() == nil; row += 5 {
+		lat := float64(float32(row) * float32(latStep))
+		lonStep, _ := geometry.PasteLongitudeStep32(geometry.Radians(lat), geometry.Vanilla200)
+		width := int(math.Round(2 * math.Pi / float64(lonStep)))
+		for col := 0; col < width; col += 5 {
+			p := Position{Latitude: lat, Longitude: float64(col) * float64(lonStep)}
+			var cost float64
+			for _, peer := range peers {
+				o := a.req.Objects[peer.object]
+				weight := max(1, a.req.exportFeeds[fleetFeed{o.Building.Index, item}])
+				cost += weight * ilsDroneArc(p, o.First)
+			}
+			if cost >= best {
+				continue
+			}
+			tower.First, tower.Second = p, p
+			pt, err := world(p)
+			if err == nil && !index.conflicts(pt, radius) && !index.stationConflict(pt, 2104) && !a.req.terrainConflict([]Object{tower}, catalog) {
+				best, result = cost, p
+			}
+		}
+	}
+	return result, !math.IsInf(best, 1)
+}
+
 // stationGridSite 在指定交付时补查全部非极点整格；塔位仍须满足陆面、原有设施、矿点和塔间距要求。
 func (req *Request) stationGridSite(ctx context.Context, obstacles []Obstacle, catalog *placement.Catalog, allRows bool) (Position, bool) {
 	index := newObstacleIndex(obstacles)
@@ -402,7 +439,11 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				return &Error{PlanetID: input.Plan.PlanetID, Item: first.ItemID, Code: "PLANET_PORT_SITE", Message: fmt.Sprintf("可施工纬度的整格中未找到同时满足陆面、占用与塔距的星际收货塔位置，还需 %d 座", copies-i)}
+				cause := &Error{PlanetID: input.Plan.PlanetID, Item: first.ItemID, Code: "PLANET_PORT_SITE", Message: fmt.Sprintf("可施工纬度的整格中未找到同时满足陆面、占用与塔距的星际收货塔位置，还需 %d 座", copies-i)}
+				if storage > 0 {
+					return &industryplan.StorageSiteError{ItemID: first.ItemID, Err: cause}
+				}
+				return cause
 			}
 			remote := remoteModes[min(i, len(remoteModes)-1)]
 			req.Objects = append(req.Objects, stationObject(nextObjectIndex(req.Objects), p, first.ItemID, local, remote, input.Options.Setting.RequestStationWarpers))
@@ -435,7 +476,8 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					return &Error{PlanetID: input.Plan.PlanetID, Item: want.ItemID, Code: "PLANET_STORAGE_SITE", Message: fmt.Sprintf("缺少本地仓储塔落点，还需 %d 座", copies)}
+					cause := &Error{PlanetID: input.Plan.PlanetID, Item: want.ItemID, Code: "PLANET_STORAGE_SITE", Message: fmt.Sprintf("缺少本地仓储塔落点，还需 %d 座", copies)}
+					return &industryplan.StorageSiteError{ItemID: want.ItemID, Err: cause}
 				}
 				req.Objects = append(req.Objects, stationObject(nextObjectIndex(req.Objects), p, want.ItemID, 2, 0, input.Options.Setting.RequestStationWarpers))
 			}

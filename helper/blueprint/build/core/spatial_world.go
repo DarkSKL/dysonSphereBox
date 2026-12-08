@@ -54,10 +54,24 @@ func (cells worldSpatialRange) each(visit func([3]int) bool) bool {
 type worldSpatialIndex struct {
 	cells map[[3]int][]int
 	query collisionQueryMarks
+	// extent 只裁去完全没有登记对象的桶，保留原查询中有可能命中的桶及其顺序。
+	extent worldSpatialRange
 	// size 职责：记录最大编号加一；使用：查询标记扩容；边界：允许记录下标有空洞。
 	size int
 	// spanning 职责：标识是否有跨桶对象；使用：纯点索引跳过去重开销；边界：一旦跨桶登记就保持为 true。
 	spanning bool
+}
+
+// include 扩张本次候选的世界桶范围；在登记编号、更改 size 之前调用。
+func (index *worldSpatialIndex) include(cells worldSpatialRange) {
+	if index.size == 0 {
+		index.extent = cells
+		return
+	}
+	for axis := range cells.low {
+		index.extent.low[axis] = min(index.extent.low[axis], cells.low[axis])
+		index.extent.high[axis] = max(index.extent.high[axis], cells.high[axis])
+	}
 }
 
 // add 职责：将对象编号追加到全部覆盖桶；使用：几何确认后；边界：不排序、不变换世界坐标、不保留几何副本。
@@ -65,6 +79,7 @@ func (index *worldSpatialIndex) add(cells worldSpatialRange, id int) {
 	if index.cells == nil {
 		index.cells = make(map[[3]int][]int)
 	}
+	index.include(cells)
 	index.size = max(index.size, id+1)
 	index.spanning = index.spanning || cells.low != cells.high
 	cells.each(func(cell [3]int) bool {
@@ -78,14 +93,32 @@ func (index *worldSpatialIndex) addPoint(point vector, cellSize float64, id int)
 	if index.cells == nil {
 		index.cells = make(map[[3]int][]int)
 	}
+	cells := worldSpatialPoint(point, cellSize)
+	index.include(cells)
 	index.size = max(index.size, id+1)
-	cell := worldSpatialPoint(point, cellSize).low
+	cell := cells.low
 	index.cells[cell] = append(index.cells[cell], id)
 }
 
 // any 职责：按首次遇到的桶和插入顺序访问唯一编号；使用：调用方执行原窄相位，返回 true 提前终止；边界：不附加包围盒过滤，不缓存判定，跨桶对象复用现有序号标记。
 func (index *worldSpatialIndex) any(cells worldSpatialRange, visit func(int) bool) bool {
 	if index.size == 0 {
+		return false
+	}
+	for axis := range cells.low {
+		cells.low[axis] = max(cells.low[axis], index.extent.low[axis])
+		cells.high[axis] = min(cells.high[axis], index.extent.high[axis])
+		if cells.low[axis] > cells.high[axis] {
+			return false
+		}
+	}
+	if cells.low == cells.high {
+		// 登记时每个对象在同一桶只出现一次，单桶查询可以直接按插入顺序复核。
+		for _, id := range index.cells[cells.low] {
+			if visit(id) {
+				return true
+			}
+		}
 		return false
 	}
 	if index.spanning {
@@ -99,6 +132,83 @@ func (index *worldSpatialIndex) any(cells worldSpatialRange, visit func(int) boo
 					if index.spanning && index.query.seen(id) {
 						continue
 					}
+					if visit(id) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// worldPointSpatialIndex 用整数键加速只登记单点的宽相位。极大坐标仍以三元组记桶，查询保持原桶序。
+type worldPointSpatialIndex struct {
+	cells  map[uint64][]int
+	far    map[[3]int][]int
+	extent worldSpatialRange
+}
+
+const worldPointBias = 1 << 20
+
+// worldPointKey 将三个有符号21位坐标无冲突地打包，超界时保留完整坐标作为原键。
+func worldPointKey(x, y, z int) (uint64, bool) {
+	a, b, c := uint64(x)+worldPointBias, uint64(y)+worldPointBias, uint64(z)+worldPointBias
+	return a<<42 | b<<21 | c, (a | b | c) < 2*worldPointBias
+}
+
+// addPoint 仅登记一个桶，因此查询无需给编号加跨桶访问标记。
+func (index *worldPointSpatialIndex) addPoint(point vector, cellSize float64, id int) {
+	cell := worldSpatialPoint(point, cellSize).low
+	if index.cells == nil && index.far == nil {
+		index.extent = worldSpatialRange{cell, cell}
+	} else {
+		for axis, v := range cell {
+			index.extent.low[axis] = min(index.extent.low[axis], v)
+			index.extent.high[axis] = max(index.extent.high[axis], v)
+		}
+	}
+	if key, ok := worldPointKey(cell[0], cell[1], cell[2]); ok {
+		if index.cells == nil {
+			index.cells = make(map[uint64][]int)
+		}
+		index.cells[key] = append(index.cells[key], id)
+	} else {
+		if index.far == nil {
+			index.far = make(map[[3]int][]int)
+		}
+		index.far[cell] = append(index.far[cell], id)
+	}
+}
+
+// any 裁剪空桶范围，按 x/y/z 和桶内原插入顺序调用窄相位；回调命中即返回。
+func (index *worldPointSpatialIndex) any(cells worldSpatialRange, visit func(int) bool) bool {
+	if index.cells == nil && index.far == nil {
+		return false
+	}
+	for axis := range cells.low {
+		cells.low[axis] = max(cells.low[axis], index.extent.low[axis])
+		cells.high[axis] = min(cells.high[axis], index.extent.high[axis])
+		if cells.low[axis] > cells.high[axis] {
+			return false
+		}
+	}
+	// 无宽坐标时裁剪范围也可打包，Z 键可直接递增。
+	within := index.far == nil
+	for x := cells.low[0]; x <= cells.high[0]; x++ {
+		column := (uint64(x) + worldPointBias) << 42
+		for y := cells.low[1]; y <= cells.high[1]; y++ {
+			key := column | (uint64(y)+worldPointBias)<<21 | (uint64(cells.low[2]) + worldPointBias)
+			for z := cells.low[2]; z <= cells.high[2]; z, key = z+1, key+1 {
+				var ids []int
+				if within {
+					ids = index.cells[key]
+				} else if k, ok := worldPointKey(x, y, z); ok {
+					ids = index.cells[k]
+				} else {
+					ids = index.far[[3]int{x, y, z}]
+				}
+				for _, id := range ids {
 					if visit(id) {
 						return true
 					}

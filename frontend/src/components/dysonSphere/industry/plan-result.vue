@@ -1,15 +1,29 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed, ref} from 'vue'
 import type {industryplan} from '../../../../wailsjs/go/models'
 import type {IndustryReport} from '../../../services/industry-planner'
 import PlanetConditions from './planet-conditions.vue'
+import ResourceGaps from './resource-gaps.vue'
 // =============== 结果摘要与按需施工清单 ===============
 // 说明：所有产量与设施由后台核验；默认折叠长清单，预览只加载选中星球。
 const props=defineProps<{report:IndustryReport;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
-defineEmits<{(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void}>()
+defineEmits<{(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void;(e:'select-gap',itemId:number):void;(e:'select-planet',planetId:number):void}>()
 const statuses:Record<string,string>={ready:'规划已通过核验',conditional:'规划已通过核验，需满足所列条件',missing_data:'资源资料不足',infeasible:'当前条件无法达标',layout_not_found:'尚未找到完整布局',budget_exhausted:'当前分工未找到可用布局'}
+const resultStatus=computed(()=>{
+  const {report}=props
+  if(!report.exportable&&report.achievedTargets?.length) return '已核验部分结果'
+  return statuses[report.status]??'规划已结束'
+})
 const roles:Record<string,string>={mining:'采集',import:'星际输入',export:'星际输出',delivery:'净交付',storage:'余料入库',external:'外部供给','external-export':'外部接收','power-fuel':'能源配套'}
 const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:3})
+// 明细在第一次展开时才挂载。保留原生 summary 和再次展开时的内部状态。
+const mountedRoutes=ref(false), mountedPlanets=ref(false)
+const mountedRouteKeys=ref(new Set<string>()), mountedPlanetIds=ref(new Set<number>())
+const isOpen=(event:Event)=>(event.currentTarget as HTMLDetailsElement).open
+function mountDetail<K>(mounted:Set<K>, key:K, event:Event) {
+  if(isOpen(event)) mounted.add(key)
+}
+const routeKey=(row:industryplan.Route)=>row.fromPlanetId+'-'+row.toPlanetId
 const conditions=computed(()=>{
   const groups=new Map<number,industryplan.External[]>()
   for(const e of props.report.external??[]) {
@@ -22,7 +36,7 @@ const otherSites=computed(()=>[...conditions.value.keys()].filter(id=>!props.rep
 const routes=computed(()=>{
   const pairs=new Map<string,industryplan.Route[]>()
   for(const row of props.report.routes??[]) {
-    const key=row.fromPlanetId+'-'+row.toPlanetId
+    const key=routeKey(row)
     const items=pairs.get(key)??[]
     items.push(row); pairs.set(key,items)
   }
@@ -82,7 +96,7 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
 <template>
   <!-- ~ 摘要不展示候选预算、内部错误码或建筑实体编号 -->
   <section class="industry-result">
-    <div class="result-head"><h2 role="status">{{statuses[report.status]??'规划已结束'}}</h2><div v-if="report.exportable" class="export-actions"><n-button size="small" type="primary" :loading="exporting" @click="$emit('export',report.blueprintCount===1?'file':'library')">{{report.blueprintCount===1?'保存蓝图 TXT':'写入游戏蓝图库'}}</n-button><n-button v-if="report.blueprintCount>1" size="small" :disabled="exporting" @click="$emit('export','file')">导出分享 ZIP</n-button></div></div>
+    <div class="result-head"><h2 role="status">{{resultStatus}}</h2><div v-if="report.exportable" class="export-actions"><n-button size="small" type="primary" :loading="exporting" @click="$emit('export',report.blueprintCount===1?'file':'library')">{{report.blueprintCount===1?'保存蓝图 TXT':'写入游戏蓝图库'}}</n-button><n-button v-if="report.blueprintCount>1" size="small" :disabled="exporting" @click="$emit('export','file')">导出分享 ZIP</n-button></div></div>
     <p>{{report.saveName}}<template v-if="report.centerPlanetId"> · 规划中心 <strong>{{siteName(report.centerPlanetId)}}</strong></template></p>
     <p>{{report.planets?.length??0}} 颗{{report.exportable?'建设':'候选'}}星球 · {{report.blueprintCount}} 张施工图 · {{routes.length}} 组星球间运输<span v-if="routes.length">（{{routeSettings.pairs}} 对星球，按方向分组） · {{report.routes.length}} 项货运 · 预计 {{number(warpers)}} 翘曲器/分</span></p>
     <p v-if="report.exportable&&report.planets.length>1">{{constructionRoles.manufacturing}} 颗星承担制造，{{constructionRoles.mining}} 颗星承担采集<span v-if="constructionRoles.both">，其中 {{constructionRoles.both}} 颗两者兼有</span>。</p>
@@ -100,32 +114,61 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
       缺口 <span class="whitespace-nowrap">{{number(report.externalPhotonSupply.shortfallPerMinute)}} 件/分</span>
     </p>
     <div class="target-totals"><span v-for="(target,index) in report.targets" :key="index">{{itemName(target.itemId)}}目标 <strong>{{number(target.ratePerMinute)}}</strong> 件/分</span></div>
-    <p v-if="report.exportable">满足所列条件后的规划净产量 · <span v-for="(target,index) in report.achievedTargets" :key="index">{{itemName(target.itemId)}} {{number(target.ratePerMinute)}} 件/分　</span></p>
+    <p v-if="report.achievedTargets?.length">{{report.exportable?'满足所列条件后的规划净产量':'目前已核验的规划净产量'}} · <span v-for="(target,index) in report.achievedTargets" :key="index">{{itemName(target.itemId)}} {{number(target.ratePerMinute)}} 件/分　</span></p>
     <p v-if="report.exportable&&deliverySites.length">实际交付地点 · <span v-for="row in deliverySites" :key="row.planet+'-'+row.item">{{siteName(row.planet)}} 收取{{itemName(row.item)}} {{number(row.rate)}} 件/分　</span></p>
     <p v-if="report.exportable&&generation.length">配套供电 · {{generation.map(([id,count])=>itemName(id)+' × '+number(count)).join('、')}}</p>
     <p v-if="report.exportable&&(photonSites.length||externalPhotons)">临界光子来源 · <span v-for="site in photonSites" :key="site.id">{{site.name}} 接收 {{number(site.rate)}} 个/分　</span><span v-if="externalPhotons">玩家外供 {{number(externalPhotons)}} 个/分</span></p>
     <div v-if="report.exportable&&surplusFlows.length" class="issue"><strong>稳产需要持续处理副产物</strong><p v-for="flow in surplusFlows" :key="flow.site+'-'+flow.item">{{siteName(flow.site)}}每分钟需消纳 {{number(flow.rate)}} 个{{itemName(flow.item)}}。<span v-if="flow.minutes>0">按规划容量，空仓约 {{number(flow.minutes)}} 分钟装满，之后相关产线会堵塞。</span></p></div>
-    <template v-if="report.extraTargets?.length"><h3>充分开发带来的额外产量</h3><div class="target-totals"><span v-for="(target,index) in report.extraTargets" :key="index">{{itemName(target.itemId)}} +{{number(target.ratePerMinute)}} 件/分</span></div><p>{{report.expansionNote}}</p></template>
-    <section v-if="report.resourceGaps?.length"><h3>采集供给缺口</h3><div class="table-scroll"><table><thead><tr><th>原料</th><th>需求 / 分</th><th>已查矿源的速率上限 / 分</th><th>调查情况</th></tr></thead><tbody><tr v-for="gap in report.resourceGaps" :key="gap.itemId"><td>{{itemName(gap.itemId)}}</td><td>{{number(gap.requiredPerMinute)}}</td><td>{{number(gap.availablePerMinute)}}</td><td>{{gap.pendingPlanets?'尚有待查星球':'候选已查完'}}<span v-if="gap.unknownPlanets">，{{gap.unknownPlanets}} 颗资料不足</span></td></tr></tbody></table></div><p>实际采速还取决于能放下的设备和接通的传送带。</p></section>
+    <section v-if="report.development?.completed" aria-label="充分开发结果">
+      <h3>同目标工地优化</h3>
+      <div class="target-totals">
+        <span>基准 {{report.development.baselinePlanets}} 颗 → 最终 {{report.development.finalPlanets}} 颗</span>
+        <span v-if="report.development.baselinePlanets > report.development.finalPlanets">少施工 {{report.development.baselinePlanets - report.development.finalPlanets}} 颗</span>
+      </div>
+      <p v-if="report.development.unresolvedTrials">有 {{report.development.unresolvedTrials}} 次试排未能确认，结果保留最后通过核验的分工。</p>
+      <div v-if="report.development.removedPlanetIds?.length" class="target-totals">
+        <span>已撤工地</span>
+        <n-button v-for="id in report.development.removedPlanetIds" :key="id" size="small" text @click="$emit('select-planet', id)">{{siteName(id)}}</n-button>
+      </div>
+      <details v-if="report.development.relocations?.length">
+        <summary>已核验迁移 · {{report.development.relocations.length}} 项</summary>
+        <ul>
+          <li v-for="move in report.development.relocations" :key="`${move.fromPlanetId}:${move.toPlanetId}`">
+            <n-button size="small" text @click="$emit('select-planet', move.fromPlanetId)">{{siteName(move.fromPlanetId)}}</n-button>
+            <span aria-hidden="true"> → </span>
+            <n-button size="small" text @click="$emit('select-planet', move.toPlanetId)">{{siteName(move.toPlanetId)}}</n-button>
+            <span v-if="move.machines"> · {{number(move.machines)}} 台制造设备</span>
+            <ul v-if="move.mines?.length">
+              <li v-for="mine in move.mines" :key="mine.itemId">{{itemName(mine.itemId)}} {{number(mine.ratePerMinute)}} /min</li>
+            </ul>
+          </li>
+        </ul>
+      </details>
+    </section>
+    <ResourceGaps v-if="report.resourceGaps?.length" :gaps="report.resourceGaps" :advice="report.fogAdvice ?? []" :item-name="itemName" :site-name="siteName" @select-gap="$emit('select-gap', $event)" @select-planet="$emit('select-planet', $event)" />
     <details v-if="report.warnings?.length"><summary>施工与运行说明 · {{report.warnings.length}} 项</summary><ul><li v-for="warning in report.warnings" :key="warning">{{warning}}</li></ul></details>
     <details v-for="id in otherSites" :key="id"><summary>{{siteName(id)}} · 外部配套</summary><PlanetConditions :entries="conditions.get(id)??[]" :item-name="itemName" :site-name="siteName"/></details>
-    <details v-if="routes.length">
+    <details v-if="routes.length" @toggle="mountedRoutes ||= isOpen($event)">
       <summary>{{report.exportable?'运输线路':'候选运输线路'}} · {{routes.length}} 组</summary>
+      <template v-if="mountedRoutes">
       <p>合计 {{number(routeVolume)}} 件/分，{{report.routes.length-interstellarRoutes}} 项在同一恒星系内，{{interstellarRoutes}} 项跨恒星系。翘曲器按满载往返估算，同系运输达到设定的曲速距离也会计入。发货塔从空仓启动时须等第一船装满，可预存一船启动物资。</p>
       <p v-if="mainWarperCargo.length">翘曲器消耗最多的货物 · {{mainWarperCargo.map(([id,cost])=>itemName(id)+' '+number(cost)+' 个/分').join('、')}}</p>
       <p v-if="report.remoteGroup">新塔使用空闲站组 {{report.remoteGroup}}。原版天体航线按星球对和货物设置，同一货物往返两地共用一项。本表涉及 {{routeSettings.goods}} 个这样的组合，请核对已有航线。同一货物发往多地时，逐个检查收货星和到货量。</p>
-      <details v-for="pair in routes" :key="pair[0].fromPlanetId+'-'+pair[0].toPlanetId">
+      <details v-for="pair in routes" :key="routeKey(pair[0])" @toggle="mountDetail(mountedRouteKeys,routeKey(pair[0]),$event)">
         <summary>{{siteName(pair[0].fromPlanetId)}} → {{siteName(pair[0].toPlanetId)}} · {{pair.length}} 项货运</summary>
-        <div class="table-scroll"><table>
+        <div v-if="mountedRouteKeys.has(routeKey(pair[0]))" class="table-scroll"><table>
           <thead><tr><th>货物</th><th>件/分</th><th>往返</th><th>翘曲器/分</th><th>发货塔用电</th></tr></thead>
           <tbody><tr v-for="(route,index) in pair" :key="index"><td>{{itemName(route.itemId)}}</td><td>{{number(route.ratePerMinute)}}</td><td>{{number(route.roundTripSeconds)}} 秒</td><td>{{number(route.warperRatePerMinute)}}</td><td>{{number(route.vesselPowerMw??0)}} MW</td></tr></tbody>
         </table></div>
       </details>
+      </template>
     </details>
-    <details v-if="report.planets?.length"><summary>{{report.exportable?'逐星施工':'候选分工'}} · {{report.planets.length}} 颗星球</summary>
-      <details v-for="planet in report.planets" :key="planet.id" class="planet-detail"><summary>{{planet.star}} / {{planet.name}}<span>{{planet.modules}} 个模块 · {{planet.buildings}} 座建筑</span></summary>
+    <details v-if="report.planets?.length" @toggle="mountedPlanets ||= isOpen($event)"><summary>{{report.exportable?'逐星施工':'候选分工'}} · {{report.planets.length}} 颗星球</summary>
+      <template v-if="mountedPlanets">
+      <details v-for="planet in report.planets" :key="planet.id" class="planet-detail" @toggle="mountDetail(mountedPlanetIds,planet.id,$event)"><summary>{{planet.star}} / {{planet.name}}<span>{{planet.modules}} 个模块 · {{planet.buildings}} 座建筑</span></summary>
+        <template v-if="mountedPlanetIds.has(planet.id)">
         <p>{{planet.stations}} 座物流塔 · {{planet.vessels}} 艘运输船 · {{planet.foundationCells}} 格地基<span v-if="planet.mines?.length"> · 采集{{planet.mines.map(m=>itemName(m.itemId)).join('、')}}</span><span v-if="planet.id===report.centerPlanetId"> · 规划中心</span></p>
-        <div v-for="(sheet,i) in planet.sheets" :key="sheet.id" class="result-head"><p>{{i+1}}. {{sheet.name}} · {{number(sheet.buildings)}} 座建筑、{{number(sheet.foundationCells)}} 格地基</p><n-button size="tiny" @click="$emit('preview',sheet.id)">预览施工图</n-button></div>
+        <div v-for="(sheet,i) in planet.sheets" :key="sheet.id" class="result-head"><p>{{i+1}}. {{sheet.name}} · {{number(sheet.buildings)}} 座建筑、{{number(sheet.foundationCells)}} 格地基</p><n-button v-if="report.exportable" size="tiny" @click="$emit('preview',sheet.id)">预览施工图</n-button></div>
         <PlanetConditions :entries="conditions.get(planet.id)??[]" :item-name="itemName" :site-name="siteName"/>
         <details v-if="planet.fleet?.length">
           <summary>发货塔配船 · {{planet.fleet.length}} 座塔，共 {{planet.vessels}} 艘</summary>
@@ -151,7 +194,9 @@ const surplusFlows=computed(()=>(props.report.planets??[]).flatMap(site=>(site.p
         <details v-if="planet.ports?.length"><summary>物料收支</summary><ul><li v-for="(port,index) in planet.ports" :key="index">{{roles[port.kind]??'物料配套'}} · {{itemName(port.itemId)}} {{number(port.ratePerMinute)}} 件/分<span v-if="port.storageItems&&port.ratePerMinute"> · 空仓约 {{number(port.storageItems/port.ratePerMinute)}} 分钟装满</span></li></ul></details>
         <details v-if="planet.existingSlots?.length"><summary>已有物流货槽需核对 · {{planet.existingSlots.length}} 处</summary><p>已有本地货槽可能与新塔自动配对，开工前请检查相应物品的供需设置。</p><ul><li v-for="(slot,index) in planet.existingSlots" :key="index">{{itemName(slot.itemId)}} · 第 {{slot.slot}} 槽 · {{slot.remote?'已有天体航线':'本地'}}{{slot.logic===1?'供应':'需求'}}</li></ul></details>
         <details v-if="planet.materials?.length"><summary>施工材料与采集位置</summary><ul class="materials"><li v-for="item in planet.materials" :key="item.itemId">{{itemName(item.itemId)}} × {{item.count}}</li></ul><ul><li v-for="(mine,index) in planet.minePlacements" :key="index">{{itemName(mine.facilityId)}} · 经度 {{number(mine.longitude)}}° · 纬度 {{number(mine.latitude)}}° · 覆盖 {{mine.veinIds?.length??0}} 处矿点</li></ul></details>
+        </template>
       </details>
+      </template>
     </details>
   </section>
 </template>

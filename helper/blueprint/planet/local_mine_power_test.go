@@ -2,6 +2,7 @@ package planet
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -103,12 +104,28 @@ func TestLocalDroneFleetMixedItemsAndHardMinimum(t *testing.T) {
 	input := ProductionRequest{Options: ProductionOptions{DroneCargo: 70, DroneSpeed: 16}}
 	var actual industryplan.PlanetActual
 	err := accountLocalFreight(&req, input, &actual)
-	if e, ok := err.(*Error); !ok || e.Code != "PLANET_LOCAL_FLEET" {
+	var inner *Error
+	var feedback *industryplan.LocalFleetError
+	if !errors.As(err, &inner) || inner.Code != "PLANET_LOCAL_FLEET" || !errors.As(err, &feedback) || feedback.Required <= feedback.Capacity || feedback.Capacity != 200 {
 		t.Fatalf("两塔各放满100架仍达不到的本地带口，应阻止整星验收：%v", err)
 	}
 	req.Objects[1].Building.Parameters[2] = 2
-	if err := accountLocalFreight(&req, input, &actual); err != nil {
-		t.Fatalf("本需槽仍可直接远程补库时，不能把同样的本地预算当作硬下界：%v", err)
+	err = accountLocalFreight(&req, input, &actual)
+	if !errors.As(err, &feedback) || feedback.Capacity != 100 || feedback.Required <= 100 || len(actual.Warnings) != 0 {
+		t.Fatalf("槽可直接远程补库时不报硬下界，但未证实的本地派送也不能按100架导出：%v，告警 %v", err, actual.Warnings)
+	}
+}
+
+// TestLocalDroneLoadHonorsRemoteEndpointRates 职责：远处小塔不能占尽全量；使用：对比近远各一个配对塔；边界：只核持续流率。
+func TestLocalDroneLoadHonorsRemoteEndpointRates(t *testing.T) {
+	req := Request{Objects: []Object{{First: Position{}}, {First: Position{Longitude: math.Pi}}, {First: Position{Longitude: 0.01}}}}
+	from := localDroneEndpoint{tower: 0, rate: 8400}
+	peers := []localDroneEndpoint{{tower: 1, rate: 70}, {tower: 2, rate: 8400}}
+	got := localDispatchLoad(&req, from, peers, 8400, 70, 16)
+	want := droneTripMinutes(ilsDroneArc(req.Objects[0].First, req.Objects[1].First), 16) +
+		119*droneTripMinutes(ilsDroneArc(req.Objects[0].First, req.Objects[2].First), 16)
+	if math.Abs(got-want) > 1e-10 {
+		t.Fatalf("最坏路线应先取远塔70件，再由近塔接余量：%.5f != %.5f", got, want)
 	}
 }
 

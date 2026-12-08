@@ -18,19 +18,21 @@ import (
 
 // TemplateMetrics 职责：记录模板执行协调的数据；使用：生成任务结束时采样；边界：不计星面试摆。
 type TemplateMetrics struct {
-	Requests               int64 `json:"requests"`               // Requests 包括需要进入生成协调的前台请求和预取。
-	Hits                   int64 `json:"hits"`                   // Hits 为进入协调后找到的同任务模板数。
-	Waits                  int64 `json:"waits"`                  // Waits 为发现同键正在生成的次数。
-	Starts                 int64 `json:"starts"`                 // Starts 为实际开始模板生成的次数。
-	SessionHits            int64 `json:"sessionHits"`            // SessionHits 为从同一选档的先前订单获得的形状数。
-	PlacementHits          int64 `json:"placementHits"`          // PlacementHits 为已核验工区装配的复用次数。
-	PlacementMisses        int64 `json:"placementMisses"`        // PlacementMisses 为允许复用但未命中的装配次数。
-	PlacementBlocksReused  int64 `json:"placementBlocksReused"`  // PlacementBlocksReused 为复用的制造工序行数，含直连组合内部工序。
-	PlacementObjectsReused int64 `json:"placementObjectsReused"` // PlacementObjectsReused 为复用的制造建筑实体数。
-	PlacementFallbacks     int64 `json:"placementFallbacks"`     // PlacementFallbacks 为复用后的独立落位重试次数。
-	PlacementKeyMillis     int64 `json:"placementKeyMillis"`     // PlacementKeyMillis 为构造工区匹配键的累计毫秒数。
-	PlacementPeakBytes     int64 `json:"placementPeakBytes"`     // PlacementPeakBytes 为各装配缓存估算峰值之和。
-	OffAnchorProofHits     int64 `json:"offAnchorProofHits"`     // OffAnchorProofHits 为复用静态原版校验、仍复核当前占地的次数。
+	Requests                 int64 `json:"requests"`                 // Requests 包括需要进入生成协调的前台请求和预取。
+	Hits                     int64 `json:"hits"`                     // Hits 为进入协调后找到的同任务模板数。
+	Waits                    int64 `json:"waits"`                    // Waits 为发现同键正在生成的次数。
+	Starts                   int64 `json:"starts"`                   // Starts 为实际开始模板生成的次数。
+	SessionHits              int64 `json:"sessionHits"`              // SessionHits 为从同一选档的先前订单获得的形状数。
+	PlacementHits            int64 `json:"placementHits"`            // PlacementHits 为已核验工区装配的复用次数。
+	PlacementMisses          int64 `json:"placementMisses"`          // PlacementMisses 为允许复用但未命中的装配次数。
+	PlacementPrefixesReused  int64 `json:"placementPrefixesReused"`  // PlacementPrefixesReused 为已终检的制造前缀复放次数。
+	PlacementBlocksReused    int64 `json:"placementBlocksReused"`    // PlacementBlocksReused 为复用的制造工序行数，含直连组合内部工序。
+	PlacementObjectsReused   int64 `json:"placementObjectsReused"`   // PlacementObjectsReused 为复用的制造建筑实体数。
+	PlacementFallbacks       int64 `json:"placementFallbacks"`       // PlacementFallbacks 为复用后的独立落位重试次数。
+	PlacementKeyMillis       int64 `json:"placementKeyMillis"`       // PlacementKeyMillis 为构造工区匹配键的累计毫秒数。
+	PlacementPeakBytes       int64 `json:"placementPeakBytes"`       // PlacementPeakBytes 为各装配缓存估算峰值之和。
+	PlacementCapacityRejects int64 `json:"placementCapacityRejects"` // PlacementCapacityRejects 为整星制造工地因任务缓存总量而拒绝暂存。
+	OffAnchorProofHits       int64 `json:"offAnchorProofHits"`       // OffAnchorProofHits 为复用静态原版校验、仍复核当前占地的次数。
 }
 
 // 模板协调的上下文键分别绑定任务执行与选档缓存的生命周期；两者互不替代。
@@ -53,6 +55,7 @@ type templateJobs struct {
 	offAnchorProofs                      offAnchorProofs
 	placementHits, placementMisses       atomic.Int64
 	placementBlocks, placementObjects    atomic.Int64
+	placementPrefixes                    atomic.Int64
 	placementFallbacks, placementKeyNS   atomic.Int64
 }
 
@@ -98,9 +101,11 @@ func TemplateCacheMetrics(ctx context.Context) TemplateMetrics {
 	return TemplateMetrics{
 		Requests: jobs.requests.Load(), Hits: jobs.hits.Load(), Waits: jobs.waits.Load(), Starts: jobs.starts.Load(), SessionHits: jobs.saved.Load(),
 		PlacementHits: jobs.placementHits.Load(), PlacementMisses: jobs.placementMisses.Load(),
-		PlacementBlocksReused: jobs.placementBlocks.Load(), PlacementObjectsReused: jobs.placementObjects.Load(), PlacementFallbacks: jobs.placementFallbacks.Load(),
+		PlacementPrefixesReused: jobs.placementPrefixes.Load(),
+		PlacementBlocksReused:   jobs.placementBlocks.Load(), PlacementObjectsReused: jobs.placementObjects.Load(), PlacementFallbacks: jobs.placementFallbacks.Load(),
 		PlacementKeyMillis: jobs.placementKeyNS.Load() / 1_000_000, PlacementPeakBytes: jobs.placements.peakBytes() + jobs.directPlacements.peakBytes(),
-		OffAnchorProofHits: jobs.offAnchorProofs.hits.Load(),
+		PlacementCapacityRejects: jobs.placements.capacityRejects(),
+		OffAnchorProofHits:       jobs.offAnchorProofs.hits.Load(),
 	}
 }
 
@@ -164,6 +169,11 @@ func noteTemplateHit(ctx context.Context) {
 func buildTemplateOnce(ctx context.Context, templates *sync.Map, key templateBuildKey, successKey string, speculative bool, build func() moduleTemplate) (moduleTemplate, bool) {
 	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
 	timed := key.mode == "direct" || key.mode == "independent-timed"
+	sessionKey := key
+	if key.mode == "direct-fast" {
+		// 快试的正形状与正常直连共享；负结果的身份不变。
+		sessionKey = templateBuildKey{successKey, key.workers, "direct"}
+	}
 	if jobs == nil || buildcore.CandidateBudgetLimited(ctx) {
 		template := build()
 		if ctx.Err() == nil {
@@ -180,19 +190,19 @@ func buildTemplateOnce(ctx context.Context, templates *sync.Map, key templateBui
 		if err := ctx.Err(); err != nil {
 			return moduleTemplate{err: err}, false
 		}
-		if cached, ok := templates.Load(key.shape); ok {
-			jobs.hits.Add(1)
-			return cached.(moduleTemplate), false
-		}
 		if successKey != key.shape {
 			if cached, ok := templates.Load(successKey); ok && cached.(moduleTemplate).err == nil {
 				jobs.hits.Add(1)
 				return cached.(moduleTemplate), false
 			}
 		}
+		if cached, ok := templates.Load(key.shape); ok {
+			jobs.hits.Add(1)
+			return cached.(moduleTemplate), false
+		}
 		session, _ := ctx.Value(templateSessionKey{}).(*TemplateSession)
 		if session != nil {
-			if cached, ok := session.load(key); ok {
+			if cached, ok := session.load(sessionKey); ok {
 				jobs.saved.Add(1)
 				templates.Store(successKey, cached)
 				return cached, false
@@ -226,7 +236,7 @@ func buildTemplateOnce(ctx context.Context, templates *sync.Map, key templateBui
 				if flight.template.err == nil {
 					templates.Store(successKey, flight.template)
 					if session != nil {
-						session.store(key, flight.template)
+						session.store(sessionKey, flight.template)
 					}
 				} else {
 					templates.Store(key.shape, flight.template)

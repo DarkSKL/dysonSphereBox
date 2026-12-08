@@ -3,19 +3,48 @@ package industryplan
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"slices"
 
 	"DysonSphereBox/helper/quant"
 )
 
+// dryFactoryMode 区分保留旱星既有制造、分担过载工地和为戴森球接收器留地的选址要求。
+type dryFactoryMode uint8
+
+const (
+	keepDryFactories    dryFactoryMode = iota // 常规分工只迁湿地上的工序。
+	balanceDryFactories                       // 大型施工在同系旱星之间分摊超出平均规模的工地。
+	avoidReceiverSites                        // 光子自供同时保留接收器用地，允许邻系承接。
+)
+
+// dryFactoryTargetUnits 以十六个标准制造块估计每处工地的初次派单规模。它只用于选址，不限制最终可建台数。
+const dryFactoryTargetUnits = 16 * 32
+
+// drySeedSupply 为分摊过载工厂选择已有的采集回执。首批仍缺矿时可以先移动制造，只优先已实接的矿区。
+// 待全部矿区通过后仍有一次完整分工机会，射线接收器方案继续要求全批预检。
+func drySeedSupply(book Result, surveyErr error, allowPartial bool) (map[int]map[int64]float64, bool) {
+	if surveyErr == nil {
+		return surveyedMineRates(book), true
+	}
+	var batch *siteFeedbackBatch
+	var source *SourcePlacementError
+	if allowPartial && errors.As(surveyErr, &batch) && errors.As(batch.first, &source) && len(batch.surveyedMining) > 0 {
+		return batch.surveyedMining, true
+	}
+	return nil, false
+}
+
 // dryConstructionSeed 先复用实查分工中的旱星，再在已经建设的恒星系内按距离补足少数承接星。
 func dryConstructionSeed(ctx context.Context, seed evaluated, base Result, planets map[int64]Planet, buildable []int64, world World, req Request) (assignment, int, bool) {
-	return dryFactorySeed(ctx, seed, base, planets, buildable, world, req, false)
+	return dryFactorySeed(ctx, seed, base, planets, buildable, world, req, keepDryFactories)
 }
 
 // dryFactorySeed 复用经过矿源勘查的制造分工；自供分支额外保留接收器星的原版施工空间。
-func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets map[int64]Planet, buildable []int64, world World, req Request, sphere bool) (assignment, int, bool) {
+func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets map[int64]Planet, buildable []int64, world World, req Request, mode dryFactoryMode) (assignment, int, bool) {
+	sphere := mode == avoidReceiverSites
+	balance := mode != keepDryFactories
 	maxNew := 8
 	if (!sphere && req.Preference != "construction") || !enabled(req.EnableLogistics, true) ||
 		(req.CenterPlanetID != 0 && !req.autoExpansionCenter) || len(base.Planets) < 3 || world.FactoryLandShare == nil || peakFactoryUnits(base) <= 0 {
@@ -57,10 +86,8 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 	}
 	// 用已经算好的可用分配峰值来估计最低工地数，避免无限扩张到其它星系。
 	needed := (base.Plan.MachineCount + peakFactoryUnits(base) - 1) / peakFactoryUnits(base)
-	if sphere {
-		// 大型自供订单有独立的接收星。每个制造工地先按十六个常规模块分担负荷。
-		const targetUnits = 16 * 32
-		needed = max(needed, (base.Plan.MachineCount+targetUnits-1)/targetUnits)
+	if balance {
+		needed = max(needed, (base.Plan.MachineCount+dryFactoryTargetUnits-1)/dryFactoryTargetUnits)
 		maxNew = min(16, max(maxNew, needed-len(hosts)))
 	}
 	type hostCandidate struct {
@@ -109,8 +136,9 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 	if len(hosts) < 2 || ctx.Err() != nil {
 		return seed.policy, 0, false
 	}
-	policy, ok := migrateWetFactoryGroups(ctx, seed, base, planets, world, req, hosts, sphere)
+	policy, ok := migrateWetFactoryGroups(ctx, seed, base, planets, world, req, hosts, balance)
 	if ok {
+		policy.dryFactoryHosts = make([]int64, 0, len(hosts))
 		for _, site := range hosts {
 			policy.dryFactoryHosts = append(policy.dryFactoryHosts, site.PlanetID)
 		}
@@ -128,6 +156,31 @@ func acceptableDryConstruction(before, after Result, additions int) bool {
 		return false
 	}
 	return true
+}
+
+// acceptableBalancedConstruction 验证分担大工地的实算结果。新增旱星承接制造，新增采集星可供应因改线而变化的燃料和原料。
+// 所有新增矿区仍要实摆，同一交付量、外供约束及退回原分工的条件与常规旱星候选一致。
+func acceptableBalancedConstruction(before, after Result, addedHosts int, hosts []int64) bool {
+	if peakFactoryUnits(after) >= peakFactoryUnits(before) {
+		return false
+	}
+	known := make(map[int64]bool, len(before.Planets)+len(hosts))
+	for _, p := range before.Planets {
+		known[p.PlanetID] = true
+	}
+	for _, id := range hosts {
+		known[id] = true
+	}
+	for _, p := range after.Planets {
+		if known[p.PlanetID] {
+			continue
+		}
+		if len(p.Mines) == 0 || len(p.Plan.Productions) != 0 {
+			return false
+		}
+		addedHosts++
+	}
+	return acceptableDryConstruction(before, after, addedHosts)
 }
 
 func hasExtraUnfundedMining(before, after Result) bool {

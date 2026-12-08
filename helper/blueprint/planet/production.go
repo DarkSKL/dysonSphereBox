@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
@@ -21,9 +22,13 @@ import (
 
 // ProductionOptions 职责：携带生成策略；使用：Generate；边界：仅影响当前星球蓝图。
 type ProductionOptions struct {
-	firstVerifiedLayout bool // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
-	nearMineTowers      bool // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
-	reverseMineHeading  bool // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。
+	firstVerifiedLayout bool        // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
+	nearMineTowers      bool        // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
+	reverseMineHeading  bool        // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。
+	multiBeltMining     bool        // 大矿机最大化模式允许实际接通多个出矿口；预检、基础施工和扩采使用相同的出带策略。
+	minePacking         minePacking // 大矿机合同耗尽后，给该矿种优先试同等出带、少占矿点的布局。
+	dedicatedRelayItem  int         // 已证实机位超限时，对主负担货物重试专用中继。
+	secondRelayItem     int         // 首个专用中继仍使另一货种超限时，保留两种已观测的专用分配。
 	// subdivision 记录本次整星装配是否采用过独立小工区，以及原整块后备的进度。
 	subdivision *moduleSubdivision
 	// DroneCargo/DroneSpeed 使用当前存档的单机载量与速度，供本地矿料配送的飞行用电核验。
@@ -63,7 +68,8 @@ type ProductionRequest struct {
 
 // ProductionResult 职责：交付整星蓝图和已验证边界能力；使用：全局规划复核；边界：缺少任何计划条件时顶层返回错误。
 type ProductionResult struct {
-	miningWitness *MiningWitness
+	miningWitness     *MiningWitness
+	terminalPoleShift bool
 	// RequiredGridMW 是实际设备没有新建发电覆盖的持续用电，单独列入本星外接电网。
 	RequiredGridMW float64
 	// Result 职责：附带整星原版蓝图和锚点；使用：最终导出；边界：不拆成模块发布。
@@ -111,9 +117,17 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 	trial := &moduleSubdivision{retryFastSite: input.Plan.RetryFactoryTemplates}
 	input.Options.subdivision = trial
 	result, err := generate(ctx, input, nil, expansion)
-	if err != nil && ctx.Err() == nil && trial.usedFastSite {
+	if err != nil && (trial.usedFastSite || trial.usedGroupReplay || trial.used) {
+		// 已实测并接通的制造布局可以先试补机组。分工层保留未缩区、未回放的原合同后备。
 		if deferred := industryplan.DeferFastLayoutPower(ctx, err); deferred != nil {
 			return result, deferred
+		}
+	}
+	if err != nil && ctx.Err() == nil && trial.usedFastSite {
+		if trial.replayed.planetID != 0 && shouldRetryManufacturingPlacement(err) {
+			jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
+			jobs.placements.forget(trial.replayed)
+			jobs.placementFallbacks.Add(1)
 		}
 		var placement *industryplan.FactoryPlacementError
 		if input.Plan.DeferFactoryFallback && errors.As(err, &placement) && placement.MinimumPowerMW == 0 &&
@@ -149,13 +163,26 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 			jobs.placements.forget(replayed)
 		}
 	}
-	if err == nil || !trial.used || ctx.Err() != nil {
-		return result, err
+	if err != nil && trial.used && ctx.Err() == nil {
+		// 小工区补救可能多占塔位或用电。后续校验失败时恢复原整块与原选区顺序。
+		trial.retryWhole, trial.placed = true, 0
+		result, err = generate(ctx, input, nil, expansion)
 	}
-	// 小工区补救可能多占塔位或用电。后续校验失败时恢复原整块与原选区顺序。
-	trial.retryWhole, trial.placed = true, 0
-	return generate(ctx, input, nil, expansion)
+	var collision *storagePolePlacementFailure
+	if ctx.Err() == nil && errors.As(err, &collision) {
+		// 本星其余位置保持原搜索候选；在接端口和复核电网之前，不能继续选已知撞对原落点。
+		trial.avoidFinalPole, trial.retryGroupReplay, trial.placed = collision, true, 0
+		trial.replayed = manufacturingPlacementKey{}
+		if moved, movedErr := generate(ctx, input, nil, expansion); movedErr == nil {
+			return moved, nil
+		} else if ctx.Err() != nil {
+			return ProductionResult{}, ctx.Err()
+		}
+	}
+	return result, err
 }
+
+type sourceSurveyBatchKey struct{}
 
 // SurveySourceLoad 复用施工入口核验采集、取水和接收器落位，并返回这些设施的实装负荷。仅完整 Generate 能出图。
 func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoad, error) {
@@ -164,12 +191,50 @@ func SurveySourceLoad(ctx context.Context, input ProductionRequest) (SourceLoad,
 	if used == nil {
 		used = new(bool)
 	}
+	batch := industryplan.BatchSourceSurvey(ctx)
+	if batch {
+		ctx = context.WithValue(ctx, sourceSurveyBatchKey{}, true)
+	}
 	_, err := generate(context.WithValue(ctx, miningWitnessUsedKey{}, used), input, &load, nil)
 	if err != nil && *used && ctx.Err() == nil {
 		load = SourceLoad{}
 		_, err = generate(WithMiningWitness(ctx, nil), input, &load, nil)
 	}
+	if issue := sourceSurveyMaxRetry(ctx, input, err); batch && issue != nil {
+		var alternative SourceLoad
+		_, retry := generate(WithMiningWitness(ctx, nil), input, &alternative, &clusterMining{})
+		if ctx.Err() != nil {
+			return SourceLoad{}, ctx.Err()
+		}
+		if retry == nil {
+			return alternative, nil
+		}
+		var next *Error
+		if errors.As(retry, &next) && next.Code == "PLANET_MINING_SITE" &&
+			(next.mineIndex > issue.mineIndex || next.mineIndex == issue.mineIndex &&
+				next.AvailableRatePerMinute > issue.AvailableRatePerMinute) {
+			issue = next
+		}
+		failure := *issue
+		// 两条路径的失败只核对此完整合同，不能用单条回执覆盖其它需求量。
+		failure.miningRange = nil
+		err = &failure
+	}
 	return load, err
+}
+
+// sourceSurveyMaxRetry 检查普通路径早停的前序固矿是否可能换址；在第一个失败矿种内不能提前满足需求。
+func sourceSurveyMaxRetry(ctx context.Context, input ProductionRequest, err error) *Error {
+	var issue *Error
+	if ctx.Err() != nil || !input.Options.MaximizeMiningOutput ||
+		!errors.As(err, &issue) || issue.Code != "PLANET_MINING_SITE" || issue.mineIndex <= 0 ||
+		issue.mineIndex >= len(input.Plan.Mines) {
+		return nil
+	}
+	if slices.ContainsFunc(input.Plan.Mines[:issue.mineIndex], func(mine industryplan.Mine) bool { return mine.FacilityID == 2316 }) {
+		return issue
+	}
+	return nil
 }
 
 // CheckSourceSites 检查同一采集和接收器合同的落位，供只需几何结果的回放程序使用。供电下限由 SurveySourceLoad 的调用方另算。
@@ -179,7 +244,16 @@ func CheckSourceSites(ctx context.Context, input ProductionRequest) error {
 }
 
 // generate 按合同顺序装配同一批实体。分工预检在采集段完成时退出，制造、物流和供电由完整施工核验。
-func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoad, expansion *clusterMining) (ProductionResult, error) {
+func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLoad, expansion *clusterMining) (result ProductionResult, resultErr error) {
+	if trial := input.Options.subdivision; trial != nil {
+		defer func() {
+			if entry := trial.pendingFast; entry != nil {
+				jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
+				jobs.placements.finishFast(entry, resultCanPublishManufacturing(ctx, result, resultErr))
+				trial.pendingFast = nil
+			}
+		}()
+	}
 	if expansion != nil {
 		// 同一扩采数量遇到工区重排时从空图重新登记，以本轮实接数核对塔数、供电和下一次回退。
 		expansion.placed = 0
@@ -187,123 +261,17 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	stage := industryplan.NewLayoutStageTimer(ctx)
 	stage("地形与已有建筑")
 	defer stage("")
-	plan, detail, options := input.Plan, input.Resources, input.Options
-	fail := func(item int, code, message string) (ProductionResult, error) {
-		return ProductionResult{}, &Error{PlanetID: plan.PlanetID, Item: item, Code: code, Message: message}
-	}
-	if plan.PlanetID <= 0 || plan.PlanetID != detail.Planet.PlanetID {
-		return fail(0, "PLANET_SNAPSHOT", "规划与资源详情不属于同一已验证星球")
-	}
-	if detail.Planet.Gas {
-		return fail(0, "PLANET_GAS_NATIVE_UNSUPPORTED", "原版 25955035 在气态巨星禁用蓝图粘贴")
-	}
-	for _, resource := range detail.Planet.Resources {
-		if resource.Kind == "gas" {
-			return fail(0, "PLANET_GAS_NATIVE_UNSUPPORTED", "原版 25955035 在气态巨星禁用蓝图粘贴")
-		}
-	}
+	plan, options := input.Plan, input.Options
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return ProductionResult{}, err
 	}
-	request := Request{PlanetID: plan.PlanetID, Name: options.Name, GameVersion: options.GameVersion, Foundation: options.Foundation}
-	if point := detail.SpaceCapsule; point != nil {
-		if _, err := savePosition(*point); err != nil {
-			return fail(0, "PLANET_CAPSULE_POSITION", "母星太空舱仍存在，存档缺少可定位的出生点")
-		}
-		request.spaceCapsule = point
-	}
-	request.geothermal = func(p Position) bool { return geothermalSite(input, p) }
-	for _, zone := range detail.RelayZones {
-		position, err := savePosition(zone.Position)
-		if err != nil || zone.PlanetID != plan.PlanetID || !(zone.Radius > 0 && zone.Radius <= 100) {
-			return fail(0, "PLANET_RELAY_ZONE", "存档黑雾基地的中心或活动范围无效")
-		}
-		position.Height = 0
-		request.Obstacles = append(request.Obstacles, Obstacle{Position: position, Radius: zone.Radius, surfaceOnly: true})
-	}
-	for _, enemy := range detail.GroundEnemies {
-		for _, box := range savedEnemyBoxes(enemy) {
-			center, err := savePosition(galaxy.Vector{X: box.Center[0], Y: box.Center[1], Z: box.Center[2]})
-			if err != nil {
-				return fail(0, "PLANET_SNAPSHOT", "存档敌方建筑碰撞盒中心无效")
-			}
-			request.Obstacles = append(request.Obstacles, Obstacle{
-				Position: center, Radius: math.Sqrt(box.HalfSize.Dot(box.HalfSize)), enemyBox: &box,
-			})
-		}
-	}
-	if terrain := detail.Terrain; terrain.WaterItemID != nil && terrain.WaterHeight != nil {
-		dry := *terrain.WaterItemID == 0
-		_, sampled := terrain.HeightAt(galaxy.Vector{X: 1})
-		request.TerrainKnown = dry || sampled
-		if sampled {
-			request.groundPad = func(p Position) bool {
-				h, known := surfaceRadiusAt(terrain, p)
-				// 44 号电杆和 50 号塔的 landOffset 均为零。即使在液面以上也可能因支脚悬空而失败。
-				return known && h >= 199.70 && (dry || h >= 200+*terrain.WaterHeight-.27)
-			}
-		}
-		if !dry {
-			request.pumpSite = func(p Position, yaw float64) bool {
-				return pumpSurfaceFits(p, yaw, terrain)
-			}
-			request.wet = func(p Position) (bool, bool) {
-				point, err := world(p)
-				if err != nil {
-					return false, false
-				}
-				height, ok := terrain.HeightAt(galaxy.Vector{X: float64(point.X), Y: float64(point.Y), Z: float64(point.Z)})
-				delta := height - *terrain.WaterHeight
-				// 原版地形黄金样本曾记录算法 3 最多 3 厘米差异，取 5 厘米保守留量。
-				if !ok || math.Abs(delta) <= .05 {
-					return false, false
-				}
-				return delta < 0, true
-			}
-		}
-	}
-	if !request.TerrainKnown {
-		return fail(0, "PLANET_TERRAIN_UNKNOWN", "存档未提供足以核对建设落点的地表和液面")
-	}
-	if request.Foundation != "" && request.Foundation != "none" && detail.VeinSource == "unknown" {
-		return fail(0, "PLANET_VEINS_UNKNOWN", "矿点位置未知，无法保证铺设地基时保留矿点")
-	}
-	if request.Foundation != "" && request.Foundation != "none" {
-		if err := configureTerrainReform(&request, detail.Terrain); err != nil {
-			return fail(0, "PLANET_FOUNDATION_SNAPSHOT", err.Error())
-		}
-	}
-	occupancyRadii := map[int16]float64{}
-	for _, hole := range detail.GeothermalHoles {
-		p, err := savePosition(hole)
-		if err != nil {
-			return fail(0, "PLANET_SNAPSHOT", err.Error())
-		}
-		// 模型 406 的建造盒水平半宽 6、半长 5.75，中心向后偏 0.8 米。
-		p.Height = 0
-		request.Obstacles = append(request.Obstacles, Obstacle{Position: p, Radius: math.Hypot(6, 5.75+.8)})
-	}
-	for _, entry := range detail.Buildings {
-		point, err := savePosition(entry.Position)
-		if err != nil {
-			return fail(int(entry.ItemID), "PLANET_SNAPSHOT", err.Error())
-		}
-		item := int16(entry.ItemID)
-		radius := occupancyRadii[item]
-		if radius == 0 {
-			radius = occupancyRadius(catalog, item)
-			occupancyRadii[item] = radius
-		}
-		request.Obstacles = append(request.Obstacles, Obstacle{Position: point, Radius: radius, stationItem: item})
-		if end, err := savePosition(entry.EndPosition); err == nil && end != point {
-			request.Obstacles = append(request.Obstacles, Obstacle{Position: end, Radius: radius})
-		}
-	}
-	for _, vein := range detail.Veins {
-		request.protectVein(vein)
+	request, err := savedConstructionRequest(input, catalog)
+	if err != nil {
+		return ProductionResult{}, err
 	}
 	stage("矿区与液体采集")
+	input.Options.multiBeltMining = options.MaximizeMiningOutput
 	input.Options.MaximizeMiningOutput = expansion != nil
 	input.Options.reverseMineHeading = expansion != nil && expansion.reverse
 	actual, mining, err := placeMining(ctx, &request, input, catalog)
@@ -340,6 +308,10 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 			return ProductionResult{}, err
 		}
 		request.mineCoverage = mining
+		if expansion.reverseDominated(mining, input.Options.subdivision) {
+			// 反向试排到此已确定不能替换原图；空蓝图只在内部表示未获选，不能作为施工缓存或交付。
+			return ProductionResult{Mining: mining}, nil
+		}
 	}
 	if expansion != nil && expansion.trimPower && expansion.placed > 0 && plan.Power != nil {
 		return finishClusterPower(ctx, input, request, actual, mining, baseMines, catalog, stage)
@@ -390,15 +362,20 @@ func finishProduction(ctx context.Context, input ProductionRequest, request Requ
 			}
 		}
 	}
-	output, err := Build(ctx, request)
+	output, request, err := buildProductionGeometry(ctx, request, plan, catalog)
 	if err != nil {
 		return ProductionResult{}, err
 	}
 	if options.MiningStationLimit > 0 && output.StationCount > options.MiningStationLimit && optionalMines > 0 {
 		return fail(0, "PLANET_MINING_STATIONS", "扩采矿机接驳后超过本星物流塔数量上限")
 	}
-	return ProductionResult{Result: output, Actual: actual, Mining: mining, RequiredGridMW: request.requiredGridMW,
+	return ProductionResult{Result: output, Actual: actual, Mining: mining, RequiredGridMW: request.requiredGridMW, terminalPoleShift: request.finalPoleShift,
 		miningWitness: captureMiningWitness(ctx, input, request, mining)}, nil
+}
+
+// resultCanPublishManufacturing 保证最终蓝图确是已验的同一份制造几何。末端移动过电杆时，不能把暂存的旧位置认证通过。
+func resultCanPublishManufacturing(ctx context.Context, result ProductionResult, err error) bool {
+	return err == nil && ctx.Err() == nil && result.Blueprint != "" && !result.terminalPoleShift
 }
 
 // productionMaterialPlan 职责：将边界间直通流从制造黑盒切出；使用：独立物流、采集和供电设施另行承担这些流量；边界：保留生产配方消耗、制造和联产的全部物料，不修改整星计划。
@@ -549,7 +526,9 @@ func placementConflictWithRadii(objects []Object, index obstacleIndex, catalog *
 
 // firstOccupiedObject 返回第一个与现有占用冲突的实体；同一模板平移后可以先核对这个实体的新位置。
 func firstOccupiedObject(objects []Object, index obstacleIndex, catalog *placement.Catalog, radii []float64) int {
-	for i, obj := range objects {
+	var projection geometry.SurfaceProjection32
+	for i := range objects {
+		obj := &objects[i]
 		radius := 0.
 		if radii != nil {
 			radius = radii[i]
@@ -560,16 +539,16 @@ func firstOccupiedObject(objects []Object, index obstacleIndex, catalog *placeme
 				radii[i] = radius
 			}
 		}
-		if occupiedObject(obj, radius, index) {
+		if occupiedObject(obj, radius, index, &projection) {
 			return i
 		}
 	}
 	return -1
 }
 
-func occupiedObject(obj Object, radius float64, index obstacleIndex) bool {
+func occupiedObject(obj *Object, radius float64, index obstacleIndex, projection *geometry.SurfaceProjection32) bool {
 	for _, p := range []Position{obj.First, obj.Second} {
-		point, err := world(p)
+		point, err := projection.World32(geometry.Radians(p.Longitude), geometry.Radians(p.Latitude), geometry.HeightLayers(p.Height))
 		if err != nil || index.conflicts(point, radius) || index.stationConflict(point, obj.Building.ItemID) {
 			return true
 		}

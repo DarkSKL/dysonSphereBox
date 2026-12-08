@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/geometry"
+	"DysonSphereBox/helper/blueprint/build/placement"
 )
 
 // TestOffAnchorProofRechecksPlacement 验证首次完整检查、重复检查、连接身份、地形和取消。
@@ -75,5 +77,80 @@ func TestOffAnchorProofRechecksPlacement(t *testing.T) {
 	cancel()
 	if err := scope.verify(ctx, req, doc, at); !errors.Is(err, context.Canceled) || cache.hits.Load() != 3 {
 		t.Fatal("取消时不应结果通过或增加命中")
+	}
+}
+
+func TestOffAnchorCompletePrefixChecksDynamicPlacementOnce(t *testing.T) {
+	ctx := t.Context()
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	segments, _ := geometry.LongitudeSegmentsAtGrid(1, geometry.Vanilla200)
+	at := Position{Latitude: float64(latitudeStep)}
+	doc := blueprint.Document{
+		Areas:     []blueprint.Area{{Index: 0, ParentIndex: -1, AreaSegments: int16(segments)}},
+		Buildings: []blueprint.Building{{ItemID: 2201, ModelIndex: 44, InputObjIdx: -1, OutputObjIdx: -1}},
+	}
+	var baseline []Object
+	for _, trusted := range []bool{false, true} {
+		calls := 0
+		req := Request{PlanetID: 17, groundPad: func(Position) bool { calls++; return true }}
+		occupied := newObstacleIndex(req.Obstacles)
+		occupied.manufacturingPrefix = trusted
+		cur := &moduleSiteCursor{preferred: &at}
+		result, err := placeManufacturingTemplate(ctx, req, doc, 0, build.DensityLatitudeOption{Value: "equator"}, "工区", cur, occupied, catalog)
+		if err != nil || len(result) != 1 || cur.placedAt != at {
+			t.Fatalf("离锚点未通过：%+v / %v", result, err)
+		}
+		if !trusted {
+			baseline = result
+			if calls != 2 {
+				t.Fatalf("旧动态核验次数 %d，预期2", calls)
+			}
+		} else if calls != 1 || !reflect.DeepEqual(result, baseline) {
+			t.Fatalf("重复地面取样或改变实体：%d / %+v", calls, result)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		cur.preferred = &at
+		if _, err := placeManufacturingTemplate(cancelled, req, doc, 0, build.DensityLatitudeOption{Value: "equator"}, "工区", cur, occupied, catalog); !errors.Is(err, context.Canceled) {
+			t.Fatalf("已取消的离锚点被接受：%v", err)
+		}
+	}
+}
+
+func TestOffAnchorDoesNotReuseFoundationOrInvalidObstacle(t *testing.T) {
+	ctx := t.Context()
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	segments, _ := geometry.LongitudeSegmentsAtGrid(1, geometry.Vanilla200)
+	at := Position{Latitude: float64(latitudeStep)}
+	doc := blueprint.Document{
+		Areas:     []blueprint.Area{{Index: 0, ParentIndex: -1, AreaSegments: int16(segments)}},
+		Buildings: []blueprint.Building{{ItemID: 2302, ModelIndex: 62, InputObjIdx: -1, OutputObjIdx: -1}},
+	}
+	region := build.DensityLatitudeOption{Value: "equator", LatitudeLow: -3, LatitudeHigh: 3}
+	req := Request{PlanetID: 17, Foundation: "construction", TerrainKnown: true, groundPad: func(Position) bool { return false }}
+	occupied := newObstacleIndex(nil)
+	occupied.manufacturingPrefix = true
+	// 只试一个已知离锚位置：施工时预期铺地基不等于临时独立模板已经通过无地基支脚校验。
+	cursor := &moduleSiteCursor{preferred: &at, row: len(moduleLatitudeRows(doc, 0, region, catalog))}
+	if got, err := placeManufacturingTemplate(ctx, req, doc, 0, region, "工区", cursor, occupied, catalog); err != nil || len(got) != 0 {
+		t.Fatalf("地基选项绕过了独立定位支脚检查：%d / %v", len(got), err)
+	}
+	req.Foundation, req.groundPad = "", nil
+	req.Obstacles = []Obstacle{{Position: at, Radius: 0}}
+	occupied = newObstacleIndex(req.Obstacles)
+	occupied.manufacturingPrefix = validPlacementObstacles(req.Obstacles)
+	cursor = &moduleSiteCursor{row: 1} // 首个原生锚点之后开始扫整数纬行。
+	got, err := placeManufacturingTemplate(ctx, req, doc, 0, region, "工区", cursor, occupied, catalog)
+	var bad *Error
+	if len(got) != 0 || !errors.As(err, &bad) || bad.Code != "PLANET_OBSTACLE" {
+		t.Fatalf("无效存量没有沿用原错误：%d / %v", len(got), err)
 	}
 }

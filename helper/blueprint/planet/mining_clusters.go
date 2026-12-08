@@ -5,7 +5,6 @@ package planet
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"slices"
 
@@ -20,6 +19,15 @@ type clusterMining struct {
 	limit, placed int
 	reverse       bool
 	trimPower     bool
+	// incumbent 只用于反向候选。全量矿机出带仍不优于已验方案时，后续的供电与编码不能提高这个上界。
+	incumbent []MiningCoverage
+}
+
+// reverseDominated 可在没有旧工区后备被本轮启用时淘汰不可能胜出的反向矿路。
+// 有后备时仍跑原校验：末段失败可能触发换工区，继而改变尚可接驳的矿位。
+func (exp *clusterMining) reverseDominated(mining []MiningCoverage, trial *moduleSubdivision) bool {
+	return exp.incumbent != nil && !improvesClusterRates(exp.incumbent, mining) &&
+		(trial == nil || !trial.usedFastSite && !trial.used && !trial.usedGroupReplay && trial.replayed.planetID == 0)
 }
 
 // hasSolidMine 限定扩采设备为普通与大型固体矿机，油井和抽水站沿用订单速率。
@@ -37,12 +45,12 @@ func generateWithClusterMining(ctx context.Context, input ProductionRequest) (Pr
 	if !slices.ContainsFunc(points, func(p veinPoint) bool { return p.kind != 7 && !p.occupied && p.newMiners == 0 }) {
 		return best, nil
 	}
-	alternative := clusterMining{limit: math.MaxInt, reverse: true}
+	alternative := clusterMining{limit: math.MaxInt, reverse: true, incumbent: best.Mining}
 	next, err := generateWithLayoutRetries(ctx, input, &alternative)
 	if ctx.Err() != nil {
 		return ProductionResult{}, ctx.Err()
 	}
-	if err == nil && improvesClusterRates(best.Mining, next.Mining) {
+	if err == nil && next.Blueprint != "" && improvesClusterRates(best.Mining, next.Mining) {
 		return next, nil
 	}
 	return best, nil
@@ -92,7 +100,7 @@ func verifiedClusterMining(ctx context.Context, input ProductionRequest) (Produc
 		}
 		best, low = next, trial.limit
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, fmt.Sprintf("已在原订单之外接入 %d 台固体矿机。继续扩采时遇到限制：%v", low, limitCause))
+	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
 	return best, nil
 }
 
@@ -166,6 +174,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 	}
 	reach := float64(minerScanRadius)
 	var sources []clusterSource
+	maxOutlets := 1
 	for _, mine := range input.Plan.Mines {
 		if mine.FacilityID != 2301 && mine.FacilityID != 2316 {
 			continue
@@ -182,6 +191,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			reach = max(reach, recordRadius(catalog, blueprint.Building{ItemID: 2316, ModelIndex: 256})+2)
 		}
 		sources = append(sources, clusterSource{mine: mine, owners: owners, infinite: infinite[mine.ItemID]})
+		maxOutlets = max(maxOutlets, miningOutletCount(input.Options, mine.FacilityID))
 	}
 	points := clusterPoints(req, input, mining)
 	neighbors := indexVeinNeighborhoods(points, reach)
@@ -202,7 +212,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			if err != nil {
 				return nil, err
 			}
-			if rate < beltRate {
+			if rate < beltRate*float64(miningOutletCount(options, source.mine.FacilityID)) {
 				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), source.owners, &source.search, true, surface)
 				if err != nil {
 					return nil, err
@@ -218,7 +228,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			if rate > bestRate {
 				chosen, route, ids, bestRate = source, layout, covered, rate
 			}
-			if bestRate == beltRate {
+			if bestRate == beltRate*float64(maxOutlets) {
 				break
 			}
 		}

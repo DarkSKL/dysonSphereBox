@@ -20,6 +20,8 @@ func (e decodeError) Error() string { return e.message }
 
 // reader 职责：维护快照游标和必要查询区段；使用：单次解析独占；边界：不写文件、不跨解析复用。
 type reader struct {
+	saveFormat int64        // 档头格式号，与原版构建号成对校验。
+	darkFog    darkFogFacts // 仅保留掉落资格、筛选及倍率相关的存档事实。
 	// capsuleRemoved 表示存档已经记录回收或跳过初始太空舱。
 	capsuleRemoved bool
 	// 厂区解码期间借用货运缓冲，仅保留分拣器投放点已证实的结果。
@@ -132,9 +134,31 @@ func (r *reader) expect(value, expected int64, field string) {
 	}
 }
 
+// readSaveFormat 职责：选择原版主档格式；使用：主档头；边界：不把未知版本按最新布局猜读。
+func (r *reader) readSaveFormat() {
+	r.saveFormat = r.number(4, true)
+	if r.saveFormat != 7 && r.saveFormat != 8 {
+		r.section = "GameSave.version"
+		r.fail(fmt.Sprintf("不支持的版本 %d（支持 7、8）", r.saveFormat))
+	}
+}
+
+// expectSaveVersion 职责：按主档格式校验分段版本；使用：仅用于近版有差异的区段；边界：不接受混用旧新区段。
+func (r *reader) expectSaveVersion(oldVersion, newVersion int64, field string) {
+	expected := oldVersion
+	if r.saveFormat == 8 {
+		expected = newVersion
+	}
+	r.expect(r.number(4, true), expected, field)
+}
+
 // gameVersion 职责：限定已核对的游戏版本；使用：读取主档头之后；边界：新版本需核对布局后显式支持。
 func (r *reader) gameVersion(v *layoutGameSave) {
-	if v.majorGameVersion != 0 || v.minorGameVersion != 10 || v.releaseGameVersion != 35 || v.buildGameVersion != 29151 {
+	// 29659 的原版存档读写与 29642 使用同一 v8 布局。
+	validBuild := r.saveFormat == 7 && v.buildGameVersion == 29151 ||
+		r.saveFormat == 8 && (v.buildGameVersion == 29642 || v.buildGameVersion == 29659)
+	if v.majorGameVersion != 0 || v.minorGameVersion != 10 || v.releaseGameVersion != 35 ||
+		!validBuild {
 		r.fail(fmt.Sprintf("不支持的游戏版本 %d.%d.%d.%d", v.majorGameVersion, v.minorGameVersion, v.releaseGameVersion, v.buildGameVersion))
 	}
 	if v.fileLength != int64(len(r.data)) {

@@ -241,3 +241,34 @@ func TestFuelBatchFallsBackToSingleSite(t *testing.T) {
 		t.Fatalf("窄地带未保留原单台落位能力：%v / %+v", doc.Summary.ItemCounts, actual.Power)
 	}
 }
+
+// TestFuelBatchUsesStaggeredLatitudeFallback 核对粗格之外的岛带仍可装配原约定机组和燃料，不减少实放台数。
+func TestFuelBatchUsesStaggeredLatitudeFallback(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	req := Request{PlanetID: 101, TerrainKnown: true, wet: func(p Position) (bool, bool) {
+		row := p.Latitude / float64(latitudeStep)
+		return row < 74 || row > 95, true
+	}}
+	power := industryplan.PowerPlan{FacilityID: 2210, FuelItemID: 1803, Count: 9, PowerMW: 648, FuelRatePerMinute: 5.4}
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, Power: &power, Ports: []industryplan.Port{{ItemID: 1803, Kind: "import", RatePerMinute: 5.4}}}}
+	actual := industryplan.PlanetActual{}
+	if err := appendPower(t.Context(), &req, input, &actual, catalog); err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := blueprint.Decode(built.Blueprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Summary.ItemCounts[2210] != 9 || actual.Power == nil || actual.Power.Count != 9 ||
+		math.Abs(actual.Power.FuelRatePerMinute-5.4) > 1e-9 || actual.Power.PowerMW != 648 {
+		t.Fatalf("未按原合同完成补充落位：%v / %+v", doc.Summary.ItemCounts, actual.Power)
+	}
+}

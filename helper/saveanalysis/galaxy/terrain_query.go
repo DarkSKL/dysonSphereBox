@@ -115,6 +115,10 @@ func modifiedHeightCM(grid HeightGrid, modData []byte, index int) float64 {
 	}
 	mod := modData[index/2] >> (4 * (index % 2))
 	level := mod & 3
+	if level == 0 {
+		// 原始厘米高度来自 uint16，转换到单精度也不丢位。
+		return height
+	}
 	target := float64(20020 + 133*int(mod>>2&3))
 	if level == 3 {
 		return target

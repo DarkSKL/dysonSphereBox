@@ -2,11 +2,34 @@ package industryplan
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
 	"DysonSphereBox/helper/quant"
 )
+
+// TestDrySeedSupplyUsesOnlyVerifiedMines 当矿区尚未全部通过时，旱星首选只接收有回执的矿，不污染完整分工。
+func TestDrySeedSupplyUsesOnlyVerifiedMines(t *testing.T) {
+	book := Result{Planets: []PlanetPlan{
+		{PlanetID: 1, Mines: []Mine{{ItemID: 1006, RatePerMinute: 600}}},
+		{PlanetID: 2, Mines: []Mine{{ItemID: 1006, RatePerMinute: 900}}},
+	}}
+	batch := &siteFeedbackBatch{first: &SourcePlacementError{ItemID: 1006, Err: errors.New("第二颗矿星未通过")},
+		surveyedMining: map[int]map[int64]float64{1006: {1: 600}}}
+	if got, ok := drySeedSupply(book, batch, true); !ok || len(got[1006]) != 1 || got[1006][1] != 600 {
+		t.Fatalf("未验矿区进入了分配依据：%v", got)
+	}
+	if _, ok := drySeedSupply(book, batch, false); ok {
+		t.Fatal("要求完整预检的分工使用了部分矿区")
+	}
+	if got, ok := drySeedSupply(book, nil, false); !ok || got[1006][2] != 900 {
+		t.Fatal("全批通过后应保留全部已核矿区")
+	}
+	if _, ok := drySeedSupply(book, context.Canceled, true); ok {
+		t.Fatal("取消的调查仍触发了分工")
+	}
+}
 
 // TestDryConstructionAddsOnlyNearestVacantSibling 验证优先复用干星，只补足最邻近的空旱星。
 func TestDryConstructionAddsOnlyNearestVacantSibling(t *testing.T) {
@@ -62,5 +85,59 @@ func TestDryConstructionAllowsQualifiedFreightAndRejectsUnfunded(t *testing.T) {
 	after.External = []External{{ItemID: 1007, Kind: "resource-shortfall", RatePerMinute: 1}}
 	if acceptableDryConstruction(before, after, 0) {
 		t.Fatal("把新增矿源缺口转嫁给玩家")
+	}
+}
+
+// TestBalancedDryConstructionSpreadsOneLargeDryFactory 验证已经在旱星上的过载厂也能分担，原始合同保留全部机组。
+func TestBalancedDryConstructionSpreadsOneLargeDryFactory(t *testing.T) {
+	plan := quant.Result{Dataset: "Vanilla", MachineCount: 2048, FlowGraph: &quant.FlowGraph{}}
+	for range 64 {
+		plan.Productions = append(plan.Productions, quant.Production{RecipeID: 1, MachineID: 2302, MachineCount: 32})
+	}
+	ids := []int64{101, 102, 103, 104}
+	sites := []PlanetPlan{{PlanetID: ids[0], Plan: plan, BlockIDs: productionBlockIDs(plan.Productions)}}
+	planets := map[int64]Planet{}
+	for i, id := range ids {
+		planets[id] = Planet{ID: id, StarID: 1, DrySurface: true, Buildable: true}
+		if i > 0 {
+			sites = append(sites, PlanetPlan{PlanetID: id})
+		}
+	}
+	seed := evaluated{policy: assignment{center: ids[0]}, result: Result{CenterPlanetID: ids[0], Plan: plan, Planets: sites}}
+	world := World{FactoryLandShare: func(context.Context, int64) (float64, bool) { return 1, true }}
+	req := Request{Preference: "construction", ConstructionBeltLevel: 1, ConstructionInserterLevel: 1}
+	next, added, ok := dryFactorySeed(t.Context(), seed, seed.result, planets, ids, world, req, balanceDryFactories)
+	used := map[int64]int{}
+	for _, block := range sites[0].BlockIDs {
+		used[next.moves[block]]++
+	}
+	if !ok || added != 0 || len(used) != len(ids) || used[0] != 0 || len(seed.policy.moves) != 0 {
+		t.Fatalf("未将制造分担到已有旱星，新增 %d，分工 %v", added, used)
+	}
+	for _, blocks := range used {
+		if blocks*32 > 2*dryFactoryTargetUnits {
+			t.Fatalf("工地仍集中过多设备 %v", used)
+		}
+	}
+}
+
+// TestBalancedConstructionIncludesNewSource 区分真实新增的配套采集星、额外工厂及未兑现的外供，同时要求最大工地确实缩小。
+func TestBalancedConstructionIncludesNewSource(t *testing.T) {
+	before := Result{Status: "ready", Planets: []PlanetPlan{{PlanetID: 1, Plan: quant.Result{MachineCount: 1000}}}}
+	after := Result{Status: "ready", Planets: []PlanetPlan{
+		{PlanetID: 1, Plan: quant.Result{MachineCount: 500}}, {PlanetID: 2, Plan: quant.Result{MachineCount: 500}},
+		{PlanetID: 3, Mines: []Mine{{ItemID: 1006, RatePerMinute: 360}}},
+	}}
+	if !acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) || acceptableDryConstruction(before, after, 1) {
+		t.Fatal("配套采集星未按实算分工处理")
+	}
+	after.Planets[2].Plan.Productions = []quant.Production{{MachineCount: 1}}
+	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) {
+		t.Fatal("采集星运行了分担合同以外的制造")
+	}
+	after.Planets[2].Plan.Productions = nil
+	after.External = []External{{ItemID: 1006, RatePerMinute: 360, Kind: "resource-shortfall"}}
+	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) {
+		t.Fatal("候选增加了无供货方的煤")
 	}
 }

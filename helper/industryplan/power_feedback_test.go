@@ -42,6 +42,32 @@ func TestLocalFuelRetainsAnEqualPartOfOutboundCoal(t *testing.T) {
 	}
 }
 
+// TestLocalFuelResidualPorts 核对燃料全额抵消后的舍入尾差、真实的小额运输和仍需履约的库存。
+func TestLocalFuelResidualPorts(t *testing.T) {
+	const item, fromID, toID, sent = 1803, 2602, 1201, 70.2
+	for _, residual := range []float64{2.6361135496699717e-12, 2e-6} {
+		from := &location{planet: Planet{ID: fromID}, balance: map[int]float64{item: residual - sent}, fleet: 1,
+			plan: PlanetPlan{OutboundVesselMW: 2, Ports: []Port{{Kind: "export", ItemID: item, PeerPlanetID: toID, RatePerMinute: sent}}}}
+		to := &location{planet: Planet{ID: toID}, balance: map[int]float64{item: sent},
+			plan: PlanetPlan{Ports: []Port{{Kind: "import", ItemID: item, PeerPlanetID: fromID, RatePerMinute: sent, StorageItems: 12}}}}
+		c := candidate{world: map[int64]*location{fromID: from, toID: to}, result: Result{Routes: []Route{{
+			FromPlanetID: fromID, ToPlanetID: toID, ItemID: item, RatePerMinute: sent, VesselLoad: 1, VesselPowerMW: 2, WarperRatePerMinute: 3,
+		}}}}
+		c.retainLocalFuel(item)
+		if len(to.plan.Ports) != 1 || to.plan.Ports[0].StorageItems != 12 {
+			t.Fatal("扣流量时丢失入库义务")
+		}
+		if residual < quant.FlowTolerance(0, 0) {
+			if len(c.result.Routes) != 0 || len(from.plan.Ports) != 0 || to.plan.Ports[0].RatePerMinute != 0 || from.fleet != 0 || from.plan.OutboundVesselMW != 0 {
+				t.Fatal("数值尾差仍占用燃料航线", c.result.Routes)
+			}
+		} else if len(c.result.Routes) != 1 || len(from.plan.Ports) != 1 || math.Abs(c.result.Routes[0].RatePerMinute-residual) > 1e-12 ||
+			from.plan.Ports[0].RatePerMinute != to.plan.Ports[0].RatePerMinute || to.plan.Ports[0].RatePerMinute != c.result.Routes[0].RatePerMinute || from.fleet <= 0 || from.plan.OutboundVesselMW <= 0 {
+			t.Fatal("实际未抵扣的小额燃料没有保留供需与运输", c.result.Routes)
+		}
+	}
+}
+
 // TestMiningPowerFailureReusesMatchingContract 职责：复用交替修复中的真实缺电；使用：逐星施工回归；边界：不同航线、制造或取消没有本次回执。
 func TestMiningPowerFailureReusesMatchingContract(t *testing.T) {
 	ctx, timing := WithLayoutMetrics(t.Context())

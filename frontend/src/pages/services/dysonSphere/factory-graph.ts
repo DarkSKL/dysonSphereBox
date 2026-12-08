@@ -18,6 +18,7 @@ export interface FlowNodeData {
   productionIndex?: number
   production?: quant.Production
   capacity?: quant.ProductionCapacity
+  group?: {blocks: number; machines: number; machineId: number}
   externalSource?: boolean
 }
 export interface FlowLayoutNode {id: string; position: {x: number; y: number}; data: FlowNodeData}
@@ -82,7 +83,7 @@ function configuredCapacity(production: quant.Production | undefined): quant.Pro
  * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 沿后端 SCC 层级排布。
  * measure 只修正节点视觉高度，不参与后端路线、流量分配或蓝图坐标计算。
  */
-export function buildFlowGraph(plan: quant.Result, itemName: (id: number) => string, measure?: (id: string) => number | undefined): FlowLayout {
+export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productions'>, itemName: (id: number) => string, measure?: (id: string) => number | undefined): FlowLayout {
   const graph = plan.flowGraph
   if (!graph) return {nodes: [], edges: [], notice: '此方案没有规范物流图，请重新计算；前端不会推测供需连接。'}
 
@@ -140,6 +141,58 @@ export function buildFlowGraph(plan: quant.Result, itemName: (id: number) => str
   return {nodes, edges, notice: ''}
 }
 
+// =============== 跨星工序总览 ===============
+// 说明：按同一层级、配方、设备与增产设置折叠制造块，沿原始边汇总每种物料；详细画布与施工数据共用原图。
+export function groupProductionBlocks(flow: FlowLayout): FlowLayout {
+  const groups = new Map<string, FlowLayoutNode[]>()
+  const alias = new Map<string, string>()
+  for (const node of flow.nodes) {
+    const p = node.data.production
+    const id = p ? ['process', node.position.x, node.data.itemId, p.recipeId, p.machineId, p.machineType, p.machineLv,
+      p.proliferatorMode, p.productionMode, p.increaseLv, p.increasePoints].join(':') : node.id
+    alias.set(node.id, id)
+    const group = groups.get(id)
+    if (group) group.push(node)
+    else groups.set(id, [node])
+  }
+  if (groups.size === flow.nodes.length) return flow
+
+  const mergePorts = (group: FlowLayoutNode[], side: 'inputs' | 'outputs'): FlowPort[] => {
+    const totals = new Map<number, FlowPort>()
+    for (const node of group) for (const port of node.data[side]) {
+      const current = totals.get(port.itemId)
+      if (current) current.rate += port.rate
+      else totals.set(port.itemId, {...port})
+    }
+    return [...totals.values()].sort((a,b) => a.itemId - b.itemId)
+  }
+  const nodes: FlowLayoutNode[] = []
+  const levels = new Map<string, number>()
+  for (const [id, group] of groups) {
+    const first = group[0]!
+    let data = first.data
+    if (group.length > 1 && data.production) {
+      data = {...data, production: undefined, productionIndex: undefined, capacity: undefined,
+        inputs: mergePorts(group, 'inputs'), outputs: mergePorts(group, 'outputs'),
+        expectedRate: group.reduce((sum, n) => sum + n.data.expectedRate, 0),
+        group: {blocks: group.length, machines: group.reduce((sum, n) => sum + n.data.production!.machineCount, 0), machineId: data.production.machineId}}
+    }
+    levels.set(id, first.position.x / COLUMN_GAP)
+    nodes.push({id, data, position: {x: 0, y: 0}})
+  }
+  const links = new Map<string, FlowLayoutEdge>()
+  for (const original of flow.edges) {
+    const source = alias.get(original.source)!, target = alias.get(original.target)!
+    const id = `${source}>${target}:${original.itemId}:${Number(original.cycle)}`
+    const prior = links.get(id)
+    if (prior) prior.rate += original.rate
+    else links.set(id, {...original, id, source, target})
+  }
+  const edges = [...links.values()]
+  layout(nodes, edges, levels, () => 72)
+  return {nodes, edges, notice: flow.notice}
+}
+
 // =============== 画板分层 ===============
 // 说明：后端完成 SCC 缩并与上游到下游层级；前端只在同列按已知上游的流量重心排序，减少视觉交叉。
 // 边界：循环边完整保留并用虚线标识，不以 DFS 回边删除真实依赖，不把坐标回传为生成输入。
@@ -147,10 +200,16 @@ function layout(nodes: FlowLayoutNode[], edges: FlowLayoutEdge[], levels: Map<st
   const columns = new Map<number, FlowLayoutNode[]>()
   for (const node of nodes) {
     const column = levels.get(node.id) ?? 0
-    columns.set(column, [...(columns.get(column) ?? []), node])
+    const entries = columns.get(column)
+    if (entries) entries.push(node)
+    else columns.set(column, [node])
   }
   const incoming = new Map<string, FlowLayoutEdge[]>()
-  for (const edge of edges) if (!edge.cycle) incoming.set(edge.target, [...(incoming.get(edge.target) ?? []), edge])
+  for (const edge of edges) if (!edge.cycle) {
+    const entries = incoming.get(edge.target)
+    if (entries) entries.push(edge)
+    else incoming.set(edge.target, [edge])
+  }
   const centerY = new Map<string, number>()
   for (const column of [...columns.keys()].sort((a, b) => a - b)) {
     const list = columns.get(column) ?? []

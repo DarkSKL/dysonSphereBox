@@ -166,12 +166,45 @@ func TestIndustryPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle.Report.Exportable = false
+	if _, err = bundle.ReadChunk(101, 0); err == nil {
+		t.Fatal("未开放导出的方案仍暴露可直接复制的蓝图编码")
+	}
+	if _, err = bundle.WriteBook(t.TempDir()); err == nil {
+		t.Fatal("未开放导出的方案写入了蓝图库")
+	}
+	var blocked bytes.Buffer
+	if err = bundle.WriteZIP(&blocked); err == nil || blocked.Len() != 0 {
+		t.Fatal("未开放导出的方案写入了分享包")
+	}
 	if err = bundle.Export(target); err == nil {
 		t.Fatal("不可行方案导出成功")
 	}
 	existing, err := os.ReadFile(target)
 	if err != nil || string(existing) != "原有内容" {
 		t.Fatal("覆盖了原有目标", err)
+	}
+}
+
+// TestIndustryDevelopmentExportGate 核对普通工包与已完成工地合并的导出时机。
+func TestIndustryDevelopmentExportGate(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		develop, verified, want bool
+		development             *industryplan.DevelopmentReport
+	}{
+		{name: "普通已验", verified: true, want: true},
+		{name: "普通未验"},
+		{name: "只有基准", develop: true, verified: true},
+		{name: "正在试排", develop: true, verified: true, development: &industryplan.DevelopmentReport{}},
+		{name: "最终工包尚未核验", develop: true, development: &industryplan.DevelopmentReport{Completed: true}},
+		{name: "整轮结束且最终工包已验", develop: true, verified: true, want: true, development: &industryplan.DevelopmentReport{Completed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := industryplan.Result{Verified: tc.verified, Development: tc.development}
+			if got := permitsConstructionExport(tc.develop, plan); got != tc.want {
+				t.Fatalf("可导出=%v，预期=%v", got, tc.want)
+			}
+		})
 	}
 }
 
