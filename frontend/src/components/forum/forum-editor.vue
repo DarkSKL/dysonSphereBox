@@ -26,6 +26,10 @@ import {
 } from '@lucide/vue'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
+import Table from '@tiptap/extension-table'
+import TableCell from '@tiptap/extension-table-cell'
+import TableHeader from '@tiptap/extension-table-header'
+import TableRow from '@tiptap/extension-table-row'
 import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
@@ -48,6 +52,7 @@ import type {
 import {
   buildForumPreviewSegments,
   extractReferencedResourceSlots,
+  hasMarkdownTable,
   isNumericResourceSlot,
   isTakenDownSlot,
   markdownToTiptapHtml,
@@ -199,11 +204,25 @@ const editor = useEditor({
         .replace(/<img\b[^>]*>/gi, '')
         .replace(/\sdata-forum-resource(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
     },
+    handlePaste: (view, event) => {
+      const text = event.clipboardData?.getData('text/plain') ?? ''
+      if (!hasMarkdownTable(text)) return false
+      const html = markdownToTiptapHtml(text.replace(/\r\n/g, '\n').trim())
+      if (!html) return false
+      // 交给 ProseMirror 的粘贴管线按当前选区插入，避免段落被切出多余空行。
+      event.preventDefault()
+      view.pasteHTML(html)
+      return true
+    },
   },
   extensions: [
     StarterKit.configure({
       heading: {levels: [1, 2, 3, 4]},
     }),
+    Table.configure({resizable: false}),
+    TableRow,
+    TableHeader,
+    TableCell,
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -933,6 +952,50 @@ const visibleTrayItems = computed(() => (
       margin: 12px 0;
       border: none;
       border-top: 1px solid var(--ds-border-default);
+    }
+
+    table {
+      width: 100%;
+      margin: 10px 0;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 13px;
+    }
+
+    th, td {
+      position: relative;
+      min-width: 50px;
+      padding: 6px 9px;
+      border: 1px solid var(--ds-border-default);
+      vertical-align: top;
+      text-align: left;
+    }
+
+    th {
+      background: var(--ds-bg-panel);
+      font-weight: 600;
+    }
+
+    .selectedCell::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: var(--ds-active-bg);
+      pointer-events: none;
+    }
+
+    .tableWrapper {
+      overflow-x: auto;
+    }
+
+    .column-resize-handle {
+      position: absolute;
+      top: 0;
+      right: -2px;
+      bottom: 0;
+      width: 4px;
+      background: var(--ds-brand);
+      pointer-events: none;
     }
   }
 }

@@ -111,6 +111,8 @@ declare module 'vue' {
     ForumForumSavePickerModal: typeof import('./components/forum/forum-save-picker-modal.vue')['default']
     ForumForumSelfStudioFeed: typeof import('./components/forum/forum-self-studio-feed.vue')['default']
     ForumForumStudioChart: typeof import('./components/forum/forum-studio-chart.vue')['default']
+    ForumForumTableMenu: typeof import('./components/forum/forum-table-menu.vue')['default']
+    ForumForumTableSizePicker: typeof import('./components/forum/forum-table-size-picker.vue')['default']
     ForumForumTitleDrawer: typeof import('./components/forum/forum-title-drawer.vue')['default']
     ForumForumWorkspace: typeof import('./components/forum/forum-workspace.vue')['default']
     LayoutAccountModal: typeof import('./components/layout/account-modal.vue')['default']

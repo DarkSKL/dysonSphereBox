@@ -19,10 +19,12 @@ import {
   Quote,
   Redo2,
   Strikethrough,
+  Table2,
   Undo2,
 } from '@lucide/vue'
 import type {Editor} from '@tiptap/vue-3'
-import {computed} from 'vue'
+import {computed, ref, watch} from 'vue'
+import ForumTableMenu from './forum-table-menu.vue'
 import type {DocEditorMode} from './forum-editor-types'
 
 // =============== 帖子发布页格式与插入工具栏（金山文档风格） ===============
@@ -52,8 +54,15 @@ const emit = defineEmits<{
   (event: 'insert-blueprint'): void
   (event: 'mod-action', key: 'thunderstore' | 'file'): void
   (event: 'insert-save'): void
-  (event: 'source-format', action: SourceFormatAction): void
+  (event: 'source-format', action: SourceFormatAction, payload?: SourceFormatPayload): void
 }>()
+
+export type SourceFormatPayload = {
+  href?: string
+  range?: {start: number; end: number}
+  rows?: number
+  cols?: number
+}
 
 export type SourceFormatAction =
   | 'paragraph'
@@ -71,6 +80,7 @@ export type SourceFormatAction =
   | 'orderedList'
   | 'hr'
   | 'link'
+  | 'table'
 
 // =============== 标题层级下拉（正文 / H1-H4） ===============
 const activeHeadingLabel = computed(() => {
@@ -130,6 +140,26 @@ const unifiedInsertOptions = computed(() => [
     disabled: props.disabled,
   },
 ])
+
+// =============== 表格插入与编辑（弹出层） ===============
+// 说明：弹出层复用 ForumTableMenu：首屏为「插入表格」入口与表格操作按钮，点击入口后切换为尺寸网格。
+// 边界：光标位于表格内时操作按钮可用；源码模式仅插入 Markdown 表格，不执行行列命令。
+const tableMenuOpen = ref(false)
+const tableEditAvailable = ref(false)
+
+watch(tableMenuOpen, (open) => {
+  tableEditAvailable.value = open && props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table'))
+})
+
+function handleInsertTable(size: {rows: number; cols: number}): void {
+  if (props.disabled) return
+  tableMenuOpen.value = false
+  if (props.editorMode === 'source') {
+    emit('source-format', 'table', {rows: size.rows, cols: size.cols})
+    return
+  }
+  props.editor?.chain().focus().insertTable({rows: size.rows, cols: size.cols, withHeaderRow: true}).run()
+}
 
 const totalAttachedKinds = computed(() => (
   props.imageCount
@@ -318,7 +348,7 @@ function handleUnifiedInsert(key: string): void {
 
       <span class="tool-sep" aria-hidden="true" />
 
-      <!-- 列表、引用、代码块、链接、分割线 -->
+      <!-- 列表、引用、代码块、表格、链接、分割线 -->
       <div class="tool-group">
         <button
           type="button"
@@ -364,6 +394,36 @@ function handleUnifiedInsert(key: string): void {
         >
           <Code2 :size="15" :stroke-width="1.9" />
         </button>
+        <n-popover
+          v-model:show="tableMenuOpen"
+          trigger="click"
+          placement="bottom-start"
+          :disabled="disabled"
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="icon-btn"
+              :class="{'is-active': isMarkActive('table')}"
+              title="插入表格"
+              aria-label="插入表格"
+              :disabled="disabled"
+            >
+              <Table2 :size="15" :stroke-width="1.9" />
+            </button>
+          </template>
+
+          <ForumTableMenu
+            :editor="editor"
+            :editor-mode="editorMode"
+            :disabled="disabled"
+            :can-edit="tableEditAvailable"
+            :active="tableMenuOpen"
+            @insert="handleInsertTable"
+            @edit="tableMenuOpen = false"
+          />
+        </n-popover>
         <button
           type="button"
           class="icon-btn"

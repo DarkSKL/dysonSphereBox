@@ -14,6 +14,7 @@ import {
   Quote,
   RemoveFormatting,
   Strikethrough,
+  Table2,
   Unlink,
   X,
 } from '@lucide/vue'
@@ -22,6 +23,7 @@ import type {Editor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {SourceFormatAction} from './forum-editor-toolbar.vue'
+import ForumTableMenu from './forum-table-menu.vue'
 import type {DocEditorMode} from './forum-editor-types'
 
 // =============== 选区悬浮快捷格式工具条 ===============
@@ -43,7 +45,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'source-format', action: BubbleSourceAction, payload?: {href?: string; range?: {start: number; end: number}}): void
+  (event: 'source-format', action: BubbleSourceAction, payload?: {href?: string; range?: {start: number; end: number}; rows?: number; cols?: number}): void
 }>()
 
 const message = useMessage()
@@ -60,6 +62,8 @@ const headingMenuOpen = ref(false)
 const headingMenuUp = ref(false)
 const linkEditing = ref(false)
 const linkUrl = ref('')
+const tablePickerOpen = ref(false)
+const tablePanelRef = ref<HTMLElement | null>(null)
 const stateTick = ref(0)
 
 let pointerDragging = false
@@ -129,6 +133,11 @@ const isLinkActive = computed(() => {
   return props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('link'))
 })
 
+const canEditTable = computed(() => {
+  void stateTick.value
+  return props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table'))
+})
+
 const hasAnyFormatting = computed(() => {
   void stateTick.value
   if (props.editorMode === 'source') return true
@@ -148,6 +157,7 @@ function hideBubble(resetDismiss = false): void {
   visible.value = false
   headingMenuOpen.value = false
   linkEditing.value = false
+  tablePickerOpen.value = false
   savedWysiwygRange = null
   savedSourceRange = null
   if (resetDismiss) {
@@ -327,6 +337,8 @@ function updateWysiwygBubble(): void {
     ed.isFocused
     || Boolean(activeEl && ed.view.dom.contains(activeEl))
     || Boolean(activeEl && bubbleRef.value?.contains(activeEl))
+    || Boolean(activeEl && tablePanelRef.value?.contains(activeEl))
+    || tablePickerOpen.value
   if (!focusInEditorOrBubble) {
     hideBubble()
     return
@@ -378,7 +390,10 @@ function updateSourceBubble(): void {
   }
 
   const activeEl = document.activeElement
-  const focused = activeEl === ta || Boolean(activeEl && bubbleRef.value?.contains(activeEl))
+  const focused = activeEl === ta
+    || Boolean(activeEl && bubbleRef.value?.contains(activeEl))
+    || Boolean(activeEl && tablePanelRef.value?.contains(activeEl))
+    || tablePickerOpen.value
   if (!focused || !lastSourceAnchor) {
     hideBubble()
     return
@@ -426,6 +441,7 @@ function updateBubblePosition(): void {
 function applyHeading(key: 'paragraph' | 'h1' | 'h2' | 'h3' | 'h4'): void {
   if (props.disabled) return
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (props.editorMode === 'source') {
     emit('source-format', key)
     scheduleUpdate()
@@ -445,6 +461,7 @@ function applyHeading(key: 'paragraph' | 'h1' | 'h2' | 'h3' | 'h4'): void {
 function applyFormat(action: 'bold' | 'italic' | 'strike' | 'code' | 'blockquote'): void {
   if (props.disabled) return
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (props.editorMode === 'source') {
     emit('source-format', action)
     scheduleUpdate()
@@ -475,6 +492,7 @@ function applyFormat(action: 'bold' | 'italic' | 'strike' | 'code' | 'blockquote
 function clearSelectionFormatting(): void {
   if (props.disabled) return
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (props.editorMode === 'source') {
     emit('source-format', 'clearFormat')
     scheduleUpdate()
@@ -493,10 +511,32 @@ function clearSelectionFormatting(): void {
   scheduleUpdate()
 }
 
+// =============== 悬浮条表格插入 ===============
+// 说明：入口按钮弹出与主工具栏一致的尺寸选择器，按所选行列在当前选区插入表格。
+// 边界：源码模式携带当前选区范围交由父组件插入 Markdown；可视化模式直接插入原生表格节点。
+function insertTableFromBubble(size: {rows: number; cols: number}): void {
+  if (props.disabled) return
+  tablePickerOpen.value = false
+  if (props.editorMode === 'source') {
+    const ta = props.sourceTextarea
+    const range = ta
+      ? {start: ta.selectionStart ?? 0, end: ta.selectionEnd ?? 0}
+      : undefined
+    emit('source-format', 'table', {rows: size.rows, cols: size.cols, range})
+    scheduleUpdate()
+    return
+  }
+  const ed = props.editor
+  if (!ed) return
+  ed.chain().focus().insertTable({rows: size.rows, cols: size.cols, withHeaderRow: true}).run()
+  scheduleUpdate()
+}
+
 // =============== 悬浮条内联链接直编 ===============
 function openInlineLinkEditor(): void {
   if (props.disabled) return
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (props.editorMode === 'wysiwyg') {
     const ed = props.editor
     if (!ed) return
@@ -612,12 +652,12 @@ function handleEditorFocus(): void {
 }
 
 function handleEditorBlur({event}: {event: FocusEvent}): void {
-  if (linkEditing.value) return
+  if (linkEditing.value || tablePickerOpen.value) return
   const next = event.relatedTarget as Node | null
   if (next && bubbleRef.value?.contains(next)) return
   // 延迟到下一帧，等待焦点落定后再判断是否真正离开编辑器与悬浮条。
   requestAnimationFrame(() => {
-    if (linkEditing.value) return
+    if (linkEditing.value || tablePickerOpen.value) return
     const activeEl = document.activeElement
     if (activeEl && (bubbleRef.value?.contains(activeEl) || attachedEditorDom?.contains(activeEl))) return
     hideBubble()
@@ -628,6 +668,7 @@ function handleEditorPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
   pointerDragging = true
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (linkEditing.value) {
     linkEditing.value = false
     savedWysiwygRange = null
@@ -639,6 +680,7 @@ function handleSourcePointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
   pointerDragging = true
   headingMenuOpen.value = false
+  tablePickerOpen.value = false
   if (linkEditing.value) {
     linkEditing.value = false
     savedSourceRange = null
@@ -652,7 +694,7 @@ function handleSourcePointerUp(event: PointerEvent): void {
 
 function handleSourceKeyOrBlur(event: Event): void {
   if (event.type === 'blur') {
-    if (linkEditing.value) return
+    if (linkEditing.value || tablePickerOpen.value) return
     const fe = event as FocusEvent
     const next = fe.relatedTarget as Node | null
     if (next && bubbleRef.value?.contains(next)) return
@@ -672,9 +714,10 @@ function handleWindowPointerUp(): void {
 }
 
 function handleWindowPointerDown(event: PointerEvent): void {
-  if (!visible.value && !headingMenuOpen.value && !linkEditing.value) return
+  if (!visible.value && !headingMenuOpen.value && !linkEditing.value && !tablePickerOpen.value) return
   const target = event.target as Node | null
   if (!target) return
+  if (tablePanelRef.value?.contains(target)) return
   if (bubbleRef.value?.contains(target)) return
   if (attachedEditorDom?.contains(target)) {
     headingMenuOpen.value = false
@@ -692,6 +735,11 @@ function handleWindowKeydown(event: KeyboardEvent): void {
   if (headingMenuOpen.value) {
     event.preventDefault()
     headingMenuOpen.value = false
+    return
+  }
+  if (tablePickerOpen.value) {
+    event.preventDefault()
+    tablePickerOpen.value = false
     return
   }
   if (linkEditing.value) {
@@ -1014,6 +1062,37 @@ onBeforeUnmount(() => {
         >
           <Link2 :size="14" :stroke-width="1.95" />
         </button>
+        <n-popover
+          v-model:show="tablePickerOpen"
+          trigger="click"
+          placement="top-end"
+          :disabled="disabled"
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="bubble-btn"
+              title="插入表格"
+              aria-label="插入表格"
+              :disabled="disabled"
+              @mousedown.prevent
+            >
+              <Table2 :size="14" :stroke-width="1.95" />
+            </button>
+          </template>
+          <div ref="tablePanelRef" class="bubble-table-panel">
+            <ForumTableMenu
+              :editor="editor"
+              :editor-mode="editorMode"
+              :disabled="disabled"
+              :can-edit="canEditTable"
+              :active="tablePickerOpen"
+              @insert="insertTableFromBubble"
+              @edit="tablePickerOpen = false"
+            />
+          </div>
+        </n-popover>
         <button
           type="button"
           class="bubble-btn"
@@ -1066,6 +1145,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+// 悬浮条内表格尺寸选择面板（Naive Popover 内容）
+.bubble-table-panel {
+  width: 196px;
+  user-select: text;
 }
 
 .bubble-sep {

@@ -21,6 +21,10 @@ import {
 } from '@lucide/vue'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
+import Table from '@tiptap/extension-table'
+import TableCell from '@tiptap/extension-table-cell'
+import TableHeader from '@tiptap/extension-table-header'
+import TableRow from '@tiptap/extension-table-row'
 import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
@@ -45,6 +49,7 @@ import type {
 import {
   buildForumPreviewSegments,
   extractReferencedResourceSlots,
+  hasMarkdownTable,
   isNumericResourceSlot,
   isTakenDownSlot,
   markdownToTiptapHtml,
@@ -187,58 +192,8 @@ function toggleWidthMode(): void {
   }
 }
 
-// =============== Markdown 表格检测（防止 TipTap 可视化损毁表格） ===============
-// 说明：TipTap 当前未启用表格扩展，将 GFM 表格载入可视化编辑器会破坏表格结构；
-//       因此识别标准 GFM 表格（含引用块内嵌表格、排除围栏代码块内示例），在载入时自动切源码模式并在手动切回可视化时拦阻提示。
-function splitMarkdownTableCells(line: string): string[] {
-  const trimmed = line.trim().replace(/\\\|/g, '\u0000')
-  const unwrapped = trimmed.replace(/^\|/, '').replace(/\|$/, '')
-  return unwrapped.split('|').map((cell) => cell.trim())
-}
-
-function hasMarkdownTable(markdown: string): boolean {
-  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n')
-  let fenceChar = ''
-  let fenceLen = 0
-  let prevLine = ''
-
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/^(?:\s*>\s?)+/, '')
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]
-      if (!fenceChar) {
-        fenceChar = marker[0]
-        fenceLen = marker.length
-        prevLine = ''
-        continue
-      }
-      if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
-        fenceChar = ''
-        fenceLen = 0
-        prevLine = ''
-        continue
-      }
-    }
-    if (fenceChar) continue
-
-    if (prevLine && /^\s*[\s|:-]*\|[\s|:-]*$/.test(line) && prevLine.includes('|')) {
-      const delimCells = splitMarkdownTableCells(line)
-      const headerCells = splitMarkdownTableCells(prevLine)
-      const validDelim = delimCells.length > 0 && delimCells.every((cell) => /^:?-+:?$/.test(cell))
-      const validHeader = headerCells.length === delimCells.length && headerCells.some((cell) => cell.length > 0)
-      if (validDelim && validHeader) {
-        return true
-      }
-    }
-    prevLine = line.trim() ? line : ''
-  }
-  return false
-}
-
 // =============== 编辑状态、作者资料与文案映射 ===============
-const initialHasTable = props.draft.bodyFormat !== 'plain' && hasMarkdownTable(props.draft.body || '')
-const editorMode = ref<DocEditorMode>(initialHasTable ? 'source' : 'wysiwyg')
+const editorMode = ref<DocEditorMode>('wysiwyg')
 const showSourcePreview = ref(true)
 const reviewNoticeDismissed = ref(false)
 const blueprintModalOpen = ref(false)
@@ -585,7 +540,7 @@ function syncActiveHeadingFromSelection(): void {
 }
 
 const editor = useEditor({
-  content: initialHasTable ? '' : markdownToTiptapHtml(props.draft.body || ''),
+  content: markdownToTiptapHtml(props.draft.body || ''),
   editable: !props.draft.submitting,
   editorProps: {
     transformPastedHTML(html: string): string {
@@ -593,11 +548,25 @@ const editor = useEditor({
         .replace(/<img\b[^>]*>/gi, '')
         .replace(/\sdata-forum-resource(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
     },
+    handlePaste: (view, event) => {
+      const text = event.clipboardData?.getData('text/plain') ?? ''
+      if (!hasMarkdownTable(text)) return false
+      const html = markdownToTiptapHtml(text.replace(/\r\n/g, '\n').trim())
+      if (!html) return false
+      // 交给 ProseMirror 的粘贴管线按当前选区插入，避免段落被切出多余空行。
+      event.preventDefault()
+      view.pasteHTML(html)
+      return true
+    },
   },
   extensions: [
     StarterKit.configure({
       heading: {levels: [1, 2, 3, 4]},
     }),
+    Table.configure({resizable: false}),
+    TableRow,
+    TableHeader,
+    TableCell,
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -641,17 +610,12 @@ watch(() => props.draft.editingPostId, () => {
   failedPreviewUrls.value = {}
 })
 
-// 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回 TipTap 与标题高度；
-// 若正文含 GFM Markdown 表格，则自动切至源码模式，防止 TipTap 解析损毁表格结构。
+// 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回 TipTap 与标题高度。
+// 边界：可视化编辑器已注册表格扩展，GFM 表格可双向载入与回写。
 watch(
   () => [props.draft.body, props.draft.loadingEditDetail, props.draft.bodyFormat] as const,
   ([nextBody, loading, format]) => {
     if (loading || format !== 'markdown') {
-      refreshOutline()
-      return
-    }
-    if (!syncingFromEditor && editorMode.value === 'wysiwyg' && hasMarkdownTable(nextBody || '')) {
-      editorMode.value = 'source'
       refreshOutline()
       return
     }
@@ -692,10 +656,6 @@ function handleTitleEnter(): void {
 // =============== 模式切换（可视化 <-> Markdown 源码） ===============
 function switchEditorMode(target: DocEditorMode): void {
   if (editorMode.value === target || isPlainMode.value) return
-  if (target === 'wysiwyg' && hasMarkdownTable(props.draft.body || '')) {
-    message.warning('当前正文包含 Markdown 表格，请在 Markdown 源码模式编辑以防格式丢失')
-    return
-  }
   editorMode.value = target
   if (target === 'wysiwyg') {
     editor.value?.commands.setContent(markdownToTiptapHtml(props.draft.body || ''), false)
@@ -817,7 +777,7 @@ function locateAttachmentInBody(slot: string): void {
 // =============== Markdown 源码快捷格式插入 ===============
 function applySourceFormat(
   action: BubbleSourceAction,
-  payload?: {href?: string; range?: {start: number; end: number}},
+  payload?: {href?: string; range?: {start: number; end: number}; rows?: number; cols?: number},
 ): void {
   const textarea = sourceTextareaRef.value
   const current = props.draft.body || ''
@@ -921,6 +881,44 @@ function applySourceFormat(
     case 'hr':
       prependLine('\n---\n', '')
       return
+    case 'table': {
+      const clampSize = (value: number | undefined): number => {
+        const parsed = Number(value)
+        if (!Number.isFinite(parsed) || parsed < 1) return 3
+        return Math.min(20, Math.trunc(parsed))
+      }
+      const rows = clampSize(payload?.rows)
+      const cols = clampSize(payload?.cols)
+      const header = Array.from({length: cols}, (_, index) => `表头 ${index + 1}`)
+      const cellLine = (value: string) => `| ${Array.from({length: cols}, () => value).join(' | ')} |`
+      const table = [
+        `| ${header.join(' | ')} |`,
+        `| ${Array.from({length: cols}, () => '---').join(' | ')} |`,
+        ...Array.from({length: Math.max(0, rows - 1)}, () => cellLine('内容')),
+      ].join('\n')
+      const firstCell = '表头 1'
+
+      // 可视化模式直接插入原生表格节点，保证后续可继续增删行列与回写 Markdown。
+      if (editorMode.value === 'wysiwyg') {
+        editor.value?.chain().focus().insertTable({rows, cols, withHeaderRow: true}).run()
+        return
+      }
+
+      // 源码模式：在光标处插入，并保证表格前后与相邻段落各留一个空行。
+      const leading = !before || before.endsWith('\n\n')
+        ? ''
+        : before.endsWith('\n') ? '\n' : '\n\n'
+      const trailing = !after
+        ? '\n'
+        : after.startsWith('\n\n')
+          ? ''
+          : after.startsWith('\n') ? '\n' : '\n\n'
+      props.draft.body = `${before}${leading}${table}${trailing}${after}`
+      const tableStart = (before + leading).length
+      const cellStart = tableStart + table.indexOf(firstCell)
+      restoreRange(cellStart, cellStart + firstCell.length)
+      return
+    }
     case 'link': {
       const targetHref = payload?.href?.trim() || 'https://example.com'
       const inner = selected || '链接文字'
@@ -2787,6 +2785,50 @@ onBeforeUnmount(() => {
       margin: 22px 0;
       border: none;
       border-top: 1px solid var(--ds-border-default);
+    }
+
+    table {
+      width: 100%;
+      margin: 14px 0;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 14px;
+    }
+
+    th, td {
+      position: relative;
+      min-width: 60px;
+      padding: 7px 10px;
+      border: 1px solid var(--ds-border-default);
+      vertical-align: top;
+      text-align: left;
+    }
+
+    th {
+      background: var(--ds-bg-panel);
+      font-weight: 600;
+    }
+
+    .selectedCell::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: var(--ds-active-bg);
+      pointer-events: none;
+    }
+
+    .tableWrapper {
+      overflow-x: auto;
+    }
+
+    .column-resize-handle {
+      position: absolute;
+      top: 0;
+      right: -2px;
+      bottom: 0;
+      width: 4px;
+      background: var(--ds-brand);
+      pointer-events: none;
     }
   }
 }

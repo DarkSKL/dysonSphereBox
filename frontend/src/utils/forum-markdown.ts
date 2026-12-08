@@ -17,6 +17,54 @@ import type {
 
 const RESOURCE_LINE_PATTERN = /^\[\[resource:([A-Za-z0-9_-]+)\]\]$/
 
+// =============== GFM 表格识别 ===============
+// 说明：识别标准 GFM 表格（含引用块内嵌表格、排除围栏代码块内示例），供可视化编辑器粘贴 Markdown 表格时转换为 TipTap 文档。
+function splitMarkdownTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/\\\|/g, '\u0000')
+  const unwrapped = trimmed.replace(/^\|/, '').replace(/\|$/, '')
+  return unwrapped.split('|').map((cell) => cell.trim())
+}
+
+export function hasMarkdownTable(markdown: string): boolean {
+  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n')
+  let fenceChar = ''
+  let fenceLen = 0
+  let prevLine = ''
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^(?:\s*>\s?)+/, '')
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]
+      if (!fenceChar) {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+        prevLine = ''
+        continue
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fenceChar = ''
+        fenceLen = 0
+        prevLine = ''
+        continue
+      }
+    }
+    if (fenceChar) continue
+
+    if (prevLine && /^\s*[\s|:-]*\|[\s|:-]*$/.test(line) && prevLine.includes('|')) {
+      const delimCells = splitMarkdownTableCells(line)
+      const headerCells = splitMarkdownTableCells(prevLine)
+      const validDelim = delimCells.length > 0 && delimCells.every((cell) => /^:?-+:?$/.test(cell))
+      const validHeader = headerCells.length === delimCells.length && headerCells.some((cell) => cell.length > 0)
+      if (validDelim && validHeader) {
+        return true
+      }
+    }
+    prevLine = line.trim() ? line : ''
+  }
+  return false
+}
+
 function createForumMarkdownParser() {
   const md = new MarkdownIt({
     html: false,
@@ -363,6 +411,8 @@ function serializeBlockNode(node: JSONContent, listDepth: number): string | null
     }
     case 'horizontalRule':
       return '---'
+    case 'table':
+      return serializeTableNode(node)
     default: {
       if (node.content?.length) {
         return serializeInlineNodes(node.content)
@@ -370,6 +420,65 @@ function serializeBlockNode(node: JSONContent, listDepth: number): string | null
       return null
     }
   }
+}
+
+function serializeTableNode(node: JSONContent): string | null {
+  const rows = node.content ?? []
+  if (!rows.length) return null
+
+  // 按 colspan/rowspan 展开成矩形网格；GFM 表格无法表达合并单元格，展开后保留文本内容。
+  const matrix: string[][] = []
+  rows.forEach((row, rowIndex) => {
+    const rowCells = row.content ?? []
+    let columnIndex = 0
+    for (const cell of rowCells) {
+      while (matrix[rowIndex]?.[columnIndex] !== undefined) {
+        columnIndex += 1
+      }
+      const colspan = Math.max(1, Math.min(20, Number(cell.attrs?.colspan ?? 1) || 1))
+      const rowspan = Math.max(1, Math.min(100, Number(cell.attrs?.rowspan ?? 1) || 1))
+      const text = serializeTableCellContent(cell)
+      for (let r = 0; r < rowspan; r++) {
+        const targetRow = rowIndex + r
+        if (!matrix[targetRow]) matrix[targetRow] = []
+        for (let c = 0; c < colspan; c++) {
+          if (matrix[targetRow][columnIndex + c] === undefined) {
+            matrix[targetRow][columnIndex + c] = r === 0 && c === 0 ? text : ''
+          }
+        }
+      }
+      columnIndex += colspan
+    }
+  })
+
+  const columnCount = matrix.reduce((max, row) => Math.max(max, row.length), 0)
+  if (!columnCount) return null
+
+  const normalized = matrix.map((row) => {
+    const cells = row.slice(0, columnCount)
+    while (cells.length < columnCount) cells.push('')
+    return cells
+  })
+  const [header, ...body] = normalized
+  const headerLine = `| ${header.join(' | ')} |`
+  const dividerLine = `| ${Array.from({length: columnCount}, () => '---').join(' | ')} |`
+  return [headerLine, dividerLine, ...body.map((row) => `| ${row.join(' | ')} |`)].join('\n')
+}
+
+function serializeTableCellContent(cell: JSONContent): string {
+  const parts = (cell.content ?? [])
+    .map((block) => {
+      if (block.type === 'paragraph' || block.type === 'heading') {
+        return serializeInlineNodes(block.content)
+      }
+      return serializeBlockNode(block, 0) ?? ''
+    })
+    .filter((part) => part.length > 0)
+  return parts
+    .join(' ')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim()
 }
 
 function serializeListItem(item: JSONContent, firstPrefix: string, contPrefix: string, nextDepth: number): string {
