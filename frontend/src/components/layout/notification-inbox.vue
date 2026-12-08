@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowUpRight,
+  AtSign,
   CheckCircle2,
   ChevronDown,
   CircleAlert,
@@ -66,7 +67,15 @@ const entryTone = (entry: InboxEntry): EntryTone => {
     if (/审核中|待审核/.test(summary)) return 'pending'
     return 'neutral'
   }
-  if (entry.bizType === 'feedback') return 'feedback'
+  if (
+    entry.bizType === 'feedback'
+    || entry.bizType === 'forum.post'
+    || entry.bizType === 'forum.post.mention'
+    || entry.bizType === 'forum.reply'
+    || entry.bizType === 'forum.reply.mention'
+  ) {
+    return 'feedback'
+  }
   return 'neutral'
 }
 
@@ -76,6 +85,8 @@ const entryIcon = (entry: InboxEntry) => {
   if (tone === 'rejected') return CircleAlert
   if (tone === 'approved') return CheckCircle2
   if (tone === 'pending') return Clock3
+  if (entry.bizType === 'forum.post.mention' || entry.bizType === 'forum.reply.mention') return AtSign
+  if (entry.bizType === 'forum.reply' || entry.bizType === 'forum.post') return MessageSquare
   if (entry.bizType === 'feedback') return MessageSquare
   if (entry.bizType === 'forum.review') return ClipboardCheck
   return Mail
@@ -83,6 +94,10 @@ const entryIcon = (entry: InboxEntry) => {
 
 const bizLabel = (entry: InboxEntry): string => {
   if (entry.bizType === 'forum.review') return '论坛审核'
+  if (entry.bizType === 'forum.post.mention') return '帖子提及'
+  if (entry.bizType === 'forum.reply.mention') return '回复提及'
+  if (entry.bizType === 'forum.reply') return '论坛回复'
+  if (entry.bizType === 'forum.post') return '帖子回复'
   if (entry.bizType === 'feedback') return '反馈星系'
   return '站内信'
 }
@@ -128,9 +143,30 @@ const scheduleScrollIntoView = (entryID: string, trigger: EventTarget | null): v
 }
 
 // =============== 业务能力与审核内联查询 ===============
-// 说明：合法的业务 ID 可跳转反馈星系或原地加载论坛审核详情；通过的审核记录支持直接前往论坛定位。
+// 说明：合法的业务 ID 可跳转反馈星系、直达论坛帖子/指定回复或原地加载论坛审核详情；通过的审核记录支持直接前往论坛定位。
 const canOpenFeedback = (entry: InboxEntry): boolean => !entry.recalledAt && entry.bizType === 'feedback' && /^[1-9]\d*$/.test(entry.bizID)
 const canLoadReview = (entry: InboxEntry): boolean => !entry.recalledAt && entry.bizType === 'forum.review' && /^[1-9]\d*$/.test(entry.bizID)
+
+// 说明：解析论坛直达通知的帖子与回复坐标：兼容历史 forum.post、帖子提及 forum.post.mention 以及回复/提及 forum.reply / forum.reply.mention。
+const parseForumDirectTarget = (entry: InboxEntry): {postId: number; replyId: number} | null => {
+  if (entry.recalledAt) return null
+  if (entry.bizType === 'forum.post' || entry.bizType === 'forum.post.mention') {
+    if (!/^[1-9]\d*$/.test(entry.bizID)) return null
+    const postId = Number(entry.bizID)
+    return Number.isSafeInteger(postId) && postId > 0 ? {postId, replyId: 0} : null
+  }
+  if (entry.bizType === 'forum.reply' || entry.bizType === 'forum.reply.mention') {
+    const match = /^([1-9]\d*):([1-9]\d*)$/.exec(entry.bizID)
+    if (!match) return null
+    const postId = Number(match[1])
+    const replyId = Number(match[2])
+    if (!Number.isSafeInteger(postId) || !Number.isSafeInteger(replyId) || postId <= 0 || replyId <= 0) return null
+    return {postId, replyId}
+  }
+  return null
+}
+
+const canOpenForumDirect = (entry: InboxEntry): boolean => Boolean(parseForumDirectTarget(entry))
 
 const getReviewState = (entry: InboxEntry): InlineReviewState | undefined => reviewStates[entry.bizID]
 
@@ -241,6 +277,22 @@ async function openApprovedForumTarget(entry: InboxEntry): Promise<void> {
     if (accountSessionKey.value !== key) return
     if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
     forumReviewTarget.value = {sessionKey: key, postId: review.postId, replyId}
+    emit('navigate')
+  } catch {
+    if (accountSessionKey.value === key) message.error('无法打开论坛，请重试。')
+  }
+}
+
+// 论坛提及与回复类站内信直达对应帖子，并按需定位高亮指定回复（支持主楼与二级子回复）。
+async function openForumDirectTarget(entry: InboxEntry): Promise<void> {
+  const target = parseForumDirectTarget(entry)
+  const key = accountSessionKey.value
+  if (!target || !key) return
+  try {
+    const failure = await router.push({name: '/community/forum'})
+    if (accountSessionKey.value !== key) return
+    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
+    forumReviewTarget.value = {sessionKey: key, postId: target.postId, replyId: target.replyId}
     emit('navigate')
   } catch {
     if (accountSessionKey.value === key) message.error('无法打开论坛，请重试。')
@@ -370,7 +422,7 @@ onBeforeUnmount(() => {
                 </template>
               </div>
 
-              <div v-if="canOpenFeedback(entry) || canNavigateApprovedReview(entry)" class="inbox-entry-actions">
+              <div v-if="canOpenFeedback(entry) || canNavigateApprovedReview(entry) || canOpenForumDirect(entry)" class="inbox-entry-actions">
                 <n-button
                   v-if="canNavigateApprovedReview(entry)"
                   secondary
@@ -378,6 +430,17 @@ onBeforeUnmount(() => {
                   icon-placement="right"
                   class="inbox-action-btn"
                   @click="openApprovedForumTarget(entry)"
+                >
+                  前往论坛查看
+                  <template #icon><ArrowUpRight :size="14" aria-hidden="true" /></template>
+                </n-button>
+                <n-button
+                  v-else-if="canOpenForumDirect(entry)"
+                  secondary
+                  size="small"
+                  icon-placement="right"
+                  class="inbox-action-btn"
+                  @click="openForumDirectTarget(entry)"
                 >
                   前往论坛查看
                   <template #icon><ArrowUpRight :size="14" aria-hidden="true" /></template>

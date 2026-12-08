@@ -7,6 +7,7 @@
 
 import {claimBlueprintPreview} from './blueprint-preview-host'
 import {enableBlueprintPreviewInteraction} from './blueprint-preview-interaction'
+import {getBlueprintPreviewRenderLoop} from './blueprint-preview-render-loop'
 import type {
   BlueprintLoadOutcome,
   BlueprintViewer as BlueprintViewerInstance,
@@ -67,6 +68,7 @@ export interface BlueprintEditorBridgeHost {
   inputs: BlueprintViewerBridgeInputs
   theme: BlueprintEditorThemePort
   events: BlueprintViewerBridgeEvents
+  retainOnDeactivate?: boolean
 }
 
 /** 供组件 defineExpose 的公开面；与拆分前组件的暴露方法完全一致 */
@@ -153,7 +155,8 @@ const readRootThemeMode = (): BlueprintEditorThemeMode | null => {
  *
  * 生命周期由宿主调用：
  *   activate()  → 建立 ResizeObserver、预加载 ESM、加载当前蓝图
- *   deactivate() / dispose() → 释放实例与全局资源（组件 onDeactivated / onBeforeUnmount）
+ *   deactivate() → 缓存页面暂停渲染，临时预览释放实例
+ *   dispose() → 组件卸载时释放全部资源
  * 输入同步（宿主 watch 中调用）：
  *   load()            → code / revision 变化
  *   selectBuildings() → selectedBuildings 变化
@@ -164,6 +167,8 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private readonly host: BlueprintEditorBridgeHost
 
   private viewer: BlueprintViewerInstance | null = null
+  private renderLoop: ReturnType<typeof getBlueprintPreviewRenderLoop> = null
+  private loadedCode: string | null = null
   private loading = false
   private error = ''
   private buildingCount = 0
@@ -172,7 +177,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private pendingResizeFrame = 0
   private resizeSettleTimer = 0
   private lastSize = {width: 0, height: 0}
-  private active = true
+  private active = false
   private loadVersion = 0
   private releaseHost: (() => void) | null = null
   private releaseInteraction: (() => void) | null = null
@@ -204,7 +209,10 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   // 说明：claimBlueprintPreview 用函数身份判断"是否同一个预览实例"，每次都传新闭包会被误判为另一个实例、
   //       进而触发上一次的释放动作（拆掉刚建好的 ResizeObserver）。这里固定一个引用，语义与拆分前的
   //       组件内 disposeViewer 一致。
-  private readonly disposeRef = (): void => this.teardown()
+  private readonly disposeRef = (): void => {
+    if (this.renderLoop) this.deactivate()
+    else this.teardown()
+  }
 
   constructor(host: BlueprintEditorBridgeHost) {
     this.host = host
@@ -214,6 +222,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 激活：标记活跃、建立尺寸观察、预加载模块并加载当前蓝图；nextTick 由宿主负责 */
   async activate(): Promise<void> {
+    if (this.active) return
     this.active = true
     if (!this.resizeObserver) {
       this.resizeObserver = new ResizeObserver(() => {
@@ -223,17 +232,36 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       const container = this.host.inputs.container()
       if (container) this.resizeObserver.observe(container)
     }
+    if (this.renderLoop) {
+      this.releaseHost = claimBlueprintPreview(this.disposeRef)
+      this.renderLoop.resume()
+      if (this.loadedCode === this.host.inputs.blueprint().code) {
+        this.applyViewerSize()
+        this.selectBuildings(this.host.inputs.selectedBuildings())
+        this.host.events.onReady({buildingCount: this.buildingCount, blank: !this.loadedCode})
+        return
+      }
+    }
     // 有可见尺寸时按需加载预览器；隐藏容器由尺寸观察回调接管。
     await this.loadCurrentBlueprint()
   }
 
-  /** 挂起（onDeactivated）：停止加载并完整释放实例 */
+  /** 挂起：释放前台预览席位，缓存的画布与当前镜头随页面保留。 */
   deactivate(): void {
     this.active = false
-    this.teardown()
+    if (!this.renderLoop) {
+      this.teardown()
+      return
+    }
+    this.stopObserving()
+    this.renderLoop.pause()
+    this.releaseHost?.()
+    this.releaseHost = null
+    if (this.previewSnapshot) this.discardPreview()
+    this.setLoading(false)
   }
 
-  /** 释放（onBeforeUnmount）：语义与 deactivate 一致 */
+  /** 组件卸载时清理画布、观察和 GPU 资源。 */
   dispose(): void {
     this.active = false
     this.teardown()
@@ -243,6 +271,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 同步蓝图编码，只跳过已提交或已暂存的结果。 */
   load(): void {
+    if (!this.active) return
     const {code} = this.host.inputs.blueprint()
     // 仅跳过本轮已提交或等待动画收尾的编码；导入其他蓝图时即时接管。
     if (code === this.committedCode || code === this.pendingCommitBlueprint) return
@@ -259,6 +288,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 聚焦请求（focusRevision 变化时由宿主调用）：选中态已由 selectBuildings 处理，这里只移动镜头 */
   focusRequested(): void {
+    if (!this.active) return
     const index = this.host.inputs.focusIndex()
     if (index === null || !Number.isInteger(index) || index < 0 || index >= this.buildingCount) return
     this.isolate(() => this.viewer?.focusBuilding(index, {select: false}))
@@ -279,6 +309,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   // 说明：预览库提供 selectedBuildings 批量高亮，这里只过滤越界下标并转调；空数组等价取消选中。
   // 边界：库在任一建筑找不到时整次调用失败并保持原选中，因此必须先按建筑总数过滤。
   selectBuildings(indices: number[]): void {
+    if (!this.active) return
     const next = [...new Set(indices)].filter(index => Number.isInteger(index) && index >= 0 && index < this.buildingCount)
     this.isolate(() => this.viewer?.selectedBuildings(next.length ? next : null))
   }
@@ -305,10 +336,11 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   //       转发层另有 beginPreviewReplay 提前合闸、finishPreviewReplay 收尾放行，把完整蓝图压到动画播完之后。
   //       beginPreview 前保存并清空旧正式场景；commitPreview 后丢弃快照；discardPreview 恢复旧场景。
   beginPreview(): void {
-    if (!this.viewer) return
+    if (!this.isReady()) return
     this.finishPreviewReplay()
     if (this.previewSnapshot) this.discardPreview()
     this.committedCode = null
+    this.loadedCode = null
     // 保存旧蓝图快照（编码 + 建筑数），供 discardPreview 恢复
     this.previewSnapshot = {code: this.host.inputs.blueprint().code, buildingCount: this.buildingCount}
     // 清空正式场景：库的 beginPreview 保留旧场景，这里把建筑按 ID 分批摘掉。
@@ -318,6 +350,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   }
 
   applyPreviewDelta(event: unknown): boolean {
+    if (!this.active) return false
     // 防御：仍带候选维度（candidateId）或显式 v4 标记的事件说明页面转发层漏过滤。
     // 此时返回 true 表示"已由上层处理"，但不交给底层库，避免多候选对象污染单场景镜像。
     const value = event as {candidateId?: unknown; protocolVersion?: unknown} | null
@@ -340,6 +373,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   }
 
   commitPreview(blueprint: string): unknown {
+    if (!this.active) return undefined
     // 差量已就绪待重放、或动画正在播放：只缓存完整蓝图，等 finishPreviewReplay 在动画播完后提交，避免整份蓝图提前覆盖动画
     if (this.replayingDeltas || this.replayPending) {
       this.pendingCommitBlueprint = blueprint
@@ -379,9 +413,10 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     // 恢复旧蓝图快照：重新加载旧编码（无编码时回退空白蓝图）、还原建筑数与选中态
     const snapshot = this.previewSnapshot
     this.previewSnapshot = null
-    if (snapshot && this.viewer) {
+    if (snapshot && this.viewer && this.active) {
       const restoreCode = snapshot.code || BLANK_BLUEPRINT
-      this.isolate(() => this.viewer!.loadBlueprint(restoreCode))
+      const outcome = this.isolate(() => this.viewer!.loadBlueprint(restoreCode))
+      if (outcome.ok) this.loadedCode = snapshot.code
       this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? snapshot.buildingCount)
       this.selectBuildings(this.host.inputs.selectedBuildings())
       this.host.events.onReady({buildingCount: this.buildingCount, blank: !snapshot.code})
@@ -390,11 +425,11 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 内部 viewer 实例是否就绪（ESM 已加载且实例已创建）；未就绪时增量预览调用全部静默失败 */
   isReady(): boolean {
-    return this.viewer !== null
+    return this.active && this.viewer !== null
   }
 
   getPreviewing(): boolean {
-    return this.viewer?.previewing ?? false
+    return this.active && (this.viewer?.previewing ?? false)
   }
 
   getPreviewStats(): unknown {
@@ -515,6 +550,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 完整蓝图原子替换：成功后正式场景即新蓝图，跳过 code 变化触发的全量重载 */
   private commitBlueprint(blueprint: string): BlueprintLoadOutcome | undefined {
+    if (!this.active) return undefined
     this.stopClear() // 新场景整份替换，未完成的分批清场没有意义，且会按旧 ID 删到新场景上
     const outcome = this.isolate(() => this.viewer?.commitPreview(blueprint))
     const ok = outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === true
@@ -524,6 +560,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     }
     // commitPreview 内部先建后换，正式场景已替换为新蓝图；跳过 code 变化触发的全量重载
     this.committedCode = blueprint
+    this.loadedCode = blueprint
     this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? 0)
     this.previewSnapshot = null
     const maxBuildings = this.host.inputs.maxBuildings()
@@ -541,20 +578,26 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.releaseInteraction = null
     this.isolate(() => this.viewer?.dispose())
     this.viewer = null
+    this.renderLoop = null
+    this.loadedCode = null
     const context = canvas?.getContext('webgl2') ?? canvas?.getContext('webgl')
     context?.getExtension('WEBGL_lose_context')?.loseContext()
   }
 
-  /** 释放预览器实例、尺寸观察与全部悬挂状态 */
-  private teardown(): void {
+  private stopObserving(): void {
     this.loadVersion++
     this.stopClear()
     if (this.pendingResizeFrame) window.cancelAnimationFrame(this.pendingResizeFrame)
     this.pendingResizeFrame = 0
     window.clearTimeout(this.resizeSettleTimer)
-    this.lastSize = {width: 0, height: 0}
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
+  }
+
+  /** 释放预览器实例、尺寸观察与全部悬挂状态 */
+  private teardown(): void {
+    this.stopObserving()
+    this.lastSize = {width: 0, height: 0}
     this.releaseViewer()
     this.releaseHost?.()
     this.releaseHost = null
@@ -604,6 +647,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     const container = this.host.inputs.container()
     if (!this.active || !container) return
     if (!this.hasRenderableSize()) return
+    this.committedCode = null
     const {code} = this.host.inputs.blueprint()
     const blank = !code
 
@@ -622,10 +666,10 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       phase = 'render'
       // 创建新实例
       if (!this.viewer) {
-        // 登记释放函数，保持全站唯一预览实例
+        // 取得前台渲染席位，缓存实例挂起时会归还席位。
         this.releaseHost = claimBlueprintPreview(this.disposeRef)
         this.viewer = this.isolate(() => new BlueprintViewer(
-          {container: currentContainer, theme: this.host.theme.read()},
+          {container: currentContainer, theme: this.host.theme.read(), autoResize: false},
           {
             // 注册建筑选择事件
             onBuildingSelect: pick => this.isolate(() => {
@@ -635,6 +679,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
             }),
           },
         ))
+        if (this.host.retainOnDeactivate) this.renderLoop = getBlueprintPreviewRenderLoop(this.viewer)
         // 获取画布并启用预览交互（左键平移 / 右键旋转）
         const canvas = this.viewer.getCanvas?.()
         if (canvas) this.releaseInteraction = enableBlueprintPreviewInteraction(this.viewer, canvas)
@@ -646,6 +691,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
         const outcome = this.isolate(() => this.viewer!.loadBlueprint(code))
         if (!outcome.ok) throw new Error(outcome.error.message)
       }
+      this.loadedCode = code
       this.setBuildingCount(this.viewer.getBlueprintData()?.buildings.length ?? 0)
       // 强制重置尺寸并同步画布尺寸
       this.applyViewerSize()

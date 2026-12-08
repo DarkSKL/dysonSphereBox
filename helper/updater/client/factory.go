@@ -1,27 +1,28 @@
 package client
 
-// 文件职责：创建应用自更新需要的 go-selfupdate 更新器和 Gitee 更新源。
+// 文件职责：按发布渠道创建 go-selfupdate 更新源。
 // 使用：updater 根包在检查 Release 或应用更新前调用 New。
 // 边界：只完成对象构造，不访问远端 Release、不下载资产、不读取当前版本。
 
 import (
+	"DysonSphereBox/apiDefinition/system"
 	giteeSource "DysonSphereBox/helper/updater/gitee/source"
+	"fmt"
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
 
-// New 创建 go-selfupdate 更新器和 Gitee 更新源。
-// 职责：集中组装自更新所需的 Source 与 checksum Validator。
-// 使用：updater.CheckAppUpdate 和 updater.UpdateAppSelf 在执行检测或应用更新前调用。
+// NewSource 创建指定渠道的更新源。
+// 职责：将渠道标识映射到 go-selfupdate.Source。
+// 使用：检查更新和应用更新时创建当前任务的附件源。
 // 边界：只完成对象构造，不访问远端 Release，也不下载资产。
-func New(apiBaseURL string, checksumName string) (*selfupdate.Updater, *giteeSource.Source, error) {
-	source, err := giteeSource.NewSource(giteeSource.Config{APIBaseURL: apiBaseURL})
-	if err != nil {
-		return nil, nil, err
+func NewSource(channel string) (selfupdate.Source, error) {
+	switch channel {
+	case system.RepositoryGitee:
+		return giteeSource.NewSource(giteeSource.Config{APIBaseURL: system.GiteeAPIBaseURL})
+	case system.RepositoryGitHub:
+		return selfupdate.NewGitHubSource(selfupdate.GitHubConfig{})
+	default:
+		return nil, fmt.Errorf("unsupported update source %q", channel)
 	}
-	updater, err := selfupdate.NewUpdater(selfupdate.Config{Source: source, Validator: &selfupdate.ChecksumValidator{UniqueFilename: checksumName}})
-	if err != nil {
-		return nil, nil, err
-	}
-	return updater, source, nil
 }

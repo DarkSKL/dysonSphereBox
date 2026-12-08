@@ -3,10 +3,13 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Clock,
   FileText,
   Flag,
-  Image as ImageIcon,
+  LayoutGrid,
+  LayoutList,
   ListTree,
   MessageSquare,
   Package,
@@ -14,10 +17,12 @@ import {
   PenLine,
   PenSquare,
   RefreshCw,
+  Reply,
   RotateCcw,
   Search,
   Send,
   Trash2,
+  Undo2,
   X,
   ZoomIn,
 } from '@lucide/vue'
@@ -33,6 +38,8 @@ import ForumDetailToc from './forum-detail-toc.vue'
 import ForumEditor from './forum-editor.vue'
 import {buildOutlineTree, type DocOutlineHeading} from './forum-editor-types'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumPostCard from './forum-post-card.vue'
+import ForumPostCoverThumb from './forum-post-cover-thumb.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumPostEditorView from './forum-post-editor-view.vue'
 import ForumReportModal from './forum-report-modal.vue'
@@ -48,6 +55,7 @@ import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumReply} from '../../types/forum'
 import {useForumAuthor} from '../../services/forum-repository'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
+import {replaceForumMentionsWithPlainText} from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 社区论坛与个人主页共享工作区 ===============
@@ -65,6 +73,7 @@ const {
   backButtonLabel,
   showAuthorBack,
   isAuthenticated,
+  currentUserId,
   isOwnPostDetail,
   isOwnAuthorProfile,
   categories,
@@ -98,6 +107,9 @@ const {
   repliesLoading,
   repliesError,
   focusedReplyId,
+  childThreads,
+  childThreadsRevision,
+  mentionLocalParticipants,
   authorProfile,
   authorProfileLoading,
   authorProfileError,
@@ -122,6 +134,7 @@ const {
   myOverview,
   myOverviewLoading,
   deletingPostId,
+  deletingReplyId,
   localDrafts,
   localDraftsLoading,
   myTitleCenter,
@@ -132,11 +145,39 @@ const {
   equippingTitleCode,
   postDraft,
   replyDraft,
+  inlineReplyDraft,
   busyResourceAction,
   reportModalOpen,
   reportTarget,
   reportSubmitting,
 } = forum
+
+// =============== 广场帖子展示视图切换（列表 / 网格） ===============
+// 说明：支持在经典列表流与无外框画廊网格之间即时切换，偏好持久化到本地存储并在重开页面后保持。
+// 边界：本地存储不可用时回退默认列表视图；仅影响广场帖子流，不改变搜索、分页和缓存分桶。
+type ForumPostsLayoutMode = 'list' | 'grid'
+
+const POSTS_LAYOUT_STORAGE_KEY = 'dsbox.forum.postsLayout'
+
+function readStoredPostsLayout(): ForumPostsLayoutMode {
+  try {
+    return window.localStorage.getItem(POSTS_LAYOUT_STORAGE_KEY) === 'grid' ? 'grid' : 'list'
+  } catch {
+    return 'list'
+  }
+}
+
+const postsLayout = ref<ForumPostsLayoutMode>(readStoredPostsLayout())
+
+function setPostsLayout(mode: ForumPostsLayoutMode): void {
+  if (postsLayout.value === mode) return
+  postsLayout.value = mode
+  try {
+    window.localStorage.setItem(POSTS_LAYOUT_STORAGE_KEY, mode)
+  } catch {
+    // 浏览器存储不可用时仅保留当前会话状态。
+  }
+}
 
 // =============== 广场帖子搜索交互 ===============
 // 说明：同步顶部搜索输入框内容到论坛列表状态，支持防抖检索、回车即时提交与一键清空。
@@ -155,6 +196,45 @@ async function applyListUpdate(): Promise<void> {
 
 // =============== 详情确认弹窗与头像解析 ===============
 const detailDeleteConfirmOpen = ref(false)
+const withdrawConfirmReplyId = ref(0)
+
+function isOwnReply(reply: ForumReply): boolean {
+  return currentUserId.value > 0 && reply.authorId === currentUserId.value
+}
+
+function getReplySubCount(reply: ForumReply): number {
+  const thread = childThreads[reply.id]
+  if (thread?.expanded) return thread.total
+  return Math.max(reply.subReplyCount ?? 0, reply.subReplies?.length ?? 0)
+}
+
+function getWithdrawConfirmText(reply: ForumReply): string {
+  if (!reply.rootReplyId) {
+    const subCount = getReplySubCount(reply)
+    if (subCount > 0) {
+      return `撤回后该楼层及楼下 ${subCount} 条回复将一并移除且不可恢复，确定撤回吗？`
+    }
+  }
+  return '确定撤回这条评论吗？撤回后将不可恢复。'
+}
+
+function setWithdrawConfirmOpen(replyId: number, open: boolean): void {
+  if (open) {
+    withdrawConfirmReplyId.value = replyId
+  } else if (withdrawConfirmReplyId.value === replyId) {
+    withdrawConfirmReplyId.value = 0
+  }
+}
+
+async function handleConfirmWithdrawReply(reply: ForumReply): Promise<void> {
+  try {
+    await forum.deleteReply(reply)
+  } finally {
+    if (withdrawConfirmReplyId.value === reply.id) {
+      withdrawConfirmReplyId.value = 0
+    }
+  }
+}
 
 function resolveUserAvatar(raw?: string): string {
   if (!raw) return defaultAvatarUrl
@@ -179,6 +259,62 @@ function isPostAuthorReply(reply: ForumReply, detail: ForumPostDetail): boolean 
     return reply.authorId === detail.authorId
   }
   return Boolean(detail.authorName && reply.authorName && reply.authorName === detail.authorName)
+}
+
+// =============== 上下层子回复展示与隐式楼层回复 ===============
+const inlineReplyEditors = new Map<number, InstanceType<typeof ForumEditor>>()
+
+const totalVisibleRepliesCount = computed(() => Math.max(postDetail.value?.replyCount ?? 0, repliesTotal.value))
+
+function resolveReplyAuthorDisplay(reply: ForumReply): {name: string; avatar?: string} {
+  if (accountUser.value && reply.authorId === accountUser.value.ID) {
+    return {
+      name: accountUser.value.nickName || reply.authorName,
+      avatar: accountUser.value.headerImg ?? reply.authorAvatar,
+    }
+  }
+  return {name: reply.authorName, avatar: reply.authorAvatar}
+}
+
+function getVisibleChildReplies(root: ForumReply): ForumReply[] {
+  const thread = childThreads[root.id]
+  if (thread?.expanded) return thread.list
+  return root.subReplies ?? []
+}
+
+function getRemainingCollapsedChildren(root: ForumReply): number {
+  const total = root.subReplyCount ?? 0
+  const shown = root.subReplies?.length ?? 0
+  return Math.max(0, total - shown)
+}
+
+function hasChildThreadSection(root: ForumReply): boolean {
+  return Boolean(
+    (root.subReplyCount ?? 0) > 0
+    || (root.subReplies?.length ?? 0) > 0
+    || childThreads[root.id]?.expanded
+    || inlineReplyDraft.rootReplyId === root.id,
+  )
+}
+
+function bindInlineReplyEditor(rootId: number, el: unknown): void {
+  if (el) {
+    inlineReplyEditors.set(rootId, el as InstanceType<typeof ForumEditor>)
+  } else {
+    inlineReplyEditors.delete(rootId)
+  }
+}
+
+function handleTriggerReply(target: ForumReply): void {
+  const opened = forum.openInlineReply(target)
+  if (!opened) return
+  void nextTick(() => {
+    inlineReplyEditors.get(opened.rootReplyId)?.applyReplyTarget({
+      userId: opened.userId,
+      label: opened.label,
+      replyToReplyId: opened.replyToReplyId,
+    })
+  })
 }
 
 function openMyPostItem(item: ForumMyPostSummary): void {
@@ -314,6 +450,19 @@ const chronicleSkeletonRows = [
   {tone: 'tone-brand', catWidth: '52px', timeWidth: '70px', titleWidth: '70%', excerptWidth: '74%', authorWidth: '68px'},
 ] as const
 
+const forumGridSkeletonCards = [
+  {titleWidth: '72%', excerptWidth: '90%', authorWidth: '58px', timeWidth: '48px'},
+  {titleWidth: '58%', excerptWidth: '82%', authorWidth: '68px', timeWidth: '52px'},
+  {titleWidth: '80%', excerptWidth: '74%', authorWidth: '54px', timeWidth: '46px'},
+  {titleWidth: '64%', excerptWidth: '86%', authorWidth: '64px', timeWidth: '50px'},
+  {titleWidth: '76%', excerptWidth: '68%', authorWidth: '60px', timeWidth: '48px'},
+  {titleWidth: '62%', excerptWidth: '84%', authorWidth: '66px', timeWidth: '52px'},
+  {titleWidth: '70%', excerptWidth: '78%', authorWidth: '56px', timeWidth: '46px'},
+  {titleWidth: '56%', excerptWidth: '88%', authorWidth: '62px', timeWidth: '50px'},
+  {titleWidth: '74%', excerptWidth: '76%', authorWidth: '60px', timeWidth: '48px'},
+  {titleWidth: '66%', excerptWidth: '82%', authorWidth: '58px', timeWidth: '50px'},
+] as const
+
 const replySkeletonRows = [
   {authorWidth: '78px', timeWidth: '104px', lines: ['92%', '64%']},
   {authorWidth: '96px', timeWidth: '104px', lines: ['86%', '94%', '48%']},
@@ -393,7 +542,7 @@ let scrollRafId = 0
 const articleWordCount = computed(() => {
   const raw = postDetail.value?.body || ''
   if (!raw) return 0
-  return raw
+  return replaceForumMentionsWithPlainText(raw, postDetail.value?.mentions)
     .replace(/\[\[resource:[^\]]+\]\]/g, '')
     .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?|\n?```/g, ''))
     .replace(/[#>*`~\-[\]()]/g, '')
@@ -648,6 +797,7 @@ watch([viewMode, currentPostId], () => {
   showBackToTop.value = false
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
+  withdrawConfirmReplyId.value = 0
   detailCoverLightboxOpen.value = false
   titlePinned.value = false
   activeTocAnchorId.value = 'article-top'
@@ -663,12 +813,13 @@ watch(detailMainContentRef, (mainEl) => {
   updateReadingTelemetry()
 }, {flush: 'post'})
 
-// 回复分页与帖子正文独立返回，且可能在新帖 out-in 挂载前就绪；待非退场 DOM 渲染完成后再聚焦通知对应回复。
+// 回复分页与帖子正文独立返回，且可能在新帖 out-in 挂载前就绪；待非退场 DOM 渲染完成后再聚焦通知对应回复（含二级子回复）。
 watchPostEffect(() => {
   if (!focusedReplyId.value || !postDetail.value) return
   const mainEl = detailMainContentRef.value
   void articleBodyRef.value
   void replies.value.length
+  void childThreadsRevision.value
   if (!mainEl || mainEl.closest('[inert]')) return
   const target = mainEl.querySelector<HTMLElement>(`[data-reply-id="${focusedReplyId.value}"]`)
   if (!target) return
@@ -680,6 +831,7 @@ onDeactivated(() => {
   reportModalOpen.value = false
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
+  withdrawConfirmReplyId.value = 0
   detailCoverLightboxOpen.value = false
   if (scrollRafId) {
     cancelAnimationFrame(scrollRafId)
@@ -798,6 +950,45 @@ onBeforeUnmount(() => {
                   <X :size="13" />
                 </button>
               </div>
+              <!-- ~ 广场帖子视图切换（列表 / 网格） -->
+              <!-- * 说明：在信息流列表与通透画廊网格之间即时切换，与搜索框、刷新按钮保持统一 34px 控件高度 -->
+              <!-- * 交互：单选按钮组点击即生效并写入本地存储，支持键盘焦点与悬浮提示 -->
+              <!-- * 依赖：postsLayout 与 setPostsLayout -->
+              <!-- * 边界：切换仅调整前端布局，不重置分类、关键词或当前分页 -->
+              <div class="layout-view-switch" role="radiogroup" aria-label="帖子展示视图">
+                <n-tooltip>
+                  <template #trigger>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="layout-switch-btn"
+                      :class="{'is-active': postsLayout === 'list'}"
+                      :aria-checked="postsLayout === 'list'"
+                      aria-label="列表视图"
+                      @click="setPostsLayout('list')"
+                    >
+                      <LayoutList :size="15" :stroke-width="1.8" aria-hidden="true" />
+                    </button>
+                  </template>
+                  列表视图
+                </n-tooltip>
+                <n-tooltip>
+                  <template #trigger>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="layout-switch-btn"
+                      :class="{'is-active': postsLayout === 'grid'}"
+                      :aria-checked="postsLayout === 'grid'"
+                      aria-label="网格视图"
+                      @click="setPostsLayout('grid')"
+                    >
+                      <LayoutGrid :size="15" :stroke-width="1.8" aria-hidden="true" />
+                    </button>
+                  </template>
+                  网格视图
+                </n-tooltip>
+              </div>
               <n-tooltip>
                 <template #trigger>
                   <n-button class="rail-icon-btn" :loading="postsLoading" aria-label="刷新帖子列表" @click="forum.refreshList()">
@@ -826,43 +1017,80 @@ onBeforeUnmount(() => {
               <n-button size="small" secondary @click="forum.refreshList()">重新加载</n-button>
             </div>
 
-            <ul v-else-if="postsLoading && posts.length === 0" class="chronicle-loading" role="status" aria-label="正在读取帖子列表">
-              <li v-for="(row, index) in chronicleSkeletonRows" :key="index" class="chronicle-row is-skeleton" aria-hidden="true">
-                <div class="row-cover">
-                  <span class="row-cover-skel ds-skel ds-skel-soft" />
-                </div>
-                <div class="row-left">
-                  <span class="cat-tag">
-                    <i class="cat-bar-mark" :class="row.tone" />
-                    <span class="ds-skel" :style="{width: row.catWidth, height: '13px'}" />
-                  </span>
-                  <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
-                </div>
-                <div class="row-center">
-                  <span class="skel-row-title ds-skel ds-skel-strong" :style="{width: row.titleWidth}" />
-                  <span class="skel-row-excerpt ds-skel ds-skel-soft" :style="{width: row.excerptWidth}" />
-                  <div class="row-sub">
-                    <span class="row-inline-cat">
-                      <i class="cat-bar-mark" :class="row.tone" />
-                      <span class="ds-skel" :style="{width: row.catWidth, height: '12px'}" />
-                    </span>
-                    <span class="author-link-inline is-static">
-                      <span class="mini-avatar ds-skel ds-skel-round" />
-                      <span class="ds-skel" :style="{width: row.authorWidth, height: '12px'}" />
-                    </span>
-                    <span class="row-inline-time">
-                      <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
-                    </span>
+            <ul
+              v-else-if="postsLoading && posts.length === 0"
+              class="chronicle-loading"
+              :class="{'is-grid': postsLayout === 'grid'}"
+              role="status"
+              aria-label="正在读取帖子列表"
+            >
+              <template v-if="postsLayout === 'grid'">
+                <li
+                  v-for="(card, index) in forumGridSkeletonCards"
+                  :key="`grid-skel-${index}`"
+                  class="forum-grid-skeleton"
+                  aria-hidden="true"
+                >
+                  <div class="forum-grid-skeleton__media">
+                    <span class="forum-grid-skeleton__cover ds-skel ds-skel-soft" />
                   </div>
-                </div>
-                <div class="row-right">
-                  <span class="skel-reply-num ds-skel ds-skel-strong" />
-                  <span class="reply-unit">回复</span>
-                </div>
-              </li>
+                  <div class="forum-grid-skeleton__body">
+                    <span class="ds-skel ds-skel-strong" :style="{width: card.titleWidth, height: '14px'}" />
+                    <div class="forum-grid-skeleton__meta">
+                      <span class="forum-grid-skeleton__author">
+                        <span class="forum-grid-skeleton__avatar ds-skel ds-skel-round" />
+                        <span class="ds-skel" :style="{width: card.authorWidth, height: '11px'}" />
+                      </span>
+                      <span class="ds-skel ds-skel-soft" :style="{width: card.timeWidth, height: '10px'}" />
+                    </div>
+                  </div>
+                </li>
+              </template>
+              <template v-else>
+                <li v-for="(row, index) in chronicleSkeletonRows" :key="index" class="chronicle-row is-skeleton" aria-hidden="true">
+                  <div class="row-cover">
+                    <span class="row-cover-skel ds-skel ds-skel-soft" />
+                  </div>
+                  <div class="row-left">
+                    <span class="cat-tag">
+                      <i class="cat-bar-mark" :class="row.tone" />
+                      <span class="ds-skel" :style="{width: row.catWidth, height: '13px'}" />
+                    </span>
+                    <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                  </div>
+                  <div class="row-center">
+                    <span class="skel-row-title ds-skel ds-skel-strong" :style="{width: row.titleWidth}" />
+                    <span class="skel-row-excerpt ds-skel ds-skel-soft" :style="{width: row.excerptWidth}" />
+                    <div class="row-sub">
+                      <span class="row-inline-cat">
+                        <i class="cat-bar-mark" :class="row.tone" />
+                        <span class="ds-skel" :style="{width: row.catWidth, height: '12px'}" />
+                      </span>
+                      <span class="author-link-inline is-static">
+                        <span class="mini-avatar ds-skel ds-skel-round" />
+                        <span class="ds-skel" :style="{width: row.authorWidth, height: '12px'}" />
+                      </span>
+                      <span class="row-inline-time">
+                        <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
+                      </span>
+                    </div>
+                  </div>
+                  <div class="row-right">
+                    <span class="skel-reply-num ds-skel ds-skel-strong" />
+                    <span class="reply-unit">回复</span>
+                  </div>
+                </li>
+              </template>
             </ul>
 
-            <ForumQuietPostList v-else class="chronicle-list" :animate="animatePosts">
+            <ForumQuietPostList
+              v-else
+              :key="postsLayout"
+              class="chronicle-list"
+              :class="{'is-grid': postsLayout === 'grid'}"
+              :layout="postsLayout"
+              :animate="animatePosts"
+            >
               <li v-if="posts.length === 0" key="empty" class="forum-state-box is-empty">
                 <template v-if="postsOnlyFeatured && postsSearch.trim()">
                   <h3>没有找到与「{{ postsSearch.trim() }}」相关的精华帖</h3>
@@ -930,76 +1158,85 @@ onBeforeUnmount(() => {
                   </n-button>
                 </template>
               </li>
-              <li
-                v-for="item in posts"
-                :key="item.id"
-                class="chronicle-row ds-bracket-hover"
-                :class="{'is-featured': Boolean(item.isFeatured)}"
-                tabindex="0"
-                @click="forum.openPostDetail(item.id)"
-                @keydown.enter.prevent="forum.openPostDetail(item.id)"
-              >
-                <div class="row-cover" aria-hidden="true">
-                  <ImageIcon :size="20" :stroke-width="1.5" />
-                  <img
-                    v-if="item.coverResourceId"
-                    :key="buildForumMediaUrl(item.coverResourceId)"
-                    :src="buildForumMediaUrl(item.coverResourceId)"
-                    alt=""
-                    loading="lazy"
-                    @error="($event.currentTarget as HTMLImageElement).hidden = true"
+              <template v-else-if="postsLayout === 'grid'">
+                <li
+                  v-for="item in posts"
+                  :key="item.id"
+                  class="chronicle-grid-item"
+                >
+                  <ForumPostCard
+                    :post="item"
+                    :server-address="serverEffectiveAddress"
+                    :server-address-ready="serverAddressReady"
+                    @open="forum.openPostDetail"
+                    @open-author="openAuthor"
                   />
-                </div>
-                <div class="row-left">
-                  <span class="cat-tag">
-                    <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
-                    <span class="cat-name">{{ item.category?.name || '未分类' }}</span>
-                  </span>
-                  <time class="row-time type-mono" :title="formatDateTime(item.createdAt)">
-                    {{ formatChronicleTime(item.createdAt) }}
-                  </time>
-                </div>
-
-                <div class="row-center">
-                  <div class="row-title-line">
-                    <ForumFeaturedBadge
-                      v-if="item.isFeatured"
-                      size="sm"
-                      :featured-at="item.featuredAt"
-                    />
-                    <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                </li>
+              </template>
+              <template v-else>
+                <li
+                  v-for="item in posts"
+                  :key="item.id"
+                  class="chronicle-row ds-bracket-hover"
+                  :class="{'is-featured': Boolean(item.isFeatured)}"
+                  tabindex="0"
+                  @click="forum.openPostDetail(item.id)"
+                  @keydown.enter.prevent="forum.openPostDetail(item.id)"
+                >
+                  <div class="row-cover" aria-hidden="true">
+                    <ForumPostCoverThumb :resource-id="item.coverResourceId" />
                   </div>
-                  <p v-if="item.excerpt" class="row-excerpt">{{ item.excerpt }}</p>
-                  <div class="row-sub">
-                    <span class="row-inline-cat">
+                  <div class="row-left">
+                    <span class="cat-tag">
                       <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
-                      {{ item.category?.name || '未分类' }}
+                      <span class="cat-name">{{ item.category?.name || '未分类' }}</span>
                     </span>
-                    <button
-                      type="button"
-                      class="author-link-inline"
-                      @click.stop="openAuthor(item.authorId)"
-                    >
-                      <img
-                        class="mini-avatar"
-                        :src="resolveUserAvatar(item.authorAvatar)"
-                        alt=""
-                        loading="lazy"
-                        @error="handleAvatarError"
-                      />
-                      <span>{{ item.authorName }}</span>
-                      <UserTitleBadge v-if="item.authorTitle" :title="item.authorTitle" size="xs" />
-                    </button>
-                    <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
+                    <time class="row-time type-mono" :title="formatDateTime(item.createdAt)">
+                      {{ formatChronicleTime(item.createdAt) }}
+                    </time>
                   </div>
-                </div>
-                <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
-                  <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
-                    {{ formatReplyCount(item.replyCount) }}
-                  </span>
-                  <span class="reply-unit">回复</span>
-                </div>
-              </li>
+
+                  <div class="row-center">
+                    <div class="row-title-line">
+                      <ForumFeaturedBadge
+                        v-if="item.isFeatured"
+                        size="sm"
+                        :featured-at="item.featuredAt"
+                      />
+                      <h2 class="row-title" :title="item.title">{{ item.title }}</h2>
+                    </div>
+                    <p v-if="item.excerpt" class="row-excerpt">{{ item.excerpt }}</p>
+                    <div class="row-sub">
+                      <span class="row-inline-cat">
+                        <i class="cat-bar-mark" :class="categoryToneClass(item.category)" aria-hidden="true" />
+                        {{ item.category?.name || '未分类' }}
+                      </span>
+                      <button
+                        type="button"
+                        class="author-link-inline"
+                        @click.stop="openAuthor(item.authorId)"
+                      >
+                        <img
+                          class="mini-avatar"
+                          :src="resolveUserAvatar(item.authorAvatar)"
+                          alt=""
+                          loading="lazy"
+                          @error="handleAvatarError"
+                        />
+                        <span>{{ item.authorName }}</span>
+                        <UserTitleBadge v-if="item.authorTitle" :title="item.authorTitle" size="xs" />
+                      </button>
+                      <span class="row-inline-time type-mono">{{ formatChronicleTime(item.createdAt) }}</span>
+                    </div>
+                  </div>
+                  <div class="row-right" :aria-label="`${item.replyCount} 条回复`">
+                    <span class="reply-num type-display" :class="{'is-zero': !item.replyCount}">
+                      {{ formatReplyCount(item.replyCount) }}
+                    </span>
+                    <span class="reply-unit">回复</span>
+                  </div>
+                </li>
+              </template>
             </ForumQuietPostList>
 
             <footer v-if="postsTotal > postsPageSize" class="chronicle-pager">
@@ -1055,7 +1292,7 @@ onBeforeUnmount(() => {
                   :reading-progress="readingProgress"
                   :is-scrollable="isDetailScrollable"
                   :word-count="articleWordCount"
-                  :replies-total="repliesTotal || postDetail?.replyCount || 0"
+                  :replies-total="totalVisibleRepliesCount"
                   :resource-summary="articleResourceSummary"
                   :recent-tabs="recentPosts"
                   :active-post-id="currentPostId"
@@ -1453,7 +1690,7 @@ onBeforeUnmount(() => {
                       :active-anchor-id="activeTocAnchorId"
                       :reading-progress="readingProgress"
                       :is-scrollable="isDetailScrollable"
-                      :replies-total="repliesTotal || postDetail.replyCount"
+                      :replies-total="totalVisibleRepliesCount"
                       :resource-summary="articleResourceSummary"
                       @jump-heading="jumpToArticleHeading"
                       @jump-section="jumpToDetailSection"
@@ -1466,7 +1703,10 @@ onBeforeUnmount(() => {
                           :body-format="postDetail.bodyFormat"
                           :body-blocks="postDetail.bodyBlocks"
                           :resources="postDetail.resources"
+                          :mentions="postDetail.mentions"
+                          :current-user-id="currentUserId"
                           :busy-action="busyResourceAction"
+                          @open-author="openAuthor"
                           @copy-blueprint="forum.handleCopyBlueprint"
                           @import-blueprint="forum.handleImportBlueprint"
                           @import-save="forum.handleImportSave"
@@ -1518,7 +1758,7 @@ onBeforeUnmount(() => {
                     <div class="editorial-replies" aria-label="回复列表">
                       <div class="section-rule-head">
                         <h2 ref="repliesHeading" tabindex="-1">全部回复</h2>
-                        <span class="section-count type-display">{{ formatReplyCount(repliesTotal) }}</span>
+                        <span class="section-count type-display">{{ formatReplyCount(totalVisibleRepliesCount) }}</span>
                       </div>
 
                       <div v-if="repliesError" class="forum-state-box is-error">
@@ -1566,7 +1806,7 @@ onBeforeUnmount(() => {
                             <div class="reply-author">
                               <button type="button" class="author-link-inline" @click="openAuthor(reply.authorId)">
                                 <img
-                                  class="mini-avatar"
+                                  class="mini-avatar is-reply"
                                   :src="resolveUserAvatar(reply.authorAvatar)"
                                   alt=""
                                   loading="lazy"
@@ -1578,14 +1818,46 @@ onBeforeUnmount(() => {
                               <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
                               <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
                             </div>
-                            <button
-                              type="button"
-                              class="reply-report-btn"
-                              :disabled="detailRemoved"
-                              @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
-                            >
-                              <Flag :size="12" />举报
-                            </button>
+                            <div class="reply-head-actions">
+                              <button
+                                type="button"
+                                class="reply-action-btn"
+                                :disabled="detailRemoved || deletingReplyId === reply.id"
+                                @click="handleTriggerReply(reply)"
+                              >
+                                <Reply :size="12.5" aria-hidden="true" />回复
+                              </button>
+                              <n-popconfirm
+                                v-if="isOwnReply(reply)"
+                                :show="withdrawConfirmReplyId === reply.id"
+                                positive-text="确认撤回"
+                                negative-text="取消"
+                                :positive-button-props="{type: 'error', loading: deletingReplyId === reply.id}"
+                                @update:show="(open: boolean) => setWithdrawConfirmOpen(reply.id, open)"
+                                @positive-click="handleConfirmWithdrawReply(reply)"
+                              >
+                                <template #trigger>
+                                  <button
+                                    type="button"
+                                    class="reply-withdraw-btn"
+                                    :class="{'is-active': withdrawConfirmReplyId === reply.id || deletingReplyId === reply.id}"
+                                    :disabled="detailRemoved || deletingReplyId > 0"
+                                  >
+                                    <Undo2 :size="12" aria-hidden="true" />{{ deletingReplyId === reply.id ? '撤回中' : '撤回' }}
+                                  </button>
+                                </template>
+                                {{ getWithdrawConfirmText(reply) }}
+                              </n-popconfirm>
+                              <button
+                                v-else
+                                type="button"
+                                class="reply-report-btn"
+                                :disabled="detailRemoved"
+                                @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
+                              >
+                                <Flag :size="12" aria-hidden="true" />举报
+                              </button>
+                            </div>
                           </div>
                           <div class="reply-body">
                             <ForumBodyRenderer
@@ -1593,9 +1865,188 @@ onBeforeUnmount(() => {
                               :body-format="reply.bodyFormat"
                               :body-blocks="reply.bodyBlocks"
                               :resources="reply.resources"
+                              :mentions="reply.mentions"
+                              :current-user-id="currentUserId"
                               :busy-action="busyResourceAction"
+                              @open-author="openAuthor"
                               @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
                             />
+                          </div>
+
+                          <!-- ~ 主楼下层子回复流与隐式回复输入区 -->
+                          <!-- * 说明：子回复按时间升序归属在顶层主楼下层，真实展现直接以正文中的 @某人 体现，不渲染冗余引用卡片 -->
+                          <!-- * 交互：首屏默认展示最多 3 条预览子回复，超出按 10 条/页展开分页；点「回复」在本主楼下展开紧凑回复框 -->
+                          <!-- * 依赖：childThreads、inlineReplyDraft、forum.loadReplyChildren 与 ForumEditor -->
+                          <!-- * 边界：删除自动填入的初始 @ 胶囊后自动解除 replyToReplyId，允许按主楼发表或随时取消 -->
+                          <div v-if="hasChildThreadSection(reply)" class="reply-children-shell">
+                            <ul v-if="getVisibleChildReplies(reply).length > 0" class="reply-children-list">
+                              <li
+                                v-for="child in getVisibleChildReplies(reply)"
+                                :key="child.id"
+                                class="reply-child-entry"
+                                :data-reply-id="child.id"
+                                :class="{'is-review-target': focusedReplyId === child.id}"
+                                tabindex="-1"
+                              >
+                                <div class="reply-head is-child">
+                                  <div class="reply-author">
+                                    <button type="button" class="author-link-inline" @click="openAuthor(child.authorId)">
+                                      <img
+                                        class="mini-avatar"
+                                        :src="resolveUserAvatar(resolveReplyAuthorDisplay(child).avatar)"
+                                        alt=""
+                                        loading="lazy"
+                                        @error="handleAvatarError"
+                                      />
+                                      <strong>{{ resolveReplyAuthorDisplay(child).name }}</strong>
+                                      <UserTitleBadge v-if="child.authorTitle" :title="child.authorTitle" size="xs" />
+                                    </button>
+                                    <span v-if="isPostAuthorReply(child, postDetail)" class="reply-op-badge">楼主</span>
+                                    <time class="reply-time type-mono">{{ formatDateTime(child.createdAt) }}</time>
+                                  </div>
+                                  <div class="reply-head-actions">
+                                    <button
+                                      type="button"
+                                      class="reply-action-btn"
+                                      :disabled="detailRemoved || deletingReplyId === child.id"
+                                      @click="handleTriggerReply(child)"
+                                    >
+                                      <Reply :size="12" aria-hidden="true" />回复
+                                    </button>
+                                    <n-popconfirm
+                                      v-if="isOwnReply(child)"
+                                      :show="withdrawConfirmReplyId === child.id"
+                                      positive-text="确认撤回"
+                                      negative-text="取消"
+                                      :positive-button-props="{type: 'error', loading: deletingReplyId === child.id}"
+                                      @update:show="(open: boolean) => setWithdrawConfirmOpen(child.id, open)"
+                                      @positive-click="handleConfirmWithdrawReply(child)"
+                                    >
+                                      <template #trigger>
+                                        <button
+                                          type="button"
+                                          class="reply-withdraw-btn"
+                                          :class="{'is-active': withdrawConfirmReplyId === child.id || deletingReplyId === child.id}"
+                                          :disabled="detailRemoved || deletingReplyId > 0"
+                                        >
+                                          <Undo2 :size="11.5" aria-hidden="true" />{{ deletingReplyId === child.id ? '撤回中' : '撤回' }}
+                                        </button>
+                                      </template>
+                                      {{ getWithdrawConfirmText(child) }}
+                                    </n-popconfirm>
+                                    <button
+                                      v-else
+                                      type="button"
+                                      class="reply-report-btn"
+                                      :disabled="detailRemoved"
+                                      @click="forum.openReport({targetType: 'reply', targetId: child.id, title: `${child.authorName} 的回复`})"
+                                    >
+                                      <Flag :size="11.5" aria-hidden="true" />举报
+                                    </button>
+                                  </div>
+                                </div>
+                                <div class="reply-body is-child">
+                                  <ForumBodyRenderer
+                                    :body="child.body"
+                                    :body-format="child.bodyFormat"
+                                    :body-blocks="child.bodyBlocks"
+                                    :resources="child.resources"
+                                    :mentions="child.mentions"
+                                    :current-user-id="currentUserId"
+                                    :busy-action="busyResourceAction"
+                                    @open-author="openAuthor"
+                                    @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                                  />
+                                </div>
+                              </li>
+                            </ul>
+
+                            <div v-if="childThreads[reply.id]?.loading" class="reply-children-status">
+                              <OrbitalLoader size="xs" inline label="加载中…" />
+                            </div>
+                            <div v-else-if="childThreads[reply.id]?.error" class="reply-children-status is-error">
+                              <span>{{ childThreads[reply.id].error }}</span>
+                              <button
+                                type="button"
+                                class="reply-children-toggle"
+                                @click="forum.loadReplyChildren(reply.id, childThreads[reply.id].page, true)"
+                              >
+                                重试
+                              </button>
+                            </div>
+
+                            <div
+                              v-if="!childThreads[reply.id]?.expanded && getRemainingCollapsedChildren(reply) > 0"
+                              class="reply-children-footer"
+                            >
+                              <button
+                                type="button"
+                                class="reply-children-toggle"
+                                :disabled="detailRemoved"
+                                @click="forum.loadReplyChildren(reply.id, 1)"
+                              >
+                                <ChevronDown :size="13" aria-hidden="true" />
+                                <span>查看其余 {{ getRemainingCollapsedChildren(reply) }} 条回复</span>
+                              </button>
+                            </div>
+
+                            <div v-else-if="childThreads[reply.id]?.expanded" class="reply-children-footer is-expanded">
+                              <n-pagination
+                                v-if="childThreads[reply.id].total > childThreads[reply.id].pageSize"
+                                size="small"
+                                :page="childThreads[reply.id].page"
+                                :page-size="childThreads[reply.id].pageSize"
+                                :item-count="childThreads[reply.id].total"
+                                :disabled="detailRemoved || childThreads[reply.id].loading"
+                                @update:page="(page) => forum.changeReplyChildrenPage(reply.id, page)"
+                              />
+                              <button
+                                type="button"
+                                class="reply-children-toggle"
+                                :disabled="childThreads[reply.id].loading"
+                                @click="forum.collapseReplyChildren(reply.id)"
+                              >
+                                <ChevronUp :size="13" aria-hidden="true" />
+                                <span>收起</span>
+                              </button>
+                            </div>
+
+                            <div v-if="inlineReplyDraft.rootReplyId === reply.id" class="reply-inline-composer">
+                              <ForumEditor
+                                :ref="(el) => bindInlineReplyEditor(reply.id, el)"
+                                v-model="inlineReplyDraft.body"
+                                v-model:reply-to-reply-id="inlineReplyDraft.replyToReplyId"
+                                :bindings="inlineReplyDraft.bindings"
+                                mode="reply"
+                                compact
+                                :post-id="currentPostId"
+                                :local-participants="mentionLocalParticipants"
+                                :min-height="64"
+                                :disabled="inlineReplyDraft.submitting || detailRemoved"
+                                placeholder="写下回复，输入 @ 可提及他人…"
+                              >
+                                <template #actions>
+                                  <span v-if="inlineReplyDraft.lastError" class="composer-error">{{ inlineReplyDraft.lastError }}</span>
+                                  <n-button
+                                    quaternary
+                                    size="small"
+                                    :disabled="inlineReplyDraft.submitting"
+                                    @click="forum.closeInlineReply()"
+                                  >
+                                    取消
+                                  </n-button>
+                                  <n-button
+                                    type="primary"
+                                    size="small"
+                                    :loading="inlineReplyDraft.submitting"
+                                    :disabled="detailRemoved"
+                                    @click="forum.submitInlineReply()"
+                                  >
+                                    {{ inlineReplyDraft.lastError ? '重试' : '回复' }}
+                                  </n-button>
+                                </template>
+                              </ForumEditor>
+                            </div>
                           </div>
                         </li>
                       </ul>
@@ -1621,9 +2072,11 @@ onBeforeUnmount(() => {
                         v-model="replyDraft.body"
                         :bindings="replyDraft.bindings"
                         mode="reply"
+                        :post-id="currentPostId"
+                        :local-participants="mentionLocalParticipants"
                         :min-height="140"
                         :disabled="replyDraft.submitting || detailRemoved"
-                        placeholder="输入回复内容（支持 Markdown 与最多 4 张图片）…"
+                        placeholder="写下你的回复，输入 @ 可提及他人…"
                       >
                         <template #actions>
                           <n-button secondary size="small" :disabled="replyDraft.submitting || detailRemoved" @click="forum.resetReplyDraft()">
@@ -2203,6 +2656,49 @@ onBeforeUnmount(() => {
   }
 }
 
+.layout-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 2px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  flex-shrink: 0;
+}
+
+.layout-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-hover-bg);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: -1px;
+  }
+
+  &.is-active {
+    background: var(--ds-active-bg);
+    border-color: var(--ds-border-strong);
+    color: var(--ds-text-primary);
+  }
+}
+
 .rail-icon-btn {
   width: 34px;
   height: 34px;
@@ -2212,6 +2708,7 @@ onBeforeUnmount(() => {
 
 // =============== 广场帖子流 ===============
 .chronicle-stage {
+  container: forum-plaza / inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2297,6 +2794,116 @@ onBeforeUnmount(() => {
   &::-webkit-scrollbar {
     display: none;
   }
+
+  // =============== 广场帖子网格布局（通透画廊式容器响应） ===============
+  // 说明：按广场舞台容器宽度在 2～6 列间响应式切换，常规桌面窗口默认呈现一行 4～5 张通透卡片；
+  //       加大行距让无外框卡片的封面与下方标题形成明确归属感。
+  &.is-grid {
+    --forum-grid-columns: 2;
+    display: grid;
+    grid-template-columns: repeat(var(--forum-grid-columns), minmax(0, 1fr));
+    align-content: start;
+    align-items: stretch;
+    column-gap: 16px;
+    row-gap: 22px;
+    padding: 18px 2px 84px;
+
+    > .forum-state-box.is-empty {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+@container forum-plaza (min-width: 540px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 3;
+  }
+}
+
+@container forum-plaza (min-width: 740px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 4;
+  }
+}
+
+@container forum-plaza (min-width: 960px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 5;
+  }
+}
+
+@container forum-plaza (min-width: 1280px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 6;
+  }
+}
+
+.chronicle-grid-item {
+  display: flex;
+  min-width: 0;
+}
+
+.forum-grid-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.forum-grid-skeleton__media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background-color: var(--ds-bg-panel);
+  background-image: url('../../assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+:root[data-theme='dark'] .forum-grid-skeleton__media {
+  background-color: #080e1a;
+  background-image: url('../../assets/images/community/card-loading-dark.webp');
+}
+
+.forum-grid-skeleton__cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+
+.forum-grid-skeleton__body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0 2px;
+}
+
+.forum-grid-skeleton__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.forum-grid-skeleton__author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.forum-grid-skeleton__avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
 }
 
 .chronicle-row {
@@ -2353,28 +2960,28 @@ onBeforeUnmount(() => {
 
 .row-cover {
   position: relative;
-  display: grid;
-  place-items: center;
   aspect-ratio: 16 / 9;
   overflow: hidden;
   border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
-  background: var(--ds-hover-bg);
-  color: var(--ds-text-muted);
+  background-color: var(--ds-bg-panel);
+  background-image: url('../../assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
 
-  img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
+:root[data-theme='dark'] .row-cover {
+  background-color: #080e1a;
+  background-image: url('../../assets/images/community/card-loading-dark.webp');
 }
 
 .row-cover-skel {
+  display: block;
   width: 100%;
   height: 100%;
   border-radius: 0;
+  background: transparent;
 }
 
 .skel-row-title {
@@ -3573,10 +4180,13 @@ onBeforeUnmount(() => {
 .reply-entry {
   padding: 16px 0;
   border-bottom: 1px solid var(--ds-border-subtle);
+  transition: background-color 180ms ease;
 
   &.is-review-target {
-    outline: 1px solid var(--ds-brand);
-    outline-offset: 4px;
+    margin-inline: -10px;
+    padding-inline: 10px;
+    border-radius: 4px;
+    background: var(--ds-active-bg);
   }
 
   &:last-child {
@@ -3589,14 +4199,14 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .reply-author {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
   font-size: 13px;
 
   strong {
@@ -3605,16 +4215,27 @@ onBeforeUnmount(() => {
   }
 }
 
+.mini-avatar.is-reply {
+  width: 22px;
+  height: 22px;
+}
+
+.reply-body {
+  padding-left: 28px;
+}
+
 .reply-op-badge {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
+  height: 17px;
+  padding: 0 5px;
   border-radius: 3px;
-  background: var(--ds-active-bg);
-  color: var(--ds-brand);
-  font-size: 11px;
-  font-weight: 600;
+  border: 1px solid var(--ds-border-default);
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
 }
 
 .reply-time {
@@ -3622,7 +4243,16 @@ onBeforeUnmount(() => {
   color: var(--ds-text-muted);
 }
 
-.reply-report-btn {
+.reply-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.reply-action-btn,
+.reply-report-btn,
+.reply-withdraw-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3632,19 +4262,179 @@ onBeforeUnmount(() => {
   font-size: 12px;
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 3px;
-  opacity: 0.72;
-  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
+  border-radius: 4px;
+  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease, transform 140ms ease-out;
 
-  &:hover:not(:disabled) {
-    opacity: 1;
-    color: var(--ds-error);
-    background: var(--ds-error-bg);
+  &:active:not(:disabled) {
+    transform: scale(0.97);
   }
 
   &:disabled {
     opacity: 0.35;
     cursor: not-allowed;
+  }
+}
+
+.reply-action-btn {
+  opacity: 0.72;
+}
+
+.reply-action-btn:hover:not(:disabled),
+.reply-action-btn:focus-visible {
+  opacity: 1;
+  color: var(--ds-text-primary);
+  background: var(--ds-hover-bg);
+}
+
+.reply-report-btn:hover:not(:disabled),
+.reply-report-btn:focus-visible,
+.reply-withdraw-btn:hover:not(:disabled),
+.reply-withdraw-btn:focus-visible,
+.reply-withdraw-btn.is-active {
+  opacity: 1;
+  color: var(--ds-error);
+  background: var(--ds-error-bg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reply-entry > .reply-head .reply-report-btn,
+  .reply-child-entry > .reply-head .reply-report-btn,
+  .reply-entry > .reply-head .reply-withdraw-btn:not(.is-active),
+  .reply-child-entry > .reply-head .reply-withdraw-btn:not(.is-active) {
+    opacity: 0;
+  }
+
+  .reply-entry:hover > .reply-head .reply-action-btn,
+  .reply-entry:focus-within > .reply-head .reply-action-btn,
+  .reply-child-entry:hover > .reply-head .reply-action-btn,
+  .reply-child-entry:focus-within > .reply-head .reply-action-btn {
+    opacity: 1;
+  }
+
+  .reply-entry:hover > .reply-head .reply-report-btn,
+  .reply-entry:focus-within > .reply-head .reply-report-btn,
+  .reply-child-entry:hover > .reply-head .reply-report-btn,
+  .reply-child-entry:focus-within > .reply-head .reply-report-btn,
+  .reply-entry:hover > .reply-head .reply-withdraw-btn,
+  .reply-entry:focus-within > .reply-head .reply-withdraw-btn,
+  .reply-child-entry:hover > .reply-head .reply-withdraw-btn,
+  .reply-child-entry:focus-within > .reply-head .reply-withdraw-btn {
+    opacity: 0.78;
+  }
+
+  .reply-entry > .reply-head .reply-withdraw-btn.is-active,
+  .reply-child-entry > .reply-head .reply-withdraw-btn.is-active {
+    opacity: 1;
+  }
+}
+
+// =============== 主楼下层子回复面板与行内回复框 ===============
+.reply-children-shell {
+  margin-top: 10px;
+  margin-left: 28px;
+  padding: 10px 14px;
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+}
+
+.reply-children-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.reply-child-entry {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  transition: background-color 180ms ease;
+
+  &:first-child {
+    padding-top: 2px;
+  }
+
+  &:last-child {
+    border-bottom: none;
+    padding-bottom: 2px;
+  }
+
+  &.is-review-target {
+    margin-inline: -8px;
+    padding-inline: 8px;
+    border-radius: 4px;
+    background: var(--ds-active-bg);
+  }
+}
+
+.reply-head.is-child {
+  margin-bottom: 4px;
+}
+
+.reply-body.is-child {
+  padding-left: 24px;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.reply-children-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+
+  &.is-error {
+    color: var(--ds-error);
+  }
+}
+
+.reply-children-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+  padding-left: 24px;
+
+  &.is-expanded {
+    justify-content: space-between;
+    margin-top: 8px;
+    padding-top: 8px;
+    padding-left: 0;
+    border-top: 1px solid var(--ds-border-subtle);
+  }
+}
+
+.reply-children-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.reply-inline-composer {
+  margin-top: 10px;
+
+  &:first-child {
+    margin-top: 0;
   }
 }
 
@@ -3735,6 +4525,17 @@ onBeforeUnmount(() => {
 
   .editorial-discussion-surface {
     padding: 16px 16px 20px;
+  }
+
+  .reply-body,
+  .reply-body.is-child,
+  .reply-children-footer {
+    padding-left: 0;
+  }
+
+  .reply-children-shell {
+    margin-left: 0;
+    padding: 8px 10px;
   }
 }
 

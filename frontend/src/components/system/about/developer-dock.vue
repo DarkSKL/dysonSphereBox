@@ -298,10 +298,10 @@ onBeforeUnmount(() => {
                 v-if="activeDev.profileUrl"
                 type="button"
                 class="dp-profile-link"
-                title="在浏览器打开 Gitee 主页"
+                title="在浏览器打开贡献者主页"
                 @click.stop="emit('open-url', activeDev.profileUrl)"
               >
-                Gitee
+                主页
                 <ExternalLink :size="10" :stroke-width="1.8" />
               </button>
             </span>

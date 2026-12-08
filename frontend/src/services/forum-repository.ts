@@ -13,6 +13,7 @@ export type PostsKey = readonly [categoryId: number, authorId: number, keyword: 
 export type MyPostsKey = readonly [status: NonNullable<api.FetchForumMyPostsInput['status']>,
   keyword: string, page: number, size: number]
 export type RepliesKey = readonly [postId: number, page: number, size: number]
+export type ReplyChildrenKey = readonly [postId: number, replyId: number, page: number, size: number]
 
 /** 论坛实体和分页视图的共享查询，查询键保留完整筛选与分页语义。 */
 export const forumRepository = {
@@ -22,6 +23,8 @@ export const forumRepository = {
     api.fetchForumPosts({categoryId, authorId, keyword, onlyFeatured, sort: sort || undefined, page, pageSize, force, snapshotOnly})),
   detail: resource('detail', api.fetchForumPostDetail),
   replies: resource('replies', ([postId, page, size]: RepliesKey, force, snapshotOnly) => api.fetchForumReplies(postId, page, size, force, snapshotOnly)),
+  replyChildren: resource('reply-children', ([postId, replyId, page, size]: ReplyChildrenKey, force, snapshotOnly) =>
+    api.fetchForumReplyChildren(postId, replyId, page, size, force, snapshotOnly)),
   myPosts: resource('my-posts', ([status, keyword, page, pageSize]: MyPostsKey, force, snapshotOnly) =>
     api.fetchForumMyPosts({status, keyword, page, pageSize, force, snapshotOnly})),
   myDetail: resource('my-detail', api.fetchForumMyPostDetail),
@@ -156,6 +159,10 @@ export function refreshForumContent(postId = 0, visibility: 'unchanged' | 'priva
       const key = query.queryKey[3]
       return query.queryKey[1] === scope && Array.isArray(key) && key[0] === postId
     })
+    void repo.replyChildren.refresh(undefined, (query) => {
+      const key = query.queryKey[3]
+      return query.queryKey[1] === scope && Array.isArray(key) && key[0] === postId
+    })
   }
 }
 
@@ -208,7 +215,16 @@ export const forumActions = {
   async publishReply(payload: api.PublishForumReplyPayload) {
     const scope = accountSessionKey.value
     const result = await api.publishForumReply(payload)
-    if (scope === accountSessionKey.value) refreshForumContent(payload.postId)
+    const pendingReview = !result.id || (Boolean(result.review?.status) && result.review?.status !== 'approved')
+    if (scope === accountSessionKey.value && !pendingReview) {
+      refreshForumContent(payload.postId)
+    }
+    return result
+  },
+  async deleteReply(postId: number, replyId: number) {
+    const scope = accountSessionKey.value
+    const result = await api.deleteForumReply(postId, replyId)
+    if (scope === accountSessionKey.value) refreshForumContent(postId)
     return result
   },
   async saveDraft(payload: api.SaveForumLocalDraftPayload) {

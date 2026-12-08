@@ -22,6 +22,14 @@ import (
 const (
 	// defaultPageSize 职责：默认每页条数；使用：分页归一化回退值；边界：与服务端默认 20 一致。
 	defaultPageSize = 20
+	// defaultChildPageSize 职责：子回复默认每页条数；使用：QueryReplyChildren 与 QueryReplyLocation 默认值；边界：与服务端默认 10 一致。
+	defaultChildPageSize = 10
+	// defaultMentionPageSize 职责：内联 @ 用户检索默认每页条数；使用：QueryMentionUsers 默认值；边界：与服务端默认 8 一致。
+	defaultMentionPageSize = 8
+	// maxMentionPageSize 职责：内联 @ 用户检索单页最大条数；使用：QueryMentionUsers 截断上限；边界：与服务端上限 20 一致。
+	maxMentionPageSize = 20
+	// maxMentionKeywordRunes 职责：限制 @ 用户检索关键词最大 Unicode 字符数；使用：QueryMentionUsers 校验；边界：去空白后 1 到 60 字符。
+	maxMentionKeywordRunes = 60
 	// maxPageSize 职责：单页最大条数；使用：分页归一化上限；边界：超过 100 时回退默认值。
 	maxPageSize = 100
 	// maxSearchKeywordRunes 职责：限制标题/正文搜索关键词最大字符数；使用：QueryPosts 与 QueryMyPosts 校验；边界：去首尾空白后不超过 120。
@@ -98,6 +106,86 @@ func QueryReplies(ctx context.Context, input api.ReplyListRequest) (api.ReplyPag
 	query.Query = pageValues(input.Page, input.PageSize)
 	query.Force, query.SnapshotOnly = input.Force, input.SnapshotOnly
 	return DoJSON[api.ReplyPage](ctx, api.RepliesAPI, query)
+}
+
+// QueryReplyChildren 职责：按主楼回复 ID 分页查询该主楼下的全部可见子回复。
+// 使用：帖子详情展开更多子回复及定位子回复所在页时调用。
+// 边界：PostID 与 ReplyID 必须为正整数；Target 绑定 PostID 使同帖新回复自动失效子回复缓存。
+func QueryReplyChildren(ctx context.Context, input api.ReplyChildrenRequest) (api.ReplyPage, error) {
+	if input.PostID == 0 || input.ReplyID == 0 {
+		return api.ReplyPage{}, InvalidInput("缺少有效的帖子或主楼回复 ID")
+	}
+	pageSize := input.PageSize
+	if pageSize < 1 || pageSize > maxPageSize {
+		pageSize = defaultChildPageSize
+	}
+	return DoJSON[api.ReplyPage](ctx, api.ReplyChildrenAPI, request.Input{
+		SessionKey:   input.SessionKey,
+		PathParams:   api.ReplyPathParams{PostID: input.PostID, ReplyID: input.ReplyID},
+		Query:        pageValues(input.Page, pageSize),
+		Force:        input.Force,
+		SnapshotOnly: input.SnapshotOnly,
+		Target:       strconv.FormatUint(uint64(input.PostID), 10),
+	})
+}
+
+// QueryReplyLocation 职责：查询单条回复在主楼分页与子回复分页中的精确页码坐标。
+// 使用：站内信与审核通知跳转至帖子回复时调用，一次定位避免逐页扫描。
+// 边界：PostID 与 ReplyID 必须为正整数；目标不可见或跨帖由服务端返回 notFound。
+func QueryReplyLocation(ctx context.Context, input api.ReplyLocateRequest) (api.ReplyLocation, error) {
+	if input.PostID == 0 || input.ReplyID == 0 {
+		return api.ReplyLocation{}, InvalidInput("缺少有效的帖子或回复 ID")
+	}
+	pageSize := input.PageSize
+	if pageSize < 1 || pageSize > maxPageSize {
+		pageSize = defaultPageSize
+	}
+	childPageSize := input.ChildPageSize
+	if childPageSize < 1 || childPageSize > maxPageSize {
+		childPageSize = defaultChildPageSize
+	}
+	query := url.Values{
+		"pageSize":      {strconv.Itoa(pageSize)},
+		"childPageSize": {strconv.Itoa(childPageSize)},
+	}
+	return DoJSON[api.ReplyLocation](ctx, api.ReplyLocateAPI, request.Input{
+		SessionKey: input.SessionKey,
+		PathParams: api.ReplyPathParams{PostID: input.PostID, ReplyID: input.ReplyID},
+		Query:      query,
+	})
+}
+
+// QueryMentionUsers 职责：按昵称关键词检索可供 @ 提及的社区用户候选分页。
+// 使用：发帖与回复编辑器的内联 @ 检索器在用户输入非空关键词后防抖调用。
+// 边界：空关键词或超过 60 个 Unicode 字符在联网前拒绝；pageSize 截断至 1..20。
+func QueryMentionUsers(ctx context.Context, input api.MentionUserSearchRequest) (api.MentionUserSearchPage, error) {
+	keyword := strings.TrimSpace(input.Keyword)
+	keywordRunes := utf8.RuneCountInString(keyword)
+	if keywordRunes == 0 {
+		return api.MentionUserSearchPage{}, InvalidInput("请输入用户昵称关键词")
+	}
+	if keywordRunes > maxMentionKeywordRunes {
+		return api.MentionUserSearchPage{}, InvalidInput("搜索关键词不能超过 60 个字符")
+	}
+	page := max(1, input.Page)
+	pageSize := input.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultMentionPageSize
+	} else if pageSize > maxMentionPageSize {
+		pageSize = maxMentionPageSize
+	}
+	query := url.Values{
+		"keyword":  {keyword},
+		"page":     {strconv.Itoa(page)},
+		"pageSize": {strconv.Itoa(pageSize)},
+	}
+	if input.PostID > 0 {
+		query.Set("postId", strconv.FormatUint(uint64(input.PostID), 10))
+	}
+	return DoJSON[api.MentionUserSearchPage](ctx, api.MentionUsersSearchAPI, request.Input{
+		SessionKey: input.SessionKey,
+		Query:      query,
+	})
 }
 
 // QueryAuthorProfile 职责：读取指定作者的公开档案与社区统计；使用：作者主页头部与成就卡；边界：AuthorID 为 0 在联网前拒绝。
@@ -179,12 +267,18 @@ func normalizePage(_ context.Context, input *request.Parameters) error {
 }
 
 // invalidatePublished 根据发布回执使依赖的论坛视图失效。
-// 职责：在发帖或回复成功后解析回执 ID 并发出缓存失效来源。
+// 职责：在发帖或回复成功后解析回执 ID 与审核状态，仅在内容已公开生效时发出缓存失效来源。
 // 使用：注册为 InvalidatePublished 后置中间件，帖子视图、作者档案与成长中心按各自策略失效。
-// 边界：回执无正整数 ID 时不触发失效。
+// 边界：回执无正整数 ID 或审核记录未通过时（如 pending/manual review）不失效公开列表快照。
 func invalidatePublished(_ context.Context, result request.Success) []requestcache.Source {
-	var visible api.IDResult
-	if json.Unmarshal(result.Data, &visible) != nil || visible.ID == 0 {
+	var receipt struct {
+		ID     uint                   `json:"id"`
+		Review *api.PublicationReview `json:"review,omitempty"`
+	}
+	if json.Unmarshal(result.Data, &receipt) != nil || receipt.ID == 0 {
+		return nil
+	}
+	if receipt.Review != nil && receipt.Review.Status != "" && receipt.Review.Status != "approved" {
 		return nil
 	}
 	return []requestcache.Source{{Method: result.API, Target: result.Target}}

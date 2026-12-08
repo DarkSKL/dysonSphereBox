@@ -38,22 +38,20 @@ func isDevBuild() bool {
 // 职责：开发期在允许联网时先静默尝试 git fetch origin master --tags，再解析完整提交历史与已合入标签。
 // 使用：仅在开发态运行且 Gitee Open API v5 限流/失败时调用。
 // 边界：若不在 git 工作树内返回错误；fetch 失败不阻塞读取本地已同步的 origin/master 引用。
-func FetchFromDevGit(ctx context.Context, tryFetch bool) (*Snapshot, error) {
+func FetchFromDevGit(ctx context.Context, channel systemAPI.RepositoryChannel) (*Snapshot, error) {
 	repoRoot, ok := findGitRepoRoot()
 	if !ok {
 		return nil, fmt.Errorf("git repository not found in workspace")
 	}
 
-	if tryFetch {
-		fetchCtx, cancel := context.WithTimeout(ctx, devGitFetchTimeout)
-		_, _ = runGit(fetchCtx, repoRoot, "fetch", "origin", systemAPI.ChronicleDefaultBranch, "--tags", "--quiet")
-		cancel()
-	}
+	fetchCtx, cancel := context.WithTimeout(ctx, devGitFetchTimeout)
+	_, _ = runGit(fetchCtx, repoRoot, "fetch", "origin", channel.Branch, "--tags", "--quiet")
+	cancel()
 
-	ref := "origin/" + systemAPI.ChronicleDefaultBranch
+	ref := "origin/" + channel.Branch
 	checkCtx, checkCancel := context.WithTimeout(ctx, devGitLogTimeout)
 	if _, err := runGit(checkCtx, repoRoot, "rev-parse", "--verify", "--quiet", ref); err != nil {
-		ref = systemAPI.ChronicleDefaultBranch
+		ref = channel.Branch
 	}
 	checkCancel()
 
@@ -169,9 +167,9 @@ func FetchFromDevGit(ctx context.Context, tryFetch bool) (*Snapshot, error) {
 	ResolveMissingContributorAvatars(ctx, avatarClient, contributors)
 
 	return &Snapshot{
-		Owner:        systemAPI.ChronicleDefaultOwner,
-		Repo:         systemAPI.ChronicleDefaultRepo,
-		Branch:       systemAPI.ChronicleDefaultBranch,
+		Owner:        channel.Owner,
+		Repo:         channel.Repo,
+		Branch:       channel.Branch,
 		Source:       SourceGitRemote,
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
 		LatestSHA:    commits[len(commits)-1].SHA,

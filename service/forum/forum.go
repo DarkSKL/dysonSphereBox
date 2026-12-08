@@ -91,9 +91,9 @@ func (service *ForumService) PostDetail(input api.PostDetailRequest) (api.PostDe
 }
 
 // Replies 分页查询指定帖子下的可见回复列表。
-// 职责：调用 GET /client/forum/posts/:id/replies 返回回复分页结果。
+// 职责：调用 GET /client/forum/posts/:id/replies 返回顶层主楼回复分页结果（含前若干条子回复预览）。
 // 使用：帖子详情页加载回复、翻页或发表回复后刷新列表时调用。
-// 边界：PostID 必须大于 0；每条回复自带本回复的可见图片资源列表。
+// 边界：PostID 必须大于 0；每条回复自带本回复的可见图片资源列表与被提及用户映射。
 func (service *ForumService) Replies(input api.ReplyListRequest) (api.ReplyPage, error) {
 	page, err := forumHelper.QueryReplies(service.callerContext(), input)
 	if err != nil {
@@ -101,6 +101,68 @@ func (service *ForumService) Replies(input api.ReplyListRequest) (api.ReplyPage,
 	}
 	if page.List == nil {
 		page.List = []api.Reply{}
+	}
+	return page, nil
+}
+
+// ReplyChildren 分页查询指定顶层主楼下的全部可见子回复。
+// 职责：调用 GET /client/forum/posts/:id/replies/:replyId/children 返回按时间升序排列的子回复分页。
+// 使用：帖子详情页展开更多子回复或定位子回复所在页时调用。
+// 边界：PostID 与 ReplyID 必须大于 0 且 ReplyID 为可见顶层主楼；返回非 nil 切片。
+func (service *ForumService) ReplyChildren(input api.ReplyChildrenRequest) (api.ReplyPage, error) {
+	page, err := forumHelper.QueryReplyChildren(service.callerContext(), input)
+	if err != nil {
+		return api.ReplyPage{}, err
+	}
+	if page.List == nil {
+		page.List = []api.Reply{}
+	}
+	return page, nil
+}
+
+// LocateReply 定位单条可见回复在帖子主分页与子回复分页中的精确坐标。
+// 职责：调用 GET /client/forum/posts/:id/replies/:replyId/locate 获取主楼页码与子回复页码。
+// 使用：站内信提及/回复通知或审核通过通知跳转至帖子时调用。
+// 边界：目标回复不可见或不存在由服务端返回 notFound。
+func (service *ForumService) LocateReply(input api.ReplyLocateRequest) (api.ReplyLocation, error) {
+	return forumHelper.QueryReplyLocation(service.callerContext(), input)
+}
+
+// DeleteReply 撤回当前登录作者本人发布的单条可见评论（顶层主楼或二级子回复）。
+// 职责：校验帖子与评论 ID，调用 DELETE /client/forum/posts/:id/replies/:replyId 并在成功后记录审计日志。
+// 使用：帖子详情页评论作者点击「撤回」并确认后调用。
+// 边界：仅评论作者本人可操作已公开可见回复；重复撤回由服务端幂等返回相同结果，成功后立即失效同帖及统计视图缓存。
+func (service *ForumService) DeleteReply(input api.DeleteReplyRequest) (api.DeleteReplyResult, error) {
+	if input.PostID == 0 || input.ReplyID == 0 {
+		return api.DeleteReplyResult{}, forumHelper.InvalidInput("缺少有效的帖子或评论 ID")
+	}
+	call := request.Input{
+		SessionKey: input.SessionKey,
+		PathParams: api.ReplyPathParams{PostID: input.PostID, ReplyID: input.ReplyID},
+		Target:     strconv.FormatUint(uint64(input.PostID), 10),
+	}
+	result, err := forumHelper.DoJSON[api.DeleteReplyResult](service.callerContext(), api.DeleteReplyAPI, call)
+	if err == nil {
+		forumHelper.RecordAction("deleteReply", "撤回论坛评论", "论坛服务确认评论已撤回", map[string]interface{}{
+			"postId":      input.PostID,
+			"replyId":     input.ReplyID,
+			"rootReplyId": result.RootReplyID,
+		})
+	}
+	return result, err
+}
+
+// SearchMentionUsers 按用户昵称关键词检索可供 @ 提及的社区用户列表。
+// 职责：调用 GET /client/forum/users/search 并将楼主、本帖参与者与全站匹配用户返回给内联检索器。
+// 使用：发帖正文与回复编辑器输入 @ 及非空关键词后防抖或触底懒加载时调用。
+// 边界：空关键词在联网前拒绝；仅返回正常未删除账号的公开资料，List 保证非 nil。
+func (service *ForumService) SearchMentionUsers(input api.MentionUserSearchRequest) (api.MentionUserSearchPage, error) {
+	page, err := forumHelper.QueryMentionUsers(service.callerContext(), input)
+	if err != nil {
+		return api.MentionUserSearchPage{}, err
+	}
+	if page.List == nil {
+		page.List = []api.MentionUserCandidate{}
 	}
 	return page, nil
 }
@@ -249,13 +311,15 @@ func (service *ForumService) PublishReply(input api.PublishReplyRequest) (api.Re
 
 	requestID := strings.TrimSpace(input.RequestID)
 	payload := struct {
-		Body       string `json:"body"`
-		BodyFormat string `json:"bodyFormat,omitempty"`
-		RequestID  string `json:"requestId,omitempty"`
+		Body           string `json:"body"`
+		BodyFormat     string `json:"bodyFormat,omitempty"`
+		RequestID      string `json:"requestId,omitempty"`
+		ReplyToReplyID uint   `json:"replyToReplyId,omitempty"`
 	}{
-		Body:       input.Body,
-		BodyFormat: bodyFormat,
-		RequestID:  requestID,
+		Body:           input.Body,
+		BodyFormat:     bodyFormat,
+		RequestID:      requestID,
+		ReplyToReplyID: input.ReplyToReplyID,
 	}
 
 	if len(input.Images) == 0 {
@@ -263,8 +327,9 @@ func (service *ForumService) PublishReply(input api.PublishReplyRequest) (api.Re
 		reply, err := forumHelper.DoJSON[api.Reply](service.callerContext(), api.PublishReplyAPI, call)
 		if err == nil {
 			forumHelper.RecordAction("publishReply", "发表论坛回复", "论坛服务确认回复成功", map[string]interface{}{
-				"postId":  input.PostID,
-				"replyId": reply.ID,
+				"postId":         input.PostID,
+				"replyId":        reply.ID,
+				"replyToReplyId": input.ReplyToReplyID,
 			})
 		}
 		return reply, err
@@ -299,9 +364,10 @@ func (service *ForumService) PublishReply(input api.PublishReplyRequest) (api.Re
 	reply, err := forumHelper.DoMultipart[api.Reply](service.callerContext(), api.PublishReplyAPI, call, "reply", payload, files)
 	if err == nil {
 		forumHelper.RecordAction("publishReply", "发表带图论坛回复", "论坛服务确认回复成功", map[string]interface{}{
-			"postId":     input.PostID,
-			"replyId":    reply.ID,
-			"imageCount": len(files),
+			"postId":         input.PostID,
+			"replyId":        reply.ID,
+			"replyToReplyId": input.ReplyToReplyID,
+			"imageCount":     len(files),
 		})
 	}
 	return reply, err

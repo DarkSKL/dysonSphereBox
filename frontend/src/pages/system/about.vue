@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {Minus, Plus} from '@lucide/vue'
+import {Minus, Plus, RefreshCw} from '@lucide/vue'
 import {computed, onMounted, ref} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import AboutDeveloperDock from '../../components/system/about/developer-dock.vue'
@@ -12,12 +12,33 @@ import {useThemeMode} from '../../composables/useThemeMode'
 definePage({ meta: { layout: 'main', title: '星纪', fullBleed: true } })
 
 // =============== 版本、双层星纪同步与偏好状态 ===============
-// 说明：双层机制——先零延迟展示打包期生成的 Gitee master 快照（或本地持久化缓存），
-//       再在后台静默同步 Gitee 远端主分支最新提交与贡献者档案；本页不触发应用自更新检查。
+// 说明：先展示打包期主分支快照或本地缓存，再在后台同步远端提交与贡献者档案。
 const { appVersion, loadAppVersion } = useAppVersion()
 const { pageAnimationsEnabled, loadPageAnimations } = usePageAnimations()
 const { isDarkMode } = useThemeMode()
-const { chronicle, initChronicle } = useAboutChronicle()
+const {
+  chronicle,
+  sourceLabel,
+  latestShortSha,
+  syncedAtText,
+  lastSyncNote,
+  isSyncing,
+  initChronicle,
+  refreshChronicle,
+} = useAboutChronicle()
+
+const syncTooltipText = computed(() => {
+  if (isSyncing.value) return '正在同步远端主分支记录…'
+  const parts = [sourceLabel.value]
+  if (latestShortSha.value) parts.push(latestShortSha.value)
+  if (syncedAtText.value) parts.push(syncedAtText.value)
+  const summary = parts.join(' · ')
+  return lastSyncNote.value ? `${summary}（${lastSyncNote.value}，点击重试）` : `${summary} · 点击同步最新记录`
+})
+
+const handleForceSync = (): void => {
+  void refreshChronicle(true)
+}
 
 onMounted(() => {
   void loadAppVersion()
@@ -173,6 +194,23 @@ const openUrl = (url: string): void => {
           {{ zoomPercent }}%
         </button>
         <span class="z-ver type-mono">{{ appVersion }}</span>
+        <n-tooltip placement="top" :delay="120">
+          <template #trigger>
+            <span class="inline-flex">
+              <button
+                type="button"
+                class="z-step"
+                :disabled="isSyncing"
+                aria-label="同步远端主分支记录"
+                :aria-busy="isSyncing"
+                @click="handleForceSync"
+              >
+                <RefreshCw :size="12" :stroke-width="2" :class="{ 'is-spinning': isSyncing }" />
+              </button>
+            </span>
+          </template>
+          <span>{{ syncTooltipText }}</span>
+        </n-tooltip>
       </div>
     </footer>
   </section>
@@ -325,8 +363,23 @@ const openUrl = (url: string): void => {
   color: var(--ds-text-primary);
 }
 
-.z-step:active {
+.z-step:active:not(:disabled) {
   transform: scale(0.94);
+}
+
+.z-step:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.z-step .is-spinning {
+  animation: about-sync-spin 1s linear infinite;
+}
+
+@keyframes about-sync-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .z-slider {
@@ -375,14 +428,16 @@ const openUrl = (url: string): void => {
 }
 
 .about-page.is-motion-off .author-filter-chip,
-.about-page.is-motion-off .z-step {
+.about-page.is-motion-off .z-step,
+.about-page.is-motion-off .z-step .is-spinning {
   transition: none;
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .author-filter-chip,
-  .z-step {
+  .z-step,
+  .z-step .is-spinning {
     transition: none;
     animation: none;
   }

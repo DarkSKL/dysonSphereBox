@@ -125,6 +125,13 @@
   --ds-hover-bg: rgb(0 0 0 / 0.045);
   --ds-pressed-bg: rgb(0 0 0 / 0.12);
   --ds-focus-ring: rgb(0 0 0 / 0.32);
+  // 论坛 @ 提及语义：日间以墨黑字重与细下划线融入正文，避免像代码块胶囊；提及本人仅用轻度底纹区分
+  --ds-mention-text: #1c1c1e;
+  --ds-mention-underline: rgb(0 0 0 / 0.24);
+  --ds-mention-underline-hover: rgb(0 0 0 / 0.72);
+  --ds-mention-hover-bg: rgb(0 0 0 / 0.05);
+  --ds-mention-self-bg: rgb(0 0 0 / 0.075);
+  --ds-mention-node-bg: rgb(0 0 0 / 0.055);
   // 浮层遮罩：卡片安装进度、失败提示等覆盖在图片上的半透明层
   --ds-overlay-bg: rgb(235 235 235 / 0.88);
 
@@ -157,6 +164,12 @@
   --ds-folder-ring-b: #ecc35a;
   --ds-folder-ring-c: #f5e7c4;
   --ds-folder-glow: 0 1px 6px rgb(176 122 28 / 0.08);
+  // 模组可更新图标高亮：延续顶栏更新提示的琥珀语义，采用扁平填充与清晰细边框
+  --ds-update-badge-bg: rgb(186 116 20 / 0.16);
+  --ds-update-badge-bg-hover: rgb(186 116 20 / 0.26);
+  --ds-update-badge-border: rgb(176 104 14 / 0.56);
+  --ds-update-badge-border-hover: #9a5808;
+  --ds-update-badge-text: #9a5808;
 
   // 骨架屏阶梯：日间延续无彩色中性灰阶，亮扫微光保持克制不刺眼；on-dark 用于深色轮播/封面叠加层
   --ds-skel-base: rgb(0 0 0 / 0.072);
@@ -266,6 +279,13 @@
   --ds-hover-bg: rgb(190 190 255 / 0.06);
   --ds-pressed-bg: rgb(76 194 255 / 0.2);
   --ds-focus-ring: rgb(76 194 255 / 0.5);
+  // 夜间论坛 @ 提及语义：以主炫蓝轻盈融入正文，悬停或提及本人时叠加克制冷蓝底纹
+  --ds-mention-text: #4cc2ff;
+  --ds-mention-underline: transparent;
+  --ds-mention-underline-hover: rgb(76 194 255 / 0.58);
+  --ds-mention-hover-bg: rgb(76 194 255 / 0.12);
+  --ds-mention-self-bg: rgb(76 194 255 / 0.15);
+  --ds-mention-node-bg: rgb(76 194 255 / 0.11);
   --ds-overlay-bg: rgb(3 6 13 / 0.84);
 
   // 资源启用状态：夜间以炫蓝为主、青绿点缀的能量环，暗尾融入深空底色；卡片底色为纯色，只加轻微外发光
@@ -292,6 +312,12 @@
   --ds-folder-ring-b: #ffe49a;
   --ds-folder-ring-c: #5a3a10;
   --ds-folder-glow: 0 0 14px rgb(255 193 90 / 0.1);
+  // 夜间模组可更新图标高亮：恒星琥珀扁平填充与清晰细边框，在深空蓝绿环中保持明确区分
+  --ds-update-badge-bg: rgb(255 193 90 / 0.18);
+  --ds-update-badge-bg-hover: rgb(255 193 90 / 0.28);
+  --ds-update-badge-border: rgb(255 193 90 / 0.58);
+  --ds-update-badge-border-hover: #ffc15a;
+  --ds-update-badge-text: #ffc15a;
 
   // 夜间骨架屏阶梯：深空冷灰蓝层级与轻度冷青扫光，自然融入 #0a0f1a 面板与深黑舞台
   --ds-skel-base: rgb(148 176 228 / 0.115);
@@ -574,6 +600,13 @@ samp,
 ::selection {
   background: var(--ds-pressed-bg);
   color: var(--ds-text-primary);
+}
+
+// 隐藏 Windows WebView2 / Edge 为密码框自动注入的原生明文切换按钮，
+// 避免与账号弹窗及 Naive UI show-password-on 自定义显隐图标并排重复；
+// 单独成条以避免浏览器因不识别其他私有伪元素而丢弃整条规则。
+input[type='password']::-ms-reveal {
+  display: none;
 }
 
 .driver-popover.driverjs-theme-dsb {

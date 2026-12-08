@@ -1,13 +1,11 @@
 package chronicle
 
-// 文件职责：定义「星纪」Gitee 主分支同步快照的前端传输契约与来源常量。
+// 文件职责：定义「星纪」主分支同步快照的前端传输契约与来源常量。
 // 使用：helper/system/chronicle、service/system/chronicle.go 与生成的 Wails 前端绑定共用这些类型。
 // 边界：只描述传输快照结构，不耦合数据库模型或页面布局坐标。
 
 // 星纪快照来源常量标识当前数据来自远端 API、开发期本地 git 远端引用还是本地持久化缓存。
 const (
-	// SourceGiteeAPI 表示刚通过 Gitee Open API v5 成功同步远端主分支。
-	SourceGiteeAPI = "gitee-api"
 	// SourceGitRemote 表示开发期未打包时回退通过本地 git 读取 origin/master 远端分支记录。
 	SourceGitRemote = "git-remote"
 	// SourceLocalCache 表示命中本地 appData 持久化缓存（仍在刷新冷却期内或离线回退）。

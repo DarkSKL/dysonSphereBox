@@ -150,6 +150,11 @@ export const useAppUpdateState = () => {
       throw new Error('应用更新正在执行中，请稍候。')
     }
 
+    const target = appUpdateInfo.value
+    if (!target?.hasUpdate || !target.channel || !target.releaseId || !target.latestVersion) {
+      throw new Error('请先检查并确认要下载的更新版本。')
+    }
+
     isUpdatingApp.value = true
     appUpdateProgress.value = null
     // 订阅覆盖整个更新调用，页面切换仍保留模块级进度；成功或失败均只清理本次监听。
@@ -161,7 +166,7 @@ export const useAppUpdateState = () => {
           || !Number.isFinite(progress.totalBytes)) return
         appUpdateProgress.value = progress
       })
-      const result = await UpdateAppSelf()
+      const result = await UpdateAppSelf(target.channel, target.releaseId, target.latestVersion)
       appUpdateInfo.value = result.check
       if (result.prepared) {
         preparedTargetVersion.value = result.targetVersion || result.check.latestVersion

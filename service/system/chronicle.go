@@ -1,8 +1,8 @@
 package system
 
-// 文件职责：提供「星纪」Gitee 主分支提交记录读取与在线同步的 Wails 服务。
+// 文件职责：提供「星纪」主分支提交记录读取与在线同步的 Wails 服务。
 // 使用：由 system.ServiceGroup 注册给前端，供「星纪」页双层机制读取本地缓存与刷新远端记录。
-// 边界：注册时不发起网络请求或读写文件；串行保护并发同步调用避免重复拉取 Gitee API。
+// 边界：注册时不发起网络请求或读写文件；串行保护并发同步调用。
 
 import (
 	"context"
@@ -12,11 +12,11 @@ import (
 )
 
 // ChronicleService 暴露「星纪」主分支记录的缓存读取与远端同步能力。
-// 职责：封装 Gitee 主分支拉取与本地持久化缓存逻辑，向前端提供稳定的 Wails 绑定方法。
+// 职责：封装主分支拉取与本地持久化缓存逻辑，向前端提供稳定的 Wails 绑定方法。
 // 使用：由系统服务组注册一次，前端组合式函数 useAboutChronicle 调用。
 // 边界：不持有页面状态，不修改应用设置数据库。
 type ChronicleService struct {
-	// mu 职责：串行化同步请求，防止快速连点刷新触发重复 Gitee 请求；使用：SyncChronicle 持锁执行；边界：只保护同步调用。
+	// mu 职责：串行化同步请求；使用：SyncChronicle 持锁执行；边界：只保护同步调用。
 	mu sync.Mutex
 }
 
@@ -28,8 +28,8 @@ func (service *ChronicleService) GetCachedChronicle() (*chronicle.Snapshot, erro
 	return chronicle.GetCached()
 }
 
-// SyncChronicle 从 Gitee 远端主分支同步最新提交与标签记录。
-// 职责：有网时拉取 Gitee master 分支最新记录并更新本地缓存；开发态未打包时支持回退读取 git origin/master。
+// SyncChronicle 从配置的主分支同步最新提交与标签记录。
+// 职责：在线拉取主分支记录并更新本地缓存，开发态支持读取本地 Git 引用。
 // 使用：星纪页后台自动刷新（force=false）或用户手动点击同步按钮（force=true）时调用。
 // 边界：网络不可达或限流时不抛硬错误，而是通过 SyncResult.Message 提示并降级保留缓存/内嵌快照。
 func (service *ChronicleService) SyncChronicle(force bool) (*chronicle.SyncResult, error) {

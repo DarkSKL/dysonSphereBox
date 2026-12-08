@@ -40,7 +40,7 @@ function runNodeScript(scriptPath, args) {
   });
 }
 
-// 打包前先基于 Gitee 远端主分支刷新星纪内嵌快照；远端不可达时脚本会自动保留既有快照而不阻断构建。
+// 打包前先刷新星纪内嵌快照，各渠道均不可用时沿用已有快照。
 const syncCode = await runNodeScript(SYNC_CHRONICLE_SCRIPT, []);
 if (syncCode !== 0) process.exit(syncCode);
 

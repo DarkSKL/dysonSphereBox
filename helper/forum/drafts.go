@@ -29,11 +29,17 @@ const (
 	maxLocalDraftBindingsBytes = 1 << 20
 )
 
-// draftMarkdownNoisePattern 用于生成草稿纯文本摘要时移除正文资源标签与 Markdown 符号。
-// 职责：让草稿箱列表展示干净易读的正文片段。
+// draftMarkdownNoisePattern 用于生成草稿纯文本摘要时移除正文资源标签。
+// 职责：去除独立块级资源占位标记，避免原始标签键暴露在草稿箱列表摘要中。
 // 使用：buildDraftExcerpt 内部调用。
 // 边界：仅用于列表摘要展示，不修改原始正文。
 var draftMarkdownNoisePattern = regexp.MustCompile(`\[\[resource:[A-Za-z0-9_-]+\]\]`)
+
+// draftEmojiTokenPattern 用于识别本地草稿正文中的有效表情短码标签。
+// 职责：与服务端及前端共同遵循 [[emoji:<pack>:<id>]] 语法，在提取本地草稿摘要时统一转为 [表情]。
+// 使用：buildDraftExcerpt 内部调用。
+// 边界：仅用于纯文本摘要展示，不修改原始正文，也不维护本地表情词典。
+var draftEmojiTokenPattern = regexp.MustCompile(`\[\[emoji:[a-z][a-z0-9_-]{0,23}:[a-z][a-z0-9_-]{0,31}\]\]`)
 
 // persistedDraftBindings 描述本地草稿中持久化的前端资源绑定 JSON 结构。
 // 职责：在读取草稿时按字段重新校验本机文件路径并为图片/视频重新注册受控预览地址。
@@ -253,11 +259,12 @@ func toLocalDraftSummary(row forumModel.Draft) api.LocalDraftSummary {
 }
 
 // buildDraftExcerpt 从 Markdown 正文提取紧凑纯文本摘要供草稿箱列表展示。
-// 职责：去除资源标签与常见 Markdown 标点并截断至 maxLocalDraftExcerptRunes。
+// 职责：去除资源标签、将有效表情短码替换为 [表情] 并清洗常见 Markdown 标点后截断至 maxLocalDraftExcerptRunes。
 // 使用：SaveDraft 调用。
-// 边界：仅用于摘要展示，空正文返回空串。
+// 边界：仅用于摘要展示，空正文返回空串；截断不会拆断原始表情标签。
 func buildDraftExcerpt(body string) string {
 	cleaned := draftMarkdownNoisePattern.ReplaceAllString(body, " ")
+	cleaned = draftEmojiTokenPattern.ReplaceAllString(cleaned, " [表情] ")
 	replacer := strings.NewReplacer("#", " ", "`", " ", "*", " ", "_", " ", ">", " ", "\r", " ", "\n", " ", "\t", " ")
 	cleaned = strings.Join(strings.Fields(replacer.Replace(cleaned)), " ")
 	runes := []rune(cleaned)

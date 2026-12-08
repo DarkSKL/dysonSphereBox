@@ -5711,6 +5711,38 @@ export namespace forum {
 	        this.postId = source["postId"];
 	    }
 	}
+	export class DeleteReplyRequest {
+	    sessionKey: string;
+	    postId: number;
+	    replyId: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeleteReplyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.postId = source["postId"];
+	        this.replyId = source["replyId"];
+	    }
+	}
+	export class DeleteReplyResult {
+	    id: number;
+	    postId: number;
+	    rootReplyId: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeleteReplyResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.postId = source["postId"];
+	        this.rootReplyId = source["rootReplyId"];
+	    }
+	}
 	export class EquipMyTitleRequest {
 	    sessionKey: string;
 	    titleCode: string;
@@ -5875,6 +5907,140 @@ export namespace forum {
 		    return a;
 		}
 	}
+	export class MentionUser {
+	    userId: number;
+	    nickName: string;
+	    avatar?: string;
+	    equippedTitle?: TitleBadge;
+	
+	    static createFrom(source: any = {}) {
+	        return new MentionUser(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.userId = source["userId"];
+	        this.nickName = source["nickName"];
+	        this.avatar = source["avatar"];
+	        this.equippedTitle = this.convertValues(source["equippedTitle"], TitleBadge);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MentionUserCandidate {
+	    userId: number;
+	    nickName: string;
+	    avatar?: string;
+	    equippedTitle?: TitleBadge;
+	    isPostAuthor: boolean;
+	    isParticipant: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new MentionUserCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.userId = source["userId"];
+	        this.nickName = source["nickName"];
+	        this.avatar = source["avatar"];
+	        this.equippedTitle = this.convertValues(source["equippedTitle"], TitleBadge);
+	        this.isPostAuthor = source["isPostAuthor"];
+	        this.isParticipant = source["isParticipant"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MentionUserSearchPage {
+	    page: number;
+	    pageSize: number;
+	    total: number;
+	    hasMore: boolean;
+	    list: MentionUserCandidate[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MentionUserSearchPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	        this.total = source["total"];
+	        this.hasMore = source["hasMore"];
+	        this.list = this.convertValues(source["list"], MentionUserCandidate);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MentionUserSearchRequest {
+	    sessionKey: string;
+	    keyword: string;
+	    postId?: number;
+	    page: number;
+	    pageSize: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MentionUserSearchRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.keyword = source["keyword"];
+	        this.postId = source["postId"];
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	    }
+	}
 	export class MyPostCounts {
 	    all: number;
 	    published: number;
@@ -6025,6 +6191,7 @@ export namespace forum {
 	    bodyFormat: string;
 	    bodyBlocks?: BodyBlock[];
 	    resources: Resource[];
+	    mentions?: MentionUser[];
 	
 	    static createFrom(source: any = {}) {
 	        return new MyPostDetail(source);
@@ -6058,6 +6225,7 @@ export namespace forum {
 	        this.bodyFormat = source["bodyFormat"];
 	        this.bodyBlocks = this.convertValues(source["bodyBlocks"], BodyBlock);
 	        this.resources = this.convertValues(source["resources"], Resource);
+	        this.mentions = this.convertValues(source["mentions"], MentionUser);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -6314,6 +6482,7 @@ export namespace forum {
 	    bodyFormat: string;
 	    bodyBlocks?: BodyBlock[];
 	    resources: Resource[];
+	    mentions?: MentionUser[];
 	
 	    static createFrom(source: any = {}) {
 	        return new PostDetail(source);
@@ -6339,6 +6508,7 @@ export namespace forum {
 	        this.bodyFormat = source["bodyFormat"];
 	        this.bodyBlocks = this.convertValues(source["bodyBlocks"], BodyBlock);
 	        this.resources = this.convertValues(source["resources"], Resource);
+	        this.mentions = this.convertValues(source["mentions"], MentionUser);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -6607,6 +6777,7 @@ export namespace forum {
 	    requestId: string;
 	    body: string;
 	    bodyFormat: string;
+	    replyToReplyId?: number;
 	    images?: PublishMediaSlot[];
 	
 	    static createFrom(source: any = {}) {
@@ -6620,6 +6791,7 @@ export namespace forum {
 	        this.requestId = source["requestId"];
 	        this.body = source["body"];
 	        this.bodyFormat = source["bodyFormat"];
+	        this.replyToReplyId = source["replyToReplyId"];
 	        this.images = this.convertValues(source["images"], PublishMediaSlot);
 	    }
 	
@@ -6644,6 +6816,8 @@ export namespace forum {
 	export class Reply {
 	    id: number;
 	    postId: number;
+	    rootReplyId: number;
+	    replyToReplyId: number;
 	    authorId: number;
 	    authorName: string;
 	    authorAvatar?: string;
@@ -6653,6 +6827,10 @@ export namespace forum {
 	    bodyFormat: string;
 	    bodyBlocks?: BodyBlock[];
 	    resources?: Resource[];
+	    mentions?: MentionUser[];
+	    subReplyCount?: number;
+	    subReplies?: Reply[];
+	    review?: PublicationReview;
 	
 	    static createFrom(source: any = {}) {
 	        return new Reply(source);
@@ -6662,6 +6840,8 @@ export namespace forum {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.postId = source["postId"];
+	        this.rootReplyId = source["rootReplyId"];
+	        this.replyToReplyId = source["replyToReplyId"];
 	        this.authorId = source["authorId"];
 	        this.authorName = source["authorName"];
 	        this.authorAvatar = source["authorAvatar"];
@@ -6671,6 +6851,10 @@ export namespace forum {
 	        this.bodyFormat = source["bodyFormat"];
 	        this.bodyBlocks = this.convertValues(source["bodyBlocks"], BodyBlock);
 	        this.resources = this.convertValues(source["resources"], Resource);
+	        this.mentions = this.convertValues(source["mentions"], MentionUser);
+	        this.subReplyCount = source["subReplyCount"];
+	        this.subReplies = this.convertValues(source["subReplies"], Reply);
+	        this.review = this.convertValues(source["review"], PublicationReview);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -6690,6 +6874,30 @@ export namespace forum {
 		    }
 		    return a;
 		}
+	}
+	export class ReplyChildrenRequest {
+	    sessionKey: string;
+	    postId: number;
+	    replyId: number;
+	    page: number;
+	    pageSize: number;
+	    force?: boolean;
+	    snapshotOnly?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReplyChildrenRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.postId = source["postId"];
+	        this.replyId = source["replyId"];
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	        this.force = source["force"];
+	        this.snapshotOnly = source["snapshotOnly"];
+	    }
 	}
 	export class ReplyListRequest {
 	    sessionKey: string;
@@ -6711,6 +6919,46 @@ export namespace forum {
 	        this.pageSize = source["pageSize"];
 	        this.force = source["force"];
 	        this.snapshotOnly = source["snapshotOnly"];
+	    }
+	}
+	export class ReplyLocateRequest {
+	    sessionKey: string;
+	    postId: number;
+	    replyId: number;
+	    pageSize: number;
+	    childPageSize: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReplyLocateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionKey = source["sessionKey"];
+	        this.postId = source["postId"];
+	        this.replyId = source["replyId"];
+	        this.pageSize = source["pageSize"];
+	        this.childPageSize = source["childPageSize"];
+	    }
+	}
+	export class ReplyLocation {
+	    postId: number;
+	    replyId: number;
+	    rootReplyId: number;
+	    page: number;
+	    childPage: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReplyLocation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.postId = source["postId"];
+	        this.replyId = source["replyId"];
+	        this.rootReplyId = source["rootReplyId"];
+	        this.page = source["page"];
+	        this.childPage = source["childPage"];
 	    }
 	}
 	export class ReplyPage {
@@ -11049,6 +11297,8 @@ export namespace system {
 export namespace updater {
 	
 	export class CheckResult {
+	    channel: string;
+	    releaseId: string;
 	    currentVersion: string;
 	    latestVersion: string;
 	    hasUpdate: boolean;
@@ -11067,6 +11317,8 @@ export namespace updater {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.channel = source["channel"];
+	        this.releaseId = source["releaseId"];
 	        this.currentVersion = source["currentVersion"];
 	        this.latestVersion = source["latestVersion"];
 	        this.hasUpdate = source["hasUpdate"];

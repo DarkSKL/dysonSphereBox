@@ -23,6 +23,7 @@ export interface UseBlueprintViewerOptions {
   focusRevision: () => number
   selectedBuildings: () => number[]
   maxBuildings: () => number
+  retainOnDeactivate?: boolean
 }
 
 // =============== 组件输出事件 ===============
@@ -48,6 +49,7 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   }
 
   const bridge = new BlueprintEditorBridge({
+    retainOnDeactivate: options.retainOnDeactivate,
     inputs: {
       container: () => options.container.value,
       blueprint: () => ({code: options.code(), revision: options.revision()}),
@@ -70,7 +72,7 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   })
 
   // =============== 生命周期 ===============
-  // 说明：浏览器首帧后再激活，确保容器已完成布局、能测量到可渲染尺寸；
+  // 说明：DOM 更新后再激活，使首次挂载与缓存恢复都能读取容器尺寸；
   //       等待期间可能被 onDeactivated 打断，因此用 activated 在 nextTick 后复检，避免失活后重新建实例。
   let activated = true
   const activate = async (): Promise<void> => {
@@ -81,7 +83,7 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   }
 
   onMounted(() => { void activate() })
-  onActivated(() => { if (!bridge.isReady()) void activate() })
+  onActivated(() => { void activate() })
   onDeactivated(() => { activated = false; bridge.deactivate() })
   onBeforeUnmount(() => { activated = false; bridge.dispose() })
 

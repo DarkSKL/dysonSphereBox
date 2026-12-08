@@ -80,6 +80,10 @@ func businessFailure(code int, raw json.RawMessage) error {
 			switch data.Reason {
 			case "invalid":
 				return failure("invalid", "提交内容或正文资源标签不符合要求，请检查后重试")
+			case "tooManyMentions":
+				return failure("tooManyMentions", "提及用户数量超过上限（帖子最多 10 人，回复最多 5 人）")
+			case "mentionUserUnavailable":
+				return failure("mentionUserUnavailable", "所提及的用户不存在或当前不可用，请移除后重试")
 			case "notFound":
 				return failure("notFound", "目标内容不存在、已隐藏或资源已下架")
 			case "categoryDisabled":

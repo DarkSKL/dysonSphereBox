@@ -16,6 +16,8 @@ import {formatDownloadSpeed, formatErrorMessage} from '../../utils/format'
 // 说明：旧卡片映射新任务 key；组件重建后保留映射，由后端快照补齐进度，不自动重放安装。
 const updateTasks = reactive<Record<string, InstalledModUpdateTask>>({})
 const packageIdentity = (key: string): string => key.split(':').slice(0, 3).join(':').toLowerCase()
+// 说明：进入页面自动检查远端索引的最小间隔，兼顾及时发现新版本与避免短时间反复拉取全量索引。
+const AUTO_REMOTE_CHECK_INTERVAL_MS = 30_000
 
 // =============== 已安装市场模组与更新 ===============
 // 说明：本地列表先显示，版本检查在后台完成；更新复用现有安装器，不先卸载旧版。
@@ -38,9 +40,13 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
   let active = true
   let disposed = false
   let loading: Promise<void> | null = null
+  let pendingCheckForUpdates = false
   let checking: Promise<void> | null = null
+  let checkingForced = false
+  let showFeedbackOnActiveCheck = false
   let lastCheckedFingerprint = ''
   let lastCheckedAt = 0
+  let lastRemoteCheckedAt = 0
   let reloadTimer: number | undefined
   let stopProgress: (() => void) | undefined
   const fingerprint = (): string => installedPackages.value.map((pack) => pack.packageKey).sort().join('|')
@@ -89,30 +95,57 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
   }
 
   // =============== 后台检查更新 ===============
-  // 说明：普通进入复用来源缓存和短期检查结果；手动检查绕过来源缓存，失败保留既有徽标。
+  // 说明：首次进入及超过冷却期重入时自动向远端核对最新索引（断网由后端自动回退本地缓存）；
+  //       短时间内仅列表变化则复用近期索引快速计算，手动检查强制刷新并弹出结果反馈。
   const checkUpdates = (forceRefresh = false, showFeedback = false): Promise<void> => {
     if (disposed) return Promise.resolve()
-    if (checking) return forceRefresh ? checking.then(() => checkUpdates(true, showFeedback)) : checking
-    const current = fingerprint()
-    if (!forceRefresh && current === lastCheckedFingerprint && Date.now() - lastCheckedAt < 300_000) return Promise.resolve()
-    if (!installedPackages.value.some((pack) => pack.source === 'thunderstore')) {
+    const hasThunderstorePackage = installedPackages.value.some((pack) => pack.source === 'thunderstore')
+    if (!hasThunderstorePackage) {
       packageUpdates.value = {}
+      lastCheckedFingerprint = ''
+      lastCheckedAt = 0
+      lastRemoteCheckedAt = 0
+      return Promise.resolve()
+    }
+    const current = fingerprint()
+    const now = Date.now()
+    const shouldRefreshRemote = forceRefresh
+      || lastRemoteCheckedAt === 0
+      || now - lastRemoteCheckedAt >= AUTO_REMOTE_CHECK_INTERVAL_MS
+    if (checking) {
+      if (shouldRefreshRemote && !checkingForced) {
+        return checking.then(() => checkUpdates(true, showFeedback))
+      }
+      if (showFeedback) showFeedbackOnActiveCheck = true
+      return checking
+    }
+    if (!forceRefresh && !shouldRefreshRemote && current === lastCheckedFingerprint && now - lastCheckedAt < AUTO_REMOTE_CHECK_INTERVAL_MS) {
       return Promise.resolve()
     }
     isCheckingUpdates.value = true
+    checkingForced = shouldRefreshRemote
+    showFeedbackOnActiveCheck = showFeedback
     checking = (async (): Promise<void> => {
       try {
-        const results = await checkInstalledModUpdates(forceRefresh)
+        const results = await checkInstalledModUpdates(shouldRefreshRemote)
         if (disposed || fingerprint() !== current) return
         packageUpdates.value = Object.fromEntries(results.map((item) => [item.packageKey, item]))
+        const finishedAt = Date.now()
         lastCheckedFingerprint = current
-        lastCheckedAt = Date.now()
-        if (showFeedback && active) message.success(results.length ? `发现 ${results.length} 个模组可更新` : '市场模组已是最新版本')
+        lastCheckedAt = finishedAt
+        if (shouldRefreshRemote) lastRemoteCheckedAt = finishedAt
+        if (showFeedbackOnActiveCheck && active) {
+          message.success(results.length ? `发现 ${results.length} 个模组可更新` : '市场模组已是最新版本')
+        }
       } catch (error) {
-        if (showFeedback && active && !disposed) message.error(`检查模组更新失败：${formatErrorMessage(error)}`)
+        if (showFeedbackOnActiveCheck && active && !disposed) {
+          message.error(`检查模组更新失败：${formatErrorMessage(error)}`)
+        }
       } finally {
         isCheckingUpdates.value = false
         checking = null
+        checkingForced = false
+        showFeedbackOnActiveCheck = false
         if (!disposed && fingerprint() !== current) queueMicrotask(() => { if (!disposed) void checkUpdates() })
       }
     })()
@@ -121,6 +154,7 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
 
   // 说明：本地记录先返回，不等待远端检查；成功后新 key 替换旧卡片，失败保留旧版。
   const loadInstalledPackages = (checkForUpdates = true): Promise<void> => {
+    if (checkForUpdates) pendingCheckForUpdates = true
     if (loading) return loading
     isLoadingInstalledPackages.value = true
     loading = (async (): Promise<void> => {
@@ -133,8 +167,11 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
           if (!keys.has(key) && !task.requesting && !task.running && !task.conflict) delete updateTasks[key]
         }
         await restoreUpdateSnapshots()
-        if (checkForUpdates && !hasActiveOperation.value) void checkUpdates()
+        const shouldCheck = pendingCheckForUpdates
+        pendingCheckForUpdates = false
+        if (shouldCheck && !hasActiveOperation.value) void checkUpdates()
       } catch (error) {
+        pendingCheckForUpdates = false
         if (active && !disposed) message.error(`读取已安装模组失败：${formatErrorMessage(error)}`)
       } finally {
         isLoadingInstalledPackages.value = false

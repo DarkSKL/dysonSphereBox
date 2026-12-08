@@ -13,6 +13,7 @@ import {
   importForumBlueprint,
   importForumMod,
   importForumSave,
+  locateForumReply,
   releaseForumLocalPreviews,
   setPendingForumModTarget,
   verifyForumResource,
@@ -23,17 +24,26 @@ import type {
   ForumCategory,
   ForumCoverAction,
   ForumDraftBindings,
+  ForumMentionCandidate,
+  ForumMentionUser,
   ForumMyPostDetail,
   ForumMyPostFilterStatus,
   ForumPostDetail,
   ForumPostStatus,
+  ForumReply,
   ForumReportTarget,
   ForumResource,
   ForumSelectedLocalFile,
 } from '../../types/forum'
 import {
   buildThunderstorePackageUrl,
+  countForumEmojis,
+  extractMentionedUserIds,
   extractReferencedResourceSlots,
+  FORUM_POST_MAX_EMOJIS,
+  FORUM_POST_MAX_MENTIONS,
+  FORUM_REPLY_MAX_EMOJIS,
+  FORUM_REPLY_MAX_MENTIONS,
   isNumericResourceSlot,
   isTakenDownSlot,
   summarizeDraftResources,
@@ -71,9 +81,21 @@ export interface ForumDetailReviewWaiting {
   readonly postTitle: string
 }
 
+export interface ForumChildThreadState {
+  expanded: boolean
+  page: number
+  pageSize: number
+  total: number
+  list: ForumReply[]
+  loading: boolean
+  error: string
+  seq: number
+}
+
 // 发帖后审核结果轮询节拍（毫秒）：第 1 次立即查询，随后按温和退避持续检测约 16.5 秒，兼顾快速机审与人工审核队列。
 const POST_REVIEW_POLL_DELAYS_MS = [1500, 2000, 2000, 2500, 2500, 3000, 3000] as const
 const POST_REVIEW_MAX_ATTEMPTS = POST_REVIEW_POLL_DELAYS_MS.length + 1
+const REPLY_CHILDREN_PAGE_SIZE = 10
 
 type NavHistoryEntry =
   | {mode: 'list'}
@@ -202,9 +224,10 @@ function buildPostDraftSignature(params: {
   })
 }
 
-function buildReplyDraftSignature(postId: number, body: string, bindings: ForumDraftBindings): string {
+function buildReplyDraftSignature(postId: number, body: string, bindings: ForumDraftBindings, replyToReplyId = 0): string {
   return JSON.stringify({
     postId,
+    replyToReplyId,
     body,
     images: Object.keys(bindings.images).sort().map((slot) => [slot, bindings.images[slot]?.path]),
   })
@@ -270,6 +293,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     retainedDetail.release()
     pendingReplyLocate = null
   }, {flush: 'sync'})
+  watch([currentPostId, detailSource], () => {
+    clearChildThreads()
+    resetInlineReplyDraft()
+  })
   const detailPrivateMeta = computed<ForumDetailPrivateMeta | null>(() => {
     if (detailSource.value !== 'private') return null
     const detail = retainedDetail.privateData.value ?? privateDetail.data.value
@@ -300,6 +327,65 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   const replyLookupError = ref('')
   const repliesError = computed(() => replyLookupError.value || queryError(repliesQuery.error.value))
   const focusedReplyId = ref(0)
+  const childThreads = reactive<Record<number, ForumChildThreadState>>({})
+  const childThreadsRevision = ref(0)
+
+  function clearChildThreads(): void {
+    for (const key of Object.keys(childThreads)) {
+      delete childThreads[Number(key)]
+    }
+    childThreadsRevision.value += 1
+  }
+
+  // 说明：汇总当前帖子上下文参与者（楼主置顶 + 当前已加载的主楼及子回复作者去重），供内联 @ 检索器空关键词零请求展示。
+  const mentionLocalParticipants = computed<ForumMentionCandidate[]>(() => {
+    const detail = postDetail.value
+    if (!detail) return []
+    const seen = new Set<number>()
+    const list: ForumMentionCandidate[] = []
+    const pushCandidate = (
+      userId: number,
+      nickName: string,
+      avatar: string | undefined,
+      equippedTitle: ForumReply['authorTitle'],
+      isPostAuthor: boolean,
+    ): void => {
+      if (!Number.isSafeInteger(userId) || userId <= 0 || seen.has(userId)) return
+      const cleanName = (nickName || '').trim()
+      if (!cleanName) return
+      seen.add(userId)
+      list.push({
+        userId,
+        nickName: cleanName,
+        avatar: avatar || '',
+        equippedTitle: equippedTitle ?? null,
+        isPostAuthor,
+        isParticipant: true,
+      })
+    }
+
+    pushCandidate(detail.authorId, detail.authorName, detail.authorAvatar, detail.authorTitle, true)
+
+    const collectReply = (reply: ForumReply): void => {
+      pushCandidate(
+        reply.authorId,
+        reply.authorName,
+        reply.authorAvatar,
+        reply.authorTitle,
+        reply.authorId === detail.authorId,
+      )
+    }
+
+    for (const root of replies.value) {
+      collectReply(root)
+      const thread = childThreads[root.id]
+      const children = thread?.expanded ? thread.list : (root.subReplies ?? [])
+      for (const child of children) {
+        collectReply(child)
+      }
+    }
+    return list
+  })
 
   const currentAuthorId = ref(0)
   const {profile: authorProfile, loading: authorProfileLoading, error: profileError} =
@@ -338,6 +424,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   const myOverview = computed(() => overviewQuery.data.value ?? null)
   const myOverviewLoading = overviewQuery.isLoading
   const deletingPostId = ref(0)
+  const deletingReplyId = ref(0)
   const draftsEnabled = ref(false)
   const draftsQuery = repo.drafts.use(() => draftsEnabled.value ? true : undefined)
   const localDrafts = computed(() => draftsQuery.data.value ?? [])
@@ -358,6 +445,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   let detailSequence = 0
   let repliesSequence = 0
   let replySubmitSequence = 0
+  let inlineReplySubmitSequence = 0
   let editDetailSequence = 0
   let reviewPollSequence = 0
   let pendingReplyLocate: {postId: number; replyId: number; page: number} | null = null
@@ -404,6 +492,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     coverJpeg: '',
     croppingCover: false,
     body: '',
+    editingMentions: [] as ForumMentionUser[],
     bindings: createEmptyBindings(),
     requestId: createForumRequestId(),
     lastSubmittedSignature: '',
@@ -414,8 +503,20 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     lastError: '',
   })
 
-  // 回复草稿状态（保留重试 requestId 与已选图片）
+  // 底部主楼回复草稿状态（保留重试 requestId 与已选图片）
   const replyDraft = reactive({
+    body: '',
+    bindings: createEmptyBindings(),
+    requestId: createForumRequestId(),
+    lastSubmittedSignature: '',
+    submitting: false,
+    lastError: '',
+  })
+
+  // 楼层内隐式回复草稿状态（挂在目标主楼下方，删除初始 @ 胶囊时 replyToReplyId 自动归零）
+  const inlineReplyDraft = reactive({
+    rootReplyId: 0,
+    replyToReplyId: 0,
     body: '',
     bindings: createEmptyBindings(),
     requestId: createForumRequestId(),
@@ -796,7 +897,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       try {
         await repo.myDetail.load(postId, true)
         if (repliesKey.value && currentPostId.value === postId && scope === accountSessionKey.value) {
-          await loadReplies(postId, repliesPage.value, 0, true)
+          await Promise.all([
+            loadReplies(postId, repliesPage.value, 0, true),
+            refreshExpandedReplyChildren(postId, true),
+          ])
         }
       } catch (error) {
         if (currentPostId.value !== postId || scope !== accountSessionKey.value || isCancelledError(error)) return
@@ -805,7 +909,11 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       }
       return
     }
-    await Promise.all([loadPostDetail(currentPostId.value, true), loadReplies(currentPostId.value, repliesPage.value, 0, true)])
+    await Promise.all([
+      loadPostDetail(currentPostId.value, true),
+      loadReplies(currentPostId.value, repliesPage.value, 0, true),
+      refreshExpandedReplyChildren(currentPostId.value, true),
+    ])
   }
 
   async function loadPostDetail(postId = currentPostId.value, force = false): Promise<void> {
@@ -863,12 +971,112 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     closeOtherRecentPosts(currentPostId.value)
   }
 
-  // 服务端只提供回复分页，先按最大页块找出可见顺序，再换算为界面页码。
+  // =============== 主楼子回复按需展开与分页 ===============
+  // 说明：主楼首屏携带最多 3 条子回复预览；用户点击「展开更多」或由通知定位子回复时，按 10 条/页拉取该主楼全部可见子回复。
+  async function loadReplyChildren(
+    rootReplyId: number,
+    page = 1,
+    force = false,
+    postId = currentPostId.value,
+  ): Promise<ForumChildThreadState | null> {
+    if (!postId || !rootReplyId || !isAuthenticated.value || detailPrivateMeta.value || detailRemoved.value) {
+      return null
+    }
+    const key = accountSessionKey.value
+    const prev = childThreads[rootReplyId]
+    const seq = (prev?.seq ?? 0) + 1
+    const state: ForumChildThreadState = {
+      expanded: true,
+      page: Math.max(1, page),
+      pageSize: REPLY_CHILDREN_PAGE_SIZE,
+      total: prev?.total ?? 0,
+      list: prev?.list ?? [],
+      loading: true,
+      error: '',
+      seq,
+    }
+    childThreads[rootReplyId] = state
+    childThreadsRevision.value += 1
+
+    const isCurrent = () => (
+      key === accountSessionKey.value
+      && postId === currentPostId.value
+      && viewMode.value === 'detail'
+      && childThreads[rootReplyId]?.seq === seq
+    )
+
+    try {
+      const result = await repo.replyChildren.load([postId, rootReplyId, state.page, REPLY_CHILDREN_PAGE_SIZE], force)
+      if (!isCurrent()) return null
+      const pageSize = result.pageSize || REPLY_CHILDREN_PAGE_SIZE
+      if (result.total <= 0) {
+        delete childThreads[rootReplyId]
+        childThreadsRevision.value += 1
+        return null
+      }
+      const lastPage = Math.max(1, Math.ceil(result.total / Math.max(1, pageSize)))
+      if (state.page > lastPage) {
+        return await loadReplyChildren(rootReplyId, lastPage, force, postId)
+      }
+      const nextState: ForumChildThreadState = {
+        expanded: true,
+        page: result.page || state.page,
+        pageSize,
+        total: result.total,
+        list: result.list ?? [],
+        loading: false,
+        error: '',
+        seq,
+      }
+      childThreads[rootReplyId] = nextState
+      childThreadsRevision.value += 1
+      return nextState
+    } catch (error) {
+      if (!isCurrent() || isCancelledError(error)) return null
+      if (error instanceof ForumError && error.reason === 'notFound') {
+        delete childThreads[rootReplyId]
+        childThreadsRevision.value += 1
+        void loadReplies(postId, repliesPage.value, 0, true)
+        return null
+      }
+      childThreads[rootReplyId] = {
+        ...state,
+        loading: false,
+        error: formatErrorMessage(error),
+      }
+      childThreadsRevision.value += 1
+      return null
+    }
+  }
+
+  function collapseReplyChildren(rootReplyId: number): void {
+    if (!childThreads[rootReplyId]) return
+    delete childThreads[rootReplyId]
+    childThreadsRevision.value += 1
+  }
+
+  function changeReplyChildrenPage(rootReplyId: number, page: number): void {
+    if (detailRemoved.value) return
+    void loadReplyChildren(rootReplyId, page, false)
+  }
+
+  async function refreshExpandedReplyChildren(postId = currentPostId.value, force = true): Promise<void> {
+    if (!postId) return
+    const expandedIds = Object.keys(childThreads)
+      .map((raw) => Number(raw))
+      .filter((id) => id > 0 && childThreads[id]?.expanded)
+    if (!expandedIds.length) return
+    await Promise.all(
+      expandedIds.map((rootId) => loadReplyChildren(rootId, childThreads[rootId]?.page || 1, force, postId)),
+    )
+  }
+
+  // 旧服务端未实现 locate 接口时的降级扫描：逐页查找回复所在页码。
   async function findReplyPage(postId: number, replyId: number, current: () => boolean): Promise<number | null> {
     for (let page = 1; current() && active.value; page++) {
       const result = await repo.replies.load([postId, page, 100], true)
       const list = result.list ?? []
-      const index = list.findIndex((reply) => reply.id === replyId)
+      const index = list.findIndex((reply) => reply.id === replyId || reply.subReplies?.some((child) => child.id === replyId))
       const size = result.pageSize || 100
       if (index >= 0) return Math.floor(((page - 1) * size + index) / repliesPageSize.value) + 1
       if (!list.length || page * size >= result.total) break
@@ -886,21 +1094,42 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     replyLookupError.value = ''
     focusedReplyId.value = 0
     locatingReply.value = Boolean(replyId)
+    let locatedRootReplyId = 0
+    let locatedChildPage = 0
+    let locateMissing = false
     try {
       if (replyId) {
         repliesEnabled.value = false
-        const foundPage = await findReplyPage(postId, replyId, current)
-        if (!current()) return
-        if (!active.value) {
-          // 页面失活时保留待定位回复上下文，待重新激活后继续定位与加载，防止 repliesEnabled 永久停在 false。
-          pendingReplyLocate = {postId, replyId, page: initialPage}
-          return
+        try {
+          const location = await locateForumReply(postId, replyId, repliesPageSize.value, REPLY_CHILDREN_PAGE_SIZE)
+          if (!current()) return
+          if (!active.value) {
+            pendingReplyLocate = {postId, replyId, page: initialPage}
+            return
+          }
+          page = Math.max(1, location.page || 1)
+          locatedRootReplyId = location.rootReplyId || 0
+          locatedChildPage = location.childPage || 0
+        } catch (locateError) {
+          if (!current()) return
+          if (locateError instanceof ForumError && locateError.reason === 'notFound') {
+            locateMissing = true
+          } else if (locateError instanceof ForumError && (locateError.reason === 'unsupported' || locateError.reason === 'bridgeUnsupported')) {
+            const foundPage = await findReplyPage(postId, replyId, current)
+            if (!current()) return
+            if (!active.value) {
+              pendingReplyLocate = {postId, replyId, page: initialPage}
+              return
+            }
+            page = foundPage ?? page
+          } else {
+            throw locateError
+          }
         }
-        page = foundPage ?? page
       }
       repliesPage.value = page
       repliesEnabled.value = true
-      const result = await repo.replies.load([postId, page, repliesPageSize.value], force)
+      const result = await repo.replies.load([postId, page, repliesPageSize.value], force || Boolean(replyId))
       if (!current()) return
       const lastPage = Math.max(1, Math.ceil(result.total / Math.max(1, repliesPageSize.value)))
       if (page > lastPage) {
@@ -911,7 +1140,24 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
         return
       }
       if (replyId && active.value) {
-        if (result.list?.some((reply) => reply.id === replyId)) focusedReplyId.value = replyId
+        if (locateMissing) {
+          message.warning('该回复当前不可见，已打开所属帖子。')
+          return
+        }
+        if (locatedRootReplyId > 0 && locatedChildPage > 0) {
+          const thread = await loadReplyChildren(locatedRootReplyId, locatedChildPage, true, postId)
+          if (!current()) return
+          if (thread?.list.some((item) => item.id === replyId)) {
+            focusedReplyId.value = replyId
+          } else {
+            message.warning('该回复当前不可见，已打开所属帖子。')
+          }
+          return
+        }
+        const matchedDirectly = result.list?.some(
+          (reply) => reply.id === replyId || reply.subReplies?.some((child) => child.id === replyId),
+        )
+        if (matchedDirectly) focusedReplyId.value = replyId
         else message.warning('该回复当前不可见，已打开所属帖子。')
       }
     } catch (error) {
@@ -923,6 +1169,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
 
   function changeRepliesPage(page: number): void {
     if (detailRemoved.value) return
+    resetInlineReplyDraft()
     repliesPage.value = page
     void loadReplies(currentPostId.value, page)
   }
@@ -1393,6 +1640,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       postDraft.categoryId = detail.category?.id ?? enabledCategories.value[0]?.id ?? null
       postDraft.title = detail.title || ''
       postDraft.body = detail.body || ''
+      postDraft.editingMentions = detail.mentions ?? []
       postDraft.bodyFormat = detail.bodyFormat === 'plain' ? 'plain' : 'markdown'
       postDraft.requestId = createForumRequestId()
       postDraft.lastSubmittedSignature = ''
@@ -1490,6 +1738,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     postDraft.coverJpeg = ''
     postDraft.croppingCover = false
     postDraft.body = ''
+    postDraft.editingMentions = []
     clearBindings(postDraft.bindings)
     postDraft.requestId = createForumRequestId()
     postDraft.lastSubmittedSignature = ''
@@ -1507,6 +1756,41 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     replyDraft.lastSubmittedSignature = ''
     replyDraft.submitting = false
     replyDraft.lastError = ''
+  }
+
+  function resetInlineReplyDraft(): void {
+    inlineReplySubmitSequence++
+    inlineReplyDraft.rootReplyId = 0
+    inlineReplyDraft.replyToReplyId = 0
+    inlineReplyDraft.body = ''
+    clearBindings(inlineReplyDraft.bindings)
+    inlineReplyDraft.requestId = createForumRequestId()
+    inlineReplyDraft.lastSubmittedSignature = ''
+    inlineReplyDraft.submitting = false
+    inlineReplyDraft.lastError = ''
+  }
+
+  function closeInlineReply(): void {
+    if (inlineReplyDraft.submitting) return
+    resetInlineReplyDraft()
+  }
+
+  // 说明：点击主楼或子回复的「回复」按钮后，将隐式回复目标锚定到对应主楼下方的紧凑回复框。
+  function openInlineReply(target: ForumReply): {rootReplyId: number; replyToReplyId: number; userId: number; label: string} | null {
+    if (!target?.id || detailRemoved.value || detailPrivateMeta.value) return null
+    const rootReplyId = target.rootReplyId && target.rootReplyId > 0 ? target.rootReplyId : target.id
+    if (inlineReplyDraft.rootReplyId !== rootReplyId) {
+      resetInlineReplyDraft()
+      inlineReplyDraft.rootReplyId = rootReplyId
+    }
+    inlineReplyDraft.replyToReplyId = target.id
+    inlineReplyDraft.lastError = ''
+    return {
+      rootReplyId,
+      replyToReplyId: target.id,
+      userId: target.authorId,
+      label: target.authorName,
+    }
   }
 
   // =============== 提交前资源标签与配额校验 ===============
@@ -1619,6 +1903,14 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       const bindingError = validateDraftBindings(postDraft.body, postDraft.bindings, true)
       if (bindingError) {
         message.warning(bindingError)
+        return
+      }
+      if (extractMentionedUserIds(postDraft.body).length > FORUM_POST_MAX_MENTIONS) {
+        message.warning(`帖子正文最多提及 ${FORUM_POST_MAX_MENTIONS} 位不同用户`)
+        return
+      }
+      if (countForumEmojis(postDraft.body) > FORUM_POST_MAX_EMOJIS) {
+        message.warning(`帖子正文最多使用 ${FORUM_POST_MAX_EMOJIS} 个表情`)
         return
       }
     }
@@ -1765,6 +2057,13 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     }
   }
 
+  // 说明：判定提交返回的新回复是否处于待审核/人工复核态，避免前端将其当成已公开回复插入或跳转。
+  function isPendingReviewReply(reply: ForumReply): boolean {
+    if (!reply.id || reply.id <= 0) return true
+    const status = reply.review?.status
+    return Boolean(status && status !== 'approved')
+  }
+
   // =============== 回复提交与失败重试 ===============
   async function submitReply(): Promise<void> {
     const postId = currentPostId.value
@@ -1782,8 +2081,16 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.warning(bindingError)
       return
     }
+    if (extractMentionedUserIds(replyDraft.body).length > FORUM_REPLY_MAX_MENTIONS) {
+      message.warning(`回复正文最多提及 ${FORUM_REPLY_MAX_MENTIONS} 位不同用户`)
+      return
+    }
+    if (countForumEmojis(replyDraft.body) > FORUM_REPLY_MAX_EMOJIS) {
+      message.warning(`回复正文最多使用 ${FORUM_REPLY_MAX_EMOJIS} 个表情`)
+      return
+    }
 
-    const signature = buildReplyDraftSignature(postId, replyDraft.body, replyDraft.bindings)
+    const signature = buildReplyDraftSignature(postId, replyDraft.body, replyDraft.bindings, 0)
     if (replyDraft.lastSubmittedSignature && replyDraft.lastSubmittedSignature !== signature) {
       replyDraft.requestId = createForumRequestId()
     }
@@ -1798,16 +2105,21 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
         .filter(([, file]) => Boolean(file?.path))
         .map(([slot, file]) => ({slot, path: file.path}))
 
-      await forumActions.publishReply({
+      const created = await forumActions.publishReply({
         postId,
         requestId: replyDraft.requestId,
         body: replyDraft.body,
         bodyFormat: 'markdown',
+        replyToReplyId: 0,
         images,
       })
 
       if (key !== accountSessionKey.value) return
-      message.success('回复已发送')
+      if (isPendingReviewReply(created)) {
+        message.info('回复已提交审核，审核通过后将公开发布')
+      } else {
+        message.success('回复已发送')
+      }
       if (seq === replySubmitSequence) resetReplyDraft()
     } catch (error) {
       if (key !== accountSessionKey.value) return
@@ -1821,6 +2133,178 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.error(text)
     } finally {
       if (key === accountSessionKey.value && seq === replySubmitSequence) replyDraft.submitting = false
+    }
+  }
+
+  // =============== 楼层内隐式回复提交 ===============
+  async function submitInlineReply(): Promise<void> {
+    const postId = currentPostId.value
+    const anchorRootId = inlineReplyDraft.rootReplyId
+    if (!postId || !anchorRootId || inlineReplyDraft.submitting || detailPrivateMeta.value || detailRemoved.value) return
+    if (!inlineReplyDraft.body.trim()) {
+      message.warning('请输入回复内容')
+      return
+    }
+    if (Array.from(inlineReplyDraft.body).length > 2000) {
+      message.warning('回复正文不能超过 2,000 个字符')
+      return
+    }
+    const bindingError = validateDraftBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false)
+    if (bindingError) {
+      message.warning(bindingError)
+      return
+    }
+    if (extractMentionedUserIds(inlineReplyDraft.body).length > FORUM_REPLY_MAX_MENTIONS) {
+      message.warning(`回复正文最多提及 ${FORUM_REPLY_MAX_MENTIONS} 位不同用户`)
+      return
+    }
+    if (countForumEmojis(inlineReplyDraft.body) > FORUM_REPLY_MAX_EMOJIS) {
+      message.warning(`回复正文最多使用 ${FORUM_REPLY_MAX_EMOJIS} 个表情`)
+      return
+    }
+
+    const replyToReplyId = inlineReplyDraft.replyToReplyId > 0 ? inlineReplyDraft.replyToReplyId : 0
+    const signature = buildReplyDraftSignature(postId, inlineReplyDraft.body, inlineReplyDraft.bindings, replyToReplyId)
+    if (inlineReplyDraft.lastSubmittedSignature && inlineReplyDraft.lastSubmittedSignature !== signature) {
+      inlineReplyDraft.requestId = createForumRequestId()
+    }
+    inlineReplyDraft.lastSubmittedSignature = signature
+    const seq = ++inlineReplySubmitSequence
+    inlineReplyDraft.submitting = true
+    inlineReplyDraft.lastError = ''
+    const key = accountSessionKey.value
+
+    try {
+      const images = Object.entries(inlineReplyDraft.bindings.images)
+        .filter(([, file]) => Boolean(file?.path))
+        .map(([slot, file]) => ({slot, path: file.path}))
+
+      const created = await forumActions.publishReply({
+        postId,
+        requestId: inlineReplyDraft.requestId,
+        body: inlineReplyDraft.body,
+        bodyFormat: 'markdown',
+        replyToReplyId,
+        images,
+      })
+
+      if (key !== accountSessionKey.value) return
+      const pendingReview = isPendingReviewReply(created)
+      if (pendingReview) {
+        message.info('回复已提交审核，审核通过后将公开发布')
+      } else if (replyToReplyId === 0) {
+        message.success('已作为主楼回复发表')
+      } else {
+        message.success('回复已发送')
+      }
+
+      if (seq === inlineReplySubmitSequence) resetInlineReplyDraft()
+
+      // 仅当新子回复已直接公开且归属某主楼时，自动刷新该主楼子回复末页使其立即可见；待审回复不插入公开列表。
+      const targetRootId = created.rootReplyId && created.rootReplyId > 0 ? created.rootReplyId : 0
+      if (!pendingReview && targetRootId > 0 && currentPostId.value === postId) {
+        const existingThread = childThreads[targetRootId]
+        const rootRow = replies.value.find((item) => item.id === targetRootId)
+        const nextTotal = Math.max(existingThread?.total ?? 0, rootRow?.subReplyCount ?? 0) + 1
+        if (existingThread?.expanded || nextTotal > 3) {
+          const targetChildPage = Math.max(1, Math.ceil(nextTotal / REPLY_CHILDREN_PAGE_SIZE))
+          await loadReplyChildren(targetRootId, targetChildPage, true, postId)
+        }
+      }
+    } catch (error) {
+      if (key !== accountSessionKey.value) return
+      const text = formatErrorMessage(error)
+      if (seq === inlineReplySubmitSequence) {
+        inlineReplyDraft.lastError = text
+        if (error instanceof ForumError && error.reason === 'conflict') {
+          inlineReplyDraft.requestId = createForumRequestId()
+        }
+      }
+      message.error(text)
+    } finally {
+      if (key === accountSessionKey.value && seq === inlineReplySubmitSequence) inlineReplyDraft.submitting = false
+    }
+  }
+
+  // =============== 评论作者撤回本人评论 ===============
+  async function deleteReply(reply: ForumReply): Promise<boolean> {
+    const postId = currentPostId.value
+    if (
+      !postId
+      || !isAuthenticated.value
+      || detailPrivateMeta.value
+      || detailRemoved.value
+      || deletingReplyId.value
+      || reply.authorId !== currentUserId.value
+    ) {
+      return false
+    }
+    const key = accountSessionKey.value
+    deletingReplyId.value = reply.id
+    try {
+      const result = await forumActions.deleteReply(postId, reply.id)
+      if (key !== accountSessionKey.value) return false
+
+      const resolvedRootId = result.rootReplyId > 0 ? result.rootReplyId : (reply.rootReplyId || 0)
+      if (
+        focusedReplyId.value === reply.id
+        || (resolvedRootId === 0 && childThreads[reply.id]?.list.some((item) => item.id === focusedReplyId.value))
+      ) {
+        focusedReplyId.value = 0
+      }
+      if (
+        inlineReplyDraft.rootReplyId === reply.id
+        || inlineReplyDraft.replyToReplyId === reply.id
+      ) {
+        closeInlineReply()
+      }
+
+      if (resolvedRootId === 0) {
+        if (childThreads[reply.id]) {
+          delete childThreads[reply.id]
+          childThreadsRevision.value += 1
+        }
+        message.success('评论已撤回')
+        if (currentPostId.value === postId && viewMode.value === 'detail') {
+          await Promise.all([
+            loadPostDetail(postId, true),
+            loadReplies(postId, repliesPage.value, 0, true),
+          ])
+        }
+        return true
+      }
+
+      message.success('评论已撤回')
+      if (currentPostId.value === postId && viewMode.value === 'detail') {
+        const reloadTasks: Array<Promise<unknown>> = [
+          loadPostDetail(postId, true),
+          loadReplies(postId, repliesPage.value, 0, true),
+        ]
+        if (childThreads[resolvedRootId]?.expanded) {
+          reloadTasks.push(loadReplyChildren(resolvedRootId, childThreads[resolvedRootId].page, true, postId))
+        }
+        await Promise.all(reloadTasks)
+      }
+      return true
+    } catch (error) {
+      if (key !== accountSessionKey.value) return false
+      if (error instanceof ForumError && error.reason === 'notFound') {
+        message.warning('该评论已不存在或已被撤回')
+        if (currentPostId.value === postId && viewMode.value === 'detail') {
+          await Promise.all([
+            loadPostDetail(postId, true),
+            loadReplies(postId, repliesPage.value, 0, true),
+            refreshExpandedReplyChildren(postId, true),
+          ])
+        }
+        return false
+      }
+      message.error(formatErrorMessage(error))
+      return false
+    } finally {
+      if (key === accountSessionKey.value && deletingReplyId.value === reply.id) {
+        deletingReplyId.value = 0
+      }
     }
   }
 
@@ -1965,7 +2449,13 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   // =============== 可见视图的静默刷新 ===============
-  const replyEditing = computed(() => replyDraft.submitting || Boolean(replyDraft.body) || Object.keys(replyDraft.bindings.images).length > 0)
+  const replyEditing = computed(() => (
+    replyDraft.submitting
+    || Boolean(replyDraft.body)
+    || Object.keys(replyDraft.bindings.images).length > 0
+    || inlineReplyDraft.rootReplyId > 0
+    || inlineReplyDraft.submitting
+  ))
 
   function canRefresh(): boolean {
     return active.value && isAuthenticated.value && viewMode.value !== 'compose'
@@ -2289,6 +2779,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     mySearch.value = ''
     myPostsPage.value = 1
     deletingPostId.value = 0
+    deletingReplyId.value = 0
     titleDrawerOpen.value = false
     equippingTitleCode.value = null
 
@@ -2300,8 +2791,11 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     postDraft.submitting = false
     postDraft.savingDraft = false
     replyDraft.submitting = false
+    inlineReplyDraft.submitting = false
+    clearChildThreads()
     resetPostDraft()
     resetReplyDraft()
+    resetInlineReplyDraft()
     if (nextKey) {
       if (entry === 'profile') {
         const hasPendingTarget = forumSelfStudioTarget.value?.sessionKey === nextKey
@@ -2327,6 +2821,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     clearDebounceTimers()
     clearBindings(postDraft.bindings)
     clearBindings(replyDraft.bindings)
+    clearBindings(inlineReplyDraft.bindings)
   })
 
   return {
@@ -2371,6 +2866,9 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     repliesLoading,
     repliesError,
     focusedReplyId,
+    childThreads,
+    childThreadsRevision,
+    mentionLocalParticipants,
     currentAuthorId,
     authorProfile,
     authorProfileLoading,
@@ -2396,6 +2894,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     myOverview,
     myOverviewLoading,
     deletingPostId,
+    deletingReplyId,
     localDrafts,
     localDraftsLoading,
     myTitleCenter,
@@ -2406,6 +2905,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     equippingTitleCode,
     postDraft,
     replyDraft,
+    inlineReplyDraft,
     busyResourceAction,
     reportModalOpen,
     reportTarget,
@@ -2427,6 +2927,9 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     refreshCurrentDetail,
     loadReplies,
     changeRepliesPage,
+    loadReplyChildren,
+    collapseReplyChildren,
+    changeReplyChildrenPage,
     openAuthorProfile,
     openSelfProfile,
     loadAuthorProfile,
@@ -2459,8 +2962,13 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     goBack,
     resetPostDraft,
     resetReplyDraft,
+    resetInlineReplyDraft,
+    openInlineReply,
+    closeInlineReply,
     submitPost,
     submitReply,
+    submitInlineReply,
+    deleteReply,
     openReport,
     submitReport,
     handleCopyBlueprint,

@@ -103,6 +103,7 @@ const filteredInstalledPackages = computed(() => {
     [pack.displayName, pack.name, pack.namespace, pack.author].some((field) => (field || '').toLowerCase().includes(keyword))
   ))
 })
+const hasThunderstorePackages = computed(() => installedPackages.value.some((pack) => pack.source === 'thunderstore'))
 
 const activeTabSummary = computed(() => {
   if (activeTab.value === 'mods') {
@@ -773,10 +774,10 @@ const handleSelectionKeydown = (event: KeyboardEvent): void => {
 // 说明：首次挂载恢复中断操作并加载模组；缓存页面重新激活时刷新概览与当前标签，
 //       因为模组页安装、卸载或设置页修改游戏目录都可能改变资源状态。
 const refreshCurrentView = async (): Promise<void> => {
-  await env.refreshActiveTab()
-  if (activeTab.value === 'mods') {
-    await Promise.all([installed.loadInstalledPackages(), r2Panel.value?.refresh()])
-  }
+  const modsTasks = activeTab.value === 'mods'
+    ? [installed.loadInstalledPackages(), r2Panel.value?.refresh()]
+    : []
+  await Promise.all([env.refreshActiveTab(), ...modsTasks])
   await refreshBepInExReady()
 }
 
@@ -798,8 +799,10 @@ onMounted(async () => {
     void importDroppedModPaths(paths)
   }, false)
   await env.recoverInterruptedOperations()
+  // 进入页面后立即并发读取已安装市场模组并自动检测更新，不等待环境概览扫描完成。
+  const installedReady = installed.loadInstalledPackages(activeTab.value === 'mods')
   await env.loadOverview()
-  await Promise.all([env.loadMods(), installed.loadInstalledPackages()])
+  await Promise.all([env.loadMods(), installedReady])
   await refreshBepInExReady()
   if (activeTab.value === 'blueprints') await env.loadBlueprints()
   hasMounted = true
@@ -992,12 +995,12 @@ watch(activeTab, (tab) => {
             <em>{{ installedPackages.length }}</em>
             <span class="ml-auto flex items-center gap-3">
               <n-button
-                v-if="installedPackages.some((pack) => pack.source === 'thunderstore')"
+                v-if="hasThunderstorePackages"
                 text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation"
                 title="检查已安装模组的可用更新" @click="installed.checkUpdates(true, true)"
               >
                 <template #icon><RefreshCw :size="12" :stroke-width="1.8" /></template>
-                检查更新
+                {{ isCheckingUpdates ? '检查中…' : '检查更新' }}
               </n-button>
               <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
             </span>

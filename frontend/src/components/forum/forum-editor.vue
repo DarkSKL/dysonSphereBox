@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import {
-  AlertTriangle,
+  AtSign,
   Bold,
   Code,
   Code2,
-  Eye,
   FileArchive,
   FileCode2,
   Film,
@@ -30,9 +29,7 @@ import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
-import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {
-  buildForumMediaUrl,
   releaseForumLocalPreviews,
   selectForumImages,
   selectForumResourceFile,
@@ -41,20 +38,34 @@ import {
 import type {
   ForumBlueprintDraft,
   ForumDraftBindings,
+  ForumMentionCandidate,
   ForumModDraft,
   ForumResource,
   ForumSelectedLocalFile,
 } from '../../types/forum'
 import {
-  buildForumPreviewSegments,
+  countForumEmojis,
+  extractMentionedUserIds,
   extractReferencedResourceSlots,
+  FORUM_POST_MAX_EMOJIS,
+  FORUM_POST_MAX_MENTIONS,
+  FORUM_REPLY_MAX_EMOJIS,
+  FORUM_REPLY_MAX_MENTIONS,
   isNumericResourceSlot,
-  isTakenDownSlot,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
 } from '../../utils/forum-markdown'
+import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
+import {ForumEmojiNode} from './forum-emoji-node'
+import ForumEmojiPicker from './forum-emoji-picker.vue'
+import {
+  findImplicitReplyMentionId,
+  ForumMentionNode,
+  type ForumMentionSuggestState,
+} from './forum-mention-node'
+import ForumMentionPicker from './forum-mention-picker.vue'
 import ForumModPickerModal from './forum-mod-picker-modal.vue'
 import {ForumResourceNode} from './forum-resource-node'
 import ForumSavePickerModal from './forum-save-picker-modal.vue'
@@ -63,11 +74,19 @@ const props = withDefaults(defineProps<{
   modelValue: string
   bindings: ForumDraftBindings
   mode?: 'post' | 'reply'
+  postId?: number
+  localParticipants?: ForumMentionCandidate[]
+  replyToReplyId?: number
+  compact?: boolean
   placeholder?: string
   disabled?: boolean
   minHeight?: number
 }>(), {
   mode: 'post',
+  postId: 0,
+  localParticipants: () => [],
+  replyToReplyId: 0,
+  compact: false,
   placeholder: '输入正文内容，或使用上方工具栏插入图片、视频与游戏资源…',
   disabled: false,
   minHeight: 220,
@@ -75,30 +94,35 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: string): void
+  (event: 'update:replyToReplyId', value: number): void
 }>()
 
 const message = useMessage()
-const editorMode = ref<'wysiwyg' | 'source'>('wysiwyg')
-const showSourcePreview = ref(true)
-const sourceTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const mentionPickerRef = ref<InstanceType<typeof ForumMentionPicker> | null>(null)
+const mentionSuggest = ref<ForumMentionSuggestState>({
+  active: false,
+  query: '',
+  from: 0,
+  to: 0,
+  coords: {left: 0, top: 0, bottom: 0},
+})
+let queuedReplyTarget: {userId: number; label: string; replyToReplyId: number} | null = null
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
 const saveModalOpen = ref(false)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
-const failedPreviewUrls = ref<Record<string, boolean>>({})
-
-function markPreviewImageFailed(url?: string): void {
-  if (!url || failedPreviewUrls.value[url]) return
-  failedPreviewUrls.value = {...failedPreviewUrls.value, [url]: true}
-}
 
 // 标记是否由编辑器内部更新，避免循环回写重置光标。
 let syncingFromEditor = false
 
 const maxImages = computed(() => (props.mode === 'post' ? 8 : 4))
 const maxBodyChars = computed(() => (props.mode === 'post' ? 10000 : 2000))
+const maxMentions = computed(() => (props.mode === 'post' ? FORUM_POST_MAX_MENTIONS : FORUM_REPLY_MAX_MENTIONS))
+const maxEmojis = computed(() => (props.mode === 'post' ? FORUM_POST_MAX_EMOJIS : FORUM_REPLY_MAX_EMOJIS))
 const bodyCharCount = computed(() => Array.from(props.modelValue || '').length)
+const mentionedUserIds = computed(() => extractMentionedUserIds(props.modelValue || ''))
+const emojiCount = computed(() => countForumEmojis(props.modelValue || ''))
 const referencedSlots = computed(() => new Set(extractReferencedResourceSlots(props.modelValue || '')))
 
 const activeRemoteResources = computed<Array<{slot: string; resource: ForumResource}>>(() => {
@@ -119,12 +143,6 @@ const hasVideo = computed(() => Boolean(props.bindings.video || activeRemoteReso
 const hasBlueprint = computed(() => Boolean(props.bindings.blueprint || activeRemoteResources.value.some((item) => item.resource.type === 'blueprint')))
 const hasMod = computed(() => Boolean(props.bindings.mod || activeRemoteResources.value.some((item) => item.resource.type === 'mod')))
 const hasSave = computed(() => Boolean(props.bindings.save || activeRemoteResources.value.some((item) => item.resource.type === 'save')))
-
-const previewSegments = computed(() => (
-  editorMode.value === 'source' && showSourcePreview.value
-    ? buildForumPreviewSegments(props.modelValue || '', props.bindings)
-    : []
-))
 
 const modMenuOptions = [
   {label: '从模组市场选择 / 粘贴 Thunderstore 链接', key: 'thunderstore'},
@@ -193,11 +211,12 @@ const editor = useEditor({
   content: markdownToTiptapHtml(props.modelValue || ''),
   editable: !props.disabled,
   editorProps: {
-    // 粘贴过滤：移除外部 <img> 与伪造的 data-forum-resource 属性，防止外链图片请求或注入未受控资源块。
+    // 粘贴过滤：移除外部 <img> 与伪造的 data-forum-resource / data-forum-mention 属性，防止外链图片请求或注入未受控节点。
     transformPastedHTML(html: string): string {
       return html
         .replace(/<img\b[^>]*>/gi, '')
         .replace(/\sdata-forum-resource(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+        .replace(/\sdata-forum-mention(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
     },
   },
   extensions: [
@@ -219,12 +238,29 @@ const editor = useEditor({
       getBindings: () => props.bindings,
       onRemoveSlot: (slot) => removeBinding(slot, false),
     }),
+    ForumMentionNode.configure({
+      onSuggestChange: (state) => {
+        mentionSuggest.value = state
+      },
+      onSuggestKeyDown: (event) => mentionPickerRef.value?.handleKeyDown(event) ?? false,
+    }),
+    ForumEmojiNode,
   ],
+  onCreate: ({editor: instance}) => {
+    if (queuedReplyTarget) {
+      const target = queuedReplyTarget
+      queuedReplyTarget = null
+      instance.chain().focus().setLeadingReplyMention(target).run()
+    }
+  },
   onUpdate: ({editor: instance}) => {
-    if (editorMode.value !== 'wysiwyg') return
     syncingFromEditor = true
     const markdown = tiptapDocToMarkdown(instance.getJSON())
     emit('update:modelValue', markdown)
+    const activeReplyId = findImplicitReplyMentionId(instance.state.doc)
+    if (activeReplyId !== (props.replyToReplyId || 0)) {
+      emit('update:replyToReplyId', activeReplyId)
+    }
     void nextTick(() => {
       syncingFromEditor = false
     })
@@ -233,11 +269,14 @@ const editor = useEditor({
 
 watch(() => props.disabled, (disabled) => {
   editor.value?.setEditable(!disabled)
+  if (disabled) {
+    mentionSuggest.value = {...mentionSuggest.value, active: false}
+  }
 })
 
 // 外部重置草稿（如发布成功清空）时同步回 TipTap。
 watch(() => props.modelValue, (nextValue) => {
-  if (syncingFromEditor || editorMode.value !== 'wysiwyg') return
+  if (syncingFromEditor) return
   const instance = editor.value
   if (!instance) return
   const currentMarkdown = tiptapDocToMarkdown(instance.getJSON())
@@ -249,83 +288,88 @@ onBeforeUnmount(() => {
   editor.value?.destroy()
 })
 
-// =============== 模式切换（所见即所得 <-> Markdown 源码） ===============
-function switchEditorMode(target: 'wysiwyg' | 'source'): void {
-  if (editorMode.value === target) return
-  editorMode.value = target
-  if (target === 'wysiwyg') {
-    editor.value?.commands.setContent(markdownToTiptapHtml(props.modelValue || ''), false)
-    void nextTick(() => editor.value?.commands.focus('end'))
-  } else {
-    void nextTick(() => sourceTextareaRef.value?.focus())
+// =============== 内联 @ 检索插入与隐式回复目标绑定 ===============
+function handleSelectMention(candidate: ForumMentionCandidate): void {
+  const instance = editor.value
+  if (!instance) return
+  const currentIds = mentionedUserIds.value
+  if (!currentIds.includes(candidate.userId) && currentIds.length >= maxMentions.value) {
+    message.warning(`${props.mode === 'post' ? '帖子' : '回复'}最多提及 ${maxMentions.value} 位不同用户`)
+    return
   }
+  const range = mentionSuggest.value.active
+    ? {from: mentionSuggest.value.from, to: mentionSuggest.value.to}
+    : undefined
+  instance.chain().focus().insertForumMention(
+    {userId: candidate.userId, label: candidate.nickName},
+    range,
+  ).run()
+  mentionSuggest.value = {...mentionSuggest.value, active: false}
 }
+
+function handleTriggerMentionButton(): void {
+  if (props.disabled) return
+  editor.value?.chain().focus().triggerForumMention().run()
+}
+
+// =============== 本地表情包插入 ===============
+function handleSelectEmoji(emoji: ForumEmojiItem): void {
+  if (props.disabled || !editor.value) return
+  if (emojiCount.value >= maxEmojis.value) {
+    message.warning(`${props.mode === 'post' ? '帖子' : '回复'}最多使用 ${maxEmojis.value} 个表情`)
+    return
+  }
+  editor.value.chain().focus().insertForumEmoji(emoji.key).run()
+}
+
+// 说明：点击楼层「回复」后由父级调用，自动插入或替换带隐式 replyToReplyId 的 @ 胶囊并聚焦。
+function applyReplyTarget(target: {userId: number; label: string; replyToReplyId: number}): void {
+  const instance = editor.value
+  if (!instance) {
+    queuedReplyTarget = target
+    return
+  }
+  instance.chain().focus().setLeadingReplyMention(target).run()
+}
+
+function focusEditor(): void {
+  editor.value?.commands.focus('end')
+}
+
+defineExpose({applyReplyTarget, focusEditor})
 
 // =============== 插入资源标签到当前光标位置 ===============
 function insertSlotTags(slots: string[]): void {
   const validSlots = slots.filter(Boolean)
-  if (!validSlots.length) return
-
-  if (editorMode.value === 'wysiwyg' && editor.value) {
-    const contentNodes = validSlots.flatMap((slot) => [
-      {type: 'forumResource', attrs: {slot}},
-      {type: 'paragraph'},
-    ])
-    editor.value.chain().focus().insertContent(contentNodes).run()
-    return
-  }
-
-  const current = props.modelValue || ''
-  const textarea = sourceTextareaRef.value
-  const tagBlock = validSlots.map((slot) => `[[resource:${slot}]]`).join('\n\n')
-  if (!textarea) {
-    const joined = current.trimEnd() ? `${current.trimEnd()}\n\n${tagBlock}\n` : `${tagBlock}\n`
-    emit('update:modelValue', joined)
-    return
-  }
-  const start = textarea.selectionStart ?? current.length
-  const end = textarea.selectionEnd ?? current.length
-  const before = current.slice(0, start)
-  const after = current.slice(end)
-  const prefix = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : ''
-  const suffix = after && !after.startsWith('\n\n') ? (after.startsWith('\n') ? '\n' : '\n\n') : '\n'
-  const next = `${before}${prefix}${tagBlock}${suffix}${after}`
-  emit('update:modelValue', next)
-  const nextCursor = (before + prefix + tagBlock + suffix).length
-  void nextTick(() => {
-    textarea.focus()
-    textarea.setSelectionRange(nextCursor, nextCursor)
-  })
+  if (!validSlots.length || !editor.value) return
+  const contentNodes = validSlots.flatMap((slot) => [
+    {type: 'forumResource', attrs: {slot}},
+    {type: 'paragraph'},
+  ])
+  editor.value.chain().focus().insertContent(contentNodes).run()
 }
 
 function insertSlotTag(slot: string): void {
   insertSlotTags([slot])
 }
 
-// 从文档中移除指定槽位的全部标签节点或独立行。
+// 从文档中移除指定槽位的全部标签节点。
 function removeSlotTagFromBody(slot: string): void {
-  if (editorMode.value === 'wysiwyg' && editor.value) {
-    const {state, view} = editor.value
-    const tr = state.tr
-    const positions: Array<{from: number; to: number}> = []
-    state.doc.descendants((node, pos) => {
-      if (node.type.name === 'forumResource' && node.attrs.slot === slot) {
-        positions.push({from: pos, to: pos + node.nodeSize})
-      }
-    })
-    if (positions.length) {
-      for (let i = positions.length - 1; i >= 0; i--) {
-        tr.delete(positions[i].from, positions[i].to)
-      }
-      view.dispatch(tr)
-      return
+  if (!editor.value) return
+  const {state, view} = editor.value
+  const tr = state.tr
+  const positions: Array<{from: number; to: number}> = []
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === 'forumResource' && node.attrs.slot === slot) {
+      positions.push({from: pos, to: pos + node.nodeSize})
     }
+  })
+  if (positions.length) {
+    for (let i = positions.length - 1; i >= 0; i--) {
+      tr.delete(positions[i].from, positions[i].to)
+    }
+    view.dispatch(tr)
   }
-
-  const escaped = slot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`^\\s*\\[\\[resource:${escaped}\\]\\]\\s*$`, 'gm')
-  const cleaned = (props.modelValue || '').replace(pattern, '').replace(/\n{3,}/g, '\n\n').trim()
-  emit('update:modelValue', cleaned)
 }
 
 // 解除槽位绑定并释放受控本地预览令牌。
@@ -476,7 +520,7 @@ function handleConfirmSave(file: ForumSelectedLocalFile): void {
 
 // =============== 链接工具栏按钮 ===============
 function openLinkModal(): void {
-  if (!editor.value || editorMode.value !== 'wysiwyg') return
+  if (!editor.value) return
   linkUrlInput.value = String(editor.value.getAttributes('link').href || '')
   linkModalOpen.value = true
 }
@@ -497,54 +541,18 @@ function applyLink(): void {
   linkModalOpen.value = false
 }
 
-function onSourceInput(event: Event): void {
-  const target = event.target as HTMLTextAreaElement
-  emit('update:modelValue', target.value)
-}
-
-function handlePreviewClick(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  const anchor = target?.closest('a[data-forum-link]') as HTMLAnchorElement | null
-  if (!anchor) return
-  event.preventDefault()
-  const href = anchor.getAttribute('data-forum-link') || anchor.getAttribute('href') || ''
-  if (/^https?:\/\//i.test(href)) {
-    BrowserOpenURL(href)
-  }
-}
-
-function slotDisplayName(slot: string): string {
-  if (slot === 'video') return props.bindings.video?.name || '视频'
-  if (slot === 'blueprint') return props.bindings.blueprint?.name || '蓝图'
-  if (slot === 'mod') return props.bindings.mod?.label || '模组'
-  if (slot === 'save') return props.bindings.save?.name || '存档'
-  if (isNumericResourceSlot(slot)) {
-    const remote = props.bindings.remote?.[slot]
-    if (remote) return remote.name || '已上传附件'
-  }
-  return props.bindings.images[slot]?.name || slot
-}
-
-function remoteResourceForSlot(slot: string): ForumResource | null {
-  return isNumericResourceSlot(slot) ? props.bindings.remote?.[slot] ?? null : null
-}
-
-// 说明：所见即所得模式下仅在存在未引用本地附件时展示托盘提醒；源码模式下完整列出已选附件以便定位。
-const visibleTrayItems = computed(() => (
-  editorMode.value === 'source'
-    ? boundItems.value
-    : boundItems.value.filter((item) => !item.referenced)
-))
+// 说明：仅在存在未插入正文的本地附件时展示托盘提醒，便于一键补插或移除。
+const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.referenced))
 </script>
 
 <template>
-  <!-- ~ 论坛特化 TipTap 所见即所得 Markdown 编辑器 -->
-  <!-- * 说明：默认所见即所得模式，内置 [[resource:...]] 块节点原位预览；可随时切换 Markdown 源码与全文实时预览 -->
-  <!-- * 交互：工具栏直接触发本地文件选择、蓝图编码或模组市场选择，自动插入对应标签并维护绑定状态 -->
+  <!-- ~ 论坛特化 TipTap 可视化编辑器 -->
+  <!-- * 说明：采用所见即所得编辑体验，内置 [[resource:...]] 附件预览、@ 提及检索与本地表情节点 -->
+  <!-- * 交互：工具栏直接触发格式编排、表情、@ 提及与附件插入，自动维护绑定状态 -->
   <!-- * 边界：禁用外部图片直连与原始 HTML；回复模式仅开放图片（最多 4 张） -->
-  <div class="forum-editor" :class="{'is-disabled': disabled}">
-    <div class="editor-toolbar">
-      <div class="toolbar-group" v-if="editorMode === 'wysiwyg' && editor">
+  <div class="forum-editor" :class="{'is-disabled': disabled, 'is-compact': compact}">
+    <div v-if="!compact" class="editor-toolbar">
+      <div v-if="editor" class="toolbar-group">
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('heading', {level: 2})}" title="二级标题" @click="editor.chain().focus().toggleHeading({level: 2}).run()"><Heading2 :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('heading', {level: 3})}" title="三级标题" @click="editor.chain().focus().toggleHeading({level: 3}).run()"><Heading3 :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('bold')}" title="加粗" @click="editor.chain().focus().toggleBold().run()"><Bold :size="15" /></button>
@@ -556,15 +564,23 @@ const visibleTrayItems = computed(() => (
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('bulletList')}" title="无序列表" @click="editor.chain().focus().toggleBulletList().run()"><List :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('orderedList')}" title="有序列表" @click="editor.chain().focus().toggleOrderedList().run()"><ListOrdered :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled" :class="{'is-active': editor.isActive('link')}" title="插入链接" @click="openLinkModal"><Link2 :size="15" /></button>
+        <button type="button" class="tool-btn" :disabled="disabled" title="提及用户 (@)" @click="handleTriggerMentionButton"><AtSign :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled" title="分割线" @click="editor.chain().focus().setHorizontalRule().run()"><Minus :size="15" /></button>
         <span class="toolbar-divider" />
         <button type="button" class="tool-btn" :disabled="disabled || !editor.can().undo()" title="撤销" @click="editor.chain().focus().undo().run()"><Undo2 :size="15" /></button>
         <button type="button" class="tool-btn" :disabled="disabled || !editor.can().redo()" title="重做" @click="editor.chain().focus().redo().run()"><Redo2 :size="15" /></button>
       </div>
 
-      <span v-if="editorMode === 'wysiwyg'" class="toolbar-divider" />
+      <span class="toolbar-divider" />
 
       <div class="toolbar-group is-insert">
+        <ForumEmojiPicker
+          :disabled="disabled"
+          :emoji-count="emojiCount"
+          :max-emojis="maxEmojis"
+          placement="bottom-start"
+          @select="handleSelectEmoji"
+        />
         <button type="button" class="tool-insert-btn" :disabled="disabled || imageCount >= maxImages" @click="handleInsertImages">
           <ImageIcon :size="14" />
           <span>图片 {{ imageCount }}/{{ maxImages }}</span>
@@ -594,105 +610,16 @@ const visibleTrayItems = computed(() => (
           </button>
         </template>
       </div>
-
-      <div class="toolbar-spacer" />
-
-      <div class="mode-switch">
-        <button type="button" class="mode-btn" :disabled="disabled" :class="{'is-active': editorMode === 'wysiwyg'}" @click="switchEditorMode('wysiwyg')">可视化编辑</button>
-        <button type="button" class="mode-btn" :disabled="disabled" :class="{'is-active': editorMode === 'source'}" @click="switchEditorMode('source')">Markdown</button>
-        <button
-          v-if="editorMode === 'source'"
-          type="button"
-          class="mode-btn"
-          :disabled="disabled"
-          :class="{'is-active': showSourcePreview}"
-          title="切换实时预览"
-          @click="showSourcePreview = !showSourcePreview"
-        >
-          <Eye :size="13" />预览
-        </button>
-      </div>
     </div>
 
-    <div v-if="editorMode === 'wysiwyg'" class="editor-wysiwyg-body" :style="{minHeight: `${minHeight}px`}">
+    <div class="editor-wysiwyg-body" :style="{minHeight: `${minHeight}px`}">
       <EditorContent v-if="editor" :editor="editor" class="tiptap-content-host" />
     </div>
 
-    <div v-else class="editor-source-body" :class="{'has-preview': showSourcePreview}" :style="{minHeight: `${minHeight}px`}">
-      <textarea
-        ref="sourceTextareaRef"
-        class="source-textarea"
-        :value="modelValue"
-        :placeholder="placeholder"
-        :disabled="disabled"
-        spellcheck="false"
-        @input="onSourceInput"
-      />
-      <div v-if="showSourcePreview" class="source-preview" @click="handlePreviewClick">
-        <div class="source-preview-title">实时预览</div>
-        <div v-if="!previewSegments.length" class="source-preview-empty">在此查看 Markdown 与内嵌附件实时渲染效果。</div>
-        <template v-for="(seg, idx) in previewSegments" :key="idx">
-          <div v-if="seg.kind === 'html'" class="preview-prose" v-html="seg.html" />
-          <div v-else class="preview-slot-chip" :class="{'is-unbound': !seg.bound}">
-            <template v-if="seg.bound && /^image[1-8]$/.test(seg.slot) && bindings.images[seg.slot]?.previewUrl">
-              <img
-                v-if="!failedPreviewUrls[bindings.images[seg.slot].previewUrl!]"
-                :key="bindings.images[seg.slot].previewUrl"
-                :src="bindings.images[seg.slot].previewUrl"
-                :alt="slotDisplayName(seg.slot)"
-                class="preview-inline-img"
-                @error="markPreviewImageFailed(bindings.images[seg.slot].previewUrl)"
-              />
-              <span v-else class="preview-img-fallback">
-                <AlertTriangle :size="14" />
-                <span>图片预览加载失败</span>
-              </span>
-              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
-            </template>
-            <template v-else-if="seg.bound && seg.slot === 'video' && bindings.video?.previewUrl">
-              <video :src="bindings.video.previewUrl" controls preload="metadata" class="preview-inline-video" />
-              <span class="preview-slot-caption">{{ slotDisplayName('video') }}</span>
-            </template>
-            <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'image'">
-              <img
-                v-if="!failedPreviewUrls[buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)]"
-                :key="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
-                :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)"
-                :alt="slotDisplayName(seg.slot)"
-                class="preview-inline-img"
-                @error="markPreviewImageFailed(buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id))"
-              />
-              <span v-else class="preview-img-fallback">
-                <AlertTriangle :size="14" />
-                <span>图片预览加载失败</span>
-              </span>
-              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
-            </template>
-            <template v-else-if="seg.bound && remoteResourceForSlot(seg.slot)?.type === 'video'">
-              <video :src="buildForumMediaUrl(remoteResourceForSlot(seg.slot)!.id)" controls preload="metadata" class="preview-inline-video" />
-              <span class="preview-slot-caption">{{ slotDisplayName(seg.slot) }}</span>
-            </template>
-            <template v-else-if="seg.bound">
-              <span>{{ slotDisplayName(seg.slot) }}</span>
-            </template>
-            <template v-else-if="isTakenDownSlot(seg.slot, bindings)">
-              <AlertTriangle :size="14" />
-              <span>该资源已被下架，请移除此行后再提交</span>
-            </template>
-            <template v-else>
-              <AlertTriangle :size="14" />
-              <span>未关联附件：[[resource:{{ seg.slot }}]]</span>
-            </template>
-          </div>
-        </template>
-      </div>
-    </div>
-
     <!-- ~ 待处理附件托盘 -->
-    <!-- * 说明：可视化模式下仅提示未插入正文的本地附件；Markdown 源码模式下列出全部新选附件便于引用 -->
+    <!-- * 说明：仅提示未插入正文的本地附件，避免上传冗余或遗漏引用 -->
     <div v-if="visibleTrayItems.length > 0" class="binding-tray">
       <div v-for="item in visibleTrayItems" :key="item.slot" class="binding-chip" :class="{'is-unreferenced': !item.referenced}">
-        <span v-if="editorMode === 'source'" class="chip-slot">[[resource:{{ item.slot }}]]</span>
         <span class="chip-name" :title="item.label">{{ item.label }}</span>
         <span class="chip-detail">{{ item.detail }}</span>
         <button v-if="!item.referenced" type="button" class="chip-action is-insert" :disabled="disabled" @click="insertSlotTag(item.slot)">
@@ -704,13 +631,78 @@ const visibleTrayItems = computed(() => (
       </div>
     </div>
 
-    <div class="editor-footer">
-      <span class="footer-hint">支持插入图片、视频、蓝图、模组或存档，可直接拖拽调整位置。</span>
-      <span class="footer-count" :class="{'is-over': bodyCharCount > maxBodyChars}">{{ bodyCharCount }} / {{ maxBodyChars }}</span>
+    <div class="editor-footer" :class="{'is-compact': compact}">
+      <div v-if="compact" class="compact-tools">
+        <ForumEmojiPicker
+          compact
+          :disabled="disabled"
+          :emoji-count="emojiCount"
+          :max-emojis="maxEmojis"
+          placement="top-start"
+          @select="handleSelectEmoji"
+        />
+        <button
+          type="button"
+          class="compact-tool-btn"
+          :disabled="disabled"
+          title="提及用户 (@)"
+          aria-label="提及用户"
+          @click="handleTriggerMentionButton"
+        >
+          <AtSign :size="14" />
+        </button>
+        <button
+          type="button"
+          class="compact-tool-btn"
+          :disabled="disabled || imageCount >= maxImages"
+          :title="`插入图片 (${imageCount}/${maxImages})`"
+          aria-label="插入图片"
+          @click="handleInsertImages"
+        >
+          <ImageIcon :size="14" />
+          <span v-if="imageCount > 0" class="compact-tool-count type-mono">{{ imageCount }}/{{ maxImages }}</span>
+        </button>
+      </div>
+      <div class="footer-meta">
+        <span
+          v-if="compact ? emojiCount >= maxEmojis : emojiCount > 0"
+          class="footer-mention-count"
+          :class="{'is-over': emojiCount > maxEmojis}"
+        >
+          表情 {{ emojiCount }}/{{ maxEmojis }}
+        </span>
+        <span
+          v-if="compact ? mentionedUserIds.length >= maxMentions : mentionedUserIds.length > 0"
+          class="footer-mention-count"
+          :class="{'is-over': mentionedUserIds.length > maxMentions}"
+        >
+          @ {{ mentionedUserIds.length }}/{{ maxMentions }}
+        </span>
+        <span
+          v-if="!compact || bodyCharCount >= Math.floor(maxBodyChars * 0.7)"
+          class="footer-count"
+          :class="{'is-over': bodyCharCount > maxBodyChars}"
+        >
+          {{ bodyCharCount }} / {{ maxBodyChars }}
+        </span>
+      </div>
       <div v-if="$slots.actions" class="footer-actions">
         <slot name="actions" />
       </div>
     </div>
+
+    <ForumMentionPicker
+      ref="mentionPickerRef"
+      :open="!disabled && mentionSuggest.active"
+      :query="mentionSuggest.query"
+      :coords="mentionSuggest.coords"
+      :post-id="postId"
+      :local-participants="localParticipants"
+      :max-mentions="maxMentions"
+      :selected-user-ids="mentionedUserIds"
+      @select="handleSelectMention"
+      @close="mentionSuggest = {...mentionSuggest, active: false}"
+    />
 
     <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="bindings.blueprint" @confirm="handleConfirmBlueprint" />
     <ForumSavePickerModal v-model:show="saveModalOpen" :initial="bindings.save" @confirm="handleConfirmSave" />
@@ -736,6 +728,11 @@ const visibleTrayItems = computed(() => (
   border: 1px solid var(--ds-border-default);
   background: var(--ds-bg-panel);
   overflow: hidden;
+  transition: border-color 140ms ease;
+
+  &:focus-within {
+    border-color: var(--ds-border-strong);
+  }
 
   &.is-disabled {
     opacity: 0.72;
@@ -765,10 +762,6 @@ const visibleTrayItems = computed(() => (
   height: 18px;
   margin: 0 4px;
   background: var(--ds-border-default);
-}
-
-.toolbar-spacer {
-  flex: 1;
 }
 
 .tool-btn {
@@ -825,35 +818,6 @@ const visibleTrayItems = computed(() => (
   &:disabled {
     opacity: 0.45;
     cursor: not-allowed;
-  }
-}
-
-.mode-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 5px;
-  background: var(--ds-active-bg);
-}
-
-.mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 24px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-
-  &.is-active {
-    background: var(--ds-bg-panel-elevated);
-    color: var(--ds-text-primary);
-    font-weight: 600;
   }
 }
 
@@ -929,6 +893,55 @@ const visibleTrayItems = computed(() => (
       text-decoration: underline;
     }
 
+    .forum-mention-node {
+      display: inline-block;
+      padding: 0 4px;
+      margin: 0 1px 0 0;
+      border-radius: 3px;
+      background: var(--ds-mention-node-bg);
+      color: var(--ds-mention-text);
+      font-weight: 600;
+      line-height: 1.45;
+      white-space: nowrap;
+      user-select: none;
+
+      &.ProseMirror-selectednode {
+        background: var(--ds-mention-self-bg);
+        box-shadow: 0 0 0 1px var(--ds-brand);
+      }
+    }
+
+    .forum-editor-emoji {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 2px;
+      vertical-align: -6px;
+      border-radius: 4px;
+      user-select: none;
+
+      &.is-unknown {
+        padding: 0 4px;
+        vertical-align: baseline;
+        background: var(--ds-hover-bg);
+        color: var(--ds-text-muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      &.ProseMirror-selectednode {
+        box-shadow: 0 0 0 1.5px var(--ds-brand);
+        background: var(--ds-active-bg);
+      }
+    }
+
+    .forum-editor-emoji-img {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      display: block;
+    }
+
     hr {
       margin: 12px 0;
       border: none;
@@ -937,113 +950,18 @@ const visibleTrayItems = computed(() => (
   }
 }
 
-.editor-source-body {
-  display: grid;
-  grid-template-columns: 1fr;
-  max-height: 480px;
-
-  &.has-preview {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-
-.source-textarea {
-  width: 100%;
-  min-height: 220px;
-  padding: 12px 14px;
-  border: none;
-  outline: none;
-  resize: vertical;
-  background: transparent;
-  color: var(--ds-text-primary);
-  font-family: var(--ds-font-mono);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.source-preview {
-  padding: 10px 14px;
-  border-left: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  overflow-y: auto;
-  font-size: 13.5px;
-  line-height: 1.7;
-}
-
-.source-preview-title {
-  margin-bottom: 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ds-text-muted);
-}
-
-.source-preview-empty {
-  color: var(--ds-text-muted);
-  font-size: 12px;
-}
-
-.preview-prose {
-  :deep(p) { margin: 0 0 8px; }
-  :deep(pre) {
-    padding: 8px 10px;
-    border-radius: 4px;
-    background: var(--ds-bg-panel-elevated);
-    overflow-x: auto;
-  }
-  :deep(a) { color: var(--ds-brand); text-decoration: underline; }
-}
-
-.preview-slot-chip {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 8px 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--ds-border-default);
+.forum-editor.is-compact {
   background: var(--ds-bg-panel-elevated);
-  font-size: 12px;
 
-  &.is-unbound {
-    flex-direction: row;
-    align-items: center;
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-    color: var(--ds-warning);
+  .editor-wysiwyg-body {
+    padding: 8px 11px 2px;
   }
-}
 
-.preview-inline-img {
-  max-width: 100%;
-  max-height: 180px;
-  object-fit: contain;
-  border-radius: 4px;
-}
-
-.preview-img-fallback {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 4px;
-  border: 1px dashed var(--ds-border-default);
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-muted);
-  font-size: 12px;
-}
-
-.preview-inline-video {
-  width: 100%;
-  max-height: 200px;
-  border-radius: 4px;
-  background: #000;
-}
-
-.preview-slot-caption,
-.preview-bound-tag {
-  font-family: var(--ds-font-mono);
-  font-size: 11px;
-  color: var(--ds-text-muted);
+  .tiptap-content-host :deep(.ProseMirror) {
+    min-height: 40px;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
 }
 
 .binding-tray {
@@ -1070,12 +988,6 @@ const visibleTrayItems = computed(() => (
     border-color: var(--ds-warning-border);
     background: var(--ds-warning-bg);
   }
-}
-
-.chip-slot {
-  font-family: var(--ds-font-mono);
-  font-size: 11px;
-  color: var(--ds-brand);
 }
 
 .chip-name {
@@ -1118,15 +1030,87 @@ const visibleTrayItems = computed(() => (
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 6px 10px;
   border-top: 1px solid var(--ds-border-subtle);
   font-size: 11.5px;
   color: var(--ds-text-muted);
+
+  &.is-compact {
+    padding: 4px 8px 7px;
+    border-top: none;
+  }
+}
+
+.compact-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.compact-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 140ms ease-out;
+
+  &:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  &.is-active {
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+}
+
+.compact-tool-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.footer-mention-count {
+  white-space: nowrap;
+  font-family: var(--ds-font-mono);
+  color: var(--ds-text-secondary);
+
+  &.is-over {
+    color: var(--ds-error);
+    font-weight: 600;
+  }
 }
 
 .footer-count {
-  margin-left: auto;
   white-space: nowrap;
   font-family: var(--ds-font-mono);
 
@@ -1141,8 +1125,7 @@ const visibleTrayItems = computed(() => (
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-left: auto;
+  gap: 6px;
 }
 
 .link-modal-footer {

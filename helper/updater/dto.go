@@ -9,6 +9,10 @@ package updater
 // 使用：由系统更新服务返回给前端更新页面展示是否存在可用版本。
 // 边界：只包含检查结果和目标 Release 元数据，不包含下载内容或本地写入状态。
 type CheckResult struct {
+	// Channel 职责：标识检查命中的发布渠道；使用：前端确认下载时传回；边界：只允许清单中的渠道。
+	Channel string `json:"channel"`
+	// ReleaseID 职责：钉住确认的发布记录；使用：下载时传回；边界：字符串保留平台整数精度。
+	ReleaseID string `json:"releaseId"`
 	// CurrentVersion 是当前运行中的应用版本。
 	// 职责：帮助前端对比本地版本和远端版本。
 	// 使用：CheckAppUpdate 从 core.Version 写入。
@@ -32,19 +36,19 @@ type CheckResult struct {
 	// AssetURL 是匹配资产的下载地址。
 	// 职责：提供前端展示和调试远端资源定位信息。
 	// 使用：检查结果展示，不由前端直接下载。
-	// 边界：实际下载仍由后端 gitee.Source 执行并校验。
+	// 边界：实际下载仍由后端选中的更新源执行并校验。
 	AssetURL string `json:"assetUrl"`
-	// ReleaseName 是 Gitee Release 展示名称。
+	// ReleaseName 是 Release 展示名称。
 	// 职责：提供用户可读的发布标题。
 	// 使用：前端更新弹窗或设置页展示。
 	// 边界：为空时不影响更新流程，可回退展示版本号。
 	ReleaseName string `json:"releaseName"`
-	// ReleaseNotes 是 Gitee Release 发布说明。
+	// ReleaseNotes 是 Release 发布说明。
 	// 职责：提供更新内容摘要。
 	// 使用：前端展示给用户决定是否更新。
 	// 边界：不解析 Markdown，不参与版本判断。
 	ReleaseNotes string `json:"releaseNotes"`
-	// ReleaseURL 是 Gitee Release 页面地址。
+	// ReleaseURL 是 Release 页面地址。
 	// 职责：提供用户跳转查看完整发布信息的入口。
 	// 使用：前端可作为外链展示。
 	// 边界：为空时不阻塞更新下载。

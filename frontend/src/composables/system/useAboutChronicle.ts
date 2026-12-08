@@ -15,7 +15,7 @@ import {projectChronicleTimeline} from '../../utils/about-chronicle'
 // 说明：模块级共享状态，页面切出切回不重复闪烁：
 //       第一层：立即从构建期打包进前端的 `about-chronicle.snapshot.json` 启动渲染，离线也零延迟可见；
 //       第二层：进入页面后先读取本地持久化缓存，再后台调用 Go `ChronicleService.SyncChronicle`
-//               从 Gitee 远端 master 同步最新提交与标签（未打包开发态若匿名 API 限流则自动回退读取 git origin/master）。
+//               从在线仓库同步最新提交与标签，开发态也可回退到本地 Git 主分支引用。
 // 使用：由 pages/system/about.vue 调用 initChronicle() 与 refreshChronicle()。
 // 边界：不抛出未捕获异常到页面；离线或限流时安静降级为最新可用快照。
 
@@ -25,7 +25,10 @@ const activeSnapshot = ref<ChronicleSnapshot>(bundledSnapshot)
 const activeSource = ref<ChronicleDataSource>('build-snapshot')
 const isSyncing = ref(false)
 const lastSyncNote = ref('')
-let initialized = false
+// 说明：前端自动同步冷却与后端 15 分钟缓存 TTL 对齐；仅在远端同步成功或命中有效新缓存后记时，失败时下次进入自动重试。
+const AUTO_SYNC_COOLDOWN_MS = 15 * 60 * 1000
+let cacheHydrated = false
+let lastSyncSucceededAt = 0
 
 const normalizeWailsSnapshot = (raw: WailsChronicle.Snapshot | null | undefined): ChronicleSnapshot | null => {
   if (!raw || !Array.isArray(raw.commits) || raw.commits.length === 0) return null
@@ -106,8 +109,18 @@ const mergeContributors = (
   return merged
 }
 
+const tagsFingerprint = (tags: readonly {readonly name: string; readonly sha: string}[]): string => (
+  tags.map(tag => `${tag.name}@${tag.sha}`).join('|')
+)
+
 const isCandidatePreferable = (candidate: ChronicleSnapshot, current: ChronicleSnapshot): boolean => {
   if (candidate.commits.length === 0) return false
+  // 防止截断分页快照覆盖已有完整历史：若起点明显晚于当前且提交数更少，拒绝覆盖。
+  const currentStart = current.commits[0]?.date || ''
+  const candidateStart = candidate.commits[0]?.date || ''
+  if (current.commits.length > 0 && candidateStart > currentStart && candidate.commits.length < current.commits.length) {
+    return false
+  }
   if (candidate.totalCommits > current.totalCommits) return true
   if (candidate.latestSha && candidate.latestSha !== current.latestSha) {
     const candLatest = candidate.commits[candidate.commits.length - 1]?.timestamp || ''
@@ -115,34 +128,40 @@ const isCandidatePreferable = (candidate: ChronicleSnapshot, current: ChronicleS
     return candLatest >= currLatest
   }
   if (candidate.tags.length > current.tags.length) return true
+  if (candidate.latestSha === current.latestSha && tagsFingerprint(candidate.tags) !== tagsFingerprint(current.tags)) {
+    return candidate.tags.length >= current.tags.length
+  }
   return false
 }
 
 const toSourceKind = (rawSource: string): ChronicleDataSource => {
-  if (rawSource === 'gitee-api') return 'gitee-api'
-  if (rawSource === 'git-remote') return 'git-remote'
+  if (isRemoteSource(rawSource)) return rawSource
   if (rawSource === 'local-cache') return 'local-cache'
   return 'build-snapshot'
 }
+
+const isRemoteSource = (source?: string): source is 'gitee-api' | 'github-api' | 'git-remote' => (
+  source === 'gitee-api' || source === 'github-api' || source === 'git-remote'
+)
 
 const applySnapshotIfNewer = (candidate: ChronicleSnapshot | null, sourceHint?: string): boolean => {
   if (!candidate) return false
   const sameHead = candidate.latestSha === activeSnapshot.value.latestSha
     && candidate.totalCommits === activeSnapshot.value.totalCommits
-    && candidate.tags.length === activeSnapshot.value.tags.length
+    && tagsFingerprint(candidate.tags) === tagsFingerprint(activeSnapshot.value.tags)
 
   if (sameHead) {
     const mergedContribs = mergeContributors(candidate.contributors, activeSnapshot.value.contributors)
     const hasEnrichment = JSON.stringify(mergedContribs) !== JSON.stringify(activeSnapshot.value.contributors ?? [])
     // 内容一致但远端刚校验过或补全了贡献者头像/简介时，无损更新快照与来源时间戳
-    if (hasEnrichment || sourceHint === 'gitee-api' || sourceHint === 'git-remote') {
+    if (hasEnrichment || isRemoteSource(sourceHint)) {
       activeSnapshot.value = {
-        ...activeSnapshot.value,
+        ...(isRemoteSource(sourceHint) ? candidate : activeSnapshot.value),
         generatedAt: candidate.generatedAt || activeSnapshot.value.generatedAt,
         contributors: mergedContribs,
       }
-      if (sourceHint === 'gitee-api' || sourceHint === 'git-remote') {
-        activeSource.value = toSourceKind(sourceHint)
+      if (isRemoteSource(sourceHint)) {
+        activeSource.value = sourceHint
       }
     }
     return hasEnrichment
@@ -159,20 +178,22 @@ const applySnapshotIfNewer = (candidate: ChronicleSnapshot | null, sourceHint?: 
   return false
 }
 
-/** 初始化星纪双层加载：先读本地缓存，再静默向远端主分支同步 */
+/** 初始化星纪双层加载：首次读本地缓存，且在尚未成功同步或冷却期满后自动向远端主分支同步 */
 async function initChronicle(): Promise<void> {
-  if (initialized) return
-  initialized = true
-
-  try {
-    const cachedRaw = await GetCachedChronicle()
-    const cached = normalizeWailsSnapshot(cachedRaw)
-    applySnapshotIfNewer(cached, 'local-cache')
-  } catch {
-    // 浏览器单独预览或首次启动无缓存时安静忽略
+  if (!cacheHydrated) {
+    cacheHydrated = true
+    try {
+      const cachedRaw = await GetCachedChronicle()
+      const cached = normalizeWailsSnapshot(cachedRaw)
+      applySnapshotIfNewer(cached, 'local-cache')
+    } catch {
+      // 浏览器单独预览或首次启动无缓存时安静忽略
+    }
   }
 
-  await refreshChronicle(false)
+  if (lastSyncSucceededAt === 0 || Date.now() - lastSyncSucceededAt >= AUTO_SYNC_COOLDOWN_MS) {
+    await refreshChronicle(false)
+  }
 }
 
 export interface ChronicleRefreshOutcome {
@@ -189,7 +210,7 @@ async function refreshChronicle(force: boolean): Promise<ChronicleRefreshOutcome
       ok: true,
       updated: false,
       source: activeSource.value,
-      message: '正在同步 Gitee 主分支记录…',
+      message: '正在同步主分支记录…',
     }
   }
 
@@ -200,14 +221,25 @@ async function refreshChronicle(force: boolean): Promise<ChronicleRefreshOutcome
     const changed = applySnapshotIfNewer(synced, result?.source)
     lastSyncNote.value = result?.message || ''
 
-    if (result?.source === 'gitee-api' || result?.source === 'git-remote') {
+    if (isRemoteSource(result?.source)) {
+      lastSyncSucceededAt = Date.now()
       return {
         ok: true,
         updated: changed || Boolean(result.updated),
         source: toSourceKind(result.source),
         message: changed
-          ? `已同步 Gitee ${activeSnapshot.value.branch} 最新记录（共 ${activeSnapshot.value.totalCommits} 次提交）`
-          : `Gitee ${activeSnapshot.value.branch} 已是最新（HEAD ${activeSnapshot.value.latestSha.slice(0, 7)}）`,
+          ? `已同步 ${activeSnapshot.value.branch} 最新记录（共 ${activeSnapshot.value.totalCommits} 次提交）`
+          : `${activeSnapshot.value.branch} 已是最新（HEAD ${activeSnapshot.value.latestSha.slice(0, 7)}）`,
+      }
+    }
+
+    if (result?.source === 'local-cache' && !result.message && synced) {
+      lastSyncSucceededAt = Date.now()
+      return {
+        ok: true,
+        updated: changed,
+        source: 'local-cache',
+        message: `已使用近期同步缓存（HEAD ${activeSnapshot.value.latestSha.slice(0, 7)}）`,
       }
     }
 
@@ -237,8 +269,10 @@ const sourceLabel = computed(() => {
   switch (activeSource.value) {
     case 'gitee-api':
       return 'Gitee 实时'
+    case 'github-api':
+      return 'GitHub 实时'
     case 'git-remote':
-      return 'Gitee 主分支'
+      return 'Git 主分支'
     case 'local-cache':
       return '本地同步缓存'
     default:

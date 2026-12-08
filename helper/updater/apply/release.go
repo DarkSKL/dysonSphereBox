@@ -10,14 +10,13 @@ import (
 	"fmt"
 	"io"
 
-	giteeSource "DysonSphereBox/helper/updater/gitee/source"
 	"DysonSphereBox/helper/updater/progress"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
 
 // PrepareRelease 职责：下载、校验、解压并准备更新；使用：系统更新准备流程调用；边界：返回成功也不修改当前程序，保留既有 checksum 校验。
 // 逻辑流：1. 下载并报告真实进度 => 2. 校验资产 => 3. 解压目标命令 => 4. 写入独占暂存目录。
-func PrepareRelease(ctx context.Context, source *giteeSource.Source, release *selfupdate.Release, executablePath string, config Config) (*PreparedUpdate, error) {
+func PrepareRelease(ctx context.Context, source selfupdate.Source, release *selfupdate.Release, executablePath string, config Config) (*PreparedUpdate, error) {
 	reader, err := source.DownloadReleaseAsset(ctx, release, release.AssetID)
 	if err != nil {
 		return nil, fmt.Errorf("download release asset %q: %w", release.AssetName, err)

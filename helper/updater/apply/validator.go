@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 
-	giteeSource "DysonSphereBox/helper/updater/gitee/source"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
 
@@ -18,7 +17,7 @@ import (
 // 使用：PrepareRelease 在解压和替换可执行文件前调用，确保资产来自可信 Release 校验链。
 // 边界：校验文件缺失、下载失败或 checksum 不匹配都会返回错误；不会自动放行未校验资产。
 // 逻辑流：1. 检查 Release 是否提供校验链 => 2. 下载下一层校验文件 => 3. 校验当前资产或校验文件 => 4. 继续校验链直到结束。
-func validateReleaseAsset(ctx context.Context, source *giteeSource.Source, release *selfupdate.Release, assetData []byte, checksumName string) error {
+func validateReleaseAsset(ctx context.Context, source selfupdate.Source, release *selfupdate.Release, assetData []byte, checksumName string) error {
 	if len(release.ValidationChain) == 0 {
 		return fmt.Errorf("validation file not found: %q", checksumName)
 	}

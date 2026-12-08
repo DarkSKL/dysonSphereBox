@@ -143,17 +143,74 @@ type PostDetail struct {
 	BodyBlocks []BodyBlock `json:"bodyBlocks,omitempty"`
 	// Resources 职责：帖子可见资源列表；使用：按 ID 绑定媒体与资源卡，或旧帖附件区展示；边界：不包含已下架资源。
 	Resources []Resource `json:"resources"`
+	// Mentions 职责：帖子正文中有效的被提及用户最新信息（按首次出现顺序）；使用：阅读态展示最新昵称并跳转作者主页；边界：已不可用账号由服务端省略。
+	Mentions []MentionUser `json:"mentions,omitempty"`
 }
 
-// Reply 描述帖子下的单条可见回复。
-// 职责：承载回复作者、正文、Markdown 块与本回复自有图片资源。
-// 使用：帖子详情回复分页列表及提交回复后的返回展示。
-// 边界：回复图片仅出现在本回复的 Resources 中。
+// MentionUser 描述帖子或回复正文中被 @ 提及用户的最新公开资料。
+// 职责：承载被提及用户的稳定 ID、最新昵称、头像与佩戴头衔。
+// 使用：PostDetail.Mentions、MyPostDetail.Mentions 与 Reply.Mentions 渲染 @ 胶囊与跳转作者主页。
+// 边界：服务端仅返回当前仍可用的账号，缺省账号由前端回退正文中的规范化昵称快照。
+type MentionUser struct {
+	// UserID 职责：被提及用户的数字主键；使用：与 [[mention:<id>]] 绑定并跳转作者主页；边界：正整数。
+	UserID uint `json:"userId"`
+	// NickName 职责：被提及用户当前最新昵称；使用：覆盖历史快照文案；边界：纯文本。
+	NickName string `json:"nickName"`
+	// Avatar 职责：被提及用户头像地址；使用：辅助展示；边界：未设置时为空串。
+	Avatar string `json:"avatar,omitempty"`
+	// EquippedTitle 职责：被提及用户当前佩戴头衔；使用：辅助展示；边界：未佩戴时省略。
+	EquippedTitle *TitleBadge `json:"equippedTitle,omitempty"`
+}
+
+// MentionUserCandidate 描述内联 @ 检索器返回的单个候选社区用户。
+// 职责：承载候选人的身份资料以及在当前帖子中的角色标识。
+// 使用：MentionUserSearchPage.List 供编辑器内联检索浮层排序与展示。
+// 边界：仅包含正常未删除账号的公开信息，不含登录名、邮箱或手机号。
+type MentionUserCandidate struct {
+	// UserID 职责：候选用户数字主键；使用：写入 [[mention:<id>|...]] 标记；边界：正整数。
+	UserID uint `json:"userId"`
+	// NickName 职责：候选用户当前昵称；使用：候选列表展示与写入快照；边界：非空纯文本。
+	NickName string `json:"nickName"`
+	// Avatar 职责：候选用户头像地址；使用：候选列表头像展示；边界：未设置时为空串。
+	Avatar string `json:"avatar,omitempty"`
+	// EquippedTitle 职责：候选用户当前佩戴头衔；使用：候选行区分同名用户；边界：未佩戴时省略。
+	EquippedTitle *TitleBadge `json:"equippedTitle,omitempty"`
+	// IsPostAuthor 职责：标识候选人是否为当前帖子楼主；使用：候选行展示「楼主」标签；边界：未传 postId 时恒为 false。
+	IsPostAuthor bool `json:"isPostAuthor"`
+	// IsParticipant 职责：标识候选人是否参与过当前帖子讨论；使用：候选行展示参与标识与置顶排序；边界：未传 postId 时恒为 false。
+	IsParticipant bool `json:"isParticipant"`
+}
+
+// MentionUserSearchPage 描述内联 @ 昵称检索的分页结果。
+// 职责：映射 GET /client/forum/users/search 的响应结构。
+// 使用：编辑器内联检索器懒加载候选列表与触底翻页。
+// 边界：List 保证初始化为非 nil 切片。
+type MentionUserSearchPage struct {
+	// Page 职责：当前页码；使用：翻页状态维护；边界：从 1 开始。
+	Page int `json:"page"`
+	// PageSize 职责：每页条数；使用：翻页步长；边界：默认 8，最大 20。
+	PageSize int `json:"pageSize"`
+	// Total 职责：符合关键词的候选用户总数；使用：辅助状态判断；边界：非负整数。
+	Total int64 `json:"total"`
+	// HasMore 职责：标识是否还有下一页候选；使用：驱动列表触底懒加载；边界：由服务端计算。
+	HasMore bool `json:"hasMore"`
+	// List 职责：当前页候选用户列表；使用：候选浮层渲染；边界：无命中时为空数组。
+	List []MentionUserCandidate `json:"list"`
+}
+
+// Reply 描述帖子下的单条可见回复（主楼或主楼下的二级子回复）。
+// 职责：承载回复上下层归属、作者信息、正文、Markdown 块、本回复图片资源、被提及用户与主楼子回复预览。
+// 使用：帖子详情主楼回复分页、子回复分页及提交回复后的返回展示。
+// 边界：回复图片仅出现在本回复的 Resources 中；仅顶层主楼携带 SubReplyCount 与 SubReplies。
 type Reply struct {
-	// ID 职责：回复正整数 ID；使用：列表键与举报；边界：正整数。
+	// ID 职责：回复正整数 ID；使用：列表键、回复目标绑定与举报；边界：正整数。
 	ID uint `json:"id"`
 	// PostID 职责：所属帖子 ID；使用：归属核对；边界：正整数。
 	PostID uint `json:"postId"`
+	// RootReplyID 职责：所属顶层主楼回复 ID；使用：区分主楼（0）与二级子回复归属；边界：顶层主楼为 0，子回复为正整数。
+	RootReplyID uint `json:"rootReplyId"`
+	// ReplyToReplyID 职责：直接回复的目标回复 ID；使用：隐式记录上下层回复链；边界：顶层主楼为 0，子回复为正整数。
+	ReplyToReplyID uint `json:"replyToReplyId"`
 	// AuthorID 职责：回复作者数字用户 ID；使用：点击回复作者进入主页；边界：正整数。
 	AuthorID uint `json:"authorId"`
 	// AuthorName 职责：回复作者展示名；使用：署名展示；边界：服务端返回。
@@ -172,6 +229,31 @@ type Reply struct {
 	BodyBlocks []BodyBlock `json:"bodyBlocks,omitempty"`
 	// Resources 职责：本回复可见图片资源列表；使用：按 ID 绑定回复图片；边界：不包含已下架图片。
 	Resources []Resource `json:"resources,omitempty"`
+	// Mentions 职责：本回复正文中有效的被提及用户最新信息（按首次出现顺序）；使用：渲染最新 @ 昵称并跳转作者主页；边界：已不可用账号由服务端省略。
+	Mentions []MentionUser `json:"mentions,omitempty"`
+	// SubReplyCount 职责：顶层主楼下的可见子回复总数；使用：决定是否展示「展开更多回复」；边界：子回复或无子回复时省略按 0 处理。
+	SubReplyCount int64 `json:"subReplyCount,omitempty"`
+	// SubReplies 职责：顶层主楼默认附带的前若干条预览子回复（最多 3 条，按时间升序）；使用：减少首屏二级请求；边界：子回复或无子回复时省略。
+	SubReplies []Reply `json:"subReplies,omitempty"`
+	// Review 职责：承载发布后触发审核或人工复核时的审核记录；使用：前端识别待审态并避免误当作已公开回复插入列表；边界：直接公开或普通列表读取时省略。
+	Review *PublicationReview `json:"review,omitempty"`
+}
+
+// ReplyLocation 描述指定回复在帖子回复分页中的精确坐标。
+// 职责：映射 GET /client/forum/posts/:id/replies/:replyId/locate 响应。
+// 使用：站内信或审核通知跳转至帖子时一次性定位主楼页码与子回复页码。
+// 边界：顶层主楼回复的 RootReplyID 与 ChildPage 均为 0。
+type ReplyLocation struct {
+	// PostID 职责：目标回复所属帖子 ID；使用：归属核对；边界：正整数。
+	PostID uint `json:"postId"`
+	// ReplyID 职责：目标回复 ID；使用：高亮聚焦；边界：正整数。
+	ReplyID uint `json:"replyId"`
+	// RootReplyID 职责：目标子回复所属主楼 ID；使用：定位并展开对应主楼的子回复列表；边界：顶层主楼时为 0。
+	RootReplyID uint `json:"rootReplyId"`
+	// Page 职责：目标主楼所在的主回复列表页码；使用：直接切换主分页；边界：从 1 开始。
+	Page int `json:"page"`
+	// ChildPage 职责：目标子回复在主楼子列表中的页码；使用：自动展开并定位子回复页；边界：顶层主楼时为 0，子回复从 1 开始。
+	ChildPage int `json:"childPage"`
 }
 
 // PostPage 描述帖子分页结果。
@@ -561,6 +643,8 @@ type MyPostDetail struct {
 	BodyBlocks []BodyBlock `json:"bodyBlocks,omitempty"`
 	// Resources 职责：帖子可用资源列表；使用：编辑回填远端媒体/附件与私读展示；边界：不包含已下架资源。
 	Resources []Resource `json:"resources"`
+	// Mentions 职责：帖子正文中有效的被提及用户最新信息（按首次出现顺序）；使用：私读展示与编辑回填最新昵称；边界：已不可用账号由服务端省略。
+	Mentions []MentionUser `json:"mentions,omitempty"`
 }
 
 // MyQuota 描述当前账号论坛托管文件存储配额。
@@ -745,6 +829,87 @@ type ReplyListRequest struct {
 	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
 }
 
+// ReplyChildrenRequest 描述指定顶层主楼下的子回复分页查询参数。
+// 职责：携带会话键、帖子 ID、主楼回复 ID 与子回复分页参数。
+// 使用：ForumService.ReplyChildren 调用。
+// 边界：PostID 与 ReplyID 均必须大于 0，且 ReplyID 必须为顶层主楼 ID。
+type ReplyChildrenRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// PostID 职责：所属帖子 ID；使用：替换路径参数与失效范围绑定；边界：必须为正整数。
+	PostID uint `json:"postId"`
+	// ReplyID 职责：目标顶层主楼回复 ID；使用：替换路径参数；边界：必须为正整数。
+	ReplyID uint `json:"replyId"`
+	// Page 职责：子回复页码；使用：分页查询；边界：小于 1 时归一化为 1。
+	Page int `json:"page"`
+	// PageSize 职责：每页子回复数量；使用：分页查询；边界：默认 10，最大 100。
+	PageSize int `json:"pageSize"`
+	// Force 职责：绕过进程内视图快照；使用：强制刷新子回复；边界：不发送给服务端。
+	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：仅回读 Go 快照；使用：静默同步；边界：未命中不联网。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
+}
+
+// ReplyLocateRequest 描述按回复 ID 定位页码的查询参数。
+// 职责：携带会话键、帖子 ID、目标回复 ID 以及客户端主分页与子分页大小。
+// 使用：ForumService.LocateReply 调用，供站内信与审核通知精准跳至目标回复。
+// 边界：PostID 与 ReplyID 均必须大于 0；PageSize 默认 20，ChildPageSize 默认 10。
+type ReplyLocateRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// PostID 职责：所属帖子 ID；使用：替换路径参数；边界：必须为正整数。
+	PostID uint `json:"postId"`
+	// ReplyID 职责：待定位的目标回复 ID（主楼或子回复均可）；使用：替换路径参数；边界：必须为正整数。
+	ReplyID uint `json:"replyId"`
+	// PageSize 职责：主回复列表每页条数；使用：换算主楼所在页码；边界：1 到 100，默认 20。
+	PageSize int `json:"pageSize"`
+	// ChildPageSize 职责：子回复列表每页条数；使用：换算子回复所在页码；边界：1 到 100，默认 10。
+	ChildPageSize int `json:"childPageSize"`
+}
+
+// DeleteReplyRequest 描述作者本人撤回指定评论的客户端入参。
+// 职责：携带会话键、所属帖子 ID 与目标回复 ID，供 DELETE /client/forum/posts/:id/replies/:replyId 构造请求。
+// 使用：ForumService.DeleteReply 调用。
+// 边界：PostID 与 ReplyID 均必须大于 0；仅允许评论作者本人操作已公开可见回复。
+type DeleteReplyRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// PostID 职责：所属帖子 ID；使用：替换路径参数并绑定同帖缓存失效目标；边界：必须为正整数。
+	PostID uint `json:"postId"`
+	// ReplyID 职责：待撤回的评论 ID（主楼或子回复均可）；使用：替换路径参数；边界：必须为正整数。
+	ReplyID uint `json:"replyId"`
+}
+
+// DeleteReplyResult 描述评论撤回成功后的服务端回执。
+// 职责：返回已撤回评论的 ID、所属帖子 ID 与顶层主楼 ID，便于客户端精确收敛主楼或子回复列表状态。
+// 使用：ForumService.DeleteReply 返回，供前端刷新对应楼层分页与帖子计数。
+// 边界：撤回顶层主楼时 RootReplyID 为 0；同一作者重复撤回同一回复幂等返回相同结果。
+type DeleteReplyResult struct {
+	// ID 职责：已撤回评论 ID；使用：核对目标与审计日志；边界：正整数。
+	ID uint `json:"id"`
+	// PostID 职责：所属帖子 ID；使用：核对帖子范围；边界：正整数。
+	PostID uint `json:"postId"`
+	// RootReplyID 职责：子回复所属顶层主楼 ID；使用：区分撤回子回复与撤回主楼；边界：顶层主楼为 0。
+	RootReplyID uint `json:"rootReplyId"`
+}
+
+// MentionUserSearchRequest 描述内联 @ 用户昵称检索的客户端入参。
+// 职责：携带会话键、非空昵称关键词、可选帖子上下文 ID 与分页信息。
+// 使用：ForumService.SearchMentionUsers 调用，驱动编辑器内联 @ 检索器懒加载。
+// 边界：Keyword 去首尾空白后必须为 1 到 60 个 Unicode 字符；空关键词不得请求远端。
+type MentionUserSearchRequest struct {
+	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
+	SessionKey string `json:"sessionKey"`
+	// Keyword 职责：用户昵称搜索关键词；使用：服务端模糊匹配正常账号昵称；边界：去空白后 1 到 60 字符。
+	Keyword string `json:"keyword"`
+	// PostID 职责：可选当前帖子 ID；使用：服务端按楼主与本帖参与者优先排序；边界：0 时不传 query。
+	PostID uint `json:"postId,omitempty"`
+	// Page 职责：页码；使用：内联列表触底懒加载；边界：从 1 开始。
+	Page int `json:"page"`
+	// PageSize 职责：每页候选人数；使用：控制浮层每次返回量；边界：默认 8，上限 20。
+	PageSize int `json:"pageSize"`
+}
+
 // PublishBlueprintInput 描述发帖或编辑时以内联编码提交的蓝图信息。
 // 职责：对应 post JSON 中可选的 blueprint 字段。
 // 使用：用户选择以蓝图编码方式插入蓝图时传入。
@@ -869,6 +1034,8 @@ type PublishReplyRequest struct {
 	Body string `json:"body"`
 	// BodyFormat 职责：正文格式，默认 markdown；使用：带图时必须为 markdown；边界：plain 或 markdown。
 	BodyFormat string `json:"bodyFormat"`
+	// ReplyToReplyID 职责：可选直接回复的目标回复 ID；使用：隐式绑定回复上下层关系并由服务端推导主楼归属；边界：0 或省略表示发布顶层主楼。
+	ReplyToReplyID uint `json:"replyToReplyId,omitempty"`
 	// Images 职责：可选图片槽位（最多 image1..image4）；使用：带图时以 multipart 上传；边界：每张最多 10 MiB。
 	Images []PublishMediaSlot `json:"images,omitempty"`
 }

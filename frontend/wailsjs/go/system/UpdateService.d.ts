@@ -8,4 +8,4 @@ export function GetAppVersion():Promise<string>;
 
 export function PrepareAppExitUpdate():Promise<void>;
 
-export function UpdateAppSelf():Promise<updater.UpdateResult>;
+export function UpdateAppSelf(arg1:string,arg2:string,arg3:string):Promise<updater.UpdateResult>;

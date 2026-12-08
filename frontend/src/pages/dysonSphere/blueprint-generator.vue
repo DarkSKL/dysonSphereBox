@@ -41,7 +41,7 @@ interface ViewerPanelExpose {
   getPreviewStats(): unknown | null
 }
 
-definePage({meta: {layout: 'main', title: '量化与蓝图', keepAlive: true}})
+definePage({meta: {layout: 'main', title: '量化与蓝图', keepAlive: true, pageTransition: 'fade'}})
 const w = reactive(useQuantWorkspace())
 const fileInput = ref<HTMLInputElement | null>(null)
 const viewer = ref<ViewerPanelExpose | null>(null)
@@ -54,6 +54,20 @@ const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void
 // 平面预览与量化分析在首次切换时挂载，之后同样只隐藏：渲染循环随容器不可见自动暂停，分析页保留子标签与筛选状态。
 const tabs = useBlueprintPreviewTabs()
 const {tab: previewTab, previewTabs, algorithmMounted, algorithmReady, analysisMounted, selectTab} = tabs
+const viewerMounted = ref(false)
+// 有结果或即将生成时才首次准备立体预览。离页后由 KeepAlive 保留实例，主动折叠时释放。
+watch([
+  () => w.showPreview,
+  () => w.active && previewTab.value === 'preview' && Boolean(w.code || w.plan),
+], ([enabled, requested], _, onCleanup) => {
+  if (!enabled) viewerMounted.value = false
+  if (!enabled || !requested || viewerMounted.value) return
+
+  let frame = window.requestAnimationFrame(() => {
+    frame = window.requestAnimationFrame(() => { viewerMounted.value = true })
+  })
+  onCleanup(() => window.cancelAnimationFrame(frame))
+}, {immediate: true})
 const previewAvailable = (): boolean => w.active && w.showPreview
 // 差量转发只处理当前任务；新任务检查预览能力前，先归还上一轮自动切开的标签。
 const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable, tabs)
@@ -243,8 +257,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
       </header>
       <div class="preview-body">
         <div id="preview-panel-preview" class="preview-stage" :class="{'is-hidden': previewTab !== 'preview'}" role="tabpanel" aria-labelledby="preview-tab-preview" :aria-hidden="previewTab !== 'preview'">
-          <!-- * 加载顺序：预览器随页面激活即挂载并预加载 ESM（不再等 code），空态由下方覆盖层呈现 -->
-          <BlueprintViewerPanel v-if="w.active && w.showPreview" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive :selected-buildings="w.previewStale ? [] : w.selectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
+          <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="w.previewStale ? [] : w.selectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
           <div v-if="!w.code || !w.showPreview" class="preview-empty">
             <OrbitalLoader v-if="!w.code && w.generating" size="lg" />
             <Sparkles v-else :size="22" />

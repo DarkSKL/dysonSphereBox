@@ -21,6 +21,8 @@ const (
 	DeletePostID = "forum.deletePost"
 	// PublishReplyID 职责：标识发回复写接口；使用：写后失效帖子列表、详情、回复与作者统计；边界：仅用于请求目录关联。
 	PublishReplyID = "forum.publishReply"
+	// DeleteReplyID 职责：标识撤回评论写接口；使用：写后失效帖子列表、详情、回复分页、子回复分页、作者档案与个人统计；边界：仅用于请求目录关联。
+	DeleteReplyID = "forum.deleteReply"
 	// UploadMyBannerID 职责：标识个人主页封面上传写接口；使用：写后立即失效作者公开档案视图缓存；边界：仅用于请求目录关联。
 	UploadMyBannerID = "forum.uploadMyBanner"
 	// DeleteMyBannerID 职责：标识个人主页封面移除写接口；使用：写后立即失效作者公开档案视图缓存；边界：仅用于请求目录关联。
@@ -50,16 +52,25 @@ var (
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: DeleteReplyID},
 		api.CacheSource{API: EquipMyTitleID})
 	// PostDetailAPI 职责：读取单篇公开帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
 	PostDetailAPI = postDetailQuery("forum.postDetail", "读取帖子详情", PathPostDetail, 15*time.Second, 3*time.Minute,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
+		api.CacheSource{API: DeleteReplyID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// RepliesAPI 职责：分页查询单帖回复（15 秒冷却与 3 分钟快照）；使用：QueryReplies；边界：新回复、删帖或切换头衔后失效。
+	// RepliesAPI 职责：分页查询单帖回复（15 秒冷却与 3 分钟快照）；使用：QueryReplies；边界：新回复、撤回回复、删帖或切换头衔后失效。
 	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 15*time.Second, 3*time.Minute, true,
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
+		api.CacheSource{API: DeleteReplyID, MatchTarget: true},
+		api.CacheSource{API: DeletePostID, MatchTarget: true},
+		api.CacheSource{API: EquipMyTitleID})
+	// ReplyChildrenAPI 职责：分页查询指定主楼下的全部可见子回复（15 秒冷却与 3 分钟快照）；使用：QueryReplyChildren；边界：同帖新回复、撤回回复、删帖或切换头衔后失效。
+	ReplyChildrenAPI = forumQuery("forum.replyChildren", "查询主楼子回复分页", PathPostReplyChildren, 15*time.Second, 3*time.Minute, true,
+		api.CacheSource{API: PublishReplyID, MatchTarget: true},
+		api.CacheSource{API: DeleteReplyID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
 	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（30 秒冷却与 5 分钟快照）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
@@ -68,6 +79,7 @@ var (
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: DeleteReplyID},
 		api.CacheSource{API: UploadMyBannerID},
 		api.CacheSource{API: DeleteMyBannerID},
 		api.CacheSource{API: EquipMyTitleID})
@@ -77,6 +89,7 @@ var (
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: DeleteReplyID},
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
 	MyPostDetailAPI = postDetailQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 15*time.Second, 3*time.Minute,
@@ -89,11 +102,13 @@ var (
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: DeleteReplyID},
 		api.CacheSource{API: EquipMyTitleID})
 	// MyTitlesAPI 职责：读取当前账号完整头衔与成长中心（30 秒冷却与 5 分钟快照）；使用：QueryMyTitles；边界：Force 可跳过缓存，发帖、回复、编辑、删帖或切换头衔后失效。
 	MyTitlesAPI = forumQuery("forum.myTitles", "读取我的头衔与成长", PathMyTitles, 30*time.Second, 5*time.Minute, false,
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: PublishReplyID},
+		api.CacheSource{API: DeleteReplyID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
 		api.CacheSource{API: EquipMyTitleID})
@@ -112,6 +127,8 @@ var (
 	DeletePostAPI = forumMutationJSON(DeletePostID, "删除帖子", http.MethodDelete, PathPostDetail)
 	// PublishReplyAPI 职责：提交帖子回复 JSON 或 multipart 请求；使用：ForumService.PublishReply；边界：带图使用长上传时限。
 	PublishReplyAPI = forumPublication(PublishReplyID, "发布回复", PathPostReplies)
+	// DeleteReplyAPI 职责：提交作者撤回本人评论 DELETE 请求；使用：ForumService.DeleteReply；边界：仅评论作者本人可撤回已公开可见回复，成功后无条件失效关联视图缓存。
+	DeleteReplyAPI = forumMutationJSON(DeleteReplyID, "撤回评论", http.MethodDelete, PathPostReplyDetail)
 	// EquipMyTitleAPI 职责：提交佩戴头衔或恢复自动佩戴；使用：EquipMyTitle 发送 JSON PUT；边界：不缓存写入结果，成功后立即失效论坛视图。
 	EquipMyTitleAPI = forumMutationJSON(EquipMyTitleID, "切换佩戴头衔", http.MethodPut, PathMyTitleEquip)
 	// ReportAPI 职责：提交内容举报；使用：ForumService.Report；边界：不失效浏览缓存。
@@ -120,6 +137,10 @@ var (
 	ReviewAPI = forumJSON("forum.review", "读取作者审核记录", http.MethodGet, PathPublicationReview)
 	// ResourceAPI 职责：实时复核单个可见资源的最新元数据；使用：ForumService.GetResource 与下载前复核；边界：不缓存。
 	ResourceAPI = forumJSON("forum.resource", "复核资源可用性", http.MethodGet, PathResource)
+	// ReplyLocateAPI 职责：按回复 ID 实时定位主楼页码与子回复页码；使用：QueryReplyLocation 供站内信与审核通知精准跳转；边界：不缓存。
+	ReplyLocateAPI = forumJSON("forum.replyLocate", "定位回复页码", http.MethodGet, PathPostReplyLocate)
+	// MentionUsersSearchAPI 职责：按昵称关键词实时检索可 @ 用户候选；使用：QueryMentionUsers 供编辑器内联检索器懒加载；边界：不缓存。
+	MentionUsersSearchAPI = forumJSON("forum.mentionUsersSearch", "检索可提及用户", http.MethodGet, PathMentionUsersSearch)
 	// DownloadAPI 职责：流式下载托管文件；使用：DownloadVerifiedFile；边界：使用长传输时限。
 	DownloadAPI = forumStream("forum.download", "下载托管文件", http.MethodGet, PathResourceDownload, api.FileResponse, transferTimeout)
 	// MediaAPI 职责：流式读取图片或 Range 视频；使用：MediaProxyMiddleware；边界：支持作者私读。
@@ -217,11 +238,11 @@ func forumStream(id, description, method, path string, mode api.ResponseMode, ti
 // Endpoints 职责：提供论坛请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
-		CategoriesAPI, PostsAPI, PostDetailAPI, RepliesAPI,
+		CategoriesAPI, PostsAPI, PostDetailAPI, RepliesAPI, ReplyChildrenAPI,
 		AuthorProfileAPI, MyPostsAPI, MyPostDetailAPI, MyOverviewAPI, MyTitlesAPI, TitleStylesheetAPI,
-		PublishPostAPI, UpdatePostAPI, DeletePostAPI, PublishReplyAPI,
+		PublishPostAPI, UpdatePostAPI, DeletePostAPI, PublishReplyAPI, DeleteReplyAPI,
 		UploadMyBannerAPI, DeleteMyBannerAPI, EquipMyTitleAPI,
-		ReportAPI, ReviewAPI, ResourceAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
+		ReportAPI, ReviewAPI, ResourceAPI, ReplyLocateAPI, MentionUsersSearchAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
 		AuthorBannerAPI, AuthorBannerHeadAPI,
 	}
 }

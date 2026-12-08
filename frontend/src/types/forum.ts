@@ -164,16 +164,57 @@ export interface ForumResource {
   contentType?: string
 }
 
+export interface ForumMentionUser {
+  userId: number
+  nickName: string
+  avatar?: string
+  equippedTitle?: ForumTitleBadge | null
+}
+
+export interface ForumMentionCandidate {
+  userId: number
+  nickName: string
+  avatar?: string
+  equippedTitle?: ForumTitleBadge | null
+  isPostAuthor: boolean
+  isParticipant: boolean
+}
+
+export interface ForumMentionSearchPage {
+  page: number
+  pageSize: number
+  total: number
+  hasMore: boolean
+  list: ForumMentionCandidate[]
+}
+
+export interface ForumReplyLocation {
+  postId: number
+  replyId: number
+  rootReplyId: number
+  page: number
+  childPage: number
+}
+
+export interface ForumDeleteReplyResult {
+  id: number
+  postId: number
+  rootReplyId: number
+}
+
 export interface ForumPostDetail extends ForumPostSummary {
   body: string
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
   resources: ForumResource[]
+  mentions?: ForumMentionUser[]
 }
 
 export interface ForumReply {
   id: number
   postId: number
+  rootReplyId?: number
+  replyToReplyId?: number
   authorId: number
   authorName: string
   authorAvatar?: string
@@ -183,6 +224,10 @@ export interface ForumReply {
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
   resources: ForumResource[]
+  mentions?: ForumMentionUser[]
+  subReplyCount?: number
+  subReplies?: ForumReply[]
+  review?: ForumPublicationReview
 }
 
 export interface ForumAuthorStats {
@@ -219,6 +264,7 @@ export interface ForumMyPostDetail extends ForumMyPostSummary {
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
   resources: ForumResource[]
+  mentions?: ForumMentionUser[]
 }
 
 export interface ForumMyQuota {

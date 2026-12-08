@@ -127,7 +127,7 @@
 
 ### 应用更新
 
-- 启动后和全局设置页可检查 Gitee Release 最新版本，标题栏在发现新版本时显示入口和发布说明。
+- 启动后和全局设置页可检查应用版本。优先查询 Gitee，查询出错或没有适用版本时尝试 GitHub。发现更新后，标题栏显示入口和发布说明。
 - 更新会按当前平台和架构选择 `DysonSphereBox_windows_amd64.zip` 或 `DysonSphereBox_windows_arm64.zip`。
 - 下载时展示真实进度，下载后使用 Release 附带的 `checksums.txt` 做 SHA256 校验并暂存新版。用户退出、旧进程结束后才替换程序，删除旧版本并自动打开新版。
 - 检查或更新失败不会破坏当前程序，页面会保留错误原因和处理建议。
@@ -305,7 +305,7 @@ deploy\build.bat v2.1.2 balanced
 - 生成 `DysonSphereBox_windows_amd64.zip`、`DysonSphereBox_windows_arm64.zip`，压缩包内只包含 `DysonSphereBox.exe`。
 - 生成包含 EXE 与 ZIP 的 `checksums.txt`，以及 `build-profile.json` 和模型体积报告。
 
-产物位于 `deploy/release/<版本号>/<模式>/`，不同档位互不覆盖。发布到 Gitee Release 时上传所选档位的两个 zip 包和 `checksums.txt`。应用自更新依赖这些附件名称和 SHA256 校验清单，修改名称需要同步更新更新器配置。
+产物位于 `deploy/release/<版本号>/<模式>/`，不同档位互不覆盖。将所选档位的两个 ZIP 和同一份 `checksums.txt` 上传到 Gitee 和 GitHub 上相同版本标签的 Release，两个渠道共用同一套产物。应用自更新依赖附件名称和 SHA256 校验清单。
 
 `deploy/release` 属于本地产物并被 Git 忽略，`deploy/build.bat` 和 `deploy/package-release.ps1` 随仓库保留。发布构建需要可用的 Wails CLI。模型策略和画质对比见 `frontend/tools/model-compression/README.md`。
 
@@ -352,7 +352,7 @@ DysonSphereBox
 │   ├── factory/              # 量化/生成服务编排、进度、导出
 │   ├── multiplayer/          # libp2p host、DCUtR、中继、端口转发
 │   ├── system/               # 账号、公告、日志索引、服务器探测
-│   └── updater/              # Gitee Release、校验与自更新
+│   └── updater/              # 发布渠道适配、校验与自更新
 ├── model/                    # GORM 模型与迁移注册
 ├── apiDefinition/            # 外部接口路径与请求/响应契约
 ├── utils/                    # 通用路径、Steam、快捷方式和游戏目录工具
@@ -419,7 +419,7 @@ Go 进度与状态事件 -> Wails runtime 监听 -> Vue 状态
 - 图鉴数据固定对应游戏版本 `0.10.29.21950`，不包含存档加成、个人科技状态或后续版本新增内容。
 - 联机依赖账号服务器和 P2P 网络；防火墙、NAT、UPnP、IPv6、中继授权和运营商网络都可能影响连接，玩家需自行保证游戏版本与模组一致。
 - 账号、公告、联机大厅和模组简介翻译需要应用服务器可达；本地功能不依赖登录。
-- 自更新依赖 Gitee Release 的附件名称和 `checksums.txt`；下载准备完成后点击“退出并更新”，退出后安装并自动重新打开应用。
+- 自更新使用确认时选中的渠道和版本下载附件及 `checksums.txt`。下载准备完成后可点击“退出并更新”，退出后安装并自动重新打开应用。
 - 当前仅以 Windows 桌面为目标，发布 `amd64` 与 `arm64` 两个架构。
 
 ## 贡献

@@ -124,13 +124,13 @@ onMounted(() => {
       <n-dialog-provider>
       <component :is="layoutComponent">
         <!-- ~ 路由页面渲染 -->
-        <!-- * 说明：所有路由与工作区子导航统一使用先出后进的失焦淡入淡出过渡。 -->
+        <!-- * 说明：默认先出后进，画布密集页面直接切换并短暂淡入。 -->
         <!-- * 交互：正文在固定的可视区内过渡，各页面拥有自己的滚动容器。 -->
         <!-- * 依赖：使用 RouterView 插槽中的路由决定缓存身份。 -->
         <!-- * 边界：工作区子页面按 path 各保留一个实例，其他页面沿用 meta.keepAlive 和 fullPath。 -->
         <RouterView v-slot="{ Component, route }">
           <div class="app-route-viewport">
-            <PageTransition>
+            <PageTransition :fade-only="route.meta.pageTransition === 'fade'">
               <KeepAlive include="RoutePageFrame">
                 <component
                   :is="findWorkspace(route) || route.meta.keepAlive === true ? RoutePageFrame : 'div'"

@@ -22,6 +22,10 @@ export function DeletePost(arg1) {
   return window['go']['forum']['ForumService']['DeletePost'](arg1);
 }
 
+export function DeleteReply(arg1) {
+  return window['go']['forum']['ForumService']['DeleteReply'](arg1);
+}
+
 export function EquipMyTitle(arg1) {
   return window['go']['forum']['ForumService']['EquipMyTitle'](arg1);
 }
@@ -52,6 +56,10 @@ export function ImportSave(arg1) {
 
 export function ListLocalDrafts(arg1) {
   return window['go']['forum']['ForumService']['ListLocalDrafts'](arg1);
+}
+
+export function LocateReply(arg1) {
+  return window['go']['forum']['ForumService']['LocateReply'](arg1);
 }
 
 export function MyOverview(arg1) {
@@ -98,12 +106,20 @@ export function Replies(arg1) {
   return window['go']['forum']['ForumService']['Replies'](arg1);
 }
 
+export function ReplyChildren(arg1) {
+  return window['go']['forum']['ForumService']['ReplyChildren'](arg1);
+}
+
 export function Report(arg1) {
   return window['go']['forum']['ForumService']['Report'](arg1);
 }
 
 export function SaveLocalDraft(arg1) {
   return window['go']['forum']['ForumService']['SaveLocalDraft'](arg1);
+}
+
+export function SearchMentionUsers(arg1) {
+  return window['go']['forum']['ForumService']['SearchMentionUsers'](arg1);
 }
 
 export function SelectImages(arg1) {

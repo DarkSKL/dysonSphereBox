@@ -14,8 +14,8 @@ import type {
   ProjectedChronicleView,
 } from '../types/about'
 
-// =============== Gitee 主分支原始提交 -> 多轨星图投影器 ===============
-// 说明：将 Gitee master 分支的真实提交记录与版本标签，按确定性规则投影为多开发者轨道演进节点、
+// =============== 主分支提交投影为多轨星图 ===============
+// 说明：将主分支的提交记录与版本标签，按确定性规则投影为多开发者轨道演进节点、
 //       动态月份标尺与长间隔巡航段；对未来新合入主分支的提交与标签全自动适配，无需手改配置。
 // 使用：由 composables/system/useAboutChronicle.ts 调用，渲染打包快照或实时同步快照。
 // 边界：纯函数无副作用；不伪造提交日期或内容，所有节点标题、摘要、短哈希与计数均源自真实主分支记录。
@@ -236,12 +236,12 @@ const compareVersionTags = (a: string, b: string): number => {
 }
 
 const formatSpanLabel = (startDate: string, endDate: string): string => {
-  if (!startDate || !endDate) return 'Gitee master'
+  if (!startDate || !endDate) return '主分支'
   const fmt = (d: string) => d.slice(0, 7).replace('-', '.')
   return `${fmt(startDate)} – ${fmt(endDate)}`
 }
 
-/** 将 Gitee 主分支快照投影为多轨星图视图模型 */
+/** 将主分支快照投影为多轨星图视图模型 */
 export function projectChronicleTimeline(
   snapshot: ChronicleSnapshot,
   registeredDevelopers: readonly AboutDeveloperProfile[],
@@ -250,7 +250,7 @@ export function projectChronicleTimeline(
     (a, b) => a.timestamp.localeCompare(b.timestamp) || a.sha.localeCompare(b.sha),
   )
 
-  // 1) 构建开发者别名索引，融合 Gitee 自动识别并持久化的贡献者档案（头像、主页、简介、主要模块与多邮箱归并）
+  // 1) 构建开发者别名索引，融合远端同步后持久化的贡献者档案。
   const persistedByKey = new Map<string, ChronicleContributorRecord>()
   for (const c of snapshot.contributors ?? []) {
     if (c.id) persistedByKey.set(c.id.toLowerCase(), c)
@@ -318,15 +318,15 @@ export function projectChronicleTimeline(
         key: `auto-${slug}-${mod}`,
         label: mod,
         tone: 'engineering',
-        tooltip: `通过 Gitee 主分支提交自动识别：主要参与「${mod}」模块研发与持续完善。`,
+        tooltip: `通过主分支提交识别，主要参与「${mod}」模块研发与维护。`,
       })
     }
     if (tags.length === 0) {
       tags.push({
-        key: `auto-${slug}-gitee`,
-        label: 'Gitee 贡献者',
+        key: `auto-${slug}-contributor`,
+        label: '项目贡献者',
         tone: 'engineering',
-        tooltip: '由 Gitee 主分支同步自动识别并持久化建档的社区贡献者。',
+        tooltip: '根据项目主分支的提交记录识别。',
       })
     }
     return tags
@@ -358,7 +358,7 @@ export function projectChronicleTimeline(
       avatarSrc: contrib.avatarDataUri || contrib.avatarUrl || undefined,
       profileUrl: contrib.profileUrl || undefined,
       firstCommitDate: contrib.firstCommitDate,
-      bio: contrib.bio || '通过 Gitee 主分支提交参与戴森球盒子功能共建与持续迭代。',
+      bio: contrib.bio || '通过主分支提交参与戴森球盒子开发。',
       tags: buildAutoTags(contrib.id || `m${idx}`, contrib),
       gitAliases: keys,
     }
@@ -396,7 +396,7 @@ export function projectChronicleTimeline(
       avatarSrc: commit.authorAvatar || undefined,
       profileUrl: commit.authorUrl || undefined,
       firstCommitDate: commit.date,
-      bio: '通过 Gitee 主分支提交参与戴森球盒子功能共建与持续迭代。',
+      bio: '通过主分支提交参与戴森球盒子开发。',
       tags: buildAutoTags(slug),
       gitAliases: keys,
     }
@@ -413,7 +413,7 @@ export function projectChronicleTimeline(
       majorGaps: [],
       launchDate: '2026-06-06',
       snapshotDate: '2026-06-06',
-      spanLabel: 'Gitee master',
+      spanLabel: snapshot.branch || '主分支',
       totalCommits: 0,
       releaseCount: 0,
     }

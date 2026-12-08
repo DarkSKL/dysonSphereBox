@@ -2,7 +2,7 @@ package chronicle
 
 // 文件职责：读写便携目录 appData 下的星纪本地持久化缓存文件。
 // 使用：helper/system/chronicle 在启动冷读、TTL 命中与远端同步成功后调用。
-// 边界：只读写 exe 同级 appData/chronicle/gitee-master.json，不修改应用配置库或用户资源库文件。
+// 边界：数据保存在 exe 同级 appData/chronicle，兼容旧版首次读取。
 
 import (
 	"encoding/json"
@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	chronicleCacheDirName        = "chronicle"
-	chronicleCacheFileName       = "gitee-master.json"
-	chronicleContributorsFile    = "contributors.json"
-	defaultCacheTTL              = 15 * time.Minute
+	chronicleCacheDirName  = "chronicle"
+	chronicleCacheFileName = "snapshot.json"
+	// legacyCacheFileName 职责：定位单渠道版本的缓存；使用：新缓存缺失时读取；边界：新快照只写入新路径。
+	legacyCacheFileName       = "gitee-master.json"
+	chronicleContributorsFile = "contributors.json"
+	defaultCacheTTL           = 15 * time.Minute
 )
 
 // cacheFilePath 解析便携版 appData 下的星纪缓存文件绝对路径。
@@ -99,6 +101,13 @@ func LoadCache() (*Snapshot, error) {
 		return nil, err
 	}
 	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		legacyPath, pathErr := chronicleDataFilePath(legacyCacheFileName)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		raw, err = os.ReadFile(legacyPath)
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

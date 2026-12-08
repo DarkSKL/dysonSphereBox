@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import type {ForumBodyBlock, ForumResource} from '../../types/forum'
+import type {ForumBodyBlock, ForumMentionUser, ForumResource} from '../../types/forum'
 import {buildForumReadingSegments} from '../../utils/forum-markdown'
 import ForumResourceCard from './forum-resource-card.vue'
 
@@ -10,10 +10,13 @@ const props = defineProps<{
   bodyFormat?: string
   bodyBlocks?: ForumBodyBlock[]
   resources?: ForumResource[]
+  mentions?: ForumMentionUser[]
+  currentUserId?: number
   busyAction?: string
 }>()
 
 const emit = defineEmits<{
+  (event: 'open-author', userId: number): void
   (event: 'copy-blueprint', resource: ForumResource): void
   (event: 'import-blueprint', resource: ForumResource): void
   (event: 'import-save', resource: ForumResource): void
@@ -25,19 +28,40 @@ const emit = defineEmits<{
 const isMarkdown = computed(() => props.bodyFormat === 'markdown')
 const segments = computed(() => (
   isMarkdown.value
-    ? buildForumReadingSegments(props.body, props.bodyBlocks, props.resources)
+    ? buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId)
     : []
 ))
 
-// 拦截正文中的安全外链点击，改由桌面系统浏览器打开，避免 WebView 跳离应用。
+// 拦截正文中的 @ 提及胶囊与安全外链点击：提及跳转作者主页，外链改由桌面系统浏览器打开。
 function handleMarkdownClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
+  const mentionEl = target?.closest('[data-forum-mention]') as HTMLElement | null
+  if (mentionEl) {
+    event.preventDefault()
+    const userId = Number(mentionEl.getAttribute('data-forum-mention') || '0')
+    if (Number.isSafeInteger(userId) && userId > 0) {
+      emit('open-author', userId)
+    }
+    return
+  }
   const anchor = target?.closest('a[data-forum-link]') as HTMLAnchorElement | null
   if (!anchor) return
   event.preventDefault()
   const href = anchor.getAttribute('data-forum-link') || anchor.getAttribute('href') || ''
   if (/^https?:\/\//i.test(href)) {
     BrowserOpenURL(href)
+  }
+}
+
+function handleMarkdownKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  const target = event.target as HTMLElement | null
+  const mentionEl = target?.closest('[data-forum-mention]') as HTMLElement | null
+  if (!mentionEl) return
+  event.preventDefault()
+  const userId = Number(mentionEl.getAttribute('data-forum-mention') || '0')
+  if (Number.isSafeInteger(userId) && userId > 0) {
+    emit('open-author', userId)
   }
 }
 </script>
@@ -47,7 +71,7 @@ function handleMarkdownClick(event: MouseEvent): void {
   <!-- * 说明：Markdown 帖全文解析并按 bodyBlocks 确认位置插入资源卡；旧版纯文本帖按原文+底部附件列表渲染 -->
   <!-- * 交互：点击外链由系统浏览器打开，点击资源卡触发复制/导入/市场/举报 -->
   <!-- * 边界：HTML 片段已经 DOMPurify 净化，禁用原始 HTML 与外部图片直连 -->
-  <div class="forum-body-renderer" @click="handleMarkdownClick">
+  <div class="forum-body-renderer" @click="handleMarkdownClick" @keydown="handleMarkdownKeydown">
     <template v-if="isMarkdown">
       <template v-for="(segment, index) in segments" :key="`${segment.kind}-${index}`">
         <div v-if="segment.kind === 'html'" class="forum-markdown-prose" v-html="segment.html" />
@@ -197,6 +221,85 @@ function handleMarkdownClick(event: MouseEvent): void {
     &:hover {
       opacity: 0.82;
     }
+  }
+
+  :deep(.forum-mention) {
+    display: inline-block;
+    padding: 0 3px;
+    margin: 0 1px 0 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ds-mention-text);
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: var(--ds-mention-underline);
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, text-decoration-color 140ms ease;
+
+    &:hover {
+      background: var(--ds-mention-hover-bg);
+      text-decoration-color: var(--ds-mention-underline-hover);
+    }
+
+    &:focus-visible {
+      outline: 1.5px solid var(--ds-brand);
+      outline-offset: 1px;
+    }
+
+    &.is-self {
+      padding: 0 5px;
+      background: var(--ds-mention-self-bg);
+      text-decoration: none;
+    }
+
+    &.is-unavailable {
+      padding: 0 1px;
+      background: transparent;
+      color: var(--ds-text-muted);
+      font-weight: 400;
+      text-decoration: none;
+      cursor: default;
+
+      &:hover {
+        background: transparent;
+        text-decoration: none;
+      }
+    }
+  }
+
+  :deep(.forum-emoji-only-line) {
+    line-height: 1.3;
+  }
+
+  :deep(.forum-emoji) {
+    display: inline-block;
+    width: 24px;
+    height: 24px;
+    margin: 0 2px;
+    vertical-align: -6px;
+    object-fit: contain;
+    user-select: none;
+
+    &.is-large {
+      width: 56px;
+      height: 56px;
+      margin: 2px 6px 2px 0;
+      vertical-align: middle;
+    }
+  }
+
+  :deep(.forum-emoji-fallback) {
+    display: inline-block;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-muted);
+    font-size: 12.5px;
+    line-height: 1.45;
   }
 
   :deep(table) {

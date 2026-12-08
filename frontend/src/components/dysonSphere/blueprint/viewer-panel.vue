@@ -10,6 +10,7 @@ import {useBlueprintViewer, type UseBlueprintViewerEmit} from '../../../composab
 
 interface BlueprintViewerPanelProps {
   code: string
+  retainOnDeactivate?: boolean
   interactive?: boolean
   selectedBuildings?: number[]
   focusIndex?: number | null
@@ -38,6 +39,7 @@ const {isLoadingViewer, viewerError, buildingCount, api} = useBlueprintViewer({
   focusRevision: () => props.focusRevision,
   selectedBuildings: () => props.selectedBuildings,
   maxBuildings: () => props.maxBuildings,
+  retainOnDeactivate: props.retainOnDeactivate,
 }, emit as UseBlueprintViewerEmit)
 
 // 暴露 API：签名与拆分前一致，调用方无需改动

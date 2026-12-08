@@ -44,6 +44,7 @@ const emit = defineEmits<{
 const busy = computed(() => props.updating || props.uninstalling)
 const upgradeDisabled = computed(() => busy.value || props.updateDisabled)
 const hasFailure = computed(() => Boolean(props.failureMessage.trim()))
+const hasUpgradeBadge = computed(() => Boolean(props.updateVersion) && !hasFailure.value && !props.conflicted && !props.updating)
 const upgradeLabel = computed(() => `升级至 ${props.updateVersion}`)
 const retryLabel = computed(() => props.updateVersion ? `重试升级至 ${props.updateVersion}` : '重试更新')
 const percent = computed(() => Number.isFinite(props.progress)
@@ -61,6 +62,7 @@ const status = computed(() => {
 const cardTitle = computed(() => [
   props.title,
   `已安装版本：${props.version}`,
+  props.updateVersion ? `可更新至：${props.updateVersion}` : '',
   props.description,
   props.updating ? progressLabel.value : '',
   props.failureMessage,
@@ -113,12 +115,12 @@ function repairConflict(): void {
     </ResourceCard>
 
     <!-- ~ 卡片操作徽标 -->
-    <!-- * 说明：操作按钮是主按钮的兄弟节点，升级入口常驻；更新、冲突和失败分别提供取消、修复和重试 -->
+    <!-- * 说明：操作按钮是主按钮的兄弟节点，检测到新版本时右上角高亮展示图标按钮并悬停提示最新版本；更新、冲突和失败分别提供取消、修复和重试 -->
     <!-- * 交互：点击及键盘事件停止冒泡，保留原生 Enter / Space 激活 -->
     <!-- * 依赖：updateDisabled 仅禁用升级及重试；取消和修复只检查当前任务 -->
     <!-- * 边界：不嵌套 button，不触发详情，不在组件内部调用安装器 -->
     <div
-      class="market-resource-card__actions absolute right-2 top-2 flex items-center gap-1"
+      class="market-resource-card__actions absolute right-2 top-2 z-[2] flex items-center gap-1"
       @click.stop
       @keydown.stop
       @keyup.stop
@@ -156,17 +158,22 @@ function repairConflict(): void {
       >
         <RotateCw :size="13" :stroke-width="1.8" aria-hidden="true" />
       </button>
-      <button
-        v-if="updateVersion && !hasFailure && !conflicted && !updating"
-        type="button"
-        class="market-resource-card__action is-upgrade"
-        :title="upgradeLabel"
-        :aria-label="upgradeLabel"
-        :disabled="upgradeDisabled"
-        @click.stop="updateResource"
-      >
-        <ArrowUp :size="13" :stroke-width="1.8" aria-hidden="true" />
-      </button>
+      <n-tooltip v-if="hasUpgradeBadge" placement="top" :delay="120">
+        <template #trigger>
+          <span class="inline-flex">
+            <button
+              type="button"
+              class="market-resource-card__action is-upgrade"
+              :aria-label="upgradeLabel"
+              :disabled="upgradeDisabled"
+              @click.stop="updateResource"
+            >
+              <ArrowUp :size="13" :stroke-width="2" aria-hidden="true" />
+            </button>
+          </span>
+        </template>
+        <span>可更新至 <span class="type-mono">{{ updateVersion }}</span></span>
+      </n-tooltip>
     </div>
 
     <!-- ~ 当前更新进度 -->
@@ -221,9 +228,27 @@ function repairConflict(): void {
   border-radius: 4px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
 
   &.is-upgrade {
-    color: var(--ds-brand);
+    border-color: var(--ds-update-badge-border);
+    background: var(--ds-update-badge-bg);
+    color: var(--ds-update-badge-text);
+
+    &:hover:not(:disabled) {
+      border-color: var(--ds-update-badge-border-hover);
+      background: var(--ds-update-badge-bg-hover);
+    }
+
+    &:disabled {
+      color: var(--ds-update-badge-text);
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
   }
 
   &.is-warning {
@@ -236,7 +261,7 @@ function repairConflict(): void {
     color: var(--ds-error);
   }
 
-  &:hover:not(:disabled) {
+  &:hover:not(:disabled):not(.is-upgrade) {
     border-color: var(--ds-border-strong);
     background: var(--ds-hover-bg);
   }
@@ -246,7 +271,7 @@ function repairConflict(): void {
     outline-offset: 2px;
   }
 
-  &:disabled {
+  &:disabled:not(.is-upgrade) {
     cursor: not-allowed;
     color: var(--ds-text-disabled);
   }

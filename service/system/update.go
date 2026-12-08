@@ -49,15 +49,18 @@ func (service *UpdateService) CheckAppUpdate() (*appUpdater.CheckResult, error) 
 
 // UpdateAppSelf 职责：下载校验并暂存新版；使用：前端确认下载后调用；边界：当前包体保持不变，重复调用复用准备结果。
 // 逻辑流：1. 防止重复任务 => 2. 下载并广播进度 => 3. 保存暂存结果 => 4. 记录准备完成，等待用户退出。
-func (service *UpdateService) UpdateAppSelf() (*appUpdater.UpdateResult, error) {
+func (service *UpdateService) UpdateAppSelf(channel string, releaseID string, version string) (*appUpdater.UpdateResult, error) {
 	if !service.mu.TryLock() {
 		return nil, appUpdater.ErrUpdateInProgress
 	}
 	defer service.mu.Unlock()
 	if service.prepared != nil {
+		if service.result.Check.Channel != channel || service.result.Check.ReleaseID != releaseID || service.result.TargetVersion != version {
+			return nil, errors.New("已有其他版本准备完成，请先退出并安装")
+		}
 		return service.result, nil
 	}
-	result, prepared, err := appUpdater.PrepareAppUpdate(context.Background(), func(snapshot progress.Snapshot) {
+	result, prepared, err := appUpdater.PrepareAppUpdate(context.Background(), channel, releaseID, version, func(snapshot progress.Snapshot) {
 		if core.GLOBAL.RuntimeContext != nil {
 			runtime.EventsEmit(core.GLOBAL.RuntimeContext, systemConstant.AppUpdateProgressEvent, snapshot)
 		}

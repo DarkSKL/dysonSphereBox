@@ -1,12 +1,30 @@
 <script setup lang="ts">
-defineProps<{readonly animate: boolean}>()
+// =============== 论坛静默增量过渡列表容器 ===============
+// 说明：承接列表与网格两种布局下的静默刷新补位与退场过渡；仅同一查询键的静默增量提交启用动画。
+// 边界：列表退场仅锁定纵向坐标，网格退场需同时锁定横纵坐标与尺寸以防跨列拉伸。
+const props = withDefaults(defineProps<{
+  readonly animate: boolean
+  readonly layout?: 'list' | 'grid'
+}>(), {
+  layout: 'list',
+})
 
-function pinLeavingRow(element: Element): void {
-  if (element instanceof HTMLElement) element.style.top = `${element.offsetTop}px`
+function pinLeavingItem(element: Element): void {
+  if (!(element instanceof HTMLElement)) return
+  element.style.top = `${element.offsetTop}px`
+  if (props.layout === 'grid') {
+    element.style.left = `${element.offsetLeft}px`
+    element.style.width = `${element.offsetWidth}px`
+    element.style.height = `${element.offsetHeight}px`
+  }
 }
 
 function clearLeavingPosition(element: Element): void {
-  if (element instanceof HTMLElement) element.style.removeProperty('top')
+  if (!(element instanceof HTMLElement)) return
+  element.style.removeProperty('top')
+  element.style.removeProperty('left')
+  element.style.removeProperty('width')
+  element.style.removeProperty('height')
 }
 </script>
 
@@ -15,10 +33,11 @@ function clearLeavingPosition(element: Element): void {
   <TransitionGroup
     tag="ul"
     class="forum-quiet-list"
+    :class="{'is-grid-layout': layout === 'grid'}"
     name="forum-quiet"
     :css="animate"
     :move-class="animate ? 'forum-quiet-move' : 'forum-quiet-static'"
-    :on-before-leave="animate ? pinLeavingRow : undefined"
+    :on-before-leave="animate ? pinLeavingItem : undefined"
     @leave-cancelled="clearLeavingPosition"
   >
     <slot />
@@ -48,7 +67,13 @@ function clearLeavingPosition(element: Element): void {
     pointer-events: none;
   }
 
-  > :deep(.forum-quiet-leave-active.ds-bracket-hover::after) {
+  &.is-grid-layout > :deep(.forum-quiet-leave-active) {
+    left: auto;
+    right: auto;
+  }
+
+  > :deep(.forum-quiet-leave-active.ds-bracket-hover::after),
+  > :deep(.forum-quiet-leave-active .ds-bracket-hover::after) {
     visibility: hidden;
     animation: none;
   }

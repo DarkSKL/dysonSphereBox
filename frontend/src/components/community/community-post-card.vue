@@ -7,7 +7,6 @@ import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
 import {
-  communityCategoryKicker,
   communityCategoryToneClass,
   formatCompactPostTime,
   forumResourceBadgeMeta,
@@ -15,7 +14,8 @@ import {
 
 // =============== 社区首页通透帖子卡片 ===============
 // 说明：采用网易云无底框通透卡片风格：16:9 封面独立成帧并承载资源角标与回复热度，标题与作者直接浮于深空画布上。
-// 边界：无封面或图片加载失败时切换深空排版默认卡面；监听含会话代次的完整封面地址并在页面重新激活或显式刷新时重试失败封面。
+// 边界：底层常驻昼夜压印戴森环底图（card-loading-*.webp），加载中仅叠加柔和扫光，无封面或加载失败时
+//       静默保持同一静态底图避免换图闪烁；监听含会话代次的完整封面地址并在页面重新激活或显式刷新时重试失败封面。
 
 const props = withDefaults(defineProps<{
   readonly post: ForumPostSummary
@@ -98,6 +98,8 @@ const coverUrl = computed(() => (
 const coverRenderKey = computed(() => (
   coverUrl.value ? `${coverUrl.value}#${coverAttempt.value}` : ''
 ))
+const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.value))
+const hasVisibleCover = computed(() => Boolean(coverUrl.value && coverLoaded.value))
 const avatarUrl = computed(() => (
   !avatarFailed.value ? resolveAvatarUrl(props.post.authorAvatar, props.serverAddress, props.serverAddressReady) : ''
 ))
@@ -108,7 +110,6 @@ const resourceBadges = computed(() => (
 ))
 const toneClass = computed(() => communityCategoryToneClass(props.post.category))
 const categoryName = computed(() => props.post.category?.name || '未分类')
-const fallbackKicker = computed(() => `${communityCategoryKicker(props.post.category)} · #${props.post.id}`)
 const compactTime = computed(() => formatCompactPostTime(props.post.createdAt))
 
 function openPost(): void {
@@ -121,7 +122,7 @@ function openPost(): void {
   <!-- * 说明：封面框内展示单行资源类型角标、累计回复数与分类竖标；下方展示单行省略标题及作者时间 -->
   <!-- * 交互：整卡点击或键盘回车打开对应帖子详情，悬停时封面平滑微放大并触发括角生长 -->
   <!-- * 依赖：ForumPostSummary、论坛鉴权媒体地址与账号头像解析工具 -->
-  <!-- * 边界：封面下载中展示哑光压印占位并平滑淡入；无封面帖渲染哑光排版底板，保证日夜主题下文字对比清晰 -->
+  <!-- * 边界：加载态与无封面默认态共用昼夜压印戴森环底图（加载期仅开启扫光），避免换图闪烁并确保日夜对比清晰 -->
   <article
     class="post-card"
     :class="{'is-featured': Boolean(post.isFeatured)}"
@@ -131,10 +132,10 @@ function openPost(): void {
     @keydown.enter.prevent="openPost"
     @keydown.space.prevent="openPost"
   >
-    <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !coverUrl}">
+    <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !hasVisibleCover}">
       <div
-        v-if="coverUrl && !coverLoaded"
-        class="cover-loading-art"
+        class="cover-base"
+        :class="{'is-loading': isCoverLoading}"
         aria-hidden="true"
       />
       <img
@@ -148,10 +149,6 @@ function openPost(): void {
         @load="coverLoaded = true"
         @error="coverFailed = true"
       />
-      <div v-else class="cover-fallback" aria-hidden="true">
-        <span class="fallback-kicker type-display">{{ fallbackKicker }}</span>
-        <span class="fallback-title">{{ post.title }}</span>
-      </div>
 
       <div class="cover-grad" aria-hidden="true" />
 
@@ -227,7 +224,7 @@ function openPost(): void {
   }
 
   &:hover .post-cover img,
-  &:hover .cover-fallback {
+  &:hover .cover-base {
     transform: scale(1.04);
   }
 
@@ -307,8 +304,8 @@ function openPost(): void {
   }
 }
 
-// 封面下载中占位：复用昼夜配对的哑光压印底图与轻柔扫光，与卡片骨架态保持无缝衔接。
-.cover-loading-art {
+// 统一默认封面与下载中占位底图：昼夜压印戴森环，仅在加载期叠加柔和扫光，无封面或失败时静默静止无闪烁。
+.cover-base {
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -318,11 +315,13 @@ function openPost(): void {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &::after {
     content: '';
     position: absolute;
     inset: 0 -40%;
+    opacity: 0;
     transform: translateX(-100%);
     background: linear-gradient(
       105deg,
@@ -330,12 +329,17 @@ function openPost(): void {
       rgb(255 255 255 / 0.32) 50%,
       transparent 72%
     );
-    animation: post-cover-loading-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
     pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+
+  &.is-loading::after {
+    opacity: 1;
+    animation: post-cover-loading-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
 }
 
-:root[data-theme='dark'] .cover-loading-art {
+:root[data-theme='dark'] .cover-base {
   background-color: #080e1a;
   background-image: url('../../assets/images/community/card-loading-dark.webp');
 
@@ -355,62 +359,14 @@ function openPost(): void {
   }
 }
 
-.ds-page-animations-off .cover-loading-art::after {
+:global(.ds-page-animations-off) .cover-base {
+  transition: none;
+  transform: none;
+}
+
+:global(.ds-page-animations-off) .cover-base::after {
   display: none;
   animation: none;
-}
-
-.cover-fallback {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 18px 14px 26px;
-  background-color: var(--ds-bg-panel);
-  background-image:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, transparent) 0%,
-      color-mix(in srgb, var(--ds-bg-panel) 54%, transparent) 100%
-    ),
-    url('../../assets/images/community/banner-loading-light.webp');
-  background-size: cover;
-  background-position: right center;
-  background-repeat: no-repeat;
-  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-:root[data-theme='dark'] .cover-fallback {
-  background-color: #080e1a;
-  background-image:
-    linear-gradient(
-      135deg,
-      rgb(8 14 26 / 0.82) 0%,
-      rgb(8 14 26 / 0.44) 100%
-    ),
-    url('../../assets/images/community/banner-loading-dark.webp');
-}
-
-.fallback-kicker {
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  color: var(--ds-text-muted);
-  margin-bottom: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.fallback-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.42;
-  color: var(--ds-text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .cover-grad {
@@ -617,13 +573,13 @@ function openPost(): void {
 
 @media (prefers-reduced-motion: reduce) {
   .post-cover img,
-  .cover-fallback,
+  .cover-base,
   .hover-fab {
     transition: none;
     transform: none;
   }
 
-  .cover-loading-art::after {
+  .cover-base::after {
     display: none;
     animation: none;
   }

@@ -82,7 +82,7 @@ popd
 echo.
 echo Model mode: %MODEL_COMPRESSION_MODE%
 echo Release files: %OUTPUT_DIR%
-echo Upload the two ZIP files and checksums.txt to the matching Gitee Release.
+echo Upload the same two ZIP files and checksums.txt to the matching Gitee and GitHub Releases.
 exit /b 0
 
 :usage

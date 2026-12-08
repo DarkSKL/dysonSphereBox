@@ -5,17 +5,87 @@ import type {
   ForumBodyBlock,
   ForumBlockState,
   ForumDraftBindings,
+  ForumMentionUser,
   ForumResource,
 } from '../types/forum'
+import {
+  FORUM_EMOJI_UNKNOWN_FALLBACK,
+  FORUM_POST_MAX_EMOJIS,
+  FORUM_REPLY_MAX_EMOJIS,
+  formatForumEmojiToken,
+  getForumEmojiByKey,
+  isValidForumEmojiKey,
+} from './forum-emojis'
 
 // =============== 社区论坛 Markdown 解析与转换管线 ===============
 // 说明：
 // 1. 阅读与预览均将正文作为「一篇完整 Markdown 文档」解析，因此引用式链接 [文本][ref] 与定义 [ref]: url 可以隔着 [[resource:...]] 正常工作；
 // 2. 通过自定义 markdown-it 块级规则识别独立行 [[resource:key]]，位于缩进代码块与围栏代码块中的标签自动保持普通文本；
-// 3. 禁用原始 HTML 与外部图片直连加载，仅允许安全的文本与链接；
-// 4. 提供 TipTap 所见即所得文档与 CommonMark + [[resource:key]] 的双向转换。
+// 3. 通过自定义 markdown-it 行内规则识别 [[mention:<userId>|<nickNameSnapshot>]] / [[mention:<userId>]] 与 [[emoji:<pack>:<id>]]，代码块、行内代码与转义标签自动保持字面文本；
+// 4. 禁用原始 HTML 与外部图片直连加载，仅允许安全的文本、链接、受控提及胶囊与本地内置表情图；
+// 5. 提供 TipTap 所见即所得文档与 CommonMark + [[resource:key]] / [[mention:...]] / [[emoji:<pack>:<id>]] 的双向转换。
 
 const RESOURCE_LINE_PATTERN = /^\[\[resource:([A-Za-z0-9_-]+)\]\]$/
+
+export const FORUM_POST_MAX_MENTIONS = 10
+export const FORUM_REPLY_MAX_MENTIONS = 5
+export {FORUM_POST_MAX_EMOJIS, FORUM_REPLY_MAX_EMOJIS}
+
+interface ForumMentionRenderEnv {
+  mode: 'reading' | 'preview' | 'tiptap'
+  mentionMap?: Map<number, ForumMentionUser>
+  currentUserId?: number
+}
+
+// =============== @ 提及标记编解码辅助 ===============
+// 说明：昵称快照不允许包含字面右方括号或换行；编码转义 %、[、]、\r、\n，解码沿用 URL 路径解码语义（与服务端一致）。
+export function encodeMentionSnapshot(nickName: string): string {
+  return String(nickName ?? '').replace(/[%[\]\r\n]/g, (ch) => {
+    if (ch === '%') return '%25'
+    if (ch === '[') return '%5B'
+    if (ch === ']') return '%5D'
+    if (ch === '\n') return '%0A'
+    if (ch === '\r') return '%0D'
+    return ch
+  })
+}
+
+export function decodeMentionSnapshot(raw: string): string {
+  const input = String(raw ?? '')
+  if (!input.includes('%')) return input
+  try {
+    return decodeURIComponent(input)
+  } catch {
+    // 兼容历史或手写包含非标准百分号的快照：仅解码合法的百分号字节序列。
+    return input.replace(/%(?:[0-9A-Fa-f]{2})+/g, (segment) => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        return segment
+      }
+    })
+  }
+}
+
+export function formatForumMentionToken(userId: number, nickName?: string): string {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return ''
+  const snapshot = encodeMentionSnapshot(String(nickName ?? '').trim())
+  return snapshot ? `[[mention:${userId}|${snapshot}]]` : `[[mention:${userId}]]`
+}
+
+function buildMentionMap(mentions?: ForumMentionUser[]): Map<number, ForumMentionUser> {
+  const map = new Map<number, ForumMentionUser>()
+  for (const item of mentions ?? []) {
+    if (item && Number.isSafeInteger(item.userId) && item.userId > 0) {
+      map.set(item.userId, item)
+    }
+  }
+  return map
+}
+
+function normalizeInlineMentionLabel(raw: string): string {
+  return raw.replace(/[\r\n]+/g, ' ').trim()
+}
 
 function createForumMarkdownParser() {
   const md = new MarkdownIt({
@@ -46,6 +116,170 @@ function createForumMarkdownParser() {
     state.line = startLine + 1
     return true
   }, {alt: ['paragraph', 'reference', 'blockquote', 'list']})
+
+  // 在 backticks 之后注册行内 [[mention:<userId>|<nickNameSnapshot>]] / [[mention:<userId>]] 规则：
+  // 自动跳过围栏代码块、缩进代码块与行内代码，并避免昵称中的特殊符号触发删除线或斜体。
+  md.inline.ruler.after('backticks', 'forum_mention', (state, silent) => {
+    const start = state.pos
+    if (start + 13 > state.posMax || !state.src.startsWith('[[mention:', start)) {
+      return false
+    }
+    const closeIdx = state.src.indexOf(']]', start + 10)
+    if (closeIdx < 0 || closeIdx + 2 > state.posMax) {
+      return false
+    }
+    const inner = state.src.slice(start + 10, closeIdx)
+    if (!inner || /[\]\r\n]/.test(inner)) {
+      return false
+    }
+    const pipeIdx = inner.indexOf('|')
+    const rawId = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner
+    if (!/^[1-9]\d*$/.test(rawId)) {
+      return false
+    }
+    const userId = Number(rawId)
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      return false
+    }
+    const rawSnapshot = pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : ''
+    if (!silent) {
+      const token = state.push('forum_mention', '', 0)
+      token.markup = state.src.slice(start, closeIdx + 2)
+      token.meta = {
+        userId,
+        snapshot: decodeMentionSnapshot(rawSnapshot),
+      }
+    }
+    state.pos = closeIdx + 2
+    return true
+  })
+
+  // 渲染受控 @ 提及标记：阅读态按服务端 mentions 优先展示最新昵称，缺失时回退规范化快照为不可用态。
+  md.renderer.rules.forum_mention = (tokens, idx, _options, env) => {
+    const meta = (tokens[idx].meta ?? {}) as {userId?: number; snapshot?: string}
+    const userId = Number(meta.userId ?? 0)
+    const snapshot = normalizeInlineMentionLabel(String(meta.snapshot ?? ''))
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      return md.utils.escapeHtml(tokens[idx].markup || '')
+    }
+    const renderEnv = (env as {forumMentionRender?: ForumMentionRenderEnv} | undefined)?.forumMentionRender
+    const mapped = renderEnv?.mentionMap?.get(userId)
+
+    if (renderEnv?.mode === 'tiptap') {
+      const label = normalizeInlineMentionLabel(mapped?.nickName || snapshot) || `用户#${userId}`
+      const escapedLabel = md.utils.escapeHtml(label)
+      return `<span data-forum-mention="" data-user-id="${userId}" data-label="${escapedLabel}">@${escapedLabel}</span>`
+    }
+
+    if (renderEnv?.mode === 'reading') {
+      if (mapped) {
+        const label = normalizeInlineMentionLabel(mapped.nickName) || snapshot || `用户#${userId}`
+        const escapedLabel = md.utils.escapeHtml(label)
+        const isSelf = Boolean(renderEnv.currentUserId && renderEnv.currentUserId === userId)
+        const cls = isSelf ? 'forum-mention is-self' : 'forum-mention'
+        return `<span class="${cls}" data-forum-mention="${userId}" role="button" tabindex="0" title="查看 ${escapedLabel} 的主页">@${escapedLabel}</span>`
+      }
+      const fallback = snapshot || '已注销用户'
+      const escapedFallback = md.utils.escapeHtml(fallback)
+      return `<span class="forum-mention is-unavailable" title="该用户当前不可用">@${escapedFallback}</span>`
+    }
+
+    const previewLabel = normalizeInlineMentionLabel(mapped?.nickName || snapshot) || `用户#${userId}`
+    const escapedPreview = md.utils.escapeHtml(previewLabel)
+    return `<span class="forum-mention" data-forum-mention="${userId}">@${escapedPreview}</span>`
+  }
+
+  // 在 forum_mention 之后注册行内 [[emoji:<pack>:<id>]] 规则：
+  // 严格校验 pack:id 合法性（不接受 |label 与非法字符）；围栏代码、缩进代码、行内代码与转义标签自动保留字面量。
+  md.inline.ruler.after('forum_mention', 'forum_emoji', (state, silent) => {
+    const start = state.pos
+    if (start + 13 > state.posMax || !state.src.startsWith('[[emoji:', start)) {
+      return false
+    }
+    const closeIdx = state.src.indexOf(']]', start + 8)
+    if (closeIdx < 0 || closeIdx + 2 > state.posMax) {
+      return false
+    }
+    const key = state.src.slice(start + 8, closeIdx)
+    if (!isValidForumEmojiKey(key)) {
+      return false
+    }
+    if (!silent) {
+      const token = state.push('forum_emoji', '', 0)
+      token.markup = state.src.slice(start, closeIdx + 2)
+      token.meta = {key, large: false}
+    }
+    state.pos = closeIdx + 2
+    return true
+  })
+
+  // 在阅读与实时预览态检测「纯表情段落」（1–3 个已知本地表情且无其他正文），自动放大为 56px 贴纸展示。
+  md.core.ruler.push('forum_emoji_standalone', (state) => {
+    const renderEnv = (state.env as {forumMentionRender?: ForumMentionRenderEnv} | undefined)?.forumMentionRender
+    if (!renderEnv || renderEnv.mode === 'tiptap') return
+    const tokens = state.tokens
+    for (let i = 0; i + 2 < tokens.length; i++) {
+      const open = tokens[i]
+      const inline = tokens[i + 1]
+      const close = tokens[i + 2]
+      if (open.type !== 'paragraph_open' || inline.type !== 'inline' || close.type !== 'paragraph_close') {
+        continue
+      }
+      const children = inline.children ?? []
+      if (!children.length) continue
+      const emojiTokens: typeof children = []
+      let pureEmojiOnly = true
+      for (const child of children) {
+        if (child.type === 'forum_emoji') {
+          const key = String((child.meta as {key?: string} | undefined)?.key ?? '')
+          if (!getForumEmojiByKey(key)) {
+            pureEmojiOnly = false
+            break
+          }
+          emojiTokens.push(child)
+        } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
+          continue
+        } else if (child.type === 'text' && !child.content.trim()) {
+          continue
+        } else {
+          pureEmojiOnly = false
+          break
+        }
+      }
+      if (pureEmojiOnly && emojiTokens.length >= 1 && emojiTokens.length <= 3) {
+        open.attrJoin('class', 'forum-emoji-only-line')
+        for (const emojiToken of emojiTokens) {
+          if (emojiToken.meta && typeof emojiToken.meta === 'object') {
+            ;(emojiToken.meta as {large?: boolean}).large = true
+          }
+        }
+      }
+    }
+  })
+
+  // 渲染受控本地表情标签：编辑态输出 span 交由 TipTap 原子节点承载；阅读与预览态仅映射本地白名单 WebP，未知键回退为 [表情]。
+  md.renderer.rules.forum_emoji = (tokens, idx, _options, env) => {
+    const meta = (tokens[idx].meta ?? {}) as {key?: string; large?: boolean}
+    const key = String(meta.key ?? '').trim()
+    if (!isValidForumEmojiKey(key)) {
+      return md.utils.escapeHtml(tokens[idx].markup || '')
+    }
+    const escapedKey = md.utils.escapeHtml(key)
+    const renderEnv = (env as {forumMentionRender?: ForumMentionRenderEnv} | undefined)?.forumMentionRender
+
+    if (renderEnv?.mode === 'tiptap') {
+      return `<span data-forum-emoji="" data-emoji-key="${escapedKey}"></span>`
+    }
+
+    const emoji = getForumEmojiByKey(key)
+    if (!emoji) {
+      return `<span class="forum-emoji-fallback" data-forum-emoji="${escapedKey}" title="未收录表情 (${escapedKey})">${FORUM_EMOJI_UNKNOWN_FALLBACK}</span>`
+    }
+
+    const escapedLabel = md.utils.escapeHtml(emoji.label)
+    const cls = meta.large ? 'forum-emoji is-large' : 'forum-emoji'
+    return `<img class="${cls}" src="${emoji.src}" alt="[${escapedLabel}]" title="${escapedLabel}" data-forum-emoji="${escapedKey}" loading="lazy" decoding="async" draggable="false" />`
+  }
 
   // 禁止直接加载外部图片：将标准 Markdown 图片退化为纯文本说明，防止 WebView 发起未受控外链图片请求。
   md.renderer.rules.image = (tokens, idx) => {
@@ -85,16 +319,41 @@ function createForumMarkdownParser() {
 const forumMd = createForumMarkdownParser()
 type ForumMarkdownToken = ReturnType<typeof forumMd.parse>[number]
 
+const BASE_ALLOWED_TAGS = [
+  'p', 'br', 'strong', 'em', 'del', 's', 'code', 'pre', 'blockquote',
+  'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'a', 'span',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+]
+
+// 仅放行受控的 http(s) 链接与本地内置 /emojis/<pack>/<id>.webp 静态资源，阻断任意外链图片与脚本协议。
+const FORUM_SAFE_URI_REGEXP = /^(?:https?:\/\/|\/emojis\/[a-z][a-z0-9_-]{0,23}\/[a-z][a-z0-9_-]{0,31}\.webp$)/i
+
 function sanitizeForumHtml(rawHtml: string): string {
   return DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: [
-      'p', 'br', 'strong', 'em', 'del', 's', 'code', 'pre', 'blockquote',
-      'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'a',
-      'table', 'thead', 'tbody', 'tr', 'th', 'td',
+    ALLOWED_TAGS: [...BASE_ALLOWED_TAGS, 'img'],
+    ALLOWED_ATTR: [
+      'href', 'title', 'target', 'rel', 'class', 'role', 'tabindex',
+      'src', 'alt', 'loading', 'decoding', 'draggable',
+      'data-forum-link', 'data-forum-mention', 'data-forum-emoji',
     ],
-    ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'data-forum-link'],
+    ALLOWED_URI_REGEXP: FORUM_SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ['data-forum-link'],
+    ADD_ATTR: ['loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji'],
+    ADD_URI_SAFE_ATTR: ['data-forum-emoji'],
+  })
+}
+
+function sanitizeTiptapHtml(rawHtml: string): string {
+  return DOMPurify.sanitize(rawHtml, {
+    ALLOWED_TAGS: BASE_ALLOWED_TAGS,
+    ALLOWED_ATTR: [
+      'href', 'title', 'target', 'rel',
+      'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label',
+      'data-forum-emoji', 'data-emoji-key',
+    ],
+    ALLOW_DATA_ATTR: false,
+    ADD_ATTR: ['data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-emoji-key'],
+    ADD_URI_SAFE_ATTR: ['data-label', 'data-emoji-key'],
   })
 }
 
@@ -108,6 +367,8 @@ export function buildForumReadingSegments(
   body: string,
   bodyBlocks: ForumBodyBlock[] | undefined,
   resources: ForumResource[] | undefined,
+  mentions?: ForumMentionUser[],
+  currentUserId?: number,
 ): ForumReadingSegment[] {
   const resourceMap = new Map<number, ForumResource>()
   for (const item of resources ?? []) {
@@ -115,7 +376,13 @@ export function buildForumReadingSegments(
   }
 
   const confirmedBlocks = (bodyBlocks ?? []).filter((block) => block.type === 'resource')
-  const env: Record<string, unknown> = {}
+  const env: Record<string, unknown> = {
+    forumMentionRender: {
+      mode: 'reading',
+      mentionMap: buildMentionMap(mentions),
+      currentUserId,
+    } satisfies ForumMentionRenderEnv,
+  }
   const tokens = forumMd.parse(body || '', env)
 
   const segments: ForumReadingSegment[] = []
@@ -181,8 +448,19 @@ export type ForumPreviewSegment =
   | {kind: 'html'; html: string}
   | {kind: 'slot'; slot: string; bound: boolean}
 
-export function buildForumPreviewSegments(markdown: string, bindings: ForumDraftBindings): ForumPreviewSegment[] {
-  const env: Record<string, unknown> = {}
+export function buildForumPreviewSegments(
+  markdown: string,
+  bindings: ForumDraftBindings,
+  mentions?: ForumMentionUser[],
+  currentUserId?: number,
+): ForumPreviewSegment[] {
+  const env: Record<string, unknown> = {
+    forumMentionRender: {
+      mode: 'preview',
+      mentionMap: buildMentionMap(mentions),
+      currentUserId,
+    } satisfies ForumMentionRenderEnv,
+  }
   const tokens = forumMd.parse(markdown || '', env)
   const segments: ForumPreviewSegment[] = []
   let pendingTokens: ForumMarkdownToken[] = []
@@ -263,21 +541,80 @@ export function extractReferencedResourceSlots(markdown: string): string[] {
   return result
 }
 
+// 说明：提取正文中实际生效的（非代码块/行内代码内）去重被提及用户 ID 列表（按首次出现顺序）。
+export function extractMentionedUserIds(markdown: string): number[] {
+  const env: Record<string, unknown> = {}
+  const tokens = forumMd.parse(markdown || '', env)
+  const seen = new Set<number>()
+  const result: number[] = []
+  const walk = (list: ForumMarkdownToken[]): void => {
+    for (const token of list) {
+      if (token.type === 'forum_mention') {
+        const userId = Number((token.meta as {userId?: number} | undefined)?.userId ?? 0)
+        if (Number.isSafeInteger(userId) && userId > 0 && !seen.has(userId)) {
+          seen.add(userId)
+          result.push(userId)
+        }
+      }
+      if (token.children?.length) {
+        walk(token.children)
+      }
+    }
+  }
+  walk(tokens)
+  return result
+}
+
+// 说明：统计正文中实际生效的（非代码块/行内代码/转义内）表情出现总次数（同一表情每出现一次计一次，与服务端契约一致）。
+export function countForumEmojis(markdown: string): number {
+  const env: Record<string, unknown> = {}
+  const tokens = forumMd.parse(markdown || '', env)
+  let count = 0
+  const walk = (list: ForumMarkdownToken[]): void => {
+    for (const token of list) {
+      if (token.type === 'forum_emoji') {
+        count += 1
+      }
+      if (token.children?.length) {
+        walk(token.children)
+      }
+    }
+  }
+  walk(tokens)
+  return count
+}
+
+// 说明：将 Markdown 中的受控提及标记替换为 @昵称 纯文本，用于字数统计等场景。
+export function replaceForumMentionsWithPlainText(markdown: string, mentions?: ForumMentionUser[]): string {
+  const mentionMap = buildMentionMap(mentions)
+  return (markdown || '').replace(/\[\[mention:([1-9]\d*)(?:\|([^\]\r\n]*))?\]\]/g, (_full, rawId: string, rawSnap?: string) => {
+    const userId = Number(rawId)
+    const mapped = Number.isSafeInteger(userId) ? mentionMap.get(userId) : undefined
+    const label = normalizeInlineMentionLabel(mapped?.nickName || decodeMentionSnapshot(rawSnap ?? ''))
+    return label ? `@${label}` : ''
+  })
+}
+
 // =============== TipTap 所见即所得与 Markdown 双向转换 ===============
 
-// 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点占位。
-export function markdownToTiptapHtml(markdown: string): string {
+// 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点，[[mention:...]] 转为自定义行内提及节点。
+export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[]): string {
   const trimmed = (markdown || '').replace(/\r\n/g, '\n')
   if (!trimmed.trim()) return ''
 
-  const env: Record<string, unknown> = {}
+  const env: Record<string, unknown> = {
+    forumMentionRender: {
+      mode: 'tiptap',
+      mentionMap: buildMentionMap(mentions),
+    } satisfies ForumMentionRenderEnv,
+  }
   const tokens = forumMd.parse(trimmed, env)
   const chunks: string[] = []
   let pending: ForumMarkdownToken[] = []
 
   const flush = (): void => {
     if (!pending.length) return
-    chunks.push(sanitizeForumHtml(forumMd.renderer.render(pending, forumMd.options, env)))
+    chunks.push(sanitizeTiptapHtml(forumMd.renderer.render(pending, forumMd.options, env)))
     pending = []
   }
 
@@ -387,6 +724,15 @@ function serializeInlineNodes(nodes: JSONContent[] | undefined): string {
   if (!nodes?.length) return ''
   return nodes.map((node) => {
     if (node.type === 'hardBreak') return '  \n'
+    if (node.type === 'forumMention') {
+      const userId = Number(node.attrs?.userId ?? 0)
+      const label = String(node.attrs?.label ?? '').trim()
+      return formatForumMentionToken(userId, label)
+    }
+    if (node.type === 'forumEmoji') {
+      const key = String(node.attrs?.key ?? '').trim()
+      return formatForumEmojiToken(key)
+    }
     if (node.type !== 'text') return ''
     let text = node.text ?? ''
     const marks = node.marks ?? []

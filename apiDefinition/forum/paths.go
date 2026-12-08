@@ -14,6 +14,14 @@ const (
 	PathPostDetail = "/client/forum/posts/{{ID}}"
 	// PathPostReplies 分页查询或提交指定帖子的回复。
 	PathPostReplies = "/client/forum/posts/{{ID}}/replies"
+	// PathPostReplyDetail 撤回当前登录作者本人发布的单条可见回复（主楼或二级子回复）。
+	PathPostReplyDetail = "/client/forum/posts/{{PostID}}/replies/{{ReplyID}}"
+	// PathPostReplyChildren 分页查询指定主楼下的全部可见子回复。
+	PathPostReplyChildren = "/client/forum/posts/{{PostID}}/replies/{{ReplyID}}/children"
+	// PathPostReplyLocate 定位指定回复所属的主楼页码与子回复页码。
+	PathPostReplyLocate = "/client/forum/posts/{{PostID}}/replies/{{ReplyID}}/locate"
+	// PathMentionUsersSearch 按昵称关键词检索可供 @ 提及的社区用户。
+	PathMentionUsersSearch = "/client/forum/users/search"
 	// PathAuthorProfile 查询指定作者的公开档案与创作统计。
 	PathAuthorProfile = "/client/forum/authors/{{ID}}"
 	// PathAuthorBanner 经鉴权读取指定作者的个人主页封面原图（支持可选 v 版本查询串与 Range 请求）。
@@ -51,4 +59,15 @@ const (
 type IDPathParams struct {
 	// ID 职责：保存帖子、作者或资源的正整数 ID；使用：替换路径模板中的 {{ID}}；边界：必须为正整数。
 	ID uint
+}
+
+// ReplyPathParams 描述包含帖子与回复双正整数标识的路径模板参数。
+// 职责：为 utils.ResolveAPIPath 提供与 {{PostID}}、{{ReplyID}} 匹配的导出字段。
+// 使用：解析主楼子回复分页与回复定位路径时传入。
+// 边界：调用方需先校验 PostID 与 ReplyID 均大于 0。
+type ReplyPathParams struct {
+	// PostID 职责：保存所属帖子的正整数 ID；使用：替换路径模板中的 {{PostID}}；边界：必须为正整数。
+	PostID uint
+	// ReplyID 职责：保存目标主楼或待定位回复的正整数 ID；使用：替换路径模板中的 {{ReplyID}}；边界：必须为正整数。
+	ReplyID uint
 }

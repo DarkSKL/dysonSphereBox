@@ -6,8 +6,10 @@ import type {
   ForumAuthorProfile,
   ForumCategory,
   ForumCoverAction,
+  ForumDeleteReplyResult,
   ForumLocalDraftDetail,
   ForumLocalDraftSummary,
+  ForumMentionSearchPage,
   ForumMyOverview,
   ForumMyPostDetail,
   ForumMyPostFilterStatus,
@@ -18,6 +20,7 @@ import type {
   ForumPostSort,
   ForumPostSummary,
   ForumReply,
+  ForumReplyLocation,
   ForumReportTargetType,
   ForumResource,
   ForumSelectedLocalFile,
@@ -39,6 +42,8 @@ export class ForumError extends Error {
 const errorLabels: Record<string, string> = {
   invalid: '提交内容或正文资源标签不符合要求，请检查后重试。',
   invalidInput: '请检查输入内容或所选文件后重试。',
+  tooManyMentions: '提及用户数量超过上限（帖子最多 10 人，回复最多 5 人）。',
+  mentionUserUnavailable: '所提及的用户不存在或当前不可用，请移除后重试。',
   notFound: '目标内容不存在、已隐藏或资源已下架。',
   categoryDisabled: '该分类已停用，请重新选择其他分类。',
   saveTooLarge: '存档超过 512 MiB 限制。',
@@ -283,6 +288,77 @@ export async function fetchForumReplies(postId: number, page: number, pageSize: 
   ) as Promise<ForumPage<ForumReply>>
 }
 
+/** 分页读取指定顶层主楼下的全部可见子回复。 */
+export async function fetchForumReplyChildren(
+  postId: number,
+  replyId: number,
+  page: number,
+  pageSize = 10,
+  force = false,
+  snapshotOnly = false,
+): Promise<ForumPage<ForumReply>> {
+  return runSessionCall('ReplyChildren', (sessionKey) =>
+    forumBindings.ReplyChildren(forumModels.ReplyChildrenRequest.createFrom({
+      sessionKey,
+      postId,
+      replyId,
+      page,
+      pageSize,
+      force,
+      snapshotOnly,
+    })),
+  ) as Promise<ForumPage<ForumReply>>
+}
+
+/** 定位单条回复所在的主楼页码与子回复页码，供站内信与审核通知一键直达。 */
+export async function locateForumReply(
+  postId: number,
+  replyId: number,
+  pageSize = 20,
+  childPageSize = 10,
+): Promise<ForumReplyLocation> {
+  return runSessionCall('LocateReply', (sessionKey) =>
+    forumBindings.LocateReply(forumModels.ReplyLocateRequest.createFrom({
+      sessionKey,
+      postId,
+      replyId,
+      pageSize,
+      childPageSize,
+    })),
+  ) as Promise<ForumReplyLocation>
+}
+
+/** 撤回当前登录作者本人发布的单条可见评论（顶层主楼或二级子回复）。 */
+export async function deleteForumReply(postId: number, replyId: number): Promise<ForumDeleteReplyResult> {
+  return runSessionCall('DeleteReply', (sessionKey) =>
+    forumBindings.DeleteReply(forumModels.DeleteReplyRequest.createFrom({
+      sessionKey,
+      postId,
+      replyId,
+    })),
+  ) as Promise<ForumDeleteReplyResult>
+}
+
+export interface SearchForumMentionUsersInput {
+  keyword: string
+  postId?: number
+  page?: number
+  pageSize?: number
+}
+
+/** 按昵称关键词检索可供 @ 提及的社区用户候选分页（需由调用方保证关键词非空）。 */
+export async function searchForumMentionUsers(input: SearchForumMentionUsersInput): Promise<ForumMentionSearchPage> {
+  return runSessionCall('SearchMentionUsers', (sessionKey) =>
+    forumBindings.SearchMentionUsers(forumModels.MentionUserSearchRequest.createFrom({
+      sessionKey,
+      keyword: input.keyword,
+      postId: input.postId ?? 0,
+      page: input.page ?? 1,
+      pageSize: input.pageSize ?? 8,
+    })),
+  ) as Promise<ForumMentionSearchPage>
+}
+
 // =============== 发布审核通知 ===============
 // 说明：按审核记录 ID 查询作者可见结果。通过的目标交给当前论坛页消费，账号作用域随目标一起传递。
 export function fetchForumPublicationReview(id: string): Promise<forumModels.PublicationReview> {
@@ -434,6 +510,7 @@ export interface PublishForumReplyPayload {
   requestId: string
   body: string
   bodyFormat?: 'markdown' | 'plain'
+  replyToReplyId?: number
   images?: Array<{slot: string; path: string}>
 }
 
@@ -445,6 +522,7 @@ export async function publishForumReply(payload: PublishForumReplyPayload): Prom
       requestId: payload.requestId,
       body: payload.body,
       bodyFormat: payload.bodyFormat || 'markdown',
+      replyToReplyId: payload.replyToReplyId || 0,
       images: payload.images ?? [],
     })),
   ) as Promise<ForumReply>

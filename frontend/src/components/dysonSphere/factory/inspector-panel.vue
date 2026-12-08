@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import {ArrowRight, ArrowRightLeft, Factory, Lock, PackageOpen, Plus, Settings2, Trash2, Unlock, X} from '@lucide/vue'
-import {computed} from 'vue'
+import {computed, defineAsyncComponent} from 'vue'
 import {sprayTiers, type QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {exactSelfRecycleRates, exactToInputText, formatExactTooltip} from '../../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'
-import LatitudeGlobe from './latitude-globe.vue'
 import {generationDebugOptions} from '../../../composables/dysonSphere/useGenerationTimeline'
 
+const LatitudeGlobe = defineAsyncComponent(() => import('./latitude-globe.vue'))
 const props = defineProps<{w: QuantWorkspace; node: FlowNodeData | null}>()
 const emit = defineEmits<{(event: 'clear'): void}>()
 

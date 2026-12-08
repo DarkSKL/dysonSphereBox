@@ -3,6 +3,7 @@ import type {
   ForumCategory,
   ForumCoverAction,
   ForumDraftBindings,
+  ForumMentionUser,
   ForumPostStatus,
   ForumResource,
 } from '../../types/forum'
@@ -32,6 +33,7 @@ export interface ForumPostDraftModel {
   coverJpeg: string
   croppingCover: boolean
   body: string
+  editingMentions?: ForumMentionUser[]
   bindings: ForumDraftBindings
   requestId: string
   submitting: boolean
@@ -130,6 +132,10 @@ export function buildOutlineTree(
 // 说明：提取 ProseMirror JSON 节点中的纯文本内容。
 function extractJsonNodeText(node: JSONContent | undefined): string {
   if (!node) return ''
+  if (node.type === 'forumMention') {
+    const label = String(node.attrs?.label ?? '').trim()
+    return label ? `@${label}` : ''
+  }
   if (typeof node.text === 'string') return node.text
   if (!Array.isArray(node.content)) return ''
   return node.content.map((child) => extractJsonNodeText(child)).join('')
@@ -201,6 +207,7 @@ export function extractOutlineFromMarkdown(markdown: string): DocOutlineHeading[
     const headingMatch = /^\s{0,3}(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line)
     if (!headingMatch) return
     const text = headingMatch[2]
+      .replace(/\[\[mention:[1-9]\d*(?:\|([^\]\r\n]*))?\]\]/g, (_full, snap?: string) => (snap ? `@${snap}` : ''))
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       .replace(/[*_`~]/g, '')
       .trim()
