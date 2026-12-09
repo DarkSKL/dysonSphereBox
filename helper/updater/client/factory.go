@@ -23,11 +23,11 @@ func NewSource(channel string) (selfupdate.Source, error) {
 	switch channel {
 	case system.RepositoryGitee:
 		return giteeSource.NewSource(giteeSource.Config{
-			APIBaseURL: system.GiteeAPIBaseURL, Token: strings.TrimSpace(os.Getenv("GITEE_TOKEN")),
+			APIBaseURL: system.GiteeAPIBaseURL, WebBaseURL: system.GiteeWebBaseURL, Token: strings.TrimSpace(os.Getenv("GITEE_TOKEN")),
 		})
 	case system.RepositoryGitHub:
 		return githubSource.NewSource(githubSource.Config{
-			APIBaseURL: system.GitHubAPIBaseURL, Token: strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+			APIBaseURL: system.GitHubAPIBaseURL, WebBaseURL: system.GitHubWebBaseURL, Token: strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
 		})
 	default:
 		return nil, fmt.Errorf("unsupported update source %q", channel)

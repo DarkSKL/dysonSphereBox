@@ -173,6 +173,20 @@ export function buildForumAuthorBannerUrl(authorId: number, bannerPath?: string)
   return query ? `/__dsbox/forum/author-banner/${authorId}?${query}` : `/__dsbox/forum/author-banner/${authorId}`
 }
 
+// 说明：生成经 Wails AssetServer 同源代理的作者头像地址，供分享卡片 Canvas 无跨域污染地绘制真实头像。
+// 边界：空串或协议相对地址返回空串，交由调用方回退默认头像；附带会话代次避免切号复用旧缓存。
+export function buildForumAvatarProxyUrl(rawAvatar: string | undefined): string {
+  const raw = rawAvatar?.trim() ?? ''
+  if (!raw || raw.startsWith('//')) return ''
+  const params = new URLSearchParams()
+  params.set('src', raw)
+  const rawGen = String(verifiedAccountSession.value?.generation ?? '').trim()
+  if (rawGen && rawGen !== '0') {
+    params.set('g', rawGen)
+  }
+  return `/__dsbox/forum/avatar-proxy?${params.toString()}`
+}
+
 // 说明：生成用于发帖和带图回复重试幂等的 UUID v4。
 export function createForumRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

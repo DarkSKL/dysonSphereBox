@@ -4,11 +4,18 @@ import {createQrCodeMatrix} from './qrcode'
 
 // =============== 论坛帖子分享卡片（编辑刊物风海报）渲染器 ===============
 // 说明：以 2× 高清 Canvas 2D 直接绘制全出血编辑海报（纸墨 / 深空双版），采用「留白纸面正文 + 曜石黑品牌底栏」对比构图，
-//       融合官方盒子图标的曜石黑、钛银环与戴森金配色语言，所见即导出与复制的 PNG 位图。
-// 使用：由 ForumShareModal 在拉取规范短链后调用。
-// 边界：远端头像/封面仅在同源或允许匿名跨域时绘制，跨域受限时安全回退内置资源；二维码按整数物理像素严格对齐绘制。
+//       融合官方盒子图标的曜石黑、钛银环与戴森金配色语言，预览直接复用实时 Canvas，仅在复制/保存时按需编码并缓存 PNG。
+// 使用：由 ForumShareModal 并行预热静态资源与封面头像后调用，支持先绘正文底版再局部补绘短码与二维码、以及慢头像无阻塞热替换。
+// 边界：远端头像/封面仅在同源或允许匿名跨域时绘制，跨域受限时安全回退内置资源并短时负缓存；二维码按整数物理像素严格对齐绘制。
 
 export type ShareCardTheme = 'paper' | 'cosmos'
+
+export interface ShareCardRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
 
 export interface ForumShareCardInput {
   readonly postId: number
@@ -24,15 +31,27 @@ export interface ForumShareCardInput {
   readonly replyCount: number
   readonly resourceLabels: readonly string[]
   readonly coverUrl?: string
-  readonly shareUrl: string
-  readonly shareCode: string
+  readonly shareUrl?: string
+  readonly shareCode?: string
+}
+
+export interface RenderShareCardOptions {
+  /** 远端头像超过首屏等待阈值后延迟就绪时的回调，调用方可原地局部补绘头像。 */
+  readonly onAvatarReady?: (avatar: HTMLImageElement) => void
 }
 
 export interface RenderedShareCard {
   readonly canvas: HTMLCanvasElement
   readonly width: number
   readonly height: number
-  readonly previewUrl: string
+  readonly theme: ShareCardTheme
+  readonly hasCover: boolean
+  readonly hasShareInfo: boolean
+  readonly qrRect: ShareCardRect
+  readonly codeRect: ShareCardRect
+  readonly avatarRect: ShareCardRect
+  readonly footerY: number
+  readonly replyCount: number
 }
 
 interface PosterPalette {
@@ -51,18 +70,40 @@ interface PosterPalette {
   readonly footerCode: string
   readonly footerMuted: string
   readonly qrPlateBorder: string
+  readonly outerBorder: string
+}
+
+interface CachedCanvasExports {
+  blobPromise?: Promise<Blob>
+  base64Promise?: Promise<string>
 }
 
 const FONT_UI = '"Source Han Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif'
 const FONT_MONO = '"JetBrains Mono", "Source Han Sans SC", monospace'
 
-const POSTER_W = 380
+export const SHARE_CARD_WIDTH = 380
+export const SHARE_CARD_COVER_HEIGHT = 204
+export const SHARE_CARD_FOOTER_HEIGHT = 116
+export const SHARE_CARD_QR_SIZE = 78
+export const SHARE_CARD_RADIUS = 8
+
+const POSTER_W = SHARE_CARD_WIDTH
 const POSTER_DPR = 2
+const POSTER_RADIUS = SHARE_CARD_RADIUS
 const PAD_X = 28
 const CONTENT_W = POSTER_W - PAD_X * 2
-const COVER_H = 204
-const FOOTER_H = 116
-const QR_PLATE_SIZE = 78
+const COVER_H = SHARE_CARD_COVER_HEIGHT
+const FOOTER_H = SHARE_CARD_FOOTER_HEIGHT
+const QR_PLATE_SIZE = SHARE_CARD_QR_SIZE
+
+const DYNAMIC_IMAGE_CACHE_LIMIT = 24
+const FAILED_URL_CACHE_LIMIT = 48
+const FAILED_URL_TTL_MS = 60_000
+const QR_CACHE_LIMIT = 24
+const COVER_TIMEOUT_MS = 3000
+const AVATAR_TIMEOUT_MS = 2500
+const AVATAR_FIRST_PAINT_WAIT_MS = 280
+const FONT_READY_WAIT_MS = 250
 
 const PALETTES: Record<ShareCardTheme, PosterPalette> = {
   paper: {
@@ -81,6 +122,7 @@ const PALETTES: Record<ShareCardTheme, PosterPalette> = {
     footerCode: '#E3A455',
     footerMuted: '#838FA4',
     qrPlateBorder: 'rgba(255, 255, 255, 0.14)',
+    outerBorder: 'rgba(20, 22, 26, 0.08)',
   },
   cosmos: {
     bodyBg: '#0D1422',
@@ -98,7 +140,82 @@ const PALETTES: Record<ShareCardTheme, PosterPalette> = {
     footerCode: '#6AD0FF',
     footerMuted: '#7789A8',
     qrPlateBorder: 'rgba(76, 194, 255, 0.22)',
+    outerBorder: 'rgba(140, 170, 230, 0.16)',
   },
+}
+
+// =============== 模块级轻量缓存（静态图标 / 动态图 / 负缓存 / QR 矩阵 / 导出结果） ===============
+// 说明：复用已解码图片与二维码矩阵，避免重开弹窗、切换日夜主题或重复点击复制/保存时产生无谓的解码与 PNG 压缩开销。
+// 边界：动态图片缓存与负缓存均设有严格上限，并在切换账号会话时由 clearShareCardAssetCache 统一清空。
+const staticImageCache = new Map<string, HTMLImageElement>()
+const dynamicImageCache = new Map<string, HTMLImageElement>()
+const failedUrlCache = new Map<string, number>()
+const inflightImageLoads = new Map<string, Promise<HTMLImageElement | null>>()
+const qrMatrixCache = new Map<string, number[][]>()
+const canvasExportCache = new WeakMap<HTMLCanvasElement, CachedCanvasExports>()
+
+let fontsSettled = false
+let fontsReadyPromise: Promise<void> | null = null
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null
+
+function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function getLru<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key)
+  if (value === undefined) return undefined
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function isStaticAssetUrl(url: string): boolean {
+  return url === appIconUrl || url === defaultAvatarUrl
+}
+
+function getCachedImageSync(url: string | undefined): HTMLImageElement | null {
+  const src = (url || '').trim()
+  if (!src) return null
+  return staticImageCache.get(src) ?? getLru(dynamicImageCache, src) ?? null
+}
+
+function isRecentlyFailed(src: string): boolean {
+  const expiresAt = failedUrlCache.get(src)
+  if (expiresAt === undefined) return false
+  if (Date.now() < expiresAt) return true
+  failedUrlCache.delete(src)
+  return false
+}
+
+function markFailedUrl(src: string): void {
+  if (isStaticAssetUrl(src)) return
+  touchLru(failedUrlCache, src, Date.now() + FAILED_URL_TTL_MS, FAILED_URL_CACHE_LIMIT)
+}
+
+function getMeasureContext(): CanvasRenderingContext2D {
+  if (!sharedMeasureCtx) {
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      throw new Error('当前环境无法创建分享卡片画布')
+    }
+    sharedMeasureCtx = ctx
+  }
+  return sharedMeasureCtx
+}
+
+/** 清理会话相关的动态图片与失败负缓存（静态应用图标与默认头像保留）。 */
+export function clearShareCardAssetCache(): void {
+  dynamicImageCache.clear()
+  failedUrlCache.clear()
+  qrMatrixCache.clear()
 }
 
 // =============== 正文摘录清洗 ===============
@@ -129,7 +246,7 @@ export function extractShareCardExcerpt(body: string, fallbackExcerpt = '', titl
   return cleaned
 }
 
-// =============== 安全图片加载 ===============
+// =============== 安全图片加载与预热 ===============
 function isSameOriginUrl(url: string): boolean {
   if (!url) return false
   if (url.startsWith('/') || url.startsWith('./') || url.startsWith('../') || url.startsWith('data:') || url.startsWith('blob:')) {
@@ -142,29 +259,116 @@ function isSameOriginUrl(url: string): boolean {
   }
 }
 
-function loadSafeImage(url: string | undefined, timeoutMs = 4500): Promise<HTMLImageElement | null> {
+function loadSafeImage(url: string | undefined, timeoutMs = COVER_TIMEOUT_MS): Promise<HTMLImageElement | null> {
   const src = (url || '').trim()
   if (!src) return Promise.resolve(null)
-  return new Promise((resolve) => {
+
+  const cached = getCachedImageSync(src)
+  if (cached) return Promise.resolve(cached)
+  if (isRecentlyFailed(src)) return Promise.resolve(null)
+
+  const inflight = inflightImageLoads.get(src)
+  if (inflight) return inflight
+
+  const task = new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image()
+    img.decoding = 'async'
     let settled = false
-    const done = (result: HTMLImageElement | null) => {
+    const finish = (result: HTMLImageElement | null) => {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
+      if (result) {
+        failedUrlCache.delete(src)
+        if (isStaticAssetUrl(src)) {
+          staticImageCache.set(src, result)
+        } else {
+          touchLru(dynamicImageCache, src, result, DYNAMIC_IMAGE_CACHE_LIMIT)
+        }
+      } else {
+        markFailedUrl(src)
+      }
       resolve(result)
     }
-    const timer = window.setTimeout(() => done(null), timeoutMs)
+
+    const timer = window.setTimeout(() => finish(null), timeoutMs)
     if (!isSameOriginUrl(src)) {
       img.crossOrigin = 'anonymous'
     }
     img.onload = () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) done(img)
-      else done(null)
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        finish(null)
+        return
+      }
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => undefined).finally(() => finish(img))
+      } else {
+        finish(img)
+      }
     }
-    img.onerror = () => done(null)
+    img.onerror = () => finish(null)
     img.src = src
+  }).finally(() => {
+    inflightImageLoads.delete(src)
   })
+
+  inflightImageLoads.set(src, task)
+  return task
+}
+
+/** 预热本地打包的盒子图标与默认头像，避免首次打开分享弹窗时产生额外解码耗时。 */
+export function warmShareCardStaticAssets(): void {
+  void loadSafeImage(appIconUrl, COVER_TIMEOUT_MS)
+  void loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
+}
+
+/** 打开分享弹窗时与短链请求并行预加载封面和作者头像，消除串行等待。 */
+export function preloadShareCardAssets(coverUrl?: string, authorAvatarUrl?: string): void {
+  warmShareCardStaticAssets()
+  if (coverUrl) {
+    void loadSafeImage(coverUrl, COVER_TIMEOUT_MS)
+  }
+  if (authorAvatarUrl && authorAvatarUrl !== defaultAvatarUrl) {
+    void loadSafeImage(authorAvatarUrl, AVATAR_TIMEOUT_MS)
+  }
+}
+
+async function ensureFontsReady(): Promise<void> {
+  if (fontsSettled || typeof document === 'undefined' || !document.fonts) {
+    fontsSettled = true
+    return
+  }
+  try {
+    if (document.fonts.check(`700 20px ${FONT_UI}`) && document.fonts.check(`400 14px ${FONT_UI}`)) {
+      fontsSettled = true
+      return
+    }
+  } catch {
+    // 某些环境不支持 fonts.check 时回退 fonts.ready
+  }
+  if (!fontsReadyPromise) {
+    fontsReadyPromise = Promise.race([
+      document.fonts.ready.then(() => {
+        fontsSettled = true
+      }),
+      new Promise<void>((resolve) => window.setTimeout(resolve, FONT_READY_WAIT_MS)),
+    ]).catch(() => undefined).finally(() => {
+      fontsReadyPromise = null
+    })
+  }
+  await fontsReadyPromise
+}
+
+function getCachedQrMatrix(shareUrl: string): number[][] | null {
+  const cached = getLru(qrMatrixCache, shareUrl)
+  if (cached) return cached
+  try {
+    const matrix = createQrCodeMatrix(shareUrl)
+    touchLru(qrMatrixCache, shareUrl, matrix, QR_CACHE_LIMIT)
+    return matrix
+  } catch {
+    return null
+  }
 }
 
 // =============== 排版测量与绘图基元 ===============
@@ -320,24 +524,23 @@ function drawQrCodePlate(
   x: number,
   y: number,
   size: number,
-  shareUrl: string,
+  shareUrl: string | undefined,
   borderColor: string,
 ): void {
   ctx.save()
   roundedRectPath(ctx, x, y, size, size, 5)
-  ctx.fillStyle = '#FFFFFF'
+  ctx.fillStyle = shareUrl ? '#FFFFFF' : 'rgba(255, 255, 255, 0.1)'
   ctx.fill()
   ctx.strokeStyle = borderColor
   ctx.lineWidth = 1
   ctx.stroke()
 
-  let matrix: number[][] | null = null
-  try {
-    matrix = createQrCodeMatrix(shareUrl)
-  } catch {
-    matrix = null
+  if (!shareUrl) {
+    ctx.restore()
+    return
   }
 
+  const matrix = getCachedQrMatrix(shareUrl)
   if (!matrix) {
     ctx.fillStyle = '#6B707C'
     ctx.font = `500 10px ${FONT_UI}`
@@ -375,40 +578,91 @@ function drawQrCodePlate(
   ctx.restore()
 }
 
+function drawFooterMetaLine(
+  ctx: CanvasRenderingContext2D,
+  palette: PosterPalette,
+  metaMidY: number,
+  leftMaxW: number,
+  shareCode: string | undefined,
+  replyCount: number,
+): void {
+  if (!shareCode) return
+  ctx.save()
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.font = `500 11px ${FONT_MONO}`
+  ctx.fillStyle = palette.footerCode
+  const codeText = `/${shareCode}`
+  ctx.fillText(codeText, PAD_X, metaMidY)
+
+  const codeEndX = PAD_X + ctx.measureText(codeText).width
+  const replyText = `${replyCount} 条回复`
+  if (codeEndX + 54 < PAD_X + leftMaxW) {
+    const replyX = drawInlineDot(ctx, codeEndX, metaMidY, palette.footerMuted, 8)
+    ctx.font = `400 11px ${FONT_UI}`
+    ctx.fillStyle = palette.footerMuted
+    ctx.fillText(truncateLine(ctx, replyText, PAD_X + leftMaxW - replyX), replyX, metaMidY)
+  }
+  ctx.restore()
+}
+
 function formatEditorialDate(raw: string): string {
   return (raw || '').replace(/\//g, '.')
 }
 
+async function resolveAvatarForFirstPaint(
+  rawUrl: string | undefined,
+  onAvatarReady?: (avatar: HTMLImageElement) => void,
+): Promise<HTMLImageElement | null> {
+  const src = (rawUrl || '').trim()
+  if (!src || src === defaultAvatarUrl) {
+    return loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
+  }
+
+  const cached = getCachedImageSync(src)
+  if (cached) return cached
+
+  if (isRecentlyFailed(src)) {
+    return loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
+  }
+
+  const remoteTask = loadSafeImage(src, AVATAR_TIMEOUT_MS)
+  const raced = await Promise.race<HTMLImageElement | null | 'pending'>([
+    remoteTask,
+    new Promise<'pending'>((resolve) => window.setTimeout(() => resolve('pending'), AVATAR_FIRST_PAINT_WAIT_MS)),
+  ])
+
+  if (raced !== 'pending') {
+    return raced ?? loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
+  }
+
+  // 远端头像超过首屏预算：先用本地默认头像完成绘制，待远端成功后再局部补绘，杜绝 4.5s 阻塞。
+  if (onAvatarReady) {
+    void remoteTask.then((lateAvatar) => {
+      if (lateAvatar) onAvatarReady(lateAvatar)
+    })
+  }
+  return loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
+}
+
 // =============== 主海报绘制流程 ===============
-// 逻辑流：1. 等待本地字体与图片资源就绪 => 2. 预计算标题与摘录精确折行确定海报总高 =>
-//         3. 绘制全出血纸面/深空正文与封面 => 4. 绘制曜石黑品牌底栏、官方盒子图标与锐利二维码。
+// 逻辑流：1. 并行就绪字体与图片（远端慢头像限流不阻塞）=> 2. 预计算标题与摘录精确折行确定海报总高 =>
+//         3. 绘制全出血纸面/深空正文与封面 => 4. 绘制曜石黑品牌底栏、官方盒子图标与二维码（支持缺短链时先绘占位框再局部补绘）。
 export async function renderForumShareCard(
   input: ForumShareCardInput,
   theme: ShareCardTheme,
+  options: RenderShareCardOptions = {},
 ): Promise<RenderedShareCard> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    try {
-      await document.fonts.ready
-    } catch {
-      // 忽略字体就绪异常，沿用系统回退字体
-    }
-  }
-
-  const [coverImg, avatarLoaded, defaultAvatarImg, appIconImg] = await Promise.all([
-    loadSafeImage(input.coverUrl),
-    loadSafeImage(input.authorAvatarUrl),
-    loadSafeImage(defaultAvatarUrl),
-    loadSafeImage(appIconUrl),
+  const [, coverImg, avatarImg, appIconImg] = await Promise.all([
+    ensureFontsReady(),
+    input.coverUrl ? loadSafeImage(input.coverUrl, COVER_TIMEOUT_MS) : Promise.resolve(null),
+    resolveAvatarForFirstPaint(input.authorAvatarUrl, options.onAvatarReady),
+    loadSafeImage(appIconUrl, COVER_TIMEOUT_MS),
   ])
-  const avatarImg = avatarLoaded ?? defaultAvatarImg
+
   const palette = PALETTES[theme]
   const hasCover = Boolean(coverImg)
-
-  const measureCanvas = document.createElement('canvas')
-  const measureCtx = measureCanvas.getContext('2d')
-  if (!measureCtx) {
-    throw new Error('当前环境无法创建分享卡片画布')
-  }
+  const measureCtx = getMeasureContext()
 
   // 短标题用更沉稳大气的刊物字号，长标题自动收紧保持视觉平衡。
   const cleanTitle = (input.title || '无标题帖子').trim()
@@ -463,6 +717,11 @@ export async function renderForumShareCard(
     throw new Error('当前环境无法初始化分享卡片绘制上下文')
   }
   ctx.scale(POSTER_DPR, POSTER_DPR)
+
+  // 圆角裁切：使预览、复制与导出的 PNG 均带有透明圆角，与弹窗展示 1:1 一致。
+  ctx.save()
+  roundedRectPath(ctx, 0, 0, POSTER_W, totalH, POSTER_RADIUS)
+  ctx.clip()
 
   // 1. 全出血主纸面 / 深空底色
   ctx.fillStyle = palette.bodyBg
@@ -546,9 +805,15 @@ export async function renderForumShareCard(
   // 7. 作者署名与日期（克制无胶囊，右对齐等宽日期）
   y += authorTopGap
   const authorMidY = y + authorRowH / 2
+  const avatarRect: ShareCardRect = {
+    x: PAD_X,
+    y: authorMidY - 12,
+    width: 24,
+    height: 24,
+  }
   let ax = PAD_X
   if (avatarImg) {
-    drawCircularAvatar(ctx, avatarImg, ax, authorMidY - 12, 24, palette.avatarRing)
+    drawCircularAvatar(ctx, avatarImg, avatarRect.x, avatarRect.y, avatarRect.width, palette.avatarRing)
     ax += 32
   }
 
@@ -590,10 +855,13 @@ export async function renderForumShareCard(
   ctx.fillStyle = palette.footerSeam
   ctx.fillRect(PAD_X, footerY, 32, 2)
 
-  // 右侧高对比度白底二维码
+  // 右侧高对比度白底二维码（未返回短链时先绘占位底板，短链就绪后原地局部补绘）
   const qrX = POSTER_W - PAD_X - QR_PLATE_SIZE
   const qrY = footerY + Math.round((FOOTER_H - QR_PLATE_SIZE) / 2)
-  drawQrCodePlate(ctx, qrX, qrY, QR_PLATE_SIZE, input.shareUrl, palette.qrPlateBorder)
+  const shareUrl = (input.shareUrl || '').trim()
+  const shareCode = (input.shareCode || '').trim()
+  const hasShareInfo = Boolean(shareUrl && shareCode)
+  drawQrCodePlate(ctx, qrX, qrY, QR_PLATE_SIZE, hasShareInfo ? shareUrl : undefined, palette.qrPlateBorder)
 
   // 左侧：官方盒子 ICON（仅在底栏出现一次，不重复）+ 品牌名 + 引导与短码
   const leftMaxW = qrX - PAD_X - 18
@@ -616,45 +884,139 @@ export async function renderForumShareCard(
 
   // 底行：短码与回复数（纯等宽排版，左右对称间距）
   const metaMidY = qrY + QR_PLATE_SIZE - 8
-  ctx.textBaseline = 'middle'
-  ctx.font = `500 11px ${FONT_MONO}`
-  ctx.fillStyle = palette.footerCode
-  const codeText = `/${input.shareCode}`
-  ctx.fillText(codeText, PAD_X, metaMidY)
-
-  const codeEndX = PAD_X + ctx.measureText(codeText).width
-  const replyText = `${input.replyCount} 条回复`
-  if (codeEndX + 54 < PAD_X + leftMaxW) {
-    const replyX = drawInlineDot(ctx, codeEndX, metaMidY, palette.footerMuted, 8)
-    ctx.font = `400 11px ${FONT_UI}`
-    ctx.fillStyle = palette.footerMuted
-    ctx.fillText(truncateLine(ctx, replyText, PAD_X + leftMaxW - replyX), replyX, metaMidY)
+  if (hasShareInfo) {
+    drawFooterMetaLine(ctx, palette, metaMidY, leftMaxW, shareCode, input.replyCount)
   }
+
+  ctx.restore()
+
+  // 9. 细微圆角外描边：确保浅色纸墨卡片粘贴到白底聊天窗口时圆角轮廓依然清晰利落。
+  ctx.save()
+  roundedRectPath(ctx, 0.5, 0.5, POSTER_W - 1, totalH - 1, POSTER_RADIUS - 0.5)
+  ctx.strokeStyle = palette.outerBorder
+  ctx.lineWidth = 1
+  ctx.stroke()
+  ctx.restore()
 
   return {
     canvas,
     width: POSTER_W,
     height: totalH,
-    previewUrl: canvas.toDataURL('image/png'),
+    theme,
+    hasCover,
+    hasShareInfo,
+    qrRect: {x: qrX, y: qrY, width: QR_PLATE_SIZE, height: QR_PLATE_SIZE},
+    codeRect: {x: PAD_X, y: metaMidY - 6, width: Math.min(136, leftMaxW), height: 12},
+    avatarRect,
+    footerY,
+    replyCount: input.replyCount,
   }
 }
 
-/** 将已渲染的分享卡片 Canvas 导出为 PNG Blob，用于一键写入剪贴板。 */
+// =============== 原地局部补绘（短链就绪 / 慢头像热替换） ===============
+// 说明：避免整张海报重绘与封面重裁切，仅覆写对应像素区域并同步失效已缓存的 PNG 导出结果。
+
+/** 在已绘制的底版海报上原地补绘规范短码与锐利二维码，耗时 < 1ms。 */
+export function patchShareCardFooterShare(
+  card: RenderedShareCard,
+  shareUrl: string,
+  shareCode: string,
+): RenderedShareCard {
+  const ctx = card.canvas.getContext('2d')
+  if (!ctx) return card
+  const palette = PALETTES[card.theme]
+  const {qrRect} = card
+  const leftMaxW = qrRect.x - PAD_X - 18
+  const metaMidY = qrRect.y + qrRect.height - 8
+
+  ctx.save()
+  ctx.setTransform(POSTER_DPR, 0, 0, POSTER_DPR, 0, 0)
+  ctx.fillStyle = palette.footerBg
+  ctx.fillRect(qrRect.x - 1, qrRect.y - 1, qrRect.width + 2, qrRect.height + 2)
+  ctx.fillRect(PAD_X - 1, metaMidY - 11, leftMaxW + 2, 22)
+  drawQrCodePlate(ctx, qrRect.x, qrRect.y, qrRect.width, shareUrl, palette.qrPlateBorder)
+  drawFooterMetaLine(ctx, palette, metaMidY, leftMaxW, shareCode, card.replyCount)
+  ctx.restore()
+
+  canvasExportCache.delete(card.canvas)
+  return {
+    ...card,
+    hasShareInfo: Boolean(shareUrl.trim() && shareCode.trim()),
+  }
+}
+
+/** 远端作者头像延迟到达后原地补绘 24×24 圆形头像，避免重绘整张海报。 */
+export function patchShareCardAvatar(card: RenderedShareCard, avatarImg: HTMLImageElement): void {
+  const ctx = card.canvas.getContext('2d')
+  if (!ctx) return
+  const palette = PALETTES[card.theme]
+  const {avatarRect} = card
+
+  ctx.save()
+  ctx.setTransform(POSTER_DPR, 0, 0, POSTER_DPR, 0, 0)
+  ctx.fillStyle = palette.bodyBg
+  ctx.fillRect(avatarRect.x - 1, avatarRect.y - 1, avatarRect.width + 2, avatarRect.height + 2)
+  drawCircularAvatar(ctx, avatarImg, avatarRect.x, avatarRect.y, avatarRect.width, palette.avatarRing)
+  ctx.restore()
+
+  canvasExportCache.delete(card.canvas)
+}
+
+// =============== 按需 PNG 导出与结果缓存 ===============
+// 说明：预览阶段直接渲染 Canvas 零编码开销；仅在点击「复制图片」或「保存图片」时异步编码并缓存结果，重复操作毫秒响应。
+
+/** 将已渲染的分享卡片 Canvas 异步导出为 PNG Blob（同画布结果复用），用于一键写入剪贴板。 */
 export function shareCardCanvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) => {
+  const entry = canvasExportCache.get(canvas) ?? {}
+  if (entry.blobPromise) return entry.blobPromise
+
+  const promise = new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob)
       else reject(new Error('生成分享卡片图片失败，请重试'))
     }, 'image/png')
+  }).catch((err) => {
+    const current = canvasExportCache.get(canvas)
+    if (current?.blobPromise === promise) {
+      delete current.blobPromise
+    }
+    throw err
   })
+
+  entry.blobPromise = promise
+  canvasExportCache.set(canvas, entry)
+  return promise
 }
 
-/** 将已渲染的分享卡片 Canvas 导出为纯 PNG Base64 字符串，供 Go 保存对话框写盘。 */
-export function shareCardCanvasToBase64(canvas: HTMLCanvasElement): string {
-  const dataUrl = canvas.toDataURL('image/png')
-  const prefix = 'data:image/png;base64,'
-  if (!dataUrl.startsWith(prefix)) {
-    throw new Error('生成分享卡片图片失败，请重试')
-  }
-  return dataUrl.slice(prefix.length)
+/** 将已渲染的分享卡片 Canvas 异步导出为纯 PNG Base64 字符串（复用已编码 Blob，避免阻塞主线程），供 Go 保存对话框写盘。 */
+export function shareCardCanvasToBase64(canvas: HTMLCanvasElement): Promise<string> {
+  const entry = canvasExportCache.get(canvas) ?? {}
+  if (entry.base64Promise) return entry.base64Promise
+
+  const promise = shareCardCanvasToBlob(canvas).then(
+    (blob) => new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : ''
+        const prefix = 'data:image/png;base64,'
+        if (result.startsWith(prefix)) {
+          resolve(result.slice(prefix.length))
+        } else {
+          reject(new Error('生成分享卡片图片失败，请重试'))
+        }
+      }
+      reader.onerror = () => reject(new Error('生成分享卡片图片失败，请重试'))
+      reader.readAsDataURL(blob)
+    }),
+  ).catch((err) => {
+    const current = canvasExportCache.get(canvas)
+    if (current?.base64Promise === promise) {
+      delete current.base64Promise
+    }
+    throw err
+  })
+
+  entry.base64Promise = promise
+  canvasExportCache.set(canvas, entry)
+  return promise
 }

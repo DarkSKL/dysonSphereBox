@@ -25,6 +25,7 @@ export type ForumSlashActionId =
   | 'open-font'
   | 'clear-style'
   | 'insert-image'
+  | 'insert-table'
   | 'insert-blueprint'
   | 'insert-mod'
   | 'insert-save'
@@ -102,6 +103,13 @@ export const FORUM_SLASH_COMMANDS: readonly ForumSlashCommandDef[] = [
     group: 'insert',
     label: '图片',
     keywords: ['图片', '插图', '照片', 'tupian', 'tp', 'image', 'img', 'pic'],
+  },
+  {
+    id: 'insert-table',
+    group: 'insert',
+    label: '表格',
+    hint: '3×3',
+    keywords: ['表格', '数据表', '矩阵表', 'biaoge', 'table', 'grid'],
   },
   {
     id: 'insert-blueprint',

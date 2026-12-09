@@ -93,6 +93,7 @@ import ForumSavePickerModal from './forum-save-picker-modal.vue'
 import type {ForumSlashActionId} from './forum-slash-commands'
 import {ForumSlashExtension, type ForumSlashSuggestState} from './forum-slash-extension'
 import ForumSlashMenu from './forum-slash-menu.vue'
+import ForumTableControls from './forum-table-controls.vue'
 import {ForumStyledCode, ForumTextStyleMark} from './forum-text-style-mark'
 import ForumVideoPickerModal from './forum-video-picker-modal.vue'
 
@@ -765,6 +766,14 @@ function handleSlashCommand(id: ForumSlashActionId): void {
     case 'insert-image':
       deleteSlashOnly()
       void handleInsertImages()
+      return
+    case 'insert-table':
+      deleteSlashOnly()
+      if (instance.isActive('table')) {
+        message.info('当前已在表格内，暂不支持嵌套表格')
+        return
+      }
+      instance.chain().focus().insertTable({rows: 3, cols: 3, withHeaderRow: true}).run()
       return
     case 'insert-blueprint':
       deleteSlashOnly()
@@ -1733,6 +1742,16 @@ onBeforeUnmount(() => {
           :active="isActive"
           @source-format="handleSourceFormat"
           @text-style="handleTextStyle"
+        />
+        <!-- 金山文档风格表格控制条与悬浮操作栏（悬停或光标位于表格内时呈现） -->
+        <ForumTableControls
+          v-if="!isPlainMode && !draft.loadingEditDetail && !draft.editLoadError"
+          :editor="editor"
+          :editor-mode="editorMode"
+          :host-el="canvasHostRef"
+          :scroll-el="canvasScrollRef"
+          :disabled="draft.submitting"
+          :active="isActive"
         />
 
         <div

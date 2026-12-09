@@ -34,28 +34,6 @@ func CheckAppUpdate(ctx context.Context) (*CheckResult, error) {
 // sourceFactory 职责：创建指定渠道的附件源；使用：检查与下载准备；边界：网络请求由后续检测发起。
 type sourceFactory func(string) (selfupdate.Source, error)
 
-// selectedReleaseSource 职责：将候选限制为用户确认的发布记录；使用：下载前重查；边界：附件仍由原始渠道缓存与下载。
-type selectedReleaseSource struct {
-	// Source 职责：提供完整元数据和附件能力；使用：发布筛选与下载；边界：缓存仍归原始源所有。
-	selfupdate.Source
-	// id 职责：保存用户确认的记录 ID；使用：筛选发布；边界：只在当前渠道内有意义。
-	id int64
-}
-
-// ListReleases 职责：读取并筛选发布记录；使用：更新库重新检测受确认的记录；边界：仍使用库的稳定版和校验清单判断。
-func (selection selectedReleaseSource) ListReleases(ctx context.Context, repository selfupdate.Repository) ([]selfupdate.SourceRelease, error) {
-	releases, err := selection.Source.ListReleases(ctx, repository)
-	if err != nil {
-		return nil, err
-	}
-	for _, release := range releases {
-		if release.GetID() == selection.id {
-			return []selfupdate.SourceRelease{release}, nil
-		}
-	}
-	return nil, nil
-}
-
 // checkChannels 职责：按生产时限择优检查；使用：CheckAppUpdate 调用；边界：宽限仅在收到有效发布后生效。
 func checkChannels(ctx context.Context, channels []systemAPI.RepositoryChannel, newSource sourceFactory) (*CheckResult, error) {
 	return checkChannelsWithGrace(ctx, channels, newSource, appUpdatePeerGraceTimeout)
@@ -82,12 +60,13 @@ func checkChannelsWithGrace(ctx context.Context, channels []systemAPI.Repository
 	outcomes := make(chan channelCheckOutcome, len(channels))
 	for index, channel := range channels {
 		go func() {
-			release, _, err := detectRelease(peerCtx, channel, 0, newSource)
+			release, _, err := detectRelease(peerCtx, channel, newSource)
 			outcomes <- channelCheckOutcome{index: index, release: release, err: err}
 		}()
 	}
 
 	failures := make([]error, len(channels))
+	validReleases := make([]*selfupdate.Release, len(channels))
 	emptyIndex := len(channels)
 	var best channelCheckOutcome
 	var grace <-chan time.Time
@@ -101,6 +80,7 @@ collect:
 			case outcome.release == nil:
 				emptyIndex = min(emptyIndex, outcome.index)
 			default:
+				validReleases[outcome.index] = outcome.release
 				if best.release == nil && pending > 1 {
 					timer := time.NewTimer(graceTimeout)
 					defer timer.Stop()
@@ -119,7 +99,9 @@ collect:
 		}
 	}
 	if best.release != nil {
-		return buildCheckResult(channels[best.index].ID, best.release), nil
+		result := buildCheckResult(channels[best.index].ID, best.release)
+		enrichCheckResultFromPeers(result, best.release, validReleases)
+		return result, nil
 	}
 	if err := errors.Join(failures...); err != nil {
 		return nil, err
@@ -127,18 +109,56 @@ collect:
 	return buildCheckResult(channels[emptyIndex].ID, nil), nil
 }
 
-// detectRelease 职责：在一个仓库查找最新或指定版本；使用：检查与下载准备；边界：附件源与检测返回的 Release 必须配对。
-func detectRelease(ctx context.Context, channel systemAPI.RepositoryChannel, releaseID int64, newSource sourceFactory) (*selfupdate.Release, selfupdate.Source, error) {
+// enrichCheckResultFromPeers 职责：在胜出渠道因网页兜底缺少发布说明或发布时间时，从同版本同伴渠道补齐展示字段；使用：checkChannelsWithGrace 返回结果前调用；边界：只补空展示字段，不改动渠道、ReleaseID 或附件地址。
+func enrichCheckResultFromPeers(result *CheckResult, best *selfupdate.Release, peers []*selfupdate.Release) {
+	if result == nil || best == nil {
+		return
+	}
+	for _, peer := range peers {
+		if peer == nil || peer == best || updaterRelease.Compare(peer, best) != 0 {
+			continue
+		}
+		if result.ReleaseNotes == "" && peer.ReleaseNotes != "" {
+			result.ReleaseNotes = peer.ReleaseNotes
+		}
+		if result.PublishedAt == "" {
+			if formatted := updaterRelease.FormatTime(peer.PublishedAt); formatted != "" {
+				result.PublishedAt = formatted
+			}
+		}
+		isDefaultName := result.ReleaseName == "" || result.ReleaseName == result.LatestVersion || result.ReleaseName == "v"+result.LatestVersion
+		peerHasTitle := peer.Name != "" && peer.Name != peer.Version() && peer.Name != "v"+peer.Version()
+		if isDefaultName && peerHasTitle {
+			result.ReleaseName = peer.Name
+		}
+	}
+}
+
+// mergeCheckDisplayMetadata 职责：在下载阶段无感转接至备用渠道后，保留首选渠道原有的发布标题、时间与更新说明；使用：prepareAppUpdate 回退成功时调用；边界：仅在目标字段缺失时回填，不覆盖实际下载渠道与资产信息。
+func mergeCheckDisplayMetadata(target *CheckResult, source *CheckResult) {
+	if target == nil || source == nil {
+		return
+	}
+	if target.ReleaseNotes == "" && source.ReleaseNotes != "" {
+		target.ReleaseNotes = source.ReleaseNotes
+	}
+	if target.PublishedAt == "" && source.PublishedAt != "" {
+		target.PublishedAt = source.PublishedAt
+	}
+	if (target.ReleaseName == "" || target.ReleaseName == target.LatestVersion || target.ReleaseName == "v"+target.LatestVersion) &&
+		source.ReleaseName != "" {
+		target.ReleaseName = source.ReleaseName
+	}
+}
+
+// detectRelease 职责：在一个仓库查找匹配当前平台且带校验清单的发布；使用：检查与下载准备；边界：附件源与检测返回的 Release 必须配对。
+func detectRelease(ctx context.Context, channel systemAPI.RepositoryChannel, newSource sourceFactory) (*selfupdate.Release, selfupdate.Source, error) {
 	source, err := newSource(channel.ID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", channel.ID, err)
 	}
-	detectionSource := source
-	if releaseID != 0 {
-		detectionSource = selectedReleaseSource{Source: source, id: releaseID}
-	}
 	client, err := selfupdate.NewUpdater(selfupdate.Config{
-		Source: detectionSource, Validator: &selfupdate.ChecksumValidator{UniqueFilename: appUpdateChecksum},
+		Source: source, Validator: &selfupdate.ChecksumValidator{UniqueFilename: appUpdateChecksum},
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", channel.ID, err)

@@ -25,6 +25,8 @@ const (
 	remoteMediaPrefix = "/__dsbox/forum/media/"
 	// authorBannerPrefix 拦截指定作者个人主页封面的鉴权图片代理读取。
 	authorBannerPrefix = "/__dsbox/forum/author-banner/"
+	// authorAvatarProxyPrefix 拦截论坛分享卡片等 Canvas 场景使用的同源作者头像代理读取。
+	authorAvatarProxyPrefix = "/__dsbox/forum/avatar-proxy"
 	// localPreviewPrefix 拦截编辑器中本地选中图片和 MP4 的受控预览。
 	localPreviewPrefix = "/__dsbox/forum/local-preview/"
 	// maxLocalPreviewEntries 限制本地预览映射表上限，避免长会话内存增长；需显著大于单帖 32 张图片上限以防草稿编辑误淘汰。
@@ -242,6 +244,8 @@ func MediaProxyMiddleware(next http.Handler) http.Handler {
 		switch {
 		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix), strings.HasPrefix(req.URL.Path, authorBannerPrefix):
 			serveRemoteMedia(writer, req)
+		case req.URL.Path == authorAvatarProxyPrefix:
+			serveAvatarProxy(writer, req)
 		case strings.HasPrefix(req.URL.Path, localPreviewPrefix):
 			serveLocalPreview(writer, req)
 		default:

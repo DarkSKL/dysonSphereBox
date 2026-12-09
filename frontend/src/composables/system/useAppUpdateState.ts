@@ -272,6 +272,23 @@ export const useAppUpdateState = () => {
         appUpdateProgress.value = progress
       })
       const result = await UpdateAppSelf(target.channel, target.releaseId, target.latestVersion)
+      // 说明：下载阶段无感切换至备用渠道时，若备用渠道走公开直链未携带发布说明或发布时间，保留原检查结果的同版本展示信息。
+      if (result.check.latestVersion === target.latestVersion) {
+        if (!result.check.releaseNotes && target.releaseNotes) {
+          result.check.releaseNotes = target.releaseNotes
+        }
+        if (!result.check.publishedAt && target.publishedAt) {
+          result.check.publishedAt = target.publishedAt
+        }
+        if (
+          (!result.check.releaseName
+            || result.check.releaseName === result.check.latestVersion
+            || result.check.releaseName === `v${result.check.latestVersion}`)
+          && target.releaseName
+        ) {
+          result.check.releaseName = target.releaseName
+        }
+      }
       appUpdateInfo.value = result.check
       if (result.prepared) {
         preparedTargetVersion.value = result.targetVersion || result.check.latestVersion

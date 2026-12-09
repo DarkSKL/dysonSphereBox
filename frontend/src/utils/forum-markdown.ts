@@ -24,6 +24,19 @@ import {
   registerForumTextStyle,
   wrapForumTextStyle,
 } from './forum-text-style'
+import {
+  escapeForumCellLiteralPrefix,
+  FORUM_TABLE_CELL_ATTRS,
+  FORUM_TABLE_META_ATTRS,
+  formatForumCellStyleToken,
+  formatForumTableMetaToken,
+  normalizeForumTableCellStyle,
+  normalizeForumTableColWidths,
+  normalizeForumTableWidth,
+  registerForumTableStyle,
+  type ForumTableCellAlign,
+  type ForumTableCellStyle,
+} from './forum-table-style'
 
 // =============== 社区论坛 Markdown 解析与转换管线 ===============
 // 说明：
@@ -225,6 +238,7 @@ function createForumMarkdownParser() {
   })
 
   registerForumTextStyle(md)
+  registerForumTableStyle(md)
 
   // 在阅读与实时预览态检测「纯表情段落」（1–3 个已知本地表情且无其他正文），自动放大为 56px 贴纸展示。
   md.core.ruler.push('forum_emoji_standalone', (state) => {
@@ -345,7 +359,13 @@ export function parseForumMarkdown(markdown: string, env: {allowTextStyle: boole
 const BASE_ALLOWED_TAGS = [
   'p', 'br', 'strong', 'em', 'del', 's', 'code', 'pre', 'blockquote',
   'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'a', 'span',
-  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'table', 'colgroup', 'col', 'thead', 'tbody', 'tr', 'th', 'td',
+]
+
+const TABLE_ALLOWED_ATTRS = [
+  'width',
+  ...Object.values(FORUM_TABLE_META_ATTRS),
+  ...Object.values(FORUM_TABLE_CELL_ATTRS),
 ]
 
 // 仅放行受控的 http(s) 链接与本地内置 /emojis/<pack>/<id>.webp 静态资源，阻断任意外链图片与脚本协议。
@@ -361,8 +381,16 @@ function sanitizeForumHtml(rawHtml: string): string {
     ],
     ALLOWED_URI_REGEXP: FORUM_SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ['loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji', ...Object.values(FORUM_TEXT_STYLE_ATTRS)],
-    ADD_URI_SAFE_ATTR: ['data-forum-emoji', ...Object.values(FORUM_TEXT_STYLE_ATTRS)],
+    ADD_ATTR: [
+      'loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji',
+      ...Object.values(FORUM_TEXT_STYLE_ATTRS),
+      ...TABLE_ALLOWED_ATTRS,
+    ],
+    ADD_URI_SAFE_ATTR: [
+      'data-forum-emoji',
+      ...Object.values(FORUM_TEXT_STYLE_ATTRS),
+      ...TABLE_ALLOWED_ATTRS,
+    ],
     FORBID_ATTR: ['style'],
   })
 }
@@ -378,9 +406,11 @@ function sanitizeTiptapHtml(rawHtml: string): string {
     ALLOW_DATA_ATTR: false,
     ADD_ATTR: [
       'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-emoji-key',
-      FORUM_TEXT_STYLE_MARKER, ...Object.values(FORUM_TEXT_STYLE_ATTRS),
+      FORUM_TEXT_STYLE_MARKER,
+      ...Object.values(FORUM_TEXT_STYLE_ATTRS),
+      ...TABLE_ALLOWED_ATTRS,
     ],
-    ADD_URI_SAFE_ATTR: ['data-label', 'data-emoji-key'],
+    ADD_URI_SAFE_ATTR: ['data-label', 'data-emoji-key', ...TABLE_ALLOWED_ATTRS],
     FORBID_ATTR: ['style'],
   })
 }
@@ -757,8 +787,13 @@ function serializeTableNode(node: JSONContent, allowTextStyle: boolean): string 
   const rows = node.content ?? []
   if (!rows.length) return null
 
-  // 按 colspan/rowspan 展开成矩形网格；GFM 表格无法表达合并单元格，展开后保留文本内容。
-  const matrix: string[][] = []
+  interface SerializedCell {
+    text: string
+    style: ForumTableCellStyle
+  }
+
+  // 按 colspan/rowspan 展开成矩形网格，同时保留每格的受控背景色与水平/垂直对齐属性。
+  const matrix: SerializedCell[][] = []
   rows.forEach((row, rowIndex) => {
     const rowCells = row.content ?? []
     let columnIndex = 0
@@ -768,13 +803,21 @@ function serializeTableNode(node: JSONContent, allowTextStyle: boolean): string 
       }
       const colspan = Math.max(1, Math.min(20, Number(cell.attrs?.colspan ?? 1) || 1))
       const rowspan = Math.max(1, Math.min(100, Number(cell.attrs?.rowspan ?? 1) || 1))
-      const text = serializeTableCellContent(cell, allowTextStyle)
+      const rawText = serializeTableCellContent(cell, allowTextStyle)
+      const text = escapeForumCellLiteralPrefix(rawText)
+      const style = normalizeForumTableCellStyle({
+        bg: cell.attrs?.background,
+        align: cell.attrs?.textAlign,
+        valign: cell.attrs?.verticalAlign,
+      })
       for (let r = 0; r < rowspan; r++) {
         const targetRow = rowIndex + r
         if (!matrix[targetRow]) matrix[targetRow] = []
         for (let c = 0; c < colspan; c++) {
           if (matrix[targetRow][columnIndex + c] === undefined) {
-            matrix[targetRow][columnIndex + c] = r === 0 && c === 0 ? text : ''
+            matrix[targetRow][columnIndex + c] = r === 0 && c === 0
+              ? {text, style}
+              : {text: '', style: {}}
           }
         }
       }
@@ -785,15 +828,43 @@ function serializeTableNode(node: JSONContent, allowTextStyle: boolean): string 
   const columnCount = matrix.reduce((max, row) => Math.max(max, row.length), 0)
   if (!columnCount) return null
 
-  const normalized = matrix.map((row) => {
+  const normalized: SerializedCell[][] = matrix.map((row) => {
     const cells = row.slice(0, columnCount)
-    while (cells.length < columnCount) cells.push('')
+    while (cells.length < columnCount) cells.push({text: '', style: {}})
     return cells
   })
-  const [header, ...body] = normalized
-  const headerLine = `| ${header.join(' | ')} |`
-  const dividerLine = `| ${Array.from({length: columnCount}, () => '---').join(' | ')} |`
-  return [headerLine, dividerLine, ...body.map((row) => `| ${row.join(' | ')} |`)].join('\n')
+
+  // 计算每列主导水平对齐：若全列一致为 center/right，直接用标准 GFM 分隔线表达，避免产生多余 [[cell:...]] 标记。
+  const colAligns: ForumTableCellAlign[] = Array.from({length: columnCount}, (_, c) => {
+    const first = normalized[0][c].style.align ?? 'left'
+    if (first === 'left') return 'left'
+    const allMatch = normalized.every((row) => (row[c].style.align ?? 'left') === first)
+    return allMatch ? first : 'left'
+  })
+
+  const formatCell = (cell: SerializedCell, colIdx: number): string => {
+    const token = formatForumCellStyleToken(cell.style, colAligns[colIdx])
+    if (!token) return cell.text
+    return cell.text ? `${token} ${cell.text}` : token
+  }
+
+  const [headerRow, ...bodyRows] = normalized
+  const headerLine = `| ${headerRow.map((cell, c) => formatCell(cell, c)).join(' | ')} |`
+  const dividerLine = `| ${colAligns.map((align) => (align === 'center' ? ':---:' : align === 'right' ? '---:' : '---')).join(' | ')} |`
+  const lines = [
+    headerLine,
+    dividerLine,
+    ...bodyRows.map((row) => `| ${row.map((cell, c) => formatCell(cell, c)).join(' | ')} |`),
+  ]
+
+  const metaLine = formatForumTableMetaToken({
+    tableWidth: normalizeForumTableWidth(node.attrs?.tableWidth),
+    colWidths: normalizeForumTableColWidths(node.attrs?.colWidths, columnCount),
+  })
+  if (metaLine) {
+    lines.unshift(metaLine)
+  }
+  return lines.join('\n')
 }
 
 function serializeTableCellContent(cell: JSONContent, allowTextStyle: boolean): string {

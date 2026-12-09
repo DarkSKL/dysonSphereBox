@@ -23,17 +23,23 @@ const (
 	// 职责：避免更新检查无限阻塞，不限制附件下载耗时。
 	// 使用：NewSource 在未注入 HTTPClient 时创建默认客户端。
 	// 边界：调用方提供 HTTPClient 时该值不生效。
-	defaultHTTPTimeout = 30 * time.Second
-	// defaultDownloadTimeout 是更新附件下载的完整请求超时。
-	// 职责：允许大体积更新包在慢速网络下完成读取；使用：NewSource 创建附件客户端时读取。
-	// 边界：涵盖重定向和响应体读取，仍受调用方 context 的更短期限或取消约束。
-	defaultDownloadTimeout = 60 * time.Minute
+	defaultHTTPTimeout = 15 * time.Second
+	// defaultDialTimeout 职责：限制单次 TCP 建连耗时；使用：默认元数据与下载客户端；边界：避免死连接拖满系统 21~30 秒 SYN 等待。
+	defaultDialTimeout = 8 * time.Second
+	// defaultTLSHandshakeTimeout 职责：限制 TLS 握手耗时；使用：默认元数据与下载客户端；边界：避免代理异常导致长时间挂起。
+	defaultTLSHandshakeTimeout = 8 * time.Second
+	// defaultHTTPHeaderTimeout 职责：限制元数据接口等待响应头耗时；使用：默认元数据客户端；边界：不影响大文件下载客户端。
+	defaultHTTPHeaderTimeout = 10 * time.Second
+	// defaultDownloadTimeout 是更新附件下载的完整请求超时（0 表示不设固定总时长上限）。
+	// 职责：允许 300MB/3GB 大体积更新包在慢速稳定网络下完整传输而不被硬墙钟时长掐断；使用：NewSource 创建附件客户端时读取。
+	// 边界：连接活性由建连、TLS、响应头超时及读流停滞看门狗保障，仍受调用方 context 取消约束。
+	defaultDownloadTimeout time.Duration = 0
 	// defaultDownloadHeaderTimeout 职责：限制等待下载响应头的时间；使用：构造默认下载客户端；边界：不限制响应体的持续传输。
-	defaultDownloadHeaderTimeout = 60 * time.Second
+	defaultDownloadHeaderTimeout = 15 * time.Second
 )
 
 // Config 描述 Gitee Release 更新源配置。
-// 职责：承载更新源初始化所需的 API 地址、访问令牌和 HTTP 客户端。
+// 职责：承载更新源初始化所需的 API 地址、公开站点地址、访问令牌和 HTTP 客户端。
 // 使用：NewSource 接收该配置创建 Source。
 // 边界：公开仓库 Token 可为空；该配置不保存 owner/repo，仓库由 repository 单独提供。
 type Config struct {
@@ -42,6 +48,11 @@ type Config struct {
 	// 使用：NewSource 校验并规范化该字段。
 	// 边界：为空时使用 defaultGiteeAPIBaseURL。
 	APIBaseURL string
+	// WebBaseURL 是 Gitee 公开站点基础地址。
+	// 职责：在 REST API 返回 403/429 限流或 5xx 异常时，用于拼接公开 Release 重定向与附件直链兜底。
+	// 使用：NewSource 规范化保存，ListReleases 兜底时传给 webrelease。
+	// 边界：使用默认 API 地址时自动回退 https://gitee.com；注入自定义测试 API 地址且未显式设置时不主动访问公网。
+	WebBaseURL string
 	// Token 是可选的 Gitee access_token。
 	// 职责：支持私有仓库或更高访问额度的 API 请求。
 	// 使用：newRequest 在非空时追加到请求 query。

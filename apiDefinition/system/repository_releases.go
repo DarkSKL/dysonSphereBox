@@ -6,15 +6,55 @@ package system
 
 import "time"
 
-// RepositoryReleasesPath 职责：描述仓库发布列表地址；使用：交给 ResolveAPIPath；边界：仅包含相对路径。
-const RepositoryReleasesPath = "/repos/{{Owner}}/{{Repo}}/releases"
+// 仓库发布路径与站点常量组集中声明应用自更新使用的 API 与公开网页路径模板。
+// 职责：统一维护 REST 发布列表路径与公开 Release 重定向、附件直链及 Atom 订阅模板。
+// 使用：由 Gitee 与 GitHub 更新源配合 utils.ResolveAPIPath 拼接请求地址。
+// 边界：只声明根地址与相对路径模板，不执行 HTTP 请求，也不携带查询参数或鉴权凭据。
+const (
+	// GiteeWebBaseURL 职责：定位 Gitee 公开站点根地址；使用：REST API 受限时拼接公开 Release 网页与下载直链；边界：只包含站点根路径。
+	GiteeWebBaseURL = "https://gitee.com"
+	// GitHubWebBaseURL 职责：定位 GitHub 公开站点根地址；使用：REST API 受限时拼接公开 Release 网页、Atom 与下载直链；边界：只包含站点根路径。
+	GitHubWebBaseURL = "https://github.com"
+	// RepositoryReleasesPath 职责：描述仓库 REST 发布列表地址；使用：交给 ResolveAPIPath；边界：仅包含相对路径。
+	RepositoryReleasesPath = "/repos/{{Owner}}/{{Repo}}/releases"
+	// RepositoryLatestReleaseWebPath 职责：定位仓库最新 Release 的公开重定向入口；使用：REST API 限流时通过 302 Location 解析最新标签；边界：不跟踪最终页面跳转。
+	RepositoryLatestReleaseWebPath = "/{{Owner}}/{{Repo}}/releases/latest"
+	// RepositoryReleaseTagWebPath 职责：定位指定标签的公开 Release 页面；使用：构造 CheckResult.ReleaseURL 供浏览器打开；边界：不保证包含全部附件直链。
+	RepositoryReleaseTagWebPath = "/{{Owner}}/{{Repo}}/releases/tag/{{Tag}}"
+	// RepositoryReleaseDownloadWebPath 职责：定位指定标签下公开 Release 附件直链；使用：探测并下载 checksums.txt 与平台更新包；边界：依赖目标仓库公开可访问。
+	RepositoryReleaseDownloadWebPath = "/{{Owner}}/{{Repo}}/releases/download/{{Tag}}/{{Asset}}"
+	// RepositoryReleasesAtomPath 职责：定位仓库公开 Release Atom 订阅地址；使用：GitHub REST API 限流时按需补全发布标题、时间与更新说明；边界：仅作最佳努力元数据补充。
+	RepositoryReleasesAtomPath = "/{{Owner}}/{{Repo}}/releases.atom"
+)
 
-// RepositoryReleasePathParams 职责：提供路径占位参数；使用：发布列表请求；边界：查询参数独立组装。
+// RepositoryReleasePathParams 职责：提供发布列表与公开入口路径占位参数；使用：ResolveAPIPath 展开仓库路径；边界：查询参数独立组装。
 type RepositoryReleasePathParams struct {
 	// Owner 职责：标识仓库所有者；使用：展开 Owner 占位符；边界：由路径解析器转义。
 	Owner string
 	// Repo 职责：标识仓库名称；使用：展开 Repo 占位符；边界：不含所有者前缀。
 	Repo string
+}
+
+// RepositoryReleaseTagPathParams 职责：提供标签级公开页面路径占位参数；使用：展开 RepositoryReleaseTagWebPath；边界：Tag 保留原始发布标签。
+type RepositoryReleaseTagPathParams struct {
+	// Owner 职责：标识仓库所有者；使用：展开 Owner 占位符；边界：由路径解析器转义。
+	Owner string
+	// Repo 职责：标识仓库名称；使用：展开 Repo 占位符；边界：不含所有者前缀。
+	Repo string
+	// Tag 职责：标识目标发布标签；使用：展开 Tag 占位符；边界：区分是否含 v 前缀。
+	Tag string
+}
+
+// RepositoryReleaseDownloadPathParams 职责：提供公开附件下载路径占位参数；使用：展开 RepositoryReleaseDownloadWebPath；边界：Asset 为单个文件名而非子路径。
+type RepositoryReleaseDownloadPathParams struct {
+	// Owner 职责：标识仓库所有者；使用：展开 Owner 占位符；边界：由路径解析器转义。
+	Owner string
+	// Repo 职责：标识仓库名称；使用：展开 Repo 占位符；边界：不含所有者前缀。
+	Repo string
+	// Tag 职责：标识目标发布标签；使用：展开 Tag 占位符；边界：需与远端 Release 标签一致。
+	Tag string
+	// Asset 职责：标识待下载或探测的附件文件名；使用：展开 Asset 占位符；边界：由路径解析器转义。
+	Asset string
 }
 
 // GitHubReleaseResponse 职责：保存单条 GitHub 发布记录；使用：发布列表解码；边界：保留远端原始数据。

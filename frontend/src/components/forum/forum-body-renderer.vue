@@ -511,18 +511,47 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
   :deep(table) {
     width: 100%;
     border-collapse: collapse;
+    table-layout: fixed;
     margin: 10px 0;
     font-size: 13px;
 
+    @for $w from 40 through 99 {
+      &[data-table-width='#{$w}'] {
+        width: #{$w * 1%};
+      }
+    }
+
     th, td {
-      padding: 6px 10px;
+      padding: 7px 10px;
       border: 1px solid var(--ds-border-default);
       text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+
+      &[data-cell-align='center'] {
+        text-align: center;
+      }
+
+      &[data-cell-align='right'] {
+        text-align: right;
+      }
+
+      &[data-cell-valign='middle'] {
+        vertical-align: middle;
+      }
+
+      &[data-cell-valign='bottom'] {
+        vertical-align: bottom;
+      }
     }
 
     th {
       background: var(--ds-bg-panel);
       font-weight: 600;
+    }
+
+    :is(th, td)[data-cell-bg] {
+      background: var(--forum-table-bg);
     }
   }
 }

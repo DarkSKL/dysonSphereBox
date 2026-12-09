@@ -8,11 +8,14 @@ export const formatErrorMessage = (error: unknown): string => {
   return String(error || '未知错误')
 }
 
-// 说明：把字节数转换为紧凑的 KB/MB 文案，供资源卡片和详情展示。
+// 说明：把字节数转换为紧凑的 KB/MB/GB 文案，供资源卡片、详情与大包体更新进度展示。
 // 边界：非法或非正数统一显示 0 KB。
 export const formatFileSize = (sizeBytes: number): string => {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
     return '0 KB'
+  }
+  if (sizeBytes >= 1024 * 1024 * 1024) {
+    return `${(sizeBytes / 1024 / 1024 / 1024).toFixed(2)} GB`
   }
   if (sizeBytes >= 1024 * 1024) {
     return `${(sizeBytes / 1024 / 1024).toFixed(1)} MB`

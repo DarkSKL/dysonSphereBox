@@ -27,6 +27,7 @@ import {
   Quote,
   Smile,
   Strikethrough,
+  Table2,
   Type,
 } from '@lucide/vue'
 import {computed, nextTick, ref, watch, type Component, type CSSProperties} from 'vue'
@@ -103,6 +104,7 @@ const COMMAND_ICONS: Record<ForumSlashActionId, Component> = {
   'open-font': Type,
   'clear-style': Eraser,
   'insert-image': ImageIcon,
+  'insert-table': Table2,
   'insert-blueprint': FileCode2,
   'insert-mod': Package,
   'insert-save': FileArchive,

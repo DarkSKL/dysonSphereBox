@@ -80,7 +80,11 @@ $forum-backgrounds: (
     [data-forum-gradient='#{$name}'] { --forum-text-gradient: #{list.nth($values, $theme)}; }
   }
   @each $name, $values in $forum-backgrounds {
-    [data-forum-bg='#{$name}'] { --forum-text-bg: #{list.nth($values, $theme)}; }
+    [data-forum-bg='#{$name}'],
+    [data-cell-bg='#{$name}'] {
+      --forum-text-bg: #{list.nth($values, $theme)};
+      --forum-table-bg: #{list.nth($values, $theme)};
+    }
   }
 }
 

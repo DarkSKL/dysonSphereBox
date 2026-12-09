@@ -32,7 +32,7 @@ import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import type {ForumTextStyle, ForumTextStyleChange} from '../../utils/forum-text-style'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
 import ForumFontPicker from './forum-font-picker.vue'
-import ForumTableMenu from './forum-table-menu.vue'
+import ForumTableSizePicker from './forum-table-size-picker.vue'
 import ForumTextStylePicker from './forum-text-style-picker.vue'
 import type {DocEditorMode} from './forum-editor-types'
 
@@ -175,17 +175,17 @@ function onCoverDrop(event: DragEvent): void {
   emit('drop-cover-file', file)
 }
 
-// =============== 表格插入与编辑（弹出层） ===============
-// 说明：弹出层在表格内显示行列操作，其余位置显示尺寸选择器。
+// =============== 表格插入（尺寸选择弹出层） ===============
+// 说明：顶部工具栏仅保留「插入新表格」尺寸选择器；光标已在表格内时禁用入口，编辑动作交由表格自带行列控制条与悬浮操作栏承接。
 const tableMenuOpen = ref(false)
-const tableEditAvailable = ref(false)
 const tableTrigger = ref<HTMLButtonElement | null>(null)
+const isInTable = computed(() => props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table')))
 
-watch(tableMenuOpen, (open) => {
-  tableEditAvailable.value = open && props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table'))
+watch(() => [props.disabled, props.editorMode, isInTable.value] as const, () => {
+  if (props.disabled || isInTable.value || props.editorMode !== 'wysiwyg') {
+    tableMenuOpen.value = false
+  }
 })
-
-watch(() => [props.disabled, props.editorMode] as const, () => { tableMenuOpen.value = false })
 
 function dismissTableMenu(): void {
   tableMenuOpen.value = false
@@ -193,7 +193,7 @@ function dismissTableMenu(): void {
 }
 
 function handleInsertTable(size: {rows: number; cols: number}): void {
-  if (props.disabled) return
+  if (props.disabled || isInTable.value) return
   tableMenuOpen.value = false
   if (props.editorMode === 'source') {
     emit('source-format', 'table', {tableSize: size})
@@ -539,7 +539,7 @@ onBeforeUnmount(() => {
             v-model:show="tableMenuOpen"
             trigger="click"
             placement="bottom-start"
-            :disabled="disabled"
+            :disabled="disabled || isInTable"
             :show-arrow="false"
             raw
             :z-index="2100"
@@ -549,27 +549,26 @@ onBeforeUnmount(() => {
                 ref="tableTrigger"
                 type="button"
                 class="icon-btn"
-                :class="{'is-active': isMarkActive('table')}"
-                title="表格"
-                aria-label="表格"
+                :class="{'is-active': tableMenuOpen}"
+                :title="isInTable ? '当前已在表格内，请使用表格控制条与悬浮栏编辑' : '插入表格'"
+                aria-label="插入表格"
                 aria-haspopup="dialog"
                 :aria-expanded="tableMenuOpen"
-                :disabled="disabled"
+                :disabled="disabled || isInTable"
                 @mousedown.prevent
               >
                 <Table2 :size="15" :stroke-width="1.9" />
               </button>
             </template>
 
-            <ForumTableMenu
-              :editor="editor"
-              :disabled="disabled"
-              :can-edit="tableEditAvailable"
-              :active="tableMenuOpen"
-              @insert="handleInsertTable"
-              @edit="tableMenuOpen = false"
-              @dismiss="dismissTableMenu"
-            />
+            <div
+              class="forum-style-options table-insert-popover"
+              role="dialog"
+              aria-label="插入表格"
+              @keydown.esc.stop.prevent="dismissTableMenu"
+            >
+              <ForumTableSizePicker :disabled="disabled" @select="handleInsertTable" />
+            </div>
           </n-popover>
           <button
             type="button"
@@ -1207,5 +1206,10 @@ onBeforeUnmount(() => {
     opacity: 0.45;
     cursor: not-allowed;
   }
+}
+
+.table-insert-popover {
+  width: 224px;
+  padding: 10px;
 }
 </style>

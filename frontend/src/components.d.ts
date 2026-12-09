@@ -124,7 +124,7 @@ declare module 'vue' {
     ForumForumSharePopover: typeof import('./components/forum/forum-share-popover.vue')['default']
     ForumForumSlashMenu: typeof import('./components/forum/forum-slash-menu.vue')['default']
     ForumForumStudioChart: typeof import('./components/forum/forum-studio-chart.vue')['default']
-    ForumForumTableMenu: typeof import('./components/forum/forum-table-menu.vue')['default']
+    ForumForumTableControls: typeof import('./components/forum/forum-table-controls.vue')['default']
     ForumForumTableSizePicker: typeof import('./components/forum/forum-table-size-picker.vue')['default']
     ForumForumTextStylePicker: typeof import('./components/forum/forum-text-style-picker.vue')['default']
     ForumForumTitleDrawer: typeof import('./components/forum/forum-title-drawer.vue')['default']
