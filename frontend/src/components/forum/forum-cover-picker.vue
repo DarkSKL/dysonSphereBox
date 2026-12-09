@@ -2,6 +2,7 @@
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {Camera, ImagePlus, RotateCcw, Trash2} from '@lucide/vue'
+import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 import type {ForumCoverAction} from '../../types/forum'
 
 // =============== 帖子封面选择与 16:9 裁剪器 ===============
@@ -165,17 +166,18 @@ function moveDrag(event: PointerEvent): void {
 
 function confirm(): void {
   if (!canvas.value || !source.value || props.disabled) return
+  const maxCoverBytes = forumLimits.value.files.maxCoverBytes
   for (const quality of [0.92, 0.82, 0.7, 0.55]) {
     const url = canvas.value.toDataURL('image/jpeg', quality)
     if (!url.startsWith('data:image/jpeg;base64,')) break
     const jpeg = url.slice('data:image/jpeg;base64,'.length)
-    if (atob(jpeg).length > 1024 * 1024) continue
+    if (atob(jpeg).length > maxCoverBytes) continue
     emit('update:modelValue', jpeg)
     emit('update:coverAction', 'replace')
     cancel()
     return
   }
-  message.error('无法生成 1 MiB 以内的 JPEG 封面')
+  message.error(`无法生成 ${formatForumByteLimit(maxCoverBytes)} 以内的 JPEG 封面`)
 }
 
 function removeCover(): void {

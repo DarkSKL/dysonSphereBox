@@ -12,9 +12,11 @@ import "time"
 // 边界：仅承载当前应用的更新元数据，不用于 Mod 下载、插件安装或其它远端资源。
 const (
 	// appUpdateCheckTimeout 职责：限定一次渠道检测耗时；使用：检查及确认版本；边界：不限制安装包下载。
-	appUpdateCheckTimeout = 15 * time.Second
+	appUpdateCheckTimeout = 30 * time.Second
+	// appUpdatePeerGraceTimeout 职责：限制已有有效版本后的比对等待；使用：并发检查；边界：无有效候选时不启动。
+	appUpdatePeerGraceTimeout = 10 * time.Second
 	// appUpdateDownloadTimeout 职责：限制安装包和校验文件整体耗时；使用：下载准备；边界：不控制退出安装。
-	appUpdateDownloadTimeout = 30 * time.Minute
+	appUpdateDownloadTimeout = 60 * time.Minute
 	// appUpdateChecksum 表示 Release 附带的校验清单文件名。
 	// 职责：指定 go-selfupdate 校验链中唯一的 checksum 文件。
 	// 使用：client.New 与 apply.PrepareRelease 创建校验器时读取。

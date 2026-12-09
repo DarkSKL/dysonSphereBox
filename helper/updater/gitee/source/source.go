@@ -34,7 +34,7 @@ type Source struct {
 	httpClient *http.Client
 	// downloadClient 是附件下载专用客户端。
 	// 职责：为大体积附件提供独立的完整请求超时；使用：DownloadReleaseAsset 调用 Do。
-	// 边界：与元数据客户端共享传输和重定向配置，不修改调用方注入的客户端。
+	// 边界：默认限制响应头等待；若注入客户端则保留其传输和重定向配置。
 	downloadClient *http.Client
 	// assets 缓存最近一次 Release 列表中的附件。
 	// 职责：让 DownloadReleaseAsset 可通过 go-selfupdate 回传的 assetID 找到下载地址。
@@ -57,16 +57,20 @@ func NewSource(config Config) (*Source, error) {
 		return nil, fmt.Errorf("parse gitee api base url: %w", err)
 	}
 	httpClient := config.HTTPClient
+	var downloadClient *http.Client
 	if httpClient == nil {
 		httpClient = core.NewHTTPStandardClient(defaultHTTPTimeout)
+		downloadClient = core.NewHTTPDownloadClient(defaultDownloadTimeout, defaultDownloadHeaderTimeout)
+	} else {
+		cloned := *httpClient
+		cloned.Timeout = defaultDownloadTimeout
+		downloadClient = &cloned
 	}
-	downloadClient := *httpClient
-	downloadClient.Timeout = defaultDownloadTimeout
 	return &Source{
 		apiBaseURL:     apiBaseURL,
 		token:          strings.TrimSpace(config.Token),
 		httpClient:     httpClient,
-		downloadClient: &downloadClient,
+		downloadClient: downloadClient,
 		assets:         make(map[int64]giteeAsset),
 	}, nil
 }

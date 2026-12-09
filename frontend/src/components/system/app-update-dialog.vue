@@ -12,6 +12,7 @@ const emit = defineEmits<{(event: 'update:show', value: boolean): void}>()
 const message = useMessage()
 const {
   appUpdateInfo,
+  hasAvailableAppUpdate,
   isUpdatingApp,
   isRestartingApp,
   autoRestartSeconds,
@@ -21,7 +22,13 @@ const {
   cancelAutoRestartCountdown,
   quitAndInstallUpdate,
 } = useAppUpdateState()
+
+// =============== 更新弹窗状态 ===============
 const title = computed(() => `发现新版本 ${appUpdateInfo.value?.latestVersion || ''}`.trim())
+const channelLabel = computed(() => {
+  const channel = appUpdateInfo.value?.channel
+  return channel === 'gitee' ? 'Gitee' : channel === 'github' ? 'GitHub' : ''
+})
 const isModalLocked = computed(() => isUpdatingApp.value || isRestartingApp.value)
 const restartStatusText = computed(() => {
   const version = preparedTargetVersion.value
@@ -58,7 +65,7 @@ const handleUpdate = async (): Promise<void> => {
 
 <template>
   <!-- ~ 应用更新内容弹窗 -->
-  <!-- * 说明：展示新版本发布说明和唯一的更新主操作，供标题栏版本提示打开 -->
+  <!-- * 说明：展示新版本发布说明、稍后更新关闭入口与更新主操作，供启动首次自动提醒和标题栏版本提示打开 -->
   <!-- * 交互：更新与交接退出期间阻止关闭；下载校验完成后自动倒计时退出安装并重新打开，支持立即重启或取消倒计时 -->
   <!-- * 依赖：共享更新检查结果、useAppUpdateState 与 Wails Quit 运行时 -->
   <!-- * 边界：发布说明按 Markdown 渲染并清洗，链接只放行 https 且交给系统浏览器打开 -->
@@ -73,9 +80,11 @@ const handleUpdate = async (): Promise<void> => {
     @update:show="emit('update:show', $event)"
   >
     <section class="app-update-dialog-content" aria-label="更新内容">
+      <!-- ~ 发布信息 -->
       <header class="app-update-dialog-release">
         <span class="app-update-dialog-release-name">{{ appUpdateInfo?.releaseName || '版本更新' }}</span>
         <span v-if="appUpdateInfo?.publishedAt" class="app-update-dialog-date">{{ appUpdateInfo.publishedAt }}</span>
+        <span v-if="channelLabel" class="app-update-dialog-date">来源：{{ channelLabel }}</span>
       </header>
       <ReleaseNotes class="app-update-dialog-notes" :source="appUpdateInfo?.releaseNotes" empty-text="该版本没有附带更新说明。" />
       <p v-if="preparedTargetVersion" class="app-update-dialog-restart" role="status">
@@ -106,16 +115,24 @@ const handleUpdate = async (): Promise<void> => {
             <span class="app-update-dialog-restart-label">{{ restartButtonText }}</span>
           </n-button>
         </template>
-        <AppUpdateButton
-          v-else
-          :disabled="!appUpdateInfo?.hasUpdate || !appUpdateInfo.assetName"
-          @click="handleUpdate"
-        >
-          <template #icon>
-            <CloudDownload :size="15" :stroke-width="1.8" />
-          </template>
-          立即更新
-        </AppUpdateButton>
+        <template v-else>
+          <n-button
+            v-if="!isUpdatingApp"
+            secondary
+            @click="emit('update:show', false)"
+          >
+            稍后更新
+          </n-button>
+          <AppUpdateButton
+            :disabled="!hasAvailableAppUpdate"
+            @click="handleUpdate"
+          >
+            <template #icon>
+              <CloudDownload :size="15" :stroke-width="1.8" />
+            </template>
+            立即更新
+          </AppUpdateButton>
+        </template>
       </div>
     </template>
   </n-modal>

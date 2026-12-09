@@ -46,6 +46,8 @@ var (
 	// CategoriesAPI 职责：查询论坛启用分类列表（2 分钟冷却与 10 分钟快照）；使用：QueryCategories；边界：Force 可跳过缓存。
 	CategoriesAPI = forumQuery("forum.categories", "查询论坛分类", PathCategories, 2*time.Minute, 10*time.Minute, false,
 		api.CacheSource{API: EquipMyTitleID})
+	// LimitsAPI 职责：查询服务端当前生效的论坛内容与附件限制（2 分钟冷却与 10 分钟快照）；使用：QueryLimits；边界：Force 可跳过缓存。
+	LimitsAPI = forumQuery("forum.limits", "读取论坛内容与附件限制", PathLimits, 2*time.Minute, 10*time.Minute, false)
 	// PostsAPI 职责：分页查询可见帖子列表（20 秒冷却与 5 分钟快照）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
 	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 20*time.Second, 5*time.Minute, true,
 		api.CacheSource{API: PublishPostID, MatchTarget: true},
@@ -133,6 +135,10 @@ var (
 	EquipMyTitleAPI = forumMutationJSON(EquipMyTitleID, "切换佩戴头衔", http.MethodPut, PathMyTitleEquip)
 	// ReportAPI 职责：提交内容举报；使用：ForumService.Report；边界：不失效浏览缓存。
 	ReportAPI = forumJSON("forum.report", "提交举报", http.MethodPost, PathReports)
+	// CreatePostShareAPI 职责：幂等生成公开帖子短链；使用：用户点击分享；边界：不缓存，限频由服务端执行。
+	CreatePostShareAPI = forumJSON("forum.createPostShare", "生成帖子分享链接", http.MethodPost, PathPostShare)
+	// ResolvePostShareAPI 职责：实时反查短码；使用：深链与粘贴搜索；边界：不复用结果，以服从撤销与下架。
+	ResolvePostShareAPI = forumJSON("forum.resolvePostShare", "解析帖子分享链接", http.MethodGet, PathShareResolve)
 	// ReviewAPI 职责：按审核记录 ID 读取作者审核结果；使用：ForumService.PublicationReview；边界：实时读取。
 	ReviewAPI = forumJSON("forum.review", "读取作者审核记录", http.MethodGet, PathPublicationReview)
 	// ResourceAPI 职责：实时复核单个可见资源的最新元数据；使用：ForumService.GetResource 与下载前复核；边界：不缓存。
@@ -238,10 +244,11 @@ func forumStream(id, description, method, path string, mode api.ResponseMode, ti
 // Endpoints 职责：提供论坛请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
-		CategoriesAPI, PostsAPI, PostDetailAPI, RepliesAPI, ReplyChildrenAPI,
+		CategoriesAPI, LimitsAPI, PostsAPI, PostDetailAPI, RepliesAPI, ReplyChildrenAPI,
 		AuthorProfileAPI, MyPostsAPI, MyPostDetailAPI, MyOverviewAPI, MyTitlesAPI, TitleStylesheetAPI,
 		PublishPostAPI, UpdatePostAPI, DeletePostAPI, PublishReplyAPI, DeleteReplyAPI,
 		UploadMyBannerAPI, DeleteMyBannerAPI, EquipMyTitleAPI,
+		CreatePostShareAPI, ResolvePostShareAPI,
 		ReportAPI, ReviewAPI, ResourceAPI, ReplyLocateAPI, MentionUsersSearchAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
 		AuthorBannerAPI, AuthorBannerHeadAPI,
 	}

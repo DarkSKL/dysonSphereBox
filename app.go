@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"sync"
 	"time"
 
 	"DysonSphereBox/core"
@@ -24,9 +26,11 @@ import (
 	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
 	systemHelper "DysonSphereBox/helper/system"
 	accountHelper "DysonSphereBox/helper/system/account"
+	"DysonSphereBox/helper/system/deeplink"
 	environmentService "DysonSphereBox/service/environment"
 	"DysonSphereBox/utils/dysonsphere"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -43,6 +47,10 @@ type App struct {
 	// 使用：startup 初始化后由 App 方法读取。
 	// 边界：不得在业务 helper 或 service 中直接依赖该字段。
 	ctx context.Context
+	// deepLinkMu 保护启动前后回调共用的待消费槽位及读取窗口上下文的同步边界。
+	deepLinkMu sync.Mutex
+	// pendingDeepLinks 在前端就绪前按序保存多个启动请求，每次绑定调用消费一个。
+	pendingDeepLinks []*deeplink.Target
 }
 
 // NewApp 创建 Wails 应用根绑定结构。
@@ -63,8 +71,27 @@ func NewApp() *App {
 // 边界：启动恢复只调用 installer 子包的遗留文件修复和中断安装恢复；具体业务流程仍放在服务层。
 func (a *App) startup(ctx context.Context) {
 	defer diagnostics.CapturePanic("backend.startup")
+	target := a.parseDeepLink(os.Args[1:], "startup")
+	a.deepLinkMu.Lock()
 	a.ctx = ctx
+	if target != nil {
+		// 冷启动参数先于可能已到达的二次启动参数。
+		a.pendingDeepLinks = append([]*deeplink.Target{target}, a.pendingDeepLinks...)
+	}
+	if len(a.pendingDeepLinks) > 0 {
+		target = a.pendingDeepLinks[0]
+	}
+	a.deepLinkMu.Unlock()
 	core.GLOBAL.RuntimeContext = ctx
+	if target != nil {
+		diagnostics.Default.Record(logging.Entry{
+			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
+			Reason: "冷启动参数包含合法论坛分享协议", Namespace: "system.deeplink.received",
+			Handler: logging.System, Data: map[string]interface{}{"source": "startup"},
+		})
+		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
+	}
+	go a.registerDeepLinkProtocol()
 
 	accountHelper.ConfigureCacheUpdates(func(update requestcache.Update) {
 		runtime.EventsEmit(ctx, systemConstant.CacheUpdatedRuntimeEvent, update)
@@ -99,6 +126,74 @@ func (a *App) startup(ctx context.Context) {
 	environmentManagerService := environmentService.EnvironmentManagerService{}
 	if _, err := environmentManagerService.RecoverInterruptedOperations(); err != nil {
 		systemHelper.RecordFailure("system", "recovery", "environment", "恢复环境操作失败", err, nil)
+	}
+}
+
+// ConsumePendingDeepLink 取出一个尚未交付的论坛分享深链。
+// 使用：前端安装事件监听后拉取；边界：槽位为空返回 nil，已取出的目标只交付一次。
+func (a *App) ConsumePendingDeepLink() *deeplink.Target {
+	a.deepLinkMu.Lock()
+	defer a.deepLinkMu.Unlock()
+	if a.ctx == nil || len(a.pendingDeepLinks) == 0 {
+		return nil
+	}
+	target := a.pendingDeepLinks[0]
+	a.pendingDeepLinks[0] = nil
+	a.pendingDeepLinks = a.pendingDeepLinks[1:]
+	return target
+}
+
+// onSecondInstanceLaunch 唤醒主窗口并通知前端取出经校验的分享深链。
+// 边界：窗口尚未初始化时缓冲目标，之后由前端主动消费。
+func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
+	target := a.parseDeepLink(data.Args, "secondInstance")
+	a.deepLinkMu.Lock()
+	if target != nil {
+		a.pendingDeepLinks = append(a.pendingDeepLinks, target)
+	}
+	ctx := a.ctx
+	a.deepLinkMu.Unlock()
+	if ctx == nil {
+		return
+	}
+	if runtime.WindowIsMinimised(ctx) {
+		runtime.WindowUnminimise(ctx)
+	}
+	runtime.WindowShow(ctx)
+	if target != nil {
+		diagnostics.Default.Record(logging.Entry{
+			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
+			Reason: "单实例回调收到合法论坛分享协议", Namespace: "system.deeplink.received",
+			Handler: logging.System, Data: map[string]interface{}{"source": "secondInstance"},
+		})
+		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
+	}
+}
+
+// parseDeepLink 提取合法启动目标；诊断只记录来源与参数位置。
+func (a *App) parseDeepLink(args []string, source string) *deeplink.Target {
+	return deeplink.FirstTarget(args, func(position int) {
+		diagnostics.Default.Record(logging.Entry{
+			Action: "忽略无效深链", Level: logging.Warn, Source: "backend.deeplink",
+			Reason: "启动参数不符合论坛分享协议", Namespace: "system.deeplink.invalidURI",
+			Handler: logging.System, Data: map[string]interface{}{"source": source, "position": position},
+		})
+	})
+}
+
+// registerDeepLinkProtocol 刷新便携版协议处理路径；失败只写诊断。
+func (a *App) registerDeepLinkProtocol() {
+	defer diagnostics.CapturePanic("backend.deeplink")
+	exePath, err := os.Executable()
+	if err == nil {
+		err = deeplink.RegisterWindowsProtocol(exePath)
+	}
+	if err != nil {
+		diagnostics.Default.Record(logging.Entry{
+			Action: "无法注册桌面分享协议", Level: logging.Warn, Source: "backend.deeplink",
+			Reason: "当前用户协议设置未能刷新", Namespace: "system.deeplink.registrationFailed",
+			Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)},
+		})
 	}
 }
 

@@ -5,6 +5,10 @@ package forum
 // 边界：只做本地文件探测、格式/体积边界检查与临时目录清理，不发起网络请求或写入游戏目录。
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,12 +17,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	api "DysonSphereBox/apiDefinition/forum"
 	environmentHelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/modDependence/fileops"
 )
 
-// 论坛各类托管文件体积上限，与服务端契约保持一致。
+// 论坛各类托管文件体积与图片张数上限，与服务端契约保持一致。
 const (
+	// MaxPostImages 限制单篇帖子正文最多附带 32 张图片（image1..image32）。
+	MaxPostImages = 32
+	// MaxReplyImages 限制单条回复正文最多附带 4 张图片（image1..image4）。
+	MaxReplyImages = 4
 	// MaxImageBytes 限制单张正文图片最大为 10 MiB。
 	MaxImageBytes int64 = 10 << 20
 	// MaxVideoBytes 限制单个正文 MP4 视频最大为 128 MiB。
@@ -48,12 +57,21 @@ type InspectedFile struct {
 	ContentType string
 }
 
-// InspectLocalFile 校验待上传的本地文件类型、魔数与大小限制。
+// InspectLocalFile 校验待上传的本地文件类型、魔数与当前生效大小限制。
 // 职责：在提交前拦截超限或格式不符的文件，给出清晰错误提示。
-// 使用：文件选择对话框回调及 PublishPost/PublishReply 上传前复核调用。
+// 使用：文件选择对话框回调及草稿恢复调用；需要绑定指定会话限制时请使用 InspectLocalFileWithLimits。
 // 边界：仅读取文件头（蓝图文件读取全文检查 UTF-8），不修改原文件。
-// 逻辑流：1. 校验路径与普通文件状态 => 2. 校验扩展名与上限 => 3. 读取文件头识别 MIME/编码 => 4. 返回 InspectedFile。
 func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
+	return InspectLocalFileWithLimits(kind, rawPath, ActiveLimits(""))
+}
+
+// InspectLocalFileWithLimits 按指定生效论坛限制校验待上传的本地文件类型、魔数与大小。
+// 职责：支持发帖、编辑与回复在提交前统一按服务端 config.yaml 下发的体积上限校验本地文件。
+// 使用：PublishPost、UpdatePost、PublishReply 及文件选择器调用。
+// 边界：仅读取文件头（蓝图文件读取全文检查 UTF-8），不修改原文件。
+// 逻辑流：1. 校验路径与普通文件状态 => 2. 校验扩展名与动态上限 => 3. 读取文件头识别 MIME/编码 => 4. 返回 InspectedFile。
+func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (InspectedFile, error) {
+	limits = NormalizeLimits(limits)
 	cleanPath := resolveLocalFilePath(kind, rawPath)
 	if cleanPath == "" {
 		return InspectedFile{}, InvalidInput("请选择有效文件")
@@ -76,8 +94,8 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 	ext := strings.ToLower(filepath.Ext(info.Name()))
 	switch kind {
 	case "image":
-		if info.Size() > MaxImageBytes {
-			return InspectedFile{}, InvalidInput("单张图片不能超过 10 MiB")
+		if info.Size() > limits.Files.MaxImageBytes {
+			return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(limits.Files.MaxImageBytes))
 		}
 		mimeType, err := detectImageMIME(cleanPath, ext)
 		if err != nil {
@@ -86,8 +104,8 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: mimeType}, nil
 
 	case "video":
-		if info.Size() > MaxVideoBytes {
-			return InspectedFile{}, InvalidInput("视频不能超过 128 MiB")
+		if info.Size() > limits.Files.MaxVideoBytes {
+			return InspectedFile{}, InvalidInput("视频不能超过 " + FormatByteLimit(limits.Files.MaxVideoBytes))
 		}
 		if ext != ".mp4" {
 			return InspectedFile{}, InvalidInput("正文视频仅支持 MP4 格式（.mp4）")
@@ -98,8 +116,8 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "video/mp4"}, nil
 
 	case "blueprint":
-		if info.Size() > MaxBlueprintBytes {
-			return InspectedFile{}, InvalidInput("蓝图文件不能超过 512 KiB")
+		if info.Size() > limits.Files.MaxBlueprintBytes {
+			return InspectedFile{}, InvalidInput("蓝图文件不能超过 " + FormatByteLimit(limits.Files.MaxBlueprintBytes))
 		}
 		if ext != ".txt" {
 			return InspectedFile{}, InvalidInput("托管蓝图文件仅支持 UTF-8 编码的 .txt 文件")
@@ -114,8 +132,8 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "text/plain; charset=utf-8"}, nil
 
 	case "mod":
-		if info.Size() > MaxModBytes {
-			return InspectedFile{}, InvalidInput("模组压缩包不能超过 256 MiB")
+		if info.Size() > limits.Files.MaxModBytes {
+			return InspectedFile{}, InvalidInput("模组压缩包不能超过 " + FormatByteLimit(limits.Files.MaxModBytes))
 		}
 		if ext != ".zip" {
 			return InspectedFile{}, InvalidInput("托管模组文件仅支持 .zip 压缩包")
@@ -126,8 +144,8 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "application/zip"}, nil
 
 	case "save":
-		if info.Size() > MaxSaveBytes {
-			return InspectedFile{}, InvalidInput("存档文件不能超过 512 MiB")
+		if info.Size() > limits.Files.MaxSaveBytes {
+			return InspectedFile{}, InvalidInput("存档文件不能超过 " + FormatByteLimit(limits.Files.MaxSaveBytes))
 		}
 		if ext != ".dsv" {
 			return InspectedFile{}, InvalidInput("托管存档仅支持戴森球主存档（.dsv）")
@@ -256,8 +274,10 @@ func SanitizeDownloadFilename(rawName, fallbackBase, requiredExt string) string 
 // 使用：DownloadVerifiedFile 下载前调用，调用方使用完毕后需清理返回目录。
 // 边界：优先使用 appData/forum/tmp，避免污染用户游戏目录。
 func CreateDownloadTempDir(prefix string) (string, error) {
+	var randBuf [4]byte
+	_, _ = rand.Read(randBuf[:])
 	resolver := environmentHelper.Resolver{}
-	dir, err := resolver.LibraryRoot("forum", "tmp", fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()))
+	dir, err := resolver.LibraryRoot("forum", "tmp", fmt.Sprintf("%s-%d-%s", prefix, time.Now().UnixNano(), hex.EncodeToString(randBuf[:])))
 	if err != nil {
 		return "", failure("requestFailed", "无法创建临时下载目录")
 	}
@@ -265,4 +285,160 @@ func CreateDownloadTempDir(prefix string) (string, error) {
 		return "", failure("requestFailed", "无法创建临时下载目录")
 	}
 	return dir, nil
+}
+
+// StageDroppedImage 将无法直接解析磁盘路径的拖入图片安全暂存到便携版临时目录并执行统一图片校验。
+// 职责：按当前生效单图体积上限解码并落盘为普通本地文件，供预览和流式上传复用。
+// 使用：StageAndRegisterDroppedImages 在前端回退提交 File 二进制时调用。
+// 边界：仅接受 JPEG/PNG/GIF/WebP 且体积不超过当前生效单图上限；校验失败自动清理临时目录。
+func StageDroppedImage(rawName, contentBase64 string) (InspectedFile, error) {
+	return StageDroppedImageWithLimits(rawName, contentBase64, ActiveLimits(""))
+}
+
+// StageDroppedImageWithLimits 按指定生效论坛限制暂存并校验拖入的 Base64 图片。
+// 逻辑流：1. 清洗并限制 Base64 长度 => 2. 解码并检测 MIME 魔数 => 3. 归一化安全文件名并写入 appData/forum/tmp => 4. 复用 InspectLocalFileWithLimits 复核。
+func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.ForumLimits) (InspectedFile, error) {
+	limits = NormalizeLimits(limits)
+	maxBytes := limits.Files.MaxImageBytes
+	encoded := strings.TrimSpace(contentBase64)
+	if idx := strings.Index(encoded, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(encoded[:idx]), "data:") {
+		encoded = strings.TrimSpace(encoded[idx+1:])
+	}
+	if encoded == "" {
+		return InspectedFile{}, InvalidInput("文件内容为空，无法上传")
+	}
+	maxEncodedLen := base64.StdEncoding.EncodedLen(int(maxBytes)) + 16
+	if len(encoded) > maxEncodedLen {
+		return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(maxBytes))
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return InspectedFile{}, InvalidInput("无法读取拖入的图片内容，请重试")
+	}
+	if len(raw) == 0 {
+		return InspectedFile{}, InvalidInput("文件内容为空，无法上传")
+	}
+	if int64(len(raw)) > maxBytes {
+		return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(maxBytes))
+	}
+
+	mimeType := http.DetectContentType(raw)
+	requiredExt := imageExtForMIME(mimeType)
+	if requiredExt == "" {
+		return InspectedFile{}, InvalidInput("图片文件内容与格式不匹配，仅支持 JPEG、PNG、GIF、WebP")
+	}
+
+	safeName := SanitizeDownloadFilename(rawName, "image", "")
+	switch strings.ToLower(filepath.Ext(safeName)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
+	default:
+		safeName = SanitizeDownloadFilename(rawName, "image", requiredExt)
+	}
+
+	tempDir, err := CreateDownloadTempDir("drop-img")
+	if err != nil {
+		return InspectedFile{}, err
+	}
+	targetPath := filepath.Join(tempDir, safeName)
+	if err := os.WriteFile(targetPath, raw, 0o600); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return InspectedFile{}, failure("requestFailed", "暂存拖入的图片失败")
+	}
+
+	inspected, err := InspectLocalFileWithLimits("image", targetPath, limits)
+	if err != nil {
+		_ = os.RemoveAll(tempDir)
+		return InspectedFile{}, err
+	}
+	return inspected, nil
+}
+
+// imageExtForMIME 将受支持的图片 MIME 类型映射为规范扩展名。
+// 职责：为无扩展名或非标准扩展名的拖入图片补全与魔数一致的扩展名。
+// 使用：StageDroppedImage 落盘前调用。
+// 边界：仅支持 JPEG、PNG、GIF、WebP，其余类型返回空串。
+func imageExtForMIME(mimeType string) string {
+	switch mimeType {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ""
+	}
+}
+
+// pngMagicHeader 表示标准 PNG 文件的 8 字节文件头魔数。
+// 职责：在导出分享卡片 PNG 前校验内容真实性。
+// 使用：DecodeShareCardPNG 校验解码后的二进制头部。
+// 边界：只读字节切片，禁止修改。
+var pngMagicHeader = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// DecodeShareCardPNG 解码并校验前端导出的帖子分享卡片 PNG Base64 数据。
+// 职责：去除可选 dataURL 前缀、限制上限 10 MiB 并核对 PNG 魔数，防止写入损坏或非 PNG 内容。
+// 使用：ForumService.SaveShareCardImage 在打开保存对话框前调用。
+// 边界：空数据、超限或非 PNG 魔数均返回 invalidInput 错误。
+func DecodeShareCardPNG(contentBase64 string) ([]byte, error) {
+	encoded := strings.TrimSpace(contentBase64)
+	if idx := strings.Index(encoded, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(encoded[:idx]), "data:") {
+		encoded = strings.TrimSpace(encoded[idx+1:])
+	}
+	if encoded == "" {
+		return nil, InvalidInput("分享卡片图片内容为空，请重新生成后再保存")
+	}
+	maxEncodedLen := base64.StdEncoding.EncodedLen(int(MaxImageBytes)) + 16
+	if len(encoded) > maxEncodedLen {
+		return nil, InvalidInput("分享卡片图片超过 10 MiB 大小限制")
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, InvalidInput("分享卡片图片编码无效，请重试")
+	}
+	if len(raw) < len(pngMagicHeader) || !bytes.Equal(raw[:len(pngMagicHeader)], pngMagicHeader) {
+		return nil, InvalidInput("导出内容不是有效的 PNG 图片")
+	}
+	if int64(len(raw)) > MaxImageBytes {
+		return nil, InvalidInput("分享卡片图片超过 10 MiB 大小限制")
+	}
+	return raw, nil
+}
+
+// WriteShareCardPNG 将校验通过的分享卡片 PNG 原子写入用户指定的目标文件。
+// 职责：通过同目录临时文件落盘后原子重命名，避免写入中断损坏已有文件。
+// 使用：ForumService.SaveShareCardImage 在用户确认保存路径后调用。
+// 边界：仅允许 .png 普通文件；重命名失败自动清理临时文件。
+// 逻辑流：1. 校验 .png 后缀与目标普通文件状态 => 2. 同目录创建临时文件并写入同步 => 3. 原子重命名替换目标路径。
+func WriteShareCardPNG(target string, data []byte) error {
+	cleanTarget := strings.TrimSpace(target)
+	if cleanTarget == "" || !strings.EqualFold(filepath.Ext(cleanTarget), ".png") {
+		return InvalidInput("请选择 .png 图片保存路径")
+	}
+	if info, err := os.Lstat(cleanTarget); err == nil {
+		if !info.Mode().IsRegular() {
+			return InvalidInput("保存目标必须是普通文件")
+		}
+	} else if !os.IsNotExist(err) {
+		return failure("requestFailed", "无法访问目标保存路径")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(cleanTarget), ".dsbox-share-*.tmp")
+	if err != nil {
+		return failure("requestFailed", "无法在目标目录创建图片文件")
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return failure("requestFailed", "写入分享卡片图片失败")
+	}
+	if err := tmp.Close(); err != nil {
+		return failure("requestFailed", "保存分享卡片图片失败")
+	}
+	if err := os.Rename(tmpPath, cleanTarget); err != nil {
+		return failure("requestFailed", "保存分享卡片图片失败，请确认目标文件未被占用")
+	}
+	return nil
 }

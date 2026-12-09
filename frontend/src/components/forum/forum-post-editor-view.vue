@@ -4,11 +4,11 @@ import {
   AlertTriangle,
   ArrowLeft,
   ChevronDown,
-  ChevronsRight,
   Columns2,
   FileArchive,
   FileCode2,
   ImagePlus,
+  ListTree,
   Maximize2,
   MoreHorizontal,
   Package,
@@ -25,15 +25,16 @@ import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {useForumImageDrop} from '../../composables/forum/useForumImageDrop'
+import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {
   buildForumMediaUrl,
   releaseForumLocalPreviews,
   selectForumImages,
-  selectForumResourceFile,
-  selectForumVideo,
 } from '../../services/forum'
+import {hasDraggedFiles} from '../../services/wails-file-drop'
 import type {
   ForumBlueprintDraft,
   ForumCategory,
@@ -46,18 +47,25 @@ import {
   countForumEmojis,
   extractMentionedUserIds,
   extractReferencedResourceSlots,
-  FORUM_POST_MAX_EMOJIS,
-  FORUM_POST_MAX_MENTIONS,
+  isImageResourceSlot,
   isNumericResourceSlot,
   isTakenDownSlot,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
 } from '../../utils/forum-markdown'
 import {formatForumEmojiToken, type ForumEmojiItem} from '../../utils/forum-emojis'
+import {
+  applyForumSourceStyle,
+  countForumStyles,
+  forumSourceStyleSelection,
+  normalizeForumTextStyle,
+  type ForumTextStyleChange,
+} from '../../utils/forum-text-style'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
+import ForumBodyRenderer from './forum-body-renderer.vue'
 import ForumCoverPicker from './forum-cover-picker.vue'
-import ForumEditorBubbleMenu from './forum-editor-bubble-menu.vue'
+import ForumEditorBubbleMenu, {type BubbleSourceAction} from './forum-editor-bubble-menu.vue'
 import ForumEditorInspector from './forum-editor-inspector.vue'
 import ForumEditorOutline from './forum-editor-outline.vue'
 import ForumEditorToolbar from './forum-editor-toolbar.vue'
@@ -66,6 +74,7 @@ import {ForumMentionNode, type ForumMentionSuggestState} from './forum-mention-n
 import ForumMentionPicker from './forum-mention-picker.vue'
 import type {
   DocAttachmentItem,
+  DocEditorMode,
   DocOutlineHeading,
   DocOutlineTab,
   DocPublishCheckItem,
@@ -80,6 +89,11 @@ import {
 import ForumModPickerModal from './forum-mod-picker-modal.vue'
 import {ForumResourceNode} from './forum-resource-node'
 import ForumSavePickerModal from './forum-save-picker-modal.vue'
+import type {ForumSlashActionId} from './forum-slash-commands'
+import {ForumSlashExtension, type ForumSlashSuggestState} from './forum-slash-extension'
+import ForumSlashMenu from './forum-slash-menu.vue'
+import {ForumStyledCode, ForumTextStyleMark} from './forum-text-style-mark'
+import ForumVideoPickerModal from './forum-video-picker-modal.vue'
 
 // =============== 社区论坛发帖与编辑工作台（金山文档风宽屏三栏架构） ===============
 // 说明：参考金山文档的轻盈全屏文档体验：顶部双层固定控制区（文档标题操作栏 + 居中单行格式工具条），下方三栏自适应（左侧可折叠目录/附件栏 + 居中无框文档画布 + 宽屏右侧发布设置与检查器）。
@@ -103,9 +117,14 @@ const emit = defineEmits<{
   (event: 'remove-plain-resource', resourceId: number): void
 }>()
 
-const MAX_IMAGES = 8
-const MAX_TITLE_CHARS = 120
-const MAX_BODY_CHARS = 10000
+const maxImages = computed(() => forumLimits.value.post.maxImages)
+const maxTitleChars = computed(() => forumLimits.value.post.titleMaxChars)
+const maxBodyChars = computed(() => forumLimits.value.post.bodyMaxChars)
+const maxMentions = computed(() => forumLimits.value.post.maxMentions)
+const maxEmojis = computed(() => forumLimits.value.post.maxEmojis)
+const maxStyles = computed(() => forumLimits.value.post.maxStyles)
+const maxImageBytes = computed(() => forumLimits.value.files.maxImageBytes)
+const maxImageSizeLabel = computed(() => formatForumByteLimit(maxImageBytes.value))
 const WIDTH_MODE_STORAGE_KEY = 'dsbox:forum-editor-width-mode'
 
 const message = useMessage()
@@ -119,9 +138,8 @@ const titleTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const coverPickerRef = ref<InstanceType<typeof ForumCoverPicker> | null>(null)
 
 const studioWidth = ref(1440)
-const leftUserToggled = ref(false)
 const rightUserToggled = ref(false)
-const leftOpen = ref(true)
+const leftOpen = ref(false)
 const rightOpen = ref(true)
 const outlineTab = ref<DocOutlineTab>('outline')
 
@@ -134,41 +152,27 @@ function readInitialWidthMode(): DocWidthMode {
 }
 const widthMode = ref<DocWidthMode>(readInitialWidthMode())
 
-const compactInsert = computed(() => studioWidth.value < 1180)
-const leftIsOverlay = computed(() => studioWidth.value < 960)
 const rightIsOverlay = computed(() => studioWidth.value < 1320)
-const paperLayoutWidth = computed(() => (widthMode.value === 'wide' ? 1120 : 820))
-
-const canvasSideMargin = computed(() => {
-  const rightDocked = rightOpen.value && !rightIsOverlay.value ? 288 : 0
-  const canvasWidth = Math.max(0, studioWidth.value - rightDocked)
-  return (canvasWidth - paperLayoutWidth.value) / 2
-})
-
-// 说明：当左侧悬浮目录卡片展开且画布居中后的左侧自然留白不足以避开卡片时，为滚动区补充左内边距避免正文被遮挡。
-const floatingOutlineNeedsClearance = computed(() => (
-  leftOpen.value && !leftIsOverlay.value && canvasSideMargin.value < 262
-))
-
-// 说明：当左侧目录折叠且画布左侧留白不足以避开左上角「目录」唤出按钮时，为滚动区增加顶部避让，避免遮挡帖子大标题。
-const reopenButtonNeedsClearance = computed(() => (
-  !leftOpen.value && canvasSideMargin.value < 96
-))
 
 let resizeObserver: ResizeObserver | null = null
 
 function syncAutoPanelVisibility(width: number): void {
-  if (!leftUserToggled.value) {
-    leftOpen.value = width >= 980
-  }
   if (!rightUserToggled.value) {
     rightOpen.value = width >= 1320
   }
 }
 
 function toggleLeftPanel(): void {
-  leftUserToggled.value = true
   leftOpen.value = !leftOpen.value
+}
+
+function openOutlineTab(tab: DocOutlineTab): void {
+  if (leftOpen.value && outlineTab.value === tab) {
+    leftOpen.value = false
+    return
+  }
+  outlineTab.value = tab
+  leftOpen.value = true
 }
 
 function toggleRightPanel(): void {
@@ -187,6 +191,7 @@ function toggleWidthMode(): void {
 
 // =============== 编辑状态、作者资料与文案映射 ===============
 const reviewNoticeDismissed = ref(false)
+const videoModalOpen = ref(false)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
 const saveModalOpen = ref(false)
@@ -202,12 +207,36 @@ const mentionSuggest = ref<ForumMentionSuggestState>({
   to: 0,
   coords: {left: 0, top: 0, bottom: 0},
 })
+const slashMenuRef = ref<InstanceType<typeof ForumSlashMenu> | null>(null)
+const slashSuggest = ref<ForumSlashSuggestState>({
+  active: false,
+  query: '',
+  from: 0,
+  to: 0,
+  coords: {left: 0, top: 0, bottom: 0},
+})
 const mentionedUserIds = computed(() => (
   isPlainMode.value ? [] : extractMentionedUserIds(props.draft.body || '')
 ))
 const emojiCount = computed(() => (
   isPlainMode.value ? 0 : countForumEmojis(props.draft.body || '')
 ))
+const styleCount = computed(() => isPlainMode.value ? 0 : countForumStyles(props.draft.body || ''))
+const editorMode = ref<DocEditorMode>('wysiwyg')
+// 仅用于原稿加载骨架屏估算高度；实际工具栏由 ForumEditorToolbar 依据真实控件总宽精准判定单行/两行。
+const skeletonTwoRow = computed(() => studioWidth.value < 1340)
+const showSourcePreview = ref(true)
+const sourceTextarea = ref<HTMLTextAreaElement | null>(null)
+const sourceRange = ref({start: 0, end: 0})
+const styleTransaction = ref(0)
+const textStyle = computed(() => {
+  if (editorMode.value === 'source') {
+    const {start, end} = sourceRange.value
+    return forumSourceStyleSelection(props.draft.body, start, end).style
+  }
+  void styleTransaction.value
+  return normalizeForumTextStyle(editor.value?.getAttributes('forumTextStyle') ?? {})
+})
 const outlineHeadings = ref<DocOutlineHeading[]>([])
 const isActive = ref(true)
 let syncingFromEditor = false
@@ -363,7 +392,7 @@ const attachmentItems = computed<DocAttachmentItem[]>(() => {
     return items
   }
 
-  for (let i = 1; i <= MAX_IMAGES; i++) {
+  for (let i = 1; i <= maxImages.value; i++) {
     const slot = `image${i}`
     const file = props.draft.bindings.images[slot]
     if (file) {
@@ -460,10 +489,10 @@ const unreferencedLocalAttachments = computed(() => (
 const publishChecks = computed<DocPublishCheckItem[]>(() => {
   const titleTrimmed = props.draft.title.trim()
   const titleCheck: DocPublishCheckItem = !titleTrimmed
-    ? {key: 'title', label: '帖子标题', detail: '请输入标题（最多 120 字）', status: 'pending'}
-    : titleCharCount.value > MAX_TITLE_CHARS
-      ? {key: 'title', label: '帖子标题', detail: `已超出上限（${titleCharCount.value}/${MAX_TITLE_CHARS}）`, status: 'error'}
-      : {key: 'title', label: '帖子标题', detail: `已填写 ${titleCharCount.value} / ${MAX_TITLE_CHARS} 字`, status: 'ok'}
+    ? {key: 'title', label: '帖子标题', detail: `请输入标题（最多 ${maxTitleChars.value} 字）`, status: 'pending'}
+    : titleCharCount.value > maxTitleChars.value
+      ? {key: 'title', label: '帖子标题', detail: `已超出上限（${titleCharCount.value}/${maxTitleChars.value}）`, status: 'error'}
+      : {key: 'title', label: '帖子标题', detail: `已填写 ${titleCharCount.value} / ${maxTitleChars.value} 字`, status: 'ok'}
 
   const catCheck: DocPublishCheckItem = selectedCategory.value
     ? {key: 'category', label: '发布板块', detail: selectedCategory.value.name, status: 'ok'}
@@ -472,9 +501,9 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
   const bodyTrimmed = props.draft.body.trim()
   const bodyCheck: DocPublishCheckItem = !bodyTrimmed
     ? {key: 'body', label: '正文内容', detail: '请编写帖子正文', status: 'pending'}
-    : bodyCharCount.value > MAX_BODY_CHARS
-      ? {key: 'body', label: '正文内容', detail: `已超出上限（${bodyCharCount.value}/${MAX_BODY_CHARS}）`, status: 'error'}
-      : {key: 'body', label: '正文内容', detail: `${bodyCharCount.value} / ${MAX_BODY_CHARS} 字符`, status: 'ok'}
+    : bodyCharCount.value > maxBodyChars.value
+      ? {key: 'body', label: '正文内容', detail: `已超出上限（${bodyCharCount.value}/${maxBodyChars.value}）`, status: 'error'}
+      : {key: 'body', label: '正文内容', detail: `${bodyCharCount.value} / ${maxBodyChars.value} 字符`, status: 'ok'}
 
   const checks: DocPublishCheckItem[] = [titleCheck, catCheck, bodyCheck]
 
@@ -485,8 +514,8 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
       checks.push({key: 'resources', label: '正文资源校验', detail: `存在 ${takenDownCount} 项已下架资源，请先移除`, status: 'error'})
     } else if (unrefCount > 0) {
       checks.push({key: 'resources', label: '正文资源校验', detail: `有 ${unrefCount} 项已选附件尚未插入正文`, status: 'error'})
-    } else if (imageCount.value > MAX_IMAGES) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: `图片数量超过 ${MAX_IMAGES} 张上限`, status: 'error'})
+    } else if (imageCount.value > maxImages.value) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: `图片数量超过 ${maxImages.value} 张上限`, status: 'error'})
     } else {
       checks.push({
         key: 'resources',
@@ -496,20 +525,28 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
       })
     }
 
-    if (mentionedUserIds.value.length > FORUM_POST_MAX_MENTIONS) {
+    if (mentionedUserIds.value.length > maxMentions.value) {
       checks.push({
         key: 'mentions',
         label: '提及用户上限',
-        detail: `已提及 ${mentionedUserIds.value.length} 人，超出最多 ${FORUM_POST_MAX_MENTIONS} 人上限`,
+        detail: `已提及 ${mentionedUserIds.value.length} 人，超出最多 ${maxMentions.value} 人上限`,
         status: 'error',
       })
     }
 
-    if (emojiCount.value > FORUM_POST_MAX_EMOJIS) {
+    if (emojiCount.value > maxEmojis.value) {
       checks.push({
         key: 'emojis',
         label: '表情数量上限',
-        detail: `已使用 ${emojiCount.value} 个表情，超出最多 ${FORUM_POST_MAX_EMOJIS} 个上限`,
+        detail: `已使用 ${emojiCount.value} 个表情，超出最多 ${maxEmojis.value} 个上限`,
+        status: 'error',
+      })
+    }
+    if (styleCount.value > maxStyles.value) {
+      checks.push({
+        key: 'textStyles',
+        label: '文字样式上限',
+        detail: `已使用 ${styleCount.value} 处样式，最多 ${maxStyles.value} 处，请精简正文样式`,
         status: 'error',
       })
     }
@@ -519,6 +556,9 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
 })
 
 const hasCheckError = computed(() => publishChecks.value.some((item) => item.status === 'error'))
+const warningAttachmentCount = computed(() => (
+  attachmentItems.value.filter((item) => !item.referenced || item.isTakenDown).length
+))
 
 // =============== TipTap 文档编辑器实例与大纲同步 ===============
 function refreshOutline(): void {
@@ -547,7 +587,7 @@ function syncActiveHeadingFromSelection(): void {
 }
 
 const editor = useEditor({
-  content: markdownToTiptapHtml(props.draft.body || '', props.draft.editingMentions),
+  content: markdownToTiptapHtml(props.draft.body || '', props.draft.editingMentions, !isPlainMode.value),
   editable: !props.draft.submitting,
   editorProps: {
     transformPastedHTML(html: string): string {
@@ -556,11 +596,20 @@ const editor = useEditor({
         .replace(/\sdata-forum-resource(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
         .replace(/\sdata-forum-mention(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
     },
+    // 外部文件拖入时接管 ProseMirror 默认落盘行为，避免插入原始文本或链接，同时保持冒泡给画布与 Wails 路径解析器。
+    handleDrop(_view, event, _slice, moved) {
+      if (moved || !hasDraggedFiles(event)) return false
+      event.preventDefault()
+      return true
+    },
   },
   extensions: [
     StarterKit.configure({
       heading: {levels: [1, 2, 3, 4]},
+      code: false,
     }),
+    ForumStyledCode,
+    ForumTextStyleMark,
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -570,7 +619,7 @@ const editor = useEditor({
       },
     }),
     Placeholder.configure({
-      placeholder: '开始正文写作，输入 # 创建标题、输入 @ 提及社区用户，或通过上方工具栏插入截图、蓝图、模组与存档…',
+      placeholder: '开始正文写作，输入 / 唤起快捷指令、输入 @ 提及社区用户，支持直接拖入图片或通过上方工具栏插入蓝图、模组与存档…',
     }),
     ForumResourceNode.configure({
       getBindings: () => props.draft.bindings,
@@ -582,14 +631,25 @@ const editor = useEditor({
       },
       onSuggestKeyDown: (event) => mentionPickerRef.value?.handleKeyDown(event) ?? false,
     }),
+    ForumSlashExtension.configure({
+      onSuggestChange: (state) => {
+        slashSuggest.value = state
+      },
+      onSuggestKeyDown: (event) => {
+        if (mentionSuggest.value.active) return false
+        return slashMenuRef.value?.handleKeyDown(event) ?? false
+      },
+    }),
     ForumEmojiNode,
   ],
   onCreate: () => {
     refreshOutline()
   },
+  onTransaction: () => { styleTransaction.value++ },
   onUpdate: ({editor: instance}) => {
+    if (editorMode.value === 'source') return
     syncingFromEditor = true
-    props.draft.body = tiptapDocToMarkdown(instance.getJSON())
+    props.draft.body = tiptapDocToMarkdown(instance.getJSON(), true)
     outlineHeadings.value = extractOutlineFromProseMirrorDoc(instance.state.doc)
     syncActiveHeadingFromSelection()
     void nextTick(() => {
@@ -605,6 +665,7 @@ watch(() => props.draft.submitting, (disabled) => {
   editor.value?.setEditable(!disabled)
   if (disabled) {
     mentionSuggest.value = {...mentionSuggest.value, active: false}
+    slashSuggest.value = {...slashSuggest.value, active: false}
   }
 })
 
@@ -613,8 +674,8 @@ function handleSelectMention(candidate: ForumMentionCandidate): void {
   const instance = editor.value
   if (!instance || isPlainMode.value) return
   const currentIds = mentionedUserIds.value
-  if (!currentIds.includes(candidate.userId) && currentIds.length >= FORUM_POST_MAX_MENTIONS) {
-    message.warning(`帖子正文最多提及 ${FORUM_POST_MAX_MENTIONS} 位不同用户`)
+  if (!currentIds.includes(candidate.userId) && currentIds.length >= maxMentions.value) {
+    message.warning(`帖子正文最多提及 ${maxMentions.value} 位不同用户`)
     return
   }
   const range = mentionSuggest.value.active
@@ -635,12 +696,169 @@ function handleTriggerMention(): void {
 // =============== 正文插入本地表情 ===============
 function handleSelectEmoji(emoji: ForumEmojiItem): void {
   if (props.draft.submitting || isPlainMode.value) return
-  if (emojiCount.value >= FORUM_POST_MAX_EMOJIS) {
-    message.warning(`帖子正文最多使用 ${FORUM_POST_MAX_EMOJIS} 个表情`)
+  if (emojiCount.value >= maxEmojis.value) {
+    message.warning(`帖子正文最多使用 ${maxEmojis.value} 个表情`)
     return
   }
-  if (!formatForumEmojiToken(emoji.key)) return
+  const token = formatForumEmojiToken(emoji.key)
+  if (!token) return
+  if (editorMode.value === 'source') {
+    const {start, end} = readSourceSelection()
+    replaceSourceRange(start, end, token)
+    return
+  }
   editor.value?.chain().focus().insertForumEmoji(emoji.key).run()
+}
+
+// =============== 正文内联 `/` 快捷指令执行 ===============
+function consumeSlashRange(): {from: number; to: number} | null {
+  if (!slashSuggest.value.active) return null
+  const range = {from: slashSuggest.value.from, to: slashSuggest.value.to}
+  slashSuggest.value = {...slashSuggest.value, active: false}
+  return range
+}
+
+function handleDismissSlash(): void {
+  editor.value?.commands.dismissForumSlash()
+  slashSuggest.value = {...slashSuggest.value, active: false}
+}
+
+function handleSlashEmoji(emoji: ForumEmojiItem): void {
+  const instance = editor.value
+  if (!instance || props.draft.submitting || isPlainMode.value) return
+  if (emojiCount.value >= maxEmojis.value) {
+    message.warning(`帖子正文最多使用 ${maxEmojis.value} 个表情`)
+    return
+  }
+  const range = consumeSlashRange()
+  if (range) {
+    instance.chain().focus().deleteRange(range).insertContent({type: 'forumEmoji', attrs: {key: emoji.key}}).run()
+  } else {
+    instance.chain().focus().insertForumEmoji(emoji.key).run()
+  }
+}
+
+function handleSlashTextStyle(change: ForumTextStyleChange): void {
+  const instance = editor.value
+  if (!instance || props.draft.submitting || isPlainMode.value) return
+  const range = consumeSlashRange()
+  const chain = instance.chain().focus()
+  if (range) chain.deleteRange(range)
+  chain.updateForumTextStyle(change).run()
+}
+
+function handleSlashCommand(id: ForumSlashActionId): void {
+  const instance = editor.value
+  if (!instance || props.draft.submitting || isPlainMode.value) return
+  const range = consumeSlashRange()
+
+  const deleteSlashOnly = (): void => {
+    if (range) {
+      instance.chain().focus().deleteRange(range).run()
+    }
+  }
+
+  switch (id) {
+    case 'insert-image':
+      deleteSlashOnly()
+      void handleInsertImages()
+      return
+    case 'insert-blueprint':
+      deleteSlashOnly()
+      openBlueprintPicker()
+      return
+    case 'insert-mod':
+      deleteSlashOnly()
+      openModPicker()
+      return
+    case 'insert-save':
+      deleteSlashOnly()
+      openSavePicker()
+      return
+    case 'insert-video':
+      deleteSlashOnly()
+      openVideoPicker()
+      return
+    case 'insert-link':
+      deleteSlashOnly()
+      openLinkModal()
+      return
+    case 'insert-mention':
+      // triggerForumMention 读取当前 state.selection，需先提交删除 `/...` 事务后再插入 `@`。
+      deleteSlashOnly()
+      instance.chain().focus().triggerForumMention().run()
+      return
+    case 'clear-style': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.updateForumTextStyle(null).run()
+      return
+    }
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'h4': {
+      const level = Number(id.slice(1)) as 1 | 2 | 3 | 4
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.setHeading({level}).run()
+      return
+    }
+    case 'bullet-list': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleBulletList().run()
+      return
+    }
+    case 'ordered-list': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleOrderedList().run()
+      return
+    }
+    case 'blockquote': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleBlockquote().run()
+      return
+    }
+    case 'code-block': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.setCodeBlock().run()
+      return
+    }
+    case 'hr': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.setHorizontalRule().run()
+      return
+    }
+    case 'bold': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleBold().run()
+      return
+    }
+    case 'italic': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleItalic().run()
+      return
+    }
+    case 'strike': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleStrike().run()
+      return
+    }
+    case 'inline-code': {
+      const chain = instance.chain().focus()
+      if (range) chain.deleteRange(range)
+      chain.toggleCode().run()
+      return
+    }
+  }
 }
 
 watch(() => props.draft.editingPostId, () => {
@@ -649,21 +867,116 @@ watch(() => props.draft.editingPostId, () => {
 
 // 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回可视化文档与大纲。
 watch(
-  () => [props.draft.body, props.draft.loadingEditDetail, props.draft.bodyFormat] as const,
-  ([nextBody, loading, format]) => {
+  () => [props.draft.body, props.draft.loadingEditDetail, props.draft.bodyFormat, editorMode.value] as const,
+  ([nextBody, loading, format, mode]) => {
     if (loading || format !== 'markdown' || syncingFromEditor) {
       refreshOutline()
       return
     }
     const instance = editor.value
     if (!instance) return
-    const currentMarkdown = tiptapDocToMarkdown(instance.getJSON())
+    if (mode === 'source') return
+    const currentMarkdown = tiptapDocToMarkdown(instance.getJSON(), true)
     if (currentMarkdown !== (nextBody || '')) {
-      instance.commands.setContent(markdownToTiptapHtml(nextBody || '', props.draft.editingMentions), false)
+      instance.commands.setContent(markdownToTiptapHtml(nextBody || '', props.draft.editingMentions, true), false)
     }
     refreshOutline()
   },
 )
+
+// =============== Markdown 源码选区与格式命令 ===============
+// 使用：顶部工具条与划词工具条共用同一组选区与焦点恢复逻辑。
+function readSourceSelection(): {start: number; end: number} {
+  const input = sourceTextarea.value
+  if (input) sourceRange.value = {start: input.selectionStart, end: input.selectionEnd}
+  return sourceRange.value
+}
+
+function restoreSourceSelection(start: number, end = start): void {
+  sourceRange.value = {start, end}
+  void nextTick(() => {
+    const input = sourceTextarea.value
+    if (!input) return
+    input.focus({preventScroll: true})
+    input.setSelectionRange(start, end)
+  })
+}
+
+function replaceSourceRange(start: number, end: number, replacement: string, cursor = start + replacement.length, selectedEnd = cursor): void {
+  const body = props.draft.body
+  props.draft.body = body.slice(0, start) + replacement + body.slice(end)
+  restoreSourceSelection(cursor, selectedEnd)
+}
+
+function toggleEditorMode(): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  if (editorMode.value === 'source') {
+    editorMode.value = 'wysiwyg'
+    void nextTick(() => editor.value?.commands.focus())
+  } else {
+    mentionSuggest.value = {...mentionSuggest.value, active: false}
+    slashSuggest.value = {...slashSuggest.value, active: false}
+    editorMode.value = 'source'
+    restoreSourceSelection(props.draft.body.length)
+  }
+}
+
+function handleTextStyle(change: ForumTextStyleChange): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  if (editorMode.value === 'wysiwyg') {
+    editor.value?.chain().focus().updateForumTextStyle(change).run()
+    return
+  }
+  const {start, end} = readSourceSelection()
+  const next = applyForumSourceStyle(props.draft.body, start, end, change)
+  if (!next) {
+    message.warning('请选择同一段落内的正文文字，代码区不支持文字样式')
+    return
+  }
+  props.draft.body = next.markdown
+  restoreSourceSelection(next.start, next.end)
+}
+
+function handleSourceFormat(action: BubbleSourceAction, payload?: {href?: string; range?: {start: number; end: number}}): void {
+  if (props.draft.submitting || editorMode.value !== 'source') return
+  const {start, end} = payload?.range ?? readSourceSelection()
+  const body = props.draft.body
+  const selected = body.slice(start, end)
+  if (action === 'link') {
+    if (!payload?.href) { openLinkModal(); return }
+    const label = selected || payload.href
+    replaceSourceRange(start, end, `[${label}](${payload.href})`)
+    return
+  }
+  if (action === 'clearFormat') {
+    handleTextStyle(null)
+    const range = sourceRange.value
+    const content = props.draft.body.slice(range.start, range.end)
+    const plain = content.replace(/(\*\*|\*|~~|`)([^\n]+?)\1/g, '$2')
+    if (plain !== content) replaceSourceRange(range.start, range.end, plain, range.start, range.start + plain.length)
+    return
+  }
+  const delimiter = {bold: '**', italic: '*', strike: '~~', code: '`'}[action as 'bold' | 'italic' | 'strike' | 'code']
+  if (delimiter) {
+    const selectionStart = start + delimiter.length
+    replaceSourceRange(start, end, delimiter + selected + delimiter, selectionStart, selectionStart + selected.length)
+    return
+  }
+  if (action === 'codeBlock' || action === 'hr') {
+    const prefix = action === 'codeBlock' ? '\n\n```\n' : '\n\n---\n\n'
+    const suffix = action === 'codeBlock' ? '\n```\n\n' : ''
+    replaceSourceRange(start, end, prefix + selected + suffix, start + prefix.length)
+    return
+  }
+  const lineStart = start === 0 ? 0 : body.lastIndexOf('\n', start - 1) + 1
+  const nextLine = body.indexOf('\n', end)
+  const lineEnd = nextLine < 0 ? body.length : nextLine
+  const prefixes = {paragraph: '', h1: '# ', h2: '## ', h3: '### ', h4: '#### ', blockquote: '> ', bulletList: '- ', orderedList: '1. '}
+  const prefix = prefixes[action as keyof typeof prefixes]
+  const lines = body.slice(lineStart, lineEnd).split('\n')
+  const replacement = lines.map((line) => prefix + line.replace(/^(?:#{1,6}|>|[-+*]|\d+\.) /, '')).join('\n')
+  replaceSourceRange(lineStart, lineEnd, replacement, lineStart, lineStart + replacement.length)
+}
 
 watch(() => props.draft.title, () => {
   void nextTick(autoResizeTitle)
@@ -677,6 +990,10 @@ function autoResizeTitle(): void {
 }
 
 function handleTitleEnter(): void {
+  if (editorMode.value === 'source' && sourceTextarea.value) {
+    sourceTextarea.value.focus()
+    return
+  }
   if (isPlainMode.value) return
   editor.value?.commands.focus('start')
 }
@@ -714,7 +1031,6 @@ function flashElement(el: HTMLElement): void {
 
 function jumpToHeading(heading: DocOutlineHeading): void {
   activeHeadingId.value = heading.id
-  if (leftIsOverlay.value) leftOpen.value = false
 
   const container = canvasScrollRef.value
   if (!container) return
@@ -734,11 +1050,14 @@ function jumpToHeading(heading: DocOutlineHeading): void {
 
 function insertQuickHeading(): void {
   if (props.draft.submitting || isPlainMode.value) return
+  if (editorMode.value === 'source') {
+    handleSourceFormat('h2')
+    return
+  }
   editor.value?.chain().focus().toggleHeading({level: 2}).run()
 }
 
 function locateAttachmentInBody(slot: string): void {
-  if (leftIsOverlay.value) leftOpen.value = false
   const container = canvasScrollRef.value
   if (!container) return
   const escaped = slot.replace(/"/g, '\\"')
@@ -750,26 +1069,36 @@ function locateAttachmentInBody(slot: string): void {
 }
 
 // =============== 资源插入、移除与槽位同步 ===============
-function insertSlotTags(slots: string[]): void {
+function insertSlotTags(slots: string[], insertPos?: number | null): void {
   const validSlots = slots.filter(Boolean)
   if (!validSlots.length) return
+  const tagBlock = validSlots.map((slot) => `[[resource:${slot}]]`).join('\n\n')
+  if (editorMode.value === 'source') {
+    const {end} = readSourceSelection()
+    const prefix = end > 0 ? '\n\n' : ''
+    replaceSourceRange(end, end, `${prefix}${tagBlock}\n\n`)
+    return
+  }
 
   if (editor.value) {
     const contentNodes = validSlots.flatMap((slot) => [
       {type: 'forumResource', attrs: {slot}},
       {type: 'paragraph'},
     ])
-    editor.value.chain().focus().insertContent(contentNodes).run()
+    const chain = editor.value.chain().focus()
+    if (typeof insertPos === 'number' && insertPos >= 0 && insertPos <= editor.value.state.doc.content.size) {
+      chain.setTextSelection(insertPos)
+    }
+    chain.insertContent(contentNodes).run()
     return
   }
 
   const current = props.draft.body || ''
-  const tagBlock = validSlots.map((slot) => `[[resource:${slot}]]`).join('\n\n')
   props.draft.body = current.trimEnd() ? `${current.trimEnd()}\n\n${tagBlock}\n` : `${tagBlock}\n`
 }
 
 function removeSlotTagFromBody(slot: string): void {
-  if (editor.value) {
+  if (editorMode.value === 'wysiwyg' && editor.value) {
     const {state, view} = editor.value
     const tr = state.tr
     const positions: Array<{from: number; to: number}> = []
@@ -794,7 +1123,7 @@ function removeSlotTagFromBody(slot: string): void {
 
 function removeBinding(slot: string, alsoRemoveTags = true): void {
   const tokensToRelease: string[] = []
-  if (/^image[1-8]$/.test(slot)) {
+  if (isImageResourceSlot(slot)) {
     const file = props.draft.bindings.images[slot]
     if (file?.previewToken) tokensToRelease.push(file.previewToken)
     delete props.draft.bindings.images[slot]
@@ -838,50 +1167,109 @@ function removeRemoteResourcesByKind(kind: 'video' | 'blueprint' | 'mod' | 'save
   }
 }
 
-async function handleInsertImages(): Promise<void> {
-  if (props.draft.submitting || isPlainMode.value) return
-  const remaining = MAX_IMAGES - imageCount.value
+function getFreeImageSlots(): string[] {
+  const remaining = maxImages.value - imageCount.value
   const freeSlots: string[] = []
-  for (let i = 1; i <= MAX_IMAGES && freeSlots.length < remaining; i++) {
+  for (let i = 1; i <= maxImages.value && freeSlots.length < remaining; i++) {
     const slot = `image${i}`
     if (!props.draft.bindings.images[slot]) freeSlots.push(slot)
   }
+  return freeSlots
+}
+
+function bindAndInsertImages(files: ForumSelectedLocalFile[], dropPos?: number | null): void {
+  const freeSlots = getFreeImageSlots()
+  const insertedSlots: string[] = []
+  const unusedTokens: string[] = []
+  files.forEach((file, idx) => {
+    const slot = freeSlots[idx]
+    if (!slot) {
+      if (file.previewToken) unusedTokens.push(file.previewToken)
+      return
+    }
+    props.draft.bindings.images[slot] = file
+    insertedSlots.push(slot)
+  })
+  if (unusedTokens.length) {
+    void releaseForumLocalPreviews(unusedTokens)
+  }
+  insertSlotTags(insertedSlots, dropPos)
+}
+
+// =============== 正文画布外部图片拖入 ===============
+// 说明：支持直接向居中写作画布拖入一张或多张本机图片并自动插入落点/光标处；
+// 边界：悬停在顶部封面横幅区（.cover-picker）时主动让出控制权给封面裁剪拖放，不与封面拖入冲突。
+const {
+  isDragOver: isCanvasImageDragOver,
+  remainingSlots: canvasImageRemainingSlots,
+  isLimitReached: isCanvasImageLimitReached,
+  handleDragEnter: handleCanvasDragEnter,
+  handleDragOver: handleCanvasDragOver,
+  handleDragLeave: handleCanvasDragLeave,
+  handleDrop: handleCanvasDrop,
+} = useForumImageDrop({
+  enabled: () => (
+    !props.draft.submitting
+    && !isPlainMode.value
+    && !props.draft.loadingEditDetail
+    && !props.draft.editLoadError
+    && !props.draft.croppingCover
+    && !videoModalOpen.value
+    && !blueprintModalOpen.value
+    && !modModalOpen.value
+    && !saveModalOpen.value
+    && !linkModalOpen.value
+    && !clearConfirmOpen.value
+  ),
+  shouldIgnoreTarget: (target) => target instanceof Element && Boolean(target.closest('.cover-picker')),
+  getFreeSlots: getFreeImageSlots,
+  getMaxImages: () => maxImages.value,
+  getMaxImageBytes: () => maxImageBytes.value,
+  resolveDropPos: (clientX, clientY) => {
+    if (editorMode.value === 'source') return null
+    const view = editor.value?.view
+    if (!view) return null
+    return view.posAtCoords({left: clientX, top: clientY})?.pos ?? null
+  },
+  onInsertFiles: (files, dropPos) => bindAndInsertImages(files, dropPos),
+})
+
+async function handleInsertImages(): Promise<void> {
+  if (props.draft.submitting || isPlainMode.value) return
+  const freeSlots = getFreeImageSlots()
   if (!freeSlots.length) {
-    message.warning(`最多只能插入 ${MAX_IMAGES} 张图片`)
+    message.warning(`最多只能插入 ${maxImages.value} 张图片`)
     return
   }
   try {
     const result = await selectForumImages(freeSlots.length)
     if (result.canceled || !result.files.length) return
-    const insertedSlots: string[] = []
-    result.files.forEach((file, idx) => {
-      const slot = freeSlots[idx]
-      if (!slot) return
-      props.draft.bindings.images[slot] = file
-      insertedSlots.push(slot)
-    })
-    insertSlotTags(insertedSlots)
+    bindAndInsertImages(result.files)
   } catch (error) {
     message.error(formatErrorMessage(error))
   }
 }
 
-async function handleInsertVideo(): Promise<void> {
+function openVideoPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
-  try {
-    const result = await selectForumVideo()
-    if (result.canceled || !result.files.length) return
-    const nextFile = result.files[0]
-    if (props.draft.bindings.video?.previewToken) {
-      void releaseForumLocalPreviews([props.draft.bindings.video.previewToken])
-    }
-    removeRemoteResourcesByKind('video')
-    const hadTag = referencedSlots.value.has('video')
-    props.draft.bindings.video = nextFile
-    if (!hadTag) insertSlotTags(['video'])
-  } catch (error) {
-    message.error(formatErrorMessage(error))
+  videoModalOpen.value = true
+}
+
+function handleConfirmVideo(nextFile: ForumSelectedLocalFile): void {
+  if (props.draft.bindings.video?.previewToken) {
+    void releaseForumLocalPreviews([props.draft.bindings.video.previewToken])
   }
+  removeRemoteResourcesByKind('video')
+  const hadTag = referencedSlots.value.has('video')
+  props.draft.bindings.video = nextFile
+  if (!hadTag) insertSlotTags(['video'])
+}
+
+function handleRemoveVideo(): void {
+  if (props.draft.bindings.video) {
+    removeBinding('video', true)
+  }
+  removeRemoteResourcesByKind('video')
 }
 
 function openBlueprintPicker(): void {
@@ -896,26 +1284,12 @@ function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
   if (!hadTag) insertSlotTags(['blueprint'])
 }
 
-async function handleModAction(key: 'thunderstore' | 'file'): Promise<void> {
+function openModPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
-  if (key === 'thunderstore') {
-    modModalOpen.value = true
-    return
-  }
-  try {
-    const result = await selectForumResourceFile('mod')
-    if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    removeRemoteResourcesByKind('mod')
-    const hadTag = referencedSlots.value.has('mod')
-    props.draft.bindings.mod = {mode: 'file', label: file.name, file}
-    if (!hadTag) insertSlotTags(['mod'])
-  } catch (error) {
-    message.error(formatErrorMessage(error))
-  }
+  modModalOpen.value = true
 }
 
-function handleConfirmThunderstoreMod(draft: ForumModDraft): void {
+function handleConfirmMod(draft: ForumModDraft): void {
   removeRemoteResourcesByKind('mod')
   const hadTag = referencedSlots.value.has('mod')
   props.draft.bindings.mod = draft
@@ -937,7 +1311,7 @@ function handleConfirmSave(file: ForumSelectedLocalFile): void {
 // =============== 链接、清空与画布点击交互 ===============
 function openLinkModal(): void {
   if (!editor.value) return
-  linkUrlInput.value = String(editor.value.getAttributes('link').href || '')
+  linkUrlInput.value = editorMode.value === 'source' ? '' : String(editor.value.getAttributes('link').href || '')
   linkModalOpen.value = true
 }
 
@@ -945,7 +1319,7 @@ function applyLink(): void {
   if (!editor.value) return
   const href = linkUrlInput.value.trim()
   if (!href) {
-    editor.value.chain().focus().extendMarkRange('link').unsetLink().run()
+    if (editorMode.value === 'wysiwyg') editor.value.chain().focus().extendMarkRange('link').unsetLink().run()
     linkModalOpen.value = false
     return
   }
@@ -953,7 +1327,11 @@ function applyLink(): void {
     message.warning('仅支持 http:// 或 https:// 链接')
     return
   }
-  editor.value.chain().focus().extendMarkRange('link').setLink({href}).run()
+  if (editorMode.value === 'source') {
+    handleSourceFormat('link', {href})
+  } else {
+    editor.value.chain().focus().extendMarkRange('link').setLink({href}).run()
+  }
   linkModalOpen.value = false
 }
 
@@ -1032,6 +1410,11 @@ onMounted(() => {
 
 onActivated(() => {
   isActive.value = true
+  const width = studioRootRef.value?.clientWidth
+  if (width) {
+    studioWidth.value = width
+    syncAutoPanelVisibility(width)
+  }
 })
 
 onDeactivated(() => {
@@ -1159,131 +1542,182 @@ onBeforeUnmount(() => {
     <div
       v-if="!isPlainMode && draft.loadingEditDetail"
       class="toolbar-skeleton-bar"
+      :class="{'is-two-row': skeletonTwoRow}"
       aria-hidden="true"
     >
       <div class="toolbar-skeleton-rail">
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="toolbar-skeleton-sep" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
-        <span class="toolbar-skeleton-sep" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="toolbar-skeleton-sep" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        <span class="toolbar-skeleton-sep" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-        <span class="toolbar-skeleton-sep" />
-        <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 74px; height: 26px;" />
+        <div class="toolbar-skeleton-band">
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="toolbar-skeleton-sep" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
+          <span class="toolbar-skeleton-sep" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 76px; height: 26px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="toolbar-skeleton-sep" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
+        </div>
+        <span v-if="!skeletonTwoRow" class="toolbar-skeleton-sep" />
+        <div class="toolbar-skeleton-band is-actions">
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 66px; height: 26px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 64px; height: 26px;" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
+          <span class="toolbar-skeleton-sep" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
+          <span class="toolbar-skeleton-sep" />
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 86px; height: 26px;" />
+        </div>
       </div>
     </div>
     <ForumEditorToolbar
       v-else-if="!isPlainMode && !draft.editLoadError"
       :editor="editor"
-      editor-mode="wysiwyg"
-      :show-source-preview="false"
+      :editor-mode="editorMode"
+      :show-source-preview="showSourcePreview"
+      :text-style="textStyle"
       :disabled="draft.submitting"
       :image-count="imageCount"
-      :max-images="MAX_IMAGES"
+      :max-images="maxImages"
       :has-video="hasVideo"
       :has-blueprint="hasBlueprint"
       :has-mod="hasMod"
       :has-save="hasSave"
       :active-cover-url="activeCoverUrl"
       :can-restore-cover="canRestoreCover"
-      :compact-insert="compactInsert"
       :emoji-count="emojiCount"
-      :max-emojis="FORUM_POST_MAX_EMOJIS"
+      :max-emojis="maxEmojis"
       @open-link="openLinkModal"
       @trigger-mention="handleTriggerMention"
       @select-emoji="handleSelectEmoji"
       @insert-images="handleInsertImages"
-      @insert-video="handleInsertVideo"
+      @insert-video="openVideoPicker"
       @insert-blueprint="openBlueprintPicker"
-      @mod-action="handleModAction"
+      @insert-mod="openModPicker"
       @insert-save="openSavePicker"
       @pick-cover="coverPickerRef?.openFilePicker()"
       @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
       @restore-cover="coverPickerRef?.restoreExistingCover()"
       @remove-cover="coverPickerRef?.removeCover()"
+      @toggle-editor-mode="toggleEditorMode"
+      @toggle-source-preview="showSourcePreview = !showSourcePreview"
+      @source-format="handleSourceFormat"
+      @text-style="handleTextStyle"
     />
 
-    <!-- ~ 三栏自适应写作主舞台 -->
+    <!-- ~ 自适应写作主舞台 -->
     <div class="doc-workspace">
-      <!-- 窄容器浮层背景遮罩 -->
+      <!-- 窄容器右侧发布面板遮罩 -->
       <div
-        v-if="(leftOpen && leftIsOverlay) || (rightOpen && rightIsOverlay)"
+        v-if="rightOpen && rightIsOverlay"
         class="drawer-backdrop"
-        @click="leftIsOverlay && (leftOpen = false); rightIsOverlay && (rightOpen = false)"
+        @click="rightOpen = false"
       />
 
-      <!-- 左侧悬浮目录与附件卡片（贴靠画布左侧，随内容自适应高度不铺满） -->
-      <Transition name="outline-float">
-        <ForumEditorOutline
-          v-if="leftOpen"
-          class="workspace-left-card"
-          :class="{'is-overlay': leftIsOverlay}"
-          :headings="outlineHeadings"
-          :active-heading-id="activeHeadingId"
-          :attachments="attachmentItems"
-          :active-tab="outlineTab"
-          :is-plain-mode="isPlainMode"
-          :disabled="draft.submitting"
-          :image-count="imageCount"
-          :max-images="MAX_IMAGES"
-          @update:active-tab="outlineTab = $event"
-          @collapse="toggleLeftPanel"
-          @jump-heading="jumpToHeading"
-          @insert-heading="insertQuickHeading"
-          @locate-attachment="locateAttachmentInBody"
-          @insert-attachment="(slot) => insertSlotTags([slot])"
-          @remove-attachment="handleRemoveAttachmentItem"
-        />
-      </Transition>
-
       <!-- 居中无框文档纸面画布 -->
-      <main ref="canvasHostRef" class="doc-canvas-host">
+      <main
+        ref="canvasHostRef"
+        class="doc-canvas-host"
+        @dragenter="handleCanvasDragEnter"
+        @dragover="handleCanvasDragOver"
+        @dragleave="handleCanvasDragLeave"
+        @drop="handleCanvasDrop"
+      >
+        <!-- 左侧常驻目录栏（贴边通高滑出，零阴影浮窗违和感；展开时同步右移编辑内容区不遮挡正文） -->
+        <Transition name="outline-pop">
+          <div v-if="leftOpen" class="outline-floating-shell">
+            <ForumEditorOutline
+              :headings="outlineHeadings"
+              :active-heading-id="activeHeadingId"
+              :attachments="attachmentItems"
+              :active-tab="outlineTab"
+              :is-plain-mode="isPlainMode"
+              :disabled="draft.submitting"
+              :image-count="imageCount"
+              :max-images="maxImages"
+              @update:active-tab="outlineTab = $event"
+              @collapse="leftOpen = false"
+              @jump-heading="jumpToHeading"
+              @insert-heading="insertQuickHeading"
+              @locate-attachment="locateAttachmentInBody"
+              @insert-attachment="(slot) => insertSlotTags([slot])"
+              @remove-attachment="handleRemoveAttachmentItem"
+            />
+          </div>
+        </Transition>
+
+        <!-- 左下角悬浮目录切换按钮（收起时轻量悬浮不占位，展开时平顺融入侧栏左下角） -->
+        <n-tooltip placement="right">
+          <template #trigger>
+            <button
+              type="button"
+              class="outline-floating-fab"
+              :class="{'is-open': leftOpen}"
+              :aria-expanded="leftOpen"
+              :aria-label="leftOpen ? '收起目录与附件' : '打开目录与附件'"
+              @click="toggleLeftPanel"
+            >
+              <ListTree :size="16" :stroke-width="1.85" />
+              <i v-if="warningAttachmentCount > 0 && !leftOpen" class="btn-alert-dot is-warn" aria-hidden="true" />
+            </button>
+          </template>
+          {{ leftOpen ? '收起目录与附件' : '目录与附件' }}
+        </n-tooltip>
+        <!-- ~ 正文画布图片拖入提示层 -->
+        <!-- * 说明：拖入本机图片经过写作画布时展示平铺虚线落点与剩余配额提示，pointer-events 透传不遮断拖放 -->
+        <Transition name="canvas-drop-fade">
+          <div
+            v-if="isCanvasImageDragOver"
+            class="canvas-drop-overlay"
+            :class="{'is-limit': isCanvasImageLimitReached}"
+            aria-hidden="true"
+          >
+            <div class="canvas-drop-card">
+              <div class="canvas-drop-icon">
+                <AlertCircle v-if="isCanvasImageLimitReached" :size="20" :stroke-width="1.75" />
+                <ImagePlus v-else :size="20" :stroke-width="1.75" />
+              </div>
+              <div class="canvas-drop-copy">
+                <strong>
+                  {{ isCanvasImageLimitReached ? `正文图片已达上限（${imageCount}/${maxImages}）` : '松开将图片插入正文' }}
+                </strong>
+                <span>
+                  <template v-if="isCanvasImageLimitReached">
+                    请先移除已有图片后再继续拖入
+                  </template>
+                  <template v-else>
+                    支持 JPEG、PNG、GIF、WebP，单张不超过 {{ maxImageSizeLabel }} ·
+                    <em class="type-mono">还可添加 {{ canvasImageRemainingSlots }} 张</em>
+                  </template>
+                </span>
+              </div>
+            </div>
+          </div>
+        </Transition>
         <!-- 选区悬浮快捷格式条（划词或键盘选中文本时就近浮现） -->
         <ForumEditorBubbleMenu
           v-if="!isPlainMode && !draft.loadingEditDetail && !draft.editLoadError"
           :editor="editor"
-          editor-mode="wysiwyg"
+          :editor-mode="editorMode"
           :host-el="canvasHostRef"
           :scroll-el="canvasScrollRef"
-          :source-textarea="null"
+          :source-textarea="sourceTextarea"
+          :text-style="textStyle"
           :disabled="draft.submitting"
           :active="isActive"
+          @source-format="handleSourceFormat"
+          @text-style="handleTextStyle"
         />
-
-        <!-- 左侧目录折叠后的左上角唤出按钮（与悬浮卡片左上角对齐） -->
-        <n-tooltip v-if="!leftOpen" placement="right">
-          <template #trigger>
-            <button
-              type="button"
-              class="outline-reopen-btn"
-              aria-label="展开文档目录栏"
-              @click="toggleLeftPanel"
-            >
-              <ChevronsRight :size="15" :stroke-width="1.9" />
-              <span>目录</span>
-            </button>
-          </template>
-          展开目录与附件栏
-        </n-tooltip>
 
         <div
           ref="canvasScrollRef"
           class="doc-canvas-scroll"
-          :class="{
-            'has-outline-clearance': floatingOutlineNeedsClearance,
-            'has-reopen-clearance': reopenButtonNeedsClearance,
-          }"
+          :class="{'is-outline-pushed': leftOpen}"
           @scroll.passive="handleCanvasScroll"
         >
           <div
@@ -1402,7 +1836,7 @@ onBeforeUnmount(() => {
                   ref="titleTextareaRef"
                   v-model="draft.title"
                   rows="1"
-                  maxlength="120"
+                  :maxlength="maxTitleChars"
                   class="doc-title-input"
                   placeholder="请输入帖子标题…"
                   :disabled="draft.submitting"
@@ -1463,9 +1897,9 @@ onBeforeUnmount(() => {
 
                   <span
                     class="meta-title-count type-mono"
-                    :class="{'is-over': titleCharCount > MAX_TITLE_CHARS, 'is-near': titleCharCount >= 100}"
+                    :class="{'is-over': titleCharCount > maxTitleChars, 'is-near': titleCharCount >= Math.floor(maxTitleChars * 0.85)}"
                   >
-                    标题 {{ titleCharCount }}/{{ MAX_TITLE_CHARS }}
+                    标题 {{ titleCharCount }}/{{ maxTitleChars }}
                   </span>
                 </div>
               </div>
@@ -1502,9 +1936,33 @@ onBeforeUnmount(() => {
 
               <!-- ~ 文档正文编辑区 -->
               <!-- 所见即所得无框文档画布 -->
-              <div v-if="!isPlainMode" class="doc-body-wysiwyg">
+              <div v-if="!isPlainMode && editorMode === 'wysiwyg'" class="doc-body-wysiwyg">
                 <EditorContent v-if="editor" :editor="editor" class="doc-prosemirror" />
                 <div class="doc-canvas-tail" aria-hidden="true" @click="focusBodyTail" />
+              </div>
+
+              <!-- 源码与只读预览共享帖子正文语法，窄画布下顺序排列。 -->
+              <div v-else-if="!isPlainMode" class="doc-body-source" :class="{'has-preview': showSourcePreview}">
+                <textarea
+                  ref="sourceTextarea"
+                  v-model="draft.body"
+                  class="plain-textarea source-textarea"
+                  :disabled="draft.submitting"
+                  aria-label="正文 Markdown 源码"
+                  placeholder="输入 Markdown 正文…"
+                  @select="readSourceSelection"
+                  @click="readSourceSelection"
+                  @keyup="readSourceSelection"
+                />
+                <section v-if="showSourcePreview" class="source-preview" aria-label="正文实时预览">
+                  <ForumBodyRenderer
+                    :body="draft.body"
+                    body-format="markdown"
+                    :mentions="draft.editingMentions"
+                    :preview-bindings="draft.bindings"
+                    allow-text-style
+                  />
+                </section>
               </div>
 
               <!-- 兼容旧版纯文本帖无框编辑 -->
@@ -1514,7 +1972,7 @@ onBeforeUnmount(() => {
                   class="plain-textarea"
                   :disabled="draft.submitting"
                   placeholder="请输入帖子正文…"
-                  maxlength="10000"
+                  :maxlength="maxBodyChars"
                 />
 
                 <div v-if="draft.plainKeepResources.length > 0" class="plain-attachments">
@@ -1549,7 +2007,7 @@ onBeforeUnmount(() => {
         :active-cover-url="activeCoverUrl"
         :can-restore-cover="canRestoreCover"
         :image-count="imageCount"
-        :max-images="MAX_IMAGES"
+        :max-images="maxImages"
         :video-label="videoLabel"
         :blueprint-label="blueprintLabel"
         :mod-label="modLabel"
@@ -1564,9 +2022,9 @@ onBeforeUnmount(() => {
         @restore-cover="coverPickerRef?.restoreExistingCover()"
         @remove-cover="coverPickerRef?.removeCover()"
         @insert-images="handleInsertImages"
-        @insert-video="handleInsertVideo"
+        @insert-video="openVideoPicker"
         @insert-blueprint="openBlueprintPicker"
-        @mod-action="handleModAction"
+        @insert-mod="openModPicker"
         @insert-save="openSavePicker"
         @save-draft="emit('save-draft')"
       />
@@ -1575,21 +2033,41 @@ onBeforeUnmount(() => {
     <!-- ~ 底部静默文档状态条 -->
     <footer class="doc-statusbar">
       <div class="status-left">
-        <span>{{ isPlainMode ? '旧版纯文本' : '可视化文档' }}</span>
+        <span>{{ isPlainMode ? '旧版纯文本' : editorMode === 'source' ? 'Markdown 源码' : '可视化文档' }}</span>
         <span class="status-sep" aria-hidden="true">·</span>
-        <span class="type-mono">{{ outlineHeadings.length }} 个标题</span>
+        <button
+          type="button"
+          class="status-link-btn type-mono"
+          :class="{'is-active': leftOpen && outlineTab === 'outline'}"
+          @click="openOutlineTab('outline')"
+        >
+          {{ outlineHeadings.length }} 个标题
+        </button>
         <span class="status-sep" aria-hidden="true">·</span>
-        <span class="type-mono">{{ attachmentItems.length }} 项附件</span>
+        <button
+          type="button"
+          class="status-link-btn type-mono"
+          :class="{'is-active': leftOpen && outlineTab === 'attachments'}"
+          @click="openOutlineTab('attachments')"
+        >
+          {{ attachmentItems.length }} 项附件
+        </button>
         <template v-if="!isPlainMode && mentionedUserIds.length > 0">
           <span class="status-sep" aria-hidden="true">·</span>
-          <span class="type-mono" :class="{'is-over': mentionedUserIds.length > FORUM_POST_MAX_MENTIONS}">
-            提及 {{ mentionedUserIds.length }}/{{ FORUM_POST_MAX_MENTIONS }}
+          <span class="type-mono" :class="{'is-over': mentionedUserIds.length > maxMentions}">
+            提及 {{ mentionedUserIds.length }}/{{ maxMentions }}
           </span>
         </template>
         <template v-if="!isPlainMode && emojiCount > 0">
           <span class="status-sep" aria-hidden="true">·</span>
-          <span class="type-mono" :class="{'is-over': emojiCount > FORUM_POST_MAX_EMOJIS}">
-            表情 {{ emojiCount }}/{{ FORUM_POST_MAX_EMOJIS }}
+          <span class="type-mono" :class="{'is-over': emojiCount > maxEmojis}">
+            表情 {{ emojiCount }}/{{ maxEmojis }}
+          </span>
+        </template>
+        <template v-if="!isPlainMode && styleCount > 0">
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="type-mono" :class="{'is-over': styleCount > maxStyles}">
+            样式 {{ styleCount }}/{{ maxStyles }}
           </span>
         </template>
       </div>
@@ -1597,27 +2075,54 @@ onBeforeUnmount(() => {
       <div class="status-right">
         <span v-if="!isEditing" class="status-hint">Ctrl+S 存草稿</span>
         <span class="status-sep" v-if="!isEditing" aria-hidden="true">·</span>
-        <span class="type-mono" :class="{'is-over': bodyCharCount > MAX_BODY_CHARS}">
-          正文 {{ bodyCharCount }} / {{ MAX_BODY_CHARS }}
+        <span class="type-mono" :class="{'is-over': bodyCharCount > maxBodyChars}">
+          正文 {{ bodyCharCount }} / {{ maxBodyChars }}
         </span>
       </div>
     </footer>
 
-    <!-- ~ 附属业务弹窗（蓝图选择 / 存档选择 / 模组市场 / 超链接 / 清空确认 / 内联 @ 检索器） -->
+    <!-- ~ 附属业务弹窗（蓝图选择 / 存档选择 / 模组市场 / 超链接 / 清空确认 / 内联 @ 检索器 / `/` 快捷指令浮层） -->
     <ForumMentionPicker
       ref="mentionPickerRef"
-      :open="!isPlainMode && !draft.submitting && mentionSuggest.active"
+      :open="!isPlainMode && editorMode === 'wysiwyg' && !draft.submitting && mentionSuggest.active"
       :query="mentionSuggest.query"
       :coords="mentionSuggest.coords"
       :post-id="draft.editingStatus === 'published' ? draft.editingPostId : 0"
-      :max-mentions="FORUM_POST_MAX_MENTIONS"
+      :max-mentions="maxMentions"
       :selected-user-ids="mentionedUserIds"
       @select="handleSelectMention"
       @close="mentionSuggest = {...mentionSuggest, active: false}"
     />
+    <ForumSlashMenu
+      ref="slashMenuRef"
+      :open="!isPlainMode && editorMode === 'wysiwyg' && !draft.submitting && slashSuggest.active && !mentionSuggest.active"
+      :query="slashSuggest.query"
+      :coords="slashSuggest.coords"
+      :text-style="textStyle"
+      :image-count="imageCount"
+      :max-images="maxImages"
+      :emoji-count="emojiCount"
+      :max-emojis="maxEmojis"
+      :has-video="hasVideo"
+      :has-blueprint="hasBlueprint"
+      :has-mod="hasMod"
+      :has-save="hasSave"
+      @command="handleSlashCommand"
+      @select-emoji="handleSlashEmoji"
+      @select-style="handleSlashTextStyle"
+      @close="handleDismissSlash"
+    />
+    <ForumVideoPickerModal
+      v-model:show="videoModalOpen"
+      :current-local="draft.bindings.video"
+      :current-remote="activeRemoteVideo"
+      :disabled="draft.submitting"
+      @confirm="handleConfirmVideo"
+      @remove="handleRemoveVideo"
+    />
     <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="draft.bindings.blueprint" @confirm="handleConfirmBlueprint" />
     <ForumSavePickerModal v-model:show="saveModalOpen" :initial="draft.bindings.save" @confirm="handleConfirmSave" />
-    <ForumModPickerModal v-model:show="modModalOpen" :initial="draft.bindings.mod" @confirm="handleConfirmThunderstoreMod" />
+    <ForumModPickerModal v-model:show="modModalOpen" :initial="draft.bindings.mod" @confirm="handleConfirmMod" />
 
     <n-modal v-model:show="linkModalOpen" preset="card" title="设置链接" style="width: min(90vw, 440px);">
       <n-input v-model:value="linkUrlInput" placeholder="https://example.com" clearable @keyup.enter="applyLink" />
@@ -1806,6 +2311,10 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--ds-error);
+
+  &.is-warn {
+    background: var(--ds-warning);
+  }
 }
 
 .publish-cta-btn {
@@ -1830,29 +2339,6 @@ onBeforeUnmount(() => {
   background: rgb(0 0 0 / 0.24);
 }
 
-.workspace-left-card {
-  position: absolute;
-  top: 16px;
-  left: 14px;
-  z-index: 16;
-  max-height: calc(100% - 32px);
-
-  &.is-overlay {
-    z-index: 25;
-  }
-}
-
-.outline-float-enter-active,
-.outline-float-leave-active {
-  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.outline-float-enter-from,
-.outline-float-leave-to {
-  opacity: 0;
-  transform: translateX(-8px);
-}
-
 .doc-canvas-host {
   position: relative;
   flex: 1;
@@ -1863,50 +2349,217 @@ onBeforeUnmount(() => {
   background: var(--ds-bg-panel-elevated);
 }
 
-.outline-reopen-btn {
+.outline-floating-shell {
   position: absolute;
-  top: 16px;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+}
+
+.outline-floating-fab {
+  position: absolute;
   left: 14px;
-  z-index: 10;
+  bottom: 14px;
+  z-index: 24;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 10px 0 8px;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: 1px solid var(--ds-border-default);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.06);
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 
   &:hover {
     border-color: var(--ds-border-strong);
     background: var(--ds-hover-bg);
     color: var(--ds-text-primary);
   }
+
+  &.is-open {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ds-text-primary);
+    box-shadow: none;
+
+    &:hover {
+      border-color: var(--ds-border-subtle);
+      background: var(--ds-hover-bg);
+    }
+  }
+}
+
+.outline-pop-enter-active,
+.outline-pop-leave-active {
+  transition:
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.outline-pop-enter-from,
+.outline-pop-leave-to {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .outline-pop-enter-active,
+  .outline-pop-leave-active {
+    transition: opacity 110ms ease;
+  }
+
+  .outline-pop-enter-from,
+  .outline-pop-leave-to {
+    transform: none;
+  }
+}
+
+:global(.ds-page-animations-off) .outline-pop-enter-active,
+:global(.ds-page-animations-off) .outline-pop-leave-active {
+  transition: none;
+}
+
+.canvas-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1.5px dashed var(--ds-brand);
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 84%, transparent);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+
+  &.is-limit {
+    border-color: var(--ds-warning-border);
+  }
+}
+
+.canvas-drop-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(460px, calc(100% - 32px));
+  padding: 14px 18px;
+  border-radius: 6px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-primary);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
+}
+
+.canvas-drop-overlay.is-limit .canvas-drop-card {
+  border-color: var(--ds-warning-border);
+}
+
+.canvas-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 4px;
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  flex-shrink: 0;
+}
+
+.canvas-drop-overlay.is-limit .canvas-drop-icon {
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+}
+
+.canvas-drop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+
+  strong {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ds-text-primary);
+  }
+
+  span {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ds-text-muted);
+  }
+
+  em {
+    font-style: normal;
+    color: var(--ds-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.canvas-drop-overlay.is-limit .canvas-drop-copy strong {
+  color: var(--ds-warning);
+}
+
+.canvas-drop-fade-enter-active,
+.canvas-drop-fade-leave-active {
+  transition: opacity 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.canvas-drop-fade-enter-from,
+.canvas-drop-fade-leave-to {
+  opacity: 0;
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-drop-fade-enter-active,
+  .canvas-drop-fade-leave-active {
+    transition: opacity 120ms ease;
+  }
+
+  .canvas-drop-fade-enter-from,
+  .canvas-drop-fade-leave-to {
+    transform: none;
+  }
+}
+
+:global(.ds-page-animations-off) .canvas-drop-fade-enter-active,
+:global(.ds-page-animations-off) .canvas-drop-fade-leave-active {
+  transition: none;
 }
 
 .doc-canvas-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   scroll-behavior: smooth;
   padding: 28px clamp(24px, 4vw, 64px) 0;
-  transition:
-    padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding-top 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  margin-left: 0;
+  transition: margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  &.has-outline-clearance {
-    padding-left: 262px;
+  &.is-outline-pushed {
+    margin-left: 236px;
   }
+}
 
-  &.has-reopen-clearance {
-    padding-top: 56px;
+@media (prefers-reduced-motion: reduce) {
+  .doc-canvas-scroll {
+    transition: none;
   }
+}
+
+:global(.ds-page-animations-off) .doc-canvas-scroll {
+  transition: none;
 }
 
 .doc-paper {
@@ -1929,6 +2582,27 @@ onBeforeUnmount(() => {
   background: var(--ds-bg-panel-elevated);
   padding: 0 16px;
   overflow: hidden;
+
+  &.is-two-row {
+    padding: 0;
+
+    .toolbar-skeleton-rail {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      min-height: 0;
+    }
+
+    .toolbar-skeleton-band {
+      width: 100%;
+      min-height: 36px;
+      padding: 4px 12px;
+
+      &.is-actions {
+        border-top: 1px solid var(--ds-border-subtle);
+      }
+    }
+  }
 }
 
 .toolbar-skeleton-rail {
@@ -1937,6 +2611,14 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 5px;
   min-height: 40px;
+}
+
+.toolbar-skeleton-band {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
 }
 
 .toolbar-skeleton-sep {
@@ -2483,6 +3165,33 @@ onBeforeUnmount(() => {
   cursor: text;
 }
 
+.doc-body-source {
+  display: grid;
+  align-items: start;
+  gap: 16px;
+  padding-bottom: 38px;
+
+  &.has-preview { grid-template-columns: repeat(auto-fit, minmax(min(100%, 264px), 1fr)); }
+}
+
+.plain-textarea.source-textarea {
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 6px;
+  font-family: var(--ds-font-mono);
+  font-size: 13px;
+
+  &:focus-visible { outline: 2px solid var(--ds-focus-ring); }
+}
+
+.source-preview {
+  min-width: 0;
+  min-height: 80px;
+  padding: 8px 10px;
+  border-left: 1px solid var(--ds-border-subtle);
+  overflow-wrap: anywhere;
+}
+
 // =============== 旧版纯文本帖无框编辑 ===============
 .doc-body-plain {
   display: flex;
@@ -2589,6 +3298,23 @@ onBeforeUnmount(() => {
 
 .status-sep {
   opacity: 0.45;
+}
+
+.status-link-btn {
+  padding: 1px 4px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover,
+  &.is-active {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
 }
 
 .status-right .is-over {

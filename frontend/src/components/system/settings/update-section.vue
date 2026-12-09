@@ -18,6 +18,7 @@ const message = useMessage()
 const {appVersion, loadAppVersion} = useAppVersion()
 const {
   appUpdateInfo,
+  hasAvailableAppUpdate,
   appUpdateCheckedAt,
   isCheckingAppUpdate,
   isUpdatingApp,
@@ -41,7 +42,7 @@ const status = computed<UpdateStatus>(() => {
   if (isCheckingAppUpdate.value) return 'checking'
   if (checkError.value) return 'error'
   if (!appUpdateInfo.value) return 'idle'
-  return appUpdateInfo.value.hasUpdate && appUpdateInfo.value.assetName ? 'available' : 'latest'
+  return hasAvailableAppUpdate.value ? 'available' : 'latest'
 })
 const latestVersionText = computed(() => appUpdateInfo.value?.latestVersion || '—')
 const releaseTitle = computed(() => appUpdateInfo.value?.releaseName || appUpdateInfo.value?.latestVersion || '')
@@ -50,6 +51,10 @@ const checkErrorInfo = computed(() => describeUpdateError(checkError.value))
 const platformText = computed(() => {
   const info = appUpdateInfo.value
   return info?.os ? `${info.os}/${info.arch}` : '—'
+})
+const channelLabel = computed(() => {
+  const channel = appUpdateInfo.value?.channel
+  return channel === 'gitee' ? 'Gitee' : channel === 'github' ? 'GitHub' : ''
 })
 // 说明：优先展示本页最近一次检查（含失败）的时间；复用启动时缓存结果时回退到成功缓存时间。
 const lastCheckedText = computed(() => {
@@ -185,7 +190,7 @@ const openReleasePage = (): void => {
     </n-popconfirm>
     <template #hint>
       <span v-if="isUpdatingApp" class="update-progress-hint" role="status">{{ appUpdateDetail }}</span>
-      <template v-else>当前运行环境：{{ platformText }}　上次检查：{{ lastCheckedText }}</template>
+      <template v-else>当前运行环境：{{ platformText }}<template v-if="channelLabel">　更新渠道：{{ channelLabel }}</template>　上次检查：{{ lastCheckedText }}</template>
     </template>
 
     <!-- ~ 发布说明 -->

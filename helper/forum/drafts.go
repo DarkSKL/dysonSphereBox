@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,7 +47,7 @@ var draftEmojiTokenPattern = regexp.MustCompile(`\[\[emoji:[a-z][a-z0-9_-]{0,23}
 // 使用：hydrateDraftBindings 编解码草稿 JSON 快照。
 // 边界：仅保留与新建帖子相关的本地绑定，不持久化远端已有资源。
 type persistedDraftBindings struct {
-	// Images 职责：保存 image1..image8 本地文件绑定；使用：恢复预览令牌；边界：文件缺失时剔除并提示。
+	// Images 职责：保存 image1..image32 本地文件绑定；使用：恢复预览令牌；边界：文件缺失时剔除并提示。
 	Images map[string]*api.SelectedLocalFile `json:"images"`
 	// Video 职责：保存单个 MP4 视频本地绑定；使用：恢复预览令牌；边界：文件缺失时清空并提示。
 	Video *api.SelectedLocalFile `json:"video"`
@@ -177,7 +178,7 @@ func SaveDraft(scopeKey string, input api.SaveLocalDraftRequest) (api.LocalDraft
 	if core.GLOBAL.DB == nil {
 		return api.LocalDraftSummary{}, failure("unavailable", "本地数据库尚未就绪")
 	}
-	cleanedBindings, err := sanitizeDraftBindingsForStorage(input.BindingsJSON)
+	cleanedBindings, err := sanitizeDraftBindingsForStorage(input.BindingsJSON, LocalDraftBindingsLimit(ActiveLimits(input.SessionKey)))
 	if err != nil {
 		return api.LocalDraftSummary{}, err
 	}
@@ -277,13 +278,16 @@ func buildDraftExcerpt(body string) string {
 // sanitizeDraftBindingsForStorage 校验并剥离临时预览 URL 与令牌后再持久化草稿绑定 JSON。
 // 职责：保证落盘的绑定结构规范且不保存跨重启失效的预览令牌。
 // 使用：SaveDraft 调用。
-// 边界：空字符串归一化为空绑定对象；超过 1 MiB 返回 invalidInput。
-func sanitizeDraftBindingsForStorage(raw string) ([]byte, error) {
+// 边界：空字符串归一化为空绑定对象；超过动态上限返回 invalidInput。
+func sanitizeDraftBindingsForStorage(raw string, maxBytes int) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return []byte(`{"images":{},"video":null,"blueprint":null,"mod":null,"save":null}`), nil
 	}
-	if len(trimmed) > maxLocalDraftBindingsBytes {
+	if maxBytes < maxLocalDraftBindingsBytes {
+		maxBytes = maxLocalDraftBindingsBytes
+	}
+	if len(trimmed) > maxBytes {
 		return nil, InvalidInput("草稿附件信息超过大小限制")
 	}
 	var parsed persistedDraftBindings
@@ -455,16 +459,22 @@ func fallbackFileName(name, fallback string) string {
 	return fallback
 }
 
-// ValidateDraftTextLengths 校验草稿标题与正文是否满足论坛字符数上限。
-// 职责：为 SaveLocalDraft 提供与发帖一致的文本长度边界校验。
+// ValidateDraftTextLengths 校验草稿标题与正文是否满足当前生效论坛字符数上限。
+// 职责：为 SaveLocalDraft 提供与发帖一致的动态文本长度边界校验。
 // 使用：ForumService.SaveLocalDraft 调用。
 // 边界：允许草稿标题或正文为空（方便写作中途暂存），仅拦截超长。
 func ValidateDraftTextLengths(title, body string) error {
-	if utf8.RuneCountInString(strings.TrimSpace(title)) > 120 {
-		return InvalidInput("草稿标题不能超过 120 个字符")
+	return ValidateDraftTextLengthsWithLimits(title, body, ActiveLimits(""))
+}
+
+// ValidateDraftTextLengthsWithLimits 按指定生效论坛限制校验草稿标题与正文长度。
+func ValidateDraftTextLengthsWithLimits(title, body string, limits api.ForumLimits) error {
+	limits = NormalizeLimits(limits)
+	if utf8.RuneCountInString(strings.TrimSpace(title)) > limits.Post.TitleMaxChars {
+		return InvalidInput("草稿标题不能超过 " + strconv.Itoa(limits.Post.TitleMaxChars) + " 个字符")
 	}
-	if utf8.RuneCountInString(body) > 10000 {
-		return InvalidInput("草稿正文不能超过 10,000 个字符")
+	if utf8.RuneCountInString(body) > limits.Post.BodyMaxChars {
+		return InvalidInput("草稿正文不能超过 " + strconv.Itoa(limits.Post.BodyMaxChars) + " 个字符")
 	}
 	return nil
 }

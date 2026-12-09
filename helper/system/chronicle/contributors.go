@@ -65,7 +65,7 @@ var knownContributorSeeds = []knownContributorSeed{
 // BuildContributors 从提交历史自动识别贡献者、按账号/姓名归并去重，并补全主要贡献模块与角色信息。
 // 职责：解决同一贡献者使用多个 git 邮箱导致重复展示的问题，并与历史持久化档案合并保留 Gitee 头像和简介。
 // 使用：Gitee API 拉取与开发期 git 同步完成后调用。
-// 边界：不会编造履历，自动生成的简介严格基于真实提交时间、提交次数与命中模块。
+// 边界：只读提交和既有档案，返回新切片；自动生成的简介基于真实提交记录。
 func BuildContributors(commits []CommitRecord, existing []ContributorRecord) []ContributorRecord {
 	existingByID := make(map[string]ContributorRecord, len(existing))
 	existingByKey := make(map[string]ContributorRecord, len(existing)*3)
@@ -465,6 +465,7 @@ func downloadAvatarDataURI(ctx context.Context, client *http.Client, avatarURL s
 	return dataURI, raw, ext, nil
 }
 
+// 职责：原子保存贡献者头像；使用：多个渠道独立补全资料；边界：同名头像可被替换，其他写入者的临时文件不受影响。
 func saveAvatarBinary(id string, ext string, raw []byte) error {
 	if len(raw) == 0 {
 		return nil
@@ -478,7 +479,20 @@ func saveAvatarBinary(id string, ext string, raw []byte) error {
 		return err
 	}
 	filePath := filepath.Join(dir, slugifyIdentity(id)+ext)
-	return os.WriteFile(filePath, raw, 0644)
+	temp, err := os.CreateTemp(dir, ".avatar-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	_, writeErr := temp.Write(raw)
+	closeErr := temp.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(temp.Name(), filePath)
 }
 
 func findKnownSeed(id string) (knownContributorSeed, bool) {

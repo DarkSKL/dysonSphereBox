@@ -32,6 +32,39 @@ export type ForumTitleOrnamentPosition = '' | 'top-left' | 'top-right' | 'left' 
 
 export type ForumTitleEquipMode = 'auto' | 'manual'
 
+export interface ForumPostLimits {
+  titleMaxChars: number
+  bodyMaxChars: number
+  maxImages: number
+  maxEmojis: number
+  maxMentions: number
+  maxStyles: number
+}
+
+export interface ForumReplyLimits {
+  bodyMaxChars: number
+  maxImages: number
+  maxEmojis: number
+  maxMentions: number
+}
+
+export interface ForumFileLimits {
+  maxImageBytes: number
+  maxVideoBytes: number
+  maxBlueprintBytes: number
+  maxModBytes: number
+  maxSaveBytes: number
+  maxCoverBytes: number
+  maxAuthorBannerBytes: number
+  quotaBytes: number
+}
+
+export interface ForumLimits {
+  post: ForumPostLimits
+  reply: ForumReplyLimits
+  files: ForumFileLimits
+}
+
 export interface ForumTitleBadge {
   code: string
   name: string
@@ -291,6 +324,22 @@ export interface ForumUpdatePostResult {
   review?: ForumPublicationReview
 }
 
+/** 已验证会话反查到的公开帖子位置，短码大小写保持不变。 */
+export interface ForumShareResolveResult {
+  readonly shareCode: string
+  readonly postId: number
+  readonly authorUsername: string
+}
+
+/** 服务端签发的规范短链及可直接复制的分享文案。 */
+export interface ForumPostShareResult extends ForumShareResolveResult {
+  readonly sharePath: string
+  readonly shareUrl: string
+  readonly title: string
+  readonly categoryName: string
+  readonly copyText: string
+}
+
 export interface ForumPage<T> {
   page: number
   pageSize: number
@@ -331,7 +380,7 @@ export interface ForumTakenDownBinding {
 }
 
 export interface ForumDraftBindings {
-  /** key 为 image1..image8（本次新上传的本地图片） */
+  /** key 为 image1..image32（本次新上传的本地图片） */
   images: Record<string, ForumSelectedLocalFile>
   video: ForumSelectedLocalFile | null
   blueprint: ForumBlueprintDraft | null

@@ -39,19 +39,22 @@ const (
 // 边界：仅接受 JPEG/PNG/WebP 且不超过 2 MiB、2560×1024；失败不缓存也不修改前端状态。
 // 逻辑流：1. 限长解码 Base64 并嗅探图片类型 => 2. 校验 JPEG/PNG 完整性与宽高上限 => 3. 构造单字段 banner multipart => 4. 发送认证请求并映射业务错误。
 func UploadMyBanner(ctx context.Context, sessionKey, fileName, contentBase64 string) (api.AuthorBannerResult, error) {
+	maxBytes := ActiveLimits(sessionKey).Files.MaxAuthorBannerBytes
+	maxBytesInt := int(maxBytes)
+	limitText := FormatByteLimit(maxBytes)
 	encoded := strings.TrimSpace(contentBase64)
 	if encoded == "" {
 		return api.AuthorBannerResult{}, InvalidInput("请先选择要上传的主页封面图片")
 	}
-	if len(encoded) > base64.StdEncoding.EncodedLen(MaxProfileBannerBytes) {
-		return api.AuthorBannerResult{}, failure("fileTooLarge", "个人主页封面不能超过 2 MiB，请重新裁剪或选择较小图片")
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxBytesInt) {
+		return api.AuthorBannerResult{}, failure("fileTooLarge", "个人主页封面不能超过 "+limitText+"，请重新裁剪或选择较小图片")
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(data) == 0 {
 		return api.AuthorBannerResult{}, InvalidInput("封面图片数据无效，请重新选择图片")
 	}
-	if len(data) > MaxProfileBannerBytes {
-		return api.AuthorBannerResult{}, failure("fileTooLarge", "个人主页封面不能超过 2 MiB，请重新裁剪或选择较小图片")
+	if len(data) > maxBytesInt {
+		return api.AuthorBannerResult{}, failure("fileTooLarge", "个人主页封面不能超过 "+limitText+"，请重新裁剪或选择较小图片")
 	}
 
 	contentType, defaultName, err := validateProfileBannerImage(data)
@@ -192,7 +195,7 @@ func bannerUploadFailure(err error) error {
 		case "invalid":
 			return failure("invalid", "封面图片格式、尺寸或内容不符合要求（仅支持 JPEG/PNG/WebP，不超过 2560 × 1024）")
 		case "fileTooLarge":
-			return failure("fileTooLarge", "个人主页封面不能超过 2 MiB，请压缩或重新裁剪后重试")
+			return failure("fileTooLarge", "个人主页封面不能超过 "+FormatByteLimit(ActiveLimits("").Files.MaxAuthorBannerBytes)+"，请压缩或重新裁剪后重试")
 		}
 	}
 	return mapped

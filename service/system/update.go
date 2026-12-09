@@ -28,6 +28,10 @@ type UpdateService struct {
 	prepared *updaterApply.PreparedUpdate
 	// result 职责：复用本次准备结果；使用：重复调用返回同一结果；边界：不表示新版已经运行。
 	result *appUpdater.UpdateResult
+	// confirmedChannel 职责：保留本次准备的原始确认渠道；使用：同版本回退后的重复调用；边界：实际下载来源以 result.Check 为准。
+	confirmedChannel string
+	// confirmedReleaseID 职责：保留原渠道的发布 ID；使用：校验重复确认；边界：不能与备用渠道的 ID 混用。
+	confirmedReleaseID string
 	// handedOff 职责：避免重复启动更新助手；使用：交接成功后置位；边界：失败时允许重试。
 	handedOff bool
 }
@@ -55,7 +59,9 @@ func (service *UpdateService) UpdateAppSelf(channel string, releaseID string, ve
 	}
 	defer service.mu.Unlock()
 	if service.prepared != nil {
-		if service.result.Check.Channel != channel || service.result.Check.ReleaseID != releaseID || service.result.TargetVersion != version {
+		matchesConfirmation := channel == service.confirmedChannel && releaseID == service.confirmedReleaseID
+		matchesDownload := channel == service.result.Check.Channel && releaseID == service.result.Check.ReleaseID
+		if service.result.TargetVersion != version || (!matchesConfirmation && !matchesDownload) {
 			return nil, errors.New("已有其他版本准备完成，请先退出并安装")
 		}
 		return service.result, nil
@@ -71,6 +77,7 @@ func (service *UpdateService) UpdateAppSelf(channel string, releaseID string, ve
 	}
 	service.result, service.prepared = result, prepared
 	if result.Prepared {
+		service.confirmedChannel, service.confirmedReleaseID = channel, releaseID
 		systemHelper.RecordUpdatePrepared(core.Version, result)
 	}
 	return result, nil
@@ -89,6 +96,7 @@ func (service *UpdateService) PrepareAppExitUpdate() error {
 	if err := service.prepared.StartAfterExit(os.Getpid()); err != nil {
 		cleanupErr := service.prepared.Discard()
 		service.prepared, service.result = nil, nil
+		service.confirmedChannel, service.confirmedReleaseID = "", ""
 		err = fmt.Errorf("更新助手未能启动，本次退出不安装更新，当前版本保持不变：%w", errors.Join(err, cleanupErr))
 		systemHelper.RecordUpdateSelfFailure(core.Version, err)
 		return err

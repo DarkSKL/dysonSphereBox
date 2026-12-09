@@ -1,12 +1,14 @@
 import {ref, shallowRef} from 'vue'
 import * as forumBindings from '../../wailsjs/go/forum/ForumService'
 import {forum as forumModels} from '../../wailsjs/go/models'
+import {ClipboardSetText} from '../../wailsjs/runtime/runtime'
 import {accountSessionKey, syncAccountSessionFromBackend, verifiedAccountSession} from '../pages/services/account'
 import type {
   ForumAuthorProfile,
   ForumCategory,
   ForumCoverAction,
   ForumDeleteReplyResult,
+  ForumLimits,
   ForumLocalDraftDetail,
   ForumLocalDraftSummary,
   ForumMentionSearchPage,
@@ -17,6 +19,7 @@ import type {
   ForumMyTitleCenter,
   ForumPage,
   ForumPostDetail,
+  ForumPostShareResult,
   ForumPostSort,
   ForumPostSummary,
   ForumReply,
@@ -24,6 +27,7 @@ import type {
   ForumReportTargetType,
   ForumResource,
   ForumSelectedLocalFile,
+  ForumShareResolveResult,
   ForumTitleStylesheet,
   ForumUpdatePostResult,
   PendingForumModTarget,
@@ -53,6 +57,8 @@ const errorLabels: Record<string, string> = {
   conflict: '请求标识已用于其他内容，或目标状态已变化。',
   rateLimited: '操作过于频繁，请稍后再试。',
   unavailable: '论坛服务暂不可用，请稍后重试。',
+  shareUnavailable: '当前服务端暂未开放帖子分享链接，请稍后再试。',
+  forbidden: '当前账号无权执行该论坛操作。',
   unsupported: '当前服务器暂未提供该社区论坛功能。',
   bridgeUnsupported: '当前客户端运行进程尚未包含最新社区接口，请重启客户端后重试。',
   timeout: '请求超时，请稍后重试。已填写的内容和所选文件会保留。',
@@ -108,6 +114,33 @@ async function runSessionCall<T>(methodName: keyof typeof forumBindings, invoke:
       void syncAccountSessionFromBackend(failure.reason, failure.message)
     }
     throw failure
+  }
+}
+
+// =============== 论坛分享桥接 ===============
+// 说明：生成和反查均由后端捕获并校验当前已验证会话，前端复核在途响应所属会话。
+/** 获取公开帖子的规范短链及分享文案。 */
+export function createForumPostShare(postId: number): Promise<ForumPostShareResult> {
+  return runSessionCall('CreatePostShare', () => forumBindings.CreatePostShare(postId))
+}
+
+/** 实时解析公开帖子的短码。 */
+export function resolveForumPostShare(code: string): Promise<ForumShareResolveResult> {
+  return runSessionCall('ResolvePostShare', () => forumBindings.ResolvePostShare(code))
+}
+
+/** 使用桌面剪贴板原样写入后端生成的文案或短链。 */
+export async function copyForumShareText(text: string): Promise<void> {
+  if (!await ClipboardSetText(text)) throw new Error('写入剪贴板失败，请重试')
+}
+
+/** 打开系统保存对话框将分享卡片 PNG 写入本机；用户取消时返回空字符串。 */
+export async function saveForumShareCardImage(fileName: string, pngBase64: string): Promise<string> {
+  assertBridgeMethod('SaveShareCardImage')
+  try {
+    return await forumBindings.SaveShareCardImage(fileName, pngBase64)
+  } catch (error) {
+    throw normalizeForumError(error)
   }
 }
 
@@ -245,6 +278,13 @@ export async function fetchForumMyPostDetail(postId: number, force = false, snap
   return runSessionCall('MyPostDetail', (sessionKey) =>
     forumBindings.MyPostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force, snapshotOnly})),
   ) as Promise<ForumMyPostDetail>
+}
+
+/** 读取服务端当前生效的论坛内容与附件限制配置（由服务端 config.yaml 驱动）。 */
+export async function fetchForumLimits(force = false, snapshotOnly = false): Promise<ForumLimits> {
+  return runSessionCall('Limits', (sessionKey) =>
+    forumBindings.Limits(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
+  ) as Promise<ForumLimits>
 }
 
 /** 读取当前登录作者的托管配额与各状态帖子统计。 */
@@ -573,6 +613,42 @@ export async function selectForumImages(maxCount: number): Promise<{files: Forum
   assertBridgeMethod('SelectImages')
   try {
     const result = await forumBindings.SelectImages(maxCount)
+    return {
+      files: (result.files ?? []) as ForumSelectedLocalFile[],
+      canceled: Boolean(result.canceled),
+    }
+  } catch (error) {
+    throw normalizeForumError(error)
+  }
+}
+
+/** 校验拖入编辑器的本机图片路径并注册受控本地预览，不复制原文件。 */
+export async function prepareForumDroppedImages(
+  paths: string[],
+  maxCount: number,
+): Promise<{files: ForumSelectedLocalFile[]; canceled: boolean}> {
+  assertBridgeMethod('PrepareImages')
+  try {
+    const result = await forumBindings.PrepareImages(paths, maxCount)
+    return {
+      files: (result.files ?? []) as ForumSelectedLocalFile[],
+      canceled: Boolean(result.canceled),
+    }
+  } catch (error) {
+    throw normalizeForumError(error)
+  }
+}
+
+/** 在无法解析磁盘路径时暂存拖入图片二进制并注册受控本地预览。 */
+export async function stageForumDroppedImages(
+  files: Array<{name: string; contentBase64: string}>,
+  maxCount: number,
+): Promise<{files: ForumSelectedLocalFile[]; canceled: boolean}> {
+  assertBridgeMethod('StageDroppedImages')
+  try {
+    const result = await forumBindings.StageDroppedImages(
+      forumModels.StageDroppedImagesRequest.createFrom({files, maxCount}),
+    )
     return {
       files: (result.files ?? []) as ForumSelectedLocalFile[],
       canceled: Boolean(result.canceled),

@@ -14,14 +14,15 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"time"
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
 
 // CheckAppUpdate 检查发布渠道中是否存在新版本。
-// 职责：按优先级读取首个有匹配 Release 的渠道并判断新旧。
+// 职责：并发读取渠道发布并选出最新版。
 // 使用：由系统更新服务或设置页检查更新动作调用。
-// 边界：当前渠道出错或没有适用 Release 时检查下一渠道，全部失败时返回聚合错误。
+// 边界：有效发布出现后限制同伴等待；全部无有效发布时保留各渠道错误。
 func CheckAppUpdate(ctx context.Context) (*CheckResult, error) {
 	channels, err := systemAPI.RepositoryChannels()
 	if err != nil {
@@ -35,7 +36,9 @@ type sourceFactory func(string) (selfupdate.Source, error)
 
 // selectedReleaseSource 职责：将候选限制为用户确认的发布记录；使用：下载前重查；边界：附件仍由原始渠道缓存与下载。
 type selectedReleaseSource struct {
+	// Source 职责：提供完整元数据和附件能力；使用：发布筛选与下载；边界：缓存仍归原始源所有。
 	selfupdate.Source
+	// id 职责：保存用户确认的记录 ID；使用：筛选发布；边界：只在当前渠道内有意义。
 	id int64
 }
 
@@ -53,31 +56,75 @@ func (selection selectedReleaseSource) ListReleases(ctx context.Context, reposit
 	return nil, nil
 }
 
-// checkChannels 职责：执行渠道回退；使用：CheckAppUpdate 调用；边界：全部渠道均确认无适用版本时返回空结果。
+// checkChannels 职责：按生产时限择优检查；使用：CheckAppUpdate 调用；边界：宽限仅在收到有效发布后生效。
 func checkChannels(ctx context.Context, channels []systemAPI.RepositoryChannel, newSource sourceFactory) (*CheckResult, error) {
-	var failures error
-	var emptyResult *CheckResult
-	for _, channel := range channels {
-		release, _, err := detectRelease(ctx, channel, 0, newSource)
-		if err != nil {
-			failures = errors.Join(failures, err)
-			continue
-		}
-		result := buildCheckResult(channel.ID, release)
-		if release != nil {
-			return result, nil
-		}
-		if emptyResult == nil {
-			emptyResult = result
+	return checkChannelsWithGrace(ctx, channels, newSource, appUpdatePeerGraceTimeout)
+}
+
+// 职责：传递单渠道检测结果；使用：检查协程向收集循环写入；边界：下标始终对应原始清单。
+type channelCheckOutcome struct {
+	// index 职责：定位结果所属渠道；使用：平局优先级和错误排序；边界：与完成顺序无关。
+	index int
+	// release 职责：保存适用发布；使用：版本比较；边界：空值表示没有适用版本或检测失败。
+	release *selfupdate.Release
+	// err 职责：保存检测失败原因；使用：无获胜版本时聚合；边界：失败不启动宽限。
+	err error
+}
+
+// 职责：并发收集发布；使用：应用检查及定时测试；边界：完成、取消或宽限到期后立即结束等待。
+// 逻辑流：1. 并行查各渠道 => 2. 比较有效发布并开启一次宽限 => 3. 返回胜出版本、按顺序聚合的错误或空结果。
+func checkChannelsWithGrace(ctx context.Context, channels []systemAPI.RepositoryChannel, newSource sourceFactory, graceTimeout time.Duration) (*CheckResult, error) {
+	if len(channels) == 0 {
+		return nil, errors.New("没有配置应用更新渠道")
+	}
+	peerCtx, cancelPeers := context.WithCancel(ctx)
+	defer cancelPeers()
+	outcomes := make(chan channelCheckOutcome, len(channels))
+	for index, channel := range channels {
+		go func() {
+			release, _, err := detectRelease(peerCtx, channel, 0, newSource)
+			outcomes <- channelCheckOutcome{index: index, release: release, err: err}
+		}()
+	}
+
+	failures := make([]error, len(channels))
+	emptyIndex := len(channels)
+	var best channelCheckOutcome
+	var grace <-chan time.Time
+collect:
+	for pending := len(channels); pending > 0; pending-- {
+		select {
+		case outcome := <-outcomes:
+			switch {
+			case outcome.err != nil:
+				failures[outcome.index] = outcome.err
+			case outcome.release == nil:
+				emptyIndex = min(emptyIndex, outcome.index)
+			default:
+				if best.release == nil && pending > 1 {
+					timer := time.NewTimer(graceTimeout)
+					defer timer.Stop()
+					grace = timer.C
+				}
+				comparison := updaterRelease.Compare(outcome.release, best.release)
+				if best.release == nil || comparison > 0 || (comparison == 0 && outcome.index < best.index) {
+					best = outcome
+				}
+			}
+		case <-grace:
+			cancelPeers()
+			break collect
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	if failures != nil {
-		return nil, failures
+	if best.release != nil {
+		return buildCheckResult(channels[best.index].ID, best.release), nil
 	}
-	if emptyResult != nil {
-		return emptyResult, nil
+	if err := errors.Join(failures...); err != nil {
+		return nil, err
 	}
-	return nil, errors.New("没有配置应用更新渠道")
+	return buildCheckResult(channels[emptyIndex].ID, nil), nil
 }
 
 // detectRelease 职责：在一个仓库查找最新或指定版本；使用：检查与下载准备；边界：附件源与检测返回的 Release 必须配对。

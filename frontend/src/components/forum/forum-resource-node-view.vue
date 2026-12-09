@@ -4,13 +4,28 @@ import {NodeViewWrapper, type NodeViewProps} from '@tiptap/vue-3'
 import {computed, ref, watch} from 'vue'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumDraftBindings, ForumResource} from '../../types/forum'
-import {isNumericResourceSlot} from '../../utils/forum-markdown'
+import {isImageResourceSlot, isNumericResourceSlot} from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 编辑器内嵌资源块视图 ===============
-// 说明：在所见即所得正文中原位预览新选本地文件、编辑态已有远端媒体/附件与已下架占位提示。
-// 交互：提供简洁单操作「移除」按钮；远端资源移除仅删除正文节点，支持编辑器撤销恢复。
+// 说明：在所见即所得正文中原位预览新选本地文件、编辑态已有远端媒体/附件与已下架占位提示，
+//       其中蓝图、模组与存档卡与阅读态 ForumResourceCard 严格对齐同一套工坊附件条视觉语言。
+// 交互：提供克制单操作「移除」按钮；远端资源移除仅删除正文节点，支持编辑器撤销恢复。
 // 边界：不暴露内部槽位标签语法；未绑定或已下架节点展示清晰中文警示。
+
+interface NodeMetaPart {
+  readonly text: string
+  readonly mono?: boolean
+}
+
+interface NodeResourceSpec {
+  readonly kind: 'blueprint' | 'mod' | 'save'
+  readonly kindLabel: string
+  readonly title: string
+  readonly metaParts: readonly NodeMetaPart[]
+  readonly removeTitle: string
+  readonly isLocal: boolean
+}
 
 const props = defineProps<NodeViewProps>()
 
@@ -20,7 +35,7 @@ const bindings = computed<ForumDraftBindings>(() => {
   return getter ? getter() : {images: {}, video: null, blueprint: null, mod: null, save: null}
 })
 
-const imageFile = computed(() => (/^image[1-8]$/.test(slot.value) ? bindings.value.images[slot.value] ?? null : null))
+const imageFile = computed(() => (isImageResourceSlot(slot.value) ? bindings.value.images[slot.value] ?? null : null))
 const videoFile = computed(() => (slot.value === 'video' ? bindings.value.video : null))
 const blueprintDraft = computed(() => (slot.value === 'blueprint' ? bindings.value.blueprint : null))
 const modDraft = computed(() => (slot.value === 'mod' ? bindings.value.mod : null))
@@ -49,6 +64,120 @@ watch(activeImageUrl, () => {
   imageFailed.value = false
 })
 
+// 将本地草稿与远端蓝图/模组/存档统一映射为与阅读态一致的规格描述（[类型] · [格式/坐标] · [体量/版本]）。
+const gameResourceSpec = computed<NodeResourceSpec | null>(() => {
+  if (blueprintDraft.value) {
+    const bp = blueprintDraft.value
+    const metaParts: NodeMetaPart[] = bp.mode === 'file'
+      ? [
+          {text: 'TXT 文件'},
+          ...((bp.file?.size ?? 0) > 0 ? [{text: formatFileSize(bp.file?.size ?? 0), mono: true}] : []),
+        ]
+      : [
+          {text: '内联编码'},
+          {text: `${bp.blueprintCode?.length ?? 0} 字符`, mono: true},
+        ]
+    return {
+      kind: 'blueprint',
+      kindLabel: '蓝图',
+      title: bp.name || '未命名蓝图',
+      metaParts,
+      removeTitle: '移除蓝图',
+      isLocal: true,
+    }
+  }
+
+  if (modDraft.value) {
+    const mod = modDraft.value
+    const coord = [mod.namespace, mod.packageName].filter(Boolean).join('/')
+    const metaParts: NodeMetaPart[] = mod.mode === 'file'
+      ? [
+          {text: 'ZIP 压缩包'},
+          ...((mod.file?.size ?? 0) > 0 ? [{text: formatFileSize(mod.file?.size ?? 0), mono: true}] : []),
+        ]
+      : [
+          coord ? {text: coord, mono: true} : {text: 'Thunderstore'},
+          mod.version ? {text: `v${mod.version}`, mono: true} : {text: '最新版'},
+        ]
+    return {
+      kind: 'mod',
+      kindLabel: '模组',
+      title: mod.label || coord || '模组资源',
+      metaParts,
+      removeTitle: '移除模组',
+      isLocal: true,
+    }
+  }
+
+  if (saveFile.value) {
+    return {
+      kind: 'save',
+      kindLabel: '存档',
+      title: saveFile.value.name,
+      metaParts: [
+        {text: 'DSV 主存档'},
+        ...(saveFile.value.size > 0 ? [{text: formatFileSize(saveFile.value.size), mono: true}] : []),
+      ],
+      removeTitle: '移除存档',
+      isLocal: true,
+    }
+  }
+
+  const res = remoteResource.value
+  if (res && (res.type === 'blueprint' || res.type === 'mod' || res.type === 'save')) {
+    const size = res.size ?? 0
+    if (res.type === 'blueprint') {
+      const metaParts: NodeMetaPart[] = res.source === 'inline'
+        ? [{text: '内联编码'}]
+        : [
+            {text: 'TXT 文件'},
+            ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : []),
+          ]
+      return {
+        kind: 'blueprint',
+        kindLabel: '蓝图',
+        title: res.name || '已附带蓝图',
+        metaParts,
+        removeTitle: '从正文移除此蓝图',
+        isLocal: false,
+      }
+    }
+    if (res.type === 'mod') {
+      const coord = [res.namespace, res.packageName].filter(Boolean).join('/')
+      const metaParts: NodeMetaPart[] = res.source === 'thunderstore'
+        ? [
+            coord ? {text: coord, mono: true} : {text: 'Thunderstore'},
+            res.version ? {text: `v${res.version}`, mono: true} : {text: '最新版'},
+          ]
+        : [
+            {text: 'ZIP 压缩包'},
+            ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : []),
+          ]
+      return {
+        kind: 'mod',
+        kindLabel: '模组',
+        title: res.name || coord || '已附带模组',
+        metaParts,
+        removeTitle: '从正文移除此模组',
+        isLocal: false,
+      }
+    }
+    return {
+      kind: 'save',
+      kindLabel: '存档',
+      title: res.name || '已附带存档',
+      metaParts: [
+        {text: 'DSV 主存档'},
+        ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : []),
+      ],
+      removeTitle: '从正文移除此存档',
+      isLocal: false,
+    }
+  }
+
+  return null
+})
+
 function removeLocalAndNode(): void {
   const currentSlot = slot.value
   props.deleteNode()
@@ -61,29 +190,12 @@ function removeLocalAndNode(): void {
 function removeNodeOnly(): void {
   props.deleteNode()
 }
-
-function remoteResourceSubtext(res: ForumResource): string {
-  const size = res.size ?? 0
-  if (res.type === 'blueprint') {
-    return size > 0 ? `戴森球蓝图 · ${formatFileSize(size)}` : '戴森球蓝图'
-  }
-  if (res.type === 'mod') {
-    if (res.source === 'thunderstore' && res.namespace && res.packageName) {
-      return `Thunderstore · ${res.namespace}/${res.packageName}${res.version ? ` v${res.version}` : ''}`
-    }
-    return size > 0 ? `模组压缩包 · ${formatFileSize(size)}` : '模组资源'
-  }
-  if (res.type === 'save') {
-    return size > 0 ? `戴森球存档 · ${formatFileSize(size)}` : '戴森球存档'
-  }
-  return size > 0 ? formatFileSize(size) : ''
-}
 </script>
 
 <template>
   <!-- ~ 编辑器内嵌资源块 -->
-  <!-- * 说明：自然呈现图片、视频与游戏资源附件卡，隐藏底层槽位语法 -->
-  <!-- * 交互：支持拖拽排序与点击右上角按钮移除；已下架资源提供明确移除引导 -->
+  <!-- * 说明：自然呈现图片、视频与统一工坊附件条（蓝图/模组/存档），与阅读态 ForumResourceCard 共享视觉语言 -->
+  <!-- * 交互：支持拖拽排序与右侧克制「移除」按钮；已下架资源提供明确移除引导 -->
   <!-- * 边界：远端媒体统一经鉴权代理地址加载；未识别或已下架节点显示警示态 -->
   <NodeViewWrapper
     class="forum-node-wrapper"
@@ -95,7 +207,7 @@ function remoteResourceSubtext(res: ForumResource): string {
     <template v-if="imageFile">
       <div class="node-media-card">
         <div class="node-head">
-          <ImageIcon :size="14" class="node-head-icon" />
+          <ImageIcon :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="imageFile.name">{{ imageFile.name }} · {{ formatFileSize(imageFile.size) }}</span>
           <button type="button" class="node-remove-btn" title="移除图片" @click="removeLocalAndNode">
             <Trash2 :size="13" />
@@ -122,7 +234,7 @@ function remoteResourceSubtext(res: ForumResource): string {
     <template v-else-if="remoteResource && remoteResource.type === 'image'">
       <div class="node-media-card">
         <div class="node-head">
-          <ImageIcon :size="14" class="node-head-icon" />
+          <ImageIcon :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="remoteResource.name || '已上传图片'">
             {{ remoteResource.name || '已上传图片' }}<template v-if="(remoteResource.size ?? 0) > 0"> · {{ formatFileSize(remoteResource.size ?? 0) }}</template>
           </span>
@@ -151,7 +263,7 @@ function remoteResourceSubtext(res: ForumResource): string {
     <template v-else-if="videoFile">
       <div class="node-media-card">
         <div class="node-head">
-          <Film :size="14" class="node-head-icon" />
+          <Film :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="videoFile.name">{{ videoFile.name }} · {{ formatFileSize(videoFile.size) }}</span>
           <button type="button" class="node-remove-btn" title="移除视频" @click="removeLocalAndNode">
             <Trash2 :size="13" />
@@ -169,7 +281,7 @@ function remoteResourceSubtext(res: ForumResource): string {
     <template v-else-if="remoteResource && remoteResource.type === 'video'">
       <div class="node-media-card">
         <div class="node-head">
-          <Film :size="14" class="node-head-icon" />
+          <Film :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="remoteResource.name || '已上传视频'">
             {{ remoteResource.name || '已上传视频' }}<template v-if="(remoteResource.size ?? 0) > 0"> · {{ formatFileSize(remoteResource.size ?? 0) }}</template>
           </span>
@@ -184,74 +296,35 @@ function remoteResourceSubtext(res: ForumResource): string {
       </div>
     </template>
 
-    <!-- 新选本地蓝图 -->
-    <template v-else-if="blueprintDraft">
-      <div class="node-resource-card">
-        <div class="node-resource-icon"><FileCode2 :size="18" /></div>
+    <!-- 统一游戏资源条（本地或远端：蓝图 / 模组 / 存档） -->
+    <template v-else-if="gameResourceSpec">
+      <div class="node-resource-strip">
+        <span class="node-resource-glyph" aria-hidden="true">
+          <FileCode2 v-if="gameResourceSpec.kind === 'blueprint'" :size="18" :stroke-width="1.65" />
+          <Package v-else-if="gameResourceSpec.kind === 'mod'" :size="18" :stroke-width="1.65" />
+          <FileArchive v-else :size="18" :stroke-width="1.65" />
+        </span>
+
         <div class="node-resource-body">
-          <div class="node-resource-title">{{ blueprintDraft.name }}</div>
-          <div class="node-resource-sub">
-            {{ blueprintDraft.mode === 'file' ? `蓝图文件 · ${formatFileSize(blueprintDraft.file?.size ?? 0)}` : `蓝图编码 · ${(blueprintDraft.blueprintCode?.length ?? 0)} 字符` }}
+          <div class="node-resource-title" :title="gameResourceSpec.title">{{ gameResourceSpec.title }}</div>
+          <div class="node-resource-meta">
+            <span class="meta-kind">{{ gameResourceSpec.kindLabel }}</span>
+            <template v-for="(part, idx) in gameResourceSpec.metaParts" :key="idx">
+              <span class="meta-dot" aria-hidden="true">·</span>
+              <span class="meta-part" :class="{'type-mono': part.mono}">{{ part.text }}</span>
+            </template>
           </div>
         </div>
-        <button type="button" class="node-remove-btn" title="移除蓝图" @click="removeLocalAndNode">
-          <Trash2 :size="13" />
-          <span>移除</span>
-        </button>
-      </div>
-    </template>
 
-    <!-- 新选本地模组 -->
-    <template v-else-if="modDraft">
-      <div class="node-resource-card">
-        <div class="node-resource-icon"><Package :size="18" /></div>
-        <div class="node-resource-body">
-          <div class="node-resource-title">{{ modDraft.label }}</div>
-          <div class="node-resource-sub">
-            <span v-if="modDraft.mode === 'file'">模组压缩包 · {{ formatFileSize(modDraft.file?.size ?? 0) }}</span>
-            <span v-else>
-              Thunderstore 市场
-              <template v-if="modDraft.namespace && modDraft.packageName"> · {{ modDraft.namespace }}/{{ modDraft.packageName }}</template>
-              <template v-if="modDraft.version"> v{{ modDraft.version }}</template>
-            </span>
-          </div>
-        </div>
-        <button type="button" class="node-remove-btn" title="移除模组" @click="removeLocalAndNode">
-          <Trash2 :size="13" />
-          <span>移除</span>
-        </button>
-      </div>
-    </template>
+        <span class="node-action-sep" aria-hidden="true" />
 
-    <!-- 新选本地存档 -->
-    <template v-else-if="saveFile">
-      <div class="node-resource-card">
-        <div class="node-resource-icon"><FileArchive :size="18" /></div>
-        <div class="node-resource-body">
-          <div class="node-resource-title">{{ saveFile.name }}</div>
-          <div class="node-resource-sub">戴森球存档 (.dsv) · {{ formatFileSize(saveFile.size) }}</div>
-        </div>
-        <button type="button" class="node-remove-btn" title="移除存档" @click="removeLocalAndNode">
-          <Trash2 :size="13" />
-          <span>移除</span>
-        </button>
-      </div>
-    </template>
-
-    <!-- 已有远端游戏资源（蓝图 / 模组 / 存档） -->
-    <template v-else-if="remoteResource">
-      <div class="node-resource-card">
-        <div class="node-resource-icon">
-          <FileCode2 v-if="remoteResource.type === 'blueprint'" :size="18" />
-          <Package v-else-if="remoteResource.type === 'mod'" :size="18" />
-          <FileArchive v-else :size="18" />
-        </div>
-        <div class="node-resource-body">
-          <div class="node-resource-title">{{ remoteResource.name || '已附带资源' }}</div>
-          <div class="node-resource-sub">{{ remoteResourceSubtext(remoteResource) }}</div>
-        </div>
-        <button type="button" class="node-remove-btn" title="从正文移除此附件" @click="removeNodeOnly">
-          <Trash2 :size="13" />
+        <button
+          type="button"
+          class="node-remove-btn"
+          :title="gameResourceSpec.removeTitle"
+          @click="gameResourceSpec.isLocal ? removeLocalAndNode() : removeNodeOnly()"
+        >
+          <Trash2 :size="13" :stroke-width="1.85" />
           <span>移除</span>
         </button>
       </div>
@@ -259,14 +332,16 @@ function remoteResourceSubtext(res: ForumResource): string {
 
     <!-- 已下架远端资源占位 -->
     <template v-else-if="takenDownInfo">
-      <div class="node-resource-card is-warning">
-        <div class="node-resource-icon is-warning"><AlertTriangle :size="17" /></div>
+      <div class="node-resource-strip is-warning">
+        <span class="node-resource-glyph is-warning" aria-hidden="true">
+          <AlertTriangle :size="17" :stroke-width="1.75" />
+        </span>
         <div class="node-resource-body">
           <div class="node-resource-title">此资源已被下架</div>
-          <div class="node-resource-sub">该附件当前不可用，请移除后再保存或重新提交。</div>
+          <div class="node-resource-meta">该附件当前不可用，请移除后再保存或重新提交。</div>
         </div>
         <button type="button" class="node-remove-btn is-warning-action" @click="removeNodeOnly">
-          <Trash2 :size="13" />
+          <Trash2 :size="13" :stroke-width="1.85" />
           <span>移除</span>
         </button>
       </div>
@@ -274,14 +349,16 @@ function remoteResourceSubtext(res: ForumResource): string {
 
     <!-- 未关联占位 -->
     <template v-else>
-      <div class="node-resource-card is-warning">
-        <div class="node-resource-icon is-warning"><AlertTriangle :size="17" /></div>
+      <div class="node-resource-strip is-warning">
+        <span class="node-resource-glyph is-warning" aria-hidden="true">
+          <AlertTriangle :size="17" :stroke-width="1.75" />
+        </span>
         <div class="node-resource-body">
           <div class="node-resource-title">附件尚未关联内容</div>
-          <div class="node-resource-sub">请通过上方工具栏重新选择附件，或直接移除该占位。</div>
+          <div class="node-resource-meta">请通过上方工具栏重新选择附件，或直接移除该占位。</div>
         </div>
         <button type="button" class="node-remove-btn is-warning-action" @click="removeNodeOnly">
-          <Trash2 :size="13" />
+          <Trash2 :size="13" :stroke-width="1.85" />
           <span>移除</span>
         </button>
       </div>
@@ -293,7 +370,7 @@ function remoteResourceSubtext(res: ForumResource): string {
 .forum-node-wrapper {
   margin: 14px 0;
   border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid var(--ds-border-default);
   background: var(--ds-bg-panel);
   overflow: hidden;
   transition: border-color 150ms ease, background-color 150ms ease;
@@ -344,17 +421,26 @@ function remoteResourceSubtext(res: ForumResource): string {
   color: var(--ds-text-secondary);
 }
 
+.node-action-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--ds-border-subtle);
+  flex-shrink: 0;
+}
+
 .node-remove-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 28px;
   padding: 0 9px;
   border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-muted);
+  font: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -409,26 +495,24 @@ function remoteResourceSubtext(res: ForumResource): string {
   color: var(--ds-text-muted);
 }
 
-.node-resource-card {
+// =============== 与阅读态对齐的工坊附件条 ===============
+.node-resource-strip {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 11px 14px;
 }
 
-.node-resource-icon {
-  display: flex;
+.node-resource-glyph {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
-  background: var(--ds-active-bg);
-  color: var(--ds-brand);
+  width: 22px;
+  height: 22px;
+  color: var(--ds-text-secondary);
   flex-shrink: 0;
 
   &.is-warning {
-    background: var(--ds-warning-bg);
     color: var(--ds-warning);
   }
 }
@@ -441,16 +525,37 @@ function remoteResourceSubtext(res: ForumResource): string {
 .node-resource-title {
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--ds-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.node-resource-sub {
-  margin-top: 3px;
-  font-size: 12px;
+.node-resource-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
   color: var(--ds-text-muted);
+  overflow: hidden;
+}
+
+.meta-kind {
+  color: var(--ds-text-secondary);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.meta-dot {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.meta-part {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

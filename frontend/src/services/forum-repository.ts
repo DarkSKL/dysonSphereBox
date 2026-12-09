@@ -1,7 +1,7 @@
-import {useQueries} from '@tanstack/vue-query'
+import {useMutation, useQueries} from '@tanstack/vue-query'
 import {computed, shallowRef, watch} from 'vue'
 import {accountSessionKey, accountUser} from '../pages/services/account'
-import type {ForumAuthorProfile, ForumPage, ForumPostDetail, ForumMyPostDetail, ForumPostSummary, ForumTitleBadge} from '../types/forum'
+import type {ForumAuthorProfile, ForumPage, ForumPostDetail, ForumMyPostDetail, ForumPostShareResult, ForumPostSummary, ForumTitleBadge} from '../types/forum'
 import * as api from './forum'
 import {queryClient, scopedQueries} from './query'
 
@@ -18,6 +18,7 @@ export type ReplyChildrenKey = readonly [postId: number, replyId: number, page: 
 /** 论坛实体和分页视图的共享查询，查询键保留完整筛选与分页语义。 */
 export const forumRepository = {
   categories: resource('categories', (_: true, force, snapshotOnly) => api.fetchForumCategories(force, snapshotOnly)),
+  limits: resource('limits', (_: true, force, snapshotOnly) => api.fetchForumLimits(force, snapshotOnly)),
   authors: resource('author', api.fetchForumAuthorProfile),
   posts: resource('posts', ([categoryId, authorId, keyword, onlyFeatured, sort, page, pageSize]: PostsKey, force, snapshotOnly) =>
     api.fetchForumPosts({categoryId, authorId, keyword, onlyFeatured, sort: sort || undefined, page, pageSize, force, snapshotOnly})),
@@ -169,6 +170,7 @@ export function refreshForumContent(postId = 0, visibility: 'unchanged' | 'priva
 /** 封面、佩戴和内容写入在服务成功后统一更新仓库。 */
 export const forumActions = {
   report: api.reportForumTarget,
+  createShare: createShare,
   async uploadBanner(fileName: string, content: string): Promise<void> {
     const scope = accountSessionKey.value
     const result = await api.uploadForumMyBanner(fileName, content)
@@ -238,6 +240,24 @@ export const forumActions = {
     await api.deleteForumLocalDraft(id)
     if (scope === accountSessionKey.value) void forumRepository.drafts.refresh()
   },
+}
+
+// =============== 分享写入 ===============
+// 说明：同一会话同一帖子只复用已在途的请求，每次重新开启分享时仍由服务端复核可见性。
+const pendingShares = new Map<string, Promise<ForumPostShareResult>>()
+
+function createShare(postId: number): Promise<ForumPostShareResult> {
+  const key = JSON.stringify([accountSessionKey.value, postId])
+  const previous = pendingShares.get(key)
+  if (previous) return previous
+  const request = api.createForumPostShare(postId).finally(() => pendingShares.delete(key))
+  pendingShares.set(key, request)
+  return request
+}
+
+/** 分享浮层订阅写入状态，关闭时释放其当前回执。 */
+export function useForumPostShare() {
+  return useMutation({mutationFn: forumActions.createShare, gcTime: 0, networkMode: 'always'}, queryClient)
 }
 
 async function syncBanner(banner: string): Promise<void> {

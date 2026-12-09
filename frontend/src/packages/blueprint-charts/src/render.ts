@@ -725,6 +725,7 @@ interface InternalLayout {
   readonly summary: FloorplanLayoutSummary
   readonly areas: readonly FloorplanArea[]
   readonly title: string
+  readonly pure: boolean
   readonly palette: FloorplanPalette
   readonly layers: typeof defaultFloorplanLayers
   readonly inventory?: BuildingInventory
@@ -755,10 +756,11 @@ function computeFloorplanLayout(scene: FloorplanScene, options: RenderOptions = 
   if (!areas.length && options.areaIndex !== undefined) throw new Error(`蓝图中没有 Area ${options.areaIndex}`)
   const palette = resolveFloorplanPalette(options.theme ?? 'light')
   const layers = {...defaultFloorplanLayers, ...options.layers}
-  const inventory = options.buildingList ? summarizeBuildingInventory(areas) : undefined
-  const headerBottom = 68
-  const stageTop = 78
-  const footerHeight = 32
+  const pure = Boolean(options.pure)
+  const inventory = !pure && options.buildingList ? summarizeBuildingInventory(areas) : undefined
+  const headerBottom = pure ? 0 : 68
+  const stageTop = pure ? 12 : 78
+  const footerHeight = pure ? 12 : 32
   const panelGap = 16
   const rightMargin = 16
   const title = options.title ?? scene.title
@@ -804,6 +806,7 @@ function computeFloorplanLayout(scene: FloorplanScene, options: RenderOptions = 
       },
       areas,
       title,
+      pure,
       palette,
       layers,
       inventory,
@@ -832,7 +835,8 @@ function computeFloorplanLayout(scene: FloorplanScene, options: RenderOptions = 
   const natural = areas.length === 1
     ? mapWidth * Math.max(1, areas[0].bounds.height) / Math.max(1, areas[0].bounds.width)
     : rows * mapWidth / columns * .72
-  const height = options.height ?? Math.min(4096, Math.max(360, Math.round(natural + 126), Math.ceil((panel?.height ?? 0) + stageTop + footerHeight)))
+  const chromePadding = pure ? 44 : 126
+  const height = options.height ?? Math.min(4096, Math.max(pure ? 280 : 360, Math.round(natural + chromePadding), Math.ceil((panel?.height ?? 0) + stageTop + footerHeight)))
   if (![width, height].every(n => Number.isSafeInteger(n) && n >= 240 && n <= 8192) || width * height > 32 * 1024 * 1024) {
     throw new Error('图表边长须在 240 到 8192 像素之间，总面积上限为 32 兆像素')
   }
@@ -859,6 +863,7 @@ function computeFloorplanLayout(scene: FloorplanScene, options: RenderOptions = 
     },
     areas,
     title,
+    pure,
     palette,
     layers,
     inventory,
@@ -900,16 +905,16 @@ function paintFloorplan(
   resources: RenderResources,
   clipRect?: GridRect,
 ) {
-  const {width, height, mapWidth, columns, cellWidth, cellHeight, headerBottom, stageTop, footerHeight, rightMargin, palette, layers, inventory, panel, title, areas, forcedScale} = layout
+  const {width, height, mapWidth, columns, cellWidth, cellHeight, headerBottom, stageTop, footerHeight, rightMargin, palette, layers, inventory, panel, title, pure, areas, forcedScale} = layout
   const {fonts, atlas, itemIcons} = resources
 
-  // 图纸底色与顶栏标题区
+  // 图纸底色与顶栏标题区（纯净画幅模式跳过顶栏与底部图例，最大化展示工程图本体）
   if (!clipRect) {
     ctx.fillStyle = palette.sheetBg
     ctx.fillRect(0, 0, width, height)
   }
 
-  if (!clipRect || clipRect.y <= headerBottom + 4) {
+  if (!pure && (!clipRect || clipRect.y <= headerBottom + 4)) {
     ctx.textBaseline = 'alphabetic'
     ctx.textAlign = 'left'
     ctx.font = `700 21px ${fonts.ui}`
@@ -977,7 +982,7 @@ function paintFloorplan(
   }
 
   // 底部图形化图例
-  if (!clipRect || clipRect.y + clipRect.height >= height - footerHeight - 4) {
+  if (!pure && (!clipRect || clipRect.y + clipRect.height >= height - footerHeight - 4)) {
     drawLegendBar(ctx, 18, height - 15, mapWidth - 32, layers, scene, palette, fonts)
   }
 }

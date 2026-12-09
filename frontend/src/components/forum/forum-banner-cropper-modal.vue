@@ -2,15 +2,15 @@
 import {ImagePlus, RotateCcw} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
+import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 
 // =============== 个人主页封面裁剪弹窗 ===============
 // 说明：接收用户选择或拖入的图片文件，在 5:1 宽幅画布（1280×256）上支持拖拽取景、滚轮/滑块缩放，
-//       并叠加左下角头像遮挡参考线，确认后导出 ≤ 2 MiB 的 JPEG Base64 交给上层上传。
+//       并叠加左下角头像遮挡参考线，确认后按服务端体积上限导出 JPEG Base64 交给上层上传。
 // 边界：上传期间锁定弹窗关闭与重选；取消或卸载时自动清理对象 URL 与内存图像引用。
 
 const OUTPUT_WIDTH = 1280
 const OUTPUT_HEIGHT = 256
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 
 const props = defineProps<{
@@ -170,13 +170,14 @@ function handleReselectChange(event: Event): void {
 // =============== 导出并确认上传 ===============
 function handleConfirm(): void {
   if (!canvasRef.value || !sourceImage.value || props.uploading) return
+  const maxBannerBytes = forumLimits.value.files.maxAuthorBannerBytes
   const prefix = 'data:image/jpeg;base64,'
   for (const quality of [0.92, 0.85, 0.76, 0.65, 0.52]) {
     const dataUrl = canvasRef.value.toDataURL('image/jpeg', quality)
     if (!dataUrl.startsWith(prefix)) break
     const base64 = dataUrl.slice(prefix.length)
     const byteLength = Math.floor((base64.length * 3) / 4)
-    if (byteLength > MAX_UPLOAD_BYTES) continue
+    if (byteLength > maxBannerBytes) continue
     const rawBase = (props.file?.name || 'profile-banner').replace(/\.[^.]+$/, '')
     emit('confirm', {
       fileName: `${rawBase || 'profile-banner'}.jpg`,
@@ -184,7 +185,7 @@ function handleConfirm(): void {
     })
     return
   }
-  message.error('无法导出 2 MiB 以内的封面图片，请尝试降低缩放或更换图片')
+  message.error(`无法导出 ${formatForumByteLimit(maxBannerBytes)} 以内的封面图片，请尝试降低缩放或更换图片`)
 }
 
 function handleModalShowUpdate(visible: boolean): void {

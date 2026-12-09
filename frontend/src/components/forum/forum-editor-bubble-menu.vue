@@ -21,6 +21,9 @@ import {NodeSelection} from '@tiptap/pm/state'
 import type {Editor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import type {ForumTextStyle, ForumTextStyleChange} from '../../utils/forum-text-style'
+import ForumFontPicker from './forum-font-picker.vue'
+import ForumTextStylePicker from './forum-text-style-picker.vue'
 import type {SourceFormatAction} from './forum-editor-toolbar.vue'
 import type {DocEditorMode} from './forum-editor-types'
 
@@ -40,10 +43,12 @@ const props = defineProps<{
   readonly sourceTextarea: HTMLTextAreaElement | null
   readonly disabled: boolean
   readonly active: boolean
+  readonly textStyle: ForumTextStyle
 }>()
 
 const emit = defineEmits<{
   (event: 'source-format', action: BubbleSourceAction, payload?: {href?: string; range?: {start: number; end: number}}): void
+  (event: 'text-style', change: ForumTextStyleChange): void
 }>()
 
 const message = useMessage()
@@ -129,6 +134,14 @@ const isLinkActive = computed(() => {
   return props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('link'))
 })
 
+const hasTextStyle = computed(() => {
+  void stateTick.value
+  const editor = props.editor
+  if (props.editorMode !== 'wysiwyg' || !editor) return false
+  const {from, to} = editor.state.selection
+  return editor.state.doc.rangeHasMark(from, to, editor.schema.marks.forumTextStyle)
+})
+
 const hasAnyFormatting = computed(() => {
   void stateTick.value
   if (props.editorMode === 'source') return true
@@ -139,6 +152,7 @@ const hasAnyFormatting = computed(() => {
     || isCodeActive.value
     || isQuoteActive.value
     || isLinkActive.value
+    || hasTextStyle.value
     || activeHeadingKey.value !== 'paragraph'
   )
 })
@@ -153,6 +167,12 @@ function hideBubble(resetDismiss = false): void {
   if (resetDismiss) {
     dismissedSelectionKey = ''
   }
+}
+
+// 浮层由 Naive UI 挂到文档根部，焦点进入浮层仍属于同一次选区操作。
+function isBubbleControl(target: EventTarget | null): boolean {
+  return target instanceof Element
+    && Boolean(bubbleRef.value?.contains(target) || target.closest('.forum-style-options'))
 }
 
 function scheduleUpdate(): void {
@@ -326,7 +346,7 @@ function updateWysiwygBubble(): void {
   const focusInEditorOrBubble =
     ed.isFocused
     || Boolean(activeEl && ed.view.dom.contains(activeEl))
-    || Boolean(activeEl && bubbleRef.value?.contains(activeEl))
+    || isBubbleControl(activeEl)
   if (!focusInEditorOrBubble) {
     hideBubble()
     return
@@ -378,7 +398,7 @@ function updateSourceBubble(): void {
   }
 
   const activeEl = document.activeElement
-  const focused = activeEl === ta || Boolean(activeEl && bubbleRef.value?.contains(activeEl))
+  const focused = activeEl === ta || isBubbleControl(activeEl)
   if (!focused || !lastSourceAnchor) {
     hideBubble()
     return
@@ -482,13 +502,14 @@ function clearSelectionFormatting(): void {
   }
   const ed = props.editor
   if (!ed) return
-  const hasInlineMarks = isBoldActive.value || isItalicActive.value || isStrikeActive.value || isCodeActive.value || isLinkActive.value
+  const hasInlineMarks = isBoldActive.value || isItalicActive.value || isStrikeActive.value
+    || isCodeActive.value || isLinkActive.value || hasTextStyle.value
   if (hasInlineMarks) {
-    ed.chain().focus().unsetAllMarks().run()
+    ed.chain().focus().unsetForumTextStyle().unsetAllMarks().run()
   } else if (isQuoteActive.value || activeHeadingKey.value !== 'paragraph') {
     ed.chain().focus().clearNodes().run()
   } else {
-    ed.chain().focus().unsetAllMarks().clearNodes().run()
+    ed.chain().focus().unsetForumTextStyle().unsetAllMarks().clearNodes().run()
   }
   scheduleUpdate()
 }
@@ -613,13 +634,12 @@ function handleEditorFocus(): void {
 
 function handleEditorBlur({event}: {event: FocusEvent}): void {
   if (linkEditing.value) return
-  const next = event.relatedTarget as Node | null
-  if (next && bubbleRef.value?.contains(next)) return
+  if (isBubbleControl(event.relatedTarget)) return
   // 延迟到下一帧，等待焦点落定后再判断是否真正离开编辑器与悬浮条。
   requestAnimationFrame(() => {
     if (linkEditing.value) return
     const activeEl = document.activeElement
-    if (activeEl && (bubbleRef.value?.contains(activeEl) || attachedEditorDom?.contains(activeEl))) return
+    if (isBubbleControl(activeEl) || (activeEl && attachedEditorDom?.contains(activeEl))) return
     hideBubble()
   })
 }
@@ -654,8 +674,7 @@ function handleSourceKeyOrBlur(event: Event): void {
   if (event.type === 'blur') {
     if (linkEditing.value) return
     const fe = event as FocusEvent
-    const next = fe.relatedTarget as Node | null
-    if (next && bubbleRef.value?.contains(next)) return
+    if (isBubbleControl(fe.relatedTarget)) return
     hideBubble()
     return
   }
@@ -675,7 +694,7 @@ function handleWindowPointerDown(event: PointerEvent): void {
   if (!visible.value && !headingMenuOpen.value && !linkEditing.value) return
   const target = event.target as Node | null
   if (!target) return
-  if (bubbleRef.value?.contains(target)) return
+  if (isBubbleControl(event.target)) return
   if (attachedEditorDom?.contains(target)) {
     headingMenuOpen.value = false
     return
@@ -938,6 +957,18 @@ onBeforeUnmount(() => {
         <span class="bubble-sep" aria-hidden="true" />
 
         <!-- 行内文字样式 -->
+        <ForumFontPicker
+          :value="textStyle.fontFamily"
+          :placement="placement === 'top' ? 'top-start' : 'bottom-start'"
+          :disabled="disabled"
+          @select="emit('text-style', {fontFamily: $event})"
+        />
+        <ForumTextStylePicker
+          :value="textStyle"
+          :placement="placement === 'top' ? 'top-start' : 'bottom-start'"
+          :disabled="disabled"
+          @select="emit('text-style', $event)"
+        />
         <button
           type="button"
           class="bubble-btn"

@@ -5,9 +5,11 @@ package release
 // 边界：只处理 Release 元数据，不创建更新器、不下载资产、不校验文件、不写入本地可执行文件。
 
 import (
-	selfupdate "github.com/creativeprojects/go-selfupdate"
 	"strings"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
+	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
 
 // Repository 构造应用自更新仓库标识。
@@ -35,7 +37,31 @@ func IsNewer(release *selfupdate.Release, current string) bool {
 		normalizedCurrent = "v" + normalizedCurrent
 	}
 
-	return release.GreaterThan(normalizedCurrent)
+	currentVersion, err := semver.NewVersion(normalizedCurrent)
+	remoteVersion, remoteErr := semver.NewVersion(release.Version())
+	return err == nil && remoteErr == nil && remoteVersion.GreaterThan(currentVersion)
+}
+
+// Compare 职责：比较两条发布记录的语义化版本；使用：并发检查选出较新版本。
+// 边界：返回 -1、0 或 1；空记录和无法解析的版本排在有效版本之前。
+func Compare(left *selfupdate.Release, right *selfupdate.Release) int {
+	var leftVersion, rightVersion *semver.Version
+	if left != nil {
+		leftVersion, _ = semver.NewVersion(left.Version())
+	}
+	if right != nil {
+		rightVersion, _ = semver.NewVersion(right.Version())
+	}
+	switch {
+	case leftVersion != nil && rightVersion != nil:
+		return leftVersion.Compare(rightVersion)
+	case leftVersion != nil:
+		return 1
+	case rightVersion != nil:
+		return -1
+	default:
+		return 0
+	}
 }
 
 // FormatTime 将发布时间转换为前端展示字符串。

@@ -7,7 +7,7 @@ export const repositoryChannels = JSON.parse(
   readFileSync(new URL('../../apiDefinition/system/repository-channels.json', import.meta.url), 'utf8'),
 );
 
-const REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 25_000;
 
 const platforms = {
   gitee: {

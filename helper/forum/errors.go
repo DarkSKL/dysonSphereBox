@@ -77,11 +77,14 @@ func businessFailure(code int, raw json.RawMessage) error {
 			Reason string `json:"reason"`
 		}
 		if json.Unmarshal(raw, &data) == nil {
+			limits := ActiveLimits("")
 			switch data.Reason {
 			case "invalid":
 				return failure("invalid", "提交内容或正文资源标签不符合要求，请检查后重试")
 			case "tooManyMentions":
-				return failure("tooManyMentions", "提及用户数量超过上限（帖子最多 10 人，回复最多 5 人）")
+				return failure("tooManyMentions", fmt.Sprintf("提及用户数量超过上限（帖子最多 %d 人，回复最多 %d 人）", limits.Post.MaxMentions, limits.Reply.MaxMentions))
+			case "tooManyStyles":
+				return failure("tooManyStyles", fmt.Sprintf("正文文字样式标记超过上限（最多 %d 处），请精简后重试", limits.Post.MaxStyles))
 			case "mentionUserUnavailable":
 				return failure("mentionUserUnavailable", "所提及的用户不存在或当前不可用，请移除后重试")
 			case "notFound":
@@ -89,17 +92,21 @@ func businessFailure(code int, raw json.RawMessage) error {
 			case "categoryDisabled":
 				return failure("categoryDisabled", "该分类已停用，请重新选择其他分类")
 			case "saveTooLarge":
-				return failure("saveTooLarge", "存档超过 512 MiB 限制")
+				return failure("saveTooLarge", fmt.Sprintf("存档超过 %s 限制", FormatByteLimit(limits.Files.MaxSaveBytes)))
 			case "fileTooLarge":
 				return failure("fileTooLarge", "上传文件超过该类型的大小限制")
 			case "quotaExceeded":
-				return failure("quotaExceeded", "当前账号托管文件已超过 2 GiB 容量上限")
+				return failure("quotaExceeded", fmt.Sprintf("当前账号托管文件已超过 %s 容量上限", FormatByteLimit(limits.Files.QuotaBytes)))
 			case "alreadyHandled":
 				return failure("alreadyHandled", "该举报已处理")
 			case "conflict":
 				return failure("conflict", "请求标识已用于其他内容，或目标状态已变化")
 			case "unavailable":
 				return failure("unavailable", "论坛服务暂不可用，请稍后重试")
+			case "shareUnavailable":
+				return failure("shareUnavailable", "当前服务端暂未开放帖子分享链接，请稍后再试")
+			case "forbidden":
+				return failure("forbidden", "当前账号无权执行该论坛操作")
 			case "rateLimited":
 				return rateLimitFailure(raw)
 			}

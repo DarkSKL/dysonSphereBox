@@ -140,8 +140,9 @@ const toSourceKind = (rawSource: string): ChronicleDataSource => {
   return 'build-snapshot'
 }
 
-const isRemoteSource = (source?: string): source is 'gitee-api' | 'github-api' | 'git-remote' => (
-  source === 'gitee-api' || source === 'github-api' || source === 'git-remote'
+const isRemoteSource = (source?: string): source is Exclude<ChronicleDataSource, 'build-snapshot' | 'local-cache'> => (
+  source === 'gitee-api' || source === 'github-api'
+  || source === 'gitee-git' || source === 'github-git' || source === 'git-remote'
 )
 
 const applySnapshotIfNewer = (candidate: ChronicleSnapshot | null, sourceHint?: string): boolean => {
@@ -271,6 +272,10 @@ const sourceLabel = computed(() => {
       return 'Gitee 实时'
     case 'github-api':
       return 'GitHub 实时'
+    case 'gitee-git':
+      return 'Gitee Git'
+    case 'github-git':
+      return 'GitHub Git'
     case 'git-remote':
       return 'Git 主分支'
     case 'local-cache':

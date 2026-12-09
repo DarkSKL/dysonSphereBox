@@ -10,6 +10,10 @@ export function Categories(arg1) {
   return window['go']['forum']['ForumService']['Categories'](arg1);
 }
 
+export function CreatePostShare(arg1) {
+  return window['go']['forum']['ForumService']['CreatePostShare'](arg1);
+}
+
 export function DeleteLocalDraft(arg1) {
   return window['go']['forum']['ForumService']['DeleteLocalDraft'](arg1);
 }
@@ -54,6 +58,10 @@ export function ImportSave(arg1) {
   return window['go']['forum']['ForumService']['ImportSave'](arg1);
 }
 
+export function Limits(arg1) {
+  return window['go']['forum']['ForumService']['Limits'](arg1);
+}
+
 export function ListLocalDrafts(arg1) {
   return window['go']['forum']['ForumService']['ListLocalDrafts'](arg1);
 }
@@ -86,6 +94,10 @@ export function Posts(arg1) {
   return window['go']['forum']['ForumService']['Posts'](arg1);
 }
 
+export function PrepareImages(arg1, arg2) {
+  return window['go']['forum']['ForumService']['PrepareImages'](arg1, arg2);
+}
+
 export function PublicationReview(arg1, arg2) {
   return window['go']['forum']['ForumService']['PublicationReview'](arg1, arg2);
 }
@@ -114,8 +126,16 @@ export function Report(arg1) {
   return window['go']['forum']['ForumService']['Report'](arg1);
 }
 
+export function ResolvePostShare(arg1) {
+  return window['go']['forum']['ForumService']['ResolvePostShare'](arg1);
+}
+
 export function SaveLocalDraft(arg1) {
   return window['go']['forum']['ForumService']['SaveLocalDraft'](arg1);
+}
+
+export function SaveShareCardImage(arg1, arg2) {
+  return window['go']['forum']['ForumService']['SaveShareCardImage'](arg1, arg2);
 }
 
 export function SearchMentionUsers(arg1) {
@@ -132,6 +152,10 @@ export function SelectResourceFile(arg1) {
 
 export function SelectVideo() {
   return window['go']['forum']['ForumService']['SelectVideo']();
+}
+
+export function StageDroppedImages(arg1) {
+  return window['go']['forum']['ForumService']['StageDroppedImages'](arg1);
 }
 
 export function TitleStylesheet(arg1) {

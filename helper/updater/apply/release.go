@@ -31,7 +31,8 @@ func PrepareRelease(ctx context.Context, source selfupdate.Source, release *self
 		return nil, err
 	}
 	executableReader, err := selfupdate.DecompressCommand(
-		bytes.NewReader(assetData), release.AssetName, archiveExecutableName(config.CommandName), release.OS, release.Arch,
+		updateContextReader{ctx: ctx, reader: bytes.NewReader(assetData)},
+		release.AssetName, archiveExecutableName(config.CommandName), release.OS, release.Arch,
 	)
 	if err != nil {
 		return nil, err
@@ -39,5 +40,29 @@ func PrepareRelease(ctx context.Context, source selfupdate.Source, release *self
 	if closer, ok := executableReader.(io.Closer); ok {
 		defer closer.Close()
 	}
-	return prepareExecutable(executableReader, executablePath)
+	prepared, err := prepareExecutable(updateContextReader{ctx: ctx, reader: executableReader}, executablePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = prepared.Discard()
+		return nil, err
+	}
+	return prepared, nil
+}
+
+// 职责：让解压与暂存读取遵循本次下载期限；使用：PrepareRelease 包装本地读取；边界：不接管底层流的关闭。
+type updateContextReader struct {
+	// ctx 职责：提供单渠道期限；使用：读前检查取消；边界：不改变原读取器。
+	ctx context.Context
+	// reader 职责：提供压缩包或程序字节；使用：解压与暂存；边界：底层读取仍同步执行。
+	reader io.Reader
+}
+
+// Read 职责：检查期限后读取；使用：解压器和暂存文件 copy；边界：正常读取原样返回。
+func (reader updateContextReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return reader.reader.Read(buffer)
 }

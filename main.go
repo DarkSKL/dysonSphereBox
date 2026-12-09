@@ -6,12 +6,15 @@ package main
 
 import (
 	"DysonSphereBox/constant/logging"
+	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/diagnostics"
 	forumHelper "DysonSphereBox/helper/forum"
+	"DysonSphereBox/helper/system/deeplink"
 	_ "embed"
 	"fmt"
 	"log"
+	"os"
 
 	"DysonSphereBox/service"
 
@@ -34,6 +37,12 @@ var databaseTemplate []byte
 // 使用：由 Go 程序入口自动调用。
 // 边界：不执行业务初始化；数据库和恢复任务由 App.startup 生命周期处理。
 func main() {
+	// 若主实例已在运行，优先移交前台激活权限并转发 dsbox:// 等启动参数后退出；
+	// 避免开发态（dev 构建标签）在进入 SingleInstanceLock 前因缺少 devserver 环境变量提前失败，
+	// 同时避免二次唤醒过程残留未结束的诊断会话标记。
+	if deeplink.ForwardToRunningInstance(systemConstant.SingleInstanceID, os.Args[1:]) {
+		return
+	}
 	if err := diagnostics.Initialize(core.Version); err != nil {
 		fmt.Println("初始化日志失败:", err)
 	}
@@ -69,6 +78,10 @@ func main() {
 		// 保留文件拖入桥接，拖入文件或链接的默认导航由前端入口阻止。
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
+		},
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               systemConstant.SingleInstanceID,
+			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
 		},
 		OnStartup:     app.startup,
 		OnShutdown:    app.shutdown,

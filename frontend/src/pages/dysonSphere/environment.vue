@@ -5,7 +5,7 @@ import {computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactiva
 import {useRouter} from 'vue-router'
 import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
-import {OnFileDrop, OnFileDropOff} from '../../../wailsjs/runtime/runtime'
+import {subscribeWailsFileDrop} from '../../services/wails-file-drop'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import BlueprintIconGroup from '../../components/dysonSphere/environment/blueprint-icon-group.vue'
@@ -791,13 +791,14 @@ const acceptBlueprintNavigation = (): void => {
   if (consumeBlueprintLibraryRequest()) { activeTab.value = 'blueprints'; currentBlueprintParentId.value = '' }
 }
 let hasMounted = false
+let disposeFileDrop: (() => void) | null = null
 onMounted(async () => {
   acceptBlueprintNavigation()
   isPageActive.value = true
   window.addEventListener('keydown', handleSelectionKeydown)
-  OnFileDrop((_x, _y, paths) => {
+  disposeFileDrop = subscribeWailsFileDrop((_x, _y, paths) => {
     void importDroppedModPaths(paths)
-  }, false)
+  })
   await env.recoverInterruptedOperations()
   // 进入页面后立即并发读取已安装市场模组并自动检测更新，不等待环境概览扫描完成。
   const installedReady = installed.loadInstalledPackages(activeTab.value === 'mods')
@@ -826,7 +827,8 @@ onDeactivated(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleSelectionKeydown)
-  OnFileDropOff()
+  disposeFileDrop?.()
+  disposeFileDrop = null
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
   }

@@ -2027,11 +2027,12 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   // 尺寸与循环：容器不可见或页面隐藏时暂停
   // -------------------------------------------------------------------------
 
-  /** 调整画布会清空绘图缓冲，尺寸变化后立即重绘一帧，避免闪烁 */
+  /** 调整画布会清空绘图缓冲，尺寸变化后立即重绘一帧，避免闪烁；容器隐藏或离树（0×0）时保留原缓冲与包围盒。 */
   private onContainerResize(): void {
     if (this.disposed) return;
-    const w = Math.max(this.container.clientWidth, 1);
-    const h = Math.max(this.container.clientHeight, 1);
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (w <= 0 || h <= 0) return;
     if (w === this.width && h === this.height) return;
     this.resize();
     this.boundsDirty = true;

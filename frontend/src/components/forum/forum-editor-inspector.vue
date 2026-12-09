@@ -55,7 +55,7 @@ const emit = defineEmits<{
   (event: 'insert-images'): void
   (event: 'insert-video'): void
   (event: 'insert-blueprint'): void
-  (event: 'mod-action', key: 'thunderstore' | 'file'): void
+  (event: 'insert-mod'): void
   (event: 'insert-save'): void
   (event: 'save-draft'): void
 }>()
@@ -66,11 +66,6 @@ const categorySelectOptions = computed(() => props.selectableCategories.map((ite
   label: item.name,
   value: item.id,
 })))
-
-const modMenuOptions = [
-  {label: '从模组市场选择 / 粘贴链接', key: 'thunderstore'},
-  {label: '上传模组压缩包 (.zip)', key: 'file'},
-]
 
 const passedCount = computed(() => props.checks.filter((item) => item.status === 'ok').length)
 
@@ -295,11 +290,14 @@ function onCoverDrop(event: DragEvent): void {
               <span class="ledger-label">模组</span>
               <span class="ledger-val" :title="modLabel || '未附带'">{{ modLabel || '未附带' }}</span>
             </div>
-            <n-dropdown trigger="click" :options="modMenuOptions" @select="(key) => emit('mod-action', key)">
-              <button type="button" class="ledger-btn" :disabled="draft.submitting">
-                {{ modLabel ? '替换' : '添加' }}
-              </button>
-            </n-dropdown>
+            <button
+              type="button"
+              class="ledger-btn"
+              :disabled="draft.submitting"
+              @click="emit('insert-mod')"
+            >
+              {{ modLabel ? '替换' : '添加' }}
+            </button>
           </div>
 
           <div class="ledger-row">
@@ -651,22 +649,28 @@ function onCoverDrop(event: DragEvent): void {
 .resource-ledger {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .ledger-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel-elevated);
+  min-height: 34px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+
+  &:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  &:first-child {
+    padding-top: 0;
+  }
 }
 
 .ledger-icon {
-  color: var(--ds-text-muted);
+  color: var(--ds-text-secondary);
   flex-shrink: 0;
 }
 
@@ -675,12 +679,12 @@ function onCoverDrop(event: DragEvent): void {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ledger-label {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ds-text-primary);
   flex-shrink: 0;
 }
@@ -699,19 +703,21 @@ function onCoverDrop(event: DragEvent): void {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 22px;
+  height: 24px;
   padding: 0 7px;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid transparent;
   border-radius: 3px;
   background: transparent;
   color: var(--ds-text-secondary);
   font: inherit;
   font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 
   &:hover:not(:disabled) {
-    border-color: var(--ds-border-strong);
+    border-color: var(--ds-border-subtle);
     background: var(--ds-hover-bg);
     color: var(--ds-text-primary);
   }

@@ -27,8 +27,10 @@ const {
   bannersUnsupported,
   activeBannerIndex,
   busyBannerId,
+  discussionPageSize,
   posts,
   postsHasMore,
+  postsCapped,
   postsLoading,
   postsLoadingMore,
   postsError,
@@ -59,9 +61,16 @@ const {
   activeBlockIndex,
 } = rail
 
-const showRailProgress = computed(() => posts.value.length > 0 && (blockCount.value > 1 || postsHasMore.value))
+const showRailProgress = computed(() => posts.value.length > 0 && (blockCount.value > 1 || postsHasMore.value || postsCapped.value))
 const skeletonSlotCount = computed(() => Math.max(4, colsPerBlock.value * 2))
 const coverRetryEpoch = ref(0)
+
+// 同步当前横向视口所在的热门讨论页码，供切回前台时仅按需校准首页与当前停留页。
+watch([activeBlockIndex, colsPerBlock, () => posts.value.length], () => {
+  const cardsPerBlock = Math.max(2, colsPerBlock.value * 2)
+  const visibleEndIndex = (activeBlockIndex.value + 1) * cardsPerBlock
+  home.setVisiblePage(Math.ceil(visibleEndIndex / discussionPageSize))
+}, {immediate: true})
 
 // 刷新首页或切换账号作用域时将讨论墙横滑轨道复位到起点，避免停留在已失效区块；同时允许先前加载失败的帖子封面重试。
 async function handleRefreshAll(): Promise<void> {
@@ -328,6 +337,16 @@ watch(accountSessionKey, () => {
                 :style="{transform: `scaleX(${(activeBlockIndex + 1) / blockCount})`}"
               />
             </div>
+
+            <button
+              v-if="postsCapped"
+              type="button"
+              class="rail-progress-forum-link"
+              @click="home.openForum()"
+            >
+              <span>前往论坛看全部</span>
+              <ArrowRight :size="12" aria-hidden="true" />
+            </button>
           </div>
         </template>
       </section>
@@ -835,9 +854,36 @@ watch(accountSessionKey, () => {
 
 .rail-progress {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
+  gap: 8px 14px;
   padding-top: 2px;
+}
+
+.rail-progress-forum-link {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-brand);
+      border-color: var(--ds-brand);
+      background: var(--ds-hover-bg);
+    }
+  }
 }
 
 .rail-progress-segments {
@@ -1007,7 +1053,8 @@ watch(accountSessionKey, () => {
   .rail-icon-btn,
   .rail-progress-seg,
   .rail-progress-more,
-  .rail-progress-fill {
+  .rail-progress-fill,
+  .rail-progress-forum-link {
     transition: none;
   }
 

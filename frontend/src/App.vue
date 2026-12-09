@@ -3,6 +3,7 @@ import { darkTheme, type GlobalThemeOverrides } from 'naive-ui'
 import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import PageTransition from './components/layout/page-transition.vue'
+import ForumDeepLinkListener from './components/forum/forum-deep-link-listener.vue'
 import RoutePageFrame from './components/layout/route-page-frame.vue'
 import BlankLayout from './layouts/BlankLayout.vue'
 import MainLayout from './layouts/MainLayout.vue'
@@ -121,6 +122,7 @@ onMounted(() => {
     :class="{ 'ds-page-animations-off': !pageAnimationsEnabled }"
   >
     <n-message-provider>
+      <ForumDeepLinkListener />
       <n-dialog-provider>
       <component :is="layoutComponent">
         <!-- ~ 路由页面渲染 -->

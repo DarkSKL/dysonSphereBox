@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {
   AlertCircle,
-  ArrowLeft,
   ArrowUp,
   ChevronDown,
   ChevronUp,
   Clock,
+  CornerUpLeft,
   FileText,
   Flag,
   LayoutGrid,
@@ -17,12 +17,10 @@ import {
   PenLine,
   PenSquare,
   RefreshCw,
-  Reply,
-  RotateCcw,
   Search,
-  Send,
+  Share2,
+  Star,
   Trash2,
-  Undo2,
   X,
   ZoomIn,
 } from '@lucide/vue'
@@ -41,8 +39,11 @@ import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumPostCard from './forum-post-card.vue'
 import ForumPostCoverThumb from './forum-post-cover-thumb.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
+import ForumReplyTransitionList from './forum-reply-transition-list.vue'
 import ForumPostEditorView from './forum-post-editor-view.vue'
 import ForumReportModal from './forum-report-modal.vue'
+import ForumShareCopyButton from './forum-share-copy-button.vue'
+import ForumShareModal from './forum-share-modal.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
 import ForumTitleDrawer from './forum-title-drawer.vue'
 import OrbitalLoader from '../common/orbital-loader.vue'
@@ -56,6 +57,7 @@ import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumReply} fro
 import {useForumAuthor} from '../../services/forum-repository'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 import {replaceForumMentionsWithPlainText} from '../../utils/forum-markdown'
+import {extractForumShareCode} from '../../utils/forum-share'
 import {formatFileSize} from '../../utils/format'
 
 // =============== 社区论坛与个人主页共享工作区 ===============
@@ -92,6 +94,8 @@ const {
   animatePosts,
   animateAuthorPosts,
   animateMyPosts,
+  animateReplies,
+  animateChildReplies,
   detailRemoved,
   currentPostId,
   recentPosts,
@@ -186,6 +190,21 @@ function handlePostsSearchInput(event: Event): void {
   forum.setPostsSearch(target.value)
 }
 
+// 先识别剪贴板完整文案，避免搜索框的关键词长度上限截断短链。
+function handlePostsSearchPaste(event: ClipboardEvent): void {
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text || !extractForumShareCode(text)) return
+  event.preventDefault()
+  forum.setPostsSearch(text.replace(/[\r\n]+/g, ' '))
+}
+
+// 回车提交当前输入，中文输入法确认选词时保留默认行为。
+function handlePostsSearchSubmit(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  forum.submitPostsSearch()
+}
+
 async function applyListUpdate(): Promise<void> {
   if (!await forum.applyPendingPosts()) return
   await nextTick()
@@ -266,6 +285,10 @@ const inlineReplyEditors = new Map<number, InstanceType<typeof ForumEditor>>()
 
 const totalVisibleRepliesCount = computed(() => Math.max(postDetail.value?.replyCount ?? 0, repliesTotal.value))
 
+const hasReplyDraftContent = computed(() => (
+  Boolean(replyDraft.body.trim()) || Object.keys(replyDraft.bindings.images).length > 0
+))
+
 function resolveReplyAuthorDisplay(reply: ForumReply): {name: string; avatar?: string} {
   if (accountUser.value && reply.authorId === accountUser.value.ID) {
     return {
@@ -276,15 +299,18 @@ function resolveReplyAuthorDisplay(reply: ForumReply): {name: string; avatar?: s
   return {name: reply.authorName, avatar: reply.authorAvatar}
 }
 
+// 折叠状态下每个主楼最多展示 3 条子回复，超出部分隐藏并由点击展开。
+const COLLAPSED_CHILD_PREVIEW_LIMIT = 3
+
 function getVisibleChildReplies(root: ForumReply): ForumReply[] {
   const thread = childThreads[root.id]
   if (thread?.expanded) return thread.list
-  return root.subReplies ?? []
+  return (root.subReplies ?? []).slice(0, COLLAPSED_CHILD_PREVIEW_LIMIT)
 }
 
 function getRemainingCollapsedChildren(root: ForumReply): number {
-  const total = root.subReplyCount ?? 0
-  const shown = root.subReplies?.length ?? 0
+  const shown = Math.min(root.subReplies?.length ?? 0, COLLAPSED_CHILD_PREVIEW_LIMIT)
+  const total = Math.max(root.subReplyCount ?? 0, root.subReplies?.length ?? 0)
   return Math.max(0, total - shown)
 }
 
@@ -365,6 +391,7 @@ const detailCoverFailed = ref(false)
 const detailCoverLoaded = ref(false)
 const detailCoverAttempt = ref(0)
 const detailCoverLightboxOpen = ref(false)
+const detailShareModalOpen = ref(false)
 const detailCoverImgRef = ref<HTMLImageElement | null>(null)
 const detailCoverRenderKey = computed(() => (
   detailCoverUrl.value ? `${detailCoverUrl.value}#${detailCoverAttempt.value}` : ''
@@ -799,9 +826,14 @@ watch([viewMode, currentPostId], () => {
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
   detailCoverLightboxOpen.value = false
+  detailShareModalOpen.value = false
   titlePinned.value = false
   activeTocAnchorId.value = 'article-top'
   readingProgress.value = 0
+})
+
+watch(detailRemoved, (removed) => {
+  if (removed) detailShareModalOpen.value = false
 })
 
 // 等新帖根节点完成 out-in 过渡挂载后再将滚动位置归零，避免旧帖退场刚开始时瞬间跳回顶部。
@@ -833,6 +865,7 @@ onDeactivated(() => {
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
   detailCoverLightboxOpen.value = false
+  detailShareModalOpen.value = false
   if (scrollRafId) {
     cancelAnimationFrame(scrollRafId)
     scrollRafId = 0
@@ -866,47 +899,48 @@ onBeforeUnmount(() => {
         <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-frame">
           <div class="forum-stage-view">
           <header class="forum-command-rail">
-            <nav class="category-tabs" role="tablist" aria-label="论坛分类">
-              <button
-                type="button"
-                role="tab"
-                class="category-tab"
-                :class="{'is-active': selectedCategoryId === 0}"
-                :aria-selected="selectedCategoryId === 0"
-                @click="forum.selectCategory(0)"
-              >
-                <span>全部</span>
-              </button>
-              <button
-                v-for="cat in categories"
-                :key="cat.id"
-                type="button"
-                role="tab"
-                class="category-tab"
-                :class="{'is-active': selectedCategoryId === cat.id}"
-                :aria-selected="selectedCategoryId === cat.id"
-                @click="forum.selectCategory(cat.id)"
-              >
-                <span>{{ cat.name }}</span>
-              </button>
-              <template v-if="categoriesLoading && categories.length === 0">
-                <span
-                  v-for="(width, idx) in categoryTabSkeletonWidths"
-                  :key="`tab-skel-${idx}`"
-                  class="category-tab is-skeleton"
-                  aria-hidden="true"
+            <div class="rail-filters">
+              <nav class="category-tabs" role="tablist" aria-label="论坛分类">
+                <button
+                  type="button"
+                  role="tab"
+                  class="category-tab"
+                  :class="{'is-active': selectedCategoryId === 0}"
+                  :aria-selected="selectedCategoryId === 0"
+                  @click="forum.selectCategory(0)"
                 >
-                  <span class="ds-skel" :style="{width: `${width}px`, height: '14px'}" />
-                </span>
-              </template>
-            </nav>
+                  <span>全部</span>
+                </button>
+                <button
+                  v-for="cat in categories"
+                  :key="cat.id"
+                  type="button"
+                  role="tab"
+                  class="category-tab"
+                  :class="{'is-active': selectedCategoryId === cat.id}"
+                  :aria-selected="selectedCategoryId === cat.id"
+                  @click="forum.selectCategory(cat.id)"
+                >
+                  <span>{{ cat.name }}</span>
+                </button>
+                <template v-if="categoriesLoading && categories.length === 0">
+                  <span
+                    v-for="(width, idx) in categoryTabSkeletonWidths"
+                    :key="`tab-skel-${idx}`"
+                    class="category-tab is-skeleton"
+                    aria-hidden="true"
+                  >
+                    <span class="ds-skel" :style="{width: `${width}px`, height: '14px'}" />
+                  </span>
+                </template>
+              </nav>
 
-            <div class="rail-actions">
+              <span class="rail-divider" aria-hidden="true" />
+
               <!-- ~ 只看精华筛选开关 -->
-              <!-- * 说明：控制论坛广场列表仅显示官方精华帖，可与分类切换、关键词搜索任意组合 -->
-              <!-- * 交互：点击切换激活态，使用独立内存分页缓存分桶，切换不与全量列表串页 -->
+              <!-- * 说明：紧随分类标签并置左侧筛选区，默认无框融入命令轨，激活时以克制金标提示仅看官方精华帖 -->
+              <!-- * 交互：点击切换激活态，与分类和关键词自由组合并使用独立分页缓存分桶 -->
               <!-- * 依赖：postsOnlyFeatured 与 forum.togglePostsOnlyFeatured -->
-              <!-- * 边界：窄屏下保持不换行与固定高度，与搜索框、刷新按钮同行排布 -->
               <button
                 type="button"
                 class="featured-filter-btn"
@@ -915,29 +949,28 @@ onBeforeUnmount(() => {
                 :title="postsOnlyFeatured ? '当前仅看精华帖，点击查看全部帖子' : '仅筛选官方精华帖'"
                 @click="forum.togglePostsOnlyFeatured()"
               >
-                <svg class="featured-filter-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                  <ellipse cx="7" cy="7" rx="5.6" ry="2.35" transform="rotate(-28 7 7)" stroke="currentColor" stroke-width="1.15" />
-                  <circle cx="7" cy="7" r="2.1" fill="currentColor" />
-                  <circle cx="11.2" cy="4.7" r="0.85" fill="currentColor" />
-                </svg>
+                <Star class="featured-filter-icon" :size="13" :stroke-width="1.9" aria-hidden="true" />
                 <span>只看精华</span>
               </button>
+            </div>
 
+            <div class="rail-actions">
               <!-- ~ 广场帖子搜索框 -->
               <!-- * 说明：按标题与正文关键词实时筛选当前分类下的公开帖子 -->
               <!-- * 交互：输入防抖触发搜索，支持回车立即查询、Esc 清空及右侧清空按钮 -->
               <!-- * 依赖：postsSearch、forum.setPostsSearch 与 forum.submitPostsSearch -->
-              <!-- * 边界：最长限制 120 字符，与服务端 /client/forum/posts?keyword 契约保持一致 -->
+              <!-- * 边界：关键词限 120 字符；完整分享文案优先识别短链，回车后直接打开帖子。 -->
               <div class="forum-search-pill">
-                <Search :size="14" class="forum-search-icon" aria-hidden="true" />
+                <Search :size="13" :stroke-width="1.9" class="forum-search-icon" aria-hidden="true" />
                 <input
                   :value="postsSearch"
                   type="text"
                   maxlength="120"
-                  placeholder="搜索帖子标题或正文…"
+                  placeholder="搜索帖子或粘贴分享链接…"
                   aria-label="搜索论坛帖子"
                   @input="handlePostsSearchInput"
-                  @keydown.enter.prevent="forum.submitPostsSearch()"
+                  @paste="handlePostsSearchPaste"
+                  @keydown.enter="handlePostsSearchSubmit"
                   @keydown.esc.prevent="postsSearch && forum.setPostsSearch('')"
                 />
                 <button
@@ -951,7 +984,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <!-- ~ 广场帖子视图切换（列表 / 网格） -->
-              <!-- * 说明：在信息流列表与通透画廊网格之间即时切换，与搜索框、刷新按钮保持统一 34px 控件高度 -->
+              <!-- * 说明：内嵌式无双框分段切换，与搜索框、刷新按钮统一 30px 桌面控件高度并居中对齐基线 -->
               <!-- * 交互：单选按钮组点击即生效并写入本地存储，支持键盘焦点与悬浮提示 -->
               <!-- * 依赖：postsLayout 与 setPostsLayout -->
               <!-- * 边界：切换仅调整前端布局，不重置分类、关键词或当前分页 -->
@@ -967,7 +1000,7 @@ onBeforeUnmount(() => {
                       aria-label="列表视图"
                       @click="setPostsLayout('list')"
                     >
-                      <LayoutList :size="15" :stroke-width="1.8" aria-hidden="true" />
+                      <LayoutList :size="14" :stroke-width="1.85" aria-hidden="true" />
                     </button>
                   </template>
                   列表视图
@@ -983,7 +1016,7 @@ onBeforeUnmount(() => {
                       aria-label="网格视图"
                       @click="setPostsLayout('grid')"
                     >
-                      <LayoutGrid :size="15" :stroke-width="1.8" aria-hidden="true" />
+                      <LayoutGrid :size="14" :stroke-width="1.85" aria-hidden="true" />
                     </button>
                   </template>
                   网格视图
@@ -991,9 +1024,16 @@ onBeforeUnmount(() => {
               </div>
               <n-tooltip>
                 <template #trigger>
-                  <n-button class="rail-icon-btn" :loading="postsLoading" aria-label="刷新帖子列表" @click="forum.refreshList()">
-                    <template #icon><RefreshCw :size="15" /></template>
-                  </n-button>
+                  <button
+                    type="button"
+                    class="rail-refresh-btn"
+                    :class="{'is-loading': postsLoading}"
+                    :disabled="postsLoading"
+                    aria-label="刷新帖子列表"
+                    @click="forum.refreshList()"
+                  >
+                    <RefreshCw :size="14" :stroke-width="1.85" aria-hidden="true" />
+                  </button>
                 </template>
                 刷新列表
               </n-tooltip>
@@ -1234,6 +1274,8 @@ onBeforeUnmount(() => {
                       {{ formatReplyCount(item.replyCount) }}
                     </span>
                     <span class="reply-unit">回复</span>
+                    <!-- ~ 广场公开帖一键复制分享 -->
+                    <ForumShareCopyButton :post-id="item.id" />
                   </div>
                 </li>
               </template>
@@ -1458,27 +1500,27 @@ onBeforeUnmount(() => {
 
                         <section class="editorial-surface editorial-discussion-surface" aria-hidden="true">
                           <div class="section-rule-head">
-                            <h2>全部回复</h2>
-                            <span class="ds-skel ds-skel-soft" style="width: 24px; height: 14px;" />
+                            <h2>评论</h2>
+                            <span class="ds-skel ds-skel-soft" style="width: 20px; height: 13px;" />
                           </div>
                           <ul class="reply-stream">
                             <li v-for="(row, idx) in replySkeletonRows.slice(0, 2)" :key="idx" class="reply-entry is-skeleton">
-                              <div class="reply-head">
-                                <div class="reply-author">
-                                  <span class="author-link-inline is-static">
-                                    <span class="mini-avatar ds-skel ds-skel-round" />
-                                    <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
-                                  </span>
+                              <span class="reply-avatar-skel ds-skel ds-skel-round" />
+                              <div class="reply-main">
+                                <div class="reply-head">
+                                  <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
+                                </div>
+                                <div class="reply-body skel-reply-body">
+                                  <span
+                                    v-for="(lineWidth, lineIdx) in row.lines"
+                                    :key="lineIdx"
+                                    class="ds-skel"
+                                    :style="{width: lineWidth, height: '14px'}"
+                                  />
+                                </div>
+                                <div class="reply-meta-foot">
                                   <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
                                 </div>
-                              </div>
-                              <div class="reply-body skel-reply-body">
-                                <span
-                                  v-for="(lineWidth, lineIdx) in row.lines"
-                                  :key="lineIdx"
-                                  class="ds-skel"
-                                  :style="{width: lineWidth, height: '14px'}"
-                                />
                               </div>
                             </li>
                           </ul>
@@ -1652,6 +1694,19 @@ onBeforeUnmount(() => {
                         <time class="type-mono">{{ formatDateTime(postDetail.createdAt) }}</time>
 
                         <div class="article-meta-right">
+                          <!-- ~ 公开帖分享卡片入口 -->
+                          <!-- * 交互：点击弹出知乎风分享卡片弹窗，支持图片复制/保存与短链一键复制。 -->
+                          <!-- * 边界：审核中、私有或已下架帖子不提供分享入口。 -->
+                          <button
+                            v-if="!detailPrivateMeta && !detailRemoved && !detailReviewWaiting"
+                            type="button"
+                            class="meta-action-btn"
+                            :aria-expanded="detailShareModalOpen"
+                            @click="detailShareModalOpen = true"
+                          >
+                            <Share2 :size="13" aria-hidden="true" />
+                            <span>分享</span>
+                          </button>
                           <template v-if="isOwnPostDetail && !detailPrivateMeta">
                             <button type="button" class="meta-action-btn" :disabled="detailRemoved" @click="forum.openEditPost(postDetail.id)">
                               <Pencil :size="13" aria-hidden="true" />
@@ -1701,6 +1756,7 @@ onBeforeUnmount(() => {
                         <ForumBodyRenderer
                           :body="postDetail.body"
                           :body-format="postDetail.bodyFormat"
+                          allow-text-style
                           :body-blocks="postDetail.bodyBlocks"
                           :resources="postDetail.resources"
                           :mentions="postDetail.mentions"
@@ -1757,8 +1813,8 @@ onBeforeUnmount(() => {
                   <section v-else class="editorial-surface editorial-discussion-surface" aria-label="帖子讨论区">
                     <div class="editorial-replies" aria-label="回复列表">
                       <div class="section-rule-head">
-                        <h2 ref="repliesHeading" tabindex="-1">全部回复</h2>
-                        <span class="section-count type-display">{{ formatReplyCount(totalVisibleRepliesCount) }}</span>
+                        <h2 ref="repliesHeading" tabindex="-1">评论</h2>
+                        <span v-if="totalVisibleRepliesCount > 0" class="section-count type-display">{{ totalVisibleRepliesCount }}</span>
                       </div>
 
                       <div v-if="repliesError" class="forum-state-box is-error">
@@ -1768,32 +1824,30 @@ onBeforeUnmount(() => {
 
                       <ul v-else-if="repliesLoading && replies.length === 0" class="reply-stream" role="status" aria-label="正在加载回复">
                         <li v-for="(row, idx) in replySkeletonRows" :key="idx" class="reply-entry is-skeleton" aria-hidden="true">
-                          <div class="reply-head">
-                            <div class="reply-author">
-                              <span class="author-link-inline is-static">
-                                <span class="mini-avatar ds-skel ds-skel-round" />
-                                <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
-                              </span>
+                          <span class="reply-avatar-skel ds-skel ds-skel-round" />
+                          <div class="reply-main">
+                            <div class="reply-head">
+                              <span class="ds-skel ds-skel-strong" :style="{width: row.authorWidth, height: '13px'}" />
+                            </div>
+                            <div class="reply-body skel-reply-body">
+                              <span
+                                v-for="(lineWidth, lineIdx) in row.lines"
+                                :key="lineIdx"
+                                class="ds-skel"
+                                :style="{width: lineWidth, height: '14px'}"
+                              />
+                            </div>
+                            <div class="reply-meta-foot">
                               <span class="ds-skel ds-skel-soft" :style="{width: row.timeWidth, height: '11px'}" />
                             </div>
-                            <span class="ds-skel ds-skel-soft" style="width: 38px; height: 14px;" />
-                          </div>
-                          <div class="reply-body skel-reply-body">
-                            <span
-                              v-for="(lineWidth, lineIdx) in row.lines"
-                              :key="lineIdx"
-                              class="ds-skel"
-                              :style="{width: lineWidth, height: '14px'}"
-                            />
                           </div>
                         </li>
                       </ul>
 
-                      <div v-else-if="replies.length === 0" class="replies-hint">
-                        暂无回复，在下方写下第一条讨论。
-                      </div>
-
-                      <ul v-else class="reply-stream">
+                      <ForumReplyTransitionList v-else class="reply-stream" :animate="animateReplies">
+                        <li v-if="replies.length === 0" key="empty-replies" class="replies-hint">
+                          还没有评论，在下方写下第一条讨论。
+                        </li>
                         <li
                           v-for="reply in replies"
                           :key="reply.id"
@@ -1802,30 +1856,57 @@ onBeforeUnmount(() => {
                           :class="{'is-review-target': focusedReplyId === reply.id}"
                           tabindex="-1"
                         >
-                          <div class="reply-head">
-                            <div class="reply-author">
-                              <button type="button" class="author-link-inline" @click="openAuthor(reply.authorId)">
-                                <img
-                                  class="mini-avatar is-reply"
-                                  :src="resolveUserAvatar(reply.authorAvatar)"
-                                  alt=""
-                                  loading="lazy"
-                                  @error="handleAvatarError"
-                                />
-                                <strong>{{ reply.authorName }}</strong>
+                          <button
+                            type="button"
+                            class="reply-avatar-btn"
+                            :aria-label="`查看 ${reply.authorName} 的主页`"
+                            @click="openAuthor(reply.authorId)"
+                          >
+                            <img
+                              class="reply-avatar"
+                              :src="resolveUserAvatar(reply.authorAvatar)"
+                              alt=""
+                              loading="lazy"
+                              @error="handleAvatarError"
+                            />
+                          </button>
+
+                          <div class="reply-main">
+                            <div class="reply-head">
+                              <div class="reply-author">
+                                <button type="button" class="reply-author-name" @click="openAuthor(reply.authorId)">
+                                  {{ reply.authorName }}
+                                </button>
                                 <UserTitleBadge v-if="reply.authorTitle" :title="reply.authorTitle" size="xs" />
-                              </button>
-                              <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
-                              <time class="reply-time type-mono">{{ formatDateTime(reply.createdAt) }}</time>
+                                <span v-if="isPostAuthorReply(reply, postDetail)" class="reply-op-badge">楼主</span>
+                              </div>
                             </div>
-                            <div class="reply-head-actions">
+
+                            <div class="reply-body">
+                              <ForumBodyRenderer
+                                :body="reply.body"
+                                :body-format="reply.bodyFormat"
+                                :body-blocks="reply.bodyBlocks"
+                                :resources="reply.resources"
+                                :mentions="reply.mentions"
+                                :current-user-id="currentUserId"
+                                :busy-action="busyResourceAction"
+                                @open-author="openAuthor"
+                                @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                              />
+                            </div>
+
+                            <div class="reply-meta-foot">
+                              <time class="reply-time type-mono" :title="formatDateTime(reply.createdAt)">
+                                {{ formatChronicleTime(reply.createdAt) }}
+                              </time>
                               <button
                                 type="button"
                                 class="reply-action-btn"
                                 :disabled="detailRemoved || deletingReplyId === reply.id"
                                 @click="handleTriggerReply(reply)"
                               >
-                                <Reply :size="12.5" aria-hidden="true" />回复
+                                回复
                               </button>
                               <n-popconfirm
                                 v-if="isOwnReply(reply)"
@@ -1843,7 +1924,7 @@ onBeforeUnmount(() => {
                                     :class="{'is-active': withdrawConfirmReplyId === reply.id || deletingReplyId === reply.id}"
                                     :disabled="detailRemoved || deletingReplyId > 0"
                                   >
-                                    <Undo2 :size="12" aria-hidden="true" />{{ deletingReplyId === reply.id ? '撤回中' : '撤回' }}
+                                    {{ deletingReplyId === reply.id ? '撤回中…' : '撤回' }}
                                   </button>
                                 </template>
                                 {{ getWithdrawConfirmText(reply) }}
@@ -1855,201 +1936,207 @@ onBeforeUnmount(() => {
                                 :disabled="detailRemoved"
                                 @click="forum.openReport({targetType: 'reply', targetId: reply.id, title: `${reply.authorName} 的回复`})"
                               >
-                                <Flag :size="12" aria-hidden="true" />举报
+                                举报
                               </button>
                             </div>
-                          </div>
-                          <div class="reply-body">
-                            <ForumBodyRenderer
-                              :body="reply.body"
-                              :body-format="reply.bodyFormat"
-                              :body-blocks="reply.bodyBlocks"
-                              :resources="reply.resources"
-                              :mentions="reply.mentions"
-                              :current-user-id="currentUserId"
-                              :busy-action="busyResourceAction"
-                              @open-author="openAuthor"
-                              @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
-                            />
-                          </div>
 
-                          <!-- ~ 主楼下层子回复流与隐式回复输入区 -->
-                          <!-- * 说明：子回复按时间升序归属在顶层主楼下层，真实展现直接以正文中的 @某人 体现，不渲染冗余引用卡片 -->
-                          <!-- * 交互：首屏默认展示最多 3 条预览子回复，超出按 10 条/页展开分页；点「回复」在本主楼下展开紧凑回复框 -->
-                          <!-- * 依赖：childThreads、inlineReplyDraft、forum.loadReplyChildren 与 ForumEditor -->
-                          <!-- * 边界：删除自动填入的初始 @ 胶囊后自动解除 replyToReplyId，允许按主楼发表或随时取消 -->
-                          <div v-if="hasChildThreadSection(reply)" class="reply-children-shell">
-                            <ul v-if="getVisibleChildReplies(reply).length > 0" class="reply-children-list">
-                              <li
-                                v-for="child in getVisibleChildReplies(reply)"
-                                :key="child.id"
-                                class="reply-child-entry"
-                                :data-reply-id="child.id"
-                                :class="{'is-review-target': focusedReplyId === child.id}"
-                                tabindex="-1"
+                            <!-- ~ 主楼下层子回复线程轨与行内回复框 -->
+                            <!-- * 说明：去除嵌套灰框与多余横向分割线，改以克制的左侧 2px 线程导轨组织二级讨论 -->
+                            <!-- * 交互：折叠态最多展示 3 条子回复，超出部分隐藏并支持点击展开（10 条/页）与收起；30 秒轮询静默同步并附带进出动效 -->
+                            <!-- * 依赖：childThreads、inlineReplyDraft、animateChildReplies、ForumReplyTransitionList 与 ForumEditor -->
+                            <!-- * 边界：删除自动填入的初始 @ 胶囊后自动解除 replyToReplyId，允许按主楼发表或随时取消 -->
+                            <div v-if="hasChildThreadSection(reply)" class="reply-children-shell">
+                              <ForumReplyTransitionList
+                                v-if="getVisibleChildReplies(reply).length > 0"
+                                class="reply-children-list"
+                                :animate="animateChildReplies"
+                                stagger
                               >
-                                <div class="reply-head is-child">
-                                  <div class="reply-author">
-                                    <button type="button" class="author-link-inline" @click="openAuthor(child.authorId)">
-                                      <img
-                                        class="mini-avatar"
-                                        :src="resolveUserAvatar(resolveReplyAuthorDisplay(child).avatar)"
-                                        alt=""
-                                        loading="lazy"
-                                        @error="handleAvatarError"
-                                      />
-                                      <strong>{{ resolveReplyAuthorDisplay(child).name }}</strong>
-                                      <UserTitleBadge v-if="child.authorTitle" :title="child.authorTitle" size="xs" />
-                                    </button>
-                                    <span v-if="isPostAuthorReply(child, postDetail)" class="reply-op-badge">楼主</span>
-                                    <time class="reply-time type-mono">{{ formatDateTime(child.createdAt) }}</time>
-                                  </div>
-                                  <div class="reply-head-actions">
-                                    <button
-                                      type="button"
-                                      class="reply-action-btn"
-                                      :disabled="detailRemoved || deletingReplyId === child.id"
-                                      @click="handleTriggerReply(child)"
-                                    >
-                                      <Reply :size="12" aria-hidden="true" />回复
-                                    </button>
-                                    <n-popconfirm
-                                      v-if="isOwnReply(child)"
-                                      :show="withdrawConfirmReplyId === child.id"
-                                      positive-text="确认撤回"
-                                      negative-text="取消"
-                                      :positive-button-props="{type: 'error', loading: deletingReplyId === child.id}"
-                                      @update:show="(open: boolean) => setWithdrawConfirmOpen(child.id, open)"
-                                      @positive-click="handleConfirmWithdrawReply(child)"
-                                    >
-                                      <template #trigger>
-                                        <button
-                                          type="button"
-                                          class="reply-withdraw-btn"
-                                          :class="{'is-active': withdrawConfirmReplyId === child.id || deletingReplyId === child.id}"
-                                          :disabled="detailRemoved || deletingReplyId > 0"
-                                        >
-                                          <Undo2 :size="11.5" aria-hidden="true" />{{ deletingReplyId === child.id ? '撤回中' : '撤回' }}
+                                <li
+                                  v-for="child in getVisibleChildReplies(reply)"
+                                  :key="child.id"
+                                  class="reply-child-entry"
+                                  :data-reply-id="child.id"
+                                  :class="{'is-review-target': focusedReplyId === child.id}"
+                                  tabindex="-1"
+                                >
+                                  <button
+                                    type="button"
+                                    class="reply-avatar-btn is-child"
+                                    :aria-label="`查看 ${resolveReplyAuthorDisplay(child).name} 的主页`"
+                                    @click="openAuthor(child.authorId)"
+                                  >
+                                    <img
+                                      class="reply-avatar is-child"
+                                      :src="resolveUserAvatar(resolveReplyAuthorDisplay(child).avatar)"
+                                      alt=""
+                                      loading="lazy"
+                                      @error="handleAvatarError"
+                                    />
+                                  </button>
+
+                                  <div class="reply-main">
+                                    <div class="reply-head is-child">
+                                      <div class="reply-author">
+                                        <button type="button" class="reply-author-name" @click="openAuthor(child.authorId)">
+                                          {{ resolveReplyAuthorDisplay(child).name }}
                                         </button>
-                                      </template>
-                                      {{ getWithdrawConfirmText(child) }}
-                                    </n-popconfirm>
-                                    <button
-                                      v-else
-                                      type="button"
-                                      class="reply-report-btn"
-                                      :disabled="detailRemoved"
-                                      @click="forum.openReport({targetType: 'reply', targetId: child.id, title: `${child.authorName} 的回复`})"
-                                    >
-                                      <Flag :size="11.5" aria-hidden="true" />举报
-                                    </button>
+                                        <UserTitleBadge v-if="child.authorTitle" :title="child.authorTitle" size="xs" />
+                                        <span v-if="isPostAuthorReply(child, postDetail)" class="reply-op-badge">楼主</span>
+                                      </div>
+                                    </div>
+
+                                    <div class="reply-body is-child">
+                                      <ForumBodyRenderer
+                                        :body="child.body"
+                                        :body-format="child.bodyFormat"
+                                        :body-blocks="child.bodyBlocks"
+                                        :resources="child.resources"
+                                        :mentions="child.mentions"
+                                        :current-user-id="currentUserId"
+                                        :busy-action="busyResourceAction"
+                                        @open-author="openAuthor"
+                                        @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
+                                      />
+                                    </div>
+
+                                    <div class="reply-meta-foot is-child">
+                                      <time class="reply-time type-mono" :title="formatDateTime(child.createdAt)">
+                                        {{ formatChronicleTime(child.createdAt) }}
+                                      </time>
+                                      <button
+                                        type="button"
+                                        class="reply-action-btn"
+                                        :disabled="detailRemoved || deletingReplyId === child.id"
+                                        @click="handleTriggerReply(child)"
+                                      >
+                                        回复
+                                      </button>
+                                      <n-popconfirm
+                                        v-if="isOwnReply(child)"
+                                        :show="withdrawConfirmReplyId === child.id"
+                                        positive-text="确认撤回"
+                                        negative-text="取消"
+                                        :positive-button-props="{type: 'error', loading: deletingReplyId === child.id}"
+                                        @update:show="(open: boolean) => setWithdrawConfirmOpen(child.id, open)"
+                                        @positive-click="handleConfirmWithdrawReply(child)"
+                                      >
+                                        <template #trigger>
+                                          <button
+                                            type="button"
+                                            class="reply-withdraw-btn"
+                                            :class="{'is-active': withdrawConfirmReplyId === child.id || deletingReplyId === child.id}"
+                                            :disabled="detailRemoved || deletingReplyId > 0"
+                                          >
+                                            {{ deletingReplyId === child.id ? '撤回中…' : '撤回' }}
+                                          </button>
+                                        </template>
+                                        {{ getWithdrawConfirmText(child) }}
+                                      </n-popconfirm>
+                                      <button
+                                        v-else
+                                        type="button"
+                                        class="reply-report-btn"
+                                        :disabled="detailRemoved"
+                                        @click="forum.openReport({targetType: 'reply', targetId: child.id, title: `${child.authorName} 的回复`})"
+                                      >
+                                        举报
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
-                                <div class="reply-body is-child">
-                                  <ForumBodyRenderer
-                                    :body="child.body"
-                                    :body-format="child.bodyFormat"
-                                    :body-blocks="child.bodyBlocks"
-                                    :resources="child.resources"
-                                    :mentions="child.mentions"
-                                    :current-user-id="currentUserId"
-                                    :busy-action="busyResourceAction"
-                                    @open-author="openAuthor"
-                                    @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
-                                  />
-                                </div>
-                              </li>
-                            </ul>
+                                </li>
+                              </ForumReplyTransitionList>
 
-                            <div v-if="childThreads[reply.id]?.loading" class="reply-children-status">
-                              <OrbitalLoader size="xs" inline label="加载中…" />
-                            </div>
-                            <div v-else-if="childThreads[reply.id]?.error" class="reply-children-status is-error">
-                              <span>{{ childThreads[reply.id].error }}</span>
-                              <button
-                                type="button"
-                                class="reply-children-toggle"
-                                @click="forum.loadReplyChildren(reply.id, childThreads[reply.id].page, true)"
-                              >
-                                重试
-                              </button>
-                            </div>
+                              <div v-if="childThreads[reply.id]?.loading" class="reply-children-status">
+                                <OrbitalLoader size="xs" inline label="加载中…" />
+                              </div>
+                              <div v-else-if="childThreads[reply.id]?.error" class="reply-children-status is-error">
+                                <span>{{ childThreads[reply.id].error }}</span>
+                                <button
+                                  type="button"
+                                  class="reply-children-toggle"
+                                  @click="forum.loadReplyChildren(reply.id, childThreads[reply.id].page, true)"
+                                >
+                                  重试
+                                </button>
+                              </div>
 
-                            <div
-                              v-if="!childThreads[reply.id]?.expanded && getRemainingCollapsedChildren(reply) > 0"
-                              class="reply-children-footer"
-                            >
-                              <button
-                                type="button"
-                                class="reply-children-toggle"
-                                :disabled="detailRemoved"
-                                @click="forum.loadReplyChildren(reply.id, 1)"
+                              <div
+                                v-if="!childThreads[reply.id]?.expanded && getRemainingCollapsedChildren(reply) > 0"
+                                class="reply-children-footer"
                               >
-                                <ChevronDown :size="13" aria-hidden="true" />
-                                <span>查看其余 {{ getRemainingCollapsedChildren(reply) }} 条回复</span>
-                              </button>
-                            </div>
+                                <button
+                                  type="button"
+                                  class="reply-children-toggle"
+                                  :disabled="detailRemoved"
+                                  @click="forum.loadReplyChildren(reply.id, 1)"
+                                >
+                                  <ChevronDown :size="13" aria-hidden="true" />
+                                  <span>展开其余 {{ getRemainingCollapsedChildren(reply) }} 条回复</span>
+                                </button>
+                              </div>
 
-                            <div v-else-if="childThreads[reply.id]?.expanded" class="reply-children-footer is-expanded">
-                              <n-pagination
-                                v-if="childThreads[reply.id].total > childThreads[reply.id].pageSize"
-                                size="small"
-                                :page="childThreads[reply.id].page"
-                                :page-size="childThreads[reply.id].pageSize"
-                                :item-count="childThreads[reply.id].total"
-                                :disabled="detailRemoved || childThreads[reply.id].loading"
-                                @update:page="(page) => forum.changeReplyChildrenPage(reply.id, page)"
-                              />
-                              <button
-                                type="button"
-                                class="reply-children-toggle"
-                                :disabled="childThreads[reply.id].loading"
-                                @click="forum.collapseReplyChildren(reply.id)"
-                              >
-                                <ChevronUp :size="13" aria-hidden="true" />
-                                <span>收起</span>
-                              </button>
-                            </div>
+                              <div v-else-if="childThreads[reply.id]?.expanded" class="reply-children-footer is-expanded">
+                                <n-pagination
+                                  v-if="childThreads[reply.id].total > childThreads[reply.id].pageSize"
+                                  size="small"
+                                  :page="childThreads[reply.id].page"
+                                  :page-size="childThreads[reply.id].pageSize"
+                                  :item-count="childThreads[reply.id].total"
+                                  :disabled="detailRemoved || childThreads[reply.id].loading"
+                                  @update:page="(page) => forum.changeReplyChildrenPage(reply.id, page)"
+                                />
+                                <button
+                                  type="button"
+                                  class="reply-children-toggle"
+                                  :disabled="childThreads[reply.id].loading"
+                                  @click="forum.collapseReplyChildren(reply.id)"
+                                >
+                                  <ChevronUp :size="13" aria-hidden="true" />
+                                  <span>收起</span>
+                                </button>
+                              </div>
 
-                            <div v-if="inlineReplyDraft.rootReplyId === reply.id" class="reply-inline-composer">
-                              <ForumEditor
-                                :ref="(el) => bindInlineReplyEditor(reply.id, el)"
-                                v-model="inlineReplyDraft.body"
-                                v-model:reply-to-reply-id="inlineReplyDraft.replyToReplyId"
-                                :bindings="inlineReplyDraft.bindings"
-                                mode="reply"
-                                compact
-                                :post-id="currentPostId"
-                                :local-participants="mentionLocalParticipants"
-                                :min-height="64"
-                                :disabled="inlineReplyDraft.submitting || detailRemoved"
-                                placeholder="写下回复，输入 @ 可提及他人…"
-                              >
-                                <template #actions>
-                                  <span v-if="inlineReplyDraft.lastError" class="composer-error">{{ inlineReplyDraft.lastError }}</span>
-                                  <n-button
-                                    quaternary
-                                    size="small"
-                                    :disabled="inlineReplyDraft.submitting"
-                                    @click="forum.closeInlineReply()"
-                                  >
-                                    取消
-                                  </n-button>
-                                  <n-button
-                                    type="primary"
-                                    size="small"
-                                    :loading="inlineReplyDraft.submitting"
-                                    :disabled="detailRemoved"
-                                    @click="forum.submitInlineReply()"
-                                  >
-                                    {{ inlineReplyDraft.lastError ? '重试' : '回复' }}
-                                  </n-button>
-                                </template>
-                              </ForumEditor>
+                              <div v-if="inlineReplyDraft.rootReplyId === reply.id" class="reply-inline-composer">
+                                <ForumEditor
+                                  :ref="(el) => bindInlineReplyEditor(reply.id, el)"
+                                  v-model="inlineReplyDraft.body"
+                                  v-model:reply-to-reply-id="inlineReplyDraft.replyToReplyId"
+                                  :bindings="inlineReplyDraft.bindings"
+                                  mode="reply"
+                                  compact
+                                  :post-id="currentPostId"
+                                  :local-participants="mentionLocalParticipants"
+                                  :min-height="58"
+                                  :disabled="inlineReplyDraft.submitting || detailRemoved"
+                                  placeholder="写下回复，输入 @ 可提及他人…"
+                                >
+                                  <template #actions>
+                                    <span v-if="inlineReplyDraft.lastError" class="composer-error">{{ inlineReplyDraft.lastError }}</span>
+                                    <n-button
+                                      quaternary
+                                      size="small"
+                                      :disabled="inlineReplyDraft.submitting"
+                                      @click="forum.closeInlineReply()"
+                                    >
+                                      取消
+                                    </n-button>
+                                    <n-button
+                                      type="primary"
+                                      size="small"
+                                      :loading="inlineReplyDraft.submitting"
+                                      :disabled="detailRemoved"
+                                      @click="forum.submitInlineReply()"
+                                    >
+                                      {{ inlineReplyDraft.lastError ? '重试' : '回复' }}
+                                    </n-button>
+                                  </template>
+                                </ForumEditor>
+                              </div>
                             </div>
                           </div>
                         </li>
-                      </ul>
+                      </ForumReplyTransitionList>
 
                       <footer v-if="repliesTotal > repliesPageSize" class="chronicle-pager">
                         <n-pagination
@@ -2063,29 +2150,37 @@ onBeforeUnmount(() => {
                     </div>
 
                     <section ref="composerSectionRef" class="editorial-composer" aria-label="发表回复">
-                      <div class="section-rule-head">
-                        <h2>发表回复</h2>
-                        <span v-if="replyDraft.lastError" class="composer-error">{{ replyDraft.lastError }}</span>
-                      </div>
+                      <p v-if="replyDraft.lastError" class="composer-error is-block">{{ replyDraft.lastError }}</p>
 
                       <ForumEditor
                         v-model="replyDraft.body"
                         :bindings="replyDraft.bindings"
                         mode="reply"
+                        compact
                         :post-id="currentPostId"
                         :local-participants="mentionLocalParticipants"
-                        :min-height="140"
+                        :min-height="72"
                         :disabled="replyDraft.submitting || detailRemoved"
-                        placeholder="写下你的回复，输入 @ 可提及他人…"
+                        placeholder="写下你的想法，输入 @ 可提及他人…"
                       >
                         <template #actions>
-                          <n-button secondary size="small" :disabled="replyDraft.submitting || detailRemoved" @click="forum.resetReplyDraft()">
-                            <template #icon><RotateCcw :size="14" /></template>
-                            清空草稿
+                          <n-button
+                            v-if="hasReplyDraftContent"
+                            quaternary
+                            size="small"
+                            :disabled="replyDraft.submitting || detailRemoved"
+                            @click="forum.resetReplyDraft()"
+                          >
+                            清空
                           </n-button>
-                          <n-button type="primary" size="small" :loading="replyDraft.submitting" :disabled="detailRemoved" @click="forum.submitReply()">
-                            <template #icon><Send :size="14" /></template>
-                            {{ replyDraft.lastError ? '重试发送' : '发送回复' }}
+                          <n-button
+                            type="primary"
+                            size="small"
+                            :loading="replyDraft.submitting"
+                            :disabled="detailRemoved"
+                            @click="forum.submitReply()"
+                          >
+                            {{ replyDraft.lastError ? '重试' : '回复' }}
                           </n-button>
                         </template>
                       </ForumEditor>
@@ -2149,6 +2244,27 @@ onBeforeUnmount(() => {
               刷新帖子
             </n-tooltip>
 
+            <!-- ~ 详情悬浮坞分享卡片入口 -->
+            <!-- * 边界：与标题区分享入口共用同一公开可见条件，样式与其他悬浮操作按钮保持一致。 -->
+            <n-tooltip
+              v-if="postDetail && !detailPrivateMeta && !detailRemoved && !detailReviewWaiting"
+              placement="left"
+            >
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :class="{'is-active': detailShareModalOpen}"
+                  :aria-expanded="detailShareModalOpen"
+                  aria-label="分享帖子"
+                  @click="detailShareModalOpen = true"
+                >
+                  <Share2 :size="15" />
+                </button>
+              </template>
+              分享帖子
+            </n-tooltip>
+
             <n-tooltip v-if="postDetail && isOwnPostDetail && (!detailPrivateMeta || detailPrivateMeta.canEdit)" placement="left">
               <template #trigger>
                 <button
@@ -2202,7 +2318,7 @@ onBeforeUnmount(() => {
                   :aria-label="backButtonLabel"
                   @click="forum.goBack(false)"
                 >
-                  <ArrowLeft :size="16" />
+                  <CornerUpLeft :size="16" />
                 </button>
               </template>
               {{ backButtonLabel }}
@@ -2342,6 +2458,11 @@ onBeforeUnmount(() => {
       @submit="forum.submitReport"
     />
 
+    <ForumShareModal
+      v-model:show="detailShareModalOpen"
+      :post="postDetail"
+    />
+
     <ForumTitleDrawer
       v-model:show="titleDrawerOpen"
       :center="myTitleCenter"
@@ -2454,20 +2575,31 @@ onBeforeUnmount(() => {
 }
 
 // =============== 单行分类命令轨 ===============
+// 说明：统一 44px 基准行高使左侧「分类 + 只看精华」筛选组与右侧「搜索 + 视图切换 + 刷新」工具组严格共线居中，
+//       去除多余套框与双层描边，保持克制原生桌面工具质感。
 .forum-command-rail {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  border-bottom: 1px solid var(--ds-border-default);
+  min-height: 44px;
+  border-bottom: 1px solid var(--ds-border-subtle);
   flex-shrink: 0;
+}
+
+.rail-filters {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  min-width: 0;
+  align-self: stretch;
 }
 
 .category-tabs {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   flex-wrap: wrap;
-  gap: 24px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -2475,23 +2607,34 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
-  padding: 6px 2px 13px;
+  min-height: 44px;
+  padding: 0 2px;
   border: none;
   background: transparent;
   color: var(--ds-text-muted);
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms ease;
+  transition: color 140ms ease;
 
-  &:hover {
-    color: var(--ds-text-primary);
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+    }
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: -4px;
+    border-radius: 3px;
   }
 
   &.is-active {
     color: var(--ds-text-primary);
-    font-weight: 700;
+    font-weight: 600;
 
     &::after {
       content: '';
@@ -2500,6 +2643,7 @@ onBeforeUnmount(() => {
       right: 0;
       bottom: -1px;
       height: 2px;
+      border-radius: 1px;
       background: var(--ds-brand);
     }
   }
@@ -2507,110 +2651,114 @@ onBeforeUnmount(() => {
   &.is-skeleton {
     cursor: default;
     pointer-events: none;
-
-    .ds-skel {
-      margin-block: 3.5px;
-    }
   }
+}
+
+.rail-divider {
+  align-self: center;
+  width: 1px;
+  height: 14px;
+  background: var(--ds-border-default);
+  flex-shrink: 0;
 }
 
 .rail-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-bottom: 9px;
+  gap: 6px;
   flex-shrink: 0;
   min-width: 0;
 }
 
 .featured-filter-btn {
-  position: relative;
-  overflow: hidden;
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-secondary);
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-muted);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 
-  &::before {
-    content: '';
-    position: absolute;
-    left: 12%;
-    right: 12%;
-    top: 0;
-    height: 1px;
-    background: var(--ds-featured-hairline);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 150ms ease;
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
   }
 
-  &:hover {
-    border-color: var(--ds-border-strong);
-    color: var(--ds-text-primary);
+  &:active {
+    transform: scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
   }
 
   &.is-active {
-    border-color: var(--ds-featured-border);
-    background: var(--ds-featured-bg);
+    border-color: color-mix(in srgb, var(--ds-featured-accent) 34%, transparent);
+    background: color-mix(in srgb, var(--ds-featured-accent) 11%, transparent);
     color: var(--ds-featured-text);
     font-weight: 600;
-    box-shadow: var(--ds-featured-inset), var(--ds-featured-glow);
-
-    &::before {
-      opacity: 1;
-    }
 
     .featured-filter-icon {
       color: var(--ds-featured-accent);
+      fill: currentColor;
     }
 
-    &:hover {
-      border-color: var(--ds-featured-accent);
+    @media (hover: hover) and (pointer: fine) {
+      &:hover {
+        border-color: color-mix(in srgb, var(--ds-featured-accent) 52%, transparent);
+        background: color-mix(in srgb, var(--ds-featured-accent) 16%, transparent);
+      }
     }
   }
 }
 
 .featured-filter-icon {
   flex-shrink: 0;
-  color: var(--ds-text-muted);
-  transition: color 150ms ease;
+  color: currentColor;
+  transition: color 140ms ease;
 }
 
 .forum-search-pill {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: clamp(200px, 24vw, 280px);
-  height: 34px;
-  padding: 0 8px 0 10px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-default);
-  background: var(--ds-bg-panel);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  width: clamp(190px, 21vw, 248px);
+  height: 30px;
+  padding: 0 6px 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--ds-text-primary) 3.5%, transparent);
+  transition: border-color 140ms ease, background-color 140ms ease;
 
-  &:hover {
-    border-color: var(--ds-border-strong);
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      border-color: var(--ds-border-default);
+      background: color-mix(in srgb, var(--ds-text-primary) 5%, transparent);
+    }
   }
 
   &:focus-within {
-    border-color: var(--ds-brand);
+    border-color: var(--ds-border-strong);
     background: var(--ds-bg-panel-elevated);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-brand) 18%, transparent);
   }
 
   input {
@@ -2621,8 +2769,9 @@ onBeforeUnmount(() => {
     background: transparent;
     color: var(--ds-text-primary);
     font: inherit;
-    font-size: 13px;
-    padding: 0 6px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    padding: 0 5px;
 
     &::placeholder {
       color: var(--ds-text-muted);
@@ -2639,8 +2788,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: none;
   border-radius: 3px;
@@ -2650,9 +2799,11 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   transition: color 140ms ease, background-color 140ms ease;
 
-  &:hover {
-    color: var(--ds-text-primary);
-    background: var(--ds-hover-bg);
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
   }
 }
 
@@ -2660,11 +2811,10 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 34px;
+  height: 30px;
   padding: 2px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ds-text-primary) 4.5%, transparent);
   flex-shrink: 0;
 }
 
@@ -2672,38 +2822,89 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 3px;
+  border: none;
+  border-radius: 4px;
   background: transparent;
   color: var(--ds-text-muted);
   cursor: pointer;
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 
-  &:hover {
-    color: var(--ds-text-primary);
-    background: var(--ds-hover-bg);
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(.is-active) {
+      color: var(--ds-text-primary);
+    }
+  }
+
+  &:active {
+    transform: scale(0.95);
   }
 
   &:focus-visible {
-    outline: 1px solid var(--ds-brand);
+    outline: 1.5px solid var(--ds-focus-ring);
     outline-offset: -1px;
   }
 
   &.is-active {
-    background: var(--ds-active-bg);
-    border-color: var(--ds-border-strong);
+    background: var(--ds-bg-panel-elevated);
     color: var(--ds-text-primary);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 0.5px var(--ds-border-subtle);
   }
 }
 
-.rail-icon-btn {
-  width: 34px;
-  height: 34px;
+:root[data-theme='dark'] .layout-switch-btn.is-active {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  box-shadow: none;
+}
+
+.rail-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
   padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
   flex-shrink: 0;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(:disabled) {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+
+  &.is-loading svg {
+    animation: forum-spin 0.85s linear infinite;
+  }
 }
 
 // =============== 广场帖子流 ===============
@@ -3298,6 +3499,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: auto;
   padding: 0 48px 0 0;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -3930,6 +4132,8 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .featured-filter-btn,
   .featured-filter-icon,
+  .layout-switch-btn,
+  .rail-refresh-btn,
   .forum-compose-fab,
   .article-cover-image,
   .article-cover-zoom,
@@ -4122,16 +4326,20 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-// =============== 回复流与回复写作区 ===============
+// =============== 回复流与轻量化回复输入区 ===============
 .editorial-replies {
   padding-top: 0;
 }
 
 .editorial-composer {
-  margin-top: 22px;
-  padding-top: 22px;
+  margin-top: 18px;
+  padding-top: 18px;
   border-top: 1px solid var(--ds-border-subtle);
   scroll-margin-top: 64px;
+
+  :deep(.forum-editor.is-compact) {
+    background: var(--ds-bg-panel);
+  }
 }
 
 .editorial-replies h2 {
@@ -4145,10 +4353,10 @@ onBeforeUnmount(() => {
 
 .section-rule-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
 
   h2 {
     margin: 0;
@@ -4159,14 +4367,14 @@ onBeforeUnmount(() => {
 }
 
 .section-count {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   color: var(--ds-text-muted);
 }
 
 .replies-hint {
-  padding: 24px 0;
+  padding: 20px 0 8px;
   font-size: 13px;
   color: var(--ds-text-muted);
 }
@@ -4177,7 +4385,12 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 
+// 说明：采用左头像列 + 右正文列的常规社区评论排布，消除行内小头像与硬编码缩进，操作项贴近正文底部。
 .reply-entry {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
   padding: 16px 0;
   border-bottom: 1px solid var(--ds-border-subtle);
   transition: background-color 180ms ease;
@@ -4194,48 +4407,125 @@ onBeforeUnmount(() => {
   }
 }
 
+.reply-avatar-btn {
+  display: block;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-top: 1px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 140ms ease;
+
+  &:hover {
+    opacity: 0.86;
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
+
+  &.is-child {
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    margin-top: 2px;
+  }
+}
+
+.reply-avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--ds-bg-panel);
+}
+
+.reply-avatar-skel {
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+}
+
+.reply-main {
+  min-width: 0;
+}
+
 .reply-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 6px;
+  min-height: 20px;
+  margin-bottom: 4px;
+
+  &.is-child {
+    margin-bottom: 2px;
+  }
 }
 
 .reply-author {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  font-size: 13px;
+  gap: 6px;
+  min-width: 0;
+}
 
-  strong {
-    color: var(--ds-text-primary);
-    font-weight: 600;
+.reply-author-name {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--ds-brand);
+    outline: none;
   }
 }
 
-.mini-avatar.is-reply {
-  width: 22px;
-  height: 22px;
-}
-
 .reply-body {
-  padding-left: 28px;
+  min-width: 0;
+
+  &.is-child {
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
 }
 
 .reply-op-badge {
   display: inline-flex;
   align-items: center;
-  height: 17px;
+  height: 16px;
   padding: 0 5px;
   border-radius: 3px;
-  border: 1px solid var(--ds-border-default);
-  background: transparent;
+  background: var(--ds-active-bg);
   color: var(--ds-text-secondary);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+.reply-meta-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+  line-height: 1.2;
+
+  &.is-child {
+    margin-top: 4px;
+  }
 }
 
 .reply-time {
@@ -4243,31 +4533,21 @@ onBeforeUnmount(() => {
   color: var(--ds-text-muted);
 }
 
-.reply-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
 .reply-action-btn,
 .reply-report-btn,
 .reply-withdraw-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  padding: 1px 4px;
   border: none;
+  border-radius: 3px;
   background: transparent;
   color: var(--ds-text-muted);
+  font: inherit;
   font-size: 12px;
+  line-height: 1.3;
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
-  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease, transform 140ms ease-out;
-
-  &:active:not(:disabled) {
-    transform: scale(0.97);
-  }
+  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
 
   &:disabled {
     opacity: 0.35;
@@ -4275,15 +4555,11 @@ onBeforeUnmount(() => {
   }
 }
 
-.reply-action-btn {
-  opacity: 0.72;
-}
-
 .reply-action-btn:hover:not(:disabled),
 .reply-action-btn:focus-visible {
-  opacity: 1;
   color: var(--ds-text-primary);
   background: var(--ds-hover-bg);
+  outline: none;
 }
 
 .reply-report-btn:hover:not(:disabled),
@@ -4294,47 +4570,40 @@ onBeforeUnmount(() => {
   opacity: 1;
   color: var(--ds-error);
   background: var(--ds-error-bg);
+  outline: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .reply-entry > .reply-head .reply-report-btn,
-  .reply-child-entry > .reply-head .reply-report-btn,
-  .reply-entry > .reply-head .reply-withdraw-btn:not(.is-active),
-  .reply-child-entry > .reply-head .reply-withdraw-btn:not(.is-active) {
+  .reply-entry > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-child-entry > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn:not(.is-active),
+  .reply-child-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn:not(.is-active) {
     opacity: 0;
   }
 
-  .reply-entry:hover > .reply-head .reply-action-btn,
-  .reply-entry:focus-within > .reply-head .reply-action-btn,
-  .reply-child-entry:hover > .reply-head .reply-action-btn,
-  .reply-child-entry:focus-within > .reply-head .reply-action-btn {
-    opacity: 1;
+  .reply-entry:hover > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-entry:focus-within > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-child-entry:hover > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-child-entry:focus-within > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-entry:hover > .reply-main > .reply-meta-foot .reply-withdraw-btn,
+  .reply-entry:focus-within > .reply-main > .reply-meta-foot .reply-withdraw-btn,
+  .reply-child-entry:hover > .reply-main > .reply-meta-foot .reply-withdraw-btn,
+  .reply-child-entry:focus-within > .reply-main > .reply-meta-foot .reply-withdraw-btn {
+    opacity: 0.85;
   }
 
-  .reply-entry:hover > .reply-head .reply-report-btn,
-  .reply-entry:focus-within > .reply-head .reply-report-btn,
-  .reply-child-entry:hover > .reply-head .reply-report-btn,
-  .reply-child-entry:focus-within > .reply-head .reply-report-btn,
-  .reply-entry:hover > .reply-head .reply-withdraw-btn,
-  .reply-entry:focus-within > .reply-head .reply-withdraw-btn,
-  .reply-child-entry:hover > .reply-head .reply-withdraw-btn,
-  .reply-child-entry:focus-within > .reply-head .reply-withdraw-btn {
-    opacity: 0.78;
-  }
-
-  .reply-entry > .reply-head .reply-withdraw-btn.is-active,
-  .reply-child-entry > .reply-head .reply-withdraw-btn.is-active {
+  .reply-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn.is-active,
+  .reply-child-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn.is-active {
     opacity: 1;
   }
 }
 
-// =============== 主楼下层子回复面板与行内回复框 ===============
+// =============== 主楼下层子回复线程轨与行内回复框 ===============
+// 说明：摒弃卡片内嵌灰盒与逐条分割线，改用左侧 2px 细线导轨与宽松行距承接二级回复。
 .reply-children-shell {
-  margin-top: 10px;
-  margin-left: 28px;
-  padding: 10px 14px;
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
+  margin-top: 12px;
+  padding-left: 14px;
+  border-left: 2px solid var(--ds-border-subtle);
 }
 
 .reply-children-list {
@@ -4344,17 +4613,19 @@ onBeforeUnmount(() => {
 }
 
 .reply-child-entry {
-  padding: 9px 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: start;
+  padding: 7px 0;
   transition: background-color 180ms ease;
 
   &:first-child {
-    padding-top: 2px;
+    padding-top: 0;
   }
 
   &:last-child {
-    border-bottom: none;
-    padding-bottom: 2px;
+    padding-bottom: 0;
   }
 
   &.is-review-target {
@@ -4365,21 +4636,11 @@ onBeforeUnmount(() => {
   }
 }
 
-.reply-head.is-child {
-  margin-bottom: 4px;
-}
-
-.reply-body.is-child {
-  padding-left: 24px;
-  font-size: 13.5px;
-  line-height: 1.65;
-}
-
 .reply-children-status {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 0;
+  padding: 6px 0 2px;
   font-size: 12px;
   color: var(--ds-text-muted);
 
@@ -4393,15 +4654,10 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 6px;
-  padding-left: 24px;
+  margin-top: 8px;
 
   &.is-expanded {
     justify-content: space-between;
-    margin-top: 8px;
-    padding-top: 8px;
-    padding-left: 0;
-    border-top: 1px solid var(--ds-border-subtle);
   }
 }
 
@@ -4409,11 +4665,11 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 4px;
+  padding: 2px 5px 2px 2px;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-muted);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -4436,11 +4692,19 @@ onBeforeUnmount(() => {
   &:first-child {
     margin-top: 0;
   }
+
+  :deep(.forum-editor.is-compact) {
+    background: var(--ds-bg-panel);
+  }
 }
 
 .composer-error {
   font-size: 12px;
   color: var(--ds-error);
+
+  &.is-block {
+    margin: 0 0 8px;
+  }
 }
 
 .detail-delete-body {
@@ -4527,15 +4791,19 @@ onBeforeUnmount(() => {
     padding: 16px 16px 20px;
   }
 
-  .reply-body,
-  .reply-body.is-child,
-  .reply-children-footer {
-    padding-left: 0;
+  .reply-entry {
+    grid-template-columns: 26px minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .reply-avatar-btn,
+  .reply-avatar-skel {
+    width: 26px;
+    height: 26px;
   }
 
   .reply-children-shell {
-    margin-left: 0;
-    padding: 8px 10px;
+    padding-left: 10px;
   }
 }
 
@@ -4563,11 +4831,22 @@ onBeforeUnmount(() => {
   .forum-command-rail {
     flex-wrap: wrap;
     align-items: center;
+    gap: 0 12px;
+  }
+
+  .rail-filters {
+    width: 100%;
+    min-height: 40px;
+    gap: 10px;
+  }
+
+  .category-tab {
+    min-height: 40px;
   }
 
   .rail-actions {
     width: 100%;
-    padding-bottom: 10px;
+    padding: 4px 0 10px;
   }
 
   .forum-search-pill {

@@ -52,8 +52,7 @@ const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void
 // =============== 预览标签页 ===============
 // 说明：下层卡片在「蓝图预览」「平面预览」「量化分析」间切换；切走时预览只隐藏不卸载，避免重建 WebGL 视图。
 // 平面预览与量化分析在首次切换时挂载，之后同样只隐藏：渲染循环随容器不可见自动暂停，分析页保留子标签与筛选状态。
-const tabs = useBlueprintPreviewTabs()
-const {tab: previewTab, previewTabs, algorithmMounted, algorithmReady, analysisMounted, selectTab} = tabs
+const {tab: previewTab, previewTabs, algorithmMounted, analysisMounted, selectTab} = useBlueprintPreviewTabs()
 const viewerMounted = ref(false)
 // 有结果或即将生成时才首次准备立体预览。离页后由 KeepAlive 保留实例，主动折叠时释放。
 watch([
@@ -68,34 +67,16 @@ watch([
   })
   onCleanup(() => window.cancelAnimationFrame(frame))
 }, {immediate: true})
-const previewAvailable = (): boolean => w.active && w.showPreview
-// 差量转发只处理当前任务；新任务检查预览能力前，先归还上一轮自动切开的标签。
-const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable, tabs)
+const previewAvailable = (): boolean => w.active && w.showPreview && previewTab.value === 'preview'
+const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable)
 
 // =============== 预览协调 ===============
 // 说明：把 Viewer 暴露的 beginPreview/applyPreviewDelta/commitPreview/discardPreview 注册给 workspace，
 // workspace 在生成时自动编排四步生命周期（begin → 提交生成 → 边收边 apply → commit / discard）。
 // 边界：viewer 未挂载时 workspace 自动走旧的静态预览链路，不阻塞生成。
-const prepareAlgorithm = async (signal: AbortSignal): Promise<void> => {
-  if (algorithmReady.value || signal.aborted) return
-  algorithmMounted.value = true
-  // 首次订阅必须早于 search-start。舞台加载失败或超时后仍由立体预览处理本轮生成。
-  await new Promise<void>(resolve => {
-    const finish = (): void => {
-      unwatch()
-      window.clearTimeout(timeout)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const unwatch = watch(algorithmReady, finish)
-    const timeout = window.setTimeout(finish, 1500)
-    signal.addEventListener('abort', finish, {once: true})
-  })
-}
 watch(viewer, (panel) => {
   if (panel) {
     const api: FactoryPreviewApi = {
-      prepareAlgorithm,
       beginPreview: () => panel.beginPreview(),
       applyPreviewDelta: (event) => panel.applyPreviewDelta(event),
       commitPreview: (blueprint) => panel.commitPreview(blueprint),
@@ -104,7 +85,7 @@ watch(viewer, (panel) => {
       },
       isReady: () => {
         previewFeed.finishTask()
-        return previewAvailable() && previewTab.value === 'preview' && panel.isReady()
+        return previewAvailable() && panel.isReady()
       },
     }
     w.registerPreviewApi(api)
@@ -273,7 +254,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
         </div>
         <!-- 平面预览：首次切换到该标签时才创建场景，之后保持挂载以保留舞台与播放进度 -->
         <div v-if="algorithmMounted" v-show="previewTab === 'algorithm'" id="preview-panel-algorithm" class="preview-algorithm" role="tabpanel" aria-labelledby="preview-tab-algorithm">
-          <LazyPanel label="平面预览" :load="loadAlgorithmStage" :w="w" :active="previewTab === 'algorithm'" @ready="algorithmReady = true" />
+          <LazyPanel label="平面预览" :load="loadAlgorithmStage" :w="w" :active="previewTab === 'algorithm'" />
         </div>
         <!-- 量化分析：首次切换时挂载，子标签切换四个基于全厂整体的图表页；之后保持挂载以保留子标签与口径选择 -->
         <div v-if="analysisMounted" v-show="previewTab === 'analysis'" id="preview-panel-analysis" class="preview-analysis" role="tabpanel" aria-labelledby="preview-tab-analysis">

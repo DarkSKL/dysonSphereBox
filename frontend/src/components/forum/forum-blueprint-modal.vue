@@ -7,15 +7,17 @@ import {
   FolderOpen,
   RefreshCw,
   Search,
+  X,
 } from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, ref, watch} from 'vue'
+import {computed, nextTick, ref, watch} from 'vue'
 import {
   GetBlueprintDetail,
   GetOverview,
   ListBlueprints,
 } from '../../../wailsjs/go/environment/EnvironmentManagerService'
 import type {environment} from '../../../wailsjs/go/models'
+import {forumLimits} from '../../composables/forum/useForumLimits'
 import {selectForumResourceFile} from '../../services/forum'
 import type {ForumBlueprintDraft, ForumSelectedLocalFile} from '../../types/forum'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
@@ -26,11 +28,12 @@ import {
   joinNativePath,
   normalizePathForCompare,
 } from './forum-editor-types'
+import ForumResourcePickerShell, {type ResourcePickerTabItem} from './forum-resource-picker-shell.vue'
 
-// =============== 蓝图资源网格选择器与内联编码弹窗 ===============
-// 说明：默认展示盒子「资源 -> 蓝图」托管的目录与蓝图卡片网格，附带格式、体积、状态与渐进解析摘要；同时支持粘贴蓝图编码或从本地选择 .txt 文件。
-// 交互：点击文件夹进入子目录、面包屑返回上级；单击选中蓝图并异步读取建筑数/尺寸摘要；双击可快速插入；左下角保留本地 .txt 选择入口。
-// 边界：不阻塞无法完成二进制结构解码的合法 .txt 蓝图（仍按原文件上传）；超过 512 KiB、空文件或 .json 文件在网格中置灰禁选。
+// =============== 蓝图资源指令式选择器 ===============
+// 说明：基于统一无壳层指令面板，以高密度单列文件浏览器呈现盒子「资源 -> 蓝图」托管目录与文件，同时支持粘贴蓝图编码与本地 .txt 选择。
+// 交互：打开即聚焦检索框；支持方向键 ↑/↓ 浏览、回车进目录或插入正文、退格返回上级目录与双击快捷插入。
+// 边界：不阻塞无法完成二进制结构解码的合法 .txt 蓝图（仍按原文件上传）；超限、空文件或不支持格式在列表中置灰禁选。
 
 interface BlueprintDetailEntry {
   loading: boolean
@@ -48,16 +51,16 @@ const emit = defineEmits<{
   (event: 'confirm', draft: ForumBlueprintDraft): void
 }>()
 
-const MAX_BLUEPRINT_BYTES = 512 * 1024
+const maxBlueprintBytes = computed(() => forumLimits.value.files.maxBlueprintBytes)
 const message = useMessage()
 
-const blueprintSkeletonTiles = [
-  {isFolder: true, nameWidth: '64%', secondLine: '', sizeWidth: '34px'},
-  {isFolder: false, nameWidth: '88%', secondLine: '52%', sizeWidth: '46px'},
-  {isFolder: false, nameWidth: '76%', secondLine: '', sizeWidth: '42px'},
-  {isFolder: false, nameWidth: '92%', secondLine: '44%', sizeWidth: '50px'},
-  {isFolder: false, nameWidth: '72%', secondLine: '', sizeWidth: '38px'},
-  {isFolder: false, nameWidth: '84%', secondLine: '56%', sizeWidth: '44px'},
+const skeletonRows = [
+  {isFolder: true, nameWidth: '46%', sizeWidth: '44px'},
+  {isFolder: false, nameWidth: '64%', sizeWidth: '54px'},
+  {isFolder: false, nameWidth: '52%', sizeWidth: '48px'},
+  {isFolder: false, nameWidth: '72%', sizeWidth: '58px'},
+  {isFolder: false, nameWidth: '58%', sizeWidth: '46px'},
+  {isFolder: false, nameWidth: '62%', sizeWidth: '50px'},
 ] as const
 
 // =============== 标签页与托管蓝图库状态 ===============
@@ -72,8 +75,12 @@ const keyword = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const selectedId = ref('')
+const highlightedId = ref('')
 const confirming = ref(false)
 const pickingLocal = ref(false)
+
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const listViewportRef = ref<HTMLElement | null>(null)
 
 const detailCache = ref<Record<string, BlueprintDetailEntry>>({})
 let loadSequence = 0
@@ -82,6 +89,11 @@ let confirmSequence = 0
 // =============== 内联蓝图编码表单状态 ===============
 const inlineName = ref('')
 const inlineCode = ref('')
+
+const tabs = computed<readonly ResourcePickerTabItem[]>(() => [
+  {key: 'library', label: '盒子蓝图库', count: totalBlueprints.value > 0 ? totalBlueprints.value : undefined},
+  {key: 'inline', label: '粘贴编码'},
+])
 
 // =============== 托管列表排序、过滤与可用性校验 ===============
 function resolveBlueprintDisabledReason(item: environment.EnvironmentBlueprintItem): string {
@@ -93,8 +105,8 @@ function resolveBlueprintDisabledReason(item: environment.EnvironmentBlueprintIt
   if (!Number.isFinite(item.sizeBytes) || item.sizeBytes <= 0) {
     return '空文件'
   }
-  if (item.sizeBytes > MAX_BLUEPRINT_BYTES) {
-    return '超过 512 KiB'
+  if (item.sizeBytes > maxBlueprintBytes.value) {
+    return '超出大小限制'
   }
   return ''
 }
@@ -143,8 +155,16 @@ const filteredItems = computed<environment.EnvironmentBlueprintItem[]>(() => {
   })
 })
 
+const navigableItems = computed(() => filteredItems.value.filter((item) => (
+  item.type === 'folder' || !resolveBlueprintDisabledReason(item)
+)))
+
 const selectedItem = computed<environment.EnvironmentBlueprintItem | null>(() => (
   items.value.find((item) => item.id === selectedId.value && item.type === 'blueprint') ?? null
+))
+
+const highlightedItem = computed<environment.EnvironmentBlueprintItem | null>(() => (
+  filteredItems.value.find((item) => item.id === highlightedId.value) ?? null
 ))
 
 const selectedDetailEntry = computed<BlueprintDetailEntry | null>(() => (
@@ -163,14 +183,14 @@ const selectedMetaMetrics = computed(() => {
   return {
     buildings,
     areas,
-    footprint: boxX > 0 && boxY > 0 ? `${boxX} × ${boxY}` : '',
+    footprint: boxX > 0 && boxY > 0 ? `${boxX}×${boxY}` : '',
     version,
     description,
   }
 })
 
 const inlineCodeBytes = computed(() => new TextEncoder().encode(inlineCode.value.trim()).length)
-const isInlineTooLarge = computed(() => inlineCodeBytes.value > MAX_BLUEPRINT_BYTES)
+const isInlineTooLarge = computed(() => inlineCodeBytes.value > maxBlueprintBytes.value)
 
 const canConfirm = computed(() => {
   if (confirming.value || pickingLocal.value) return false
@@ -217,12 +237,15 @@ async function loadBlueprintDirectory(parentId: string, refreshOverview = false)
       ))
       if (matched) {
         selectedId.value = matched.id
+        highlightedId.value = matched.id
         void ensureBlueprintDetail(matched)
       } else if (!items.value.some((item) => item.id === selectedId.value)) {
         selectedId.value = ''
+        highlightedId.value = ''
       }
     } else if (!items.value.some((item) => item.id === selectedId.value)) {
       selectedId.value = ''
+      highlightedId.value = ''
     }
   } catch (error) {
     if (seq !== loadSequence) return
@@ -280,24 +303,104 @@ watch(() => props.show, (open) => {
     inlineCode.value = ''
   }
   void loadBlueprintDirectory('', true)
+  if (activeTab.value === 'library') {
+    void nextTick(() => {
+      searchInputRef.value?.focus({preventScroll: true})
+    })
+  }
 })
 
-// =============== 卡片交互与确认提交 ===============
-function handleCardClick(item: environment.EnvironmentBlueprintItem): void {
+watch(activeTab, (tab) => {
+  if (props.show && tab === 'library') {
+    void nextTick(() => {
+      searchInputRef.value?.focus({preventScroll: true})
+    })
+  }
+})
+
+// =============== 列表键盘导航与行交互 ===============
+function scrollRowIntoView(id: string): void {
+  void nextTick(() => {
+    const host = listViewportRef.value
+    if (!host) return
+    const target = host.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`)
+    target?.scrollIntoView({block: 'nearest'})
+  })
+}
+
+function moveHighlight(delta: 1 | -1): void {
+  const list = navigableItems.value
+  if (!list.length) return
+  const currentIdx = list.findIndex((item) => item.id === highlightedId.value)
+  const nextIdx = currentIdx < 0
+    ? (delta > 0 ? 0 : list.length - 1)
+    : (currentIdx + delta + list.length) % list.length
+  const nextItem = list[nextIdx]
+  if (!nextItem) return
+  highlightedId.value = nextItem.id
+  if (nextItem.type === 'blueprint') {
+    selectedId.value = nextItem.id
+    void ensureBlueprintDetail(nextItem)
+  }
+  scrollRowIntoView(nextItem.id)
+}
+
+function handleCommandKeydown(event: KeyboardEvent): void {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    moveHighlight(1)
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    moveHighlight(-1)
+    return
+  }
+  if (event.key === 'Enter') {
+    const current = highlightedItem.value ?? selectedItem.value
+    if (!current) return
+    event.preventDefault()
+    if (current.type === 'folder') {
+      navigateToFolder(current.id)
+      return
+    }
+    if (!resolveBlueprintDisabledReason(current)) {
+      selectedId.value = current.id
+      void confirmSelection()
+    }
+    return
+  }
+  if (event.key === 'Backspace' && !keyword.value && breadcrumbs.value.length > 0) {
+    event.preventDefault()
+    const parentCrumb = breadcrumbs.value[breadcrumbs.value.length - 2]
+    navigateToFolder(parentCrumb?.id ?? '')
+    return
+  }
+  if (event.key === 'Escape' && keyword.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    keyword.value = ''
+  }
+}
+
+function handleRowClick(item: environment.EnvironmentBlueprintItem): void {
   if (item.type === 'folder') {
     keyword.value = ''
     selectedId.value = ''
+    highlightedId.value = ''
     void loadBlueprintDirectory(item.id)
     return
   }
   if (resolveBlueprintDisabledReason(item)) return
   selectedId.value = item.id
+  highlightedId.value = item.id
   void ensureBlueprintDetail(item)
 }
 
-function handleCardDoubleClick(item: environment.EnvironmentBlueprintItem): void {
+function handleRowDoubleClick(item: environment.EnvironmentBlueprintItem): void {
   if (item.type !== 'blueprint' || resolveBlueprintDisabledReason(item)) return
   selectedId.value = item.id
+  highlightedId.value = item.id
   void confirmSelection()
 }
 
@@ -305,6 +408,7 @@ function navigateToFolder(parentId: string): void {
   if (parentId === currentParentId.value && !keyword.value) return
   keyword.value = ''
   selectedId.value = ''
+  highlightedId.value = ''
   void loadBlueprintDirectory(parentId)
 }
 
@@ -361,8 +465,8 @@ async function confirmSelection(): Promise<void> {
         message.error('无法读取该 .bp 蓝图编码，请改用 .txt 蓝图或手动粘贴编码。')
         return
       }
-      if (new TextEncoder().encode(trimmedCode).length > MAX_BLUEPRINT_BYTES) {
-        message.error('该蓝图编码超过 512 KiB 上限，无法插入。')
+      if (new TextEncoder().encode(trimmedCode).length > maxBlueprintBytes.value) {
+        message.error('该蓝图编码体积超出限制，无法插入。')
         return
       }
       emit('confirm', {
@@ -402,393 +506,340 @@ async function confirmSelection(): Promise<void> {
 </script>
 
 <template>
-  <!-- ~ 选择蓝图弹窗（盒子蓝图库网格 + 内联蓝图编码） -->
-  <!-- * 说明：默认展示盒子托管的蓝图目录与网格卡片，提供格式、体积、启用状态与建筑/尺寸摘要；也可切换粘贴编码或直接选择本地 .txt 文件 -->
-  <!-- * 交互：点击文件夹逐层浏览，面包屑快速返回；单击蓝图选中并加载结构摘要，双击直接插入正文 -->
-  <!-- * 边界：二进制结构解析失败不阻塞合法 .txt 蓝图上传；超限、空文件及不支持格式在网格中置灰禁选 -->
-  <n-modal
+  <!-- ~ 选择蓝图指令面板（高密度文件浏览器 + 粘贴蓝图编码） -->
+  <!-- * 说明：采用单一细线分层结构展示盒子托管蓝图目录与文件，去除冗余卡片网格与胶囊标签；支持粘贴编码及本地 .txt 选择 -->
+  <!-- * 交互：打开自动聚焦检索框；方向键 ↑/↓ 选择、Enter 进目录或插入正文、Backspace 返回上级、双击直接插入 -->
+  <!-- * 依赖：ForumResourcePickerShell、EnvironmentManagerService 与 selectForumResourceFile -->
+  <!-- * 边界：二进制结构解析失败不阻塞合法 .txt 上传；超限、空文件与不支持格式置灰禁选 -->
+  <ForumResourcePickerShell
     :show="show"
-    preset="card"
     title="选择蓝图"
-    style="width: min(92vw, 760px);"
+    :tabs="tabs"
+    :active-tab="activeTab"
+    :close-disabled="confirming || pickingLocal"
     @update:show="emit('update:show', $event)"
+    @update:active-tab="(key) => (activeTab = key as 'library' | 'inline')"
   >
-    <n-tabs v-model:value="activeTab" type="line" size="small">
-      <n-tab-pane name="library" :tab="totalBlueprints > 0 ? `盒子蓝图库 (${totalBlueprints})` : '盒子蓝图库'">
-        <div class="library-picker">
-          <!-- 顶部搜索、统计与刷新 -->
-          <div class="picker-toolbar">
-            <n-input
-              v-model:value="keyword"
-              size="small"
-              placeholder="筛选当前目录的蓝图或文件夹…"
-              clearable
-            >
-              <template #prefix><Search :size="14" /></template>
-            </n-input>
-            <span v-if="!loading && !loadError" class="toolbar-summary type-mono">
-              {{ totalBlueprints }} 蓝图<template v-if="totalFolders > 0"> · {{ totalFolders }} 目录</template>
-            </span>
-            <button
-              type="button"
-              class="refresh-btn"
-              title="刷新盒子蓝图库"
-              aria-label="刷新盒子蓝图库"
-              :disabled="loading"
-              @click="loadBlueprintDirectory(currentParentId, true)"
-            >
-              <RefreshCw :size="14" :class="{'is-spinning': loading}" />
-            </button>
-          </div>
+    <template #icon>
+      <FileCode2 :size="15" :stroke-width="1.9" />
+    </template>
 
-          <!-- 目录面包屑导航 -->
-          <nav v-if="breadcrumbs.length > 0" class="breadcrumb-bar" aria-label="蓝图目录路径">
-            <button type="button" class="crumb-btn" @click="navigateToFolder('')">
-              <FolderOpen :size="13" />
-              <span>全部蓝图</span>
-            </button>
-            <template v-for="(crumb, idx) in breadcrumbs" :key="crumb.id">
-              <ChevronRight :size="12" class="crumb-sep" aria-hidden="true" />
-              <button
-                type="button"
-                class="crumb-btn"
-                :class="{'is-current': idx === breadcrumbs.length - 1}"
-                @click="navigateToFolder(crumb.id)"
-              >
-                <span>{{ crumb.name }}</span>
-              </button>
-            </template>
-          </nav>
+    <!-- 蓝图库模式：顶部无缝检索条 -->
+    <template v-if="activeTab === 'library'" #command>
+      <div class="rp-command-bar">
+        <label class="rp-search-wrap">
+          <Search :size="14" class="rp-search-icon" aria-hidden="true" />
+          <input
+            ref="searchInputRef"
+            v-model="keyword"
+            type="text"
+            class="rp-search-input"
+            placeholder="筛选当前目录的蓝图或文件夹…"
+            aria-label="筛选蓝图或文件夹"
+            @keydown="handleCommandKeydown"
+          />
+          <button
+            v-if="keyword"
+            type="button"
+            class="rp-search-clear"
+            aria-label="清空筛选"
+            @mousedown.prevent
+            @click="keyword = ''"
+          >
+            <X :size="12" />
+          </button>
+        </label>
 
-          <!-- 错误 / 加载 / 空态 -->
-          <div v-if="loadError" class="picker-empty is-error">
-            <p>{{ loadError }}</p>
-            <n-button size="tiny" secondary @click="loadBlueprintDirectory(currentParentId, true)">重试</n-button>
-          </div>
+        <span v-if="!loading && !loadError" class="rp-command-meta type-mono">
+          {{ totalBlueprints }} 蓝图<template v-if="totalFolders > 0"> · {{ totalFolders }} 目录</template>
+        </span>
 
-          <div v-else-if="loading && !items.length" class="picker-grid" role="status" aria-label="正在读取蓝图列表" aria-busy="true">
-            <div v-for="(tile, idx) in blueprintSkeletonTiles" :key="idx" class="bp-tile is-skeleton" aria-hidden="true">
-              <div class="tile-head">
-                <span class="ds-skel ds-skel-round" style="width: 16px; height: 16px;" />
-                <span
-                  class="ds-skel ds-skel-soft"
-                  :class="tile.isFolder ? 'ds-skel-round' : 'ds-skel-pill'"
-                  :style="{width: tile.isFolder ? '36px' : '50px', height: '18px'}"
-                />
-              </div>
-
-              <div class="skel-tile-name">
-                <span class="ds-skel ds-skel-strong" :style="{width: tile.nameWidth, height: '14px'}" />
-                <span v-if="tile.secondLine" class="ds-skel" :style="{width: tile.secondLine, height: '13px'}" />
-              </div>
-
-              <div class="tile-meta">
-                <span class="meta-primary">
-                  <span v-if="!tile.isFolder" class="ds-skel ds-skel-soft" style="width: 24px; height: 11px;" />
-                  <span class="ds-skel ds-skel-soft" :style="{width: tile.sizeWidth, height: '11px'}" />
-                </span>
-                <span class="ds-skel ds-skel-soft" style="width: 42px; height: 11px;" />
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="!filteredItems.length" class="picker-empty">
-            <template v-if="keyword.trim()">
-              <p>当前目录下未找到匹配「{{ keyword.trim() }}」的蓝图或文件夹。</p>
-              <n-button size="tiny" secondary @click="keyword = ''">清空筛选</n-button>
-            </template>
-            <template v-else>
-              <p>
-                {{ currentParentId ? '该目录暂无蓝图文件。' : '盒子蓝图库暂无托管蓝图，可先在「资源 → 蓝图」导入管理，或通过左下角选择本地 .txt 文件。' }}
-              </p>
-              <n-button v-if="currentParentId" size="tiny" secondary @click="navigateToFolder('')">返回根目录</n-button>
-            </template>
-          </div>
-
-          <!-- 蓝图与目录网格 -->
-          <div v-else class="picker-grid" role="listbox" aria-label="盒子托管蓝图列表">
-            <button
-              v-for="item in filteredItems"
-              :key="item.id"
-              type="button"
-              class="bp-tile"
-              :class="{
-                'is-folder': item.type === 'folder',
-                'is-enabled': item.type === 'blueprint' && item.state === 'enabled' && !resolveBlueprintDisabledReason(item),
-                'is-selected': item.type === 'blueprint' && selectedId === item.id,
-                'is-disabled': item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item)),
-              }"
-              :disabled="item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item))"
-              :aria-pressed="item.type === 'blueprint' ? selectedId === item.id : undefined"
-              :title="resolveBlueprintDisabledReason(item) || item.name"
-              @click="handleCardClick(item)"
-              @dblclick="handleCardDoubleClick(item)"
-            >
-              <!-- 顶部：图标 + 状态 / 选中标记 -->
-              <div class="tile-head">
-                <span class="tile-icon" aria-hidden="true">
-                  <Folder v-if="item.type === 'folder'" :size="16" :stroke-width="1.85" />
-                  <FileCode2 v-else :size="16" :stroke-width="1.85" />
-                </span>
-
-                <span v-if="item.type === 'folder'" class="tile-folder-cue">
-                  <span>目录</span>
-                  <ChevronRight :size="12" />
-                </span>
-
-                <span v-else-if="selectedId === item.id" class="tile-check" aria-label="已选中">
-                  <Check :size="12" :stroke-width="2.6" />
-                </span>
-
-                <span
-                  v-else-if="resolveBlueprintDisabledReason(item)"
-                  class="tile-status is-invalid"
-                >
-                  {{ resolveBlueprintDisabledReason(item) }}
-                </span>
-
-                <span
-                  v-else
-                  class="tile-status"
-                  :class="item.state === 'enabled' ? 'is-on' : 'is-off'"
-                >
-                  <i class="status-dot" aria-hidden="true" />
-                  {{ resolveBlueprintStatusText(item) }}
-                </span>
-              </div>
-
-              <!-- 中部：名称（最多两行截断） -->
-              <div class="tile-name">{{ item.name }}</div>
-
-              <!-- 底部：简洁元信息 -->
-              <div class="tile-meta">
-                <template v-if="item.type === 'folder'">
-                  <span class="meta-primary type-mono">{{ item.childCount }} 项</span>
-                  <span v-if="item.sizeBytes > 0" class="meta-secondary type-mono">{{ formatFileSize(item.sizeBytes) }}</span>
-                </template>
-                <template v-else>
-                  <span class="meta-primary">
-                    <span class="ext-tag type-display">{{ resolveFormatLabel(item) }}</span>
-                    <span class="type-mono">{{ formatFileSize(item.sizeBytes) }}</span>
-                  </span>
-                  <span class="meta-secondary type-mono">{{ formatCompactDate(item.updatedAt) }}</span>
-                </template>
-              </div>
-            </button>
-          </div>
-
-          <!-- 底部已选蓝图信息摘要条 -->
-          <div class="selection-strip" :class="{'is-active': Boolean(selectedItem)}">
-            <template v-if="selectedItem">
-              <div class="strip-top">
-                <span class="strip-name" :title="selectedItem.name">{{ selectedItem.name }}</span>
-                <span v-if="resolveParentFolderHint(selectedItem.relativePath)" class="strip-folder type-mono">
-                  {{ resolveParentFolderHint(selectedItem.relativePath) }}
-                </span>
-                <span class="strip-size type-mono">
-                  {{ formatFileSize(selectedItem.sizeBytes) }} / 512 KB · {{ formatCompactDateTime(selectedItem.updatedAt) }}
-                </span>
-              </div>
-
-              <div class="strip-detail">
-                <template v-if="selectedDetailEntry?.loading">
-                  <span class="metric-chip" aria-hidden="true">
-                    <span class="metric-label">建筑</span>
-                    <span class="ds-skel ds-skel-strong ds-skel-inline" style="width: 34px; height: 12px;" />
-                  </span>
-                  <span class="metric-chip" aria-hidden="true">
-                    <span class="metric-label">尺寸</span>
-                    <span class="ds-skel ds-skel-soft ds-skel-inline" style="width: 46px; height: 12px;" />
-                  </span>
-                  <span class="metric-chip" aria-hidden="true">
-                    <span class="metric-label">版本</span>
-                    <span class="ds-skel ds-skel-soft ds-skel-inline" style="width: 56px; height: 12px;" />
-                  </span>
-                </template>
-                <template v-else-if="selectedMetaMetrics">
-                  <span class="metric-chip">
-                    <span class="metric-label">建筑</span>
-                    <strong class="type-display">{{ selectedMetaMetrics.buildings.toLocaleString() }}</strong>
-                  </span>
-                  <span v-if="selectedMetaMetrics.footprint" class="metric-chip">
-                    <span class="metric-label">尺寸</span>
-                    <strong class="type-mono">{{ selectedMetaMetrics.footprint }}</strong>
-                  </span>
-                  <span v-if="selectedMetaMetrics.areas > 1" class="metric-chip">
-                    <span class="metric-label">区域</span>
-                    <strong class="type-display">{{ selectedMetaMetrics.areas }}</strong>
-                  </span>
-                  <span v-if="selectedMetaMetrics.version" class="metric-chip">
-                    <span class="metric-label">版本</span>
-                    <strong class="type-mono">{{ selectedMetaMetrics.version }}</strong>
-                  </span>
-                  <span
-                    v-if="selectedMetaMetrics.description && selectedMetaMetrics.description !== selectedItem.name"
-                    class="strip-desc"
-                    :title="selectedMetaMetrics.description"
-                  >
-                    {{ selectedMetaMetrics.description }}
-                  </span>
-                </template>
-                <span v-else-if="selectedDetailEntry?.error" class="strip-muted">
-                  {{ selectedItem.extension.toLowerCase() === '.bp'
-                    ? '未能解析该 .bp 蓝图编码，请改选 .txt 蓝图。'
-                    : '结构预览暂不可用，确认后仍将按原 .txt 蓝图文件上传。' }}
-                </span>
-                <span v-else class="strip-muted">确认后将直接关联盒子托管的蓝图文件并插入正文。</span>
-              </div>
-            </template>
-
-            <span v-else class="strip-placeholder">
-              点击卡片选中蓝图（双击可直接插入），或从左下角选择本地 .txt 蓝图文件。
-            </span>
-          </div>
-        </div>
-      </n-tab-pane>
-
-      <n-tab-pane name="inline" tab="粘贴蓝图编码">
-        <div class="inline-form">
-          <div class="form-field">
-            <label class="field-label">蓝图名称</label>
-            <n-input
-              v-model:value="inlineName"
-              placeholder="例如：黑雾防线全自动产线"
-              maxlength="120"
-              clearable
-            />
-          </div>
-          <div class="form-field">
-            <div class="field-label-row">
-              <label class="field-label">蓝图编码</label>
-              <span class="field-counter type-mono" :class="{'is-error': isInlineTooLarge}">
-                {{ formatFileSize(inlineCodeBytes) }} / 512 KB
-              </span>
-            </div>
-            <n-input
-              v-model:value="inlineCode"
-              type="textarea"
-              class="type-mono"
-              :autosize="{minRows: 6, maxRows: 11}"
-              placeholder="粘贴游戏内复制的 BLUEPRINT:... 编码"
-            />
-          </div>
-          <p v-if="isInlineTooLarge" class="field-hint is-error">
-            蓝图编码已超过 512 KiB 上限，无法提交。
-          </p>
-          <p v-else class="field-hint">
-            上限 512 KiB；也可切换至「盒子蓝图库」或点击左下角选择本地 .txt 蓝图文件。
-          </p>
-        </div>
-      </n-tab-pane>
-    </n-tabs>
-
-    <template #footer>
-      <div class="modal-footer">
-        <n-button
-          quaternary
-          size="small"
-          class="local-pick-btn"
-          :loading="pickingLocal"
-          :disabled="confirming"
-          @click="handlePickLocalFile"
+        <button
+          type="button"
+          class="rp-command-btn"
+          title="刷新盒子蓝图库"
+          aria-label="刷新盒子蓝图库"
+          :disabled="loading"
+          @click="loadBlueprintDirectory(currentParentId, true)"
         >
-          <template #icon><FolderOpen :size="14" /></template>
-          从本地选择 .txt 文件
-        </n-button>
-
-        <div class="footer-right">
-          <n-button secondary @click="emit('update:show', false)">取消</n-button>
-          <n-button type="primary" :loading="confirming" :disabled="!canConfirm" @click="confirmSelection">
-            插入到正文
-          </n-button>
-        </div>
+          <RefreshCw :size="13" :class="{'rp-spin': loading}" />
+        </button>
       </div>
     </template>
-  </n-modal>
+
+    <!-- 蓝图库模式：细线面包屑条 -->
+    <template v-if="activeTab === 'library' && breadcrumbs.length > 0" #subbar>
+      <nav class="rp-subbar bp-breadcrumbs" aria-label="蓝图目录路径">
+        <button type="button" class="bp-crumb" @click="navigateToFolder('')">
+          <FolderOpen :size="12" />
+          <span>全部蓝图</span>
+        </button>
+        <template v-for="(crumb, idx) in breadcrumbs" :key="crumb.id">
+          <ChevronRight :size="11" class="bp-crumb-sep" aria-hidden="true" />
+          <button
+            type="button"
+            class="bp-crumb"
+            :class="{'is-current': idx === breadcrumbs.length - 1}"
+            @click="navigateToFolder(crumb.id)"
+          >
+            <span>{{ crumb.name }}</span>
+          </button>
+        </template>
+      </nav>
+    </template>
+
+    <!-- 主内容区：盒子蓝图库单列文件浏览器 -->
+    <template v-if="activeTab === 'library'">
+      <div v-if="loadError" class="rp-empty is-error">
+        <p class="rp-empty-title">读取蓝图库失败</p>
+        <p class="rp-empty-desc">{{ loadError }}</p>
+        <n-button size="tiny" secondary @click="loadBlueprintDirectory(currentParentId, true)">重试</n-button>
+      </div>
+
+      <div
+        v-else-if="loading && !items.length"
+        class="rp-list-viewport"
+        role="status"
+        aria-label="正在读取蓝图列表"
+        aria-busy="true"
+      >
+        <div v-for="(row, idx) in skeletonRows" :key="idx" class="rp-row is-skeleton" aria-hidden="true">
+          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 16px; height: 16px;" />
+          <div class="rp-row-main">
+            <span class="ds-skel ds-skel-strong" :style="{width: row.nameWidth, height: '13px'}" />
+          </div>
+          <div class="rp-row-cols">
+            <span v-if="!row.isFolder" class="ds-skel ds-skel-soft" style="width: 24px; height: 11px;" />
+            <span class="ds-skel ds-skel-soft" :style="{width: row.sizeWidth, height: '11px'}" />
+            <span class="ds-skel ds-skel-soft" style="width: 38px; height: 11px;" />
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="!filteredItems.length" class="rp-empty">
+        <template v-if="keyword.trim()">
+          <p class="rp-empty-title">未找到匹配项</p>
+          <p class="rp-empty-desc">当前目录下没有名称包含「{{ keyword.trim() }}」的蓝图或文件夹。</p>
+          <n-button size="tiny" secondary @click="keyword = ''">清空筛选</n-button>
+        </template>
+        <template v-else>
+          <p class="rp-empty-title">{{ currentParentId ? '该目录暂无蓝图' : '盒子蓝图库暂无托管蓝图' }}</p>
+          <p class="rp-empty-desc">
+            {{ currentParentId ? '可返回上级目录继续浏览，或从左下角选择本地 .txt 蓝图文件。' : '可先在「资源 → 蓝图」导入管理，或切换「粘贴编码」/ 左下角选择本地 .txt 文件。' }}
+          </p>
+          <n-button v-if="currentParentId" size="tiny" secondary @click="navigateToFolder('')">返回根目录</n-button>
+        </template>
+      </div>
+
+      <div
+        v-else
+        ref="listViewportRef"
+        class="rp-list-viewport"
+        role="listbox"
+        aria-label="盒子托管蓝图列表"
+      >
+        <button
+          v-for="item in filteredItems"
+          :key="item.id"
+          type="button"
+          role="option"
+          :data-row-id="item.id"
+          class="rp-row bp-row"
+          :class="{
+            'is-folder': item.type === 'folder',
+            'is-enabled': item.type === 'blueprint' && item.state === 'enabled' && !resolveBlueprintDisabledReason(item),
+            'is-selected': selectedId === item.id || highlightedId === item.id,
+            'is-disabled': item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item)),
+          }"
+          :disabled="item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item))"
+          :aria-selected="item.type === 'blueprint' ? selectedId === item.id : highlightedId === item.id"
+          :title="resolveBlueprintDisabledReason(item) || `${item.name}${item.type === 'blueprint' ? `（${resolveBlueprintStatusText(item)}）` : ''}`"
+          @click="handleRowClick(item)"
+          @dblclick="handleRowDoubleClick(item)"
+        >
+          <span class="rp-row-icon bp-row-icon" aria-hidden="true">
+            <Folder v-if="item.type === 'folder'" :size="15" :stroke-width="1.85" />
+            <FileCode2 v-else :size="15" :stroke-width="1.85" />
+          </span>
+
+          <div class="rp-row-main">
+            <span class="rp-row-name">{{ item.name }}</span>
+            <span
+              v-if="item.type === 'blueprint' && !resolveBlueprintDisabledReason(item) && item.state === 'enabled'"
+              class="bp-enabled-dot"
+              title="已在游戏目录启用"
+              aria-label="已启用"
+            />
+            <span
+              v-else-if="item.type === 'blueprint' && resolveBlueprintDisabledReason(item)"
+              class="rp-micro-tag is-error"
+            >
+              {{ resolveBlueprintDisabledReason(item) }}
+            </span>
+          </div>
+
+          <div class="rp-row-cols">
+            <template v-if="item.type === 'folder'">
+              <span class="rp-col-muted type-mono bp-col-ext">{{ item.childCount }} 项</span>
+              <span class="rp-col-secondary type-mono bp-col-size">{{ item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : '—' }}</span>
+              <span class="rp-col-muted type-mono bp-col-date">—</span>
+            </template>
+            <template v-else>
+              <span class="rp-col-muted type-display bp-col-ext">{{ resolveFormatLabel(item) }}</span>
+              <span class="rp-col-secondary type-mono bp-col-size">{{ formatFileSize(item.sizeBytes) }}</span>
+              <span class="rp-col-muted type-mono bp-col-date">{{ formatCompactDate(item.updatedAt) }}</span>
+            </template>
+
+            <span
+              class="rp-row-trail"
+              :class="{'is-brand': item.type === 'blueprint' && selectedId === item.id}"
+              aria-hidden="true"
+            >
+              <ChevronRight v-if="item.type === 'folder'" :size="14" />
+              <Check v-else-if="selectedId === item.id" :size="14" :stroke-width="2.4" />
+            </span>
+          </div>
+        </button>
+      </div>
+    </template>
+
+    <!-- 主内容区：粘贴蓝图编码表单 -->
+    <div v-else class="rp-form-pane">
+      <div class="rp-field">
+        <label class="rp-field-label" for="bp-inline-name">蓝图名称</label>
+        <n-input
+          id="bp-inline-name"
+          v-model:value="inlineName"
+          size="small"
+          placeholder="例如：黑雾防线全自动产线"
+          maxlength="120"
+          clearable
+        />
+      </div>
+
+      <div class="rp-field">
+        <div class="rp-field-head">
+          <label class="rp-field-label" for="bp-inline-code">蓝图编码</label>
+          <span v-if="inlineCodeBytes > 0" class="rp-field-meta type-mono" :class="{'is-error': isInlineTooLarge}">
+            {{ formatFileSize(inlineCodeBytes) }}
+          </span>
+        </div>
+        <n-input
+          id="bp-inline-code"
+          v-model:value="inlineCode"
+          type="textarea"
+          class="type-mono"
+          :autosize="{minRows: 6, maxRows: 10}"
+          placeholder="粘贴游戏内复制的 BLUEPRINT:... 编码"
+        />
+      </div>
+
+      <div v-if="isInlineTooLarge" class="rp-inline-status is-error" role="alert">
+        蓝图编码体积超出限制，无法提交。
+      </div>
+    </div>
+
+    <!-- 蓝图库模式：底部检视条 -->
+    <template v-if="activeTab === 'library'" #inspector>
+      <div class="rp-inspector">
+        <div v-if="selectedItem" class="rp-inspector-main">
+          <span class="rp-inspector-title" :title="selectedItem.name">{{ selectedItem.name }}</span>
+          <span v-if="resolveParentFolderHint(selectedItem.relativePath)" class="bp-inspector-folder type-mono">
+            {{ resolveParentFolderHint(selectedItem.relativePath) }}
+          </span>
+          <span class="rp-inspector-sep" aria-hidden="true">·</span>
+
+          <template v-if="selectedDetailEntry?.loading">
+            <span class="rp-inspector-metric" aria-hidden="true">
+              建筑 <span class="ds-skel ds-skel-strong ds-skel-inline" style="width: 34px; height: 11px;" />
+            </span>
+            <span class="rp-inspector-metric" aria-hidden="true">
+              尺寸 <span class="ds-skel ds-skel-soft ds-skel-inline" style="width: 42px; height: 11px;" />
+            </span>
+          </template>
+          <template v-else-if="selectedMetaMetrics">
+            <span class="rp-inspector-metric">
+              建筑 <strong class="type-display">{{ selectedMetaMetrics.buildings.toLocaleString() }}</strong>
+            </span>
+            <span v-if="selectedMetaMetrics.footprint" class="rp-inspector-metric">
+              尺寸 <strong class="type-mono">{{ selectedMetaMetrics.footprint }}</strong>
+            </span>
+            <span v-if="selectedMetaMetrics.areas > 1" class="rp-inspector-metric">
+              区域 <strong class="type-display">{{ selectedMetaMetrics.areas }}</strong>
+            </span>
+            <span v-if="selectedMetaMetrics.version" class="rp-inspector-metric">
+              版本 <strong class="type-mono">{{ selectedMetaMetrics.version }}</strong>
+            </span>
+          </template>
+          <span v-else-if="selectedDetailEntry?.error" class="rp-inspector-muted">
+            {{ selectedItem.extension.toLowerCase() === '.bp' ? '无法读取 .bp 编码，请改选 .txt' : '结构摘要暂不可用，仍按原 .txt 上传' }}
+          </span>
+          <span v-else class="rp-inspector-muted type-mono">
+            {{ formatCompactDateTime(selectedItem.updatedAt) }}
+          </span>
+        </div>
+
+        <div v-else class="rp-inspector-main">
+          <span class="rp-inspector-muted">
+            支持 .txt / .bp 蓝图，双击条目可快速插入
+          </span>
+        </div>
+
+        <span v-if="selectedItem" class="rp-command-meta type-mono">
+          {{ formatFileSize(selectedItem.sizeBytes) }}
+        </span>
+      </div>
+    </template>
+
+    <template #footer-left>
+      <button
+        type="button"
+        class="rp-footer-action"
+        :disabled="pickingLocal || confirming"
+        @click="handlePickLocalFile"
+      >
+        <FolderOpen :size="13" />
+        <span>{{ pickingLocal ? '正在选择…' : '本地 .txt 文件' }}</span>
+      </button>
+    </template>
+
+    <template v-if="activeTab === 'library'" #footer-hint>
+      <span class="rp-kbd-hints">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>Enter</kbd>确认</span>
+      </span>
+    </template>
+
+    <template #footer-right>
+      <n-button size="small" secondary :disabled="confirming" @click="emit('update:show', false)">取消</n-button>
+      <n-button size="small" type="primary" :loading="confirming" :disabled="!canConfirm" @click="confirmSelection">
+        插入到正文
+      </n-button>
+    </template>
+  </ForumResourcePickerShell>
 </template>
 
 <style scoped lang="scss">
-.library-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 6px;
-}
+@use '../../styles/forum-resource-picker';
 
-.picker-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.toolbar-summary {
-  flex-shrink: 0;
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-  white-space: nowrap;
-}
-
-.refresh-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
-
-  &:hover:not(:disabled) {
-    border-color: var(--ds-border-default);
-    background: var(--ds-hover-bg);
-    color: var(--ds-text-primary);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.is-spinning {
-  animation: picker-spin 900ms linear infinite;
-}
-
-@keyframes picker-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.breadcrumb-bar {
-  display: flex;
-  align-items: center;
+.bp-breadcrumbs {
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 5px 8px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
+  gap: 3px;
 }
 
-.crumb-btn {
+.bp-crumb {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
+  padding: 1px 5px;
   border: none;
   border-radius: 3px;
   background: transparent;
   color: var(--ds-text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 
   &:hover {
     background: var(--ds-hover-bg);
@@ -801,380 +852,51 @@ async function confirmSelection(): Promise<void> {
   }
 }
 
-.crumb-sep {
+.bp-crumb-sep {
   color: var(--ds-text-muted);
   flex-shrink: 0;
 }
 
-.picker-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  max-height: 316px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.bp-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  min-height: 98px;
-  padding: 10px 11px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-
-  &.is-skeleton {
-    cursor: default;
-    pointer-events: none;
+.bp-row {
+  &.is-folder .bp-row-icon {
+    color: var(--ds-folder-accent);
   }
 
-  &:hover:not(:disabled):not(.is-skeleton) {
-    border-color: var(--ds-border-default);
-    background: var(--ds-hover-bg);
-  }
-
-  &.is-folder {
-    .tile-icon {
-      color: var(--ds-folder-accent);
-    }
-
-    &:hover {
-      border-color: var(--ds-folder-accent);
-    }
-  }
-
-  &.is-enabled .tile-icon {
+  &.is-enabled .bp-row-icon {
     color: var(--ds-res-on);
   }
-
-  &.is-selected {
-    border-color: var(--ds-brand);
-    background: var(--ds-active-bg);
-  }
-
-  &.is-disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    border-style: dashed;
-  }
 }
 
-.tile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 20px;
-}
-
-.tile-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ds-text-muted);
+.bp-enabled-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ds-res-on);
   flex-shrink: 0;
 }
 
-.tile-folder-cue {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+.bp-col-ext {
+  width: 36px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.bp-col-size {
+  width: 64px;
+}
+
+.bp-col-date {
+  width: 44px;
+}
+
+.bp-inspector-folder {
   font-size: 11px;
   color: var(--ds-folder-accent);
 }
 
-.tile-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--ds-brand);
-  color: var(--ds-brand-contrast-text);
-  flex-shrink: 0;
-}
-
-.tile-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 1.4;
-  white-space: nowrap;
-
-  &.is-on {
-    background: var(--ds-res-on-soft);
-    color: var(--ds-res-on);
-
-    .status-dot {
-      background: var(--ds-res-on);
-    }
-  }
-
-  &.is-off {
-    background: var(--ds-res-off-soft);
-    color: var(--ds-text-muted);
-
-    .status-dot {
-      border: 1.5px solid var(--ds-res-off);
-      background: transparent;
-    }
-  }
-
-  &.is-invalid {
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-  }
-}
-
-.status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.tile-name {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.38;
-  color: var(--ds-text-primary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-  margin-bottom: auto;
-}
-
-.skel-tile-name {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-bottom: auto;
-}
-
-.tile-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.meta-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.ext-tag {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--ds-text-secondary);
-}
-
-.meta-secondary {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.picker-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 168px;
-  padding: 20px 16px;
-  border: 1px dashed var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-  text-align: center;
-
-  p {
-    margin: 0;
-    max-width: 420px;
-    font-size: 12.5px;
-    line-height: 1.6;
-    color: var(--ds-text-muted);
-  }
-
-  &.is-error p {
-    color: var(--ds-error);
-  }
-}
-
-.selection-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 52px;
-  justify-content: center;
-  padding: 9px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-
-  &.is-active {
-    border-color: var(--ds-border-default);
-  }
-}
-
-.strip-top {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-}
-
-.strip-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ds-text-primary);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.strip-folder {
-  font-size: 11px;
-  color: var(--ds-folder-accent);
-}
-
-.strip-size {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-}
-
-.strip-detail {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 12px;
-}
-
-.metric-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--ds-text-primary);
-  font-size: 12px;
-
-  strong {
-    font-weight: 600;
-  }
-}
-
-.metric-label {
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.strip-desc {
-  flex: 1;
-  min-width: 140px;
-  font-size: 11.5px;
-  color: var(--ds-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.strip-muted,
-.strip-placeholder {
-  font-size: 12px;
-  color: var(--ds-text-muted);
-}
-
-.inline-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 6px;
-}
-
-.form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.field-label-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.field-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ds-text-primary);
-}
-
-.field-counter {
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-
-  &.is-error {
-    color: var(--ds-error);
-  }
-}
-
-.field-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ds-text-muted);
-
-  &.is-error {
-    color: var(--ds-error);
-  }
-}
-
-.modal-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.footer-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-@media (max-width: 640px) {
-  .picker-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 440px) {
-  .picker-grid {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 560px) {
+  .bp-col-date {
+    display: none;
   }
 }
 </style>

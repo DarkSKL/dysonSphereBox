@@ -2,6 +2,7 @@
 import {MessageSquare} from '@lucide/vue'
 import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumShareCopyButton from './forum-share-copy-button.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
@@ -179,6 +180,7 @@ function handleOpenAuthor(): void {
         :class="{'is-loaded': coverLoaded}"
         :src="coverUrl"
         :alt="post.title"
+        loading="lazy"
         decoding="async"
         @load="coverLoaded = true"
         @error="coverFailed = true"
@@ -238,6 +240,8 @@ function handleOpenAuthor(): void {
         <time class="card-time type-mono" :datetime="post.createdAt" :title="fullDateTime">
           {{ compactTime }}
         </time>
+        <!-- ~ 广场公开帖一键复制分享 -->
+        <ForumShareCopyButton :key="post.id" :post-id="post.id" />
       </div>
     </div>
   </article>

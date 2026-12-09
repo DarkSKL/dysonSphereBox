@@ -18,7 +18,6 @@ const emit = defineEmits<{generate: []}>()
 const phaseLabels: Record<BlueprintPreviewFeedState['phase'], string> = {
   'idle': '等待首个差量', 'wait-result': '等待正式结果',
   buffering: '收集候选差量',
-  settling: '等待平面预览播放完毕',
   replaying: '回放获选方案'
 }
 const phaseText = computed(() => phaseLabels[props.feed.state.phase] ?? props.feed.state.phase)

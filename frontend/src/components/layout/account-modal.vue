@@ -3,6 +3,7 @@ import {ArrowRight, Camera, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Mail, Pe
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
+import {usePreloadedAvatar} from '../../composables/usePreloadedAvatar'
 import {
   AccountApiError,
   accountAutoLoginInProgress,
@@ -21,7 +22,6 @@ import {
   bootstrapAccountSession,
   changeAccountPassword,
   consumeAccountModalTarget,
-  defaultAvatarUrl,
   fetchCaptcha,
   loginAccount,
   logoutAccount,
@@ -254,14 +254,21 @@ const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
 const acceptedAvatarTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 const isUploadingAvatar = accountAvatarUploading
-const avatarFailed = ref(false)
 const isLoadingUser = ref(false)
 const needsUserRefresh = ref(false)
-// 相对头像路径属于账号服务器，不能落到 Wails 本地资源根；地址加载前暂用图标，不发送 token。
+// 相对头像路径属于账号服务器，不能落到 Wails 本地资源根；先离屏预解码远端头像后再切换，避免登录后短暂空白闪烁。
 const avatarSource = computed(() => (
   resolveAvatarUrl(user.value?.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
 ))
-watch(avatarSource, () => { avatarFailed.value = false })
+const {
+  displayedUrl: renderedAvatarUrl,
+  failed: avatarFailed,
+  handleRenderError: handleAvatarRenderError,
+  markFailed: markAvatarFailed,
+  retry: retryAvatarLoad,
+} = usePreloadedAvatar(avatarSource, {
+  identity: () => user.value?.ID,
+})
 // 会话在编辑资料、绑定邮箱、改密或打开窗口期间失效（401、切换服务器），平稳回到登录表单并清理敏感输入。
 watch(isAuthenticated, (authenticated) => {
   if (!authenticated) {
@@ -463,7 +470,7 @@ watch(
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // 启动引导可能因后端尚未初始化而超时；打开账号入口时重新启动一次，随后由会话状态决定展示登录或资料。
     if (!accountSessionReady.value) void bootstrapAccountSession()
-    void loadServerAddress().catch(() => { avatarFailed.value = true })
+    void loadServerAddress().catch(() => { markAvatarFailed() })
     artMotion.value = null
     circuitTraces.value = seedCircuitTraces()
     if (accountNeedsPasswordChange.value) mode.value = 'changePassword'
@@ -925,7 +932,7 @@ const startEditProfile = (): void => {
   if (!current) return
   for (const key of profileKeys) profileDraft[key] = current[key] ?? ''
   avatarUploadError.value = ''
-  avatarFailed.value = false
+  retryAvatarLoad()
   mode.value = 'editProfile'
 }
 
@@ -976,7 +983,7 @@ const uploadCroppedAvatar = async (file: File): Promise<void> => {
   avatarUploadError.value = ''
   try {
     await uploadAccountAvatar(file)
-    avatarFailed.value = false
+    retryAvatarLoad()
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
     message.success('头像已上传并保存。')
@@ -1129,8 +1136,7 @@ const signOut = async (): Promise<void> => {
               <div v-if="isShowingProfile" class="account-profile">
                 <div class="account-profile-card">
                   <span class="account-avatar" aria-hidden="true">
-                    <img v-if="avatarSource && !avatarFailed" :src="avatarSource" alt="" @error="avatarFailed = true" />
-                    <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
+                    <img :src="renderedAvatarUrl" alt="" referrerpolicy="no-referrer" @error="handleAvatarRenderError" />
                   </span>
                   <div class="account-profile-identity">
                     <strong :title="displayName">{{ displayName || ((isLoadingUser || accountAutoLoginInProgress) ? '正在自动登录验证…' : '暂未连接账号服务器') }}</strong>
@@ -1187,8 +1193,7 @@ const signOut = async (): Promise<void> => {
                 <div class="account-avatar-editor">
                   <input ref="avatarFileField" type="file" :accept="acceptedAvatarTypes.join(',')" hidden :disabled="isSubmitting || isUploadingAvatar" @change="selectAvatarForCrop" />
                   <button type="button" class="account-avatar account-avatar-edit" aria-label="选择图片裁剪并上传头像" title="点击选择并裁剪头像" :aria-busy="isUploadingAvatar" :disabled="isSubmitting || isUploadingAvatar" @click="changeAvatar">
-                    <img v-if="avatarSource && !avatarFailed" :src="avatarSource" alt="" referrerpolicy="no-referrer" @error="avatarFailed = true" />
-                    <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
+                    <img :src="renderedAvatarUrl" alt="" referrerpolicy="no-referrer" @error="handleAvatarRenderError" />
                     <span class="account-avatar-edit-hint"><Camera :size="13" /></span>
                   </button>
                   <div class="account-avatar-editor-copy">

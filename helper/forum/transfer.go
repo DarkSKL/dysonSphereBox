@@ -59,8 +59,9 @@ func (download *VerifiedDownload) Cleanup() {
 // DoMultipart 职责：流式写入正文和本地文件；使用：论坛发布接口；边界：文件按块读取，结束时关闭写入管道。
 func DoMultipart[T any](ctx context.Context, desc *api.ApiDesc, input request.Input, field string, draft any, files []MultipartFilePart) (result T, err error) {
 	data, err := json.Marshal(draft)
-	if err != nil || len(data) > forumAPI.JSONRequestLimit {
-		return result, InvalidInput("提交的正文数据无效或超过 1 MiB 限制")
+	jsonLimit := MultipartJSONLimit(ActiveLimits(input.SessionKey))
+	if err != nil || len(data) > jsonLimit {
+		return result, InvalidInput("提交的正文数据无效或超过 " + FormatByteLimit(int64(jsonLimit)) + " 限制")
 	}
 	reader, pipe := io.Pipe()
 	defer reader.Close()

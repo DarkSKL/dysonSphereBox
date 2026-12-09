@@ -150,7 +150,8 @@ export interface ChronicleContributorRecord {
 }
 
 /** 星纪数据来源标识 */
-export type ChronicleDataSource = 'build-snapshot' | 'local-cache' | 'gitee-api' | 'github-api' | 'git-remote'
+export type ChronicleDataSource =
+  | 'build-snapshot' | 'local-cache' | 'gitee-api' | 'github-api' | 'gitee-git' | 'github-git' | 'git-remote'
 
 /** 完整 Gitee 主分支快照（打包期静态 JSON 与运行期 Go 同步结果同构） */
 export interface ChronicleSnapshot {

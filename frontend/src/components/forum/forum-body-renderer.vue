@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import {AlertTriangle, FileArchive, FileCode2, Film, Image as ImageIcon, Package} from '@lucide/vue'
 import {computed} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import type {ForumBodyBlock, ForumMentionUser, ForumResource} from '../../types/forum'
-import {buildForumReadingSegments} from '../../utils/forum-markdown'
+import type {ForumBodyBlock, ForumDraftBindings, ForumMentionUser, ForumResource} from '../../types/forum'
+import {
+  buildForumPreviewSegments,
+  buildForumReadingSegments,
+  isImageResourceSlot,
+  isNumericResourceSlot,
+} from '../../utils/forum-markdown'
+import {formatFileSize} from '../../utils/format'
 import ForumResourceCard from './forum-resource-card.vue'
 
 const props = defineProps<{
@@ -13,6 +20,8 @@ const props = defineProps<{
   mentions?: ForumMentionUser[]
   currentUserId?: number
   busyAction?: string
+  allowTextStyle?: boolean
+  previewBindings?: ForumDraftBindings
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +37,9 @@ const emit = defineEmits<{
 const isMarkdown = computed(() => props.bodyFormat === 'markdown')
 const segments = computed(() => (
   isMarkdown.value
-    ? buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId)
+    ? props.previewBindings
+      ? buildForumPreviewSegments(props.body, props.previewBindings, props.mentions, props.currentUserId, props.allowTextStyle)
+      : buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId, props.allowTextStyle)
     : []
 ))
 
@@ -50,6 +61,111 @@ function handleMarkdownClick(event: MouseEvent): void {
   const href = anchor.getAttribute('data-forum-link') || anchor.getAttribute('href') || ''
   if (/^https?:\/\//i.test(href)) {
     BrowserOpenURL(href)
+  }
+}
+
+interface PreviewSlotCard {
+  readonly kind: 'blueprint' | 'mod' | 'save' | 'image' | 'video' | 'unbound'
+  readonly kindLabel: string
+  readonly title: string
+  readonly parts: readonly {readonly text: string; readonly mono?: boolean}[]
+  readonly unbound?: boolean
+}
+
+// 将源码分屏预览里的资源槽位解析为与正文阅读态同源的工坊附件条，避免裸露 [[resource:...]] 内部键名。
+function resolvePreviewSlot(slot: string, bound: boolean): PreviewSlotCard {
+  const b = props.previewBindings
+  if (b && slot === 'blueprint' && b.blueprint) {
+    const bp = b.blueprint
+    return {
+      kind: 'blueprint',
+      kindLabel: '蓝图',
+      title: bp.name || '未命名蓝图',
+      parts: bp.mode === 'file'
+        ? [{text: 'TXT 文件'}, ...((bp.file?.size ?? 0) > 0 ? [{text: formatFileSize(bp.file?.size ?? 0), mono: true}] : [])]
+        : [{text: '内联编码'}, {text: `${bp.blueprintCode?.length ?? 0} 字符`, mono: true}],
+    }
+  }
+  if (b && slot === 'mod' && b.mod) {
+    const mod = b.mod
+    const coord = [mod.namespace, mod.packageName].filter(Boolean).join('/')
+    return {
+      kind: 'mod',
+      kindLabel: '模组',
+      title: mod.label || coord || '模组资源',
+      parts: mod.mode === 'file'
+        ? [{text: 'ZIP 压缩包'}, ...((mod.file?.size ?? 0) > 0 ? [{text: formatFileSize(mod.file?.size ?? 0), mono: true}] : [])]
+        : [coord ? {text: coord, mono: true} : {text: 'Thunderstore'}, mod.version ? {text: `v${mod.version}`, mono: true} : {text: '最新版'}],
+    }
+  }
+  if (b && slot === 'save' && b.save) {
+    return {
+      kind: 'save',
+      kindLabel: '存档',
+      title: b.save.name,
+      parts: [{text: 'DSV 主存档'}, ...(b.save.size > 0 ? [{text: formatFileSize(b.save.size), mono: true}] : [])],
+    }
+  }
+  if (b && slot === 'video' && b.video) {
+    return {
+      kind: 'video',
+      kindLabel: '视频',
+      title: b.video.name,
+      parts: [{text: 'MP4 视频'}, ...(b.video.size > 0 ? [{text: formatFileSize(b.video.size), mono: true}] : [])],
+    }
+  }
+  if (b && isImageResourceSlot(slot) && b.images[slot]) {
+    const img = b.images[slot]
+    return {
+      kind: 'image',
+      kindLabel: '图片',
+      title: img.name,
+      parts: img.size > 0 ? [{text: formatFileSize(img.size), mono: true}] : [],
+    }
+  }
+  if (b && isNumericResourceSlot(slot) && b.remote?.[slot]) {
+    const res = b.remote[slot]
+    const size = res.size ?? 0
+    if (res.type === 'blueprint') {
+      return {
+        kind: 'blueprint',
+        kindLabel: '蓝图',
+        title: res.name || '已附带蓝图',
+        parts: res.source === 'inline' ? [{text: '内联编码'}] : [{text: 'TXT 文件'}, ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : [])],
+      }
+    }
+    if (res.type === 'mod') {
+      const coord = [res.namespace, res.packageName].filter(Boolean).join('/')
+      return {
+        kind: 'mod',
+        kindLabel: '模组',
+        title: res.name || coord || '已附带模组',
+        parts: res.source === 'thunderstore'
+          ? [coord ? {text: coord, mono: true} : {text: 'Thunderstore'}, res.version ? {text: `v${res.version}`, mono: true} : {text: '最新版'}]
+          : [{text: 'ZIP 压缩包'}, ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : [])],
+      }
+    }
+    if (res.type === 'save') {
+      return {
+        kind: 'save',
+        kindLabel: '存档',
+        title: res.name || '已附带存档',
+        parts: [{text: 'DSV 主存档'}, ...(size > 0 ? [{text: formatFileSize(size), mono: true}] : [])],
+      }
+    }
+    return {
+      kind: res.type === 'video' ? 'video' : 'image',
+      kindLabel: res.type === 'video' ? '视频' : '图片',
+      title: res.name || '已附带媒体',
+      parts: size > 0 ? [{text: formatFileSize(size), mono: true}] : [],
+    }
+  }
+  return {
+    kind: 'unbound',
+    kindLabel: bound ? '资源' : '未绑定',
+    title: bound ? `已绑定资源 (${slot})` : `未绑定资源槽位 (${slot})`,
+    parts: [{text: slot, mono: true}],
+    unbound: !bound,
   }
 }
 
@@ -75,6 +191,32 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
     <template v-if="isMarkdown">
       <template v-for="(segment, index) in segments" :key="`${segment.kind}-${index}`">
         <div v-if="segment.kind === 'html'" class="forum-markdown-prose" v-html="segment.html" />
+        <div
+          v-else-if="segment.kind === 'slot'"
+          class="forum-preview-resource"
+          :class="{'is-unbound': !segment.bound}"
+        >
+          <template v-for="card in [resolvePreviewSlot(segment.slot, segment.bound)]" :key="segment.slot">
+            <span class="preview-res-glyph" aria-hidden="true">
+              <FileCode2 v-if="card.kind === 'blueprint'" :size="17" :stroke-width="1.65" />
+              <Package v-else-if="card.kind === 'mod'" :size="17" :stroke-width="1.65" />
+              <FileArchive v-else-if="card.kind === 'save'" :size="17" :stroke-width="1.65" />
+              <Film v-else-if="card.kind === 'video'" :size="17" :stroke-width="1.65" />
+              <ImageIcon v-else-if="card.kind === 'image'" :size="17" :stroke-width="1.65" />
+              <AlertTriangle v-else :size="16" :stroke-width="1.75" />
+            </span>
+            <div class="preview-res-body">
+              <div class="preview-res-title" :title="card.title">{{ card.title }}</div>
+              <div class="preview-res-meta">
+                <span class="preview-meta-kind">{{ card.kindLabel }}</span>
+                <template v-for="(part, pIdx) in card.parts" :key="pIdx">
+                  <span class="preview-meta-dot" aria-hidden="true">·</span>
+                  <span :class="{'type-mono': part.mono}">{{ part.text }}</span>
+                </template>
+              </div>
+            </div>
+          </template>
+        </div>
         <ForumResourceCard
           v-else
           :resource-id="segment.resourceId"
@@ -115,6 +257,70 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped lang="scss">
+.forum-preview-resource {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel);
+
+  &.is-unbound {
+    border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+
+    .preview-res-glyph {
+      color: var(--ds-warning);
+    }
+  }
+}
+
+.preview-res-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ds-text-secondary);
+  flex-shrink: 0;
+}
+
+.preview-res-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-res-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-res-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.preview-meta-kind {
+  color: var(--ds-text-secondary);
+  font-weight: 500;
+}
+
+.preview-meta-dot {
+  opacity: 0.45;
+}
 .forum-plain-body {
   white-space: pre-wrap;
   word-break: break-word;

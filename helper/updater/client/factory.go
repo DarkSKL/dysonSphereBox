@@ -7,7 +7,10 @@ package client
 import (
 	"DysonSphereBox/apiDefinition/system"
 	giteeSource "DysonSphereBox/helper/updater/gitee/source"
+	githubSource "DysonSphereBox/helper/updater/github/source"
 	"fmt"
+	"os"
+	"strings"
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
@@ -19,9 +22,13 @@ import (
 func NewSource(channel string) (selfupdate.Source, error) {
 	switch channel {
 	case system.RepositoryGitee:
-		return giteeSource.NewSource(giteeSource.Config{APIBaseURL: system.GiteeAPIBaseURL})
+		return giteeSource.NewSource(giteeSource.Config{
+			APIBaseURL: system.GiteeAPIBaseURL, Token: strings.TrimSpace(os.Getenv("GITEE_TOKEN")),
+		})
 	case system.RepositoryGitHub:
-		return selfupdate.NewGitHubSource(selfupdate.GitHubConfig{})
+		return githubSource.NewSource(githubSource.Config{
+			APIBaseURL: system.GitHubAPIBaseURL, Token: strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		})
 	default:
 		return nil, fmt.Errorf("unsupported update source %q", channel)
 	}

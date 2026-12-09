@@ -8,7 +8,7 @@ import {createChronicleSource, repositoryChannels} from './chronicle-sources.mjs
 // 文件职责：在前端构建/打包前，从托管平台的主分支拉取最新提交、版本标签与贡献者资料，
 //          自动去重归并并补全贡献者档案，生成供打包内嵌的持久化快照 `src/data/about-chronicle.snapshot.json`。
 // 使用：由 `tools/build-runner.mjs` 在生产构建前自动调用，也可通过 `npm run sync:chronicle` 手动执行。
-// 边界：按仓库清单顺序尝试在线适配器；在线失败后回退通过 git 读取主分支，
+// 边界：并发查询在线适配器并比较快照；在线失败后回退通过 Git 读取主分支，
 //       并与既有快照中的已补全贡献者头像/简介无损合并；完全离线时保留既有快照文件，绝不阻断构建。
 
 const FRONTEND_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -565,13 +565,37 @@ function isSameContent(existing, next) {
 }
 
 // 已经有更新的主仓库历史时保留该快照，避免旧镜像缩短星纪时间线。
+// 判断包含关系以及 HEAD 的时间，保持与后端同步的快照比较规则一致。
+function containsCommit(snapshot, sha) {
+  return snapshot.commits?.some(commit => commit.sha === sha) ?? false;
+}
+
+function headTime(snapshot) {
+  const commit = snapshot.commits?.find(item => item.sha === snapshot.latestSha) ?? snapshot.commits?.at(-1);
+  const timestamp = commit?.timestamp;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp ?? '')) return NaN;
+  return Date.parse(timestamp);
+}
+
 function isOlderMirror(existing, candidate) {
-  if (!existing || existing.latestSha === candidate.latestSha
-    || (existing.owner === candidate.owner && existing.repo === candidate.repo)) return false;
-  if (existing.commits?.some(c => c.sha === candidate.latestSha)) return true;
-  const existingTime = Date.parse(existing.commits?.at(-1)?.timestamp);
-  const candidateTime = Date.parse(candidate.commits.at(-1)?.timestamp);
-  return candidateTime < existingTime;
+  if (!existing || existing.latestSha === candidate.latestSha) return false;
+  const ahead = containsCommit(candidate, existing.latestSha);
+  const behind = containsCommit(existing, candidate.latestSha);
+  return ahead !== behind ? behind : headTime(candidate) < headTime(existing);
+}
+
+// Promise.allSettled 保留清单顺序，完全平局时沿用已选中的结果。
+function isNewerSnapshot(candidate, best) {
+  if (candidate.latestSha !== best.latestSha) {
+    const ahead = containsCommit(candidate, best.latestSha);
+    const behind = containsCommit(best, candidate.latestSha);
+    if (ahead !== behind) return ahead;
+    const timeDifference = headTime(candidate) - headTime(best);
+    if (timeDifference) return timeDifference > 0;
+    if (candidate.totalCommits !== best.totalCommits) return candidate.totalCommits > best.totalCommits;
+  }
+  if (candidate.tags.length !== best.tags.length) return candidate.tags.length > best.tags.length;
+  return candidate.totalCommits > best.totalCommits;
 }
 
 async function main() {
@@ -589,17 +613,22 @@ async function main() {
   let via = '';
 
   const failures = [];
-  for (const channel of repositoryChannels) {
-    try {
+  const outcomes = await Promise.allSettled(
+    repositoryChannels.map(async channel => {
       const candidate = await fetchFromRemote(channel, existingContributors);
       if (isOlderMirror(existing, candidate)) {
         throw new Error('镜像还未同步到快照已有提交');
       }
-      snapshot = candidate;
+      return candidate;
+    }),
+  );
+  for (const [index, outcome] of outcomes.entries()) {
+    const channel = repositoryChannels[index];
+    if (outcome.status === 'rejected') {
+      failures.push(`${channel.id}: ${outcome.reason.message}`);
+    } else if (!snapshot || isNewerSnapshot(outcome.value, snapshot)) {
+      snapshot = outcome.value;
       via = channel.id;
-      break;
-    } catch (error) {
-      failures.push(`${channel.id}: ${error.message}`);
     }
   }
   if (!snapshot) {

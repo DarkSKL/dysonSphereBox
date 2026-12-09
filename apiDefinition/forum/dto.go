@@ -4,6 +4,55 @@ package forum
 // 使用：由 service/forum、helper/forum 及前端 Wails 生成绑定共同引用。
 // 边界：仅承载接口契约与桌面编排数据结构，不声明数据库持久化模型或业务方法。
 
+// PostLimits 描述服务端当前生效的发帖/编辑内容与数量上限。
+// 职责：向前端和客户端 Go 层传递标题、正文、图片、表情、提及与富文本样式配额。
+// 使用：ForumLimits.Post 字段。
+// 边界：所有字段为正整数，缺省由客户端回退内置默认值。
+type PostLimits struct {
+	TitleMaxChars int `json:"titleMaxChars"`
+	BodyMaxChars  int `json:"bodyMaxChars"`
+	MaxImages     int `json:"maxImages"`
+	MaxEmojis     int `json:"maxEmojis"`
+	MaxMentions   int `json:"maxMentions"`
+	MaxStyles     int `json:"maxStyles"`
+}
+
+// ReplyLimits 描述服务端当前生效的回复内容与数量上限。
+// 职责：向前端和客户端 Go 层传递回复正文、图片、表情与提及配额。
+// 使用：ForumLimits.Reply 字段。
+// 边界：所有字段为正整数，缺省由客户端回退内置默认值。
+type ReplyLimits struct {
+	BodyMaxChars int `json:"bodyMaxChars"`
+	MaxImages    int `json:"maxImages"`
+	MaxEmojis    int `json:"maxEmojis"`
+	MaxMentions  int `json:"maxMentions"`
+}
+
+// FileLimits 描述服务端当前生效的各类论坛文件体积上限与账号托管总配额（精确字节数）。
+// 职责：统一驱动客户端选图/拖图/选附件提示、本地体积校验与裁剪导出目标上限。
+// 使用：ForumLimits.Files 字段。
+// 边界：所有字段为正字节数，缺省由客户端回退内置默认值。
+type FileLimits struct {
+	MaxImageBytes        int64 `json:"maxImageBytes"`
+	MaxVideoBytes        int64 `json:"maxVideoBytes"`
+	MaxBlueprintBytes    int64 `json:"maxBlueprintBytes"`
+	MaxModBytes          int64 `json:"maxModBytes"`
+	MaxSaveBytes         int64 `json:"maxSaveBytes"`
+	MaxCoverBytes        int64 `json:"maxCoverBytes"`
+	MaxAuthorBannerBytes int64 `json:"maxAuthorBannerBytes"`
+	QuotaBytes           int64 `json:"quotaBytes"`
+}
+
+// ForumLimits 汇总 GET /client/forum/limits 返回的论坛生效限制配置。
+// 职责：作为客户端前后端统一的动态配置快照载体。
+// 使用：ForumService.Limits 与 helper/forum.ActiveLimits 返回。
+// 边界：旧版服务端返回 404 时由客户端回退内置默认值，不阻塞论坛使用。
+type ForumLimits struct {
+	Post  PostLimits  `json:"post"`
+	Reply ReplyLimits `json:"reply"`
+	Files FileLimits  `json:"files"`
+}
+
 // Category 描述服务端返回的论坛分类。
 // 职责：承载分类 ID、编码、名称、排序与启用状态。
 // 使用：列表筛选栏和发帖分类选择器渲染。
@@ -695,6 +744,36 @@ type IDResult struct {
 	ID uint `json:"id"`
 }
 
+// PostShareResult 承载服务端签发的规范短链与复制文案；供公开帖子分享入口使用。
+type PostShareResult struct {
+	// ShareCode 为保留大小写的 8 位 Base62 短码。
+	ShareCode string `json:"shareCode"`
+	// PostID 标识分享对应的公开帖子。
+	PostID uint `json:"postId"`
+	// AuthorUsername 构成官网分享路径的作者段。
+	AuthorUsername string `json:"authorUsername"`
+	// SharePath 为官网帖子分享的规范相对路径。
+	SharePath string `json:"sharePath"`
+	// ShareURL 为直接复制和生成二维码使用的规范完整链接。
+	ShareURL string `json:"shareUrl"`
+	// Title 为生成分享时的帖子标题。
+	Title string `json:"title"`
+	// CategoryName 为生成分享时的帖子分类名称。
+	CategoryName string `json:"categoryName"`
+	// CopyText 为可原样写入剪贴板的分享文案。
+	CopyText string `json:"copyText"`
+}
+
+// ShareResolveResult 承载有效短码关联的公开帖子标识；详情仍经独立接口读取。
+type ShareResolveResult struct {
+	// ShareCode 是服务端校验过的请求短码。
+	ShareCode string `json:"shareCode"`
+	// PostID 用于打开公开帖子详情。
+	PostID uint `json:"postId"`
+	// AuthorUsername 标识规范路径使用的作者账号。
+	AuthorUsername string `json:"authorUsername"`
+}
+
 // UpdatePostResult 描述编辑或驳回重提帖子后的服务端回执。
 // 职责：返回帖子 ID、最新状态及可能新生成的审核记录。
 // 使用：ForumService.UpdatePost 返回给前端，据此区分「已直接生效」与「已提交审核」。
@@ -941,7 +1020,7 @@ type PublishModInput struct {
 // 使用：PublishPostRequest.Media、UpdatePostRequest.Media 与 PublishReplyRequest.Images 传入。
 // 边界：Go 侧按槽位名写入 multipart 字段并从磁盘流式读取。
 type PublishMediaSlot struct {
-	// Slot 职责：multipart 字段名及正文标签键（image1..image8 或 video）；使用：绑定正文标签；边界：不可重复。
+	// Slot 职责：multipart 字段名及正文标签键（image1..image32 或 video）；使用：绑定正文标签；边界：不可重复。
 	Slot string `json:"slot"`
 	// Path 职责：用户通过本机对话框选择的绝对文件路径；使用：Go 侧流式读取上传；边界：需存在且符合大小与格式限制。
 	Path string `json:"path"`
@@ -976,7 +1055,7 @@ type PublishPostRequest struct {
 	ModFilePath string `json:"modFilePath,omitempty"`
 	// SaveFilePath 职责：可选本地 .dsv 存档路径；使用：以 save 字段流式上传；边界：最大 512 MiB。
 	SaveFilePath string `json:"saveFilePath,omitempty"`
-	// Media 职责：可选图片（image1..image8）和视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：单图 10 MiB、视频 128 MiB。
+	// Media 职责：可选图片（image1..image32）和视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：单图 10 MiB、视频 128 MiB。
 	Media []PublishMediaSlot `json:"media,omitempty"`
 }
 
@@ -1015,7 +1094,7 @@ type UpdatePostRequest struct {
 	SaveFilePath string `json:"saveFilePath,omitempty"`
 	// KeepResourceIds 职责：纯文本帖子保留的已有蓝图/存档/模组资源 ID 列表；使用：plain 编辑保留附件；边界：仅 plain 格式有效。
 	KeepResourceIds []uint `json:"keepResourceIds,omitempty"`
-	// Media 职责：新增图片（image1..image8）与视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：与保留旧资源合计不超上限。
+	// Media 职责：新增图片（image1..image32）与视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：与保留旧资源合计不超上限。
 	Media []PublishMediaSlot `json:"media,omitempty"`
 }
 
@@ -1113,7 +1192,7 @@ type SelectedLocalFile struct {
 	PreviewToken string `json:"previewToken,omitempty"`
 }
 
-// MediaSelectionResult 描述系统文件选择对话框的返回结果。
+// MediaSelectionResult 描述系统文件选择对话框或拖入图片校验的返回结果。
 // 职责：统一表达取消选择或成功选中一个或多个文件。
 // 使用：编辑器插入图片、视频、蓝图、模组或存档时读取。
 // 边界：用户取消时 Canceled 为 true 且 Files 为空数组。
@@ -1122,6 +1201,28 @@ type MediaSelectionResult struct {
 	Files []SelectedLocalFile `json:"files"`
 	// Canceled 职责：用户是否取消了对话框；使用：前端区分取消与失败；边界：无文件选中时为 true。
 	Canceled bool `json:"canceled"`
+}
+
+// DroppedImageFileInput 描述前端在无法直接解析磁盘路径时提交的单张拖入图片数据。
+// 职责：向后端传递拖入图片的原始文件名与 Base64 编码二进制内容。
+// 使用：ForumService.StageDroppedImages 在回退路径中暂存并校验图片时接收。
+// 边界：单张原始体积受 MaxImageBytes（10 MiB）与图片格式魔数双重校验。
+type DroppedImageFileInput struct {
+	// Name 职责：拖入图片的原始文件名；使用：暂存落盘命名与编辑器展示；边界：经安全文件名清洗。
+	Name string `json:"name"`
+	// ContentBase64 职责：图片二进制内容的标准 Base64 编码；使用：后端解码并落盘校验；边界：不含超出 10 MiB 的内容。
+	ContentBase64 string `json:"contentBase64"`
+}
+
+// StageDroppedImagesRequest 描述无法解析磁盘路径时批量暂存拖入图片的入参。
+// 职责：限定本次最多接收的图片张数并承载拖入图片内容列表。
+// 使用：ForumService.StageDroppedImages 接收。
+// 边界：MaxCount 限制在 1..32 之间，Files 数量不得超过 MaxCount。
+type StageDroppedImagesRequest struct {
+	// Files 职责：待暂存并校验的图片列表；使用：逐张解码写盘并注册本地预览；边界：非空且不超过 MaxCount。
+	Files []DroppedImageFileInput `json:"files"`
+	// MaxCount 职责：当前编辑器允许继续插入的图片上限；使用：后端复核张数；边界：1..32，缺省按 32 处理。
+	MaxCount int `json:"maxCount"`
 }
 
 // LocalDraftSummary 描述客户端 SQLite 本地草稿箱中的单条摘要。

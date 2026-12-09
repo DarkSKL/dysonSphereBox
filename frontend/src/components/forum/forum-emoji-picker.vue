@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {Search, Smile, X} from '@lucide/vue'
-import {computed, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {
   FORUM_EMOJI_PACKS,
   filterForumEmojis,
@@ -14,8 +14,22 @@ import {
 // =============== 社区论坛表情包选择器浮层 ===============
 // 说明：复用 Naive UI Popover 承载「伊卡洛斯」与「黑雾」两套本地表情包，供发帖工具栏与评论/回复框共用。
 // 布局：采用紧凑无遮挡结构——顶部无缝检索条 + 极简下划线分组 + 6 列纯图标密集网格 + 底部套系与悬停名合一停靠栏。
-// 交互：单击插入并收起，按住 Shift 可连续插入；Escape 优先清空检索词，否则关闭浮层。
+// 交互：单击插入并收起，按住 Shift 可连续插入；光标驻留表情 380ms 浮出高清放大预览，连续移动即时切换；Escape 优先清空检索词，否则关闭浮层。
 // 边界：不发起任何网络请求；disabled 态禁止弹出；超出文档表情上限由父级拦截提示。
+
+const PREVIEW_OPEN_DELAY_MS = 380
+const PREVIEW_CLOSE_DELAY_MS = 110
+const PREVIEW_CARD_WIDTH = 100
+const PREVIEW_CARD_HEIGHT = 112
+const PREVIEW_OFFSET_PX = 8
+const VIEWPORT_PADDING_PX = 8
+
+interface EmojiPreviewState {
+  item: ForumEmojiItem
+  left: number
+  top: number
+  placement: 'top' | 'bottom'
+}
 
 const props = withDefaults(defineProps<{
   readonly disabled?: boolean
@@ -42,6 +56,10 @@ const activeGroup = ref<'all' | ForumEmojiGroupKey>('all')
 const searchQuery = ref('')
 const hoveredEmoji = ref<ForumEmojiItem | null>(null)
 const recentEmojis = ref<ForumEmojiItem[]>([])
+const previewState = ref<EmojiPreviewState | null>(null)
+
+let previewOpenTimer: ReturnType<typeof setTimeout> | null = null
+let previewCloseTimer: ReturnType<typeof setTimeout> | null = null
 
 const activePackMeta = computed(() => (
   FORUM_EMOJI_PACKS.find((pack) => pack.key === activePack.value) ?? FORUM_EMOJI_PACKS[0]
@@ -56,7 +74,94 @@ const showRecentStrip = computed(() => (
 ))
 const isAtLimit = computed(() => props.maxEmojis > 0 && props.emojiCount >= props.maxEmojis)
 
+// =============== 悬停驻留放大预览控制 ===============
+// 说明：首次悬停延迟 380ms 才弹出避免扫过闪屏；浮层展开后在网格内移动到相邻表情即时切换，离开或滚动/点击立即清理。
+function clearPreviewTimers(): void {
+  if (previewOpenTimer !== null) {
+    clearTimeout(previewOpenTimer)
+    previewOpenTimer = null
+  }
+  if (previewCloseTimer !== null) {
+    clearTimeout(previewCloseTimer)
+    previewCloseTimer = null
+  }
+}
+
+function hidePreviewImmediate(): void {
+  clearPreviewTimers()
+  previewState.value = null
+}
+
+function computePreviewPosition(targetEl: HTMLElement): Pick<EmojiPreviewState, 'left' | 'top' | 'placement'> {
+  const rect = targetEl.getBoundingClientRect()
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const centerX = rect.left + rect.width / 2
+  const maxLeft = Math.max(VIEWPORT_PADDING_PX, viewportWidth - PREVIEW_CARD_WIDTH - VIEWPORT_PADDING_PX)
+  const left = Math.round(Math.min(Math.max(centerX - PREVIEW_CARD_WIDTH / 2, VIEWPORT_PADDING_PX), maxLeft))
+
+  const topAbove = rect.top - PREVIEW_CARD_HEIGHT - PREVIEW_OFFSET_PX
+  if (topAbove >= VIEWPORT_PADDING_PX) {
+    return {left, top: Math.round(topAbove), placement: 'top'}
+  }
+  const maxTop = Math.max(VIEWPORT_PADDING_PX, viewportHeight - PREVIEW_CARD_HEIGHT - VIEWPORT_PADDING_PX)
+  const topBelow = Math.min(rect.bottom + PREVIEW_OFFSET_PX, maxTop)
+  return {left, top: Math.round(topBelow), placement: 'bottom'}
+}
+
+function handleEmojiHoverStart(item: ForumEmojiItem, event: Event): void {
+  hoveredEmoji.value = item
+  if (previewCloseTimer !== null) {
+    clearTimeout(previewCloseTimer)
+    previewCloseTimer = null
+  }
+  const targetEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (!targetEl) return
+
+  // 预览已处于激活态时直接平滑切换至新表情，免去重复等待。
+  if (previewState.value) {
+    if (previewOpenTimer !== null) {
+      clearTimeout(previewOpenTimer)
+      previewOpenTimer = null
+    }
+    const pos = computePreviewPosition(targetEl)
+    previewState.value = {item, ...pos}
+    return
+  }
+
+  if (previewOpenTimer !== null) {
+    clearTimeout(previewOpenTimer)
+  }
+  previewOpenTimer = setTimeout(() => {
+    previewOpenTimer = null
+    if (!popoverOpen.value || hoveredEmoji.value?.key !== item.key || !targetEl.isConnected) return
+    const pos = computePreviewPosition(targetEl)
+    previewState.value = {item, ...pos}
+  }, PREVIEW_OPEN_DELAY_MS)
+}
+
+function handleEmojiHoverEnd(item: ForumEmojiItem): void {
+  if (hoveredEmoji.value?.key === item.key) {
+    hoveredEmoji.value = null
+  }
+  if (previewOpenTimer !== null) {
+    clearTimeout(previewOpenTimer)
+    previewOpenTimer = null
+  }
+  if (!previewState.value) return
+  if (previewCloseTimer !== null) {
+    clearTimeout(previewCloseTimer)
+  }
+  previewCloseTimer = setTimeout(() => {
+    previewCloseTimer = null
+    if (!hoveredEmoji.value) {
+      previewState.value = null
+    }
+  }, PREVIEW_CLOSE_DELAY_MS)
+}
+
 watch(popoverOpen, (open) => {
+  hidePreviewImmediate()
   if (open) {
     recentEmojis.value = loadRecentForumEmojis()
     hoveredEmoji.value = null
@@ -66,14 +171,24 @@ watch(popoverOpen, (open) => {
   }
 })
 
+watch([activeGroup, searchQuery], () => {
+  hidePreviewImmediate()
+  hoveredEmoji.value = null
+})
+
 watch(() => props.disabled, (disabled) => {
   if (disabled && popoverOpen.value) {
     popoverOpen.value = false
   }
 })
 
+onBeforeUnmount(() => {
+  hidePreviewImmediate()
+})
+
 // =============== 套系切换、搜索快捷键与选中处理 ===============
 function handleSelectPack(packKey: ForumEmojiPackKey): void {
+  hidePreviewImmediate()
   searchQuery.value = ''
   if (activePack.value === packKey) return
   activePack.value = packKey
@@ -83,6 +198,7 @@ function handleSelectPack(packKey: ForumEmojiPackKey): void {
 
 function handlePick(emoji: ForumEmojiItem, event: MouseEvent): void {
   if (props.disabled) return
+  hidePreviewImmediate()
   recentEmojis.value = recordRecentForumEmoji(emoji.key)
   emit('select', emoji)
   // 按住 Shift 点击可连续插入多张表情，普通点击插入后即刻收起面板。
@@ -207,11 +323,11 @@ function handleUpdateShow(next: boolean): void {
             :key="`recent-${item.key}`"
             type="button"
             class="emoji-recent-btn"
-            :title="item.label"
             :aria-label="`插入最近表情 ${item.label}`"
-            @mouseenter="hoveredEmoji = item"
-            @focus="hoveredEmoji = item"
-            @mouseleave="hoveredEmoji = null"
+            @mouseenter="handleEmojiHoverStart(item, $event)"
+            @focus="handleEmojiHoverStart(item, $event)"
+            @mouseleave="handleEmojiHoverEnd(item)"
+            @blur="handleEmojiHoverEnd(item)"
             @mousedown.prevent
             @click="handlePick(item, $event)"
           >
@@ -221,19 +337,19 @@ function handleUpdateShow(next: boolean): void {
       </div>
 
       <!-- ~ 6 列纯图标密集滚动网格 -->
-      <!-- * 说明：去除每格下方冗余截断文字，每行 6 枚 32px 表情，自定义 4px 细滚动条降低视觉干扰 -->
-      <div class="emoji-grid-viewport">
+      <!-- * 说明：去除每格下方冗余截断文字，每行 6 枚 31px 表情，自定义 4px 细滚动条降低视觉干扰；滚动时即时收起大图预览 -->
+      <div class="emoji-grid-viewport" @scroll.passive="hidePreviewImmediate">
         <div v-if="filteredEmojis.length > 0" class="emoji-grid">
           <button
             v-for="item in filteredEmojis"
             :key="item.key"
             type="button"
             class="emoji-tile"
-            :title="item.label"
             :aria-label="`插入表情 ${item.label}`"
-            @mouseenter="hoveredEmoji = item"
-            @focus="hoveredEmoji = item"
-            @mouseleave="hoveredEmoji = null"
+            @mouseenter="handleEmojiHoverStart(item, $event)"
+            @focus="handleEmojiHoverStart(item, $event)"
+            @mouseleave="handleEmojiHoverEnd(item)"
+            @blur="handleEmojiHoverEnd(item)"
             @mousedown.prevent
             @click="handlePick(item, $event)"
           >
@@ -270,6 +386,31 @@ function handleUpdateShow(next: boolean): void {
       </div>
     </div>
   </n-popover>
+
+  <!-- ~ 悬停驻留放大预览浮层 -->
+  <!-- * 说明：通过 Teleport 挂载至 body 避免被网格滚动容器裁剪，pointer-events: none 确保不干扰点击与连续浏览 -->
+  <Teleport to="body">
+    <Transition name="emoji-preview-pop">
+      <div
+        v-if="popoverOpen && previewState"
+        class="emoji-hover-preview"
+        :class="`is-${previewState.placement}`"
+        :style="{left: `${previewState.left}px`, top: `${previewState.top}px`}"
+        role="tooltip"
+        aria-hidden="true"
+      >
+        <img
+          :key="previewState.item.key"
+          :src="previewState.item.src"
+          :alt="previewState.item.label"
+          class="emoji-hover-preview-img"
+          decoding="async"
+          draggable="false"
+        />
+        <span class="emoji-hover-preview-label">{{ previewState.item.label }}</span>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped lang="scss">
@@ -700,10 +841,71 @@ function handleUpdateShow(next: boolean): void {
   opacity: 0.85;
 }
 
+// =============== 悬停驻留放大预览浮层 ===============
+.emoji-hover-preview {
+  position: fixed;
+  z-index: 2250;
+  width: 100px;
+  height: 112px;
+  padding: 9px 8px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  box-shadow: 0 10px 26px rgb(0 0 0 / 0.16), 0 2px 6px rgb(0 0 0 / 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform, opacity;
+  transition: left 110ms cubic-bezier(0.23, 1, 0.32, 1), top 110ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.emoji-hover-preview-img {
+  width: 74px;
+  height: 74px;
+  object-fit: contain;
+  display: block;
+}
+
+.emoji-hover-preview-label {
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emoji-preview-pop-enter-active {
+  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1), transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.emoji-preview-pop-leave-active {
+  transition: opacity 95ms ease-out, transform 95ms ease-out;
+}
+
+.emoji-preview-pop-enter-from,
+.emoji-preview-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.92);
+
+  &.is-bottom {
+    transform: translateY(-4px) scale(0.92);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .emoji-trigger-btn,
   .emoji-tile-img,
-  .emoji-recent-img {
+  .emoji-recent-img,
+  .emoji-hover-preview,
+  .emoji-preview-pop-enter-active,
+  .emoji-preview-pop-leave-active {
     transition: none;
   }
 }
@@ -711,7 +913,10 @@ function handleUpdateShow(next: boolean): void {
 :global(.ds-page-animations-off) {
   .emoji-trigger-btn,
   .emoji-tile-img,
-  .emoji-recent-img {
+  .emoji-recent-img,
+  .emoji-hover-preview,
+  .emoji-preview-pop-enter-active,
+  .emoji-preview-pop-leave-active {
     transition: none;
   }
 }

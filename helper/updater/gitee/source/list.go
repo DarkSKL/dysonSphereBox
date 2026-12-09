@@ -10,8 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strings"
+
+	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/utils"
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
@@ -26,14 +27,18 @@ func (source *Source) ListReleases(ctx context.Context, repository selfupdate.Re
 	if err != nil {
 		return nil, err
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases", source.apiBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	path, err := utils.ResolveAPIPath(systemAPI.RepositoryReleasesPath, systemAPI.RepositoryReleasePathParams{Owner: owner, Repo: repo})
+	if err != nil {
+		return nil, err
+	}
+	endpoint := source.apiBaseURL + path + "?per_page=100&direction=desc"
 	request, err := source.newRequest(ctx, http.MethodGet, endpoint)
 	if err != nil {
 		return nil, err
 	}
 	response, err := source.httpClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("request gitee releases: %w", err)
+		return nil, fmt.Errorf("request gitee releases: %w", withoutRequestURL(err))
 	}
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
@@ -42,8 +47,7 @@ func (source *Source) ListReleases(ctx context.Context, repository selfupdate.Re
 		}
 	}(response.Body)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, fmt.Errorf("gitee releases api returned %s: %s", response.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("gitee releases API returned HTTP %d", response.StatusCode)
 	}
 	var releases []giteeRelease
 	if err := json.NewDecoder(response.Body).Decode(&releases); err != nil {

@@ -6,6 +6,8 @@ export function AuthorProfile(arg1:forum.AuthorProfileRequest):Promise<forum.Aut
 
 export function Categories(arg1:forum.SessionRequest):Promise<Array<forum.Category>>;
 
+export function CreatePostShare(arg1:number):Promise<forum.PostShareResult>;
+
 export function DeleteLocalDraft(arg1:forum.LocalDraftIDRequest):Promise<void>;
 
 export function DeleteMyBanner(arg1:forum.SessionRequest):Promise<forum.AuthorBannerResult>;
@@ -28,6 +30,8 @@ export function ImportMod(arg1:forum.ResourceActionRequest):Promise<forum.Resour
 
 export function ImportSave(arg1:forum.ResourceActionRequest):Promise<forum.ResourceImportResult>;
 
+export function Limits(arg1:forum.SessionRequest):Promise<forum.ForumLimits>;
+
 export function ListLocalDrafts(arg1:forum.SessionRequest):Promise<Array<forum.LocalDraftSummary>>;
 
 export function LocateReply(arg1:forum.ReplyLocateRequest):Promise<forum.ReplyLocation>;
@@ -44,6 +48,8 @@ export function PostDetail(arg1:forum.PostDetailRequest):Promise<forum.PostDetai
 
 export function Posts(arg1:forum.PostListRequest):Promise<forum.PostPage>;
 
+export function PrepareImages(arg1:Array<string>,arg2:number):Promise<forum.MediaSelectionResult>;
+
 export function PublicationReview(arg1:string,arg2:string):Promise<forum.PublicationReview>;
 
 export function PublishPost(arg1:forum.PublishPostRequest):Promise<forum.IDResult>;
@@ -58,7 +64,11 @@ export function ReplyChildren(arg1:forum.ReplyChildrenRequest):Promise<forum.Rep
 
 export function Report(arg1:forum.ReportRequest):Promise<forum.IDResult>;
 
+export function ResolvePostShare(arg1:string):Promise<forum.ShareResolveResult>;
+
 export function SaveLocalDraft(arg1:forum.SaveLocalDraftRequest):Promise<forum.LocalDraftSummary>;
+
+export function SaveShareCardImage(arg1:string,arg2:string):Promise<string>;
 
 export function SearchMentionUsers(arg1:forum.MentionUserSearchRequest):Promise<forum.MentionUserSearchPage>;
 
@@ -67,6 +77,8 @@ export function SelectImages(arg1:number):Promise<forum.MediaSelectionResult>;
 export function SelectResourceFile(arg1:string):Promise<forum.MediaSelectionResult>;
 
 export function SelectVideo():Promise<forum.MediaSelectionResult>;
+
+export function StageDroppedImages(arg1:forum.StageDroppedImagesRequest):Promise<forum.MediaSelectionResult>;
 
 export function TitleStylesheet(arg1:forum.SessionRequest):Promise<forum.TitleStylesheet>;
 

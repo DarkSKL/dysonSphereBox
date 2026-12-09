@@ -2,7 +2,7 @@ package system
 
 // 文件职责：声明盒子在各托管平台上的仓库定位信息。
 // 使用：更新器和星纪读取同一份清单，前端构建脚本读取原始 JSON。
-// 边界：清单顺序是查询优先级，只维护项目自有仓库，不保存令牌。
+// 边界：并发查询时，清单顺序用于同版本或同提交且其余比较条件相同时的平局裁决。
 
 import (
 	_ "embed"
@@ -33,7 +33,7 @@ type RepositoryChannel struct {
 //go:embed repository-channels.json
 var repositoryChannelsJSON []byte
 
-// RepositoryChannels 返回按优先级排序的仓库清单；职责：解码共用配置；使用：工作流遍历来源；边界：解析失败交由调用方处理。
+// RepositoryChannels 返回仓库清单；职责：解码共用配置；使用：并发查询与平局排序；边界：解析失败交由调用方处理。
 func RepositoryChannels() ([]RepositoryChannel, error) {
 	var channels []RepositoryChannel
 	err := json.Unmarshal(repositoryChannelsJSON, &channels)

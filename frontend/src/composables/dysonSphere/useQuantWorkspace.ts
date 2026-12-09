@@ -17,10 +17,8 @@ import type {FactoryGenerationProgress} from '../../types/factory-progress'
 import {generationDebugOptions} from './useGenerationTimeline'
 import {algorithmFollow, algorithmFollowKey} from './useAlgorithmFeed'
 
-// 职责：预览库六动作契约；使用：页面把 BlueprintViewerPanel 暴露的方法注册进来；边界：只描述协调层需要的最小集合。
+// 职责：定义立体预览协调契约；使用：页面把 BlueprintViewerPanel 暴露的方法注册进来。
 export interface FactoryPreviewApi {
-  /** 首轮差量生成前准备平面舞台，加载超时后仍继续生成。 */
-  prepareAlgorithm?(signal: AbortSignal): Promise<void>
   beginPreview(): void
   /** 只接受单候选单场景差量（页面转发层已按获选候选过滤、重写对象 ID 并剥离候选字段）；v4 多候选过滤不在本层。 */
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
@@ -873,9 +871,7 @@ export const useQuantWorkspace = () => {
     try {
       if (denseLatitudeError.value) throw new FactoryError('GEN_E_DENSITY_REGION', denseLatitudeError.value)
       if (usePreviewLifecycle && previewApi) {
-        await previewApi.prepareAlgorithm?.(observer.signal)
-        if (disposed || generationObserver !== observer || observer.signal.aborted) return
-        try { previewApi?.beginPreview() } catch { /* Viewer 未就绪或已释放：继续走旧链路 */ }
+        try { previewApi.beginPreview() } catch { /* Viewer 未就绪或已释放：继续走旧链路 */ }
       }
       let result: build.Result
       try {

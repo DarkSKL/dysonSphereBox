@@ -145,6 +145,7 @@ function openPost(): void {
         :src="coverUrl"
         :class="{'is-loaded': coverLoaded}"
         alt=""
+        loading="lazy"
         decoding="async"
         @load="coverLoaded = true"
         @error="coverFailed = true"
@@ -193,6 +194,8 @@ function openPost(): void {
             class="author-avatar"
             :src="avatarUrl || defaultAvatarUrl"
             alt=""
+            loading="lazy"
+            decoding="async"
             referrerpolicy="no-referrer"
             @error="avatarFailed = true"
           />

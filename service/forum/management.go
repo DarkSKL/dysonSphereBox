@@ -5,6 +5,7 @@ package forum
 // 边界：本文件仅包含 ForumService 方法，不定义包级自由函数；网络传输、校验、缓存失效与日志构造委托给 helper/forum。
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -116,14 +117,15 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 		bodyFormat = "markdown"
 	}
 	coverAction := strings.TrimSpace(input.CoverAction)
+	limits := forumHelper.ActiveLimits(input.SessionKey)
 	if requestID == "" || input.CategoryID == 0 || title == "" || strings.TrimSpace(input.Body) == "" {
 		return api.UpdatePostResult{}, forumHelper.InvalidInput("请填写分类、标题和正文后再保存")
 	}
-	if utf8.RuneCountInString(title) > 120 {
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("帖子标题不能超过 120 个字符")
+	if utf8.RuneCountInString(title) > limits.Post.TitleMaxChars {
+		return api.UpdatePostResult{}, forumHelper.InvalidInput("帖子标题不能超过 " + strconv.Itoa(limits.Post.TitleMaxChars) + " 个字符")
 	}
-	if utf8.RuneCountInString(input.Body) > 10000 {
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("帖子正文不能超过 10,000 个字符")
+	if utf8.RuneCountInString(input.Body) > limits.Post.BodyMaxChars {
+		return api.UpdatePostResult{}, forumHelper.InvalidInput("帖子正文不能超过 " + strconv.Itoa(limits.Post.BodyMaxChars) + " 个字符")
 	}
 	if bodyFormat != "markdown" && bodyFormat != "plain" {
 		return api.UpdatePostResult{}, forumHelper.InvalidInput("不支持的正文格式")
@@ -144,8 +146,8 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 		if strings.TrimSpace(input.Blueprint.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(input.Blueprint.Name)) > 120 {
 			return api.UpdatePostResult{}, forumHelper.InvalidInput("请填写不超过 120 字的蓝图名称")
 		}
-		if strings.TrimSpace(input.Blueprint.BlueprintCode) == "" || int64(len(input.Blueprint.BlueprintCode)) > forumHelper.MaxBlueprintBytes || strings.ContainsRune(input.Blueprint.BlueprintCode, 0) {
-			return api.UpdatePostResult{}, forumHelper.InvalidInput("内联蓝图编码无效或超过 512 KiB 限制")
+		if strings.TrimSpace(input.Blueprint.BlueprintCode) == "" || int64(len(input.Blueprint.BlueprintCode)) > limits.Files.MaxBlueprintBytes || strings.ContainsRune(input.Blueprint.BlueprintCode, 0) {
+			return api.UpdatePostResult{}, forumHelper.InvalidInput("内联蓝图编码无效或超过 " + forumHelper.FormatByteLimit(limits.Files.MaxBlueprintBytes) + " 限制")
 		}
 	}
 	if input.Mod != nil && strings.TrimSpace(input.ModFilePath) != "" {
@@ -154,28 +156,28 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 
 	files := make([]forumHelper.MultipartFilePart, 0, len(input.Media)+4)
 	if coverAction == "replace" {
-		cover, err := forumHelper.CoverPart(input.CoverJPEG)
+		cover, err := forumHelper.CoverPartWithLimit(input.CoverJPEG, limits.Files.MaxCoverBytes)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}
 		files = append(files, cover)
 	}
 	if path := strings.TrimSpace(input.BlueprintFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFile("blueprint", path)
+		inspected, err := forumHelper.InspectLocalFileWithLimits("blueprint", path, limits)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}
 		files = append(files, forumHelper.MultipartFilePart{FieldName: "blueprintFile", File: inspected})
 	}
 	if path := strings.TrimSpace(input.ModFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFile("mod", path)
+		inspected, err := forumHelper.InspectLocalFileWithLimits("mod", path, limits)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}
 		files = append(files, forumHelper.MultipartFilePart{FieldName: "modFile", File: inspected})
 	}
 	if path := strings.TrimSpace(input.SaveFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFile("save", path)
+		inspected, err := forumHelper.InspectLocalFileWithLimits("save", path, limits)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}
@@ -190,11 +192,11 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 		}
 		seenSlots[slotName] = struct{}{}
 
-		kind, err := service.mediaKindForSlot(slotName, 8, true)
+		kind, err := service.mediaKindForSlot(slotName, limits.Post.MaxImages, true)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}
-		inspected, err := forumHelper.InspectLocalFile(kind, slot.Path)
+		inspected, err := forumHelper.InspectLocalFileWithLimits(kind, slot.Path, limits)
 		if err != nil {
 			return api.UpdatePostResult{}, err
 		}

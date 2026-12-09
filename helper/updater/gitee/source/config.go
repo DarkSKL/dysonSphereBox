@@ -27,7 +27,9 @@ const (
 	// defaultDownloadTimeout 是更新附件下载的完整请求超时。
 	// 职责：允许大体积更新包在慢速网络下完成读取；使用：NewSource 创建附件客户端时读取。
 	// 边界：涵盖重定向和响应体读取，仍受调用方 context 的更短期限或取消约束。
-	defaultDownloadTimeout = 30 * time.Minute
+	defaultDownloadTimeout = 60 * time.Minute
+	// defaultDownloadHeaderTimeout 职责：限制等待下载响应头的时间；使用：构造默认下载客户端；边界：不限制响应体的持续传输。
+	defaultDownloadHeaderTimeout = 60 * time.Second
 )
 
 // Config 描述 Gitee Release 更新源配置。

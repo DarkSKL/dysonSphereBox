@@ -86,6 +86,7 @@ const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.val
       :class="{'is-loaded': coverLoaded}"
       :src="coverUrl"
       alt=""
+      loading="lazy"
       decoding="async"
       @load="coverLoaded = true"
       @error="coverFailed = true"

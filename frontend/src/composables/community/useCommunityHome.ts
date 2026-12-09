@@ -26,6 +26,8 @@ import {useAnnouncements} from '../useAnnouncements'
 // 边界：轮播与帖子各自独立请求和容错；所有快照仅在当前已验证账号作用域内生效，切号或登出立即清空状态与定时器。
 
 const discussionPageSize = 12
+// 首页「大家正在聊」定位为热门讨论精选横滑预览，最多加载 5 页（60 篇），超出后引导进入论坛查看全量分页列表。
+const discussionMaxPages = 5
 
 export function useCommunityHome() {
   const router = useRouter()
@@ -87,7 +89,9 @@ export function useCommunityHome() {
 
   // =============== 大家正在聊状态 ===============
   const postsPage = ref(1)
+  const visiblePageHint = ref(1)
   const loadingMorePosts = ref(false)
+  const stalePagesAfterRefresh = new Set<number>()
   const discussionKey = (page: number) => [0, 0, '', false, 'hot', page, discussionPageSize] as const
   const discussionQueries = useQueries({queries: computed(() => Array.from({length: postsPage.value}, (_, index) =>
     forumRepository.posts.options(discussionKey(index + 1), false),
@@ -115,13 +119,15 @@ export function useCommunityHome() {
     const error = discussionQueries.value[0]?.error
     return error ? formatErrorMessage(error) : ''
   })
-  const postsHasMore = computed(() => {
+  const hasMoreOnServer = computed(() => {
     const loaded = loadedMaxPage.value
     if (loaded === 0) return false
     const last = discussionQueries.value[loaded - 1]?.data
     return !!last && (last.list?.length ?? 0) >= discussionPageSize
       && loaded * discussionPageSize < postsTotal.value
   })
+  const postsHasMore = computed(() => loadedMaxPage.value < discussionMaxPages && hasMoreOnServer.value)
+  const postsCapped = computed(() => loadedMaxPage.value >= discussionMaxPages && hasMoreOnServer.value)
 
   let postsSequence = 0
   let lastLoadMoreErrorAt = 0
@@ -190,17 +196,25 @@ export function useCommunityHome() {
 
   async function loadPosts(reset = true, force = false): Promise<void> {
     if (!isAuthenticated.value || (!force && (postsLoading.value || postsLoadingMore.value))) return
-    if (!reset && (!postsHasMore.value || performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs && lastLoadMoreErrorAt > 0)) return
     const loadedPage = Math.max(1, loadedMaxPage.value)
+    if (!reset && (loadedPage >= discussionMaxPages || !postsHasMore.value || (performance.now() - lastLoadMoreErrorAt < loadMoreErrorCooldownMs && lastLoadMoreErrorAt > 0))) return
     const targetPage = reset ? 1 : loadedPage + 1
     const sessionKey = accountSessionKey.value
     const sequence = ++postsSequence
     const isCurrent = () => sessionKey === accountSessionKey.value && sequence === postsSequence
+    const shouldForce = force || (!reset && stalePagesAfterRefresh.has(targetPage))
     loadingMorePosts.value = !reset
 
     try {
-      await forumRepository.posts.load(discussionKey(targetPage), force)
+      await forumRepository.posts.load(discussionKey(targetPage), shouldForce)
       if (!isCurrent()) return
+      if (reset && force) {
+        stalePagesAfterRefresh.clear()
+        for (let page = 2; page <= discussionMaxPages; page++) stalePagesAfterRefresh.add(page)
+        visiblePageHint.value = 1
+      } else {
+        stalePagesAfterRefresh.delete(targetPage)
+      }
       postsPage.value = targetPage
       lastLoadMoreErrorAt = 0
     } catch (error) {
@@ -219,6 +233,11 @@ export function useCommunityHome() {
   }
 
   // =============== 用户交互：追加分页、刷新与点击分发 ===============
+  function setVisiblePage(page: number): void {
+    if (!Number.isFinite(page)) return
+    visiblePageHint.value = Math.max(1, Math.min(discussionMaxPages, Math.floor(page)))
+  }
+
   function loadMorePosts(): void {
     void loadPosts(false, false)
   }
@@ -331,7 +350,11 @@ export function useCommunityHome() {
     if (!discussionQueries.value[0]?.data) {
       if (!postsLoading.value) void loadPosts()
     } else {
-      for (let page = 1; page <= postsPage.value; page++) {
+      // 切回前台或重新激活时仅校准首页第 1 页与当前停留页（最多 2 页），避免翻越多页后产生并发刷新风暴。
+      const pagesToSync = new Set<number>([1])
+      const currentVisible = Math.min(postsPage.value, Math.max(1, visiblePageHint.value))
+      pagesToSync.add(currentVisible)
+      for (const page of pagesToSync) {
         if (discussionQueries.value[page - 1]?.data) {
           void forumRepository.posts.sync(discussionKey(page)).catch(() => undefined)
         }
@@ -372,6 +395,8 @@ export function useCommunityHome() {
     busyBannerId.value = 0
     visibleBanners.value = []
     postsPage.value = 1
+    visiblePageHint.value = 1
+    stalePagesAfterRefresh.clear()
     loadingMorePosts.value = false
     lastLoadMoreErrorAt = 0
     refreshVisible()
@@ -394,15 +419,18 @@ export function useCommunityHome() {
     bannersUnsupported,
     activeBannerIndex,
     busyBannerId,
+    discussionPageSize,
     posts,
     postsTotal,
     postsHasMore,
+    postsCapped,
     postsLoading,
     postsLoadingMore,
     postsError,
     loadBanners,
     loadPosts,
     loadMorePosts,
+    setVisiblePage,
     refreshAll,
     openPost,
     openForum,

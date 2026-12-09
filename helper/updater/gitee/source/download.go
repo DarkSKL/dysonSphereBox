@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
@@ -47,7 +46,7 @@ func (source *Source) DownloadReleaseAsset(ctx context.Context, _ *selfupdate.Re
 	request.Header.Set("Accept", "application/octet-stream, */*")
 	response, err := source.downloadClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("download gitee release asset %q: %w", asset.Name, err)
+		return nil, fmt.Errorf("download gitee release asset %q: %w", asset.Name, withoutRequestURL(err))
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		defer func(Body io.ReadCloser) {
@@ -56,8 +55,7 @@ func (source *Source) DownloadReleaseAsset(ctx context.Context, _ *selfupdate.Re
 				fmt.Printf("failed to close response body: %s\n", err)
 			}
 		}(response.Body)
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, fmt.Errorf("download gitee release asset %q returned %s: %s", asset.Name, response.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("download gitee release asset %q returned HTTP %d", asset.Name, response.StatusCode)
 	}
 	return &assetDownloadReader{ReadCloser: response.Body, contentLength: response.ContentLength}, nil
 }

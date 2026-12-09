@@ -2882,6 +2882,23 @@ export namespace contract {
 
 }
 
+export namespace deeplink {
+	
+	export class Target {
+	    shareCode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Target(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.shareCode = source["shareCode"];
+	    }
+	}
+
+}
+
 export namespace diagnostics {
 	
 	export class Health {
@@ -5743,6 +5760,20 @@ export namespace forum {
 	        this.rootReplyId = source["rootReplyId"];
 	    }
 	}
+	export class DroppedImageFileInput {
+	    name: string;
+	    contentBase64: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DroppedImageFileInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.contentBase64 = source["contentBase64"];
+	    }
+	}
 	export class EquipMyTitleRequest {
 	    sessionKey: string;
 	    titleCode: string;
@@ -5774,6 +5805,106 @@ export namespace forum {
 	        this.exp = source["exp"];
 	        this.note = source["note"];
 	    }
+	}
+	export class FileLimits {
+	    maxImageBytes: number;
+	    maxVideoBytes: number;
+	    maxBlueprintBytes: number;
+	    maxModBytes: number;
+	    maxSaveBytes: number;
+	    maxCoverBytes: number;
+	    maxAuthorBannerBytes: number;
+	    quotaBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileLimits(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.maxImageBytes = source["maxImageBytes"];
+	        this.maxVideoBytes = source["maxVideoBytes"];
+	        this.maxBlueprintBytes = source["maxBlueprintBytes"];
+	        this.maxModBytes = source["maxModBytes"];
+	        this.maxSaveBytes = source["maxSaveBytes"];
+	        this.maxCoverBytes = source["maxCoverBytes"];
+	        this.maxAuthorBannerBytes = source["maxAuthorBannerBytes"];
+	        this.quotaBytes = source["quotaBytes"];
+	    }
+	}
+	export class ReplyLimits {
+	    bodyMaxChars: number;
+	    maxImages: number;
+	    maxEmojis: number;
+	    maxMentions: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReplyLimits(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.bodyMaxChars = source["bodyMaxChars"];
+	        this.maxImages = source["maxImages"];
+	        this.maxEmojis = source["maxEmojis"];
+	        this.maxMentions = source["maxMentions"];
+	    }
+	}
+	export class PostLimits {
+	    titleMaxChars: number;
+	    bodyMaxChars: number;
+	    maxImages: number;
+	    maxEmojis: number;
+	    maxMentions: number;
+	    maxStyles: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PostLimits(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.titleMaxChars = source["titleMaxChars"];
+	        this.bodyMaxChars = source["bodyMaxChars"];
+	        this.maxImages = source["maxImages"];
+	        this.maxEmojis = source["maxEmojis"];
+	        this.maxMentions = source["maxMentions"];
+	        this.maxStyles = source["maxStyles"];
+	    }
+	}
+	export class ForumLimits {
+	    post: PostLimits;
+	    reply: ReplyLimits;
+	    files: FileLimits;
+	
+	    static createFrom(source: any = {}) {
+	        return new ForumLimits(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.post = this.convertValues(source["post"], PostLimits);
+	        this.reply = this.convertValues(source["reply"], ReplyLimits);
+	        this.files = this.convertValues(source["files"], FileLimits);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class IDResult {
 	    id: number;
@@ -6547,6 +6678,7 @@ export namespace forum {
 	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
+	
 	export class PostListRequest {
 	    sessionKey: string;
 	    categoryId: number;
@@ -6668,6 +6800,32 @@ export namespace forum {
 		    }
 		    return a;
 		}
+	}
+	export class PostShareResult {
+	    shareCode: string;
+	    postId: number;
+	    authorUsername: string;
+	    sharePath: string;
+	    shareUrl: string;
+	    title: string;
+	    categoryName: string;
+	    copyText: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PostShareResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.shareCode = source["shareCode"];
+	        this.postId = source["postId"];
+	        this.authorUsername = source["authorUsername"];
+	        this.sharePath = source["sharePath"];
+	        this.shareUrl = source["shareUrl"];
+	        this.title = source["title"];
+	        this.categoryName = source["categoryName"];
+	        this.copyText = source["copyText"];
+	    }
 	}
 	
 	
@@ -6899,6 +7057,7 @@ export namespace forum {
 	        this.snapshotOnly = source["snapshotOnly"];
 	    }
 	}
+	
 	export class ReplyListRequest {
 	    sessionKey: string;
 	    postId: number;
@@ -7090,6 +7249,54 @@ export namespace forum {
 	        this.force = source["force"];
 	        this.snapshotOnly = source["snapshotOnly"];
 	    }
+	}
+	export class ShareResolveResult {
+	    shareCode: string;
+	    postId: number;
+	    authorUsername: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareResolveResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.shareCode = source["shareCode"];
+	        this.postId = source["postId"];
+	        this.authorUsername = source["authorUsername"];
+	    }
+	}
+	export class StageDroppedImagesRequest {
+	    files: DroppedImageFileInput[];
+	    maxCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new StageDroppedImagesRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.files = this.convertValues(source["files"], DroppedImageFileInput);
+	        this.maxCount = source["maxCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	
 	export class TitleStylesheet {

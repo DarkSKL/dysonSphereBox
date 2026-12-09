@@ -33,7 +33,7 @@ import (
 // 边界：只约束星纪只读历史拉取，不影响应用其他网络请求。
 const (
 	// gitSmartHTTPTimeout 职责：限制 Git Smart HTTP 单次请求耗时；使用：创建标准 HTTP 客户端；边界：兼顾国内网络波动与快速失败回退。
-	gitSmartHTTPTimeout = 20 * time.Second
+	gitSmartHTTPTimeout = 30 * time.Second
 	// gitSmartHTTPUserAgent 职责：声明标准 Git 客户端标识；使用：info/refs 与 git-upload-pack 请求头；边界：只读匿名访问，不含凭据。
 	gitSmartHTTPUserAgent = "git/2.45.0"
 	// gitSmartHTTPMaxInfoRefsBytes 职责：限制引用清单最大读取字节数；使用：读取 info/refs 响应；边界：超出即拒绝解析。
@@ -190,7 +190,7 @@ func fetchChannelViaGitSmartHTTP(
 		Owner:        channel.Owner,
 		Repo:         channel.Repo,
 		Branch:       channel.Branch,
-		Source:       SourceGitRemote,
+		Source:       channel.ID + "-git",
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
 		LatestSHA:    refs.masterSHA,
 		TotalCommits: len(commits),
@@ -229,7 +229,7 @@ func refreshCachedSnapshotFromRefs(
 		Owner:        channel.Owner,
 		Repo:         channel.Repo,
 		Branch:       channel.Branch,
-		Source:       SourceGitRemote,
+		Source:       channel.ID + "-git",
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
 		LatestSHA:    cached.LatestSHA,
 		TotalCommits: len(cached.Commits),

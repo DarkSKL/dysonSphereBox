@@ -6,6 +6,7 @@ let studioChartSerial = 0
 <script setup lang="ts">
 import {ChevronDown, ChevronRight, HardDrive, Pin} from '@lucide/vue'
 import {computed, onBeforeUnmount, ref} from 'vue'
+import {forumLimits} from '../../composables/forum/useForumLimits'
 import type {ForumMyOverview, ForumMyPostFilterStatus} from '../../types/forum'
 
 // =============== 创作管理可视化仪表卡 ===============
@@ -256,7 +257,7 @@ function formatPercentText(share: number): string {
 // =============== 托管空间配额遥测 ===============
 // 说明：将 2 GiB 托管空间换算为紧凑字节文案与 16 格分段仪表，便于在侧栏窄宽度下直观感知余量。
 const quotaUsedBytes = computed(() => Math.max(0, props.overview?.quota.usedBytes ?? 0))
-const quotaLimitBytes = computed(() => Math.max(1, props.overview?.quota.limitBytes ?? 2147483648))
+const quotaLimitBytes = computed(() => Math.max(1, props.overview?.quota.limitBytes ?? forumLimits.value.files.quotaBytes))
 const quotaRatio = computed(() => Math.min(1, quotaUsedBytes.value / quotaLimitBytes.value))
 const quotaPercent = computed(() => Math.round(quotaRatio.value * 1000) / 10)
 const quotaPercentText = computed(() => {

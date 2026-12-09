@@ -40,70 +40,69 @@ import {
   readAlgorithmVizIconPrefs,
   saveAlgorithmVizIconPrefs,
 } from '../../pages/services/dysonSphere/algorithm-viz-assets'
-import {decodeFactoryBlueprint} from '../../pages/services/dysonSphere/factory'
 import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../pages/services/dysonSphere/factory-icons'
-import {fetchForumBlueprintCode, ForumError} from '../../services/forum'
+import {ForumError} from '../../services/forum'
+import {
+  buildForumBlueprintCacheKey,
+  claimPooledPlanarInstance,
+  ensurePlanarDocument,
+  evictPooledPlanarInstance,
+  hasPooledPlanarInstance,
+  parkPooledPlanarInstance,
+  peekPlanarDocument,
+  syncForumBlueprintCacheSession,
+  type PooledPlanarCallbacks,
+  type PooledPlanarInstance,
+} from '../../services/forum-blueprint-preview-cache'
 import type {ForumResource} from '../../types/forum'
 import {ALGORITHM_REPLAY_CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay} from '../../utils/algorithm-replay'
 import BriefCard from '../dysonSphere/factory/panel/brief-card.vue'
 import LabWindow from '../dysonSphere/factory/panel/lab-window.vue'
 import StationWindow from '../dysonSphere/factory/panel/station-window.vue'
 
-// =============== 蓝图解码结果会话级缓存 ===============
-// 说明：同一登录会话内重返帖子或切换详情时复用已拉取并解码的蓝图文档，避免重复下载托管文件与解码。
-// 边界：按会话键与资源摘要隔离，最多保留 12 份最近预览；切换账号、退出登录或切换服务器时立即清空。
-interface CachedBlueprintEntry {
-  readonly code: string
-  readonly document: blueprint.Document
-}
+// =============== 论坛蓝图平面预览内核（接入会话缓存与活实例池） ===============
+// 说明：复用量化与蓝图页的 @dyson/algorithm-viz 渲染内核；支持独立挂载或嵌于 ForumBlueprintPreview 多视图舞台。
+//       卸载或切换视图时将已构建完成的 WebGL 场景停靠进 LRU 活实例池，重返帖子时零重建秒开。
+// 边界：切换账号或超出池上限时由缓存中心统一释放 WebGL 资源；正在回放或异常态实例不入池，直接安全销毁。
 
-const BLUEPRINT_CACHE_LIMIT = 12
-const blueprintCache = new Map<string, CachedBlueprintEntry>()
-let blueprintCacheSession = ''
+const props = withDefaults(defineProps<{
+  readonly resource: ForumResource
+  /** 嵌于 ForumBlueprintPreview 多视图外壳时开启，复用外层全屏与模式切换栏。 */
+  readonly embedded?: boolean
+  readonly expanded?: boolean
+}>(), {
+  embedded: false,
+  expanded: false,
+})
 
-function syncBlueprintCacheSession(sessionKey: string): void {
-  if (sessionKey === blueprintCacheSession) return
-  blueprintCache.clear()
-  blueprintCacheSession = sessionKey
-}
-
-function readBlueprintCache(sessionKey: string, key: string): CachedBlueprintEntry | undefined {
-  syncBlueprintCacheSession(sessionKey)
-  const hit = blueprintCache.get(key)
-  if (!hit) return undefined
-  blueprintCache.delete(key)
-  blueprintCache.set(key, hit)
-  return hit
-}
-
-function writeBlueprintCache(sessionKey: string, key: string, entry: CachedBlueprintEntry): void {
-  syncBlueprintCacheSession(sessionKey)
-  if (blueprintCache.has(key)) blueprintCache.delete(key)
-  blueprintCache.set(key, entry)
-  while (blueprintCache.size > BLUEPRINT_CACHE_LIMIT) {
-    const oldest = blueprintCache.keys().next().value
-    if (oldest === undefined) break
-    blueprintCache.delete(oldest)
-  }
-}
-
-const props = defineProps<{
-  resource: ForumResource
+const emit = defineEmits<{
+  (event: 'toggle-expand'): void
+  (event: 'status-change', payload: {
+    status: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
+    buildingCount: number
+    replaying: boolean
+    progressObjects: number
+    paused: boolean
+    speed: number
+    canOperate: boolean
+    hasSelection: boolean
+    iconVisible: {beltInput: boolean; beltOutput: boolean; building: boolean}
+  }): void
 }>()
 
-// =============== 预览状态与场景控制器 ===============
-// 说明：基于量化与蓝图页同一套 @dyson/algorithm-viz 平面预览引擎渲染论坛蓝图；首次加载直接呈现完整成图，支持按需触发装配回放与全屏检视。
-// 边界：依赖进入视口附近后才拉取与创建 WebGL 场景，卸载时释放 GPU 资源；所有异步步骤通过递增版本号与会话校验防串写。
 const rootRef = ref<HTMLDivElement | null>(null)
 const host = ref<HTMLDivElement | null>(null)
 const {themeMode, loadThemeMode} = useThemeMode()
 
 type PreviewStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
-const status = ref<PreviewStatus>('idle')
-const statusMessage = ref('等待加载蓝图预览…')
+const initialCacheKey = buildForumBlueprintCacheKey(props.resource)
+const initialHasPooled = hasPooledPlanarInstance(accountSessionKey.value, initialCacheKey)
+const initialDocHit = initialHasPooled ? peekPlanarDocument(accountSessionKey.value, props.resource) : undefined
+const status = ref<PreviewStatus>(initialHasPooled ? 'ready' : 'idle')
+const statusMessage = ref('等待加载平面预览…')
 const errorMessage = ref('')
 const webglSupported = ref(true)
-const buildingCount = ref(0)
+const buildingCount = ref(initialDocHit?.buildingCount ?? 0)
 const blueprintCode = ref('')
 const currentDocument = shallowRef<blueprint.Document | null>(null)
 const documentByIndex = shallowRef<Map<number, blueprint.Building>>(new Map())
@@ -114,20 +113,24 @@ const speed = ref(1)
 const paused = ref(false)
 const replaying = ref(false)
 const enqueuing = ref(false)
-const expanded = ref(false)
+const localExpanded = ref(false)
 const displayMenuOpen = ref(false)
 const selection = ref<AlgoVizSelection | null>(null)
+
+const isExpanded = computed(() => (props.embedded ? props.expanded : localExpanded.value))
 
 const inViewport = ref(false)
 const pageActive = ref(true)
 let unmounted = false
 let loadVersion = 0
 let loadedSignature = ''
+let activeInstance: PooledPlanarInstance | null = null
+let activePoolSession = ''
+let activePoolKey = ''
 let viz: AlgorithmVizController | null = null
 let viewportObserver: IntersectionObserver | null = null
 
 // =============== 物品与配方信息映射 ===============
-// 说明：使用按需缓存的原版量化数据集解析建筑中文名、配方主产物与悬停提示；数据集加载失败时回退为物品编号，不阻断几何渲染。
 ensureFactoryIcons()
 const itemNames = computed(() => new Map((factoryVanillaDataset.value?.items ?? []).map(item => [item.id, item.name] as const)))
 const recipeMainItem = computed(() => new Map((factoryVanillaDataset.value?.recipes ?? []).map(recipe => [recipe.id, recipe.results[0]] as const)))
@@ -146,7 +149,6 @@ const describe = (building: AlgoVizBuilding): string => {
 }
 
 // =============== 世界图标开关 ===============
-// 说明：与量化与蓝图页共享本机图标开关偏好；图鉴精灵或原版数据集稍后就绪时自动刷新图标贴图。
 const iconVisible = reactive(readAlgorithmVizIconPrefs())
 const anyIconVisible = computed(() => iconVisible.beltInput || iconVisible.beltOutput || iconVisible.building)
 watch(iconVisible, saveAlgorithmVizIconPrefs)
@@ -176,7 +178,6 @@ function syncIconPrefsFromStorage(): void {
 }
 
 // =============== 选中建筑吸附面板 ===============
-// 说明：复用量化与蓝图页的物流站/研究站/普通建筑浮窗与投影缩放逻辑，直接从当前解码文档读取物流塔参数。
 const PANEL_SCALE = .72
 const panelWorkspace: BuildingPanelWorkspace = {
   get detail() { return factoryVanillaDataset.value },
@@ -221,6 +222,7 @@ watch([host, briefHost, windowHost], observeSizes)
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, Math.max(min, max)))
 const offscreen = computed(() => !anchor.visible)
+const hudTopLimit = computed(() => (props.embedded ? 10 : 46))
 const briefStyle = computed(() => {
   const width = briefSize.width || 200
   const height = briefSize.height || 78
@@ -230,7 +232,7 @@ const briefStyle = computed(() => {
   const top = below ? anchor.y + 16 : anchor.y - 16 - height
   return {
     left: `${clamp(left, 8, stageSize.width - width - 8)}px`,
-    top: `${clamp(top, 46, stageSize.height - height - 8)}px`,
+    top: `${clamp(top, hudTopLimit.value, stageSize.height - height - 8)}px`,
     visibility: offscreen.value ? 'hidden' as const : undefined,
   }
 })
@@ -238,7 +240,7 @@ const windowScale = computed(() => clamp(anchor.pixelsPerUnit / 48, .22, .55))
 const windowGap = computed(() => clamp(anchor.pixelsPerUnit * .3, 6, 14))
 const windowBounds = computed(() => ({
   width: Math.max(1, stageSize.width - 24),
-  height: Math.max(1, stageSize.height - 60),
+  height: Math.max(1, stageSize.height - (props.embedded ? 24 : 60)),
 }))
 watch(() => [anchor.bounds.left, anchor.bounds.right, windowSize.width, stageSize.width, windowGap.value] as const, ([left, right, width, stageWidth, gap]) => {
   if (!width) return
@@ -253,7 +255,7 @@ const windowPlacement = computed(() => {
   const right = dockSide.value === 'right'
   const attachX = right ? anchor.bounds.right : anchor.bounds.left
   const left = clamp(right ? attachX + windowGap.value : attachX - windowGap.value - width, 12, stageSize.width - width - 12)
-  const top = clamp(anchor.y - height / 2, 46, stageSize.height - height - 12)
+  const top = clamp(anchor.y - height / 2, hudTopLimit.value, stageSize.height - height - 12)
   return {
     left,
     top,
@@ -283,8 +285,78 @@ const onSelect = (value: AlgoVizSelection | null): void => {
 }
 const closeSelection = (): void => viz?.select(null)
 
+// =============== 活实例池挂载、停靠与释放 ===============
+function bindInstanceCallbacks(callbacks: PooledPlanarCallbacks): void {
+  callbacks.onProgress = value => {
+    progress.value = value
+    if (replaying.value && !enqueuing.value && value.pending === 0 && value.animating === 0 && value.objects > 0) {
+      replaying.value = false
+      paused.value = false
+    }
+  }
+  callbacks.onSelect = onSelect
+  callbacks.onSelectionMove = screen => { Object.assign(anchor, screen) }
+}
+
+function disposeCurrentInstance(): void {
+  if (!activeInstance) {
+    viz?.dispose()
+    viz = null
+    return
+  }
+  activeInstance.callbacks.onProgress = undefined
+  activeInstance.callbacks.onSelect = undefined
+  activeInstance.callbacks.onSelectionMove = undefined
+  activeInstance.hostEl.remove()
+  activeInstance.viz.dispose()
+  activeInstance = null
+  activePoolKey = ''
+  activePoolSession = ''
+  viz = null
+}
+
+function releaseOrParkCurrentInstance(): void {
+  if (!activeInstance) {
+    viz?.dispose()
+    viz = null
+    return
+  }
+  const canPark = Boolean(
+    activePoolKey
+    && status.value === 'ready'
+    && webglSupported.value
+    && !replaying.value
+    && !enqueuing.value
+    && activeInstance.buildingCount > 0,
+  )
+  const inst = activeInstance
+  const sessionKey = activePoolSession
+  const poolKey = activePoolKey
+  activeInstance = null
+  activePoolKey = ''
+  activePoolSession = ''
+  viz = null
+
+  if (canPark) {
+    parkPooledPlanarInstance(sessionKey, poolKey, inst)
+  } else {
+    inst.callbacks.onProgress = undefined
+    inst.callbacks.onSelect = undefined
+    inst.callbacks.onSelectionMove = undefined
+    inst.hostEl.remove()
+    inst.viz.dispose()
+  }
+}
+
+function attachLiveHost(hostEl: HTMLDivElement): void {
+  if (!host.value) return
+  host.value.replaceChildren(hostEl)
+  stageSize.width = host.value.clientWidth
+  stageSize.height = host.value.clientHeight
+  observeSizes()
+}
+
 // =============== 蓝图解析与平面场景提交 ===============
-// 说明：按配方把蓝图机器分组，转换全部区域与建筑记录为场景操作；首次加载立即落位展示完整蓝图，点击「重新回放」再逐个播放装配动画。
 function buildRecipeGroups(buildings: readonly blueprint.Building[]): Map<number, number> {
   const recipes = new Map<number, number>()
   const groups = new Map<number, number>()
@@ -307,42 +379,70 @@ function buildAreas(document: blueprint.Document): AlgoVizArea[] {
   }))
 }
 
-async function ensureVizInstance(): Promise<AlgorithmVizController | null> {
-  if (viz) return viz
+async function createFreshInstance(
+  sessionKey: string,
+  cacheKey: string,
+  code: string,
+  blueprintDoc: blueprint.Document,
+  byIndex: Map<number, blueprint.Building>,
+): Promise<AlgorithmVizController | null> {
+  if (activeInstance && activePoolKey === cacheKey && activePoolSession === sessionKey) {
+    return activeInstance.viz
+  }
+  releaseOrParkCurrentInstance()
   await loadThemeMode()
   await nextTick()
   if (unmounted || !host.value) return null
-  stageSize.width = host.value.clientWidth
-  stageSize.height = host.value.clientHeight
-  observeSizes()
-  const controller = createAlgorithmViz(host.value, {
+
+  const hostEl = window.document.createElement('div')
+  hostEl.className = 'planar-live-host'
+  attachLiveHost(hostEl)
+
+  const callbacks: PooledPlanarCallbacks = {}
+  bindInstanceCallbacks(callbacks)
+
+  const controller = createAlgorithmViz(hostEl, {
     theme: themeMode.value,
     modelUrls: algorithmVizModelUrls,
     maskUrls: algorithmVizMaskUrls,
     transcoderUrls: algorithmVizTranscoderUrls,
     speed: speed.value,
-    viewPaddingTop: 48,
+    viewPaddingTop: props.embedded ? 14 : 48,
     emptyText: '',
     describe,
     iconSheet: algorithmVizIconSheet,
     icon: resolveIcon,
     iconsVisible: {beltInput: iconVisible.beltInput, beltOutput: iconVisible.beltOutput, building: iconVisible.building},
-    onProgress: value => {
-      progress.value = value
-      if (replaying.value && !enqueuing.value && value.pending === 0 && value.animating === 0 && value.objects > 0) {
-        replaying.value = false
-        paused.value = false
-      }
-    },
-    onSelect,
-    onSelectionMove: screen => { Object.assign(anchor, screen) },
+    onProgress: value => callbacks.onProgress?.(value),
+    onSelect: value => callbacks.onSelect?.(value),
+    onSelectionMove: screen => callbacks.onSelectionMove?.(screen),
   })
+
+  activeInstance = {
+    hostEl,
+    viz: controller,
+    callbacks,
+    code,
+    document: blueprintDoc,
+    documentByIndex: byIndex,
+    buildingCount: (blueprintDoc.buildings ?? []).length,
+  }
+  activePoolSession = sessionKey
+  activePoolKey = cacheKey
   viz = controller
   webglSupported.value = controller.supported
   return controller
 }
 
-async function renderDocument(document: blueprint.Document, version: number, instant: boolean): Promise<void> {
+async function renderDocument(
+  sessionKey: string,
+  cacheKey: string,
+  code: string,
+  document: blueprint.Document,
+  byIndex: Map<number, blueprint.Building>,
+  version: number,
+  instant: boolean,
+): Promise<void> {
   const buildings = document.buildings ?? []
   buildingCount.value = buildings.length
   if (!buildings.length) {
@@ -354,7 +454,7 @@ async function renderDocument(document: blueprint.Document, version: number, ins
     return
   }
 
-  const controller = await ensureVizInstance()
+  const controller = await createFreshInstance(sessionKey, cacheKey, code, document, byIndex)
   if (version !== loadVersion || unmounted || !controller) return
   if (!controller.supported) {
     status.value = 'ready'
@@ -373,7 +473,6 @@ async function renderDocument(document: blueprint.Document, version: number, ins
   paused.value = false
   replaying.value = !instant
   enqueuing.value = true
-  // 首次直接预览在入队前开启跳过模式，所有分批操作都会立即落位而不触发下落动画。
   if (instant) viz.flush()
 
   const operations = diff.adds
@@ -416,8 +515,7 @@ function formatPreviewError(error: unknown): string {
 }
 
 function buildResourceSignature(): string {
-  const inlineHint = props.resource.source === 'inline' ? `${props.resource.blueprintCode?.length ?? 0}:${props.resource.blueprintCode?.slice(0, 24) ?? ''}` : ''
-  return `${accountSessionKey.value}\n${props.resource.id}\n${props.resource.sha256 ?? ''}\n${props.resource.source}\n${inlineHint}`
+  return `${accountSessionKey.value}\n${buildForumBlueprintCacheKey(props.resource)}`
 }
 
 async function loadBlueprint(force = false): Promise<void> {
@@ -430,6 +528,7 @@ async function loadBlueprint(force = false): Promise<void> {
     return
   }
 
+  const cacheKey = buildForumBlueprintCacheKey(props.resource)
   const version = ++loadVersion
   loadedSignature = signature
   errorMessage.value = ''
@@ -437,55 +536,63 @@ async function loadBlueprint(force = false): Promise<void> {
   replaying.value = false
   enqueuing.value = false
   paused.value = false
+  selection.value = null
+
+  // 优先认领会话池中已构建好的平面 WebGL 活实例，实现离开帖子重进零重建秒开。
+  if (!force) {
+    const pooled = claimPooledPlanarInstance(sessionKey, cacheKey)
+    if (pooled) {
+      releaseOrParkCurrentInstance()
+      if (!host.value) {
+        await nextTick()
+        if (version !== loadVersion || unmounted) {
+          parkPooledPlanarInstance(sessionKey, cacheKey, pooled)
+          return
+        }
+      }
+      activeInstance = pooled
+      activePoolSession = sessionKey
+      activePoolKey = cacheKey
+      viz = pooled.viz
+      webglSupported.value = pooled.viz.supported
+      blueprintCode.value = pooled.code
+      currentDocument.value = pooled.document
+      documentByIndex.value = pooled.documentByIndex
+      buildingCount.value = pooled.buildingCount
+      bindInstanceCallbacks(pooled.callbacks)
+      attachLiveHost(pooled.hostEl)
+      void ensureFactoryVanillaDataset()
+      if (pooled.viz.getTheme() !== themeMode.value) {
+        pooled.viz.setTheme(themeMode.value, true)
+      }
+      syncIconPrefsFromStorage()
+      status.value = pooled.buildingCount > 0 ? 'ready' : 'empty'
+      return
+    }
+  } else {
+    evictPooledPlanarInstance(sessionKey, cacheKey)
+    disposeCurrentInstance()
+  }
+
   viz?.select(null)
   status.value = 'loading'
   statusMessage.value = inlineCode ? '正在解析蓝图结构…' : '正在读取蓝图编码…'
 
-  const cacheKey = `${props.resource.id}\n${props.resource.sha256 ?? ''}\n${props.resource.source}`
   const isCurrent = (): boolean => version === loadVersion && !unmounted && accountSessionKey.value === sessionKey
 
   try {
-    let cached = !force ? readBlueprintCache(sessionKey, cacheKey) : undefined
-    if (cached && inlineCode && cached.code !== inlineCode) {
-      cached = undefined
-    }
-
-    let code = cached?.code ?? ''
-    let document = cached?.document ?? null
-
-    if (!document) {
-      code = inlineCode
-      if (!code) {
-        const fetched = await fetchForumBlueprintCode(props.resource.id)
-        if (!isCurrent()) return
-        code = fetched.blueprintCode?.trim() ?? ''
-      }
-      if (!code) {
-        throw new Error('蓝图文件内容为空，无法生成平面预览')
-      }
-      statusMessage.value = '正在解析蓝图结构…'
-      const [decoded] = await Promise.all([
-        decodeFactoryBlueprint(code, false),
-        ensureFactoryVanillaDataset(),
-      ])
-      if (!isCurrent()) return
-      document = decoded
-      writeBlueprintCache(sessionKey, cacheKey, {code, document})
-    } else {
-      void ensureFactoryVanillaDataset()
-    }
-
-    blueprintCode.value = code
-    currentDocument.value = document
-    documentByIndex.value = new Map((document.buildings ?? []).map(building => [building.index, building] as const))
-    await renderDocument(document, version, true)
+    const entry = await ensurePlanarDocument(sessionKey, props.resource, force)
+    if (!isCurrent()) return
+    blueprintCode.value = entry.code
+    currentDocument.value = entry.document
+    documentByIndex.value = entry.documentByIndex
+    await renderDocument(sessionKey, cacheKey, entry.code, entry.document, entry.documentByIndex, version, true)
   } catch (error) {
     if (!isCurrent()) return
     loadedSignature = ''
     replaying.value = false
     enqueuing.value = false
-    viz?.select(null)
-    viz?.reset({animate: false})
+    disposeCurrentInstance()
     status.value = 'error'
     errorMessage.value = formatPreviewError(error)
   }
@@ -495,6 +602,36 @@ async function loadBlueprint(force = false): Promise<void> {
 const busy = computed(() => Boolean(progress.value && (progress.value.pending > 0 || progress.value.animating > 0)))
 const showPlaybackControls = computed(() => replaying.value && (busy.value || enqueuing.value))
 const canOperateScene = computed(() => status.value === 'ready' && webglSupported.value)
+
+watch(
+  [
+    status,
+    buildingCount,
+    showPlaybackControls,
+    () => progress.value?.objects ?? 0,
+    paused,
+    speed,
+    canOperateScene,
+    () => Boolean(selection.value),
+    () => iconVisible.beltInput,
+    () => iconVisible.beltOutput,
+    () => iconVisible.building,
+  ],
+  ([st, count, rep, objs, isPaused, currentSpeed, operable, selected, beltInput, beltOutput, building]) => {
+    emit('status-change', {
+      status: st,
+      buildingCount: count,
+      replaying: rep,
+      progressObjects: objs,
+      paused: isPaused,
+      speed: currentSpeed,
+      canOperate: operable,
+      hasSelection: selected,
+      iconVisible: {beltInput, beltOutput, building},
+    })
+  },
+  {immediate: true},
+)
 
 const togglePause = (): void => {
   paused.value = !paused.value
@@ -512,26 +649,35 @@ const skipReplay = (): void => {
 const replayAnimation = (): void => {
   const document = currentDocument.value
   if (!document || !canOperateScene.value) return
+  const sessionKey = accountSessionKey.value
+  const cacheKey = buildForumBlueprintCacheKey(props.resource)
   const version = ++loadVersion
-  void renderDocument(document, version, false)
+  void renderDocument(sessionKey, cacheKey, blueprintCode.value, document, documentByIndex.value, version, false)
 }
 const toggleExpanded = (): void => {
-  expanded.value = !expanded.value
+  if (props.embedded) {
+    emit('toggle-expand')
+    return
+  }
+  localExpanded.value = !localExpanded.value
 }
 const closeExpanded = (): void => {
-  expanded.value = false
+  if (props.embedded) {
+    emit('toggle-expand')
+    return
+  }
+  localExpanded.value = false
 }
 
-// 捕获阶段处理 Esc：优先取消建筑选中，再关闭全屏放大，避免画布焦点吞掉默认行为。
 const onKeydown = (event: KeyboardEvent): void => {
-  if (event.key !== 'Escape' || !pageActive.value || displayMenuOpen.value) return
+  if (props.embedded || event.key !== 'Escape' || !pageActive.value || displayMenuOpen.value) return
   if (selection.value) {
     closeSelection()
     event.preventDefault()
     event.stopPropagation()
     return
   }
-  if (expanded.value) {
+  if (localExpanded.value) {
     closeExpanded()
     event.preventDefault()
     event.stopPropagation()
@@ -540,12 +686,12 @@ const onKeydown = (event: KeyboardEvent): void => {
 
 // =============== 生命周期与外部状态同步 ===============
 watch(accountSessionKey, (nextKey) => {
-  syncBlueprintCacheSession(nextKey)
+  syncForumBlueprintCacheSession(nextKey)
   loadedSignature = ''
   if (!nextKey && props.resource.source !== 'inline') {
     loadVersion++
-    expanded.value = false
-    viz?.select(null)
+    localExpanded.value = false
+    disposeCurrentInstance()
   }
 })
 
@@ -569,6 +715,11 @@ watch([factoryIconsReady, factoryVanillaDataset], () => viz?.refreshIcons())
 
 onMounted(() => {
   document.addEventListener('keydown', onKeydown, true)
+  if (props.embedded) {
+    inViewport.value = true
+    void loadBlueprint(false)
+    return
+  }
   if (typeof IntersectionObserver !== 'undefined' && rootRef.value) {
     viewportObserver = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {
@@ -591,7 +742,7 @@ onActivated(() => {
 onDeactivated(() => {
   pageActive.value = false
   displayMenuOpen.value = false
-  expanded.value = false
+  localExpanded.value = false
   viz?.select(null)
 })
 
@@ -603,44 +754,54 @@ onBeforeUnmount(() => {
   viewportObserver = null
   resizeObserver?.disconnect()
   resizeObserver = undefined
-  expanded.value = false
-  viz?.dispose()
-  viz = null
+  localExpanded.value = false
+  releaseOrParkCurrentInstance()
 })
 
-// =============== 状态徽章文案 ===============
 const badgeState = computed(() => {
   if (status.value === 'loading' || status.value === 'idle') return 'busy'
   if (status.value === 'error') return 'error'
   if (status.value === 'empty') return 'muted'
   return showPlaybackControls.value ? 'live' : 'ready'
 })
+
+defineExpose({
+  hasSelection: () => Boolean(selection.value),
+  clearSelection: () => closeSelection(),
+  isDisplayMenuOpen: () => displayMenuOpen.value,
+  togglePause,
+  cycleSpeed,
+  skipReplay,
+  replayAnimation,
+  rotateLeft: () => viz?.rotate(-1),
+  rotateRight: () => viz?.rotate(1),
+  resetView: () => viz?.resetView(),
+  setIconVisible,
+})
 </script>
 
 <template>
   <!-- ~ 论坛蓝图平面预览容器 -->
-  <!-- * 说明：直接嵌于蓝图资源卡下方，复用量化与蓝图页的 @dyson/algorithm-viz 渲染内核，支持 90° 旋转、缩放平移、建筑详情面板、装配回放与全屏放大 -->
+  <!-- * 说明：直接嵌于蓝图资源卡或多视图舞台中，复用 @dyson/algorithm-viz 内核并接入会话级活实例池缓存 -->
   <!-- * 交互：左键拖动旋转、右键拖动平移、滚轮缩放、双击空白复位、点击建筑弹出详情窗；工具栏控制回放、视角、图标显示与放大预览 -->
-  <!-- * 依赖：@dyson/algorithm-viz、algorithm-viz-assets 共享资产、ForumService.FetchBlueprintCode 与 factory.Service.Decode -->
-  <!-- * 边界：通过 IntersectionObserver 按需启动；全屏放大采用 Teleport 复用同一画布实例避免重建 WebGL 上下文，卡片原位保留等高占位防滚动跳动 -->
-  <div ref="rootRef" class="planar-inline-slot">
-    <div v-if="expanded" class="planar-expanded-placeholder">
+  <!-- * 边界：卸载时将已就绪场景停靠进活实例池而非销毁，重返帖子时毫秒级恢复；异常/回放态实例安全释放 -->
+  <div ref="rootRef" class="planar-inline-slot" :class="{'is-embedded': embedded}">
+    <div v-if="!embedded && localExpanded" class="planar-expanded-placeholder">
       <span>正在放大查看蓝图平面预览</span>
       <button type="button" class="planar-inline-return" @click="closeExpanded">返回文章位置</button>
     </div>
 
-    <Teleport to="body" :disabled="!expanded">
+    <Teleport to="body" :disabled="embedded || !localExpanded">
       <div
         class="planar-overlay"
-        :class="{'is-expanded': expanded}"
-        @click.self="expanded && closeExpanded()"
+        :class="{'is-expanded': !embedded && localExpanded}"
+        @click.self="!embedded && localExpanded && closeExpanded()"
       >
-        <div class="planar-stage" :class="{'is-expanded': expanded}">
+        <div class="planar-stage" :class="{'is-expanded': !embedded && localExpanded}">
           <div ref="host" class="planar-canvas" />
 
-          <!-- ~ 左上状态徽章 -->
-          <!-- * 说明：展示平面预览就绪建筑数、装配回放进度或加载状态；放大模式下附加资源名称 -->
-          <div class="planar-hud">
+          <!-- 左上状态徽章（独立挂载模式展示；嵌入多视图外壳时由外层统一呈递） -->
+          <div v-if="!embedded" class="planar-hud">
             <span class="planar-badge" :class="`is-${badgeState}`">
               <i aria-hidden="true" />
               <template v-if="status === 'idle' || status === 'loading'">{{ statusMessage }}</template>
@@ -653,12 +814,11 @@ const badgeState = computed(() => {
                 平面预览 · <span class="type-display">{{ buildingCount }}</span> 个建筑
               </template>
             </span>
-            <span v-if="expanded" class="planar-title" :title="resource.name">{{ resource.name }}</span>
+            <span v-if="localExpanded" class="planar-title" :title="resource.name">{{ resource.name }}</span>
           </div>
 
-          <!-- ~ 右上工具栏 -->
-          <!-- * 说明：常驻回放触发、旋转复位、图标显示设置与放大切换；仅在主动播放装配动画时展开暂停、调速与跳过按钮 -->
-          <div v-if="canOperateScene" class="planar-tools" role="toolbar" aria-label="蓝图平面预览控制">
+          <!-- 右上工具栏（独立挂载时展示；嵌入多视图舞台时由外层细线顶栏统一呈递） -->
+          <div v-if="!embedded && canOperateScene" class="planar-tools" role="toolbar" aria-label="蓝图平面预览控制">
             <template v-if="showPlaybackControls">
               <n-tooltip>
                 <template #trigger>
@@ -771,20 +931,19 @@ const badgeState = computed(() => {
                 <button
                   type="button"
                   class="tool-button icon-only"
-                  :class="{'is-on': expanded}"
-                  :aria-label="expanded ? '退出放大' : '放大预览'"
+                  :class="{'is-on': isExpanded}"
+                  :aria-label="isExpanded ? '退出放大' : '放大预览'"
                   @click="toggleExpanded"
                 >
-                  <Minimize2 v-if="expanded" :size="14" />
+                  <Minimize2 v-if="isExpanded" :size="14" />
                   <Maximize2 v-else :size="14" />
                 </button>
               </template>
-              {{ expanded ? '退出放大 (Esc)' : '放大平面预览' }}
+              {{ isExpanded ? '退出放大 (Esc)' : '放大平面预览' }}
             </n-tooltip>
           </div>
 
-          <!-- ~ 建筑吸附详情面板 -->
-          <!-- * 说明：点击建筑后按投影位置与比例浮现物流站、研究站或普通建筑信息面板 -->
+          <!-- 建筑吸附详情面板 -->
           <template v-if="selection && pageActive && panel && canOperateScene">
             <div v-if="panel.kind === 'brief'" ref="briefHost" class="planar-brief" :style="briefStyle">
               <BriefCard :panel="panel" :scale="PANEL_SCALE" @close="closeSelection" />
@@ -813,13 +972,13 @@ const badgeState = computed(() => {
             </template>
           </template>
 
-          <!-- ~ 交互提示 -->
-          <div v-if="canOperateScene && !selection" class="planar-hint" aria-hidden="true">
+          <!-- 交互提示（独立挂载时展示；嵌入多视图舞台时由外层统一呈递） -->
+          <div v-if="!embedded && canOperateScene && !selection" class="planar-hint" aria-hidden="true">
             <span class="hint-full">左键旋转 · 右键平移 · 滚轮缩放 · 点击建筑查看详情</span>
             <span class="hint-compact">拖拽旋转 · 滚轮缩放 · 点击查建筑</span>
           </div>
 
-          <!-- ~ 加载/空蓝图/异常状态覆盖层 -->
+          <!-- 加载/空蓝图/异常状态覆盖层 -->
           <div v-if="status !== 'ready'" class="planar-state" role="status">
             <template v-if="status === 'idle' || status === 'loading'">
               <n-spin size="small" />
@@ -847,6 +1006,10 @@ const badgeState = computed(() => {
   width: 100%;
   height: clamp(320px, 44vh, 420px);
   background: var(--ds-bg-app);
+
+  &.is-embedded {
+    height: 100%;
+  }
 }
 
 .planar-expanded-placeholder {
@@ -911,6 +1074,13 @@ const badgeState = computed(() => {
 .planar-canvas {
   position: absolute;
   inset: 0;
+
+  :deep(.planar-live-host) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .planar-hud {

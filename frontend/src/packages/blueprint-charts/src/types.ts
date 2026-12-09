@@ -150,6 +150,8 @@ export interface RenderOptions {
   readonly theme?: FloorplanTheme
   /** 在图的右侧绘制当前所选 Area 的建筑清单，与布局图一起导出。 */
   readonly buildingList?: boolean
+  /** 纯净画幅模式：隐藏顶部标题栏与底部图例栏，仅保留纯工程图主体，适合嵌入帖子等自带标题与工具栏的容器。 */
+  readonly pure?: boolean
   readonly width?: number
   readonly height?: number
   /** 原画材质模式：严格按贴图原生 32px/格 比例布局，不压缩画幅；支持超大画布强制分块拼接导出。 */

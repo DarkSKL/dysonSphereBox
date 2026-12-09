@@ -16,6 +16,14 @@ import {
   getForumEmojiByKey,
   isValidForumEmojiKey,
 } from './forum-emojis'
+import {
+  formatForumTextStyleToken,
+  FORUM_TEXT_STYLE_ATTRS,
+  FORUM_TEXT_STYLE_MARKER,
+  normalizeForumTextStyle,
+  registerForumTextStyle,
+  wrapForumTextStyle,
+} from './forum-text-style'
 
 // =============== 社区论坛 Markdown 解析与转换管线 ===============
 // 说明：
@@ -27,6 +35,9 @@ import {
 
 const RESOURCE_LINE_PATTERN = /^\[\[resource:([A-Za-z0-9_-]+)\]\]$/
 
+export const FORUM_POST_MAX_IMAGES = 32
+export const FORUM_REPLY_MAX_IMAGES = 4
+export const FORUM_HARD_MAX_POST_IMAGES = 64
 export const FORUM_POST_MAX_MENTIONS = 10
 export const FORUM_REPLY_MAX_MENTIONS = 5
 export {FORUM_POST_MAX_EMOJIS, FORUM_REPLY_MAX_EMOJIS}
@@ -213,6 +224,8 @@ function createForumMarkdownParser() {
     return true
   })
 
+  registerForumTextStyle(md)
+
   // 在阅读与实时预览态检测「纯表情段落」（1–3 个已知本地表情且无其他正文），自动放大为 56px 贴纸展示。
   md.core.ruler.push('forum_emoji_standalone', (state) => {
     const renderEnv = (state.env as {forumMentionRender?: ForumMentionRenderEnv} | undefined)?.forumMentionRender
@@ -319,6 +332,11 @@ function createForumMarkdownParser() {
 const forumMd = createForumMarkdownParser()
 type ForumMarkdownToken = ReturnType<typeof forumMd.parse>[number]
 
+// 职责：按真实论坛块级规则分词，供样式配额与源码选择检查共用。
+export function parseForumMarkdown(markdown: string, env: {allowTextStyle: boolean}): ForumMarkdownToken[] {
+  return forumMd.parse(markdown || '', env)
+}
+
 const BASE_ALLOWED_TAGS = [
   'p', 'br', 'strong', 'em', 'del', 's', 'code', 'pre', 'blockquote',
   'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'a', 'span',
@@ -338,8 +356,9 @@ function sanitizeForumHtml(rawHtml: string): string {
     ],
     ALLOWED_URI_REGEXP: FORUM_SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ['loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji'],
-    ADD_URI_SAFE_ATTR: ['data-forum-emoji'],
+    ADD_ATTR: ['loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji', ...Object.values(FORUM_TEXT_STYLE_ATTRS)],
+    ADD_URI_SAFE_ATTR: ['data-forum-emoji', ...Object.values(FORUM_TEXT_STYLE_ATTRS)],
+    FORBID_ATTR: ['style'],
   })
 }
 
@@ -352,8 +371,12 @@ function sanitizeTiptapHtml(rawHtml: string): string {
       'data-forum-emoji', 'data-emoji-key',
     ],
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ['data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-emoji-key'],
+    ADD_ATTR: [
+      'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-emoji-key',
+      FORUM_TEXT_STYLE_MARKER, ...Object.values(FORUM_TEXT_STYLE_ATTRS),
+    ],
     ADD_URI_SAFE_ATTR: ['data-label', 'data-emoji-key'],
+    FORBID_ATTR: ['style'],
   })
 }
 
@@ -369,6 +392,7 @@ export function buildForumReadingSegments(
   resources: ForumResource[] | undefined,
   mentions?: ForumMentionUser[],
   currentUserId?: number,
+  allowTextStyle = false,
 ): ForumReadingSegment[] {
   const resourceMap = new Map<number, ForumResource>()
   for (const item of resources ?? []) {
@@ -377,6 +401,7 @@ export function buildForumReadingSegments(
 
   const confirmedBlocks = (bodyBlocks ?? []).filter((block) => block.type === 'resource')
   const env: Record<string, unknown> = {
+    allowTextStyle,
     forumMentionRender: {
       mode: 'reading',
       mentionMap: buildMentionMap(mentions),
@@ -453,8 +478,10 @@ export function buildForumPreviewSegments(
   bindings: ForumDraftBindings,
   mentions?: ForumMentionUser[],
   currentUserId?: number,
+  allowTextStyle = false,
 ): ForumPreviewSegment[] {
   const env: Record<string, unknown> = {
+    allowTextStyle,
     forumMentionRender: {
       mode: 'preview',
       mentionMap: buildMentionMap(mentions),
@@ -495,12 +522,20 @@ export function isNumericResourceSlot(slot: string): boolean {
   return /^\d+$/.test(slot)
 }
 
+/** 判断槽位键是否为合法本地图片槽位（image1..imageN，拒绝前导零与越界编号）。 */
+export function isImageResourceSlot(slot: string, maxImages = FORUM_HARD_MAX_POST_IMAGES): boolean {
+  const match = /^image([1-9]\d*)$/.exec(slot)
+  if (!match) return false
+  const index = Number(match[1])
+  return index >= 1 && index <= maxImages
+}
+
 export function isSlotBound(slot: string, bindings: ForumDraftBindings): boolean {
   if (slot === 'video') return Boolean(bindings.video)
   if (slot === 'blueprint') return Boolean(bindings.blueprint)
   if (slot === 'mod') return Boolean(bindings.mod)
   if (slot === 'save') return Boolean(bindings.save)
-  if (/^image[1-8]$/.test(slot)) return Boolean(bindings.images[slot])
+  if (isImageResourceSlot(slot)) return Boolean(bindings.images[slot])
   if (isNumericResourceSlot(slot)) return Boolean(bindings.remote?.[slot])
   return false
 }
@@ -598,11 +633,13 @@ export function replaceForumMentionsWithPlainText(markdown: string, mentions?: F
 // =============== TipTap 所见即所得与 Markdown 双向转换 ===============
 
 // 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点，[[mention:...]] 转为自定义行内提及节点。
-export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[]): string {
+export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[], allowTextStyle = false): string {
   const trimmed = (markdown || '').replace(/\r\n/g, '\n')
   if (!trimmed.trim()) return ''
 
   const env: Record<string, unknown> = {
+    allowTextStyle,
+    forumTextStyleMode: 'tiptap',
     forumMentionRender: {
       mode: 'tiptap',
       mentionMap: buildMentionMap(mentions),
@@ -634,11 +671,11 @@ export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUs
 }
 
 // 说明：将 TipTap ProseMirror JSON 文档无损序列化为 CommonMark Markdown；forumResource 节点输出独立行 [[resource:slot]]。
-export function tiptapDocToMarkdown(doc: JSONContent | null | undefined): string {
+export function tiptapDocToMarkdown(doc: JSONContent | null | undefined, allowTextStyle = false): string {
   if (!doc || !Array.isArray(doc.content)) return ''
   const blocks: string[] = []
   for (const node of doc.content) {
-    const serialized = serializeBlockNode(node, 0)
+    const serialized = serializeBlockNode(node, 0, allowTextStyle)
     if (serialized !== null) {
       blocks.push(serialized)
     }
@@ -646,24 +683,24 @@ export function tiptapDocToMarkdown(doc: JSONContent | null | undefined): string
   return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trimEnd()
 }
 
-function serializeBlockNode(node: JSONContent, listDepth: number): string | null {
+function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle: boolean): string | null {
   switch (node.type) {
     case 'forumResource': {
       const slot = String(node.attrs?.slot ?? '').trim()
       return slot ? `[[resource:${slot}]]` : null
     }
     case 'paragraph': {
-      const inline = serializeInlineNodes(node.content)
+      const inline = serializeInlineNodes(node.content, allowTextStyle)
       return inline
     }
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.level ?? 2)))
-      const inline = serializeInlineNodes(node.content)
+      const inline = serializeInlineNodes(node.content, allowTextStyle)
       return `${'#'.repeat(level)} ${inline}`.trimEnd()
     }
     case 'blockquote': {
       const inner = (node.content ?? [])
-        .map((child) => serializeBlockNode(child, listDepth))
+        .map((child) => serializeBlockNode(child, listDepth, allowTextStyle))
         .filter((part): part is string => part !== null)
         .join('\n\n')
       return inner
@@ -674,7 +711,7 @@ function serializeBlockNode(node: JSONContent, listDepth: number): string | null
     case 'bulletList': {
       const indent = '  '.repeat(listDepth)
       return (node.content ?? [])
-        .map((item) => serializeListItem(item, `${indent}- `, `${indent}  `, listDepth + 1))
+        .map((item) => serializeListItem(item, `${indent}- `, `${indent}  `, listDepth + 1, allowTextStyle))
         .join('\n')
     }
     case 'orderedList': {
@@ -684,7 +721,7 @@ function serializeBlockNode(node: JSONContent, listDepth: number): string | null
         .map((item, idx) => {
           const prefix = `${indent}${start + idx}. `
           const cont = `${indent}${' '.repeat(`${start + idx}. `.length)}`
-          return serializeListItem(item, prefix, cont, listDepth + 1)
+          return serializeListItem(item, prefix, cont, listDepth + 1, allowTextStyle)
         })
         .join('\n')
     }
@@ -702,16 +739,16 @@ function serializeBlockNode(node: JSONContent, listDepth: number): string | null
       return '---'
     default: {
       if (node.content?.length) {
-        return serializeInlineNodes(node.content)
+        return serializeInlineNodes(node.content, allowTextStyle)
       }
       return null
     }
   }
 }
 
-function serializeListItem(item: JSONContent, firstPrefix: string, contPrefix: string, nextDepth: number): string {
+function serializeListItem(item: JSONContent, firstPrefix: string, contPrefix: string, nextDepth: number, allowTextStyle: boolean): string {
   const parts = (item.content ?? [])
-    .map((child) => serializeBlockNode(child, nextDepth))
+    .map((child) => serializeBlockNode(child, nextDepth, allowTextStyle))
     .filter((part): part is string => part !== null)
   if (!parts.length) return firstPrefix.trimEnd()
   const lines = parts.join('\n').split('\n')
@@ -720,9 +757,36 @@ function serializeListItem(item: JSONContent, firstPrefix: string, contPrefix: s
     .join('\n')
 }
 
-function serializeInlineNodes(nodes: JSONContent[] | undefined): string {
+// 职责：在段落内合并相邻同样式节点，外层样式包住内部原有 Markdown 格式。
+function serializeInlineNodes(nodes: JSONContent[] | undefined, allowTextStyle: boolean): string {
   if (!nodes?.length) return ''
-  return nodes.map((node) => {
+  if (!allowTextStyle) return nodes.map((node) => serializeInlineNode(node, false)).join('')
+  let result = ''
+  let activeOpen = ''
+  let content = ''
+  const flush = (): void => {
+    result += content.trim() ? wrapForumTextStyle(activeOpen, content) : content
+    content = ''
+  }
+  for (const node of nodes) {
+    // ProseMirror 的换行节点可无 Mark，沿用相邻片段的分组。
+    if (node.type === 'hardBreak') {
+      content += '  \n'
+      continue
+    }
+    const mark = node.marks?.find((item) => item.type === 'forumTextStyle')
+    const open = formatForumTextStyleToken(normalizeForumTextStyle(mark?.attrs ?? {}))
+    if (open !== activeOpen) {
+      flush()
+      activeOpen = open
+    }
+    content += serializeInlineNode(node, true)
+  }
+  flush()
+  return result
+}
+
+function serializeInlineNode(node: JSONContent, allowTextStyle: boolean): string {
     if (node.type === 'hardBreak') return '  \n'
     if (node.type === 'forumMention') {
       const userId = Number(node.attrs?.userId ?? 0)
@@ -747,6 +811,10 @@ function serializeInlineNodes(nodes: JSONContent[] | undefined): string {
       const needsPad = text.startsWith('`') || text.endsWith('`') || (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0)
       text = needsPad ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`
     } else {
+      if (allowTextStyle) {
+        // 让无效、逃逸及超深标签经可视化编辑后继续保持字面文本。
+        text = text.replace(/(\\*)\[(?=\[(?:style:|\/style\]\]))/g, (_match, slashes: string) => `${slashes}${slashes}\\[`)
+      }
       for (const mark of marks) {
         if (mark.type === 'bold') text = `**${text}**`
         else if (mark.type === 'italic') text = `*${text}*`
@@ -762,7 +830,6 @@ function serializeInlineNodes(nodes: JSONContent[] | undefined): string {
       }
     }
     return text
-  }).join('')
 }
 
 // =============== Thunderstore 链接解析辅助 ===============

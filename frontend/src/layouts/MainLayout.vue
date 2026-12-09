@@ -17,6 +17,7 @@ import AppUpdateDialog from '../components/system/app-update-dialog.vue'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
 import {useAppVersion} from '../composables/useAppVersion'
 import {usePageTutorial} from '../composables/usePageTutorial'
+import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
 import AccountModal from '../components/layout/account-modal.vue'
 import AnnouncementDetailModal from '../components/layout/announcement-detail-modal.vue'
@@ -38,7 +39,6 @@ import {
   accountSessionStatus,
   accountUser,
   bootstrapAccountSession,
-  defaultAvatarUrl,
   nudgeAccountRecovery,
   resolveAvatarUrl,
   verifiedAccountSession,
@@ -136,19 +136,28 @@ const accountEntryTitle = computed(() => {
       return '登录或注册账号'
   }
 })
-// 快捷栏复用账号头像解析规则；仅在已取得用户资料时加载真实头像，失败时回退默认头像。
-const accountAvatarFailed = ref(false)
+// 快捷栏复用账号头像解析规则；先离屏预加载并解码远端头像后再叠加淡入，避免登录加载期空白闪烁。
 const accountAvatarSource = computed(() => isAccountAuthenticated.value && accountUser.value?.headerImg
   ? resolveAvatarUrl(accountUser.value.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
   : '')
-watch([accountAvatarSource, () => accountUser.value?.ID], () => { accountAvatarFailed.value = false })
+const {
+  displayedUrl: renderedAccountAvatar,
+  handleRenderError: handleAccountAvatarError,
+} = usePreloadedAvatar(accountAvatarSource, {
+  identity: () => accountUser.value?.ID,
+})
 const globalMenuTrigger = ref<HTMLButtonElement | null>(null)
 const globalMenuRoot = ref<HTMLDivElement | null>(null)
 const notificationLayer = ref<HTMLDivElement | null>(null)
 const isUpdateDialogOpen = ref(false)
 const {appVersion, loadAppVersion} = useAppVersion()
-const {appUpdateInfo, checkAppUpdate} = useAppUpdateState()
-const hasAppUpdate = computed(() => Boolean(appUpdateInfo.value?.hasUpdate && appUpdateInfo.value.assetName))
+const {
+  hasAvailableAppUpdate,
+  canAutoPromptAppUpdate,
+  checkAppUpdate,
+  retryAppUpdateCheckIfNeeded,
+  consumeAppUpdateAutoPrompt,
+} = useAppUpdateState()
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
 const {
   isTutorialRunning,
@@ -158,7 +167,7 @@ const {
 const announcements = useAnnouncements()
 const isRetryingAccountBootstrap = ref(false)
 let pendingAutoGlobalTutorial = false
-let autoGlobalTutorialInFlight = false
+const autoGlobalTutorialInFlight = ref(false)
 
 // =============== 当前工作区上下文 ===============
 // 说明：根据当前路由解析游戏或社区工作区，第二层菜单读取对应注册数据；全局页面不挂载子菜单。
@@ -191,19 +200,19 @@ const handleRetryAccountBootstrap = async (): Promise<void> => {
   }
 }
 const scheduleAutoGlobalTutorial = (): void => {
-  if (isAccountModalOpen.value) {
+  if (isAccountModalOpen.value || isUpdateDialogOpen.value) {
     pendingAutoGlobalTutorial = true
     return
   }
   pendingAutoGlobalTutorial = false
-  autoGlobalTutorialInFlight = true
+  autoGlobalTutorialInFlight.value = true
   void tryAutoStartGlobalTutorial().finally(() => {
-    autoGlobalTutorialInFlight = false
+    autoGlobalTutorialInFlight.value = false
   })
 }
-watch(isAccountModalOpen, (opened) => {
-  if (opened) {
-    if (autoGlobalTutorialInFlight) {
+watch([isAccountModalOpen, isUpdateDialogOpen], ([accountOpen, updateOpen]) => {
+  if (accountOpen || updateOpen) {
+    if (autoGlobalTutorialInFlight.value) {
       pendingAutoGlobalTutorial = true
     }
     destroyGlobalTutorial()
@@ -211,6 +220,48 @@ watch(isAccountModalOpen, (opened) => {
     scheduleAutoGlobalTutorial()
   }
 })
+
+// =============== 应用更新首次自动弹窗协调 ===============
+// 说明：正式版本（排除 0.0.0/dev 开发版）在本次运行周期内首次检测到可用更新时自动弹出更新弹窗；
+//       与账号弹窗、引导教程、启动及详情公告互斥排队，不叠层打断当前浮层。
+// 边界：用户已在全局设置页看到更新、或手动打开过更新弹窗后，本周期内不再自动弹出。
+const isOnGlobalSettingsPage = computed(() => route.path === '/system/settings')
+const isUpdateAutoPromptBlocked = computed(() => (
+  isAccountModalOpen.value
+  || isTutorialRunning.value
+  || autoGlobalTutorialInFlight.value
+  || announcements.open.value
+  || announcements.pending.value
+  || announcements.directDetailOpen.value
+  || announcements.historyDetailOpen.value
+))
+
+const openUpdateDialog = (): void => {
+  consumeAppUpdateAutoPrompt()
+  isUpdateDialogOpen.value = true
+}
+
+const syncAutoUpdatePrompt = (): void => {
+  if (!canAutoPromptAppUpdate.value) return
+  if (isUpdateDialogOpen.value) {
+    consumeAppUpdateAutoPrompt()
+    return
+  }
+  if (isUpdateAutoPromptBlocked.value) return
+  if (isOnGlobalSettingsPage.value) {
+    consumeAppUpdateAutoPrompt()
+    return
+  }
+  consumeAppUpdateAutoPrompt()
+  isUpdateDialogOpen.value = true
+}
+
+watch(
+  [canAutoPromptAppUpdate, isUpdateAutoPromptBlocked, isOnGlobalSettingsPage, isUpdateDialogOpen],
+  () => {
+    syncAutoUpdatePrompt()
+  },
+)
 watch([workspaceAllowed, accountSessionReady], ([allowed, ready]) => {
   if (!allowed && ready) isAccountModalOpen.value = true
 }, {immediate: true})
@@ -328,27 +379,33 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
 const title = computed(() => route.meta.title || '戴森球盒子')
 const themeToggleTitle = computed(() => (isDarkMode.value ? '切换到日间模式' : '切换到夜间模式'))
 
-// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复立即触发账号自愈并重置退避节奏。
-const retryAccountSync = (): void => {
+// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复触发账号自愈，并按退避策略补检此前失败的应用更新检查。
+const handleWindowFocus = (): void => {
   nudgeAccountRecovery('focus-retry')
+  void retryAppUpdateCheckIfNeeded('focus').catch(() => undefined)
+}
+const handleWindowOnline = (): void => {
+  nudgeAccountRecovery('focus-retry')
+  void retryAppUpdateCheckIfNeeded('online').catch(() => undefined)
 }
 
 onMounted(() => {
   void loadAppVersion()
-  // 启动时检查一次；设置页复用本次结果，网络失败时可在设置页重新检查。
+  // 启动时检查一次；设置页复用本次结果，网络失败时在联网/聚焦时按退避补检，也可在设置页手动重试。
   void checkAppUpdate().catch(() => undefined)
-  window.addEventListener('focus', retryAccountSync)
-  window.addEventListener('online', retryAccountSync)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('online', handleWindowOnline)
   void loadThemeMode()
   scheduleAutoGlobalTutorial()
+  syncAutoUpdatePrompt()
 })
 onBeforeUnmount(() => {
   if (avatarLockInTimer !== null) {
     clearTimeout(avatarLockInTimer)
     avatarLockInTimer = null
   }
-  window.removeEventListener('focus', retryAccountSync)
-  window.removeEventListener('online', retryAccountSync)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('online', handleWindowOnline)
 })
 
 // =============== 主题切换交互 ===============
@@ -436,16 +493,14 @@ const closeWindow = (): void => {
         <span class="app-rail-avatar-lockin" aria-hidden="true" />
 
         <span class="app-rail-avatar-core">
-          <Transition name="app-rail-avatar-swap" mode="out-in">
+          <Transition name="app-rail-avatar-swap">
             <img
-              v-if="accountAvatarSource && !accountAvatarFailed"
-              :key="accountAvatarSource"
-              :src="accountAvatarSource"
+              :key="renderedAccountAvatar"
+              :src="renderedAccountAvatar"
               alt=""
               referrerpolicy="no-referrer"
-              @error="accountAvatarFailed = true"
+              @error="handleAccountAvatarError"
             />
-            <img v-else key="default-avatar" :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
           </Transition>
         </span>
 
@@ -530,8 +585,8 @@ const closeWindow = (): void => {
     </aside>
 
     <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false" />
-    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning" @close="announcements.close" />
-    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !announcements.open.value" />
+    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen" @close="announcements.close" />
+    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />
 
     <section class="app-workspace">
@@ -556,12 +611,12 @@ const closeWindow = (): void => {
         <div class="app-window-controls">
           <button
             type="button"
-            v-if="hasAppUpdate"
+            v-if="hasAvailableAppUpdate"
             class="app-version-pill is-update-available"
             title="发现新版本，点击查看更新内容"
             aria-label="发现新版本，查看更新内容"
             aria-haspopup="dialog"
-            @click="isUpdateDialogOpen = true"
+            @click="openUpdateDialog"
           >
             <span>{{ appVersion }}</span>
             <span class="app-version-update-label">更新</span>
@@ -569,7 +624,7 @@ const closeWindow = (): void => {
           <span v-else class="app-version-pill">{{ appVersion }}</span>
           <NotificationCenter
             :mount-target="notificationLayer"
-            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
+            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
           />
           <!-- ~ 日夜模式切换 -->
           <!-- * 说明：在窗口工具栏中提供主题切换入口 -->
@@ -867,9 +922,12 @@ const closeWindow = (): void => {
   height: 100%;
   overflow: hidden;
   border-radius: inherit;
+  transition: opacity 180ms ease;
 }
 
 .app-rail-avatar-core img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -878,8 +936,8 @@ const closeWindow = (): void => {
   object-fit: cover;
 }
 
-.app-rail-avatar.is-verifying .app-rail-avatar-core img,
-.app-rail-avatar.is-reconnecting .app-rail-avatar-core img {
+.app-rail-avatar.is-verifying .app-rail-avatar-core,
+.app-rail-avatar.is-reconnecting .app-rail-avatar-core {
   animation: app-rail-avatar-breathe 1800ms ease-in-out infinite;
 }
 
@@ -981,21 +1039,23 @@ const closeWindow = (): void => {
   background-color: var(--ds-error);
 }
 
-.app-rail-avatar-swap-enter-active,
+// 新头像预解码完成后叠在旧头像上方平滑淡入，旧图全程保持不透明垫底，避免任何露底空白帧。
+.app-rail-avatar-swap-enter-active {
+  z-index: 2;
+  transition: opacity 220ms var(--avatar-ease-out);
+}
+
 .app-rail-avatar-swap-leave-active {
-  transition:
-    opacity 200ms var(--avatar-ease-out),
-    transform 220ms var(--avatar-ease-out);
+  z-index: 1;
+  transition: opacity 220ms var(--avatar-ease-out);
 }
 
 .app-rail-avatar-swap-enter-from {
   opacity: 0;
-  transform: scale(0.94);
 }
 
 .app-rail-avatar-swap-leave-to {
-  opacity: 0;
-  transform: scale(0.97);
+  opacity: 1;
 }
 
 @keyframes app-rail-avatar-spin {
@@ -1010,10 +1070,10 @@ const closeWindow = (): void => {
 @keyframes app-rail-avatar-breathe {
   0%,
   100% {
-    opacity: 0.7;
+    opacity: 0.82;
   }
   50% {
-    opacity: 0.94;
+    opacity: 1;
   }
 }
 
@@ -1033,27 +1093,32 @@ const closeWindow = (): void => {
     animation: none;
   }
 
-  .app-rail-avatar.is-verifying .app-rail-avatar-core img,
-  .app-rail-avatar.is-reconnecting .app-rail-avatar-core img {
+  .app-rail-avatar.is-verifying .app-rail-avatar-core,
+  .app-rail-avatar.is-reconnecting .app-rail-avatar-core {
     animation: none;
-    opacity: 0.78;
+    opacity: 0.84;
   }
 
   .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
     animation: none;
   }
 
-  .app-rail-avatar-swap-enter-from,
-  .app-rail-avatar-swap-leave-to {
-    transform: none;
+  .app-rail-avatar-swap-enter-active,
+  .app-rail-avatar-swap-leave-active {
+    transition: none;
   }
 }
 
 :global(.ds-page-animations-off) .app-rail-avatar-orbit,
-:global(.ds-page-animations-off) .app-rail-avatar.is-verifying .app-rail-avatar-core img,
-:global(.ds-page-animations-off) .app-rail-avatar.is-reconnecting .app-rail-avatar-core img,
+:global(.ds-page-animations-off) .app-rail-avatar.is-verifying .app-rail-avatar-core,
+:global(.ds-page-animations-off) .app-rail-avatar.is-reconnecting .app-rail-avatar-core,
 :global(.ds-page-animations-off) .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
   animation: none;
+}
+
+:global(.ds-page-animations-off) .app-rail-avatar-swap-enter-active,
+:global(.ds-page-animations-off) .app-rail-avatar-swap-leave-active {
+  transition: none;
 }
 
 .app-rail-divider {

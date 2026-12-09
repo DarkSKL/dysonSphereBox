@@ -23,23 +23,24 @@ import (
 )
 
 const (
-	// remoteRequestTimeout 职责：限制单次 REST API 请求耗时；使用：历史和头像客户端；边界：放宽至 25 秒以容忍 Gitee 慢响应，不作为整个同步时限。
-	remoteRequestTimeout = 25 * time.Second
+	// remoteRequestTimeout 职责：限制单次 REST API 请求耗时；使用：历史和头像客户端；边界：不作为整个渠道同步时限。
+	remoteRequestTimeout = 30 * time.Second
 	// remotePerPage 职责：统一读取页大小；使用：提交和标签列表；边界：匹配两平台最大页大小。
 	remotePerPage = 100
 	// remoteMaxCommitPages 职责：限制提交历史请求次数；使用：提交列表；边界：与构建快照上限一致。
 	remoteMaxCommitPages = 5
 )
 
-// historySource 职责：抽象线上历史获取；使用：Sync 调用；边界：各实现统一返回可持久化快照，可借助 cached 执行增量或 HEAD 快检。
+// historySource 职责：抽象线上历史获取；使用：Sync 并发调用；边界：已有快照和贡献者入参仅供读取。
 type historySource interface {
+	// 职责：生成可持久化快照；使用：渠道查询协程；边界：增量合并分配独立的可写数据。
 	fetch(context.Context, *Snapshot, []ContributorRecord) (*Snapshot, error)
 }
 
 // channelHistorySource 组合单渠道的 Git Smart HTTP 优先策略与 REST API 兜底能力。
 // 职责：优先使用不消耗 REST 配额的无树 Git Smart HTTP 同步主分支，不可用时自动降级到平台 REST API。
 // 使用：newHistorySource 为每个仓库渠道构造并返回该组合适配器。
-// 边界：两套通道均失败时合并错误返回，交给上层切换到下一个渠道或本地缓存。
+// 边界：两套通道均失败时合并错误，由上层等待其他渠道或回退缓存。
 type channelHistorySource struct {
 	// api 职责：保存当前渠道的 REST API 适配器与仓库元数据；使用：Smart HTTP 失败时兜底调用；边界：单渠道专用。
 	api *remoteAPI

@@ -47,11 +47,12 @@ func (service *ForumService) SaveLocalDraft(input api.SaveLocalDraftRequest) (ap
 	if err != nil {
 		return api.LocalDraftSummary{}, err
 	}
-	if err := forumHelper.ValidateDraftTextLengths(input.Title, input.Body); err != nil {
+	limits := forumHelper.ActiveLimits(input.SessionKey)
+	if err := forumHelper.ValidateDraftTextLengthsWithLimits(input.Title, input.Body, limits); err != nil {
 		return api.LocalDraftSummary{}, err
 	}
 	if strings.TrimSpace(input.CoverJPEG) != "" {
-		if _, err := forumHelper.CoverPart(input.CoverJPEG); err != nil {
+		if _, err := forumHelper.CoverPartWithLimit(input.CoverJPEG, limits.Files.MaxCoverBytes); err != nil {
 			return api.LocalDraftSummary{}, err
 		}
 	}

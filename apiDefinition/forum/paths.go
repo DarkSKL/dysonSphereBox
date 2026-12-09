@@ -8,10 +8,16 @@ package forum
 const (
 	// PathCategories 查询启用的论坛分类列表。
 	PathCategories = "/client/forum/categories"
+	// PathLimits 查询服务端当前生效的论坛内容与附件限制配置。
+	PathLimits = "/client/forum/limits"
 	// PathPosts 分页查询可见帖子（支持分类、作者、关键词与排序）或发布新帖子。
 	PathPosts = "/client/forum/posts"
 	// PathPostDetail 查询单篇帖子详情、提交编辑更新或删除帖子。
 	PathPostDetail = "/client/forum/posts/{{ID}}"
+	// PathPostShare 生成或获取公开可见帖子的分享短链。
+	PathPostShare = "/client/forum/posts/{{ID}}/share"
+	// PathShareResolve 按有效分享短码定位公开可见帖子。
+	PathShareResolve = "/client/forum/shares/{{Code}}"
 	// PathPostReplies 分页查询或提交指定帖子的回复。
 	PathPostReplies = "/client/forum/posts/{{ID}}/replies"
 	// PathPostReplyDetail 撤回当前登录作者本人发布的单条可见回复（主楼或二级子回复）。
@@ -59,6 +65,12 @@ const (
 type IDPathParams struct {
 	// ID 职责：保存帖子、作者或资源的正整数 ID；使用：替换路径模板中的 {{ID}}；边界：必须为正整数。
 	ID uint
+}
+
+// ShareCodePathParams 为反查接口提供路径参数；使用前由服务校验 8 位 Base62 短码。
+type ShareCodePathParams struct {
+	// Code 替换路径中的 {{Code}}，保留原始大小写。
+	Code string
 }
 
 // ReplyPathParams 描述包含帖子与回复双正整数标识的路径模板参数。
