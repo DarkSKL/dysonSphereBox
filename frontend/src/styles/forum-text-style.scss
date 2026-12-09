@@ -197,13 +197,13 @@ html[data-theme='dark'] { @include forum-theme-palette(2); }
 }
 
 .forum-style-trigger:not(:disabled):hover,
-.forum-style-options button:hover {
+.forum-style-options button:not(.n-button):hover {
   background-color: var(--ds-hover-bg);
   color: var(--ds-text-primary);
 }
 
 .forum-style-trigger:focus-visible,
-.forum-style-options button:focus-visible {
+.forum-style-options button:not(.n-button):focus-visible {
   outline: 2px solid var(--ds-focus-ring);
   outline-offset: -1px;
 }

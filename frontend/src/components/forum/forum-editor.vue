@@ -58,6 +58,7 @@ import {
 import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import {normalizeForumTextStyle, type ForumTextStyleChange} from '../../utils/forum-text-style'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
+import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import {ForumEmojiNode} from './forum-emoji-node'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
@@ -236,12 +237,14 @@ const editor = useEditor({
       event.preventDefault()
       return true
     },
+    handlePaste: (view, event) => pasteForumMarkdownTable(view, event),
   },
   extensions: [
     StarterKit.configure({
       heading: {levels: [1, 2, 3, 4]},
       ...(props.mode === 'post' ? {code: false} : {}),
     }),
+    ...forumTableExtensions,
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -818,6 +821,8 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
 </template>
 
 <style scoped lang="scss">
+@use "../../styles/forum-editor-table" as tables;
+
 .forum-editor {
   position: relative;
   display: flex;
@@ -1131,6 +1136,8 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
       border: none;
       border-top: 1px solid var(--ds-border-default);
     }
+
+    @include tables.forum-editor-table;
   }
 }
 

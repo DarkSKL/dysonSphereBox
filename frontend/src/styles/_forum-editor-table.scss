@@ -1,0 +1,41 @@
+@mixin forum-editor-table {
+  .tableWrapper {
+    max-width: 100%;
+    margin: 10px 0;
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  th, td {
+    position: relative;
+    padding: 6px 10px;
+    border: 1px solid var(--ds-border-default);
+    vertical-align: top;
+    text-align: left;
+    font-weight: inherit;
+    overflow-wrap: anywhere;
+
+    > p {
+      margin: 0;
+    }
+  }
+
+  tbody > tr:first-child > :is(th, td) {
+    background: var(--ds-bg-panel);
+    font-weight: 600;
+  }
+
+  .selectedCell::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--ds-active-bg);
+    pointer-events: none;
+  }
+}

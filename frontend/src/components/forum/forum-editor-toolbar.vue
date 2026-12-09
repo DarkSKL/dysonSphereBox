@@ -22,6 +22,7 @@ import {
   Redo2,
   RotateCcw,
   Strikethrough,
+  Table2,
   Trash2,
   Undo2,
 } from '@lucide/vue'
@@ -31,6 +32,7 @@ import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import type {ForumTextStyle, ForumTextStyleChange} from '../../utils/forum-text-style'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
 import ForumFontPicker from './forum-font-picker.vue'
+import ForumTableMenu from './forum-table-menu.vue'
 import ForumTextStylePicker from './forum-text-style-picker.vue'
 import type {DocEditorMode} from './forum-editor-types'
 
@@ -71,10 +73,16 @@ const emit = defineEmits<{
   (event: 'drop-cover-file', file: File): void
   (event: 'restore-cover'): void
   (event: 'remove-cover'): void
-  (event: 'source-format', action: SourceFormatAction): void
+  (event: 'source-format', action: SourceFormatAction, payload?: SourceFormatPayload): void
   (event: 'text-style', change: ForumTextStyleChange): void
   (event: 'toggle-editor-mode'): void
 }>()
+
+export type SourceFormatPayload = {
+  href?: string
+  range?: {start: number; end: number}
+  tableSize?: {rows: number; cols: number}
+}
 
 export type SourceFormatAction =
   | 'paragraph'
@@ -92,6 +100,7 @@ export type SourceFormatAction =
   | 'orderedList'
   | 'hr'
   | 'link'
+  | 'table'
 
 // =============== 标题层级下拉（正文 / H1-H4） ===============
 const activeHeadingLabel = computed(() => {
@@ -164,6 +173,33 @@ function onCoverDrop(event: DragEvent): void {
   if (!file) return
   coverPopoverOpen.value = false
   emit('drop-cover-file', file)
+}
+
+// =============== 表格插入与编辑（弹出层） ===============
+// 说明：弹出层在表格内显示行列操作，其余位置显示尺寸选择器。
+const tableMenuOpen = ref(false)
+const tableEditAvailable = ref(false)
+const tableTrigger = ref<HTMLButtonElement | null>(null)
+
+watch(tableMenuOpen, (open) => {
+  tableEditAvailable.value = open && props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table'))
+})
+
+watch(() => [props.disabled, props.editorMode] as const, () => { tableMenuOpen.value = false })
+
+function dismissTableMenu(): void {
+  tableMenuOpen.value = false
+  tableTrigger.value?.focus()
+}
+
+function handleInsertTable(size: {rows: number; cols: number}): void {
+  if (props.disabled) return
+  tableMenuOpen.value = false
+  if (props.editorMode === 'source') {
+    emit('source-format', 'table', {tableSize: size})
+    return
+  }
+  props.editor?.chain().focus().insertTable({rows: size.rows, cols: size.cols, withHeaderRow: true}).run()
 }
 
 // =============== 格式命令分派 ===============
@@ -499,6 +535,42 @@ onBeforeUnmount(() => {
           >
             <Code2 :size="15" :stroke-width="1.9" />
           </button>
+          <n-popover
+            v-model:show="tableMenuOpen"
+            trigger="click"
+            placement="bottom-start"
+            :disabled="disabled"
+            :show-arrow="false"
+            raw
+            :z-index="2100"
+          >
+            <template #trigger>
+              <button
+                ref="tableTrigger"
+                type="button"
+                class="icon-btn"
+                :class="{'is-active': isMarkActive('table')}"
+                title="表格"
+                aria-label="表格"
+                aria-haspopup="dialog"
+                :aria-expanded="tableMenuOpen"
+                :disabled="disabled"
+                @mousedown.prevent
+              >
+                <Table2 :size="15" :stroke-width="1.9" />
+              </button>
+            </template>
+
+            <ForumTableMenu
+              :editor="editor"
+              :disabled="disabled"
+              :can-edit="tableEditAvailable"
+              :active="tableMenuOpen"
+              @insert="handleInsertTable"
+              @edit="tableMenuOpen = false"
+              @dismiss="dismissTableMenu"
+            />
+          </n-popover>
           <button
             type="button"
             class="icon-btn"

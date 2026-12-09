@@ -330,6 +330,11 @@ function createForumMarkdownParser() {
 }
 
 const forumMd = createForumMarkdownParser()
+
+// 复用正文解析规则识别粘贴的表格，围栏代码内的示例会保持原样。
+export function hasMarkdownTable(markdown: string): boolean {
+  return markdown.includes('|') && forumMd.parse(markdown, {}).some((token) => token.type === 'table_open')
+}
 type ForumMarkdownToken = ReturnType<typeof forumMd.parse>[number]
 
 // 职责：按真实论坛块级规则分词，供样式配额与源码选择检查共用。
@@ -737,6 +742,8 @@ function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle
     }
     case 'horizontalRule':
       return '---'
+    case 'table':
+      return serializeTableNode(node, allowTextStyle)
     default: {
       if (node.content?.length) {
         return serializeInlineNodes(node.content, allowTextStyle)
@@ -744,6 +751,65 @@ function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle
       return null
     }
   }
+}
+
+function serializeTableNode(node: JSONContent, allowTextStyle: boolean): string | null {
+  const rows = node.content ?? []
+  if (!rows.length) return null
+
+  // 按 colspan/rowspan 展开成矩形网格；GFM 表格无法表达合并单元格，展开后保留文本内容。
+  const matrix: string[][] = []
+  rows.forEach((row, rowIndex) => {
+    const rowCells = row.content ?? []
+    let columnIndex = 0
+    for (const cell of rowCells) {
+      while (matrix[rowIndex]?.[columnIndex] !== undefined) {
+        columnIndex += 1
+      }
+      const colspan = Math.max(1, Math.min(20, Number(cell.attrs?.colspan ?? 1) || 1))
+      const rowspan = Math.max(1, Math.min(100, Number(cell.attrs?.rowspan ?? 1) || 1))
+      const text = serializeTableCellContent(cell, allowTextStyle)
+      for (let r = 0; r < rowspan; r++) {
+        const targetRow = rowIndex + r
+        if (!matrix[targetRow]) matrix[targetRow] = []
+        for (let c = 0; c < colspan; c++) {
+          if (matrix[targetRow][columnIndex + c] === undefined) {
+            matrix[targetRow][columnIndex + c] = r === 0 && c === 0 ? text : ''
+          }
+        }
+      }
+      columnIndex += colspan
+    }
+  })
+
+  const columnCount = matrix.reduce((max, row) => Math.max(max, row.length), 0)
+  if (!columnCount) return null
+
+  const normalized = matrix.map((row) => {
+    const cells = row.slice(0, columnCount)
+    while (cells.length < columnCount) cells.push('')
+    return cells
+  })
+  const [header, ...body] = normalized
+  const headerLine = `| ${header.join(' | ')} |`
+  const dividerLine = `| ${Array.from({length: columnCount}, () => '---').join(' | ')} |`
+  return [headerLine, dividerLine, ...body.map((row) => `| ${row.join(' | ')} |`)].join('\n')
+}
+
+function serializeTableCellContent(cell: JSONContent, allowTextStyle: boolean): string {
+  const parts = (cell.content ?? [])
+    .map((block) => {
+      if (block.type === 'paragraph' || block.type === 'heading') {
+        return serializeInlineNodes(block.content, allowTextStyle)
+      }
+      return serializeBlockNode(block, 0, allowTextStyle) ?? ''
+    })
+    .filter((part) => part.length > 0)
+  return parts
+    .join(' ')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim()
 }
 
 function serializeListItem(item: JSONContent, firstPrefix: string, contPrefix: string, nextDepth: number, allowTextStyle: boolean): string {

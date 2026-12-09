@@ -62,13 +62,14 @@ import {
   type ForumTextStyleChange,
 } from '../../utils/forum-text-style'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
+import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import ForumBodyRenderer from './forum-body-renderer.vue'
 import ForumCoverPicker from './forum-cover-picker.vue'
 import ForumEditorBubbleMenu, {type BubbleSourceAction} from './forum-editor-bubble-menu.vue'
 import ForumEditorInspector from './forum-editor-inspector.vue'
 import ForumEditorOutline from './forum-editor-outline.vue'
-import ForumEditorToolbar from './forum-editor-toolbar.vue'
+import ForumEditorToolbar, {type SourceFormatPayload} from './forum-editor-toolbar.vue'
 import {ForumEmojiNode} from './forum-emoji-node'
 import {ForumMentionNode, type ForumMentionSuggestState} from './forum-mention-node'
 import ForumMentionPicker from './forum-mention-picker.vue'
@@ -602,6 +603,7 @@ const editor = useEditor({
       event.preventDefault()
       return true
     },
+    handlePaste: (view, event) => pasteForumMarkdownTable(view, event, !isPlainMode.value),
   },
   extensions: [
     StarterKit.configure({
@@ -610,6 +612,7 @@ const editor = useEditor({
     }),
     ForumStyledCode,
     ForumTextStyleMark,
+    ...forumTableExtensions,
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -937,11 +940,29 @@ function handleTextStyle(change: ForumTextStyleChange): void {
   restoreSourceSelection(next.start, next.end)
 }
 
-function handleSourceFormat(action: BubbleSourceAction, payload?: {href?: string; range?: {start: number; end: number}}): void {
+function handleSourceFormat(action: BubbleSourceAction, payload?: SourceFormatPayload): void {
   if (props.draft.submitting || editorMode.value !== 'source') return
   const {start, end} = payload?.range ?? readSourceSelection()
   const body = props.draft.body
   const selected = body.slice(start, end)
+  if (action === 'table') {
+    if (!payload?.tableSize) return
+    const {rows, cols} = payload.tableSize
+    const firstCell = '表头 1'
+    const row = (cells: string[]): string => '| ' + cells.join(' | ') + ' |'
+    const table = [
+      row(Array.from({length: cols}, (_, index) => '表头 ' + (index + 1))),
+      row(Array.from({length: cols}, () => '---')),
+      ...Array.from({length: rows - 1}, () => row(Array.from({length: cols}, () => ''))),
+    ].join('\n')
+    const before = body.slice(0, start)
+    const after = body.slice(end)
+    const leading = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
+    const trailing = !after || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'
+    const cellStart = start + leading.length + 2
+    replaceSourceRange(start, end, leading + table + trailing, cellStart, cellStart + firstCell.length)
+    return
+  }
   if (action === 'link') {
     if (!payload?.href) { openLinkModal(); return }
     const label = selected || payload.href
@@ -2147,6 +2168,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped lang="scss">
+@use "../../styles/forum-editor-table" as tables;
+
 .doc-studio {
   display: flex;
   flex-direction: column;
@@ -3156,6 +3179,8 @@ onBeforeUnmount(() => {
       border: none;
       border-top: 1px solid var(--ds-border-default);
     }
+
+    @include tables.forum-editor-table;
   }
 }
 
