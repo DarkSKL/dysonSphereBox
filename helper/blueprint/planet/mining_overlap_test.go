@@ -1,8 +1,11 @@
 package planet
 
+// 文件职责：核对矿机与矿物、接驳塔的真建造盒；使用：采矿选址回归；边界：不替代真实星球上的全量施工。
+
 import (
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,6 +62,136 @@ func TestMinerTransportBeltPrefix(t *testing.T) {
 				t.Fatal("重新接驳后末带未连接到实际出口塔槽")
 			}
 		})
+	}
+}
+
+// TestMinerTransportAvoidsNativeShortTowerCollision 职责：复现 3803 星的同组西向八格碰撞；使用：高纬短带塔位；边界：遇撞继续试长带，不取消赤道合法短距。
+func TestMinerTransportAvoidsNativeShortTowerCollision(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latStep, err := geometry.LatitudeStep32(geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latitude := float64(float32(230) * float32(latStep))
+	lonStep, err := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := float64(lonStep)
+	origin := Position{Latitude: latitude, Longitude: 100 * step}
+	miner := Object{First: origin, Second: origin, Item: 1001,
+		Building: blueprint.Building{ItemID: 2301, ModelIndex: 57, InputObjIdx: -1, OutputObjIdx: -1, Yaw: 270, Yaw2: 270}}
+	tooNear := origin
+	tooNear.Longitude -= 8 * step
+	tower := stationObject(1, tooNear, miner.Item, 1, 1, false)
+	if _, err := Build(t.Context(), Request{PlanetID: 3803, Objects: []Object{miner, tower}}); err == nil || !strings.Contains(err.Error(), "GEN_E_COLLISION") {
+		t.Fatalf("该纬带的八格矿塔间距应被独立原版几何终检拒绝：%v", err)
+	}
+	req := Request{PlanetID: 3803}
+	var clear obstacleIndex
+	options := ProductionOptions{nearMineTowers: true, Setting: build.Setting{BeltLv: 1}}
+	route, rate := req.minerTransport(miner, options, clear, clear, catalog, true, 270, step)
+	if len(route) < 3 || rate != 360 || math.Abs((origin.Longitude-route[1].First.Longitude)/step-10) > 1e-6 {
+		t.Fatalf("短塔相撞后应沿原出带重试十格塔：%d 个实体、%.0f 件/分钟", len(route), rate)
+	}
+	req.Objects = route
+	if _, err := Build(t.Context(), req); err != nil {
+		t.Fatalf("十格接驳的完整矿机、塔与黄带须通过原版几何终检：%v", err)
+	}
+}
+
+// TestSmallMinerRejectsCoverageThatChangesOnPaste 职责：复现 3802 星矿机35978和矿点69在扇边的实测舍入差；
+// 使用：选址及矿路凭证共用的覆盖判断；边界：稳定矿点可用，临界异矿或既有矿点也须否决整个位姿。
+func TestSmallMinerRejectsCoverageThatChangesOnPaste(t *testing.T) {
+	latStep, err := geometry.LatitudeStep32(geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lonStep, err := geometry.PasteLongitudeStep32(0, geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := Position{Longitude: 372 * float64(lonStep), Latitude: 18 * float64(latStep)}
+	anchor := Position{Longitude: 400 * float64(lonStep), Latitude: float64(-80 * float32(latStep))}
+	record := blueprint.Building{Index: 35978, ItemID: 2301, ModelIndex: 57, Yaw: -90, Yaw2: -90,
+		LocalOffset: blueprint.Point{X: 972, Y: 98}, LocalOffset2: blueprint.Point{X: 972, Y: 98}}
+	doc := blueprint.Document{Areas: []blueprint.Area{{Index: 0, ParentIndex: -1, AreaSegments: 200, Width: 997, Height: 161}},
+		Buildings: []blueprint.Building{record}}
+	placed, err := ProjectDocument(t.Context(), doc, anchor, "")
+	if err != nil || len(placed) != 1 {
+		t.Fatalf("未得到真实 Area 的粘贴后坐标：%d，%v", len(placed), err)
+	}
+	pasted := placed[0].First
+	vein := veinPoint{id: 69, item: 1002, kind: 2, v: placement.Vector{139.0907440185547, 17.689231872558594, 142.9015655517578}}
+	// 本机朝西，以下只核对实测越过的边线，避免把测试点误放在原扇区同一侧。
+	coneMargin := func(p Position) float64 {
+		w, err := world(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		east := placement.Vector{math.Cos(p.Longitude), 0, math.Sin(p.Longitude)}
+		up := placement.Vector{math.Cos(p.Latitude) * math.Sin(p.Longitude), math.Sin(p.Latitude), -math.Cos(p.Latitude) * math.Cos(p.Longitude)}
+		delta := vein.v.Sub(placement.Vector{float64(w.X), float64(w.Y), float64(w.Z)}.Add(east.Scale(1.2)))
+		height := delta.Dot(up)
+		return delta.Dot(east) - .73*math.Sqrt(delta.Dot(delta)-height*height)
+	}
+	if before, after := coneMargin(original), coneMargin(pasted); !(before > 0 && after < 0) {
+		t.Fatalf("实测边界应在投影中越线，原落点 %g 米、粘贴后 %g 米", before, after)
+	}
+	cover := func(p Position, points ...veinPoint) []int {
+		w, err := world(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return minerCoverageAt(p, w, -90, false, 1002, points, indexVeinNeighborhoods(points, minerScanRadius), 1, smallMinerProjectionGuard)
+	}
+	if got := cover(original, vein); got != nil {
+		t.Fatalf("落盘即会丢失的矿点不能形成可选矿机：%v", got)
+	}
+	w, err := world(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	east := placement.Vector{math.Cos(original.Longitude), 0, math.Sin(original.Longitude)}
+	stable := veinPoint{id: 70, item: vein.item, kind: vein.kind, v: placement.Vector{float64(w.X), float64(w.Y), float64(w.Z)}.Add(east.Scale(5))}
+	if len(cover(original, stable)) != 1 || len(cover(pasted, stable)) != 1 {
+		t.Fatal("不贴边的铜矿点应继续被采到")
+	}
+	// 保留原合法候选，只在编解码证据表明偏移已跨扇边时拒绝。
+	fixture := []veinPoint{vein}
+	neighbors := indexVeinNeighborhoods(fixture, minerScanRadius)
+	if got := minerCoverage(original, w, -90, false, 1002, fixture, neighbors, 1); len(got) != 1 {
+		t.Fatalf("正常选址不能丢弃确实采中的临界原版候选：%v", got)
+	}
+	terminal := Request{PlanetID: 3802, smallMineProjection: &smallMineProjection{fixture, neighbors},
+		mineCoverage: []MiningCoverage{{ItemID: 1002, FacilityID: 2301, Position: original, VeinIDs: []int64{69}}}}
+	encoded, err := blueprint.Encode(doc, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := blueprint.Decode(encoded.Blueprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySmallMinerProjection(t.Context(), terminal, decoded, anchor); err == nil || !strings.Contains(err.Error(), "PLANET_MINING_PROJECTION") {
+		t.Fatalf("3802 的真实锚点投影应触发本星重排：%v", err)
+	}
+	// 同一临界点在原有效落点对齐锚点时仍合法。守边只用于发生差异后的局部后备。
+	stableDoc := doc
+	stableDoc.Buildings = slices.Clone(doc.Buildings)
+	stableDoc.Buildings[0].LocalOffset, stableDoc.Buildings[0].LocalOffset2 = blueprint.Point{}, blueprint.Point{}
+	if err := verifySmallMinerProjection(t.Context(), terminal, stableDoc, original); err != nil {
+		t.Fatalf("最终坐标仍覆盖 69 时不能拒绝临界矿机：%v", err)
+	}
+	foreign, occupied := vein, vein
+	foreign.item, occupied.occupied = 1001, true
+	for _, nearEdge := range []veinPoint{vein, foreign, occupied} {
+		if got := cover(pasted, stable, nearEdge); got != nil {
+			t.Fatalf("原版扇区外侧的临界矿点也不得忽略：%+v，%v", nearEdge, got)
+		}
 	}
 }
 

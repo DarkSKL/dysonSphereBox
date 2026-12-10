@@ -847,7 +847,7 @@ func (c *candidate) planEnergy() error {
 			arms = estimatedFactoryEquipmentMW(c.ctx, catalog, c.req, site, arms)
 		}
 		droneMW := estimatedFactoryDronePower(site, c.req.ConstructionDroneCargo, c.estimateExportRelay) + mineRelays[id]
-		return (powerDemand(catalog, site) + c.req.postPowerShipping[id] + arms + droneMW) * max(1, c.powerMultipliers[id])
+		return (powerDemand(catalog, site) + c.storageDemand(id) + c.req.postPowerShipping[id] + arms + droneMW) * max(1, c.powerMultipliers[id])
 	}
 	hasHubs := c.req.EnablePower && slices.ContainsFunc(c.ids, func(id int64) bool {
 		choice := c.req.energyChoice(id)

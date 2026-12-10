@@ -72,6 +72,7 @@ type Request struct {
 	// localPorts 与 mineCoverage 保存实装制造、电厂及采集塔的带路速率，用于核验本地配送。requiredGridMW 仅在需要外接电网时填写。
 	localPorts                   []build.BoundaryPort
 	mineCoverage                 []MiningCoverage
+	smallMineProjection          *smallMineProjection
 	dronePowerMW, requiredGridMW float64
 	// droneChargingMW 按玩家实际装机的塔保存本站配送的持续耗电上界；全星供电仍使用 dronePowerMW。
 	droneChargingMW map[int]float64

@@ -100,6 +100,30 @@ func TestByproductProductsKeepsAuxiliarySupplySettings(t *testing.T) {
 	}
 }
 
+// TestByproductProductsDoesNotReplenishAllConsumedSurplus 职责：排除补料补回全部余料的候选；使用：质能储存补氢回产反物质回归；边界：不得为伪加工新增临界光子需求。
+func TestByproductProductsDoesNotReplenishAllConsumedSurplus(t *testing.T) {
+	d, err := LoadDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Targets: []Target{{ItemID: 1120, RatePerMinute: 60}},
+		// 这里上游精炼油明确外供，排除等离子精炼为其他辅料联产氢的支路。
+		Settings: Settings{MineralizeList: map[string]bool{"精炼油": true}},
+		Scheme: Scheme{ItemRecipeChoices: map[string]int{
+			"氢": slices.Index(d.Choices["氢"], d.RecipeByID[74]) + 1,
+		}},
+	}
+	base, err := Solve(t.Context(), request)
+	if err != nil || byproductTestRate(base.Leftovers, 1122) != 60 {
+		t.Fatalf("主单应有 60 反物质余料：%v，错误 %v", base.Leftovers, err)
+	}
+	got, err := Solve(t.Context(), request.WithByproductProducts([]int{1803}, false))
+	if err != nil || len(got.ByproductTargets) != 0 || got.FlowGraph.Digest != base.FlowGraph.Digest {
+		t.Fatalf("一比一补回全部余料不应增加生产：额外交付 %v，剩余 %v，原料 %v，错误 %v", got.ByproductTargets, got.Leftovers, got.RawInputs, err)
+	}
+}
+
 // byproductTestRate 职责：汇总指定物品的量化字段；使用：比较回归测试的原料及余料；边界：不涉及设施或路线容量。
 func byproductTestRate(rows []ItemRate, id int) float64 {
 	var result float64

@@ -22,13 +22,14 @@ import (
 
 // ProductionOptions 职责：携带生成策略；使用：Generate；边界：仅影响当前星球蓝图。
 type ProductionOptions struct {
-	firstVerifiedLayout bool        // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
-	nearMineTowers      bool        // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
-	reverseMineHeading  bool        // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。
-	multiBeltMining     bool        // 大矿机最大化模式允许实际接通多个出矿口；预检、基础施工和扩采使用相同的出带策略。
-	minePacking         minePacking // 大矿机合同耗尽后，给该矿种优先试同等出带、少占矿点的布局。
-	dedicatedRelayItem  int         // 已证实机位超限时，对主负担货物重试专用中继。
-	secondRelayItem     int         // 首个专用中继仍使另一货种超限时，保留两种已观测的专用分配。
+	firstVerifiedLayout      bool        // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
+	retrySmallMineProjection bool        // 仅本星已证实有终版采点变化时按守边重新选址。
+	nearMineTowers           bool        // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
+	reverseMineHeading       bool        // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。
+	multiBeltMining          bool        // 大矿机最大化模式允许实际接通多个出矿口；预检、基础施工和扩采使用相同的出带策略。
+	minePacking              minePacking // 大矿机合同耗尽后，给该矿种优先试同等出带、少占矿点的布局。
+	dedicatedRelayItem       int         // 已证实机位超限时，对主负担货物重试专用中继。
+	secondRelayItem          int         // 首个专用中继仍使另一货种超限时，保留两种已观测的专用分配。
 	// subdivision 记录本次整星装配是否采用过独立小工区，以及原整块后备的进度。
 	subdivision *moduleSubdivision
 	// DroneCargo/DroneSpeed 使用当前存档的单机载量与速度，供本地矿料配送的飞行用电核验。
@@ -116,7 +117,20 @@ func generateProduction(ctx context.Context, input ProductionRequest) (Productio
 func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, expansion *clusterMining) (ProductionResult, error) {
 	trial := &moduleSubdivision{retryFastSite: input.Plan.RetryFactoryTemplates}
 	input.Options.subdivision = trial
-	result, err := generate(ctx, input, nil, expansion)
+	run := func() (ProductionResult, error) {
+		result, err := generate(ctx, input, nil, expansion)
+		var failure *Error
+		if ctx.Err() == nil && !input.Options.retrySmallMineProjection && errors.As(err, &failure) && failure.Code == "PLANET_MINING_PROJECTION" {
+			// 只重跑已证实投影改变覆盖的这颗星，守边重试不沿用原矿路凭证或制造回放游标。
+			input.Options.retrySmallMineProjection = true
+			ctx = WithMiningWitness(ctx, nil)
+			trial.placed, trial.replayed = 0, manufacturingPlacementKey{}
+			trial.usedFastSite, trial.usedGroupReplay, trial.used = false, false, false
+			return generate(ctx, input, nil, expansion)
+		}
+		return result, err
+	}
+	result, err := run()
 	if err != nil && (trial.usedFastSite || trial.usedGroupReplay || trial.used) {
 		// 已实测并接通的制造布局可以先试补机组。分工层保留未缩区、未回放的原合同后备。
 		if deferred := industryplan.DeferFastLayoutPower(ctx, err); deferred != nil {
@@ -139,7 +153,7 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 		// 快速首轮的制造站已参与后续塔位、供电和整星校验，失败时从原设施与原组顺序重来。
 		trial.retryFastSite, trial.usedFastSite, trial.used, trial.usedGroupReplay, trial.placed = true, false, false, false, 0
 		trial.replayed = manufacturingPlacementKey{}
-		result, err = generate(ctx, input, nil, expansion)
+		result, err = run()
 	}
 	if err != nil && ctx.Err() == nil && trial.usedGroupReplay {
 		// 已采用的落点可能影响后续塔位和接电。禁用本次工区回放，按原顺序完整重验。
@@ -149,7 +163,7 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 			jobs.placements.forget(trial.replayed)
 		}
 		trial.replayed = manufacturingPlacementKey{}
-		result, err = generate(ctx, input, nil, expansion)
+		result, err = run()
 	}
 	if err != nil && ctx.Err() == nil && trial.replayed.planetID != 0 && shouldRetryManufacturingPlacement(err) {
 		jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
@@ -158,7 +172,7 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 		jobs.placementFallbacks.Add(1)
 		trial.replayed, trial.used, trial.placed = manufacturingPlacementKey{}, false, 0
 		// 保留模板和逐块落点提示，恢复完整装配以重验后续物流或供电与工区的相互占用。
-		result, err = generate(ctx, input, nil, expansion)
+		result, err = run()
 		if err != nil && shouldRetryManufacturingPlacement(err) {
 			jobs.placements.forget(replayed)
 		}
@@ -166,14 +180,14 @@ func generateWithLayoutRetries(ctx context.Context, input ProductionRequest, exp
 	if err != nil && trial.used && ctx.Err() == nil {
 		// 小工区补救可能多占塔位或用电。后续校验失败时恢复原整块与原选区顺序。
 		trial.retryWhole, trial.placed = true, 0
-		result, err = generate(ctx, input, nil, expansion)
+		result, err = run()
 	}
 	var collision *storagePolePlacementFailure
 	if ctx.Err() == nil && errors.As(err, &collision) {
 		// 本星其余位置保持原搜索候选；在接端口和复核电网之前，不能继续选已知撞对原落点。
 		trial.avoidFinalPole, trial.retryGroupReplay, trial.placed = collision, true, 0
 		trial.replayed = manufacturingPlacementKey{}
-		if moved, movedErr := generate(ctx, input, nil, expansion); movedErr == nil {
+		if moved, movedErr := run(); movedErr == nil {
 			return moved, nil
 		} else if ctx.Err() != nil {
 			return ProductionResult{}, ctx.Err()
@@ -312,6 +326,10 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 			// 反向试排到此已确定不能替换原图；空蓝图只在内部表示未获选，不能作为施工缓存或交付。
 			return ProductionResult{Mining: mining}, nil
 		}
+	}
+	if slices.ContainsFunc(mining, func(row MiningCoverage) bool { return row.FacilityID == 2301 }) {
+		points := miningVeinPoints(&request, input)
+		request.smallMineProjection = &smallMineProjection{points, indexVeinNeighborhoods(points, minerScanRadius)}
 	}
 	if expansion != nil && expansion.trimPower && expansion.placed > 0 && plan.Power != nil {
 		return finishClusterPower(ctx, input, request, actual, mining, baseMines, catalog, stage)

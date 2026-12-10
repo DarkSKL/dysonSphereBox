@@ -66,8 +66,9 @@ func excessWarehouseItemOn(req Request, r Result, onlyPlanet int64, measuredItem
 
 // StorageSiteError 回传实摆失败的仓储品种。使用：为自动仓尝试在生产星保留该余料；边界：纯交付塔不足不产生该反馈。
 type StorageSiteError struct {
-	ItemID int   // 需要剩余库存的物品。
-	Err    error // 逐星施工对落点及缺塔数的原始诊断。
+	ItemID          int   // 需要剩余库存的物品。
+	MissingStations int   // 实摆缺少的塔位，供可选加工估算缩量，零表示没有实测数。
+	Err             error // 逐星施工对落点及缺塔数的原始诊断。
 }
 
 // Error 保留玩家可以定位的施工信息。

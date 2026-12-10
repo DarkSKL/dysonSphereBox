@@ -79,6 +79,26 @@ func mergeRetainedSurveyedSources(policy assignment, surveyed map[int]map[int64]
 // surveyedGainsCoverShortfalls 只决定合并候选的先后顺序。只要本批任何采集物料仍有已报缺额，原联合修复先走。
 // 回执只来自当前试摆，不证明新增航路一定可通，也不限制随后探索其他采集位置。
 func surveyedGainsCoverShortfalls(old, next assignment, book Result, first int64, failure *SourcePlacementError, batch *siteFeedbackBatch) bool {
+	deficits := sourceShortfalls(book, first, failure, batch)
+	byItem := map[int]float64{}
+	for key, shortage := range deficits {
+		byItem[key.itemID] += shortage
+	}
+	for item, shortage := range byItem {
+		var gain float64
+		for id, rate := range next.surveyedMining[item] {
+			gain += max(0, rate-old.surveyedMining[item][id])
+		}
+		if significant(shortage - gain) {
+			return false
+		}
+	}
+	return len(byItem) > 0
+}
+
+// sourceShortfalls 职责：从同轮实际开工合同和实接矿口还原缺口；使用：联合采矿修复及加工缩量；
+// 边界：同星同矿只记最大实测缺口，未考察的地点不计为缺矿。
+func sourceShortfalls(book Result, first int64, failure *SourcePlacementError, batch *siteFeedbackBatch) map[resourceSite]float64 {
 	amounts := map[resourceSite]float64{}
 	for _, site := range book.Planets {
 		for _, mine := range site.Mines {
@@ -99,26 +119,15 @@ func surveyedGainsCoverShortfalls(old, next assignment, book Result, first int64
 		}
 	}
 	record(first, failure)
-	for _, fail := range batch.others {
-		var issue *SourcePlacementError
-		if errors.As(fail.err, &issue) {
-			record(fail.planetID, issue)
+	if batch != nil {
+		for _, fail := range batch.others {
+			var issue *SourcePlacementError
+			if errors.As(fail.err, &issue) {
+				record(fail.planetID, issue)
+			}
 		}
 	}
-	byItem := map[int]float64{}
-	for key, shortage := range deficits {
-		byItem[key.itemID] += shortage
-	}
-	for item, shortage := range byItem {
-		var gain float64
-		for id, rate := range next.surveyedMining[item] {
-			gain += max(0, rate-old.surveyedMining[item][id])
-		}
-		if significant(shortage - gain) {
-			return false
-		}
-	}
-	return len(byItem) > 0
+	return deficits
 }
 
 // combineSourcePlacementLimits 保留当前普通修正，同时把后续矿种实接量加入联合备选。

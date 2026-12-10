@@ -13,7 +13,7 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
-// appendTransit 职责：为未覆盖且收支相等的物料建立双塔无人机中转；使用：能源回执完成后、船队补塔及接电之前；边界：按对端补齐流量，不用库存或中转替代未完成的生产消耗。
+// appendTransit 职责：为未覆盖且收支相等的物料建立无人机中转和净交付塔；使用：能源回执完成后、船队补塔及接电之前；边界：交付不参与星际发货，中转不替代未完成的生产消耗或仓储容量。
 func appendTransit(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
 	handled := map[int]bool{}
 	for _, first := range input.Plan.Ports {
@@ -21,8 +21,8 @@ func appendTransit(ctx context.Context, req *Request, input ProductionRequest, a
 			continue
 		}
 		handled[first.ItemID] = true
-		var pending []industryplan.Port
-		var inbound, outbound float64
+		var pending, deliveries []industryplan.Port
+		var inbound, outbound, deliveryRate float64
 		roles := map[[2]int]bool{}
 		for _, want := range input.Plan.Ports {
 			if want.ItemID != first.ItemID {
@@ -36,7 +36,7 @@ func appendTransit(ctx context.Context, req *Request, input ProductionRequest, a
 				local, remote = 1, 0
 			case "export":
 				local, remote = 2, 1
-			case "external-export":
+			case "external-export", "delivery":
 				local, remote = 2, 0
 			default:
 				continue
@@ -50,15 +50,26 @@ func appendTransit(ctx context.Context, req *Request, input ProductionRequest, a
 			if left <= 1e-8 {
 				continue
 			}
+			// 只有新增中转速率经过验证；原有回执和库存由 addActualPort 保留。
+			want.StorageItems = 0
+			if want.Kind == "delivery" {
+				deliveryRate += left
+				deliveries = append(deliveries, want)
+				continue
+			}
 			if local == 1 {
 				inbound += left
 			} else {
 				outbound += left
 			}
 			roles[[2]int{local, remote}] = true
-			// 只有新增中转速率经过验证；原有回执和库存由 addActualPort 保留。
-			want.StorageItems = 0
 			pending = append(pending, want)
+		}
+		// 已能结清的纯中转不能占用未接通的交付。只有进口余量同时覆盖两者时，才增设不发船的取货槽。
+		if deliveryRate > 1e-8 && math.Abs(inbound-(outbound+deliveryRate)) <= quant.FlowTolerance(inbound, outbound+deliveryRate) {
+			outbound += deliveryRate
+			pending = append(pending, deliveries...)
+			roles[[2]int{2, 0}] = true
 		}
 		if inbound <= 1e-8 || outbound <= 1e-8 || math.Abs(inbound-outbound) > quant.FlowTolerance(inbound, outbound) {
 			continue
@@ -81,6 +92,9 @@ func appendTransit(ctx context.Context, req *Request, input ProductionRequest, a
 		}
 		for _, port := range pending {
 			addActualPort(actual, port)
+			if port.Kind == "delivery" {
+				actual.Warnings = append(actual.Warnings, fmt.Sprintf("物品 %d 的净交付从本地需求、星际仓储的塔取出；该槽不参与星际发货，待供电和运送稳定后按净交付量领取。", port.ItemID))
+			}
 		}
 	}
 	return nil

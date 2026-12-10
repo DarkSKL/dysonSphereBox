@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"time"
 )
@@ -38,6 +39,22 @@ func (req Request) WithByproductProducts(productIDs []int, onlySurplusInputs boo
 	req.byproductProducts = slices.Clone(productIDs)
 	req.onlySurplusInputs = onlySurplusInputs
 	return req
+}
+
+// WithByproductOutputLimits 职责：按实际施工条件限制可选产量；使用：产业规划重试；边界：保留候选顺序与补料设置，零表示本次不加工该产品。
+func (req Request) WithByproductOutputLimits(limits map[int]float64) Request {
+	req.byproductOutputLimits = maps.Clone(limits)
+	return req
+}
+
+// limitByproductQuantity 职责：在物料上限内进一步约束可选交付；使用：按固定产量回求辅料前；边界：不直接修改配方执行量或库存。
+func (req Request) limitByproductQuantity(itemID int, maximum *big.Rat) *big.Rat {
+	if rate, ok := req.byproductOutputLimits[itemID]; ok && !math.IsNaN(rate) && !math.IsInf(rate, 0) {
+		if cap := materialNumber(max(0, rate)); cap.Cmp(maximum) < 0 {
+			return cap
+		}
+	}
+	return maximum
 }
 
 // unlockedChoices 职责：替换尚未解锁的默认制造配方；使用：存档模式构图前；边界：保留玩家显式选择，实际执行时再报告锁定配方，外供及未使用的配方不阻塞规划。

@@ -7,6 +7,8 @@ import (
 
 // Request 职责：定义全新产线与全球规划设置；使用：调用 Plan；边界：固定量化配方与设备。
 type Request struct {
+	// byproductTrial 职责：保存可选加工当轮的仓位与量化证据；使用：失败后选择低一档；边界：不限制普通主订单。
+	byproductTrial *byproductTrial
 	// retainDevelopmentSeed 让普通基准额外留存其实际配方和分工，供本次同产量撤站试排。
 	retainDevelopmentSeed bool
 	// organicOpeningSurvey 只给先行的新工艺设置联合矿源让步，不改变普通或完整复验的限制。
@@ -189,6 +191,8 @@ type Mine struct {
 
 // PlanetPlan 职责：传递一颗星球的可信制造切片和出入口；使用：逐星球蓝图；边界：可能只有采集或交付。
 type PlanetPlan struct {
+	// PackStorage 职责：允许大宗自动仓的纯进口余料使用独立槽共塔；使用：单星装配；边界：不变更货物角色或指定仓。
+	PackStorage bool `json:"-"`
 	// OutboundVesselMW 为本星按满载发船且不抵扣回程带货的平均派船用电。
 	OutboundVesselMW float64 `json:"outboundVesselMw,omitempty"`
 	// OutboundFleet 按货种列出本星发船的并发船时；每座实际远供塔共享其全部船位。
@@ -367,9 +371,11 @@ type DevelopmentRelocation struct {
 type Result struct {
 	developmentSeed *developmentSeed
 	// Development 只在启用固定目标工地合并时提供，普通订单没有撤站回执。
-	Development       *DevelopmentReport `json:"development,omitempty"`
-	miningSnapshotID  string
-	expansionSeed     *assignment
+	Development      *DevelopmentReport `json:"development,omitempty"`
+	miningSnapshotID string
+	expansionSeed    *assignment
+	// autoWarehouseID 保存本候选试排的单仓星，供优先核验与未通过航路预检时寻找备选。
+	autoWarehouseID   int64
 	postPowerShipping map[int64]float64
 	settledAutoPower  map[int64]int
 	AchievedTargets   []quant.Target  `json:"achievedTargets"`

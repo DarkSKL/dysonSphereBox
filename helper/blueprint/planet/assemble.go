@@ -179,6 +179,9 @@ func buildPlanet(ctx context.Context, request Request, placementVerified bool) (
 			return Result{}, err
 		}
 	}
+	if err := verifySmallMinerProjection(ctx, request, doc, anchor); err != nil {
+		return Result{}, err
+	}
 	encoded, err := blueprint.Encode(doc, 1)
 	if err != nil {
 		return fail(Object{}, "PLANET_ENCODE", err.Error())

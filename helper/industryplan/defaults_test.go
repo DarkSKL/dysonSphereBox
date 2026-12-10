@@ -74,6 +74,69 @@ func TestCompareFireIce(t *testing.T) {
 	}
 }
 
+// TestCompareFireIceRetainsByproductOutput 职责：复现补氢产生的余油触发改换主单氢源；使用：自动配方回归；边界：不能以不加工时的设备数冒充同交付的改善。
+func TestCompareFireIceRetainsByproductOutput(t *testing.T) {
+	data, err := quant.LoadDataset("Vanilla")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := quant.Request{
+		Targets: []quant.Target{{ItemID: 6006, RatePerMinute: 1000}},
+		Settings: quant.Settings{
+			DirectResourceItemIDs: []int{1003},
+			MineralizeList:        map[string]bool{"临界光子": true},
+		},
+	}
+	for _, recipe := range data.Recipes {
+		choice := quant.RecipeScheme{}
+		if recipe.Proliferator&2 != 0 {
+			choice.ProductionMode, choice.IncreasePoints = 2, 4
+		}
+		q.Scheme.SchemeForRecipe = append(q.Scheme.SchemeForRecipe, choice)
+	}
+	primary, err := quant.Solve(t.Context(), q)
+	if err != nil || recipeItemRate(primary.Leftovers, 1122) == 0 || recipeItemRate(primary.Leftovers, 1114) != 0 {
+		t.Fatalf("主订单应只有待加工的反物质，无余油：%+v，%v", primary.Leftovers, err)
+	}
+	req, _, err := normalize(Request{Preference: "construction", AllowByproductSupplement: true, Quant: q.WithByproductProducts([]int{1803, 1608}, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := quant.Solve(t.Context(), req.Quant)
+	if err != nil || len(base.ByproductTargets) != 1 || base.ByproductTargets[0].ItemID != 1803 || recipeItemRate(base.Leftovers, 1114) == 0 {
+		t.Fatalf("补氢制造燃料棒后应有余油：%+v，%+v，%v", base.ByproductTargets, base.Leftovers, err)
+	}
+	world := World{RecipeUnlocked: func(id int) bool { return id == 32 }, Planets: []Planet{
+		{ID: 101, Buildable: true, Resources: []Resource{{ItemID: 1011, Kind: "solid", Source: "saved", Count: 1000}}},
+	}}
+	if _, trial, ok := compareFireIce(t.Context(), req, world, base); ok {
+		t.Fatalf("不得因取消加工而采用更少机器的配方，原交付 %v、候选交付 %v、候选余料 %v", base.ByproductTargets, trial.ByproductTargets, trial.Leftovers)
+	}
+	t.Run("裂解仅为辅料供氢", func(t *testing.T) {
+		unlocked := world
+		unlocked.RecipeUnlocked = func(id int) bool { return id == 58 }
+		trial, result, ok := compareOilCracking(t.Context(), req, unlocked, base)
+		oldOil, newOil := recipeItemRate(base.Leftovers, 1114), recipeItemRate(result.Leftovers, 1114)
+		if !ok || !slices.Equal(result.ByproductTargets, base.ByproductTargets) || newOil <= 0 || newOil >= oldOil/3 ||
+			recipeItemRate(result.Leftovers, 1122) != 0 || recipeItemRate(result.RawInputs, 1208) != recipeItemRate(base.RawInputs, 1208) ||
+			!slices.Equal(result.ExternalInputItemIDs, base.ExternalInputItemIDs) {
+			t.Fatalf("裂解应保持交付和临界光子需求，只降低副产油：%v，%v，油 %.6g→%.6g/min，原料 %v", ok, result.ByproductTargets, oldOil, newOil, result.RawInputs)
+		}
+		unchanged, err := quant.Solve(t.Context(), trial.Quant.WithByproductProducts(nil, false))
+		if err != nil || unchanged.FlowGraph.Digest != primary.FlowGraph.Digest {
+			t.Fatalf("裂解不能重选主单的配方与净物料账：%v", err)
+		}
+		if _, _, ok := compareOilCracking(t.Context(), req, world, base); ok {
+			t.Fatal("未解锁裂解不应自动启用")
+		}
+		explicit := req
+		explicit.Quant.Scheme.ItemRecipeChoices = map[string]int{"氢": 1}
+		if _, _, ok := compareOilCracking(t.Context(), explicit, unlocked, base); ok {
+			t.Fatal("裂解不得覆盖玩家明确选择的氢配方")
+		}
+	})
+}
+
 // TestWarpDistanceMatchesBlueprintParameter 职责：保持估算与整数塔参数一致；使用：默认、原版下界和编码边界回归；边界：零保留既有缺省语义。
 func TestWarpDistanceMatchesBlueprintParameter(t *testing.T) {
 	for _, tc := range []struct{ input, want float64 }{{0, 120000}, {20000, 20000}, {60000.25, 60000}, {math.MaxInt32, math.MaxInt32}} {

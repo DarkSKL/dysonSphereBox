@@ -1,0 +1,167 @@
+package industryplan
+
+// 文件职责：验证自动仓排序、电力和仓星修复；使用：可控世界的规划回归；边界：模拟施工回执不代替原版真档验收。
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"DysonSphereBox/helper/quant"
+)
+
+// TestAutomaticWarehouseSelectsReceivableSlots 职责：同等可建陆面按真实收货槽选仓；使用：两种大宗余料；边界：保留完整库存与单仓。
+func TestAutomaticWarehouseSelectsReceivableSlots(t *testing.T) {
+	req, profile, err := normalize(Request{StorageMinutes: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin, empty = 101, 102
+	book := quant.Result{
+		Leftovers:        []quant.ItemRate{{ItemID: 1114, RatePerMinute: 10000}, {ItemID: 1122, RatePerMinute: 20000}},
+		ByproductTargets: []quant.Target{{ItemID: 1803, RatePerMinute: 1}},
+	}
+	c := candidate{req: req, center: origin, profile: profile, world: map[int64]*location{
+		origin: {planet: Planet{ID: origin, StarID: 1, DrySurface: true}, balance: map[int]float64{1122: 20000}},
+		empty:  {planet: Planet{ID: empty, StarID: 1, DrySurface: true, Position: [3]float64{4000}}},
+	}}
+	c.selectWarehouse(book, []int64{origin, empty}, assignment{})
+	if c.storage != empty {
+		t.Fatalf("同等施工条件下，集中进口只需120座塔，产地混合收货需180座，实际选中 %d", c.storage)
+	}
+}
+
+// TestAutomaticWarehousePreservesNonautomaticContracts 职责：核对重仓优先选有地、可送货、有电的星球；
+// 使用：正常、明确指定及禁运对照；边界：仓星选择不改玩家显式请求或普通无加工订单。
+func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
+	const item = 1122
+	world := map[int64]*location{
+		101: {planet: Planet{ID: 101, StarID: 1, DrySurface: true}, balance: map[int]float64{item: 20000},
+			plan: PlanetPlan{Plan: quant.Result{MachineCount: 800}}},
+		102: {planet: Planet{ID: 102, StarID: 1, Position: [3]float64{2000}}},
+		103: {planet: Planet{ID: 103, StarID: 1, DrySurface: true, Position: [3]float64{4000}}},
+		104: {planet: Planet{ID: 104, StarID: 1, DrySurface: true, Position: [3]float64{6000}}},
+		105: {planet: Planet{ID: 105, StarID: 1, DrySurface: true, Position: [3]float64{8000}}},
+	}
+	off := false
+	for _, tc := range []struct {
+		name        string
+		byproduct   bool
+		distribute  bool
+		noLogistics bool
+		fixed       int64
+		want        int64
+		auto        bool
+	}{
+		{name: "许建设旱星并供电", byproduct: true, want: 105, auto: true},
+		{name: "原单", want: 101},
+		{name: "原定仓", byproduct: true, fixed: 102, want: 102},
+		{name: "分仓", byproduct: true, distribute: true, want: 101},
+		{name: "禁物流", byproduct: true, noLogistics: true, want: 101},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := Request{EnablePower: true, StoragePlanetID: tc.fixed, AllowDistributedStorage: tc.distribute,
+				Energy: EnergySettings{Overrides: []EnergyOverride{{PlanetID: 103, Choice: EnergyChoice{Mode: "grid", GridCapacityMW: 1}}}}}
+			if tc.noLogistics {
+				request.EnableLogistics = &off
+			}
+			req, profile, err := normalize(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			book := quant.Result{Leftovers: []quant.ItemRate{{ItemID: item, RatePerMinute: 20000}}}
+			if tc.byproduct {
+				book.ByproductTargets = []quant.Target{{ItemID: 1803, RatePerMinute: 1}}
+			}
+			c := candidate{req: req, center: 101, world: world, profile: profile, remoteRules: func(from, to, cargo int64) (bool, bool) {
+				return false, from == 101 && to == 104 && cargo == item
+			}}
+			c.selectWarehouse(book, []int64{101, 102, 103, 104, 105}, assignment{})
+			if c.storage != tc.want || (c.storageDemand(tc.want) > 0) != tc.auto || c.req.StoragePlanetID != tc.fixed {
+				t.Fatalf("仓星 %d，待机功率 %.3f，显式仓 %d", c.storage, c.storageDemand(tc.want), c.req.StoragePlanetID)
+			}
+		})
+	}
+}
+
+// TestAutomaticWarehouseRetargetKeepsProcessingOrder 职责：验证同档仓位不够时改仓而不减产；
+// 使用：原订单固定交付、仓星自动选址的跨星分工；边界：实际运送、库存与新仓电力必须同时通过。
+func TestAutomaticWarehouseRetargetKeepsProcessingOrder(t *testing.T) {
+	const hydrogen, graphite = 1120, 1109
+	const center, fullWarehouse, newWarehouse, delivery = 101, 102, 103, 104
+	dataset, err := quant.LoadVanillaDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cracking := slices.Index(dataset.Choices["高能石墨"], dataset.RecipeByID[58]) + 1
+	off := false
+	req := Request{
+		Quant: quant.Request{
+			Targets: []quant.Target{{ItemID: hydrogen, RatePerMinute: 300}},
+			Scheme:  quant.Scheme{ItemRecipeChoices: map[string]int{"高能石墨": cracking}},
+		},
+		EnableMining: &off, StorageMinutes: 6000, CenterPlanetID: center, TargetPlanetIDs: []int64{delivery},
+		EnablePower: true, AllowByproductSupplement: true, ByproductProductIDs: []int{graphite},
+	}
+	world := World{Planets: []Planet{
+		{ID: center, StarID: 1, Buildable: true, ResourcesKnown: true, HasFactory: true, DrySurface: true},
+		{ID: fullWarehouse, StarID: 1, Buildable: true, ResourcesKnown: true, DrySurface: true, Position: [3]float64{6000}},
+		{ID: newWarehouse, StarID: 1, Buildable: true, ResourcesKnown: true, DrySurface: true, Position: [3]float64{8000}},
+		{ID: delivery, StarID: 1, Buildable: true, ResourcesKnown: true, HasFactory: true, DrySurface: true, Position: [3]float64{10000}},
+	}}
+	var seen, attempted int64
+	result, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		for _, p := range site.Ports {
+			if p.Kind == "storage" && p.ItemID == hydrogen {
+				if site.PlanetID == fullWarehouse {
+					seen++
+					return PlanetActual{}, &StorageSiteError{ItemID: hydrogen, MissingStations: 100, Err: errors.New("当前仓星容不下")}
+				}
+				if site.PlanetID == newWarehouse {
+					attempted++
+					if site.Power == nil || site.Power.PowerMW <= 0 {
+						t.Fatal("纯收货仓不能省略所选供电")
+					}
+				}
+			}
+		}
+		return PlanetActual{Ports: site.Ports, Power: site.Power}, nil
+	}, nil)
+	if err != nil || !result.Verified || seen != 1 || attempted != 1 ||
+		!slices.Equal(result.AchievedTargets, req.Quant.Targets) ||
+		!slices.Equal(result.ByproductProducts, []quant.Target{{ItemID: graphite, RatePerMinute: 600}}) || result.StoragePlanetID != newWarehouse {
+		t.Fatalf("应保留原主订单与同档加工并换到可通仓星：首仓退件 %d，新仓复核 %d，仓星 %d，加工 %v，状态 %s，说明 %v，错误 %v",
+			seen, attempted, result.StoragePlanetID, result.ByproductProducts, result.Status, result.Warnings, err)
+	}
+	var in, stored float64
+	for _, port := range result.Actuals[newWarehouse].Ports {
+		if port.ItemID != hydrogen {
+			continue
+		}
+		switch port.Kind {
+		case "import":
+			in += port.RatePerMinute
+		case "storage":
+			stored += float64(port.StorageItems)
+		}
+	}
+	if in != 600 || stored != 600*req.StorageMinutes {
+		t.Fatalf("换仓后应按全部原量从生产星重算运输与库存，实际入仓 %g/min 库存 %g", in, stored)
+	}
+}
+
+// TestWarehouseTowerBudgetCountsDifferentCargoSlots 职责：确保自动仓按独立货槽推算待机；
+// 使用：出货与纯进口仓的对照；边界：同一物品的多槽必须占用不同塔。
+func TestWarehouseTowerBudgetCountsDifferentCargoSlots(t *testing.T) {
+	const oil, antimatter = 1114, 1122
+	left := []quant.ItemRate{{ItemID: oil, RatePerMinute: 17670.158267}, {ItemID: antimatter, RatePerMinute: 47536.244770}}
+	site := &location{}
+	if got := warehouseTowerBudget(site, left, 60, 10000, 4); got != 286 {
+		t.Fatalf("约107油槽+286反物质槽，纯仓按286座塔共同核验待机，得到%d", got)
+	}
+	site.plan.Ports = []Port{{ItemID: oil, Kind: "export", RatePerMinute: 10}}
+	if got := warehouseTowerBudget(site, left, 60, 10000, 4); got != 393 {
+		t.Fatalf("本星有油的独立合同，不将该品种与反物质共算待机，得到%d", got)
+	}
+}

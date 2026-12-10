@@ -11,11 +11,12 @@ import (
 
 // miningHistoryKey 按星球、塔距和采样次序分别保留最近一次真实矿机序列。
 type miningHistoryKey struct {
-	planet         int64
-	nearMineTowers bool
-	reverseHeading bool
-	multiBelt      bool
-	packingOrder   uint8
+	planet          int64
+	nearMineTowers  bool
+	retryProjection bool // 正常位姿与本星守边重试不能共用缓存。
+	reverseHeading  bool
+	multiBelt       bool
+	packingOrder    uint8
 }
 
 // miningPackingOrder 区分常规、粗格优先、细格优先和反种子等有限策略。
@@ -81,7 +82,7 @@ func beginMiningReplay(ctx context.Context, req *Request, input ProductionReques
 		return nil
 	}
 	large := hasLargeMining(input.Plan.Mines)
-	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers,
+	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers, retryProjection: input.Options.retrySmallMineProjection,
 		reverseHeading: input.Options.reverseMineHeading, multiBelt: input.Options.multiBeltMining && large, packingOrder: miningPackingOrder(input.Options.minePacking)}}
 	r.current = miningHistory{snapshot: input.Resources.SHA256, foundation: req.Foundation, tick: input.Resources.Tick,
 		belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers,

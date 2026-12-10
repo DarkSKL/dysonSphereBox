@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"DysonSphereBox/helper/blueprint"
+	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/transport"
@@ -316,6 +317,9 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 			(i == 1 || i == 0 && large) && surface.occupied.stationConflict(pt, obj.Building.ItemID) ||
 			i == 1 && surface.minerals.conflicts(pt, radius) ||
 			i >= 2 && surface.minerals.conflicts(pt, .45) {
+			return nil, nil, 0, errMiningWitnessMiss
+		}
+		if i == 1 && !large && buildcore.PlanetStaticOverlap(catalog, miner.Building, obj.Building, center, pt) {
 			return nil, nil, 0, errMiningWitnessMiss
 		}
 	}

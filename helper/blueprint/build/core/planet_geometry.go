@@ -21,6 +21,39 @@ func PlanetInserterBoxes(ctx context.Context, records [3]blueprint.Building, sta
 	return (&surfaceEncoding{}).surfaceInserterBoxesAtWorld(ctx, records[:], first[:], second[:], nil)
 }
 
+// PlanetStaticOverlap 职责：复用整星终检的静态建造盒判断一对世界落点；使用：模块内实体共同选址；边界：不代替带路、地形或全图检查，无已核对原型时不接受该候选。
+func PlanetStaticOverlap(catalog *placement.Catalog, a, b blueprint.Building, aPoint, bPoint gridgeo.WorldPoint) bool {
+	aRadius, _ := catalog.ColliderRadii(a.ItemID, a.ModelIndex)
+	bRadius, _ := catalog.ColliderRadii(b.ItemID, b.ModelIndex)
+	radius := aRadius + bRadius + .0002
+	if aRadius > 0 && bRadius > 0 {
+		if distance, err := gridgeo.DistanceSquared32(aPoint, bPoint); err == nil && float64(distance) > radius*radius {
+			return false
+		}
+	}
+	as, errA := catalog.Shapes(a.ItemID, a.ModelIndex)
+	bs, errB := catalog.Shapes(b.ItemID, b.ModelIndex)
+	if errA != nil || errB != nil {
+		return true
+	}
+	aOrigin := vector{float64(aPoint.X), float64(aPoint.Y), float64(aPoint.Z)}
+	bOrigin := vector{float64(bPoint.X), float64(bPoint.Y), float64(bPoint.Z)}
+	for _, left := range as {
+		boxA, err := surfaceColliderBox(aOrigin, a.Yaw, left)
+		if err != nil {
+			return true
+		}
+		boxA = nativeStaticConstructionClearance(a.ItemID, boxA)
+		for _, right := range bs {
+			boxB, err := surfaceColliderBox(bOrigin, b.Yaw, right)
+			if err != nil || boxA.Overlaps(nativeStaticConstructionClearance(b.ItemID, boxB)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ValidatePlanetGeometry 职责：复核同一星球内的静态碰撞、传送带接线及物流塔；使用：整星文档编码前；边界：地形、存量和跨星运力由调用方验证。
 func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, latitude int) error {
 	encoding := &surfaceEncoding{areas: document.Areas, plan: &SurfacePlan{

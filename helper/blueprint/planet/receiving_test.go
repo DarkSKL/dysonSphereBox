@@ -248,3 +248,64 @@ func TestGenerateDirectPhotonDelivery(t *testing.T) {
 		})
 	}
 }
+
+// TestPackedReceivingKeepsFullWarehousingAndWarpers 职责：核对大仓同塔独立槽的真实库存、角色和专组；
+// 使用：纯进口精炼油与反物质工包；边界：没有改变货物流量或混入配送、供电、交付的塔。
+func TestPackedReceivingKeepsFullWarehousingAndWarpers(t *testing.T) {
+	const oil, antimatter = 1114, 1122
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capacity, _ := transport.StationItemCapacity(2104)
+	ports := []industryplan.Port{
+		{ItemID: oil, Kind: "import", PeerPlanetID: 102, RatePerMinute: 100},
+		{ItemID: oil, Kind: "storage", RatePerMinute: 100, StorageItems: 10*capacity + 1},
+		{ItemID: antimatter, Kind: "import", PeerPlanetID: 103, RatePerMinute: 200},
+		{ItemID: antimatter, Kind: "storage", RatePerMinute: 200, StorageItems: 19 * capacity},
+	}
+	req, actual := Request{PlanetID: 101}, industryplan.PlanetActual{}
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, PackStorage: true, Ports: ports},
+		Options: ProductionOptions{Setting: build.Setting{RequestStationWarpers: true}}}
+	if err := appendReceiving(t.Context(), &req, input, &actual, catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Objects) != 19 || !reflect.DeepEqual(ports, actual.Ports) {
+		t.Fatalf("11+19纯库存槽应实摆19塔，进口与库存合同不变：%d塔，%+v", len(req.Objects), actual.Ports)
+	}
+	for i := range req.Objects {
+		configureRemoteGroup(&req.Objects[i].Building, 4)
+	}
+	result, err := Build(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := blueprint.Decode(result.Blueprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := 0
+	for _, b := range doc.Buildings {
+		p := b.Parameters
+		if b.ItemID != 2104 || p[6] != 1210 || p[8] != 2 || p[9] != 100 || p[332] != 4 || p[334] != 4 {
+			t.Fatalf("共塔后丢失原版专组或翘曲器补给：建筑 %d", b.Index)
+		}
+		kinds := map[int32]bool{}
+		for slot := range 5 {
+			j := slot * 6
+			if p[j] != oil && p[j] != antimatter {
+				continue
+			}
+			if kinds[p[j]] || p[j+1] != 0 || p[j+2] != 2 || p[j+3] != int32(capacity) {
+				t.Fatalf("库存槽重复或物品的纯远程需求合同被修改：%d/%d", b.Index, slot)
+			}
+			kinds[p[j]] = true
+		}
+		if len(kinds) == 2 {
+			shared++
+		}
+	}
+	if shared != 11 || result.StationStorage[oil] != 11*capacity || result.StationStorage[antimatter] != 19*capacity {
+		t.Fatalf("蓝图的单品实装库容量不符：有%d座共塔，实装%v", shared, result.StationStorage)
+	}
+}

@@ -277,3 +277,50 @@ func TestTransitAfterPartialArtificialStarFuel(t *testing.T) {
 	}
 	check(generated.Result, generated.Actual)
 }
+
+// TestTransitDeliversImportedFuelWithoutTakingExportOrPowerPorts 职责：核对同货进口拆为自耗、外运和交付；使用：燃料中转星回归；边界：交付槽不能配船远供。
+func TestTransitDeliversImportedFuelWithoutTakingExportOrPowerPorts(t *testing.T) {
+	const fuel = 1803
+	plan := industryplan.PlanetPlan{
+		PlanetID:          101,
+		Power:             &industryplan.PowerPlan{FacilityID: 2210, FuelItemID: fuel, Count: 1, PowerMW: 72, FuelRatePerMinute: .6},
+		OutboundFleet:     []industryplan.FleetCargo{{ItemID: fuel, VesselLoad: 1.5}},
+		VesselsPerStation: 10,
+		Ports: []industryplan.Port{
+			{ItemID: fuel, Kind: "delivery", RatePerMinute: 9},
+			{ItemID: fuel, Kind: "import", PeerPlanetID: 102, RatePerMinute: 19.6},
+			{ItemID: fuel, Kind: "power-fuel", RatePerMinute: .6},
+			{ItemID: fuel, Kind: "export", PeerPlanetID: 103, RatePerMinute: 10},
+		},
+	}
+	generated, err := Generate(t.Context(), ProductionRequest{
+		Plan:      plan,
+		Options:   ProductionOptions{DroneCargo: 70, DroneSpeed: 16},
+		Resources: saveanalysis.PlanetResourceDetail{Planet: saveanalysis.PlanetResourceSummary{PlanetID: 101}, Terrain: dryTerrain()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := industryplan.CheckSiteWitness(plan, generated.Actual); err != nil || len(generated.Actual.Ports) != len(plan.Ports) {
+		t.Fatalf("自耗、外运与净交付未一次性结清：%+v，%v", generated.Actual.Ports, err)
+	}
+	doc, err := blueprint.Decode(generated.Blueprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[[2]int32]int{}
+	for _, building := range doc.Buildings {
+		if building.ItemID == 2104 && building.Parameters[0] == fuel && building.Parameters[3] > 0 {
+			roles[[2]int32{building.Parameters[1], building.Parameters[2]}]++
+		}
+	}
+	want := map[[2]int32]int{{2, 2}: 1, {1, 2}: 1, {2, 1}: 1, {2, 0}: 1}
+	if doc.Summary.ItemCounts[2210] != 1 || !reflect.DeepEqual(roles, want) || len(generated.Actual.Fleet) != 1 {
+		t.Fatalf("未生成独立的电厂、到货、发船与交付实物槽：%v，%+v", roles, generated.Actual.Fleet)
+	}
+	fleet := generated.Actual.Fleet[0]
+	station := doc.Buildings[fleet.BuildingIndex]
+	if station.ItemID != 2104 || station.Parameters[0] != fuel || station.Parameters[2] != 1 || fleet.Vessels != 2 {
+		t.Fatalf("发船不能占用交付站：塔 %+v，机队 %+v", station.Parameters[:6], fleet)
+	}
+}

@@ -182,6 +182,8 @@ type Request struct {
 	recipeUnlocked func(int) bool
 	// byproductProducts 职责：记录订单外的可选耗余料产品；使用：产业规划入口设置；边界：不进入普通量化请求协议。
 	byproductProducts []int
+	// byproductOutputLimits 职责：保存可选加工产量上限；使用：施工回退；边界：缺省不限，不改变主订单或补料设置。
+	byproductOutputLimits map[int]float64
 	// onlySurplusInputs 职责：区分直接配料必须已有剩余与允许补齐辅料；使用：可选工序；边界：已受余量限制的物料始终不能补供。
 	onlySurplusInputs bool
 	// Targets 职责：保存目标集合；使用：引擎传递；边界：不隐式改变单位。

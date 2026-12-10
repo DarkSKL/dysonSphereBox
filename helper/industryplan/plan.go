@@ -70,7 +70,9 @@ type assignment struct {
 	// powerSiteLimits 是自动换电源支路的本星实放数量，原候选仍可迁移工序。
 	powerSiteLimits  map[resourceSite]int
 	localSurplusItem int
-	surveyedMining   map[int]map[int64]float64
+	// warehouseAvoid 仅记录本分工中已退件或航路未闭合的自动单仓候选，显式仓不继承它。
+	warehouseAvoid map[int64]bool
+	surveyedMining map[int]map[int64]float64
 	// preferredMiningRoutes 先沿用上一档已接矿区到各工地的运输量，余额继续按当前航线规则分配。
 	preferredMiningRoutes map[int][]Route
 	// measuredCoalLocal 保存上档煤矿自用量；非 nil 时保留旧煤路，再共享实测余量。
@@ -245,6 +247,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 				return
 			}
+			// 已按本轮实摆缺口决定缩减可选加工，让上层直接重算辅料和工地。
+			if req.byproductTrial != nil && req.byproductTrial.reduce {
+				return
+			}
 			if lattice {
 				submitted.keepLatticeRecipe = true
 			} else {
@@ -252,6 +258,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 			out, err = planOnce(ctx, submitted, world, validate, progress, incumbent)
 		}()
+	}
+	if req.byproductTrial != nil {
+		// 重排配方后原工地的库存、矿口和供电退件已不对应本次量化；保留本档的重试规则。
+		*req.byproductTrial = byproductTrial{last: req.byproductTrial.last, quant: req.Quant, plan: base}
 	}
 	if status, message := photonPrecondition(req, base); status != "" {
 		blocked := Result{Plan: base, Status: status, Warnings: []string{message}}
@@ -272,6 +282,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			return blocked, nil
 		}
 		req, base = alternative, plan
+		if req.byproductTrial != nil {
+			req.byproductTrial.quant, req.byproductTrial.plan = req.Quant, base
+		}
 		defer func() {
 			if req.Dyson.Mode == "external" {
 				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过玩家外供上限，已按可用供给重新选择配方。")
@@ -305,6 +318,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			base, err = quant.Solve(ctx, req.Quant)
 			if err != nil {
 				return Result{}, err
+			}
+			if req.byproductTrial != nil {
+				req.byproductTrial.quant, req.byproductTrial.plan = req.Quant, base
 			}
 			count, capped, resolveErr := resolveCandidateResources(ctx, req, world, base, planets, ids, limit, progress)
 			if resolveErr != nil {
@@ -681,6 +697,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	var retainedPrefix retainedPrefixRepair
 	var lastFailure int64
 	lastSingleFleet := false
+	warehouseShifts := map[int64]bool{}
 	originalBatches := map[int64]bool{}
 	originalMeasuredBatches := map[string]bool{}
 	surveyedCenters := map[int64]bool{}
@@ -705,6 +722,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	}
 	defer finishRepair()
 	verify := func(item *Result, previous Result, policy assignment) (int64, error) {
+		if req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 && !req.canDistributeStorage() && policy.verifyFirst == 0 {
+			// 仓位是可选加工量的一部分。重仓提前退件时，不用先复核该份分工的其余工地。
+			policy.verifyFirst = biggestByproductWarehouse(*item)
+		}
 		return verifyCandidate(ctx, item, previous, policy, world, validate, progress)
 	}
 	for repairs := 0; ; repairs++ {
@@ -719,6 +740,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		current.policy.verifyFirst = lastFailure
 		current.policy.verifyFleetFirst = lastSingleFleet
+		if item.autoWarehouseID != 0 && (lastFailure == 0 || current.policy.warehouseAvoid[lastFailure]) {
+			current.policy.verifyFirst, current.policy.verifyFleetFirst = item.autoWarehouseID, false
+		}
 		current.policy.canOpenHost = !current.single && len(item.Planets) > 1 && len(buildable) > len(current.policy.fullFactories)+1
 		// 聚类和旱星分工询问同一批矿区。每个实际分工单独勘查一次，下一轮若有换址仍重新取证。
 		surveyCurrent := sync.OnceValue(func() error {
@@ -965,6 +989,35 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		failed = item
 		firstReason, _, _ := strings.Cut(verifyErr.Error(), "\n")
 		progress(Progress{Phase: "repair", Completed: repairs, PlanetID: badSite, RepairReason: firstReason, Trace: repairTrace(verifyErr)})
+		if !current.single && !warehouseShifts[badSite] {
+			if option, ok := reviseAutomaticWarehouse(req, current.policy, previous, badSite, verifyErr); ok {
+				warehouseShifts[badSite] = true
+				option.initialFuel = slices.Clone(previous.EnergyNeeds)
+				moved := false
+				for len(option.warehouseAvoid) <= 3 && ctx.Err() == nil {
+					local := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
+					id := local.autoWarehouseID
+					if id == 0 || option.warehouseAvoid[id] {
+						break
+					}
+					key := option.searchFingerprint(local)
+					if local.StoragePlanetID == id && (local.Status == "ready" || local.Status == "conditional") && !tried[key] {
+						current, tried[key], moved = evaluated{result: local, policy: option}, true, true
+						progress(Progress{PlanetID: badSite, Trace: &ProgressTrace{Kind: "warehouse-shift", ToPlanetID: id}})
+						break
+					}
+					option.warehouseAvoid[id] = true
+				}
+				if moved {
+					continue
+				}
+			}
+		}
+		if req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 &&
+			req.byproductTrial.shouldRetune(ctx, req, item, badSite, verifyErr) {
+			req.byproductTrial.reduce = true
+			return failed, nil
+		}
 		if current.single {
 			var power *PowerLoadError
 			if errors.As(verifyErr, &power) && power.AvailableMW == nil {
@@ -1901,20 +1954,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		c.world[c.center].balance[supply.ItemID] -= supply.RatePerMinute
 		items[supply.ItemID] = true
 	}
-	c.storage = req.StoragePlanetID
-	if c.storage == 0 {
-		c.storage = c.center
-		maxSurplus := 0.0
-		for _, id := range buildable {
-			total := 0.0
-			for _, item := range base.Leftovers {
-				total += math.Max(0, math.Min(item.RatePerMinute, c.world[id].balance[item.ItemID]))
-			}
-			if total > maxSurplus {
-				c.storage, maxSurplus = id, total
-			}
-		}
-	}
+	c.selectWarehouse(base, buildable, assignment)
 	itemOrder := slices.Sorted(maps.Keys(items))
 	if i := slices.Index(itemOrder, c.prioritySolid); i > 0 {
 		copy(itemOrder[1:i+1], itemOrder[:i])

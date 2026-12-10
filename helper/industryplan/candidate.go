@@ -43,15 +43,17 @@ type candidate struct {
 	req                 Request
 	center              int64
 	storage             int64
-	world               map[int64]*location
-	ids                 []int64
-	nearest             map[int64][]int64
-	geometry            *candidateGeometry
-	profile             transport.VesselProfile
-	result              Result
-	failure             string
-	missing             bool
-	sphereUsed          map[int64]float64
+	// warehouseIdleMW 保存重仓的最低待机负荷，避免纯收货仓在供电闭合前没有任何电源。
+	warehouseIdleMW float64
+	world           map[int64]*location
+	ids             []int64
+	nearest         map[int64][]int64
+	geometry        *candidateGeometry
+	profile         transport.VesselProfile
+	result          Result
+	failure         string
+	missing         bool
+	sphereUsed      map[int64]float64
 
 	// powerSiteLimits 保存自动电源候选在上一轮实际落位的数量上限。
 	powerSiteLimits  map[resourceSite]int

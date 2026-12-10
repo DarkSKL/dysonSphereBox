@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/blueprint"
+	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
@@ -35,6 +36,11 @@ type veinPoint struct {
 type veinNeighborhoods map[uint32][]int
 
 const minerScanRadius = 12
+
+// smallMinerProjectionGuard 职责：标出整星 Area 的 float32 编码和粘贴投影可能影响的矿点；
+// 使用：终版复核及已知投影失败时的本星重新选址。边界：初次选址仍用原版扇区。
+// 200 米球面上，经度量化及多纬带的逐级舍入会移动矿机。真实 3802 星曾因 0.185 毫米移动丢失矿点。
+const smallMinerProjectionGuard = .001
 
 // reformedVeinDepth 为原版铺地后露出固矿原点低于改造地表的距离，单位为米。
 const reformedVeinDepth = .13
@@ -625,13 +631,17 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	pointRate := industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
 	maxLanes := miningOutletCount(options, mine.FacilityID)
 	outletLimit := math.Inf(1)
+	guard := 0.0
+	if options.retrySmallMineProjection {
+		guard = smallMinerProjectionGuard
+	}
 	measure := func(p Position, yaw float64) *minerCandidate {
 		pt, err := world(p)
 		if err != nil {
 			return nil
 		}
 		// 无法采出目标矿石的位姿不需要扫描整套机身与支脚建造盒。
-		ids := minerCoverage(p, pt, yaw, large, mine.ItemID, points, neighborhoods, 255)
+		ids := minerCoverageAt(p, pt, yaw, large, mine.ItemID, points, neighborhoods, 255, guard)
 		if len(ids) == 0 || minerOverlapsVein(p, pt, yaw, shapes, points, neighborhoods, bodyReach) {
 			return nil
 		}
@@ -732,8 +742,13 @@ func minerHitsSphere(delta, right, up, forward placement.Vector, shapes []placem
 	return false
 }
 
-// minerCoverage 职责：复现原版 paste 的采矿区域形状；使用：枚举实际矿点；边界：混矿或联用既有矿点的候选作废。
+// minerCoverage 职责：复现原版 paste 的采矿区域形状；使用：原始选址及凭证；边界：不额外收紧原版扇区。
 func minerCoverage(p Position, pt geometry.WorldPoint, yaw float64, large bool, item int, points []veinPoint, neighborhoods veinNeighborhoods, owners uint8) []int {
+	return minerCoverageAt(p, pt, yaw, large, item, points, neighborhoods, owners, 0)
+}
+
+// minerCoverageAt 职责：扫描采区矿点；使用：守边复核和已确认终版变化后的本星重试；边界：guard 为零时沿用原版边线。
+func minerCoverageAt(p Position, pt geometry.WorldPoint, yaw float64, large bool, item int, points []veinPoint, neighborhoods veinNeighborhoods, owners uint8, guard float64) []int {
 	center := placement.Vector{float64(pt.X), float64(pt.Y), float64(pt.Z)}
 	up := placement.Vector{math.Cos(p.Latitude) * math.Sin(p.Longitude), math.Sin(p.Latitude), -math.Cos(p.Latitude) * math.Cos(p.Longitude)}
 	east := placement.Vector{math.Cos(p.Longitude), 0, math.Sin(p.Longitude)}
@@ -767,9 +782,21 @@ func minerCoverage(p Position, pt geometry.WorldPoint, yaw float64, large bool, 
 		if large {
 			inside = math.Abs(back) <= 7.75 && math.Abs(d.Dot(right)) <= 6.25
 		} else {
-			height := d.Dot(up)
+			height := math.Abs(d.Dot(up))
 			ground := math.Sqrt(max(0, squaredDistance-height*height))
-			inside = ground > 0 && ground <= 7.75 && back/ground >= .73 && math.Abs(height) <= 2
+			const cone = .73
+			if guard > 0 {
+				// 扇边的判据是 back - cone*ground，前后投影和水平距离均会随位置变化。
+				coneGuard := (1 + cone) * guard
+				edge := back - cone*ground
+				if ground > 7.75+guard || height > 2+guard || edge < -coneGuard {
+					continue
+				}
+				if ground <= guard || ground >= 7.75-guard || height >= 2-guard || edge <= coneGuard {
+					return nil
+				}
+			}
+			inside = ground > 0 && ground <= 7.75 && back/ground >= cone && height <= 2
 		}
 		if !inside {
 			continue
@@ -842,9 +869,9 @@ func (req *Request) minerTransportAtDistances(miner Object, options ProductionOp
 			}
 		}
 	}
-	// 大型采矿机本身也参与站距检查，接驳塔在同一批次中尚未将它纳入占用索引。
+	// 同一批次的矿机尚未进入占用索引。大矿机核对专用塔距，小矿机与近端塔核对实际静态建造盒。
 	var minerCenter geometry.WorldPoint
-	if miner.Building.ItemID == 2316 {
+	if miner.Building.ItemID == 2301 || miner.Building.ItemID == 2316 {
 		minerCenter, err = world(miner.First)
 		if err != nil {
 			return nil, 0
@@ -877,6 +904,8 @@ func (req *Request) minerTransportAtDistances(miner Object, options ProductionOp
 			if dx*dx+dy*dy+dz*dz < placement.StationSpacingSquared(2104, 2316, true) {
 				continue
 			}
+		} else if miner.Building.ItemID == 2301 && buildcore.PlanetStaticOverlap(catalog, miner.Building, towerBuilding, minerCenter, pw) {
+			continue
 		}
 		towerIndex := miner.Building.Index + 1
 		tower := Object{Building: towerBuilding, First: towerPoint, Second: towerPoint}
@@ -945,4 +974,69 @@ func addActualPort(actual *industryplan.PlanetActual, next industryplan.Port) {
 		}
 	}
 	actual.Ports = append(actual.Ports, next)
+}
+
+// smallMineProjection 职责：保留原始存档矿点及空间索引；使用：整星 Area 冻结后核对临界小矿机；边界：不包含本轮选址中不断变化的矿权。
+type smallMineProjection struct {
+	points        []veinPoint
+	neighborhoods veinNeighborhoods
+}
+
+// verifySmallMinerProjection 职责：用最终 Area 和真实粘贴锚点证明临界矿机的覆盖；使用：整星编码前；边界：点集变化时不提供产能回执。
+func verifySmallMinerProjection(ctx context.Context, request Request, doc blueprint.Document, anchor Position) error {
+	proof := request.smallMineProjection
+	if proof == nil {
+		return nil
+	}
+	fail := func(row MiningCoverage, message string) error {
+		return &Error{PlanetID: request.PlanetID, Item: row.ItemID, Module: "矿区", Code: "PLANET_MINING_PROJECTION",
+			Message: fmt.Sprintf("小矿机 %d %s", row.BuildingIndex, message)}
+	}
+	var critical []MiningCoverage
+	var records []blueprint.Building
+	for _, row := range request.mineCoverage {
+		if row.FacilityID != 2301 {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if row.BuildingIndex < 0 || row.BuildingIndex >= len(doc.Buildings) || doc.Buildings[row.BuildingIndex].ItemID != 2301 {
+			return fail(row, "在终版缺少对应矿机记录")
+		}
+		record := doc.Buildings[row.BuildingIndex]
+		pt, err := world(row.Position)
+		if err != nil {
+			return err
+		}
+		yaw := float64(record.Yaw)
+		// 余量仅分流需要精确投影的矿机。未命中任何边界的候选不受保守阈值约束。
+		if len(minerCoverageAt(row.Position, pt, yaw, false, row.ItemID, proof.points, proof.neighborhoods, 255, smallMinerProjectionGuard)) != 0 {
+			continue
+		}
+		critical = append(critical, row)
+		records = append(records, record)
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	// 分图只重编对象索引，最终公开锚点的经度归一与此处相同。只投影临界原始记录。
+	anchor.Longitude = math.Remainder(anchor.Longitude, 2*math.Pi)
+	doc.Buildings, doc.Reform = records, nil
+	pasted, err := ProjectDocument(ctx, doc, anchor, "")
+	if err != nil {
+		return err
+	}
+	for i, object := range pasted {
+		row := critical[i]
+		pt, err := world(object.First)
+		if err != nil {
+			return err
+		}
+		ids := minerCoverage(object.First, pt, float64(object.Building.Yaw), false, row.ItemID, proof.points, proof.neighborhoods, 255)
+		if !slices.EqualFunc(ids, row.VeinIDs, func(idx int, id int64) bool { return proof.points[idx].id == id }) {
+			return fail(row, "按最终蓝图坐标粘贴后覆盖改变，本星需以有余量的位置重新选址")
+		}
+	}
+	return nil
 }

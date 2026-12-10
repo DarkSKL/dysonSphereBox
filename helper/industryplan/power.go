@@ -205,7 +205,7 @@ func (c *candidate) planPower() error {
 	fuelSites := 0
 	for _, id := range c.ids {
 		site := c.world[id]
-		mw := (powerDemand(catalog, site) + c.req.postPowerShipping[id]) * max(1, c.powerMultipliers[id])
+		mw := (powerDemand(catalog, site) + c.storageDemand(id) + c.req.postPowerShipping[id]) * max(1, c.powerMultipliers[id])
 		if mw <= 0 {
 			continue
 		}

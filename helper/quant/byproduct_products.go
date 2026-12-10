@@ -130,6 +130,7 @@ func (g *graph) useByproductProduct(ctx context.Context, req Request, product st
 	if err != nil {
 		return 0, 0
 	}
+	solved[0] = req.limitByproductQuantity(g.dataset.ByName[product].ID, solved[0])
 	output, _ := solved[0].Float64()
 	if output <= 1e-8 || math.IsInf(output, 0) {
 		return 0, 0
@@ -192,6 +193,17 @@ func (g *graph) useByproductProduct(ctx context.Context, req Request, product st
 		}
 	}
 	if math.IsInf(cost, 0) || math.IsNaN(cost) {
+		return 0, 0
+	}
+	// 增开质能储存补氢可能把已投入的反物质等量补回。至少一种原余料必须实际减少。
+	consumesSurplus := false
+	for item := range used {
+		if delta[item].Sign() < 0 {
+			consumesSurplus = true
+			break
+		}
+	}
+	if !consumesSurplus {
 		return 0, 0
 	}
 	for i, name := range variables {
