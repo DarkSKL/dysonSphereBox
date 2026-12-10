@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -487,6 +488,21 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			return true, nil
 		}
 		triedEquatorialRegions, equatorialUnplaced, triedSubdivision := false, false, false
+		var timedRegion build.DensityLatitudeOption
+		trySubdivision := func(region build.DensityLatitudeOption) bool {
+			if triedSubdivision || powerFloor > 0 || input.Plan.SinglePlanet || trial == nil || trial.retryWhole ||
+				production.Capacity == nil || production.MachineCount <= 16 || buildcore.CandidateBudgetLimited(ctx) {
+				return false
+			}
+			triedSubdivision = true
+			divided, ok := placeSubdividedModule(ctx, req, input, index, parallel, region, catalog, templates, &boundary)
+			if ok {
+				occupied = divided
+				trial.used = true
+				markPlaced(index)
+			}
+			return ok
+		}
 		for _, region := range ordered {
 			if err := search.Checkpoint(ctx); err != nil {
 				return err
@@ -594,21 +610,14 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					break
 				}
 			}
-			// 可迁星试摆未能放下赤道整块，前面也没有可实放的旋转图。先在待试中纬找两个小工区的落点，再求同区整块。
+			// 赤道整块未能实际落位，先在待试中纬寻找两个半块。高纬后备优先利用赤道余地。
 			splitBeforeNative := relocatable && region.Tier == 2 && equatorialUnplaced && (!cached || value.(moduleTemplate).err != nil)
-			if !triedSubdivision && region.Position == "center" && (splitBeforeNative || region.Tier >= 3 && !cached) && powerFloor == 0 &&
-				!input.Plan.SinglePlanet && input.Options.subdivision != nil && !input.Options.subdivision.retryWhole &&
-				production.Capacity != nil && production.MachineCount > 16 && !buildcore.CandidateBudgetLimited(ctx) {
-				// 高纬后备仍优先利用赤道余地；低纬已试整块的情况下，提前拆分才使用待试中纬。
-				triedSubdivision = true
+			if region.Position == "center" && (splitBeforeNative || region.Tier >= 3 && !cached) {
 				splitRegion := regions[0]
 				if splitBeforeNative {
 					splitRegion = region
 				}
-				if divided, ok := placeSubdividedModule(ctx, req, input, index, parallel, splitRegion, catalog, templates, &boundary); ok {
-					occupied = divided
-					input.Options.subdivision.used = true
-					markPlaced(index)
+				if trySubdivision(splitRegion) {
 					placed = true
 					break
 				}
@@ -632,26 +641,23 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					successKey = reusableTrialKey
 				}
 				template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, independentWorkers, region, timedTrial, false)
-				err = template.err
 				// 多个工作区共享内存预算。执行器拒绝派发时回到原并发核验，不能把资源限额记作纬区无解。
 				var execution *blueprint.Error
-				if independentWorkers > parallel && ctx.Err() == nil && errors.As(err, &execution) && execution.Code == "GEN_E_WORKFLOW" {
+				if independentWorkers > parallel && ctx.Err() == nil && errors.As(template.err, &execution) && execution.Code == "GEN_E_WORKFLOW" {
 					template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, parallel, region, timedTrial, false)
-					err = template.err
-				}
-				if err != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					last = err
-					continue
 				}
 				if reusableTrialKey != "" {
 					key = reusableTrialKey
 				}
 			}
 			if template.err != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				last = template.err
+				if relocatable && region.Position == "center" && region.Tier <= 2 && region.Tier > timedRegion.Tier && templateTimedOut(last) {
+					timedRegion = region
+				}
 				continue
 			}
 			placed, err = place(template, key, region)
@@ -663,6 +669,16 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			}
 			if region.Value == regions[0].Value {
 				equatorialUnplaced = true
+			}
+		}
+		if !placed && timedRegion.Value != "" {
+			// 整块模板耗尽时窗并不能证明原星没有空地。所有原选区都已试过后，用同一合同再实摆一次半块。
+			if err := search.Checkpoint(ctx); err != nil {
+				return err
+			}
+			placed = trySubdivision(timedRegion)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 		}
 		if !placed {
@@ -695,6 +711,19 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		trial.stageManufacturingPlacement(&jobs.placements, placementKey, req.Objects[initialObjects:], boundary, req.GameVersion, directGroups, prefixItems+len(directItems), fastPlan, prefix)
 	}
 	return finishManufacturing(req, input, actual, boundary, directGroups, prefixItems+len(directItems))
+}
+
+// templateTimedOut 检查纯模板合并回执的所有候选，识别单条或多条路由中的限时退件。
+func templateTimedOut(err error) bool {
+	switch issue := err.(type) {
+	case *blueprint.Error:
+		return issue.Code == "GEN_E_TIMEOUT"
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(issue.Unwrap(), templateTimedOut)
+	case interface{ Unwrap() error }:
+		return templateTimedOut(issue.Unwrap())
+	}
+	return false
 }
 
 // stageManufacturingPlacement 只在整星终检后发布快试结果及跨档前缀；普通精确合同保留原准入，重用同一次编码。

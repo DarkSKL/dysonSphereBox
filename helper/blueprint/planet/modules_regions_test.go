@@ -5,6 +5,7 @@ package planet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -117,6 +118,67 @@ func verifySouthernBand(t *testing.T, canRelocate, centersOnly bool) {
 		t.Fatalf("严格解码或64台机器计数错误：%v，%+v", err, doc.Summary.ItemCounts)
 	}
 	t.Logf("两个32机模块成功装入南第二纬带，机器纬行 %.2f..%.2f，实体 %d；实际生成 %d 次，各次装配候选数 %v", minRow, maxRow, built.BuildingCount, len(generationAttempts), generationAttempts)
+}
+
+// TestTimedOutWholeModuleUsesLocalSubdivisions 在整块模板超时的同一工地实摆两块半幅工区，核对原合同与蓝图实体。
+func TestTimedOutWholeModuleUsesLocalSubdivisions(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	plan := moduleRegionTestPlan(t, ctx, 2400)
+	power := true
+	options := ProductionOptions{Setting: build.Setting{NeedPower: &power, BeltLv: 3, InserterLv: 3}, subdivision: &moduleSubdivision{}}
+	site := industryplan.PlanetPlan{PlanetID: 101, Plan: plan, CanRelocate: true}
+	for _, raw := range plan.RawInputs {
+		site.Ports = append(site.Ports, industryplan.Port{ItemID: raw.ItemID, Kind: "external", RatePerMinute: raw.RatePerMinute})
+	}
+	site.Ports = append(site.Ports, industryplan.Port{ItemID: 1101, Kind: "export", PeerPlanetID: 102, RatePerMinute: 2400})
+	material, err := moduleMaterialPlan(ctx, plan, plan.Productions[0], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := independentTemplateIdentity(material, options.Setting, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templates := ctx.Value(templateCacheKey{}).(*sync.Map)
+	for _, region := range build.DensityLatitudeOptions() {
+		if region.Position != "center" || region.Tier > 2 {
+			continue
+		}
+		var issue error = &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "候选没有合适形状"}
+		if region.Tier == 2 {
+			issue = fmt.Errorf("独立制造模板：%w", errors.Join(issue, &blueprint.Error{Code: "GEN_E_TIMEOUT"}))
+		}
+		templates.Store("timed-trial/relocate/"+region.Value+"/"+id, moduleTemplate{err: issue})
+	}
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{PlanetID: site.PlanetID}
+	actual := industryplan.PlanetActual{}
+	err = appendManufacturingRows(ctx, &req, ProductionRequest{Plan: site, Options: options}, &actual, catalog, nil, []int{0})
+	if err != nil || !options.subdivision.used {
+		t.Fatalf("原工地未试成两个半块：%v", err)
+	}
+	for _, want := range site.Ports {
+		var found float64
+		for _, port := range actual.Ports {
+			if port.ItemID == want.ItemID && port.Kind == want.Kind && port.PeerPlanetID == want.PeerPlanetID {
+				found += port.RatePerMinute
+			}
+		}
+		if math.Abs(found-want.RatePerMinute) > quant.FlowTolerance(found, want.RatePerMinute) {
+			t.Fatalf("合同 %+v 的端口流量为 %g", want, found)
+		}
+	}
+	built, err := Build(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := blueprint.Decode(built.Blueprint, true)
+	if err != nil || doc.Summary.ItemCounts[2302] != 32 {
+		t.Fatalf("严格解码或32台电弧炉计数错误：%v", err)
+	}
 }
 
 // TestManufacturingRegionalTemplateProjectsAcrossBands 职责：核对邻带扩展结果能转为整星实体；使用：同32机喷涂模块的高纬投影回归；边界：通过生成器后仍须通过 ProjectDocument 与 Build 的原生几何检查。
