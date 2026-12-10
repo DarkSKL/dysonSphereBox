@@ -27,14 +27,21 @@ const directModuleMachines = 4 * 32
 
 type directSiteSearchKey struct{}
 
-// directSiteSearch 记录大型星球同一任务中连续失败的新直连形状。命中已有模板仍能尝试落位，真实成功后再开放新组合。
-func directSiteSearch(ctx context.Context, input ProductionRequest) *atomic.Int32 {
-	if input.Plan.Plan.MachineCount <= directModuleMachines {
+// directSiteSearchSlot 隔离同星大工地与小工地的失败次数，不让重新分工后的大工地继承小工地的限额。
+type directSiteSearchSlot struct {
+	planet int64
+	small  bool
+}
+
+// directSiteSearch 记录同一任务中连续失败的新直连形状。小工地仅在可恢复的标准快试中启用，完整后备不继承此限额。
+func directSiteSearch(ctx context.Context, input ProductionRequest, pairFirst bool) *atomic.Int32 {
+	slot := directSiteSearchSlot{input.Plan.PlanetID, input.Plan.Plan.MachineCount <= directModuleMachines}
+	if slot.small && (!pairFirst || input.Plan.CenterRegionsOnly || input.Plan.RetryFactoryTemplates) {
 		return nil
 	}
 	count := &atomic.Int32{}
 	if sites, ok := ctx.Value(directSiteSearchKey{}).(*sync.Map); ok {
-		value, _ := sites.LoadOrStore(input.Plan.PlanetID, count)
+		value, _ := sites.LoadOrStore(slot, count)
 		return value.(*atomic.Int32)
 	}
 	return count
@@ -236,9 +243,15 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 		noteTemplateHit(ctx)
 		template = cached.(moduleTemplate)
 	} else {
-		// 大厂的高流量组合及双工序后备均未成功时，先把时间留给独立块和其它纬带。
+		// 已有组合连续退件时只缓试陌生形状。小工地仍可用选档缓存里的实图，失败后恢复原组合顺序。
 		if misses != nil && misses.Load() >= 2 {
-			return nil, moduleTemplate{}, nil
+			if input.Plan.Plan.MachineCount > directModuleMachines {
+				return nil, moduleTemplate{}, nil
+			}
+			if !hasFastSiteDirectTemplate(ctx, input, group, parallel, region, templates) {
+				input.Options.subdivision.usedFastSite = true
+				return nil, moduleTemplate{}, nil
+			}
 		}
 		var started bool
 		if short {

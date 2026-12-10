@@ -295,7 +295,8 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	occupied.manufacturingPrefix = validPlacementObstacles(obstacles)
 	directGroups := 0
 	directItems := map[int]bool{}
-	misses := directSiteSearch(ctx, input)
+	largeDirect := input.Plan.Plan.MachineCount > directModuleMachines
+	misses := directSiteSearch(ctx, input, pairFirst)
 	coldPairs := 0
 	var ahead *directTemplateAhead
 	placedRows := make([]bool, len(input.Plan.Plan.Productions))
@@ -315,7 +316,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			jobs.placementObjects.Add(int64(len(saved.objects)))
 		}
 	}
-	if !fastPlan && relocatable && direct != nil && misses != nil && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
+	if !fastPlan && relocatable && direct != nil && largeDirect && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
 		aheadCtx, cancel := context.WithCancel(ctx)
 		ahead = &directTemplateAhead{ctx: aheadCtx}
 		defer func() {
@@ -615,7 +616,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					return err
 				}
 			}
-			if !cached && relocatable && parallel > 1 && region.Value == regions[0].Value && misses != nil && misses.Load() >= 2 && !buildcore.CandidateBudgetLimited(ctx) {
+			if !cached && relocatable && parallel > 1 && region.Value == regions[0].Value && largeDirect && misses.Load() >= 2 && !buildcore.CandidateBudgetLimited(ctx) {
 				// 大厂的直连组合已经回退，优先并行准备接下来的独立赤道模板。真实占地仍逐块、按原顺序核验。
 				prepareIndependentBatch(generateCtx, templates, input, parallel, region, index, placedRows, key, material)
 				value, cached = templates.Load(key)
@@ -696,10 +697,10 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	return finishManufacturing(req, input, actual, boundary, directGroups, prefixItems+len(directItems))
 }
 
-// stageManufacturingPlacement 只在整星终检后发布跨档前缀；普通精确合同保留原准入，重用同一次编码。
+// stageManufacturingPlacement 只在整星终检后发布快试结果及跨档前缀；普通精确合同保留原准入，重用同一次编码。
 func (trial *moduleSubdivision) stageManufacturingPlacement(cache *manufacturingPlacementCache, key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, fastPlan bool, prefix manufacturingPrefix) {
-	needsFinal := fastPlan || trial.usedGroupReplay
-	entry := manufacturingPlacementRecord(key, objects, boundary, version, groups, items, trial.used, needsFinal && trial.usedFastSite)
+	needsFinal := fastPlan || trial.usedFastSite || trial.usedGroupReplay
+	entry := manufacturingPlacementRecord(key, objects, boundary, version, groups, items, trial.used, trial.usedFastSite)
 	if entry == nil {
 		return
 	}
