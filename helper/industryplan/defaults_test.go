@@ -5,6 +5,7 @@ package industryplan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -74,6 +75,58 @@ func TestCompareFireIce(t *testing.T) {
 	}
 }
 
+// TestByproductOpeningUsesPrimaryRecipe 职责：核对预览和正式加工使用同一主单的可燃冰联产；使用：自动配方回归；
+// 边界：只取首次正式量化，不进入采集、布局或施工。
+func TestByproductOpeningUsesPrimaryRecipe(t *testing.T) {
+	const nanotube, plastic = 1124, 1115
+	world := World{RecipeUnlocked: func(id int) bool { return id == 32 }, Planets: []Planet{
+		{ID: 101, StarID: 1, Buildable: true, Resources: []Resource{{ItemID: 1011, Kind: "solid", Source: "saved", Count: 600}}},
+	}}
+	req := Request{
+		AllowByproductSupplement: true,
+		Quant:                    quant.Request{Dataset: "Vanilla", Targets: []quant.Target{{ItemID: 1304, RatePerMinute: 600}}},
+	}
+	leftovers, products, err := PreviewByproductProducts(t.Context(), req, world)
+	if err != nil || recipeItemRate(leftovers, 1123) <= 0 || recipeItemRate(leftovers, 1114) != 0 {
+		t.Fatalf("主单联产应剩余石墨烯而非精炼油：%v，%v", leftovers, err)
+	}
+	want := byproductTargetRate(quant.Result{ByproductTargets: products}, nanotube)
+	if want <= 0 || slices.ContainsFunc(products, func(p quant.Target) bool { return p.ItemID == plastic }) {
+		t.Fatalf("预览应从石墨烯而非精炼油筛选加工品：%+v", products)
+	}
+	for _, tc := range []struct {
+		item int
+		want float64
+	}{{nanotube, want}, {plastic, 0}} {
+		r := req
+		r.ByproductProductIDs = []int{tc.item}
+		opening := firstOpeningQuantification(t, r, world)
+		got := byproductTargetRate(opening, tc.item)
+		if math.Abs(got-tc.want) > quant.FlowTolerance(got, tc.want) ||
+			!slices.ContainsFunc(opening.Productions, func(p quant.Production) bool { return p.RecipeID == 32 }) {
+			t.Errorf("正式量化应沿用主单联产：%d 加工 %.6g，应为 %.6g；余料 %+v", tc.item, got, tc.want, opening.Leftovers)
+		}
+	}
+}
+
+// firstOpeningQuantification 职责：读取正式流程的首份量化；使用：预览和正式量化对照；边界：取得量化即取消，不进入矿源调查和布局。
+func firstOpeningQuantification(t *testing.T, req Request, world World) quant.Result {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var opening *quant.Result
+	_, err := Plan(ctx, req, world, nil, func(p Progress) {
+		if p.Trace != nil && p.Trace.Kind == "quant-ready" {
+			opening = p.Trace.Quant
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || opening == nil {
+		t.Fatalf("没有首次正式量化结果：%v", err)
+	}
+	return *opening
+}
+
 // TestCompareFireIceRetainsByproductOutput 职责：复现补氢产生的余油触发改换主单氢源；使用：自动配方回归；边界：不能以不加工时的设备数冒充同交付的改善。
 func TestCompareFireIceRetainsByproductOutput(t *testing.T) {
 	data, err := quant.LoadDataset("Vanilla")
@@ -133,6 +186,14 @@ func TestCompareFireIceRetainsByproductOutput(t *testing.T) {
 		explicit.Quant.Scheme.ItemRecipeChoices = map[string]int{"氢": 1}
 		if _, _, ok := compareOilCracking(t.Context(), explicit, unlocked, base); ok {
 			t.Fatal("裂解不得覆盖玩家明确选择的氢配方")
+		}
+		unlocked.Planets = slices.Clone(unlocked.Planets)
+		unlocked.Planets[0].StarID = 1
+		formal := req
+		formal.ByproductProductIDs = []int{1803, 1608}
+		opened := firstOpeningQuantification(t, formal, unlocked)
+		if !slices.Equal(opened.ByproductTargets, result.ByproductTargets) || opened.FlowGraph.Digest != result.FlowGraph.Digest {
+			t.Fatalf("先选主单配方之后，正式开局仍需保留辅料裂解：交付 %v，余料 %+v", opened.ByproductTargets, opened.Leftovers)
 		}
 	})
 }
@@ -324,6 +385,19 @@ func TestPlanningDefaultsUniverseMatrix(t *testing.T) {
 	if err != nil || result.Status != "conditional" || result.Preference != "construction" || math.Abs(photonRate(result.Plan)-1600) > 1e-5 {
 		t.Fatalf("可用的自动配方未通过光子初筛：%v %s %.3f，%v", err, result.Status, photonRate(result.Plan), result.Warnings)
 	}
+	req.AllowByproductSupplement = true
+	leftovers, products, err := PreviewByproductProducts(t.Context(), req, world)
+	plastic := byproductTargetRate(quant.Result{ByproductTargets: products}, 1115)
+	if err != nil || recipeItemRate(leftovers, 1122) != 0 || recipeItemRate(leftovers, 1114) <= 0 || plastic <= 0 {
+		t.Fatalf("光子上限已让主单的反物质余料变为精炼油：%+v，%+v，%v", leftovers, products, err)
+	}
+	req.ByproductProductIDs = []int{1115}
+	opening := firstOpeningQuantification(t, req, world)
+	if got := byproductTargetRate(opening, 1115); math.Abs(got-plastic) > quant.FlowTolerance(got, plastic) ||
+		math.Abs(photonRate(opening)-1600) > 1e-5 {
+		t.Fatalf("正式加工须使用同一档低光子主单：塑料 %g 应为 %g，光子 %g", got, plastic, photonRate(opening))
+	}
+	req.ByproductProductIDs = nil
 	req.Quant.Targets = []quant.Target{{ItemID: 1208, RatePerMinute: 3001}}
 	result, err = Plan(t.Context(), req, world, nil, nil)
 	if err != nil || result.Status != "infeasible" {

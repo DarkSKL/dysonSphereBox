@@ -7,6 +7,17 @@ import (
 	"DysonSphereBox/helper/saveanalysis"
 )
 
+// applySnapshotTechnology 职责：同步有效科技和制造配方解锁；使用：预览和正式建线量化前；
+// 边界：仅在存档科技模式按已解锁配方生产，模拟科技和旧请求仍保留显式设置。
+func applySnapshotTechnology(req *Request, snapshot *saveanalysis.Snapshot) (*saveanalysis.PlanningTechnology, []string, error) {
+	tech := snapshot.PlanningTechnology()
+	changes, err := applyTechnology(req, tech)
+	if err == nil && req.Options.TechnologyMode == "save" {
+		req.Planning.Quant = req.Planning.Quant.WithUnlockedRecipes(snapshot.RecipeUnlocked)
+	}
+	return tech, changes, err
+}
+
 // applyTechnology 在求解与实物核验之前统一采矿和船运输入。旧请求保留显式参数，未指定部分使用存档。
 func applyTechnology(req *Request, tech *saveanalysis.PlanningTechnology) (changes []string, err error) {
 	if tech == nil {

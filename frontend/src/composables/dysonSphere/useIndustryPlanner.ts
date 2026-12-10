@@ -47,14 +47,6 @@ export function useIndustryPlanner() {
   })
   const items = computed<Choice[]>(() => (detail.value?.items ?? []).map(x => ({value: x.id, label: x.name})))
 
-  // =============== 副产物加工选项 ===============
-  // 说明：沿用量化工坊的可合成物品范围，排除原矿和虚拟供给；是否能用本单的副产物加工由后端核验。
-  const byproductProductOptions = computed<Choice[]>(() => {
-    const products = new Set((detail.value?.recipes ?? []).filter(recipe => recipe.type !== -1).flatMap(recipe => recipe.results))
-    return (detail.value?.items ?? []).filter(item => item.type !== 1 && products.has(item.id)).map(item => ({value: item.id, label: item.name}))
-  })
-  const byproductProductError = computed(() => form.processByproducts && !form.byproductProductIds.length ? '请选择至少一种要用副产物加工的物品' : '')
-
   const energy = reactive({default: {mode:'auto', facilityId:2211, fuelItemId:0, gridCapacityMw:0, chargePlanetId:0, solarFactor:1, solarDuty:.5, nightSeconds:300}, allowedFacilityIds:[] as number[], overrides:[] as industryplan.EnergyOverride[]})
   const dyson = reactive({
     mode: 'unconfigured', supplies: [] as industryplan.DysonSupply[], lenses: true,
@@ -147,7 +139,7 @@ export function useIndustryPlanner() {
     }
     ruleItem.value = null
   }
-  const ready = computed(() => Boolean(selection.value && detail.value && !directResourceError.value && !byproductProductError.value && targets.value.length && targets.value.every(t => t.item && t.rate && t.rate > 0)))
+  const validTargets = computed(() => targets.value.length > 0 && targets.value.every(t => t.item && t.rate && t.rate > 0))
   const running = computed(() => ['running', 'cancelling'].includes(task.value?.state ?? ''))
   const paused = computed(() => task.value?.state === 'paused')
   let version = 0, pageSerial = 0, directorySerial = 0, initialized = false
@@ -279,7 +271,7 @@ export function useIndustryPlanner() {
 
   // =============== 量化输入与任务进度 ===============
   // 说明：物品选择使用量化模块的一基配方序号，设备使用零基序号。关闭喷涂时所有配方均无加成。
-  function request(): industryworkspace.Request {
+  function request(includeSelectedProducts = true): industryworkspace.Request {
     const overrides = new Map(rules.value.map(r => [selectedRecipe(r)?.id, r.building]))
     const schemeForRecipe = (detail.value?.recipes ?? []).map(r => {
       const mode = form.spray && (r.proliferator & form.sprayMode) ? form.sprayMode : 0
@@ -290,7 +282,7 @@ export function useIndustryPlanner() {
       saveId: saveId.value, snapshotId: selection.value?.snapshotId,
       planning: {centerPlanetId: form.center ?? 0, storagePlanetId: typeof form.warehouse === 'number' ? form.warehouse : 0,
         allowDistributedStorage: form.warehouse === 'distributed', preference: form.preference, profile: form.profile,
-        byproductProductIds: form.processByproducts ? [...form.byproductProductIds] : undefined,
+        byproductProductIds: includeSelectedProducts && form.processByproducts ? [...form.byproductProductIds] : undefined,
         allowByproductSupplement: form.processByproducts && form.byproductMaterialSource === 'supplement' ? true : undefined,
         energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
@@ -310,6 +302,50 @@ export function useIndustryPlanner() {
     }
     return payload
   }
+
+  // =============== 副产物加工选项 ===============
+  // 说明：按主单独立试算每个候选；选择成品和调整优先级均不改变主单余料。
+  const byproductQuery = computed(() => form.processByproducts && selection.value && detail.value && validTargets.value && !directResourceError.value
+    ? request(false) : null)
+  const byproductPreview = shallowRef<industryworkspace.ByproductProductPreview | null>(null)
+  const byproductPreviewError = ref('')
+  const byproductProductOptions = computed<Choice[]>(() => (byproductPreview.value?.products ?? [])
+    .map(product => ({value: product.itemId, label: itemName(product.itemId)})))
+  const byproductPreviewLoading = computed(() => Boolean(byproductQuery.value && !byproductPreview.value && !byproductPreviewError.value))
+  const byproductHint = computed(() => {
+    if (!selection.value) return '请先选择存档。'
+    if (!validTargets.value) return '请先填好交付物品和每分钟净产量。'
+    if (directResourceError.value) return directResourceError.value
+    if (byproductPreviewError.value) return '余料试算失败：' + byproductPreviewError.value
+    if (!byproductPreview.value) return '正在计算主单净余料和可加工的成品…'
+    if (!byproductPreview.value.leftovers.length) return '当前交付目标没有净余料。'
+    if (!byproductProductOptions.value.length) return form.byproductMaterialSource === 'leftovers'
+      ? '只用这些余料做不出成品，可切换到「允许产线补齐辅料」。' : '当前配方下没有能消耗这些余料的成品。'
+    return '先选的成品优先加工，实际交付量以生成的规划为准。'
+  })
+  watch(byproductQuery, (query, _, onCleanup) => {
+    byproductPreview.value = null
+    byproductPreviewError.value = ''
+    if (!query) return
+    // 合并连续编辑的产量输入。切换目标、配方或辅料来源后，只接受最新一次试算。
+    let current = true
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.previewByproducts(query)
+        if (!current) return
+        byproductPreview.value = result
+        const allowed = new Set(result.products.map(product => product.itemId))
+        const kept = form.byproductProductIds.filter(id => allowed.has(id))
+        if (kept.length !== form.byproductProductIds.length) form.byproductProductIds = kept
+      } catch (e) {
+        if (current) byproductPreviewError.value = issue(e)
+      }
+    }, 180)
+    onCleanup(() => { current = false; clearTimeout(timer) })
+  })
+  const ready = computed(() => Boolean(selection.value && detail.value && validTargets.value && !directResourceError.value
+    && (!form.processByproducts || (byproductPreview.value && form.byproductProductIds.length))))
+
   async function poll(token: number, id: number) {
     if (!active.value || token !== version) return
     const serial = ++pollSerial
@@ -394,6 +430,6 @@ export function useIndustryPlanner() {
   onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
   return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, deliverySites, inspectSites, resourceSite, currentResources,
-    rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, byproductProductOptions, byproductProductError, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
+    rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, byproductPreview, byproductProductOptions, byproductPreviewLoading, byproductHint, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

@@ -1,6 +1,7 @@
 package environment
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"DysonSphereBox/helper/industryplan"
 	work "DysonSphereBox/helper/industryworkspace"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/saveanalysis"
 )
 
 // TestIndustrySelectionLifecycle 确认选档只接受授权目录返回的 ID，坏档及撤销授权不会保留可用结果。
@@ -41,6 +43,51 @@ func TestIndustrySelectionLifecycle(t *testing.T) {
 	s.RevokeRead()
 	if _, err := s.GetTask(0); err == nil {
 		t.Fatal("撤销授权后仍能读取任务")
+	}
+}
+
+// TestIndustryByproductPreview 职责：核对主单和模式影响候选、撤销后拒绝预览；使用：绑定服务回归；边界：不启动任务或读取地形。
+func TestIndustryByproductPreview(t *testing.T) {
+	s := IndustryPlannerService{
+		root: t.TempDir(), readContext: t.Context(), snapshot: &saveanalysis.Snapshot{},
+		selection: work.Selection{SaveID: "save", SnapshotID: "snapshot"},
+		world: industryplan.World{
+			Planets: []industryplan.Planet{{ID: 101, StarID: 1, Buildable: true}},
+			ResolveResources: func(_ context.Context, _ int64) ([]industryplan.Resource, bool, error) {
+				t.Fatal("加工预览不得启动矿源调查")
+				return nil, false, nil
+			},
+		},
+	}
+	req := work.Request{
+		SaveID: s.selection.SaveID, SnapshotID: s.selection.SnapshotID,
+		Planning: industryplan.Request{
+			Quant:               quant.Request{Targets: []quant.Target{{ItemID: 1120, RatePerMinute: 30}}},
+			ByproductProductIDs: []int{999999}, // 不依赖已经选中的加工品。
+		},
+	}
+	isPlastic := func(p quant.Target) bool { return p.ItemID == 1115 }
+	for _, supplement := range []bool{false, true} {
+		req.Planning.AllowByproductSupplement = supplement
+		preview, err := s.PreviewByproductProducts(req)
+		if err != nil || !slices.Equal(preview.Leftovers, []quant.ItemRate{{ItemID: 1114, Name: "精炼油", RatePerMinute: 60}}) {
+			t.Fatalf("主单净余料应为 60 精炼油，实际 %+v，错误 %v", preview.Leftovers, err)
+		}
+		if slices.ContainsFunc(preview.Products, isPlastic) != supplement {
+			t.Fatalf("塑料需要补料，补料=%t 时实际候选 %+v", supplement, preview.Products)
+		}
+	}
+	req.Planning.Quant.Targets = append(req.Planning.Quant.Targets, quant.Target{ItemID: 1114, RatePerMinute: 60})
+	preview, err := s.PreviewByproductProducts(req)
+	if err != nil || preview.Leftovers == nil || preview.Products == nil || len(preview.Leftovers) != 0 || len(preview.Products) != 0 {
+		t.Fatalf("主单交付已经用完精炼油，两个列表应为空，实际 %+v，错误 %v", preview, err)
+	}
+	if s.task.ID != 0 || s.nextID != 0 {
+		t.Fatal("预览启动了规划任务")
+	}
+	s.RevokeRead()
+	if _, err := s.PreviewByproductProducts(req); err == nil {
+		t.Fatal("撤销授权后仍可预览旧快照")
 	}
 }
 

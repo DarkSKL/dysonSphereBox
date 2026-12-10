@@ -60,8 +60,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	tech := snapshot.PlanningTechnology()
-	changes, err := applyTechnology(&req, tech)
+	tech, changes, err := applySnapshotTechnology(&req, snapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +68,6 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	req.Planning.ConstructionBeltLevel = req.Options.BeltLevel
 	if tech != nil {
 		req.Planning.ConstructionDroneCargo = tech.DroneCargo
-	}
-	if req.Options.TechnologyMode == "save" {
-		req.Planning.Quant = req.Planning.Quant.WithUnlockedRecipes(snapshot.RecipeUnlocked)
 	}
 	if tech != nil && tech.BlueprintLimit <= 0 {
 		return nil, fmt.Errorf("这个存档尚未解锁建筑蓝图，请解锁蓝图科技后重新读取存档")

@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// materialSolveTimeout 职责：限定量化耗时；使用：正式求解与候选预览；边界：调用方可提供更短的截止时间。
+const materialSolveTimeout = 5 * time.Second
+
 // MachineKind 职责：按原型返回参考机器类型和等级；使用：量化到生成桥梁；边界：不支持的设施返回 -1，不伪造可生成产线。
 func MachineKind(id int) (int, int) {
 	groups := [][]int{{2302, 2315, 2319}, {2303, 2304, 2305, 2318}, {2308}, {2309, 2317}, {2310}, {2901, 2902}}
@@ -75,30 +78,26 @@ func (req Request) unlockedChoices(d *Dataset) map[string]int {
 	return choices
 }
 
-// Solve 职责：执行有界量化；使用：工作区目标请求；边界：最多 5 秒，失败不返回部分结果。
-// 逻辑流：1. 校验目标和版本 => 2. 建立所选配方依赖 => 3. 联立净物料LP并精确复核基 => 4. 取整与能力 => 5. 守恒流图、联产收支及稳定指纹。
-func Solve(parent context.Context, req Request) (Result, error) {
-	out := Result{Productions: []Production{}, RawInputs: []ItemRate{}, ExternalInputItemIDs: []int{}, Leftovers: []ItemRate{}, KeyItems: []int{}, Warnings: []string{}}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
+// prepareMaterialGraph 职责：校验主目标并解析所用配方；使用：量化与余料预览的共同入口；边界：只回填本次请求副本的自动解锁选项。
+func prepareMaterialGraph(req *Request) (*graph, *rates, error) {
 	if len(req.Targets) == 0 || len(req.Targets) > 100 {
-		return out, qerror("Q_E_BAD_REQUEST", "请设置 1 到 100 个正产量目标")
+		return nil, nil, qerror("Q_E_BAD_REQUEST", "请设置 1 到 100 个正产量目标")
 	}
 	d, err := LoadDataset(req.Dataset)
 	if err != nil {
-		return out, err
+		return nil, nil, err
 	}
 	needs := newRates()
 	for _, target := range req.Targets {
 		if target.RatePerMinute <= 0 || target.RatePerMinute > 1e9 || math.IsNaN(target.RatePerMinute) || math.IsInf(target.RatePerMinute, 0) {
-			return out, qerror("Q_E_BAD_REQUEST", "目标每分钟产量必须为有限正数，且不超过 10 亿")
+			return nil, nil, qerror("Q_E_BAD_REQUEST", "目标每分钟产量必须为有限正数，且不超过 10 亿")
 		}
 		item, ok := d.ByID[target.ItemID]
 		if !ok {
-			return out, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d 不在数据集中", target.ItemID))
+			return nil, nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d 不在数据集中", target.ItemID))
 		}
 		if len(d.Choices[item.Name]) == 0 && !d.ExternalOnly[item.Name] && !req.Settings.MineralizeList[item.Name] {
-			return out, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d %s 没有配方", item.ID, item.Name))
+			return nil, nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d %s 没有配方", item.ID, item.Name))
 		}
 		needs.add(item.Name, target.RatePerMinute)
 	}
@@ -106,24 +105,39 @@ func Solve(parent context.Context, req Request) (Result, error) {
 		req.Scheme.ItemRecipeChoices = req.unlockedChoices(d)
 	}
 	g, err := makeGraph(d, req.Scheme, req.Settings)
+	return g, needs, err
+}
+
+// Solve 职责：执行有界量化；使用：工作区目标请求；边界：最多 5 秒，失败不返回部分结果。
+// 逻辑流：1. 校验目标和版本 => 2. 建立所选配方依赖 => 3. 联立净物料并核算余料加工 => 4. 取整与能力 => 5. 守恒流图、联产收支及稳定指纹。
+func Solve(parent context.Context, req Request) (Result, error) {
+	out := Result{Productions: []Production{}, RawInputs: []ItemRate{}, ExternalInputItemIDs: []int{}, Leftovers: []ItemRate{}, KeyItems: []int{}, Warnings: []string{}}
+	ctx, cancel := context.WithTimeout(parent, materialSolveTimeout)
+	defer cancel()
+	g, needs, err := prepareMaterialGraph(&req)
 	if err != nil {
 		return out, err
 	}
 	if ctx.Err() != nil {
 		return out, qerror("Q_E_TIMEOUT", "量化超过 5 秒")
 	}
-	materials, err := g.calculateMaterials(ctx, needs, req)
+	materials, err := g.calculateMaterials(ctx, needs)
 	if err != nil {
 		return out, err
 	}
-	amounts, surplus := materials.amounts, materials.surplus
-	out.ByproductTargets = materials.byproductTargets
+	cost := materials.cost
+	if len(req.byproductProducts) != 0 && len(materials.leftovers) != 0 {
+		var extraCost float64
+		out.ByproductTargets, extraCost = g.useByproductProducts(ctx, req, materials.executions, materials.leftovers)
+		cost += extraCost
+	}
 	out.Targets = append(slices.Clone(req.Targets), out.ByproductTargets...)
+	d := g.dataset
 	out.Dataset = d.Info.Key
 	out.DataVersion = d.Info.DataVersion
 	out.GameVersion = d.Info.GameVersion
-	out.LPCost = materials.cost
-	out.Amounts = amounts.values
+	out.LPCost = cost
+	out.Amounts = make(map[string]float64, len(materials.executions))
 	req.Dataset = d.Info.Key
 	req.Settings = g.settings
 	canonical, err := json.Marshal(struct {
@@ -141,10 +155,12 @@ func Solve(parent context.Context, req Request) (Result, error) {
 	}
 	selfWarning := false
 	for _, name := range g.order {
-		amount := amounts.values[name]
-		if amount < -1e-7 {
-			return Result{}, qerror("Q_E_INFEASIBLE", "存在负产出: "+name)
+		execution := materials.executions[name]
+		if execution == nil || execution.Sign() <= 0 {
+			continue
 		}
+		amount, _ := execution.Float64()
+		out.Amounts[name] = amount
 		if amount <= 1e-8 {
 			continue
 		}
@@ -167,18 +183,11 @@ func Solve(parent context.Context, req Request) (Result, error) {
 			}
 			continue
 		}
-		r := d.Recipes[n.recipe]
-		if req.recipeUnlocked != nil && !req.recipeUnlocked(r.ID) {
-			return Result{}, qerror("Q_E_RECIPE_LOCKED", fmt.Sprintf("当前存档尚未解锁「%s」配方", r.Name))
-		}
-		singleOutput := machineOutputPerMinute(n)
-		if singleOutput <= 0 || math.IsNaN(singleOutput) || math.IsInf(singleOutput, 0) {
-			return Result{}, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围: "+name)
-		}
-		exact, count, err := requiredMachineCount(amount, singleOutput)
+		exact, count, err := g.requiredProductionCount(req, name, amount)
 		if err != nil {
 			return Result{}, err
 		}
+		r := d.Recipes[n.recipe]
 		level := 0
 		if n.scheme.IncreasePoints > 0 {
 			level = 1
@@ -205,11 +214,7 @@ func Solve(parent context.Context, req Request) (Result, error) {
 		out.PowerMW += p.PowerMW
 	}
 	attributeTargets(&out)
-	for _, name := range surplus.keys() {
-		if surplus.values[name] > 1e-8 {
-			out.Leftovers = append(out.Leftovers, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: surplus.values[name]})
-		}
-	}
+	out.Leftovers = g.materialLeftovers(materials.leftovers)
 	if ctx.Err() != nil {
 		return Result{}, qerror("Q_E_TIMEOUT", "量化超过 5 秒")
 	}
@@ -229,6 +234,20 @@ func Solve(parent context.Context, req Request) (Result, error) {
 		}
 	}
 	return out, nil
+}
+
+// requiredProductionCount 职责：校验实际制造使用的科技和能力，再核定机器数；使用：量化与预览主订单；边界：外供和不支持的设施由调用方先排除。
+func (g *graph) requiredProductionCount(req Request, name string, amount float64) (float64, int, error) {
+	n := g.nodes[name]
+	r := g.dataset.Recipes[n.recipe]
+	if req.recipeUnlocked != nil && !req.recipeUnlocked(r.ID) {
+		return 0, 0, qerror("Q_E_RECIPE_LOCKED", fmt.Sprintf("当前存档尚未解锁「%s」配方", r.Name))
+	}
+	singleOutput := machineOutputPerMinute(n)
+	if singleOutput <= 0 || math.IsNaN(singleOutput) || math.IsInf(singleOutput, 0) {
+		return 0, 0, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围: "+name)
+	}
+	return requiredMachineCount(amount, singleOutput)
 }
 
 // attributeTargets 职责：沿物料流反向追溯每个目标依赖的产线；使用：Solve 末尾；边界：只读产线 Inputs/Outputs，循环由 visited 截断。

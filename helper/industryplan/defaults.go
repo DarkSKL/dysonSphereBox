@@ -12,6 +12,51 @@ import (
 
 const energyRecipeWeight = 10
 
+// primaryOpening 职责：保留主单选定的配方与量化；使用：预览和正式加工复用；边界：不计算额外加工。
+type primaryOpening struct {
+	scheme quant.Scheme
+	plan   quant.Result
+	// 开局替代记录供正式分工使用：裂解须警示启动条件，供给不足时允许施工回退。
+	replaced, cracking, photonFallback bool
+}
+
+// quantifyPrimaryOpening 职责：独立选定主单自动配方与可用光子档；使用：预览和正式加工前；
+// 边界：先确定主单，不能用加工后的机数、耗电和余料回头选择自动配方。
+func quantifyPrimaryOpening(ctx context.Context, req Request, world World) (primaryOpening, error) {
+	req.Quant = req.Quant.WithByproductProducts(nil, false)
+	base, err := quant.Solve(ctx, req.Quant)
+	if err != nil {
+		return primaryOpening{}, err
+	}
+	trial, next, cracking := compareOilCracking(ctx, req, world, base)
+	replaced := cracking
+	if !replaced {
+		trial, next, replaced = compareFireIce(ctx, req, world, base)
+	}
+	opening := primaryOpening{scheme: trial.Quant.Scheme, plan: next, replaced: replaced, cracking: cracking}
+	if status, _ := photonPrecondition(trial, next); status == "infeasible" && trial.Quant.Scheme.CostWeight.Power == 0 {
+		if alternative, plan, ok := comparePhotonRecipe(ctx, trial, next); ok {
+			opening.scheme, opening.plan, opening.photonFallback = alternative.Quant.Scheme, plan, true
+		}
+	}
+	return opening, ctx.Err()
+}
+
+// comparePhotonRecipe 职责：用省电权重试配光子供应；使用：首次量化超过光子上限且未设能耗权重时；
+// 边界：保留玩家指定配方与外供，未找到可行替代时仍返回原量化。
+func comparePhotonRecipe(ctx context.Context, req Request, base quant.Result) (Request, quant.Result, bool) {
+	trial := req
+	trial.Quant.Scheme.CostWeight.Power = energyRecipeWeight
+	next, err := quant.Solve(ctx, trial.Quant)
+	if err != nil {
+		return req, base, false
+	}
+	if status, _ := photonPrecondition(trial, next); status != "" {
+		return req, base, false
+	}
+	return trial, next, true
+}
+
 // compareOilCracking 职责：比较净余油回用于制氢；使用：能耗偏好或建设偏好正在补料时；边界：保留显式配方及净交付，补料不能借换配方改写主单余料。
 func compareOilCracking(ctx context.Context, req Request, world World, base quant.Result) (Request, quant.Result, bool) {
 	supplement := req.AllowByproductSupplement && len(base.ByproductTargets) > 0

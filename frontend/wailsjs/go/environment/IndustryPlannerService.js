@@ -50,6 +50,10 @@ export function ListSaves() {
   return window['go']['environment']['IndustryPlannerService']['ListSaves']();
 }
 
+export function PreviewByproductProducts(arg1) {
+  return window['go']['environment']['IndustryPlannerService']['PreviewByproductProducts'](arg1);
+}
+
 export function ReadBlueprint(arg1, arg2, arg3) {
   return window['go']['environment']['IndustryPlannerService']['ReadBlueprint'](arg1, arg2, arg3);
 }

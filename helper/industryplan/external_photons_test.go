@@ -4,6 +4,7 @@ package industryplan
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"DysonSphereBox/helper/quant"
@@ -45,6 +46,50 @@ func TestExternalPhotonPowerFallback(t *testing.T) {
 	externalFuel, err := Plan(t.Context(), request, world, nil, nil)
 	if s := externalFuel.ExternalPhotonSupply; err != nil || externalFuel.Status != "conditional" || s == nil || s.RequiredPerMinute != limit || s.ShortfallPerMinute != 0 {
 		t.Fatalf("玩家直接外供燃料棒时不应折算成额外光子：%+v %v", s, err)
+	}
+}
+
+// TestExternalPhotonByproductScaleDown 职责：验证加工的额外光子超额时缩减或取消加工；使用：光子外供回归；边界：只核对量化，不施工。
+func TestExternalPhotonByproductScaleDown(t *testing.T) {
+	const capsule = 1608
+	const target = 2000.
+	mining := false
+	world := World{Planets: []Planet{{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true}}}
+	request := Request{
+		EnableMining: &mining, ByproductProductIDs: []int{capsule}, AllowByproductSupplement: true,
+		Dyson: DysonSettings{Mode: "external"},
+		Quant: quant.Request{Dataset: "Vanilla", Targets: []quant.Target{{ItemID: 1122, RatePerMinute: target}}},
+	}
+	dataset, err := quant.LoadVanillaDataset(request.Quant.Dataset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range dataset.Recipes {
+		scheme := quant.RecipeScheme{}
+		if r.Proliferator&2 != 0 {
+			scheme.ProductionMode, scheme.IncreasePoints = 2, 4
+		}
+		request.Quant.Scheme.SchemeForRecipe = append(request.Quant.Scheme.SchemeForRecipe, scheme)
+	}
+	unlimited, err := quant.Solve(t.Context(), request.Quant.WithByproductProducts([]int{capsule}, false))
+	maximum := byproductTargetRate(unlimited, capsule)
+	if err != nil || maximum <= 0 || recipeItemRate(unlimited.RawInputs, criticalPhotonID) <= 2400 {
+		t.Fatalf("满档胶囊应超额：%+v，%+v，%v", unlimited.ByproductTargets, unlimited.RawInputs, err)
+	}
+	for _, limit := range []float64{2400, target} {
+		request.Dyson.ExternalPhotonLimitPerMinute = &limit
+		result, err := Plan(t.Context(), request, world, nil, nil)
+		want := 0.
+		if limit > target {
+			want = maximum / 2
+		}
+		got := byproductTargetRate(result.Plan, capsule)
+		if err != nil || result.Status == "infeasible" || result.ExternalPhotonSupply == nil ||
+			result.ExternalPhotonSupply.ShortfallPerMinute != 0 || math.Abs(got-want) > quant.FlowTolerance(got, want) ||
+			!slices.Equal(result.Plan.Targets[:1], request.Quant.Targets) {
+			t.Fatalf("上限 %.0f：主单应保持 %.0f，胶囊应从 %.6g 缩到 %.6g，实际 %.6g；状态 %s，光子 %+v，错误 %v",
+				limit, target, maximum, want, got, result.Status, result.ExternalPhotonSupply, err)
+		}
 	}
 }
 

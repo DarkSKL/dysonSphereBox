@@ -208,6 +208,32 @@ func (s *IndustryPlannerService) InspectResources(saveID, snapshotID string, pla
 	return summary, err
 }
 
+// PreviewByproductProducts 职责：查询当前快照上主订单可加工的成品；使用：选择或调整主订单目标；边界：不改变规划任务，换档时丢弃过期计算。
+// 逻辑流：校验当前授权和快照，再用读档上下文做量化；返回前复核快照是否仍有效。
+func (s *IndustryPlannerService) PreviewByproductProducts(request work.Request) (work.ByproductProductPreview, error) {
+	s.mu.Lock()
+	if err := s.checkRoot(); err != nil {
+		s.mu.Unlock()
+		return work.ByproductProductPreview{}, err
+	}
+	snapshot, epoch, ctx, world := s.snapshot, s.epoch, s.readContext, s.world
+	valid := snapshot != nil && s.selection.SaveID == request.SaveID && s.selection.SnapshotID == request.SnapshotID
+	s.mu.Unlock()
+	if !valid {
+		return work.ByproductProductPreview{}, fmt.Errorf("存档快照已变更，请重新选档")
+	}
+	if err := request.Validate(); err != nil {
+		return work.ByproductProductPreview{}, err
+	}
+	preview, err := work.PreviewByproductProducts(ctx, request, world, snapshot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != epoch {
+		return work.ByproductProductPreview{}, context.Canceled
+	}
+	return preview, err
+}
+
 // Start 在返回任务号前注册取消令牌，等待中的旧请求不能取代新请求。
 func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) {
 	s.mu.Lock()

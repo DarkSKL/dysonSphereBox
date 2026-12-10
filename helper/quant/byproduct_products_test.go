@@ -7,6 +7,112 @@ import (
 	"testing"
 )
 
+// TestByproductCandidatesWhiteMatrix 职责：验证万白主订单的可选反物质加工；使用：比较补料和仅余料的独立试算；边界：选项不受已勾选顺序及施工限产干扰。
+func TestByproductCandidatesWhiteMatrix(t *testing.T) {
+	req := whiteMatrixPreviewRequest(t)
+	req = req.WithByproductProducts([]int{1803}, false).WithByproductOutputLimits(map[int]float64{1803: 0})
+	base, err := Solve(t.Context(), req.WithByproductProducts(nil, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, onlySurplus := range []bool{false, true} {
+		leftovers, products, err := ByproductCandidates(t.Context(), req, onlySurplus)
+		if err != nil || !slices.Equal(leftovers, base.Leftovers) || byproductTestRate(leftovers, 1122) <= 0 {
+			t.Fatalf("预览应从万白主单的真实净余料起算：%v，主单 %v，错误 %v", leftovers, base.Leftovers, err)
+		}
+		for _, id := range []int{1803, 1608, 1301} {
+			actual, err := Solve(t.Context(), req.WithByproductProducts([]int{id}, onlySurplus).WithByproductOutputLimits(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(products, func(target Target) bool { return target.ItemID == id })
+			wantIncluded := !onlySurplus && id != 1301
+			if (i >= 0) != wantIncluded || (len(actual.ByproductTargets) != 0) != wantIncluded ||
+				wantIncluded && products[i] != actual.ByproductTargets[0] {
+				t.Fatalf("仅余料=%v，物品 %d：候选 %v，实际独立试算 %v", onlySurplus, id, products, actual.ByproductTargets)
+			}
+		}
+	}
+	req.Targets = []Target{{ItemID: 1120, RatePerMinute: 60}}
+	leftovers, products, err := ByproductCandidates(t.Context(), req, false)
+	if err != nil || byproductTestRate(leftovers, 1122) > 0 || byproductTestRate(leftovers, 1114) <= 0 ||
+		!slices.ContainsFunc(products, func(target Target) bool { return target.ItemID == 1115 }) ||
+		slices.ContainsFunc(products, func(target Target) bool { return target.ItemID == 1803 || target.ItemID == 1608 }) {
+		t.Fatalf("换成氢目标后应按余油改列塑料等成品：余料 %v，成品 %v，错误 %v", leftovers, products, err)
+	}
+}
+
+// TestByproductCandidatesWithSelectedRecipe 职责：校验配方选择、供给设置和直接净投入；使用：通过剩余精炼油试算；边界：不猜测其他配方，不选只在辅料上游间接耗余料的成品。
+func TestByproductCandidatesWithSelectedRecipe(t *testing.T) {
+	d, err := LoadDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Targets: []Target{{ItemID: 1120, RatePerMinute: 30}}}
+	for _, tc := range []struct {
+		name         string
+		req          Request
+		onlySurplus  bool
+		wantGraphite bool
+		wantPlastic  bool
+	}{
+		{name: "默认配方只补料", req: req, wantPlastic: true},
+		{name: "默认配方仅余料", req: req, onlySurplus: true},
+		{name: "指定裂解", req: Request{
+			Targets: req.Targets,
+			Scheme:  Scheme{ItemRecipeChoices: map[string]int{"高能石墨": slices.Index(d.Choices["高能石墨"], d.RecipeByID[58]) + 1}},
+		}, onlySurplus: true, wantGraphite: true},
+		{name: "指定外供", req: Request{
+			Targets:  req.Targets,
+			Settings: Settings{MineralizeList: map[string]bool{"塑料": true}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leftovers, products, err := ByproductCandidates(t.Context(), tc.req, tc.onlySurplus)
+			contains := func(id int) bool {
+				return slices.ContainsFunc(products, func(target Target) bool { return target.ItemID == id })
+			}
+			if err != nil || byproductTestRate(leftovers, 1114) != 60 || contains(1109) != tc.wantGraphite ||
+				contains(1115) != tc.wantPlastic || contains(1118) {
+				t.Fatalf("当前配方和直耗余料未正确生效：余料 %v，成品 %v，错误 %v", leftovers, products, err)
+			}
+		})
+	}
+}
+
+// BenchmarkByproductCandidatesWhiteMatrix 职责：测量万白补料候选预览；使用：跟踪打开下拉所需量化时间；边界：不测存档扫描和施工。
+func BenchmarkByproductCandidatesWhiteMatrix(b *testing.B) {
+	req := whiteMatrixPreviewRequest(b)
+	for b.Loop() {
+		if _, _, err := ByproductCandidates(b.Context(), req, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// whiteMatrixPreviewRequest 职责：组装万白净余料样例；使用：候选回归测试；边界：按支持情况全配方增产，不需要本地存档。
+func whiteMatrixPreviewRequest(t testing.TB) Request {
+	t.Helper()
+	d, err := LoadDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{
+		Targets: []Target{{ItemID: 6006, RatePerMinute: 10000}},
+		Settings: Settings{
+			DirectResourceItemIDs: []int{1003},
+			MineralizeList:        map[string]bool{"临界光子": true},
+		},
+		Scheme: Scheme{SchemeForRecipe: make([]RecipeScheme, len(d.Recipes))},
+	}
+	for i, recipe := range d.Recipes {
+		if recipe.Proliferator&2 != 0 {
+			req.Scheme.SchemeForRecipe[i] = RecipeScheme{ProductionMode: 2, IncreasePoints: 4}
+		}
+	}
+	return req
+}
+
 // TestByproductProductsUsesOriginalNetSurplus 职责：验证扣除原订单的余料、顺序竞争和补料上游；使用：等量比较供需图及原料；边界：不低估同种余料的间接用量。
 func TestByproductProductsUsesOriginalNetSurplus(t *testing.T) {
 	request := Request{
@@ -160,6 +266,11 @@ func TestByproductProductsDoesNotReplenishAllConsumedSurplus(t *testing.T) {
 	got, err := Solve(t.Context(), request.WithByproductProducts([]int{1803}, false))
 	if err != nil || len(got.ByproductTargets) != 0 || got.FlowGraph.Digest != base.FlowGraph.Digest {
 		t.Fatalf("一比一补回全部余料不应增加生产：额外交付 %v，剩余 %v，原料 %v，错误 %v", got.ByproductTargets, got.Leftovers, got.RawInputs, err)
+	}
+	leftovers, candidates, err := ByproductCandidates(t.Context(), request, false)
+	if err != nil || !slices.Equal(leftovers, base.Leftovers) ||
+		slices.ContainsFunc(candidates, func(target Target) bool { return target.ItemID == 1803 }) {
+		t.Fatalf("一比一补回余料也不应进入候选：余料 %v，成品 %v，错误 %v", leftovers, candidates, err)
 	}
 }
 

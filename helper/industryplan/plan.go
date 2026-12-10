@@ -213,9 +213,23 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	req = planningDefaults(req, planets, world.ResolveResources != nil)
 	autoSilicon := !hadSiliconSource && slices.Contains(req.Quant.Settings.DirectResourceItemIDs, 1003)
 	progress(Progress{Phase: "quant", Total: 1})
-	base, err := quant.Solve(ctx, req.Quant)
+	opening, err := quantifyPrimaryOpening(ctx, req, world)
 	if err != nil {
 		return Result{}, err
+	}
+	req.Quant.Scheme = opening.scheme
+	base := opening.plan
+	if req.byproductTrial != nil {
+		base, err = quant.Solve(ctx, req.Quant)
+		if err != nil {
+			return Result{}, err
+		}
+		if req.AllowByproductSupplement && len(base.ByproductTargets) > 0 {
+			// 裂解可减少补氢余油，但只有不变更主单净物料账时才可替代。
+			if trial, next, ok := compareOilCracking(ctx, req, world, base); ok {
+				req, base, opening.replaced, opening.cracking = trial, next, true, true
+			}
+		}
 	}
 	if req.Dyson.Mode == "external" {
 		defer func() {
@@ -225,15 +239,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 		}()
 	}
-	trial, alternativeBase, cracking := compareOilCracking(ctx, req, world, base)
-	useRecipe := cracking
-	if !useRecipe {
-		trial, alternativeBase, useRecipe = compareFireIce(ctx, req, world, base)
-	}
-	if useRecipe {
+	if opening.replaced {
+		cracking := opening.cracking
 		lattice := !cracking && submitted.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] == 0 &&
-			trial.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] > 0
-		req, base = trial, alternativeBase
+			req.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] > 0
 		defer func() {
 			if ctx.Err() != nil || err != nil {
 				return
@@ -263,28 +272,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		// 重排配方后原工地的库存、矿口和供电退件已不对应本次量化；保留本档的重试规则。
 		*req.byproductTrial = byproductTrial{last: req.byproductTrial.last, quant: req.Quant, plan: base}
 	}
-	if status, message := photonPrecondition(req, base); status != "" {
-		blocked := Result{Plan: base, Status: status, Warnings: []string{message}}
-		if status != "infeasible" || req.Quant.Scheme.CostWeight.Power != 0 {
-			return blocked, nil
-		}
-		// 光子上限是硬条件。先用已有的省电配方选择重算一次，保留玩家指定的配方、外供和分工偏好。
-		alternative := req
-		alternative.Quant.Scheme.CostWeight.Power = energyRecipeWeight
-		plan, solveErr := quant.Solve(ctx, alternative.Quant)
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
-		if solveErr != nil {
-			return blocked, nil
-		}
-		if status, _ := photonPrecondition(alternative, plan); status != "" {
-			return blocked, nil
-		}
-		req, base = alternative, plan
-		if req.byproductTrial != nil {
-			req.byproductTrial.quant, req.byproductTrial.plan = req.Quant, base
-		}
+	if opening.photonFallback {
 		defer func() {
 			if req.Dyson.Mode == "external" {
 				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过玩家外供上限，已按可用供给重新选择配方。")
@@ -292,6 +280,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过所选戴森球的余量，已按可用供给重新选择配方。")
 			}
 		}()
+	}
+	if status, message := photonPrecondition(req, base); status != "" {
+		// 主单已按光子上限选定配方；仅额外加工超出时，由上层缩量或回退主单。
+		return Result{Plan: base, Status: status, Warnings: []string{message}}, nil
 	}
 	progress(Progress{Phase: "quant", Completed: 1, Total: 1, WorkTotal: 1 + base.MachineCount, SimpleLayout: simpleLayout(base), Trace: &ProgressTrace{Kind: "quant-ready", Quant: &base}})
 	if err := validateDirectResources(req, planets, world.ResolveResources != nil); err != nil {

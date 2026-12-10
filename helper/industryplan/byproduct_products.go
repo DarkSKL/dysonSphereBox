@@ -14,6 +14,31 @@ import (
 	"DysonSphereBox/helper/transport"
 )
 
+// PreviewByproductProducts 职责：用主订单有效配方和净余量筛选可加工品；使用：选择加工品前；
+// 边界：不读取新矿点、不分工，不把尚未确定的燃料量或布局能力当作供给。
+// 逻辑流：先应用同一世界的量化默认值，再比较自动配方，最后用该配方的主单净余料独立试算各成品。
+func PreviewByproductProducts(ctx context.Context, req Request, world World) ([]quant.ItemRate, []quant.Target, error) {
+	req, _, err := normalize(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	world.CachedResources = nil
+	planets, _, _, err := validateWorld(req, world)
+	if err != nil {
+		return nil, nil, err
+	}
+	req = planningDefaults(req, planets, world.ResolveResources != nil)
+	if err := validateDirectResources(req, planets, world.ResolveResources != nil); err != nil {
+		return nil, nil, err
+	}
+	opening, err := quantifyPrimaryOpening(ctx, req, world)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Quant.Scheme = opening.scheme
+	return quant.ByproductCandidates(ctx, req.Quant, !req.AllowByproductSupplement)
+}
+
 // Plan 职责：生成主订单及能施工的可选加工；使用：产业工作区；边界：可选加工不阻塞原单交付，候选完整复核后才接收。
 func Plan(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
 	if len(req.ByproductProductIDs) == 0 {

@@ -1,6 +1,6 @@
 package quant
 
-// 文件职责：用原订单的净剩余核算额外加工；使用：有可选余料产品的 Solve；边界：不重选主订单、不把新联产计为加工预算。
+// 文件职责：用原订单的净剩余核算额外加工；使用：候选预览及正式量化；边界：不重选主订单、不把新联产计为加工预算。
 
 import (
 	"context"
@@ -8,6 +8,54 @@ import (
 	"math"
 	"math/big"
 )
+
+// ByproductCandidates 职责：返回原订单净余料与可加工成品；使用：规划界面按当前量化设置和补料模式筛选下拉选项；边界：逐项独立试算，不叠加已选成品或施工限额，不承诺落地交付。
+// 逻辑流：1. 求解主订单的精确净物料账 => 2. 用同一余额独立核算候选 => 3. 超时不返回部分列表。
+func ByproductCandidates(parent context.Context, req Request, onlySurplusInputs bool) ([]ItemRate, []Target, error) {
+	ctx, cancel := context.WithTimeout(parent, materialSolveTimeout)
+	defer cancel()
+	g, needs, err := prepareMaterialGraph(&req)
+	if err != nil {
+		return nil, nil, err
+	}
+	materials, err := g.calculateMaterials(ctx, needs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range g.order {
+		execution := materials.executions[name]
+		if execution == nil || g.nodes[name].raw {
+			continue
+		}
+		if typ, _ := MachineKind(g.nodes[name].factory.ID); typ < 0 {
+			continue
+		}
+		amount, _ := execution.Float64()
+		if amount > 1e-8 {
+			if _, _, err := g.requiredProductionCount(req, name, amount); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	req.onlySurplusInputs = onlySurplusInputs
+	req.byproductOutputLimits = nil
+	products := []Target{}
+	if len(materials.leftovers) > 0 {
+		for _, name := range g.order {
+			if ctx.Err() != nil {
+				break
+			}
+			amount, _ := g.useByproductProduct(ctx, req, name, maps.Clone(materials.leftovers), maps.Clone(materials.executions), maps.Clone(materials.leftovers))
+			if amount > 0 {
+				products = append(products, Target{ItemID: g.dataset.ByName[name].ID, RatePerMinute: amount})
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, nil, qerror("Q_E_TIMEOUT", "余料候选试算超过截止时间")
+	}
+	return g.materialLeftovers(materials.leftovers), products, nil
+}
 
 // useByproductProducts 职责：顺序叠加通过守恒核对的耗余料工序；使用：原订单执行量确定后；边界：每种产品只处理一次，无法制造的候选不影响原订单。
 func (g *graph) useByproductProducts(ctx context.Context, req Request, executions, leftovers map[string]*big.Rat) ([]Target, float64) {

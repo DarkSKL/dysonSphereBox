@@ -28,6 +28,8 @@ export function InspectResources(arg1:string,arg2:string,arg3:number):Promise<sa
 
 export function ListSaves():Promise<Array<environment.EnvironmentSaveItem>>;
 
+export function PreviewByproductProducts(arg1:industryworkspace.Request):Promise<industryworkspace.ByproductProductPreview>;
+
 export function ReadBlueprint(arg1:number,arg2:number,arg3:number):Promise<industryworkspace.Chunk>;
 
 export function RevokeRead():Promise<void>;
