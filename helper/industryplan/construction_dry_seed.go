@@ -158,9 +158,9 @@ func acceptableDryConstruction(before, after Result, additions int) bool {
 	return true
 }
 
-// acceptableBalancedConstruction 验证分担大工地的实算结果。新增旱星承接制造，新增采集星可供应因改线而变化的燃料和原料。
-// 所有新增矿区仍要实摆，同一交付量、外供约束及退回原分工的条件与常规旱星候选一致。
-func acceptableBalancedConstruction(before, after Result, addedHosts int, hosts []int64) bool {
+// acceptableBalancedConstruction 验证分担大工地的实算结果。新增旱星承接制造，采集星供应改线后的燃料和原料。
+// 原分工通过矿区预检后可为同一份集中仓储合同另设仓星；新工地仍须核对供电、运力和实际塔位。
+func acceptableBalancedConstruction(before, after Result, addedHosts int, hosts []int64, sourcesSurveyed bool) bool {
 	if peakFactoryUnits(after) >= peakFactoryUnits(before) {
 		return false
 	}
@@ -175,8 +175,16 @@ func acceptableBalancedConstruction(before, after Result, addedHosts int, hosts 
 		if known[p.PlanetID] {
 			continue
 		}
-		if len(p.Mines) == 0 || len(p.Plan.Productions) != 0 {
+		if len(p.Plan.Productions) != 0 {
 			return false
+		}
+		if len(p.Mines) == 0 {
+			if !sourcesSurveyed || p.PlanetID != after.autoWarehouseID || !p.PackStorage ||
+				!slices.ContainsFunc(p.Ports, func(port Port) bool {
+					return port.Kind == "storage" && port.StorageItems > 0 && port.RatePerMinute > 0
+				}) {
+				return false
+			}
 		}
 		addedHosts++
 	}

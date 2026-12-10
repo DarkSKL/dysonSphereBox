@@ -128,16 +128,33 @@ func TestBalancedConstructionIncludesNewSource(t *testing.T) {
 		{PlanetID: 1, Plan: quant.Result{MachineCount: 500}}, {PlanetID: 2, Plan: quant.Result{MachineCount: 500}},
 		{PlanetID: 3, Mines: []Mine{{ItemID: 1006, RatePerMinute: 360}}},
 	}}
-	if !acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) || acceptableDryConstruction(before, after, 1) {
+	if !acceptableBalancedConstruction(before, after, 1, []int64{1, 2}, true) || acceptableDryConstruction(before, after, 1) {
 		t.Fatal("配套采集星未按实算分工处理")
 	}
 	after.Planets[2].Plan.Productions = []quant.Production{{MachineCount: 1}}
-	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) {
+	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}, true) {
 		t.Fatal("采集星运行了分担合同以外的制造")
 	}
 	after.Planets[2].Plan.Productions = nil
 	after.External = []External{{ItemID: 1006, RatePerMinute: 360, Kind: "resource-shortfall"}}
-	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}) {
+	if acceptableBalancedConstruction(before, after, 1, []int64{1, 2}, true) {
 		t.Fatal("候选增加了无供货方的煤")
+	}
+}
+
+// TestBalancedConstructionWithDedicatedWarehouse 复现均摊制造后另选单仓星的分工，保留矿区预检及仓储端口要求。
+func TestBalancedConstructionWithDedicatedWarehouse(t *testing.T) {
+	before := Result{Status: "conditional", Planets: []PlanetPlan{{PlanetID: 1, Plan: quant.Result{MachineCount: 1000}}}}
+	after := Result{Status: "conditional", autoWarehouseID: 3, StoragePlanetID: 3, Planets: []PlanetPlan{
+		{PlanetID: 1, Plan: quant.Result{MachineCount: 500}}, {PlanetID: 2, Plan: quant.Result{MachineCount: 500}},
+		{PlanetID: 3, PackStorage: true, Ports: []Port{{Kind: "storage", ItemID: 1122, StorageItems: 6000, RatePerMinute: 100}}},
+	}}
+	hosts := []int64{1, 2}
+	if !acceptableBalancedConstruction(before, after, 1, hosts, true) || acceptableBalancedConstruction(before, after, 1, hosts, false) {
+		t.Fatal("原矿区通过预检后应能尝试带独立集中仓的均摊工地")
+	}
+	after.Planets[2].Ports = nil
+	if acceptableBalancedConstruction(before, after, 1, hosts, true) {
+		t.Fatal("没有收货合同的空星被算作仓星")
 	}
 }

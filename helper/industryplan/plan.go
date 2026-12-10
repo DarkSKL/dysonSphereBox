@@ -833,12 +833,12 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 					eligible := acceptableDryConstruction(item, layout, added)
 					freightCapped := false
 					if !sphereDry {
-						eligible = acceptableBalancedConstruction(item, layout, added, dry.dryFactoryHosts)
+						eligible = acceptableBalancedConstruction(item, layout, added, dry.dryFactoryHosts, surveyErr == nil)
 						if !eligible && largeDry {
 							if partial, ok := dryFreightOverflow(ctx, current.policy, dry, item, planets, req); ok {
 								known := maps.Clone(planets)
 								trial := fuel.evaluateEnergy(ctx, req, base, world, known, ids, buildable, profile, partial, progress)
-								if acceptableBalancedConstruction(item, trial, added, partial.dryFactoryHosts) && freightNotIncreased(item, trial) {
+								if acceptableBalancedConstruction(item, trial, added, partial.dryFactoryHosts, surveyErr == nil) && freightNotIncreased(item, trial) {
 									maps.Copy(planets, known)
 									dry, layout, eligible = partial, trial, true
 									freightCapped = true
