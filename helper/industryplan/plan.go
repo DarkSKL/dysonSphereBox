@@ -808,8 +808,8 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 		}
 		sphereDry := sphereDryEnabled(req, item)
-		// 大单有时无法在同样数量的星球上完成第一次聚类。直接用已勘查的资源星分摊过载工地，原合同留作后备。
-		largeDry := BatchSourceSurvey(ctx) && req.Preference == "construction" && peakFactoryUnits(item) > 2*dryFactoryTargetUnits
+		// 拥挤取决于单个工地的设备数。用已勘查工地和附近旱星分摊峰值，原合同仍可回退。
+		largeDry := req.Preference == "construction" && enabled(req.EnableLogistics, true) && peakFactoryUnits(item) > 2*dryFactoryTargetUnits
 		if !current.single && !current.policy.retainedWorksites && !dryCenters[current.policy.center] && len(current.policy.fullFactories) == 0 &&
 			(sphereDry || largeDry) && world.CheckSourceSites != nil {
 			surveyErr := surveyCurrent()
