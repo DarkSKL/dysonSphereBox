@@ -1249,7 +1249,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		if len(options) > 0 {
 			if BatchSourceSurvey(ctx) {
-				if stable, changed := retainCheckedGenerators(req, options[0], previous); changed {
+				if stable, changed := retainCheckedGenerators(req, options[0], previous, verifyErr); changed {
 					options = slices.Insert(options, 0, stable)
 					if deferPartialSource >= 0 {
 						deferPartialSource++

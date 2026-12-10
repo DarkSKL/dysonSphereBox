@@ -54,6 +54,16 @@ func fuelFeedTowerMW(catalog *facts.Catalog) float64 {
 	return float64(tower.Power.Idle) * .00006
 }
 
+// plannedFuelFeedMW 返回选定燃料机组按实体台数另行计入合同的分拣器与塔待机负荷。
+func plannedFuelFeedMW(catalog *facts.Catalog, source PowerSource, level int) float64 {
+	if level <= 0 || source.FuelItemID == 0 || source.Count <= 0 ||
+		source.FacilityID != 2204 && source.FacilityID != 2210 && source.FacilityID != 2211 {
+		return 0
+	}
+	arms, towers := FuelFeedMinimum(catalog, source.Count, source.FuelRatePerMinute/float64(source.Count), level)
+	return arms + float64(towers)*fuelFeedTowerMW(catalog)
+}
+
 // fuelPlantCount 从电厂额定发电量扣除一爪及组数对应的燃料塔，再求满足自身负荷的最少台数。
 func fuelPlantCount(catalog *facts.Catalog, load, rating, perPlant float64, inserter, initial int) int {
 	limit := FuelFeedBatchLimit(perPlant)

@@ -938,12 +938,7 @@ func (c *candidate) planEnergy() error {
 		}
 		power := site.plan.Power
 		power.Sources = append(power.Sources, source)
-		power.RequiredMW = mw
-		if level := c.req.ConstructionInserterLevel; level > 0 && source.FuelItemID != 0 && source.Count > 0 &&
-			(source.FacilityID == 2204 || source.FacilityID == 2210 || source.FacilityID == 2211) {
-			arms, towers := FuelFeedMinimum(catalog, source.Count, source.FuelRatePerMinute/float64(source.Count), level)
-			power.RequiredMW += arms + float64(towers)*fuelFeedTowerMW(catalog)
-		}
+		power.RequiredMW = mw + plannedFuelFeedMW(catalog, source, c.req.ConstructionInserterLevel)
 		power.PowerMW += source.PowerMW
 		power.Count += source.Count
 		power.FacilityID = source.FacilityID

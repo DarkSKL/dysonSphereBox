@@ -1,6 +1,7 @@
 package industryplan
 
 import (
+	"errors"
 	"maps"
 
 	"DysonSphereBox/helper/factory/statistics/facts"
@@ -13,13 +14,59 @@ type retainedPowerMargin struct {
 	previousMachines int
 }
 
+// sameFactoryPowerRepair 只对保留全部制造工区的纯补电修复使用同轮实耗，仓位、矿源或迁厂反馈仍走各自的分工。
+func sameFactoryPowerRepair(policy assignment, previous Result, cause error) bool {
+	var measured bool
+	loadOnly := func(err error) bool {
+		var shortage *PowerLoadError
+		if !errors.As(err, &shortage) || shortage.AvailableMW != nil {
+			return false
+		}
+		measured = measured || shortage.MeasuredLayout
+		return true
+	}
+	if !loadOnly(cause) {
+		return false
+	}
+	var batch *siteFeedbackBatch
+	if errors.As(cause, &batch) {
+		if len(batch.factoryCuts) != 0 || batch.storage.planetID != 0 || len(batch.surveyedMining) != 0 {
+			return false
+		}
+		for _, extra := range batch.others {
+			if !loadOnly(extra.err) {
+				return false
+			}
+		}
+	}
+	if !measured {
+		return false
+	}
+	for _, site := range previous.Planets {
+		if len(site.BlockIDs) != len(site.Plan.Productions) {
+			return false
+		}
+		for _, block := range site.BlockIDs {
+			if block == "" || policy.moves[block] != site.PlanetID {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // retainCheckedGenerators 职责：在大型分工返工时带回已通过逐星施工的机组。使用：优先尝试保持供电的候选。
 // 边界：只取本轮确有制造、由自动单一燃料机组供电的实物；普通修复仍单独排队，储能和外电不作为容量证据。
-func retainCheckedGenerators(req Request, policy assignment, previous Result) (assignment, bool) {
+func retainCheckedGenerators(req Request, policy assignment, previous Result, cause error) (assignment, bool) {
 	if req.Preference != "construction" || !req.EnablePower || !req.EnableFuel || policy.retainedWorksites {
 		return policy, false
 	}
-	changed := false
+	measuredRepair := req.byproductTrial == nil && sameFactoryPowerRepair(policy, previous, cause)
+	var catalog *facts.Catalog
+	if measuredRepair {
+		catalog, _ = facts.Load()
+	}
+	changed, calibrated := false, false
 	for _, site := range previous.Planets {
 		if len(site.Plan.Productions) == 0 || req.energyChoice(site.PlanetID).Mode != "auto" {
 			continue
@@ -34,6 +81,19 @@ func retainCheckedGenerators(req Request, policy assignment, previous Result) (a
 			!finite(power.RequiredMW) || power.RequiredMW <= 0 || power.RequiredMW > source.PowerMW {
 			continue
 		}
+		// 其它工地补电后会重新分配制棒与发船负荷。同一轮实装已通过的工地以自己的实耗校正下轮估算；
+		// 这只是普通主单的一份供电候选，原修复仍排队，新机组、燃料和运力均须实摆。
+		if catalog != nil && site.Power != nil && site.Power.Count == source.Count &&
+			site.Power.FacilityID == source.FacilityID && site.Power.FuelItemID == source.FuelItemID {
+			// 燃料带的分拣器和专用塔按新机组另计。只校正被倍率修正的厂区负荷。
+			feed := plannedFuelFeedMW(catalog, source, req.ConstructionInserterLevel)
+			load := *site.Power
+			load.RequiredMW -= feed
+			site.Power = &load
+			if updated, ok := policy.withMeasuredPower(site, power.RequiredMW-feed); ok {
+				policy, calibrated = updated, true
+			}
+		}
 		if old := policy.checkedGenerators[site.PlanetID]; old == source {
 			continue
 		}
@@ -46,7 +106,7 @@ func retainCheckedGenerators(req Request, policy assignment, previous Result) (a
 		}
 		policy.checkedGenerators[site.PlanetID] = source
 	}
-	return policy, changed
+	return policy, changed || calibrated
 }
 
 // retainedFactoryPowerMargins 读取已验工地的发电余额及辅机实耗，供同域扩产选择机组。

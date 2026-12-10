@@ -18,7 +18,7 @@ func TestRepairKeepsOneVerifiedGenerator(t *testing.T) {
 		Actuals: map[int64]PlanetActual{planet: {Power: &PowerPlan{FacilityID: facility, FuelItemID: fuel, Count: source.Count,
 			PowerMW: 1800, RequiredMW: 1727.6, Sources: []PowerSource{source}}}}}
 	plain := assignment{}
-	retained, ok := retainCheckedGenerators(req, plain, book)
+	retained, ok := retainCheckedGenerators(req, plain, book, nil)
 	if !ok || len(plain.checkedGenerators) != 0 {
 		t.Fatal("实物机组没有作为独立的可回退分工")
 	}
@@ -44,8 +44,83 @@ func TestRepairKeepsOneVerifiedGenerator(t *testing.T) {
 		}
 	}
 	delete(book.Actuals, planet)
-	if _, ok := retainCheckedGenerators(req, plain, book); ok {
+	if _, ok := retainCheckedGenerators(req, plain, book, nil); ok {
 		t.Fatal("尚未通过的工地不能保留机组")
+	}
+}
+
+// TestMeasuredPowerRepairRepeatsFuelClosure 用上一轮成功工地的实耗修正供电，核对负荷跨档后新增的机组和燃料口。
+func TestMeasuredPowerRepairRepeatsFuelClosure(t *testing.T) {
+	const planet, facility, fuel = 17, 2210, 1803
+	req := Request{Preference: "construction", EnablePower: true, EnableFuel: true,
+		Quant:  quant.Request{Settings: quant.Settings{MineralizeList: map[string]bool{"反物质燃料棒": true}}},
+		Energy: EnergySettings{Default: EnergyChoice{Mode: "auto"}, AllowedFacilityIDs: []int{facility}}}
+	source := PowerSource{FacilityID: facility, FuelItemID: fuel, Factor: 1, Count: 6, PowerMW: 432, FuelRatePerMinute: 3.6}
+	measured := PowerPlan{FacilityID: facility, FuelItemID: fuel, Count: 6, PowerMW: 432, RequiredMW: 430, Sources: []PowerSource{source}}
+	estimate := measured
+	estimate.RequiredMW = 410
+	production := quant.Production{MachineCount: 32}
+	book := Result{Planets: []PlanetPlan{{PlanetID: planet, BlockIDs: []string{"制造块"}, Power: &estimate, Plan: quant.Result{Productions: []quant.Production{production}}}},
+		Actuals: map[int64]PlanetActual{planet: {Power: &measured}}}
+	base := assignment{moves: map[string]int64{"制造块": planet}, checkedGenerators: map[int64]PowerSource{planet: source}}
+	actualShortage := &PowerLoadError{MeasuredLayout: true, RequiredMW: 500}
+	for _, test := range []struct {
+		name     string
+		cause    error
+		optional bool
+		count    int
+	}{
+		{"另一星实装欠电", actualShortage, false, 7},
+		{"合同下界", &PowerLoadError{RequiredMW: 500}, false, 6},
+		{"同批后星实测", &siteFeedbackBatch{first: &PowerLoadError{RequiredMW: 500}, others: []siteFailure{{planet + 1, actualShortage}}}, false, 7},
+		{"同批搬厂", &siteFeedbackBatch{first: actualShortage, factoryCuts: map[int64]int{planet + 1: 0}}, false, 6},
+		{"同批换仓", &siteFeedbackBatch{first: actualShortage, storage: resourceSite{planet + 1, 1001}}, false, 6},
+		{"同批改矿", &siteFeedbackBatch{first: actualShortage, others: []siteFailure{{planet + 1, &SourcePlacementError{ItemID: 1001}}}}, false, 6},
+		{"可选加工原档", actualShortage, true, 6},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			contract := req
+			if test.optional {
+				contract.byproductTrial = &byproductTrial{}
+			}
+			option, changed := retainCheckedGenerators(contract, base, book, test.cause)
+			if changed != (test.count == 7) || len(base.powerMultipliers) != 0 {
+				t.Fatal("试排应独立保留原有分工与供电估算")
+			}
+			c := energyCandidateForTest(t, contract, map[int64]float64{planet: 414})
+			c.powerMultipliers, c.checkedGenerators = option.powerMultipliers, option.checkedGenerators
+			if err := c.planEnergy(); err != nil {
+				t.Fatal(err)
+			}
+			power := c.world[planet].plan.Power
+			if power.Count != test.count || math.Abs(power.FuelRatePerMinute-0.6*float64(test.count)) > 1e-8 {
+				t.Fatalf("本轮估算414 MW时机组和燃料未重新结算：%+v", power)
+			}
+			var rate float64
+			for _, port := range c.world[planet].plan.Ports {
+				if port.Kind == "power-fuel" && port.ItemID == fuel {
+					rate += port.RatePerMinute
+				}
+			}
+			if math.Abs(rate-power.FuelRatePerMinute) > 1e-8 {
+				t.Fatalf("机组需 %g 燃料/分，合同燃料口计 %g", power.FuelRatePerMinute, rate)
+			}
+		})
+	}
+	moved := base
+	moved.moves = map[string]int64{"制造块": planet + 1}
+	if _, ok := retainCheckedGenerators(req, moved, book, actualShortage); ok {
+		t.Fatal("调出制造块的候选仍采用旧工地实耗")
+	}
+	req.ConstructionInserterLevel = 3
+	option, _ := retainCheckedGenerators(req, base, book, actualShortage)
+	catalog, err := facts.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := plannedFuelFeedMW(catalog, source, req.ConstructionInserterLevel)
+	if got := (estimate.RequiredMW-feed)*option.powerMultipliers[planet] + feed; feed <= 0 || math.Abs(got-measured.RequiredMW) > 1e-8 {
+		t.Fatalf("相同工地以真实燃料辅机功耗回代得到 %.6f MW，实装 %.6f MW", got, measured.RequiredMW)
 	}
 }
 
