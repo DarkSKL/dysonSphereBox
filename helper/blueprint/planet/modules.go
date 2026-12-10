@@ -466,7 +466,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				}
 				cursors[key] = cursor
 			}
-			recordSite := resumeModuleSite(templates, *req, input.Resources, template, index, input.Plan.BlockIDs, cursor)
+			recordSite := resumeModuleSite(templates, *req, input.Resources, template, index, input.Plan.BlockIDs, cursor, input.Options.reverseMineHeading)
 			objects, err := placeManufacturingTemplate(ctx, *req, document, generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("制造模块 %d", index+1), cursor, occupied, catalog)
 			if ctx.Err() != nil {
 				return false, ctx.Err()
