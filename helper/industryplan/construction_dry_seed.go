@@ -14,9 +14,10 @@ import (
 type dryFactoryMode uint8
 
 const (
-	keepDryFactories    dryFactoryMode = iota // 常规分工只迁湿地上的工序。
-	balanceDryFactories                       // 大型施工在同系旱星之间分摊超出平均规模的工地。
-	avoidReceiverSites                        // 光子自供同时保留接收器用地，允许邻系承接。
+	keepDryFactories       dryFactoryMode = iota // 常规分工只迁湿地上的工序。
+	balanceDryFactories                          // 大型施工在同系旱星之间分摊超出平均规模的工地。
+	avoidReceiverSites                           // 光子自供同时保留接收器用地，允许邻系承接。
+	balanceNearbyFactories                       // 同系分摊后仍然拥挤时，由最近的空旱星承接。
 )
 
 // dryFactoryTargetUnits 以十六个标准制造块估计每处工地的初次派单规模。它只用于选址，不限制最终可建台数。
@@ -88,7 +89,10 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 	needed := (base.Plan.MachineCount + peakFactoryUnits(base) - 1) / peakFactoryUnits(base)
 	if balance {
 		needed = max(needed, (base.Plan.MachineCount+dryFactoryTargetUnits-1)/dryFactoryTargetUnits)
-		maxNew = min(16, max(maxNew, needed-len(hosts)))
+		maxNew = max(maxNew, needed-len(hosts))
+		if mode != balanceNearbyFactories {
+			maxNew = min(16, maxNew)
+		}
 	}
 	type hostCandidate struct {
 		id       int64
@@ -98,7 +102,7 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 	if len(hosts) < needed {
 		for _, id := range buildable {
 			p := planets[id]
-			if present[id] || !p.Buildable || !p.DrySurface || p.HasFactory || seed.policy.fullFactories[id] || !sphere && len(anchors[p.StarID]) == 0 {
+			if present[id] || !p.Buildable || !p.DrySurface || p.HasFactory || seed.policy.fullFactories[id] || !sphere && mode != balanceNearbyFactories && len(anchors[p.StarID]) == 0 {
 				continue
 			}
 			nearest := math.Inf(1)
@@ -112,6 +116,9 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 						nearest = min(nearest, distance(p, anchor))
 					}
 				}
+			}
+			if mode == balanceNearbyFactories && math.IsInf(nearest, 1) {
+				continue
 			}
 			nearby = append(nearby, hostCandidate{id, nearest})
 		}
@@ -144,6 +151,23 @@ func dryFactorySeed(ctx context.Context, seed evaluated, base Result, planets ma
 		}
 	}
 	return policy, added, ok
+}
+
+// nearbyFactoryAlternative 以已勘查工地为起点，为仍拥挤的同系分工就近补充承接星。只有报价保住交付、供给且降低单星峰值时才交回试摆。
+func nearbyFactoryAlternative(ctx context.Context, original, local evaluated, planets map[int64]Planet, buildable []int64, world World, req Request, surveyed bool, price func(assignment) Result) (evaluated, bool) {
+	if peakFactoryUnits(local.result) <= 2*dryFactoryTargetUnits {
+		return evaluated{}, false
+	}
+	wide, added, ok := dryFactorySeed(ctx, original, original.result, planets, buildable, world, req, balanceNearbyFactories)
+	if !ok || len(wide.dryFactoryHosts) <= len(local.policy.dryFactoryHosts) {
+		return evaluated{}, false
+	}
+	wide.surveyedMining, wide.preferredMiningRoutes = local.policy.surveyedMining, local.policy.preferredMiningRoutes
+	book := price(wide)
+	if peakFactoryUnits(book) >= peakFactoryUnits(local.result) || !acceptableBalancedConstruction(original.result, book, added, wide.dryFactoryHosts, surveyed) {
+		return evaluated{}, false
+	}
+	return evaluated{result: book, policy: wide}, true
 }
 
 func acceptableDryConstruction(before, after Result, additions int) bool {

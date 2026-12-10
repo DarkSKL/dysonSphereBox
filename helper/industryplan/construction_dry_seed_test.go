@@ -119,6 +119,19 @@ func TestBalancedDryConstructionSpreadsOneLargeDryFactory(t *testing.T) {
 			t.Fatalf("工地仍集中过多设备 %v", used)
 		}
 	}
+	// 同系只有三处现有工地。就近扩展才可使用第四颗空旱星，原分工仍可独立恢复。
+	seed.result.Planets = sites[:3]
+	fourth := planets[104]
+	fourth.StarID = 2
+	planets[104] = fourth
+	local, added, ok := dryFactorySeed(t.Context(), seed, seed.result, planets, ids, world, req, balanceDryFactories)
+	if !ok || added != 0 || len(local.dryFactoryHosts) != 3 {
+		t.Fatalf("同系方案错误地纳入邻系工地：%v", local.dryFactoryHosts)
+	}
+	wide, added, ok := dryFactorySeed(t.Context(), seed, seed.result, planets, ids, world, req, balanceNearbyFactories)
+	if !ok || added != 1 || len(wide.dryFactoryHosts) != 4 || len(local.dryFactoryHosts) != 3 {
+		t.Fatalf("邻系派工未保留两个独立候选：%v，%v", local.dryFactoryHosts, wide.dryFactoryHosts)
+	}
 }
 
 // TestBalancedConstructionIncludesNewSource 区分真实新增的配套采集星、额外工厂及未兑现的外供，同时要求最大工地确实缩小。

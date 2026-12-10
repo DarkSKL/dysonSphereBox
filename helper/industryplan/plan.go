@@ -829,7 +829,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 					if surveyErr == nil && largeDry && !sphereDry {
 						dry.preferredMiningRoutes = miningRoutesAfterSourceSurvey(item)
 					}
-					layout := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, dry, progress)
+					price := func(policy assignment) Result {
+						return fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+					}
+					layout := price(dry)
 					eligible := acceptableDryConstruction(item, layout, added)
 					freightCapped := false
 					if !sphereDry {
@@ -851,8 +854,17 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 						if !tried[key] {
 							candidates = slices.Insert(candidates, next, current)
 							delete(tried, current.policy.searchFingerprint(item))
-							// 拆散的制造工区可能仍把全部副产物运往一处。只优先实算后降低峰值的自动分仓，原工区合同继续待验。
 							seed := evaluated{result: layout, policy: dry}
+							// 只有可用曲速且原同系方案保留为后备时，才优先核验新的邻系分工。
+							if mode == balanceDryFactories && !freightCapped && profile.WarpSpeed > 0 {
+								if wide, ok := nearbyFactoryAlternative(ctx, current, seed, planets, buildable, world, req, surveyErr == nil, price); ok {
+									if nextKey := wide.policy.searchFingerprint(wide.result); !tried[nextKey] {
+										candidates = slices.Insert(candidates, next, seed)
+										seed, dry, layout, key = wide, wide.policy, wide.result, nextKey
+									}
+								}
+							}
+							// 拆散的制造工区可能仍把全部副产物运往一处。只优先实算后降低峰值的自动分仓，原工区合同继续待验。
 							if distributed, better := localWarehouse(seed); better && (!freightCapped || freightNotIncreased(item, distributed.result)) {
 								localKey := distributed.policy.searchFingerprint(distributed.result)
 								if localKey != key && !tried[localKey] {
