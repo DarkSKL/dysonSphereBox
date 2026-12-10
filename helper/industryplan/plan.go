@@ -1415,8 +1415,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	sites := item.Planets
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
-		// 普通并行修复先复查失败星。同风险工地优先派上次实摆耗时长的星，未知工地沿用原顺序。
-		parallelRepair := policy.verifyFirst != 0 && !previous.Verified && max(world.LayoutWorkers, world.LayoutVerificationWorkers) > 1
+		// 锁定退件优先级。并行发工可以提前开始慢工地，不得用发工次序解释失败。
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
 			if first, second := foldHosts[a.PlanetID], foldHosts[b.PlanetID]; first != second {
@@ -1431,9 +1430,6 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			if policy.retainedWorksites {
 				// 固定工地扩产仍须等整书完工。已知风险相同时先派大厂，让长工地与其他星并行。
 				return layoutWork(a) > layoutWork(b)
-			}
-			if x, y := checks[a.PlanetID].lastSuccess, checks[b.PlanetID].lastSuccess; parallelRepair && x != y {
-				return x > y
 			}
 			return layoutWork(a) < layoutWork(b)
 		})
@@ -1484,6 +1480,16 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
 	compact := compactDevelopmentCheck(ctx)
 	batchFeedback := compact || openBatchFeedback
+	checkBatch := func(shortGeometry bool) []siteLayoutCheck {
+		if workers > 1 && len(jobs) > 1 && policy.verifyFirst != 0 && !previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact {
+			return checkTimedRepairBatch(ctx, jobs, workers, policy.verifyFirst, checks, validate, p, progress, shortGeometry)
+		}
+		batchCtx := ctx
+		if shortGeometry {
+			batchCtx = context.WithValue(ctx, stopOnFinalGeometry{}, true)
+		}
+		return checkLayoutBatch(batchCtx, jobs, workers, validate, p, progress)
+	}
 	if len(foldHosts) != 0 {
 		// 被迁入的工地必须先能容纳新增合同。若其中一颗失败，无须启动其它星球的大厂施工。
 		n := 0
@@ -1502,19 +1508,15 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		if policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && !jobs[0].reused {
 			checked, early = checkFleetRepairBatch(ctx, jobs, workers, validate, p, progress)
 		} else {
-			batchContext := ctx
 			shortGeometry = openBatchFeedback && !policy.retainedWorksites && !compact
-			if shortGeometry {
-				batchContext = context.WithValue(ctx, stopOnFinalGeometry{}, true)
-			}
-			checked = checkLayoutBatch(batchContext, jobs, workers, validate, p, progress)
+			checked = checkBatch(shortGeometry)
 		}
 	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
 		checked, early = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
 	} else if previous.Verified && world.LayoutWorkers > 1 && item.Plan.MachineCount >= 2048 {
 		checked = checkImprovedLayout(ctx, jobs, world.LayoutWorkers, validate, p, progress)
 	} else {
-		checked = checkLayoutBatch(ctx, jobs, workers, validate, p, progress)
+		checked = checkBatch(false)
 	}
 
 	byID := make(map[int64]PlanetPlan, len(sites))
