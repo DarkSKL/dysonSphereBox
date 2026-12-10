@@ -707,6 +707,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	retainedSurveyMerged := false
 	var previous, failed Result
 	var retainedFullSearch []evaluated
+	var singlePowerFallbacks []evaluated
 	retainedGrowthMoved := map[string]bool{}
 	var retainedPrefix retainedPrefixRepair
 	var lastFailure int64
@@ -725,6 +726,33 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	}()
 	initialKey := current.policy.searchFingerprint(current.result)
 	tried := map[string]bool{initialKey: true}
+	// 单星补电在原星重算整条自用燃料链，仍须保留固定的取货、仓储、能源和可用矿源。
+	priceSinglePower := func(candidate evaluated, book Result, site int64, cause error) (evaluated, bool) {
+		var power *PowerLoadError
+		if !errors.As(cause, &power) || power.AvailableMW != nil {
+			return evaluated{}, false
+		}
+		localIDs := []int64{site}
+		policy, ok := repairAssignment(candidate.policy, book, site, cause, planets, localIDs)
+		if !ok {
+			return evaluated{}, false
+		}
+		localReq, ok := singlePlanetRequest(singleReq, base, site)
+		if !ok {
+			return evaluated{}, false
+		}
+		policy.completeMeasuredPower = false
+		rebuilt := fuel.evaluateEnergy(ctx, localReq, base, world, planets, localIDs, localIDs, profile, policy, progress)
+		if !singlePlanetDelivery(req, rebuilt, site) || IsDeferredLayoutPower(cause) && !increasedMeasuredSupply(book, rebuilt, site, power.RequiredMW) {
+			return evaluated{}, false
+		}
+		key := fingerprint(rebuilt, nil)
+		if tried[key] {
+			return evaluated{}, false
+		}
+		tried[key] = true
+		return evaluated{result: rebuilt, policy: policy, single: true}, true
+	}
 	timing, _ := ctx.Value(layoutTimingKey{}).(*layoutTiming)
 	var repairElapsed func() time.Duration
 	finishRepair := func() {
@@ -909,6 +937,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		var badSite int64
 		var verifyErr error
 		verifyCtx, measuredReview := distributedPowerReview(ctx, current.policy, item.Planets)
+		if current.single && !current.policy.completeMeasuredPower {
+			verifyCtx = context.WithValue(verifyCtx, measuredPowerReviewKey{}, &measuredPowerReview{})
+		}
 		originalMeasured := current
 		current, item, badSite, verifyErr = verifyMeasuredPowerFirst(verifyCtx, current, item,
 			func(checkCtx context.Context, candidate *Result, policy assignment) (int64, error) {
@@ -1050,6 +1081,22 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 			}
 		}
+		if current.single && IsDeferredLayoutPower(verifyErr) {
+			// 此测值取自一份快图。更高的用电报价失败时，原合同仍可用其它工区和矿路完整试摆。
+			original := current
+			original.policy.completeMeasuredPower = true
+			singlePowerFallbacks = append(singlePowerFallbacks, original)
+		}
+		if current.single && len(singlePowerFallbacks) > 0 {
+			if powered, ok := priceSinglePower(current, previous, badSite, verifyErr); ok {
+				current = powered
+			} else {
+				last := len(singlePowerFallbacks) - 1
+				current = singlePowerFallbacks[last]
+				singlePowerFallbacks = singlePowerFallbacks[:last]
+			}
+			continue
+		}
 		if req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 &&
 			req.byproductTrial.shouldRetune(ctx, req, item, badSite, verifyErr) {
 			if req.byproductTrial.retrySameRate(sameRateLocal, current.policy.center, tried) {
@@ -1061,19 +1108,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			return failed, nil
 		}
 		if current.single {
-			var power *PowerLoadError
-			if errors.As(verifyErr, &power) && power.AvailableMW == nil {
-				localIDs := []int64{badSite}
-				if policy, ok := repairAssignment(current.policy, previous, badSite, verifyErr, planets, localIDs); ok {
-					localReq, _ := singlePlanetRequest(singleReq, base, badSite)
-					item := fuel.evaluateEnergy(ctx, localReq, base, world, planets, localIDs, localIDs, profile, policy, progress)
-					key := fingerprint(item, nil)
-					if singlePlanetDelivery(req, item, badSite) && !tried[key] {
-						tried[key] = true
-						current = evaluated{result: item, policy: policy, single: true}
-						continue
-					}
-				}
+			if powered, ok := priceSinglePower(current, previous, badSite, verifyErr); ok {
+				current = powered
+				continue
 			}
 			alternative, ok, err := nextSingle(tried)
 			if err != nil {

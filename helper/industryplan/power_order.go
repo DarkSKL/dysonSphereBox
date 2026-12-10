@@ -44,6 +44,12 @@ type deferredMeasuredPower struct {
 func (d *deferredMeasuredPower) Error() string { return d.cause.Error() }
 func (d *deferredMeasuredPower) Unwrap() error { return d.cause }
 
+// IsDeferredLayoutPower 识别已交给规划器先补电的实摆退件；使用：保留原合同的单星后备；边界：普通缺电、未装下机组和静态估算均为假。
+func IsDeferredLayoutPower(err error) bool {
+	var deferred *deferredMeasuredPower
+	return errors.As(err, &deferred)
+}
+
 // DeferFastLayoutPower 职责：让已测得的快速布局缺电先试补机组；使用：原全站恢复前；边界：该测值只描述当前布局。
 func DeferFastLayoutPower(ctx context.Context, cause error) error {
 	review, _ := ctx.Value(measuredPowerReviewKey{}).(*measuredPowerReview)

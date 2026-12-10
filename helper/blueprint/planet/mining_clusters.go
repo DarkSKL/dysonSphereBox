@@ -82,6 +82,10 @@ func verifiedClusterMining(ctx context.Context, input ProductionRequest) (Produc
 	if err == nil || ctx.Err() != nil {
 		return result, err
 	}
+	if input.Plan.SinglePlanet && all.placed == 0 && industryplan.IsDeferredLayoutPower(err) {
+		// 本轮未追加矿机，实装超载属于当前施工合同。补电候选失败时，原合同仍走完整的两种矿路。
+		return result, err
+	}
 	limitCause := err
 	best, err := generateWithLayoutRetries(ctx, input, nil)
 	if err != nil {

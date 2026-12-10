@@ -94,7 +94,7 @@ func Generate(ctx context.Context, input ProductionRequest) (ProductionResult, e
 	if control, _ := ctx.Value(miningWitnessContextKey{}).(miningWitnessControl); control.prior != nil {
 		used := false
 		result, err := generateProduction(context.WithValue(ctx, miningWitnessUsedKey{}, &used), input)
-		if err == nil || !used || ctx.Err() != nil {
+		if err == nil || !used || ctx.Err() != nil || input.Plan.SinglePlanet && industryplan.IsDeferredLayoutPower(err) {
 			return result, err
 		}
 		// 回放影响后续制造或电网占位时，重新尝试原先不受凭证限制的全量搜索。
