@@ -1415,7 +1415,8 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	sites := item.Planets
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
-		// 先复查刚失败的星球，再按每秒实查时间发现的失败数排序。无记录及同分时先查小工地。
+		// 普通并行修复先复查失败星。同风险工地优先派上次实摆耗时长的星，未知工地沿用原顺序。
+		parallelRepair := policy.verifyFirst != 0 && !previous.Verified && max(world.LayoutWorkers, world.LayoutVerificationWorkers) > 1
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
 			if first, second := foldHosts[a.PlanetID], foldHosts[b.PlanetID]; first != second {
@@ -1430,6 +1431,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			if policy.retainedWorksites {
 				// 固定工地扩产仍须等整书完工。已知风险相同时先派大厂，让长工地与其他星并行。
 				return layoutWork(a) > layoutWork(b)
+			}
+			if x, y := checks[a.PlanetID].lastSuccess, checks[b.PlanetID].lastSuccess; parallelRepair && x != y {
+				return x > y
 			}
 			return layoutWork(a) < layoutWork(b)
 		})
@@ -1528,7 +1532,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			if checks != nil {
 				s := checks[site.PlanetID]
 				s.elapsed += result.elapsed
-				if result.err != nil {
+				if result.err == nil {
+					s.lastSuccess = result.elapsed
+				} else {
 					s.failures++
 					var power *PowerLoadError
 					// 只有确定的实装缺电可复用。制造模板受限时可能改用另一版布局，仍走原核验。

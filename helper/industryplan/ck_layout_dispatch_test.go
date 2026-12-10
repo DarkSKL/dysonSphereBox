@@ -11,6 +11,28 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestParallelRepairDispatchesMeasuredLongSitesFirst 保留刚失败工地的首验和串行次序，并复用上次实摆工时安排并行工位。
+func TestParallelRepairDispatchesMeasuredLongSitesFirst(t *testing.T) {
+	for _, tc := range []struct {
+		workers int
+		want    []int64
+	}{{1, []int64{4, 1, 2, 3}}, {3, []int64{4, 3, 2, 1}}} {
+		stats := map[int64]siteCheckStats{2: {lastSuccess: time.Second}, 3: {lastSuccess: time.Minute}}
+		ctx := context.WithValue(t.Context(), siteCheckStatsKey{}, stats)
+		result := Result{Planets: []PlanetPlan{{PlanetID: 1}, {PlanetID: 2}, {PlanetID: 3}, {PlanetID: 4}}}
+		var dispatched []int64
+		_, err := verifyCandidate(ctx, &result, Result{}, assignment{verifyFirst: 4}, World{LayoutWorkers: tc.workers},
+			func(context.Context, PlanetPlan) (PlanetActual, error) { return PlanetActual{}, nil }, func(p Progress) {
+				if p.Trace != nil && p.Trace.Kind == "site-start" {
+					dispatched = append(dispatched, p.PlanetID)
+				}
+			})
+		if err != nil || !reflect.DeepEqual(dispatched, tc.want) || len(result.Actuals) != len(tc.want) {
+			t.Fatalf("%d 工位派发 %v，期望 %v，实摆回执 %d，错误 %v", tc.workers, dispatched, tc.want, len(result.Actuals), err)
+		}
+	}
+}
+
 func TestCKSingleSiteDoesNotMultiplyValidation(t *testing.T) {
 	failure := errors.New("独立施工验收错误")
 	var originalInputs []PlanetPlan

@@ -90,6 +90,8 @@ type verifiedLayoutsKey struct{}
 type siteCheckStats struct {
 	failures int
 	elapsed  time.Duration
+	// lastSuccess 是最近一次完成整星实摆的工时，不累计命中缓存或失败候选的时间。
+	lastSuccess time.Duration
 	// powerFailures 职责：保留最近两份矿源星实装缺电回执；使用：同一任务内交替修复；边界：每次按完整施工输入匹配。
 	powerFailures [2]sitePowerFailure
 }
