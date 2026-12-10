@@ -197,6 +197,8 @@ func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRe
 	trial := *req
 	trial.manufacturingOccupancy = nil
 	occupied := newObstacleIndex(append(extendOccupancy(trial, catalog), trial.minerals...))
+	// 普通占位不包含高架带及其邻边。两半块和后续工区仍须与前序实体双向避让。
+	occupied.addElevatedBeltObstacles(trial.Objects, catalog)
 	options := input.Options
 	options.firstVerifiedLayout = true
 	var ports []build.BoundaryPort

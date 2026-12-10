@@ -1,14 +1,20 @@
 package planet
 
+// 文件职责：复核电弧炉和高架传送带在独立制造工区间的占位。
+// 使用：整星原版碰撞、工区摆放顺序和拆分索引回归；边界：只使用捕获的碰撞形状，不依赖存档或整单。
+
 import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/industryplan"
 )
 
 // TestFrozenAFElevatedBeltCrossesOtherFurnace 用完整星图截获的两个原始工区落点复现宽判漏检。
@@ -42,26 +48,7 @@ func TestCrossGroupFurnaceBeltBothOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lat, err := geometry.LatitudeStep32(geometry.Vanilla200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	long, err := geometry.PasteLongitudeStep32(54*lat, geometry.Vanilla200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	furnaceAt := Position{Longitude: float64(232 * long), Latitude: float64(53 * lat)}
-	furnace := Object{Building: blueprint.Building{Index: 5254, ItemID: 2302, ModelIndex: 62, Yaw: 180, InputObjIdx: -1, OutputObjIdx: -1},
-		First: furnaceAt, Second: furnaceAt, Module: "制造工区乙"}
-	belts := make([]Object, 3)
-	for i := range belts {
-		at := Position{Longitude: float64(geometry.Radians(230+i) * long), Latitude: float64(54 * lat), Height: 2}
-		b := blueprint.Building{Index: int32(3968 + i), ItemID: 2003, ModelIndex: 37, Yaw: 90, InputObjIdx: -1, OutputObjIdx: -1}
-		if i < len(belts)-1 {
-			b.OutputObjIdx, b.OutputToSlot = b.Index+1, 1
-		}
-		belts[i] = Object{Building: b, First: at, Second: at, Module: "制造工区甲"}
-	}
+	furnace, belts, lat := furnaceBeltCollisionWitness(t)
 	req := Request{PlanetID: 5002, Objects: append(slices.Clone(belts), furnace)}
 	_, err = Build(t.Context(), req)
 	var failure *Error
@@ -94,4 +81,63 @@ func TestCrossGroupFurnaceBeltBothOrders(t *testing.T) {
 		reverse.crossGroupElevatedBeltConflict([]Object{furnace}, catalog) {
 		t.Fatal("合法连续带与炉体被误判为冲突")
 	}
+}
+
+// TestSubdividedModuleKeepsEarlierElevatedBelts 职责：复查实摆两半块后的前序高架占位；
+// 使用：制造工区拆分回归；边界：南纬工区成功落位也不能放过北纬另一工区的炉带碰撞。
+func TestSubdividedModuleKeepsEarlierElevatedBelts(t *testing.T) {
+	ctx := t.Context()
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	furnace, belts, _ := furnaceBeltCollisionWitness(t)
+	req := Request{PlanetID: 5002, Objects: belts}
+	plan := moduleRegionTestPlan(t, ctx, 2400)
+	if len(plan.Productions) != 1 || plan.Productions[0].MachineCount != 32 {
+		t.Fatal("需要一个可分成两个 16 台工区的制造块")
+	}
+	needPower := true
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: req.PlanetID, Plan: plan, CanRelocate: true},
+		Options: ProductionOptions{Setting: build.Setting{NeedPower: &needPower, BeltLv: 3, InserterLv: 3}}}
+	regions := build.DensityLatitudeOptions()
+	south := slices.IndexFunc(regions, func(r build.DensityLatitudeOption) bool { return r.Value == "ring2-south-center" })
+	if south < 0 {
+		t.Fatal("缺少南侧第二纬带中心选区")
+	}
+	var boundary []build.BoundaryPort
+	divided, ok := placeSubdividedModule(ctx, &req, input, 0, 2, regions[south], catalog, &sync.Map{}, &boundary)
+	if !ok || len(req.Objects) <= len(belts) || len(boundary) == 0 {
+		t.Fatal("两个半块应实际落位并保留边界物流")
+	}
+	if !req.siteOccupied(ctx, []Object{furnace}, divided, catalog) {
+		t.Fatal("两半块落位后漏掉前序高架带与后来炉体的碰撞")
+	}
+}
+
+// furnaceBeltCollisionWitness 职责：重建 5002 终检退件中的相对位置和邻边；
+// 使用：共享炉带碰撞样本；边界：只取三个相连带节点和一台电弧炉，不读取完整合约。
+func furnaceBeltCollisionWitness(t *testing.T) (Object, []Object, geometry.Radians) {
+	t.Helper()
+	lat, err := geometry.LatitudeStep32(geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, err := geometry.PasteLongitudeStep32(54*lat, geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	furnaceAt := Position{Longitude: float64(232 * long), Latitude: float64(53 * lat)}
+	furnace := Object{Building: blueprint.Building{Index: 5254, ItemID: 2302, ModelIndex: 62, Yaw: 180, InputObjIdx: -1, OutputObjIdx: -1},
+		First: furnaceAt, Second: furnaceAt, Module: "制造工区乙"}
+	belts := make([]Object, 3)
+	for i := range belts {
+		at := Position{Longitude: float64(geometry.Radians(230+i) * long), Latitude: float64(54 * lat), Height: 2}
+		b := blueprint.Building{Index: int32(3968 + i), ItemID: 2003, ModelIndex: 37, Yaw: 90, InputObjIdx: -1, OutputObjIdx: -1}
+		if i < len(belts)-1 {
+			b.OutputObjIdx, b.OutputToSlot = b.Index+1, 1
+		}
+		belts[i] = Object{Building: b, First: at, Second: at, Module: "制造工区甲"}
+	}
+	return furnace, belts, lat
 }
