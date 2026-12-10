@@ -7,6 +7,36 @@ import (
 	"time"
 )
 
+// startCandidateSettle 在已有完整候选后启动选优时窗。可恢复规划只计有效计算，首个合规解仍沿用父搜索。
+func (e *executor) startCandidateSettle(ctx context.Context, spec *Candidates, cancel context.CancelCauseFunc) context.CancelFunc {
+	ms, cause := spec.SettleMs, localSettle
+	if e.options.UseParentDeadline && spec.IncludeCurrent && spec.TimeoutMs > 0 && (ms == 0 || spec.TimeoutMs < ms) {
+		// 精修组进入前已有通过终检的基线，精修用尽自己的预算即可交回该结果。
+		ms, cause = spec.TimeoutMs, localDeadline
+	}
+	if ms <= 0 {
+		return nil
+	}
+	window := time.Duration(ms) * time.Millisecond
+	if !e.options.UseParentDeadline {
+		timer := time.AfterFunc(window, func() { cancel(cause) })
+		return func() { timer.Stop() }
+	}
+	if e.options.ActiveTimeout == nil {
+		return nil
+	}
+	timed, release := e.options.ActiveTimeout(ctx, window)
+	stop := context.AfterFunc(timed, func() {
+		if ctx.Err() == nil && context.Cause(timed) == context.DeadlineExceeded {
+			cancel(cause)
+		}
+	})
+	return func() {
+		stop()
+		release()
+	}
+}
+
 // candidateCutoff 职责：划分单带试摆、邻带搜索和收尾时间；使用：候选组启动时计算；边界：可暂停任务沿用父控制器，普通工作台沿用配置时限。
 func (e *executor) candidateCutoff(ctx context.Context, spec *Candidates, started time.Time) time.Time {
 	if e.options.UseParentDeadline {

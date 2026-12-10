@@ -29,16 +29,15 @@ func (p *deadlineProbe) Verify(ctx context.Context, _ *StepContext, args deadlin
 
 // TestWorkflowResumableDeadlines 职责：确认暂停不会耗尽子时限或遗失后续候选；使用：总时限、候选与两条 settle 路径回归；边界：普通调用仍按原时限退出。
 func TestWorkflowResumableDeadlines(t *testing.T) {
-	for _, mode := range []string{"total", "items", "groups", "settle", "current"} {
-		for _, controlled := range []bool{false, true} {
-			name := mode + "/ordinary"
-			if controlled {
-				name = mode + "/resumable"
-			}
-			t.Run(name, func(t *testing.T) { testResumableDeadline(t, mode, controlled, false) })
+	for _, mode := range []string{"total", "items", "groups", "settle", "current", "refinement"} {
+		for _, clock := range []string{"ordinary", "paused"} {
+			t.Run(mode+"/"+clock, func(t *testing.T) { testResumableDeadline(t, mode, clock) })
+		}
+		if mode == "settle" || mode == "current" || mode == "refinement" {
+			t.Run(mode+"/continuous", func(t *testing.T) { testResumableDeadline(t, mode, "continuous") })
 		}
 	}
-	t.Run("paused_parent_cancellation", func(t *testing.T) { testResumableDeadline(t, "items", true, true) })
+	t.Run("paused_parent_cancellation", func(t *testing.T) { testResumableDeadline(t, "items", "cancel-paused") })
 }
 
 // TestFirstLayoutTrialCutoffs 职责：核对短父时窗能进入邻带；使用：以同一起点分别计算单带和收尾截止；边界：普通工作台与可暂停任务保留各自的时限语义。
@@ -112,17 +111,19 @@ func TestFirstVerifiedLayout(t *testing.T) {
 }
 
 // testResumableDeadline 职责：运行一次暂停或超时场景；使用：表驱动回归；边界：以父取消清理全部工作，不使用轮询。
-func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused bool) {
+func testResumableDeadline(t *testing.T, mode, clock string) {
 	t.Helper()
+	controlled := clock != "ordinary"
+	paused := clock == "paused" || clock == "cancel-paused"
 	entered := make(chan struct{}, 1)
 	var started, completed atomic.Int32
 	probe := &deadlineProbe{run: func(ctx context.Context, pause bool) error {
 		started.Add(1)
 		if pause {
-			if controlled {
-				if !search.Controlled(ctx) {
-					return errors.New("子工具遗失可恢复任务上下文")
-				}
+			if controlled && !search.Controlled(ctx) {
+				return errors.New("子工具遗失可恢复任务上下文")
+			}
+			if paused {
 				if err := search.Checkpoint(ctx); err != nil {
 					return err
 				}
@@ -143,6 +144,9 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 	flow := []Node{wait}
 	expected := int32(1)
 	options := RunOptions{Timeout: time.Second, UseParentDeadline: controlled, Score: func(*FrozenSnapshot) ([]float64, error) { return []float64{0}, nil }}
+	if controlled {
+		options.ActiveTimeout = search.WithActiveTimeout
+	}
 	if mode == "total" {
 		options.Timeout = 20 * time.Millisecond
 	} else {
@@ -163,9 +167,12 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 		case "current":
 			spec.IncludeCurrent, spec.SettleMs = true, 20
 			expected = 2
+		case "refinement":
+			spec.IncludeCurrent, spec.TimeoutMs = true, 20
+			expected = 2
 		}
 		flow = []Node{{ID: "candidates", Candidates: spec}}
-		if mode == "current" {
+		if spec.IncludeCurrent {
 			flow = append([]Node{{ID: "baseline", Tool: "test.verify@1", With: map[string]any{"pause": false}}}, flow...)
 		}
 	}
@@ -180,10 +187,12 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	control := search.New(time.Millisecond, func() { entered <- struct{}{} })
-	if controlled {
+	if paused {
 		// 先让时窗明确到期，避免 Windows 同一计时刻度内尚未越过截止点。
 		timer := time.NewTimer(2 * time.Millisecond)
 		<-timer.C
+	}
+	if controlled {
 		ctx = search.WithControl(ctx, control)
 	}
 	finished := make(chan error, 1)
@@ -195,7 +204,7 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 	case <-ctx.Done():
 		t.Fatal("任务未进入等待点")
 	}
-	if controlled && !cancelPaused {
+	if clock == "paused" {
 		// 暂停超过全部 20ms 子时限；只有显式 Continue 能释放当前调用栈。
 		timer := time.NewTimer(60 * time.Millisecond)
 		defer timer.Stop()
@@ -207,7 +216,7 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 		if !control.Continue() {
 			t.Fatal("原检查点未保留暂停状态")
 		}
-	} else if cancelPaused {
+	} else if clock == "cancel-paused" {
 		cancel()
 	}
 	select {
@@ -216,17 +225,17 @@ func testResumableDeadline(t *testing.T, mode string, controlled, cancelPaused b
 		t.Fatal("任务没有响应继续、超时或父取消")
 	}
 	switch {
-	case cancelPaused:
+	case clock == "cancel-paused":
 		if !errors.Is(err, context.Canceled) || completed.Load() != 0 {
 			t.Fatalf("暂停任务没有响应父取消：%v，已完成 %d", err, completed.Load())
 		}
-	case controlled:
+	case paused:
 		if err != nil || started.Load() != expected || completed.Load() != expected {
 			t.Fatalf("继续没有完成原候选及后续候选：%v，启动 %d，完成 %d，预期 %d", err, started.Load(), completed.Load(), expected)
 		}
-	case mode == "settle" || mode == "current":
+	case mode == "settle" || mode == "current" || mode == "refinement":
 		if err != nil || completed.Load() != 1 {
-			t.Fatalf("普通 settle 应保留先前成功候选：%v，完成 %d", err, completed.Load())
+			t.Fatalf("选优时窗用完应保留先前成功候选：%v，完成 %d", err, completed.Load())
 		}
 	default:
 		if !errors.Is(err, context.DeadlineExceeded) || completed.Load() != 0 {

@@ -140,7 +140,7 @@ func generateDetailed(parent context.Context, req core.Request, placements *core
 	}
 	// 自动模式为大型计划保留内存余量；显式并发选择仍由请求决定，不改变全局GOMAXPROCS。
 	parallel := r.execution.parallel(req.CandidateConcurrency, req.Plan.MachineCount)
-	trace, err = workflow.Run(ctx, r.plan, instance, workflow.RunOptions{
+	runOptions := workflow.RunOptions{
 		FirstVerifiedLayout: req.FirstVerifiedLayout,
 		Timeout:             workBudget,
 		UseParentDeadline:   search.Controlled(parent),
@@ -162,7 +162,11 @@ func generateDetailed(parent context.Context, req core.Request, placements *core
 			}
 			return core.ObserveCandidate(ctx, event.Kind, event.Path, event.Ordinal, verified, event.Failure)
 		},
-	})
+	}
+	if req.SettleVerifiedLayout {
+		runOptions.ActiveTimeout = search.WithActiveTimeout
+	}
+	trace, err = workflow.Run(ctx, r.plan, instance, runOptions)
 	if err != nil {
 		return core.Result{}, trace, publicError(ctx, err)
 	}

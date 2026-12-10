@@ -702,12 +702,20 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				prepareIndependentBatch(generateCtx, templates, input, parallel, region, index, placedRows, key, material)
 				value, cached = templates.Load(key)
 			}
-			if singleVerified && region.Value == regions[0].Value && !cached &&
+			equator := region.Value == regions[0].Value
+			midCenter := region.Position == "center" && region.Tier >= 2 && region.Tier <= 4
+			if singleVerified && (equator || midCenter) && !cached &&
 				!hasVerifiedTemplate(ctx, templates, templateBuildKey{key, independentWorkers, "independent"}) {
-				// 额定物料和实际端口不变。快图只试本轮的冷赤道独立块，失败仍完整试本纬区原形状。
-				quick, quickKey := input.Options, "single-verified/"+key
-				quick.firstVerifiedLayout = true
-				quickCtx, stop := search.WithActiveTimeout(ctx, singleVerifiedBlockWindow)
+				// 赤道先取首个合规图。中纬需要换形时，先在已验证的候选里限时选优。
+				// 两种试摆各用独立形状键，任一未落位仍在同一个纬区完整搜索。
+				quick, quickKey, window := input.Options, "single-verified/"+key, singleVerifiedBlockWindow
+				if equator {
+					quick.firstVerifiedLayout = true
+				} else {
+					quick.settleVerifiedLayout = true
+					quickKey, window = "single-settled/"+key, 2*initialTemplateWindow
+				}
+				quickCtx, stop := search.WithActiveTimeout(ctx, window)
 				var shape moduleTemplate
 				if value, found := templates.Load(quickKey); found {
 					noteTemplateHit(ctx)
@@ -730,7 +738,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					trial.usedFastSite = true
 					break
 				}
-				if knownUnplaced && trySingleRotation(shape) {
+				if equator && knownUnplaced && trySingleRotation(shape) {
 					placed = true
 					break
 				}
@@ -781,6 +789,9 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				if cursors[key].exhausted && trySingleRotation(template) {
 					placed = true
 					break
+				}
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 			}
 		}
@@ -973,7 +984,7 @@ const initialTemplateWindow = 12 * time.Second
 
 // generateManufacturingTemplate 复用原版塔模式的路由与严格编解码，缓存只保存落位所需的数据。
 func generateManufacturingTemplate(ctx context.Context, options ProductionOptions, material quant.Result, parallel int, region build.DensityLatitudeOption, keepAlternative bool) (moduleTemplate, error) {
-	request := build.Request{Plan: material, Mode: 4, Setting: options.Setting, Name: options.Name, CandidateConcurrency: parallel, FirstVerifiedLayout: options.firstVerifiedLayout,
+	request := build.Request{Plan: material, Mode: 4, Setting: options.Setting, Name: options.Name, CandidateConcurrency: parallel, FirstVerifiedLayout: options.firstVerifiedLayout, SettleVerifiedLayout: options.settleVerifiedLayout,
 		SurfaceLayout: &build.SurfaceLayout{Mode: "explicitTropic", GridSegment: 200, LatitudeZone: region.Value, ExpandAdjacent: true}}
 	if !keepAlternative {
 		return decodedModuleTemplate(build.Generate(ctx, request))

@@ -16,6 +16,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
+	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/saveanalysis"
 )
@@ -286,9 +287,20 @@ func TestSingleVerifiedPassPreservesOriginalLimits(t *testing.T) {
 	}
 }
 
-// TestSingleVerifiedIndependentKeepsEquator 职责：检查两条独立工序的冷试摆；使用：单星标准档回归；边界：一条快试退件时仍查该纬区原模板，另一条实际落位才标记快试。
+// TestSingleVerifiedIndependentKeepsEquator 核验赤道和中纬的限时形状与本纬区原始形状分别缓存、分别实摆。
 func TestSingleVerifiedIndependentKeepsEquator(t *testing.T) {
-	ctx := WithTemplateCache(t.Context())
+	t.Run("赤道首验", func(t *testing.T) {
+		verifyIndependentTrialFallback(t, build.DensityLatitudeOptions()[0].Value, "single-verified/")
+	})
+	t.Run("中纬选优", func(t *testing.T) {
+		verifyIndependentTrialFallback(t, "ring2-south-center", "single-settled/")
+	})
+}
+
+// verifyIndependentTrialFallback 在同一纬带核对两条制造行，前一条模拟快试退件，后一条照常实摆。
+func verifyIndependentTrialFallback(t *testing.T, zone, trialPrefix string) {
+	t.Helper()
+	ctx := WithTemplateCache(search.WithControl(t.Context(), search.New(time.Hour, nil)))
 	plan, err := quant.Solve(ctx, quant.Request{Targets: []quant.Target{{ItemID: 1101, RatePerMinute: 60}, {ItemID: 1102, RatePerMinute: 60}}})
 	if err != nil || len(plan.Productions) != 2 {
 		t.Fatalf("需要两条独立制造工序：%v", err)
@@ -299,9 +311,9 @@ func TestSingleVerifiedIndependentKeepsEquator(t *testing.T) {
 	}
 	needPower := true
 	trial := &moduleSubdivision{}
-	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, SinglePlanet: true, Plan: plan},
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, SinglePlanet: true, Plan: plan, BlockIDs: []string{"iron", "copper"}},
 		Options: ProductionOptions{subdivision: trial, Setting: build.Setting{NeedPower: &needPower, BeltLv: 3, InserterLv: 3}}}
-	region := build.DensityLatitudeOptions()[0]
+	hints := ctx.Value(moduleRegionHintsKey{}).(*sync.Map)
 	var keys [2]string
 	for i, row := range plan.Productions {
 		material, err := moduleMaterialPlan(ctx, plan, row, i)
@@ -312,19 +324,21 @@ func TestSingleVerifiedIndependentKeepsEquator(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys[i] = region.Value + "/" + identity
+		keys[i] = zone + "/" + identity
+		hints.Store(moduleRegionHintKey{planetID: input.Plan.PlanetID, blockID: input.Plan.BlockIDs[i], template: identity}, zone)
 	}
 	cache := ctx.Value(templateCacheKey{}).(*sync.Map)
-	cache.Store("single-verified/"+keys[0], moduleTemplate{err: context.DeadlineExceeded})
+	cache.Store(trialPrefix+keys[0], moduleTemplate{err: context.DeadlineExceeded})
 	req := Request{PlanetID: 101}
 	if err := appendManufacturing(ctx, &req, input, &industryplan.PlanetActual{}, catalog); err != nil {
 		t.Fatal(err)
 	}
 	regular, found := cache.Load(keys[0])
 	if !found || regular.(moduleTemplate).err != nil {
-		t.Fatal("快试退件后没有保留该块赤道原版的真实机会")
+		t.Fatalf("快试退件后未在 %s 重新生成该行的常规模板", zone)
 	}
-	if _, found := cache.Load(keys[1]); found || !trial.usedFastSite {
+	quick, saved := cache.Load(trialPrefix + keys[1])
+	if _, found := cache.Load(keys[1]); found || !saved || quick.(moduleTemplate).err != nil || !trial.usedFastSite {
 		t.Fatal("第二条独立工序应实摆快图，不应额外比较原候选")
 	}
 	result, err := Build(ctx, req)

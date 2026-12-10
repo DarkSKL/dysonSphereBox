@@ -57,6 +57,8 @@ type RunOptions struct {
 	Timeout time.Duration
 	// UseParentDeadline 职责：沿用父任务管理的时限；使用：可恢复规划；边界：仍响应父取消，普通调用保留 Timeout。
 	UseParentDeadline bool
+	// ActiveTimeout 为可暂停任务的已验证候选提供有效计算时钟。未设置时由父任务独自管理时间。
+	ActiveTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 // Trace 职责：记录一次粗粒度调用的可解释证据；使用：RunResult；边界：参数是独立 JSON 字节，不持有工具参数别名。

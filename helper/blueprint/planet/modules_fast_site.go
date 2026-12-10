@@ -35,14 +35,15 @@ const (
 	singleVerifiedBlockWindow = 8 * time.Second
 )
 
-// fastSiteFirstPass 只在供电可覆盖且未进入原候选恢复的多星标准工地启用。
+// fastSiteFirstPass 职责：减少可迁星工地的陌生大组合；使用：供电可覆盖的多星首轮；边界：低算力只启用大型工地并保留原单槽和完整后备。
 func fastSiteFirstPass(input ProductionRequest, workers int, powerFloor float64, budgetLimited bool) bool {
 	trial := input.Options.subdivision
 	// 整个工地已经超过一次直连组合的 128 台上限，并且分工器保留原星复查时，
 	// 先用已有模板和少量双工序试摆，避免相邻星同时为同一超宽工序反复求全组合。
 	size := input.Plan.Plan.MachineCount
 	quick := size >= fastSiteMinMachines || input.Plan.DeferFactoryFallback && size > directModuleMachines
-	return input.Plan.CanRelocate && !input.Plan.SinglePlanet && workers >= 2 &&
+	allowWorkers := workers >= 2 || workers == 1 && size >= fastSiteMinMachines
+	return input.Plan.CanRelocate && !input.Plan.SinglePlanet && allowWorkers &&
 		quick && powerFloor == 0 && !budgetLimited &&
 		trial != nil && !trial.retryFastSite && !trial.retryWhole && !trial.retryGroupReplay
 }

@@ -23,6 +23,7 @@ import (
 // ProductionOptions 职责：携带生成策略；使用：Generate；边界：仅影响当前星球蓝图。
 type ProductionOptions struct {
 	firstVerifiedLayout      bool        // 多星初筛先采用已通过规则的模板，完整纬区后备继续比较布局。
+	settleVerifiedLayout     bool        // 单星独立试摆在首个合规解后限时选优，同纬原图另存。
 	retrySmallMineProjection bool        // 仅本星已证实有终版采点变化时按守边重新选址。
 	nearMineTowers           bool        // 岸边普通矿区按原带长缺矿时，重试离矿机较近的塔位。
 	reverseMineHeading       bool        // 扩采遗漏同堆矿点时，从反向出带比较另一套已核验布局。

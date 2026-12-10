@@ -241,11 +241,11 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 			defer timer.Stop()
 		}
 	}
-	var settleOnce sync.Once
-	var settleTimer *time.Timer
+	var stopSettling context.CancelFunc
+	startSettling := sync.OnceFunc(func() { stopSettling = e.startCandidateSettle(groupCtx, spec, cancel) })
 	defer func() {
-		if settleTimer != nil {
-			settleTimer.Stop()
+		if stopSettling != nil {
+			stopSettling()
 		}
 	}()
 	var fatalMu sync.Mutex
@@ -276,11 +276,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 		if e.options.FirstVerifiedLayout && spec.Comparator == "station-refinement" {
 			return best, nil
 		}
-		if spec.SettleMs > 0 && !e.options.UseParentDeadline {
-			settleOnce.Do(func() {
-				settleTimer = time.AfterFunc(time.Duration(spec.SettleMs)*time.Millisecond, func() { cancel(localSettle) })
-			})
-		}
+		startSettling()
 	}
 	var failures []error
 	stop := false
@@ -371,11 +367,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 				if r.err = e.observeCandidate(n, parent, CandidateEvent{Kind: "succeeded", Path: candidatePath, Ordinal: index, Context: groupCtx, Snapshot: r.snapshot}, candidateStarted); r.err != nil {
 					return
 				}
-				if spec.SettleMs > 0 && !e.options.UseParentDeadline {
-					settleOnce.Do(func() {
-						settleTimer = time.AfterFunc(time.Duration(spec.SettleMs)*time.Millisecond, func() { cancel(localSettle) })
-					})
-				}
+				startSettling()
 			}(index, offset)
 		}
 		wait.Wait()

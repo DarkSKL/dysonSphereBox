@@ -71,6 +71,8 @@ type Setting struct {
 type Request struct {
 	// FirstVerifiedLayout 供跨星初次装配选择第一个完整通过规则的制造模板；不从界面请求解码。
 	FirstVerifiedLayout bool `json:"-"`
+	// SettleVerifiedLayout 在已验证的工区候选之间按有效计算时间选优，供有完整后备的独立试摆使用。
+	SettleVerifiedLayout bool `json:"-"`
 	// warperStock 由获选的塔候选冻结，用于最终蓝图参数校验。
 	warperStock int
 	// shape 职责：保存工作流冻结的形状策略；使用：后续候选；边界：不接受前端覆盖。
