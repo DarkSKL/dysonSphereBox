@@ -88,14 +88,29 @@ func (load SourceLoad) shortfall(plan industryplan.PlanetPlan, inserter int) flo
 	return 0
 }
 
-// CheckManufacturingPower 职责：在制造前排除当前可迁星的欠电合同；使用：采集预检或整星装配；边界：恢复完整搜索时仍允许先实放制造前缀。
+// CheckManufacturingPower 职责：在制造前回报供电合同的确定缺额；使用：采集预检或整星装配。
+// 边界：可迁星沿用实际前缀，单星仅在换矿路也无法消除缺额时回报补电，不宣告无可施工空间。
 func (load SourceLoad) CheckManufacturingPower(plan industryplan.PlanetPlan, inserter int) error {
-	if plan.CanRelocate && !plan.SinglePlanet {
-		if floor, supply := load.bounds(plan, inserter); floor > supply+1e-6 {
-			return &industryplan.PowerLoadError{RequiredMW: floor, Err: &Error{
-				PlanetID: plan.PlanetID, Code: "PLANET_POWER", Message: fmt.Sprintf("已落位设施与合同必装设备的负荷下限 %.3f MW 超出供给 %.3f MW", floor, supply),
-			}}
+	if plan.SinglePlanet {
+		power := plan.Power
+		if power == nil || power.ExternalGridMW != 0 || len(power.Sources) != 1 {
+			return nil
 		}
+		source := power.Sources[0]
+		if !isFuelPowerSource(source.FacilityID) || source.Count <= 0 || source.FuelItemID <= 0 {
+			return nil
+		}
+		// 只凭单一燃料源额定供给与必装设备判断。任何一条矿路的实耗只用于下一份原星补电报价。
+		if (SourceLoad{}).shortfall(plan, inserter) == 0 {
+			return nil
+		}
+	} else if !plan.CanRelocate {
+		return nil
+	}
+	if floor, supply := load.bounds(plan, inserter); floor > supply+1e-6 {
+		return &industryplan.PowerLoadError{RequiredMW: floor, Err: &Error{
+			PlanetID: plan.PlanetID, Code: "PLANET_POWER", Message: fmt.Sprintf("已落位设施与合同必装设备的负荷下限 %.3f MW 超出供给 %.3f MW", floor, supply),
+		}}
 	}
 	return nil
 }

@@ -842,9 +842,11 @@ func (c *candidate) planEnergy() error {
 	mineRelays := c.mineRelayPower()
 	siteLoad := func(id int64, site *location) float64 {
 		arms := float64(site.plan.Plan.MachineCount) * .054
-		if len(c.ids) > 1 && c.req.ConstructionInserterLevel > 0 {
+		if c.req.ConstructionInserterLevel > 0 {
 			arms = max(arms, MinimumFactoryInserterMW(catalog, c.req.Quant.Dataset, site.plan.Plan.Productions, c.req.ConstructionInserterLevel))
-			arms = estimatedFactoryEquipmentMW(c.ctx, catalog, c.req, site, arms)
+			if len(c.ids) > 1 {
+				arms = estimatedFactoryEquipmentMW(c.ctx, catalog, c.req, site, arms)
+			}
 		}
 		droneMW := estimatedFactoryDronePower(site, c.req.ConstructionDroneCargo, c.estimateExportRelay) + mineRelays[id]
 		return (powerDemand(catalog, site) + c.storageDemand(id) + c.req.postPowerShipping[id] + arms + droneMW) * max(1, c.powerMultipliers[id])

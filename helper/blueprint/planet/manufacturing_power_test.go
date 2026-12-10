@@ -69,6 +69,43 @@ func TestSourceLoadRechecksCurrentContract(t *testing.T) {
 	}
 }
 
+// TestSingleManufacturingPowerNeedsIndependentShortfall 只让不依赖本轮矿路的确定缺额触发补电。
+func TestSingleManufacturingPowerNeedsIndependentShortfall(t *testing.T) {
+	plant := industryplan.PowerSource{FacilityID: 2211, FuelItemID: 1802, Count: 1, PowerMW: 15, FuelRatePerMinute: 1.5}
+	plan := industryplan.PlanetPlan{SinglePlanet: true, Power: &industryplan.PowerPlan{
+		PowerMW: 15, Count: 1, FuelRatePerMinute: 1.5, FacilityID: 2211, FuelItemID: 1802, Sources: []industryplan.PowerSource{plant},
+	}, Plan: quant.Result{Dataset: "vanilla", Productions: []quant.Production{{PowerMW: 16}}}}
+	load := SourceLoad{mw: 5}
+	var shortage *industryplan.PowerLoadError
+	if err := load.CheckManufacturingPower(plan, 3); !errors.As(err, &shortage) || shortage.AvailableMW != nil ||
+		shortage.MeasuredLayout || math.Abs(shortage.RequiredMW-21.132) > 1e-6 {
+		t.Fatalf("不依赖矿路已缺电，保留当前采集用电作为补电报价：%v (%+v)", err, shortage)
+	}
+	plan.Plan.Productions[0].PowerMW = 14.5
+	plan.Power.PowerMW = 14 // 仍以原版原型的 15 MW 作上界，不用简化后的报表容量抢先修复。
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("换矿路仍可能满足的整星合同必须保留完整施工：%v", err)
+	}
+	plan.Plan.Productions[0].PowerMW = 16
+	plan.Power.ExternalGridMW = 1
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("外接电网仍走原核验：%v", err)
+	}
+	plan.Power.ExternalGridMW = 0
+	plan.Power.Sources = append(plan.Power.Sources, industryplan.PowerSource{FacilityID: 2203, Count: 5})
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("环境电源与燃料混用仍走原核验：%v", err)
+	}
+	plan.Power.Sources = []industryplan.PowerSource{{FacilityID: 2203, Count: 5}}
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("纯环境能源应由当前位置的原核验决定：%v", err)
+	}
+	plan.Power.Sources = nil
+	if err := load.CheckManufacturingPower(plan, 3); err != nil {
+		t.Fatalf("旧合同仍走原核验：%v", err)
+	}
+}
+
 // TestMineOnlyPreflightChecksKnownFuelLoad 纯矿星也应在预检发现由已落位负荷和必备燃料设备确定的不足。
 func TestMineOnlyPreflightChecksKnownFuelLoad(t *testing.T) {
 	site := industryplan.PlanetPlan{CanRelocate: true, Power: &industryplan.PowerPlan{

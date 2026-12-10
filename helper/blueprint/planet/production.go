@@ -301,7 +301,8 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 		*sourceLoad = measuredSourceLoad(request)
 		return ProductionResult{}, ctx.Err()
 	}
-	if plan.CanRelocate && !plan.SinglePlanet {
+	if plan.CanRelocate && !plan.SinglePlanet ||
+		plan.SinglePlanet && (options.Setting.NeedPower == nil || *options.Setting.NeedPower) {
 		if err := measuredSourceLoad(request).CheckManufacturingPower(plan, options.Setting.InserterLv); err != nil {
 			return ProductionResult{}, err
 		}

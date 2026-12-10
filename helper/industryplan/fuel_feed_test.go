@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"DysonSphereBox/helper/factory/statistics/facts"
+	"DysonSphereBox/helper/quant"
 )
 
 // TestFuelCountIncludesRealFeedLoad 核对一级燃料爪和共用塔的临界功率，不采用固定预留量。
@@ -30,6 +31,29 @@ func TestFuelCountIncludesRealFeedLoad(t *testing.T) {
 	arms, towers := FuelFeedMinimum(data, 9, 90, 1)
 	if math.Abs(arms-.162) > 1e-9 || towers != 3 {
 		t.Fatalf("九台的一级燃料带每组至多四台：%.6f MW，%d 塔", arms, towers)
+	}
+}
+
+// TestSinglePlanetSmelterPowerIncludesInserters 核对同一批熔炉选用不同分拣器时，首次报价即覆盖必装设备并扣足燃料。
+func TestSinglePlanetSmelterPowerIncludesInserters(t *testing.T) {
+	for _, tc := range []struct{ level, generators int }{{1, 1}, {3, 2}} {
+		choice := EnergyChoice{Mode: "fixed", FacilityID: 2211, FuelItemID: 1802}
+		req := Request{EnablePower: true, EnableFuel: true, ConstructionInserterLevel: tc.level,
+			Quant: quant.Request{Dataset: "Vanilla"}, Energy: EnergySettings{Default: choice}}
+		c := energyCandidateForTest(t, req, map[int64]float64{101: 0})
+		site := c.world[101]
+		site.plan.Plan = quant.Result{MachineCount: 30, Productions: []quant.Production{
+			{RecipeID: 1, MachineID: 2302, MachineCount: 30, PowerMW: 10.8},
+		}}
+		if err := c.planEnergy(); err != nil {
+			t.Fatal(err)
+		}
+		power := site.plan.Power
+		fuel := 1.5 * float64(tc.generators)
+		if power == nil || power.Count != tc.generators || power.RequiredMW > power.PowerMW ||
+			len(c.result.EnergyNeeds) != 1 || c.result.EnergyNeeds[0] != (quant.ItemRate{ItemID: 1802, RatePerMinute: fuel}) || site.balance[1802] != -fuel {
+			t.Fatalf("%d 级分拣器：机组 %+v，燃料目标 %+v，工地净额 %v", tc.level, power, c.result.EnergyNeeds, site.balance)
+		}
 	}
 }
 
