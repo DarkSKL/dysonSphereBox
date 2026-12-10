@@ -485,7 +485,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			markPlaced(index)
 			return true, nil
 		}
-		triedEquatorialRegions, triedSubdivision := false, false
+		triedEquatorialRegions, equatorialUnplaced, triedSubdivision := false, false, false
 		for _, region := range ordered {
 			if err := search.Checkpoint(ctx); err != nil {
 				return err
@@ -593,12 +593,18 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					break
 				}
 			}
-			if !triedSubdivision && !cached && region.Position == "center" && region.Tier >= 3 && powerFloor == 0 &&
+			// 可迁星试摆未能放下赤道整块，前面也没有可实放的旋转图。先在待试中纬找两个小工区的落点，再求同区整块。
+			splitBeforeNative := relocatable && region.Tier == 2 && equatorialUnplaced && (!cached || value.(moduleTemplate).err != nil)
+			if !triedSubdivision && region.Position == "center" && (splitBeforeNative || region.Tier >= 3 && !cached) && powerFloor == 0 &&
 				!input.Plan.SinglePlanet && input.Options.subdivision != nil && !input.Options.subdivision.retryWhole &&
 				production.Capacity != nil && production.MachineCount > 16 && !buildcore.CandidateBudgetLimited(ctx) {
-				// 同一占用下的整块低纬落点均未通过。先试分放两块，再付出新纬区的模板求解成本。
+				// 高纬后备仍优先利用赤道余地；低纬已试整块的情况下，提前拆分才使用待试中纬。
 				triedSubdivision = true
-				if divided, ok := placeSubdividedModule(ctx, req, input, index, parallel, regions[0], catalog, templates, &boundary); ok {
+				splitRegion := regions[0]
+				if splitBeforeNative {
+					splitRegion = region
+				}
+				if divided, ok := placeSubdividedModule(ctx, req, input, index, parallel, splitRegion, catalog, templates, &boundary); ok {
 					occupied = divided
 					input.Options.subdivision.used = true
 					markPlaced(index)
@@ -653,6 +659,9 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			}
 			if placed {
 				break
+			}
+			if region.Value == regions[0].Value {
+				equatorialUnplaced = true
 			}
 		}
 		if !placed {
