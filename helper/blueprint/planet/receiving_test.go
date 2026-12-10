@@ -4,7 +4,9 @@ package planet
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
@@ -307,5 +309,60 @@ func TestPackedReceivingKeepsFullWarehousingAndWarpers(t *testing.T) {
 	}
 	if shared != 11 || result.StationStorage[oil] != 11*capacity || result.StationStorage[antimatter] != 19*capacity {
 		t.Fatalf("蓝图的单品实装库容量不符：有%d座共塔，实装%v", shared, result.StationStorage)
+	}
+}
+
+// TestPackedReceivingLargeContractStopsAtFirstMissingSite 职责：验证无塔位时不会先展开大合同；
+// 使用：集中进口仓早退回归；边界：用足够暴露逐塔分配、但回归时也不会耗尽内存的规模。
+func TestPackedReceivingLargeContractStopsAtFirstMissingSite(t *testing.T) {
+	const slotsNeeded = 1 << 16
+	receipts := []warehouseReceipt{{item: 1114, slots: slotsNeeded}, {item: 1122, slots: slotsNeeded}}
+	allocs := testing.AllocsPerRun(1, func() {
+		req, actual := Request{}, industryplan.PlanetActual{}
+		calls := 0
+		err := appendPackedReceiving(t.Context(), &req, ProductionRequest{}, &actual, func(context.Context) (Position, bool) {
+			calls++
+			return Position{}, false
+		}, receipts, 5, 4)
+		var site *industryplan.StorageSiteError
+		if !errors.As(err, &site) || site.ItemID != 1114 || site.MissingStations != slotsNeeded {
+			t.Fatalf("大仓应报告完整的缺槽数与合同顺序中的第一个物品：%v", err)
+		}
+		if calls != 1 || len(req.Objects) != 0 || len(actual.Ports) != 0 {
+			t.Fatalf("首次落位失败后仍尝试建塔或登记合同：查位 %d 次，塔 %d，回执 %d", calls, len(req.Objects), len(actual.Ports))
+		}
+	})
+	if allocs > 32 {
+		t.Fatalf("无塔位时分配次数随合同塔数膨胀：%.0f", allocs)
+	}
+}
+
+// TestPackedReceivingReportsMissingSlotsAfterPlacement 职责：核对部分落位后的回执与缺槽；
+// 使用：跨越塔尾再回到塔首的配槽回归；边界：整仓缺三座时每种货只缺两槽，按合同顺序处理并列。
+func TestPackedReceivingReportsMissingSlotsAfterPlacement(t *testing.T) {
+	receipts := []warehouseReceipt{
+		{item: 1114, slots: 3, ports: []industryplan.Port{{ItemID: 1114, Kind: "storage"}}},
+		{item: 1122, slots: 3},
+		{item: 1101, slots: 2},
+	}
+	req, actual := Request{}, industryplan.PlanetActual{}
+	input := ProductionRequest{Options: ProductionOptions{Setting: build.Setting{RequestStationWarpers: true}}}
+	calls := 0
+	err := appendPackedReceiving(t.Context(), &req, input, &actual, func(context.Context) (Position, bool) {
+		calls++
+		return Position{Longitude: float64(calls)}, calls == 1
+	}, receipts, 3, 2)
+	var site *industryplan.StorageSiteError
+	if !errors.As(err, &site) || site.ItemID != 1114 || site.MissingStations != 2 ||
+		!strings.Contains(err.Error(), "缺少 3 座可施工塔位") {
+		t.Fatalf("部分布塔后应按实际前缀计算缺槽：%v", err)
+	}
+	if calls != 2 || len(req.Objects) != 1 || len(actual.Ports) != 0 {
+		t.Fatalf("部分布塔不可登记完整合同：查位 %d 次，塔 %d，回执 %d", calls, len(req.Objects), len(actual.Ports))
+	}
+	object := req.Objects[0]
+	p := object.Building.Parameters
+	if object.First.Longitude != 1 || p[0] != 1114 || p[6] != 1210 || p[12] != 1122 || p[18] != 0 || p[24] != 0 {
+		t.Fatalf("已建塔未按原轮转顺序落位或保留翘曲器槽：%v", p[:30])
 	}
 }

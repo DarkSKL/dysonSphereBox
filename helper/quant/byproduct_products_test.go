@@ -83,6 +83,45 @@ func TestByproductProductsKeepsNewCoproductsOutOfBudget(t *testing.T) {
 	}
 }
 
+// TestByproductProductsReusesEquivalentProduction 职责：核对同配方的联产单位合并；使用：裂解线加产石墨；边界：额外交付按石墨计，设备按合并后的执行量取整。
+func TestByproductProductsReusesEquivalentProduction(t *testing.T) {
+	d, err := LoadDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cracking := d.RecipeByID[58]
+	request := Request{
+		Targets: []Target{{1120, 60}, {1109, 10}},
+		Scheme: Scheme{
+			ItemRecipeChoices: map[string]int{
+				"氢":    slices.Index(d.Choices["氢"], cracking) + 1,
+				"高能石墨": slices.Index(d.Choices["高能石墨"], cracking) + 1,
+			},
+			CostWeight: CostWeight{ItemExtraCost: map[string]ItemCost{"高能石墨": {OverflowCost: 100}}},
+		},
+	}
+	got, err := Solve(t.Context(), request.WithByproductProducts([]int{1109}, true).
+		WithByproductOutputLimits(map[int]float64{1109: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crackingLines []Production
+	for _, p := range got.Productions {
+		if p.RecipeID == 58 {
+			crackingLines = append(crackingLines, p)
+		}
+	}
+	if len(crackingLines) != 1 || crackingLines[0].MachineCount != 1 ||
+		crackingLines[0].MainItemID != 1120 || crackingLines[0].OutputCount != 11 {
+		t.Fatalf("原裂解线应合并为一台，每分钟净产 11 氢：%+v", crackingLines)
+	}
+	if !slices.Equal(got.Targets, []Target{{1120, 60}, {1109, 10}, {1109, 1}}) ||
+		!slices.Equal(got.ByproductTargets, []Target{{1109, 1}}) ||
+		byproductTestRate(got.Leftovers, 1114) != 89 || byproductTestRate(got.Leftovers, 1120) != 1 {
+		t.Fatalf("主单及额外交付应分别入账：目标 %v，额外 %v，余料 %v", got.Targets, got.ByproductTargets, got.Leftovers)
+	}
+}
+
 // TestByproductProductsKeepsAuxiliarySupplySettings 职责：验证补料遵守存档与外供设置；使用：量化可选工序回归；边界：不把锁定的辅料默认变为外供。
 func TestByproductProductsKeepsAuxiliarySupplySettings(t *testing.T) {
 	request := Request{Targets: []Target{{ItemID: 1120, RatePerMinute: 30}}}.

@@ -29,13 +29,14 @@ func TestByproductDeliveryAndStorage(t *testing.T) {
 		rejectOver    float64
 		wantRods      float64
 		wantFailRates []string
+		wantNote      string
 	}{
 		{name: "关闭"},
-		{name: "只有氢余料", products: []int{fuelRod}},
+		{name: "只有氢余料", products: []int{fuelRod}, wantNote: "副产物加工未能额外交付液氢燃料棒。"},
 		{name: "补齐钛块", products: []int{fuelRod}, supplement: true, wantRods: 6},
-		{name: "施工失败后按可核验量交付", products: []int{fuelRod}, supplement: true, rejectOver: 4, wantRods: 3, wantFailRates: []string{"6"}},
+		{name: "施工失败后按可核验量交付", products: []int{fuelRod}, supplement: true, rejectOver: 4, wantRods: 3, wantFailRates: []string{"6"}, wantNote: "副产物加工已按较低产量通过复核。"},
 		{name: "保留两次缩量的证据", products: []int{fuelRod}, supplement: true, rejectOver: 1, wantRods: 0.375, wantFailRates: []string{"6", "3"}},
-		{name: "加工工地不可建仍交付原单", products: []int{fuelRod}, supplement: true, rejectOver: 0.001, wantFailRates: []string{"6", "3", "0.375"}},
+		{name: "加工工地不可建仍交付原单", products: []int{fuelRod}, supplement: true, rejectOver: 0.001, wantFailRates: []string{"6", "3", "0.375"}, wantNote: "副产物加工各档均未通过复核，本次按主订单交付。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{Quant: quant.Request{Targets: []quant.Target{{ItemID: oil, RatePerMinute: 60}}},
@@ -73,6 +74,9 @@ func TestByproductDeliveryAndStorage(t *testing.T) {
 			}
 			if !slices.Equal(result.ByproductProducts, report) || !slices.Equal(result.AchievedTargets, req.Quant.Targets) {
 				t.Fatalf("加工交付 %+v，主订单交付 %+v", result.ByproductProducts, result.AchievedTargets)
+			}
+			if tc.wantNote != "" && !slices.Contains(result.Warnings, tc.wantNote) {
+				t.Fatalf("加工结果缺少对应说明 %q，实际为 %v", tc.wantNote, result.Warnings)
 			}
 			failedStages := slices.DeleteFunc(slices.Clone(result.Warnings), func(note string) bool {
 				return !strings.HasPrefix(note, "副产物加工第 ")
@@ -297,5 +301,68 @@ func TestByproductRetunesForMeasuredAuxiliaryMinePressure(t *testing.T) {
 	batch := &siteFeedbackBatch{first: first, others: []siteFailure{{planetID: 102, err: second}}}
 	if !trial.shouldRetune(t.Context(), Request{}, book, 101, batch) || trial.sourceCapacity != 115000 {
 		t.Fatalf("同一轮超过一半可选增量的矿口缺额可用于缩量：%d/%v", trial.sourceItem, trial.sourceCapacity)
+	}
+}
+
+// TestByproductRetryKeepsFuelCoproducts 职责：验证燃料制造首轮引入的余料能进小档；
+// 使用：模拟拒绝较高硫酸交付的施工回执；边界：主订单、燃料自用及库存各自核账。
+func TestByproductRetryKeepsFuelCoproducts(t *testing.T) {
+	const iron, hydrogen, oil, sulfur = 1101, 1120, 1114, 1116
+	off := false
+	req := Request{
+		Quant:       quant.Request{Targets: []quant.Target{{ItemID: iron, RatePerMinute: 60}}},
+		EnablePower: true, EnableFuel: true, EnableMining: &off,
+		Energy:              EnergySettings{Default: EnergyChoice{Mode: "fixed", FacilityID: 2204, FuelItemID: hydrogen}},
+		ByproductProductIDs: []int{sulfur}, AllowByproductSupplement: true,
+	}
+	world := World{Planets: []Planet{{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true}}}
+	for _, tc := range []struct {
+		name              string
+		limit, wantSulfur float64
+		wantAttempts      []float64
+	}{
+		{name: "新增发电余油也可加工", limit: 72, wantSulfur: 72, wantAttempts: []float64{72}},
+		{name: "第一小档", limit: 40, wantSulfur: 36, wantAttempts: []float64{72, 36}},
+		{name: "只保留主单", limit: 1, wantAttempts: []float64{72, 36, 4.5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tried []float64
+			got, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+				for _, port := range site.Ports {
+					if port.Kind != "delivery" || port.ItemID != sulfur {
+						continue
+					}
+					if !slices.Contains(tried, port.RatePerMinute) {
+						tried = append(tried, port.RatePerMinute)
+					}
+					if port.RatePerMinute > tc.limit {
+						return PlanetActual{}, errors.New("测试工地容不下此规模硫酸线")
+					}
+				}
+				return PlanetActual{Ports: site.Ports, Power: site.Power}, nil
+			}, nil)
+			if err != nil || !got.Verified || !slices.Equal(tried, tc.wantAttempts) || !slices.Equal(got.AchievedTargets, req.Quant.Targets) {
+				t.Fatalf("小档或主订单核验不符：实试 %v，主单 %v，说明 %v，错误 %v", tried, got.AchievedTargets, got.Warnings, err)
+			}
+			rates := map[string]map[int]float64{"delivery": {}, "power-fuel": {}, "storage": {}}
+			for _, actual := range got.Actuals {
+				for _, port := range actual.Ports {
+					if byItem := rates[port.Kind]; byItem != nil {
+						byItem[port.ItemID] += port.RatePerMinute
+					}
+				}
+			}
+			fuel := recipeItemRate(got.EnergyNeeds, hydrogen)
+			var wantProducts []quant.Target
+			if tc.wantSulfur > 0 {
+				wantProducts = []quant.Target{{ItemID: sulfur, RatePerMinute: tc.wantSulfur}}
+			}
+			if fuel <= 0 || rates["delivery"][iron] != 60 || rates["delivery"][hydrogen] != 0 ||
+				rates["power-fuel"][hydrogen] != fuel || rates["delivery"][sulfur] != tc.wantSulfur ||
+				rates["storage"][oil] != 2*fuel-1.5*tc.wantSulfur ||
+				!slices.Equal(got.ByproductProducts, wantProducts) {
+				t.Fatalf("实际收支不符：端口 %v，燃料需求 %v，额外交付 %v", rates, got.EnergyNeeds, got.ByproductProducts)
+			}
+		})
 	}
 }

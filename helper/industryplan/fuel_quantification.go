@@ -70,6 +70,7 @@ func (f *fuelQuantifier) resolve(ctx context.Context, needs []quant.ItemRate, re
 	if !cached {
 		q := f.request
 		q.Targets = slices.Clone(q.Targets)
+		// 发电和透镜是产线自用量。闭合后的实际副产物可加工，包括为新增工序供电时产生的余料。
 		for _, need := range needs {
 			q.Targets = append(q.Targets, quant.Target{ItemID: need.ItemID, RatePerMinute: need.RatePerMinute})
 		}

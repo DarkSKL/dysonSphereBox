@@ -169,18 +169,30 @@ func (g *graph) useByproductProduct(ctx context.Context, req Request, product st
 
 	delta := make(map[string]*big.Rat)
 	used := make(map[string]*big.Rat)
+	increments := make(map[string]*big.Rat)
 	for i, name := range variables {
 		if solved[i].Sign() <= 0 {
 			continue
 		}
 		rate, _ := solved[i].Float64()
 		cost += rate * objective[i]
-		if node := g.nodes[name]; !node.raw {
-			total, _ := new(big.Rat).Add(materialValue(executions, name), solved[i]).Float64()
-			if _, _, err := requiredMachineCount(total, machineOutputPerMinute(node)); err != nil {
-				return 0, 0
+		executionName, increment := name, solved[i]
+		if node := g.nodes[name]; !node.raw && executions[name] == nil && increments[name] == nil {
+			// 同一配方配置的不同净产物只是同一执行量的不同单位，不为联产另开一条线。
+			for _, other := range g.order {
+				if executions[other] == nil && increments[other] == nil {
+					continue
+				}
+				existing := g.nodes[other]
+				ratio := columns[i][other]
+				if !existing.raw && existing.recipe == node.recipe && existing.scheme == node.scheme &&
+					ratio != nil && ratio.Sign() > 0 {
+					executionName, increment = other, new(big.Rat).Mul(solved[i], ratio)
+					break
+				}
 			}
 		}
+		increments[executionName] = new(big.Rat).Add(materialValue(increments, executionName), increment)
 		for item, coefficient := range columns[i] {
 			if i == 0 && item == product {
 				continue // 该净产出已整体分配给新增交付。
@@ -206,10 +218,18 @@ func (g *graph) useByproductProduct(ctx context.Context, req Request, product st
 	if !consumesSurplus {
 		return 0, 0
 	}
-	for i, name := range variables {
-		if solved[i].Sign() > 0 {
-			executions[name] = new(big.Rat).Add(materialValue(executions, name), solved[i])
+	for name, increment := range increments {
+		total := new(big.Rat).Add(materialValue(executions, name), increment)
+		if node := g.nodes[name]; !node.raw {
+			value, _ := total.Float64()
+			if _, _, err := requiredMachineCount(value, machineOutputPerMinute(node)); err != nil {
+				return 0, 0
+			}
 		}
+		increments[name] = total
+	}
+	for name, total := range increments {
+		executions[name] = total
 	}
 	for item, quantity := range used {
 		available[item] = new(big.Rat).Sub(available[item], quantity)

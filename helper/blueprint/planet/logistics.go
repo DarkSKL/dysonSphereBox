@@ -519,6 +519,7 @@ type warehouseReceipt struct {
 
 // appendPackedReceiving 职责：将纯进口余料分槽至实际独立塔；使用：自动单仓；
 // 边界：同种货每塔一槽，单槽容量不变，翘曲器槽不覆盖，全部塔落位才登记原物流回执。
+// 逻辑流：1. 记录各物品在轮转中的起点 => 2. 找到塔位后才填写该塔货槽 => 3. 无塔位时用已落位前缀计算缺槽。
 func appendPackedReceiving(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual,
 	nextSite func(context.Context) (Position, bool), receipts []warehouseReceipt, slots, usableSlots int) error {
 	total, largest := 0, 0
@@ -527,38 +528,47 @@ func appendPackedReceiving(ctx context.Context, req *Request, input ProductionRe
 		largest = max(largest, receipt.slots)
 	}
 	stackCount := transport.WarehouseTowerCount(total, largest, usableSlots)
-	stacks := make([][]int, stackCount)
+	starts := make([]int, len(receipts))
 	cursor := 0
-	for _, receipt := range receipts {
-		// 一种物品的槽数不超过总塔数，因此轮转时既不重种，也不会在任意一塔超出总槽数。
-		for range receipt.slots {
-			stacks[cursor] = append(stacks[cursor], receipt.item)
-			cursor = (cursor + 1) % len(stacks)
-		}
+	for j, receipt := range receipts {
+		starts[j] = cursor
+		cursor = (cursor + receipt.slots) % stackCount
 	}
 	capacity, _ := transport.StationItemCapacity(2104)
-	for i, items := range stacks {
+	items := make([]int, 0, usableSlots)
+	for i := range stackCount {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		p, ok := nextSite(ctx)
 		if !ok {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			// 缩量回执使用该物品的缺槽数。诊断另报整仓还缺的实际塔数，不将其误算到同一品种。
-			missing := map[int]int{}
-			for _, remainder := range stacks[i:] {
-				for _, item := range remainder {
-					missing[item]++
-				}
-			}
-			item, most := items[0], 0
-			for _, receipt := range receipts {
-				if n := missing[receipt.item]; n > most {
+			item, most := 0, 0
+			for j, receipt := range receipts {
+				start := starts[j]
+				end := start + receipt.slots
+				// 区间若绕回塔首，只需把两段与已落位塔序号 [0,i) 的交集相加。
+				placed := max(0, min(i, end)-start) + min(i, max(0, end-stackCount))
+				if n := receipt.slots - placed; n > most {
 					item, most = receipt.item, n
 				}
 			}
 			cause := &Error{PlanetID: input.Plan.PlanetID, Item: item, Code: "PLANET_PORT_SITE",
-				Message: fmt.Sprintf("集中收货仓缺少 %d 座可施工塔位，其中该物品缺 %d 个仓储槽", len(stacks)-i, most)}
+				Message: fmt.Sprintf("集中收货仓缺少 %d 座可施工塔位，其中该物品缺 %d 个仓储槽", stackCount-i, most)}
 			return &industryplan.StorageSiteError{ItemID: item, MissingStations: most, Err: cause}
+		}
+		items = items[:0]
+		for j, receipt := range receipts {
+			offset := i - starts[j]
+			if offset < 0 {
+				offset += stackCount
+			}
+			if offset < receipt.slots {
+				items = append(items, receipt.item)
+			}
 		}
 		storage := stationObject(nextObjectIndex(req.Objects), p, items[0], 0, 2, input.Options.Setting.RequestStationWarpers)
 		params := storage.Building.Parameters

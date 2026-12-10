@@ -50,7 +50,7 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 			if attempt == 0 || len(book.ByproductProducts) > 0 {
 				if attempt > 0 {
 					book.Warnings = append(book.Warnings, failedStages...)
-					book.Warnings = append(book.Warnings, "本次采用较低加工量，主订单与仓储设置不变。")
+					book.Warnings = append(book.Warnings, "副产物加工已按较低产量通过复核。")
 				}
 				return summarizeByproductProducts(book, req.ByproductProductIDs, excluded, name), nil
 			}
@@ -59,6 +59,10 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 		targets := book.Plan.ByproductTargets
 		if len(targets) == 0 {
 			targets = trial.plan.ByproductTargets
+		} else if len(trial.plan.ByproductTargets) == 0 {
+			// 燃料制造形成的余料只在加上辅助目标后出现。用退件量化的同一份主单及燃料目标下探，而非跳过小档。
+			trial.plan = book.Plan
+			trial.quant.Targets = slices.Clone(book.Plan.Targets[:len(book.Plan.Targets)-len(targets)])
 		}
 		rates := make([]string, 0, len(targets))
 		for _, target := range targets {
@@ -81,7 +85,7 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 	primary, primaryErr := planOrder(ctx, req, world, validate, progress)
 	if primaryErr == nil && (primary.Status == "ready" || primary.Status == "conditional") {
 		primary.Warnings = append(primary.Warnings, failedStages...)
-		primary.Warnings = append(primary.Warnings, "未找到通过复核的加工规模，主订单与仓储设置不变。")
+		primary.Warnings = append(primary.Warnings, "副产物加工各档均未通过复核，本次按主订单交付。")
 	}
 	return primary, primaryErr
 }
@@ -106,7 +110,7 @@ func summarizeByproductProducts(book Result, ids []int, excluded map[int]byprodu
 		}
 	}
 	if len(pending) > 0 {
-		book.Warnings = append(book.Warnings, fmt.Sprintf("本次未形成%s的副产物加工交付。", strings.Join(pending, "、")))
+		book.Warnings = append(book.Warnings, fmt.Sprintf("副产物加工未能额外交付%s。", strings.Join(pending, "、")))
 	}
 	return book
 }
@@ -114,7 +118,7 @@ func summarizeByproductProducts(book Result, ids []int, excluded map[int]byprodu
 // byproductTrial 职责：记录本次失败候选的量化与实际缺口；使用：从逐星施工转交量化重试；边界：仅提供下一轮的估计，不认定其它布局不可行。
 type byproductTrial struct {
 	quant           quant.Request                        // 实际选用的量化配置，包括自动配方和存档约束。
-	plan            quant.Result                         // 未加入分工燃料前的可选产量，用于定施工回退上限。
+	plan            quant.Result                         // 定施工回退上限的量化，默认不含燃料；仅在燃料引入首批余料时采用退件量化。
 	primary         *quant.Result                        // 同配方的无加工量化，用于判断实接缺口是否值得缩减可选工序。
 	storage         *StorageSiteError                    // 缺少可施工塔位的物品和数量。
 	storageCapacity float64                              // 同次合同和已放塔数估算的库存吞吐，单位件/分钟。
