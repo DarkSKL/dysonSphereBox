@@ -695,6 +695,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	surveyedCenters := map[int64]bool{}
 	dryCenters := map[int64]bool{}
 	preliminaryDryCenters := map[int64]bool{}
+	var sameRateLocal *evaluated
 	var failures []string
 	defer func() {
 		if !out.Verified && len(failures) > 0 {
@@ -860,6 +861,10 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 								if wide, ok := nearbyFactoryAlternative(ctx, current, seed, planets, buildable, world, req, surveyErr == nil, price); ok {
 									if nextKey := wide.policy.searchFingerprint(wide.result); !tried[nextKey] {
 										candidates = slices.Insert(candidates, next, seed)
+										if req.byproductTrial != nil {
+											local := seed
+											sameRateLocal = &local
+										}
 										seed, dry, layout, key = wide, wide.policy, wide.result, nextKey
 									}
 								}
@@ -1019,6 +1024,11 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		if req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 &&
 			req.byproductTrial.shouldRetune(ctx, req, item, badSite, verifyErr) {
+			if req.byproductTrial.retrySameRate(sameRateLocal, current.policy.center, tried) {
+				current, sameRateLocal = *sameRateLocal, nil
+				lastFailure, lastSingleFleet = 0, false
+				continue
+			}
 			req.byproductTrial.reduce = true
 			return failed, nil
 		}

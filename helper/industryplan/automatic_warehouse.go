@@ -33,7 +33,7 @@ func (c *candidate) selectWarehouse(base quant.Result, buildable []int64, policy
 			c.storage, maxSurplus = id, total
 		}
 	}
-	if len(base.ByproductTargets) == 0 || len(buildable) <= 1 || policy.retainedWorksites ||
+	if len(base.Leftovers) == 0 || len(buildable) <= 1 || policy.retainedWorksites ||
 		c.req.canDistributeStorage() || !enabled(c.req.EnableStorage, true) || !enabled(c.req.EnableLogistics, true) {
 		return
 	}
@@ -143,7 +143,7 @@ func (c *candidate) storageDemand(id int64) float64 {
 // reviseAutomaticWarehouse 职责：只换已退件的自动单仓，同时保留现有制造分工；使用：真实仓位反馈；
 // 边界：不覆盖明确指定仓星，不将单仓拆散，普通分工和其他修复仍可继续。
 func reviseAutomaticWarehouse(req Request, policy assignment, previous Result, badSite int64, cause error) (assignment, bool) {
-	if len(previous.Plan.ByproductTargets) == 0 || req.StoragePlanetID != 0 || req.canDistributeStorage() ||
+	if req.StoragePlanetID != 0 || req.canDistributeStorage() ||
 		!enabled(req.EnableStorage, true) || !enabled(req.EnableLogistics, true) || policy.retainedWorksites ||
 		previous.StoragePlanetID == 0 || badSite != previous.StoragePlanetID || len(policy.warehouseAvoid) >= 3 {
 		return policy, false

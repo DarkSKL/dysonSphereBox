@@ -33,7 +33,7 @@ func TestAutomaticWarehouseSelectsReceivableSlots(t *testing.T) {
 }
 
 // TestAutomaticWarehousePreservesNonautomaticContracts 职责：核对重仓优先选有地、可送货、有电的星球；
-// 使用：正常、明确指定及禁运对照；边界：仓星选择不改玩家显式请求或普通无加工订单。
+// 使用：普通与加工订单、明确指定及禁运对照；边界：仓星选择服从玩家的仓储设置与实际仓容需求。
 func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
 	const item = 1122
 	world := map[int64]*location{
@@ -50,12 +50,14 @@ func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
 		byproduct   bool
 		distribute  bool
 		noLogistics bool
+		light       bool
 		fixed       int64
 		want        int64
 		auto        bool
 	}{
 		{name: "许建设旱星并供电", byproduct: true, want: 105, auto: true},
-		{name: "原单", want: 101},
+		{name: "原单大宗余料", want: 105, auto: true},
+		{name: "原单少量余料", light: true, want: 101},
 		{name: "原定仓", byproduct: true, fixed: 102, want: 102},
 		{name: "分仓", byproduct: true, distribute: true, want: 101},
 		{name: "禁物流", byproduct: true, noLogistics: true, want: 101},
@@ -71,6 +73,9 @@ func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
 				t.Fatal(err)
 			}
 			book := quant.Result{Leftovers: []quant.ItemRate{{ItemID: item, RatePerMinute: 20000}}}
+			if tc.light {
+				book.Leftovers[0].RatePerMinute = 1000
+			}
 			if tc.byproduct {
 				book.ByproductTargets = []quant.Target{{ItemID: 1803, RatePerMinute: 1}}
 			}

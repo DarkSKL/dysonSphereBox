@@ -14,6 +14,25 @@ import (
 	"DysonSphereBox/helper/transport"
 )
 
+// TestByproductRetuneChecksLocalContract 核对邻系仓位退件只消耗一次同档后备，并重新取证其缺口。
+func TestByproductRetuneChecksLocalContract(t *testing.T) {
+	const center = 101
+	local := &evaluated{policy: assignment{center: center}}
+	book := quant.Result{ByproductTargets: []quant.Target{{ItemID: 1803, RatePerMinute: 20}}}
+	trial := byproductTrial{last: true, plan: book, primary: &quant.Result{}, storage: &StorageSiteError{MissingStations: 10}}
+	tried := map[string]bool{}
+	if trial.retrySameRate(nil, center, tried) || trial.retrySameRate(local, 202, tried) || trial.storage == nil {
+		t.Fatal("无同中心后备时应保留原缺口")
+	}
+	if !trial.retrySameRate(local, center, tried) || trial.storage != nil || !trial.last ||
+		trial.primary == nil || !slices.Equal(trial.plan.ByproductTargets, book.ByproductTargets) {
+		t.Fatal("同档候选应保留加工合同，重新实测仓位")
+	}
+	if trial.retrySameRate(local, center, tried) {
+		t.Fatal("不应重复核验同一候选")
+	}
+}
+
 // TestByproductDeliveryAndStorage 核对交付、加工和仓储使用同一份物料余额。
 func TestByproductDeliveryAndStorage(t *testing.T) {
 	const oil, hydrogen, fuelRod = 1114, 1120, 1801

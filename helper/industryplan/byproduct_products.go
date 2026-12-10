@@ -163,6 +163,20 @@ type byproductSourceMiss struct {
 	seen int     // 未进一步缩小缺口的实测反馈数。
 }
 
+// retrySameRate 在邻系方案触发缩量时先试尚未经施工的同系报价；新工地沿用本档量化，重新测量实物缺口。
+func (t *byproductTrial) retrySameRate(local *evaluated, center int64, tried map[string]bool) bool {
+	if local == nil || local.policy.center != center {
+		return false
+	}
+	key := local.policy.searchFingerprint(local.result)
+	if tried[key] {
+		return false
+	}
+	tried[key] = true
+	*t = byproductTrial{last: t.last, quant: t.quant, plan: t.plan, primary: t.primary}
+	return true
+}
+
 // biggestByproductWarehouse 职责：优先派发最重的仓储星；使用：实际核验可选加工；边界：其他场地仍须全部实摆。
 func biggestByproductWarehouse(book Result) int64 {
 	var id int64
