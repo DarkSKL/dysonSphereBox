@@ -1,6 +1,6 @@
 package planet
 
-// 文件职责：为可迁星大型工地限定首次试摆的陌生组合；边界：原整星搜索仍可在快速布局验收失败后返回。
+// 文件职责：限定首次直连的试摆方式；使用：整星制造选址；边界：快试失败后保留原整星搜索。
 
 import (
 	"context"
@@ -31,6 +31,8 @@ const (
 	fastSiteMinMachines = 500
 	fastSiteColdPairs   = 2
 	fastSitePairWindow  = 4 * time.Second
+	// singleVerifiedBlockWindow 只限额外的单星冷独立块试摆，不缩短失败后本纬区的原时窗。
+	singleVerifiedBlockWindow = 8 * time.Second
 )
 
 // fastSiteFirstPass 只在供电可覆盖且未进入原候选恢复的多星标准工地启用。
@@ -50,6 +52,13 @@ func pairFirstSitePass(input ProductionRequest, workers int, powerBlocked bool) 
 	trial := input.Options.subdivision
 	return !powerBlocked && workers >= 2 && !input.Plan.SinglePlanet && input.Plan.CanRelocate &&
 		input.Plan.DeferFactoryFallback && trial != nil && !trial.retryFastSite && !trial.retryWhole && !trial.retryGroupReplay
+}
+
+// singleVerifiedSitePass 职责：限定单星首个终检模板的试摆档；使用：标准单星制造首轮；边界：不改组序，限额及整星后备沿用原档。
+func singleVerifiedSitePass(input ProductionRequest, workers int, budgetLimited bool) bool {
+	trial := input.Options.subdivision
+	return input.Plan.SinglePlanet && !input.Plan.CenterRegionsOnly && workers >= 2 && !budgetLimited &&
+		trial != nil && !trial.retryFastSite && !trial.retryWhole && !trial.retryGroupReplay
 }
 
 // preferSiblingPair 先连接同分支的一个副本；只有三行组成分叉、后两行是等规模同设备工序时才交换顺序。
@@ -84,14 +93,16 @@ func preferSiblingPair(adjacent directModules, groups [][]int, rows []quant.Prod
 // hasFastSiteDirectTemplate 只认可精确当前合同的成功纯形状；星面及物流仍由原入口重验。
 func hasFastSiteDirectTemplate(ctx context.Context, input ProductionRequest, group []int, workers int, region build.DensityLatitudeOption, cache *sync.Map) bool {
 	_, key, err := directTemplateInput(ctx, input, group, workers, region)
-	if err != nil || key == "" {
-		return false
-	}
-	if template, ok := cache.Load(key); ok && template.(moduleTemplate).err == nil {
+	return err == nil && key != "" && hasVerifiedTemplate(ctx, cache, templateBuildKey{key, workers, "direct"})
+}
+
+// hasVerifiedTemplate 职责：确认原候选有已通过的纯形状；使用：在额外快试前优先原图；边界：命中仍须真实落位。
+func hasVerifiedTemplate(ctx context.Context, cache *sync.Map, key templateBuildKey) bool {
+	if template, ok := cache.Load(key.shape); ok && template.(moduleTemplate).err == nil {
 		return true
 	}
 	if session, ok := ctx.Value(templateSessionKey{}).(*TemplateSession); ok {
-		_, found := session.load(templateBuildKey{key, workers, "direct"})
+		_, found := session.load(key)
 		return found
 	}
 	return false

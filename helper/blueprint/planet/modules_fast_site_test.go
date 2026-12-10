@@ -5,14 +5,19 @@ package planet
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/saveanalysis"
 )
 
 func TestFastDirectTemplateTimeoutDoesNotBlockFullSearch(t *testing.T) {
@@ -173,5 +178,157 @@ func TestSmallDirectLimitKeepsVerifiedTemplate(t *testing.T) {
 	input.Options.subdivision.usedFastSite = false
 	if objects, _, err := place(); err != nil || len(objects) == 0 || input.Options.subdivision.usedFastSite || limit.Load() != 0 || TemplateCacheMetrics(ctx).Starts != 0 {
 		t.Fatalf("不应跳过同合同已核验的选档模板：%v", err)
+	}
+}
+
+// TestSingleVerifiedDirectRetriesOriginal 职责：回归合规直连实摆后发生的合同缺口；使用：完整单星生成；边界：回到原模板与端口，失败快图不发布。
+func TestSingleVerifiedDirectRetriesOriginal(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	plan, err := quant.Solve(ctx, quant.Request{Targets: []quant.Target{{ItemID: 1201, RatePerMinute: 30}}})
+	if err != nil || len(plan.Productions) != 2 || len(plan.RawInputs) != 1 {
+		t.Fatalf("需要两行齿轮合同和一项外供：%+v，%v", plan.Productions, err)
+	}
+	needPower := true
+	input := ProductionRequest{
+		Plan: industryplan.PlanetPlan{PlanetID: 101, SinglePlanet: true, Plan: plan, Ports: []industryplan.Port{
+			{ItemID: plan.RawInputs[0].ItemID, Kind: "external", RatePerMinute: plan.RawInputs[0].RatePerMinute},
+			{ItemID: 1201, Kind: "delivery", RatePerMinute: 30},
+		}},
+		Options: ProductionOptions{Setting: build.Setting{NeedPower: &needPower, BeltLv: 3, InserterLv: 3}},
+		Resources: saveanalysis.PlanetResourceDetail{SHA256: "snapshot", Terrain: dryTerrain(),
+			Planet: saveanalysis.PlanetResourceSummary{PlanetID: 101}},
+	}
+	quick := input
+	quick.Options.firstVerifiedLayout = true
+	group, region := []int{0, 1}, build.DensityLatitudeOptions()[0]
+	material, quickKey, err := directTemplateInput(ctx, quick, group, 2, region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, originalKey, err := directTemplateInput(ctx, input, group, 2, region)
+	if err != nil || originalKey == quickKey {
+		t.Fatalf("原模板和首个通过模板必须分键：%v", err)
+	}
+	shape := generateDirectTemplate(ctx, quick, material, 2, region)
+	if shape.err != nil || !shape.hasDirectRoutes(material.FlowGraph) {
+		t.Fatalf("快试须使用真实通过内部直连核验的模板：%v", shape.err)
+	}
+	// 保留原设备和直连带，制造落位仍能通过，只让快图的一项对外额度无法兑付。
+	logistics := *shape.generated.LogisticsSummary
+	logistics.ExternalPorts = slices.Clone(logistics.ExternalPorts)
+	for i := range logistics.ExternalPorts {
+		if logistics.ExternalPorts[i].ItemID == plan.RawInputs[0].ItemID {
+			logistics.ExternalPorts[i].RatePerMinute = 0
+		}
+	}
+	shape.generated.LogisticsSummary = &logistics
+	cache := ctx.Value(templateCacheKey{}).(*sync.Map)
+	cache.Store(quickKey, shape)
+	quick = input
+	quick.Options.subdivision = &moduleSubdivision{}
+	_, err = generate(ctx, quick, nil, nil)
+	var port *Error
+	if !quick.Options.subdivision.usedFastSite || !errors.As(err, &port) || port.Code != "PLANET_PORT" || port.Item != plan.RawInputs[0].ItemID {
+		t.Fatalf("快图应先实际落位，然后缺少外供带口：%v", err)
+	}
+	jobs := ctx.Value(templateJobsKey{}).(*templateJobs)
+	if jobs.placements.pending != 0 || jobs.placements.bytes != 0 {
+		t.Fatal("未通过整星物流的快图占用了已验工区缓存")
+	}
+
+	got, err := Generate(ctx, input)
+	if err != nil {
+		t.Fatalf("物流失败后应恢复原工区：%v", err)
+	}
+	if _, ok := cache.Load(originalKey); !ok || jobs.placements.pending != 0 {
+		t.Fatal("整星后备没有重新查原模板，或暂存未释放")
+	}
+	input.Plan.RetryFactoryTemplates = true
+	want, err := Generate(WithTemplateCache(t.Context()), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, e1 := blueprint.Decode(got.Blueprint, true)
+	baseline, e2 := blueprint.Decode(want.Blueprint, true)
+	if e1 != nil || e2 != nil || !reflect.DeepEqual(actual.Buildings, baseline.Buildings) ||
+		!reflect.DeepEqual(got.Actual.Ports, want.Actual.Ports) || !slices.ContainsFunc(got.Actual.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "1 组制造工序用传送带直接衔接")
+	}) {
+		t.Fatalf("后备的实际建筑、工区或物流与原搜索不同：%v，%v", e1, e2)
+	}
+
+	// 两图都不满足合同时，应回报原图的缺口，不把快图自己的外供额度当成整个合同的缺口。
+	input.Plan.RetryFactoryTemplates = false
+	input.Plan.Ports = append(input.Plan.Ports, industryplan.Port{ItemID: 1006, Kind: "external", RatePerMinute: 1})
+	ctx = WithTemplateCache(t.Context())
+	ctx.Value(templateCacheKey{}).(*sync.Map).Store(quickKey, shape)
+	_, err = Generate(ctx, input)
+	if !errors.As(err, &port) || port.Code != "PLANET_PORT" || port.Item != 1006 {
+		t.Fatalf("两方案都未通过时只应保留原版实测反馈：%v", err)
+	}
+}
+
+// TestSingleVerifiedPassPreservesOriginalLimits 职责：核验原档与快试入口；使用：低算力、预算和整星重试回归；边界：不启动实际候选。
+func TestSingleVerifiedPassPreservesOriginalLimits(t *testing.T) {
+	trial := &moduleSubdivision{}
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{SinglePlanet: true}, Options: ProductionOptions{subdivision: trial}}
+	if !singleVerifiedSitePass(input, 2, false) || singleVerifiedSitePass(input, 1, false) || singleVerifiedSitePass(input, 2, true) {
+		t.Fatal("单星快试只适用于未限额的标准首次搜索")
+	}
+	req := Request{PlanetID: 101}
+	input.Resources.SHA256 = "snapshot"
+	direct := directModules{{1: 1}, {0: 1}}
+	quick := manufacturingPlacementInput(t.Context(), &req, input, direct, 2, 2, 2, false)
+	trial.retryFastSite = true
+	original := manufacturingPlacementInput(t.Context(), &req, input, direct, 2, 2, 2, false)
+	if singleVerifiedSitePass(input, 2, false) || quick == original {
+		t.Fatal("完整重试仍在快档，或能读取快档整星装配")
+	}
+}
+
+// TestSingleVerifiedIndependentKeepsEquator 职责：检查两条独立工序的冷试摆；使用：单星标准档回归；边界：一条快试退件时仍查该纬区原模板，另一条实际落位才标记快试。
+func TestSingleVerifiedIndependentKeepsEquator(t *testing.T) {
+	ctx := WithTemplateCache(t.Context())
+	plan, err := quant.Solve(ctx, quant.Request{Targets: []quant.Target{{ItemID: 1101, RatePerMinute: 60}, {ItemID: 1102, RatePerMinute: 60}}})
+	if err != nil || len(plan.Productions) != 2 {
+		t.Fatalf("需要两条独立制造工序：%v", err)
+	}
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	needPower := true
+	trial := &moduleSubdivision{}
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, SinglePlanet: true, Plan: plan},
+		Options: ProductionOptions{subdivision: trial, Setting: build.Setting{NeedPower: &needPower, BeltLv: 3, InserterLv: 3}}}
+	region := build.DensityLatitudeOptions()[0]
+	var keys [2]string
+	for i, row := range plan.Productions {
+		material, err := moduleMaterialPlan(ctx, plan, row, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := independentTemplateIdentity(material, input.Options.Setting, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = region.Value + "/" + identity
+	}
+	cache := ctx.Value(templateCacheKey{}).(*sync.Map)
+	cache.Store("single-verified/"+keys[0], moduleTemplate{err: context.DeadlineExceeded})
+	req := Request{PlanetID: 101}
+	if err := appendManufacturing(ctx, &req, input, &industryplan.PlanetActual{}, catalog); err != nil {
+		t.Fatal(err)
+	}
+	regular, found := cache.Load(keys[0])
+	if !found || regular.(moduleTemplate).err != nil {
+		t.Fatal("快试退件后没有保留该块赤道原版的真实机会")
+	}
+	if _, found := cache.Load(keys[1]); found || !trial.usedFastSite {
+		t.Fatal("第二条独立工序应实摆快图，不应额外比较原候选")
+	}
+	result, err := Build(ctx, req)
+	if err != nil || result.ItemCounts[2302] != plan.MachineCount {
+		t.Fatalf("独立块快慢混合实摆丢失整数设备：%v，设备 %v", err, result.ItemCounts)
 	}
 }

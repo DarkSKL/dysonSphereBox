@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"DysonSphereBox/helper/blueprint"
@@ -258,8 +259,10 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	}
 	initialObjects, initialVersion := len(req.Objects), req.GameVersion
 	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
-	fastPlan := fastSiteFirstPass(input, parallel, powerFloor, buildcore.CandidateBudgetLimited(ctx))
-	pairFirst := !fastPlan && !buildcore.CandidateBudgetLimited(ctx) && pairFirstSitePass(input, parallel, powerFloor > 0)
+	limited := buildcore.CandidateBudgetLimited(ctx)
+	fastPlan := fastSiteFirstPass(input, parallel, powerFloor, limited)
+	pairFirst := !fastPlan && !limited && pairFirstSitePass(input, parallel, powerFloor > 0)
+	singleVerified := direct != nil && singleVerifiedSitePass(input, parallel, limited)
 	var placementKey manufacturingPlacementKey
 	replayPrefix := manufacturingPrefixEnabled(ctx)
 	if jobs != nil && input.Options.subdivision != nil && req.avoidFinalPole == nil {
@@ -298,10 +301,22 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	directItems := map[int]bool{}
 	largeDirect := input.Plan.Plan.MachineCount > directModuleMachines
 	misses := directSiteSearch(ctx, input, pairFirst)
+	trial := input.Options.subdivision
+	if singleVerified && misses != nil {
+		// 采用不同形状后，后续工区的退件只属于这一轮。原档重试从原来未被快试改写的额度开始。
+		baseline := misses
+		before := baseline.Load()
+		misses = &atomic.Int32{}
+		misses.Store(before)
+		defer func() {
+			if !trial.usedFastSite {
+				baseline.CompareAndSwap(before, misses.Load())
+			}
+		}()
+	}
 	coldPairs := 0
 	var ahead *directTemplateAhead
 	placedRows := make([]bool, len(input.Plan.Plan.Productions))
-	trial := input.Options.subdivision
 	prefixRows, prefixItems := 0, 0
 	if replayPrefix && placementKey.planetID != 0 && trial != nil && !trial.retryGroupReplay && !trial.retryWhole && powerFloor == 0 {
 		if saved, ok := replayManufacturingPrefix(ctx, req, input, &jobs.placements, placementKey, &occupied, catalog, &boundary); ok {
@@ -392,7 +407,34 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				buildCtx, cancel = context.WithTimeoutCause(ctx, fastSitePairWindow, errFastSitePairWindow)
 				attemptMisses = nil
 			}
-			objects, template, err := placeDirectModules(buildCtx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, attemptMisses, short)
+			var objects []Object
+			var template moduleTemplate
+			var err error
+			if singleVerified && len(group) == 2 && (misses == nil || misses.Load() < 2) &&
+				!hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates) {
+				// 只换当前双行的模板选优方式，不提前拆整组，亦不消耗该组原模板与备用形状的完整机会。
+				quick := input
+				quick.Options.firstVerifiedLayout = true
+				quickCtx, stop := context.WithTimeoutCause(ctx, fastSitePairWindow, errFastSitePairWindow)
+				var quickErr error
+				objects, template, quickErr = placeDirectModules(quickCtx, *req, quick, group, parallel, regions[0], occupied, catalog, templates, cursors, nil, true)
+				stop()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if quickErr != nil {
+					objects = nil
+				}
+				if len(objects) > 0 {
+					trial.usedFastSite = true
+					if misses != nil {
+						misses.Store(0)
+					}
+				}
+			}
+			if len(objects) == 0 {
+				objects, template, err = placeDirectModules(buildCtx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, attemptMisses, short)
+			}
 			cancel()
 			if err != nil && short && ctx.Err() == nil {
 				continue
@@ -453,7 +495,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				}
 			}
 		}
-		place := func(template moduleTemplate, key string, region build.DensityLatitudeOption) (bool, error) {
+		place := func(placeCtx context.Context, template moduleTemplate, key string, region build.DensityLatitudeOption, verifiedTrial bool) (bool, error) {
 			generated, document := template.generated, template.document
 			if generated.SurfacePlan == nil || generated.LogisticsSummary == nil {
 				return false, fmt.Errorf("制造模块缺少纬度或物流核验")
@@ -467,11 +509,13 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				cursors[key] = cursor
 			}
 			recordSite := resumeModuleSite(templates, *req, input.Resources, template, index, input.Plan.BlockIDs, cursor, input.Options.reverseMineHeading)
-			objects, err := placeManufacturingTemplate(ctx, *req, document, generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("制造模块 %d", index+1), cursor, occupied, catalog)
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+			objects, err := placeManufacturingTemplate(placeCtx, *req, document, generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("制造模块 %d", index+1), cursor, occupied, catalog)
+			if placeCtx.Err() != nil {
+				return false, placeCtx.Err()
 			}
-			if recordSite != nil && !cursor.shiftedPole {
+			// 不将快直连造成的新占地提示写回原档。此前原工区的成功提示仍可读取。
+			originalSite := !verifiedTrial && (!input.Plan.SinglePlanet || trial == nil || !trial.usedFastSite)
+			if originalSite && recordSite != nil && !cursor.shiftedPole {
 				recordSite(len(objects) > 0)
 			}
 			if err != nil {
@@ -481,7 +525,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				return false, nil
 			}
 			attachManufacturing(req, objects, moduleBoundaryPorts(production, generated.LogisticsSummary.ExternalPorts), document.GameVersion, &occupied, catalog, &boundary)
-			if hintKey.blockID != "" {
+			if originalSite && hintKey.blockID != "" {
 				hints.Store(hintKey, region.Value)
 			}
 			markPlaced(index)
@@ -564,7 +608,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 						// 赤道半环里的转动仍可在整个同档陆面试摆，下次按赤道原区恢复选址。
 						target = regions[0]
 					}
-					placed, err = place(shape, cursorKey, target)
+					placed, err = place(ctx, shape, cursorKey, target, false)
 					if err != nil {
 						return err
 					}
@@ -586,7 +630,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			// 中高纬还可用同档对侧的实图，两个形状都放不下时继续原生搜索。
 			if relocatable && region.Position == "center" && region.Tier > 2 && (!cached || value.(moduleTemplate).err != nil) {
 				if shape, cursorKey := oppositeModuleTemplate(ctx, templates, regions, region, identity); cursorKey != "" {
-					placed, err = place(shape, cursorKey, region)
+					placed, err = place(ctx, shape, cursorKey, region, false)
 					if err != nil {
 						return err
 					}
@@ -599,7 +643,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				// 先用已通过完整实体规则的试摆模板检查当前真实落点。放不下时，本纬区仍生成完整后备形状。
 				for _, prefix := range []string{"center/", "relocate/"} {
 					if verified, found := templates.Load(prefix + key); found && verified.(moduleTemplate).err == nil {
-						placed, err = place(verified.(moduleTemplate), prefix+key, region)
+						placed, err = place(ctx, verified.(moduleTemplate), prefix+key, region, false)
 						if err != nil {
 							return err
 						}
@@ -629,6 +673,27 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				// 大厂的直连组合已经回退，优先并行准备接下来的独立赤道模板。真实占地仍逐块、按原顺序核验。
 				prepareIndependentBatch(generateCtx, templates, input, parallel, region, index, placedRows, key, material)
 				value, cached = templates.Load(key)
+			}
+			if singleVerified && region.Value == regions[0].Value && !cached &&
+				!hasVerifiedTemplate(ctx, templates, templateBuildKey{key, independentWorkers, "independent"}) {
+				// 额定物料和实际端口不变。快图只试本轮的冷赤道独立块，失败仍完整试本纬区原形状。
+				quick, quickKey := input.Options, "single-verified/"+key
+				quick.firstVerifiedLayout = true
+				quickCtx, stop := search.WithActiveTimeout(ctx, singleVerifiedBlockWindow)
+				shape := cachedIndependentTemplate(quickCtx, templates, quickKey, quickKey, quick, material, independentWorkers, region, false, false)
+				priorFailure := last
+				if shape.err == nil && quickCtx.Err() == nil {
+					placed, _ = place(quickCtx, shape, quickKey, region, true)
+				}
+				stop()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if placed {
+					trial.usedFastSite = true
+					break
+				}
+				last = priorFailure
 			}
 			var template moduleTemplate
 			if cached {
@@ -660,7 +725,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				}
 				continue
 			}
-			placed, err = place(template, key, region)
+			placed, err = place(ctx, template, key, region, false)
 			if err != nil {
 				return err
 			}

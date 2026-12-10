@@ -146,7 +146,9 @@ func directTemplateInput(ctx context.Context, input ProductionRequest, group []i
 		return quant.Result{}, "", err
 	}
 	key := "direct/" + string(identity)
-	if input.Options.firstVerifiedLayout {
+	if input.Plan.SinglePlanet && input.Options.firstVerifiedLayout {
+		key = "single-verified/" + key
+	} else if input.Options.firstVerifiedLayout {
 		key = "relocate/" + key
 	} else if input.Plan.SinglePlanet {
 		key = "single/" + key
@@ -289,7 +291,8 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 		placeCtx, cancel := context.WithTimeout(search.WithControl(ctx, nil), 3*time.Second)
 		defer cancel()
 		objects, _ := placeManufacturingTemplate(placeCtx, req, shape.document, shape.generated.SurfacePlan.AnchorLatitudeGrid, region, fmt.Sprintf("直连制造模块 %d", group[0]+1), cursor, occupied, catalog)
-		if recordPrefix != nil && ctx.Err() == nil {
+		if recordPrefix != nil && ctx.Err() == nil && (!input.Plan.SinglePlanet || input.Options.firstVerifiedLayout ||
+			input.Options.subdivision == nil || !input.Options.subdivision.usedFastSite) {
 			recordPrefix(len(objects) > 0)
 		}
 		return objects, cursor.exhausted && placeCtx.Err() == nil
