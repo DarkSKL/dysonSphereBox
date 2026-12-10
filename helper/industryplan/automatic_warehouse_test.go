@@ -51,12 +51,14 @@ func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
 		distribute  bool
 		noLogistics bool
 		light       bool
+		rejected    bool
 		fixed       int64
 		want        int64
 		auto        bool
 	}{
 		{name: "许建设旱星并供电", byproduct: true, want: 105, auto: true},
-		{name: "原单大宗余料", want: 105, auto: true},
+		{name: "原单大宗余料先验产地", want: 101},
+		{name: "原单实摆退件后换仓", rejected: true, want: 105, auto: true},
 		{name: "原单少量余料", light: true, want: 101},
 		{name: "原定仓", byproduct: true, fixed: 102, want: 102},
 		{name: "分仓", byproduct: true, distribute: true, want: 101},
@@ -82,11 +84,31 @@ func TestAutomaticWarehousePreservesNonautomaticContracts(t *testing.T) {
 			c := candidate{req: req, center: 101, world: world, profile: profile, remoteRules: func(from, to, cargo int64) (bool, bool) {
 				return false, from == 101 && to == 104 && cargo == item
 			}}
-			c.selectWarehouse(book, []int64{101, 102, 103, 104, 105}, assignment{})
+			var policy assignment
+			if tc.rejected {
+				policy.warehouseAvoid = map[int64]bool{101: true}
+			}
+			c.selectWarehouse(book, []int64{101, 102, 103, 104, 105}, policy)
 			if c.storage != tc.want || (c.storageDemand(tc.want) > 0) != tc.auto || c.req.StoragePlanetID != tc.fixed {
 				t.Fatalf("仓星 %d，待机功率 %.3f，显式仓 %d", c.storage, c.storageDemand(tc.want), c.req.StoragePlanetID)
 			}
 		})
+	}
+}
+
+// TestBulkWarehousePowerPlacementFallback 核对普通重仓的电厂占地退件可换仓，但单纯缺电或玩家指定仓仍按原合同处理。
+func TestBulkWarehousePowerPlacementFallback(t *testing.T) {
+	const id = 103
+	book := Result{autoWarehouseID: id, StoragePlanetID: id}
+	full := &PowerSiteError{FacilityID: 2210, Placed: 4, Err: errors.New("电厂与燃料带无空地")}
+	if next, ok := reviseAutomaticWarehouse(Request{}, assignment{}, book, id, full); !ok || !next.warehouseAvoid[id] {
+		t.Fatal("普通集中仓挤占电厂用地后应能尝试保量换仓")
+	}
+	if _, ok := reviseAutomaticWarehouse(Request{StoragePlanetID: id}, assignment{}, book, id, full); ok {
+		t.Fatal("玩家指定的仓星不能更换")
+	}
+	if _, ok := reviseAutomaticWarehouse(Request{}, assignment{}, book, id, &PowerLoadError{RequiredMW: 320}); ok {
+		t.Fatal("仅需增加供电时应先保留原仓")
 	}
 }
 

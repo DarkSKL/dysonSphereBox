@@ -48,6 +48,11 @@ func (c *candidate) selectWarehouse(base quant.Result, buildable []int64, policy
 	if !finite(slots) || slots > float64(math.MaxInt) || slots < autoWarehouseSlots && len(policy.warehouseAvoid) == 0 {
 		return
 	}
+	if len(base.ByproductTargets) == 0 && len(policy.warehouseAvoid) == 0 {
+		// 普通余料先实摆原产地的集中仓，避免为已经放得下的货物增开航线。
+		c.result.autoWarehouseID = c.storage
+		return
+	}
 	catalog, err := facts.Load()
 	if err != nil {
 		return
@@ -150,7 +155,11 @@ func reviseAutomaticWarehouse(req Request, policy assignment, previous Result, b
 	}
 	var storage *StorageSiteError
 	if !errors.As(cause, &storage) || storage.MissingStations <= 0 {
-		return policy, false
+		// 已优先核验的普通重仓可能先卡在电厂和燃料带，其库存还没轮到落位。
+		var power *PowerSiteError
+		if previous.autoWarehouseID != badSite || len(previous.Plan.ByproductTargets) > 0 || !errors.As(cause, &power) {
+			return policy, false
+		}
 	}
 	policy.warehouseAvoid = maps.Clone(policy.warehouseAvoid)
 	if policy.warehouseAvoid == nil {

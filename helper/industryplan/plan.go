@@ -1001,6 +1001,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		if !current.single && !warehouseShifts[badSite] {
 			if option, ok := reviseAutomaticWarehouse(req, current.policy, previous, badSite, verifyErr); ok {
 				warehouseShifts[badSite] = true
+				original := current
 				option.initialFuel = slices.Clone(previous.EnergyNeeds)
 				moved := false
 				for len(option.warehouseAvoid) <= 3 && ctx.Err() == nil {
@@ -1018,6 +1019,12 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 					option.warehouseAvoid[id] = true
 				}
 				if moved {
+					var power *PowerSiteError
+					if errors.As(verifyErr, &power) {
+						// 换仓可释放电厂用地；若新航路或新仓未通过，仍可按原仓合同换电源或迁厂。
+						candidates = slices.Insert(candidates, next, original)
+						delete(tried, original.policy.searchFingerprint(original.result))
+					}
 					continue
 				}
 			}
