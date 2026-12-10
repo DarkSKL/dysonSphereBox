@@ -179,9 +179,18 @@ func (s *moduleSubdivision) reportPlaced(ctx context.Context, count int) {
 	}
 }
 
-// placeSubdividedModule 职责：在原占用之后试摆两个较小的独立工区；使用：整块低纬试摆失败后、重新生成高纬模板前；边界：两块都落位才提交，保留额定设备和原合同净流，整星仍须复核。
-func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRequest, index, workers int, region build.DensityLatitudeOption, catalog *placement.Catalog, templates *sync.Map, boundary *[]build.BoundaryPort) (obstacleIndex, bool) {
-	ctx, cancel := search.WithActiveTimeout(ctx, initialTemplateWindow)
+// subdivisionBands 保留原中心纬区中可试半块的邻区。使用：赤道整块及迁纬均无落点的单星首轮。边界：全纬区原整块后备不受此列表限制。
+func subdivisionBands(regions []build.DensityLatitudeOption) []build.DensityLatitudeOption {
+	return slices.DeleteFunc(equatorialPlacementRegions(regions, false), func(region build.DensityLatitudeOption) bool { return region.Tier > 3 })
+}
+
+// placeSubdividedModule 职责：在原占用之后试摆两个独立半块；使用：整块低纬试摆失败后；边界：两块都落位才提交，保留整数设备和合同净流，整星仍须复核。
+func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRequest, index, workers int, region build.DensityLatitudeOption, catalog *placement.Catalog, templates *sync.Map, boundary *[]build.BoundaryPort, adjacent ...build.DensityLatitudeOption) (obstacleIndex, bool) {
+	window := initialTemplateWindow
+	if len(adjacent) > 0 {
+		window *= 2
+	}
+	ctx, cancel := search.WithActiveTimeout(ctx, window)
 	defer cancel()
 	plan := input.Plan.Plan
 	production := plan.Productions[index]
@@ -196,12 +205,41 @@ func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRe
 
 	trial := *req
 	trial.manufacturingOccupancy = nil
-	occupied := newObstacleIndex(append(extendOccupancy(trial, catalog), trial.minerals...))
+	obstacles := extendOccupancy(trial, catalog)
+	occupied := newObstacleIndex(append(obstacles, trial.minerals...))
+	if len(adjacent) > 0 {
+		occupied.manufacturingPrefix = validPlacementObstacles(obstacles)
+	}
 	// 普通占位不包含高架带及其邻边。两半块和后续工区仍须与前序实体双向避让。
 	occupied.addElevatedBeltObstacles(trial.Objects, catalog)
 	options := input.Options
 	options.firstVerifiedLayout = true
 	var ports []build.BoundaryPort
+	place := func(ctx context.Context, region build.DensityLatitudeOption, part quant.Production, material quant.Result, identity, label string) bool {
+		key := "subdivided/" + region.Value + "/" + identity
+		var template moduleTemplate
+		if cached, ok := templates.Load(key); ok {
+			template = cached.(moduleTemplate)
+		} else {
+			var err error
+			template, err = generateIndependentTemplate(ctx, options, material, workers, region, false)
+			if err != nil {
+				return false
+			}
+			templates.Store(key, template)
+		}
+		generated := template.generated
+		if generated.SurfacePlan == nil || generated.LogisticsSummary == nil {
+			return false
+		}
+		objects, err := placeManufacturingTemplate(ctx, trial, template.document, generated.SurfacePlan.AnchorLatitudeGrid, region, label, &moduleSiteCursor{}, occupied, catalog)
+		if err != nil || len(objects) == 0 || ctx.Err() != nil {
+			return false
+		}
+		attachManufacturing(&trial, objects, moduleBoundaryPorts(part, generated.LogisticsSummary.ExternalPorts), template.document.GameVersion, &occupied, catalog, &ports)
+		return true
+	}
+	regions := append([]build.DensityLatitudeOption{region}, adjacent...)
 	for i, part := range parts.Productions {
 		material, err := moduleMaterialPlan(ctx, plan, part, index)
 		if err != nil {
@@ -211,27 +249,26 @@ func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRe
 		if err != nil {
 			return obstacleIndex{}, false
 		}
-		key := "subdivided/" + region.Value + "/" + identity
-		var template moduleTemplate
-		if cached, ok := templates.Load(key); ok {
-			template = cached.(moduleTemplate)
-		} else {
-			template, err = generateIndependentTemplate(ctx, options, material, workers, region, false)
-			if err != nil {
+		label := fmt.Sprintf("制造模块 %d/工区%d", index+1, i+1)
+		placed := false
+		for _, target := range regions {
+			if ctx.Err() != nil {
 				return obstacleIndex{}, false
 			}
-			templates.Store(key, template)
+			attempt, stop := ctx, func() {}
+			if len(adjacent) > 0 {
+				// 单个冷纬区不能吃掉全部切块时窗。当前半块提交后，下一半按相同纬区顺序避让。
+				attempt, stop = search.WithActiveTimeout(ctx, 2*initialTemplateWindow/3)
+			}
+			placed = place(attempt, target, part, material, identity, label)
+			stop()
+			if placed {
+				break
+			}
 		}
-		generated := template.generated
-		if generated.SurfacePlan == nil || generated.LogisticsSummary == nil {
+		if !placed {
 			return obstacleIndex{}, false
 		}
-		label := fmt.Sprintf("制造模块 %d/工区%d", index+1, i+1)
-		objects, err := placeManufacturingTemplate(ctx, trial, template.document, generated.SurfacePlan.AnchorLatitudeGrid, region, label, &moduleSiteCursor{}, occupied, catalog)
-		if err != nil || len(objects) == 0 {
-			return obstacleIndex{}, false
-		}
-		attachManufacturing(&trial, objects, moduleBoundaryPorts(part, generated.LogisticsSummary.ExternalPorts), template.document.GameVersion, &occupied, catalog, &ports)
 	}
 	if ctx.Err() != nil {
 		return obstacleIndex{}, false

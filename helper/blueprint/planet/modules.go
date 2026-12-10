@@ -531,7 +531,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			markPlaced(index)
 			return true, nil
 		}
-		rotatedSingle := false
+		rotatedSingle, exhaustedSingleRotations := false, false
 		trySingleRotation := func(source moduleTemplate) bool {
 			if !singleVerified || rotatedSingle {
 				return false
@@ -546,7 +546,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				key := templateBuildKey{target.Value + "/" + identity, independentWorkers, "independent"}
 				// 不能为了旋转去越过本应先实摆且已有原生形状的纬区。
 				if rotateCtx.Err() != nil || hasVerifiedTemplate(rotateCtx, templates, key) {
-					break
+					return false
 				}
 				shape, cursorKey := cachedModuleRotation(rotateCtx, templates, source, regions[0].Value, target)
 				if cursorKey == "" {
@@ -557,6 +557,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					return true
 				}
 			}
+			exhaustedSingleRotations = rotateCtx.Err() == nil
 			return false
 		}
 		triedEquatorialRegions, equatorialUnplaced, triedSubdivision := false, false, false
@@ -738,9 +739,21 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					trial.usedFastSite = true
 					break
 				}
-				if equator && knownUnplaced && trySingleRotation(shape) {
-					placed = true
-					break
+				if equator && knownUnplaced {
+					if trySingleRotation(shape) {
+						placed = true
+						break
+					}
+					// 原块已用尽赤道落点及同形迁纬，才短试把额定整数设备放到不同中心纬带。
+					// 装不齐时本纬区、原形状和整星后备都不改变。
+					if exhaustedSingleRotations && production.Capacity != nil && production.MachineCount > 16 {
+						if divided, ok := placeSubdividedModule(ctx, req, input, index, independentWorkers, region, catalog, templates, &boundary, subdivisionBands(ordered)...); ok {
+							occupied, trial.usedFastSite = divided, true
+							markPlaced(index)
+							placed = true
+							break
+						}
+					}
 				}
 				if err := ctx.Err(); err != nil {
 					return err

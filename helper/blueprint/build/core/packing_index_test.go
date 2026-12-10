@@ -82,6 +82,27 @@ func TestOrdinaryContourRechecksAllPartsAfterARejection(t *testing.T) {
 	}
 }
 
+// TestOrdinaryPackingBlockerStaysLocal 确认上格拒绝后仍可移到空桶，换轮廓或追加固定部件时仍用当前几何。
+func TestOrdinaryPackingBlockerStaysLocal(t *testing.T) {
+	index := &packingIndex{}
+	first := beltPackingShape(placement.Vector{0, 0, 0}, placement.Vector{1, 0, 0})
+	index.addShape(first)
+	if index.fits(t.Context(), packingContour{shapes: []packingShape{first}}, 0, 0) || index.ordinaryBlocker != 1 {
+		t.Fatal("未记录实际挡住带路的固定实体")
+	}
+	// 未知类别在同桶内按冲突处理，旧实体所在的远桶不能因此封死整片空地。
+	next := first
+	next.kind = "unknown"
+	contour := packingContour{shapes: []packingShape{next}}
+	if !index.fits(t.Context(), contour, 24, 0) {
+		t.Fatal("上一格的冲突阻止了不同空间桶的候选")
+	}
+	index.addShape(shiftPackingShape(first, 24, 0))
+	if index.fits(t.Context(), contour, 24, 0) || index.ordinaryBlocker != 2 {
+		t.Fatal("新登记的固定形状应参与下一轮检查")
+	}
+}
+
 func BenchmarkOrdinaryPackingQuery(b *testing.B) {
 	index, queries := ordinaryPackingFixture()
 	for _, repeat := range []bool{true, false} {

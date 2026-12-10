@@ -45,6 +45,8 @@ type packingIndex struct {
 	query collisionQueryMarks
 	// 普通轮廓的相邻平移常被同一部件挡住，下次从该下标开始；新轮廓仍逐件核对。
 	firstOrdinaryShape int
+	// 上次碰撞的固定形状下标加一，零表示没有记录。已登记形状只追加。
+	ordinaryBlocker int
 	// denseCells 职责：一个空间桶保留所有类别分组；使用：密铺试摆；边界：与普通桶分别使用。
 	denseCells map[[3]int]*densePackingCell
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
@@ -73,6 +75,16 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 			}
 			continue
 		}
+		if offset == 0 && packing.ordinaryBlocker > 0 {
+			fixed := &packing.shapes[packing.ordinaryBlocker-1]
+			// 两个包围盒仍重叠才可越过查桶。用新姿态重验窄相位，不能沿用上一格的结论。
+			if shape.low[0] <= fixed.high[0] && shape.high[0] >= fixed.low[0] &&
+				shape.low[2] <= fixed.high[2] && shape.high[2] >= fixed.low[2] &&
+				shape.low[1] <= fixed.high[1] && shape.high[1] >= fixed.low[1] &&
+				packingShapesConflict(&shape, fixed) {
+				return false
+			}
+		}
 		if !packing.ordinaryShapeFits(&shape) {
 			packing.firstOrdinaryShape = i
 			return false
@@ -87,6 +99,7 @@ func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
 	if r.low == r.high {
 		for _, index := range packing.cells[r.low] {
 			if packingShapesConflict(shape, &packing.shapes[index]) {
+				packing.ordinaryBlocker = index + 1
 				return false
 			}
 		}
@@ -98,6 +111,7 @@ func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
 			for z := r.low[2]; z <= r.high[2]; z++ {
 				for _, index := range packing.cells[[3]int{x, y, z}] {
 					if !packing.query.seen(index) && packingShapesConflict(shape, &packing.shapes[index]) {
+						packing.ordinaryBlocker = index + 1
 						return false
 					}
 				}
