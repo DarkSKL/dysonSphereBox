@@ -269,7 +269,7 @@ const hasMeasuredRect = computed(() => rectWidth.value > 2 && rectHeight.value >
   }
 }
 
-:global(.ds-page-animations-off) .app-update-button-fill {
+.ds-page-animations-off .app-update-button-fill {
   transition: none;
 
   &.is-indeterminate,

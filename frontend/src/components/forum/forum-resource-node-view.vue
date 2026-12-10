@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import {AlertTriangle, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2} from '@lucide/vue'
+import {AlertTriangle, Crop, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2} from '@lucide/vue'
 import {NodeViewWrapper, type NodeViewProps} from '@tiptap/vue-3'
 import {computed, ref, watch} from 'vue'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumDraftBindings, ForumResource} from '../../types/forum'
 import {isImageResourceSlot, isNumericResourceSlot} from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
+import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 编辑器内嵌资源块视图 ===============
 // 说明：在所见即所得正文中原位预览新选本地文件、编辑态已有远端媒体/附件与已下架占位提示，
@@ -60,8 +61,10 @@ const remoteImageUrl = computed(() => (
 ))
 const activeImageUrl = computed(() => imageFile.value?.previewUrl || remoteImageUrl.value)
 const imageFailed = ref(false)
+const imageLoading = ref(Boolean(activeImageUrl.value))
 watch(activeImageUrl, () => {
   imageFailed.value = false
+  imageLoading.value = Boolean(activeImageUrl.value)
 })
 
 // 将本地草稿与远端蓝图/模组/存档统一映射为与阅读态一致的规格描述（[类型] · [格式/坐标] · [体量/版本]）。
@@ -178,6 +181,23 @@ const gameResourceSpec = computed<NodeResourceSpec | null>(() => {
   return null
 })
 
+const isImageStageMode = computed(() => Boolean(
+  (imageFile.value && imageFile.value.previewUrl && !imageFailed.value)
+  || (remoteResource.value && remoteResource.value.type === 'image' && remoteImageUrl.value && !imageFailed.value),
+))
+
+const canCropLocalImage = computed(() => Boolean(
+  imageFile.value
+  && typeof props.extension.options?.onCropSlot === 'function',
+))
+
+function requestCropLocalImage(): void {
+  const onCrop = props.extension.options?.onCropSlot as ((slot: string) => void) | undefined
+  if (onCrop && slot.value) {
+    onCrop(slot.value)
+  }
+}
+
 function removeLocalAndNode(): void {
   const currentSlot = slot.value
   props.deleteNode()
@@ -194,18 +214,59 @@ function removeNodeOnly(): void {
 
 <template>
   <!-- ~ 编辑器内嵌资源块 -->
-  <!-- * 说明：自然呈现图片、视频与统一工坊附件条（蓝图/模组/存档），与阅读态 ForumResourceCard 共享视觉语言 -->
-  <!-- * 交互：支持拖拽排序与右侧克制「移除」按钮；已下架资源提供明确移除引导 -->
-  <!-- * 边界：远端媒体统一经鉴权代理地址加载；未识别或已下架节点显示警示态 -->
+  <!-- * 说明：图片节点与阅读态对齐为无多余留白的紧凑画框（仅辅助细边与悬浮操作胶囊），视频与工坊附件条保持统一结构 -->
+  <!-- * 交互：支持拖拽排序、本地图片一键裁剪与克制「移除」操作；已下架或未关联资源提供明确警示与移除引导 -->
+  <!-- * 边界：远端媒体统一经鉴权代理地址加载；图片裂图时原位退化为带文件名的卡片提示，不丢失移除入口 -->
   <NodeViewWrapper
     class="forum-node-wrapper"
-    :class="{'is-selected': selected, 'is-unbound': !isBound || Boolean(takenDownInfo)}"
+    :class="{
+      'is-image-stage': isImageStageMode,
+      'is-image-loading': isImageStageMode && imageLoading,
+      'is-selected': selected,
+      'is-unbound': !isBound || Boolean(takenDownInfo),
+    }"
     :data-slot="slot"
     contenteditable="false"
   >
     <!-- 新选本地图片 -->
     <template v-if="imageFile">
-      <div class="node-media-card">
+      <div v-if="imageFile.previewUrl && !imageFailed" class="node-image-stage" :class="{'is-loading': imageLoading}">
+        <ForumMediaImage
+          :src="imageFile.previewUrl"
+          :alt="imageFile.name"
+          mode="intrinsic"
+          :draggable="false"
+          @state-change="imageLoading = $event === 'loading'"
+          @error="imageFailed = true"
+        />
+        <div class="node-image-overlay">
+          <span class="node-image-chip type-mono" :title="`${imageFile.name} · ${formatFileSize(imageFile.size)}`">
+            {{ imageFile.name }} · {{ formatFileSize(imageFile.size) }}
+          </span>
+          <div class="node-image-actions">
+            <button
+              v-if="canCropLocalImage"
+              type="button"
+              class="node-float-btn"
+              title="裁剪图片"
+              @click.stop="requestCropLocalImage"
+            >
+              <Crop :size="12.5" :stroke-width="1.9" />
+              <span>裁剪</span>
+            </button>
+            <button
+              type="button"
+              class="node-float-btn is-danger"
+              title="移除图片"
+              @click.stop="removeLocalAndNode"
+            >
+              <Trash2 :size="12.5" :stroke-width="1.9" />
+              <span>移除</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-else class="node-media-card">
         <div class="node-head">
           <ImageIcon :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="imageFile.name">{{ imageFile.name }} · {{ formatFileSize(imageFile.size) }}</span>
@@ -214,25 +275,41 @@ function removeNodeOnly(): void {
             <span>移除</span>
           </button>
         </div>
-        <div class="node-image-frame">
-          <img
-            v-if="imageFile.previewUrl && !imageFailed"
-            :key="imageFile.previewUrl"
-            :src="imageFile.previewUrl"
-            :alt="imageFile.name"
-            draggable="false"
-            @error="imageFailed = true"
-          />
-          <div v-else class="node-preview-fallback">
-            {{ imageFailed ? `图片预览加载失败（${imageFile.name}）` : `图片已选择（${imageFile.name}）` }}
-          </div>
+        <div class="node-preview-fallback">
+          {{ imageFailed ? `图片预览加载失败（${imageFile.name}）` : `图片已选择（${imageFile.name}）` }}
         </div>
       </div>
     </template>
 
     <!-- 已有远端图片 -->
     <template v-else-if="remoteResource && remoteResource.type === 'image'">
-      <div class="node-media-card">
+      <div v-if="remoteImageUrl && !imageFailed" class="node-image-stage" :class="{'is-loading': imageLoading}">
+        <ForumMediaImage
+          :src="remoteImageUrl"
+          :alt="remoteResource.name || '图片'"
+          mode="intrinsic"
+          :draggable="false"
+          @state-change="imageLoading = $event === 'loading'"
+          @error="imageFailed = true"
+        />
+        <div class="node-image-overlay">
+          <span class="node-image-chip type-mono" :title="remoteResource.name || '已上传图片'">
+            {{ remoteResource.name || '已上传图片' }}<template v-if="(remoteResource.size ?? 0) > 0"> · {{ formatFileSize(remoteResource.size ?? 0) }}</template>
+          </span>
+          <div class="node-image-actions">
+            <button
+              type="button"
+              class="node-float-btn is-danger"
+              title="从正文移除此图片"
+              @click.stop="removeNodeOnly"
+            >
+              <Trash2 :size="12.5" :stroke-width="1.9" />
+              <span>移除</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-else class="node-media-card">
         <div class="node-head">
           <ImageIcon :size="14" :stroke-width="1.75" class="node-head-icon" />
           <span class="node-meta" :title="remoteResource.name || '已上传图片'">
@@ -243,18 +320,8 @@ function removeNodeOnly(): void {
             <span>移除</span>
           </button>
         </div>
-        <div class="node-image-frame">
-          <img
-            v-if="remoteImageUrl && !imageFailed"
-            :key="remoteImageUrl"
-            :src="remoteImageUrl"
-            :alt="remoteResource.name || '图片'"
-            draggable="false"
-            @error="imageFailed = true"
-          />
-          <div v-else class="node-preview-fallback">
-            图片加载失败（{{ remoteResource.name || `资源 #${remoteResource.id}` }}）
-          </div>
+        <div class="node-preview-fallback">
+          图片加载失败（{{ remoteResource.name || `资源 #${remoteResource.id}` }}）
         </div>
       </div>
     </template>
@@ -377,7 +444,33 @@ function removeNodeOnly(): void {
   user-select: none;
   scroll-margin-top: 24px;
 
-  &.is-selected {
+  &.is-image-stage {
+    width: fit-content;
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    overflow: visible;
+
+    &.is-image-loading {
+      width: min(360px, 100%);
+    }
+
+    &.is-selected .node-image-stage {
+      box-shadow: 0 0 0 2px var(--ds-brand), 0 4px 14px rgb(0 0 0 / 0.1);
+
+      .node-image-overlay {
+        opacity: 1;
+        transform: translateY(0);
+        pointer-events: auto;
+      }
+    }
+
+    &.is-outline-flash .node-image-stage {
+      box-shadow: 0 0 0 2px var(--ds-brand), 0 0 0 5px var(--ds-active-bg);
+    }
+  }
+
+  &:not(.is-image-stage).is-selected {
     border-color: var(--ds-brand);
     box-shadow: 0 0 0 1px var(--ds-brand);
   }
@@ -387,9 +480,145 @@ function removeNodeOnly(): void {
     background: var(--ds-warning-bg);
   }
 
-  &.is-outline-flash {
+  &:not(.is-image-stage).is-outline-flash {
     border-color: var(--ds-brand);
     background: var(--ds-active-bg);
+  }
+}
+
+// =============== 编辑器紧凑图片画框（与阅读态保持一致） ===============
+.node-image-stage {
+  --forum-image-max-height: 400px;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--ds-bg-panel);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.045), 0 4px 12px rgb(0 0 0 / 0.04);
+  transition: box-shadow 160ms ease;
+
+  &.is-loading {
+    display: block;
+    width: 100%;
+  }
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.095);
+    pointer-events: none;
+    transition: box-shadow 160ms ease;
+  }
+
+  &:hover,
+  &:focus-within {
+    &::before {
+      box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.16);
+    }
+
+    .node-image-overlay {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+  }
+}
+
+:global(:root[data-theme='dark']) .node-image-stage {
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.34);
+
+  &::before {
+    box-shadow: inset 0 0 0 1px rgb(176 206 255 / 0.15);
+  }
+
+  &:hover::before,
+  &:focus-within::before {
+    box-shadow: inset 0 0 0 1px rgb(76 194 255 / 0.3);
+  }
+}
+
+.node-image-overlay {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  line-height: 1;
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.node-image-chip {
+  margin-right: auto;
+  max-width: min(260px, 55%);
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  background: rgb(8 12 22 / 0.7);
+  color: rgb(244 246 251 / 0.88);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+}
+
+.node-image-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  background: rgb(8 12 22 / 0.74);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.24);
+  flex-shrink: 0;
+}
+
+.node-float-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #f4f6fb;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+
+  &:hover {
+    background: rgb(255 255 255 / 0.16);
+  }
+
+  &.is-danger:hover {
+    background: rgb(224 64 78 / 0.36);
+    color: #ffd0d5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-image-overlay {
+    transition: opacity 150ms ease;
+    transform: none;
   }
 }
 
@@ -460,20 +689,6 @@ function removeNodeOnly(): void {
       background: var(--ds-error-bg);
       color: var(--ds-error);
     }
-  }
-}
-
-.node-image-frame {
-  padding: 12px;
-  display: flex;
-  justify-content: center;
-  background: var(--ds-bg-panel);
-
-  img {
-    max-width: 100%;
-    max-height: 320px;
-    border-radius: 4px;
-    object-fit: contain;
   }
 }
 

@@ -9,6 +9,7 @@ import (
 	installConstant "DysonSphereBox/constant/modDependence/install"
 	"DysonSphereBox/helper/modDependence/installer/contract"
 	"DysonSphereBox/helper/modDependence/installer/shared"
+	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	"DysonSphereBox/helper/modDependence/installer/v2/conflictstate"
 	"DysonSphereBox/helper/modDependence/installer/v2/copyconflict"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
@@ -64,8 +65,16 @@ func ContinueRemoteModPackageInstall(packageKey string, action contract.InstallC
 	if err := json.Unmarshal(record.Raw, &pack); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(pack.Key) == "" {
+		return nil, fmt.Errorf("冲突记录缺少有效 package key")
+	}
+	installCtx, unregisterInstallCancellation := cancel.Register(record.PackageKey)
+	defer unregisterInstallCancellation()
+	if err := cancel.Check(installCtx); err != nil {
+		return nil, err
+	}
 	if err := conflictstate.SaveManifest(record.PackageKey, string(installConstant.StateRunning), "prepare", "继续安装", 1, "", &manifest); err != nil {
 		return nil, err
 	}
-	return installRemoteModPackageWithOptions(pack, contract.InstallRemotePackageOptions{Decisions: manifest.Decisions, ForceRootReinstall: manifest.ForceRootReinstall})
+	return installRemoteModPackageWithOptionsAndContext(installCtx, pack, contract.InstallRemotePackageOptions{Decisions: manifest.Decisions, ForceRootReinstall: manifest.ForceRootReinstall})
 }

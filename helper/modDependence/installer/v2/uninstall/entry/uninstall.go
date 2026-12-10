@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/shared"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 	progressEvent "DysonSphereBox/helper/modDependence/installer/v2/progress/event"
+	progressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
 	v2Uninstall "DysonSphereBox/helper/modDependence/installer/v2/uninstall"
 	modDependenceModel "DysonSphereBox/model/modDependence/installed"
@@ -36,6 +37,8 @@ func UninstallRemoteModPackage(packageKey string) (*contract.PackageInstallResul
 	if packageKey == "" {
 		return nil, fmt.Errorf("package key is required")
 	}
+	releaseActive := progressSnapshot.BeginActive(packageKey)
+	defer releaseActive()
 	if err := cleanupEntry.CleanupInterrupted(packageKey, "卸载前恢复未完成安装"); err != nil {
 		return nil, err
 	}

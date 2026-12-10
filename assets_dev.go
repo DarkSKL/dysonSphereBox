@@ -25,3 +25,9 @@ var assets embed.FS
 func devWebviewUserDataPath() string {
 	return strings.TrimSpace(os.Getenv("DSBOX_WEBVIEW_DATA_DIR"))
 }
+
+// devSingleInstanceSuffix 职责：读取开发启动脚本按工作树分配的单实例标识后缀。
+// 使用：桌面启动与深链注册流程共用；边界：未由脚本设置时沿用常规桌面实例标识。
+func devSingleInstanceSuffix() string {
+	return strings.TrimSpace(os.Getenv("DSBOX_DEV_INSTANCE_SUFFIX"))
+}

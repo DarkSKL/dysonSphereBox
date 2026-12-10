@@ -539,6 +539,92 @@
   }
 }
 
+// =============== 统一媒体加载占位底板 ===============
+// 说明：论坛与社区所有图片（帖子正文图、评论图、封面横幅、缩略图与大图灯箱）加载期间统一展示昼夜压印戴森环底图，
+//       并在 .is-loading 时叠加柔和斜向扫光特效；实图解码完成后通过 .is-loaded 平滑隐去，避免透明 PNG 透底。
+// 使用：在定位容器内放置 <span class="ds-media-placeholder" :class="{'is-loading': loading, 'is-loaded': loaded}" />，
+//       或直接复用 ForumMediaImage 组件。
+// 边界：遵循 .ds-page-animations-off 与系统 prefers-reduced-motion 减弱动态偏好。
+.ds-media-placeholder {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background-color: var(--ds-bg-panel);
+  background-image: url('./assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+
+  &.is-loaded {
+    opacity: 0;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 -45%;
+    opacity: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(255 255 255 / 0.36) 50%,
+      transparent 72%
+    );
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+
+  &.is-loading::after {
+    opacity: 1;
+    animation: ds-media-placeholder-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+
+:root[data-theme='dark'] .ds-media-placeholder {
+  background-color: #080e1a;
+  background-image: url('./assets/images/community/card-loading-dark.webp');
+
+  &::after {
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(168 214 255 / 0.095) 50%,
+      transparent 72%
+    );
+  }
+}
+
+@keyframes ds-media-placeholder-sheen {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .ds-media-placeholder {
+  transition: none;
+
+  &::after {
+    display: none;
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-media-placeholder {
+    transition: none;
+
+    &::after {
+      display: none;
+      animation: none;
+    }
+  }
+}
+
 html,
 body,
 #app {

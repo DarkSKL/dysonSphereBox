@@ -910,7 +910,7 @@ function handleUpdateShow(next: boolean): void {
   }
 }
 
-:global(.ds-page-animations-off) {
+.ds-page-animations-off {
   .emoji-trigger-btn,
   .emoji-tile-img,
   .emoji-recent-img,

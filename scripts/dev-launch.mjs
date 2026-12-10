@@ -258,7 +258,7 @@ function runCommandCaptured(command, args, options = {}) {
     child.stdout?.on('data', chunk => { stdout += chunk.toString('utf8'); });
     child.stderr?.on('data', chunk => { stderr += chunk.toString('utf8'); });
     child.on('error', err => resolveResult({code: 1, stdout, stderr: `${stderr}\n${err.message}`.trim()}));
-    child.on('exit', code => resolveResult({code: code ?? 1, stdout, stderr}));
+    child.on('close', code => resolveResult({code: code ?? 1, stdout, stderr}));
   });
 }
 
@@ -590,16 +590,20 @@ const [bindingsInitRes, devBuildInitRes, viteReadyRes] = await Promise.all([
 ]);
 
 if (bindingsInitRes.code !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited) {
-  cleanupNextBinary();
-  const vitePid = viteChild.pid;
-  killProcessTreeSync(viteChild);
-  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
-  await stopProcessTree(viteChild);
-  cleanupViteLockForPid(FRONTEND_DIR, vitePid);
-  process.exit(1);
+  await shutdownAll(1);
 }
 
 saveState(initialFingerprint, surfaceFileCache);
+
+// Wails v2.17+ DevServer 启用了 Host 白名单（DNS 重绑定防护），Windows WebView2 的 HMR WebSocket 携带 wails.localhost；
+// 自动信任 wails.localhost（并保留外部自定义值），避免开发期 HMR 403 断开及动态依赖重优化后无法恢复。
+const allowedDevHosts = (process.env.WAILS_DEV_ALLOWED_HOSTS || '')
+  .split(',')
+  .map(item => item.trim())
+  .filter(Boolean);
+if (!allowedDevHosts.some(host => host.toLowerCase() === 'wails.localhost')) {
+  allowedDevHosts.push('wails.localhost');
+}
 
 const appEnv = {
   ...process.env,
@@ -608,6 +612,8 @@ const appEnv = {
   loglevel: cliOpts.logLevel,
   assetdir: '',
   DSBOX_WEBVIEW_DATA_DIR: webviewDataDir,
+  DSBOX_DEV_INSTANCE_SUFFIX: `.dev.${worktreeHash}`,
+  WAILS_DEV_ALLOWED_HOSTS: allowedDevHosts.join(','),
 };
 
 /** 统一回收所有子进程、监听器和临时产物并退出（先同步发出两个进程树的终止指令，防止 Windows Ctrl+C 遗留孤儿）。 */

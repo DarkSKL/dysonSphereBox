@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Code,
   Code2,
+  Columns2,
   Eye,
   FileArchive,
   FileCode2,
@@ -101,6 +102,7 @@ export type SourceFormatAction =
   | 'hr'
   | 'link'
   | 'table'
+  | 'columns'
 
 // =============== 标题层级下拉（正文 / H1-H4） ===============
 const activeHeadingLabel = computed(() => {
@@ -180,6 +182,7 @@ function onCoverDrop(event: DragEvent): void {
 const tableMenuOpen = ref(false)
 const tableTrigger = ref<HTMLButtonElement | null>(null)
 const isInTable = computed(() => props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('table')))
+const isInColumns = computed(() => props.editorMode === 'wysiwyg' && Boolean(props.editor?.isActive('forumColumns')))
 
 watch(() => [props.disabled, props.editorMode, isInTable.value] as const, () => {
   if (props.disabled || isInTable.value || props.editorMode !== 'wysiwyg') {
@@ -259,6 +262,9 @@ function runInlineOrBlock(action: SourceFormatAction): void {
       break
     case 'hr':
       ed.chain().focus().setHorizontalRule().run()
+      break
+    case 'columns':
+      ed.chain().focus().insertForumColumns().run()
       break
     case 'link':
       emit('open-link')
@@ -573,6 +579,17 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="icon-btn"
+            :class="{'is-active': isInColumns}"
+            :title="isInColumns ? '当前已在双栏排版内，暂不支持嵌套分栏' : '插入双栏排版'"
+            aria-label="插入双栏排版"
+            :disabled="disabled || isInColumns"
+            @click="runInlineOrBlock('columns')"
+          >
+            <Columns2 :size="15" :stroke-width="1.9" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
             :class="{'is-active': isMarkActive('link')}"
             title="插入链接"
             aria-label="插入链接"
@@ -622,7 +639,7 @@ onBeforeUnmount(() => {
             class="insert-chip"
             :class="{'is-bound': imageCount > 0}"
             :disabled="disabled || imageCount >= maxImages"
-            :title="`插入本地图片（最多 ${maxImages} 张）`"
+            :title="`插入本地图片（最多 ${maxImages} 张，支持拖入或粘贴）`"
             @click="emit('insert-images')"
           >
             <ImageIcon :size="14" :stroke-width="1.85" />

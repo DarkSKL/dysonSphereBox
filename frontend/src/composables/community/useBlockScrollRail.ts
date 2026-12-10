@@ -50,6 +50,8 @@ const MAX_VISIBLE_COLS = 6
 // 滚轮与触控板区块步进参数
 const WHEEL_GESTURE_IDLE_MS = 140
 const WHEEL_DISCRETE_COOLDOWN_MS = 150
+const WHEEL_DISCRETE_MIN_DELTA_PX = 48
+const WHEEL_TRACKPAD_DOWNGRADE_DELTA_PX = 40
 const WHEEL_TRACKPAD_THRESHOLD_PX = 44
 const MANUAL_SNAP_SETTLE_MS = 140
 
@@ -146,6 +148,7 @@ export function useBlockScrollRail(options: UseBlockScrollRailOptions) {
   let lastWheelAt = 0
   let lastWheelDirection = 0
   let lastDiscreteStepAt = 0
+  let wheelGestureKind: 'idle' | 'discrete' | 'trackpad' = 'idle'
   let trackpadGestureLocked = false
   let wheelResetTimer: ReturnType<typeof setTimeout> | null = null
   let snapSettleTimer: ReturnType<typeof setTimeout> | null = null
@@ -415,12 +418,19 @@ export function useBlockScrollRail(options: UseBlockScrollRailOptions) {
     options.onLoadMore()
   }
 
+  function resetWheelGestureState(): void {
+    wheelAccum = 0
+    lastWheelDirection = 0
+    lastDiscreteStepAt = 0
+    wheelGestureKind = 'idle'
+    trackpadGestureLocked = false
+  }
+
   function resetToStart(): void {
     cancelScrollAnimation()
     clearTimers()
     pendingAdvanceAfterLoad = false
-    wheelAccum = 0
-    trackpadGestureLocked = false
+    resetWheelGestureState()
     activeBlockIndex.value = 0
     if (options.railRef.value) {
       options.railRef.value.scrollLeft = 0
@@ -464,36 +474,48 @@ export function useBlockScrollRail(options: UseBlockScrollRailOptions) {
     }
   }
 
-  /** 将滚轮与触控板滑动映射为区块级缓动步进；抵达首尾边界时放行页面纵向滚动。 */
+  /** 将滚轮与触控板滑动映射为区块级缓动步进；存在横向区块或后续分页时完全接管滚轮，防止穿透触发整页纵向滚动。 */
   function handleRailWheel(event: WheelEvent): void {
+    if (event.ctrlKey) return
     const el = options.railRef.value
-    if (!el || el.scrollWidth <= el.clientWidth + 1) return
+    if (!el) return
 
     const dx = normalizeWheelDelta(event.deltaX, event.deltaMode, el.clientWidth)
     const dy = normalizeWheelDelta(event.deltaY, event.deltaMode, el.clientHeight)
     const horizontalPrimary = Math.abs(dx) > Math.abs(dy)
     const rawDelta = horizontalPrimary ? dx : dy
+
+    const canScrollHorizontally = el.scrollWidth > el.clientWidth + 1
+      || blockOffsets.value.length > 1
+      || options.hasMore.value
+
+    if (!canScrollHorizontally) {
+      if (horizontalPrimary) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+
+    // 讨论墙处于可横滑状态时始终截断滚轮冒泡（含动画途中、惯性尾段与首尾边界），避免外层页面随动。
+    event.preventDefault()
+    event.stopPropagation()
+
     if (Math.abs(rawDelta) < 0.5) return
 
     const direction: -1 | 1 = rawDelta > 0 ? 1 : -1
-    const baseLeft = animTargetLeft !== null ? animTargetLeft : el.scrollLeft
-    const hasRoom = direction > 0
-      ? (findNextBlockIndex(baseLeft) !== -1 || options.hasMore.value)
-      : findPrevBlockIndex(baseLeft) !== -1
-
-    if (!hasRoom) return
-
-    event.preventDefault()
-
     const now = performance.now()
-    if (now - lastWheelAt > WHEEL_GESTURE_IDLE_MS) {
+    const dt = now - lastWheelAt
+    if (dt > WHEEL_GESTURE_IDLE_MS) {
       wheelAccum = 0
       trackpadGestureLocked = false
+      wheelGestureKind = 'idle'
     }
     if (lastWheelDirection !== 0 && lastWheelDirection !== direction) {
       wheelAccum = 0
       trackpadGestureLocked = false
       lastDiscreteStepAt = 0
+      wheelGestureKind = 'idle'
     }
     lastWheelAt = now
     lastWheelDirection = direction
@@ -506,12 +528,28 @@ export function useBlockScrollRail(options: UseBlockScrollRailOptions) {
       wheelAccum = 0
       trackpadGestureLocked = false
       lastWheelDirection = 0
+      wheelGestureKind = 'idle'
     }, WHEEL_GESTURE_IDLE_MS + 20)
 
-    // 区分桌面有级滚轮（单格 100/120px 或按行滚动）与触控板连续惯性流。
-    const isDiscreteNotch = event.deltaMode !== 0 || (Math.abs(rawDelta) >= 80 && Math.abs(rawDelta % 10) < 0.5)
+    // 区分桌面有级滚轮与触控板连续惯性流：
+    // Windows 125%/150%/175% DPI 缩放下有级滚轮单格常为 53~133px，按单轴首帧幅度识别，
+    // 若紧随高频小增量（触控板快速起手惯性）则平滑切入触控板锁定吸收尾段。
+    const isSingleAxis = Math.abs(dx) < 0.5 || Math.abs(dy) < 0.5
+    const looksLikeDiscrete = event.deltaMode !== 0 || (isSingleAxis && Math.abs(rawDelta) >= WHEEL_DISCRETE_MIN_DELTA_PX)
 
-    if (isDiscreteNotch) {
+    if (wheelGestureKind === 'idle') {
+      wheelGestureKind = looksLikeDiscrete ? 'discrete' : 'trackpad'
+    } else if (
+      wheelGestureKind === 'discrete'
+      && event.deltaMode === 0
+      && dt < 45
+      && Math.abs(rawDelta) < WHEEL_TRACKPAD_DOWNGRADE_DELTA_PX
+    ) {
+      wheelGestureKind = 'trackpad'
+      trackpadGestureLocked = true
+    }
+
+    if (wheelGestureKind === 'discrete') {
       if (now - lastDiscreteStepAt < WHEEL_DISCRETE_COOLDOWN_MS) return
       lastDiscreteStepAt = now
       stepBlock(direction)
@@ -577,6 +615,7 @@ export function useBlockScrollRail(options: UseBlockScrollRailOptions) {
   function cleanup(): void {
     cancelScrollAnimation()
     clearTimers()
+    resetWheelGestureState()
     disconnectObservers()
   }
 

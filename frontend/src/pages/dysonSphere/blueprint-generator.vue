@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, defineAsyncComponent, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
 import {Calculator, Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
@@ -14,13 +14,14 @@ import {useBlueprintPreviewTabs} from '../../composables/dysonSphere/useBlueprin
 import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
 import {isWorkspacePlanCode} from '../services/dysonSphere/factory'
 import {buildFlowGraph} from '../services/dysonSphere/factory-graph'
+import {defineResilientAsyncComponent} from '../../utils/async-component'
 
 import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
 
 const loadAlgorithmStage = () => import('../../components/dysonSphere/factory/algorithm-stage.vue')
 const loadAnalysisStage = () => import('../../components/dysonSphere/factory/analysis/analysis-stage.vue')
-const EventTimeline = defineAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
-const BlueprintReportModal = defineAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
+const EventTimeline = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
+const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
 
 // 说明：BlueprintViewerPanel defineExpose 暴露的完整方法签名；页面只需要 resetCamera 和预览四动作，其余为类型完整性。
 interface ViewerPanelExpose {

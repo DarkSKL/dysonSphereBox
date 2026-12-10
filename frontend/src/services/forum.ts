@@ -52,6 +52,7 @@ const errorLabels: Record<string, string> = {
   categoryDisabled: '该分类已停用，请重新选择其他分类。',
   saveTooLarge: '存档超过 512 MiB 限制。',
   fileTooLarge: '上传文件超过该类型的大小限制。',
+  requestTooLarge: '单次请求上传内容过大，请减少附件数量或体积后重试。',
   quotaExceeded: '当前账号托管文件已超过 2 GiB 容量上限。',
   alreadyHandled: '该举报已处理。',
   conflict: '请求标识已用于其他内容，或目标状态已变化。',

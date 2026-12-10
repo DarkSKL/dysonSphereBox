@@ -10,6 +10,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/conflictstate"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
 	"context"
+	"fmt"
 )
 
 // installRemoteArtifacts 安装全部 artifact 并返回组件结果。
@@ -28,7 +29,7 @@ func installRemoteArtifacts(ctx context.Context, pack modDependenceResponse.Remo
 		if err != nil {
 			if isInstallConflict(err) {
 				if conflictErr := conflictstate.PersistConflict(pack, err, options); conflictErr != nil {
-					return nil, conflictErr
+					return nil, cleanupEntry.CleanupFailed(pack.Key, fmt.Errorf("%w；保存冲突状态失败：%v", err, conflictErr))
 				}
 				return nil, err
 			}

@@ -37,6 +37,13 @@ import {
   type ForumTableCellAlign,
   type ForumTableCellStyle,
 } from './forum-table-style'
+import {
+  FORUM_COLUMNS_ATTRS,
+  FORUM_COLUMNS_DEFAULT_LEFT,
+  formatForumColumnsOpenToken,
+  normalizeForumColumnsLeftRatio,
+  registerForumColumns,
+} from './forum-columns-style'
 
 // =============== 社区论坛 Markdown 解析与转换管线 ===============
 // 说明：
@@ -119,9 +126,10 @@ function createForumMarkdownParser() {
   })
 
   // 在 html_block 之前（code 和 fence 之后）注册独立行 [[resource:key]] 块级规则：
-  // 与服务端 bodyReferences 保持完全一致：仅顶层零缩进独立行匹配，缩进/围栏代码块与嵌套块中的标签保留为纯文本。
+  // 与服务端 bodyReferences 保持完全一致：仅顶层或双栏直属零缩进独立行匹配，缩进/围栏代码块与嵌套块中的标签保留为纯文本。
   md.block.ruler.before('html_block', 'forum_resource', (state, startLine, _endLine, silent) => {
-    if (state.parentType !== 'root' || state.tShift[startLine] !== 0 || state.sCount[startLine] !== 0) {
+    const parent = String(state.parentType)
+    if ((parent !== 'root' && parent !== 'forum_column') || state.tShift[startLine] !== 0 || state.sCount[startLine] !== 0) {
       return false
     }
     const line = state.src.slice(state.bMarks[startLine], state.eMarks[startLine]).replace(/\r$/, '')
@@ -237,6 +245,7 @@ function createForumMarkdownParser() {
     return true
   })
 
+  registerForumColumns(md)
   registerForumTextStyle(md)
   registerForumTableStyle(md)
 
@@ -417,9 +426,13 @@ function sanitizeTiptapHtml(rawHtml: string): string {
 
 // =============== 阅读模式：全文解析并按 bodyBlocks 确认插入点 ===============
 
-export type ForumReadingSegment =
+export type ForumReadingLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'resource'; resourceId: number; state: ForumBlockState; resource?: ForumResource}
+
+export type ForumReadingSegment =
+  | ForumReadingLeafSegment
+  | {kind: 'columns'; leftRatio: number; columns: [ForumReadingLeafSegment[], ForumReadingLeafSegment[]]}
 
 export function buildForumReadingSegments(
   body: string,
@@ -448,17 +461,61 @@ export function buildForumReadingSegments(
   const segments: ForumReadingSegment[] = []
   let pendingTokens: ForumMarkdownToken[] = []
   let confirmCursor = 0
+  let activeColumns: {leftRatio: number; columns: [ForumReadingLeafSegment[], ForumReadingLeafSegment[]]; colIndex: number} | null = null
+
+  const pushLeaf = (leaf: ForumReadingLeafSegment): void => {
+    if (activeColumns && activeColumns.colIndex >= 0) {
+      activeColumns.columns[activeColumns.colIndex].push(leaf)
+    } else {
+      segments.push(leaf)
+    }
+  }
 
   const flushPending = (): void => {
     if (!pendingTokens.length) return
     const rendered = sanitizeForumHtml(forumMd.renderer.render(pendingTokens, forumMd.options, env))
     if (rendered.trim()) {
-      segments.push({kind: 'html', html: rendered})
+      pushLeaf({kind: 'html', html: rendered})
     }
     pendingTokens = []
   }
 
   for (const token of tokens) {
+    if (token.type === 'forum_columns_open') {
+      flushPending()
+      activeColumns = {
+        leftRatio: normalizeForumColumnsLeftRatio((token.meta as {leftRatio?: unknown} | undefined)?.leftRatio),
+        columns: [[], []],
+        colIndex: -1,
+      }
+      continue
+    }
+    if (token.type === 'forum_column_open') {
+      flushPending()
+      if (activeColumns) {
+        activeColumns.colIndex = Number((token.meta as {index?: unknown} | undefined)?.index ?? 0) === 1 ? 1 : 0
+      }
+      continue
+    }
+    if (token.type === 'forum_column_close') {
+      flushPending()
+      if (activeColumns) {
+        activeColumns.colIndex = -1
+      }
+      continue
+    }
+    if (token.type === 'forum_columns_close') {
+      flushPending()
+      if (activeColumns) {
+        segments.push({
+          kind: 'columns',
+          leftRatio: activeColumns.leftRatio,
+          columns: activeColumns.columns,
+        })
+        activeColumns = null
+      }
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       const slotKey = String(token.meta?.key ?? '')
       const parsedId = /^\d+$/.test(slotKey) ? Number(slotKey) : 0
@@ -466,7 +523,7 @@ export function buildForumReadingSegments(
       if (expected && parsedId > 0 && expected.resourceId === parsedId) {
         flushPending()
         const state = normalizeBlockState(expected.state)
-        segments.push({
+        pushLeaf({
           kind: 'resource',
           resourceId: parsedId,
           state,
@@ -504,9 +561,13 @@ function normalizeBlockState(raw?: string): ForumBlockState {
 
 // =============== 编辑实时预览：按完整文档解析并映射草稿绑定 ===============
 
-export type ForumPreviewSegment =
+export type ForumPreviewLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'slot'; slot: string; bound: boolean}
+
+export type ForumPreviewSegment =
+  | ForumPreviewLeafSegment
+  | {kind: 'columns'; leftRatio: number; columns: [ForumPreviewLeafSegment[], ForumPreviewLeafSegment[]]}
 
 export function buildForumPreviewSegments(
   markdown: string,
@@ -526,21 +587,65 @@ export function buildForumPreviewSegments(
   const tokens = forumMd.parse(markdown || '', env)
   const segments: ForumPreviewSegment[] = []
   let pendingTokens: ForumMarkdownToken[] = []
+  let activeColumns: {leftRatio: number; columns: [ForumPreviewLeafSegment[], ForumPreviewLeafSegment[]]; colIndex: number} | null = null
+
+  const pushLeaf = (leaf: ForumPreviewLeafSegment): void => {
+    if (activeColumns && activeColumns.colIndex >= 0) {
+      activeColumns.columns[activeColumns.colIndex].push(leaf)
+    } else {
+      segments.push(leaf)
+    }
+  }
 
   const flushPending = (): void => {
     if (!pendingTokens.length) return
     const rendered = sanitizeForumHtml(forumMd.renderer.render(pendingTokens, forumMd.options, env))
     if (rendered.trim()) {
-      segments.push({kind: 'html', html: rendered})
+      pushLeaf({kind: 'html', html: rendered})
     }
     pendingTokens = []
   }
 
   for (const token of tokens) {
+    if (token.type === 'forum_columns_open') {
+      flushPending()
+      activeColumns = {
+        leftRatio: normalizeForumColumnsLeftRatio((token.meta as {leftRatio?: unknown} | undefined)?.leftRatio),
+        columns: [[], []],
+        colIndex: -1,
+      }
+      continue
+    }
+    if (token.type === 'forum_column_open') {
+      flushPending()
+      if (activeColumns) {
+        activeColumns.colIndex = Number((token.meta as {index?: unknown} | undefined)?.index ?? 0) === 1 ? 1 : 0
+      }
+      continue
+    }
+    if (token.type === 'forum_column_close') {
+      flushPending()
+      if (activeColumns) {
+        activeColumns.colIndex = -1
+      }
+      continue
+    }
+    if (token.type === 'forum_columns_close') {
+      flushPending()
+      if (activeColumns) {
+        segments.push({
+          kind: 'columns',
+          leftRatio: activeColumns.leftRatio,
+          columns: activeColumns.columns,
+        })
+        activeColumns = null
+      }
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       flushPending()
       const slot = String(token.meta?.key ?? '')
-      segments.push({
+      pushLeaf({
         kind: 'slot',
         slot,
         bound: isSlotBound(slot, bindings),
@@ -667,7 +772,7 @@ export function replaceForumMentionsWithPlainText(markdown: string, mentions?: F
 
 // =============== TipTap 所见即所得与 Markdown 双向转换 ===============
 
-// 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点，[[mention:...]] 转为自定义行内提及节点。
+// 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点，:::columns 转为双栏容器节点，[[mention:...]] 转为自定义行内提及节点。
 export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[], allowTextStyle = false): string {
   const trimmed = (markdown || '').replace(/\r\n/g, '\n')
   if (!trimmed.trim()) return ''
@@ -683,19 +788,53 @@ export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUs
   const tokens = forumMd.parse(trimmed, env)
   const chunks: string[] = []
   let pending: ForumMarkdownToken[] = []
+  let activeColumnChunks: string[] | null = null
+
+  const pushHtml = (html: string): void => {
+    if (!html.trim()) return
+    if (activeColumnChunks) {
+      activeColumnChunks.push(html)
+    } else {
+      chunks.push(html)
+    }
+  }
 
   const flush = (): void => {
     if (!pending.length) return
-    chunks.push(sanitizeTiptapHtml(forumMd.renderer.render(pending, forumMd.options, env)))
+    pushHtml(sanitizeTiptapHtml(forumMd.renderer.render(pending, forumMd.options, env)))
     pending = []
   }
 
   for (const token of tokens) {
+    if (token.type === 'forum_columns_open') {
+      flush()
+      const leftRatio = normalizeForumColumnsLeftRatio((token.meta as {leftRatio?: unknown} | undefined)?.leftRatio)
+      const ratioAttr = leftRatio !== FORUM_COLUMNS_DEFAULT_LEFT ? ` ${FORUM_COLUMNS_ATTRS.left}="${leftRatio}"` : ''
+      chunks.push(`<div ${FORUM_COLUMNS_ATTRS.container}=""${ratioAttr}>`)
+      continue
+    }
+    if (token.type === 'forum_column_open') {
+      flush()
+      activeColumnChunks = []
+      continue
+    }
+    if (token.type === 'forum_column_close') {
+      flush()
+      const inner = (activeColumnChunks ?? []).join('\n').trim() || '<p></p>'
+      chunks.push(`<div ${FORUM_COLUMNS_ATTRS.column}="">${inner}</div>`)
+      activeColumnChunks = null
+      continue
+    }
+    if (token.type === 'forum_columns_close') {
+      flush()
+      chunks.push('</div>')
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       flush()
       const slot = String(token.meta?.key ?? '').replace(/[^A-Za-z0-9_-]/g, '')
       if (slot) {
-        chunks.push(`<div data-forum-resource="" data-slot="${slot}"></div>`)
+        pushHtml(`<div data-forum-resource="" data-slot="${slot}"></div>`)
       }
       continue
     }
@@ -720,6 +859,28 @@ export function tiptapDocToMarkdown(doc: JSONContent | null | undefined, allowTe
 
 function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle: boolean): string | null {
   switch (node.type) {
+    case 'forumColumns': {
+      const leftRatio = normalizeForumColumnsLeftRatio(node.attrs?.leftRatio)
+      const header = formatForumColumnsOpenToken(leftRatio)
+      const cols = (node.content ?? []).slice(0, 2)
+      const serializeCol = (col: JSONContent | undefined): string => {
+        if (!col?.content?.length) return ''
+        const parts: string[] = []
+        for (const child of col.content) {
+          const serialized = serializeBlockNode(child, 0, allowTextStyle)
+          if (serialized !== null) parts.push(serialized)
+        }
+        return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+      }
+      const leftMd = serializeCol(cols[0])
+      const rightMd = serializeCol(cols[1])
+      const segments: string[] = [header]
+      if (leftMd) segments.push(leftMd)
+      segments.push(':::column')
+      if (rightMd) segments.push(rightMd)
+      segments.push(':::')
+      return segments.join('\n\n')
+    }
     case 'forumResource': {
       const slot = String(node.attrs?.slot ?? '').trim()
       return slot ? `[[resource:${slot}]]` : null

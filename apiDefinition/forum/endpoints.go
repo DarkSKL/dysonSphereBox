@@ -148,11 +148,11 @@ var (
 	// MentionUsersSearchAPI 职责：按昵称关键词实时检索可 @ 用户候选；使用：QueryMentionUsers 供编辑器内联检索器懒加载；边界：不缓存。
 	MentionUsersSearchAPI = forumJSON("forum.mentionUsersSearch", "检索可提及用户", http.MethodGet, PathMentionUsersSearch)
 	// DownloadAPI 职责：流式下载托管文件；使用：DownloadVerifiedFile；边界：使用长传输时限。
-	DownloadAPI = forumStream("forum.download", "下载托管文件", http.MethodGet, PathResourceDownload, api.FileResponse, transferTimeout)
+	DownloadAPI = forumOSSStream("forum.download", "下载托管文件", http.MethodGet, PathResourceDownload, api.FileResponse, transferTimeout)
 	// MediaAPI 职责：流式读取图片或 Range 视频；使用：MediaProxyMiddleware；边界：支持作者私读。
-	MediaAPI = forumStream("forum.media", "读取媒体内容", http.MethodGet, PathResourceContent, api.RangeResponse, 0)
+	MediaAPI = forumOSSStream("forum.media", "读取媒体内容", http.MethodGet, PathResourceContent, api.RangeResponse, 0)
 	// MediaHeadAPI 职责：读取媒体响应头；使用：MediaProxyMiddleware；边界：不返回响应体。
-	MediaHeadAPI = forumStream("forum.mediaHead", "读取媒体响应头", http.MethodHead, PathResourceContent, api.RangeResponse, 0)
+	MediaHeadAPI = forumOSSStream("forum.mediaHead", "读取媒体响应头", http.MethodHead, PathResourceContent, api.RangeResponse, 0)
 	// UploadMyBannerAPI 职责：以 multipart 上传或替换当前登录作者的个人主页封面；使用：helper/forum.UploadMyBanner；边界：成功后无条件失效作者档案缓存。
 	UploadMyBannerAPI = forumMutationUpload(UploadMyBannerID, "上传个人主页封面", http.MethodPost, PathMyBanner)
 	// DeleteMyBannerAPI 职责：移除当前登录作者的个人主页封面；使用：helper/forum.DeleteMyBanner；边界：可安全重复执行，成功后无条件失效作者档案缓存。
@@ -233,11 +233,18 @@ func forumMutationJSON(id, description, method, path string) *api.ApiDesc {
 
 // forumStream 复用论坛鉴权外壳，仅将合法流式响应交给文件或媒体处理。
 // 职责：构造托管文件下载与媒体流代理策略。
-// 使用：DownloadAPI、MediaAPI 与 MediaHeadAPI 声明。
+// 使用：托管资源和作者封面接口声明。
 // 边界：不进入 JSON 外壳成功解码。
 func forumStream(id, description, method, path string, mode api.ResponseMode, timeout time.Duration) *api.ApiDesc {
 	desc := forumJSON(id, description, method, path)
 	desc.Response, desc.Timeout = mode, timeout
+	return desc
+}
+
+// forumOSSStream 职责：声明支持 OSS 直连的托管资源流；使用：媒体与下载端点；边界：作者封面沿用普通流策略。
+func forumOSSStream(id, description, method, path string, mode api.ResponseMode, timeout time.Duration) *api.ApiDesc {
+	desc := forumStream(id, description, method, path, mode, timeout)
+	desc.OSSRedirect = true
 	return desc
 }
 

@@ -386,15 +386,18 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .banner-carousel {
+  width: 100%;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
   user-select: none;
 }
 
+// 响应式轮播舞台高度：小窗维持紧凑比例避免挤压讨论墙，大屏随容器宽与视口高协同增高并设上限。
 .banner-stage {
   position: relative;
-  height: 244px;
+  height: var(--community-banner-stage-height, clamp(244px, min(26cqi, 35vh), 420px));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -403,7 +406,7 @@ onBeforeUnmount(() => {
 
   &.is-single,
   &.is-pair {
-    height: 232px;
+    height: var(--community-banner-stage-height-flat, clamp(232px, min(24.5cqi, 33.5vh), 400px));
   }
 }
 
@@ -981,6 +984,49 @@ onBeforeUnmount(() => {
 
 @keyframes banner-spin {
   to { transform: rotate(360deg); }
+}
+
+@media (min-width: 1440px) {
+  .banner-overlay {
+    padding: 24px 32px;
+  }
+
+  .banner-copy {
+    max-width: min(600px, 74%);
+  }
+
+  .banner-title {
+    margin-bottom: 8px;
+    font-size: 24px;
+  }
+
+  .banner-subtitle {
+    font-size: 13.5px;
+  }
+
+  .banner-cta {
+    padding: 6px 14px;
+    font-size: 12.5px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .banner-overlay {
+    padding: 28px 38px;
+  }
+
+  .banner-copy {
+    max-width: min(660px, 70%);
+  }
+
+  .banner-title {
+    margin-bottom: 10px;
+    font-size: 26px;
+  }
+
+  .banner-subtitle {
+    font-size: 14px;
+  }
 }
 
 @media (max-width: 820px) {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {AlertCircle, Archive, ChevronRight, FolderOpen, Layers, ListChecks, Package, RefreshCw, Search, Store} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
@@ -20,11 +20,12 @@ import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmen
 import {useEnvironmentState} from '../../composables/dysonSphere/useEnvironmentState'
 import {useInstalledModState} from '../../composables/dysonSphere/useInstalledModState'
 import {getBepInExStatus} from '../services/dysonSphere/game'
+import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatDate, formatFileSize} from '../../utils/format'
 
 definePage({ meta: { layout: 'main', title: '资源', keepAlive: true } })
 
-const BlueprintReportModal = defineAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
+const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
 const blueprintReportMounted = ref(false)
 
 const router = useRouter()
@@ -1050,6 +1051,7 @@ watch(activeTab, (tab) => {
               :update-version="packageUpdates[pack.packageKey]?.latestVersion || ''"
               :update-disabled="hasActiveOperation"
               :updating="Boolean(updateTasks[pack.packageKey]?.running || updateTasks[pack.packageKey]?.requesting)"
+              :cancelling="Boolean(updateTasks[pack.packageKey]?.cancelRequested)"
               :uninstalling="uninstallingPackageKeys[pack.packageKey] || false"
               :progress="updateTasks[pack.packageKey]?.percent || 0"
               :progress-status="updateTasks[pack.packageKey]?.status || ''"

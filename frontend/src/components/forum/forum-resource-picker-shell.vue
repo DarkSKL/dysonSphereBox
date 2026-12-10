@@ -15,7 +15,7 @@ export interface ResourcePickerTabItem {
 const props = withDefaults(defineProps<{
   readonly show: boolean
   readonly title: string
-  readonly size?: 'standard' | 'compact'
+  readonly size?: 'standard' | 'compact' | 'wide'
   readonly tabs?: readonly ResourcePickerTabItem[]
   readonly activeTab?: string
   readonly closeDisabled?: boolean
@@ -147,6 +147,11 @@ function handleUpdateShow(next: boolean): void {
 
   &.is-compact {
     width: min(94vw, 520px);
+  }
+
+  &.is-wide {
+    width: min(94vw, 760px);
+    max-height: min(88vh, 700px);
   }
 }
 

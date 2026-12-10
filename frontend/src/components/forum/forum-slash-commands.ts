@@ -26,6 +26,7 @@ export type ForumSlashActionId =
   | 'clear-style'
   | 'insert-image'
   | 'insert-table'
+  | 'insert-columns'
   | 'insert-blueprint'
   | 'insert-mod'
   | 'insert-save'
@@ -110,6 +111,13 @@ export const FORUM_SLASH_COMMANDS: readonly ForumSlashCommandDef[] = [
     label: '表格',
     hint: '3×3',
     keywords: ['表格', '数据表', '矩阵表', 'biaoge', 'table', 'grid'],
+  },
+  {
+    id: 'insert-columns',
+    group: 'insert',
+    label: '双栏排版',
+    hint: '2栏',
+    keywords: ['双栏', '分栏', '两栏', '并排', '左右', '排版', 'shuanglan', 'fenlan', 'sl', 'fl', 'columns', 'col', 'layout'],
   },
   {
     id: 'insert-blueprint',

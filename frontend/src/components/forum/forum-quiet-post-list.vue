@@ -91,7 +91,7 @@ function clearLeavingPosition(element: Element): void {
   }
 }
 
-:global(.ds-page-animations-off) .forum-quiet-list {
+.ds-page-animations-off .forum-quiet-list {
   @include disable-list-motion;
 }
 

@@ -170,12 +170,12 @@ const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.val
   }
 }
 
-:global(.ds-page-animations-off) .thumb-base::after {
+.ds-page-animations-off .thumb-base::after {
   display: none;
   animation: none;
 }
 
-:global(.ds-page-animations-off) .thumb-img {
+.ds-page-animations-off .thumb-img {
   transition: none;
 }
 

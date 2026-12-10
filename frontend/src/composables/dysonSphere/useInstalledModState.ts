@@ -68,16 +68,26 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
       task = updateTasks[pack.packageKey]
     }
     if (!task) return
+    const isRunning = !payload.state || payload.state === 'running'
     task.percent = Math.max(0, Math.min(100, Number.isFinite(payload.percent) ? payload.percent : 0))
-    task.status = payload.status || payload.message || '正在更新'
-    task.downloadSpeed = payload.stage === 'download' ? formatDownloadSpeed(payload.bytesPerSecond || 0) : ''
-    task.running = !payload.state || payload.state === 'running'
+    // 说明：用户已发起取消且后端仍在推送常规运行态进度时保留“正在取消更新”提示，直到进入清理超时提示或终态再更新文案。
+    if (!(task.cancelRequested && isRunning && payload.stage !== 'cleanup')) {
+      task.status = payload.status || payload.message || '正在更新'
+    }
+    task.downloadSpeed = isRunning && payload.stage === 'download' ? formatDownloadSpeed(payload.bytesPerSecond || 0) : ''
+    task.running = isRunning
     task.conflict = payload.state === 'conflict' ? payload.conflict : undefined
     task.failureMessage = payload.state === 'failed' || payload.state === 'conflict'
       ? payload.errorMessage || payload.conflict?.message || payload.message || '更新未完成' : ''
-    if (task.cancelRequested && payload.state === 'failed') {
+    const cleanupFailed = Boolean(payload.errorMessage?.includes('清理失败'))
+    const isCleanCancelled = payload.state === 'failed' && !cleanupFailed
+      && (task.cancelRequested || payload.status === '安装已取消' || payload.errorMessage === '安装已取消')
+    if (isCleanCancelled) {
       task.failureMessage = ''
       task.status = '已取消更新'
+    }
+    if (!isRunning && !task.requesting) {
+      task.cancelRequested = false
     }
     if (payload.state === 'done' || payload.state === 'installed' || payload.state === 'uninstalled') {
       task.failureMessage = ''
@@ -86,11 +96,36 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
     }
   }
 
-  // 说明：快照恢复只读，不依据远端最新版本改写正在运行的 targetKey。
+  // 说明：快照恢复只读，不依据远端最新版本改写正在运行的 targetKey；
+  //       同时对已不在后端快照中的非请求中任务执行收口，避免离开页面或漏收事件后卡片永久停留在更新中。
   const restoreUpdateSnapshots = async (): Promise<void> => {
     try {
       const snapshots = await ListInstallProgressSnapshots()
-      if (!disposed) snapshots.forEach((snapshot) => applyProgress(snapshot as InstallProgressPayload))
+      if (disposed) return
+      const snapshotByKey = new Map<string, InstallProgressPayload>()
+      for (const snapshot of snapshots) {
+        const payload = snapshot as InstallProgressPayload
+        if (payload?.packageKey) snapshotByKey.set(payload.packageKey, payload)
+        applyProgress(payload)
+      }
+      for (const [key, task] of Object.entries(updateTasks)) {
+        if (task.requesting) continue
+        const snapshot = snapshotByKey.get(task.targetKey)
+        if (!snapshot) {
+          if (task.running || task.conflict || task.cancelRequested) {
+            delete updateTasks[key]
+          }
+          continue
+        }
+        if (snapshot.state !== 'running') {
+          task.running = false
+          task.cancelRequested = false
+          task.downloadSpeed = ''
+          if (!task.conflict && !task.failureMessage) {
+            delete updateTasks[key]
+          }
+        }
+      }
     } catch { /* 本地列表继续展示，下一次进入或实时事件再次补齐进度。 */ }
   }
 
@@ -213,22 +248,30 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
     } catch (error) {
       task.running = false
       task.downloadSpeed = ''
-      if (task.cancelRequested) {
+      const wasCancelRequested = task.cancelRequested
+      const errorText = formatErrorMessage(error)
+      const cleanupFailed = errorText.includes('清理失败')
+      if (wasCancelRequested && !cleanupFailed) {
         task.failureMessage = ''
         task.status = '已取消更新'
+        delete updateTasks[key]
         if (active && !disposed) message.warning('已取消模组更新')
       } else {
         const snapshots = await ListInstallProgressSnapshots().catch(() => [])
         if (!disposed) snapshots.forEach((snapshot) => applyProgress(snapshot as InstallProgressPayload))
+        // 说明：后端调用已经返回错误，当前任务不应继续处于运行中。
+        task.running = false
+        task.cancelRequested = false
         if (!task.conflict) {
-          task.failureMessage = formatErrorMessage(error)
-          task.status = '更新失败'
+          task.failureMessage = errorText
+          task.status = wasCancelRequested ? '取消清理失败' : '更新失败'
         }
-        if (active && !disposed) message.error(`模组更新未完成：${formatErrorMessage(error)}`)
+        if (active && !disposed) message.error(`模组更新未完成：${errorText}`)
       }
     } finally {
       task.running = false
       task.requesting = false
+      task.cancelRequested = false
       task.downloadSpeed = ''
       if (!disposed) {
         await loadInstalledPackages()
@@ -238,15 +281,61 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
   }
 
   const updateInstalledPackage = async (key: string): Promise<void> => executeUpdate(key)
+
+  // 说明：取消失败时必须恢复原状态并与后端快照和已安装列表重新对账，避免卡片永久卡死在「正在取消更新」。
   const cancelPackageUpdate = async (key: string): Promise<void> => {
     const task = updateTasks[key]
     if (!task || !task.running || task.cancelRequested) return
+    const targetKey = task.targetKey
+    const previousStatus = task.status
     task.cancelRequested = true
     task.status = '正在取消更新'
-    try { await CancelRemotePackageInstall(task.targetKey) }
-    catch (error) {
+    try {
+      await CancelRemotePackageInstall(targetKey)
+      // 说明：跨页恢复的任务由后台独立驱动，取消返回后主动对账以确保卡片立即收敛。
+      if (!disposed && !task.requesting) {
+        await loadInstalledPackages(false)
+        const current = updateTasks[key]
+        if (current && !current.running && !current.conflict && !current.failureMessage) {
+          delete updateTasks[key]
+        }
+        if (active && (!updateTasks[key] || !updateTasks[key].failureMessage)) {
+          message.warning('已取消模组更新')
+        }
+        if (!hasActiveOperation.value) void checkUpdates()
+      }
+    } catch (error) {
       task.cancelRequested = false
-      if (task.running && active && !disposed) message.error(`取消更新失败：${formatErrorMessage(error)}`)
+      task.status = previousStatus
+      task.downloadSpeed = ''
+      const errorText = formatErrorMessage(error)
+      const noActiveInstall = errorText.includes('当前没有正在安装的整合包')
+      if (!task.requesting || noActiveInstall) {
+        task.running = false
+      }
+      if (!disposed) {
+        await loadInstalledPackages(false)
+        if (!hasActiveOperation.value) void checkUpdates()
+      }
+      if (!active || disposed) return
+      const current = updateTasks[key]
+      const stillRunning = Boolean(current?.running)
+      if (noActiveInstall && !stillRunning) {
+        // 说明：后端确认已无活跃安装且对账后任务已结束，按真实结果轻提示而非重复报“取消失败”。
+        if (!task.requesting) {
+          if (!installedPackages.value.some((pack) => pack.packageKey === key)) {
+            message.info('该模组更新已完成')
+          } else if (current?.conflict) {
+            message.warning('更新存在文件冲突，请点击修复按钮处理')
+          } else if (current?.failureMessage) {
+            message.error(`模组更新未完成：${current.failureMessage}`)
+          } else {
+            message.info('未检测到正在运行的更新任务，已刷新最新状态')
+          }
+        }
+        return
+      }
+      message.error(`取消更新失败：${errorText}`)
     }
   }
 

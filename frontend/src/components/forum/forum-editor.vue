@@ -18,11 +18,9 @@ import {
   ListOrdered,
   Minus,
   Package,
-  Plus,
   Quote,
   Redo2,
   Strikethrough,
-  Trash2,
   Undo2,
 } from '@lucide/vue'
 import Link from '@tiptap/extension-link'
@@ -31,12 +29,10 @@ import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
-import {useForumImageDrop} from '../../composables/forum/useForumImageDrop'
+import {useForumBindingSync} from '../../composables/forum/useForumBindingSync'
+import {useForumImageDrop, type ForumImageInsertTarget} from '../../composables/forum/useForumImageDrop'
 import {forumLimits} from '../../composables/forum/useForumLimits'
-import {
-  releaseForumLocalPreviews,
-  selectForumImages,
-} from '../../services/forum'
+import {releaseForumLocalPreviews} from '../../services/forum'
 import {hasDraggedFiles} from '../../services/wails-file-drop'
 import type {
   ForumBlueprintDraft,
@@ -57,12 +53,12 @@ import {
 } from '../../utils/forum-markdown'
 import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import {normalizeForumTextStyle, type ForumTextStyleChange} from '../../utils/forum-text-style'
-import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import {ForumEmojiNode} from './forum-emoji-node'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
 import ForumFontPicker from './forum-font-picker.vue'
+import ForumImagePickerModal from './forum-image-picker-modal.vue'
 import {
   findImplicitReplyMentionId,
   ForumMentionNode,
@@ -113,6 +109,8 @@ const mentionSuggest = ref<ForumMentionSuggestState>({
   coords: {left: 0, top: 0, bottom: 0},
 })
 let queuedReplyTarget: {userId: number; label: string; replyToReplyId: number} | null = null
+const imageModalOpen = ref(false)
+const croppingImageSlot = ref('')
 const videoModalOpen = ref(false)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
@@ -161,60 +159,22 @@ const hasVideo = computed(() => Boolean(props.bindings.video || activeRemoteVide
 const hasBlueprint = computed(() => Boolean(props.bindings.blueprint || activeRemoteResources.value.some((item) => item.resource.type === 'blueprint')))
 const hasMod = computed(() => Boolean(props.bindings.mod || activeRemoteResources.value.some((item) => item.resource.type === 'mod')))
 const hasSave = computed(() => Boolean(props.bindings.save || activeRemoteResources.value.some((item) => item.resource.type === 'save')))
+const croppingImageFile = computed<ForumSelectedLocalFile | null>(() => (
+  croppingImageSlot.value ? props.bindings.images[croppingImageSlot.value] ?? null : null
+))
 
-const boundItems = computed(() => {
-  const items: Array<{slot: string; label: string; detail: string; referenced: boolean}> = []
-  for (let i = 1; i <= maxImages.value; i++) {
-    const slot = `image${i}`
-    const file = props.bindings.images[slot]
-    if (file) {
-      items.push({
-        slot,
-        label: file.name,
-        detail: `图片 · ${formatFileSize(file.size)}`,
-        referenced: referencedSlots.value.has(slot),
-      })
-    }
-  }
-  if (props.mode === 'post') {
-    if (props.bindings.video) {
-      items.push({
-        slot: 'video',
-        label: props.bindings.video.name,
-        detail: `MP4 视频 · ${formatFileSize(props.bindings.video.size)}`,
-        referenced: referencedSlots.value.has('video'),
-      })
-    }
-    if (props.bindings.blueprint) {
-      items.push({
-        slot: 'blueprint',
-        label: props.bindings.blueprint.name,
-        detail: props.bindings.blueprint.mode === 'file'
-          ? `蓝图文件 · ${formatFileSize(props.bindings.blueprint.file?.size ?? 0)}`
-          : '内联蓝图编码',
-        referenced: referencedSlots.value.has('blueprint'),
-      })
-    }
-    if (props.bindings.mod) {
-      items.push({
-        slot: 'mod',
-        label: props.bindings.mod.label,
-        detail: props.bindings.mod.mode === 'file'
-          ? `模组文件 · ${formatFileSize(props.bindings.mod.file?.size ?? 0)}`
-          : `Thunderstore${props.bindings.mod.version ? ` v${props.bindings.mod.version}` : ''}`,
-        referenced: referencedSlots.value.has('mod'),
-      })
-    }
-    if (props.bindings.save) {
-      items.push({
-        slot: 'save',
-        label: props.bindings.save.name,
-        detail: `主存档 · ${formatFileSize(props.bindings.save.size)}`,
-        referenced: referencedSlots.value.has('save'),
-      })
-    }
-  }
-  return items
+// =============== 正文与本地附件实时同步（不在正文即直接删除） ===============
+const {
+  stashAndRemoveBinding,
+  discardStashedSlot,
+  hasStashedImageSlot,
+  clearStash,
+} = useForumBindingSync({
+  getBody: () => props.modelValue || '',
+  getBindings: () => props.bindings,
+  enabled: () => true,
+  allowPostOnlyResources: props.mode === 'post',
+  getResetKey: () => `${props.postId}:${props.mode}`,
 })
 
 // =============== TipTap 实例配置 ===============
@@ -237,7 +197,16 @@ const editor = useEditor({
       event.preventDefault()
       return true
     },
-    handlePaste: (view, event) => pasteForumMarkdownTable(view, event),
+    handlePaste: (view, event) => {
+      const sel = view.state.selection
+      const target: ForumImageInsertTarget = sel.empty
+        ? {pos: sel.from}
+        : 'node' in sel
+          ? {pos: sel.to}
+          : {pos: sel.from, to: sel.to}
+      if (handleImagePaste(event, target)) return true
+      return pasteForumMarkdownTable(view, event)
+    },
   },
   extensions: [
     StarterKit.configure({
@@ -259,6 +228,7 @@ const editor = useEditor({
     ForumResourceNode.configure({
       getBindings: () => props.bindings,
       onRemoveSlot: (slot) => removeBinding(slot, false),
+      onCropSlot: (slot) => openCropForExistingImage(slot),
     }),
     ForumMentionNode.configure({
       onSuggestChange: (state) => {
@@ -301,6 +271,9 @@ watch(() => props.disabled, (disabled) => {
 // 外部重置草稿（如发布成功清空）时同步回 TipTap。
 watch(() => props.modelValue, (nextValue) => {
   if (syncingFromEditor) return
+  if (!nextValue && !Object.keys(props.bindings.images).length) {
+    clearStash()
+  }
   const instance = editor.value
   if (!instance) return
   const currentMarkdown = tiptapDocToMarkdown(instance.getJSON(), props.mode === 'post')
@@ -363,16 +336,33 @@ function focusEditor(): void {
 defineExpose({applyReplyTarget, focusEditor})
 
 // =============== 插入资源标签到当前光标位置 ===============
-function insertSlotTags(slots: string[], insertPos?: number | null): void {
+function insertSlotTags(slots: string[], insertTarget?: ForumImageInsertTarget | null): void {
   const validSlots = slots.filter(Boolean)
   if (!validSlots.length || !editor.value) return
   const contentNodes = validSlots.flatMap((slot) => [
     {type: 'forumResource', attrs: {slot}},
     {type: 'paragraph'},
   ])
+  const docSize = editor.value.state.doc.content.size
+  const hasExplicitPos = typeof insertTarget?.pos === 'number'
+  const from = hasExplicitPos
+    ? Math.max(0, Math.min(insertTarget.pos!, docSize))
+    : editor.value.state.selection.from
+  const to = typeof insertTarget?.to === 'number'
+    ? Math.max(from, Math.min(insertTarget.to, docSize))
+    : hasExplicitPos
+      ? from
+      : editor.value.state.selection.to
+  const $from = editor.value.state.doc.resolve(from)
+  for (let depth = $from.depth; depth >= 1; depth--) {
+    if ($from.node(depth).type.name === 'table') {
+      editor.value.chain().focus().insertContentAt($from.after(depth), contentNodes).run()
+      return
+    }
+  }
   const chain = editor.value.chain().focus()
-  if (typeof insertPos === 'number' && insertPos >= 0 && insertPos <= editor.value.state.doc.content.size) {
-    chain.setTextSelection(insertPos)
+  if (hasExplicitPos) {
+    chain.setTextSelection(from === to ? from : {from, to})
   }
   chain.insertContent(contentNodes).run()
 }
@@ -400,26 +390,9 @@ function removeSlotTagFromBody(slot: string): void {
   }
 }
 
-// 解除槽位绑定并释放受控本地预览令牌。
+// 解除槽位绑定并按需同步移除正文标签节点。
 function removeBinding(slot: string, alsoRemoveTags = true): void {
-  const tokensToRelease: string[] = []
-  if (isImageResourceSlot(slot, maxImages.value)) {
-    const file = props.bindings.images[slot]
-    if (file?.previewToken) tokensToRelease.push(file.previewToken)
-    delete props.bindings.images[slot]
-  } else if (slot === 'video') {
-    if (props.bindings.video?.previewToken) tokensToRelease.push(props.bindings.video.previewToken)
-    props.bindings.video = null
-  } else if (slot === 'blueprint') {
-    props.bindings.blueprint = null
-  } else if (slot === 'mod') {
-    props.bindings.mod = null
-  } else if (slot === 'save') {
-    props.bindings.save = null
-  }
-  if (tokensToRelease.length) {
-    void releaseForumLocalPreviews(tokensToRelease)
-  }
+  stashAndRemoveBinding(slot)
   if (alsoRemoveTags) {
     removeSlotTagFromBody(slot)
   }
@@ -438,15 +411,21 @@ function removeRemoteResourcesByKind(kind: 'video' | 'blueprint' | 'mod' | 'save
 // =============== 资源插入操作与外部图片拖入 ===============
 function getFreeImageSlots(): string[] {
   const remaining = maxImages.value - imageCount.value
-  const freeSlots: string[] = []
-  for (let i = 1; i <= maxImages.value && freeSlots.length < remaining; i++) {
+  const freshSlots: string[] = []
+  const stashedSlots: string[] = []
+  for (let i = 1; i <= maxImages.value; i++) {
     const slot = `image${i}`
-    if (!props.bindings.images[slot]) freeSlots.push(slot)
+    if (props.bindings.images[slot]) continue
+    if (hasStashedImageSlot(slot)) {
+      stashedSlots.push(slot)
+    } else {
+      freshSlots.push(slot)
+    }
   }
-  return freeSlots
+  return [...freshSlots, ...stashedSlots].slice(0, Math.max(0, remaining))
 }
 
-function bindAndInsertImages(files: ForumSelectedLocalFile[], dropPos?: number | null): void {
+function bindAndInsertImages(files: ForumSelectedLocalFile[], insertTarget?: ForumImageInsertTarget | null): void {
   const freeSlots = getFreeImageSlots()
   const insertedSlots: string[] = []
   const unusedTokens: string[] = []
@@ -456,13 +435,14 @@ function bindAndInsertImages(files: ForumSelectedLocalFile[], dropPos?: number |
       if (file.previewToken) unusedTokens.push(file.previewToken)
       return
     }
+    discardStashedSlot(slot)
     props.bindings.images[slot] = file
     insertedSlots.push(slot)
   })
   if (unusedTokens.length) {
     void releaseForumLocalPreviews(unusedTokens)
   }
-  insertSlotTags(insertedSlots, dropPos)
+  insertSlotTags(insertedSlots, insertTarget)
 }
 
 const {
@@ -473,9 +453,11 @@ const {
   handleDragOver: handleImageDragOver,
   handleDragLeave: handleImageDragLeave,
   handleDrop: handleImageDrop,
+  handlePaste: handleImagePaste,
 } = useForumImageDrop({
   enabled: () => (
     !props.disabled
+    && !imageModalOpen.value
     && !videoModalOpen.value
     && !blueprintModalOpen.value
     && !modModalOpen.value
@@ -490,23 +472,48 @@ const {
     if (!view) return null
     return view.posAtCoords({left: clientX, top: clientY})?.pos ?? null
   },
-  onInsertFiles: (files, dropPos) => bindAndInsertImages(files, dropPos),
+  onInsertFiles: (files, insertTarget) => bindAndInsertImages(files, insertTarget),
 })
 
-async function handleInsertImages(): Promise<void> {
+function handleInsertImages(): void {
   if (props.disabled) return
-  const freeSlots = getFreeImageSlots()
-  if (!freeSlots.length) {
+  if (!getFreeImageSlots().length) {
     message.warning(`最多只能插入 ${maxImages.value} 张图片`)
     return
   }
-  try {
-    const result = await selectForumImages(freeSlots.length)
-    if (result.canceled || !result.files.length) return
-    bindAndInsertImages(result.files)
-  } catch (error) {
-    message.error(formatErrorMessage(error))
+  croppingImageSlot.value = ''
+  imageModalOpen.value = true
+}
+
+function openCropForExistingImage(slot: string): void {
+  if (props.disabled) return
+  if (!isImageResourceSlot(slot, maxImages.value) || !props.bindings.images[slot]) return
+  croppingImageSlot.value = slot
+  imageModalOpen.value = true
+}
+
+function handleImageModalShow(visible: boolean): void {
+  imageModalOpen.value = visible
+  if (!visible) {
+    croppingImageSlot.value = ''
   }
+}
+
+function handleConfirmImages(files: ForumSelectedLocalFile[]): void {
+  if (!files.length) return
+  const targetSlot = croppingImageSlot.value
+  croppingImageSlot.value = ''
+  if (targetSlot) {
+    const nextFile = files[0]
+    const prevFile = props.bindings.images[targetSlot]
+    if (prevFile?.previewToken && prevFile.previewToken !== nextFile.previewToken) {
+      void releaseForumLocalPreviews([prevFile.previewToken])
+    }
+    discardStashedSlot(targetSlot)
+    props.bindings.images[targetSlot] = nextFile
+    return
+  }
+  bindAndInsertImages(files)
 }
 
 function openVideoPicker(): void {
@@ -518,6 +525,7 @@ function handleConfirmVideo(nextFile: ForumSelectedLocalFile): void {
   if (props.bindings.video?.previewToken) {
     void releaseForumLocalPreviews([props.bindings.video.previewToken])
   }
+  discardStashedSlot('video')
   removeRemoteResourcesByKind('video')
   const hadTag = referencedSlots.value.has('video')
   props.bindings.video = nextFile
@@ -539,6 +547,7 @@ function openBlueprintPicker(): void {
 }
 
 function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
+  discardStashedSlot('blueprint')
   removeRemoteResourcesByKind('blueprint')
   const hadTag = referencedSlots.value.has('blueprint')
   props.bindings.blueprint = draft
@@ -553,6 +562,7 @@ function openModPicker(): void {
 }
 
 function handleConfirmMod(draft: ForumModDraft): void {
+  discardStashedSlot('mod')
   removeRemoteResourcesByKind('mod')
   const hadTag = referencedSlots.value.has('mod')
   props.bindings.mod = draft
@@ -567,6 +577,7 @@ function openSavePicker(): void {
 }
 
 function handleConfirmSave(file: ForumSelectedLocalFile): void {
+  discardStashedSlot('save')
   removeRemoteResourcesByKind('save')
   const hadTag = referencedSlots.value.has('save')
   props.bindings.save = file
@@ -597,9 +608,6 @@ function applyLink(): void {
   editor.value.chain().focus().extendMarkRange('link').setLink({href}).run()
   linkModalOpen.value = false
 }
-
-// 说明：仅在存在未插入正文的本地附件时展示托盘提醒，便于一键补插或移除。
-const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.referenced))
 </script>
 
 <template>
@@ -708,21 +716,6 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
       <EditorContent v-if="editor" :editor="editor" class="tiptap-content-host" />
     </div>
 
-    <!-- ~ 待处理附件托盘 -->
-    <!-- * 说明：仅提示未插入正文的本地附件，避免上传冗余或遗漏引用 -->
-    <div v-if="visibleTrayItems.length > 0" class="binding-tray">
-      <div v-for="item in visibleTrayItems" :key="item.slot" class="binding-chip" :class="{'is-unreferenced': !item.referenced}">
-        <span class="chip-name" :title="item.label">{{ item.label }}</span>
-        <span class="chip-detail">{{ item.detail }}</span>
-        <button v-if="!item.referenced" type="button" class="chip-action is-insert" :disabled="disabled" @click="insertSlotTag(item.slot)">
-          <Plus :size="12" />插入正文
-        </button>
-        <button type="button" class="chip-action is-remove" :disabled="disabled" title="移除附件" @click="removeBinding(item.slot, true)">
-          <Trash2 :size="12" />
-        </button>
-      </div>
-    </div>
-
     <div class="editor-footer" :class="{'is-compact': compact}">
       <div v-if="compact" class="compact-tools">
         <ForumEmojiPicker
@@ -747,7 +740,7 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
           type="button"
           class="compact-tool-btn"
           :disabled="disabled || imageCount >= maxImages"
-          :title="`插入或拖入图片 (${imageCount}/${maxImages})`"
+          :title="`插入、拖入或粘贴图片 (${imageCount}/${maxImages})`"
           aria-label="插入图片"
           @click="handleInsertImages"
         >
@@ -794,6 +787,16 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
       :selected-user-ids="mentionedUserIds"
       @select="handleSelectMention"
       @close="mentionSuggest = {...mentionSuggest, active: false}"
+    />
+
+    <ForumImagePickerModal
+      :show="imageModalOpen"
+      :max-count="Math.max(1, maxImages - imageCount)"
+      :max-image-bytes="forumLimits.files.maxImageBytes"
+      :disabled="disabled"
+      :editing-file="croppingImageFile"
+      @update:show="handleImageModalShow"
+      @confirm="handleConfirmImages"
     />
 
     <ForumVideoPickerModal
@@ -924,8 +927,8 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
   }
 }
 
-:global(.ds-page-animations-off) .editor-drop-fade-enter-active,
-:global(.ds-page-animations-off) .editor-drop-fade-leave-active {
+.ds-page-animations-off .editor-drop-fade-enter-active,
+.ds-page-animations-off .editor-drop-fade-leave-active {
   transition: none;
 }
 
@@ -1152,67 +1155,6 @@ const visibleTrayItems = computed(() => boundItems.value.filter((item) => !item.
     min-height: 40px;
     font-size: 13.5px;
     line-height: 1.65;
-  }
-}
-
-.binding-tray {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-}
-
-.binding-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-default);
-  background: var(--ds-bg-panel-elevated);
-  font-size: 12px;
-
-  &.is-unreferenced {
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-  }
-}
-
-.chip-name {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ds-text-primary);
-}
-
-.chip-detail {
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.chip-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 5px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  font-size: 11px;
-  cursor: pointer;
-
-  &.is-insert {
-    color: var(--ds-warning);
-    &:hover { background: var(--ds-hover-bg); }
-  }
-
-  &.is-remove {
-    color: var(--ds-text-muted);
-    &:hover { color: var(--ds-error); background: var(--ds-error-bg); }
   }
 }
 

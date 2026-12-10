@@ -36,6 +36,7 @@ import ForumDetailToc from './forum-detail-toc.vue'
 import ForumEditor from './forum-editor.vue'
 import {buildOutlineTree, type DocOutlineHeading} from './forum-editor-types'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumMediaImage from './forum-media-image.vue'
 import ForumPostCard from './forum-post-card.vue'
 import ForumPostCoverThumb from './forum-post-cover-thumb.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
@@ -391,6 +392,7 @@ const detailCoverFailed = ref(false)
 const detailCoverLoaded = ref(false)
 const detailCoverAttempt = ref(0)
 const detailCoverLightboxOpen = ref(false)
+const detailCoverLightboxLoading = ref(false)
 const detailShareModalOpen = ref(false)
 const detailCoverImgRef = ref<HTMLImageElement | null>(null)
 const detailCoverRenderKey = computed(() => (
@@ -1618,6 +1620,11 @@ onBeforeUnmount(() => {
                         aria-label="查看完整封面原图"
                         @click="detailCoverLightboxOpen = true"
                       >
+                        <span
+                          class="ds-media-placeholder"
+                          :class="{'is-loading': !detailCoverLoaded, 'is-loaded': detailCoverLoaded}"
+                          aria-hidden="true"
+                        />
                         <img
                           :key="detailCoverRenderKey"
                           ref="detailCoverImgRef"
@@ -2484,7 +2491,15 @@ onBeforeUnmount(() => {
       style="width: min(92vw, 980px);"
     >
       <div v-if="detailCoverUrl && !detailCoverFailed" class="article-cover-lightbox">
-        <img :src="detailCoverUrl" alt="文章封面原图" />
+        <div class="article-cover-lightbox-frame" :class="{'is-loading': detailCoverLightboxLoading}">
+          <ForumMediaImage
+            :src="detailCoverUrl"
+            alt="文章封面原图"
+            mode="intrinsic"
+            loading="eager"
+            @state-change="detailCoverLightboxLoading = $event === 'loading'"
+          />
+        </div>
       </div>
     </n-modal>
 
@@ -2969,8 +2984,8 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
-:global(.ds-page-animations-off) .forum-cache-notice-enter-active,
-:global(.ds-page-animations-off) .forum-cache-notice-leave-active {
+.ds-page-animations-off .forum-cache-notice-enter-active,
+.ds-page-animations-off .forum-cache-notice-leave-active {
   transition: none;
 }
 
@@ -3882,7 +3897,7 @@ onBeforeUnmount(() => {
 
 .article-cover-image {
   position: relative;
-  z-index: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -3901,7 +3916,7 @@ onBeforeUnmount(() => {
 .article-cover-scrim {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 2;
   pointer-events: none;
   background: linear-gradient(to top, rgb(4 8 18 / 0.36) 0%, transparent 44%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
@@ -3911,7 +3926,7 @@ onBeforeUnmount(() => {
   position: absolute;
   right: 12px;
   bottom: 10px;
-  z-index: 2;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3934,17 +3949,25 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+}
 
-  img {
+.article-cover-lightbox-frame {
+  --forum-image-max-height: 76vh;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 4px;
+  overflow: hidden;
+
+  &.is-loading {
     display: block;
+    width: 560px;
     max-width: 100%;
-    max-height: 76vh;
-    border-radius: 4px;
-    object-fit: contain;
   }
 }
 
-:global(.ds-page-animations-off) {
+.ds-page-animations-off {
   .article-cover-image,
   .article-cover-zoom {
     transition: none;
@@ -4494,11 +4517,23 @@ onBeforeUnmount(() => {
 }
 
 .reply-body {
+  --forum-image-loading-width: 280px;
+  --forum-image-max-height: 360px;
   min-width: 0;
 
+  :deep(.forum-image-frame img) {
+    max-height: 360px;
+  }
+
   &.is-child {
+    --forum-image-loading-width: 220px;
+    --forum-image-max-height: 260px;
     font-size: 13.5px;
     line-height: 1.65;
+
+    :deep(.forum-image-frame img) {
+      max-height: 260px;
+    }
   }
 }
 

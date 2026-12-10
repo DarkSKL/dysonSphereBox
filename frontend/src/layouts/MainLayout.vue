@@ -1109,15 +1109,15 @@ const closeWindow = (): void => {
   }
 }
 
-:global(.ds-page-animations-off) .app-rail-avatar-orbit,
-:global(.ds-page-animations-off) .app-rail-avatar.is-verifying .app-rail-avatar-core,
-:global(.ds-page-animations-off) .app-rail-avatar.is-reconnecting .app-rail-avatar-core,
-:global(.ds-page-animations-off) .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+.ds-page-animations-off .app-rail-avatar-orbit,
+.ds-page-animations-off .app-rail-avatar.is-verifying .app-rail-avatar-core,
+.ds-page-animations-off .app-rail-avatar.is-reconnecting .app-rail-avatar-core,
+.ds-page-animations-off .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
   animation: none;
 }
 
-:global(.ds-page-animations-off) .app-rail-avatar-swap-enter-active,
-:global(.ds-page-animations-off) .app-rail-avatar-swap-leave-active {
+.ds-page-animations-off .app-rail-avatar-swap-enter-active,
+.ds-page-animations-off .app-rail-avatar-swap-leave-active {
   transition: none;
 }
 

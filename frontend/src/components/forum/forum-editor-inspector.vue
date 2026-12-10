@@ -23,6 +23,7 @@ import type {
   ForumPostDraftModel,
 } from './forum-editor-types'
 import {resolveForumCategoryTone} from './forum-editor-types'
+import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 宽屏右侧发布设置与检查面板 ===============
 // 说明：充分利用宽屏右侧空间，将发布板块、题图封面、正文资源槽位与发布前检查独立成平铺式检查器，不干扰居中写作画布。
@@ -171,7 +172,16 @@ function onCoverDrop(event: DragEvent): void {
           @dragleave="coverDragOver = false"
           @drop.prevent.stop="onCoverDrop"
         >
-          <img :src="activeCoverUrl" alt="帖子封面预览" draggable="false" />
+          <div class="inspector-cover-stage">
+            <ForumMediaImage
+              :src="activeCoverUrl"
+              alt="帖子封面预览"
+              mode="cover"
+              loading="eager"
+              :draggable="false"
+              keep-placeholder-on-error
+            />
+          </div>
           <div class="cover-mini-bar">
             <button type="button" class="mini-cover-btn" :disabled="draft.submitting" @click="emit('pick-cover')">
               <Camera :size="12" />
@@ -534,13 +544,12 @@ function onCoverDrop(event: DragEvent): void {
   &.is-over {
     border-color: var(--ds-brand);
   }
+}
 
-  img {
-    display: block;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    object-fit: cover;
-  }
+.inspector-cover-stage {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
 }
 
 .cover-mini-bar {

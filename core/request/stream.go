@@ -14,7 +14,7 @@ import (
 	systemAPI "DysonSphereBox/apiDefinition/system"
 )
 
-// Stream 职责：发送并消费经认证的流；使用：资源下载、媒体和 SSE；边界：文件通过消费端完整校验后才接纳续期。
+// Stream 职责：发送并消费经认证的流；使用：资源下载、媒体和 SSE；边界：协商成功的 302 只交付头部，文件通过消费端完整校验后才接纳续期。
 func Stream(ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Input, consume func(context.Context, *http.Response) error) error {
 	c, err := adapter.bind(ctx, desc, input, true)
 	if err != nil {
@@ -26,9 +26,14 @@ func Stream(ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Inpu
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	redirect := c.plan.desc.OSSRedirect && resp.StatusCode == http.StatusFound
+	if redirect {
+		_ = resp.Body.Close()
+	} else {
+		defer resp.Body.Close()
+	}
 
-	if !c.validStream(resp) {
+	if !redirect && !c.validStream(resp) {
 		if resp.StatusCode == http.StatusOK && c.plan.desc.Response != api.FileResponse {
 			return &Error{Kind: InvalidData, Status: resp.StatusCode}
 		}

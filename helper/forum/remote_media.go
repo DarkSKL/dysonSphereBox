@@ -135,7 +135,7 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 	}
 	var image *mediacache.Image
 	switch {
-	case !hasGeneration || len(req.Header.Values("Range")) > 0:
+	case !hasGeneration || len(req.Header.Values("Range")) > 0 || (desc.OSSRedirect && input.IfRange != ""):
 	case req.Method == http.MethodHead:
 		image = sharedMediaCache().Lookup(media.cacheKey(session))
 	default:
@@ -156,7 +156,7 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 			}
 			return
 		}
-		err = request.Stream(req.Context(), adapter, desc, input, func(_ context.Context, resp *http.Response) error {
+		err = streamForumResource(req.Context(), adapter, desc, input, func(resp *http.Response, _ http.Header) error {
 			return pass(resp)
 		})
 	}
@@ -164,6 +164,10 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 		status := mediaErrorStatus(err)
 		if session.Scope.Context.Err() != nil && errors.Is(err, context.Canceled) {
 			status = http.StatusUnauthorized
+		}
+		if errors.Is(err, errInvalidOSSLocation) {
+			http.Error(writer, errInvalidOSSLocation.Error(), http.StatusBadGateway)
+			return
 		}
 		http.Error(writer, http.StatusText(status), status)
 	}
@@ -173,7 +177,7 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 func (media remoteMedia) loadImage(ctx context.Context, session request.Session, pass func(*http.Response) error) (*mediacache.Image, error) {
 	return sharedMediaCache().Load(ctx, session.Scope.Context, media.cacheKey(session), func(unshare func()) (*mediacache.Image, error) {
 		var image *mediacache.Image
-		err := request.Stream(ctx, account.ServerRequests(), media.endpoint(http.MethodGet), media.input(&session), func(_ context.Context, resp *http.Response) error {
+		err := streamForumResource(ctx, account.ServerRequests(), media.endpoint(http.MethodGet), media.input(&session), func(resp *http.Response, _ http.Header) error {
 			passThrough := func() error {
 				unshare()
 				if pass != nil {

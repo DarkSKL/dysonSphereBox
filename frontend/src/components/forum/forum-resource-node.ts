@@ -10,6 +10,7 @@ import ForumResourceNodeView from './forum-resource-node-view.vue'
 export interface ForumResourceNodeOptions {
   getBindings: () => ForumDraftBindings
   onRemoveSlot: (slot: string) => void
+  onCropSlot?: (slot: string) => void
 }
 
 declare module '@tiptap/core' {
@@ -31,6 +32,7 @@ export const ForumResourceNode = Node.create<ForumResourceNodeOptions>({
     return {
       getBindings: () => ({images: {}, video: null, blueprint: null, mod: null, save: null}),
       onRemoveSlot: () => {},
+      onCropSlot: undefined,
     }
   },
 

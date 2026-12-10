@@ -4,6 +4,7 @@ import {useMessage} from 'naive-ui'
 import {Camera, ImagePlus, RotateCcw, Trash2} from '@lucide/vue'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 import type {ForumCoverAction} from '../../types/forum'
+import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 帖子封面选择与 16:9 裁剪器 ===============
 // 说明：支持在文档画布顶部呈现无干扰封面横幅（未设置时仅在需要处通过命令触发，不占大块虚线框），并通过独立宽敞弹窗完成 16:9 取景裁剪。
@@ -225,10 +226,12 @@ defineExpose({
       @dragleave="overDropZone = false"
       @drop.prevent.stop="drop"
     >
-      <img
+      <ForumMediaImage
         :src="activeCoverUrl"
         alt="帖子封面"
-        draggable="false"
+        mode="cover"
+        loading="eager"
+        :draggable="false"
         @error="existingFailed = !modelValue"
       />
       <div class="cover-banner-tools">
@@ -379,6 +382,7 @@ defineExpose({
   position: absolute;
   right: 12px;
   bottom: 12px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 6px;

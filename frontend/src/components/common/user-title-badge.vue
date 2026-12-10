@@ -692,9 +692,9 @@ function handleClick(event: MouseEvent): void {
   padding-top: 2px;
 }
 
-:global(.ds-page-animations-off) .ds-title-badge,
-:global(.ds-page-animations-off) .title-emblem,
-:global(.ds-page-animations-off) .title-ornament {
+.ds-page-animations-off .ds-title-badge,
+.ds-page-animations-off .title-emblem,
+.ds-page-animations-off .title-ornament {
   transition: none !important;
   animation: none !important;
 }

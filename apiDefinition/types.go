@@ -100,6 +100,8 @@ type ApiDesc struct {
 	ResponseLimit int
 	Response      ResponseMode
 	Envelope      EnvelopePolicy
+	// OSSRedirect 职责：协商 OSS 直连；使用：论坛托管媒体和文件流；边界：只允许业务消费端处理 302，传输层禁止自动跟随。
+	OSSRedirect bool
 	// Sensitive 职责：标记隐私敏感接口；使用：响应提示和传输诊断；边界：只发布本地安全文案与结构化状态。
 	Sensitive bool
 	// BeforeMiddleware 在请求参数归一化阶段执行。AfterMiddleware 只观察真实且校验成功的结果。

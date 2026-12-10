@@ -13,16 +13,18 @@ import {
   Store,
   ZoomIn,
 } from '@lucide/vue'
-import {computed, defineAsyncComponent, ref, watch} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumBlockState, ForumResource} from '../../types/forum'
+import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatFileSize} from '../../utils/format'
+import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 蓝图多视图预览按需加载 ===============
 // 说明：仅在帖子正文或回复存在可见蓝图资源时按需加载多视图预览舞台（默认纯净工程图，支持切换平面预览与立体蓝图预览），
 //       避免纯文本/图文帖提前引入图表与三维渲染资源。
-const ForumBlueprintPreview = defineAsyncComponent(() => import('./forum-blueprint-preview.vue'))
+const ForumBlueprintPreview = defineResilientAsyncComponent(() => import('./forum-blueprint-preview.vue'))
 
 const props = defineProps<{
   resourceId: number
@@ -46,13 +48,16 @@ interface ResourceMetaPart {
 }
 
 const mediaLoadFailed = ref(false)
+const imageLoading = ref(true)
 const lightboxOpen = ref(false)
+const lightboxImageLoading = ref(false)
 
 const isTakenDown = computed(() => props.state !== 'visible' || !props.resource)
 const takenDownText = computed(() => (props.state === 'unavailable' ? '资源暂不可用' : '资源已下架'))
 const mediaUrl = computed(() => (props.resource ? buildForumMediaUrl(props.resource.id) : ''))
 watch(mediaUrl, () => {
   mediaLoadFailed.value = false
+  imageLoading.value = Boolean(mediaUrl.value)
 })
 const isBusy = computed(() => Boolean(props.busyAction && props.resource && props.busyAction.startsWith(`${props.resource.id}:`)))
 const isActionBusy = (action: string): boolean => Boolean(props.resource && props.busyAction === `${props.resource.id}:${action}`)
@@ -119,33 +124,93 @@ function openExternalUrl(url?: string): void {
     <span>{{ takenDownText }}</span>
   </div>
 
-  <figure v-else-if="resource && resource.type === 'image'" class="forum-media-block">
+  <!-- ~ 正文内嵌图片（图片为主体，极简辅助描边） -->
+  <!-- * 说明：去除占满整栏的灰框与底部常驻文件栏，由图片自身尺寸撑开紧凑画框，仅保留 1px 内发丝边与轻阴影辅助区分浅色/深色背景 -->
+  <!-- * 交互：点击图片打开原图灯箱；悬停或键盘聚焦时在图片右下角轻盈浮现「查看大图 / 举报」磨砂胶囊，文件名与大小收纳入灯箱底栏 -->
+  <!-- * 边界：保留 .forum-media-block 类名供文章目录/资源快捷跳转定位；裂图时原位退化为统一下架/失败提示条 -->
+  <figure v-else-if="resource && resource.type === 'image'" class="forum-media-block is-image">
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>图片加载失败或已下架</span>
     </div>
-    <template v-else>
-      <div class="forum-image-stage" @click="lightboxOpen = true">
-        <img :src="mediaUrl" :alt="resource.name" loading="lazy" @error="mediaLoadFailed = true" />
-        <span class="image-zoom-hint"><ZoomIn :size="14" />查看大图</span>
-      </div>
-      <figcaption class="forum-media-caption">
-        <span class="caption-name" :title="resource.name">{{ resource.name }}</span>
-        <span v-if="resource.size" class="caption-size">{{ formatFileSize(resource.size) }}</span>
-        <button type="button" class="caption-report" @click="emit('report-resource', resource)">
-          <Flag :size="12" />举报资源
+    <div
+      v-else
+      class="forum-image-frame"
+      :class="{
+        'ds-bracket-hover': !imageLoading,
+        'is-loading': imageLoading,
+      }"
+      @click="!imageLoading && (lightboxOpen = true)"
+    >
+      <ForumMediaImage
+        :src="mediaUrl"
+        :alt="resource.name"
+        mode="intrinsic"
+        @state-change="imageLoading = $event === 'loading'"
+        @error="mediaLoadFailed = true"
+      />
+      <div v-if="!imageLoading" class="image-float-bar" @click.stop>
+        <button
+          type="button"
+          class="image-float-btn is-zoom"
+          aria-label="查看大图"
+          @click="lightboxOpen = true"
+        >
+          <ZoomIn :size="12.5" :stroke-width="2" />
+          <span>查看大图</span>
         </button>
-      </figcaption>
-    </template>
+        <span class="image-float-sep" aria-hidden="true" />
+        <n-tooltip placement="top">
+          <template #trigger>
+            <button
+              type="button"
+              class="image-float-btn is-report"
+              aria-label="举报资源"
+              @click="emit('report-resource', resource)"
+            >
+              <Flag :size="12" :stroke-width="1.9" />
+            </button>
+          </template>
+          举报此图片
+        </n-tooltip>
+      </div>
+    </div>
 
     <n-modal v-model:show="lightboxOpen" preset="card" :title="resource.name" class="forum-lightbox-modal" style="width: min(92vw, 960px);">
       <div class="forum-lightbox-body">
-        <img :src="mediaUrl" :alt="resource.name" />
+        <div class="lightbox-image-frame" :class="{'is-loading': lightboxImageLoading}">
+          <ForumMediaImage
+            :src="mediaUrl"
+            :alt="resource.name"
+            mode="intrinsic"
+            loading="eager"
+            @state-change="lightboxImageLoading = $event === 'loading'"
+          />
+        </div>
       </div>
+      <template #footer>
+        <div class="forum-lightbox-footer">
+          <div class="lightbox-meta type-mono">
+            <span class="lightbox-meta-name" :title="resource.name">{{ resource.name }}</span>
+            <template v-if="resource.size">
+              <span class="lightbox-meta-sep" aria-hidden="true">·</span>
+              <span>{{ formatFileSize(resource.size) }}</span>
+            </template>
+          </div>
+          <button
+            type="button"
+            class="lightbox-report-btn"
+            @click="lightboxOpen = false; emit('report-resource', resource)"
+          >
+            <Flag :size="12.5" />
+            <span>举报资源</span>
+          </button>
+        </div>
+      </template>
     </n-modal>
   </figure>
 
-  <figure v-else-if="resource && resource.type === 'video'" class="forum-media-block">
+  <figure v-else-if="resource && resource.type === 'video'" class="forum-media-block is-video">
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>视频加载失败或已下架</span>
@@ -304,44 +369,175 @@ function openExternalUrl(url?: string): void {
 
 .forum-media-block {
   margin: 14px 0;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  overflow: hidden;
+
+  &.is-image {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+
+    .forum-resource-takedown {
+      width: 100%;
+      margin: 0;
+    }
+  }
+
+  &.is-video {
+    border-radius: 4px;
+    border: 1px solid var(--ds-border-subtle);
+    background: var(--ds-bg-panel);
+    overflow: hidden;
+  }
 }
 
-.forum-image-stage {
+// =============== 正文图片紧凑画框（无多余留白，内发丝边 + 悬停括角辅助） ===============
+.forum-image-frame {
+  --bracket-color: rgb(24 24 26 / 0.46);
+  --bracket-size: 14px;
+  --bracket-width: 2px;
   position: relative;
-  display: flex;
-  justify-content: center;
-  padding: 10px;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--ds-bg-panel);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.045), 0 4px 12px rgb(0 0 0 / 0.04);
   cursor: zoom-in;
+  transition: box-shadow 180ms ease;
 
-  img {
+  // 加载期间维持克制 16:9 占位盒呈现统一戴森环底图与扫光特效，解码完成后释放回图片自然比例。
+  &.is-loading {
+    display: block;
+    width: var(--forum-image-loading-width, 380px);
     max-width: 100%;
-    max-height: 460px;
-    border-radius: 4px;
-    object-fit: contain;
+    cursor: default;
   }
 
-  .image-zoom-hint {
+  // 1px 内发丝边框贴合图片真实边缘，避免高 DPI 缩放裂缝并让浅色截图与底色清晰分离。
+  &::before {
+    content: '';
     position: absolute;
-    right: 16px;
-    bottom: 16px;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 8px;
-    border-radius: 4px;
-    background: rgb(0 0 0 / 0.58);
-    color: #fff;
-    font-size: 11px;
-    opacity: 0;
-    transition: opacity 0.15s ease;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.095);
+    pointer-events: none;
+    transition: box-shadow 180ms ease;
   }
 
-  &:hover .image-zoom-hint {
-    opacity: 1;
+  &::after {
+    z-index: 3;
+  }
+
+  &:not(.is-loading):hover,
+  &:not(.is-loading):focus-within {
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.06), 0 8px 20px rgb(0 0 0 / 0.065);
+
+    &::before {
+      box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.16);
+    }
+
+    .image-float-bar {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+  }
+}
+
+:global(:root[data-theme='dark']) .forum-image-frame {
+  --bracket-color: rgb(76 194 255 / 0.72);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.34);
+
+  &::before {
+    box-shadow: inset 0 0 0 1px rgb(176 206 255 / 0.15);
+  }
+
+  &:hover,
+  &:focus-within {
+    box-shadow: 0 4px 18px rgb(0 0 0 / 0.46);
+
+    &::before {
+      box-shadow: inset 0 0 0 1px rgb(76 194 255 / 0.3);
+    }
+  }
+}
+
+.image-float-bar {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  height: 26px;
+  padding: 2px;
+  border-radius: 4px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  background: rgb(8 12 22 / 0.72);
+  color: #f4f6fb;
+  line-height: 1;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.24);
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.image-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #f4f6fb;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+
+  &:hover {
+    background: rgb(255 255 255 / 0.14);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid #fff;
+    outline-offset: -1.5px;
+  }
+
+  &.is-report {
+    width: 22px;
+    padding: 0;
+    color: rgb(244 246 251 / 0.8);
+
+    &:hover {
+      background: rgb(224 64 78 / 0.32);
+      color: #ffd0d5;
+    }
+  }
+}
+
+.image-float-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 2px;
+  background: rgb(255 255 255 / 0.2);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-float-bar {
+    transition: opacity 150ms ease;
+    transform: none;
   }
 }
 
@@ -600,11 +796,70 @@ function openExternalUrl(url?: string): void {
   justify-content: center;
   max-height: 76vh;
   overflow: auto;
+}
 
-  img {
+.lightbox-image-frame {
+  --forum-image-max-height: 74vh;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 4px;
+  overflow: hidden;
+
+  &.is-loading {
+    display: block;
+    width: 560px;
     max-width: 100%;
-    max-height: 74vh;
-    object-fit: contain;
+  }
+}
+
+.forum-lightbox-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lightbox-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.lightbox-meta-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightbox-meta-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.lightbox-report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
   }
 }
 </style>

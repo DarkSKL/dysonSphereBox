@@ -13,6 +13,7 @@ import (
 	progressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
 	modDependenceModel "DysonSphereBox/model/modDependence/installed"
+	"errors"
 	"fmt"
 )
 
@@ -42,9 +43,11 @@ func RecoverInterruptedRemotePackageInstalls() error {
 	}
 
 	errorMessage := "上次安装在程序退出时中断，已清理未完成安装文件，请重新安装该整合包。"
+	var recoveryErrs []error
 	for _, record := range records {
 		if err := cleanupEntry.CleanupInterrupted(record.PackageKey, "安装已中断"); err != nil {
-			return err
+			recoveryErrs = append(recoveryErrs, fmt.Errorf("%s: %w", record.PackageKey, err))
+			continue
 		}
 		progressSnapshot.Store(progressPayload.Payload{
 			PackageKey:   record.PackageKey,
@@ -56,5 +59,5 @@ func RecoverInterruptedRemotePackageInstalls() error {
 			ErrorMessage: errorMessage,
 		})
 	}
-	return nil
+	return errors.Join(recoveryErrs...)
 }

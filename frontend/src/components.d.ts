@@ -106,6 +106,8 @@ declare module 'vue' {
     ForumForumEmojiPicker: typeof import('./components/forum/forum-emoji-picker.vue')['default']
     ForumForumFeaturedBadge: typeof import('./components/forum/forum-featured-badge.vue')['default']
     ForumForumFontPicker: typeof import('./components/forum/forum-font-picker.vue')['default']
+    ForumForumImagePickerModal: typeof import('./components/forum/forum-image-picker-modal.vue')['default']
+    ForumForumMediaImage: typeof import('./components/forum/forum-media-image.vue')['default']
     ForumForumMentionPicker: typeof import('./components/forum/forum-mention-picker.vue')['default']
     ForumForumModPickerModal: typeof import('./components/forum/forum-mod-picker-modal.vue')['default']
     ForumForumPostCard: typeof import('./components/forum/forum-post-card.vue')['default']

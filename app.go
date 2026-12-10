@@ -14,6 +14,7 @@ import (
 	appUpdater "DysonSphereBox/helper/updater"
 	"DysonSphereBox/service"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +34,14 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+// databaseTemplate 是首次启动时复制到运行目录的 SQLite 模板库。
+// 职责：提供应用首次启动时创建本地数据库的嵌入式模板内容。
+// 使用：App.startup 调用 core.InitDatabase 时传入。
+// 边界：只用于初始化数据库文件，后续读写都通过 core.GLOBAL.DB。
+//
+//go:embed app.db
+var databaseTemplate []byte
 
 // App 是 Wails 应用根绑定结构。
 // 职责：保存运行时上下文，并承载必须依赖 Wails runtime 的窗口级能力。
@@ -91,7 +100,10 @@ func (a *App) startup(ctx context.Context) {
 		})
 		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
 	}
-	go a.registerDeepLinkProtocol()
+	// 独立开发实例通过启动参数测试深链，系统 dsbox 协议由常规桌面实例注册。
+	if devSingleInstanceSuffix() == "" {
+		go a.registerDeepLinkProtocol()
+	}
 
 	accountHelper.ConfigureCacheUpdates(func(update requestcache.Update) {
 		runtime.EventsEmit(ctx, systemConstant.CacheUpdatedRuntimeEvent, update)

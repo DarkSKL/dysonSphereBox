@@ -14,6 +14,7 @@ import {
 } from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import type {DocAttachmentItem, DocOutlineHeading, DocOutlineTab} from './forum-editor-types'
+import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 编辑器左侧常驻目录与附件栏 ===============
 // 说明：与右侧发布设置面板对称的扁平通高侧栏（#f3f3f3 / 深空面板底色 + 1px 右侧发丝分隔线），无浮窗重阴影与多层卡片堆叠。
@@ -37,7 +38,6 @@ const emit = defineEmits<{
   (event: 'jump-heading', heading: DocOutlineHeading): void
   (event: 'insert-heading'): void
   (event: 'locate-attachment', slot: string): void
-  (event: 'insert-attachment', slot: string): void
   (event: 'remove-attachment', item: DocAttachmentItem): void
 }>()
 
@@ -78,7 +78,7 @@ function isHiddenByAncestor(heading: DocOutlineHeading): boolean {
 const visibleHeadings = computed(() => props.headings.filter((item) => !isHiddenByAncestor(item)))
 
 const warningAttachmentCount = computed(() => (
-  props.attachments.filter((item) => !item.referenced || item.isTakenDown).length
+  props.attachments.filter((item) => item.isTakenDown).length
 ))
 </script>
 
@@ -192,7 +192,7 @@ const warningAttachmentCount = computed(() => (
 
       <div v-if="attachments.length === 0" class="pane-empty">
         <p class="empty-primary">当前尚未附带资源</p>
-        <p class="empty-secondary">可直接拖入图片，或通过工具栏添加视频、蓝图、模组与存档。</p>
+        <p class="empty-secondary">可直接拖入或粘贴图片，或通过工具栏添加视频、蓝图、模组与存档。</p>
       </div>
 
       <ul v-else class="att-list">
@@ -200,10 +200,16 @@ const warningAttachmentCount = computed(() => (
           v-for="item in attachments"
           :key="item.slot"
           class="att-row"
-          :class="{'is-warning': !item.referenced || item.isTakenDown}"
+          :class="{'is-warning': item.isTakenDown}"
         >
           <div class="att-thumb">
-            <img v-if="item.kind === 'image' && item.previewUrl" :src="item.previewUrl" :alt="item.label" />
+            <ForumMediaImage
+              v-if="item.kind === 'image' && item.previewUrl"
+              :src="item.previewUrl"
+              :alt="item.label"
+              mode="cover"
+              keep-placeholder-on-error
+            />
             <AlertTriangle v-else-if="item.isTakenDown" :size="14" />
             <ImageIcon v-else-if="item.kind === 'image'" :size="14" />
             <Film v-else-if="item.kind === 'video'" :size="14" />
@@ -216,25 +222,13 @@ const warningAttachmentCount = computed(() => (
             <div class="att-name" :title="item.label">{{ item.label }}</div>
             <div class="att-sub">
               <span v-if="item.isTakenDown" class="att-flag is-danger">已下架</span>
-              <span v-else-if="!item.referenced" class="att-flag is-warn">未插入正文</span>
               <span v-else>{{ item.detail }}</span>
             </div>
           </div>
 
           <div class="att-ops">
             <button
-              v-if="!item.referenced && !item.isRemote && !item.isTakenDown"
-              type="button"
-              class="att-op-btn is-accent"
-              title="插入到正文"
-              aria-label="插入到正文"
-              :disabled="disabled"
-              @click="emit('insert-attachment', item.slot)"
-            >
-              <Plus :size="13" />
-            </button>
-            <button
-              v-else-if="item.referenced"
+              v-if="item.referenced"
               type="button"
               class="att-op-btn"
               title="定位到正文位置"

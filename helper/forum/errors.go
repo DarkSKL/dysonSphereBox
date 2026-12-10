@@ -9,6 +9,9 @@ import (
 	"fmt"
 )
 
+// requestTooLargeMessage 职责：提供请求体超限提示；使用：论坛业务错误与 HTTP 413 兜底；边界：与单文件及配额限制文案独立。
+const requestTooLargeMessage = "单次请求上传内容过大，请减少附件数量或体积后重试"
+
 // requestError 表示论坛桥接的稳定错误外壳，由 Wails 序列化为拒绝字符串。
 // 职责：向前端交付结构化的失败原因和可读中文提示。
 // 使用：failure 与 InvalidInput 构造，前端解析 JSON 后按 reason 分派提示。
@@ -95,6 +98,8 @@ func businessFailure(code int, raw json.RawMessage) error {
 				return failure("saveTooLarge", fmt.Sprintf("存档超过 %s 限制", FormatByteLimit(limits.Files.MaxSaveBytes)))
 			case "fileTooLarge":
 				return failure("fileTooLarge", "上传文件超过该类型的大小限制")
+			case "requestTooLarge":
+				return failure("requestTooLarge", requestTooLargeMessage)
 			case "quotaExceeded":
 				return failure("quotaExceeded", fmt.Sprintf("当前账号托管文件已超过 %s 容量上限", FormatByteLimit(limits.Files.QuotaBytes)))
 			case "alreadyHandled":

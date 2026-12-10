@@ -145,7 +145,7 @@ function clearLeavingItem(element: Element): void {
 }
 
 // 全局关闭页面动画时彻底禁用列表过渡。
-:global(.ds-page-animations-off) .forum-reply-transition-list {
+.ds-page-animations-off .forum-reply-transition-list {
   > :deep(.forum-reply-motion-enter-active),
   > :deep(.forum-reply-motion-leave-active),
   > :deep(.forum-reply-motion-move) {

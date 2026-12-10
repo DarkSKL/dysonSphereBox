@@ -196,7 +196,7 @@ func validateAvatarTargetURL(target *url.URL, serverHost string) error {
 	if serverHost != "" && strings.EqualFold(host, strings.TrimSuffix(serverHost, ".")) {
 		return nil
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+	if isLocalForumHost(host) {
 		return errors.New("forbidden local host")
 	}
 	if ip := net.ParseIP(host); ip != nil && !isPublicAvatarIP(ip) {
@@ -205,9 +205,14 @@ func validateAvatarTargetURL(target *url.URL, serverHost string) error {
 	return nil
 }
 
+// isLocalForumHost 职责：识别常用本机域名；使用：头像与 OSS 跳点校验；边界：调用方先规范化大小写和末尾圆点。
+func isLocalForumHost(host string) bool {
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local")
+}
+
 // isPublicAvatarIP 判断字面量 IP 是否属于公网可路由地址。
 // 职责：拦截回环、私网、链路本地、组播及未指定地址。
-// 使用：validateAvatarTargetURL 校验非同服 IP 目标时调用。
+// 使用：校验非同服头像目标及 OSS 直连地址。
 // 边界：仅基于标准库 IP 段语义判断。
 func isPublicAvatarIP(ip net.IP) bool {
 	return !ip.IsLoopback() &&

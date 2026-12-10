@@ -12,6 +12,7 @@ import (
 	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
 	sourceConstant "DysonSphereBox/constant/modDependence/source"
 	"DysonSphereBox/helper/modDependence/installer/contract"
+	v2Cancel "DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	v2Query "DysonSphereBox/helper/modDependence/installer/v2/query"
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreindex"
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoremeta"
@@ -20,10 +21,24 @@ import (
 
 // ResolveUpdate 重新查询已安装入口并解析同身份的更高 active 版本。
 // 职责：校验旧包仍已安装且来源为 Thunderstore，验证目标 key 身份、可用状态和语义版本递增。
-// 使用：更新服务传入旧包 key 与目标 key；允许复用检查更新时已加载的索引缓存。
+// 使用：不需要取消上下文的查询入口调用，内部委托 ResolveUpdateWithContext。
 // 边界：拒绝废弃、框架、inactive、跨身份、等版本和降级目标；无效版本返回错误，不回退字符串比较。
-// 逻辑流：1. 读取当前安装摘要 => 2. 校验旧入口与目标身份 => 3. 单次加载可复用索引 => 4. 匹配并校验 active 版本 => 5. 转换可信 DTO。
 func ResolveUpdate(installedKey string, targetKey string) (*modDependenceResponse.RemoteModPackageDTO, error) {
+	return ResolveUpdateWithContext(context.Background(), installedKey, targetKey)
+}
+
+// ResolveUpdateWithContext 在可取消上下文中重新查询已安装入口并解析同身份的更高 active 版本。
+// 职责：校验旧包仍已安装且来源为 Thunderstore，加载索引时响应取消信号，并验证目标 key 身份、可用状态和语义版本递增。
+// 使用：更新服务在持有安装取消句柄后调用，确保在索引加载阶段即可取消更新。
+// 边界：取消时统一返回 fileops.ErrInstallCancelled；拒绝废弃、框架、inactive、跨身份、等版本和降级目标。
+// 逻辑流：1. 检查取消并读取当前安装摘要 => 2. 校验旧入口与目标身份 => 3. 带上下文加载可复用索引 => 4. 匹配并校验 active 版本 => 5. 转换可信 DTO。
+func ResolveUpdateWithContext(ctx context.Context, installedKey string, targetKey string) (*modDependenceResponse.RemoteModPackageDTO, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := v2Cancel.Check(ctx); err != nil {
+		return nil, err
+	}
 	installedKey = strings.TrimSpace(installedKey)
 	targetKey = strings.TrimSpace(targetKey)
 	if installedKey == "" || targetKey == "" {
@@ -55,8 +70,14 @@ func ResolveUpdate(installedKey string, targetKey string) (*modDependenceRespons
 		return nil, fmt.Errorf("更新目标与已安装包的命名空间或名称不一致：%s", targetKey)
 	}
 
-	packages, err := thunderstoreindex.LoadPackages(context.Background(), true)
+	packages, err := thunderstoreindex.LoadPackages(ctx, true)
 	if err != nil {
+		if cancelled := v2Cancel.Check(ctx); cancelled != nil {
+			return nil, cancelled
+		}
+		return nil, err
+	}
+	if err := v2Cancel.Check(ctx); err != nil {
 		return nil, err
 	}
 	for _, pkg := range packages {

@@ -362,12 +362,12 @@ function openPost(): void {
   }
 }
 
-:global(.ds-page-animations-off) .cover-base {
+.ds-page-animations-off .cover-base {
   transition: none;
   transform: none;
 }
 
-:global(.ds-page-animations-off) .cover-base::after {
+.ds-page-animations-off .cover-base::after {
   display: none;
   animation: none;
 }

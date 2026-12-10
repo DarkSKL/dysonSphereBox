@@ -169,6 +169,14 @@ function resolvePreviewSlot(slot: string, bound: boolean): PreviewSlotCard {
   }
 }
 
+function columnGridStyle(leftRatio: number): Record<string, string> {
+  const left = Math.min(75, Math.max(25, Math.round(leftRatio || 50)))
+  return {
+    '--forum-col-left': `${left}fr`,
+    '--forum-col-right': `${100 - left}fr`,
+  }
+}
+
 function handleMarkdownKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
   const target = event.target as HTMLElement | null
@@ -190,7 +198,64 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
   <div class="forum-body-renderer" @click="handleMarkdownClick" @keydown="handleMarkdownKeydown">
     <template v-if="isMarkdown">
       <template v-for="(segment, index) in segments" :key="`${segment.kind}-${index}`">
-        <div v-if="segment.kind === 'html'" class="forum-markdown-prose" v-html="segment.html" />
+        <!-- ~ 正文双栏排版块 -->
+        <!-- * 说明：阅读态与源码预览态共享同一无框 CSS Grid 双栏布局，栏内可混排文字、列表、代码与图片/资源卡 -->
+        <!-- * 边界：窄视口下自动折行成单列，避免栏宽过窄导致图片或表格挤压 -->
+        <div
+          v-if="segment.kind === 'columns'"
+          class="forum-columns-block"
+          :style="columnGridStyle(segment.leftRatio)"
+        >
+          <div
+            v-for="(colItems, colIdx) in segment.columns"
+            :key="colIdx"
+            class="forum-column-cell"
+          >
+            <template v-for="(leaf, leafIdx) in colItems" :key="`${leaf.kind}-${leafIdx}`">
+              <div v-if="leaf.kind === 'html'" class="forum-markdown-prose" v-html="leaf.html" />
+              <div
+                v-else-if="leaf.kind === 'slot'"
+                class="forum-preview-resource"
+                :class="{'is-unbound': !leaf.bound}"
+              >
+                <template v-for="card in [resolvePreviewSlot(leaf.slot, leaf.bound)]" :key="leaf.slot">
+                  <span class="preview-res-glyph" aria-hidden="true">
+                    <FileCode2 v-if="card.kind === 'blueprint'" :size="17" :stroke-width="1.65" />
+                    <Package v-else-if="card.kind === 'mod'" :size="17" :stroke-width="1.65" />
+                    <FileArchive v-else-if="card.kind === 'save'" :size="17" :stroke-width="1.65" />
+                    <Film v-else-if="card.kind === 'video'" :size="17" :stroke-width="1.65" />
+                    <ImageIcon v-else-if="card.kind === 'image'" :size="17" :stroke-width="1.65" />
+                    <AlertTriangle v-else :size="16" :stroke-width="1.75" />
+                  </span>
+                  <div class="preview-res-body">
+                    <div class="preview-res-title" :title="card.title">{{ card.title }}</div>
+                    <div class="preview-res-meta">
+                      <span class="preview-meta-kind">{{ card.kindLabel }}</span>
+                      <template v-for="(part, pIdx) in card.parts" :key="pIdx">
+                        <span class="preview-meta-dot" aria-hidden="true">·</span>
+                        <span :class="{'type-mono': part.mono}">{{ part.text }}</span>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <ForumResourceCard
+                v-else
+                :resource-id="leaf.resourceId"
+                :state="leaf.state"
+                :resource="leaf.resource"
+                :busy-action="busyAction"
+                @copy-blueprint="emit('copy-blueprint', $event)"
+                @import-blueprint="emit('import-blueprint', $event)"
+                @import-save="emit('import-save', $event)"
+                @import-mod="emit('import-mod', $event)"
+                @open-thunderstore="emit('open-thunderstore', $event)"
+                @report-resource="emit('report-resource', $event)"
+              />
+            </template>
+          </div>
+        </div>
+        <div v-else-if="segment.kind === 'html'" class="forum-markdown-prose" v-html="segment.html" />
         <div
           v-else-if="segment.kind === 'slot'"
           class="forum-preview-resource"
@@ -257,6 +322,54 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
 </template>
 
 <style scoped lang="scss">
+// =============== 正文双栏排版块（阅读态与源码预览态） ===============
+.forum-columns-block {
+  display: grid;
+  grid-template-columns: minmax(0, var(--forum-col-left, 50fr)) minmax(0, var(--forum-col-right, 50fr));
+  gap: 20px;
+  align-items: start;
+  margin: 14px 0;
+}
+
+.forum-column-cell {
+  min-width: 0;
+
+  > :first-child {
+    margin-top: 0;
+  }
+
+  > :last-child {
+    margin-bottom: 0;
+  }
+
+  :deep(.forum-markdown-prose:first-child > *:first-child) {
+    margin-top: 0;
+  }
+
+  :deep(.forum-markdown-prose:last-child > *:last-child) {
+    margin-bottom: 0;
+  }
+
+  :deep(.forum-media-block) {
+    margin: 10px 0;
+  }
+
+  > :deep(.forum-media-block:first-child) {
+    margin-top: 0;
+  }
+
+  > :deep(.forum-media-block:last-child) {
+    margin-bottom: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .forum-columns-block {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
 .forum-preview-resource {
   display: flex;
   align-items: center;

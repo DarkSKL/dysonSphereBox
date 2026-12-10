@@ -23,3 +23,9 @@ var assets embed.FS
 func devWebviewUserDataPath() string {
 	return ""
 }
+
+// devSingleInstanceSuffix 职责：为常规桌面构建保留稳定的单实例标识。
+// 使用：桌面启动与深链注册流程共用；边界：生产构建始终返回空后缀。
+func devSingleInstanceSuffix() string {
+	return ""
+}

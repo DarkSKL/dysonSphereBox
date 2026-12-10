@@ -887,12 +887,12 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-:global(.ds-page-animations-off) .inbox-collapse,
-:global(.ds-page-animations-off) .inbox-detail,
-:global(.ds-page-animations-off) .inbox-rail-line,
-:global(.ds-page-animations-off) .inbox-rail-node,
-:global(.ds-page-animations-off) .inbox-row-chevron,
-:global(.ds-page-animations-off) .inbox-row-dot {
+.ds-page-animations-off .inbox-collapse,
+.ds-page-animations-off .inbox-detail,
+.ds-page-animations-off .inbox-rail-line,
+.ds-page-animations-off .inbox-rail-node,
+.ds-page-animations-off .inbox-row-chevron,
+.ds-page-animations-off .inbox-row-dot {
   transition-duration: 0.01ms !important;
   transition-delay: 0ms !important;
 }

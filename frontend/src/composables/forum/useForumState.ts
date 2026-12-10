@@ -54,6 +54,7 @@ import {useForumLimits} from './useForumLimits'
 import {useForumRecentPosts, type ForumRecentPostTab} from './useForumRecentPosts'
 import {useForumTitleStylesheet} from './useForumTitleStylesheet'
 import {useForumListMotion} from './useForumListMotion'
+import {pruneAndReleaseUnreferencedBindings} from './useForumBindingSync'
 import {onCommunityCacheUpdate, type CommunityCacheUpdate} from '../../services/community-cache-updates'
 import {useForegroundRefresh} from '../community/useForegroundRefresh'
 
@@ -1556,6 +1557,9 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   // =============== 本地草稿保存与恢复 ===============
   async function saveCurrentDraft(): Promise<void> {
     if (postDraft.editingPostId > 0 || postDraft.savingDraft || postDraft.submitting || postDraft.croppingCover) return
+    if (postDraft.bodyFormat !== 'plain') {
+      pruneAndReleaseUnreferencedBindings(postDraft.body, postDraft.bindings, true)
+    }
     const hasContent = Boolean(
       postDraft.title.trim()
       || postDraft.body.trim()
@@ -1624,6 +1628,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
           // 历史损坏 JSON 忽略附件绑定，仍保留正文与标题
         }
       }
+      pruneAndReleaseUnreferencedBindings(postDraft.body, postDraft.bindings, true)
       if (detail.missingFiles?.length) {
         message.warning(`部分本地文件已移动或删除，已跳过：${detail.missingFiles.join('、')}`)
       }
@@ -1853,6 +1858,8 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
 
   // =============== 提交前资源标签与配额校验 ===============
   function validateDraftBindings(body: string, bindings: ForumDraftBindings, allowPostOnlyResources: boolean): string | null {
+    // 兜底清理任何已不在正文中的本地附件，确保不会因滞留绑定阻断提交。
+    pruneAndReleaseUnreferencedBindings(body, bindings, allowPostOnlyResources)
     const referenced = new Set(extractReferencedResourceSlots(body))
     const boundLocalSlots = new Set<string>()
 
@@ -1869,12 +1876,6 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     for (const slot of referenced) {
       if (isTakenDownSlot(slot, bindings)) {
         return '正文中包含已被下架的资源，请先移除后再提交。'
-      }
-    }
-
-    for (const slot of boundLocalSlots) {
-      if (!referenced.has(slot)) {
-        return '存在已选择但尚未插入正文的附件，请点击底部托盘「插入正文」或先移除。'
       }
     }
 
@@ -1965,6 +1966,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       return
     }
     if (postDraft.bodyFormat !== 'plain') {
+      pruneAndReleaseUnreferencedBindings(postDraft.body, postDraft.bindings, true)
       const bindingError = validateDraftBindings(postDraft.body, postDraft.bindings, true)
       if (bindingError) {
         message.warning(bindingError)
@@ -2146,6 +2148,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.warning(`回复正文不能超过 ${replyLimits.bodyMaxChars.toLocaleString('en-US')} 个字符`)
       return
     }
+    pruneAndReleaseUnreferencedBindings(replyDraft.body, replyDraft.bindings, false)
     const bindingError = validateDraftBindings(replyDraft.body, replyDraft.bindings, false)
     if (bindingError) {
       message.warning(bindingError)
@@ -2220,6 +2223,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.warning(`回复正文不能超过 ${replyLimits.bodyMaxChars.toLocaleString('en-US')} 个字符`)
       return
     }
+    pruneAndReleaseUnreferencedBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false)
     const bindingError = validateDraftBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false)
     if (bindingError) {
       message.warning(bindingError)

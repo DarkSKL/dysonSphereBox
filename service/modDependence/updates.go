@@ -9,8 +9,14 @@ import (
 	"fmt"
 	"strings"
 
+	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
+	"DysonSphereBox/constant/logging"
 	sourceConstant "DysonSphereBox/constant/modDependence/source"
+	installAudit "DysonSphereBox/helper/modDependence/audit/install"
 	"DysonSphereBox/helper/modDependence/installer/contract"
+	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
+	"DysonSphereBox/helper/modDependence/installer/v2/diagnostic"
+	v2InstallError "DysonSphereBox/helper/modDependence/installer/v2/installerror"
 	v2Query "DysonSphereBox/helper/modDependence/installer/v2/query"
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreindex"
 	"DysonSphereBox/helper/modDependence/updates"
@@ -44,27 +50,39 @@ func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool)
 }
 
 // UpdateRemotePackage 将仍已安装的 Thunderstore 包更新到指定的更高 active 版本。
-// 职责：重新校验本地入口和远端目标，复用受控安装选项与安装审计，并确认旧入口已被迁移。
-// 使用：模组市场以 PackageUpdate.PackageKey 和 LatestPackage.Key 发起单包更新。
-// 边界：拒绝跨来源、跨身份、等版本和降级；取消、回滚、版本替换沿用安装器，进度仍使用目标 key。
-// 逻辑流：1. 校验 key => 2. 解析并校验更新目标 => 3. 强制主包安装以完成版本替换 => 4. 确认旧入口消失且目标已安装，否则返回错误。
+// 职责：提前注册目标 key 的取消句柄后再解析远端目标与执行版本替换，复用安装审计，并确认旧入口已被迁移。
+// 使用：模组市场或资源页以 PackageUpdate.PackageKey 和 LatestPackage.Key 发起单包更新。
+// 边界：拒绝跨来源、跨身份、等版本和降级；解析与安装全阶段均支持通过 targetPackageKey 取消，取消和冲突不记录为普通失败审计。
+// 逻辑流：1. 校验 key => 2. 持锁并提前注册取消句柄 => 3. 带上下文解析并校验更新目标 => 4. 强制主包安装以完成版本替换 => 5. 确认旧入口消失且目标已安装。
 func (service *InstallerService) UpdateRemotePackage(packageKey string, targetPackageKey string) (*contract.PackageInstallResult, error) {
 	packageKey = strings.TrimSpace(packageKey)
 	targetPackageKey = strings.TrimSpace(targetPackageKey)
 	if packageKey == "" || targetPackageKey == "" {
 		return nil, fmt.Errorf("已安装包 key 和更新目标 key 不能为空")
 	}
-	remote, err := updates.ResolveUpdate(packageKey, targetPackageKey)
+	finishLog := diagnostic.Begin(targetPackageKey, "更新 Mod 包", logging.User)
+	defer finishLog()
+	remote, result, err := v2Installer.InstallResolvedRemoteModPackageWithOptions(
+		targetPackageKey,
+		contract.InstallRemotePackageOptions{
+			ResetSession:       true,
+			ForceRootReinstall: true,
+		},
+		func(ctx context.Context) (*modDependenceResponse.RemoteModPackageDTO, error) {
+			return updates.ResolveUpdateWithContext(ctx, packageKey, targetPackageKey)
+		},
+	)
 	if err != nil {
+		if !v2InstallError.IsCancelled(err) && !v2InstallError.IsConflict(err) {
+			if remote != nil {
+				installAudit.RecordRemotePackageInstallFailure(*remote, err)
+			} else {
+				installAudit.RecordPackageFailure(targetPackageKey, "updateInstall", "更新 Mod 包失败", err)
+			}
+		}
 		return nil, err
 	}
-	result, err := service.installRemotePackageWithOptions(*remote, contract.InstallRemotePackageOptions{
-		ResetSession:       true,
-		ForceRootReinstall: true,
-	})
-	if err != nil {
-		return nil, err
-	}
+	installAudit.RecordRemotePackageInstallSuccess(result)
 
 	installedKeys, err := v2Query.ListInstalledPackageKeys()
 	if err != nil {

@@ -26,6 +26,7 @@ import {computed, h, nextTick, onDeactivated, ref, watch, type Component, type V
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumMediaImage from './forum-media-image.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
@@ -1241,11 +1242,9 @@ function onSearchInput(event: Event): void {
 
                 <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !isCoverFailed(item))}">
                   <div v-if="item.coverResourceId && !isCoverFailed(item)" class="item-cover">
-                    <img
-                      :key="coverUrlOf(item)"
+                    <ForumMediaImage
                       :src="coverUrlOf(item)"
-                      alt=""
-                      loading="lazy"
+                      mode="cover"
                       @error="handleCoverError(item)"
                     />
                   </div>

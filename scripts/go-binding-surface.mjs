@@ -4,7 +4,7 @@ import {basename, join, relative} from 'node:path';
 
 // 文件职责：从根 package main 沿本地 Go import 可达图计算「Wails 绑定接口面指纹」与「Go 源码内容指纹」，自动跳过未绑定/未引入的新模块及 cmd 独立工具，过滤纯函数体变更。
 // 使用：由 scripts/dev-launch.mjs 在启动判断与运行期热监听阶段调用；新模块仅在被注册/引入到主程序依赖图后才触发热更新。
-// 边界：只做只读词法扫描，不修改任何 Go 文件；对 main.go 与所有 enter.go 采用去注释全量指纹以覆盖 RegisterServices/Bind 变更。
+// 边界：只做只读词法扫描，不修改任何 Go 文件；对 Wails 入口与所有 enter.go 采用去注释全量指纹以覆盖 RegisterServices/Bind 变更。
 
 export const BACKEND_ROOT_FILES = ['main.go', 'app.go', 'go.mod'];
 
@@ -234,7 +234,7 @@ export function extractLocalGoImports(source, modulePrefix) {
 
 /**
  * 提取单个 Go 文件中可能影响 Wails bindings 的接口面文本：
- * - main.go、enter.go、go.mod：保留去注释全量内容（覆盖 Bind 与 RegisterServices 注册逻辑）
+ * - main.go、main_bindings.go、enter.go、go.mod：保留去注释全量内容（覆盖 Bind 与 RegisterServices 注册逻辑）
  * - 其余 .go 文件：保留 //go:build 指令、顶层 package/import/type/const/var 与顶层 func 签名，跳过函数体 { ... }
  */
 export function extractGoBindingSurface(source, relPath) {
@@ -244,7 +244,7 @@ export function extractGoBindingSurface(source, relPath) {
   }
   const clean = stripGoComments(source);
   const base = basename(normalizedRel);
-  if (normalizedRel === 'main.go' || base === 'enter.go') {
+  if (normalizedRel === 'main.go' || normalizedRel === 'main_bindings.go' || base === 'enter.go') {
     return clean.replace(/\s+/g, ' ').trim();
   }
 

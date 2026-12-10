@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"mime"
@@ -170,13 +171,16 @@ func DownloadCapturedFile(ctx context.Context, verified *VerifiedResource, requi
 	}
 	input.Session = &access
 	var download *VerifiedDownload
-	err = request.Stream(ctx, adapter, forumAPI.DownloadAPI, input, func(_ context.Context, resp *http.Response) error {
+	err = streamForumResource(ctx, adapter, forumAPI.DownloadAPI, input, func(resp *http.Response, redirectHeaders http.Header) error {
 		var writeErr error
-		download, writeErr = saveVerifiedDownload(resp, resource, resource.ID, requiredExt)
+		download, writeErr = saveVerifiedDownload(resp, redirectHeaders, resource, resource.ID, requiredExt)
 		return writeErr
 	})
 	if err != nil {
 		download.Cleanup()
+		if errors.Is(err, errInvalidOSSLocation) {
+			return nil, failure("requestFailed", errInvalidOSSLocation.Error())
+		}
 		return nil, forumRequestFailure(forumAPI.DownloadAPI, err)
 	}
 	return download, nil
@@ -191,8 +195,8 @@ func DownloadVerifiedFile(ctx context.Context, sessionKey string, resourceID uin
 	return DownloadCapturedFile(ctx, verified, requiredExt)
 }
 
-// saveVerifiedDownload 核对元数据、流式写入临时文件，并验证最终长度和摘要。
-func saveVerifiedDownload(resp *http.Response, resource forumAPI.Resource, resourceID uint, requiredExt string) (result *VerifiedDownload, resultErr error) {
+// saveVerifiedDownload 职责：流式暂存并校验字节数和 SHA-256；使用：托管资源下载；边界：直连摘要仅信任 Slim，校验失败清理暂存目录。
+func saveVerifiedDownload(resp *http.Response, redirectHeaders http.Header, resource forumAPI.Resource, resourceID uint, requiredExt string) (result *VerifiedDownload, resultErr error) {
 	expectedLength := resp.ContentLength
 	if header := strings.TrimSpace(resp.Header.Get("Content-Length")); header != "" {
 		parsed, err := strconv.ParseInt(header, 10, 64)
@@ -207,11 +211,20 @@ func saveVerifiedDownload(resp *http.Response, resource forumAPI.Resource, resou
 	if resource.Size > 0 && expectedLength != resource.Size {
 		return nil, failure("checksumMismatch", "下载文件长度与资源记录不一致")
 	}
-	expectedSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Content-SHA256")))
+	shaHeaders := resp.Header
+	recordedSHA := resource.SHA256
+	if redirectHeaders != nil {
+		shaHeaders = redirectHeaders
+		recordedSHA = strings.TrimSpace(recordedSHA)
+	}
+	expectedSHA := strings.ToLower(strings.TrimSpace(shaHeaders.Get("X-Content-SHA256")))
+	if redirectHeaders != nil && expectedSHA == "" {
+		expectedSHA = strings.ToLower(recordedSHA)
+	}
 	if expectedSHA == "" {
 		return nil, failure("checksumMismatch", "服务端未提供文件校验摘要")
 	}
-	if resource.SHA256 != "" && !strings.EqualFold(expectedSHA, resource.SHA256) {
+	if recordedSHA != "" && !strings.EqualFold(expectedSHA, recordedSHA) {
 		return nil, failure("checksumMismatch", "下载校验摘要与资源记录不一致")
 	}
 	tempDir, err := CreateDownloadTempDir("dl")
@@ -225,9 +238,10 @@ func saveVerifiedDownload(resp *http.Response, resource forumAPI.Resource, resou
 	}()
 
 	displayName := resource.Name
-	if disp := resp.Header.Get("Content-Disposition"); disp != "" {
-		if _, params, err := mime.ParseMediaType(disp); err == nil && strings.TrimSpace(params["filename"]) != "" {
+	for _, headers := range []http.Header{resp.Header, redirectHeaders} {
+		if _, params, err := mime.ParseMediaType(headers.Get("Content-Disposition")); err == nil && strings.TrimSpace(params["filename"]) != "" {
 			displayName = params["filename"]
+			break
 		}
 	}
 	safeName := SanitizeDownloadFilename(displayName, "forum-resource-"+strconv.FormatUint(uint64(resourceID), 10), requiredExt)

@@ -53,6 +53,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	}
 	db, err := shared.RequireDatabase()
 	if err != nil {
+		emitCleanupFailureSnapshot(trimmedKey, 0, status, errorMessage, err)
 		return err
 	}
 	record := installedModel.ModInstalledPackage{}
@@ -61,6 +62,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 			progressSnapshot.Remove(trimmedKey)
 			return nil
 		}
+		emitCleanupFailureSnapshot(trimmedKey, 0, status, errorMessage, err)
 		return err
 	}
 	// 已恢复的旧主包不再拥有待清理会话，重复调用必须保留成功安装的文件，同时清除残留的运行中内存快照。
@@ -71,6 +73,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	manifest := sessionstate.Manifest{}
 	if len(record.InstallManifest) > 0 {
 		if err := json.Unmarshal(record.InstallManifest, &manifest); err != nil {
+			emitCleanupFailureSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, err)
 			return err
 		}
 	}
@@ -82,6 +85,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	}
 	if err := cleanupFiles.CleanupFiles(db, record.PackageKey, manifest); err != nil {
 		logging.RecordDone(record.PackageKey, status, manifest, err)
+		emitCleanupFailureSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, err)
 		return err
 	}
 	manifest.CleanedAt = time.Now().Format(time.RFC3339Nano)
@@ -98,6 +102,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 		return sessionsnapshot.RestorePreviousPackage(tx, record.PackageKey, manifest)
 	}); err != nil {
 		logging.RecordDone(record.PackageKey, status, manifest, err)
+		emitCleanupFailureSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, err)
 		return err
 	}
 	syncCleanedProgressSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, manifest)
@@ -148,10 +153,41 @@ func syncCleanedProgressSnapshot(packageKey string, progress int, status string,
 	})
 }
 
+// emitCleanupFailureSnapshot 在会话清理提前失败时推送仅运行时失败事件。
+// 职责：确保清理失败时内存快照与前端立即退出 running 状态，展示真实清理错误信息。
+// 使用：cleanupInterruptedWithMessage 在解析 manifest、清理文件或提交事务失败返回前，以及 CleanupFailed 兜底时调用。
+// 边界：只写 RuntimeOnly 快照与事件，不覆盖数据库 install_state 或 manifest.CleanedAt，保留后续重试清理所需的恢复证据。
+func emitCleanupFailureSnapshot(packageKey string, progress int, status string, errorMessage string, cleanupErr error) {
+	trimmedKey := strings.TrimSpace(packageKey)
+	if trimmedKey == "" {
+		return
+	}
+	detail := strings.TrimSpace(errorMessage)
+	if cleanupErr != nil && strings.TrimSpace(cleanupErr.Error()) != "" {
+		if detail != "" {
+			detail = fmt.Sprintf("%s；清理失败：%v", detail, cleanupErr)
+		} else {
+			detail = fmt.Sprintf("清理失败：%v", cleanupErr)
+		}
+	}
+	if detail == "" {
+		detail = status
+	}
+	progressEvent.RuntimeOnly(progressPayload.Payload{
+		PackageKey:   trimmedKey,
+		Stage:        "failed",
+		Status:       status,
+		Percent:      progresscalc.Clamp(progress),
+		Message:      detail,
+		State:        string(installConstant.StateFailed),
+		ErrorMessage: detail,
+	})
+}
+
 // CleanupFailed 在安装失败后执行会话清理并返回原错误。
 // 职责：把普通失败和取消失败映射为对应状态，串联清理错误并同步更新内存快照与终态事件。
 // 使用：安装主流程、冲突终止和 artifact 处理阶段捕获错误后调用。
-// 边界：清理失败时返回包装错误；清理成功时保留原始错误供上层判断。
+// 边界：清理失败时仍确保推送仅运行时失败快照并返回包装错误；清理成功时保留原始错误供上层判断。
 func CleanupFailed(packageKey string, err error) error {
 	status := "安装失败"
 	if v2InstallError.IsCancelled(err) {

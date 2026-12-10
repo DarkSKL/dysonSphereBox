@@ -256,6 +256,9 @@ func (c call) send(ctx context.Context) (*http.Response, error) {
 	if c.plan.authenticated {
 		req.Header.Set(systemAPI.AccountTokenHeader, c.session.Credential)
 	}
+	if c.plan.desc.OSSRedirect {
+		req.Header.Set("X-OSS-Redirect", "1")
+	}
 	if c.input.Range != "" {
 		req.Header.Set("Range", c.input.Range)
 	}

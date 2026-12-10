@@ -1258,7 +1258,7 @@ const chartAriaLabel = computed(() => {
   }
 }
 
-:global(.ds-page-animations-off) .ring-skeleton-sweep {
+.ds-page-animations-off .ring-skeleton-sweep {
   animation: none;
 }
 </style>

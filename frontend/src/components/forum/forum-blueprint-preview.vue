@@ -19,7 +19,6 @@ import {
 } from '@lucide/vue'
 import {
   computed,
-  defineAsyncComponent,
   nextTick,
   onActivated,
   onBeforeUnmount,
@@ -61,6 +60,7 @@ import {
   type Pooled3dInstance,
 } from '../../services/forum-blueprint-preview-cache'
 import type {ForumResource} from '../../types/forum'
+import {defineResilientAsyncComponent} from '../../utils/async-component'
 import OrbitalLoader from '../common/orbital-loader.vue'
 
 // =============== 论坛蓝图多视图预览舞台 ===============
@@ -72,7 +72,7 @@ import OrbitalLoader from '../common/orbital-loader.vue'
 //      立体预览经官方 BlueprintEditorBridge（retainOnDeactivate + 主题隔离）页内暂停保活 + 离页停靠 viewer3dLivePool；
 //   2. 切换账号或切服时由缓存中心统一释放全部活 WebGL 实例并清空缓存。
 
-const ForumBlueprintPlanarPreview = defineAsyncComponent(() => import('./forum-blueprint-planar-preview.vue'))
+const ForumBlueprintPlanarPreview = defineResilientAsyncComponent(() => import('./forum-blueprint-planar-preview.vue'))
 
 interface PlanarPreviewExposed {
   hasSelection: () => boolean

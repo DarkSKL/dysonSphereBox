@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   updateVersion?: string
   updateDisabled?: boolean
   updating?: boolean
+  cancelling?: boolean
   uninstalling?: boolean
   progress?: number
   progressStatus?: string
@@ -23,6 +24,7 @@ const props = withDefaults(defineProps<{
   updateVersion: '',
   updateDisabled: false,
   updating: false,
+  cancelling: false,
   uninstalling: false,
   progress: 0,
   progressStatus: '',
@@ -79,9 +81,9 @@ function updateResource(): void {
   if (!upgradeDisabled.value) emit('update', props.packageKey)
 }
 
-// 说明：取消只作用于当前更新，修复只作用于当前冲突，不受全局升级禁用影响。
+// 说明：取消只作用于当前更新，修复只作用于当前冲突，不受全局升级禁用影响；取消提交中禁用重复点击。
 function cancelUpdate(): void {
-  if (props.updating && !props.uninstalling) emit('cancel', props.packageKey)
+  if (props.updating && !props.uninstalling && !props.cancelling) emit('cancel', props.packageKey)
 }
 
 function repairConflict(): void {
@@ -129,9 +131,9 @@ function repairConflict(): void {
         v-if="updating"
         type="button"
         class="market-resource-card__action"
-        title="取消更新"
-        aria-label="取消更新"
-        :disabled="uninstalling"
+        :title="cancelling ? '正在取消更新' : '取消更新'"
+        :aria-label="cancelling ? '正在取消更新' : '取消更新'"
+        :disabled="uninstalling || cancelling"
         @click.stop="cancelUpdate"
       >
         <X :size="13" :stroke-width="1.8" aria-hidden="true" />

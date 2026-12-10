@@ -418,14 +418,32 @@ export const useModPageState = () => {
   try {
     await CancelRemotePackageInstall(key)
     nextPackageOperationVersion(key)
-    markPackageFailure(key, new Error('安装已取消'))
-    message.warning('已取消安装。')
+    await restoreInstallProgressSnapshots()
+    await syncInstalledPackageKeys(true)
+    if (!packageFailureMessages.value[key]?.includes('清理失败')) {
+      markPackageFailure(key, new Error('安装已取消'))
+      message.warning('已取消安装。')
+    } else {
+      message.error(`安装取消清理未完成：${packageFailureMessages.value[key]}`)
+    }
   } catch (error) {
-    message.error(`取消安装失败：${formatErrorMessage(error)}`)
+    const errorText = formatErrorMessage(error)
+    const noActiveInstall = errorText.includes('当前没有正在安装的整合包')
     packageProgressStatus.value[key] = previousStatus
     installingPackageKeys.value[key] = false
     await restoreInstallProgressSnapshots()
     await syncInstalledPackageKeys(true)
+    if (noActiveInstall && !installingPackageKeys.value[key]) {
+      if (installedPackageKeys.value[key]) {
+        message.info('该模组安装已完成。')
+      } else if (packageConflicts.value[key]) {
+        message.warning('安装存在文件冲突，请点击修复处理。')
+      } else {
+        message.info('未检测到正在运行的安装任务，已刷新最新状态。')
+      }
+    } else {
+      message.error(`取消安装失败：${errorText}`)
+    }
   } finally {
     cancellingPackageKeys.value[key] = false
   }

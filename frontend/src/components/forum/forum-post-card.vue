@@ -597,13 +597,13 @@ function handleOpenAuthor(): void {
   white-space: nowrap;
 }
 
-:global(.ds-page-animations-off) .cover-img,
-:global(.ds-page-animations-off) .cover-base {
+.ds-page-animations-off .cover-img,
+.ds-page-animations-off .cover-base {
   transition: none;
   transform: none;
 }
 
-:global(.ds-page-animations-off) .cover-base::after {
+.ds-page-animations-off .cover-base::after {
   display: none;
   animation: none;
 }

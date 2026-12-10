@@ -2,7 +2,7 @@ package forum
 
 // 文件职责：将论坛接口接入盒子服务器请求适配器并保留前端错误契约。
 // 使用：论坛 JSON 读取、写入与文件传输。
-// 边界：网络层产生的底层诊断在 Go 内映射为固定文案，含 HTTP 429 限频解析。
+// 边界：网络层产生的底层诊断在 Go 内映射为固定文案，包含请求体超限与限频错误。
 
 import (
 	"context"
@@ -26,9 +26,10 @@ func DoJSON[T any](ctx context.Context, desc *api.ApiDesc, input request.Input) 
 }
 
 // forumRequestFailure 将请求阶段失败映射到论坛前端支持的稳定错误。
-// 职责：分类处理超时、取消、鉴权、限频（HTTP 429）、404 与业务错误。
+// 职责：分类处理超时、取消、鉴权、请求体超限、限频、404 与业务错误。
 // 使用：DoJSON、DoMultipart 与 DownloadVerifiedFile 失败分支调用。
 // 边界：不透传未受控底层网络字符串给界面。
+// 逻辑流：先处理上下文和缓存错误，再按请求失败阶段映射；HTTP 413 优先识别业务原因，代理或未知原因回退到请求体超限。
 func forumRequestFailure(desc *api.ApiDesc, err error) error {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -66,6 +67,15 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		case request.BusinessFailed:
 			return businessFailure(detail.Code, detail.Data)
 		case request.HTTPFailed:
+			if detail.Status == http.StatusRequestEntityTooLarge {
+				if detail.Protocol && detail.Code == 7 {
+					mapped := businessFailure(detail.Code, detail.Data)
+					if domain, ok := mapped.(*requestError); ok && domain.Reason != "requestFailed" {
+						return domain
+					}
+				}
+				return failure("requestTooLarge", requestTooLargeMessage)
+			}
 			if detail.Status == http.StatusTooManyRequests {
 				return rateLimitFailure(detail.Data)
 			}

@@ -207,6 +207,9 @@ func validateDesc(desc *api.ApiDesc) error {
 		len(desc.AfterMiddleware) != 0 || desc.UploadTimeout != 0) {
 		return fmt.Errorf("流式读取需要 GET 和对应的响应处理阶段")
 	}
+	if desc.OSSRedirect && desc.Response != api.FileResponse && desc.Response != api.RangeResponse {
+		return fmt.Errorf("OSS 直连需要文件或媒体响应")
+	}
 	for _, source := range desc.Cache.HitSource {
 		if source.API == "" || source.API == desc.ID {
 			return fmt.Errorf("缓存失效来源无效")

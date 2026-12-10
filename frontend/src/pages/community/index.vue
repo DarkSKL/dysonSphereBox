@@ -390,12 +390,17 @@ watch(accountSessionKey, () => {
 }
 
 .home-bands {
+  // 轮播主舞台与加载骨架共用同一套响应式高度公式，大屏按容器宽与视口高协同增高，避免加载完成后发生高度跳变。
+  --community-banner-stage-height: clamp(244px, min(26cqi, 35vh), 420px);
+  --community-banner-stage-height-flat: clamp(232px, min(24.5cqi, 33.5vh), 400px);
   display: flex;
   flex-direction: column;
   gap: 24px;
 }
 
 .banner-skeleton-stage {
+  width: 100%;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -404,7 +409,7 @@ watch(accountSessionKey, () => {
 
 .banner-skeleton-deck {
   position: relative;
-  height: 244px;
+  height: var(--community-banner-stage-height);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -819,12 +824,13 @@ watch(accountSessionKey, () => {
   }
 }
 
-// 双行横向区块滑轨：按容器宽度自动铺满完整整数列，避免边缘截断半张卡片；配合缓动步进与底部区块进度指示。
+// 双行横向区块滑轨：按容器宽度自动铺满完整整数列，避免边缘截断半张卡片；配合缓动步进、滚动链隔离与底部区块进度指示。
 .dual-row-rail {
   display: flex;
   align-items: stretch;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior: contain;
   padding: 2px;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -1023,6 +1029,23 @@ watch(accountSessionKey, () => {
 @keyframes rail-more-pulse {
   0%, 100% { opacity: 0.38; }
   50% { opacity: 0.95; }
+}
+
+@media (min-width: 1440px) {
+  .banner-skeleton-overlay {
+    padding: 28px 34px;
+  }
+
+  .banner-empty-stage {
+    min-height: 168px;
+    padding: 24px 32px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .banner-skeleton-overlay {
+    padding: 32px 40px;
+  }
 }
 
 @media (max-width: 820px) {

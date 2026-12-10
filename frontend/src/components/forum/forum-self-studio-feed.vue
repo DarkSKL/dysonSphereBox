@@ -13,6 +13,7 @@ import {
 import type {DropdownOption} from 'naive-ui'
 import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
+import ForumMediaImage from './forum-media-image.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
 import type {ForumMySection} from '../../composables/forum/useForumState'
 import {buildForumMediaUrl} from '../../services/forum'
@@ -426,11 +427,9 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
             class="row-thumb"
             @click="emit('open-post', item)"
           >
-            <img
-              :key="coverUrlOf(item)"
+            <ForumMediaImage
               :src="coverUrlOf(item)"
-              alt=""
-              loading="lazy"
+              mode="cover"
               @error="handleCoverError(item)"
             />
           </div>
