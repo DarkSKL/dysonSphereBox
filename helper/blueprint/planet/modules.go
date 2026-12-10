@@ -531,6 +531,34 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			markPlaced(index)
 			return true, nil
 		}
+		rotatedSingle := false
+		trySingleRotation := func(source moduleTemplate) bool {
+			if !singleVerified || rotatedSingle {
+				return false
+			}
+			rotatedSingle = true
+			// 赤道同额定形状已经实摆失败。只短试中纬中心，原纬区列表、缓存和时窗不改动。
+			rotateCtx, stop := search.WithActiveTimeout(ctx, 3*time.Second)
+			defer stop()
+			before := last
+			defer func() { last = before }()
+			for _, target := range equatorialPlacementRegions(ordered, false) {
+				key := templateBuildKey{target.Value + "/" + identity, independentWorkers, "independent"}
+				// 不能为了旋转去越过本应先实摆且已有原生形状的纬区。
+				if rotateCtx.Err() != nil || hasVerifiedTemplate(rotateCtx, templates, key) {
+					break
+				}
+				shape, cursorKey := cachedModuleRotation(rotateCtx, templates, source, regions[0].Value, target)
+				if cursorKey == "" {
+					continue
+				}
+				if moved, _ := place(rotateCtx, shape, cursorKey, target, true); moved {
+					trial.usedFastSite = true
+					return true
+				}
+			}
+			return false
+		}
 		triedEquatorialRegions, equatorialUnplaced, triedSubdivision := false, false, false
 		var timedRegion build.DensityLatitudeOption
 		trySubdivision := func(region build.DensityLatitudeOption) bool {
@@ -680,10 +708,19 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				quick, quickKey := input.Options, "single-verified/"+key
 				quick.firstVerifiedLayout = true
 				quickCtx, stop := search.WithActiveTimeout(ctx, singleVerifiedBlockWindow)
-				shape := cachedIndependentTemplate(quickCtx, templates, quickKey, quickKey, quick, material, independentWorkers, region, false, false)
+				var shape moduleTemplate
+				if value, found := templates.Load(quickKey); found {
+					noteTemplateHit(ctx)
+					shape = value.(moduleTemplate)
+				} else {
+					shape = cachedIndependentTemplate(quickCtx, templates, quickKey, quickKey, quick, material, independentWorkers, region, false, false)
+				}
 				priorFailure := last
+				knownUnplaced := false
 				if shape.err == nil && quickCtx.Err() == nil {
-					placed, _ = place(quickCtx, shape, quickKey, region, true)
+					var placementErr error
+					placed, placementErr = place(quickCtx, shape, quickKey, region, true)
+					knownUnplaced = !placed && placementErr == nil && quickCtx.Err() == nil && cursors[quickKey].exhausted
 				}
 				stop()
 				if err := ctx.Err(); err != nil {
@@ -692,6 +729,13 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				if placed {
 					trial.usedFastSite = true
 					break
+				}
+				if knownUnplaced && trySingleRotation(shape) {
+					placed = true
+					break
+				}
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 				last = priorFailure
 			}
@@ -734,6 +778,10 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			}
 			if region.Value == regions[0].Value {
 				equatorialUnplaced = true
+				if cursors[key].exhausted && trySingleRotation(template) {
+					placed = true
+					break
+				}
 			}
 		}
 		if !placed && timedRegion.Value != "" {

@@ -59,25 +59,32 @@ func cachedRegionRotation(ctx context.Context, cache *sync.Map, from string, tar
 		if !ok {
 			continue
 		}
-		source := v.(moduleTemplate)
-		if source.err != nil || source.generated.SurfacePlan == nil || source.generated.LogisticsSummary == nil || len(source.document.Buildings) == 0 {
-			continue
-		}
-		key := rotatedTemplateKey{&source.document.Buildings[0], target.Value}
-		stored, ok := cache.Load(key)
-		if !ok {
-			shape := rotateModuleTemplate(ctx, source, from, target)
-			if ctx.Err() != nil {
-				return moduleTemplate{}, ""
-			}
-			stored, _ = cache.LoadOrStore(key, shape)
-		}
-		shape := stored.(moduleTemplate)
-		if len(shape.document.Buildings) > 0 {
-			return shape, fmt.Sprintf("rotated/%p/%s", key.first, target.Value)
+		if shape, key := cachedModuleRotation(ctx, cache, v.(moduleTemplate), from, target); key != "" {
+			return shape, key
 		}
 	}
 	return moduleTemplate{}, ""
+}
+
+// cachedModuleRotation 职责：复用指定合规实图的旋转结果；使用：已有形状需要试摆另一纬区时；边界：实际占地仍重验，取消不缓存。
+func cachedModuleRotation(ctx context.Context, cache *sync.Map, source moduleTemplate, from string, target build.DensityLatitudeOption) (moduleTemplate, string) {
+	if ctx.Err() != nil || source.err != nil || source.generated.SurfacePlan == nil || source.generated.LogisticsSummary == nil || len(source.document.Buildings) == 0 {
+		return moduleTemplate{}, ""
+	}
+	key := rotatedTemplateKey{&source.document.Buildings[0], target.Value}
+	stored, ok := cache.Load(key)
+	if !ok {
+		shape := rotateModuleTemplate(ctx, source, from, target)
+		if ctx.Err() != nil {
+			return moduleTemplate{}, ""
+		}
+		stored, _ = cache.LoadOrStore(key, shape)
+	}
+	shape := stored.(moduleTemplate)
+	if len(shape.document.Buildings) == 0 {
+		return moduleTemplate{}, ""
+	}
+	return shape, fmt.Sprintf("rotated/%p/%s", key.first, target.Value)
 }
 
 // rotateModuleTemplate 职责：把赤道工区转到目标纬带中心，或将同档工区旋转半周到对侧。使用：复用独立设备布局。

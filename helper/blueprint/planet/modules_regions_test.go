@@ -24,12 +24,13 @@ import (
 
 // TestManufacturingUsesPreviouslySkippedSouthernBand 职责：在原固定列表漏试的南第二纬带连续放下两个32机模块；使用：真实生成、地形与整星编解码；边界：测试只有此纬带是陆地，不能借用赤道落位。
 func TestManufacturingUsesPreviouslySkippedSouthernBand(t *testing.T) {
-	t.Run("完整选区", func(t *testing.T) { verifySouthernBand(t, false, false) })
-	t.Run("可在已用星之间分摊", func(t *testing.T) { verifySouthernBand(t, true, false) })
-	t.Run("原星中心选区复核", func(t *testing.T) { verifySouthernBand(t, false, true) })
+	t.Run("完整选区", func(t *testing.T) { verifySouthernBand(t, false, false, false) })
+	t.Run("可在已用星之间分摊", func(t *testing.T) { verifySouthernBand(t, true, false, false) })
+	t.Run("原星中心选区复核", func(t *testing.T) { verifySouthernBand(t, false, true, false) })
+	t.Run("单星赤道实摆失败后复用", func(t *testing.T) { verifySouthernBand(t, false, false, true) })
 }
 
-func verifySouthernBand(t *testing.T, canRelocate, centersOnly bool) {
+func verifySouthernBand(t *testing.T, canRelocate, centersOnly, single bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -51,8 +52,11 @@ func verifySouthernBand(t *testing.T, canRelocate, centersOnly bool) {
 		t.Fatalf("回归样例必须是两个32机喷涂铁块模块：%+v", base.Productions)
 	}
 	needPower := true
-	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, Plan: base, CanRelocate: canRelocate, CenterRegionsOnly: centersOnly},
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{PlanetID: 101, Plan: base, CanRelocate: canRelocate, CenterRegionsOnly: centersOnly, SinglePlanet: single},
 		Options: ProductionOptions{Setting: build.Setting{NeedPower: &needPower, BeltLv: 3, InserterLv: 3}}}
+	if single {
+		input.Options.subdivision = &moduleSubdivision{}
+	}
 	for _, raw := range base.RawInputs {
 		input.Plan.Ports = append(input.Plan.Ports, industryplan.Port{ItemID: raw.ItemID, Kind: "external", RatePerMinute: raw.RatePerMinute})
 	}
@@ -77,9 +81,12 @@ func verifySouthernBand(t *testing.T, canRelocate, centersOnly bool) {
 	if err := appendManufacturing(ctx, &req, input, &actual, catalog); err != nil {
 		t.Fatalf("已有完整南纬干地却提前迁移制造：%v", err)
 	}
-	// 三档都可把同一赤道原图转到南侧，两个模块在不同经度复用这份图。
+	// 各档都可把同一赤道原图转到南侧，两个模块在不同经度复用这份图。
 	if len(generationAttempts) != 1 {
 		t.Fatalf("南半球已有可施工形状却重新生成了模板，各次装配候选数 %v", generationAttempts)
+	}
+	if single && !input.Options.subdivision.usedFastSite {
+		t.Fatal("单星旋转实摆必须保留后置失败时的完整原档回退")
 	}
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	modules := map[string]int{}
