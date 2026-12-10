@@ -162,10 +162,6 @@ func (idx *obstacleIndex) addElevatedBeltObstacles(objects []Object, catalog *pl
 func (idx obstacleIndex) crossGroupElevatedBeltConflict(objects []Object, catalog *placement.Catalog) bool {
 	if len(idx.elevatedBelts) != 0 {
 		for i := range objects {
-			// 电弧炉沿用已落位炉盒筛选新带的方向，新增炉体的整星装配仍有原版终检。
-			if objects[i].Building.ItemID == 2302 {
-				continue
-			}
 			if elevatedBeltBuildingBoxes(&objects[i], catalog, func(bounds beltBuildingBounds) bool {
 				return visitBeltBuildingCells(bounds, func(cell [3]int) bool {
 					for _, belt := range idx.elevatedBelts[cell] {
