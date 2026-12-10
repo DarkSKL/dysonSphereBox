@@ -130,7 +130,7 @@ func MinimumFactoryInserterMW(catalog *facts.Catalog, dataset string, rows []qua
 	return total
 }
 
-// estimatedFactoryEquipmentMW 按施工带速和堆叠机位估算初排辅机用电，供分担大单的建设星选电源。
+// estimatedFactoryEquipmentMW 按施工带速和堆叠机位估算辅机用电，为工地的燃料与发电机组报价。
 // 使用：常规矿区按一机一塔、制造按每块一塔估算待机。边界：组合工区、配船、接收器及实际塔数由实物复算。
 func estimatedFactoryEquipmentMW(ctx context.Context, catalog *facts.Catalog, req Request, site *location, minimumArms float64) float64 {
 	if req.ConstructionBeltLevel <= 0 || req.ConstructionInserterLevel <= 0 {

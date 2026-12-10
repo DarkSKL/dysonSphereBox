@@ -1,6 +1,8 @@
 package industryplan
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
 
@@ -54,6 +56,30 @@ func TestSinglePlanetSmelterPowerIncludesInserters(t *testing.T) {
 			len(c.result.EnergyNeeds) != 1 || c.result.EnergyNeeds[0] != (quant.ItemRate{ItemID: 1802, RatePerMinute: fuel}) || site.balance[1802] != -fuel {
 			t.Fatalf("%d 级分拣器：机组 %+v，燃料目标 %+v，工地净额 %v", tc.level, power, c.result.EnergyNeeds, site.balance)
 		}
+	}
+}
+
+// TestSinglePlanetShippingQuoteKeepsOriginal 报价为厂内运输增发电，电厂占地受限时同星可恢复原报价。
+func TestSinglePlanetShippingQuoteKeepsOriginal(t *testing.T) {
+	req := Request{EnablePower: true, EnableFuel: true, Quant: quant.Request{Targets: []quant.Target{{ItemID: 1101, RatePerMinute: 1800}}},
+		ConstructionInserterLevel: 3, ConstructionBeltLevel: 3, ConstructionDroneCargo: 25,
+		Energy: EnergySettings{Default: EnergyChoice{Mode: "fixed", FacilityID: 2204, FuelItemID: 1006}}}
+	world := World{Planets: []Planet{{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true,
+		Resources: []Resource{{ItemID: 1001, Kind: "solid", Count: 1000}, {ItemID: 1006, Kind: "solid", Count: 1000}}}}}
+	var quotes []PowerPlan
+	result, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		if !site.SinglePlanet || site.PlanetID != 101 || site.Power == nil || site.Power.FuelItemID != 1006 {
+			t.Fatalf("单星工地或指定煤电改变：%+v", site.Power)
+		}
+		quotes = append(quotes, *site.Power)
+		if len(quotes) == 1 {
+			return PlanetActual{}, &PowerSiteError{FacilityID: 2204, Placed: site.Power.Count - 1, Err: errors.New("本星燃料机组用地有限")}
+		}
+		return PlanetActual{Ports: site.Ports, Power: site.Power}, nil
+	}, nil)
+	if err != nil || !result.Verified || len(quotes) != 2 || quotes[1].Count >= quotes[0].Count ||
+		quotes[1].FuelRatePerMinute >= quotes[0].FuelRatePerMinute || len(result.AchievedTargets) != 1 || result.AchievedTargets[0].RatePerMinute != 1800 {
+		t.Fatalf("同星燃料机组候选 %+v，交付 %+v，状态 %s，错误 %v", quotes, result.AchievedTargets, result.Status, err)
 	}
 }
 

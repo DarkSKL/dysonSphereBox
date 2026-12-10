@@ -65,7 +65,7 @@ func energyCandidateForTest(t *testing.T, req Request, loads map[int64]float64) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &candidate{req: req, world: map[int64]*location{}, profile: profile, sphereUsed: map[int64]float64{}}
+	c := &candidate{ctx: t.Context(), req: req, world: map[int64]*location{}, profile: profile, sphereUsed: map[int64]float64{}}
 	for id, load := range loads {
 		planet := Planet{ID: id, StarID: id / 100, Name: "测试星球", Buildable: true, ResourcesKnown: true, WindFactor: 1, Position: [3]float64{float64(id) * 10000, 0, 0}}
 		c.ids = append(c.ids, id)

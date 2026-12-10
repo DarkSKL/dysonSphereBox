@@ -33,6 +33,39 @@ func TestByproductRetuneChecksLocalContract(t *testing.T) {
 	}
 }
 
+// TestByproductSingleFuelQuoteKeepsProcessingRate 同星仓位被新增机组占用时，先恢复该星同档加工的原机组报价。
+func TestByproductSingleFuelQuoteKeepsProcessingRate(t *testing.T) {
+	const hydrogen, graphite = 1120, 1109
+	data, err := quant.LoadVanillaDataset("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cracking := slices.Index(data.Choices["高能石墨"], data.RecipeByID[58]) + 1
+	off := false
+	req := Request{Quant: quant.Request{Targets: []quant.Target{{ItemID: hydrogen, RatePerMinute: 300}},
+		Scheme: quant.Scheme{ItemRecipeChoices: map[string]int{"高能石墨": cracking}}},
+		EnableMining: &off, EnablePower: true, EnableFuel: true, ConstructionDroneCargo: 25, ConstructionBeltLevel: 3, ConstructionInserterLevel: 3,
+		Energy:          EnergySettings{Default: EnergyChoice{Mode: "fixed", FacilityID: 2204, FuelItemID: 1006}},
+		StoragePlanetID: 101, StorageMinutes: 6000, AllowByproductSupplement: true, ByproductProductIDs: []int{graphite}}
+	world := World{Planets: []Planet{{ID: 101, StarID: 1, Buildable: true, ResourcesKnown: true}}}
+	var generators []int
+	result, err := Plan(t.Context(), req, world, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		for _, p := range site.Ports {
+			if p.Kind == "storage" && p.ItemID == hydrogen {
+				generators = append(generators, site.Power.Count)
+				if len(generators) == 1 {
+					return PlanetActual{}, &StorageSiteError{ItemID: hydrogen, MissingStations: 100, Err: errors.New("该报价的电厂占用了仓储用地")}
+				}
+			}
+		}
+		return PlanetActual{Ports: site.Ports, Power: site.Power}, nil
+	}, nil)
+	if err != nil || !result.Verified || len(generators) != 2 || generators[0] <= generators[1] ||
+		!slices.Equal(result.AchievedTargets, req.Quant.Targets) || !slices.Equal(result.ByproductProducts, []quant.Target{{ItemID: graphite, RatePerMinute: 600}}) {
+		t.Fatalf("工地报价 %v，主单 %v，加工 %v，说明 %v，错误 %v", generators, result.AchievedTargets, result.ByproductProducts, result.Warnings, err)
+	}
+}
+
 // TestByproductDeliveryAndStorage 核对交付、加工和仓储使用同一份物料余额。
 func TestByproductDeliveryAndStorage(t *testing.T) {
 	const oil, hydrogen, fuelRod = 1114, 1120, 1801

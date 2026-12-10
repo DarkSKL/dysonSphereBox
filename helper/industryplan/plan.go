@@ -409,7 +409,14 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	singleReq := req
 	singleReq.probeSharedMining = validate != nil
 	singleIndex, singleEvaluations := 0, 0
-	nextSingle := func() (evaluated, bool, error) {
+	var sameRateLocal *evaluated
+	nextSingle := func(tried map[string]bool) (evaluated, bool, error) {
+		if original := sameRateLocal; original != nil && original.single {
+			sameRateLocal = nil
+			if !tried[fingerprint(original.result, nil)] {
+				return *original, true, nil
+			}
+		}
 		for singleIndex < len(centers) {
 			if err := search.Checkpoint(ctx); err != nil {
 				return evaluated{}, false, err
@@ -437,9 +444,24 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			singleEvaluations++
 			item := fuel.evaluateEnergy(ctx, localReq, base, world, planets, localIDs, localIDs, profile, policy, progress)
 			progress(Progress{Phase: "assign", Completed: singleEvaluations, Total: len(centers), PlanetID: id, Trace: &ProgressTrace{Kind: "center-probe"}})
-			if singlePlanetDelivery(req, item, id) {
-				return evaluated{result: item, policy: policy, single: true}, true, nil
+			if !singlePlanetDelivery(req, item, id) {
+				continue
 			}
+			original := evaluated{result: item, policy: policy, single: true}
+			site := item.Planets[0]
+			if validate == nil || !localReq.EnableFuel || localReq.ConstructionDroneCargo <= 0 ||
+				len(site.Plan.Productions) == 0 || site.Power == nil || site.Power.FuelItemID == 0 {
+				return original, true, nil
+			}
+			// 自产燃料的工地也要把辅机与本星配送算进首次施工报价。预估增量占满矿源或地表时，仍可建原合同。
+			policy.estimateLocalPower = true
+			withShipping := fuel.evaluateEnergy(ctx, localReq, base, world, planets, localIDs, localIDs, profile, policy, progress)
+			if singlePlanetDelivery(req, withShipping, id) && withShipping.Planets[0].Power != nil &&
+				!slices.Equal(site.Power.Sources, withShipping.Planets[0].Power.Sources) {
+				sameRateLocal = &original
+				return evaluated{result: withShipping, policy: policy, single: true}, true, nil
+			}
+			return original, true, nil
 		}
 		return evaluated{}, false, nil
 	}
@@ -538,7 +560,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		orderSeeds()
 	}
 	defer func() { out.Candidates = inspectedAssignments + singleEvaluations }()
-	current, single, err := nextSingle()
+	current, single, err := nextSingle(nil)
 	if err != nil {
 		return Result{}, err
 	}
@@ -695,7 +717,6 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 	surveyedCenters := map[int64]bool{}
 	dryCenters := map[int64]bool{}
 	preliminaryDryCenters := map[int64]bool{}
-	var sameRateLocal *evaluated
 	var failures []string
 	defer func() {
 		if !out.Verified && len(failures) > 0 {
@@ -1054,7 +1075,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 					}
 				}
 			}
-			alternative, ok, err := nextSingle()
+			alternative, ok, err := nextSingle(tried)
 			if err != nil {
 				return Result{}, err
 			}
