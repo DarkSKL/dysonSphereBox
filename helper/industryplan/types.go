@@ -246,6 +246,10 @@ type PlanetActual struct {
 	Warnings        []string        `json:"warnings"`
 	Artifact        any             `json:"-"`
 	Power           *PowerPlan      `json:"power,omitempty"`
+	// LocalFreight 记录实摆中已有本地配送预算的货量；只在同次补电试价中使用，nil 表示没有本地计量结果。
+	LocalFreight []quant.ItemRate `json:"-"`
+	// FuelFeedMW 记录实际燃料机组附带的分拣器和塔等耗电，换机组的试价会先扣除这部分。
+	FuelFeedMW float64 `json:"-"`
 }
 
 // Validator 职责：在父任务下生成和复核一颗星球；使用：Plan；边界：取消随父任务传播。

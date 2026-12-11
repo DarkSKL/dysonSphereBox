@@ -12,6 +12,7 @@ import (
 
 	"DysonSphereBox/helper/factory/statistics/facts"
 	"DysonSphereBox/helper/industryplan"
+	"DysonSphereBox/helper/quant"
 )
 
 type localDroneEndpoint struct {
@@ -187,6 +188,7 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 	slots := localFreightSlots(req, input.Plan, actual, cargo)
 	sending, fleet := map[int]bool{}, map[int]float64{}
 	var details, unknown []string
+	freight := []quant.ItemRate{}
 	var power float64
 	catalog, _ := facts.Load()
 	for _, item := range slices.Sorted(maps.Keys(slots)) {
@@ -210,6 +212,7 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 				return localFleetFailure(req.PlanetID, item, int(math.Ceil(need)), available, fmt.Sprintf("%s的实际带口每分钟必须接货。即使全部满载并走最近塔对，至少需要 %.1f 架无人机，所有可派机的现有供需塔合计只有 %d 个机位，需分散工序或增设接驳塔。", name, need, available))
 			}
 			power += mw
+			freight = append(freight, quant.ItemRate{ItemID: item, RatePerMinute: rate})
 			details = append(details, fmt.Sprintf("%s %.1f 件/分", name, rate))
 		}
 	}
@@ -313,6 +316,7 @@ func accountLocalFreight(req *Request, input ProductionRequest, actual *industry
 	if len(unknown) > 0 {
 		actual.Warnings = append(actual.Warnings, fmt.Sprintf("以下货物还有本地供需塔，尚无法从现有蓝图带路定出配送电耗：%s。开工时须核对实际配对、配机和持续供电。", strings.Join(unknown, "、")))
 	}
+	actual.LocalFreight = freight
 	return nil
 }
 

@@ -142,25 +142,36 @@ func summarizeByproductProducts(book Result, ids []int, excluded map[int]byprodu
 
 // byproductTrial 职责：记录本次失败候选的量化与实际缺口；使用：从逐星施工转交量化重试；边界：仅提供下一轮的估计，不认定其它布局不可行。
 type byproductTrial struct {
-	quant           quant.Request                        // 实际选用的量化配置，包括自动配方和存档约束。
-	plan            quant.Result                         // 定施工回退上限的量化，默认不含燃料；仅在燃料引入首批余料时采用退件量化。
-	primary         *quant.Result                        // 同配方的无加工量化，用于判断实接缺口是否值得缩减可选工序。
-	storage         *StorageSiteError                    // 缺少可施工塔位的物品和数量。
-	storageCapacity float64                              // 同次合同和已放塔数估算的库存吞吐，单位件/分钟。
-	other           error                                // 记录最后一次施工退件，供失败分类。
-	sourceItem      int                                  // 多矿区实测缺额或同矿持续退件所涉及的原料。
-	sourceGap       float64                              // 触发本档缩量的实测接驳缺额，单位件/分钟。
-	sourceCapacity  float64                              // 按此次原料退件推算的试排用量上限，不作为矿源全局授权。
-	sourceMisses    map[resourceSite]byproductSourceMiss // 同矿同物料的缺口进展，仅用于切换加工档。
-	repeats         map[string]int                       // 计数同星且相同实测退件，区分停滞与发现新可修复问题。
-	last            bool                                 // 最低试算档保留正常修复搜索，不按同类退件提前结束。
-	reduce          bool                                 // 本档因实际反馈结束。外层不再跑更重的自动配方后备。
+	quant           quant.Request                      // 实际选用的量化配置，包括自动配方和存档约束。
+	plan            quant.Result                       // 定施工回退上限的量化，默认不含燃料；仅在燃料引入首批余料时采用退件量化。
+	primary         *quant.Result                      // 同配方的无加工量化，用于判断实接缺口是否值得缩减可选工序。
+	storage         *StorageSiteError                  // 缺少可施工塔位的物品和数量。
+	storageCapacity float64                            // 同次合同和已放塔数估算的库存吞吐，单位件/分钟。
+	other           error                              // 记录最后一次施工退件，供失败分类。
+	sourceItem      int                                // 多矿区实测缺额或同矿持续退件所涉及的原料。
+	sourceGap       float64                            // 触发本档缩量的实测接驳缺额，单位件/分钟。
+	sourceCapacity  float64                            // 按此次原料退件推算的试排用量上限，不作为矿源全局授权。
+	sourceMisses    map[resourceSite]byproductSiteMiss // 同矿同物料的缺口进展，仅用于切换加工档。
+	fleetMisses     map[resourceSite]byproductSiteMiss // 同星同货的机位超额比例，独立于塔序与文案中的速率。
+	incrementScale  float64                            // 多矿区同时受阻时用于下次试排的增量比例，零表示沿用通常的缩量。
+	repeats         map[string]int                     // 计数同星且相同实测退件，区分停滞与发现新可修复问题。
+	last            bool                               // 最低试算档保留正常修复搜索，不按同类退件提前结束。
+	reduce          bool                               // 本档因实际反馈结束。外层不再跑更重的自动配方后备。
 }
 
-// byproductSourceMiss 职责：追踪同一个矿源的缩小趋势；使用：跨布局候选比较；边界：不能跨候选累计不同布局的缺口。
-type byproductSourceMiss struct {
-	best float64 // 本档这一矿源观察到的最小正缺口。
+// byproductSiteMiss 职责：追踪同星同货的实测缺口；使用：矿口与机位各自比较；边界：不跨候选累加缺口。
+type byproductSiteMiss struct {
+	best float64 // 本档最近一次显著缩小后的正缺口。
 	seen int     // 未进一步缩小缺口的实测反馈数。
+}
+
+// observe 职责：记录一次正缺口；使用：同星同货连续实摆后决定是否下探；边界：显著改善时重新计算停滞次数。
+func (m byproductSiteMiss) observe(gap float64) byproductSiteMiss {
+	if m.best == 0 || gap < 0.9*m.best {
+		m.best, m.seen = gap, 0
+	}
+	m.seen++
+	return m
 }
 
 // retrySameRate 在邻系方案触发缩量时先试尚未经施工的同系报价；新工地沿用本档量化，重新测量实物缺口。
@@ -222,6 +233,19 @@ func (t *byproductTrial) shouldRetune(ctx context.Context, req Request, book Res
 	if errors.As(cause, &source) {
 		return t.retuneForSource(ctx, book, id, source, cause)
 	}
+	var fleet *LocalFleetError
+	if errors.As(cause, &fleet) && fleet.ItemID > 0 && fleet.Capacity > 0 && fleet.Required > fleet.Capacity {
+		// 机组或配船变化会改写塔号及货率末位，同一货物的超额仍可按机位比对。只下探能减轻此货需求的订单。
+		if primary := t.primaryPlan(ctx); primary != nil && significant(byproductMaterialDemand(t.plan, fleet.ItemID)-byproductMaterialDemand(*primary, fleet.ItemID)) {
+			if t.fleetMisses == nil {
+				t.fleetMisses = map[resourceSite]byproductSiteMiss{}
+			}
+			key := resourceSite{id, fleet.ItemID}
+			miss := t.fleetMisses[key].observe(float64(fleet.Required-fleet.Capacity) / float64(fleet.Capacity))
+			t.fleetMisses[key] = miss
+			return miss.seen >= 2
+		}
+	}
 	// 不限依次调查不同矿口或继续修复还在变化的欠电回执。只对已反复撞回的相同退件缩量。
 	if t.repeats == nil {
 		t.repeats = make(map[string]int)
@@ -235,27 +259,19 @@ func (t *byproductTrial) shouldRetune(ctx context.Context, req Request, book Res
 // retuneForSource 职责：在可选加工显著增加已缺原料时提前降低负荷；使用：独立矿口和同批预检反馈；
 // 边界：同一物料只汇合同轮不同矿口，跨轮只看同矿种的缺口是否继续缩小。
 func (t *byproductTrial) retuneForSource(ctx context.Context, book Result, id int64, first *SourcePlacementError, cause error) bool {
-	if t.primary == nil {
-		primary, err := quant.Solve(ctx, t.quant.WithByproductProducts(nil, false))
-		if err != nil {
-			return false
-		}
-		t.primary = &primary
+	if t.primaryPlan(ctx) == nil {
+		return false
 	}
 	var batch *siteFeedbackBatch
 	errors.As(cause, &batch)
 	short := sourceShortfalls(book, id, first, batch)
 	if t.sourceMisses == nil {
-		t.sourceMisses = map[resourceSite]byproductSourceMiss{}
+		t.sourceMisses = map[resourceSite]byproductSiteMiss{}
 	}
 	sum, stalled := map[int]float64{}, map[int]float64{}
 	seen := map[int]int{}
 	for key, deficit := range short {
-		miss := t.sourceMisses[key]
-		if miss.best == 0 || deficit < 0.9*miss.best {
-			miss.best, miss.seen = deficit, 0
-		}
-		miss.seen++
+		miss := t.sourceMisses[key].observe(deficit)
 		t.sourceMisses[key] = miss
 		if miss.seen >= 2 {
 			stalled[key.itemID] = max(stalled[key.itemID], deficit)
@@ -263,6 +279,8 @@ func (t *byproductTrial) retuneForSource(ctx context.Context, book Result, id in
 		sum[key.itemID] += deficit
 		seen[key.itemID]++
 	}
+	var dominantItem int
+	var dominantScale, dominantGap, dominantCapacity float64
 	for _, input := range t.plan.RawInputs {
 		primary := recipeItemRate(t.primary.RawInputs, input.ItemID)
 		extra := input.RatePerMinute - primary
@@ -278,8 +296,49 @@ func (t *byproductTrial) retuneForSource(ctx context.Context, book Result, id in
 			t.sourceItem, t.sourceGap, t.sourceCapacity = input.ItemID, gap, max(primary, input.RatePerMinute-gap)
 			return true
 		}
+		// 加工线比主线大数倍时，按新增总量衡量会忽略分散在许多星球的缺口。
+		// 同批多矿区实接的总缺额已够供应整个主单，下一档先试一份主单规模的新增用料。
+		// 这只是下一档的搜索步幅，仓储和后选产品仍按原物料账及实测可供量核算。
+		if seen[input.ItemID] >= 2 && significant(primary) && extra > primary && sum[input.ItemID] >= primary {
+			scale := primary / extra
+			if dominantItem == 0 || scale < dominantScale {
+				dominantItem, dominantScale = input.ItemID, scale
+				dominantGap, dominantCapacity = sum[input.ItemID], max(primary, input.RatePerMinute-sum[input.ItemID])
+			}
+		}
+	}
+	if dominantItem != 0 {
+		t.sourceItem, t.sourceGap, t.sourceCapacity = dominantItem, dominantGap, dominantCapacity
+		t.incrementScale = dominantScale
+		return true
 	}
 	return false
+}
+
+// primaryPlan 职责：取得同一配方和必需目标关闭加工的用量；使用：辨别可选工序是否增加了受限货物；边界：量化失败不产生缩量依据。
+func (t *byproductTrial) primaryPlan(ctx context.Context) *quant.Result {
+	if t.primary == nil {
+		primary, err := quant.Solve(ctx, t.quant.WithByproductProducts(nil, false))
+		if err != nil {
+			return nil
+		}
+		t.primary = &primary
+	}
+	return t.primary
+}
+
+// byproductMaterialDemand 职责：求同一物品的制造消耗和净交付；使用：比较机位退件在开关加工时的需货量；边界：不把塔间转运当成额外消费。
+func byproductMaterialDemand(plan quant.Result, item int) float64 {
+	var total float64
+	for _, row := range plan.Productions {
+		total += recipeItemRate(row.Inputs, item)
+	}
+	for _, target := range plan.Targets {
+		if target.ItemID == item {
+			total += target.RatePerMinute
+		}
+	}
+	return total
 }
 
 // lowerLimits 职责：优先下探已投产的可选工序并用剩余空间试算后续候选；使用：第一次或第二次缩量；
@@ -297,6 +356,9 @@ func (t byproductTrial) lowerLimits(ctx context.Context, ids []int, attempt int)
 		base := recipeItemRate(t.primary.RawInputs, t.sourceItem)
 		extra := recipeItemRate(t.plan.RawInputs, t.sourceItem) - base
 		scale = min(scale, max(0.03125, (t.sourceCapacity-base)/(2*extra)))
+		if t.incrementScale > 0 {
+			scale = min(scale, t.incrementScale)
+		}
 	}
 	if attempt > 0 {
 		scale = min(0.125, scale)
@@ -405,7 +467,7 @@ func (t byproductTrial) failureReason(book Result, name func(int) string) string
 		gap := book.ResourceGaps[0]
 		return fmt.Sprintf("当前已确认的%s供应仍缺 %.6g 件/分钟", name(gap.ItemID), gap.ShortfallPerMinute)
 	case errors.As(t.other, &fleet):
-		return "实际布局未满足运力需求"
+		return fmt.Sprintf("%s的本地运输需要 %d 个无人机位，此布局可用 %d 个", name(fleet.ItemID), fleet.Required, fleet.Capacity)
 	default:
 		return "本次规划或施工复核未完成"
 	}

@@ -97,6 +97,51 @@ func TestFleetRetriesSecondOverloadedRelay(t *testing.T) {
 	}
 }
 
+// TestFleetRetryChoosesNearRelay 职责：复验真实带口与远端旧塔冲突时的中继选址；使用：本地机位已退件的出货合同；
+// 边界：保留原进货槽、发船量及实物配机上限，不用断开或缩小出口来通过。
+func TestFleetRetryChoosesNearRelay(t *testing.T) {
+	const item, other = 1301, 1002
+	const rate = 12214.6
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		present bool
+	}{{"复用近塔", true}, {"新建近塔", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{PlanetID: 101, Objects: []Object{
+				stationObject(0, Position{}, item, 1, 1, false),
+				stationObject(1, Position{Longitude: math.Pi}, other, 0, 2, false),
+			}, localPorts: []build.BoundaryPort{{BuildingIndex: 0, ItemID: item, Kind: "target-output", RatePerMinute: rate}}}
+			req.addFleetFeed(0, item, rate)
+			if tc.present {
+				req.Objects = append(req.Objects, stationObject(2, Position{Longitude: .4}, 1001, 0, 2, false))
+			}
+			input := ProductionRequest{Options: ProductionOptions{DroneCargo: 70, DroneSpeed: 16, MiningStationLimit: 3},
+				Plan: industryplan.PlanetPlan{PlanetID: req.PlanetID, VesselsPerStation: 10,
+					OutboundFleet: []industryplan.FleetCargo{{ItemID: item, VesselLoad: 14}},
+					Ports: []industryplan.Port{
+						{ItemID: item, Kind: "export", RatePerMinute: rate},
+						{ItemID: other, Kind: "import", RatePerMinute: 1800},
+					}}}
+			var actual industryplan.PlanetActual
+			if err := appendCommissionedFleet(t.Context(), &req, input, catalog, &actual); err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Objects) != 3 || stationSlot(&req.Objects[1].Building, item) >= 0 || req.Objects[1].Building.Parameters[2] != 2 ||
+				!isLocalRelay(&req.Objects[2].Building, item) || ilsDroneArc(req.Objects[0].First, req.Objects[2].First) >= 100 {
+				t.Fatal("原远需塔应保持原槽，并从实测合格的近塔接驳重货")
+			}
+			if len(actual.Fleet) != 2 || actual.Fleet[0].Vessels+actual.Fleet[1].Vessels != 14 || req.dronePowerMW <= 0 ||
+				!slices.ContainsFunc(actual.Warnings, func(note string) bool { return strings.Contains(note, "最多准备") }) {
+				t.Fatalf("新中继没有保留完整派船及实测无人机配机与电耗：%+v，%.6g MW，%v", actual.Fleet, req.dronePowerMW, actual.Warnings)
+			}
+		})
+	}
+}
+
 // dispatchFixture 按每种货的实际出口组装分配合同，用实体塔槽和逐塔整数船数核对结果。
 func dispatchFixture(t *testing.T, req *Request, cargo []industryplan.FleetCargo, capacity int) []industryplan.FleetStation {
 	t.Helper()

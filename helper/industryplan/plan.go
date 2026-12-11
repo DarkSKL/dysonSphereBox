@@ -67,6 +67,8 @@ type assignment struct {
 	powerMargins map[resourceSite]retainedPowerMargin
 	// checkedGenerators 只保留同一次大单里已经实摆通过的自动燃料机组；用于修复时避免在供电边缘反复拆装一台。
 	checkedGenerators map[int64]PowerSource
+	// relayoutPower 仅用于下一份同工区补电试价，不能继承到后续换矿或迁厂候选。
+	relayoutPower map[int64]factoryRelayoutPower
 	// powerSiteLimits 是自动换电源支路的本星实放数量，原候选仍可迁移工序。
 	powerSiteLimits  map[resourceSite]int
 	localSurplusItem int
@@ -1307,8 +1309,15 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		}
 		if len(options) > 0 {
 			if BatchSourceSurvey(ctx) {
-				if stable, changed := retainCheckedGenerators(req, options[0], previous, verifyErr); changed {
+				stable, changed := retainCheckedGenerators(req, options[0], previous, verifyErr)
+				if changed {
 					options = slices.Insert(options, 0, stable)
+					if deferPartialSource >= 0 {
+						deferPartialSource++
+					}
+				}
+				if reserve, ok := withFactoryRelayoutPower(req, stable, previous, verifyErr); ok {
+					options = slices.Insert(options, 0, reserve)
 					if deferPartialSource >= 0 {
 						deferPartialSource++
 					}
@@ -1342,6 +1351,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				} else {
 					assignments = slices.Insert(assignments, inspectedAssignments, options[i+1:]...)
 				}
+				option.relayoutPower = nil
 				current = evaluated{result: local, policy: option}
 				tried[key], repaired = true, true
 				break
@@ -1950,6 +1960,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 	c.measuredCoalLocal = assignment.measuredCoalLocal
 	c.powerMultipliers = assignment.powerMultipliers
 	c.checkedGenerators = assignment.checkedGenerators
+	c.relayoutPower = assignment.relayoutPower
 	if assignment.retainedWorksites {
 		c.powerMargins = assignment.powerMargins
 	}

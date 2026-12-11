@@ -19,7 +19,17 @@ func estimatedFactoryDronePower(site *location, cargo int, exportRelay bool) flo
 	if cargo <= 0 || len(site.plan.Plan.Productions) == 0 {
 		return 0
 	}
-	supplied, used := map[int]float64{}, map[int]float64{}
+	supplied, used := factoryLocalFreight(site, exportRelay)
+	var local float64
+	for _, id := range slices.Sorted(maps.Keys(used)) {
+		local += min(used[id], supplied[id])
+	}
+	return forecastDroneMW(site.planet, local, cargo)
+}
+
+// factoryLocalFreight 职责：按货物计本星供需；使用：本地配送与返工用电试算；边界：不把进口和已在航线计过的派船视作本地供给。
+func factoryLocalFreight(site *location, exportRelay bool) (supplied, used map[int]float64) {
+	supplied, used = map[int]float64{}, map[int]float64{}
 	for _, mine := range site.plan.Mines {
 		supplied[mine.ItemID] += mine.RatePerMinute
 	}
@@ -40,11 +50,7 @@ func estimatedFactoryDronePower(site *location, cargo int, exportRelay bool) flo
 			}
 		}
 	}
-	var local float64
-	for _, id := range slices.Sorted(maps.Keys(used)) {
-		local += min(used[id], supplied[id])
-	}
-	return forecastDroneMW(site.planet, local, cargo)
+	return supplied, used
 }
 
 // forecastDroneMW 按半个半球的典型配送弧长估算满载往返功耗，实际供需塔定位后另算。

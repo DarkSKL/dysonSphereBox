@@ -733,6 +733,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 			continue
 		}
 		source = c.sourceWithRetainedMargin(site, choice, mw, catalog, source)
+		source = c.sourceWithFactoryRelayoutPower(site, choice, mw, catalog, source)
 		if upper, known := PowerGridCapacityUpperBound(id); known && source.Count > upper {
 			gridErr = fmt.Errorf("星球 %d 的电源 %d 需 %d 台，固定选址格网最多允许 %d 台", site.planet.ID, id, source.Count, upper)
 			continue

@@ -62,6 +62,8 @@ type candidate struct {
 	// preferredMiningRoutes 保存上档已验收的直采航线作为新订单优先顺序。
 	preferredMiningRoutes map[int][]Route
 	measuredCoalLocal     map[int64]float64
+	// relayoutPower 只在本份补电试价中有效；不调整其他候选的真实耗电。
+	relayoutPower map[int64]factoryRelayoutPower
 }
 
 // add 职责：归并同角色同对端的净流；使用：采集、运货和交付；边界：流量只累加一次。

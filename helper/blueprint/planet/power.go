@@ -113,6 +113,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 		}
 	}
 	batchLimit := industryplan.FuelFeedBatchLimit(perGenerator)
+	firstFuelObject := len(req.Objects)
 	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
 	startIndex := nextObjectIndex(req.Objects)
 	gridStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
@@ -208,6 +209,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 		}
 		i += placed
 	}
+	lastFuelObject := len(req.Objects)
 	creditEnergyPorts(input.Plan, actual, power.FuelItemID, power.FuelRatePerMinute, true)
 	if err := appendTransit(ctx, req, input, actual, catalog); err != nil {
 		return err
@@ -225,6 +227,7 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	}
 	actual.Power = &industryplan.PowerPlan{FacilityID: power.FacilityID, FuelItemID: power.FuelItemID, Count: power.Count,
 		PowerMW: available, FuelRatePerMinute: ratedFuel * float64(power.Count), RequiredMW: draw}
+	actual.FuelFeedMW = actualElectricalDemand(Request{Objects: req.Objects[firstFuelObject:lastFuelObject]}, industryplan.PlanetPlan{}, factCatalog)
 	actual.Warnings = append(actual.Warnings, fmt.Sprintf("%s已装配 %d 台，可供 %.3f MW，持续额定负荷 %.3f MW，消耗%s %.3f 件/分钟。启动时需接电并配置物流机队。", generator.Name, power.Count, available, draw, fuel.Name, ratedFuel*float64(power.Count)))
 	return nil
 }

@@ -56,6 +56,9 @@ type fleetDispatch struct {
 	capacity  int
 	dedicated int // 机位复核退回后，只对拖累本地机队的货物启用专用中继。
 	second    int
+	// 专用中继只在退件后启用。选址使用真实供货带口与对应的无人机科技。
+	relaySources           map[int][]localDroneEndpoint
+	droneCargo, droneSpeed float64
 }
 
 func (a *fleetDispatch) dedicatedFor(item int) bool {
@@ -111,6 +114,10 @@ func dispatchFleet(ctx context.Context, req *Request, input ProductionRequest, c
 		if port.Kind == "export" {
 			a.rates[port.ItemID] += port.RatePerMinute
 		}
+	}
+	if a.dedicated > 0 && input.Options.DroneCargo > 0 && input.Options.DroneSpeed > 0 {
+		a.droneCargo, a.droneSpeed = float64(input.Options.DroneCargo), input.Options.DroneSpeed
+		a.collectRelaySources(input)
 	}
 	for _, c := range a.cargo {
 		if c.ItemID <= 0 || c.VesselLoad <= 0 || math.IsNaN(c.VesselLoad) || math.IsInf(c.VesselLoad, 0) {
@@ -196,6 +203,44 @@ func dispatchFleet(ctx context.Context, req *Request, input ProductionRequest, c
 	return stations, nil
 }
 
+// collectRelaySources 职责：给专用中继找出真实供货带口及其上界；使用：初次派机按距离退件后的重排；
+// 边界：保留将被开启为本供的直发槽，新塔仍由完整施工核算机位与电耗。
+func (a *fleetDispatch) collectRelaySources(input ProductionRequest) {
+	a.relaySources = map[int][]localDroneEndpoint{}
+	slots := localFreightSlots(a.req, input.Plan, &industryplan.PlanetActual{}, int(a.droneCargo))
+	for _, item := range []int{a.dedicated, a.second} {
+		if item <= 0 {
+			continue
+		}
+		seen := map[int]bool{}
+		if group := slots[item]; group != nil {
+			a.relaySources[item] = slices.Clone(group.sources)
+			for _, point := range group.sources {
+				seen[point.tower] = true
+			}
+		}
+		for _, source := range a.sources[item] {
+			if seen[source.object] {
+				continue
+			}
+			seen[source.object] = true
+			// 走带但还未开放本地供给的槽也会参加实际配送。未知的带口量按本品出口总量估算。
+			a.relaySources[item] = append(a.relaySources[item], localDroneEndpoint{tower: source.object, rate: a.rates[item]})
+		}
+	}
+}
+
+// canReuseRelaySlot 职责：避免重排再次将接货量塞进遥远的旧空槽；使用：只筛选实测退回的专用中继货种；
+// 边界：不关闭现有带口，既有槽不可复用时尝试真实新塔，最终仍核算所有货种的共享机位。
+func (a *fleetDispatch) canReuseRelaySlot(tower, item int) bool {
+	if len(a.relaySources[item]) == 0 {
+		return true
+	}
+	rate := a.rates[item]
+	load := localDispatchLoad(a.req, localDroneEndpoint{tower: tower, rate: rate}, a.relaySources[item], rate, a.droneCargo, a.droneSpeed)
+	return math.Ceil(load)+1 <= 100
+}
+
 func (a *fleetDispatch) addHold(object int) {
 	a.holds = append(a.holds, fleetHold{object: object, load: make([]float64, len(a.cargo))})
 }
@@ -271,7 +316,7 @@ func (a *fleetDispatch) slot(h *fleetHold, item int, allowSlot bool) (int, bool)
 		return 0, false
 	}
 	if allowSlot {
-		if a.dedicatedFor(item) && hasOtherLocalCargo(b, item) ||
+		if a.dedicatedFor(item) && (hasOtherLocalCargo(b, item) || !a.canReuseRelaySlot(h.object, item)) ||
 			a.dedicated > 0 && item != a.dedicated && isLocalRelay(b, a.dedicated) ||
 			a.second > 0 && item != a.second && isLocalRelay(b, a.second) {
 			return 0, false

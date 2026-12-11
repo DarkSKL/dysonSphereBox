@@ -229,9 +229,10 @@ func (req *Request) standaloneSite(obstacles []Obstacle, catalog *placement.Cata
 	return req.stationGridSite(context.Background(), obstacles, catalog, false)
 }
 
-// dedicatedRelaySite 优先让新增专用中继靠近真实供货塔。位置只是候选，配送预算仍按每对原版距离重新核验。
+// dedicatedRelaySite 职责：为重排后的专用中继筛选靠近实际供货带口的地块；使用：可复用货槽仍不足时；
+// 边界：目标准则只排真实塔位，所有货种的配送与供电仍按新图复核。
 func (a *fleetDispatch) dedicatedRelaySite(ctx context.Context, obstacles []Obstacle, catalog *placement.Catalog, item int) (Position, bool) {
-	peers := a.sources[item]
+	peers := a.relaySources[item]
 	if len(peers) == 0 {
 		return Position{}, false
 	}
@@ -249,9 +250,9 @@ func (a *fleetDispatch) dedicatedRelaySite(ctx context.Context, obstacles []Obst
 			p := Position{Latitude: lat, Longitude: float64(col) * float64(lonStep)}
 			var cost float64
 			for _, peer := range peers {
-				o := a.req.Objects[peer.object]
-				weight := max(1, a.req.exportFeeds[fleetFeed{o.Building.Index, item}])
-				cost += weight * ilsDroneArc(p, o.First)
+				if peer.rate > 0 {
+					cost += min(peer.rate, a.rates[item]) * ilsDroneArc(p, a.req.Objects[peer.tower].First)
+				}
 			}
 			if cost >= best {
 				continue

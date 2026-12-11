@@ -356,6 +356,67 @@ func TestByproductRetunesForMeasuredAuxiliaryMinePressure(t *testing.T) {
 	}
 }
 
+// TestByproductRetunesForDispersedAuxiliaryDemand 职责：复现多个矿口各自只少一部分、合计缺额已超过主单的情况；
+// 使用：核验下探步幅与实接上限；边界：跨轮缺额和不增加此原料的订单不能触发同一决定。
+func TestByproductRetunesForDispersedAuxiliaryDemand(t *testing.T) {
+	const input, output = 1007, 1114
+	base := byproductTrial{
+		primary: &quant.Result{RawInputs: []quant.ItemRate{{ItemID: input, RatePerMinute: 10}}},
+		plan: quant.Result{RawInputs: []quant.ItemRate{{ItemID: input, RatePerMinute: 210}},
+			ByproductTargets: []quant.Target{{ItemID: output, RatePerMinute: 80}}},
+	}
+	book := Result{Planets: []PlanetPlan{
+		{PlanetID: 101, Mines: []Mine{{ItemID: input, RatePerMinute: 30}}},
+		{PlanetID: 202, Mines: []Mine{{ItemID: input, RatePerMinute: 20}}},
+	}}
+	fail := func(available float64) *SourcePlacementError {
+		return &SourcePlacementError{ItemID: input, AvailableRatePerMinute: available, Err: errors.New("矿口退件")}
+	}
+	first, second := fail(23), fail(15)
+	trial := base
+	if trial.shouldRetune(t.Context(), Request{}, book, 101, first) || trial.shouldRetune(t.Context(), Request{}, book, 202, second) {
+		t.Fatal("不同分工的两个缺口不能相加")
+	}
+	batch := &siteFeedbackBatch{first: first, others: []siteFailure{{planetID: 202, err: second}}}
+	trial = base
+	if !trial.shouldRetune(t.Context(), Request{}, book, 101, batch) || trial.sourceCapacity != 198 || trial.sourceGap != 12 {
+		t.Fatalf("应记录同批制约加工的实接矿量，得到 %+v", trial)
+	}
+	limits, _ := trial.lowerLimits(t.Context(), []int{output}, 0)
+	if limits[output] != 4 {
+		t.Fatalf("下一档新增用料应先试主单用量对应的 4 件/分，得到 %v", limits)
+	}
+	trial = base
+	trial.primary = &quant.Result{RawInputs: base.plan.RawInputs}
+	if trial.shouldRetune(t.Context(), Request{}, book, 101, batch) {
+		t.Fatal("此加工对受限矿量没有影响，应继续原分工修复")
+	}
+}
+
+// TestByproductLocalFleetRetuneTracksPhysicalProgress 职责：核对塔号和速率变化后同星同货的机位缺口；使用：加工降档；
+// 边界：换星、换货和运力明显改善独立记录，最后一档仍保留完整实摆。
+func TestByproductLocalFleetRetuneTracksPhysicalProgress(t *testing.T) {
+	const cargo = 1101
+	trial := byproductTrial{primary: &quant.Result{},
+		plan: quant.Result{Productions: []quant.Production{{Inputs: []quant.ItemRate{
+			{ItemID: cargo, RatePerMinute: 80}, {ItemID: cargo + 1, RatePerMinute: 20},
+		}}}}}
+	test := func(planet int64, item, needed, capacity int, detail string, want bool) {
+		t.Helper()
+		fleet := &LocalFleetError{ItemID: item, Required: needed, Capacity: capacity, Err: errors.New(detail)}
+		if got := trial.shouldRetune(t.Context(), Request{}, Result{}, planet, fleet); got != want {
+			t.Fatalf("星 %d 物 %d %d/%d 应缩量 %v，实际 %v", planet, item, needed, capacity, want, got)
+		}
+	}
+	test(101, cargo, 277, 100, "塔 305 需 12214.6", false)
+	test(202, cargo, 277, 100, "另一颗星", false)
+	test(101, cargo+1, 277, 100, "另一种物料", false)
+	test(101, cargo, 142, 100, "新增货槽后缺口已收窄", false)
+	test(101, cargo, 143, 100, "塔 17344 需 12214.1", true)
+	trial.last = true
+	test(101, cargo, 144, 100, "最低档交完整实摆", false)
+}
+
 // TestByproductRetryKeepsFuelCoproducts 职责：验证燃料制造首轮引入的余料能进小档；
 // 使用：模拟拒绝较高硫酸交付的施工回执；边界：主订单、燃料自用及库存各自核账。
 func TestByproductRetryKeepsFuelCoproducts(t *testing.T) {
