@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -245,6 +246,73 @@ func TestByproductLaterLimitsFollowMeasuredMaterial(t *testing.T) {
 	after.RawInputs = []quant.ItemRate{{ItemID: coal, RatePerMinute: 525}}
 	fraction, reason = trial.laterFraction(before, after)
 	check("矿口", sourceCause, fraction, reason)
+}
+
+// TestByproductPriorityUnderConfirmedOreCap 核对矿量缺口只能约束用到该矿的优先加工品，低档仍按原顺序保留。
+func TestByproductPriorityUnderConfirmedOreCap(t *testing.T) {
+	const hydrogen, oil, sulfur, plastic, coal, water, iron = 1120, 1114, 1116, 1115, 1006, 1000, 1001
+	req := quant.Request{Targets: []quant.Target{{ItemID: hydrogen, RatePerMinute: 30}, {ItemID: oil, RatePerMinute: 15}, {ItemID: iron, RatePerMinute: 60}},
+		Settings: quant.Settings{MineralizeList: map[string]bool{"精炼油": true}}}
+	old := map[int]float64{sulfur: 8, plastic: 8}
+	low := map[int]float64{sulfur: 1, plastic: 1}
+	for _, ids := range [][]int{{sulfur, plastic}, {plastic, sulfur}} {
+		q := req.WithByproductProducts(ids, false)
+		p, err := quant.Solve(t.Context(), q.WithByproductOutputLimits(old))
+		if err != nil || len(p.ByproductTargets) != 2 || recipeItemRate(p.RawInputs, coal) != 16 {
+			t.Fatalf("双选原报价应同时交付并消耗 16 煤/分：%v，%v", p.ByproductTargets, err)
+		}
+		trial := byproductTrial{quant: q, plan: p}
+		gap := ResourceGap{ItemID: coal, RequiredPerMinute: 16, AvailablePerMinute: 6, ShortfallPerMinute: 10}
+		quote := func(gaps ...ResourceGap) *byproductPriorityQuote {
+			return trial.restorePriorityWithinSupply(t.Context(), Result{Plan: p, ResourceGaps: gaps}, low, req.Targets)
+		}
+		got := quote(gap)
+		if ids[0] == plastic {
+			if got != nil {
+				t.Fatalf("直接缺煤的首选塑料不应恢复到 8：%v", got)
+			}
+			continue
+		}
+		if got == nil || !maps.Equal(got.limits, map[int]float64{sulfur: 8, plastic: 1}) || !maps.Equal(got.fallback, map[int]float64{sulfur: 1, plastic: 1}) {
+			t.Fatalf("硫酸可保 8，塑料保 1，原低档必须仍可试：%v / %v", got, low)
+		}
+		actual := quant.Result{ByproductTargets: []quant.Target{{ItemID: sulfur, RatePerMinute: 4}, {ItemID: plastic, RatePerMinute: 1}}}
+		if !got.improves(actual) || got.improves(got.lower) {
+			t.Fatal("结算后的净交付须比原低档实际多出优先成品")
+		}
+		actual.ByproductTargets[1].RatePerMinute = 0.5
+		if got.improves(actual) {
+			t.Fatal("燃料或透镜挤掉低档已报出的后选成品时，应继续原低档")
+		}
+		waterNeed := recipeItemRate(p.RawInputs, water)
+		waterGap := ResourceGap{ItemID: water, RequiredPerMinute: waterNeed, AvailablePerMinute: waterNeed / 2, ShortfallPerMinute: waterNeed / 2}
+		if waterNeed <= 0 || quote(gap, waterGap) != nil {
+			t.Fatal("另一个已确认的缺水上限应阻止恢复硫酸")
+		}
+		ironGap := ResourceGap{ItemID: iron, RequiredPerMinute: 60, AvailablePerMinute: 50, ShortfallPerMinute: 10}
+		if recipeItemRate(p.RawInputs, iron) != 60 || quote(ironGap) != nil {
+			t.Fatal("主单本身的铁矿缺口无法由改配硫酸和塑料解决")
+		}
+		gap.PendingPlanets = 1
+		if quote(gap) != nil {
+			t.Fatal("未查完的矿量不构成本次恢复报价的依据")
+		}
+		gap.PendingPlanets = 0
+		gap.RequiredPerMinute++
+		if quote(gap) != nil {
+			t.Fatal("配套用料与本档不同的缺口不可沿用")
+		}
+		gap.RequiredPerMinute--
+		p.Targets = append(slices.Clone(p.Targets), quant.Target{ItemID: 1209, RatePerMinute: 1})
+		if quote(gap) != nil {
+			t.Fatal("额外的透镜目标即使未改变该项矿量，其缺口仍须按配套合同另算")
+		}
+		trial.plan = p
+		trial.quant.Targets = append(slices.Clone(req.Targets), quant.Target{ItemID: 1209, RatePerMinute: 1})
+		if quote(gap) != nil {
+			t.Fatal("更换成包含必需透镜的物料账后不应把它重新当作原主单")
+		}
+	}
 }
 
 // TestByproductMeasuredStorageRetunesAndUsesRemainingSurplus 职责：检查实测仓位反馈缩量后仍处理排在后面的余料；

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,27 +61,31 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 	withProducts := req
 	ordered := req.Quant.WithByproductProducts(req.ByproductProductIDs, !req.AllowByproductSupplement)
 	var limits map[int]float64
+	var preferred *byproductPriorityQuote
 	var excluded map[int]byproductLimitReason
 	var failedStages []string
-	// 满额退件后，用实际仓位与矿口缺额试排两个较低加工量，最后一档保留正常施工修复。
-	for attempt := 0; attempt < 3; attempt++ {
-		trial := byproductTrial{last: attempt == 2}
+	// 满额退件后按实际缺口下探两档。优先成品的恢复报价若不能施工，仍试这一档原有的保守加工量。
+	for attempt := 0; attempt < 3; {
+		trial := byproductTrial{last: attempt == 2 && preferred == nil}
 		withProducts.byproductTrial = &trial
 		withProducts.Quant = ordered.WithByproductOutputLimits(limits)
 		book, err := planOrder(ctx, withProducts, world, validate, progress)
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
-		if err == nil && (book.Status == "ready" || book.Status == "conditional") && (validate == nil || book.Verified) {
+		ready := err == nil && (book.Status == "ready" || book.Status == "conditional") && (validate == nil || book.Verified)
+		if ready {
 			book.ByproductProducts = slices.Clone(book.Plan.ByproductTargets)
-			if attempt == 0 || len(book.ByproductProducts) > 0 {
+			if attempt == 0 || len(book.ByproductProducts) > 0 && (preferred == nil || preferred.improves(book.Plan)) {
 				if attempt > 0 {
 					book.Warnings = append(book.Warnings, failedStages...)
 					book.Warnings = append(book.Warnings, "副产物加工已按较低产量通过复核。")
 				}
 				return summarizeByproductProducts(book, req.ByproductProductIDs, excluded, name), nil
 			}
-			break
+			if preferred == nil {
+				break
+			}
 		}
 		targets := book.Plan.ByproductTargets
 		if len(targets) == 0 {
@@ -94,15 +100,31 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 			rates = append(rates, fmt.Sprintf("%s %.6g 件/分钟", name(target.ItemID), target.RatePerMinute))
 		}
 		stage := fmt.Sprintf("副产物加工第 %d 档", attempt+1)
+		if preferred != nil {
+			stage += "的优先加工报价"
+		}
 		if len(rates) > 0 {
 			stage += "（" + strings.Join(rates, "、") + "）"
 		}
-		reason := stage + "未通过，" + trial.failureReason(book, name) + "。"
-		failedStages = append(failedStages, reason)
-		if attempt == 2 || len(trial.plan.ByproductTargets) == 0 {
-			break
+		detail := trial.failureReason(book, name)
+		if ready {
+			detail = "结算配套消耗后，优先增量与原低档各项净交付未能同时保留"
 		}
-		limits, excluded = trial.lowerLimits(ctx, req.ByproductProductIDs, attempt)
+		reason := stage + "未通过，" + detail + "。"
+		failedStages = append(failedStages, reason)
+		if preferred != nil {
+			limits, preferred = preferred.fallback, nil
+		} else {
+			if trial.last || len(trial.plan.ByproductTargets) == 0 {
+				break
+			}
+			limits, excluded = trial.lowerLimits(ctx, req.ByproductProductIDs, attempt)
+			preferred = trial.restorePriorityWithinSupply(ctx, book, limits, req.Quant.Targets)
+			if preferred != nil {
+				limits = preferred.limits
+			}
+			attempt++
+		}
 		if progress != nil {
 			progress(Progress{Trace: &ProgressTrace{Kind: "byproduct-scale-down", Reason: reason}})
 		}
@@ -339,6 +361,63 @@ func byproductMaterialDemand(plan quant.Result, item int) float64 {
 		}
 	}
 	return total
+}
+
+// byproductPriorityQuote 保留优先成品的增量报价和原低档，供施工结算时复查和回退。
+type byproductPriorityQuote struct {
+	limits, fallback map[int]float64
+	lower            quant.Result
+	firstItem        int
+}
+
+// improves 核对实际保住的低档净交付与首个恢复项的增量，包括发电自用等配套已经并入的量化。
+func (q byproductPriorityQuote) improves(plan quant.Result) bool {
+	low, actual := byproductTargetRate(q.lower, q.firstItem), byproductTargetRate(plan, q.firstItem)
+	return actual-low > quant.FlowTolerance(actual, low) && retainsByproductOutput(q.lower, plan)
+}
+
+// restorePriorityWithinSupply 职责：当已查明的矿量不足时，在低档组合上试着保住排在前面的成品；
+// 使用：同一份退件量化有多个实际加工品时；边界：矿量只是上界，报价还须独立经过矿口、物流、供电和施工复核。
+func (t byproductTrial) restorePriorityWithinSupply(ctx context.Context, book Result, limits map[int]float64, primary []quant.Target) *byproductPriorityQuote {
+	targets := t.plan.ByproductTargets
+	gaps := book.ResourceGaps
+	if len(gaps) == 0 || len(targets) < 2 || !slices.Equal(t.quant.Targets, primary) || !slices.Equal(t.plan.Targets, book.Plan.Targets) {
+		return nil
+	}
+	for _, gap := range gaps {
+		// 缺透镜、燃料等额外工序时，退件所用的原料账可能与本次加工量化不同。
+		demand := recipeItemRate(t.plan.RawInputs, gap.ItemID)
+		if gap.PendingPlanets != 0 || gap.UnknownPlanets != 0 || !significant(gap.ShortfallPerMinute) ||
+			math.Abs(demand-gap.RequiredPerMinute) > quant.FlowTolerance(demand, gap.RequiredPerMinute) {
+			return nil
+		}
+	}
+	quoted, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(limits))
+	if err != nil {
+		return nil
+	}
+	quote := byproductPriorityQuote{fallback: limits, limits: maps.Clone(limits), lower: quant.Result{ByproductTargets: quoted.ByproductTargets}}
+	for _, p := range targets[:len(targets)-1] {
+		previous := quote.limits[p.ItemID]
+		quote.limits[p.ItemID] = p.RatePerMinute
+		next, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(quote.limits))
+		if err != nil || !significant(byproductTargetRate(next, p.ItemID)-byproductTargetRate(quoted, p.ItemID)) ||
+			!retainsByproductOutput(quoted, next) || slices.ContainsFunc(gaps, func(gap ResourceGap) bool {
+			need := recipeItemRate(next.RawInputs, gap.ItemID)
+			return need-gap.AvailablePerMinute > quant.FlowTolerance(need, gap.AvailablePerMinute)
+		}) {
+			quote.limits[p.ItemID] = previous
+			continue
+		}
+		if quote.firstItem == 0 {
+			quote.firstItem = p.ItemID
+		}
+		quoted = next
+	}
+	if quote.firstItem == 0 {
+		return nil
+	}
+	return &quote
 }
 
 // lowerLimits 职责：优先下探已投产的可选工序并用剩余空间试算后续候选；使用：第一次或第二次缩量；
