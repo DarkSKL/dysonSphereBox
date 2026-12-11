@@ -5,6 +5,7 @@ package industryplan
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -83,6 +84,58 @@ func TestExpansionCollectsSitePowerInOneBatch(t *testing.T) {
 		if failure.planetID != book.Planets[i+1].PlanetID || !errors.As(failure.err, &load) || load.RequiredMW != float64(failure.planetID) {
 			t.Fatalf("工地欠电回执与合同不符：%+v", failure)
 		}
+	}
+}
+
+// TestSerialPowerRepairCollectsMeasuredLoads 核对只有大单补电中的单工位继续查独立实耗，遇到空间退件即停。
+func TestSerialPowerRepairCollectsMeasuredLoads(t *testing.T) {
+	space := 90.
+	measured := &PowerLoadError{RequiredMW: 120, MeasuredLayout: true, Err: errors.New("实装欠电")}
+	unplaced := &PowerLoadError{RequiredMW: 120, AvailableMW: &space, Err: errors.New("机组没有落点")}
+	for _, tc := range []struct {
+		name   string
+		policy assignment
+		want   []int64
+		first  int64
+	}{
+		{"初次欠电立即回报", assignment{}, []int64{1}, 1},
+		{"同档补电收齐独立实耗", assignment{powerMultipliers: map[int64]float64{1: 1.05}}, []int64{1, 2, 3, 4}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+			book := Result{}
+			for _, id := range []int64{1, 2, 3, 4, 5} {
+				book.Planets = append(book.Planets, PlanetPlan{PlanetID: id})
+			}
+			var checked []int64
+			first, err := verifyCandidate(ctx, &book, Result{}, tc.policy, World{LayoutWorkers: 1}, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+				checked = append(checked, site.PlanetID)
+				switch site.PlanetID {
+				case 1, 3:
+					return PlanetActual{}, measured
+				case 4:
+					return PlanetActual{}, unplaced
+				}
+				return PlanetActual{}, nil
+			}, func(Progress) {})
+			if first != tc.first || !slices.Equal(checked, tc.want) {
+				t.Fatalf("首退星 %d，错误 %v，实查星球 %v", first, err, checked)
+			}
+			if first == 1 {
+				if !errors.Is(err, measured) || len(book.Actuals) != 0 {
+					t.Fatalf("首次欠电回执不符：%v，已通过 %v", err, book.Actuals)
+				}
+				return
+			}
+			var batch *siteFeedbackBatch
+			if !errors.Is(err, unplaced) || !errors.As(err, &batch) || len(batch.others) != 2 ||
+				batch.others[0] != (siteFailure{1, measured}) || batch.others[1] != (siteFailure{3, measured}) {
+				t.Fatalf("独立欠电未按实测星号归并：%v", err)
+			}
+			if _, ok := book.Actuals[2]; !ok || len(book.Actuals) != 1 {
+				t.Fatalf("实装欠电或没有落点不能登记为施工通过：%v", book.Actuals)
+			}
+		})
 	}
 }
 

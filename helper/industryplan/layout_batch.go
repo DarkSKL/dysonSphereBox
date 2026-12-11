@@ -30,9 +30,14 @@ type stopAfterFirstImprovementFailure struct{}
 // 使用：大型并行分工试排；边界：完整反馈后备不启用，独立欠矿、欠电仍尽量收齐。
 type stopOnFinalGeometry struct{}
 
+// collectSerialPower 在单工位补电复核里一起收回已装完设备的欠电量，供原分工合并报价。
+// 机组放不下、矿源不足及尚未实装的估算仍立即退回。
+type collectSerialPower struct{}
+
 func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
 	firstOnly, _ := ctx.Value(stopAfterFirstImprovementFailure{}).(bool)
 	stopGeometry, _ := ctx.Value(stopOnFinalGeometry{}).(bool)
+	serialPower, _ := ctx.Value(collectSerialPower{}).(bool)
 	firstBad := len(jobs)
 	geometryFailure := len(jobs)
 	workContext := ctx
@@ -109,7 +114,7 @@ func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, va
 							stop()
 						}
 					}
-				} else if !firstOnly && (limit <= 1 || !independentSiteShortfall(job.err)) {
+				} else if !firstOnly && (!independentSiteShortfall(job.err) || limit <= 1 && (!serialPower || measuredEarlyLoad(job.err) == nil)) {
 					var geometry *SiteGeometryError
 					if stopWork != nil && !stopped && ctx.Err() == nil && errors.As(job.err, &geometry) {
 						// 确定已无法交付的工批先修几何。保留已收回的独立缺口和全部通过的实物。
@@ -238,6 +243,24 @@ func layoutBatchFailure(jobs []siteLayoutCheck) (int64, error) {
 		return first, &failures
 	}
 	return first, failures.first
+}
+
+// serialPowerBatchFailure 保留令串行核验停下的施工退件，同时交回此前各星实装的独立欠电。
+func serialPowerBatchFailure(jobs []siteLayoutCheck, first int64, failure error) (int64, error) {
+	if failure == nil || len(jobs) < 2 {
+		return first, failure
+	}
+	last := jobs[len(jobs)-1]
+	if last.err == nil || last.input.PlanetID == first || measuredEarlyLoad(last.err) != nil {
+		return first, failure
+	}
+	batch := &siteFeedbackBatch{first: fmt.Errorf("星球 %d：%w", last.input.PlanetID, last.err)}
+	for _, job := range jobs[:len(jobs)-1] {
+		if measuredEarlyLoad(job.err) != nil {
+			batch.others = append(batch.others, siteFailure{job.input.PlanetID, job.err})
+		}
+	}
+	return last.input.PlanetID, batch
 }
 
 // surveySourceSites 核验整线当前需用的矿区和接收器，保留同一分工内各星各自测得的容量。

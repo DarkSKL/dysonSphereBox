@@ -1565,6 +1565,8 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
 	compact := compactDevelopmentCheck(ctx)
 	batchFeedback := compact || openBatchFeedback
+	serialPower := workers <= 1 && len(jobs) > 1 && BatchSourceSurvey(ctx) && len(policy.powerMultipliers) > 0 &&
+		!previous.Verified && !policy.retainedWorksites && !policy.completeFeedback && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
 	checkBatch := func(shortGeometry bool) []siteLayoutCheck {
 		if workers > 1 && len(jobs) > 1 && policy.verifyFirst != 0 && !previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact {
 			return checkTimedRepairBatch(ctx, jobs, workers, policy.verifyFirst, checks, validate, p, progress, shortGeometry)
@@ -1572,6 +1574,10 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		batchCtx := ctx
 		if shortGeometry {
 			batchCtx = context.WithValue(ctx, stopOnFinalGeometry{}, true)
+		} else if serialPower {
+			// 大单已有实测补电修正时，后续工地仍逐星施工。把同份分工上独立的实装欠电一次交回，
+			// 避免每增加一颗发电星就改写全线燃料合同，重复摆放已经验过的制造工区。
+			batchCtx = context.WithValue(ctx, collectSerialPower{}, true)
 		}
 		return checkLayoutBatch(batchCtx, jobs, workers, validate, p, progress)
 	}
@@ -1649,6 +1655,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		return 0, err
 	}
 	id, failure := layoutBatchFailure(checked)
+	if serialPower {
+		id, failure = serialPowerBatchFailure(checked, id, failure)
+	}
 	var geometry *SiteGeometryError
 	early = early || shortGeometry && errors.As(failure, &geometry)
 	if batchFeedback && !policy.retainedWorksites && failure != nil {
