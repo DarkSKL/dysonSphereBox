@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,26 @@ type stopOnFinalGeometry struct{}
 // collectSerialPower 在单工位补电复核里一起收回已装完设备的欠电量，供原分工合并报价。
 // 机组放不下、矿源不足及尚未实装的估算仍立即退回。
 type collectSerialPower struct{}
+
+// knownSerialPowerFeedback 收齐与当前施工合同精确匹配的实装欠电及成功回执。
+// 使用：单工位在新报价前暂缓未施工的星；边界：估算退件仍按原顺序处理，完整反馈后备不走此捷径。
+func knownSerialPowerFeedback(jobs []siteLayoutCheck) ([]siteLayoutCheck, bool) {
+	found := false
+	for _, job := range jobs {
+		if !job.reused || job.err == nil {
+			continue
+		}
+		if measuredEarlyLoad(job.err) == nil {
+			return jobs, false
+		}
+		found = true
+	}
+	if !found {
+		return jobs, false
+	}
+	known := slices.DeleteFunc(jobs, func(job siteLayoutCheck) bool { return !job.reused })
+	return known, len(known) < len(jobs)
+}
 
 func checkLayoutBatch(ctx context.Context, jobs []siteLayoutCheck, limit int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
 	firstOnly, _ := ctx.Value(stopAfterFirstImprovementFailure{}).(bool)

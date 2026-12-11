@@ -97,6 +97,93 @@ func TestMiningPowerFailureReusesMatchingContract(t *testing.T) {
 	}
 }
 
+// TestKnownSerialPowerRejectionDefersNewWork 验证已证欠电的工批只归还已知回执。
+// 使用：同一合同迁仓或补电后的串行核验；边界：换过容量的矿星与未建厂星都须重新施工。
+func TestKnownSerialPowerRejectionDefersNewWork(t *testing.T) {
+	ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+	ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
+	ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{})
+	policy := assignment{powerMultipliers: map[int64]float64{1: 1.1}}
+	var calls []int64
+	check := func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		calls = append(calls, site.PlanetID)
+		if p := site.Power; p != nil && p.PowerMW < 120 {
+			return PlanetActual{}, &PowerLoadError{RequiredMW: 120, MeasuredLayout: true, Err: errors.New("矿星实装欠电")}
+		}
+		return PlanetActual{Power: site.Power}, nil
+	}
+	book := Result{Planets: []PlanetPlan{{PlanetID: 1, Power: &PowerPlan{PowerMW: 100}},
+		{PlanetID: 2, Power: &PowerPlan{PowerMW: 110}}, {PlanetID: 3}}}
+	verify := func() error {
+		calls = nil
+		_, err := verifyCandidate(ctx, &book, Result{}, policy, World{LayoutWorkers: 1}, check, func(Progress) {})
+		return err
+	}
+	var batch *siteFeedbackBatch
+	if err := verify(); !errors.As(err, &batch) || len(batch.others) != 1 || len(calls) != 3 {
+		t.Fatalf("首轮应实查三个工地并收到两份欠电：%v，%v", calls, err)
+	}
+	factory := PlanetPlan{PlanetID: 4, Plan: quant.Result{MachineCount: 32, Productions: []quant.Production{{MachineCount: 32}}}}
+	book.Planets = append([]PlanetPlan{factory}, book.Planets...)
+	var early *earlySiteFeedback
+	if err := verify(); !errors.As(err, &early) || !errors.As(err, &batch) ||
+		len(batch.others) != 1 || batch.others[0].planetID != 2 || len(calls) != 0 {
+		t.Fatalf("相同欠电合同应合并退回并暂缓新厂：%v，%v", calls, err)
+	}
+	if _, ok := book.Actuals[3]; !ok || len(book.Actuals) != 1 {
+		t.Fatalf("只应保留原先通过的工地：%v", book.Actuals)
+	}
+	policy.completeFeedback = true
+	book.Planets = append(book.Planets[1:], factory)
+	if err := verify(); errors.As(err, &early) || !errors.As(err, &batch) ||
+		len(batch.others) != 1 || !reflect.DeepEqual(calls, []int64{4}) {
+		t.Fatalf("完整反馈应越过两份实测欠电并核验后面的新厂：%v，%v", calls, err)
+	}
+	policy.completeFeedback = false
+	book.Planets[3].PlanetID = 5
+	for i := 0; i <= 1; i++ {
+		book.Planets[i].Power = &PowerPlan{PowerMW: 150}
+	}
+	if err := verify(); err != nil || !reflect.DeepEqual(calls, []int64{1, 2, 5}) || len(book.Actuals) != 4 {
+		t.Fatalf("补电后必须实查新工地及新电源：%v，%v", calls, err)
+	}
+}
+
+// TestMixedSerialPowerFeedbackKeepsOrder 保留混合退件前尚未检查的工地。
+// 使用：同批既有估算欠电又有实测欠电；边界：估算不能触发实装欠电的提前报价。
+func TestMixedSerialPowerFeedbackKeepsOrder(t *testing.T) {
+	estimated := &PowerLoadError{RequiredMW: 120, Err: errors.New("估算欠电")}
+	measured := &PowerLoadError{RequiredMW: 130, MeasuredLayout: true, Err: errors.New("实装欠电")}
+	ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+	ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
+	policy := assignment{powerMultipliers: map[int64]float64{2: 1.1}}
+	var calls []int64
+	check := func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		calls = append(calls, site.PlanetID)
+		switch site.PlanetID {
+		case 2:
+			return PlanetActual{}, estimated
+		case 3:
+			return PlanetActual{}, measured
+		}
+		return PlanetActual{}, nil
+	}
+	book := Result{Planets: []PlanetPlan{{PlanetID: 3}, {PlanetID: 2}}}
+	verify := func() (int64, error) {
+		calls = nil
+		return verifyCandidate(ctx, &book, Result{}, policy, World{LayoutWorkers: 1}, check, func(Progress) {})
+	}
+	if _, err := verify(); err == nil || !reflect.DeepEqual(calls, []int64{3, 2}) {
+		t.Fatalf("首轮应实查两份不同来源的退件：%v，%v", calls, err)
+	}
+	book.Planets = []PlanetPlan{{PlanetID: 1}, {PlanetID: 2}, {PlanetID: 3}}
+	id, err := verify()
+	var early *earlySiteFeedback
+	if id != 2 || !errors.Is(err, estimated) || errors.As(err, &early) || !reflect.DeepEqual(calls, []int64{1}) {
+		t.Fatalf("应先实查前一工地，再按原顺序处理估算退件：%v，%d，%v", calls, id, err)
+	}
+}
+
 // TestPowerLoadFeedbackPreservesAssignment 职责：按上一轮估算递增倍率并固定当前全部制造块；使用：多星分工回归；边界：不污染原候选映射。
 func TestPowerLoadFeedbackPreservesAssignment(t *testing.T) {
 	policy := assignment{center: 101, strategy: 2,

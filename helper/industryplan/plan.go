@@ -1512,7 +1512,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
 	compact := compactDevelopmentCheck(ctx)
 	serialPower := workers <= 1 && len(sites) > 1 && BatchSourceSurvey(ctx) && len(policy.powerMultipliers) > 0 &&
-		!previous.Verified && !policy.retainedWorksites && !policy.completeFeedback && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
+		!previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
 		_, checkedWarehouse := verified[item.autoWarehouseID]
@@ -1529,7 +1529,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 				return x > y
 			}
 			// 自动单仓搬迁会改写全线收发合同。补电后先复查退件星，再核验尚未建成的大宗仓，然后派其余同风险工地。
-			if serialPower && !checkedWarehouse && item.autoWarehouseID != 0 {
+			if serialPower && !policy.completeFeedback && !checkedWarehouse && item.autoWarehouseID != 0 {
 				if ax, bx := a.PlanetID == item.autoWarehouseID, b.PlanetID == item.autoWarehouseID; ax != bx {
 					return ax
 				}
@@ -1583,6 +1583,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	var checked []siteLayoutCheck
 	var inFlightPower []siteFailure
 	early, shortGeometry := false, false
+	if serialPower && !policy.completeFeedback {
+		jobs, early = knownSerialPowerFeedback(jobs)
+	}
 	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
 	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
 	batchFeedback := compact || openBatchFeedback
