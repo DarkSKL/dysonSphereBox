@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"DysonSphereBox/helper/blueprint"
@@ -14,6 +15,63 @@ import (
 	"DysonSphereBox/helper/saveanalysis"
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
+
+// TestPowerNodeSpacingAcrossModules 用两个独立工区的杆核对选址和整星间距规则。相邻合法落点仍可施工。
+func TestPowerNodeSpacingAcrossModules(t *testing.T) {
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lon, err := geometry.PasteLongitudeStep32(0, geometry.Vanilla200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := Object{Module: "首工区", Building: blueprint.Building{ItemID: 2201, ModelIndex: 44, InputObjIdx: -1, OutputObjIdx: -1}}
+	second := first
+	second.Module, second.Building.Index = "相邻工区", 1
+	for _, steps := range []int{2, 3} {
+		second.First.Longitude = float64(lon) * float64(steps)
+		second.Second = second.First
+		req := Request{Objects: []Object{first, second}}
+		_, nativeErr := Build(t.Context(), req)
+		want := steps == 2
+		if (nativeErr != nil) != want || nativeErr != nil && !strings.Contains(nativeErr.Error(), "球面间距小于 3.5 米") {
+			t.Fatalf("杆距 %d 格，原版几何复核返回 %v", steps, nativeErr)
+		}
+		for i := range req.Objects {
+			index := newObstacleIndex(extendOccupancy(Request{Objects: req.Objects[i : i+1]}, catalog))
+			j := 1 - i
+			if got := req.siteOccupied(t.Context(), req.Objects[j:j+1], index, catalog); got != want {
+				t.Errorf("先放 %s，候选杆距 %d 格，选址拒绝=%t，整星错误=%v", req.Objects[i].Module, steps, got, nativeErr)
+			}
+		}
+	}
+}
+
+// TestPlannedPowerSpacingThresholds 核对跨体素的同类、混合机组和蓄电器。原版允许刚好达到最小间距。
+func TestPlannedPowerSpacingThresholds(t *testing.T) {
+	p := Position{Longitude: -.01}
+	center, err := world(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		prior, next int16
+		limit       float32
+	}{
+		{2201, 2201, 3.5}, {2203, 2203, 10.5}, {2213, 2213, 12}, {2203, 2213, 3.5},
+		{2206, 2207, 0}, {2201, 2206, 3.5}, {2207, 2201, 3.5}, {2201, 2302, 0},
+	} {
+		index := newObstacleIndex([]Obstacle{{Position: p, Radius: .45, plannedPowerItem: tc.prior}})
+		for _, delta := range []float32{0, 3.25, 3.5, 10.25, 10.5, 11.75, 12} {
+			end := center
+			end.Y += geometry.WorldLength(delta)
+			if got := index.powerNodeConflict(end, tc.next); got != (delta < tc.limit) {
+				t.Errorf("原型 %d/%d，距离 %g 米，要求 %g 米，拒绝=%t", tc.prior, tc.next, delta, tc.limit, got)
+			}
+		}
+	}
+}
 
 // TestSpaceCapsuleAt104 用原版第 2721 号塔的落点核对选址和终检，并保留相邻可放格、高空和传送带。
 func TestSpaceCapsuleAt104(t *testing.T) {

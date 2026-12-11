@@ -25,7 +25,13 @@ type stationObstacle struct {
 	planned bool
 }
 
-// obstacleIndex 职责：按世界空间体素分别组织实体、地表和物流塔；使用：筛选候选落点；边界：实体范围可跨体素，物流塔只按中心登记。
+// plannedPowerNode 保存本图已占用的节点坐标和原型。选址只查相邻工区，工区内部由原版终检复核。
+type plannedPowerNode struct {
+	center geometry.WorldPoint
+	item   int16
+}
+
+// obstacleIndex 职责：按世界体素组织实体、地表、物流塔与规划电力节点；使用：筛选候选落点；边界：专用间距按中心登记。
 type obstacleIndex struct {
 	// manufacturingPrefix 标明此索引含已验证输入及随后按同规则追加的全部制造前缀。
 	manufacturingPrefix bool
@@ -33,6 +39,7 @@ type obstacleIndex struct {
 	elevatedBelts       map[[3]int][]crossGroupBelt
 	volume, surface     map[uint32][]obstacleBox
 	stations            map[[3]int][]stationObstacle
+	powerNodes          map[uint32][]plannedPowerNode
 	enemyBoxes          obstacleBoxes
 }
 
@@ -73,6 +80,13 @@ func (idx *obstacleIndex) add(o Obstacle) {
 		key := [3]int{stationCell(float64(center.X)), stationCell(float64(center.Y)), stationCell(float64(center.Z))}
 		idx.stations[key] = append(idx.stations[key], stationObstacle{center, o.stationItem, o.plannedStation})
 	}
+	if o.plannedPowerItem != 0 {
+		if idx.powerNodes == nil {
+			idx.powerNodes = make(map[uint32][]plannedPowerNode)
+		}
+		key := obstacleCellKey(obstacleCell(float64(center.X)), obstacleCell(float64(center.Y)), obstacleCell(float64(center.Z)))
+		idx.powerNodes[key] = append(idx.powerNodes[key], plannedPowerNode{center, o.plannedPowerItem})
+	}
 	target := &idx.volume
 	if o.surfaceOnly {
 		target = &idx.surface
@@ -94,6 +108,29 @@ func (idx *obstacleIndex) add(o Obstacle) {
 			}
 		}
 	}
+}
+
+// powerNodeConflict 按同图节点的原版硬阈值提前拒绝跨工区撞对。普通设备和存档障碍仍使用原有占位。
+func (idx obstacleIndex) powerNodeConflict(p geometry.WorldPoint, item int16) bool {
+	if len(idx.powerNodes) == 0 || !placement.HasPowerNodeSpacing(item) {
+		return false
+	}
+	// 普通节点和蓄电器与异类节点查 3.5 米，风机和地热的同类查更大范围。
+	radius := math.Sqrt(float64(max(placement.PowerNodeSpacingSquared(item, item), placement.PowerNodeSpacingSquared(item, 2201))))
+	x, y, z := float64(p.X), float64(p.Y), float64(p.Z)
+	for ix := obstacleCell(x - radius); ix <= obstacleCell(x+radius); ix++ {
+		for iy := obstacleCell(y - radius); iy <= obstacleCell(y+radius); iy++ {
+			for iz := obstacleCell(z - radius); iz <= obstacleCell(z+radius); iz++ {
+				for _, other := range idx.powerNodes[obstacleCellKey(ix, iy, iz)] {
+					squared, err := geometry.DistanceSquared32(p, other.center)
+					if err != nil || squared < placement.PowerNodeSpacingSquared(item, other.item) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // conflicts 职责：查询候选与存量的包围球冲突；使用：建筑和地基格；边界：高度参与计算。
@@ -317,7 +354,8 @@ func validatePlacement(ctx context.Context, req Request, records []blueprint.Bui
 			if index.surfaceConflict(p, ground) {
 				return relayError(obj)
 			}
-			if overlapsObstacle(index.volume, p, ground) || index.enemyBoxes.spanConflict(p, p, ground) || index.stationConflict(p, records[i].ItemID) {
+			if overlapsObstacle(index.volume, p, ground) || index.enemyBoxes.spanConflict(p, p, ground) || index.stationConflict(p, records[i].ItemID) ||
+				position == obj.First && index.powerNodeConflict(p, records[i].ItemID) {
 				return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_OCCUPIED", Message: fmt.Sprintf("建筑 %d 与存量或预建造占用冲突", obj.Building.Index)}
 			}
 			item := records[i].ItemID

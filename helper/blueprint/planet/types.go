@@ -40,6 +40,8 @@ type Obstacle struct {
 	surfaceOnly bool
 	// stationItem 职责：保留物流塔类型；使用：独立复核塔间距；边界：不把间距限制施加到普通设备。
 	stationItem int16
+	// plannedPowerItem 标识同图已放置的电力节点，供后续工区提前核对原版节点间距。
+	plannedPowerItem int16
 	// plannedStation 标识同次施工的物流设施，供有方向的大型采矿机与行星塔间距检查。
 	plannedStation bool
 }

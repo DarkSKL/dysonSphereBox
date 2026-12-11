@@ -216,7 +216,11 @@ func extendOccupancy(req Request, catalog *placement.Catalog) []Obstacle {
 		if placement.HasStationSpacing(o.Building.ItemID) {
 			station = o.Building.ItemID
 		}
-		obstacles = append(obstacles, Obstacle{Position: o.First, Radius: radius, stationItem: station, plannedStation: station != 0})
+		anchor := Obstacle{Position: o.First, Radius: radius, stationItem: station, plannedStation: station != 0}
+		if placement.HasPowerNodeSpacing(o.Building.ItemID) {
+			anchor.plannedPowerItem = o.Building.ItemID
+		}
+		obstacles = append(obstacles, anchor)
 		if o.Second != o.First {
 			obstacles = append(obstacles, Obstacle{Position: o.Second, Radius: radius})
 		}

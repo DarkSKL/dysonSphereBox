@@ -15,26 +15,12 @@ import (
 
 // surfaceIsPowerNode 职责：识别已核对 PowerDesc.node 的原版电力原型；使用：电力间距约束；边界：蓄电器自身不发起检查，但其他节点仍检查与它的距离。
 func surfaceIsPowerNode(itemID int16) bool {
-	switch itemID {
-	case 2201, 2202, 2203, 2204, 2205, 2206, 2207, 2208, 2209, 2210, 2211, 2212, 2213:
-		return true
-	default:
-		return false
-	}
+	return placement.HasPowerNodeSpacing(itemID)
 }
 
 // surfacePowerDistanceLimit 职责：返回原版蓝图内部节点对的距离平方阈值；使用：间距窄相位；边界：仅两风机、两地热采用更大间距，两蓄电器不执行该规则。
 func surfacePowerDistanceLimit(left, right int16) float32 {
-	if (left == 2206 || left == 2207) && (right == 2206 || right == 2207) {
-		return 0
-	}
-	if left == 2203 && right == 2203 {
-		return 110.25
-	}
-	if left == 2213 && right == 2213 {
-		return 144
-	}
-	return 12.25
+	return placement.PowerNodeSpacingSquared(left, right)
 }
 
 // surfacePowerDistanceSquared 职责：复现游戏 Vector3 的单精度距离平方；使用：电力节点硬阈值；边界：不额外增加容差。

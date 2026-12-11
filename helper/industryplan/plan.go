@@ -1323,6 +1323,19 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 					}
 				}
 			}
+			var inFlightPower []siteFailure
+			if ok {
+				var paired assignment
+				paired, inFlightPower = earlyPowerQuote(policy, previous, verifyErr)
+				if len(inFlightPower) > 0 {
+					inFlightPower = append(inFlightPower, siteFailure{badSite, verifyErr})
+					// 仅新增原星联合报价。仓位、原单星报价与完整施工后备均沿用原顺序。
+					options = slices.Insert(options, 0, paired)
+					if deferPartialSource >= 0 {
+						deferPartialSource++
+					}
+				}
+			}
 			repaired := false
 			for i, option := range options {
 				if BatchSourceSurvey(ctx) {
@@ -1343,6 +1356,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				}
 				key := option.searchFingerprint(local)
 				if (local.Status != "ready" && local.Status != "conditional") || len(local.Planets) == 0 || tried[key] {
+					continue
+				}
+				if i == 0 && len(inFlightPower) != 0 && !supportsEarlyPowerQuote(previous, local, inFlightPower) {
 					continue
 				}
 				if i == deferPartialSource {
@@ -1542,6 +1558,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 
 	}
 	var checked []siteLayoutCheck
+	var inFlightPower []siteFailure
 	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
 	early, shortGeometry := false, false
 	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
@@ -1580,7 +1597,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			checked = checkBatch(shortGeometry)
 		}
 	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
-		checked, early = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
+		checked, early, inFlightPower = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
 	} else if previous.Verified && world.LayoutWorkers > 1 && item.Plan.MachineCount >= 2048 {
 		checked = checkImprovedLayout(ctx, jobs, world.LayoutWorkers, validate, p, progress)
 	} else {
@@ -1638,7 +1655,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 		failure = collectFactoryTails(failure, checked)
 	}
 	if failure != nil && early {
-		return id, &earlySiteFeedback{failure}
+		return id, &earlySiteFeedback{cause: failure, pendingPower: inFlightPower}
 	}
 	return id, failure
 }

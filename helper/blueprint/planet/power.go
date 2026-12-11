@@ -223,7 +223,9 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	draw := actualElectricalDemand(*req, input.Plan, factCatalog)
 	available := ratedMW * float64(power.Count)
 	if draw > available+1e-6 {
-		return &industryplan.PowerLoadError{RequiredMW: draw, MeasuredLayout: true, Err: fail(fmt.Sprintf("实际已落位设施的持续额定负荷 %.3f MW 超出 %.3f MW，需增加电厂和燃料", draw, available))}
+		load := &industryplan.PowerLoadError{RequiredMW: draw, MeasuredLayout: true, Err: fail(fmt.Sprintf("实际已落位设施的持续额定负荷 %.3f MW 超出 %.3f MW，需增加电厂和燃料", draw, available))}
+		industryplan.ObserveEarlyLayoutPower(ctx, load)
+		return load
 	}
 	actual.Power = &industryplan.PowerPlan{FacilityID: power.FacilityID, FuelItemID: power.FuelItemID, Count: power.Count,
 		PowerMW: available, FuelRatePerMinute: ratedFuel * float64(power.Count), RequiredMW: draw}

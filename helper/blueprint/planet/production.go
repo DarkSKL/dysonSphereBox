@@ -572,6 +572,9 @@ func occupiedObject(obj *Object, radius float64, index obstacleIndex, projection
 		if err != nil || index.conflicts(point, radius) || index.stationConflict(point, obj.Building.ItemID) {
 			return true
 		}
+		if p == obj.First && index.powerNodeConflict(point, obj.Building.ItemID) {
+			return true
+		}
 		if p == obj.Second {
 			break
 		}

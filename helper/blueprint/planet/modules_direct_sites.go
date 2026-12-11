@@ -138,7 +138,7 @@ func directSiteOccupancy(req Request) [sha256.Size]byte {
 			for _, obstacle := range obstacles {
 				position(obstacle.Position)
 				write(math.Float64bits(obstacle.Radius))
-				flags := uint64(uint16(obstacle.stationItem))
+				flags := uint64(uint16(obstacle.stationItem)) | uint64(uint16(obstacle.plannedPowerItem))<<18
 				if obstacle.surfaceOnly {
 					flags |= 1 << 16
 				}
