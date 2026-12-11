@@ -11,6 +11,42 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestWarehouseRepairUsesLightMiningFeedback 验证同一工批把矿星实测欠电带到仓星退件，
+// 供补电与迁仓共同报价。等量或更重的矿星、光子接收器和制造工地仍等待仓位结果。
+func TestWarehouseRepairUsesLightMiningFeedback(t *testing.T) {
+	const mineID, warehouseID, retryID = 11, 12, 13
+	power := &PowerPlan{Count: 4, PowerMW: 288, RequiredMW: 280}
+	mine := PlanetPlan{PlanetID: mineID, Mines: []Mine{{Count: 2}}, Power: power}
+	busyMine := mine
+	busyMine.PlanetID, busyMine.Mines = 14, []Mine{{Count: 100}}
+	receiver := mine
+	receiver.PlanetID, receiver.Photons = 15, &PhotonPlan{Count: 1}
+	warehouse := PlanetPlan{PlanetID: warehouseID, Plan: quant.Result{MachineCount: 80}}
+	factory := mine
+	factory.PlanetID, factory.Plan = 16, quant.Result{MachineCount: 1, Productions: []quant.Production{{MachineCount: 1}}}
+	book := Result{autoWarehouseID: warehouseID, StoragePlanetID: warehouseID,
+		Planets: []PlanetPlan{factory, busyMine, warehouse, receiver, mine, {PlanetID: retryID}}}
+	ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+	policy := assignment{verifyFirst: retryID, powerMultipliers: map[int64]float64{retryID: 1.1}}
+	var calls []int64
+	id, err := verifyCandidate(ctx, &book, Result{}, policy, World{LayoutWorkers: 1},
+		func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+			calls = append(calls, site.PlanetID)
+			switch site.PlanetID {
+			case mineID:
+				return PlanetActual{}, &PowerLoadError{RequiredMW: 299, MeasuredLayout: true, Err: errors.New("矿星实装欠电")}
+			case warehouseID:
+				return PlanetActual{}, &PowerSiteError{FacilityID: 2210, Placed: 12, Err: errors.New("仓星机组放不下")}
+			}
+			return PlanetActual{}, nil
+		}, func(Progress) {})
+	var batch *siteFeedbackBatch
+	if id != warehouseID || !errors.As(err, &batch) || len(batch.others) != 1 || batch.others[0].planetID != mineID ||
+		!slices.Equal(calls, []int64{retryID, mineID, warehouseID}) {
+		t.Fatalf("实查顺序 %v，主退件 %d，同批缺口 %v", calls, id, err)
+	}
+}
+
 // TestSerialPowerRepairChecksUnbuiltAutomaticWarehouse 在同一批实物补电施工中复查退件星和大宗仓。
 // 已验证仓、显式仓及普通初排仍按原优先级核验，仓位未通过时不派下游工地。
 func TestSerialPowerRepairChecksUnbuiltAutomaticWarehouse(t *testing.T) {

@@ -1516,6 +1516,15 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
 		_, checkedWarehouse := verified[item.autoWarehouseID]
+		var warehouseWork int
+		if serialPower && !policy.completeFeedback && !checkedWarehouse && item.autoWarehouseID != 0 {
+			for _, site := range sites {
+				if site.PlanetID == item.autoWarehouseID {
+					warehouseWork = layoutWork(site)
+					break
+				}
+			}
+		}
 		// 锁定退件优先级。并行发工可以提前开始慢工地，不得用发工次序解释失败。
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
@@ -1528,10 +1537,10 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			if x, y := checks[a.PlanetID].failureRate(), checks[b.PlanetID].failureRate(); x != y {
 				return x > y
 			}
-			// 自动单仓搬迁会改写全线收发合同。补电后先复查退件星，再核验尚未建成的大宗仓，然后派其余同风险工地。
-			if serialPower && !policy.completeFeedback && !checkedWarehouse && item.autoWarehouseID != 0 {
-				if ax, bx := a.PlanetID == item.autoWarehouseID, b.PlanetID == item.autoWarehouseID; ax != bx {
-					return ax
+			// 迁仓会改动全线燃料和航路。先收轻量纯矿工地的欠电，再核验仓星，避免为旧报价派出大厂。
+			if warehouseWork > 0 {
+				if x, y := warehouseCheckPriority(a, item.autoWarehouseID, warehouseWork), warehouseCheckPriority(b, item.autoWarehouseID, warehouseWork); x != y {
+					return x < y
 				}
 			}
 			if policy.retainedWorksites {

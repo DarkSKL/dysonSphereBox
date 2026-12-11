@@ -16,6 +16,19 @@ import (
 // autoWarehouseSlots 职责：标识值得独立选址的大宗仓；使用：初排；边界：轻载保持原地入仓，阈值不作为地形上限。
 const autoWarehouseSlots = 64
 
+// warehouseCheckPriority 职责：在待建大仓前核对工作量较小的独立采矿电源；使用：串行补电复核。
+// 边界：先收矿星的实装负荷供迁仓一起报价，仓库仍要先于制造工区施工。
+func warehouseCheckPriority(site PlanetPlan, warehouse int64, warehouseWork int) int {
+	if site.PlanetID == warehouse {
+		return 1
+	}
+	if len(site.Mines) > 0 && len(site.Plan.Productions) == 0 && site.Photons == nil &&
+		site.Power != nil && site.Power.Count > 0 && layoutWork(site) < warehouseWork {
+		return 0
+	}
+	return 2
+}
+
 // selectWarehouse 职责：按仓储合同、已知陆地与分工负荷挑选仓星；使用：同轮物料分配前；边界：原版塔位及新航路由正式施工证实。
 func (c *candidate) selectWarehouse(base quant.Result, buildable []int64, policy assignment) {
 	c.storage = c.req.StoragePlanetID
