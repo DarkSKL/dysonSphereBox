@@ -24,6 +24,8 @@ func TestConstructionTaskPendingReuseSharesVerifiedParts(t *testing.T) {
 	doc.Reform = &blueprint.ReformData{Rects: []blueprint.ReformRect{{W: 6, H: 1, Data: 224}}}
 	code := sheetTestCode(t, doc)
 	built := planet.ProductionResult{Result: planet.Result{Blueprint: code, BuildingCount: 1, FoundationCells: 6, ItemCounts: map[int16]int{2201: 1}}}
+	built.Actual.LocalFreight = []quant.ItemRate{{ItemID: 1803, RatePerMinute: 17.4}}
+	built.Actual.FuelFeedMW = 4.32
 	parts, err := splitConstructionBlueprintAt(t.Context(), code, 1, 4, &built.Anchor.Latitude)
 	if err != nil || len(parts) != 3 {
 		t.Fatalf("分图测试输入未产生预期的三张图：%v", err)
@@ -46,13 +48,18 @@ func TestConstructionTaskPendingReuseSharesVerifiedParts(t *testing.T) {
 	if !ok || !slices.Equal(got.parts, parts) || task.LocalHits() != 1 || task.Hits() != 0 {
 		t.Fatal("未保留本订单原分图，或命中计数记入错误来源")
 	}
+	if !slices.Equal(got.layout.Actual.LocalFreight, built.Actual.LocalFreight) || got.layout.Actual.FuelFeedMW != built.Actual.FuelFeedMW {
+		t.Fatal("本单重放丢失本地配送及燃料辅机的实测用电凭证")
+	}
 	for _, part := range got.parts {
 		sheetTestDecode(t, part)
 	}
 	got.parts[0].Code = "改写的副本"
 	got.layout.ItemCounts[2201] = 100
+	got.layout.Actual.LocalFreight[0].RatePerMinute++
 	got, ok = task.load(ctx, key, false)
-	if !ok || !slices.Equal(got.parts, parts) || got.layout.ItemCounts[2201] != 1 {
+	if !ok || !slices.Equal(got.parts, parts) || got.layout.ItemCounts[2201] != 1 ||
+		!slices.Equal(got.layout.Actual.LocalFreight, built.Actual.LocalFreight) {
 		t.Fatal("读取方可改写原回执")
 	}
 	_, cancelled := WithConstructionTask(ctx, session)
@@ -61,6 +68,9 @@ func TestConstructionTaskPendingReuseSharesVerifiedParts(t *testing.T) {
 	got, ok = other.load(t.Context(), key, false)
 	if !ok || !slices.Equal(got.parts, parts) || other.Hits() != 1 || other.LocalHits() != 0 {
 		t.Fatal("另一订单未从共享会话使用同一分图")
+	}
+	if !slices.Equal(got.layout.Actual.LocalFreight, built.Actual.LocalFreight) || got.layout.Actual.FuelFeedMW != built.Actual.FuelFeedMW {
+		t.Fatal("共享会话重放丢失本地配送及燃料辅机的实测用电凭证")
 	}
 	cancel()
 	if _, ok := cancelled.load(ctx, constructionKey{9}, false); ok {
@@ -204,5 +214,42 @@ func TestConstructionKeyLocalContract(t *testing.T) {
 	input.Plan.Ports[0].RatePerMinute += 1
 	if key, _ := siteConstructionKey(ctx, selection, input, limits); key == original {
 		t.Fatal("施工物料合同改变时沿用缓存键")
+	}
+}
+
+// TestConstructionKeyDistinguishesWarehousePacking 职责：保护共塔和分塔的实物边界。
+// 使用：同星同货量的施工缓存回归；边界：只切换集中仓是否可把货物分槽共塔。
+func TestConstructionKeyDistinguishesWarehousePacking(t *testing.T) {
+	ctx := t.Context()
+	dry, level := int64(0), 0.
+	selection := Selection{SnapshotID: "冻结仓星", Tick: 23}
+	input := planet.ProductionRequest{
+		Plan: industryplan.PlanetPlan{PlanetID: 101, Ports: []industryplan.Port{
+			{ItemID: 1114, Kind: "import", RatePerMinute: 100, PeerPlanetID: 102},
+			{ItemID: 1114, Kind: "storage", RatePerMinute: 100, StorageItems: 6000},
+			{ItemID: 1122, Kind: "import", RatePerMinute: 50, PeerPlanetID: 103},
+			{ItemID: 1122, Kind: "storage", RatePerMinute: 50, StorageItems: 3000},
+		}},
+		Resources: saveanalysis.PlanetResourceDetail{SHA256: selection.SnapshotID, Tick: selection.Tick,
+			Planet:  saveanalysis.PlanetResourceSummary{PlanetID: 101},
+			Terrain: saveanalysis.PlanetTerrain{WaterItemID: &dry, WaterHeight: &level}},
+	}
+	separate, separateOK := siteConstructionKey(ctx, selection, input, constructionLimits{})
+	before, err := planet.Generate(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Plan.PackStorage = true
+	packed, packedOK := siteConstructionKey(ctx, selection, input, constructionLimits{})
+	after, err := planet.Generate(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.StationCount != 2 || after.StationCount != 1 ||
+		industryplan.CheckSiteWitness(input.Plan, before.Actual) != nil || industryplan.CheckSiteWitness(input.Plan, after.Actual) != nil {
+		t.Fatalf("同一仓储货单应对应不同实物：分塔 %d，共塔 %d", before.StationCount, after.StationCount)
+	}
+	if !separateOK || !packedOK || separate == packed {
+		t.Fatal("共塔和分塔虽均满足吞吐与库存，仍不得复用同一份蓝图")
 	}
 }

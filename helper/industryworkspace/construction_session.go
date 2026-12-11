@@ -13,6 +13,7 @@ import (
 	"DysonSphereBox/helper/blueprint/planet"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/industryplan/search"
+	"DysonSphereBox/helper/quant"
 )
 
 const constructionSessionBytes = 64 << 20
@@ -142,7 +143,8 @@ type constructionLimits struct {
 	MaxBuildings, MaxFoundation int
 }
 
-// siteConstructionKey 包括快照、本星完整合同、所有建造选项以及 JSON 默认不输出的搜索控制。
+// siteConstructionKey 职责：区分同一存档的实物合同和施工策略；使用：查询或保存逐星回执。
+// 边界：JSON 不输出的共塔、块编号与试摆控制仍参与键，避免同货量却不同施工的合同串用。
 func siteConstructionKey(ctx context.Context, selection Selection, input planet.ProductionRequest, limits constructionLimits) (constructionKey, bool) {
 	if selection.SnapshotID == "" || input.Resources.SHA256 != selection.SnapshotID || input.Resources.Tick != selection.Tick {
 		return constructionKey{}, false
@@ -155,6 +157,7 @@ func siteConstructionKey(ctx context.Context, selection Selection, input planet.
 		Options                                      planet.ProductionOptions
 		BlockIDs                                     []string
 		CanRelocate, SinglePlanet, CenterRegionsOnly bool
+		PackStorage                                  bool
 		DeferFactoryFallback, RetryFactoryTemplates  bool
 		Controlled                                   bool
 		Limits                                       constructionLimits
@@ -162,6 +165,7 @@ func siteConstructionKey(ctx context.Context, selection Selection, input planet.
 	}{
 		Snapshot: selection.SnapshotID, Tick: selection.Tick, Plan: plan, Options: input.Options, BlockIDs: plan.BlockIDs,
 		CanRelocate: plan.CanRelocate, SinglePlanet: plan.SinglePlanet, CenterRegionsOnly: plan.CenterRegionsOnly,
+		PackStorage:          plan.PackStorage,
 		DeferFactoryFallback: plan.DeferFactoryFallback, RetryFactoryTemplates: plan.RetryFactoryTemplates,
 		Controlled: search.Controlled(ctx), Limits: limits, Workers: runtime.GOMAXPROCS(0),
 	})
@@ -175,6 +179,10 @@ func siteConstructionKey(ctx context.Context, selection Selection, input planet.
 type constructionMetadata struct {
 	Layout planet.ProductionResult
 	Parts  []ConstructionPart
+	// LocalFreight 和 FuelFeedMW 保存补电报价的内部实测凭证，不能通过对外的 Actual JSON 冻结。
+	// 保留 nil 与已核验零配送的区别，命中时重新绑定给逐星回执。
+	LocalFreight []quant.ItemRate
+	FuelFeedMW   float64
 }
 
 // load 优先读取本订单，再读取其他成功订单的回执；要求矿区凭证时，不计仅有蓝图的条目。
@@ -194,6 +202,8 @@ func (task *ConstructionTask) load(ctx context.Context, key constructionKey, req
 	if p := metadata.Layout.Actual.Power; p != nil && p.RequiredMW > p.PowerMW+p.ExternalGridMW+1e-6 {
 		return verifiedConstruction{}, false
 	}
+	metadata.Layout.Actual.LocalFreight = metadata.LocalFreight
+	metadata.Layout.Actual.FuelFeedMW = metadata.FuelFeedMW
 	for i, code := range entry.codes {
 		metadata.Parts[i].Code = code
 	}
@@ -215,7 +225,8 @@ func (task *ConstructionTask) remember(ctx context.Context, key constructionKey,
 		return
 	}
 	entry := constructionEntry{key: key, codes: make([]string, len(parts))}
-	metadata := constructionMetadata{Layout: built, Parts: make([]ConstructionPart, len(parts))}
+	metadata := constructionMetadata{Layout: built, Parts: make([]ConstructionPart, len(parts)),
+		LocalFreight: built.Actual.LocalFreight, FuelFeedMW: built.Actual.FuelFeedMW}
 	metadata.Layout.Blueprint = ""
 	for i, part := range parts {
 		if part.Code == "" {
