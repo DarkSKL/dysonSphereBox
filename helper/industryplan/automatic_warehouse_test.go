@@ -11,6 +11,47 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestSerialPowerRepairChecksUnbuiltAutomaticWarehouse 在同一批实物补电施工中复查退件星和大宗仓。
+// 已验证仓、显式仓及普通初排仍按原优先级核验，仓位未通过时不派下游工地。
+func TestSerialPowerRepairChecksUnbuiltAutomaticWarehouse(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		automatic, previousWarehouse int64
+		powerRepair                  bool
+		order                        []int64
+	}{
+		{"未建自动仓", 303, 0, true, []int64{101, 303}},
+		{"已建自动仓", 303, 303, true, []int64{101, 202, 303}},
+		{"指定仓", 0, 0, true, []int64{101, 202, 303}},
+		{"没有实测补电", 303, 0, false, []int64{101, 202, 303}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			warehouse := PlanetPlan{PlanetID: 303, Plan: quant.Result{MachineCount: 80}}
+			order := Result{autoWarehouseID: tc.automatic, StoragePlanetID: 303, Planets: []PlanetPlan{{PlanetID: 202}, warehouse, {PlanetID: 101}}}
+			ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+			if tc.previousWarehouse != 0 {
+				// 旧仓数量已经改变，故仍须重摆；此前已有过通过的工地，不重复抢占首个工位。
+				ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{tc.previousWarehouse: {site: PlanetPlan{PlanetID: tc.previousWarehouse}}})
+			}
+			policy := assignment{verifyFirst: 101}
+			if tc.powerRepair {
+				policy.powerMultipliers = map[int64]float64{101: 1.1}
+			}
+			var calls []int64
+			placed, err := verifyCandidate(ctx, &order, Result{}, policy, World{}, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+				calls = append(calls, site.PlanetID)
+				if site.PlanetID == 303 {
+					return PlanetActual{}, errors.New("仓星机组无法落位")
+				}
+				return PlanetActual{Artifact: site.PlanetID}, nil
+			}, func(Progress) {})
+			if err == nil || placed != 303 || !slices.Equal(calls, tc.order) {
+				t.Fatalf("工位 %v，退件星 %d，错误 %v", calls, placed, err)
+			}
+		})
+	}
+}
+
 // TestAutomaticWarehouseSelectsReceivableSlots 职责：同等可建陆面按真实收货槽选仓；使用：两种大宗余料；边界：保留完整库存与单仓。
 func TestAutomaticWarehouseSelectsReceivableSlots(t *testing.T) {
 	req, profile, err := normalize(Request{StorageMinutes: 60})

@@ -1497,8 +1497,13 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	checks, _ := ctx.Value(siteCheckStatsKey{}).(map[int64]siteCheckStats)
 	foldHosts, _ := ctx.Value(foldHostsKey{}).(map[int64]bool)
 	sites := item.Planets
+	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
+	compact := compactDevelopmentCheck(ctx)
+	serialPower := workers <= 1 && len(sites) > 1 && BatchSourceSurvey(ctx) && len(policy.powerMultipliers) > 0 &&
+		!previous.Verified && !policy.retainedWorksites && !policy.completeFeedback && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
+		_, checkedWarehouse := verified[item.autoWarehouseID]
 		// 锁定退件优先级。并行发工可以提前开始慢工地，不得用发工次序解释失败。
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
@@ -1510,6 +1515,12 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			}
 			if x, y := checks[a.PlanetID].failureRate(), checks[b.PlanetID].failureRate(); x != y {
 				return x > y
+			}
+			// 自动单仓搬迁会改写全线收发合同。补电后先复查退件星，再核验尚未建成的大宗仓，然后派其余同风险工地。
+			if serialPower && !checkedWarehouse && item.autoWarehouseID != 0 {
+				if ax, bx := a.PlanetID == item.autoWarehouseID, b.PlanetID == item.autoWarehouseID; ax != bx {
+					return ax
+				}
 			}
 			if policy.retainedWorksites {
 				// 固定工地扩产仍须等整书完工。已知风险相同时先派大厂，让长工地与其他星并行。
@@ -1559,14 +1570,10 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	var checked []siteLayoutCheck
 	var inFlightPower []siteFailure
-	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
 	early, shortGeometry := false, false
 	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
 	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
-	compact := compactDevelopmentCheck(ctx)
 	batchFeedback := compact || openBatchFeedback
-	serialPower := workers <= 1 && len(jobs) > 1 && BatchSourceSurvey(ctx) && len(policy.powerMultipliers) > 0 &&
-		!previous.Verified && !policy.retainedWorksites && !policy.completeFeedback && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
 	checkBatch := func(shortGeometry bool) []siteLayoutCheck {
 		if workers > 1 && len(jobs) > 1 && policy.verifyFirst != 0 && !previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact {
 			return checkTimedRepairBatch(ctx, jobs, workers, policy.verifyFirst, checks, validate, p, progress, shortGeometry)
