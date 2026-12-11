@@ -1057,16 +1057,28 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				warehouseShifts[badSite] = true
 				original := current
 				option.initialFuel = slices.Clone(previous.EnergyNeeds)
+				quote := func(policy assignment) Result {
+					return fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, policy, progress)
+				}
+				paired, combined := preferAutomaticWarehouseWithPower(option, previous, verifyErr, tried, quote)
 				moved := false
 				for len(option.warehouseAvoid) <= 3 && ctx.Err() == nil {
-					local := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
+					picked := paired
+					if !combined {
+						picked = evaluated{result: quote(option), policy: option}
+					}
+					local := picked.result
 					id := local.autoWarehouseID
 					if id == 0 || option.warehouseAvoid[id] {
 						break
 					}
-					key := option.searchFingerprint(local)
+					key := picked.policy.searchFingerprint(local)
 					if local.StoragePlanetID == id && (local.Status == "ready" || local.Status == "conditional") && !tried[key] {
-						current, tried[key], moved = evaluated{result: local, policy: option}, true, true
+						current, tried[key], moved = picked, true, true
+						if combined {
+							// 组合报价未能实摆时，仍可用这份不增加机组的迁仓后备。
+							assignments = slices.Insert(assignments, inspectedAssignments, option)
+						}
 						progress(Progress{PlanetID: badSite, Trace: &ProgressTrace{Kind: "warehouse-shift", ToPlanetID: id}})
 						break
 					}

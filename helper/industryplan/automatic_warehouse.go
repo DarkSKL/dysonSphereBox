@@ -170,6 +170,42 @@ func reviseAutomaticWarehouse(req Request, policy assignment, previous Result, b
 	return policy, true
 }
 
+// preferAutomaticWarehouseWithPower 职责：在自动迁仓报价中带回同批其它星已经实测的欠电。
+// 使用：迁仓的第一份可选报价；边界：未落位、估算及换厂测值不转用，旧迁仓仍可独立核验。
+func preferAutomaticWarehouseWithPower(policy assignment, previous Result, cause error, tried map[string]bool, quote func(assignment) Result) (evaluated, bool) {
+	var batch *siteFeedbackBatch
+	if !errors.As(cause, &batch) {
+		return evaluated{}, false
+	}
+	var measured []siteFailure
+	for _, failure := range batch.others {
+		load := measuredEarlyLoad(failure.err)
+		if load == nil {
+			continue
+		}
+		for _, site := range previous.Planets {
+			if site.PlanetID == failure.planetID && site.PlanetID != previous.StoragePlanetID {
+				if next, ok := policy.withMeasuredPower(site, load.RequiredMW); ok {
+					policy, measured = next, append(measured, failure)
+				}
+				break
+			}
+		}
+	}
+	if len(measured) == 0 {
+		return evaluated{}, false
+	}
+	// 先在原分工上重算仓址与全部燃料、物流。仅接受确实补到实测额定负荷的独立报价。
+	book := quote(policy)
+	id := book.autoWarehouseID
+	if id == 0 || policy.warehouseAvoid[id] || book.StoragePlanetID != id ||
+		(book.Status != "ready" && book.Status != "conditional") || tried[policy.searchFingerprint(book)] ||
+		!supportsEarlyPowerQuote(previous, book, measured) {
+		return evaluated{}, false
+	}
+	return evaluated{result: book, policy: policy}, true
+}
+
 // warehouseTowerBudget 职责：用各品种的仓储合同预估原版塔及待机数量；使用：自动仓选址；
 // 边界：已知本地生产、用料、交付或补给的品种按单独库存估算，其余端口与实物仍须核验。
 func warehouseTowerBudget(site *location, leftovers []quant.ItemRate, minutes float64, capacity, usableSlots int) int {

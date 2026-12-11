@@ -153,6 +153,82 @@ func TestBulkWarehousePowerPlacementFallback(t *testing.T) {
 	}
 }
 
+// TestAutomaticWarehouseRequoteCarriesCollectedPower 职责：验证单槽在仓星退件前收齐的实耗可随迁仓重报。
+// 使用：万白退件顺序的定向回归；边界：未报价充足或制造变动时保留不带补电的迁仓。
+func TestAutomaticWarehouseRequoteCarriesCollectedPower(t *testing.T) {
+	const oldWarehouse, newWarehouse = 1302, 401
+	loads := map[int64]float64{3603: 873.560, 3204: 1095.840, 1902: 937.198}
+	powers := map[int64]float64{3603: 864, 3204: 1080, 1902: 936}
+	book := Result{autoWarehouseID: oldWarehouse, StoragePlanetID: oldWarehouse}
+	order := []int64{3603, 3204, 1902, oldWarehouse, newWarehouse}
+	for _, id := range order {
+		site := PlanetPlan{PlanetID: id}
+		if p := powers[id]; p > 0 {
+			site.Power = &PowerPlan{RequiredMW: p, PowerMW: p}
+		}
+		if id == 3204 {
+			site.BlockIDs = []string{"同星电厂工地"}
+			site.Plan.Productions = []quant.Production{{MachineCount: 32}}
+		}
+		book.Planets = append(book.Planets, site)
+	}
+	ctx := context.WithValue(t.Context(), batchSourceSurveyKey{}, true)
+	firstRepair := assignment{powerMultipliers: map[int64]float64{701: 1.01}}
+	space := &PowerSiteError{FacilityID: 2210, Placed: 39, Err: errors.New("没有第 40 台机组及输入带的空地")}
+	available := 2808.
+	var visited []int64
+	id, failure := verifyCandidate(ctx, &book, Result{}, firstRepair, World{LayoutWorkers: 1}, func(_ context.Context, site PlanetPlan) (PlanetActual, error) {
+		visited = append(visited, site.PlanetID)
+		if mw := loads[site.PlanetID]; mw > 0 {
+			return PlanetActual{}, &PowerLoadError{RequiredMW: mw, MeasuredLayout: true, Err: errors.New("实装负荷超过额定供给")}
+		}
+		return PlanetActual{}, &PowerLoadError{RequiredMW: 2880, AvailableMW: &available, Err: space}
+	}, func(Progress) {})
+	if id != oldWarehouse || !errors.Is(failure, space) || !slices.Equal(visited, order[:4]) {
+		t.Fatalf("串行工位应在实装欠电后继续，在仓位退件时停止：%v，首退 %d，%v", visited, id, failure)
+	}
+	plain, ok := reviseAutomaticWarehouse(Request{}, firstRepair, book, id, failure)
+	if !ok {
+		t.Fatal("自动集中仓的原迁仓候选应保留")
+	}
+	for _, name := range []string{"保留原工序且容量补足", "容量没补到", "改了实测星的制造"} {
+		t.Run(name, func(t *testing.T) {
+			next, repaired := preferAutomaticWarehouseWithPower(plain, book, failure, nil, func(policy assignment) Result {
+				for site, measured := range loads {
+					if policy.powerMultipliers[site] != measured/powers[site] {
+						t.Fatalf("实测星 %d 的功率修正未随仓位送入报价：%v", site, policy.powerMultipliers)
+					}
+				}
+				next := book
+				next.autoWarehouseID, next.StoragePlanetID, next.Status = newWarehouse, newWarehouse, "conditional"
+				next.Planets = slices.Clone(book.Planets)
+				for i := range next.Planets {
+					site := &next.Planets[i]
+					if p := powers[site.PlanetID]; p > 0 {
+						site.Power = &PowerPlan{PowerMW: p + 72}
+					}
+					if site.PlanetID == 3204 {
+						switch name {
+						case "容量没补到":
+							site.Power.PowerMW = 1090
+						case "改了实测星的制造":
+							site.Plan.Productions = []quant.Production{{MachineCount: 33}}
+						}
+					}
+				}
+				return next
+			})
+			if repaired != (name == "保留原工序且容量补足") || repaired && next.result.StoragePlanetID != newWarehouse {
+				t.Fatalf("联合报价接受=%v，仓星=%d", repaired, next.result.StoragePlanetID)
+			}
+			if len(plain.powerMultipliers) != 1 || len(firstRepair.warehouseAvoid) != 0 ||
+				!plain.warehouseAvoid[oldWarehouse] || plain.moves["同星电厂工地"] != 3204 {
+				t.Fatal("联合报价改写了不加机组的迁仓后备或原施工合同")
+			}
+		})
+	}
+}
+
 // TestAutomaticWarehouseRetargetKeepsProcessingOrder 职责：验证同档仓位不够时改仓而不减产；
 // 使用：原订单固定交付、仓星自动选址的跨星分工；边界：实际运送、库存与新仓电力必须同时通过。
 func TestAutomaticWarehouseRetargetKeepsProcessingOrder(t *testing.T) {
