@@ -5,6 +5,7 @@ package planet
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,15 +36,15 @@ const (
 	singleVerifiedBlockWindow = 8 * time.Second
 )
 
-// fastSiteFirstPass 职责：减少可迁星工地的陌生大组合；使用：供电可覆盖的多星首轮；边界：低算力只启用大型工地并保留原单槽和完整后备。
-func fastSiteFirstPass(input ProductionRequest, workers int, powerFloor float64, budgetLimited bool) bool {
+// fastSiteFirstPass 职责：减少可迁星工地的陌生大组合；使用：供电可覆盖的多星首轮；边界：低算力仍用单槽，原组和原工地复核保留完整后备。
+func fastSiteFirstPass(input ProductionRequest, direct directModules, workers int, powerFloor float64, budgetLimited bool) bool {
 	trial := input.Options.subdivision
 	// 整个工地已经超过一次直连组合的 128 台上限，并且分工器保留原星复查时，
-	// 先用已有模板和少量双工序试摆，避免相邻星同时为同一超宽工序反复求全组合。
+	// 先用已有模板和少量双工序试摆。单槽小工地只有真实三行直连也值得跳过冷大组。
 	size := input.Plan.Plan.MachineCount
-	quick := size >= fastSiteMinMachines || input.Plan.DeferFactoryFallback && size > directModuleMachines
-	allowWorkers := workers >= 2 || workers == 1 && size >= fastSiteMinMachines
-	return input.Plan.CanRelocate && !input.Plan.SinglePlanet && allowWorkers &&
+	quick := size >= fastSiteMinMachines || input.Plan.DeferFactoryFallback && (size > directModuleMachines ||
+		workers == 1 && slices.ContainsFunc(direct, func(neighbors map[int]float64) bool { return len(neighbors) >= 2 }))
+	return input.Plan.CanRelocate && !input.Plan.SinglePlanet && workers > 0 &&
 		quick && powerFloor == 0 && !budgetLimited &&
 		trial != nil && !trial.retryFastSite && !trial.retryWhole && !trial.retryGroupReplay
 }
@@ -95,6 +96,30 @@ func preferSiblingPair(adjacent directModules, groups [][]int, rows []quant.Prod
 func hasFastSiteDirectTemplate(ctx context.Context, input ProductionRequest, group []int, workers int, region build.DensityLatitudeOption, cache *sync.Map) bool {
 	_, key, err := directTemplateInput(ctx, input, group, workers, region)
 	return err == nil && key != "" && hasVerifiedTemplate(ctx, cache, templateBuildKey{key, workers, "direct"})
+}
+
+// independentPairAvailable 按独立工区的额定输入和选区检查本任务缓存。任一行缺图、失败或设备档位不同，均保留冷直连机会。
+func independentPairAvailable(ctx context.Context, templates *sync.Map, input ProductionRequest, group []int, workers int, region build.DensityLatitudeOption) bool {
+	for _, i := range group {
+		row := input.Plan.Plan.Productions[i]
+		material, err := moduleMaterialPlan(ctx, input.Plan.Plan, row, i)
+		if err != nil {
+			return false
+		}
+		id, err := independentTemplateIdentity(material, input.Options.Setting, workers)
+		if err != nil {
+			return false
+		}
+		key := region.Value + "/" + id
+		saved, found := templates.Load(key)
+		if !found {
+			saved, found = templates.Load("relocate/" + key)
+		}
+		if !found || saved.(moduleTemplate).err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // hasVerifiedTemplate 职责：确认原候选有已通过的纯形状；使用：在额外快试前优先原图；边界：命中仍须真实落位。

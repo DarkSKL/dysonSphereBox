@@ -90,7 +90,7 @@ func manufacturingPlacementInput(ctx context.Context, req *Request, input Produc
 		input.Resources.SHA256, plan.Plan.Dataset, plan.Plan.DataVersion, plan.Plan.GameVersion, req.GameVersion, options.Profile, req.Foundation, req.Name,
 		input.Resources.Tick, plan.Plan.Productions, plan.BlockIDs, direct, options.Setting, manufacturingPrefixGeometry(req.Objects), directSiteOccupancy(*req),
 		parallel, workers, quickTiers, plan.Plan.MachineCount, plan.SinglePlanet, plan.CanRelocate, plan.CenterRegionsOnly, powerBlocked, subdivision, search.Controlled(ctx),
-		!powerBlocked && fastSiteFirstPass(input, parallel, 0, false) || direct != nil && singleVerifiedSitePass(input, parallel, false), pairFirstSitePass(input, parallel, powerBlocked),
+		!powerBlocked && fastSiteFirstPass(input, direct, parallel, 0, false) || direct != nil && singleVerifiedSitePass(input, parallel, false), pairFirstSitePass(input, parallel, powerBlocked),
 	})
 	if err != nil {
 		return manufacturingPlacementKey{}

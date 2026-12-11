@@ -260,7 +260,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	initialObjects, initialVersion := len(req.Objects), req.GameVersion
 	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
 	limited := buildcore.CandidateBudgetLimited(ctx)
-	fastPlan := fastSiteFirstPass(input, parallel, powerFloor, limited)
+	fastPlan := fastSiteFirstPass(input, direct, parallel, powerFloor, limited)
 	pairFirst := !fastPlan && !limited && pairFirstSitePass(input, parallel, powerFloor > 0)
 	singleVerified := direct != nil && singleVerifiedSitePass(input, parallel, limited)
 	var placementKey manufacturingPlacementKey
@@ -400,6 +400,10 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			if fastPlan && !hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates) {
 				trial.usedFastSite = true
 				if len(group) != 2 || coldPairs >= fastSiteColdPairs {
+					continue
+				}
+				// 单工位在同一区域已有两行的独立实图时，留出工位直接落位。完整后备仍可搜索直连。
+				if parallel == 1 && independentPairAvailable(ctx, templates, input, group, parallel, regions[0]) {
 					continue
 				}
 				coldPairs++

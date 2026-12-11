@@ -21,6 +21,49 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// TestIndependentPairAvailable 核对两行各自的额定模板、选区与设备；失败或换档时仍要保留直连试摆。
+func TestIndependentPairAvailable(t *testing.T) {
+	ctx := t.Context()
+	plan, err := quant.Solve(ctx, quant.Request{Targets: []quant.Target{{ItemID: 1101, RatePerMinute: 60}, {ItemID: 1102, RatePerMinute: 60}}})
+	if err != nil || len(plan.Productions) != 2 {
+		t.Fatalf("两行制造合同：%v", err)
+	}
+	input := ProductionRequest{Plan: industryplan.PlanetPlan{Plan: plan}}
+	region := build.DensityLatitudeOptions()[0]
+	group := []int{0, 1}
+	cache := &sync.Map{}
+	ready := func() bool { return independentPairAvailable(ctx, cache, input, group, 1, region) }
+	for i, row := range plan.Productions {
+		if ready() {
+			t.Fatal("缺少模板时跳过了冷直连")
+		}
+		material, err := moduleMaterialPlan(ctx, plan, row, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := independentTemplateIdentity(material, input.Options.Setting, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := region.Value + "/" + identity
+		if i == 1 {
+			key = "relocate/" + key
+		}
+		cache.Store(key, moduleTemplate{err: context.DeadlineExceeded})
+		if ready() {
+			t.Fatal("限时失败不能视作已生成的独立工区")
+		}
+		cache.Store(key, moduleTemplate{})
+	}
+	if !ready() {
+		t.Fatal("当前两行的独立模板均可试摆")
+	}
+	input.Options.Setting.BeltLv = 3
+	if ready() {
+		t.Fatal("传送带换档后不能借用旧模板")
+	}
+}
+
 // TestManufacturingTemplateCacheIsolation 职责：证明同硬件不同需求复用额定模板且不会串改合同；使用：机器数、设置和任务作用域分别核对失效；边界：真实生成和严格编解码，回执只认当前需求。
 func TestManufacturingTemplateCacheIsolation(t *testing.T) {
 	parent, cancel := context.WithTimeout(context.Background(), time.Minute)
