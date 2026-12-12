@@ -176,8 +176,15 @@ type evaluated struct {
 	single bool
 }
 
-// planOnce 职责：联合量化、分工、运力分配与实际蓝图复核；使用：共享同一父 context；边界：时间窗暂停保留搜索栈。
-func planOnce(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), incumbent *Result) (out Result, err error) {
+// planOnce 职责：联合量化、分工与实际蓝图复核；使用：共享同一父 context；边界：未通过的额定试排不得替换原比例搜索。
+func planOnce(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), incumbent *Result) (Result, error) {
+	return withRatedFuelFactoryFallback(ctx, progress, func(ratedAttempt *bool) (Result, error) {
+		return planWithFactoryBlocks(ctx, req, world, validate, progress, incumbent, ratedAttempt)
+	})
+}
+
+// planWithFactoryBlocks 职责：执行一轮完整规划；使用：保留同一分块规则完成施工与燃料重算；边界：时间窗暂停保留搜索栈。
+func planWithFactoryBlocks(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), incumbent *Result, ratedAttempt *bool) (out Result, err error) {
 	if req.organicOpeningSurvey != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = req.organicOpeningSurvey.scope(ctx)
@@ -267,7 +274,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			} else {
 				submitted.keepOilRecipe = true
 			}
-			out, err = planOnce(ctx, submitted, world, validate, progress, incumbent)
+			out, err = planWithFactoryBlocks(ctx, submitted, world, validate, progress, incumbent, ratedAttempt)
 		}()
 	}
 	if req.byproductTrial != nil {
@@ -357,6 +364,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			}
 		}
 	}
+	unsplitBase := base
 	ratedBlocks := req.Mining.MaximizeOutput && (req.DevelopFully || incumbent != nil)
 	base, err = splitFactoryProductions(ctx, base, ratedBlocks)
 	if err != nil {
@@ -567,6 +575,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 		return Result{}, err
 	}
 	next := 0
+	ratedFuelTrial := false
 	retainedFirst := !single && incumbent != nil && incumbent.Verified && len(incumbent.Planets) > 1 && req.Preference == "construction"
 	var retainedPending []retainedExpansionSeed
 	coalOrderProbed := false
@@ -671,6 +680,27 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				rejected.Status, rejected.LimitStage = "budget_exhausted", "resources"
 			}
 			return rejected, nil
+		}
+		if ratedAttempt != nil && !*ratedAttempt && incumbent == nil && !opening.replaced && canTryRatedFuelFactoryBlocks(ctx, req, world, validate) && hasManufacturedPowerFuel(candidates[0].result) {
+			// 旧首选只作低成本的适用性证明。真正施工从额定首轮开始，首份合同与辅助燃料共用同一切分规则。
+			if ratedBase, splitErr := splitFactoryProductions(ctx, unsplitBase, true); splitErr == nil {
+				original := candidates[0]
+				survey := maps.Clone(planets)
+				trialFuel := fuelQuantifier{request: req.Quant, ratedBlocks: true}
+				quote := trialFuel.evaluateEnergy(ctx, req, ratedBase, world, survey, ids, buildable, profile, original.policy, progress)
+				if rank(quote.Status) <= rank(original.result.Status) && hasManufacturedPowerFuel(quote) {
+					*ratedAttempt, ratedFuelTrial = true, true
+					base, fuel = ratedBase, trialFuel
+					maps.Copy(planets, survey)
+					candidates = []evaluated{{result: quote, policy: original.policy}}
+					// 额定只试固定首选策略及接下来的局部修复，跨中心和其它原始策略留给比例后备。
+					assignments = assignments[:inspectedAssignments:inspectedAssignments]
+					progress(Progress{PlanetID: quote.CenterPlanetID, Trace: &ProgressTrace{Kind: "factory-rated-fuel-trial"}})
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
 		}
 		current, next = candidates[0], 1
 		if incumbent == nil && validate != nil && req.Preference == "construction" {
@@ -778,6 +808,9 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 			return Result{}, err
 		}
 		item := current.result
+		if ratedFuelTrial && !hasManufacturedPowerFuel(item) {
+			return Result{}, nil
+		}
 		item.Repairs = repairs
 		if validate == nil {
 			return item, nil
@@ -962,6 +995,7 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				rebuilt := fuel.evaluateEnergy(ctx, req, base, world, planets, ids, buildable, profile, option, progress)
 				key := option.searchFingerprint(rebuilt)
 				if (rebuilt.Status != "ready" && rebuilt.Status != "conditional") || tried[key] ||
+					ratedFuelTrial && !hasManufacturedPowerFuel(rebuilt) ||
 					!increasedMeasuredSupply(original, rebuilt, site, measured.RequiredMW) {
 					return evaluated{}, false
 				}
@@ -1373,11 +1407,14 @@ func planOnce(ctx context.Context, req Request, world World, validate Validator,
 				if i == 0 && len(inFlightPower) != 0 && !supportsEarlyPowerQuote(previous, local, inFlightPower) {
 					continue
 				}
-				if i == deferPartialSource {
-					// 把仅修首星的后备放到待核分工之后。
-					assignments = append(assignments, options[i+1:]...)
-				} else {
-					assignments = slices.Insert(assignments, inspectedAssignments, options[i+1:]...)
+				if !ratedFuelTrial {
+					// 额定先核验本分工的可闭合修复，不展开未选中的组合。
+					if i == deferPartialSource {
+						// 把仅修首星的后备放到待核分工之后。
+						assignments = append(assignments, options[i+1:]...)
+					} else {
+						assignments = slices.Insert(assignments, inspectedAssignments, options[i+1:]...)
+					}
 				}
 				option.relayoutPower = nil
 				current = evaluated{result: local, policy: option}

@@ -28,7 +28,7 @@ func SplitProductions(ctx context.Context, plan quant.Result, maxMachines int) (
 	return splitProductions(ctx, plan, maxMachines, false)
 }
 
-// splitFactoryProductions 在扩产任务的基础单及后续倍率中使用稳定的额定前块，其他订单沿用等比例切分。
+// splitFactoryProductions 职责：统一同一候选的制造分块规则；使用：首轮与燃料闭环共用；边界：只有指定试排采用额定前块。
 func splitFactoryProductions(ctx context.Context, plan quant.Result, ratedBlocks bool) (quant.Result, error) {
 	return splitProductions(ctx, plan, 32, ratedBlocks)
 }
