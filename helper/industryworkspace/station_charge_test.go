@@ -38,7 +38,7 @@ func TestFrozenStationChargeUsesBothStationSettingsAcrossSheets(t *testing.T) {
 	for _, initial := range [][]industryplan.External{{grid, estimated}, {grid}} {
 		b := Bundle{Report: Report{ExportName: "测试产线", External: slices.Clone(initial)}, Codes: map[int64]string{}}
 		p := PlanetSheet{ID: 12, Name: "测试星", Warnings: []string{"当前规划需要玩家接入可用电网"}}
-		if err := b.addSheets(context.Background(), &p, parts, false); err != nil {
+		if err := b.addSheets(context.Background(), &p, parts); err != nil {
 			t.Fatal(err)
 		}
 		want := []industryplan.External{grid, {PlanetID: 12, Kind: "charging-peak", PowerMW: 30}}

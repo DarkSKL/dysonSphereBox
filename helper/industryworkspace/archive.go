@@ -38,6 +38,14 @@ func (b *Bundle) ExportExtension() string {
 	return ".zip"
 }
 
+// ExportFilename 让单图沿用游戏内标题，多图分享包沿用整本蓝图书的交付目标。
+func (b *Bundle) ExportFilename() string {
+	if b.Report.BlueprintCount == 1 && len(b.Report.Planets) == 1 && len(b.Report.Planets[0].Sheets) == 1 {
+		return b.Report.Planets[0].Sheets[0].Name + ".txt"
+	}
+	return b.Report.ExportName + b.ExportExtension()
+}
+
 // Export 按实际张数写 TXT 或 ZIP。完整写入临时文件后才发布，保留已有同名文件。
 func (b *Bundle) Export(target string) error {
 	ext := b.ExportExtension()

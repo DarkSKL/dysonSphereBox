@@ -62,16 +62,14 @@ func cleanName(name string, limit int) string {
 }
 
 // addSheets 为同一几何布局的每个施工步骤写入原版游戏标题和锚点，预览和导出使用相同文本。
-func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []ConstructionPart, multiPlanet bool) error {
+func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []ConstructionPart) error {
+	location := fmt.Sprintf("%s-%d", cleanName(site.Name, 20), site.ID)
 	stationPeakMW := 0.0
 	for i, part := range parts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		title := b.Report.ExportName
-		if multiPlanet || len(parts) > 1 {
-			title += fmt.Sprintf("-%s-%d", cleanName(site.Name, 20), site.ID)
-		}
+		title := location
 		if len(parts) > 1 {
 			kind := "建筑"
 			if part.Kind == "foundation" {
@@ -79,6 +77,7 @@ func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []Const
 			}
 			title += fmt.Sprintf("-%02d%s", i+1, kind)
 		}
+		title += "-" + b.Report.ExportName
 		doc, envelope, err := blueprint.ReadVerifiedEnvelope(part.Code)
 		if err != nil {
 			return err

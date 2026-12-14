@@ -104,7 +104,7 @@ func TestSavedBlueMatrixConstruction(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			filename := filepath.Join(dir, report.ExportName+b.ExportExtension())
+			filename := filepath.Join(dir, b.ExportFilename())
 			if err := b.Export(filename); err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +113,7 @@ func TestSavedBlueMatrixConstruction(t *testing.T) {
 				t.Fatal(err)
 			}
 			doc, err := blueprint.Decode(string(code), true)
-			if err != nil || doc.Name != report.ExportName || len(doc.Buildings) != sheet.Buildings {
+			if err != nil || doc.Name != sheet.Sheets[0].Name || len(doc.Buildings) != sheet.Buildings {
 				t.Fatal("游戏内标题或建筑不符", err)
 			}
 			paths := exportedRecipeBeltPaths(t, doc)

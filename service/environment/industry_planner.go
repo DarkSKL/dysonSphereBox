@@ -405,7 +405,7 @@ func (s *IndustryPlannerService) ExportPack(id int64) (string, error) {
 	if ext == ".txt" {
 		title = "保存游戏蓝图 TXT"
 	}
-	options := runtime.SaveDialogOptions{Title: title, DefaultFilename: b.Report.ExportName + ext, Filters: []runtime.FileFilter{{DisplayName: title, Pattern: "*" + ext}}}
+	options := runtime.SaveDialogOptions{Title: title, DefaultFilename: b.ExportFilename(), Filters: []runtime.FileFilter{{DisplayName: title, Pattern: "*" + ext}}}
 	root := (envhelper.Resolver{}).ResolveBlueprintRoot()
 	if ext == ".txt" && root.Exists && !root.NeedConfirm {
 		options.DefaultDirectory = root.Path

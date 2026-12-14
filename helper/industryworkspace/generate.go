@@ -390,7 +390,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 				}
 			}
 			b.Plan.Planets[index].Mines = sheet.Mines
-			if err := b.addSheets(ctx, &sheet, verified.parts, len(plan.Planets) > 1); err != nil {
+			if err := b.addSheets(ctx, &sheet, verified.parts); err != nil {
 				return nil, err
 			}
 		}

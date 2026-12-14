@@ -37,6 +37,34 @@ func TestBlueprintBookAndShareUseTheSameSheets(t *testing.T) {
 	verifyBookExport(t, t.TempDir(), &b, site, parts)
 }
 
+// TestSingleBlueprintLocationFirst 核对整星单图的默认文件名、预览和原版标题，保留原交付目录名。
+func TestSingleBlueprintLocationFirst(t *testing.T) {
+	const target = "宇宙矩阵-2000每分钟"
+	const title = "重光 - 2号星-1302-宇宙矩阵-2000每分钟"
+	b := Bundle{Report: Report{ExportName: target, Exportable: true}, Codes: map[int64]string{}}
+	site := PlanetSheet{ID: 1302, Name: "重光 - 2号星"}
+	code := sheetTestCode(t, sheetTestDocument(sheetTestBuilding(0, 2201, 44)))
+	if err := b.addSheets(t.Context(), &site, []ConstructionPart{{Code: code, Kind: "whole", Buildings: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	b.Report.Planets = []PlanetSheet{site}
+	if site.Sheets[0].Name != title || site.File != target+"/"+title+".txt" || b.ExportFilename() != title+".txt" {
+		t.Fatalf("整星图的名称或目录不符：%s，%s", site.File, b.ExportFilename())
+	}
+	file := filepath.Join(t.TempDir(), b.ExportFilename())
+	if err := b.Export(file); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || string(raw) != b.Codes[site.ID] {
+		t.Fatalf("导出的单图与预览内容不一致：%v", err)
+	}
+	doc, err := blueprint.Decode(string(raw), true)
+	if err != nil || doc.Name != title {
+		t.Fatalf("游戏内标题不符：%s，%v", doc.Name, err)
+	}
+}
+
 // TestConstructionGuideDistinguishesPlayerTransfersAndStartup 职责：区分玩家运输、仓储、外排和能源开工条件；使用：核验蓝图书与 ZIP 的共用说明；边界：仓满时间只适用于实际缓冲。
 func TestConstructionGuideDistinguishesPlayerTransfersAndStartup(t *testing.T) {
 	off := false
@@ -143,7 +171,7 @@ func TestOrbitalSupplyReplanExports(t *testing.T) {
 			Longitude: layout.Anchor.Longitude * 180 / math.Pi, Latitude: layout.Anchor.Latitude * 180 / math.Pi, Direction: layout.Direction,
 			Buildings: layout.BuildingCount, Stations: layout.StationCount, PowerMW: p.Plan.PowerMW}
 		part := ConstructionPart{Code: layout.Blueprint, Buildings: layout.BuildingCount, Kind: "whole"}
-		if err := b.addSheets(t.Context(), &sheet, []ConstructionPart{part}, true); err != nil {
+		if err := b.addSheets(t.Context(), &sheet, []ConstructionPart{part}); err != nil {
 			t.Fatal(err)
 		}
 		b.Report.Planets = append(b.Report.Planets, sheet)
@@ -365,7 +393,7 @@ func bookZipEntry(t *testing.T, file *zip.File) []byte {
 // verifyBookExport 检查初次写库、同名再写、分享 ZIP 的独占写入以及目录和原版标题一致性。
 func verifyBookExport(t *testing.T, output string, b *Bundle, site PlanetSheet, parts []ConstructionPart) {
 	t.Helper()
-	if err := b.addSheets(context.Background(), &site, parts, true); err != nil {
+	if err := b.addSheets(context.Background(), &site, parts); err != nil {
 		t.Fatal(err)
 	}
 	b.Report.Planets = []PlanetSheet{site}
@@ -381,9 +409,9 @@ func verifyBookExport(t *testing.T, output string, b *Bundle, site PlanetSheet, 
 	if err != nil || second != first+" (2)" {
 		t.Fatalf("重导应保留第一本并编号：%s %v", second, err)
 	}
-	share := filepath.Join(output, b.Report.ExportName+b.ExportExtension())
-	if filepath.Ext(share) != ".zip" {
-		t.Fatal("多张图未使用 ZIP 分享")
+	share := filepath.Join(output, b.ExportFilename())
+	if filepath.Base(share) != b.Report.ExportName+".zip" {
+		t.Fatal("多张图的分享包应沿用交付目标命名")
 	}
 	if err := b.Export(share); err != nil {
 		t.Fatal(err)
@@ -422,7 +450,7 @@ func verifyBookExport(t *testing.T, output string, b *Bundle, site PlanetSheet, 
 			if parts[i].Kind == "buildings" {
 				kind = "建筑"
 			}
-			title := fmt.Sprintf("%s-%s-%d-%02d%s", b.Report.ExportName, site.Name, site.ID, i+1, kind)
+			title := fmt.Sprintf("%s-%d-%02d%s-%s", site.Name, site.ID, i+1, kind, b.Report.ExportName)
 			if s.Name != title || filepath.Base(file) != title+".txt" {
 				t.Fatalf("蓝图库标题或施工顺序有误：%s", file)
 			}
