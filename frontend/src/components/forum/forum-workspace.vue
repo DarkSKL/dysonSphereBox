@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   CornerUpLeft,
+  EyeOff,
   FileText,
   Flag,
   LayoutGrid,
@@ -21,10 +22,15 @@ import {
   Share2,
   Star,
   Trash2,
+  Undo2,
   X,
   ZoomIn,
 } from '@lucide/vue'
+import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch, watchPostEffect} from 'vue'
+import ForumMuteBanner from './forum-mute-banner.vue'
+import ForumGovernanceModal, {type GovernanceModalIntent} from './forum-governance-modal.vue'
+import {useForumModeration} from '../../composables/forum/useForumModeration'
 import ForumAuthorView from './forum-author-view.vue'
 import ForumBodyRenderer from './forum-body-renderer.vue'
 import ForumDetailRecentTabs from './forum-detail-recent-tabs.vue'
@@ -214,9 +220,88 @@ async function applyListUpdate(): Promise<void> {
   listScroll()?.scrollTo({top: 0, behavior: reduceMotion ? 'instant' : 'smooth'})
 }
 
-// =============== 详情确认弹窗与头像解析 ===============
+// =============== 详情确认弹窗、社区治理与头像解析 ===============
+const message = useMessage()
+const moderation = useForumModeration()
+const governanceCapabilities = moderation.capabilities
+const selfMuteStatus = moderation.muteStatus
+const governanceModalOpen = ref(false)
+const governanceIntent = ref<GovernanceModalIntent | null>(null)
 const detailDeleteConfirmOpen = ref(false)
 const withdrawConfirmReplyId = ref(0)
+
+const canFeatureCurrentPost = computed(() => Boolean(
+  governanceCapabilities.value?.canFeaturePost
+  && postDetail.value
+  && !detailPrivateMeta.value
+  && !detailReviewWaiting.value,
+))
+
+const canHideCurrentPost = computed(() => Boolean(
+  governanceCapabilities.value?.canHideContent
+  && postDetail.value
+  && !detailPrivateMeta.value
+  && !detailReviewWaiting.value
+  && !isOwnPostDetail.value,
+))
+
+const canWithdrawOtherReply = computed(() => Boolean(governanceCapabilities.value?.canWithdrawReply))
+const canHideOtherReply = computed(() => Boolean(governanceCapabilities.value?.canHideContent))
+
+function summarizeReplyBody(reply: ForumReply): string {
+  const plain = replaceForumMentionsWithPlainText(reply.body || '', reply.mentions)
+    .replace(/\[\[resource:[^\]]+\]\]/g, '[附件]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain
+}
+
+async function handleTogglePostFeatured(): Promise<void> {
+  const detail = postDetail.value
+  if (!detail || detailRemoved.value || !canFeatureCurrentPost.value || moderation.loading.value) return
+  const nextFeatured = !detail.isFeatured
+  try {
+    await moderation.setPostFeatured(detail.id, nextFeatured)
+    message.success(nextFeatured ? '已将帖子设为官方精华' : '已取消该帖的精华标记')
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+function openPostHideModal(): void {
+  const detail = postDetail.value
+  if (!detail || detailRemoved.value || !canHideCurrentPost.value) return
+  governanceIntent.value = {
+    kind: 'hide-post',
+    postId: detail.id,
+    title: detail.title,
+  }
+  governanceModalOpen.value = true
+}
+
+function openReplyGovernanceModal(kind: 'withdraw-reply' | 'hide-reply', reply: ForumReply): void {
+  const postId = currentPostId.value
+  if (!postId || detailRemoved.value || isOwnReply(reply)) return
+  governanceIntent.value = {
+    kind,
+    postId,
+    replyId: reply.id,
+    authorName: resolveReplyAuthorDisplay(reply).name || reply.authorName,
+    excerpt: summarizeReplyBody(reply),
+    subReplyCount: !reply.rootReplyId ? getReplySubCount(reply) : 0,
+  }
+  governanceModalOpen.value = true
+}
+
+function handleGovernanceDone(intent: GovernanceModalIntent): void {
+  if (intent.kind === 'hide-post') {
+    void forum.closeRecentPost(intent.postId)
+    return
+  }
+  if (intent.kind === 'hide-reply' || intent.kind === 'withdraw-reply') {
+    void forum.refreshCurrentDetail()
+  }
+}
 
 function isOwnReply(reply: ForumReply): boolean {
   return currentUserId.value > 0 && reply.authorId === currentUserId.value
@@ -827,6 +912,8 @@ watch([viewMode, currentPostId], () => {
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
+  governanceModalOpen.value = false
+  governanceIntent.value = null
   detailCoverLightboxOpen.value = false
   detailShareModalOpen.value = false
   titlePinned.value = false
@@ -835,7 +922,10 @@ watch([viewMode, currentPostId], () => {
 })
 
 watch(detailRemoved, (removed) => {
-  if (removed) detailShareModalOpen.value = false
+  if (removed) {
+    detailShareModalOpen.value = false
+    governanceModalOpen.value = false
+  }
 })
 
 // 等新帖根节点完成 out-in 过渡挂载后再将滚动位置归零，避免旧帖退场刚开始时瞬间跳回顶部。
@@ -863,6 +953,7 @@ watchPostEffect(() => {
 
 onDeactivated(() => {
   reportModalOpen.value = false
+  governanceModalOpen.value = false
   tocDrawerOpen.value = false
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
@@ -1041,6 +1132,14 @@ onBeforeUnmount(() => {
               </n-tooltip>
             </div>
           </header>
+
+          <ForumMuteBanner
+            v-if="selfMuteStatus?.muted"
+            class="forum-list-mute-banner"
+            variant="self"
+            compact
+            :mute="selfMuteStatus"
+          />
 
           <div ref="listStageRef" class="chronicle-stage">
             <Transition name="forum-cache-notice">
@@ -1714,6 +1813,29 @@ onBeforeUnmount(() => {
                             <Share2 :size="13" aria-hidden="true" />
                             <span>分享</span>
                           </button>
+                          <!-- ~ 原生权限驱动的帖子精华与隐藏治理控件 -->
+                          <!-- * 边界：严格受服务端 governanceCapabilities 门禁控制，无权限者完全不渲染 -->
+                          <button
+                            v-if="canFeatureCurrentPost"
+                            type="button"
+                            class="meta-action-btn"
+                            :class="{'is-featured-active': Boolean(postDetail.isFeatured)}"
+                            :disabled="detailRemoved || moderation.loading.value"
+                            @click="handleTogglePostFeatured"
+                          >
+                            <Star :size="13" aria-hidden="true" />
+                            <span>{{ postDetail.isFeatured ? '取消精华' : '设为精华' }}</span>
+                          </button>
+                          <button
+                            v-if="canHideCurrentPost"
+                            type="button"
+                            class="meta-action-btn is-danger"
+                            :disabled="detailRemoved || moderation.loading.value"
+                            @click="openPostHideModal"
+                          >
+                            <EyeOff :size="13" aria-hidden="true" />
+                            <span>隐藏帖子</span>
+                          </button>
                           <template v-if="isOwnPostDetail && !detailPrivateMeta">
                             <button type="button" class="meta-action-btn" :disabled="detailRemoved" @click="forum.openEditPost(postDetail.id)">
                               <Pencil :size="13" aria-hidden="true" />
@@ -1945,6 +2067,28 @@ onBeforeUnmount(() => {
                               >
                                 举报
                               </button>
+                              <template v-if="!isOwnReply(reply)">
+                                <button
+                                  v-if="canWithdrawOtherReply"
+                                  type="button"
+                                  class="reply-mod-btn is-warning"
+                                  :disabled="detailRemoved || moderation.loading.value"
+                                  @click="openReplyGovernanceModal('withdraw-reply', reply)"
+                                >
+                                  <Undo2 :size="11.5" aria-hidden="true" />
+                                  <span>版务撤回</span>
+                                </button>
+                                <button
+                                  v-if="canHideOtherReply"
+                                  type="button"
+                                  class="reply-mod-btn is-danger"
+                                  :disabled="detailRemoved || moderation.loading.value"
+                                  @click="openReplyGovernanceModal('hide-reply', reply)"
+                                >
+                                  <EyeOff :size="11.5" aria-hidden="true" />
+                                  <span>隐藏回复</span>
+                                </button>
+                              </template>
                             </div>
 
                             <!-- ~ 主楼下层子回复线程轨与行内回复框 -->
@@ -2049,6 +2193,28 @@ onBeforeUnmount(() => {
                                       >
                                         举报
                                       </button>
+                                      <template v-if="!isOwnReply(child)">
+                                        <button
+                                          v-if="canWithdrawOtherReply"
+                                          type="button"
+                                          class="reply-mod-btn is-warning"
+                                          :disabled="detailRemoved || moderation.loading.value"
+                                          @click="openReplyGovernanceModal('withdraw-reply', child)"
+                                        >
+                                          <Undo2 :size="11.5" aria-hidden="true" />
+                                          <span>版务撤回</span>
+                                        </button>
+                                        <button
+                                          v-if="canHideOtherReply"
+                                          type="button"
+                                          class="reply-mod-btn is-danger"
+                                          :disabled="detailRemoved || moderation.loading.value"
+                                          @click="openReplyGovernanceModal('hide-reply', child)"
+                                        >
+                                          <EyeOff :size="11.5" aria-hidden="true" />
+                                          <span>隐藏回复</span>
+                                        </button>
+                                      </template>
                                     </div>
                                   </div>
                                 </li>
@@ -2157,6 +2323,13 @@ onBeforeUnmount(() => {
                     </div>
 
                     <section ref="composerSectionRef" class="editorial-composer" aria-label="发表回复">
+                      <ForumMuteBanner
+                        v-if="selfMuteStatus?.muted"
+                        class="composer-mute-banner"
+                        variant="self"
+                        compact
+                        :mute="selfMuteStatus"
+                      />
                       <p v-if="replyDraft.lastError" class="composer-error is-block">{{ replyDraft.lastError }}</p>
 
                       <ForumEditor
@@ -2447,6 +2620,7 @@ onBeforeUnmount(() => {
             :draft="postDraft"
             :enabled-categories="enabledCategories"
             :back-label="backButtonLabel"
+            :mute-status="selfMuteStatus"
             @back="forum.goBack(false)"
             @reset="forum.resetPostDraft()"
             @save-draft="forum.saveCurrentDraft()"
@@ -2463,6 +2637,12 @@ onBeforeUnmount(() => {
       :target="reportTarget"
       :submitting="reportSubmitting"
       @submit="forum.submitReport"
+    />
+
+    <ForumGovernanceModal
+      v-model:show="governanceModalOpen"
+      :intent="governanceIntent"
+      @done="handleGovernanceDone"
     />
 
     <ForumShareModal
@@ -4287,6 +4467,16 @@ onBeforeUnmount(() => {
     color: var(--ds-error);
   }
 
+  &.is-featured-active {
+    color: var(--ds-featured-accent);
+    background: color-mix(in srgb, var(--ds-featured-accent) 11%, transparent);
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ds-featured-accent) 18%, transparent);
+      color: var(--ds-featured-accent);
+    }
+  }
+
   &:disabled {
     opacity: 0.45;
     cursor: not-allowed;
@@ -4570,9 +4760,11 @@ onBeforeUnmount(() => {
 
 .reply-action-btn,
 .reply-report-btn,
-.reply-withdraw-btn {
+.reply-withdraw-btn,
+.reply-mod-btn {
   display: inline-flex;
   align-items: center;
+  gap: 3px;
   padding: 1px 4px;
   border: none;
   border-radius: 3px;
@@ -4588,6 +4780,31 @@ onBeforeUnmount(() => {
     opacity: 0.35;
     cursor: not-allowed;
   }
+}
+
+.reply-mod-btn.is-warning:hover:not(:disabled),
+.reply-mod-btn.is-warning:focus-visible {
+  opacity: 1;
+  color: var(--ds-warning);
+  background: var(--ds-warning-bg);
+  outline: none;
+}
+
+.reply-mod-btn.is-danger:hover:not(:disabled),
+.reply-mod-btn.is-danger:focus-visible {
+  opacity: 1;
+  color: var(--ds-error);
+  background: var(--ds-error-bg);
+  outline: none;
+}
+
+.forum-list-mute-banner {
+  margin: 10px 0 2px;
+  flex-shrink: 0;
+}
+
+.composer-mute-banner {
+  margin-bottom: 10px;
 }
 
 .reply-action-btn:hover:not(:disabled),
@@ -4611,6 +4828,8 @@ onBeforeUnmount(() => {
 @media (hover: hover) and (pointer: fine) {
   .reply-entry > .reply-main > .reply-meta-foot .reply-report-btn,
   .reply-child-entry > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-entry > .reply-main > .reply-meta-foot .reply-mod-btn,
+  .reply-child-entry > .reply-main > .reply-meta-foot .reply-mod-btn,
   .reply-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn:not(.is-active),
   .reply-child-entry > .reply-main > .reply-meta-foot .reply-withdraw-btn:not(.is-active) {
     opacity: 0;
@@ -4620,6 +4839,10 @@ onBeforeUnmount(() => {
   .reply-entry:focus-within > .reply-main > .reply-meta-foot .reply-report-btn,
   .reply-child-entry:hover > .reply-main > .reply-meta-foot .reply-report-btn,
   .reply-child-entry:focus-within > .reply-main > .reply-meta-foot .reply-report-btn,
+  .reply-entry:hover > .reply-main > .reply-meta-foot .reply-mod-btn,
+  .reply-entry:focus-within > .reply-main > .reply-meta-foot .reply-mod-btn,
+  .reply-child-entry:hover > .reply-main > .reply-meta-foot .reply-mod-btn,
+  .reply-child-entry:focus-within > .reply-main > .reply-meta-foot .reply-mod-btn,
   .reply-entry:hover > .reply-main > .reply-meta-foot .reply-withdraw-btn,
   .reply-entry:focus-within > .reply-main > .reply-meta-foot .reply-withdraw-btn,
   .reply-child-entry:hover > .reply-main > .reply-meta-foot .reply-withdraw-btn,

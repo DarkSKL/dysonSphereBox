@@ -5,12 +5,16 @@ import {useRouter} from 'vue-router'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {ActivityError, activityErrorMessage} from '../../services/activity'
+import {activityRepository} from '../../services/activity-repository'
+import {activityTarget} from '../../router'
 import {CommunityError} from '../../services/community'
 import {
   ForumError,
   forumReviewTarget,
 } from '../../services/forum'
 import type {CommunityBannerItem} from '../../types/community'
+import {isValidActivitySlug} from '../../types/activity'
 import {forumRepository, matchesForumPage, useForumAttribution} from '../../services/forum-repository'
 import {queryClient} from '../../services/query'
 import {communityRepository} from '../../services/community-repository'
@@ -263,7 +267,7 @@ export function useCommunityHome() {
     await router.push('/community/forum')
   }
 
-  // 处理轮播受控点击动作：对帖子和公告做实时可用性核验，若目标已下架或失效立即提示并刷新轮播。
+  // 对帖子、公告与活动做实时可用性核验，目标下架或失效时提示并刷新轮播。
   async function handleBannerSelect(banner: CommunityBannerItem): Promise<void> {
     if (!isAuthenticated.value || busyBannerId.value) return
     const {action} = banner
@@ -302,6 +306,34 @@ export function useCommunityHome() {
         }
       } finally {
         if (busyBannerId.value === banner.id) busyBannerId.value = 0
+      }
+      return
+    }
+
+    if (action.type === 'activity') {
+      const slug = action.activitySlug
+      if (!isValidActivitySlug(slug)) {
+        message.warning(activityErrorMessage('invalid'))
+        return
+      }
+      const sessionKey = accountSessionKey.value
+      busyBannerId.value = banner.id
+      try {
+        const target = activityTarget(slug)
+        await activityRepository.load(target.params.slug)
+        if (active.value && sessionKey === accountSessionKey.value) {
+          await router.push(target)
+        }
+      } catch (error) {
+        if (!active.value || sessionKey !== accountSessionKey.value) return
+        if (error instanceof ActivityError && error.reason === 'notFound') {
+          message.warning(activityErrorMessage('notFound'))
+          void loadBanners(true)
+        } else {
+          message.error(formatErrorMessage(error))
+        }
+      } finally {
+        if (sessionKey === accountSessionKey.value && busyBannerId.value === banner.id) busyBannerId.value = 0
       }
       return
     }

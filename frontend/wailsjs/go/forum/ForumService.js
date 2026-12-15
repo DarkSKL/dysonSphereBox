@@ -46,6 +46,10 @@ export function GetResource(arg1) {
   return window['go']['forum']['ForumService']['GetResource'](arg1);
 }
 
+export function HideTarget(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['HideTarget'](arg1, arg2, arg3);
+}
+
 export function ImportBlueprint(arg1) {
   return window['go']['forum']['ForumService']['ImportBlueprint'](arg1);
 }
@@ -154,6 +158,10 @@ export function SelectVideo() {
   return window['go']['forum']['ForumService']['SelectVideo']();
 }
 
+export function SetPostFeatured(arg1, arg2) {
+  return window['go']['forum']['ForumService']['SetPostFeatured'](arg1, arg2);
+}
+
 export function StageDroppedImages(arg1) {
   return window['go']['forum']['ForumService']['StageDroppedImages'](arg1);
 }
@@ -168,4 +176,8 @@ export function UpdatePost(arg1) {
 
 export function UploadMyBanner(arg1) {
   return window['go']['forum']['ForumService']['UploadMyBanner'](arg1);
+}
+
+export function WithdrawReplyByModerator(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['WithdrawReplyByModerator'](arg1, arg2, arg3);
 }

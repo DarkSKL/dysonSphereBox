@@ -57,6 +57,8 @@ export function bannerActionLabel(type: CommunityBannerActionType | string): str
       return '查看帖子'
     case 'announcement':
       return '阅读公告'
+    case 'activity':
+      return '查看活动'
     case 'url':
       return '浏览器打开'
     default:

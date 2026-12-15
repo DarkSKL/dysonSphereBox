@@ -2,6 +2,7 @@
 import {
   ArrowLeft,
   Award,
+  Ban,
   Calendar,
   Camera,
   Check,
@@ -10,20 +11,35 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MessageSquareOff,
   MoreHorizontal,
   Package,
   Pencil,
   PenSquare,
   Phone,
+  Pin,
   RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   UserRound,
   X,
 } from '@lucide/vue'
 import {useMessage, type DropdownOption} from 'naive-ui'
 import {computed, h, nextTick, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
+import ForumMuteBanner from './forum-mute-banner.vue'
+import CoCreatorProfileInlineStudio from './co-creator-profile-inline-studio.vue'
+import CoCreatorProfileShowcase from './co-creator-profile-showcase.vue'
+import CoCreatorSocialIcon from './co-creator-social-icon.vue'
+import ForumGovernanceModal, {type GovernanceModalIntent} from './forum-governance-modal.vue'
+import {
+  buildCoCreatorAccentStyle,
+  extractCoCreatorUrlHost,
+  getDirectionLabel,
+  getSocialPlatformLabel,
+  openSafeCoCreatorUrl,
+} from './forum-author-profile-meta'
 import ForumBannerCropperModal from './forum-banner-cropper-modal.vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumMediaImage from './forum-media-image.vue'
@@ -31,8 +47,10 @@ import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
+import {useThemeMode} from '../../composables/useThemeMode'
 import {
   accountAvatarUploading,
+  accountSessionKey,
   accountUser,
   accountVerifiedEmail,
   defaultAvatarUrl,
@@ -43,7 +61,10 @@ import {
 } from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumMediaUrl} from '../../services/forum'
+import {forumRepository} from '../../services/forum-repository'
+import {useCoCreatorProfileEditor} from '../../composables/forum/useCoCreatorProfileEditor'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
+import {isSafeCoCreatorHttpsUrl, type AuthorCoCreator} from '../../types/cocreator'
 import type {
   ForumAuthorProfile,
   ForumLocalDraftSummary,
@@ -125,7 +146,13 @@ const emit = defineEmits<{
 type InlineProfileField = 'nickName' | 'phone'
 
 const message = useMessage()
+const {isDarkMode} = useThemeMode()
+const limitsQuery = forumRepository.limits.use(() => true)
 const avatarFailed = ref(false)
+const profileCustomizerOpen = ref(false)
+const customizerExitConfirmOpen = ref(false)
+const governanceModalOpen = ref(false)
+const governanceIntent = ref<GovernanceModalIntent | null>(null)
 const avatarPickerRef = ref<HTMLInputElement>()
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
@@ -147,10 +174,10 @@ const guestFeedSkeletonRows = [
 ] as const
 
 const selfProfileManageSkeletonRows = [
-  {hasThumb: true, titleWidth: '64%', hasStatus: false},
-  {hasThumb: false, titleWidth: '54%', hasStatus: true},
-  {hasThumb: true, titleWidth: '72%', hasStatus: false},
-  {hasThumb: false, titleWidth: '60%', hasStatus: false},
+  {titleWidth: '64%', hasStatus: false},
+  {titleWidth: '54%', hasStatus: true},
+  {titleWidth: '72%', hasStatus: false},
+  {titleWidth: '60%', hasStatus: false},
 ] as const
 
 const selfProfileStatusSkeletons = [52, 64, 58, 58, 56] as const
@@ -199,7 +226,130 @@ watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
   editingField.value = null
   inlineDraft.value = ''
   showAllAuthorTitles.value = false
+  profileCustomizerOpen.value = false
+  customizerExitConfirmOpen.value = false
+  governanceModalOpen.value = false
+  governanceIntent.value = null
 })
+
+// =============== 共创定制开发者主页与账号治理状态 ===============
+// 说明：活跃共创者呈现定制标语、强调色、视频社交矩阵、精选项目与置顶代表帖；普通用户主页维持原貌。
+//       本人点击「定制主页」后在原位切入实时预览编辑模式，顶部真实 Hero 名片与简介项目区随草稿同步更新。
+// 边界：治理按钮严格由服务端下发的 governanceTarget.canMute / canBan 驱动，无权限访问者完全不可见。
+const activeCoCreator = computed(() => (props.profile?.coCreator?.active ? props.profile.coCreator : null))
+const canCustomizeProfile = computed(() => Boolean(
+  props.isSelf
+  && (activeCoCreator.value || limitsQuery.data.value?.coCreatorPrivileges?.includes('custom_profile')),
+))
+const isCustomizingProfile = computed(() => Boolean(canCustomizeProfile.value && profileCustomizerOpen.value))
+const profileEditor = useCoCreatorProfileEditor(() => isCustomizingProfile.value)
+
+watch(canCustomizeProfile, (allowed) => {
+  if (!allowed) {
+    profileCustomizerOpen.value = false
+    customizerExitConfirmOpen.value = false
+  }
+})
+
+// 定制模式下将草稿实时投影到上方真实 Hero 名片与简介项目区，过滤尚未填写名称的空白草稿条目避免占位闪烁。
+const displayedCoCreator = computed<AuthorCoCreator | null>(() => {
+  if (isCustomizingProfile.value && profileEditor.profile.value) {
+    const draft = profileEditor.draft.value
+    return {
+      active: true,
+      directions: activeCoCreator.value?.directions ?? [],
+      grantedAt: activeCoCreator.value?.grantedAt ?? '',
+      profile: {
+        ...draft,
+        projects: draft.projects.filter((item) => item.name.trim() || item.summary?.trim() || item.repoSlug?.trim()),
+        socialLinks: draft.socialLinks.filter((item) => item.label.trim()),
+      },
+      pinnedPosts: activeCoCreator.value?.pinnedPosts ?? [],
+    }
+  }
+  return activeCoCreator.value
+})
+const coCreatorProfile = computed(() => displayedCoCreator.value?.profile ?? null)
+const coCreatorAccentStyle = computed(() => (
+  displayedCoCreator.value ? buildCoCreatorAccentStyle(coCreatorProfile.value?.accentTheme, isDarkMode.value) : undefined
+))
+const coCreatorSocialLinks = computed(() => coCreatorProfile.value?.socialLinks ?? [])
+const coCreatorPinnedPosts = computed(() => (displayedCoCreator.value?.pinnedPosts ?? []).slice(0, 2))
+const hasCoCreatorProfileStrip = computed(() => Boolean(
+  displayedCoCreator.value
+  && (
+    coCreatorProfile.value?.tagline?.trim()
+    || (displayedCoCreator.value.directions?.length ?? 0) > 0
+    || (coCreatorProfile.value?.specialtyTags?.length ?? 0) > 0
+    || coCreatorSocialLinks.value.length > 0
+  ),
+))
+
+function requestExitProfileCustomizer(): void {
+  if (profileEditor.saving.value) return
+  if (profileEditor.dirty.value) {
+    customizerExitConfirmOpen.value = true
+    return
+  }
+  profileCustomizerOpen.value = false
+}
+
+function toggleProfileCustomizer(): void {
+  if (isCustomizingProfile.value) {
+    requestExitProfileCustomizer()
+  } else {
+    profileCustomizerOpen.value = true
+  }
+}
+
+function discardAndExitCustomizer(): void {
+  profileEditor.reset()
+  customizerExitConfirmOpen.value = false
+  profileCustomizerOpen.value = false
+}
+
+function handleProfileCustomizerSaved(): void {
+  // coCreatorActions.updateProfile 已同步写入本人作者档案缓存并触发单次后台对账刷新，此处不再重复触发竞争性的 retry-profile。
+  customizerExitConfirmOpen.value = false
+  profileCustomizerOpen.value = false
+}
+
+function handleStudioChartFilter(status: ForumMyPostFilterStatus, section: ForumMySection): void {
+  if (isCustomizingProfile.value) {
+    if (profileEditor.dirty.value) {
+      message.info('当前有未保存的主页定制更改，请先保存或返回')
+      return
+    }
+    profileCustomizerOpen.value = false
+  }
+  emit('select-studio-filter', status, section)
+}
+
+const selfMuteStatus = computed(() => (
+  props.isSelf && accountSessionKey.value ? limitsQuery.data.value?.muteStatus ?? null : null
+))
+
+const governanceTarget = computed(() => (!props.isSelf ? props.profile?.governanceTarget ?? null : null))
+const isTargetBanned = computed(() => governanceTarget.value?.enable === 2)
+const hasGovernanceControls = computed(() => Boolean(
+  governanceTarget.value && (governanceTarget.value.canMute || governanceTarget.value.canBan),
+))
+
+function handleOpenSocialLink(url: string): void {
+  if (!isSafeCoCreatorHttpsUrl(url) || !openSafeCoCreatorUrl(url)) {
+    message.warning('该外链地址无效或不受支持，已阻止打开')
+  }
+}
+
+function openGovernanceAction(kind: 'mute' | 'unmute' | 'ban' | 'unban'): void {
+  if (!props.profile || props.isSelf) return
+  governanceIntent.value = {
+    kind,
+    userId: props.profile.authorId,
+    nickName: displayedNickName.value,
+  }
+  governanceModalOpen.value = true
+}
 
 function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId'>): string {
   return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
@@ -481,6 +631,8 @@ function handleBannerDragLeave(event: DragEvent): void {
 onDeactivated(() => {
   bannerDragOver.value = false
   bannerResetConfirmOpen.value = false
+  profileCustomizerOpen.value = false
+  governanceModalOpen.value = false
   if (!profileSaving.value) {
     editingField.value = null
     inlineDraft.value = ''
@@ -663,7 +815,7 @@ function onSearchInput(event: Event): void {
 
             <ul class="skel-manage-list">
               <li v-for="(row, idx) in selfProfileManageSkeletonRows" :key="idx" class="skel-manage-row">
-                <div v-if="row.hasThumb" class="skel-manage-thumb">
+                <div class="skel-manage-thumb">
                   <span class="skel-fill ds-skel ds-skel-soft" />
                 </div>
                 <div class="skel-manage-body">
@@ -763,7 +915,12 @@ function onSearchInput(event: Event): void {
         <!-- * 交互：本人主页支持拖拽或点击右上角菜单上传/恢复封面，点击头像上传裁剪，双击昵称与联系方式行内编辑 -->
         <!-- * 依赖：resolvedCustomBannerUrl、resolvedTitleCoverUrl、isUnifiedTitleCover 与 hasBannerVisual -->
         <!-- * 边界：自定义封面加载失败时自动回退至头衔默认合并封面；头衔封面也不可用时回退无图渐进底色 -->
-        <header class="author-card profile-card" :class="{'is-unified-cover': isUnifiedTitleCover}">
+        <header
+          class="author-card profile-card"
+          :class="{'is-unified-cover': isUnifiedTitleCover, 'has-cocreator-accent': Boolean(displayedCoCreator)}"
+          :style="coCreatorAccentStyle"
+        >
+          <span v-if="displayedCoCreator" class="profile-cocreator-accent-border" aria-hidden="true" />
           <!-- 默认头衔封面整卡底图：横跨顶部横幅与底部资料区作为同一画面渲染 -->
           <div v-if="isUnifiedTitleCover" class="profile-unified-cover">
             <img
@@ -975,6 +1132,7 @@ function onSearchInput(event: Event): void {
                     @click="isSelf && emit('open-titles')"
                   />
                   <span v-if="isSelf" class="self-badge">我的主页</span>
+                  <span v-else-if="isTargetBanned && hasGovernanceControls" class="banned-status-badge">已封禁</span>
                 </div>
 
                 <!-- 本人主页最右侧账号联系信息（已验证邮箱只读或跳转首次绑定 / 手机支持行内修改） -->
@@ -1061,6 +1219,52 @@ function onSearchInput(event: Event): void {
                 </div>
               </div>
 
+              <!-- ~ 活跃共创者定制名片区（标语、方向、擅长标签与视频社交矩阵） -->
+              <!-- * 说明：仅当 profile.coCreator.active 为真且填写了对应字段时呈现，绝不影响普通用户主页布局 -->
+              <!-- * 交互：点击视频/社交图标先做 HTTPS 校验后调用 BrowserOpenURL 打开 -->
+              <div v-if="hasCoCreatorProfileStrip && displayedCoCreator" class="cocreator-profile-strip">
+                <p v-if="coCreatorProfile?.tagline" class="cocreator-tagline">
+                  {{ coCreatorProfile.tagline }}
+                </p>
+
+                <div
+                  v-if="displayedCoCreator.directions.length > 0 || (coCreatorProfile?.specialtyTags.length ?? 0) > 0"
+                  class="cocreator-tags-row"
+                >
+                  <span
+                    v-for="dir in displayedCoCreator.directions"
+                    :key="`dir-${dir}`"
+                    class="cocreator-dir-chip"
+                  >
+                    {{ getDirectionLabel(dir) }}
+                  </span>
+                  <span
+                    v-for="tag in coCreatorProfile?.specialtyTags ?? []"
+                    :key="`tag-${tag}`"
+                    class="cocreator-skill-chip"
+                  >
+                    # {{ tag }}
+                  </span>
+                </div>
+
+                <div v-if="coCreatorSocialLinks.length > 0" class="cocreator-social-row" aria-label="视频与社交账号链接">
+                  <n-tooltip v-for="(link, idx) in coCreatorSocialLinks" :key="`${link.url}-${idx}`" placement="top">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="cocreator-social-btn"
+                        :aria-label="`${getSocialPlatformLabel(link.platform)}：${link.label}`"
+                        @click="handleOpenSocialLink(link.url)"
+                      >
+                        <CoCreatorSocialIcon :platform="link.platform" :size="13.5" />
+                        <span>{{ link.label }}</span>
+                      </button>
+                    </template>
+                    {{ getSocialPlatformLabel(link.platform) }} · {{ extractCoCreatorUrlHost(link.url) || link.label }}
+                  </n-tooltip>
+                </div>
+              </div>
+
               <div class="profile-bottom-row">
                 <div class="profile-meta">
                   <span v-if="isSelf && accountUser?.userName" class="meta-item" title="登录用户名">
@@ -1077,6 +1281,19 @@ function onSearchInput(event: Event): void {
                 </div>
 
                 <div v-if="isSelf" class="profile-actions">
+                  <n-button
+                    v-if="canCustomizeProfile"
+                    secondary
+                    class="profile-title-action-btn"
+                    :class="{'is-customizing': isCustomizingProfile}"
+                    @click="toggleProfileCustomizer"
+                  >
+                    <template #icon>
+                      <ArrowLeft v-if="isCustomizingProfile" :size="15" />
+                      <SlidersHorizontal v-else :size="15" />
+                    </template>
+                    {{ isCustomizingProfile ? '返回主页' : '定制主页' }}
+                  </n-button>
                   <n-button secondary class="profile-title-action-btn" @click="emit('open-titles')">
                     <template #icon><Award :size="15" /></template>
                     切换头衔
@@ -1086,16 +1303,68 @@ function onSearchInput(event: Event): void {
                     发布帖子
                   </n-button>
                 </div>
+
+                <!-- ~ 客户端原生权限驱动的作者主页治理按钮 -->
+                <!-- * 边界：仅当服务端返回 governanceTarget 且 canMute / canBan 为真时渲染，无权限者完全不可见 -->
+                <div v-else-if="hasGovernanceControls && governanceTarget" class="profile-actions is-governance">
+                  <n-button
+                    v-if="governanceTarget.canMute"
+                    size="small"
+                    secondary
+                    :type="governanceTarget.muted ? 'primary' : 'warning'"
+                    @click="openGovernanceAction(governanceTarget.muted ? 'unmute' : 'mute')"
+                  >
+                    <template #icon><MessageSquareOff :size="14" /></template>
+                    {{ governanceTarget.muted ? '解除禁言' : '禁言' }}
+                  </n-button>
+                  <n-button
+                    v-if="governanceTarget.canBan"
+                    size="small"
+                    secondary
+                    :type="isTargetBanned ? 'primary' : 'error'"
+                    @click="openGovernanceAction(isTargetBanned ? 'unban' : 'ban')"
+                  >
+                    <template #icon><Ban :size="14" /></template>
+                    {{ isTargetBanned ? '解除封禁' : '封禁账号' }}
+                  </n-button>
+                </div>
               </div>
             </div>
           </div>
         </header>
 
-        <!-- ~ 下方 7:3 双栏内容区 -->
+        <!-- ~ 本人/目标用户禁言状态提示条与共创开发者简介/精选项目陈列区 -->
+        <!-- * 说明：有禁言态时清晰提示时效、原因与操作人；活跃共创者展示简介与 GitHub Pinned Projects 精选项目 -->
+        <!-- * 边界：普通用户或未填写简介与项目时自动折叠不留白 -->
+        <ForumMuteBanner
+          v-if="isSelf && selfMuteStatus?.muted"
+          variant="self"
+          :mute="selfMuteStatus"
+        />
+        <ForumMuteBanner
+          v-else-if="governanceTarget?.muted"
+          variant="target"
+          :target="governanceTarget"
+        />
+        <CoCreatorProfileShowcase
+          v-if="displayedCoCreator"
+          :co-creator="displayedCoCreator"
+        />
+
+        <!-- ~ 常规 7:3 双栏内容区（定制模式下仅左栏原位切入定制面板，右栏保留既有信息） -->
         <div class="author-columns">
-          <!-- 左栏：本人主页承接全状态帖子管理与草稿箱；访客视角展示该作者公开帖子流 -->
+          <!-- 左栏：本人主页进入定制模式时原位切入定制面板；否则承接帖子管理与草稿箱；访客视角展示该作者公开帖子流 -->
+          <CoCreatorProfileInlineStudio
+            v-if="isSelf && isCustomizingProfile"
+            class="author-card feed-card"
+            :editor="profileEditor"
+            :current-pinned-posts="coCreatorPinnedPosts"
+            @saved="handleProfileCustomizerSaved"
+            @request-exit="requestExitProfileCustomizer"
+          />
+
           <ForumSelfStudioFeed
-            v-if="isSelf"
+            v-else-if="isSelf"
             class="author-card feed-card"
             :section="mySection"
             :status="myStatus"
@@ -1171,6 +1440,45 @@ function onSearchInput(event: Event): void {
                     最多回复
                   </button>
                 </div>
+              </div>
+            </div>
+
+            <!-- ~ 共创作者置顶代表帖（访客视角帖子流顶部，最多 2 篇） -->
+            <!-- * 说明：当活跃共创者设置了个人置顶帖时展示于公开帖子流最上方 -->
+            <!-- * 交互：点击直接触发 open-post 打开帖子详情 -->
+            <div v-if="coCreatorPinnedPosts.length > 0" class="pinned-posts-band" :style="coCreatorAccentStyle">
+              <div class="pinned-band-head">
+                <Pin :size="13" class="pinned-band-icon" aria-hidden="true" />
+                <span>作者置顶</span>
+              </div>
+              <div class="pinned-posts-grid" :class="{'is-single': coCreatorPinnedPosts.length === 1}">
+                <button
+                  v-for="pinned in coCreatorPinnedPosts"
+                  :key="`pinned-${pinned.id}`"
+                  type="button"
+                  class="pinned-post-card ds-bracket-hover"
+                  @click="emit('open-post', pinned.id)"
+                >
+                  <div class="pinned-post-title-row">
+                    <ForumFeaturedBadge
+                      v-if="pinned.isFeatured"
+                      size="xs"
+                      :featured-at="pinned.featuredAt"
+                    />
+                    <span class="pinned-post-title">{{ pinned.title }}</span>
+                  </div>
+                  <p v-if="pinned.excerpt" class="pinned-post-excerpt">{{ pinned.excerpt }}</p>
+                  <div class="pinned-post-meta">
+                    <span>{{ pinned.category?.name || '未分类' }}</span>
+                    <span class="meta-dot" aria-hidden="true">·</span>
+                    <time>{{ formatPostDate(pinned.createdAt) }}</time>
+                    <span class="meta-dot" aria-hidden="true">·</span>
+                    <span class="meta-replies">
+                      <MessageSquare :size="12" aria-hidden="true" />
+                      <span>{{ pinned.replyCount }}</span>
+                    </span>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -1378,7 +1686,7 @@ function onSearchInput(event: Event): void {
                 :loading="overviewLoading"
                 :active-section="mySection"
                 :active-status="myStatus"
-                @select-filter="(status, section) => emit('select-studio-filter', status, section)"
+                @select-filter="handleStudioChartFilter"
               />
             </section>
           </aside>
@@ -1420,6 +1728,30 @@ function onSearchInput(event: Event): void {
         </div>
       </template>
     </n-modal>
+
+    <!-- 未保存变更退出定制确认弹窗 -->
+    <n-modal
+      v-if="canCustomizeProfile"
+      v-model:show="customizerExitConfirmOpen"
+      preset="card"
+      title="放弃未保存的定制变更"
+      style="width: min(92vw, 400px);"
+    >
+      <p class="confirm-text">当前定制主页仍有未保存的修改，确认放弃更改并退出定制模式吗？</p>
+      <template #footer>
+        <div class="confirm-footer">
+          <n-button secondary @click="customizerExitConfirmOpen = false">继续编辑</n-button>
+          <n-button type="error" @click="discardAndExitCustomizer">放弃更改</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 作者主页账号治理弹窗（禁言/解禁/封禁/解封） -->
+    <ForumGovernanceModal
+      v-model:show="governanceModalOpen"
+      :intent="governanceIntent"
+      @done="emit('retry-profile')"
+    />
   </div>
 </template>
 
@@ -2144,6 +2476,18 @@ function onSearchInput(event: Event): void {
   --n-color-focus: color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, rgb(255 255 255 / 0.22)) !important;
 }
 
+.profile-title-action-btn.is-customizing,
+.profile-card.is-unified-cover .profile-title-action-btn.is-customizing {
+  --n-text-color: var(--ds-brand) !important;
+  --n-text-color-hover: var(--ds-brand) !important;
+  --n-text-color-pressed: var(--ds-brand) !important;
+  --n-text-color-focus: var(--ds-brand) !important;
+  --n-border: 1px solid color-mix(in srgb, var(--ds-brand) 58%, var(--ds-border-default)) !important;
+  --n-border-hover: 1px solid var(--ds-brand) !important;
+  --n-border-pressed: 1px solid var(--ds-brand) !important;
+  --n-border-focus: 1px solid var(--ds-brand) !important;
+}
+
 .confirm-text {
   margin: 0;
   font-size: 13.5px;
@@ -2221,12 +2565,11 @@ function onSearchInput(event: Event): void {
   padding: 0 8px 0 9px;
   border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  background: transparent;
+  transition: border-color 140ms ease;
 
   &:focus-within {
     border-color: var(--ds-brand);
-    background: var(--ds-bg-panel-elevated);
   }
 
   input {
@@ -2448,9 +2791,9 @@ function onSearchInput(event: Event): void {
 
 .skel-manage-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 16px;
-  padding: 16px 20px;
+  padding: 15px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
 
   &:last-child {
@@ -2461,6 +2804,7 @@ function onSearchInput(event: Event): void {
 .skel-manage-thumb {
   width: 108px;
   aspect-ratio: 16 / 9;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
   overflow: hidden;
   flex-shrink: 0;
@@ -2904,7 +3248,316 @@ function onSearchInput(event: Event): void {
   }
 
   .skel-manage-thumb {
-    width: 84px;
+    width: 96px;
+  }
+}
+
+// =============== 共创开发者名片定制区、流光边框与作者置顶帖 ===============
+// 说明：仅在 profile.coCreator.active 为真或治理态时生效，不改变普通用户主页任何样式。
+//       流光边框采用 content-box / border-box 差集遮罩 + GPU 合成层纯 transform 旋转双光弧，
+//       在 100%/125%/150%/200% DPI 下四边等宽无锯齿；减弱动态或关闭页面动画时停驻为对角静态流光。
+.profile-card.has-cocreator-accent {
+  border-color: color-mix(in srgb, var(--cc-accent) 26%, var(--ds-border-subtle));
+
+  .profile-avatar-box {
+    box-shadow: 0 0 0 1px var(--cc-accent-border), 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+
+  &:not(.is-unified-cover) .profile-banner:not(.has-image) {
+    background:
+      radial-gradient(ellipse 75% 110% at 82% 20%, var(--cc-accent-soft), transparent 72%),
+      linear-gradient(125deg, var(--ds-bg-panel) 0%, var(--ds-hover-bg) 52%, var(--cc-accent-soft) 100%);
+  }
+
+  &.is-unified-cover .cocreator-dir-chip {
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, var(--cc-accent-soft));
+    backdrop-filter: blur(4px);
+  }
+}
+
+.profile-cocreator-accent-border {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  border-radius: 3px;
+  padding: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.78;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0) border-box;
+  mask-composite: exclude;
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(150%, 760px);
+    aspect-ratio: 1;
+    transform: translate(-50%, -50%) rotate(0deg);
+    will-change: transform;
+    background: conic-gradient(
+      from 0deg,
+      transparent 0deg,
+      transparent 65deg,
+      color-mix(in srgb, var(--cc-accent) 20%, transparent) 95deg,
+      color-mix(in srgb, var(--cc-accent) 82%, transparent) 122deg,
+      var(--cc-accent-text) 135deg,
+      color-mix(in srgb, var(--cc-accent) 48%, transparent) 144deg,
+      transparent 156deg,
+      transparent 245deg,
+      color-mix(in srgb, var(--cc-accent) 20%, transparent) 275deg,
+      color-mix(in srgb, var(--cc-accent) 82%, transparent) 302deg,
+      var(--cc-accent-text) 315deg,
+      color-mix(in srgb, var(--cc-accent) 48%, transparent) 324deg,
+      transparent 336deg,
+      transparent 360deg
+    );
+    animation: profile-accent-border-flow 7.5s linear infinite;
+  }
+}
+
+:root[data-theme='dark'] .profile-cocreator-accent-border {
+  opacity: 0.96;
+}
+
+@keyframes profile-accent-border-flow {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .profile-cocreator-accent-border::before {
+    animation: none;
+  }
+}
+
+.ds-page-animations-off .profile-cocreator-accent-border::before {
+  animation: none;
+}
+
+.banned-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cocreator-profile-strip {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cocreator-tagline {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ds-text-secondary);
+  word-break: break-word;
+}
+
+.cocreator-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cocreator-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--cc-accent-border);
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cocreator-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.cocreator-social-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cocreator-social-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 190px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--cc-accent-border);
+    background: var(--cc-accent-soft);
+    color: var(--cc-accent-text);
+    outline: none;
+  }
+}
+
+.pinned-posts-band {
+  padding: 14px 22px 16px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--cc-accent-soft) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pinned-band-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--cc-accent-text);
+}
+
+.pinned-band-icon {
+  flex-shrink: 0;
+}
+
+.pinned-posts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+
+  &.is-single {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pinned-post-card {
+  --bracket-color: var(--cc-accent);
+  --bracket-size: 14px;
+  --bracket-inset: -1px;
+
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--cc-accent-border);
+  background: var(--ds-bg-panel-elevated);
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--ds-hover-bg);
+    outline: none;
+
+    .pinned-post-title {
+      color: var(--cc-accent-text);
+    }
+  }
+}
+
+.pinned-post-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pinned-post-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.pinned-post-excerpt {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ds-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pinned-post-meta {
+  margin-top: auto;
+  padding-top: 2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+}
+
+@container author-shell (max-width: 640px) {
+  .pinned-posts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pinned-posts-band {
+    padding: 12px 16px 14px;
   }
 }
 </style>

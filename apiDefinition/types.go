@@ -76,6 +76,8 @@ type EnvelopePolicy struct {
 	PasswordFlag bool
 	// RenewOnHTTPError 允许从非 200 的有效协议响应接纳凭据续期。
 	RenewOnHTTPError bool
+	// BusinessHint 仅允许指定接口显示已脱敏的业务失败提示；不改变传输诊断和认证错误策略。
+	BusinessHint bool
 }
 
 // MiddlewareID 职责：引用已经注册的扩展中间件；使用：接口声明执行顺序；边界：名称来自 Go 端注册表。

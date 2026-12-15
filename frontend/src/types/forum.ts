@@ -1,3 +1,7 @@
+import type {
+  AuthorCoCreator, AuthorGovernanceTarget, CoCreatorPrivilege, GovernanceCapabilities, MuteStatus,
+} from './cocreator'
+
 // =============== 社区论坛类型定义 ===============
 // 说明：集中声明论坛分类、帖子、作者档案、我的帖子、配额概览、回复、资源块、草稿绑定、本地草稿与举报参数，严格对齐服务端 forum-api.md 与 Wails 绑定。
 // 边界：服务端返回的动态分类与资源状态不做硬编码假设。
@@ -63,6 +67,9 @@ export interface ForumLimits {
   post: ForumPostLimits
   reply: ForumReplyLimits
   files: ForumFileLimits
+  coCreatorPrivileges?: CoCreatorPrivilege[]
+  governanceCapabilities?: GovernanceCapabilities
+  muteStatus?: MuteStatus
 }
 
 export interface ForumTitleBadge {
@@ -279,6 +286,8 @@ export interface ForumAuthorProfile {
   equippedTitle?: ForumTitleBadge | null
   level?: ForumAuthorLevelSummary | null
   titles?: ForumAuthorTitleItem[]
+  coCreator?: AuthorCoCreator
+  governanceTarget?: AuthorGovernanceTarget
 }
 
 export interface ForumMyPostSummary extends ForumPostSummary {

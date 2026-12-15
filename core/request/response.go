@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -42,6 +43,11 @@ func fetchJSON[T any](ctx context.Context, adapter *Adapter, c call) (result T, 
 	defer resp.Body.Close()
 	result, data, err := decodeJSON[T](ctx, c, resp)
 	if err != nil {
+		if detail := Details(err); detail != nil && resp.StatusCode == http.StatusTooManyRequests {
+			if seconds, parseErr := strconv.Atoi(resp.Header.Get("Retry-After")); parseErr == nil && seconds > 0 {
+				detail.RetryAfterSeconds = seconds
+			}
+		}
 		return result, metadata, err
 	}
 	for _, after := range c.plan.after {
@@ -97,6 +103,13 @@ func decodeJSON[T any](ctx context.Context, c call, resp *http.Response) (result
 		hint = message(data)
 	}
 	update := AuthUpdate{Refreshed: resp.Header.Get(systemAPI.AccountNewTokenHeader)}
+	if c.plan.desc.Sensitive && c.plan.desc.Envelope.BusinessHint && code == systemAPI.AccountCodeBusinessFailed {
+		text := message(data)
+		if len(text) <= 1024 && (c.session.Credential == "" || !strings.Contains(text, c.session.Credential)) &&
+			(update.Refreshed == "" || !strings.Contains(text, update.Refreshed)) {
+			hint = diagnostics.CleanText(text)
+		}
+	}
 	if c.plan.authenticated && status == http.StatusConflict && code == systemAPI.AccountCodeNeedChangePassword && c.isPasswordRequired(data.Data) {
 		update.NeedPassword = true
 		if err := c.accept(ctx, update); err != nil {

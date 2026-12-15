@@ -34,18 +34,42 @@ type NotificationPage struct {
 	List []NotificationEntry `json:"list"`
 }
 
-// NotificationEntry 职责：描述桌面展示所需的远端投递；使用：收件箱解码；边界：正文按纯文本展示。
+// NotificationDetail 职责：承载收件箱条目的结构化明细投影；使用：桌面站内信详情渲染；边界：仅包含服务端按模板白名单下发的收件人可见字段，缺失时全部省略。
+type NotificationDetail struct {
+	// Action 职责：标识通知动作的稳定枚举；使用：前端驱动语义色、图标与状态文案；边界：未知枚举回退中性样式。
+	Action string `json:"action,omitempty"`
+	// ActorName 职责：记录操作人或审核人昵称快照；使用：站内信结构化元信息行；边界：无操作人时为空。
+	ActorName string `json:"actorName,omitempty"`
+	// ActorAvatar 职责：记录操作人或审核人头像地址；使用：站内信落款头像展示；边界：与论坛 authorAvatar 格式一致，无头像或系统自动操作时为空。
+	ActorAvatar string `json:"actorAvatar,omitempty"`
+	// Reason 职责：承载收件人可见的原因或说明；使用：站内信结构化元信息区；边界：不含内部审计备注。
+	Reason string `json:"reason,omitempty"`
+	// ExpiresAt 职责：记录限时处置截止时间；使用：限时禁言等通知展示；边界：RFC3339 格式，永久或无期限时为空。
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	// Permanent 职责：标识是否永久生效；使用：永久禁言等通知展示；边界：非永久场景为 false 并省略。
+	Permanent bool `json:"permanent,omitempty"`
+	// TargetTitle 职责：记录关联对象标题；使用：帖子或头衔类通知展示；边界：无关联标题时为空。
+	TargetTitle string `json:"targetTitle,omitempty"`
+}
+
+// NotificationEntry 职责：描述桌面展示所需的远端投递；使用：收件箱解码；边界：保留完整纯文本 body 供旧端和未覆盖模板兜底，已接入模板额外提供 summary 与 detail。
 type NotificationEntry struct {
 	// ID 职责：账号的投递 ID；使用：标读；边界：在 Go 内按原始整数解码。
 	ID uint64 `json:"ID"`
 	// Title 职责：消息标题；使用：收件箱列表；边界：普通文本。
 	Title string `json:"title"`
-	// Body 职责：消息正文；使用：收件箱列表；边界：普通文本。
+	// Body 职责：消息完整正文；使用：旧版与未覆盖模板兜底展示；边界：普通文本。
 	Body string `json:"body"`
+	// Summary 职责：干净的主文案摘要；使用：新版结构化通知的折叠预览与展开主文；边界：未覆盖或纯文本消息为空。
+	Summary string `json:"summary,omitempty"`
+	// TemplateCode 职责：标识服务端通知模板编码；使用：区分共享 bizType 下的具体业务场景与标签；边界：未知模板按默认站内信处理。
+	TemplateCode string `json:"templateCode,omitempty"`
 	// BizType 职责：跳转类型；使用：匹配受支持的业务页面；边界：未知类型仍可阅读。
 	BizType string `json:"bizType"`
 	// BizID 职责：业务对象 ID；使用：路由参数；边界：与投递 ID 独立。
 	BizID string `json:"bizID"`
+	// Detail 职责：携带按模板白名单投影的结构化详情；使用：新版站内信分层排版；边界：未覆盖场景为 nil。
+	Detail *NotificationDetail `json:"detail,omitempty"`
 	// ReadAt 职责：描述已读时间；使用：识别未读；边界：JSON null 解码为空字符串。
 	ReadAt string `json:"readAt"`
 	// RecalledAt 职责：描述撤回时间；使用：屏蔽撤回消息操作；边界：JSON null 解码为空字符串。

@@ -2,6 +2,7 @@
 import {ArrowLeft, ArrowUpRight, ChevronRight} from '@lucide/vue'
 import {computed, ref} from 'vue'
 import {BrowserOpenURL} from '../../../../wailsjs/runtime/runtime'
+import {technologyNote} from '../../../data/encyclopedia/technology-notes'
 import {encyclopediaManifest, resolveCatalogEntry} from '../../../pages/services/encyclopedia/catalog'
 import {encyclopediaKindLabels} from '../../../pages/services/encyclopedia/categories'
 import {formatProperty} from '../../../pages/services/encyclopedia/catalog-core'
@@ -14,6 +15,7 @@ const emit = defineEmits<{(event: 'close'): void; (event: 'back'): void; (event:
 // =============== 属性与关联分区 ===============
 // 说明：关系分组只渲染已解析实体；详情内跳转继续使用父级 URL 入口，不维护另一份数据。
 const expanded = ref(new Set<string>())
+const note = computed(() => props.entry?.kind === 'technology' ? technologyNote(props.entry.id) : undefined)
 const relationLabels: Record<EncyclopediaRelationType, string> = {ingredient: '研究材料', product: '产出', producer: '制作设备', prerequisite: '前置科技', unlocks: '解锁配方', recipe: '生产配方', usedBy: '用于制作', researchedBy: '研究配方', obtainedFrom: '采集来源'}
 const recipes = computed(() => props.entry?.kind === 'recipe' ? [props.entry] : (props.entry?.relations ?? [])
   .filter(relation => relation.type === 'recipe').map(relation => resolveCatalogEntry(relation.target)).filter((entry): entry is EncyclopediaEntry => Boolean(entry)))
@@ -46,11 +48,21 @@ function openWiki(): void {
       <template #header><div class="detail-bar"><button v-if="canGoBack" type="button" aria-label="返回上一条目" class="back-button" @click="emit('back')"><ArrowLeft :size="18" /></button><span>{{ entry ? `${encyclopediaKindLabels[entry.kind]}详情` : '图鉴阅读' }}</span></div></template>
       <template v-if="entry">
         <div class="detail-identity"><EntryIcon :entry="entry" :size="64" /><div><p class="detail-kind">{{ entry.group }}</p><h2>{{ entry.name.zh }}</h2><p v-if="entry.name.en" class="detail-en">{{ entry.name.en }}</p></div></div>
-        <p v-if="entry.description" class="detail-description">{{ entry.description }}</p>
+        <!-- ~ 科技说明与效果 -->
+        <!-- * 说明：先交代用途，再说明研究后能做什么；升级项目按本级展示 -->
+        <!-- * 交互：随抽屉内的关联跳转同步切换，解锁配方仍可在下方查看 -->
+        <!-- * 依赖：科技 ID 对应的离线说明；未收录时沿用分片描述 -->
+        <section v-if="note" class="technology-note" aria-label="科技说明">
+          <h3>科技描述</h3>
+          <p>{{ note[0] }}</p>
+          <h3>{{ entry.group === '升级研究' ? '本级效果' : '研究效果' }}</h3>
+          <p>{{ note[1] }}</p>
+        </section>
+        <p v-else-if="entry.description" class="detail-description">{{ entry.description }}</p>
         <dl v-if="entry.properties.length" class="detail-properties"><div v-for="property in entry.properties" :key="property.label"><dt>{{ property.label }}</dt><dd>{{ formatProperty(property) }}</dd></div></dl>
         <section v-if="recipes.length" class="detail-section"><h3 class="detail-section-heading">{{ entry.kind === 'recipe' ? '配方流程' : '生产配方' }}<span>{{ recipes.length }}</span></h3><div class="recipe-list"><RecipePanel v-for="recipe in recipes.slice(0, expanded.has('recipes') ? undefined : 4)" :key="recipe.id" :recipe="recipe" @open="key => emit('open', key)" /></div><button v-if="recipes.length > 4" type="button" class="expand-button" @click="toggleGroup('recipes')">{{ expanded.has('recipes') ? '收起配方' : `查看全部 ${recipes.length} 个配方` }}</button></section>
         <section v-for="group in groups" :key="group.type" class="detail-section"><h3 class="detail-section-heading">{{ group.title }}<span>{{ group.items.length }}</span></h3><div class="relation-list"><template v-for="relation in group.items.slice(0, expanded.has(group.type) ? undefined : 12)" :key="relation.target"><button v-if="relation.entry" type="button" class="relation-button ds-bracket-hover" @click="emit('open', relation.target)"><EntryIcon :entry="relation.entry" :size="29" /><span>{{ relation.entry.name.zh }}</span><strong v-if="relation.quantity">× {{ relation.quantity }}</strong><ChevronRight :size="14" /></button></template></div><button v-if="group.items.length > 12" type="button" class="expand-button" @click="toggleGroup(group.type)">{{ expanded.has(group.type) ? '收起' : `查看全部 ${group.items.length} 项` }}</button></section>
-        <details class="data-source"><summary>数据来源与版本</summary><dl><dt>来源</dt><dd>{{ entry.source }} · MIT</dd><dt>游戏版本</dt><dd>{{ entry.gameVersion }}</dd><dt>实体 ID</dt><dd>{{ entry.kind }}:{{ entry.id }}</dd><dt>数据集</dt><dd>{{ encyclopediaManifest.datasetVersion }}</dd></dl></details>
+        <details class="data-source"><summary>数据来源与版本</summary><dl><dt>来源</dt><dd>{{ entry.source }} · MIT</dd><template v-if="note"><dt>科技说明</dt><dd>盒子整理，参考戴森球计划 BWIKI「科技」「升级」</dd></template><dt>游戏版本</dt><dd>{{ entry.gameVersion }}</dd><dt>实体 ID</dt><dd>{{ entry.kind }}:{{ entry.id }}</dd><dt>数据集</dt><dd>{{ encyclopediaManifest.datasetVersion }}</dd></dl></details>
       </template>
       <template v-else-if="guide">
         <div class="guide-detail"><h2>{{ guide.title }}</h2><p class="guide-summary">{{ guide.summary }}</p><p v-for="paragraph in guide.paragraphs" :key="paragraph" class="guide-paragraph">{{ paragraph }}</p></div>
@@ -71,6 +83,10 @@ function openWiki(): void {
 h2 { margin: 0; color: var(--ds-text-primary); font-size: 20px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
 .detail-en { margin: 5px 0 0; color: var(--ds-text-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .detail-description, .guide-paragraph { color: var(--ds-text-secondary); font-size: 13px; line-height: 1.8; }
+.technology-note { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 18px; margin-bottom: 18px; font-size: 13px; line-height: 1.75; }
+.technology-note h3 { margin: 0; color: var(--ds-text-primary); font-size: inherit; font-weight: 600; }
+.technology-note p { margin: 0; color: var(--ds-text-secondary); }
+.technology-note p:last-child { color: var(--ds-text-primary); }
 .detail-properties { margin: 0; border-top: 1px solid var(--ds-border-default); }
 .detail-properties > div { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--ds-border-subtle); padding: 9px 0; font-size: 13px; }
 .detail-properties dt { color: var(--ds-text-secondary); }

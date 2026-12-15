@@ -112,6 +112,10 @@ func businessFailure(code int, raw json.RawMessage) error {
 				return failure("shareUnavailable", "当前服务端暂未开放帖子分享链接，请稍后再试")
 			case "forbidden":
 				return failure("forbidden", "当前账号无权执行该论坛操作")
+			case "cannotModifySelf":
+				return failure(data.Reason, "无法对本人执行此治理操作")
+			case "protectedTarget", "protectedUser":
+				return failure("protectedTarget", "目标账号受保护，无法执行此治理操作")
 			case "rateLimited":
 				return rateLimitFailure(raw)
 			}

@@ -1502,7 +1502,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(:root[data-theme='dark']) .bp-tab.is-active::after {
+:root[data-theme='dark'] .bp-tab.is-active::after {
   background: var(--ds-brand);
 }
 
@@ -1656,7 +1656,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(:root[data-theme='dark']) .bp-viewport-area.is-mode-chart {
+:root[data-theme='dark'] .bp-viewport-area.is-mode-chart {
   background: #060a13;
 }
 

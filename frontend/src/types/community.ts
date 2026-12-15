@@ -4,12 +4,13 @@
 
 export type CommunityBannerKind = 'news' | 'event' | 'promotion' | 'featured'
 
-export type CommunityBannerActionType = 'post' | 'announcement' | 'url' | 'none'
+export type CommunityBannerActionType = 'post' | 'announcement' | 'activity' | 'url' | 'none'
 
 export interface CommunityBannerAction {
   type: CommunityBannerActionType
   postId?: number
   announcementId?: string
+  activitySlug?: string
   url?: string
 }
 

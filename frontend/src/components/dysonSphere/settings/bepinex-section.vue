@@ -22,6 +22,7 @@ const message = useMessage()
 const status = ref<BepInExStatus | null>(null)
 const latestPackage = ref<BepInExPackage | null>(null)
 const statusError = ref('')
+const installError = ref('')
 const isChecking = ref(false)
 const isCheckingLatest = ref(false)
 const isInstalling = ref(false)
@@ -41,6 +42,7 @@ const state = computed<BepInExState>(() => {
     || status.value.winHTTPExists || status.value.doorstopExists
   return hasAnyFile ? 'broken' : 'missing'
 })
+const installAction = computed(() => state.value === 'broken' ? '修复' : '安装')
 
 // =============== 值框与提示行 ===============
 // 说明：值框一句话说明安装状态与版本；提示行补充文件检测结论与 Thunderstore 最新版本。
@@ -71,6 +73,9 @@ const latestText = computed(() => {
   return latestPackage.value?.version ? `最新版本 ${latestPackage.value.version}` : '最新版本查询失败'
 })
 const hint = computed<{text: string, tone: SettingsHintTone}>(() => {
+  if (isInstalling.value) {
+    return {text: '正在检查框架文件，缺失文件将从 Thunderstore 下载。', tone: 'muted'}
+  }
   switch (state.value) {
     case 'no-game':
       return {text: 'Mod 前置加载框架，请先在上方配置游戏路径。', tone: 'muted'}
@@ -79,7 +84,7 @@ const hint = computed<{text: string, tone: SettingsHintTone}>(() => {
     case 'installed':
       return {text: `检测到 BepInEx 文件与 Doorstop 配置正常，${latestText.value}。`, tone: 'success'}
     case 'broken':
-      return {text: `缺少：${(status.value?.missingFiles ?? []).join('、')}，建议重新安装。`, tone: 'warning'}
+      return {text: `待修复：${(status.value?.missingFiles ?? []).join('、')}。点击「修复」可补齐。`, tone: 'warning'}
     case 'missing':
       return {text: `安装 Mod 前需先安装 BepInEx，将从 Thunderstore 下载，${latestText.value}。`, tone: 'warning'}
     default:
@@ -96,6 +101,7 @@ const refreshStatus = async (): Promise<void> => {
   statusError.value = ''
   try {
     status.value = await getBepInExStatus()
+    if (status.value.installed) installError.value = ''
   } catch (error) {
     status.value = null
     statusError.value = formatErrorMessage(error)
@@ -125,6 +131,7 @@ watch(
   [gameDirectoryLoaded, gameDirectory],
   ([loaded, dir], previous) => {
     if (!loaded) return
+    if (dir !== previous?.[1]) installError.value = ''
     if (!dir) {
       status.value = null
       statusError.value = ''
@@ -153,15 +160,23 @@ onActivated(() => {
 // 说明：安装会从 Thunderstore 下载最新 BepInEx；文件不完整时重新安装修复。
 // 边界：卸载会删除 BepInEx 目录（含其中的 Mod）与 Doorstop 注入文件，因此需二次确认。
 const handleInstall = async (): Promise<void> => {
-  if (isOperating.value || !gameDirectory.value) return
+  const targetDir = gameDirectory.value
+  if (isOperating.value || isChecking.value || !targetDir) return
+  const action = installAction.value
   isInstalling.value = true
+  installError.value = ''
   try {
     const result = await installBepInEx()
-    status.value = result.status
-    message.success(result.message || 'BepInEx 安装完成。')
+    if (gameDirectory.value === targetDir) status.value = result.status
+    message.success(action === '修复' ? 'BepInEx 修复完成。' : result.message || 'BepInEx 安装完成。')
   } catch (error) {
-    message.error(`BepInEx 安装失败：${formatErrorMessage(error)}`)
-    void refreshStatus()
+    const failure = `BepInEx ${action}失败：${formatErrorMessage(error)}`
+    if (gameDirectory.value === targetDir) {
+      installError.value = failure
+      void refreshStatus()
+    } else {
+      message.error(failure)
+    }
   } finally {
     isInstalling.value = false
   }
@@ -190,7 +205,7 @@ const handleUninstall = async (): Promise<void> => {
 <template>
   <!-- ~ BepInEx -->
   <!-- * 说明：值框展示安装状态与版本，右侧为检查与安装/卸载；提示行展示文件检测结论与最新版本 -->
-  <!-- * 交互：已安装时第二个按钮为卸载（需二次确认），未安装或文件不完整时为安装 -->
+  <!-- * 交互：已安装时可卸载，文件不完整时可修复，未安装时可安装；安装和修复失败后在分区内保留原因 -->
   <!-- * 依赖：依赖 services/dysonSphere/game 的 BepInEx 状态、安装与卸载方法 -->
   <!-- * 边界：未配置游戏路径时禁用全部操作；安装或卸载进行中禁用其它操作 -->
   <SettingsSection id="game-settings-bepinex" title="BepInEx" :hint-tone="hint.tone">
@@ -226,14 +241,19 @@ const handleUninstall = async (): Promise<void> => {
       type="primary"
       secondary
       :loading="isInstalling"
-      :disabled="state === 'no-game' || state === 'checking' || (isOperating && !isInstalling)"
+      :disabled="isChecking || state === 'no-game' || state === 'checking' || (isOperating && !isInstalling)"
       @click="handleInstall"
     >
       <template #icon>
         <CloudDownload :size="15" :stroke-width="1.8" />
       </template>
-      {{ state === 'broken' ? '修复' : '安装' }}
+      {{ isInstalling ? `正在${installAction}…` : installAction }}
     </n-button>
-    <template #hint>{{ hint.text }}</template>
+    <template #hint><span :title="hint.text">{{ hint.text }}</span></template>
+    <template #after>
+      <p v-if="installError" role="alert" class="mt-1 break-words text-xs text-[var(--ds-error)]">
+        {{ installError }}
+      </p>
+    </template>
   </SettingsSection>
 </template>

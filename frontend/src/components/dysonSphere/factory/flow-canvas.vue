@@ -2,11 +2,13 @@
 import {Background} from '@vue-flow/background'
 import {useVueFlow, VueFlow, type NodeMouseEvent} from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
-import {AlertTriangle, Crosshair, Layers, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Redo2, Search, Undo2, X} from '@lucide/vue'
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue'
+import {AlertTriangle, Columns3, Crosshair, GitBranch, Layers, LayoutGrid, LayoutList, Maximize2, Minus, Plus, Redo2, Search, Table2, Undo2, X} from '@lucide/vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
+import {BUS_TABLE_COLUMNS, DEFAULT_BUS_COLUMNS, DEFAULT_BUS_COLUMN_ORDER, normalizeBusColumnOrder, type BusColumnKey, type BusColumnVisibility, type BusTableColumnKey} from '../../../pages/services/dysonSphere/factory-bus-layout'
 import {buildFlowGraph, relatedFlowElements, type FlowLayoutNode} from '../../../pages/services/dysonSphere/factory-graph'
 import {ensureFactoryIcons} from '../../../pages/services/dysonSphere/factory-icons'
+import BusTable from './bus-table.vue'
 import CascadeDock from './cascade-dock.vue'
 import FactoryNode, {type FactoryNodeContext} from './factory-node.vue'
 import FlowEdge from './flow-edge.vue'
@@ -19,8 +21,86 @@ const selectedNode = defineModel<string | null>('selected', {default: null})
 const cascadeOpen = defineModel<boolean>('cascadeOpen', {default: false})
 const flowId = 'quant-flow'
 const stageEl = ref<HTMLElement | null>(null)
+const busTableRef = ref<InstanceType<typeof BusTable> | null>(null)
 const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized, viewport} = useVueFlow(flowId)
 ensureFactoryIcons()
+
+// =============== 画布面板模式与总线列设置 ===============
+// 说明：节点流图与总线量化表共享工作区。列顺序和显隐独立持久化，切换视图或重新求解后仍沿用。
+type CanvasViewMode = 'flow' | 'bus'
+const canvasViewKey = 'dsbox.quant.canvasView'
+const readCanvasView = (): CanvasViewMode => {
+  try { return localStorage.getItem(canvasViewKey) === 'bus' ? 'bus' : 'flow' } catch { return 'flow' }
+}
+const canvasView = ref<CanvasViewMode>(readCanvasView())
+watch(canvasView, value => {
+  closeContextMenu()
+  try { localStorage.setItem(canvasViewKey, value) } catch { /* 存储不可用时仅保留本次会话 */ }
+  if (value === 'flow') fitPending = true
+})
+
+const busColumnsKey = 'dsbox.quant.busTableColumns'
+const readBusColumns = (): BusColumnVisibility => {
+  try {
+    const raw = localStorage.getItem(busColumnsKey)
+    if (!raw) return {...DEFAULT_BUS_COLUMNS}
+    const parsed = JSON.parse(raw) as Partial<BusColumnVisibility>
+    return {
+      rate: parsed.rate !== false,
+      machine: parsed.machine !== false,
+      spray: parsed.spray !== false,
+      load: parsed.load !== false,
+      actions: parsed.actions !== false,
+    }
+  } catch {
+    return {...DEFAULT_BUS_COLUMNS}
+  }
+}
+const busColumns = reactive<BusColumnVisibility>(readBusColumns())
+watch(
+  () => ({...busColumns}),
+  value => { try { localStorage.setItem(busColumnsKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ } },
+)
+const busColumnOrderKey = 'dsbox.quant.busTableColumnOrder'
+const readBusColumnOrder = (): BusTableColumnKey[] => {
+  try {
+    return normalizeBusColumnOrder(JSON.parse(localStorage.getItem(busColumnOrderKey) ?? 'null'))
+  } catch {
+    return [...DEFAULT_BUS_COLUMN_ORDER]
+  }
+}
+const busColumnOrder = ref(readBusColumnOrder())
+watch(busColumnOrder, value => {
+  try { localStorage.setItem(busColumnOrderKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ }
+})
+const optionalBusColumns = computed(() => busColumnOrder.value.filter((key): key is BusColumnKey => key !== 'item'))
+const hiddenBusColumnCount = computed(() => optionalBusColumns.value.filter(key => !busColumns[key]).length)
+const hasCustomBusColumnOrder = computed(() => DEFAULT_BUS_COLUMN_ORDER.some((key, index) => busColumnOrder.value[index] !== key))
+const hideBusColumn = (key: BusColumnKey): void => { busColumns[key] = false }
+const resetBusColumns = (): void => { Object.assign(busColumns, DEFAULT_BUS_COLUMNS) }
+const resetBusColumnOrder = (): void => { busColumnOrder.value = [...DEFAULT_BUS_COLUMN_ORDER] }
+
+// 总线量化表整体缩放（支持工具栏步进、快捷键及长按 Alt / Ctrl + 滚轮缩放，本地持久化）
+const BUS_ZOOM_MIN = 0.5
+const BUS_ZOOM_MAX = 1.6
+const BUS_ZOOM_STEP = 0.1
+const busZoomKey = 'dsbox.quant.busZoom'
+const clampBusZoom = (value: number): number => Math.round(Math.min(BUS_ZOOM_MAX, Math.max(BUS_ZOOM_MIN, value)) * 100) / 100
+const readBusZoom = (): number => {
+  try {
+    const parsed = Number(localStorage.getItem(busZoomKey))
+    return Number.isFinite(parsed) && parsed > 0 ? clampBusZoom(parsed) : 1
+  } catch {
+    return 1
+  }
+}
+const busZoom = ref<number>(readBusZoom())
+watch(busZoom, value => {
+  try { localStorage.setItem(busZoomKey, String(clampBusZoom(value))) } catch { /* 存储不可用时仅保留本次会话 */ }
+})
+const busZoomPercent = computed(() => Math.round(busZoom.value * 100))
+const zoomBusBy = (delta: number): void => { busZoom.value = clampBusZoom(busZoom.value + delta) }
+const resetBusZoom = (): void => { busZoom.value = 1 }
 
 // =============== 图数据 ===============
 // 说明：节点位置来自确定性分层；用户拖动过的节点在同一方案的后续求解中保留位置，「整理」恢复自动布局。
@@ -30,9 +110,14 @@ const graph = computed(() => !props.w.replay && (props.w.plan || props.w.seedInp
   ? buildFlowGraph(props.w.plan, props.w.itemName, id => measured.value.get(id), props.w.flowOverlay)
   : {nodes: [], edges: [], notice: ''})
 const pinned = shallowRef(new Map<string, {x: number; y: number}>())
-const maxRate = computed(() => Math.max(1, ...graph.value.edges.map(edge => edge.rate)))
+const nodeById = computed(() => new Map(graph.value.nodes.map(node => [node.id, node])))
+// 检查器直接复用画布已经构建的节点数据，点选不会再次解析物料图。
+const selectedData = computed(() => nodeById.value.get(selectedNode.value ?? '')?.data ?? null)
+defineExpose({selectedData})
+
+// 总线模式只读取规范图及其业务索引。VueFlow 的可视数组在切回流图时按最新选择计算。
 const related = computed(() => relatedFlowElements(graph.value.edges, selectedNode.value))
-const nodes = computed(() => graph.value.nodes.map((node: FlowLayoutNode) => {
+const nodes = computed(() => graph.value.nodes.map(node => {
   const isRelated = related.value?.nodeIds.has(node.id) ?? false
   return {
     id: node.id,
@@ -47,9 +132,23 @@ const laneCounts = computed(() => {
   if (!props.w.previewStale && props.w.generated?.logisticsSummary?.flowGraphDigest === props.w.plan?.flowGraph?.digest) for (const lane of props.w.generated?.logisticsSummary?.lanes ?? []) counts.set(lane.edgeId, (counts.get(lane.edgeId) ?? 0) + 1)
   return counts
 })
-const edges = computed(() => graph.value.edges.map(edge => ({
-  id: edge.id, source: edge.source, target: edge.target, sourceHandle: edge.sourceHandle, targetHandle: edge.targetHandle, type: 'flow',
-  data: {name: edge.name, rate: edge.rate, cycle: edge.cycle, consumptionTier: edge.consumptionTier, consumptionOrder: edge.consumptionOrder, label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${laneCounts.value.has(edge.id) ? ` · ${laneCounts.value.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / Math.log1p(maxRate.value), highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
+// 边标签与带路线宽复用原求解结果，选中节点时仅更新高亮字段。
+const flowEdgeBase = computed(() => {
+  const graphEdges = graph.value.edges
+  const maxRate = graphEdges.reduce((max, edge) => Math.max(max, edge.rate), 1)
+  const maxLogRate = Math.log1p(maxRate)
+  const lanes = laneCounts.value
+  return graphEdges.map(edge => ({
+    id: edge.id, source: edge.source, target: edge.target, sourceHandle: edge.sourceHandle, targetHandle: edge.targetHandle, type: 'flow',
+    data: {
+      name: edge.name, rate: edge.rate, cycle: edge.cycle, consumptionTier: edge.consumptionTier, consumptionOrder: edge.consumptionOrder,
+      label: `${edge.name} 期望 ${props.w.formatExact(edge.exact, edge.rate)}/min${lanes.has(edge.id) ? ` · ${lanes.get(edge.id)} 路` : ''}`, width: 1 + 3 * Math.log1p(edge.rate) / maxLogRate,
+    },
+  }))
+})
+const edges = computed(() => flowEdgeBase.value.map(edge => ({
+  ...edge,
+  data: {...edge.data, highlighted: related.value?.edgeIds.has(edge.id) ?? false, dimmed: related.value ? !related.value.edgeIds.has(edge.id) : false},
 })))
 
 // =============== 向后扩展面板与拖线交互 ===============
@@ -60,21 +159,21 @@ const PANEL_GAP = 12
 interface ExtendPanelState {
   nodeId: string
   itemId?: number
-  // anchor === 'node' 时 x/y 为相对宿主节点的流坐标偏移，节点移动或重排时保持跟随；anchor === 'canvas' 时为画布流坐标。
-  anchor: 'node' | 'canvas'
+  // anchor === 'node' 时 x/y 为相对宿主节点的流坐标偏移；'canvas' 为画布流坐标；'stage' 为相对 flow-stage 容器的像素坐标（供总线表使用）。
+  anchor: 'node' | 'canvas' | 'stage'
   x: number
   y: number
   flipped: boolean
   originY: number
 }
 const contextMenu = ref<ExtendPanelState | null>(null)
-const contextMenuNode = computed(() => contextMenu.value ? graph.value.nodes.find(node => node.id === contextMenu.value?.nodeId)?.data ?? null : null)
+const contextMenuNode = computed(() => contextMenu.value ? nodeById.value.get(contextMenu.value.nodeId)?.data ?? null : null)
 const contextMenuPos = computed(() => {
   const menu = contextMenu.value
   if (!menu) return null
-  if (menu.anchor === 'canvas') return {x: menu.x, y: menu.y}
+  if (menu.anchor === 'canvas' || menu.anchor === 'stage') return {x: menu.x, y: menu.y}
   const live = findNode(menu.nodeId)
-  const fallback = graph.value.nodes.find(node => node.id === menu.nodeId)
+  const fallback = nodeById.value.get(menu.nodeId)
   const baseX = live?.position.x ?? fallback?.position.x ?? 0
   const baseY = live?.position.y ?? fallback?.position.y ?? 0
   return {x: baseX + menu.x, y: baseY + menu.y}
@@ -107,7 +206,7 @@ const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: nu
   }
 
   const live = findNode(nodeId)
-  const fallback = graph.value.nodes.find(node => node.id === nodeId)
+  const fallback = nodeById.value.get(nodeId)
   const nodeX = live?.position.x ?? fallback?.position.x ?? viewMinX + 40
   const nodeY = live?.position.y ?? fallback?.position.y ?? viewMinY + 20
   const nodeW = live?.dimensions.width || (fallback?.data.kind === 'production' ? 252 : 224)
@@ -140,6 +239,31 @@ const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: nu
 
 const openContextMenuAt = (nodeId: string, _event: MouseEvent | TouchEvent, itemId?: number): void => {
   openExtendPanel(nodeId, {itemId})
+}
+
+// 总线量化表模式：以触发按钮或右键位置为锚点，在 flow-stage 视口坐标内防裁切展开同一套四层扩展面板。
+const openExtendFromBus = ({nodeId, itemId, anchorRect}: {nodeId: string; itemId?: number; anchorRect: DOMRect}): void => {
+  const stageRect = stageEl.value?.getBoundingClientRect()
+  if (!stageRect) return
+  const viewMinX = 10
+  const viewMaxX = stageRect.width - 10
+  const viewMinY = 48
+  const viewMaxY = stageRect.height - 10
+  const relRight = anchorRect.right - stageRect.left
+  const relLeft = anchorRect.left - stageRect.left
+  const relTop = anchorRect.top - stageRect.top
+
+  let left = relRight + PANEL_GAP
+  let flipped = false
+  if (left + PANEL_W > viewMaxX) {
+    left = relLeft - PANEL_W - PANEL_GAP
+    flipped = true
+  }
+  left = clampNum(left, viewMinX, viewMaxX - PANEL_W)
+  const top = clampNum(relTop - 24, viewMinY, viewMaxY - PANEL_H)
+  const originY = clampNum(relTop + anchorRect.height / 2 - top, 0, PANEL_H)
+  selectedNode.value = nodeId
+  contextMenu.value = {nodeId, itemId, anchor: 'stage', x: left, y: top, flipped, originY}
 }
 
 const startExtendDrag = (nodeId: string, itemId: number, event: MouseEvent): void => {
@@ -205,7 +329,7 @@ const onNodeContextMenu = ({event, node}: NodeMouseEvent): void => {
   openExtendPanel(node.id)
 }
 
-// 全局撤销 / 重做快捷键（仅本页面激活且焦点不在输入控件内时响应）。
+// 全局撤销 / 重做与总线表缩放快捷键（仅本页面激活且焦点不在输入控件内时响应）。
 const onCanvasKeyDown = (event: KeyboardEvent): void => {
   if (!props.w.active || props.w.replay) return
   const activeEl = document.activeElement as HTMLElement | null
@@ -221,6 +345,17 @@ const onCanvasKeyDown = (event: KeyboardEvent): void => {
     event.preventDefault()
     closeContextMenu()
     props.w.redo()
+  } else if (canvasView.value === 'bus' && (event.ctrlKey || event.metaKey)) {
+    if (key === '=' || key === '+') {
+      event.preventDefault()
+      zoomBusBy(BUS_ZOOM_STEP)
+    } else if (key === '-') {
+      event.preventDefault()
+      zoomBusBy(-BUS_ZOOM_STEP)
+    } else if (key === '0') {
+      event.preventDefault()
+      resetBusZoom()
+    }
   }
 }
 onMounted(() => window.addEventListener('keydown', onCanvasKeyDown))
@@ -230,9 +365,9 @@ onBeforeUnmount(() => {
 })
 
 // 选中节点或右键菜单目标在重算后消失（如改为外供或转为原输入）时清空，避免面板停留在过期节点。
-watch(graph, value => {
-  if (selectedNode.value && !value.nodes.some(node => node.id === selectedNode.value)) selectedNode.value = null
-  if (contextMenu.value && !value.nodes.some(node => node.id === contextMenu.value?.nodeId)) contextMenu.value = null
+watch(nodeById, index => {
+  if (selectedNode.value && !index.has(selectedNode.value)) selectedNode.value = null
+  if (contextMenu.value && !index.has(contextMenu.value.nodeId)) contextMenu.value = null
 })
 
 // 新方案（目标或草稿原输入集合变化）首次出现时适配视图；同一方案内参数微调不打断用户当前视角。
@@ -252,6 +387,7 @@ watch(planShape, shape => {
 })
 // 节点完成测量：记录实际高度（变化超过 2px 才更新，防止循环），首帧或新方案时适配视图。
 onNodesInitialized(async () => {
+  if (canvasView.value !== 'flow') return
   const next = new Map(measured.value)
   let changed = false
   for (const node of getNodes.value) {
@@ -262,11 +398,13 @@ onNodesInitialized(async () => {
   if (!fitPending) return
   fitPending = false
   await nextTick()
+  if (canvasView.value !== 'flow') return
   void fitView({padding: .08, duration: 200, minZoom: .45, maxZoom: 1})
 })
 
 // =============== 节点交互上下文 ===============
 // 说明：节点内控件通过同一上下文修改工作区请求；产线设备与喷涂优先按配方 ID 解析，安全兼容同产物多配方并存。
+// 用访问器跟踪实时状态，菜单或分区变化时保持上下文对象和格式化函数引用稳定。
 const context = computed<FactoryNodeContext>(() => ({
   format: props.w.number,
   formatExact: props.w.formatExact,
@@ -275,15 +413,15 @@ const context = computed<FactoryNodeContext>(() => ({
   recipeChoice: id => props.w.itemRecipeChoices[props.w.itemName(id)] ?? 1,
   buildingOptions: (id, recipeId) => recipeId ? props.w.buildingOptionsForRecipe(recipeId) : props.w.buildingOptions(props.w.selectedRecipe(id)),
   sprayOptions: (id, recipeId) => recipeId ? props.w.sprayModesForRecipe(recipeId) : props.w.sprayModes(props.w.selectedRecipe(id)),
-  pointOptions: props.w.pointOptions,
+  get pointOptions() { return props.w.pointOptions },
   override: (id, recipeId) => recipeId ? props.w.overrideForRecipe(recipeId) : props.w.overrideFor(props.w.selectedRecipe(id)),
   setRecipe: props.w.updateRecipe,
   setOverride: (id, patch, recipeId) => recipeId ? props.w.updateOverrideByRecipe(recipeId, patch) : props.w.updateOverride(props.w.selectedRecipe(id), patch),
   setTargetRate: props.w.setTargetRate,
   addTargetItem: props.w.addTargetItem,
   removeTarget: props.w.removeTarget,
-  canRemoveTarget: props.w.canRemoveTarget,
-  isTarget: id => props.w.targets.some(target => target.itemId === id),
+  get canRemoveTarget() { return props.w.canRemoveTarget },
+  isTarget: id => targetIds.value.has(id),
   setExternal: props.w.toggleExternal,
   isExternal: props.w.isExternal,
   setFixedSupply: props.w.setFixedSupply,
@@ -298,10 +436,10 @@ const context = computed<FactoryNodeContext>(() => ({
   convertTargetToSeedInput: props.w.convertTargetToSeedInput,
   openExtendMenu: (nodeId, event, itemId) => openContextMenuAt(nodeId, event, itemId),
   startExtendDrag,
-  activeMenuNodeId: contextMenu.value?.nodeId ?? null,
+  get activeMenuNodeId() { return contextMenu.value?.nodeId ?? null },
   zoneOf: index => index === undefined || props.w.zones.length < 2 ? undefined : props.w.zoneOfProduction.get(index),
-  activeZone: props.w.activeZone,
-  locked: props.w.loadingDataset || props.w.importing,
+  get activeZone() { return props.w.activeZone },
+  get locked() { return props.w.loadingDataset || props.w.importing },
 }))
 
 const onNodeClick = ({node}: NodeMouseEvent): void => {
@@ -325,13 +463,18 @@ const relayout = async (): Promise<void> => {
   void fitView({padding: .15, duration: 200, maxZoom: 1})
 }
 
-// 预览选中建筑时，在图中定位并高亮对应产线节点。
+// 预览选中建筑时，在图中定位并高亮对应产线节点（节点流图居中聚焦，总线表平滑滚入可视区）。
 watch(() => props.w.selectedProductions, async value => {
   const index = value[0]
   if (index === undefined) return
   const target = graph.value.nodes.find(node => node.data.productionIndex === index)
   if (!target) return
   selectedNode.value = target.id
+  if (canvasView.value === 'bus') {
+    await nextTick()
+    busTableRef.value?.scrollToProduction(index)
+    return
+  }
   const live = findNode(target.id)
   if (live) void setCenter(live.position.x + (live.dimensions.width || 232) / 2, live.position.y + (live.dimensions.height || 160) / 2, {zoom: 1, duration: 250})
 })
@@ -391,7 +534,7 @@ const onPalettePick = (itemId: number): void => {
         <template #prefix><Search :size="13" /></template>
       </n-input>
       <div class="palette-list" :class="`is-${paletteView}`">
-        <button v-for="item in paletteItems" :key="item.value" type="button" class="palette-item" :class="{'is-target': paletteMode === 'target' && targetIds.has(item.value), 'is-input': paletteMode === 'input' && inputIds.has(item.value)}" :title="paletteMode === 'target' ? `${item.label}：${targetIds.has(item.value) ? '已是目标，点击追加 60/min' : '加入目标 60/min'}` : `${item.label}：${inputIds.has(item.value) ? '已是原输入，点击追加 60/min' : '添加原输入起点卡片 60/min（右键向后扩展）'}`" :aria-label="`${item.label}，${paletteMode === 'target' ? '加入目标' : '添加原输入'}`" @click="onPalettePick(item.value)">
+        <button v-for="item in paletteItems" :key="item.value" v-memo="[item, paletteView, paletteMode, paletteMode === 'target' ? targetIds.has(item.value) : inputIds.has(item.value)]" type="button" class="palette-item" :class="{'is-target': paletteMode === 'target' && targetIds.has(item.value), 'is-input': paletteMode === 'input' && inputIds.has(item.value)}" :title="paletteMode === 'target' ? `${item.label}：${targetIds.has(item.value) ? '已是目标，点击追加 60/min' : '加入目标 60/min'}` : `${item.label}：${inputIds.has(item.value) ? '已是原输入，点击追加 60/min' : '添加原输入起点卡片 60/min（右键向后扩展）'}`" :aria-label="`${item.label}，${paletteMode === 'target' ? '加入目标' : '添加原输入'}`" @click="onPalettePick(item.value)">
           <ItemIcon :name="item.label" :size="paletteView === 'grid' ? 28 : 22" /><template v-if="paletteView === 'list'"><span class="palette-label">{{ item.label }}</span><Plus :size="12" /></template>
         </button>
         <p v-if="!paletteItems.length" class="palette-empty">{{ paletteMode === 'target' ? '没有匹配的可生产物品' : '没有匹配的原料或中间产物' }}</p>
@@ -402,10 +545,10 @@ const onPalettePick = (itemId: number): void => {
       <!-- 浮动工具栏：视图控制与统计 -->
       <!-- 顶部工具栏：左侧常用参数，中间统计与同步状态，最右侧视图控制 -->
       <div class="flow-toolbar">
-        <button v-if="!paletteOpen" type="button" class="tool-button" aria-label="展开物品库" @click="paletteOpen = true"><LayoutGrid :size="14" /><span>物品库</span></button>
-        <div class="tool-group">
-          <IconSelect v-model:value="w.datasetKey" class="tool-select dataset" :options="datasetOptions" :loading="w.loadingDataset" :disabled="w.solving || w.generating" aria-label="数据集" />
-          <IconSelect v-model:value="w.mode" class="tool-select" :options="modeOptions" aria-label="生成模式" />
+        <button v-if="!paletteOpen" type="button" class="tool-button palette-open-btn" aria-label="展开物品库" title="展开物品库" @click="paletteOpen = true"><LayoutGrid :size="14" /><span>物品库</span></button>
+        <div v-if="datasetOptions.length > 1 || w.blueprintEnabled" class="tool-group">
+          <IconSelect v-if="datasetOptions.length > 1" v-model:value="w.datasetKey" class="tool-select dataset" :options="datasetOptions" :loading="w.loadingDataset" :disabled="w.solving || w.generating" aria-label="数据集" />
+          <IconSelect v-if="w.blueprintEnabled" v-model:value="w.mode" class="tool-select" :options="modeOptions" aria-label="生成模式" />
         </div>
         <span v-if="w.plan && !w.replay" class="flow-stats"><span><strong class="type-display">{{ w.plan.machineCount }}</strong> 台</span><span title="按精确期望速率折算的制造设备工作功耗">期望功耗 <strong class="type-display">{{ w.formatExact(w.plan.powerMwExact, w.plan.powerMw) }}</strong> MW</span><span><strong class="type-display">{{ w.plan.productions.length }}</strong> 线</span></span>
         <n-tooltip v-if="w.warnings.length && !w.replay">
@@ -414,7 +557,7 @@ const onPalettePick = (itemId: number): void => {
           </template>
           <div class="warning-tooltip"><p v-for="(msg, idx) in w.warnings" :key="idx">{{ msg }}</p></div>
         </n-tooltip>
-        <n-tooltip v-if="!w.replay && !w.previewStale && w.cascadeLogisticsChecks.cascade">
+        <n-tooltip v-if="w.blueprintEnabled && !w.replay && !w.previewStale && w.cascadeLogisticsChecks.cascade">
           <template #trigger>
             <button type="button" class="flow-cascade-badge" :class="w.cascadeLogisticsChecks.cascade.passed ? 'is-ok' : 'is-fail'" :aria-expanded="cascadeOpen" @click="cascadeOpen = !cascadeOpen">
               <Layers :size="13" /><span>{{ w.cascadeLogisticsChecks.cascade.passed ? '多级优先已核验' : '多级优先未通过' }}</span>
@@ -427,12 +570,59 @@ const onPalettePick = (itemId: number): void => {
         </n-tooltip>
         <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
         <div class="tool-group is-view">
+          <!-- 面板视图切换：节点流图 ⇄ 总线表（窄屏自动收敛为纯图标避免挤压左侧参数选择器） -->
+          <div class="panel-mode-switch" role="tablist" aria-label="量化面板视图">
+            <n-tooltip>
+              <template #trigger>
+                <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'flow'}" :aria-selected="canvasView === 'flow'" aria-label="节点流图" @click="canvasView = 'flow'"><GitBranch :size="13" /><span>流图</span></button>
+              </template>
+              节点流图
+            </n-tooltip>
+            <n-tooltip>
+              <template #trigger>
+                <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'bus'}" :aria-selected="canvasView === 'bus'" aria-label="总线量化表" @click="canvasView = 'bus'"><Table2 :size="13" /><span>总线</span></button>
+              </template>
+              总线量化表
+            </n-tooltip>
+          </div>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canUndo || w.replay" aria-label="撤销" @click="closeContextMenu(); w.undo()"><Undo2 :size="14" /></button></template>撤销 (Ctrl+Z)</n-tooltip>
           <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canRedo || w.replay" aria-label="重做" @click="closeContextMenu(); w.redo()"><Redo2 :size="14" /></button></template>重做 (Ctrl+Y)</n-tooltip>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="适配视图" @click="fitView({padding: .15, duration: 200, maxZoom: 1})"><Maximize2 :size="14" /></button></template>适配视图</n-tooltip>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="整理布局" @click="relayout"><Crosshair :size="14" /></button></template>整理布局</n-tooltip>
+          <template v-if="canvasView === 'flow'">
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="适配视图" @click="fitView({padding: .15, duration: 200, maxZoom: 1})"><Maximize2 :size="14" /></button></template>适配视图</n-tooltip>
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="整理布局" @click="relayout"><Crosshair :size="14" /></button></template>整理布局</n-tooltip>
+          </template>
+          <template v-else>
+            <div class="bus-zoom-group" role="group" aria-label="总线表缩放">
+              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom <= BUS_ZOOM_MIN" aria-label="缩小总线表" @click="zoomBusBy(-BUS_ZOOM_STEP)"><Minus :size="13" /></button></template>缩小 (Alt/Ctrl + 滚轮)</n-tooltip>
+              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-val type-display" :class="{'is-scaled': busZoomPercent !== 100}" aria-label="重置总线表缩放" @click="resetBusZoom">{{ busZoomPercent }}%</button></template>点击重置 100% · 按住 Alt 或 Ctrl + 滚轮缩放</n-tooltip>
+              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom >= BUS_ZOOM_MAX" aria-label="放大总线表" @click="zoomBusBy(BUS_ZOOM_STEP)"><Plus :size="13" /></button></template>放大 (Alt/Ctrl + 滚轮)</n-tooltip>
+            </div>
+            <n-popover trigger="click" placement="bottom-end" :show-arrow="false">
+              <template #trigger>
+                <button type="button" class="tool-button col-trigger" :class="{'is-accent': hiddenBusColumnCount > 0}" aria-label="列设置" title="选择总线表显示或隐藏的数据列">
+                  <Columns3 :size="14" />
+                  <span class="col-trigger-text">列</span>
+                  <em v-if="hiddenBusColumnCount" class="col-trigger-count type-display">{{ optionalBusColumns.length - hiddenBusColumnCount }}/{{ optionalBusColumns.length }}</em>
+                </button>
+              </template>
+              <div class="col-picker">
+                <div class="col-picker-head">
+                  <strong>显示列</strong>
+                  <button v-if="hasCustomBusColumnOrder" type="button" class="col-reset" @click="resetBusColumnOrder">恢复顺序</button>
+                  <button v-if="hiddenBusColumnCount > 0" type="button" class="col-reset" @click="resetBusColumns">全部显示</button>
+                </div>
+                <label v-for="key in optionalBusColumns" :key="key" class="col-picker-item">
+                  <n-checkbox v-model:checked="busColumns[key]" size="small" />
+                  <span class="col-picker-text">
+                    <b>{{ BUS_TABLE_COLUMNS[key].label }}</b>
+                    <small>{{ BUS_TABLE_COLUMNS[key].desc }}</small>
+                  </span>
+                </label>
+              </div>
+            </n-popover>
+          </template>
         </div>
       </div>
       <!-- 多目标分区图例：与预览分区同色，点击聚焦对应节点流 -->
@@ -440,7 +630,7 @@ const onPalettePick = (itemId: number): void => {
         <button v-for="zone in w.zones" :key="zone.key" type="button" class="zone-chip" :class="{'is-active': w.activeZone === zone.key, 'is-muted': w.activeZone && w.activeZone !== zone.key}" :style="{'--zone': zone.color}" :aria-pressed="w.activeZone === zone.key" @click="w.focusZone(zone.key, true)"><i />{{ zone.label }}<span>{{ zone.productionIndices.length }}</span></button>
       </div>
 
-      <VueFlow v-if="nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @node-drag-stop="onNodeDragStop">
+      <VueFlow v-if="canvasView === 'flow' && graph.nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @node-drag-stop="onNodeDragStop">
         <Background variant="lines" :gap="20" :line-width="1" color="var(--flow-grid)" />
         <Background id="major" variant="lines" :gap="100" :line-width="1" color="var(--flow-grid-major)" />
         <template #node-factory="nodeProps"><FactoryNode :id="nodeProps.id" :data="nodeProps.data" :selected="nodeProps.selected" :context="context" /></template>
@@ -448,7 +638,7 @@ const onPalettePick = (itemId: number): void => {
         <!-- 扩展面板挂载到 VueFlow 缩放层，与节点卡片同步缩放与平移 -->
         <template #zoom-pane>
           <NodeContextMenu
-            v-if="contextMenu && contextMenuNode && contextMenuPos"
+            v-if="contextMenu && contextMenu.anchor !== 'stage' && contextMenuNode && contextMenuPos"
             :key="contextMenu.nodeId"
             :w="w"
             :node="contextMenuNode"
@@ -461,6 +651,22 @@ const onPalettePick = (itemId: number): void => {
           />
         </template>
       </VueFlow>
+      <BusTable
+        v-else-if="canvasView === 'bus' && graph.nodes.length"
+        ref="busTableRef"
+        v-model:zoom="busZoom"
+        v-model:column-order="busColumnOrder"
+        :class="{'has-zones': w.zones.length > 1 && !w.replay}"
+        :w="w"
+        :graph="graph"
+        :selected-node="selectedNode"
+        :context="context"
+        :lane-counts="laneCounts"
+        :visible-columns="busColumns"
+        @select="id => { closeContextMenu(); selectedNode = id }"
+        @open-extend="openExtendFromBus"
+        @hide-column="hideBusColumn"
+      />
       <div v-else class="flow-empty">
         <Background variant="lines" :gap="20" :line-width="1" color="var(--flow-grid)" />
         <LayoutGrid :size="26" />
@@ -468,6 +674,20 @@ const onPalettePick = (itemId: number): void => {
         <p v-else-if="w.solving">正在计算产线…</p>
         <p v-else-if="graph.notice" role="alert">{{ graph.notice }}</p>
         <p v-else>从左侧物品库选择目标产物或原输入起点，产线会自动计算并支持右键卡片向后扩展。</p>
+      </div>
+      <!-- 总线量化表模式下的向后扩展浮层（与节点流图复用同一套 NodeContextMenu） -->
+      <div v-if="canvasView === 'bus' && contextMenu && contextMenu.anchor === 'stage' && contextMenuNode && contextMenuPos" class="bus-menu-layer">
+        <NodeContextMenu
+          :key="contextMenu.nodeId"
+          :w="w"
+          :node="contextMenuNode"
+          :initial-item-id="contextMenu.itemId"
+          :x="contextMenuPos.x"
+          :y="contextMenuPos.y"
+          :flipped="contextMenu.flipped"
+          :origin-y="contextMenu.originY"
+          @close="closeContextMenu"
+        />
       </div>
       <svg v-if="dragWire" class="drag-wire-layer" aria-hidden="true">
         <path class="drag-wire-path" :d="dragWire.path" />
@@ -528,8 +748,33 @@ const onPalettePick = (itemId: number): void => {
 .flow-toolbar > * { pointer-events: auto; }
 .tool-button { display: inline-flex; height: 28px; align-items: center; gap: 5px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 8px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-secondary); font-size: 12px; cursor: pointer; transition: border-color 150ms, color 150ms; }
 .tool-button.icon-only { width: 28px; justify-content: center; padding: 0; }
+.tool-button.is-accent { border-color: color-mix(in srgb, var(--ds-brand) 55%, var(--ds-border-default)); color: var(--ds-brand); }
 .tool-button:hover:not(:disabled) { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
 .tool-button:disabled { opacity: .38; cursor: not-allowed; }
+.panel-mode-switch { display: inline-flex; height: 28px; align-items: center; gap: 1px; padding: 2px; border: 1px solid var(--ds-border-default); border-radius: 2px; background: var(--ds-bg-panel-elevated); }
+.panel-mode-tab { display: inline-flex; height: 22px; align-items: center; justify-content: center; gap: 4px; padding: 0 7px; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-muted); font-size: 11.5px; cursor: pointer; white-space: nowrap; transition: background-color 140ms, color 140ms; }
+.panel-mode-tab:hover { color: var(--ds-text-primary); }
+.panel-mode-tab.is-active { background: var(--ds-active-bg); color: var(--ds-text-primary); font-weight: 600; }
+.bus-zoom-group { display: inline-flex; height: 28px; align-items: center; padding: 2px; border: 1px solid var(--ds-border-default); border-radius: 2px; background: var(--ds-bg-panel-elevated); }
+.bus-zoom-btn { display: inline-flex; height: 22px; align-items: center; justify-content: center; border: 0; border-radius: 2px; background: transparent; color: var(--ds-text-secondary); cursor: pointer; transition: background-color 140ms, color 140ms; }
+.bus-zoom-btn:hover:not(:disabled) { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
+.bus-zoom-btn:disabled { opacity: .36; cursor: not-allowed; }
+.bus-zoom-step { width: 22px; padding: 0; }
+.bus-zoom-val { min-width: 38px; padding: 0 4px; font-size: 11px; color: var(--ds-text-muted); }
+.bus-zoom-val.is-scaled { color: var(--ds-brand); font-weight: 600; }
+.col-trigger { gap: 4px; padding: 0 7px; }
+.col-trigger-count { font-style: normal; font-size: 11px; color: var(--ds-brand); }
+.col-picker { width: 224px; display: flex; flex-direction: column; gap: 6px; padding: 2px; }
+.col-picker-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 4px; border-bottom: 1px solid var(--ds-border-subtle); font-size: 12px; color: var(--ds-text-primary); }
+.col-reset { border: 0; padding: 0 4px; background: transparent; color: var(--ds-brand); font-size: 11px; cursor: pointer; }
+.col-reset:hover { text-decoration: underline; }
+.col-picker-item { display: flex; align-items: flex-start; gap: 8px; padding: 3px 4px; border-radius: 2px; cursor: pointer; }
+.col-picker-item:hover { background: var(--ds-hover-bg); }
+.col-picker-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.col-picker-text b { font-size: 12px; font-weight: 500; color: var(--ds-text-primary); line-height: 1.3; }
+.col-picker-text small { font-size: 10.5px; color: var(--ds-text-muted); line-height: 1.3; }
+.bus-menu-layer { position: absolute; inset: 0; z-index: 24; pointer-events: none; }
+.bus-menu-layer > * { pointer-events: auto; }
 .drag-wire-layer { position: absolute; inset: 0; z-index: 25; width: 100%; height: 100%; pointer-events: none; }
 .drag-wire-path { fill: none; stroke: var(--ds-brand); stroke-width: 2; stroke-dasharray: 7 5; animation: drag-wire-pulse 650ms linear infinite; }
 .drag-wire-badge { position: absolute; z-index: 26; display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--ds-border-strong); border-radius: 2px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-size: 11px; white-space: nowrap; pointer-events: none; }
@@ -547,7 +792,24 @@ const onPalettePick = (itemId: number): void => {
 .warning-tooltip p { margin: 0; }
 .flow-state { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; white-space: nowrap; }
 @container flow-stage (max-width: 980px) { .flow-state { display: none; } .flow-cascade-badge span { display: none; } .flow-cascade-badge { padding: 0 6px; } }
-@container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select { width: 112px; } .tool-select.dataset { width: 112px; } .tool-select.short { width: 96px; } }
+@container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select { width: 110px; } .tool-select.dataset { width: 112px; } .tool-select.short { width: 96px; } }
+@container flow-stage (max-width: 620px) {
+  .panel-mode-tab { width: 24px; padding: 0; }
+  .panel-mode-tab span { display: none; }
+  .bus-zoom-step { display: none; }
+  .col-trigger { padding: 0 6px; }
+  .col-trigger-text { display: none; }
+  .palette-open-btn { width: 28px; justify-content: center; padding: 0; }
+  .palette-open-btn span { display: none; }
+  .tool-select { width: 106px; }
+  .tool-select.dataset { width: 108px; }
+}
+@container flow-stage (max-width: 460px) {
+  .flow-toolbar { gap: 4px; left: 8px; right: 8px; }
+  .tool-group.is-view { gap: 2px; }
+  .tool-select { width: 92px; }
+  .tool-select.dataset { width: 92px; }
+}
 .flow-state.is-busy { color: var(--ds-brand); }
 .flow-empty { position: relative; display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ds-text-muted); font-size: 13px; text-align: center; }
 .flow-empty p { max-width: 320px; margin: 0; line-height: 1.7; }

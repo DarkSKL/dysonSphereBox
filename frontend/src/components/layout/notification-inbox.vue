@@ -2,26 +2,44 @@
 import {
   ArrowUpRight,
   AtSign,
+  Award,
   CheckCircle2,
   ChevronDown,
   CircleAlert,
   ClipboardCheck,
   Clock3,
+  Flag,
   Mail,
   MailX,
   MessageSquare,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
 } from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {onBeforeUnmount, reactive, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 import {isNavigationFailure, NavigationFailureType, useRouter} from 'vue-router'
 import type {forum as forumModels} from '../../../wailsjs/go/models'
 import {useNotifications} from '../../composables/useNotifications'
 import {usePageAnimations} from '../../composables/usePageAnimations'
-import {accountSessionKey} from '../../pages/services/account'
+import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {reopenFeedbackDeepLink} from '../../services/feedback'
 import {fetchForumPublicationReview, forumReviewTarget} from '../../services/forum'
 import type {InboxEntry} from '../../services/notifications'
 import {formatDate, formatErrorMessage} from '../../utils/format'
+import {
+  buildInboxOrbitView,
+  formatInboxCompactTime,
+  formatInboxFullTime,
+  isCoCreatorEntry,
+  resolveInboxCategoryLabel,
+  resolveInboxSnippet,
+  resolveInboxTone,
+  type InboxEntryTone,
+  type InboxOrbitView,
+} from '../../utils/notification-inbox'
 import OrbitalLoader from '../common/orbital-loader.vue'
 import NotificationFeed from './notification-feed.vue'
 
@@ -44,80 +62,87 @@ const {inbox, listRevision, hasMore, moreError, listLoading, listError, actionEr
 // 说明：同一时间仅展开一条站内信；点击未读条目时立即展开并自动提交已读回执，不额外提供标读按钮。
 const expandedID = ref('')
 const reviewStates = reactive<Record<string, InlineReviewState>>({})
+const failedActorAvatars = reactive<Record<string, boolean>>({})
 let reviewSeq = 0
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
-
-type EntryTone = 'rejected' | 'approved' | 'pending' | 'feedback' | 'neutral'
 
 const isUnread = (entry: InboxEntry): boolean => !entry.readAt && !entry.recalledAt
 const isExpanded = (entry: InboxEntry): boolean => !entry.recalledAt && expandedID.value === entry.ID
 const panelID = (entry: InboxEntry): string => `inbox-entry-panel-${entry.ID}`
 
-// 展开前即按已拉取的审核结果或标题/业务语义确定条目色系，展开后再与接口权威状态保持一致。
-const entryTone = (entry: InboxEntry): EntryTone => {
-  if (entry.recalledAt) return 'neutral'
-  if (entry.bizType === 'forum.review') {
-    const status = getReviewState(entry)?.data?.status
-    if (status === 'rejected') return 'rejected'
-    if (status === 'approved') return 'approved'
-    if (status) return 'pending'
-    const summary = `${entry.title} ${entry.body}`
-    if (/未通过|驳回|拒绝|失败/.test(summary)) return 'rejected'
-    if (/通过/.test(summary)) return 'approved'
-    if (/审核中|待审核/.test(summary)) return 'pending'
-    return 'neutral'
-  }
-  if (
-    entry.bizType === 'feedback'
-    || entry.bizType === 'forum.post'
-    || entry.bizType === 'forum.post.mention'
-    || entry.bizType === 'forum.reply'
-    || entry.bizType === 'forum.reply.mention'
-  ) {
-    return 'feedback'
-  }
-  return 'neutral'
-}
+// 展开前即按已拉取的审核结果、结构化动作或业务语义确定条目色系，展开后再与接口权威状态保持一致。
+const entryTone = (entry: InboxEntry): InboxEntryTone => resolveInboxTone(entry, getReviewState(entry)?.data?.status)
 
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
   const tone = entryTone(entry)
+  if (isCoCreatorEntry(entry)) {
+    if (entry.detail?.action === 'update') return SlidersHorizontal
+    if (tone === 'rejected') return ShieldAlert
+    return Award
+  }
+  if (entry.templateCode === 'box_forum_post_featured') return Sparkles
+  if (entry.templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') {
+    return tone === 'rejected' ? ShieldAlert : Award
+  }
+  if (
+    entry.templateCode === 'box_account_mute_changed'
+    || entry.templateCode === 'box_account_status_changed'
+    || entry.templateCode === 'box_forum_content_moderated'
+    || entry.bizType === 'community.mute'
+    || entry.bizType === 'community.account'
+    || entry.bizType === 'forum.moderation'
+  ) {
+    return tone === 'approved' ? ShieldCheck : ShieldAlert
+  }
+  if (entry.templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report') return Flag
+  if (entry.bizType === 'forum.review') {
+    if (tone === 'rejected') return CircleAlert
+    if (tone === 'approved') return CheckCircle2
+    if (tone === 'pending') return Clock3
+    return ClipboardCheck
+  }
+  if (entry.bizType === 'forum.post.mention' || entry.bizType === 'forum.reply.mention') return AtSign
+  if (entry.bizType === 'forum.reply' || entry.bizType === 'forum.post' || entry.bizType === 'feedback') return MessageSquare
   if (tone === 'rejected') return CircleAlert
   if (tone === 'approved') return CheckCircle2
   if (tone === 'pending') return Clock3
-  if (entry.bizType === 'forum.post.mention' || entry.bizType === 'forum.reply.mention') return AtSign
-  if (entry.bizType === 'forum.reply' || entry.bizType === 'forum.post') return MessageSquare
-  if (entry.bizType === 'feedback') return MessageSquare
-  if (entry.bizType === 'forum.review') return ClipboardCheck
   return Mail
 }
 
-const bizLabel = (entry: InboxEntry): string => {
-  if (entry.bizType === 'forum.review') return '论坛审核'
-  if (entry.bizType === 'forum.post.mention') return '帖子提及'
-  if (entry.bizType === 'forum.reply.mention') return '回复提及'
-  if (entry.bizType === 'forum.reply') return '论坛回复'
-  if (entry.bizType === 'forum.post') return '帖子回复'
-  if (entry.bizType === 'feedback') return '反馈星系'
-  return '站内信'
+const bizLabel = (entry: InboxEntry): string => resolveInboxCategoryLabel(entry)
+const entrySnippet = (entry: InboxEntry): string => resolveInboxSnippet(entry)
+const formatTime = (value: string): string => formatInboxFullTime(value)
+const formatCompactTime = (value: string): string => formatInboxCompactTime(value)
+
+// 缓存当前列表的「节点星轨」视图投影，避免展开动画或交互重绘时重复构建对象。
+const orbitViewMap = computed(() => {
+  const map = new Map<string, InboxOrbitView>()
+  for (const entry of inbox.value?.list ?? []) {
+    map.set(entry.ID, buildInboxOrbitView(entry, canLoadReview(entry)))
+  }
+  return map
+})
+
+const getOrbitView = (entry: InboxEntry): InboxOrbitView => (
+  orbitViewMap.value.get(entry.ID) ?? buildInboxOrbitView(entry, canLoadReview(entry))
+)
+
+// =============== 执行人头像解析与失败隔离 ===============
+// 说明：复用全站安全头像解析器，按条目与解析后地址隔离加载失败态，缺失或失败时回退盒子默认头像。
+const clearFailedActorAvatars = (): void => {
+  for (const key of Object.keys(failedActorAvatars)) delete failedActorAvatars[key]
 }
 
-const formatTime = (value: string): string => {
-  const time = new Date(value)
-  return Number.isNaN(time.getTime()) ? '' : time.toLocaleString('zh-CN', {hour12: false})
+const resolveActorAvatar = (entry: InboxEntry, raw?: string): string => {
+  const resolved = resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
+  if (!resolved) return defaultAvatarUrl
+  return failedActorAvatars[`${entry.ID}:${resolved}`] ? defaultAvatarUrl : resolved
 }
 
-const formatCompactTime = (value: string): string => {
-  const time = new Date(value)
-  if (Number.isNaN(time.getTime())) return ''
-  return time.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
+const handleActorAvatarError = (entry: InboxEntry, raw?: string): void => {
+  const resolved = resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
+  if (resolved) failedActorAvatars[`${entry.ID}:${resolved}`] = true
 }
 
 const clearReviewStates = (): void => {
@@ -300,11 +325,16 @@ async function openForumDirectTarget(entry: InboxEntry): Promise<void> {
 }
 
 // =============== 会话与列表同步 ===============
-// 说明：切换账号清空展开态与审核缓存；刷新列表后同步失效审核缓存，已撤回或消失的条目自动收起。
+// 说明：切换账号或服务器地址时清空展开态、审核缓存与头像失败态；刷新列表后同步失效审核缓存，已撤回或消失的条目自动收起。
 watch(accountSessionKey, () => {
   clearTimeout(scrollTimer)
   expandedID.value = ''
   clearReviewStates()
+  clearFailedActorAvatars()
+})
+
+watch(serverEffectiveAddress, () => {
+  clearFailedActorAvatars()
 })
 
 watch(inbox, (current) => {
@@ -316,9 +346,14 @@ watch(inbox, (current) => {
 watch(listRevision, (revision, previous) => {
   if (!revision || revision === previous) return
   clearReviewStates()
+  clearFailedActorAvatars()
   if (!expandedID.value) return
   const active = inbox.value?.list.find((entry) => entry.ID === expandedID.value)
   if (active && canLoadReview(active)) void loadReview(active, true)
+})
+
+onMounted(() => {
+  void loadServerAddress()
 })
 
 onBeforeUnmount(() => {
@@ -367,26 +402,36 @@ onBeforeUnmount(() => {
           <span class="notification-row-content">
             <span class="notification-row-heading">
               <span class="notification-row-title">{{ entry.recalledAt ? '消息已撤回' : entry.title }}</span>
-              <time class="notification-row-time" :datetime="entry.createdAt" :title="formatTime(entry.createdAt)">{{ formatDate(entry.createdAt) }}</time>
+              <time
+                v-if="entry.recalledAt || !isExpanded(entry)"
+                class="notification-row-time"
+                :datetime="entry.createdAt"
+                :title="formatTime(entry.createdAt)"
+              >{{ formatDate(entry.createdAt) }}</time>
               <ChevronDown v-if="!entry.recalledAt" class="inbox-row-chevron" :size="14" :stroke-width="2" aria-hidden="true" />
             </span>
             <span v-if="!entry.recalledAt" class="inbox-row-subline">
-              <span class="notification-row-meta inbox-row-snippet" :aria-hidden="isExpanded(entry)">{{ entry.body || bizLabel(entry) }}</span>
+              <span class="notification-row-meta inbox-row-snippet" :aria-hidden="isExpanded(entry)">{{ entrySnippet(entry) }}</span>
               <span class="inbox-row-expanded-meta" :aria-hidden="!isExpanded(entry)">
                 <span class="inbox-biz-label">{{ bizLabel(entry) }}</span>
                 <span v-if="formatCompactTime(entry.createdAt)" class="inbox-meta-sep" aria-hidden="true">·</span>
-                <time v-if="formatCompactTime(entry.createdAt)" :datetime="entry.createdAt" :title="formatTime(entry.createdAt)">{{ formatCompactTime(entry.createdAt) }}</time>
+                <time
+                  v-if="formatCompactTime(entry.createdAt)"
+                  class="type-display"
+                  :datetime="entry.createdAt"
+                  :title="formatTime(entry.createdAt)"
+                >{{ formatCompactTime(entry.createdAt) }}</time>
               </span>
             </span>
             <span v-if="isUnread(entry)" class="sr-only">未读</span>
           </span>
         </button>
 
-        <!-- ~ 原地向下展开内容 -->
-        <!-- * 说明：左侧 1px 渐变轨道线与末端空心圆点锚定正文、审核结果和业务跳转 -->
-        <!-- * 交互：CSS Grid 高度展开配合正文微幅位移淡入，支持快速点击打断重定目标 -->
-        <!-- * 依赖：expandedID、reviewStates 与业务跳转校验 -->
-        <!-- * 边界：收起时 inert 隔离焦点；关闭页面动画或系统减弱动态时关闭位移展开 -->
+        <!-- ~ 节点星轨展开内容 -->
+        <!-- * 说明：以左侧 1px 渐变星轨串联主文结论（实心点）、关联对象/原因（菱形节点）、操作人落款（终端环节点）与审核详情 -->
+        <!-- * 交互：CSS Grid 高度展开配合节点缩放就位，支持快速点击打断重定目标 -->
+        <!-- * 依赖：expandedID、orbitViewMap、reviewStates 与业务跳转校验 -->
+        <!-- * 边界：收起时 inert 隔离焦点；无结构化明细的历史消息仅渲染主文节点；减弱动态时关闭位移与缩放 -->
         <div
           v-if="!entry.recalledAt"
           :id="panelID(entry)"
@@ -395,31 +440,75 @@ onBeforeUnmount(() => {
           :aria-hidden="!isExpanded(entry)"
         >
           <div class="inbox-collapse-inner">
-            <div class="inbox-rail" aria-hidden="true">
-              <span class="inbox-rail-line" />
-              <span class="inbox-rail-node" />
-            </div>
-
             <div class="inbox-detail">
-              <p v-if="entry.body" class="inbox-entry-body">{{ entry.body }}</p>
+              <div
+                v-if="getOrbitView(entry).leadText || getOrbitView(entry).target || getOrbitView(entry).reason || getOrbitView(entry).hasSignoffNode || canLoadReview(entry)"
+                class="inbox-orbit-timeline"
+              >
+                <div v-if="getOrbitView(entry).leadText" class="inbox-orbit-node is-lead">
+                  <p class="inbox-entry-body">{{ getOrbitView(entry).leadText }}</p>
+                </div>
 
-              <div v-if="canLoadReview(entry)" class="inbox-review-panel" :class="reviewToneClass(entry)">
-                <div v-if="getReviewState(entry)?.loading" class="inbox-review-loading">
-                  <OrbitalLoader size="xs" inline label="正在读取审核详情…" />
-                </div>
-                <div v-else-if="getReviewState(entry)?.error" class="inbox-review-error" role="alert">
-                  <CircleAlert :size="14" class="inbox-review-icon" aria-hidden="true" />
-                  <span class="inbox-review-error-text">{{ getReviewState(entry)?.error }}</span>
-                  <button type="button" class="inbox-inline-retry" @click="loadReview(entry, true)">重试</button>
-                </div>
-                <template v-else-if="getReviewState(entry)?.data">
-                  <div class="inbox-review-head">
-                    <component :is="reviewStatusIcon(getReviewState(entry)!.data!.status)" :size="14" class="inbox-review-icon" aria-hidden="true" />
-                    <span class="inbox-review-status">{{ reviewStatusLabel(getReviewState(entry)!.data!.status) }}</span>
+                <div v-if="getOrbitView(entry).target" class="inbox-orbit-node is-target">
+                  <div class="inbox-orbit-field">
+                    <span class="inbox-orbit-label">{{ getOrbitView(entry).target!.label }}</span>
+                    <p class="inbox-orbit-target-text">{{ getOrbitView(entry).target!.value }}</p>
                   </div>
-                  <p v-if="getReviewState(entry)!.data!.reason" class="inbox-review-reason">{{ getReviewState(entry)!.data!.reason }}</p>
-                  <p v-else-if="getReviewState(entry)!.data!.status === 'rejected'" class="inbox-review-reason is-muted">未附带具体审核说明。</p>
-                </template>
+                </div>
+
+                <div v-if="getOrbitView(entry).reason" class="inbox-orbit-node is-reason">
+                  <div class="inbox-orbit-field">
+                    <span class="inbox-orbit-label">{{ getOrbitView(entry).reason!.label }}</span>
+                    <p class="inbox-orbit-reason-text">{{ getOrbitView(entry).reason!.value }}</p>
+                  </div>
+                </div>
+
+                <div v-if="getOrbitView(entry).hasSignoffNode" class="inbox-orbit-node is-signoff">
+                  <div class="inbox-orbit-signoff">
+                    <span v-if="getOrbitView(entry).actor" class="inbox-orbit-actor">
+                      <img
+                        class="inbox-orbit-avatar"
+                        :src="resolveActorAvatar(entry, getOrbitView(entry).actor!.avatarSource)"
+                        alt=""
+                        loading="lazy"
+                        referrerpolicy="no-referrer"
+                        @error="handleActorAvatarError(entry, getOrbitView(entry).actor!.avatarSource)"
+                      />
+                      <span class="inbox-orbit-actor-name">{{ getOrbitView(entry).actor!.name }}</span>
+                      <span class="inbox-orbit-actor-role">{{ getOrbitView(entry).actor!.roleCaption }}</span>
+                    </span>
+                    <span
+                      v-if="getOrbitView(entry).badge"
+                      class="inbox-orbit-chip"
+                      :class="{
+                        'is-danger': getOrbitView(entry).badge!.emphasis === 'danger',
+                        'type-display': getOrbitView(entry).badge!.emphasis === 'tabular',
+                      }"
+                      :title="getOrbitView(entry).badge!.title"
+                    >{{ getOrbitView(entry).badge!.label }}</span>
+                  </div>
+                </div>
+
+                <div v-if="canLoadReview(entry)" class="inbox-orbit-node is-review">
+                  <div class="inbox-review-panel" :class="reviewToneClass(entry)">
+                    <div v-if="getReviewState(entry)?.loading" class="inbox-review-loading">
+                      <OrbitalLoader size="xs" inline label="正在读取审核详情…" />
+                    </div>
+                    <div v-else-if="getReviewState(entry)?.error" class="inbox-review-error" role="alert">
+                      <CircleAlert :size="14" class="inbox-review-icon" aria-hidden="true" />
+                      <span class="inbox-review-error-text">{{ getReviewState(entry)?.error }}</span>
+                      <button type="button" class="inbox-inline-retry" @click="loadReview(entry, true)">重试</button>
+                    </div>
+                    <template v-else-if="getReviewState(entry)?.data">
+                      <div class="inbox-review-head">
+                        <component :is="reviewStatusIcon(getReviewState(entry)!.data!.status)" :size="14" class="inbox-review-icon" aria-hidden="true" />
+                        <span class="inbox-review-status">{{ reviewStatusLabel(getReviewState(entry)!.data!.status) }}</span>
+                      </div>
+                      <p v-if="getReviewState(entry)!.data!.reason" class="inbox-review-reason">{{ getReviewState(entry)!.data!.reason }}</p>
+                      <p v-else-if="getReviewState(entry)!.data!.status === 'rejected'" class="inbox-review-reason is-muted">未附带具体审核说明。</p>
+                    </template>
+                  </div>
+                </div>
               </div>
 
               <div v-if="canOpenFeedback(entry) || canNavigateApprovedReview(entry) || canOpenForumDirect(entry)" class="inbox-entry-actions">
@@ -477,7 +566,7 @@ onBeforeUnmount(() => {
 
 .inbox-item {
   --inbox-accent: var(--ds-brand);
-  --inbox-accent-border: var(--ds-border-strong);
+  --inbox-accent-border: var(--ds-border-default);
   --inbox-accent-bg: var(--ds-active-bg);
   --inbox-row-wash: var(--ds-hover-bg);
   position: relative;
@@ -487,21 +576,21 @@ onBeforeUnmount(() => {
   --inbox-accent: var(--ds-error);
   --inbox-accent-border: var(--ds-error-border);
   --inbox-accent-bg: var(--ds-error-bg);
-  --inbox-row-wash: color-mix(in srgb, var(--ds-error-bg) 58%, transparent);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-error-bg) 52%, transparent);
 }
 
 .inbox-item.is-tone-approved {
   --inbox-accent: var(--ds-success);
   --inbox-accent-border: var(--ds-success-border);
   --inbox-accent-bg: var(--ds-success-bg);
-  --inbox-row-wash: color-mix(in srgb, var(--ds-success-bg) 56%, transparent);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-success-bg) 50%, transparent);
 }
 
 .inbox-item.is-tone-pending {
   --inbox-accent: var(--ds-warning);
   --inbox-accent-border: var(--ds-warning-border);
   --inbox-accent-bg: var(--ds-warning-bg);
-  --inbox-row-wash: color-mix(in srgb, var(--ds-warning-bg) 56%, transparent);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-warning-bg) 50%, transparent);
 }
 
 .inbox-item.is-tone-feedback {
@@ -517,7 +606,16 @@ onBeforeUnmount(() => {
   padding-bottom: 11px;
 }
 
+// 展开态保持行头通透无色块隔断，让图标外环与下方节点星轨自然衔接。
+.inbox-panel .inbox-item.is-expanded .inbox-row-trigger {
+  background: transparent;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .inbox-panel .inbox-item.is-expanded .inbox-row-trigger:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+  }
+
   .inbox-panel .inbox-item.is-toned .inbox-row-trigger:hover:not(:disabled) {
     background: var(--inbox-row-wash);
   }
@@ -527,12 +625,29 @@ onBeforeUnmount(() => {
   }
 }
 
-.inbox-panel .inbox-item.is-toned.is-expanded .inbox-row-trigger {
-  background: var(--inbox-row-wash);
-}
-
 .inbox-panel .inbox-item .inbox-row-icon {
   margin-top: 1px;
+}
+
+// 展开时在圆形图标外缘浮现 1px 极细同心星环，作为节点星轨的起点锚定。
+.inbox-panel .inbox-item .inbox-row-icon::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 50%, transparent);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.88);
+  pointer-events: none;
+  transition:
+    opacity 200ms var(--inbox-ease-out),
+    transform 220ms var(--inbox-ease-out),
+    border-color 200ms ease;
+}
+
+.inbox-panel .inbox-item.is-expanded .inbox-row-icon::after {
+  opacity: 1;
+  transform: scale(1);
 }
 
 // 展开前即呈现对应业务/审核色系；已读收起态略微收敛边框对比，未读或展开态保持清晰高亮。
@@ -580,10 +695,15 @@ onBeforeUnmount(() => {
 .inbox-row-chevron {
   flex: none;
   align-self: center;
+  margin-inline-start: auto;
   color: var(--ds-text-muted);
   transition:
     transform 200ms var(--inbox-ease-out),
     color 160ms ease;
+}
+
+.inbox-panel .notification-row-heading .notification-row-time + .inbox-row-chevron {
+  margin-inline-start: 0;
 }
 
 .inbox-item.is-expanded .inbox-row-chevron {
@@ -663,75 +783,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-// 左侧 1px 渐变轨道线与末端空心节点：水平精确对齐上方 38px 图标圆心。
-.inbox-rail {
-  position: absolute;
-  top: 0;
-  bottom: 16px;
-  left: calc(var(--notification-row-padding) + var(--notification-icon-size) / 2);
-  width: 7px;
-  transform: translateX(-50%);
-  pointer-events: none;
-}
-
-.inbox-rail-line {
-  position: absolute;
-  top: 0;
-  bottom: 6px;
-  left: 50%;
-  width: 1px;
-  background-color: var(--inbox-accent-border);
-  mask-image: linear-gradient(180deg, #000 0%, rgb(0 0 0 / 0.28) 100%);
-  transform: translateX(-50%) scaleY(0.15);
-  transform-origin: top;
-  opacity: 0;
-  transition:
-    transform 200ms var(--inbox-ease-out),
-    opacity 130ms ease,
-    background-color 200ms ease;
-}
-
-.inbox-rail-node {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  width: 5px;
-  height: 5px;
-  border: 1.5px solid var(--inbox-accent-border);
-  border-radius: 50%;
-  background: var(--ds-bg-panel-elevated);
-  transform: translateX(-50%) scale(0.75);
-  opacity: 0;
-  transition:
-    transform 160ms var(--inbox-ease-out),
-    opacity 110ms ease,
-    border-color 200ms ease;
-}
-
-.inbox-item.is-expanded .inbox-rail-line {
-  transform: translateX(-50%) scaleY(1);
-  opacity: 1;
-  transition:
-    transform 230ms var(--inbox-ease-out),
-    opacity 170ms ease,
-    background-color 200ms ease;
-}
-
-.inbox-item.is-expanded .inbox-rail-node {
-  transform: translateX(-50%) scale(1);
-  opacity: 1;
-  transition:
-    transform 200ms var(--inbox-ease-out) 55ms,
-    opacity 160ms ease 55ms,
-    border-color 200ms ease;
-}
-
 .inbox-detail {
-  padding: 10px 14px 16px calc(var(--notification-row-padding) + var(--notification-icon-size) + var(--notification-row-gap));
+  padding: 6px 14px 16px calc(var(--notification-row-padding) + var(--notification-icon-size) + var(--notification-row-gap));
   transform: translateY(-4px);
   opacity: 0;
   transition:
-    opacity 110ms var(--inbox-ease-out),
+    opacity 120ms var(--inbox-ease-out),
     transform 180ms var(--inbox-ease-out);
 }
 
@@ -739,26 +796,267 @@ onBeforeUnmount(() => {
   transform: translateY(0);
   opacity: 1;
   transition:
-    opacity 180ms var(--inbox-ease-out) 35ms,
+    opacity 190ms var(--inbox-ease-out) 30ms,
     transform 210ms var(--inbox-ease-out);
+}
+
+// =============== 节点星轨 ===============
+// 说明：沿 38px 圆形图标圆心向下延展 1px 星轨，按节点类型挂靠实心点、菱形节点与终端环节点；
+//       仅非末节点绘制向下连线，确保轨道精确收束于最后一个节点圆心而不产生悬空拖尾。
+.inbox-orbit-timeline {
+  --orbit-x: calc(-1 * (var(--notification-icon-size) / 2 + var(--notification-row-gap)));
+  --orbit-gap: 11px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--orbit-gap);
+}
+
+// 顶段桥接线：从图标外环下方衔接至首节点顶部。
+.inbox-orbit-timeline::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: var(--orbit-x);
+  width: 1px;
+  height: 6px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--inbox-accent-border) 84%, transparent);
+  pointer-events: none;
+}
+
+.inbox-orbit-node {
+  --orbit-node-y: 11px;
+  position: relative;
+}
+
+.inbox-orbit-node.is-target,
+.inbox-orbit-node.is-reason {
+  --orbit-node-y: 7px;
+}
+
+.inbox-orbit-node.is-signoff {
+  --orbit-node-y: 10px;
+}
+
+.inbox-orbit-node.is-review {
+  --orbit-node-y: 16px;
+}
+
+// 节点星轨连线：非末节点贯通整段高度与间距，末节点精确收束于自身几何圆心。
+.inbox-orbit-node::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--orbit-x);
+  z-index: 0;
+  width: 1px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--inbox-accent-border) 64%, transparent);
+  pointer-events: none;
+}
+
+.inbox-orbit-node:not(:last-child)::after {
+  bottom: calc(-1 * var(--orbit-gap));
+}
+
+.inbox-orbit-node:last-child::after {
+  height: var(--orbit-node-y);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--inbox-accent-border) 64%, transparent) 0%,
+    color-mix(in srgb, var(--inbox-accent-border) 42%, transparent) 100%
+  );
+}
+
+// 节点几何标记：通过背景同色外描边在轨道上留出细微呼吸间隙。
+.inbox-orbit-node::before {
+  content: '';
+  position: absolute;
+  top: var(--orbit-node-y);
+  left: var(--orbit-x);
+  z-index: 1;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%) scale(0.65);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 200ms var(--inbox-ease-out) 45ms,
+    opacity 160ms ease 45ms,
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.inbox-item.is-expanded .inbox-orbit-node::before {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+}
+
+.inbox-orbit-node.is-lead::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--inbox-accent);
+  box-shadow: 0 0 0 3px var(--ds-bg-panel-elevated);
+}
+
+// 仅有单段正文的历史/简单站内信以空心终端环收尾，延续星轨完整性。
+.inbox-orbit-node.is-lead:last-child::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  background: var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-target::before {
+  width: 5px;
+  height: 5px;
+  border: 1.5px solid var(--inbox-accent-border);
+  border-radius: 1px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-reason::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2px var(--ds-bg-panel-elevated);
+  transform: translate(-50%, -50%) rotate(45deg) scale(0.65);
+}
+
+.inbox-item.is-expanded .inbox-orbit-node.is-reason::before {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1);
+}
+
+.inbox-orbit-node.is-signoff::before {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--inbox-accent);
+  border-radius: 50%;
+  background: var(--inbox-accent-bg);
+  box-shadow: 0 0 0 3px var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-review::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  border-radius: 50%;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
 }
 
 .inbox-entry-body {
   margin: 0;
   color: var(--ds-text-primary);
   font-size: 13px;
-  line-height: 1.72;
+  line-height: 1.68;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.inbox-review-panel:first-child,
+.inbox-orbit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inbox-orbit-label {
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  user-select: none;
+}
+
+.inbox-orbit-target-text,
+.inbox-orbit-reason-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.inbox-orbit-target-text {
+  color: var(--ds-text-primary);
+  font-weight: 700;
+}
+
+.inbox-orbit-reason-text {
+  color: var(--ds-text-secondary);
+}
+
+.inbox-orbit-signoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.inbox-orbit-actor {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+// 执行人头像：与论坛作者头像共用 4px 轻圆角，附极细语义描边并在加载失败时回退盒子默认头像。
+.inbox-orbit-avatar {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 55%, var(--ds-border-subtle));
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  object-fit: cover;
+  user-select: none;
+}
+
+.inbox-orbit-actor-name {
+  min-width: 0;
+  color: var(--ds-text-primary);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.inbox-orbit-actor-role {
+  flex: none;
+  color: var(--ds-text-muted);
+  font-size: 11px;
+}
+
+.inbox-orbit-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 52%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 72%, transparent);
+  color: var(--inbox-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.inbox-orbit-chip.is-danger {
+  border-color: var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+  font-weight: 700;
+}
+
 .inbox-entry-actions:first-child {
   margin-top: 0;
 }
 
 .inbox-review-panel {
-  margin-top: 10px;
+  margin-top: 0;
   padding: 9px 11px;
   border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
@@ -889,8 +1187,8 @@ onBeforeUnmount(() => {
 
 .ds-page-animations-off .inbox-collapse,
 .ds-page-animations-off .inbox-detail,
-.ds-page-animations-off .inbox-rail-line,
-.ds-page-animations-off .inbox-rail-node,
+.ds-page-animations-off .inbox-row-icon::after,
+.ds-page-animations-off .inbox-orbit-node::before,
 .ds-page-animations-off .inbox-row-chevron,
 .ds-page-animations-off .inbox-row-dot {
   transition-duration: 0.01ms !important;
@@ -899,8 +1197,8 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .inbox-collapse,
-  .inbox-rail-line,
-  .inbox-rail-node,
+  .inbox-row-icon::after,
+  .inbox-orbit-node::before,
   .inbox-row-chevron,
   .inbox-row-dot {
     transition-duration: 0.01ms;

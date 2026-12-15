@@ -24,6 +24,8 @@ export function GetLocalDraft(arg1:forum.LocalDraftIDRequest):Promise<forum.Loca
 
 export function GetResource(arg1:forum.ResourceActionRequest):Promise<forum.Resource>;
 
+export function HideTarget(arg1:string,arg2:number,arg3:string):Promise<void>;
+
 export function ImportBlueprint(arg1:forum.ResourceActionRequest):Promise<forum.ResourceImportResult>;
 
 export function ImportMod(arg1:forum.ResourceActionRequest):Promise<forum.ResourceImportResult>;
@@ -78,6 +80,8 @@ export function SelectResourceFile(arg1:string):Promise<forum.MediaSelectionResu
 
 export function SelectVideo():Promise<forum.MediaSelectionResult>;
 
+export function SetPostFeatured(arg1:number,arg2:boolean):Promise<void>;
+
 export function StageDroppedImages(arg1:forum.StageDroppedImagesRequest):Promise<forum.MediaSelectionResult>;
 
 export function TitleStylesheet(arg1:forum.SessionRequest):Promise<forum.TitleStylesheet>;
@@ -85,3 +89,5 @@ export function TitleStylesheet(arg1:forum.SessionRequest):Promise<forum.TitleSt
 export function UpdatePost(arg1:forum.UpdatePostRequest):Promise<forum.UpdatePostResult>;
 
 export function UploadMyBanner(arg1:forum.UploadMyBannerRequest):Promise<forum.AuthorBannerResult>;
+
+export function WithdrawReplyByModerator(arg1:number,arg2:number,arg3:string):Promise<void>;

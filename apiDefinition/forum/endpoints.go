@@ -9,6 +9,8 @@ import (
 	"time"
 
 	api "DysonSphereBox/apiDefinition"
+	"DysonSphereBox/apiDefinition/cocreator"
+	"DysonSphereBox/apiDefinition/community"
 )
 
 // 职责：声明论坛请求策略标识和传输限制；使用：论坛接口与失效来源引用；边界：扩展中间件由论坛辅助层注册。
@@ -34,7 +36,7 @@ const (
 	// InvalidatePublished 职责：标识公开发布回执失效后置中间件；使用：仅当回执返回正整数 ID 时触发对应失效；边界：由 helper/forum 注册。
 	InvalidatePublished api.MiddlewareID = "forum.invalidatePublished"
 	// InvalidateMutation 职责：标识写操作无条件失效后置中间件；使用：帖子编辑、删除、封面或佩戴状态写入成功后立即失效依赖视图；边界：由论坛辅助层注册。
-	InvalidateMutation api.MiddlewareID = "forum.invalidateMutation"
+	InvalidateMutation = community.InvalidateRelatedViews
 	// JSONRequestLimit 职责：限制论坛 JSON 或首段元数据体积为 1 MiB；使用：接口策略统一约束；边界：不含文件流部分。
 	JSONRequestLimit = 1 << 20
 	// transferTimeout 职责：限制大文件上传与下载的单次传输时限为 15 分钟；使用：发帖、编辑、带图回复与下载策略；边界：不用于普通 JSON 查询。
@@ -50,6 +52,9 @@ var (
 	LimitsAPI = forumQuery("forum.limits", "读取论坛内容与附件限制", PathLimits, 2*time.Minute, 10*time.Minute, false)
 	// PostsAPI 职责：分页查询可见帖子列表（20 秒冷却与 5 分钟快照）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
 	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 20*time.Second, 5*time.Minute, true,
+		api.CacheSource{API: SetPostFeaturedID},
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID},
 		api.CacheSource{API: PublishPostID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
@@ -58,6 +63,9 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// PostDetailAPI 职责：读取单篇公开帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
 	PostDetailAPI = postDetailQuery("forum.postDetail", "读取帖子详情", PathPostDetail, 15*time.Second, 3*time.Minute,
+		api.CacheSource{API: SetPostFeaturedID, MatchTarget: true},
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
@@ -65,18 +73,30 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// RepliesAPI 职责：分页查询单帖回复（15 秒冷却与 3 分钟快照）；使用：QueryReplies；边界：新回复、撤回回复、删帖或切换头衔后失效。
 	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 15*time.Second, 3*time.Minute, true,
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
 		api.CacheSource{API: DeleteReplyID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
 	// ReplyChildrenAPI 职责：分页查询指定主楼下的全部可见子回复（15 秒冷却与 3 分钟快照）；使用：QueryReplyChildren；边界：同帖新回复、撤回回复、删帖或切换头衔后失效。
 	ReplyChildrenAPI = forumQuery("forum.replyChildren", "查询主楼子回复分页", PathPostReplyChildren, 15*time.Second, 3*time.Minute, true,
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
 		api.CacheSource{API: DeleteReplyID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
 	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（30 秒冷却与 5 分钟快照）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
 	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 30*time.Second, 5*time.Minute, false,
+		api.CacheSource{API: SetPostFeaturedID},
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID},
+		api.CacheSource{API: cocreator.UpdateProfileID, MatchTarget: true},
+		api.CacheSource{API: community.MuteUserID, MatchTarget: true},
+		api.CacheSource{API: community.UnmuteUserID, MatchTarget: true},
+		api.CacheSource{API: community.BanUserID, MatchTarget: true},
+		api.CacheSource{API: community.UnbanUserID, MatchTarget: true},
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
@@ -87,6 +107,9 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（15 秒冷却与 5 分钟快照）；使用：QueryMyPosts；边界：仅限当前登录会话，Force 可跳过缓存，发帖、编辑、删帖、回复或切换头衔后失效。
 	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 15*time.Second, 5*time.Minute, true,
+		api.CacheSource{API: SetPostFeaturedID},
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID},
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},
@@ -95,6 +118,9 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
 	MyPostDetailAPI = postDetailQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 15*time.Second, 3*time.Minute,
+		api.CacheSource{API: SetPostFeaturedID, MatchTarget: true},
+		api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
@@ -182,7 +208,8 @@ func forumJSON(id, description, method, path string) *api.ApiDesc {
 func forumQuery(id, description, path string, revalidateAfter, ttl time.Duration, paged bool, sources ...api.CacheSource) *api.ApiDesc {
 	desc := forumJSON(id, description, http.MethodGet, path)
 	desc.ShareRequest = true
-	desc.Cache.HitSource = sources
+	// 任意活动操作均可能改变账号头衔或权限，客户端不推断处理器。
+	desc.Cache.HitSource = append(sources, api.CacheSource{API: community.ActivityActionID})
 	if ttl > 0 {
 		desc.Cache.Mode, desc.Cache.TTL, desc.Cache.RevalidateAfter = api.ViewSnapshot, ttl, revalidateAfter
 	}
@@ -258,5 +285,6 @@ func Endpoints() []*api.ApiDesc {
 		CreatePostShareAPI, ResolvePostShareAPI,
 		ReportAPI, ReviewAPI, ResourceAPI, ReplyLocateAPI, MentionUsersSearchAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
 		AuthorBannerAPI, AuthorBannerHeadAPI,
+		SetPostFeaturedAPI, HideTargetAPI, WithdrawReplyByModeratorAPI,
 	}
 }

@@ -18,7 +18,7 @@ definePage({meta: {layout: 'main', title: '游戏图鉴'}})
 // 说明：页面负责布局，搜索、加载、关系与路由同步由 composable 统一协调。
 const router = useRouter()
 const state = useEncyclopediaState()
-const {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance} = state
+const {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance} = state
 const sourceOpen = ref(false)
 onDeactivated(() => { sourceOpen.value = false })
 const category = computed(() => encyclopediaCategories.find(category => category.key === view.category))
@@ -61,14 +61,14 @@ function navigate(path: string): void { void router.push(path) }
         <!-- * 交互：名称开关保留在当前页面会话；关键词跨分类搜索时隐藏分组筛选 -->
         <!-- * 依赖：标签选项与名称开关状态 -->
         <!-- * 边界：搜索结果始终显示名称与类型，名称开关不改变该行为 -->
-        <EntrySection v-if="!isAchievement && pageEntries.length" :title="resultTitle" :kind="resultKind" :entries="pageEntries" :total="matches.length" :show-names="view.showNames || searching" :show-kinds="searching" @open="state.openEntry">
+        <EntrySection v-if="!isAchievement && pageEntries.length" :title="resultTitle" :kind="resultKind" :entries="pageEntries" :total="matches.length" :show-names="view.showNames || searching" :show-kinds="searching" @columns="state.setColumns" @open="state.openEntry">
           <template #actions>
             <n-select v-if="!searching && tagOptions.length" :value="view.tag" class="group-select encyclopedia-field" :options="[{label: '全部分组', value: ''}, ...tagOptions]" size="small" aria-label="筛选图鉴分组" @update:value="state.selectTag" />
             <n-tooltip v-if="!searching"><template #trigger><button type="button" class="names-button" :class="{'is-active': view.showNames}" :aria-pressed="view.showNames" :aria-label="view.showNames ? '隐藏名称' : '显示名称'" @click="view.showNames = !view.showNames"><EyeOff v-if="view.showNames" :size="15" /><Eye v-else :size="15" /></button></template>{{ view.showNames ? '隐藏名称' : '显示名称' }}</n-tooltip>
           </template>
         </EntrySection>
         <div v-if="!loading && !isAchievement && !pageEntries.length && !guides.length" class="catalog-state"><Search :size="34" /><h2>没有找到相关条目</h2><p>试试其他名称、英文名或 ID，也可以清空当前条件。</p><n-button @click="state.resetFilters"><template #icon><X :size="15" /></template>清空筛选</n-button></div>
-        <div v-if="!isAchievement && pageCount > 1" class="catalog-pagination"><span>每页 60 个条目</span><n-pagination :page="view.page" :page-count="pageCount" :page-slot="5" size="small" @update:page="state.selectPage" /></div>
+        <div v-if="!isAchievement && pageCount > 1" class="catalog-pagination"><span>每页 {{ pageSize }} 个条目</span><n-pagination :page="view.page" :page-count="pageCount" :page-slot="5" size="small" @update:page="state.selectPage" /></div>
     </div>
 
     <footer class="catalog-footer"><span>图鉴数据可离线查阅</span><button type="button" @click="sourceOpen = true">数据来源与版本<ChevronRight :size="13" /></button></footer>

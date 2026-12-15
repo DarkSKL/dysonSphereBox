@@ -40,6 +40,7 @@ import {
   accountUser,
   bootstrapAccountSession,
   nudgeAccountRecovery,
+  notifyAccountModalClosed,
   resolveAvatarUrl,
   verifiedAccountSession,
 } from '../pages/services/account'
@@ -584,7 +585,7 @@ const closeWindow = (): void => {
       </div>
     </aside>
 
-    <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false" />
+    <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false; notifyAccountModalClosed()" />
     <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen" @close="announcements.close" />
     <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />

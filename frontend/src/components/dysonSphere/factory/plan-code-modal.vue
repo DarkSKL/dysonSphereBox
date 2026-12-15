@@ -109,7 +109,8 @@ onBeforeUnmount(() => window.clearTimeout(copiedTimer))
     <div v-if="w.planCodeTab === 'export'" class="tab-body">
       <p class="desc">仅保存量化输入与布局参数（不含冗长中间计算结果），可复制整段编码分享，对方在本页导入即可完整还原并重新求解。</p>
       <div class="summary-bar">
-        <span class="summary-name" :title="w.name">{{ w.name }}</span>
+        <!-- 摘要随量化输入更新，方案名称仍由编码单独保存。 -->
+        <span class="summary-name" :title="w.autoName">{{ w.autoName }}</span>
         <span v-for="chip in summaryChips" :key="chip" class="summary-chip">{{ chip }}</span>
         <span v-if="w.planCodeText" class="summary-chip is-accent type-display">{{ w.planCodeText.length }} 字符</span>
       </div>

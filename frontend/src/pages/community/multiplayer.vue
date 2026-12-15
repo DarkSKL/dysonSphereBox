@@ -13,7 +13,7 @@ import {codeText, type LobbyQuery} from '../../types/multiplayer'
 definePage({meta: {layout: 'main', title: '联机', keepAlive: true}})
 
 // =============== 联机页面编排与连接反馈 ===============
-// 说明：对齐社区工作区布局骨架，页面只编排大厅/房间视图过渡、全局横幅提示与弹窗生命周期；
+// 说明：页面编排大厅与房间视图切换、全局策略横幅及弹窗生命周期；
 //       房间快照、连接态和网络诊断始终来自 Go 投影。
 const mp = useMultiplayerState()
 const {
@@ -91,7 +91,7 @@ const bannerNotice = computed(() => {
   return null
 })
 
-// 说明：在命令轨诊断入口上提供轻量提醒点，仅在线且检测到防火墙未放行或 AutoNAT 受限时高亮。
+// 说明：在命令栏诊断入口上提供轻量提醒点，仅在线且检测到防火墙未放行或 AutoNAT 受限时高亮。
 const hasNetworkAlert = computed(() => {
   if (!online.value || !state.value?.network) return false
   const net = state.value.network
@@ -201,10 +201,10 @@ function closeRoom(): void {
 
 <template>
   <!-- ~ 社区联机主容器 -->
-  <!-- * 说明：沿用社区论坛的单行命令轨与内滚动舞台结构，无冗余大标题占位，直接在宇宙画布上承接大厅与房间视图 -->
-  <!-- * 交互：通过 PageTransition 在大厅列表与当前房间之间平滑切换；诊断抽屉与建房/加入弹窗按需打开 -->
-  <!-- * 依赖：useMultiplayerState 投影状态、LobbyBrowser、CurrentRoom、NetworkDiagnostics 及弹窗组件 -->
-  <!-- * 边界：离开本页不会主动退出房间；离线时仅保留诊断与重连入口，禁用失效的创建与加入动作 -->
+  <!-- * 说明：承接公开大厅房间网格与当前房间工作台的平滑切换 -->
+  <!-- * 交互：支持在公开大厅与房间工作台间通过 PageTransition 切换，弹窗与诊断抽屉按需弹出 -->
+  <!-- * 依赖：useMultiplayerState、LobbyBrowser、CurrentRoom、NetworkDiagnostics、CreateDialog、JoinDialog -->
+  <!-- * 边界：离开页面不会主动退出房间 -->
   <section class="mp-view-host" aria-label="多人联机">
     <div class="mp-page">
       <PageTransition>
@@ -260,10 +260,10 @@ function closeRoom(): void {
       </PageTransition>
     </div>
 
-    <!-- ~ 技术诊断抽屉：由命令轨入口或房间侧栏打开，网络观测随 Go 投影实时更新 -->
+    <!-- ~ 技术诊断抽屉：由命令栏入口或房间侧栏打开，网络观测随投影实时更新 -->
     <NetworkDiagnostics v-model:show="diagnosticsOpen" :state="state" :online="online" />
 
-    <!-- ~ 对话框：创建与加入共享社区克制弹窗规格；创建草稿在关闭或断线后保留 -->
+    <!-- ~ 对话框：创建与加入共享克制弹窗规格；创建草稿在关闭或断线后保留 -->
     <CreateDialog
       v-model:show="createOpen"
       :online="admissionEnabled"
@@ -308,13 +308,12 @@ function closeRoom(): void {
   color: var(--ds-text-primary);
 }
 
-// 说明：对齐 forum-stage-frame 边距与高度锁定，确保大厅与房间切换时外围留白稳定不跳动。
 .mp-stage-frame {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: clamp(12px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  padding: clamp(14px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
   overflow: hidden;
 }
 

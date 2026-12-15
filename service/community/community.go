@@ -1,7 +1,7 @@
 package community
 
-// 文件职责：提供社区首页专属的 Wails 业务服务入口，编排轮播列表读取。
-// 使用：Vue 社区首页通过生成的 CommunityService 绑定调用，携带前端已验证账号会话键。
+// 文件职责：提供社区轮播列表与活动详情的 Wails 业务服务入口。
+// 使用：Vue 社区页面通过生成的 CommunityService 绑定调用。
 // 边界：本文件仅包含 CommunityService 结构体及其方法；HTTP 执行、校验和错误映射由 helper/community 承接。
 
 import (
@@ -13,7 +13,7 @@ import (
 )
 
 // CommunityService 暴露社区首页相关的 Wails 业务方法。
-// 职责：向前端提供社区首页轮播读取能力，并隔离底层请求细节。
+// 职责：向前端提供社区首页轮播与活动详情读取能力，并隔离底层请求细节。
 // 使用：由 service/community/enter.go 注册给 Wails，供 frontend/src/services/community.ts 调用。
 // 边界：不缓存账号凭据或用户状态；可见性与排期裁剪以应用服务器裁定为准。
 type CommunityService struct{}
@@ -42,4 +42,15 @@ func (service *CommunityService) Banners(input api.BannerRequest) (api.BannerLis
 		result.Items = []api.BannerItem{}
 	}
 	return result, nil
+}
+
+// GetActivity 职责：查询可访问的活动详情；使用：活动承载页与社区轮播；边界：校验 Slug 并保留不可见与旧版服务器错误的区别。
+func (service *CommunityService) GetActivity(slug string) (*api.ActivityPageDTO, error) {
+	return communityHelper.QueryActivity(service.callerContext(), slug)
+}
+
+// InvokeActivityAction 提交当前页面显式触发的操作。
+// 使用：前端携带发起时的会话标识和操作载荷；边界：最终权限、字段与幂等性由服务端复核。
+func (service *CommunityService) InvokeActivityAction(slug, sessionKey string, input api.ActivityActionRequest) (*api.ActivityActionResult, error) {
+	return communityHelper.InvokeActivityAction(service.callerContext(), slug, sessionKey, input)
 }

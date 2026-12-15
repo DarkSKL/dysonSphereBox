@@ -13,7 +13,6 @@ import {useBlueprintPreviewFeed} from '../../composables/dysonSphere/useBlueprin
 import {useBlueprintPreviewTabs} from '../../composables/dysonSphere/useBlueprintPreviewTabs'
 import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
 import {isWorkspacePlanCode} from '../services/dysonSphere/factory'
-import {buildFlowGraph} from '../services/dysonSphere/factory-graph'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 
 import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
@@ -55,12 +54,13 @@ const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void
 // 平面预览与量化分析在首次切换时挂载，之后同样只隐藏：渲染循环随容器不可见自动暂停，分析页保留子标签与筛选状态。
 const {tab: previewTab, previewTabs, algorithmMounted, analysisMounted, selectTab} = useBlueprintPreviewTabs()
 const viewerMounted = ref(false)
-// 有结果或即将生成时才首次准备立体预览。离页后由 KeepAlive 保留实例，主动折叠时释放。
+// 联动蓝图或蓝图回放，且有结果或即将生成时才首次准备立体预览；纯求解模式下不占用 WebGL 资源。
+const showBlueprintRegion = computed(() => w.blueprintEnabled || w.replay)
 watch([
-  () => w.showPreview,
+  () => w.showPreview && showBlueprintRegion.value,
   () => w.active && previewTab.value === 'preview' && Boolean(w.code || w.plan),
 ], ([enabled, requested], _, onCleanup) => {
-  if (!enabled) viewerMounted.value = false
+  if (!w.showPreview) viewerMounted.value = false
   if (!enabled || !requested || viewerMounted.value) return
 
   let frame = window.requestAnimationFrame(() => {
@@ -68,7 +68,7 @@ watch([
   })
   onCleanup(() => window.cancelAnimationFrame(frame))
 }, {immediate: true})
-const previewAvailable = (): boolean => w.active && w.showPreview && previewTab.value === 'preview'
+const previewAvailable = (): boolean => w.active && showBlueprintRegion.value && w.showPreview && previewTab.value === 'preview'
 const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable)
 
 // =============== 预览协调 ===============
@@ -95,6 +95,8 @@ watch(viewer, (panel) => {
   }
 }, {immediate: true})
 const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
+// 预览失效期间共享空选择数组，避免分栏或其它界面更新触发预览重复选中。
+const previewSelectedBuildings = computed(() => w.previewStale ? [] : w.selectedBuildings)
 const previewStatus = computed(() => {
   if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
   if (w.error?.source === 'generation') return {state: 'error', text: '蓝图生成失败'}
@@ -117,12 +119,10 @@ const submitImportText = (): void => {
 // =============== 选中节点 ===============
 // 说明：画布与格式面板共享选中节点 ID；面板读取同一份图数据，保证数值与画布一致。
 const selectedNode = ref<string | null>(null)
+const flowCanvas = ref<InstanceType<typeof FlowCanvas> | null>(null)
 const cascadeOpen = ref(false)
 const cascadeActive = computed(() => w.oilCycle.active || w.deliverItemIds.length > 0)
-const selectedData = computed(() => {
-  if (!selectedNode.value || w.replay || (!w.plan && !w.seedInputs.length)) return null
-  return buildFlowGraph(w.plan, w.itemName, undefined, w.flowOverlay).nodes.find(node => node.id === selectedNode.value)?.data ?? null
-})
+const selectedData = computed(() => flowCanvas.value?.selectedData ?? null)
 
 // =============== 蓝图工程报告弹窗 ===============
 // 说明：点击顶栏「导出报告」时按需挂载导出台，接入 blueprint-charts 预览并导出高清 PNG 工程图纸。
@@ -179,11 +179,32 @@ const resizeByKey = (event: KeyboardEvent): void => {
   <!-- * 交互：节点或面板中改参数 => 自动量化 => 自动生成并刷新预览；可暂停实时模式改为手动生成 -->
   <!-- * 依赖：useQuantWorkspace 统一编排 Go 量化、生成、导入与导出；预览复用唯一的 BlueprintViewerPanel -->
   <!-- * 边界：生成串行执行，过程中的修改只保留最新一次；预览超过 10000 建筑时折叠，不影响导出 -->
-  <section ref="host" class="quant-workbench" :class="{'is-debug': generationDebugOptions.debugMode}" :style="{'--split-ratio': split / 100}">
+  <section ref="host" class="quant-workbench" :class="{'is-debug': generationDebugOptions.debugMode && showBlueprintRegion, 'is-solver-only': !showBlueprintRegion}" :style="{'--split-ratio': split / 100}">
     <header class="bench-bar">
-      <div class="bench-title"><h1>量化与蓝图</h1></div>
+      <div class="bench-title">
+        <h1>量化与蓝图</h1>
+        <!-- 工作模式切换：沿用下层预览栏的下划线页签语言，在纯量化求解与蓝图联动间无损切换 -->
+        <div v-if="!w.replay" class="bench-mode-tabs" role="tablist" aria-label="工作模式">
+          <n-tooltip>
+            <template #trigger>
+              <button type="button" role="tab" class="bench-mode-tab" :class="{'is-active': !w.blueprintEnabled}" :aria-selected="!w.blueprintEnabled" @click="w.blueprintEnabled = false">
+                纯求解
+              </button>
+            </template>
+            仅运行量化求解，不触发蓝图生成，画布占满整个工作区
+          </n-tooltip>
+          <n-tooltip>
+            <template #trigger>
+              <button type="button" role="tab" class="bench-mode-tab" :class="{'is-active': w.blueprintEnabled}" :aria-selected="w.blueprintEnabled" @click="w.blueprintEnabled = true">
+                联动蓝图
+              </button>
+            </template>
+            量化与蓝图生成自动联动，展开下层立体/平面预览与分析
+          </n-tooltip>
+        </div>
+      </div>
       <div class="bench-actions">
-        <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary :aria-label="w.autoRun ? '实时' : '已暂停'" @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? '修改参数后自动计算并生成预览，点击暂停' : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
+        <n-tooltip><template #trigger><n-button size="small" :type="w.autoRun ? 'primary' : 'default'" secondary :aria-label="w.autoRun ? '实时' : '已暂停'" @click="w.autoRun = !w.autoRun"><template #icon><Pause v-if="w.autoRun" :size="14" /><Play v-else :size="14" /></template>{{ w.autoRun ? '实时' : '已暂停' }}</n-button></template>{{ w.autoRun ? (showBlueprintRegion ? '修改参数后自动计算并生成预览，点击暂停' : '修改参数后自动实时量化计算，点击暂停') : '已暂停自动计算，点击恢复实时模式' }}</n-tooltip>
         <n-tooltip v-if="!w.autoRun"><template #trigger><span class="bar-action-trigger"><n-button size="small" aria-label="计算" :loading="w.solving" :disabled="w.loadingDataset || !w.detail || w.generating || w.importing" @click="w.calculate"><template #icon><Calculator :size="14" /></template>计算</n-button></span></template>按当前参数执行一次量化计算</n-tooltip>
         <span class="bar-divider" />
         <n-button
@@ -200,21 +221,21 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <n-button size="small" quaternary aria-label="导入反算" :title="'导入蓝图反算或方案编码'" @click="w.importVisible = true"><template #icon><FileInput :size="14" /></template>导入反算</n-button>
         <n-button size="small" quaternary aria-label="蓝图库" :title="'蓝图库'" @click="w.openLibrary"><template #icon><FolderOpen :size="14" /></template>蓝图库</n-button>
         <n-button size="small" quaternary aria-label="导出方案" :title="'导出或导入量化方案分享编码'" :disabled="!w.hasAnyDriver || w.replay || !w.detail || w.loadingDataset || w.solving" :loading="w.planCodeEncoding" @click="w.exportWorkspace"><template #icon><Share2 :size="14" /></template>导出方案</n-button>
-        <n-button size="small" quaternary aria-label="导出报告" :title="w.code ? '预览并导出蓝图俯视图与工程分析 PNG 报告' : '等待蓝图生成或导入后即可导出工程报告'" :disabled="!w.code || w.loadingDataset" @click="openReportModal"><template #icon><FileImage :size="14" /></template>导出报告</n-button>
+        <n-button v-if="showBlueprintRegion || w.code" size="small" quaternary aria-label="导出报告" :title="w.code ? '预览并导出蓝图俯视图与工程分析 PNG 报告' : '等待蓝图生成或导入后即可导出工程报告'" :disabled="!w.code || w.loadingDataset" @click="openReportModal"><template #icon><FileImage :size="14" /></template>导出报告</n-button>
       </div>
     </header>
     <n-alert v-if="w.error" type="error" closable class="bench-alert" @close="w.error = null"><GenerationError :failure="w.error" /></n-alert>
 
-    <!-- ~ 上层：网格节点图 -->
+    <!-- ~ 上层：量化求解工作区（节点流图 / 总线量化表 + 参数检查器） -->
     <div class="bench-graph">
-      <FlowCanvas v-model:selected="selectedNode" v-model:cascade-open="cascadeOpen" :w="w" class="graph-canvas" />
+      <FlowCanvas ref="flowCanvas" v-model:selected="selectedNode" v-model:cascade-open="cascadeOpen" :w="w" class="graph-canvas" />
       <InspectorPanel :w="w" :node="selectedData" @clear="selectedNode = null" />
     </div>
 
-    <div class="bench-splitter" role="separator" aria-orientation="horizontal" aria-label="调整网格与预览高度" tabindex="0" :aria-valuenow="Math.round(split)" aria-valuemin="30" aria-valuemax="80" @pointerdown="startResize" @dblclick="split = 58" @keydown="resizeByKey"><span /></div>
+    <div v-show="showBlueprintRegion" class="bench-splitter" role="separator" aria-orientation="horizontal" aria-label="调整网格与预览高度" tabindex="0" :aria-valuenow="Math.round(split)" aria-valuemin="30" aria-valuemax="80" @pointerdown="startResize" @dblclick="split = 58" @keydown="resizeByKey"><span /></div>
 
-    <!-- ~ 下层：实时蓝图预览 -->
-    <section class="bench-preview" aria-label="蓝图预览">
+    <!-- ~ 下层：实时蓝图预览（仅联动蓝图或蓝图回放时展开，切为纯求解时保留实例不销毁） -->
+    <section v-show="showBlueprintRegion" class="bench-preview" aria-label="蓝图预览">
       <header class="preview-bar">
         <div class="preview-tabs" role="tablist" aria-label="预览视图">
           <button v-for="tab in previewTabs" :id="`preview-tab-${tab.key}`" :key="tab.key" type="button" role="tab" class="preview-tab" :class="{'is-active': previewTab === tab.key}" :aria-selected="previewTab === tab.key" :aria-controls="`preview-panel-${tab.key}`" @click="selectTab(tab.key)">{{ tab.label }}</button>
@@ -239,7 +260,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
       </header>
       <div class="preview-body">
         <div id="preview-panel-preview" class="preview-stage" :class="{'is-hidden': previewTab !== 'preview'}" role="tabpanel" aria-labelledby="preview-tab-preview" :aria-hidden="previewTab !== 'preview'">
-          <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="w.previewStale ? [] : w.selectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
+          <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="previewSelectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
           <div v-if="!w.code || !w.showPreview" class="preview-empty">
             <OrbitalLoader v-if="!w.code && w.generating" size="lg" />
             <Sparkles v-else :size="22" />
@@ -267,7 +288,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
     <!-- ~ 最右侧：生成事件时间流（调试） -->
     <!-- * 说明：纵跨网格与预览两层，实时列出蓝图生成事件卡片，点击查看原始消息 -->
     <!-- * 边界：只旁路观察事件，不影响生成、预览与任务过滤；仅在检查面板开启调试模式时挂载，关闭后记录随之清空 -->
-    <div v-if="generationDebugOptions.debugMode" class="bench-timeline"><EventTimeline :feed="previewFeed" :can-generate="Boolean(w.plan && !w.quantStale && !w.solving && !w.importing)" :generating="w.generating" @generate="w.generate" /></div>
+    <div v-if="generationDebugOptions.debugMode && showBlueprintRegion" class="bench-timeline"><EventTimeline :feed="previewFeed" :can-generate="Boolean(w.plan && !w.quantStale && !w.solving && !w.importing)" :generating="w.generating" @generate="w.generate" /></div>
 
     <n-modal v-model:show="w.importVisible" preset="card" title="导入蓝图反算 / 方案编码" class="import-modal" style="width: min(680px, 92vw)">
       <p class="muted">支持粘贴 <code>BLUEPRINT:</code> 蓝图串进行只读反算，或粘贴 <code>DSBPLAN:1:</code> 方案编码直接还原全部量化配置并重新求解。</p>
@@ -297,11 +318,19 @@ const resizeByKey = (event: KeyboardEvent): void => {
 .bench-timeline { grid-area: timeline; }
 // 非调试模式不挂载时间流：去掉右侧列与列间距，网格与预览占满宽度。
 .quant-workbench:not(.is-debug) { grid-template-areas: 'bar' 'alert' 'graph' 'split' 'preview'; grid-template-columns: minmax(0, 1fr); column-gap: 0; }
+// 纯求解器模式：隐藏下层蓝图预览与分隔条，上层量化画布/总线表独享 100% 剩余高度。
+.quant-workbench.is-solver-only { grid-template-areas: 'bar' 'alert' 'graph'; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(260px, 1fr); column-gap: 0; }
 .bench-bar { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.bench-title { display: flex; flex: 0 0 auto; align-items: center; gap: 14px; }
 .bench-title h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
+.bench-mode-tabs { display: inline-flex; height: 28px; align-items: stretch; gap: 2px; border-left: 1px solid var(--ds-border-default); padding-left: 10px; }
+.bench-mode-tab { position: relative; display: inline-flex; align-items: center; padding: 0 8px; border: 0; background: transparent; color: var(--ds-text-muted); font-size: 12.5px; cursor: pointer; white-space: nowrap; transition: color 140ms; }
+.bench-mode-tab::after { content: ''; position: absolute; right: 8px; bottom: 0; left: 8px; height: 2px; background: var(--ds-brand); transform: scaleX(0); transition: transform 150ms; }
+.bench-mode-tab:hover { color: var(--ds-text-primary); }
+.bench-mode-tab.is-active { color: var(--ds-text-primary); font-weight: 600; }
+.bench-mode-tab.is-active::after { transform: scaleX(1); }
 .bench-actions { display: flex; min-width: 0; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
 .bar-action-trigger { display: inline-flex; }
-.bench-title { flex: 0 0 auto; }
 .bar-divider { width: 1px; height: 18px; margin: 0 4px; background: var(--ds-border-default); }
 .bench-alert { margin-bottom: 8px; }
 // 两层面板共用切角外框，与图鉴等页面同一视觉语言。

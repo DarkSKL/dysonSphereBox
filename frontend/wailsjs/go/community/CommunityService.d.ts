@@ -3,3 +3,7 @@
 import {community} from '../models';
 
 export function Banners(arg1:community.BannerRequest):Promise<community.BannerListResult>;
+
+export function GetActivity(arg1:string):Promise<community.ActivityPageDTO>;
+
+export function InvokeActivityAction(arg1:string,arg2:string,arg3:community.ActivityActionRequest):Promise<community.ActivityActionResult>;

@@ -1,7 +1,7 @@
 import * as communityBindings from '../../wailsjs/go/community/CommunityService'
 import {community as communityModels} from '../../wailsjs/go/models'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
-import type {CommunityBannerListResult} from '../types/community'
+import type {CommunityBannerActionType, CommunityBannerKind, CommunityBannerListResult} from '../types/community'
 
 // =============== 社区首页 Wails 服务封装 ===============
 // 说明：统一注入已验证账号 sessionKey、校验并发切号与标准化错误原因。
@@ -23,7 +23,7 @@ const errorLabels: Record<string, string> = {
   passwordRequired: '请先在账号窗口修改密码。',
 }
 
-function normalizeCommunityError(error: unknown): CommunityError {
+export function normalizeCommunityError(error: unknown): CommunityError {
   if (error instanceof CommunityError) return error
   const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
   const raw = typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : ''
@@ -37,15 +37,13 @@ function normalizeCommunityError(error: unknown): CommunityError {
   const reason = typeof payload.reason === 'string' ? payload.reason : 'requestFailed'
   const message = typeof payload.message === 'string' && payload.message.trim()
     ? payload.message.trim()
-    : errorLabels[reason] || '读取社区首页轮播失败，请稍后重试。'
+    : Object.hasOwn(errorLabels, reason) ? errorLabels[reason] : '读取社区首页轮播失败，请稍后重试。'
   return new CommunityError(reason, message)
 }
 
-function assertBridgeMethod(name: keyof typeof communityBindings): void {
+export function hasCommunityBridgeMethod(name: keyof typeof communityBindings): boolean {
   const bridge = (window as Window & {go?: {community?: {CommunityService?: Record<string, unknown>}}}).go?.community?.CommunityService
-  if (typeof bridge?.[name] !== 'function') {
-    throw new CommunityError('unsupported', errorLabels.unsupported)
-  }
+  return typeof bridge?.[name] === 'function'
 }
 
 /** 读取社区首页生效轮播及排期边界，force=true 时跳过 Go 进程内快照。 */
@@ -54,7 +52,7 @@ export async function fetchCommunityBanners(force = false, snapshotOnly = false)
   if (!sessionKey) {
     throw new CommunityError('stale', errorLabels.stale)
   }
-  assertBridgeMethod('Banners')
+  if (!hasCommunityBridgeMethod('Banners')) throw new CommunityError('unsupported', errorLabels.unsupported)
   try {
     const result = await communityBindings.Banners(
       communityModels.BannerRequest.createFrom({sessionKey, force, snapshotOnly}),
@@ -66,7 +64,17 @@ export async function fetchCommunityBanners(force = false, snapshotOnly = false)
       serverTime: result.serverTime,
       snapshotAgeMs: result.snapshotAgeMs ?? 0,
       nextChangeAt: result.nextChangeAt || undefined,
-      items: (result.items ?? []) as CommunityBannerListResult['items'],
+      items: (result.items ?? []).map(item => ({
+        ...item,
+        kind: item.kind as CommunityBannerKind,
+        action: {
+          type: item.action.type as CommunityBannerActionType,
+          postId: item.action.postId,
+          announcementId: item.action.announcementId,
+          activitySlug: item.action.activitySlug,
+          url: item.action.url,
+        },
+      })),
     }
   } catch (error) {
     if (sessionKey !== accountSessionKey.value) {

@@ -6,6 +6,7 @@ package boxServer
 
 import (
 	api "DysonSphereBox/apiDefinition"
+	"DysonSphereBox/apiDefinition/cocreator"
 	"DysonSphereBox/apiDefinition/community"
 	"DysonSphereBox/apiDefinition/feedback"
 	"DysonSphereBox/apiDefinition/forum"
@@ -18,6 +19,7 @@ import (
 func Endpoints() []*api.ApiDesc {
 	endpoints := system.Endpoints()
 	endpoints = append(endpoints, community.Endpoints()...)
+	endpoints = append(endpoints, cocreator.Endpoints()...)
 	endpoints = append(endpoints, forum.Endpoints()...)
 	endpoints = append(endpoints, feedback.Endpoints()...)
 	endpoints = append(endpoints, sponsor.Endpoints()...)

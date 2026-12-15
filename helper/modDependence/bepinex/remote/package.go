@@ -2,7 +2,7 @@ package remote
 
 // 文件职责：解析并下载 Thunderstore 上的 BepInEx 官方安装包。
 // 使用：BepInEx 安装流程需要最新可用包与 zip 缓存路径时调用。
-// 边界：只处理远端索引、版本选择和 zip 下载，不解压、不复制到游戏目录、不修改 Doorstop 配置。
+// 边界：只处理远端元数据、版本选择和 zip 下载，不解压、不复制到游戏目录、不修改 Doorstop 配置。
 
 import (
 	thunderstoreAPI "DysonSphereBox/apiDefinition/modDependence/thunderstore"
@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/modDependence/bepinex/contract"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoremeta"
+	"DysonSphereBox/utils"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,11 +22,11 @@ import (
 	"time"
 )
 
-// ResolveLatestBepInExPackage 从 Thunderstore 包索引中解析最新可用的 BepInEx 包。
-// 职责：从 Thunderstore 索引中定位官方 BepInEx 包并选择最新 active 版本。
+// ResolveLatestBepInExPackage 从 Thunderstore 解析最新可用的 BepInEx 包。
+// 职责：定位 BepInEx 包并选择最新 active 版本。
 // 使用：InstallBepInEx 在需要下载安装包时调用。
 // 边界：只选择 active 版本；远端缺失或没有可用版本时返回错误，不使用本地缓存兜底。
-// 逻辑流：1. 获取 Thunderstore 索引 => 2. 匹配 BepInEx 作者和包名 => 3. 选择最新 active 版本 => 4. 转换成安装器需要的包信息。
+// 逻辑流：1. 查询单包详情 => 2. 详情不可用时查询社区索引 => 3. 转换成安装器需要的包信息。
 func ResolveLatestBepInExPackage() (*contract.BepInExPackage, error) {
 	return ResolveLatestBepInExPackageWithContext(context.Background())
 }
@@ -33,9 +34,40 @@ func ResolveLatestBepInExPackage() (*contract.BepInExPackage, error) {
 // ResolveLatestBepInExPackageWithContext 解析框架版本并响应取消。
 // 职责：使首次框架安装的索引请求可取消；使用：Mod 安装准备阶段；边界：仍只选择官方 active 版本。
 func ResolveLatestBepInExPackageWithContext(ctx context.Context) (*contract.BepInExPackage, error) {
-	packages, err := fetchThunderstorePackagesWithContext(ctx)
+	path, err := utils.ResolveAPIPath(thunderstoreAPI.PackageDetailPath, struct{ Owner, Name string }{
+		Owner: bepinexConstant.Owner,
+		Name:  bepinexConstant.Name,
+	})
 	if err != nil {
 		return nil, err
+	}
+
+	var detail thunderstoreAPI.PackageDetail
+	err = fetchThunderstoreJSON(ctx, thunderstoreAPI.BaseURL+path, 8*time.Second, &detail)
+	version := detail.Latest
+	if err != nil || !version.IsActive || version.VersionNumber == "" || version.DownloadURL == "" {
+		version, err = resolveVersionFromIndex(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("无法从 Thunderstore 获取 BepInEx 版本：%w", err)
+		}
+	}
+
+	return &contract.BepInExPackage{
+		Owner:        bepinexConstant.Owner,
+		Name:         bepinexConstant.Name,
+		FullName:     version.FullName,
+		Version:      version.VersionNumber,
+		DownloadURL:  version.DownloadURL,
+		Dependencies: append([]string(nil), version.Dependencies...),
+	}, nil
+}
+
+// resolveVersionFromIndex 从社区索引选择 BepInEx 版本。
+// 职责：在详情不可用时沿用索引的版本选择；使用：BepInEx 版本解析回退；边界：没有可下载的 active 版本时返回错误。
+func resolveVersionFromIndex(ctx context.Context) (thunderstoreAPI.Version, error) {
+	var packages []thunderstoreAPI.Package
+	if err := fetchThunderstoreJSON(ctx, thunderstoreAPI.IndexURL, 60*time.Second, &packages); err != nil {
+		return thunderstoreAPI.Version{}, err
 	}
 
 	for _, pkg := range packages {
@@ -44,58 +76,38 @@ func ResolveLatestBepInExPackageWithContext(ctx context.Context) (*contract.BepI
 		}
 
 		version, ok := thunderstoremeta.LatestActiveVersion(pkg.Versions)
-		if !ok {
-			return nil, fmt.Errorf("BepInEx has no active Thunderstore version")
+		if !ok || version.VersionNumber == "" || version.DownloadURL == "" {
+			return thunderstoreAPI.Version{}, fmt.Errorf("没有可下载的 BepInEx 版本")
 		}
 
-		return &contract.BepInExPackage{
-			Owner:        pkg.Owner,
-			Name:         pkg.Name,
-			FullName:     version.FullName,
-			Version:      version.VersionNumber,
-			DownloadURL:  version.DownloadURL,
-			Dependencies: append([]string(nil), version.Dependencies...),
-		}, nil
+		return version, nil
 	}
 
-	return nil, fmt.Errorf("Thunderstore package not found: %s/%s", bepinexConstant.Owner, bepinexConstant.Name)
+	return thunderstoreAPI.Version{}, fmt.Errorf("找不到安装包 %s/%s", bepinexConstant.Owner, bepinexConstant.Name)
 }
 
-// fetchThunderstorePackages 请求 Thunderstore 包索引。
-// 职责：加载远端完整包列表并解析为 API 契约类型。
-// 使用：ResolveLatestBepInExPackage 选择 BepInEx 版本前调用。
-// 边界：HTTP 非 2xx 或 JSON 解析失败时返回错误，不写入缓存。
-func fetchThunderstorePackages() ([]thunderstoreAPI.Package, error) {
-	return fetchThunderstorePackagesWithContext(context.Background())
-}
-
-// fetchThunderstorePackagesWithContext 请求带取消信号的官方索引。
-// 职责：停止已取消的前置下载准备；使用：可取消版本解析；边界：不写市场缓存。
-func fetchThunderstorePackagesWithContext(ctx context.Context) ([]thunderstoreAPI.Package, error) {
+// fetchThunderstoreJSON 请求并解析 BepInEx 版本查询所需的元数据。
+// 职责：统一处理详情和索引的 HTTP 请求；使用：传入响应类型指针与请求时限；边界：响应失败时返回错误，不写缓存。
+func fetchThunderstoreJSON(ctx context.Context, url string, timeout time.Duration, result any) error {
 	if ctx.Err() != nil {
-		return nil, fileops.ErrInstallCancelled
+		return fileops.ErrInstallCancelled
 	}
-	client := core.NewHTTPStandardClient(60 * time.Second)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, thunderstoreAPI.IndexURL, nil)
+	client := core.NewHTTPStandardClient(timeout)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("Thunderstore returned HTTP %d", response.StatusCode)
+		return fmt.Errorf("Thunderstore 返回 HTTP %d", response.StatusCode)
 	}
 
-	var packages []thunderstoreAPI.Package
-	if err := json.NewDecoder(response.Body).Decode(&packages); err != nil {
-		return nil, err
-	}
-
-	return packages, nil
+	return json.NewDecoder(response.Body).Decode(result)
 }
 
 // DownloadPackage 下载 BepInEx zip 包到缓存目录。

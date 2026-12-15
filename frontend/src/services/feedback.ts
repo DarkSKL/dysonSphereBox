@@ -1,6 +1,7 @@
 import {ref} from 'vue'
 import * as feedbackBindings from '../../wailsjs/go/feedback/FeedbackService'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
+import {readUserMutedDetails, type UserMutedDetails} from '../types/cocreator'
 import type {
   FeedbackNotice, MapSnapshot, MyStar, Page, ReviewState, StarDetail, StarPreview, StarWrite,
 } from '../types/feedback'
@@ -35,7 +36,7 @@ export function reopenFeedbackDeepLink(): void {
 }
 
 export class FeedbackError extends Error {
-  constructor(readonly reason: string, message: string) {
+  constructor(readonly reason: string, message: string, readonly details?: UserMutedDetails) {
     super(message)
   }
 }
@@ -56,15 +57,18 @@ const errorLabels: Record<string, string> = {
 function normalizeError(error: unknown): FeedbackError {
   const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
   const raw = typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : ''
-  let payload: {reason?: string; message?: string} = {}
+  let payload: Record<string, unknown> = {}
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object') payload = parsed
+    if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>
   } catch {
     // Wails 普通异常统一显示连接失败，避免将底层诊断内容带进业务界面。
   }
   const reason = typeof payload.reason === 'string' ? payload.reason : 'requestFailed'
   const message = typeof payload.message === 'string' ? payload.message : ''
+  if (reason === 'userMuted') {
+    return new FeedbackError(reason, message || '当前账号处于禁言状态，暂时无法提交。', readUserMutedDetails(payload))
+  }
   return new FeedbackError(reason, errorLabels[reason] || message || '连接反馈星系失败，请重试。')
 }
 

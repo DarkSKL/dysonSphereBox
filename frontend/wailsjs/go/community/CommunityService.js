@@ -5,3 +5,11 @@
 export function Banners(arg1) {
   return window['go']['community']['CommunityService']['Banners'](arg1);
 }
+
+export function GetActivity(arg1) {
+  return window['go']['community']['CommunityService']['GetActivity'](arg1);
+}
+
+export function InvokeActivityAction(arg1, arg2, arg3) {
+  return window['go']['community']['CommunityService']['InvokeActivityAction'](arg1, arg2, arg3);
+}

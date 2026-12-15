@@ -12,6 +12,7 @@ import (
 
 	api "DysonSphereBox/apiDefinition"
 	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/system/account"
 )
 
@@ -37,6 +38,9 @@ func requestFailure(err error) error {
 	detail := request.Details(err)
 	if detail == nil {
 		return failure("requestFailed", "反馈服务请求失败，请稍后重试")
+	}
+	if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
+		return muted
 	}
 	switch detail.Kind {
 	case request.AuthRequired:

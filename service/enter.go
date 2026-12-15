@@ -5,6 +5,7 @@ package service
 // 边界：只负责服务实例注册，不执行业务流程、不访问数据库、不生成前端绑定文件。
 
 import (
+	"DysonSphereBox/service/cocreator"
 	"DysonSphereBox/service/community"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
@@ -41,6 +42,8 @@ type ServiceGroup struct {
 	FeedbackServiceGroup feedback.ServiceGroup
 	// ForumServiceGroup 职责：聚合社区论坛的桥接与资源导入服务；使用：根注册器；边界：注册时不访问服务器。
 	ForumServiceGroup forum.ServiceGroup
+	// CoCreatorServiceGroup 职责：聚合共创及账号治理桥接；使用：根注册器；边界：注册时不访问服务器。
+	CoCreatorServiceGroup cocreator.ServiceGroup
 	// CommunityServiceGroup 职责：聚合社区首页轮播桥接服务；使用：根注册器；边界：注册时不访问服务器。
 	CommunityServiceGroup community.ServiceGroup
 	// SponsorServiceGroup 职责：聚合赞助核验、建链与订单认领桥接服务；使用：根注册器；边界：注册时不访问服务器。
@@ -62,6 +65,7 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.FactoryServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
+	services = append(services, ServiceGroupApp.CoCreatorServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
 	return services

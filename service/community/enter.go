@@ -9,7 +9,7 @@ package community
 // 使用：根 service/enter.go 持有该服务组并调用 RegisterServices。
 // 边界：不放业务编排代码或自由函数。
 type ServiceGroup struct {
-	// CommunityService 职责：暴露社区首页轮播查询入口；使用：前端社区首页服务封装调用；边界：无状态实例。
+	// CommunityService 职责：暴露社区轮播与活动详情查询入口；使用：前端社区服务封装调用；边界：无状态实例。
 	CommunityService
 }
 

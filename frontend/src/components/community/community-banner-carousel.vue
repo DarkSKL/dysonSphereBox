@@ -130,11 +130,18 @@ function actionIconFor(type: CommunityBannerActionType) {
       return Megaphone
     case 'post':
       return Newspaper
+    case 'activity':
+      return Sparkles
     case 'url':
       return ExternalLink
     default:
       return Sparkles
   }
+}
+
+function actionLabelFor(type: CommunityBannerActionType): string {
+  if (type === 'activity') return '进入活动'
+  return bannerActionLabel(type)
 }
 
 function handleSlideActivate(item: CommunityBannerItem, index: number): void {
@@ -312,10 +319,10 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="banner-footer">
-            <span v-if="isActionable(item)" class="banner-cta">
+            <span v-if="isActionable(item)" class="banner-cta" :class="{'is-activity': item.action.type === 'activity'}">
               <Loader2 v-if="busyBannerId === item.id" :size="13" class="is-spin" aria-hidden="true" />
               <component :is="actionIconFor(item.action.type)" v-else :size="13" aria-hidden="true" />
-              <span>{{ busyBannerId === item.id ? '正在打开…' : bannerActionLabel(item.action.type) }}</span>
+              <span>{{ busyBannerId === item.id ? '正在打开…' : actionLabelFor(item.action.type) }}</span>
               <ArrowRight v-if="busyBannerId !== item.id && item.action.type !== 'url'" :size="13" class="cta-arrow" aria-hidden="true" />
             </span>
           </div>
@@ -786,6 +793,12 @@ onBeforeUnmount(() => {
   background: rgb(255 255 255 / 0.13);
   backdrop-filter: blur(6px);
   transition: background-color 150ms ease, border-color 150ms ease;
+
+  &.is-activity {
+    border-color: rgb(255 202 110 / 0.52);
+    background: rgb(255 193 90 / 0.2);
+    color: #fff6df;
+  }
 }
 
 .cta-arrow {

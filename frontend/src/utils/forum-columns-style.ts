@@ -62,7 +62,7 @@ export function formatForumColumnsOpenToken(leftRatio?: number): string {
 }
 
 /** 向 markdown-it 实例注册正文双栏排版块解析规则。 */
-export function registerForumColumns(md: MarkdownIt): void {
+export function registerForumColumns(md: InstanceType<typeof MarkdownIt>): void {
   md.block.ruler.before(
     'html_block',
     'forum_columns',

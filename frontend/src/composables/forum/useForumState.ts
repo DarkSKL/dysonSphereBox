@@ -7,7 +7,6 @@ import {
   createForumRequestId,
   fetchForumBlueprintCode,
   ForumError,
-  forumAuthorTarget,
   forumReviewTarget,
   forumSelfStudioTarget,
   getForumLocalDraft,
@@ -2959,18 +2958,6 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     return false
   }
 
-  function consumeAuthorTarget(): boolean {
-    if (entry !== 'forum') return false
-    const target = forumAuthorTarget.value
-    if (!active.value || !target) return false
-    forumAuthorTarget.value = null
-    if (target.sessionKey === accountSessionKey.value) {
-      void openAuthorProfile(target.authorId)
-      return true
-    }
-    return false
-  }
-
   function consumeSelfStudioTarget(): boolean {
     if (entry !== 'profile') return false
     const target = forumSelfStudioTarget.value
@@ -2989,7 +2976,6 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   watch(forumReviewTarget, consumeReviewTarget, {flush: 'post'})
-  watch(forumAuthorTarget, consumeAuthorTarget, {flush: 'post'})
   watch(forumSelfStudioTarget, consumeSelfStudioTarget, {flush: 'post'})
   watch([pendingShareCode, active, accountSessionKey, serverAddressReady], consumeShareTarget, {flush: 'post'})
 
@@ -3001,9 +2987,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     active.value = true
     if (entry === 'forum') {
       if (consumeShareTarget()) return
-      const handledReview = consumeReviewTarget()
-      const handledAuthor = consumeAuthorTarget()
-      if (handledReview || handledAuthor) return
+      if (consumeReviewTarget()) return
       if (viewMode.value === 'detail' && detailReviewWaiting.value && detailReviewWaiting.value.postId === currentPostId.value && detailReviewWaiting.value.phase === 'polling') {
         void retryPostReviewCheck()
         return

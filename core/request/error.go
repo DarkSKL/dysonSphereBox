@@ -33,11 +33,13 @@ const (
 
 // Error 职责：提供可映射的请求失败；使用：Go 业务层判断错误种类；边界：Message 与 Data 不进入默认错误文本。
 type Error struct {
-	Kind    ErrorKind
-	Status  int
-	Code    int
-	Message string
-	Data    json.RawMessage
+	Kind   ErrorKind
+	Status int
+	// RetryAfterSeconds 仅保留限流响应的等待秒数，不保留响应头。
+	RetryAfterSeconds int
+	Code              int
+	Message           string
+	Data              json.RawMessage
 	// Protocol 标识失败响应带有可识别的外壳。
 	Protocol bool
 }

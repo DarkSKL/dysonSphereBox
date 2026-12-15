@@ -2,19 +2,17 @@
 import {AlertCircle, Check, Copy} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, ref} from 'vue'
-import {ClipboardSetText} from '../../../wailsjs/runtime/runtime'
 import type {ClassifiedAddr, MultiplayerState} from '../../types/multiplayer'
+import {copyMultiplayerText} from '../../utils/multiplayer'
 
 // =============== 网络诊断抽屉 ===============
-// 说明：只展示 Go 的观测事实与服务端授权；顶部以 2×2 平面状态格概览网络条件，下方展示中继政策与地址明细。
-// 边界：不推断 NAT 必然失败，不自动改变连接方式；离线时不展示失效地址。
+// 说明：直接呈现 Go 观测事实与服务端授权；采用平面键值表格与等宽地址行，不堆砌卡片与装饰徽标。
 const props = defineProps<{show: boolean; state: MultiplayerState | null; online: boolean}>()
 const emit = defineEmits<{'update:show': [show: boolean]}>()
 
 const message = useMessage()
 const network = computed(() => props.state?.network)
 
-// =============== 地址复制反馈 ===============
 const copiedAddr = ref('')
 let copiedTimer: number | undefined
 
@@ -27,7 +25,7 @@ function clearCopiedTimer(): void {
 
 async function copyAddress(value: string): Promise<void> {
   try {
-    await ClipboardSetText(value)
+    await copyMultiplayerText(value)
     copiedAddr.value = value
     clearCopiedTimer()
     copiedTimer = window.setTimeout(() => {
@@ -43,24 +41,22 @@ onBeforeUnmount(() => {
   clearCopiedTimer()
 })
 
-// =============== 网络条件概览 ===============
-const overviewCards = computed(() => {
+const overviewRows = computed(() => {
   const net = network.value
   if (!net || !props.online) return []
   const autoNat = net.autoNatReachability === 'public'
-    ? {value: '公网可达', tone: 'ok'}
+    ? {value: '公网可达', tone: 'ok' as const}
     : net.autoNatReachability === 'private'
-      ? {value: '内网受限', tone: 'warn'}
-      : {value: '检测中', tone: 'muted'}
+      ? {value: '内网受限', tone: 'warn' as const}
+      : {value: '检测中', tone: 'muted' as const}
   return [
-    {label: '防火墙入站', value: net.firewallRule ? '已放行' : '未放行', tone: net.firewallRule ? 'ok' : 'warn'},
-    {label: 'AutoNAT 观测', value: autoNat.value, tone: autoNat.tone},
-    {label: '公网 IPv6', value: net.ipv6 ? '可用' : '未检测到', tone: net.ipv6 ? 'ok' : 'muted'},
-    {label: 'UPnP 映射', value: net.upnp ? '可用' : '未开启', tone: net.upnp ? 'ok' : 'muted'},
+    {key: 'firewall', label: '防火墙入站', value: net.firewallRule ? '已放行' : '未放行', tone: net.firewallRule ? 'ok' as const : 'warn' as const},
+    {key: 'autonat', label: 'AutoNAT 观测', value: autoNat.value, tone: autoNat.tone},
+    {key: 'ipv6', label: '公网 IPv6', value: net.ipv6 ? '可用' : '未检测到', tone: net.ipv6 ? 'ok' as const : 'muted' as const},
+    {key: 'upnp', label: 'UPnP 映射', value: net.upnp ? '可用' : '未开启', tone: net.upnp ? 'ok' as const : 'muted' as const},
   ]
 })
 
-// 说明：仅按服务端能力展示中继政策，默认关闭；预约限额用于理解游戏连接何时可能需要重连。
 const relayModeText = computed(() => {
   const caps = props.state?.session?.capabilities
   if (!caps?.nativeDcutr || !caps?.relayV2) return '中继未开启，尝试直接连接'
@@ -82,7 +78,6 @@ const diagnostics = computed(() => {
   return items
 })
 
-// 说明：地址分组展示（本机上报、observed、房主下发），按 IP 标注私网/公网；房主地址只在成员侧有值。
 const addrKindTexts: Record<string, string> = {
   public: '公网',
   private: '私网',
@@ -96,7 +91,7 @@ const addrGroups = computed(() => {
   if (!net || !props.online) return []
   const groups: {key: string; title: string; addrs: ClassifiedAddr[]; empty: string; errors: string[]}[] = [
     {key: 'reported', title: '本机上报地址', addrs: net.reportedAddrs ?? [], empty: '尚未上报', errors: []},
-    {key: 'observed', title: '观测地址（外部观测节点视角）', addrs: net.observed ?? [], empty: '暂未获取', errors: net.observeErrors ?? []},
+    {key: 'observed', title: '观测地址（外部节点视角）', addrs: net.observed ?? [], empty: '暂未获取', errors: net.observeErrors ?? []},
   ]
   if (props.state?.room && props.state.room.role !== 'host') {
     groups.push({key: 'host', title: '房主下发地址', addrs: net.hostAddrs ?? [], empty: '房主尚未下发地址', errors: []})
@@ -111,30 +106,28 @@ const hostNoPublic = computed(() => (
 
 <template>
   <!-- ~ 网络诊断抽屉 -->
-  <!-- * 说明：展示网络条件概览、AutoNAT 观测、防火墙提示、中继政策与分类地址列表 -->
-  <!-- * 交互：点击页头或房间侧栏诊断入口打开，每条地址支持一键复制便于反馈排障 -->
+  <!-- * 说明：采用平铺键值读数与等宽地址行，展示本机网络观测、中继策略与分类地址 -->
+  <!-- * 交互：每条地址支持一键复制便于反馈排障 -->
   <!-- * 依赖：Go 状态投影中的 network 与 session 能力数据 -->
   <!-- * 边界：离线时不展示失效地址，仅提示先连接大厅 -->
-  <n-drawer :show="show" width="min(520px, 100vw)" placement="right" @update:show="emit('update:show', $event)">
+  <n-drawer :show="show" width="min(480px, 100vw)" placement="right" @update:show="emit('update:show', $event)">
     <n-drawer-content title="连接诊断与网络地址" closable>
       <section class="diag-panel" aria-label="网络诊断">
-        <div v-if="!online" class="diag-empty" role="status">
-          <p>联机大厅尚未连接。请先登录账号并连接大厅，再查看网络观测与地址信息。</p>
-        </div>
+        <p v-if="!online" class="diag-empty" role="status">
+          联机大厅尚未连接。请先登录账号并连接大厅，再查看网络观测与地址信息。
+        </p>
 
         <template v-else>
-          <!-- 2×2 网络条件概览 -->
-          <div class="status-grid">
-            <div v-for="item in overviewCards" :key="item.label" class="status-cell">
-              <span class="cell-label">{{ item.label }}</span>
-              <span class="cell-value" :class="`tone-${item.tone}`">
+          <dl class="check-grid">
+            <div v-for="item in overviewRows" :key="item.key">
+              <dt>{{ item.label }}</dt>
+              <dd :class="`tone-${item.tone}`">
                 <i aria-hidden="true" />
-                <strong>{{ item.value }}</strong>
-              </span>
+                <span>{{ item.value }}</span>
+              </dd>
             </div>
-          </div>
+          </dl>
 
-          <!-- 关键告警 -->
           <div v-if="network?.autoNatReachability === 'private'" class="diag-callout" role="status">
             <AlertCircle :size="14" aria-hidden="true" />
             <span>官方 AutoNAT 暂未确认本机可公网入站；仍会继续尝试原生直连升级，并按服务器授权使用中继。</span>
@@ -152,7 +145,6 @@ const hostNoPublic = computed(() => (
             <li v-for="item in diagnostics" :key="item">{{ item }}</li>
           </ul>
 
-          <!-- 连接方式与中继预约 -->
           <section class="diag-section">
             <h3>连接策略</h3>
             <p class="diag-text">{{ relayModeText }}</p>
@@ -162,14 +154,13 @@ const hostNoPublic = computed(() => (
                   {{ reservation.expiresAtMs ? `预约至 ${new Date(reservation.expiresAtMs).toLocaleTimeString('zh-CN', {hour12: false})}` : '尚未预约' }}
                 </span>
                 <span v-if="reservation.limitDurationSeconds" class="relay-limit type-mono">
-                  单次上限 {{ reservation.limitDurationSeconds }}s / {{ Math.floor(reservation.limitDataBytes / 1048576) }} MiB
+                  上限 {{ reservation.limitDurationSeconds }}s / {{ Math.floor(reservation.limitDataBytes / 1048576) }} MiB
                 </span>
                 <span v-if="reservation.error" class="relay-error">{{ reservation.error }}</span>
               </li>
             </ul>
           </section>
 
-          <!-- 分类地址组 -->
           <section v-for="group in addrGroups" :key="group.key" class="diag-section">
             <div class="section-head">
               <h3>{{ group.title }}</h3>
@@ -185,10 +176,11 @@ const hostNoPublic = computed(() => (
                 <button
                   type="button"
                   class="addr-copy-btn"
+                  :class="{'is-copied': copiedAddr === item.addr}"
                   :aria-label="`复制地址 ${item.display}`"
                   @click="copyAddress(item.addr)"
                 >
-                  <Check v-if="copiedAddr === item.addr" :size="13" class="is-ok" aria-hidden="true" />
+                  <Check v-if="copiedAddr === item.addr" :size="13" aria-hidden="true" />
                   <Copy v-else :size="13" aria-hidden="true" />
                 </button>
               </li>
@@ -209,63 +201,63 @@ const hostNoPublic = computed(() => (
 }
 
 .diag-empty {
-  padding: 20px 0;
-  color: var(--ds-text-secondary);
+  margin: 0;
+  padding: 12px 0;
+  color: var(--ds-text-muted);
   font-size: 12.5px;
   line-height: 1.7;
-
-  p { margin: 0; }
 }
 
-.status-grid {
+.check-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
+  gap: 0 20px;
+  margin: 0;
 
-.status-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 10px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-}
-
-.cell-label {
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.cell-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-
-  i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
+  > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--ds-border-subtle);
+    font-size: 12px;
   }
 
-  strong {
-    font-weight: 600;
+  dt {
+    color: var(--ds-text-muted);
+    white-space: nowrap;
+  }
+
+  dd {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-weight: 500;
     color: var(--ds-text-primary);
-  }
+    white-space: nowrap;
 
-  &.tone-ok { color: var(--ds-success); }
-  &.tone-warn { color: var(--ds-warning); }
-  &.tone-muted { color: var(--ds-text-muted); }
+    i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    &.tone-ok { color: var(--ds-success); }
+    &.tone-warn { color: var(--ds-warning); }
+    &.tone-muted { color: var(--ds-text-muted); }
+
+    span { color: var(--ds-text-primary); }
+  }
 }
 
 .diag-callout {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
   padding: 9px 12px;
   border: 1px solid var(--ds-warning-border);
   border-radius: 4px;
@@ -274,10 +266,7 @@ const hostNoPublic = computed(() => (
   font-size: 12px;
   line-height: 1.65;
 
-  svg {
-    flex-shrink: 0;
-    margin-top: 3px;
-  }
+  svg { flex-shrink: 0; margin-top: 3px; }
 }
 
 .diag-notes {
@@ -305,7 +294,7 @@ const hostNoPublic = computed(() => (
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .section-count {
@@ -314,7 +303,7 @@ const hostNoPublic = computed(() => (
 }
 
 .diag-text {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   color: var(--ds-text-secondary);
   font-size: 12px;
   line-height: 1.7;
@@ -327,39 +316,28 @@ const hostNoPublic = computed(() => (
 }
 
 .relay-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   list-style: none;
-  margin: 10px 0 0;
+  margin: 8px 0 0;
   padding: 0;
 }
 
 .relay-row {
   display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
   gap: 4px 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
+  padding: 7px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
   font-size: 11.5px;
   color: var(--ds-text-secondary);
+
+  &:last-child { border-bottom: none; padding-bottom: 0; }
 }
 
-.relay-limit {
-  color: var(--ds-text-muted);
-}
-
-.relay-error {
-  color: var(--ds-warning);
-  width: 100%;
-}
+.relay-limit { color: var(--ds-text-muted); }
+.relay-error { color: var(--ds-warning); width: 100%; }
 
 .addr-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -368,34 +346,22 @@ const hostNoPublic = computed(() => (
 .addr-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+
+  &:last-child { border-bottom: none; padding-bottom: 0; }
 }
 
 .addr-kind {
   flex: none;
-  min-width: 44px;
-  padding: 1px 5px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 3px;
-  text-align: center;
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--ds-text-secondary);
+  width: 36px;
+  font-size: 11px;
+  color: var(--ds-text-muted);
 
-  &.kind-public {
-    color: var(--ds-success);
-    border-color: var(--ds-success-border);
-  }
-
+  &.kind-public { color: var(--ds-success); }
   &.kind-private,
-  &.kind-cgnat {
-    color: var(--ds-warning);
-    border-color: var(--ds-warning-border);
-  }
+  &.kind-cgnat { color: var(--ds-warning); }
 }
 
 .addr-code {
@@ -426,9 +392,7 @@ const hostNoPublic = computed(() => (
     background: var(--ds-hover-bg);
   }
 
-  .is-ok {
-    color: var(--ds-success);
-  }
+  &.is-copied { color: var(--ds-success); }
 }
 
 .addr-error {

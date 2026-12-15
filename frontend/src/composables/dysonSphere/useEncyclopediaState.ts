@@ -45,8 +45,17 @@ export function useEncyclopediaState() {
   const tagOptions = computed(() => view.category === 'achievement' ? achievementGroupOptions.value : [...new Set(categoryEntries.value.flatMap(entry => entry.tags))].sort().map(tag => ({label: tag, value: tag})))
   const searching = computed(() => view.category !== 'achievement' && Boolean(normalizeKeyword(view.search)))
   const matches = computed(() => searchCatalog(index.value, view.search, searching.value ? {} : {...options.value, tag: view.tag}))
-  const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / 60)))
-  const pageEntries = computed(() => matches.value.slice((Math.min(view.page, pageCount.value) - 1) * 60, Math.min(view.page, pageCount.value) * 60))
+  // 首次挂载先用一个条目撑开网格，等待实际列数和完整分片就绪后再校正链接中的页码。
+  const pageSize = ref(0)
+  function setColumns(columns: number): void {
+    pageSize.value = columns * 8
+  }
+  const pageCount = computed(() => pageSize.value ? Math.max(1, Math.ceil(matches.value.length / pageSize.value)) : 1)
+  const pageEntries = computed(() => {
+    if (!pageSize.value) return matches.value.slice(0, 1)
+    const start = (Math.min(view.page, pageCount.value) - 1) * pageSize.value
+    return matches.value.slice(start, start + pageSize.value)
+  })
   const guides = computed(() => encyclopediaGuides.filter(guide => guide.category === view.category
     && (!view.search.trim() || normalizeKeyword(`${guide.title} ${guide.summary}`).includes(normalizeKeyword(view.search)))))
 
@@ -124,6 +133,13 @@ export function useEncyclopediaState() {
     view.page = Math.min(Math.max(1, page), pageCount.value)
     commitSearch()
   }
+  watch([pageCount, pageSize, loading, () => view.page], () => {
+    if (!pageSize.value || loading.value || error.value || view.page <= pageCount.value) return
+    view.page = pageCount.value
+    if (route.path === encyclopediaPath && route.query.page) {
+      void router.replace({path: encyclopediaPath, query: {...route.query, page: view.page > 1 ? String(view.page) : undefined}})
+    }
+  })
 
   // 同页 query 更新时复用已加载数据，保持外链校验和关闭详情后的焦点回归。
   async function syncDetailRoute(): Promise<void> {
@@ -167,7 +183,6 @@ export function useEncyclopediaState() {
       const all = await loadAllCatalog()
       if (!active) return
       entries.value = all
-      view.page = Math.min(view.page, pageCount.value)
     } catch (failure) {
       if (active) error.value = failure instanceof EncyclopediaDataError ? failure.message : '图鉴加载失败，请重试'
     } finally {
@@ -194,5 +209,5 @@ export function useEncyclopediaState() {
     detailTrail.value = []
   })
 
-  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, selectTag, selectPage, retry: load}
+  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, setColumns, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, selectTag, selectPage, retry: load}
 }

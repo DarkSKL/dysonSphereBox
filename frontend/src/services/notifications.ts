@@ -1,6 +1,7 @@
 import {GetInbox, GetUnread, MarkAllRead, MarkRead} from '../../wailsjs/go/system/NotificationService'
 import type {notification, system} from '../../wailsjs/go/models'
 
+export type InboxDetail = notification.InboxDetail
 export type InboxEntry = notification.InboxEntry
 export type InboxPage = notification.InboxPage
 export type UnreadCount = system.NotificationUnread

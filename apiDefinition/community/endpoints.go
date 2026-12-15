@@ -45,5 +45,5 @@ var (
 // 使用：apiDefinition/boxServer/catalog.go 的 Endpoints 调用。
 // 边界：返回独立切片，调用方修改切片不影响内部变量。
 func Endpoints() []*api.ApiDesc {
-	return []*api.ApiDesc{BannersAPI}
+	return []*api.ApiDesc{BannersAPI, ActivityDetailAPI, ActivityActionAPI, UserGovernanceStatusAPI, MuteUserAPI, UnmuteUserAPI, BanUserAPI, UnbanUserAPI}
 }

@@ -13,6 +13,7 @@ import (
 	forumAPI "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/core/requestcache"
+	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/system/account"
 )
 
@@ -40,6 +41,23 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		return failure("requestFailed", "论坛数据已更新，请重新读取")
 	}
 	if detail := request.Details(err); detail != nil {
+		if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
+			return muted
+		}
+		// 治理接口按协议区分旧路由 404 与结构化的目标不存在，保留防越权原因。
+		if desc == forumAPI.SetPostFeaturedAPI || desc == forumAPI.HideTargetAPI || desc == forumAPI.WithdrawReplyByModeratorAPI {
+			if detail.Code == 7 {
+				if mapped, ok := businessFailure(detail.Code, detail.Data).(*requestError); ok && mapped.Reason != "requestFailed" {
+					return mapped
+				}
+			}
+			if detail.Status == http.StatusNotFound {
+				return failure("unsupported", "当前服务器暂未提供该社区论坛能力")
+			}
+			if detail.Status == http.StatusForbidden {
+				return failure("forbidden", "当前账号无权执行该论坛操作")
+			}
+		}
 		switch detail.Kind {
 		case request.AuthRequired:
 			return failure("unauthorized", "请先登录并完成账号验证")

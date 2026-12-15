@@ -84,6 +84,12 @@ const isSyncingSession = ref(false)
 const avatarUploading = ref(false)
 // 供任意业务浮层（如赞助卡片、个人主页绑定邮箱入口）主动唤起主布局的账号弹窗，只保存一次性目标视图与递增序号。
 const accountModalRequestTick = ref(0)
+const accountModalClosedTick = ref(0)
+// 账号窗口关闭时仅通知订阅视图重新判断资格，不下发窗口输入或登录凭据。
+export const accountModalClosed = computed(() => accountModalClosedTick.value)
+export function notifyAccountModalClosed(): void {
+  accountModalClosedTick.value += 1
+}
 const accountModalTarget = ref<AccountModalTarget>('default')
 
 // authoritativeEpoch 只由“远端同步、显式登录/注销/切服、后端广播”递增；

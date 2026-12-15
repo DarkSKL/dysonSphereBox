@@ -108,7 +108,7 @@ func sanitizeBannerItem(item api.BannerItem) (api.BannerItem, bool) {
 }
 
 // sanitizeBannerAction 按动作契约核验跳转目标并清理无关冗余字段。
-// 职责：确保 post 具备正整数 postId、announcement 具备正整数十进制串、url 为合法 HTTPS 地址。
+// 职责：核验帖子、公告、活动与外链动作的对应目标。
 // 使用：sanitizeBannerItem 调用。
 // 边界：不支持的动作类型或非 HTTPS 外链直接判定无效。
 func sanitizeBannerAction(action api.BannerAction) (api.BannerAction, bool) {
@@ -126,6 +126,11 @@ func sanitizeBannerAction(action api.BannerAction) (api.BannerAction, bool) {
 			return api.BannerAction{}, false
 		}
 		return api.BannerAction{Type: "announcement", AnnouncementID: id}, true
+	case "activity":
+		if !activitySlugPattern.MatchString(action.ActivitySlug) {
+			return api.BannerAction{}, false
+		}
+		return api.BannerAction{Type: "activity", ActivitySlug: action.ActivitySlug}, true
 	case "url":
 		target := strings.TrimSpace(action.URL)
 		if !isSafeHTTPSURL(target) {

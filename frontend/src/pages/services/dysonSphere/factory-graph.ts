@@ -51,7 +51,7 @@ export interface FlowNodeData {
   hasCascadeEdges?: boolean
 }
 
-export interface FlowLayoutNode {id: string; position: {x: number; y: number}; data: FlowNodeData}
+export interface FlowLayoutNode {id: string; level: number; position: {x: number; y: number}; data: FlowNodeData}
 export interface FlowLayoutEdge {id: string; source: string; target: string; sourceHandle: string; targetHandle: string; itemId: number; name: string; rate: number; exact?: quant.ExactNumber; cycle: boolean; consumptionTier?: number; consumptionOrder?: number}
 export interface FlowLayout {nodes: FlowLayoutNode[]; edges: FlowLayoutEdge[]; notice: string}
 
@@ -137,6 +137,7 @@ export function buildFlowGraph(
       const seedExact = seedExactOf(seed)
       return {
         id: `seed:${seed.itemId}`,
+        level: 0,
         position: {x: 0, y: index * 140},
         data: {
           kind: 'source',
@@ -269,6 +270,7 @@ export function buildFlowGraph(
     const recipeName = production ? overlay?.recipeName?.(production.recipeId) : undefined
     return {
       id: node.id,
+      level: node.level,
       position: {x: 0, y: 0},
       data: {
         kind,
@@ -304,6 +306,7 @@ export function buildFlowGraph(
     levels.set(id, 0)
     nodes.push({
       id,
+      level: 0,
       position: {x: 0, y: 0},
       data: {
         kind: 'source',

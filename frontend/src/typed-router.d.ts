@@ -37,6 +37,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/community/activity/[slug]': RouteRecordInfo<
+      '/community/activity/[slug]',
+      '/community/activity/:slug',
+      { slug: ParamValue<true> },
+      { slug: ParamValue<false> },
+      | never
+    >,
     '/community/feedback': RouteRecordInfo<
       '/community/feedback',
       '/community/feedback',
@@ -178,6 +185,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/community/index.vue': {
       routes:
         | '/community/'
+      views:
+        | never
+    }
+    'src/pages/community/activity/[slug].vue': {
+      routes:
+        | '/community/activity/[slug]'
       views:
         | never
     }

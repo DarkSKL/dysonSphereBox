@@ -18,16 +18,18 @@ type BannerRequest struct {
 }
 
 // BannerAction 描述单条轮播点击后的受控跳转动作。
-// 职责：按动作类型承载站内帖子 ID、桌面公告 ID 或外部 HTTPS 链接。
+// 职责：按动作类型承载站内帖子 ID、桌面公告 ID、活动标识或外部 HTTPS 链接。
 // 使用：社区首页轮播点击分发与按钮文案判断。
-// 边界：Type 仅接受 post、announcement、url、none；每种类型仅依赖对应目标字段。
+// 边界：Type 仅接受 post、announcement、activity、url、none；每种类型仅依赖对应目标字段。
 type BannerAction struct {
-	// Type 职责：动作类型（post/announcement/url/none）；使用：前端分支分发点击交互；边界：服务端校验枚举。
+	// Type 职责：动作类型（post/announcement/activity/url/none）；使用：前端分支分发点击交互；边界：服务端校验枚举。
 	Type string `json:"type"`
 	// PostID 职责：站内帖子正整数 ID；使用：Type 为 post 时跳转论坛详情；边界：其他类型省略。
 	PostID uint `json:"postId,omitempty"`
 	// AnnouncementID 职责：桌面公告十进制字符串 ID；使用：Type 为 announcement 时查询单条有效公告详情；边界：保持字符串避免精度丢失。
 	AnnouncementID string `json:"announcementId,omitempty"`
+	// ActivitySlug 职责：标识目标活动；使用：Type 为 activity 时跳转活动页；边界：其他类型省略。
+	ActivitySlug string `json:"activitySlug,omitempty"`
 	// URL 职责：外部跳转链接；使用：Type 为 url 时交由系统浏览器打开；边界：仅接受带主机名且无内嵌凭据的 HTTPS 地址。
 	URL string `json:"url,omitempty"`
 }
@@ -53,7 +55,7 @@ type BannerItem struct {
 	StartsAt *string `json:"startsAt,omitempty"`
 	// EndsAt 职责：实际生效窗口结束时间（UTC RFC3339）；使用：离线/前台到期本地隐藏判断；边界：无上界时省略。
 	EndsAt *string `json:"endsAt,omitempty"`
-	// Action 职责：点击轮播后的跳转配置；使用：分发帖子、公告、外链或纯展示；边界：服务端按动作类型校验。
+	// Action 职责：点击轮播后的跳转配置；使用：分发帖子、公告、活动、外链或纯展示；边界：服务端按动作类型校验。
 	Action BannerAction `json:"action"`
 }
 

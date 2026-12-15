@@ -1,6 +1,7 @@
 import {useMutation, useQueries} from '@tanstack/vue-query'
 import {computed, shallowRef, watch} from 'vue'
 import {accountSessionKey, accountUser} from '../pages/services/account'
+import type {ForumModerationTargetType} from '../types/cocreator'
 import type {ForumAuthorProfile, ForumPage, ForumPostDetail, ForumMyPostDetail, ForumPostShareResult, ForumPostSummary, ForumTitleBadge} from '../types/forum'
 import * as api from './forum'
 import {queryClient, scopedQueries} from './query'
@@ -228,6 +229,42 @@ export const forumActions = {
     const result = await api.deleteForumReply(postId, replyId)
     if (scope === accountSessionKey.value) refreshForumContent(postId)
     return result
+  },
+  async setPostFeatured(postId: number, featured: boolean): Promise<void> {
+    const scope = accountSessionKey.value
+    await api.setForumPostFeatured(postId, featured)
+    if (scope === accountSessionKey.value) {
+      void forumRepository.posts.refresh()
+      void forumRepository.detail.refresh(postId)
+      void forumRepository.myDetail.refresh(postId)
+      void forumRepository.myPosts.refresh()
+      void forumRepository.authors.refresh()
+    }
+  },
+  async hideTarget(targetType: ForumModerationTargetType, targetId: number, reason: string, postId?: number): Promise<void> {
+    const scope = accountSessionKey.value
+    await api.hideForumTarget(targetType, targetId, reason)
+    if (scope !== accountSessionKey.value) return
+    if (targetType === 'post') {
+      refreshForumContent(targetId, 'private')
+    } else if (postId) {
+      refreshForumContent(postId)
+    } else {
+      // 单独的回复条目可能只有回复 ID，交给活动查询重读父帖与回复。
+      refreshForumContent()
+      void forumRepository.detail.refresh()
+      void forumRepository.replies.refresh()
+      void forumRepository.replyChildren.refresh()
+    }
+    void forumRepository.authors.refresh()
+  },
+  async withdrawReplyByModerator(postId: number, replyId: number, reason: string): Promise<void> {
+    const scope = accountSessionKey.value
+    await api.withdrawForumReplyByModerator(postId, replyId, reason)
+    if (scope === accountSessionKey.value) {
+      refreshForumContent(postId)
+      void forumRepository.authors.refresh()
+    }
   },
   async saveDraft(payload: api.SaveForumLocalDraftPayload) {
     const scope = accountSessionKey.value

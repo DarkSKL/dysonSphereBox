@@ -11,12 +11,11 @@ import {
   X,
 } from '@lucide/vue'
 import type {DropdownOption} from 'naive-ui'
-import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
+import {computed, h, onDeactivated, ref, type Component, type VNode} from 'vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
-import ForumMediaImage from './forum-media-image.vue'
+import ForumPostCoverThumb from './forum-post-cover-thumb.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
 import type {ForumMySection} from '../../composables/forum/useForumState'
-import {buildForumMediaUrl} from '../../services/forum'
 import type {
   ForumLocalDraftSummary,
   ForumMyOverview,
@@ -29,8 +28,8 @@ import {formatFileSize} from '../../utils/format'
 // =============== 我的主页创作管理主列表（帖子全生命周期 + 本地草稿箱） ===============
 // 说明：嵌入本人主页左栏，整合原「我的帖子」全部管理能力：帖子/草稿箱切换、状态筛选、关键词搜索、
 //       审核/下架说明、编辑重提、预览、删帖与草稿恢复/删除确认弹窗。
-// 交互：每行点击标题直达详情或草稿，编辑、查看与删除统一收纳进右侧「···」扩展菜单；删帖和删草稿均经明确二次确认弹窗。
-// 边界：已下架（hidden）帖子仅支持私读与删除，不提供编辑入口；封面加载失败自动隐藏缩略图。
+// 交互：每行点击封面或标题直达详情或草稿，编辑、查看与删除统一收纳进右侧「···」扩展菜单；删帖和删草稿均经明确二次确认弹窗。
+// 边界：已下架（hidden）帖子仅支持私读与删除，不提供编辑入口；所有帖子行保持统一 16:9 封面槽位对齐（无封面/裂图回退统一哑光底图）。
 
 const props = defineProps<{
   readonly section: ForumMySection
@@ -63,25 +62,14 @@ const emit = defineEmits<{
   (event: 'delete-draft', draftId: number): void
 }>()
 
-// 按帖子 ID 记录失败时的封面地址，静默刷新仅清理已移除或封面 URL 已变更的条目，避免重复请求已知裂图。
-const failedCovers = ref<Record<number, string>>({})
 const deleteTarget = ref<ForumMyPostSummary | null>(null)
 const deleteDraftTarget = ref<ForumLocalDraftSummary | null>(null)
 
-function coverUrlOf(item: Pick<ForumMyPostSummary, 'coverResourceId'>): string {
-  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
-}
-
-function isCoverFailed(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId'>): boolean {
-  const url = coverUrlOf(item)
-  return Boolean(url && failedCovers.value[item.id] === url)
-}
-
 const postSkeletonRows = [
-  {hasThumb: true, titleWidth: '64%', hasStatus: false, catWidth: '52px', hasReplies: true, hasStorage: true},
-  {hasThumb: false, titleWidth: '52%', hasStatus: true, catWidth: '60px', hasReplies: false, hasStorage: false},
-  {hasThumb: true, titleWidth: '72%', hasStatus: false, catWidth: '48px', hasReplies: true, hasStorage: true},
-  {hasThumb: false, titleWidth: '58%', hasStatus: false, catWidth: '56px', hasReplies: true, hasStorage: false},
+  {titleWidth: '64%', hasStatus: false, catWidth: '52px', hasReplies: true, hasStorage: true},
+  {titleWidth: '52%', hasStatus: true, catWidth: '60px', hasReplies: false, hasStorage: false},
+  {titleWidth: '72%', hasStatus: false, catWidth: '48px', hasReplies: true, hasStorage: true},
+  {titleWidth: '58%', hasStatus: false, catWidth: '56px', hasReplies: true, hasStorage: false},
 ] as const
 
 const draftSkeletonRows = [
@@ -89,29 +77,6 @@ const draftSkeletonRows = [
   {titleWidth: '68%', excerptWidths: ['84%', '52%'], hasExtra: false},
   {titleWidth: '46%', excerptWidths: ['88%', '70%'], hasExtra: true},
 ] as const
-
-watch(() => props.posts, (list) => {
-  const current = failedCovers.value
-  const keys = Object.keys(current)
-  if (!keys.length) return
-  const activeUrls = new Map<number, string>()
-  for (const post of list) {
-    const url = coverUrlOf(post)
-    if (url) activeUrls.set(post.id, url)
-  }
-  const next: Record<number, string> = {}
-  let changed = false
-  for (const key of keys) {
-    const id = Number(key)
-    const failedUrl = current[id]
-    if (activeUrls.get(id) === failedUrl) {
-      next[id] = failedUrl
-    } else {
-      changed = true
-    }
-  }
-  if (changed) failedCovers.value = next
-})
 
 onDeactivated(() => {
   deleteTarget.value = null
@@ -262,12 +227,6 @@ function onSearchInput(event: Event): void {
   const target = event.target as HTMLInputElement
   emit('update:search', target.value)
 }
-
-function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId'>): void {
-  const url = coverUrlOf(item)
-  if (!url || failedCovers.value[item.id] === url) return
-  failedCovers.value = {...failedCovers.value, [item.id]: url}
-}
 </script>
 
 <template>
@@ -333,6 +292,7 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
           <template #trigger>
             <n-button
               class="refresh-icon-btn"
+              quaternary
               size="small"
               :loading="section === 'posts' ? postsLoading : localDraftsLoading"
               aria-label="刷新列表"
@@ -371,30 +331,32 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
 
       <ul v-else-if="postsLoading && posts.length === 0" class="manage-list" role="status" aria-label="正在加载我的帖子">
         <li v-for="(row, idx) in postSkeletonRows" :key="idx" class="manage-row is-skeleton" aria-hidden="true">
-          <div v-if="row.hasThumb" class="row-thumb is-static">
-            <span class="skel-fill ds-skel ds-skel-soft" />
-          </div>
-          <div class="row-body">
-            <div class="row-title-line">
-              <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
-              <span v-if="row.hasStatus" class="ds-skel ds-skel-soft" style="width: 48px; height: 20px;" />
+          <div class="manage-row-main">
+            <div class="row-thumb is-static">
+              <span class="skel-fill ds-skel ds-skel-soft" />
             </div>
-            <div class="row-meta">
-              <span class="ds-skel ds-skel-soft" :style="{width: row.catWidth, height: '12px'}" />
-              <span class="dot">·</span>
-              <span class="ds-skel ds-skel-soft" style="width: 96px; height: 12px;" />
-              <template v-if="row.hasReplies">
+            <div class="row-body">
+              <div class="row-title-line">
+                <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+                <span v-if="row.hasStatus" class="ds-skel ds-skel-soft" style="width: 48px; height: 20px;" />
+              </div>
+              <div class="row-meta">
+                <span class="ds-skel ds-skel-soft" :style="{width: row.catWidth, height: '12px'}" />
                 <span class="dot">·</span>
-                <span class="ds-skel ds-skel-soft" style="width: 52px; height: 12px;" />
-              </template>
-              <template v-if="row.hasStorage">
-                <span class="dot">·</span>
-                <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
-              </template>
+                <span class="ds-skel ds-skel-soft" style="width: 96px; height: 12px;" />
+                <template v-if="row.hasReplies">
+                  <span class="dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 52px; height: 12px;" />
+                </template>
+                <template v-if="row.hasStorage">
+                  <span class="dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 68px; height: 12px;" />
+                </template>
+              </div>
             </div>
-          </div>
-          <div class="row-actions">
-            <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
+            <div class="row-actions">
+              <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
+            </div>
           </div>
         </li>
       </ul>
@@ -422,78 +384,68 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
           class="manage-row"
           :class="{'is-featured': Boolean(item.isFeatured), 'ds-bracket-hover': Boolean(item.isFeatured)}"
         >
-          <div
-            v-if="item.coverResourceId && !isCoverFailed(item)"
-            class="row-thumb"
-            @click="emit('open-post', item)"
-          >
-            <ForumMediaImage
-              :src="coverUrlOf(item)"
-              mode="cover"
-              @error="handleCoverError(item)"
-            />
-          </div>
-
-          <div class="row-body">
-            <div class="row-title-line">
-              <ForumFeaturedBadge
-                v-if="item.isFeatured"
-                size="xs"
-                :featured-at="item.featuredAt"
-              />
-              <button type="button" class="row-title-btn" @click="emit('open-post', item)">
-                {{ item.title }}
-              </button>
-              <span
-                v-if="statusBadgeMeta(item.status)"
-                class="row-status-tag"
-                :class="statusBadgeMeta(item.status)!.toneClass"
-              >
-                {{ statusBadgeMeta(item.status)!.label }}
-              </span>
-            </div>
-
-            <div class="row-meta">
-              <span>{{ item.category?.name || '未分类' }}</span>
-              <span class="dot" aria-hidden="true">·</span>
-              <span>更新于 {{ formatDateTime(item.updatedAt || item.createdAt) }}</span>
-              <template v-if="item.status === 'published'">
-                <span class="dot" aria-hidden="true">·</span>
-                <span>{{ item.replyCount }} 条回复</span>
-              </template>
-              <template v-if="item.storageBytes > 0">
-                <span class="dot" aria-hidden="true">·</span>
-                <span>占用 {{ formatFileSize(item.storageBytes) }}</span>
-              </template>
-            </div>
-
+          <div class="manage-row-main">
             <div
-              v-if="reasonText(item)"
-              class="row-reason"
-              :class="item.status === 'rejected' ? 'is-rejected' : 'is-hidden'"
+              class="row-thumb"
+              @click="emit('open-post', item)"
             >
-              <span class="reason-prefix">{{ item.status === 'rejected' ? '未通过原因：' : '下架说明：' }}</span>
-              <span>{{ reasonText(item) }}</span>
+              <ForumPostCoverThumb :resource-id="item.coverResourceId" />
+            </div>
+
+            <div class="row-body">
+              <div class="row-title-line">
+                <ForumFeaturedBadge
+                  v-if="item.isFeatured"
+                  size="xs"
+                  :featured-at="item.featuredAt"
+                />
+                <button type="button" class="row-title-btn" @click="emit('open-post', item)">
+                  {{ item.title }}
+                </button>
+                <span
+                  v-if="statusBadgeMeta(item.status)"
+                  class="row-status-tag"
+                  :class="statusBadgeMeta(item.status)!.toneClass"
+                >
+                  {{ statusBadgeMeta(item.status)!.label }}
+                </span>
+              </div>
+
+              <div class="row-meta">
+                <span class="meta-item">{{ item.category?.name || '未分类' }}</span>
+                <span class="meta-item">更新于 {{ formatDateTime(item.updatedAt || item.createdAt) }}</span>
+                <span v-if="item.status === 'published'" class="meta-item">{{ item.replyCount }} 条回复</span>
+                <span v-if="item.storageBytes > 0" class="meta-item">占用 {{ formatFileSize(item.storageBytes) }}</span>
+              </div>
+            </div>
+
+            <div class="row-actions">
+              <n-dropdown
+                trigger="click"
+                placement="bottom-end"
+                :options="buildRowMenuOptions(item)"
+                @select="(key: string | number) => handleRowMenuSelect(key, item)"
+              >
+                <button
+                  type="button"
+                  class="row-more-btn"
+                  :disabled="deletingPostId === item.id"
+                  title="更多操作"
+                  aria-label="更多操作"
+                >
+                  <MoreHorizontal :size="16" />
+                </button>
+              </n-dropdown>
             </div>
           </div>
 
-          <div class="row-actions">
-            <n-dropdown
-              trigger="click"
-              placement="bottom-end"
-              :options="buildRowMenuOptions(item)"
-              @select="(key: string | number) => handleRowMenuSelect(key, item)"
-            >
-              <button
-                type="button"
-                class="row-more-btn"
-                :disabled="deletingPostId === item.id"
-                title="更多操作"
-                aria-label="更多操作"
-              >
-                <MoreHorizontal :size="16" />
-              </button>
-            </n-dropdown>
+          <div
+            v-if="reasonText(item)"
+            class="row-reason"
+            :class="item.status === 'rejected' ? 'is-rejected' : 'is-hidden'"
+          >
+            <span class="reason-prefix">{{ item.status === 'rejected' ? '未通过原因：' : '下架说明：' }}</span>
+            <span>{{ reasonText(item) }}</span>
           </div>
         </li>
       </ForumQuietPostList>
@@ -511,29 +463,31 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
     <!-- 分区二：本地草稿箱 -->
     <template v-else>
       <ul v-if="localDraftsLoading && localDrafts.length === 0" class="manage-list" role="status" aria-label="正在加载草稿箱">
-        <li v-for="(row, idx) in draftSkeletonRows" :key="idx" class="manage-row is-skeleton" aria-hidden="true">
-          <div class="row-body">
-            <div class="row-title-line">
-              <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+        <li v-for="(row, idx) in draftSkeletonRows" :key="idx" class="manage-row is-draft is-skeleton" aria-hidden="true">
+          <div class="manage-row-main">
+            <div class="row-body">
+              <div class="row-title-line">
+                <span class="ds-skel ds-skel-strong" :style="{width: row.titleWidth, height: '16px'}" />
+              </div>
+              <div class="skel-draft-excerpt">
+                <span
+                  v-for="(lineWidth, lineIdx) in row.excerptWidths"
+                  :key="lineIdx"
+                  class="ds-skel ds-skel-soft"
+                  :style="{width: lineWidth, height: '13px'}"
+                />
+              </div>
+              <div class="row-meta">
+                <span class="ds-skel ds-skel-soft" style="width: 104px; height: 12px;" />
+                <template v-if="row.hasExtra">
+                  <span class="dot">·</span>
+                  <span class="ds-skel ds-skel-soft" style="width: 56px; height: 12px;" />
+                </template>
+              </div>
             </div>
-            <div class="skel-draft-excerpt">
-              <span
-                v-for="(lineWidth, lineIdx) in row.excerptWidths"
-                :key="lineIdx"
-                class="ds-skel ds-skel-soft"
-                :style="{width: lineWidth, height: '13px'}"
-              />
+            <div class="row-actions">
+              <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
             </div>
-            <div class="row-meta">
-              <span class="ds-skel ds-skel-soft" style="width: 104px; height: 12px;" />
-              <template v-if="row.hasExtra">
-                <span class="dot">·</span>
-                <span class="ds-skel ds-skel-soft" style="width: 56px; height: 12px;" />
-              </template>
-            </div>
-          </div>
-          <div class="row-actions">
-            <span class="skel-more-btn ds-skel ds-skel-soft ds-skel-round" />
           </div>
         </li>
       </ul>
@@ -545,43 +499,39 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
       </div>
 
       <ul v-else class="manage-list">
-        <li v-for="draft in localDrafts" :key="draft.id" class="manage-row">
-          <div class="row-body">
-            <div class="row-title-line">
-              <button type="button" class="row-title-btn" @click="emit('open-draft', draft.id)">
-                {{ draft.title || '无标题草稿' }}
-              </button>
+        <li v-for="draft in localDrafts" :key="draft.id" class="manage-row is-draft">
+          <div class="manage-row-main">
+            <div class="row-body">
+              <div class="row-title-line">
+                <button type="button" class="row-title-btn" @click="emit('open-draft', draft.id)">
+                  {{ draft.title || '无标题草稿' }}
+                </button>
+              </div>
+              <p v-if="draft.excerpt" class="draft-excerpt">{{ draft.excerpt }}</p>
+              <div class="row-meta">
+                <span class="meta-item">保存于 {{ formatDateTime(draft.updatedAt) }}</span>
+                <span v-if="draft.hasCover" class="meta-item">已选封面</span>
+                <span v-if="draft.resourceSummary" class="meta-item">{{ draft.resourceSummary }}</span>
+              </div>
             </div>
-            <p v-if="draft.excerpt" class="draft-excerpt">{{ draft.excerpt }}</p>
-            <div class="row-meta">
-              <span>保存于 {{ formatDateTime(draft.updatedAt) }}</span>
-              <template v-if="draft.hasCover">
-                <span class="dot" aria-hidden="true">·</span>
-                <span>已选封面</span>
-              </template>
-              <template v-if="draft.resourceSummary">
-                <span class="dot" aria-hidden="true">·</span>
-                <span>{{ draft.resourceSummary }}</span>
-              </template>
-            </div>
-          </div>
 
-          <div class="row-actions">
-            <n-dropdown
-              trigger="click"
-              placement="bottom-end"
-              :options="buildDraftMenuOptions()"
-              @select="(key: string | number) => handleDraftMenuSelect(key, draft)"
-            >
-              <button
-                type="button"
-                class="row-more-btn"
-                title="更多操作"
-                aria-label="更多操作"
+            <div class="row-actions">
+              <n-dropdown
+                trigger="click"
+                placement="bottom-end"
+                :options="buildDraftMenuOptions()"
+                @select="(key: string | number) => handleDraftMenuSelect(key, draft)"
               >
-                <MoreHorizontal :size="16" />
-              </button>
-            </n-dropdown>
+                <button
+                  type="button"
+                  class="row-more-btn"
+                  title="更多操作"
+                  aria-label="更多操作"
+                >
+                  <MoreHorizontal :size="16" />
+                </button>
+              </n-dropdown>
+            </div>
           </div>
         </li>
       </ul>
@@ -750,12 +700,15 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   padding: 0 8px 0 9px;
   border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  background: transparent;
+  transition: border-color 140ms ease;
 
   &:focus-within {
     border-color: var(--ds-brand);
-    background: var(--ds-bg-panel-elevated);
+
+    .search-icon {
+      color: var(--ds-brand);
+    }
   }
 
   input {
@@ -778,6 +731,7 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
 .search-icon {
   color: var(--ds-text-muted);
   flex-shrink: 0;
+  transition: color 140ms ease;
 }
 
 .search-clear {
@@ -868,9 +822,8 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
 .manage-row {
   position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  padding: 16px 20px;
+  flex-direction: column;
+  padding: 15px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
   transition: background-color 140ms ease;
 
@@ -901,6 +854,15 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
         --bracket-len: var(--bracket-size);
       }
     }
+
+    .row-thumb {
+      border-color: var(--ds-featured-border);
+      box-shadow: var(--ds-featured-glow);
+    }
+  }
+
+  &.is-draft .manage-row-main {
+    align-items: flex-start;
   }
 
   &.is-skeleton:hover {
@@ -908,9 +870,18 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   }
 }
 
+.manage-row-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
 .row-thumb {
+  position: relative;
   width: 108px;
   aspect-ratio: 16 / 9;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
   overflow: hidden;
   background: var(--ds-bg-panel);
@@ -919,13 +890,6 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
 
   &.is-static {
     cursor: default;
-  }
-
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
   }
 }
 
@@ -1011,9 +975,21 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12.5px;
+  gap: 3px 5px;
+  font-size: 12px;
   color: var(--ds-text-muted);
+}
+
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+
+  & + &::before {
+    content: '·';
+    opacity: 0.6;
+  }
 }
 
 .dot {
@@ -1060,7 +1036,6 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  margin-top: -2px;
 }
 
 .row-more-btn {
@@ -1136,7 +1111,7 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
 }
 
 // =============== 不同容器宽度下的头部与列表排版 ===============
-// 说明：中窄宽度切换为两层结构化头部（上层分区标签带底边线、下层搜索/提示工具带），消除换行错位与悬空指示条。
+// 说明：中窄宽度切换为两层平铺头部（上层分区标签带底边线、下层无框同底搜索行），去除多余背景层次与套框。
 @container studio-feed (max-width: 540px) {
   .studio-feed-head {
     flex-direction: column;
@@ -1161,15 +1136,23 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   .studio-head-controls {
     width: 100%;
     justify-content: space-between;
-    padding: 10px 16px;
-    background: var(--ds-bg-panel);
+    padding: 7px 16px;
+    background: transparent;
+    transition: box-shadow 140ms ease;
+
+    &:focus-within {
+      box-shadow: inset 0 -1px 0 var(--ds-brand);
+    }
   }
 
   .search-pill {
     flex: 1;
     width: auto;
     height: 32px;
-    background: var(--ds-bg-panel-elevated);
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
 
   .draft-storage-hint {
@@ -1187,8 +1170,15 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   }
 
   .manage-row {
-    padding: 15px 16px;
+    padding: 14px 16px;
+  }
+
+  .manage-row-main {
     gap: 12px;
+  }
+
+  .row-thumb {
+    width: 96px;
   }
 
   .feed-pager {
@@ -1211,7 +1201,7 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   }
 
   .studio-head-controls {
-    padding: 8px 12px;
+    padding: 6px 12px;
   }
 
   .status-bar {
@@ -1231,12 +1221,15 @@ function handleCoverError(item: Pick<ForumMyPostSummary, 'id' | 'coverResourceId
   }
 
   .manage-row {
-    padding: 13px 12px;
+    padding: 12px;
+  }
+
+  .manage-row-main {
     gap: 10px;
   }
 
   .row-thumb {
-    width: 84px;
+    width: 80px;
   }
 
   .feed-pager {

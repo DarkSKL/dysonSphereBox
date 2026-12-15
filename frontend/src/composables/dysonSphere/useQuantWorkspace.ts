@@ -1,4 +1,4 @@
-import {computed, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch, type UnwrapNestedRefs} from 'vue'
+import {computed, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch, type UnwrapNestedRefs} from 'vue'
 import {useDialog, useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
 import {build, factorycontract, quant} from '../../../wailsjs/go/models'
@@ -58,7 +58,8 @@ export const useQuantWorkspace = () => {
   const active = ref(true)
   const datasets = ref<quant.DatasetInfo[]>([])
   const datasetKey = ref('Vanilla')
-  const detail = ref<factorycontract.DatasetDetail | null>(null)
+  // 桥接返回的数据集和结果按快照整体替换，避免大型只读数组及精确数值被逐层代理。
+  const detail = shallowRef<factorycontract.DatasetDetail | null>(null)
   const targets = ref<WorkspaceTarget[]>([{key: 1, itemId: 6001, ratePerMinute: 60}])
   let targetCounter = 1
   // =============== 混合驱动与向后扩展状态 ===============
@@ -174,11 +175,11 @@ export const useQuantWorkspace = () => {
   const customName = ref('')
   const layout = reactive({beltLv: 1, inserterLv: 1, maxLays: 3, maxMachineInALine: 15, blockWidthLimit: 50, mergeType: 2, needPower: true, enableFlowMonitor: false, enableIntermediateBuffer: false, requestStationWarpers: false, stationInputPilerLevel: 1, useMixed: false, mix2: false, needCoaterNet: false})
   const surfaceLayout = reactive({mode: 'autoTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true})
-  const plan = ref<quant.Result | null>(null)
-  const generated = ref<build.Result | null>(null)
+  const plan = shallowRef<quant.Result | null>(null)
+  const generated = shallowRef<build.Result | null>(null)
   // 保留生成时的规范图供旧结果诊断使用，避免新量化计划把旧端点误标为其它产线。
-  const generatedFlowGraph = ref<quant.FlowGraph | null>(null)
-  const inspection = ref<factorycontract.Inspection | null>(null)
+  const generatedFlowGraph = shallowRef<quant.FlowGraph | null>(null)
+  const inspection = shallowRef<factorycontract.Inspection | null>(null)
   const code = ref('')
   const replay = ref(false)
   const loadingDataset = ref(false)
@@ -227,6 +228,13 @@ export const useQuantWorkspace = () => {
   const planCodeError = ref<FactoryFailure | null>(null)
   const sourceName = ref('导入的蓝图')
   const autoRun = ref(true)
+  // =============== 蓝图联动开关（求解器 / 蓝图生成解耦） ===============
+  // 说明：关闭时仅运行量化求解器，不调度后台蓝图生成也不占下层预览区；开启时自动与蓝图生成和预览联动。
+  const blueprintEnabledKey = 'dsbox.quant.blueprintEnabled'
+  const readBlueprintEnabled = (): boolean => {
+    try { return localStorage.getItem(blueprintEnabledKey) !== '0' } catch { return true }
+  }
+  const blueprintEnabled = ref<boolean>(readBlueprintEnabled())
   const solvedSignature = ref('')
   const generatedSignature = ref('')
   const itemMap = computed(() => new Map((detail.value?.items ?? []).map(item => [item.id, item])))
@@ -365,7 +373,22 @@ export const useQuantWorkspace = () => {
   const number = (value: number | undefined): string => (value ?? 0).toLocaleString('zh-CN', {maximumFractionDigits: effectiveFixedNum.value})
   const formatExact = (exact: quant.ExactNumber | undefined, fallback?: number): string => formatExactDecimalDisplay(exact, fallback, effectiveFixedNum.value)
   const itemName = (id: number): string => itemMap.value.get(id)?.name ?? `物品 ${id}`
-  const recipeById = (recipeId: number): quant.Recipe | null => (detail.value?.recipes ?? []).find(recipe => recipe.id === recipeId) ?? null
+  // 按数据集索引稳定配方 ID、原数组位置与产物。重复 ID 延续首次匹配，多产物的选项顺序沿用数据集。
+  const recipeIndex = computed(() => {
+    const byId = new Map<number, {recipe: quant.Recipe; index: number}>()
+    const byResult = new Map<number, quant.Recipe[]>()
+    for (const [index, recipe] of (detail.value?.recipes ?? []).entries()) {
+      if (!byId.has(recipe.id)) byId.set(recipe.id, {recipe, index})
+      for (const id of new Set(recipe.results)) {
+        const list = byResult.get(id)
+        if (list) list.push(recipe)
+        else byResult.set(id, [recipe])
+      }
+    }
+    return {byId, byResult}
+  })
+  const recipeById = (recipeId: number): quant.Recipe | null => recipeIndex.value.byId.get(recipeId)?.recipe ?? null
+  const recipeSlot = (recipe: quant.Recipe | null): number => recipe ? recipeIndex.value.byId.get(recipe.id)?.index ?? -1 : -1
   const recipeNameById = (recipeId: number): string | undefined => recipeById(recipeId)?.name
   // 自动名称：按目标物品与每分钟产量生成，无显式目标时按正算交付或定量原输入命名；多目标用「+」连接。
   // 去掉 Windows 文件名不允许的字符并限制 60 字，末尾不留空格或点号（与 Go safeWindowsName 规则一致）。
@@ -377,7 +400,7 @@ export const useQuantWorkspace = () => {
         const exactObj = rat ? (ratToExactNumberLike(rat) as quant.ExactNumber) : undefined
         return `${itemName(target.itemId as number)} ${formatExact(exactObj, target.ratePerMinute ?? undefined)}`
       })
-    if (!parts.length && plan.value?.targets?.length) {
+    if (!parts.length && !quantStale.value && plan.value?.targets?.length) {
       parts = plan.value.targets.map(target => `${itemName(target.itemId)} ${formatExact(target.exact, target.ratePerMinute)}`)
     }
     if (!parts.length && fixedSupplies.value.length) {
@@ -394,13 +417,15 @@ export const useQuantWorkspace = () => {
   // 选项 icon 为图鉴中文名：配方取首个产物，设备取设施本身，喷涂取对应等级增产剂；空串表示不显示图标。
   const name = computed<string>({get: () => customName.value.trim() || autoName.value, set: value => { customName.value = value === autoName.value ? '' : value }})
   const nameIsAuto = computed(() => !customName.value.trim())
-  const recipeOptions = (id: number): {label: string; value: number; icon: string}[] => (detail.value?.recipes ?? []).filter(recipe => recipe.results.includes(id)).map((recipe, index) => ({label: recipe.name, value: index + 1, icon: itemName(recipe.results[0] ?? id)}))
-  const selectedRecipe = (id: number): quant.Recipe | null => {
-    const choices = (detail.value?.recipes ?? []).filter(recipe => recipe.results.includes(id))
-    return choices[(itemRecipeChoices[itemName(id)] ?? 1) - 1] ?? null
-  }
+  const recipeOptionsByItem = computed(() => new Map([...recipeIndex.value.byResult].map(([id, recipes]) => [
+    id,
+    recipes.map((recipe, index) => ({label: recipe.name, value: index + 1, icon: itemName(recipe.results[0] ?? id)})),
+  ])))
+  const recipeOptions = (id: number): {label: string; value: number; icon: string}[] => recipeOptionsByItem.value.get(id) ?? []
+  const selectedRecipe = (id: number): quant.Recipe | null =>
+    recipeIndex.value.byResult.get(id)?.[(itemRecipeChoices[itemName(id)] ?? 1) - 1] ?? null
   const overrideFor = (recipe: quant.Recipe | null): RecipeOverride => {
-    const index = detail.value?.recipes.findIndex(value => value.id === recipe?.id) ?? -1
+    const index = recipeSlot(recipe)
     return recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}
   }
   const overrideForRecipe = (recipeId: number): RecipeOverride => overrideFor(recipeById(recipeId))
@@ -426,18 +451,29 @@ export const useQuantWorkspace = () => {
     pruneDeliverItemIds()
   })
   const updateOverride = (recipe: quant.Recipe | null, patch: Partial<RecipeOverride>): void => withUndo(() => {
-    const index = detail.value?.recipes.findIndex(value => value.id === recipe?.id) ?? -1
+    const index = recipeSlot(recipe)
     if (index >= 0) recipeOverrides[index] = {...overrideFor(recipe), ...patch}
   })
   const updateOverrideByRecipe = (recipeId: number, patch: Partial<RecipeOverride>): void => updateOverride(recipeById(recipeId), patch)
   const buildingOptions = (recipe: quant.Recipe | null): {label: string; value: number; icon: string}[] => (recipe?.factories ?? []).map((id, index) => ({label: itemName(id), value: index, icon: itemName(id)}))
   const buildingOptionsForRecipe = (recipeId: number) => buildingOptions(recipeById(recipeId))
   // 设备类型偏好：按配方类型（1 熔炼、2 化工、4 制造、15 矩阵）汇总可选设施，选中后写入该类型全部配方的设备序号；缺少该设施的配方保持原选择。
-  const machineChoices = (recipeType: number): {label: string; value: number; icon: string}[] => {
-    const ids: number[] = []
-    for (const recipe of detail.value?.recipes ?? []) if (recipe.type === recipeType) for (const id of recipe.factories) if (!ids.includes(id)) ids.push(id)
-    return ids.map(id => ({label: itemName(id), value: id, icon: itemName(id)}))
-  }
+  const machineOptionsByType = computed(() => {
+    const idsByType = new Map<number, Set<number>>()
+    for (const recipe of detail.value?.recipes ?? []) {
+      let ids = idsByType.get(recipe.type)
+      if (!ids) {
+        ids = new Set()
+        idsByType.set(recipe.type, ids)
+      }
+      for (const id of recipe.factories) ids.add(id)
+    }
+    return new Map([...idsByType].map(([type, ids]) => [type, [...ids].map(id => {
+      const label = itemName(id)
+      return {label, value: id, icon: label}
+    })]))
+  })
+  const machineChoices = (recipeType: number): {label: string; value: number; icon: string}[] => machineOptionsByType.value.get(recipeType) ?? []
   const selectedMachine = (recipeType: number): number | null => machinePreference[recipeType] ?? machineChoices(recipeType)[0]?.value ?? null
   const selectMachine = (recipeType: number, factoryId: number): void => withUndo(() => {
     machinePreference[recipeType] = factoryId
@@ -826,6 +862,7 @@ export const useQuantWorkspace = () => {
   const exportWorkspace = (): void => { openPlanCodeModal('export') }
   const generate = async (): Promise<void> => {
     if (!plan.value || quantStale.value) return
+    if (!blueprintEnabled.value) blueprintEnabled.value = true
     // 中止旧任务：前端立即停止观察，不等后端 Go 结束；旧任务的迟到回调因 token 不匹配直接返回。
     stopGenerationObservations()
     // 每个任务分配独立 token，旧回调发现自己不是当前任务就什么都不做。
@@ -950,6 +987,7 @@ export const useQuantWorkspace = () => {
       code.value = text.trim().replace(/^\uFEFF/, '')
       previewRevision.value++
       replay.value = true
+      blueprintEnabled.value = true
       sourceName.value = title
       customName.value = title
       resetPreviewState(value.summary.buildingCount)
@@ -988,10 +1026,18 @@ export const useQuantWorkspace = () => {
     plan.value = null
     generatedSignature.value = ''
   }
+  // 同一份生成快照复用产线绑定索引，选择产线时只读取对应建筑。
+  const bindingByProduction = computed(() => {
+    const bindings = new Map<number, NonNullable<build.Result['bindings']>[number]>()
+    for (const binding of generated.value?.bindings ?? []) {
+      if (!bindings.has(binding.productionIndex)) bindings.set(binding.productionIndex, binding)
+    }
+    return bindings
+  })
   const selectProduction = (index: number): void => {
     if (previewStale.value || quantStale.value) return
     selectedProductions.value = [index]
-    const binding = generated.value?.bindings?.find(value => value.productionIndex === index)
+    const binding = bindingByProduction.value.get(index)
     selectedBuildings.value = [...(binding?.machineIndices ?? [])]
     requestFocus(selectedBuildings.value[0])
   }
@@ -1167,7 +1213,19 @@ export const useQuantWorkspace = () => {
   const seedInputOf = (itemId: number): WorkspaceFixedSupply | undefined => seedInputs.value.find(item => item.itemId === itemId)
   const pinnedRecipeOf = (recipeId: number): WorkspacePinnedRecipe | undefined => pinnedRecipes.value.find(item => item.recipeId === recipeId)
   const isExtensionRecipe = (recipeId: number): boolean => extensions.value.some(item => item.recipeId === recipeId)
-  const downstreamRecipes = (itemId: number): DownstreamRecipeOption[] => downstreamRecipesFor(detail.value, itemId, itemName)
+  // 扩展面板和检查器复用按物品查询的目录结果。更换数据集时整个缓存失效。
+  const downstreamByItem = computed(() => {
+    const dataset = detail.value
+    const optionsByItem = new Map<number, DownstreamRecipeOption[]>()
+    return (itemId: number): DownstreamRecipeOption[] => {
+      const cached = optionsByItem.get(itemId)
+      if (cached) return cached
+      const options = downstreamRecipesFor(dataset, itemId, itemName)
+      optionsByItem.set(itemId, options)
+      return options
+    }
+  })
+  const downstreamRecipes = (itemId: number): DownstreamRecipeOption[] => downstreamByItem.value(itemId)
   const estimateDownstream = (option: DownstreamRecipeOption): DownstreamUnitRates | null =>
     estimateDownstreamUnit(detail.value, option, overrideForRecipe(option.recipeId), itemName)
 
@@ -1824,13 +1882,28 @@ export const useQuantWorkspace = () => {
   }
   const scheduleGenerate = (delay = 700): void => {
     window.clearTimeout(generateTimer)
-    if (!autoRun.value || replay.value || loadingDataset.value || denseLatitudeError.value || !plan.value || quantStale.value || !plan.value.productions.length) return
+    if (!blueprintEnabled.value || !autoRun.value || replay.value || loadingDataset.value || denseLatitudeError.value || !plan.value || quantStale.value || !plan.value.productions.length) return
     if (code.value && !previewStale.value) return
-    generateTimer = window.setTimeout(() => { if (!quantStale.value && (!code.value || previewStale.value)) void generate() }, delay)
+    generateTimer = window.setTimeout(() => { if (blueprintEnabled.value && !quantStale.value && (!code.value || previewStale.value)) void generate() }, delay)
   }
   watch(querySignature, scheduleSolve)
   watch(() => [plan.value?.planId, generationSignature.value], () => scheduleGenerate())
   watch(autoRun, value => { if (value) { scheduleSolve(); scheduleGenerate(0) } else { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer) } })
+  watch(blueprintEnabled, value => {
+    try { localStorage.setItem(blueprintEnabledKey, value ? '1' : '0') } catch { /* 存储不可用时仅保留本次会话 */ }
+    if (!value) {
+      window.clearTimeout(generateTimer)
+      stopGenerationObservations()
+      generationObserver = undefined
+      generating.value = false
+      progressWriter.cancel()
+      generationProgress.value = ''
+      discardActivePreview()
+      if (error.value?.source === 'generation') error.value = null
+      return
+    }
+    if (autoRun.value) scheduleGenerate(120)
+  })
   watch(mode, value => { if (![1, 2, 3, 4].includes(value)) mode.value = 1 })
   watch(generationSignature, () => { if (generating.value) { progressWriter.cancel(); generationProgress.value = '参数已变化，等待重新生成' }; if (code.value && !replay.value) { previewState.value = 'stale'; selectedBuildings.value = []; selectedProductions.value = [] } })
   watch(datasetKey, () => { if (initialized && !suppressDatasetWatch) void loadDataset() })
@@ -1844,7 +1917,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof routeLibraryItemId.value === 'string') void loadLibraryItem(routeLibraryItemId.value) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; encodeVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-  return {generationTaskId, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, hasAnyDriver, canRemoveTarget, setTargetRate, setTargetItem, removeTarget, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+  return {generationTaskId, blueprintEnabled, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, hasAnyDriver, canRemoveTarget, setTargetRate, setTargetItem, removeTarget, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

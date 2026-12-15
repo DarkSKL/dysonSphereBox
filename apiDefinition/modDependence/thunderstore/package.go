@@ -4,11 +4,26 @@ package thunderstore
 // 使用：由 helper/modDependence/marketplace 与 BepInEx 包解析逻辑解码 Thunderstore 包索引。
 // 边界：只描述外部 API 响应结构，不发起 HTTP 请求、不筛选 DSP 适配包、不执行安装逻辑。
 
+// BaseURL 是 Thunderstore 公共 API 的站点地址。
+// 职责：提供公共 API 的站点根地址；使用：构建完整请求地址；边界：不包含社区或接口路径。
+const BaseURL = "https://thunderstore.io"
+
 // IndexURL 是 Thunderstore 戴森球计划包索引接口地址。
 // 职责：集中保存 Thunderstore DSP 社区包索引的稳定 URL。
 // 使用：marketplace 子包读取市场列表、BepInEx 包解析器读取最新版本时使用。
 // 边界：只描述远端接口地址，不执行 HTTP 请求，不决定缓存或失败兜底策略。
-const IndexURL = "https://thunderstore.io/c/dyson-sphere-program/api/v1/package/"
+const IndexURL = BaseURL + "/c/dyson-sphere-program/api/v1/package/"
+
+// PackageDetailPath 是 Thunderstore 单包详情的相对路径模板。
+// 职责：按命名空间和名称定位包；使用：BepInEx 安装前解析版本；边界：由调用方填充参数并处理接口不可用时的回退。
+const PackageDetailPath = "/api/experimental/package/{{Owner}}/{{Name}}/"
+
+// PackageDetail 描述单包接口中安装器需要的字段。
+// 职责：承载单包的最新版本；使用：已知包身份时读取；边界：版本可用性与下载地址由调用方校验。
+type PackageDetail struct {
+	// Latest 职责：承载来源标记的最新版本；使用：选择框架安装包；边界：字段缺失或版本不可用时回退到社区索引。
+	Latest Version `json:"latest"`
+}
 
 // Package 表示 Thunderstore 包索引中的单个包。
 // 职责：承载 Thunderstore 包级元数据和版本列表。

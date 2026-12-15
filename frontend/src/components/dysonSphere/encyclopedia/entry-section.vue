@@ -1,11 +1,29 @@
 <script setup lang="ts">
 import {Icon} from '@iconify/vue'
+import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {encyclopediaKindIcons, encyclopediaKindLabels} from '../../../pages/services/encyclopedia/categories'
 import type {EncyclopediaEntry, EncyclopediaKey, EncyclopediaKind} from '../../../types/encyclopedia'
 import EntryIcon from './entry-icon.vue'
 
-defineProps<{title: string; kind: EncyclopediaKind; entries: readonly EncyclopediaEntry[]; total: number; showNames: boolean; showKinds?: boolean}>()
-const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void}>()
+const props = defineProps<{title: string; kind: EncyclopediaKind; entries: readonly EncyclopediaEntry[]; total: number; showNames: boolean; showKinds?: boolean}>()
+const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void; (event: 'columns', count: number): void}>()
+
+// =============== 网格列数 ===============
+// 直接读取 auto-fill 排出的列，末页不足一行时仍能计入空列。名称开关可能只改变列宽，不改变容器尺寸。
+const grid = ref<HTMLElement>()
+let observer: ResizeObserver | undefined
+function measureColumns(): void {
+  if (!grid.value?.clientWidth) return
+  const tracks = getComputedStyle(grid.value).gridTemplateColumns
+  if (tracks && tracks !== 'none') emit('columns', tracks.split(' ').length)
+}
+onMounted(() => {
+  measureColumns()
+  observer = new ResizeObserver(measureColumns)
+  if (grid.value) observer.observe(grid.value)
+})
+watch(() => props.showNames, measureColumns, {flush: 'post'})
+onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <template>
@@ -19,7 +37,7 @@ const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void}>()
       <div class="section-title"><Icon :icon="encyclopediaKindIcons[kind]" :width="18" :height="18" aria-hidden="true" /><h2>{{ title }}</h2><span class="section-count">{{ total }}</span></div>
       <div v-if="$slots.actions" class="section-actions"><slot name="actions" /></div>
     </header>
-    <div class="entry-grid" :class="{'with-names': showNames}">
+    <div ref="grid" class="entry-grid" :class="{'with-names': showNames}">
       <button v-for="entry in entries" :key="`${entry.kind}:${entry.id}`" type="button" class="entry-button ds-bracket-hover" :aria-label="`${entry.name.zh}，${encyclopediaKindLabels[entry.kind]}，${entry.group}`"
         :data-entry="`${entry.kind}:${entry.id}`" @click="emit('open', `${entry.kind}:${entry.id}`)">
         <EntryIcon :entry="entry" :size="40" />

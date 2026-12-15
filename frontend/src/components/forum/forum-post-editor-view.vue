@@ -60,6 +60,8 @@ import {
   type ForumTextStyleChange,
 } from '../../utils/forum-text-style'
 import {formatFileSize} from '../../utils/format'
+import type {MuteStatus} from '../../types/cocreator'
+import ForumMuteBanner from './forum-mute-banner.vue'
 import {forumColumnsExtensions} from './forum-editor-columns'
 import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
@@ -108,6 +110,7 @@ const props = defineProps<{
   readonly draft: ForumPostDraftModel
   readonly enabledCategories: ForumCategory[]
   readonly backLabel: string
+  readonly muteStatus?: MuteStatus | null
 }>()
 
 const emit = defineEmits<{
@@ -1685,6 +1688,10 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div v-if="muteStatus?.muted" class="editor-mute-wrap">
+      <ForumMuteBanner variant="self" compact :mute="muteStatus" />
+    </div>
+
     <!-- ~ 顶层二：固定全宽居中格式与插入工具条（加载原稿期间渲染同高骨架防止画布跳动） -->
     <div
       v-if="!isPlainMode && draft.loadingEditDetail"
@@ -2299,6 +2306,13 @@ onBeforeUnmount(() => {
   min-width: 0;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
+}
+
+.editor-mute-wrap {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+  flex-shrink: 0;
 }
 
 // =============== 顶层一：文档标题与发布栏 ===============

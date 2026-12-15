@@ -4,7 +4,7 @@ import {computed, reactive, ref, watch} from 'vue'
 import type {GamePortPreset, PortProto, RoomCreateForm} from '../../types/multiplayer'
 
 // =============== 创建房间表单与端口校验 ===============
-// 说明：控制链路在线时编辑和提交；人数/端口上限以服务端会话为准，关闭对话框或断线都保留已有草稿。
+// 说明：保持原生桌面表单结构，控制链路在线时编辑和提交，关闭或断线保留草稿。
 const props = defineProps<{
   show: boolean
   online: boolean
@@ -40,15 +40,8 @@ const form = reactive<{name: string; visibility: 'public' | 'private'; password:
 const ports = ref<PortDraft[]>([{id: 0, mode: 'tcp', proto: 'tcp', port: 8469, count: 1, label: '游戏'}])
 let nextPortId = 1
 const attempted = ref(false)
-const visibilityOptions = [
-  {label: '公开（大厅可见）', value: 'public'},
-  {label: '私密（仅限邀请码）', value: 'private'},
-]
 
 // =============== 游戏端口自动识别选项 ===============
-// 说明：协议下拉同时提供手动 TCP/UDP 与后端登记的游戏选项；选中游戏项会回填端口并锁定端口输入。
-// 使用：页面打开创建房间时探测并把 gamePortPresets 传入；本组件只负责展示、禁用与回填。
-// 边界：游戏未运行或无端口时选项禁用；自动结果不可用或过期时自动行退回手动协议，避免端口被锁死。
 type PortModeOption = {label: string; value: string; disabled?: boolean}
 type PortModeGroup = {type: 'group'; key: string; label: string; children: PortModeOption[]}
 const manualModeOptions: PortModeOption[] = [
@@ -68,8 +61,8 @@ function presetLabel(preset: GamePortPreset): string {
   return first ? `${preset.name}（${protoLabels[asPortProto(first.proto)]}）` : preset.name
 }
 function portModeOptions(decl: PortDraft): PortModeGroup[] {
-  const used = new Set(ports.value.filter(item => item.id !== decl.id && isGameMode(item.mode)).map(item => item.mode))
-  const gameOptions: PortModeOption[] = props.gamePortPresets.map(preset => {
+  const used = new Set(ports.value.filter((item) => item.id !== decl.id && isGameMode(item.mode)).map((item) => item.mode))
+  const gameOptions: PortModeOption[] = props.gamePortPresets.map((preset) => {
     const value = gameMode(preset.id)
     const usedByOther = used.has(value)
     return {
@@ -93,7 +86,7 @@ function portModeOptions(decl: PortDraft): PortModeGroup[] {
 function onModeChange(decl: PortDraft, value: unknown): void {
   if (typeof value !== 'string') return
   if (value.startsWith(GAME_MODE_PREFIX)) {
-    const preset = props.gamePortPresets.find(item => gameMode(item.id) === value)
+    const preset = props.gamePortPresets.find((item) => gameMode(item.id) === value)
     if (preset) applyGamePreset(decl, preset)
     return
   }
@@ -105,24 +98,23 @@ function onModeChange(decl: PortDraft, value: unknown): void {
 function applyGamePreset(decl: PortDraft, preset: GamePortPreset): void {
   const first = preset.ports[0]
   if (!preset.available || !first) return
-  if (ports.value.some(item => item.id !== decl.id && item.mode === gameMode(preset.id))) return
+  if (ports.value.some((item) => item.id !== decl.id && item.mode === gameMode(preset.id))) return
   decl.mode = gameMode(preset.id)
   decl.proto = asPortProto(first.proto)
   decl.port = first.port
   for (const extra of preset.ports.slice(1)) {
     if (ports.value.length >= props.maxPorts) break
     const proto = asPortProto(extra.proto)
-    if (ports.value.some(item => item.proto === proto && item.port === extra.port)) continue
+    if (ports.value.some((item) => item.proto === proto && item.port === extra.port)) continue
     ports.value.push({id: nextPortId++, mode: proto, proto, port: extra.port, count: 1, label: ''})
   }
 }
 
-// 说明：弹窗每次打开都会重新探测；自动行跟随最新结果，游戏不可用时退回手动协议。
 watch([() => props.gamePortPresets, () => props.presetsLoading], ([presets, loading]) => {
   if (loading) return
   for (const decl of ports.value) {
     if (!isGameMode(decl.mode)) continue
-    const preset = presets.find(item => gameMode(item.id) === decl.mode)
+    const preset = presets.find((item) => gameMode(item.id) === decl.mode)
     const first = preset?.ports[0]
     if (preset?.available && first) {
       decl.proto = asPortProto(first.proto)
@@ -133,8 +125,6 @@ watch([() => props.gamePortPresets, () => props.presetsLoading], ([presets, load
   }
 })
 
-// =============== 端口高级选项显隐 ===============
-// 说明：暂时隐藏“连续端口与名称”入口，创建流程只暴露协议与端口号；字段、校验与提交结构全部保留。
 const PORT_OPTIONS_VISIBLE = false
 
 const error = computed(() => {
@@ -189,18 +179,12 @@ function close(): void {
 <template>
   <n-modal :show="show" :mask-closable="!loading" :close-on-esc="!loading" @update:show="emit('update:show', $event)">
     <!-- ~ 创建房间弹窗 -->
-    <!-- * 说明：三段式平铺弹窗（标题栏 / 表单正文 / 底部动作栏），基础信息优先，端口声明紧随其后；创建后端口表不可修改 -->
+    <!-- * 说明：原生简洁三段表单，复用 Naive UI 单选与数字输入，无装饰胶囊与多余预设按钮 -->
     <!-- * 边界：当前 vueuc 焦点锁定只识别 div 根节点，保留外层 div 结构以支持 Tab 导航与 Esc 关闭 -->
     <div class="mp-modal create-dialog" role="dialog" aria-modal="true" aria-labelledby="create-title">
       <header class="modal-head">
         <h2 id="create-title">创建房间</h2>
-        <button
-          type="button"
-          class="modal-close-btn"
-          aria-label="关闭"
-          :disabled="loading"
-          @click="close"
-        >
+        <button type="button" class="modal-close-btn" aria-label="关闭" :disabled="loading" @click="close">
           <X :size="16" aria-hidden="true" />
         </button>
       </header>
@@ -218,47 +202,46 @@ function close(): void {
               />
             </label>
 
+            <div class="field">
+              <span>可见性</span>
+              <n-radio-group v-model:value="form.visibility" :disabled="!online || loading" class="vis-radio-group">
+                <n-radio value="public">公开（大厅可见）</n-radio>
+                <n-radio value="private">私密（仅限邀请码）</n-radio>
+              </n-radio-group>
+            </div>
+
             <div class="fields-pair">
               <label class="field">
-                <span>可见性</span>
-                <n-select
-                  v-model:value="form.visibility"
-                  :options="visibilityOptions"
-                  :disabled="!online || loading"
-                />
-              </label>
-              <label class="field">
-                <span>人数上限（含房主）</span>
+                <span>人数上限<small>含房主</small></span>
                 <n-input-number
                   v-model:value="form.maxMembers"
+                  class="type-display"
                   :min="2"
                   :max="maxMembers"
                   :precision="0"
                   :disabled="!online || loading"
                 />
               </label>
+              <label class="field">
+                <span>房间密码<small>可选</small></span>
+                <n-input
+                  v-model:value="form.password"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="留空则无需密码"
+                  maxlength="32"
+                  :disabled="!online || loading"
+                />
+              </label>
             </div>
-
-            <label class="field">
-              <span>房间密码<small>可选</small></span>
-              <n-input
-                v-model:value="form.password"
-                type="password"
-                show-password-on="click"
-                placeholder="留空则无需密码"
-                maxlength="32"
-                :disabled="!online || loading"
-              />
-            </label>
           </div>
 
-          <!-- ~ 游戏端口声明 -->
           <div class="ports-block">
             <div class="ports-heading">
               <h3>游戏端口</h3>
-              <span class="type-display">{{ ports.length }} / {{ maxPorts }}</span>
+              <span class="ports-count type-display">{{ ports.length }}/{{ maxPorts }}</span>
             </div>
-            <p class="port-hint">填写游戏实际监听的端口，或在协议中选择「戴森球计划」自动识别。</p>
+            <p class="port-hint">填写游戏实际监听的端口，或在协议下拉中选择「戴森球计划」自动识别。</p>
 
             <div class="ports-list">
               <div v-for="(decl, index) in ports" :key="decl.id" class="port-editor">
@@ -290,7 +273,7 @@ function close(): void {
                         class="port-delete-btn"
                         :disabled="!online || loading || ports.length <= 1"
                         :aria-label="`删除第 ${index + 1} 条端口`"
-                        @click="ports = ports.filter(item => item.id !== decl.id)"
+                        @click="ports = ports.filter((item) => item.id !== decl.id)"
                       >
                         <Trash2 :size="14" aria-hidden="true" />
                       </button>
@@ -321,13 +304,13 @@ function close(): void {
               :disabled="!online || loading || ports.length >= maxPorts"
               @click="addPort"
             >
-              <Plus :size="14" aria-hidden="true" />
+              <Plus :size="13" aria-hidden="true" />
               <span>添加端口</span>
             </button>
           </div>
 
           <p class="privacy-hint">
-            {{ form.visibility === 'public' ? '公开房间将在大厅展示，加入者可以看到你的网络地址；' : '私密房间不在大厅展示，创建后可生成邀请码分享给好友；' }}房间创建后不可修改端口。
+            {{ form.visibility === 'public' ? '公开房间会在大厅展示，加入者可以看到你的网络地址；' : '私密房间不在大厅展示，创建后可生成邀请码分享给好友；' }}房间创建后不可修改端口。
           </p>
 
           <p v-if="attempted && error" class="form-error" role="alert">{{ error }}</p>
@@ -347,7 +330,7 @@ function close(): void {
 
 <style scoped lang="scss">
 .mp-modal {
-  width: 480px;
+  width: 468px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 56px);
   display: flex;
@@ -369,7 +352,7 @@ function close(): void {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 15px 20px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
   flex-shrink: 0;
 
@@ -400,10 +383,7 @@ function close(): void {
     background: var(--ds-hover-bg);
   }
 
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
+  &:disabled { opacity: 0.4; cursor: default; }
 }
 
 .modal-form {
@@ -439,19 +419,24 @@ function close(): void {
     font-size: 11px;
   }
 
-  :deep(.n-input-number) {
-    width: 100%;
-  }
+  :deep(.n-input-number) { width: 100%; }
+}
+
+.vis-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 2px;
 }
 
 .fields-pair {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   gap: 12px;
 }
 
 .ports-block {
-  margin-top: 20px;
+  margin-top: 18px;
   padding-top: 16px;
   border-top: 1px solid var(--ds-border-subtle);
 }
@@ -459,7 +444,7 @@ function close(): void {
 .ports-heading {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: baseline;
   margin-bottom: 4px;
 
   h3 {
@@ -468,15 +453,15 @@ function close(): void {
     font-weight: 600;
     color: var(--ds-text-primary);
   }
+}
 
-  > span {
-    color: var(--ds-text-muted);
-    font-size: 12px;
-  }
+.ports-count {
+  color: var(--ds-text-muted);
+  font-size: 12px;
 }
 
 .port-hint {
-  margin: 0 0 12px;
+  margin: 0 0 11px;
   color: var(--ds-text-muted);
   font-size: 12px;
   line-height: 1.55;
@@ -491,7 +476,7 @@ function close(): void {
 
 .port-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr) 30px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) 30px;
   gap: 8px;
   align-items: center;
 }
@@ -519,38 +504,24 @@ function close(): void {
     background: var(--ds-error-bg);
   }
 
-  &:disabled {
-    opacity: 0.32;
-    cursor: default;
-  }
+  &:disabled { opacity: 0.32; cursor: default; }
 }
 
 .add-port-btn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 5px;
-  width: 100%;
-  height: 32px;
-  border: 1px dashed var(--ds-border-default);
-  border-radius: 4px;
+  padding: 4px 0;
+  border: none;
   background: transparent;
   color: var(--ds-text-secondary);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+  transition: color 140ms ease;
 
-  &:hover:not(:disabled) {
-    color: var(--ds-text-primary);
-    border-color: var(--ds-border-strong);
-    background: var(--ds-hover-bg);
-  }
-
-  &:disabled {
-    opacity: 0.42;
-    cursor: default;
-  }
+  &:hover:not(:disabled) { color: var(--ds-brand); }
+  &:disabled { opacity: 0.42; cursor: default; }
 }
 
 .port-options {
@@ -558,21 +529,15 @@ function close(): void {
   font-size: 11px;
   color: var(--ds-text-secondary);
 
-  summary {
-    cursor: pointer;
-    padding: 4px 0;
-  }
-
-  .fields-pair {
-    margin-top: 8px;
-  }
+  summary { cursor: pointer; padding: 4px 0; }
+  .fields-pair { margin-top: 8px; }
 }
 
 .privacy-hint {
-  margin: 16px 0 0;
+  margin: 14px 0 0;
   font-size: 11.5px;
   color: var(--ds-text-muted);
-  line-height: 1.65;
+  line-height: 1.6;
 }
 
 .form-error {

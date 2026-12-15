@@ -14,7 +14,9 @@ type requestError struct {
 	// Reason 职责：稳定错误码（unauthorized/passwordRequired/stale/unsupported/timeout/canceled/invalid/requestFailed）；使用：前端状态分支；边界：非空小写驼峰标识。
 	Reason string `json:"reason"`
 	// Message 职责：用户可读中文错误提示；使用：页面错误态或提示文案；边界：脱敏文案。
-	Message string `json:"message"`
+	Message           string            `json:"message"`
+	FieldErrors       map[string]string `json:"fieldErrors,omitempty"`
+	RetryAfterSeconds int               `json:"retryAfterSeconds,omitempty"`
 }
 
 // Error 将结构化社区错误序列化为 JSON 字符串。

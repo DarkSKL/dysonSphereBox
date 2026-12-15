@@ -1,19 +1,19 @@
 package forum
 
-// 文件职责：维护客户端论坛动态限制配置的拉取、按服务器作用域缓存、默认值回退、安全钳位与字节上限格式化。
+// 文件职责：维护客户端论坛动态限制配置的拉取、按会话缓存、默认值回退、安全钳位与字节上限格式化。
 // 使用：由 ForumService.Limits 拉取最新配置，并由发帖、编辑、回复、选图、拖图、封面、横幅与草稿校验读取当前生效上限。
 // 边界：连接旧版无 /client/forum/limits 端点的服务端时静默回退内置默认值，不暴露会话凭据，也不替代服务端最终校验。
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	api "DysonSphereBox/apiDefinition/forum"
-	"DysonSphereBox/core"
 	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/system/account"
 )
 
 // 论坛动态配置的安全上界（与服务端 config.yaml 硬安全上限对齐）。
@@ -38,11 +38,11 @@ const (
 	hardMaxQuotaBytes       = int64(1048576) << 20
 )
 
-var cachedLimitsStore = struct {
-	mu       sync.RWMutex
-	byServer map[string]api.ForumLimits
-}{
-	byServer: make(map[string]api.ForumLimits),
+// cachedLimitsStore 职责：保存当前会话的本地验证限制；使用：同步校验；边界：切换会话后旧值不可读取。
+var cachedLimitsStore struct {
+	mu         sync.RWMutex
+	sessionKey string
+	limits     api.ForumLimits
 }
 
 // DefaultLimits 返回与服务端 config.yaml 默认值完全一致的论坛限制配置。
@@ -108,46 +108,51 @@ func NormalizeLimits(raw api.ForumLimits) api.ForumLimits {
 			MaxAuthorBannerBytes: clampInt64Limit(raw.Files.MaxAuthorBannerBytes, defaults.Files.MaxAuthorBannerBytes, 1<<20, hardMaxAuthorBannerSize),
 			QuotaBytes:           clampInt64Limit(raw.Files.QuotaBytes, defaults.Files.QuotaBytes, 1<<20, hardMaxQuotaBytes),
 		},
+		CoCreatorPrivileges:    slices.Clone(raw.CoCreatorPrivileges),
+		GovernanceCapabilities: raw.GovernanceCapabilities,
+		MuteStatus:             raw.MuteStatus,
 	}
 }
 
-// QueryLimits 从当前应用服务器读取生效的论坛限制配置并刷新按服务器隔离的进程内缓存。
+// QueryLimits 从当前应用服务器读取生效的论坛限制配置并刷新会话缓存。
 // 职责：兼容旧版无此接口的服务端（404 静默回退默认值），成功拉取后同步调整本地预览注册表容量。
 // 使用：ForumService.Limits 调用。
 // 边界：鉴权失败或网络异常按标准论坛错误返回，不覆盖其他服务器的缓存项。
 func QueryLimits(ctx context.Context, input api.SessionRequest) (api.ForumLimits, error) {
+	if input.SessionKey == "" {
+		input.SessionKey = currentLimitsSessionKey()
+	}
 	result, err := DoJSON[api.ForumLimits](ctx, api.LimitsAPI, request.Input{
 		SessionKey:   input.SessionKey,
 		Force:        input.Force,
 		SnapshotOnly: input.SnapshotOnly,
 	})
-	serverKey := resolveLimitsServerKey(input.SessionKey)
 	if err != nil {
 		if domain, ok := err.(*requestError); ok && (domain.Reason == "notFound" || domain.Reason == "unsupported") {
 			fallback := DefaultLimits()
-			storeCachedLimits(serverKey, fallback)
+			storeCachedLimits(input.SessionKey, fallback)
 			return fallback, nil
 		}
 		return api.ForumLimits{}, err
 	}
 	normalized := NormalizeLimits(result)
-	storeCachedLimits(serverKey, normalized)
+	storeCachedLimits(input.SessionKey, normalized)
 	return normalized, nil
 }
 
-// ActiveLimits 返回当前服务器作用域下已缓存的生效论坛限制，未命中时回退默认值。
+// ActiveLimits 返回当前会话下已缓存的生效论坛限制，未命中时回退默认值。
 // 职责：供文件选择、拖入校验、发帖/编辑/回复校验、封面与横幅上传读取最新限制。
 // 使用：service/forum 与 helper/forum 校验流程同步调用。
 // 边界：不发起网络请求，不会阻塞桌面交互。
 func ActiveLimits(sessionKey string) api.ForumLimits {
-	serverKey := resolveLimitsServerKey(sessionKey)
-	if serverKey != "" {
-		cachedLimitsStore.mu.RLock()
-		cached, ok := cachedLimitsStore.byServer[serverKey]
-		cachedLimitsStore.mu.RUnlock()
-		if ok {
-			return cached
-		}
+	current := currentLimitsSessionKey()
+	if current == "" || (sessionKey != "" && current != sessionKey) {
+		return DefaultLimits()
+	}
+	cachedLimitsStore.mu.RLock()
+	defer cachedLimitsStore.mu.RUnlock()
+	if cachedLimitsStore.sessionKey == current {
+		return cachedLimitsStore.limits
 	}
 	return DefaultLimits()
 }
@@ -207,28 +212,24 @@ func FormatByteLimit(bytes int64) string {
 	}
 }
 
-func storeCachedLimits(serverKey string, limits api.ForumLimits) {
-	if serverKey == "" {
+// storeCachedLimits 职责：更新同会话限制；使用：成功读取或旧接口回退；边界：丢弃旧会话在途回执。
+func storeCachedLimits(sessionKey string, limits api.ForumLimits) {
+	cachedLimitsStore.mu.Lock()
+	if sessionKey == "" || sessionKey != currentLimitsSessionKey() {
+		cachedLimitsStore.mu.Unlock()
 		return
 	}
-	cachedLimitsStore.mu.Lock()
-	cachedLimitsStore.byServer[serverKey] = limits
+	cachedLimitsStore.sessionKey = sessionKey
+	cachedLimitsStore.limits = limits
 	cachedLimitsStore.mu.Unlock()
 	ensureLocalPreviewCapacity(limits.Post.MaxImages)
 }
 
-func resolveLimitsServerKey(sessionKey string) string {
-	if trimmed := strings.TrimSpace(sessionKey); trimmed != "" {
-		firstLine, _, _ := strings.Cut(trimmed, "\n")
-		if key := strings.TrimRight(strings.TrimSpace(firstLine), "/"); key != "" {
-			return key
-		}
-	}
-	core.ServerClientMu.Lock()
-	client := core.GLOBAL.ServerClient
-	core.ServerClientMu.Unlock()
-	if client != nil {
-		return strings.TrimRight(strings.TrimSpace(client.BaseURL()), "/")
+// currentLimitsSessionKey 职责：获取账号限制的真实作用域；使用：本地限制缓存；边界：未登录时使用默认限制。
+func currentLimitsSessionKey() string {
+	generation, subject, server, _, _, _, ok := account.VerifiedSession()
+	if ok {
+		return account.ScopeKey(generation, subject, server)
 	}
 	return ""
 }

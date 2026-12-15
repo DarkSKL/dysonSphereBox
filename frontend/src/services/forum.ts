@@ -3,6 +3,8 @@ import * as forumBindings from '../../wailsjs/go/forum/ForumService'
 import {forum as forumModels} from '../../wailsjs/go/models'
 import {ClipboardSetText} from '../../wailsjs/runtime/runtime'
 import {accountSessionKey, syncAccountSessionFromBackend, verifiedAccountSession} from '../pages/services/account'
+import {readUserMutedDetails, type ForumModerationTargetType, type UserMutedDetails} from '../types/cocreator'
+import {normalizeCoCreatorDirections, normalizeCoCreatorPrivileges, normalizeCoCreatorProfile} from './cocreator'
 import type {
   ForumAuthorProfile,
   ForumCategory,
@@ -38,7 +40,7 @@ import type {
 // 边界：不保存敏感令牌，不直接访问应用服务器；遇到登录失效或强制改密时同步重置前端会话。
 
 export class ForumError extends Error {
-  constructor(readonly reason: string, message: string) {
+  constructor(readonly reason: string, message: string, readonly details?: UserMutedDetails) {
     super(message)
   }
 }
@@ -60,6 +62,9 @@ const errorLabels: Record<string, string> = {
   unavailable: '论坛服务暂不可用，请稍后重试。',
   shareUnavailable: '当前服务端暂未开放帖子分享链接，请稍后再试。',
   forbidden: '当前账号无权执行该论坛操作。',
+  cannotModifySelf: '无法对本人执行此治理操作。',
+  protectedTarget: '目标账号受保护，无法执行此治理操作。',
+  userMuted: '当前账号处于禁言状态，暂时无法提交。',
   unsupported: '当前服务器暂未提供该社区论坛功能。',
   bridgeUnsupported: '当前客户端运行进程尚未包含最新社区接口，请重启客户端后重试。',
   timeout: '请求超时，请稍后重试。已填写的内容和所选文件会保留。',
@@ -73,10 +78,10 @@ function normalizeForumError(error: unknown): ForumError {
   if (error instanceof ForumError) return error
   const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
   const raw = typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : ''
-  let payload: {reason?: string; message?: string} = {}
+  let payload: Record<string, unknown> = {}
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object') payload = parsed
+    if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>
   } catch {
     // 非结构化异常走兜底提示
   }
@@ -84,7 +89,7 @@ function normalizeForumError(error: unknown): ForumError {
   const message = typeof payload.message === 'string' && payload.message.trim()
     ? payload.message.trim()
     : errorLabels[reason] || '连接社区论坛失败，请稍后重试。'
-  return new ForumError(reason, message)
+  return new ForumError(reason, message, reason === 'userMuted' ? readUserMutedDetails(payload) : undefined)
 }
 
 function assertBridgeMethod(name: keyof typeof forumBindings): void {
@@ -241,9 +246,20 @@ export async function fetchForumPosts(
 
 /** 读取作者公开主页资料与创作统计。 */
 export async function fetchForumAuthorProfile(authorId: number, force = false, snapshotOnly = false): Promise<ForumAuthorProfile> {
-  return runSessionCall('AuthorProfile', (sessionKey) =>
+  const result = await runSessionCall('AuthorProfile', (sessionKey) =>
     forumBindings.AuthorProfile(forumModels.AuthorProfileRequest.createFrom({sessionKey, authorId, force, snapshotOnly})),
-  ) as Promise<ForumAuthorProfile>
+  )
+  const coCreator = result.coCreator
+  return {
+    ...result,
+    coCreator: coCreator ? {
+      ...coCreator,
+      directions: normalizeCoCreatorDirections(coCreator.directions),
+      profile: coCreator.profile ? normalizeCoCreatorProfile(coCreator.profile) : null,
+      pinnedPosts: (coCreator.pinnedPosts ?? []) as ForumPostSummary[],
+    } : undefined,
+    governanceTarget: result.governanceTarget ?? undefined,
+  } as ForumAuthorProfile
 }
 
 /** 上传或替换当前登录作者的个人主页封面图片，返回最新封面路径。 */
@@ -297,9 +313,30 @@ export async function fetchForumMyPostDetail(postId: number, force = false, snap
 
 /** 读取服务端当前生效的论坛内容与附件限制配置（由服务端 config.yaml 驱动）。 */
 export async function fetchForumLimits(force = false, snapshotOnly = false): Promise<ForumLimits> {
-  return runSessionCall('Limits', (sessionKey) =>
+  const result = await runSessionCall('Limits', (sessionKey) =>
     forumBindings.Limits(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
-  ) as Promise<ForumLimits>
+  )
+  return {
+    ...result,
+    coCreatorPrivileges: result.coCreatorPrivileges ? normalizeCoCreatorPrivileges(result.coCreatorPrivileges) : undefined,
+    governanceCapabilities: result.governanceCapabilities ?? undefined,
+    muteStatus: result.muteStatus ?? undefined,
+  }
+}
+
+/** 设置或取消帖子精华，权限和目标状态由服务端校验。 */
+export function setForumPostFeatured(postId: number, featured: boolean): Promise<void> {
+  return runSessionCall('SetPostFeatured', () => forumBindings.SetPostFeatured(postId, featured))
+}
+
+/** 提交版务隐藏操作，帖子和回复使用各自的目标 ID。 */
+export function hideForumTarget(targetType: ForumModerationTargetType, targetId: number, reason: string): Promise<void> {
+  return runSessionCall('HideTarget', () => forumBindings.HideTarget(targetType, targetId, reason))
+}
+
+/** 版务撤回回复，父帖 ID 用于定位对话及刷新关联缓存。 */
+export function withdrawForumReplyByModerator(postId: number, replyId: number, reason: string): Promise<void> {
+  return runSessionCall('WithdrawReplyByModerator', () => forumBindings.WithdrawReplyByModerator(postId, replyId, reason))
 }
 
 /** 读取当前登录作者的托管配额与各状态帖子统计。 */
@@ -421,7 +458,6 @@ export function fetchForumPublicationReview(id: string): Promise<forumModels.Pub
 }
 
 export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number; replyId: number} | null>(null)
-export const forumAuthorTarget = shallowRef<{sessionKey: string; authorId: number} | null>(null)
 // 说明：跨路由跳转到社区个人页时传递目标分区与筛选状态，仅在匹配当前已验证会话时消费一次。
 export const forumSelfStudioTarget = shallowRef<{
   sessionKey: string
