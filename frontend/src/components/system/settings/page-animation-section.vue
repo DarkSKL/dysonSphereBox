@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(:root[data-theme='dark']) .bezier-switch {
+:root[data-theme='dark'] .bezier-switch {
   --bezier-bg: var(--ds-bg-panel);
   --bezier-glow-opacity: 0.42;
   --bezier-sheen-color: color-mix(in srgb, var(--ds-brand) 9%, transparent);

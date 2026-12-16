@@ -242,7 +242,7 @@ const placedIcons = computed<PlacedIcon[]>(() => {
   }
 }
 
-:global(html[data-theme='dark']) .blueprint-icon-slot.is-light-contrast {
+html[data-theme='dark'] .blueprint-icon-slot.is-light-contrast {
   filter: none;
 }
 </style>

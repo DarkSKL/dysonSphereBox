@@ -529,7 +529,7 @@ function removeNodeOnly(): void {
   }
 }
 
-:global(:root[data-theme='dark']) .node-image-stage {
+:root[data-theme='dark'] .node-image-stage {
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.34);
 
   &::before {

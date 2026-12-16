@@ -651,7 +651,7 @@ onBeforeUnmount(() => {
     0 2px 10px rgb(0 0 0 / 0.06);
 }
 
-:global(:root[data-theme='dark']) .sphere-drawer {
+:root[data-theme='dark'] .sphere-drawer {
   background: color-mix(in srgb, var(--ds-bg-panel) 82%, transparent);
   box-shadow:
     0 18px 48px rgb(0 0 0 / 0.56),

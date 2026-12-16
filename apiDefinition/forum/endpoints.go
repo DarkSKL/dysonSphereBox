@@ -124,8 +124,9 @@ var (
 		api.CacheSource{API: UpdatePostID, MatchTarget: true},
 		api.CacheSource{API: DeletePostID, MatchTarget: true},
 		api.CacheSource{API: EquipMyTitleID})
-	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（20 秒冷却与 5 分钟快照 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入或切换头衔后失效。
+	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（20 秒冷却与 5 分钟快照 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入、隐藏或切换头衔后失效。
 	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 20*time.Second, 5*time.Minute, false,
+		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
 		api.CacheSource{API: DeletePostID},

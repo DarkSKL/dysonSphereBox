@@ -1088,7 +1088,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global([data-theme='dark']) .selection-bubble {
+:root[data-theme='dark'] .selection-bubble {
   box-shadow:
     0 12px 28px rgb(0 0 0 / 0.48),
     0 0 0 1px rgb(76 194 255 / 0.12);
@@ -1242,7 +1242,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global([data-theme='dark']) .bubble-heading-menu {
+:root[data-theme='dark'] .bubble-heading-menu {
   box-shadow:
     0 12px 30px rgb(0 0 0 / 0.52),
     0 0 0 1px rgb(76 194 255 / 0.12);

@@ -445,7 +445,7 @@ function openExternalUrl(url?: string): void {
   }
 }
 
-:global(:root[data-theme='dark']) .forum-image-frame {
+:root[data-theme='dark'] .forum-image-frame {
   --bracket-color: rgb(76 194 255 / 0.72);
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.34);
 
@@ -613,7 +613,7 @@ function openExternalUrl(url?: string): void {
   }
 }
 
-:global(:root[data-theme='dark']) .forum-game-card:hover {
+:root[data-theme='dark'] .forum-game-card:hover {
   border-color: rgb(140 170 230 / 0.28);
 }
 
@@ -759,7 +759,7 @@ function openExternalUrl(url?: string): void {
   }
 }
 
-:global(:root[data-theme='dark']) .res-btn.is-primary {
+:root[data-theme='dark'] .res-btn.is-primary {
   border-color: rgb(76 194 255 / 0.32);
   background: rgb(76 194 255 / 0.1);
   color: var(--ds-brand);

@@ -1540,7 +1540,7 @@ onBeforeUnmount(() => {
   touch-action: none;
 }
 
-:global(:root[data-theme='dark']) .crop-stage-viewport {
+:root[data-theme='dark'] .crop-stage-viewport {
   background: #070b14;
 }
 

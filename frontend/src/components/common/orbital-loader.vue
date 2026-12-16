@@ -220,13 +220,13 @@ const svgStyle = computed(() => ({
 }
 
 // 夜间深空模式：为完整尺寸补充克制的蓝光与暖金太阳帆粒子，日间保持无彩色蓝图线稿。
-:global(:root[data-theme='dark']) .orbital-loader.tone-brand {
+:root[data-theme='dark'] .orbital-loader.tone-brand {
   --ol-sail: var(--ds-warning);
   --ol-glow: drop-shadow(0 0 5px rgb(76 194 255 / 0.45));
 }
 
-:global(:root[data-theme='dark']) .orbital-loader.is-micro,
-:global(:root[data-theme='dark']) .orbital-loader.is-compact {
+:root[data-theme='dark'] .orbital-loader.is-micro,
+:root[data-theme='dark'] .orbital-loader.is-compact {
   --ol-glow: none;
 }
 
