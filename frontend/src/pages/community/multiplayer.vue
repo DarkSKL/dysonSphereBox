@@ -129,9 +129,12 @@ watch(online, (next) => {
 watch(joinOpen, (open) => {
   if (!open && joinMode.value === 'room') joinTarget.value = ''
 })
-// 说明：缓存页面切走时关闭诊断抽屉，避免传送到页面外的遮罩覆盖其他路由。
+// 说明：缓存页面切走时关闭诊断抽屉与建房/加入弹窗并作废房间预览，避免传送到 body 的遮罩挡住目标页；建房草稿仍保留。
 onDeactivated(() => {
   diagnosticsOpen.value = false
+  createOpen.value = false
+  joinOpen.value = false
+  mp.clearResolved()
 })
 
 // =============== 大厅搜索与房间选择 ===============

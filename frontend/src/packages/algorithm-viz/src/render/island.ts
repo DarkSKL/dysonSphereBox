@@ -100,6 +100,7 @@ export class IslandLayer {
       j1: Math.floor((cz + hz) / TILE),
     };
     const previous = this.target;
+    if (previous && previous.i0 === rect.i0 && previous.i1 === rect.i1 && previous.j0 === rect.j0 && previous.j1 === rect.j1) return;
     this.target = rect;
     // 扩张立即进行：缺少的方块按离原平台的距离依次升起
     for (let i = rect.i0; i <= rect.i1; i++) {
@@ -160,7 +161,7 @@ export class IslandLayer {
       this.refreshBounds();
     }
     if (!this.animating.size) return;
-    for (const tile of Array.from(this.animating)) {
+    for (const tile of this.animating) {
       if (tile.delay > 0) {
         tile.delay -= dt;
         continue;
@@ -257,6 +258,7 @@ export class IslandLayer {
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.count = this.used;
     mesh.frustumCulled = false;
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     mesh.renderOrder = -10;
     this.group.add(mesh);
     return mesh;

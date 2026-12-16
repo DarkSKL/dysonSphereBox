@@ -466,7 +466,7 @@ const checkTooltip = computed(() =>
   z-index: 12;
   display: flex;
   max-width: calc(100% - 20px);
-  max-height: calc(100% - 56px);
+  max-height: calc(100% - var(--flow-top-inset, 56px) - 8px);
   flex-direction: column;
   pointer-events: auto;
 }
@@ -505,7 +505,8 @@ const checkTooltip = computed(() =>
   --bracket-size: 9px;
   --bracket-inset: -1px;
   display: flex;
-  width: min(286px, calc(100vw - 48px));
+  width: min(286px, calc(100cqi - 20px));
+  max-width: 100%;
   min-height: 0;
   max-height: 100%;
   flex-direction: column;

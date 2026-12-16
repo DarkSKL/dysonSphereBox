@@ -1368,12 +1368,12 @@ defineExpose({scrollToTop, scrollToProduction})
   width: 100%;
   height: 100%;
   flex-direction: column;
-  padding-top: 44px;
+  padding-top: var(--flow-top-inset, 44px);
   box-sizing: border-box;
   background: var(--ds-bg-panel);
 }
 .bus-shell.has-zones {
-  padding-top: 70px;
+  padding-top: var(--flow-top-inset, 70px);
 }
 
 .bus-head-viewport {

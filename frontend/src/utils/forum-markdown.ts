@@ -38,6 +38,7 @@ import {
   type ForumTableCellStyle,
 } from './forum-table-style'
 import {
+  escapeForumColumnsReservedLines,
   FORUM_COLUMNS_ATTRS,
   FORUM_COLUMNS_DEFAULT_LEFT,
   formatForumColumnsOpenToken,
@@ -872,8 +873,8 @@ function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle
         }
         return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
       }
-      const leftMd = serializeCol(cols[0])
-      const rightMd = serializeCol(cols[1])
+      const leftMd = escapeForumColumnsReservedLines(serializeCol(cols[0]))
+      const rightMd = escapeForumColumnsReservedLines(serializeCol(cols[1]))
       const segments: string[] = [header]
       if (leftMd) segments.push(leftMd)
       segments.push(':::column')

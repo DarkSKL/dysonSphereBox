@@ -16,6 +16,7 @@ import {useThemeMode} from './useThemeMode'
 // 说明：与 viewer-panel 的 props 一一对应；用读取函数交给桥接，保证桥接读到的是最新响应式值。
 export interface UseBlueprintViewerOptions {
   container: Ref<HTMLElement | null>
+  visible: () => boolean
   code: () => string
   revision: () => number
   interactive: () => boolean
@@ -41,6 +42,7 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   const isLoadingViewer = ref(false)
   const viewerError = ref('')
   const buildingCount = ref(0)
+  let pendingFocus = false
 
   // 主题端口：桥接只读取当前应用主题与就绪状态，写入仍由 useThemeMode 独占
   const themePort: BlueprintEditorThemePort = {
@@ -60,7 +62,13 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
     },
     theme: themePort,
     events: {
-      onReady: value => emit('ready', value),
+      onReady: value => {
+        if (pendingFocus) {
+          pendingFocus = false
+          bridge.focusRequested()
+        }
+        emit('ready', value)
+      },
       onSelect: value => emit('select', value),
       onError: value => emit('error', value),
       onStateChange: (state: BlueprintViewerBridgeState) => {
@@ -72,24 +80,31 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   })
 
   // =============== 生命周期 ===============
-  // 说明：DOM 更新后再激活，使首次挂载与缓存恢复都能读取容器尺寸；
-  //       等待期间可能被 onDeactivated 打断，因此用 activated 在 nextTick 后复检，避免失活后重新建实例。
-  let activated = true
-  const activate = async (): Promise<void> => {
-    activated = true
+  // 立体标签用 visibility 保留尺寸，切出时需要显式停帧。页面失活与标签隐藏任一成立都不能恢复渲染。
+  let activated = false
+  const syncVisibility = async (): Promise<void> => {
+    if (!activated || !options.visible()) {
+      bridge.deactivate()
+      return
+    }
     await nextTick()
-    if (!activated) return
-    await bridge.activate()
+    if (activated && options.visible()) await bridge.activate()
   }
 
-  onMounted(() => { void activate() })
-  onActivated(() => { void activate() })
+  const activate = (): void => { activated = true; void syncVisibility() }
+  onMounted(activate)
+  onActivated(activate)
+  watch(options.visible, syncVisibility)
   onDeactivated(() => { activated = false; bridge.deactivate() })
   onBeforeUnmount(() => { activated = false; bridge.dispose() })
 
   // =============== 输入同步 ===============
   watch(() => options.selectedBuildings(), indices => bridge.selectBuildings(indices))
-  watch(() => options.focusRevision(), () => bridge.focusRequested())
+  // 切回立体标签后先恢复最新蓝图与选中态，再执行隐藏期间最后一次定位请求。
+  watch(options.focusRevision, () => {
+    if (bridge.isReady() && options.visible()) bridge.focusRequested()
+    else pendingFocus = true
+  })
   watch(() => [options.code(), options.revision()], () => bridge.load())
   watch(themeMode, mode => bridge.setTheme(mode))
 

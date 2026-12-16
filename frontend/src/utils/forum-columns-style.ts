@@ -24,8 +24,14 @@ const COLUMN_DIVIDER_RE = /^:::column$/
 const COLUMNS_CLOSE_RE = /^:::$/
 const FENCE_MARKER_RE = /^\s{0,3}(`{3,}|~{3,})/
 
-/** 将任意左栏占比值归一化为 25..75 整数；无效时回退默认 50。 */
+/** 将任意左栏占比值归一化为 25..75 整数；缺省、空串或无效值回退默认 50。 */
 export function normalizeForumColumnsLeftRatio(raw: unknown): number {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') {
+    return FORUM_COLUMNS_DEFAULT_LEFT
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return FORUM_COLUMNS_DEFAULT_LEFT
+  }
   const num = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(num)) return FORUM_COLUMNS_DEFAULT_LEFT
   const rounded = Math.round(num)
@@ -59,6 +65,39 @@ export function formatForumColumnsOpenToken(leftRatio?: number): string {
   const left = normalizeForumColumnsLeftRatio(leftRatio)
   if (left === FORUM_COLUMNS_DEFAULT_LEFT) return ':::columns'
   return `:::columns[${left}:${100 - left}]`
+}
+
+/** 转义栏内非代码块中零缩进的保留分栏标记行（:::/:::column/:::columns），防止正文文本提前截断双栏块。 */
+export function escapeForumColumnsReservedLines(markdown: string): string {
+  if (!markdown || !markdown.includes(':::')) return markdown
+  const lines = markdown.split('\n')
+  let activeFenceChar = ''
+  let activeFenceLen = 0
+  let changed = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].replace(/\r$/, '')
+    const fenceMatch = FENCE_MARKER_RE.exec(rawLine)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]
+      const ch = marker[0]
+      if (!activeFenceChar) {
+        activeFenceChar = ch
+        activeFenceLen = marker.length
+      } else if (ch === activeFenceChar && marker.length >= activeFenceLen && /^\s*$/.test(rawLine.slice(fenceMatch[0].length))) {
+        activeFenceChar = ''
+        activeFenceLen = 0
+      }
+      continue
+    }
+    if (activeFenceChar) continue
+
+    if (COLUMNS_CLOSE_RE.test(rawLine) || COLUMN_DIVIDER_RE.test(rawLine) || COLUMNS_OPEN_RE.test(rawLine)) {
+      lines[i] = `\\${lines[i]}`
+      changed = true
+    }
+  }
+  return changed ? lines.join('\n') : markdown
 }
 
 /** 向 markdown-it 实例注册正文双栏排版块解析规则。 */

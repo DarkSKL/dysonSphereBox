@@ -19,6 +19,7 @@ const props = defineProps<{
   initialItemId?: number
   x: number
   y: number
+  maxHeight?: number
   flipped?: boolean
   originY?: number
 }>()
@@ -27,7 +28,9 @@ const emit = defineEmits<{(event: 'close'): void}>()
 const PANEL_H = 444
 
 const searchInput = ref<HTMLInputElement | null>(null)
+const innerWrap = ref<HTMLElement | null>(null)
 const gridWrap = ref<HTMLElement | null>(null)
+const isPanelScrollable = ref(false)
 const isGridScrollable = ref(false)
 const query = ref('')
 const customRateText = ref('60')
@@ -382,22 +385,27 @@ const estimateFor = (option: DownstreamRecipeOption): PreviewEstimate | null => 
 const activePreview = computed(() => activeOption.value ? estimateFor(activeOption.value) : null)
 
 // =============== 浮层位置与触发原点 ===============
-// 说明：面板位于 VueFlow 缩放层（#zoom-pane）内，直接使用画布流坐标定位，与流程图节点卡片同步缩放与平移。
+// 说明：面板位于 VueFlow 缩放层（#zoom-pane）或总线视口层内，按当前可用高度约束最大高度，避免矮画布裁切底部预览区。
+const panelMaxHeight = computed(() => Math.min(PANEL_H, Math.max(120, Math.floor(props.maxHeight ?? PANEL_H))))
+
 const panelStyle = computed(() => {
-  const originY = Math.min(Math.max(0, props.originY ?? 18), PANEL_H)
+  const originY = Math.min(Math.max(0, props.originY ?? 18), panelMaxHeight.value)
   return {
     left: `${props.x}px`,
     top: `${props.y}px`,
     '--origin': `${props.flipped ? '100%' : '0'} ${originY}px`,
+    '--panel-max-h': `${Math.max(118, panelMaxHeight.value - 2)}px`,
   }
 })
 
-// 仅在配方网格存在纵向溢出时阻止画布滚轮缩放，使列表滚动与画布缩放互不干扰。
+// 仅在浮层或配方网格存在纵向溢出时阻止画布滚轮缩放，使列表滚动与画布缩放互不干扰。
 const syncGridScrollable = (): void => {
-  const el = gridWrap.value
-  isGridScrollable.value = Boolean(el && el.scrollHeight > el.clientHeight + 1)
+  const inner = innerWrap.value
+  const grid = gridWrap.value
+  isPanelScrollable.value = Boolean(inner && inner.scrollHeight > inner.clientHeight + 1)
+  isGridScrollable.value = Boolean(grid && grid.scrollHeight > grid.clientHeight + 1)
 }
-watch(groupedRecipes, () => {
+watch([groupedRecipes, panelMaxHeight, isPartialActive, () => outputCandidates.value.length], () => {
   void nextTick(syncGridScrollable)
 }, {immediate: true})
 
@@ -510,7 +518,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
   <!-- * 依赖：useQuantWorkspace 下游配方查询、精确单机速率估算与原子扩展方法 -->
   <!-- * 边界：带 nopan/nodrag 避免误拖画布，仅在网格溢出时加 nowheel；内容退进 1px 并按切角裁切，无下游配方时展示空提示 -->
   <div class="xpanel nopan nodrag" :style="panelStyle" role="dialog" :aria-label="`${w.itemName(activeItemId)} 向后扩展`" @click.stop @mousedown.stop @dblclick.stop @contextmenu.prevent.stop>
-    <div class="xp-inner">
+    <div ref="innerWrap" class="xp-inner" :class="{nowheel: isPanelScrollable}">
       <!-- 第一层：搜索 -->
       <div class="xp-search">
         <ItemIcon :name="w.itemName(activeItemId)" :size="18" />
@@ -851,16 +859,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
   from { opacity: 0; transform: scale(0.96); }
   to { opacity: 1; transform: none; }
 }
-// 内容退进 1px 并按切角裁切；纵向弹性限高在 PANEL_H 内，保证扩展出部分消耗行时底部预览区永不被画布裁切。
+// 内容退进 1px 并按切角裁切；纵向按可用视口动态限高并在极矮画布下启用整面板内部滚动，防止底部预览区被裁切。
 .xp-inner {
   display: flex;
-  max-height: 442px;
+  max-height: var(--panel-max-h, 442px);
   flex-direction: column;
   margin: 1px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
 }
 
-.xp-search { display: flex; height: 40px; align-items: center; gap: 9px; padding: 0 12px 0 13px; border-bottom: 1px solid var(--ds-border-subtle); }
+.xp-search { display: flex; height: 40px; flex-shrink: 0; align-items: center; gap: 9px; padding: 0 12px 0 13px; border-bottom: 1px solid var(--ds-border-subtle); }
 .xp-search input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--ds-text-primary); font-size: 12.5px; outline: none; }
 .xp-search input::placeholder { color: var(--ds-text-muted); }
 .xp-remove { display: inline-flex; width: 22px; height: 22px; flex: 0 0 auto; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 2px; padding: 0; background: transparent; color: var(--ds-text-muted); cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
@@ -868,7 +879,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 .xp-remove:disabled { opacity: .4; cursor: not-allowed; }
 .xp-search kbd { padding: 0 4px; border: 1px solid var(--ds-border-default); border-radius: 2px; color: var(--ds-text-muted); font-family: var(--ds-font-display); font-size: 9.5px; line-height: 15px; }
 
-.xp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px 2px; }
+.xp-row { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px 2px; }
 .xp-label { color: var(--ds-text-muted); font-size: 10.5px; white-space: nowrap; }
 .seg { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px; border-radius: 2px; background: var(--recess-bg); box-shadow: inset 0 0 0 1px var(--ds-border-subtle); }
 .seg-sep { width: 1px; height: 12px; margin: 0 2px; background: var(--ds-border-default); opacity: 0.7; }
@@ -890,7 +901,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 .xp-partial-bar.is-warn { border-color: var(--ds-warning-border); background: var(--ds-warning-bg); color: var(--ds-warning); }
 .xp-partial-bar.is-err { border-color: var(--ds-error-border); background: var(--ds-error-bg); color: var(--ds-error); }
 
-.xp-hint { display: flex; min-height: 20px; align-items: baseline; gap: 6px; padding: 5px 12px 3px; color: var(--ds-text-muted); font-size: 10.5px; line-height: 1.4; }
+.xp-hint { display: flex; min-height: 20px; flex-shrink: 0; align-items: baseline; gap: 6px; padding: 5px 12px 3px; color: var(--ds-text-muted); font-size: 10.5px; line-height: 1.4; }
 .xp-hint-tag { flex: 0 0 auto; padding: 0 4px; border: 1px solid var(--ds-border-default); border-radius: 2px; font-size: 9.5px; font-weight: 500; line-height: 15px; }
 .xp-hint-tag.is-brand { border-color: color-mix(in srgb, var(--ds-brand) 45%, transparent); background: color-mix(in srgb, var(--ds-brand) 10%, transparent); color: var(--ds-brand); }
 .xp-hint-tag.is-warn { border-color: color-mix(in srgb, var(--ds-warning) 48%, transparent); background: color-mix(in srgb, var(--ds-warning) 10%, transparent); color: var(--ds-warning); }
@@ -898,7 +909,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 .xp-hint-tag.is-muted { color: var(--ds-text-secondary); }
 .xp-hint-text { min-width: 0; color: var(--ds-text-secondary); }
 
-.xp-grid-wrap { position: relative; flex: 1 1 auto; min-height: 88px; max-height: 220px; overflow-y: auto; padding: 4px 12px 12px; }
+.xp-grid-wrap { position: relative; flex: 1 1 auto; min-height: 60px; max-height: 220px; overflow-y: auto; padding: 4px 12px 12px; }
 .xp-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
 .xp-group { grid-column: 1 / -1; padding: 8px 1px 2px; color: var(--ds-text-muted); font-size: 10px; }
 .xp-tile { position: relative; display: flex; height: 50px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 2px; border: 1px solid transparent; border-radius: 2px; background: var(--recess-bg); color: var(--ds-text-secondary); cursor: pointer; transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease, transform 100ms var(--ease-out); }
@@ -908,7 +919,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeyDown))
 .xp-tile i { position: absolute; top: 4px; right: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--ds-warning); }
 .xp-empty { margin: 0; padding: 22px 0; color: var(--ds-text-muted); font-size: 11px; text-align: center; }
 
-.xp-foot { display: flex; min-height: 68px; flex-direction: column; gap: 6px; padding: 10px 13px 11px; border-top: 1px solid var(--ds-border-subtle); background: var(--ds-bg-panel); }
+.xp-foot { display: flex; min-height: 68px; flex-shrink: 0; flex-direction: column; gap: 6px; padding: 10px 13px 11px; border-top: 1px solid var(--ds-border-subtle); background: var(--ds-bg-panel); }
 .xp-foot-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .xp-foot-name { display: flex; min-width: 0; align-items: center; gap: 6px; font-size: 12.5px; }
 .xp-foot-name strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

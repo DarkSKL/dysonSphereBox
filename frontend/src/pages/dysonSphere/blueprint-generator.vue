@@ -260,7 +260,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
       </header>
       <div class="preview-body">
         <div id="preview-panel-preview" class="preview-stage" :class="{'is-hidden': previewTab !== 'preview'}" role="tabpanel" aria-labelledby="preview-tab-preview" :aria-hidden="previewTab !== 'preview'">
-          <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="previewSelectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
+          <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :visible="showBlueprintRegion && previewTab === 'preview'" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="previewSelectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
           <div v-if="!w.code || !w.showPreview" class="preview-empty">
             <OrbitalLoader v-if="!w.code && w.generating" size="lg" />
             <Sparkles v-else :size="22" />

@@ -99,10 +99,11 @@ func (s *NotificationService) keepConnected(parent context.Context, initial noti
 	}
 }
 
-// 职责：将可信通知解释为社区数据可能变化；使用：收到建连、通知或撤回帧时；边界：原会话只标脏，后续视图读取才会重验。
+// markCommunityStale 职责：标记可能变化的社区缓存，包含论坛限制与子回复；使用：收到建连、消息或撤回事件时；边界：仅标脏当前会话，后续视图读取才会重验。
 func (s *NotificationService) markCommunityStale(session notification.Session) {
 	account.ServerRequests().MarkStale(requestcache.Scope{ID: session.Key, Context: session.Context},
-		forumAPI.CategoriesAPI.ID, forumAPI.PostsAPI.ID, forumAPI.PostDetailAPI.ID, forumAPI.RepliesAPI.ID,
+		forumAPI.CategoriesAPI.ID, forumAPI.LimitsAPI.ID, forumAPI.PostsAPI.ID, forumAPI.PostDetailAPI.ID,
+		forumAPI.RepliesAPI.ID, forumAPI.ReplyChildrenAPI.ID,
 		forumAPI.AuthorProfileAPI.ID, forumAPI.MyPostsAPI.ID, forumAPI.MyPostDetailAPI.ID, forumAPI.MyOverviewAPI.ID,
 		forumAPI.MyTitlesAPI.ID, forumAPI.TitleStylesheetAPI.ID, communityAPI.BannersAPI.ID,
 	)

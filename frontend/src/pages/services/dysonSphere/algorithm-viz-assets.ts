@@ -19,7 +19,8 @@ const modelFiles = import.meta.glob<string>([
   '!**/rocket.glb',
   '!**/space-capsule.glb',
   '!**/stone-wall.glb',
-  '!**/energy-exchanger-mcl-*.glb',
+  '!**/energy-exchanger-1.glb',
+  '!**/energy-exchanger-2.glb',
 ], {query: '?url', import: 'default', eager: true})
 
 // 涂装遮罩：游戏只把材质颜色染在贴图 alpha 通道标出的涂装区，GLB 的贴图没有保留这个通道，单独以图片提供。
@@ -35,10 +36,16 @@ for (const [path, url] of Object.entries(lightFiles)) {
   maskUrls[path.slice(path.lastIndexOf('/') + 1, -'.webp'.length)] = url
 }
 
+// 能量枢纽拆分为多姿态模型文件后，平面预览不携带蓝图运行参数，默认复用基础姿态 energy-exchanger-0。
+const modelFileKeyAliases: Readonly<Record<string, string>> = {
+  'energy-exchanger-0': 'energy-exchanger',
+}
+
 const knownModelKeys = new Set(ALGORITHM_VIZ_MODEL_KEYS)
 const modelUrls: Record<string, string> = {}
 for (const [path, url] of Object.entries(modelFiles)) {
-  const key = path.slice(path.lastIndexOf('/') + 1, -'.glb'.length)
+  const fileKey = path.slice(path.lastIndexOf('/') + 1, -'.glb'.length)
+  const key = modelFileKeyAliases[fileKey] ?? fileKey
   if (knownModelKeys.has(key)) modelUrls[key] = url
 }
 

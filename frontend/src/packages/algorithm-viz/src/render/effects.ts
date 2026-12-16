@@ -115,6 +115,7 @@ export class RingLayer {
   }
 
   update(dt: number): void {
+    if (dt <= 0) return;
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const ring = this.rings[i];
       ring.t += dt / ring.duration;

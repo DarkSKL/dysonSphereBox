@@ -21,6 +21,13 @@ const selectedNode = defineModel<string | null>('selected', {default: null})
 const cascadeOpen = defineModel<boolean>('cascadeOpen', {default: false})
 const flowId = 'quant-flow'
 const stageEl = ref<HTMLElement | null>(null)
+const stageSize = ref({width: 0, height: 0})
+const overlayTopEl = ref<HTMLElement | null>(null)
+const overlayTopHeight = ref(28)
+// 顶部避让高度：工具栏在窄画布自动折行或展开多目标图例时动态撑开，避免遮挡总线表首行与右键扩展浮层。
+const overlayTopInset = computed(() => Math.max(44, Math.ceil(overlayTopHeight.value) + 16))
+let overlayTopObserver: ResizeObserver | null = null
+let stageObserver: ResizeObserver | null = null
 const busTableRef = ref<InstanceType<typeof BusTable> | null>(null)
 const {fitView, zoomIn, zoomOut, setCenter, findNode, getNodes, onNodesInitialized, viewport} = useVueFlow(flowId)
 ensureFactoryIcons()
@@ -155,6 +162,7 @@ const edges = computed(() => flowEdgeBase.value.map(edge => ({
 // 说明：支持点击卡片右下角「+」、右键卡片或从输出端口/「+」向右拖线松手弹出四层扩展面板，面板渲染在 VueFlow 缩放层内，与节点卡片同步缩放与平移。
 const PANEL_W = 340
 const PANEL_H = 444
+const PANEL_MIN_H = 120
 const PANEL_GAP = 12
 interface ExtendPanelState {
   nodeId: string
@@ -178,6 +186,19 @@ const contextMenuPos = computed(() => {
   const baseY = live?.position.y ?? fallback?.position.y ?? 0
   return {x: baseX + menu.x, y: baseY + menu.y}
 })
+
+// 按当前画布剩余高度（扣除顶部折行工具栏与底部留白）动态计算浮层限高；缩放层内按当前 zoom 换算回流坐标高度。
+const resolvePanelMaxHeight = (anchor: ExtendPanelState['anchor'], stageHeight: number, zoom: number): number => {
+  const availablePx = Math.max(PANEL_MIN_H, Math.floor(stageHeight - overlayTopInset.value - 10))
+  if (anchor === 'stage') return Math.min(PANEL_H, availablePx)
+  return Math.min(PANEL_H, Math.max(PANEL_MIN_H, Math.floor(availablePx / (zoom || 1))))
+}
+const contextMenuMaxHeight = computed(() => {
+  const menu = contextMenu.value
+  if (!menu) return PANEL_H
+  const h = stageSize.value.height || stageEl.value?.getBoundingClientRect().height || (PANEL_H + overlayTopInset.value + 10)
+  return resolvePanelMaxHeight(menu.anchor, h, viewport.value.zoom || 1)
+})
 const dragWire = ref<{path: string; badgeX: number; badgeY: number; itemName: string} | null>(null)
 let cleanupDragListeners: (() => void) | null = null
 let suppressNextNodeClick = false
@@ -189,19 +210,21 @@ const clampNum = (value: number, lo: number, hi: number): number => Math.min(Mat
 const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: number; y: number}}): void => {
   const rect = stageEl.value?.getBoundingClientRect()
   if (!rect) return
+  stageSize.value = {width: rect.width, height: rect.height}
   const {x: vx, y: vy, zoom: rawZoom} = viewport.value
   const zoom = rawZoom || 1
-  // 将当前画布可视区（避开顶部工具栏）换算为流坐标，仅在打开瞬间计算初始停靠边与防裁切位置，之后随画布自由缩放平移。
+  const panelH = resolvePanelMaxHeight(options?.at ? 'canvas' : 'node', rect.height, zoom)
+  // 将当前画布可视区（避开顶部工具栏）换算为流坐标，按当前剩余高度计算初始停靠边与防裁切位置。
   const viewMinX = (10 - vx) / zoom
   const viewMaxX = (rect.width - 10 - vx) / zoom
-  const viewMinY = (46 - vy) / zoom
+  const viewMinY = (overlayTopInset.value - vy) / zoom
   const viewMaxY = (rect.height - 10 - vy) / zoom
 
   if (options?.at) {
     const left = clampNum(options.at.x, viewMinX, viewMaxX - PANEL_W)
-    const top = clampNum(options.at.y, viewMinY, viewMaxY - PANEL_H)
+    const top = clampNum(options.at.y, viewMinY, viewMaxY - panelH)
     selectedNode.value = nodeId
-    contextMenu.value = {nodeId, itemId: options.itemId, anchor: 'canvas', x: left, y: top, flipped: false, originY: 16}
+    contextMenu.value = {nodeId, itemId: options.itemId, anchor: 'canvas', x: left, y: top, flipped: false, originY: Math.min(16, panelH)}
     return
   }
 
@@ -223,8 +246,8 @@ const openExtendPanel = (nodeId: string, options?: {itemId?: number; at?: {x: nu
     }
   }
   left = clampNum(left, viewMinX, viewMaxX - PANEL_W)
-  top = clampNum(top, viewMinY, viewMaxY - PANEL_H)
-  const originY = clampNum(nodeY + nodeH - 14 - top, 0, PANEL_H)
+  top = clampNum(top, viewMinY, viewMaxY - panelH)
+  const originY = clampNum(nodeY + nodeH - 14 - top, 0, panelH)
   selectedNode.value = nodeId
   contextMenu.value = {
     nodeId,
@@ -245,9 +268,11 @@ const openContextMenuAt = (nodeId: string, _event: MouseEvent | TouchEvent, item
 const openExtendFromBus = ({nodeId, itemId, anchorRect}: {nodeId: string; itemId?: number; anchorRect: DOMRect}): void => {
   const stageRect = stageEl.value?.getBoundingClientRect()
   if (!stageRect) return
+  stageSize.value = {width: stageRect.width, height: stageRect.height}
+  const panelH = resolvePanelMaxHeight('stage', stageRect.height, 1)
   const viewMinX = 10
   const viewMaxX = stageRect.width - 10
-  const viewMinY = 48
+  const viewMinY = overlayTopInset.value
   const viewMaxY = stageRect.height - 10
   const relRight = anchorRect.right - stageRect.left
   const relLeft = anchorRect.left - stageRect.left
@@ -260,11 +285,52 @@ const openExtendFromBus = ({nodeId, itemId, anchorRect}: {nodeId: string; itemId
     flipped = true
   }
   left = clampNum(left, viewMinX, viewMaxX - PANEL_W)
-  const top = clampNum(relTop - 24, viewMinY, viewMaxY - PANEL_H)
-  const originY = clampNum(relTop + anchorRect.height / 2 - top, 0, PANEL_H)
+  const top = clampNum(relTop - 24, viewMinY, viewMaxY - panelH)
+  const originY = clampNum(relTop + anchorRect.height / 2 - top, 0, panelH)
   selectedNode.value = nodeId
   contextMenu.value = {nodeId, itemId, anchor: 'stage', x: left, y: top, flipped, originY}
 }
+
+// 工具栏折行、拖动分隔条缩短画布或缩放变化时重新钳制浮层落点，避免已展开面板被顶部工具栏或底边裁切。
+watch([overlayTopInset, () => stageSize.value.width, () => stageSize.value.height, () => viewport.value.zoom], () => {
+  const menu = contextMenu.value
+  if (!menu) return
+  const rect = stageEl.value?.getBoundingClientRect()
+  const width = stageSize.value.width || rect?.width || 0
+  const height = stageSize.value.height || rect?.height || 0
+  if (width <= 0 || height <= 0) return
+
+  if (menu.anchor === 'stage') {
+    const panelH = resolvePanelMaxHeight('stage', height, 1)
+    const nextX = clampNum(menu.x, 10, width - 10 - PANEL_W)
+    const nextY = clampNum(menu.y, overlayTopInset.value, height - 10 - panelH)
+    const nextOriginY = clampNum(menu.originY, 0, panelH)
+    if (nextX !== menu.x || nextY !== menu.y || nextOriginY !== menu.originY) {
+      contextMenu.value = {...menu, x: nextX, y: nextY, originY: nextOriginY}
+    }
+    return
+  }
+
+  const {x: vx, y: vy, zoom: rawZoom} = viewport.value
+  const zoom = rawZoom || 1
+  const panelH = resolvePanelMaxHeight(menu.anchor, height, zoom)
+  const viewMinX = (10 - vx) / zoom
+  const viewMaxX = (width - 10 - vx) / zoom
+  const viewMinY = (overlayTopInset.value - vy) / zoom
+  const viewMaxY = (height - 10 - vy) / zoom
+  const live = menu.anchor === 'node' ? findNode(menu.nodeId) : null
+  const fallback = menu.anchor === 'node' ? nodeById.value.get(menu.nodeId) : null
+  const baseX = menu.anchor === 'node' ? (live?.position.x ?? fallback?.position.x ?? 0) : 0
+  const baseY = menu.anchor === 'node' ? (live?.position.y ?? fallback?.position.y ?? 0) : 0
+  const nextFlowX = clampNum(baseX + menu.x, viewMinX, viewMaxX - PANEL_W)
+  const nextFlowY = clampNum(baseY + menu.y, viewMinY, viewMaxY - panelH)
+  const nextX = nextFlowX - baseX
+  const nextY = nextFlowY - baseY
+  const nextOriginY = clampNum(menu.originY, 0, panelH)
+  if (nextX !== menu.x || nextY !== menu.y || nextOriginY !== menu.originY) {
+    contextMenu.value = {...menu, x: nextX, y: nextY, originY: nextOriginY}
+  }
+})
 
 const startExtendDrag = (nodeId: string, itemId: number, event: MouseEvent): void => {
   const rect = stageEl.value?.getBoundingClientRect()
@@ -358,9 +424,36 @@ const onCanvasKeyDown = (event: KeyboardEvent): void => {
     }
   }
 }
-onMounted(() => window.addEventListener('keydown', onCanvasKeyDown))
+onMounted(() => {
+  window.addEventListener('keydown', onCanvasKeyDown)
+  if (overlayTopEl.value) {
+    overlayTopHeight.value = overlayTopEl.value.getBoundingClientRect().height || 28
+    if (typeof ResizeObserver !== 'undefined') {
+      overlayTopObserver = new ResizeObserver(entries => {
+        const entry = entries[0]
+        if (entry) overlayTopHeight.value = entry.contentRect.height
+      })
+      overlayTopObserver.observe(overlayTopEl.value)
+    }
+  }
+  if (stageEl.value) {
+    const rect = stageEl.value.getBoundingClientRect()
+    stageSize.value = {width: rect.width, height: rect.height}
+    if (typeof ResizeObserver !== 'undefined') {
+      stageObserver = new ResizeObserver(entries => {
+        const entry = entries[0]
+        if (entry) stageSize.value = {width: entry.contentRect.width, height: entry.contentRect.height}
+      })
+      stageObserver.observe(stageEl.value)
+    }
+  }
+})
 onBeforeUnmount(() => {
   cleanupDragListeners?.()
+  overlayTopObserver?.disconnect()
+  overlayTopObserver = null
+  stageObserver?.disconnect()
+  stageObserver = null
   window.removeEventListener('keydown', onCanvasKeyDown)
 })
 
@@ -541,93 +634,94 @@ const onPalettePick = (itemId: number): void => {
       </div>
     </aside>
 
-    <div ref="stageEl" class="flow-stage">
-      <!-- 浮动工具栏：视图控制与统计 -->
-      <!-- 顶部工具栏：左侧常用参数，中间统计与同步状态，最右侧视图控制 -->
-      <div class="flow-toolbar">
-        <button v-if="!paletteOpen" type="button" class="tool-button palette-open-btn" aria-label="展开物品库" title="展开物品库" @click="paletteOpen = true"><LayoutGrid :size="14" /><span>物品库</span></button>
-        <div v-if="datasetOptions.length > 1 || w.blueprintEnabled" class="tool-group">
-          <IconSelect v-if="datasetOptions.length > 1" v-model:value="w.datasetKey" class="tool-select dataset" :options="datasetOptions" :loading="w.loadingDataset" :disabled="w.solving || w.generating" aria-label="数据集" />
-          <IconSelect v-if="w.blueprintEnabled" v-model:value="w.mode" class="tool-select" :options="modeOptions" aria-label="生成模式" />
-        </div>
-        <span v-if="w.plan && !w.replay" class="flow-stats"><span><strong class="type-display">{{ w.plan.machineCount }}</strong> 台</span><span title="按精确期望速率折算的制造设备工作功耗">期望功耗 <strong class="type-display">{{ w.formatExact(w.plan.powerMwExact, w.plan.powerMw) }}</strong> MW</span><span><strong class="type-display">{{ w.plan.productions.length }}</strong> 线</span></span>
-        <n-tooltip v-if="w.warnings.length && !w.replay">
-          <template #trigger>
-            <span class="flow-warning-badge" role="status"><AlertTriangle :size="13" /><span>{{ w.warnings.length }} 条提醒</span></span>
-          </template>
-          <div class="warning-tooltip"><p v-for="(msg, idx) in w.warnings" :key="idx">{{ msg }}</p></div>
-        </n-tooltip>
-        <n-tooltip v-if="w.blueprintEnabled && !w.replay && !w.previewStale && w.cascadeLogisticsChecks.cascade">
-          <template #trigger>
-            <button type="button" class="flow-cascade-badge" :class="w.cascadeLogisticsChecks.cascade.passed ? 'is-ok' : 'is-fail'" :aria-expanded="cascadeOpen" @click="cascadeOpen = !cascadeOpen">
-              <Layers :size="13" /><span>{{ w.cascadeLogisticsChecks.cascade.passed ? '多级优先已核验' : '多级优先未通过' }}</span>
-            </button>
-          </template>
-          <div class="warning-tooltip">
-            <p><code class="type-mono">{{ w.cascadeLogisticsChecks.cascade.ruleId }}</code></p>
-            <p>{{ w.cascadeLogisticsChecks.cascade.message || '已完成物理优先口与末级溢流出口结构校验。' }}</p>
+    <div ref="stageEl" class="flow-stage" :style="{'--flow-top-inset': `${overlayTopInset}px`}">
+      <!-- 顶部浮层栈：左侧常用参数（窄屏自动折行不裁切）、中间统计与同步状态、右侧视图控制，下方紧接多目标分区图例 -->
+      <div ref="overlayTopEl" class="flow-overlay-top">
+        <div class="flow-toolbar">
+          <button v-if="!paletteOpen" type="button" class="tool-button palette-open-btn" aria-label="展开物品库" title="展开物品库" @click="paletteOpen = true"><LayoutGrid :size="14" /><span>物品库</span></button>
+          <div v-if="datasetOptions.length > 1 || w.blueprintEnabled" class="tool-group is-params">
+            <IconSelect v-if="datasetOptions.length > 1" v-model:value="w.datasetKey" class="tool-select dataset" :options="datasetOptions" :loading="w.loadingDataset" :disabled="w.solving || w.generating" aria-label="数据集" />
+            <IconSelect v-if="w.blueprintEnabled" v-model:value="w.mode" class="tool-select mode" :options="modeOptions" aria-label="生成模式" />
           </div>
-        </n-tooltip>
-        <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
-        <div class="tool-group is-view">
-          <!-- 面板视图切换：节点流图 ⇄ 总线表（窄屏自动收敛为纯图标避免挤压左侧参数选择器） -->
-          <div class="panel-mode-switch" role="tablist" aria-label="量化面板视图">
-            <n-tooltip>
-              <template #trigger>
-                <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'flow'}" :aria-selected="canvasView === 'flow'" aria-label="节点流图" @click="canvasView = 'flow'"><GitBranch :size="13" /><span>流图</span></button>
-              </template>
-              节点流图
-            </n-tooltip>
-            <n-tooltip>
-              <template #trigger>
-                <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'bus'}" :aria-selected="canvasView === 'bus'" aria-label="总线量化表" @click="canvasView = 'bus'"><Table2 :size="13" /><span>总线</span></button>
-              </template>
-              总线量化表
-            </n-tooltip>
-          </div>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canUndo || w.replay" aria-label="撤销" @click="closeContextMenu(); w.undo()"><Undo2 :size="14" /></button></template>撤销 (Ctrl+Z)</n-tooltip>
-          <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canRedo || w.replay" aria-label="重做" @click="closeContextMenu(); w.redo()"><Redo2 :size="14" /></button></template>重做 (Ctrl+Y)</n-tooltip>
-          <template v-if="canvasView === 'flow'">
-            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
-            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
-            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="适配视图" @click="fitView({padding: .15, duration: 200, maxZoom: 1})"><Maximize2 :size="14" /></button></template>适配视图</n-tooltip>
-            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="整理布局" @click="relayout"><Crosshair :size="14" /></button></template>整理布局</n-tooltip>
-          </template>
-          <template v-else>
-            <div class="bus-zoom-group" role="group" aria-label="总线表缩放">
-              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom <= BUS_ZOOM_MIN" aria-label="缩小总线表" @click="zoomBusBy(-BUS_ZOOM_STEP)"><Minus :size="13" /></button></template>缩小 (Alt/Ctrl + 滚轮)</n-tooltip>
-              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-val type-display" :class="{'is-scaled': busZoomPercent !== 100}" aria-label="重置总线表缩放" @click="resetBusZoom">{{ busZoomPercent }}%</button></template>点击重置 100% · 按住 Alt 或 Ctrl + 滚轮缩放</n-tooltip>
-              <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom >= BUS_ZOOM_MAX" aria-label="放大总线表" @click="zoomBusBy(BUS_ZOOM_STEP)"><Plus :size="13" /></button></template>放大 (Alt/Ctrl + 滚轮)</n-tooltip>
+          <span v-if="w.plan && !w.replay" class="flow-stats"><span><strong class="type-display">{{ w.plan.machineCount }}</strong> 台</span><span title="按精确期望速率折算的制造设备工作功耗">期望功耗 <strong class="type-display">{{ w.formatExact(w.plan.powerMwExact, w.plan.powerMw) }}</strong> MW</span><span><strong class="type-display">{{ w.plan.productions.length }}</strong> 线</span></span>
+          <n-tooltip v-if="w.warnings.length && !w.replay">
+            <template #trigger>
+              <span class="flow-warning-badge" role="status"><AlertTriangle :size="13" /><span class="badge-label">{{ w.warnings.length }} 条提醒</span><em class="badge-count type-display">{{ w.warnings.length }}</em></span>
+            </template>
+            <div class="warning-tooltip"><p v-for="(msg, idx) in w.warnings" :key="idx">{{ msg }}</p></div>
+          </n-tooltip>
+          <n-tooltip v-if="w.blueprintEnabled && !w.replay && !w.previewStale && w.cascadeLogisticsChecks.cascade">
+            <template #trigger>
+              <button type="button" class="flow-cascade-badge" :class="w.cascadeLogisticsChecks.cascade.passed ? 'is-ok' : 'is-fail'" :aria-expanded="cascadeOpen" @click="cascadeOpen = !cascadeOpen">
+                <Layers :size="13" /><span>{{ w.cascadeLogisticsChecks.cascade.passed ? '多级优先已核验' : '多级优先未通过' }}</span>
+              </button>
+            </template>
+            <div class="warning-tooltip">
+              <p><code class="type-mono">{{ w.cascadeLogisticsChecks.cascade.ruleId }}</code></p>
+              <p>{{ w.cascadeLogisticsChecks.cascade.message || '已完成物理优先口与末级溢流出口结构校验。' }}</p>
             </div>
-            <n-popover trigger="click" placement="bottom-end" :show-arrow="false">
-              <template #trigger>
-                <button type="button" class="tool-button col-trigger" :class="{'is-accent': hiddenBusColumnCount > 0}" aria-label="列设置" title="选择总线表显示或隐藏的数据列">
-                  <Columns3 :size="14" />
-                  <span class="col-trigger-text">列</span>
-                  <em v-if="hiddenBusColumnCount" class="col-trigger-count type-display">{{ optionalBusColumns.length - hiddenBusColumnCount }}/{{ optionalBusColumns.length }}</em>
-                </button>
-              </template>
-              <div class="col-picker">
-                <div class="col-picker-head">
-                  <strong>显示列</strong>
-                  <button v-if="hasCustomBusColumnOrder" type="button" class="col-reset" @click="resetBusColumnOrder">恢复顺序</button>
-                  <button v-if="hiddenBusColumnCount > 0" type="button" class="col-reset" @click="resetBusColumns">全部显示</button>
-                </div>
-                <label v-for="key in optionalBusColumns" :key="key" class="col-picker-item">
-                  <n-checkbox v-model:checked="busColumns[key]" size="small" />
-                  <span class="col-picker-text">
-                    <b>{{ BUS_TABLE_COLUMNS[key].label }}</b>
-                    <small>{{ BUS_TABLE_COLUMNS[key].desc }}</small>
-                  </span>
-                </label>
+          </n-tooltip>
+          <span class="flow-state" :class="{'is-busy': w.solving}">{{ w.solving ? '计算中…' : w.quantStale ? '等待计算' : w.plan ? '已同步' : w.seedInputs.length ? '待右键扩展' : '' }}</span>
+          <div class="tool-group is-view">
+            <!-- 面板视图切换：节点流图 ⇄ 总线表（窄屏自动收敛为纯图标避免挤压左侧参数选择器） -->
+            <div class="panel-mode-switch" role="tablist" aria-label="量化面板视图">
+              <n-tooltip>
+                <template #trigger>
+                  <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'flow'}" :aria-selected="canvasView === 'flow'" aria-label="节点流图" @click="canvasView = 'flow'"><GitBranch :size="13" /><span>流图</span></button>
+                </template>
+                节点流图
+              </n-tooltip>
+              <n-tooltip>
+                <template #trigger>
+                  <button type="button" role="tab" class="panel-mode-tab" :class="{'is-active': canvasView === 'bus'}" :aria-selected="canvasView === 'bus'" aria-label="总线量化表" @click="canvasView = 'bus'"><Table2 :size="13" /><span>总线</span></button>
+                </template>
+                总线量化表
+              </n-tooltip>
+            </div>
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canUndo || w.replay" aria-label="撤销" @click="closeContextMenu(); w.undo()"><Undo2 :size="14" /></button></template>撤销 (Ctrl+Z)</n-tooltip>
+            <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" :disabled="!w.canRedo || w.replay" aria-label="重做" @click="closeContextMenu(); w.redo()"><Redo2 :size="14" /></button></template>重做 (Ctrl+Y)</n-tooltip>
+            <template v-if="canvasView === 'flow'">
+              <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="放大" @click="zoomIn({duration: 150})"><Plus :size="14" /></button></template>放大</n-tooltip>
+              <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="缩小" @click="zoomOut({duration: 150})"><Minus :size="14" /></button></template>缩小</n-tooltip>
+              <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="适配视图" @click="fitView({padding: .15, duration: 200, maxZoom: 1})"><Maximize2 :size="14" /></button></template>适配视图</n-tooltip>
+              <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="整理布局" @click="relayout"><Crosshair :size="14" /></button></template>整理布局</n-tooltip>
+            </template>
+            <template v-else>
+              <div class="bus-zoom-group" role="group" aria-label="总线表缩放">
+                <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom <= BUS_ZOOM_MIN" aria-label="缩小总线表" @click="zoomBusBy(-BUS_ZOOM_STEP)"><Minus :size="13" /></button></template>缩小 (Alt/Ctrl + 滚轮)</n-tooltip>
+                <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-val type-display" :class="{'is-scaled': busZoomPercent !== 100}" aria-label="重置总线表缩放" @click="resetBusZoom">{{ busZoomPercent }}%</button></template>点击重置 100% · 按住 Alt 或 Ctrl + 滚轮缩放</n-tooltip>
+                <n-tooltip><template #trigger><button type="button" class="bus-zoom-btn bus-zoom-step" :disabled="busZoom >= BUS_ZOOM_MAX" aria-label="放大总线表" @click="zoomBusBy(BUS_ZOOM_STEP)"><Plus :size="13" /></button></template>放大 (Alt/Ctrl + 滚轮)</n-tooltip>
               </div>
-            </n-popover>
-          </template>
+              <n-popover trigger="click" placement="bottom-end" :show-arrow="false">
+                <template #trigger>
+                  <button type="button" class="tool-button col-trigger" :class="{'is-accent': hiddenBusColumnCount > 0}" aria-label="列设置" title="选择总线表显示或隐藏的数据列">
+                    <Columns3 :size="14" />
+                    <span class="col-trigger-text">列</span>
+                    <em v-if="hiddenBusColumnCount" class="col-trigger-count type-display">{{ optionalBusColumns.length - hiddenBusColumnCount }}/{{ optionalBusColumns.length }}</em>
+                  </button>
+                </template>
+                <div class="col-picker">
+                  <div class="col-picker-head">
+                    <strong>显示列</strong>
+                    <button v-if="hasCustomBusColumnOrder" type="button" class="col-reset" @click="resetBusColumnOrder">恢复顺序</button>
+                    <button v-if="hiddenBusColumnCount > 0" type="button" class="col-reset" @click="resetBusColumns">全部显示</button>
+                  </div>
+                  <label v-for="key in optionalBusColumns" :key="key" class="col-picker-item">
+                    <n-checkbox v-model:checked="busColumns[key]" size="small" />
+                    <span class="col-picker-text">
+                      <b>{{ BUS_TABLE_COLUMNS[key].label }}</b>
+                      <small>{{ BUS_TABLE_COLUMNS[key].desc }}</small>
+                    </span>
+                  </label>
+                </div>
+              </n-popover>
+            </template>
+          </div>
         </div>
-      </div>
-      <!-- 多目标分区图例：与预览分区同色，点击聚焦对应节点流 -->
-      <div v-if="w.zones.length > 1 && !w.replay" class="zone-legend" role="group" aria-label="目标分区">
-        <button v-for="zone in w.zones" :key="zone.key" type="button" class="zone-chip" :class="{'is-active': w.activeZone === zone.key, 'is-muted': w.activeZone && w.activeZone !== zone.key}" :style="{'--zone': zone.color}" :aria-pressed="w.activeZone === zone.key" @click="w.focusZone(zone.key, true)"><i />{{ zone.label }}<span>{{ zone.productionIndices.length }}</span></button>
+        <!-- 多目标分区图例：与预览分区同色，点击聚焦对应节点流 -->
+        <div v-if="w.zones.length > 1 && !w.replay" class="zone-legend" role="group" aria-label="目标分区">
+          <button v-for="zone in w.zones" :key="zone.key" type="button" class="zone-chip" :class="{'is-active': w.activeZone === zone.key, 'is-muted': w.activeZone && w.activeZone !== zone.key}" :style="{'--zone': zone.color}" :aria-pressed="w.activeZone === zone.key" @click="w.focusZone(zone.key, true)"><i />{{ zone.label }}<span>{{ zone.productionIndices.length }}</span></button>
+        </div>
       </div>
 
       <VueFlow v-if="canvasView === 'flow' && graph.nodes.length" :id="flowId" :nodes="nodes" :edges="edges" :min-zoom=".2" :max-zoom="1.6" :nodes-connectable="false" :edges-updatable="false" :elements-selectable="true" :snap-to-grid="true" :snap-grid="[20, 20]" :default-viewport="{zoom: .8, x: 40, y: 200}" class="flow-canvas" @node-click="onNodeClick" @node-context-menu="onNodeContextMenu" @pane-click="onPaneClick" @node-drag-stop="onNodeDragStop">
@@ -645,6 +739,7 @@ const onPalettePick = (itemId: number): void => {
             :initial-item-id="contextMenu.itemId"
             :x="contextMenuPos.x"
             :y="contextMenuPos.y"
+            :max-height="contextMenuMaxHeight"
             :flipped="contextMenu.flipped"
             :origin-y="contextMenu.originY"
             @close="closeContextMenu"
@@ -684,6 +779,7 @@ const onPalettePick = (itemId: number): void => {
           :initial-item-id="contextMenu.itemId"
           :x="contextMenuPos.x"
           :y="contextMenuPos.y"
+          :max-height="contextMenuMaxHeight"
           :flipped="contextMenu.flipped"
           :origin-y="contextMenu.originY"
           @close="closeContextMenu"
@@ -727,19 +823,24 @@ const onPalettePick = (itemId: number): void => {
 .is-grid .palette-item:hover { border-color: var(--ds-border-strong); background: var(--ds-active-bg); }
 .is-grid .palette-item.is-target::after, .is-grid .palette-item.is-input::after { position: absolute; top: 3px; right: 3px; }
 .palette-empty { padding: 16px 8px; color: var(--ds-text-muted); font-size: 12px; text-align: center; }
-// 画布按自身宽度响应：窄时参数选择器收缩并可横向滚动，统计与同步状态隐藏，视图按钮始终固定在最右侧。
+// 画布按自身宽度响应：窄时统计与次要文案先收敛，工具栏自动折行以确保数据集与生成模式（进料方式）始终完整可见可点。
 .flow-stage { position: relative; min-width: 0; flex: 1; container: flow-stage / inline-size; }
 .flow-canvas { width: 100%; height: 100%; }
-.flow-toolbar { position: absolute; top: 10px; left: 10px; right: 10px; z-index: 5; display: flex; align-items: center; gap: 6px; pointer-events: none; }
-.tool-group { display: flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
-.tool-group::-webkit-scrollbar { display: none; }
-.tool-group.is-view { flex: 0 0 auto; margin-left: auto; overflow: visible; }
+.flow-overlay-top { position: absolute; top: 10px; left: 10px; right: 10px; z-index: 5; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; pointer-events: none; }
+.tool-group { display: flex; min-width: 0; max-width: 100%; flex: 0 0 auto; align-items: center; gap: 4px; }
+.tool-group.is-params { flex: 0 1 auto; }
+.tool-group.is-view { flex: 0 0 auto; margin-left: auto; }
 .tool-group > * { flex: 0 0 auto; }
+.tool-group.is-params > .tool-select { flex: 0 1 auto; min-width: 0; }
 .tool-select { width: 128px; }
-.tool-select.dataset { width: 132px; }
+.tool-select.dataset { width: 118px; }
+.tool-select.dataset :deep(.qf-select-blank) { display: none; }
+.tool-select.mode { width: 128px; }
 .tool-select.short { width: 108px; }
 .tool-select :deep(.n-base-selection) { --n-color: var(--ds-bg-panel-elevated) !important; --n-height: 28px !important; --n-font-size: 12px !important; }
-.zone-legend { position: absolute; top: 44px; left: 10px; z-index: 5; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 20px); }
+.zone-legend { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; pointer-events: none; }
+.zone-legend > * { pointer-events: auto; }
 .zone-chip { --zone: var(--ds-brand); display: inline-flex; height: 22px; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--zone) 45%, transparent); border-radius: 2px; padding: 0 7px; background: color-mix(in srgb, var(--ds-bg-panel-elevated) 88%, var(--zone)); color: var(--ds-text-primary); font-size: 11px; cursor: pointer; transition: opacity 150ms, border-color 150ms; }
 .zone-chip i { width: 8px; height: 8px; border-radius: 1px; background: var(--zone); }
 .zone-chip span { color: var(--ds-text-muted); font-family: var(--ds-font-display); }
@@ -785,6 +886,7 @@ const onPalettePick = (itemId: number): void => {
 .flow-stats { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 10px; margin-left: 4px; white-space: nowrap; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 10px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-muted); font-size: 11px; }
 .flow-stats strong { margin-right: 2px; color: var(--ds-text-primary); font-size: 13px; }
 .flow-warning-badge { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--ds-warning) 55%, var(--ds-border-default)); border-radius: 2px; padding: 0 8px; background: color-mix(in srgb, var(--ds-warning) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-warning); font-size: 11px; white-space: nowrap; cursor: help; }
+.flow-warning-badge .badge-count { display: none; font-style: normal; font-weight: 600; }
 .flow-cascade-badge { display: inline-flex; height: 28px; flex: 0 0 auto; align-items: center; gap: 5px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 0 8px; background: var(--ds-bg-panel-elevated); font-size: 11px; white-space: nowrap; cursor: pointer; }
 .flow-cascade-badge.is-ok { border-color: var(--ds-success-border); background: color-mix(in srgb, var(--ds-success) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-success); }
 .flow-cascade-badge.is-fail { border-color: var(--ds-error-border); background: color-mix(in srgb, var(--ds-error) 10%, var(--ds-bg-panel-elevated)); color: var(--ds-error); }
@@ -792,8 +894,11 @@ const onPalettePick = (itemId: number): void => {
 .warning-tooltip p { margin: 0; }
 .flow-state { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; white-space: nowrap; }
 @container flow-stage (max-width: 980px) { .flow-state { display: none; } .flow-cascade-badge span { display: none; } .flow-cascade-badge { padding: 0 6px; } }
-@container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select { width: 110px; } .tool-select.dataset { width: 112px; } .tool-select.short { width: 96px; } }
+@container flow-stage (max-width: 860px) { .flow-stats { display: none; } .tool-select.mode { width: 124px; } .tool-select.dataset { width: 108px; } .tool-select.short { width: 96px; } }
 @container flow-stage (max-width: 620px) {
+  .flow-warning-badge { gap: 4px; padding: 0 6px; }
+  .flow-warning-badge .badge-label { display: none; }
+  .flow-warning-badge .badge-count { display: inline; }
   .panel-mode-tab { width: 24px; padding: 0; }
   .panel-mode-tab span { display: none; }
   .bus-zoom-step { display: none; }
@@ -801,14 +906,15 @@ const onPalettePick = (itemId: number): void => {
   .col-trigger-text { display: none; }
   .palette-open-btn { width: 28px; justify-content: center; padding: 0; }
   .palette-open-btn span { display: none; }
-  .tool-select { width: 106px; }
-  .tool-select.dataset { width: 108px; }
+  .tool-select.mode { width: 124px; }
+  .tool-select.dataset { width: 102px; }
 }
 @container flow-stage (max-width: 460px) {
-  .flow-toolbar { gap: 4px; left: 8px; right: 8px; }
+  .flow-overlay-top { top: 8px; left: 8px; right: 8px; gap: 4px; }
+  .flow-toolbar { gap: 4px; }
   .tool-group.is-view { gap: 2px; }
-  .tool-select { width: 92px; }
-  .tool-select.dataset { width: 92px; }
+  .tool-select.mode { width: 124px; }
+  .tool-select.dataset { width: 98px; }
 }
 .flow-state.is-busy { color: var(--ds-brand); }
 .flow-empty { position: relative; display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ds-text-muted); font-size: 13px; text-align: center; }

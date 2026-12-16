@@ -9,7 +9,7 @@
 /** 场景主题：light 为纪念碑谷式暖色日景，dark 为暮色夜景 */
 export type AlgoVizTheme = 'light' | 'dark';
 
-/** 画质档位：影响像素比上限与是否开启抗锯齿 */
+/** 画质档位控制像素比和抗锯齿。高画质始终绘制原网格，其余档位允许简化大批量远景。 */
 export type AlgoVizQuality = 'low' | 'mid' | 'high';
 
 /** 坐标系：layout 为生成过程中的平面装配格；area 为正式蓝图的区域局部坐标 */

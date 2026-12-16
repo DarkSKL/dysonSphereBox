@@ -10,6 +10,7 @@ import {useBlueprintViewer, type UseBlueprintViewerEmit} from '../../../composab
 
 interface BlueprintViewerPanelProps {
   code: string
+  visible?: boolean
   retainOnDeactivate?: boolean
   interactive?: boolean
   selectedBuildings?: number[]
@@ -19,7 +20,7 @@ interface BlueprintViewerPanelProps {
   revision?: number
 }
 
-const props = withDefaults(defineProps<BlueprintViewerPanelProps>(), {interactive: false, selectedBuildings: () => [], focusIndex: null, focusRevision: 0, maxBuildings: BLUEPRINT_PREVIEW_BUILDING_LIMIT, revision: 0})
+const props = withDefaults(defineProps<BlueprintViewerPanelProps>(), {visible: true, interactive: false, selectedBuildings: () => [], focusIndex: null, focusRevision: 0, maxBuildings: BLUEPRINT_PREVIEW_BUILDING_LIMIT, revision: 0})
 const emit = defineEmits<{
   (event: 'ready', value: {buildingCount: number; blank?: boolean}): void
   (event: 'select', value: {index: number | null}): void
@@ -32,6 +33,7 @@ const containerRef = ref<HTMLElement | null>(null)
 
 const {isLoadingViewer, viewerError, buildingCount, api} = useBlueprintViewer({
   container: containerRef,
+  visible: () => props.visible,
   code: () => props.code,
   revision: () => props.revision,
   interactive: () => props.interactive,

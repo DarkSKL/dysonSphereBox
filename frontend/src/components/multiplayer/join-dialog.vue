@@ -151,7 +151,12 @@ function close(): void {
           </form>
         </div>
 
-        <p v-else-if="mode === 'room' && !resolving" class="hint">未能读取房间信息，请关闭后刷新大厅重试。</p>
+        <div v-else-if="mode === 'room' && !resolving" class="room-preview-empty">
+          <p class="hint">未能读取房间信息，可重试或关闭后刷新大厅。</p>
+          <n-button size="small" secondary :disabled="!online || !target.trim() || busy" @click="emit('preview')">
+            重试
+          </n-button>
+        </div>
       </div>
 
       <footer v-if="resolved || (resolving && !resolved)" class="modal-foot">
@@ -354,6 +359,13 @@ label {
 .preview-cta-skel {
   width: 84px;
   height: 34px;
+}
+
+.room-preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .modal-foot {

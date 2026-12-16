@@ -234,6 +234,15 @@ export const forumActions = {
     const scope = accountSessionKey.value
     await api.setForumPostFeatured(postId, featured)
     if (scope === accountSessionKey.value) {
+      // 成功回执后先同步本地详情投影，避免后台刷新完成前按钮先解锁导致按旧 isFeatured 重发同方向操作。
+      queryClient.setQueryData<ForumPostDetail | undefined>(
+        forumRepository.detail.keyOf(postId),
+        (prev) => (prev ? {...prev, isFeatured: featured} : prev),
+      )
+      queryClient.setQueryData<ForumMyPostDetail | undefined>(
+        forumRepository.myDetail.keyOf(postId),
+        (prev) => (prev ? {...prev, isFeatured: featured} : prev),
+      )
       void forumRepository.posts.refresh()
       void forumRepository.detail.refresh(postId)
       void forumRepository.myDetail.refresh(postId)

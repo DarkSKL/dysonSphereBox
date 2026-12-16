@@ -108,17 +108,39 @@ const CLEAR_TICK_MS = 200
  */
 const clearBatches = (total: number): number => total > 6000 ? 1 : total > 1200 ? 2 : Math.min(4, Math.max(1, Math.ceil(total / 300)))
 
+// 立体预览的大气和多重采样开销随像素数增长。仅限制高分屏的额外采样，至少保留容器的 CSS 分辨率。
+const PREVIEW_PIXEL_BUDGET = 1_250_000
+
 // =============== 预览器模块加载 ===============
 // 说明：让 Vite 输出本地 ESM 产物，库从 blueprint/ 读取模型、图标与解码器。
 // 边界：缓存导入 Promise 避免重复求值；失败时清空缓存，让下一次加载可以重试。
 const editorUrl = new URL('../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js', import.meta.url).href
+const blueprintAssetBaseUrl = import.meta.env.BASE_URL + 'blueprint/'
+const energyExchangerLegacyModelPath = 'models/energy-exchanger.glb'
+const energyExchangerDefaultModelPath = 'models/energy-exchanger-0.glb'
 let blueprintEditorModule: Promise<BlueprintEditorModule> | null = null
+
+const resolveBlueprintAssetUrl = (relativePath: string): string => {
+  const path = `${blueprintAssetBaseUrl}${relativePath}`
+  if (typeof document === 'undefined') return path
+  try {
+    return new URL(path, document.baseURI).href
+  } catch {
+    return path
+  }
+}
 
 const ensureBlueprintEditor = (): Promise<BlueprintEditorModule> => {
   if (!blueprintEditorModule) {
     blueprintEditorModule = (import(/* @vite-ignore */ editorUrl) as Promise<BlueprintEditorModule>)
       .then(module => {
-        module.configureAssetBaseUrl(import.meta.env.BASE_URL + 'blueprint/')
+        module.configureAssetBaseUrl(blueprintAssetBaseUrl)
+        // 能量枢纽拆分为多姿态模型文件；预构建库清单仍请求旧单文件路径时兜底指向默认姿态，避免 404。
+        module.configureAssetUrlMapper(relativePath =>
+          relativePath === energyExchangerLegacyModelPath
+            ? resolveBlueprintAssetUrl(energyExchangerDefaultModelPath)
+            : null,
+        )
         return module
       })
       .catch((error: unknown) => {
@@ -318,8 +340,12 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.isolate(() => this.viewer?.focusBuilding(index))
   }
 
+  /** 复位镜头：优先对准当前蓝图建筑群（带过渡动画），空蓝图或分布过散时回退默认全局视角 */
   resetCamera(): void {
-    this.isolate(() => this.viewer?.resetCamera())
+    this.isolate(() => {
+      if (!this.viewer) return
+      if (!this.viewer.focusBlueprint?.()) this.viewer.resetCamera()
+    })
   }
 
   captureImage(): string | null {
@@ -617,8 +643,11 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     const container = this.host.inputs.container()
     if (!container) return
     const {width, height} = container.getBoundingClientRect()
-    const next = {width: Math.floor(width), height: Math.floor(height)}
-    if (next.width <= 0 || next.height <= 0 || (next.width === this.lastSize.width && next.height === this.lastSize.height)) return
+    if (width < 1 || height < 1) return
+    // 各预览宿主用 CSS 填满容器，库的 pixelRatio 固定为 1，按当前窗口大小传入实际绘制像素。
+    const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.max(1, Math.sqrt(PREVIEW_PIXEL_BUDGET / (width * height))))
+    const next = {width: Math.floor(width * ratio), height: Math.floor(height * ratio)}
+    if (next.width === this.lastSize.width && next.height === this.lastSize.height) return
     this.lastSize = next
     this.isolate(() => {
       this.viewer?.setSize(next.width, next.height)
@@ -669,7 +698,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
         // 取得前台渲染席位，缓存实例挂起时会归还席位。
         this.releaseHost = claimBlueprintPreview(this.disposeRef)
         this.viewer = this.isolate(() => new BlueprintViewer(
-          {container: currentContainer, theme: this.host.theme.read(), autoResize: false},
+          {container: currentContainer, theme: this.host.theme.read(), autoResize: false, pixelRatio: 1},
           {
             // 注册建筑选择事件
             onBuildingSelect: pick => this.isolate(() => {
@@ -684,7 +713,10 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
         const canvas = this.viewer.getCanvas?.()
         if (canvas) this.releaseInteraction = enableBlueprintPreviewInteraction(this.viewer, canvas)
       }
-      // 加载蓝图模型：无编码时用空白蓝图先渲染星球主体，保证预览器先于流程图出画面
+      // 先同步画布尺寸再加载蓝图，保证库内自动聚焦（focusBlueprint）按真实宽高比计算镜头距离。
+      this.applyViewerSize()
+      // 加载蓝图模型：无编码时用空白蓝图先渲染星球主体，保证预览器先于流程图出画面。
+      // 库默认 keepCamera=false：非空蓝图加载后自动聚焦建筑群，空蓝图或分布过散时自动回退默认全局视角。
       if (blank) {
         if (!this.loadBlankBlueprint()) return
       } else {
@@ -693,9 +725,6 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       }
       this.loadedCode = code
       this.setBuildingCount(this.viewer.getBlueprintData()?.buildings.length ?? 0)
-      // 强制重置尺寸并同步画布尺寸
-      this.applyViewerSize()
-      this.resetCamera()
       // 回填选中态与渲染参数
       this.selectBuildings(this.host.inputs.selectedBuildings())
       // 提示建筑数量

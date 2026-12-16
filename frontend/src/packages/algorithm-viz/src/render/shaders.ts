@@ -103,7 +103,6 @@ export const BUILDING_VERTEX = /* glsl */ `
 attribute float aStage;
 uniform vec4 uStages[10];
 attribute vec4 aState;
-attribute float aFail;
 varying vec3 vWorld;
 varying vec2 vUv;
 varying vec4 vState;
@@ -119,7 +118,7 @@ void main() {
   vWorld = world.xyz;
   vUv = uv;
   vState = aState;
-  vFail = max(aFail, stage.w);
+  vFail = stage.w;
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -303,7 +302,6 @@ attribute vec3 aStartSide;
 attribute vec3 aStartUp;
 attribute vec3 aEndSide;
 attribute vec3 aEndUp;
-attribute float aFail;
 uniform vec3 uTiers[3];
 varying vec3 vWorld;
 varying vec3 vLocal;
@@ -342,7 +340,7 @@ void main() {
   vTier = uTiers[int(clamp(aColor, 0.0, 2.0) + 0.5)];
   vState = aState;
   vFlow = aFlow.x + along * aFlow.y;
-  vFail = max(aFail, stage.w);
+  vFail = stage.w;
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -609,28 +607,24 @@ export const SKY_VERTEX = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = position.xy * 0.5 + 0.5;
-  gl_Position = vec4(position.xy, 0.9999, 1.0);
+  gl_Position = vec4(position.xy, 1.0, 1.0);
 }
 `;
 
-export const SKY_FRAGMENT = /* glsl */ `
-uniform vec3 uSkyTop;
-uniform vec3 uSkyBottom;
-uniform vec3 uNebulaA;
-uniform vec3 uNebulaB;
-uniform vec3 uStar;
-uniform vec3 uPlanet;
-uniform vec3 uAtmosphere;
-uniform float uAspect;
-uniform float uTime;
-uniform vec4 uParams;
-varying vec2 vUv;
-
+const SKY_HASH = /* glsl */ `
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
 }
+`;
+
+/** 两组低频星云噪声与主题无关，按视口高度归一化后预烘焙到纹理的红、绿通道。 */
+export const NEBULA_FRAGMENT = /* glsl */ `
+${SKY_HASH}
+uniform float uSpan;
+uniform float uOrigin;
+varying vec2 vUv;
 float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -647,6 +641,31 @@ float fbm(vec2 p) {
   }
   return v;
 }
+void main() {
+  vec2 p = vec2(vUv.x * uSpan, vUv.y);
+  float n1 = fbm((p + vec2(uOrigin, 0.0)) * 2.1);
+  float n2 = fbm(p * 3.4 + vec2(7.3, 2.1));
+  gl_FragColor = vec4(smoothstep(0.42, 0.85, n1), smoothstep(0.5, 0.9, n2), 0.0, 1.0);
+}
+`;
+
+export const SKY_FRAGMENT = /* glsl */ `
+${SKY_HASH}
+uniform vec3 uSkyTop;
+uniform vec3 uSkyBottom;
+uniform vec3 uNebulaA;
+uniform vec3 uNebulaB;
+uniform vec3 uStar;
+uniform vec3 uPlanet;
+uniform vec3 uAtmosphere;
+uniform float uAspect;
+uniform float uTime;
+uniform vec4 uParams;
+uniform sampler2D uNebula;
+uniform float uSpan;
+uniform float uDrift;
+varying vec2 vUv;
+
 float stars(vec2 p, float threshold) {
   vec2 cell = floor(p);
   float h = hash21(cell);
@@ -660,11 +679,11 @@ float stars(vec2 p, float threshold) {
 void main() {
   vec2 p = vec2(vUv.x * uAspect, vUv.y);
   vec3 col = mix(uSkyBottom, uSkyTop, smoothstep(0.0, 1.0, vUv.y));
-  float n1 = fbm(p * 2.1 + vec2(uTime * 0.004, 0.0));
-  float n2 = fbm(p * 3.4 + vec2(7.3, 2.1));
+  float n1 = texture2D(uNebula, vec2((p.x + uDrift) / uSpan, p.y)).r;
+  float n2 = texture2D(uNebula, vec2(p.x / uSpan, p.y)).g;
   float lane = 1.0 - smoothstep(0.0, 0.55, abs(vUv.y - 0.25 - vUv.x * 0.45));
-  col += uNebulaA * smoothstep(0.42, 0.85, n1) * (0.35 + 0.45 * lane);
-  col += uNebulaB * smoothstep(0.5, 0.9, n2) * (0.25 + 0.4 * lane);
+  col += uNebulaA * n1 * (0.35 + 0.45 * lane);
+  col += uNebulaB * n2 * (0.25 + 0.4 * lane);
   float field = stars(p * 95.0, 0.984) + stars(p * 48.0 + 3.1, 0.99) * 1.6;
   col += vec3(0.85, 0.92, 1.0) * field * uParams.y;
 

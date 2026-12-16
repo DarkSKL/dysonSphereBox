@@ -17,6 +17,7 @@ import { RingLayer, ShadowLayer } from './render/effects';
 import { IconLayer } from './render/icons';
 import { IslandLayer } from './render/island';
 import { ModelLibrary, type ModelEntry, type PartKind } from './render/models';
+import { ModelDetail } from './render/model-detail';
 import { InstancePool, type InstanceAttributeSpec } from './render/pool';
 import { PoolWarmup } from './render/warmup';
 import { BELT_FRAGMENT, BELT_VERTEX, BUILDING_FRAGMENT, BUILDING_VERTEX } from './render/shaders';
@@ -69,8 +70,6 @@ const BELT_SPECS: InstanceAttributeSpec[] = [
   { name: 'aStartSide', itemSize: 3 }, { name: 'aStartUp', itemSize: 3 },
   { name: 'aEndSide', itemSize: 3 }, { name: 'aEndUp', itemSize: 3 },
 ];
-/** 失败候选标红的逐实例强度 */
-const FAIL_SPEC: InstanceAttributeSpec = { name: 'aFail', itemSize: 1 };
 /** 0为无候选场景，1..9对应固定舞台槽，平台位移与失败颜色只更新uniform。 */
 const STAGE_SPEC: InstanceAttributeSpec = { name: 'aStage', itemSize: 1 };
 
@@ -171,6 +170,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   private cachePrunePending = false;
   /** 自有材质的模型池：释放场景时一并释放其材质 */
   private readonly ownedPools = new Set<InstancePool>();
+  private readonly detail = new ModelDetail();
   private readonly owners = new Map<string, (VizObject | undefined)[]>();
   /** 阴影实例压实时同步建筑的阴影槽号，避免退场留下空绘制范围。 */
   private readonly shadowOwners: (VizObject | undefined)[] = [];
@@ -240,6 +240,8 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   private selectionScreen: AlgoVizScreenAnchor | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
+  private readonly frustum = new THREE.Frustum();
+  private readonly projection = new THREE.Matrix4();
 
   // --- 临时变量 ---
   private readonly m = new THREE.Matrix4();
@@ -413,6 +415,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
 
   /** 固定3×3槽位包含当前最佳与退场动画；旧台完全回收后，新候选才从同一槽位升起。 */
   private promoteWaitingCandidates(): void {
+    if (!this.waitingCandidates.size || this.candidates.size >= 9) return;
     const occupied = new Set(Array.from(this.candidates.values()).map(candidate => candidate.displaySlot));
     const waiting = Array.from(this.waitingCandidates.values());
     const best = waiting.findIndex(candidate => candidate.id === this.bestId);
@@ -630,7 +633,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     this.iconVisibility[group] = next;
     if (this.disposed || !this.supported) return;
     // 只重写该分组已有图标的对象；槽位随写入阶段按开关分配或释放，建筑实例本身不动
-    for (const obj of this.objects.values()) if (obj.icon && this.iconGroup(obj) === group) this.dirty.add(obj);
+    for (const obj of this.objects.values()) if (obj.icon && this.iconGroup(obj) === group) this.writeIcon(obj, this.memberships.get(obj));
     this.touch();
   }
 
@@ -642,8 +645,9 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   refreshIcons(): void {
     if (this.disposed || !this.supported) return;
     for (const obj of this.objects.values()) {
+      const hadIcon = obj.iconSlot >= 0;
       this.resolveIcon(obj);
-      this.dirty.add(obj);
+      if (hadIcon || obj.icon) this.writeIcon(obj, this.memberships.get(obj));
     }
     this.touch();
   }
@@ -670,7 +674,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     if (this.hovered && (this.hovered === next || this.hovered === previous)) this.overlay.showTooltip(this.hoverText(this.hovered), this.hoverX, this.hoverY);
     if (previous) {
       previous.highlight = previous === this.hovered ? 0.5 : 0;
-      this.dirty.add(previous);
+      this.writeState(previous);
     }
     if (!next) {
       this.options.onSelect?.(null);
@@ -754,6 +758,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       this.unbindEvents();
       this.unsubscribeModels?.();
       this.warmup.dispose();
+      this.detail.dispose();
       for (const pool of this.pools.values()) {
         pool.dispose();
         if (this.ownedPools.has(pool)) pool.disposeMaterials();
@@ -938,6 +943,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       side: THREE.DoubleSide,
       // 特效面片加法叠加，不写深度也不遮挡机身；其余类别保持不透明绘制
       transparent: effect,
+      forceSinglePass: effect,
       depthWrite: !effect,
       blending: effect ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
@@ -1336,13 +1342,13 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     let key = 'placeholder';
     let geometry = this.unitBox;
     let material: THREE.Material | THREE.Material[] = this.buildingMaterial;
-    let specs: InstanceAttributeSpec[] = [STATE_SPEC, FAIL_SPEC, STAGE_SPEC];
+    let specs: InstanceAttributeSpec[] = [STATE_SPEC, STAGE_SPEC];
     obj.placeholder = false;
     if (obj.kind === 'belt') {
       key = 'belt';
       geometry = this.beltBox;
       material = this.beltMaterial;
-      specs = [STATE_SPEC, COLOR_SPEC, FAIL_SPEC, STAGE_SPEC, ...BELT_SPECS];
+      specs = [STATE_SPEC, COLOR_SPEC, STAGE_SPEC, ...BELT_SPECS];
     } else if (obj.modelKey) {
       const entry = this.models.get(obj.modelKey);
       if (entry.status === 'ready' && entry.geometry && this.warmup.isReady(this.ensureModelPool(entry))) {
@@ -1384,7 +1390,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     let pool = this.pools.get(entry.key);
     if (!pool) {
       const materials = entry.parts.map(part => this.createBuildingMaterial(part.map, part.emissiveMap, part.color, part.emissive, part.kind, part.orm, part.native, part.mask, part.normalMap, part.unlit, part.light, part.kind === 'effect' && !part.map && !part.lightId, part.lightShape, part.secondaryLight, part.labTint));
-      pool = new InstancePool(entry.key, entry.geometry!, materials, [STATE_SPEC, FAIL_SPEC, STAGE_SPEC], this.world, 32);
+      pool = new InstancePool(entry.key, entry.geometry!, materials, [STATE_SPEC, STAGE_SPEC], this.world, 32);
       this.pools.set(entry.key, pool);
       this.owners.set(entry.key, []);
       this.ownedPools.add(pool);
@@ -1578,6 +1584,11 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     this.writeObjectPlacement(obj);
   }
 
+  /** 选中脉冲、悬停及模型闪白只影响机身状态，无需重算带段、图标和阴影。 */
+  private writeState(obj: VizObject): void {
+    if (obj.pool && obj.slot >= 0) obj.pool.set('aState', obj.slot, obj.alpha, obj.flash, obj.ghost, obj.highlight);
+  }
+
   /** 将已计算的局部矩阵放到候选平台；局部姿态仅在建筑变化时更新，平台位移和失败色由共享uniform提供。 */
   private writeObjectPlacement(obj: VizObject): void {
     const pool = obj.pool;
@@ -1585,8 +1596,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     const candidate = this.memberships.get(obj);
 
     pool.setMatrix(obj.slot, this.m);
-    pool.set('aState', obj.slot, obj.alpha, obj.flash, obj.ghost, obj.highlight);
-    pool.set('aFail', obj.slot, 0);
+    this.writeState(obj);
     pool.set('aStage', obj.slot, candidate ? candidate.displaySlot + 1 : 0);
     if (obj.shadowSlot >= 0) {
       const lift = Math.max(0, obj.lift);
@@ -1659,6 +1669,10 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     let minZ = Infinity;
     let maxX = -Infinity;
     let maxZ = -Infinity;
+    // 等距相机的右轴水平，上轴指向上方；投影半径直接取各轴半宽之和，免去每栋建筑十个顶点及临时数组。
+    this.rig.screenAxes(this.ax, this.ay);
+    const right = this.ax, up = this.ay;
+    let minR = Infinity, maxR = -Infinity, minU = Infinity, maxU = -Infinity;
     for (const obj of this.objects.values()) {
       const t = obj.target;
       const hw = obj.kind === 'belt' ? 0.5 : obj.width / 2;
@@ -1667,6 +1681,17 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       maxX = Math.max(maxX, t.x + hw, t.x2 + hw);
       minZ = Math.min(minZ, t.z - hd, t.z2 - hd);
       maxZ = Math.max(maxZ, t.z + hd, t.z2 + hd);
+      if (!this.rig.autoFrame) continue;
+      const r = t.x * right.x + t.z * right.z;
+      const u = t.x * up.x + t.z * up.z;
+      const dr = hw * Math.abs(right.x) + hd * Math.abs(right.z);
+      const du = hw * Math.abs(up.x) + hd * Math.abs(up.z);
+      const endR = t.x2 * right.x + t.z2 * right.z;
+      const endU = t.x2 * up.x + t.z2 * up.z;
+      minR = Math.min(minR, r - dr, endR);
+      maxR = Math.max(maxR, r + dr, endR);
+      minU = Math.min(minU, Math.min(u - du, endU) + t.y * up.y);
+      maxU = Math.max(maxU, Math.max(u + du, endU) + (t.y + (obj.kind === 'belt' ? 0.3 : obj.height)) * up.y);
     }
     const empty = !Number.isFinite(minX);
     this.island.setTarget(empty ? null : { minX, minZ, maxX, maxZ });
@@ -1674,14 +1699,8 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       this.island.snap();
       this.firstFrame = false;
     }
-    // 取景：逐个对象投影到目标方位的屏幕方向，取极值；平台外沿与檐层一并计入，使平台完整可见
-    this.rig.screenAxes(this.ax, this.ay);
-    const right = this.ax;
-    const up = this.ay;
-    let minR = Infinity;
-    let maxR = -Infinity;
-    let minU = Infinity;
-    let maxU = -Infinity;
+    if (!this.rig.autoFrame) return;
+    // 平台外沿与檐层一并计入，使平台完整可见。
     const visit = (x: number, y: number, z: number): void => {
       const r = x * right.x + y * right.y + z * right.z;
       const u = x * up.x + y * up.y + z * up.z;
@@ -1690,16 +1709,6 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       if (u < minU) minU = u;
       if (u > maxU) maxU = u;
     };
-    for (const obj of this.objects.values()) {
-      const t = obj.target;
-      const hw = obj.kind === 'belt' ? 0.5 : obj.width / 2;
-      const hd = obj.kind === 'belt' ? 0.5 : obj.depth / 2;
-      const top = t.y + (obj.kind === 'belt' ? 0.3 : obj.height);
-      for (const [px, pz] of [[t.x - hw, t.z - hd], [t.x + hw, t.z - hd], [t.x - hw, t.z + hd], [t.x + hw, t.z + hd], [t.x2, t.z2]]) {
-        visit(px, t.y, pz);
-        visit(px, top, pz);
-      }
-    }
     const b = this.island.getBounds();
     const goal = empty ? null : { minX: minX - 3.5, minZ: minZ - 3.5, maxX: maxX + 3.5, maxZ: maxZ + 3.5 };
     const ix0 = goal ? goal.minX : b.x;
@@ -1778,6 +1787,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
 
   /** 九槽位独立推进升起、建筑动画和红色退场；其他平台不因槽位复用重新排序。 */
   private updateCandidates(dt: number, work = new FrameWorkBudget(), playing = true): void {
+    if (!this.candidates.size) return;
     const originalQueue = this.queue;
     const originalBudget = this.budget;
     const stages = Array.from(this.candidates.values());
@@ -1846,11 +1856,11 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     this.hovered = obj;
     if (previous && previous !== this.selected) {
       previous.highlight = 0;
-      this.dirty.add(previous);
+      this.writeState(previous);
     }
     if (obj && obj !== this.selected) {
       obj.highlight = 0.5;
-      this.dirty.add(obj);
+      this.writeState(obj);
     }
     const text = this.hoverText(obj);
     this.overlay.showTooltip(text, this.hoverX, this.hoverY);
@@ -1985,6 +1995,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
   };
 
   private readonly onVisibility = (): void => this.updateRunning();
+  private readonly onContextRestored = (): void => this.backdrop.invalidate();
 
   private bindEvents(): void {
     const canvas = this.renderer.domElement;
@@ -1997,6 +2008,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('dblclick', this.onDoubleClick);
     canvas.addEventListener('keydown', this.onKeyDown);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.resizeObserver = new ResizeObserver(() => this.onContainerResize());
     this.resizeObserver.observe(this.container);
@@ -2018,6 +2030,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     canvas.removeEventListener('contextmenu', this.onContextMenu);
     canvas.removeEventListener('dblclick', this.onDoubleClick);
     canvas.removeEventListener('keydown', this.onKeyDown);
+    canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.resizeObserver.disconnect();
     this.intersectionObserver.disconnect();
@@ -2046,8 +2059,7 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     const dpr = Math.min(window.devicePixelRatio || 1, this.quality.maxDpr);
     this.width = w;
     this.height = h;
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h, false);
+    this.renderer.setDrawingBufferSize(w, h, dpr);
     this.rig.setViewport(w, h);
     this.uniforms.uAspect.value = w / h;
     this.uniforms.uPixel.value = dpr;
@@ -2107,24 +2119,26 @@ export class AlgorithmVizScene implements AlgorithmVizController {
       this.processQueue(elapsed, work);
       this.updateCandidates(sceneDt, work);
     } else this.updateCandidates(sceneDt, work, false);
-    if (this.animating.size) {
+    if (this.animating.size && (animDt > 0 || this.skipping)) {
       for (const obj of this.animating) {
         if (this.skipping) {
           if (!work.take()) break;
           this.finish(obj);
           continue;
         }
+        // 带段入场只改变自身生长比例。邻接截面仅在移动、首帧恢复带宽或连接关系变化时失效。
+        const changesJoint = obj.kind === 'belt' && (obj.anim === 'move' || obj.scale !== 1);
         if (this.step(obj, animDt)) {
           this.dirty.add(obj);
-          if (!obj.removing) this.markNeighbors(obj);
+          if (changesJoint && !obj.removing) this.markNeighbors(obj);
         }
       }
       if (!this.animating.size) this.touch();
     }
     // 模型到达后的闪白：对象已不在动画中时由这里衰减，否则闪白会一直残留成一层白光
-    if (this.glowing.size) {
+    if (this.glowing.size && animDt > 0) {
       const keep = 1 - Math.min(1, animDt * 4);
-      for (const obj of Array.from(this.glowing)) {
+      for (const obj of this.glowing) {
         if (obj.anim) {
           this.glowing.delete(obj);
           continue;
@@ -2134,12 +2148,12 @@ export class AlgorithmVizScene implements AlgorithmVizController {
           obj.flash = 0;
           this.glowing.delete(obj);
         }
-        this.dirty.add(obj);
+        this.writeState(obj);
       }
     }
     if (this.selected) {
       this.selected.highlight = 0.55 + Math.sin(this.time * 5) * 0.25;
-      this.dirty.add(this.selected);
+      this.writeState(this.selected);
     }
     this.beltFlow.update(this.objects, this.beltInputs, this.dirty);
     this.beltGeometry.beginFrame();
@@ -2147,10 +2161,6 @@ export class AlgorithmVizScene implements AlgorithmVizController {
     for (const candidate of this.candidates.values()) this.dirtyCandidate(candidate);
     this.dirty.clear();
     if (this.cachePrunePending) this.pruneGenerationCache();
-    for (const pool of this.pools.values()) pool.commit();
-    this.shadows.commit();
-    this.icons.setView(this.rig.worldPerPixel);
-    this.icons.commit();
     this.rings.update(animDt);
 
     const instantPending = this.skipping && (this.queue.length > 0 || this.animating.size > 0 || this.readyModels.size > 0
@@ -2174,7 +2184,20 @@ export class AlgorithmVizScene implements AlgorithmVizController {
 
     if (draw) {
       const drawStart = performance.now();
-      this.renderer.render(this.scene, this.rig.camera);
+      const camera = this.rig.camera;
+      // 自动取景通常包含整个平台。手动放大或平移后才为真实模型维护可见前缀，程序化带段始终保留完整接头。
+      const frustum = this.rig.autoFrame ? null
+        : this.frustum.setFromProjectionMatrix(this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      for (const pool of this.ownedPools) {
+        pool.cull(frustum, this.stageTransforms, this.owners.get(pool.key)!);
+        if (this.quality.simplifyDistant) this.detail.update(pool, this.rig.worldPerPixel);
+      }
+      for (const pool of this.pools.values()) pool.commit();
+      this.shadows.commit();
+      this.icons.setView(this.rig.worldPerPixel);
+      this.icons.commit();
+      this.backdrop.prepare(this.renderer, camera, this.width / this.height, this.time);
+      this.renderer.render(this.scene, camera);
       this.lastDrawDurationMs = performance.now() - drawStart;
       this.nextInstantDrawAt = performance.now() + INSTANT_DRAW_INTERVAL_MS;
       this.trackSelection();
