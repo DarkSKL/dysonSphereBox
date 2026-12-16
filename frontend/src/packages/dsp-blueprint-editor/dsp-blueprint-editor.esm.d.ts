@@ -195,9 +195,18 @@ export interface ViewerOptions {
     autoResize?: boolean;
     /** 像素比。default min(devicePixelRatio, 2) */
     pixelRatio?: number;
-    /** 键盘事件目标（相机平移/缩放快捷键）。default container */
+    /**
+     * 键盘平移 / 转向（WASD、Q/E）的事件目标。default container
+     *
+     * 传 `null` 关闭全部键盘控制；键盘未关闭时 `N`（重置视角）是全局快捷键。
+     */
     keyboardTarget?: HTMLElement | null;
-    /** 加载成功后是否保留当前相机。default true */
+    /**
+     * 加载成功后是否保留当前相机。default false
+     *
+     * 默认每次加载后自动对准整份蓝图的建筑群（带过渡动画，与编辑器一致），
+     * 空蓝图 / 分布过散时回退默认全局视角；显式传 `true` 才保留当前相机。
+     */
     keepCamera?: boolean;
     /** 显式渲染宽度（给出后容器 resize 不再覆盖，直到 `resetSize()`） */
     width?: number;
@@ -447,8 +456,13 @@ export class BlueprintViewer {
     /** 最近一次**成功**加载的数据 */
     getBlueprintData(): BlueprintData | null;
 
-    /** 重置相机到默认全局视角 */
+    /** 重置相机到默认全局视角（带过渡动画） */
     resetCamera(): void;
+    /**
+     * 把镜头对准整份蓝图的建筑群（带过渡动画）。
+     * 返回是否已聚焦；空蓝图 / 分布过于分散时返回 false，可自行回退 `resetCamera()`。
+     */
+    focusBlueprint(): boolean;
 
     /** 选中建筑（只点亮高亮盒，不动相机）；`null` 取消选中 */
     selectBuilding(index: number | null): BuildingLocateResult;
