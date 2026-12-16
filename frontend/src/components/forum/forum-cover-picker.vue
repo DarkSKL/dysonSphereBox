@@ -2,7 +2,7 @@
 import {nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
-import {releaseForumLocalPreviews, selectForumCoverImage} from '../../services/forum'
+import {cropImageTypes, releaseForumLocalPreviews, selectForumCropImage} from '../../services/forum'
 import {formatErrorMessage} from '../../utils/format'
 
 // =============== 帖子封面选择与 16:9 裁剪器 ===============
@@ -42,8 +42,6 @@ function cancel(): void {
 onBeforeUnmount(cancel)
 onDeactivated(cancel)
 
-const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
-
 // 通过桌面原生对话框选图，避免 WebView2 内置文件选择器触发异常焦点切换。
 async function openFilePicker(): Promise<void> {
   if (props.disabled || picking || editing.value) return
@@ -51,7 +49,7 @@ async function openFilePicker(): Promise<void> {
   picking = true
   let previewToken: string | undefined
   try {
-    const file = await selectForumCoverImage()
+    const file = await selectForumCropImage('postCover')
     previewToken = file?.previewToken
     if (file?.previewUrl && current === revision) await openCropSource(file.previewUrl)
   } catch (error) {
@@ -65,7 +63,7 @@ async function openFilePicker(): Promise<void> {
 // 将设封面入口收到的拖放文件交给裁剪器解码。
 async function openCrop(file: File): Promise<void> {
   if (props.disabled || picking || editing.value) return
-  if (!acceptedTypes.includes(file.type)) {
+  if (!cropImageTypes.includes(file.type)) {
     message.warning('请选择 JPG、PNG、WebP、GIF 或 BMP 图片')
     return
   }

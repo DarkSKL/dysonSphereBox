@@ -2,6 +2,7 @@
 import {ImagePlus, RotateCcw} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
+import {cropImageTypes} from '../../services/forum'
 
 // =============== 头像 1:1 裁剪弹窗 ===============
 // 说明：接收用户选择或拖入的图片，在 512×512 正方形画布上支持拖拽取景、滚轮与滑块缩放，
@@ -10,23 +11,22 @@ import {nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
 
 const OUTPUT_SIZE = 512
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024
-const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 const TRANSPARENT_SOURCE_TYPES = new Set(['image/png', 'image/webp'])
 
 const props = defineProps<{
   readonly show: boolean
   readonly file: File | null
+  readonly picking: boolean
   readonly uploading: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'confirm', file: File): void
-  (event: 'reselect', file: File): void
+  (event: 'reselect'): void
 }>()
 
 const message = useMessage()
-const pickerRef = ref<HTMLInputElement>()
 const canvasRef = ref<HTMLCanvasElement>()
 const squarePreviewRef = ref<HTMLCanvasElement>()
 const circlePreviewRef = ref<HTMLCanvasElement>()
@@ -61,12 +61,13 @@ function clearSource(): void {
 }
 
 async function decodeFile(file: File): Promise<void> {
-  if (!ACCEPTED_TYPES.includes(file.type)) {
+  const currentSeq = ++decodeSeq
+  if (!cropImageTypes.includes(file.type)) {
     loadError.value = '请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的图片'
+    loadingImage.value = false
     sourceImage.value = undefined
     return
   }
-  const currentSeq = ++decodeSeq
   loadingImage.value = true
   loadError.value = ''
   sourceImage.value = undefined
@@ -80,7 +81,7 @@ async function decodeFile(file: File): Promise<void> {
     if (currentSeq !== decodeSeq) return
     sourceImage.value = img
     await nextTick()
-    drawCanvas()
+    if (currentSeq === decodeSeq) drawCanvas()
   } catch {
     if (currentSeq === decodeSeq) {
       loadError.value = '无法读取该图片，请重新选择其他图片文件'
@@ -183,18 +184,6 @@ function handleWheel(event: WheelEvent): void {
   zoom.value = Math.max(1, Math.min(4, Math.round((zoom.value + delta) * 100) / 100))
 }
 
-function handleReselectChange(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const nextFile = input.files?.[0]
-  input.value = ''
-  if (!nextFile || props.uploading || exporting.value) return
-  if (!ACCEPTED_TYPES.includes(nextFile.type)) {
-    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 图片')
-    return
-  }
-  emit('reselect', nextFile)
-}
-
 // =============== 导出合规头像文件 ===============
 // 说明：PNG/WebP 优先保留透明通道导出，超出 2 MiB 时降级为 WebP/JPEG；其它格式直接以高质量 JPEG 导出。
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob | null> {
@@ -203,7 +192,8 @@ function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number)
 
 async function handleConfirm(): Promise<void> {
   const mainCanvas = canvasRef.value
-  if (!mainCanvas || !sourceImage.value || props.uploading || exporting.value) return
+  if (!mainCanvas || !sourceImage.value || props.picking || props.uploading || exporting.value) return
+  const currentSeq = decodeSeq
   exporting.value = true
   try {
     const rawBase = (props.file?.name || 'avatar').replace(/\.[^.]+$/, '') || 'avatar'
@@ -211,12 +201,14 @@ async function handleConfirm(): Promise<void> {
 
     if (keepAlpha) {
       const pngBlob = await canvasToBlob(mainCanvas, 'image/png')
+      if (currentSeq !== decodeSeq) return
       if (pngBlob && pngBlob.size > 0 && pngBlob.size <= MAX_UPLOAD_BYTES) {
         emit('confirm', new File([pngBlob], `${rawBase}.png`, {type: 'image/png'}))
         return
       }
       for (const quality of [0.92, 0.84, 0.74]) {
         const webpBlob = await canvasToBlob(mainCanvas, 'image/webp', quality)
+        if (currentSeq !== decodeSeq) return
         if (webpBlob && webpBlob.type === 'image/webp' && webpBlob.size > 0 && webpBlob.size <= MAX_UPLOAD_BYTES) {
           emit('confirm', new File([webpBlob], `${rawBase}.webp`, {type: 'image/webp'}))
           return
@@ -239,6 +231,7 @@ async function handleConfirm(): Promise<void> {
 
     for (const quality of [0.92, 0.85, 0.76, 0.65, 0.52]) {
       const jpegBlob = await canvasToBlob(exportCanvas, 'image/jpeg', quality)
+      if (currentSeq !== decodeSeq) return
       if (jpegBlob && jpegBlob.size > 0 && jpegBlob.size <= MAX_UPLOAD_BYTES) {
         emit('confirm', new File([jpegBlob], `${rawBase}.jpg`, {type: 'image/jpeg'}))
         return
@@ -271,14 +264,6 @@ function handleModalShowUpdate(visible: boolean): void {
     style="width: min(94vw, 520px);"
     @update:show="handleModalShowUpdate"
   >
-    <input
-      ref="pickerRef"
-      type="file"
-      :accept="ACCEPTED_TYPES.join(',')"
-      hidden
-      @change="handleReselectChange"
-    />
-
     <div class="avatar-cropper">
       <div class="cropper-tip">
         <span>拖动画面调整构图，滚动滚轮或调节滑块缩放 · 导出 512 × 512（1:1）</span>
@@ -286,7 +271,7 @@ function handleModalShowUpdate(visible: boolean): void {
 
       <div v-if="loadError" class="cropper-error">
         <p>{{ loadError }}</p>
-        <n-button size="small" secondary @click="pickerRef?.click()">重新选择图片</n-button>
+        <n-button size="small" secondary :disabled="picking || uploading || exporting" @click="emit('reselect')">重新选择图片</n-button>
       </div>
 
       <div v-else class="cropper-workspace">
@@ -350,7 +335,7 @@ function handleModalShowUpdate(visible: boolean): void {
     <template #footer>
       <div class="cropper-footer">
         <div class="footer-left">
-          <n-button size="small" quaternary :disabled="uploading || exporting" @click="pickerRef?.click()">
+          <n-button size="small" quaternary :disabled="picking || uploading || exporting" @click="emit('reselect')">
             <template #icon><ImagePlus :size="14" /></template>
             重选图片
           </n-button>
@@ -373,7 +358,7 @@ function handleModalShowUpdate(visible: boolean): void {
             size="small"
             type="primary"
             :loading="uploading || exporting"
-            :disabled="!sourceImage || loadingImage"
+            :disabled="picking || !sourceImage || loadingImage"
             @click="handleConfirm"
           >
             应用头像

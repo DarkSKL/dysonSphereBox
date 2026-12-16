@@ -673,14 +673,22 @@ export async function selectForumImages(maxCount: number): Promise<{files: Forum
   }
 }
 
-/** 打开桌面单图选择器，取消时返回空结果。调用方在裁剪器读取后释放本地预览。 */
-export async function selectForumCoverImage(): Promise<ForumSelectedLocalFile | undefined> {
-  assertBridgeMethod('SelectCoverImage')
+export type CropImageKind = 'avatar' | 'authorBanner' | 'postCover'
+export const cropImageTypes: readonly string[] = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
+let cropImageDialogOpen = false
+
+/** 打开桌面单图选择器。取消时返回空结果，调用方负责在读取后释放本地预览。 */
+export async function selectForumCropImage(kind: CropImageKind): Promise<ForumSelectedLocalFile | undefined> {
+  if (cropImageDialogOpen) return undefined
+  assertBridgeMethod('SelectCropImage')
+  cropImageDialogOpen = true
   try {
-    const file = await forumBindings.SelectCoverImage()
+    const file = await forumBindings.SelectCropImage(kind)
     return file.previewUrl ? file : undefined
   } catch (error) {
     throw normalizeForumError(error)
+  } finally {
+    cropImageDialogOpen = false
   }
 }
 

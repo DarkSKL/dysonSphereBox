@@ -74,7 +74,7 @@ export function SaveShareCardImage(arg1:string,arg2:string):Promise<string>;
 
 export function SearchMentionUsers(arg1:forum.MentionUserSearchRequest):Promise<forum.MentionUserSearchPage>;
 
-export function SelectCoverImage():Promise<forum.SelectedLocalFile>;
+export function SelectCropImage(arg1:string):Promise<forum.SelectedLocalFile>;
 
 export function SelectImages(arg1:number):Promise<forum.MediaSelectionResult>;
 

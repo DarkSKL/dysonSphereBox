@@ -146,8 +146,8 @@ export function SearchMentionUsers(arg1) {
   return window['go']['forum']['ForumService']['SearchMentionUsers'](arg1);
 }
 
-export function SelectCoverImage() {
-  return window['go']['forum']['ForumService']['SelectCoverImage']();
+export function SelectCropImage(arg1) {
+  return window['go']['forum']['ForumService']['SelectCropImage'](arg1);
 }
 
 export function SelectImages(arg1) {

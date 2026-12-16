@@ -3,6 +3,7 @@ import {ImagePlus, RotateCcw} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
+import {cropImageTypes} from '../../services/forum'
 
 // =============== 个人主页封面裁剪弹窗 ===============
 // 说明：接收用户选择或拖入的图片文件，在 5:1 宽幅画布（1280×256）上支持拖拽取景、滚轮/滑块缩放，
@@ -11,22 +12,21 @@ import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForu
 
 const OUTPUT_WIDTH = 1280
 const OUTPUT_HEIGHT = 256
-const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 
 const props = defineProps<{
   readonly show: boolean
   readonly file: File | null
+  readonly picking: boolean
   readonly uploading: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'confirm', payload: {fileName: string; contentBase64: string}): void
-  (event: 'reselect', file: File): void
+  (event: 'reselect'): void
 }>()
 
 const message = useMessage()
-const pickerRef = ref<HTMLInputElement>()
 const canvasRef = ref<HTMLCanvasElement>()
 const sourceImage = shallowRef<HTMLImageElement>()
 const loadingImage = ref(false)
@@ -55,12 +55,13 @@ function clearSource(): void {
 }
 
 async function decodeFile(file: File): Promise<void> {
-  if (!ACCEPTED_TYPES.includes(file.type)) {
+  const currentSeq = ++decodeSeq
+  if (!cropImageTypes.includes(file.type)) {
     loadError.value = '请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的图片'
+    loadingImage.value = false
     sourceImage.value = undefined
     return
   }
-  const currentSeq = ++decodeSeq
   loadingImage.value = true
   loadError.value = ''
   sourceImage.value = undefined
@@ -74,7 +75,7 @@ async function decodeFile(file: File): Promise<void> {
     if (currentSeq !== decodeSeq) return
     sourceImage.value = img
     await nextTick()
-    drawCanvas()
+    if (currentSeq === decodeSeq) drawCanvas()
   } catch {
     if (currentSeq === decodeSeq) {
       loadError.value = '无法读取该图片，请重新选择其他图片文件'
@@ -155,28 +156,16 @@ function handleWheel(event: WheelEvent): void {
   zoom.value = Math.max(1, Math.min(4, Math.round((zoom.value + delta) * 100) / 100))
 }
 
-function handleReselectChange(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const nextFile = input.files?.[0]
-  input.value = ''
-  if (!nextFile || props.uploading) return
-  if (!ACCEPTED_TYPES.includes(nextFile.type)) {
-    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 图片')
-    return
-  }
-  emit('reselect', nextFile)
-}
-
 // =============== 导出并确认上传 ===============
 function handleConfirm(): void {
-  if (!canvasRef.value || !sourceImage.value || props.uploading) return
+  if (!canvasRef.value || !sourceImage.value || props.picking || props.uploading) return
   const maxBannerBytes = forumLimits.value.files.maxAuthorBannerBytes
   const prefix = 'data:image/jpeg;base64,'
   for (const quality of [0.92, 0.85, 0.76, 0.65, 0.52]) {
     const dataUrl = canvasRef.value.toDataURL('image/jpeg', quality)
     if (!dataUrl.startsWith(prefix)) break
     const base64 = dataUrl.slice(prefix.length)
-    const byteLength = Math.floor((base64.length * 3) / 4)
+    const byteLength = atob(base64).length
     if (byteLength > maxBannerBytes) continue
     const rawBase = (props.file?.name || 'profile-banner').replace(/\.[^.]+$/, '')
     emit('confirm', {
@@ -209,14 +198,6 @@ function handleModalShowUpdate(visible: boolean): void {
     style="width: min(94vw, 760px);"
     @update:show="handleModalShowUpdate"
   >
-    <input
-      ref="pickerRef"
-      type="file"
-      :accept="ACCEPTED_TYPES.join(',')"
-      hidden
-      @change="handleReselectChange"
-    />
-
     <div class="banner-cropper">
       <div class="cropper-tip">
         <span>拖动画面调整构图，滚动滚轮或调节滑块缩放 · 导出 1280 × 256（5:1）</span>
@@ -224,7 +205,7 @@ function handleModalShowUpdate(visible: boolean): void {
 
       <div v-if="loadError" class="cropper-error">
         <p>{{ loadError }}</p>
-        <n-button size="small" secondary @click="pickerRef?.click()">重新选择图片</n-button>
+        <n-button size="small" secondary :disabled="picking || uploading" @click="emit('reselect')">重新选择图片</n-button>
       </div>
 
       <div v-else class="cropper-stage">
@@ -271,7 +252,7 @@ function handleModalShowUpdate(visible: boolean): void {
     <template #footer>
       <div class="cropper-footer">
         <div class="footer-left">
-          <n-button size="small" quaternary :disabled="uploading" @click="pickerRef?.click()">
+          <n-button size="small" quaternary :disabled="picking || uploading" @click="emit('reselect')">
             <template #icon><ImagePlus :size="14" /></template>
             重选图片
           </n-button>
@@ -294,7 +275,7 @@ function handleModalShowUpdate(visible: boolean): void {
             size="small"
             type="primary"
             :loading="uploading"
-            :disabled="!sourceImage || loadingImage"
+            :disabled="picking || !sourceImage || loadingImage"
             @click="handleConfirm"
           >
             应用封面

@@ -48,6 +48,7 @@ import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
 import {useThemeMode} from '../../composables/useThemeMode'
+import {useCropImagePicker} from '../../composables/useCropImagePicker'
 import {
   accountAvatarUploading,
   accountSessionKey,
@@ -60,7 +61,7 @@ import {
   uploadAccountAvatar,
 } from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
-import {buildForumMediaUrl} from '../../services/forum'
+import {buildForumMediaUrl, cropImageTypes} from '../../services/forum'
 import {forumRepository} from '../../services/forum-repository'
 import {useCoCreatorProfileEditor} from '../../composables/forum/useCoCreatorProfileEditor'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
@@ -153,18 +154,21 @@ const profileCustomizerOpen = ref(false)
 const customizerExitConfirmOpen = ref(false)
 const governanceModalOpen = ref(false)
 const governanceIntent = ref<GovernanceModalIntent | null>(null)
-const avatarPickerRef = ref<HTMLInputElement>()
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
 const bannerDragOver = ref(false)
-const bannerPickerRef = ref<HTMLInputElement>()
 const bannerCropperOpen = ref(false)
 const bannerResetConfirmOpen = ref(false)
 const pendingBannerFile = ref<File | null>(null)
 // 按帖子 ID 记录失败时的封面地址，静默刷新仅清理已移除或封面 URL 已变更的条目，避免重复请求已知裂图。
 const failedCovers = ref<Record<number, string>>({})
 const showAllAuthorTitles = ref(false)
-const acceptedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
+watch(avatarCropperOpen, (open) => {
+  if (!open) pendingAvatarFile.value = null
+})
+watch(bannerCropperOpen, (open) => {
+  if (!open) pendingBannerFile.value = null
+})
 
 const guestFeedSkeletonRows = [
   {hasCover: true, titleWidth: '72%', excerptWidths: ['96%', '88%', '64%'], catWidth: '52px', hasResources: true},
@@ -216,7 +220,7 @@ watch(rawAvatarSource, () => {
   avatarFailed.value = false
 })
 
-watch(() => [props.profile?.authorId, props.isSelf] as const, () => {
+watch(() => [accountSessionKey.value, props.profile?.authorId, props.isSelf] as const, () => {
   avatarCropperOpen.value = false
   pendingAvatarFile.value = null
   bannerCropperOpen.value = false
@@ -466,27 +470,16 @@ function confirmDeleteBanner(): void {
 
 // =============== 本人头像裁剪上传与资料行内编辑 ===============
 // 说明：选图或拖入头像后先进入 1:1 裁剪弹窗确认再上传；资料字段复用账号服务校验规则，避免与账号弹窗不一致。
-function openAvatarPicker(): void {
-  if (!props.isSelf || accountAvatarUploading.value) return
-  avatarPickerRef.value?.click()
-}
-
-function openAvatarCropper(file: File): void {
-  if (!props.isSelf || accountAvatarUploading.value) return
-  if (!acceptedImageTypes.includes(file.type)) {
-    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的头像图片')
-    return
-  }
-  pendingAvatarFile.value = file
-  avatarCropperOpen.value = true
-}
-
-function handleAvatarFileSelect(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (file) openAvatarCropper(file)
-}
+const {pick: openAvatarPicker, picking: avatarPicking} = useCropImagePicker(
+  'avatar',
+  () => props.isSelf && !accountAvatarUploading.value
+    ? `${accountSessionKey.value}:${props.profile?.authorId}:${avatarCropperOpen.value}`
+    : undefined,
+  (file) => {
+    pendingAvatarFile.value = file
+    avatarCropperOpen.value = true
+  },
+)
 
 async function handleAvatarCropConfirm(file: File): Promise<void> {
   if (!props.isSelf || accountAvatarUploading.value) return
@@ -587,14 +580,17 @@ function handleInlineBlur(field: InlineProfileField): void {
 
 // =============== 个人主页封面选择与拖放裁剪 ===============
 // 说明：本人主页支持点击按钮选图或直接拖拽图片到横幅区，进入 5:1 裁剪弹窗确认后上传。
-function openBannerPicker(): void {
-  if (!props.isSelf || props.bannerUploading) return
-  bannerPickerRef.value?.click()
-}
+const {pick: openBannerPicker, picking: bannerPicking} = useCropImagePicker(
+  'authorBanner',
+  () => props.isSelf && !props.bannerUploading
+    ? `${accountSessionKey.value}:${props.profile?.authorId}:${bannerCropperOpen.value}`
+    : undefined,
+  openBannerCropper,
+)
 
 function openBannerCropper(file: File): void {
   if (!props.isSelf || props.bannerUploading) return
-  if (!acceptedImageTypes.includes(file.type)) {
+  if (!cropImageTypes.includes(file.type)) {
     message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的封面图片')
     return
   }
@@ -602,15 +598,8 @@ function openBannerCropper(file: File): void {
   bannerCropperOpen.value = true
 }
 
-function handleBannerFileSelect(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (file) openBannerCropper(file)
-}
-
 function handleBannerDragOver(event: DragEvent): void {
-  if (!props.isSelf || props.bannerUploading) return
+  if (!props.isSelf || props.bannerUploading || bannerPicking.value) return
   const transfer = event.dataTransfer
   if (!transfer?.types.includes('Files')) return
   bannerDragOver.value = true
@@ -649,7 +638,7 @@ onDeactivated(() => {
 
 function handleBannerDrop(event: DragEvent): void {
   bannerDragOver.value = false
-  if (!props.isSelf || props.bannerUploading) return
+  if (!props.isSelf || props.bannerUploading || bannerPicking.value) return
   const files = event.dataTransfer?.files
   if (!files?.length) return
   if (files.length !== 1) {
@@ -956,15 +945,6 @@ function onSearchInput(event: Event): void {
             />
             <div v-if="resolvedCustomBannerUrl" class="profile-banner-scrim" aria-hidden="true" />
 
-            <input
-              v-if="isSelf"
-              ref="bannerPickerRef"
-              type="file"
-              :accept="acceptedImageTypes.join(',')"
-              hidden
-              @change="handleBannerFileSelect"
-            />
-
             <div v-if="isSelf && bannerDragOver" class="profile-banner-drop-hint" aria-hidden="true">
               <span>松开以裁剪个人主页封面</span>
             </div>
@@ -974,7 +954,7 @@ function onSearchInput(event: Event): void {
                 trigger="click"
                 placement="bottom-end"
                 :options="bannerMenuOptions"
-                :disabled="bannerUploading"
+                :disabled="bannerUploading || bannerPicking"
                 @select="handleBannerMenuSelect"
               >
                 <button
@@ -1022,21 +1002,12 @@ function onSearchInput(event: Event): void {
               class="profile-avatar-box"
               :class="{'is-editable': isSelf, 'is-uploading': isSelf && accountAvatarUploading}"
             >
-              <input
-                v-if="isSelf"
-                ref="avatarPickerRef"
-                type="file"
-                :accept="acceptedImageTypes.join(',')"
-                hidden
-                :disabled="accountAvatarUploading"
-                @change="handleAvatarFileSelect"
-              />
               <button
                 v-if="isSelf"
                 type="button"
                 class="profile-avatar-trigger"
-                :disabled="accountAvatarUploading"
-                :aria-busy="accountAvatarUploading"
+                :disabled="accountAvatarUploading || avatarPicking"
+                :aria-busy="accountAvatarUploading || avatarPicking"
                 aria-label="点击更换头像"
                 title="点击选择并裁剪头像（支持常见图片格式）"
                 @click="openAvatarPicker"
@@ -1698,8 +1669,9 @@ function onSearchInput(event: Event): void {
       v-if="isSelf"
       v-model:show="avatarCropperOpen"
       :file="pendingAvatarFile"
+      :picking="avatarPicking"
       :uploading="accountAvatarUploading"
-      @reselect="pendingAvatarFile = $event"
+      @reselect="openAvatarPicker"
       @confirm="handleAvatarCropConfirm"
     />
 
@@ -1707,8 +1679,9 @@ function onSearchInput(event: Event): void {
       v-if="isSelf"
       v-model:show="bannerCropperOpen"
       :file="pendingBannerFile"
+      :picking="bannerPicking"
       :uploading="Boolean(bannerUploading)"
-      @reselect="pendingBannerFile = $event"
+      @reselect="openBannerPicker"
       @confirm="handleBannerCropConfirm"
     />
 

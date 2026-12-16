@@ -37,6 +37,7 @@ import {
   type CaptchaInfo,
 } from '../../pages/services/account'
 import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {useCropImagePicker} from '../../composables/useCropImagePicker'
 
 interface AccountModalProps {
   readonly open: boolean
@@ -248,12 +249,13 @@ watch(serverEffectiveAddress, () => {
 const profileKeys = ['nickName', 'phone'] as const
 type ProfileKey = typeof profileKeys[number]
 const profileDraft = reactive<Record<ProfileKey, string>>({nickName: '', phone: ''})
-const avatarFileField = ref<HTMLInputElement | null>(null)
 const avatarUploadError = ref('')
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
-const acceptedAvatarTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 const isUploadingAvatar = accountAvatarUploading
+watch(avatarCropperOpen, (open) => {
+  if (!open) pendingAvatarFile.value = null
+})
 const isLoadingUser = ref(false)
 const needsUserRefresh = ref(false)
 // 相对头像路径属于账号服务器，不能落到 Wails 本地资源根；先离屏预解码远端头像后再切换，避免登录后短暂空白闪烁。
@@ -286,7 +288,9 @@ watch(isAuthenticated, (authenticated) => {
   }
 })
 watch(accountSessionKey, (key, previous) => {
-  if (mode.value !== 'bindEmail' || !previous || key === previous) return
+  if (!previous || key === previous) return
+  avatarCropperOpen.value = false
+  if (mode.value !== 'bindEmail') return
   invalidateSubmission()
   clearSensitiveInputs()
   emailInput.value = ''
@@ -958,25 +962,18 @@ const leaveBindEmail = (): void => {
   mode.value = 'login'
 }
 
-// 选图后先进入 1:1 裁剪弹窗确认再上传；失败保留当前已保存头像，可重新选图或重试。
-const changeAvatar = (): void => {
-  if (isSubmitting.value || isUploadingAvatar.value) return
-  avatarFileField.value?.click()
-}
-
-const selectAvatarForCrop = (event: Event): void => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || isSubmitting.value || isUploadingAvatar.value) return
-  if (!acceptedAvatarTypes.includes(file.type)) {
-    message.warning('请选择 JPEG、PNG、WebP、GIF 或 BMP 格式的图片。')
-    return
-  }
-  avatarUploadError.value = ''
-  pendingAvatarFile.value = file
-  avatarCropperOpen.value = true
-}
+// 账号资料和裁剪弹窗共用同一个选图入口，取消时保留当前裁剪。
+const {pick: changeAvatar, picking: isPickingAvatar} = useCropImagePicker(
+  'avatar',
+  () => props.open && isAuthenticated.value && !isSubmitting.value && !isUploadingAvatar.value
+    ? `${accountSessionKey.value}:${mode.value}:${avatarCropperOpen.value}`
+    : undefined,
+  (file) => {
+    avatarUploadError.value = ''
+    pendingAvatarFile.value = file
+    avatarCropperOpen.value = true
+  },
+)
 
 const uploadCroppedAvatar = async (file: File): Promise<void> => {
   if (isSubmitting.value || isUploadingAvatar.value) return
@@ -1191,8 +1188,7 @@ const signOut = async (): Promise<void> => {
               <form v-else-if="mode === 'editProfile'" class="account-form account-profile-form" @submit.prevent="saveProfile">
                 <!-- ~ 头像更换：点击头像选图后进入 1:1 裁剪弹窗确认上传；上传中禁用重复操作，失败保留原头像并提示重试 -->
                 <div class="account-avatar-editor">
-                  <input ref="avatarFileField" type="file" :accept="acceptedAvatarTypes.join(',')" hidden :disabled="isSubmitting || isUploadingAvatar" @change="selectAvatarForCrop" />
-                  <button type="button" class="account-avatar account-avatar-edit" aria-label="选择图片裁剪并上传头像" title="点击选择并裁剪头像" :aria-busy="isUploadingAvatar" :disabled="isSubmitting || isUploadingAvatar" @click="changeAvatar">
+                  <button type="button" class="account-avatar account-avatar-edit" aria-label="选择图片裁剪并上传头像" title="点击选择并裁剪头像" :aria-busy="isPickingAvatar || isUploadingAvatar" :disabled="isSubmitting || isPickingAvatar || isUploadingAvatar" @click="changeAvatar">
                     <img :src="renderedAvatarUrl" alt="" referrerpolicy="no-referrer" @error="handleAvatarRenderError" />
                     <span class="account-avatar-edit-hint"><Camera :size="13" /></span>
                   </button>
@@ -1564,8 +1560,9 @@ const signOut = async (): Promise<void> => {
     v-model:show="avatarCropperOpen"
     :z-index="2600"
     :file="pendingAvatarFile"
+    :picking="isPickingAvatar"
     :uploading="isUploadingAvatar"
-    @reselect="pendingAvatarFile = $event"
+    @reselect="changeAvatar"
     @confirm="uploadCroppedAvatar"
   />
 </template>

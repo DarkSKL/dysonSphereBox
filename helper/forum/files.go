@@ -93,12 +93,15 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 
 	ext := strings.ToLower(filepath.Ext(info.Name()))
 	switch kind {
-	case "image", "cover":
-		// 封面原图只供本地裁剪，导出的 JPEG 单独执行封面大小限制。
+	case "image", "cropImage":
+		// 裁剪原图只供本地预览；头像与封面的导出文件分别执行上传限制。
+		if !info.Mode().IsRegular() {
+			return InspectedFile{}, InvalidInput("请选择普通图片文件")
+		}
 		if kind == "image" && info.Size() > limits.Files.MaxImageBytes {
 			return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(limits.Files.MaxImageBytes))
 		}
-		mimeType, err := detectImageMIME(cleanPath, ext, kind == "cover")
+		mimeType, err := detectImageMIME(cleanPath, ext, kind == "cropImage")
 		if err != nil {
 			return InspectedFile{}, err
 		}
@@ -188,13 +191,13 @@ func resolveLocalFilePath(kind, rawPath string) string {
 	return candidate
 }
 
-// detectImageMIME 校验正文图片与封面原图的文件头和扩展名。
-// 使用：本地文件检查调用；仅供本地裁剪的封面原图额外接受 BMP。
+// detectImageMIME 校验正文图片与裁剪原图的文件头和扩展名。
+// 使用：本地文件检查调用；仅供本地裁剪的原图额外接受 BMP。
 // 边界：只检查文件头，完整解码由编辑器负责。
 func detectImageMIME(path, ext string, allowBMP bool) (string, error) {
 	formatError := "正文图片仅支持 JPEG、PNG、GIF、WebP 格式"
 	if allowBMP {
-		formatError = "封面原图仅支持 JPEG、PNG、GIF、WebP、BMP 格式"
+		formatError = "图片原图仅支持 JPEG、PNG、GIF、WebP、BMP 格式"
 	}
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
