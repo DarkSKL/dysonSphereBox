@@ -720,7 +720,7 @@ onBeforeUnmount(() => {
                 }"
                 :disabled="disabled"
                 :title="hasCover ? '查看、更换或移除帖子封面' : '设置帖子 16:9 题图封面'"
-                aria-label="封面设置"
+                :aria-label="hasCover ? '封面设置，已设封面' : '封面设置'"
               >
                 <ImagePlus :size="14" :stroke-width="1.85" class="cover-trigger-icon" />
                 <span>封面设置</span>

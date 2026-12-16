@@ -1290,7 +1290,7 @@ function bindAndInsertImages(files: ForumSelectedLocalFile[], insertTarget?: For
 
 // =============== 正文画布外部图片拖入与剪贴板粘贴 ===============
 // 说明：支持直接向居中写作画布拖入或在可视化/源码模式下粘贴一张或多张图片并自动插入落点/光标处；
-// 边界：悬停或聚焦在顶部封面横幅区（.cover-picker）与弹窗时主动让出控制权，不与封面裁剪或文本/表格粘贴冲突。
+// 边界：裁剪封面或打开资源弹窗时暂停正文图片导入。
 const {
   isDragOver: isCanvasImageDragOver,
   isImporting: isCanvasImageImporting,
@@ -1316,7 +1316,6 @@ const {
     && !linkModalOpen.value
     && !clearConfirmOpen.value
   ),
-  shouldIgnoreTarget: (target) => target instanceof Element && Boolean(target.closest('.cover-picker')),
   getFreeSlots: getFreeImageSlots,
   getMaxImages: () => maxImages.value,
   getMaxImageBytes: () => maxImageBytes.value,
@@ -1517,9 +1516,28 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
+// =============== 草稿封面更新 ===============
+// 说明：工具栏与发布设置共用封面操作，草稿记录替换、移除和恢复的结果。
+function applyCroppedCover(jpeg: string): void {
+  props.draft.coverJpeg = jpeg
+  props.draft.coverAction = 'replace'
+}
+
+function removeCover(): void {
+  if (props.draft.submitting) return
+  props.draft.coverJpeg = ''
+  props.draft.coverAction = existingCoverUrl.value ? 'remove' : 'keep'
+}
+
+function restoreCover(): void {
+  if (props.draft.submitting || !canRestoreCover.value) return
+  props.draft.coverJpeg = ''
+  props.draft.coverAction = 'keep'
+}
+
 function isEditablePasteTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
-  if (target.closest('.cover-picker, .n-modal, .n-modal-container, .n-dialog, [role="dialog"]')) return true
+  if (target.closest('.n-modal, .n-modal-container, .n-dialog, [role="dialog"]')) return true
   const tag = target.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
   if (target instanceof HTMLElement && target.isContentEditable) return true
@@ -1756,8 +1774,8 @@ onBeforeUnmount(() => {
       @insert-save="openSavePicker"
       @pick-cover="coverPickerRef?.openFilePicker()"
       @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
-      @restore-cover="coverPickerRef?.restoreExistingCover()"
-      @remove-cover="coverPickerRef?.removeCover()"
+      @restore-cover="restoreCover"
+      @remove-cover="removeCover"
       @toggle-editor-mode="toggleEditorMode"
       @toggle-source-preview="showSourcePreview = !showSourcePreview"
       @source-format="handleSourceFormat"
@@ -1981,18 +1999,6 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- 顶部题图封面（无封面时不占画布高度，通过工具栏、元信息栏或右侧设置面板添加） -->
-              <ForumCoverPicker
-                ref="coverPickerRef"
-                :key="pickerResetKey"
-                v-model="draft.coverJpeg"
-                v-model:cover-action="draft.coverAction"
-                :existing-cover-url="existingCoverUrl"
-                :disabled="draft.submitting"
-                :hide-empty="true"
-                @editing="draft.croppingCover = $event"
-              />
-
               <!-- 无框文档大标题（参考金山文档标题区，支持自动换行增高与回车直达正文） -->
               <div class="doc-title-block">
                 <textarea
@@ -2057,6 +2063,7 @@ onBeforeUnmount(() => {
                     <ImagePlus :size="13" :stroke-width="1.85" />
                     <span>添加封面</span>
                   </button>
+                  <span v-else-if="isPlainMode" class="meta-stat">已设封面</span>
 
                   <span
                     class="meta-title-count type-mono"
@@ -2153,8 +2160,8 @@ onBeforeUnmount(() => {
         @select-category="(id) => (draft.categoryId = id)"
         @pick-cover="coverPickerRef?.openFilePicker()"
         @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
-        @restore-cover="coverPickerRef?.restoreExistingCover()"
-        @remove-cover="coverPickerRef?.removeCover()"
+        @restore-cover="restoreCover"
+        @remove-cover="removeCover"
         @insert-images="handleInsertImages"
         @insert-video="openVideoPicker"
         @insert-blueprint="openBlueprintPicker"
@@ -2218,6 +2225,17 @@ onBeforeUnmount(() => {
         </span>
       </div>
     </footer>
+
+    <!-- ~ 封面裁剪弹窗 -->
+    <!-- * 交互：从工具栏或发布设置选图，确认取景后更新草稿封面 -->
+    <ForumCoverPicker
+      v-if="!draft.loadingEditDetail && !draft.editLoadError"
+      ref="coverPickerRef"
+      :key="pickerResetKey"
+      :disabled="draft.submitting"
+      @confirm="applyCroppedCover"
+      @editing="draft.croppingCover = $event"
+    />
 
     <!-- ~ 附属业务弹窗（蓝图选择 / 存档选择 / 模组市场 / 超链接 / 清空确认 / 内联 @ 检索器 / `/` 快捷指令浮层） -->
     <ForumMentionPicker

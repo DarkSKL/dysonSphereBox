@@ -1,9 +1,9 @@
 import {GetInbox, GetUnread, MarkAllRead, MarkRead} from '../../wailsjs/go/system/NotificationService'
 import type {notification, system} from '../../wailsjs/go/models'
+import {adaptInboxEntry, type InboxEntry} from '../utils/notification-inbox-compat'
 
-export type InboxDetail = notification.InboxDetail
-export type InboxEntry = notification.InboxEntry
-export type InboxPage = notification.InboxPage
+export type {InboxEntry}
+export type InboxPage = Pick<notification.InboxPage, 'page' | 'pageSize' | 'total'> & {list: InboxEntry[]}
 export type UnreadCount = system.NotificationUnread
 
 // =============== 收件箱 Wails 桥接 ===============
@@ -12,8 +12,9 @@ export function fetchNotificationUnread(key: string): Promise<UnreadCount> {
   return GetUnread(key)
 }
 
-export function fetchNotificationInbox(key: string, page: number): Promise<InboxPage> {
-  return GetInbox(key, page, 20)
+export async function fetchNotificationInbox(key: string, page: number): Promise<InboxPage> {
+  const result = await GetInbox(key, page, 20)
+  return {...result, list: result.list.map(adaptInboxEntry)}
 }
 
 export function markNotificationRead(key: string, id: string): Promise<system.NotificationReadResult> {

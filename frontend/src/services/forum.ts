@@ -673,6 +673,17 @@ export async function selectForumImages(maxCount: number): Promise<{files: Forum
   }
 }
 
+/** 打开桌面单图选择器，取消时返回空结果。调用方在裁剪器读取后释放本地预览。 */
+export async function selectForumCoverImage(): Promise<ForumSelectedLocalFile | undefined> {
+  assertBridgeMethod('SelectCoverImage')
+  try {
+    const file = await forumBindings.SelectCoverImage()
+    return file.previewUrl ? file : undefined
+  } catch (error) {
+    throw normalizeForumError(error)
+  }
+}
+
 /** 校验拖入编辑器的本机图片路径并注册受控本地预览，不复制原文件。 */
 export async function prepareForumDroppedImages(
   paths: string[],

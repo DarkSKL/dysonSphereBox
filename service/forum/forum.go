@@ -672,6 +672,41 @@ func (service *ForumService) SelectImages(maxCount int) (api.MediaSelectionResul
 	return api.MediaSelectionResult{Files: selected, Canceled: false}, nil
 }
 
+// SelectCoverImage 通过桌面窗口打开原生单图选择器并注册本地封面预览。
+// 职责：绕开 WebView2 文件输入框的焦点切换，供发帖和编辑页添加或更换封面。
+// 使用：封面裁剪组件取得预览地址后执行裁剪，并在读取完成后释放预览令牌。
+// 边界：取消选择时返回空结果，所选原图仅用于本地裁剪。
+func (service *ForumService) SelectCoverImage() (api.SelectedLocalFile, error) {
+	if core.GLOBAL.RuntimeContext == nil {
+		return api.SelectedLocalFile{}, forumHelper.InvalidInput("桌面运行上下文尚未就绪")
+	}
+	path, err := runtime.OpenFileDialog(core.GLOBAL.RuntimeContext, runtime.OpenDialogOptions{
+		Title: "选择帖子封面",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "支持的图片 (*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp)", Pattern: "*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp"},
+		},
+	})
+	if err != nil {
+		return api.SelectedLocalFile{}, forumHelper.InvalidInput("打开封面图片选择器失败")
+	}
+	if path == "" {
+		return api.SelectedLocalFile{}, nil
+	}
+	file, err := forumHelper.InspectLocalFile("cover", path)
+	if err != nil {
+		return api.SelectedLocalFile{}, err
+	}
+	token, previewURL := forumHelper.RegisterLocalPreview(file)
+	return api.SelectedLocalFile{
+		Name:         file.Name,
+		Size:         file.Size,
+		Ext:          file.Ext,
+		ContentType:  file.ContentType,
+		PreviewURL:   previewURL,
+		PreviewToken: token,
+	}, nil
+}
+
 // PrepareImages 校验拖入编辑器的本地图片路径并注册受控本地预览。
 // 职责：供发帖与回复编辑器在收到 Wails 拖入的真实磁盘路径后执行与系统选图完全一致的格式/体积校验与预览登记。
 // 使用：前端监听文件拖入并在解析到本机路径后调用。

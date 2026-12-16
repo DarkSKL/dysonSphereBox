@@ -29,6 +29,7 @@ import {reopenFeedbackDeepLink} from '../../services/feedback'
 import {fetchForumPublicationReview, forumReviewTarget} from '../../services/forum'
 import type {InboxEntry} from '../../services/notifications'
 import {formatDate, formatErrorMessage} from '../../utils/format'
+import {isForumPublicationReview} from '../../utils/notification-inbox-compat'
 import {
   buildInboxOrbitView,
   formatInboxCompactTime,
@@ -96,7 +97,7 @@ const entryIcon = (entry: InboxEntry) => {
     return tone === 'approved' ? ShieldCheck : ShieldAlert
   }
   if (entry.templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report') return Flag
-  if (entry.bizType === 'forum.review') {
+  if (isForumPublicationReview(entry)) {
     if (tone === 'rejected') return CircleAlert
     if (tone === 'approved') return CheckCircle2
     if (tone === 'pending') return Clock3
@@ -115,17 +116,21 @@ const entrySnippet = (entry: InboxEntry): string => resolveInboxSnippet(entry)
 const formatTime = (value: string): string => formatInboxFullTime(value)
 const formatCompactTime = (value: string): string => formatInboxCompactTime(value)
 
-// 缓存当前列表的「节点星轨」视图投影，避免展开动画或交互重绘时重复构建对象。
+// 缓存列表的展开投影；审核详情返回说明后合并重复的历史正文说明。
+const projectOrbitView = (entry: InboxEntry): InboxOrbitView => buildInboxOrbitView(
+  entry,
+  canLoadReview(entry) ? getReviewState(entry)?.data ?? undefined : undefined,
+)
 const orbitViewMap = computed(() => {
   const map = new Map<string, InboxOrbitView>()
   for (const entry of inbox.value?.list ?? []) {
-    map.set(entry.ID, buildInboxOrbitView(entry, canLoadReview(entry)))
+    map.set(entry.ID, projectOrbitView(entry))
   }
   return map
 })
 
 const getOrbitView = (entry: InboxEntry): InboxOrbitView => (
-  orbitViewMap.value.get(entry.ID) ?? buildInboxOrbitView(entry, canLoadReview(entry))
+  orbitViewMap.value.get(entry.ID) ?? projectOrbitView(entry)
 )
 
 // =============== 执行人头像解析与失败隔离 ===============
@@ -170,7 +175,7 @@ const scheduleScrollIntoView = (entryID: string, trigger: EventTarget | null): v
 // =============== 业务能力与审核内联查询 ===============
 // 说明：合法的业务 ID 可跳转反馈星系、直达论坛帖子/指定回复或原地加载论坛审核详情；通过的审核记录支持直接前往论坛定位。
 const canOpenFeedback = (entry: InboxEntry): boolean => !entry.recalledAt && entry.bizType === 'feedback' && /^[1-9]\d*$/.test(entry.bizID)
-const canLoadReview = (entry: InboxEntry): boolean => !entry.recalledAt && entry.bizType === 'forum.review' && /^[1-9]\d*$/.test(entry.bizID)
+const canLoadReview = (entry: InboxEntry): boolean => !entry.recalledAt && isForumPublicationReview(entry) && /^[1-9]\d*$/.test(entry.bizID)
 
 // 说明：解析论坛直达通知的帖子与回复坐标：兼容历史 forum.post、帖子提及 forum.post.mention 以及回复/提及 forum.reply / forum.reply.mention。
 const parseForumDirectTarget = (entry: InboxEntry): {postId: number; replyId: number} | null => {
@@ -504,8 +509,8 @@ onBeforeUnmount(() => {
                         <component :is="reviewStatusIcon(getReviewState(entry)!.data!.status)" :size="14" class="inbox-review-icon" aria-hidden="true" />
                         <span class="inbox-review-status">{{ reviewStatusLabel(getReviewState(entry)!.data!.status) }}</span>
                       </div>
-                      <p v-if="getReviewState(entry)!.data!.reason" class="inbox-review-reason">{{ getReviewState(entry)!.data!.reason }}</p>
-                      <p v-else-if="getReviewState(entry)!.data!.status === 'rejected'" class="inbox-review-reason is-muted">未附带具体审核说明。</p>
+                      <p v-if="getReviewState(entry)!.data!.reason?.trim()" class="inbox-review-reason">{{ getReviewState(entry)!.data!.reason }}</p>
+                      <p v-else-if="getReviewState(entry)!.data!.status === 'rejected' && !getOrbitView(entry).reason" class="inbox-review-reason is-muted">未附带具体审核说明。</p>
                     </template>
                   </div>
                 </div>

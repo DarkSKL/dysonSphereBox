@@ -1,4 +1,5 @@
 import type {InboxEntry} from '../services/notifications'
+import {isForumPublicationReview} from './notification-inbox-compat'
 
 // =============== 站内信展示语义与星轨节点投影 ===============
 // 说明：集中维护模板编码、业务类型、语义色系与「节点星轨」展开态的结构化投影，
@@ -38,12 +39,11 @@ export interface InboxOrbitView {
 }
 
 const APPROVED_ACTIONS = new Set(['grant', 'restore', 'approve', 'unmute', 'unban', 'feature'])
-const REJECTED_ACTIONS = new Set(['revoke', 'reject', 'mute', 'ban', 'hide', 'takedown', 'delete', 'withdraw'])
-const BRAND_ACTIONS = new Set(['update', 'handled'])
+const REJECTED_ACTIONS = new Set(['revoke', 'reject', 'mute', 'ban', 'hide', 'takeDown', 'takedown', 'delete', 'withdraw', 'remove'])
+const BRAND_ACTIONS = new Set(['update', 'handle', 'handled'])
 
 const REVIEW_TEMPLATES = new Set([
   'box_cocreator_application_reviewed',
-  'box_forum_publication_review',
   'box_feedback_review',
 ])
 
@@ -60,9 +60,11 @@ const ACTION_BADGE_LABELS: Readonly<Record<string, string>> = {
   unban: '已解封',
   feature: '已设精',
   hide: '已隐藏',
+  takeDown: '已下架',
   takedown: '已下架',
   delete: '已删除',
   withdraw: '已撤回',
+  handle: '已处理',
   handled: '已处理',
 }
 
@@ -133,14 +135,14 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
 // 按审核权威状态、结构化动作枚举和业务语义确定条目色系。
 export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): InboxEntryTone {
   if (entry.recalledAt) return 'neutral'
-  if (entry.bizType === 'forum.review') {
+  if (isForumPublicationReview(entry)) {
     if (liveReviewStatus === 'rejected') return 'rejected'
     if (liveReviewStatus === 'approved') return 'approved'
     if (liveReviewStatus) return 'pending'
     const action = entry.detail?.action
     if (action === 'reject') return 'rejected'
     if (action === 'approve') return 'approved'
-    const summary = `${entry.title} ${entry.summary || entry.body}`
+    const summary = `${entry.title} ${entry.summary}`
     if (/未通过|驳回|拒绝|失败/.test(summary)) return 'rejected'
     if (/通过/.test(summary)) return 'approved'
     if (/审核中|待审核/.test(summary)) return 'pending'
@@ -153,7 +155,7 @@ export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): 
     if (BRAND_ACTIONS.has(action)) return 'feedback'
   }
   if (isCoCreatorEntry(entry)) {
-    const text = `${entry.title} ${entry.summary || entry.body}`
+    const text = `${entry.title} ${entry.summary}`
     if (/撤销|未通过|驳回|拒绝/.test(text)) return 'rejected'
     if (/授予|恢复|通过/.test(text)) return 'approved'
     return 'feedback'
@@ -170,36 +172,22 @@ export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): 
   return 'neutral'
 }
 
-// 折叠态单行摘要：优先展示干净的 summary，未覆盖模板回退完整 body。
+// 折叠与展开共用适配后的摘要。
 export function resolveInboxSnippet(entry: InboxEntry): string {
-  const summary = entry.summary?.trim()
-  if (summary) return summary
-  const body = entry.body?.trim()
-  if (body) return body
-  return resolveInboxCategoryLabel(entry)
+  return entry.summary || resolveInboxCategoryLabel(entry)
 }
 
-// 展开态主文案：有结构化 summary 时避免与 detail 重复渲染操作人及原因。
-export function resolveInboxLeadText(entry: InboxEntry): string {
-  const summary = entry.summary?.trim()
-  if (summary) return summary
-  return entry.body?.trim() || ''
-}
-
-// 将单条站内信投影为「节点星轨」视图模型；空字段自动省略，论坛审核内联卡片生效时跳过重复原因节点。
-export function buildInboxOrbitView(entry: InboxEntry, hasInlineReviewCard = false): InboxOrbitView {
-  const leadText = resolveInboxLeadText(entry)
+// 审核卡片提供状态与说明时省略重复节点，缺失的说明沿用适配后的通知内容。
+export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string}): InboxOrbitView {
+  const leadText = entry.summary
   const detail = entry.detail
-  if (!detail) {
-    return {leadText, target: null, reason: null, actor: null, badge: null, hasSignoffNode: false}
-  }
-
   const templateCode = entry.templateCode ?? ''
-  const isReviewTemplate = REVIEW_TEMPLATES.has(templateCode) || entry.bizType === 'forum.review'
+  const isForumReview = isForumPublicationReview(entry)
+  const isReviewTemplate = isForumReview || REVIEW_TEMPLATES.has(templateCode)
   const isReportTemplate = templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report'
 
   let target: InboxTargetMeta | null = null
-  if (detail.targetTitle?.trim()) {
+  if (detail?.targetTitle?.trim()) {
     let label = '关联内容'
     if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
     else if (templateCode === 'box_forum_post_featured' || templateCode === 'box_forum_content_moderated') label = '关联帖子'
@@ -207,15 +195,16 @@ export function buildInboxOrbitView(entry: InboxEntry, hasInlineReviewCard = fal
   }
 
   let reason: InboxReasonMeta | null = null
-  if (detail.reason?.trim() && !hasInlineReviewCard) {
+  const reasonText = detail?.reason?.trim()
+  if (reasonText && !review?.reason?.trim()) {
     reason = {
       label: isReviewTemplate ? '审核说明' : isReportTemplate ? '处理说明' : '原因说明',
-      value: detail.reason.trim(),
+      value: reasonText,
     }
   }
 
   let actor: InboxActorStamp | null = null
-  if (detail.actorName?.trim()) {
+  if (detail?.actorName?.trim()) {
     const roleCaption = isReviewTemplate ? '审核签署' : isReportTemplate ? '经办处理' : '执行操作'
     actor = {
       name: detail.actorName.trim(),
@@ -225,9 +214,9 @@ export function buildInboxOrbitView(entry: InboxEntry, hasInlineReviewCard = fal
   }
 
   let badge: InboxStatusBadge | null = null
-  if (detail.permanent) {
+  if (detail?.permanent) {
     badge = {label: '永久生效', emphasis: 'danger'}
-  } else if (detail.expiresAt?.trim()) {
+  } else if (detail?.expiresAt?.trim()) {
     const raw = detail.expiresAt.trim()
     const compact = formatInboxCompactTime(raw)
     badge = {
@@ -235,7 +224,7 @@ export function buildInboxOrbitView(entry: InboxEntry, hasInlineReviewCard = fal
       title: formatInboxFullTime(raw) || undefined,
       emphasis: 'tabular',
     }
-  } else if (detail.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
+  } else if (!review && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
     badge = {
       label: ACTION_BADGE_LABELS[detail.action.trim()],
       emphasis: 'accent',
