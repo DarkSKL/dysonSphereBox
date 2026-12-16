@@ -526,7 +526,10 @@ function openInlineLinkEditor(): void {
       from: ed.state.selection.from,
       to: ed.state.selection.to,
     }
-    linkUrl.value = String(ed.getAttributes('link').href || '')
+    const {from, to} = savedWysiwygRange
+    const selected = ed.state.doc.textBetween(from, to, '\n').trim()
+    const selectedUrl = /^https?:\/\/\S+$/i.test(selected) ? selected : ''
+    linkUrl.value = String(ed.getAttributes('link').href || selectedUrl)
   } else {
     const ta = props.sourceTextarea
     if (!ta) return
@@ -582,9 +585,13 @@ function submitInlineLink(): void {
       linkInputRef.value?.focus()
       return
     }
+    if (!ed.chain().setTextSelection(range).setLink({href}).run()) {
+      message.warning('无法为当前选区设置链接')
+      return
+    }
     linkEditing.value = false
     savedWysiwygRange = null
-    ed.chain().focus().setTextSelection(range).setLink({href}).run()
+    ed.commands.focus()
     scheduleUpdate()
     return
   }

@@ -24,8 +24,8 @@ declare module '@tiptap/core' {
   }
 }
 
-// 正文保留代码外的样式容器，代码自身仍保持等宽前景与原有 Markdown 行为。
-export const ForumStyledCode = Code.extend({excludes: 'bold italic strike link'})
+// 行内代码可同时作为链接文字，保存为 Markdown 时保留等宽格式。
+export const ForumStyledCode = Code.extend({excludes: 'bold italic strike'})
 
 // 职责：在视觉编辑器中保留组合属性。高亮与渐变绘制在独立的 span 上。
 export const ForumTextStyleMark = Mark.create({
