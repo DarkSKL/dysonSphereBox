@@ -62,6 +62,9 @@ type Selection struct {
 	// StarSystems 提供恒星名称与真实位置；使用：星图；边界：不传递戴森球供能假设。
 	StarSystems []saveanalysis.StarLink `json:"starSystems"`
 	Sites       []Site                  `json:"sites"`
+	// DeliveryItems 只列出能由设备采集或生产的目标。存档模式另标明没有可用配方的成品。
+	DeliveryItems []int `json:"deliveryItems"`
+	LockedItems   []int `json:"lockedItems"`
 }
 
 // Task 展示最近任务的状态与诊断；不会在轮询时跨桥传输蓝图。
@@ -94,35 +97,38 @@ type ExpansionProgress struct {
 
 // PlanetSheet 是单星施工清单。经纬与朝向显示为度数，蓝图文件另行存放。
 type PlanetSheet struct {
-	OutboundVesselMW  float64                     `json:"outboundVesselMw,omitempty"` // 本星发货的持续耗电，已计入供电核验。
-	Fleet             []industryplan.FleetStation `json:"fleet,omitempty"`
-	Sheets            []BlueprintSheet            `json:"sheets"`
-	Modules           int                         `json:"modules"`
-	Photons           *industryplan.PhotonPlan    `json:"photons,omitempty"`
-	ID                int64                       `json:"id"`
-	Name              string                      `json:"name"`
-	Star              string                      `json:"star"`
-	File              string                      `json:"file"`
-	Longitude         float64                     `json:"longitude"`
-	Latitude          float64                     `json:"latitude"`
-	Direction         float64                     `json:"direction"`
-	Buildings         int                         `json:"buildings"`
-	Areas             int                         `json:"areas"`
-	FoundationCells   int                         `json:"foundationCells"`
-	SoilEstimateKnown bool                        `json:"soilEstimateKnown"`
-	SoilLowerBound    int64                       `json:"soilLowerBound"`
-	SoilUpperBound    int64                       `json:"soilUpperBound"`
-	Stations          int                         `json:"stations"`
-	Vessels           int                         `json:"vessels"`
-	PowerMW           float64                     `json:"powerMw"`
-	Ports             []industryplan.Port         `json:"ports"`
-	Mines             []industryplan.Mine         `json:"mines"`
-	MinePlacements    []MinePlacement             `json:"minePlacements"`
-	Materials         []ItemCount                 `json:"materials"`
-	StationStorage    []ItemCount                 `json:"stationStorage"`
-	Power             *industryplan.PowerPlan     `json:"power,omitempty"`
-	ExistingSlots     []ExistingSlot              `json:"existingSlots,omitempty"`
-	Warnings          []string                    `json:"warnings"`
+	OutboundVesselMW float64                     `json:"outboundVesselMw,omitempty"` // 本星发货的持续耗电，已计入供电核验。
+	Fleet            []industryplan.FleetStation `json:"fleet,omitempty"`
+	Sheets           []BlueprintSheet            `json:"sheets"`
+	Modules          int                         `json:"modules"`
+	Photons          *industryplan.PhotonPlan    `json:"photons,omitempty"`
+	ID               int64                       `json:"id"`
+	Name             string                      `json:"name"`
+	Star             string                      `json:"star"`
+	File             string                      `json:"file"`
+	Longitude        float64                     `json:"longitude"`
+	Latitude         float64                     `json:"latitude"`
+	Direction        float64                     `json:"direction"`
+	// Placement 是玩家每张图实际点击的落点。上面的经纬度始终是原始主区域原点。
+	Placement         *PlacementGuide         `json:"placement,omitempty"`
+	Resources         []ResourceDevelopment   `json:"resourceDevelopment,omitempty"`
+	Buildings         int                     `json:"buildings"`
+	Areas             int                     `json:"areas"`
+	FoundationCells   int                     `json:"foundationCells"`
+	SoilEstimateKnown bool                    `json:"soilEstimateKnown"`
+	SoilLowerBound    int64                   `json:"soilLowerBound"`
+	SoilUpperBound    int64                   `json:"soilUpperBound"`
+	Stations          int                     `json:"stations"`
+	Vessels           int                     `json:"vessels"`
+	PowerMW           float64                 `json:"powerMw"`
+	Ports             []industryplan.Port     `json:"ports"`
+	Mines             []industryplan.Mine     `json:"mines"`
+	MinePlacements    []MinePlacement         `json:"minePlacements"`
+	Materials         []ItemCount             `json:"materials"`
+	StationStorage    []ItemCount             `json:"stationStorage"`
+	Power             *industryplan.PowerPlan `json:"power,omitempty"`
+	ExistingSlots     []ExistingSlot          `json:"existingSlots,omitempty"`
+	Warnings          []string                `json:"warnings"`
 }
 
 // BlueprintSheet 是可以单独在游戏中粘贴的一张图，ID 用于预览，顺序按施工先后排列。
@@ -147,14 +153,16 @@ type ExistingSlot struct {
 
 // MinePlacement 保存最终矿机与所覆盖矿点之间的关系，位置以度数显示。
 type MinePlacement struct {
-	ItemID        int     `json:"itemId"`
-	FacilityID    int     `json:"facilityId"`
-	BuildingIndex int     `json:"buildingIndex"`
-	Longitude     float64 `json:"longitude"`
-	Latitude      float64 `json:"latitude"`
-	VeinIDs       []int64 `json:"veinIds"`
-	CoveredItems  *int64  `json:"coveredItems,omitempty"`
-	RatePerMinute float64 `json:"ratePerMinute"`
+	PositionText   string  `json:"positionText"` // 原版小地图使用的度分坐标。
+	ItemID         int     `json:"itemId"`
+	FacilityID     int     `json:"facilityId"`
+	BuildingIndex  int     `json:"buildingIndex"`
+	Longitude      float64 `json:"longitude"`
+	Latitude       float64 `json:"latitude"`
+	VeinIDs        []int64 `json:"veinIds"`
+	CoveredItems   *int64  `json:"coveredItems,omitempty"`
+	RatePerMinute  float64 `json:"ratePerMinute"`
+	ReserveStorage int     `json:"reserveStorage,omitempty"` // 非零表示出带接入本星独立仓储，单位为件。
 }
 
 // ItemCount 是建筑材料或单物品物流库存容量的计数。
@@ -181,7 +189,6 @@ type Report struct {
 	ResourcesInspected int                              `json:"resourcesInspected"`
 	LimitStage         string                           `json:"limitStage,omitempty"`   // 本轮停止的搜索阶段，供页面提供相应操作。
 	ResourceGaps       []industryplan.ResourceGap       `json:"resourceGaps,omitempty"` // 已确认的采集速率与目标原料需求之差。
-	FogAdvice          []FogAdvice                      `json:"fogAdvice,omitempty"`    // 本档可用于补足缺口的战利品与基地，不计入交付量。
 	LayoutCandidates   int                              `json:"layoutCandidates"`
 	RemoteGroup        int                              `json:"remoteGroup,omitempty"`
 	ScoreBasis         string                           `json:"scoreBasis"`
@@ -208,10 +215,12 @@ type Report struct {
 
 // Bundle 由一次获选的全局方案构成，发布后作为不可变快照供预览、导出使用。
 type Bundle struct {
-	Report  Report
-	Request Request
-	Plan    industryplan.Result
-	Codes   map[int64]string
+	// snapshot 仅供已获选星球按需读取地标，随当前任务释放，不写入归档。
+	snapshot *saveanalysis.Snapshot
+	Report   Report
+	Request  Request
+	Plan     industryplan.Result
+	Codes    map[int64]string
 	// TemplateMetrics 记录本次实体生成的缓存命中与求解次数，供整单性能对照使用。
 	TemplateMetrics planet.TemplateMetrics
 }

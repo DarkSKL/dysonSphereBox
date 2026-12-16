@@ -40,12 +40,24 @@ export function useIndustryPlanner() {
     center: null as number | null, warehouse: null as number | 'distributed' | null, preference: 'construction', profile: 'standard',
     mining: true, maximizeMining: false, facility: 2301, miningSpeed: 1, minerSpeed: 1, logistics: true, storage: true, minutes: 60,
     processByproducts: false, byproductProductIds: [] as number[], byproductMaterialSource: 'leftovers' as 'leftovers' | 'supplement',
-    power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, collectors: false, buffer: false,
+    power: true, spray: false, sprayMode: 2, sprayPoints: 4, fuel: true, buffer: false,
     developFully: false, pauseBetweenWindows: false, useGPU: false, technologyMode: 'save', warpEnabled: true,
     foundation: 'none', belt: 1, sorter: 1, cargo: 200, cruise: 300, warp: 1000000, warpDistance: 120000, turnaround: 10, ships: 10,
     externalItems: [] as number[],
   })
   const items = computed<Choice[]>(() => (detail.value?.items ?? []).map(x => ({value: x.id, label: x.name})))
+  const recipeIds = computed(() => new Set((detail.value?.recipes ?? []).flatMap(r => r.results)))
+  const recipeItems = computed(() => {
+    const added = new Set(rules.value.map(rule => rule.item))
+    return items.value.filter(item => recipeIds.value.has(item.value) && !added.has(item.value))
+  })
+  // 交付目标与外供、配方选项分开。未读档时先列真实制造产物，读档后补齐可采集的原料。
+  const lockedItems = computed(() => new Set(form.technologyMode === 'save' ? selection.value?.lockedItems : []))
+  const deliveryItems = computed(() => {
+    const ids = selection.value?.deliveryItems ? new Set(selection.value.deliveryItems) : recipeIds.value
+    return items.value.filter(item => ids.has(item.value)).map(item => lockedItems.value.has(item.value)
+      ? {...item, disabled: true} : item)
+  })
 
   const energy = reactive({default: {mode:'auto', facilityId:2211, fuelItemId:0, gridCapacityMw:0, chargePlanetId:0, solarFactor:1, solarDuty:.5, nightSeconds:300}, allowedFacilityIds:[] as number[], overrides:[] as industryplan.EnergyOverride[]})
   const dyson = reactive({
@@ -69,6 +81,7 @@ export function useIndustryPlanner() {
   const names = computed(() => new Map(items.value.map(x => [x.value, x.label])))
   const itemName = (id: number) => names.value.get(id) ?? String(id)
   const siteById = computed(() => new Map((selection.value?.sites ?? []).map(s => [s.id, s])))
+  const centerSite = computed(() => form.center ? siteById.value.get(form.center) : undefined)
   const siteName = (id: number) => { const site = siteById.value.get(id); return site ? site.star + ' / ' + site.name : String(id) }
   const sites = computed(() => (selection.value?.sites ?? []).filter(s => !s.gas).map(s => ({label: siteName(s.id), value: s.id})))
   // 选择器按恒星 ID 分组，只在二级选项提交原有的数字星球 ID。
@@ -139,7 +152,16 @@ export function useIndustryPlanner() {
     }
     ruleItem.value = null
   }
-  const validTargets = computed(() => targets.value.length > 0 && targets.value.every(t => t.item && t.rate && t.rate > 0))
+  // 读档前可先填目标。读档后重新核对可交付性，换档时保留玩家输入并给出调整原因。
+  const targetError = computed(() => {
+    if (!targets.value.length) return '添加交付目标，填写每分钟净产量。'
+    for (const {item, rate} of targets.value) {
+      if (!item || !rate || rate <= 0) return '请填好每个目标的产物和每分钟净产量。'
+      if (lockedItems.value.has(item)) return itemName(item) + '的配方尚未解锁，请更换目标或模拟科技。'
+      if (selection.value?.deliveryItems && !selection.value.deliveryItems.includes(item)) return itemName(item) + '没有可用的生产或采集方式。'
+    }
+    return ''
+  })
   const running = computed(() => ['running', 'cancelling'].includes(task.value?.state ?? ''))
   const paused = computed(() => task.value?.state === 'paused')
   let version = 0, pageSerial = 0, directorySerial = 0, initialized = false
@@ -147,10 +169,29 @@ export function useIndustryPlanner() {
   let timer: ReturnType<typeof setTimeout> | undefined, preview: AbortController | null = null
   const stopTimer = () => { clearTimeout(timer); timer = undefined }
   const closePreview = () => { preview?.abort(); preview = null; previewId.value = null; previewCode.value = ''; previewError.value = '' }
+  // =============== 单星施工定位 ===============
+  // 说明：仅打开时读取本星地标，关闭、切星或换档后忽略旧请求。
+  const placementId = ref<number | null>(null), placementPage = ref(''), placementError = ref('')
+  let placementSerial = 0
+  const closePlacement = () => {
+    ++placementSerial
+    placementId.value = null
+    placementPage.value = placementError.value = ''
+  }
+  async function showPlacement(id: number) {
+    if (!task.value || !report.value?.exportable) return
+    closePlacement()
+    const current = placementSerial
+    placementId.value = id
+    try {
+      const page = await api.placement(task.value.id, id)
+      if (current === placementSerial) placementPage.value = page
+    } catch (e) { if (current === placementSerial) placementError.value = issue(e) }
+  }
   const discard = () => {
     ++version
     stopTimer()
-    closePreview()
+    closePreview(); closePlacement()
     const previous = task.value
     if (previous && ['running', 'paused'].includes(previous.state)) void api.cancel(previous.id).catch(() => {})
     report.value = null; task.value = null; exported.value = ''; error.value = ''
@@ -280,13 +321,14 @@ export function useIndustryPlanner() {
     const {mode, supplies, lenses, externalPhotonLimitPerMinute} = dyson
     const payload = new industryworkspace.Request({
       saveId: saveId.value, snapshotId: selection.value?.snapshotId,
-      planning: {centerPlanetId: form.center ?? 0, storagePlanetId: typeof form.warehouse === 'number' ? form.warehouse : 0,
-        allowDistributedStorage: form.warehouse === 'distributed', preference: form.preference, profile: form.profile,
+      planning: {centerPlanetId: form.center ?? 0, storagePlanetId: form.storage && typeof form.warehouse === 'number' ? form.warehouse : 0,
+        allowDistributedStorage: form.storage && form.warehouse === 'distributed', preference: form.preference, profile: form.profile,
         byproductProductIds: includeSelectedProducts && form.processByproducts ? [...form.byproductProductIds] : undefined,
         allowByproductSupplement: form.processByproducts && form.byproductMaterialSource === 'supplement' ? true : undefined,
-        energy, dyson: {mode, supplies, lenses}, developFully:form.developFully,
+        energy: {...energy, overrides: form.power ? energy.overrides : []},
+        dyson: {mode, supplies: mode === 'sphere' ? supplies : [], lenses: mode === 'sphere' && lenses}, developFully:form.developFully,
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
-        enableMining: form.mining, enableOrbitalCollectors: form.collectors, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
+        enableMining: form.mining, enableOrbitalCollectors: false, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
         mining: {maximizeOutput: form.mining && form.maximizeMining, facilityId: form.facility, speedMultiplier: form.miningSpeed, facilityMultiplier: form.facility === 2316 ? form.minerSpeed : 1},
         logistics: {cargoPerVessel: form.cargo, cruiseSpeed: form.cruise, warpSpeed: form.warp, warpEnabled: form.warpEnabled, warpDistance: form.warpDistance, turnaroundSeconds: form.turnaround, vesselsPerStation: form.ships},
         quant: {dataset: 'Vanilla', targets: targets.value.map(t => ({itemId: t.item, ratePerMinute: t.rate})),
@@ -305,7 +347,7 @@ export function useIndustryPlanner() {
 
   // =============== 副产物加工选项 ===============
   // 说明：按主单独立试算每个候选；选择成品和调整优先级均不改变主单余料。
-  const byproductQuery = computed(() => form.processByproducts && selection.value && detail.value && validTargets.value && !directResourceError.value
+  const byproductQuery = computed(() => form.processByproducts && selection.value && detail.value && !targetError.value && !directResourceError.value
     ? request(false) : null)
   const byproductPreview = shallowRef<industryworkspace.ByproductProductPreview | null>(null)
   const byproductPreviewError = ref('')
@@ -314,7 +356,7 @@ export function useIndustryPlanner() {
   const byproductPreviewLoading = computed(() => Boolean(byproductQuery.value && !byproductPreview.value && !byproductPreviewError.value))
   const byproductHint = computed(() => {
     if (!selection.value) return '请先选择存档。'
-    if (!validTargets.value) return '请先填好交付物品和每分钟净产量。'
+    if (targetError.value) return targetError.value
     if (directResourceError.value) return directResourceError.value
     if (byproductPreviewError.value) return '余料试算失败：' + byproductPreviewError.value
     if (!byproductPreview.value) return '正在计算主单净余料和可加工的成品…'
@@ -343,8 +385,29 @@ export function useIndustryPlanner() {
     }, 180)
     onCleanup(() => { current = false; clearTimeout(timer) })
   })
-  const ready = computed(() => Boolean(selection.value && detail.value && validTargets.value && !directResourceError.value
-    && (!form.processByproducts || (byproductPreview.value && form.byproductProductIds.length))))
+  // =============== 生成前提示 ===============
+  // 说明：只校验正在使用的控件。配方、地形和功率能否满足订单仍由正式求解核对。
+  const startHint = computed(() => {
+    if (!selection.value) return '请选择存档。'
+    if (!detail.value) return '等待原版配方数据。'
+    if (targetError.value || directResourceError.value) return targetError.value || directResourceError.value
+    if (dyson.mode === 'sphere') {
+      if (!dyson.supplies.length || dyson.supplies.some(s => !s.planetIds.length)) return '请在临界光子设置中添加戴森球并选择接收星球。'
+      if (new Set(dyson.supplies.map(s => s.starId)).size !== dyson.supplies.length) return '每个恒星只能设置一次戴森球。'
+    }
+    if (form.power) {
+      for (const choice of [energy.default, ...energy.overrides.map(o => o.choice)]) {
+        if (choice.mode === 'grid' && !(choice.gridCapacityMw > 0)) return '请填写已有电网可用余量。'
+        if (choice.mode === 'fixed' && choice.facilityId === 2209 && !choice.chargePlanetId) return '请为能量枢纽选择充电星球。'
+        if (choice.mode === 'fixed' && choice.facilityId === 2208 && dyson.mode !== 'sphere') return '射线接收站需要在临界光子设置中声明戴森球。'
+      }
+    }
+    if (form.processByproducts && (!byproductPreview.value || !form.byproductProductIds.length)) {
+      return byproductProductOptions.value.length ? '请选择副产物加工成品，或关闭加工。' : byproductHint.value
+    }
+    return ''
+  })
+  const ready = computed(() => !startHint.value)
 
   async function poll(token: number, id: number) {
     if (!active.value || token !== version) return
@@ -370,7 +433,7 @@ export function useIndustryPlanner() {
     } catch (e) { if (token === version && serial === pollSerial && active.value) error.value = issue(e) }
   }
   async function start() {
-    if (!ready.value) return
+    if (!ready.value || busy.value || running.value || paused.value || exporting.value) return
     discard(); error.value = ''
     const token = version
     busy.value = true
@@ -427,9 +490,10 @@ export function useIndustryPlanner() {
     if (initialized) await refreshDefaultDirectory()
     if (active.value && task.value && (running.value || task.value.state === 'ready' && !report.value)) void poll(version, task.value.id)
   })
-  onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview() })
+  onDeactivated(() => { active.value = false; ++pollSerial; stopTimer(); closePreview(); closePlacement() })
   onBeforeUnmount(() => { active.value = false; ++directorySerial; ++pageSerial; discard(); void api.revoke().catch(() => {}) })
-  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, items, externalItems, externalItemOptions, itemName, siteName, sites, deliverySites, inspectSites, resourceSite, currentResources,
+  return {form, energy, dyson, overrideEnergy, detail, root, suggested, rootExists, temporaryRoot, saves, saveId, selection, task, report, developmentProgress, traceEvents, traceGraph, traceTruncated, targets, addTarget, recipeItems, externalItems, externalItemOptions, itemName, siteName, sites, deliverySites, inspectSites, resourceSite, currentResources,
     rules, ruleItem, recipeChoices, buildings, addRule, directResourceError, byproductPreview, byproductProductOptions, byproductPreviewLoading, byproductHint, ready, running, paused, error, exported, busy, exporting, previewId, previewCode, previewError,
+    placementId, placementPage, placementError, showPlacement, closePlacement, deliveryItems, startHint, centerSite,
     inspecting, inspectResources, openDirectory, restoreDirectory, chooseSave, setTechnology, revoke, start, resume, cancel, showPreview, previewName, closePreview, exportPack}
 }

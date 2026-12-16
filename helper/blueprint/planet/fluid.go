@@ -14,11 +14,9 @@ import (
 	"DysonSphereBox/helper/saveanalysis/galaxy"
 )
 
-// findOil 职责：在一个原版存档油井定位萃取站；使用：实时井口速率；边界：油井位置不吸附到普通建造格。
-func findOil(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, catalog *placement.Catalog, exporting bool) ([]Object, []int, float64, error) {
-	occupied := newObstacleIndex(extendOccupancy(req, catalog))
-	minerals := newObstacleIndex(req.minerals)
-	index := nextObjectIndex(req.Objects)
+// findOilOnSurface 复用同一次施工的增量占用索引，选井时仍逐口核对速率、地形及出带。
+func findOilOnSurface(ctx context.Context, req Request, options ProductionOptions, mine industryplan.Mine, points []veinPoint, catalog *placement.Catalog, exporting bool, surface *minerSurface) ([]Object, []int, float64, error) {
+	occupied, minerals, index := surface.occupied, surface.minerals, surface.nextIndex
 	var best []Object
 	var chosen int
 	bestRate := 0.0
@@ -48,8 +46,15 @@ func findOil(ctx context.Context, req Request, options ProductionOptions, mine i
 			oil := Object{Building: b, First: position, Second: position, Item: mine.ItemID, Module: "油井"}
 			oil.Building.Yaw, oil.Building.Yaw2 = float32(yaw), float32(yaw)
 			proposed, capacity := req.minerTransport(oil, options, occupied, minerals, catalog, exporting, yaw, float64(step))
-			if available := min(capacity, rate); len(proposed) > 0 && available > bestRate {
-				best, chosen, bestRate = proposed, i, available
+			if len(proposed) > 0 {
+				if available := min(capacity, rate); available > bestRate {
+					best, chosen, bestRate = proposed, i, available
+				}
+				// 同一口井只有一个出带口，各朝向的井速和带速相同。首条接通后无需重复试带。
+				if bestRate >= capacity {
+					return best, []int{chosen}, bestRate, nil
+				}
+				break
 			}
 		}
 	}

@@ -144,11 +144,16 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 				// 机器需求角色仍由validateStationLink校验，回收供货角色由独立实体链校验。
 				itemMatches = len(record.Parameters) > 0 && filter > 0 && int(filter) <= kinds && tower.Parameters[(filter-1)*6] == record.Parameters[0] && (tower.Parameters[(filter-1)*6+1] == 1 || tower.Parameters[(filter-1)*6+1] == 2)
 			} else if itemMatches {
-				// 产线向塔供货时端口不筛选，但塔内必须声明同物品的供给槽。
+				// 允许本地或星际供应槽接收入带。独立矿路也允许直接入库，纯仓储不能冒充物流供应。
 				itemMatches = false
-				if len(record.Parameters) > 0 {
+				if len(record.Parameters) > 0 && record.Parameters[0] > 0 {
 					for itemIndex := 0; itemIndex < kinds; itemIndex++ {
-						if tower.Parameters[itemIndex*6] == record.Parameters[0] && tower.Parameters[itemIndex*6+1] == 1 {
+						p := tower.Parameters[itemIndex*6:]
+						if p[0] != record.Parameters[0] {
+							continue
+						}
+						localStorage := tower.ItemID == 2104 && p[1] == 0 && p[3] > 0
+						if p[1] == 1 || localStorage && (p[2] == 1 || p[2] == 0 && directMiningBelt(records, byIndex, record)) {
 							itemMatches = true
 							break
 						}
@@ -161,4 +166,26 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 		}
 	}
 	return nil
+}
+
+// directMiningBelt 只接受矿机、抽水站或油井直连的连续带，不放宽制造、分流和普通物流塔的供给校验。
+func directMiningBelt(records []blueprint.Building, byIndex map[int32]int, end blueprint.Building) bool {
+	for {
+		if end.InputObjIdx >= 0 {
+			source, ok := byIndex[end.InputObjIdx]
+			if !ok {
+				return false
+			}
+			switch records[source].ItemID {
+			case 2301, 2316, 2306, 2307:
+				return true
+			}
+			return false
+		}
+		previous, ok := byIndex[end.Index-1]
+		if !ok || !surfaceIsBelt(records[previous].ItemID) || records[previous].OutputObjIdx != end.Index {
+			return false
+		}
+		end = records[previous]
+	}
 }

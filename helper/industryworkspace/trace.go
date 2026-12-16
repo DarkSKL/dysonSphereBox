@@ -73,7 +73,7 @@ func (t *Task) observeTrace(p industryplan.Progress, now time.Time) {
 		e.ToPlanetID, e.MachineCount = p.Trace.ToPlanetID, p.Trace.MachineCount
 	} else {
 		switch p.Phase {
-		case "quant", "resources", "verified", "packaging":
+		case "quant", "resources", "verified", "develop-resources", "packaging":
 			e.Kind = p.Phase
 		default:
 			return // 不为制造模块的落位计数分配事件。

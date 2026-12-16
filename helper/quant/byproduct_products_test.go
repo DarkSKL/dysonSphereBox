@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+// BenchmarkByproductCandidates 度量一次完整成品菜单试算的耗时与分配，不包含选档和蓝图布局。
+func BenchmarkByproductCandidates(b *testing.B) {
+	req := whiteMatrixPreviewRequest(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		_, products, err := ByproductCandidates(b.Context(), req, false)
+		if err != nil || len(products) == 0 {
+			b.Fatalf("加工候选缺失：%v", err)
+		}
+	}
+}
+
 // TestByproductCandidatesWhiteMatrix 职责：验证万白主订单的可选反物质加工；使用：比较补料和仅余料的独立试算；边界：选项不受已勾选顺序及施工限产干扰。
 func TestByproductCandidatesWhiteMatrix(t *testing.T) {
 	req := whiteMatrixPreviewRequest(t)

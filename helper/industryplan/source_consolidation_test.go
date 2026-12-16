@@ -9,6 +9,33 @@ import (
 
 const consolidationCoal = 1006
 
+// TestInactiveSiteChoices 校验关仓、切换光子来源和电源后不再锁定旧星球，仍保留启用的约束与交付星。
+func TestInactiveSiteChoices(t *testing.T) {
+	storage := false
+	hub := EnergyChoice{Mode: "fixed", FacilityID: 2209, ChargePlanetID: 103}
+	req := Request{
+		EnableStorage: &storage, StoragePlanetID: 101, TargetPlanetIDs: []int64{106},
+		Dyson:  DysonSettings{Mode: "external", Supplies: []DysonSupply{{PlanetIDs: []int64{102}}}},
+		Energy: EnergySettings{Default: hub, Overrides: []EnergyOverride{{PlanetID: 104, Choice: EnergyChoice{Mode: "auto", ChargePlanetID: 105}}}},
+	}
+	off, _, err := normalize(req)
+	if err != nil || off.StoragePlanetID != 0 || len(off.Dyson.Supplies) != 0 || len(off.Energy.Overrides) != 0 {
+		t.Fatalf("停用选项仍进入分工：%+v，%v", off, err)
+	}
+	for _, r := range []Request{req, off} {
+		sites := consolidationProtectedSites(r, Result{})
+		if sites[101] || sites[102] || sites[103] || sites[104] || sites[105] || !sites[106] {
+			t.Fatalf("旧设置影响撤站：%v", sites)
+		}
+	}
+	storage, req.EnablePower, req.Dyson.Mode = true, true, "sphere"
+	on, _, err := normalize(req)
+	sites := consolidationProtectedSites(on, Result{})
+	if err != nil || !sites[101] || !sites[102] || !sites[103] || !sites[104] || sites[105] || !sites[106] {
+		t.Fatalf("启用时未按实际电源保护工地：%v，%v", sites, err)
+	}
+}
+
 func TestSourceConsolidationSharesRemainingCapacity(t *testing.T) {
 	mine := func(rate, cap float64) []Mine {
 		return []Mine{{ItemID: consolidationCoal, RatePerMinute: rate, ConnectedCapacityPerMinute: cap}}
@@ -46,13 +73,22 @@ func TestSourceConsolidationUsesKnownUndevelopedVeinsAndProtectsRoles(t *testing
 		{PlanetID: 5, Mines: mine, Ports: []Port{{ItemID: 1006, Kind: "export", RatePerMinute: 56}}},
 		{PlanetID: 6, Mines: mine, Photons: &PhotonPlan{}},
 	}}
-	req := Request{Mining: MiningSettings{FacilityID: 2316, SpeedMultiplier: 1.5, FacilityMultiplier: 1}, Energy: EnergySettings{Overrides: []EnergyOverride{{PlanetID: 2}}}}
+	req := Request{
+		Mining:      MiningSettings{FacilityID: 2316, SpeedMultiplier: 1.5, FacilityMultiplier: 1},
+		EnablePower: true,
+		Energy:      EnergySettings{Overrides: []EnergyOverride{{PlanetID: 2, Choice: EnergyChoice{Mode: "auto"}}}},
+	}
 	if connected := sourceConsolidationConnectedDrops(req, world, book); len(connected) != 0 {
 		t.Fatalf("尚未架设带口的矿不能进入已有带余量候选：%v", connected)
 	}
 	got := sourceConsolidationCandidates(req, world, book)
 	if len(got) != 1 || got[0].PlanetID != 1 || got[0].ConnectedRatio != 0 || got[0].PotentialRatio < 1 {
 		t.Fatalf("已知未开发矿应进入试排并保护其他工地职责：%+v", got)
+	}
+	req.EnablePower = false
+	got = sourceConsolidationCandidates(req, world, book)
+	if len(got) != 2 || got[0].PlanetID != 1 || got[1].PlanetID != 2 {
+		t.Fatalf("关闭供电后旧的逐星选择不应阻止试排，仓储和接收工地仍需保留：%+v", got)
 	}
 }
 

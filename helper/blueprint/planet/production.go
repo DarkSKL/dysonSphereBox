@@ -47,6 +47,10 @@ type ProductionOptions struct {
 	// MaximizeMiningOutput 启用已用固矿矿堆扩采。MiningStationLimit 沿用本单的星球物流塔上限，零表示未设置。
 	MaximizeMiningOutput bool
 	MiningStationLimit   int
+	// RequiredMiningOnly 充分开发的试排只建合同所需矿路，保留多出带和共采能力。额外扩采留给最终工地。
+	RequiredMiningOnly bool
+	// DevelopResources 非空时，在本星为订单之外的矿种和矿堆建立独立的采集与入塔线路。
+	DevelopResources *industryplan.MiningSettings
 	// Profile 职责：选择低算力或标准搜索；使用：工厂候选并发与落点探测；边界：全局候选预算由父任务持有。
 	Profile string
 	// RemoteGroup 职责：携带已核查的原版星际专用分组掩码；使用：实际远程供需塔；边界：零表示由玩家配置配对。
@@ -108,7 +112,25 @@ func generateProduction(ctx context.Context, input ProductionRequest) (Productio
 	if receive, _ := ctx.Value(templatePerformanceKey{}).(func(int64, build.GenerationPerformance)); receive != nil {
 		ctx = build.WithPerformance(ctx, func(p build.GenerationPerformance) { receive(input.Plan.PlanetID, p) })
 	}
+	if input.Options.DevelopResources != nil {
+		// 优先为矿点固定的工区留地。制造或供电受阻时，先保住原订单，再从剩余位置接矿。
+		if len(input.Plan.Plan.Productions) > 0 {
+			first := clusterMining{limit: math.MaxInt, beforeFactory: true}
+			result, err := generateWithLayoutRetries(ctx, input, &first)
+			if err == nil || ctx.Err() != nil || first.placed == 0 {
+				return result, err
+			}
+		}
+		return verifiedClusterMining(ctx, input)
+	}
 	if input.Options.MaximizeMiningOutput && hasSolidMine(input.Plan.Mines) {
+		if input.Options.RequiredMiningOnly {
+			result, err := generateWithLayoutRetries(ctx, input, &clusterMining{})
+			if err == nil || ctx.Err() != nil || industryplan.IsDeferredLayoutPower(err) {
+				return result, err
+			}
+			return generateWithLayoutRetries(ctx, input, nil)
+		}
 		return generateWithClusterMining(ctx, input)
 	}
 	return generateWithLayoutRetries(ctx, input, nil)
@@ -287,7 +309,7 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	}
 	stage("矿区与液体采集")
 	input.Options.multiBeltMining = options.MaximizeMiningOutput
-	input.Options.MaximizeMiningOutput = expansion != nil
+	input.Options.MaximizeMiningOutput = expansion != nil && options.MaximizeMiningOutput
 	input.Options.reverseMineHeading = expansion != nil && expansion.reverse
 	actual, mining, err := placeMining(ctx, &request, input, catalog)
 	if err != nil {
@@ -308,6 +330,21 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 			return ProductionResult{}, err
 		}
 	}
+	baseMines := len(mining)
+	if expansion != nil && expansion.beforeFactory {
+		stage("全星资源采集")
+		mining, err = expansion.appendMiners(ctx, &request, input, mining, catalog)
+		if err != nil {
+			return ProductionResult{}, err
+		}
+		request.mineCoverage = mining
+		// 新矿路已经占满供电余量时，直接回到保主单路径，避免完整试排一个必定超载的工厂。
+		if expansion.placed > 0 && plan.Power != nil {
+			if floor := measuredSourceLoad(request).shortfall(plan, options.Setting.InserterLv); floor > 0 {
+				return ProductionResult{}, &industryplan.PowerLoadError{RequiredMW: floor, Err: fmt.Errorf("新增采集后供电不足")}
+			}
+		}
+	}
 	stage("制造模板与传送带落位")
 	if err := appendManufacturing(ctx, &request, input, &actual, catalog); err != nil {
 		return ProductionResult{}, err
@@ -316,9 +353,12 @@ func generate(ctx context.Context, input ProductionRequest, sourceLoad *SourceLo
 	if err := appendReceiving(ctx, &request, input, &actual, catalog); err != nil {
 		return ProductionResult{}, err
 	}
-	baseMines := len(mining)
-	if expansion != nil {
-		stage("固体矿堆扩采")
+	if expansion != nil && expansion.limit > 0 && !expansion.beforeFactory {
+		if options.DevelopResources != nil {
+			stage("全星资源采集")
+		} else {
+			stage("固体矿堆扩采")
+		}
 		mining, err = expansion.appendMiners(ctx, &request, input, mining, catalog)
 		if err != nil {
 			return ProductionResult{}, err

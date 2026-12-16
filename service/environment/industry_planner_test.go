@@ -46,6 +46,27 @@ func TestIndustrySelectionLifecycle(t *testing.T) {
 	}
 }
 
+// TestIndustryPlacementMap 核对单星查询、过期任务和撤销授权，不启动规划。
+func TestIndustryPlacementMap(t *testing.T) {
+	s := IndustryPlannerService{
+		root: t.TempDir(), task: work.Task{ID: 10, State: "ready"},
+		bundle: &work.Bundle{Report: work.Report{Exportable: true, Planets: []work.PlanetSheet{
+			{ID: 101, Name: "选中星球"}, {ID: 102, Name: "未选星球"},
+		}}},
+	}
+	if _, err := s.ReadPlacementMap(9, 101); err == nil {
+		t.Fatal("接受了旧任务")
+	}
+	page, err := s.ReadPlacementMap(10, 101)
+	if err != nil || !strings.Contains(page, "选中星球") || strings.Contains(page, "未选星球") {
+		t.Fatalf("单星定位错误：%v", err)
+	}
+	s.RevokeRead()
+	if _, err := s.ReadPlacementMap(10, 101); err == nil {
+		t.Fatal("撤销授权后仍能读取定位图")
+	}
+}
+
 // TestIndustryByproductPreview 职责：核对主单和模式影响候选、撤销后拒绝预览；使用：绑定服务回归；边界：不启动任务或读取地形。
 func TestIndustryByproductPreview(t *testing.T) {
 	s := IndustryPlannerService{

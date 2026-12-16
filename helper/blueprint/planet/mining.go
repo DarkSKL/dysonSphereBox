@@ -86,6 +86,8 @@ type MiningCoverage struct {
 	CoveredItems *int64
 	// NewCoveredItems 供整星按唯一矿点累计储量；本机原始覆盖仍完整记录在 VeinIDs 与 CoveredItems。
 	NewCoveredItems int64
+	// ReserveStorage 只记录订单外独立接驳塔中可用的本物品库存格，零表示属于原订单。
+	ReserveStorage int
 }
 
 // placeMining 职责：完成整份采集合同；使用：在首个施工阶段、尚无本图实体或出口记录时调用。
@@ -329,7 +331,10 @@ nextMine:
 				var err error
 				switch mine.FacilityID {
 				case 2307:
-					layout, ids, rate, err = findOil(ctx, *req, input.Options, mine, points, catalog, exporting)
+					if surface == nil {
+						surface = newMinerSurface(*req, catalog)
+					}
+					layout, ids, rate, err = findOilOnSurface(ctx, *req, input.Options, mine, points, catalog, exporting, surface)
 				case 2306:
 					if surface == nil {
 						surface = newMinerSurface(*req, catalog)

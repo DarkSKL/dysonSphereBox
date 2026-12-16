@@ -479,7 +479,7 @@ func verifyBookExport(t *testing.T, output string, b *Bundle, site PlanetSheet, 
 		}
 	}
 	slices.Sort(extras)
-	if !slices.Equal(extras, []string{"施工说明.txt", "规划记录.json"}) {
+	if !slices.Equal(extras, []string{"施工说明.html", "施工说明.txt", "规划记录.json"}) {
 		t.Fatalf("ZIP 附件位置或文件数不符：%v", extras)
 	}
 	t.Logf("%s 共 %d 张；同名书 %s；分享包 %s；重导前后 SHA256 %x", first, len(parts), second, share, sha256.Sum256(after))

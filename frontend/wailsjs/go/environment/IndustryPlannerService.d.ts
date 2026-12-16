@@ -32,6 +32,8 @@ export function PreviewByproductProducts(arg1:industryworkspace.Request):Promise
 
 export function ReadBlueprint(arg1:number,arg2:number,arg3:number):Promise<industryworkspace.Chunk>;
 
+export function ReadPlacementMap(arg1:number,arg2:number):Promise<string>;
+
 export function RevokeRead():Promise<void>;
 
 export function SelectSave(arg1:string):Promise<industryworkspace.Selection>;

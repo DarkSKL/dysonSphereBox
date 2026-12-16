@@ -117,7 +117,7 @@ func captureMiningWitness(ctx context.Context, input ProductionRequest, request 
 	}
 	witness := &MiningWitness{identity: miningWitnessIdentityFor(input), routes: make(map[miningWitnessMine][]miningWitnessRoute)}
 	for _, row := range mining {
-		if row.FacilityID != 2301 && row.FacilityID != 2316 {
+		if row.ReserveStorage > 0 || row.FacilityID != 2301 && row.FacilityID != 2316 {
 			continue
 		}
 		key, found := mineKeys[[2]int{row.ItemID, row.FacilityID}]

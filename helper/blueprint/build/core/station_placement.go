@@ -8,12 +8,9 @@ import "math"
 // independentStationPlacementKey 职责：标记取消固定塔阵列的候选；使用：私有候选上下文；边界：保留原阵列作为已验证的比较基线。
 type independentStationPlacementKey struct{}
 
-// stationPlacementClear 职责：验证待放置单元与已落位塔的间距；使用：整数及细格装箱；边界：只比较塔，不禁止机器或带利用塔间空隙。
+// stationPlacementClear 职责：验证待放置塔与已落位塔的间距；使用：整数及细格装箱；边界：两组均由调用方预筛为物流塔。
 func stationPlacementClear(moving, fixed []*placed, delta vector) bool {
 	for _, tower := range moving {
-		if !surfaceIsStation(tower.record.ItemID) {
-			continue
-		}
 		for _, other := range fixed {
 			dx, dy := (tower.a.x+delta.x-other.a.x)*planarGridLength, (tower.a.y+delta.y-other.a.y)*planarGridLength
 			// 额外一格容纳小幅球面投影变化；它只约束塔中心，未扩大塔的真实碰撞轮廓。

@@ -147,7 +147,7 @@ func appendFleetStationMinimum(ctx context.Context, req *Request, input Producti
 	}
 	existing := 0
 	for _, object := range req.Objects {
-		if object.Building.ItemID == 2104 {
+		if object.Building.ItemID == 2104 && object.Module != reserveMiningModule {
 			existing++
 		}
 	}

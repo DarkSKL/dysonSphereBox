@@ -300,7 +300,16 @@ func (s *IndustryPlannerService) Start(request work.Request) (work.Task, error) 
 			if bundle.Plan.Verified && bundle.Report.Exportable {
 				construction.Commit(ctx)
 			}
-			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{"task": id, "status": bundle.Report.Status, "planets": len(bundle.Report.Planets), "exportable": bundle.Report.Exportable, "constructionSessionHits": construction.Hits(), "constructionTaskHits": construction.LocalHits()})
+			// 用任务活动时间区分暂停与计算。各星并发时，分阶段累计用时不能相加作为总耗时。
+			report := &bundle.Report
+			work.RecordOperation("generate", "完成跨星球规划计算", map[string]interface{}{
+				"task": id, "status": report.Status, "planets": len(report.Planets), "exportable": report.Exportable,
+				"constructionSessionHits": construction.Hits(), "constructionTaskHits": construction.LocalHits(),
+				"elapsedSeconds": s.task.Snapshot(time.Now()).ElapsedSeconds, "layoutMetrics": report.LayoutMetrics,
+				"profile": report.Profile, "developFully": request.Planning.DevelopFully, "mining": bundle.Request.Planning.Mining,
+				"targets": report.Targets, "byproductProductIds": request.Planning.ByproductProductIDs,
+				"allowByproductSupplement": request.Planning.AllowByproductSupplement, "repairs": report.Repairs,
+			})
 		}
 	})
 	return s.task.Snapshot(time.Now()), nil
@@ -377,6 +386,23 @@ func (s *IndustryPlannerService) GetReport(id int64) (work.Report, error) {
 		return work.Report{}, err
 	}
 	return b.Report, nil
+}
+
+// ReadPlacementMap 按任务号读取一颗施工星的定位图，供逐星施工和星图共用。
+// 边界：只取本次获选快照，生成期间换档或重算时丢弃旧页。
+func (s *IndustryPlannerService) ReadPlacementMap(id, planetID int64) (string, error) {
+	b, err := s.completed(id)
+	if err != nil {
+		return "", err
+	}
+	page, err := b.PlacementMap(context.Background(), planetID)
+	if err != nil {
+		return "", err
+	}
+	if current, err := s.completed(id); err != nil || current != b {
+		return "", fmt.Errorf("规划已变更，请打开当前施工图")
+	}
+	return page, nil
 }
 
 // ReadBlueprint 仅读取被点选星球的一段编码，大方案不会挤占 Wails 消息队列。

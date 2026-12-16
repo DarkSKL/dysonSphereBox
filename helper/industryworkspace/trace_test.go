@@ -74,6 +74,19 @@ func TestPlanningTraceIncrementalAndBounded(t *testing.T) {
 	}
 }
 
+// TestResourceDevelopmentTrace 保留扩采星球与副产物降档原因，纯决策事件不覆盖当前施工阶段。
+func TestResourceDevelopmentTrace(t *testing.T) {
+	now := time.Unix(0, 0)
+	task := Task{ID: 1}
+	task.Observe(industryplan.Progress{Phase: "develop-resources", PlanetID: 101}, now)
+	task.Observe(industryplan.Progress{Trace: &industryplan.ProgressTrace{Kind: "byproduct-scale-down", Reason: "仓储不足"}}, now)
+	trace := task.TraceSince(0, now)
+	if len(trace.Events) != 2 || trace.Events[0].PlanetID != 101 || trace.Events[0].Kind != "develop-resources" ||
+		trace.Events[1].Reason != "仓储不足" || trace.Task.Progress.Phase != "develop-resources" {
+		t.Fatalf("未保留施工阶段与原因：%+v", trace)
+	}
+}
+
 // TestPlanningTraceKeepsFactoryTrialEndpoints 确认改派试排跨桥保留两个定位端与实际制造规格。
 func TestPlanningTraceKeepsFactoryTrialEndpoints(t *testing.T) {
 	now := time.Unix(100, 0)

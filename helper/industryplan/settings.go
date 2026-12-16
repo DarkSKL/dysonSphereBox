@@ -20,6 +20,17 @@ func enabled(value *bool, fallback bool) bool {
 
 // normalize 职责：补齐可调的设计估值并拒绝非法设置；使用：Plan；边界：不修改输入引用。
 func normalize(req Request) (Request, transport.VesselProfile, error) {
+	// 隐藏控件可保留上次选择，但停用的仓星和接收星不能干预选址、撤站或触发供电警告。
+	if !enabled(req.EnableStorage, true) {
+		req.StoragePlanetID = 0
+		req.AllowDistributedStorage = false
+	}
+	if req.Dyson.Mode != "sphere" {
+		req.Dyson.Supplies = nil
+	}
+	if !req.EnablePower {
+		req.Energy.Overrides = nil
+	}
 	if req.Energy.Default.Mode != "" && req.Dyson.Mode == "" {
 		req.Dyson.Mode = "unconfigured"
 	}

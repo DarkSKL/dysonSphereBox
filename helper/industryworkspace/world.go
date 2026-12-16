@@ -22,6 +22,9 @@ func Describe(saveID string, snapshot *saveanalysis.Snapshot) (Selection, indust
 		summaries[summary.PlanetID] = summary
 	}
 	view := Selection{SaveID: saveID, Technology: snapshot.PlanningTechnology(), SnapshotID: world.SHA256, Tick: world.Tick, GameVersion: resources.GameVersion, Stars: len(stars), StarSystems: world.Stars, Sites: make([]Site, 0, len(world.Planets))}
+	if data, err := quant.LoadVanillaDataset("Vanilla"); err == nil {
+		view.DeliveryItems, view.LockedItems = deliveryItems(data, snapshot.RecipeUnlocked)
+	}
 	input := industryplan.World{SnapshotID: world.SHA256, Planets: make([]industryplan.Planet, 0, len(world.Planets))}
 	input.RemoteRules = snapshot.RemoteAstroRules
 	input.RecipeUnlocked = snapshot.RecipeUnlocked
@@ -65,6 +68,38 @@ func Describe(saveID string, snapshot *saveanalysis.Snapshot) (Selection, indust
 		input.Planets = append(input.Planets, p)
 	}
 	return view, input
+}
+
+// deliverySource 用原版真实产出判断能否交付。地表原料和射线接收器另有采集流程，
+// 手采、敌人掉落、施工统计量和作为设施出现的虚拟原型都不能当作新建产线的成品。
+func deliverySource(data *quant.Dataset, id int, unlocked func(int) bool) (available, locked bool) {
+	if data.HasGroundSource(id) || id == 1208 {
+		return true, false
+	}
+	for _, i := range data.Choices[data.ByID[id].Name] {
+		r := data.Recipes[i]
+		if len(r.Factories) == 0 {
+			continue
+		}
+		if unlocked == nil || unlocked(r.ID) {
+			return true, false
+		}
+		available, locked = true, true
+	}
+	return available, locked
+}
+
+// deliveryItems 保持物品表顺序。模拟科技仍能选择当前存档尚未解锁的真实产物。
+func deliveryItems(data *quant.Dataset, unlocked func(int) bool) (items, locked []int) {
+	for _, item := range data.Items {
+		if ok, unavailable := deliverySource(data, item.ID, unlocked); ok {
+			items = append(items, item.ID)
+			if unavailable {
+				locked = append(locked, item.ID)
+			}
+		}
+	}
+	return items, locked
 }
 
 // summaryCapacities 保留候选矿种供预算内精化，扫描地质量不计作可采供给。
@@ -152,6 +187,15 @@ func (r *Request) Validate() error {
 		return fmt.Errorf("跨星球规划使用原版数据集")
 	}
 	r.Planning.Quant.Dataset = "Vanilla"
+	data, err := quant.LoadVanillaDataset(r.Planning.Quant.Dataset)
+	if err != nil {
+		return err
+	}
+	for _, target := range r.Planning.Quant.Targets {
+		if ok, _ := deliverySource(data, target.ItemID, nil); !ok {
+			return fmt.Errorf("物品 %d %s 没有可用于跨星球交付的生产或采集方式", target.ItemID, data.ByID[target.ItemID].Name)
+		}
+	}
 	r.Planning.EnablePower, r.Planning.EnableFuel = r.Options.Power, r.Options.Fuel
 	if len(r.Planning.Quant.Settings.NaturalProductionLine) > 0 {
 		return fmt.Errorf("该规划只接受新建产线，现有设施按存档占用处理")

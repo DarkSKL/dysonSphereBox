@@ -82,6 +82,9 @@ func dispatchFleet(ctx context.Context, req *Request, input ProductionRequest, c
 		}
 	}
 	for i := range req.Objects {
+		if req.Objects[i].Module == reserveMiningModule {
+			continue
+		}
 		b := &req.Objects[i].Building
 		var slots int
 		switch b.ItemID {

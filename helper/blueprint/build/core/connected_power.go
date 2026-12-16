@@ -556,7 +556,10 @@ func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector,
 				if seenCount%64 == 0 && index.ctx.Err() != nil {
 					return placement.Vector{}, nil, false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
-				obstacle := index.obstacles[number]
+				obstacle := &index.obstacles[number]
+				if obstacle.radius > 0 && obstacle.segmentOutside(low, high) {
+					continue
+				}
 				if surfaceIsPowerNode(obstacle.entity.record.ItemID) {
 					other := index.poleWorlds[obstacle.entity]
 					delta := world.Sub(other)
@@ -586,4 +589,15 @@ func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector,
 		}
 	}
 	return world, boxes, true, nil
+}
+
+// segmentOutside 职责：用已算出的电塔包围盒排除远处的带或分拣器；使用：同桶候选；边界：两端须在同侧且超出半径，临界和跨盒线段仍做精确检查。
+func (o *connectedPowerObstacle) segmentOutside(low, high placement.Vector) bool {
+	for axis := range low {
+		if o.first[axis]+o.radius < low[axis] && o.second[axis]+o.radius < low[axis] ||
+			o.first[axis]-o.radius > high[axis] && o.second[axis]-o.radius > high[axis] {
+			return true
+		}
+	}
+	return false
 }

@@ -1,6 +1,6 @@
 package planet
 
-// 文件职责：在已参与订单的固矿矿堆内追加实际可接驳的矿机。
+// 文件职责：按选项在已用矿堆或整颗施工星追加实际可接驳的采集设施。
 // 使用：由勾选扩采的整星施工调用。边界：矿区新增额定能力单独列示，订单端口保持原需求。
 
 import (
@@ -19,6 +19,7 @@ type clusterMining struct {
 	limit, placed int
 	reverse       bool
 	trimPower     bool
+	beforeFactory bool // 优先保护固定矿点的出矿、接驳塔和带路，后续制造按这些障碍布置。
 	// incumbent 只用于反向候选。全量矿机出带仍不优于已验方案时，后续的供电与编码不能提高这个上界。
 	incumbent []MiningCoverage
 }
@@ -87,10 +88,8 @@ func verifiedClusterMining(ctx context.Context, input ProductionRequest) (Produc
 		return result, err
 	}
 	limitCause := err
-	best, err := generateWithLayoutRetries(ctx, input, nil)
-	if err != nil {
-		return ProductionResult{}, err
-	}
+	// 短矿路也要经过整星核验。先找可交付的扩采档，全部失败才重排原订单。
+	var best ProductionResult
 	low, high := 0, all.placed
 	for high-low > 1 {
 		trial := clusterMining{limit: low + (high-low)/2}
@@ -104,7 +103,13 @@ func verifiedClusterMining(ctx context.Context, input ProductionRequest) (Produc
 		}
 		best, low = next, trial.limit
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
+	if low == 0 {
+		best, err = generateWithLayoutRetries(ctx, input, nil)
+		if err != nil {
+			return ProductionResult{}, err
+		}
+	}
+	best.Actual.Warnings = append(best.Actual.Warnings, input.miningLimitNotice(low, limitCause))
 	return best, nil
 }
 
@@ -117,8 +122,7 @@ type clusterSource struct {
 	search    minerSearch
 }
 
-// clusterPoints 恢复已建矿机的登记数，并只向本单使用过的同矿种、同组矿点开放扩采。
-// 老快照缺少组号时，仅允许继续开采已经有真实覆盖记录的矿点；其余矿体仍参与碰撞。
+// clusterPoints 恢复已建矿机的登记数。单独最大化时仅开放已用矿堆，全星开发时保留其他可用矿点。
 func clusterPoints(req *Request, input ProductionRequest, required []MiningCoverage) []veinPoint {
 	used := map[int64]uint8{}
 	for _, row := range required {
@@ -142,7 +146,10 @@ func clusterPoints(req *Request, input ProductionRequest, required []MiningCover
 	for i := range points {
 		point := &points[i]
 		point.newMiners = used[point.id]
-		if point.newMiners == 0 && !groups[[2]int64{point.item, groupOf[point.id]}] {
+		if point.kind == 7 && point.newMiners != 0 {
+			point.occupied = true
+		}
+		if input.Options.DevelopResources == nil && point.newMiners == 0 && !groups[[2]int64{point.item, groupOf[point.id]}] {
 			point.occupied = true
 		}
 	}
@@ -154,15 +161,22 @@ func clusterPoints(req *Request, input ProductionRequest, required []MiningCover
 func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input ProductionRequest, mining []MiningCoverage, catalog *placement.Catalog) ([]MiningCoverage, error) {
 	limit := exp.limit
 	if stationLimit := input.Options.MiningStationLimit; stationLimit > 0 {
+		placed := 0
 		for _, obj := range req.Objects {
 			if obj.Building.ItemID == 2104 {
-				stationLimit--
+				placed++
 			}
 		}
-		limit = min(limit, stationLimit)
+		if exp.beforeFactory {
+			placed = max(placed, input.Plan.StationCount)
+		}
+		limit = min(limit, stationLimit-placed)
 	}
 	if limit <= 0 {
 		return mining, nil
+	}
+	if input.Options.DevelopResources != nil {
+		return exp.developPlanet(ctx, req, input, mining, catalog, limit)
 	}
 	level := input.Options.Setting.BeltLv
 	if level == 0 {
@@ -212,13 +226,18 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 			if source.exhausted {
 				continue
 			}
-			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), 0, source.owners, &source.search, false, surface)
+			// 同速保留先接通的矿种。本轮不可能胜出的矿位无需试带，下一轮仍可重新参与。
+			ceiling := beltRate * float64(miningOutletCount(options, source.mine.FacilityID))
+			if bestRate >= ceiling {
+				continue
+			}
+			layout, covered, rate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), bestRate, source.owners, &source.search, false, surface)
 			if err != nil {
 				return nil, err
 			}
-			if rate < beltRate*float64(miningOutletCount(options, source.mine.FacilityID)) {
+			if rate < ceiling {
 				// 同速仍选粗格的已验结果。细扫只需为能提高接出量的位姿试接带。
-				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), rate, source.owners, &source.search, true, surface)
+				fine, fineIDs, fineRate, err := findMiner(ctx, *req, options, source.mine, points, neighbors, catalog, false, math.Inf(1), max(rate, bestRate), source.owners, &source.search, true, surface)
 				if err != nil {
 					return nil, err
 				}
@@ -227,7 +246,7 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 				}
 			}
 			if len(layout) == 0 {
-				source.exhausted = true // 后面只会增加占用，矿点也只会消耗共同开采的登记名额。
+				source.exhausted = bestRate == 0 // 只在未设胜出门槛时证明耗尽。
 				continue
 			}
 			if rate > bestRate {

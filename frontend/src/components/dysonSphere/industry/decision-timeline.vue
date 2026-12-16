@@ -31,6 +31,8 @@ const labels: Readonly<Record<string, string>> = {
   'consolidate-trial': '正在试排撤站',
   'consolidate-accepted': '撤站方案已通过核验',
   'consolidate-finished': '工地优化结束',
+  'develop-resources': '接入额外采集和独立仓储',
+  'byproduct-scale-down': '下调副产物加工量',
 }
 const processItems: Readonly<Record<string, {source: [number, string]; output?: [number, string]}>> = {
   kimberlite: {source: [1012, '金伯利矿'], output: [1112, '金刚石']},
@@ -65,6 +67,7 @@ const time = (ms: number) => {
   return s < 3600 ? `${two(Math.floor(s / 60))}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
 }
 const detail = (row: industryworkspace.TraceEvent) => {
+  if (row.kind === 'byproduct-scale-down') return row.reason ?? ''
   if (processStates[row.kind]) {
     return [...processNames(row.reason), '交付目标不变', processStates[row.kind]].join(' · ')
   }
@@ -90,7 +93,7 @@ const detail = (row: industryworkspace.TraceEvent) => {
 <template>
   <!-- ~ 倒序让最新回执不用自动滚动就可读；选中历史时仍可读，不打断用户。 -->
   <aside class="timeline" aria-label="规划决策时间线">
-    <header><Activity :size="15" aria-hidden="true"/><h3>决策时间线</h3><span>实际回执</span></header>
+    <header><Activity :size="15" aria-hidden="true"/><h3>规划过程</h3><span>最新在前</span></header>
     <div v-if="event" class="decision-focus">
       <p><time>{{time(event.elapsedMs)}}</time> {{labels[event.kind] ?? event.kind}}</p>
       <small v-if="detail(event)">{{detail(event)}}</small>

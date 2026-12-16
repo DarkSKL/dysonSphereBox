@@ -242,20 +242,34 @@ func (p sourceConsolidationPool) rank() []sourceConsolidationCandidate {
 
 // consolidationProtectedSites 保留明确指定的星球和本订单固定交付服务。
 func consolidationProtectedSites(req Request, book Result) map[int64]bool {
-	protected := map[int64]bool{req.CenterPlanetID: true, req.StoragePlanetID: true, book.CenterPlanetID: true, book.StoragePlanetID: true, req.Energy.Default.ChargePlanetID: true}
+	protected := map[int64]bool{req.CenterPlanetID: true, book.CenterPlanetID: true, book.StoragePlanetID: true}
+	if enabled(req.EnableStorage, true) {
+		protected[req.StoragePlanetID] = true
+	}
 	for _, id := range req.TargetPlanetIDs {
 		protected[id] = true
 	}
 	for _, id := range req.DeliveryPlanetIDs {
 		protected[id] = true
 	}
-	for _, o := range req.Energy.Overrides {
-		protected[o.PlanetID] = true
-		protected[o.Choice.ChargePlanetID] = true
+	// 只有当前使用的能量枢纽依赖充电端。切回自动或已有电网后释放旧的充电星。
+	if req.EnablePower {
+		protectCharge := func(choice EnergyChoice) {
+			if choice.Mode == "fixed" && choice.FacilityID == 2209 {
+				protected[choice.ChargePlanetID] = true
+			}
+		}
+		protectCharge(req.Energy.Default)
+		for _, o := range req.Energy.Overrides {
+			protected[o.PlanetID] = true
+			protectCharge(o.Choice)
+		}
 	}
-	for _, d := range req.Dyson.Supplies {
-		for _, id := range d.PlanetIDs {
-			protected[id] = true
+	if req.Dyson.Mode == "sphere" {
+		for _, d := range req.Dyson.Supplies {
+			for _, id := range d.PlanetIDs {
+				protected[id] = true
+			}
 		}
 	}
 	return protected

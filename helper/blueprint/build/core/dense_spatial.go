@@ -284,6 +284,13 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 	placedStations := []*placed{}
 	for number, unit := range ordered {
 		wires := b.denseSpatialUnitWires(unit, placedEntities)
+		// 旋转和平移只改坐标。每个单元筛一次物流塔，避免每个候选格重复扫描整条生产线。
+		var movingStations []*placed
+		for _, entity := range unit.entities {
+			if surfaceIsStation(entity.record.ItemID) {
+				movingStations = append(movingStations, entity)
+			}
+		}
 		bestArea, bestWire, bestAspect := math.Inf(1), math.Inf(1), math.Inf(1)
 		bestScore := math.Inf(1)
 		bestX, bestY, bestTurns := 0., 0., -1
@@ -330,11 +337,14 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 					if columns < maxX+1 {
 						x = column * maxX / (columns - 1)
 					}
-					attempts++
-					if err := b.checkGeneration("全场实体密铺位置搜索"); err != nil {
-						rotatePlacedQuarter(unit.entities, 4-turns)
-						return err
+					// 评分淘汰的格点仅做算术，每批检查取消；实际碰撞检查仍使用同一上下文。
+					if attempts%64 == 0 {
+						if err := b.checkGeneration("全场实体密铺位置搜索"); err != nil {
+							rotatePlacedQuarter(unit.entities, 4-turns)
+							return err
+						}
 					}
+					attempts++
 					dx, dy := float64(x)-math.Floor(low.x), float64(y)-math.Floor(low.y)
 					xHigh, yHigh := math.Max(packing.high.x, float64(x)+width), math.Max(packing.high.y, float64(y)+height)
 					if xHigh > maxWidth {
@@ -362,7 +372,7 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 						rejected++
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
+					if !stationPlacementClear(movingStations, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect = area, wire, aspect
@@ -408,7 +418,7 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && wire >= bestWire) {
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, bestContour, dx, dy) {
+					if !stationPlacementClear(movingStations, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, bestContour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect, bestScore = area, wire, aspect, score
@@ -421,10 +431,8 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 		shift(unit.entities, bestX, bestY, 0)
 		for _, entity := range unit.entities {
 			placedEntities[entity] = true
-			if surfaceIsStation(entity.record.ItemID) {
-				placedStations = append(placedStations, entity)
-			}
 		}
+		placedStations = append(placedStations, movingStations...)
 		for _, row := range unit.transportRows() {
 			row.quarterTurns = (row.quarterTurns + bestTurns) % 4
 		}

@@ -45,7 +45,8 @@ func ByproductCandidates(parent context.Context, req Request, onlySurplusInputs 
 			if ctx.Err() != nil {
 				break
 			}
-			amount, _ := g.useByproductProduct(ctx, req, name, maps.Clone(materials.leftovers), maps.Clone(materials.executions), maps.Clone(materials.leftovers))
+			// 预览只读主单账目，候选之间不共享增量，也不必逐项复制整条生产链。
+			amount, _ := g.useByproductProduct(ctx, req, name, materials.leftovers, materials.executions, nil)
 			if amount > 0 {
 				products = append(products, Target{ItemID: g.dataset.ByName[name].ID, RatePerMinute: amount})
 			}
@@ -98,6 +99,17 @@ func (g *graph) useByproductProducts(ctx context.Context, req Request, execution
 func (g *graph) useByproductProduct(ctx context.Context, req Request, product string, available, executions, leftovers map[string]*big.Rat) (float64, float64) {
 	n := g.nodes[product]
 	if n == nil || n.raw || !g.byproductUsableRecipe(req, n) {
+		return 0, 0
+	}
+	// 毛投入连一种可用余料都不含时，无需展开精确系数。联产、回流和喷涂仍按下方净投入复核。
+	usesAvailable := false
+	for item := range n.runInputs.values {
+		if quantity := available[item]; quantity != nil && quantity.Sign() > 0 {
+			usesAvailable = true
+			break
+		}
+	}
+	if !usesAvailable {
 		return 0, 0
 	}
 	direct := g.exactMaterialColumn(product)
@@ -275,6 +287,10 @@ func (g *graph) useByproductProduct(ctx context.Context, req Request, product st
 			}
 		}
 		increments[name] = total
+	}
+	// 只有正式加工传入结算账本。菜单预览也必须经过上面的守恒与机数校验。
+	if leftovers == nil {
+		return output, cost
 	}
 	for name, total := range increments {
 		executions[name] = total

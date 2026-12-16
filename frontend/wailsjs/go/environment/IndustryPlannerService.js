@@ -58,6 +58,10 @@ export function ReadBlueprint(arg1, arg2, arg3) {
   return window['go']['environment']['IndustryPlannerService']['ReadBlueprint'](arg1, arg2, arg3);
 }
 
+export function ReadPlacementMap(arg1, arg2) {
+  return window['go']['environment']['IndustryPlannerService']['ReadPlacementMap'](arg1, arg2);
+}
+
 export function RevokeRead() {
   return window['go']['environment']['IndustryPlannerService']['RevokeRead']();
 }

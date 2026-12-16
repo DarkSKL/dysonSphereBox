@@ -154,8 +154,8 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			potential, hasPotential = field.distanceAt(point)
 		}
 		for _, i := range heuristicGoals {
-			goal := goals[i]
-			suffix := goalSuffixes[i]
+			suffix := &goalSuffixes[i]
+			goal := suffix.point
 			horizontal := math.Abs(point.x-goal.x) + math.Abs(point.y-goal.y)
 			vertical := math.Abs(point.z - goal.z)
 			length = min(length, int(math.Ceil(horizontal+vertical))+suffix.length)
@@ -214,7 +214,8 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 					continue
 				}
 			}
-			if !allowed(point) || !env.denseTransportStepClear(current.point, point) || !env.reservedSpanClear(current.point, point, source, target) {
+			// 本次搜索内占位和端口权限不变。已入队的点只需复核新入边的几何与预留段。
+			if (old == nil && !allowed(point)) || !env.denseTransportStepClear(current.point, point) || !env.reservedSpanClear(current.point, point, source, target) {
 				continue
 			}
 			if old != nil {

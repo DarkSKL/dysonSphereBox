@@ -18,6 +18,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 	"DysonSphereBox/helper/blueprint/planet"
 	"DysonSphereBox/helper/industryplan"
+	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/saveanalysis"
 )
@@ -213,11 +214,9 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	if tech != nil {
 		sheetLimits = constructionLimits{Enabled: true, MaxBuildings: tech.BlueprintLimit, MaxFoundation: tech.FoundationLimit}
 	}
-	validator := func(ctx context.Context, p industryplan.PlanetPlan) (industryplan.PlanetActual, error) {
-		input, err := planetInput(ctx, p)
-		if err != nil {
-			return industryplan.PlanetActual{}, err
-		}
+	buildSite := func(ctx context.Context, input planet.ProductionRequest) (industryplan.PlanetActual, error) {
+		p := input.Plan
+		var err error
 		var verified verifiedConstruction
 		var key constructionKey
 		var cacheable, reused bool
@@ -255,7 +254,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		if req.Planning.DevelopFully && input.Options.MaximizeMiningOutput {
 			actual.ConnectedMining = make(map[int]float64)
 			for _, mine := range built.Mining {
-				if mine.FacilityID == 2301 || mine.FacilityID == 2316 {
+				if mine.ReserveStorage == 0 && (mine.FacilityID == 2301 || mine.FacilityID == 2316) {
 					actual.ConnectedMining[mine.ItemID] += mine.RatePerMinute
 				}
 			}
@@ -278,10 +277,59 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		actual.Artifact = &verified
 		return actual, nil
 	}
+	validator := func(ctx context.Context, p industryplan.PlanetPlan) (industryplan.PlanetActual, error) {
+		input, err := planetInput(ctx, p)
+		if err != nil {
+			return industryplan.PlanetActual{}, err
+		}
+		input.Options.RequiredMiningOnly = req.Planning.DevelopFully && input.Options.MaximizeMiningOutput
+		return buildSite(ctx, input)
+	}
 	ctx, stageWarmDevelopment := construction.withWarmDevelopment(ctx, req, selection)
 	plan, err := industryplan.Plan(ctx, req.Planning, world, validator, progress)
 	if err != nil {
 		return nil, err
+	}
+	// 只给最终保留的工地补矿，避免每档副产物报价、补电和撤站试排都扫描整星。
+	developResources := req.Planning.DevelopFully && (req.Planning.EnableMining == nil || *req.Planning.EnableMining)
+	if developResources && permitsConstructionExport(true, plan) {
+		settings := req.Planning.Mining
+		if settings.SpeedMultiplier == 0 {
+			settings.SpeedMultiplier = req.Planning.Quant.Settings.MiningSpeedMultiple
+		}
+		if settings.FacilityID == 2316 && settings.FacilityMultiplier == 0 {
+			settings.FacilityMultiplier = req.Planning.Quant.Settings.MiningEfficiencyLarge
+		}
+		clock := search.ActiveTimer(ctx)
+		for i, p := range plan.Planets {
+			if err := search.Checkpoint(ctx); err != nil {
+				return nil, err
+			}
+			prior := plan.Actuals[p.PlanetID]
+			base, ok := prior.Artifact.(*verifiedConstruction)
+			if !ok || base == nil || sites[p.PlanetID].Gas {
+				continue
+			}
+			input, err := planetInput(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			if !needsResourceDevelopment(input, base.layout) {
+				continue
+			}
+			if progress != nil {
+				progress(industryplan.Progress{Phase: "develop-resources", PlanetID: p.PlanetID, Completed: i, Total: len(plan.Planets)})
+			}
+			input.Options.DevelopResources = &settings
+			start := clock()
+			next, err := buildSite(ctx, input)
+			metrics.Rebuilds++
+			metrics.RebuildMillis += (clock() - start).Milliseconds()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			plan.Actuals[p.PlanetID] = verifiedResourceDevelopment(p, prior, next, err)
+		}
 	}
 	if progress != nil {
 		progress(industryplan.Progress{Phase: "packaging"})
@@ -308,7 +356,7 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	if report.Profile == "" {
 		report.Profile = "standard"
 	}
-	b := &Bundle{Request: req, Plan: plan, Report: report, Codes: map[int64]string{}, TemplateMetrics: planet.TemplateCacheMetrics(ctx)}
+	b := &Bundle{snapshot: snapshot, Request: req, Plan: plan, Report: report, Codes: map[int64]string{}, TemplateMetrics: planet.TemplateCacheMetrics(ctx)}
 	manualRoutes := len(plan.Planets) > 0 && plan.Planets[0].ManualRoutes
 	for _, route := range b.Report.Routes {
 		if route.VesselLoad <= 0 {
@@ -368,9 +416,12 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 			coveredItems := map[int]int64{}
 			for _, mine := range result.Mining {
 				sheet.MinePlacements = append(sheet.MinePlacements, MinePlacement{
-					ItemID: mine.ItemID, FacilityID: mine.FacilityID, BuildingIndex: mine.BuildingIndex, VeinIDs: mine.VeinIDs, CoveredItems: mine.CoveredItems,
+					ItemID: mine.ItemID, FacilityID: mine.FacilityID, BuildingIndex: mine.BuildingIndex, VeinIDs: mine.VeinIDs, CoveredItems: mine.CoveredItems, ReserveStorage: mine.ReserveStorage,
 					Longitude: mine.Position.Longitude * 180 / math.Pi, Latitude: mine.Position.Latitude * 180 / math.Pi, RatePerMinute: mine.RatePerMinute,
 				})
+				if mine.ReserveStorage > 0 {
+					continue
+				}
 				installed[mine.ItemID]++
 				if req.Planning.Mining.MaximizeOutput && (mine.FacilityID == 2301 || mine.FacilityID == 2316) {
 					connectedRate[mine.ItemID] += mine.RatePerMinute
@@ -389,6 +440,13 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 					sheet.Mines[i].CoveredItems, sheet.Mines[i].AvailableMinutes = &count, &minutes
 				}
 			}
+			if developResources && !site.Gas {
+				detail, err := snapshot.PlanningPlanetDetail(ctx, p.PlanetID)
+				if err != nil {
+					return nil, err
+				}
+				sheet.Resources = resourceDevelopment(detail, result.Mining)
+			}
 			b.Plan.Planets[index].Mines = sheet.Mines
 			if err := b.addSheets(ctx, &sheet, verified.parts); err != nil {
 				return nil, err
@@ -397,7 +455,6 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 		b.Report.Planets = append(b.Report.Planets, sheet)
 	}
 	b.annotateOrbitalSupply(world, sites, dataset)
-	b.annotateFogAdvice(snapshot, selection)
 	b.Plan.External, b.Plan.Status = b.Report.External, b.Report.Status
 	if len(b.Report.Warnings) > 0 {
 		RecordOperation("diagnostics", "已保存规划诊断", map[string]interface{}{"warnings": b.Report.Warnings})

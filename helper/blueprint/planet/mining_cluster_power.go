@@ -45,14 +45,9 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 		return result, originalErr
 	}
 
-	// 必需工区仍不足时，原分工逻辑可以补电或试不同制造布局。
-	best, err := finish(0)
-	if ctx.Err() != nil {
-		return ProductionResult{}, ctx.Err()
-	}
-	if err != nil {
-		return ProductionResult{}, originalErr
-	}
+	// 通过的短前缀已经包含全部必需工区。仅在没有可交付的扩采方案时才核验零扩采，
+	// 避免为不会采用的基准图复制整星建筑、布电和编码。
+	var best ProductionResult
 	low, high := 0, total
 	limitCause := originalErr
 	for high-low > 1 {
@@ -70,8 +65,26 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 		}
 		high, limitCause = mid, err
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
+	if low == 0 {
+		var err error
+		best, err = finish(0)
+		if ctx.Err() != nil {
+			return ProductionResult{}, ctx.Err()
+		}
+		if err != nil {
+			return ProductionResult{}, originalErr
+		}
+	}
+	best.Actual.Warnings = append(best.Actual.Warnings, input.miningLimitNotice(low, limitCause))
 	return best, nil
+}
+
+// miningLimitNotice 全星开发还可能接入油井与液泵，按实装采集设施计数。
+func (input ProductionRequest) miningLimitNotice(extra int, limit error) string {
+	if input.Options.DevelopResources != nil {
+		return fmt.Sprintf("本星另接入 %d 台采集设施。其余矿路未通过供电、物流或施工核验，未纳入施工清单。", extra)
+	}
+	return optionalMiningLimitNotice(extra, limit)
 }
 
 // optionalMiningLimitNotice 只描述已验工区以外的扩采限制，不把被淘汰候选的供电故障归到成品。

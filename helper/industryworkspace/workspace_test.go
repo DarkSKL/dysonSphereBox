@@ -143,7 +143,7 @@ func TestIndustryPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	pack, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
-	if err != nil || len(pack.File) != 3 {
+	if err != nil || len(pack.File) != 4 {
 		t.Fatal("包成员数不符", err)
 	}
 	entry, err := pack.Open(sheet.File)

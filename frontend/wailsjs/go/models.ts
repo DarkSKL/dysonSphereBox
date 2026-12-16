@@ -5023,106 +5023,6 @@ export namespace industryworkspace {
 		    return a;
 		}
 	}
-	export class FogFarmSite {
-	    planetId: number;
-	    baseId: number;
-	    level: number;
-	    longitude: number;
-	    latitude: number;
-	    gapCount: number;
-	    reducedByTheme?: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new FogFarmSite(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.planetId = source["planetId"];
-	        this.baseId = source["baseId"];
-	        this.level = source["level"];
-	        this.longitude = source["longitude"];
-	        this.latitude = source["latitude"];
-	        this.gapCount = source["gapCount"];
-	        this.reducedByTheme = source["reducedByTheme"];
-	    }
-	}
-	export class FogRecoveryOption {
-	    itemId: number;
-	    collectPerMinute: number;
-	    replacesPerMinute: number;
-	    minimumLevel: number;
-	    sites?: FogFarmSite[];
-	    message?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new FogRecoveryOption(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.itemId = source["itemId"];
-	        this.collectPerMinute = source["collectPerMinute"];
-	        this.replacesPerMinute = source["replacesPerMinute"];
-	        this.minimumLevel = source["minimumLevel"];
-	        this.sites = this.convertValues(source["sites"], FogFarmSite);
-	        this.message = source["message"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class FogAdvice {
-	    itemId: number;
-	    message?: string;
-	    options?: FogRecoveryOption[];
-	
-	    static createFrom(source: any = {}) {
-	        return new FogAdvice(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.itemId = source["itemId"];
-	        this.message = source["message"];
-	        this.options = this.convertValues(source["options"], FogRecoveryOption);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	
 	export class Issue {
 	    cause: string;
 	    action: string;
@@ -5152,6 +5052,7 @@ export namespace industryworkspace {
 	    }
 	}
 	export class MinePlacement {
+	    positionText: string;
 	    itemId: number;
 	    facilityId: number;
 	    buildingIndex: number;
@@ -5160,6 +5061,7 @@ export namespace industryworkspace {
 	    veinIds: number[];
 	    coveredItems?: number;
 	    ratePerMinute: number;
+	    reserveStorage?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new MinePlacement(source);
@@ -5167,6 +5069,7 @@ export namespace industryworkspace {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.positionText = source["positionText"];
 	        this.itemId = source["itemId"];
 	        this.facilityId = source["facilityId"];
 	        this.buildingIndex = source["buildingIndex"];
@@ -5175,6 +5078,7 @@ export namespace industryworkspace {
 	        this.veinIds = source["veinIds"];
 	        this.coveredItems = source["coveredItems"];
 	        this.ratePerMinute = source["ratePerMinute"];
+	        this.reserveStorage = source["reserveStorage"];
 	    }
 	}
 	export class Options {
@@ -5207,6 +5111,52 @@ export namespace industryworkspace {
 	        this.inserterLevel = source["inserterLevel"];
 	    }
 	}
+	export class PlacementGuide {
+	    mode: string;
+	    longitude: number;
+	    latitude: number;
+	    switches: number;
+	    instruction: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlacementGuide(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.longitude = source["longitude"];
+	        this.latitude = source["latitude"];
+	        this.switches = source["switches"];
+	        this.instruction = source["instruction"];
+	    }
+	}
+	export class ResourceDevelopment {
+	    itemId: number;
+	    available: number;
+	    covered: number;
+	    liquid: boolean;
+	    facilities: number;
+	    extraStations: number;
+	    extraRate: number;
+	    storage: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ResourceDevelopment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.available = source["available"];
+	        this.covered = source["covered"];
+	        this.liquid = source["liquid"];
+	        this.facilities = source["facilities"];
+	        this.extraStations = source["extraStations"];
+	        this.extraRate = source["extraRate"];
+	        this.storage = source["storage"];
+	    }
+	}
 	export class PlanetSheet {
 	    outboundVesselMw?: number;
 	    fleet?: industryplan.FleetStation[];
@@ -5220,6 +5170,8 @@ export namespace industryworkspace {
 	    longitude: number;
 	    latitude: number;
 	    direction: number;
+	    placement?: PlacementGuide;
+	    resourceDevelopment?: ResourceDevelopment[];
 	    buildings: number;
 	    areas: number;
 	    foundationCells: number;
@@ -5256,6 +5208,8 @@ export namespace industryworkspace {
 	        this.longitude = source["longitude"];
 	        this.latitude = source["latitude"];
 	        this.direction = source["direction"];
+	        this.placement = this.convertValues(source["placement"], PlacementGuide);
+	        this.resourceDevelopment = this.convertValues(source["resourceDevelopment"], ResourceDevelopment);
 	        this.buildings = source["buildings"];
 	        this.areas = source["areas"];
 	        this.foundationCells = source["foundationCells"];
@@ -5310,7 +5264,6 @@ export namespace industryworkspace {
 	    resourcesInspected: number;
 	    limitStage?: string;
 	    resourceGaps?: industryplan.ResourceGap[];
-	    fogAdvice?: FogAdvice[];
 	    layoutCandidates: number;
 	    remoteGroup?: number;
 	    scoreBasis: string;
@@ -5354,7 +5307,6 @@ export namespace industryworkspace {
 	        this.resourcesInspected = source["resourcesInspected"];
 	        this.limitStage = source["limitStage"];
 	        this.resourceGaps = this.convertValues(source["resourceGaps"], industryplan.ResourceGap);
-	        this.fogAdvice = this.convertValues(source["fogAdvice"], FogAdvice);
 	        this.layoutCandidates = source["layoutCandidates"];
 	        this.remoteGroup = source["remoteGroup"];
 	        this.scoreBasis = source["scoreBasis"];
@@ -5431,6 +5383,7 @@ export namespace industryworkspace {
 		    return a;
 		}
 	}
+	
 	export class Site {
 	    id: number;
 	    starId: number;
@@ -5487,6 +5440,8 @@ export namespace industryworkspace {
 	    stars: number;
 	    starSystems: saveanalysis.StarLink[];
 	    sites: Site[];
+	    deliveryItems: number[];
+	    lockedItems: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Selection(source);
@@ -5503,6 +5458,8 @@ export namespace industryworkspace {
 	        this.stars = source["stars"];
 	        this.starSystems = this.convertValues(source["starSystems"], saveanalysis.StarLink);
 	        this.sites = this.convertValues(source["sites"], Site);
+	        this.deliveryItems = source["deliveryItems"];
+	        this.lockedItems = source["lockedItems"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

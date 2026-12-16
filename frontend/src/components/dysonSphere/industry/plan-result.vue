@@ -7,7 +7,7 @@ import ResourceGaps from './resource-gaps.vue'
 // =============== 结果摘要与按需施工清单 ===============
 // 说明：所有产量与设施由后台核验；默认折叠长清单，预览只加载选中星球。
 const props=defineProps<{report:IndustryReport;byproductRequested:boolean;itemName:(id:number)=>string;siteName:(id:number)=>string;exporting:boolean}>()
-defineEmits<{(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void;(e:'select-gap',itemId:number):void;(e:'select-planet',planetId:number):void}>()
+defineEmits<{(e:'placement',id:number):void;(e:'preview',id:number):void;(e:'export',destination:'file'|'library'):void;(e:'select-gap',itemId:number):void;(e:'select-planet',planetId:number):void}>()
 const statuses:Record<string,string>={ready:'规划已通过核验',conditional:'规划已通过核验，需满足所列条件',missing_data:'资源资料不足',infeasible:'当前条件无法达标',layout_not_found:'尚未找到完整布局',budget_exhausted:'当前分工未找到可用布局'}
 const resultStatus=computed(()=>{
   const {report}=props
@@ -15,7 +15,7 @@ const resultStatus=computed(()=>{
   return statuses[report.status]??'规划已结束'
 })
 const roles:Record<string,string>={mining:'采集',import:'星际输入',export:'星际输出',delivery:'净交付',storage:'余料入库',external:'外部供给','external-export':'外部接收','power-fuel':'能源配套'}
-const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:3})
+const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:4})
 // 明细在第一次展开时才挂载。保留原生 summary 和再次展开时的内部状态。
 const mountedRoutes=ref(false), mountedPlanets=ref(false)
 const mountedRouteKeys=ref(new Set<string>()), mountedPlanetIds=ref(new Set<number>())
@@ -33,6 +33,20 @@ const conditions=computed(()=>{
   return groups
 })
 const otherSites=computed(()=>[...conditions.value.keys()].filter(id=>!props.report.planets?.some(p=>p.id===id)))
+// 多条航线可能共用同一座塔。按逐星清单汇总装船数，运输机和电网条件按星球去重。
+const startup=computed(()=>{
+  const ships=(props.report.planets??[]).reduce((sum,p)=>sum+p.vessels,0)
+  let grids=0, drones=0
+  for(const entries of conditions.value.values()){
+    if(entries.some(e=>e.kind==='grid-power')) grids++
+    if(entries.some(e=>e.kind==='local-drones')) drones++
+  }
+  return [
+    grids && `${grids} 颗星需接入电网`,
+    ships && `装入 ${number(ships)} 艘运输船`,
+    drones && `${drones} 颗星需配运输机`,
+  ].filter(Boolean).join(' · ')
+})
 const routes=computed(()=>{
   const pairs=new Map<string,industryplan.Route[]>()
   for(const row of props.report.routes??[]) {
@@ -99,10 +113,11 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
 <template>
   <!-- ~ 摘要不展示候选预算、内部错误码或建筑实体编号 -->
   <section class="industry-result">
-    <div class="result-head"><h2 role="status">{{resultStatus}}</h2><div v-if="report.exportable" class="export-actions"><n-button size="small" type="primary" :loading="exporting" @click="$emit('export',report.blueprintCount===1?'file':'library')">{{report.blueprintCount===1?'保存蓝图 TXT':'写入游戏蓝图库'}}</n-button><n-button v-if="report.blueprintCount>1" size="small" :disabled="exporting" @click="$emit('export','file')">导出分享 ZIP</n-button></div></div>
+    <div class="result-head"><h2 role="status">{{resultStatus}}</h2><div class="export-actions"><template v-if="report.exportable"><n-button size="small" type="primary" :loading="exporting" @click="$emit('export',report.blueprintCount===1?'file':'library')">{{report.blueprintCount===1?'保存蓝图 TXT':'写入游戏蓝图库'}}</n-button><n-button v-if="report.blueprintCount>1" size="small" :disabled="exporting" @click="$emit('export','file')">导出分享 ZIP</n-button></template></div></div>
     <p>{{report.saveName}}<template v-if="report.centerPlanetId"> · 规划中心 <strong>{{siteName(report.centerPlanetId)}}</strong></template><template v-if="report.exportable&&report.storagePlanetId"> · 副产物仓储星 <strong>{{siteName(report.storagePlanetId)}}</strong></template></p>
     <p>{{report.planets?.length??0}} 颗{{report.exportable?'建设':'候选'}}星球 · {{report.blueprintCount}} 张施工图 · {{routes.length}} 组星球间运输<span v-if="routes.length">（{{routeSettings.pairs}} 对星球，按方向分组） · {{report.routes.length}} 项货运 · 预计 {{number(warpers)}} 翘曲器/分</span></p>
     <p v-if="report.exportable&&report.planets.length>1">{{constructionRoles.manufacturing}} 颗星承担制造，{{constructionRoles.mining}} 颗星承担采集<span v-if="constructionRoles.both">，其中 {{constructionRoles.both}} 颗两者兼有</span>。</p>
+    <p v-if="report.exportable && startup" class="startup"><strong>开工准备</strong>　{{startup}}</p>
     <p v-for="change in report.technologyChanges" :key="change">模拟条件 · {{change}}</p>
     <details v-if="report.layoutMetrics?.rebuilds">
       <summary>生成耗时明细</summary>
@@ -160,7 +175,7 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
         </ul>
       </details>
     </section>
-    <ResourceGaps v-if="report.resourceGaps?.length" :gaps="report.resourceGaps" :advice="report.fogAdvice ?? []" :item-name="itemName" :site-name="siteName" @select-gap="$emit('select-gap', $event)" @select-planet="$emit('select-planet', $event)" />
+    <ResourceGaps v-if="report.resourceGaps?.length" :gaps="report.resourceGaps" :item-name="itemName" @select-gap="$emit('select-gap', $event)" />
     <details v-if="constructionWarnings.length"><summary>施工与运行说明 · {{constructionWarnings.length}} 项</summary><ul><li v-for="warning in constructionWarnings" :key="warning">{{warning}}</li></ul></details>
     <details v-for="id in otherSites" :key="id"><summary>{{siteName(id)}} · 外部配套</summary><PlanetConditions :entries="conditions.get(id)??[]" :item-name="itemName" :site-name="siteName"/></details>
     <details v-if="routes.length" @toggle="mountedRoutes ||= isOpen($event)">
@@ -180,9 +195,15 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
     </details>
     <details v-if="report.planets?.length" @toggle="mountedPlanets ||= isOpen($event)"><summary>{{report.exportable?'逐星施工':'候选分工'}} · {{report.planets.length}} 颗星球</summary>
       <template v-if="mountedPlanets">
-      <details v-for="planet in report.planets" :key="planet.id" class="planet-detail" @toggle="mountDetail(mountedPlanetIds,planet.id,$event)"><summary>{{planet.star}} / {{planet.name}}<span>{{planet.modules}} 个模块 · {{planet.buildings}} 座建筑</span></summary>
+      <details v-for="planet in report.planets" :key="planet.id" class="planet-detail" @toggle="mountDetail(mountedPlanetIds,planet.id,$event)"><summary>{{planet.star}} / {{planet.name}}（{{planet.id}}）<span>{{planet.modules}} 个模块 · {{number(planet.buildings)}} 座建筑</span></summary>
         <template v-if="mountedPlanetIds.has(planet.id)">
         <p>{{planet.stations}} 座物流塔 · {{planet.vessels}} 艘运输船 · {{planet.foundationCells}} 格地基<span v-if="planet.mines?.length"> · 采集{{planet.mines.map(m=>itemName(m.itemId)).join('、')}}</span><span v-if="planet.id===report.centerPlanetId"> · 规划中心</span></p>
+        <!-- 鼠标目标与矿机中心分别显示，所有分图共用同一操作。 -->
+        <div v-if="planet.file && report.exportable" class="result-head">
+          <p>{{planet.placement?.instruction ?? '按原图位置施工'}}</p>
+          <n-button size="small" @click="$emit('select-planet',planet.id)">在星图查看</n-button>
+          <n-button size="small" type="primary" secondary @click="$emit('placement',planet.id)">施工定位</n-button>
+        </div>
         <div v-for="(sheet,i) in planet.sheets" :key="sheet.id" class="result-head"><p>{{i+1}}. {{sheet.name}} · {{number(sheet.buildings)}} 座建筑、{{number(sheet.foundationCells)}} 格地基</p><n-button v-if="report.exportable" size="tiny" @click="$emit('preview',sheet.id)">预览施工图</n-button></div>
         <PlanetConditions :entries="conditions.get(planet.id)??[]" :item-name="itemName" :site-name="siteName"/>
         <details v-if="planet.fleet?.length">
@@ -197,7 +218,7 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
             </tr></tbody>
           </table></div>
         </details>
-        <p v-if="planet.file">经度 {{number(planet.longitude)}}° · 纬度 {{number(planet.latitude)}}° · 朝向 {{number(planet.direction)}}°</p>
+        <p v-if="planet.file && !planet.placement">经度 {{number(planet.longitude)}}° · 纬度 {{number(planet.latitude)}}° · 朝向 {{number(planet.direction)}}°</p>
         <p v-if="planet.foundationCells">沙土需求 <span v-if="planet.soilEstimateKnown">{{number(planet.soilLowerBound)}} 至 {{number(planet.soilUpperBound)}}</span><span v-else>待核实地形</span></p>
         <template v-if="planet.power?.sources?.length"><p v-for="(source,index) in planet.power.sources" :key="index">{{itemName(source.facilityId)}} × {{source.count}}<span v-if="source.powerMw"> · {{number(source.powerMw)}} MW</span><span v-if="source.fuelItemId"> · {{itemName(source.fuelItemId)}} {{number(source.fuelRatePerMinute)}} 件/分</span><span v-if="source.storedMj"> · 储能 {{number(source.storedMj)}} MJ</span><span v-if="source.mode==='charge'"> · 充电</span><span v-if="source.mode==='discharge'"> · 放电</span></p></template>
         <p v-else-if="planet.power?.facilityId">{{itemName(planet.power.facilityId)}} × {{planet.power.count}} · {{number(planet.power.powerMw)}} MW</p>
@@ -205,10 +226,21 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
         <p v-if="planet.outboundVesselMw">其中运输船满载发货约用 {{number(planet.outboundVesselMw)}} MW，按本星出发、回程空载计算。</p>
         <p v-if="planet.photons">光子接收站 × {{planet.photons.count}} · {{number(planet.photons.ratePerMinute)}} 光子/分 · 占用戴森球 {{number(planet.photons.spherePowerMw)}} MW</p>
         <p v-for="warning in planet.warnings" :key="warning">{{warning}}</p>
+        <!-- 只汇总实装的额外采集与仓储，和下方订单端口分开显示。 -->
+        <details v-if="planet.resourceDevelopment?.length">
+          <summary>全星资源开发 · {{planet.resourceDevelopment.length}} 种资源</summary>
+          <p>额外产出存入本星独立星际塔，满仓后停采。需要外运时请设置供需与航线。额定出带量不计入订单交付。</p>
+          <ul><li v-for="row in planet.resourceDevelopment" :key="row.itemId">
+            {{itemName(row.itemId)}} ·
+            <span v-if="row.liquid">液面采集 {{row.facilities}} 台</span>
+            <span v-else>已覆盖 {{row.covered}} / {{row.available}} 个可用矿点<span v-if="row.available>row.covered">，剩余 {{row.available-row.covered}} 个</span></span>
+            <span v-if="row.extraStations"> · 另接 {{row.extraStations}} 座仓储塔，容量 {{number(row.storage)}} 件，额定 {{number(row.extraRate)}} 件/分</span>
+          </li></ul>
+        </details>
         <details v-if="planet.mines?.length"><summary>采集与可用储量</summary><ul><li v-for="mine in planet.mines" :key="mine.itemId">{{itemName(mine.itemId)}} · {{itemName(mine.facilityId)}} × {{mine.count}} · 计划 {{number(mine.ratePerMinute)}} 件/分<span v-if="mine.connectedCapacityPerMinute"> · 出矿带合计 {{number(mine.connectedCapacityPerMinute)}} 件/分</span><span v-if="mine.coveredItems!=null&&mine.availableMinutes!=null"> · 覆盖余量 {{number(mine.coveredItems)}} 件，按计划产量及 100% 耗矿折合 {{number(mine.availableMinutes)}} 分钟</span></li></ul></details>
         <details v-if="planet.ports?.length"><summary>物料收支</summary><ul><li v-for="(port,index) in planet.ports" :key="index">{{roles[port.kind]??'物料配套'}} · {{itemName(port.itemId)}} {{number(port.ratePerMinute)}} 件/分<span v-if="port.storageItems&&port.ratePerMinute"> · 空仓约 {{number(port.storageItems/port.ratePerMinute)}} 分钟装满</span></li></ul></details>
         <details v-if="planet.existingSlots?.length"><summary>已有物流货槽需核对 · {{planet.existingSlots.length}} 处</summary><p>已有本地货槽可能与新塔自动配对，开工前请检查相应物品的供需设置。</p><ul><li v-for="(slot,index) in planet.existingSlots" :key="index">{{itemName(slot.itemId)}} · 第 {{slot.slot}} 槽 · {{slot.remote?'已有天体航线':'本地'}}{{slot.logic===1?'供应':'需求'}}</li></ul></details>
-        <details v-if="planet.materials?.length"><summary>施工材料与采集位置</summary><ul class="materials"><li v-for="item in planet.materials" :key="item.itemId">{{itemName(item.itemId)}} × {{item.count}}</li></ul><ul><li v-for="(mine,index) in planet.minePlacements" :key="index">{{itemName(mine.facilityId)}} · 经度 {{number(mine.longitude)}}° · 纬度 {{number(mine.latitude)}}° · 覆盖 {{mine.veinIds?.length??0}} 处矿点</li></ul></details>
+        <details v-if="planet.materials?.length"><summary>施工材料与采集位置</summary><ul class="materials"><li v-for="item in planet.materials" :key="item.itemId">{{itemName(item.itemId)}} × {{item.count}}</li></ul><ul><li v-for="(mine,index) in planet.minePlacements" :key="index">#{{mine.buildingIndex}} {{itemName(mine.facilityId)}} · {{itemName(mine.itemId)}} · {{mine.positionText || `纬度 ${number(mine.latitude)}° · 经度 ${number(mine.longitude)}°`}} · 覆盖 {{mine.veinIds?.length??0}} 处矿点<span v-if="mine.reserveStorage"> · 本星独立仓储 {{number(mine.reserveStorage)}} 件</span></li></ul></details>
         </template>
       </details>
       </template>
@@ -218,5 +250,6 @@ const constructionWarnings=computed(()=>(props.report.warnings??[]).filter(warni
 
 <style scoped lang="scss">
 .export-actions{display:flex;gap:8px;flex-wrap:wrap}
+.startup{color:var(--ds-text-primary);font-variant-numeric:tabular-nums}
 .industry-result{padding:18px}.result-head,.target-totals{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h2,h3,p{margin:0}h2{font-size:16px}h3{font-size:14px;margin-top:12px}p,li,td{font-size:12px}p{color:var(--ds-text-secondary);line-height:1.7;margin:6px 0}.target-totals{justify-content:flex-start;margin:12px 0;font-size:13px;font-variant-numeric:tabular-nums}.issue{border-left:2px solid var(--ds-border-strong);padding:8px 12px;margin:12px 0;font-size:13px}.issue p{margin-bottom:0}details{border-top:1px solid var(--ds-border-subtle);margin-top:12px;padding-top:10px}summary{cursor:pointer;font-size:13px;font-weight:600;line-height:1.8}summary span{font-weight:400;color:var(--ds-text-secondary);margin-left:10px}.planet-detail{margin-left:10px}ul{margin:8px 0;padding-left:20px;line-height:1.8}.materials{columns:2}.table-scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--ds-border-subtle);font-size:12px}th{font-weight:500;color:var(--ds-text-secondary)}
 </style>

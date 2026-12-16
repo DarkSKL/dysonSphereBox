@@ -76,6 +76,14 @@ func TestBZCollisionSegmentRadiusMatchesOriginal(t *testing.T) {
 		box := placement.Box{Center: vector(200), Axes: [3]placement.Vector{{c, s, 0}, {-s, c, 0}, {0, 0, 1}},
 			HalfSize: placement.Vector{random.Float64()*5 + .01, random.Float64()*5 + .01, random.Float64()*5 + .01}}
 		a, b := box.Center.Add(vector(10)), box.Center.Add(vector(10))
+		// 供电候选已知整体包围盒。预筛不能漏掉穿盒线段、端点相交或原版阈值附近的冲突。
+		low, high := nativeStaticConstructionClearance(2201, box).Bounds()
+		for _, radius := range []float64{.25, .35} {
+			o := connectedPowerObstacle{first: a, second: b, radius: radius}
+			if o.segmentOutside(low, high) && box.SegmentDistanceSquared(a, b) < radius*radius {
+				t.Fatalf("电塔粗筛漏掉线段碰撞 box=%+v segment=(%v,%v) r=%g", box, a, b, radius)
+			}
+		}
 		exact := box.SegmentDistanceSquared(a, b)
 		for _, r2 := range []float64{random.Float64() * 16, exact, math.Nextafter(exact, 0), math.Nextafter(exact, math.Inf(1)), exact + 1e-8*(1+exact)} {
 			check(box, a, b, r2)

@@ -5,7 +5,7 @@ import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent, 
 import '@vue-flow/core/dist/style.css'
 import {ArrowDownToLine, ArrowRight, Box, Crosshair, Focus, GitFork, Maximize2, Minimize2, Minus, Orbit, Plus, TriangleAlert} from '@lucide/vue'
 import type {industryworkspace, industryplan} from '../../../../wailsjs/go/models'
-import {buildFlowGraph, groupProductionBlocks, relatedFlowElements} from '../../../pages/services/dysonSphere/factory-graph'
+import {buildFlowGraph, groupProductionBlocks, relatedFlowElements, type FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import type {IndustryReport} from '../../../services/industry-planner'
 import ItemIcon from '../factory/item-icon.vue'
 import ReciprocalRouteEdge from './reciprocal-route-edge.vue'
@@ -41,7 +41,7 @@ const gapIds = computed(() => new Set(gaps.value.map(row => row.itemId)))
 const gapData = computed(() => gaps.value.find(row => row.itemId === gap.value))
 const related = computed(() => relatedFlowElements(materials.value?.edges ?? [], selected.value))
 const activeMaterial = computed(() => materials.value?.nodes.find(row => row.id === selected.value))
-const nodeLabels = {source: '原料', production: '制造', target: '净交付', leftover: '剩余副产物'}
+const nodeLabels = {source: '原料', production: '制造', target: '计划需求', leftover: '剩余副产物'}
 
 const deliverySites = computed(() => {
   const map = new Map<number, Array<{id: number; rate: number}>>()
@@ -56,6 +56,15 @@ const deliverySites = computed(() => {
   }
   return map
 })
+// 量化图的终点还包括电站燃料、接收透镜等内部需求。只有正式交付口能证明玩家可取的数量。
+function materialLabel(data: FlowNodeData): string {
+  if (data.group) return `制造 · ${data.group.blocks} 块`
+  if (data.externalSource) return '外部供应'
+  if (data.kind !== 'target' || !props.report?.exportable || !props.graph?.selected) return nodeLabels[data.kind]
+  const delivered = deliverySites.value.get(data.itemId)?.reduce((sum, site) => sum + site.rate, 0) ?? 0
+  if (!delivered) return '产线自用'
+  return delivered + 1e-7 < data.expectedRate ? '总需求 · 含自用' : '净交付'
+}
 const targetLocations = computed(() => {
   const data = activeMaterial.value?.data
   if (data?.kind !== 'target') return []
@@ -150,7 +159,7 @@ const localRouteNodes = computed(() => {
 const autoNodes = computed(() => mode.value === 'materials'
   ? (materials.value?.nodes ?? []).map(node => ({
     id: node.id, position: node.position, type: 'telemetry', selected: selected.value === node.id,
-    data: {title: node.data.title, item: node.data.itemId, label: node.data.group ? `制造 · ${node.data.group.blocks} 块` : node.data.externalSource ? '外部供应' : nodeLabels[node.data.kind],
+    data: {title: node.data.title, item: node.data.itemId, label: materialLabel(node.data),
       rate: node.data.expectedRate, kind: node.data.kind, alert: gapIds.value.has(node.data.itemId),
       dimmed: Boolean(related.value && !related.value.nodeIds.has(node.id)),
     },
@@ -419,10 +428,10 @@ async function focusGap(itemId: number): Promise<void> {
         <span>需求 {{number(gapData.requiredPerMinute)}} 件/分 · 已查采速上限 {{number(gapData.availablePerMinute)}} 件/分<span v-if="gapData.pendingPlanets || gapData.unknownPlanets"> · {{gapData.pendingPlanets}} 颗待精算 · {{gapData.unknownPlanets}} 颗尚无法确认</span></span>
       </p>
       <template v-if="activeMaterial">
-        <p><strong>{{activeMaterial.data.title}} · {{nodeLabels[activeMaterial.data.kind]}}</strong><span>量化净流 {{number(activeMaterial.data.expectedRate)}} 件/分<template v-if="activeMaterial.data.group"> · {{activeMaterial.data.group.blocks}} 块 · {{activeMaterial.data.group.machines}} 台 {{itemName(activeMaterial.data.group.machineId)}}</template><template v-else-if="activeMaterial.data.production"> · {{activeMaterial.data.production.machineCount}} 台 {{itemName(activeMaterial.data.production.machineId)}}</template></span></p>
+        <p><strong>{{activeMaterial.data.title}} · {{materialLabel(activeMaterial.data)}}</strong><span>物料流量 {{number(activeMaterial.data.expectedRate)}} 件/分<template v-if="activeMaterial.data.group"> · {{activeMaterial.data.group.machines}} 台 {{itemName(activeMaterial.data.group.machineId)}}</template><template v-else-if="activeMaterial.data.production"> · {{activeMaterial.data.production.machineCount}} 台 {{itemName(activeMaterial.data.production.machineId)}}</template></span></p>
         <p v-if="activeMaterial.data.inputs.length"><strong>消耗</strong><span>{{activeMaterial.data.inputs.map(row=>`${row.name} ${number(row.rate)}`).join(' · ')}} /分</span></p>
         <p v-if="activeMaterial.data.outputs.length"><strong>{{activeMaterial.data.kind === 'source' ? '下游需要' : '计划供给'}}</strong><span>{{activeMaterial.data.outputs.map(row=>`${row.name} ${number(row.rate)}`).join(' · ')}} /分</span></p>
-        <button v-for="location in targetLocations" :key="location.id" type="button" class="relation-locate" @click="emit('locate',location.id)"><ArrowDownToLine :size="13" aria-hidden="true"/> {{isReport?'交付星球':'指定交付星球'}} · {{siteName(location.id)}}</button>
+        <button v-for="location in targetLocations" :key="location.id" type="button" class="relation-locate" @click="emit('locate',location.id)"><ArrowDownToLine :size="13" aria-hidden="true"/> {{isReport?'交付星球':'指定交付星球'}} · {{siteName(location.id)}} · {{number(location.rate)}} 件/分</button>
       </template>
     </section>
     <section v-if="mode==='routes' && (selectedPlanetId !== undefined || relevantRoutes.length || !routeGroups.size)" class="relation-info" aria-label="运输关系详情">

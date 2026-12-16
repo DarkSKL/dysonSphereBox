@@ -4,10 +4,11 @@ package industryworkspace
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,14 +145,17 @@ func (b *Bundle) WriteBook(root string) (string, error) {
 		}
 	}
 	// 原版蓝图库只列目录和 TXT。施工配船与航线须另行设置，随书保留可离线查看的清单。
-	guide := fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN">
-<meta charset="utf-8">
-<title>%s · 施工说明</title>
-<pre style="white-space:pre-wrap;font:1rem/1.6 system-ui,sans-serif">%s</pre>
-</html>`, html.EscapeString(b.Report.ExportName), html.EscapeString(b.instructions()))
-	if err = os.WriteFile(filepath.Join(stage, "施工说明.html"), []byte(guide), 0600); err != nil {
+	guide, err := os.Create(filepath.Join(stage, "施工说明.html"))
+	if err != nil {
 		return "", err
+	}
+	err = b.writePlacementPage(context.Background(), guide, 0, b.instructions())
+	closeErr := guide.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
 	}
 	for n := 1; ; n++ {
 		name := b.Report.ExportName
@@ -206,7 +210,15 @@ func (b *Bundle) WriteZIP(output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(guide, b.instructions()); err != nil {
+	text := b.instructions()
+	if _, err := io.WriteString(guide, text); err != nil {
+		return err
+	}
+	page, err := writer.Create("施工说明.html")
+	if err != nil {
+		return err
+	}
+	if err = b.writePlacementPage(context.Background(), page, 0, text); err != nil {
 		return err
 	}
 	return writer.Close()
@@ -217,6 +229,7 @@ func (b *Bundle) instructions() string {
 	fmt.Fprintf(&out, "跨星球产业线施工说明\n游戏版本 %s　存档时刻 %d tick　规划中心 %d\n", b.Report.GameVersion, b.Report.Tick, b.Report.CenterPlanetID)
 	fmt.Fprintf(&out, "在游戏蓝图库打开“%s”。若收到分享 ZIP，先解压并把同名文件夹放入蓝图库。每颗星按编号从小到大在同一锚点粘贴。存档 %s。\n", b.Report.ExportName, b.Report.SaveName)
 	out.WriteString("请按本包所选存档的星球、锚点和朝向粘贴。先接入列出的外供、电网和运输船，再检验稳态净交付量。打开较旧存档或改变建筑、矿点后，请重新规划。\n")
+	out.WriteString("打开施工说明.html 查看矿区定位图。小地图坐标是机甲位置。先接近鼠标目标，再对准建造网格交点。每张从刚打开时开始切换锚点，切错请重新打开。矿机位置仅供核对。\n")
 	if slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.Kind == "charging-peak" }) {
 		out.WriteString("逐星充电上限取自施工图中每座物流塔的设定。开工时先接通电网，再分批为物流塔充电、备货和装入机队；运行后核对实际发运量和平均用电。\n")
 	}
@@ -275,7 +288,11 @@ func (b *Bundle) instructions() string {
 		}
 	}
 	for _, p := range b.Report.Planets {
-		fmt.Fprintf(&out, "\n%s / %s（%d）　%s\n经度 %.5f°　纬度 %.5f°　朝向 %.2f°\n建筑 %d　地基 %d 格　物流塔 %d　运输船 %d　生产设施用电约 %.3f MW\n", p.Star, p.Name, p.ID, p.File, p.Longitude, p.Latitude, p.Direction, p.Buildings, p.FoundationCells, p.Stations, p.Vessels, p.PowerMW)
+		g := guideFor(&p, false, 0)
+		if p.Placement != nil {
+			g = *p.Placement
+		}
+		fmt.Fprintf(&out, "\n%s / %s（%d）　%s\n%s\n鼠标目标　纬度 %.5f°　经度 %.5f°　朝向 %.2f°\n建筑 %d　地基 %d 格　物流塔 %d　运输船 %d　生产设施用电约 %.3f MW\n", p.Star, p.Name, p.ID, p.File, g.Instruction, g.Latitude, g.Longitude, p.Direction, p.Buildings, p.FoundationCells, p.Stations, p.Vessels, p.PowerMW)
 		if p.FoundationCells > 0 {
 			if p.SoilEstimateKnown {
 				fmt.Fprintf(&out, "  地基沙土需求区间　%d 至 %d\n", p.SoilLowerBound, p.SoilUpperBound)
@@ -347,8 +364,26 @@ func (b *Bundle) instructions() string {
 		if p.Photons != nil {
 			fmt.Fprintf(&out, "  光子接收站 × %d，临界光子 %.3f 件/分钟，占用戴森球 %.3f MW。接收效率 %.1f%%，持续接收率 %.1f%%。\n", p.Photons.Count, p.Photons.RatePerMinute, p.Photons.SpherePowerMW, 100*p.Photons.Efficiency, 100*p.Photons.Uptime)
 		}
+		if len(p.Resources) > 0 {
+			out.WriteString("  全星资源开发　额外采集直接进入本星独立星际塔，默认本地和远程均为仓储。满仓后停采，需外运时请设置供需和航线。额定出带不计入订单交付。\n")
+			for _, r := range p.Resources {
+				if r.Liquid {
+					fmt.Fprintf(&out, "    %s　液面采集 %d 台", item(r.ItemID), r.Facilities)
+				} else {
+					fmt.Fprintf(&out, "    %s　已覆盖 %d/%d 个可用矿点", item(r.ItemID), r.Covered, r.Available)
+				}
+				if r.ExtraStations > 0 {
+					fmt.Fprintf(&out, "　另接 %d 座仓储塔，容量 %d 件，额定 %.3f 件/分钟", r.ExtraStations, r.Storage, r.ExtraRate)
+				}
+				out.WriteByte('\n')
+			}
+		}
 		for _, m := range p.MinePlacements {
-			fmt.Fprintf(&out, "  采集设施 #%d　%s　经度 %.5f° 纬度 %.5f°　覆盖 %d 个矿点　额定 %.3f 件/分钟\n", m.BuildingIndex, item(m.FacilityID), m.Longitude, m.Latitude, len(m.VeinIDs), m.RatePerMinute)
+			fmt.Fprintf(&out, "  采集设施 #%d　%s · %s　%s（纬度 %.5f°，经度 %.5f°）　覆盖 %d 个矿点　额定 %.3f 件/分钟", m.BuildingIndex, item(m.ItemID), item(m.FacilityID), mineLocationText(m.Longitude, m.Latitude), m.Latitude, math.Remainder(m.Longitude, 360), len(m.VeinIDs), m.RatePerMinute)
+			if m.ReserveStorage > 0 {
+				fmt.Fprintf(&out, "　接入本星独立仓储塔（%d 件）", m.ReserveStorage)
+			}
+			out.WriteByte('\n')
 		}
 		for _, mine := range p.Mines {
 			if mine.ConnectedCapacityPerMinute > 0 {

@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>{{.Name}} · 施工定位</title>
+<style>
+:root{color-scheme:light dark;--paper:#f3f3f3;--ink:#18181a;--sub:#555963;--line:#cdd1d6;--plot:#fafbfc;--grid:#dee5eb;--major:#a9bac9;--accent:#006a99;--ore:#778194;--used:#008877;--mine:#b86102;--cross:#c1254d}
+@media(prefers-color-scheme:dark){:root{--paper:#0a0f1a;--ink:#eceef8;--sub:#a3b4cb;--line:#29394c;--plot:#080e18;--grid:#182638;--major:#334d66;--accent:#4cc2ff;--ore:#8092aa;--used:#45d8ba;--mine:#ffbd60;--cross:#ff708b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.6 "Microsoft YaHei UI",system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:16px}
+header,.tools,.legend,.modes,.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header{justify-content:space-between;margin-bottom:12px}h1{margin:0;font-size:17px}
+select,button{font:inherit;border:1px solid var(--line);border-radius:4px;color:var(--ink);background:var(--paper);padding:5px 10px;max-width:100%;cursor:pointer}
+button:hover,button[aria-pressed=true],select:focus{border-color:var(--accent);color:var(--accent)}
+button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,var(--paper));font-weight:600}
+button:disabled{color:var(--sub);border-color:var(--line);opacity:.65;cursor:default}
+#site{width:min(100%,405px)}#miner{max-width:min(320px,100%)}
+.instructions{border-block:1px solid var(--line);padding:10px 0}
+strong{font-weight:600}#action{font-size:16px;font-weight:600;color:var(--accent)}
+#detail,small,.steps,.legend,.hint{font-size:13px;color:var(--sub)}
+.steps{gap:5px 18px;margin:4px 0}#order{overflow-wrap:anywhere}
+.tools{margin:12px 0 8px}.modes{margin-right:auto;gap:4px}
+.plot{position:relative;background:var(--plot);border:1px solid var(--line);overflow:hidden;border-radius:4px}
+canvas{display:block;width:100%;height:clamp(300px,48vh,600px);touch-action:none;cursor:crosshair}
+.zoom{display:flex;position:absolute;right:9px;bottom:9px;gap:4px}.zoom button{line-height:22px;min-width:32px}
+.legend{gap:5px 16px;padding:7px 0;border-bottom:1px solid var(--line)}
+.legend b{font-size:17px;vertical-align:middle;margin-right:4px}
+#readout{font-variant-numeric:tabular-nums;min-height:24px;margin-left:auto}
+#detail{padding:8px 0;overflow-wrap:anywhere}#detail strong{color:var(--ink)}
+summary{cursor:pointer;color:var(--accent);padding:8px 0}pre{overflow-wrap:anywhere}
+@media(max-width:650px){main{padding:9px}.tools>*{flex:auto}.modes button{flex:1}#miner{max-width:100%;width:100%}#readout{margin-left:0;width:100%}#action{font-size:14px}}
+</style>
+</head>
+<body>
+<main>
+<!-- 施工位置只看本星获选图纸。切换星球后重新定位，分图共用相同落点。 -->
+<header><h1>施工定位</h1><select id="site" aria-label="施工星球"></select></header>
+<section class="instructions">
+<div id="action"></div>
+<div class="steps"><strong id="exact"></strong><span id="order"></span></div>
+<div class="hint">小地图显示机甲坐标。先走到目标附近，打开建造网格，再把鼠标对准图中十字所在的交点。矿机不用逐个找。每张图从默认锚点开始，切错请重新打开。</div>
+<div class="hint" id="landmark"></div>
+</section>
+<!-- 全星图用于认矿，局部图按原版实际纬圈显示细格。切换矿机只改变视图中心。 -->
+<div class="tools">
+<div class="modes"><button id="world">全星定位</button><button id="local">局部对位</button></div>
+<select id="ore" aria-label="按采出物筛选"></select><select id="miner" aria-label="选择采集设施"></select>
+<button id="nearest" title="查看距鼠标落点最近的已规划采集设施">最近采集点</button>
+<button id="home">回到施工点</button>
+</div>
+<div class="plot">
+<canvas id="map" aria-label="北向上，拖动全星图或点击矿机查看覆盖范围，滚轮缩放"></canvas>
+<div class="zoom"><button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button></div>
+</div>
+<div class="legend">
+<span><b style="color:var(--cross)">＋</b>鼠标落点</span><span><b style="color:var(--ore)">•</b>天然矿点</span>
+<span><b style="color:var(--used)">●</b>已覆盖</span><span><b style="color:var(--mine)">◆</b>采集设施</span>
+<span><b>□</b>已有建筑</span><span id="readout"></span>
+</div>
+<div id="detail" aria-live="polite"></div>
+{{if .Text}}<details><summary>完整施工说明与配船清单</summary><pre style="white-space:pre-wrap;font:1rem/1.6 system-ui,sans-serif">{{.Text}}</pre></details>{{end}}
+</main>
+<script>
+'use strict'
+// =============== 同档地标与坐标 ===============
+// 模板按脚本上下文转义数据，玩家的星名只写入文本节点。
+const sites={{.Sites}}, names={{.Names}}, columns={{.Columns}}
+const $=id=>document.getElementById(id), canvas=$('map'), ctx=canvas.getContext('2d')
+const rad=Math.PI/180, step=360/columns[0], wrap=x=>((x+180)%360+360)%360-180
+const item=id=>names[id]||'物品 '+id
+function dms(deg,pos,neg){
+  const m=Math.abs(deg)*60, n=m%1===0.5?2*Math.round(Math.floor(m)/2):Math.round(m)
+  return (n===0||n===10800?'':deg<0?neg:pos)+Math.floor(n/60)+'°'+String(n%60).padStart(2,'0')+'′'
+}
+function coords(x,y){return dms(y,'北纬','南纬')+' '+dms(wrap(x),'东经','西经')}
+function exact(x,y){return '纬度 '+y.toFixed(5)+'° · 经度 '+(Math.abs(x)<=180?x:wrap(x)).toFixed(5)+'°'}
+function option(select,text,value){select.add(new Option(text,String(value)))}
+let s,miners,veins,covered,selected=-1,local=false,cx=0,cy=0,zoom=1,filter=0
+let w,h,scale,hit=[],drag=null
+function changeSite(){
+  s=sites[Number($('site').value)]
+  miners=s.miners||[]; veins=s.veins||[]
+  covered=new Set(miners.flatMap(m=>m.veinIds||[]))
+  $('action').textContent=s.guide.instruction
+  $('exact').textContent='鼠标目标　'+exact(s.guide.longitude,s.guide.latitude)
+  $('landmark').textContent=nearby()
+  const parts=s.sheets||[], count=parts.filter(p=>p.kind==='foundation').length
+  $('order').textContent=parts.length+' 张施工图 · '+(count?'先贴前 '+count+' 张地基，再按编号贴建筑':'按编号顺序粘贴')
+  $('ore').replaceChildren(); option($('ore'),'全部矿种',0)
+  const ids=new Set([...veins.map(v=>v[2]),...miners.map(m=>m.itemId)])
+  for(const id of Array.from(ids).sort((a,b)=>a-b))option($('ore'),item(id),id)
+  filter=0; listMiners(); focusMap(-1,false)
+}
+// 地标方向从鼠标目标出发。以球面短弧估算距离，避免跨经线时把相邻点指向远方。
+function fromTarget(lon,lat){
+  const {longitude:x,latitude:y}=s.guide, b=y*rad
+  const a=lat*rad,l=wrap(lon-x)*rad
+  const east=Math.cos(a)*Math.sin(l),north=Math.sin(a)*Math.cos(b)-Math.cos(a)*Math.cos(l)*Math.sin(b)
+  const dot=Math.sin(a)*Math.sin(b)+Math.cos(a)*Math.cos(b)*Math.cos(l)
+  const dist=200*Math.atan2(Math.hypot(east,north),dot)
+  const dir=['北','东北','东','东南','南','西南','西','西北'][(Math.round(Math.atan2(east,north)*4/Math.PI)+8)%8]
+  return {dist,label:dist<1?'落点处':dir+'侧约 '+Math.round(dist)+' 米'}
+}
+function nearby(){
+  function nearest(points){
+    let best=null
+    for(const [lon,lat,id] of points){
+      const {dist,label}=fromTarget(lon,lat)
+      if(best&&dist>=best.dist)continue
+      best={dist,label:label+'有'+(id<0?'待建':'')+item(Math.abs(id))}
+    }
+    return best
+  }
+  const ore=nearest(veins),building=nearest(s.landmarks||[])
+  const marks=[ore,building].filter(p=>p&&p.dist<=65).map(p=>p.label)
+  if(marks.length)return '落点参照　'+marks.join('，')+'。'
+  if(ore)return '落点附近没有矿点。'+ore.label+'，请留在目标网格粘贴。'
+  return '附近没有已记录的矿点或建筑，请按经纬网格对位。'
+}
+function listMiners(){
+  $('miner').replaceChildren()
+  const entries=miners.map((m,i)=>({m,i,...fromTarget(m.longitude,m.latitude)}))
+    .filter(({m})=>!filter||m.itemId===filter).sort((a,b)=>a.dist-b.dist)
+  $('nearest').disabled=!entries.length
+  $('nearest').onclick=entries.length?()=>focusMap(entries[0].i,true):null
+  option($('miner'),entries.length?'采集设施 · '+entries.length+' 台':'没有对应采集设施',-1)
+  for(const {m,i,label} of entries)option($('miner'),'#'+m.buildingIndex+' '+item(m.itemId)+' · '+label+(m.reserveStorage?' · 独立仓储':'')+' · '+(m.positionText||coords(m.longitude,m.latitude)),i)
+}
+function focusMap(i,close){
+  selected=i; $('miner').value=String(i); local=close; zoom=1
+  const m=miners[i], center=m||s.guide; cx=center.longitude; cy=local?center.latitude:0
+  $('detail').replaceChildren()
+  const title=document.createElement('strong')
+  title.textContent=m?'#'+m.buildingIndex+' '+item(m.facilityId)+' · '+item(m.itemId)+(m.reserveStorage?' · 本星独立仓储 '+m.reserveStorage+' 件':'')+'　':'对位提示　'
+  const ids=m?.veinIds||[]
+  const relative=m?fromTarget(cx,m.latitude):null
+  const caption=m?(relative.dist<1?'就在施工点':'在施工点'+relative.label)+' · '+(m.positionText||coords(cx,m.latitude))+'（'+exact(cx,m.latitude)+'） · '+(ids.length?'覆盖 '+ids.length+' 处矿点，编号 '+ids.join('、'):'无地表矿点记录')+'。此处是设施中心，粘贴请回到施工点。':
+    (s.guide.mode==='origin'?'沿赤道向东经或西经读数接近 0° 的方向走，注意区分 180° 经线。':'此星沿用原位，按目标坐标和周围地标核对网格。')+
+    (veins.length?' 点击菱形核对采集范围。':' 本星没有可显示的地表矿点。')
+  $('detail').append(title,caption); draw()
+}
+// =============== 全星展开与局部正射投影 ===============
+// 局部采用球面东、北基向量。跨经线取短弧，背面点不绘制。
+function project(x,y){
+  const d=wrap(x-cx)
+  if(!local)return [w/2+d*scale,h/2-(y-cy)*scale]
+  const a=y*rad,b=cy*rad,l=d*rad,cos=Math.cos(a)*Math.cos(l)
+  if(Math.sin(a)*Math.sin(b)+cos*Math.cos(b)<=0)return null
+  return [w/2+Math.cos(a)*Math.sin(l)*scale,h/2-(Math.sin(a)*Math.cos(b)-cos*Math.sin(b))*scale]
+}
+function visible(p,r=8){return p&&p[0]>=-r&&p[0]<=w+r&&p[1]>=-r&&p[1]<=h+r}
+function trace(points,color,width=1){
+  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath()
+  let prev=null
+  for(const p of points){
+    if(p){if(!prev)ctx.moveTo(...p);else ctx.lineTo(...p)}
+    prev=p
+  }
+  ctx.stroke()
+}
+function text(label,x,y,color,align='left'){
+  ctx.font='12px "Microsoft YaHei UI",sans-serif';ctx.textAlign=align
+  ctx.lineWidth=3;ctx.strokeStyle=palette.plot;ctx.strokeText(label,x,y);ctx.fillStyle=color;ctx.fillText(label,x,y)
+}
+const palette={}
+function grid(){
+  if(!local){
+    const left=w/2-180*scale, right=w/2+180*scale
+    for(let y=-90;y<=90;y+=15){
+      const py=project(cx,y)[1]
+      trace([[left,py],[right,py]],y===0?palette.accent:palette.grid)
+      if(y%30===0)text(y===90?'北极':y===-90?'南极':y===0?'赤道':Math.abs(y)+'°'+(y>0?'N':'S'),Math.max(left+4,8),py+(y===90?14:-4),palette.sub)
+    }
+    for(let x=-180;x<180;x+=15){
+      const px=project(x,0)[0]
+      trace([project(x,-90),project(x,90)],x===0?palette.accent:palette.grid)
+      if(x%60===0||x%30===0&&scale>3)text(x===0?'0°':Math.abs(x)+'°'+(x===-180?'':x<0?'W':'E'),px,Math.max(15,project(x,90)[1]-5),palette.sub,'center')
+    }
+    return
+  }
+  // 各纬圈独立分段，交界两端保留各自细格，不用赤道格数平铺全星。
+  const range=Math.asin(Math.min(1,Math.hypot(w,h)/2/scale))/rad+step*2
+  const low=Math.max(-250,Math.floor((cy-range)/step)),high=Math.min(250,Math.ceil((cy+range)/step))
+  for(let r=low;r<=high;r++){
+    const y=r*step, cols=columns[Math.abs(r)], dx=360/cols
+    const half=Math.min(cols/2,Math.ceil(range/dx/Math.max(.01,Math.cos((Math.abs(y)+range)*rad)))+2)
+    const start=Math.round(cx/dx)-half, end=Math.round(cx/dx)+half
+    const row=[]
+    for(let k=start;k<=end;k++){
+      const x=k*dx,p=project(x,y)
+      row.push(p)
+      if(visible(p,scale*rad*step*2)){
+        const a=(r<0?-1:1)*step
+        // 纬带分界线两侧各自按所属格数向赤道方向连接。
+        if(r!==0)trace([p,project(x,y-a)],k%cols===0?palette.accent:k%5===0?palette.major:palette.grid)
+      }
+    }
+    trace(row,r===0?palette.accent:r%5===0?palette.major:palette.grid)
+  }
+}
+function draw(){
+  if(!s)return
+  const css=getComputedStyle(document.documentElement)
+  for(const k of ['plot','sub','ink','accent','grid','major','ore','used','mine','cross'])palette[k]=css.getPropertyValue('--'+k).trim()
+  w=canvas.clientWidth;h=canvas.clientHeight
+  if(!w||!h)return
+  const dpr=window.devicePixelRatio||1
+  canvas.width=w*dpr;canvas.height=h*dpr;ctx.scale(dpr,dpr)
+  scale=local?Math.min(w,h)/(step*rad*36)*zoom:Math.min((w-48)/360,(h-42)/180)*zoom
+  $('local').setAttribute('aria-pressed',String(local));$('world').setAttribute('aria-pressed',String(!local))
+  hit=[];grid()
+  const picked=new Set(miners[selected]?.veinIds||[]), labels=[]
+  function mark(x,y,label){
+    const wide=ctx.measureText(label).width+10
+    if(x+wide>w||y<16||y>h-8||labels.some(l=>Math.abs(y-l.y)<16&&x<l.x+l.w&&l.x<x+wide))return
+    labels.push({x,y,w:wide});text(label,x,y,palette.ink)
+  }
+  if(local)for(const [lon,lat,id] of s.landmarks||[]){
+    const p=project(lon,lat);if(!visible(p))continue
+    const [x,y]=p;ctx.lineWidth=1;ctx.strokeStyle=palette.sub;ctx.strokeRect(x-2.5,y-2.5,5,5)
+    if(labels.length<7)mark(x+6,y-4,(id<0?'待建':'')+item(Math.abs(id)))
+  }
+  const tags=[]
+  for(const [lon,lat,id,vein] of veins){
+    if(filter&&filter!==id)continue
+    const p=project(lon,lat);if(!visible(p))continue
+    const [x,y]=p, active=picked.has(vein), used=covered.has(vein)
+    ctx.fillStyle=active?palette.mine:used?palette.used:palette.ore
+    ctx.beginPath();ctx.arc(x,y,local?(active?4:3):used?2.2:1.45,0,Math.PI*2);ctx.fill()
+    if(active){ctx.strokeStyle=palette.ink;ctx.lineWidth=1;ctx.stroke()}
+    if(local&&!tags.some(t=>t.id===id&&Math.hypot(t.x-x,t.y-y)<90))tags.push({x,y,id})
+  }
+  for(const t of tags)mark(t.x+7,t.y-8,item(t.id))
+  miners.forEach((m,i)=>{
+    if(filter&&filter!==m.itemId)return
+    const p=project(m.longitude,m.latitude);if(!visible(p))return
+    const [x,y]=p;hit.push({x,y,i})
+    ctx.save();ctx.translate(x,y);ctx.rotate(Math.PI/4);ctx.fillStyle=palette.mine;ctx.strokeStyle=palette.plot;ctx.lineWidth=1.5
+    const r=i===selected?6:4;ctx.fillRect(-r,-r,2*r,2*r);ctx.strokeRect(-r,-r,2*r,2*r);ctx.restore()
+    if(local||miners.length<16||filter)mark(x+8,y+15,'#'+m.buildingIndex+' '+item(m.itemId))
+  })
+  const target=project(s.guide.longitude,s.guide.latitude)
+  if(visible(target)){
+    const [x,y]=target
+    for(const [color,l] of [[palette.plot,5],[palette.cross,2]]){
+      trace([[x-15,y],[x+15,y]],color,l);trace([[x,y-15],[x,y+15]],color,l)
+      ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke()
+    }
+    text('落点',x+13,y-10,palette.cross)
+  }
+  text('↑ 北',w-12,19,palette.ink,'right')
+  const mine=miners[selected]
+  const center=mine&&cx===mine.longitude&&cy===mine.latitude&&mine.positionText||coords(cx,cy)
+  $('readout').textContent=local?'图心 '+center+' · '+Math.round(zoom*100)+'%':'点击菱形查看矿机 · 滚轮缩放'
+}
+// =============== 视图操作 ===============
+function magnify(factor){zoom=Math.min(local?6:12,Math.max(local ? .35 : 1,zoom*factor));draw()}
+$('site').onchange=changeSite
+$('ore').onchange=()=>{filter=Number($('ore').value);listMiners();focusMap(-1,false)}
+$('miner').onchange=()=>focusMap(Number($('miner').value),true)
+$('local').onclick=()=>focusMap(selected,true)
+$('world').onclick=()=>focusMap(-1,false)
+$('home').onclick=()=>{filter=0;$('ore').value='0';listMiners();focusMap(-1,true)}
+$('plus').onclick=()=>magnify(1.4);$('minus').onclick=()=>magnify(1/1.4)
+canvas.onwheel=e=>{e.preventDefault();magnify(e.deltaY>0 ? .82 : 1.22)}
+canvas.onpointerdown=e=>{drag={x:e.offsetX,y:e.offsetY,cx,cy};canvas.setPointerCapture(e.pointerId)}
+canvas.onpointermove=e=>{
+  if(!drag)return
+  const dx=e.offsetX-drag.x,dy=e.offsetY-drag.y
+  if(Math.hypot(dx,dy)<4)return
+  const unit=local?scale*rad:scale
+  cx=wrap(drag.cx-dx/unit/(local?Math.max(.03,Math.cos(drag.cy*rad)):1))
+  cy=Math.max(-89.99,Math.min(89.99,drag.cy+dy/unit));draw()
+}
+canvas.onpointercancel=()=>{drag=null}
+canvas.onpointerup=e=>{
+  if(!drag)return
+  const click=Math.hypot(e.offsetX-drag.x,e.offsetY-drag.y)<4;drag=null
+  if(!click)return
+  let dist=12,choice=-1
+  for(const p of hit){const d=Math.hypot(e.offsetX-p.x,e.offsetY-p.y);if(d<dist){dist=d;choice=p.i}}
+  if(choice>=0)focusMap(choice,true)
+  else if(!local){
+    const x=(e.offsetX-w/2)/scale,y=cy+(h/2-e.offsetY)/scale
+    if(Math.abs(x)<=180&&Math.abs(y)<=90){cx=wrap(cx+x);cy=y;local=true;zoom=1;draw()}
+  }
+}
+sites.forEach((p,i)=>option($('site'),p.name,i));changeSite()
+new ResizeObserver(draw).observe(canvas)
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw)
+</script>
+</body>
+</html>
