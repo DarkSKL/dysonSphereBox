@@ -30,6 +30,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/agent/chat': RouteRecordInfo<
+      '/agent/chat',
+      '/agent/chat',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/': RouteRecordInfo<
       '/community/',
       '/community',
@@ -179,6 +186,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/index.vue': {
       routes:
         | '/'
+      views:
+        | never
+    }
+    'src/pages/agent/chat.vue': {
+      routes:
+        | '/agent/chat'
       views:
         | never
     }

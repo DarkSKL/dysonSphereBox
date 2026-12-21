@@ -1,0 +1,488 @@
+// =============== AI 助手聊天状态编排 ===============
+// 说明：维护会话列表、当前会话、设置面板、工具清单与蓝图任务，并订阅后端会话/任务事件。
+// 使用：pages/agent/chat.vue 调用 useAgentChat；页面只负责渲染与用户交互。
+// 边界：不持久化会话；不拼装工具参数；所有模型与工具执行都在 Go 后端完成。
+
+import {useMessage} from 'naive-ui'
+import {computed, onActivated, onBeforeUnmount, onMounted, ref} from 'vue'
+import {
+  cancelAgentSession,
+  createAgentSession,
+  deleteAgentSession,
+  getAgentBlueprintTask,
+  getAgentSettings,
+  getAgentSession,
+  getAgentStatus,
+  listAgentBlueprintTasks,
+  listAgentSessions,
+  listAgentTools,
+  onAgentSessionUpdated,
+  onAgentTaskUpdated,
+  parseAgentError,
+  saveAgentSettings,
+  sendAgentMessage,
+  type AgentBlueprintTask,
+  type AgentSaveSettingsRequest,
+  type AgentSession,
+  type AgentSessionSummary,
+  type AgentSettings,
+  type AgentStatus,
+  type AgentToolInfo,
+} from '../../pages/services/agent'
+
+const TASK_LIMIT = 8
+
+export function useAgentChat() {
+  const message = useMessage()
+  const status = ref<AgentStatus | null>(null)
+  const settings = ref<AgentSettings | null>(null)
+  const tools = ref<AgentToolInfo[]>([])
+  const sessions = ref<AgentSessionSummary[]>([])
+  const activeSessionId = ref('')
+  const activeSession = ref<AgentSession | null>(null)
+  const tasks = ref<AgentBlueprintTask[]>([])
+  const draft = ref('')
+  const initializing = ref(true)
+  const creating = ref(false)
+  const sending = ref(false)
+  const error = ref('')
+  const settingsOpen = ref(false)
+  const settingsSaving = ref(false)
+  const settingsError = ref('')
+  const hasApiKey = ref(false)
+  const settingsForm = ref<AgentSaveSettingsRequest>({
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+    allowModWrite: false,
+    allowBlueprintWrite: false,
+    allowMultiplayerWrite: false,
+  })
+
+  const configured = computed(() => status.value?.configured === true)
+  const activeRunning = computed(() => (
+    activeSession.value?.running === true
+    || (Boolean(activeSessionId.value) && status.value?.runningSessionId === activeSessionId.value)
+  ))
+  const anyRunning = computed(() => (
+    Boolean(status.value?.runningSessionId)
+    || sessions.value.some((session) => session.running)
+    || activeRunning.value
+  ))
+  const sendDisabled = computed(() => (
+    sending.value
+    || !draft.value.trim()
+    || anyRunning.value
+    || !configured.value
+  ))
+  const enabledTools = computed(() => tools.value.filter((tool) => tool.enabled))
+  const activeStatusLabel = computed(() => {
+    if (!activeSession.value) return ''
+    switch (activeSession.value.status) {
+      case 'thinking':
+        return '正在思考'
+      case 'calling_tool':
+        return '正在调用工具'
+      case 'error':
+        return '上次执行出错'
+      default:
+        return activeSession.value.running ? '运行中' : '空闲'
+    }
+  })
+
+  let disposed = false
+  let loadedOnce = false
+  let sessionSeq = 0
+  let listSeq = 0
+  let taskSeq = 0
+  let activeRefreshTimer: number | undefined
+  let listRefreshTimer: number | undefined
+  let offSessionUpdated: (() => void) | undefined
+  let offTaskUpdated: (() => void) | undefined
+
+  const summaryFromSession = (session: AgentSession): AgentSessionSummary => ({
+    id: session.id,
+    title: session.title,
+    running: session.running,
+    status: session.status,
+    messageCount: session.messages.length,
+    updatedAt: session.updatedAt,
+  })
+
+  function sortSessions(): void {
+    sessions.value = [...sessions.value].sort((left, right) => right.updatedAt - left.updatedAt)
+  }
+
+  function upsertSummary(session: AgentSession): void {
+    const summary = summaryFromSession(session)
+    const index = sessions.value.findIndex((item) => item.id === session.id)
+    if (index >= 0) sessions.value.splice(index, 1, summary)
+    else sessions.value.unshift(summary)
+    sortSessions()
+  }
+
+  async function refreshStatus(): Promise<void> {
+    try {
+      const next = await getAgentStatus()
+      if (!disposed) status.value = next
+    } catch (caught) {
+      if (!disposed) error.value = parseAgentError(caught)
+    }
+  }
+
+  async function refreshTools(): Promise<void> {
+    try {
+      const next = await listAgentTools()
+      if (!disposed) tools.value = next
+    } catch {
+      // 工具清单属于辅助信息，失败不覆盖主错误提示
+    }
+  }
+
+  async function refreshActiveSession(): Promise<void> {
+    const sessionId = activeSessionId.value
+    if (!sessionId) {
+      activeSession.value = null
+      return
+    }
+    const seq = ++sessionSeq
+    try {
+      const session = await getAgentSession(sessionId)
+      if (disposed || seq !== sessionSeq || activeSessionId.value !== sessionId) return
+      activeSession.value = session
+      upsertSummary(session)
+    } catch (caught) {
+      if (disposed || seq !== sessionSeq || activeSessionId.value !== sessionId) return
+      const text = parseAgentError(caught)
+      if (text.includes('不存在')) {
+        activeSessionId.value = ''
+        activeSession.value = null
+        await refreshSessions()
+        return
+      }
+      error.value = text
+    }
+  }
+
+  async function refreshSessions(): Promise<void> {
+    const seq = ++listSeq
+    try {
+      const list = await listAgentSessions()
+      if (disposed || seq !== listSeq) return
+      sessions.value = list
+      const activeStillExists = activeSessionId.value !== '' && list.some((item) => item.id === activeSessionId.value)
+      if (!activeStillExists) {
+        activeSessionId.value = list.length > 0 ? list[0].id : ''
+        activeSession.value = null
+        if (activeSessionId.value) await refreshActiveSession()
+      }
+    } catch (caught) {
+      if (!disposed) error.value = parseAgentError(caught)
+    }
+  }
+
+  function mergeTasks(list: AgentBlueprintTask[]): void {
+    const byId = new Map(tasks.value.map((task) => [task.taskId, task]))
+    for (const task of list) {
+      const existing = byId.get(task.taskId)
+      if (!existing || task.updatedAt >= existing.updatedAt) byId.set(task.taskId, task)
+    }
+    tasks.value = [...byId.values()]
+      .sort((left, right) => right.createdAt - left.createdAt)
+      .slice(0, TASK_LIMIT)
+  }
+
+  async function refreshTasks(): Promise<void> {
+    const seq = ++taskSeq
+    try {
+      const list = await listAgentBlueprintTasks()
+      if (disposed || seq !== taskSeq) return
+      tasks.value = [...list].sort((left, right) => right.createdAt - left.createdAt).slice(0, TASK_LIMIT)
+    } catch {
+      // 任务列表刷新失败不打断聊天
+    }
+  }
+
+  async function refreshTask(taskId: string): Promise<void> {
+    if (!taskId) return
+    try {
+      const task = await getAgentBlueprintTask(taskId)
+      if (disposed) return
+      mergeTasks([task])
+    } catch {
+      if (!disposed) tasks.value = tasks.value.filter((task) => task.taskId !== taskId)
+    }
+  }
+
+  async function selectSession(sessionId: string): Promise<void> {
+    if (!sessionId || sessionId === activeSessionId.value) return
+    activeSessionId.value = sessionId
+    activeSession.value = null
+    sessionSeq += 1
+    error.value = ''
+    await refreshActiveSession()
+  }
+
+  async function createSession(): Promise<AgentSession | null> {
+    if (creating.value) return null
+    creating.value = true
+    error.value = ''
+    try {
+      const session = await createAgentSession('')
+      if (disposed) return null
+      upsertSummary(session)
+      activeSessionId.value = session.id
+      activeSession.value = session
+      sessionSeq += 1
+      await refreshStatus()
+      return session
+    } catch (caught) {
+      error.value = parseAgentError(caught)
+      message.error(error.value)
+      return null
+    } finally {
+      creating.value = false
+    }
+  }
+
+  async function removeSession(sessionId: string): Promise<void> {
+    error.value = ''
+    try {
+      await deleteAgentSession(sessionId)
+      if (disposed) return
+      if (activeSessionId.value === sessionId) {
+        activeSessionId.value = ''
+        activeSession.value = null
+        sessionSeq += 1
+      }
+      await refreshSessions()
+      await refreshStatus()
+    } catch (caught) {
+      error.value = parseAgentError(caught)
+      message.error(error.value)
+    }
+  }
+
+  async function send(): Promise<void> {
+    const text = draft.value.trim()
+    if (!text || sending.value) return
+    if (activeRunning.value) {
+      message.warning('当前会话仍在运行，请等待完成或先停止')
+      return
+    }
+    if (!status.value?.configured) {
+      await openSettings()
+      message.warning('请先配置模型连接')
+      return
+    }
+    sending.value = true
+    error.value = ''
+    try {
+      let sessionId = activeSessionId.value
+      if (!sessionId) {
+        const session = await createAgentSession('')
+        if (disposed) return
+        sessionId = session.id
+        activeSessionId.value = session.id
+        activeSession.value = session
+        upsertSummary(session)
+      }
+      await sendAgentMessage(sessionId, text)
+      if (disposed) return
+      draft.value = ''
+      await refreshActiveSession()
+      await refreshStatus()
+    } catch (caught) {
+      error.value = parseAgentError(caught)
+    } finally {
+      sending.value = false
+    }
+  }
+
+  async function sendPrompt(text: string): Promise<void> {
+    draft.value = text
+    await send()
+  }
+
+  async function stopRun(): Promise<void> {
+    if (!activeSessionId.value) return
+    error.value = ''
+    try {
+      await cancelAgentSession(activeSessionId.value)
+      if (disposed) return
+      await refreshActiveSession()
+      await refreshStatus()
+    } catch (caught) {
+      error.value = parseAgentError(caught)
+    }
+  }
+
+  async function openSettings(): Promise<void> {
+    settingsOpen.value = true
+    settingsError.value = ''
+    try {
+      const [current, toolList] = await Promise.all([getAgentSettings(), listAgentTools()])
+      if (disposed) return
+      settings.value = current
+      tools.value = toolList
+      hasApiKey.value = current.hasApiKey
+      settingsForm.value = {
+        baseUrl: current.baseUrl,
+        model: current.model,
+        apiKey: '',
+        allowModWrite: current.allowModWrite,
+        allowBlueprintWrite: current.allowBlueprintWrite,
+        allowMultiplayerWrite: current.allowMultiplayerWrite,
+      }
+    } catch (caught) {
+      settingsError.value = parseAgentError(caught)
+    }
+  }
+
+  function closeSettings(): void {
+    if (settingsSaving.value) return
+    settingsOpen.value = false
+    settingsError.value = ''
+  }
+
+  async function saveSettings(): Promise<void> {
+    if (settingsSaving.value) return
+    settingsSaving.value = true
+    settingsError.value = ''
+    try {
+      const form = settingsForm.value
+      const saved = await saveAgentSettings({
+        baseUrl: form.baseUrl.trim(),
+        model: form.model.trim(),
+        apiKey: form.apiKey,
+        allowModWrite: form.allowModWrite,
+        allowBlueprintWrite: form.allowBlueprintWrite,
+        allowMultiplayerWrite: form.allowMultiplayerWrite,
+      })
+      if (disposed) return
+      settings.value = saved
+      hasApiKey.value = saved.hasApiKey
+      settingsForm.value = {...form, apiKey: ''}
+      await Promise.all([refreshStatus(), refreshTools()])
+      settingsOpen.value = false
+      message.success('AI 助手设置已保存')
+    } catch (caught) {
+      settingsError.value = parseAgentError(caught)
+    } finally {
+      settingsSaving.value = false
+    }
+  }
+
+  function clearError(): void {
+    error.value = ''
+  }
+
+  function scheduleActiveRefresh(): void {
+    if (activeRefreshTimer !== undefined) return
+    activeRefreshTimer = window.setTimeout(() => {
+      activeRefreshTimer = undefined
+      if (disposed) return
+      void refreshActiveSession()
+      void refreshStatus()
+    }, 60)
+  }
+
+  function scheduleSessionListRefresh(): void {
+    if (listRefreshTimer !== undefined) return
+    listRefreshTimer = window.setTimeout(() => {
+      listRefreshTimer = undefined
+      if (!disposed) void refreshSessions()
+    }, 150)
+  }
+
+  function subscribeEvents(): void {
+    if (offSessionUpdated && offTaskUpdated) return
+    offSessionUpdated = onAgentSessionUpdated((payload) => {
+      const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+      if (sessionId && sessionId === activeSessionId.value) scheduleActiveRefresh()
+      else scheduleSessionListRefresh()
+    })
+    offTaskUpdated = onAgentTaskUpdated((payload) => {
+      const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
+      if (taskId) void refreshTask(taskId)
+      else void refreshTasks()
+    })
+  }
+
+  async function loadInitial(): Promise<void> {
+    if (!loadedOnce) initializing.value = true
+    try {
+      await Promise.all([refreshStatus(), refreshTools(), refreshTasks()])
+      await refreshSessions()
+      if (activeSessionId.value) await refreshActiveSession()
+    } finally {
+      if (!disposed) {
+        initializing.value = false
+        loadedOnce = true
+      }
+    }
+  }
+
+  let skippedFirstActivated = false
+  onMounted(() => {
+    subscribeEvents()
+    void loadInitial()
+  })
+  onActivated(() => {
+    if (!skippedFirstActivated) {
+      skippedFirstActivated = true
+      return
+    }
+    subscribeEvents()
+    void loadInitial()
+  })
+  onBeforeUnmount(() => {
+    disposed = true
+    if (activeRefreshTimer !== undefined) window.clearTimeout(activeRefreshTimer)
+    if (listRefreshTimer !== undefined) window.clearTimeout(listRefreshTimer)
+    offSessionUpdated?.()
+    offTaskUpdated?.()
+    offSessionUpdated = undefined
+    offTaskUpdated = undefined
+  })
+
+  return {
+    status,
+    settings,
+    tools,
+    sessions,
+    activeSessionId,
+    activeSession,
+    tasks,
+    draft,
+    initializing,
+    creating,
+    sending,
+    error,
+    settingsOpen,
+    settingsSaving,
+    settingsError,
+    hasApiKey,
+    settingsForm,
+    configured,
+    activeRunning,
+    anyRunning,
+    sendDisabled,
+    enabledTools,
+    activeStatusLabel,
+    refreshStatus,
+    refreshActiveSession,
+    refreshSessions,
+    refreshTasks,
+    selectSession,
+    createSession,
+    removeSession,
+    send,
+    sendPrompt,
+    stopRun,
+    openSettings,
+    closeSettings,
+    saveSettings,
+    clearError,
+  }
+}

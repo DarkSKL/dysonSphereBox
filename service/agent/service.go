@@ -1,0 +1,516 @@
+package agent
+
+// 文件职责：实现 AgentService 的 Wails 接口、配置读写、权限状态与依赖装配。
+// 使用：前端聊天页与设置面板调用本服务；会话循环与工具 Handler 使用同一服务实例。
+// 边界：注册与构造不访问数据库、不启动 MCP；不直接实现 Mod、蓝图或联机业务规则。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	agentConstant "DysonSphereBox/constant/agent"
+	"DysonSphereBox/core"
+	"DysonSphereBox/helper/agent/llm"
+	agentMCP "DysonSphereBox/helper/agent/mcp"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/service/environment"
+	"DysonSphereBox/service/factory"
+	"DysonSphereBox/service/modDependence"
+	"DysonSphereBox/service/multiplayer"
+)
+
+// Dependencies 聚合 AgentService 需要复用的既有业务服务实例。
+// 使用：service/enter.go 在注册阶段注入 Wails 绑定的同一批实例；边界：不自行构造业务服务。
+type Dependencies struct {
+	// Factory 职责：量化求解与蓝图生成服务；使用：蓝图工具；边界：复用其 plan 快照与生成串行状态。
+	Factory *factory.Service
+	// Marketplace 职责：Thunderstore 查询与解析服务；使用：Mod 搜索与安装解析；边界：不绕过来源限制。
+	Marketplace *modDependence.MarketplaceService
+	// Installer 职责：Mod 安装、更新、卸载与进度服务；使用：Mod 写入工具；边界：不重复实现安装事务。
+	Installer *modDependence.InstallerService
+	// Headless 职责：无头服务器状态与启停服务；使用：开服工具；边界：不伪造环境准备结果。
+	Headless *modDependence.HeadlessService
+	// Environment 职责：本地资源库管理服务；使用：资源概览、蓝图/存档查询、Mod 启停与蓝图保存；边界：不直接操作文件系统。
+	Environment *environment.EnvironmentManagerService
+	// Multiplayer 职责：联机控制链路服务；使用：联机查询与房间操作；边界：不处理账号登录与服务器地址。
+	Multiplayer *multiplayer.MultiplayerService
+}
+
+// AgentService 是暴露给 Wails 的 AI 助手服务。
+// 职责：管理配置、内存会话、后台对话循环、MCP Host 与异步蓝图任务。
+// 边界：不持久化会话、不监听网络端口；注册阶段不访问数据库或启动 MCP。
+type AgentService struct {
+	// Deps 职责：保存注入的业务服务指针；使用：工具 Handler；边界：不作为 Wails 方法暴露。
+	Deps Dependencies
+	// mu 职责：保护会话集合与全局运行槽位；使用：会话读写与运行状态切换；边界：网络与工具调用不持锁。
+	mu sync.Mutex
+	// sessions 职责：保存内存会话；使用：按 ID 查询；边界：最多 DefaultMaxSessions 个。
+	sessions map[string]*sessionState
+	// order 职责：保存会话创建顺序；使用：列表排序与上限淘汰；边界：不包含已删除会话。
+	order []string
+	// runningID 职责：当前运行会话 ID；使用：全局单飞控制；边界：空表示无会话运行。
+	runningID string
+	// hostMu 职责：保护 MCP Host 与工具定义；使用：延迟初始化与权限变化重建；边界：不与会话锁嵌套。
+	hostMu sync.Mutex
+	// host 职责：当前 MCP Host；使用：工具清单与调用；边界：权限变化时关闭重建。
+	host *agentMCP.Host
+	// hostTools 职责：当前暴露给模型的工具定义；使用：每轮模型请求；边界：随 Host 重建。
+	hostTools []llm.ToolDef
+	// hostSignature 职责：当前 Host 的权限签名；使用：检测权限开关变化；边界：空表示未初始化。
+	hostSignature string
+	// lastError 职责：最近一次错误文本；使用：状态展示；边界：不包含密钥。
+	lastError string
+	// idSeq 职责：生成进程内唯一标识；使用：会话、消息、任务 ID；边界：进程重启后重新计数。
+	idSeq atomic.Uint64
+	// tasks 职责：管理异步蓝图任务；使用：蓝图工具；边界：受 tasksMu 保护。
+	tasks blueprintTaskStore
+	// planMu 职责：保护蓝图量化方案缓存；使用：solve_production 登记与后台生成读取；边界：不与会话锁或 tasks 锁嵌套。
+	planMu sync.Mutex
+	// plans 职责：按 planId 保存最近求解结果副本；使用：构造生成请求；边界：仅进程内，最多 16 个，不发送给模型。
+	plans map[string]quant.Result
+	// planOrder 职责：方案缓存创建顺序；使用：容量淘汰最旧方案；边界：删除时同步移除。
+	planOrder []string
+	// closed 职责：标识服务是否已关闭；使用：拒绝关闭后的新运行；边界：由 mu 保护。
+	closed bool
+}
+
+// configUnit 创建 Agent 分组配置访问器。
+// 使用：配置读写方法内部调用；边界：不缓存访问器，不访问数据库直到 Get/Set。
+func (s *AgentService) configUnit(key string) *core.ConfigUnit {
+	return core.InitConfigUnit(agentConstant.ConfigGroup, key)
+}
+
+// readConfig 读取配置值，数据库未就绪时返回空字符串。
+// 使用：状态与设置读取；边界：吞掉未初始化错误用于展示，写入路径必须显式处理错误。
+func (s *AgentService) readConfig(key string) string {
+	value, err := s.configUnit(key).Get()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+// readBoolConfig 读取布尔配置。
+// 使用：权限开关读取；边界：仅 "true" 视为开启，其余为关闭。
+func (s *AgentService) readBoolConfig(key string) bool {
+	return strings.EqualFold(s.readConfig(key), "true")
+}
+
+// llmConfig 根据当前配置构造 LLM 配置。
+// 使用：SendMessage 校验与 runLoop 创建客户端；边界：不记录 API Key。
+func (s *AgentService) llmConfig() llm.Config {
+	return llm.Config{
+		BaseURL: s.readConfig(agentConstant.ConfigKeyBaseURL),
+		Model:   s.readConfig(agentConstant.ConfigKeyModel),
+		APIKey:  s.readConfig(agentConstant.ConfigKeyAPIKey),
+	}
+}
+
+// configured 判断模型连接是否已配置。
+// 使用：状态展示与发送校验；边界：仅要求 BaseURL 与 Model 非空。
+func (s *AgentService) configured() bool {
+	cfg := s.llmConfig()
+	return strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != ""
+}
+
+// allowDomain 判断指定写入域是否已开启。
+// 使用：工具注册过滤与 Handler 二次校验；边界：只读域始终允许。
+func (s *AgentService) allowDomain(domain string) bool {
+	switch domain {
+	case agentConstant.DomainRead:
+		return true
+	case agentConstant.DomainMod:
+		return s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
+	case agentConstant.DomainBlueprint:
+		return s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite)
+	case agentConstant.DomainMultiplayer:
+		return s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite)
+	default:
+		return false
+	}
+}
+
+// nextID 生成带前缀的进程内唯一标识。
+// 使用：会话、消息、任务创建；边界：不保证跨进程唯一。
+func (s *AgentService) nextID(prefix string) string {
+	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixMilli(), s.idSeq.Add(1))
+}
+
+// GetStatus 返回 AI 助手总体状态。
+// 使用：前端聊天页初始化与刷新；边界：数据库未就绪或服务未配置时返回可展示的降级状态。
+func (s *AgentService) GetStatus() StatusDTO {
+	cfg := s.llmConfig()
+	settings := s.settingsFromConfig(cfg)
+	s.mu.Lock()
+	sessionCount := len(s.sessions)
+	runningID := s.runningID
+	lastError := s.lastError
+	s.mu.Unlock()
+	return StatusDTO{
+		Version:               core.Version,
+		Configured:            strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != "",
+		Model:                 cfg.Model,
+		BaseURL:               cfg.BaseURL,
+		AllowModWrite:         settings.AllowModWrite,
+		AllowBlueprintWrite:   settings.AllowBlueprintWrite,
+		AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
+		SessionCount:          sessionCount,
+		RunningSessionID:      runningID,
+		ToolCount:             len(s.enabledToolSpecs()),
+		LastError:             lastError,
+	}
+}
+
+// settingsFromConfig 将配置转换为脱敏设置 DTO。
+// 使用：GetStatus/GetSettings/SaveSettings；边界：不读取或返回密钥明文，仅返回是否存在。
+func (s *AgentService) settingsFromConfig(cfg llm.Config) SettingsDTO {
+	return SettingsDTO{
+		BaseURL:               cfg.BaseURL,
+		Model:                 cfg.Model,
+		HasAPIKey:             strings.TrimSpace(cfg.APIKey) != "",
+		AllowModWrite:         s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite),
+		AllowBlueprintWrite:   s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite),
+		AllowMultiplayerWrite: s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite),
+	}
+}
+
+// GetSettings 返回当前连接与权限设置。
+// 使用：前端设置面板打开时调用；边界：只返回 HasAPIKey，不返回密钥。
+func (s *AgentService) GetSettings() (SettingsDTO, error) {
+	if core.GLOBAL.DB == nil {
+		return SettingsDTO{}, errors.New("数据库尚未就绪")
+	}
+	return s.settingsFromConfig(s.llmConfig()), nil
+}
+
+// SaveSettings 校验并保存模型连接与权限设置。
+// 使用：前端设置面板保存时调用；边界：逐项写入失败时按旧值补偿，APIKey 为空保留旧值。
+func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error) {
+	if core.GLOBAL.DB == nil {
+		return SettingsDTO{}, errors.New("数据库尚未就绪")
+	}
+	baseURL := strings.TrimSpace(req.BaseURL)
+	modelName := strings.TrimSpace(req.Model)
+	if baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return SettingsDTO{}, errors.New("Base URL 必须是合法的 http 或 https 地址")
+		}
+	}
+	if len(modelName) > 200 {
+		return SettingsDTO{}, errors.New("模型名称过长")
+	}
+	if len(baseURL) > 500 {
+		return SettingsDTO{}, errors.New("Base URL 过长")
+	}
+	oldCfg := s.llmConfig()
+	oldMod := s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
+	oldBlueprint := s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite)
+	oldMultiplayer := s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite)
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
+		apiKey = oldCfg.APIKey
+	}
+	writes := []struct {
+		key   string
+		value string
+	}{
+		{agentConstant.ConfigKeyBaseURL, baseURL},
+		{agentConstant.ConfigKeyModel, modelName},
+		{agentConstant.ConfigKeyAPIKey, apiKey},
+		{agentConstant.ConfigKeyAllowModWrite, fmt.Sprintf("%t", req.AllowModWrite)},
+		{agentConstant.ConfigKeyAllowBlueprintWrite, fmt.Sprintf("%t", req.AllowBlueprintWrite)},
+		{agentConstant.ConfigKeyAllowMultiplayerWrite, fmt.Sprintf("%t", req.AllowMultiplayerWrite)},
+	}
+	written := 0
+	for _, item := range writes {
+		if err := s.configUnit(item.key).Set(item.value); err != nil {
+			// 补偿已写入项，避免部分保存留下不一致配置。
+			rollback := []string{
+				oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey,
+				fmt.Sprintf("%t", oldMod), fmt.Sprintf("%t", oldBlueprint), fmt.Sprintf("%t", oldMultiplayer),
+			}
+			for index := 0; index < written; index++ {
+				_ = s.configUnit(writes[index].key).Set(rollback[index])
+			}
+			return SettingsDTO{}, fmt.Errorf("保存设置失败：%w", err)
+		}
+		written++
+	}
+	s.mu.Lock()
+	s.lastError = ""
+	s.mu.Unlock()
+	return s.settingsFromConfig(s.llmConfig()), nil
+}
+
+// GetBlueprintTask 返回指定异步蓝图任务摘要。
+// 使用：聊天页收到 agent:taskUpdated 后刷新任务卡片；边界：任务不存在或已过期返回错误。
+func (s *AgentService) GetBlueprintTask(taskID string) (BlueprintTaskDTO, error) {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return BlueprintTaskDTO{}, errors.New("任务 ID 不能为空")
+	}
+	task, ok := s.tasks.get(id)
+	if !ok {
+		return BlueprintTaskDTO{}, errors.New("蓝图任务不存在或已过期")
+	}
+	return task.taskDTO(), nil
+}
+
+// ListBlueprintTasks 返回当前内存中的异步蓝图任务列表。
+// 使用：聊天页挂载或激活时恢复任务卡片；边界：最多 MaxBlueprintTasks 条，不含完整蓝图。
+func (s *AgentService) ListBlueprintTasks() []BlueprintTaskDTO {
+	tasks := s.tasks.list()
+	result := make([]BlueprintTaskDTO, 0, len(tasks))
+	for _, task := range tasks {
+		result = append(result, task.taskDTO())
+	}
+	return result
+}
+
+// ListTools 返回当前权限下可用的工具清单。
+// 使用：前端设置或能力展示；边界：不初始化 MCP Host，不执行工具。
+func (s *AgentService) ListTools() ([]ToolInfoDTO, error) {
+	specs := s.allToolSpecs()
+	result := make([]ToolInfoDTO, 0, len(specs))
+	for _, spec := range specs {
+		result = append(result, ToolInfoDTO{
+			Name:        spec.Name,
+			Description: spec.Description,
+			Domain:      spec.Domain,
+			ReadOnly:    spec.ReadOnly,
+			Destructive: spec.Destructive,
+			Enabled:     spec.ReadOnly || s.allowDomain(spec.Domain),
+		})
+	}
+	return result, nil
+}
+
+// CreateSession 创建空会话。
+// 使用：前端点击新建会话；边界：超过 DefaultMaxSessions 时拒绝，标题为空时自动生成。
+func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return SessionDTO{}, errors.New("AI 助手正在关闭")
+	}
+	if s.sessions == nil {
+		s.sessions = map[string]*sessionState{}
+	}
+	if len(s.sessions) >= agentConstant.DefaultMaxSessions {
+		return SessionDTO{}, fmt.Errorf("会话数量已达上限（%d 个），请删除旧会话后再试", agentConstant.DefaultMaxSessions)
+	}
+	now := time.Now().UnixMilli()
+	trimmed := strings.TrimSpace(title)
+	if len([]rune(trimmed)) > 60 {
+		trimmed = string([]rune(trimmed)[:60])
+	}
+	if trimmed == "" {
+		trimmed = fmt.Sprintf("新对话 %d", len(s.order)+1)
+	}
+	state := &sessionState{
+		id:        s.nextID("session"),
+		title:     trimmed,
+		status:    agentConstant.StatusIdle,
+		createdAt: now,
+		updatedAt: now,
+	}
+	s.sessions[state.id] = state
+	s.order = append(s.order, state.id)
+	return state.toDTO(), nil
+}
+
+// ListSessions 返回会话摘要列表。
+// 使用：前端聊天页侧栏；边界：最近更新在前，不包含消息内容。
+func (s *AgentService) ListSessions() []SessionSummaryDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]SessionSummaryDTO, 0, len(s.sessions))
+	for _, id := range s.order {
+		state, ok := s.sessions[id]
+		if !ok {
+			continue
+		}
+		result = append(result, SessionSummaryDTO{
+			ID:           state.id,
+			Title:        state.title,
+			Running:      state.running,
+			Status:       state.status,
+			MessageCount: len(state.messages),
+			UpdatedAt:    state.updatedAt,
+		})
+	}
+	// 简单按更新时间倒序，避免依赖数据库排序。
+	for i := 0; i < len(result); i++ {
+		for j := i + 1; j < len(result); j++ {
+			if result[j].UpdatedAt > result[i].UpdatedAt {
+				result[i], result[j] = result[j], result[i]
+			}
+		}
+	}
+	return result
+}
+
+// GetSession 返回完整会话快照。
+// 使用：前端选择会话与收到事件后刷新；边界：不存在时返回明确错误。
+func (s *AgentService) GetSession(sessionID string) (SessionDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.sessions[strings.TrimSpace(sessionID)]
+	if !ok {
+		return SessionDTO{}, errors.New("会话不存在")
+	}
+	return state.toDTO(), nil
+}
+
+// CancelSession 取消指定会话的当前运行。
+// 使用：前端停止按钮；边界：无进行中任务时幂等成功。
+func (s *AgentService) CancelSession(sessionID string) error {
+	s.mu.Lock()
+	state, ok := s.sessions[strings.TrimSpace(sessionID)]
+	if !ok {
+		s.mu.Unlock()
+		return errors.New("会话不存在")
+	}
+	cancel := state.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// DeleteSession 删除会话。
+// 使用：前端删除会话；边界：运行中会话先取消再移除，不阻塞等待后台循环退出。
+func (s *AgentService) DeleteSession(sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(sessionID)
+	state, ok := s.sessions[id]
+	if !ok {
+		return errors.New("会话不存在")
+	}
+	if state.cancel != nil {
+		state.cancel()
+	}
+	delete(s.sessions, id)
+	for index, existing := range s.order {
+		if existing == id {
+			s.order = append(s.order[:index], s.order[index+1:]...)
+			break
+		}
+	}
+	if s.runningID == id {
+		s.runningID = ""
+	}
+	return nil
+}
+
+// Shutdown 取消全部运行会话并关闭 MCP Host。
+// 使用：app.go 退出流程在关闭数据库前调用；边界：不等待长任务无限阻塞，关闭失败不阻塞退出。
+func (s *AgentService) Shutdown() {
+	s.mu.Lock()
+	s.closed = true
+	for _, state := range s.sessions {
+		if state.cancel != nil {
+			state.cancel()
+		}
+	}
+	s.mu.Unlock()
+	s.tasks.cancelAll()
+	s.hostMu.Lock()
+	if s.host != nil {
+		_ = s.host.Close()
+		s.host = nil
+	}
+	s.hostTools = nil
+	s.hostSignature = ""
+	s.hostMu.Unlock()
+}
+
+// hostSignatureForConfig 计算当前权限下的 Host 签名。
+// 使用：检测权限开关变化后重建 MCP Host；边界：只反映工具可见性，不包含密钥。
+func (s *AgentService) hostSignatureForConfig() string {
+	return fmt.Sprintf("%t|%t|%t",
+		s.allowDomain(agentConstant.DomainMod),
+		s.allowDomain(agentConstant.DomainBlueprint),
+		s.allowDomain(agentConstant.DomainMultiplayer))
+}
+
+// ensureHost 按当前权限延迟构建或重建 MCP Host 与模型工具定义。
+// 使用：会话循环开始前调用；边界：权限变化时关闭旧 Host；失败返回中文错误。
+func (s *AgentService) ensureHost(ctx context.Context) error {
+	signature := s.hostSignatureForConfig()
+	s.hostMu.Lock()
+	defer s.hostMu.Unlock()
+	if s.host != nil && s.hostSignature == signature {
+		return nil
+	}
+	if s.host != nil {
+		_ = s.host.Close()
+		s.host = nil
+		s.hostTools = nil
+	}
+	specs := s.enabledToolSpecs()
+	mcpSpecs := make([]agentMCP.ToolSpec, 0, len(specs))
+	for _, spec := range specs {
+		mcpSpecs = append(mcpSpecs, agentMCP.ToolSpec{
+			Name:        spec.Name,
+			Description: spec.Description,
+			ReadOnly:    spec.ReadOnly,
+			Destructive: spec.Destructive,
+			InputSchema: spec.InputSchema,
+			Handler:     spec.Handler,
+		})
+	}
+	host, err := agentMCP.NewHost(ctx, core.Version, mcpSpecs)
+	if err != nil {
+		return err
+	}
+	definitions, err := host.Tools(ctx)
+	if err != nil {
+		_ = host.Close()
+		return err
+	}
+	tools := make([]llm.ToolDef, 0, len(definitions))
+	for _, definition := range definitions {
+		tools = append(tools, llm.ToolDef{
+			Name:        definition.Name,
+			Description: definition.Description,
+			Parameters:  definition.InputSchema,
+		})
+	}
+	s.host = host
+	s.hostTools = tools
+	s.hostSignature = signature
+	return nil
+}
+
+// callMCPTool 通过当前 Host 调用工具。
+// 使用：runLoop 执行模型 tool_calls；边界：Host 未初始化或协议错误返回错误，工具失败由 isError 表达。
+func (s *AgentService) callMCPTool(ctx context.Context, name string, arguments json.RawMessage) (string, bool, error) {
+	s.hostMu.Lock()
+	host := s.host
+	s.hostMu.Unlock()
+	if host == nil {
+		return "", true, errors.New("MCP Host 未初始化")
+	}
+	return host.Call(ctx, name, arguments)
+}
+
+// llmToolDefs 返回当前 Host 缓存的模型工具定义副本。
+// 使用：runLoop 构造模型请求；边界：未初始化时返回空切片。
+func (s *AgentService) llmToolDefs() []llm.ToolDef {
+	s.hostMu.Lock()
+	defer s.hostMu.Unlock()
+	result := make([]llm.ToolDef, len(s.hostTools))
+	copy(result, s.hostTools)
+	return result
+}

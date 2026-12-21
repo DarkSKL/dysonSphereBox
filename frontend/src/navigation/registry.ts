@@ -8,6 +8,7 @@ import {
   IconHome,
   IconMessage2,
   IconNetwork,
+  IconRobot,
   IconUser,
 } from '@tabler/icons-vue'
 import CommunityPlanetsIcon from './community-planets-icon.vue'
@@ -38,6 +39,7 @@ export interface WorkspaceNavigationDefinition {
 
 /** 全局导航入口由快捷栏渲染，统一使用 Tabler 图标，不混入游戏选项列表。 */
 export const globalNavigationEntries: readonly NavigationEntry[] = [
+  { key: 'agent-chat', label: 'AI 助手', to: '/agent/chat', icon: IconRobot },
   { key: 'system-about', label: '星纪', to: '/system/about', icon: IconGitBranch },
   { key: 'system-credits', label: '致谢', to: '/system/credits', icon: IconHeartHandshake },
   { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },

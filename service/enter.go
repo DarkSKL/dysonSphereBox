@@ -5,6 +5,7 @@ package service
 // 边界：只负责服务实例注册，不执行业务流程、不访问数据库、不生成前端绑定文件。
 
 import (
+	"DysonSphereBox/service/agent"
 	"DysonSphereBox/service/cocreator"
 	"DysonSphereBox/service/community"
 	"DysonSphereBox/service/environment"
@@ -48,6 +49,8 @@ type ServiceGroup struct {
 	CommunityServiceGroup community.ServiceGroup
 	// SponsorServiceGroup 职责：聚合赞助核验、建链与订单认领桥接服务；使用：根注册器；边界：注册时不访问服务器。
 	SponsorServiceGroup sponsor.ServiceGroup
+	// AgentServiceGroup 职责：聚合应用内 AI 助手服务；使用：根注册器；边界：注册时不访问数据库或启动 MCP。
+	AgentServiceGroup agent.ServiceGroup
 }
 
 // RegisterServices 返回需要绑定到 Wails 的全部服务实例。
@@ -68,5 +71,15 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.CoCreatorServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
+	// 说明：AI 助手复用 Wails 绑定的同一批业务服务实例，保持 plan 快照与生成状态一致。
+	ServiceGroupApp.AgentServiceGroup.AgentService.Deps = agent.Dependencies{
+		Factory:     &ServiceGroupApp.FactoryServiceGroup.FactoryService,
+		Marketplace: &ServiceGroupApp.ModDependenceServiceGroup.MarketplaceService,
+		Installer:   &ServiceGroupApp.ModDependenceServiceGroup.InstallerService,
+		Headless:    &ServiceGroupApp.ModDependenceServiceGroup.HeadlessService,
+		Environment: &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
+		Multiplayer: &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
+	}
+	services = append(services, ServiceGroupApp.AgentServiceGroup.RegisterServices()...)
 	return services
 }
