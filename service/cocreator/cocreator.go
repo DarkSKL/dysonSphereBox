@@ -28,11 +28,6 @@ func (service *CoCreatorService) GetState() (*api.CoCreatorStateDTO, error) {
 	return helper.Do[api.CoCreatorStateDTO](service.callerContext(), api.StateAPI, request.Input{})
 }
 
-// GetProfile 职责：读取本人可编辑的主页；使用：主页编辑器；边界：服务器检查定制权益。
-func (service *CoCreatorService) GetProfile() (*api.CoCreatorProfileDTO, error) {
-	return helper.Do[api.CoCreatorProfileDTO](service.callerContext(), api.ProfileAPI, request.Input{})
-}
-
 // UpdateProfile 职责：保存本人定制主页；使用：编辑器保存；边界：服务器复核置顶帖并使本人作者档案快照失效。
 func (service *CoCreatorService) UpdateProfile(req api.UpdateCoCreatorProfileRequest) (*api.CoCreatorProfileDTO, error) {
 	input, err := helper.NormalizeProfile(req)

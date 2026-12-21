@@ -180,15 +180,19 @@ const postSlotStyle = computed(() => (
                 </div>
                 <div class="skel-author-stats">
                   <div class="skel-stat-cell">
-                    <span class="ds-skel ds-skel-strong" style="width: 26px; height: 16px;" />
+                    <span class="ds-skel ds-skel-strong" style="width: 24px; height: 15px;" />
                     <span class="skel-stat-label">帖子</span>
                   </div>
                   <div class="skel-stat-cell">
-                    <span class="ds-skel ds-skel-strong" style="width: 26px; height: 16px;" />
+                    <span class="ds-skel ds-skel-strong" style="width: 24px; height: 15px;" />
+                    <span class="skel-stat-label">获赞</span>
+                  </div>
+                  <div class="skel-stat-cell">
+                    <span class="ds-skel ds-skel-strong" style="width: 24px; height: 15px;" />
                     <span class="skel-stat-label">回复</span>
                   </div>
                   <div class="skel-stat-cell">
-                    <span class="ds-skel ds-skel-strong" style="width: 26px; height: 16px;" />
+                    <span class="ds-skel ds-skel-strong" style="width: 24px; height: 15px;" />
                     <span class="skel-stat-label">资源</span>
                   </div>
                 </div>
@@ -344,7 +348,7 @@ const postSlotStyle = computed(() => (
 
 .skel-author-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 10px 0;
   margin-bottom: 11px;
   border-top: 1px solid var(--ds-border-subtle);

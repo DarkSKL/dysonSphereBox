@@ -42,23 +42,39 @@ import type {DocEditorMode} from './forum-editor-types'
 // 交互：实时测量容器宽度与两组控件单行总宽——单行放得下时始终保持一行居中，放不下时自动切换为两行清晰排布，所有图标始终完整可见。
 // 边界：可视化模式下直接调用 TipTap 命令并实时反馈激活态；封面设置通过紧凑浮层承接预览、选图、拖入裁剪、恢复与移除。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly editor: Editor | null | undefined
   readonly editorMode: DocEditorMode
-  readonly showSourcePreview: boolean
+  readonly showSourcePreview?: boolean
   readonly disabled: boolean
   readonly imageCount: number
   readonly maxImages: number
-  readonly hasVideo: boolean
-  readonly hasBlueprint: boolean
-  readonly hasMod: boolean
-  readonly hasSave: boolean
+  readonly hasVideo?: boolean
+  readonly hasBlueprint?: boolean
+  readonly hasMod?: boolean
+  readonly hasSave?: boolean
   readonly activeCoverUrl?: string
   readonly canRestoreCover?: boolean
   readonly emojiCount?: number
   readonly maxEmojis?: number
   readonly textStyle: ForumTextStyle
-}>()
+  readonly showMention?: boolean
+  readonly showVideo?: boolean
+  readonly showGameResources?: boolean
+  readonly showCover?: boolean
+  readonly showModeToggle?: boolean
+}>(), {
+  showSourcePreview: false,
+  hasVideo: false,
+  hasBlueprint: false,
+  hasMod: false,
+  hasSave: false,
+  showMention: true,
+  showVideo: true,
+  showGameResources: true,
+  showCover: true,
+  showModeToggle: true,
+})
 
 const emit = defineEmits<{
   (event: 'toggle-source-preview'): void
@@ -599,7 +615,7 @@ onBeforeUnmount(() => {
             <Link2 :size="15" :stroke-width="1.9" />
           </button>
           <button
-            v-if="editorMode === 'wysiwyg'"
+            v-if="showMention && editorMode === 'wysiwyg'"
             type="button"
             class="icon-btn"
             title="提及用户 (@)"
@@ -648,6 +664,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
+            v-if="showVideo"
             type="button"
             class="insert-chip"
             :class="{'is-bound': hasVideo}"
@@ -659,47 +676,49 @@ onBeforeUnmount(() => {
             <span>{{ hasVideo ? '换视频' : '视频' }}</span>
           </button>
 
-          <button
-            type="button"
-            class="insert-chip"
-            :class="{'is-bound': hasBlueprint}"
-            :disabled="disabled"
-            title="从盒子蓝图库选择、粘贴编码或上传本地蓝图"
-            @click="emit('insert-blueprint')"
-          >
-            <FileCode2 :size="14" :stroke-width="1.85" />
-            <span>{{ hasBlueprint ? '换蓝图' : '蓝图' }}</span>
-          </button>
+          <template v-if="showGameResources">
+            <button
+              type="button"
+              class="insert-chip"
+              :class="{'is-bound': hasBlueprint}"
+              :disabled="disabled"
+              title="从盒子蓝图库选择、粘贴编码或上传本地蓝图"
+              @click="emit('insert-blueprint')"
+            >
+              <FileCode2 :size="14" :stroke-width="1.85" />
+              <span>{{ hasBlueprint ? '换蓝图' : '蓝图' }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="insert-chip"
-            :class="{'is-bound': hasMod}"
-            :disabled="disabled"
-            title="从模组市场选择、粘贴 Thunderstore 链接或上传本地 .zip"
-            @click="emit('insert-mod')"
-          >
-            <Package :size="14" :stroke-width="1.85" />
-            <span>{{ hasMod ? '换模组' : '模组' }}</span>
-          </button>
+            <button
+              type="button"
+              class="insert-chip"
+              :class="{'is-bound': hasMod}"
+              :disabled="disabled"
+              title="从模组市场选择、粘贴 Thunderstore 链接或上传本地 .zip"
+              @click="emit('insert-mod')"
+            >
+              <Package :size="14" :stroke-width="1.85" />
+              <span>{{ hasMod ? '换模组' : '模组' }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="insert-chip"
-            :class="{'is-bound': hasSave}"
-            :disabled="disabled"
-            title="从盒子存档库或本地选择戴森球主存档 (.dsv)"
-            @click="emit('insert-save')"
-          >
-            <FileArchive :size="14" :stroke-width="1.85" />
-            <span>{{ hasSave ? '换存档' : '存档' }}</span>
-          </button>
+            <button
+              type="button"
+              class="insert-chip"
+              :class="{'is-bound': hasSave}"
+              :disabled="disabled"
+              title="从盒子存档库或本地选择戴森球主存档 (.dsv)"
+              @click="emit('insert-save')"
+            >
+              <FileArchive :size="14" :stroke-width="1.85" />
+              <span>{{ hasSave ? '换存档' : '存档' }}</span>
+            </button>
+          </template>
         </div>
 
-        <span class="tool-sep" aria-hidden="true" />
-
         <!-- 帖子封面设置 -->
-        <div class="tool-group is-cover">
+        <template v-if="showCover">
+          <span class="tool-sep" aria-hidden="true" />
+          <div class="tool-group is-cover">
           <n-popover
             :show="coverPopoverOpen"
             trigger="click"
@@ -814,33 +833,36 @@ onBeforeUnmount(() => {
             </div>
           </n-popover>
         </div>
+        </template>
 
         <!-- Markdown 编辑模式与分栏预览入口 -->
-        <span class="tool-sep" aria-hidden="true" />
-        <div class="tool-group is-mode">
-          <button
-            type="button"
-            class="preview-toggle-btn"
-            :aria-pressed="editorMode === 'source'"
-            :disabled="disabled"
-            @mousedown.prevent
-            @click="emit('toggle-editor-mode')"
-          >
-            <Code2 :size="14" :stroke-width="1.85" />
-            <span>{{ editorMode === 'source' ? '可视化' : 'Markdown' }}</span>
-          </button>
-          <button
-            v-if="editorMode === 'source'"
-            type="button"
-            class="preview-toggle-btn"
-            :class="{'is-active': showSourcePreview}"
-            title="开启或关闭右侧实时渲染预览"
-            @click="emit('toggle-source-preview')"
-          >
-            <Eye :size="14" :stroke-width="1.85" />
-            <span>分屏预览</span>
-          </button>
-        </div>
+        <template v-if="showModeToggle">
+          <span class="tool-sep" aria-hidden="true" />
+          <div class="tool-group is-mode">
+            <button
+              type="button"
+              class="preview-toggle-btn"
+              :aria-pressed="editorMode === 'source'"
+              :disabled="disabled"
+              @mousedown.prevent
+              @click="emit('toggle-editor-mode')"
+            >
+              <Code2 :size="14" :stroke-width="1.85" />
+              <span>{{ editorMode === 'source' ? '可视化' : 'Markdown' }}</span>
+            </button>
+            <button
+              v-if="editorMode === 'source'"
+              type="button"
+              class="preview-toggle-btn"
+              :class="{'is-active': showSourcePreview}"
+              title="开启或关闭右侧实时渲染预览"
+              @click="emit('toggle-source-preview')"
+            >
+              <Eye :size="14" :stroke-width="1.85" />
+              <span>分屏预览</span>
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </div>

@@ -10,6 +10,7 @@ import {
   BindEmail,
   ChangePassword,
   GetCaptcha,
+  GetDefaultAvatars,
   GetSessionState,
   Login,
   Logout,
@@ -24,13 +25,14 @@ import {
 } from '../../../wailsjs/go/system/AccountService'
 import {system} from '../../../wailsjs/go/models'
 import defaultAvatarAssetUrl from '../../../../resources/images/avatar_dsq.png?url'
-import {applyServerAddressFromSession, loadServerAddress, serverAddressReady} from './server'
+import {applyServerAddressFromSession, loadServerAddress, serverAddressReady, serverEffectiveAddress} from './server'
 
 export type CaptchaInfo = system.AccountCaptcha
 export type AccountUser = system.AccountUser
 export type AccountSession = system.AccountSessionState
 export type EmailCodePurpose = 'register' | 'reset'
 export type EmailCodeReceipt = system.AccountEmailCodeReceipt
+export type DefaultAvatarItem = system.AccountDefaultAvatar
 export type AccountModalTarget = 'default' | 'bindEmail'
 
 // defaultAvatarUrl 是账号无头像、头像解析失败或图片加载失败时统一使用的默认头像。
@@ -82,6 +84,11 @@ const lastError = ref('')
 const bootstrapDone = ref(false)
 const isSyncingSession = ref(false)
 const avatarUploading = ref(false)
+// =============== 官方默认头像缓存 ===============
+// 说明：按当前服务器地址缓存成功列表，并合并同服并发请求，避免重复打开账号弹窗时重复访问公开接口。
+// 边界：失败结果不缓存，切换服务器时清空缓存；旧服务器的迟到响应不能写入新地址缓存。
+let defaultAvatarsCache: {serverAddress: string; items: DefaultAvatarItem[]} | null = null
+let defaultAvatarsRequest: {serverAddress: string; promise: Promise<DefaultAvatarItem[]>} | null = null
 // 供任意业务浮层（如赞助卡片、个人主页绑定邮箱入口）主动唤起主布局的账号弹窗，只保存一次性目标视图与递增序号。
 const accountModalRequestTick = ref(0)
 const accountModalClosedTick = ref(0)
@@ -678,6 +685,32 @@ export function fetchCaptcha(): Promise<CaptchaInfo> {
   return callAccount(() => GetCaptcha(), {syncAfter: false})
 }
 
+// fetchDefaultAvatars 获取当前服务器的官方默认头像列表。
+// 使用：注册和资料编辑视图进入时调用，force 用于主动刷新已缓存列表。
+// 边界：公开请求不触发尾随会话同步，失败只向调用方返回错误并允许下次重试。
+export function fetchDefaultAvatars(options: {force?: boolean} = {}): Promise<DefaultAvatarItem[]> {
+  const serverAddress = serverEffectiveAddress.value
+  if (!options.force && defaultAvatarsCache?.serverAddress === serverAddress) {
+    return Promise.resolve(defaultAvatarsCache.items)
+  }
+  if (defaultAvatarsRequest?.serverAddress === serverAddress) {
+    return defaultAvatarsRequest.promise
+  }
+
+  const promise = callAccount(() => GetDefaultAvatars(), {syncAfter: false})
+    .then((items) => {
+      if (serverEffectiveAddress.value === serverAddress) {
+        defaultAvatarsCache = {serverAddress, items}
+      }
+      return items
+    })
+    .finally(() => {
+      if (defaultAvatarsRequest?.serverAddress === serverAddress) defaultAvatarsRequest = null
+    })
+  defaultAvatarsRequest = {serverAddress, promise}
+  return promise
+}
+
 // sendEmailCode 发送匿名邮箱验证码（注册或重置密码），发码阶段强制校验图形验证码。
 export function sendEmailCode(payload: {
   purpose: EmailCodePurpose
@@ -703,12 +736,14 @@ export function registerAccount(payload: {
   nickName?: string
   email: string
   emailCode: string
+  headerImg?: string
 }): Promise<AccountUser> {
   return callAccount(
     () => Register(system.AccountRegisterRequest.createFrom({
       username: payload.username.trim(),
       password: payload.password,
       ...(payload.nickName?.trim() ? {nickName: payload.nickName.trim()} : {}),
+      ...(payload.headerImg?.trim() ? {headerImg: payload.headerImg.trim()} : {}),
       email: normalizeAccountEmail(payload.email),
       emailCode: payload.emailCode.trim(),
     })),
@@ -824,7 +859,7 @@ export async function uploadAccountAvatar(file: File): Promise<AccountUser> {
 // 说明：仅提交昵称、头像清空和手机号，不提交 email；省略字段保持原值，回执只应用于原会话。
 export async function updateSelfInfo(payload: {
   nickName?: string
-  headerImg?: ''
+  headerImg?: string
   phone?: string
 }): Promise<AccountUser | null> {
   const revision = sessionRevision
@@ -864,6 +899,8 @@ export async function logoutAccount(): Promise<void> {
 
 // resetAccountSession 仅用于服务器地址切换后清空前端会话，随后按新代次同步后端快照。
 export function resetAccountSession(): void {
+  defaultAvatarsCache = null
+  defaultAvatarsRequest = null
   clearLocalSession()
   void refreshAccountSession({reason: 'server-changed'})
 }

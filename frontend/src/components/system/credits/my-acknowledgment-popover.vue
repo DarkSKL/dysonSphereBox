@@ -129,7 +129,7 @@ const handleFormSubmit = (): void => {
 
 <template>
   <!-- ~ 我的致谢设置切角浮卡 -->
-  <!-- * 说明：提供隐私优先的个人公开上榜意愿管理（隐藏/匿名/署名）与高档位星际寄语编辑 -->
+  <!-- * 说明：提供个人公开上榜展示方式管理（有效赞助会员默认署名上榜，支持改署名、寄语、匿名或隐私隐藏） -->
   <!-- * 交互：未登录时引导打开账号窗口；已登录赞助者切换模式并提交后立即同步刷新公开致谢墙 -->
   <!-- * 依赖：父组件传入 useCreditsPage 状态与事件；共用 pages/system/credits.vue 局部主题变量 -->
   <!-- * 边界：星际寄语输入框严格以 settings.canSetMessage 为门控；外层标注 data-wall-vertical-scroll 隔离滚轮 -->
@@ -175,15 +175,15 @@ const handleFormSubmit = (): void => {
           <div class="ack-privacy-note">
             <ShieldCheck :size="14" :stroke-width="1.9" class="ack-note-icon" />
             <p class="ack-note-text">
-              赞助者默认不公开展示。
+              有效赞助会员默认展示昵称与头像上榜，可随时改为匿名或隐私隐藏。
               <template v-if="needsPasswordChange">
-                当前账号需先完成密码修改，再管理公开署名与寄语。
+                当前账号需先完成密码修改，再管理公开署名、寄语或隐私设置。
               </template>
               <template v-else-if="isAccountOffline">
-                当前登录态尚未验证，重新验证后即可选择署名、匿名上榜或撤回。
+                当前登录态尚未验证，重新验证后即可修改公开署名、寄语，或切换匿名与隐藏。
               </template>
               <template v-else>
-                登录后可选择署名、匿名上榜，或随时撤回展示。
+                登录后可修改公开署名与寄语，或随时切换为匿名与撤回公开展示。
               </template>
             </p>
           </div>
@@ -208,7 +208,7 @@ const handleFormSubmit = (): void => {
           <div class="ack-privacy-note">
             <Heart :size="14" :stroke-width="1.9" class="ack-note-icon is-gold" />
             <p class="ack-note-text">
-              当前账号尚未解锁生效中的永久赞助档位。完成任意启用档位赞助并自动关联账号后，即可在此开启署名或匿名上榜。
+              当前账号尚未解锁生效中的永久赞助档位。完成任意启用档位赞助并自动关联账号后，将默认展示昵称与头像上榜，也可随时在此修改署名、寄语或设为匿名/隐藏。
             </p>
           </div>
 
@@ -308,11 +308,11 @@ const handleFormSubmit = (): void => {
           </template>
 
           <p v-else-if="draftVisibility === 'anonymous'" class="ack-mode-summary">
-            在对应档位中显示为「匿名赞助者」，不公开账号昵称与寄语。
+            在对应档位中显示为「匿名赞助者」，不公开账号昵称、头像与寄语。
           </p>
 
           <p v-else class="ack-mode-summary">
-            不会在公开致谢名单中显示，随时可重新开启。
+            不会在公开致谢名单中显示，随时可切换回署名或匿名展示。
           </p>
 
           <p v-if="localValidationError" class="ack-feedback is-error">{{ localValidationError }}</p>

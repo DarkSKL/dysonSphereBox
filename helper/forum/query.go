@@ -74,7 +74,7 @@ func QueryPosts(ctx context.Context, input api.PostListRequest) (api.PostPage, e
 	}
 	switch input.Sort {
 	case "", "latest":
-	case "hot", "replies":
+	case "hot", "likes", "favorites", "views", "replies":
 		query.Set("sort", input.Sort)
 	default:
 		return api.PostPage{}, InvalidInput("不支持的帖子排序方式")

@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/service/factory"
 	"DysonSphereBox/service/feedback"
 	"DysonSphereBox/service/forum"
+	"DysonSphereBox/service/market"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
 	"DysonSphereBox/service/sponsor"
@@ -28,6 +29,8 @@ var ServiceGroupApp = new(ServiceGroup)
 // 使用：RegisterServices 遍历各领域服务组时读取。
 // 边界：这里只组合服务组，不放业务流程或 helper 函数。
 type ServiceGroup struct {
+	// MarketServiceGroup 职责：聚合资源市场；使用：注册桌面绑定；边界：启动时不联网。
+	MarketServiceGroup market.ServiceGroup
 	// FactoryServiceGroup 职责：聚合本地量化与蓝图服务；使用：根注册器；边界：不在启动时执行计算或读写。
 	FactoryServiceGroup factory.ServiceGroup
 	// SystemServiceGroup 职责：聚合系统领域 Wails 服务；使用：RegisterServices 收集环境、配置、更新和日志服务；边界：不执行系统服务方法。
@@ -65,6 +68,7 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.FactoryServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
+	services = append(services, ServiceGroupApp.MarketServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CoCreatorServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)

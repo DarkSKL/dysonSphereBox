@@ -12,7 +12,7 @@ import {
 import {computed, ref, watch} from 'vue'
 import type {LobbyQuery, MultiplayerState, RoomSummary} from '../../types/multiplayer'
 import {portText} from '../../utils/multiplayer'
-import MultiplayerAvatar from './avatar.vue'
+import MemberAvatarStack from './member-avatar-stack.vue'
 
 // =============== 联机大厅房间网格与顶栏 ===============
 // 说明：沿用盒子克制的顶部命令轨与无冗余标签的房间网格，单卡直呈房间名、人数、房主与端口，整卡点击即可加入。
@@ -57,12 +57,12 @@ const sortTabs: ReadonlyArray<{readonly label: string; readonly value: LobbyQuer
 ]
 const pageSizeOptions = [10, 20, 50].map((value) => ({label: `${value} 条/页`, value}))
 const skeletonTiles = [
-  {titleWidth: '58%', hostWidth: '54px'},
-  {titleWidth: '76%', hostWidth: '68px'},
-  {titleWidth: '64%', hostWidth: '48px'},
-  {titleWidth: '72%', hostWidth: '62px'},
-  {titleWidth: '52%', hostWidth: '56px'},
-  {titleWidth: '68%', hostWidth: '64px'},
+  {titleWidth: '58%', hostWidth: '54px', avatarCount: 3},
+  {titleWidth: '76%', hostWidth: '68px', avatarCount: 2},
+  {titleWidth: '64%', hostWidth: '48px', avatarCount: 4},
+  {titleWidth: '72%', hostWidth: '62px', avatarCount: 1},
+  {titleWidth: '52%', hostWidth: '56px', avatarCount: 3},
+  {titleWidth: '68%', hostWidth: '64px', avatarCount: 2},
 ] as const
 
 const list = computed<RoomSummary[]>(() => {
@@ -108,7 +108,12 @@ const connectionBadgeText = computed(() => {
 })
 
 const updatedAt = ref(0)
-const listSignature = computed(() => props.ready ? `${total.value}|${list.value.map((item) => `${item.roomId}:${item.memberCount}`).join(',')}` : '')
+const listSignature = computed(() => props.ready
+  ? `${total.value}|${list.value.map((item) => {
+    const memberKey = (item.members ?? []).map((member) => `${member.userId}:${member.headerImg ?? ''}`).join('/')
+    return `${item.roomId}:${item.memberCount}:${memberKey}`
+  }).join(',')}`
+  : '')
 watch(() => props.ready, (ready) => {
   if (ready) updatedAt.value = Date.now()
 })
@@ -315,7 +320,13 @@ function createdText(ms: number): string {
             </div>
             <div class="tile-bottom">
               <div class="tile-host">
-                <span class="host-avatar ds-skel ds-skel-round" />
+                <div class="skel-avatar-stack">
+                  <span
+                    v-for="slot in tile.avatarCount"
+                    :key="slot"
+                    class="skel-avatar ds-skel ds-skel-circle"
+                  />
+                </div>
                 <span class="ds-skel" :style="{width: tile.hostWidth, height: '12px'}" />
               </div>
               <span class="ds-skel ds-skel-soft" style="width: 84px; height: 12px;" />
@@ -362,11 +373,14 @@ function createdText(ms: number): string {
             </div>
 
             <div class="tile-bottom">
-              <div class="tile-host" :title="`房主：${item.hostNickname}`">
-                <span class="host-avatar">
-                  <MultiplayerAvatar :source="item.hostHeaderImg" :identity="item.roomId" />
-                </span>
-                <span class="host-name">{{ item.hostNickname }}</span>
+              <div class="tile-host">
+                <MemberAvatarStack
+                  :room-id="item.roomId"
+                  :members="item.members"
+                  :host-nickname="item.hostNickname"
+                  :host-header-img="item.hostHeaderImg"
+                />
+                <span class="host-name" :title="`房主：${item.hostNickname}`">{{ item.hostNickname }}</span>
               </div>
 
               <div class="tile-meta type-mono">
@@ -712,6 +726,7 @@ function createdText(ms: number): string {
 .room-tile {
   --bracket-inset: -1px;
   --bracket-size: 13px;
+  --mp-avatar-ring: var(--ds-bg-panel);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -727,6 +742,7 @@ function createdText(ms: number): string {
 
   &:hover:not(.is-skeleton):not(.is-disabled),
   &:focus-visible:not(.is-skeleton):not(.is-disabled) {
+    --mp-avatar-ring: var(--ds-bg-panel-elevated);
     border-color: var(--ds-border-default);
     background: var(--ds-bg-panel-elevated);
 
@@ -736,11 +752,13 @@ function createdText(ms: number): string {
   }
 
   &.is-selected {
+    --mp-avatar-ring: var(--ds-bg-panel-elevated);
     border-color: var(--ds-border-strong);
     background: var(--ds-bg-panel-elevated);
   }
 
   &.is-full {
+    --mp-avatar-ring: var(--ds-bg-shell);
     background: transparent;
     cursor: default;
 
@@ -837,21 +855,31 @@ function createdText(ms: number): string {
 .tile-host {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
-.host-avatar {
-  width: 20px;
-  height: 20px;
+.skel-avatar-stack {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--ds-bg-shell);
+}
+
+.skel-avatar {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  margin-left: -7px;
+  border: 2px solid var(--ds-bg-panel);
+
+  &:first-child {
+    margin-left: 0;
+  }
 }
 
 .host-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

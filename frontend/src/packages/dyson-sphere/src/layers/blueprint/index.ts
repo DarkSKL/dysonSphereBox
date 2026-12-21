@@ -53,15 +53,22 @@ export class BlueprintDisplay {
 
   constructor(model: SphereBlueprint) {
     this.group.name = '玩家蓝图';
-    const layers = model.layers.filter(layer => layer.visible && layer.nodes.length);
-    const orbits = model.orbits.filter(orbit => orbit.visible);
-    const radii = [...layers, ...orbits].map(item => item.radius);
-    if (radii.some(r => !Number.isFinite(r) || r <= 0)) throw new Error('蓝图轨道半径无效');
-    const largestLayer = layers.reduce((max, layer) => Math.max(max, layer.radius), 0);
-    const largestOrbit = orbits.reduce((max, orbit) => Math.max(max, orbit.radius), 0);
-    const scale = Math.min(SHELL_RADIUS / largestLayer, SWARM_RADIUS / largestOrbit);
-    this.starScale = radii.length ? Math.min(1, Math.min(...radii) * scale * 0.54) : 1;
     try {
+      const layers = (Array.isArray(model?.layers) ? model.layers : [])
+        .filter(layer => layer && layer.visible && Array.isArray(layer.nodes) && layer.nodes.length &&
+          Array.isArray(layer.frames));
+      const orbits = (Array.isArray(model?.orbits) ? model.orbits : [])
+        .filter(orbit => orbit && orbit.visible);
+      const radii = [...layers, ...orbits].map(item => item.radius);
+      if (radii.some(r => !Number.isFinite(r) || r <= 0)) throw new Error('蓝图轨道半径无效');
+      const largestLayer = layers.reduce((max, layer) => Math.max(max, layer.radius), 0);
+      const largestOrbit = orbits.reduce((max, orbit) => Math.max(max, orbit.radius), 0);
+      const scale = Math.min(
+        largestLayer > 0 ? SHELL_RADIUS / largestLayer : Infinity,
+        largestOrbit > 0 ? SWARM_RADIUS / largestOrbit : Infinity,
+      );
+      this.starScale = radii.length && Number.isFinite(scale)
+        ? Math.min(1, Math.min(...radii) * scale * 0.54) : 1;
       const dense = layers.length > 4 || layers.reduce((count, layer) => count + layer.nodes.length, 0) > 2000;
       for (const layer of layers) {
         // 单层导入会投射到游戏选中的轨道。生成器常导出单位向量，此时以一万米展示层确定板格和梁宽。
@@ -82,9 +89,11 @@ export class BlueprintDisplay {
     group.quaternion.copy(layerRotation(layer.rotation));
     this.group.add(group);
     const { nodes, frames } = layerTopology(layer);
-    if (layer.shells.length) {
+    const shells = (Array.isArray(layer.shells) ? layer.shells : [])
+      .filter(shell => shell && Array.isArray(shell.nodes) && shell.nodes.length >= 3);
+    if (shells.length) {
       const panels = new PanelGeometry();
-      for (const shell of layer.shells) panels.add(shell, frames, radius, gameRadius);
+      for (const shell of shells) panels.add(shell, frames, radius, gameRadius);
       const mesh = new THREE.Mesh(panels.build(), panelMaterial(layer.id, this.daylight, this.surfaceDetail));
       mesh.name = '蓝图壳面';
       // 恒星、塔和梁先写深度，只有最终可见的板才能留下涂装模板。

@@ -2,7 +2,7 @@
 import ForumWorkspace from '../../components/forum/forum-workspace.vue'
 
 // =============== 社区个人入口页 ===============
-// 说明：声明社区「个人」子页路由元信息，直接承载本人主页资料、帖子管理、本地草稿箱及关联阅读/编辑流。
+// 说明：声明社区「个人」子页路由元信息，直接承载本人主页资料、帖子/收藏/资源管理及关联阅读流。
 definePage({meta: {layout: 'main', title: '个人', keepAlive: true}})
 </script>
 

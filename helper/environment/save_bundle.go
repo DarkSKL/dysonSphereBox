@@ -115,49 +115,66 @@ func CopySaveBundlesSafely(sourcePaths []string, targetRoot string) (int, error)
 			return 0, fmt.Errorf("附加数据未配对，请同时选择同名 .dsv 存档: %s", source)
 		}
 	}
-	created := make([]SyncedFilePlan, 0, len(paths))
-	targetHashes := make(map[string]string)
-	for _, source := range paths {
-		target := filepath.Join(targetRoot, filepath.Base(source))
-		sourceHash, _, err := HashFile(source)
-		if err != nil {
-			return 0, err
-		}
-		key := strings.ToLower(target)
-		if hash, exists := targetHashes[key]; exists && hash != sourceHash {
-			return 0, fmt.Errorf("选择的存档包含同名不同内容文件: %s", target)
-		}
-		targetHashes[key] = sourceHash
-		if info, err := os.Lstat(target); err == nil {
-			if !info.Mode().IsRegular() {
-				return 0, fmt.Errorf("目标不是普通文件: %s", target)
-			}
-			targetHash, _, err := HashFile(target)
-			if err != nil {
-				return 0, err
-			}
-			if sourceHash != targetHash {
-				return 0, fmt.Errorf("目标文件已存在且内容不同: %s", target)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return 0, err
-		}
-	}
-	for _, source := range paths {
-		target := filepath.Join(targetRoot, filepath.Base(source))
-		_, statErr := os.Lstat(target)
-		plan, err := CopySingleFileSafely(source, target, filepath.Base(source))
-		if err != nil {
-			for index := len(created) - 1; index >= 0; index-- {
-				err = errors.Join(err, RemoveFileIfHashMatches(created[index].TargetPath, created[index].SHA256))
-			}
-			return 0, err
-		}
-		if errors.Is(statErr, os.ErrNotExist) {
-			created = append(created, plan)
-		}
+	if err := copyResourceBatch(paths, targetRoot); err != nil {
+		return 0, err
 	}
 	return count, nil
+}
+
+// copyResourceBatch 职责：预检全部目标，按写入证据回滚失败批次；使用：存档、机甲和球壳导入；边界：调用方先检查文件类型和根目录授权，已有文件不参与回滚。
+func copyResourceBatch(paths []string, roots ...string) error {
+	created := make([]SyncedFilePlan, 0, len(paths)*len(roots))
+	targetHashes := make(map[string]string)
+	for _, source := range paths {
+		sourceHash, _, err := HashFile(source)
+		if err != nil {
+			return err
+		}
+		for _, targetRoot := range roots {
+			target := filepath.Join(targetRoot, filepath.Base(source))
+			key := strings.ToLower(target)
+			if hash, exists := targetHashes[key]; exists && hash != sourceHash {
+				return fmt.Errorf("选择的资源包含同名不同内容文件: %s", target)
+			}
+			targetHashes[key] = sourceHash
+			if info, err := os.Lstat(target); err == nil {
+				if !info.Mode().IsRegular() {
+					return fmt.Errorf("目标不是普通文件: %s", target)
+				}
+				targetHash, _, err := HashFile(target)
+				if err != nil {
+					return err
+				}
+				if sourceHash != targetHash {
+					return fmt.Errorf("目标文件已存在且内容不同: %s", target)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			} else if _, err := os.Lstat(target + ".dsbox.tmp"); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("目标临时文件被占用，请稍后重试: %s", target)
+			}
+		}
+	}
+	for _, targetRoot := range roots {
+		for _, source := range paths {
+			target := filepath.Join(targetRoot, filepath.Base(source))
+			_, statErr := os.Lstat(target)
+			plan, err := CopySingleFileSafely(source, target, filepath.Base(source))
+			if err == nil && errors.Is(statErr, os.ErrNotExist) {
+				created = append(created, plan)
+			}
+			if err == nil && plan.SHA256 != targetHashes[strings.ToLower(target)] {
+				err = fmt.Errorf("导入期间源文件发生变化，请重新选择")
+			}
+			if err != nil {
+				for index := len(created) - 1; index >= 0; index-- {
+					err = errors.Join(err, RemoveFileIfHashMatches(created[index].TargetPath, created[index].SHA256))
+				}
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // MoveSaveBundleSafely 成组移动或重命名存档及联机数据。

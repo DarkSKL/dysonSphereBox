@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties} from 'vue'
 
-import type {Coordinates, StarPreview} from '../../types/feedback'
+import {feedbackPreview, type Coordinates, type StarPreview} from '../../types/feedback'
 
 const props = defineProps<{quote: StarPreview; anchor: Coordinates}>()
 const emit = defineEmits<{hold: []; leave: []}>()
@@ -61,7 +61,7 @@ onBeforeUnmount(() => observer?.disconnect())
   <div ref="plane" class="quote-plane">
     <figure id="feedback-star-quote" ref="figure" class="star-preview" role="tooltip" :style="position"
       @pointerenter="emit('hold')" @pointerleave="emit('leave')">
-      <blockquote>{{ quote.preview }}</blockquote>
+      <blockquote>{{ feedbackPreview(quote.preview, 1000) }}</blockquote>
       <figcaption v-if="quote.displayName"><span aria-hidden="true">—</span><bdi>{{ quote.displayName }}</bdi></figcaption>
     </figure>
   </div>

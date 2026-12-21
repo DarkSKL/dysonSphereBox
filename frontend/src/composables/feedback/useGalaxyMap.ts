@@ -254,7 +254,9 @@ export function useGalaxyMap(foreground: Ref<boolean>) {
     viewChangedAt = performance.now()
     schedule(160)
   }, {flush: 'sync'})
-  watch(() => size.value.width > 0 && size.value.height > 0, refreshNow)
+  watch(() => size.value.width > 0 && size.value.height > 0, (ready) => {
+    if (ready && foreground.value && !currentRun) refreshNow()
+  })
   watch(foreground, (visible) => {
     revision++
     reconnecting = true

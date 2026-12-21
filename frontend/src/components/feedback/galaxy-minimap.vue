@@ -205,8 +205,8 @@ onBeforeUnmount(unbindDprListener)
   }
 }
 
-// 遮罩宽度分级：>=920px 完整面板；680-919px 收成只有圆盘与总数的紧凑版（贴在居中卡片外的右侧余白里）；更窄时隐藏，避免压住卡片。
-@container star-backdrop (max-width: 919px) {
+// 遮罩宽度分级：>=1020px 完整面板；780-1019px 收成只有圆盘与总数的紧凑版（贴在居中 640px 卡片外的右侧余白里）；更窄时隐藏，避免压住卡片。
+@container star-backdrop (max-width: 1019px) {
   .galaxy-minimap {
     top: 10px;
     right: 10px;
@@ -238,7 +238,7 @@ onBeforeUnmount(unbindDprListener)
   }
 }
 
-@container star-backdrop (max-width: 679px) {
+@container star-backdrop (max-width: 779px) {
   .galaxy-minimap {
     display: none;
   }

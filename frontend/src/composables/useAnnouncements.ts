@@ -12,6 +12,7 @@ import {
   parseAnnouncementFailure,
   type NoticeHistoryEntry,
   type NoticeItem,
+  type NoticeLatest,
 } from '../pages/services/announcement'
 import {renderAnnouncement} from '../utils/announcement-content'
 import {DEFAULT_SERVER_ADDRESS, serverEffectiveAddress} from '../pages/services/server'
@@ -92,7 +93,7 @@ export function useAnnouncements() {
   const title = computed(() => item.value?.title ?? '')
   const hasUnread = computed(() => Boolean(item.value))
   // 登录和重连可重新同步，同一公告版本在本次会话中只自动弹出一次。
-  const check = async (manual = false, reconnect = false): Promise<void> => {
+  const check = async (manual = false, reconnect = false, bootstrap?: {sessionId: string; latest: NoticeLatest; sampledAt: number}): Promise<void> => {
     const scope = currentScope()
     if (!scope) {
       if (manual) {
@@ -106,11 +107,11 @@ export function useAnnouncements() {
     checking.value = true
     const sequence = ++requestSequence
     try {
-      const session = sessionID.value || await captureAnnouncementSession()
+      const session = bootstrap?.sessionId || sessionID.value || await captureAnnouncementSession()
       if (sequence !== requestSequence || scope !== currentScope()) return
       sessionID.value = session
-      const requestStartedAt = performance.now()
-      const latest = await fetchLatestAnnouncement(session)
+      const requestStartedAt = bootstrap?.sampledAt ?? performance.now()
+      const latest = bootstrap ? bootstrap.latest : await fetchLatestAnnouncement(session)
       if (sequence !== requestSequence || scope !== currentScope()) return
       // 服务器已给出确定性结果（含“暂无公告”），同一作用域不再自动重复查询；失败分支不写入，允许重试。
       automaticScope = scope

@@ -21,6 +21,10 @@ const (
 	// 使用：AccountService.Register 调用。
 	// 边界：注册成功不会签发 token。
 	APIURLRegister = "/base/register"
+	// APIURLDefaultAvatars 是获取官方默认头像列表的接口路径（GET，公开）。
+	// 使用：账号服务在注册和资料编辑时读取预设头像选项。
+	// 边界：接口不要求登录，只返回服务端维护的官方头像元数据。
+	APIURLDefaultAvatars = "/base/defaultAvatars"
 	// APIURLEmailCode 职责：描述匿名邮箱发码路径；使用：注册与重置密码；边界：请求须提交图形验证码，无需鉴权。
 	APIURLEmailCode = "/base/emailCode"
 	// APIURLResetPassword 职责：描述邮箱重置密码路径；使用：忘记密码；边界：无需原密码或登录 token。
@@ -175,6 +179,24 @@ type AccountRegisterRequest struct {
 	EmailCode string `json:"emailCode"`
 	// NickName 职责：昵称；使用：缺省等于用户名；边界：可选。
 	NickName string `json:"nickName,omitempty"`
+	// HeaderImg 职责：指定官方默认头像；使用：注册时透传用户选中的头像 URL 或 ID；边界：空值省略并由服务端分配默认头像。
+	HeaderImg string `json:"headerImg,omitempty"`
+}
+
+// AccountDefaultAvatar 是官方默认头像的展示元数据。
+// 使用：前端注册和资料编辑的预设头像选择器。
+// 边界：只描述服务端返回的 ID、名称和相对 URL，不负责地址解析。
+type AccountDefaultAvatar struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// AccountDefaultAvatarsData 承载官方默认头像列表响应。
+// 使用：解码 GET /base/defaultAvatars 的 data 字段。
+// 边界：列表顺序由服务端维护，客户端只过滤无效空条目。
+type AccountDefaultAvatarsData struct {
+	List []AccountDefaultAvatar `json:"list"`
 }
 
 // AccountRegisterData 是注册接口返回的数据。

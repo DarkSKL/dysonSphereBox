@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,25 @@ import (
 // errInvalidOSSLocation 职责：报告不允许的 Location；使用：媒体和文件错误映射；边界：不包含签名 URL。
 var errInvalidOSSLocation = errors.New("OSS 跳转地址无效")
 
+// IsInvalidOSSLocation 职责：识别被拒绝的 OSS 跳转；使用：市场错误提示；边界：不向外暴露目标地址或传输错误。
+func IsInvalidOSSLocation(err error) bool {
+	return errors.Is(err, errInvalidOSSLocation)
+}
+
+// tunFakeIPv4 职责：标识 TUN 合成地址；使用：仅允许通过检查的 HTTPS 域名拨号；边界：仍然拒绝直接使用此段的 IP 字面量。
+var tunFakeIPv4 = netip.MustParsePrefix("198.18.0.0/15")
+
+// ossDomainName 职责：核对完整 DNS 主机名；使用：限定合成地址例外；边界：仅匹配规范化的 ASCII 域名，拒绝单标签和数字顶级域。
+var ossDomainName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// domainFakeIPKey 职责：标记本次域名请求；使用：从跳转检查传递到实际拨号；边界：不写入请求头或共享客户端。
+type domainFakeIPKey struct{}
+
+// allowsDomainFakeIP 职责：读取单次请求标记；使用：拨号前复核；边界：默认不允许合成地址。
+func allowsDomainFakeIP(ctx context.Context) bool {
+	return ctx.Value(domainFakeIPKey{}) == true
+}
+
 // globalOSSIPv6 职责：限定公网 IPv6 的全局单播前缀；使用：实际拨号和字面量校验；边界：仍需检查特殊用途地址。
 var globalOSSIPv6 = netip.MustParsePrefix("2000::/3")
 
@@ -32,7 +52,7 @@ var specialOSSNetworks = []netip.Prefix{
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
+	tunFakeIPv4,
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
@@ -59,22 +79,31 @@ func isPublicOSSIP(ip netip.Addr) bool {
 	return true
 }
 
+// checkOSSDialAddress 职责：核对 DNS 解析后的实际目标；使用：每次建立连接前执行；边界：域名例外只覆盖 TUN 合成网段，不放宽其他特殊地址。
+func checkOSSDialAddress(ctx context.Context, _, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil || target.Addr().Zone() != "" {
+		return errInvalidOSSLocation
+	}
+	addr := target.Addr()
+	if isPublicOSSIP(addr) || (allowsDomainFakeIP(ctx) && tunFakeIPv4.Contains(addr.Unmap())) {
+		return nil
+	}
+	return errInvalidOSSLocation
+}
+
 // sharedOSSHTTPClient 职责：复用直连请求的标准连接池；使用：媒体和文件流；边界：校验 TLS、不走代理、没有 Cookie Jar，禁止继续重定向。
 var sharedOSSHTTPClient = sync.OnceValue(func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	// HTTPS 也必须经受控拨号，随后由标准库使用系统根证书核验原始主机名。
+	transport.DialTLS = nil
+	transport.DialTLSContext = nil
 	transport.TLSClientConfig = nil
 	dialer := net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		// 校验 DNS 解析后的实际拨号地址，避免域名解析到私网或两次解析结果不同。
-		ControlContext: func(_ context.Context, _, address string, _ syscall.RawConn) error {
-			ip, err := netip.ParseAddrPort(address)
-			if err != nil || !isPublicOSSIP(ip.Addr()) {
-				return errInvalidOSSLocation
-			}
-			return nil
-		},
+		Timeout:        30 * time.Second,
+		KeepAlive:      30 * time.Second,
+		ControlContext: checkOSSDialAddress,
 	}
 	transport.DialContext = dialer.DialContext
 	return &http.Client{
@@ -110,7 +139,8 @@ func openOSSRedirect(ctx context.Context, desc *api.ApiDesc, input request.Input
 		return nil, errInvalidOSSLocation
 	}
 	bracketed := strings.HasPrefix(req.URL.Host, "[")
-	if ip, err := netip.ParseAddr(host); err == nil {
+	ip, ipErr := netip.ParseAddr(host)
+	if ipErr == nil {
 		if bracketed != ip.Is6() || !isPublicOSSIP(ip) {
 			return nil, errInvalidOSSLocation
 		}
@@ -121,6 +151,10 @@ func openOSSRedirect(ctx context.Context, desc *api.ApiDesc, input request.Input
 		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
 			return nil, errInvalidOSSLocation
 		}
+	}
+	// 保留 URL 域名用于 TLS 验证。仅向此请求的拨号上下文授权，IP 字面量始终执行公网检查。
+	if ipErr != nil && len(host) <= 253 && ossDomainName.MatchString(host) {
+		req = req.WithContext(context.WithValue(ctx, domainFakeIPKey{}, true))
 	}
 	media := desc.Response == api.RangeResponse
 	if media && input.Range != "" {

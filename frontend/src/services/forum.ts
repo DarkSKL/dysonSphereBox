@@ -1,3 +1,4 @@
+import {loadCommunityBootstrap} from './community'
 import {ref, shallowRef} from 'vue'
 import * as forumBindings from '../../wailsjs/go/forum/ForumService'
 import {forum as forumModels} from '../../wailsjs/go/models'
@@ -7,6 +8,10 @@ import {readUserMutedDetails, type ForumModerationTargetType, type UserMutedDeta
 import {normalizeCoCreatorDirections, normalizeCoCreatorPrivileges, normalizeCoCreatorProfile} from './cocreator'
 import type {
   ForumAuthorProfile,
+  ForumFavoritePostPage,
+  ForumPostLikeResult,
+  ForumPostFavoriteResult,
+  ForumReplyLikeResult,
   ForumCategory,
   ForumCoverAction,
   ForumDeleteReplyResult,
@@ -18,6 +23,7 @@ import type {
   ForumMyPostDetail,
   ForumMyPostFilterStatus,
   ForumMyPostSummary,
+  ForumMySection,
   ForumMyTitleCenter,
   ForumPage,
   ForumPostDetail,
@@ -207,6 +213,7 @@ export function createForumRequestId(): string {
 
 /** 读取论坛分类，显式刷新时跳过 Go 层已保存的结果。 */
 export async function fetchForumCategories(force = false, snapshotOnly = false): Promise<ForumCategory[]> {
+  if (!force && !snapshotOnly) return (await loadCommunityBootstrap()).forumCategories as ForumCategory[]
   return runSessionCall('Categories', (sessionKey) =>
     forumBindings.Categories(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumCategory[]>
@@ -224,11 +231,31 @@ export interface FetchForumPostsInput {
   snapshotOnly?: boolean
 }
 
+/** 老服务端缺省互动字段时，统一按零值交给共享缓存。 */
+function normalizePostInteractions<T extends Partial<Pick<ForumPostSummary, 'viewCount' | 'likeCount' | 'favoriteCount' | 'liked' | 'favorited'>>>(post: T) {
+  return {
+    ...post,
+    viewCount: post.viewCount ?? 0,
+    likeCount: post.likeCount ?? 0,
+    favoriteCount: post.favoriteCount ?? 0,
+    liked: post.liked ?? false,
+    favorited: post.favorited ?? false,
+  }
+}
+
+function normalizeReply(reply: ForumReply): ForumReply {
+  return {...reply, likeCount: reply.likeCount ?? 0, liked: reply.liked ?? false, subReplies: reply.subReplies?.map(normalizeReply)}
+}
+
+function normalizePage<T, R>(page: ForumPage<T>, normalize: (item: T) => R): ForumPage<R> {
+  return {...page, list: (page.list ?? []).map(normalize)}
+}
+
 /** 读取公开帖子分页列表，支持按分类、作者、关键词、仅看精华及排序条件筛选。 */
 export async function fetchForumPosts(
   input: FetchForumPostsInput,
 ): Promise<ForumPage<ForumPostSummary>> {
-  return runSessionCall('Posts', (sessionKey) =>
+  const result = await runSessionCall('Posts', (sessionKey) =>
     forumBindings.Posts(forumModels.PostListRequest.createFrom({
       categoryId: input.categoryId ?? 0,
       authorId: input.authorId ?? 0,
@@ -241,7 +268,8 @@ export async function fetchForumPosts(
       snapshotOnly: input.snapshotOnly,
       sessionKey,
     })),
-  ) as Promise<ForumPage<ForumPostSummary>>
+  ) as ForumPage<ForumPostSummary>
+  return normalizePage(result, normalizePostInteractions)
 }
 
 /** 读取作者公开主页资料与创作统计。 */
@@ -249,14 +277,20 @@ export async function fetchForumAuthorProfile(authorId: number, force = false, s
   const result = await runSessionCall('AuthorProfile', (sessionKey) =>
     forumBindings.AuthorProfile(forumModels.AuthorProfileRequest.createFrom({sessionKey, authorId, force, snapshotOnly})),
   )
+  return normalizeForumAuthor(result)
+}
+
+/** 对齐独立档案与聚合档案的前端结构。 */
+export function normalizeForumAuthor(result: forumModels.AuthorProfile): ForumAuthorProfile {
   const coCreator = result.coCreator
   return {
     ...result,
+    stats: {...result.stats, likeCount: result.stats?.likeCount ?? 0},
     coCreator: coCreator ? {
       ...coCreator,
       directions: normalizeCoCreatorDirections(coCreator.directions),
       profile: coCreator.profile ? normalizeCoCreatorProfile(coCreator.profile) : null,
-      pinnedPosts: (coCreator.pinnedPosts ?? []) as ForumPostSummary[],
+      pinnedPosts: (coCreator.pinnedPosts ?? []).map(normalizePostInteractions),
     } : undefined,
     governanceTarget: result.governanceTarget ?? undefined,
   } as ForumAuthorProfile
@@ -291,7 +325,7 @@ export interface FetchForumMyPostsInput {
 
 /** 读取当前登录作者的「我的帖子」分页列表。 */
 export async function fetchForumMyPosts(input: FetchForumMyPostsInput): Promise<ForumPage<ForumMyPostSummary>> {
-  return runSessionCall('MyPosts', (sessionKey) =>
+  const result = await runSessionCall('MyPosts', (sessionKey) =>
     forumBindings.MyPosts(forumModels.MyPostListRequest.createFrom({
       sessionKey,
       status: input.status ?? 'all',
@@ -301,18 +335,21 @@ export async function fetchForumMyPosts(input: FetchForumMyPostsInput): Promise<
       force: Boolean(input.force),
       snapshotOnly: input.snapshotOnly,
     })),
-  ) as Promise<ForumPage<ForumMyPostSummary>>
+  ) as ForumPage<ForumMyPostSummary>
+  return normalizePage(result, normalizePostInteractions)
 }
 
 /** 读取作者私有帖子完整详情，用于编辑回填及待审/驳回/下架帖私读。 */
 export async function fetchForumMyPostDetail(postId: number, force = false, snapshotOnly = false): Promise<ForumMyPostDetail> {
-  return runSessionCall('MyPostDetail', (sessionKey) =>
+  const result = await runSessionCall('MyPostDetail', (sessionKey) =>
     forumBindings.MyPostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force, snapshotOnly})),
-  ) as Promise<ForumMyPostDetail>
+  ) as ForumMyPostDetail
+  return normalizePostInteractions(result)
 }
 
 /** 读取服务端当前生效的论坛内容与附件限制配置（由服务端 config.yaml 驱动）。 */
 export async function fetchForumLimits(force = false, snapshotOnly = false): Promise<ForumLimits> {
+  if (!force && !snapshotOnly) return (await loadCommunityBootstrap()).forumLimits as ForumLimits
   const result = await runSessionCall('Limits', (sessionKey) =>
     forumBindings.Limits(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   )
@@ -341,9 +378,10 @@ export function withdrawForumReplyByModerator(postId: number, replyId: number, r
 
 /** 读取当前登录作者的托管配额与各状态帖子统计。 */
 export async function fetchForumMyOverview(force = false, snapshotOnly = false): Promise<ForumMyOverview> {
-  return runSessionCall('MyOverview', (sessionKey) =>
+  const result = await runSessionCall('MyOverview', (sessionKey) =>
     forumBindings.MyOverview(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
-  ) as Promise<ForumMyOverview>
+  ) as ForumMyOverview
+  return {...result, favoriteCount: result.favoriteCount ?? 0}
 }
 
 /** 读取当前登录用户的永久头衔库、当前佩戴状态与等级成长进度。 */
@@ -362,6 +400,7 @@ export async function equipForumMyTitle(titleCode: string): Promise<ForumMyTitle
 
 /** 读取服务端聚合编译后的头衔自定义 CSS 与内容版本号。 */
 export async function fetchForumTitleStylesheet(force = false, snapshotOnly = false): Promise<ForumTitleStylesheet> {
+  if (!force && !snapshotOnly) return (await loadCommunityBootstrap()).titleStylesheet
   return runSessionCall('TitleStylesheet', (sessionKey) =>
     forumBindings.TitleStylesheet(forumModels.SessionRequest.createFrom({sessionKey, force, snapshotOnly})),
   ) as Promise<ForumTitleStylesheet>
@@ -369,15 +408,17 @@ export async function fetchForumTitleStylesheet(force = false, snapshotOnly = fa
 
 /** 读取帖子详情，刷新资源状态时跳过 Go 层已保存的结果。 */
 export async function fetchForumPostDetail(postId: number, force = false, snapshotOnly = false): Promise<ForumPostDetail> {
-  return runSessionCall('PostDetail', (sessionKey) =>
+  const result = await runSessionCall('PostDetail', (sessionKey) =>
     forumBindings.PostDetail(forumModels.PostDetailRequest.createFrom({sessionKey, postId, force, snapshotOnly})),
-  ) as Promise<ForumPostDetail>
+  ) as ForumPostDetail
+  return normalizePostInteractions(result)
 }
 
 export async function fetchForumReplies(postId: number, page: number, pageSize: number, force = false, snapshotOnly = false): Promise<ForumPage<ForumReply>> {
-  return runSessionCall('Replies', (sessionKey) =>
+  const result = await runSessionCall('Replies', (sessionKey) =>
     forumBindings.Replies(forumModels.ReplyListRequest.createFrom({sessionKey, postId, page, pageSize, force, snapshotOnly})),
-  ) as Promise<ForumPage<ForumReply>>
+  ) as ForumPage<ForumReply>
+  return normalizePage(result, normalizeReply)
 }
 
 /** 分页读取指定顶层主楼下的全部可见子回复。 */
@@ -389,7 +430,7 @@ export async function fetchForumReplyChildren(
   force = false,
   snapshotOnly = false,
 ): Promise<ForumPage<ForumReply>> {
-  return runSessionCall('ReplyChildren', (sessionKey) =>
+  const result = await runSessionCall('ReplyChildren', (sessionKey) =>
     forumBindings.ReplyChildren(forumModels.ReplyChildrenRequest.createFrom({
       sessionKey,
       postId,
@@ -399,7 +440,8 @@ export async function fetchForumReplyChildren(
       force,
       snapshotOnly,
     })),
-  ) as Promise<ForumPage<ForumReply>>
+  ) as ForumPage<ForumReply>
+  return normalizePage(result, normalizeReply)
 }
 
 /** 定位单条回复所在的主楼页码与子回复页码，供站内信与审核通知一键直达。 */
@@ -461,7 +503,7 @@ export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number;
 // 说明：跨路由跳转到社区个人页时传递目标分区与筛选状态，仅在匹配当前已验证会话时消费一次。
 export const forumSelfStudioTarget = shallowRef<{
   sessionKey: string
-  section?: 'posts' | 'drafts'
+  section?: ForumMySection
   status?: ForumMyPostFilterStatus
   force?: boolean
 } | null>(null)
@@ -606,7 +648,7 @@ export interface PublishForumReplyPayload {
 }
 
 export async function publishForumReply(payload: PublishForumReplyPayload): Promise<ForumReply> {
-  return runSessionCall('PublishReply', (sessionKey) =>
+  const result = await runSessionCall('PublishReply', (sessionKey) =>
     forumBindings.PublishReply(forumModels.PublishReplyRequest.createFrom({
       sessionKey,
       postId: payload.postId,
@@ -616,7 +658,8 @@ export async function publishForumReply(payload: PublishForumReplyPayload): Prom
       replyToReplyId: payload.replyToReplyId || 0,
       images: payload.images ?? [],
     })),
-  ) as Promise<ForumReply>
+  ) as ForumReply
+  return normalizeReply(result)
 }
 
 export async function reportForumTarget(targetType: ForumReportTargetType, targetId: number, reason: string): Promise<{id: number}> {
@@ -673,7 +716,7 @@ export async function selectForumImages(maxCount: number): Promise<{files: Forum
   }
 }
 
-export type CropImageKind = 'avatar' | 'authorBanner' | 'postCover'
+export type CropImageKind = 'avatar' | 'authorBanner' | 'postCover' | 'resourceCover'
 export const cropImageTypes: readonly string[] = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']
 let cropImageDialogOpen = false
 
@@ -776,4 +819,56 @@ export function consumePendingForumModTarget(): PendingForumModTarget | null {
   const current = pendingForumModTarget.value
   pendingForumModTarget.value = null
   return current
+}
+
+/** 按浏览意图获取帖子聚合结果。 */
+export async function fetchForumPostBundle(postId: number, page: number, pageSize: number, recordView: boolean, force = false, snapshotOnly = false) {
+  const result = await runSessionCall('PostBundle', (sessionKey) => forumBindings.PostBundle(
+    forumModels.PostBundleRequest.createFrom({sessionKey, postId, replyPage: page, replyPageSize: pageSize, recordView, force, snapshotOnly}),
+  ))
+  return {
+    post: normalizePostInteractions(result.post as ForumPostDetail),
+    author: normalizeForumAuthor(result.author),
+    replies: normalizePage(result.replies as ForumPage<ForumReply>, normalizeReply),
+    authorRecentPosts: (result.authorRecentPosts ?? []).map(post => normalizePostInteractions(post as ForumPostSummary)),
+  }
+}
+
+/** 设置当前账号的帖子点赞状态。 */
+export async function setForumPostLike(postId: number, liked: boolean): Promise<ForumPostLikeResult> {
+  const result = await runSessionCall('SetPostLike', (sessionKey) => forumBindings.SetPostLike(sessionKey, postId, liked))
+  return {...result, liked: result.liked ?? false, likeCount: result.likeCount ?? 0}
+}
+
+/** 设置当前账号的帖子收藏状态，失效收藏可直接移除。 */
+export async function setForumPostFavorite(postId: number, favorited: boolean): Promise<ForumPostFavoriteResult> {
+  const result = await runSessionCall('SetPostFavorite', (sessionKey) => forumBindings.SetPostFavorite(sessionKey, postId, favorited))
+  return {...result, favorited: result.favorited ?? false, favoriteCount: result.favoriteCount ?? 0}
+}
+
+/** 设置当前账号对主楼或子回复的点赞状态。 */
+export async function setForumReplyLike(postId: number, replyId: number, liked: boolean): Promise<ForumReplyLikeResult> {
+  const result = await runSessionCall('SetReplyLike', (sessionKey) => forumBindings.SetReplyLike(sessionKey, postId, replyId, liked))
+  return {...result, liked: result.liked ?? false, likeCount: result.likeCount ?? 0}
+}
+
+export interface FetchForumMyFavoritesInput {
+  force?: boolean
+  snapshotOnly?: boolean
+  page: number
+  pageSize: number
+  categoryId?: number
+  keyword?: string
+}
+
+/** 读取我的收藏，保留失效项并规范化仍公开的帖子摘要。 */
+export async function fetchForumMyFavorites(input: FetchForumMyFavoritesInput): Promise<ForumFavoritePostPage> {
+  const result = await runSessionCall('ListMyFavorites', (sessionKey) =>
+    forumBindings.ListMyFavorites(sessionKey, forumModels.ListMyFavoritesQuery.createFrom(input)),
+  )
+  return normalizePage(result, (item) => ({
+    ...item,
+    unavailableReason: item.available ? '' : item.unavailableReason === 'deleted' ? 'deleted' : 'unavailable',
+    post: item.available && item.post ? normalizePostInteractions(item.post) as ForumPostSummary : undefined,
+  }))
 }

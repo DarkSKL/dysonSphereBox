@@ -17,3 +17,11 @@ export function MarkAllRead(arg1) {
 export function MarkRead(arg1, arg2) {
   return window['go']['system']['NotificationService']['MarkRead'](arg1, arg2);
 }
+
+export function Remove(arg1, arg2) {
+  return window['go']['system']['NotificationService']['Remove'](arg1, arg2);
+}
+
+export function RemoveAllRead(arg1) {
+  return window['go']['system']['NotificationService']['RemoveAllRead'](arg1);
+}

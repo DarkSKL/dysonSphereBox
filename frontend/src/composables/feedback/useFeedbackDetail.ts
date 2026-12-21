@@ -1,9 +1,9 @@
-import {computed, onScopeDispose, ref, watch, type Ref} from 'vue'
+import {computed, nextTick, onScopeDispose, ref, watch, type Ref} from 'vue'
 
 import {accountSessionKey} from '../../pages/services/account'
 import {isCancelledError} from '@tanstack/vue-query'
 import {FeedbackError} from '../../services/feedback'
-import {commitFeedback, feedbackRepository} from '../../services/feedback-repository'
+import {commitFeedback, feedbackRepository, projectLocatedDetail} from '../../services/feedback-repository'
 import type {StarDetail} from '../../types/feedback'
 
 const DISCUSSION_PAGE_SIZE = 20
@@ -21,11 +21,14 @@ function isNewerVersion(candidate: string, baseline: string): boolean {
 export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (starId: string) => void) {
   const target = ref('')
   const highlightedEntry = ref('')
+  const locate = ref('')
   const page = ref(1)
   const busy = ref(false)
   const unavailable = ref(false)
-  const query = feedbackRepository.detail.use(() => target.value
-    ? [target.value, page.value, DISCUSSION_PAGE_SIZE] : undefined,
+  const detailKey = () => locate.value
+    ? [target.value, 1, DISCUSSION_PAGE_SIZE, locate.value] as const
+    : [target.value, page.value, DISCUSSION_PAGE_SIZE] as const
+  const query = feedbackRepository.detail.use(() => target.value ? detailKey() : undefined,
     () => foreground.value && !unavailable.value)
   const detail = computed(() => {
     const data = query.data.value
@@ -47,6 +50,7 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
     targetEpoch++
     refreshSeq++
     target.value = ''
+    locate.value = ''
     highlightedEntry.value = ''
     page.value = 1
     busy.value = false
@@ -55,11 +59,22 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
     pendingSeenVersion = ''
   }
 
-  function open(starId: string, contentId = ''): void {
+  function open(starId: string, locateEntryId = ''): void {
     close()
     target.value = starId
-    highlightedEntry.value = contentId
-    void refresh()
+    locate.value = locateEntryId
+    void refresh(false, !!locateEntryId)
+  }
+
+  // 只滚动已渲染的当前星条目，重复打开同一通知也能重新定位。
+  async function highlight(id: string): Promise<void> {
+    const epoch = targetEpoch
+    highlightedEntry.value = id
+    await nextTick()
+    if (epoch !== targetEpoch || !foreground.value || highlightedEntry.value !== id) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      document.documentElement.classList.contains('ds-page-animations-off')
+    document.getElementById('feedback-entry-' + id)?.scrollIntoView({block: 'center', behavior: reduce ? 'auto' : 'smooth'})
   }
 
   // 仅推进到当前页实际收到的已公开玩家留言，审核游标使用精确的十进制字符串。
@@ -100,11 +115,10 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
   async function refresh(quiet = false, force = false): Promise<void> {
     if (!target.value || (unavailable.value && quiet)) return
     const seq = ++refreshSeq
-    const starId = target.value
     if (!quiet) busy.value = true
     unavailable.value = false
     try {
-      await feedbackRepository.detail.load([starId, page.value, DISCUSSION_PAGE_SIZE], force || quiet)
+      await feedbackRepository.detail.load(detailKey(), force)
     } catch {
       // 当前目标的查询错误由详情面板展示。
     } finally {
@@ -112,16 +126,25 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
     }
   }
 
-  watch([query.data, query.dataUpdatedAt, query.error], ([data, , failure]) => {
-    if (!target.value) return
+  // SSE 可能取消首个请求并由订阅者重读，按实际交付的结果完成定位，避免取消后丢失页码和高亮。
+  watch([query.data, query.dataUpdatedAt, query.error, query.isFetching], ([data, , failure, fetching]) => {
+    if (!target.value || fetching) return
     if (data?.withdrawn || (failure instanceof FeedbackError && failure.reason === 'unavailable')) {
       clearUnavailable(target.value)
     } else if (data?.starId === target.value) {
+      if (locate.value && !failure) {
+        const id = locate.value
+        page.value = projectLocatedDetail(data, DISCUSSION_PAGE_SIZE)
+        locate.value = ''
+        void highlight(id)
+      }
       void markSeen(data, targetEpoch)
     }
   })
 
   function changePage(next: number): void {
+    locate.value = ''
+    highlightedEntry.value = ''
     page.value = next
     void refresh(false, true)
   }
@@ -129,6 +152,6 @@ export function useFeedbackDetail(foreground: Ref<boolean>, onUnavailable: (star
   watch(accountSessionKey, close, {flush: 'sync'})
   onScopeDispose(close)
 
-  return {target, detail, highlightedEntry, busy, error, unavailable, refresh, open, close, changePage, clearUnavailable}
+  return {target, page, detail, highlightedEntry, highlight, busy, error, unavailable, refresh, open, close, changePage, clearUnavailable}
 }
 

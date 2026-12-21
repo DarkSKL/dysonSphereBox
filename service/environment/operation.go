@@ -498,7 +498,7 @@ func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(ki
 	itemStateByID := map[string]string{}
 	resolver := environmentHelper.Resolver{}
 	currentRoots := map[string]string{
-		"mod":       resolver.ResolveModRoot().Path,
+		"mod":       normalizeBepInExRoot(resolver.ResolveModRoot().Path),
 		"blueprint": resolver.ResolveBlueprintRoot().Path,
 	}
 
@@ -602,7 +602,7 @@ func (service *EnvironmentManagerService) inspectSyncedRecord(record environment
 		issue.Message = "当前目标根目录不可用，已标记冲突"
 		return issue, true
 	}
-	if !sameCleanPath(record.TargetRootPath, currentRoot) {
+	if record.Kind == "mod" && !modTargetRootMatches(record.TargetRootPath, currentRoot) || record.Kind != "mod" && !sameCleanPath(record.TargetRootPath, currentRoot) {
 		issue.State = environmentHelper.EnvironmentStateConflict
 		issue.Reason = "root_changed"
 		issue.Message = "目标根目录已变化，旧同步记录需要人工确认"
@@ -657,10 +657,19 @@ func (service *EnvironmentManagerService) syncedRecordTargetMatchesCurrentRoot(r
 		return false
 	}
 	if record.Kind == "mod" {
-		return true
+		expected := filepath.Join(currentRoot, filepath.FromSlash(record.RelativePath))
+		if sameCleanPath(record.TargetPath, expected) {
+			return true
+		}
+		legacy := filepath.Join(currentRoot, "plugins", filepath.FromSlash(record.RelativePath))
+		return sameCleanPath(record.TargetPath, legacy)
 	}
 	expectedTarget := filepath.Join(currentRoot, filepath.FromSlash(record.RelativePath))
 	return sameCleanPath(record.TargetPath, expectedTarget)
+}
+
+func modTargetRootMatches(recorded, current string) bool {
+	return sameCleanPath(recorded, current) || sameCleanPath(recorded, filepath.Join(current, "plugins"))
 }
 
 // markEnvItemState 更新单个资源状态。
@@ -685,12 +694,21 @@ func (service *EnvironmentManagerService) currentTargetRootForKind(kind string) 
 	resolver := environmentHelper.Resolver{}
 	switch kind {
 	case "mod":
-		return resolver.ResolveModRoot().Path
+		return normalizeBepInExRoot(resolver.ResolveModRoot().Path)
 	case "blueprint":
 		return resolver.ResolveBlueprintRoot().Path
 	default:
 		return ""
 	}
+}
+
+// normalizeBepInExRoot 将标准 plugins 根统一为 BepInEx 根，兼容历史配置。
+func normalizeBepInExRoot(path string) string {
+	clean := filepath.Clean(path)
+	if strings.EqualFold(filepath.Base(clean), "plugins") && strings.EqualFold(filepath.Base(filepath.Dir(clean)), "BepInEx") {
+		return filepath.Dir(clean)
+	}
+	return clean
 }
 
 // operationRecordToDTO 将持久化 operation 转为前端 DTO。

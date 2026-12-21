@@ -1,6 +1,6 @@
 import { HelpCircle } from '@lucide/vue'
 import { NButton, NTooltip, useDialog, useMessage } from 'naive-ui'
-import { computed, h, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { CancelRemotePackageInstall, ContinueRemotePackageInstall, InstallRemotePackage, ListInstallProgressSnapshots, UninstallRemotePackage } from '../../../wailsjs/go/modDependence/InstallerService'
 import { GetRemotePackageList, RefreshRemotePackageList, ResolveThunderstorePackage } from '../../../wailsjs/go/modDependence/MarketplaceService'
@@ -12,6 +12,9 @@ import { consumePendingForumModTarget, pendingForumModTarget } from '../../servi
 import type { InstallConflictAction, InstallProgressPayload } from '../../types/mod'
 import { formatDownloadSpeed, formatErrorMessage } from '../../utils/format'
 import { useModDescriptionTranslation } from './useModDescriptionTranslation'
+import { classifyMod, marketActions, marketError, marketRepository, modKey } from '../../services/market'
+import type { MarketTab, ModMetaItem, ModPack, ModSort } from '../../types/market'
+import { useResourceMarket } from './useResourceMarket'
 
 // =============== 模组页面状态组合 ===============
 // 说明：集中维护模组市场页的远端列表、安装进度、冲突处理与前置框架状态。
@@ -61,6 +64,62 @@ export const useModPageState = () => {
   const dialog = useDialog()
   const message = useMessage()
 
+  // =============== 模组分类、跨版本互动和社区模组 ===============
+  // 说明：两页签共享搜索与中文分类。服务器不可用时保留原生 Thunderstore 检索与安装。
+  const activeMarketTab = ref<MarketTab>('thunderstore')
+  const active = ref(true)
+  const community = useResourceMarket({
+    mode: 'community',
+    enabled: () => activeMarketTab.value === 'community',
+    onOpen: () => { activeMarketTab.value = 'community'; dialogVisible.value = false },
+  })
+  const selectedModCategoryId = community.modCategoryId
+  const sortBy = ref<ModSort>('latest')
+  const modCategories = community.modCategories
+  const meta = marketRepository.modMeta.use(() => true, () => active.value)
+  const marketUnsupported = computed(() => community.marketUnsupported.value ||
+    (meta.error.value != null && marketError(meta.error.value).reason === 'marketUnsupported'))
+  const modMetaMap = computed<Record<string, ModMetaItem>>(() =>
+    Object.fromEntries((meta.data.value?.items ?? []).map(item => [item.modKey, item])))
+  const modVoteThreshold = computed(() => meta.data.value?.voteThreshold || community.modVoteThreshold.value || 3)
+  const modActionKeys = ref(new Set<string>())
+  const resolveModCategories = (pack: ModPack) =>
+    classifyMod(pack, modCategories.value, modMetaMap.value[modKey(pack)], modVoteThreshold.value)
+  const performModAction = async (pack: ModPack, action: () => Promise<unknown>): Promise<void> => {
+    const key = modKey(pack)
+    if (marketUnsupported.value) { message.info('当前服务器暂未开启资源市场服务'); return }
+    if (modActionKeys.value.has(key) || !community.requireLogin()) return
+    modActionKeys.value.add(key)
+    try { await action() }
+    catch (error) { message.error(marketError(error).message) }
+    finally { modActionKeys.value.delete(key) }
+  }
+  const toggleModLike = (pack: ModPack) => performModAction(pack, () =>
+    marketActions.setModLike(pack, !modMetaMap.value[modKey(pack)]?.likedByMe))
+  const voteModCategories = (pack: ModPack, categoryIds: number[]) => performModAction(pack, async () => {
+    if (categoryIds.length > 2 || new Set(categoryIds).size !== categoryIds.length ||
+      categoryIds.some(id => !modCategories.value.some(c => c.id === id))) {
+      message.warning('请选择最多两个已启用的不同分类')
+      return
+    }
+    await marketActions.voteModCategories(pack, categoryIds)
+    message.success(categoryIds.length ? '已提交分类建议' : '已撤回分类建议')
+  })
+
+  // 只有全局排序或筛选需要完整索引，默认最新排序继续使用原始分页。
+  const needsCatalog = computed(() => sortBy.value !== 'latest' || selectedModCategoryId.value > 0)
+  const rankedPage = async (keyword: string, page: number, force: boolean) => {
+    const all = await marketRepository.thunderstore.load(keyword, force)
+    const items = (all ?? []).filter(pack => !selectedModCategoryId.value ||
+      resolveModCategories(pack).some(c => c.id === selectedModCategoryId.value))
+    if (sortBy.value === 'downloads') items.sort((a, b) => b.downloadCount - a.downloadCount)
+    if (sortBy.value === 'likes') {
+      const counts = modMetaMap.value
+      items.sort((a, b) => (counts[modKey(b)]?.likeCount ?? 0) - (counts[modKey(a)]?.likeCount ?? 0))
+    }
+    return {page, total: items.length, list: items.slice((page - 1) * pageSize, page * pageSize)}
+  }
+
   let loadMoreObserver: IntersectionObserver | null = null
   let disposeInstallProgressListener: (() => void) | null = null
   let searchRefreshTimer: number | undefined
@@ -84,7 +143,7 @@ export const useModPageState = () => {
 })
   const isManualSource = computed(() => selectedSource.value === 'manual')
   const canLoadMorePackages = computed(() => {
-  return canOpenModPage.value && !isManualSource.value && !isLoadingPackages.value && !hasLoadedAllPackages.value
+  return activeMarketTab.value === 'thunderstore' && !isManualSource.value && !isLoadingPackages.value && !hasLoadedAllPackages.value
 })
   const canInstallPackages = computed(() => {
   return canOpenModPage.value && isBepInExInstalled.value
@@ -139,9 +198,11 @@ export const useModPageState = () => {
   isLoadingPackages.value = true
   packageLoadError.value = ''
   try {
-    const result = showFeedback && replace
-      ? await RefreshRemotePackageList(source, page, pageSize, keyword)
-      : await GetRemotePackageList(source, page, pageSize, keyword)
+    const result = needsCatalog.value
+      ? await rankedPage(keyword, page, showFeedback && replace)
+      : showFeedback && replace
+        ? await RefreshRemotePackageList(source, page, pageSize, keyword)
+        : await GetRemotePackageList(source, page, pageSize, keyword)
     if (requestSeq !== packageQuerySeq) {
       return
     }
@@ -294,6 +355,14 @@ export const useModPageState = () => {
     window.clearTimeout(searchRefreshTimer)
     searchRefreshTimer = undefined
   }
+  if (activeMarketTab.value === 'community') {
+    await community.refresh()
+    return
+  }
+  if (showFeedback) {
+    void marketRepository.dictionary.refresh(true)
+    void marketRepository.modMeta.refresh(true)
+  }
   await loadPackagePage(1, true, showFeedback)
   await nextTick()
   observeLoadMoreTarget()
@@ -308,7 +377,7 @@ export const useModPageState = () => {
   }
   searchRefreshTimer = window.setTimeout(() => {
     searchRefreshTimer = undefined
-    if (!canOpenModPage.value) {
+    if (activeMarketTab.value !== 'thunderstore' || !active.value) {
       return
     }
     void refreshPackages(false)
@@ -723,9 +792,6 @@ export const useModPageState = () => {
     if (canOpenModPage.value) {
       await refreshBepInExAvailability()
       await syncInstalledPackageKeys()
-      if (packageList.value.length === 0 && !isLoadingPackages.value) {
-        await refreshPackages(false)
-      }
     } else {
       isBepInExInstalled.value = false
       bepInExVersion.value = ''
@@ -736,6 +802,9 @@ export const useModPageState = () => {
     bepInExVersion.value = ''
   } finally {
     isCheckingGamePath.value = false
+    if (activeMarketTab.value === 'thunderstore' && packageList.value.length === 0 && !isLoadingPackages.value) {
+      await refreshPackages(false)
+    }
   }
 }
 
@@ -760,6 +829,7 @@ export const useModPageState = () => {
   if (!target || !canOpenModPage.value) {
     return
   }
+  activeMarketTab.value = 'thunderstore'
   if (selectedSource.value !== 'thunderstore') {
     selectedSource.value = 'thunderstore'
   }
@@ -791,6 +861,7 @@ export const useModPageState = () => {
   observeLoadMoreTarget()
 })
   onActivated(async () => {
+  active.value = true
   await restoreInstallProgressSnapshots()
   await refreshGamePathAvailability()
   await applyPendingForumModTarget()
@@ -813,9 +884,31 @@ export const useModPageState = () => {
   }
 })
 
-  watch(searchKeyword, scheduleSearchRefresh)
+  onDeactivated(() => { active.value = false; loadMoreObserver?.disconnect() })
+  watch(searchKeyword, value => { community.keyword.value = value; scheduleSearchRefresh() })
+  watch(sortBy, value => { community.sortBy.value = value })
+  watch([selectedModCategoryId, sortBy, activeMarketTab], () => {
+    if (activeMarketTab.value === 'thunderstore') void refreshPackages(false)
+  })
+  watch([modMetaMap, modCategories], () => {
+    if (active.value && activeMarketTab.value === 'thunderstore' &&
+      (sortBy.value === 'likes' || selectedModCategoryId.value)) void refreshPackages(false)
+  })
+  watch(marketUnsupported, unavailable => {
+    if (!unavailable) return
+    selectedModCategoryId.value = 0
+    if (sortBy.value === 'likes') sortBy.value = 'latest'
+  })
 
   return {
+    activeMarketTab, modCategories, selectedModCategoryId, sortBy, modMetaMap, modKey,
+    modVoteThreshold, modActionKeys, resolveModCategories, toggleModLike, voteModCategories,
+    marketUnsupported, modMetaLoading: meta.isFetching, modMetaError: meta.error,
+    community, communityMods: community.resources, communityPage: community.page,
+    communityPageSize: community.pageSize, communityTotal: community.total, communityLoading: community.loading,
+    refreshCommunityMods: community.refresh, importCommunityMod: community.importResource,
+    importingCommunityModIds: computed(() => Array.from(community.busy.value)
+      .filter(name => name.startsWith('import:')).map(name => Number(name.slice(7)))),
     ...descriptionTranslation,
     router,
     sourceOptions,

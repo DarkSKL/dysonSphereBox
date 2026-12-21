@@ -54,11 +54,11 @@ const isBound = computed(() => Boolean(
 ))
 
 // 图片预览裂图兜底状态：仅当实际预览地址变更时重置，避免无效 URL 反复重绘。
-const remoteImageUrl = computed(() => (
-  remoteResource.value && remoteResource.value.type === 'image'
-    ? buildForumMediaUrl(remoteResource.value.id)
-    : ''
-))
+const remoteImageUrl = computed(() => {
+  if (!remoteResource.value || remoteResource.value.type !== 'image') return ''
+  const resolver = props.extension.options?.resolveImageUrl as ((resourceId: number) => string) | undefined
+  return resolver ? resolver(remoteResource.value.id) : buildForumMediaUrl(remoteResource.value.id)
+})
 const activeImageUrl = computed(() => imageFile.value?.previewUrl || remoteImageUrl.value)
 const imageFailed = ref(false)
 const imageLoading = ref(Boolean(activeImageUrl.value))

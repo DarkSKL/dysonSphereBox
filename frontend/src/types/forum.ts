@@ -8,7 +8,9 @@ import type {
 
 export type ForumBodyFormat = 'plain' | 'markdown'
 
-export type ForumPostSort = 'latest' | 'hot' | 'replies'
+export type ForumMySection = 'posts' | 'favorites'
+
+export type ForumPostSort = 'latest' | 'hot' | 'likes' | 'favorites' | 'views' | 'replies'
 
 export type ForumPostStatus = 'published' | 'pending' | 'rejected' | 'hidden'
 
@@ -166,6 +168,11 @@ export interface ForumPublicationReview {
 }
 
 export interface ForumPostSummary {
+  viewCount: number
+  likeCount: number
+  favoriteCount: number
+  liked: boolean
+  favorited: boolean
   coverResourceId?: number
   id: number
   category: ForumCategory
@@ -251,6 +258,8 @@ export interface ForumPostDetail extends ForumPostSummary {
 }
 
 export interface ForumReply {
+  likeCount: number
+  liked: boolean
   id: number
   postId: number
   rootReplyId?: number
@@ -271,6 +280,7 @@ export interface ForumReply {
 }
 
 export interface ForumAuthorStats {
+  likeCount: number
   postCount: number
   replyCount: number
   resourceCount: number
@@ -323,6 +333,7 @@ export interface ForumMyPostCounts {
 }
 
 export interface ForumMyOverview {
+  favoriteCount: number
   quota: ForumMyQuota
   postCounts: ForumMyPostCounts
 }
@@ -434,4 +445,32 @@ export interface ForumReportTarget {
   targetType: ForumReportTargetType
   targetId: number
   title: string
+}
+
+/** 收藏记录可保留已删除或下架的帖子占位。 */
+export interface ForumFavoritePostItem {
+  postId: number
+  favoritedAt: string
+  available: boolean
+  unavailableReason: '' | 'deleted' | 'unavailable'
+  post?: ForumPostSummary
+}
+
+export type ForumFavoritePostPage = ForumPage<ForumFavoritePostItem>
+
+
+export interface ForumPostLikeResult {
+  postId: number
+  liked: boolean
+  likeCount: number
+}
+
+export interface ForumPostFavoriteResult {
+  postId: number
+  favorited: boolean
+  favoriteCount: number
+}
+
+export interface ForumReplyLikeResult extends ForumPostLikeResult {
+  replyId: number
 }

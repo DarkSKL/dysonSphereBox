@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import {AlertCircle, CheckCircle2, Download, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
+import {AlertCircle, CheckCircle2, Download, Heart, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
+import type {MarketCategory} from '../../../types/market'
 import OrbitalLoader from '../../common/orbital-loader.vue'
-import {onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
 
-const props = defineProps<{
+// =============== 模组市场高密度方卡 ===============
+// 说明：忠实延续原版 4~7 列高密度方卡视觉；作者行右侧以无框纯文字克制呈现中文分类，封面底栏保持原版深色半透明统计质感并融入点赞交互。
+// 边界：卡片内部点赞、取消、修复与卸载按钮均阻断冒泡，不触发详情弹窗；极窄宽度自动收起“组件”文字防止挤压。
+
+const props = withDefaults(defineProps<{
   packageKey: string
   title: string
   description: string
@@ -20,7 +25,18 @@ const props = defineProps<{
   downloadSpeed: string
   failureMessage: string
   translationStatus?: string
-}>()
+  categories?: readonly MarketCategory[]
+  likeCount?: number
+  liked?: boolean
+  likeBusy?: boolean
+  showCommunityMeta?: boolean
+}>(), {
+  categories: () => [],
+  likeCount: 0,
+  liked: false,
+  likeBusy: false,
+  showCommunityMeta: true,
+})
 
 const emit = defineEmits<{
   (event: 'open', key: string): void
@@ -29,7 +45,27 @@ const emit = defineEmits<{
   (event: 'cancel', key: string): void
   (event: 'description-visible', key: string, visible: boolean): void
   (event: 'retry-translation'): void
+  (event: 'toggle-like', key: string): void
 }>()
+
+// =============== 数值与分类文案 ===============
+function formatCompact(value: number): string {
+  const num = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+  if (num >= 10000) return `${(num / 10000).toFixed(num >= 100000 ? 0 : 1)}w`
+  if (num >= 1000) return `${(num / 1000).toFixed(num >= 10000 ? 0 : 1)}k`
+  return String(num)
+}
+
+const primaryCategoryName = computed(() => props.categories?.[0]?.name || '')
+const secondaryCategoryName = computed(() => props.categories?.[1]?.name || '')
+const allCategoryNames = computed(() => (props.categories ?? []).map((cat) => cat.name).join(' / '))
+const compactDownloads = computed(() => formatCompact(props.downloadCount))
+const compactLikes = computed(() => formatCompact(props.likeCount))
+
+function handleLikeClick(): void {
+  if (props.likeBusy || !props.showCommunityMeta) return
+  emit('toggle-like', props.packageKey)
+}
 
 // 说明：只观察描述所在元素，不预取视口之外的卡片；缓存页停用和卸载时清理观察器。
 const descriptionElement = ref<HTMLElement | null>(null)
@@ -53,6 +89,11 @@ onBeforeUnmount(stopObservingDescription)
 </script>
 
 <template>
+  <!-- ~ 模组方卡 -->
+  <!-- * 说明：保留原版头部三行文字排版，作者行右置纯文字中文分类；封面底栏统一采用原版深色半透明统计条样式展示点赞、组件数与下载数 -->
+  <!-- * 交互：点击卡片打开详情；点赞与安装操作均独立触发并阻止冒泡 -->
+  <!-- * 依赖：依赖父级传入的 RemoteModPackageDTO 字段、中文分类解析结果与跨版本点赞态 -->
+  <!-- * 边界：旧版服务器降级时隐藏点赞与分类；安装冲突或失败时由底部提示条替代底栏统计 -->
   <div
     class="mod-pack-card group ds-bracket-hover"
     :class="{ 'is-installed': installed, 'is-installing': installing, 'is-failed': failed, 'is-conflicted': conflicted }"
@@ -62,58 +103,76 @@ onBeforeUnmount(stopObservingDescription)
     @keydown.enter.prevent="!installing && $emit('open', packageKey)"
     @keydown.space.prevent="!installing && $emit('open', packageKey)"
   >
-    <div class="mod-pack-card__header flex shrink-0 items-start justify-between gap-3 p-2.5">
-      <div class="min-w-0">
-        <h3 class="mod-pack-card__title truncate text-sm font-semibold" :title="title">{{ title }}</h3>
-        <p ref="descriptionElement" class="mod-pack-card__description mt-1 line-clamp-1 text-xs leading-5" :title="description">{{ description }}</p>
-        <n-button
-          v-if="translationStatus === 'error'"
-          text size="tiny"
-          title="翻译暂不可用，已显示原文。请检查登录状态后重试。"
-          @click.stop="$emit('retry-translation')"
-          @keydown.enter.stop
-          @keydown.space.stop
-        >重试翻译</n-button>
-        <p class="mod-pack-card__author mt-1 truncate text-[11px]">{{ author || '未知作者' }}</p>
+    <div class="mod-pack-card__header flex shrink-0 flex-col p-2.5">
+      <div class="flex min-w-0 items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <h3 class="mod-pack-card__title truncate text-sm font-semibold" :title="title">{{ title }}</h3>
+          <p ref="descriptionElement" class="mod-pack-card__description mt-1 line-clamp-1 text-xs leading-5" :title="description">{{ description }}</p>
+          <n-button
+            v-if="translationStatus === 'error'"
+            text
+            size="tiny"
+            title="翻译暂不可用，已显示原文。请检查登录状态后重试。"
+            @click.stop="$emit('retry-translation')"
+            @keydown.enter.stop
+            @keydown.space.stop
+          >重试翻译</n-button>
+        </div>
+        <!-- * 说明：右上角依次为翻译加载圈与安装相关操作；加载圈仅表示状态，不可点击 -->
+        <div
+          v-if="translationStatus === 'loading' || installing || conflicted || installed"
+          class="flex shrink-0 items-center gap-1"
+        >
+          <span
+            v-if="translationStatus === 'loading'"
+            class="mod-pack-card__translating grid h-7 w-5 place-items-center"
+            role="status"
+            aria-label="正在翻译"
+            title="正在翻译"
+          >
+            <OrbitalLoader size="xs" tone="inherit" />
+          </span>
+          <button
+            v-if="installing"
+            class="mod-pack-card__icon-action grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
+            type="button"
+            title="取消安装"
+            @click.stop="$emit('cancel', packageKey)"
+          >
+            <X :size="14" :stroke-width="1.8" />
+          </button>
+          <button
+            v-else-if="conflicted"
+            class="mod-pack-card__icon-action is-warning grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
+            type="button"
+            title="修复安装冲突"
+            @click.stop="$emit('repair', packageKey)"
+          >
+            <Wrench :size="14" :stroke-width="1.8" />
+          </button>
+          <button
+            v-else-if="installed && !installing"
+            class="mod-pack-card__icon-action is-danger grid h-7 w-7 shrink-0 place-items-center rounded opacity-0 transition group-hover:opacity-100"
+            type="button"
+            title="卸载"
+            @click.stop="$emit('uninstall', packageKey)"
+          >
+            <Trash2 :size="14" :stroke-width="1.8" />
+          </button>
+        </div>
       </div>
-      <!-- * 说明：右上角依次为翻译加载圈与安装相关操作；加载圈仅表示状态，不可点击 -->
-      <div class="flex shrink-0 items-center gap-1.5">
+
+      <!-- * 说明：作者行右侧无框纯文字展示中文分类，保持原版头部呼吸感 -->
+      <div class="mod-pack-card__meta-row mt-1">
+        <p class="mod-pack-card__author truncate text-[11px]" :title="author || '未知作者'">{{ author || '未知作者' }}</p>
         <span
-          v-if="translationStatus === 'loading'"
-          class="mod-pack-card__translating grid h-7 w-5 place-items-center"
-          role="status"
-          aria-label="正在翻译"
-          title="正在翻译"
+          v-if="showCommunityMeta && primaryCategoryName"
+          class="mod-pack-card__cat-text"
+          :title="`分类：${allCategoryNames}`"
         >
-          <OrbitalLoader size="xs" tone="inherit" />
+          <span>{{ primaryCategoryName }}</span>
+          <span v-if="secondaryCategoryName" class="mod-pack-card__cat-secondary">· {{ secondaryCategoryName }}</span>
         </span>
-        <button
-          v-if="installing"
-          class="mod-pack-card__icon-action grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
-          type="button"
-          title="取消安装"
-          @click.stop="$emit('cancel', packageKey)"
-        >
-          <X :size="14" :stroke-width="1.8" />
-        </button>
-        <button
-          v-else-if="conflicted"
-          class="mod-pack-card__icon-action is-warning grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
-          type="button"
-          title="修复安装冲突"
-          @click.stop="$emit('repair', packageKey)"
-        >
-          <Wrench :size="14" :stroke-width="1.8" />
-        </button>
-        <button
-          v-else-if="installed && !installing"
-          class="mod-pack-card__icon-action is-danger grid h-7 w-7 shrink-0 place-items-center rounded opacity-0 transition group-hover:opacity-100"
-          type="button"
-          title="卸载"
-          @click.stop="$emit('uninstall', packageKey)"
-        >
-          <Trash2 :size="14" :stroke-width="1.8" />
-        </button>
       </div>
     </div>
 
@@ -133,19 +192,47 @@ onBeforeUnmount(stopObservingDescription)
         loading="lazy"
       />
       <div v-else class="mod-pack-emblem">
-        <Wrench :size="34" :stroke-width="1.7" />
+        <Wrench :size="30" :stroke-width="1.7" />
       </div>
-      <div v-if="imageUrl" class="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/45 to-transparent"></div>
-      <div class="absolute bottom-2 right-2 flex max-w-[calc(100%-1rem)] gap-1">
-        <div class="mod-pack-card__stat rounded px-2 py-0.5 text-xs">
-          <PackageOpen :size="12" :stroke-width="1.8" class="mr-1 inline-block align-[-2px]" />
-          <span><span class="type-display">{{ fileCount }}</span> 个组件</span>
-        </div>
-        <div class="mod-pack-card__stat hidden rounded px-2 py-0.5 text-xs sm:block">
-          <Download :size="12" :stroke-width="1.8" class="mr-1 inline-block align-[-2px]" />
-          <span class="type-display">{{ downloadCount }}</span>
+
+      <!-- * 说明：封面底栏统一沿用原版深色半透明统计条样式；左侧点赞，右侧组件数与下载量 -->
+      <div v-if="!failed && !conflicted" class="mod-pack-card__bottom-bar">
+        <button
+          v-if="showCommunityMeta"
+          type="button"
+          class="mod-pack-card__stat mod-pack-card__like-btn"
+          :class="{'is-liked': liked, 'is-busy': likeBusy}"
+          :disabled="likeBusy"
+          :aria-pressed="liked"
+          :aria-label="liked ? `取消点赞（当前 ${likeCount}）` : `点赞（当前 ${likeCount}）`"
+          :title="liked ? `已赞 · ${likeCount.toLocaleString('zh-CN')} 次点赞（点击取消）` : `点赞 · ${likeCount.toLocaleString('zh-CN')} 次点赞`"
+          @click.stop="handleLikeClick"
+          @keydown.enter.stop
+          @keydown.space.stop
+        >
+          <Heart
+            :size="11"
+            :stroke-width="2"
+            class="mod-pack-card__like-icon"
+            :fill="liked ? 'currentColor' : 'none'"
+            aria-hidden="true"
+          />
+          <span class="type-display">{{ compactLikes }}</span>
+        </button>
+
+        <div class="mod-pack-card__stats">
+          <div class="mod-pack-card__stat" :title="`包含 ${fileCount} 个组件`">
+            <PackageOpen :size="11" :stroke-width="1.8" aria-hidden="true" />
+            <span class="type-display">{{ fileCount }}</span>
+            <span class="mod-pack-card__stat-unit">个组件</span>
+          </div>
+          <div class="mod-pack-card__stat" :title="`累计下载 ${downloadCount.toLocaleString('zh-CN')} 次`">
+            <Download :size="11" :stroke-width="1.8" aria-hidden="true" />
+            <span class="type-display">{{ compactDownloads }}</span>
+          </div>
         </div>
       </div>
+
       <div
         v-if="installed && !failed && !installing"
         class="mod-pack-card__status-badge is-success absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded"
@@ -189,6 +276,7 @@ onBeforeUnmount(stopObservingDescription)
 <style scoped lang="scss">
 .mod-pack-card {
   @apply flex aspect-square w-full flex-col overflow-hidden rounded text-left transition;
+  container-type: inline-size;
   --card-border-color: var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.02);
@@ -209,7 +297,6 @@ onBeforeUnmount(stopObservingDescription)
     z-index: 3;
   }
 
-  // 悬停与状态使用括角卡片强调，整圈描边保持弱化；内容层位于括线之下不受遮挡。
   &:hover {
     --bracket-color: var(--ds-border-strong);
   }
@@ -241,8 +328,40 @@ onBeforeUnmount(stopObservingDescription)
   color: var(--ds-text-secondary);
 }
 
+.mod-pack-card__meta-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .mod-pack-card__author {
+  min-width: 0;
+  flex: 1 1 auto;
   color: var(--ds-text-muted);
+}
+
+.mod-pack-card__cat-text {
+  display: inline-flex;
+  max-width: 55%;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.mod-pack-card__cat-secondary {
+  flex-shrink: 1;
 }
 
 .mod-pack-card__translating {
@@ -291,12 +410,94 @@ onBeforeUnmount(stopObservingDescription)
   background: var(--ds-bg-shell);
 }
 
+// 封面底栏：统一沿用原版深色半透明统计条样式，保持高密度网格下的视觉克制
+.mod-pack-card__bottom-bar {
+  position: absolute;
+  inset-inline: 8px;
+  bottom: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mod-pack-card__stats {
+  display: inline-flex;
+  min-width: 0;
+  margin-left: auto;
+  align-items: center;
+  gap: 4px;
+}
+
 .mod-pack-card__stat {
-  border: 1px solid rgb(255 255 255 / 0.4);
+  display: inline-flex;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: 1px solid rgb(255 255 255 / 0.32);
+  border-radius: 3px;
   background: rgb(6 6 12 / 0.72);
   color: #eef1ff;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
   box-shadow: 0 6px 16px rgb(0 0 0 / 0.18);
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.38);
+}
+
+.mod-pack-card__like-btn {
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 100ms ease;
+
+  &:hover:not(:disabled) {
+    border-color: rgb(255 255 255 / 0.56);
+    background: rgb(12 14 24 / 0.86);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  &.is-liked {
+    border-color: rgb(255 196 100 / 0.52);
+    color: #ffe3a6;
+
+    .mod-pack-card__like-icon {
+      color: #ffc15a;
+    }
+  }
+
+  &.is-busy,
+  &:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+}
+
+.mod-pack-card__stat-unit {
+  font-size: 10.5px;
+  opacity: 0.88;
+}
+
+// 紧凑宽度下自动隐藏“个组件”与次分类，确保 7 列高密度网格单行不折行
+@container (max-width: 238px) {
+  .mod-pack-card__stat-unit {
+    display: none;
+  }
+}
+
+@container (max-width: 224px) {
+  .mod-pack-card__cat-secondary {
+    display: none;
+  }
 }
 
 .mod-pack-card__status-badge {
@@ -340,4 +541,3 @@ onBeforeUnmount(stopObservingDescription)
   box-shadow: inset 0 0 0 6px var(--ds-hover-bg);
 }
 </style>
-

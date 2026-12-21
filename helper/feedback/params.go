@@ -11,6 +11,12 @@ import (
 	"strconv"
 )
 
+// ValidID 职责：校验规范十进制标识；使用：预览、定位、回复与保留附件；边界：拒绝零、前导零与溢出。
+func ValidID(id string) bool {
+	value, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && value > 0 && strconv.FormatUint(value, 10) == id
+}
+
 // PreviewIDs 职责：校验十进制正 uint64 字符串并按首次出现顺序去重。
 // 使用：批量预览在发送请求前处理 Wails 输入。边界：原始列表须有 1 至 128 项，任一项非法则整批拒绝。
 func PreviewIDs(raw []string) ([]string, error) {
@@ -20,8 +26,7 @@ func PreviewIDs(raw []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(raw))
 	ids := make([]string, 0, len(raw))
 	for _, id := range raw {
-		value, err := strconv.ParseUint(id, 10, 64)
-		if err != nil || value == 0 || strconv.FormatUint(value, 10) != id {
+		if !ValidID(id) {
 			return nil, InvalidInput("星星 ID 必须是规范的正 uint64 十进制字符串")
 		}
 		if _, exists := seen[id]; !exists {

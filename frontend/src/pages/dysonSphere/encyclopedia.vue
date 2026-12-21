@@ -88,8 +88,8 @@ function navigate(path: string): void { void router.push(path) }
 </template>
 
 <style scoped lang="scss">
-.encyclopedia-page { container: encyclopedia / inline-size; min-height: 100%; box-sizing: border-box; padding: 14px var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
-// 顶栏与「量化与蓝图」工作台一致：上内边距 14px、控件高度 28px、标题 19px、栏下间距 10px。
+.encyclopedia-page { container: encyclopedia / inline-size; min-height: 100%; box-sizing: border-box; padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
+// 顶栏与「量化与蓝图」工作台一致：上内边距沿用 --ds-page-padding-top、控件高度 28px、标题 19px、栏下间距 10px。
 .encyclopedia-header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .encyclopedia-heading { min-width: 0; flex: 0 0 auto; }
 h1 { margin: 0; color: var(--ds-text-primary); font-size: 19px; font-weight: 700; line-height: 1.3; }

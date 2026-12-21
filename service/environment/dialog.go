@@ -7,6 +7,7 @@ package environment
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
@@ -21,7 +22,7 @@ import (
 // 边界：用户取消时返回 Canceled=true；不验证 zip 内容是否为有效 Mod。
 func (service *EnvironmentManagerService) SelectModImportPaths() (EnvironmentPathSelection, error) {
 	paths, err := openMultipleEnvironmentFilesDialog("选择 Mod 压缩包", []runtime.FileFilter{
-		{DisplayName: "Mod 压缩包 (*.zip)", Pattern: "*.zip"},
+		{DisplayName: "Mod 文件 (*.zip;*.dll)", Pattern: "*.zip;*.dll"},
 		{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
 	})
 	if err != nil {
@@ -108,16 +109,37 @@ func (service *EnvironmentManagerService) SelectEnvironmentExportDirectory() (En
 	return singlePathSelection(path), nil
 }
 
-// SetEnvironmentRootDirectory 保存蓝图或存档真实根目录。
+// SelectMechaImportFiles 职责：选择机甲皮肤文件；使用：机甲导入入口；边界：取消不触发写入。
+func (service *EnvironmentManagerService) SelectMechaImportFiles() (EnvironmentPathSelection, error) {
+	paths, err := openMultipleEnvironmentFilesDialog("选择机甲皮肤", []runtime.FileFilter{{DisplayName: "机甲皮肤 (*.mecha)", Pattern: "*.mecha"}})
+	return EnvironmentPathSelection{Paths: paths, Canceled: len(paths) == 0}, err
+}
+
+// SelectShellImportFiles 职责：选择球壳文本；使用：球壳库导入入口；边界：文件内容在导入时验证。
+func (service *EnvironmentManagerService) SelectShellImportFiles() (EnvironmentPathSelection, error) {
+	paths, err := openMultipleEnvironmentFilesDialog("选择戴森球壳", []runtime.FileFilter{{DisplayName: "球壳文本 (*.txt)", Pattern: "*.txt"}})
+	return EnvironmentPathSelection{Paths: paths, Canceled: len(paths) == 0}, err
+}
+
+// SelectMechaRootDirectory 职责：选择机甲目录；使用：手动配置；边界：仅返回路径，不保存。
+func (service *EnvironmentManagerService) SelectMechaRootDirectory() (EnvironmentPathSelection, error) {
+	path, err := openEnvironmentDirectoryDialog("选择游戏机甲皮肤目录")
+	return singlePathSelection(path), err
+}
+
+// SetEnvironmentRootDirectory 保存蓝图、机甲或存档真实根目录。
 // 职责：校验用户选择的真实目录并写入 Game 分组配置，然后返回最新解析状态。
-// 使用：环境页选择蓝图或存档根目录后调用，作为自动探测失败的手动兜底。
-// 边界：不创建目录、不迁移资源、不修改游戏启动路径；kind 只允许 blueprint/save。
+// 使用：环境页选择蓝图、机甲或存档根目录后调用，作为自动探测失败的手动兜底。
+// 边界：不创建目录、不迁移资源、不修改游戏启动路径；kind 只允许 blueprint/save/mecha。
 func (service *EnvironmentManagerService) SetEnvironmentRootDirectory(kind string, path string) (EnvironmentRootDirectoryResult, error) {
 	normalizedKind, configKey, err := normalizeEnvironmentRootKind(kind)
 	if err != nil {
 		return EnvironmentRootDirectoryResult{}, err
 	}
 	cleanPath := utils.CleanPath(path)
+	if normalizedKind == "mecha" && !filepath.IsAbs(cleanPath) {
+		return EnvironmentRootDirectoryResult{}, fmt.Errorf("请选择机甲目录的绝对路径")
+	}
 	if cleanPath == "" {
 		return EnvironmentRootDirectoryResult{}, fmt.Errorf("目录不能为空")
 	}
@@ -135,6 +157,8 @@ func (service *EnvironmentManagerService) SetEnvironmentRootDirectory(kind strin
 	root := resolver.ResolveBlueprintRoot()
 	if normalizedKind == "save" {
 		root = resolver.ResolveSaveRoot()
+	} else if normalizedKind == "mecha" {
+		root = resolver.ResolveMechaRoot()
 	}
 	overview, err := service.getOverviewWithoutRecovery()
 	if err != nil {
@@ -200,6 +224,8 @@ func normalizeEnvironmentRootKind(kind string) (string, string, error) {
 		return "blueprint", environmentHelper.ConfigKeyBlueprintDirPath, nil
 	case "save", "saves":
 		return "save", environmentHelper.ConfigKeySaveDirPath, nil
+	case "mecha", "mechas":
+		return "mecha", environmentHelper.ConfigKeyMechaDirPath, nil
 	default:
 		return "", "", fmt.Errorf("不支持的环境目录类型: %s", kind)
 	}

@@ -10,3 +10,7 @@ export function GetUnread(arg1:string):Promise<system.NotificationUnread>;
 export function MarkAllRead(arg1:string):Promise<system.NotificationReadResult>;
 
 export function MarkRead(arg1:string,arg2:string):Promise<system.NotificationReadResult>;
+
+export function Remove(arg1:string,arg2:Array<string>):Promise<system.NotificationRemoveResult>;
+
+export function RemoveAllRead(arg1:string):Promise<system.NotificationRemoveResult>;

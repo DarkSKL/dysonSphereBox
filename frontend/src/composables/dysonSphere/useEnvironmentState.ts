@@ -1,6 +1,13 @@
 import {useMessage} from 'naive-ui'
-import {computed, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {environment} from '../../../wailsjs/go/models'
+import {
+  DeleteMecha, DeleteShell, GetMechaPreview, GetShellCode, GetShellPreview,
+  ImportMechas, ImportShellFiles, OpenMechaDirectory, OpenShellDirectory,
+  QuickImportShell, SelectMechaImportFiles, SelectMechaRootDirectory, SelectShellImportFiles,
+} from '../../../wailsjs/go/environment/EnvironmentManagerService'
+import {ClipboardSetText, EventsOn} from '../../../wailsjs/runtime/runtime'
+import {marketRepository} from '../../services/market'
 import {
   batchDeleteEnvironmentBlueprints,
   batchDeleteEnvironmentMods,
@@ -19,6 +26,8 @@ import {
   getEnvironmentBlueprintDetail,
   getEnvironmentModDetail,
   getEnvironmentOverview,
+  inspectModPackage,
+  checkModDependencies,
   importEnvironmentBlueprintFiles,
   importEnvironmentMod,
   importEnvironmentSaves,
@@ -53,7 +62,7 @@ import {
   updateEnvironmentClientMirrorFromGame,
 } from '../../pages/services/dysonSphere/environment'
 
-export type EnvironmentTabId = 'mods' | 'blueprints' | 'saves'
+export type EnvironmentTabId = 'mods' | 'blueprints' | 'saves' | 'mechas' | 'shells'
 
 // =============== 环境页状态 ===============
 // 说明：集中维护环境页三标签、搜索词、目录导航、加载态和 Wails 查询结果。
@@ -64,6 +73,11 @@ export function useEnvironmentState() {
   const overview = ref<environment.EnvironmentOverview | null>(null)
   const mods = ref<environment.EnvironmentModItem[]>([])
   const selectedModDetail = ref<environment.EnvironmentModDetail | null>(null)
+
+  // =============== 模组包校验桥接 ===============
+  // 说明：供视觉层在选择包或查看依赖时复用后端只读检查。
+  const inspectSelectedModPackage = inspectModPackage
+  const checkSelectedModDependencies = checkModDependencies
   const selectedBlueprintDetail = ref<environment.EnvironmentBlueprintDetail | null>(null)
   const loadingBlueprintItem = ref<environment.EnvironmentBlueprintItem | null>(null)
   // 关闭/失活后使晚到的详情请求失效，避免后台缓存页误弹或覆盖已关闭的详情窗口。
@@ -73,6 +87,17 @@ export function useEnvironmentState() {
   const modSearch = ref('')
   const blueprintSearch = ref('')
   const saveSearch = ref('')
+  const mechaSearch = ref('')
+  const shellSearch = ref('')
+  // 机甲与球壳使用设备查询，登录切换不清除本地条目，市场导入会同步失效。
+  const mechaList = marketRepository.mechas.use(() => mechaSearch.value.trim(), () => activeTab.value === 'mechas')
+  const shellList = marketRepository.shells.use(() => shellSearch.value.trim(), () => activeTab.value === 'shells')
+  const mechas = computed(() => mechaList.data.value ?? [])
+  const shells = computed(() => shellList.data.value ?? [])
+  const isLoadingMechas = mechaList.isFetching
+  const isLoadingShells = shellList.isFetching
+  watch(mechaList.error, error => { if (error) message.error(`读取机甲目录失败：${formatEnvironmentError(error)}`) })
+  watch(shellList.error, error => { if (error) message.error(`读取球壳库失败：${formatEnvironmentError(error)}`) })
   const currentBlueprintParentId = ref('')
   const isLoadingOverview = ref(false)
   const isLoadingMods = ref(false)
@@ -208,6 +233,9 @@ export function useEnvironmentState() {
     }
   }
 
+  const loadMechas = async (): Promise<void> => { await mechaList.refetch() }
+  const loadShells = async (): Promise<void> => { await shellList.refetch() }
+
   const refreshActiveTab = async (): Promise<void> => {
     await loadOverview()
     if (activeTab.value === 'mods') {
@@ -218,6 +246,8 @@ export function useEnvironmentState() {
       await loadBlueprints()
       return
     }
+    if (activeTab.value === 'mechas') return loadMechas()
+    if (activeTab.value === 'shells') return loadShells()
     await loadSaves()
   }
 
@@ -331,7 +361,11 @@ export function useEnvironmentState() {
     }
   }
 
-  const syncEnvironmentResources = async (kind: 'mod' | 'blueprint' | 'save'): Promise<void> => {
+  const syncEnvironmentResources = async (kind: 'mod' | 'blueprint' | 'save' | 'mecha' | 'shell'): Promise<void> => {
+    if (kind === 'mecha' || kind === 'shell') {
+      await Promise.all([kind === 'mecha' ? loadMechas() : loadShells(), loadOverview()])
+      return
+    }
     if (kind === 'save') {
       await refreshSaveList()
       return
@@ -361,24 +395,25 @@ export function useEnvironmentState() {
     message.success(`同步完成：已纳管 ${syncedCount} 个资源，${stateSummary.checkedItems} 个资源状态一致。`)
   }
 
-  const selectAndSetEnvironmentRootDirectory = async (kind: 'blueprint' | 'save'): Promise<void> => {
+  const selectAndSetEnvironmentRootDirectory = async (kind: 'blueprint' | 'save' | 'mecha'): Promise<void> => {
     if (isSelectingEnvironmentRoot.value) {
       return
     }
     isSelectingEnvironmentRoot.value = true
     try {
-      const selection = kind === 'blueprint'
-        ? await selectEnvironmentBlueprintRootDirectory()
-        : await selectEnvironmentSaveRootDirectory()
+      const selection = await ({blueprint: selectEnvironmentBlueprintRootDirectory,
+        save: selectEnvironmentSaveRootDirectory, mecha: SelectMechaRootDirectory})[kind]()
       if (selection.canceled || selection.paths.length === 0) {
         return
       }
       const result = await setEnvironmentRootDirectory(kind, selection.paths[0])
       overview.value = result.overview
       initialSyncPreview.value = result.overview.initialSync
-      message.success(kind === 'blueprint' ? '蓝图目录已保存。' : '存档目录已保存。')
+      message.success(`${{blueprint: '蓝图', save: '存档', mecha: '机甲'}[kind]}目录已保存。`)
       if (kind === 'blueprint') {
         await loadBlueprints()
+      } else if (kind === 'mecha') {
+        await Promise.all([marketRepository.mechas.refresh(), marketRepository.candidates.refresh('mecha')])
       } else {
         await loadSaves()
       }
@@ -407,6 +442,63 @@ export function useEnvironmentState() {
     } finally {
       operatingEnvResourceIds.value = operatingEnvResourceIds.value.filter((id) => id !== resourceId)
     }
+  }
+
+  // =============== 机甲皮肤与球壳 ===============
+  // 说明：写入由环境服务登记，成功后同步当前搜索结果、概览和市场快选候选。
+  async function changeAsset(kind: 'mecha' | 'shell', id: string,
+    action: () => Promise<environment.EnvironmentOperationResult>): Promise<void> {
+    await withEnvResourceOperation(id, async () => {
+      try {
+        const result = await action()
+        const list = kind === 'mecha' ? marketRepository.mechas : marketRepository.shells
+        await Promise.all([list.refresh(), marketRepository.candidates.refresh(kind), loadOverview()])
+        if (kind === 'mecha' && activeTab.value !== 'mechas') await loadMechas()
+        if (kind === 'shell' && activeTab.value !== 'shells') await loadShells()
+        message.success(result.message)
+      } catch (error) {
+        reportAndThrowEnvironmentError(kind === 'mecha' ? '机甲操作失败' : '球壳操作失败', error)
+      }
+    })
+  }
+  const importMechas = (paths: string[]): Promise<void> =>
+    changeAsset('mecha', 'import:mecha', () => ImportMechas(paths))
+  const importShellFiles = (paths: string[]): Promise<void> =>
+    changeAsset('shell', 'import:shell', () => ImportShellFiles(paths))
+  const quickImportShell = (name: string, code: string): Promise<void> =>
+    changeAsset('shell', 'import:shell', () => QuickImportShell(name, code))
+  const deleteMecha = (id: string): Promise<void> => changeAsset('mecha', id, () => DeleteMecha(id))
+  const deleteShell = (id: string): Promise<void> => changeAsset('shell', id, () => DeleteShell(id))
+
+  async function selectAssetFiles(kind: 'mecha' | 'shell'): Promise<void> {
+    try {
+      const selection = await (kind === 'mecha' ? SelectMechaImportFiles() : SelectShellImportFiles())
+      if (!selection.canceled && selection.paths.length) {
+        await (kind === 'mecha' ? importMechas(selection.paths) : importShellFiles(selection.paths))
+      }
+    } catch (error) {
+      if (!isEnvironmentErrorReported(error)) message.error(`选择资源文件失败：${formatEnvironmentError(error)}`)
+    }
+  }
+  const selectAndImportMechas = (): Promise<void> => selectAssetFiles('mecha')
+  const selectAndImportShellFiles = (): Promise<void> => selectAssetFiles('shell')
+  const getShellCode = (id: string): Promise<string> => GetShellCode(id)
+  // 详情按需读取，不缓存体素或整球结构。调用方传入列表编号，解析错误交给预览窗口展示。
+  const getMechaPreview = (id: string): Promise<environment.MechaPreviewDetail> => GetMechaPreview(id)
+  const getShellPreview = (id: string): Promise<environment.ShellPreviewDetail> => GetShellPreview(id)
+  async function copyShellCode(id: string): Promise<void> {
+    try {
+      if (!await ClipboardSetText(await getShellCode(id))) throw new Error('无法写入剪贴板')
+      message.success('球壳编码已复制')
+    } catch (error) { message.error(`复制球壳编码失败：${formatEnvironmentError(error)}`) }
+  }
+  async function openMechaDirectory(): Promise<void> {
+    try { await OpenMechaDirectory(); await loadOverview() }
+    catch (error) { message.error(`打开机甲目录失败：${formatEnvironmentError(error)}`) }
+  }
+  async function openShellDirectory(): Promise<void> {
+    try { await OpenShellDirectory() }
+    catch (error) { message.error(`打开球壳目录失败：${formatEnvironmentError(error)}`) }
   }
 
   const runInitialSyncInternal = async (
@@ -919,6 +1011,35 @@ export function useEnvironmentState() {
     message.info(`${action} 将在环境管理后续阶段开放，当前版本先提供真实目录扫描。`)
   }
 
+  const isBusy = computed(() => isLoadingOverview.value || isLoadingMods.value || isLoadingBlueprints.value ||
+    isLoadingSaves.value || isLoadingMechas.value || isLoadingShells.value || isBatchDeleting.value ||
+    isRunningInitialSync.value || isRefreshingManagedState.value || isSelectingEnvironmentRoot.value ||
+    operatingEnvResourceIds.value.length > 0)
+
+  const refreshAfterSilentSync = async (): Promise<void> => {
+    if (!overview.value || isBusy.value) return
+    try {
+      overview.value = await getEnvironmentOverview()
+      initialSyncPreview.value = overview.value.initialSync
+      if (activeTab.value === 'mods') {
+        mods.value = await listEnvironmentMods(modSearch.value.trim())
+      } else if (activeTab.value === 'blueprints') {
+        blueprintPage.value = await listEnvironmentBlueprints(currentBlueprintParentId.value, blueprintSearch.value.trim())
+      } else if (activeTab.value === 'saves') {
+        saves.value = await listEnvironmentSaves(saveSearch.value.trim())
+      }
+      await Promise.all([marketRepository.mechas.refresh(), marketRepository.shells.refresh()])
+    } catch {
+      // 静默对账失败交由下一次页面激活或手动刷新重试，不打扰用户当前操作。
+    }
+  }
+
+  let stopSilentSync: (() => void) | undefined
+  onMounted(() => {
+    stopSilentSync = EventsOn('resource:silentSynced', () => { void refreshAfterSilentSync() })
+  })
+  onBeforeUnmount(() => { stopSilentSync?.() })
+
   watch(activeTab, async () => {
     if (activeTab.value === 'mods' && mods.value.length === 0) {
       await loadMods()
@@ -931,9 +1052,15 @@ export function useEnvironmentState() {
 
   return {
     activeTab,
+    mechas, shells, mechaSearch, shellSearch, isLoadingMechas, isLoadingShells, loadMechas, loadShells,
+    importMechas, importShellFiles, selectAndImportMechas, selectAndImportShellFiles, quickImportShell,
+    deleteMecha, deleteShell, getShellCode, copyShellCode, openMechaDirectory, openShellDirectory,
+    getMechaPreview, getShellPreview,
     overview,
     mods,
     selectedModDetail,
+    inspectSelectedModPackage,
+    checkSelectedModDependencies,
     selectedBlueprintDetail,
     loadingBlueprintItem,
     blueprintPage,

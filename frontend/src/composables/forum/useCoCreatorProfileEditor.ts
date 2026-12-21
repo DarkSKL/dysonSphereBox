@@ -35,8 +35,8 @@ function removeItem<T>(items: T[], index: number): void {
 // =============== 定制主页草稿、置顶帖选择与保存 ===============
 // 说明：由页面传入编辑器启用条件。切换会话清理草稿，刷新同一会话时保留正在编辑的内容。
 export function useCoCreatorProfileEditor(enabled: () => boolean = () => true) {
-  const profileQuery = coCreatorRepository.profile.use(() => true, enabled)
-  const profile = computed(() => accountSessionKey.value ? profileQuery.data.value ?? null : null)
+  const profileQuery = coCreatorRepository.state.use(() => true, enabled)
+  const profile = computed(() => accountSessionKey.value ? profileQuery.data.value?.profile ?? null : null)
   const draft = ref(emptyProfile())
   const baseline = shallowRef<CoCreatorProfile | null>(null)
   const dirty = computed(() => baseline.value !== null && JSON.stringify(draft.value) !== JSON.stringify(baseline.value))

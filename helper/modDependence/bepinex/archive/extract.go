@@ -7,7 +7,6 @@ package archive
 import (
 	"DysonSphereBox/helper/modDependence/bepinex/contract"
 	"DysonSphereBox/helper/modDependence/fileops"
-	"archive/zip"
 	"context"
 	"fmt"
 	"os"
@@ -40,16 +39,8 @@ func ExtractPackageWithContext(ctx context.Context, bufferDir string, zipPath st
 		return "", err
 	}
 
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
+	if err := fileops.ExtractZipArchiveWithContext(ctx, zipPath, extractPath, nil); err != nil {
 		return "", err
-	}
-	defer reader.Close()
-
-	for _, file := range reader.File {
-		if err := fileops.ExtractZipFileWithContext(ctx, file, extractPath); err != nil {
-			return "", err
-		}
 	}
 
 	return extractPath, nil

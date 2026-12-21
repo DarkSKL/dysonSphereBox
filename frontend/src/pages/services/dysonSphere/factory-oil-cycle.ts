@@ -711,6 +711,10 @@ export function analyzeOilHydrogenCycle(input: OilCycleWorkspaceInput): OilCycle
       ?? makeRat(30n, 1n))
 
   const exactTextOrUndef = (r: BigRat): string | undefined => (r.den !== 1n ? ratToExactInputText(r) : undefined)
+  const finiteRate = (r: BigRat, fallback = 0): number => {
+    const value = ratToNumber(r)
+    return Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0)
+  }
   const plasmaExtraMultiplier = plasmaExtraRatioOf(input.overrideForRecipe(OIL_CYCLE_RECIPES.plasmaRefining))
   const feasibility = evaluateOilCycleFeasibility(
     route,
@@ -726,13 +730,13 @@ export function analyzeOilHydrogenCycle(input: OilCycleWorkspaceInput): OilCycle
     active,
     route,
     controlMode,
-    graphiteRate: ratToNumber(gRat),
+    graphiteRate: finiteRate(gRat),
     graphiteExact: reqTargetG?.rateExact ?? exactTextOrUndef(gRat),
-    hydrogenRate: ratToNumber(hRat),
+    hydrogenRate: finiteRate(hRat),
     hydrogenExact: reqTargetH?.rateExact ?? exactTextOrUndef(hRat),
-    oilSupplyRate: ratToNumber(oilRat),
+    oilSupplyRate: finiteRate(oilRat),
     oilSupplyExact: activeOilFS?.rateExact ?? exactTextOrUndef(oilRat),
-    coalSupplyRate: ratToNumber(coalRat),
+    coalSupplyRate: finiteRate(coalRat),
     coalSupplyExact: fsCoal?.rateExact ?? exactTextOrUndef(coalRat),
     plasmaExtraMultiplier,
     machines: {
@@ -761,8 +765,9 @@ export function analyzeOilHydrogenCycle(input: OilCycleWorkspaceInput): OilCycle
 /** 将可选数值或分数文本转为精确输入速率（默认 fallback）。 */
 export function resolveRateInput(exactText: string | undefined, numeric: number | undefined, fallback: number): {rate: number; rateExact?: string; rat: BigRat} {
   const parsed = parseExactText(exactText) ?? parseExactOrNumber(undefined, numeric) ?? parseExactOrNumber(undefined, fallback) ?? ONE_RAT
+  const value = ratToNumber(parsed)
   return {
-    rate: ratToNumber(parsed),
+    rate: Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0),
     rateExact: exactText?.trim() ? ratToExactInputText(parsed) : (parsed.den !== 1n ? ratToExactInputText(parsed) : undefined),
     rat: parsed,
   }

@@ -2,6 +2,7 @@
 import {Calendar, ChevronRight, UserRound} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
+import {formatForumCount, formatForumExactCount} from './forum-interaction-meta'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {forumRepository, useForumAuthor} from '../../services/forum-repository'
@@ -34,11 +35,10 @@ const emit = defineEmits<{
   (event: 'open-post', postId: number): void
 }>()
 
-const {profile: authorProfile, loading: authorProfileLoading} = useForumAuthor(() => props.post.authorId)
+const {profile: authorProfile, loading: authorProfileLoading} = useForumAuthor(() => props.post.authorId, () => false)
 // 复用作者主页首屏查询，两种博主卡也共用同一份结果。
-const recent = forumRepository.posts.use(() => props.post.authorId > 0
-  ? [0, props.post.authorId, '', false, 'latest', 1, 20] : undefined)
-const authorRecentPosts = computed(() => recent.data.value?.list ?? [])
+const recent = forumRepository.recentByPost.use(() => props.post.id, () => false)
+const authorRecentPosts = computed(() => recent.data.value ?? [])
 const displayName = computed(() => authorProfile.value?.nickName?.trim() || props.post.authorName || '戴森球玩家')
 const effectiveAuthorTitle = computed(() => authorProfile.value
   ? authorProfile.value.equippedTitle : props.post.authorTitle)
@@ -152,17 +152,25 @@ const shouldRender = computed(() => (
           <div class="author-stats-grid" aria-label="博主创作统计">
             <div class="stat-cell">
               <span v-if="authorProfileLoading && !authorProfile" class="stat-value-skel ds-skel ds-skel-strong" aria-hidden="true" />
-              <strong v-else class="stat-value type-display">{{ authorProfile ? authorProfile.stats.postCount : '—' }}</strong>
+              <strong v-else class="stat-value type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.postCount) : '—' }}</strong>
               <span class="stat-label">帖子</span>
+            </div>
+            <div
+              class="stat-cell"
+              :title="authorProfile ? `累计获赞 ${formatForumExactCount(authorProfile.stats.likeCount)}` : undefined"
+            >
+              <span v-if="authorProfileLoading && !authorProfile" class="stat-value-skel ds-skel ds-skel-strong" aria-hidden="true" />
+              <strong v-else class="stat-value type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.likeCount) : '—' }}</strong>
+              <span class="stat-label">获赞</span>
             </div>
             <div class="stat-cell">
               <span v-if="authorProfileLoading && !authorProfile" class="stat-value-skel ds-skel ds-skel-strong" aria-hidden="true" />
-              <strong v-else class="stat-value type-display">{{ authorProfile ? authorProfile.stats.replyCount : '—' }}</strong>
+              <strong v-else class="stat-value type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.replyCount) : '—' }}</strong>
               <span class="stat-label">回复</span>
             </div>
             <div class="stat-cell">
               <span v-if="authorProfileLoading && !authorProfile" class="stat-value-skel ds-skel ds-skel-strong" aria-hidden="true" />
-              <strong v-else class="stat-value type-display">{{ authorProfile ? authorProfile.stats.resourceCount : '—' }}</strong>
+              <strong v-else class="stat-value type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.resourceCount) : '—' }}</strong>
               <span class="stat-label">资源</span>
             </div>
           </div>
@@ -280,6 +288,11 @@ const shouldRender = computed(() => (
               <span class="meta-dot" aria-hidden="true">·</span>
               <span class="compact-stat-item" aria-hidden="true">
                 <span class="compact-stat-skel ds-skel ds-skel-strong ds-skel-inline" />
+                <span>获赞</span>
+              </span>
+              <span class="meta-dot" aria-hidden="true">·</span>
+              <span class="compact-stat-item" aria-hidden="true">
+                <span class="compact-stat-skel ds-skel ds-skel-strong ds-skel-inline" />
                 <span>回复</span>
               </span>
               <span class="meta-dot" aria-hidden="true">·</span>
@@ -290,17 +303,25 @@ const shouldRender = computed(() => (
             </template>
             <template v-else>
               <span class="compact-stat-item">
-                <strong class="type-display">{{ authorProfile ? authorProfile.stats.postCount : '—' }}</strong>
+                <strong class="type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.postCount) : '—' }}</strong>
                 <span>帖子</span>
               </span>
               <span class="meta-dot" aria-hidden="true">·</span>
+              <span
+                class="compact-stat-item"
+                :title="authorProfile ? `累计获赞 ${formatForumExactCount(authorProfile.stats.likeCount)}` : undefined"
+              >
+                <strong class="type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.likeCount) : '—' }}</strong>
+                <span>获赞</span>
+              </span>
+              <span class="meta-dot" aria-hidden="true">·</span>
               <span class="compact-stat-item">
-                <strong class="type-display">{{ authorProfile ? authorProfile.stats.replyCount : '—' }}</strong>
+                <strong class="type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.replyCount) : '—' }}</strong>
                 <span>回复</span>
               </span>
               <span class="meta-dot" aria-hidden="true">·</span>
               <span class="compact-stat-item">
-                <strong class="type-display">{{ authorProfile ? authorProfile.stats.resourceCount : '—' }}</strong>
+                <strong class="type-display">{{ authorProfile ? formatForumCount(authorProfile.stats.resourceCount) : '—' }}</strong>
                 <span>资源</span>
               </span>
             </template>
@@ -509,13 +530,14 @@ const shouldRender = computed(() => (
 
 .author-stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 10px 0;
   margin-bottom: 11px;
   border-top: 1px solid var(--ds-border-subtle);
   border-bottom: 1px solid var(--ds-border-subtle);
 
   &.is-post-fallback {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     margin-bottom: 0;
     padding-bottom: 2px;
     border-bottom: none;
@@ -528,6 +550,7 @@ const shouldRender = computed(() => (
   align-items: center;
   gap: 2px;
   position: relative;
+  min-width: 0;
 
   &:not(:last-child)::after {
     content: '';
@@ -541,7 +564,7 @@ const shouldRender = computed(() => (
 }
 
 .stat-value {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.2;
   color: var(--ds-text-primary);

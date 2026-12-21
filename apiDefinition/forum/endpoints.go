@@ -16,21 +16,21 @@ import (
 // 职责：声明论坛请求策略标识和传输限制；使用：论坛接口与失效来源引用；边界：扩展中间件由论坛辅助层注册。
 const (
 	// PublishPostID 职责：标识发帖写接口，供列表、作者主页与个人创作视图声明失效来源；边界：仅用于请求目录关联。
-	PublishPostID = "forum.publishPost"
+	PublishPostID = community.ForumPublishPostID
 	// UpdatePostID 职责：标识帖子编辑/重提写接口；使用：写后失效帖子列表、详情、作者主页与我的帖子；边界：仅用于请求目录关联。
-	UpdatePostID = "forum.updatePost"
+	UpdatePostID = community.ForumUpdatePostID
 	// DeletePostID 职责：标识删帖写接口；使用：写后失效帖子列表、详情、作者主页与我的帖子；边界：仅用于请求目录关联。
-	DeletePostID = "forum.deletePost"
+	DeletePostID = community.ForumDeletePostID
 	// PublishReplyID 职责：标识发回复写接口；使用：写后失效帖子列表、详情、回复与作者统计；边界：仅用于请求目录关联。
-	PublishReplyID = "forum.publishReply"
+	PublishReplyID = community.ForumPublishReplyID
 	// DeleteReplyID 职责：标识撤回评论写接口；使用：写后失效帖子列表、详情、回复分页、子回复分页、作者档案与个人统计；边界：仅用于请求目录关联。
-	DeleteReplyID = "forum.deleteReply"
+	DeleteReplyID = community.ForumDeleteReplyID
 	// UploadMyBannerID 职责：标识个人主页封面上传写接口；使用：写后立即失效作者公开档案视图缓存；边界：仅用于请求目录关联。
 	UploadMyBannerID = "forum.uploadMyBanner"
 	// DeleteMyBannerID 职责：标识个人主页封面移除写接口；使用：写后立即失效作者公开档案视图缓存；边界：仅用于请求目录关联。
 	DeleteMyBannerID = "forum.deleteMyBanner"
 	// EquipMyTitleID 职责：标识头衔佩戴写接口；使用：写入成功后失效当前会话的论坛视图；边界：失效规则无须指定帖子或作者 ID。
-	EquipMyTitleID = "forum.equipMyTitle"
+	EquipMyTitleID = community.ForumEquipMyTitleID
 	// NormalizePage 职责：标识分页归一化前置中间件；使用：分页查询在生成缓存键前规范 page 与 pageSize；边界：由 helper/forum 注册。
 	NormalizePage api.MiddlewareID = "forum.normalizePage"
 	// InvalidatePublished 职责：标识公开发布回执失效后置中间件；使用：仅当回执返回正整数 ID 时触发对应失效；边界：由 helper/forum 注册。
@@ -52,6 +52,8 @@ var (
 	LimitsAPI = forumQuery("forum.limits", "读取论坛内容与附件限制", PathLimits, 2*time.Minute, 10*time.Minute, false)
 	// PostsAPI 职责：分页查询可见帖子列表（20 秒冷却与 5 分钟快照）；使用：QueryPosts；边界：发布、编辑、删帖、发回复或切换头衔后按规则失效。
 	PostsAPI = forumQuery("forum.posts", "查询帖子分页", PathPosts, 20*time.Second, 5*time.Minute, true,
+		api.CacheSource{API: PostLikeID},
+		api.CacheSource{API: PostFavoriteID},
 		api.CacheSource{API: SetPostFeaturedID},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID},
@@ -63,6 +65,8 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// PostDetailAPI 职责：读取单篇公开帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryPostDetail；边界：帖子写入按目标失效，切换头衔失效全部详情。
 	PostDetailAPI = postDetailQuery("forum.postDetail", "读取帖子详情", PathPostDetail, 15*time.Second, 3*time.Minute,
+		api.CacheSource{API: PostLikeID, MatchTarget: true},
+		api.CacheSource{API: PostFavoriteID, MatchTarget: true},
 		api.CacheSource{API: SetPostFeaturedID, MatchTarget: true},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
@@ -73,6 +77,7 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// RepliesAPI 职责：分页查询单帖回复（15 秒冷却与 3 分钟快照）；使用：QueryReplies；边界：新回复、撤回回复、删帖或切换头衔后失效。
 	RepliesAPI = forumQuery("forum.replies", "查询回复分页", PathPostReplies, 15*time.Second, 3*time.Minute, true,
+		api.CacheSource{API: PostReplyLikeID, MatchTarget: true},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
@@ -81,6 +86,7 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// ReplyChildrenAPI 职责：分页查询指定主楼下的全部可见子回复（15 秒冷却与 3 分钟快照）；使用：QueryReplyChildren；边界：同帖新回复、撤回回复、删帖或切换头衔后失效。
 	ReplyChildrenAPI = forumQuery("forum.replyChildren", "查询主楼子回复分页", PathPostReplyChildren, 15*time.Second, 3*time.Minute, true,
+		api.CacheSource{API: PostReplyLikeID, MatchTarget: true},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true},
@@ -89,6 +95,9 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// AuthorProfileAPI 职责：读取作者公开档案、创作统计和成长摘要（30 秒冷却与 5 分钟快照）；使用：QueryAuthorProfile；边界：内容写入、封面变更或切换头衔后失效。
 	AuthorProfileAPI = forumQuery("forum.authorProfile", "读取作者公开档案", PathAuthorProfile, 30*time.Second, 5*time.Minute, false,
+		api.CacheSource{API: PostLikeID},
+		api.CacheSource{API: PostFavoriteID},
+		api.CacheSource{API: PostReplyLikeID},
 		api.CacheSource{API: SetPostFeaturedID},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID},
@@ -107,6 +116,8 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostsAPI 职责：分页查询当前账号全状态帖子列表（15 秒冷却与 5 分钟快照）；使用：QueryMyPosts；边界：仅限当前登录会话，Force 可跳过缓存，发帖、编辑、删帖、回复或切换头衔后失效。
 	MyPostsAPI = forumQuery("forum.myPosts", "查询我的帖子分页", PathMyPosts, 15*time.Second, 5*time.Minute, true,
+		api.CacheSource{API: PostLikeID},
+		api.CacheSource{API: PostFavoriteID},
 		api.CacheSource{API: SetPostFeaturedID},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID},
@@ -118,6 +129,8 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// MyPostDetailAPI 职责：读取当前账号私有帖子详情（15 秒冷却与 3 分钟快照）；使用：QueryMyPostDetail；边界：编辑、删除或切换头衔后失效。
 	MyPostDetailAPI = postDetailQuery("forum.myPostDetail", "读取我的帖子私有详情", PathMyPostDetail, 15*time.Second, 3*time.Minute,
+		api.CacheSource{API: PostLikeID, MatchTarget: true},
+		api.CacheSource{API: PostFavoriteID, MatchTarget: true},
 		api.CacheSource{API: SetPostFeaturedID, MatchTarget: true},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
@@ -126,6 +139,7 @@ var (
 		api.CacheSource{API: EquipMyTitleID})
 	// MyOverviewAPI 职责：读取当前账号托管空间配额与帖子计数（20 秒冷却与 5 分钟快照 + 在途合并）；使用：QueryMyOverview；边界：仅限当前登录会话，Force 可跳过缓存，内容写入、隐藏或切换头衔后失效。
 	MyOverviewAPI = forumQuery("forum.myOverview", "读取我的创作概览与配额", PathMyOverview, 20*time.Second, 5*time.Minute, false,
+		api.CacheSource{API: PostFavoriteID},
 		api.CacheSource{API: HideTargetID},
 		api.CacheSource{API: PublishPostID},
 		api.CacheSource{API: UpdatePostID},
@@ -148,8 +162,8 @@ var (
 
 // 职责：声明论坛实时读写与传输接口；使用：服务和辅助层发起请求；边界：只有声明失效策略的写接口会更新视图缓存。
 var (
-	// PublishPostAPI 职责：提交新建帖子 multipart 请求；使用：ForumService.PublishPost；边界：使用长上传时限。
-	PublishPostAPI = forumPublication(PublishPostID, "发布帖子", PathPosts)
+	// PublishPostAPI 职责：提交新建帖子 multipart 请求；使用：ForumService.PublishPost；边界：成功提交待审帖子也会更新创作台。
+	PublishPostAPI = forumMutationUpload(PublishPostID, "发布帖子", http.MethodPost, PathPosts)
 	// UpdatePostAPI 职责：提交编辑或驳回重提帖子 multipart PUT 请求；使用：ForumService.UpdatePost；边界：成功后无条件失效关联视图缓存。
 	UpdatePostAPI = forumMutationUpload(UpdatePostID, "编辑或重提帖子", http.MethodPut, PathPostDetail)
 	// DeletePostAPI 职责：提交删除帖子 DELETE 请求；使用：ForumService.DeletePost；边界：仅作者本人可调用，成功后失效关联视图缓存。
@@ -287,5 +301,30 @@ func Endpoints() []*api.ApiDesc {
 		ReportAPI, ReviewAPI, ResourceAPI, ReplyLocateAPI, MentionUsersSearchAPI, DownloadAPI, MediaAPI, MediaHeadAPI,
 		AuthorBannerAPI, AuthorBannerHeadAPI,
 		SetPostFeaturedAPI, HideTargetAPI, WithdrawReplyByModeratorAPI,
+		PostBundleAPI, PostBundleRecordAPI, PostLikeAPI, PostFavoriteAPI, MyFavoritesAPI, PostReplyLikeAPI,
 	}
 }
+
+const (
+	// PostLikeID 职责：标识帖子点赞写入；使用：缓存失效；边界：仅用于请求目录。
+	PostLikeID = "forum.setPostLike"
+	// PostFavoriteID 职责：标识帖子收藏写入；使用：缓存失效；边界：仅用于请求目录。
+	PostFavoriteID = "forum.setPostFavorite"
+	// PostReplyLikeID 职责：标识回复点赞写入；使用：缓存失效；边界：仅用于请求目录。
+	PostReplyLikeID = "forum.setReplyLike"
+)
+
+var (
+	// PostLikeAPI 职责：请求帖子点赞；使用：论坛互动桥接；边界：要求已验证会话。
+	PostLikeAPI = forumInteractionWrite(PostLikeID, "帖子点赞", http.MethodPut, PathPostLike)
+	// PostFavoriteAPI 职责：请求帖子收藏；使用：论坛互动桥接；边界：要求已验证会话。
+	PostFavoriteAPI = forumInteractionWrite(PostFavoriteID, "帖子收藏", http.MethodPut, PathPostFavorite)
+	// PostReplyLikeAPI 职责：请求回复点赞；使用：论坛互动桥接；边界：要求已验证会话。
+	PostReplyLikeAPI = forumInteractionWrite(PostReplyLikeID, "回复点赞", http.MethodPut, PathPostReplyLike)
+	// MyFavoritesAPI 职责：查询当前账号收藏分页；使用：个人主页；边界：按会话保存快照。
+	MyFavoritesAPI = forumQuery("forum.myFavorites", "查询我的收藏", PathMyFavorites, 15*time.Second, 5*time.Minute, true,
+		api.CacheSource{API: PostLikeID}, api.CacheSource{API: PostFavoriteID},
+		api.CacheSource{API: UpdatePostID}, api.CacheSource{API: DeletePostID}, api.CacheSource{API: HideTargetID},
+		api.CacheSource{API: SetPostFeaturedID}, api.CacheSource{API: PublishReplyID}, api.CacheSource{API: DeleteReplyID},
+		api.CacheSource{API: WithdrawReplyByModeratorID}, api.CacheSource{API: EquipMyTitleID})
+)

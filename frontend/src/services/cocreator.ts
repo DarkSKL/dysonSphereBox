@@ -135,10 +135,6 @@ export async function getCoCreatorState(): Promise<CoCreatorState> {
   return normalizeState(await call('GetState', bindings.GetState))
 }
 
-export async function getCoCreatorProfile(): Promise<CoCreatorProfile> {
-  return normalizeCoCreatorProfile(await call('GetProfile', bindings.GetProfile))
-}
-
 export async function updateCoCreatorProfile(input: UpdateCoCreatorProfileRequest): Promise<CoCreatorProfile> {
   const profile = await call('UpdateProfile', () => bindings.UpdateProfile(models.UpdateCoCreatorProfileRequest.createFrom(input)))
   return normalizeCoCreatorProfile(profile)

@@ -11,7 +11,6 @@ import (
 	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
 	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	progressEvent "DysonSphereBox/helper/modDependence/installer/v2/progress/event"
-	"archive/zip"
 	"context"
 	"fmt"
 	"os"
@@ -21,7 +20,7 @@ import (
 // ExtractZip 解压 artifact zip 到当前组件的缓存目录。
 // 职责：重建解压目录、逐项安全展开 zip 条目并上报解压进度。
 // 使用：artifactinstall.InstallFiles 处理 zip artifact 时调用。
-// 边界：解压目录必须位于 bufferDir 内；zip 条目越界由 fileops.ExtractZipFile 拦截。
+// 边界：解压目录必须位于 bufferDir 内；ZIP 条目越界、超限或链接由 fileops 统一拦截。
 // 逻辑流：1. 生成组件解压目录 => 2. 清理旧目录并重建 => 3. 打开 zip => 4. 逐项检查取消并解压 => 5. 返回解压目录。
 func ExtractZip(ctx context.Context, bufferDir string, zipPath string, artifact v2Artifact.Artifact, progressStart int, progressEnd int) (string, error) {
 	extractPath := filepath.Join(bufferDir, fmt.Sprintf("extract-%s", shared.SanitizePathSegment(artifact.ComponentKey, "artifact")))
@@ -38,21 +37,14 @@ func ExtractZip(ctx context.Context, bufferDir string, zipPath string, artifact 
 		return "", err
 	}
 
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	totalFiles := len(reader.File)
-	for index, file := range reader.File {
+	if err := fileops.ExtractZipArchiveWithContext(ctx, zipPath, extractPath, func(index int, total int) error {
 		if err := cancel.Check(ctx); err != nil {
-			return "", err
+			return err
 		}
-		progressEvent.Package(artifact.PackageKey, "extract", fmt.Sprintf("正在解压文件 %d/%d", index+1, totalFiles), progresscalc.Map(progressStart, progressEnd, progresscalc.Percent(int64(index+1), int64(max(totalFiles, 1)))))
-		if err := fileops.ExtractZipFile(file, extractPath); err != nil {
-			return "", err
-		}
+		progressEvent.Package(artifact.PackageKey, "extract", fmt.Sprintf("正在解压文件 %d/%d", index+1, total), progresscalc.Map(progressStart, progressEnd, progresscalc.Percent(int64(index+1), int64(max(total, 1)))))
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	return extractPath, nil
 }

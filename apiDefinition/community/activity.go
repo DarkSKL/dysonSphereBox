@@ -44,14 +44,17 @@ type ActivityPageDTO struct {
 
 // ActivityDetailAPI 职责：声明已验证会话的活动详情请求；使用：查阅活动或核验轮播目标；边界：每次查询复核可见性，并读取错误外壳区分下线与旧版路由。
 var ActivityDetailAPI = &api.ApiDesc{
-	ID:          "community.activityDetail",
-	Description: "查询社区活动详情",
-	URL:         PathClientActivity,
-	Method:      http.MethodGet,
-	Auth:        api.AuthVerified,
-	Sensitive:   true,
-	Timeout:     8 * time.Second,
-	Envelope:    api.EnvelopePolicy{RequireMessage: true, ObjectData: true, RenewOnHTTPError: true},
+	ID:           "community.activityDetail",
+	Description:  "查询社区活动详情",
+	URL:          PathClientActivity,
+	Method:       http.MethodGet,
+	Auth:         api.AuthVerified,
+	Sensitive:    true,
+	Timeout:      8 * time.Second,
+	ShareRequest: true,
+	Cache: api.CachePolicy{Mode: api.ViewSnapshot, TTL: 3 * time.Minute, RevalidateAfter: 30 * time.Second,
+		RemoveOnNotFound: true, HitSource: []api.CacheSource{{API: ActivityActionID}}},
+	Envelope: api.EnvelopePolicy{RequireMessage: true, ObjectData: true, RenewOnHTTPError: true},
 }
 
 // ActivityActionRequest 仅包含活动操作协议允许的四项数据，认证与路径由适配器单独设置。

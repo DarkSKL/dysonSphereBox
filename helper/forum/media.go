@@ -23,6 +23,8 @@ import (
 const (
 	// remoteMediaPrefix 拦截已发布帖子或回复中的远端图片和 MP4 读取。
 	remoteMediaPrefix = "/__dsbox/forum/media/"
+	// feedbackMediaPrefix 职责：匹配反馈私图；使用：共用鉴权媒体代理；边界：与论坛资源分开寻址。
+	feedbackMediaPrefix = "/__dsbox/feedback/media/"
 	// authorBannerPrefix 拦截指定作者个人主页封面的鉴权图片代理读取。
 	authorBannerPrefix = "/__dsbox/forum/author-banner/"
 	// authorAvatarProxyPrefix 拦截论坛分享卡片等 Canvas 场景使用的同源作者头像代理读取。
@@ -44,6 +46,8 @@ type localPreviewEntry struct {
 	contentType string
 	// name 职责：文件展示名；使用：ServeContent 辅助；边界：基名。
 	name string
+	// cleanup 仅由暂存方为其自建副本提供，用户文件永远留空。
+	cleanup func()
 }
 
 // localPreviewWriter 职责：固定本地预览的禁止缓存策略；使用：ServeContent；边界：保留原有 Range 响应。
@@ -87,12 +91,16 @@ func ensureLocalPreviewCapacity(maxPostImages int) {
 // 使用：ForumService.SelectImages 与 SelectVideo 在文件校验通过后调用。
 // 边界：仅登记已校验的图片或视频文件；超限时自动淘汰最早条目。
 func RegisterLocalPreview(file InspectedFile) (token string, previewURL string) {
+	return RegisterLocalPreviewWithCleanup(file, nil)
+}
+
+// RegisterLocalPreviewWithCleanup 职责：登记可回收的预览；使用：反馈拖图暂存后传入副本清理方法；边界：仅在释放或淘汰时执行一次。
+func RegisterLocalPreviewWithCleanup(file InspectedFile, cleanup func()) (token string, previewURL string) {
 	var buf [16]byte
 	_, _ = rand.Read(buf[:])
 	token = hex.EncodeToString(buf[:])
 
 	localPreviewRegistry.mu.Lock()
-	defer localPreviewRegistry.mu.Unlock()
 	limit := localPreviewRegistry.capacity
 	if limit < maxLocalPreviewEntries {
 		limit = maxLocalPreviewEntries
@@ -100,14 +108,19 @@ func RegisterLocalPreview(file InspectedFile) (token string, previewURL string) 
 	for len(localPreviewRegistry.order) >= limit {
 		evict := localPreviewRegistry.order[0]
 		localPreviewRegistry.order = localPreviewRegistry.order[1:]
+		if release := localPreviewRegistry.entries[evict].cleanup; release != nil {
+			defer release()
+		}
 		delete(localPreviewRegistry.entries, evict)
 	}
 	localPreviewRegistry.entries[token] = localPreviewEntry{
 		path:        file.Path,
 		contentType: file.ContentType,
 		name:        file.Name,
+		cleanup:     cleanup,
 	}
 	localPreviewRegistry.order = append(localPreviewRegistry.order, token)
+	localPreviewRegistry.mu.Unlock()
 	return token, localPreviewPrefix + token
 }
 
@@ -131,8 +144,10 @@ func RevokeLocalPreviews(tokens []string) {
 	}
 
 	localPreviewRegistry.mu.Lock()
-	defer localPreviewRegistry.mu.Unlock()
 	for token := range removeSet {
+		if release := localPreviewRegistry.entries[token].cleanup; release != nil {
+			defer release()
+		}
 		delete(localPreviewRegistry.entries, token)
 	}
 	nextOrder := localPreviewRegistry.order[:0]
@@ -142,6 +157,7 @@ func RevokeLocalPreviews(tokens []string) {
 		}
 	}
 	localPreviewRegistry.order = nextOrder
+	localPreviewRegistry.mu.Unlock()
 }
 
 // InspectAndRegisterImages 批量校验本地图片路径并登记受控本地预览令牌。
@@ -242,7 +258,10 @@ func StageAndRegisterDroppedImages(inputs []api.DroppedImageFileInput, maxCount 
 func MediaProxyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		switch {
-		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix), strings.HasPrefix(req.URL.Path, authorBannerPrefix):
+		case strings.HasPrefix(req.URL.Path, marketMediaPrefix):
+			serveMarketMedia(writer, req)
+		case strings.HasPrefix(req.URL.Path, remoteMediaPrefix), strings.HasPrefix(req.URL.Path, authorBannerPrefix),
+			strings.HasPrefix(req.URL.Path, feedbackMediaPrefix):
 			serveRemoteMedia(writer, req)
 		case req.URL.Path == authorAvatarProxyPrefix:
 			serveAvatarProxy(writer, req)

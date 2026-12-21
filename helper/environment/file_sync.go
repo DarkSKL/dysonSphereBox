@@ -5,7 +5,7 @@ package environment
 // 边界：只处理文件系统细节，不访问数据库、不决定业务状态、不记录系统日志。
 
 import (
-	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -66,48 +66,8 @@ func ExtractZipToDirectorySafely(zipPath string, destinationDir string) error {
 	if destinationDir == "" {
 		return fmt.Errorf("解压目标目录为空")
 	}
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return fmt.Errorf("打开 zip 文件失败: %w", err)
-	}
-	defer reader.Close()
-	for _, file := range reader.File {
-		entryName := strings.ReplaceAll(file.Name, "\\", "/")
-		entryName = strings.TrimLeft(entryName, "/")
-		if strings.TrimSpace(entryName) == "" {
-			continue
-		}
-		targetPath := filepath.Join(destinationDir, filepath.FromSlash(strings.TrimSuffix(entryName, "/")))
-		if !fileops.IsSubPath(destinationDir, targetPath) {
-			return fmt.Errorf("zip 条目路径越界: %s", file.Name)
-		}
-		if file.FileInfo().IsDir() || strings.HasSuffix(entryName, "/") {
-			if err := os.MkdirAll(targetPath, file.Mode()); err != nil {
-				return fmt.Errorf("创建 zip 目录失败: %w", err)
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return fmt.Errorf("创建 zip 文件父目录失败: %w", err)
-		}
-		source, err := file.Open()
-		if err != nil {
-			return fmt.Errorf("打开 zip 条目失败: %w", err)
-		}
-		target, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-		if err != nil {
-			source.Close()
-			return fmt.Errorf("创建 zip 目标文件失败: %w", err)
-		}
-		_, copyErr := io.Copy(target, source)
-		closeErr := target.Close()
-		source.Close()
-		if copyErr != nil {
-			return fmt.Errorf("复制 zip 条目失败: %w", copyErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("关闭 zip 目标文件失败: %w", closeErr)
-		}
+	if err := fileops.ExtractZipArchiveWithContext(context.Background(), zipPath, destinationDir, nil); err != nil {
+		return fmt.Errorf("解压 zip 文件失败: %w", err)
 	}
 	return nil
 }
@@ -120,11 +80,15 @@ func ExtractZipToDirectorySafely(zipPath string, destinationDir string) error {
 func CopyDirectoryMirrorSafely(sourceRoot string, targetRoot string) ([]SyncedFilePlan, error) {
 	sourceRoot = utils.CleanPath(sourceRoot)
 	targetRoot = utils.CleanPath(targetRoot)
-	if !dirExists(sourceRoot) {
+	sourceInfo, sourceErr := os.Lstat(sourceRoot)
+	if sourceErr != nil || sourceInfo.Mode()&os.ModeSymlink != 0 || !sourceInfo.IsDir() {
 		return nil, fmt.Errorf("源目录不存在: %s", sourceRoot)
 	}
 	if targetRoot == "" {
 		return nil, fmt.Errorf("目标目录为空")
+	}
+	if err := fileops.EnsureSafeDirectory(targetRoot, targetRoot); err != nil {
+		return nil, err
 	}
 
 	plans := make([]SyncedFilePlan, 0)
@@ -145,11 +109,21 @@ func CopyDirectoryMirrorSafely(sourceRoot string, targetRoot string) ([]SyncedFi
 			return fmt.Errorf("目标路径越界: %s", targetPath)
 		}
 
-		if entry.IsDir() {
-			if err := os.MkdirAll(targetPath, 0755); err != nil {
-				return fmt.Errorf("创建目标目录失败: %w", err)
+		sourceInfo, err := os.Lstat(sourcePath)
+		if err != nil {
+			return fmt.Errorf("检查源路径失败: %w", err)
+		}
+		if sourceInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("源目录包含符号链接，拒绝同步: %s", sourcePath)
+		}
+		if sourceInfo.IsDir() {
+			if err := fileops.EnsureSafeDirectory(targetRoot, targetPath); err != nil {
+				return err
 			}
 			return nil
+		}
+		if err := fileops.EnsureSafeDirectory(targetRoot, filepath.Dir(targetPath)); err != nil {
+			return err
 		}
 
 		plan, err := CopyFileSafely(sourcePath, targetPath, relativePath)

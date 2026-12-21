@@ -18,6 +18,10 @@ export function GetCurrentUser() {
   return window['go']['system']['AccountService']['GetCurrentUser']();
 }
 
+export function GetDefaultAvatars() {
+  return window['go']['system']['AccountService']['GetDefaultAvatars']();
+}
+
 export function GetSessionState() {
   return window['go']['system']['AccountService']['GetSessionState']();
 }

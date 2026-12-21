@@ -19,6 +19,8 @@ import {
   ImportMod as importModBinding,
   ImportSaves as importSavesBinding,
   GetModDetail as getModDetailBinding,
+  InspectModPackage as inspectModPackageBinding,
+  CheckModDependencies as checkModDependenciesBinding,
   GetOperation as getOperationBinding,
   GetOverview as getOverviewBinding,
   ListBlueprints as listBlueprintsBinding,
@@ -66,6 +68,8 @@ interface EnvironmentBridgeWindow extends Window {
 type EnvironmentBridgeMethod =
   | 'GetOverview'
   | 'GetModDetail'
+  | 'InspectModPackage'
+  | 'CheckModDependencies'
   | 'GetBlueprintDetail'
   | 'GetOperation'
   | 'ListMods'
@@ -222,6 +226,16 @@ export const importEnvironmentMod = async (
 ): Promise<environment.EnvironmentOperationResult> => {
   assertEnvironmentBridgeReady('ImportMod')
   return importModBinding(paths)
+}
+
+export const inspectModPackage = async (path: string): Promise<environment.ModPackageInspection> => {
+  assertEnvironmentBridgeReady('InspectModPackage')
+  return inspectModPackageBinding(path)
+}
+
+export const checkModDependencies = async (bepinexRequired: string, dependencies: string[]): Promise<environment.ModDependencyReport> => {
+  assertEnvironmentBridgeReady('CheckModDependencies')
+  return checkModDependenciesBinding(bepinexRequired, dependencies)
 }
 
 export const deleteEnvironmentMod = async (

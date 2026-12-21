@@ -5,8 +5,6 @@ import {cocreator} from '../models';
 
 export function BanUser(arg1:number,arg2:string):Promise<community.UserGovernanceStatusDTO>;
 
-export function GetProfile():Promise<cocreator.CoCreatorProfileDTO>;
-
 export function GetState():Promise<cocreator.CoCreatorStateDTO>;
 
 export function GetUserGovernanceStatus(arg1:number):Promise<community.UserGovernanceStatusDTO>;

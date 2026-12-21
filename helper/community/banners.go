@@ -3,7 +3,6 @@ package community
 // 文件职责：读取并校验社区首页轮播列表，过滤非法动作或恶意链接并规范化返回集合。
 // 使用：由 service/community/CommunityService.Banners 调用。
 // 边界：不持有会话令牌，不负责前端排期定时器或弹窗呈现；图片相对路径解析留给前端结合 ServerAddress 完成。
-// 逻辑流：1. 经 DoJSON 请求 /client/community/banners => 2. 校验 serverTime 与可选 nextChangeAt 为合法 UTC 时间 => 3. 逐条过滤非法动作与不安全链接 => 4. 保证 Items 非 nil 后返回。
 
 import (
 	"bytes"
@@ -11,29 +10,36 @@ import (
 	"encoding/json"
 	"math/big"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	api "DysonSphereBox/apiDefinition/community"
+	"DysonSphereBox/apiDefinition/community/pages"
+	forum "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
 )
 
-// QueryBanners 查询社区首页当前生效的轮播列表及下一次排期边界。
-// 职责：发送鉴权轮播请求并执行基础协议与外链安全校验。
-// 使用：service/community.CommunityService.Banners 调用；排期到点或目标失效时传入 Force=true。
+// QueryHome 查询轮播排期与热议分页。
+// 职责：发送鉴权首页请求并执行轮播协议与外链安全校验。
+// 使用：社区首页与预热；排期到点传入 Force=true。
 // 边界：单条轮播字段不合规时丢弃该条而不阻塞其余合法轮播；serverTime 非法视为协议无效。
-func QueryBanners(ctx context.Context, input api.BannerRequest) (api.BannerListResult, error) {
+func QueryHome(ctx context.Context, input forum.SessionRequest, page, pageSize int) (pages.Home, error) {
 	var age time.Duration
-	result, err := DoJSON[api.BannerListResult](ctx, api.BannersAPI, request.Input{
+	if pageSize <= 0 {
+		pageSize = 12
+	}
+	result, err := DoJSON[pages.Home](ctx, pages.HomeAPI, request.Input{
 		SessionKey:   input.SessionKey,
 		Force:        input.Force,
-		SnapshotOnly: input.SnapshotOnly, SnapshotAge: &age, SnapshotEqual: equalBannerViews,
+		Query:        url.Values{"page": {strconv.Itoa(max(1, page))}, "pageSize": {strconv.Itoa(min(50, pageSize))}},
+		SnapshotOnly: input.SnapshotOnly, SnapshotAge: &age, SnapshotEqual: equalHomeViews,
 	})
 	if err != nil {
-		return api.BannerListResult{}, err
+		return pages.Home{}, err
 	}
 	if _, err := parseBannerUTC(result.ServerTime); err != nil {
-		return api.BannerListResult{}, failure("requestFailed", "社区轮播服务器时间格式无效")
+		return pages.Home{}, failure("requestFailed", "社区轮播服务器时间格式无效")
 	}
 	if result.NextChangeAt != nil {
 		if _, err := parseBannerUTC(*result.NextChangeAt); err != nil {
@@ -41,34 +47,37 @@ func QueryBanners(ctx context.Context, input api.BannerRequest) (api.BannerListR
 		}
 	}
 
-	validItems := make([]api.BannerItem, 0, len(result.Items))
-	for _, item := range result.Items {
+	validItems := make([]api.BannerItem, 0, len(result.Banners))
+	for _, item := range result.Banners {
 		normalized, ok := sanitizeBannerItem(item)
 		if ok {
 			validItems = append(validItems, normalized)
 		}
 	}
 	result.SnapshotAgeMs = max(0, age.Milliseconds())
-	result.Items = validItems
+	result.Banners = validItems
+	result.HotPosts.List = nonNilSlice(result.HotPosts.List)
 	return result, nil
 }
 
-// 职责：对比轮播条目与排期；使用：后台重验判断是否发布更新；边界：服务端当前时间仅用于在读取时校准排期。
-func equalBannerViews(previous, current []byte) bool {
+// equalHomeViews 职责：比较轮播、排期和帖子；使用：后台快照重验；边界：采样时间变化仅更新时钟锚点。
+func equalHomeViews(previous, current []byte) bool {
 	type view struct {
-		Items        json.RawMessage `json:"items"`
+		Banners      json.RawMessage `json:"banners"`
+		HotPosts     json.RawMessage `json:"hotPosts"`
 		NextChangeAt json.RawMessage `json:"nextChangeAt"`
 	}
 	var oldView, newView view
 	if json.Unmarshal(previous, &oldView) != nil || json.Unmarshal(current, &newView) != nil {
 		return bytes.Equal(previous, current)
 	}
-	return bytes.Equal(oldView.Items, newView.Items) && bytes.Equal(oldView.NextChangeAt, newView.NextChangeAt)
+	return bytes.Equal(oldView.Banners, newView.Banners) && bytes.Equal(oldView.HotPosts, newView.HotPosts) &&
+		bytes.Equal(oldView.NextChangeAt, newView.NextChangeAt)
 }
 
 // sanitizeBannerItem 校验并规范化单条轮播数据。
 // 职责：核对必填标识、标题、图片地址形态、可选窗口及动作目标合法性。
-// 使用：QueryBanners 过滤服务端返回的轮播数组时调用。
+// 使用：QueryHome 过滤服务端返回的轮播数组时调用。
 // 边界：协议相对地址或带凭据的链接一律拒绝；动作类型无效或缺少目标字段的条目会被过滤。
 func sanitizeBannerItem(item api.BannerItem) (api.BannerItem, bool) {
 	item.Title = strings.TrimSpace(item.Title)
@@ -144,7 +153,7 @@ func sanitizeBannerAction(action api.BannerAction) (api.BannerAction, bool) {
 
 // parseBannerUTC 解析协议约定的 UTC RFC3339 时间字符串。
 // 职责：校验时间格式合法且时区偏移为零。
-// 使用：QueryBanners 与 sanitizeBannerItem 校验时间字段时调用。
+// 使用：QueryHome 与 sanitizeBannerItem 校验时间字段时调用。
 // 边界：拒绝非 UTC 偏移时间。
 func parseBannerUTC(raw string) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))

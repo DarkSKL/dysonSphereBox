@@ -12,7 +12,6 @@ const resource = scopedQueries('cocreator', accountSessionKey, true)
 
 export const coCreatorRepository = {
   state: resource('state', (_: true) => api.getCoCreatorState()),
-  profile: resource('profile', (_: true) => api.getCoCreatorProfile()),
   governance: resource('governance', (userId: number) => api.getUserGovernanceStatus(userId)),
 }
 
@@ -65,15 +64,13 @@ export const coCreatorActions = {
     const scope = accountSessionKey.value
     const userId = accountUser.value?.ID
     const result = await api.updateCoCreatorProfile(input)
-    const {profile, state} = coCreatorRepository
+    const {state} = coCreatorRepository
     if (scope !== accountSessionKey.value) return result
     await Promise.all([
-      queryClient.cancelQueries(profile.filter(true)),
       queryClient.cancelQueries(state.filter(true)),
       ...(userId ? [queryClient.cancelQueries(forumRepository.authors.filter(userId))] : []),
     ])
     if (scope === accountSessionKey.value) {
-      queryClient.setQueryData(profile.keyOf(true), result)
       const nextState = queryClient.setQueryData<CoCreatorState>(
         state.keyOf(true),
         (previous) => previous && {...previous, profile: result},

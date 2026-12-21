@@ -83,6 +83,16 @@ type Category struct {
 // 使用：PostPage.List 与各类列表项渲染。
 // 边界：不包含正文全文和资源详情，摘要由服务端截断至最多 180 字符。
 type PostSummary struct {
+	// ViewCount 职责：传递浏览次数；使用：论坛互动视图；边界：缺省取零值。
+	ViewCount int64 `json:"viewCount"`
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
+	// FavoriteCount 职责：传递收藏数；使用：论坛互动视图；边界：缺省取零值。
+	FavoriteCount int64 `json:"favoriteCount"`
+	// Liked 职责：传递当前账号是否点赞；使用：论坛互动视图；边界：缺省取零值。
+	Liked bool `json:"liked"`
+	// Favorited 职责：传递当前账号是否收藏；使用：论坛互动视图；边界：缺省取零值。
+	Favorited bool `json:"favorited"`
 	// CoverResourceID 职责：指向可见的独立封面资源；使用：列表缩略图与详情封面展示；边界：旧帖或无封面时省略。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子正整数 ID；使用：进入详情、编辑、删除与举报；边界：投稿时即分配稳定正整数。
@@ -164,6 +174,16 @@ type Resource struct {
 // 使用：帖子详情页渲染。
 // 边界：隐藏或未过审帖由公开接口返回 notFound。
 type PostDetail struct {
+	// ViewCount 职责：传递浏览次数；使用：论坛互动视图；边界：缺省取零值。
+	ViewCount int64 `json:"viewCount"`
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
+	// FavoriteCount 职责：传递收藏数；使用：论坛互动视图；边界：缺省取零值。
+	FavoriteCount int64 `json:"favoriteCount"`
+	// Liked 职责：传递当前账号是否点赞；使用：论坛互动视图；边界：缺省取零值。
+	Liked bool `json:"liked"`
+	// Favorited 职责：传递当前账号是否收藏；使用：论坛互动视图；边界：缺省取零值。
+	Favorited bool `json:"favorited"`
 	// CoverResourceID 职责：指向可见的独立封面资源；使用：详情页封面展示；边界：旧帖或无封面时省略。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子正整数 ID；使用：加载回复、编辑、删除与举报；边界：正整数。
@@ -260,6 +280,10 @@ type MentionUserSearchPage struct {
 // 使用：帖子详情主楼回复分页、子回复分页及提交回复后的返回展示。
 // 边界：回复图片仅出现在本回复的 Resources 中；仅顶层主楼携带 SubReplyCount 与 SubReplies。
 type Reply struct {
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
+	// Liked 职责：传递当前账号是否点赞；使用：论坛互动视图；边界：缺省取零值。
+	Liked bool `json:"liked"`
 	// ID 职责：回复正整数 ID；使用：列表键、回复目标绑定与举报；边界：正整数。
 	ID uint `json:"id"`
 	// PostID 职责：所属帖子 ID；使用：归属核对；边界：正整数。
@@ -348,6 +372,8 @@ type ReplyPage struct {
 // 使用：AuthorProfile.Stats 字段供作者首页成就卡展示。
 // 边界：封面与回复附件不计入 ResourceCount。
 type AuthorStats struct {
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
 	// PostCount 职责：作者公开帖子总数；使用：作者成就卡展示；边界：非负整数。
 	PostCount int64 `json:"postCount"`
 	// ReplyCount 职责：作者在公开帖下的公开回复总数；使用：作者成就卡展示；边界：非负整数。
@@ -565,6 +591,16 @@ type UploadMyBannerRequest struct {
 // 使用：MyPostPage.List 供创作管理列表渲染。
 // 边界：仅当前登录作者可见。
 type MyPostSummary struct {
+	// ViewCount 职责：传递浏览次数；使用：论坛互动视图；边界：缺省取零值。
+	ViewCount int64 `json:"viewCount"`
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
+	// FavoriteCount 职责：传递收藏数；使用：论坛互动视图；边界：缺省取零值。
+	FavoriteCount int64 `json:"favoriteCount"`
+	// Liked 职责：传递当前账号是否点赞；使用：论坛互动视图；边界：缺省取零值。
+	Liked bool `json:"liked"`
+	// Favorited 职责：传递当前账号是否收藏；使用：论坛互动视图；边界：缺省取零值。
+	Favorited bool `json:"favorited"`
 	// CoverResourceID 职责：独立封面资源 ID；使用：管理列表缩略图；边界：无封面时省略。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子稳定正整数 ID；使用：查看、编辑与删除；边界：正整数。
@@ -631,6 +667,16 @@ type MyPostPage struct {
 // 使用：ForumService.MyPostDetail 返回。
 // 边界：他人私有详情由服务端返回 notFound；资源下架保留 takenDown 块。
 type MyPostDetail struct {
+	// ViewCount 职责：传递浏览次数；使用：论坛互动视图；边界：缺省取零值。
+	ViewCount int64 `json:"viewCount"`
+	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
+	LikeCount int64 `json:"likeCount"`
+	// FavoriteCount 职责：传递收藏数；使用：论坛互动视图；边界：缺省取零值。
+	FavoriteCount int64 `json:"favoriteCount"`
+	// Liked 职责：传递当前账号是否点赞；使用：论坛互动视图；边界：缺省取零值。
+	Liked bool `json:"liked"`
+	// Favorited 职责：传递当前账号是否收藏；使用：论坛互动视图；边界：缺省取零值。
+	Favorited bool `json:"favorited"`
 	// CoverResourceID 职责：独立封面资源 ID；使用：编辑态封面回显；边界：无封面时为 0。
 	CoverResourceID uint `json:"coverResourceId,omitempty"`
 	// ID 职责：帖子稳定正整数 ID；使用：编辑提交与删除；边界：正整数。
@@ -720,6 +766,8 @@ type MyPostCounts struct {
 // 使用：ForumService.MyOverview 返回。
 // 边界：仅当前登录会话有效。
 type MyOverview struct {
+	// FavoriteCount 职责：传递收藏数；使用：论坛互动视图；边界：缺省取零值。
+	FavoriteCount int64 `json:"favoriteCount"`
 	// Quota 职责：托管空间已用与上限；使用：空间进度条；边界：非空结构体。
 	Quota MyQuota `json:"quota"`
 	// PostCounts 职责：各状态帖子计数；使用：管理筛选计数与提醒；边界：非空结构体。
@@ -825,7 +873,7 @@ type PostListRequest struct {
 	Page int `json:"page"`
 	// PageSize 职责：每页数量；使用：分页查询；边界：默认 20，最大 100。
 	PageSize int `json:"pageSize"`
-	// Sort 职责：可选排序方式（空或 latest 为最新发布，hot 为近 7 天热议，replies 为累计回复最多）；使用：排序切换；边界：仅接受空、latest、hot 或 replies。
+	// Sort 职责：可选排序方式（空或 latest 为最新发布，hot 为综合热度）；使用：排序切换；边界：允许 latest、hot、likes、favorites、views、replies，空值使用默认排序。
 	Sort string `json:"sort,omitempty"`
 	// Force 职责：显式刷新分页；使用：Wails 调用方跳过内存结果；边界：不发送给论坛服务器。
 	Force bool `json:"force,omitempty"`
@@ -1292,4 +1340,65 @@ type LocalDraftIDRequest struct {
 	SessionKey string `json:"sessionKey"`
 	// ID 职责：目标本地草稿主键；使用：定位记录；边界：必须为正整数。
 	ID uint64 `json:"id"`
+}
+
+// PostLikeResult 职责：返回帖子点赞状态；使用：校准乐观更新；边界：以服务端回执为准。
+type PostLikeResult struct {
+	PostID    uint  `json:"postId"`
+	Liked     bool  `json:"liked"`
+	LikeCount int64 `json:"likeCount"`
+}
+
+// PostFavoriteResult 职责：返回帖子收藏状态；使用：校准乐观更新；边界：允许对不存在的帖子取消收藏。
+type PostFavoriteResult struct {
+	PostID        uint  `json:"postId"`
+	Favorited     bool  `json:"favorited"`
+	FavoriteCount int64 `json:"favoriteCount"`
+}
+
+// ReplyLikeResult 职责：返回回复点赞状态；使用：校准主楼及子回复；边界：所属帖子由服务器校验。
+type ReplyLikeResult struct {
+	PostID    uint  `json:"postId"`
+	ReplyID   uint  `json:"replyId"`
+	Liked     bool  `json:"liked"`
+	LikeCount int64 `json:"likeCount"`
+}
+
+// FavoritePostItem 职责：描述一条收藏记录；使用：我的收藏分页；边界：失效项不含公开帖子摘要。
+type FavoritePostItem struct {
+	PostID            uint         `json:"postId"`
+	FavoritedAt       string       `json:"favoritedAt"`
+	Available         bool         `json:"available"`
+	UnavailableReason string       `json:"unavailableReason"`
+	Post              *PostSummary `json:"post,omitempty"`
+}
+
+// FavoritePostPage 职责：携带收藏分页；使用：我的收藏；边界：无筛选时包括失效收藏。
+type FavoritePostPage struct {
+	Page     int                `json:"page"`
+	PageSize int                `json:"pageSize"`
+	Total    int64              `json:"total"`
+	List     []FavoritePostItem `json:"list"`
+}
+
+// ListMyFavoritesQuery 职责：携带收藏筛选；使用：Wails 列表绑定；边界：零分类 ID 表示不筛选。
+type ListMyFavoritesQuery struct {
+	Page       int    `json:"page"`
+	PageSize   int    `json:"pageSize"`
+	CategoryID uint   `json:"categoryId"`
+	Keyword    string `json:"keyword"`
+	// Force 职责：绕过 Go 快照；使用：显式刷新；边界：仅用于 Wails 请求策略。
+	Force bool `json:"force,omitempty"`
+	// SnapshotOnly 职责：只读取 Go 快照；使用：后台更新事件；边界：不发送给服务器。
+	SnapshotOnly bool `json:"snapshotOnly,omitempty"`
+}
+
+// PostLikeRequest 职责：指定点赞目标状态；使用：帖子及回复点赞；边界：必须发送 false。
+type PostLikeRequest struct {
+	Liked bool `json:"liked"`
+}
+
+// PostFavoriteRequest 职责：指定收藏目标状态；使用：帖子收藏；边界：必须发送 false。
+type PostFavoriteRequest struct {
+	Favorited bool `json:"favorited"`
 }

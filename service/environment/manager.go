@@ -22,6 +22,7 @@ import (
 	environmentHelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
+	v2Query "DysonSphereBox/helper/modDependence/installer/v2/query"
 	"DysonSphereBox/helper/sphereblueprint"
 
 	"gorm.io/gorm"
@@ -97,6 +98,10 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 	modRoot := resolver.ResolveModRoot()
 	blueprintRoot := resolver.ResolveBlueprintRoot()
 	saveRoot := resolver.ResolveSaveRoot()
+	mechaRoot := resolver.ResolveMechaRoot()
+	// 扫描异常由各自的列表入口报告，不影响已有模组、蓝图和存档页面。
+	mechas, _ := service.ListMechas("")
+	shells, _ := service.ListShells("")
 	counts, err := service.libraryCounts(resolver, saveRoot)
 	if err != nil {
 		return EnvironmentOverview{}, err
@@ -108,6 +113,9 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 		ModRoot:       modRoot,
 		BlueprintRoot: blueprintRoot,
 		SaveRoot:      saveRoot,
+		MechaRoot:     mechaRoot,
+		MechaCount:    len(mechas),
+		ShellCount:    len(shells),
 		LibraryCounts: counts,
 		InitialSync:   preview,
 	}, nil
@@ -517,12 +525,61 @@ func (service *EnvironmentManagerService) enableModWithoutOperation(itemId strin
 	}
 
 	sourcePath := filepath.Join(filepath.Dir(libraryRoot), filepath.FromSlash(selected.LibraryPath))
-	targetPath := filepath.Join(modRoot.Path, filepath.Base(sourcePath))
-	plans, err := environmentHelper.CopyDirectoryMirrorSafely(sourcePath, targetPath)
+	bepRoot := normalizeBepInExRoot(modRoot.Path)
+	syncPlan, err := environmentHelper.PlanBepInExModSync(sourcePath, bepRoot, filepath.Base(sourcePath))
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	if err := service.saveEnabledItemAndFiles(modResourceToEnvItem(*selected, environmentHelper.EnvironmentStateEnabled, "library"), "mod", modRoot.Path, plans); err != nil {
+	managedPaths, err := v2Query.ListManagedBepInExRelativePaths()
+	if err != nil {
+		return EnvironmentOperationResult{}, err
+	}
+	for _, entry := range syncPlan.Entries {
+		if !entry.Tracked {
+			continue
+		}
+		relative := strings.ToLower(filepath.ToSlash(filepath.Join("BepInEx", entry.RelativePath)))
+		if _, exists := managedPaths[relative]; exists {
+			return EnvironmentOperationResult{}, fmt.Errorf("模组目标路径与模组市场安装器冲突，拒绝写入: %s", entry.TargetPath)
+		}
+		if _, statErr := os.Stat(entry.TargetPath); statErr == nil {
+			sourceHash, _, hashErr := environmentHelper.HashFile(entry.SourcePath)
+			if hashErr != nil {
+				return EnvironmentOperationResult{}, hashErr
+			}
+			targetHash, _, hashErr := environmentHelper.HashFile(entry.TargetPath)
+			if hashErr != nil || !strings.EqualFold(sourceHash, targetHash) {
+				return EnvironmentOperationResult{}, fmt.Errorf("模组目标路径冲突，拒绝写入: %s", entry.TargetPath)
+			}
+		} else if !os.IsNotExist(statErr) {
+			return EnvironmentOperationResult{}, statErr
+		}
+	}
+	plans := make([]environmentHelper.SyncedFilePlan, 0, len(syncPlan.Entries))
+	created := make([]string, 0, len(syncPlan.Entries))
+	for _, entry := range syncPlan.Entries {
+		if !entry.Tracked {
+			if _, statErr := os.Stat(entry.TargetPath); os.IsNotExist(statErr) {
+				if _, copyErr := environmentHelper.CopyFileSafely(entry.SourcePath, entry.TargetPath, entry.RelativePath); copyErr != nil {
+					return EnvironmentOperationResult{}, copyErr
+				}
+			}
+			continue
+		}
+		_, existedBefore := os.Stat(entry.TargetPath)
+		plan, copyErr := environmentHelper.CopyFileSafely(entry.SourcePath, entry.TargetPath, entry.RelativePath)
+		if copyErr != nil {
+			for _, target := range created {
+				_ = os.Remove(target)
+			}
+			return EnvironmentOperationResult{}, copyErr
+		}
+		if os.IsNotExist(existedBefore) {
+			created = append(created, entry.TargetPath)
+		}
+		plans = append(plans, plan)
+	}
+	if err := service.saveEnabledItemAndFiles(modResourceToEnvItem(*selected, environmentHelper.EnvironmentStateEnabled, "library"), "mod", bepRoot, plans); err != nil {
 		return EnvironmentOperationResult{}, err
 	}
 
@@ -645,7 +702,7 @@ func (service *EnvironmentManagerService) disableModWithoutOperation(itemId stri
 // ImportMod 导入目录型 Mod 或 zip 包到客户端资源库。
 // 职责：创建环境操作记录，并把用户选择的目录或 zip 包复制到 AppData/plugins。
 // 使用：环境页 Mod 工具栏导入本地资源时调用。
-// 边界：裸 DLL 返回不支持；zip 只识别目录型 Mod，不写入游戏目录。
+// 边界：输入必须通过统一 BepInEx 布局校验，不写入游戏目录。
 func (service *EnvironmentManagerService) ImportMod(paths []string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("import", "mod", "", map[string]interface{}{
 		"paths": paths,
@@ -1553,7 +1610,9 @@ func (service *EnvironmentManagerService) resolveTargetRootForKind(kind string) 
 	resolver := environmentHelper.Resolver{}
 	switch kind {
 	case "mod":
-		return resolver.ResolveModRoot(), nil
+		root := resolver.ResolveModRoot()
+		root.Path = normalizeBepInExRoot(root.Path)
+		return root, nil
 	case "blueprint":
 		return resolver.ResolveBlueprintRoot(), nil
 	default:
@@ -1577,7 +1636,11 @@ func (service *EnvironmentManagerService) validateConflictResolutionTargetRoot(k
 		return fmt.Errorf("当前 Mod 根目录尚未配置或未确认，请先确认目录后再处理冲突")
 	}
 	for _, record := range records {
-		if !sameCleanPath(record.TargetRootPath, targetRoot.Path) || !service.syncedRecordTargetMatchesCurrentRoot(record, targetRoot.Path) {
+		rootMatches := sameCleanPath(record.TargetRootPath, targetRoot.Path)
+		if kind == "mod" {
+			rootMatches = modTargetRootMatches(record.TargetRootPath, targetRoot.Path)
+		}
+		if !rootMatches || !service.syncedRecordTargetMatchesCurrentRoot(record, targetRoot.Path) {
 			return fmt.Errorf("同步记录对应的目标根目录已变更或路径不匹配，请先确认当前目录或解除同步记录后重新同步: %s", record.TargetPath)
 		}
 	}
@@ -1970,7 +2033,11 @@ func (service *EnvironmentManagerService) disableSyncedItem(itemId string, kind 
 // 边界：只读文件系统并在冲突时标记 EnvItem.State；不删除文件、不清理同步记录、不提交禁用状态。
 func (service *EnvironmentManagerService) validateSyncedItemDisablePlan(itemId string, kind string, currentRoot string, records []environmentModel.EnvSyncedFile) error {
 	for _, record := range records {
-		if currentRoot == "" || !sameCleanPath(record.TargetRootPath, currentRoot) || !fileops.IsSubPath(currentRoot, record.TargetPath) {
+		rootMatches := sameCleanPath(record.TargetRootPath, currentRoot)
+		if kind == "mod" {
+			rootMatches = modTargetRootMatches(record.TargetRootPath, currentRoot)
+		}
+		if currentRoot == "" || !rootMatches || !fileops.IsSubPath(currentRoot, record.TargetPath) {
 			_ = service.markEnvItemState(itemId, kind, environmentHelper.EnvironmentStateConflict)
 			return fmt.Errorf("目标根目录已变化，拒绝按旧路径删除: %s", record.TargetPath)
 		}
@@ -1997,7 +2064,7 @@ func (service *EnvironmentManagerService) validateSyncedItemDisablePlan(itemId s
 // prepareModImportSource 准备 Mod 导入源目录。
 // 职责：识别目录、zip 包和不支持文件，并返回可复制的目录和资源库目录名。
 // 使用：ImportMod 遍历用户路径时调用。
-// 边界：裸 DLL 或无法识别 zip 内容时返回错误；清理函数由调用方执行。
+// 边界：清理函数由调用方执行，任何布局校验失败都不创建资源库项目。
 func (service *EnvironmentManagerService) prepareModImportSource(sourcePath string, importTmpRoot string) (string, string, func(), error) {
 	sourcePath = strings.TrimSpace(sourcePath)
 	info, err := os.Stat(sourcePath)
@@ -2005,16 +2072,32 @@ func (service *EnvironmentManagerService) prepareModImportSource(sourcePath stri
 		return "", "", nil, fmt.Errorf("读取导入路径失败: %w", err)
 	}
 	if info.IsDir() {
+		if _, err := environmentHelper.InspectModSource(sourcePath); err != nil {
+			return "", "", nil, err
+		}
 		return sourcePath, filepath.Base(sourcePath), nil, nil
 	}
 	ext := strings.ToLower(filepath.Ext(sourcePath))
 	if ext == ".dll" {
-		return "", "", nil, fmt.Errorf("第一版暂不支持裸 DLL Mod，请导入目录或 zip 包")
+		stem := strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath))
+		if strings.HasSuffix(strings.ToLower(stem), ".mm") {
+			stem = strings.TrimSuffix(stem, ".mm")
+		}
+		root := filepath.Join(importTmpRoot, stem)
+		if err := os.MkdirAll(root, 0755); err != nil {
+			return "", "", nil, err
+		}
+		target := filepath.Join(root, filepath.Base(sourcePath))
+		if _, err := environmentHelper.CopyFileSafely(sourcePath, target, filepath.Base(sourcePath)); err != nil {
+			return "", "", nil, err
+		}
+		return root, stem, func() { _ = os.RemoveAll(root) }, nil
 	}
 	if ext != ".zip" {
 		return "", "", nil, fmt.Errorf("不支持的 Mod 导入类型: %s", sourcePath)
 	}
-	extractRoot := filepath.Join(importTmpRoot, strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath)))
+	archiveName := safeZipImportDirectoryName(strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath)))
+	extractRoot := filepath.Join(importTmpRoot, archiveName)
 	if err := os.RemoveAll(extractRoot); err != nil {
 		return "", "", nil, err
 	}
@@ -2024,7 +2107,10 @@ func (service *EnvironmentManagerService) prepareModImportSource(sourcePath stri
 	if err := environmentHelper.ExtractZipToDirectorySafely(sourcePath, extractRoot); err != nil {
 		return "", "", nil, err
 	}
-	modRoot, targetName, err := environmentHelper.DiscoverModRootFromExtractedZip(extractRoot, sourcePath)
+	if _, err := environmentHelper.InspectModSource(extractRoot); err != nil {
+		return "", "", func() { _ = os.RemoveAll(extractRoot) }, err
+	}
+	modRoot, targetName := extractRoot, archiveName
 	cleanup := func() {
 		_ = os.RemoveAll(extractRoot)
 	}
@@ -3077,6 +3163,7 @@ func modResourceToListItem(resource environmentHelper.ModResource) EnvironmentMo
 		LibraryPath: resource.LibraryPath,
 		Supported:   resource.Supported,
 		Warning:     resource.Warning,
+		ModPackage:  resource.ModPackage,
 	}
 }
 
@@ -3101,6 +3188,7 @@ func modResourceToDetail(resource environmentHelper.ModResource) (EnvironmentMod
 		Supported:    resource.Supported,
 		Warning:      resource.Warning,
 		RawManifest:  rawManifest,
+		ModPackage:   resource.ModPackage,
 	}, nil
 }
 
@@ -3278,6 +3366,34 @@ func safeWindowsName(name string) (string, error) {
 		return "", fmt.Errorf("名称不能使用 Windows 保留设备名")
 	}
 	return name, nil
+}
+
+// safeZipImportDirectoryName 将 ZIP 文件名转换为可落盘的一级资源目录名。
+// 职责：复用 safeWindowsName 的 Windows 规则，并为外部 ZIP 名称替换非法字符或保留设备名。
+// 使用：prepareModImportSource 创建 ZIP 临时目录和资源库目标目录前调用。
+// 边界：只处理单段目录名，不保留原始非法字符；无法形成有效名称时回退到固定安全名称。
+func safeZipImportDirectoryName(name string) string {
+	if safeName, err := safeWindowsName(name); err == nil {
+		return safeName
+	}
+
+	cleaned := strings.Map(func(char rune) rune {
+		if char < 32 || strings.ContainsRune(`<>:"/\\|?*`, char) {
+			return '_'
+		}
+		return char
+	}, strings.TrimSpace(name))
+	cleaned = strings.TrimRight(cleaned, " .")
+	if cleaned == "" {
+		cleaned = "Mod"
+	}
+	if _, err := safeWindowsName(cleaned); err != nil {
+		cleaned += "_"
+	}
+	if safeName, err := safeWindowsName(cleaned); err == nil {
+		return safeName
+	}
+	return "Mod"
 }
 
 // pathExists 判断文件或目录是否存在。

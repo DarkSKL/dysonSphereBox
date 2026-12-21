@@ -114,13 +114,9 @@ function refreshEditorOnForeground(): void {
   if (!document.hidden && editing.value) void recheckEditor()
 }
 
-watch(sessionKey, (key) => {
+watch(sessionKey, () => {
   if (editing.value) handleCloseDrawer()
-  if (key) {
-    // 静默预热当前会话的权益快照。
-    void checkSponsorAccess()
-  }
-}, {immediate: true, flush: 'sync'})
+}, {flush: 'sync'})
 
 watch([sponsorVerification, isActiveSponsor], ([snapshot, active]) => {
   if (editing.value && snapshot && !active) {

@@ -9,9 +9,6 @@ package community
 // 使用：apiDefinition/community/endpoints.go 装配接口描述时读取。
 // 边界：仅用于已验证账号会话，不负责查询参数或错误处理。
 const (
-	// PathBanners 查询社区首页当前生效的轮播列表及下一次排期边界。
-	// 职责：声明 GET /client/community/banners 相对路径。
-	// 使用：BannersAPI 装配轮播读取请求时使用。
-	// 边界：不包含 /api 前缀或后台运营管理路径。
-	PathBanners = "/client/community/banners"
+	// PathStudioOverview 职责：定位创作台聚合查询；使用：StudioOverviewAPI；边界：参数由查询封装补充。
+	PathStudioOverview = "/client/community/studio/overview"
 )

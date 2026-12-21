@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import {AlertCircle, SendHorizontal, X} from '@lucide/vue'
-import type {InputInst} from 'naive-ui'
+import {AlertCircle, X} from '@lucide/vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
 import {accountUser} from '../../pages/services/account'
+import type {DraftFeedbackImage} from '../../types/feedback'
+import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
 import StarAvatar from './star-avatar.vue'
+import StarDraftImages from './star-draft-images.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   body: string
   showName: boolean
@@ -17,23 +19,39 @@ const props = defineProps<{
   saving: boolean
   error: string
   disabled: boolean
-}>()
+  images?: readonly DraftFeedbackImage[]
+  imageBusy?: boolean
+  imageLimit?: number
+  emojiCount?: number
+  emojiLimit?: number
+}>(), {
+  images: () => [],
+  imageBusy: false,
+  imageLimit: 4,
+  emojiCount: 0,
+  emojiLimit: 16,
+})
 
 const emit = defineEmits<{
   text: [value: string]
   name: [value: boolean]
   submit: []
   close: []
+  chooseImages: []
+  addImagePaths: [paths: string[]]
+  addImageFiles: [files: File[]]
+  removeImage: [index: number]
 }>()
 
 // =============== 发布一颗星弹窗卡片 ===============
-// 说明：与星点详情弹窗（star-detail-card）共享同一套 8px 外框、括角装饰与双主题遮罩体系；
-//       顶部实时预览发布身份（匿名默认头像 / 署名用户头像），底部收拢署名开关、字数统计与提交按钮。
-// 交互：打开自动聚焦正文输入框，Ctrl/Cmd + Enter 快捷提交；点击遮罩、关闭图标或 Esc 收起并保留草稿。
+// 说明：与星点详情弹窗（star-detail-card）共享 8px 外框、括角装饰与双主题遮罩体系；
+//       正文输入统一复用 CommunityEmojiEditor，输入表情即刻渲染 24×24px 本地 WebP 图片，
+//       并将表情选择器、插图按钮、署名切换、字数统计与提交按钮整齐收拢于论坛风格一体式底栏。
+// 交互：打开自动聚焦编辑器，Ctrl/Cmd + Enter 快捷提交；按「灯箱 → 表情浮层 → 发布卡」分层响应 Esc。
 // 边界：提交审核期间禁止关闭，遮罩点击要求按下与抬起均落在遮罩自身，避免划选文字拖出误关。
 const theme = useGalaxyTheme()
 const cardRef = ref<HTMLElement>()
-const inputRef = ref<InputInst>()
+const editorRef = ref<InstanceType<typeof CommunityEmojiEditor>>()
 const active = ref(true)
 let pointerStartedOnBackdrop = false
 let keydownBound = false
@@ -52,9 +70,13 @@ const currentNickName = computed(() => accountUser.value?.nickName || accountUse
 const publishIdentityLabel = computed(() => (props.showName ? `以 ${currentNickName.value} 署名发布` : '匿名发布'))
 const canSubmit = computed(() => props.valid && !props.disabled && !props.saving)
 
+function handleSubmit(): void {
+  if (canSubmit.value) emit('submit')
+}
+
 // =============== 焦点循环陷阱与全局快捷键 ===============
-// 说明：在弹窗打开且页面处于激活态期间注册 window 级 keydown 监听，统一承接 Escape 关闭与 Tab 焦点循环。
-// 边界：页面被 KeepAlive 缓存或弹窗关闭时立即注销；外层全局抽屉/弹窗聚焦时不拦截其按键。
+// 说明：在弹窗打开且页面处于激活态期间注册 window 级 keydown 监听，统一承接分层 Escape 与 Tab 焦点循环。
+// 边界：页面被 KeepAlive 缓存或弹窗关闭时立即注销；外层全局抽屉/弹窗/表情浮层聚焦时不劫持其按键。
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
     if (el.tabIndex < 0 || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') {
@@ -65,14 +87,32 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   })
 }
 
+function dismissOpenEmojiPopover(): boolean {
+  const popover = document.querySelector('.forum-emoji-popover')
+  if (!popover) return false
+  const activeTrigger = cardRef.value?.querySelector<HTMLButtonElement>('.emoji-trigger-btn.is-active')
+    ?? document.querySelector<HTMLButtonElement>('.emoji-trigger-btn.is-active')
+  if (activeTrigger) {
+    activeTrigger.click()
+    return true
+  }
+  return false
+}
+
 function handleModalKeydown(event: KeyboardEvent): void {
   const container = cardRef.value
   if (!props.open || !active.value || !container?.isConnected) return
+  if (document.querySelector('.community-lightbox-overlay')) return
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
   if (activeEl?.closest('.n-modal-container, .n-drawer-container')) return
 
   if (event.key === 'Escape') {
     if (event.defaultPrevented || event.isComposing) return
+    if (dismissOpenEmojiPopover()) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
     requestClose()
@@ -80,6 +120,7 @@ function handleModalKeydown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Tab') {
+    if (activeEl?.closest('.forum-emoji-popover')) return
     const focusables = getFocusableElements(container)
     if (!focusables.length) {
       event.preventDefault()
@@ -128,7 +169,9 @@ watch(
   (opened) => {
     pointerStartedOnBackdrop = false
     if (!opened) return
-    void nextTick(() => inputRef.value?.focus())
+    void nextTick(() => {
+      editorRef.value?.focus('end')
+    })
   },
   {immediate: true},
 )
@@ -162,19 +205,20 @@ function requestClose(): void {
   emit('close')
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-    event.preventDefault()
-    if (canSubmit.value) emit('submit')
-  }
+function focusEditor(): void {
+  editorRef.value?.focus('end')
 }
+
+defineExpose({
+  focusEditor,
+})
 </script>
 
 <template>
   <!-- ~ 发布反馈弹窗卡片 -->
-  <!-- * 说明：在星图中央弹出卡片式发布框，替代旧版右侧栏表单，避免双重标题与狭长挤占。 -->
-  <!-- * 交互：切换「显示我的昵称」即时联动顶栏头像与署名预览；支持 Ctrl/Cmd+Enter 快捷提交与 Esc 收起。 -->
-  <!-- * 依赖：useFeedbackEditor 草稿状态、accountUser 账号资料与 StarAvatar。 -->
+  <!-- * 说明：在星图中央弹出卡片式发布框，复用 CommunityEmojiEditor 所见即所得渲染表情图与多图附件，底栏对齐论坛紧凑风格。 -->
+  <!-- * 交互：切换「显示我的昵称」即时联动顶栏头像与署名预览；支持点击选图、拖入、Ctrl+V 粘图与 Ctrl/Cmd+Enter 快捷提交。 -->
+  <!-- * 依赖：useFeedbackEditor 草稿与附件状态、accountUser 账号资料、CommunityEmojiEditor 与 StarDraftImages。 -->
   <!-- * 边界：提交中禁止关闭；草稿在取消关闭后自动保留。 -->
   <Transition name="star-card-modal">
     <div
@@ -225,58 +269,80 @@ function onKeydown(event: KeyboardEvent): void {
           </n-tooltip>
         </header>
 
-        <form class="publish-form" @submit.prevent="emit('submit')" @keydown="onKeydown">
-          <div class="publish-body">
-            <n-input
-              ref="inputRef"
-              type="textarea"
-              :value="body"
-              :autosize="{minRows: 5, maxRows: 11}"
-              :input-props="{'aria-label': '反馈内容', 'aria-describedby': 'feedback-publish-count'}"
-              :status="length > limit ? 'error' : undefined"
-              :disabled="saving"
-              placeholder="想让开发组和其他玩家知道什么？（Ctrl+Enter 提交）"
-              @update:value="emit('text', $event)"
-            />
+        <div class="publish-body">
+          <CommunityEmojiEditor
+            ref="editorRef"
+            :compact="false"
+            :model-value="body"
+            placeholder="想让开发组和其他玩家知道什么？（支持插入表情、拖入或粘贴截图，Ctrl+Enter 提交）"
+            :disabled="saving"
+            :min-height="136"
+            :max-height="270"
+            :max-length="limit"
+            :max-emojis="emojiLimit"
+            allow-images
+            :image-count="images.length"
+            :max-images="imageLimit"
+            :image-busy="imageBusy"
+            :invalid="length > limit"
+            aria-label="反馈内容"
+            emoji-placement="top-start"
+            @update:model-value="emit('text', $event)"
+            @submit="handleSubmit"
+            @escape="requestClose"
+            @choose-images="emit('chooseImages')"
+            @drop-image-paths="emit('addImagePaths', $event)"
+            @drop-image-files="emit('addImageFiles', $event)"
+            @paste-images="emit('addImageFiles', $event)"
+          >
+            <template v-if="images.length > 0" #attachments>
+              <StarDraftImages
+                :images="images"
+                :limit="imageLimit"
+                :busy="imageBusy"
+                :disabled="saving"
+                @remove="emit('removeImage', $event)"
+                @add="emit('chooseImages')"
+              />
+            </template>
 
-            <div v-if="error" class="publish-error" role="alert">
-              <AlertCircle :size="14" class="error-icon" aria-hidden="true" />
-              <span>{{ error }}</span>
-            </div>
-          </div>
-
-          <footer class="publish-footer">
-            <n-checkbox
-              :checked="showName"
-              :disabled="saving"
-              @update:checked="emit('name', $event)"
-            >
-              显示我的昵称
-            </n-checkbox>
-
-            <div class="publish-actions">
-              <span
-                id="feedback-publish-count"
-                class="publish-count type-display"
-                :class="{'is-over': length > limit}"
+            <template #tools-extra>
+              <span class="publish-tool-sep" aria-hidden="true" />
+              <n-checkbox
+                size="small"
+                :checked="showName"
+                :disabled="saving"
+                @update:checked="emit('name', $event)"
               >
-                {{ length > limit ? '超出上限 · ' : '' }}{{ length }} / {{ limit }}
-              </span>
+                显示我的昵称
+              </n-checkbox>
+            </template>
+
+            <template #actions>
+              <n-button quaternary size="small" :disabled="saving" @click="requestClose">
+                取消
+              </n-button>
               <n-button
                 type="primary"
                 size="small"
-                attr-type="submit"
                 :loading="saving"
                 :disabled="!canSubmit"
+                @click="handleSubmit"
               >
-                <template #icon>
-                  <SendHorizontal :size="13" :stroke-width="2" aria-hidden="true" />
-                </template>
                 提交审核
               </n-button>
-            </div>
-          </footer>
-        </form>
+            </template>
+          </CommunityEmojiEditor>
+
+          <p v-if="images.length === 0" class="publish-media-hint">
+            可附加最多 {{ imageLimit }} 张 JPG / PNG / WebP 截图（单张 ≤ 5 MiB），支持点击图片按钮、拖入或 Ctrl+V 粘贴；审核通过后对外展示。
+          </p>
+
+          <div v-if="error" class="publish-error" role="alert">
+            <AlertCircle :size="14" class="error-icon" aria-hidden="true" />
+            <span>{{ error }}</span>
+          </div>
+        </div>
       </section>
     </div>
   </Transition>
@@ -292,11 +358,11 @@ function onKeydown(event: KeyboardEvent): void {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgb(1 4 12 / 0.56);
+  background: rgb(1 4 12 / 0.58);
   backdrop-filter: blur(8px);
 
   &.is-light {
-    background: rgb(235 235 235 / 0.56);
+    background: rgb(232 232 234 / 0.62);
     backdrop-filter: blur(6px);
   }
 }
@@ -307,13 +373,13 @@ function onKeydown(event: KeyboardEvent): void {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(540px, calc(100% - 12px));
-  max-height: min(620px, calc(100% - 12px));
+  width: min(600px, calc(100% - 20px));
+  max-height: min(680px, calc(100% - 20px));
   overflow: hidden;
   border-radius: 8px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-primary);
-  box-shadow: 0 26px 76px rgb(0 0 0 / 0.44);
+  box-shadow: 0 26px 76px rgb(0 0 0 / 0.46);
   isolation: isolate;
 
   // 说明：发布卡片含 8px 圆角与 overflow: hidden，使用 ::before 内描边使 ::after 流光与大圆角外缘精确重合。
@@ -348,7 +414,7 @@ function onKeydown(event: KeyboardEvent): void {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 12px 12px 18px;
+  padding: 13px 14px 13px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 
@@ -361,8 +427,8 @@ function onKeydown(event: KeyboardEvent): void {
 
 .publish-avatar {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
   border-radius: 50%;
@@ -424,20 +490,27 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-// =============== 输入区与融合底栏 ===============
-.publish-form {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 1 1 auto;
-}
-
+// =============== 正文编辑器承载区 ===============
 .publish-body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 18px;
+  padding: 16px 20px 18px;
   overflow: auto;
+}
+
+.publish-tool-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--ds-border-subtle);
+}
+
+.publish-media-hint {
+  margin: 0;
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .publish-error {
@@ -458,75 +531,41 @@ function onKeydown(event: KeyboardEvent): void {
   flex: none;
 }
 
-.publish-footer {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 18px;
-  border-top: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel-elevated);
-}
-
-.publish-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  margin-left: auto;
-}
-
-.publish-count {
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  &.is-over {
-    color: var(--ds-error);
-    font-weight: 600;
-  }
-}
-
-// =============== 弹窗进出场过渡 ===============
+// =============== 弹窗动效 ===============
 .star-card-modal-enter-active {
   transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
   .star-publish-card {
-    transition:
-      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out;
   }
 }
 
 .star-card-modal-leave-active {
   pointer-events: none;
-  transition: opacity 160ms ease-in;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+
   .star-publish-card {
-    transition:
-      opacity 150ms ease-in,
-      transform 160ms ease-in;
+    transition: transform 150ms cubic-bezier(0.4, 0, 1, 1), opacity 135ms ease-in;
   }
 }
 
 .star-card-modal-enter-from,
 .star-card-modal-leave-to {
   opacity: 0;
+
   .star-publish-card {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translateY(10px) scale(0.975);
   }
 }
 
-@media (max-width: 540px) {
-  .star-card-backdrop {
-    padding: 10px;
-  }
-  .publish-header {
-    padding: 11px 12px 11px 14px;
-  }
-  .publish-body {
-    padding: 12px 14px;
-  }
-  .publish-footer {
-    padding: 9px 14px;
+@media (prefers-reduced-motion: reduce) {
+  .star-card-modal-enter-active,
+  .star-card-modal-leave-active,
+  .star-card-modal-enter-active .star-publish-card,
+  .star-card-modal-leave-active .star-publish-card {
+    transition: opacity 120ms ease;
+    transform: none;
   }
 }
 </style>

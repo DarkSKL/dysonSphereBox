@@ -6,10 +6,14 @@ package community
 
 import (
 	"context"
+	"time"
 
 	api "DysonSphereBox/apiDefinition/community"
+	"DysonSphereBox/apiDefinition/community/pages"
+	"DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core"
 	communityHelper "DysonSphereBox/helper/community"
+	"DysonSphereBox/helper/system/announcement"
 )
 
 // CommunityService 暴露社区首页相关的 Wails 业务方法。
@@ -29,19 +33,24 @@ func (service *CommunityService) callerContext() context.Context {
 	return context.Background()
 }
 
-// Banners 查询社区首页当前生效的轮播列表及下一次排期变更边界。
-// 职责：调用 GET /client/community/banners 并返回已通过基础校验的轮播结果。
-// 使用：社区首页挂载、激活、到达排期边界或点击失效条目后调用。
-// 边界：失效会话拒绝请求；Items 始终返回非 nil 切片，旧版服务器无此接口时返回 unsupported 错误。
-func (service *CommunityService) Banners(input api.BannerRequest) (api.BannerListResult, error) {
-	result, err := communityHelper.QueryBanners(service.callerContext(), input)
-	if err != nil {
-		return api.BannerListResult{}, err
+// Home 职责：读取轮播和热门帖子；使用：社区首页；边界：排期与帖子分页由同一快照返回。
+func (service *CommunityService) Home(input forum.SessionRequest, page, pageSize int) (pages.Home, error) {
+	return communityHelper.QueryHome(service.callerContext(), input, page, pageSize)
+}
+
+// Bootstrap 职责：聚合登录引导；使用：已验证会话建立；边界：沿用原会话的快照。
+func (service *CommunityService) Bootstrap(input forum.SessionRequest) (pages.Bootstrap, error) {
+	result, err := communityHelper.QueryBootstrap(service.callerContext(), input)
+	if err == nil {
+		sampledAt := time.Now().Add(-time.Duration(result.SnapshotAgeMs) * time.Millisecond)
+		result.NoticeSessionID, _ = announcement.BindBootstrapLatest(input.SessionKey, result.LatestNotice, sampledAt)
 	}
-	if result.Items == nil {
-		result.Items = []api.BannerItem{}
-	}
-	return result, nil
+	return result, err
+}
+
+// ProfileOverview 职责：聚合本人主页；使用：个人入口；边界：分页只影响本人帖子结果。
+func (service *CommunityService) ProfileOverview(input forum.MyPostListRequest) (pages.ProfileOverview, error) {
+	return communityHelper.QueryProfileOverview(service.callerContext(), input)
 }
 
 // GetActivity 职责：查询可访问的活动详情；使用：活动承载页与社区轮播；边界：校验 Slug 并保留不可见与旧版服务器错误的区别。

@@ -12,7 +12,7 @@ import {
 import {formatFileSize} from '../../utils/format'
 import ForumResourceCard from './forum-resource-card.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   body: string
   bodyFormat?: string
   bodyBlocks?: ForumBodyBlock[]
@@ -22,7 +22,11 @@ const props = defineProps<{
   busyAction?: string
   allowTextStyle?: boolean
   previewBindings?: ForumDraftBindings
-}>()
+  resolveImageUrl?: (resourceId: number) => string
+  hideReportButton?: boolean
+}>(), {
+  hideReportButton: false,
+})
 
 const emit = defineEmits<{
   (event: 'open-author', userId: number): void
@@ -245,6 +249,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
                 :state="leaf.state"
                 :resource="leaf.resource"
                 :busy-action="busyAction"
+                :resolve-image-url="resolveImageUrl"
+                :hide-report-button="hideReportButton"
                 @copy-blueprint="emit('copy-blueprint', $event)"
                 @import-blueprint="emit('import-blueprint', $event)"
                 @import-save="emit('import-save', $event)"
@@ -288,6 +294,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           :state="segment.state"
           :resource="segment.resource"
           :busy-action="busyAction"
+          :resolve-image-url="resolveImageUrl"
+          :hide-report-button="hideReportButton"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -309,6 +317,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           state="visible"
           :resource="item"
           :busy-action="busyAction"
+          :resolve-image-url="resolveImageUrl"
+          :hide-report-button="hideReportButton"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"

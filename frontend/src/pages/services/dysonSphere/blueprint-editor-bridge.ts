@@ -466,17 +466,27 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
   /** 应用主题隔离：执行库调用前后恢复 html[data-theme] 与库自己的主题缓存 */
   private isolate<T>(operation: () => T): T {
+    let blueprintEditorStoredTheme: string | null = null
+    try {
+      blueprintEditorStoredTheme = localStorage.getItem(blueprintEditorThemeStorageKey)
+    } catch {
+      // 存储受限时仍继续执行第三方库调用，根主题恢复不依赖该缓存。
+    }
     const snapshot: AppThemeSnapshot = {
       rootThemeMode: readRootThemeMode(),
-      blueprintEditorStoredTheme: localStorage.getItem(blueprintEditorThemeStorageKey),
+      blueprintEditorStoredTheme,
     }
     try {
       return operation()
     } finally {
-      if (snapshot.blueprintEditorStoredTheme === null) {
-        localStorage.removeItem(blueprintEditorThemeStorageKey)
-      } else {
-        localStorage.setItem(blueprintEditorThemeStorageKey, snapshot.blueprintEditorStoredTheme)
+      try {
+        if (snapshot.blueprintEditorStoredTheme === null) {
+          localStorage.removeItem(blueprintEditorThemeStorageKey)
+        } else {
+          localStorage.setItem(blueprintEditorThemeStorageKey, snapshot.blueprintEditorStoredTheme)
+        }
+      } catch {
+        // 存储恢复失败不应阻断 html[data-theme] 与 color-scheme 的还原。
       }
 
       const restoreThemeMode = this.host.theme.isReady()

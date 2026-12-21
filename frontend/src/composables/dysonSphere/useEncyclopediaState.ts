@@ -1,4 +1,4 @@
-import {computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
 import {cachedCatalog, encyclopediaGuides, encyclopediaManifest, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../pages/services/encyclopedia/catalog'
@@ -203,7 +203,11 @@ export function useEncyclopediaState() {
   })
 
   onMounted(() => { void loadLocalIconPack(); void load() })
-  onDeactivated(() => { detailTrail.value = [] })
+  onActivated(() => { active = true })
+  onDeactivated(() => {
+    active = false
+    detailTrail.value = []
+  })
   onBeforeUnmount(() => {
     active = false
     detailTrail.value = []

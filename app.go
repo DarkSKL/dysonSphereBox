@@ -6,6 +6,7 @@ package main
 
 import (
 	boxAPI "DysonSphereBox/apiDefinition/boxServer"
+	marketAPI "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/constant/logging"
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core/diagnostics"
@@ -23,6 +24,7 @@ import (
 
 	"DysonSphereBox/core"
 	communityHelper "DysonSphereBox/helper/community"
+	marketHelper "DysonSphereBox/helper/market"
 	legacyMigration "DysonSphereBox/helper/modDependence/installer/migration/legacy"
 	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
 	systemHelper "DysonSphereBox/helper/system"
@@ -50,6 +52,7 @@ var databaseTemplate []byte
 type App struct {
 	// stopCommunityWarmup 职责：回收社区观察者；使用：shutdown；边界：初始化失败时为空。
 	stopCommunityWarmup func()
+	resourceSyncDone    chan struct{}
 	// databaseReady 在本次进程的 SQLite 迁移结束后关闭，让首屏配置读取同步于初始化。
 	databaseReady chan struct{}
 	// 职责：保存 Wails runtime 上下文，供目录选择器等窗口级 API 使用。
@@ -95,7 +98,7 @@ func (a *App) startup(ctx context.Context) {
 	if target != nil {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
-			Reason: "冷启动参数包含合法论坛分享协议", Namespace: "system.deeplink.received",
+			Reason: "冷启动参数包含合法分享协议", Namespace: "system.deeplink.received",
 			Handler: logging.System, Data: map[string]interface{}{"source": "startup"},
 		})
 		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
@@ -108,7 +111,7 @@ func (a *App) startup(ctx context.Context) {
 	accountHelper.ConfigureCacheUpdates(func(update requestcache.Update) {
 		runtime.EventsEmit(ctx, systemConstant.CacheUpdatedRuntimeEvent, update)
 	})
-	err := accountHelper.ServerRequests().Loader.LoadAll(boxAPI.Endpoints()...)
+	err := accountHelper.ServerRequests().Loader.LoadAll(append(boxAPI.Endpoints(), marketAPI.Endpoints()...)...)
 	if err == nil {
 		err = core.InitDatabase(databaseTemplate)
 	}
@@ -139,9 +142,30 @@ func (a *App) startup(ctx context.Context) {
 	if _, err := environmentManagerService.RecoverInterruptedOperations(); err != nil {
 		systemHelper.RecordFailure("system", "recovery", "environment", "恢复环境操作失败", err, nil)
 	}
+	a.resourceSyncDone = make(chan struct{})
+	go func() {
+		defer close(a.resourceSyncDone)
+		timer := time.NewTimer(400 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := marketHelper.SyncAllImportRecords(); err != nil || ctx.Err() != nil {
+			return
+		}
+		if err := environmentService.ReconcileLocalResourceStates(ctx); err != nil || ctx.Err() != nil {
+			return
+		}
+		runtime.EventsEmit(ctx, systemConstant.ResourceSilentSyncedEvent)
+	}()
 }
 
-// ConsumePendingDeepLink 取出一个尚未交付的论坛分享深链。
+// ConsumePendingDeepLink 职责：取出一个尚未交付的论坛或资源市场分享深链。
 // 使用：前端安装事件监听后拉取；边界：槽位为空返回 nil，已取出的目标只交付一次。
 func (a *App) ConsumePendingDeepLink() *deeplink.Target {
 	a.deepLinkMu.Lock()
@@ -175,7 +199,7 @@ func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
 	if target != nil {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
-			Reason: "单实例回调收到合法论坛分享协议", Namespace: "system.deeplink.received",
+			Reason: "单实例回调收到合法分享协议", Namespace: "system.deeplink.received",
 			Handler: logging.System, Data: map[string]interface{}{"source": "secondInstance"},
 		})
 		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
@@ -187,7 +211,7 @@ func (a *App) parseDeepLink(args []string, source string) *deeplink.Target {
 	return deeplink.FirstTarget(args, func(position int) {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "忽略无效深链", Level: logging.Warn, Source: "backend.deeplink",
-			Reason: "启动参数不符合论坛分享协议", Namespace: "system.deeplink.invalidURI",
+			Reason: "启动参数不符合分享协议", Namespace: "system.deeplink.invalidURI",
 			Handler: logging.System, Data: map[string]interface{}{"source": source, "position": position},
 		})
 	})
@@ -246,6 +270,12 @@ func (a *App) shutdown(ctx context.Context) {
 	accountHelper.StopServerRequests()
 	if a.stopCommunityWarmup != nil {
 		a.stopCommunityWarmup()
+	}
+	if a.resourceSyncDone != nil {
+		select {
+		case <-a.resourceSyncDone:
+		case <-time.After(time.Second):
+		}
 	}
 	cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.ServiceGroupApp.FactoryServiceGroup.ReleaseResources(cleanupContext); err != nil {

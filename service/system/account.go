@@ -48,6 +48,14 @@ func (service *AccountService) GetCaptcha() (*systemAPI.AccountCaptcha, error) {
 	return accountHelper.Captcha(context.Background())
 }
 
+// GetDefaultAvatars 获取官方默认头像列表。
+// 使用：前端注册和资料编辑时读取预设头像选项。
+// 边界：等待数据库初始化后调用公开接口，不改变账号会话。
+func (service *AccountService) GetDefaultAvatars() ([]systemAPI.AccountDefaultAvatar, error) {
+	service.waitForDatabase()
+	return accountHelper.DefaultAvatars(context.Background())
+}
+
 // Register 注册账号。
 // 职责：创建账号并返回新用户。
 // 使用：账号弹窗注册提交时调用。

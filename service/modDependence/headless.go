@@ -149,6 +149,10 @@ func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessSt
 
 	result, err := headless.StartHeadlessEnvironment(prepareResult.GameDir)
 	if err != nil {
+		if result != nil {
+			headlessAudit.RecordHeadlessStartResult(result)
+			headlessAudit.RecordHeadlessStatusObservation(result.Status, "start")
+		}
 		headlessAudit.RecordHeadlessFailure("start", "无头服务器启动失败", err)
 		return nil, err
 	}

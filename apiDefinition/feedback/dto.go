@@ -45,6 +45,8 @@ type DetailRequest struct {
 	StarID string `json:"starId"`
 	// Page 表示留言页码，省略时采用服务端默认语义。
 	Page int `json:"page,omitempty"`
+	// LocateEntryID 指定深链发言，实际页码以服务端回复为准。
+	LocateEntryID string `json:"locateEntryId,omitempty"`
 	// PageSize 表示留言分页大小，省略时采用服务端默认语义。
 	PageSize int `json:"pageSize,omitempty"`
 }
@@ -69,6 +71,8 @@ type PublishRequest struct {
 	Body string `json:"body"`
 	// ShowName 表示是否公开署名。
 	ShowName bool `json:"showName"`
+	// ImagePaths 仅供 Wails 传入本机路径，组装远端载荷前移除。
+	ImagePaths []string `json:"imagePaths,omitempty"`
 }
 
 // EditRequest 职责：承载编辑原文；使用：页面构造 Wails 参数；边界：业务授权由服务端校验。
@@ -83,6 +87,10 @@ type EditRequest struct {
 	BodyVersion string `json:"bodyVersion"`
 	// Body 表示替换后的正文。
 	Body string `json:"body"`
+	// KeepImageIDs 按顺序保留原图，空数组删除全部，省略兼容旧客户端。
+	KeepImageIDs *[]string `json:"keepImageIds,omitempty"`
+	// ImagePaths 仅供 Wails 传入新增图片，组装远端载荷前移除。
+	ImagePaths []string `json:"imagePaths,omitempty"`
 }
 
 // ReplyRequest 职责：承载提交留言或补充；使用：页面构造 Wails 参数；边界：业务授权由服务端校验。
@@ -99,6 +107,10 @@ type ReplyRequest struct {
 	Kind string `json:"kind"`
 	// Body 表示发言正文。
 	Body string `json:"body"`
+	// ReplyToID 指向同星下的公开发言，仅留言可传。
+	ReplyToID string `json:"replyToId,omitempty"`
+	// ImagePaths 仅供 Wails 传入本机路径，组装远端载荷前移除。
+	ImagePaths []string `json:"imagePaths,omitempty"`
 }
 
 // LikeRequest 职责：承载设置点赞状态；使用：页面构造 Wails 参数；边界：业务授权由服务端校验。
@@ -200,6 +212,60 @@ type PreviewsResult struct {
 	Items []PreviewResult `json:"items"`
 }
 
+// SelectedImage 职责：描述已校验的本地选图；使用：草稿预览及上传；边界：路径与令牌仅在本机使用。
+type SelectedImage struct {
+	// Path 供提交时重新验证并流式读取。
+	Path string `json:"path"`
+	// Name 是不含目录的原图名称。
+	Name string `json:"name"`
+	// Size 是校验时的字节数。
+	Size int64 `json:"size"`
+	// Ext 是小写扩展名。
+	Ext string `json:"ext"`
+	// ContentType 取自真实文件头。
+	ContentType string `json:"contentType"`
+	// PreviewURL 是受控的同源预览地址。
+	PreviewURL string `json:"previewUrl"`
+	// PreviewToken 在移除图片或退出草稿时释放。
+	PreviewToken string `json:"previewToken"`
+}
+
+// DroppedImageInput 职责：接收无本地路径的图片；使用：粘贴或拖入；边界：解码与暂存均在本机完成。
+type DroppedImageInput struct {
+	// Name 提供含扩展名的文件名。
+	Name string `json:"name"`
+	// ContentBase64 是本机暂存用的图片内容。
+	ContentBase64 string `json:"contentBase64"`
+}
+
+// ImageAttachment 职责：描述反馈私有图片；使用：按附件 ID 经代理读取；边界：不暴露存储键。
+type ImageAttachment struct {
+	// ID 是附件的十进制标识。
+	ID string `json:"id"`
+	// ContentType 是服务端确认的图片格式。
+	ContentType string `json:"contentType"`
+	// Width 是原始像素宽度。
+	Width int `json:"width"`
+	// Height 是原始像素高度。
+	Height int `json:"height"`
+	// Size 是原图字节数。
+	Size int64 `json:"size"`
+}
+
+// ReplyTarget 职责：承载单层引用；使用：留言展示；边界：保留服务端匿名及不可见投影。
+type ReplyTarget struct {
+	// ID 是被回复的发言标识。
+	ID string `json:"id"`
+	// Kind 是留言、官方回应或追评。
+	Kind string `json:"kind"`
+	// DisplayName 是允许公开的署名。
+	DisplayName string `json:"displayName"`
+	// Preview 是安全文本摘要。
+	Preview string `json:"preview"`
+	// Unavailable 表示原发言已不可访问。
+	Unavailable bool `json:"unavailable"`
+}
+
 // Entry 职责：承载可见发言；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type Entry struct {
 	// ID 表示发言 ID。
@@ -210,6 +276,14 @@ type Entry struct {
 	Body string `json:"body"`
 	// DisplayName 表示可公开显示的署名。
 	DisplayName string `json:"displayName"`
+	// Avatar 是可见头像，匿名楼主及官方回应留空。
+	Avatar string `json:"avatar"`
+	// IsAuthor 表示发言者为星作者。
+	IsAuthor bool `json:"isAuthor,omitempty"`
+	// ReplyTo 是留言的可选引用，不展开嵌套回复。
+	ReplyTo *ReplyTarget `json:"replyTo,omitempty"`
+	// Images 按服务端顺序显示。
+	Images []ImageAttachment `json:"images,omitempty"`
 	// CreatedAt 表示UTC 创建时间。
 	CreatedAt string `json:"createdAt"`
 	// ReviewState 表示审核状态。

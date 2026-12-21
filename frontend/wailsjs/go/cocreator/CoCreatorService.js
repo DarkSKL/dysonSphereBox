@@ -6,10 +6,6 @@ export function BanUser(arg1, arg2) {
   return window['go']['cocreator']['CoCreatorService']['BanUser'](arg1, arg2);
 }
 
-export function GetProfile() {
-  return window['go']['cocreator']['CoCreatorService']['GetProfile']();
-}
-
 export function GetState() {
   return window['go']['cocreator']['CoCreatorService']['GetState']();
 }

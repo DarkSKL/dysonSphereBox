@@ -83,3 +83,14 @@ type ReplyPathParams struct {
 	// ReplyID 职责：保存目标主楼或待定位回复的正整数 ID；使用：替换路径模板中的 {{ReplyID}}；边界：必须为正整数。
 	ReplyID uint
 }
+
+const (
+	// PathPostLike 职责：定位帖子点赞接口；使用：PUT；边界：仅保存相对路径。
+	PathPostLike = "/client/forum/posts/{{ID}}/like"
+	// PathPostFavorite 职责：定位帖子收藏接口；使用：PUT；边界：仅保存相对路径。
+	PathPostFavorite = "/client/forum/posts/{{ID}}/favorite"
+	// PathMyFavorites 职责：定位我的收藏接口；使用：GET；边界：仅保存相对路径。
+	PathMyFavorites = "/client/forum/my/favorites"
+	// PathPostReplyLike 职责：定位回复点赞接口；使用：PUT；边界：仅保存相对路径。
+	PathPostReplyLike = "/client/forum/posts/{{PostID}}/replies/{{ReplyID}}/like"
+)

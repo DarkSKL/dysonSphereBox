@@ -36,6 +36,8 @@ export function Limits(arg1:forum.SessionRequest):Promise<forum.ForumLimits>;
 
 export function ListLocalDrafts(arg1:forum.SessionRequest):Promise<Array<forum.LocalDraftSummary>>;
 
+export function ListMyFavorites(arg1:string,arg2:forum.ListMyFavoritesQuery):Promise<forum.FavoritePostPage>;
+
 export function LocateReply(arg1:forum.ReplyLocateRequest):Promise<forum.ReplyLocation>;
 
 export function MyOverview(arg1:forum.SessionRequest):Promise<forum.MyOverview>;
@@ -45,6 +47,8 @@ export function MyPostDetail(arg1:forum.PostDetailRequest):Promise<forum.MyPostD
 export function MyPosts(arg1:forum.MyPostListRequest):Promise<forum.MyPostPage>;
 
 export function MyTitles(arg1:forum.SessionRequest):Promise<forum.MyTitleCenter>;
+
+export function PostBundle(arg1:forum.PostBundleRequest):Promise<forum.PostBundle>;
 
 export function PostDetail(arg1:forum.PostDetailRequest):Promise<forum.PostDetail>;
 
@@ -82,7 +86,13 @@ export function SelectResourceFile(arg1:string):Promise<forum.MediaSelectionResu
 
 export function SelectVideo():Promise<forum.MediaSelectionResult>;
 
+export function SetPostFavorite(arg1:string,arg2:number,arg3:boolean):Promise<forum.PostFavoriteResult>;
+
 export function SetPostFeatured(arg1:number,arg2:boolean):Promise<void>;
+
+export function SetPostLike(arg1:string,arg2:number,arg3:boolean):Promise<forum.PostLikeResult>;
+
+export function SetReplyLike(arg1:string,arg2:number,arg3:number,arg4:boolean):Promise<forum.ReplyLikeResult>;
 
 export function StageDroppedImages(arg1:forum.StageDroppedImagesRequest):Promise<forum.MediaSelectionResult>;
 

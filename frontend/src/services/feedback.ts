@@ -3,7 +3,7 @@ import * as feedbackBindings from '../../wailsjs/go/feedback/FeedbackService'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import {readUserMutedDetails, type UserMutedDetails} from '../types/cocreator'
 import type {
-  FeedbackNotice, MapSnapshot, MyStar, Page, ReviewState, StarDetail, StarPreview, StarWrite,
+  DroppedImageInput, MapSnapshot, MyStar, Page, ReviewState, SelectedImage, StarDetail, StarPreview, StarWrite,
 } from '../types/feedback'
 
 interface FeedbackResponses {
@@ -18,8 +18,6 @@ interface FeedbackResponses {
   Like: {liked: boolean; likeCount: number}
   Withdraw: {starId: string; withdrawn: boolean}
   Seen: {ok: boolean}
-  Notices: Page<FeedbackNotice> & {unreadCount: number}
-  ReadNotice: {ok: boolean}
 }
 
 type Operation = keyof FeedbackResponses
@@ -44,7 +42,7 @@ export class FeedbackError extends Error {
 const errorLabels: Record<string, string> = {
   unavailable: '这颗星已不可用。',
   versionChanged: '正文已更新。请阅读当前版本后再操作，草稿已保留。',
-  editLocked: '正文已锁定，可以把当前草稿作为作者补充提交。',
+  editLocked: '正文已锁定，可以把当前草稿作为追评提交。',
   requestConflict: '这次提交与原请求不一致，请核对草稿后重新提交。',
   unsupported: '当前服务器暂未提供反馈星系。',
   timeout: '连接超时，请重试。已输入的内容会保留。',
@@ -70,6 +68,67 @@ function normalizeError(error: unknown): FeedbackError {
     return new FeedbackError(reason, message || '当前账号处于禁言状态，暂时无法提交。', readUserMutedDetails(payload))
   }
   return new FeedbackError(reason, errorLabels[reason] || message || '连接反馈星系失败，请重试。')
+}
+
+// =============== 本地选图桥接 ===============
+// 不经远端请求封装。令牌释放允许在切号后调用，晚到的选图结果也必须回收。
+async function readImages(invoke: () => Promise<SelectedImage[]>): Promise<SelectedImage[]> {
+  const key = accountSessionKey.value
+  if (!key) throw new FeedbackError('stale', errorLabels.stale)
+  try {
+    const images = await invoke()
+    if (key !== accountSessionKey.value) {
+      await releaseLocalPreviews(images.map(image => image.previewToken))
+      throw new FeedbackError('stale', errorLabels.stale)
+    }
+    return images
+  } catch (error) {
+    throw error instanceof FeedbackError ? error : normalizeError(error)
+  }
+}
+
+export function selectImages(maxCount: number): Promise<SelectedImage[]> {
+  return readImages(() => feedbackBindings.SelectImages(maxCount))
+}
+
+export function prepareImages(paths: string[], maxCount: number): Promise<SelectedImage[]> {
+  return readImages(() => feedbackBindings.PrepareImages(paths, maxCount))
+}
+
+export function stageDroppedImages(items: DroppedImageInput[], maxCount: number): Promise<SelectedImage[]> {
+  return readImages(() => feedbackBindings.StageDroppedImages(items, maxCount))
+}
+
+// 粘贴、裁剪和虚拟拖入没有磁盘路径，先限制读入量再交给 Go 校验魔数。路径拖入走 prepareImages。
+export async function stageImageFiles(files: readonly File[], maxCount: number): Promise<SelectedImage[]> {
+  const session = accountSessionKey.value
+  if (files.length > Math.min(4, maxCount)) throw new FeedbackError('invalidInput', '图片数量超过剩余名额。')
+  if (files.some(file => !file.size || file.size > 5 * 1024 * 1024)) {
+    throw new FeedbackError('invalidInput', '图片不能为空，单张不能超过 5 MiB。')
+  }
+  const items = await Promise.all(files.map(file => new Promise<DroppedImageInput>((resolve, reject) => {
+    const reader = new FileReader()
+    const fail = () => reject(new FeedbackError('invalidInput', '无法读取图片，请重新选择。'))
+    reader.onerror = reader.onabort = fail
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return fail()
+      const extension = file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png'
+      const name = file.name.includes('.') ? file.name : `image.${extension}`
+      resolve({name, contentBase64: reader.result.slice(reader.result.indexOf(',') + 1)})
+    }
+    reader.readAsDataURL(file)
+  })))
+  if (session !== accountSessionKey.value) throw new FeedbackError('stale', errorLabels.stale)
+  return stageDroppedImages(items, maxCount)
+}
+
+export async function releaseLocalPreviews(tokens: string[]): Promise<void> {
+  if (!tokens.length) return
+  try {
+    await feedbackBindings.ReleaseLocalPreviews(tokens)
+  } catch {
+    // 关闭窗口时桥可能已销毁，清理失败不能覆盖原有提交反馈。
+  }
 }
 
 // =============== 桌面传输 ===============

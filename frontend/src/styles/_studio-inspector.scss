@@ -1,0 +1,705 @@
+// 文件职责：沉淀创作台右侧设置检查器（帖子发布 / 资源发布）的共用视觉骨架、控件样式与克制动效。
+// 使用：由 forum-editor-inspector.vue 与 studio-resource-inspector.vue 引入 base，由 doc-studio-shell.vue 与 forum-post-editor-view.vue 引入侧栏开合过渡。
+// 边界：只复用 --ds-* 语义 Token 与 GPU 属性（transform / opacity），同时响应 prefers-reduced-motion 与 .ds-page-animations-off。
+
+$ds-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+$ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+@mixin studio-inspector-shell-transitions {
+  .inspector-backdrop-enter-active,
+  .inspector-backdrop-leave-active {
+    transition: opacity 200ms $ds-ease-out;
+  }
+
+  .inspector-backdrop-enter-from,
+  .inspector-backdrop-leave-to {
+    opacity: 0;
+  }
+
+  // 停靠态右栏开合：以负右外边距配合父容器 overflow: hidden 同步推进画布，避免栏内文字重排或结束跳变
+  :deep(.inspector-slide-enter-active:not(.is-overlay)) {
+    transition: margin-right 220ms $ds-ease-out, opacity 180ms $ds-ease-out;
+  }
+
+  :deep(.inspector-slide-leave-active:not(.is-overlay)) {
+    transition: margin-right 180ms $ds-ease-out, opacity 140ms $ds-ease-out;
+  }
+
+  :deep(.inspector-slide-enter-from:not(.is-overlay)),
+  :deep(.inspector-slide-leave-to:not(.is-overlay)) {
+    opacity: 0;
+    margin-right: calc(-1 * var(--ds-inspector-width, 300px));
+  }
+
+  // 窄屏抽屉覆盖态：纯合成层水平滑出，零布局重排
+  :deep(.inspector-slide-enter-active.is-overlay) {
+    transition: transform 240ms $ds-ease-drawer;
+  }
+
+  :deep(.inspector-slide-leave-active.is-overlay) {
+    transition: transform 200ms $ds-ease-drawer;
+  }
+
+  :deep(.inspector-slide-enter-from.is-overlay),
+  :deep(.inspector-slide-leave-to.is-overlay) {
+    opacity: 1;
+    transform: translateX(100%);
+    margin-right: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :deep(.inspector-slide-enter-active:not(.is-overlay)),
+    :deep(.inspector-slide-leave-active:not(.is-overlay)),
+    :deep(.inspector-slide-enter-active.is-overlay),
+    :deep(.inspector-slide-leave-active.is-overlay) {
+      transition: opacity 120ms ease;
+    }
+
+    :deep(.inspector-slide-enter-from:not(.is-overlay)),
+    :deep(.inspector-slide-leave-to:not(.is-overlay)),
+    :deep(.inspector-slide-enter-from.is-overlay),
+    :deep(.inspector-slide-leave-to.is-overlay) {
+      opacity: 0;
+      transform: none;
+      margin-right: 0;
+    }
+  }
+
+  :global(.ds-page-animations-off) .inspector-backdrop-enter-active,
+  :global(.ds-page-animations-off) .inspector-backdrop-leave-active,
+  :global(.ds-page-animations-off) :deep(.inspector-slide-enter-active:not(.is-overlay)),
+  :global(.ds-page-animations-off) :deep(.inspector-slide-leave-active:not(.is-overlay)),
+  :global(.ds-page-animations-off) :deep(.inspector-slide-enter-active.is-overlay),
+  :global(.ds-page-animations-off) :deep(.inspector-slide-leave-active.is-overlay) {
+    transition: none;
+  }
+}
+
+@mixin studio-inspector-base {
+  .studio-inspector-rail {
+    --ds-inspector-width: 300px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 300px;
+    flex: 0 0 300px;
+    height: 100%;
+    min-height: 0;
+    border-left: 1px solid var(--ds-border-subtle);
+    background: var(--ds-bg-panel);
+
+    &.is-overlay {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 25;
+      width: min(312px, 86vw);
+      box-shadow: -8px 0 24px rgb(0 0 0 / 0.14);
+    }
+  }
+
+  .inspector-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 40px;
+    padding: 0 10px 0 16px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+    flex-shrink: 0;
+  }
+
+  .inspector-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ds-text-primary);
+  }
+
+  .inspector-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ds-text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover {
+      background: var(--ds-hover-bg);
+      color: var(--ds-text-primary);
+    }
+  }
+
+  // =============== 顶栏平铺文字标签（与左侧目录栏 16px 轴线及底部细线完全对称） ===============
+  .inspector-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 20px;
+    height: 100%;
+    min-width: 0;
+  }
+
+  .inspector-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--ds-text-muted);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    user-select: none;
+    transition: color 140ms ease;
+
+    &:hover {
+      color: var(--ds-text-primary);
+    }
+
+    &:focus-visible {
+      outline: 1.5px solid var(--ds-brand);
+      outline-offset: -3px;
+      border-radius: 3px;
+    }
+
+    &.is-active {
+      color: var(--ds-text-primary);
+      font-weight: 600;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1.5px;
+      background: var(--ds-text-primary);
+      opacity: 0;
+      transform: scaleX(0.45);
+      transition: opacity 160ms $ds-ease-out, transform 180ms $ds-ease-out;
+    }
+
+    &.is-active::after {
+      opacity: 1;
+      transform: scaleX(1);
+    }
+  }
+
+  // =============== 分页内容切换与槽位状态过渡 ===============
+  .inspector-pane-enter-active {
+    transition: opacity 180ms $ds-ease-out, transform 180ms $ds-ease-out;
+  }
+
+  .inspector-pane-leave-active {
+    display: none;
+  }
+
+  .inspector-pane-enter-from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  .inspector-swap-enter-active {
+    transition: opacity 160ms $ds-ease-out, transform 160ms $ds-ease-out;
+  }
+
+  .inspector-swap-leave-active {
+    transition: opacity 100ms $ds-ease-out, transform 100ms $ds-ease-out;
+  }
+
+  .inspector-swap-enter-from,
+  .inspector-swap-leave-to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  .inspector-notice-fade-enter-active,
+  .inspector-notice-fade-leave-active {
+    transition: opacity 170ms $ds-ease-out, transform 170ms $ds-ease-out;
+  }
+
+  .inspector-notice-fade-enter-from,
+  .inspector-notice-fade-leave-to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  .inspector-tab-error-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ds-error);
+    flex-shrink: 0;
+  }
+
+  // =============== 中部滚动与分区规范 ===============
+  .inspector-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .inspector-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+
+    &:last-child {
+      border-bottom: none;
+    }
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+
+    h3 {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ds-text-primary);
+    }
+  }
+
+  .section-req,
+  .section-hint {
+    font-size: 11px;
+    color: var(--ds-text-muted);
+    font-variant-numeric: tabular-nums;
+
+    &.is-over {
+      color: var(--ds-error);
+      font-weight: 600;
+    }
+  }
+
+  // =============== 上下文轻提示（不挤压正文画布） ===============
+  .inspector-notices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+  }
+
+  .inspector-notice {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--ds-border-subtle);
+    background: var(--ds-bg-panel-elevated);
+    font-size: 11.5px;
+    line-height: 1.5;
+
+    p {
+      margin: 0;
+      color: var(--ds-text-secondary);
+      word-break: break-word;
+    }
+
+    &.is-brand {
+      border-color: var(--ds-border-strong);
+      background: var(--ds-active-bg);
+      .notice-icon { color: var(--ds-brand); }
+    }
+
+    &.is-warn {
+      border-color: var(--ds-warning-border);
+      background: var(--ds-warning-bg);
+      .notice-icon { color: var(--ds-warning); }
+    }
+
+    &.is-error {
+      border-color: var(--ds-error-border);
+      background: var(--ds-error-bg);
+      .notice-icon { color: var(--ds-error); }
+    }
+
+    &.is-muted {
+      .notice-icon { color: var(--ds-text-muted); }
+    }
+  }
+
+  .notice-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+
+    strong {
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ds-text-primary);
+    }
+  }
+
+  .notice-icon {
+    flex-shrink: 0;
+  }
+
+  .notice-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ds-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--ds-hover-bg);
+      color: var(--ds-text-primary);
+    }
+  }
+
+  .notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 2px;
+  }
+
+  // =============== 统一拖放槽与媒体预览卡片 ===============
+  .upload-slot-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .inspector-dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 88px;
+    padding: 12px;
+    border: 1px dashed var(--ds-border-default);
+    border-radius: 4px;
+    background: var(--ds-bg-panel-elevated);
+    color: var(--ds-text-secondary);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+    > * {
+      pointer-events: none;
+    }
+
+    small {
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--ds-text-muted);
+
+      code {
+        color: inherit;
+      }
+    }
+
+    &:hover:not(:disabled),
+    &.is-over {
+      border-color: var(--ds-brand);
+      background: var(--ds-active-bg);
+      color: var(--ds-brand);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  .inspector-media-card {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--ds-border-default);
+    border-radius: 4px;
+    background: var(--ds-bg-panel-elevated);
+    overflow: hidden;
+    transition: border-color 140ms ease;
+
+    &.is-over { border-color: var(--ds-brand); }
+    &.is-error { border-color: var(--ds-error); }
+  }
+
+  .inspector-cover-stage {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: var(--ds-bg-panel);
+  }
+
+  .inspector-mini-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    padding: 5px 8px;
+    border-top: 1px solid var(--ds-border-subtle);
+  }
+
+  .mini-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ds-text-secondary);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover:not(:disabled) {
+      background: var(--ds-hover-bg);
+      color: var(--ds-text-primary);
+    }
+
+    &.is-danger:hover:not(:disabled) {
+      background: var(--ds-error-bg);
+      color: var(--ds-error);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  .restore-cover-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    padding: 2px 0;
+    border: none;
+    background: transparent;
+    color: var(--ds-brand);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) { text-decoration: underline; }
+    &:disabled { opacity: 0.45; cursor: not-allowed; }
+  }
+
+  // =============== 底部固定发布检查折叠条（CSS Grid 平滑可打断展开） ===============
+  .inspector-check-footer {
+    flex-shrink: 0;
+    border-top: 1px solid var(--ds-border-subtle);
+    background: var(--ds-bg-panel);
+  }
+
+  .check-tray-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 200ms $ds-ease-out;
+
+    &.is-open {
+      grid-template-rows: 1fr;
+
+      .check-tray {
+        opacity: 1;
+        transform: translateY(0);
+        border-bottom-color: var(--ds-border-subtle);
+      }
+    }
+  }
+
+  .check-tray-inner {
+    overflow: hidden;
+  }
+
+  .check-tray {
+    padding: 10px 14px;
+    border-bottom: 1px solid transparent;
+    background: var(--ds-bg-panel-elevated);
+    opacity: 0;
+    transform: translateY(6px);
+    transition:
+      opacity 180ms $ds-ease-out,
+      transform 200ms $ds-ease-out,
+      border-bottom-color 180ms $ds-ease-out;
+  }
+
+  .check-tray-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .check-tray-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 5px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+
+    &.is-clickable {
+      cursor: pointer;
+      transition: background-color 120ms ease;
+
+      &:hover {
+        background: var(--ds-hover-bg);
+      }
+    }
+
+    &.is-ok .check-icon { color: var(--ds-success); }
+    &.is-pending .check-icon { color: var(--ds-text-muted); }
+    &.is-error .check-icon,
+    &.is-error .check-label,
+    &.is-error .check-detail { color: var(--ds-error); }
+  }
+
+  .check-icon {
+    margin-top: 2px;
+    flex-shrink: 0;
+  }
+
+  .check-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .check-label {
+    font-weight: 500;
+    color: var(--ds-text-primary);
+  }
+
+  .check-detail {
+    font-size: 11px;
+    color: var(--ds-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .check-footer-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    height: 38px;
+    padding: 0 14px;
+    border: none;
+    background: transparent;
+    color: var(--ds-text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover {
+      background: var(--ds-hover-bg);
+      color: var(--ds-text-primary);
+    }
+  }
+
+  .check-footer-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    color: var(--ds-text-primary);
+
+    &.is-ok svg { color: var(--ds-success); }
+    &.is-pending svg { color: var(--ds-text-muted); }
+    &.is-error svg,
+    &.is-error span { color: var(--ds-error); }
+  }
+
+  .check-footer-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ds-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .check-footer-arrow {
+    transition: transform 180ms $ds-ease-out;
+
+    &.is-open {
+      transform: rotate(180deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .inspector-tab::after,
+    .inspector-pane-enter-active,
+    .inspector-swap-enter-active,
+    .inspector-swap-leave-active,
+    .inspector-notice-fade-enter-active,
+    .inspector-notice-fade-leave-active,
+    .check-tray {
+      transition: opacity 120ms ease;
+    }
+
+    .inspector-pane-enter-from,
+    .inspector-swap-enter-from,
+    .inspector-swap-leave-to,
+    .inspector-notice-fade-enter-from,
+    .inspector-notice-fade-leave-to,
+    .check-tray {
+      transform: none;
+    }
+
+    .check-tray-collapse,
+    .check-footer-arrow {
+      transition: none;
+    }
+  }
+
+  :global(.ds-page-animations-off) .inspector-tab::after,
+  :global(.ds-page-animations-off) .inspector-pane-enter-active,
+  :global(.ds-page-animations-off) .inspector-swap-enter-active,
+  :global(.ds-page-animations-off) .inspector-swap-leave-active,
+  :global(.ds-page-animations-off) .inspector-notice-fade-enter-active,
+  :global(.ds-page-animations-off) .inspector-notice-fade-leave-active,
+  :global(.ds-page-animations-off) .check-tray-collapse,
+  :global(.ds-page-animations-off) .check-tray,
+  :global(.ds-page-animations-off) .check-footer-arrow {
+    transition: none;
+  }
+}

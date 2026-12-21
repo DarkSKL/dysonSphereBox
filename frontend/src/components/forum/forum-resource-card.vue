@@ -26,12 +26,16 @@ import ForumMediaImage from './forum-media-image.vue'
 //       避免纯文本/图文帖提前引入图表与三维渲染资源。
 const ForumBlueprintPreview = defineResilientAsyncComponent(() => import('./forum-blueprint-preview.vue'))
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   resourceId: number
   state: ForumBlockState
   resource?: ForumResource
   busyAction?: string
-}>()
+  resolveImageUrl?: (resourceId: number) => string
+  hideReportButton?: boolean
+}>(), {
+  hideReportButton: false,
+})
 
 const emit = defineEmits<{
   (event: 'copy-blueprint', resource: ForumResource): void
@@ -54,7 +58,11 @@ const lightboxImageLoading = ref(false)
 
 const isTakenDown = computed(() => props.state !== 'visible' || !props.resource)
 const takenDownText = computed(() => (props.state === 'unavailable' ? '资源暂不可用' : '资源已下架'))
-const mediaUrl = computed(() => (props.resource ? buildForumMediaUrl(props.resource.id) : ''))
+const mediaUrl = computed(() => (
+  props.resource
+    ? (props.resolveImageUrl ? props.resolveImageUrl(props.resource.id) : buildForumMediaUrl(props.resource.id))
+    : ''
+))
 watch(mediaUrl, () => {
   mediaLoadFailed.value = false
   imageLoading.value = Boolean(mediaUrl.value)
@@ -159,20 +167,22 @@ function openExternalUrl(url?: string): void {
           <ZoomIn :size="12.5" :stroke-width="2" />
           <span>查看大图</span>
         </button>
-        <span class="image-float-sep" aria-hidden="true" />
-        <n-tooltip placement="top">
-          <template #trigger>
-            <button
-              type="button"
-              class="image-float-btn is-report"
-              aria-label="举报资源"
-              @click="emit('report-resource', resource)"
-            >
-              <Flag :size="12" :stroke-width="1.9" />
-            </button>
-          </template>
-          举报此图片
-        </n-tooltip>
+        <template v-if="!hideReportButton">
+          <span class="image-float-sep" aria-hidden="true" />
+          <n-tooltip placement="top">
+            <template #trigger>
+              <button
+                type="button"
+                class="image-float-btn is-report"
+                aria-label="举报资源"
+                @click="emit('report-resource', resource)"
+              >
+                <Flag :size="12" :stroke-width="1.9" />
+              </button>
+            </template>
+            举报此图片
+          </n-tooltip>
+        </template>
       </div>
     </div>
 
@@ -198,6 +208,7 @@ function openExternalUrl(url?: string): void {
             </template>
           </div>
           <button
+            v-if="!hideReportButton"
             type="button"
             class="lightbox-report-btn"
             @click="lightboxOpen = false; emit('report-resource', resource)"
@@ -222,7 +233,7 @@ function openExternalUrl(url?: string): void {
       <figcaption class="forum-media-caption">
         <span class="caption-name" :title="resource.name"><Film :size="13" />{{ resource.name }}</span>
         <span v-if="resource.size" class="caption-size">{{ formatFileSize(resource.size) }}</span>
-        <button type="button" class="caption-report" @click="emit('report-resource', resource)">
+        <button v-if="!hideReportButton" type="button" class="caption-report" @click="emit('report-resource', resource)">
           <Flag :size="12" />举报资源
         </button>
       </figcaption>
@@ -328,22 +339,24 @@ function openExternalUrl(url?: string): void {
           </button>
         </template>
 
-        <span class="action-sep" aria-hidden="true" />
+        <template v-if="!hideReportButton">
+          <span class="action-sep" aria-hidden="true" />
 
-        <n-tooltip>
-          <template #trigger>
-            <button
-              type="button"
-              class="res-btn is-icon is-report"
-              :disabled="isBusy"
-              aria-label="举报资源"
-              @click="emit('report-resource', resource)"
-            >
-              <Flag :size="13" :stroke-width="1.85" />
-            </button>
-          </template>
-          举报此资源
-        </n-tooltip>
+          <n-tooltip>
+            <template #trigger>
+              <button
+                type="button"
+                class="res-btn is-icon is-report"
+                :disabled="isBusy"
+                aria-label="举报资源"
+                @click="emit('report-resource', resource)"
+              >
+                <Flag :size="13" :stroke-width="1.85" />
+              </button>
+            </template>
+            举报此资源
+          </n-tooltip>
+        </template>
       </div>
     </div>
 

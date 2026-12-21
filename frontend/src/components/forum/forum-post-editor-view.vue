@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ChevronDown,
+  ChevronsLeft,
   Columns2,
   FileArchive,
   FileCode2,
@@ -15,7 +16,6 @@ import {
   Save,
   Send,
   Trash2,
-  X,
 } from '@lucide/vue'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -106,12 +106,19 @@ import ForumVideoPickerModal from './forum-video-picker-modal.vue'
 
 export type {ForumPostDraftModel}
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly draft: ForumPostDraftModel
   readonly enabledCategories: ForumCategory[]
   readonly backLabel: string
   readonly muteStatus?: MuteStatus | null
-}>()
+  readonly embeddedInStudio?: boolean
+  readonly studioActive?: boolean
+  readonly actionsTeleportTarget?: string | HTMLElement | null
+}>(), {
+  embeddedInStudio: false,
+  studioActive: true,
+  actionsTeleportTarget: null,
+})
 
 const emit = defineEmits<{
   (event: 'back'): void
@@ -157,13 +164,13 @@ function readInitialWidthMode(): DocWidthMode {
 }
 const widthMode = ref<DocWidthMode>(readInitialWidthMode())
 
-const rightIsOverlay = computed(() => studioWidth.value < 1320)
+const rightIsOverlay = computed(() => studioWidth.value < 1120)
 
 let resizeObserver: ResizeObserver | null = null
 
 function syncAutoPanelVisibility(width: number): void {
   if (!rightUserToggled.value) {
-    rightOpen.value = width >= 1320
+    rightOpen.value = width >= 1120
   }
 }
 
@@ -195,7 +202,6 @@ function toggleWidthMode(): void {
 }
 
 // =============== 编辑状态、作者资料与文案映射 ===============
-const reviewNoticeDismissed = ref(false)
 const imageModalOpen = ref(false)
 const croppingImageSlot = ref('')
 const videoModalOpen = ref(false)
@@ -250,7 +256,6 @@ let syncingFromEditor = false
 let headingHighlightTimer: ReturnType<typeof setTimeout> | null = null
 
 const isEditing = computed(() => props.draft.editingPostId > 0)
-const isRejectedEdit = computed(() => isEditing.value && props.draft.editingStatus === 'rejected')
 const isPlainMode = computed(() => props.draft.bodyFormat === 'plain')
 const titleCharCount = computed(() => Array.from(props.draft.title || '').length)
 const bodyCharCount = computed(() => Array.from(props.draft.body || '').length)
@@ -911,10 +916,6 @@ function handleSlashCommand(id: ForumSlashActionId): void {
   }
 }
 
-watch(() => props.draft.editingPostId, () => {
-  reviewNoticeDismissed.value = false
-})
-
 // 外部加载编辑原稿、恢复草稿或清空表单时，将最新 Markdown 同步回可视化文档与大纲。
 watch(
   () => [props.draft.body, props.draft.loadingEditDetail, props.draft.bodyFormat, editorMode.value] as const,
@@ -1554,7 +1555,17 @@ function handleWindowPaste(event: ClipboardEvent): void {
   handleCanvasImagePaste(event, target)
 }
 
+const isMounted = ref(false)
+const resolvedTeleportTarget = computed<HTMLElement | null>(() => {
+  const raw = props.actionsTeleportTarget
+  if (!raw) return null
+  if (typeof raw !== 'string') return raw
+  if (!isMounted.value || typeof document === 'undefined') return null
+  return document.querySelector<HTMLElement>(raw)
+})
+
 onMounted(() => {
+  isMounted.value = true
   isActive.value = true
   void nextTick(autoResizeTitle)
   window.addEventListener('keydown', handleKeydown)
@@ -1589,6 +1600,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  isMounted.value = false
   isActive.value = false
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('paste', handleWindowPaste)
@@ -1605,8 +1617,8 @@ onBeforeUnmount(() => {
   <!-- * 交互：支持可视化文档写作、标准/宽幅页宽切换、目录折叠跳转、弹窗裁剪封面、Ctrl+S 存草稿与实时发布检查 -->
   <!-- * 边界：窄容器下左右辅助栏自动退让为浮层或收起，保证居中画布写作舒适；加载编辑原稿或裁剪封面期间禁用提交 -->
   <div ref="studioRootRef" class="doc-studio">
-    <!-- ~ 顶层一：文档标题与发布主操作栏 -->
-    <header class="doc-topbar">
+    <!-- ~ 顶层一：独立模式渲染完整文档顶栏；嵌入创作台单行顶栏时隐藏并通过 Teleport 注入右侧操作控件 -->
+    <header v-if="!embeddedInStudio" class="doc-topbar">
       <div class="topbar-left">
         <button
           type="button"
@@ -1706,6 +1718,86 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <Teleport
+      v-if="embeddedInStudio && studioActive && resolvedTeleportTarget"
+      :to="resolvedTeleportTarget"
+    >
+      <div class="studio-merged-actions">
+        <n-tooltip placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="topbar-icon-btn is-compact"
+              :class="{'is-active': widthMode === 'wide'}"
+              :aria-label="widthMode === 'wide' ? '切换为标准阅读宽度' : '切换为宽幅写作宽度'"
+              @click="toggleWidthMode"
+            >
+              <Maximize2 v-if="widthMode === 'standard'" :size="14.5" :stroke-width="1.85" />
+              <Columns2 v-else :size="14.5" :stroke-width="1.85" />
+            </button>
+          </template>
+          {{ widthMode === 'wide' ? '当前宽幅模式，点击切回标准页宽' : '当前标准页宽，点击切换宽幅模式' }}
+        </n-tooltip>
+
+        <n-tooltip placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="topbar-icon-btn is-compact"
+              :class="{'is-active': rightOpen}"
+              :aria-label="rightOpen ? '收起发布设置栏' : '展开发布设置栏'"
+              @click="toggleRightPanel"
+            >
+              <PanelRight :size="14.5" :stroke-width="1.85" />
+              <i v-if="hasCheckError && !rightOpen" class="btn-alert-dot" aria-hidden="true" />
+            </button>
+          </template>
+          {{ rightOpen ? '收起发布设置' : '发布设置与检查' }}
+        </n-tooltip>
+
+        <span class="topbar-sep" aria-hidden="true" />
+
+        <template v-if="!isEditing">
+          <n-button
+            quaternary
+            size="small"
+            class="studio-merged-draft-btn"
+            :disabled="draft.submitting || draft.croppingCover"
+            :loading="draft.savingDraft"
+            title="暂存草稿（Ctrl+S）"
+            @click="emit('save-draft')"
+          >
+            <template #icon><Save :size="13.5" /></template>
+            存草稿
+          </n-button>
+
+          <n-dropdown trigger="click" :options="moreMenuOptions" @select="handleMoreAction">
+            <button
+              type="button"
+              class="topbar-icon-btn is-compact"
+              title="更多操作"
+              aria-label="更多操作"
+              :disabled="draft.submitting"
+            >
+              <MoreHorizontal :size="15" :stroke-width="1.9" />
+            </button>
+          </n-dropdown>
+        </template>
+
+        <n-button
+          type="primary"
+          size="small"
+          class="publish-cta-btn is-compact"
+          :disabled="draft.croppingCover || draft.loadingEditDetail || Boolean(draft.editLoadError)"
+          :loading="draft.submitting"
+          @click="emit('submit')"
+        >
+          <template #icon><Send :size="13" /></template>
+          {{ submitLabel }}
+        </n-button>
+      </div>
+    </Teleport>
+
     <div v-if="muteStatus?.muted" class="editor-mute-wrap">
       <ForumMuteBanner variant="self" compact :mute="muteStatus" />
     </div>
@@ -1785,11 +1877,13 @@ onBeforeUnmount(() => {
     <!-- ~ 自适应写作主舞台 -->
     <div class="doc-workspace">
       <!-- 窄容器右侧发布面板遮罩 -->
-      <div
-        v-if="rightOpen && rightIsOverlay"
-        class="drawer-backdrop"
-        @click="rightOpen = false"
-      />
+      <Transition name="inspector-backdrop">
+        <div
+          v-if="rightOpen && rightIsOverlay"
+          class="drawer-backdrop"
+          @click="rightOpen = false"
+        />
+      </Transition>
 
       <!-- 居中无框文档纸面画布 -->
       <main
@@ -1839,6 +1933,27 @@ onBeforeUnmount(() => {
           </template>
           {{ leftOpen ? '收起目录与附件' : '目录与附件' }}
         </n-tooltip>
+
+        <!-- 右侧发布设置收起时在画布右上角保留快捷拉出按钮 -->
+        <Transition name="inspector-fab-fade">
+          <div v-if="!rightOpen" class="inspector-fab-transition-root">
+            <n-tooltip placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="inspector-floating-fab"
+                  :aria-expanded="rightOpen"
+                  aria-label="展开发布设置"
+                  @click="toggleRightPanel"
+                >
+                  <ChevronsLeft :size="15" :stroke-width="1.9" />
+                  <i v-if="hasCheckError" class="btn-alert-dot" aria-hidden="true" />
+                </button>
+              </template>
+              展开发布设置
+            </n-tooltip>
+          </div>
+        </Transition>
         <!-- ~ 正文画布图片拖入提示层 -->
         <!-- * 说明：拖入本机图片经过写作画布时展示平铺虚线落点与剩余配额提示，pointer-events 透传不遮断拖放 -->
         <Transition name="canvas-drop-fade">
@@ -1972,33 +2087,6 @@ onBeforeUnmount(() => {
             </div>
 
             <template v-else>
-              <!-- 审核驳回原因提示 -->
-              <div v-if="isRejectedEdit && !reviewNoticeDismissed" class="doc-alert is-error" role="status">
-                <AlertCircle :size="15" class="alert-icon" aria-hidden="true" />
-                <div class="alert-copy">
-                  <strong>上次审核未通过</strong>
-                  <p>{{ draft.editingReviewReason || '请根据社区规范修改内容后重新提交审核。' }}</p>
-                </div>
-                <button type="button" class="alert-close" aria-label="收起提示" @click="reviewNoticeDismissed = true">
-                  <X :size="14" />
-                </button>
-              </div>
-
-              <!-- 已发帖编辑轻提示 -->
-              <div v-else-if="isEditing && draft.editingStatus === 'published'" class="doc-alert is-muted">
-                <AlertCircle :size="14" class="alert-icon" aria-hidden="true" />
-                <span>保存修改后，若站点开启审核，帖子将在复审通过前暂停对外显示，通过后自动恢复并保留原有回复。</span>
-              </div>
-
-              <!-- 提交失败恢复提示 -->
-              <div v-if="draft.lastError" class="doc-alert is-error" role="alert">
-                <AlertCircle :size="15" class="alert-icon" aria-hidden="true" />
-                <div class="alert-copy">
-                  <strong>提交失败</strong>
-                  <p>{{ draft.lastError }}（当前正文与已选附件均已保留，可直接点击右上角「重试提交」。）</p>
-                </div>
-              </div>
-
               <!-- 无框文档大标题（参考金山文档标题区，支持自动换行增高与回车直达正文） -->
               <div class="doc-title-block">
                 <textarea
@@ -2075,100 +2163,107 @@ onBeforeUnmount(() => {
               </div>
 
               <!-- ~ 文档正文编辑区 -->
-              <!-- 所见即所得无框文档画布 -->
-              <div v-if="!isPlainMode && editorMode === 'wysiwyg'" class="doc-body-wysiwyg">
-                <EditorContent v-if="editor" :editor="editor" class="doc-prosemirror" />
-                <div class="doc-canvas-tail" aria-hidden="true" @click="focusBodyTail" />
-              </div>
+              <!-- 模式切换采用仅入场过渡（离场即时隐藏），保证 nextTick 聚焦与排版零延迟 -->
+              <Transition name="doc-mode-enter">
+                <!-- 所见即所得无框文档画布 -->
+                <div v-if="!isPlainMode && editorMode === 'wysiwyg'" key="wysiwyg" class="doc-body-wysiwyg">
+                  <EditorContent v-if="editor" :editor="editor" class="doc-prosemirror" />
+                  <div class="doc-canvas-tail" aria-hidden="true" @click="focusBodyTail" />
+                </div>
 
-              <!-- 源码与只读预览共享帖子正文语法，窄画布下顺序排列。 -->
-              <div v-else-if="!isPlainMode" class="doc-body-source" :class="{'has-preview': showSourcePreview}">
-                <textarea
-                  ref="sourceTextarea"
-                  v-model="draft.body"
-                  class="plain-textarea source-textarea"
-                  :disabled="draft.submitting"
-                  aria-label="正文 Markdown 源码"
-                  placeholder="输入 Markdown 正文，支持拖入或粘贴图片…"
-                  @select="readSourceSelection"
-                  @click="readSourceSelection"
-                  @keyup="readSourceSelection"
-                  @paste="handleSourcePaste"
-                />
-                <section v-if="showSourcePreview" class="source-preview" aria-label="正文实时预览">
-                  <ForumBodyRenderer
-                    :body="draft.body"
-                    body-format="markdown"
-                    :mentions="draft.editingMentions"
-                    :preview-bindings="draft.bindings"
-                    allow-text-style
+                <!-- 源码与只读预览共享帖子正文语法，窄画布下顺序排列。 -->
+                <div v-else-if="!isPlainMode" key="source" class="doc-body-source" :class="{'has-preview': showSourcePreview}">
+                  <textarea
+                    ref="sourceTextarea"
+                    v-model="draft.body"
+                    class="plain-textarea source-textarea"
+                    :disabled="draft.submitting"
+                    aria-label="正文 Markdown 源码"
+                    placeholder="输入 Markdown 正文，支持拖入或粘贴图片…"
+                    @select="readSourceSelection"
+                    @click="readSourceSelection"
+                    @keyup="readSourceSelection"
+                    @paste="handleSourcePaste"
                   />
-                </section>
-              </div>
+                  <Transition name="source-preview-slide">
+                    <section v-if="showSourcePreview" class="source-preview" aria-label="正文实时预览">
+                      <ForumBodyRenderer
+                        :body="draft.body"
+                        body-format="markdown"
+                        :mentions="draft.editingMentions"
+                        :preview-bindings="draft.bindings"
+                        allow-text-style
+                      />
+                    </section>
+                  </Transition>
+                </div>
 
-              <!-- 兼容旧版纯文本帖无框编辑 -->
-              <div v-else class="doc-body-plain">
-                <textarea
-                  v-model="draft.body"
-                  class="plain-textarea"
-                  :disabled="draft.submitting"
-                  placeholder="请输入帖子正文…"
-                  :maxlength="maxBodyChars"
-                />
+                <!-- 兼容旧版纯文本帖无框编辑 -->
+                <div v-else key="plain" class="doc-body-plain">
+                  <textarea
+                    v-model="draft.body"
+                    class="plain-textarea"
+                    :disabled="draft.submitting"
+                    placeholder="请输入帖子正文…"
+                    :maxlength="maxBodyChars"
+                  />
 
-                <div v-if="draft.plainKeepResources.length > 0" class="plain-attachments">
-                  <div class="plain-att-head">已附带资源（旧版纯文本帖）</div>
-                  <div v-for="res in draft.plainKeepResources" :key="res.id" class="plain-att-row">
-                    <FileCode2 v-if="res.type === 'blueprint'" :size="15" />
-                    <Package v-else-if="res.type === 'mod'" :size="15" />
-                    <FileArchive v-else :size="15" />
-                    <span class="plain-att-name">{{ res.name || resourceKindLabel(res.type) }}</span>
-                    <span v-if="(res.size ?? 0) > 0" class="plain-att-size type-mono">{{ formatFileSize(res.size ?? 0) }}</span>
-                    <button
-                      type="button"
-                      class="plain-att-remove"
-                      :disabled="draft.submitting"
-                      @click="emit('remove-plain-resource', res.id)"
-                    >
-                      <Trash2 :size="13" />移除
-                    </button>
+                  <div v-if="draft.plainKeepResources.length > 0" class="plain-attachments">
+                    <div class="plain-att-head">已附带资源（旧版纯文本帖）</div>
+                    <div v-for="res in draft.plainKeepResources" :key="res.id" class="plain-att-row">
+                      <FileCode2 v-if="res.type === 'blueprint'" :size="15" />
+                      <Package v-else-if="res.type === 'mod'" :size="15" />
+                      <FileArchive v-else :size="15" />
+                      <span class="plain-att-name">{{ res.name || resourceKindLabel(res.type) }}</span>
+                      <span v-if="(res.size ?? 0) > 0" class="plain-att-size type-mono">{{ formatFileSize(res.size ?? 0) }}</span>
+                      <button
+                        type="button"
+                        class="plain-att-remove"
+                        :disabled="draft.submitting"
+                        @click="emit('remove-plain-resource', res.id)"
+                      >
+                        <Trash2 :size="13" />移除
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
+              </Transition>
             </template>
           </div>
         </div>
       </main>
 
-      <!-- 右侧发布设置与检查面板（宽屏固定，窄屏抽屉） -->
-      <ForumEditorInspector
-        v-if="rightOpen"
-        :draft="draft"
-        :selectable-categories="selectableCategories"
-        :active-cover-url="activeCoverUrl"
-        :can-restore-cover="canRestoreCover"
-        :image-count="imageCount"
-        :max-images="maxImages"
-        :video-label="videoLabel"
-        :blueprint-label="blueprintLabel"
-        :mod-label="modLabel"
-        :save-label="saveLabel"
-        :checks="publishChecks"
-        :is-editing="isEditing"
-        :is-overlay="rightIsOverlay"
-        @close="toggleRightPanel"
-        @select-category="(id) => (draft.categoryId = id)"
-        @pick-cover="coverPickerRef?.openFilePicker()"
-        @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
-        @restore-cover="restoreCover"
-        @remove-cover="removeCover"
-        @insert-images="handleInsertImages"
-        @insert-video="openVideoPicker"
-        @insert-blueprint="openBlueprintPicker"
-        @insert-mod="openModPicker"
-        @insert-save="openSavePicker"
-        @save-draft="emit('save-draft')"
-      />
+      <!-- 右侧发布设置与检查面板（宽屏停靠平滑收放，窄屏覆盖抽屉侧滑） -->
+      <Transition name="inspector-slide">
+        <ForumEditorInspector
+          v-if="rightOpen"
+          :draft="draft"
+          :selectable-categories="selectableCategories"
+          :active-cover-url="activeCoverUrl"
+          :can-restore-cover="canRestoreCover"
+          :image-count="imageCount"
+          :max-images="maxImages"
+          :video-label="videoLabel"
+          :blueprint-label="blueprintLabel"
+          :mod-label="modLabel"
+          :save-label="saveLabel"
+          :checks="publishChecks"
+          :is-editing="isEditing"
+          :is-overlay="rightIsOverlay"
+          @close="toggleRightPanel"
+          @select-category="(id) => (draft.categoryId = id)"
+          @pick-cover="coverPickerRef?.openFilePicker()"
+          @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
+          @restore-cover="restoreCover"
+          @remove-cover="removeCover"
+          @insert-images="handleInsertImages"
+          @insert-video="openVideoPicker"
+          @insert-blueprint="openBlueprintPicker"
+          @insert-mod="openModPicker"
+          @insert-save="openSavePicker"
+          @save-draft="emit('save-draft')"
+        />
+      </Transition>
     </div>
 
     <!-- ~ 底部静默文档状态条 -->
@@ -2314,6 +2409,9 @@ onBeforeUnmount(() => {
 <style scoped lang="scss">
 @use "../../styles/forum-editor-columns" as columns;
 @use "../../styles/forum-editor-table" as tables;
+@use "../../styles/studio-inspector" as inspector;
+
+@include inspector.studio-inspector-shell-transitions;
 
 .doc-studio {
   display: flex;
@@ -2446,6 +2544,14 @@ onBeforeUnmount(() => {
   }
 }
 
+.studio-merged-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
 .topbar-icon-btn {
   position: relative;
   display: inline-flex;
@@ -2459,7 +2565,14 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--ds-text-secondary);
   cursor: pointer;
+  flex-shrink: 0;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &.is-compact {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+  }
 
   &:hover:not(:disabled) {
     background: var(--ds-hover-bg);
@@ -2480,8 +2593,8 @@ onBeforeUnmount(() => {
 
 .btn-alert-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 4px;
+  right: 4px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -2492,9 +2605,25 @@ onBeforeUnmount(() => {
   }
 }
 
+.studio-merged-draft-btn {
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
 .publish-cta-btn {
   padding-inline: 14px;
   font-weight: 600;
+  flex-shrink: 0;
+
+  &.is-compact {
+    height: 28px;
+    padding-inline: 11px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
 }
 
 // =============== 三栏工作区 ===============
@@ -2532,6 +2661,46 @@ onBeforeUnmount(() => {
   z-index: 22;
   display: flex;
   flex-direction: column;
+}
+
+.inspector-floating-fab {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.06);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+}
+
+.inspector-fab-fade-enter-active {
+  transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1), transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.inspector-fab-fade-leave-active {
+  transition: opacity 130ms cubic-bezier(0.23, 1, 0.32, 1), transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.inspector-fab-fade-enter-from,
+.inspector-fab-fade-leave-to {
+  opacity: 0;
+  transform: translateX(10px);
 }
 
 .outline-floating-fab {
@@ -2572,33 +2741,86 @@ onBeforeUnmount(() => {
   }
 }
 
-.outline-pop-enter-active,
+.outline-pop-enter-active {
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .outline-pop-leave-active {
   transition:
-    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .outline-pop-enter-from,
 .outline-pop-leave-to {
   opacity: 0;
-  transform: translateX(-16px);
+  transform: translateX(-24px);
+}
+
+.doc-mode-enter-enter-active {
+  transition:
+    opacity 170ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 170ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.doc-mode-enter-leave-active {
+  display: none;
+}
+
+.doc-mode-enter-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+
+.source-preview-slide-enter-active {
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.source-preview-slide-leave-active {
+  transition:
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.source-preview-slide-enter-from,
+.source-preview-slide-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .outline-pop-enter-active,
-  .outline-pop-leave-active {
+  .outline-pop-leave-active,
+  .inspector-fab-fade-enter-active,
+  .inspector-fab-fade-leave-active,
+  .doc-mode-enter-enter-active,
+  .source-preview-slide-enter-active,
+  .source-preview-slide-leave-active {
     transition: opacity 110ms ease;
   }
 
   .outline-pop-enter-from,
-  .outline-pop-leave-to {
+  .outline-pop-leave-to,
+  .inspector-fab-fade-enter-from,
+  .inspector-fab-fade-leave-to,
+  .doc-mode-enter-enter-from,
+  .source-preview-slide-enter-from,
+  .source-preview-slide-leave-to {
     transform: none;
   }
 }
 
-.ds-page-animations-off .outline-pop-enter-active,
-.ds-page-animations-off .outline-pop-leave-active {
+:global(.ds-page-animations-off) .outline-pop-enter-active,
+:global(.ds-page-animations-off) .outline-pop-leave-active,
+:global(.ds-page-animations-off) .inspector-fab-fade-enter-active,
+:global(.ds-page-animations-off) .inspector-fab-fade-leave-active,
+:global(.ds-page-animations-off) .doc-mode-enter-enter-active,
+:global(.ds-page-animations-off) .source-preview-slide-enter-active,
+:global(.ds-page-animations-off) .source-preview-slide-leave-active {
   transition: none;
 }
 
@@ -2707,8 +2929,8 @@ onBeforeUnmount(() => {
   }
 }
 
-.ds-page-animations-off .canvas-drop-fade-enter-active,
-.ds-page-animations-off .canvas-drop-fade-leave-active {
+:global(.ds-page-animations-off) .canvas-drop-fade-enter-active,
+:global(.ds-page-animations-off) .canvas-drop-fade-leave-active {
   transition: none;
 }
 
@@ -2720,7 +2942,7 @@ onBeforeUnmount(() => {
   scroll-behavior: smooth;
   padding: 28px clamp(24px, 4vw, 64px) 0;
   margin-left: 0;
-  transition: margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: margin-left 220ms cubic-bezier(0.23, 1, 0.32, 1);
 
   &.is-outline-pushed {
     margin-left: 236px;
@@ -2728,12 +2950,14 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .doc-canvas-scroll {
+  .doc-canvas-scroll,
+  .doc-paper {
     transition: none;
   }
 }
 
-.ds-page-animations-off .doc-canvas-scroll {
+:global(.ds-page-animations-off) .doc-canvas-scroll,
+:global(.ds-page-animations-off) .doc-paper {
   transition: none;
 }
 
@@ -2744,7 +2968,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  transition: max-width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: max-width 220ms cubic-bezier(0.23, 1, 0.32, 1);
 
   &.is-wide {
     max-width: 1120px;
@@ -2881,65 +3105,6 @@ onBeforeUnmount(() => {
 .state-actions {
   display: inline-flex;
   gap: 8px;
-}
-
-// =============== 状态提示条（全边框柔色，无左侧色条） ===============
-.doc-alert {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  font-size: 12.5px;
-  line-height: 1.6;
-
-  &.is-error {
-    border-color: var(--ds-error-border);
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-  }
-
-  &.is-muted {
-    align-items: center;
-    background: var(--ds-bg-panel);
-    color: var(--ds-text-secondary);
-  }
-}
-
-.alert-icon {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.alert-copy {
-  flex: 1;
-  min-width: 0;
-
-  strong {
-    display: block;
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  p {
-    margin: 2px 0 0;
-  }
-}
-
-.alert-close {
-  padding: 2px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  opacity: 0.72;
-
-  &:hover {
-    opacity: 1;
-    background: var(--ds-hover-bg);
-  }
 }
 
 // =============== 无框大标题与金山文档元信息行 ===============

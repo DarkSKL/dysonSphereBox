@@ -90,6 +90,8 @@ func businessFailure(code int, raw json.RawMessage) error {
 				return failure("tooManyStyles", fmt.Sprintf("正文文字样式标记超过上限（最多 %d 处），请精简后重试", limits.Post.MaxStyles))
 			case "mentionUserUnavailable":
 				return failure("mentionUserUnavailable", "所提及的用户不存在或当前不可用，请移除后重试")
+			case "invalidSession":
+				return failure("unauthorized", "登录已失效，请重新登录")
 			case "notFound":
 				return failure("notFound", "目标内容不存在、已隐藏或资源已下架")
 			case "categoryDisabled":

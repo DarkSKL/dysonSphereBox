@@ -45,7 +45,10 @@ const joinTarget = ref('')
 const connectionState = computed(() => state.value?.connection.state ?? 'offline')
 const connectionError = computed(() => {
   const code = state.value?.connection.lastErrorCode ?? 0
-  return code ? [codeText(code), state.value?.connection.lastErrorMessage].filter(Boolean).join('：') : ''
+  const detail = state.value?.connection.lastErrorMessage?.trim() || ''
+  if (!code) return ''
+  const summary = codeText(code, detail)
+  return detail && /暂时无法校验|服务暂时不可用|503/i.test(detail) ? summary : [summary, detail].filter(Boolean).join('：')
 })
 
 // 说明：空状态文案直述当前阻塞原因与下一步动作，避免装饰性口号。
@@ -316,7 +319,7 @@ function closeRoom(): void {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: clamp(14px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
   overflow: hidden;
 }
 

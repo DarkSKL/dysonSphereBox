@@ -360,7 +360,7 @@ watch(accountSessionKey, () => {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: clamp(18px, 2.2vw, 28px) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
   color: var(--ds-text-primary);
   scrollbar-width: none;
   -ms-overflow-style: none;

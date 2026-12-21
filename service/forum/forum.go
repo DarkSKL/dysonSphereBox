@@ -688,6 +688,8 @@ func (service *ForumService) SelectCropImage(kind string) (api.SelectedLocalFile
 		title = "选择个人主页封面"
 	case "postCover":
 		title = "选择帖子封面"
+	case "resourceCover":
+		title = "选择资源封面"
 	default:
 		return api.SelectedLocalFile{}, forumHelper.InvalidInput("不支持的图片用途")
 	}

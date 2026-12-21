@@ -16,6 +16,7 @@ import {Quit, WindowMinimise, WindowToggleMaximise} from '../../wailsjs/runtime/
 import AppUpdateDialog from '../components/system/app-update-dialog.vue'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
 import {useAppVersion} from '../composables/useAppVersion'
+import {useCreatorStudio} from '../composables/community/useCreatorStudio'
 import {usePageTutorial} from '../composables/usePageTutorial'
 import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
@@ -49,6 +50,7 @@ import {serverAddressReady, serverEffectiveAddress} from '../pages/services/serv
 
 const route = useRoute()
 const message = useMessage()
+const {openTabsCount: studioOpenTabsCount, hasDirtyTabs: studioHasDirtyTabs} = useCreatorStudio()
 const isGlobalMenuOpen = ref(false)
 const isAccountModalOpen = ref(false)
 const isAccountAuthenticated = accountIsAuthenticated
@@ -98,10 +100,13 @@ const avatarBadgeTone = computed<'warning' | 'error' | null>(() => {
 // 自动登录或手动登录完成核验时触发一次性星环锁定脉冲（420ms），随后自动复位。
 const avatarLockInPulse = ref(false)
 let avatarLockInTimer: ReturnType<typeof setTimeout> | null = null
+let avatarLockInFrame: number | null = null
 const triggerAvatarLockIn = (): void => {
   if (avatarLockInTimer !== null) clearTimeout(avatarLockInTimer)
+  if (avatarLockInFrame !== null) cancelAnimationFrame(avatarLockInFrame)
   avatarLockInPulse.value = false
-  requestAnimationFrame(() => {
+  avatarLockInFrame = requestAnimationFrame(() => {
+    avatarLockInFrame = null
     avatarLockInPulse.value = true
     avatarLockInTimer = setTimeout(() => {
       avatarLockInPulse.value = false
@@ -143,10 +148,14 @@ const accountAvatarSource = computed(() => isAccountAuthenticated.value && accou
   : '')
 const {
   displayedUrl: renderedAccountAvatar,
+  loading: isAccountAvatarLoading,
+  hasLoadedRemote: hasLoadedAccountAvatar,
   handleRenderError: handleAccountAvatarError,
 } = usePreloadedAvatar(accountAvatarSource, {
   identity: () => accountUser.value?.ID,
 })
+const isRailAvatarInitialLoading = computed(() => isAccountAvatarLoading.value && !hasLoadedAccountAvatar.value)
+const isRailAvatarSwitching = computed(() => isAccountAvatarLoading.value && hasLoadedAccountAvatar.value)
 const globalMenuTrigger = ref<HTMLButtonElement | null>(null)
 const globalMenuRoot = ref<HTMLDivElement | null>(null)
 const notificationLayer = ref<HTMLDivElement | null>(null)
@@ -405,6 +414,10 @@ onBeforeUnmount(() => {
     clearTimeout(avatarLockInTimer)
     avatarLockInTimer = null
   }
+  if (avatarLockInFrame !== null) {
+    cancelAnimationFrame(avatarLockInFrame)
+    avatarLockInFrame = null
+  }
   window.removeEventListener('focus', handleWindowFocus)
   window.removeEventListener('online', handleWindowOnline)
 })
@@ -496,13 +509,26 @@ const closeWindow = (): void => {
         <span class="app-rail-avatar-core">
           <Transition name="app-rail-avatar-swap">
             <img
+              v-if="!isRailAvatarInitialLoading"
               :key="renderedAccountAvatar"
               :src="renderedAccountAvatar"
+              :class="{'is-switching': isRailAvatarSwitching}"
               alt=""
               referrerpolicy="no-referrer"
               @error="handleAccountAvatarError"
             />
           </Transition>
+          <span
+            v-if="isAccountAvatarLoading"
+            class="app-rail-avatar-loader"
+            :class="{'is-overlay': isRailAvatarSwitching}"
+            aria-hidden="true"
+          >
+            <svg class="app-rail-avatar-spinner" viewBox="0 0 24 24" fill="none">
+              <circle class="app-rail-avatar-spinner-track" cx="12" cy="12" r="9.5" />
+              <path class="app-rail-avatar-spinner-arc" d="M 12 2.5 A 9.5 9.5 0 0 1 21.5 12" />
+            </svg>
+          </span>
         </span>
 
         <span
@@ -686,11 +712,19 @@ const closeWindow = (): void => {
               exact-active-class="app-nav-link-active"
               :aria-label="item.label"
               :aria-disabled="isEntryLocked(item) || undefined"
-              :title="isEntryLocked(item) ? `${item.label}（登录后可用）` : isSidebarCollapsed ? item.label : undefined"
+              :title="isEntryLocked(item) ? `${item.label}（登录后可用）` : isSidebarCollapsed ? (item.key === 'studio' && studioOpenTabsCount > 0 ? `${item.label}（${studioOpenTabsCount} 个标签进行中）` : item.label) : undefined"
               @click.capture="guardLockedEntry($event, item)"
             >
               <component :is="item.icon" :size="20" class="app-nav-icon" aria-hidden="true" />
               <span class="app-nav-label">{{ item.label }}</span>
+              <span
+                v-if="item.key === 'studio' && studioOpenTabsCount > 0 && !isEntryLocked(item)"
+                class="app-nav-badge"
+                :class="{'is-dirty': studioHasDirtyTabs}"
+                :title="studioHasDirtyTabs ? `${studioOpenTabsCount} 个创作标签（含未保存改动）` : `${studioOpenTabsCount} 个创作标签进行中`"
+              >
+                {{ studioOpenTabsCount }}
+              </span>
             </RouterLink>
           </nav>
 
@@ -923,7 +957,14 @@ const closeWindow = (): void => {
   height: 100%;
   overflow: hidden;
   border-radius: inherit;
+  // 真透明底官方默认头像日间哑光圆盘衬底：去重内阴影，清晰分离白衣与深色线稿
+  background: radial-gradient(circle at 50% 36%, #f6f7f9 0%, #e5e7ec 100%);
   transition: opacity 180ms ease;
+}
+
+:root[data-theme='dark'] .app-rail-avatar-core {
+  // 真透明底官方默认头像夜间哑光圆盘衬底：温润深空蓝灰微光衬底，确保人物边缘通透不沉底
+  background: radial-gradient(circle at 50% 34%, #223250 0%, #131d31 100%);
 }
 
 .app-rail-avatar-core img {
@@ -935,6 +976,58 @@ const closeWindow = (): void => {
   min-height: 0;
   border-radius: inherit;
   object-fit: cover;
+  transition: opacity 160ms ease;
+}
+
+.app-rail-avatar-core img.is-switching {
+  opacity: 0.45;
+}
+
+.app-rail-avatar-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  color: rgb(28 28 30 / 0.56);
+  pointer-events: none;
+}
+
+.app-rail-avatar-loader.is-overlay {
+  background: rgb(246 247 249 / 0.52);
+}
+
+:root[data-theme='dark'] .app-rail-avatar-loader {
+  color: var(--ds-brand);
+}
+
+:root[data-theme='dark'] .app-rail-avatar-loader.is-overlay {
+  background: rgb(10 15 26 / 0.46);
+}
+
+.app-rail-avatar-spinner {
+  display: block;
+  width: 18px;
+  height: 18px;
+  transform-origin: center;
+  animation: app-rail-avatar-spin 880ms linear infinite;
+}
+
+:root[data-theme='dark'] .app-rail-avatar-spinner {
+  filter: drop-shadow(0 0 3px rgb(76 194 255 / 0.36));
+}
+
+.app-rail-avatar-spinner-track {
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-opacity: 0.2;
+}
+
+.app-rail-avatar-spinner-arc {
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
 }
 
 .app-rail-avatar.is-verifying .app-rail-avatar-core,
@@ -1090,7 +1183,8 @@ const closeWindow = (): void => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-rail-avatar-orbit {
+  .app-rail-avatar-orbit,
+  .app-rail-avatar-spinner {
     animation: none;
   }
 
@@ -1108,6 +1202,10 @@ const closeWindow = (): void => {
   .app-rail-avatar-swap-leave-active {
     transition: none;
   }
+}
+
+:global(.ds-page-animations-off) .app-rail-avatar-spinner {
+  animation: none;
 }
 
 .ds-page-animations-off .app-rail-avatar-orbit,
@@ -1330,6 +1428,41 @@ const closeWindow = (): void => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.app-nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ds-brand) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 36%, transparent);
+  color: var(--ds-brand);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+  flex-shrink: 0;
+
+  &.is-dirty {
+    background: var(--ds-warning-bg);
+    border-color: var(--ds-warning-border);
+    color: var(--ds-warning);
+  }
+}
+
+.app-shell.is-sidebar-collapsed .app-nav-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  margin-left: 0;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  font-size: 9.5px;
+  line-height: 13px;
 }
 
 .app-nav-link:hover:not(.app-nav-link-active) {

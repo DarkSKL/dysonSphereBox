@@ -23,6 +23,7 @@ var (
 	// BindEmailAPI 职责：校验邮箱验证码并绑定；使用：账号资料；边界：返回当前账号的最新资料。
 	BindEmailAPI      = accountAPI("account.bindEmail", "首次绑定邮箱", http.MethodPost, APIURLBindEmail, api.AuthToken, api.SessionUnchanged)
 	RegisterAPI       = accountAPI("account.register", "注册账号", http.MethodPost, APIURLRegister, api.AuthNone, api.SessionUnchanged)
+	DefaultAvatarsAPI = accountAPI("account.defaultAvatars", "获取默认头像列表", http.MethodGet, APIURLDefaultAvatars, api.AuthNone, api.SessionUnchanged)
 	LoginAPI          = accountAPI("account.login", "登录账号", http.MethodPost, APIURLLogin, api.AuthNone, api.SessionLogin)
 	CurrentUserAPI    = accountAPI("account.currentUser", "验证并读取账号", http.MethodGet, APIURLGetUserInfo, api.AuthToken, api.SessionVerify)
 	SetSelfInfoAPI    = accountAPI("account.setSelfInfo", "修改账号资料", http.MethodPut, APIURLSetSelfInfo, api.AuthToken, api.SessionUnchanged)
@@ -52,7 +53,11 @@ var (
 	NotificationUnreadAPI = notificationAPI("notification.unread", "查询未读消息数", http.MethodGet, APIURLNotificationUnread)
 	NotificationInboxAPI  = notificationAPI("notification.inbox", "查询收件箱", http.MethodGet, APIURLNotificationInbox)
 	NotificationReadAPI   = notificationAPI("notification.markRead", "确认已读消息", http.MethodPost, APIURLNotificationMarkRead)
-	NotificationStreamAPI = &api.ApiDesc{
+	// NotificationRemoveAPI 职责：删除指定已读站内信；使用：单条或分批提交；边界：每批最多 200 条。
+	NotificationRemoveAPI = notificationAPI("notification.remove", "删除指定已读站内信", http.MethodPost, APIURLNotificationRemove)
+	// NotificationRemoveReadAPI 职责：清理当前账号全部已读站内信；使用：一键清理；边界：未读投递不受影响。
+	NotificationRemoveReadAPI = notificationAPI("notification.removeRead", "清理全部已读站内信", http.MethodPost, APIURLNotificationRemoveRead)
+	NotificationStreamAPI     = &api.ApiDesc{
 		ID: "notification.stream", Description: "订阅站内通知", URL: APIURLNotificationStream, Method: http.MethodGet,
 		Auth: api.AuthVerified, Response: api.SSEResponse,
 	}
@@ -85,8 +90,8 @@ func notificationAPI(id, description, method, path string) *api.ApiDesc {
 // Endpoints 职责：提供系统请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
-		CaptchaAPI, EmailCodeAPI, RegisterAPI, ResetPasswordAPI, UserEmailCodeAPI, BindEmailAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
+		CaptchaAPI, EmailCodeAPI, RegisterAPI, DefaultAvatarsAPI, ResetPasswordAPI, UserEmailCodeAPI, BindEmailAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
 		LatestNoticeAPI, NoticeHistoryAPI, NoticeDetailAPI, MarkNoticeReadAPI,
-		NotificationUnreadAPI, NotificationInboxAPI, NotificationReadAPI, NotificationStreamAPI,
+		NotificationUnreadAPI, NotificationInboxAPI, NotificationReadAPI, NotificationRemoveAPI, NotificationRemoveReadAPI, NotificationStreamAPI,
 	}
 }

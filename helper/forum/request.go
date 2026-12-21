@@ -44,8 +44,8 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
 			return muted
 		}
-		// 治理接口按协议区分旧路由 404 与结构化的目标不存在，保留防越权原因。
-		if desc == forumAPI.SetPostFeaturedAPI || desc == forumAPI.HideTargetAPI || desc == forumAPI.WithdrawReplyByModeratorAPI {
+		// 互动与治理接口按协议区分旧路由 404 与结构化的目标不存在，保留防越权原因。
+		if desc.Envelope.RenewOnHTTPError {
 			if detail.Code == 7 {
 				if mapped, ok := businessFailure(detail.Code, detail.Data).(*requestError); ok && mapped.Reason != "requestFailed" {
 					return mapped

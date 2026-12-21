@@ -14,6 +14,8 @@ const (
 	PathPreviews = "/client/feedback/previews"
 	// PathDetail 用于请求详情接口，路径相对于已配置服务器。
 	PathDetail = "/client/feedback/detail"
+	// ImagePath 职责：标识受鉴权保护的反馈图片；使用：声明 GET/HEAD；边界：路由占位符在声明时转换为客户端模板。
+	ImagePath = "/client/feedback/images/:id"
 	// PathMine 用于请求我的星星接口，路径相对于已配置服务器。
 	PathMine = "/client/feedback/mine"
 	// PathPublish 用于请求发布接口，路径相对于已配置服务器。

@@ -11,6 +11,7 @@ import (
 	"net/url"
 
 	api "DysonSphereBox/apiDefinition"
+	feedbackAPI "DysonSphereBox/apiDefinition/feedback"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/system/account"
@@ -27,6 +28,21 @@ func Do[T any](ctx context.Context, sessionKey string, desc *api.ApiDesc, query 
 	return result, requestFailure(err)
 }
 
+// FilterReviewReasons 职责：过滤旧服误传的审核说明；使用：详情进入 Wails 前；边界：退回子内容的本人可见性由服务器裁定。
+func FilterReviewReasons(detail *feedbackAPI.StarDetail) {
+	if !detail.Owned || detail.Original.ReviewState != "rejected" {
+		detail.ReviewReason = ""
+		detail.Original.ReviewReason = ""
+	}
+	for _, entries := range [][]feedbackAPI.Entry{detail.OfficialReplies, detail.Supplements, detail.Replies.List} {
+		for i := range entries {
+			if entries[i].Kind == "official" || entries[i].ReviewState != "rejected" {
+				entries[i].ReviewReason = ""
+			}
+		}
+	}
+}
+
 // requestFailure 将认证、网络和业务协议失败转换为反馈界面识别的原因。
 func requestFailure(err error) error {
 	switch {
@@ -38,6 +54,9 @@ func requestFailure(err error) error {
 	detail := request.Details(err)
 	if detail == nil {
 		return failure("requestFailed", "反馈服务请求失败，请稍后重试")
+	}
+	if detail.Status == http.StatusRequestEntityTooLarge {
+		return InvalidInput("上传内容超过大小限制")
 	}
 	if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
 		return muted
@@ -66,6 +85,9 @@ func requestFailure(err error) error {
 	case request.BusinessFailed:
 		return businessFailure(detail.Code, detail.Data)
 	case request.HTTPFailed:
+		if detail.Protocol && detail.Code == 7 {
+			return businessFailure(detail.Code, detail.Data)
+		}
 		if detail.Status == http.StatusNotFound {
 			return failure("unsupported", "当前服务器暂未提供反馈星系")
 		}

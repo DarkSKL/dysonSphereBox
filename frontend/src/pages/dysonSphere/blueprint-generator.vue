@@ -309,7 +309,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
 
 <style scoped lang="scss">
 // 命名区域：提示条按需出现时不会挤占其它行；网格与预览按分隔比例分配剩余高度。
-.quant-workbench { display: grid; height: 100%; min-height: 600px; box-sizing: border-box; overflow: hidden; grid-template-areas: 'bar bar' 'alert alert' 'graph timeline' 'split timeline' 'preview timeline'; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; grid-template-rows: auto auto minmax(240px, calc((100% - 120px) * var(--split-ratio))) 10px minmax(200px, 1fr); padding: 14px var(--ds-page-padding-x) 14px; color: var(--ds-text-primary); }
+.quant-workbench { display: grid; height: 100%; min-height: 600px; box-sizing: border-box; overflow: hidden; grid-template-areas: 'bar bar' 'alert alert' 'graph timeline' 'split timeline' 'preview timeline'; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; grid-template-rows: auto auto minmax(240px, calc((100% - 120px) * var(--split-ratio))) 10px minmax(200px, 1fr); padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 14px; color: var(--ds-text-primary); }
 .bench-bar { position: relative; z-index: 2; grid-area: bar; }
 .bench-alert { grid-area: alert; }
 .bench-graph { grid-area: graph; }

@@ -6,6 +6,9 @@ import type {factorycontract, quant} from '../../../../wailsjs/go/models'
 
 // 支持蓝图制造产线的六类原版设备 ID（与后端 quant.MachineKind 严格同步）。
 const SUPPORTED_FACTORY_IDS = new Set([2302, 2315, 2319, 2303, 2304, 2305, 2318, 2308, 2309, 2317, 2310, 2901, 2902])
+const MAX_EXACT_SEGMENT_DIGITS = 128
+const MAX_EXACT_TEXT_LENGTH = 320
+const MAX_EXACT_EXPONENT = 128
 
 /** 统一无损有理数结构：同时兼容 quant.ExactNumber 与 exact.Rational（统计/蓝图诊断共用） */
 export interface ExactNumberLike {
@@ -123,11 +126,18 @@ export function ceilBigRat(r: BigRat): bigint {
   return (r.num + r.den - 1n) / r.den
 }
 
+/** 对非负有理数执行无损向下取整，用于单带最多支持设备台数核算（与 Go rateFloorCount 严格一致）。 */
+export function floorBigRat(r: BigRat): bigint {
+  if (r.num <= 0n) return 0n
+  return r.num / r.den
+}
+
 export function parseExactNumber(exact: ExactNumberLike | null | undefined): BigRat | null {
   if (!exact?.numerator || !exact?.denominator) return null
   const numStr = exact.numerator.trim()
   const denStr = exact.denominator.trim()
-  if (!/^-?\d+$/.test(numStr) || !/^\d+$/.test(denStr)) return null
+  if (numStr.replace(/^-/, '').length > MAX_EXACT_SEGMENT_DIGITS || denStr.length > MAX_EXACT_SEGMENT_DIGITS ||
+    !/^-?\d+$/.test(numStr) || !/^\d+$/.test(denStr)) return null
   try {
     const den = BigInt(denStr)
     if (den <= 0n) return null
@@ -140,7 +150,7 @@ export function parseExactNumber(exact: ExactNumberLike | null | undefined): Big
 export function parseExactText(text: string | null | undefined): BigRat | null {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
-  if (!trimmed) return null
+  if (!trimmed || trimmed.length > MAX_EXACT_TEXT_LENGTH) return null
   let neg = false
   let body = trimmed
   if (body.startsWith('+')) body = body.slice(1)
@@ -151,7 +161,8 @@ export function parseExactText(text: string | null | undefined): BigRat | null {
   if (slash >= 0) {
     const numStr = body.slice(0, slash)
     const denStr = body.slice(slash + 1)
-    if (!/^\d+$/.test(numStr) || !/^\d+$/.test(denStr)) return null
+    if (numStr.length > MAX_EXACT_SEGMENT_DIGITS || denStr.length > MAX_EXACT_SEGMENT_DIGITS ||
+      !/^\d+$/.test(numStr) || !/^\d+$/.test(denStr)) return null
     const den = BigInt(denStr)
     if (den <= 0n) return null
     const num = BigInt(numStr)
@@ -163,12 +174,12 @@ export function parseExactText(text: string | null | undefined): BigRat | null {
   const mantissa = match[1]
   if (!mantissa || mantissa === '.') return null
   const exp = match[2] ? Number.parseInt(match[2], 10) : 0
-  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 1000) return null
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > MAX_EXACT_EXPONENT) return null
   const dot = mantissa.indexOf('.')
   const intPart = dot >= 0 ? mantissa.slice(0, dot) : mantissa
   const fracPart = dot >= 0 ? mantissa.slice(dot + 1) : ''
   const digits = `${intPart}${fracPart}`
-  if (!digits) return null
+  if (!digits || digits.length > MAX_EXACT_SEGMENT_DIGITS) return null
   const mant = BigInt(digits)
   if (mant === 0n) return ZERO_RAT
   const totalExp = exp - fracPart.length
@@ -244,7 +255,7 @@ export function ratToNumber(r: BigRat): number {
   const num = neg ? -r.num : r.num
   const den = r.den
   const shift = bitLength(num) - bitLength(den)
-  if (shift > 1024) return neg ? -Infinity : Infinity
+  if (shift > 1024) return 0
   if (shift < -1076) return 0
 
   let k = 53 - shift
@@ -282,6 +293,7 @@ export function ratToNumber(r: BigRat): number {
     }
   }
   const absVal = scalePow2(Number(q), -k)
+  if (!Number.isFinite(absVal)) return 0
   return neg ? -absVal : absVal
 }
 

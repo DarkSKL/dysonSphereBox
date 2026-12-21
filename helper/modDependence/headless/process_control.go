@@ -19,7 +19,7 @@ import (
 // 职责：在环境就绪且无头进程未运行时启动 DSPGAME.exe。
 // 使用：开服页四宫格“启动”按钮调用，服务层负责记录审计日志。
 // 边界：只在检测 ready 后启动，不负责下载 Nebula Mod；已运行时返回 skipped。
-// 逻辑流：1. 检测当前环境 => 2. 已运行则返回跳过 => 3. 未就绪则返回阻塞状态 => 4. 执行隐藏窗口启动命令 => 5. 释放进程句柄 => 6. 延迟后重新检测状态。
+// 逻辑流：1. 检测当前环境 => 2. 已运行则返回跳过 => 3. 未就绪则返回阻塞状态 => 4. 执行隐藏窗口启动命令并等待退出通道 => 5. 延迟后重新检测状态 => 6. 进程提前退出时返回失败状态。
 func StartHeadlessEnvironment(gameDir string) (*contract.HeadlessStartResult, error) {
 	status, err := InspectHeadlessEnvironment(gameDir)
 	if err != nil {
@@ -61,14 +61,19 @@ func StartHeadlessEnvironment(gameDir string) (*contract.HeadlessStartResult, er
 	}
 
 	processID := command.Process.Pid
-	if err := command.Process.Release(); err != nil {
-		return nil, err
+	waitDone, waitErr := waitForHeadlessStartup(command, 1200*time.Millisecond)
+	if waitErr != nil {
+		return headlessStartFailure(status, processID, waitErr)
 	}
 
-	time.Sleep(1200 * time.Millisecond)
 	nextStatus, err := InspectHeadlessEnvironment(status.GameDir)
 	if err != nil {
 		return nil, err
+	}
+	select {
+	case waitErr := <-waitDone:
+		return headlessStartFailure(nextStatus, processID, waitErr)
+	default:
 	}
 	if nextStatus.ProcessID == 0 {
 		nextStatus.ProcessID = processID
@@ -83,6 +88,53 @@ func StartHeadlessEnvironment(gameDir string) (*contract.HeadlessStartResult, er
 		StartCommandText: status.StartCommandText,
 		Status:           nextStatus,
 	}, nil
+}
+
+// waitForHeadlessStartup 在启动窗口内只等待一次 cmd.Wait。
+// 职责：捕获子进程秒退并把长期运行的 Wait 留在后台完成资源回收。
+// 使用：StartHeadlessEnvironment 在 command.Start 成功后调用。
+// 边界：调用方不得再次调用同一个 exec.Cmd.Wait；窗口结束只代表通过初步存活检查。
+func waitForHeadlessStartup(command *exec.Cmd, window time.Duration) (<-chan error, error) {
+	done := make(chan error, 1)
+	go func() {
+		done <- command.Wait()
+	}()
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err == nil {
+			return done, fmt.Errorf("无头服务器进程在启动窗口内已退出")
+		}
+		return done, fmt.Errorf("无头服务器进程在启动窗口内退出: %w", err)
+	case <-timer.C:
+		return done, nil
+	}
+}
+
+// headlessStartFailure 生成进程未存活时的统一启动失败结果。
+// 职责：明确标记 Started=false、ProcessRunning=false 并保留最新状态供审计和前端刷新。
+// 使用：启动窗口内 Wait 或状态采样确认进程退出时调用。
+// 边界：不重复等待进程，不执行停止或清理操作。
+func headlessStartFailure(status contract.HeadlessEnvironmentStatus, processID int, cause error) (*contract.HeadlessStartResult, error) {
+	status.ProcessRunning = false
+	status.ProcessID = 0
+	status.Ready = false
+	status.Issues = append(status.Issues, "无头服务器进程在启动窗口内退出")
+	message := "无头服务器启动失败：进程在启动窗口内退出"
+	if cause != nil {
+		message = fmt.Sprintf("%s（%v）", message, cause)
+	}
+	result := &contract.HeadlessStartResult{
+		GameDir:          status.GameDir,
+		Started:          false,
+		Skipped:          false,
+		ProcessID:        processID,
+		Message:          message,
+		StartCommandText: status.StartCommandText,
+		Status:           status,
+	}
+	return result, fmt.Errorf("%s", message)
 }
 
 // StopHeadlessEnvironment 停止 Nebula 无头服务器进程。

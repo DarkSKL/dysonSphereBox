@@ -6,6 +6,7 @@ package query
 
 import (
 	"encoding/json"
+	"strings"
 
 	installConstant "DysonSphereBox/constant/modDependence/install"
 	"DysonSphereBox/helper/modDependence/installer/contract"
@@ -37,6 +38,30 @@ func ListInstalledPackageKeys() ([]string, error) {
 		return nil, err
 	}
 	return keys, nil
+}
+
+// ListManagedBepInExRelativePaths 返回安装器登记的全部 BepInEx 相对路径。
+// 职责：为环境管理启用前的全路径冲突预检提供只读集合。
+// 使用：环境服务在向游戏目录写入五路模组文件前调用。
+// 边界：只读安装文件记录，不扫描磁盘、不修改安装状态。
+func ListManagedBepInExRelativePaths() (map[string]struct{}, error) {
+	db, err := shared.RequireDatabase()
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]string, 0)
+	if err := db.Model(&modDependenceModel.ModInstalledFile{}).Distinct("relative_path").Pluck("relative_path", &rows).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		clean := strings.TrimPrefix(strings.ToLower(strings.ReplaceAll(row, "\\", "/")), "/")
+		if !strings.HasPrefix(clean, "bepinex/") {
+			clean = "bepinex/" + clean
+		}
+		result[clean] = struct{}{}
+	}
+	return result, nil
 }
 
 // ListPackageInstallProgressSnapshots 返回本地已持久化的安装中、失败和待处理冲突状态。

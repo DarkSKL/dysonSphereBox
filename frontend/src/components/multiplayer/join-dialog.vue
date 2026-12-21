@@ -3,10 +3,11 @@ import {LockKeyhole, X} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import type {RoomResolveResult} from '../../types/multiplayer'
 import {portText} from '../../utils/multiplayer'
-import MultiplayerAvatar from './avatar.vue'
+import MemberAvatarStack from './member-avatar-stack.vue'
 
 // =============== 加入房间对话框 ===============
 // 说明：父页面保存目标并执行 resolve/join；改目标立即清除旧预览，密码仅存在于此表单。
+//       预览区采用单体极简排布，将房主与成员头像栈、人数配额与端口信息融合为统一房间铭牌，避免头像重复与表格分割线冗余。
 const props = defineProps<{
   show: boolean
   mode: 'invite' | 'room'
@@ -31,10 +32,25 @@ watch(() => [props.target, props.online, props.show], () => {
   password.value = ''
 })
 
-const full = computed(() => (
-  !!props.resolved
-  && props.resolved.room.memberCount >= Math.min(props.resolved.room.maxMembers, props.maxMembers)
+const effectiveMaxMembers = computed(() => (
+  props.resolved ? Math.max(1, Math.min(props.resolved.room.maxMembers, props.maxMembers)) : 1
 ))
+
+const full = computed(() => (
+  !!props.resolved && props.resolved.room.memberCount >= effectiveMaxMembers.value
+))
+
+const occupancyTone = computed<'full' | 'almost' | 'open'>(() => {
+  if (!props.resolved || full.value) return 'full'
+  if (props.resolved.room.maxMembers - props.resolved.room.memberCount <= 1) return 'almost'
+  return 'open'
+})
+
+const showFooter = computed(() => (
+  (props.resolving && !props.resolved)
+  || (!!props.resolved && !props.resolved.needPassword)
+))
+
 const canJoin = computed(() => (
   props.online
   && !!props.resolved
@@ -60,17 +76,19 @@ function close(): void {
 <template>
   <n-modal :show="show" :mask-closable="!joining" :close-on-esc="!joining" @update:show="emit('update:show', $event)">
     <!-- ~ 加入房间弹窗 -->
-    <!-- * 说明：简洁平面确认弹窗，不嵌套内部卡片框，直接展示房间信息与密码输入 -->
+    <!-- * 说明：极简单体确认弹窗，去除冗余键值对表格、进度分割线与重复房主头像；有密码时密码框与加入按钮同行呈现 -->
+    <!-- * 交互：悬停成员头像栈平滑扇开并弹出玩家昵称气泡；支持密码输入与回车提交，右上角与 Esc / 点击遮罩均可关闭 -->
+    <!-- * 依赖：MemberAvatarStack、RoomResolveResult 与全局主题变量 -->
     <!-- * 边界：当前 vueuc 焦点锁定只识别 div 根节点，保留外层 div 结构以支持 Tab 与 Esc -->
     <div class="mp-modal join-dialog" role="dialog" aria-modal="true" aria-labelledby="join-title">
       <header class="modal-head">
         <h2 id="join-title">{{ title }}</h2>
         <button type="button" class="modal-close-btn" aria-label="关闭" :disabled="joining" @click="close">
-          <X :size="16" aria-hidden="true" />
+          <X :size="15" aria-hidden="true" />
         </button>
       </header>
 
-      <div class="modal-body">
+      <div class="modal-body" :class="{'has-foot': showFooter}">
         <form v-if="mode === 'invite'" class="invite-form" @submit.prevent="emit('preview')">
           <label for="mp-invite">邀请码或房间 ID</label>
           <div class="invite-row">
@@ -97,54 +115,77 @@ function close(): void {
 
         <p v-if="!online" class="offline-hint">连接大厅后即可查找和加入房间。</p>
 
+        <!-- ~ 房间读取骨架态 -->
         <div v-if="resolving && !resolved" class="room-preview" role="status" aria-label="正在读取房间信息">
-          <span class="ds-skel ds-skel-strong" style="width: 62%; height: 19px; margin-bottom: 12px;" />
-          <dl class="preview-dl" aria-hidden="true">
-            <div><dt>房主</dt><dd><span class="ds-skel" style="width: 78px; height: 13px;" /></dd></div>
-            <div><dt>成员</dt><dd><span class="ds-skel" style="width: 44px; height: 13px;" /></dd></div>
-            <div><dt>游戏端口</dt><dd><span class="ds-skel ds-skel-soft" style="width: 88px; height: 13px;" /></dd></div>
-          </dl>
+          <div class="preview-header-skel" aria-hidden="true">
+            <span class="ds-skel ds-skel-strong" style="width: 64%; height: 22px;" />
+            <span class="ds-skel ds-skel-soft" style="width: 48%; height: 13px;" />
+          </div>
+          <div class="preview-crew-row" aria-hidden="true">
+            <div class="skel-crew-stack">
+              <span v-for="slot in 3" :key="slot" class="skel-crew-avatar ds-skel ds-skel-circle" />
+            </div>
+            <span class="ds-skel" style="width: 44px; height: 18px;" />
+          </div>
         </div>
 
+        <!-- ~ 极简单体房间铭牌 -->
         <div v-else-if="resolved" class="room-preview" aria-live="polite">
-          <div class="preview-title-row">
-            <h3 class="preview-name">{{ resolved.room.name }}</h3>
-            <LockKeyhole v-if="resolved.needPassword" :size="14" class="preview-lock" aria-label="需要密码" />
+          <div class="preview-hero">
+            <div class="preview-title-row">
+              <h3 class="preview-name">{{ resolved.room.name }}</h3>
+              <LockKeyhole v-if="resolved.needPassword" :size="14" class="preview-lock" aria-label="需要密码" />
+            </div>
+
+            <div class="preview-submeta">
+              <span class="submeta-host" :title="`房主：${resolved.room.hostNickname}`">
+                <span class="submeta-role">房主</span>
+                <span class="submeta-name">{{ resolved.room.hostNickname }}</span>
+              </span>
+              <template v-if="portsLine">
+                <span class="submeta-dot" aria-hidden="true">·</span>
+                <span class="submeta-ports type-mono" :title="portsLine">{{ portsLine }}</span>
+              </template>
+            </div>
           </div>
 
-          <dl class="preview-dl">
-            <div>
-              <dt>房主</dt>
-              <dd>
-                <span class="preview-avatar">
-                  <MultiplayerAvatar :source="resolved.room.hostHeaderImg" :identity="resolved.room.roomId" />
-                </span>
-                <span class="preview-host-name">{{ resolved.room.hostNickname }}</span>
-              </dd>
-            </div>
-            <div>
-              <dt>成员</dt>
-              <dd class="type-display preview-count">
+          <div class="preview-crew-row" aria-label="房间成员与人数">
+            <MemberAvatarStack
+              class="preview-member-stack"
+              :room-id="resolved.room.roomId"
+              :members="resolved.room.members"
+              :host-nickname="resolved.room.hostNickname"
+              :host-header-img="resolved.room.hostHeaderImg"
+              :size="28"
+            />
+            <div class="preview-occupancy" :class="`tone-${occupancyTone}`">
+              <i v-if="!full" aria-hidden="true" />
+              <span class="type-display preview-count">
                 <strong>{{ resolved.room.memberCount }}</strong><span>/{{ resolved.room.maxMembers }}</span>
-              </dd>
+              </span>
             </div>
-            <div>
-              <dt>游戏端口</dt>
-              <dd class="type-mono preview-ports">{{ portsLine || '—' }}</dd>
-            </div>
-          </dl>
+          </div>
 
           <form id="mp-join-submit-form" @submit.prevent="submit">
-            <div v-if="resolved.needPassword" class="password-field">
-              <label for="mp-room-password">房间密码</label>
+            <div v-if="resolved.needPassword" class="password-action-row">
               <n-input
                 v-model:value="password"
-                :input-props="{id: 'mp-room-password'}"
+                class="password-input"
+                :input-props="{id: 'mp-room-password', 'aria-label': '房间密码'}"
                 type="password"
                 show-password-on="click"
                 placeholder="请输入房主设置的密码"
                 :disabled="!online || joining"
               />
+              <n-button
+                type="primary"
+                attr-type="submit"
+                class="join-submit-btn"
+                :loading="joining"
+                :disabled="!canJoin"
+              >
+                {{ full ? '房间已满' : '加入房间' }}
+              </n-button>
             </div>
 
             <p class="hint">加入后，房主可以看到你的网络地址，用于建立游戏连接。</p>
@@ -159,7 +200,7 @@ function close(): void {
         </div>
       </div>
 
-      <footer v-if="resolved || (resolving && !resolved)" class="modal-foot">
+      <footer v-if="showFooter" class="modal-foot">
         <n-button secondary :disabled="joining" @click="close">取消</n-button>
         <span v-if="resolving && !resolved" class="preview-cta-skel ds-skel ds-skel-round" aria-hidden="true" />
         <n-button
@@ -179,7 +220,7 @@ function close(): void {
 
 <style scoped lang="scss">
 .mp-modal {
-  width: 428px;
+  width: 432px;
   max-width: calc(100vw - 32px);
   display: flex;
   flex-direction: column;
@@ -188,11 +229,11 @@ function close(): void {
   border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
-  box-shadow: 0 18px 44px rgb(0 0 0 / 0.22);
+  box-shadow: 0 20px 48px rgb(0 0 0 / 0.2);
 }
 
 :root[data-theme='dark'] .mp-modal {
-  box-shadow: 0 22px 54px rgb(0 0 0 / 0.56);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.62);
 }
 
 .modal-head {
@@ -200,14 +241,15 @@ function close(): void {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--ds-border-subtle);
+  padding: 16px 22px 0;
 
   h2 {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
+    color: var(--ds-text-muted);
+    font-size: 12px;
+    font-weight: 500;
     line-height: 1.4;
+    letter-spacing: 0;
   }
 }
 
@@ -215,8 +257,9 @@ function close(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
+  margin-right: -4px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -234,7 +277,11 @@ function close(): void {
 }
 
 .modal-body {
-  padding: 18px 20px;
+  padding: 10px 22px 20px;
+
+  &.has-foot {
+    padding-bottom: 14px;
+  }
 }
 
 .invite-form {
@@ -275,18 +322,32 @@ label {
   border-top: 1px solid var(--ds-border-subtle);
 }
 
+// =============== 极简单体房间铭牌 ===============
+.preview-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.preview-header-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .preview-title-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-bottom: 10px;
+  min-width: 0;
 }
 
 .preview-name {
   margin: 0;
-  font-size: 15.5px;
+  color: var(--ds-text-primary);
+  font-size: 17.5px;
   font-weight: 700;
-  line-height: 1.4;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
@@ -295,65 +356,137 @@ label {
   color: var(--ds-folder-accent);
 }
 
-.preview-dl {
-  margin: 0 0 12px;
-
-  > div {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--ds-border-subtle);
-    font-size: 12.5px;
-
-    &:last-child { border-bottom: none; }
-  }
-
-  dt { color: var(--ds-text-muted); flex-shrink: 0; }
-
-  dd {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 6px;
-    min-width: 0;
-    margin: 0;
-    color: var(--ds-text-primary);
-    text-align: right;
-  }
-}
-
-.preview-avatar {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--ds-bg-panel);
-}
-
-.preview-host-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.preview-count {
-  strong { font-size: 15px; font-weight: 600; }
-  span { font-size: 12px; color: var(--ds-text-muted); }
-}
-
-.preview-ports {
+.preview-submeta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
   font-size: 12px;
+  line-height: 1.4;
   color: var(--ds-text-secondary);
 }
 
-.password-field {
+.submeta-host {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.submeta-role {
+  flex: none;
+  color: var(--ds-text-muted);
+}
+
+.submeta-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ds-text-primary);
+  font-weight: 500;
+}
+
+.submeta-dot {
+  flex: none;
+  color: var(--ds-text-muted);
+  opacity: 0.5;
+}
+
+.submeta-ports {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+}
+
+// =============== 融合成员头像栈与容量刻度 ===============
+.preview-crew-row {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.preview-member-stack {
+  --mp-avatar-ring: var(--ds-bg-panel-elevated);
+}
+
+.skel-crew-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.skel-crew-avatar {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  margin-left: -7px;
+  border: 2px solid var(--ds-bg-panel-elevated);
+
+  &:first-child {
+    margin-left: 0;
+  }
+}
+
+.preview-occupancy {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  margin-top: 12px;
+  flex: none;
+
+  i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ds-res-on);
+  }
+
+  &.tone-almost i {
+    background: var(--ds-warning);
+  }
+
+  &.tone-full .preview-count strong {
+    color: var(--ds-text-muted);
+  }
+}
+
+.preview-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+  flex: none;
+  line-height: 1;
+
+  strong {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--ds-text-primary);
+  }
+
+  span {
+    font-size: 12px;
+    color: var(--ds-text-muted);
+  }
+}
+
+.password-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.password-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.join-submit-btn {
+  flex: none;
 }
 
 .preview-cta-skel {
@@ -372,7 +505,6 @@ label {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 14px 20px;
-  border-top: 1px solid var(--ds-border-subtle);
+  padding: 2px 22px 20px;
 }
 </style>

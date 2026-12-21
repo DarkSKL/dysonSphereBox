@@ -229,10 +229,10 @@ export const useQuantWorkspace = () => {
   const sourceName = ref('导入的蓝图')
   const autoRun = ref(true)
   // =============== 蓝图联动开关（求解器 / 蓝图生成解耦） ===============
-  // 说明：关闭时仅运行量化求解器，不调度后台蓝图生成也不占下层预览区；开启时自动与蓝图生成和预览联动。
+  // 说明：默认进入纯求解模式，仅运行量化求解器，不调度后台蓝图生成也不占下层预览区；切换为联动蓝图后自动与蓝图生成和预览联动。
   const blueprintEnabledKey = 'dsbox.quant.blueprintEnabled'
   const readBlueprintEnabled = (): boolean => {
-    try { return localStorage.getItem(blueprintEnabledKey) !== '0' } catch { return true }
+    try { return localStorage.getItem(blueprintEnabledKey) === '1' } catch { return false }
   }
   const blueprintEnabled = ref<boolean>(readBlueprintEnabled())
   const solvedSignature = ref('')
@@ -271,13 +271,21 @@ export const useQuantWorkspace = () => {
   const effectiveFixedNum = computed(() => automaticSurface.value ? 2 : fixedNum.value ?? 2)
   const requestSettings = computed(() => ({fixedNum: effectiveFixedNum.value, stackResearchLab: layout.maxLays || 3, proliferateItself: sprayItself.value, mineralizeList: Object.fromEntries(mineralized.value.map(value => [value, true]))}))
   const requestScheme = computed(() => ({itemRecipeChoices: {...itemRecipeChoices}, schemeForRecipe: (detail.value?.recipes ?? []).map((_recipe, index) => recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}), costWeight: automaticSurface.value ? {space: 1, power: 0} : {space: spaceCost.value ?? 1, power: powerCost.value ?? 0}}))
+  const finiteRatToNumber = (rat: ReturnType<typeof parseExactText>, fallback = 0): number => {
+    if (!rat) return Number.isFinite(fallback) ? fallback : 0
+    const value = ratToNumber(rat)
+    return Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0)
+  }
+  const finiteNumber = (value: number, fallback = 0): number => Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0)
+
   const serializeExactRate = (rateExact: string | undefined, ratePerMinute: number | null | undefined) => {
     const rat = parseExactOrNumber(rateExact, ratePerMinute)
     const exactText = rateExact?.trim() || (rat ? ratToExactInputText(rat) : toExactInputText(ratePerMinute))
-    const numeric = ratePerMinute ?? (rat ? ratToNumber(rat) : 0)
+    const numeric = ratePerMinute !== null && ratePerMinute !== undefined && Number.isFinite(ratePerMinute)
+      ? ratePerMinute : finiteRatToNumber(rat)
     if (rat && exactText.length > 256) {
       return {
-        ratePerMinute: ratToNumber(rat),
+        ratePerMinute: finiteRatToNumber(rat),
         exact: {numerator: rat.num.toString(), denominator: rat.den.toString(), decimal: ''},
       }
     }
@@ -1150,7 +1158,7 @@ export const useQuantWorkspace = () => {
   const targetFor = (id: number): WorkspaceTarget | undefined => targets.value.find(target => target.itemId === id)
   const setTargetRate = (id: number, rate: number): void => withUndo(() => {
     const target = targetFor(id)
-    if (target) { target.ratePerMinute = rate; target.rateExact = undefined }
+    if (target) { target.ratePerMinute = finiteNumber(rate, target.ratePerMinute ?? 0); target.rateExact = undefined }
   })
   const canRemoveTarget = computed(() => targets.value.length > 1 || fixedSupplies.value.length > 0 || pinnedRecipes.value.length > 0)
   const removeTarget = (id: number): void => withUndo(() => {
@@ -1178,16 +1186,18 @@ export const useQuantWorkspace = () => {
       if (prevRat && deltaRat) {
         const total = addRat(prevRat, deltaRat)
         existing.rateExact = ratToExactInputText(total)
-        existing.ratePerMinute = ratToNumber(total)
+        const nextRate = finiteRatToNumber(total, existing.ratePerMinute ?? 0)
+        if (!Number.isFinite(nextRate)) return
+        existing.ratePerMinute = nextRate
       } else {
-        existing.ratePerMinute = (existing.ratePerMinute ?? 0) + rate
+        existing.ratePerMinute = finiteNumber((existing.ratePerMinute ?? 0) + rate, existing.ratePerMinute ?? 0)
         existing.rateExact = undefined
       }
       return
     }
     if (targets.value.length < 100) {
       const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
-      const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
+      const numericRate = deltaRat ? finiteRatToNumber(deltaRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
       targets.value.push({key: ++targetCounter, itemId: id, ratePerMinute: numericRate, rateExact: exactText})
     }
   })
@@ -1278,7 +1288,7 @@ export const useQuantWorkspace = () => {
     if (sourceRat && mainRat && consumeRat && consumeRat.num > 0n) {
       const scaled = divRat(mulRat(sourceRat, mainRat), consumeRat)
       if (scaled && scaled.num > 0n) {
-        return {rate: ratToNumber(scaled), rateExact: ratToExactInputText(scaled)}
+        return {rate: finiteRatToNumber(scaled), rateExact: ratToExactInputText(scaled)}
       }
     }
     return {rate: Math.max(0.01, (sourceRate * option.mainNetCount) / option.consumeNetCount)}
@@ -1299,9 +1309,11 @@ export const useQuantWorkspace = () => {
       if (prevRat && deltaRat) {
         const total = addRat(prevRat, deltaRat)
         entry.rateExact = ratToExactInputText(total)
-        entry.ratePerMinute = ratToNumber(total)
+        const nextRate = finiteRatToNumber(total, entry.ratePerMinute)
+        if (!Number.isFinite(nextRate)) return
+        entry.ratePerMinute = nextRate
       } else {
-        entry.ratePerMinute = entry.ratePerMinute + rate
+        entry.ratePerMinute = finiteNumber(entry.ratePerMinute + rate, entry.ratePerMinute)
         entry.rateExact = undefined
       }
     }
@@ -1311,7 +1323,7 @@ export const useQuantWorkspace = () => {
     if (existingSeed) { addToSupply(existingSeed); return }
     // 若该物品已经是当前方案的外部原料/输入，直接转为定量供给；否则作为待扩展的草稿原输入卡片放在画布上。
     const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
-    const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
+    const numericRate = deltaRat ? finiteRatToNumber(deltaRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
     const usedAsRaw = plan.value?.rawInputs?.some(item => item.itemId === itemId)
     if (usedAsRaw && mode === 'cap') {
       fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: numericRate, rateExact: exactText, mode})
@@ -1323,7 +1335,7 @@ export const useQuantWorkspace = () => {
   const updateSeedInput = (itemId: number, patch: Partial<Pick<WorkspaceFixedSupply, 'ratePerMinute' | 'mode'>>): void => withUndo(() => {
     const seed = seedInputOf(itemId)
     if (!seed) return
-    if (patch.ratePerMinute !== undefined) { seed.ratePerMinute = patch.ratePerMinute; seed.rateExact = undefined }
+    if (patch.ratePerMinute !== undefined) { seed.ratePerMinute = finiteNumber(patch.ratePerMinute, seed.ratePerMinute); seed.rateExact = undefined }
     if (patch.mode !== undefined) seed.mode = patch.mode
   })
 
@@ -1340,7 +1352,7 @@ export const useQuantWorkspace = () => {
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== itemId)
     const exactRat = parseExactOrNumber(rateExact, rate)
     const exactText = rateExact?.trim() ? (exactRat ? ratToExactInputText(exactRat) : rateExact.trim()) : undefined
-    const numericRate = exactRat ? ratToNumber(exactRat) : rate
+    const numericRate = exactRat ? finiteRatToNumber(exactRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
     const existing = fixedSupplyOf(itemId)
     if (existing) {
       existing.ratePerMinute = numericRate
@@ -1541,7 +1553,7 @@ export const useQuantWorkspace = () => {
     const derived = plan.value?.derivedTargets?.find(item => item.itemId === itemId)
     const exactRat = parseExactNumber(derived?.exact)
     const exactText = exactRat ? ratToExactInputText(exactRat) : currentItemExact(itemId)
-    const rate = exactRat ? ratToNumber(exactRat) : (derived?.ratePerMinute ?? currentItemRate(itemId))
+    const rate = exactRat ? finiteRatToNumber(exactRat, currentItemRate(itemId)) : (derived?.ratePerMinute ?? currentItemRate(itemId))
     for (const ext of extensions.value) {
       if (ext.mainItemId === itemId) ext.deliverProduct = false
     }
@@ -1622,7 +1634,7 @@ export const useQuantWorkspace = () => {
             : parseExactOrNumber(existingPin.rateExact, existingPin.ratePerMinute)
           const totalMain = prevRat ? addRat(prevRat, addedMainRat) : addedMainRat
           existingPin.machineCount = undefined
-          existingPin.ratePerMinute = ratToNumber(totalMain)
+          existingPin.ratePerMinute = finiteRatToNumber(totalMain, existingPin.ratePerMinute ?? 0)
           existingPin.rateExact = ratToExactInputText(totalMain)
         }
         if (existingPin.deliverProduct === undefined) existingPin.deliverProduct = shouldDeliverMain
@@ -1640,7 +1652,7 @@ export const useQuantWorkspace = () => {
             key: ++targetCounter,
             recipeId: option.recipeId,
             mainItemId: option.mainItemId,
-            ratePerMinute: ratToNumber(addedMainRat),
+            ratePerMinute: finiteRatToNumber(addedMainRat),
             rateExact: ratToExactInputText(addedMainRat),
             deliverProduct: shouldDeliverMain,
           })
@@ -1672,7 +1684,7 @@ export const useQuantWorkspace = () => {
         if (curRat && compareRat(curRat, consumeRat) > 0) {
           const remRat = subRat(curRat, consumeRat)
           explicitTarget.rateExact = ratToExactInputText(remRat)
-          explicitTarget.ratePerMinute = ratToNumber(remRat)
+          explicitTarget.ratePerMinute = finiteRatToNumber(remRat, explicitTarget.ratePerMinute ?? 0)
         } else if (curRat) {
           message.info(`消耗量不低于当前「${itemName(sourceItemId)}」目标，已保留原出口并自动向上游扩容`)
         }
@@ -1742,11 +1754,11 @@ export const useQuantWorkspace = () => {
     const upsertTarget = (itemId: number, rate: number, rateExact?: string): void => {
       const existing = targetFor(itemId)
       if (existing) {
-        existing.ratePerMinute = rate
+        existing.ratePerMinute = finiteNumber(rate, existing.ratePerMinute ?? 0)
         existing.rateExact = rateExact
         return
       }
-      if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, rateExact})
+      if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId, ratePerMinute: finiteNumber(rate), rateExact})
     }
 
     setMineral(OIL_CYCLE_ITEMS.graphite, false)

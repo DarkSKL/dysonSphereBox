@@ -248,6 +248,32 @@ func GetLatest(ctx context.Context, sessionID string) (*NoticeLatestDTO, error) 
 	if err != nil {
 		return nil, err
 	}
+	return bindLatestNotice(sessionID, session, sequence, requestStartedAt, raw)
+}
+
+// BindBootstrapLatest 职责：将服务端引导结果绑定到公告确认句柄；使用：社区登录聚合；边界：复用最新公告的校验和授权逻辑。
+func BindBootstrapLatest(expectedScope string, data systemAPI.ClientNoticeLatestData, sampledAt time.Time) (string, error) {
+	sessionID, err := CaptureSessionID()
+	if err != nil {
+		return "", err
+	}
+	session := sessionByID(sessionID)
+	if session == nil || session.scope.ID != expectedScope {
+		return "", fail("stale", "公告会话已失效")
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return "", err
+	}
+	_, err = bindLatestNotice(sessionID, session, beginQuery(sessionID), sampledAt, raw)
+	if err != nil {
+		return "", err
+	}
+	return sessionID, nil
+}
+
+// bindLatestNotice 职责：验证并绑定一次可信读取的公告版本；使用：公告接口与会话引导；边界：拒绝失效会话和过期版本。
+func bindLatestNotice(sessionID string, session *NoticeSession, sequence uint64, requestStartedAt time.Time, raw []byte) (*NoticeLatestDTO, error) {
 	result, err := validateLatest(raw, session.subject)
 	if err != nil {
 		return nil, err

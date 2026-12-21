@@ -13,6 +13,9 @@ export class PanelGeometry {
   private readonly indices: number[] = [];
 
   add(shell: Shell, frames: Map<string, FrameArc>, radius: number, gameRadius: number): void {
+    if (!shell || !Array.isArray(shell.nodes) || shell.nodes.length < 3) {
+      throw new Error('蓝图壳面节点为空或数量不足');
+    }
     const rim: THREE.Vector3[] = [];
     const center = new THREE.Vector3();
     const areaNormal = new THREE.Vector3();

@@ -10,6 +10,8 @@ export function GetCaptcha():Promise<system.AccountCaptcha>;
 
 export function GetCurrentUser():Promise<system.AccountUser>;
 
+export function GetDefaultAvatars():Promise<Array<system.AccountDefaultAvatar>>;
+
 export function GetSessionState():Promise<system.AccountSessionState>;
 
 export function Login(arg1:system.AccountLoginRequest):Promise<system.AccountLoginResult>;

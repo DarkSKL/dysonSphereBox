@@ -74,10 +74,11 @@ const props = withDefaults(defineProps<{
   readonly maxImages: number
   readonly emojiCount: number
   readonly maxEmojis: number
-  readonly hasVideo: boolean
-  readonly hasBlueprint: boolean
-  readonly hasMod: boolean
-  readonly hasSave: boolean
+  readonly hasVideo?: boolean
+  readonly hasBlueprint?: boolean
+  readonly hasMod?: boolean
+  readonly hasSave?: boolean
+  readonly hiddenCommandIds?: readonly ForumSlashActionId[]
 }>(), {
   imageCount: 0,
   maxImages: 32,
@@ -87,6 +88,7 @@ const props = withDefaults(defineProps<{
   hasBlueprint: false,
   hasMod: false,
   hasSave: false,
+  hiddenCommandIds: () => [],
 })
 
 const emit = defineEmits<{
@@ -164,7 +166,12 @@ const hasActiveTextStyle = computed(() => Boolean(
 ))
 
 // =============== 根列表：默认分组展示与直达检索 ===============
-const entries = computed<ForumSlashDisplayEntry[]>(() => searchForumSlashEntries(trimmedQuery.value))
+const hiddenCommandSet = computed(() => new Set(props.hiddenCommandIds ?? []))
+const entries = computed<ForumSlashDisplayEntry[]>(() => {
+  const raw = searchForumSlashEntries(trimmedQuery.value)
+  if (hiddenCommandSet.value.size === 0) return raw
+  return raw.filter((entry) => !(entry.kind === 'command' && hiddenCommandSet.value.has(entry.command.id)))
+})
 
 interface GroupedCommandSection {
   readonly key: string

@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { CheckCircle2, ExternalLink, X } from '@lucide/vue'
-import { computed } from 'vue'
-import { modDependence } from '../../../../wailsjs/go/models'
-import { BrowserOpenURL } from '../../../../wailsjs/runtime/runtime'
+import {CheckCircle2, ExternalLink, Heart, X} from '@lucide/vue'
+import {computed} from 'vue'
+import {modDependence} from '../../../../wailsjs/go/models'
+import {BrowserOpenURL} from '../../../../wailsjs/runtime/runtime'
+import type {MarketCategory, ModMetaItem} from '../../../types/market'
+import ModCategoryVote from './mod-category-vote.vue'
 
-const props = defineProps<{
+// =============== 模组详情弹窗 ===============
+// 说明：沿用原版 pack-dialog 的简洁平面结构，自然融入中文分类归属与来源说明、跨版本点赞与平面分隔的社区分类投票建议。
+// 边界：旧版服务器（marketUnsupported）平滑隐藏社区点赞与分类投票区，不影响原安装与卸载流程。
+
+const props = withDefaults(defineProps<{
   show: boolean
   pack?: modDependence.RemoteModPackageDTO
   installed: boolean
@@ -14,23 +20,36 @@ const props = defineProps<{
   translatedTitle?: string
   translatedDescription?: string
   translationStatus?: string
-}>()
+  categories?: readonly MarketCategory[]
+  allModCategories?: readonly MarketCategory[]
+  meta?: ModMetaItem
+  voteThreshold?: number
+  actionBusy?: boolean
+  marketUnsupported?: boolean
+  loggedIn?: boolean
+}>(), {
+  categories: () => [],
+  allModCategories: () => [],
+  voteThreshold: 3,
+  actionBusy: false,
+  marketUnsupported: false,
+  loggedIn: false,
+})
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'install', key: string): void
   (event: 'uninstall', key: string): void
   (event: 'retry-translation'): void
+  (event: 'toggle-like'): void
+  (event: 'vote-categories', categoryIds: number[]): void
 }>()
 
 const title = computed(() => props.translatedTitle || props.pack?.displayName || '')
 const description = computed(() => props.translatedDescription || props.pack?.description || '暂无模组说明。')
 const dependencies = computed(() => props.pack?.dependencies ?? [])
 const displayComponents = computed(() => {
-  if (!props.pack) {
-    return []
-  }
-
+  if (!props.pack) return []
   return [
     {
       key: props.pack.key,
@@ -42,31 +61,41 @@ const displayComponents = computed(() => {
     ...dependencies.value,
   ]
 })
+
 const packageSizeText = computed(() => formatPackageSize(props.pack?.packageSize ?? 0))
 const installButtonDisabled = computed(() => props.installing || !props.canInstall)
 const installButtonText = computed(() => {
-  if (props.installing) {
-    return props.installed ? '卸载中' : '安装中'
-  }
-  if (!props.canInstall) {
-    return '需先安装 BepInEx'
-  }
-
+  if (props.installing) return props.installed ? '卸载中' : '安装中'
+  if (!props.canInstall) return '无法安装'
   return props.installed ? '重新安装' : '一键安装'
 })
 
-// =============== 模组大小格式化 ===============
-// 说明：接口返回 byte 单位，详情面板统一换算为 MB 展示。
-// 边界：空值或异常值按 0 MB 处理，避免显示“未知”。
+// =============== 分类来源与点赞信息 ===============
+const categorySourceInfo = computed<{label: string; tone: 'locked' | 'voted' | 'auto'}>(() => {
+  if (props.meta?.locked || props.meta?.categorySource === 'locked') {
+    return {label: '官方锁定', tone: 'locked'}
+  }
+  if (props.meta?.categorySource === 'voted' && (props.meta.categoryIds?.length ?? 0) > 0) {
+    return {label: '社区投票', tone: 'voted'}
+  }
+  const counts = props.meta?.voteCounts ?? {}
+  const threshold = props.voteThreshold > 0 ? props.voteThreshold : 3
+  if (Object.values(counts).some((c) => Number(c) >= threshold)) {
+    return {label: '社区投票', tone: 'voted'}
+  }
+  return {label: '自动映射', tone: 'auto'}
+})
+
+const likeCount = computed(() => props.meta?.likeCount ?? 0)
+const likedByMe = computed(() => Boolean(props.meta?.likedByMe))
+
 const formatPackageSize = (sizeInBytes: number): string => {
   if (!Number.isFinite(sizeInBytes) || sizeInBytes <= 0) {
     return '0 MB'
   }
-
   return `${(sizeInBytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-// 外部链接交给系统浏览器打开，WebView 内不跳转
 const sourceUrl = computed(() => props.pack?.packageUrl || props.pack?.downloadUrl || '')
 const openSource = (): void => {
   if (sourceUrl.value) {
@@ -75,27 +104,26 @@ const openSource = (): void => {
 }
 
 const handleInstall = (): void => {
-  if (!props.pack || props.installing || !props.canInstall) {
-    return
-  }
-
+  if (!props.pack || props.installing || !props.canInstall) return
   emit('install', props.pack.key)
   emit('update:show', false)
 }
 
 const handleUninstall = (): void => {
-  if (!props.pack || props.installing) {
-    return
-  }
-
+  if (!props.pack || props.installing) return
   emit('uninstall', props.pack.key)
   emit('update:show', false)
 }
 </script>
 
 <template>
+  <!-- ~ Thunderstore 模组详情弹窗 -->
+  <!-- * 说明：保留原版简洁弹窗骨架，增加去胶囊化的分类说明与点赞按钮，下方平面分隔承接分类投票建议与组件清单 -->
+  <!-- * 交互：支持一键点赞、分类投票建议、打开外部主页及安装卸载 -->
+  <!-- * 依赖：依赖 RemoteModPackageDTO、ModMetaItem 与已启用中文模组分类 -->
+  <!-- * 边界：旧版服务器平滑隐藏社区点赞与分类投票区 -->
   <n-modal :show="show" @update:show="$emit('update:show', $event)">
-    <n-card class="w-[42rem] max-w-[calc(100vw-2rem)]" :title="title" :bordered="false" role="dialog" aria-modal="true">
+    <n-card class="w-[45rem] max-w-[calc(100vw-2rem)]" :title="title" :bordered="false" role="dialog" aria-modal="true">
       <template #header-extra>
         <n-button quaternary circle size="small" title="关闭" @click="$emit('update:show', false)">
           <template #icon>
@@ -104,15 +132,47 @@ const handleUninstall = (): void => {
         </n-button>
       </template>
 
-      <div v-if="pack">
-        <p class="pack-dialog-desc mb-5 text-sm leading-6">{{ description }}</p>
+      <div v-if="pack" class="pack-dialog-body">
+        <!-- ~ 分类与点赞轻摘要行 -->
+        <div v-if="!marketUnsupported" class="pack-dialog-community-row">
+          <div class="pack-dialog-categories">
+            <i class="pack-dialog-cat-mark" aria-hidden="true" />
+            <span class="pack-dialog-cat-names">
+              {{ categories.length > 0 ? categories.map((cat) => cat.name).join(' · ') : '未分类' }}
+            </span>
+            <span class="pack-dialog-source-text" :class="`is-${categorySourceInfo.tone}`">
+              {{ categorySourceInfo.label }}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            class="pack-dialog-like-btn"
+            :class="{'is-liked': likedByMe}"
+            :disabled="actionBusy"
+            :aria-pressed="likedByMe"
+            @click="$emit('toggle-like')"
+          >
+            <Heart
+              :size="13.5"
+              :stroke-width="2"
+              class="pack-dialog-like-icon"
+              :fill="likedByMe ? 'currentColor' : 'none'"
+              aria-hidden="true"
+            />
+            <span>{{ likedByMe ? '已赞' : '点赞' }}</span>
+            <em class="type-display">{{ likeCount.toLocaleString('zh-CN') }}</em>
+          </button>
+        </div>
+
+        <p class="pack-dialog-desc mb-4 text-sm leading-6">{{ description }}</p>
         <p v-if="translationStatus === 'loading'" class="pack-dialog-muted mb-3 text-xs" role="status">正在翻译…</p>
         <div v-else-if="translationStatus === 'error'" class="mb-3 flex items-center gap-2 text-xs">
           <span class="pack-dialog-muted">翻译暂不可用，已显示原文。</span>
           <n-button text size="tiny" @click="$emit('retry-translation')">重试翻译</n-button>
         </div>
 
-        <div class="mb-5 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+        <div class="mb-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
           <div class="pack-dialog-stat px-3 py-2">
             <p class="pack-dialog-muted">版本</p>
             <p class="mt-1 truncate font-medium pack-dialog-strong type-mono">{{ pack.version || '未知' }}</p>
@@ -123,7 +183,7 @@ const handleUninstall = (): void => {
           </div>
           <div class="pack-dialog-stat px-3 py-2">
             <p class="pack-dialog-muted">下载</p>
-            <p class="mt-1 truncate font-medium pack-dialog-strong type-display">{{ pack.downloadCount || 0 }}</p>
+            <p class="mt-1 truncate font-medium pack-dialog-strong type-display">{{ (pack.downloadCount || 0).toLocaleString('zh-CN') }}</p>
           </div>
           <div class="pack-dialog-stat px-3 py-2">
             <p class="pack-dialog-muted">大小</p>
@@ -131,12 +191,23 @@ const handleUninstall = (): void => {
           </div>
         </div>
 
-        <div class="pack-dialog-muted mb-3 text-sm">包含 {{ displayComponents.length }} 个模组组件</div>
-        <div class="pack-dialog-list max-h-[42vh] overflow-auto">
+        <!-- ~ 模组分类投票建议（平面分隔） -->
+        <ModCategoryVote
+          v-if="!marketUnsupported && allModCategories.length > 0"
+          :categories="allModCategories"
+          :meta="meta"
+          :vote-threshold="voteThreshold"
+          :busy="actionBusy"
+          :logged-in="loggedIn"
+          @submit="$emit('vote-categories', $event)"
+        />
+
+        <div class="pack-dialog-muted mb-2.5 text-sm">包含 {{ displayComponents.length }} 个模组组件</div>
+        <div class="pack-dialog-list max-h-[30vh] overflow-auto">
           <div
             v-for="mod in displayComponents"
             :key="mod.key || mod.name"
-            class="pack-dialog-row grid grid-cols-[minmax(10rem,14rem)_1fr] gap-4 px-1 py-3"
+            class="pack-dialog-row grid grid-cols-[minmax(10rem,14rem)_1fr] gap-4 px-1 py-2.5"
           >
             <div class="min-w-0">
               <p class="truncate text-sm font-semibold pack-dialog-strong">{{ mod.displayName || mod.name || '未知模组' }}</p>
@@ -162,7 +233,7 @@ const handleUninstall = (): void => {
           <div class="flex items-center gap-3">
             <p
               v-if="!canInstall"
-              class="pack-dialog-warning max-w-[15rem] text-right text-xs leading-5"
+              class="pack-dialog-warning max-w-[18rem] text-right text-xs leading-5"
             >
               {{ installDisabledText || '需要优先安装 BepInEx。' }}
             </p>
@@ -170,9 +241,9 @@ const handleUninstall = (): void => {
               卸载
             </n-button>
             <n-button type="primary" :loading="installing" :disabled="installButtonDisabled" @click="handleInstall">
-            <template v-if="installed" #icon>
-              <CheckCircle2 :size="16" :stroke-width="1.8" />
-            </template>
+              <template v-if="installed" #icon>
+                <CheckCircle2 :size="16" :stroke-width="1.8" />
+              </template>
               {{ installButtonText }}
             </n-button>
           </div>
@@ -183,6 +254,106 @@ const handleUninstall = (): void => {
 </template>
 
 <style scoped lang="scss">
+.pack-dialog-body {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pack-dialog-community-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.pack-dialog-categories {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.pack-dialog-cat-mark {
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+  background: var(--ds-brand);
+}
+
+.pack-dialog-cat-names {
+  color: var(--ds-text-primary);
+  font-weight: 500;
+}
+
+.pack-dialog-source-text {
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
+
+  &::before {
+    content: '·';
+    margin-right: 6px;
+    opacity: 0.65;
+  }
+
+  &.is-locked {
+    color: var(--ds-warning);
+  }
+
+  &.is-voted {
+    color: var(--ds-success);
+  }
+}
+
+.pack-dialog-like-btn {
+  display: inline-flex;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+
+  em {
+    font-style: normal;
+    font-weight: 600;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-liked {
+    border-color: var(--ds-warning-border);
+    color: var(--ds-text-primary);
+
+    .pack-dialog-like-icon {
+      color: var(--ds-warning);
+    }
+  }
+
+  &:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+}
+
 .pack-dialog-desc {
   color: var(--ds-text-secondary);
 }

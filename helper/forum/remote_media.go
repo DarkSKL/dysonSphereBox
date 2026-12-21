@@ -17,7 +17,9 @@ import (
 	"time"
 
 	boxAPI "DysonSphereBox/apiDefinition"
+	feedbackAPI "DysonSphereBox/apiDefinition/feedback"
 	api "DysonSphereBox/apiDefinition/forum"
+	marketAPI "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/helper/environment"
@@ -29,6 +31,10 @@ import (
 const (
 	// mediaKind 职责：标识托管媒体；使用：代理与预热；边界：资源 ID 独立于作者 ID。
 	mediaKind = "media"
+	// feedbackImageKind 职责：标识反馈附件；使用：代理和两级缓存；边界：不与论坛同号图片共用缓存。
+	feedbackImageKind = "feedback-image"
+	// marketImageKind 职责：隔离市场图片编号；使用：市场代理缓存；边界：不同业务域不共享图片。
+	marketImageKind = "market-image"
 	// authorBannerKind 职责：标识作者封面；使用：代理与写后失效；边界：ID 为作者 ID。
 	authorBannerKind = "author-banner"
 )
@@ -43,10 +49,15 @@ var sharedMediaCache = sync.OnceValue(func() *mediacache.Cache {
 type remoteMedia struct {
 	kind, version string
 	id            uint64
+	sessionKey    string
 }
 
 // parseRemoteMedia 职责：解析中间件已匹配的远端媒体路径；使用：WebView 请求；边界：拒绝非法资源或作者 ID。
 func parseRemoteMedia(target *url.URL) (media remoteMedia, ok bool) {
+	if rawID, found := strings.CutPrefix(target.Path, feedbackMediaPrefix); found {
+		id, err := strconv.ParseUint(rawID, 10, 64)
+		return remoteMedia{kind: feedbackImageKind, id: id}, err == nil && id > 0 && strconv.FormatUint(id, 10) == rawID
+	}
 	rawID, found := strings.CutPrefix(target.Path, remoteMediaPrefix)
 	media.kind = mediaKind
 	if !found {
@@ -62,8 +73,20 @@ func parseRemoteMedia(target *url.URL) (media remoteMedia, ok bool) {
 	return media, err == nil && id > 0
 }
 
-// endpoint 职责：选择 GET 或 HEAD 计划；使用：请求适配器；边界：只访问已注册的两组鉴权端点。
+// endpoint 职责：选择 GET 或 HEAD 计划；使用：请求适配器；边界：只访问已注册的鉴权端点。
 func (media remoteMedia) endpoint(method string) *boxAPI.ApiDesc {
+	if media.kind == marketImageKind {
+		if method == http.MethodHead {
+			return marketAPI.MediaHeadAPI.For(media.sessionKey)
+		}
+		return marketAPI.MediaAPI.For(media.sessionKey)
+	}
+	if media.kind == feedbackImageKind {
+		if method == http.MethodHead {
+			return feedbackAPI.ImageHeadAPI
+		}
+		return feedbackAPI.ImageAPI
+	}
 	if media.kind == authorBannerKind {
 		if method == http.MethodHead {
 			return api.AuthorBannerHeadAPI
@@ -78,6 +101,9 @@ func (media remoteMedia) endpoint(method string) *boxAPI.ApiDesc {
 
 // input 职责：绑定已鉴权会话、媒体 ID 与可选版本；使用：缓存和直通加载器；边界：保持托管媒体原有上游路径。
 func (media remoteMedia) input(session *request.Session) request.Input {
+	if media.kind == feedbackImageKind {
+		return request.Input{PathParams: struct{ ID uint64 }{media.id}, Session: session}
+	}
 	input := request.Input{
 		PathParams: api.IDPathParams{ID: uint(media.id)},
 		Session:    session,
@@ -90,9 +116,13 @@ func (media remoteMedia) input(session *request.Session) request.Input {
 
 // cacheKey 职责：从捕获的会话派生持久键；使用：读写两级缓存；边界：绝不读取全局可变的服务器引用。
 func (media remoteMedia) cacheKey(session request.Session) mediacache.Key {
+	version := media.version
+	if media.kind == feedbackImageKind || media.kind == marketImageKind {
+		version = strconv.FormatUint(session.Generation, 10)
+	}
 	return mediacache.Key{
 		Server:  session.Transport.(*core.HTTPClient).BaseURL(),
-		Subject: session.Subject, Kind: media.kind, ID: media.id, Version: media.version,
+		Subject: session.Subject, Kind: media.kind, ID: media.id, Version: version,
 	}
 }
 
@@ -118,6 +148,10 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 	}
 	query := req.URL.Query()
 	hasGeneration := query.Has("g")
+	if media.kind == feedbackImageKind && !hasGeneration {
+		http.Error(writer, "missing session", http.StatusUnauthorized)
+		return
+	}
 	if hasGeneration {
 		expected, err := strconv.ParseUint(query.Get("g"), 10, 64)
 		if err != nil || expected != session.Generation {
@@ -152,7 +186,7 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 			}
 			if req.Context().Err() == nil {
 				// 无版本的作者封面必须经过 Go 层，才能观察到上传或删除后的失效。
-				writeImage(writer, req.Method, image, media.kind != authorBannerKind || media.version != "")
+				writeImage(writer, req.Method, image, media.kind != feedbackImageKind && (media.kind != authorBannerKind || media.version != ""))
 			}
 			return
 		}
@@ -186,6 +220,9 @@ func (media remoteMedia) loadImage(ctx context.Context, session request.Session,
 				return nil
 			}
 			mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if media.kind == marketImageKind && !isMarketImage(mediaType) {
+				return &request.Error{Kind: request.TransportFailed}
+			}
 			if resp.StatusCode != http.StatusOK || !strings.HasPrefix(mediaType, "image/") ||
 				resp.ContentLength > mediacache.MaxImageBytes {
 				return passThrough()

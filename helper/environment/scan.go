@@ -42,6 +42,8 @@ type ModResource struct {
 	Supported bool `json:"supported"`
 	// Warning 职责：保存只读扫描警告；使用：前端卡片或详情提示；边界：不阻断其它资源展示。
 	Warning string `json:"warning"`
+	// ModPackage 职责：保存统一 BepInEx 五路布局摘要；使用：列表、详情和市场预览；边界：解析失败时为空并保留 Warning。
+	ModPackage *ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // BlueprintResource 描述客户端资源库中的蓝图文件或文件夹。
@@ -112,6 +114,7 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 		if !entry.IsDir() {
 			if strings.EqualFold(filepath.Ext(entry.Name()), ".dll") {
 				info, _ := entry.Info()
+				inspection, inspectErr := InspectModSource(fullPath)
 				resources = append(resources, ModResource{
 					ID:          stableIDFromPath("mod", entry.Name()),
 					Name:        strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
@@ -119,15 +122,20 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 					SizeBytes:   fileSize(info),
 					UpdatedAt:   fileModTime(info),
 					LibraryPath: filepath.ToSlash(filepath.Join("plugins", entry.Name())),
-					Supported:   false,
-					Warning:     "第一版暂不支持裸 DLL Mod，请导入目录或压缩包",
+					Supported:   inspectErr == nil,
+					Warning:     errorText(inspectErr),
+					ModPackage:  inspectionPtr(inspection, inspectErr),
 				})
 			}
 			continue
 		}
 
 		sizeBytes, updatedAt := scanPathSummary(fullPath)
-		manifest := readManifestJSON(filepath.Join(fullPath, "manifest.json"))
+		inspection, inspectErr := InspectModSource(fullPath)
+		manifest := inspection.Manifest
+		if len(manifest) == 0 {
+			manifest = readManifestJSON(filepath.Join(fullPath, "manifest.json"))
+		}
 		name := stringFromManifest(manifest, "name")
 		if name == "" {
 			name = entry.Name()
@@ -135,15 +143,17 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 		resources = append(resources, ModResource{
 			ID:          stableIDFromPath("mod", entry.Name()),
 			Name:        name,
-			Version:     stringFromManifest(manifest, "version_number"),
-			Author:      stringFromManifest(manifest, "author"),
-			Description: stringFromManifest(manifest, "description"),
+			Version:     firstNonEmpty(inspection.Version, stringFromManifest(manifest, "version_number")),
+			Author:      firstNonEmpty(inspection.Author, stringFromManifest(manifest, "author")),
+			Description: firstNonEmpty(inspection.Description, stringFromManifest(manifest, "description")),
 			Manifest:    manifest,
 			State:       EnvironmentStateDefault,
 			SizeBytes:   sizeBytes,
 			UpdatedAt:   updatedAt,
 			LibraryPath: filepath.ToSlash(filepath.Join("plugins", entry.Name())),
-			Supported:   true,
+			Supported:   inspectErr == nil,
+			Warning:     errorText(inspectErr),
+			ModPackage:  inspectionPtr(inspection, inspectErr),
 		})
 	}
 
@@ -419,4 +429,27 @@ func fileModTime(info os.FileInfo) time.Time {
 		return time.Time{}
 	}
 	return info.ModTime()
+}
+
+func inspectionPtr(value ModPackageInspection, err error) *ModPackageInspection {
+	if err != nil {
+		return nil
+	}
+	return &value
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }

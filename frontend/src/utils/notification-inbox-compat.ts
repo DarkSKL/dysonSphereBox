@@ -1,4 +1,5 @@
 import type {notification} from '../../wailsjs/go/models'
+import {feedbackPreview} from '../types/feedback'
 
 // =============== 站内信数据兼容 ===============
 // 说明：优先采用服务端结构化字段，兼容内置旧模板；普通消息的正文直接作为摘要。
@@ -10,7 +11,14 @@ export type InboxEntry = Pick<notification.InboxEntry,
 
 const FORUM_REVIEW_TEMPLATE = 'box_forum_publication_review'
 
+// 说明：资源市场审核复用 box_forum_publication_review 模板但 bizType 为 market.review，需与论坛帖子/回复审核严格区分，
+//       避免误用市场审核操作 ID 请求论坛 /client/forum/reviews/{{ID}} 接口触发 404 报错。
+export function isMarketReviewNotification(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  return entry.bizType === 'market.review'
+}
+
 export function isForumPublicationReview(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  if (isMarketReviewNotification(entry)) return false
   return entry.templateCode === FORUM_REVIEW_TEMPLATE || entry.bizType === 'forum.review'
 }
 
@@ -113,6 +121,29 @@ export function adaptInboxEntry({body, summary, detail, ...entry}: notification.
   const rawBody = body?.trim() || ''
   const legacy = readLegacyPresentation(entry, rawBody)
   const displayDetail = detail ?? legacy?.detail
+  const templateCode = entry.templateCode || legacy?.templateCode
+
+  // 历史通过消息的正文、摘要和结构化原因都可能携带内部说明，在写入消息缓存之前统一裁掉。
+  if (entry.bizType === 'feedback' || templateCode?.startsWith('box_feedback_')) {
+    const content = text || legacy?.summary || rawBody
+    const oldReview = templateCode === 'box_feedback_review' || !templateCode
+      ? readLegacyPresentation({templateCode: 'box_feedback_review', bizType: 'feedback'}, content)
+      : undefined
+    const code = templateCode || oldReview?.templateCode
+    const action = detail?.action || legacy?.detail.action || oldReview?.detail.action ||
+      (code === 'box_feedback_comment' ? 'comment' : undefined)
+    const approved = code === 'box_feedback_review' && action === 'approve'
+    const fields = {...oldReview?.detail, ...legacy?.detail, ...detail, action}
+    return {
+      ...entry, templateCode: code,
+      summary: approved ? '您的社区反馈内容审核通过。' : feedbackPreview(oldReview?.summary || content, content.length),
+      detail: {
+        ...fields,
+        reason: approved ? undefined : fields.reason,
+        targetTitle: fields.targetTitle && feedbackPreview(fields.targetTitle, fields.targetTitle.length),
+      },
+    }
+  }
 
   if (!forumReview) {
     return {

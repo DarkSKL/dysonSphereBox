@@ -1,20 +1,38 @@
+import {ref} from 'vue'
 import {accountSessionKey} from '../pages/services/account'
 import type {StarDetail} from '../types/feedback'
 import {feedbackCall} from './feedback'
-import {queryClient, scopedQueries} from './query'
+import {queryClient, refreshQueries, scopedQueries} from './query'
 
 const resource = scopedQueries('feedback', accountSessionKey)
 type PageKey = readonly [page: number, pageSize: number]
-type DetailKey = readonly [starId: string, page: number, pageSize: number]
+type DetailKey = readonly [starId: string, page: number, pageSize: number, locateEntryId?: string]
 
 /** 星星详情与个人分页按账号共享，星图增量流继续使用服务端版本协议。 */
 export const feedbackRepository = {
-  detail: resource('detail', ([starId, page, pageSize]: DetailKey) => feedbackCall('Detail', {starId, page, pageSize})),
+  detail: resource('detail', ([starId, page, pageSize, locateEntryId]: DetailKey) =>
+    feedbackCall('Detail', {starId, page, pageSize, locateEntryId})),
   mine: resource('mine', ([page, pageSize]: PageKey) => feedbackCall('Mine', {page, pageSize})),
-  notices: resource('notices', ([page, pageSize]: PageKey) => feedbackCall('Notices', {page, pageSize})),
 }
 
-type FeedbackWrite = 'Publish' | 'Edit' | 'Reply' | 'Like' | 'Withdraw' | 'Seen' | 'ReadNotice'
+type FeedbackWrite = 'Publish' | 'Edit' | 'Reply' | 'Like' | 'Withdraw' | 'Seen'
+
+// SSE 由全局消息中心按会话接收。星图使用版本增量协议，通过代次同步重读，避免每个缓存页面重复订阅。
+const updateRevision = ref(0)
+export const feedbackUpdateRevision = (): number => updateRevision.value
+
+export function invalidateFeedbackQueries(): void {
+  if (!accountSessionKey.value) return
+  updateRevision.value++
+  void refreshQueries({queryKey: ['feedback', accountSessionKey.value]})
+}
+
+// 定位键包含目标发言，不能覆盖默认第一页。后续常规查询直接复用服务器实际返回的分页。
+export function projectLocatedDetail(detail: StarDetail, pageSize: number): number {
+  const page = detail.replies.page || 1
+  queryClient.setQueryData(feedbackRepository.detail.keyOf([detail.starId, page, pageSize]), detail)
+  return page
+}
 
 // =============== 详情查询过滤器 ===============
 // 说明：按星 ID 精准定位当前账号下所有讨论分页的详情缓存，用于写入后中止旧请求与即时投影。
@@ -34,13 +52,6 @@ export async function commitFeedback<K extends FeedbackWrite>(operation: K, inpu
   const scope = accountSessionKey.value
   const result = await feedbackCall(operation, input)
   if (scope !== accountSessionKey.value) return result
-  if (operation === 'ReadNotice') {
-    const noticesFilter = feedbackRepository.notices.filter()
-    await queryClient.cancelQueries(noticesFilter)
-    if (scope !== accountSessionKey.value) return result
-    void queryClient.invalidateQueries(noticesFilter)
-    return result
-  }
   if (operation === 'Publish') {
     const mineFilter = feedbackRepository.mine.filter()
     await queryClient.cancelQueries(mineFilter)

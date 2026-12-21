@@ -1,6 +1,6 @@
 package environment
 
-// 文件职责：解析环境管理涉及的客户端资源库、游戏 Mod、蓝图和存档目录。
+// 文件职责：解析环境管理涉及的客户端资源库、游戏 Mod、蓝图、存档和机甲目录。
 // 使用：环境管理服务在概览、列表扫描和首次同步预览时调用。
 // 边界：只解析和探测目录，不创建资源文件、不复制资源、不写入数据库配置。
 
@@ -29,6 +29,8 @@ const (
 	ConfigKeyBlueprintDirPath = "BlueprintDirPath"
 	// ConfigKeySaveDirPath 职责：保存用户确认的存档根目录配置键；使用：存档根目录解析优先读取；边界：值不存在时回退自动探测。
 	ConfigKeySaveDirPath = "SaveDirPath"
+	// ConfigKeyMechaDirPath 职责：记录机甲皮肤目录配置键；使用：自动探测前读取；边界：仅保存用户确认过的目录。
+	ConfigKeyMechaDirPath = "MechaDirPath"
 	// EnvironmentStateDefault 职责：表示资源库项目尚未明确启用或禁用；使用：只读扫描和新导入项展示；边界：临时 syncing 不写入该值。
 	EnvironmentStateDefault = "default"
 	// EnvironmentStateEnabled 职责：表示资源已同步到游戏目录；使用：首次纳管和后续启用成功后展示；边界：只读资源库扫描不会猜测启用状态。
@@ -205,6 +207,25 @@ func (resolver Resolver) ResolveSaveRoot() RootResolution {
 	}
 
 	return RootResolution{Source: "missing", Confidence: "missing", Message: "未发现存档目录"}
+}
+
+// ResolveMechaRoot 职责：优先读取已确认的机甲目录；使用：概览、机甲扫描与导入；边界：缺失的默认候选需要确认，探测不创建目录。
+func (resolver Resolver) ResolveMechaRoot() RootResolution {
+	if path := resolver.configuredDir(ConfigKeyMechaDirPath); path != "" {
+		if !filepath.IsAbs(path) {
+			return RootResolution{Source: "missing", Confidence: "missing", NeedConfirm: true, Message: "请重新选择机甲目录"}
+		}
+		return RootResolution{Path: path, Source: "configured", Confidence: "confirmed", Exists: dirExists(path), Message: "已使用用户确认的机甲目录"}
+	}
+	documents := documentsRoot()
+	if documents == "" {
+		return RootResolution{Source: "missing", Confidence: "missing", NeedConfirm: true, Message: "未找到用户文档目录，请选择机甲目录"}
+	}
+	path := filepath.Join(documents, "Dyson Sphere Program", "Customize", "Mecha")
+	if dirExists(path) {
+		return RootResolution{Path: path, Source: "detected", Confidence: "detected", Exists: true, Message: "已从用户文档目录探测到机甲目录"}
+	}
+	return RootResolution{Path: path, Source: "default", Confidence: "guessed", NeedConfirm: true, Message: "默认机甲目录尚不存在，创建前需要确认"}
 }
 
 // configuredDir 读取并清理 Game 分组下的目录配置。

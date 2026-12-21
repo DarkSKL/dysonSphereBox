@@ -61,7 +61,9 @@ export function frameKey(a: number, b: number): string {
 
 export function layerTopology(layer: BlueprintLayer) {
   const nodes = new Map<number, Vector3>();
-  for (const node of layer.nodes) {
+  const layerNodes = Array.isArray(layer?.nodes) ? layer.nodes : [];
+  const layerFrames = Array.isArray(layer?.frames) ? layer.frames : [];
+  for (const node of layerNodes) {
     if (node.pos.length !== 3 || !node.pos.every(Number.isFinite) || nodes.has(node.id)) {
       throw new Error('蓝图节点坐标或编号无效');
     }
@@ -70,7 +72,7 @@ export function layerTopology(layer: BlueprintLayer) {
     nodes.set(node.id, v.normalize());
   }
   const frames = new Map<string, FrameArc>();
-  for (const frame of layer.frames) {
+  for (const frame of layerFrames) {
     const a = nodes.get(frame.a);
     const b = nodes.get(frame.b);
     const key = frameKey(frame.a, frame.b);

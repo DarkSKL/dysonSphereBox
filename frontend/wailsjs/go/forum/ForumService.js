@@ -70,6 +70,10 @@ export function ListLocalDrafts(arg1) {
   return window['go']['forum']['ForumService']['ListLocalDrafts'](arg1);
 }
 
+export function ListMyFavorites(arg1, arg2) {
+  return window['go']['forum']['ForumService']['ListMyFavorites'](arg1, arg2);
+}
+
 export function LocateReply(arg1) {
   return window['go']['forum']['ForumService']['LocateReply'](arg1);
 }
@@ -88,6 +92,10 @@ export function MyPosts(arg1) {
 
 export function MyTitles(arg1) {
   return window['go']['forum']['ForumService']['MyTitles'](arg1);
+}
+
+export function PostBundle(arg1) {
+  return window['go']['forum']['ForumService']['PostBundle'](arg1);
 }
 
 export function PostDetail(arg1) {
@@ -162,8 +170,20 @@ export function SelectVideo() {
   return window['go']['forum']['ForumService']['SelectVideo']();
 }
 
+export function SetPostFavorite(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['SetPostFavorite'](arg1, arg2, arg3);
+}
+
 export function SetPostFeatured(arg1, arg2) {
   return window['go']['forum']['ForumService']['SetPostFeatured'](arg1, arg2);
+}
+
+export function SetPostLike(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['SetPostLike'](arg1, arg2, arg3);
+}
+
+export function SetReplyLike(arg1, arg2, arg3, arg4) {
+  return window['go']['forum']['ForumService']['SetReplyLike'](arg1, arg2, arg3, arg4);
 }
 
 export function StageDroppedImages(arg1) {

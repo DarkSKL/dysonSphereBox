@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { darkTheme, type GlobalThemeOverrides } from 'naive-ui'
+import { darkTheme, dateZhCN, type GlobalThemeOverrides, zhCN } from 'naive-ui'
 import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import PageTransition from './components/layout/page-transition.vue'
@@ -119,6 +119,8 @@ onMounted(() => {
   <n-config-provider
     :theme="naiveTheme"
     :theme-overrides="naiveThemeOverrides"
+    :locale="zhCN"
+    :date-locale="dateZhCN"
     :class="{ 'ds-page-animations-off': !pageAnimationsEnabled }"
   >
     <n-message-provider>

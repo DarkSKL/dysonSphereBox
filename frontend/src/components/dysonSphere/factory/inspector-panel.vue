@@ -24,6 +24,12 @@ import {
   ratToExactNumberLike,
   ratToNumber,
 } from '../../../pages/services/dysonSphere/factory-exact'
+import {
+  BELT_STACK_LEVELS,
+  computeProductionBeltLoad,
+  type BeltStackLevel,
+  type BeltTierLoadRow,
+} from '../../../pages/services/dysonSphere/factory-belt-load'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import {defineResilientAsyncComponent} from '../../../utils/async-component'
 import IconSelect from './icon-select.vue'
@@ -240,6 +246,30 @@ const activeFlow = computed<{
     note: '',
   }
 })
+
+// =============== 产线传送带负载与最大承载台数 ===============
+// 说明：按当前选中产线的单机满载毛流核算 Mk.I / Mk.II / Mk.III（1~4 层堆叠）传送带的建筑负载与单带最多支持设备台数。
+// 边界：切换堆叠层数仅用于本地工程测算，不改动全局物流塔配置；缺少满载能力数据时返回 null 并保留明确提示。
+const beltStackLevel = ref<BeltStackLevel>(1)
+const beltLoad = computed(() =>
+  computeProductionBeltLoad(
+    production.value,
+    capacity.value,
+    recipe.value,
+    beltStackLevel.value,
+    props.w.effectiveFixedNum,
+  ),
+)
+const beltBarScale = (tier: BeltTierLoadRow): string => {
+  if (!Number.isFinite(tier.loadRatio) || tier.loadRatio <= 0) return '0'
+  return Math.min(1, Math.max(0.018, tier.loadRatio)).toFixed(4)
+}
+const beltTierBadge = (tier: BeltTierLoadRow): {text: string; tone: string} | null => {
+  if (tier.isMinSufficient && tier.isHighestCapacity) return {text: '适配 · 最高', tone: 'is-brand'}
+  if (tier.isMinSufficient) return {text: '适配', tone: tier.tone === 'warn' ? 'is-warn' : 'is-success'}
+  if (tier.isHighestCapacity) return {text: '最高', tone: tier.fitsSingleBelt ? 'is-brand' : 'is-muted'}
+  return null
+}
 
 // =============== 导入蓝图回放摘要 ===============
 const importedRows = computed(() => {
@@ -571,6 +601,92 @@ const importedRows = computed(() => {
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- ~ 产线传送带负载与最大承载台数 -->
+          <!-- * 说明：对比三级传送带对当前产线单机满载毛流的建筑负载，以及各等级单带最多可支持的产能设备台数 -->
+          <!-- * 交互：顶栏下划线页签切换 1~4 层堆叠核算；悬停任一等级查看单带上限产出、所需带数与期望口径对照 -->
+          <!-- * 依赖：production、capacity、recipe 与 computeProductionBeltLoad 纯有理数核算 -->
+          <!-- * 边界：缺少满载数据时仅提示，不以期望流量低估单带满载需求 -->
+          <div class="block">
+            <div class="block-head is-tabbed">
+              <h3>传送带负载</h3>
+              <div v-if="beltLoad" class="line-tabs is-tight" role="tablist" aria-label="传送带堆叠层数">
+                <button
+                  v-for="stack in BELT_STACK_LEVELS"
+                  :key="stack"
+                  type="button"
+                  role="tab"
+                  class="line-tab"
+                  :class="{'is-active': beltStackLevel === stack}"
+                  :aria-selected="beltStackLevel === stack"
+                  :title="`按 ${stack} 层堆叠核算单带运力（Mk.I ${360 * stack} / Mk.II ${720 * stack} / Mk.III ${1800 * stack} /min）`"
+                  @click="beltStackLevel = stack"
+                >{{ stack }}层</button>
+              </div>
+            </div>
+
+            <template v-if="beltLoad">
+              <div
+                class="belt-bottleneck"
+                :title="`单台满载峰值物料：${beltLoad.bottlenecks.map(item => `${item.name} ${item.perMachineText}/min`).join('、')}（每条独立带按单台满载毛流核算）`"
+              >
+                <span class="belt-key">瓶颈</span>
+                <ItemIcon :name="beltLoad.bottlenecks[0].name" :size="14" />
+                <span class="row-name">{{ beltLoad.bottleneckLabel }}</span>
+                <span class="belt-peak type-display">{{ beltLoad.bottleneckPeakText }}<small>/台</small></span>
+              </div>
+
+              <div class="belt-tiers">
+                <div
+                  v-for="tier in beltLoad.tiers"
+                  :key="tier.spec.level"
+                  class="belt-tier"
+                  :class="[
+                    `is-${tier.tone}`,
+                    {'is-blueprint-active': w.blueprintEnabled && w.layout.beltLv === tier.spec.level},
+                  ]"
+                  :title="tier.tooltip"
+                >
+                  <div class="belt-tier-head">
+                    <ItemIcon :name="tier.spec.icon" :size="16" />
+                    <span class="belt-code type-display">{{ tier.spec.code }}</span>
+                    <span
+                      v-if="beltTierBadge(tier)"
+                      class="belt-tag"
+                      :class="beltTierBadge(tier)!.tone"
+                    >{{ beltTierBadge(tier)!.text }}</span>
+                    <span class="belt-max" :class="{'is-zero': tier.singleMachineExceeds}">
+                      <template v-if="tier.singleMachineExceeds">单机超带</template>
+                      <template v-else><small>最多</small><b class="type-display">{{ tier.maxMachinesText }}</b><small>台</small></template>
+                    </span>
+                  </div>
+
+                  <div class="belt-bar" :class="`is-${tier.tone}`" aria-hidden="true">
+                    <i class="belt-bar-fill" :style="{transform: `scaleX(${beltBarScale(tier)})`}" />
+                  </div>
+
+                  <div class="belt-tier-sub">
+                    <span class="belt-cap-text">
+                      <span class="type-display">{{ tier.capacityPerMinute }}</span>/min ·
+                      <template v-if="tier.singleMachineExceeds">
+                        <em class="is-overload">超出单带</em>
+                      </template>
+                      <template v-else-if="!tier.fitsSingleBelt">
+                        <em class="is-overload">需 {{ tier.beltsNeededText }} 带</em>
+                      </template>
+                      <template v-else>
+                        当前 <span class="type-display">{{ beltLoad.machineCount }}/{{ tier.maxMachinesText }}</span> 台
+                      </template>
+                    </span>
+                    <span class="belt-pct type-display" :class="`is-${tier.tone}`">{{ tier.loadPercentText }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <p class="quiet-note">{{ beltLoad.summaryText }}</p>
+            </template>
+            <p v-else class="quiet-note">缺少满载能力数据，无法核算各等级传送带承载上限。</p>
           </div>
 
           <!-- 底部节点操作：克制的纯平文本操作行 -->
@@ -1617,6 +1733,10 @@ const importedRows = computed(() => {
   gap: 12px;
 }
 
+.line-tabs.is-tight {
+  gap: 8px;
+}
+
 .line-tabs.is-wide {
   display: flex;
   gap: 16px;
@@ -1806,6 +1926,205 @@ const importedRows = computed(() => {
 
 .quiet-note.is-warn {
   color: var(--ds-warning);
+}
+
+// =============== 产线传送带负载 ===============
+.belt-bottleneck {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.belt-key {
+  flex: 0 0 auto;
+  color: var(--ds-text-muted);
+  font-size: 10.5px;
+}
+
+.belt-peak {
+  flex: 0 0 auto;
+  color: var(--ds-text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.belt-peak small {
+  margin-left: 1px;
+  color: var(--ds-text-muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.belt-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.belt-tier {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 -4px;
+  border-radius: 2px;
+  padding: 5px 4px;
+  transition: background-color 120ms ease;
+}
+
+.belt-tier:hover {
+  background: var(--ds-hover-bg);
+}
+
+.belt-tier.is-blueprint-active::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: -4px;
+  width: 2px;
+  background: var(--ds-brand);
+}
+
+.belt-tier-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.belt-code {
+  flex: 0 0 auto;
+  color: var(--ds-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.belt-tag {
+  flex: 0 0 auto;
+  border-radius: 2px;
+  padding: 1px 4px;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.belt-tag.is-brand {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
+.belt-tag.is-success {
+  background: var(--ds-success-bg);
+  color: var(--ds-success);
+}
+
+.belt-tag.is-warn {
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+}
+
+.belt-tag.is-muted {
+  background: var(--ds-hover-bg);
+  color: var(--ds-text-muted);
+}
+
+.belt-max {
+  display: inline-flex;
+  margin-left: auto;
+  flex: 0 0 auto;
+  align-items: baseline;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.belt-max b {
+  color: var(--ds-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.belt-max small {
+  color: var(--ds-text-muted);
+  font-size: 10px;
+}
+
+.belt-max.is-zero {
+  color: var(--ds-error);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.belt-bar {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  background: var(--ds-border-subtle);
+}
+
+.belt-bar-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--ds-brand);
+  transform-origin: left center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
+}
+
+.belt-bar.is-warn .belt-bar-fill {
+  background: var(--ds-warning);
+}
+
+.belt-bar.is-overload .belt-bar-fill {
+  background: var(--ds-error);
+}
+
+.belt-tier-sub {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.belt-cap-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ds-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.belt-cap-text em {
+  font-style: normal;
+  font-weight: 500;
+}
+
+.belt-cap-text em.is-overload {
+  color: var(--ds-error);
+}
+
+.belt-pct {
+  flex: 0 0 auto;
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.belt-pct.is-warn {
+  color: var(--ds-warning);
+}
+
+.belt-pct.is-overload {
+  color: var(--ds-error);
+  font-weight: 600;
 }
 
 // =============== 底部静默操作行 ===============
@@ -2336,6 +2655,7 @@ const importedRows = computed(() => {
 @media (prefers-reduced-motion: reduce) {
   .density-thumb,
   .gauge-fill,
+  .belt-bar-fill,
   .line-tab::after {
     transition: none;
   }

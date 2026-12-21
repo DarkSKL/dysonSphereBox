@@ -25,6 +25,24 @@ func Captcha(ctx context.Context) (*systemAPI.AccountCaptcha, error) {
 	return &captcha, nil
 }
 
+// DefaultAvatars 获取服务端维护的官方默认头像列表。
+// 使用：账号服务在注册或资料编辑进入时调用。
+// 边界：公开接口失败直接返回错误，成功时过滤 ID 或 URL 为空的条目并保持服务端顺序。
+func DefaultAvatars(ctx context.Context) ([]systemAPI.AccountDefaultAvatar, error) {
+	data, err := accountRequest[systemAPI.AccountDefaultAvatarsData](ctx, systemAPI.DefaultAvatarsAPI, request.Input{})
+	if err != nil {
+		return nil, err
+	}
+	avatars := make([]systemAPI.AccountDefaultAvatar, 0, len(data.List))
+	for _, avatar := range data.List {
+		if strings.TrimSpace(avatar.ID) == "" || strings.TrimSpace(avatar.URL) == "" {
+			continue
+		}
+		avatars = append(avatars, avatar)
+	}
+	return avatars, nil
+}
+
 // Register 注册账号。
 // 职责：转发注册请求并返回新建用户。
 // 使用：账号弹窗注册模式提交时调用。
@@ -32,6 +50,7 @@ func Captcha(ctx context.Context) (*systemAPI.AccountCaptcha, error) {
 func Register(ctx context.Context, payload systemAPI.AccountRegisterRequest) (*systemAPI.AccountUser, error) {
 	payload.Email = normalizeEmail(payload.Email)
 	payload.EmailCode = strings.TrimSpace(payload.EmailCode)
+	payload.HeaderImg = strings.TrimSpace(payload.HeaderImg)
 	if err := validateEmailCode(payload.Email, payload.EmailCode); err != nil {
 		return nil, err
 	}

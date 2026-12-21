@@ -2,7 +2,7 @@ package system
 
 // 职责：定义桌面收件箱 HTTP 契约；使用：通知服务与请求封装；边界：路径相对于已配置的服务器前缀。
 
-// 职责：声明桌面通知路由；使用：按查询、标读和长连接选择；边界：服务端按当前凭据决定账号。
+// 职责：声明桌面通知路由；使用：按查询、标读、删除和长连接选择；边界：服务端按当前凭据决定账号。
 const (
 	// APIURLNotificationStream 职责：订阅收件箱变化；使用：应用级 SSE；边界：事件仅提示重新查询。
 	APIURLNotificationStream = "/client/notify/stream"
@@ -12,6 +12,10 @@ const (
 	APIURLNotificationInbox = "/client/notify/inbox/getMyList"
 	// APIURLNotificationMarkRead 职责：写入站内信回执；使用：用户选择标读；边界：使用投递 ID。
 	APIURLNotificationMarkRead = "/client/notify/inbox/markRead"
+	// APIURLNotificationRemove 职责：删除指定投递；使用：单条或批量删除；边界：服务端仅处理当前账号的已读站内信。
+	APIURLNotificationRemove = "/client/notify/inbox/remove"
+	// APIURLNotificationRemoveRead 职责：清理全部已读投递；使用：一键清理；边界：覆盖当前账号全部分页。
+	APIURLNotificationRemoveRead = "/client/notify/inbox/removeRead"
 )
 
 // NotificationUnread 职责：描述未读汇总；使用：全局角标和分类；边界：不包含旧公告。
@@ -87,5 +91,17 @@ type NotificationReadRequest struct {
 // NotificationReadResult 职责：保留服务端写入结果；使用：按影响行数记录操作；边界：重复标读可返回零。
 type NotificationReadResult struct {
 	// Affected 职责：本次标读的行数；使用：判断是否产生新回执；边界：零可表示已读或撤回。
+	Affected int64 `json:"affected"`
+}
+
+// NotificationRemoveRequest 职责：携带待删除投递；使用：remove POST；边界：每批最多 200 个整数 ID。
+type NotificationRemoveRequest struct {
+	// IDs 职责：指定投递记录；使用：从待删除列表取得；边界：服务端仅删除当前账号的已读投递。
+	IDs []uint64 `json:"IDs"`
+}
+
+// NotificationRemoveResult 职责：保留删除结果；使用：呈现删除数量与记录操作；边界：重复删除可返回零。
+type NotificationRemoveResult struct {
+	// Affected 职责：统计实际删除行数；使用：单次结果或客户端分批累计；边界：不含未读及无权删除的投递。
 	Affected int64 `json:"affected"`
 }

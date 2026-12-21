@@ -23,7 +23,7 @@ func ViewFreshFor(header http.Header, now time.Time, limit time.Duration) time.D
 
 // remainingFreshness 共享有效期解析，由调用方选择 HTTP 缓存或业务视图数据的策略。
 func remainingFreshness(header http.Header, now time.Time, limit time.Duration, viewSnapshot bool) time.Duration {
-	if limit <= 0 || len(header.Values("Vary")) > 0 {
+	if limit <= 0 || !cacheableVary(header, viewSnapshot) {
 		return 0
 	}
 	var maxAge time.Duration
@@ -74,6 +74,23 @@ func remainingFreshness(header http.Header, now time.Time, limit time.Duration, 
 		return max(0, min(limit, expires.Sub(date)-age))
 	}
 	return max(0, limit-age)
+}
+
+// cacheableVary 职责：区分传输变体与业务变体；使用：快照新鲜度；边界：普通 HTTP 缓存继续拒绝 Vary。
+func cacheableVary(header http.Header, viewSnapshot bool) bool {
+	for _, value := range header.Values("Vary") {
+		if !viewSnapshot {
+			return false
+		}
+		for name := range strings.SplitSeq(value, ",") {
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "origin", "accept-encoding", "access-control-request-method", "access-control-request-headers":
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // seconds 解析非负整数秒并检查 time.Duration 的范围。

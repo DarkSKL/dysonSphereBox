@@ -11,8 +11,17 @@ import (
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoremeta"
 	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreview"
 	"context"
+	"math"
 	"sort"
 )
+
+// ThunderstoreCatalog 职责：为中文分类和点赞排序交付完整候选集；使用：仅在跨页筛选或重排时调用；边界：沿用原索引、废弃包过滤和关键字匹配，不影响普通分页上限。
+func ThunderstoreCatalog(ctx context.Context, keyword string, force bool) ([]modDependenceResponse.RemoteModPackageDTO, error) {
+	query := normalizeRemotePackageQuery(contract.RemotePackageQuery{Keyword: keyword, UseCache: !force})
+	query.PageSize = math.MaxInt
+	page, err := listThunderstoreRemotePackages(ctx, query)
+	return page.List, err
+}
 
 // listThunderstoreRemotePackages 读取 Thunderstore 包索引并返回统一分页。
 // 职责：加载索引、过滤非 DSP Mod、转换统一 DTO 并执行本地分页。

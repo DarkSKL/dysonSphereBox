@@ -57,10 +57,13 @@ func (download *VerifiedDownload) Cleanup() {
 	_ = os.RemoveAll(download.TempDir)
 }
 
-// DoMultipart 职责：流式写入正文和本地文件；使用：论坛发布接口；边界：文件按块读取，结束时关闭写入管道。
-func DoMultipart[T any](ctx context.Context, desc *api.ApiDesc, input request.Input, field string, draft any, files []MultipartFilePart) (result T, err error) {
+// DoMultipart 职责：流式写入正文和本地文件；使用：论坛及反馈发布接口；边界：反馈传入自己的错误映射，缺省保留论坛限制和错误语义。
+func DoMultipart[T any](ctx context.Context, desc *api.ApiDesc, input request.Input, field string, draft any, files []MultipartFilePart, mapFailure ...func(error) error) (result T, err error) {
 	data, err := json.Marshal(draft)
-	jsonLimit := MultipartJSONLimit(ActiveLimits(input.SessionKey))
+	jsonLimit := desc.RequestLimit
+	if len(mapFailure) == 0 || mapFailure[0] == nil {
+		jsonLimit = MultipartJSONLimit(ActiveLimits(input.SessionKey))
+	}
 	if err != nil || len(data) > jsonLimit {
 		return result, InvalidInput("提交的正文数据无效或超过 " + FormatByteLimit(int64(jsonLimit)) + " 限制")
 	}
@@ -73,6 +76,9 @@ func DoMultipart[T any](ctx context.Context, desc *api.ApiDesc, input request.In
 	}()
 	result, err = request.Do[T](ctx, account.ServerRequests(), desc, input)
 	if err != nil {
+		if len(mapFailure) > 0 && mapFailure[0] != nil {
+			return result, mapFailure[0](err)
+		}
 		if detail := request.Details(err); detail != nil && detail.Kind == request.TransportFailed {
 			return result, failure("requestFailed", "上传失败，请检查网络后重试")
 		}
