@@ -2,7 +2,7 @@ package modDependence
 
 // 文件职责：提供 BepInEx 前置框架安装、卸载、更新和状态检测的 Wails 服务。
 // 使用：设置页、Mod 页或开服准备流程需要维护 BepInEx 环境时调用。
-// 边界：服务层只编排 helper 和审计日志；具体下载、解压、文件校验由 helper 子包负责。
+// 边界：服务层编排卸载事务和审计日志，运行占用检查、下载、解压与文件校验由写入入口统一负责。
 
 import (
 	"fmt"
@@ -22,6 +22,7 @@ import (
 	"DysonSphereBox/helper/modDependence/gamepath"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 	v2ProgressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
+	"DysonSphereBox/helper/modDependence/modownership"
 	environmentModel "DysonSphereBox/model/environment"
 	installedModel "DysonSphereBox/model/modDependence/installed"
 	"gorm.io/gorm"
@@ -86,7 +87,7 @@ func (service *BepInExService) Uninstall() (*bepinexContract.BepInExUninstallRes
 // 职责：在单个事务内清空 V2 安装表，删除指向该游戏 BepInEx 目录的 Mod 同步记录，并将对应环境 Mod 重置为 disabled。
 // 使用：BepInExService.Uninstall 在确认 result.Removed 为真且仍持有 operationguard 锁时调用。
 // 边界：只清理 Mod 同步记录，不触碰蓝图记录与客户端资源库镜像文件；数据库未初始化时返回错误。
-// 逻辑流：1. 清空 mod_installed_* 四张表 => 2. 筛选并删除指向该游戏 BepInEx 目录的 mod 同步文件记录 => 3. 将无剩余同步记录的受影响或遗留已启用 Mod 项重置为 disabled。
+// 逻辑流：1. 清空市场记录 => 2. 移除当前根同步证据并复位状态 => 3. 同事务退役来源备份 => 4. 提交后清理备份文件。
 func (service *BepInExService) cleanupRecordsAfterUninstall(gameDir string) error {
 	if core.GLOBAL.DB == nil {
 		return fmt.Errorf("database is not initialized")
@@ -94,7 +95,8 @@ func (service *BepInExService) cleanupRecordsAfterUninstall(gameDir string) erro
 	bepInExDir := strings.ToLower(filepath.Clean(filepath.Join(strings.TrimSpace(gameDir), "BepInEx")))
 	now := time.Now()
 
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+	var discard func() error
+	err := core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledFile{}).Error; err != nil {
 			return err
 		}
@@ -170,8 +172,14 @@ func (service *BepInExService) cleanupRecordsAfterUninstall(gameDir string) erro
 				return err
 			}
 		}
-		return nil
+		var err error
+		discard, err = modownership.RetireForBepInExUninstall(tx, bepInExDir)
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	return discard()
 }
 
 // syncedFileBelongsToBepInExDir 判断一条环境 Mod 同步记录是否指向被卸载的 BepInEx 目录。

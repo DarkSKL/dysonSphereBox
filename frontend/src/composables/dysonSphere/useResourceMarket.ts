@@ -2,6 +2,7 @@ import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
+import {candidateDefaultTitle} from '../../components/dysonSphere/market/market-helpers'
 import {accountSessionKey} from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {
@@ -508,7 +509,7 @@ export function useResourceMarket(options: {
     if (form.missingAttachments) form.missingAttachments.fileName = ''
     form.meta.source = 'upload'
     form.meta.blueprintCode = ''
-    if (!form.meta.title) form.meta.title = file.directory ? file.name : file.name.replace(/\.[^.]+$/, '')
+    if (!form.meta.title) form.meta.title = candidateDefaultTitle(file)
     libraryVisible.value = false
   }
   async function submitPublish() {

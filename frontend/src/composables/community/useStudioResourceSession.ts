@@ -1,5 +1,6 @@
 import {useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
+import {candidateDefaultTitle} from '../../components/dysonSphere/market/market-helpers'
 import {accountSessionKey} from '../../pages/services/account'
 import {releaseForumLocalPreviews} from '../../services/forum'
 import {
@@ -334,7 +335,7 @@ export function useStudioResourceSession(options: {
     form.meta.source = 'upload'
     form.meta.blueprintCode = ''
     if (!form.meta.title) {
-      form.meta.title = file.directory ? file.name : file.name.replace(/\.[^.]+$/, '')
+      form.meta.title = candidateDefaultTitle(file)
     }
     libraryVisible.value = false
   }

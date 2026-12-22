@@ -2,7 +2,7 @@ package environment
 
 // 文件职责：提供环境管理页目录解析、资源扫描和核心文件同步 Wails 服务。
 // 使用：前端环境页通过生成绑定获取概览、列表，并执行首次纳管、启用、禁用和安全重命名。
-// 边界：服务方法必须等真实文件操作和数据库提交完成后才返回成功，不执行远端市场查询。
+// 边界：服务方法必须等文件操作和数据库提交完成后才返回成功，删除库项时保留已改动的游戏文件。
 
 import (
 	"DysonSphereBox/core"
@@ -771,7 +771,7 @@ func (service *EnvironmentManagerService) importModWithoutOperation(paths []stri
 }
 
 // DeleteMod 删除客户端 Mod 资源库项目。
-// 职责：创建环境操作记录，已启用时先完整禁用，再删除客户端镜像和数据库记录。
+// 职责：记录操作，按归属移除未改动的独占文件，再删除客户端镜像和数据库记录。
 // 使用：环境页 Mod 删除操作调用。
 // 边界：禁用失败时停止删除，避免同时丢失游戏侧和客户端侧文件。
 func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentOperationResult, error) {
@@ -785,7 +785,7 @@ func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentO
 }
 
 // deleteModWithoutOperation 执行 Mod 删除的真实资源库清理逻辑。
-// 职责：必要时先禁用，再删除客户端镜像和数据库记录。
+// 职责：退出当前归属，再删除客户端镜像和数据库记录，并告知保留的游戏侧文件数。
 // 使用：DeleteMod 的 operation wrapper 调用。
 // 边界：不创建 operation 记录；禁用失败直接返回。
 // 逻辑流：1. 定位库源 => 2. 核对归属并按需禁用 => 3. 删除镜像和索引。
@@ -813,7 +813,8 @@ func (service *EnvironmentManagerService) deleteModWithoutOperation(itemId strin
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	if err := service.prepareModDelete(itemId); err != nil {
+	preserved, err := service.prepareModDelete(itemId)
+	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
 	if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
@@ -826,7 +827,11 @@ func (service *EnvironmentManagerService) deleteModWithoutOperation(itemId strin
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return EnvironmentOperationResult{Message: "Mod 资源已删除", Mods: items}, nil
+	message := "Mod 资源已删除"
+	if preserved > 0 {
+		message += fmt.Sprintf("，已保留 %d 个被修改的游戏侧文件", preserved)
+	}
+	return EnvironmentOperationResult{Message: message, Mods: items}, nil
 }
 
 // CreateBlueprintFolder 创建客户端蓝图镜像文件夹。

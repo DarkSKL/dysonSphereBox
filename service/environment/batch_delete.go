@@ -2,7 +2,7 @@ package environment
 
 // 文件职责：提供环境管理页模组、蓝图和存档的批量删除 Wails 服务方法。
 // 使用：前端资源页进入多选模式并确认批量删除后调用，统一登记操作日志并返回刷新后的列表。
-// 边界：沿用单项安全删除约束（已启用先安全禁用、存档移入快照目录），单条失败仅跳过该项并继续其余项，不静默丢弃失败原因。
+// 边界：沿用单项安全删除约束（改动的模组文件保留、存档移入快照目录），单条失败仅跳过该项并继续其余项，不静默丢弃失败原因。
 
 import (
 	"fmt"
@@ -30,6 +30,7 @@ func (service *EnvironmentManagerService) BatchDeleteMods(itemIds []string) (Env
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
 	}
+	defer activeEnvironmentOperations.releaseOperation(operationID)
 
 	release, guardErr := operationguard.Acquire()
 	if guardErr != nil {
@@ -49,7 +50,7 @@ func (service *EnvironmentManagerService) BatchDeleteMods(itemIds []string) (Env
 // 职责：复用单项安全禁用、目录安全删除与数据库记录清理，并汇总成功与失败明细。
 // 使用：BatchDeleteMods 在持有安装器锁后调用。
 // 边界：不创建或结束 operation 记录；单项失败不中断其余项。
-// 逻辑流：1. 扫描并解析镜像路径 => 2. 按归属清理证据或安全禁用 => 3. 删除镜像和索引并汇总失败。
+// 逻辑流：1. 扫描并解析镜像路径 => 2. 按归属清理证据或安全禁用 => 3. 删除镜像和索引并汇总失败与保留文件。
 func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []string) (EnvironmentBatchDeleteResult, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("plugins")
@@ -64,7 +65,7 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 	for _, mod := range mods {
 		byID[mod.ID] = mod
 	}
-	deletedCount := 0
+	deletedCount, preservedCount := 0, 0
 	failures := make([]EnvironmentBatchDeleteFailure, 0)
 	for _, itemID := range ids {
 		selected, exists := byID[itemID]
@@ -81,11 +82,13 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
 			continue
 		}
-		if err := service.prepareModDelete(itemID); err != nil {
+		preserved, err := service.prepareModDelete(itemID)
+		if err != nil {
 			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
 			continue
 		}
 
+		preservedCount += preserved
 		if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
 			failures = append(failures, EnvironmentBatchDeleteFailure{
 				ItemID: itemID,
@@ -109,8 +112,12 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
 	}
+	message := service.formatBatchDeleteMessage("模组", deletedCount, len(failures))
+	if preservedCount > 0 {
+		message += fmt.Sprintf("，已保留 %d 个被修改的游戏侧文件", preservedCount)
+	}
 	return EnvironmentBatchDeleteResult{
-		Message:      service.formatBatchDeleteMessage("模组", deletedCount, len(failures)),
+		Message:      message,
 		DeletedCount: deletedCount,
 		FailedCount:  len(failures),
 		FailedItems:  failures,
@@ -134,6 +141,7 @@ func (service *EnvironmentManagerService) BatchDeleteBlueprints(parentId string,
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
 	}
+	defer activeEnvironmentOperations.releaseOperation(operationID)
 
 	result, runErr := service.batchDeleteBlueprintsWithoutOperation(parentId, ids)
 	return service.finalizeBatchDeleteOperation(operationID, plan, result, runErr)
@@ -251,6 +259,7 @@ func (service *EnvironmentManagerService) BatchDeleteSaves(saveIds []string) (En
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
 	}
+	defer activeEnvironmentOperations.releaseOperation(operationID)
 
 	result, runErr := service.batchDeleteSavesWithoutOperation(ids)
 	return service.finalizeBatchDeleteOperation(operationID, plan, result, runErr)

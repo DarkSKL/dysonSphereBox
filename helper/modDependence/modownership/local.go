@@ -2,7 +2,7 @@ package modownership
 
 // 文件职责：为资源库模组计算安全的新增、替换和移除差异。
 // 使用：本机、社区、论坛导入后的启用和同一库项更新。
-// 边界：配置只允许首次创建；非本项已存在的相同内容不自动纳管。
+// 边界：配置只允许首次创建；非本项已存在的相同内容不自动纳管，修复游戏文件前检查占用。
 
 import (
 	"fmt"
@@ -123,7 +123,7 @@ func LibraryManaged(dirs map[string]struct{}, item environment.ModResource) bool
 }
 
 // RepairLocal 职责：在用户明确选择的方向更新已登记文件。使用：镜像回写、游戏恢复。边界：不触及配置、暂停项或其他来源的目标。
-// 逻辑流：先核对整批路径、归属和两端当前摘要，再按授权方向逐项覆盖，证据写入失败则回滚该文件。
+// 逻辑流：先核对整批路径、归属和两端当前摘要，仅向游戏回写时检查占用，再按授权方向逐项覆盖，证据写入失败则回滚该文件。
 func (p *Plan) RepairLocal(library string, rows []em.EnvSyncedFile, restoreGame bool, save func(em.EnvSyncedFile) error) error {
 	var eligible []em.EnvSyncedFile
 	for _, r := range rows {
@@ -157,6 +157,11 @@ func (p *Plan) RepairLocal(library string, rows []em.EnvSyncedFile, restoreGame 
 	}
 	if len(eligible) == 0 {
 		return fmt.Errorf("没有可修复的受管文件，已有配置保持不变")
+	}
+	if restoreGame {
+		if err := CheckGameNotRunning(p.Root); err != nil {
+			return err
+		}
 	}
 	if err := p.recheck(); err != nil {
 		return err

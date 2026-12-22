@@ -2,10 +2,11 @@ package config
 
 // 文件职责：读取和修复 BepInEx Doorstop 配置及本地版本信息。
 // 使用：bepinex/status 检测状态时读取版本与配置，bepinex/install 安装或跳过时修复配置。
-// 边界：只处理 doorstop_config.ini 与版本文本，不下载 BepInEx、不复制文件、不清理安装记录。
+// 边界：版本与配置读取不受游戏占用影响，实际修复前检查进程。
 
 import (
 	"DysonSphereBox/helper/modDependence/bepinex/winver"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,7 +77,7 @@ func readDoorstopConfig(gameDir string) (map[string]string, error) {
 // 职责：确保 doorstop_config.ini 启用并指向 BepInEx Preloader。
 // 使用：install.InstallBepInEx 在已安装或复制完文件后调用。
 // 边界：只更新 enabled 与 targetAssembly，不改写其他配置项；文件不存在时返回错误。
-// 逻辑流：1. 读取配置文件 => 2. 写入 enabled=true => 3. 写入 targetAssembly => 4. 内容变化时覆盖保存。
+// 逻辑流：1. 读取配置文件 => 2. 写入 enabled=true => 3. 写入 targetAssembly => 4. 内容变化时确认游戏未运行后保存。
 func EnsureDoorstopConfig(gameDir string) error {
 	cfgPath := filepath.Join(gameDir, "doorstop_config.ini")
 	content, err := os.ReadFile(cfgPath)
@@ -90,6 +91,9 @@ func EnsureDoorstopConfig(gameDir string) error {
 		return nil
 	}
 
+	if err := modownership.CheckGameNotRunning(filepath.Join(gameDir, "BepInEx")); err != nil {
+		return err
+	}
 	return os.WriteFile(cfgPath, []byte(nextContent), 0o644)
 }
 

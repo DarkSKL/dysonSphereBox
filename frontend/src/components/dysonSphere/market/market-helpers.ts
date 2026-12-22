@@ -6,6 +6,7 @@ import {buildForumAvatarProxyUrl} from '../../../services/forum'
 import {isBlueprintPack} from '../../../services/market'
 import type {ForumBodyBlock, ForumResource} from '../../../types/forum'
 import type {
+  LibraryCandidate,
   MarketLimits,
   MarketMediaDTO,
   ResourceDetail,
@@ -26,7 +27,7 @@ import {createQrCodeMatrix} from '../../../utils/qrcode'
 
 // =============== 资源市场展示元信息与工具集（严格 5 类） ===============
 // 说明：集中维护 5 类原生资源（模组、蓝图、存档、机甲、球壳）文案与导入标签、审核状态语义、封面内存缓存与 2× Canvas 资源分享卡绘制。
-// 边界：只做视觉展示格式化与前端画布绘制，不发起 Wails 业务写请求，也不包含外链图片资源；彻底不包含 blueprint_pack / other 类型。
+// 边界：只做展示格式化、上传候选处理与前端画布绘制，不发起 Wails 业务写请求，也不包含外链图片资源；彻底不包含 blueprint_pack / other 类型。
 
 export interface ResourceTypeMeta {
   readonly value: ResourceType
@@ -201,6 +202,28 @@ export function handleMarketAvatarError(event: Event): void {
   img.src = defaultAvatarUrl
 }
 
+// =============== 上传候选与限制 ===============
+// 说明：创作台和资源市场共用文件识别与标题回填规则，上传限制优先采用服务端配置。
+
+/** 本机库展示名可能不含后缀，校验时只取真实路径的末段。路径为空时回退到名称，目录没有后缀。 */
+export function candidateFileExtension(file: Pick<LibraryCandidate, 'name' | 'path' | 'directory'>): string {
+  if (file.directory) return ''
+  const path = file.path.trim() || (file.name || '').trim()
+  const base = path.split(/[\\/]/).pop() || ''
+  const idx = base.lastIndexOf('.')
+  return idx > 0 ? base.slice(idx).toLowerCase() : ''
+}
+
+/** 默认标题仅去掉与实际文件匹配的后缀，保留目录名和展示名中的版本号。 */
+export function candidateDefaultTitle(file: Pick<LibraryCandidate, 'name' | 'path' | 'directory'>): string {
+  if (file.directory) return file.name
+  const ext = candidateFileExtension(file)
+  if (ext && file.name.toLowerCase().endsWith(ext) && file.name.length > ext.length) {
+    return file.name.slice(0, -ext.length)
+  }
+  return file.name
+}
+
 export function limitBytesFor(limits: MarketLimits | undefined, kind: ResourceType | 'cover'): number {
   const remote = limits?.maxBytes?.[kind]
   if (remote && remote > 0) return kind === 'shell' ? Math.min(remote, MAX_SPHERE_BLUEPRINT_TEXT_BYTES) : remote
@@ -208,8 +231,9 @@ export function limitBytesFor(limits: MarketLimits | undefined, kind: ResourceTy
   return resourceTypeMeta(kind).defaultMaxBytes
 }
 
+/** 统一远端后缀的大小写并忽略空项，未提供有效后缀时沿用对应类型的默认值。 */
 export function limitExtensionsFor(limits: MarketLimits | undefined, kind: ResourceType | 'cover'): readonly string[] {
-  const remote = limits?.extensions?.[kind]
+  const remote = limits?.extensions?.[kind]?.map((item) => item.trim().toLowerCase()).filter(Boolean)
   if (remote && remote.length > 0) return remote
   if (kind === 'cover') return ['.jpg', '.jpeg', '.png', '.webp']
   return resourceTypeMeta(kind).defaultExtensions

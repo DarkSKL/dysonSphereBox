@@ -69,6 +69,7 @@ import OrbitalLoader from '../../common/orbital-loader.vue'
 import ResourceTabIcon from '../../dysonSphere/environment/resource-tab-icon.vue'
 import {
   buildMarketDescriptionBlocks,
+  candidateFileExtension,
   limitBytesFor,
   limitExtensionsFor,
   mapMarketMediaToForumResources,
@@ -251,7 +252,7 @@ const inlineCodeLimitBytes = computed(() => (
 ))
 const effectiveFileLimitBytes = computed(() => {
   const file = draft.value.file
-  if (currentType.value === 'blueprint' && file && !file.directory && file.name.toLowerCase().endsWith('.txt')) {
+  if (currentType.value === 'blueprint' && file && candidateFileExtension(file) === '.txt') {
     return marketAttachmentLimit(limits.value, 'blueprintSingle')
   }
   return maxFileBytes.value
@@ -259,8 +260,7 @@ const effectiveFileLimitBytes = computed(() => {
 const selectedFileInvalidExt = computed(() => {
   const file = draft.value.file
   if (!file || file.directory) return false
-  const idx = file.name.lastIndexOf('.')
-  const ext = idx >= 0 ? file.name.slice(idx).toLowerCase() : ''
+  const ext = candidateFileExtension(file)
   return !ext || !allowedExtensions.value.includes(ext)
 })
 

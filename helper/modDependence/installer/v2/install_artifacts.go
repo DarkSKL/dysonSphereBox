@@ -2,18 +2,23 @@ package v2
 
 // 文件职责：安装 V2 远端包准备阶段解析出的 artifact 队列。
 // 使用：InstallRemoteModPackageWithOptions 在准备完成后调用，逐个执行 installRemoteArtifact。
-// 边界：只处理 artifact 队列错误分支；主包完成状态由 install_complete.go 负责。
+// 边界：只有纯缺失的复用组件允许重新规划，主包完成状态由 install_complete.go 负责。
 
 import (
 	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
+	sourceConstant "DysonSphereBox/constant/modDependence/source"
 	"DysonSphereBox/helper/modDependence/installer/contract"
 	"DysonSphereBox/helper/modDependence/installer/v2/artifactinstall"
+	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	"DysonSphereBox/helper/modDependence/installer/v2/conflictstate"
 	"DysonSphereBox/helper/modDependence/installer/v2/copyfiles"
-	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
+	marketplaceHelper "DysonSphereBox/helper/modDependence/marketplace"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 )
 
 // installRemoteArtifacts 安装全部 artifact 并返回组件结果。
@@ -48,7 +53,10 @@ func installRemoteArtifacts(ctx context.Context, pack modDependenceResponse.Remo
 	return results, nil
 }
 
-// preparePackageFiles 职责：整包预检并在首次写入前收齐来源确认。使用：主包及其依赖共享同一次归属快照。边界：普通冲突继续时从头复核，不复用旧授权。
+// preparePackageFiles 职责：整包预检并在首次写入前收齐来源确认。
+// 使用：主包及其依赖共享同一次归属快照，纯缺失时在原队列中切换为正常安装。
+// 边界：只回查原版本下载信息，不替换依赖关系，普通冲突继续时从头复核。
+// 逻辑流：1. 核验复用组件 => 2. 纯缺失时补齐下载信息 => 3. 统一规划和预检待安装组件 => 4. 整批确认。
 func preparePackageFiles(ctx context.Context, key string, options contract.InstallRemotePackageOptions, preparation *installPreparation) ([]*copyfiles.Prepared, []string, error) {
 	batch, err := copyfiles.NewBatch(key)
 	if err != nil {
@@ -57,15 +65,35 @@ func preparePackageFiles(ctx context.Context, key string, options contract.Insta
 	count := len(preparation.artifacts)
 	plans := make([]*copyfiles.Prepared, count)
 	paths := make([]string, count)
-	for i, item := range preparation.artifacts {
-		var files []installplan.File
-		if !item.ReuseExisting {
-			files, paths[i], err = artifactinstall.PlanFiles(ctx, preparation.bufferDir, preparation.gameDir, item, 12+i*50/count, 12+(i+1)*50/count, installRemotePackageTestHooks.AfterPlannedFiles)
-			if err != nil {
+	for i := range preparation.artifacts {
+		item := &preparation.artifacts[i]
+		start, end := 62+i*28/count, 62+(i+1)*28/count
+		if item.ReuseExisting {
+			_, err := batch.Prepare(ctx, nil, *item, options, start, end)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, modownership.ErrManagedFileMissing) {
 				return nil, nil, err
 			}
+			item.ReuseExisting = false
+			if item.Source == sourceConstant.ModSourceThunderstore && strings.TrimSpace(item.DownloadURL) == "" {
+				pack, err := marketplaceHelper.ResolveRemotePackage(ctx, item.ComponentKey)
+				if err != nil {
+					if cancelled := cancel.Check(ctx); cancelled != nil {
+						return nil, nil, cancelled
+					}
+					return nil, nil, err
+				}
+				item.DownloadURL, item.ArtifactKind = pack.DownloadURL, pack.ArtifactKind
+			}
 		}
-		plans[i], err = batch.Prepare(ctx, files, item, options, 62+i*28/count, 62+(i+1)*28/count)
+		files, path, err := artifactinstall.PlanFiles(ctx, preparation.bufferDir, preparation.gameDir, *item, 12+i*50/count, 12+(i+1)*50/count, installRemotePackageTestHooks.AfterPlannedFiles)
+		if err != nil {
+			return nil, nil, err
+		}
+		paths[i] = path
+		plans[i], err = batch.Prepare(ctx, files, *item, options, start, end)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -2,7 +2,7 @@ package modownership
 
 // 文件职责：归并环境同步清单、安装器文件和组件引用，区分当前与暂停的来源。
 // 使用：两个入口持锁读取一次，确认后重新读取，提交前核验真实目标。
-// 边界：不从 DLL 文件名、展示名或单独的模组名称推断所有权，不修改两套清单。
+// 边界：不从文件名推断所有权，不修改两套清单，跨目录目标仅在显式退出时可释放登记。
 
 import (
 	"fmt"
@@ -95,7 +95,7 @@ func resourceIdentity(m environment.ModResource) string {
 	return dir
 }
 
-// Inventory 职责：保存当前两套记录和引用关系。使用：生成单次文件变更计划。边界：计划外的根或陈旧归属不能被自动清理。
+// Inventory 职责：保存当前两套记录和引用关系。使用：生成单次文件变更计划。边界：旧目录记录只能在显式退出时释放，不允许访问旧目录文件。
 type Inventory struct {
 	Root string
 	Status
@@ -230,18 +230,39 @@ func MarketRelative(root string, r im.ModInstalledFile) (string, error) {
 
 // GuardRemote 职责：阻止暂停的组件被重装、复用或升级。使用：同版本跳过前以及各个依赖解析完成后调用。边界：不移除其它游戏的旧记录。
 func (v *Inventory) GuardRemote(key string) error {
+	return v.guardRemote(key, false)
+}
+
+// OldGameTarget 职责：仅按绝对路径识别旧游戏目录的记录。使用：显式卸载或禁用时只释放登记。
+// 边界：不读取旧盘，空路径和相对路径仍交给正常路径校验拒绝。
+func (v *Inventory) OldGameTarget(path string) bool {
+	return filepath.IsAbs(path) && !fileops.IsSubPath(v.Root, path)
+}
+
+// guardRemote 职责：按操作意图核对来源和安装根。使用：安装严格核对，卸载允许移交或释放旧根登记。
+// 边界：暂停的市场版本始终拦截，卸载时由最后一个引用负责核对备份恢复目录。
+func (v *Inventory) guardRemote(key string, uninstall bool) error {
 	id := Identity(key)
 	for _, j := range v.journals {
 		if j.Active == local && (j.PackageKey == key || j.ComponentKey == key || id != "" && (Identity(j.PackageKey) == id || Identity(j.ComponentKey) == id)) {
+			if !installpath.Equal(j.Root, v.Root) {
+				return fmt.Errorf("该市场模组已备份，请切回原游戏目录并先禁用本机版本")
+			}
 			return fmt.Errorf("该市场模组已备份，当前使用本机资源，请先禁用本机版本")
 		}
-		if j.Active == remote && id != "" && Identity(j.ComponentKey) == id && !installpath.Equal(j.Root, v.Root) {
+		if !uninstall && j.Active == remote && id != "" && Identity(j.ComponentKey) == id && !installpath.Equal(j.Root, v.Root) {
 			return fmt.Errorf("来源备份属于其他游戏目录，请切回原目录")
 		}
 	}
 	for component, rows := range v.marketFiles {
 		for _, r := range rows {
 			if r.PackageKey == key || component == key || id != "" && Identity(component) == id || v.refs[component][key] {
+				if v.OldGameTarget(r.TargetPath) {
+					if uninstall {
+						continue
+					}
+					return fmt.Errorf("安装记录属于其他游戏目录，请切回原目录或先卸载对应模组以清理旧游戏目录记录：%s", r.TargetPath)
+				}
 				if _, err := MarketRelative(v.Root, r); err != nil {
 					return err
 				}

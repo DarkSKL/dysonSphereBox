@@ -2,7 +2,7 @@ package copyfiles
 
 // 文件职责：预检一个 V2 包的全部组件，统一确认后按原顺序复制。
 // 使用：安装器在持有 operationguard 时逐个添加已解析的计划。
-// 边界：同一批次只读取一次初始归属，不允许第二项操作借用本批次的切换许可。
+// 边界：同一批次只读取一次初始归属，缺失组件重新规划后仍需完整预检，仅有实际变更时检查游戏占用。
 
 import (
 	"context"
@@ -23,6 +23,8 @@ type Batch struct {
 	key       string
 	seen      map[string]bool
 	confirmed bool
+	// hasCopies 职责：标记实际复制任务。使用：确认批次前检查占用。边界：复用和跳过的目标不计入。
+	hasCopies bool
 }
 
 // Prepared 职责：保存已核验的组件复制计划。使用：所有组件确认后调用 Copy。边界：只执行一次，不能替换目标或冲突决策。
@@ -53,13 +55,14 @@ func NewBatch(key string) (*Batch, error) {
 	return &Batch{plan: p, key: key, seen: map[string]bool{}}, nil
 }
 
-// Prepare 职责：预检来源、版本、冲突和配置策略。使用：每个组件只调用一次。边界：不写入游戏文件，复用组件也检查暂停状态。
+// Prepare 职责：预检来源、版本、冲突和配置策略。使用：逐个组件调用，纯缺失时改用新文件计划再次预检。
+// 边界：复用只检查当前组件，不提前要求本批次的其他组件已写入磁盘。
 func (b *Batch) Prepare(ctx context.Context, files []installplan.File, a artifact.Artifact, options contract.InstallRemotePackageOptions, start, end int) (*Prepared, error) {
 	if b.confirmed || a.InstallRecordPackageKey() != b.key {
 		return nil, fmt.Errorf("安装批次与组件不一致")
 	}
 	if a.ReuseExisting {
-		return nil, b.plan.CheckReuse(a.ComponentKey)
+		return nil, b.plan.CheckComponentReuse(a.ComponentKey)
 	}
 	if err := b.plan.GuardRemote(a.ComponentKey); err != nil {
 		return nil, err
@@ -101,16 +104,22 @@ func (b *Batch) Prepare(ctx context.Context, files []installplan.File, a artifac
 			return nil, err
 		}
 		if ok {
+			b.hasCopies = true
 			prepared.files = append(prepared.files, f)
 		}
 	}
 	return prepared, nil
 }
 
-// Confirm 职责：所有预检成功后才申请来源切换。使用：在第一项复制前调用。边界：没有明确确认时原版保持不变。
+// Confirm 职责：有复制任务时检查游戏占用并申请来源切换。使用：在第一项复制前调用。边界：没有明确确认时原版保持不变。
 func (b *Batch) Confirm(ctx context.Context) error {
 	if b.confirmed {
 		return fmt.Errorf("安装批次已确认")
+	}
+	if b.hasCopies {
+		if err := modownership.CheckGameNotRunning(b.plan.Root); err != nil {
+			return err
+		}
 	}
 	if err := b.plan.Apply(ctx); err != nil {
 		return err

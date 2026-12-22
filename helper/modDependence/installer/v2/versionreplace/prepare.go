@@ -2,7 +2,7 @@ package versionreplace
 
 // 文件职责：备份并移除新版本不再包含的旧组件文件。
 // 使用：新文件复制成功后、组件记录保存前调用。
-// 边界：只处理 Thunderstore 同 Owner-Name 的受管旧文件，不删除未跟踪配置；共享引用在最终提交时切换。
+// 边界：只处理 Thunderstore 同 Owner-Name 的受管旧文件，不删除未跟踪配置；游戏占用时不移除旧版，共享引用在最终提交时切换。
 // 逻辑流：1. 查询旧组件 => 2. 保存版本映射 => 3. 对比新旧目标 => 4. 先备份并持久化证据再移除残留。
 
 import (
@@ -110,7 +110,7 @@ func Prepare(ctx context.Context, bufferDir string, gameDir string, artifact v2A
 // removeOldFile 先保存可恢复证据，再删除一个受管旧文件。
 // 职责：把物理删除置于 manifest 持久化之后，保障取消和中断恢复。
 // 使用：Prepare 确认目标未被新文件或其它组件接管后调用。
-// 边界：拒绝越界、目录和符号链接；文件缺失跳过，保存失败移除新备份并保留原文件。
+// 边界：拒绝越界、目录和符号链接；文件缺失跳过，仅移除旧版而没有新文件复制时也要检查占用。
 func removeOldFile(bufferDir string, gameDir string, packageKey string, record installedModel.ModInstalledFile) error {
 	root := filepath.Join(gameDir, "BepInEx")
 	if !fileops.IsSubPath(root, record.TargetPath) {
@@ -144,6 +144,9 @@ func removeOldFile(bufferDir string, gameDir string, packageKey string, record i
 		return err
 	}
 	if err := modownership.CheckDigest(record.TargetPath, record.Sha256); err != nil {
+		return err
+	}
+	if err := modownership.CheckGameNotRunning(root); err != nil {
 		return err
 	}
 	backup, err := copyrollback.BackupTargetFileInDir(record.TargetPath, bufferDir)

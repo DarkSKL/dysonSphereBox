@@ -189,6 +189,7 @@ declare module 'vue' {
     MultiplayerMemberAvatarStack: typeof import('./components/multiplayer/member-avatar-stack.vue')['default']
     MultiplayerNetworkDiagnostics: typeof import('./components/multiplayer/network-diagnostics.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
+    NAutoComplete: typeof import('naive-ui')['NAutoComplete']
     NButton: typeof import('naive-ui')['NButton']
     NCard: typeof import('naive-ui')['NCard']
     NCheckbox: typeof import('naive-ui')['NCheckbox']

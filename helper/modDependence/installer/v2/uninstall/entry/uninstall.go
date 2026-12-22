@@ -2,7 +2,7 @@ package entry
 
 // 文件职责：编排 V2 已安装远端 Mod 包的卸载流程。
 // 使用：由 InstallerService.UninstallRemotePackage 在前端请求卸载 V2 包时调用。
-// 边界：只按 installed 文件清单删除未共享文件并清理数据库记录，不处理安装、冲突继续或市场查询。
+// 边界：旧目录只释放记录，当前根仅移除未改动的独占文件，备份恢复冲突仍阻止卸载。
 
 import (
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
@@ -27,8 +27,8 @@ import (
 // UninstallRemoteModPackage 按统一 packageKey 卸载 V2 安装包。
 // 职责：按数据库文件清单删除未共享文件、清理安装记录并上报卸载进度。
 // 使用：InstallerService.UninstallRemotePackage 在前端卸载 V2 包时调用。
-// 边界：只删除由该 packageKey 记录且未被其它包共享的文件，避免误删用户手动文件。
-// 逻辑流：1. 校验 packageKey 并读取本地记录 => 2. 构建文件卸载计划 => 3. 删除未共享文件 => 4. 事务清理数据库记录 => 5. 清理空目录并返回卸载结果。
+// 边界：共享、旧目录和外部改动文件不删除，来源备份须在原游戏目录安全恢复。
+// 逻辑流：1. 校验 packageKey 并读取本地记录 => 2. 排除旧根和共享文件 => 3. 按摘要移除独占文件或保留外部改动 => 4. 事务清理数据库记录 => 5. 清理空目录并返回卸载结果。
 func UninstallRemoteModPackage(packageKey string) (*contract.PackageInstallResult, error) {
 	release, err := operationguard.Acquire()
 	if err != nil {
@@ -77,8 +77,17 @@ func UninstallRemoteModPackage(packageKey string) (*contract.PackageInstallResul
 	var exclusive []modDependenceModel.ModInstalledFile
 	removed := make([]contract.DependencyInstallResult, 0, len(fileRecords))
 	totalFiles := len(uninstallPlan)
+	oldTargets := 0
 	for index, plan := range uninstallPlan {
 		progressEvent.Uninstall(packageKey, "uninstall", fmt.Sprintf("正在移除文件 %d/%d", index+1, totalFiles), 10+progresscalc.Percent(int64(index+1), int64(max(totalFiles, 1)))*70/100)
+		if changes.OldGameTarget(plan.Record.TargetPath) {
+			oldTargets++
+			removed = append(removed, contract.DependencyInstallResult{
+				Key: plan.Record.ComponentKey, Name: filepath.Base(plan.Record.TargetPath), PluginDir: filepath.Dir(plan.Record.TargetPath),
+				Skipped: true, Message: "已释放旧游戏目录的安装记录，未改动旧目录文件",
+			})
+			continue
+		}
 		rel, err := modownership.MarketRelative(changes.Root, plan.Record)
 		if err != nil {
 			return nil, err
@@ -115,7 +124,19 @@ func UninstallRemoteModPackage(packageKey string) (*contract.PackageInstallResul
 	}); err != nil {
 		return nil, err
 	}
-	v2Uninstall.CleanupEmptyManagedDirs(filepath.Join(gameDir, "BepInEx"))
-	progressEvent.Uninstall(packageKey, "done", "卸载完成", 100)
-	return &contract.PackageInstallResult{PackageKey: packageKey, PackageName: installedPackage.DisplayName, GameDir: gameDir, PluginRoot: filepath.Join(gameDir, "BepInEx", "plugins"), Uninstalled: true, Message: "Mod 包卸载完成", Dependencies: removed, BepInExStatus: bepinexStatus.CheckBepInExStatus(gameDir)}, nil
+	changes.CleanupRemovedDirs()
+	message := "Mod 包卸载完成"
+	if oldTargets > 0 && oldTargets == totalFiles {
+		message = "已清理旧游戏目录的失效安装记录（未改动旧目录文件）"
+	}
+	for i := range removed {
+		file := &removed[i]
+		if changes.PreservedModified(filepath.Join(file.PluginDir, file.Name)) {
+			file.Removed, file.Skipped = false, true
+			file.Message = "已保留被外部修改的文件"
+			message = "Mod 包卸载完成，已保留被外部修改的文件"
+		}
+	}
+	progressEvent.Uninstall(packageKey, "done", message, 100)
+	return &contract.PackageInstallResult{PackageKey: packageKey, PackageName: installedPackage.DisplayName, GameDir: gameDir, PluginRoot: filepath.Join(gameDir, "BepInEx", "plugins"), Uninstalled: true, Message: message, Dependencies: removed, BepInExStatus: bepinexStatus.CheckBepInExStatus(gameDir)}, nil
 }

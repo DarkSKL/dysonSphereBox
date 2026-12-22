@@ -2,7 +2,7 @@ package environment
 
 // 文件职责：按完整目录预检、暂存并提交本机模组，保留同步所需的文件清单。
 // 使用：环境服务准备好真实来源及最终目录名后调用，首次纳管也使用同一套复制规则。
-// 边界：不读取数据库，不选择替代名称，不向旧目录追加文件，不回收外部改动。
+// 边界：首次纳管忽略空目录树，不读取数据库，不向旧目录追加文件，不回收外部改动。
 
 import (
 	"errors"
@@ -24,7 +24,7 @@ type ModImportSource struct {
 }
 
 // NewModSyncSources 职责：筛出游戏 plugins 中从未入库、也没有同步证据的一级目录。
-// 使用：首次同步预览和实际纳管共用；边界：不覆盖已有库项，不以 plugins 子集重建多目录模组的完整清单。
+// 使用：首次同步预览和实际纳管共用；边界：跳过仅含目录的空壳，不覆盖已有库项，不以 plugins 子集重建多目录模组的完整清单。
 func NewModSyncSources(gameRoot, libraryRoot string, managedDirs map[string]struct{}, trackedIDs map[string]bool) ([]ModImportSource, error) {
 	entries, err := os.ReadDir(gameRoot)
 	if err != nil {
@@ -42,9 +42,36 @@ func NewModSyncSources(gameRoot, libraryRoot string, managedDirs map[string]stru
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
-		sources = append(sources, ModImportSource{Directory: filepath.Join(gameRoot, name), Name: name})
+		source := filepath.Join(gameRoot, name)
+		hasFiles, err := hasModSyncFiles(source)
+		if err != nil {
+			return nil, err
+		}
+		if hasFiles {
+			sources = append(sources, ModImportSource{Directory: source, Name: name})
+		}
 	}
 	return sources, nil
+}
+
+// hasModSyncFiles 职责：轻量识别仅剩空子目录的同步候选。
+// 使用：首次同步筛选目录。边界：遇到首个普通文件即停止，链接和读取异常不能伪装成空目录。
+func hasModSyncFiles(root string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("模组包含链接或非普通文件: %s", path)
+		}
+		found = true
+		return filepath.SkipAll
+	})
+	return found, err
 }
 
 // ImportedModDirectory 职责：记录每个不同目标的完整结果；使用：提交索引或反向登记游戏文件；边界：复用目标不属于本次新增。

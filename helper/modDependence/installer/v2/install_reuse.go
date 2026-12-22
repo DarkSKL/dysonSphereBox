@@ -2,9 +2,10 @@ package v2
 
 // 文件职责：跳过已成功安装的同版本 Thunderstore 主包。
 // 使用：安装入口在创建会话之前调用。
-// 边界：手动导入可重复安装；跳过不会覆盖现有配置或启动远端解析。
+// 边界：手动导入和仅缺少受管文件的主包进入正常安装流程，其他校验错误阻止安装。
 
 import (
+	"errors"
 	"path/filepath"
 
 	modDTO "DysonSphereBox/apiDefinition/modDependence"
@@ -19,7 +20,8 @@ import (
 )
 
 // reuseInstalledRoot 构造同版本主包的跳过结果。
-// 职责：核实同版本主包和已关联组件。使用：ResetSession 安装入口。边界：只读检查，文件异常时不自动覆盖或报告成功。
+// 职责：核实同版本主包和已关联组件。使用：ResetSession 安装入口。
+// 边界：纯缺失返回空结果交由批次按组件补齐，其他错误原样返回。
 func reuseInstalledRoot(pack modDTO.RemoteModPackageDTO) (*contract.PackageInstallResult, error) {
 	if pack.Source != sourceConstant.ModSourceThunderstore {
 		return nil, nil
@@ -41,6 +43,9 @@ func reuseInstalledRoot(pack modDTO.RemoteModPackageDTO) (*contract.PackageInsta
 		return nil, err
 	}
 	if err := plan.CheckReuse(pack.Key); err != nil {
+		if errors.Is(err, modownership.ErrManagedFileMissing) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	progressEvent.Package(pack.Key, "done", "同版本已安装，跳过重复安装", 100)

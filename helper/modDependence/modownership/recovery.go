@@ -1,6 +1,6 @@
 package modownership
 
-// 文件职责：把旧来源备份的生命周期接入 V2 提交、失败和启动恢复。
+// 文件职责：把旧来源备份的生命周期接入 V2 提交、失败、框架卸载和启动恢复。
 // 使用：安装成功与版本迁移共用同一事务；中断时先撤销 V2 现有会话，再恢复被移出的来源。
 // 边界：普通缓存清理不能触碰已生效的来源备份；无法证实当前目录或状态时保留现场。
 
@@ -9,13 +9,56 @@ import (
 	"errors"
 	"fmt"
 
+	"DysonSphereBox/core"
 	"DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
 	em "DysonSphereBox/model/environment"
 	im "DysonSphereBox/model/modDependence/installed"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+// RetireForBepInExUninstall 职责：随框架卸载退役当前根及失去市场归属的切换备份。
+// 使用：在清除市场记录和当前根同步记录的事务内调用，仅在提交成功后执行返回的回收函数。
+// 边界：保留其他根的纯本机操作和仍有同步记录的本机状态，不操作资源库镜像；回收失败由启动恢复重试。
+// 逻辑流：1. 核验切换证据并标记退役 => 2. 复位无剩余同步记录的模组 => 3. 提交后按证据逐个丢弃备份。
+func RetireForBepInExUninstall(tx *gorm.DB, bepInExRoot string) (func() error, error) {
+	journals, err := readJournals(tx, preparing, pending, held)
+	if err != nil {
+		return nil, err
+	}
+	var cleanup []*journal
+	var localIDs []string
+	for _, j := range journals {
+		if !installpath.Equal(j.Root, bepInExRoot) && j.PackageKey == "" && j.ComponentKey == "" {
+			continue
+		}
+		if err := j.transition(tx, retired); err != nil {
+			return nil, err
+		}
+		cleanup = append(cleanup, j)
+		if j.LocalID != "" {
+			localIDs = append(localIDs, j.LocalID)
+		}
+	}
+	if len(localIDs) > 0 {
+		remaining := tx.Model(&em.EnvSyncedFile{}).Select("item_id").Where("kind = ?", "mod")
+		if err := tx.Model(&em.EnvItem{}).Where("kind = ? AND id IN ? AND id NOT IN (?)", "mod", localIDs, remaining).
+			Update("state", environment.EnvironmentStateDisabled).Error; err != nil {
+			return nil, err
+		}
+	}
+	return func() error {
+		var failures []error
+		for _, j := range cleanup {
+			if err := j.discard(core.GLOBAL.DB); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		return errors.Join(failures...)
+	}, nil
+}
 
 // CommitRemote 职责：随 V2 主包提交持有本机旧版，升级只迁移接管方身份。使用：SaveRemotePackage 的事务内调用。边界：不移除任何备份。
 func CommitRemote(tx *gorm.DB, key string, replacements []sessionstate.VersionReplacement) error {

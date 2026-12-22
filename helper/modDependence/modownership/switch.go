@@ -2,7 +2,7 @@ package modownership
 
 // 文件职责：将两套清单转换成需要用户确认的来源切换范围。
 // 使用：所有计划先完成预检，再统一确认、核验、备份和移出旧文件。
-// 边界：禁止嵌套切换和接管共享组件，用户配置不进入旧版备份。
+// 边界：禁止嵌套切换和接管共享组件，游戏运行中不执行文件变更，纯记录清理不受影响。
 
 import (
 	"context"
@@ -27,6 +27,8 @@ type Plan struct {
 	writes   *journal
 	release  []*journal
 	checks   map[string]string
+	// preserved 职责：记录退出时因外部修改而保留的目标。使用：生成提示并防止备份覆盖。边界：键为规范化绝对路径。
+	preserved map[string]bool
 }
 
 // NewPlan 职责：为当前游戏根建立读写计划。使用：安装、卸载、资源启停。边界：预检阶段不改变磁盘。
@@ -226,8 +228,13 @@ func (j *journal) request() request {
 }
 
 // Apply 职责：所有用户确认完成后提交预备文件变更。使用：调用方持锁，失败不进入业务提交。边界：安装器还需通过 V2 成功事务持有备份。
-// 逻辑流：先汇总确认，再核验归属与文件，依次备份并执行，任一步失败均逆序恢复。
+// 逻辑流：切换确认前检查占用，确认后复核归属、文件和游戏占用，依次备份并执行，任一步失败均逆序恢复。
 func (p *Plan) Apply(ctx context.Context) error {
+	if len(p.switches) > 0 {
+		if err := CheckGameNotRunning(p.Root); err != nil {
+			return err
+		}
+	}
 	sort.Slice(p.switches, func(i, k int) bool {
 		return p.switches[i].ComponentKey+p.switches[i].LocalID < p.switches[k].ComponentKey+p.switches[k].LocalID
 	})
@@ -244,6 +251,11 @@ func (p *Plan) Apply(ctx context.Context) error {
 	}
 	for path, hash := range p.checks {
 		if err := CheckDigest(path, hash); err != nil {
+			return err
+		}
+	}
+	if len(p.switches) > 0 || len(p.writes.Files) > 0 {
+		if err := CheckGameNotRunning(p.Root); err != nil {
 			return err
 		}
 	}

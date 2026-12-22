@@ -2,7 +2,7 @@ package install
 
 // 文件职责：安装、跳过或修复当前游戏目录中的 BepInEx 前置框架。
 // 使用：Mod 安装流程、BepInEx 服务和无头服务器准备流程在需要确保前置框架可用时调用。
-// 边界：只处理 BepInEx 包下载、解压、复制和 Doorstop 修复；不记录审计日志、不管理 Mod 市场或前端状态。
+// 边界：只处理 BepInEx 包下载、解压、复制和 Doorstop 修复；实际写入前检查占用，不管理市场状态。
 
 import (
 	bepinexArchive "DysonSphereBox/helper/modDependence/bepinex/archive"
@@ -12,6 +12,7 @@ import (
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/gamepath"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"context"
 	"fmt"
 	"os"
@@ -29,7 +30,9 @@ func InstallBepInEx() (*contract.BepInExInstallResult, error) {
 }
 
 // InstallBepInExWithContext 安装前置框架并传递完整取消上下文。
-// 职责：覆盖索引、下载、解压和文件复制的取消检查；使用：V2 Mod 安装准备；边界：独立框架入口仍可通过原无上下文函数调用。
+// 职责：在框架写入前检查游戏进程，支持取消索引、下载、解压和复制。
+// 使用：独立安装、更新和 V2 安装准备。边界：框架已就绪时仅在确需修改配置时检查占用。
+// 逻辑流：检测框架 => 已安装则核对配置 => 缺失时检查占用并下载解压 => 复制前再次检查。
 func InstallBepInExWithContext(ctx context.Context) (*contract.BepInExInstallResult, error) {
 	if ctx.Err() != nil {
 		return nil, fileops.ErrInstallCancelled
@@ -53,6 +56,9 @@ func InstallBepInExWithContext(ctx context.Context) (*contract.BepInExInstallRes
 		status = bepinexStatus.CheckBepInExStatus(gameDir)
 		return &contract.BepInExInstallResult{GameDir: gameDir, Installed: false, Skipped: true, Message: "BepInEx 已安装，已确认 Doorstop 配置", Status: status}, nil
 	}
+	if err := modownership.CheckGameNotRunning(status.BepInExDir); err != nil {
+		return nil, err
+	}
 	pkg, err := remote.ResolveLatestBepInExPackageWithContext(ctx)
 	if err != nil {
 		return nil, err
@@ -72,6 +78,9 @@ func InstallBepInExWithContext(ctx context.Context) (*contract.BepInExInstallRes
 	packRoot := filepath.Join(extractPath, "BepInExPack")
 	if info, err := os.Stat(packRoot); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("BepInEx package structure is invalid: missing BepInExPack")
+	}
+	if err := modownership.CheckGameNotRunning(status.BepInExDir); err != nil {
+		return nil, err
 	}
 	if err := fileops.CopyDirectoryContentsWithContext(ctx, packRoot, gameDir); err != nil {
 		return nil, err

@@ -2,7 +2,7 @@ package artifactresolve
 
 // 文件职责：解析远端包及其依赖为 V2 安装器内部 artifact 列表。
 // 使用：安装入口在准备好 BepInEx 后调用，用于决定后续下载、解压和复制顺序。
-// 边界：只做依赖解析和 DTO 转换，不下载文件、不写数据库、不做文件冲突判断。
+// 边界：只做依赖解析和 DTO 转换，复用候选仍须通过批次的组件归属和文件校验。
 // 逻辑流：1. 判断整合包策略 => 2. 读取已安装组件快照 => 3. 递归解析依赖且依赖先于主包，复用实际安装版本和传递依赖 => 4. 返回待安装队列。
 
 import (
@@ -27,7 +27,8 @@ func ResolveInstallArtifacts(pack modDependenceResponse.RemoteModPackageDTO) ([]
 }
 
 // ResolveInstallArtifactsWithContext 解析可取消的主包和依赖队列。
-// 职责：将安装取消上下文传递到递归解析和市场请求；使用：安装准备阶段调用；边界：不写文件或数据库，取消返回统一安装错误。
+// 职责：按当前主包选择本地组件版本，将取消上下文传递到递归解析和市场请求。
+// 使用：安装准备阶段调用。边界：只恢复当前重装包的旧依赖选择，不采信其他未完成会话。
 func ResolveInstallArtifactsWithContext(ctx context.Context, pack modDependenceResponse.RemoteModPackageDTO) ([]v2Artifact.Artifact, error) {
 	if err := cancel.Check(ctx); err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ func ResolveInstallArtifactsWithContext(ctx context.Context, pack modDependenceR
 	switch pack.Source {
 	case sourceConstant.ModSourceThunderstore:
 		modpack := hasModpackCategory(pack.Tags)
-		installed, err := installstore.InstalledThunderstoreComponents()
+		installed, err := installstore.InstalledThunderstoreComponentsForPackage(pack.Key)
 		if err != nil {
 			return nil, err
 		}

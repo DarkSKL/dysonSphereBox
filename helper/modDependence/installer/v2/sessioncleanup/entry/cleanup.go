@@ -2,7 +2,7 @@ package entry
 
 // 文件职责：编排 V2 远端包失败、中断或取消后的安装会话清理流程。
 // 使用：安装主流程捕获失败、取消检查和启动恢复流程在需要清理未完成安装时调用。
-// 边界：不直接实现文件删除、目录清理、缓存清理或日志写入；这些步骤分别委托 sessioncleanup 子包。
+// 边界：游戏运行时仅跳过可选空目录清理，仍由各子包完成文件回滚、记录恢复和缓存回收。
 
 import (
 	installConstant "DysonSphereBox/constant/modDependence/install"
@@ -46,7 +46,8 @@ func CleanupInterrupted(packageKey string, status string) error {
 // cleanupInterruptedWithMessage 执行带详细错误说明的会话清理与快照同步。
 // 职责：统一承载 CleanupInterrupted 与 CleanupFailed 的清理事务、内存快照收束和终态事件推送。
 // 使用：由 CleanupInterrupted 与 CleanupFailed 内部调用。
-// 边界：恢复旧主包成功后清除内存快照并推送 installed 终态；未恢复旧主包时更新内存快照为 failed 并推送 failed 终态，绝不残留 running。
+// 边界：恢复旧主包成功后推送 installed，未恢复时推送 failed；运行占用不阻断必要的回滚。
+// 逻辑流：恢复文件和数据库 => 收束备份和进度 => 游戏未运行时清理空目录 => 回收会话缓存。
 func cleanupInterruptedWithMessage(packageKey string, status string, errorMessage string) error {
 	trimmedKey := strings.TrimSpace(packageKey)
 	if strings.TrimSpace(errorMessage) == "" {
@@ -113,11 +114,13 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	syncCleanedProgressSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, manifest)
 	cleanupBuffer.CleanupManifestBackups(manifest)
 	gameDir, err := gamepath.GetConfiguredGameDir()
-	if err == nil {
+	if err != nil {
+		logging.RecordItem(record.PackageKey, "gameDir", "", "skip", "未获取到游戏目录，跳过目录兜底清理", err)
+	} else if err := modownership.CheckGameNotRunning(filepath.Join(gameDir, "BepInEx")); err != nil {
+		logging.RecordItem(record.PackageKey, "gameDir", gameDir, "skip", "游戏或本地联机服务器正在运行，跳过空目录清理", err)
+	} else {
 		cleanupDirectory.CleanupPlannedDirs(db, gameDir, record.PackageKey, manifest)
 		v2Uninstall.CleanupEmptyManagedDirs(filepath.Join(gameDir, "BepInEx"))
-	} else {
-		logging.RecordItem(record.PackageKey, "gameDir", "", "skip", "未获取到游戏目录，跳过目录兜底清理", err)
 	}
 	if bufferDir, err := v2Buffer.Dir(); err == nil {
 		cleanupBuffer.CleanupSessionBuffers(bufferDir, record.PackageKey, manifest)
