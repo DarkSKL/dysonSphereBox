@@ -258,7 +258,7 @@ func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args js
 		Mode: mode, Density: density, Status: agentConstant.TaskQueued, Message: "已创建蓝图生成任务",
 		OwnerSessionID: ownerSessionID, OwnerMCPID: ownerMCPID,
 	})
-	s.registerTaskNotice(taskID, ownerSessionID, ownerMCPID)
+	s.registerTaskNotice(taskID, ownerSessionID, agentMCP.AgentGroupIDFromContext(ctx), ownerMCPID)
 	s.emitTaskUpdated(taskID)
 	current, exists := s.tasks.get(taskID)
 	if !exists {

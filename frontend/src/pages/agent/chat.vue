@@ -1,7 +1,5 @@
 ﻿<script setup lang="ts">
 import {
-  AlertCircle,
-  CheckCircle2,
   Plus,
   RefreshCw,
   SendHorizontal,
@@ -9,16 +7,20 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Wrench,
 } from '@lucide/vue'
+import {useDialog} from 'naive-ui'
 import {computed, nextTick, ref, watch} from 'vue'
+import {useRouter} from 'vue-router'
+import AgentTurnItem from '../../components/agent/AgentTurnItem.vue'
+import {buildAgentChatGroups, formatBytes, taskInProgress, taskStatusLabel, taskStatusType} from '../../composables/agent/chat-message-model'
 import {useAgentChat} from '../../composables/agent/useChat'
+import {requestBlueprintLibrary} from '../services/dysonSphere/blueprint-navigation'
 
 definePage({meta: {layout: 'main', title: 'AI 助手', keepAlive: true, fullBleed: true}})
 
 // =============== 聊天页编排 ===============
-// 说明：页面只负责渲染状态、收集输入和展示任务卡片；会话、工具与蓝图任务状态全部来自 useAgentChat。
-// 边界：消息文本按纯文本展示，不解析 Markdown 或执行工具返回内容中的任何指令。
+// 说明：页面只负责渲染状态、收集输入和展示分层消息；会话、工具与蓝图任务状态来自 useAgentChat，展示层级由 chat-message-model 派生。
+// 边界：Markdown 结论经 MarkdownContent 安全渲染；工具与通知原始数据只在折叠诊断区以只读文本展示。
 const chat = useAgentChat()
 const {
   status,
@@ -45,7 +47,25 @@ const {
   activeStatusLabel,
 } = chat
 
+const router = useRouter()
+const dialog = useDialog()
 const messageListRef = ref<HTMLElement | null>(null)
+
+// =============== 蓝图任务栏可见性 ===============
+// 说明：任务栏是否渲染由任务数量与弹窗开关共同决定，清空任务后需要等弹窗关闭再隐藏。
+// 使用：模板任务栏 v-if、popover v-model:show 与清空/删除操作。
+// 边界：仅控制页面显隐，不改变 composable 中的任务列表与后端任务。
+const tasksPanelOpen = ref(false)
+const tasksBarVisible = ref(tasks.value.length > 0)
+const hasClearableTasks = computed(() => tasks.value.some((task) => !taskInProgress(task.status)))
+
+watch(() => tasks.value.length, (count) => {
+  if (count > 0) tasksBarVisible.value = true
+})
+
+watch(tasksPanelOpen, (open) => {
+  if (!open && tasks.value.length === 0) tasksBarVisible.value = false
+})
 
 const quickPrompts = [
   {label: '查看应用与开服状态', prompt: '请帮我查看当前应用状态和开服状态。'},
@@ -62,6 +82,41 @@ const writePermissions = computed(() => {
   return result
 })
 
+const tasksSummary = computed(() => {
+  const list = tasks.value
+  if (!list.length) return {type: 'default' as const, text: '', recent: ''}
+
+  let running = 0
+  let succeeded = 0
+  let failed = 0
+  let other = 0
+  for (const task of list) {
+    if (taskInProgress(task.status)) running += 1
+    else if (task.status === 'succeeded') succeeded += 1
+    else if (task.status === 'failed' || task.status === 'canceled') failed += 1
+    else other += 1
+  }
+
+  const parts: string[] = []
+  if (running) parts.push(`${running} 个进行中`)
+  if (succeeded) parts.push(`${succeeded} 个已完成`)
+  if (failed) parts.push(`${failed} 个失败/取消`)
+  if (other) parts.push(`${other} 个其他`)
+
+  let type: 'default' | 'info' | 'success' | 'warning' | 'error' = 'default'
+  if (running) type = 'info'
+  else if (failed && !succeeded) type = 'error'
+  else if (failed) type = 'warning'
+  else if (succeeded) type = 'success'
+
+  const recent = list[0]
+  const recentLabel = recent
+    ? `${recent.name || '未命名蓝图'}${recent.status === 'succeeded' ? ' ✅' : recent.status == 'failed' ? ' ⚠️' : ''}`
+    : ''
+
+  return {type, text: parts.join(' / '), recent: recentLabel}
+})
+
 const composerHint = computed(() => {
   if (!configured.value) return '请先在「设置与工具」中配置模型连接'
   if (activeRunning.value) return '正在执行，可点击停止中断本次回复'
@@ -69,53 +124,21 @@ const composerHint = computed(() => {
   return 'Enter 发送，Shift+Enter 换行'
 })
 
+const taskMap = computed(() => new Map(tasks.value.map((task) => [task.taskId, task])))
+const chatGroups = computed(() => buildAgentChatGroups(
+  activeSession.value?.messages ?? [],
+  taskMap.value,
+  {
+    activeRunning: activeRunning.value,
+    activeStatusLabel: activeStatusLabel.value,
+  },
+))
+
 function formatTime(value: number): string {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false})
-}
-
-function formatBytes(value: number): string {
-  if (!value || value <= 0) return '0 B'
-  if (value < 1024) return `${value} B`
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
-  return `${(value / 1024 / 1024).toFixed(2)} MB`
-}
-
-function taskStatusLabel(value: string): string {
-  switch (value) {
-    case 'queued':
-      return '排队中'
-    case 'running':
-      return '生成中'
-    case 'saving':
-      return '保存中'
-    case 'succeeded':
-      return '已完成'
-    case 'failed':
-      return '失败'
-    case 'canceled':
-      return '已取消'
-    default:
-      return value || '未知'
-  }
-}
-
-function taskStatusType(value: string): 'default' | 'info' | 'success' | 'warning' | 'error' {
-  switch (value) {
-    case 'running':
-    case 'saving':
-      return 'info'
-    case 'succeeded':
-      return 'success'
-    case 'failed':
-      return 'error'
-    case 'canceled':
-      return 'default'
-    default:
-      return 'default'
-  }
 }
 
 function domainLabel(value: string): string {
@@ -133,64 +156,13 @@ function domainLabel(value: string): string {
   }
 }
 
-interface TaskNotificationSummary {
-  taskId: string
-  status: string
-  statusMessage: string
-  isError: boolean
-  result: Record<string, unknown> | null
-  errorMessage: string
+function handleRefreshTask(taskId: string): void {
+  void chat.refreshTask(taskId)
 }
 
-function parseTaskNotification(content: string): TaskNotificationSummary {
-  try {
-    const parsed = JSON.parse(content) as Record<string, unknown>
-    const result = parsed.result && typeof parsed.result === 'object'
-      ? parsed.result as Record<string, unknown>
-      : null
-    const error = parsed.error && typeof parsed.error === 'object'
-      ? parsed.error as Record<string, unknown>
-      : null
-    return {
-      taskId: typeof parsed.taskId === 'string' ? parsed.taskId : '',
-      status: typeof parsed.status === 'string' ? parsed.status : '',
-      statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
-      isError: parsed.isError === true,
-      result,
-      errorMessage: error && typeof error.message === 'string' ? error.message : '',
-    }
-  } catch {
-    return {taskId: '', status: '', statusMessage: content, isError: false, result: null, errorMessage: ''}
-  }
-}
-
-function taskNotificationLabel(status: string): string {
-  switch (status) {
-    case 'completed':
-      return '已完成'
-    case 'failed':
-      return '执行异常'
-    case 'cancelled':
-      return '已取消'
-    case 'working':
-      return '进行中'
-    case 'input_required':
-      return '需要输入'
-    default:
-      return status || '任务通知'
-  }
-}
-
-function taskNotificationType(summary: TaskNotificationSummary): 'default' | 'info' | 'success' | 'warning' | 'error' {
-  if (summary.isError || summary.status === 'failed') return 'error'
-  if (summary.status === 'cancelled') return 'default'
-  if (summary.status === 'completed') return 'success'
-  return 'info'
-}
-
-function taskNotificationResultText(summary: TaskNotificationSummary, key: string): string {
-  const value = summary.result?.[key]
-  return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+function openBlueprintLibrary(): void {
+  requestBlueprintLibrary()
+  void router.push('/dysonSphere/environment')
 }
 
 function scrollToBottom(): void {
@@ -232,6 +204,17 @@ function saveSettings(): void { void chat.saveSettings() }
 function createSession(): void { void chat.createSession() }
 function selectSession(sessionId: string): void { void chat.selectSession(sessionId) }
 function removeSession(sessionId: string): void { void chat.removeSession(sessionId) }
+function deleteTask(taskId: string): void { chat.removeTask(taskId) }
+function clearTasks(): void {
+  if (!hasClearableTasks.value) return
+  dialog.warning({
+    title: '清空任务列表？',
+    content: '将从任务栏移除已完成的任务卡片，运行中的任务会保留；后端任务记录不受影响。',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: () => { chat.clearTasks() },
+  })
+}
 function sendMessage(): void { void chat.send() }
 function sendPrompt(text: string): void { void chat.sendPrompt(text) }
 function stopRun(): void { void chat.stopRun() }
@@ -341,36 +324,81 @@ function clearError(): void { chat.clearError() }
         {{ error }}
       </n-alert>
 
-      <section v-if="tasks.length" class="agent-tasks" aria-label="蓝图生成任务">
-        <div class="agent-tasks-header">
-          <span>蓝图任务</span>
+<section v-if="tasksBarVisible" class="agent-tasks" :class="`is-${tasksSummary.type}`" aria-label="蓝图生成任务">
+  <n-popover
+    v-model:show="tasksPanelOpen"
+    trigger="click"
+    placement="bottom-start"
+    :show-arrow="false"
+    :content-style="{width: 'min(720px, 92vw)'}"
+  >
+    <template #trigger>
+      <button
+        type="button"
+        class="agent-tasks-bar"
+        :aria-label="`蓝图任务：${tasksSummary.text || '暂无任务'}`"
+      >
+        <span class="agent-tasks-bar-label">蓝图任务</span>
+        <span v-if="tasksSummary.type === 'info'" class="agent-tasks-bar-dot" aria-hidden="true" />
+        <span class="agent-tasks-bar-summary" :class="`is-${tasksSummary.type}`">{{ tasksSummary.text || '任务已清空' }}</span>
+        <span v-if="tasksSummary.recent" class="agent-tasks-bar-recent">最近：{{ tasksSummary.recent }}</span>
+        <span class="agent-tasks-bar-toggle">详情</span>
+      </button>
+    </template>
+    <div class="agent-tasks-panel">
+      <div class="agent-tasks-header">
+        <span>蓝图任务</span>
+        <div class="agent-tasks-header-actions">
           <span class="agent-tasks-count">{{ tasks.length }} 个最近任务</span>
+          <button
+            type="button"
+            class="agent-tasks-clear"
+            :disabled="!hasClearableTasks"
+            :title="hasClearableTasks ? '清空已完成任务' : '没有可清空的任务'"
+            @click="clearTasks"
+          >
+            清空
+          </button>
         </div>
-        <div class="agent-task-list">
-          <article v-for="task in tasks" :key="task.taskId" class="agent-task" :class="`is-${task.status}`">
-            <div class="agent-task-top">
-              <n-tag :type="taskStatusType(task.status)" size="small" :bordered="false">{{ taskStatusLabel(task.status) }}</n-tag>
-              <span class="agent-task-name">{{ task.name || '未命名蓝图' }}</span>
-              <span class="agent-task-id type-mono">{{ task.taskId }}</span>
-            </div>
-            <p class="agent-task-message">{{ task.message || '等待生成' }}</p>
-            <div class="agent-task-metrics">
-              <span v-if="task.buildingCount">建筑 {{ task.buildingCount }}</span>
-              <span v-if="task.areas">区域 {{ task.areas }}</span>
-              <span v-if="task.blueprintLength">{{ formatBytes(task.blueprintLength) }}</span>
-              <span v-if="task.saved">已保存{{ task.blueprintItemId ? `：${task.blueprintItemId}` : '' }}</span>
-              <span v-else-if="task.status === 'succeeded'">尚未保存</span>
-            </div>
-            <p v-if="task.saveError" class="agent-task-error">保存失败：{{ task.saveError }}（可在对话中要求重试保存）</p>
-            <details v-if="task.warnings?.length" class="agent-task-warnings">
-              <summary>{{ task.warnings.length }} 条警告</summary>
-              <ul>
-                <li v-for="(warning, index) in task.warnings" :key="index">{{ warning }}</li>
-              </ul>
-            </details>
-          </article>
-        </div>
-      </section>
+      </div>
+      <div v-if="tasks.length" class="agent-task-list">
+        <article v-for="task in tasks" :key="task.taskId" class="agent-task" :class="`is-${task.status}`">
+          <div class="agent-task-top">
+            <n-tag :type="taskStatusType(task.status)" size="small" :bordered="false">{{ taskStatusLabel(task.status) }}</n-tag>
+            <span class="agent-task-name">{{ task.name || '未命名蓝图' }}</span>
+            <span class="agent-task-id type-mono">{{ task.taskId }}</span>
+            <button
+              type="button"
+              class="agent-task-delete"
+              :disabled="taskInProgress(task.status)"
+              :title="taskInProgress(task.status) ? '任务运行中，暂不可删除' : '删除任务'"
+              :aria-label="`删除任务 ${task.name || task.taskId}`"
+              @click.stop="deleteTask(task.taskId)"
+            >
+              <Trash2 :size="13" />
+            </button>
+          </div>
+          <p class="agent-task-message">{{ task.message || '等待生成' }}</p>
+          <div class="agent-task-metrics">
+            <span v-if="task.buildingCount">建筑 {{ task.buildingCount }}</span>
+            <span v-if="task.areas">区域 {{ task.areas }}</span>
+            <span v-if="task.blueprintLength">{{ formatBytes(task.blueprintLength) }}</span>
+            <span v-if="task.saved">已保存{{ task.blueprintItemId ? `：${task.blueprintItemId}` : '' }}</span>
+            <span v-else-if="task.status === 'succeeded'">尚未保存</span>
+          </div>
+          <p v-if="task.saveError" class="agent-task-error">保存失败：{{ task.saveError }}（可在对话中要求重试保存）</p>
+          <details v-if="task.warnings?.length" class="agent-task-warnings">
+            <summary>{{ task.warnings.length }} 条警告</summary>
+            <ul>
+              <li v-for="(warning, index) in task.warnings" :key="index">{{ warning }}</li>
+            </ul>
+          </details>
+        </article>
+      </div>
+      <p v-else class="agent-tasks-empty">暂无任务，新的蓝图生成任务会显示在这里。</p>
+    </div>
+  </n-popover>
+</section>
 
       <div ref="messageListRef" class="agent-messages" :aria-busy="activeRunning">
         <div v-if="!activeSession || !activeSession.messages.length" class="agent-empty">
@@ -401,65 +429,20 @@ function clearError(): void { chat.clearError() }
           </template>
         </div>
 
+        <!-- ~ 分层消息列表 -->
+        <!-- * 说明：按用户请求组渲染 L1 交付结果、L2 状态条、L3 执行步骤与 L4 折叠诊断 -->
+        <!-- * 交互：执行步骤自动折叠/展开，系统通知降噪为事件行，蓝图卡片可刷新或打开资源库 -->
+        <!-- * 依赖：chatGroups（由 messages、tasks 与当前运行状态聚合） -->
+        <!-- * 边界：旧消息缺少语义字段时按相邻 role 关系兼容分组 -->
         <template v-else>
-          <template v-for="message in activeSession.messages" :key="message.id">
-            <div v-if="message.role === 'user'" class="agent-message is-user">
-              <div class="agent-message-label">你</div>
-              <div class="agent-bubble">{{ message.content }}</div>
-            </div>
-            <div v-else-if="message.role === 'assistant'" class="agent-message is-assistant">
-              <div class="agent-message-label">AI 助手</div>
-              <div v-if="message.content" class="agent-bubble" :class="{ 'is-error': message.isError }">{{ message.content }}</div>
-              <div v-if="message.toolCalls?.length" class="agent-tool-calls">
-                <details v-for="call in message.toolCalls" :key="call.id" class="agent-tool-call">
-                  <summary>
-                    <Wrench :size="13" aria-hidden="true" />
-                    <span class="agent-tool-call-name">{{ call.name }}</span>
-                    <span class="agent-tool-call-hint">参数</span>
-                  </summary>
-                  <pre class="agent-tool-pre">{{ call.arguments || '{}' }}</pre>
-                </details>
-              </div>
-            </div>
-            <div v-else-if="message.role === 'tool'" class="agent-message is-tool">
-              <details class="agent-tool-result" :class="{ 'is-error': message.isError }">
-                <summary>
-                  <AlertCircle v-if="message.isError" :size="13" aria-hidden="true" />
-                  <CheckCircle2 v-else :size="13" aria-hidden="true" />
-                  <span class="agent-tool-call-name">{{ message.toolName || '工具' }}</span>
-                  <span class="agent-tool-result-hint">{{ message.isError ? '失败' : '结果' }}</span>
-                </summary>
-                <pre class="agent-tool-pre">{{ message.content }}</pre>
-              </details>
-            </div>
-            <div v-else-if="message.role === 'notification'" class="agent-message is-notification">
-              <div class="agent-message-label">系统任务通知</div>
-              <div class="agent-notification-card" :class="{ 'is-error': message.isError }">
-                <div class="agent-notification-head">
-                  <span class="agent-notification-title">
-                    蓝图任务 <code v-if="parseTaskNotification(message.content).taskId" class="type-mono">{{ parseTaskNotification(message.content).taskId }}</code>
-                  </span>
-                  <n-tag :type="taskNotificationType(parseTaskNotification(message.content))" size="small" :bordered="false">
-                    {{ taskNotificationLabel(parseTaskNotification(message.content).status) }}
-                  </n-tag>
-                </div>
-                <p class="agent-notification-message">{{ parseTaskNotification(message.content).statusMessage || '任务状态已更新' }}</p>
-                <div v-if="parseTaskNotification(message.content).result" class="agent-task-metrics">
-                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'buildingCount')">建筑 {{ taskNotificationResultText(parseTaskNotification(message.content), 'buildingCount') }}</span>
-                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'areas')">区域 {{ taskNotificationResultText(parseTaskNotification(message.content), 'areas') }}</span>
-                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'blueprintLength')">{{ formatBytes(Number(taskNotificationResultText(parseTaskNotification(message.content), 'blueprintLength'))) }}</span>
-                  <span v-if="parseTaskNotification(message.content).result?.saved === true">已保存{{ taskNotificationResultText(parseTaskNotification(message.content), 'blueprintItemId') ? `：${taskNotificationResultText(parseTaskNotification(message.content), 'blueprintItemId')}` : '' }}</span>
-                  <span v-else-if="parseTaskNotification(message.content).result?.saveError">保存失败：{{ taskNotificationResultText(parseTaskNotification(message.content), 'saveError') }}</span>
-                </div>
-                <p v-if="parseTaskNotification(message.content).errorMessage" class="agent-task-error">{{ parseTaskNotification(message.content).errorMessage }}</p>
-                <details class="agent-notification-raw">
-                  <summary>查看通知数据</summary>
-                  <pre class="agent-tool-pre">{{ message.content }}</pre>
-                </details>
-              </div>
-            </div>
-          </template>
-          <div v-if="activeRunning" class="agent-typing">
+          <AgentTurnItem
+            v-for="group in chatGroups"
+            :key="group.id"
+            :group="group"
+            @refresh-task="handleRefreshTask"
+            @open-library="openBlueprintLibrary"
+          />
+          <div v-if="activeRunning && !chatGroups.length" class="agent-typing">
             <n-spin size="small" />
             <span>{{ activeStatusLabel || '正在处理' }}…</span>
           </div>
@@ -600,6 +583,7 @@ function clearError(): void { chat.clearError() }
   padding: 16px clamp(16px, 2vw, 28px) 18px;
   box-sizing: border-box;
   overflow: hidden;
+  min-width: 0;
   color: var(--ds-text-primary);
 }
 
@@ -737,7 +721,7 @@ function clearError(): void { chat.clearError() }
   font-weight: 500;
 }
 
-.agent-main { flex: 1 1 auto; }
+.agent-main { flex: 1 1 0; min-width: 0; }
 
 .agent-main-header {
   flex: 0 0 auto;
@@ -798,104 +782,139 @@ function clearError(): void { chat.clearError() }
 
 .agent-tasks {
   flex: 0 0 auto;
-  padding: 10px 18px 12px;
-  border-bottom: 1px solid var(--ds-border-subtle);
+  min-width: 0;
+  padding: 7px 14px 7px 10px;
+  border-bottom: 1px solid var(--ds-border-default);
+  border-left: 3px solid var(--ds-info);
+  background: var(--ds-bg-panel-elevated); /* 旧浏览器兜底 */
+  background: color-mix(in srgb, var(--ds-info) 10%, var(--ds-bg-panel));
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.agent-tasks.is-info {
+  border-left-color: var(--ds-info);
+  background: color-mix(in srgb, var(--ds-info) 12%, var(--ds-bg-panel));
+}
+.agent-tasks.is-success {
+  border-left-color: var(--ds-success);
+  background: color-mix(in srgb, var(--ds-success) 12%, var(--ds-bg-panel));
+}
+.agent-tasks.is-warning {
+  border-left-color: var(--ds-warning);
+  background: color-mix(in srgb, var(--ds-warning) 14%, var(--ds-bg-panel));
+}
+.agent-tasks.is-error {
+  border-left-color: var(--ds-error);
+  background: color-mix(in srgb, var(--ds-error) 12%, var(--ds-bg-panel));
+}
+.agent-tasks.is-default {
+  border-left-color: var(--ds-border-strong, var(--ds-border-default));
   background: var(--ds-bg-panel-elevated);
 }
 
-.agent-tasks-header {
+.agent-tasks-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ds-text-secondary);
-}
-
-.agent-tasks-count { font-weight: 400; color: var(--ds-text-muted); }
-
-.agent-task-list {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-
-.agent-task {
-  flex: 0 0 auto;
-  width: 286px;
+  gap: 8px;
+  width: 100%;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--ds-border-subtle);
+  padding: 4px 6px;
+  border: 1px solid transparent;
   border-radius: 4px;
-  background: var(--ds-bg-panel);
-}
-
-.agent-task.is-failed { border-color: var(--ds-error-border); }
-
-.agent-task-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.agent-task-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.agent-task-id {
-  flex: 0 0 auto;
-  max-width: 88px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 10px;
-  color: var(--ds-text-muted);
-}
-
-.agent-task-message {
-  margin: 6px 0 4px;
-  font-size: 11px;
+  background: transparent;
   color: var(--ds-text-secondary);
-  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
-.agent-task-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 10px;
-  font-size: 11px;
-  color: var(--ds-text-muted);
+.agent-tasks-bar:hover,
+.agent-tasks-bar:focus-visible {
+  background: color-mix(in srgb, var(--ds-text-primary) 6%, transparent);
+  border-color: var(--ds-border-default);
 }
 
-.agent-task-error {
-  margin: 5px 0 0;
-  font-size: 11px;
-  color: var(--ds-error);
-  overflow-wrap: anywhere;
+.agent-tasks-bar-label {
+  flex: 0 0 auto;
+  font-weight: 700;
+  color: var(--ds-text-secondary);
+  letter-spacing: 0.01em;
 }
 
-.agent-task-warnings {
-  margin-top: 6px;
-  font-size: 11px;
+.agent-tasks-bar-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--ds-text-primary);
+  background: color-mix(in srgb, var(--ds-text-primary) 7%, transparent);
+}
+.agent-tasks-bar-summary.is-info {
+  color: var(--ds-info);
+  background: color-mix(in srgb, var(--ds-info) 16%, transparent);
+}
+.agent-tasks-bar-summary.is-success {
+  color: var(--ds-success);
+  background: color-mix(in srgb, var(--ds-success) 16%, transparent);
+}
+.agent-tasks-bar-summary.is-warning {
   color: var(--ds-warning);
+  background: color-mix(in srgb, var(--ds-warning) 18%, transparent);
+}
+.agent-tasks-bar-summary.is-error {
+  color: var(--ds-error);
+  background: color-mix(in srgb, var(--ds-error) 16%, transparent);
 }
 
-.agent-task-warnings summary { cursor: pointer; }
-.agent-task-warnings ul { margin: 4px 0 0; padding-left: 16px; color: var(--ds-text-muted); }
+.agent-tasks-bar-recent {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ds-text-secondary);
+}
+
+.agent-tasks-bar-toggle {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--ds-info);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  opacity: 0.9;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.agent-tasks-bar:hover .agent-tasks-bar-toggle,
+.agent-tasks-bar:focus-visible .agent-tasks-bar-toggle {
+  opacity: 1;
+  background: color-mix(in srgb, var(--ds-info) 14%, transparent);
+}
+
+.agent-tasks-bar-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ds-info);
+  animation: agent-pulse 1.2s ease-in-out infinite;
+}
 
 .agent-messages {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -961,168 +980,6 @@ function clearError(): void { chat.clearError() }
 }
 
 .agent-prompt:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.agent-message {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  max-width: 100%;
-}
-
-.agent-message.is-user { align-items: flex-end; }
-
-.agent-message-label {
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.agent-bubble {
-  max-width: min(760px, 92%);
-  padding: 10px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.agent-message.is-user .agent-bubble {
-  background: var(--ds-active-bg);
-  border-color: var(--ds-border-default);
-}
-
-.agent-bubble.is-error {
-  border-color: var(--ds-error-border);
-  color: var(--ds-error);
-}
-
-.agent-tool-calls {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: min(760px, 100%);
-}
-
-.agent-tool-call,
-.agent-tool-result {
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  padding: 7px 9px;
-}
-
-.agent-tool-call summary,
-.agent-tool-result summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--ds-text-secondary);
-  list-style: none;
-}
-
-.agent-tool-call summary::-webkit-details-marker,
-.agent-tool-result summary::-webkit-details-marker { display: none; }
-
-.agent-tool-call-name {
-  font-family: var(--ds-font-mono);
-  font-size: 11px;
-  color: var(--ds-text-primary);
-}
-
-.agent-tool-call-hint,
-.agent-tool-result-hint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.agent-tool-result.is-error { border-color: var(--ds-error-border); }
-.agent-tool-result.is-error summary { color: var(--ds-error); }
-
-.agent-message.is-notification {
-  align-items: stretch;
-  width: min(760px, 100%);
-}
-
-.agent-notification-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
-  border: 1px solid var(--ds-border-default);
-  border-left: 3px solid var(--ds-info);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-}
-
-.agent-notification-card.is-error {
-  border-color: var(--ds-error-border);
-  border-left-color: var(--ds-error);
-}
-
-.agent-notification-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.agent-notification-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ds-text-secondary);
-}
-
-.agent-notification-title code {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 400;
-  color: var(--ds-text-muted);
-}
-
-.agent-notification-message {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--ds-text-primary);
-  overflow-wrap: anywhere;
-}
-
-.agent-notification-raw {
-  font-size: 11px;
-  color: var(--ds-text-muted);
-}
-
-.agent-notification-raw summary { cursor: pointer; }
-.agent-notification-raw .agent-tool-pre { margin-top: 6px; }
-
-.agent-tool-call[open] summary,
-.agent-tool-result[open] summary { margin-bottom: 7px; }
-
-.agent-tool-pre {
-  margin: 0;
-  padding: 8px 10px;
-  max-height: 280px;
-  overflow: auto;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-  color: var(--ds-text-secondary);
-  font-family: var(--ds-font-mono);
-  font-size: 11px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 
 .agent-typing {
   display: flex;
@@ -1283,6 +1140,177 @@ function clearError(): void { chat.clearError() }
   .agent-session { min-width: 190px; }
   .agent-sidebar-footer { display: none; }
   .agent-header-actions { flex-wrap: wrap; justify-content: flex-end; }
-  .agent-task-list { max-height: 132px; }
+  .agent-tasks { padding: 4px 12px; }
+  .agent-tasks-bar-recent { display: none; }
+}
+</style>
+<style lang="scss">
+/* 仅用于 popover 内部（teleport 到 body），全局生效不影响其他页面 */
+.agent-tasks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.agent-tasks-panel .agent-tasks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+}
+
+.agent-tasks-panel .agent-tasks-count {
+  font-weight: 400;
+  color: var(--ds-text-muted);
+}
+
+.agent-tasks-panel .agent-tasks-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-tasks-panel .agent-tasks-clear {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-info);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.agent-tasks-panel .agent-tasks-clear:hover:not(:disabled) { text-decoration: underline; }
+
+.agent-tasks-panel .agent-tasks-clear:disabled {
+  color: var(--ds-text-muted);
+  cursor: not-allowed;
+}
+
+.agent-tasks-panel .agent-tasks-empty {
+  margin: 0;
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.agent-tasks-panel .agent-task-list {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+
+.agent-tasks-panel .agent-task {
+  flex: 0 0 auto;
+  width: 286px;
+  min-width: 0;
+  max-width: calc(100vw - 80px);
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+}
+
+.agent-tasks-panel .agent-task.is-failed { border-color: var(--ds-error-border); }
+
+.agent-tasks-panel .agent-task-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-tasks-panel .agent-task-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.agent-tasks-panel .agent-task-id {
+  flex: 0 0 auto;
+  max-width: 88px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  color: var(--ds-text-muted);
+}
+
+.agent-tasks-panel .agent-task-delete {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.agent-tasks-panel .agent-task-delete:hover:not(:disabled) {
+  color: var(--ds-error);
+  background: color-mix(in srgb, var(--ds-error) 12%, transparent);
+}
+
+.agent-tasks-panel .agent-task-delete:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.agent-tasks-panel .agent-task-message {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 6px 0 4px;
+  font-size: 11px;
+  color: var(--ds-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.agent-tasks-panel .agent-task-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 11px;
+  color: var(--ds-text-muted);
+}
+
+.agent-tasks-panel .agent-task-error {
+  margin: 5px 0 0;
+  font-size: 11px;
+  color: var(--ds-error);
+  overflow-wrap: anywhere;
+}
+
+.agent-tasks-panel .agent-task-warnings {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ds-warning);
+}
+.agent-tasks-panel .agent-task-warnings summary { cursor: pointer; }
+.agent-tasks-panel .agent-task-warnings ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--ds-text-muted);
 }
 </style>

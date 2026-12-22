@@ -13,6 +13,12 @@ declare module 'vue' {
   export interface GlobalComponents {
     ActivityActivityControl: typeof import('./components/activity/activity-control.vue')['default']
     ActivityActivityView: typeof import('./components/activity/activity-view.vue')['default']
+    AgentAgentFinalResult: typeof import('./components/agent/AgentFinalResult.vue')['default']
+    AgentAgentTurnItem: typeof import('./components/agent/AgentTurnItem.vue')['default']
+    AgentBlueprintDeliveryCard: typeof import('./components/agent/BlueprintDeliveryCard.vue')['default']
+    AgentExecutionStepsCollapse: typeof import('./components/agent/ExecutionStepsCollapse.vue')['default']
+    AgentQuantSummaryCard: typeof import('./components/agent/QuantSummaryCard.vue')['default']
+    AgentTaskEventLine: typeof import('./components/agent/TaskEventLine.vue')['default']
     CommonAvatarCropperModal: typeof import('./components/common/avatar-cropper-modal.vue')['default']
     CommonOrbitalLoader: typeof import('./components/common/orbital-loader.vue')['default']
     CommonUserTitleBadge: typeof import('./components/common/user-title-badge.vue')['default']

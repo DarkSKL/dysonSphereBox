@@ -5,6 +5,7 @@
 
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onMounted, ref} from 'vue'
+import {taskInProgress} from './chat-message-model'
 import {
   cancelAgentSession,
   createAgentSession,
@@ -214,6 +215,19 @@ export function useAgentChat() {
     } catch {
       if (!disposed) tasks.value = tasks.value.filter((task) => task.taskId !== taskId)
     }
+  }
+
+  // removeTask 从前端任务列表移除单个任务卡片。
+  // 使用：聊天页任务面板单条删除；边界：只清理前端状态，不删除后端内存任务，页面重新激活后可能再次出现。
+  function removeTask(taskId: string): void {
+    if (!taskId) return
+    tasks.value = tasks.value.filter((task) => task.taskId !== taskId)
+  }
+
+  // clearTasks 清空前端任务列表，保留仍在执行的任务。
+  // 使用：聊天页任务面板「清空」；边界：只清理前端状态，运行中任务继续保留并接收事件更新。
+  function clearTasks(): void {
+    tasks.value = tasks.value.filter((task) => taskInProgress(task.status))
   }
 
   async function selectSession(sessionId: string): Promise<void> {
@@ -476,6 +490,9 @@ export function useAgentChat() {
     refreshActiveSession,
     refreshSessions,
     refreshTasks,
+    refreshTask,
+    removeTask,
+    clearTasks,
     selectSession,
     createSession,
     removeSession,

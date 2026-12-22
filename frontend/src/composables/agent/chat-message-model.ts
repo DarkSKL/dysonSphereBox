@@ -1,0 +1,799 @@
+// =============== AI 助手消息语义模型 ===============
+// 说明：把后端 ChatMessage 按 groupId/role/toolCallId 聚合成用户请求、执行步骤、系统事件与交付结果四层展示模型。
+// 使用：pages/agent/chat.vue 计算 chatGroups 并交给 AgentTurnItem 渲染。
+// 边界：只做展示层派生与安全解析，不修改后端消息、不执行工具结果中的文本。
+
+import type {AgentBlueprintTask, AgentChatMessage} from '../../pages/services/agent'
+
+export type AgentMessageStatus = 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
+
+export interface AgentTaskNotificationSummary {
+  taskId: string
+  status: string
+  statusMessage: string
+  isError: boolean
+  result: Record<string, unknown> | null
+  errorMessage: string
+}
+
+export interface AgentToolStep {
+  id: string
+  callId: string
+  toolName: string
+  arguments: string
+  result: string
+  isError: boolean
+  status: AgentMessageStatus
+  taskId: string
+  durationMs?: number
+  createdAt: number
+}
+
+export interface AgentStepRound {
+  id: string
+  transition: string
+  steps: AgentToolStep[]
+}
+
+export interface AgentTaskEvent {
+  messageId: string
+  taskId: string
+  status: string
+  label: string
+  statusMessage: string
+  isError: boolean
+  result: Record<string, unknown> | null
+  errorMessage: string
+  raw: string
+  createdAt: number
+}
+
+export interface AgentQuantTarget {
+  item: string
+  rate: string
+}
+
+export interface AgentQuantProduction {
+  recipeName: string
+  mainItem: string
+  machineCount: string
+  outputPerMinute: string
+}
+
+export interface AgentQuantRawInput {
+  item: string
+  rate: string
+}
+
+export interface AgentQuantSummary {
+  planId: string
+  targets: AgentQuantTarget[]
+  machineCount: string
+  powerMw: string
+  productions: AgentQuantProduction[]
+  productionsTotal: number
+  rawInputs: AgentQuantRawInput[]
+  leftovers: AgentQuantRawInput[]
+  warnings: string[]
+  suggestedName: string
+  truncated: boolean
+}
+
+export interface AgentBlueprintDelivery {
+  taskId: string
+  name: string
+  status: string
+  message: string
+  saveName: string
+  saveError: string
+  warnings: string[]
+  buildingCount: number
+  areas: number
+  blueprintLength: number
+  blueprintItemId: string
+  saved: boolean
+  planId: string
+  mode: number
+  density: string
+  parentId: string
+  createdAt: number
+  updatedAt: number
+  finishedAt: number
+  hasLiveTask: boolean
+}
+
+export interface AgentChatGroup {
+  id: string
+  userMessage: AgentChatMessage | null
+  finalMessage: AgentChatMessage | null
+  rounds: AgentStepRound[]
+  steps: AgentToolStep[]
+  taskEvents: AgentTaskEvent[]
+  quants: AgentQuantSummary[]
+  blueprints: AgentBlueprintDelivery[]
+  status: AgentMessageStatus
+  statusLabel: string
+  running: boolean
+  hasError: boolean
+  stepsHaveError: boolean
+  createdAt: number
+}
+
+export interface BuildAgentGroupsOptions {
+  activeRunning: boolean
+  activeStatusLabel: string
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  solve_production: '量化求解',
+  start_blueprint_generation: '生成蓝图',
+  get_blueprint_generation: '查询蓝图任务',
+  cancel_blueprint_generation: '取消蓝图任务',
+  save_generated_blueprint: '保存蓝图',
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseJSONRecord(text: string): Record<string, unknown> | null {
+  const trimmed = (text ?? '').trim()
+  if (!trimmed || !trimmed.startsWith('{')) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function toText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return ''
+}
+
+function toNumber(value: unknown): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+export function formatDuration(durationMs?: number): string {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return ''
+  if (durationMs < 1000) return `${Math.round(durationMs)} ms`
+  if (durationMs < 60000) return `${(durationMs / 1000).toFixed(durationMs < 10000 ? 1 : 0)} s`
+  return `${Math.floor(durationMs / 60000)}m ${Math.round((durationMs % 60000) / 1000)}s`
+}
+
+export function formatBytes(value: number): string {
+  if (!value || value <= 0) return '0 B'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(2)} MB`
+}
+
+export function compactPreview(value: string, limit = 96): string {
+  const flattened = (value ?? '').replace(/\s+/g, ' ').trim()
+  if (!flattened) return ''
+  return flattened.length > limit ? `${flattened.slice(0, limit)}…` : flattened
+}
+
+export function toolDisplayName(name: string): string {
+  const key = (name ?? '').trim()
+  return TOOL_LABELS[key] ?? (key || '工具')
+}
+
+export function parseTaskNotification(content: string): AgentTaskNotificationSummary {
+  try {
+    const parsed = JSON.parse(content) as Record<string, unknown>
+    const result = isRecord(parsed.result) ? parsed.result : null
+    const error = isRecord(parsed.error) ? parsed.error : null
+    return {
+      taskId: typeof parsed.taskId === 'string' ? parsed.taskId : '',
+      status: typeof parsed.status === 'string' ? parsed.status : '',
+      statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
+      isError: parsed.isError === true,
+      result,
+      errorMessage: error && typeof error.message === 'string' ? error.message : '',
+    }
+  } catch {
+    return {taskId: '', status: '', statusMessage: content, isError: false, result: null, errorMessage: ''}
+  }
+}
+
+export function taskNotificationLabel(status: string): string {
+  switch (status) {
+    case 'completed':
+      return '已完成'
+    case 'failed':
+      return '执行异常'
+    case 'cancelled':
+      return '已取消'
+    case 'working':
+      return '进行中'
+    case 'input_required':
+      return '需要输入'
+    default:
+      return status || '任务通知'
+  }
+}
+
+export function taskStatusLabel(value: string): string {
+  switch (value) {
+    case 'queued':
+      return '后台等待'
+    case 'running':
+      return '生成中'
+    case 'saving':
+      return '保存中'
+    case 'succeeded':
+      return '已完成'
+    case 'failed':
+      return '失败'
+    case 'canceled':
+      return '已取消'
+    case 'completed':
+      return '已完成'
+    case 'cancelled':
+      return '已取消'
+    case 'working':
+      return '生成中'
+    default:
+      return value || '未知'
+  }
+}
+
+export function taskStatusType(value: string): 'default' | 'info' | 'success' | 'warning' | 'error' {
+  switch (value) {
+    case 'running':
+    case 'saving':
+    case 'working':
+      return 'info'
+    case 'succeeded':
+    case 'completed':
+      return 'success'
+    case 'failed':
+      return 'error'
+    case 'queued':
+    case 'input_required':
+      return 'warning'
+    case 'canceled':
+    case 'cancelled':
+      return 'default'
+    default:
+      return 'default'
+  }
+}
+
+// taskInProgress 判断蓝图任务是否仍在执行（排队/生成/保存）。
+// 使用：任务栏摘要统计与聊天页删除按钮禁用；边界：仅识别后端任务状态字符串，不改变状态机。
+export function taskInProgress(value: string): boolean {
+  return value === 'queued' || value === 'running' || value === 'saving'
+}
+
+function normalizeTaskStatus(status: string): string {
+  switch (status) {
+    case 'completed':
+      return 'succeeded'
+    case 'cancelled':
+      return 'canceled'
+    case 'working':
+      return 'running'
+    case 'input_required':
+      return 'queued'
+    default:
+      return status || 'queued'
+  }
+}
+
+function mapEventStatusToMessageStatus(status: string): AgentMessageStatus {
+  switch (normalizeTaskStatus(status)) {
+    case 'queued':
+      return 'waiting_background'
+    case 'running':
+    case 'saving':
+      return 'running'
+    case 'failed':
+      return 'error'
+    case 'canceled':
+      return 'canceled'
+    default:
+      return 'done'
+  }
+}
+
+function extractTaskId(text: string): string {
+  const record = parseJSONRecord(text)
+  const direct = record ? toText(record.taskId).trim() : ''
+  if (direct) return direct
+  const nested = record && isRecord(record.task) ? toText(record.task.taskId).trim() : ''
+  return nested
+}
+
+function buildStepStatus(
+  toolName: string,
+  resultMessage: AgentChatMessage | undefined,
+  taskId: string,
+  active: boolean,
+): AgentMessageStatus {
+  if (!resultMessage) return active ? 'running' : 'done'
+  if (resultMessage.isError || resultMessage.status === 'error') return 'error'
+  if (resultMessage.status === 'canceled') return 'canceled'
+  if (toolName === 'start_blueprint_generation' && taskId && !resultMessage.isError) {
+    return 'waiting_background'
+  }
+  if (resultMessage.status === 'running') return active ? 'running' : 'done'
+  return 'done'
+}
+
+function summarizeToolArguments(step: AgentToolStep): string {
+  const args = parseJSONRecord(step.arguments)
+  const name = step.toolName
+  if (name === 'solve_production' && args) {
+    const targets = Array.isArray(args.targets) ? args.targets.filter(isRecord) : []
+    const labels = targets.slice(0, 2).map((target) => {
+      const item = toText(target.item) || toText(target.itemId) || '目标'
+      const rate = toText(target.rateExact) || toText(target.ratePerMinute)
+      return rate ? `${item} ${rate}/分钟` : item
+    })
+    if (labels.length > 0) return `求解 ${labels.join('、')}${targets.length > 2 ? ` 等 ${targets.length} 项` : ''}`
+  }
+  if (name === 'start_blueprint_generation' && args) {
+    const nameText = toText(args.name).trim()
+    const density = toText(args.density).trim()
+    if (nameText) return `生成蓝图 ${nameText}`
+    return density ? `生成蓝图（${density}）` : '启动蓝图生成任务'
+  }
+  if (name === 'save_generated_blueprint') {
+    const nameText = args ? toText(args.name).trim() : ''
+    return nameText ? `保存蓝图 ${nameText}` : '保存蓝图到资源库'
+  }
+  if (name === 'get_blueprint_generation') return '查询蓝图任务状态'
+  if (name === 'cancel_blueprint_generation') return '取消蓝图生成任务'
+  return ''
+}
+
+function summarizeToolResult(step: AgentToolStep): string {
+  if (!step.result) return ''
+  const data = parseJSONRecord(step.result)
+  if (step.isError) {
+    const errorMessage = data ? toText(data.error) || toText(data.message) : ''
+    return compactPreview(errorMessage || step.result, 80) || '工具执行失败'
+  }
+  const name = step.toolName
+  if (name === 'solve_production' && data) {
+    const productionTotal = toNumber(data.productionsTotal)
+    const machineCount = toText(data.machineCount)
+    const powerMw = toText(data.powerMw)
+    if (machineCount || powerMw) {
+      return `建筑 ${machineCount || '0'} · 功率 ${powerMw || '0'} MW · 产出 ${productionTotal} 项`
+    }
+  }
+  if (name === 'start_blueprint_generation' && data) {
+    const status = normalizeTaskStatus(toText(data.status))
+    const nameText = toText(data.name).trim()
+    const label = taskStatusLabel(status)
+    return nameText ? `${nameText} · ${label}` : `蓝图任务已创建 · ${label}`
+  }
+  if (name === 'get_blueprint_generation' && data) {
+    return `任务状态：${taskStatusLabel(normalizeTaskStatus(toText(data.status)))}`
+  }
+  if (name === 'save_generated_blueprint' && data) {
+    if (data.saved === true) return '已保存到资源库'
+    const saveError = toText(data.saveError)
+    if (saveError) return `保存失败：${saveError}`
+  }
+  if (name === 'cancel_blueprint_generation') return '任务已请求取消'
+  return compactPreview(toText(data?.message) || toText(data?.error) || step.result, 80)
+}
+
+export function summarizeToolStep(step: AgentToolStep): string {
+  const argumentSummary = summarizeToolArguments(step)
+  if (step.status === 'running') return argumentSummary || '等待工具返回…'
+  const resultSummary = summarizeToolResult(step)
+  if (argumentSummary && resultSummary) return `${argumentSummary} · ${resultSummary}`
+  return resultSummary || argumentSummary || toolDisplayName(step.toolName)
+}
+
+function parseQuantSummary(step: AgentToolStep): AgentQuantSummary | null {
+  if (step.toolName !== 'solve_production' || step.isError) return null
+  const data = parseJSONRecord(step.result)
+  if (!data) return null
+  const planId = toText(data.planId)
+  if (!planId) return null
+  const targets = (Array.isArray(data.targets) ? data.targets : []).filter(isRecord).map((entry) => ({
+    item: toText(entry.item) || `物品 ${toText(entry.itemId)}`,
+    rate: toText(entry.exactDecimal) || toText(entry.ratePerMinute),
+  }))
+  const productions = (Array.isArray(data.productions) ? data.productions : []).filter(isRecord).map((entry) => ({
+    recipeName: toText(entry.recipeName),
+    mainItem: toText(entry.mainItem),
+    machineCount: toText(entry.machineCount),
+    outputPerMinute: toText(entry.outputPerMinute),
+  }))
+  const rawInputs = (Array.isArray(data.rawInputs) ? data.rawInputs : []).filter(isRecord).map((entry) => ({
+    item: toText(entry.item) || `物品 ${toText(entry.itemId)}`,
+    rate: toText(entry.ratePerMinute),
+  }))
+  const leftovers = (Array.isArray(data.leftovers) ? data.leftovers : []).filter(isRecord).map((entry) => ({
+    item: toText(entry.item) || `物品 ${toText(entry.itemId)}`,
+    rate: toText(entry.ratePerMinute),
+  }))
+  return {
+    planId,
+    targets,
+    machineCount: toText(data.machineCount) || '0',
+    powerMw: toText(data.powerMw) || '0',
+    productions,
+    productionsTotal: toNumber(data.productionsTotal) || productions.length,
+    rawInputs,
+    leftovers,
+    warnings: (Array.isArray(data.warnings) ? data.warnings : []).map((item) => toText(item)).filter(Boolean),
+    suggestedName: toText(data.suggestedName),
+    truncated: data.truncated === true,
+  }
+}
+
+function buildTaskEvent(message: AgentChatMessage): AgentTaskEvent {
+  const summary = parseTaskNotification(message.content)
+  return {
+    messageId: message.id,
+    taskId: (message.taskId || summary.taskId).trim(),
+    status: summary.status,
+    label: taskNotificationLabel(summary.status),
+    statusMessage: summary.statusMessage,
+    isError: message.isError === true || summary.isError || summary.status === 'failed',
+    result: summary.result,
+    errorMessage: summary.errorMessage,
+    raw: message.content,
+    createdAt: message.createdAt,
+  }
+}
+
+function collectBlueprintDeliveries(
+  steps: AgentToolStep[],
+  events: AgentTaskEvent[],
+  tasks: Map<string, AgentBlueprintTask>,
+): AgentBlueprintDelivery[] {
+  interface Candidate {
+    helpText: string
+    status: string
+    view: Record<string, unknown>
+    args: Record<string, unknown>
+    event?: AgentTaskEvent
+  }
+  const candidates = new Map<string, Candidate>()
+  const putCandidate = (taskId: string, candidate: Candidate): void => {
+    const id = taskId.trim()
+    if (!id) return
+    const existing = candidates.get(id)
+    if (!existing) {
+      candidates.set(id, candidate)
+      return
+    }
+    existing.view = {...existing.view, ...candidate.view}
+    existing.args = {...existing.args, ...candidate.args}
+    if (candidate.status) existing.status = candidate.status
+    if (candidate.helpText) existing.helpText = candidate.helpText
+    if (candidate.event) existing.event = candidate.event
+  }
+
+  for (const step of steps) {
+    const taskId = (step.taskId || extractTaskId(step.result)).trim()
+    if (!taskId) continue
+    const view = parseJSONRecord(step.result) ?? {}
+    const args = parseJSONRecord(step.arguments) ?? {}
+    putCandidate(taskId, {
+      helpText: step.isError ? '工具调用失败' : '',
+      status: normalizeTaskStatus(toText(view.status)),
+      view,
+      args,
+    })
+  }
+  for (const event of events) {
+    if (!event.taskId) continue
+    putCandidate(event.taskId, {
+      helpText: event.statusMessage || event.errorMessage,
+      status: normalizeTaskStatus(event.status),
+      view: event.result ?? {},
+      args: {},
+      event,
+    })
+  }
+
+  const result: AgentBlueprintDelivery[] = []
+  for (const [taskId, candidate] of candidates) {
+    const task = tasks.get(taskId)
+    const view = task ?? candidate.view
+    const event = candidate.event
+    const status = normalizeTaskStatus(task?.status || (event ? event.status : '') || candidate.status)
+    const argsName = toText(candidate.args.name).trim()
+    const resultName = toText(candidate.view.name).trim()
+    const resultWarnings = Array.isArray(candidate.view.warnings)
+      ? candidate.view.warnings.map((item) => toText(item)).filter(Boolean)
+      : []
+    result.push({
+      taskId,
+      name: task?.name || resultName || argsName || '未命名蓝图',
+      status,
+      message: task?.message || (event?.statusMessage ?? '') || toText(candidate.view.message) || candidate.helpText || taskStatusLabel(status),
+      saveName: task?.saveName || toText(candidate.view.saveName),
+      saveError: task?.saveError || toText(candidate.view.saveError),
+      warnings: task?.warnings?.length ? task.warnings : resultWarnings,
+      buildingCount: task?.buildingCount ?? toNumber(candidate.view.buildingCount),
+      areas: task?.areas ?? toNumber(candidate.view.areas),
+      blueprintLength: task?.blueprintLength ?? toNumber(candidate.view.blueprintLength),
+      blueprintItemId: task?.blueprintItemId || toText(candidate.view.blueprintItemId),
+      saved: task?.saved ?? candidate.view.saved === true,
+      planId: task?.planId || toText(candidate.view.planId),
+      mode: task?.mode || toNumber(candidate.view.mode) || toNumber(candidate.args.mode),
+      density: task?.density || toText(candidate.view.density) || toText(candidate.args.density),
+      parentId: task?.parentId || toText(candidate.view.parentId),
+      createdAt: task?.createdAt ?? toNumber(candidate.view.createdAt),
+      updatedAt: task?.updatedAt ?? toNumber(candidate.view.updatedAt),
+      finishedAt: task?.finishedAt ?? toNumber(candidate.view.finishedAt),
+      hasLiveTask: Boolean(task),
+    })
+  }
+  return result.sort((left, right) => (left.createdAt || 0) - (right.createdAt || 0))
+}
+
+function deriveGroupStatus(
+  group: AgentChatGroup,
+  options: BuildAgentGroupsOptions,
+  isLast: boolean,
+): void {
+  const active = options.activeRunning && isLast
+  const latestBlueprint = [...group.blueprints]
+    .sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))[0]
+  const activeBlueprint = group.blueprints
+    .filter((item) => item.status === 'queued' || item.status === 'running' || item.status === 'saving')
+    .sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))[0]
+  const latestEvent = [...group.taskEvents].sort((left, right) => right.createdAt - left.createdAt)[0]
+
+  group.running = active || Boolean(activeBlueprint)
+
+  if (activeBlueprint) {
+    if (activeBlueprint.status === 'queued') {
+      group.status = 'waiting_background'
+      group.statusLabel = '后台等待'
+    } else {
+      group.status = 'running'
+      group.statusLabel = activeBlueprint.status === 'saving' ? '保存中' : '生成中'
+    }
+    return
+  }
+
+  if (active) {
+    group.status = 'running'
+    const runningStep = [...group.steps].reverse().find((step) => step.status === 'running')
+      || [...group.steps].reverse()[0]
+    if (runningStep?.toolName === 'solve_production') group.statusLabel = '求解中'
+    else if (runningStep?.toolName === 'start_blueprint_generation') group.statusLabel = '生成中'
+    else if (runningStep?.toolName === 'save_generated_blueprint') group.statusLabel = '保存中'
+    else group.statusLabel = options.activeStatusLabel || '处理中'
+    return
+  }
+
+  if (latestBlueprint?.status === 'failed') {
+    group.status = 'error'
+    group.statusLabel = '失败'
+    return
+  }
+  if (latestBlueprint?.status === 'canceled') {
+    group.status = 'canceled'
+    group.statusLabel = '已取消'
+    return
+  }
+  if (group.finalMessage?.isError || group.finalMessage?.status === 'error') {
+    group.status = 'error'
+    group.statusLabel = '失败'
+    return
+  }
+  if (group.finalMessage?.status === 'canceled') {
+    group.status = 'canceled'
+    group.statusLabel = '已取消'
+    return
+  }
+  if (latestBlueprint?.status === 'succeeded') {
+    group.status = 'done'
+    group.statusLabel = '已完成'
+    return
+  }
+  if (group.finalMessage) {
+    group.status = 'done'
+    group.statusLabel = '已完成'
+    return
+  }
+  if (group.stepsHaveError) {
+    group.status = 'error'
+    group.statusLabel = '失败'
+    return
+  }
+  if (latestEvent) {
+    group.status = mapEventStatusToMessageStatus(latestEvent.status)
+    group.statusLabel = latestEvent.isError ? '失败' : taskNotificationLabel(latestEvent.status)
+    return
+  }
+  group.status = 'done'
+  group.statusLabel = '已完成'
+}
+
+function finalizeGroup(
+  group: AgentChatGroup,
+  tasks: Map<string, AgentBlueprintTask>,
+  options: BuildAgentGroupsOptions,
+  isLast: boolean,
+): AgentChatGroup {
+  // orderedMessages 保留该请求组的原始消息顺序，供工具调用与结果配对。
+  const orderedMessages = (group as AgentChatGroup & {orderedMessages?: AgentChatMessage[]}).orderedMessages ?? []
+  const active = options.activeRunning && isLast
+  const candidates = orderedMessages.filter((message) => (
+    message.role === 'assistant'
+    && !message.toolCalls?.length
+    && message.kind !== 'intermediate'
+    && message.kind !== 'system_notice'
+  ))
+  const finalMessage = candidates[candidates.length - 1] ?? null
+  group.finalMessage = finalMessage
+
+  const toolMessages = new Map<string, AgentChatMessage[]>()
+  for (const message of orderedMessages) {
+    if (message.role !== 'tool') continue
+    const callId = message.toolCallId?.trim() ?? ''
+    if (!callId) continue
+    const list = toolMessages.get(callId) ?? []
+    list.push(message)
+    toolMessages.set(callId, list)
+  }
+  const usedToolMessageIds = new Set<string>()
+
+  const takeToolMessage = (callId: string): AgentChatMessage | undefined => {
+    const list = toolMessages.get(callId)
+    if (!list || list.length === 0) return undefined
+    const matched = list.shift()
+    if (matched) usedToolMessageIds.add(matched.id)
+    return matched
+  }
+
+  const rounds: AgentStepRound[] = []
+  const events: AgentTaskEvent[] = []
+  for (const message of orderedMessages) {
+    if (message.role === 'notification' || message.kind === 'system_notice') {
+      events.push(buildTaskEvent(message))
+      continue
+    }
+    if (message.role === 'assistant') {
+      if (message.toolCalls?.length) {
+        const round: AgentStepRound = {
+          id: message.id,
+          transition: message.content?.trim() ?? '',
+          steps: [],
+        }
+        for (const call of message.toolCalls) {
+          const resultMessage = takeToolMessage(call.id)
+          const toolName = call.name?.trim() || resultMessage?.toolName?.trim() || '工具'
+          const result = resultMessage?.content ?? ''
+          const taskId = (resultMessage?.taskId || extractTaskId(result)).trim()
+          const durationMs = resultMessage && resultMessage.createdAt >= message.createdAt
+            ? resultMessage.createdAt - message.createdAt
+            : undefined
+          round.steps.push({
+            id: resultMessage?.id || `${message.id}:${call.id}`,
+            callId: call.id,
+            toolName,
+            arguments: call.arguments || '{}',
+            result,
+            isError: resultMessage?.isError === true,
+            status: buildStepStatus(toolName, resultMessage, taskId, active),
+            taskId,
+            durationMs,
+            createdAt: message.createdAt,
+          })
+        }
+        rounds.push(round)
+        continue
+      }
+      if (message.id !== finalMessage?.id && (message.content?.trim() || message.toolCalls?.length)) {
+        rounds.push({id: message.id, transition: message.content?.trim() ?? '', steps: []})
+      }
+      continue
+    }
+    if (message.role === 'tool') {
+      if (usedToolMessageIds.has(message.id)) continue
+      const toolName = message.toolName?.trim() || '工具'
+      const taskId = (message.taskId || extractTaskId(message.content)).trim()
+      rounds.push({
+        id: `orphan-${message.id}`,
+        transition: '',
+        steps: [{
+          id: message.id,
+          callId: message.toolCallId?.trim() || message.id,
+          toolName,
+          arguments: '{}',
+          result: message.content,
+          isError: message.isError === true,
+          status: buildStepStatus(toolName, message, taskId, active),
+          taskId,
+          createdAt: message.createdAt,
+        }],
+      })
+      continue
+    }
+  }
+
+  const steps = rounds.flatMap((round) => round.steps)
+  const quants: AgentQuantSummary[] = []
+  for (const step of steps) {
+    const summary = parseQuantSummary(step)
+    if (summary) quants.push(summary)
+  }
+  group.rounds = rounds
+  group.steps = steps
+  group.taskEvents = events
+  group.quants = quants
+  group.blueprints = collectBlueprintDeliveries(steps, events, tasks)
+  group.stepsHaveError = steps.some((step) => step.status === 'error')
+  group.hasError = group.stepsHaveError
+    || finalMessage?.isError === true
+    || finalMessage?.status === 'error'
+    || events.some((event) => event.isError)
+    || group.blueprints.some((item) => item.status === 'failed')
+  deriveGroupStatus(group, options, isLast)
+  return group
+}
+
+export function buildAgentChatGroups(
+  messages: AgentChatMessage[],
+  tasks: Map<string, AgentBlueprintTask>,
+  options: BuildAgentGroupsOptions,
+): AgentChatGroup[] {
+  type WorkingGroup = AgentChatGroup & {orderedMessages: AgentChatMessage[]}
+  const groups: WorkingGroup[] = []
+  const byId = new Map<string, WorkingGroup>()
+  let current: WorkingGroup | null = null
+  let legacySeq = 0
+
+  const createGroup = (id: string): WorkingGroup => {
+    const group: WorkingGroup = {
+      id,
+      userMessage: null,
+      finalMessage: null,
+      rounds: [],
+      steps: [],
+      taskEvents: [],
+      quants: [],
+      blueprints: [],
+      status: 'done',
+      statusLabel: '已完成',
+      running: false,
+      hasError: false,
+      stepsHaveError: false,
+      createdAt: 0,
+      orderedMessages: [],
+    }
+    groups.push(group)
+    byId.set(id, group)
+    return group
+  }
+
+  for (const message of messages) {
+    const explicitGroupId = (message.groupId ?? '').trim()
+    const isUser = message.role === 'user' || message.kind === 'user'
+    let group: WorkingGroup | undefined
+    if (explicitGroupId) {
+      group = byId.get(explicitGroupId) ?? createGroup(explicitGroupId)
+    } else if (isUser || !current) {
+      legacySeq += 1
+      group = createGroup(`legacy-${legacySeq}`)
+    } else {
+      group = current
+    }
+    if (isUser && !group.userMessage) group.userMessage = message
+    if (group.createdAt === 0 && message.createdAt > 0) group.createdAt = message.createdAt
+    group.orderedMessages.push(message)
+    current = group
+  }
+
+  return groups.map((group, index) => finalizeGroup(group, tasks, options, index === groups.length - 1))
+}

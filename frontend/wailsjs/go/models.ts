@@ -74,6 +74,10 @@ export namespace agent {
 	    toolName?: string;
 	    toolCallId?: string;
 	    isError?: boolean;
+	    kind?: string;
+	    groupId?: string;
+	    taskId?: string;
+	    status?: string;
 	    createdAt: number;
 	
 	    static createFrom(source: any = {}) {
@@ -89,6 +93,10 @@ export namespace agent {
 	        this.toolName = source["toolName"];
 	        this.toolCallId = source["toolCallId"];
 	        this.isError = source["isError"];
+	        this.kind = source["kind"];
+	        this.groupId = source["groupId"];
+	        this.taskId = source["taskId"];
+	        this.status = source["status"];
 	        this.createdAt = source["createdAt"];
 	    }
 	

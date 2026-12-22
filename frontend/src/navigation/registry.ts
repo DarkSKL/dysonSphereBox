@@ -79,6 +79,15 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'profile', label: '个人', to: '/community/profile', icon: IconUser, requiresAuth: true },
     ],
   },
+  {
+    key: 'agent-chat',
+    label: 'AI 助手',
+    shortLabel: 'AI',
+    to: '/agent/chat',
+    icon: IconRobot,
+    navigation: [],
+    requiresAuth: false,
+  }
 ]
 
 /** 根据实际匹配到的路由查找工作区，供侧栏和路由缓存共用。 */

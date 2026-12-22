@@ -3,6 +3,7 @@
 import {factorycontract} from '../models';
 import {workflowjournal} from '../models';
 import {build} from '../models';
+import {context} from '../models';
 import {sphereblueprint} from '../models';
 import {progressjournal} from '../models';
 import {quant} from '../models';
@@ -34,6 +35,8 @@ export function ExportWorkspace(arg1:factorycontract.WorkspaceRequest):Promise<s
 export function FinishReportStitch(arg1:string):Promise<string>;
 
 export function Generate(arg1:build.Request):Promise<factorycontract.GenerateResponse>;
+
+export function GenerateObserved(arg1:context.Context,arg2:build.Request,arg3:string,arg4:any):Promise<factorycontract.GenerateResponse>;
 
 export function GetWorkflowTask(arg1:string):Promise<workflowjournal.Snapshot>;
 

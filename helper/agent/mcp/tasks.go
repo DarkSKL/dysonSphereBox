@@ -96,6 +96,9 @@ type HostOptions struct {
 // agentSessionIDKey 是聊天会话 ID 的上下文键；使用：Host.Call 提取并写入 _meta。
 type agentSessionIDKey struct{}
 
+// agentGroupIDKey 是请求组 ID 的上下文键；使用：任务创建时继承当前用户请求；边界：缺失时不建立组关联。
+type agentGroupIDKey struct{}
+
 // taskOwnerIDKey 是 MCP 会话归属 ID 的上下文键；使用：Host 工具入口注入、业务 Handler 读取。
 type taskOwnerIDKey struct{}
 
@@ -115,6 +118,25 @@ func AgentSessionIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	value, _ := ctx.Value(agentSessionIDKey{}).(string)
+	return value
+}
+
+// WithAgentGroupID 将用户请求组 ID 放入上下文。
+// 使用：AgentService 调用 MCP 工具前注入；边界：仅用于消息与后台任务关联，不作为鉴权凭据。
+func WithAgentGroupID(ctx context.Context, groupID string) context.Context {
+	if strings.TrimSpace(groupID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentGroupIDKey{}, groupID)
+}
+
+// AgentGroupIDFromContext 读取当前工具调用所属用户请求组 ID。
+// 使用：异步任务创建与终态通知路由；边界：缺失返回空字符串。
+func AgentGroupIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(agentGroupIDKey{}).(string)
 	return value
 }
 

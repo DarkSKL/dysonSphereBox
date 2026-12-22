@@ -58,6 +58,10 @@ export function Generate(arg1) {
   return window['go']['factory']['Service']['Generate'](arg1);
 }
 
+export function GenerateObserved(arg1, arg2, arg3, arg4) {
+  return window['go']['factory']['Service']['GenerateObserved'](arg1, arg2, arg3, arg4);
+}
+
 export function GetWorkflowTask(arg1) {
   return window['go']['factory']['Service']['GetWorkflowTask'](arg1);
 }

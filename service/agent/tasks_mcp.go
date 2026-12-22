@@ -17,13 +17,14 @@ import (
 // 使用：AgentService.noticeRecords；边界：不保存蓝图内容，超过 TaskNoticeRetention 后裁剪。
 type taskNoticeRecord struct {
 	sessionID         string
+	groupID           string
 	mcpID             string
 	terminalProcessed bool
 }
 
 // registerTaskNotice 登记任务创建时的聊天会话与 MCP 会话归属。
 // 使用：start_blueprint_generation 创建任务后立即调用；边界：先到先得，不覆盖已有归属。
-func (s *AgentService) registerTaskNotice(taskID, sessionID, mcpID string) {
+func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return
@@ -36,6 +37,7 @@ func (s *AgentService) registerTaskNotice(taskID, sessionID, mcpID string) {
 	if _, exists := s.noticeRecords[taskID]; !exists {
 		s.noticeRecords[taskID] = &taskNoticeRecord{
 			sessionID: strings.TrimSpace(sessionID),
+			groupID:   strings.TrimSpace(groupID),
 			mcpID:     strings.TrimSpace(mcpID),
 		}
 		s.noticeOrder = append(s.noticeOrder, taskID)
@@ -45,6 +47,17 @@ func (s *AgentService) registerTaskNotice(taskID, sessionID, mcpID string) {
 			delete(s.noticeRecords, oldest)
 		}
 	}
+}
+
+// taskGroupOwner 查找任务所属请求组。
+// 使用：任务终态通知补充 groupId；边界：历史任务无元数据时返回空字符串。
+func (s *AgentService) taskGroupOwner(taskID string) string {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	if record := s.noticeRecords[taskID]; record != nil {
+		return record.groupID
+	}
+	return ""
 }
 
 // taskSessionOwner 查找任务所属聊天会话。
@@ -162,10 +175,20 @@ func (s *AgentService) handleTaskNotification(_ context.Context, task agentMCP.T
 	}
 	content := taskNotificationContent(task)
 	isError := task.ResultIsError || task.Status == agentMCP.TaskFailed
+	status := "done"
+	if task.Status == agentMCP.TaskFailed {
+		status = "error"
+	} else if task.Status == agentMCP.TaskCancelled {
+		status = "canceled"
+	}
 	s.enqueueTerminalTaskNotice(sessionID, ChatMessage{
 		Role:    "notification",
 		Content: content,
 		IsError: isError,
+		Kind:    "system_notice",
+		GroupID: s.taskGroupOwner(task.TaskID),
+		TaskID:  task.TaskID,
+		Status:  status,
 	})
 }
 

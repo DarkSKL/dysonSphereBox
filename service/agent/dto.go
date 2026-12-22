@@ -93,6 +93,14 @@ type ChatMessage struct {
 	ToolCallID string `json:"toolCallId,omitempty"`
 	// IsError 职责：是否失败；使用：错误样式；边界：仅 tool 消息有效。
 	IsError bool `json:"isError,omitempty"`
+	// Kind 职责：消息语义类型；使用：前端区分用户、过程、工具、最终回复与系统通知；边界：缺省时由旧消息兼容处理。
+	Kind string `json:"kind,omitempty"`
+	// GroupID 职责：关联同一次用户请求的消息组；使用：前端聚合对话过程；边界：仅当前进程会话有效。
+	GroupID string `json:"groupId,omitempty"`
+	// TaskID 职责：关联后台任务标识；使用：前端将任务通知与任务卡片关联；边界：仅异步任务相关消息填写。
+	TaskID string `json:"taskId,omitempty"`
+	// Status 职责：消息处理状态；使用：前端展示过程进度与终态；边界：不替代会话级 Status。
+	Status string `json:"status,omitempty"`
 	// CreatedAt 职责：创建时间戳（毫秒）；使用：排序展示；边界：服务端时间。
 	CreatedAt int64 `json:"createdAt"`
 }

@@ -337,8 +337,27 @@ func (s *AgentService) ListTools() ([]ToolInfoDTO, error) {
 	return result, nil
 }
 
-// CreateSession 创建空会话。
-// 使用：前端点击新建会话；边界：超过 DefaultMaxSessions 时拒绝，标题为空时自动生成。
+// emptySessionLocked 查找最近更新的空白会话。
+// 使用：CreateSession 复用空白会话；边界：必须持有 s.mu，仅返回无消息、无待合并任务通知且未运行的会话。
+func (s *AgentService) emptySessionLocked() *sessionState {
+	var result *sessionState
+	for _, id := range s.order {
+		state, ok := s.sessions[id]
+		if !ok || state == nil {
+			continue
+		}
+		if state.running || len(state.messages) > 0 || len(state.pendingTaskNotices) > 0 {
+			continue
+		}
+		if result == nil || state.updatedAt > result.updatedAt {
+			result = state
+		}
+	}
+	return result
+}
+
+// CreateSession 创建空会话；已有空白会话时直接复用。
+// 使用：前端点击新建会话；边界：超过 DefaultMaxSessions 时拒绝，标题为空时先用占位标题并等待首条用户任务命名。
 func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -348,20 +367,28 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 	if s.sessions == nil {
 		s.sessions = map[string]*sessionState{}
 	}
+	trimmed := strings.TrimSpace(title)
+	// 未指定标题的新建请求复用已有空白会话，避免堆积多个空对话。
+	if trimmed == "" {
+		if existing := s.emptySessionLocked(); existing != nil {
+			return existing.toDTO(), nil
+		}
+	}
 	if len(s.sessions) >= agentConstant.DefaultMaxSessions {
 		return SessionDTO{}, fmt.Errorf("会话数量已达上限（%d 个），请删除旧会话后再试", agentConstant.DefaultMaxSessions)
 	}
 	now := time.Now().UnixMilli()
-	trimmed := strings.TrimSpace(title)
 	if len([]rune(trimmed)) > 60 {
 		trimmed = string([]rune(trimmed)[:60])
 	}
-	if trimmed == "" {
+	autoTitle := trimmed == ""
+	if autoTitle {
 		trimmed = fmt.Sprintf("新对话 %d", len(s.order)+1)
 	}
 	state := &sessionState{
 		id:        s.nextID("session"),
 		title:     trimmed,
+		autoTitle: autoTitle,
 		status:    agentConstant.StatusIdle,
 		createdAt: now,
 		updatedAt: now,

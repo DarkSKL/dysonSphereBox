@@ -25,8 +25,10 @@ import (
 type sessionState struct {
 	// id 职责：会话标识；使用：映射 key；边界：创建后不变。
 	id string
-	// title 职责：会话标题；使用：列表展示；边界：创建时确定。
+	// title 职责：会话标题；使用：列表展示；边界：创建时确定，空标题会话由首条用户任务自动命名。
 	title string
+	// autoTitle 职责：标识标题是否等待首条用户任务替换；使用：SendMessage 首次写入任务标题；边界：显式传入标题时为 false。
+	autoTitle bool
 	// status 职责：运行状态；使用：前端展示；边界：idle/thinking/calling_tool/error。
 	status string
 	// running 职责：是否正在运行；使用：单会话单飞；边界：与 cancel 同步维护。
@@ -45,6 +47,8 @@ type sessionState struct {
 	autoResumePending bool
 	// autoResumeQueuedAt 职责：进入自动恢复等待的时间戳（毫秒）；使用：等待超时降级为仅展示通知。
 	autoResumeQueuedAt int64
+	// activeGroupID 职责：当前用户请求的消息组标识；使用：为模型过程消息补充关联字段；边界：下一次用户请求开始时替换。
+	activeGroupID string
 	// createdAt 职责：创建时间戳（毫秒）；使用：排序；边界：不变。
 	createdAt int64
 	// updatedAt 职责：最近更新时间戳（毫秒）；使用：排序与刷新；边界：每次追加消息更新。
@@ -91,6 +95,9 @@ func (s *AgentService) appendMessageLocked(state *sessionState, message ChatMess
 	}
 	if message.CreatedAt == 0 {
 		message.CreatedAt = time.Now().UnixMilli()
+	}
+	if message.GroupID == "" {
+		message.GroupID = state.activeGroupID
 	}
 	state.messages = append(state.messages, message)
 	if len(state.messages) > agentConstant.DefaultMaxMessages {
@@ -247,7 +254,30 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	state.autoResumeQueuedAt = 0
 	s.flushPendingTaskNoticesLocked(state)
 	s.runningID = id
-	s.appendMessageLocked(state, ChatMessage{Role: "user", Content: trimmed})
+	// 未显式命名的会话使用首条用户任务作为标题，取首行并压缩空白，长度与创建接口保持一致。
+	if state.autoTitle {
+		title := trimmed
+		if lineEnd := strings.IndexAny(title, "\r\n"); lineEnd >= 0 {
+			title = title[:lineEnd]
+		}
+		title = strings.Join(strings.Fields(title), " ")
+		if title != "" {
+			if len([]rune(title)) > 60 {
+				title = string([]rune(title)[:60])
+			}
+			state.title = title
+			state.autoTitle = false
+		}
+	}
+	groupID := s.nextID("group")
+	state.activeGroupID = groupID
+	s.appendMessageLocked(state, ChatMessage{
+		Role:    "user",
+		Content: trimmed,
+		Kind:    "user",
+		Status:  "done",
+		GroupID: groupID,
+	})
 	s.mu.Unlock()
 	s.emitSessionUpdated(id)
 	go s.runLoop(ctx, state)
@@ -297,7 +327,12 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				content = "（模型没有返回文本内容）"
 			}
 			s.mu.Lock()
-			s.appendMessageLocked(state, ChatMessage{Role: "assistant", Content: content})
+			s.appendMessageLocked(state, ChatMessage{
+				Role:    "assistant",
+				Content: content,
+				Kind:    "final",
+				Status:  "done",
+			})
 			state.status = agentConstant.StatusIdle
 			s.mu.Unlock()
 			s.emitSessionUpdated(state.id)
@@ -312,7 +347,13 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			})
 		}
 		s.mu.Lock()
-		s.appendMessageLocked(state, ChatMessage{Role: "assistant", Content: reply.Content, ToolCalls: infos})
+		s.appendMessageLocked(state, ChatMessage{
+			Role:      "assistant",
+			Content:   reply.Content,
+			ToolCalls: infos,
+			Kind:      "intermediate",
+			Status:    "running",
+		})
 		state.status = agentConstant.StatusCallingTool
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
@@ -327,12 +368,25 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			if len(arguments) == 0 {
 				arguments = json.RawMessage("{}")
 			}
-			content, isError, callErr := s.callMCPTool(agentMCP.WithAgentSessionID(ctx, state.id), name, arguments)
+			toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
+			toolContext = agentMCP.WithAgentGroupID(toolContext, state.activeGroupID)
+			content, isError, callErr := s.callMCPTool(toolContext, name, arguments)
 			if callErr != nil {
 				content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
 				isError = true
 			}
 			content, _ = agentToolkit.TruncateBytes(content, agentConstant.MaxToolResultBytes, "\n[已截断]")
+			toolStatus := "done"
+			taskID := ""
+			var taskPayload struct {
+				TaskID string `json:"taskId"`
+			}
+			if json.Unmarshal([]byte(content), &taskPayload) == nil {
+				taskID = strings.TrimSpace(taskPayload.TaskID)
+				if taskID != "" {
+					toolStatus = "waiting_background"
+				}
+			}
 			s.mu.Lock()
 			s.appendMessageLocked(state, ChatMessage{
 				Role:       "tool",
@@ -340,6 +394,9 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				ToolCallID: call.ID,
 				Content:    content,
 				IsError:    isError,
+				Kind:       "tool",
+				TaskID:     taskID,
+				Status:     toolStatus,
 			})
 			s.mu.Unlock()
 			s.emitSessionUpdated(state.id)
@@ -389,7 +446,13 @@ func (s *AgentService) finishRun(state *sessionState) {
 // 使用：runLoop 遇到不可恢复错误或超过轮数；边界：不泄露请求头与密钥。
 func (s *AgentService) failRun(state *sessionState, message string) {
 	s.mu.Lock()
-	s.appendMessageLocked(state, ChatMessage{Role: "assistant", Content: "执行失败：" + message, IsError: true})
+	s.appendMessageLocked(state, ChatMessage{
+		Role:    "assistant",
+		Content: "执行失败：" + message,
+		IsError: true,
+		Kind:    "final",
+		Status:  "error",
+	})
 	state.status = agentConstant.StatusError
 	s.lastError = message
 	s.mu.Unlock()
@@ -400,7 +463,12 @@ func (s *AgentService) failRun(state *sessionState, message string) {
 // 使用：runLoop 检测到 ctx 取消；边界：保留已产生的消息与工具结果。
 func (s *AgentService) cancelRun(state *sessionState) {
 	s.mu.Lock()
-	s.appendMessageLocked(state, ChatMessage{Role: "assistant", Content: "已停止本次回复。"})
+	s.appendMessageLocked(state, ChatMessage{
+		Role:    "assistant",
+		Content: "已停止本次回复。",
+		Kind:    "final",
+		Status:  "canceled",
+	})
 	state.status = agentConstant.StatusIdle
 	s.mu.Unlock()
 	s.emitSessionUpdated(state.id)

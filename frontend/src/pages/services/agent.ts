@@ -63,6 +63,10 @@ export interface AgentChatMessage {
   toolName?: string
   toolCallId?: string
   isError?: boolean
+  kind?: 'user' | 'intermediate' | 'tool' | 'final' | 'system_notice'
+  groupId?: string
+  taskId?: string
+  status?: 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
   createdAt: number
 }
 
