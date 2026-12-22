@@ -1,6 +1,8 @@
 import appIconUrl from '../../../assets/images/appicon.png'
 import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../../pages/services/server'
+import {MAX_SPHERE_BLUEPRINT_TEXT_BYTES} from '../../../packages/dyson-sphere/src/blueprint'
+import {buildForumAvatarProxyUrl} from '../../../services/forum'
 import {isBlueprintPack} from '../../../services/market'
 import type {ForumBodyBlock, ForumResource} from '../../../types/forum'
 import type {
@@ -13,6 +15,11 @@ import type {
   ResourceType,
   ReviewState,
 } from '../../../types/market'
+import {
+  drawCanvasEmojiLines,
+  layoutCanvasEmojiText,
+  preloadCanvasEmojiImages,
+} from '../../../utils/canvas-emoji-text'
 import {parseForumMarkdown} from '../../../utils/forum-markdown'
 import {formatDate, formatFileSize} from '../../../utils/format'
 import {createQrCodeMatrix} from '../../../utils/qrcode'
@@ -85,7 +92,7 @@ export const RESOURCE_TYPES: readonly ResourceTypeMeta[] = [
     importLabel: '一键导入球壳库',
     supportsLibraryPicker: true,
     supportsInlineCode: true,
-    defaultMaxBytes: 16 * 1024 * 1024,
+    defaultMaxBytes: MAX_SPHERE_BLUEPRINT_TEXT_BYTES,
     defaultExtensions: ['.txt'],
     codeTag: 'DYBP',
   },
@@ -196,7 +203,7 @@ export function handleMarketAvatarError(event: Event): void {
 
 export function limitBytesFor(limits: MarketLimits | undefined, kind: ResourceType | 'cover'): number {
   const remote = limits?.maxBytes?.[kind]
-  if (remote && remote > 0) return remote
+  if (remote && remote > 0) return kind === 'shell' ? Math.min(remote, MAX_SPHERE_BLUEPRINT_TEXT_BYTES) : remote
   if (kind === 'cover') return 5 * 1024 * 1024
   return resourceTypeMeta(kind).defaultMaxBytes
 }
@@ -354,23 +361,52 @@ const MARKET_CARD_PALETTES: Record<MarketShareTheme, MarketCardPalette> = {
   },
 }
 
+function hasDesktopAvatarProxy(): boolean {
+  return Boolean((window as Window & {go?: {forum?: {ForumService?: Record<string, unknown>}}}).go?.forum?.ForumService)
+}
+
+// 说明：Canvas 2D 绘制跨域作者头像会触发 CORS 拦阻或污染导出，桌面端统一经 Wails 同源头像代理读取真实头像。
+function resolveMarketCanvasAvatarUrl(raw?: string): string {
+  const resolved = resolveMarketAvatar(raw)
+  if (!resolved || resolved === defaultAvatarUrl) return defaultAvatarUrl
+  if (resolved.startsWith('data:') || resolved.startsWith('blob:') || resolved.startsWith('/') || resolved.startsWith('./')) {
+    return resolved
+  }
+  if (hasDesktopAvatarProxy()) {
+    return buildForumAvatarProxyUrl(resolved) || defaultAvatarUrl
+  }
+  return resolved
+}
+
 function loadCanvasImage(src?: string, timeoutMs = 2600): Promise<HTMLImageElement | null> {
   const clean = (src || '').trim()
   if (!clean) return Promise.resolve(null)
   return new Promise((resolve) => {
     const img = new Image()
+    img.decoding = 'async'
     if (!clean.startsWith('data:') && !clean.startsWith('blob:') && !clean.startsWith('/') && !clean.startsWith('./')) {
       img.crossOrigin = 'anonymous'
     }
-    const timer = window.setTimeout(() => resolve(null), timeoutMs)
+    let settled = false
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = window.setTimeout(() => finish(null), timeoutMs)
     img.onload = () => {
-      window.clearTimeout(timer)
-      resolve(img.naturalWidth > 0 ? img : null)
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        finish(null)
+        return
+      }
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => undefined).finally(() => finish(img))
+      } else {
+        finish(img)
+      }
     }
-    img.onerror = () => {
-      window.clearTimeout(timer)
-      resolve(null)
-    }
+    img.onerror = () => finish(null)
     img.src = clean
   })
 }
@@ -515,12 +551,13 @@ export async function renderMarketShareCard(
   theme: MarketShareTheme,
 ): Promise<HTMLCanvasElement> {
   const res = input.resource
-  const resolvedAvatarSrc = resolveMarketAvatar(res.author?.avatar)
-  const [coverImg, appIconImg, remoteAvatarImg, fallbackAvatarImg] = await Promise.all([
+  const canvasAvatarSrc = resolveMarketCanvasAvatarUrl(res.author?.avatar)
+  const [coverImg, appIconImg, remoteAvatarImg, fallbackAvatarImg, emojiImages] = await Promise.all([
     loadCanvasImage(input.coverDataUrl),
     loadCanvasImage(appIconUrl),
-    resolvedAvatarSrc !== defaultAvatarUrl ? loadCanvasImage(resolvedAvatarSrc, 1400) : Promise.resolve(null),
+    canvasAvatarSrc !== defaultAvatarUrl ? loadCanvasImage(canvasAvatarSrc, 2600) : Promise.resolve(null),
     loadCanvasImage(defaultAvatarUrl),
+    preloadCanvasEmojiImages(res.summary),
   ])
   const avatarImg = remoteAvatarImg ?? fallbackAvatarImg
   const palette = MARKET_CARD_PALETTES[theme]
@@ -538,8 +575,21 @@ export async function renderMarketShareCard(
   const titleLines = wrapCanvasText(measure, cleanTitle, CARD_CONTENT_W, 2)
 
   const summaryFont = `400 13px ${FONT_UI}`
+  const summaryLineH = 22
   measure.font = summaryFont
-  const summaryLines = res.summary ? wrapCanvasText(measure, res.summary, CARD_CONTENT_W, 3) : []
+  const summaryLayout = res.summary
+    ? layoutCanvasEmojiText(measure, res.summary, emojiImages, {
+      maxWidth: CARD_CONTENT_W,
+      maxLines: 3,
+      lineHeight: summaryLineH,
+      emojiSize: 19,
+      emojiPadX: 2,
+      allowLarge: true,
+      largeEmojiSize: 30,
+      largeEmojiGap: 6,
+      largeLineHeight: 34,
+    })
+    : {lines: [], lineHeight: summaryLineH, isLarge: false}
 
   // 提炼最多 4 枚有效自定义标签，采用无框编辑刊物排印，避免在正文区堆砌标签胶囊或数据方框
   const cleanTags = (res.tags ?? [])
@@ -550,7 +600,9 @@ export async function renderMarketShareCard(
   const bodyTop = CARD_COVER_H
   const folioH = 20
   const titleBlockH = Math.max(1, titleLines.length) * titleLineH
-  const summaryBlockH = summaryLines.length > 0 ? 11 + summaryLines.length * 21 : 0
+  const summaryBlockH = summaryLayout.lines.length > 0
+    ? 11 + summaryLayout.lines.length * summaryLayout.lineHeight
+    : 0
   const tagsBlockH = cleanTags.length > 0 ? 14 + 18 : 0
   const authorTopGap = cleanTags.length > 0 ? 18 : 22
   const authorBlockH = 24
@@ -639,12 +691,12 @@ export async function renderMarketShareCard(
   titleLines.forEach((line, idx) => ctx.fillText(line, CARD_PAD, y + idx * titleLineH))
   y += titleBlockH
 
-  if (summaryLines.length > 0) {
+  if (summaryLayout.lines.length > 0) {
     y += 11
     ctx.font = summaryFont
     ctx.fillStyle = palette.textBody
-    summaryLines.forEach((line, idx) => ctx.fillText(line, CARD_PAD, y + idx * 21))
-    y += summaryLines.length * 21
+    drawCanvasEmojiLines(ctx, summaryLayout, CARD_PAD, y)
+    y += summaryLayout.lines.length * summaryLayout.lineHeight
   }
 
   // 4. 可选无框轻标签行（#标签1  #标签2）

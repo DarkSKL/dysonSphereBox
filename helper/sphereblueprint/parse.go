@@ -18,21 +18,29 @@ import (
 
 // 职责：限制单次预览的内存；使用：在摘要或解压分配前检查；边界：包含空白的输入也计入文本限额。
 const (
-	// maxTextBytes 限制传入文本为 8 MiB。
-	maxTextBytes = 8 << 20
+	// MaxTextBytes 职责：限制球壳原文为 16 MiB；使用：本地导入、市场预检和解析；边界：不改变解压或对象数量上限。
+	MaxTextBytes = 16 << 20
+	// maxHeaderBytes 职责：限制 DYBP 信封头的长度；使用：分割头部字段前校验；边界：不计入正文和校验尾部。
+	maxHeaderBytes = 4096
 	// maxPayloadBytes 限制解压后的结构及涂装为 16 MiB。
 	maxPayloadBytes = 16 << 20
 )
 
 // Parse 职责：从原文还原球壳和轨道；使用：Wails 绑定和离线校验；边界：遇到未知版本或任何损坏均不返回半成品。
 func Parse(code string) (*Blueprint, error) {
-	if len(code) > maxTextBytes {
-		return nil, errors.New("球壳蓝图文本超过 8 MiB")
+	if len(code) > MaxTextBytes {
+		return nil, fmt.Errorf("球壳蓝图文本超过 %d MiB", MaxTextBytes>>20)
 	}
 	code = strings.TrimSpace(code)
+	if !strings.HasPrefix(code, "DYBP:") {
+		return nil, errors.New("球壳蓝图缺少 DYBP: 开头")
+	}
 	header, body, ok := strings.Cut(code, `"`)
-	if !ok || !strings.HasPrefix(header, "DYBP:") || len(header) > 4096 {
-		return nil, errors.New("需要以 DYBP: 开头的戴森球蓝图")
+	if len(header) > maxHeaderBytes {
+		return nil, fmt.Errorf("球壳蓝图头部超过 %d 字节", maxHeaderBytes)
+	}
+	if !ok {
+		return nil, errors.New("球壳蓝图编码不完整，缺少负载起始引号")
 	}
 	fields := strings.Split(header[5:], ",")
 	if len(fields) != 5 || fields[0] != "0" {
@@ -49,7 +57,13 @@ func Parse(code string) (*Blueprint, error) {
 		return nil, err
 	}
 	encoded, signature, ok := strings.Cut(body, `"`)
-	if !ok || len(signature) != 32 || blueprint.MD5F([]byte(code[:len(header)+1+len(encoded)])) != signature {
+	if !ok {
+		return nil, errors.New("球壳蓝图编码不完整，缺少负载结束引号")
+	}
+	if encoded == "" || len(signature) != 32 {
+		return nil, errors.New("球壳蓝图正文或校验尾部不完整")
+	}
+	if blueprint.MD5F([]byte(code[:len(header)+1+len(encoded)])) != signature {
 		return nil, errors.New("球壳蓝图 MD5F 签名不匹配")
 	}
 	payload, err := decompress(encoded)

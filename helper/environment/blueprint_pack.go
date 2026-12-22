@@ -6,7 +6,6 @@ package environment
 
 import (
 	"archive/zip"
-	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,53 +13,39 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"DysonSphereBox/helper/modDependence/fileops"
 )
 
-// extractZipFile 将蓝图合集单文件写入隔离暂存目录并限制正文大小。
-// 职责：复用合集专属的 2 MiB 单文件上限，同时拒绝符号链接和不安全父目录。
-// 使用：importBlueprintPack 在已完成中央目录预检后调用。
-// 边界：不负责整包条目计数和总量预检，调用方必须先调用 packFiles。
-func extractZipFile(file *zip.File, targetPath string, limit int64) error {
-	if file.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("蓝图合集含符号链接条目: %s", file.Name)
-	}
-	if err := fileops.EnsureSafeDirectory(filepath.Dir(targetPath), filepath.Dir(targetPath)); err != nil {
-		return err
-	}
-	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("蓝图目标文件不能是符号链接: %s", targetPath)
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
+// blueprintPackFileLimit 职责：限制单个合集成员正文；使用：目录表和解压读取；边界：仅适用于任务中的 ZIP 合集。
+const blueprintPackFileLimit = 2 << 20
+
+// readBlueprintPackEntry 职责：有界读取并校验合集成员；使用：目录表预检通过后的发布检查与本机入库。
+// 边界：每次只保留一个成员，普通说明可保存，声明为蓝图的无效编码会使整包失败。
+func readBlueprintPackEntry(file *zip.File) (text, kind string, err error) {
 	source, err := file.Open()
 	if err != nil {
-		return fmt.Errorf("打开蓝图条目失败: %w", err)
+		return "", "", err
 	}
 	defer source.Close()
-	target, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	data, err := io.ReadAll(io.LimitReader(source, blueprintPackFileLimit+1))
 	if err != nil {
-		return fmt.Errorf("创建蓝图目标文件失败: %w", err)
+		return "", "", err
 	}
-	written, copyErr := io.Copy(target, io.LimitReader(source, limit+1))
-	closeErr := target.Close()
-	if copyErr != nil {
-		return fmt.Errorf("复制蓝图条目失败: %w", copyErr)
+	if len(data) > blueprintPackFileLimit || uint64(len(data)) != file.UncompressedSize64 {
+		return "", "", fmt.Errorf("蓝图文件解压体积不符或超过 2 MiB")
 	}
-	if written > limit {
-		return fmt.Errorf("蓝图文件解压大小超过上限 %d MiB", limit>>20)
+	text = string(data)
+	kind, err = ValidateBlueprintText(text)
+	if err != nil {
+		return "", "", err
 	}
-	if closeErr != nil {
-		return fmt.Errorf("关闭蓝图目标文件失败: %w", closeErr)
-	}
-	return nil
+	return text, kind, nil
 }
 
 // BlueprintPackResult 职责：交付实际入库位置；使用：导入提示和定位；边界：成功后才返回。
 type BlueprintPackResult struct {
-	// Count 职责：已导入数量；使用：完成提示；边界：忽略元数据和目录。
+	// Count 职责：记录可解析的蓝图数量；使用：完成提示；边界：普通说明保留原文且不计入。
 	Count int `json:"count"`
 	// FolderName 职责：最终目录名；使用：列表定位；边界：可能含避重后缀。
 	FolderName string `json:"folderName"`
@@ -119,7 +104,7 @@ func packFiles(files []*zip.File) (map[string]*zip.File, error) {
 			return nil, fmt.Errorf("蓝图合集仅接受路径唯一的 .txt 文件")
 		}
 		seen[strings.ToLower(name)] = true
-		if file.UncompressedSize64 > 2<<20 || total+file.UncompressedSize64 > 128<<20 {
+		if file.UncompressedSize64 > blueprintPackFileLimit || total+file.UncompressedSize64 > 128<<20 {
 			return nil, fmt.Errorf("蓝图合集解压体积超限")
 		}
 		total += file.UncompressedSize64
@@ -131,19 +116,27 @@ func packFiles(files []*zip.File) (map[string]*zip.File, error) {
 	return entries, nil
 }
 
-// ValidateBlueprintPack 职责：复用整合包安全目录检查；使用：蓝图 ZIP 发布前；边界：不展开文件，导入时仍完整检查正文。
+// ValidateBlueprintPack 职责：校验目录表和每个成员的正文；使用：蓝图 ZIP 发布前；边界：逐个有界读取，不写入文件。
 func ValidateBlueprintPack(path string) error {
 	reader, err := zip.OpenReader(path)
 	if err != nil {
 		return fmt.Errorf("蓝图整合包损坏")
 	}
 	defer reader.Close()
-	_, err = packFiles(reader.File)
-	return err
+	entries, err := packFiles(reader.File)
+	if err != nil {
+		return err
+	}
+	for name, file := range entries {
+		if _, _, err := readBlueprintPackEntry(file); err != nil {
+			return fmt.Errorf("蓝图合集中的 %s 无效：%w", name, err)
+		}
+	}
+	return nil
 }
 
 // ImportBlueprintPack 职责：验证 ZIP 并按子目录入库；使用：环境服务和临时目录测试；边界：最多 500 条、总计 128 MiB、单文件 2 MiB。
-// 逻辑流：检查目录和容量 => 有界解压至隔离目录 => 校验文本并复用单文件入库 => 原子提交完整目录。
+// 逻辑流：检查目录和容量 => 逐个读取并校验文本 => 写入隔离目录 => 原子提交完整目录。
 func ImportBlueprintPack(root, archive, title string) (BlueprintPackResult, error) {
 	return importBlueprintPack(root, archive, title, "")
 }
@@ -176,22 +169,22 @@ func importBlueprintPack(root, archive, title, forcedFolder string) (BlueprintPa
 		return result, err
 	}
 	defer os.RemoveAll(stage)
-	raw, ready := filepath.Join(stage, "raw"), filepath.Join(stage, "ready")
+	ready := filepath.Join(stage, "ready")
+	count := 0
 	for name, file := range entries {
-		path := filepath.Join(raw, filepath.FromSlash(name))
-		if !fileops.IsSubPath(raw, path) {
+		path := filepath.Join(ready, filepath.FromSlash(name))
+		if !fileops.IsSubPath(ready, path) {
 			return result, fmt.Errorf("蓝图路径越界")
 		}
-		if err := extractZipFile(file, path, 2<<20); err != nil {
+		text, kind, err := readBlueprintPackEntry(file)
+		if err != nil {
+			return result, fmt.Errorf("蓝图合集中的 %s 无效：%w", name, err)
+		}
+		if _, err := WriteTextFileIntoRootSafely(filepath.Dir(path), filepath.Base(path), text, false); err != nil {
 			return result, err
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || uint64(len(data)) != file.UncompressedSize64 || !utf8.Valid(data) || len(bytes.TrimSpace(data)) == 0 || bytes.ContainsRune(data, 0) {
-			return result, fmt.Errorf("合集中的蓝图必须为非空 UTF-8 文本")
-		}
-		dir := filepath.Join(ready, filepath.Dir(filepath.FromSlash(name)))
-		if _, err := ImportFilesIntoRootSafely([]string{path}, dir); err != nil {
-			return result, err
+		if kind != "" {
+			count++
 		}
 	}
 	base := packTitle(title)
@@ -210,7 +203,7 @@ func importBlueprintPack(root, archive, title, forcedFolder string) (BlueprintPa
 			}
 			return result, fmt.Errorf("提交蓝图合集目录失败: %w", err)
 		}
-		return BlueprintPackResult{Count: len(entries), FolderName: name, FolderPath: dest}, nil
+		return BlueprintPackResult{Count: count, FolderName: name, FolderPath: dest}, nil
 	}
 	return result, fmt.Errorf("蓝图库存在过多同名目录")
 }

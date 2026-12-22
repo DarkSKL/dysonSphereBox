@@ -18,7 +18,6 @@ import (
 	envHelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/forum"
 	h "DysonSphereBox/helper/market"
-	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/system"
 	"DysonSphereBox/helper/system/account"
 	"DysonSphereBox/service/environment"
@@ -63,12 +62,12 @@ func (s *MarketService) ImportSave(key string, id uint) (ImportResult, error) {
 	return s.importResource(key, id, "save")
 }
 
-// acquire 职责：复核登录态详情并取得蓝图码或校验过的文件；使用：导入及另存；边界：按会话键固定服务器与账号，不为内联蓝图调用下载接口。
+// acquire 职责：读取最新登录态详情并取得同版正文或校验过的文件；使用：导入及另存；边界：内联资源不调用下载接口。
 func (s *MarketService) acquire(key string, id uint, kind string) (api.ResourceDetailDTO, string, *forum.VerifiedDownload, error) {
 	if key == "" {
 		return api.ResourceDetailDTO{}, "", nil, h.Failure("unauthorized", "请先登录再下载资源")
 	}
-	r, err := s.GetResourceDetail(key, id)
+	r, err := s.RefreshResourceDetail(key, id)
 	if err != nil {
 		return r, "", nil, err
 	}
@@ -76,7 +75,7 @@ func (s *MarketService) acquire(key string, id uint, kind string) (api.ResourceD
 		return r, "", nil, h.Failure("invalid", "资源类型不匹配或当前不可下载")
 	}
 	if r.Source == "inline" && (r.ResourceType == "blueprint" || r.ResourceType == "shell") {
-		preview, err := s.GetBlueprintPreview(key, id)
+		preview, err := h.ReadResourcePreview(s.ctx(), key, r)
 		if err != nil {
 			return r, "", nil, err
 		}
@@ -140,9 +139,14 @@ func (s *MarketService) importVerified(server string, r api.ResourceDetailDTO, c
 		})
 	}
 	var err error
-	if r.ResourceType == "mod" {
+	switch r.ResourceType {
+	case "mod":
 		err = (environment.ModImportSession{}).Run(run)
-	} else {
+	case "mecha", "shell":
+		err = envHelper.WithManagedAssetWriteLock(func() error {
+			return run(environment.EnvironmentManagerService{})
+		})
+	default:
 		err = run(environment.EnvironmentManagerService{})
 	}
 	return result, err
@@ -165,11 +169,22 @@ func (state *importState) apply(index *h.ImportIndex, plan h.ImportPlan) (result
 		return result, err
 	}
 	var snapshot h.ReplaceSnapshot
+	var operationID uint
 	committed := false
 	defer func() {
 		if !committed {
-			if restoreErr := state.rollback(&snapshot, plan.Previous); restoreErr != nil {
+			finishFailed := operationID != 0 && environment.FailedOperationFinishID(err) == operationID
+			restoreErr := state.rollback(&snapshot, plan.Previous)
+			if restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("导入回滚未完成：%w", restoreErr))
+			}
+			if operationID != 0 && err != nil {
+				if logErr := environment.RecordMarketImportRollback(state.env, operationID, err, restoreErr); logErr != nil {
+					err = errors.Join(err, fmt.Errorf("记录市场回滚结果失败：%w", logErr))
+				}
+			}
+			if finishFailed {
+				err = &importFinishFailure{cause: err, restore: restoreErr}
 			}
 		}
 	}()
@@ -179,26 +194,25 @@ func (state *importState) apply(index *h.ImportIndex, plan h.ImportPlan) (result
 	if err := snapshot.Stage(plan); err != nil {
 		return result, err
 	}
-	op, err := state.write(plan)
+	op, err := state.write(plan, &snapshot)
+	operationID = op.OperationID
 	if err != nil {
-		// 写入失败时同名文件可能由其它入口抢先创建，不能凭事后读取到的指纹认领或删除。
-		return result, err
-	}
-	if err := snapshot.Capture(); err != nil {
 		return result, err
 	}
 	if state.oldMod != "" || len(state.oldBlueprints) > 0 {
-		if err := plan.CheckIntegrity(); err != nil {
+		if err := snapshot.CheckPublished(); err != nil {
 			return result, err
 		}
 		if err := state.resume(plan.TargetPaths[0], op.Mods); err != nil {
 			return result, err
 		}
 	}
-	if err := index.Commit(plan, &snapshot); err != nil {
+	committed, err = index.Commit(plan, &snapshot, func(publish func() error) error {
+		return environment.IndexMarketImport(state.env, plan.ResourceType, plan.TargetPaths[0], op, publish)
+	})
+	if err != nil {
 		return result, fmt.Errorf("保存本机导入记录失败：%w", err)
 	}
-	committed = true
 	result = state.receipt(plan, op.Message)
 	h.Record("resource.import", plan.ResourceID)
 	if err := snapshot.Cleanup(); err != nil {
@@ -207,42 +221,40 @@ func (state *importState) apply(index *h.ImportIndex, plan h.ImportPlan) (result
 	return result, nil
 }
 
-// write 职责：按最终选定的位置调用环境服务。使用：暂存结束且新位置为空时执行。
-// 边界：内联资源从预检目标取名，合集直接发布已校验的同卷暂存目录，避免再次解包和二次选名。
-func (state *importState) write(plan h.ImportPlan) (environment.EnvironmentOperationResult, error) {
-	target := plan.TargetPaths[0]
-	name := filepath.Base(target)
-	sources := []string{plan.SourcePath}
+// write 职责：排他发布已校验的来源并记录环境操作。使用：原件暂存成功后执行。
+// 边界：写入凭据来自暂存源；环境服务只复核发布结果，不接管同名目标。
+func (state *importState) write(plan h.ImportPlan, snapshot *h.ReplaceSnapshot) (environment.EnvironmentOperationResult, error) {
+	message := ""
+	inline := plan.SourcePath == ""
 	switch plan.ResourceType {
 	case "blueprint":
-		if plan.TreeSHA256 != "" {
-			root := filepath.Dir(target)
-			if err := fileops.EnsureSafeDirectory(filepath.Dir(root), root); err != nil {
-				return environment.EnvironmentOperationResult{}, err
-			}
-			if err := fileops.MoveNew(plan.SourcePath, target); err != nil {
-				return environment.EnvironmentOperationResult{}, fmt.Errorf("发布蓝图合集失败：%w", err)
-			}
-			return environment.EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个蓝图至 %s", plan.Count, name)}, nil
+		switch {
+		case plan.TreeSHA256 != "":
+			message = fmt.Sprintf("已导入 %d 个蓝图至 %s", plan.Count, filepath.Base(plan.TargetPaths[0]))
+		case inline:
+			message = "蓝图已快速导入"
+		case plan.Count == 0:
+			message = "已保存 1 个文本说明"
+		default:
+			message = "已导入 1 个蓝图文件"
 		}
-		if plan.SourcePath == "" {
-			return state.env.QuickImportBlueprint("", strings.TrimSuffix(name, filepath.Ext(name)), plan.Code)
-		}
-		return state.env.ImportBlueprintFiles("", sources)
 	case "mod":
-		return state.env.ImportMod(sources)
+		message = "已导入 1 个 Mod"
 	case "mecha":
-		return state.env.ImportMechas(sources)
+		message = "已导入 1 个机甲皮肤"
 	case "shell":
-		if plan.SourcePath == "" {
-			return state.env.QuickImportShell(name, plan.Code)
+		message = "已导入 1 个球壳"
+		if inline {
+			message = "球壳已存入本机球壳库"
 		}
-		return state.env.ImportShellFiles(sources)
 	case "save":
-		return state.env.ImportSaves(sources)
+		message = "已导入 1 个存档"
 	default:
 		return environment.EnvironmentOperationResult{}, h.Failure("invalid", "不支持的资源类型")
 	}
+	return environment.RecordMarketImport(state.env, plan.ResourceType, inline, message, func() error {
+		return snapshot.Publish(plan)
+	})
 }
 
 // receipt 职责：按实际目标与启用结果生成回执。使用：复用或成功提交后。边界：不把未匹配的旧蓝图算作已恢复。

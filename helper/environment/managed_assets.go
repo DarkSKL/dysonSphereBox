@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"DysonSphereBox/helper/sphereblueprint"
 )
 
 // ManagedAsset 职责：表示机甲或球壳的一条本地记录；使用：本机列表；边界：实际路径仅供已扫描的本地操作使用。
@@ -38,8 +40,23 @@ type ManagedAsset struct {
 	path, mirror string
 }
 
-// NormalizeShellCode 职责：验证球壳文本；使用：导入、复制和市场内联码；边界：允许 UTF-8 BOM，拒绝其他编码、空正文与二进制。
+// NormalizeShellCode 职责：清理并解析球壳编码；使用：导入、复制和市场内联码；边界：允许 UTF-8 BOM，损坏编码不得入库。
 func NormalizeShellCode(code string) (string, error) {
+	code, err := normalizeShellText(code)
+	if err != nil {
+		return "", err
+	}
+	if _, err := sphereblueprint.Parse(code); err != nil {
+		return "", fmt.Errorf("无法解析球壳蓝图：%w", err)
+	}
+	return code, nil
+}
+
+// normalizeShellText 职责：规范球壳文本外层；使用：列表和预览入口；边界：只校验文本，既有损坏文件仍可在列表管理。
+func normalizeShellText(code string) (string, error) {
+	if len(code) > sphereblueprint.MaxTextBytes {
+		return "", fmt.Errorf("球壳蓝图文本超过 %d MiB", sphereblueprint.MaxTextBytes>>20)
+	}
 	code = stripUTF8BOMAndSpace(code)
 	payload, ok := strings.CutPrefix(code, "DYBP:")
 	if !ok || strings.TrimSpace(payload) == "" || !utf8.ValidString(code) || strings.ContainsRune(code, 0) {
@@ -48,16 +65,25 @@ func NormalizeShellCode(code string) (string, error) {
 	return code, nil
 }
 
-// ReadShellFile 职责：读取单个球壳文本；使用：入库校验与复制；边界：不跟随链接，不读其他后缀。
+// ReadShellFile 职责：读取并验证单个球壳文件；使用：文件入库和市场预检；边界：仅接受可解析的普通 .txt 文件。
 func ReadShellFile(path string) (string, error) {
-	if err := checkAssetFile(path, ".txt"); err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(path)
+	code, err := readShellTextFile(path)
 	if err != nil {
 		return "", err
 	}
-	return NormalizeShellCode(string(data))
+	return NormalizeShellCode(code)
+}
+
+// readShellTextFile 职责：有界读取球壳文本；使用：扫描和预览；边界：预览器按需解析，不在扫描时解压正文。
+func readShellTextFile(path string) (string, error) {
+	if err := checkAssetFile(path, ".txt"); err != nil {
+		return "", err
+	}
+	code, err := readBlueprintResourceText(path, true)
+	if err != nil {
+		return "", err
+	}
+	return normalizeShellText(code)
 }
 
 // checkAssetFile 职责：校验本机文件来源；使用：批量导入与单文件复核；边界：仅允许无穿越分段的绝对普通文件路径。
@@ -154,7 +180,7 @@ func scanManagedAssets(kind, keyword, targetID string) ([]ManagedAsset, error) {
 				return nil
 			}
 			if kind == "shell" {
-				if _, err := ReadShellFile(path); err != nil {
+				if _, err := readShellTextFile(path); err != nil {
 					return nil
 				}
 			}
@@ -230,12 +256,15 @@ func LoadShellPreviewByID(id string) (ManagedAsset, string, error) {
 	if err != nil {
 		return ManagedAsset{}, "", err
 	}
-	code, err := ReadShellFile(item.path)
+	code, err := readShellTextFile(item.path)
 	return item, code, err
 }
 
 // ShellCode 职责：按当前球壳库编号读取编码；使用：本机复制；边界：不接受前端文件路径。
 func ShellCode(id string) (string, error) {
 	_, code, err := LoadShellPreviewByID(id)
-	return code, err
+	if err != nil {
+		return "", err
+	}
+	return NormalizeShellCode(code)
 }

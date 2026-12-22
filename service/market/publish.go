@@ -29,7 +29,7 @@ func (s *MarketService) SelectUploadFile(kind string) (*env.LibraryCandidate, er
 }
 
 // PrepareDroppedUploadFile 职责：校验经由 Wails 桌面拖入的资源文件并登记上传白名单；使用：创作台资源文件拖放区；边界：仅接受五类资源的合法普通文件，目录请走本机库挑选。
-// 逻辑流：1. 校验资源类型与绝对路径 => 2. Lstat 检查普通非空文件与允许后缀 => 3. 写入本会话已选白名单并返回候选元数据。
+// 逻辑流：1. 校验资源类型与绝对路径 => 2. 检查文件类型和蓝图或球壳正文 => 3. 登记已选文件并返回候选元数据。
 func (s *MarketService) PrepareDroppedUploadFile(kind, rawPath string) (*env.LibraryCandidate, error) {
 	if !h.ValidKind(kind) {
 		return nil, h.Failure("invalid", "资源类型无效")
@@ -50,6 +50,9 @@ func (s *MarketService) PrepareDroppedUploadFile(kind, rawPath string) (*env.Lib
 	}
 	if !h.ValidExtension(kind, filepath.Ext(path)) {
 		return nil, h.Failure("forbiddenFileType", fmt.Sprintf("当前资源类型仅支持 %s 文件", strings.Join(h.ExtensionsFor(kind), " / ")))
+	}
+	if err := h.ValidateBlueprintUploadSource(kind, path); err != nil {
+		return nil, err
 	}
 	s.recordSelected(kind, path)
 	return &env.LibraryCandidate{Path: path, Name: info.Name(), Size: info.Size()}, nil
@@ -191,6 +194,9 @@ func (s *MarketService) selectFile(kind string) (*env.LibraryCandidate, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || !h.ValidExtension(kind, filepath.Ext(path)) {
 		return nil, h.Failure("invalidFile", "请选择支持的普通文件")
+	}
+	if err := h.ValidateBlueprintUploadSource(kind, path); err != nil {
+		return nil, err
 	}
 	s.recordSelected(kind, path)
 	return &env.LibraryCandidate{Path: path, Name: info.Name(), Size: info.Size()}, nil

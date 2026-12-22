@@ -11,6 +11,7 @@ import ResourceTabIcon from '../../components/dysonSphere/environment/resource-t
 import MarketModalsHost from '../../components/dysonSphere/market/market-modals-host.vue'
 import MarketResourceGrid from '../../components/dysonSphere/market/market-resource-grid.vue'
 import {RESOURCE_SORT_OPTIONS} from '../../components/dysonSphere/market/market-helpers'
+import PageTransition from '../../components/layout/page-transition.vue'
 import type {EnvironmentTabId} from '../../composables/dysonSphere/useEnvironmentState'
 import {useResourceMarket} from '../../composables/dysonSphere/useResourceMarket'
 import {accountIsAuthenticated} from '../services/account'
@@ -48,6 +49,7 @@ const marketTypeTabs: readonly MarketTypeTab[] = [
 ]
 
 // =============== 动态细分分类与排序下拉 ===============
+const activeMarketTabKey = computed(() => market.resourceType.value || 'all')
 const isModFilter = computed(() => market.resourceType.value === 'mod')
 
 const filteredResourceCategories = computed(() => {
@@ -240,30 +242,34 @@ const refreshTitle = computed(() => (
         </div>
       </header>
 
-      <!-- ~ 主画廊滚动区 -->
-      <div class="market-scroll">
-        <MarketResourceGrid
-          :items="market.resources.value"
-          :total="market.total.value"
-          :page="market.page.value"
-          :page-size="market.pageSize.value"
-          :loading="market.loading.value"
-          :market-unsupported="market.marketUnsupported.value"
-          :error-message="market.errorMessage.value"
-          :busy-keys="market.busy.value"
-          :get-cover-url="market.getCoverURL"
-          :get-import-status="market.getImportStatus"
-          :show-type-badge="!market.resourceType.value"
-          :has-filter="hasFilters"
-          empty-title="暂无符合条件的社区资源"
-          empty-desc="可以切换资源类型、调整搜索与分类条件，或发布你的第一份社区作品。"
-          @open="market.openDetail($event)"
-          @toggle-like="market.toggleLike($event)"
-          @update:page="market.page.value = $event"
-          @refresh="market.refresh()"
-          @reset-filters="resetFilters"
-        />
-      </div>
+      <!-- ~ 主画廊滚动区（按资源类型页签走全站统一 PageTransition 过渡） -->
+      <!-- * 说明：与本机「资源」页保持一致，切换全部/模组/蓝图/存档/机甲/球壳时执行 out-in 失焦淡入淡出，并自动遵循全局页面动画开关与减少动态偏好 -->
+      <!-- * 边界：仅按 resourceType 变更触发过渡；同页签内搜索、细分分类、排序与翻页保持就地刷新，不重复整页重播 -->
+      <PageTransition>
+        <div :key="activeMarketTabKey" class="market-scroll">
+          <MarketResourceGrid
+            :items="market.resources.value"
+            :total="market.total.value"
+            :page="market.page.value"
+            :page-size="market.pageSize.value"
+            :loading="market.loading.value"
+            :market-unsupported="market.marketUnsupported.value"
+            :error-message="market.errorMessage.value"
+            :busy-keys="market.busy.value"
+            :get-cover-url="market.getCoverURL"
+            :get-import-status="market.getImportStatus"
+            :show-type-badge="!market.resourceType.value"
+            :has-filter="hasFilters"
+            empty-title="暂无符合条件的社区资源"
+            empty-desc="可以切换资源类型、调整搜索与分类条件，或发布你的第一份社区作品。"
+            @open="market.openDetail($event)"
+            @toggle-like="market.toggleLike($event)"
+            @update:page="market.page.value = $event"
+            @refresh="market.refresh()"
+            @reset-filters="resetFilters"
+          />
+        </div>
+      </PageTransition>
 
       <!-- ~ 资源详情、分享卡片、举报与分享码弹窗宿主 -->
       <MarketModalsHost
@@ -310,6 +316,8 @@ const refreshTitle = computed(() => (
 
 // =============== 单行 44px 极简命令栏（左 6 项底线筛选 + 右紧凑搜索/筛选/分享码/刷新） ===============
 .market-command-bar {
+  position: relative;
+  z-index: 1;
   display: flex;
   height: 44px;
   flex-shrink: 0;

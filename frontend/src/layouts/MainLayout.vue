@@ -63,7 +63,11 @@ import {serverAddressReady, serverEffectiveAddress} from '../pages/services/serv
 const route = useRoute()
 const message = useMessage()
 useModSourceSwitch()
-const {openTabsCount: studioOpenTabsCount, hasDirtyTabs: studioHasDirtyTabs} = useCreatorStudio()
+const {
+  openTabsCount: studioOpenTabsCount,
+  hasDirtyTabs: studioHasDirtyTabs,
+  hasSubmittingTabs: studioHasSubmittingTabs,
+} = useCreatorStudio()
 const isGlobalMenuOpen = ref(false)
 const isAccountModalOpen = ref(false)
 const isAccountAuthenticated = accountIsAuthenticated
@@ -516,6 +520,10 @@ const toggleMaximizeWindow = (): void => {
 }
 
 const closeWindow = (): void => {
+  if (studioHasSubmittingTabs.value) {
+    message.warning('正在上传资源文件，请勿关闭盒子')
+    return
+  }
   Quit()
 }
 </script>
@@ -1376,9 +1384,9 @@ const closeWindow = (): void => {
 }
 
 // =============== 左侧常驻赞助入口按钮 ===============
-// 说明：复用 .app-rail-button 尺寸体系，日间采用古铜金 #9b6c14、夜间采用恒星金 #ffc93a 克制暖金点缀。
+// 说明：复用 .app-rail-button 尺寸体系，日间采用璀璨金 #d49408、夜间采用恒星金 #ffc93a 克制暖金点缀。
 .app-rail-sponsor-button {
-  --rail-sponsor-gold: #9b6c14;
+  --rail-sponsor-gold: #d49408;
 
   position: relative;
   flex: 0 0 auto;
@@ -1570,39 +1578,84 @@ const closeWindow = (): void => {
   white-space: nowrap;
 }
 
+// =============== 导航项计数徽标（创作台标签数） ===============
+// 说明：展开态以紧凑胶囊靠右对齐；收起态与窄窗图标模式下转为不透明右上角角标，
+//       配合底色隔离环彻底避开图标笔划与左上/右下括角流光。
 .app-nav-badge {
-  margin-left: auto;
+  --nav-badge-bg: var(--ds-brand);
+  --nav-badge-fg: var(--ds-brand-contrast-text);
+  --nav-badge-shadow: 0 2px 6px rgb(0 0 0 / 0.16);
+  --nav-badge-dirty-bg: linear-gradient(135deg, #f5ca48 0%, #e4a310 100%);
+  --nav-badge-dirty-fg: #261600;
+  --nav-badge-dirty-shadow: 0 2px 6px rgb(216 150 8 / 0.3);
+
+  display: inline-flex;
   min-width: 18px;
   height: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
   padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 26%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ds-brand) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ds-brand) 36%, transparent);
+  background: color-mix(in srgb, var(--ds-brand) 10%, var(--ds-bg-panel-elevated));
   color: var(--ds-brand);
+  font-family: var(--ds-font-display);
   font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
-  flex-shrink: 0;
+  line-height: 1;
+  pointer-events: none;
 
   &.is-dirty {
-    background: var(--ds-warning-bg);
+    border-color: rgb(224 166 28 / 0.56);
+    background: linear-gradient(135deg, #fff8de 0%, #fcedb8 100%);
+    color: #a86c00;
+  }
+}
+
+:root[data-theme='dark'] .app-nav-badge {
+  --nav-badge-shadow: 0 2px 8px rgb(76 194 255 / 0.34);
+  --nav-badge-dirty-bg: #ffc15a;
+  --nav-badge-dirty-fg: #181002;
+  --nav-badge-dirty-shadow: 0 2px 8px rgb(255 193 90 / 0.34);
+
+  &.is-dirty {
     border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
     color: var(--ds-warning);
   }
 }
 
 .app-shell.is-sidebar-collapsed .app-nav-badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: -3px;
+  right: -3px;
+  z-index: 2;
+  min-width: 16px;
+  height: 16px;
   margin-left: 0;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  font-size: 9.5px;
-  line-height: 13px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--nav-badge-bg);
+  color: var(--nav-badge-fg);
+  box-shadow:
+    0 0 0 2px var(--ds-bg-shell),
+    var(--nav-badge-shadow);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+
+  &.is-dirty {
+    border: 0;
+    background: var(--nav-badge-dirty-bg);
+    color: var(--nav-badge-dirty-fg);
+    box-shadow:
+      0 0 0 2px var(--ds-bg-shell),
+      var(--nav-badge-dirty-shadow);
+  }
 }
 
 .app-nav-link:hover:not(.app-nav-link-active) {
@@ -1997,6 +2050,36 @@ const closeWindow = (): void => {
   .app-nav-link {
     justify-content: center;
     padding: 0;
+  }
+
+  .app-nav-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    z-index: 2;
+    min-width: 16px;
+    height: 16px;
+    margin-left: 0;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--nav-badge-bg);
+    color: var(--nav-badge-fg);
+    box-shadow:
+      0 0 0 2px var(--ds-bg-shell),
+      var(--nav-badge-shadow);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+
+    &.is-dirty {
+      border: 0;
+      background: var(--nav-badge-dirty-bg);
+      color: var(--nav-badge-dirty-fg);
+      box-shadow:
+        0 0 0 2px var(--ds-bg-shell),
+        var(--nav-badge-dirty-shadow);
+    }
   }
 
   .app-header {

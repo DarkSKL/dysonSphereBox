@@ -7,6 +7,8 @@ import type {quant} from '../../../../wailsjs/go/models'
 import {exactSelfRecycleRates, exactSpareRate, exactToInputText, formatExactTooltip, formatRatDisplay, isPositiveExactValue, parseExactOrNumber, ratToNumber} from '../../../pages/services/dysonSphere/factory-exact'
 import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import ItemIcon from './item-icon.vue'
+import TargetRateInput from './target-rate-input'
+import type {WorkspaceTarget} from '../../../composables/dysonSphere/useQuantWorkspace'
 
 // =============== 节点交互上下文 ===============
 // 说明：编辑配置、精确格式化、扩展面板开启与拖线触发器由画布统一注入；节点只负责渲染读数、端口与内嵌操作坞。
@@ -22,7 +24,9 @@ export interface FactoryNodeContext {
   itemName: (id: number) => string
   setRecipe: (itemId: number, choice: number) => void
   setOverride: (itemId: number, patch: Partial<{building: number; productionMode: number; increasePoints: number}>, recipeId?: number) => void
-  setTargetRate: (itemId: number, rate: number) => void
+  targetFor: (itemId: number) => WorkspaceTarget | undefined
+  editTargetRate: (targetKey: number, text: string) => void
+  commitTargetRate: (targetKey: number) => void
   addTargetItem: (itemId: number, rate?: number, rateExact?: string) => void
   removeTarget: (itemId: number) => void
   canRemoveTarget: boolean
@@ -48,6 +52,7 @@ export interface FactoryNodeContext {
 }
 
 const props = defineProps<{id: string; data: FlowNodeData; selected: boolean; context: FactoryNodeContext}>()
+const target = computed(() => props.data.kind === 'target' ? props.context.targetFor(props.data.itemId) : undefined)
 const production = computed(() => props.data.production)
 const recipeId = computed(() => production.value?.recipeId)
 const override = computed(() => props.context.override(props.data.itemId, recipeId.value))
@@ -312,18 +317,8 @@ const onExtendMouseDown = (event: MouseEvent, itemId = props.data.itemId): void 
 
     <!-- 目标 / 定量原输入内联速率微调（非产线节点仅在有显式可编辑速率时出现） -->
     <template v-else>
-      <div v-if="data.kind === 'target' && data.hasExplicitTarget" class="fnode-inline-edit nodrag nowheel">
-        <n-input-number
-          size="tiny"
-          class="inline-rate-input"
-          :value="data.expectedRate"
-          :min="0.000001"
-          :max="1000000000"
-          :show-button="false"
-          :disabled="context.locked"
-          aria-label="期望目标产量"
-          @update:value="value => value && context.setTargetRate(data.itemId, value)"
-        ><template #suffix>/min</template></n-input-number>
+      <div v-if="target" class="fnode-inline-edit nodrag nowheel">
+        <TargetRateInput class="inline-rate-input" :target="target" :disabled="context.locked" @edit="context.editTargetRate" @commit="context.commitTargetRate" />
       </div>
       <div v-else-if="data.kind === 'source' && data.isSeedInput && data.fixedSupply" class="fnode-inline-edit nodrag nowheel">
         <n-input-number

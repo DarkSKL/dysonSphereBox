@@ -138,10 +138,13 @@ func (state *importState) suspend(old *h.LocalImportRecord) error {
 			return fmt.Errorf("未找到市场原先登记的模组，请刷新后重试")
 		}
 		if item.State == envHelper.EnvironmentStateEnabled {
-			if _, err := state.env.DisableMod(item.ID); err != nil {
+			_, err := state.env.DisableMod(item.ID)
+			if environment.OperationApplied(err) {
+				state.oldMod = item.ID
+			}
+			if err != nil {
 				return err
 			}
-			state.oldMod = item.ID
 		}
 	case "blueprint":
 		items, err := state.blueprintsAt(old.TargetPaths[0], true)
@@ -149,10 +152,13 @@ func (state *importState) suspend(old *h.LocalImportRecord) error {
 			return err
 		}
 		for _, item := range items {
-			if _, err := state.env.DisableBlueprint(item.id); err != nil {
+			_, err := state.env.DisableBlueprint(item.id)
+			if environment.OperationApplied(err) {
+				state.oldBlueprints = append(state.oldBlueprints, item)
+			}
+			if err != nil {
 				return err
 			}
-			state.oldBlueprints = append(state.oldBlueprints, item)
 		}
 	}
 	return nil
@@ -165,10 +171,13 @@ func (state *importState) resume(target string, mods []environment.EnvironmentMo
 		if err != nil {
 			return err
 		}
-		if _, err := state.env.EnableMod(item.ID); err != nil {
+		_, err = state.env.EnableMod(item.ID)
+		if environment.OperationApplied(err) {
+			state.newMod = item.ID
+		}
+		if err != nil {
 			return err
 		}
-		state.newMod = item.ID
 	}
 	if len(state.oldBlueprints) == 0 {
 		return nil
@@ -183,10 +192,13 @@ func (state *importState) resume(target string, mods []environment.EnvironmentMo
 	}
 	for _, old := range state.oldBlueprints {
 		if id := ids[old.rel]; id != "" {
-			if _, err := state.env.EnableBlueprint(id); err != nil {
+			_, err := state.env.EnableBlueprint(id)
+			if environment.OperationApplied(err) {
+				state.newBlueprints = append(state.newBlueprints, id)
+			}
+			if err != nil {
 				return err
 			}
-			state.newBlueprints = append(state.newBlueprints, id)
 		}
 	}
 	return nil

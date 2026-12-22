@@ -5,6 +5,7 @@ package modDependence
 // 边界：不提供游戏内踢人或延迟管理，不修改存档，选择取消不落盘。
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -18,9 +19,15 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// ReadServerLog 职责：获取固定日志尾部；使用：开服页自动刷新；边界：只允许 bepInEx/unity 来源，无文件返回空态，不产生轮询审计噪音。
+// ReadServerLog 职责：获取固定日志尾部；使用：开服页自动刷新；边界：只允许 bepinex/unity 来源，未配置目录或无文件时返回空态，保留配置读取与日志 I/O 错误。
 func (service *HeadlessService) ReadServerLog(source string) (*headlessContract.HeadlessLogSnapshot, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
+	if errors.Is(err, gamepath.ErrGameDirNotConfigured) {
+		if _, err := console.LogPath("", source); err != nil {
+			return nil, err
+		}
+		return &headlessContract.HeadlessLogSnapshot{Lines: []headlessContract.HeadlessLogLine{}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

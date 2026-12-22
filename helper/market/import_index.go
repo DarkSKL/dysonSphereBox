@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -151,34 +152,84 @@ func (idx *ImportIndex) reservedTarget(target string) bool {
 	return false
 }
 
-// Commit 职责：按预期指纹核验所有实际副本再写入创建凭据。使用：环境写入和启用成功后的最后一步。
-// 边界：不从落盘后未知内容反推指纹，不允许缺失副本、共享路径或降级。
-func (idx *ImportIndex) Commit(plan ImportPlan, snapshot *ReplaceSnapshot) error {
+// Commit 职责：先复核目标，再协调环境索引与市场索引提交；使用：环境发布和启用成功后。
+// 边界：环境事务内的回调只写索引文件；返回 true 表示市场索引仍已发布，调用方须保留资源。
+func (idx *ImportIndex) Commit(plan ImportPlan, snapshot *ReplaceSnapshot, indexEnvironment func(publish func() error) error) (bool, error) {
 	if plan.Reused || plan.ResourceID != idx.id || !ValidKind(plan.ResourceType) {
-		return fmt.Errorf("市场导入计划无效")
+		return false, fmt.Errorf("市场导入计划无效")
 	}
 	if err := plan.CheckTargets(); err != nil {
-		return err
+		return false, err
 	}
 	if err := plan.LocalImportRecord.CheckIntegrity(); err != nil {
-		return err
+		return false, err
 	}
 	ids := make([]string, len(plan.TargetPaths))
 	for i, target := range plan.TargetPaths {
 		id, err := fileops.FileIdentity(target)
 		if err != nil {
-			return err
+			return false, err
 		}
 		expected := snapshot.created.identity(target)
 		if plan.RepairPath != "" && !strings.EqualFold(target, plan.RepairPath) {
 			expected = idx.previous.identity(target)
 		}
 		if expected == "" || id != expected {
-			return fmt.Errorf("导入后目标已更换，取消登记：%s", target)
+			return false, fmt.Errorf("导入后目标已更换，取消登记：%s", target)
 		}
 		ids[i] = id
 	}
-	return idx.save(plan.LocalImportRecord, ids, plan.Author, plan.Summary)
+	if idx.pending == nil {
+		if err := idx.PrepareWrite(); err != nil {
+			return false, err
+		}
+	}
+	source, err := idx.pending.Stat()
+	if err != nil {
+		return false, err
+	}
+	before := idx.rows
+	published := false
+	err = indexEnvironment(func() error {
+		if err := idx.save(plan.LocalImportRecord, ids, plan.Author, plan.Summary); err != nil {
+			return err
+		}
+		published = true
+		return nil
+	})
+	if err == nil || !published {
+		return published, err
+	}
+	if restoreErr := idx.restorePublishedIndex(before, source); restoreErr != nil {
+		return true, errors.Join(err, fmt.Errorf("未能恢复市场索引，已保留导入资源和旧版备份：%w", restoreErr))
+	}
+	return false, err
+}
+
+// restorePublishedIndex 职责：在市场索引写入成功但 SQLite 最后提交失败时恢复旧记录；使用：导入锁内。
+// 边界：索引对象或内容已变化时保留现场，不覆盖其它写入。
+func (idx *ImportIndex) restorePublishedIndex(before []storedImport, published os.FileInfo) error {
+	current, err := openedResourceInfo(idx.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(published, current) {
+		return fmt.Errorf("市场索引已被替换")
+	}
+	rows, err := readRecords(idx.path)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(rows, idx.rows) {
+		return fmt.Errorf("市场索引内容已变化")
+	}
+	if _, err := movedResourceIdentity(idx.path, published); err != nil {
+		return err
+	}
+	if before == nil {
+		before = []storedImport{}
+	}
+	return writeRecords(idx.path, before, nil)
 }
 
 // RefreshDisplayMeta 职责：在同版本复用时同步标题、版本标签、发布者和卡片简介。
@@ -229,11 +280,18 @@ func (idx *ImportIndex) save(record LocalImportRecord, ids []string, author, sum
 	row := storedImport{LocalImportRecord: record, TargetIDs: ids, Author: author, Summary: summary}
 	file := idx.pending
 	idx.pending = nil
-	for i, old := range idx.rows {
-		if old.ServerURL == idx.server && old.ResourceID == idx.id {
-			idx.rows[i] = row
-			return writeRecords(idx.path, idx.rows, file)
-		}
+	rows := slices.Clone(idx.rows)
+	i := slices.IndexFunc(rows, func(old storedImport) bool {
+		return old.ServerURL == idx.server && old.ResourceID == idx.id
+	})
+	if i < 0 {
+		rows = append(rows, row)
+	} else {
+		rows[i] = row
 	}
-	return writeRecords(idx.path, append(idx.rows, row), file)
+	if err := writeRecords(idx.path, rows, file); err != nil {
+		return err
+	}
+	idx.rows = rows
+	return nil
 }

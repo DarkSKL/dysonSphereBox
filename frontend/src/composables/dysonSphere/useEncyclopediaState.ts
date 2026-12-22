@@ -84,7 +84,8 @@ export function useEncyclopediaState() {
   // =============== 详情与 URL 同步 ===============
   // 说明：显式保存筛选快照到详情链接；刷新、快速关系跳转和关闭抽屉均保持当前浏览上下文。
   function viewQuery(): Record<string, string> {
-    return {category: view.category, ...(searchKeyword.value ? {q: searchKeyword.value} : {}), ...(view.tag ? {tag: view.tag} : {}), ...(view.page > 1 ? {page: String(view.page)} : {})}
+    const keyword = searchKeyword.value.trim()
+    return {category: view.category, ...(keyword ? {q: keyword} : {}), ...(view.tag ? {tag: view.tag} : {}), ...(view.page > 1 ? {page: String(view.page)} : {})}
   }
   function openEntry(key: EncyclopediaKey, remember = true): void {
     if (!resolveCatalogEntry(key)) { message.warning('这个关联条目暂未收录'); return }
@@ -125,6 +126,12 @@ export function useEncyclopediaState() {
   function commitSearch(): void {
     void router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
   }
+  // 说明：两个搜索框的清空键提交空关键词，保留当前分类和分组，刷新时不会恢复旧查询。
+  function clearSearch(): void {
+    searchKeyword.value = ''
+    view.page = 1
+    commitSearch()
+  }
   function selectTag(tag: string): void {
     view.tag = tag
     commitSearch()
@@ -164,10 +171,13 @@ export function useEncyclopediaState() {
   watch(() => route.fullPath, () => {
     if (route.path !== encyclopediaPath) return
     const {category, q, tag, page} = route.query
-    if (typeof category === 'string' && categories.includes(category)) view.category = category as EncyclopediaCategory
-    if (typeof q === 'string') searchKeyword.value = q
-    if (typeof tag === 'string') view.tag = tag
-    if (typeof page === 'string') view.page = Math.max(1, Number.parseInt(page) || 1)
+    // 说明：浏览器前进、后退或进入同页链接时，缺省参数也要覆盖上一条路由的筛选状态。
+    view.category = typeof category === 'string' && categories.includes(category) ? category as EncyclopediaCategory : defaultEncyclopediaCategory
+    const keyword = typeof q === 'string' ? q : ''
+    view.search = view.category === 'achievement' ? '' : keyword
+    view.achievementSearch = view.category === 'achievement' ? keyword : ''
+    view.tag = typeof tag === 'string' ? tag : ''
+    view.page = typeof page === 'string' ? Math.max(1, Number.parseInt(page) || 1) : 1
     void syncDetailRoute()
   }, {immediate: true})
 
@@ -213,5 +223,5 @@ export function useEncyclopediaState() {
     detailTrail.value = []
   })
 
-  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, setColumns, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, selectTag, selectPage, retry: load}
+  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, setColumns, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, clearSearch, selectTag, selectPage, retry: load}
 }

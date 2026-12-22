@@ -4,15 +4,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   ExternalLink,
   Heart,
   LogIn,
   RefreshCw,
   SlidersHorizontal,
-  Users,
   X,
 } from '@lucide/vue'
+import {IconBrandQq} from '@tabler/icons-vue'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
@@ -127,11 +126,11 @@ const handleNavigateCredits = (target: 'wall' | 'my'): void => {
 }
 
 // =============== 展示文案与状态派生 ===============
-// 说明：左栏介绍片段由 SPONSOR_MODAL_COPY 集中配置驱动，表情键按需从社区本地表情库解析；
+// 说明：左栏介绍片段由 SPONSOR_MODAL_COPY 集中配置驱动，关键中文以行内高亮底色突出，表情键按需从社区本地表情库解析；
 //       右栏按钮文案与禁用门禁同步绑定当前顶层卡牌的可直购状态。
 type ResolvedMissionSegment =
   | {readonly kind: 'text'; readonly text: string}
-  | {readonly kind: 'highlight'; readonly text: string; readonly tone: 'gold' | 'teal'}
+  | {readonly kind: 'highlight'; readonly text: string; readonly tone: 'gold' | 'teal' | 'cost'}
   | {readonly kind: 'emoji'; readonly key: string; readonly emoji: ForumEmojiItem | undefined}
 
 const resolveMissionSegments = (
@@ -422,8 +421,8 @@ onBeforeUnmount(() => {
                   <Heart :size="15" :stroke-width="2" />
                 </span>
                 <div class="sm-brand-titles">
-                  <span class="sm-eyebrow">{{ SPONSOR_MODAL_COPY.eyebrow }}</span>
                   <h2 id="sponsor-modal-title" class="sm-title">{{ SPONSOR_MODAL_COPY.title }}</h2>
+                  <span class="sm-subtitle">{{ SPONSOR_MODAL_COPY.eyebrow }}</span>
                 </div>
               </header>
 
@@ -480,14 +479,14 @@ onBeforeUnmount(() => {
               <!-- * 边界：未配置有效 QQ 群时自动隐藏交流群卡片；高度不足时支持内部平滑滚动不截断底部入口 -->
               <aside class="sm-left-pane" aria-label="项目支持说明与赞助须知">
                 <div class="sm-left-scroll">
-                  <section class="sm-info-block">
-                    <h3 class="sm-block-title">{{ SPONSOR_MODAL_COPY.missionTitle }}</h3>
+                  <section class="sm-info-block" aria-label="关于支持戴森球盒子">
                     <p class="sm-mission-text">
                       <template v-for="(seg, index) in missionIntroSegments" :key="index">
                         <template v-if="seg.kind === 'text'">{{ seg.text }}</template>
                         <strong
                           v-else-if="seg.kind === 'highlight'"
-                          :class="seg.tone === 'gold' ? 'sm-hl-gold' : 'sm-hl-teal'"
+                          class="sm-hl"
+                          :class="`is-${seg.tone}`"
                         >{{ seg.text }}</strong>
                         <img
                           v-else-if="seg.kind === 'emoji' && seg.emoji"
@@ -499,21 +498,13 @@ onBeforeUnmount(() => {
                         />
                       </template>
                     </p>
-                    <div class="sm-cost-chips" aria-label="线上持续运维开销">
-                      <span
-                        v-for="tag in SPONSOR_MODAL_COPY.missionCostTags"
-                        :key="tag"
-                        class="sm-cost-chip"
-                      >
-                        {{ tag }}
-                      </span>
-                    </div>
                     <p class="sm-mission-text">
                       <template v-for="(seg, index) in missionClosingSegments" :key="index">
                         <template v-if="seg.kind === 'text'">{{ seg.text }}</template>
                         <strong
                           v-else-if="seg.kind === 'highlight'"
-                          :class="seg.tone === 'gold' ? 'sm-hl-gold' : 'sm-hl-teal'"
+                          class="sm-hl"
+                          :class="`is-${seg.tone}`"
                         >{{ seg.text }}</strong>
                         <img
                           v-else-if="seg.kind === 'emoji' && seg.emoji"
@@ -529,37 +520,58 @@ onBeforeUnmount(() => {
 
                   <section
                     v-if="communityGroups.length > 0"
-                    class="sm-info-block"
+                    class="sm-info-block sm-group-section"
                     aria-label="项目交流群"
                   >
-                    <h3 class="sm-block-title">{{ SPONSOR_MODAL_COPY.communityGroupLabel }}</h3>
-                    <ul class="sm-group-bar">
-                      <li
+                    <div class="sm-block-head">
+                      <h3 class="sm-block-title">{{ SPONSOR_MODAL_COPY.communityGroupLabel }}</h3>
+                      <span class="sm-block-meta">点击复制群号</span>
+                    </div>
+                    <div class="sm-group-pills" role="group" aria-label="点击复制交流 QQ 群号">
+                      <n-tooltip
                         v-for="group in communityGroups"
                         :key="`${group.label}-${group.number}`"
-                        class="sm-group-row"
+                        :delay="220"
+                        :z-index="2320"
+                        placement="top"
                       >
-                        <div class="sm-group-info">
-                          <Users :size="13" :stroke-width="1.9" class="sm-group-icon" aria-hidden="true" />
-                          <span class="sm-group-label">{{ group.label }}</span>
-                          <span class="sm-group-number type-mono">{{ group.number }}</span>
-                        </div>
-                        <button
-                          type="button"
-                          class="sm-copy-btn"
-                          :class="{ 'is-copied': copiedGroupNumber === group.number }"
-                          :aria-label="`复制交流 QQ ${group.label}群号 ${group.number}`"
-                          @click.stop="handleCopyGroupNumber(group)"
-                        >
-                          <Check v-if="copiedGroupNumber === group.number" :size="11" :stroke-width="2.2" />
-                          <Copy v-else :size="11" :stroke-width="1.9" />
-                          <span>{{ copiedGroupNumber === group.number ? '已复制' : '复制' }}</span>
-                        </button>
-                      </li>
-                    </ul>
+                        <template #trigger>
+                          <button
+                            type="button"
+                            class="sm-group-pill"
+                            :class="{ 'is-copied': copiedGroupNumber === group.number }"
+                            :aria-label="`复制交流 QQ ${group.label}群号 ${group.number}`"
+                            @click.stop="handleCopyGroupNumber(group)"
+                          >
+                            <Check
+                              v-if="copiedGroupNumber === group.number"
+                              :size="13"
+                              :stroke-width="2.2"
+                              class="sm-group-pill-icon is-check"
+                              aria-hidden="true"
+                            />
+                            <IconBrandQq
+                              v-else
+                              :size="13.5"
+                              :stroke-width="1.9"
+                              class="sm-group-pill-icon"
+                              aria-hidden="true"
+                            />
+                            <template v-if="copiedGroupNumber === group.number">
+                              <span class="sm-group-pill-label is-copied-text">已复制</span>
+                            </template>
+                            <template v-else>
+                              <span class="sm-group-pill-label">{{ group.pillLabel }}</span>
+                              <span class="sm-group-pill-num">{{ group.number }}</span>
+                            </template>
+                          </button>
+                        </template>
+                        {{ copiedGroupNumber === group.number ? `已复制群号 ${group.number}` : `点击复制 QQ ${group.label}：${group.number}` }}
+                      </n-tooltip>
+                    </div>
                   </section>
 
-                  <section class="sm-info-block" aria-label="赞助须知">
+                  <section class="sm-info-block sm-guidelines-section" aria-label="赞助须知">
                     <h3 class="sm-block-title">{{ SPONSOR_MODAL_COPY.guidelinesTitle }}</h3>
                     <ol class="sm-timeline">
                       <li
@@ -579,17 +591,13 @@ onBeforeUnmount(() => {
 
                 <!-- ~ 致谢墙与署名管理固定底部区 -->
                 <div class="sm-credits-box">
-                  <div class="sm-credits-copy">
-                    <strong class="sm-credits-title">{{ SPONSOR_MODAL_COPY.creditsEntryTitle }}</strong>
-                    <p class="sm-credits-desc">{{ SPONSOR_MODAL_COPY.creditsEntryDescription }}</p>
-                  </div>
                   <div class="sm-credits-actions">
                     <button
                       type="button"
                       class="sm-credits-btn"
                       @click.stop="handleNavigateCredits('wall')"
                     >
-                      <Award :size="12" :stroke-width="1.9" />
+                      <Award :size="12.5" :stroke-width="1.9" />
                       <span>{{ SPONSOR_MODAL_COPY.creditsWallActionLabel }}</span>
                     </button>
                     <button
@@ -597,7 +605,7 @@ onBeforeUnmount(() => {
                       class="sm-credits-btn is-gold"
                       @click.stop="handleNavigateCredits('my')"
                     >
-                      <SlidersHorizontal :size="12" :stroke-width="1.9" />
+                      <SlidersHorizontal :size="12.5" :stroke-width="1.9" />
                       <span>{{ SPONSOR_MODAL_COPY.creditsManageActionLabel }}</span>
                     </button>
                   </div>
@@ -671,6 +679,7 @@ onBeforeUnmount(() => {
                         :tabindex="0"
                         class="sm-cascade-card"
                         :class="{
+                          'ds-bracket': index === activeDeckIndex,
                           'is-front': index === activeDeckIndex,
                           'is-back': index !== activeDeckIndex,
                           'is-selected': selectedOption === card.selection,
@@ -882,30 +891,53 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 // =============== 局部双主题语义变量与遮罩层 ===============
-// 说明：日间严守白灰黑无彩色基调 + 古铜金 #9b6c14 / 松绿 #0e8f7e（不引入亮蓝）；
-//       夜间延续深空黑 #0f1624 / #080d17 + 恒星金 #ffc93a / 能量青 #42d8c8。
+// 说明：日间以纯净白灰中性纸面为底、仅在主操作/价格/选卡括角克制点缀哑光拉丝金（拒绝黄灰混色发脏与重渐变）；
+//       夜间延续深空曜石蓝黑 #0c1220 / #080d18 + 恒星金 #f5c451 / 能量青 #3ed6c4。
 .sponsor-modal-backdrop {
   --sm-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --sm-backdrop: rgb(18 18 22 / 0.44);
   --sm-shell: #ebebeb;
-  --sm-surface: #f8f8f8;
-  --sm-surface-left: #f1f1f2;
-  --sm-recess: #e5e5e7;
-  --sm-card-bg: #fcfcfd;
-  --sm-border: rgb(0 0 0 / 0.13);
-  --sm-border-subtle: rgb(0 0 0 / 0.08);
-  --sm-border-strong: rgb(0 0 0 / 0.36);
-  --sm-frame-rim: rgb(0 0 0 / 0.28);
-  --sm-text-primary: #18181a;
-  --sm-text-secondary: rgb(24 24 26 / 0.76);
-  --sm-text-muted: #66666a;
-  --sm-gold: #9b6c14;
-  --sm-gold-hover: #83590d;
-  --sm-gold-contrast: #faf8f4;
-  --sm-teal: #0e8f7e;
-  --sm-warning: #94682a;
-  --sm-error: #a8434a;
-  --sm-shadow: 0 22px 54px rgb(16 16 20 / 0.24);
+  --sm-surface: #fafafa;
+  --sm-surface-left: #f3f3f4;
+  --sm-recess: #ececee;
+  --sm-card-bg: #ffffff;
+  --sm-border: rgb(0 0 0 / 0.1);
+  --sm-border-subtle: rgb(0 0 0 / 0.065);
+  --sm-border-strong: rgb(0 0 0 / 0.24);
+  --sm-frame-rim: rgb(0 0 0 / 0.14);
+  --sm-text-primary: #18181b;
+  --sm-text-secondary: #52525b;
+  --sm-text-muted: #71717a;
+  --sm-gold: #9a6700;
+  --sm-gold-bright: #d49617;
+  --sm-gold-shine: #f2c44e;
+  --sm-gold-icon: #b87c08;
+  --sm-gold-hover: #7d5300;
+  --sm-gold-contrast: #1f1604;
+  --sm-gold-meter-bg: #d49617;
+  --sm-gold-badge-bg: #fcf6e6;
+  --sm-gold-badge-border: rgb(184 124 8 / 0.28);
+  --sm-gold-badge-shadow: none;
+  --sm-gold-hl-bg: #fcf6e6;
+  --sm-gold-btn-bg: #fcf7ea;
+  --sm-gold-btn-bg-hover: #f9efd4;
+  --sm-gold-btn-border: rgb(184 124 8 / 0.34);
+  --sm-gold-btn-border-hover: rgb(160 104 4 / 0.56);
+  --sm-card-front-rim: rgb(24 24 27 / 0.12);
+  --sm-card-back-hover-rim: rgb(24 24 27 / 0.22);
+  --sm-card-front-shadow:
+    0 14px 32px -10px rgb(16 18 24 / 0.14),
+    0 2px 6px rgb(16 18 24 / 0.05);
+  --sm-cta-bg: #e5a922;
+  --sm-cta-bg-hover: #d89b14;
+  --sm-cta-border: #c88d0e;
+  --sm-cta-border-hover: #b57d08;
+  --sm-cta-shadow: 0 1px 2px rgb(160 104 4 / 0.2);
+  --sm-cta-shadow-hover: 0 2px 8px rgb(160 104 4 / 0.28);
+  --sm-teal: #0f766e;
+  --sm-warning: #b87c08;
+  --sm-error: #b43c44;
+  --sm-shadow: 0 24px 60px -12px rgb(16 16 22 / 0.26);
 
   position: fixed;
   z-index: 2300;
@@ -920,36 +952,58 @@ onBeforeUnmount(() => {
 .sponsor-modal-backdrop.is-dark {
   --sm-backdrop: rgb(1 4 12 / 0.68);
   --sm-shell: #03060d;
-  --sm-surface: #0f1624;
-  --sm-surface-left: #0b111e;
-  --sm-recess: #080d17;
-  --sm-card-bg: #121c2e;
-  --sm-border: rgb(140 170 230 / 0.16);
-  --sm-border-subtle: rgb(140 170 230 / 0.09);
-  --sm-border-strong: rgb(255 201 58 / 0.48);
-  --sm-frame-rim: rgb(255 201 58 / 0.34);
+  --sm-surface: #0c1220;
+  --sm-surface-left: #080d18;
+  --sm-recess: #0b111f;
+  --sm-card-bg: #11192b;
+  --sm-border: rgb(140 170 230 / 0.14);
+  --sm-border-subtle: rgb(140 170 230 / 0.08);
+  --sm-border-strong: rgb(140 170 230 / 0.32);
+  --sm-frame-rim: rgb(140 170 230 / 0.18);
   --sm-text-primary: #eceef8;
-  --sm-text-secondary: rgb(214 218 238 / 0.8);
-  --sm-text-muted: rgb(166 174 204 / 0.7);
-  --sm-gold: #ffc93a;
-  --sm-gold-hover: #ffd666;
-  --sm-gold-contrast: #120d04;
-  --sm-teal: #42d8c8;
-  --sm-warning: #ffc15a;
+  --sm-text-secondary: rgb(210 215 235 / 0.78);
+  --sm-text-muted: rgb(160 168 198 / 0.68);
+  --sm-gold: #f5c451;
+  --sm-gold-bright: #f5c451;
+  --sm-gold-shine: #ffe08a;
+  --sm-gold-icon: #f5c451;
+  --sm-gold-hover: #ffd66e;
+  --sm-gold-contrast: #140f04;
+  --sm-gold-meter-bg: #f5c451;
+  --sm-gold-badge-bg: rgb(245 196 81 / 0.11);
+  --sm-gold-badge-border: rgb(245 196 81 / 0.32);
+  --sm-gold-badge-shadow: none;
+  --sm-gold-hl-bg: rgb(245 196 81 / 0.12);
+  --sm-gold-btn-bg: rgb(245 196 81 / 0.09);
+  --sm-gold-btn-bg-hover: rgb(245 196 81 / 0.16);
+  --sm-gold-btn-border: rgb(245 196 81 / 0.34);
+  --sm-gold-btn-border-hover: rgb(245 196 81 / 0.58);
+  --sm-card-front-rim: rgb(140 170 230 / 0.2);
+  --sm-card-back-hover-rim: rgb(245 196 81 / 0.34);
+  --sm-card-front-shadow:
+    0 18px 40px rgb(0 0 0 / 0.58),
+    0 2px 8px rgb(0 0 0 / 0.32);
+  --sm-cta-bg: #f5c451;
+  --sm-cta-bg-hover: #ffd368;
+  --sm-cta-border: #f5c451;
+  --sm-cta-border-hover: #ffd368;
+  --sm-cta-shadow: none;
+  --sm-cta-shadow-hover: none;
+  --sm-teal: #3ed6c4;
+  --sm-warning: #f5c451;
   --sm-error: #ff6b7f;
   --sm-shadow: 0 28px 68px rgb(0 0 0 / 0.72);
 }
 
-// =============== 10px 工业切角外壳与双栏网格 ===============
+// =============== 统一 8px 圆角双栏弹窗外壳 ===============
 .sm-frame {
-  --chamfer: 10px;
-
   position: relative;
   width: min(860px, calc(100vw - 36px));
-  height: min(656px, calc(100vh - 44px));
-  max-height: min(680px, calc(100vh - 44px));
+  height: min(640px, calc(100vh - 44px));
+  max-height: min(660px, calc(100vh - 44px));
+  border-radius: 8px;
+  box-shadow: var(--sm-shadow);
   isolation: isolate;
-  filter: drop-shadow(var(--sm-shadow));
   outline: none;
 }
 
@@ -957,37 +1011,24 @@ onBeforeUnmount(() => {
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 0;
-  background: var(--sm-frame-rim);
-  clip-path: polygon(
-    0 0,
-    calc(100% - var(--chamfer)) 0,
-    100% var(--chamfer),
-    100% 100%,
-    var(--chamfer) 100%,
-    0 calc(100% - var(--chamfer))
-  );
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--sm-frame-rim);
+  pointer-events: none;
 }
 
 .sm-card {
   position: absolute;
-  inset: 1px;
+  inset: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 316px minmax(0, 1fr);
+  grid-template-columns: 320px minmax(0, 1fr);
   grid-template-rows: auto 2px minmax(0, 1fr) auto;
   overflow: hidden;
+  border-radius: inherit;
   background: var(--sm-surface);
   color: var(--sm-text-primary);
   font-size: 12px;
-  clip-path: polygon(
-    0 0,
-    calc(100% - (var(--chamfer) - 1px)) 0,
-    100% calc(var(--chamfer) - 1px),
-    100% 100%,
-    calc(var(--chamfer) - 1px) 100%,
-    0 calc(100% - (var(--chamfer) - 1px))
-  );
 }
 
 // 桌面端顶栏与双栏容器退化为 display: contents，使左右舱头、内容与底栏直接落入主网格坐标
@@ -1015,10 +1056,10 @@ onBeforeUnmount(() => {
   height: 30px;
   flex: none;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--sm-gold) 44%, var(--sm-border));
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--sm-gold) 12%, var(--sm-recess));
-  color: var(--sm-gold);
+  border: 1px solid var(--sm-gold-badge-border);
+  border-radius: 6px;
+  background: var(--sm-gold-badge-bg);
+  color: var(--sm-gold-icon);
 }
 
 .sm-brand-titles {
@@ -1026,24 +1067,24 @@ onBeforeUnmount(() => {
   min-width: 0;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
-}
-
-.sm-eyebrow {
-  overflow: hidden;
-  color: var(--sm-gold);
-  font-size: 10.5px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  gap: 1px;
 }
 
 .sm-title {
   margin: 0;
   color: var(--sm-text-primary);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
   line-height: 1.25;
+}
+
+.sm-subtitle {
+  overflow: hidden;
+  color: var(--sm-text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sm-plan-head {
@@ -1155,8 +1196,8 @@ onBeforeUnmount(() => {
 }
 
 .sm-close-btn:hover {
-  border-color: color-mix(in srgb, var(--sm-gold) 58%, var(--sm-border));
-  background: color-mix(in srgb, var(--sm-gold) 12%, var(--sm-recess));
+  border-color: var(--sm-gold-btn-border);
+  background: var(--sm-gold-btn-bg);
   color: var(--sm-gold);
 }
 
@@ -1178,7 +1219,7 @@ onBeforeUnmount(() => {
 .sm-meter-fill {
   position: absolute;
   inset: 0;
-  background: var(--sm-gold);
+  background: var(--sm-gold-meter-bg);
   transform-origin: left center;
   transition: transform 320ms var(--sm-ease);
 }
@@ -1200,16 +1241,20 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 15px 8px;
+  gap: 13px;
+  padding: 14px 16px 12px;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .sm-info-block {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 7px;
 }
 
 .sm-block-head {
@@ -1223,167 +1268,172 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--sm-text-primary);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 650;
   line-height: 1.3;
 }
 
 .sm-block-meta {
   color: var(--sm-text-muted);
-  font-size: 9.5px;
+  font-size: 10.5px;
+  line-height: 1.3;
 }
 
 .sm-mission-text {
   margin: 0;
   color: var(--sm-text-secondary);
-  font-size: 11px;
-  line-height: 1.56;
+  font-size: 11.5px;
+  line-height: 1.78;
 }
 
 .sm-mission-emoji {
   display: inline-block;
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
   margin: 0 2px;
   vertical-align: -4px;
   object-fit: contain;
   user-select: none;
 }
 
-.sm-hl-gold {
-  padding: 0 3px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--sm-gold) 15%, transparent);
-  color: var(--sm-gold);
-  font-weight: 700;
-}
-
-.sm-hl-teal {
-  padding: 0 3px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--sm-teal) 14%, transparent);
-  color: var(--sm-teal);
-  font-weight: 700;
-}
-
-.sm-cost-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 4px;
-  margin: 1px 0;
-}
-
-.sm-cost-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--sm-gold) 32%, var(--sm-border));
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--sm-gold) 8%, var(--sm-recess));
-  color: var(--sm-text-primary);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.48;
-  white-space: nowrap;
-}
-
-// 交流 QQ 群复制条（与左栏平铺分区风格统一，支持多群独立复制）
-.sm-group-bar {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 2px 10px;
-  border: 1px solid var(--sm-border);
+.sm-hl {
+  display: inline-block;
+  margin: 0 1.5px;
+  padding: 0 5px;
   border-radius: 3px;
-  background: var(--sm-recess);
-  list-style: none;
-}
-
-.sm-group-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 0;
-}
-
-.sm-group-row + .sm-group-row {
-  border-top: 1px dashed color-mix(in srgb, var(--sm-border-subtle) 85%, transparent);
-}
-
-.sm-group-info {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.sm-group-icon {
-  flex: none;
-  color: var(--sm-gold);
-}
-
-.sm-group-label {
-  flex: none;
-  color: var(--sm-text-muted);
-  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.44;
   white-space: nowrap;
+
+  &.is-gold {
+    background: var(--sm-gold-hl-bg);
+    color: var(--sm-gold);
+  }
+
+  &.is-teal {
+    background: color-mix(in srgb, var(--sm-teal) 10%, transparent);
+    color: var(--sm-teal);
+  }
+
+  &.is-cost {
+    border: 1px solid var(--sm-border-subtle);
+    background: var(--sm-card-bg);
+    color: var(--sm-text-primary);
+    font-weight: 600;
+    line-height: 1.38;
+  }
 }
 
-.sm-group-number {
-  overflow: hidden;
-  color: var(--sm-text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+// 交流 QQ 群胶囊复制按钮（纯白/深空浮起轻胶囊，前置 QQ 标识 + 直观群号，一眼区分于上方静态标签）
+.sm-group-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--sm-border-subtle);
 }
 
-.sm-copy-btn {
+.sm-group-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.sm-group-pill {
   appearance: none;
   display: inline-flex;
-  height: 22px;
-  flex: none;
+  min-width: 0;
+  height: 30px;
   align-items: center;
-  gap: 4px;
-  padding: 0 8px;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 9px;
   border: 1px solid var(--sm-border);
-  border-radius: 2px;
+  border-radius: 999px;
   background: var(--sm-card-bg);
   color: var(--sm-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    color 160ms ease;
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+
+  &:hover {
+    border-color: var(--sm-border-strong);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.06);
+
+    .sm-group-pill-icon:not(.is-check) {
+      color: var(--sm-text-primary);
+    }
+
+    .sm-group-pill-num {
+      color: var(--sm-text-secondary);
+    }
+  }
+
+  &:active {
+    background: var(--sm-recess);
+    box-shadow: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--sm-gold);
+    outline-offset: 2px;
+  }
+
+  &.is-copied {
+    border-color: color-mix(in srgb, var(--sm-teal) 44%, var(--sm-border));
+    background: color-mix(in srgb, var(--sm-teal) 7%, var(--sm-card-bg));
+  }
 }
 
-.sm-copy-btn:hover {
-  border-color: var(--sm-gold);
-  color: var(--sm-gold);
+.sm-group-pill-icon {
+  flex: none;
+  color: var(--sm-text-muted);
+  transition: color 150ms ease;
+
+  &.is-check {
+    color: var(--sm-teal);
+  }
 }
 
-.sm-copy-btn:focus-visible {
-  outline: 2px solid var(--sm-gold);
-  outline-offset: 2px;
+.sm-group-pill-label {
+  flex: none;
+  color: var(--sm-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+
+  &.is-copied-text {
+    color: var(--sm-teal);
+  }
 }
 
-.sm-copy-btn.is-copied {
-  border-color: color-mix(in srgb, var(--sm-teal) 58%, transparent);
-  background: color-mix(in srgb, var(--sm-teal) 12%, var(--sm-card-bg));
-  color: var(--sm-teal);
+.sm-group-pill-num {
+  overflow: hidden;
+  color: var(--sm-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  transition: color 150ms ease;
 }
 
-// 赞助须知时间线
+// 赞助须知时间线（纤细暖金节点 + 1px 连接轴，保持干净留白）
+.sm-guidelines-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--sm-border-subtle);
+}
+
 .sm-timeline {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin: 1px 0 0;
   padding: 0;
   list-style: none;
@@ -1393,7 +1443,6 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
   padding-left: 16px;
 }
 
@@ -1401,10 +1450,10 @@ onBeforeUnmount(() => {
   content: '';
   position: absolute;
   top: 12px;
-  bottom: -8px;
-  left: 4px;
+  bottom: -10px;
+  left: 3.5px;
   width: 1px;
-  background: color-mix(in srgb, var(--sm-gold) 36%, var(--sm-border));
+  background: color-mix(in srgb, var(--sm-gold-bright) 34%, var(--sm-border));
 }
 
 .sm-timeline-item:last-child::before {
@@ -1414,13 +1463,12 @@ onBeforeUnmount(() => {
 .sm-timeline-node {
   position: absolute;
   top: 4px;
-  left: 1px;
-  width: 7px;
-  height: 7px;
-  border: 1.5px solid var(--sm-gold);
+  left: 0;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--sm-gold-bright);
   border-radius: 50%;
   background: var(--sm-surface-left);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sm-gold) 16%, transparent);
 }
 
 .sm-timeline-copy {
@@ -1433,48 +1481,27 @@ onBeforeUnmount(() => {
 
 .sm-timeline-title {
   color: var(--sm-text-primary);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.32;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
 }
 
 .sm-timeline-detail {
   margin: 0;
   color: var(--sm-text-muted);
-  font-size: 10px;
-  line-height: 1.38;
+  font-size: 10.5px;
+  line-height: 1.46;
 }
 
-// 左栏底部固定致谢墙与署名管理区
+// 致谢墙与署名管理固定底栏
 .sm-credits-box {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 6px;
   margin-top: auto;
-  padding: 8px 15px 9px;
+  padding: 10px 16px 12px;
   border-top: 1px solid var(--sm-border-subtle);
-  background: color-mix(in srgb, var(--sm-recess) 52%, var(--sm-surface-left));
-}
-
-.sm-credits-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.sm-credits-title {
-  color: var(--sm-text-primary);
-  font-size: 11.5px;
-  font-weight: 650;
-  line-height: 1.28;
-}
-
-.sm-credits-desc {
-  margin: 0;
-  color: var(--sm-text-muted);
-  font-size: 10.5px;
-  line-height: 1.42;
+  background: var(--sm-surface-left);
 }
 
 .sm-credits-actions {
@@ -1486,24 +1513,24 @@ onBeforeUnmount(() => {
 .sm-credits-btn {
   appearance: none;
   display: inline-flex;
-  height: 28px;
+  height: 30px;
   align-items: center;
   justify-content: center;
   gap: 5px;
   padding: 0 8px;
   border: 1px solid var(--sm-border);
-  border-radius: 3px;
+  border-radius: 5px;
   background: var(--sm-card-bg);
   color: var(--sm-text-primary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    color 160ms ease;
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 .sm-credits-btn:hover {
@@ -1512,14 +1539,15 @@ onBeforeUnmount(() => {
 }
 
 .sm-credits-btn.is-gold {
-  border-color: color-mix(in srgb, var(--sm-gold) 48%, var(--sm-border));
-  background: color-mix(in srgb, var(--sm-gold) 10%, var(--sm-card-bg));
+  border-color: var(--sm-gold-btn-border);
+  background: var(--sm-gold-btn-bg);
   color: var(--sm-gold);
 }
 
 .sm-credits-btn.is-gold:hover {
-  border-color: var(--sm-gold);
-  background: color-mix(in srgb, var(--sm-gold) 17%, var(--sm-card-bg));
+  border-color: var(--sm-gold-btn-border-hover);
+  background: var(--sm-gold-btn-bg-hover);
+  color: var(--sm-gold-hover);
 }
 
 .sm-credits-btn:focus-visible {
@@ -1557,7 +1585,7 @@ onBeforeUnmount(() => {
 .sm-guest-icon {
   flex: none;
   margin-top: 2px;
-  color: var(--sm-gold);
+  color: var(--sm-gold-icon);
 }
 
 .sm-state-box {
@@ -1647,6 +1675,11 @@ onBeforeUnmount(() => {
 }
 
 .sm-cascade-card {
+  --bracket-color: var(--sm-gold-bright);
+  --bracket-size: 28px;
+  --bracket-width: 2px;
+  --bracket-inset: 0px;
+
   grid-area: 1 / 1;
   position: relative;
   display: flex;
@@ -1655,12 +1688,12 @@ onBeforeUnmount(() => {
   height: 100%;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--sm-border);
-  border-top: 2px solid var(--sm-border-strong);
-  border-radius: 4px;
+  border: 0;
+  border-radius: 6px;
   background: var(--sm-card-bg);
   color: var(--sm-text-primary);
   outline: none;
+  isolation: isolate;
   transform: translate3d(
     calc(var(--depth, 0) * var(--step-x)),
     calc(var(--depth, 0) * var(--step-y)),
@@ -1668,20 +1701,59 @@ onBeforeUnmount(() => {
   );
   transition:
     transform 280ms var(--sm-ease),
-    border-color 180ms ease,
     background-color 180ms ease,
     box-shadow 220ms ease;
 }
 
+// 统一 1px 精密内描边，避免整圈亮黄边框与 2px 顶条的廉价模板感；
+// 顶层卡配合全局 .ds-bracket 仅在左上/右下转角点亮金色流光括线。
+.sm-cascade-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--sm-border);
+  pointer-events: none;
+  transition: box-shadow 180ms ease;
+}
+
+// 顶层激活卡默认仅在左上/右下点亮括角流光；光标悬停时由两角沿四边平滑生长并合拢为完整 2px 金色边框。
+.sm-cascade-card.ds-bracket::after {
+  z-index: 4;
+  --bracket-len: 26px;
+  background:
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 0 0,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 66%,
+      color-mix(in srgb, var(--bracket-color) 38%, transparent) 84%,
+      transparent 100%
+    ) border-box,
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 100% 100%,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 66%,
+      color-mix(in srgb, var(--bracket-color) 38%, transparent) 84%,
+      transparent 100%
+    ) border-box;
+  animation: ds-bracket-draw 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transition: --bracket-len 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sm-cascade-card.is-front.ds-bracket:not(.is-disabled):hover::after {
+  --bracket-len: 580px;
+}
+
 .sm-cascade-card:focus-visible {
-  outline: 2px solid var(--sm-gold);
+  outline: 2px solid var(--sm-gold-bright);
   outline-offset: 2px;
 }
 
 .sm-cascade-card.is-back {
   cursor: pointer;
-  background: color-mix(in srgb, var(--sm-recess) calc(28% + var(--depth, 1) * 14%), var(--sm-card-bg));
-  box-shadow: 0 5px 14px rgb(0 0 0 / 0.14);
+  background: color-mix(in srgb, var(--sm-recess) calc(34% + var(--depth, 1) * 14%), var(--sm-card-bg));
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.1);
 }
 
 .sponsor-modal-backdrop.is-dark .sm-cascade-card.is-back {
@@ -1689,14 +1761,16 @@ onBeforeUnmount(() => {
 }
 
 .sm-cascade-card.is-back:hover {
-  border-color: color-mix(in srgb, var(--sm-gold) 74%, var(--sm-border));
-  border-top-color: var(--sm-gold);
-  background: color-mix(in srgb, var(--sm-gold) 9%, var(--sm-card-bg));
+  background: color-mix(in srgb, var(--sm-recess) 16%, var(--sm-card-bg));
   transform: translate3d(
     calc(var(--depth, 0) * var(--step-x) + 3px),
     calc(var(--depth, 0) * var(--step-y) + 4px),
     0
   );
+}
+
+.sm-cascade-card.is-back:hover::before {
+  box-shadow: inset 0 0 0 1px var(--sm-card-back-hover-rim);
 }
 
 .sm-cascade-card.is-back .sm-cascade-bar,
@@ -1707,35 +1781,27 @@ onBeforeUnmount(() => {
 
 .sm-cascade-card.is-back .sm-cascade-foot {
   border-top-color: var(--sm-border-subtle);
-  background: color-mix(in srgb, var(--sm-recess) calc(18% + var(--depth, 1) * 10%), var(--sm-card-bg));
+  background: color-mix(in srgb, var(--sm-recess) calc(22% + var(--depth, 1) * 10%), var(--sm-card-bg));
   opacity: 0.9;
   transition: opacity 160ms ease, background-color 160ms ease;
 }
 
 .sm-cascade-card.is-back:hover .sm-cascade-foot {
-  background: color-mix(in srgb, var(--sm-gold) 10%, var(--sm-card-bg));
+  background: color-mix(in srgb, var(--sm-recess) 10%, var(--sm-card-bg));
   opacity: 1;
 }
 
 .sm-cascade-card.is-front {
-  border-color: var(--sm-gold);
-  border-top: 2px solid var(--sm-gold);
   background: var(--sm-card-bg);
-  box-shadow: 0 12px 28px rgb(0 0 0 / 0.2);
+  box-shadow: var(--sm-card-front-shadow);
 }
 
-.sponsor-modal-backdrop.is-dark .sm-cascade-card.is-front {
-  box-shadow:
-    0 16px 36px rgb(0 0 0 / 0.58),
-    inset 0 1px 0 rgb(255 201 58 / 0.16);
+.sm-cascade-card.is-front::before {
+  box-shadow: inset 0 0 0 1px var(--sm-card-front-rim);
 }
 
 .sm-cascade-card.is-disabled {
-  border-top-color: var(--sm-border-strong);
-}
-
-.sm-cascade-card.is-front.is-disabled {
-  border-color: var(--sm-border-strong);
+  --bracket-color: var(--sm-border-strong);
 }
 
 // 顶部标题条
@@ -1792,15 +1858,16 @@ onBeforeUnmount(() => {
 }
 
 .sm-option-tag.is-gold {
-  border-color: color-mix(in srgb, var(--sm-gold) 58%, transparent);
-  background: color-mix(in srgb, var(--sm-gold) 12%, transparent);
+  border-color: var(--sm-gold-btn-border);
+  background: var(--sm-gold-hl-bg);
   color: var(--sm-gold);
   font-weight: 600;
 }
 
 .sm-option-tag.is-selected-pill {
-  border-color: color-mix(in srgb, var(--sm-teal) 54%, transparent);
-  background: color-mix(in srgb, var(--sm-teal) 10%, transparent);
+  border-color: transparent;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sm-teal) 11%, transparent);
   color: var(--sm-teal);
   font-weight: 600;
 }
@@ -1827,7 +1894,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  padding: 10px 13px;
+  padding: 12px 13px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -1835,10 +1902,6 @@ onBeforeUnmount(() => {
 }
 
 .sm-cascade-body {
-  padding: 10px 12px;
-  border: 1px solid var(--sm-border-subtle);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--sm-recess) 76%, transparent);
   overflow-wrap: anywhere;
 }
 
@@ -1920,7 +1983,7 @@ onBeforeUnmount(() => {
 
 .sm-deck-dot.is-active {
   width: 18px;
-  background: var(--sm-gold);
+  background: var(--sm-gold-meter-bg);
   opacity: 1;
 }
 
@@ -1948,8 +2011,8 @@ onBeforeUnmount(() => {
 }
 
 .sm-deck-nav-btn:hover {
-  border-color: var(--sm-gold);
-  background: color-mix(in srgb, var(--sm-gold) 12%, var(--sm-recess));
+  border-color: var(--sm-gold-btn-border);
+  background: var(--sm-gold-btn-bg);
   color: var(--sm-gold);
 }
 
@@ -2011,9 +2074,9 @@ onBeforeUnmount(() => {
 
   :deep(ul > li) {
     position: relative;
-    padding: 4px 0 4px 13px;
-    border-top: 1px dashed color-mix(in srgb, var(--sm-border-subtle) 85%, transparent);
-    line-height: 1.55;
+    padding: 5px 0 5px 13px;
+    border-top: 1px solid var(--sm-border-subtle);
+    line-height: 1.58;
   }
 
   :deep(ul > li:first-child) {
@@ -2024,11 +2087,12 @@ onBeforeUnmount(() => {
   :deep(ul > li::before) {
     content: '';
     position: absolute;
-    top: 10px;
+    top: 11px;
     left: 2px;
     width: 4px;
     height: 4px;
-    background: var(--sm-gold);
+    border-radius: 50%;
+    background: var(--sm-gold-bright);
   }
 
   :deep(ul > li:first-child::before) {
@@ -2212,14 +2276,14 @@ onBeforeUnmount(() => {
   grid-column: 2;
   grid-row: 4;
   display: flex;
-  height: 48px;
+  height: 52px;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 0 16px 0 18px;
   border-top: 1px solid var(--sm-border-subtle);
-  background: color-mix(in srgb, var(--sm-recess) 52%, var(--sm-surface));
+  background: var(--sm-surface);
 }
 
 .sm-footer-left {
@@ -2242,9 +2306,9 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 30px;
   flex: 1;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 1px solid var(--sm-border);
-  border-radius: 3px;
+  border-radius: 5px;
   background: var(--sm-card-bg);
   color: var(--sm-text-primary);
   font-size: 11px;
@@ -2258,7 +2322,7 @@ onBeforeUnmount(() => {
 }
 
 .sm-footer-claim-input:focus {
-  border-color: var(--sm-gold);
+  border-color: var(--sm-gold-bright);
 }
 
 .sm-footer-claim-btn {
@@ -2266,8 +2330,8 @@ onBeforeUnmount(() => {
   height: 30px;
   flex: none;
   padding: 0 11px;
-  border: 1px solid var(--sm-border-strong);
-  border-radius: 3px;
+  border: 1px solid var(--sm-border);
+  border-radius: 5px;
   background: var(--sm-card-bg);
   color: var(--sm-text-primary);
   font-family: inherit;
@@ -2282,8 +2346,8 @@ onBeforeUnmount(() => {
 }
 
 .sm-footer-claim-btn:hover:not(:disabled) {
-  border-color: var(--sm-gold);
-  background: color-mix(in srgb, var(--sm-gold) 10%, var(--sm-card-bg));
+  border-color: var(--sm-gold-btn-border);
+  background: var(--sm-gold-btn-bg);
   color: var(--sm-gold);
 }
 
@@ -2332,6 +2396,7 @@ onBeforeUnmount(() => {
 }
 
 .sm-cta-btn {
+  position: relative;
   appearance: none;
   display: inline-flex;
   height: 32px;
@@ -2340,32 +2405,97 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 6px;
   padding: 0 16px;
-  border: 1px solid var(--sm-gold);
-  border-radius: 3px;
-  background: var(--sm-gold);
-  color: var(--sm-gold-contrast);
+  overflow: hidden;
+  border: 1px solid var(--sm-border-strong);
+  border-radius: 5px;
+  background: var(--sm-card-bg);
+  color: var(--sm-text-primary);
+  isolation: isolate;
   font-family: inherit;
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 140ms var(--sm-ease);
+    border-color 240ms var(--sm-ease),
+    color 200ms ease,
+    box-shadow 260ms var(--sm-ease);
+
+  > span,
+  > svg {
+    position: relative;
+    z-index: 2;
+  }
+
+  // 第一阶段：悬停时金色基底从左至右铺满整枚按钮，移出时顺势向右侧退场消失。
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background: linear-gradient(105deg, #f3ca52 0%, #e5a61c 50%, #f1c142 100%);
+    transform: scaleX(0);
+    transform-origin: right center;
+    pointer-events: none;
+    transition: transform 340ms var(--sm-ease);
+  }
+
+  // 第二阶段：铺满后衔接无缝 200% 周期金色流光循环（0% 与 50% 完全等价，纯 transform 零接缝）。
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    width: 200%;
+    background: linear-gradient(
+      108deg,
+      transparent 0%,
+      rgb(255 247 204 / 0.58) 13%,
+      rgb(206 132 4 / 0.26) 25%,
+      transparent 38%,
+      transparent 50%,
+      rgb(255 247 204 / 0.58) 63%,
+      rgb(206 132 4 / 0.26) 75%,
+      transparent 88%,
+      transparent 100%
+    );
+    opacity: 0;
+    pointer-events: none;
+    animation: sm-cta-gold-flow 2.3s linear infinite;
+    animation-play-state: paused;
+    transition: opacity 140ms ease;
+  }
+}
+
+.sponsor-modal-backdrop.is-dark .sm-cta-btn::before {
+  background: linear-gradient(105deg, #f9d86c 0%, #ebb42a 50%, #f7cf58 100%);
 }
 
 .sm-cta-btn:hover:not(:disabled) {
-  border-color: var(--sm-gold-hover);
-  background: var(--sm-gold-hover);
+  border-color: var(--sm-cta-border);
+  color: var(--sm-gold-contrast);
+  box-shadow: var(--sm-cta-shadow-hover);
+
+  &::before {
+    transform: scaleX(1);
+    transform-origin: left center;
+  }
+
+  &::after {
+    opacity: 1;
+    animation-play-state: running;
+    transition: opacity 240ms ease 180ms;
+  }
 }
 
 .sm-cta-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  border-color: var(--sm-cta-border-hover);
 }
 
 .sm-cta-btn:focus-visible {
-  outline: 2px solid var(--sm-gold);
+  outline: 2px solid var(--sm-gold-bright);
   outline-offset: 2px;
 }
 
@@ -2378,8 +2508,18 @@ onBeforeUnmount(() => {
   border-color: var(--sm-border);
   background: var(--sm-recess);
   color: var(--sm-text-muted);
+  box-shadow: none;
   opacity: 1;
   cursor: not-allowed;
+}
+
+@keyframes sm-cta-gold-flow {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0%, 0, 0);
+  }
 }
 
 // =============== 弹窗显隐过渡与动效约束 ===============
@@ -2415,11 +2555,22 @@ onBeforeUnmount(() => {
 
 .sponsor-modal-backdrop.is-motion-off,
 .sponsor-modal-backdrop.is-motion-off .sm-frame,
+.sponsor-modal-backdrop.is-motion-off .sm-group-pill,
+.sponsor-modal-backdrop.is-motion-off .sm-cta-btn,
+.sponsor-modal-backdrop.is-motion-off .sm-cta-btn::before,
+.sponsor-modal-backdrop.is-motion-off .sm-cta-btn::after,
 .sponsor-modal-backdrop.is-motion-off .sm-meter-fill,
 .sponsor-modal-backdrop.is-motion-off .sm-cascade-card,
+.sponsor-modal-backdrop.is-motion-off .sm-cascade-card::before,
+.sponsor-modal-backdrop.is-motion-off .sm-cascade-card::after,
 .sponsor-modal-backdrop.is-motion-off .sm-cascade-body-wrap,
 .sponsor-modal-backdrop.is-motion-off .sm-deck-dot {
   transition: none;
+  animation: none;
+}
+
+.sponsor-modal-backdrop.is-motion-off .sm-cta-btn::after {
+  opacity: 0;
 }
 
 .sponsor-modal-backdrop.is-motion-off .sm-icon-btn.is-spinning svg,
@@ -2432,11 +2583,20 @@ onBeforeUnmount(() => {
   .sponsor-modal-leave-active,
   .sponsor-modal-enter-active .sm-frame,
   .sponsor-modal-leave-active .sm-frame,
+  .sm-group-pill,
+  .sm-cta-btn,
+  .sm-cta-btn::before,
+  .sm-cta-btn::after,
   .sm-meter-fill,
   .sm-cascade-card,
   .sm-cascade-body-wrap,
   .sm-deck-dot {
     transition: none;
+  }
+
+  .sm-cta-btn::after {
+    animation: none;
+    opacity: 0;
   }
 
   .sm-icon-btn.is-spinning svg,

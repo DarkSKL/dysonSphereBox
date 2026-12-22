@@ -182,7 +182,7 @@ const handleUninstall = (): void => {
             <p class="mt-1 truncate font-medium pack-dialog-strong">{{ pack.author || '未知' }}</p>
           </div>
           <div class="pack-dialog-stat px-3 py-2">
-            <p class="pack-dialog-muted">下载</p>
+            <p class="pack-dialog-muted">当前版本下载</p>
             <p class="mt-1 truncate font-medium pack-dialog-strong type-display">{{ (pack.downloadCount || 0).toLocaleString('zh-CN') }}</p>
           </div>
           <div class="pack-dialog-stat px-3 py-2">

@@ -250,6 +250,15 @@ function authenticated<T>(action: (key: string) => Promise<T>): Promise<T> {
   return call(() => action(session))
 }
 
+/** 预览键随详情版本切换，旧请求只更新自己的条目。 */
+export function marketPreviewKey(item: ResourceSummary) {
+  const digest = item.sha256?.trim().toLowerCase() ?? ''
+  return {
+    id: item.id, version: item.versionNumber, kind: item.resourceType, source: item.source, digest,
+    legacy: digest ? undefined : [item.versionLabel, item.updatedAt, item.fileSize],
+  }
+}
+
 // =============== 共享查询与写后同步 ===============
 // 说明：声明式查询使用完整的筛选键。市场接口按协议实时读取，封面字节交由 Go 按版本缓存。
 export const marketRepository = {
@@ -266,7 +275,7 @@ export const marketRepository = {
     )) as ResourceDetail
     return {...item, versions: item.versions ?? []}
   }),
-  preview: resource('preview', (id: number) => call(() => bridge.GetBlueprintPreview(key(), id))),
+  preview: resource('preview', (item: ReturnType<typeof marketPreviewKey>) => call(() => bridge.GetBlueprintPreview(key(), item.id))),
   reviews: resource('reviews', (q: ReviewsQuery) =>
     call(() => bridge.ListReviews(key(), q.id, q.page, q.pageSize, q.sort)) as Promise<MarketPage<ResourceReviewDTO>>),
   mine: resource('mine', (q: MyResourcesQuery) =>
@@ -282,6 +291,13 @@ export const marketRepository = {
   thunderstore: device('catalog', async (keyword: string, force) => (await GetThunderstoreCatalog(keyword, force)) ?? []),
 }
 const repo = marketRepository
+
+/** 按资源编号移除所有版本的预览，避免下架后复用旧正文。 */
+function removeResourcePreviews(id: number): void {
+  queryClient.removeQueries({...repo.preview.filter(), predicate: query => (
+    (query.queryKey[3] as ReturnType<typeof marketPreviewKey> | undefined)?.id === id
+  )})
+}
 
 /** 刷新已订阅的列表和统计，治理下架后不再请求已不可见的详情。 */
 async function refreshResourceLists(): Promise<void> {
@@ -349,7 +365,7 @@ export async function moderateTakeDownResource(id: number, reason: string): Prom
     throw new MarketError('invalidData', '未能确认资源下架状态，请刷新后重试')
   }
   queryClient.removeQueries(repo.detail.filter(id))
-  queryClient.removeQueries(repo.preview.filter(id))
+  removeResourcePreviews(id)
   queryClient.removeQueries({...repo.reviews.filter(), predicate: q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id})
   await refreshResourceLists()
   return result
@@ -388,8 +404,8 @@ async function publish(draft: MarketDraft): Promise<PublishResult> {
   const result = await authenticated(session => id
     ? bridge.UpdateResource(session, id, input)
     : bridge.PublishResource(session, input))
-  // 后台异步刷新市场列表与概览，不阻塞工作台立即切入审核回执/轮询视图。
-  void Promise.allSettled([refreshResource(result.id), repo.preview.refresh(result.id)])
+  // 详情刷新后已打开的预览随版本键重读，不在发布时提前请求旧版正文。
+  void refreshResource(result.id).catch(() => undefined)
   return result
 }
 
@@ -406,7 +422,11 @@ async function importResource(item: ResourceSummary): Promise<MarketImport> {
     mecha: bridge.ImportMecha, shell: bridge.ImportShell}[item.resourceType]
   if (!run) throw new MarketError('invalid', '该资源类型不受支持')
   const result = await authenticated(session => run(session, item.id))
-  await Promise.all([refreshResource(item.id), repo.candidates.refresh(item.resourceType),
+  // 内联导入已在 Go 强刷详情，回读该快照即可。上传型下载需要更新服务端计数。
+  const refreshMarket = item.source === 'inline'
+    ? Promise.all([refreshResourceLists(), repo.detail.sync(item.id).catch(() => undefined)])
+    : refreshResource(item.id)
+  await Promise.all([refreshMarket, repo.candidates.refresh(item.resourceType),
     item.resourceType === 'mecha' ? repo.mechas.refresh() : undefined,
     item.resourceType === 'shell' ? repo.shells.refresh() : undefined])
   return result
@@ -417,11 +437,21 @@ async function copyResourceCode(item: ResourceSummary, kind: 'blueprint' | 'shel
   if (item.resourceType !== kind || (kind === 'blueprint' && isBlueprintPack(item))) {
     throw new MarketError('invalid', '仅支持复制单份蓝图或球壳编码')
   }
-  const {blueprintCode} = await repo.preview.load(item.id)
+  const scope = marketScope.value
+  const cached = queryClient.getQueryData<ResourceDetail>(repo.detail.keyOf(item.id))
+  const digest = item.sha256?.trim().toLowerCase()
+  const matches = (detail: ResourceDetail): boolean => detail.versionNumber > item.versionNumber ||
+    (detail.versionNumber === item.versionNumber && (!digest || detail.sha256?.trim().toLowerCase() === digest))
+  // 列表先更新时，让 Go 确认详情版本后再读取复制正文。
+  const detail = cached && matches(cached) ? cached : await repo.detail.load(item.id, true)
+  if (scope !== marketScope.value) throw new MarketError('stale', '账号或服务器已切换')
+  if (!matches(detail)) throw new MarketError('requestConflict', '资源版本已变化，请刷新后重试')
+  const {blueprintCode} = await repo.preview.load(marketPreviewKey(detail))
   const code = blueprintCode?.trim()
   if (!code || (kind === 'shell' ? !code.startsWith('DYBP:') : code.startsWith('DYBP:'))) {
     throw new MarketError('invalidFile', '资源编码格式无效')
   }
+  if (scope !== marketScope.value) throw new MarketError('stale', '账号或服务器已切换')
   await copyForumShareText(code)
 }
 
@@ -456,7 +486,7 @@ export const marketActions = {
     ? call(() => bridge.GetCoverURL(key(), item.id, item.coverVersion ?? '')) : Promise.resolve(''),
   async takeDownResource(id: number) {
     const result = await authenticated(session => bridge.TakeDownResource(session, id))
-    queryClient.removeQueries(repo.preview.filter(id))
+    removeResourcePreviews(id)
     await refreshResource(id)
     return result
   },

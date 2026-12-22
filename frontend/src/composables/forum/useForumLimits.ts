@@ -32,7 +32,7 @@ export const DEFAULT_FORUM_LIMITS: ForumLimits = {
     maxSaveBytes: 1024 * 1024 * 1024,
     maxCoverBytes: 5 * 1024 * 1024,
     maxAuthorBannerBytes: 5 * 1024 * 1024,
-    quotaBytes: 5 * 1024 * 1024 * 1024,
+    quotaBytes: 512 * 1024 * 1024,
   },
 }
 

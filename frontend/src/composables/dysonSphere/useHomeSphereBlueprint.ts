@@ -1,14 +1,14 @@
 import {onBeforeUnmount, ref, shallowRef} from 'vue'
 import {PreviewSphereBlueprint} from '../../../wailsjs/go/factory/Service'
 import {GetConfig, SetConfig} from '../../../wailsjs/go/system/ConfigurationService'
-import {DEFAULT_BLUEPRINT_APPEARANCE, type BlueprintAppearance, type SphereBlueprint} from '../../packages/dyson-sphere/src/blueprint'
+import {DEFAULT_BLUEPRINT_APPEARANCE, MAX_SPHERE_BLUEPRINT_TEXT_BYTES, type BlueprintAppearance, type SphereBlueprint} from '../../packages/dyson-sphere/src/blueprint'
 import {formatErrorMessage} from '../../utils/format'
 
 // 配置只保存确认过的原文。切页后再进入时，先等待上一页发出的写操作完成。
 const CONFIG_GROUP = 'Home'
 const CONFIG_KEY = 'SphereBlueprint'
-// 与 Go 球壳解析器的原文上限一致，在读取大文件或进入桌面桥前即可提示。
-const MAX_TEXT_BYTES = 8 * 1024 * 1024
+// 统一球壳大小提示，在读取大文件或进入桌面桥前即可拦截。
+const MAX_TEXT_MIB = MAX_SPHERE_BLUEPRINT_TEXT_BYTES / (1024 * 1024)
 let pendingSave: Promise<void> = Promise.resolve()
 
 const HIDDEN_PARTS_KEY = 'SphereBlueprintHiddenParts'
@@ -16,7 +16,9 @@ const appearanceKeys = Object.keys(DEFAULT_BLUEPRINT_APPEARANCE) as (keyof Bluep
 let pendingAppearanceSave: Promise<void> = Promise.resolve()
 
 async function decode(code: string): Promise<SphereBlueprint> {
-  if (code.length > MAX_TEXT_BYTES) throw new Error('蓝图文本超过 8 MiB')
+  if (code.length > MAX_SPHERE_BLUEPRINT_TEXT_BYTES || new TextEncoder().encode(code).byteLength > MAX_SPHERE_BLUEPRINT_TEXT_BYTES) {
+    throw new Error(`球壳蓝图文本超过 ${MAX_TEXT_MIB} MiB`)
+  }
   const model: SphereBlueprint = await PreviewSphereBlueprint(code)
   if (model.type === 3) throw new Error('这份蓝图仅包含太阳帆轨道，请选择含球壳的蓝图。')
   // Go 的空切片可能通过 JSON 表示为 null；骨架作品允许零壳面，不能凭空补全几何。
@@ -120,7 +122,9 @@ export function useHomeSphereBlueprint(render: (model: SphereBlueprint | null) =
     const current = revision
     parsing.value = true
     try {
-      if (typeof source !== 'string' && source.size > MAX_TEXT_BYTES) throw new Error('蓝图文件超过 8 MiB')
+      if (typeof source !== 'string' && source.size > MAX_SPHERE_BLUEPRINT_TEXT_BYTES) {
+        throw new Error(`球壳蓝图文件超过 ${MAX_TEXT_MIB} MiB`)
+      }
       const raw = typeof source === 'string' ? source : await source.text()
       if (current !== revision) return
       const model = await decode(raw)

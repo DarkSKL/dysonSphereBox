@@ -301,25 +301,26 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 // =============== 致谢页局部双主题语义变量 ===============
-// 说明：日间保持白灰黑无彩色基调 + 古铜金 / 松绿；夜间保持深空黑透明材质 + 恒星金 / 能量青。
+// 说明：日间保持白灰黑无彩色基调 + 璀璨金 / 松绿；夜间保持深空黑透明材质 + 恒星金 / 能量青。
 .credits-page {
   --about-shell: var(--ds-bg-shell);
   --about-panel: var(--ds-bg-panel);
   --about-panel-elevated: #f8f8f8;
   --about-recess: #e5e5e7;
   --about-brand: var(--ds-brand);
-  --about-gold: #9b6c14;
+  --about-gold: #c88a04;
+  --about-gold-contrast: #2a1800;
   --about-teal: #0e8f7e;
   --about-shadow: 0 12px 28px rgb(24 24 26 / 0.12);
 
   --wall-surface: rgb(247 247 248 / 0.88);
   --wall-surface-elevated: rgb(252 252 253 / 0.96);
   --wall-recess: rgb(232 232 235 / 0.78);
-  --wall-gold: #9b6c14;
+  --wall-gold: #c88a04;
   --wall-teal: #0e8f7e;
-  // 致谢墙按身份类型区分的名称高亮色（日间严守高对比低饱和色阶，不引入亮蓝）
-  --wall-name-sponsor-top: #8a5609;
-  --wall-name-sponsor: #9e6b18;
+  // 致谢墙按身份类型区分的名称高亮色（日间保持高饱和璀璨金与清晰可读色阶，不引入亮蓝）
+  --wall-name-sponsor-top: #b87a00;
+  --wall-name-sponsor: #cc8d08;
   --wall-name-cocreate: #0c6f63;
   --wall-name-ecosystem: #3b6a55;
   --wall-name-modders: #543a7c;
@@ -339,6 +340,7 @@ onBeforeUnmount(() => {
   --about-panel-elevated: #0f1624;
   --about-recess: #080d17;
   --about-gold: #ffc93a;
+  --about-gold-contrast: #120d04;
   --about-teal: #42d8c8;
   --about-shadow: 0 14px 36px rgb(0 0 0 / 0.64);
 

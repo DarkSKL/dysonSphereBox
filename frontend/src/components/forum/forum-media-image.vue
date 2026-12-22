@@ -14,6 +14,11 @@ import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
 
 export type ForumMediaImageState = 'empty' | 'loading' | 'loaded' | 'error'
 
+export interface ForumMediaImageSize {
+  readonly width: number
+  readonly height: number
+}
+
 const props = withDefaults(defineProps<{
   readonly src: string
   readonly alt?: string
@@ -35,7 +40,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  (event: 'load'): void
+  (event: 'load', size: ForumMediaImageSize): void
   (event: 'error'): void
   (event: 'state-change', state: ForumMediaImageState): void
 }>()
@@ -61,7 +66,11 @@ function markLoaded(): void {
   if (loaded.value) return
   failed.value = false
   loaded.value = true
-  emit('load')
+  const img = imgRef.value
+  emit('load', {
+    width: img?.naturalWidth ?? 0,
+    height: img?.naturalHeight ?? 0,
+  })
 }
 
 function handleError(): void {

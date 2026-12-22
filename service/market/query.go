@@ -91,14 +91,16 @@ func (s *MarketService) getResourceDetail(key string, id uint, force bool) (api.
 	return result, err
 }
 
-// GetBlueprintPreview 职责：读取单份蓝图或球壳编码；使用：市场预览与复制；边界：整合包不可预览，空会话仅访问公开接口。
+// GetBlueprintPreview 职责：按当前详情版本读取单份蓝图或球壳编码；使用：市场预览与复制；边界：游客仍走公开接口，合集由预览端点拒绝。
 func (s *MarketService) GetBlueprintPreview(key string, id uint) (api.BlueprintPreview, error) {
-	if id == 0 {
-		return api.BlueprintPreview{}, h.Failure("invalid", "资源编号无效")
+	r, err := s.GetResourceDetail(key, id)
+	if err != nil {
+		return api.BlueprintPreview{}, err
 	}
-	in := h.Input(key, id)
-
-	return h.Do[api.BlueprintPreview](s.ctx(), api.PreviewAPI.For(key), in)
+	if r.ID != id || (r.State != "" && r.State != "visible") || (r.ResourceType != "blueprint" && r.ResourceType != "shell") {
+		return api.BlueprintPreview{}, h.Failure("invalid", "资源不可预览")
+	}
+	return h.ReadResourcePreview(s.ctx(), key, r)
 }
 
 // ListReviews 职责：分页读取评价；使用：资源市场和模组页；边界：空会话仅访问公开接口。

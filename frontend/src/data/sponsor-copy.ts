@@ -7,16 +7,17 @@ export interface SponsorGuidelineItem {
   readonly detail: string
 }
 
-/** 交流群的展示名称与可复制群号，顺序与项目联系方式一致。 */
+/** 交流群的展示名称、胶囊短标与可复制群号，顺序与项目联系方式一致。 */
 export interface SponsorCommunityGroup {
   readonly label: string
+  readonly pillLabel: string
   readonly number: string
 }
 
-/** 项目介绍按片段顺序排版，表情键由弹窗从论坛表情库解析。 */
+/** 项目介绍按片段顺序排版，关键中文词组以语义高亮底色嵌入行内，表情键由弹窗从论坛表情库解析。 */
 export type SponsorMissionSegment =
   | {readonly kind: 'text'; readonly text: string}
-  | {readonly kind: 'highlight'; readonly text: string; readonly tone: 'gold' | 'teal'}
+  | {readonly kind: 'highlight'; readonly text: string; readonly tone: 'gold' | 'teal' | 'cost'}
   | {readonly kind: 'emoji'; readonly key: string}
 
 export interface SponsorModalCopy {
@@ -42,8 +43,9 @@ export interface SponsorModalCopy {
 // 说明：按星纪页的联系方式顺序提取非空群号，单群入口沿用首个有效群号。
 const communityGroups: readonly SponsorCommunityGroup[] = ABOUT_CONTACTS
   .filter(item => item.label.includes('QQ') && item.value.trim() !== '')
-  .map(item => ({
+  .map((item, index) => ({
     label: item.label.trim().replace(/^QQ\s*/, '') || item.label,
+    pillLabel: `Q群${index + 1}`,
     number: item.value.trim(),
   }))
 
@@ -58,16 +60,28 @@ export const SPONSOR_MODAL_COPY: SponsorModalCopy = {
     {kind: 'highlight', text: '免费开源', tone: 'gold'},
     {kind: 'text', text: '，由社区开发者利用业余时间手搓维护'},
     {kind: 'emoji', key: 'icarus:craft'},
-    {kind: 'text', text: '。线上服务长期运转的开销也不少'},
+    {kind: 'text', text: '。线上服务长期运转也少不了'},
+    {kind: 'highlight', text: '云端存储', tone: 'cost'},
+    {kind: 'text', text: '、'},
+    {kind: 'highlight', text: '下载加速', tone: 'cost'},
+    {kind: 'text', text: '、'},
+    {kind: 'highlight', text: '带宽流量', tone: 'cost'},
+    {kind: 'text', text: '、'},
+    {kind: 'highlight', text: '验证邮件', tone: 'cost'},
+    {kind: 'text', text: '、'},
+    {kind: 'highlight', text: '模组翻译', tone: 'cost'},
+    {kind: 'text', text: '与'},
+    {kind: 'highlight', text: '联机中继', tone: 'cost'},
+    {kind: 'text', text: '等开销'},
     {kind: 'emoji', key: 'icarus:low_power'},
-    {kind: 'text', text: '：'},
+    {kind: 'text', text: '。'},
   ],
-  missionCostTags: ['OSS 存储', 'CDN 加速', '流量费用', '邮件费用', '翻译 API 接口', '联机中继服务器'],
+  missionCostTags: ['云端存储', '下载加速', '带宽流量', '验证邮件', '模组翻译', '联机中继'],
   missionClosingSegments: [
-    {kind: 'text', text: '若盒子帮到了你的伊卡洛斯星际建设，欢迎'},
+    {kind: 'text', text: '若盒子帮到了你的星际建设，欢迎'},
     {kind: 'highlight', text: '量力自愿赞助', tone: 'teal'},
     {kind: 'emoji', key: 'icarus:salute'},
-    {kind: 'text', text: '；遇到关联或使用问题也欢迎随时加群反馈。'},
+    {kind: 'text', text: '；遇到关联或使用问题，也欢迎随时加群反馈。'},
   ],
   communityGroupLabel: '交流 QQ 群',
   communityGroups,

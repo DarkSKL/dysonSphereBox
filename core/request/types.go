@@ -39,6 +39,8 @@ type Input struct {
 	SessionKey string
 	Session    *Session
 	Force      bool
+	// CacheVariant 职责：区分同一接口的本地有界快照；使用：已知内容版本的读取；边界：不发送给服务端，不改变失效目标。
+	CacheVariant string
 	// SnapshotOnly 职责：仅读内存快照；使用：消费后台变化事件；边界：不可与 Force 同时启用。
 	SnapshotOnly bool
 	// SnapshotAge 职责：接收快照自真实读取起的年龄；使用：轮播按服务器排期校准；边界：可空，只在成功交付时写入。

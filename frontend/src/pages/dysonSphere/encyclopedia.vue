@@ -37,7 +37,7 @@ function navigate(path: string): void { void router.push(path) }
   <div class="encyclopedia-page">
     <header class="encyclopedia-header">
       <div class="encyclopedia-heading"><h1>游戏图鉴</h1></div>
-      <n-input v-model:value="searchKeyword" size="small" class="encyclopedia-search encyclopedia-field" :placeholder="isAchievement ? '搜索成就名称、条件或编号…' : '搜索物品、建筑、科技…'" clearable :aria-label="isAchievement ? '搜索成就' : '搜索图鉴'" @keyup.enter="state.commitSearch">
+      <n-input v-model:value="searchKeyword" size="small" class="encyclopedia-search encyclopedia-field" :placeholder="isAchievement ? '搜索成就名称、条件或编号…' : '搜索物品、建筑、科技…'" clearable :aria-label="isAchievement ? '搜索成就' : '搜索图鉴'" @clear="state.clearSearch" @keyup.enter="state.commitSearch">
         <template #prefix><Search :size="15" /></template>
       </n-input>
     </header>
@@ -50,7 +50,7 @@ function navigate(path: string): void { void router.push(path) }
         <div v-if="guides.length" class="guide-list"><button v-for="guide in guides" :key="guide.id" type="button" class="guide-row" :data-guide="guide.id" @click="state.openGuide(guide.id)"><Icon v-if="category" :icon="category.icon" :width="24" :height="24" aria-hidden="true" /><div><h2>{{ guide.title }}</h2><p>{{ guide.summary }}</p></div><ChevronRight :size="15" /></button></div>
         <AchievementList v-if="isAchievement" :achievements="achievements" :total="achievements.length" @open="state.openEntry">
           <template #actions>
-            <n-input v-model:value="view.achievementSearch" class="section-search encyclopedia-field" size="small" placeholder="搜索名称、条件或编号" clearable aria-label="搜索成就" @keyup.enter="state.commitSearch">
+            <n-input v-model:value="view.achievementSearch" class="section-search encyclopedia-field" size="small" placeholder="搜索名称、条件或编号" clearable aria-label="搜索成就" @clear="state.clearSearch" @keyup.enter="state.commitSearch">
               <template #prefix><Search :size="14" /></template>
             </n-input>
             <n-select :value="view.tag" class="group-select encyclopedia-field" :options="[{label: '全部分组', value: ''}, ...tagOptions]" size="small" aria-label="筛选成就分组" @update:value="state.selectTag" />

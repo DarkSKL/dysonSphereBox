@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import {AlertTriangle, FileArchive, FileCode2, Film, Image as ImageIcon, Package} from '@lucide/vue'
-import {computed} from 'vue'
+import {computed, ref} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
+import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumBodyBlock, ForumDraftBindings, ForumMentionUser, ForumResource} from '../../types/forum'
 import {
   buildForumPreviewSegments,
@@ -10,6 +11,7 @@ import {
   isNumericResourceSlot,
 } from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
 import ForumResourceCard from './forum-resource-card.vue'
 
 const props = withDefaults(defineProps<{
@@ -48,6 +50,69 @@ const segments = computed(() => (
       : buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId, props.allowTextStyle)
     : []
 ))
+
+// =============== 正文/回复内可见图片统一放大灯箱 ===============
+// 说明：按阅读顺序汇总当前正文或单条回复中的所有可见图片（含双栏内与旧版纯文本附件），点击任意图即可放大缩放并在同组图片间切换。
+const bodyLightboxOpen = ref(false)
+const bodyLightboxIndex = ref(0)
+
+const galleryResources = computed<ForumResource[]>(() => {
+  const list: ForumResource[] = []
+  const seen = new Set<number>()
+  const pushImage = (res?: ForumResource): void => {
+    if (!res || res.type !== 'image' || seen.has(res.id)) return
+    seen.add(res.id)
+    list.push(res)
+  }
+
+  if (isMarkdown.value) {
+    if (props.previewBindings) return list
+    for (const seg of segments.value) {
+      if (seg.kind === 'columns') {
+        for (const col of seg.columns) {
+          for (const leaf of col) {
+            if (leaf.kind === 'resource' && leaf.state === 'visible') {
+              pushImage(leaf.resource)
+            }
+          }
+        }
+      } else if (seg.kind === 'resource' && seg.state === 'visible') {
+        pushImage(seg.resource)
+      }
+    }
+    return list
+  }
+
+  for (const item of props.resources ?? []) {
+    pushImage(item)
+  }
+  return list
+})
+
+const galleryLightboxImages = computed<CommunityLightboxImage[]>(() => (
+  galleryResources.value.map((res) => ({
+    id: res.id,
+    src: props.resolveImageUrl ? props.resolveImageUrl(res.id) : buildForumMediaUrl(res.id),
+    alt: res.name,
+    title: res.name,
+    size: res.size,
+    reportable: !props.hideReportButton,
+  }))
+))
+
+function openBodyImageLightbox(resource: ForumResource): void {
+  const idx = galleryResources.value.findIndex((item) => item.id === resource.id)
+  if (idx < 0) return
+  bodyLightboxIndex.value = idx
+  bodyLightboxOpen.value = true
+}
+
+function handleBodyLightboxReport(payload: {index: number}): void {
+  const target = galleryResources.value[payload.index]
+  if (target) {
+    emit('report-resource', target)
+  }
+}
 
 // 拦截正文中的 @ 提及胶囊与安全外链点击：提及跳转作者主页，外链改由桌面系统浏览器打开。
 function handleMarkdownClick(event: MouseEvent): void {
@@ -254,6 +319,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
                 :resolve-image-url="resolveImageUrl"
                 :hide-report-button="hideReportButton"
                 :collapsible-blueprint-preview="collapsibleBlueprintPreview"
+                external-lightbox
+                @preview-image="openBodyImageLightbox"
                 @copy-blueprint="emit('copy-blueprint', $event)"
                 @import-blueprint="emit('import-blueprint', $event)"
                 @import-save="emit('import-save', $event)"
@@ -300,6 +367,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           :resolve-image-url="resolveImageUrl"
           :hide-report-button="hideReportButton"
           :collapsible-blueprint-preview="collapsibleBlueprintPreview"
+          external-lightbox
+          @preview-image="openBodyImageLightbox"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -324,6 +393,8 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           :resolve-image-url="resolveImageUrl"
           :hide-report-button="hideReportButton"
           :collapsible-blueprint-preview="collapsibleBlueprintPreview"
+          external-lightbox
+          @preview-image="openBodyImageLightbox"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -333,6 +404,14 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
         />
       </div>
     </template>
+
+    <CommunityImageLightbox
+      v-if="galleryLightboxImages.length > 0"
+      v-model:show="bodyLightboxOpen"
+      v-model:index="bodyLightboxIndex"
+      :images="galleryLightboxImages"
+      @report="handleBodyLightboxReport"
+    />
   </div>
 </template>
 

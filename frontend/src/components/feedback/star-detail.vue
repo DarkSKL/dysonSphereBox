@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {AlertCircle, CornerDownRight, MessageSquare, Reply, ShieldCheck} from '@lucide/vue'
+import {AlertCircle, CornerDownRight, MessageSquare, Reply} from '@lucide/vue'
 import {computed, nextTick, ref, watch} from 'vue'
 
+import appIconUrl from '../../assets/images/appicon.png'
 import {verifiedAccountSession} from '../../pages/services/account'
 import {
   feedbackImageUrl,
@@ -267,7 +268,7 @@ defineExpose({
     </div>
   </article>
 
-  <!-- ~ 开发组官方回应（顶部金色高亮区，永不展示审核说明） -->
+  <!-- ~ 开发组官方回应（内嵌单层中性卡片，品牌图标 + 墨黑/深空官方铭牌，永不展示审核说明） -->
   <section v-if="official.length" class="official-section" aria-label="开发组回应">
     <article
       v-for="entry of official"
@@ -276,44 +277,64 @@ defineExpose({
       class="official-item"
       :class="{'entry-highlight': highlighted === entry.id}"
     >
-      <div class="official-meta">
-        <span class="official-who">
-          <span class="official-avatar" aria-hidden="true">
-            <ShieldCheck :size="13.5" :stroke-width="2" />
+      <span class="official-avatar" aria-hidden="true">
+        <StarAvatar
+          v-if="entry.avatar?.trim() || entry.headerImg?.trim()"
+          :identity="entry.id"
+          :anonymous="false"
+          :source="entry.avatar || entry.headerImg || ''"
+        />
+        <img
+          v-else
+          :src="appIconUrl"
+          alt=""
+          class="official-brand-mark"
+          draggable="false"
+        />
+      </span>
+
+      <div class="official-content">
+        <div class="official-meta">
+          <span class="official-who">
+            <strong class="official-author">{{ entry.displayName || '开发组' }}</strong>
+            <span class="official-badge">官方</span>
           </span>
-          <strong>{{ entry.displayName || '开发组' }}</strong>
-          <span class="official-tag">官方回应</span>
-        </span>
-        <span class="meta-time">{{ formatFeedbackTime(entry.createdAt) }}</span>
-      </div>
 
-      <!-- 官方回应轻引用条：指向被回复的追评或玩家留言，点击可滚动高亮当前页对应原条 -->
-      <div v-if="entry.replyTo?.unavailable" class="reply-quote is-official is-unavailable">
-        <CornerDownRight :size="11.5" class="reply-quote-icon" aria-hidden="true" />
-        <span>该内容已不可见</span>
-      </div>
-      <button
-        v-else-if="entry.replyTo"
-        type="button"
-        class="reply-quote is-official is-clickable"
-        :title="`定位查看 @${entry.replyTo.displayName || '玩家'} 的原条`"
-        @click="onLocateReplyTarget(entry.replyTo.id)"
-      >
-        <CornerDownRight :size="11.5" class="reply-quote-icon" aria-hidden="true" />
-        <span class="reply-quote-author">回复 @{{ entry.replyTo.displayName || '玩家' }}：</span>
-        <span class="reply-quote-preview">{{ replyQuotePreview(entry.replyTo.preview) }}</span>
-      </button>
+          <div class="official-meta-right">
+            <span class="meta-time">{{ formatFeedbackTime(entry.createdAt) }}</span>
+            <button
+              v-if="canReplyTo(entry)"
+              type="button"
+              class="official-reply-btn"
+              @click="emit('reply', entry)"
+            >
+              <Reply :size="11.5" :stroke-width="2" aria-hidden="true" />
+              <span>回复</span>
+            </button>
+          </div>
+        </div>
 
-      <div v-if="entry.body.trim()" class="official-body">
-        <CommunityEmojiText :text="entry.body" />
-      </div>
-      <CommunityImageGallery v-if="entry.images?.length" :images="toGalleryImages(entry.images)" compact />
-
-      <div v-if="canReplyTo(entry)" class="entry-foot">
-        <button type="button" class="entry-reply-btn is-official" @click="emit('reply', entry)">
-          <Reply :size="12" :stroke-width="2" aria-hidden="true" />
-          <span>回复</span>
+        <!-- 官方回应轻引用条：指向被回复的追评或玩家留言，点击可滚动高亮当前页对应原条 -->
+        <div v-if="entry.replyTo?.unavailable" class="reply-quote is-unavailable">
+          <CornerDownRight :size="11.5" class="reply-quote-icon" aria-hidden="true" />
+          <span>该内容已不可见</span>
+        </div>
+        <button
+          v-else-if="entry.replyTo"
+          type="button"
+          class="reply-quote is-clickable"
+          :title="`定位查看 @${entry.replyTo.displayName || '玩家'} 的原条`"
+          @click="onLocateReplyTarget(entry.replyTo.id)"
+        >
+          <CornerDownRight :size="11.5" class="reply-quote-icon" aria-hidden="true" />
+          <span class="reply-quote-author">回复 @{{ entry.replyTo.displayName || '玩家' }}：</span>
+          <span class="reply-quote-preview">{{ replyQuotePreview(entry.replyTo.preview) }}</span>
         </button>
+
+        <div v-if="entry.body.trim()" class="official-body">
+          <CommunityEmojiText :text="entry.body" />
+        </div>
+        <CommunityImageGallery v-if="entry.images?.length" :images="toGalleryImages(entry.images)" compact />
       </div>
     </article>
   </section>
@@ -559,21 +580,55 @@ defineExpose({
   line-height: 1.66;
 }
 
-// =============== 开发组官方回应（顶部金色高亮区） ===============
+// =============== 开发组官方回应 ===============
+// 说明：承接戴森球盒子「白昼石墨墨黑 / 深空炫蓝」设计语言，摒弃彩色警告框与左侧粗竖条，
+//       以统一单层中性抬升容器 + 真实官方图标 + 全局官方头衔铭牌与留言流同轴对齐。
 .official-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   margin-top: 16px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
+  background: var(--ds-bg-panel-elevated);
+  overflow: hidden;
+}
+
+:root[data-theme='dark'] .official-section {
+  border-color: color-mix(in srgb, var(--ds-brand) 22%, var(--ds-border-default));
+  background: color-mix(in srgb, var(--ds-brand) 4%, var(--ds-bg-panel-elevated));
 }
 
 .official-item {
-  padding: 11px 13px;
-  border: 1px solid var(--ds-warning-border);
-  border-left: 2.5px solid var(--ds-warning);
-  border-radius: 4px;
-  background: var(--ds-warning-bg);
-  transition: background-color 220ms ease, border-color 220ms ease;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  transition: background-color 220ms ease, box-shadow 220ms ease;
+
+  & + .official-item {
+    border-top: 1px solid var(--ds-border-subtle);
+  }
+}
+
+.official-avatar {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 6px;
+  background: var(--ds-bg-panel);
+}
+
+.official-brand-mark {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.official-content {
+  flex: 1;
+  min-width: 0;
 }
 
 .official-meta {
@@ -581,45 +636,72 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 12px;
+  gap: 6px 10px;
+  margin-bottom: 4px;
 }
 
 .official-who {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--ds-text-primary);
-
-  strong {
-    font-size: 12.5px;
-    font-weight: 650;
-  }
+  min-width: 0;
 }
 
-.official-avatar {
+.official-author {
+  color: var(--ds-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.official-badge {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--ds-warning-border);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--ds-warning) 18%, var(--ds-bg-panel));
-  color: var(--ds-warning);
-  flex: none;
-}
-
-.official-tag {
-  padding: 0 6px;
-  border: 1px solid color-mix(in srgb, var(--ds-warning) 36%, transparent);
+  padding: 0 5px;
+  border: 1px solid var(--ds-title-official-border);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--ds-warning) 16%, transparent);
-  color: var(--ds-warning);
+  background: var(--ds-title-official-bg);
+  color: var(--ds-title-official-text);
   font-size: 10px;
   font-weight: 600;
   line-height: 1.55;
+  white-space: nowrap;
+}
+
+.official-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.official-reply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-subtle);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-brand);
+    outline-offset: 1px;
+  }
 }
 
 .official-body {
@@ -627,6 +709,7 @@ defineExpose({
   color: var(--ds-text-primary);
   font-size: 13.5px;
   line-height: 1.68;
+  overflow-wrap: anywhere;
 }
 
 // =============== 正序玩家留言讨论区 ===============
@@ -782,16 +865,6 @@ defineExpose({
     }
   }
 
-  &.is-official {
-    border-left-color: color-mix(in srgb, var(--ds-warning) 58%, transparent);
-    background: color-mix(in srgb, var(--ds-bg-panel) 54%, transparent);
-
-    &.is-clickable:hover {
-      border-left-color: var(--ds-warning);
-      background: color-mix(in srgb, var(--ds-bg-panel) 78%, transparent);
-    }
-  }
-
   &.is-unavailable {
     color: var(--ds-text-muted);
     font-style: italic;
@@ -854,16 +927,6 @@ defineExpose({
     color: var(--ds-text-primary);
   }
 
-  &.is-official {
-    color: color-mix(in srgb, var(--ds-warning) 85%, var(--ds-text-secondary));
-
-    &:hover {
-      border-color: var(--ds-warning-border);
-      background: color-mix(in srgb, var(--ds-warning) 16%, transparent);
-      color: var(--ds-warning);
-    }
-  }
-
   &:focus-visible {
     outline: 1.5px solid var(--ds-brand);
     outline-offset: 1px;
@@ -894,9 +957,24 @@ defineExpose({
   animation: none;
 }
 
+.official-item.entry-highlight {
+  padding-left: 14px;
+  border-left: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--ds-brand) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ds-brand) 36%, transparent);
+}
+
+:root:not([data-theme='dark']) .official-item.entry-highlight {
+  background: var(--ds-active-bg);
+  box-shadow: inset 0 0 0 1px var(--ds-border-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .entry-highlight {
+  .entry-highlight,
+  .official-reply-btn {
     animation: none;
+    transition: none;
   }
 }
 

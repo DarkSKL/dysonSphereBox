@@ -218,7 +218,7 @@ func OverwriteFileWithCommit(sourcePath, targetPath, relativePath string, finali
 			if backup == "" {
 				return SyncedFilePlan{}, errors.Join(err, file.rollback())
 			}
-			if checkErr := file.checkPublished(); checkErr == nil {
+			if checkErr := file.checkPublished(targetPath); checkErr == nil {
 				if restoreErr := os.Rename(backup, targetPath); restoreErr == nil {
 					return SyncedFilePlan{}, err
 				} else {

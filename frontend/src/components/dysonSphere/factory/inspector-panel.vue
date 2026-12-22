@@ -34,6 +34,7 @@ import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-gra
 import {defineResilientAsyncComponent} from '../../../utils/async-component'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'
+import TargetRateInput from './target-rate-input'
 
 const LatitudeGlobe = defineResilientAsyncComponent(() => import('./latitude-globe.vue'))
 const props = defineProps<{w: QuantWorkspace; node: FlowNodeData | null}>()
@@ -128,7 +129,10 @@ const override = computed(() => props.w.overrideFor(recipe.value))
 const nodeRecipeOptions = computed(() => props.node ? props.w.recipeOptions(props.node.itemId) : [])
 const nodeBuildingOptions = computed(() => props.w.buildingOptions(recipe.value))
 const nodeSprayOptions = computed(() => props.w.sprayModes(recipe.value))
-const targetRows = computed(() => props.w.targets.map(target => ({target, options: props.w.targetOptionsFor(target.itemId)})))
+const targetRows = computed(() => props.w.targets.map((target, index) => ({
+  target, editorTarget: props.w.editableTargets[index], options: props.w.targetOptionsFor(target.itemId),
+})))
+const nodeTarget = computed(() => props.node?.kind === 'target' ? props.w.editableTargetFor(props.node.itemId) : undefined)
 const production = computed(() => props.node?.production)
 const capacity = computed(() => props.node?.capacity)
 const selfRecycles = computed(() => exactSelfRecycleRates(production.value))
@@ -729,21 +733,11 @@ const importedRows = computed(() => {
               </button>
             </div>
           </template>
-          <template v-else>
+          <template v-else-if="nodeTarget">
             <div class="block is-top">
               <label class="rate-editor">
                 <span class="stage-caption">期望目标产量</span>
-                <n-input-number
-                  size="small"
-                  class="flat-rate-input"
-                  :value="node.expectedRate"
-                  :min="0.000001"
-                  :max="1000000000"
-                  :show-button="false"
-                  @update:value="value => value && w.setTargetRate(node!.itemId, value)"
-                >
-                  <template #suffix>/min</template>
-                </n-input-number>
+                <TargetRateInput size="small" class="flat-rate-input" :target="nodeTarget" @edit="w.editTargetRate" @commit="w.commitTargetRate" />
               </label>
               <p class="quiet-note">此处是期望需求；右击画布上的目标卡片可向后接续新配方，或截断上游转为原输入向后扩展。</p>
             </div>
@@ -948,7 +942,7 @@ const importedRows = computed(() => {
             <span class="block-meta type-display">{{ w.targets.length }}</span>
           </div>
           <div class="target-list">
-            <div v-for="{target, options} in targetRows" :key="target.key" v-memo="[target, target.itemId, target.ratePerMinute, options, w.canRemoveTarget]" class="target-row ds-bracket-hover">
+            <div v-for="{target, editorTarget, options} in targetRows" :key="target.key" v-memo="[target, editorTarget, target.itemId, options, w.canRemoveTarget]" class="target-row ds-bracket-hover">
               <ItemIcon :name="target.itemId ? w.itemName(target.itemId) : ''" :size="24" />
               <div class="target-main">
                 <IconSelect
@@ -961,25 +955,14 @@ const importedRows = computed(() => {
                   aria-label="目标物品"
                   @update:value="v => w.setTargetItem(target.key, v === null ? null : Number(v))"
                 />
-                <n-input-number
-                  v-model:value="target.ratePerMinute"
-                  size="tiny"
-                  :min="0.000001"
-                  :max="1000000000"
-                  :show-button="false"
-                  class="target-rate"
-                  aria-label="期望目标产量"
-                  @update:value="target.rateExact = undefined"
-                >
-                  <template #suffix>/min</template>
-                </n-input-number>
+                <TargetRateInput class="target-rate" :target="editorTarget" @edit="w.editTargetRate" @commit="w.commitTargetRate" />
               </div>
               <button
                 type="button"
                 class="icon-button"
                 :disabled="!w.canRemoveTarget"
                 aria-label="移除目标"
-                @click="target.itemId ? w.removeTarget(target.itemId) : w.targets.splice(w.targets.indexOf(target), 1)"
+                @click="w.removeTargetByKey(target.key)"
               >
                 <X :size="13" />
               </button>
@@ -1715,6 +1698,7 @@ const importedRows = computed(() => {
   width: 100%;
 }
 
+.inspector .flat-rate-input.n-input,
 .inspector .flat-rate-input :deep(.n-input) {
   --n-color: var(--ds-hover-bg) !important;
   --n-color-focus: var(--ds-bg-panel-elevated) !important;
@@ -2251,7 +2235,7 @@ const importedRows = computed(() => {
   width: 100%;
 }
 
-.target-rate :deep(.n-input) {
+.target-rate.n-input {
   --n-border: 1px solid transparent !important;
   --n-color: var(--ds-hover-bg) !important;
   --n-padding-left: 5px !important;

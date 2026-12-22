@@ -331,11 +331,11 @@ func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (Env
 	if !fileops.IsSubPath(libraryRoot, blueprintPath) {
 		return EnvironmentBlueprintDetail{}, fmt.Errorf("蓝图路径越界")
 	}
-	content, err := os.ReadFile(blueprintPath)
+	content, err := environmentHelper.ReadBlueprintTextFile(blueprintPath)
 	if err != nil {
 		return EnvironmentBlueprintDetail{}, fmt.Errorf("读取蓝图文件失败: %w", err)
 	}
-	blueprintCode := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(content)), "\uFEFF"))
+	blueprintCode := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\uFEFF"))
 	header := environmentHelper.ParseBlueprintIconHeader(blueprintCode)
 	libraryPath := filepath.ToSlash(filepath.Join("blueprints", filepath.FromSlash(resource.RelativePath)))
 	item := EnvironmentBlueprintItem{
@@ -755,7 +755,13 @@ func (service *EnvironmentManagerService) importModWithoutOperation(paths []stri
 		if err := service.upsertScannedModItems(items, imported); err != nil {
 			return err
 		}
-		result = EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个 Mod", len(imported)), Mods: items}
+		added := 0
+		for _, dir := range imported {
+			if dir.Created {
+				added++
+			}
+		}
+		result = EnvironmentOperationResult{Message: fmt.Sprintf("新增 %d 个 Mod，复用 %d 个已有 Mod", added, len(imported)-added), Mods: items}
 		return nil
 	})
 	if err != nil {
@@ -879,8 +885,8 @@ func (service *EnvironmentManagerService) ImportBlueprintFiles(parentId string, 
 }
 
 // importBlueprintFilesWithoutOperation 执行蓝图文件导入逻辑。
-// 职责：检查所有扩展名并批量提交文件到客户端镜像目录。
-// 使用：ImportBlueprintFiles 的操作回调；边界：整批预检，目录刷新失败时仅撤销本批新增文件。
+// 职责：预检所有蓝图和说明文件，区分可解析蓝图与可保存文本。
+// 使用：ImportBlueprintFiles 的操作回调；边界：按实际提交的摘要复核和计数，失败时仅撤销本批新增文件。
 func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(parentId string, paths []string) (EnvironmentOperationResult, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -893,11 +899,17 @@ func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(p
 	}
 	targetRoot := filepath.Join(libraryRoot, filepath.FromSlash(parentPath))
 	filteredPaths := make([]string, 0, len(paths))
+	kinds := make(map[string]string, len(paths))
 	for _, sourcePath := range paths {
 		ext := strings.ToLower(filepath.Ext(sourcePath))
 		if ext != ".txt" && ext != ".bp" && ext != ".json" {
 			return EnvironmentOperationResult{}, fmt.Errorf("不支持的蓝图文件类型: %s", sourcePath)
 		}
+		kind, digest, err := environmentHelper.ValidateBlueprintFile(sourcePath)
+		if err != nil {
+			return EnvironmentOperationResult{}, fmt.Errorf("蓝图文件 %s 无效：%w", filepath.Base(sourcePath), err)
+		}
+		kinds[digest] = kind
 		filteredPaths = append(filteredPaths, sourcePath)
 	}
 	if len(filteredPaths) == 0 {
@@ -907,7 +919,19 @@ func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(p
 		return EnvironmentOperationResult{}, err
 	}
 	var page EnvironmentBlueprintPage
-	plans, err := environmentHelper.ImportFilesIntoRootWithCommit(filteredPaths, targetRoot, func(_ []environmentHelper.ImportedFilePlan) error {
+	blueprints, notes := 0, 0
+	_, err = environmentHelper.ImportFilesIntoRootWithCommit(filteredPaths, targetRoot, func(plans []environmentHelper.ImportedFilePlan) error {
+		for _, plan := range plans {
+			kind, ok := kinds[plan.SHA256]
+			if !ok {
+				return fmt.Errorf("蓝图文件 %s 已变化，请重新选择", plan.RelativePath)
+			}
+			if kind == "" {
+				notes++
+			} else {
+				blueprints++
+			}
+		}
 		var refreshErr error
 		page, refreshErr = service.ListBlueprints(parentId, "")
 		return refreshErr
@@ -915,7 +939,13 @@ func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(p
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个蓝图文件", len(plans)), BlueprintPage: &page}, nil
+	message := fmt.Sprintf("已导入 %d 个蓝图文件", blueprints)
+	if blueprints == 0 {
+		message = fmt.Sprintf("已保存 %d 个文本说明", notes)
+	} else if notes > 0 {
+		message += fmt.Sprintf("，另保存 %d 个文本说明", notes)
+	}
+	return EnvironmentOperationResult{Message: message, BlueprintPage: &page}, nil
 }
 
 // QuickImportBlueprint 通过蓝图编码创建客户端蓝图文件。
@@ -946,12 +976,16 @@ func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string
 }
 
 // quickImportBlueprintWithoutOperation 执行蓝图编码快速导入逻辑。
-// 职责：校验名称与编码并写入客户端镜像文件。
+// 职责：校验名称与编码并写入客户端镜像文件，普通说明明确提示为文本。
 // 使用：QuickImportBlueprint 的 operation wrapper 调用。
 // 边界：不创建 operation 记录，不保存完整蓝图编码到 operation。
 func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(parentId string, name string, code string, overwrite bool) (EnvironmentOperationResult, error) {
-	if strings.TrimSpace(code) == "" {
-		return EnvironmentOperationResult{}, fmt.Errorf("蓝图编码不能为空")
+	kind, err := environmentHelper.ValidateBlueprintText(code)
+	if err != nil {
+		return EnvironmentOperationResult{}, err
+	}
+	if overwrite && kind == "" {
+		return EnvironmentOperationResult{}, fmt.Errorf("生成结果没有可解析的蓝图编码")
 	}
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -978,7 +1012,9 @@ func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(p
 		return EnvironmentOperationResult{}, err
 	}
 	message := "蓝图已快速导入"
-	if overwrite {
+	if kind == "" {
+		message = "已保存文本说明"
+	} else if overwrite {
 		message = fmt.Sprintf("蓝图「%s」已存入蓝图库", safeName)
 	}
 	relativePath := filepath.ToSlash(filepath.Join(parentPath, safeName+".txt"))
@@ -1475,9 +1511,9 @@ func (service *EnvironmentManagerService) ImportSaves(paths []string) (Environme
 }
 
 // importSavesWithoutOperation 执行存档导入的真实复制逻辑。
-// 职责：把外部存档文件复制到当前 SaveRoot 并刷新索引。
+// 职责：将文件复制到当前 SaveRoot，刷新索引后报告新增、复用和补齐的数量。
 // 使用：ImportSaves 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不覆盖不同内容同名文件。
+// 边界：索引失败时只撤回本批新增文件；无法安全撤回时提示重扫。
 func (service *EnvironmentManagerService) importSavesWithoutOperation(paths []string) (EnvironmentOperationResult, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()
@@ -1487,15 +1523,18 @@ func (service *EnvironmentManagerService) importSavesWithoutOperation(paths []st
 	if len(paths) == 0 {
 		return EnvironmentOperationResult{}, fmt.Errorf("没有可导入的存档文件")
 	}
-	count, err := environmentHelper.CopySaveBundlesSafely(paths, saveRoot.Path)
+	var items []EnvironmentSaveItem
+	counts, err := environmentHelper.CopySaveBundlesWithFinalize(paths, saveRoot.Path, func() error {
+		refreshed, err := service.RefreshSaves()
+		items = refreshed
+		return err
+	})
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	items, err := service.RefreshSaves()
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个存档", count), Saves: items}, nil
+	message := fmt.Sprintf("新增 %d 个存档，复用 %d 个已有存档，随新存档复制 %d 个联机附档，补齐 %d 个联机附档",
+		counts.Added, counts.Reused, counts.AddedCompanions, counts.CompletedCompanions)
+	return EnvironmentOperationResult{Message: message, Saves: items}, nil
 }
 
 // ExportSave 导出真实存档文件到指定目录。
@@ -1924,6 +1963,11 @@ func (service *EnvironmentManagerService) loadItemStates(kind string) (map[strin
 // upsertScannedModItems 职责：从本次扫描结果中仅登记已成功提交或复用的包。
 // 使用：批量导入的索引回调；边界：保留原有来源、元数据及启用状态，目标缺失时整批回滚。
 func (service *EnvironmentManagerService) upsertScannedModItems(mods []EnvironmentModItem, imported []environmentHelper.ImportedModDirectory) error {
+	return service.upsertScannedModItemsWithPublish(mods, imported, nil)
+}
+
+// upsertScannedModItemsWithPublish 职责：更新本批模组索引及市场记录；使用：本机和市场导入；边界：发布回调只能写文件，失败会回滚索引。
+func (service *EnvironmentManagerService) upsertScannedModItemsWithPublish(mods []EnvironmentModItem, imported []environmentHelper.ImportedModDirectory, publish func() error) error {
 	if core.GLOBAL.DB == nil {
 		return fmt.Errorf("database is not initialized")
 	}
@@ -1932,7 +1976,7 @@ func (service *EnvironmentManagerService) upsertScannedModItems(mods []Environme
 		byName[strings.ToLower(environmentHelper.ModLibraryDirName(mod.LibraryPath))] = mod
 	}
 	now := time.Now()
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+	return writeEnvironmentIndex(core.GLOBAL.DB, func(tx *gorm.DB) error {
 		for _, dir := range imported {
 			mod, ok := byName[strings.ToLower(dir.Name)]
 			if !ok || !mod.Supported {
@@ -1968,7 +2012,7 @@ func (service *EnvironmentManagerService) upsertScannedModItems(mods []Environme
 			}
 		}
 		return nil
-	})
+	}, publish)
 }
 
 // deleteEnvItemAndSyncedFiles 删除资源状态和同步记录。
@@ -2320,14 +2364,18 @@ func (service *EnvironmentManagerService) indexSaves(items []EnvironmentSaveItem
 		return nil
 	}
 	resolver := environmentHelper.Resolver{}
-	saveRoot := resolver.ResolveSaveRoot()
+	return service.indexSavesInRoot(items, resolver.ResolveSaveRoot().Path, nil)
+}
+
+// indexSavesInRoot 职责：将存档索引写入指定根并择机提交市场记录；使用：全量扫描或单次市场导入；边界：根在事务外确定，发布回调不读库。
+func (service *EnvironmentManagerService) indexSavesInRoot(items []EnvironmentSaveItem, root string, publish func() error) error {
 	now := time.Now()
 	records := make([]environmentModel.EnvSaveIndex, 0, len(items))
 	for _, item := range items {
 		records = append(records, environmentModel.EnvSaveIndex{
 			ID:             item.ID,
 			Name:           item.Name,
-			FilePath:       filepath.Join(saveRoot.Path, filepath.FromSlash(item.RelativePath)),
+			FilePath:       filepath.Join(root, filepath.FromSlash(item.RelativePath)),
 			RelativePath:   item.RelativePath,
 			FileSize:       item.SizeBytes,
 			LastModifiedAt: item.LastModifiedAt,
@@ -2335,14 +2383,14 @@ func (service *EnvironmentManagerService) indexSaves(items []EnvironmentSaveItem
 			Status:         item.Status,
 		})
 	}
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+	return writeEnvironmentIndex(core.GLOBAL.DB, func(tx *gorm.DB) error {
 		for _, record := range records {
 			if err := tx.Save(&record).Error; err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}, publish)
 }
 
 // blueprintRelativePathByID 根据蓝图文件夹 ID 解析相对路径。

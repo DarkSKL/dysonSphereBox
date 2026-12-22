@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import {AlertTriangle, Crop, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2} from '@lucide/vue'
+import {AlertTriangle, Crop, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2, ZoomIn} from '@lucide/vue'
 import {NodeViewWrapper, type NodeViewProps} from '@tiptap/vue-3'
 import {computed, ref, watch} from 'vue'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumDraftBindings, ForumResource} from '../../types/forum'
 import {isImageResourceSlot, isNumericResourceSlot} from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
 import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 编辑器内嵌资源块视图 ===============
@@ -62,10 +63,40 @@ const remoteImageUrl = computed(() => {
 const activeImageUrl = computed(() => imageFile.value?.previewUrl || remoteImageUrl.value)
 const imageFailed = ref(false)
 const imageLoading = ref(Boolean(activeImageUrl.value))
+const previewLightboxOpen = ref(false)
 watch(activeImageUrl, () => {
   imageFailed.value = false
   imageLoading.value = Boolean(activeImageUrl.value)
+  previewLightboxOpen.value = false
 })
+
+const previewLightboxImages = computed<CommunityLightboxImage[]>(() => {
+  if (!activeImageUrl.value || imageFailed.value) return []
+  if (imageFile.value?.previewUrl) {
+    return [{
+      id: slot.value,
+      src: imageFile.value.previewUrl,
+      alt: imageFile.value.name,
+      title: imageFile.value.name,
+      size: imageFile.value.size,
+    }]
+  }
+  if (remoteResource.value && remoteResource.value.type === 'image' && remoteImageUrl.value) {
+    return [{
+      id: remoteResource.value.id,
+      src: remoteImageUrl.value,
+      alt: remoteResource.value.name || '已上传图片',
+      title: remoteResource.value.name || '已上传图片',
+      size: remoteResource.value.size,
+    }]
+  }
+  return []
+})
+
+function openImagePreview(): void {
+  if (imageLoading.value || imageFailed.value || !previewLightboxImages.value.length) return
+  previewLightboxOpen.value = true
+}
 
 // 将本地草稿与远端蓝图/模组/存档统一映射为与阅读态一致的规格描述（[类型] · [格式/坐标] · [体量/版本]）。
 const gameResourceSpec = computed<NodeResourceSpec | null>(() => {
@@ -230,7 +261,12 @@ function removeNodeOnly(): void {
   >
     <!-- 新选本地图片 -->
     <template v-if="imageFile">
-      <div v-if="imageFile.previewUrl && !imageFailed" class="node-image-stage" :class="{'is-loading': imageLoading}">
+      <div
+        v-if="imageFile.previewUrl && !imageFailed"
+        class="node-image-stage"
+        :class="{'is-loading': imageLoading}"
+        @dblclick.stop="openImagePreview"
+      >
         <ForumMediaImage
           :src="imageFile.previewUrl"
           :alt="imageFile.name"
@@ -244,6 +280,16 @@ function removeNodeOnly(): void {
             {{ imageFile.name }} · {{ formatFileSize(imageFile.size) }}
           </span>
           <div class="node-image-actions">
+            <button
+              v-if="!imageLoading"
+              type="button"
+              class="node-float-btn"
+              title="放大查看图片"
+              @click.stop="openImagePreview"
+            >
+              <ZoomIn :size="12.5" :stroke-width="1.9" />
+              <span>查看</span>
+            </button>
             <button
               v-if="canCropLocalImage"
               type="button"
@@ -283,7 +329,12 @@ function removeNodeOnly(): void {
 
     <!-- 已有远端图片 -->
     <template v-else-if="remoteResource && remoteResource.type === 'image'">
-      <div v-if="remoteImageUrl && !imageFailed" class="node-image-stage" :class="{'is-loading': imageLoading}">
+      <div
+        v-if="remoteImageUrl && !imageFailed"
+        class="node-image-stage"
+        :class="{'is-loading': imageLoading}"
+        @dblclick.stop="openImagePreview"
+      >
         <ForumMediaImage
           :src="remoteImageUrl"
           :alt="remoteResource.name || '图片'"
@@ -297,6 +348,16 @@ function removeNodeOnly(): void {
             {{ remoteResource.name || '已上传图片' }}<template v-if="(remoteResource.size ?? 0) > 0"> · {{ formatFileSize(remoteResource.size ?? 0) }}</template>
           </span>
           <div class="node-image-actions">
+            <button
+              v-if="!imageLoading"
+              type="button"
+              class="node-float-btn"
+              title="放大查看图片"
+              @click.stop="openImagePreview"
+            >
+              <ZoomIn :size="12.5" :stroke-width="1.9" />
+              <span>查看</span>
+            </button>
             <button
               type="button"
               class="node-float-btn is-danger"
@@ -430,6 +491,12 @@ function removeNodeOnly(): void {
         </button>
       </div>
     </template>
+
+    <CommunityImageLightbox
+      v-if="previewLightboxImages.length > 0"
+      v-model:show="previewLightboxOpen"
+      :images="previewLightboxImages"
+    />
   </NodeViewWrapper>
 </template>
 

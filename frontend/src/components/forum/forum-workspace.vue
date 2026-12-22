@@ -61,7 +61,7 @@ import {
   resolveForumPrimaryMetric,
   resolveForumPrimaryMetricKey,
 } from './forum-interaction-meta'
-import ForumMediaImage from './forum-media-image.vue'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
 import ForumPostCard from './forum-post-card.vue'
 import ForumPostCoverThumb from './forum-post-cover-thumb.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
@@ -593,7 +593,15 @@ const detailCoverFailed = ref(false)
 const detailCoverLoaded = ref(false)
 const detailCoverAttempt = ref(0)
 const detailCoverLightboxOpen = ref(false)
-const detailCoverLightboxLoading = ref(false)
+const detailCoverLightboxImages = computed<CommunityLightboxImage[]>(() => {
+  if (!detailCoverUrl.value || detailCoverFailed.value) return []
+  return [{
+    id: postDetail.value?.coverResourceId ?? 'cover',
+    src: detailCoverUrl.value,
+    alt: '文章封面原图',
+    title: postDetail.value ? `${postDetail.value.title} · 封面原图` : '文章封面',
+  }]
+})
 const detailShareModalOpen = ref(false)
 const detailCoverImgRef = ref<HTMLImageElement | null>(null)
 const detailCoverRenderKey = computed(() => (
@@ -3000,25 +3008,11 @@ onBeforeUnmount(() => {
       @equip="forum.equipTitle"
     />
 
-    <!-- 详情页封面原图预览弹窗 -->
-    <n-modal
+    <!-- 详情页封面原图缩放灯箱 -->
+    <CommunityImageLightbox
       v-model:show="detailCoverLightboxOpen"
-      preset="card"
-      :title="postDetail ? `${postDetail.title} · 封面原图` : '文章封面'"
-      style="width: min(92vw, 980px);"
-    >
-      <div v-if="detailCoverUrl && !detailCoverFailed" class="article-cover-lightbox">
-        <div class="article-cover-lightbox-frame" :class="{'is-loading': detailCoverLightboxLoading}">
-          <ForumMediaImage
-            :src="detailCoverUrl"
-            alt="文章封面原图"
-            mode="intrinsic"
-            loading="eager"
-            @state-change="detailCoverLightboxLoading = $event === 'loading'"
-          />
-        </div>
-      </div>
-    </n-modal>
+      :images="detailCoverLightboxImages"
+    />
 
     <!-- 详情页删帖确认弹窗 -->
     <n-modal
@@ -4687,28 +4681,6 @@ onBeforeUnmount(() => {
   transform: translateY(3px);
   pointer-events: none;
   transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.article-cover-lightbox {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.article-cover-lightbox-frame {
-  --forum-image-max-height: 76vh;
-  position: relative;
-  display: inline-block;
-  max-width: 100%;
-  line-height: 0;
-  border-radius: 4px;
-  overflow: hidden;
-
-  &.is-loading {
-    display: block;
-    width: 560px;
-    max-width: 100%;
-  }
 }
 
 .ds-page-animations-off {

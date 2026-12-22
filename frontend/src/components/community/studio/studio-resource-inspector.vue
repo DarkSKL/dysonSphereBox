@@ -63,6 +63,7 @@ export type ResourceFieldTarget =
   | 'cover'
   | 'category'
   | 'tags'
+  | 'quota'
 export type ContentHashStatus = 'idle' | 'checking' | 'duplicate' | 'unique'
 
 interface TextMetrics {
@@ -95,6 +96,7 @@ const props = defineProps<{
   readonly summaryErrorMessage: string
   readonly changelogErrorMessage: string
   readonly coverErrorMessage: string
+  readonly quotaErrorMessage: string
   readonly suggestedVersionLabel: string
   readonly contentHashStatus: ContentHashStatus
   readonly modInspection?: environment.ModPackageInspection | null
@@ -182,6 +184,7 @@ const summarySectionRef = ref<HTMLElement | null>(null)
 const categorySectionRef = ref<HTMLElement | null>(null)
 const tagsSectionRef = ref<HTMLElement | null>(null)
 const detailsChangelogRef = ref<HTMLElement | null>(null)
+const quotaSectionRef = ref<HTMLElement | null>(null)
 const tagInputRef = ref<HTMLInputElement | null>(null)
 
 let cancelFileDropClaim: (() => void) | null = null
@@ -314,8 +317,8 @@ const publishTabHasError = computed(() => {
 })
 const detailsTabHasError = computed(() => {
   const keys = props.isNewVersionMode
-    ? ['summary', 'category', 'tags']
-    : ['summary', 'category', 'tags', 'changelog']
+    ? ['summary', 'category', 'tags', 'quota']
+    : ['summary', 'category', 'tags', 'changelog', 'quota']
   return props.checks.some((item) => keys.includes(item.key) && item.status === 'error')
 })
 
@@ -455,7 +458,7 @@ async function focusField(target: ResourceFieldTarget): Promise<void> {
     emit('focus-canvas-field', target)
     return
   }
-  if (target === 'summary' || target === 'category' || target === 'tags') {
+  if (target === 'summary' || target === 'category' || target === 'tags' || target === 'quota') {
     activeTab.value = 'details'
   } else if (target === 'changelog') {
     activeTab.value = props.isNewVersionMode ? 'publish' : 'details'
@@ -490,6 +493,8 @@ async function focusField(target: ResourceFieldTarget): Promise<void> {
       section.scrollIntoView({behavior: 'smooth', block: 'center'})
       section.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus()
     }
+  } else if (target === 'quota' && quotaSectionRef.value) {
+    quotaSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
   } else if (scrollRef.value) {
     scrollRef.value.scrollTo({top: 0, behavior: 'smooth'})
   }
@@ -1483,20 +1488,24 @@ defineExpose({
           </div>
         </section>
 
-        <section class="inspector-section" aria-label="配额与审核">
+        <section ref="quotaSectionRef" class="inspector-section" aria-label="配额与审核">
           <div v-if="overview" class="quota-block">
             <div class="section-head">
               <h3>托管配额</h3>
-              <span class="section-hint type-mono">
+              <span class="section-hint type-mono" :class="{'is-over': Boolean(quotaErrorMessage)}">
                 {{ formatFileSize(usedBytes) }} / {{ formatFileSize(quotaBytes) }}
               </span>
             </div>
             <div class="quota-bar">
               <div
                 class="quota-bar__fill"
-                :class="{'is-high': quotaPercent >= 85}"
-                :style="{width: `${quotaPercent}%`}"
+                :class="{'is-high': quotaPercent >= 85 && !quotaErrorMessage, 'is-over': Boolean(quotaErrorMessage)}"
+                :style="{width: `${quotaErrorMessage ? 100 : quotaPercent}%`}"
               />
+            </div>
+            <div v-if="quotaErrorMessage" class="field-audit-line is-error" role="alert">
+              <AlertCircle :size="12.5" aria-hidden="true" />
+              <span>{{ quotaErrorMessage }}</span>
             </div>
           </div>
 
@@ -2339,6 +2348,10 @@ defineExpose({
 
   &.is-high {
     background: var(--ds-warning);
+  }
+
+  &.is-over {
+    background: var(--ds-error);
   }
 }
 

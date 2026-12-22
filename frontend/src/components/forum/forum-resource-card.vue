@@ -21,6 +21,7 @@ import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumBlockState, ForumResource} from '../../types/forum'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatFileSize} from '../../utils/format'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
 import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 蓝图多视图预览按需加载 ===============
@@ -36,9 +37,12 @@ const props = withDefaults(defineProps<{
   resolveImageUrl?: (resourceId: number) => string
   hideReportButton?: boolean
   collapsibleBlueprintPreview?: boolean
+  /** 由外层容器统一接管同篇/同条回复的多图灯箱轮播，开启后仅派发 preview-image 事件 */
+  externalLightbox?: boolean
 }>(), {
   hideReportButton: false,
   collapsibleBlueprintPreview: false,
+  externalLightbox: false,
 })
 
 const emit = defineEmits<{
@@ -48,6 +52,7 @@ const emit = defineEmits<{
   (event: 'import-mod', resource: ForumResource): void
   (event: 'open-thunderstore', resource: ForumResource): void
   (event: 'report-resource', resource: ForumResource): void
+  (event: 'preview-image', resource: ForumResource): void
 }>()
 
 interface ResourceMetaPart {
@@ -58,7 +63,6 @@ interface ResourceMetaPart {
 const mediaLoadFailed = ref(false)
 const imageLoading = ref(true)
 const lightboxOpen = ref(false)
-const lightboxImageLoading = ref(false)
 // 评论区蓝图预览按需展开状态：默认收起不挂载预览组件，切换资源 ID 时自动重置。
 const previewExpanded = ref(false)
 
@@ -87,6 +91,29 @@ watch(mediaUrl, () => {
   mediaLoadFailed.value = false
   imageLoading.value = Boolean(mediaUrl.value)
 })
+
+const standaloneLightboxImages = computed<CommunityLightboxImage[]>(() => {
+  if (props.externalLightbox || !props.resource || props.resource.type !== 'image' || !mediaUrl.value) {
+    return []
+  }
+  return [{
+    id: props.resource.id,
+    src: mediaUrl.value,
+    alt: props.resource.name,
+    title: props.resource.name,
+    size: props.resource.size,
+    reportable: !props.hideReportButton,
+  }]
+})
+
+function openImageLightbox(): void {
+  if (imageLoading.value || mediaLoadFailed.value || !props.resource || props.resource.type !== 'image') return
+  if (props.externalLightbox) {
+    emit('preview-image', props.resource)
+    return
+  }
+  lightboxOpen.value = true
+}
 const isBusy = computed(() => Boolean(props.busyAction && props.resource && props.busyAction.startsWith(`${props.resource.id}:`)))
 const isActionBusy = (action: string): boolean => Boolean(props.resource && props.busyAction === `${props.resource.id}:${action}`)
 
@@ -168,7 +195,7 @@ function openExternalUrl(url?: string): void {
         'ds-bracket-hover': !imageLoading,
         'is-loading': imageLoading,
       }"
-      @click="!imageLoading && (lightboxOpen = true)"
+      @click="openImageLightbox"
     >
       <ForumMediaImage
         :src="mediaUrl"
@@ -182,7 +209,7 @@ function openExternalUrl(url?: string): void {
           type="button"
           class="image-float-btn is-zoom"
           aria-label="查看大图"
-          @click="lightboxOpen = true"
+          @click="openImageLightbox"
         >
           <ZoomIn :size="12.5" :stroke-width="2" />
           <span>查看大图</span>
@@ -206,39 +233,12 @@ function openExternalUrl(url?: string): void {
       </div>
     </div>
 
-    <n-modal v-model:show="lightboxOpen" preset="card" :title="resource.name" class="forum-lightbox-modal" style="width: min(92vw, 960px);">
-      <div class="forum-lightbox-body">
-        <div class="lightbox-image-frame" :class="{'is-loading': lightboxImageLoading}">
-          <ForumMediaImage
-            :src="mediaUrl"
-            :alt="resource.name"
-            mode="intrinsic"
-            loading="eager"
-            @state-change="lightboxImageLoading = $event === 'loading'"
-          />
-        </div>
-      </div>
-      <template #footer>
-        <div class="forum-lightbox-footer">
-          <div class="lightbox-meta type-mono">
-            <span class="lightbox-meta-name" :title="resource.name">{{ resource.name }}</span>
-            <template v-if="resource.size">
-              <span class="lightbox-meta-sep" aria-hidden="true">·</span>
-              <span>{{ formatFileSize(resource.size) }}</span>
-            </template>
-          </div>
-          <button
-            v-if="!hideReportButton"
-            type="button"
-            class="lightbox-report-btn"
-            @click="lightboxOpen = false; emit('report-resource', resource)"
-          >
-            <Flag :size="12.5" />
-            <span>举报资源</span>
-          </button>
-        </div>
-      </template>
-    </n-modal>
+    <CommunityImageLightbox
+      v-if="!externalLightbox"
+      v-model:show="lightboxOpen"
+      :images="standaloneLightboxImages"
+      @report="resource && emit('report-resource', resource)"
+    />
   </figure>
 
   <figure v-else-if="resource && resource.type === 'video'" class="forum-media-block is-video">
@@ -900,80 +900,8 @@ function openExternalUrl(url?: string): void {
   }
 }
 
-:global(.ds-page-animations-off) .bp-preview-reveal-enter-active,
-:global(.ds-page-animations-off) .bp-preview-reveal-leave-active {
+.ds-page-animations-off .bp-preview-reveal-enter-active,
+.ds-page-animations-off .bp-preview-reveal-leave-active {
   transition: none;
-}
-
-.forum-lightbox-body {
-  display: flex;
-  justify-content: center;
-  max-height: 76vh;
-  overflow: auto;
-}
-
-.lightbox-image-frame {
-  --forum-image-max-height: 74vh;
-  position: relative;
-  display: inline-block;
-  max-width: 100%;
-  line-height: 0;
-  border-radius: 4px;
-  overflow: hidden;
-
-  &.is-loading {
-    display: block;
-    width: 560px;
-    max-width: 100%;
-  }
-}
-
-.forum-lightbox-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.lightbox-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ds-text-muted);
-}
-
-.lightbox-meta-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lightbox-meta-sep {
-  opacity: 0.45;
-  flex-shrink: 0;
-}
-
-.lightbox-report-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
-
-  &:hover {
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-  }
 }
 </style>

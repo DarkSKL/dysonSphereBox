@@ -42,13 +42,25 @@ const diagnosticsOpen = ref(false)
 const joinMode = ref<'invite' | 'room'>('invite')
 const joinTarget = ref('')
 
+// 说明：拼接摘要与补充原因时自动去重，避免 codeText 已包含服务端详情或两侧文本重合并置重复两遍。
+function joinDistinctMessage(primary: string, detail: string): string {
+  const head = primary.trim()
+  const tail = detail.trim()
+  if (!tail) return head
+  if (!head) return tail
+  if (head.includes(tail)) return head
+  if (tail.includes(head)) return tail
+  return `${head}：${tail}`
+}
+
 const connectionState = computed(() => state.value?.connection.state ?? 'offline')
 const connectionError = computed(() => {
   const code = state.value?.connection.lastErrorCode ?? 0
   const detail = state.value?.connection.lastErrorMessage?.trim() || ''
   if (!code) return ''
   const summary = codeText(code, detail)
-  return detail && /暂时无法校验|服务暂时不可用|503/i.test(detail) ? summary : [summary, detail].filter(Boolean).join('：')
+  if (detail && /暂时无法校验|服务暂时不可用|503/i.test(detail)) return summary
+  return joinDistinctMessage(summary, detail)
 })
 
 // 说明：空状态文案直述当前阻塞原因与下一步动作，避免装饰性口号。
@@ -73,12 +85,12 @@ const policyNotice = computed(() => {
   const policy = state.value?.session?.policy
   if (!policy || (!policy.maintenance && policy.admissionEnabled)) return ''
   const status = policy.maintenance ? '服务器维护中' : '服务器已暂停创建和加入房间，已有房间可继续退出或关闭'
-  return [status, policy.message].filter(Boolean).join('：')
+  return joinDistinctMessage(status, policy.message || '')
 })
 const roomNotice = computed(() => {
   const notice = state.value?.notice
   if (!notice || (!notice.code && !notice.message)) return ''
-  return [notice.code ? codeText(notice.code) : '', notice.message].filter(Boolean).join('：')
+  return joinDistinctMessage(notice.code ? codeText(notice.code, notice.message || '') : '', notice.message || '')
 })
 const bannerNotice = computed(() => {
   if (policyNotice.value) return {tone: 'warning' as const, text: policyNotice.value}

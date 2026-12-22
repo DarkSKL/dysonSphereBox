@@ -6,6 +6,7 @@ package environment
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -374,6 +375,138 @@ func (service *EnvironmentManagerService) recordEnvironmentOperationStart(operat
 	return record.ID, nil
 }
 
+// operationFinishError 职责：区分业务已经完成但成功状态落库失败；使用：通知外层事务补偿已生效的操作；边界：开始或业务回调失败不包装为此类型。
+type operationFinishError struct {
+	// operationID 职责：标识收尾失败的操作；使用：外层按操作编号分类提示；边界：不透传给 Wails。
+	operationID uint
+	// cause 职责：保留收尾错误；使用：呈现给调用方及错误链检查；边界：不保存业务对象。
+	cause error
+}
+
+// Error 职责：呈现原收尾错误；使用：环境操作结果；边界：保留既有用户错误文案。
+func (err *operationFinishError) Error() string { return err.cause.Error() }
+
+// Unwrap 职责：保留原错误链；使用：诊断与错误判断；边界：只返回状态落库的错误。
+func (err *operationFinishError) Unwrap() error { return err.cause }
+
+// OperationApplied 职责：确认环境业务回调已完成；使用：市场更新跟踪实际启停；边界：开始失败或回调失败均返回 false。
+func OperationApplied(err error) bool {
+	var finish *operationFinishError
+	return err == nil || errors.As(err, &finish)
+}
+
+// FailedOperationFinishID 职责：识别收尾失败对应的操作编号；使用：市场仅为本次导入的记录写入失败生成专用提示；边界：其它错误返回零。
+func FailedOperationFinishID(err error) uint {
+	var finish *operationFinishError
+	if errors.As(err, &finish) {
+		return finish.operationID
+	}
+	return 0
+}
+
+// RecordMarketImport 职责：记录市场排他发布并校验资源可被环境服务读取；使用：市场事务传入已预检的发布回调。
+// 边界：发布者负责文件所有权和失败回滚；只记录类型和数量，不记录正文或临时路径。
+func RecordMarketImport(service *EnvironmentManagerService, kind string, inline bool, message string, publish func() error) (EnvironmentOperationResult, error) {
+	if kind == "mod" && !service.modImportLocked {
+		return EnvironmentOperationResult{}, fmt.Errorf("市场模组导入未持有写入锁")
+	}
+	operation := "import"
+	if inline {
+		operation = "quick_import"
+	}
+	return service.runRecordedEnvironmentOperation(operation, kind, "", map[string]interface{}{"source": "market"}, func() (EnvironmentOperationResult, error) {
+		if err := publish(); err != nil {
+			return EnvironmentOperationResult{}, err
+		}
+		result := EnvironmentOperationResult{Message: message}
+		var err error
+		switch kind {
+		case "mod":
+			result.Mods, err = service.ListMods("")
+		case "blueprint":
+			_, err = service.ListBlueprints("", "")
+		case "save":
+			result.Saves, err = service.ListSaves("")
+		}
+		return result, err
+	})
+}
+
+// IndexMarketImport 职责：登记本次资源并完成市场索引发布；使用：市场已在事务外复核目标后。
+// 边界：有环境索引的类型只登记本次目标，发布失败回滚 SQLite；发布回调只写文件，不得访问数据库。
+func IndexMarketImport(service *EnvironmentManagerService, kind, target string, result EnvironmentOperationResult, publish func() error) error {
+	name := filepath.Base(target)
+	switch kind {
+	case "mod":
+		return service.upsertScannedModItemsWithPublish(result.Mods, []environmentHelper.ImportedModDirectory{{Name: name, Created: true}}, publish)
+	case "save":
+		for _, item := range result.Saves {
+			if strings.EqualFold(item.RelativePath, name) {
+				return service.indexSavesInRoot([]EnvironmentSaveItem{item}, filepath.Dir(target), publish)
+			}
+		}
+		return fmt.Errorf("无法确认导入的存档，已停止写入索引: %s", name)
+	default:
+		return publish()
+	}
+}
+
+// writeEnvironmentIndex 职责：协调环境索引与文件发布；使用：存档和模组索引；边界：市场发布回调不读库，普通索引继续使用 GORM 事务。
+// 逻辑流：保留同一连接 => 写索引 => 发布市场文件 => 提交；失败时在归还连接前显式回滚。
+func writeEnvironmentIndex(db *gorm.DB, write func(*gorm.DB) error, publish func() error) error {
+	if db == nil {
+		return fmt.Errorf("database is not initialized")
+	}
+	if publish == nil {
+		return db.Transaction(write)
+	}
+	return db.Connection(func(conn *gorm.DB) (err error) {
+		tx := conn.Session(&gorm.Session{SkipDefaultTransaction: true})
+		if err := tx.Exec("BEGIN").Error; err != nil {
+			return err
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				// SQLite 拒绝 COMMIT 后可能仍保留活动事务，必须用同一连接回滚。
+				err = errors.Join(err, tx.Exec("ROLLBACK").Error)
+			}
+		}()
+		if err := write(tx); err != nil {
+			return err
+		}
+		if err := publish(); err != nil {
+			return err
+		}
+		if err := tx.Exec("COMMIT").Error; err != nil {
+			return err
+		}
+		committed = true
+		return nil
+	})
+}
+
+// RecordMarketImportRollback 职责：在市场撤回已发布的资源后同步环境操作结果；使用：市场索引未提交且外层已尝试回滚。
+// 边界：只更新本次操作记录，记录失败不遮盖导入或回滚错误。
+func RecordMarketImportRollback(service *EnvironmentManagerService, operationID uint, cause, restoreErr error) error {
+	message := "市场导入失败，已撤回本次写入"
+	if restoreErr != nil {
+		message = "市场导入失败，未能完整回滚"
+	}
+	err := service.finishEnvironmentOperation(operationID, envOperationStatusFailed, message, operationDetailPayload{
+		Plan:    map[string]interface{}{"source": "market"},
+		Failure: map[string]interface{}{"message": cause.Error()},
+	})
+	if err != nil {
+		diagnostics.Default.Record(logging.Entry{
+			Action: message, Level: logging.Error, Source: "backend.environment",
+			Namespace: "environment.resource.import", Handler: logging.System, OperationID: fmt.Sprintf("environment-%d", operationID),
+			Data: map[string]interface{}{"error": cause.Error(), "recordError": err.Error()},
+		})
+	}
+	return err
+}
+
 // runRecordedEnvironmentOperation 包装带统一结果 DTO 的环境写操作。
 // 职责：为启用、禁用、导入、删除、重命名等流程统一创建和收尾 operation 记录。
 // 使用：EnvironmentManagerService 的公开写入方法以闭包传入真实业务逻辑。
@@ -405,7 +538,7 @@ func (service *EnvironmentManagerService) runRecordedEnvironmentOperation(operat
 			"message": message,
 		},
 	}); err != nil {
-		return EnvironmentOperationResult{}, err
+		return result, &operationFinishError{operationID: operationID, cause: err}
 	}
 	return result, nil
 }

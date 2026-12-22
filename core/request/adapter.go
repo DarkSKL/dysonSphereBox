@@ -32,7 +32,17 @@ type call struct {
 }
 
 // Do 职责：执行带类型化结果的 JSON 请求；使用：各业务 helper；边界：缓存和扩展中间件由 ApiDesc 策略决定。
-func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Input) (result T, err error) {
+func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Input) (T, error) {
+	return doJSON[T](ctx, adapter, desc, input, nil)
+}
+
+// DoValidated 职责：在网络响应进入快照前执行业务校验；使用：缓存绑定已知内容版本的接口；边界：缓存命中复用此前通过校验的同一 CacheVariant。
+func DoValidated[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Input, validate func(context.Context, T) error) (T, error) {
+	return doJSON(ctx, adapter, desc, input, validate)
+}
+
+// doJSON 职责：统一执行 JSON 和快照读写；使用：普通与带校验的请求入口；边界：只有真实读取通过校验才可交付或入缓存。
+func doJSON[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input Input, validate func(context.Context, T) error) (result T, err error) {
 	c, err := adapter.bind(ctx, desc, input, false)
 	if err != nil {
 		return result, err
@@ -40,13 +50,23 @@ func Do[T any](ctx context.Context, adapter *Adapter, desc *api.ApiDesc, input I
 	if c.input.SnapshotOnly && (c.input.Force || c.plan.freshness == nil) {
 		return result, &Error{Kind: InvalidInput}
 	}
+	fetch := func(work context.Context) (T, responseData, error) {
+		value, metadata, err := fetchJSON[T](work, adapter, c)
+		if err == nil && validate != nil {
+			if err := validate(work, value); err != nil {
+				var empty T
+				return empty, responseData{}, err
+			}
+		}
+		return value, metadata, err
+	}
 	if c.plan.freshness == nil && !c.plan.desc.ShareRequest {
-		result, _, err = fetchJSON[T](ctx, adapter, c)
+		result, _, err = fetch(ctx)
 		return result, err
 	}
 	method := c.cacheMethod()
 	load := func(work context.Context) (requestcache.Result, error) {
-		_, metadata, err := fetchJSON[T](work, adapter, c)
+		_, metadata, err := fetch(work)
 		if err != nil {
 			return requestcache.Result{Removed: c.plan.desc.Cache.RemoveOnNotFound && isNotFound(err)}, err
 		}
@@ -180,8 +200,12 @@ func (c call) check(ctx context.Context) error {
 // cacheMethod 把接口级失效规则和本次目标映射为通用缓存键。
 func (c call) cacheMethod() requestcache.Method {
 	policy := c.plan.desc.Cache
+	parameters := c.path + "?" + c.query
+	if c.input.CacheVariant != "" {
+		parameters += "\x00" + c.input.CacheVariant
+	}
 	method := requestcache.Method{
-		Name: c.plan.desc.ID, Parameters: c.path + "?" + c.query, CacheFor: policy.TTL,
+		Name: c.plan.desc.ID, Parameters: parameters, CacheFor: policy.TTL,
 		ShareRequest: c.plan.desc.ShareRequest, RevalidateAfter: policy.RevalidateAfter,
 		SnapshotOnly: c.input.SnapshotOnly, Target: c.input.Target, SnapshotEqual: c.input.SnapshotEqual,
 	}

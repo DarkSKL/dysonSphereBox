@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/modDependence/headless"
 	headlessContract "DysonSphereBox/helper/modDependence/headless/contract"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
+	"errors"
 	"sync"
 )
 
@@ -30,20 +31,15 @@ type HeadlessService struct {
 func (service *HeadlessService) GetEnvironmentStatus() (*headlessContract.HeadlessEnvironmentStatus, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
-	gameDir, err := gamepath.GetConfiguredGameDir()
-	if err != nil {
-		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus(err.Error())
-		return &status, nil
-	}
-
-	status, err := headless.InspectHeadlessEnvironment(gameDir)
+	status, err := service.inspectEnvironment()
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("status", "无头服务器环境检测失败", err)
 		return nil, err
 	}
-
-	headlessAudit.RecordHeadlessStatusObservation(status, "status")
-	return &status, nil
+	if status.GameDir != "" {
+		headlessAudit.RecordHeadlessStatusObservation(*status, "status")
+	}
+	return status, nil
 }
 
 // SaveSettings 保存开服页设置。
@@ -194,12 +190,15 @@ func (service *HeadlessService) StopEnvironment() (*headlessContract.HeadlessSto
 	return result, nil
 }
 
-// inspectEnvironment 职责：提供锁内只读状态；使用：准备流程先检查运行状态；边界：不再次获取操作锁。
+// inspectEnvironment 职责：提供锁内只读状态；使用：状态刷新和准备流程；边界：目录未就绪返回引导状态，配置读取失败仍返回错误。
 func (service *HeadlessService) inspectEnvironment() (*headlessContract.HeadlessEnvironmentStatus, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
-	if err != nil {
-		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus(err.Error())
+	if errors.Is(err, gamepath.ErrGameDirNotConfigured) {
+		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus()
 		return &status, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	status, err := headless.InspectHeadlessEnvironment(gameDir)
 	return &status, err

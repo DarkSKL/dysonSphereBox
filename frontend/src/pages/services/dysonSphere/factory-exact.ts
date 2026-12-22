@@ -6,9 +6,14 @@ import type {factorycontract, quant} from '../../../../wailsjs/go/models'
 
 // 支持蓝图制造产线的六类原版设备 ID（与后端 quant.MachineKind 严格同步）。
 const SUPPORTED_FACTORY_IDS = new Set([2302, 2315, 2319, 2303, 2304, 2305, 2318, 2308, 2309, 2317, 2310, 2901, 2902])
-const MAX_EXACT_SEGMENT_DIGITS = 128
-const MAX_EXACT_TEXT_LENGTH = 320
+// 分数及精确对象对齐 Go 存储上限。科学计数法保留现有编辑范围，发给 Go 前转成规范分数。
+const MAX_EXACT_SEGMENT_DIGITS = 2600
+const MAX_EXACT_TEXT_LENGTH = MAX_EXACT_SEGMENT_DIGITS * 2 + 2
+const MAX_EXACT_DECIMAL_LENGTH = 320
 const MAX_EXACT_EXPONENT = 128
+const MAX_EXACT_BIT_LENGTH = 8192
+// Go 未收到精确对象时，对精确文本执行独立的 256 字符上限。
+export const MAX_RATE_EXACT_TEXT_LENGTH = 256
 
 /** 统一无损有理数结构：同时兼容 quant.ExactNumber 与 exact.Rational（统计/蓝图诊断共用） */
 export interface ExactNumberLike {
@@ -169,6 +174,7 @@ export function parseExactText(text: string | null | undefined): BigRat | null {
     return makeRat(neg ? -num : num, den)
   }
 
+  if (trimmed.length > MAX_EXACT_DECIMAL_LENGTH) return null
   const match = /^(\d*(?:\.\d*)?)(?:[eE]([+-]?\d+))?$/.exec(body)
   if (!match) return null
   const mantissa = match[1]
@@ -186,6 +192,18 @@ export function parseExactText(text: string | null | undefined): BigRat | null {
   const signed = neg ? -mant : mant
   if (totalExp >= 0) return makeRat(signed * (10n ** BigInt(totalExp)), 1n)
   return makeRat(signed, 10n ** BigInt(-totalExp))
+}
+
+// 校验玩家编辑的目标产量，按精确值判定上下界，格式错误时保留文本并给出原因。
+export function parseTargetRateText(text: string): BigRat | string {
+  if (!text.trim()) return '请输入目标产量'
+  const rate = parseExactText(text)
+  if (!rate || bitLength(rate.num) > MAX_EXACT_BIT_LENGTH || bitLength(rate.den) > MAX_EXACT_BIT_LENGTH) {
+    return '请输入有效的整数、小数或分数'
+  }
+  if (rate.num <= 0n) return '目标产量必须大于 0'
+  if (rate.num > 1_000_000_000n * rate.den) return '目标产量不能超过 10 亿/min'
+  return rate
 }
 
 export function parseExactOrNumber(exact: ExactNumberLike | string | null | undefined, fallback?: number | null): BigRat | null {
@@ -306,6 +324,23 @@ export function ratToExactInputText(r: BigRat): string {
 export function exactToInputText(exact: ExactNumberLike | null | undefined): string | undefined {
   const r = parseExactNumber(exact)
   return r ? ratToExactInputText(r) : undefined
+}
+
+// 仅用于方案导入后的目标输入框。原始十进制文本须与精确值相等，生成的小数还须无损回读。
+export function restoreTargetRateInputText(exact: ExactNumberLike | undefined, rateExact?: string): string | undefined {
+  const text = rateExact?.trim()
+  const textRate = parseExactText(text)
+  const rate = parseExactNumber(exact) ?? textRate
+  if (!rate) return text || undefined
+
+  const original = text && textRate && compareRat(textRate, rate) === 0 ? text : ''
+  if (original && !original.includes('/')) return original
+
+  const fraction = original || ratToExactInputText(rate)
+  const limit = Math.min(fraction.length, MAX_EXACT_DECIMAL_LENGTH)
+  const decimal = ratToDecimalString(rate, limit)
+  const decimalRate = decimal.length <= limit ? parseExactText(decimal) : null
+  return decimalRate && compareRat(decimalRate, rate) === 0 ? decimal : fraction
 }
 
 export function ratToExactNumberLike(r: BigRat, displayScale = 18): ExactNumberLike {

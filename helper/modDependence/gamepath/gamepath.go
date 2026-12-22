@@ -8,9 +8,13 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/utils"
 	"DysonSphereBox/utils/dysonsphere"
+	"errors"
 	"fmt"
 	"path/filepath"
 )
+
+// ErrGameDirNotConfigured 职责：标记未配置有效游戏目录；使用：调用方可按 errors.Is 进入配置引导；边界：不表示配置读取失败。
+var ErrGameDirNotConfigured = errors.New("GameStartFilePath is not configured or invalid")
 
 // GetConfiguredGameDir 从全局配置读取并校验戴森球计划游戏目录。
 // 职责：读取 GameStartFilePath 配置，并归一化为真实包含 DSPGAME.exe 的游戏目录。
@@ -26,7 +30,7 @@ func GetConfiguredGameDir() (string, error) {
 	}
 	gameDir := dysonsphere.NormalizeDir(configuredPath)
 	if gameDir == "" {
-		return "", fmt.Errorf("GameStartFilePath is not configured or invalid")
+		return "", ErrGameDirNotConfigured
 	}
 	return gameDir, nil
 }

@@ -1,3 +1,6 @@
+/** DYBP 原文上限，与本机球壳解析和市场默认限额一致。 */
+export const MAX_SPHERE_BLUEPRINT_TEXT_BYTES = 16 * 1024 * 1024;
+
 /** 原版 DYBP 在主页场景使用的坐标和颜色。颜色是无符号 0xRRGGBBAA。 */
 export interface SphereBlueprint {
   type: number;

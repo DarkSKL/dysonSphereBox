@@ -64,6 +64,9 @@ func endpoint(method, path string, auth api.AuthMode) *api.ApiDesc {
 		d.ShareRequest = true
 		d.Cache = api.CachePolicy{Mode: api.ViewSnapshot, TTL: 3 * time.Minute, RevalidateAfter: 20 * time.Second}
 		switch path {
+		case "resources/{{ID}}/blueprint-preview":
+			// 正文使用详情版本分区，避免后台重验把新正文写回旧版快照。
+			d.Cache.RevalidateAfter = 0
 		case "categories", "limits":
 			d.Cache.TTL, d.Cache.RevalidateAfter = 10*time.Minute, 2*time.Minute
 		case "mods/meta":

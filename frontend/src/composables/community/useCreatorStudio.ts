@@ -51,6 +51,7 @@ let tabSequence = 0
 
 const openTabsCount = computed(() => tabs.value.length)
 const hasDirtyTabs = computed(() => tabs.value.some((tab) => tab.dirty))
+const hasSubmittingTabs = computed(() => tabs.value.some((tab) => tab.submitting))
 const activeTab = computed<CreatorStudioTab | null>(() => (
   tabs.value.find((tab) => tab.id === activeTabId.value) ?? null
 ))
@@ -245,6 +246,7 @@ export function useCreatorStudio() {
     activeTab,
     openTabsCount,
     hasDirtyTabs,
+    hasSubmittingTabs,
     openStudioHome,
     openStudioNewPost,
     openStudioEditPost,

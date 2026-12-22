@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	api "DysonSphereBox/apiDefinition/market"
 	env "DysonSphereBox/helper/environment"
@@ -93,9 +92,15 @@ func prepareSource(r api.ResourceSummaryDTO, code string, file *forum.VerifiedDo
 			return plan, "", err
 		}
 	case r.ResourceType == "blueprint":
-		data, err := os.ReadFile(plan.SourcePath)
-		if err != nil || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" || strings.ContainsRune(string(data), 0) || env.ParseBlueprintIconHeader(string(data)).BlueprintKind == "sphere" {
-			return plan, "", Failure("invalidFile", "蓝图必须为有效 UTF-8 文本")
+		kind, digest, err := inspectBlueprintUpload(plan.SourcePath)
+		if err != nil {
+			return plan, "", err
+		}
+		if digest != plan.SHA256 {
+			return plan, "", Failure("checksumMismatch", "蓝图文件已变化，请重新下载")
+		}
+		if kind == "" {
+			plan.Count = 0
 		}
 	case r.ResourceType == "shell":
 		plan.Code, err = env.ReadShellFile(plan.SourcePath)

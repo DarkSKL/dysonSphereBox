@@ -28,6 +28,7 @@ import {
 import {useStudioResourceSession} from '../../../composables/community/useStudioResourceSession'
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
 import {useForumImageDrop, type ForumImageInsertTarget} from '../../../composables/forum/useForumImageDrop'
+import {usePageAnimations} from '../../../composables/usePageAnimations'
 import type {environment} from '../../../../wailsjs/go/models'
 import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
 import {inspectModPackage} from '../../../pages/services/dysonSphere/environment'
@@ -122,6 +123,7 @@ const props = withDefaults(defineProps<{
 const message = useMessage()
 const router = useRouter()
 const {activeTabId} = useCreatorStudio()
+const {pageAnimationsEnabled} = usePageAnimations()
 
 const session = useStudioResourceSession({
   resourceId: props.tab.resourceId,
@@ -380,6 +382,10 @@ const categoryErrorMessage = computed<string>(() => {
   const valid = matchingResourceCategories.value.some((cat) => cat.value === id)
   return valid ? '' : '所选细分分类已停用或与当前类型不匹配，请重新选择'
 })
+const selectedResourceCategoryName = computed<string>(() => {
+  if (currentType.value === 'mod' || !draft.value.meta.categoryId) return ''
+  return matchingResourceCategories.value.find((cat) => cat.value === draft.value.meta.categoryId)?.label || ''
+})
 const tagsErrorMessage = computed<string>(() => {
   const tags = draft.value.meta.tags
   if (tags.length > maxTags) return `自定义标签最多添加 ${maxTags} 个`
@@ -432,6 +438,73 @@ const coverErrorMessage = computed<string>(() => {
     return '封面移除标记冲突，请重新选择或恢复封面'
   }
   return ''
+})
+
+// =============== 托管配额预检与上传遮罩文案 ===============
+// 说明：按服务端配额口径估算本次待上传资源文件、封面图与本地正文插图增量；
+//       新建与发新版本叠加全量体积，同版本覆盖扣除被替换的旧主文件体积，避免误拦截又能在超额前及时提示。
+const quotaLimitBytes = computed(() => overview.value?.quotaBytes || limits.value?.quotaBytes || 0)
+const quotaUsedBytes = computed(() => overview.value?.usedBytes ?? 0)
+const localDescriptionImagesBytes = computed(() => (
+  draft.value.descriptionImages.reduce(
+    (sum, img) => sum + (img.kind === 'local' ? Math.max(0, img.size) : 0),
+    0,
+  )
+))
+const pendingUploadBytes = computed(() => {
+  const meta = draft.value.meta
+  let fileBytes = 0
+  if (meta.source === 'inline' && typeMeta.value.supportsInlineCode) {
+    fileBytes = meta.blueprintCode.trim() ? inlineCodeBytes.value : 0
+  } else if (draft.value.file && !draft.value.file.directory) {
+    fileBytes = Math.max(0, draft.value.file.size)
+  }
+  const coverBytes = draft.value.cover ? Math.max(0, draft.value.cover.size) : 0
+  if (isEditMode.value && !isNewVersionMode.value) {
+    const replacedFileDelta = fileBytes > 0
+      ? Math.max(0, fileBytes - (editingResource.value?.fileSize ?? 0))
+      : 0
+    return replacedFileDelta + coverBytes + localDescriptionImagesBytes.value
+  }
+  return fileBytes + coverBytes + localDescriptionImagesBytes.value
+})
+const quotaErrorMessage = computed<string>(() => {
+  if (!overview.value || quotaLimitBytes.value <= 0) return ''
+  const projected = quotaUsedBytes.value + pendingUploadBytes.value
+  if (projected > quotaLimitBytes.value) {
+    const remaining = Math.max(0, quotaLimitBytes.value - quotaUsedBytes.value)
+    return `预计超出托管配额（剩余 ${formatFileSize(remaining)}，本次约需 ${formatFileSize(pendingUploadBytes.value)}）`
+  }
+  return ''
+})
+
+const hasUploadingFilePayload = computed(() => Boolean(
+  !isEditMode.value
+  || draft.value.file
+  || draft.value.cover
+  || draft.value.descriptionImages.some((img) => img.kind === 'local')
+  || (draft.value.meta.source === 'inline' && typeMeta.value.supportsInlineCode && draft.value.meta.blueprintCode.trim()),
+))
+const uploadingHeadline = computed(() => (
+  hasUploadingFilePayload.value ? '上传文件中，请勿关闭盒子' : '正在提交修改，请勿关闭盒子'
+))
+const uploadingDetailSummary = computed(() => {
+  const parts: string[] = []
+  const title = draft.value.meta.title.trim()
+  if (title) parts.push(title)
+  if (draft.value.file) {
+    parts.push(
+      draft.value.file.directory
+        ? `${draft.value.file.name}（目录打包上传）`
+        : `${draft.value.file.name} (${formatFileSize(draft.value.file.size)})`,
+    )
+  } else if (draft.value.meta.source === 'inline' && typeMeta.value.supportsInlineCode && draft.value.meta.blueprintCode.trim()) {
+    parts.push(`${inlineSwitchLabels.value.label} (${formatFileSize(inlineCodeBytes.value)})`)
+  }
+  const localImagesCount = draft.value.descriptionImages.filter((img) => img.kind === 'local').length
+  if (draft.value.cover) parts.push('含封面图')
+  if (localImagesCount > 0) parts.push(`含 ${localImagesCount} 张插图`)
+  return parts.join(' · ')
 })
 const submitCtaLabel = computed(() => {
   if (!isEditMode.value) return '发布资源'
@@ -974,20 +1047,77 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
 
   if (summaryErrorMessage.value) {
     checks.push({key: 'summary', label: '卡片简介', detail: summaryErrorMessage.value, status: 'error'})
+  } else {
+    checks.push({
+      key: 'summary',
+      label: '卡片简介',
+      detail: summaryMetrics.value.logicalLength > 0
+        ? `已填写 ${summaryMetrics.value.logicalLength}/${maxSummaryLogical} 字`
+        : '选填（市场卡片摘要）',
+      status: 'ok',
+    })
   }
 
-  if (categoryErrorMessage.value) {
-    checks.push({key: 'category', label: '细分分类', detail: categoryErrorMessage.value, status: 'error'})
+  if (currentType.value !== 'mod' && (matchingResourceCategories.value.length > 0 || categoryErrorMessage.value)) {
+    if (categoryErrorMessage.value) {
+      checks.push({key: 'category', label: '细分分类', detail: categoryErrorMessage.value, status: 'error'})
+    } else {
+      checks.push({
+        key: 'category',
+        label: '细分分类',
+        detail: selectedResourceCategoryName.value || '选填',
+        status: 'ok',
+      })
+    }
   }
 
   if (tagsErrorMessage.value) {
     checks.push({key: 'tags', label: '自定义标签', detail: tagsErrorMessage.value, status: 'error'})
+  } else {
+    checks.push({
+      key: 'tags',
+      label: '自定义标签',
+      detail: meta.tags.length > 0
+        ? `已添加 ${meta.tags.length}/${maxTags} 个`
+        : `选填（最多 ${maxTags} 个）`,
+      status: 'ok',
+    })
   }
 
+  const changelogLabel = isNewVersionMode.value
+    ? '更新日志'
+    : isEditMode.value
+      ? '版本更新说明'
+      : '版本说明'
   if (changelogErrorMessage.value) {
-    checks.push({key: 'changelog', label: '更新日志', detail: changelogErrorMessage.value, status: 'error'})
+    checks.push({key: 'changelog', label: changelogLabel, detail: changelogErrorMessage.value, status: 'error'})
   } else if (isNewVersionMode.value) {
-    checks.push({key: 'changelog', label: '更新日志', detail: `已填写 ${changelogTrimmedLogicalLength.value} 字`, status: 'ok'})
+    checks.push({key: 'changelog', label: changelogLabel, detail: `已填写 ${changelogTrimmedLogicalLength.value} 字`, status: 'ok'})
+  } else {
+    checks.push({
+      key: 'changelog',
+      label: changelogLabel,
+      detail: changelogMetrics.value.logicalLength > 0
+        ? `已填写 ${changelogMetrics.value.logicalLength}/${maxChangelogLogical} 字`
+        : '选填（记录版本亮点与改动）',
+      status: 'ok',
+    })
+  }
+
+  if (quotaErrorMessage.value) {
+    checks.push({key: 'quota', label: '托管配额', detail: quotaErrorMessage.value, status: 'error'})
+  } else if (quotaLimitBytes.value > 0) {
+    const usageText = `${formatFileSize(quotaUsedBytes.value)} / ${formatFileSize(quotaLimitBytes.value)}`
+    checks.push({
+      key: 'quota',
+      label: '托管配额',
+      detail: pendingUploadBytes.value > 0
+        ? `${usageText} · 本次约 ${formatFileSize(pendingUploadBytes.value)}`
+        : usageText,
+      status: 'ok',
+    })
+  } else {
+    checks.push({key: 'quota', label: '托管配额', detail: '正在读取托管配额…', status: 'ok'})
   }
 
   return checks
@@ -1608,6 +1738,9 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
   if (coverErrorMessage.value) {
     return {target: 'cover', message: coverErrorMessage.value}
   }
+  if (quotaErrorMessage.value) {
+    return {target: 'quota', message: quotaErrorMessage.value}
+  }
   if (descriptionCharCount.value > maxDescriptionChars.value) {
     return {target: 'desc', message: `正文说明不能超过 ${maxDescriptionChars.value} 字`}
   }
@@ -1785,7 +1918,7 @@ function handleCreateAnother(): void {
 
 // =============== 快捷键与失活暂停 ===============
 function isShortcutActive(): boolean {
-  if (!isActive.value || props.tab.receipt) return false
+  if (!isActive.value || props.tab.receipt || submitting.value) return false
   const root = shellRef.value?.rootRef
   if (!root || !root.isConnected || root.offsetParent === null) return false
   if (root.closest('[inert]')) return false
@@ -2156,6 +2289,7 @@ onBeforeUnmount(() => {
         :summary-error-message="summaryErrorMessage"
         :changelog-error-message="changelogErrorMessage"
         :cover-error-message="coverErrorMessage"
+        :quota-error-message="quotaErrorMessage"
         :suggested-version-label="suggestedVersionLabel"
         :content-hash-status="contentHashStatus"
         :mod-inspection="modInspection"
@@ -2318,6 +2452,36 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </n-modal>
+
+      <!-- ~ 资源发布全页上传遮罩 -->
+      <!-- * 说明：发布资源或提交修订上传文件期间覆盖整窗，明确提示用户正在上传且勿关闭盒子，阻断误操作与切页 -->
+      <!-- * 依赖：OrbitalLoader、submitting 与 usePageAnimations -->
+      <!-- * 边界：通过 Teleport 挂载至 body 顶层；关闭页面动画时跳过过渡直接显隐，提交成功或失败后自动解除 -->
+      <Teleport to="body">
+        <Transition name="upload-lock-fade" :css="pageAnimationsEnabled">
+          <div
+            v-if="submitting"
+            class="studio-upload-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-busy="true"
+            aria-live="polite"
+            :aria-label="uploadingHeadline"
+            @wheel.prevent.stop
+          >
+            <div class="studio-upload-card">
+              <OrbitalLoader size="lg" />
+              <h3 class="studio-upload-title">{{ uploadingHeadline }}</h3>
+              <p v-if="uploadingDetailSummary" class="studio-upload-meta type-mono" :title="uploadingDetailSummary">
+                {{ uploadingDetailSummary }}
+              </p>
+              <p class="studio-upload-desc">
+                正在上传资源并执行安全与内容校验，大文件可能需要片刻，请耐心等待。
+              </p>
+            </div>
+          </div>
+        </Transition>
+      </Teleport>
     </template>
   </DocStudioShell>
   </div>
@@ -2756,9 +2920,88 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(.ds-page-animations-off) .canvas-mode-enter-enter-active,
-:global(.ds-page-animations-off) .mode-bar-enter-enter-active {
+.ds-page-animations-off .canvas-mode-enter-enter-active,
+.ds-page-animations-off .mode-bar-enter-enter-active {
   transition: none;
+}
+
+// =============== 全页资源上传锁定遮罩 ===============
+.studio-upload-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2350;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--ds-overlay-bg);
+  backdrop-filter: blur(8px);
+  user-select: none;
+}
+
+.studio-upload-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(400px, 90vw);
+  padding: 28px 26px 24px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 20px 56px rgb(0 0 0 / 0.18);
+  text-align: center;
+}
+
+:root[data-theme='dark'] .studio-upload-card {
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.62);
+}
+
+.studio-upload-title {
+  margin: 4px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ds-text-primary);
+}
+
+.studio-upload-meta {
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-upload-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ds-text-muted);
+}
+
+.upload-lock-fade-enter-active,
+.upload-lock-fade-leave-active {
+  transition: opacity 160ms ease;
+}
+
+.upload-lock-fade-enter-from,
+.upload-lock-fade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upload-lock-fade-enter-active,
+  .upload-lock-fade-leave-active {
+    transition: none;
+  }
 }
 
 @media (max-width: 900px) {

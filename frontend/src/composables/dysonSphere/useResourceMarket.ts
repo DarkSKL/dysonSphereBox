@@ -6,7 +6,7 @@ import {accountSessionKey} from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {
   buildMarketMediaUrl, copyMarketShare, createMarketDraft, existingMarketImage, isBlueprintPack,
-  localMarketImage, marketActions, marketAttachmentLimit, marketContentLimit, marketError, marketImageSlot, marketRepository as repo, marketScope,
+  localMarketImage, marketActions, marketAttachmentLimit, marketContentLimit, marketError, marketImageSlot, marketPreviewKey, marketRepository as repo, marketScope,
   pendingMarketTarget, releaseMarketImages,
   requireMarketLogin, saveMarketShareCard, selectMarketImages,
 } from '../../services/market'
@@ -155,7 +155,7 @@ export function useResourceMarket(options: {
   const canTakeDownMarketResource = computed(() => capabilities.value?.canTakeDownMarketResource === true)
   const canHideMarketReview = computed(() => capabilities.value?.canHideMarketReview === true)
   const preview = repo.preview.use(() => previewVisible.value && detail.value?.blueprintPreviewAvailable && !isBlueprintPack(detail.value)
-    ? selectedResourceId.value : undefined, () => active.value)
+    ? marketPreviewKey(detail.value) : undefined, () => active.value)
   const reviewsQuery = repo.reviews.use(() => reviewsVisible.value && selectedResourceId.value && detail.value?.state === 'visible'
     ? {id: selectedResourceId.value, page: reviewPage.value, pageSize: reviewPageSize.value, sort: reviewSort.value}
     : undefined, () => active.value)
@@ -176,6 +176,16 @@ export function useResourceMarket(options: {
   const modCategories = computed(() => (dictionary.data.value?.modCategories ?? []).filter(c => c.enabled)
     .sort((a, b) => a.sort - b.sort || a.id - b.id))
   const resources = computed(() => list.data.value?.list ?? [])
+  // 列表已看到更高版本时，让详情绕过旧快照。只监听版本和当前选中项，普通浏览沿用 Go 缓存。
+  const listedVersion = computed(() => {
+    const id = selectedResourceId.value
+    return Math.max(resources.value.find(item => item.id === id)?.versionNumber ?? 0,
+      myResources.value.find(item => item.id === id)?.versionNumber ?? 0)
+  })
+  watch([active, marketScope, selectedResourceId, listedVersion, () => detail.value?.versionNumber],
+    ([isActive, scope, id, version, shown]) => {
+      if (isActive && scope && id && shown !== undefined && version > shown) void repo.detail.load(id, true).catch(() => undefined)
+    })
   const total = computed(() => list.data.value?.total ?? 0)
   const reviews = computed(() => reviewsQuery.data.value?.list ?? [])
   const myReview = computed(() => detail.value?.myReview ?? null)
@@ -332,7 +342,10 @@ export function useResourceMarket(options: {
   }
 
   function openPreview(): void {
-    if (detail.value?.blueprintPreviewAvailable && !isBlueprintPack(detail.value)) previewVisible.value = true
+    const item = detail.value
+    if (!item?.blueprintPreviewAvailable || isBlueprintPack(item)) return
+    if (previewVisible.value && preview.error.value) void repo.preview.load(marketPreviewKey(item), true).catch(() => undefined)
+    previewVisible.value = true
   }
   function openMine(): void {
     if (requireLogin()) mineVisible.value = true

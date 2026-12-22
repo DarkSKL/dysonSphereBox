@@ -39,7 +39,7 @@ func (s *EnvironmentManagerService) importBlueprintPack(path, title, forcedFolde
 		if err != nil {
 			return EnvironmentOperationResult{}, err
 		}
-		return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个蓝图至 %s", pack.Count, pack.FolderName), BlueprintPage: &page}, nil
+		return EnvironmentOperationResult{Message: fmt.Sprintf("合集已保存至 %s，其中 %d 个蓝图可解析", pack.FolderName, pack.Count), BlueprintPage: &page}, nil
 	})
 	return pack, err
 }

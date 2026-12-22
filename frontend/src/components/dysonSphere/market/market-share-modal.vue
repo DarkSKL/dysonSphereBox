@@ -124,7 +124,7 @@ watch(
 )
 
 watch(
-  () => [props.share?.shareUrl, props.share?.shareCode, cardTheme.value] as const,
+  () => [props.share?.shareUrl, props.share?.shareCode, props.resource?.author?.avatar, cardTheme.value] as const,
   () => {
     if (props.show && props.resource) {
       void rebuildCard()
@@ -299,10 +299,18 @@ function handleSaveCard(): void {
   align-items: flex-start;
   max-height: min(56vh, 490px);
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 12px;
   border-radius: 4px;
   border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
+
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 }
 
 .share-stage-state {

@@ -62,6 +62,8 @@ const primaryCategoryName = computed(() => props.categories?.[0]?.name || '')
 const secondaryCategoryName = computed(() => props.categories?.[1]?.name || '')
 const allCategoryNames = computed(() => (props.categories ?? []).map((cat) => cat.name).join(' / '))
 const compactDownloads = computed(() => formatCompact(props.downloadCount))
+// 说明：市场返回当前包版本的下载数，悬停与读屏共用同一口径。
+const versionDownloadLabel = computed(() => `当前版本下载 ${props.downloadCount.toLocaleString('zh-CN')} 次`)
 const compactLikes = computed(() => formatCompact(props.likeCount))
 
 function handleLikeClick(): void {
@@ -228,7 +230,7 @@ onBeforeUnmount(stopObservingDescription)
             <span class="type-display">{{ fileCount }}</span>
             <span class="mod-pack-card__stat-unit">个组件</span>
           </div>
-          <div class="mod-pack-card__stat" :title="`累计下载 ${downloadCount.toLocaleString('zh-CN')} 次`">
+          <div class="mod-pack-card__stat" role="img" :aria-label="versionDownloadLabel" :title="versionDownloadLabel">
             <Download :size="11" :stroke-width="1.8" aria-hidden="true" />
             <span class="type-display">{{ compactDownloads }}</span>
           </div>

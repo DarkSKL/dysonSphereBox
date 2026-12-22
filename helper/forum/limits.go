@@ -72,7 +72,7 @@ func DefaultLimits() api.ForumLimits {
 			MaxSaveBytes:         MaxSaveBytes,
 			MaxCoverBytes:        5 << 20,
 			MaxAuthorBannerBytes: MaxProfileBannerBytes,
-			QuotaBytes:           int64(5) << 30,
+			QuotaBytes:           int64(512) << 20,
 		},
 	}
 }

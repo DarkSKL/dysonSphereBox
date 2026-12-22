@@ -924,6 +924,10 @@ const handleFormSubmit = (): void => {
   background: var(--card-accent);
 }
 
+.dp-action-btn.is-gold:hover:not(:disabled) {
+  color: var(--about-gold-contrast, #2a1800);
+}
+
 .dp-action-btn.is-gold:hover:not(:disabled)::before {
   background: var(--about-gold);
 }

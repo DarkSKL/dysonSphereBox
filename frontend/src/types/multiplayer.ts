@@ -119,11 +119,17 @@ export const relayAdmissionTexts: Record<number, string> = {
 }
 
 export function codeText(code: number, fallback = ''): string {
-  if (code === 7 && temporarySessionValidationPattern.test(fallback)) {
+  const detail = fallback.trim()
+  if (code === 7 && temporarySessionValidationPattern.test(detail)) {
     return '服务暂时不可用，无法校验账号会话，请稍后重试'
   }
-  if ([20010, 20105, 20106, 20225, 20226, 20235].includes(code) && fallback) return `${codeTexts[code]}：${fallback}`
-  return codeTexts[code] ?? (fallback || `操作失败（${code}）`)
+  const base = codeTexts[code]
+  if ([20010, 20105, 20106, 20225, 20226, 20235].includes(code) && base && detail) {
+    if (base.includes(detail)) return base
+    if (detail.includes(base)) return detail
+    return `${base}：${detail}`
+  }
+  return base ?? (detail || `操作失败（${code}）`)
 }
 
 // 说明：v2 仅把 NAT 观测作为失败诊断，不能据此断言原生 DCUtR 必然失败。

@@ -23,6 +23,7 @@ import (
 	api "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/forum"
+	"DysonSphereBox/helper/sphereblueprint"
 )
 
 // extensions 职责：固定本机安全后缀；使用：选择和下载；边界：不随远端放宽。
@@ -102,7 +103,7 @@ func ValidCategories(ids []uint) bool {
 // uuid 职责：校验发布幂等键；使用：新建和更新；边界：不改变重试键。
 var uuid = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
-// InlineCode 职责：按资源类型验证编码；使用：发布和导入；边界：单蓝图与球壳前缀不可混用。
+// InlineCode 职责：按资源类型解析编码；使用：发布和入库；边界：只有可解析的对应类型编码可作内联资源。
 func InlineCode(kind, code string) (string, error) {
 	switch kind {
 	case "shell":
@@ -112,29 +113,34 @@ func InlineCode(kind, code string) (string, error) {
 		}
 		return value, nil
 	case "blueprint":
-		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(code), "\uFEFF"))
-		payload, ok := strings.CutPrefix(value, "BLUEPRINT:")
-		if !ok || strings.TrimSpace(payload) == "" || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		kind, err := environment.ValidateBlueprintText(code)
+		if err != nil {
+			return "", Failure("invalidFile", err.Error())
+		}
+		if kind != "factory" {
 			return "", Failure("invalidFile", "请填写以 BLUEPRINT: 开头的单蓝图编码")
 		}
-		return value, nil
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(code), "\uFEFF")), nil
 	default:
 		return "", Failure("invalid", "只有蓝图与球壳支持内联编码")
 	}
 }
 
-// defaultFileLimits 职责：提供市场文件上限的兼容默认值；使用：服务端缺项或返回非正数时回退；边界：不覆盖有效配置，不影响压缩包解压安全限制。
+// defaultFileLimits 职责：提供市场文件上限的兼容默认值；使用：服务端缺项或返回非正数时回退；边界：球壳上限同时受本机解析能力限制。
 var defaultFileLimits = map[string]int64{
 	"blueprintSingle": 4 << 20, "blueprint": 128 << 20, "mod": 512 << 20, "save": 1024 << 20,
-	"mecha": 64 << 20, "shell": 16 << 20, "cover": 5 << 20, "image": 20 << 20, "reviewImage": 10 << 20,
+	"mecha": 64 << 20, "shell": sphereblueprint.MaxTextBytes, "cover": 5 << 20, "image": 20 << 20, "reviewImage": 10 << 20,
 }
 
-// FileLimitBytes 职责：按市场类型和后缀解析单文件上限；使用：选图、封面、上传和编码预检；边界：单蓝图独立取 blueprintSingle，缺项才使用默认值。
+// FileLimitBytes 职责：按市场类型和后缀解析单文件上限；使用：选图、封面、上传和编码预检；边界：球壳取本机和有效服务端限额的较小值。
 func FileLimitBytes(kind, ext string, limits api.LimitsDTO) int64 {
 	if kind == "blueprint" && strings.ToLower(ext) == ".txt" {
 		kind = "blueprintSingle"
 	}
 	if value := limits.MaxBytes[kind]; value > 0 {
+		if kind == "shell" {
+			return min(value, sphereblueprint.MaxTextBytes)
+		}
 		return value
 	}
 	return defaultFileLimits[kind]
@@ -216,6 +222,12 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool, limits api
 			if err != nil {
 				return err
 			}
+			if m.ResourceType == "shell" {
+				limit := FileLimitBytes("shell", ".txt", limits)
+				if int64(len(code)) > limit {
+					return Failure("fileTooLarge", fmt.Sprintf("球壳编码超过允许上限（%s）", formatLimitBytes(limit)))
+				}
+			}
 			m.BlueprintCode = code
 		}
 	case "upload":
@@ -228,7 +240,39 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool, limits api
 	return nil
 }
 
-// Inspect 职责：复核普通文件大小、后缀和基本内容；使用：上传资源和封面；边界：单份 .txt 蓝图按 blueprintSingle 上限校验，服务端另行检查压缩包结构和图片尺寸。
+// inspectBlueprintUpload 职责：核对市场单份蓝图的正文和原文摘要；使用：上传与入库预检。
+// 边界：保留 UTF-8 说明的兼容性，单独的 DYBP 编码必须使用球壳分类。
+func inspectBlueprintUpload(path string) (kind, digest string, err error) {
+	kind, digest, err = environment.ValidateBlueprintFile(path)
+	if err != nil {
+		return "", "", Failure("invalidFile", err.Error())
+	}
+	if kind == "sphere" {
+		return "", "", Failure("invalidFile", "DYBP: 编码请使用球壳分类")
+	}
+	return kind, digest, nil
+}
+
+// ValidateBlueprintUploadSource 职责：复用蓝图和球壳的正文检查；使用：选择或拖入文件后及发送上传前。
+// 边界：其它市场类型沿用原有检查，服务器限额和后缀仍由调用方核对。
+func ValidateBlueprintUploadSource(kind, path string) error {
+	switch {
+	case kind == "shell":
+		if _, err := environment.ReadShellFile(path); err != nil {
+			return Failure("invalidFile", err.Error())
+		}
+	case kind == "blueprint" && strings.EqualFold(filepath.Ext(path), ".zip"):
+		if err := environment.ValidateBlueprintPack(path); err != nil {
+			return Failure("invalidFile", err.Error())
+		}
+	case kind == "blueprint":
+		_, _, err := inspectBlueprintUpload(path)
+		return err
+	}
+	return nil
+}
+
+// Inspect 职责：复核资源的大小、后缀和正文；使用：上传资源和封面；边界：服务端仍按市场配置检查限额及资源格式。
 func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, error) {
 	var f forum.InspectedFile
 	info, err := os.Lstat(path)
@@ -242,22 +286,15 @@ func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, erro
 	if maxSize := FileLimitBytes(kind, ext, limits); maxSize > 0 && info.Size() > maxSize {
 		return f, Failure("fileTooLarge", fmt.Sprintf("文件超过允许上限（%s）", formatLimitBytes(maxSize)))
 	}
-	if kind == "shell" {
-		if _, err := environment.ReadShellFile(path); err != nil {
-			return f, Failure("invalidFile", "球壳应为以 DYBP: 开头的 UTF-8 文本")
-		}
-	}
 	if kind == "mod" {
 		if _, inspectErr := environment.InspectModSource(path); inspectErr != nil {
 			return f, Failure("invalidFile", inspectErr.Error())
 		}
 	}
-	if kind == "blueprint" && ext == ".zip" {
-		if err := environment.ValidateBlueprintPack(path); err != nil {
-			return f, Failure("invalidFile", err.Error())
-		}
+	if err := ValidateBlueprintUploadSource(kind, path); err != nil {
+		return f, err
 	}
-	if (kind == "blueprint" && ext == ".txt") || kind == "cover" {
+	if kind == "cover" {
 		file, err := os.Open(path)
 		if err != nil {
 			return f, Failure("invalidFile", "无法读取文件")
@@ -267,10 +304,7 @@ func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, erro
 		if err != nil || int64(len(raw)) != info.Size() {
 			return f, Failure("invalidFile", "文件已变更，请重新选择")
 		}
-		if kind == "blueprint" && (!utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.ContainsRune(raw, 0) || environment.ParseBlueprintIconHeader(string(raw)).BlueprintKind == "sphere") {
-			return f, Failure("invalidFile", "蓝图应为 UTF-8 文本，DYBP: 编码请使用球壳分类")
-		}
-		if kind == "cover" && !slices.Contains([]string{"image/webp", "image/jpeg", "image/png"}, http.DetectContentType(raw)) {
+		if !slices.Contains([]string{"image/webp", "image/jpeg", "image/png"}, http.DetectContentType(raw)) {
 			return f, Failure("invalidFile", "封面格式无效")
 		}
 	}

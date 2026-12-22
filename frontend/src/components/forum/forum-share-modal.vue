@@ -105,6 +105,9 @@ const resolvedAuthorAvatar = computed(() => {
   if (!raw) return defaultAvatarUrl
   const resolved = resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
   if (!resolved) return defaultAvatarUrl
+  if (resolved.startsWith('data:') || resolved.startsWith('blob:') || resolved.startsWith('/') || resolved.startsWith('./')) {
+    return resolved
+  }
   if (hasDesktopMediaProxy()) {
     return buildForumAvatarProxyUrl(resolved) || defaultAvatarUrl
   }
@@ -281,7 +284,7 @@ watch(
   () => props.show,
   (shown) => {
     if (shown) {
-      preloadShareCardAssets(resolvedCoverUrl.value || undefined, resolvedAuthorAvatar.value)
+      preloadShareCardAssets(resolvedCoverUrl.value || undefined, resolvedAuthorAvatar.value, postExcerptText.value)
       loadShare()
       void rebuildShareCard()
     } else {
@@ -310,7 +313,7 @@ watch(
     if (postId !== prevPostId) {
       reset()
       renderedCard.value = null
-      preloadShareCardAssets(resolvedCoverUrl.value || undefined, resolvedAuthorAvatar.value)
+      preloadShareCardAssets(resolvedCoverUrl.value || undefined, resolvedAuthorAvatar.value, postExcerptText.value)
       loadShare()
     } else {
       preloadShareCardAssets(undefined, resolvedAuthorAvatar.value)
@@ -660,9 +663,13 @@ async function handleCopyLink(kind: 'url' | 'text'): Promise<void> {
   border-radius: 6px;
   background: var(--ds-bg-panel);
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 
   &::-webkit-scrollbar {
-    width: 5px;
+    display: none;
+    width: 0;
+    height: 0;
   }
 }
 
