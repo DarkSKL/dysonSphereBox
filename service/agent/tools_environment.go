@@ -51,6 +51,12 @@ type readHeadlessLogArgs struct {
 	Lines int `json:"lines"`
 }
 
+// environmentOperationIDArgs 职责：get_environment_operation 参数；使用：按操作记录 ID 查询；边界：必须为正整数。
+type environmentOperationIDArgs struct {
+	// ID 职责：环境操作记录 ID；使用：GetOperation；边界：必须大于 0。
+	ID uint `json:"id"`
+}
+
 // toolGetAppStatus 返回应用与运行环境总览。
 // 使用：get_app_status；边界：环境或开服检测失败时在摘要中给出错误文本，不 panic。
 // @mcp:tool
@@ -387,4 +393,209 @@ func (s *AgentService) toolReadHeadlessLog(ctx context.Context, args json.RawMes
 		source = "default"
 	}
 	return map[string]any{"text": text, "truncated": truncated, "source": source, "exists": snapshot.Exists}, nil
+}
+
+// toolGetModDetail 返回本地资源库指定 Mod 的详情摘要。
+// 使用：get_mod_detail；边界：只读资源库镜像，不查询远端市场，不返回完整 manifest 原文。
+// @mcp:tool
+// @mcp:name get_mod_detail
+// @mcp:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaItemID
+func (s *AgentService) toolGetModDetail(ctx context.Context, args json.RawMessage) (any, error) {
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_environment_mods 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	detail, err := s.Deps.Environment.GetModDetail(itemID)
+	if err != nil {
+		return nil, err
+	}
+	const dependencyLimit = 50
+	dependencies := make([]map[string]any, 0, min(len(detail.Dependencies), dependencyLimit))
+	for index, dependency := range detail.Dependencies {
+		if index >= dependencyLimit {
+			break
+		}
+		dependencies = append(dependencies, map[string]any{"name": dependency.Name, "version": dependency.Version})
+	}
+	return map[string]any{
+		"itemId":                detail.ID,
+		"name":                  detail.Name,
+		"version":               detail.Version,
+		"author":                detail.Author,
+		"description":           agentToolkit.Shorten(detail.Description, 500),
+		"websiteUrl":            detail.WebsiteURL,
+		"dependencies":          dependencies,
+		"dependenciesTruncated": len(detail.Dependencies) > dependencyLimit,
+		"libraryPath":           detail.LibraryPath,
+		"supported":             detail.Supported,
+		"warning":               detail.Warning,
+	}, nil
+}
+
+// toolGetBlueprintDetail 返回本地蓝图文件的详情摘要。
+// 使用：get_blueprint_detail；边界：不返回完整蓝图编码、预览编码与球面模型明细，只返回统计摘要。
+// @mcp:tool
+// @mcp:name get_blueprint_detail
+// @mcp:description 查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaItemID
+func (s *AgentService) toolGetBlueprintDetail(ctx context.Context, args json.RawMessage) (any, error) {
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	detail, err := s.Deps.Environment.GetBlueprintDetail(itemID)
+	if err != nil {
+		return nil, err
+	}
+	updatedAt := ""
+	if !detail.Item.UpdatedAt.IsZero() {
+		updatedAt = detail.Item.UpdatedAt.Format(time.RFC3339)
+	}
+	item := map[string]any{
+		"itemId":        detail.Item.ID,
+		"parentId":      detail.Item.ParentID,
+		"type":          detail.Item.Type,
+		"name":          detail.Item.Name,
+		"state":         detail.Item.State,
+		"sizeBytes":     detail.Item.SizeBytes,
+		"updatedAt":     updatedAt,
+		"relativePath":  detail.Item.RelativePath,
+		"extension":     detail.Item.Extension,
+		"blueprintKind": detail.Item.BlueprintKind,
+	}
+	payload := map[string]any{
+		"kind":        detail.Kind,
+		"item":        item,
+		"libraryPath": detail.LibraryPath,
+		"codeBytes":   len(detail.Code),
+	}
+	if detail.Kind == "sphere" && detail.Sphere != nil {
+		payload["sphere"] = map[string]any{
+			"type":        detail.Sphere.Type,
+			"gameVersion": detail.Sphere.GameVersion,
+			"layerCount":  len(detail.Sphere.Layers),
+			"orbitCount":  len(detail.Sphere.Orbits),
+		}
+		return payload, nil
+	}
+	payload["summary"] = map[string]any{
+		"areaCount":          detail.Parsed.Summary.AreaCount,
+		"buildingCount":      detail.Parsed.Summary.BuildingCount,
+		"connectionCount":    detail.Parsed.Summary.ConnectionCount,
+		"parameterizedCount": detail.Parsed.Summary.ParameterizedCount,
+		"contentCount":       detail.Parsed.Summary.ContentCount,
+	}
+	payload["meta"] = map[string]any{
+		"title":       detail.Parsed.Meta.Title,
+		"gameVersion": detail.Parsed.Meta.GameVersion,
+		"createdAt":   detail.Parsed.Meta.CreatedAt,
+	}
+	const groupLimit = 20
+	groups := make([]map[string]any, 0, min(len(detail.Parsed.Summary.ItemGroups), groupLimit))
+	for index, group := range detail.Parsed.Summary.ItemGroups {
+		if index >= groupLimit {
+			break
+		}
+		groups = append(groups, map[string]any{"itemId": group.ItemID, "itemName": group.ItemName, "count": group.Count})
+	}
+	payload["itemGroups"] = groups
+	payload["itemGroupsTruncated"] = len(detail.Parsed.Summary.ItemGroups) > groupLimit
+	return payload, nil
+}
+
+// toolGetEnvironmentOperation 返回环境操作记录摘要。
+// 使用：get_environment_operation；边界：detail 超过 4 KiB 时只返回长度与截断标记，不返回文件系统路径。
+// @mcp:tool
+// @mcp:name get_environment_operation
+// @mcp:description 按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEnvironmentOperationID
+func (s *AgentService) toolGetEnvironmentOperation(ctx context.Context, args json.RawMessage) (any, error) {
+	var input environmentOperationIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	if input.ID == 0 {
+		return nil, errors.New("id 必须为正整数")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	operation, err := s.Deps.Environment.GetOperation(input.ID)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"id":        operation.ID,
+		"operation": operation.Operation,
+		"kind":      operation.Kind,
+		"itemId":    operation.ItemID,
+		"status":    operation.Status,
+		"message":   operation.Message,
+		"createdAt": operation.CreatedAt.Format(time.RFC3339),
+	}
+	const detailLimit = 4096
+	if len(operation.Detail) > 0 {
+		if len(operation.Detail) > detailLimit {
+			payload["detailBytes"] = len(operation.Detail)
+			payload["detailTruncated"] = true
+		} else {
+			payload["detail"] = operation.Detail
+		}
+	}
+	return payload, nil
+}
+
+// toolListHeadlessArchives 返回开服可选存档摘要。
+// 使用：list_headless_archives；边界：最多返回 100 条，只读存档目录，不保存开服配置。
+// @mcp:tool
+// @mcp:name list_headless_archives
+// @mcp:description 列出开服可选的本地服务器存档名称、大小与修改时间；只读，不修改开服配置
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
+func (s *AgentService) toolListHeadlessArchives(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
+		return nil, err
+	}
+	if s.Deps.Headless == nil {
+		return nil, errors.New("开服服务不可用")
+	}
+	archives, err := s.Deps.Headless.ListServerArchives()
+	if err != nil {
+		return nil, err
+	}
+	const limit = 100
+	items := make([]map[string]any, 0, min(len(archives), limit))
+	for index, archive := range archives {
+		if index >= limit {
+			break
+		}
+		items = append(items, map[string]any{
+			"name":           archive.Name,
+			"sizeBytes":      archive.SizeBytes,
+			"lastModifiedAt": archive.LastModifiedAt,
+		})
+	}
+	return map[string]any{"items": items, "total": len(archives), "truncated": len(archives) > limit}, nil
 }

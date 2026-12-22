@@ -136,6 +136,80 @@
     }
   },
   {
+    "name": "get_mod_detail",
+    "description": "查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_blueprint_detail",
+    "description": "查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_environment_operation",
+    "description": "按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_headless_archives",
+    "description": "列出开服可选的本地服务器存档名称、大小与修改时间；只读，不修改开服配置",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
     "name": "search_mods",
     "description": "搜索 Thunderstore Mod，返回分页摘要",
     "domain": "read",
@@ -411,6 +485,75 @@
     }
   },
   {
+    "name": "delete_mod",
+    "description": "删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_bepinex_status",
+    "description": "查询当前游戏目录 BepInEx 前置框架的安装状态、版本与缺失文件；只读，不执行安装修复",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "install_bepinex",
+    "description": "安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_bepinex",
+    "description": "更新或补装 BepInEx 前置框架；当前已安装时跳过，不删除已安装 Mod",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "uninstall_bepinex",
+    "description": "卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
     "name": "solve_production",
     "description": "按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成",
     "domain": "blueprint",
@@ -573,6 +716,146 @@
       },
       "required": [
         "taskId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_blueprint_folder",
+    "description": "在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parentId": {
+          "maxLength": 120,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "rename_blueprint_item",
+    "description": "重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "move_blueprint_item",
+    "description": "移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetParentId": {
+          "maxLength": 120,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "delete_blueprint_item",
+    "description": "删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "enable_blueprint",
+    "description": "启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "disable_blueprint",
+    "description": "禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
       ],
       "type": "object"
     }

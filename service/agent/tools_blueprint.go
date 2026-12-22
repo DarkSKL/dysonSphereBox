@@ -75,6 +75,30 @@ type saveGeneratedBlueprintArgs struct {
 	ParentID string `json:"parentId"`
 }
 
+// createBlueprintFolderArgs 职责：create_blueprint_folder 参数；使用：创建蓝图文件夹；边界：parentId 为空表示根目录，name 最长 100 字符。
+type createBlueprintFolderArgs struct {
+	// ParentID 职责：父文件夹 ID；使用：CreateBlueprintFolder；边界：为空表示根目录。
+	ParentID string `json:"parentId"`
+	// Name 职责：新文件夹名称；使用：CreateBlueprintFolder；边界：必填，最长 100 字符。
+	Name string `json:"name"`
+}
+
+// renameBlueprintArgs 职责：rename_blueprint_item 参数；使用：重命名蓝图或文件夹；边界：itemId 与 name 必填。
+type renameBlueprintArgs struct {
+	// ItemID 职责：蓝图或文件夹 ID；使用：RenameBlueprintItem；边界：必填，需来自列表查询。
+	ItemID string `json:"itemId"`
+	// Name 职责：新名称；使用：RenameBlueprintItem；边界：必填，最长 100 字符。
+	Name string `json:"name"`
+}
+
+// moveBlueprintArgs 职责：move_blueprint_item 参数；使用：移动蓝图或文件夹；边界：itemId 必填，targetParentId 为空表示根目录。
+type moveBlueprintArgs struct {
+	// ItemID 职责：蓝图或文件夹 ID；使用：MoveBlueprintItem；边界：必填，需来自列表查询。
+	ItemID string `json:"itemId"`
+	// TargetParentID 职责：目标父文件夹 ID；使用：MoveBlueprintItem；边界：为空表示根目录。
+	TargetParentID string `json:"targetParentId"`
+}
+
 // blueprintItemAliases 职责：维护口语化物品别名到数据集标准名称的映射；使用：resolveBlueprintItem；边界：键已去除空白并转为小写。
 var blueprintItemAliases = map[string]string{
 	"蓝糖": "电磁矩阵", "红糖": "能量矩阵", "黄糖": "结构矩阵", "紫糖": "信息矩阵", "绿糖": "引力矩阵", "白糖": "宇宙矩阵",
@@ -363,6 +387,204 @@ func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json
 		return nil, err
 	}
 	return updated.taskView(), nil
+}
+
+// toolCreateBlueprintFolder 在本地蓝图资源库中创建文件夹。
+// 使用：create_blueprint_folder；边界：只创建客户端镜像目录，不写入游戏蓝图目录。
+// @mcp:tool
+// @mcp:name create_blueprint_folder
+// @mcp:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaCreateBlueprintFolder
+func (s *AgentService) toolCreateBlueprintFolder(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input createBlueprintFolderArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	parentID := strings.TrimSpace(input.ParentID)
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, errors.New("name 不能为空")
+	}
+	if len([]rune(name)) > 100 {
+		return nil, errors.New("name 不能超过 100 字符")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.CreateBlueprintFolder(parentID, name)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolRenameBlueprintItem 重命名本地蓝图或文件夹。
+// 使用：rename_blueprint_item；边界：已启用蓝图会同步迁移游戏侧文件，冲突或真实目录未确认时返回错误。
+// @mcp:tool
+// @mcp:name rename_blueprint_item
+// @mcp:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaRenameBlueprintItem
+func (s *AgentService) toolRenameBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input renameBlueprintArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, errors.New("name 不能为空")
+	}
+	if len([]rune(name)) > 100 {
+		return nil, errors.New("name 不能超过 100 字符")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.RenameBlueprintItem(itemID, name)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolMoveBlueprintItem 移动本地蓝图或文件夹。
+// 使用：move_blueprint_item；边界：已启用蓝图会同步迁移游戏侧文件，不能移动到自身或子文件夹。
+// @mcp:tool
+// @mcp:name move_blueprint_item
+// @mcp:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaMoveBlueprintItem
+func (s *AgentService) toolMoveBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input moveBlueprintArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	targetParentID := strings.TrimSpace(input.TargetParentID)
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.MoveBlueprintItem(itemID, targetParentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolDeleteBlueprintItem 删除本地蓝图或文件夹。
+// 使用：delete_blueprint_item；边界：已启用蓝图会先安全禁用，删除后不可恢复。
+// @mcp:tool
+// @mcp:name delete_blueprint_item
+// @mcp:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive true
+// @mcp:schema schemaItemID
+func (s *AgentService) toolDeleteBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.DeleteBlueprintItem(itemID)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolEnableBlueprint 启用本地蓝图并同步到游戏目录。
+// 使用：enable_blueprint；边界：蓝图目录未确认或目标文件冲突时返回服务错误。
+// @mcp:tool
+// @mcp:name enable_blueprint
+// @mcp:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaItemID
+func (s *AgentService) toolEnableBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.EnableBlueprint(itemID)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolDisableBlueprint 禁用本地蓝图并移除游戏侧同步文件。
+// 使用：disable_blueprint；边界：游戏侧文件被外部修改时拒绝删除，避免覆盖玩家改动。
+// @mcp:tool
+// @mcp:name disable_blueprint
+// @mcp:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaItemID
+func (s *AgentService) toolDisableBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainBlueprint) {
+		return nil, errors.New("蓝图写入工具未启用")
+	}
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_blueprints 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.DisableBlueprint(itemID)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
 }
 
 // runBlueprintGeneration 在后台执行蓝图生成、拼接大蓝图并可选自动保存。

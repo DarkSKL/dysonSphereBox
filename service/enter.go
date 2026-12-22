@@ -77,6 +77,7 @@ func RegisterServices() []interface{} {
 		Marketplace: &ServiceGroupApp.ModDependenceServiceGroup.MarketplaceService,
 		Installer:   &ServiceGroupApp.ModDependenceServiceGroup.InstallerService,
 		Headless:    &ServiceGroupApp.ModDependenceServiceGroup.HeadlessService,
+		BepInEx:     &ServiceGroupApp.ModDependenceServiceGroup.BepInExService,
 		Environment: &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
 		Multiplayer: &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
 	}

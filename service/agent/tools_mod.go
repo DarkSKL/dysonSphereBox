@@ -1,8 +1,8 @@
 package agent
 
-// 文件职责：实现 Mod 市场、安装/更新/卸载、资源库 Mod 启停与开服启停工具 Handler。
-// 使用：工具注册表按 Mod 写入权限域注册；模型通过 MCP 完成插件增删改查与开服操作。
-// 边界：不直接下载、解压或修改文件；安装事务、冲突恢复与取消语义完全复用现有服务。
+// 文件职责：实现 Mod 市场、安装/更新/卸载、BepInEx 前置框架、资源库 Mod 启停与开服启停工具 Handler。
+// 使用：工具注册表按 Mod 写入权限域注册；模型通过 MCP 完成插件与 BepInEx 增删改查及开服操作。
+// 边界：不直接下载、解压或修改文件；安装事务、冲突恢复、BepInEx 与取消语义完全复用现有服务。
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	agentConstant "DysonSphereBox/constant/agent"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
+	bepinexContract "DysonSphereBox/helper/modDependence/bepinex/contract"
 	"DysonSphereBox/service/environment"
 )
 
@@ -590,4 +591,194 @@ func (s *AgentService) toolStopHeadless(ctx context.Context, args json.RawMessag
 	return map[string]any{
 		"stopped": result.Stopped, "skipped": result.Skipped, "processId": result.ProcessID, "message": result.Message,
 	}, nil
+}
+
+// toolDeleteMod 删除本地资源库指定 Mod。
+// 使用：delete_mod；边界：已启用 Mod 会先禁用并清理同步文件，删除后不可恢复。
+// @mcp:tool
+// @mcp:name delete_mod
+// @mcp:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
+// @mcp:domain mod
+// @mcp:access write
+// @mcp:destructive true
+// @mcp:schema schemaItemID
+func (s *AgentService) toolDeleteMod(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainMod) {
+		return nil, errors.New("Mod 写入工具未启用")
+	}
+	var input itemIDArgs
+	if err := agentToolkit.Decode(args, &input); err != nil {
+		return nil, err
+	}
+	itemID := strings.TrimSpace(input.ItemID)
+	if itemID == "" {
+		return nil, errors.New("itemId 不能为空，请先调用 list_environment_mods 获取")
+	}
+	if s.Deps.Environment == nil {
+		return nil, errors.New("环境管理服务不可用")
+	}
+	result, err := s.Deps.Environment.DeleteMod(itemID)
+	if err != nil {
+		return nil, err
+	}
+	return s.environmentOperationSummary(result), nil
+}
+
+// toolGetBepInExStatus 返回当前游戏目录 BepInEx 前置框架状态。
+// 使用：get_bepinex_status；边界：只读检测，不执行安装、修复或卸载。
+// @mcp:tool
+// @mcp:name get_bepinex_status
+// @mcp:description 查询当前游戏目录 BepInEx 前置框架的安装状态、版本与缺失文件；只读，不执行安装修复
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
+func (s *AgentService) toolGetBepInExStatus(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
+		return nil, err
+	}
+	if s.Deps.BepInEx == nil {
+		return nil, errors.New("BepInEx 服务不可用")
+	}
+	status, err := s.Deps.BepInEx.GetStatus()
+	if err != nil {
+		return nil, err
+	}
+	if status == nil {
+		return nil, errors.New("未获取到 BepInEx 状态")
+	}
+	return s.summarizeBepInExStatus(*status), nil
+}
+
+// toolInstallBepInEx 安装 BepInEx 前置框架。
+// 使用：install_bepinex；边界：受 Mod 写入权限与全局操作锁保护，失败原样返回服务错误。
+// @mcp:tool
+// @mcp:name install_bepinex
+// @mcp:description 安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod
+// @mcp:domain mod
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaEmpty
+func (s *AgentService) toolInstallBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainMod) {
+		return nil, errors.New("Mod 写入工具未启用")
+	}
+	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
+		return nil, err
+	}
+	if s.Deps.BepInEx == nil {
+		return nil, errors.New("BepInEx 服务不可用")
+	}
+	result, err := s.Deps.BepInEx.Install()
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, errors.New("未获取到 BepInEx 安装结果")
+	}
+	payload := map[string]any{
+		"installed": result.Installed, "skipped": result.Skipped, "message": result.Message,
+		"status": s.summarizeBepInExStatus(result.Status),
+	}
+	if result.Package != nil {
+		payload["package"] = map[string]any{
+			"fullName": result.Package.FullName, "owner": result.Package.Owner,
+			"name": result.Package.Name, "version": result.Package.Version,
+		}
+	}
+	return payload, nil
+}
+
+// toolUpdateBepInEx 更新或补装 BepInEx 前置框架。
+// 使用：update_bepinex；边界：当前已安装时由服务跳过重复写入，不删除已安装 Mod。
+// @mcp:tool
+// @mcp:name update_bepinex
+// @mcp:description 更新或补装 BepInEx 前置框架；当前已安装时跳过，不删除已安装 Mod
+// @mcp:domain mod
+// @mcp:access write
+// @mcp:destructive true
+// @mcp:schema schemaEmpty
+func (s *AgentService) toolUpdateBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainMod) {
+		return nil, errors.New("Mod 写入工具未启用")
+	}
+	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
+		return nil, err
+	}
+	if s.Deps.BepInEx == nil {
+		return nil, errors.New("BepInEx 服务不可用")
+	}
+	result, err := s.Deps.BepInEx.Update()
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, errors.New("未获取到 BepInEx 更新结果")
+	}
+	payload := map[string]any{
+		"installed": result.Installed, "skipped": result.Skipped, "message": result.Message,
+		"status": s.summarizeBepInExStatus(result.Status),
+	}
+	if result.Package != nil {
+		payload["package"] = map[string]any{
+			"fullName": result.Package.FullName, "owner": result.Package.Owner,
+			"name": result.Package.Name, "version": result.Package.Version,
+		}
+	}
+	return payload, nil
+}
+
+// toolUninstallBepInEx 卸载 BepInEx 前置框架。
+// 使用：uninstall_bepinex；边界：只返回删除数量与状态摘要，不返回具体文件路径。
+// @mcp:tool
+// @mcp:name uninstall_bepinex
+// @mcp:description 卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体
+// @mcp:domain mod
+// @mcp:access write
+// @mcp:destructive true
+// @mcp:schema schemaEmpty
+func (s *AgentService) toolUninstallBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
+	if !s.allowDomain(agentConstant.DomainMod) {
+		return nil, errors.New("Mod 写入工具未启用")
+	}
+	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
+		return nil, err
+	}
+	if s.Deps.BepInEx == nil {
+		return nil, errors.New("BepInEx 服务不可用")
+	}
+	result, err := s.Deps.BepInEx.Uninstall()
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, errors.New("未获取到 BepInEx 卸载结果")
+	}
+	return map[string]any{
+		"removed": result.Removed, "skipped": result.Skipped, "message": result.Message,
+		"removedCount": len(result.RemovedPaths), "status": s.summarizeBepInExStatus(result.Status),
+	}, nil
+}
+
+// summarizeBepInExStatus 职责：裁剪 BepInEx 状态并省略绝对路径。
+// 使用：get_bepinex_status 与 BepInEx 安装/更新/卸载结果；边界：缺失文件最多返回 20 条。
+func (s *AgentService) summarizeBepInExStatus(status bepinexContract.BepInExStatus) map[string]any {
+	const missingLimit = 20
+	missing := make([]string, 0, min(len(status.MissingFiles), missingLimit))
+	for index, file := range status.MissingFiles {
+		if index >= missingLimit {
+			break
+		}
+		missing = append(missing, file)
+	}
+	return map[string]any{
+		"installed":             status.Installed,
+		"installedVersion":      status.InstalledVersion,
+		"missingFiles":          missing,
+		"missingFilesTruncated": len(status.MissingFiles) > missingLimit,
+		"coreExists":            status.CoreExists,
+		"preloaderExists":       status.PreloaderExists,
+		"winHTTPExists":         status.WinHTTPExists,
+		"doorstopExists":        status.DoorstopExists,
+		"doorstopValid":         status.DoorstopValid,
+	}
 }

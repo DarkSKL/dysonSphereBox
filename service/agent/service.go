@@ -38,6 +38,8 @@ type Dependencies struct {
 	Installer *modDependence.InstallerService
 	// Headless 职责：无头服务器状态与启停服务；使用：开服工具；边界：不伪造环境准备结果。
 	Headless *modDependence.HeadlessService
+	// BepInEx 职责：BepInEx 前置框架检测、安装、更新与卸载服务；使用：Mod 前置工具；边界：不越过全局操作锁。
+	BepInEx *modDependence.BepInExService
 	// Environment 职责：本地资源库管理服务；使用：资源概览、蓝图/存档查询、Mod 启停与蓝图保存；边界：不直接操作文件系统。
 	Environment *environment.EnvironmentManagerService
 	// Multiplayer 职责：联机控制链路服务；使用：联机查询与房间操作；边界：不处理账号登录与服务器地址。

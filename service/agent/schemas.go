@@ -134,4 +134,23 @@ var (
 	schemaKickMember = agentToolkit.Schema(map[string]any{
 		"userId": map[string]any{"type": "integer", "minimum": 1},
 	}, "userId")
+	// schemaEnvironmentOperationID 职责：按 ID 查询环境操作记录 Schema。
+	schemaEnvironmentOperationID = agentToolkit.Schema(map[string]any{
+		"id": map[string]any{"type": "integer", "minimum": 1},
+	}, "id")
+	// schemaCreateBlueprintFolder 职责：创建蓝图文件夹 Schema。
+	schemaCreateBlueprintFolder = agentToolkit.Schema(map[string]any{
+		"parentId": map[string]any{"type": "string", "maxLength": 120},
+		"name":     map[string]any{"type": "string", "minLength": 1, "maxLength": 100},
+	}, "name")
+	// schemaRenameBlueprintItem 职责：重命名蓝图项 Schema。
+	schemaRenameBlueprintItem = agentToolkit.Schema(map[string]any{
+		"itemId": map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+		"name":   map[string]any{"type": "string", "minLength": 1, "maxLength": 100},
+	}, "itemId", "name")
+	// schemaMoveBlueprintItem 职责：移动蓝图项 Schema。
+	schemaMoveBlueprintItem = agentToolkit.Schema(map[string]any{
+		"itemId":         map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+		"targetParentId": map[string]any{"type": "string", "maxLength": 120},
+	}, "itemId")
 )
