@@ -133,6 +133,66 @@ function domainLabel(value: string): string {
   }
 }
 
+interface TaskNotificationSummary {
+  taskId: string
+  status: string
+  statusMessage: string
+  isError: boolean
+  result: Record<string, unknown> | null
+  errorMessage: string
+}
+
+function parseTaskNotification(content: string): TaskNotificationSummary {
+  try {
+    const parsed = JSON.parse(content) as Record<string, unknown>
+    const result = parsed.result && typeof parsed.result === 'object'
+      ? parsed.result as Record<string, unknown>
+      : null
+    const error = parsed.error && typeof parsed.error === 'object'
+      ? parsed.error as Record<string, unknown>
+      : null
+    return {
+      taskId: typeof parsed.taskId === 'string' ? parsed.taskId : '',
+      status: typeof parsed.status === 'string' ? parsed.status : '',
+      statusMessage: typeof parsed.statusMessage === 'string' ? parsed.statusMessage : '',
+      isError: parsed.isError === true,
+      result,
+      errorMessage: error && typeof error.message === 'string' ? error.message : '',
+    }
+  } catch {
+    return {taskId: '', status: '', statusMessage: content, isError: false, result: null, errorMessage: ''}
+  }
+}
+
+function taskNotificationLabel(status: string): string {
+  switch (status) {
+    case 'completed':
+      return '已完成'
+    case 'failed':
+      return '执行异常'
+    case 'cancelled':
+      return '已取消'
+    case 'working':
+      return '进行中'
+    case 'input_required':
+      return '需要输入'
+    default:
+      return status || '任务通知'
+  }
+}
+
+function taskNotificationType(summary: TaskNotificationSummary): 'default' | 'info' | 'success' | 'warning' | 'error' {
+  if (summary.isError || summary.status === 'failed') return 'error'
+  if (summary.status === 'cancelled') return 'default'
+  if (summary.status === 'completed') return 'success'
+  return 'info'
+}
+
+function taskNotificationResultText(summary: TaskNotificationSummary, key: string): string {
+  const value = summary.result?.[key]
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+}
+
 function scrollToBottom(): void {
   void nextTick(() => {
     const element = messageListRef.value
@@ -371,6 +431,32 @@ function clearError(): void { chat.clearError() }
                 </summary>
                 <pre class="agent-tool-pre">{{ message.content }}</pre>
               </details>
+            </div>
+            <div v-else-if="message.role === 'notification'" class="agent-message is-notification">
+              <div class="agent-message-label">系统任务通知</div>
+              <div class="agent-notification-card" :class="{ 'is-error': message.isError }">
+                <div class="agent-notification-head">
+                  <span class="agent-notification-title">
+                    蓝图任务 <code v-if="parseTaskNotification(message.content).taskId" class="type-mono">{{ parseTaskNotification(message.content).taskId }}</code>
+                  </span>
+                  <n-tag :type="taskNotificationType(parseTaskNotification(message.content))" size="small" :bordered="false">
+                    {{ taskNotificationLabel(parseTaskNotification(message.content).status) }}
+                  </n-tag>
+                </div>
+                <p class="agent-notification-message">{{ parseTaskNotification(message.content).statusMessage || '任务状态已更新' }}</p>
+                <div v-if="parseTaskNotification(message.content).result" class="agent-task-metrics">
+                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'buildingCount')">建筑 {{ taskNotificationResultText(parseTaskNotification(message.content), 'buildingCount') }}</span>
+                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'areas')">区域 {{ taskNotificationResultText(parseTaskNotification(message.content), 'areas') }}</span>
+                  <span v-if="taskNotificationResultText(parseTaskNotification(message.content), 'blueprintLength')">{{ formatBytes(Number(taskNotificationResultText(parseTaskNotification(message.content), 'blueprintLength'))) }}</span>
+                  <span v-if="parseTaskNotification(message.content).result?.saved === true">已保存{{ taskNotificationResultText(parseTaskNotification(message.content), 'blueprintItemId') ? `：${taskNotificationResultText(parseTaskNotification(message.content), 'blueprintItemId')}` : '' }}</span>
+                  <span v-else-if="parseTaskNotification(message.content).result?.saveError">保存失败：{{ taskNotificationResultText(parseTaskNotification(message.content), 'saveError') }}</span>
+                </div>
+                <p v-if="parseTaskNotification(message.content).errorMessage" class="agent-task-error">{{ parseTaskNotification(message.content).errorMessage }}</p>
+                <details class="agent-notification-raw">
+                  <summary>查看通知数据</summary>
+                  <pre class="agent-tool-pre">{{ message.content }}</pre>
+                </details>
+              </div>
             </div>
           </template>
           <div v-if="activeRunning" class="agent-typing">
@@ -956,6 +1042,68 @@ function clearError(): void { chat.clearError() }
 
 .agent-tool-result.is-error { border-color: var(--ds-error-border); }
 .agent-tool-result.is-error summary { color: var(--ds-error); }
+
+.agent-message.is-notification {
+  align-items: stretch;
+  width: min(760px, 100%);
+}
+
+.agent-notification-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px solid var(--ds-border-default);
+  border-left: 3px solid var(--ds-info);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+}
+
+.agent-notification-card.is-error {
+  border-color: var(--ds-error-border);
+  border-left-color: var(--ds-error);
+}
+
+.agent-notification-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agent-notification-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+}
+
+.agent-notification-title code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--ds-text-muted);
+}
+
+.agent-notification-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.agent-notification-raw {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+}
+
+.agent-notification-raw summary { cursor: pointer; }
+.agent-notification-raw .agent-tool-pre { margin-top: 6px; }
 
 .agent-tool-call[open] summary,
 .agent-tool-result[open] summary { margin-bottom: 7px; }

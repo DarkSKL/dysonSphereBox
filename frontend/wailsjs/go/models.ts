@@ -1,3 +1,281 @@
+export namespace agent {
+	
+	export class BlueprintTaskDTO {
+	    taskId: string;
+	    status: string;
+	    planId: string;
+	    mode: number;
+	    density: string;
+	    name: string;
+	    saveName?: string;
+	    parentId?: string;
+	    message: string;
+	    saveError?: string;
+	    warnings?: string[];
+	    buildingCount: number;
+	    areas: number;
+	    blueprintLength: number;
+	    sourcePlanId: string;
+	    saved: boolean;
+	    blueprintItemId?: string;
+	    createdAt: number;
+	    updatedAt: number;
+	    finishedAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BlueprintTaskDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.taskId = source["taskId"];
+	        this.status = source["status"];
+	        this.planId = source["planId"];
+	        this.mode = source["mode"];
+	        this.density = source["density"];
+	        this.name = source["name"];
+	        this.saveName = source["saveName"];
+	        this.parentId = source["parentId"];
+	        this.message = source["message"];
+	        this.saveError = source["saveError"];
+	        this.warnings = source["warnings"];
+	        this.buildingCount = source["buildingCount"];
+	        this.areas = source["areas"];
+	        this.blueprintLength = source["blueprintLength"];
+	        this.sourcePlanId = source["sourcePlanId"];
+	        this.saved = source["saved"];
+	        this.blueprintItemId = source["blueprintItemId"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.finishedAt = source["finishedAt"];
+	    }
+	}
+	export class ToolCallInfo {
+	    id: string;
+	    name: string;
+	    arguments: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolCallInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.arguments = source["arguments"];
+	    }
+	}
+	export class ChatMessage {
+	    id: string;
+	    role: string;
+	    content: string;
+	    toolCalls?: ToolCallInfo[];
+	    toolName?: string;
+	    toolCallId?: string;
+	    isError?: boolean;
+	    createdAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatMessage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.role = source["role"];
+	        this.content = source["content"];
+	        this.toolCalls = this.convertValues(source["toolCalls"], ToolCallInfo);
+	        this.toolName = source["toolName"];
+	        this.toolCallId = source["toolCallId"];
+	        this.isError = source["isError"];
+	        this.createdAt = source["createdAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SaveSettingsRequest {
+	    baseUrl: string;
+	    model: string;
+	    apiKey: string;
+	    allowModWrite: boolean;
+	    allowBlueprintWrite: boolean;
+	    allowMultiplayerWrite: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveSettingsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.baseUrl = source["baseUrl"];
+	        this.model = source["model"];
+	        this.apiKey = source["apiKey"];
+	        this.allowModWrite = source["allowModWrite"];
+	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
+	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	    }
+	}
+	export class SessionDTO {
+	    id: string;
+	    title: string;
+	    running: boolean;
+	    status: string;
+	    messages: ChatMessage[];
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.running = source["running"];
+	        this.status = source["status"];
+	        this.messages = this.convertValues(source["messages"], ChatMessage);
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SessionSummaryDTO {
+	    id: string;
+	    title: string;
+	    running: boolean;
+	    status: string;
+	    messageCount: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionSummaryDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.running = source["running"];
+	        this.status = source["status"];
+	        this.messageCount = source["messageCount"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class SettingsDTO {
+	    baseUrl: string;
+	    model: string;
+	    hasApiKey: boolean;
+	    allowModWrite: boolean;
+	    allowBlueprintWrite: boolean;
+	    allowMultiplayerWrite: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SettingsDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.baseUrl = source["baseUrl"];
+	        this.model = source["model"];
+	        this.hasApiKey = source["hasApiKey"];
+	        this.allowModWrite = source["allowModWrite"];
+	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
+	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	    }
+	}
+	export class StatusDTO {
+	    version: string;
+	    configured: boolean;
+	    model: string;
+	    baseUrl: string;
+	    allowModWrite: boolean;
+	    allowBlueprintWrite: boolean;
+	    allowMultiplayerWrite: boolean;
+	    sessionCount: number;
+	    runningSessionId: string;
+	    toolCount: number;
+	    lastError?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StatusDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.configured = source["configured"];
+	        this.model = source["model"];
+	        this.baseUrl = source["baseUrl"];
+	        this.allowModWrite = source["allowModWrite"];
+	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
+	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	        this.sessionCount = source["sessionCount"];
+	        this.runningSessionId = source["runningSessionId"];
+	        this.toolCount = source["toolCount"];
+	        this.lastError = source["lastError"];
+	    }
+	}
+	
+	export class ToolInfoDTO {
+	    name: string;
+	    description: string;
+	    domain: string;
+	    readOnly: boolean;
+	    destructive: boolean;
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolInfoDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.domain = source["domain"];
+	        this.readOnly = source["readOnly"];
+	        this.destructive = source["destructive"];
+	        this.enabled = source["enabled"];
+	    }
+	}
+
+}
+
 export namespace announcement {
 	
 	export class NoticeDetailDTO {

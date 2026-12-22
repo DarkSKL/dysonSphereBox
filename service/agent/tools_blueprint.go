@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	agentConstant "DysonSphereBox/constant/agent"
+	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
 	"DysonSphereBox/helper/blueprint/build"
 	factoryContract "DysonSphereBox/helper/factory/contract"
@@ -113,7 +114,7 @@ func (s *AgentService) blueprintToolSpecs() []toolSpec {
 			},
 			"dataset": map[string]any{"type": "string", "enum": []string{"Vanilla"}},
 		}, "targets"), s.toolSolveProduction),
-		s.writeSpec("start_blueprint_generation", "启动异步蓝图生成任务并立即返回 taskId；使用 get_blueprint_generation 查询进度，使用 save_generated_blueprint 保存或重试保存", agentConstant.DomainBlueprint, false, agentToolkit.Schema(map[string]any{
+		s.writeSpec("start_blueprint_generation", "启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint", agentConstant.DomainBlueprint, false, agentToolkit.Schema(map[string]any{
 			"planId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 120},
 			"mode":     map[string]any{"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
 			"density":  map[string]any{"type": "string", "enum": []string{"standard", "dense"}, "default": "standard"},
@@ -121,7 +122,7 @@ func (s *AgentService) blueprintToolSpecs() []toolSpec {
 			"saveName": map[string]any{"type": "string", "maxLength": 100},
 			"parentId": map[string]any{"type": "string", "maxLength": 200},
 		}, "planId"), s.toolStartBlueprintGeneration),
-		s.readOnlySpec("get_blueprint_generation", "查询异步蓝图生成任务进度与结果摘要（不含完整蓝图文本）", taskIDSchema, s.toolGetBlueprintGeneration),
+		s.readOnlySpec("get_blueprint_generation", "兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知", taskIDSchema, s.toolGetBlueprintGeneration),
 		s.writeSpec("cancel_blueprint_generation", "取消异步蓝图生成任务并丢弃结果", agentConstant.DomainBlueprint, false, taskIDSchema, s.toolCancelBlueprintGeneration),
 		s.writeSpec("save_generated_blueprint", "将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试", agentConstant.DomainBlueprint, true, agentToolkit.Schema(map[string]any{
 			"taskId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 80},
@@ -198,7 +199,7 @@ func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMes
 }
 
 // toolStartBlueprintGeneration 创建并启动异步蓝图生成任务。
-// 使用：start_blueprint_generation；边界：先取消旧任务；生成在后台 goroutine 执行，返回任务摘要而非蓝图文本。
+// 使用：start_blueprint_generation；边界：先取消旧任务；声明 Tasks 扩展的客户端收到任务句柄，否则降级返回旧任务摘要。
 func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -250,20 +251,40 @@ func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args js
 		s.emitTaskUpdated(canceledID)
 	}
 	taskID := s.nextID("task")
+	ownerSessionID := agentMCP.AgentSessionIDFromContext(ctx)
+	ownerMCPID := agentMCP.TaskOwnerIDFromContext(ctx)
 	s.tasks.add(&blueprintTask{
 		ID: taskID, PlanID: planID, Name: name, SaveName: saveName, ParentID: parentID,
 		Mode: mode, Density: density, Status: agentConstant.TaskQueued, Message: "已创建蓝图生成任务",
+		OwnerSessionID: ownerSessionID, OwnerMCPID: ownerMCPID,
 	})
+	s.registerTaskNotice(taskID, ownerSessionID, ownerMCPID)
 	s.emitTaskUpdated(taskID)
-	go s.runBlueprintGeneration(taskID, plan, mode, density, name, saveName, parentID)
-	if current, exists := s.tasks.get(taskID); exists {
-		return current.taskView(), nil
+	current, exists := s.tasks.get(taskID)
+	if !exists {
+		current = blueprintTask{
+			ID: taskID, PlanID: planID, Name: name, SaveName: saveName, ParentID: parentID,
+			Mode: mode, Density: density, Status: agentConstant.TaskQueued, Message: "已创建蓝图生成任务",
+			OwnerSessionID: ownerSessionID, OwnerMCPID: ownerMCPID,
+		}
 	}
-	return map[string]any{"taskId": taskID, "status": agentConstant.TaskQueued, "planId": planID}, nil
+	result := agentMCP.TaskResult{Task: current.toTaskDetailed(), Fallback: current.taskView()}
+	go s.runBlueprintGeneration(taskID, plan, mode, density, name, saveName, parentID)
+	return result, nil
+}
+
+// blueprintTaskVisibleToContext 判断聊天会话是否有权访问任务。
+// 使用：兼容工具与蓝图保存工具；边界：工具调用上下文缺失会话标识时兼容放行，已记录归属时校验一致。
+func blueprintTaskVisibleToContext(ctx context.Context, task blueprintTask) bool {
+	sessionID := agentMCP.AgentSessionIDFromContext(ctx)
+	if sessionID == "" || task.OwnerSessionID == "" {
+		return true
+	}
+	return sessionID == task.OwnerSessionID
 }
 
 // toolGetBlueprintGeneration 查询异步蓝图任务摘要。
-// 使用：get_blueprint_generation；边界：任务不存在或已过期返回明确错误。
+// 使用：get_blueprint_generation（兼容/复查）；边界：任务不存在、已过期或无权限返回明确错误。
 func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	var input taskIDArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -274,7 +295,8 @@ func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json
 		return nil, errors.New("taskId 不能为空")
 	}
 	task, ok := s.tasks.get(taskID)
-	if !ok {
+	s.processRetiredTasks()
+	if !ok || !blueprintTaskVisibleToContext(ctx, task) {
 		return nil, errors.New("蓝图任务不存在或已过期")
 	}
 	return task.taskView(), nil
@@ -294,7 +316,8 @@ func (s *AgentService) toolCancelBlueprintGeneration(ctx context.Context, args j
 	if taskID == "" {
 		return nil, errors.New("taskId 不能为空")
 	}
-	if _, ok := s.tasks.get(taskID); !ok {
+	task, ok := s.tasks.get(taskID)
+	if !ok || !blueprintTaskVisibleToContext(ctx, task) {
 		return nil, errors.New("蓝图任务不存在或已过期")
 	}
 	_, changed := s.tasks.cancel(taskID)
@@ -323,7 +346,7 @@ func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json
 		return nil, errors.New("taskId 不能为空")
 	}
 	task, ok := s.tasks.get(taskID)
-	if !ok {
+	if !ok || !blueprintTaskVisibleToContext(ctx, task) {
 		return nil, errors.New("蓝图任务不存在或已过期")
 	}
 	if task.Saved && strings.TrimSpace(input.Name) == "" && strings.TrimSpace(input.ParentID) == "" {
@@ -352,11 +375,13 @@ func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json
 // runBlueprintGeneration 在后台执行蓝图生成、拼接大蓝图并可选自动保存。
 // 使用：start_blueprint_generation 启动的 goroutine；边界：任务取消或淘汰后丢弃结果，不修改业务引擎状态机。
 func (s *AgentService) runBlueprintGeneration(taskID string, plan quant.Result, mode int, density, name, saveName, parentID string) {
+	stopProgress := func() {}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			s.failBlueprintTask(taskID, fmt.Sprintf("蓝图生成异常：%v", recovered))
+			s.protocolFailBlueprintTask(taskID, fmt.Sprintf("蓝图生成异常：%v", recovered))
 		}
 	}()
+	defer func() { stopProgress() }()
 	if _, ok := s.tasks.get(taskID); !ok {
 		return
 	}
@@ -368,15 +393,17 @@ func (s *AgentService) runBlueprintGeneration(taskID string, plan quant.Result, 
 		return
 	}
 	s.emitTaskUpdated(taskID)
-
-	response := s.Deps.Factory.Generate(build.Request{
+	observer, stop := s.startBlueprintProgress(taskID)
+	stopProgress = stop
+	response := s.Deps.Factory.GenerateObserved(context.Background(), build.Request{
 		Plan:          plan,
 		Mode:          mode,
 		Density:       density,
 		Setting:       defaultBlueprintSetting(),
 		Name:          name,
 		SurfaceLayout: defaultBlueprintSurface(density),
-	})
+	}, taskID, observer)
+	stopProgress()
 	if err := factoryStatusError(response.Status); err != nil {
 		s.failBlueprintTask(taskID, err.Error())
 		return
@@ -445,11 +472,23 @@ func (s *AgentService) runBlueprintGeneration(taskID string, plan quant.Result, 
 	}
 }
 
-// failBlueprintTask 将任务标记为失败并推送事件。
-// 使用：生成或读取大蓝图失败；边界：任务已取消或已被淘汰时静默跳过。
+// failBlueprintTask 将任务标记为业务失败并推送事件。
+// 使用：生成或读取大蓝图等业务错误；边界：任务已取消或已被淘汰时静默跳过；MCP 映射为 completed + isError。
 func (s *AgentService) failBlueprintTask(taskID, message string) {
 	if s.tasks.update(taskID, func(task *blueprintTask) {
 		task.Status = agentConstant.TaskFailed
+		task.Message = message
+	}) {
+		s.emitTaskUpdated(taskID)
+	}
+}
+
+// protocolFailBlueprintTask 将任务标记为协议/内部异常并推送事件。
+// 使用：后台生成 panic 等非业务错误；边界：MCP 映射为 failed + JSON-RPC error。
+func (s *AgentService) protocolFailBlueprintTask(taskID, message string) {
+	if s.tasks.update(taskID, func(task *blueprintTask) {
+		task.Status = agentConstant.TaskFailed
+		task.ProtocolFailed = true
 		task.Message = message
 	}) {
 		s.emitTaskUpdated(taskID)

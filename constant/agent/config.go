@@ -21,6 +21,12 @@ const (
 	ConfigKeyAllowBlueprintWrite = "AllowBlueprintWrite"
 	// ConfigKeyAllowMultiplayerWrite 职责：控制联机域写入工具是否注册；使用：工具过滤与 Handler 二次校验；边界：默认关闭。
 	ConfigKeyAllowMultiplayerWrite = "AllowMultiplayerWrite"
+	// ConfigKeyTasksExtensionEnabled 职责：控制 MCP Tasks 扩展与主动通知是否启用；使用：Host 构建与降级；边界：空值默认启用。
+	ConfigKeyTasksExtensionEnabled = "TasksExtensionEnabled"
+	// ConfigKeyAutoResumeEnabled 职责：控制任务终态通知后是否自动恢复对话；使用：会话自动继续策略；边界：空值默认启用。
+	ConfigKeyAutoResumeEnabled = "AutoResumeEnabled"
+	// ConfigKeyAutoResumeLimit 职责：控制每轮用户消息触发的自动恢复次数上限；使用：会话自动继续策略；边界：空值使用默认值，非法值回退默认值。
+	ConfigKeyAutoResumeLimit = "AutoResumeLimit"
 )
 
 // 默认值与运行限制常量组：集中描述会话、工具结果与任务容量边界。
@@ -30,7 +36,7 @@ const (
 	// DefaultMaxMessages 职责：限制单会话消息数量；使用：追加消息时裁剪；边界：保留首条系统上下文之外的最旧消息会被丢弃。
 	DefaultMaxMessages = 200
 	// MaxToolRounds 职责：限制单轮对话中的模型工具调用轮数；使用：会话循环；边界：超出后终止并提示。
-	MaxToolRounds = 8
+	MaxToolRounds = 32
 	// MaxToolResultBytes 职责：限制返回给模型的工具结果大小；使用：结果裁剪；边界：超出追加截断标记。
 	MaxToolResultBytes = 16 * 1024
 	// MaxUISummaryBytes 职责：限制前端展示的工具结果摘要大小；使用：会话消息裁剪；边界：超出追加截断标记。
@@ -43,6 +49,18 @@ const (
 	MaxBlueprintTasks = 8
 	// BlueprintTaskTTLSeconds 职责：限制蓝图任务保留秒数；使用：任务查询前清理过期记录；边界：过期后返回任务不存在。
 	BlueprintTaskTTLSeconds = 30 * 60
+	// BlueprintTaskPollIntervalMs 职责：任务句柄建议轮询间隔（毫秒）；使用：CreateTaskResult/Task；边界：主路径依赖通知而非轮询。
+	BlueprintTaskPollIntervalMs = 2000
+	// BlueprintProgressThrottleMs 职责：生成阶段进度合并节流间隔（毫秒）；使用：working.statusMessage 更新；边界：终态与保存状态不受节流影响。
+	BlueprintProgressThrottleMs = 2000
+	// AutoResumeDefaultLimit 职责：每轮用户消息默认自动恢复次数上限；使用：配置缺失或非法时回退；边界：避免无限模型调用循环。
+	AutoResumeDefaultLimit = 2
+	// AutoResumeMaxLimit 职责：自动恢复次数配置允许的最大值；使用：配置读取钳制；边界：防止异常配置导致持续调用模型。
+	AutoResumeMaxLimit = 5
+	// AutoResumeMaxWaitMs 职责：全局单飞忙碌时自动恢复最长等待毫秒数；使用：超时后仅保留通知不自动恢复；边界：避免长时间悬挂。
+	AutoResumeMaxWaitMs = 30 * 1000
+	// TaskNoticeRetention 职责：进程内任务通知归属/去重元数据保留数量；使用：任务过期后仍能路由通知；边界：固定小容量。
+	TaskNoticeRetention = 64
 )
 
 // 事件名常量组：描述后端向前端推送的 Wails 事件。
@@ -61,6 +79,8 @@ const (
 	StatusThinking = "thinking"
 	// StatusCallingTool 职责：正在执行工具；使用：会话 DTO；边界：仅运行中有效。
 	StatusCallingTool = "calling_tool"
+	// StatusAutoResuming 职责：任务终态通知触发的自动继续运行；使用：会话 DTO；边界：首轮模型回复后恢复普通运行状态。
+	StatusAutoResuming = "auto_resuming"
 	// StatusError 职责：最近一次运行失败；使用：会话 DTO；边界：可继续发送新消息。
 	StatusError = "error"
 )

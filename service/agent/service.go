@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,8 +70,14 @@ type AgentService struct {
 	lastError string
 	// idSeq 职责：生成进程内唯一标识；使用：会话、消息、任务 ID；边界：进程重启后重新计数。
 	idSeq atomic.Uint64
-	// tasks 职责：管理异步蓝图任务；使用：蓝图工具；边界：受 tasksMu 保护。
+	// tasks 职责：管理异步蓝图任务；使用：蓝图工具；边界：受 tasks.mu 保护。
 	tasks blueprintTaskStore
+	// noticeMu 职责：保护任务归属与终态通知去重元数据；使用：通知路由与自动恢复；边界：不与会话锁嵌套。
+	noticeMu sync.Mutex
+	// noticeRecords 职责：按任务 ID 保存创建会话归属与终态处理标记；使用：过期后仍能路由通知；边界：有界保留。
+	noticeRecords map[string]*taskNoticeRecord
+	// noticeOrder 职责：任务通知归属元数据保留顺序；使用：容量裁剪；边界：不包含蓝图内容。
+	noticeOrder []string
 	// planMu 职责：保护蓝图量化方案缓存；使用：solve_production 登记与后台生成读取；边界：不与会话锁或 tasks 锁嵌套。
 	planMu sync.Mutex
 	// plans 职责：按 planId 保存最近求解结果副本；使用：构造生成请求；边界：仅进程内，最多 16 个，不发送给模型。
@@ -101,6 +108,41 @@ func (s *AgentService) readConfig(key string) string {
 // 使用：权限开关读取；边界：仅 "true" 视为开启，其余为关闭。
 func (s *AgentService) readBoolConfig(key string) bool {
 	return strings.EqualFold(s.readConfig(key), "true")
+}
+
+// readBoolConfigDefault 读取布尔配置并支持缺省值。
+// 使用：Tasks 扩展与自动恢复默认开启配置；边界：读取失败或空值返回 defaultValue。
+func (s *AgentService) readBoolConfigDefault(key string, defaultValue bool) bool {
+	value, err := s.configUnit(key).Get()
+	if err != nil || strings.TrimSpace(value) == "" {
+		return defaultValue
+	}
+	return strings.EqualFold(strings.TrimSpace(value), "true")
+}
+
+// tasksExtensionEnabled 判断 MCP Tasks 扩展是否启用。
+// 使用：ensureHost；边界：未配置时默认启用，配置 false 时降级为旧工具返回结构。
+func (s *AgentService) tasksExtensionEnabled() bool {
+	return s.readBoolConfigDefault(agentConstant.ConfigKeyTasksExtensionEnabled, true)
+}
+
+// autoResumeSettings 读取自动恢复开关与每轮用户消息恢复上限。
+// 使用：终态通知与自动恢复调度；边界：默认启用、默认上限 2，非法值回退并钳制到最大值。
+func (s *AgentService) autoResumeSettings() (bool, int) {
+	enabled := s.readBoolConfigDefault(agentConstant.ConfigKeyAutoResumeEnabled, true)
+	limit := agentConstant.AutoResumeDefaultLimit
+	if raw := s.readConfig(agentConstant.ConfigKeyAutoResumeLimit); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > agentConstant.AutoResumeMaxLimit {
+		limit = agentConstant.AutoResumeMaxLimit
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	return enabled, limit
 }
 
 // llmConfig 根据当前配置构造 LLM 配置。
@@ -258,6 +300,7 @@ func (s *AgentService) GetBlueprintTask(taskID string) (BlueprintTaskDTO, error)
 		return BlueprintTaskDTO{}, errors.New("任务 ID 不能为空")
 	}
 	task, ok := s.tasks.get(id)
+	s.processRetiredTasks()
 	if !ok {
 		return BlueprintTaskDTO{}, errors.New("蓝图任务不存在或已过期")
 	}
@@ -268,6 +311,7 @@ func (s *AgentService) GetBlueprintTask(taskID string) (BlueprintTaskDTO, error)
 // 使用：聊天页挂载或激活时恢复任务卡片；边界：最多 MaxBlueprintTasks 条，不含完整蓝图。
 func (s *AgentService) ListBlueprintTasks() []BlueprintTaskDTO {
 	tasks := s.tasks.list()
+	s.processRetiredTasks()
 	result := make([]BlueprintTaskDTO, 0, len(tasks))
 	for _, task := range tasks {
 		result = append(result, task.taskDTO())
@@ -379,6 +423,9 @@ func (s *AgentService) CancelSession(sessionID string) error {
 		s.mu.Unlock()
 		return errors.New("会话不存在")
 	}
+	state.autoResumePaused = true
+	state.autoResumePending = false
+	state.autoResumeQueuedAt = 0
 	cancel := state.cancel
 	s.mu.Unlock()
 	if cancel != nil {
@@ -424,7 +471,10 @@ func (s *AgentService) Shutdown() {
 		}
 	}
 	s.mu.Unlock()
-	s.tasks.cancelAll()
+	for _, taskID := range s.tasks.cancelAll() {
+		s.emitTaskUpdated(taskID)
+	}
+	s.processRetiredTasks()
 	s.hostMu.Lock()
 	if s.host != nil {
 		_ = s.host.Close()
@@ -470,9 +520,25 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 			Handler:     spec.Handler,
 		})
 	}
-	host, err := agentMCP.NewHost(ctx, core.Version, mcpSpecs)
+	hostOptions := agentMCP.HostOptions{
+		TasksEnabled: s.tasksExtensionEnabled(),
+		Tasks: agentMCP.TaskHandlers{
+			Get:            s.getMCPTask,
+			Update:         s.updateMCPTask,
+			Cancel:         s.cancelMCPTask,
+			CanSubscribe:   s.canSubscribeMCPTask,
+			OnNotification: s.handleTaskNotification,
+		},
+	}
+	// Host 连接生命周期由 Host.Close 管理，不绑定单次对话回合的取消上下文，避免回合结束关闭后台任务订阅。
+	host, err := agentMCP.NewHost(context.Background(), core.Version, mcpSpecs, hostOptions)
 	if err != nil {
 		return err
+	}
+	for _, task := range s.tasks.list() {
+		if !task.terminal() {
+			host.WatchTask(task.ID)
+		}
 	}
 	definitions, err := host.Tools(ctx)
 	if err != nil {

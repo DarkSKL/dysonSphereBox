@@ -57,7 +57,7 @@ export interface AgentToolCallInfo {
 
 export interface AgentChatMessage {
   id: string
-  role: 'user' | 'assistant' | 'tool'
+  role: 'user' | 'assistant' | 'tool' | 'notification'
   content: string
   toolCalls?: AgentToolCallInfo[]
   toolName?: string

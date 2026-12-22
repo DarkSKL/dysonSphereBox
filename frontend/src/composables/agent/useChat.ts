@@ -83,6 +83,8 @@ export function useAgentChat() {
         return '正在思考'
       case 'calling_tool':
         return '正在调用工具'
+      case 'auto_resuming':
+        return '正在自动继续'
       case 'error':
         return '上次执行出错'
       default:

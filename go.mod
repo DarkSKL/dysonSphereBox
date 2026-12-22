@@ -163,3 +163,5 @@ require (
 )
 
 // replace github.com/wailsapp/wails/v2 v2.12.0 => C:\Users\DarkSKL\go\pkg\mod
+
+replace github.com/modelcontextprotocol/go-sdk => ./third_party/go-sdk

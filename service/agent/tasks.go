@@ -5,11 +5,14 @@ package agent
 // 边界：任务仅保存在进程内，不持久化；不保存 quant plan 到任务对象；完整蓝图文本仅保存在任务内存中供保存/重试。
 
 import (
+	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
+	agentMCP "DysonSphereBox/helper/agent/mcp"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -62,6 +65,32 @@ type blueprintTask struct {
 	UpdatedAt int64
 	// FinishedAt 职责：终态时间戳（毫秒）；使用：TTL 过期判断；边界：非终态为 0。
 	FinishedAt int64
+	// OwnerSessionID 职责：创建任务的聊天会话标识；使用：终态通知路由与自动恢复；边界：进程内标识。
+	OwnerSessionID string
+	// OwnerMCPID 职责：创建任务的 MCP 会话归属标识；使用：tasks/get|cancel 与订阅归属校验；边界：进程内标识。
+	OwnerMCPID string
+	// Revision 职责：任务状态修订号；使用：通知去重与进度合并；边界：每次有效变更递增。
+	Revision int64
+	// ProtocolFailed 职责：标记内部/协议异常；使用：将 failed 映射为 MCP failed 而非业务 completed(isError)；边界：默认 false。
+	ProtocolFailed bool
+	// MCPTerminal 职责：首次进入终态时冻结的 MCP 终态快照；使用：保证 Tasks 终态不可变；边界：保存重试不修改该快照。
+	MCPTerminal *taskTerminalSnapshot
+	// NotifiedRevision 职责：已触发通知的修订号；使用：按 revision 去重；边界：相同修订不重复推送。
+	NotifiedRevision int64
+	// NotifiedTerminal 职责：是否已触发终态通知；使用：防止终态重复或保存重试后重发；边界：终态只发一次。
+	NotifiedTerminal bool
+}
+
+// taskTerminalSnapshot 冻结任务首次终态时的 MCP 表示。
+// 使用：tasks/get 与 notifications/tasks；边界：记录摘要 JSON 与协议错误，不保存完整蓝图文本。
+type taskTerminalSnapshot struct {
+	Status        string
+	StatusMessage string
+	ResultText    string
+	ResultIsError bool
+	ErrorCode     int64
+	ErrorMessage  string
+	UpdatedAt     int64
 }
 
 // terminal 判断任务是否已进入终态。
@@ -79,10 +108,125 @@ type blueprintTaskStore struct {
 	tasks map[string]*blueprintTask
 	// order 职责：创建顺序；使用：容量淘汰最旧任务；边界：删除时同步移除。
 	order []string
+	// retired 职责：因过期或淘汰而移除、仍待通知清理的任务副本；使用：AgentService 消费；边界：有界队列，不保存蓝图文本。
+	retired []blueprintTask
+}
+
+// buildTerminalSnapshot 构造任务终态快照。
+// 使用：任务首次进入终态时调用；边界：仅含摘要，不含完整蓝图文本。
+func buildTerminalSnapshot(task blueprintTask) *taskTerminalSnapshot {
+	updatedAt := task.UpdatedAt
+	if updatedAt <= 0 {
+		updatedAt = time.Now().UnixMilli()
+	}
+	snapshot := &taskTerminalSnapshot{UpdatedAt: updatedAt}
+	summary, _ := json.Marshal(task.taskView())
+	switch task.Status {
+	case agentConstant.TaskCanceled:
+		snapshot.Status = agentMCP.TaskCancelled
+		snapshot.StatusMessage = task.Message
+	case agentConstant.TaskFailed:
+		if task.ProtocolFailed {
+			snapshot.Status = agentMCP.TaskFailed
+			snapshot.StatusMessage = task.Message
+			snapshot.ErrorCode = -32603
+			snapshot.ErrorMessage = task.Message
+		} else {
+			snapshot.Status = agentMCP.TaskCompleted
+			snapshot.StatusMessage = task.Message
+			snapshot.ResultText = string(summary)
+			snapshot.ResultIsError = true
+		}
+	case agentConstant.TaskSucceeded:
+		snapshot.Status = agentMCP.TaskCompleted
+		snapshot.StatusMessage = task.Message
+		snapshot.ResultText = string(summary)
+		snapshot.ResultIsError = task.SaveError != ""
+	default:
+		snapshot.Status = agentMCP.TaskWorking
+		snapshot.StatusMessage = task.Message
+	}
+	return snapshot
+}
+
+// finalizeTerminalLocked 在任务进入终态时补齐时间戳并冻结 MCP 终态快照。
+// 使用：Store 写入路径持有锁时调用；边界：已有快照时不覆盖，保证终态不可变。
+func finalizeTerminalLocked(task *blueprintTask) {
+	if !task.terminal() {
+		return
+	}
+	if task.FinishedAt == 0 {
+		task.FinishedAt = task.UpdatedAt
+	}
+	if task.MCPTerminal == nil {
+		task.MCPTerminal = buildTerminalSnapshot(*task)
+	}
+}
+
+// retireLocked 将任务从在线集合移除并放入待通知队列。
+// 使用：过期清理与容量淘汰；边界：活跃任务先标记取消并冻结终态；不保留完整蓝图文本。
+func (store *blueprintTaskStore) retireLocked(task *blueprintTask, reason string) {
+	if !task.terminal() {
+		now := time.Now().UnixMilli()
+		task.Status = agentConstant.TaskCanceled
+		task.Canceled = true
+		task.Message = reason
+		task.Blueprint = ""
+		task.BlueprintRef = ""
+		task.SaveError = ""
+		task.UpdatedAt = now
+		task.Revision++
+	}
+	task.Blueprint = ""
+	task.BlueprintRef = ""
+	finalizeTerminalLocked(task)
+	if task.Status == agentConstant.TaskCanceled && task.Message == "" {
+		task.Message = reason
+	}
+	store.retired = append(store.retired, *task)
+	if len(store.retired) > agentConstant.TaskNoticeRetention {
+		store.retired = store.retired[len(store.retired)-agentConstant.TaskNoticeRetention:]
+	}
+}
+
+// takeRetired 取出并清空待通知的淘汰/过期任务。
+// 使用：AgentService 发送过期或淘汰通知并清理监听；边界：返回副本。
+func (store *blueprintTaskStore) takeRetired() []blueprintTask {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.retired) == 0 {
+		return nil
+	}
+	result := make([]blueprintTask, len(store.retired))
+	copy(result, store.retired)
+	store.retired = nil
+	return result
+}
+
+// claimNotification 领取一次待发送的任务状态通知。
+// 使用：emitTaskUpdated；边界：同一 revision 只发送一次，终态通知只发送一次，保存重试不重发终态。
+func (store *blueprintTaskStore) claimNotification(id string) (blueprintTask, bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	task, ok := store.tasks[id]
+	if !ok {
+		return blueprintTask{}, false
+	}
+	if task.NotifiedTerminal {
+		return blueprintTask{}, false
+	}
+	if task.Revision <= task.NotifiedRevision {
+		return blueprintTask{}, false
+	}
+	task.NotifiedRevision = task.Revision
+	if task.MCPTerminal != nil {
+		task.NotifiedTerminal = true
+	}
+	return *task, true
 }
 
 // cleanupLocked 清理超过 TTL 的任务。
-// 使用：在持有 store.mu 时调用；边界：终态任务按 FinishedAt 计算，运行中任务按 UpdatedAt 计算。
+// 使用：在持有 store.mu 时调用；边界：终态任务按 FinishedAt 计算，运行中任务按 UpdatedAt 计算；移除前放入待通知队列。
 func (store *blueprintTaskStore) cleanupLocked(now int64) {
 	ttlMs := int64(agentConstant.BlueprintTaskTTLSeconds) * 1000
 	for id, task := range store.tasks {
@@ -91,6 +235,7 @@ func (store *blueprintTaskStore) cleanupLocked(now int64) {
 			base = task.FinishedAt
 		}
 		if now-base > ttlMs {
+			store.retireLocked(task, "任务已过期")
 			delete(store.tasks, id)
 		}
 	}
@@ -117,8 +262,12 @@ func (store *blueprintTaskStore) add(task *blueprintTask) {
 	for len(store.order) >= agentConstant.MaxBlueprintTasks {
 		oldest := store.order[0]
 		store.order = store.order[1:]
-		delete(store.tasks, oldest)
+		if oldTask, ok := store.tasks[oldest]; ok {
+			store.retireLocked(oldTask, "任务已被新的蓝图任务淘汰")
+			delete(store.tasks, oldest)
+		}
 	}
+	task.Revision = 1
 	store.tasks[task.ID] = task
 	store.order = append(store.order, task.ID)
 }
@@ -150,8 +299,10 @@ func (store *blueprintTaskStore) update(id string, fn func(task *blueprintTask))
 	}
 	fn(task)
 	task.UpdatedAt = time.Now().UnixMilli()
+	task.Revision++
 	if task.terminal() {
 		task.FinishedAt = task.UpdatedAt
+		finalizeTerminalLocked(task)
 	}
 	return true
 }
@@ -177,6 +328,8 @@ func (store *blueprintTaskStore) cancel(id string) (bool, bool) {
 	task.SaveError = ""
 	task.UpdatedAt = now
 	task.FinishedAt = now
+	task.Revision++
+	finalizeTerminalLocked(task)
 	return true, true
 }
 
@@ -199,6 +352,8 @@ func (store *blueprintTaskStore) cancelAll() []string {
 		task.SaveError = ""
 		task.UpdatedAt = now
 		task.FinishedAt = now
+		task.Revision++
+		finalizeTerminalLocked(task)
 		canceled = append(canceled, id)
 	}
 	return canceled
@@ -217,6 +372,7 @@ func (store *blueprintTaskStore) recordSave(id string, itemID string, saveErr st
 		return blueprintTask{}, false
 	}
 	now := time.Now().UnixMilli()
+	wasTerminal := task.MCPTerminal != nil || task.FinishedAt > 0
 	if name != "" {
 		task.SaveName = name
 	}
@@ -237,7 +393,11 @@ func (store *blueprintTaskStore) recordSave(id string, itemID string, saveErr st
 		task.Message = "蓝图生成成功，但保存失败：" + saveErr
 	}
 	task.UpdatedAt = now
-	task.FinishedAt = now
+	task.Revision++
+	if !wasTerminal {
+		task.FinishedAt = now
+		finalizeTerminalLocked(task)
+	}
 	return *task, true
 }
 
@@ -294,7 +454,7 @@ func (task blueprintTask) taskView() map[string]any {
 }
 
 // taskDTO 构造前端使用的任务 DTO。
-// 使用：GetBlueprintTask 返回与前端轮询任务卡片；边界：不包含完整蓝图文本。
+// 使用：GetBlueprintTask 返回与前端任务卡片事件刷新；边界：不包含完整蓝图文本。
 func (task blueprintTask) taskDTO() BlueprintTaskDTO {
 	warnings := make([]string, len(task.Warnings))
 	copy(warnings, task.Warnings)
@@ -322,11 +482,106 @@ func (task blueprintTask) taskDTO() BlueprintTaskDTO {
 	}
 }
 
-// emitTaskUpdated 通知前端蓝图任务发生变化。
-// 使用：任务创建、状态切换与保存后调用；边界：载荷只含 taskId，运行上下文缺失时静默忽略。
+// toTaskDetailed 将内部任务映射为 MCP Tasks 状态。
+// 使用：tasks/get、notifications/tasks 与 CreateTaskResult；边界：终态使用首次冻结的快照，不返回完整蓝图文本。
+func (task blueprintTask) toTaskDetailed() agentMCP.TaskDetailed {
+	ttlMs := int64(agentConstant.BlueprintTaskTTLSeconds) * 1000
+	detailed := agentMCP.TaskDetailed{
+		TaskID:         task.ID,
+		CreatedAt:      task.CreatedAt,
+		LastUpdatedAt:  task.UpdatedAt,
+		TTLMs:          &ttlMs,
+		PollIntervalMs: agentConstant.BlueprintTaskPollIntervalMs,
+	}
+	snapshot := task.MCPTerminal
+	if snapshot == nil && task.terminal() {
+		snapshot = buildTerminalSnapshot(task)
+	}
+	if snapshot != nil {
+		detailed.Status = snapshot.Status
+		detailed.StatusMessage = snapshot.StatusMessage
+		if snapshot.UpdatedAt > 0 {
+			detailed.LastUpdatedAt = snapshot.UpdatedAt
+		}
+		detailed.ResultText = snapshot.ResultText
+		detailed.ResultIsError = snapshot.ResultIsError
+		detailed.ErrorCode = snapshot.ErrorCode
+		detailed.ErrorMessage = snapshot.ErrorMessage
+		return detailed
+	}
+	switch task.Status {
+	case agentConstant.TaskCanceled:
+		detailed.Status = agentMCP.TaskCancelled
+		detailed.StatusMessage = task.Message
+	case agentConstant.TaskFailed:
+		if task.ProtocolFailed {
+			detailed.Status = agentMCP.TaskFailed
+			detailed.StatusMessage = task.Message
+			detailed.ErrorCode = -32603
+			detailed.ErrorMessage = task.Message
+		} else {
+			detailed.Status = agentMCP.TaskCompleted
+			detailed.StatusMessage = task.Message
+			detailed.ResultIsError = true
+			summary, _ := json.Marshal(task.taskView())
+			detailed.ResultText = string(summary)
+		}
+	case agentConstant.TaskSucceeded:
+		detailed.Status = agentMCP.TaskCompleted
+		detailed.StatusMessage = task.Message
+		detailed.ResultIsError = task.SaveError != ""
+		summary, _ := json.Marshal(task.taskView())
+		detailed.ResultText = string(summary)
+	default:
+		detailed.Status = agentMCP.TaskWorking
+		detailed.StatusMessage = task.Message
+	}
+	return detailed
+}
+
+// emitTaskUpdated 通知前端蓝图任务发生变化，并通过 MCP 订阅流推送任务状态通知。
+// 使用：任务创建、状态切换与保存后调用；边界：载荷只含 taskId，运行上下文缺失时前端事件静默忽略。
 func (s *AgentService) emitTaskUpdated(taskID string) {
+	if task, changed := s.tasks.claimNotification(taskID); changed {
+		s.pushTaskNotification(task)
+	}
+	s.processRetiredTasks()
 	if core.GLOBAL.RuntimeContext == nil {
 		return
 	}
 	runtime.EventsEmit(core.GLOBAL.RuntimeContext, agentConstant.EventTaskUpdated, map[string]string{"taskId": taskID})
+}
+
+// pushTaskNotification 将任务当前状态推送到 Host 的 subscriptions/listen 长连接流。
+// 使用：emitTaskUpdated 与过期/淘汰清理；边界：无 Host 或未启用扩展时静默跳过。
+func (s *AgentService) pushTaskNotification(task blueprintTask) {
+	if task.ID == "" {
+		return
+	}
+	s.hostMu.Lock()
+	host := s.host
+	s.hostMu.Unlock()
+	if host == nil {
+		return
+	}
+	_ = host.NotifyTask(context.Background(), task.ID, task.toTaskDetailed())
+}
+
+// processRetiredTasks 为过期或被淘汰任务补发终态通知并清理订阅。
+// 使用：任务查询、创建与事件发送后调用；边界：已发送过终态的旧任务不重复通知。
+func (s *AgentService) processRetiredTasks() {
+	for _, task := range s.tasks.takeRetired() {
+		if task.NotifiedTerminal {
+			continue
+		}
+		if task.MCPTerminal == nil {
+			finalizeTerminalLocked(&task)
+		}
+		task.NotifiedTerminal = true
+		s.pushTaskNotification(task)
+		// 任务已被移除，前端刷新时会按不存在处理并移除卡片。
+		if core.GLOBAL.RuntimeContext != nil {
+			runtime.EventsEmit(core.GLOBAL.RuntimeContext, agentConstant.EventTaskUpdated, map[string]string{"taskId": task.ID})
+		}
+	}
 }

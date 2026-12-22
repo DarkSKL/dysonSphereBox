@@ -81,7 +81,7 @@ type ToolCallInfo struct {
 type ChatMessage struct {
 	// ID 职责：消息标识；使用：前端列表 key；边界：进程内唯一。
 	ID string `json:"id"`
-	// Role 职责：角色；使用：区分 user/assistant/tool；边界：仅这三种值。
+	// Role 职责：角色；使用：区分 user/assistant/tool/notification；边界：notification 为系统任务通知，前端独立卡片展示。
 	Role string `json:"role"`
 	// Content 职责：文本内容；使用：展示与模型上下文；边界：tool 结果可能已截断。
 	Content string `json:"content"`
