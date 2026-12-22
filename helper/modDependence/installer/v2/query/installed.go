@@ -5,6 +5,8 @@ package query
 // 边界：只读取 installed 模型，不修改安装记录、不扫描磁盘、不访问远端市场。
 
 import (
+	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"path"
 	"sort"
 	"strings"
@@ -73,9 +75,15 @@ func ListInstalledPackageSummaries() ([]contract.InstalledPackageSummary, error)
 		relationsByPackage[relation.PackageKey] = append(relationsByPackage[relation.PackageKey], relation.ComponentKey)
 	}
 
+	status, err := modownership.ReadStatus(db)
+	if err != nil {
+		return nil, err
+	}
 	summaries := make([]contract.InstalledPackageSummary, 0, len(packages))
 	for _, record := range packages {
-		summaries = append(summaries, buildInstalledPackageSummary(record, relationsByPackage[record.PackageKey], componentsByKey, filesByPackage[record.PackageKey]))
+		summary := buildInstalledPackageSummary(record, relationsByPackage[record.PackageKey], componentsByKey, filesByPackage[record.PackageKey])
+		summary.BackedUp = status.PausedPackage(record.PackageKey)
+		summaries = append(summaries, summary)
 	}
 	sort.Slice(summaries, func(i int, j int) bool {
 		return strings.ToLower(summaryTitle(summaries[i])) < strings.ToLower(summaryTitle(summaries[j]))
@@ -88,12 +96,8 @@ func ListInstalledPackageSummaries() ([]contract.InstalledPackageSummary, error)
 // 使用：环境管理在扫描、首次纳管、启用和禁用 Mod 前调用。
 // 边界：目录名统一转小写；包含安装中或冲突中包已写入的文件，宁可多保护也不误删。
 func ListManagedPluginDirNames() (map[string]struct{}, error) {
-	db, err := shared.RequireDatabase()
+	relativePaths, err := currentManagedPaths()
 	if err != nil {
-		return nil, err
-	}
-	relativePaths := make([]string, 0)
-	if err := db.Model(&modDependenceModel.ModInstalledFile{}).Distinct("relative_path").Pluck("relative_path", &relativePaths).Error; err != nil {
 		return nil, err
 	}
 	dirNames := make(map[string]struct{})
@@ -103,6 +107,29 @@ func ListManagedPluginDirNames() (map[string]struct{}, error) {
 		}
 	}
 	return dirNames, nil
+}
+
+// currentManagedPaths 职责：限定为当前游戏根下的真实安装登记。使用：环境列表和首次扫描。边界：暂停目录仍预留，不让首次扫描重新认领。
+func currentManagedPaths() ([]string, error) {
+	db, err := shared.RequireDatabase()
+	if err != nil {
+		return nil, err
+	}
+	root, err := modownership.CurrentRoot()
+	if err != nil {
+		return nil, nil
+	}
+	var files []modDependenceModel.ModInstalledFile
+	if err := db.Select("target_path", "relative_path").Find(&files).Error; err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		if fileops.IsSubPath(root, file.TargetPath) {
+			paths = append(paths, file.RelativePath)
+		}
+	}
+	return paths, nil
 }
 
 // buildInstalledPackageSummary 组装单个安装包摘要。

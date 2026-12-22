@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"strings"
 
+	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
 	systemHelper "DysonSphereBox/helper/system"
 	accountHelper "DysonSphereBox/helper/system/account"
+	displayHelper "DysonSphereBox/helper/system/display"
 	"DysonSphereBox/utils"
 	"DysonSphereBox/utils/dysonsphere"
 )
@@ -65,6 +67,14 @@ func (model *ConfigurationService) SetConfig(group string, key string, value str
 		value = normalizedPath
 	case group == "System" && key == "ServerAddress":
 		return model.setServerAddress(group, key, value)
+	case group == systemConstant.DisplayScaleConfigGroup && key == systemConstant.DisplayScaleConfigKey:
+		normalizedMode, _, valid := displayHelper.NormalizeMode(value)
+		if !valid {
+			err := fmt.Errorf("不支持的界面缩放档位：%s", value)
+			systemHelper.RecordSetConfigFailure(group, key, err)
+			return err
+		}
+		value = normalizedMode
 	}
 
 	unit := core.InitConfigUnit(group, key)

@@ -58,10 +58,10 @@ const errorLabels: Record<string, string> = {
   mentionUserUnavailable: '所提及的用户不存在或当前不可用，请移除后重试。',
   notFound: '目标内容不存在、已隐藏或资源已下架。',
   categoryDisabled: '该分类已停用，请重新选择其他分类。',
-  saveTooLarge: '存档超过 512 MiB 限制。',
+  saveTooLarge: '存档体积超过大小限制。',
   fileTooLarge: '上传文件超过该类型的大小限制。',
   requestTooLarge: '单次请求上传内容过大，请减少附件数量或体积后重试。',
-  quotaExceeded: '当前账号托管文件已超过 2 GiB 容量上限。',
+  quotaExceeded: '当前账号托管文件已超过容量上限。',
   alreadyHandled: '该举报已处理。',
   conflict: '请求标识已用于其他内容，或目标状态已变化。',
   rateLimited: '操作过于频繁，请稍后再试。',
@@ -199,7 +199,7 @@ export function buildForumAvatarProxyUrl(rawAvatar: string | undefined): string 
   return `/__dsbox/forum/avatar-proxy?${params.toString()}`
 }
 
-// 说明：生成用于发帖和带图回复重试幂等的 UUID v4。
+// 说明：生成用于发帖和回复重试幂等的 UUID v4。
 export function createForumRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
@@ -500,6 +500,8 @@ export function fetchForumPublicationReview(id: string): Promise<forumModels.Pub
 }
 
 export const forumReviewTarget = shallowRef<{sessionKey: string; postId: number; replyId: number} | null>(null)
+// 说明：跨路由跳转至论坛页并直达指定作者主页（含治理禁言入口），仅在匹配当前已验证会话时消费一次。
+export const forumAuthorTarget = shallowRef<{sessionKey: string; authorId: number} | null>(null)
 // 说明：跨路由跳转到社区个人页时传递目标分区与筛选状态，仅在匹配当前已验证会话时消费一次。
 export const forumSelfStudioTarget = shallowRef<{
   sessionKey: string
@@ -645,8 +647,11 @@ export interface PublishForumReplyPayload {
   bodyFormat?: 'markdown' | 'plain'
   replyToReplyId?: number
   images?: Array<{slot: string; path: string}>
+  blueprint?: {name: string; blueprintCode: string}
+  blueprintFilePath?: string
 }
 
+// 主楼和楼中楼共用回复桥接，内联编码与本地文件路径二选一，由 Go 校验并决定提交格式。
 export async function publishForumReply(payload: PublishForumReplyPayload): Promise<ForumReply> {
   const result = await runSessionCall('PublishReply', (sessionKey) =>
     forumBindings.PublishReply(forumModels.PublishReplyRequest.createFrom({
@@ -657,6 +662,8 @@ export async function publishForumReply(payload: PublishForumReplyPayload): Prom
       bodyFormat: payload.bodyFormat || 'markdown',
       replyToReplyId: payload.replyToReplyId || 0,
       images: payload.images ?? [],
+      blueprint: payload.blueprint,
+      blueprintFilePath: payload.blueprintFilePath || '',
     })),
   ) as ForumReply
   return normalizeReply(result)
@@ -702,6 +709,12 @@ export async function importForumMod(resourceId: number): Promise<{message: stri
     forumBindings.ImportMod(forumModels.ResourceActionRequest.createFrom({sessionKey, resourceId})),
   )
 }
+
+// 复用论坛选图交互的业务可提供独立的选图与暂存入口，返回同一套受控预览对象。
+export type ForumImageSelector = (
+  remaining: number,
+  source?: string[] | Array<{name: string; contentBase64: string}>,
+) => Promise<ForumSelectedLocalFile[]>
 
 export async function selectForumImages(maxCount: number): Promise<{files: ForumSelectedLocalFile[]; canceled: boolean}> {
   assertBridgeMethod('SelectImages')

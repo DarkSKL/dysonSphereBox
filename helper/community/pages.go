@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/apiDefinition/community/pages"
 	"DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
+	forumHelper "DysonSphereBox/helper/forum"
 )
 
 // QueryBootstrap 职责：读取登录后共用的数据；使用：会话引导和预热；边界：仅允许已验证账号。
@@ -22,6 +23,10 @@ func QueryBootstrap(ctx context.Context, input forum.SessionRequest) (pages.Boot
 	})
 	out.SnapshotAgeMs = max(0, age.Milliseconds())
 	out.ForumCategories = nonNilSlice(out.ForumCategories)
+	if err == nil {
+		// 首次引导直接填充前端论坛仓库，同步本机校验可避免首次上传仍使用默认限额。
+		out.ForumLimits = forumHelper.CacheLimits(input.SessionKey, out.ForumLimits)
+	}
 	return out, err
 }
 

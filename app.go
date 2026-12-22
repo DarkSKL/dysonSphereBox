@@ -115,6 +115,9 @@ func (a *App) startup(ctx context.Context) {
 	if err == nil {
 		err = core.InitDatabase(databaseTemplate)
 	}
+	if err == nil {
+		service.ServiceGroupApp.SystemServiceGroup.ApplyStartupDisplayScale(ctx)
+	}
 	close(a.databaseReady)
 	if err == nil {
 		service.ServiceGroupApp.SystemServiceGroup.StartNotifications(ctx, func(key, event string) {
@@ -143,26 +146,44 @@ func (a *App) startup(ctx context.Context) {
 		systemHelper.RecordFailure("system", "recovery", "environment", "恢复环境操作失败", err, nil)
 	}
 	a.resourceSyncDone = make(chan struct{})
-	go func() {
-		defer close(a.resourceSyncDone)
-		timer := time.NewTimer(400 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err := marketHelper.SyncAllImportRecords(); err != nil || ctx.Err() != nil {
-			return
-		}
-		if err := environmentService.ReconcileLocalResourceStates(ctx); err != nil || ctx.Err() != nil {
-			return
-		}
+	go a.syncLocalResources(ctx, func() {
 		runtime.EventsEmit(ctx, systemConstant.ResourceSilentSyncedEvent)
-	}()
+	})
+}
+
+// syncLocalResources 职责：在启动恢复后独立核验市场导入记录和本地资源状态。
+// 使用：startup 在后台调用，完成后通过 notify 通知资源页刷新。
+// 边界：失败只记诊断，取消或两步均失败时不通知；退出时始终释放关闭流程的等待。
+// 逻辑流：1. 等待启动窗口 => 2. 核验市场索引 => 3. 即使市场失败也复核环境 => 4. 至少一步成功则通知。
+func (a *App) syncLocalResources(ctx context.Context, notify func()) {
+	defer close(a.resourceSyncDone)
+	timer := time.NewTimer(400 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	marketErr := marketHelper.SyncAllImportRecords()
+	if ctx.Err() != nil {
+		return
+	}
+	if marketErr != nil {
+		systemHelper.RecordFailure("system", "resourceSync", "market", "静默核验市场导入记录失败", marketErr, nil)
+	}
+	envErr := environmentService.ReconcileLocalResourceStates(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if envErr != nil {
+		systemHelper.RecordFailure("system", "resourceSync", "environment", "静默复核本地资源状态失败", envErr, nil)
+	}
+	if ctx.Err() == nil && (marketErr == nil || envErr == nil) {
+		notify()
+	}
 }
 
 // ConsumePendingDeepLink 职责：取出一个尚未交付的论坛或资源市场分享深链。

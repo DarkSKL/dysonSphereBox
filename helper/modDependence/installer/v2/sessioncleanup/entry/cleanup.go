@@ -23,6 +23,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionsnapshot"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
 	v2Uninstall "DysonSphereBox/helper/modDependence/installer/v2/uninstall"
+	"DysonSphereBox/helper/modDependence/modownership"
 	installedModel "DysonSphereBox/model/modDependence/installed"
 	"context"
 	"encoding/json"
@@ -81,7 +82,7 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	if strings.TrimSpace(manifest.CleanedAt) != "" {
 		progressSnapshot.Remove(record.PackageKey)
 		logging.RecordItem(packageKey, "session", "", "skip", "清理会话已完成，跳过重复清理", nil)
-		return nil
+		return modownership.RollbackRemote(db, record.PackageKey)
 	}
 	if err := cleanupFiles.CleanupFiles(db, record.PackageKey, manifest); err != nil {
 		logging.RecordDone(record.PackageKey, status, manifest, err)
@@ -103,6 +104,10 @@ func cleanupInterruptedWithMessage(packageKey string, status string, errorMessag
 	}); err != nil {
 		logging.RecordDone(record.PackageKey, status, manifest, err)
 		emitCleanupFailureSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, err)
+		return err
+	}
+	// 清理完成标记先提交，避免掉电重试时再次删除刚恢复的本机文件。
+	if err := modownership.RollbackRemote(db, record.PackageKey); err != nil {
 		return err
 	}
 	syncCleanedProgressSnapshot(record.PackageKey, record.InstallProgress, status, errorMessage, manifest)

@@ -12,6 +12,7 @@ import (
 	progressPayload "DysonSphereBox/helper/modDependence/installer/v2/progress/payload"
 	progressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
+	"DysonSphereBox/helper/modDependence/modownership"
 	modDependenceModel "DysonSphereBox/model/modDependence/installed"
 	"errors"
 	"fmt"
@@ -38,9 +39,6 @@ func RecoverInterruptedRemotePackageInstalls() error {
 		Find(&records).Error; err != nil {
 		return err
 	}
-	if len(records) == 0 {
-		return nil
-	}
 
 	errorMessage := "上次安装在程序退出时中断，已清理未完成安装文件，请重新安装该整合包。"
 	var recoveryErrs []error
@@ -58,6 +56,10 @@ func RecoverInterruptedRemotePackageInstalls() error {
 			State:        string(installConstant.StateFailed),
 			ErrorMessage: errorMessage,
 		})
+	}
+	// 即使没有运行中的安装，也可能在本机切换或卸载提交前退出。
+	if err := modownership.Recover(core.GLOBAL.DB); err != nil {
+		recoveryErrs = append(recoveryErrs, err)
 	}
 	return errors.Join(recoveryErrs...)
 }

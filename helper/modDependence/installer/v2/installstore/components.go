@@ -10,6 +10,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/artifactlayout"
 	"DysonSphereBox/helper/modDependence/installer/shared"
 	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
+	"DysonSphereBox/helper/modDependence/modownership"
 	installedModel "DysonSphereBox/model/modDependence/installed"
 	"strings"
 )
@@ -24,12 +25,19 @@ func InstalledThunderstoreComponents() (map[string]v2Artifact.Artifact, error) {
 		return nil, err
 	}
 	var components []installedModel.ModInstalledComponent
-	err = db.Model(&installedModel.ModInstalledComponent{}).Distinct("mod_installed_components.*").
+	status, err := modownership.ReadStatus(db)
+	if err != nil {
+		return nil, err
+	}
+	query := db.Model(&installedModel.ModInstalledComponent{}).Distinct("mod_installed_components.*").
 		Joins("JOIN mod_installed_package_components ON mod_installed_package_components.component_key = mod_installed_components.component_key").
 		Joins("JOIN mod_installed_packages ON mod_installed_packages.package_key = mod_installed_package_components.package_key").
 		Where("lower(mod_installed_components.source) = ?", string(sourceConstant.ModSourceThunderstore)).
-		Where("mod_installed_packages.install_state = ? OR mod_installed_packages.install_state = '' OR mod_installed_packages.install_state IS NULL", string(installConstant.StateInstalled)).
-		Order("mod_installed_components.updated_at DESC, mod_installed_components.component_key ASC").
+		Where("(mod_installed_packages.install_state = ? OR mod_installed_packages.install_state = '' OR mod_installed_packages.install_state IS NULL)", string(installConstant.StateInstalled))
+	if paused := status.PausedKeys(); len(paused) > 0 {
+		query = query.Where("mod_installed_packages.package_key NOT IN ? AND mod_installed_components.component_key NOT IN ?", paused, paused)
+	}
+	err = query.Order("mod_installed_components.updated_at DESC, mod_installed_components.component_key ASC").
 		Find(&components).Error
 	if err != nil {
 		return nil, err

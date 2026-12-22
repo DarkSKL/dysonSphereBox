@@ -7,6 +7,8 @@ import {
   createMarketDraft,
   localMarketImage,
   marketActions,
+  marketAttachmentLimit,
+  marketContentLimit,
   marketError,
   marketImageSlot,
   marketRepository as repo,
@@ -201,15 +203,15 @@ export function useStudioResourceSession(options: {
     const form = draft.value
     try {
       if (!loggedIn.value) throw new Error('请先登录账号')
-      const maxCount = Math.min(9, rules.data.value?.maxDescriptionImages || 9)
+      const maxCount = marketContentLimit(rules.data.value, 'maxDescriptionImages')
       if (form.descriptionImages.length + files.length > maxCount) {
         throw new Error(`正文插图数量超过上限（最多 ${maxCount} 张）`)
       }
       const used = new Set(form.descriptionImages.map(marketImageSlot))
       const referenced = new Set(extractReferencedResourceSlots(form.meta.description))
-      const available = Array.from({length: 9}, (_, i) => `image${i + 1}`).filter((slot) => !used.has(slot))
+      const available = Array.from({length: maxCount}, (_, i) => `image${i + 1}`).filter((slot) => !used.has(slot))
       available.sort((a, b) => Number(referenced.has(b)) - Number(referenced.has(a)))
-      const limit = Math.min(10 << 20, rules.data.value?.maxBytes.image || (10 << 20))
+      const limit = marketAttachmentLimit(rules.data.value, 'image')
       const images = files.map((file, i) => localMarketImage(file, available[i], limit))
       if (!images.length) return []
       form.descriptionImages.push(...images)

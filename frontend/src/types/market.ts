@@ -10,6 +10,11 @@ export type ResourceFilter = Exclude<ResourceType, 'mod'> | ''
 export type ResourceSource = 'inline' | 'upload'
 export type ResourceState = 'pending' | 'manual' | 'visible' | 'rejected' | 'takenDown'
 export type ReviewState = 'pending' | 'manual' | 'visible' | 'rejected' | 'hidden'
+export type MarketModerationReviewTarget = 'review' | 'reply'
+export type MarketHideReviewResult = DTO<market.ModerateHideReviewResult> & {
+  target: MarketModerationReviewTarget
+  state: 'hidden'
+}
 export type ResourceSort = 'latest' | 'downloads' | 'likes' | 'rating'
 export type ModSort = Exclude<ResourceSort, 'rating'>
 export type ReviewSort = 'latest' | 'ratingDesc' | 'ratingAsc'
@@ -36,9 +41,6 @@ export interface MarketLocalImage {
 export type MarketDraftImage = MarketExistingImage | MarketLocalImage
 export type MarketReviewImageDraft = MarketExistingImage | Omit<MarketLocalImage, 'slot'>
 export type MarketReviewSubmitInput = DTO<market.ReviewSubmitInput>
-export type MarketStudioIntent =
-  | {kind: 'create', resourceType?: ResourceType, returnTo?: string}
-  | {kind: 'edit', resourceId: number, returnTo?: string}
 export interface MarketDraftSummary {
   title: string
   resourceType: ResourceType

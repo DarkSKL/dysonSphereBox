@@ -15,6 +15,7 @@ import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 import {
+  type ForumImageSelector,
   prepareForumDroppedImages,
   releaseForumLocalPreviews,
   selectForumImages,
@@ -73,6 +74,8 @@ const props = withDefaults(defineProps<{
   readonly show: boolean
   readonly maxCount: number
   readonly maxImageBytes?: number
+  /** 市场复用弹窗时提供自己的选图和暂存校验，缺省使用论坛服务。 */
+  readonly selectImages?: ForumImageSelector
   readonly disabled?: boolean
   /** 传入已有本地图片时进入单图二次裁剪模式 */
   readonly editingFile?: ForumSelectedLocalFile | null
@@ -583,7 +586,9 @@ async function handlePickImages(): Promise<void> {
   const seq = ++pickSeq
   picking.value = true
   try {
-    const result = await selectForumImages(pickLimit)
+    const result = props.selectImages
+      ? {files: await props.selectImages(pickLimit), canceled: false}
+      : await selectForumImages(pickLimit)
     if (!props.show || seq !== pickSeq) {
       const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
       if (stray.length) void releaseForumLocalPreviews(stray)
@@ -681,7 +686,9 @@ async function importBrowserImageFiles(rawFiles: File[], source: 'drop' | 'paste
       }),
     )
     if (!props.show || seq !== pickSeq) return
-    const result = await stageForumDroppedImages(encoded, limit)
+    const result = props.selectImages
+      ? {files: await props.selectImages(limit, encoded)}
+      : await stageForumDroppedImages(encoded, limit)
     if (!props.show || seq !== pickSeq) {
       const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
       if (stray.length) void releaseForumLocalPreviews(stray)
@@ -724,7 +731,9 @@ async function processDroppedPayload(payload: ResolvedDroppedFiles): Promise<voi
     const seq = ++pickSeq
     picking.value = true
     try {
-      const result = await prepareForumDroppedImages(validPaths, limit)
+      const result = props.selectImages
+        ? {files: await props.selectImages(limit, validPaths)}
+        : await prepareForumDroppedImages(validPaths, limit)
       if (!props.show || seq !== pickSeq) {
         const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
         if (stray.length) void releaseForumLocalPreviews(stray)
@@ -918,7 +927,9 @@ async function exportCroppedQueueItem(item: CropQueueItem): Promise<ForumSelecte
   if (!encoded) {
     throw new Error(`裁剪后的图片超过 ${maxImageSizeLabel.value} 限制，请适当缩小裁剪范围`)
   }
-  const staged = await stageForumDroppedImages([encoded], 1)
+  const staged = props.selectImages
+    ? {files: await props.selectImages(1, [encoded])}
+    : await stageForumDroppedImages([encoded], 1)
   if (!staged.files.length) {
     throw new Error('暂存裁剪图片失败，请重试')
   }

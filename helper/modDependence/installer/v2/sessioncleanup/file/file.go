@@ -7,17 +7,20 @@ package file
 import (
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/installer/shared"
+	v2Buffer "DysonSphereBox/helper/modDependence/installer/v2/buffer"
 	"DysonSphereBox/helper/modDependence/installer/v2/conflictstate"
 	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
 	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
 	v2Uninstall "DysonSphereBox/helper/modDependence/installer/v2/uninstall"
+	"DysonSphereBox/helper/modDependence/modownership"
 	installedModel "DysonSphereBox/model/modDependence/installed"
+	"context"
 	"encoding/json"
 	"fmt"
 	"gorm.io/gorm"
-	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Restore 恢复单个会话文件的物理状态。
@@ -25,21 +28,71 @@ import (
 // 使用：sessioncleanup/files.CleanupFiles 反向清理文件时调用。
 // 边界：显式备份缺失返回错误并保留恢复会话；历史记录无备份时不主动删除原有目标。
 func Restore(file sessionstate.File) error {
-	if file.BackupPath != "" {
-		if _, err := os.Stat(file.BackupPath); err == nil {
-			if err := os.MkdirAll(filepath.Dir(file.TargetPath), 0o755); err != nil {
-				return err
-			}
-			return fileops.CopyFile(file.BackupPath, file.TargetPath, 0o644)
-		} else if !os.IsNotExist(err) {
+	if file.PendingWrite && file.WrittenID == "" {
+		return nil
+	}
+	root, err := modownership.CurrentRoot()
+	if err != nil {
+		return err
+	}
+	rel, err := modownership.Relative(root, file.TargetPath)
+	if err != nil {
+		return err
+	}
+	current, err := modownership.Digest(file.TargetPath)
+	if err != nil {
+		return err
+	}
+	if file.WrittenID != "" {
+		if current == "" {
+			return nil
+		}
+		id, err := fileops.FileIdentity(file.TargetPath)
+		if err != nil {
 			return err
 		}
-		return fmt.Errorf("恢复备份缺失：%s", file.BackupPath)
+		if id != file.WrittenID && !(file.PendingWrite && modownership.SamePublication(file.WrittenID, id)) {
+			// 尚未发布、已经恢复或已被用户换成另一文件，都不能按同名或同内容删除。
+			if file.TargetExisted && current != file.BeforeSHA256 && !modownership.IsConfig(rel) {
+				return fmt.Errorf("恢复目标已被替换，已保留文件及备份：%s", rel)
+			}
+			return nil
+		}
 	}
-	if !file.TargetExisted {
-		return v2Uninstall.RemoveManagedFile(file.TargetPath)
+	// 历史清单里的既有配置、发布后被用户改动的配置都不回写或删除。
+	if modownership.IsConfig(rel) && (file.TargetExisted || file.BackupPath != "" || !strings.EqualFold(current, file.Sha256)) {
+		return nil
 	}
-	return nil
+	if file.BackupPath == "" {
+		if file.TargetExisted || current == "" {
+			return nil
+		}
+		return modownership.RemoveVerified(root, file.TargetPath, file.Sha256)
+	}
+	base, err := v2Buffer.Dir()
+	if err != nil {
+		return err
+	}
+	if !installpath.Equal(filepath.Dir(file.BackupPath), filepath.Join(base, "rollback")) {
+		return fmt.Errorf("安装备份路径不属于当前会话目录")
+	}
+	if err := modownership.CheckLibraryFile(base, file.BackupPath); err != nil {
+		return err
+	}
+	old := file.BeforeSHA256
+	if old == "" {
+		old, err = modownership.Digest(file.BackupPath)
+		if err != nil || old == "" {
+			return fmt.Errorf("恢复备份缺失：%s", file.BackupPath)
+		}
+	}
+	if strings.EqualFold(old, current) {
+		return nil
+	}
+	if current != "" && !strings.EqualFold(current, file.Sha256) {
+		return fmt.Errorf("恢复时发现外部修改，已保留现有文件和备份：%s", rel)
+	}
+	return modownership.Publish(context.Background(), root, file.TargetPath, file.BackupPath, current, old)
 }
 
 // IsShared 判断会话文件是否仍被其它包共享。

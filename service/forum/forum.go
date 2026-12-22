@@ -240,6 +240,36 @@ func (service *ForumService) SearchMentionUsers(input api.MentionUserSearchReque
 	return page, nil
 }
 
+// prepareBlueprint 校验待发布的蓝图并准备可选文件分段。
+// 职责：统一发帖与回复的蓝图互斥、名称、编码和文件限制。
+// 使用：发布前传入当前会话限制，将返回的非空分段加入 multipart 文件列表。
+// 边界：未附带蓝图或内联校验通过时不生成文件分段，内联编码由调用方写入正文 JSON。
+func (service *ForumService) prepareBlueprint(blueprint *api.PublishBlueprintInput, filePath string, limits api.ForumLimits) (*forumHelper.MultipartFilePart, error) {
+	path := strings.TrimSpace(filePath)
+	if blueprint != nil {
+		if path != "" {
+			return nil, forumHelper.InvalidInput("不能同时提交内联蓝图编码和蓝图文件")
+		}
+		name := strings.TrimSpace(blueprint.Name)
+		if name == "" || utf8.RuneCountInString(name) > 120 {
+			return nil, forumHelper.InvalidInput("请填写不超过 120 字的蓝图名称")
+		}
+		code := blueprint.BlueprintCode
+		if int64(len(code)) > limits.Files.MaxBlueprintBytes || strings.TrimSpace(code) == "" || !utf8.ValidString(code) || strings.ContainsRune(code, 0) {
+			return nil, forumHelper.InvalidInput("内联蓝图编码无效或超过 " + forumHelper.FormatByteLimit(limits.Files.MaxBlueprintBytes) + " 限制")
+		}
+		return nil, nil
+	}
+	if path == "" {
+		return nil, nil
+	}
+	inspected, err := forumHelper.InspectLocalFileWithLimits("blueprint", path, limits)
+	if err != nil {
+		return nil, err
+	}
+	return &forumHelper.MultipartFilePart{FieldName: "blueprintFile", File: inspected}, nil
+}
+
 // PublishPost 以 multipart/form-data 发布新帖子及绑定的图片、视频和游戏资源。
 // 职责：校验草稿字段与本地待上传文件，首段写入 post JSON，随后流式上传各类文件。
 // 使用：发帖编辑器点击发布或失败重试时调用；相同草稿重试应复用 RequestID。
@@ -265,16 +295,9 @@ func (service *ForumService) PublishPost(input api.PublishPostRequest) (api.IDRe
 	if bodyFormat != "markdown" && bodyFormat != "plain" {
 		return api.IDResult{}, forumHelper.InvalidInput("不支持的正文格式")
 	}
-	if input.Blueprint != nil && strings.TrimSpace(input.BlueprintFilePath) != "" {
-		return api.IDResult{}, forumHelper.InvalidInput("不能同时提交内联蓝图编码和蓝图文件")
-	}
-	if input.Blueprint != nil {
-		if strings.TrimSpace(input.Blueprint.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(input.Blueprint.Name)) > 120 {
-			return api.IDResult{}, forumHelper.InvalidInput("请填写不超过 120 字的蓝图名称")
-		}
-		if strings.TrimSpace(input.Blueprint.BlueprintCode) == "" || int64(len(input.Blueprint.BlueprintCode)) > limits.Files.MaxBlueprintBytes || strings.ContainsRune(input.Blueprint.BlueprintCode, 0) {
-			return api.IDResult{}, forumHelper.InvalidInput("内联蓝图编码无效或超过 " + forumHelper.FormatByteLimit(limits.Files.MaxBlueprintBytes) + " 限制")
-		}
+	blueprintFile, err := service.prepareBlueprint(input.Blueprint, input.BlueprintFilePath, limits)
+	if err != nil {
+		return api.IDResult{}, err
 	}
 	if input.Mod != nil && strings.TrimSpace(input.ModFilePath) != "" {
 		return api.IDResult{}, forumHelper.InvalidInput("不能同时提交模组市场引用和模组文件")
@@ -288,12 +311,8 @@ func (service *ForumService) PublishPost(input api.PublishPostRequest) (api.IDRe
 		}
 		files = append(files, cover)
 	}
-	if path := strings.TrimSpace(input.BlueprintFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFileWithLimits("blueprint", path, limits)
-		if err != nil {
-			return api.IDResult{}, err
-		}
-		files = append(files, forumHelper.MultipartFilePart{FieldName: "blueprintFile", File: inspected})
+	if blueprintFile != nil {
+		files = append(files, *blueprintFile)
 	}
 	if path := strings.TrimSpace(input.ModFilePath); path != "" {
 		inspected, err := forumHelper.InspectLocalFileWithLimits("mod", path, limits)
@@ -359,11 +378,11 @@ func (service *ForumService) PublishPost(input api.PublishPostRequest) (api.IDRe
 	return result, err
 }
 
-// PublishReply 提交帖子回复，无图片走 JSON，带图片走 multipart/form-data。
-// 职责：按契约选择 JSON 或 multipart 协议提交 Markdown/纯文本回复，并支持携带最多 4 张图片。
-// 使用：帖子详情页回复编辑器提交或重试时调用。
-// 边界：正文最多 2,000 字符；带图回复强制使用 markdown 格式和 UUID RequestID。
-// 逻辑流：1. 校验帖子 ID、正文与格式 => 2. 无图直接 DoJSON => 3. 带图校验 image1..image4 并流式 DoMultipart => 4. 记录操作日志并返回新回复。
+// PublishReply 提交帖子主楼或楼中楼回复。
+// 职责：校验正文与附件，按有无图片或蓝图选择 multipart 或 JSON 请求。
+// 使用：帖子详情页回复编辑器提交或重试时调用，同一草稿复用 RequestID。
+// 边界：带附件必须使用 Markdown 并提供请求标识，内联蓝图也使用动态上限的 multipart 首段，日志不含编码或本地路径。
+// 逻辑流：1. 校验帖子 ID、正文与格式 => 2. 无附件直接发送 JSON，有附件校验后流式提交 => 3. 成功时记录回复与附件摘要。
 func (service *ForumService) PublishReply(input api.PublishReplyRequest) (api.Reply, error) {
 	call, err := forumHelper.IDInput(input.SessionKey, input.PostID)
 	if err != nil {
@@ -390,62 +409,77 @@ func (service *ForumService) PublishReply(input api.PublishReplyRequest) (api.Re
 		BodyFormat     string `json:"bodyFormat,omitempty"`
 		RequestID      string `json:"requestId,omitempty"`
 		ReplyToReplyID uint   `json:"replyToReplyId,omitempty"`
+		// Blueprint 职责：携带内联蓝图；使用：写入 reply 首段；边界：文件模式下省略，路径不进入 JSON。
+		Blueprint *api.PublishBlueprintInput `json:"blueprint,omitempty"`
 	}{
 		Body:           input.Body,
 		BodyFormat:     bodyFormat,
 		RequestID:      requestID,
 		ReplyToReplyID: input.ReplyToReplyID,
+		Blueprint:      input.Blueprint,
 	}
 
-	if len(input.Images) == 0 {
+	hasBlueprint := input.Blueprint != nil || strings.TrimSpace(input.BlueprintFilePath) != ""
+	var reply api.Reply
+	if len(input.Images) == 0 && !hasBlueprint {
 		call.Payload = payload
-		reply, err := forumHelper.DoJSON[api.Reply](service.callerContext(), api.PublishReplyAPI, call)
-		if err == nil {
-			forumHelper.RecordAction("publishReply", "发表论坛回复", "论坛服务确认回复成功", map[string]interface{}{
-				"postId":         input.PostID,
-				"replyId":        reply.ID,
-				"replyToReplyId": input.ReplyToReplyID,
-			})
+		reply, err = forumHelper.DoJSON[api.Reply](service.callerContext(), api.PublishReplyAPI, call)
+	} else {
+		if bodyFormat != "markdown" || requestID == "" {
+			return api.Reply{}, forumHelper.InvalidInput("带图片或蓝图的回复必须使用 Markdown 格式并提供请求标识")
 		}
-		return reply, err
+		files, fileErr := service.prepareReplyFiles(input, limits)
+		if fileErr != nil {
+			return api.Reply{}, fileErr
+		}
+		reply, err = forumHelper.DoMultipart[api.Reply](service.callerContext(), api.PublishReplyAPI, call, "reply", payload, files)
 	}
+	if err == nil {
+		forumHelper.RecordAction("publishReply", "发表论坛回复", "论坛服务确认回复成功", map[string]interface{}{
+			"postId":         input.PostID,
+			"replyId":        reply.ID,
+			"replyToReplyId": input.ReplyToReplyID,
+			"imageCount":     len(input.Images),
+			"hasBlueprint":   hasBlueprint,
+		})
+	}
+	return reply, err
+}
 
-	if bodyFormat != "markdown" || requestID == "" {
-		return api.Reply{}, forumHelper.InvalidInput("带图片的回复必须使用 Markdown 格式并提供请求标识")
-	}
+// prepareReplyFiles 校验回复附件并组装待上传的文件分段。
+// 职责：复用蓝图校验，逐一核对图片槽位与本地文件。
+// 使用：PublishReply 在确认 Markdown 格式与请求标识后调用。
+// 边界：蓝图不占图片名额，仅附带内联蓝图时允许文件列表为空。
+func (service *ForumService) prepareReplyFiles(input api.PublishReplyRequest, limits api.ForumLimits) ([]forumHelper.MultipartFilePart, error) {
 	if len(input.Images) > limits.Reply.MaxImages {
-		return api.Reply{}, forumHelper.InvalidInput("单条回复最多附带 " + strconv.Itoa(limits.Reply.MaxImages) + " 张图片")
+		return nil, forumHelper.InvalidInput("单条回复最多附带 " + strconv.Itoa(limits.Reply.MaxImages) + " 张图片")
 	}
-
-	files := make([]forumHelper.MultipartFilePart, 0, len(input.Images))
+	blueprintFile, err := service.prepareBlueprint(input.Blueprint, input.BlueprintFilePath, limits)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]forumHelper.MultipartFilePart, 0, len(input.Images)+1)
+	if blueprintFile != nil {
+		files = append(files, *blueprintFile)
+	}
 	seenSlots := make(map[string]struct{}, len(input.Images))
 	for _, slot := range input.Images {
 		slotName := strings.TrimSpace(slot.Slot)
 		if _, duplicated := seenSlots[slotName]; duplicated {
-			return api.Reply{}, forumHelper.InvalidInput("存在重复的回复图片槽位")
+			return nil, forumHelper.InvalidInput("存在重复的回复图片槽位")
 		}
 		seenSlots[slotName] = struct{}{}
 		kind, err := service.mediaKindForSlot(slotName, limits.Reply.MaxImages, false)
 		if err != nil {
-			return api.Reply{}, err
+			return nil, err
 		}
 		inspected, err := forumHelper.InspectLocalFileWithLimits(kind, slot.Path, limits)
 		if err != nil {
-			return api.Reply{}, err
+			return nil, err
 		}
 		files = append(files, forumHelper.MultipartFilePart{FieldName: slotName, File: inspected})
 	}
-
-	reply, err := forumHelper.DoMultipart[api.Reply](service.callerContext(), api.PublishReplyAPI, call, "reply", payload, files)
-	if err == nil {
-		forumHelper.RecordAction("publishReply", "发表带图论坛回复", "论坛服务确认回复成功", map[string]interface{}{
-			"postId":         input.PostID,
-			"replyId":        reply.ID,
-			"replyToReplyId": input.ReplyToReplyID,
-			"imageCount":     len(files),
-		})
-	}
-	return reply, err
+	return files, nil
 }
 
 // Report 提交针对帖子、回复或资源的举报。
@@ -642,25 +676,17 @@ func (service *ForumService) ImportMod(input api.ResourceActionRequest) (api.Res
 }
 
 // SelectImages 打开系统多文件对话框选择正文图片并注册受控本地预览。
-// 职责：选择 JPEG/PNG/GIF/WebP 图片、校验单张上限 10 MiB 并生成编辑器预览地址。
-// 使用：发帖（最多 32 张）或回复（最多 4 张）编辑器点击「插入图片」时调用。
+// 职责：选择 JPEG/PNG/GIF/WebP 图片、校验当前会话单图上限并生成编辑器预览地址。
+// 使用：发帖或回复编辑器点击「插入图片」时按剩余张数调用。
 // 边界：用户取消返回 Canceled=true；任一文件不合规时返回明确校验错误。
 func (service *ForumService) SelectImages(maxCount int) (api.MediaSelectionResult, error) {
-	if core.GLOBAL.RuntimeContext == nil {
-		return api.MediaSelectionResult{}, forumHelper.InvalidInput("桌面运行上下文尚未就绪")
-	}
 	limits := forumHelper.ActiveLimits("")
 	if maxCount <= 0 || maxCount > limits.Post.MaxImages {
 		maxCount = limits.Post.MaxImages
 	}
-	paths, err := runtime.OpenMultipleFilesDialog(core.GLOBAL.RuntimeContext, runtime.OpenDialogOptions{
-		Title: "选择正文图片（JPEG / PNG / GIF / WebP，单张不超过 " + forumHelper.FormatByteLimit(limits.Files.MaxImageBytes) + "）",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "支持的图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp)", Pattern: "*.png;*.jpg;*.jpeg;*.gif;*.webp"},
-		},
-	})
+	paths, err := forumHelper.SelectImagePaths(core.GLOBAL.RuntimeContext, limits.Files.MaxImageBytes)
 	if err != nil {
-		return api.MediaSelectionResult{}, forumHelper.InvalidInput("打开图片选择器失败")
+		return api.MediaSelectionResult{}, err
 	}
 	if len(paths) == 0 {
 		return api.MediaSelectionResult{Files: []api.SelectedLocalFile{}, Canceled: true}, nil

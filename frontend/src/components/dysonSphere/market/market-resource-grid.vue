@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AlertCircle, Compass, RefreshCw, ServerOff, Upload} from '@lucide/vue'
+import {AlertCircle, Compass, RefreshCw, ServerOff} from '@lucide/vue'
 import type {MarketImportStatus, ResourceSummary} from '../../../types/market'
 import MarketResourceCard from './market-resource-card.vue'
 
@@ -19,7 +19,6 @@ withDefaults(defineProps<{
   readonly getCoverUrl?: (item: ResourceSummary) => Promise<string>
   readonly getImportStatus?: (item: ResourceSummary) => MarketImportStatus
   readonly showTypeBadge?: boolean
-  readonly showPublish?: boolean
   readonly emptyTitle?: string
   readonly emptyDesc?: string
   readonly hasFilter?: boolean
@@ -27,7 +26,6 @@ withDefaults(defineProps<{
   marketUnsupported: false,
   errorMessage: '',
   showTypeBadge: true,
-  showPublish: false,
   emptyTitle: '暂无符合条件的资源',
   emptyDesc: '可以调整筛选条件，或稍后刷新再试。',
   hasFilter: false,
@@ -39,14 +37,13 @@ const emit = defineEmits<{
   (event: 'update:page', page: number): void
   (event: 'refresh'): void
   (event: 'reset-filters'): void
-  (event: 'publish'): void
 }>()
 </script>
 
 <template>
   <!-- ~ 资源市场画廊列表区 -->
   <!-- * 说明：采用无外框通透卡片网格与无外框骨架屏，空态与降级态直接轻落于深空画布 -->
-  <!-- * 交互：点击卡片打开详情、点击点赞切换状态、空态提供清空筛选或上传资源 -->
+  <!-- * 交互：点击卡片打开详情、点击点赞切换状态、空态存在筛选条件时提供清空筛选 -->
   <!-- * 依赖：依赖 items、total、page、loading、marketUnsupported 与 errorMessage -->
   <!-- * 边界：连接未开启市场服务的服务端时展示清晰降级说明，不渲染空网格 -->
   <div class="market-grid-wrap">
@@ -89,13 +86,9 @@ const emit = defineEmits<{
       <Compass :size="26" :stroke-width="1.6" class="market-state-icon" aria-hidden="true" />
       <h3 class="market-state-title">{{ emptyTitle }}</h3>
       <p class="market-state-desc">{{ emptyDesc }}</p>
-      <div v-if="hasFilter || showPublish" class="market-state-actions">
-        <n-button v-if="hasFilter" size="small" secondary @click="emit('reset-filters')">
+      <div v-if="hasFilter" class="market-state-actions">
+        <n-button size="small" secondary @click="emit('reset-filters')">
           清空筛选
-        </n-button>
-        <n-button v-if="showPublish" size="small" secondary @click="emit('publish')">
-          <template #icon><Upload :size="13" :stroke-width="1.8" /></template>
-          上传资源
         </n-button>
       </div>
     </div>

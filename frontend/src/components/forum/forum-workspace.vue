@@ -486,7 +486,9 @@ const inlineReplyEditors = new Map<number, InstanceType<typeof ForumEditor>>()
 const totalVisibleRepliesCount = computed(() => Math.max(postDetail.value?.replyCount ?? 0, repliesTotal.value))
 
 const hasReplyDraftContent = computed(() => (
-  Boolean(replyDraft.body.trim()) || Object.keys(replyDraft.bindings.images).length > 0
+  Boolean(replyDraft.body.trim())
+  || Object.keys(replyDraft.bindings.images).length > 0
+  || Boolean(replyDraft.bindings.blueprint)
 ))
 
 function resolveReplyAuthorDisplay(reply: ForumReply): {name: string; avatar?: string} {
@@ -2241,7 +2243,10 @@ onBeforeUnmount(() => {
                                 :mentions="reply.mentions"
                                 :current-user-id="currentUserId"
                                 :busy-action="busyResourceAction"
+                                collapsible-blueprint-preview
                                 @open-author="openAuthor"
+                                @copy-blueprint="forum.handleCopyBlueprint"
+                                @import-blueprint="forum.handleImportBlueprint"
                                 @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
                               />
                             </div>
@@ -2390,7 +2395,10 @@ onBeforeUnmount(() => {
                                         :mentions="child.mentions"
                                         :current-user-id="currentUserId"
                                         :busy-action="busyResourceAction"
+                                        collapsible-blueprint-preview
                                         @open-author="openAuthor"
+                                        @copy-blueprint="forum.handleCopyBlueprint"
+                                        @import-blueprint="forum.handleImportBlueprint"
                                         @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
                                       />
                                     </div>
@@ -5308,6 +5316,15 @@ onBeforeUnmount(() => {
     max-height: 360px;
   }
 
+  :deep(.forum-game-card) {
+    margin: 8px 0 4px;
+    max-width: 100%;
+  }
+
+  :deep(.forum-game-card:first-child) {
+    margin-top: 2px;
+  }
+
   &.is-child {
     --forum-image-loading-width: 220px;
     --forum-image-max-height: 260px;
@@ -5316,6 +5333,23 @@ onBeforeUnmount(() => {
 
     :deep(.forum-image-frame img) {
       max-height: 260px;
+    }
+
+    :deep(.forum-game-card) {
+      margin: 6px 0 2px;
+    }
+
+    :deep(.forum-game-card:first-child) {
+      margin-top: 2px;
+    }
+
+    :deep(.forum-game-card .card-header) {
+      padding: 9px 12px;
+      gap: 8px 10px;
+    }
+
+    :deep(.forum-game-card .card-preview-shell) {
+      min-height: clamp(300px, 38vh, 380px);
     }
   }
 }

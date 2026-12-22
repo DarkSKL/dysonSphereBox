@@ -143,14 +143,6 @@ type SeenRequest struct {
 	ReviewVersion string `json:"reviewVersion"`
 }
 
-// ReadNoticeRequest 职责：承载确认提醒已读；使用：页面构造 Wails 参数；边界：业务授权由服务端校验。
-type ReadNoticeRequest struct {
-	// SessionKey 对照页面捕获的账号会话键；由 Wails 调用方传入，可省略，仅供本机核对。
-	SessionKey string `json:"sessionKey,omitempty"`
-	// ID 表示提醒 ID。
-	ID string `json:"id"`
-}
-
 // Bounds 职责：承载星图边界；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type Bounds struct {
 	// MinX 表示星图左界。
@@ -434,34 +426,4 @@ type WithdrawResult struct {
 type OKResult struct {
 	// OK 表示操作已接纳。
 	OK bool `json:"ok"`
-}
-
-// Notice 职责：承载作者提醒；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
-type Notice struct {
-	// ID 表示提醒 ID。
-	ID string `json:"id"`
-	// Kind 表示提醒类型。
-	Kind string `json:"kind"`
-	// StarID 表示关联星星 ID。
-	StarID string `json:"starId"`
-	// ContentID 表示关联内容 ID。
-	ContentID string `json:"contentId"`
-	// CreatedAt 表示UTC 创建时间。
-	CreatedAt string `json:"createdAt"`
-	// ReadAt 表示UTC 已读时间或 null。
-	ReadAt *string `json:"readAt" ts_type:"string | null"`
-}
-
-// NoticesResult 职责：承载提醒分页；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
-type NoticesResult struct {
-	// Page 表示页码。
-	Page int `json:"page"`
-	// PageSize 表示分页大小。
-	PageSize int `json:"pageSize"`
-	// Total 表示总条数。
-	Total int64 `json:"total"`
-	// List 表示当前页作者提醒。
-	List []Notice `json:"list"`
-	// UnreadCount 表示未读提醒总数。
-	UnreadCount int64 `json:"unreadCount"`
 }

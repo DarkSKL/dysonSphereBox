@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/modelconvert"
 	cleanupBuffer "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/buffer"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
+	"DysonSphereBox/helper/modDependence/modownership"
 	installedModel "DysonSphereBox/model/modDependence/installed"
 	"encoding/json"
 	"gorm.io/datatypes"
@@ -50,6 +51,9 @@ func SaveRemotePackage(pack modDependenceResponse.RemoteModPackageDTO) error {
 			}
 		}
 		if err := commitVersionReplacements(tx, manifest); err != nil {
+			return err
+		}
+		if err := modownership.CommitRemote(tx, pack.Key, manifest.VersionReplacements); err != nil {
 			return err
 		}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "package_key"}}, UpdateAll: true}).Create(&record).Error

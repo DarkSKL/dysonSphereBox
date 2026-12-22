@@ -109,9 +109,15 @@ export function isCoCreatorEntry(entry: InboxEntry): boolean {
   return entry.bizType === 'cocreator' || Boolean(entry.templateCode?.startsWith('box_cocreator_'))
 }
 
+// 识别是否为赞助会员生效致谢站内信。
+export function isSponsorWelcomeEntry(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  return entry.templateCode === 'box_sponsor_welcome' || entry.bizType === 'sponsor.membership'
+}
+
 // 优先按模板编码映射精准的场景标签，避免共享 bizType 或共享模板的不同业务误标类别。
 export function resolveInboxCategoryLabel(entry: InboxEntry): string {
   if (isMarketReviewNotification(entry)) return '市场审核'
+  if (isSponsorWelcomeEntry(entry)) return '赞助致谢'
   switch (entry.templateCode) {
     case 'box_cocreator_status_changed':
     case 'box_cocreator_privileges_updated':
@@ -158,6 +164,7 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
 // 按审核权威状态、结构化动作枚举和业务语义确定条目色系。
 export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): InboxEntryTone {
   if (entry.recalledAt) return 'neutral'
+  if (isSponsorWelcomeEntry(entry)) return 'approved'
   if (isForumPublicationReview(entry) || isMarketReviewNotification(entry)) {
     if (liveReviewStatus === 'rejected') return 'rejected'
     if (liveReviewStatus === 'approved') return 'approved'
@@ -195,9 +202,10 @@ export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): 
   return 'neutral'
 }
 
-// 折叠与展开共用适配后的摘要。
+// 折叠态单行摘要将换行折叠为空格，避免多行正文产生多余空白；展开态由 buildInboxOrbitView 保留原始换行。
 export function resolveInboxSnippet(entry: InboxEntry): string {
-  return entry.summary || resolveInboxCategoryLabel(entry)
+  const collapsed = entry.summary?.replace(/\s*\r?\n\s*/g, ' ').trim()
+  return collapsed || resolveInboxCategoryLabel(entry)
 }
 
 // 审核卡片提供状态与说明时省略重复节点，缺失的说明沿用适配后的通知内容。
@@ -207,6 +215,7 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
   const templateCode = entry.templateCode ?? ''
   const isForumReview = isForumPublicationReview(entry)
   const isMarketReview = isMarketReviewNotification(entry)
+  const isSponsorWelcome = isSponsorWelcomeEntry(entry)
   const isReviewTemplate = isForumReview || isMarketReview || REVIEW_TEMPLATES.has(templateCode)
   const isFeedback = entry.bizType === 'feedback' || templateCode.startsWith('box_feedback_')
   const interaction = isFeedback ? feedbackActions[detail?.action ?? ''] : undefined
@@ -215,8 +224,9 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
   let target: InboxTargetMeta | null = null
   if (detail?.targetTitle?.trim()) {
     let label = '关联内容'
-    if (isFeedback) label = '关联反馈'
-    if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
+    if (isSponsorWelcome) label = '解锁档位'
+    else if (isFeedback) label = '关联反馈'
+    else if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
     else if (templateCode === 'box_forum_post_featured' || templateCode === 'box_forum_content_moderated') label = '关联帖子'
     target = {label, value: detail.targetTitle.trim()}
   }

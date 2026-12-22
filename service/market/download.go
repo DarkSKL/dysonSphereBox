@@ -5,19 +5,20 @@ package market
 // 边界：下载和导出需验证会话，游戏目录冲突与启用策略沿用环境服务。
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	api "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/core"
 	envHelper "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/forum"
 	h "DysonSphereBox/helper/market"
+	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/system"
 	"DysonSphereBox/helper/system/account"
 	"DysonSphereBox/service/environment"
@@ -35,64 +36,6 @@ type ImportResult struct {
 	FolderPath string `json:"folderPath"`
 	// ShellCode 职责：提供已入库球壳的编码；使用：导入后立即复制；边界：其他类型省略，不记日志。
 	ShellCode string `json:"shellCode,omitempty"`
-}
-
-type enabledBlueprint struct {
-	id  string
-	rel string
-}
-
-func normalizedBlueprintPath(path string) string {
-	return strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
-}
-
-func precisionUpdateMessage(operation string, keptEnabled bool) string {
-	message := operation + "，已原地更新"
-	if keptEnabled {
-		message += "，已保持启用状态"
-	}
-	return message
-}
-
-func (s *MarketService) enabledBlueprintsUnder(target string, pack bool) ([]enabledBlueprint, error) {
-	root, err := (envHelper.Resolver{}).LibraryRoot("blueprints")
-	if err != nil {
-		return nil, err
-	}
-	relTarget, err := filepath.Rel(root, target)
-	if err != nil || !filepath.IsLocal(relTarget) {
-		return nil, fmt.Errorf("蓝图更新目标不在蓝图库内")
-	}
-	var found []enabledBlueprint
-	var walk func(string) error
-	walk = func(parent string) error {
-		manager := environment.EnvironmentManagerService{}
-		page, err := manager.ListBlueprints(parent, "")
-		if err != nil {
-			return err
-		}
-		for _, item := range page.Items {
-			if item.Type == "folder" {
-				if err := walk(item.ID); err != nil {
-					return err
-				}
-				continue
-			}
-			matches := normalizedBlueprintPath(item.RelativePath) == normalizedBlueprintPath(relTarget)
-			if pack {
-				prefix := normalizedBlueprintPath(relTarget) + "/"
-				matches = strings.HasPrefix(normalizedBlueprintPath(item.RelativePath)+"/", prefix)
-			}
-			if matches && item.State == "enabled" {
-				found = append(found, enabledBlueprint{id: item.ID, rel: filepath.Clean(item.RelativePath)})
-			}
-		}
-		return nil
-	}
-	if err := walk(""); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // ImportBlueprint 职责：按来源及文件名自动导入蓝图；使用：资源市场；边界：仅 ZIP 进入整合包安全解压流程。
@@ -176,404 +119,161 @@ func (s *MarketService) importResource(key string, id uint, kind string) (Import
 	return s.importVerified(server, r, code, file)
 }
 
-// importVerified 职责：导入已核验的内容并登记真实目标；使用：市场单次导入；边界：只在环境操作成功后替换对应服务器的记录。
+// importVerified 职责：将已下载内容交给本机导入事务。使用：网络校验及会话复核完成后。
+// 边界：仅模组取得安装器写入锁，停用、写入、登记和回滚始终使用回调传入的环境服务。
 func (s *MarketService) importVerified(server string, r api.ResourceDetailDTO, code string, file *forum.VerifiedDownload) (ImportResult, error) {
 	var result ImportResult
-	env := environment.EnvironmentManagerService{}
-	var previous *h.LocalImportRecord
-	if records, syncErr := h.SyncImportRecords(server); syncErr == nil {
-		for i := range records {
-			if records[i].ResourceID == r.ID && records[i].ResourceType == r.ResourceType {
-				previous = &records[i]
-				break
-			}
-		}
-	}
-	unsafeReplacement := false
-	var ownership h.ImportOwnership
-	if previous != nil && !previous.MatchesVersion(r.VersionNumber, r.SHA256) {
-		var verifyErr error
-		ownership, verifyErr = h.VerifyImportOwnership(*previous)
-		if verifyErr != nil {
-			return result, verifyErr
-		}
-		unsafeReplacement = len(ownership.Mismatch) > 0
-		if len(ownership.Mismatch) == 0 && len(ownership.Existing) > 0 {
-			result, _, replaced, replaceErr := s.replaceImportedResource(server, r, code, file, previous, ownership)
-			if replaced {
-				if replaceErr != nil {
-					return result, replaceErr
+	run := func(env environment.EnvironmentManagerService) error {
+		return h.WithImportIndex(server, r.ID, func(index *h.ImportIndex) error {
+			state := importState{env: &env}
+			if r.ResourceType == "mod" {
+				if err := state.checkRegisteredMod(index.PreviousModTarget()); err != nil {
+					return err
 				}
-				if r.ResourceType == "shell" {
-					result.ShellCode = code
-				}
-				return result, nil
 			}
-		}
-	}
-	var op environment.EnvironmentOperationResult
-	var paths []string
-	if r.ResourceType == "blueprint" && file != nil && strings.EqualFold(filepath.Ext(r.FileName), ".zip") {
-		pack, err := h.MatchingBlueprintPack(server, r.ResourceSummaryDTO, file)
-		if err != nil {
-			return result, err
-		}
-		if pack.FolderPath == "" {
-			pack, err = env.ImportBlueprintPack(file.FilePath, r.Title)
+			plan, err := index.PrepareImport(r.ResourceSummaryDTO, code, file)
 			if err != nil {
-				return result, err
+				return err
 			}
-		}
-		paths = []string{pack.FolderPath}
-		result = ImportResult{Count: pack.Count, FolderName: pack.FolderName, FolderPath: pack.FolderPath, Message: fmt.Sprintf("已导入 %d 个蓝图至 %s", pack.Count, pack.FolderName)}
-		if unsafeReplacement {
-			result.Message = "检测到原文件已被手动修改或替换，已保留原文件，新版本已导入为 " + pack.FolderName
-		}
+			result, err = state.apply(index, plan)
+			return err
+		})
+	}
+	var err error
+	if r.ResourceType == "mod" {
+		err = (environment.ModImportSession{}).Run(run)
 	} else {
-		plan, err := h.PrepareImport(r.ResourceSummaryDTO, code, file)
-		if err != nil {
+		err = run(environment.EnvironmentManagerService{})
+	}
+	return result, err
+}
+
+// apply 职责：统一首次入库、冲突另存及原地更新的提交顺序。使用：在市场索引和必要的模组锁内执行。
+// 边界：同版复用仅刷新变化的展示信息，不重写资源文件；索引失败不能留下未登记的新文件，已提交记录不再回滚。
+// 逻辑流：复核预选路径 => 暂停已启用项 => 暂存旧版并写入 => 按原路径恢复启用 => 提交索引 => 清理备份。
+func (state *importState) apply(index *h.ImportIndex, plan h.ImportPlan) (result ImportResult, err error) {
+	if plan.Reused {
+		if err := index.RefreshDisplayMeta(plan); err != nil {
+			return result, fmt.Errorf("更新本机导入展示信息失败：%w", err)
+		}
+		return state.receipt(plan, "本机已有完整的相同版本，已复用"), nil
+	}
+	if err := plan.CheckTargets(); err != nil {
+		return result, err
+	}
+	if err := index.PrepareWrite(); err != nil {
+		return result, err
+	}
+	var snapshot h.ReplaceSnapshot
+	committed := false
+	defer func() {
+		if !committed {
+			if restoreErr := state.rollback(&snapshot, plan.Previous); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("导入回滚未完成：%w", restoreErr))
+			}
+		}
+	}()
+	if err := state.suspend(plan.Previous); err != nil {
+		return result, err
+	}
+	if err := snapshot.Stage(plan); err != nil {
+		return result, err
+	}
+	op, err := state.write(plan)
+	if err != nil {
+		// 写入失败时同名文件可能由其它入口抢先创建，不能凭事后读取到的指纹认领或删除。
+		return result, err
+	}
+	if err := snapshot.Capture(); err != nil {
+		return result, err
+	}
+	if state.oldMod != "" || len(state.oldBlueprints) > 0 {
+		if err := plan.CheckIntegrity(); err != nil {
 			return result, err
 		}
-		paths = plan.TargetPaths
-		source := []string{plan.SourcePath}
-		switch r.ResourceType {
-		case "blueprint":
-			if file == nil {
-				op, err = env.QuickImportBlueprint("", strings.TrimSuffix(filepath.Base(paths[0]), ".txt"), code)
-				break
-			}
-			data, readErr := os.ReadFile(plan.SourcePath)
-			if readErr != nil || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" || envHelper.ParseBlueprintIconHeader(string(data)).BlueprintKind == "sphere" {
-				return result, h.Failure("invalidFile", "蓝图必须为有效 UTF-8 文本")
-			}
-			op, err = env.ImportBlueprintFiles("", source)
-		case "mecha":
-			op, err = env.ImportMechas(source)
-		case "shell":
-			if file == nil {
-				op, err = env.QuickImportShell(filepath.Base(paths[0]), code)
-			} else {
-				op, err = env.ImportShellFiles(source)
-			}
-		case "mod":
-			op, err = env.ImportMod(source)
-		case "save":
-			op, err = env.ImportSaves(source)
-		default:
-			return result, h.Failure("invalid", "不支持的资源类型")
-		}
-		if err != nil {
+		if err := state.resume(plan.TargetPaths[0], op.Mods); err != nil {
 			return result, err
 		}
-		result = ImportResult{Message: op.Message, Count: 1}
-		if plan.Renamed {
-			result.Message += "，已保留原有文件，本次导入为 " + filepath.Base(paths[0])
-		}
-		if unsafeReplacement {
-			result.Message = "检测到原文件已被手动修改或替换，已保留原文件，新版本已导入为 " + filepath.Base(paths[0])
-		}
 	}
-	if r.ResourceType == "shell" {
-		result.ShellCode = code
+	if err := index.Commit(plan, &snapshot); err != nil {
+		return result, fmt.Errorf("保存本机导入记录失败：%w", err)
 	}
-	if err := h.SaveImportRecord(h.LocalImportRecord{ServerURL: server, ResourceID: r.ID, ResourceType: r.ResourceType, Title: r.Title,
-		VersionNumber: r.VersionNumber, VersionLabel: r.VersionLabel, SHA256: r.SHA256, FileName: r.FileName, TargetPaths: paths}); err != nil {
-		return result, fmt.Errorf("资源已导入，但保存本机导入记录失败：%w", err)
+	committed = true
+	result = state.receipt(plan, op.Message)
+	h.Record("resource.import", plan.ResourceID)
+	if err := snapshot.Cleanup(); err != nil {
+		return result, fmt.Errorf("资源已导入，旧版备份清理失败：%w", err)
 	}
-	h.Record("resource.import", r.ID)
 	return result, nil
 }
 
-// replaceImportedResource 在归属核验通过后原地替换资源，并在失败时恢复旧文件和启用态。
-// 职责：编排五类市场资源的精准更新；使用：importVerified 仅在存在旧归属且无冲突时调用；边界：新版来源校验失败或环境操作失败均回滚，不覆盖用户文件。
-func (s *MarketService) replaceImportedResource(server string, r api.ResourceDetailDTO, code string, file *forum.VerifiedDownload, previous *h.LocalImportRecord, ownership h.ImportOwnership) (ImportResult, []string, bool, error) {
-	var result ImportResult
-	var err error
-	env := environment.EnvironmentManagerService{}
-	snapshot := h.ReplaceSnapshot{}
-	oldTarget := ownership.Existing[0]
-	wasEnabled := false
-	oldModID := ""
-	newModID := ""
-	var newBlueprintIDs []string
-	var oldEnabledBlueprints []enabledBlueprint
-	if r.ResourceType == "mod" {
-		mods, err := env.ListMods("")
-		if err != nil {
-			return result, nil, true, err
-		}
-		root, rootErr := (envHelper.Resolver{}).LibraryRoot("plugins")
-		if rootErr != nil {
-			return result, nil, true, rootErr
-		}
-		for _, item := range mods {
-			if strings.EqualFold(filepath.Clean(filepath.Join(root, filepath.FromSlash(item.LibraryPath))), filepath.Clean(oldTarget)) {
-				wasEnabled, oldModID = item.State == "enabled", item.ID
-				break
-			}
-		}
-		if wasEnabled {
-			if _, err := env.DisableMod(oldModID); err != nil {
-				return result, nil, true, err
-			}
-		}
-	}
-	if r.ResourceType == "blueprint" && (file == nil || !strings.EqualFold(filepath.Ext(r.FileName), ".zip")) {
-		// 单文件正文在 PrepareImport 前校验，避免移动旧文件后才发现非法输入。
-		if file != nil {
-			data, err := os.ReadFile(file.FilePath)
-			if err != nil || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" || envHelper.ParseBlueprintIconHeader(string(data)).BlueprintKind == "sphere" {
-				return result, nil, true, h.Failure("invalidFile", "蓝图必须为有效 UTF-8 文本")
-			}
-		}
-	}
-	isPack := r.ResourceType == "blueprint" && file != nil && strings.EqualFold(filepath.Ext(r.FileName), ".zip")
-	oldWasPack := previous != nil && r.ResourceType == "blueprint" && strings.EqualFold(filepath.Ext(previous.FileName), ".zip")
-	sameBlueprintShape := r.ResourceType != "blueprint" || isPack == oldWasPack
-	if r.ResourceType == "blueprint" {
-		oldEnabledBlueprints, err = s.enabledBlueprintsUnder(oldTarget, oldWasPack)
-		if err != nil {
-			return result, nil, true, err
-		}
-		for _, item := range oldEnabledBlueprints {
-			if _, disableErr := env.DisableBlueprint(item.id); disableErr != nil {
-				for _, restored := range oldEnabledBlueprints {
-					_, _ = env.EnableBlueprint(restored.id)
-				}
-				return result, nil, true, disableErr
-			}
-		}
-	}
-	restoreStates := func() {
-		if wasEnabled && oldModID != "" {
-			_, _ = env.EnableMod(oldModID)
-		}
-		for _, item := range oldEnabledBlueprints {
-			_, _ = env.EnableBlueprint(item.id)
-		}
-	}
-	keptEnabled := false
-	if isPack {
-		if err := envHelper.ValidateBlueprintPack(file.FilePath); err != nil {
-			restoreStates()
-			return result, nil, true, err
-		}
-		for _, target := range ownership.Existing {
-			if err := snapshot.Stash(target); err != nil {
-				_ = snapshot.Restore()
-				restoreStates()
-				return result, nil, true, err
-			}
-		}
-		var pack envHelper.BlueprintPackResult
-		if sameBlueprintShape {
-			pack, err = env.ImportBlueprintPackToFolder(file.FilePath, filepath.Base(oldTarget))
-		} else {
-			pack, err = env.ImportBlueprintPack(file.FilePath, r.Title)
-		}
-		if err != nil {
-			_ = snapshot.Restore()
-			for _, item := range oldEnabledBlueprints {
-				_, _ = env.EnableBlueprint(item.id)
-			}
-			return result, nil, true, err
-		}
-		newBlueprintIDs, err = s.restoreBlueprintEnabledState(env, oldEnabledBlueprints)
-		if err != nil {
-			for _, id := range newBlueprintIDs {
-				_, _ = env.DisableBlueprint(id)
-			}
-			_ = snapshot.Restore()
-			for _, item := range oldEnabledBlueprints {
-				_, _ = env.EnableBlueprint(item.id)
-			}
-			return result, nil, true, err
-		}
-		keptEnabled = len(oldEnabledBlueprints) > 0
-		result = ImportResult{Count: pack.Count, FolderName: pack.FolderName, FolderPath: pack.FolderPath, Message: fmt.Sprintf("已原地更新 %d 个蓝图至 %s", pack.Count, pack.FolderName)}
-		if keptEnabled {
-			result.Message += "，已保持启用状态"
-		}
-		if saveErr := h.SaveImportRecord(h.LocalImportRecord{ServerURL: server, ResourceID: r.ID, ResourceType: r.ResourceType, Title: r.Title, VersionNumber: r.VersionNumber, VersionLabel: r.VersionLabel, SHA256: r.SHA256, FileName: r.FileName, TargetPaths: []string{pack.FolderPath}}); saveErr != nil {
-			for _, id := range newBlueprintIDs {
-				_, _ = env.DisableBlueprint(id)
-			}
-			_ = snapshot.Restore()
-			for _, item := range oldEnabledBlueprints {
-				_, _ = env.EnableBlueprint(item.id)
-			}
-			return result, nil, true, fmt.Errorf("资源已导入，但保存本机导入记录失败：%w", saveErr)
-		}
-		h.Record("resource.import", r.ID)
-		if err := snapshot.Cleanup(); err != nil {
-			return result, []string{pack.FolderPath}, true, err
-		}
-		return result, []string{pack.FolderPath}, true, nil
-	}
-	plan, err := h.PrepareImport(r.ResourceSummaryDTO, code, file)
-	if err != nil {
-		restoreStates()
-		return result, nil, true, err
-	}
-	// 先完成来源解压、名称解析和正文校验，再回收旧目标。
-	name := filepath.Base(oldTarget)
-	if r.ResourceType == "blueprint" && !sameBlueprintShape {
-		name = filepath.Base(plan.SourcePath)
-	}
-	if file != nil && filepath.Base(plan.SourcePath) != name {
-		stage, stageErr := os.MkdirTemp(file.TempDir, "replace-")
-		if stageErr != nil {
-			restoreStates()
-			return result, nil, true, stageErr
-		}
-		aligned := filepath.Join(stage, name)
-		if err := os.Rename(plan.SourcePath, aligned); err != nil {
-			restoreStates()
-			return result, nil, true, err
-		}
-		plan.SourcePath = aligned
-	}
-	for _, target := range ownership.Existing {
-		if err := snapshot.Stash(target); err != nil {
-			_ = snapshot.Restore()
-			restoreStates()
-			return result, nil, true, err
-		}
-	}
-	origTargets := plan.TargetPaths
-	alignedTargets := make([]string, len(origTargets))
-	for i, target := range origTargets {
-		alignedTargets[i] = filepath.Join(filepath.Dir(target), name)
-	}
-	plan.TargetPaths = alignedTargets
-	var op environment.EnvironmentOperationResult
+// write 职责：按最终选定的位置调用环境服务。使用：暂存结束且新位置为空时执行。
+// 边界：内联资源从预检目标取名，合集直接发布已校验的同卷暂存目录，避免再次解包和二次选名。
+func (state *importState) write(plan h.ImportPlan) (environment.EnvironmentOperationResult, error) {
+	target := plan.TargetPaths[0]
+	name := filepath.Base(target)
 	sources := []string{plan.SourcePath}
-	switch r.ResourceType {
+	switch plan.ResourceType {
 	case "blueprint":
-		if file == nil {
-			op, err = env.QuickImportBlueprint("", strings.TrimSuffix(name, filepath.Ext(name)), code)
-		} else {
-			op, err = env.ImportBlueprintFiles("", sources)
+		if plan.TreeSHA256 != "" {
+			root := filepath.Dir(target)
+			if err := fileops.EnsureSafeDirectory(filepath.Dir(root), root); err != nil {
+				return environment.EnvironmentOperationResult{}, err
+			}
+			if err := fileops.MoveNew(plan.SourcePath, target); err != nil {
+				return environment.EnvironmentOperationResult{}, fmt.Errorf("发布蓝图合集失败：%w", err)
+			}
+			return environment.EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个蓝图至 %s", plan.Count, name)}, nil
 		}
+		if plan.SourcePath == "" {
+			return state.env.QuickImportBlueprint("", strings.TrimSuffix(name, filepath.Ext(name)), plan.Code)
+		}
+		return state.env.ImportBlueprintFiles("", sources)
 	case "mod":
-		op, err = env.ImportMod(sources)
+		return state.env.ImportMod(sources)
 	case "mecha":
-		op, err = env.ImportMechas(sources)
+		return state.env.ImportMechas(sources)
 	case "shell":
-		if file == nil {
-			op, err = env.QuickImportShell(name, code)
-		} else {
-			op, err = env.ImportShellFiles(sources)
+		if plan.SourcePath == "" {
+			return state.env.QuickImportShell(name, plan.Code)
 		}
+		return state.env.ImportShellFiles(sources)
 	case "save":
-		op, err = env.ImportSaves(sources)
+		return state.env.ImportSaves(sources)
 	default:
-		_ = snapshot.Restore()
-		restoreStates()
-		return result, nil, true, h.Failure("invalid", "不支持的资源类型")
+		return environment.EnvironmentOperationResult{}, h.Failure("invalid", "不支持的资源类型")
 	}
-	if err != nil {
-		_ = snapshot.Restore()
-		restoreStates()
-		return result, nil, true, err
-	}
-	if r.ResourceType == "blueprint" {
-		newBlueprintIDs, err = s.restoreBlueprintEnabledState(env, oldEnabledBlueprints)
-		if err != nil {
-			for _, id := range newBlueprintIDs {
-				_, _ = env.DisableBlueprint(id)
-			}
-			_ = snapshot.Restore()
-			for _, item := range oldEnabledBlueprints {
-				_, _ = env.EnableBlueprint(item.id)
-			}
-			return result, nil, true, err
-		}
-		keptEnabled = len(newBlueprintIDs) > 0
-	}
-	if wasEnabled && r.ResourceType == "mod" {
-		mods, listErr := env.ListMods("")
-		if listErr == nil {
-			root, rootErr := (envHelper.Resolver{}).LibraryRoot("plugins")
-			if rootErr == nil {
-				for _, item := range mods {
-					if strings.EqualFold(filepath.Clean(filepath.Join(root, filepath.FromSlash(item.LibraryPath))), filepath.Clean(plan.TargetPaths[0])) {
-						if _, enableErr := env.EnableMod(item.ID); enableErr != nil {
-							_ = snapshot.Restore()
-							restoreStates()
-							return result, nil, true, enableErr
-						}
-						newModID = item.ID
-						keptEnabled = true
-						break
-					}
-				}
-			}
-		}
-	}
-	if saveErr := h.SaveImportRecord(h.LocalImportRecord{ServerURL: server, ResourceID: r.ID, ResourceType: r.ResourceType, Title: r.Title, VersionNumber: r.VersionNumber, VersionLabel: r.VersionLabel, SHA256: r.SHA256, FileName: r.FileName, TargetPaths: plan.TargetPaths}); saveErr != nil {
-		if newModID != "" {
-			_, _ = env.DisableMod(newModID)
-		}
-		for _, id := range newBlueprintIDs {
-			_, _ = env.DisableBlueprint(id)
-		}
-		_ = snapshot.Restore()
-		if wasEnabled && oldModID != "" {
-			_, _ = env.EnableMod(oldModID)
-		}
-		for _, item := range oldEnabledBlueprints {
-			_, _ = env.EnableBlueprint(item.id)
-		}
-		return result, nil, true, fmt.Errorf("资源已导入，但保存本机导入记录失败：%w", saveErr)
-	}
-	h.Record("resource.import", r.ID)
-	if err := snapshot.Cleanup(); err != nil {
-		return result, plan.TargetPaths, true, err
-	}
-	result = ImportResult{Message: precisionUpdateMessage(op.Message, keptEnabled), Count: 1}
-	return result, plan.TargetPaths, true, nil
 }
 
-func (s *MarketService) restoreBlueprintEnabledState(env environment.EnvironmentManagerService, old []enabledBlueprint) ([]string, error) {
-	if len(old) == 0 {
-		return nil, nil
+// receipt 职责：按实际目标与启用结果生成回执。使用：复用或成功提交后。边界：不把未匹配的旧蓝图算作已恢复。
+func (state *importState) receipt(plan h.ImportPlan, message string) ImportResult {
+	target := plan.TargetPaths[0]
+	result := ImportResult{Count: plan.Count, Message: message}
+	if plan.ResourceType == "shell" {
+		result.ShellCode = plan.Code
 	}
-	page, err := env.ListBlueprints("", "")
-	if err != nil {
-		return nil, err
+	if plan.ResourceType == "blueprint" && plan.TreeSHA256 != "" {
+		result.FolderName, result.FolderPath = filepath.Base(target), target
 	}
-	items := make(map[string]string)
-	var walk func(environment.EnvironmentBlueprintPage) error
-	walk = func(current environment.EnvironmentBlueprintPage) error {
-		for _, item := range current.Items {
-			if item.Type == "folder" {
-				next, err := env.ListBlueprints(item.ID, "")
-				if err != nil {
-					return err
-				}
-				if err := walk(next); err != nil {
-					return err
-				}
-				continue
-			}
-			items[normalizedBlueprintPath(item.RelativePath)] = item.ID
+	switch {
+	case plan.RepairPath != "":
+		result.Message = "已补齐缺失的机甲副本，原有副本未改动"
+	case plan.Previous != nil:
+		if strings.EqualFold(plan.Previous.TargetPaths[0], target) {
+			result.Message += "，已原地更新"
+		} else {
+			result.Message += "，已更新为 " + filepath.Base(target)
 		}
-		return nil
+	case plan.Preserved || plan.Renamed:
+		result.Message += "，已保留原有文件，本次导入为 " + filepath.Base(target)
 	}
-	if err := walk(page); err != nil {
-		return nil, err
+	if state.newMod != "" {
+		result.Message += "，已保持启用状态"
 	}
-	var enabledIDs []string
-	for _, previous := range old {
-		if id := items[normalizedBlueprintPath(previous.rel)]; id != "" {
-			if _, err := env.EnableBlueprint(id); err != nil {
-				return enabledIDs, err
-			}
-			enabledIDs = append(enabledIDs, id)
-		}
+	if len(state.oldBlueprints) > 0 {
+		result.Message += fmt.Sprintf("，已恢复 %d/%d 个蓝图的启用状态", len(state.newBlueprints), len(state.oldBlueprints))
 	}
-	return enabledIDs, nil
+	return result
 }
 
 // saveDialog 职责：请求用户确定本地保存位置；使用：分享卡片和资源；边界：取消返回空串。

@@ -8,6 +8,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/copyrollback"
 	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionsnapshot"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"os"
 	"path/filepath"
 )
@@ -17,13 +18,16 @@ import (
 // 使用：copyPlannedFile 在真正复制文件前调用。
 // 边界：不复制文件；目录创建失败时返回错误并由外层回滚既有步骤。
 func (session *copySession) prepareTargetFile(file installplan.File) (installplan.CopyRollback, installplan.File, error) {
+	if _, err := modownership.Relative(session.root, file.TargetPath); err != nil {
+		return installplan.CopyRollback{}, file, err
+	}
 	_, statErr := os.Stat(file.TargetPath)
 	targetExisted := statErr == nil
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return installplan.CopyRollback{}, file, statErr
 	}
 
-	rollbackItem := installplan.CopyRollback{TargetPath: file.TargetPath, Existed: targetExisted}
+	rollbackItem := installplan.CopyRollback{TargetPath: file.TargetPath, Existed: targetExisted, BeforeSHA256: file.BeforeSHA256, WrittenSHA256: file.Sha256}
 	file.TargetExisted = targetExisted
 	previousRecords, err := sessionsnapshot.LoadTargetRecords(session.db, file.TargetPath)
 	if err != nil {
@@ -33,6 +37,10 @@ func (session *copySession) prepareTargetFile(file installplan.File) (installpla
 	if targetExisted {
 		backupPath, err := copyrollback.BackupTargetFile(file.TargetPath)
 		if err != nil {
+			return rollbackItem, file, err
+		}
+		if err := modownership.CheckDigest(backupPath, file.BeforeSHA256); err != nil {
+			_ = os.Remove(backupPath)
 			return rollbackItem, file, err
 		}
 		rollbackItem.BackupPath = backupPath

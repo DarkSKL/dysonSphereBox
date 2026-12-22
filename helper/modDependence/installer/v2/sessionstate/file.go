@@ -29,6 +29,12 @@ type File struct {
 	TargetExisted bool `json:"targetExisted,omitempty"`
 	// BackupPath 职责：记录覆盖前备份路径；使用：失败清理恢复原文件；边界：目标原本不存在时为空。
 	BackupPath string `json:"backupPath,omitempty"`
+	// BeforeSHA256 职责：标识备份原内容。使用：取消、失败与重启恢复核验。边界：旧记录没有时从可信备份计算。
+	BeforeSHA256 string `json:"beforeSha256,omitempty"`
+	// PendingWrite 职责：区分仅准备与已发布。使用：发布成功后清除。边界：未发布的证据不授予任何删除或回写权限。
+	PendingWrite bool `json:"pendingWrite,omitempty"`
+	// WrittenID 职责：标识本次同卷暂存对象。使用：重启时配合摘要识别发布窗口。边界：不能据路径认领其它文件。
+	WrittenID string `json:"writtenId,omitempty"`
 	// PreviousRecords 职责：记录目标文件此前数据库归属；使用：覆盖冲突后失败恢复；边界：只保存当前目标路径相关记录。
 	PreviousRecords []FileRecordSnapshot `json:"previousRecords,omitempty"`
 }

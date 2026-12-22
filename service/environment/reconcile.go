@@ -9,18 +9,19 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/modDependence/modownership"
 	environmentModel "DysonSphereBox/model/environment"
 	"gorm.io/gorm"
 )
 
 // ReconcileLocalResourceStates 对账本机 Mod、蓝图索引和同步状态，并预热机甲与球壳扫描缓存。
-// 职责：清理数据库内已不存在的库源和游戏侧已全删的同步证据；使用：应用启动静默同步；边界：不触碰任何用户磁盘文件，取消上下文立即停止后续步骤。
+// 职责：清理确认消失的库源，仅在同根目标全部消失时解除同步，并复核其余状态。
+// 使用：启动恢复结束后静默调用；边界：有在途操作立即跳过，不改动资源文件，跨根或路径存疑时保留同步证据。
+// 逻辑流：1. 尝试独占环境操作窗口 => 2. 校验库源与登记路径 => 3. 事务清理失效记录 => 4. 复核其余文件并预热扫描。
 func ReconcileLocalResourceStates(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -28,89 +29,109 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, acquired := activeEnvironmentOperations.tryBeginRecovery()
+	if !acquired {
+		return nil
+	}
+	defer release()
 	if core.GLOBAL.DB == nil {
 		return nil
 	}
+
+	service := &EnvironmentManagerService{}
 	resolver := environmentHelper.Resolver{}
-	roots := map[string]string{}
-	for _, kind := range []string{"mod", "blueprint"} {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		name := "blueprints"
-		if kind == "mod" {
-			name = "plugins"
-		}
-		root, err := resolver.LibraryRoot(name)
-		if err != nil {
-			return err
-		}
-		roots[kind] = root
+	currentRoots := map[string]string{
+		"mod":       service.currentTargetRootForKind("mod"),
+		"blueprint": service.currentTargetRootForKind("blueprint"),
 	}
+	db := core.GLOBAL.DB.WithContext(ctx)
+	kinds := []string{"mod", "blueprint"}
 	items := make([]environmentModel.EnvItem, 0)
-	if err := core.GLOBAL.DB.WithContext(ctx).Where("kind IN ?", []string{"mod", "blueprint"}).Find(&items).Error; err != nil {
+	if err := db.Select("id", "kind", "library_path", "state").Where("kind IN ?", kinds).Find(&items).Error; err != nil {
+		return err
+	}
+	var records []environmentModel.EnvSyncedFile
+	if err := db.Select("item_id", "kind", "target_root_path", "target_path", "relative_path").Where("kind IN ?", kinds).Find(&records).Error; err != nil {
+		return err
+	}
+	filesByItem := make(map[string][]environmentModel.EnvSyncedFile)
+	for _, record := range records {
+		filesByItem[record.ItemID] = append(filesByItem[record.ItemID], record)
+	}
+	ownership, err := modownership.ReadStatus(db)
+	if err != nil {
 		return err
 	}
 	for _, item := range items {
+		// 切换双方保留同步证据，不能因暂时缺少目标或库源而自动解除。
+		if paused, active := ownership.LocalState(item.ID); item.Kind == "mod" && (paused || active) {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		root := roots[item.Kind]
-		sourcePath, valid := localResourceSourcePath(root, item.LibraryPath)
-		missingSource := !valid
+		sourcePath, err := resolver.ResolveLibraryPath(item.Kind, item.LibraryPath)
+		if err != nil {
+			// 无效路径不能证明资源已经消失，保留原始记录。
+			continue
+		}
+		_, statErr := os.Lstat(sourcePath)
+		missingSource := errors.Is(statErr, fs.ErrNotExist)
+		if statErr != nil && !missingSource {
+			continue
+		}
+		files := filesByItem[item.ID]
 		if !missingSource {
-			_, statErr := os.Lstat(sourcePath)
-			missingSource = errors.Is(statErr, fs.ErrNotExist)
-		}
-		if missingSource {
-			if err := core.GLOBAL.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				if err := tx.Where("item_id = ?", item.ID).Delete(&environmentModel.EnvSyncedFile{}).Error; err != nil {
-					return err
-				}
-				return tx.Where("id = ?", item.ID).Delete(&environmentModel.EnvItem{}).Error
-			}); err != nil {
-				return err
+			switch item.State {
+			case environmentHelper.EnvironmentStateEnabled, environmentHelper.EnvironmentStateMissing, environmentHelper.EnvironmentStateConflict:
+			default:
+				continue
 			}
-			continue
+			if len(files) == 0 {
+				continue
+			}
 		}
-		if item.State != environmentHelper.EnvironmentStateEnabled {
-			continue
-		}
-		files := make([]environmentModel.EnvSyncedFile, 0)
-		if err := core.GLOBAL.DB.WithContext(ctx).Where("item_id = ?", item.ID).Find(&files).Error; err != nil {
-			return err
-		}
-		if len(files) == 0 {
-			continue
-		}
-		allMissing := true
+		// 即使库源同时消失，也不能丢弃旧游戏目录的文件归属证据。
+		canClean := true
 		for _, synced := range files {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if _, statErr := os.Lstat(synced.TargetPath); !errors.Is(statErr, fs.ErrNotExist) {
-				allMissing = false
+			if synced.Kind != item.Kind || !service.syncedRecordTargetMatchesCurrentRoot(synced, currentRoots[item.Kind]) {
+				canClean = false
 				break
 			}
 		}
-		if allMissing {
-			if err := core.GLOBAL.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				if err := tx.Where("item_id = ?", item.ID).Delete(&environmentModel.EnvSyncedFile{}).Error; err != nil {
+		if canClean && !missingSource {
+			for _, synced := range files {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
-				return tx.Model(&environmentModel.EnvItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
-					"state":      environmentHelper.EnvironmentStateDisabled,
-					"updated_at": time.Now(),
-				}).Error
-			}); err != nil {
+				if _, err := os.Lstat(synced.TargetPath); !errors.Is(err, fs.ErrNotExist) {
+					canClean = false
+					break
+				}
+			}
+		}
+		if !canClean {
+			continue
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("item_id = ? AND kind = ?", item.ID, item.Kind).Delete(&environmentModel.EnvSyncedFile{}).Error; err != nil {
 				return err
 			}
+			if missingSource {
+				return tx.Where("id = ? AND kind = ?", item.ID, item.Kind).Delete(&environmentModel.EnvItem{}).Error
+			}
+			return tx.Model(&environmentModel.EnvItem{}).Where("id = ? AND kind = ?", item.ID, item.Kind).Updates(map[string]interface{}{
+				"state":      environmentHelper.EnvironmentStateDisabled,
+				"updated_at": time.Now(),
+			}).Error
+		}); err != nil {
+			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := (&EnvironmentManagerService{}).refreshManagedStateWithoutOperation("all"); err != nil {
+	if _, err := service.refreshManagedStateWithoutOperation("all"); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -122,16 +143,4 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 	}
 	_, _ = environmentHelper.ScanManagedAssets("shell", "")
 	return ctx.Err()
-}
-
-func localResourceSourcePath(root, libraryPath string) (string, bool) {
-	if root == "" || strings.TrimSpace(libraryPath) == "" || filepath.IsAbs(libraryPath) {
-		return "", false
-	}
-	path := filepath.Join(root, filepath.FromSlash(libraryPath))
-	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
-		return "", false
-	}
-	return path, true
 }

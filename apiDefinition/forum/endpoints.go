@@ -168,7 +168,7 @@ var (
 	UpdatePostAPI = forumMutationUpload(UpdatePostID, "编辑或重提帖子", http.MethodPut, PathPostDetail)
 	// DeletePostAPI 职责：提交删除帖子 DELETE 请求；使用：ForumService.DeletePost；边界：仅作者本人可调用，成功后失效关联视图缓存。
 	DeletePostAPI = forumMutationJSON(DeletePostID, "删除帖子", http.MethodDelete, PathPostDetail)
-	// PublishReplyAPI 职责：提交帖子回复 JSON 或 multipart 请求；使用：ForumService.PublishReply；边界：带图使用长上传时限。
+	// PublishReplyAPI 职责：提交帖子回复 JSON 或 multipart 请求；使用：ForumService.PublishReply；边界：带附件使用长上传时限。
 	PublishReplyAPI = forumPublication(PublishReplyID, "发布回复", PathPostReplies)
 	// DeleteReplyAPI 职责：提交作者撤回本人评论 DELETE 请求；使用：ForumService.DeleteReply；边界：仅评论作者本人可撤回已公开可见回复，成功后无条件失效关联视图缓存。
 	DeleteReplyAPI = forumMutationJSON(DeleteReplyID, "撤回评论", http.MethodDelete, PathPostReplyDetail)
@@ -209,9 +209,15 @@ var (
 // 使用：本文件各类论坛查询与写接口构建辅助函数调用。
 // 边界：要求响应外壳包含 msg 字段，不处理文件流。
 func forumJSON(id, description, method, path string) *api.ApiDesc {
+	responseLimit := 8 << 20
+	// 仅对可能返回内联蓝图的详情、回复和资源接口，为 16 MiB 编码及 JSON 元数据预留空间。
+	switch path {
+	case PathPostDetail, PathMyPostDetail, pathPostBundle, PathPostReplies, PathPostReplyChildren, PathResource:
+		responseLimit = 24 << 20
+	}
 	return &api.ApiDesc{
 		ID: id, Description: description, URL: path, Method: method, Auth: api.AuthVerified,
-		Timeout: 15 * time.Second, RequestLimit: JSONRequestLimit, ResponseLimit: 8 << 20,
+		Timeout: 15 * time.Second, RequestLimit: JSONRequestLimit, ResponseLimit: responseLimit,
 		Envelope: api.EnvelopePolicy{RequireMessage: true},
 	}
 }

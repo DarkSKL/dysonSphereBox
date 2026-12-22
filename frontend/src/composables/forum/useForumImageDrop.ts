@@ -1,6 +1,6 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
-import {prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum'
+import {type ForumImageSelector, prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum'
 import {
   claimDomFileDrop,
   hasDraggedFiles,
@@ -50,6 +50,8 @@ export interface UseForumImageDropOptions {
   readonly getMaxImages: () => number
   /** 可选：当前单张图片体积上限（字节），缺省时读取全局动态限制配置 */
   readonly getMaxImageBytes?: () => number
+  /** 其他业务复用拖放时注入对应服务，避免使用论坛单图限额。 */
+  readonly selectImages?: ForumImageSelector
   /** 校验通过后回调，负责写入 bindings.images 并向正文插入资源块节点 */
   readonly onInsertFiles: (files: ForumSelectedLocalFile[], target?: ForumImageInsertTarget | null) => void
   /** 可选：判断当前事件是否位于子级专属区域（如帖子封面区），命中时主动让出避免冲突 */
@@ -460,7 +462,9 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
       )
       if (inactive) return
 
-      const result = await stageForumDroppedImages(encoded, freeSlots.length)
+      const result = options.selectImages
+        ? {files: await options.selectImages(freeSlots.length, encoded)}
+        : await stageForumDroppedImages(encoded, freeSlots.length)
       if (inactive) {
         releaseLeakedPreviews(result.files)
         return
@@ -496,7 +500,9 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
         }
         const acceptedPaths = imagePaths.slice(0, freeSlots.length)
         const overflowCount = imagePaths.length - acceptedPaths.length
-        const result = await prepareForumDroppedImages(acceptedPaths, freeSlots.length)
+        const result = options.selectImages
+          ? {files: await options.selectImages(freeSlots.length, acceptedPaths)}
+          : await prepareForumDroppedImages(acceptedPaths, freeSlots.length)
         if (inactive) {
           releaseLeakedPreviews(result.files)
           return

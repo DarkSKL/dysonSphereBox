@@ -6,21 +6,17 @@ import {ListMechas, ListShells} from '../../wailsjs/go/environment/EnvironmentMa
 import {GetThunderstoreCatalog} from '../../wailsjs/go/modDependence/MarketplaceService'
 import {accountSessionKey, requestOpenAccountModal, syncAccountSessionFromBackend} from '../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../pages/services/server'
-import {router} from '../router'
 import {FORUM_EMOJI_KEY_PATTERN} from '../utils/forum-emojis'
 export {formatForumEmojiToken as formatMarketEmoji} from '../utils/forum-emojis'
 import type {ForumSelectedLocalFile} from '../types/forum'
 import type {
   LibraryCandidate, MarketCategory, MarketDraft, MarketImport, MarketPage, MarketShare, MarketTarget,
   MarketDraftImage, MarketExistingImage, MarketLocalImage, MarketMediaDTO, MarketReviewImageDraft,
-  MarketLocalImportRecord, MarketReviewSubmitInput, MarketStudioIntent,
+  MarketHideReviewResult, MarketLimits, MarketLocalImportRecord, MarketModerationReviewTarget, MarketReviewSubmitInput,
   ModMetaItem, ModPack, MyResourcesQuery, PublishResult, ResourceDetail, ResourceQuery, ResourceReviewDTO,
   ResourceSummary, ResourceType, ReviewsQuery,
 } from '../types/market'
-import {
-  copyForumShareText, createForumRequestId, prepareForumDroppedImages, releaseForumLocalPreviews,
-  selectForumImages, stageForumDroppedImages,
-} from './forum'
+import {copyForumShareText, createForumRequestId, releaseForumLocalPreviews} from './forum'
 import {queryClient, scopedQueries} from './query'
 import {refreshStudioOverview} from './studio-repository'
 import {checkModDependencies as checkEnvironmentModDependencies, inspectModPackage as inspectEnvironmentModPackage} from '../pages/services/dysonSphere/environment'
@@ -65,6 +61,103 @@ export function isReleasedMarketResource(detail?: Pick<ResourceDetail, 'state' |
 export function collectMarketVersionLabels(detail?: Pick<ResourceDetail, 'versionLabel' | 'versions'> | null): string[] {
   if (!detail) return []
   return [detail.versionLabel, ...(detail.versions ?? []).map(version => version.versionLabel)].filter(Boolean)
+}
+
+export type MarketVersionEvaluation =
+  | 'same'
+  | 'higher'
+  | 'lower'
+  | 'equivalent'
+  | 'duplicate'
+  | 'empty'
+  | 'invalid'
+
+interface ParsedMarketVersion {
+  readonly core: readonly string[]
+  readonly pre: readonly string[]
+}
+
+function parseComparableMarketVersion(raw: string): ParsedMarketVersion | null {
+  let s = normalizeMarketVersionLabel(raw)
+  if (!s) return null
+  const plusIdx = s.indexOf('+')
+  if (plusIdx >= 0) {
+    if (plusIdx === s.length - 1) return null
+    s = s.slice(0, plusIdx)
+  }
+  let corePart = s
+  let pre: string[] = []
+  const dashIdx = s.indexOf('-')
+  if (dashIdx >= 0) {
+    corePart = s.slice(0, dashIdx)
+    const prePart = s.slice(dashIdx + 1)
+    if (!prePart) return null
+    const parts = prePart.split('.')
+    if (parts.some(part => !/^[a-z0-9-]+$/.test(part))) return null
+    pre = parts
+  }
+  const core = corePart.split('.')
+  if (!core.length || core.some(seg => !/^\d+$/.test(seg))) return null
+  return {core, pre}
+}
+
+function compareUnsignedIntStr(a: string, b: string): number {
+  const na = a.replace(/^0+/, '') || '0'
+  const nb = b.replace(/^0+/, '') || '0'
+  if (na.length !== nb.length) return na.length < nb.length ? -1 : 1
+  return na < nb ? -1 : na > nb ? 1 : 0
+}
+
+function compareComparableMarketVersions(a: ParsedMarketVersion, b: ParsedMarketVersion): number {
+  const n = Math.max(a.core.length, b.core.length)
+  for (let i = 0; i < n; i++) {
+    const cmp = compareUnsignedIntStr(a.core[i] ?? '0', b.core[i] ?? '0')
+    if (cmp !== 0) return cmp
+  }
+  if (!a.pre.length && !b.pre.length) return 0
+  if (!a.pre.length) return 1
+  if (!b.pre.length) return -1
+  const m = Math.min(a.pre.length, b.pre.length)
+  for (let i = 0; i < m; i++) {
+    const ai = a.pre[i]
+    const bi = b.pre[i]
+    const aNum = /^\d+$/.test(ai)
+    const bNum = /^\d+$/.test(bi)
+    if (aNum && bNum) {
+      const cmp = compareUnsignedIntStr(ai, bi)
+      if (cmp !== 0) return cmp
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1
+    } else if (ai !== bi) {
+      return ai < bi ? -1 : 1
+    }
+  }
+  return a.pre.length < b.pre.length ? -1 : a.pre.length > b.pre.length ? 1 : 0
+}
+
+/** 比较填写版本号与已上架资源当前线上及历史版本，与客户端 Go 及 Slim 服务端保持完全一致的判定语义。 */
+export function evaluateMarketVersionChange(
+  candidate: string,
+  detail?: Pick<ResourceDetail, 'versionLabel' | 'versions'> | null,
+): MarketVersionEvaluation {
+  const candNorm = normalizeMarketVersionLabel(candidate)
+  const currRaw = detail?.versionLabel ?? ''
+  const currNorm = normalizeMarketVersionLabel(currRaw)
+  if (!candNorm) return currNorm ? 'empty' : 'same'
+  if (candNorm === currNorm) return 'same'
+  const candVer = parseComparableMarketVersion(candidate)
+  if (!candVer) return 'invalid'
+  const currVer = parseComparableMarketVersion(currRaw)
+  if (currVer) {
+    const cmp = compareComparableMarketVersions(candVer, currVer)
+    if (cmp < 0) return 'lower'
+    if (cmp === 0) return 'equivalent'
+  }
+  for (const version of detail?.versions ?? []) {
+    const hNorm = normalizeMarketVersionLabel(version.versionLabel)
+    if (hNorm && hNorm !== currNorm && hNorm === candNorm) return 'duplicate'
+  }
+  return 'higher'
 }
 
 export function isDuplicateMarketVersion(candidate: string, detail?: Pick<ResourceDetail, 'versionLabel' | 'versions'> | null): boolean {
@@ -190,11 +283,16 @@ export const marketRepository = {
 }
 const repo = marketRepository
 
+/** 刷新已订阅的列表和统计，治理下架后不再请求已不可见的详情。 */
+async function refreshResourceLists(): Promise<void> {
+  refreshStudioOverview()
+  await Promise.all([repo.home.refresh(), repo.mine.refresh(), repo.overview.refresh()])
+}
+
 /** 在操作回执仍属于当前账号时刷新已订阅的列表、统计和详情。 */
 async function refreshResource(id: number, reviews = false): Promise<void> {
-  refreshStudioOverview()
   await Promise.all([
-    repo.home.refresh(), repo.mine.refresh(), repo.overview.refresh(), repo.detail.refresh(id),
+    refreshResourceLists(), repo.detail.refresh(id),
     ...(reviews ? [repo.reviews.refresh(undefined, q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id)] : []),
   ])
 }
@@ -231,6 +329,52 @@ async function saveReply(id: number, reviewId: number, body?: string): Promise<R
     }))
   }
   return result
+}
+
+// =============== 市场治理 ===============
+// 说明：治理操作由桌面进程捕获已验证会话，网页预览及旧版客户端不回落到作者自助接口。
+function requireModerationBridge(method: 'ModerateTakeDownResource' | 'ModerateHideReview'): void {
+  const service = typeof window === 'undefined' ? undefined
+    : (window as Window & {go?: {market?: {MarketService?: Partial<typeof bridge>}}}).go?.market?.MarketService
+  if (typeof service?.[method] !== 'function') {
+    throw new MarketError('bridgeUnsupported', '当前预览环境或客户端不支持资源市场治理，请使用最新版桌面客户端')
+  }
+}
+
+/** 清除已下架资源的本地详情、预览和评价，保留其他资源的查询。 */
+export async function moderateTakeDownResource(id: number, reason: string): Promise<marketModels.ResourceState> {
+  requireModerationBridge('ModerateTakeDownResource')
+  const result = await authenticated(() => bridge.ModerateTakeDownResource(id, reason.trim()))
+  if (result?.id !== id || result.state !== 'takenDown') {
+    throw new MarketError('invalidData', '未能确认资源下架状态，请刷新后重试')
+  }
+  queryClient.removeQueries(repo.detail.filter(id))
+  queryClient.removeQueries(repo.preview.filter(id))
+  queryClient.removeQueries({...repo.reviews.filter(), predicate: q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id})
+  await refreshResourceLists()
+  return result
+}
+
+/** 按回执中的资源编号立即同步评分，再回读关联评价分页，避免切换详情后误改其他资源。 */
+export async function moderateHideReview(
+  reviewId: number, target: MarketModerationReviewTarget, reason: string,
+): Promise<MarketHideReviewResult> {
+  requireModerationBridge('ModerateHideReview')
+  const scope = marketScope.value
+  const result = await authenticated(() => bridge.ModerateHideReview(reviewId, target, reason.trim()))
+  if (result?.reviewId !== reviewId || result.target !== target || result.state !== 'hidden' || !result.resourceId || !result.rating) {
+    throw new MarketError('invalidData', '未能确认隐藏结果，请刷新后重试')
+  }
+  const {resourceId, rating} = result
+  await queryClient.cancelQueries(repo.detail.filter(resourceId))
+  if (scope === marketScope.value) {
+    queryClient.setQueryData<ResourceDetail>(repo.detail.keyOf(resourceId), old => old && ({...old, ...rating}))
+    await Promise.all([
+      refreshResourceLists(),
+      repo.reviews.refresh(undefined, q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === resourceId),
+    ])
+  }
+  return {...result, target, state: 'hidden'}
 }
 
 /** 仅序列化草稿 meta，文件和封面路径单独交给本机 Go 服务处理。 */
@@ -289,6 +433,7 @@ export function isBlueprintPack(item: Pick<ResourceSummary, 'resourceType' | 'fi
 /** 桌面写入入口，服务端只接收幂等目标值和用户明确提交的字段。 */
 export const marketActions = {
   publish, saveReview, saveReply, importResource, listImportRecords,
+  moderateTakeDownResource, moderateHideReview,
   copyBlueprintCode: (item: ResourceSummary): Promise<void> => copyResourceCode(item, 'blueprint'),
   copyShellCode: (item: ResourceSummary): Promise<void> => copyResourceCode(item, 'shell'),
   selectUploadFile: (type: ResourceType): Promise<LibraryCandidate | null> => authenticated(() => bridge.SelectUploadFile(type)),
@@ -380,32 +525,7 @@ export function classifyMod(pack: ModPack, categories: MarketCategory[], item: M
   return mapped.length ? mapped : categories.filter(c => c.code === 'other')
 }
 
-// =============== 创作入口与本机图片 ===============
-// 说明：只传递编辑目标编号，到达市场后重新读取本人详情。切号和切服立即撤销未消费的请求。
-export const pendingMarketStudioIntent = shallowRef<MarketStudioIntent>()
-watch(marketScope, () => { pendingMarketStudioIntent.value = undefined }, {flush: 'sync'})
-
-/** 发起跨页创作，保留来源路径供发布或关闭时返回。 */
-export async function requestOpenMarketStudio(intent: MarketStudioIntent): Promise<void> {
-  requireMarketLogin()
-  const next = {...intent}
-  pendingMarketStudioIntent.value = next
-  try {
-    if (router.currentRoute.value.path !== '/community/market') await router.push('/community/market')
-    if (router.currentRoute.value.path !== '/community/market') throw new Error('无法打开资源工作台')
-  } catch (error) {
-    if (pendingMarketStudioIntent.value === next) pendingMarketStudioIntent.value = undefined
-    throw marketError(error)
-  }
-}
-
-/** 仅市场主页面激活时消费一次。 */
-export function consumeMarketStudioIntent(): MarketStudioIntent | undefined {
-  const intent = pendingMarketStudioIntent.value
-  pendingMarketStudioIntent.value = undefined
-  return intent
-}
-
+// =============== 创作图片与本机预览 ===============
 export function existingMarketImage(image: MarketMediaDTO): MarketExistingImage {
   const {id: mediaId, name, byteSize, contentType} = image
   return {kind: 'existing', mediaId, name, byteSize, contentType}
@@ -415,22 +535,48 @@ export function marketImageSlot(image: MarketDraftImage): string {
   return image.kind === 'existing' ? String(image.mediaId) : image.slot
 }
 
-/** 复用论坛的原生选图、路径拖入、剪贴板二进制暂存。取消返回空列表。 */
+// 仅用于缺项的兼容默认值，工作台、市场和评价编辑器共用同一份计数与字节限制。
+const fallbackContentLimits = {
+  maxDescriptionChars: 20000,
+  maxDescriptionImages: 9,
+  maxReviewImages: 3,
+  maxDescriptionEmojis: 60,
+  maxDescriptionStyles: 30,
+  maxSummaryEmojis: 6,
+  maxChangelogEmojis: 15,
+  maxReviewEmojis: 12,
+  maxReplyEmojis: 8,
+} as const
+const fallbackAttachmentBytes = {image: 20 << 20, reviewImage: 10 << 20, blueprintSingle: 4 << 20} as const
+
+export function marketContentLimit(limits: MarketLimits | null | undefined, field: keyof typeof fallbackContentLimits): number {
+  const value = limits?.[field]
+  return value && Number.isSafeInteger(value) && value > 0 ? value : fallbackContentLimits[field]
+}
+
+export function marketAttachmentLimit(limits: MarketLimits | null | undefined, kind: keyof typeof fallbackAttachmentBytes): number {
+  const value = limits?.maxBytes?.[kind]
+  return value && Number.isSafeInteger(value) && value > 0 ? value : fallbackAttachmentBytes[kind]
+}
+
+/** 选图、路径拖入与剪贴板暂存均按当前市场限额校验，切换会话后释放未交付的预览。 */
 export async function selectMarketImages(
   remaining: number, source?: string[] | Array<{name: string, contentBase64: string}>,
+  kind: 'image' | 'reviewImage' = 'image',
 ): Promise<ForumSelectedLocalFile[]> {
-  requireMarketLogin()
+  const session = requireMarketLogin()
   if (remaining <= 0) throw new MarketError('invalid', '图片数量已达上限')
   if (source && !source.length) return []
+  const paths = source && typeof source[0] === 'string' ? source as string[] : []
+  const files = source && typeof source[0] !== 'string' ? source as Array<{name: string, contentBase64: string}> : []
   const scope = marketScope.value
-  const result = await (!source ? selectForumImages(remaining)
-    : typeof source[0] === 'string' ? prepareForumDroppedImages(source as string[], remaining)
-      : stageForumDroppedImages(source as Array<{name: string, contentBase64: string}>, remaining))
-  if (scope !== marketScope.value) {
-    await releaseForumLocalPreviews(result.files.map(f => f.previewToken || '').filter(Boolean))
-    throw new MarketError('stale', '账号或服务器已切换')
-  }
-  return result.files
+  return call(async () => {
+    const selected = await bridge.SelectImages(session, kind, remaining, paths, files)
+    if (scope !== marketScope.value) {
+      await releaseForumLocalPreviews(selected.map(f => f.previewToken || '').filter(Boolean))
+    }
+    return selected
+  })
 }
 
 /** 映射论坛预览对象，拒绝已失效的预览或超限文件。 */

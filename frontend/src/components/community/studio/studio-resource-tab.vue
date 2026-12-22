@@ -36,12 +36,16 @@ import {releaseForumLocalPreviews} from '../../../services/forum'
 import {
   checkInlineContentMatchesSHA256,
   collectMarketVersionLabels,
-  isDuplicateMarketVersion,
+  evaluateMarketVersionChange,
   isReleasedMarketResource,
   marketActions,
+  marketAttachmentLimit,
+  marketContentLimit,
   measureMarketText,
   pendingMarketTarget,
+  selectMarketImages,
   suggestNextVersionLabel,
+  type MarketVersionEvaluation,
 } from '../../../services/market'
 import {hasDraggedFiles} from '../../../services/wails-file-drop'
 import type {ForumDraftBindings, ForumResource, ForumSelectedLocalFile} from '../../../types/forum'
@@ -97,7 +101,6 @@ import CreatorStudioReceiptView from './creator-studio-receipt-view.vue'
 import DocStudioShell from './doc-studio-shell.vue'
 import StudioResourceInspector, {
   type ContentHashStatus,
-  type ResourceEditMode,
   type ResourceFieldTarget,
 } from './studio-resource-inspector.vue'
 
@@ -208,17 +211,21 @@ const authorAvatarUrl = computed(() => {
 })
 
 const maxTitleChars = 80
+const maxVersionLabelChars = 32
+const maxGameVersionChars = 40
+const maxTags = 5
+const maxTagChars = 24
 const maxSummaryLogical = 200
 const maxSummaryRaw = 400
 const maxChangelogLogical = 1000
 const maxChangelogRaw = 1500
-const maxDescriptionChars = computed(() => limits.value?.maxDescriptionChars || 20000)
-const maxDescriptionImages = computed(() => Math.min(9, limits.value?.maxDescriptionImages || 9))
-const maxDescriptionImageBytes = computed(() => limits.value?.maxBytes?.image || (10 << 20))
-const maxDescriptionEmojis = computed(() => limits.value?.maxDescriptionEmojis || 60)
-const maxDescriptionStyles = computed(() => limits.value?.maxDescriptionStyles || 30)
-const maxSummaryEmojis = computed(() => limits.value?.maxSummaryEmojis || 6)
-const maxChangelogEmojis = computed(() => limits.value?.maxChangelogEmojis || 15)
+const maxDescriptionChars = computed(() => marketContentLimit(limits.value, 'maxDescriptionChars'))
+const maxDescriptionImages = computed(() => marketContentLimit(limits.value, 'maxDescriptionImages'))
+const maxDescriptionImageBytes = computed(() => marketAttachmentLimit(limits.value, 'image'))
+const maxDescriptionEmojis = computed(() => marketContentLimit(limits.value, 'maxDescriptionEmojis'))
+const maxDescriptionStyles = computed(() => marketContentLimit(limits.value, 'maxDescriptionStyles'))
+const maxSummaryEmojis = computed(() => marketContentLimit(limits.value, 'maxSummaryEmojis'))
+const maxChangelogEmojis = computed(() => marketContentLimit(limits.value, 'maxChangelogEmojis'))
 const maxFileBytes = computed(() => limitBytesFor(limits.value, currentType.value))
 const allowedExtensions = computed(() => limitExtensionsFor(limits.value, currentType.value))
 const maxCoverBytes = computed(() => limitBytesFor(limits.value, 'cover'))
@@ -236,8 +243,24 @@ const matchingResourceCategories = computed(() => {
 
 const inlineCodeBytes = computed(() => new TextEncoder().encode(draft.value.meta.blueprintCode || '').length)
 const inlineCodeLimitBytes = computed(() => (
-  currentType.value === 'shell' ? limitBytesFor(limits.value, 'shell') : 512 * 1024
+  currentType.value === 'shell'
+    ? limitBytesFor(limits.value, 'shell')
+    : marketAttachmentLimit(limits.value, 'blueprintSingle')
 ))
+const effectiveFileLimitBytes = computed(() => {
+  const file = draft.value.file
+  if (currentType.value === 'blueprint' && file && !file.directory && file.name.toLowerCase().endsWith('.txt')) {
+    return marketAttachmentLimit(limits.value, 'blueprintSingle')
+  }
+  return maxFileBytes.value
+})
+const selectedFileInvalidExt = computed(() => {
+  const file = draft.value.file
+  if (!file || file.directory) return false
+  const idx = file.name.lastIndexOf('.')
+  const ext = idx >= 0 ? file.name.slice(idx).toLowerCase() : ''
+  return !ext || !allowedExtensions.value.includes(ext)
+})
 
 const inlineSwitchLabels = computed(() => {
   if (currentType.value === 'shell') {
@@ -271,14 +294,13 @@ const descriptionImageCount = computed(() => draft.value.descriptionImages.lengt
 const summaryMetrics = computed(() => measureMarketText(draft.value.meta.summary || ''))
 const changelogMetrics = computed(() => measureMarketText(draft.value.meta.changelog || ''))
 
-// =============== 已上架资源编辑分流与实时版本审验 ===============
-// 说明：已上架资源（visible 或已有历史版本）默认进入「仅修改说明」，切换至「发布新版本」后开启
-//       新文件必填、本机 SHA-256 重复拦截、版本号防重 + 建议递增与更新日志 ≥2 字实时审验；未过审首稿保持原逻辑。
-const editReleaseMode = ref<ResourceEditMode>('meta')
+// =============== 已上架资源版本自动判定与实时审验 ===============
+// 说明：已上架资源（visible 或已有历史版本）不再使用手动模式切换，而是按填写版本号与当前线上版本的比较结果自动分流：
+//       与当前线上版本一致时允许仅改说明或直接重新上传覆盖当前文件；严格高于当前线上版本时自动进入发新版本流
+//       （新文件必填、本机 SHA-256 重复拦截与更新日志 ≥2 字实时审验）；低于/等效/重复历史/非法格式时阻断提交。
 const contentHashStatus = ref<ContentHashStatus>('idle')
-let savedMetaVersionLabel = ''
+let initialOnlineChangelog = ''
 let savedMetaChangelog = ''
-let savedNewVersionLabel = ''
 let savedNewVersionChangelog = ''
 let hasEnteredNewVersion = false
 let hashCheckSeq = 0
@@ -287,89 +309,177 @@ let inlineHashTimer: number | undefined
 const isReleasedEdit = computed(() => (
   isEditMode.value && isReleasedMarketResource(editingResource.value)
 ))
-const isNewVersionMode = computed(() => (
-  isReleasedEdit.value && editReleaseMode.value === 'newVersion'
+const versionEvaluation = computed<MarketVersionEvaluation>(() => (
+  isReleasedEdit.value
+    ? evaluateMarketVersionChange(draft.value.meta.versionLabel, editingResource.value)
+    : 'same'
 ))
-const isMetaOnlyEdit = computed(() => (
-  isReleasedEdit.value && editReleaseMode.value === 'meta'
+const isNewVersionMode = computed(() => (
+  isReleasedEdit.value && versionEvaluation.value === 'higher'
+))
+const hasStagedNewContent = computed(() => Boolean(
+  draft.value.file
+  || (draft.value.meta.source === 'inline' && typeMeta.value.supportsInlineCode && draft.value.meta.blueprintCode.trim()),
 ))
 const suggestedVersionLabel = computed(() => {
   const item = editingResource.value
   if (!item) return ''
   return suggestNextVersionLabel(item.versionLabel || '', collectMarketVersionLabels(item))
 })
-const isVersionDuplicate = computed(() => (
-  isNewVersionMode.value && isDuplicateMarketVersion(draft.value.meta.versionLabel, editingResource.value)
+const versionErrorMessage = computed<string>(() => {
+  if (Array.from(draft.value.meta.versionLabel || '').length > maxVersionLabelChars) {
+    return `版本号不能超过 ${maxVersionLabelChars} 字`
+  }
+  if (!isReleasedEdit.value) return ''
+  const onlineVer = editingResource.value?.versionLabel?.trim() || ''
+  switch (versionEvaluation.value) {
+    case 'empty':
+      return '请填写版本号'
+    case 'invalid':
+      return onlineVer
+        ? `版本号格式无效，请保持 ${onlineVer} 或填写更高的数字版本号`
+        : '版本号格式无效，请使用数字版本号（如 1.0.2）'
+    case 'lower':
+      return onlineVer
+        ? `版本号不能低于当前线上版本（当前 ${onlineVer}）`
+        : '版本号不能低于当前线上版本'
+    case 'equivalent':
+      return '版本号与当前线上版本等效，发布新版本请提高版本号'
+    case 'duplicate':
+      return '版本号与历史版本重复，请填写更高的版本号'
+    default:
+      return ''
+  }
+})
+const gameVersionErrorMessage = computed<string>(() => (
+  Array.from(draft.value.meta.gameVersion || '').length > maxGameVersionChars
+    ? `游戏版本号不能超过 ${maxGameVersionChars} 字`
+    : ''
 ))
+const modCategoryErrorMessage = computed<string>(() => {
+  if (currentType.value !== 'mod') return ''
+  const ids = draft.value.meta.modCategoryIds
+  if (ids.length > 2) return '模组分类最多选择 2 个'
+  if (new Set(ids).size !== ids.length) return '模组分类不能重复'
+  if (ids.length > 0 && session.modCategories.value.length > 0) {
+    const validIds = new Set(session.modCategories.value.map((cat) => cat.id))
+    if (ids.some((id) => !validIds.has(id))) {
+      return '所选模组分类已停用或无效，请重新选择'
+    }
+  }
+  return ''
+})
+const selectedModCategoryNames = computed<string[]>(() => {
+  const byId = new Map(session.modCategories.value.map((cat) => [cat.id, cat.name]))
+  return draft.value.meta.modCategoryIds.map((id) => byId.get(id)).filter((name): name is string => Boolean(name))
+})
+const categoryErrorMessage = computed<string>(() => {
+  if (currentType.value === 'mod') return ''
+  const id = draft.value.meta.categoryId
+  if (!id || session.resourceCategories.value.length === 0) return ''
+  const valid = matchingResourceCategories.value.some((cat) => cat.value === id)
+  return valid ? '' : '所选细分分类已停用或与当前类型不匹配，请重新选择'
+})
+const tagsErrorMessage = computed<string>(() => {
+  const tags = draft.value.meta.tags
+  if (tags.length > maxTags) return `自定义标签最多添加 ${maxTags} 个`
+  if (tags.some((tag) => !tag.trim())) return '自定义标签不能为空'
+  if (tags.some((tag) => Array.from(tag).length > maxTagChars)) {
+    return `单个自定义标签不能超过 ${maxTagChars} 字`
+  }
+  return ''
+})
+const summaryErrorMessage = computed<string>(() => {
+  const raw = draft.value.meta.summary || ''
+  if (raw.includes('[[resource:')) return '卡片简介不可包含正文图片占位标记'
+  if (summaryMetrics.value.emojiCount > maxSummaryEmojis.value) {
+    return `卡片简介最多使用 ${maxSummaryEmojis.value} 个表情`
+  }
+  if (summaryMetrics.value.logicalLength > maxSummaryLogical) {
+    return `卡片简介不能超过 ${maxSummaryLogical} 字`
+  }
+  if (summaryMetrics.value.rawLength > maxSummaryRaw) {
+    return `卡片简介编码长度超过 ${maxSummaryRaw} 字符上限，请精简文本或表情`
+  }
+  return ''
+})
 const changelogTrimmedLogicalLength = computed(() => (
   measureMarketText(draft.value.meta.changelog.trim()).logicalLength
 ))
 const changelogTooShort = computed(() => (
   isNewVersionMode.value && changelogTrimmedLogicalLength.value < 2
 ))
+const changelogErrorMessage = computed<string>(() => {
+  const raw = draft.value.meta.changelog || ''
+  if (raw.includes('[[resource:')) return '更新日志不可包含正文图片占位标记'
+  if (changelogMetrics.value.emojiCount > maxChangelogEmojis.value) {
+    return `更新日志最多使用 ${maxChangelogEmojis.value} 个表情`
+  }
+  if (changelogMetrics.value.logicalLength > maxChangelogLogical) {
+    return `更新日志不能超过 ${maxChangelogLogical} 字`
+  }
+  if (changelogMetrics.value.rawLength > maxChangelogRaw) {
+    return `更新日志编码长度超过 ${maxChangelogRaw} 字符上限，请精简文本或表情`
+  }
+  if (changelogTooShort.value) return '发布新版本请填写更新日志（至少 2 个字）'
+  return ''
+})
+const coverErrorMessage = computed<string>(() => {
+  if (draft.value.cover && draft.value.cover.size > maxCoverBytes.value) {
+    return `封面图超过 ${formatFileSize(maxCoverBytes.value)} 上限`
+  }
+  if (draft.value.meta.removeCover && (!isEditMode.value || Boolean(draft.value.cover))) {
+    return '封面移除标记冲突，请重新选择或恢复封面'
+  }
+  return ''
+})
 const submitCtaLabel = computed(() => {
   if (!isEditMode.value) return '发布资源'
-  if (isMetaOnlyEdit.value) return '保存修改'
   if (isNewVersionMode.value) return '发布新版本'
+  if (isReleasedEdit.value) return '保存修改'
   return '提交修订'
 })
 
 watch(editingResource, (detail) => {
-  editReleaseMode.value = 'meta'
   contentHashStatus.value = 'idle'
   hashCheckSeq += 1
   if (inlineHashTimer !== undefined) {
     window.clearTimeout(inlineHashTimer)
     inlineHashTimer = undefined
   }
-  savedMetaVersionLabel = detail?.versionLabel || ''
-  savedMetaChangelog = detail?.changelog || ''
-  savedNewVersionLabel = ''
+  initialOnlineChangelog = detail?.changelog || ''
+  savedMetaChangelog = initialOnlineChangelog
   savedNewVersionChangelog = ''
   hasEnteredNewVersion = false
 }, {immediate: true})
 
-function handleSwitchEditReleaseMode(mode: ResourceEditMode): void {
-  if (!isReleasedEdit.value || editReleaseMode.value === mode || submitting.value) return
-  const detail = editingResource.value
-  if (mode === 'newVersion') {
-    savedMetaVersionLabel = draft.value.meta.versionLabel
+// 说明：版本号跨过当前线上版本进入或退出「发新版本」态时自动切换/暂存更新日志，不清空已选新文件以支持覆盖与发版无缝过渡。
+watch(isNewVersionMode, (entering, previous) => {
+  if (!isReleasedEdit.value || entering === previous) return
+  if (entering) {
     savedMetaChangelog = draft.value.meta.changelog
-    editReleaseMode.value = 'newVersion'
     if (!hasEnteredNewVersion) {
       hasEnteredNewVersion = true
-      if (
-        !draft.value.meta.versionLabel.trim()
-        || isDuplicateMarketVersion(draft.value.meta.versionLabel, detail)
-      ) {
-        draft.value.meta.versionLabel = suggestedVersionLabel.value || draft.value.meta.versionLabel
+      if (draft.value.meta.changelog === initialOnlineChangelog) {
+        draft.value.meta.changelog = ''
       }
-      draft.value.meta.changelog = ''
     } else {
-      draft.value.meta.versionLabel = savedNewVersionLabel || suggestedVersionLabel.value || draft.value.meta.versionLabel
       draft.value.meta.changelog = savedNewVersionChangelog
     }
     return
   }
-  // 切回「仅修改说明」：暂存未提交的新版本文案并清空临时新文件/编码，恢复原线上版本号与更新说明，防止误发新版。
-  savedNewVersionLabel = draft.value.meta.versionLabel
   savedNewVersionChangelog = draft.value.meta.changelog
-  editReleaseMode.value = 'meta'
-  draft.value.file = null
-  draft.value.meta.blueprintCode = ''
-  draft.value.meta.versionLabel = savedMetaVersionLabel || detail?.versionLabel || ''
   draft.value.meta.changelog = savedMetaChangelog
-  contentHashStatus.value = 'idle'
-  hashCheckSeq += 1
-  if (inlineHashTimer !== undefined) {
-    window.clearTimeout(inlineHashTimer)
-    inlineHashTimer = undefined
-  }
-}
+})
 
 function applySuggestedVersion(): void {
   if (submitting.value || !suggestedVersionLabel.value) return
   draft.value.meta.versionLabel = suggestedVersionLabel.value
+}
+
+function restoreCurrentVersion(): void {
+  if (submitting.value || !editingResource.value?.versionLabel) return
+  draft.value.meta.versionLabel = editingResource.value.versionLabel
 }
 
 async function runCurrentContentHashCheck(): Promise<void> {
@@ -448,7 +558,7 @@ watch(
 )
 
 // =============== 模组包 BepInEx 5 上传前实时透视与强校验 ===============
-// 说明：当资源类型为 mod 且选中本机包/目录（非仅修改说明态）时，自动调用后端 InspectModPackage 透视落位结构；
+// 说明：当资源类型为 mod 且选中本机包/目录时（含同版本覆盖与发新版本），自动调用后端 InspectModPackage 透视落位结构；
 //       检验失败（如含 BepInEx 框架本体、winhttp.dll 或缺少 .dll）时阻断提交并标红文件校验项。
 const modInspection = ref<environment.ModPackageInspection | null>(null)
 const modInspectionLoading = ref(false)
@@ -490,9 +600,9 @@ function runModPackageInspection(filePath: string): Promise<void> {
 }
 
 watch(
-  () => [currentType.value, isMetaOnlyEdit.value, draft.value.file?.path ?? ''] as const,
-  ([kind, metaOnly, filePath]) => {
-    if (kind !== 'mod' || metaOnly || !filePath) {
+  () => [currentType.value, draft.value.file?.path ?? ''] as const,
+  ([kind, filePath]) => {
+    if (kind !== 'mod' || !filePath) {
       resetModInspection()
       return
     }
@@ -507,6 +617,36 @@ const missingReferencedSlots = computed(() => (
   Array.from(referencedSlots.value).filter((slot) => !boundSlotSet.value.has(slot))
 ))
 
+// 说明：对齐客户端 Go 与服务端 Markdown 校验，识别非代码块内未独立成行的 [[resource:...]] 占位标记。
+function hasMalformedDescriptionResourceToken(description: string): boolean {
+  let fence = ''
+  for (const line of description.replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.replace(/^ +/, '')
+    if (line.length - trimmed.length >= 4 || trimmed.startsWith('\t')) continue
+    if (fence) {
+      if (trimmed.startsWith(fence) && !trimmed.slice(fence.length).replace(new RegExp(`^${fence[0]}+`), '').trim()) {
+        fence = ''
+      }
+      continue
+    }
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/)
+    if (fenceMatch) {
+      fence = fenceMatch[1]
+      continue
+    }
+    const match = line.match(/\[\[resource:([^\]\r\n]*)\]\]/)
+    if (match && match[0] !== line) return true
+  }
+  return false
+}
+
+const malformedDescriptionResourceToken = computed(() => (
+  hasMalformedDescriptionResourceToken(draft.value.meta.description || '')
+))
+const oversizedDescriptionImage = computed(() => (
+  draft.value.descriptionImages.some((img) => img.kind === 'local' && img.size > maxDescriptionImageBytes.value)
+))
+
 const showSavedDraftBanner = computed(() => (
   !isEditMode.value
   && !draftBannerDismissed.value
@@ -519,7 +659,8 @@ const statusBadge = computed<{text: string; tone: 'neutral' | 'brand' | 'warn' |
   if (submitting.value) return {text: '正在提交…', tone: 'brand'}
   if (isEditMode.value) {
     if (isNewVersionMode.value) return {text: '发布新版本', tone: 'brand'}
-    if (isMetaOnlyEdit.value) return {text: '仅修改说明', tone: 'neutral'}
+    if (isReleasedEdit.value && hasStagedNewContent.value) return {text: '覆盖当前文件', tone: 'warn'}
+    if (isReleasedEdit.value) return {text: '修订当前版本', tone: 'neutral'}
     if (editingResource.value?.state === 'rejected') return {text: '修改重提', tone: 'error'}
     return {text: '编辑修订', tone: 'brand'}
   }
@@ -662,7 +803,7 @@ const previewPayload = computed(() => {
   }
 })
 
-// =============== 发布前检查清单 ===============
+// =============== 发布前检查清单（与客户端 Go 及服务端校验逐项对齐） ===============
 const publishChecks = computed<DocPublishCheckItem[]>(() => {
   const meta = draft.value.meta
   const checks: DocPublishCheckItem[] = []
@@ -675,9 +816,22 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
     checks.push({key: 'title', label: '资源标题', detail: `已填写 ${titleCharCount.value}/${maxTitleChars} 字`, status: 'ok'})
   }
 
-  if (isMetaOnlyEdit.value) {
-    checks.push({key: 'file', label: '线上文件', detail: '保持当前线上文件不变', status: 'ok'})
-  } else if (meta.source === 'inline' && typeMeta.value.supportsInlineCode) {
+  if (currentType.value === 'mod') {
+    if (modCategoryErrorMessage.value) {
+      checks.push({key: 'modCategory', label: '模组分类', detail: modCategoryErrorMessage.value, status: 'error'})
+    } else if (meta.modCategoryIds.length === 0) {
+      checks.push({key: 'modCategory', label: '模组分类', detail: '请至少选择 1 个模组分类（最多 2 个）', status: 'pending'})
+    } else {
+      checks.push({
+        key: 'modCategory',
+        label: '模组分类',
+        detail: selectedModCategoryNames.value.join(' · ') || `已选 ${meta.modCategoryIds.length} 项`,
+        status: 'ok',
+      })
+    }
+  }
+
+  if (meta.source === 'inline' && typeMeta.value.supportsInlineCode) {
     const code = meta.blueprintCode.trim()
     const prefix = currentType.value === 'shell' ? 'DYBP:' : 'BLUEPRINT:'
     const mustProvide = !isEditMode.value || isNewVersionMode.value
@@ -700,17 +854,28 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
       checks.push({
         key: 'file',
         label: isNewVersionMode.value ? '新版本编码' : inlineSwitchLabels.value.label,
-        detail: code ? `已填写 ${formatFileSize(inlineCodeBytes.value)}` : '沿用现有资源文件',
+        detail: code
+          ? (isReleasedEdit.value && !isNewVersionMode.value
+            ? `覆盖当前版本 · ${formatFileSize(inlineCodeBytes.value)}`
+            : `已填写 ${formatFileSize(inlineCodeBytes.value)}`)
+          : '保持当前线上文件不变',
         status: 'ok',
       })
     }
   } else if (draft.value.file) {
-    const oversized = !draft.value.file.directory && draft.value.file.size > maxFileBytes.value
-    if (oversized) {
+    const oversized = !draft.value.file.directory && draft.value.file.size > effectiveFileLimitBytes.value
+    if (selectedFileInvalidExt.value) {
       checks.push({
         key: 'file',
         label: isNewVersionMode.value ? '新版本文件' : '资源文件',
-        detail: `超过 ${formatFileSize(maxFileBytes.value)} 上限`,
+        detail: `仅支持 ${allowedExtensions.value.join(' / ')} 文件`,
+        status: 'error',
+      })
+    } else if (oversized) {
+      checks.push({
+        key: 'file',
+        label: isNewVersionMode.value ? '新版本文件' : '资源文件',
+        detail: `超过 ${formatFileSize(effectiveFileLimitBytes.value)} 上限`,
         status: 'error',
       })
     } else if (currentType.value === 'mod' && modInspectionError.value) {
@@ -745,34 +910,30 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
       checks.push({
         key: 'file',
         label: isNewVersionMode.value ? '新版本文件' : '资源文件',
-        detail: `${draft.value.file.name} (${formatFileSize(draft.value.file.size)})`,
+        detail: isReleasedEdit.value && !isNewVersionMode.value
+          ? `覆盖 · ${draft.value.file.name} (${formatFileSize(draft.value.file.size)})`
+          : `${draft.value.file.name} (${formatFileSize(draft.value.file.size)})`,
         status: 'ok',
       })
     }
   } else if (isNewVersionMode.value) {
     checks.push({key: 'file', label: '新版本文件', detail: '请上传新版本文件或粘贴新编码', status: 'error'})
   } else if (isEditMode.value) {
-    checks.push({key: 'file', label: '资源文件', detail: '保持现有已上传文件不变', status: 'ok'})
+    checks.push({key: 'file', label: '资源文件', detail: '保持当前线上文件不变', status: 'ok'})
   } else {
     checks.push({key: 'file', label: '资源文件', detail: `待选择 ${allowedExtensions.value.join(' / ')} 文件`, status: 'pending'})
   }
 
-  if (isNewVersionMode.value) {
-    const nextVer = meta.versionLabel.trim()
-    if (!nextVer) {
-      checks.push({
-        key: 'version',
-        label: '新版本号',
-        detail: suggestedVersionLabel.value ? `请填写新版本号（建议 ${suggestedVersionLabel.value}）` : '请填写新版本号',
-        status: 'error',
-      })
-    } else if (isVersionDuplicate.value) {
-      checks.push({key: 'version', label: '新版本号', detail: '与当前或历史版本重复', status: 'error'})
+  if (versionErrorMessage.value) {
+    checks.push({key: 'version', label: '版本号', detail: versionErrorMessage.value, status: 'error'})
+  } else if (gameVersionErrorMessage.value) {
+    checks.push({key: 'version', label: '游戏版本', detail: gameVersionErrorMessage.value, status: 'error'})
+  } else if (isReleasedEdit.value) {
+    if (isNewVersionMode.value) {
+      checks.push({key: 'version', label: '新版本号', detail: meta.versionLabel.trim(), status: 'ok'})
     } else {
-      checks.push({key: 'version', label: '新版本号', detail: nextVer, status: 'ok'})
+      checks.push({key: 'version', label: '版本号', detail: meta.versionLabel.trim() || '沿用当前版本', status: 'ok'})
     }
-  } else if (isMetaOnlyEdit.value) {
-    checks.push({key: 'version', label: '版本号', detail: meta.versionLabel.trim() || '沿用当前版本', status: 'ok'})
   } else {
     const attachingNew = Boolean(draft.value.file || meta.blueprintCode.trim())
     if ((!isEditMode.value || attachingNew) && !meta.versionLabel.trim()) {
@@ -782,12 +943,20 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
     }
   }
 
+  if (coverErrorMessage.value) {
+    checks.push({key: 'cover', label: '封面图', detail: coverErrorMessage.value, status: 'error'})
+  }
+
   if (descriptionCharCount.value > maxDescriptionChars.value) {
     checks.push({key: 'desc', label: '正文说明', detail: `超出 ${maxDescriptionChars.value} 字上限`, status: 'error'})
+  } else if (malformedDescriptionResourceToken.value) {
+    checks.push({key: 'desc', label: '正文插图', detail: '图片占位标记必须独立成行', status: 'error'})
   } else if (missingReferencedSlots.value.length > 0) {
     checks.push({key: 'desc', label: '正文插图', detail: `存在 ${missingReferencedSlots.value.length} 处缺失图片占位`, status: 'error'})
   } else if (descriptionImageCount.value > maxDescriptionImages.value) {
     checks.push({key: 'desc', label: '正文插图', detail: `超过 ${maxDescriptionImages.value} 张上限`, status: 'error'})
+  } else if (oversizedDescriptionImage.value) {
+    checks.push({key: 'desc', label: '正文插图', detail: `存在超过 ${formatFileSize(maxDescriptionImageBytes.value)} 的本地图片`, status: 'error'})
   } else if (descriptionEmojiCount.value > maxDescriptionEmojis.value) {
     checks.push({key: 'desc', label: '正文表情', detail: `超过 ${maxDescriptionEmojis.value} 个上限`, status: 'error'})
   } else if (descriptionStyleCount.value > maxDescriptionStyles.value) {
@@ -803,26 +972,22 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
     })
   }
 
-  if (
-    summaryMetrics.value.logicalLength > maxSummaryLogical
-    || summaryMetrics.value.rawLength > maxSummaryRaw
-    || summaryMetrics.value.emojiCount > maxSummaryEmojis.value
-  ) {
-    checks.push({key: 'summary', label: '卡片简介', detail: `超出 ${maxSummaryLogical} 字或 ${maxSummaryEmojis.value} 个表情上限`, status: 'error'})
+  if (summaryErrorMessage.value) {
+    checks.push({key: 'summary', label: '卡片简介', detail: summaryErrorMessage.value, status: 'error'})
   }
 
-  if (
-    changelogMetrics.value.logicalLength > maxChangelogLogical
-    || changelogMetrics.value.rawLength > maxChangelogRaw
-    || changelogMetrics.value.emojiCount > maxChangelogEmojis.value
-  ) {
-    checks.push({key: 'changelog', label: '更新日志', detail: `超出 ${maxChangelogLogical} 字或 ${maxChangelogEmojis.value} 个表情上限`, status: 'error'})
+  if (categoryErrorMessage.value) {
+    checks.push({key: 'category', label: '细分分类', detail: categoryErrorMessage.value, status: 'error'})
+  }
+
+  if (tagsErrorMessage.value) {
+    checks.push({key: 'tags', label: '自定义标签', detail: tagsErrorMessage.value, status: 'error'})
+  }
+
+  if (changelogErrorMessage.value) {
+    checks.push({key: 'changelog', label: '更新日志', detail: changelogErrorMessage.value, status: 'error'})
   } else if (isNewVersionMode.value) {
-    if (changelogTooShort.value) {
-      checks.push({key: 'changelog', label: '更新日志', detail: '请填写更新日志（至少 2 个字）', status: 'error'})
-    } else {
-      checks.push({key: 'changelog', label: '更新日志', detail: `已填写 ${changelogTrimmedLogicalLength.value} 字`, status: 'ok'})
-    }
+    checks.push({key: 'changelog', label: '更新日志', detail: `已填写 ${changelogTrimmedLogicalLength.value} 字`, status: 'ok'})
   }
 
   return checks
@@ -835,7 +1000,7 @@ function getFreeImageSlots(): string[] {
   const used = new Set(draft.value.descriptionImages.map((img) => session.descriptionImageSlot(img)))
   const remaining = Math.max(0, maxDescriptionImages.value - draft.value.descriptionImages.length)
   const slots: string[] = []
-  for (let i = 1; i <= 99 && slots.length < remaining; i += 1) {
+  for (let i = 1; i <= maxDescriptionImages.value && slots.length < remaining; i += 1) {
     const candidate = `image${i}`
     if (!used.has(candidate)) slots.push(candidate)
   }
@@ -912,6 +1077,7 @@ const {
   getFreeSlots: getFreeImageSlots,
   getMaxImages: () => maxDescriptionImages.value,
   getMaxImageBytes: () => maxDescriptionImageBytes.value,
+  selectImages: selectMarketImages,
   onInsertFiles: (files, target) => handleInsertLocalFiles(files, target),
   resolveDropPos: (clientX, clientY) => {
     const ed = editor.value
@@ -1419,20 +1585,34 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
   if (!title || Array.from(title).length > maxTitleChars) {
     return {target: 'title', message: `请填写资源标题（1 至 ${maxTitleChars} 字）`}
   }
-  if (summaryMetrics.value.logicalLength > maxSummaryLogical || summaryMetrics.value.rawLength > maxSummaryRaw) {
-    return {target: 'summary', message: `卡片简介不能超过 ${maxSummaryLogical} 字`}
+  if (currentType.value === 'mod') {
+    if (modCategoryErrorMessage.value) {
+      return {target: 'modCategory', message: modCategoryErrorMessage.value}
+    }
+    if (meta.modCategoryIds.length === 0) {
+      return {target: 'modCategory', message: '发布模组请至少选择 1 个模组分类（最多 2 个）'}
+    }
   }
-  if (summaryMetrics.value.emojiCount > maxSummaryEmojis.value) {
-    return {target: 'summary', message: `卡片简介最多使用 ${maxSummaryEmojis.value} 个表情`}
+  if (categoryErrorMessage.value) {
+    return {target: 'category', message: categoryErrorMessage.value}
   }
-  if (changelogMetrics.value.logicalLength > maxChangelogLogical || changelogMetrics.value.rawLength > maxChangelogRaw) {
-    return {target: 'changelog', message: `更新日志不能超过 ${maxChangelogLogical} 字`}
+  if (tagsErrorMessage.value) {
+    return {target: 'tags', message: tagsErrorMessage.value}
   }
-  if (changelogMetrics.value.emojiCount > maxChangelogEmojis.value) {
-    return {target: 'changelog', message: `更新日志最多使用 ${maxChangelogEmojis.value} 个表情`}
+  if (summaryErrorMessage.value) {
+    return {target: 'summary', message: summaryErrorMessage.value}
+  }
+  if (changelogErrorMessage.value && !isNewVersionMode.value) {
+    return {target: 'changelog', message: changelogErrorMessage.value}
+  }
+  if (coverErrorMessage.value) {
+    return {target: 'cover', message: coverErrorMessage.value}
   }
   if (descriptionCharCount.value > maxDescriptionChars.value) {
     return {target: 'desc', message: `正文说明不能超过 ${maxDescriptionChars.value} 字`}
+  }
+  if (malformedDescriptionResourceToken.value) {
+    return {target: 'desc', message: '正文图片占位标记必须独立成行，请检查后重试'}
   }
   if (descriptionEmojiCount.value > maxDescriptionEmojis.value) {
     return {target: 'desc', message: `正文说明最多使用 ${maxDescriptionEmojis.value} 个表情`}
@@ -1443,11 +1623,17 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
   if (descriptionImageCount.value > maxDescriptionImages.value) {
     return {target: 'desc', message: `正文最多插入 ${maxDescriptionImages.value} 张图片`}
   }
+  if (oversizedDescriptionImage.value) {
+    return {target: 'desc', message: `正文插图单张不能超过 ${formatFileSize(maxDescriptionImageBytes.value)}`}
+  }
   if (missingReferencedSlots.value.length > 0) {
     return {target: 'desc', message: '正文存在未重新附加的图片占位，请重新插图或从正文移除后再提交'}
   }
-  if (isMetaOnlyEdit.value) {
-    return null
+  if (versionErrorMessage.value) {
+    return {target: 'version', message: versionErrorMessage.value}
+  }
+  if (gameVersionErrorMessage.value) {
+    return {target: 'version', message: gameVersionErrorMessage.value}
   }
   if (meta.source === 'inline' && typeMeta.value.supportsInlineCode) {
     const code = meta.blueprintCode.trim()
@@ -1463,18 +1649,21 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
       return {target: 'file', message: `编码体积超过上限（${formatFileSize(inlineCodeLimitBytes.value)}）`}
     }
     if (isNewVersionMode.value && contentHashStatus.value === 'duplicate') {
-      return {target: 'file', message: '所填编码内容与当前版本完全一致，请更换新版本编码或切回「仅修改说明」'}
+      return {target: 'file', message: '所填编码内容与当前版本完全一致，请更换新版本编码或恢复当前版本号'}
     }
   } else if ((!isEditMode.value || isNewVersionMode.value) && !draft.value.file) {
     return {
       target: 'file',
       message: isNewVersionMode.value
-        ? '发布新版本需上传新版本文件，或切回「仅修改说明」'
+        ? '发布新版本需上传新版本文件或粘贴新编码'
         : '请拖入或选择待上传文件，或从本机资源库挑选',
     }
   }
-  if (draft.value.file && !draft.value.file.directory && draft.value.file.size > maxFileBytes.value) {
-    return {target: 'file', message: `所选文件超过当前类型上限（${formatFileSize(maxFileBytes.value)}）`}
+  if (selectedFileInvalidExt.value) {
+    return {target: 'file', message: `当前资源类型仅支持 ${allowedExtensions.value.join(' / ')} 文件`}
+  }
+  if (draft.value.file && !draft.value.file.directory && draft.value.file.size > effectiveFileLimitBytes.value) {
+    return {target: 'file', message: `所选文件超过上限（${formatFileSize(effectiveFileLimitBytes.value)}）`}
   }
   if (currentType.value === 'mod' && draft.value.file) {
     if (modInspectionLoading.value) {
@@ -1485,33 +1674,17 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
     }
   }
   if (isNewVersionMode.value && contentHashStatus.value === 'duplicate') {
-    return {target: 'file', message: '所选文件内容与当前版本完全一致，请更换新版本文件或切回「仅修改说明」'}
+    return {target: 'file', message: '所选文件内容与当前版本完全一致，请更换新版本文件或恢复当前版本号'}
   }
   if (isNewVersionMode.value) {
-    if (!meta.versionLabel.trim()) {
-      return {
-        target: 'version',
-        message: suggestedVersionLabel.value
-          ? `发布新版本请填写新版本号（建议使用 ${suggestedVersionLabel.value}）`
-          : '发布新版本请填写新版本号',
-      }
-    }
-    if (isDuplicateMarketVersion(meta.versionLabel, editingResource.value)) {
-      return {
-        target: 'version',
-        message: suggestedVersionLabel.value
-          ? `版本号与当前或历史版本重复，建议使用 ${suggestedVersionLabel.value}`
-          : '版本号与当前或历史版本重复，请修改后重试',
-      }
-    }
-    if (measureMarketText(meta.changelog.trim()).logicalLength < 2) {
-      return {target: 'changelog', message: '发布新版本请填写更新日志（至少 2 个字）'}
+    if (changelogErrorMessage.value) {
+      return {target: 'changelog', message: changelogErrorMessage.value}
     }
     return null
   }
   const attachingNewContent = Boolean(draft.value.file || meta.blueprintCode.trim())
   if (isEditMode.value && attachingNewContent && !meta.versionLabel.trim()) {
-    return {target: 'version', message: '上传新版本文件时请填写新版本号（如 1.1.0）'}
+    return {target: 'version', message: '上传资源文件时请填写版本号（如 1.0.0）'}
   }
   if (!isEditMode.value && !meta.versionLabel.trim()) {
     return {target: 'version', message: '请填写初始版本号（如 1.0.0）'}
@@ -1522,19 +1695,21 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
 async function handleSubmit(): Promise<void> {
   if (submitting.value) return
   inspectorRef.value?.flushPendingTag()
+  // 对齐跨类型分类字段，避免历史草稿残留污染服务端校验。
+  if (currentType.value === 'mod') {
+    if (draft.value.meta.categoryId !== 0) draft.value.meta.categoryId = 0
+  } else if (draft.value.meta.modCategoryIds.length > 0) {
+    draft.value.meta.modCategoryIds = []
+  }
 
-  // 「仅修改说明」模式提交前兜底清理临时新文件与内联编码，杜绝触发服务端发新版分支。
-  if (isMetaOnlyEdit.value) {
-    draft.value.file = null
-    draft.value.meta.blueprintCode = ''
-  } else if (isNewVersionMode.value && (contentHashStatus.value === 'checking' || inlineHashTimer !== undefined)) {
+  if (isNewVersionMode.value && (contentHashStatus.value === 'checking' || inlineHashTimer !== undefined)) {
     if (inlineHashTimer !== undefined) {
       window.clearTimeout(inlineHashTimer)
       inlineHashTimer = undefined
     }
     await runCurrentContentHashCheck()
   }
-  if (currentType.value === 'mod' && !isMetaOnlyEdit.value && draft.value.file?.path && modInspectPromise) {
+  if (currentType.value === 'mod' && draft.value.file?.path && modInspectPromise) {
     await modInspectPromise
   }
 
@@ -1971,11 +2146,17 @@ onBeforeUnmount(() => {
         :matching-resource-categories="matchingResourceCategories"
         :is-edit-mode="isEditMode"
         :is-released-edit="isReleasedEdit"
-        :edit-release-mode="editReleaseMode"
         :is-new-version-mode="isNewVersionMode"
-        :is-meta-only-edit="isMetaOnlyEdit"
+        :version-evaluation="versionEvaluation"
+        :version-error-message="versionErrorMessage"
+        :game-version-error-message="gameVersionErrorMessage"
+        :mod-category-error-message="modCategoryErrorMessage"
+        :category-error-message="categoryErrorMessage"
+        :tags-error-message="tagsErrorMessage"
+        :summary-error-message="summaryErrorMessage"
+        :changelog-error-message="changelogErrorMessage"
+        :cover-error-message="coverErrorMessage"
         :suggested-version-label="suggestedVersionLabel"
-        :is-version-duplicate="isVersionDuplicate"
         :content-hash-status="contentHashStatus"
         :mod-inspection="modInspection"
         :mod-inspection-loading="modInspectionLoading"
@@ -1989,6 +2170,8 @@ onBeforeUnmount(() => {
         :has-existing-cover="hasExistingCover"
         :can-restore-cover="canRestoreCover"
         :max-file-bytes="maxFileBytes"
+        :effective-file-limit-bytes="effectiveFileLimitBytes"
+        :selected-file-invalid-ext="selectedFileInvalidExt"
         :allowed-extensions="allowedExtensions"
         :max-cover-bytes="maxCoverBytes"
         :inline-code-bytes="inlineCodeBytes"
@@ -2011,8 +2194,8 @@ onBeforeUnmount(() => {
         :get-cover-url="session.getCoverURL"
         @close="rightOpen = false"
         @select-type="selectType"
-        @update:edit-release-mode="handleSwitchEditReleaseMode"
         @apply-suggested-version="applySuggestedVersion"
+        @restore-current-version="restoreCurrentVersion"
         @select-file="session.selectUploadFile()"
         @drop-file="(path) => void session.dropUploadFile(path)"
         @clear-file="draft.file = null"
@@ -2100,6 +2283,7 @@ onBeforeUnmount(() => {
         :show="imageModalOpen"
         :max-count="Math.max(1, maxDescriptionImages - descriptionImageCount)"
         :max-image-bytes="maxDescriptionImageBytes"
+        :select-images="selectMarketImages"
         :disabled="submitting"
         :editing-file="croppingImageFile"
         @update:show="handleImageModalShow"

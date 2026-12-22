@@ -24,12 +24,16 @@ import (
 type copySession struct {
 	// ctx 职责：保存取消信号上下文；使用：复制前后和文件复制工具中检查；边界：不创建新的生命周期。
 	ctx context.Context
+	// root 是本次完成归属预检的 BepInEx 根，提交前必须再次核对。
+	root string
 	// db 职责：保存已校验的数据库连接；使用：冲突检查、旧记录读取和释放旧记录；边界：不负责数据库初始化。
 	db *gorm.DB
 	// artifact 职责：保存当前复制的 artifact 元数据；使用：冲突检查和 manifest 追加时读取；边界：不修改 artifact。
 	artifact v2Artifact.Artifact
 	// options 职责：保存用户对文件冲突的处理选项；使用：冲突发生时决策覆盖、跳过或失败；边界：不在会话中修改选项。
 	options contract.InstallRemotePackageOptions
+	// confirmed 保存界面实际确认过的双端摘要，仅在当前安装会话中有效。
+	confirmed []contract.InstallConflictDTO
 	// packageKey 职责：保存当前安装记录主包 key；使用：回滚 manifest、读取旧记录和过滤旧记录；边界：必须来自 artifact。
 	packageKey string
 	// progressStart 职责：保存复制阶段进度起点；使用：发送复制进度事件时映射百分比；边界：不校验调用方传入范围。
@@ -63,6 +67,7 @@ func newCopySession(ctx context.Context, files []installplan.File, artifact v2Ar
 		db:                          db,
 		artifact:                    artifact,
 		options:                     options,
+		confirmed:                   manifest.ConfirmedFiles,
 		packageKey:                  packageKey,
 		progressStart:               progressStart,
 		progressEnd:                 progressEnd,

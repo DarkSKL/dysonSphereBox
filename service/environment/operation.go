@@ -7,8 +7,10 @@ package environment
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +19,7 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/diagnostics"
 	environmentHelper "DysonSphereBox/helper/environment"
-	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/modDependence/modownership"
 	environmentModel "DysonSphereBox/model/environment"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -174,8 +176,8 @@ func (coordinator *environmentOperationCoordinator) releaseOperation(operationID
 
 // tryBeginRecovery 尝试以非阻塞方式独占恢复窗口。
 // 职责：仅当进程内不存在活跃环境写操作且没有其它恢复正在执行时获取写锁，避免并发破坏在途操作。
-// 使用：RecoverInterruptedOperations 入口调用。
-// 边界：返回 false 时表示存在活跃操作或恢复已在执行，调用方应跳过本次恢复而非删除临时文件。
+// 使用：RecoverInterruptedOperations 和 ReconcileLocalResourceStates 在读写环境记录前调用。
+// 边界：返回 false 时跳过本次恢复或对账，成功后须释放独占锁。
 func (coordinator *environmentOperationCoordinator) tryBeginRecovery() (func(), bool) {
 	if !coordinator.rwMu.TryLock() {
 		return nil, false
@@ -284,7 +286,7 @@ func (service *EnvironmentManagerService) RecoverInterruptedOperations() (Enviro
 }
 
 // RefreshManagedState 复核已托管资源与真实目标文件的一致性。
-// 职责：比较当前目标根、同步记录根、目标文件存在性和 hash，必要时标记资源为 missing 或 conflict。
+// 职责：比较目标根、路径、文件存在性和 hash，标记缺失或冲突，并恢复已完全一致的异常资源。
 // 使用：环境页进入、用户点击刷新或操作失败后调用。
 // 边界：不会删除或覆盖任何真实文件；根目录变化时只标记冲突并保留旧绝对路径。
 // 逻辑流：1. 创建复核 operation => 2. 解析当前目标根 => 3. 遍历同步记录核对 root/hash/存在性 => 4. 更新资源状态 => 5. 写入复核摘要。
@@ -476,9 +478,10 @@ func (service *EnvironmentManagerService) emitEnvironmentOperationEvent(eventNam
 }
 
 // refreshManagedStateWithoutOperation 执行不包含 operation 生命周期的状态复核。
-// 职责：复用给 RefreshManagedState 和测试，专注同步记录复核与状态写入。
-// 使用：RefreshManagedState 创建 operation 后调用。
-// 边界：不发事件、不写 operation；发现问题只更新 EnvItem 状态。
+// 职责：按资源汇总全部同步证据，优先标记冲突，其次为缺失，证据完全一致时恢复启用。
+// 使用：手动复核、启动恢复和静默对账在各自的操作窗口内调用。
+// 边界：只更新数据库；无记录的资源不处理，正常证据只允许 missing 或 conflict 回到 enabled。
+// 逻辑流：1. 读取同步证据 => 2. 对照当前根逐条复核 => 3. 按最终状态分组 => 4. 事务内只更新实际变化的资源。
 func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(kind string) (EnvironmentManagedStateSummary, error) {
 	if core.GLOBAL.DB == nil {
 		return EnvironmentManagedStateSummary{}, fmt.Errorf("database is not initialized")
@@ -494,16 +497,25 @@ func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(ki
 	}
 
 	summary := EnvironmentManagedStateSummary{Kind: kind, CheckedRecords: len(records), Issues: []EnvironmentManagedStateIssue{}}
-	checkedItems := map[string]struct{}{}
+	ownership, err := modownership.ReadStatus(core.GLOBAL.DB)
+	if err != nil {
+		return summary, err
+	}
 	itemStateByID := map[string]string{}
-	resolver := environmentHelper.Resolver{}
 	currentRoots := map[string]string{
-		"mod":       normalizeBepInExRoot(resolver.ResolveModRoot().Path),
-		"blueprint": resolver.ResolveBlueprintRoot().Path,
+		"mod":       service.currentTargetRootForKind("mod"),
+		"blueprint": service.currentTargetRootForKind("blueprint"),
 	}
 
 	for _, record := range records {
-		checkedItems[record.ItemID] = struct{}{}
+		// 来源切换主动移出文件，旧清单必须保留到恢复完成。
+		if paused, _ := ownership.LocalState(record.ItemID); record.Kind == "mod" && paused {
+			summary.CheckedRecords--
+			continue
+		}
+		if _, checked := itemStateByID[record.ItemID]; !checked {
+			itemStateByID[record.ItemID] = environmentHelper.EnvironmentStateEnabled
+		}
 		issue, hasIssue := service.inspectSyncedRecord(record, currentRoots[record.Kind])
 		if !hasIssue {
 			continue
@@ -515,19 +527,30 @@ func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(ki
 		itemStateByID[record.ItemID] = issue.State
 	}
 
-	summary.CheckedItems = len(checkedItems)
+	summary.CheckedItems = len(itemStateByID)
 	if len(itemStateByID) == 0 {
 		return summary, nil
 	}
 
+	idsByState := make(map[string][]string)
+	for id, state := range itemStateByID {
+		idsByState[state] = append(idsByState[state], id)
+	}
+	summary.ConflictItems = len(idsByState[environmentHelper.EnvironmentStateConflict])
+	summary.MissingItems = len(idsByState[environmentHelper.EnvironmentStateMissing])
 	now := time.Now()
 	if err := core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
-		for itemID, state := range itemStateByID {
-			if err := tx.Model(&environmentModel.EnvItem{}).Where("id = ?", itemID).Updates(map[string]interface{}{
-				"state":      state,
-				"updated_at": now,
-			}).Error; err != nil {
-				return err
+		for state, ids := range idsByState {
+			for batch := range slices.Chunk(ids, 500) {
+				update := tx.Model(&environmentModel.EnvItem{}).Where("id IN ? AND state <> ?", batch, state)
+				if state == environmentHelper.EnvironmentStateEnabled {
+					update = update.Where("state IN ?", []string{environmentHelper.EnvironmentStateMissing, environmentHelper.EnvironmentStateConflict})
+				}
+				result := update.Updates(map[string]interface{}{"state": state, "updated_at": now})
+				if result.Error != nil {
+					return result.Error
+				}
+				summary.ChangedItems += int(result.RowsAffected)
 			}
 		}
 		return nil
@@ -535,15 +558,6 @@ func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(ki
 		return EnvironmentManagedStateSummary{}, err
 	}
 
-	summary.ChangedItems = len(itemStateByID)
-	for _, state := range itemStateByID {
-		if state == environmentHelper.EnvironmentStateConflict {
-			summary.ConflictItems++
-		}
-		if state == environmentHelper.EnvironmentStateMissing {
-			summary.MissingItems++
-		}
-	}
 	return summary, nil
 }
 
@@ -650,26 +664,36 @@ func (service *EnvironmentManagerService) inspectSyncedRecord(record environment
 
 // syncedRecordTargetMatchesCurrentRoot 判断同步记录的目标路径是否仍位于当前目标根。
 // 职责：兼容 Mod 目录型资源和蓝图单文件资源的相对路径规则差异。
-// 使用：inspectSyncedRecord 在 hash 复核前确认记录路径仍属于当前根目录。
-// 边界：Mod 旧记录可能只保存相对 Mod 目录的 RelativePath，因此以 TargetPath 根目录边界为准；蓝图继续按 RelativePath 严格复核。
+// 使用：静默对账、状态复核和冲突处理在访问目标前调用。
+// 边界：新记录必须从当前根完整还原文件路径；仅登记在 plugins 根的旧 Mod 可以补一级目录。
+// 逻辑流：1. 校验原始相对路径 => 2. 按登记根严格匹配 => 3. 旧纳管记录从 plugins 下提取一级目录后再次精确匹配。
 func (service *EnvironmentManagerService) syncedRecordTargetMatchesCurrentRoot(record environmentModel.EnvSyncedFile, currentRoot string) bool {
-	if !fileops.IsSubPath(currentRoot, record.TargetPath) {
+	relative := filepath.FromSlash(record.RelativePath)
+	if !filepath.IsAbs(currentRoot) || !filepath.IsLocal(relative) || relative == "." || !fs.ValidPath(filepath.ToSlash(relative)) {
 		return false
 	}
-	if record.Kind == "mod" {
-		expected := filepath.Join(currentRoot, filepath.FromSlash(record.RelativePath))
-		if sameCleanPath(record.TargetPath, expected) {
-			return true
-		}
-		legacy := filepath.Join(currentRoot, "plugins", filepath.FromSlash(record.RelativePath))
-		return sameCleanPath(record.TargetPath, legacy)
+	if sameCleanPath(record.TargetRootPath, currentRoot) {
+		return sameCleanPath(record.TargetPath, filepath.Join(currentRoot, relative))
 	}
-	expectedTarget := filepath.Join(currentRoot, filepath.FromSlash(record.RelativePath))
-	return sameCleanPath(record.TargetPath, expectedTarget)
+	pluginsRoot := filepath.Join(currentRoot, "plugins")
+	if record.Kind != "mod" || !sameCleanPath(record.TargetRootPath, pluginsRoot) {
+		return false
+	}
+	rel, err := filepath.Rel(pluginsRoot, record.TargetPath)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return false
+	}
+	if sameCleanPath(record.TargetPath, filepath.Join(pluginsRoot, relative)) {
+		return true
+	}
+	modDir, _, hasChild := strings.Cut(filepath.ToSlash(rel), "/")
+	return hasChild && sameCleanPath(record.TargetPath, filepath.Join(pluginsRoot, modDir, relative))
 }
 
+// modTargetRootMatches 职责：判断登记根是否为当前 BepInEx 或其历史 plugins 根。
+// 使用：复核与禁用前核对 Mod 归属；边界：空根无效，具体文件仍须单独校验。
 func modTargetRootMatches(recorded, current string) bool {
-	return sameCleanPath(recorded, current) || sameCleanPath(recorded, filepath.Join(current, "plugins"))
+	return current != "" && (sameCleanPath(recorded, current) || sameCleanPath(recorded, filepath.Join(current, "plugins")))
 }
 
 // markEnvItemState 更新单个资源状态。
@@ -702,8 +726,12 @@ func (service *EnvironmentManagerService) currentTargetRootForKind(kind string) 
 	}
 }
 
-// normalizeBepInExRoot 将标准 plugins 根统一为 BepInEx 根，兼容历史配置。
+// normalizeBepInExRoot 职责：将标准 plugins 根统一为 BepInEx 根，兼容历史配置。
+// 使用：Mod 纳管、启停与状态复核共用；边界：未配置时保留空值，不回退到工作目录。
 func normalizeBepInExRoot(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
 	clean := filepath.Clean(path)
 	if strings.EqualFold(filepath.Base(clean), "plugins") && strings.EqualFold(filepath.Base(filepath.Dir(clean)), "BepInEx") {
 		return filepath.Dir(clean)

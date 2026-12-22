@@ -11,7 +11,7 @@ import systemModel "DysonSphereBox/constant/logging"
 // 使用：ConfigurationService.SetConfig 在配置成功保存并完成必要运行时刷新后调用。
 // 边界：不保存配置值；主题等已知界面偏好保存不产生日志，其它配置变更保留审计。
 func RecordSetConfigSuccess(group string, key string) {
-	if group == "System" && key == "AppTheme" {
+	if group == "System" && (key == "AppTheme" || key == "DisplayScale") {
 		return
 	}
 	RecordLogSilently(LogEntry{

@@ -218,8 +218,7 @@ const barToneClass = computed(() => {
   }
 
   &:hover :deep(.market-cover__img),
-  &:hover :deep(.market-cover__base),
-  &:hover :deep(.market-cover__emblem) {
+  &:hover :deep(.market-cover__base) {
     transform: scale(1.025);
     transition-duration: 420ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -257,8 +256,7 @@ const barToneClass = computed(() => {
   background: var(--ds-bg-panel);
 
   :deep(.market-cover__img),
-  :deep(.market-cover__base),
-  :deep(.market-cover__emblem) {
+  :deep(.market-cover__base) {
     transition:
       opacity 220ms ease-out,
       transform 420ms cubic-bezier(0.22, 1, 0.36, 1);

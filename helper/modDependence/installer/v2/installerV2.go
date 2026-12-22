@@ -7,9 +7,11 @@ package v2
 import (
 	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
 	"DysonSphereBox/helper/modDependence/installer/contract"
+	"DysonSphereBox/helper/modDependence/installer/shared"
 	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
+	"DysonSphereBox/helper/modDependence/modownership"
 	"context"
 	"fmt"
 	"strings"
@@ -59,6 +61,9 @@ func InstallResolvedRemoteModPackageWithOptions(targetPackageKey string, options
 	installCtx, unregisterInstallCancellation := cancel.Register(targetPackageKey)
 	defer unregisterInstallCancellation()
 
+	if err := guardRemoteSource(targetPackageKey); err != nil {
+		return nil, nil, err
+	}
 	remote, err := resolve(installCtx)
 	if err != nil {
 		if cancelled := cancel.Check(installCtx); cancelled != nil {
@@ -101,6 +106,9 @@ func installRemoteModPackageWithOptionsAndContext(installCtx context.Context, pa
 		}
 		return nil, err
 	}
+	if err := guardRemoteSource(pack.Key); err != nil {
+		return nil, err
+	}
 	if options.ResetSession {
 		if !options.ForceRootReinstall {
 			if result, err := reuseInstalledRoot(pack); result != nil || err != nil {
@@ -127,4 +135,22 @@ func installRemoteModPackageWithOptionsAndContext(installCtx context.Context, pa
 	}
 
 	return completeRemotePackageInstall(installCtx, pack, preparation, results)
+}
+
+// guardRemoteSource 职责：在复用、覆盖状态或请求更新索引前拒绝操作暂停项。使用：普通安装、恢复和版本更新。边界：活动来源仍需按文件计划复核。
+func guardRemoteSource(key string) error {
+	db, err := shared.RequireDatabase()
+	if err != nil {
+		return err
+	}
+	status, err := modownership.ReadStatus(db)
+	if err != nil {
+		return err
+	}
+	for _, paused := range status.PausedKeys() {
+		if key == paused || modownership.Identity(key) != "" && modownership.Identity(key) == modownership.Identity(paused) {
+			return fmt.Errorf("该市场模组已备份，请先禁用当前本机版本")
+		}
+	}
+	return nil
 }

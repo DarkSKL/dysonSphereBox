@@ -30,8 +30,4 @@ const (
 	PathWithdraw = "/client/feedback/withdraw"
 	// PathSeen 用于请求留言已读接口，路径相对于已配置服务器。
 	PathSeen = "/client/feedback/seen"
-	// PathNotices 用于请求提醒列表接口，路径相对于已配置服务器。
-	PathNotices = "/client/feedback/notices"
-	// PathReadNotice 用于请求提醒已读接口，路径相对于已配置服务器。
-	PathReadNotice = "/client/feedback/readNotice"
 )

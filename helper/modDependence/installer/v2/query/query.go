@@ -11,6 +11,7 @@ import (
 	installConstant "DysonSphereBox/constant/modDependence/install"
 	"DysonSphereBox/helper/modDependence/installer/contract"
 	"DysonSphereBox/helper/modDependence/installer/shared"
+	"DysonSphereBox/helper/modDependence/modownership"
 	modDependenceModel "DysonSphereBox/model/modDependence/installed"
 	"gorm.io/datatypes"
 )
@@ -37,7 +38,17 @@ func ListInstalledPackageKeys() ([]string, error) {
 	if err := db.Model(&modDependenceModel.ModInstalledPackage{}).Where("install_state = ? OR install_state = '' OR install_state IS NULL", string(installConstant.StateInstalled)).Order("package_key ASC").Pluck("package_key", &keys).Error; err != nil {
 		return nil, err
 	}
-	return keys, nil
+	status, err := modownership.ReadStatus(db)
+	if err != nil {
+		return nil, err
+	}
+	active := keys[:0]
+	for _, key := range keys {
+		if !status.PausedPackage(key) {
+			active = append(active, key)
+		}
+	}
+	return active, nil
 }
 
 // ListManagedBepInExRelativePaths 返回安装器登记的全部 BepInEx 相对路径。
@@ -45,12 +56,8 @@ func ListInstalledPackageKeys() ([]string, error) {
 // 使用：环境服务在向游戏目录写入五路模组文件前调用。
 // 边界：只读安装文件记录，不扫描磁盘、不修改安装状态。
 func ListManagedBepInExRelativePaths() (map[string]struct{}, error) {
-	db, err := shared.RequireDatabase()
+	rows, err := currentManagedPaths()
 	if err != nil {
-		return nil, err
-	}
-	rows := make([]string, 0)
-	if err := db.Model(&modDependenceModel.ModInstalledFile{}).Distinct("relative_path").Pluck("relative_path", &rows).Error; err != nil {
 		return nil, err
 	}
 	result := make(map[string]struct{}, len(rows))

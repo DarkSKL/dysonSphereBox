@@ -7,6 +7,7 @@ import {
   createForumRequestId,
   fetchForumBlueprintCode,
   ForumError,
+  forumAuthorTarget,
   forumReviewTarget,
   forumSelfStudioTarget,
   getForumLocalDraft,
@@ -14,6 +15,7 @@ import {
   importForumMod,
   importForumSave,
   locateForumReply,
+  type PublishForumReplyPayload,
   releaseForumLocalPreviews,
   setPendingForumModTarget,
   verifyForumResource,
@@ -42,6 +44,7 @@ import {
   countForumEmojis,
   extractMentionedUserIds,
   extractReferencedResourceSlots,
+  isImageResourceSlot,
   isNumericResourceSlot,
   isTakenDownSlot,
   summarizeDraftResources,
@@ -197,6 +200,11 @@ function serializeLocalBindings(bindings: ForumDraftBindings): string {
   })
 }
 
+// 发帖和回复按蓝图来源、名称、文件路径与编码判定草稿是否变化，原样重试复用请求标识。
+function blueprintSignature(blueprint: ForumDraftBindings['blueprint']): string[] | null {
+  return blueprint ? [blueprint.mode, blueprint.name, blueprint.file?.path ?? '', blueprint.blueprintCode ?? ''] : null
+}
+
 function buildPostDraftSignature(params: {
   editingPostId: number
   coverAction: ForumCoverAction
@@ -219,9 +227,7 @@ function buildPostDraftSignature(params: {
     plainKeepIds: params.plainKeepIds,
     images: Object.keys(params.bindings.images).sort().map((slot) => [slot, params.bindings.images[slot]?.path]),
     video: params.bindings.video?.path ?? '',
-    blueprint: params.bindings.blueprint
-      ? [params.bindings.blueprint.mode, params.bindings.blueprint.name, params.bindings.blueprint.file?.path ?? '', params.bindings.blueprint.blueprintCode ?? '']
-      : null,
+    blueprint: blueprintSignature(params.bindings.blueprint),
     mod: params.bindings.mod
       ? [params.bindings.mod.mode, params.bindings.mod.file?.path ?? '', params.bindings.mod.namespace ?? '', params.bindings.mod.packageName ?? '', params.bindings.mod.version ?? '', params.bindings.mod.url ?? '']
       : null,
@@ -235,7 +241,20 @@ function buildReplyDraftSignature(postId: number, body: string, bindings: ForumD
     replyToReplyId,
     body,
     images: Object.keys(bindings.images).sort().map((slot) => [slot, bindings.images[slot]?.path]),
+    blueprint: blueprintSignature(bindings.blueprint),
   })
+}
+
+// 两种回复入口只提交已绑定的图片和一份蓝图，文件模式只向桌面桥传递本地路径。
+function buildReplyAttachments(bindings: ForumDraftBindings): Pick<PublishForumReplyPayload, 'images' | 'blueprint' | 'blueprintFilePath'> {
+  const {blueprint} = bindings
+  return {
+    images: Object.entries(bindings.images)
+      .filter(([, file]) => Boolean(file?.path))
+      .map(([slot, file]) => ({slot, path: file.path})),
+    blueprint: blueprint?.mode === 'inline' ? {name: blueprint.name, blueprintCode: blueprint.blueprintCode || ''} : undefined,
+    blueprintFilePath: blueprint?.mode === 'file' ? blueprint.file?.path : undefined,
+  }
 }
 
 export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = () => 0) {
@@ -559,7 +578,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     lastError: '',
   })
 
-  // 底部主楼回复草稿状态（保留重试 requestId 与已选图片）
+  // 底部主楼回复草稿状态（保留重试 requestId 与已选图片、蓝图）
   const replyDraft = reactive({
     body: '',
     bindings: createEmptyBindings(),
@@ -2010,18 +2029,30 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   // =============== 提交前资源标签与配额校验 ===============
-  function validateDraftBindings(body: string, bindings: ForumDraftBindings, allowPostOnlyResources: boolean): string | null {
-    // 兜底清理任何已不在正文中的本地附件，确保不会因滞留绑定阻断提交。
-    pruneAndReleaseUnreferencedBindings(body, bindings, allowPostOnlyResources)
+  // 各入口先清理未引用的附件，再校验有效槽位。回复仅接受本地图片与单个 blueprint 槽位。
+  function validateDraftBindings(
+    body: string,
+    bindings: ForumDraftBindings,
+    allowPostOnlyResources: boolean,
+    allowBlueprint = allowPostOnlyResources,
+  ): string | null {
     const referenced = new Set(extractReferencedResourceSlots(body))
     const boundLocalSlots = new Set<string>()
 
+    if (!allowPostOnlyResources && (bindings.video || bindings.mod || bindings.save)) {
+      return '回复仅支持图片和蓝图，请移除视频、模组或存档。'
+    }
     for (const slot of Object.keys(bindings.images)) {
-      if (bindings.images[slot]) boundLocalSlots.add(slot)
+      if (isImageResourceSlot(slot) && bindings.images[slot]?.path) boundLocalSlots.add(slot)
+    }
+    if (allowBlueprint && bindings.blueprint) {
+      if (bindings.blueprint.mode === 'file' && !bindings.blueprint.file?.path?.trim()) {
+        return '请重新选择蓝图文件后再提交。'
+      }
+      boundLocalSlots.add('blueprint')
     }
     if (allowPostOnlyResources) {
       if (bindings.video) boundLocalSlots.add('video')
-      if (bindings.blueprint) boundLocalSlots.add('blueprint')
       if (bindings.mod) boundLocalSlots.add('mod')
       if (bindings.save) boundLocalSlots.add('save')
     }
@@ -2302,8 +2333,8 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.warning(`回复正文不能超过 ${replyLimits.bodyMaxChars.toLocaleString('en-US')} 个字符`)
       return
     }
-    pruneAndReleaseUnreferencedBindings(replyDraft.body, replyDraft.bindings, false)
-    const bindingError = validateDraftBindings(replyDraft.body, replyDraft.bindings, false)
+    pruneAndReleaseUnreferencedBindings(replyDraft.body, replyDraft.bindings, false, true)
+    const bindingError = validateDraftBindings(replyDraft.body, replyDraft.bindings, false, true)
     if (bindingError) {
       message.warning(bindingError)
       return
@@ -2328,17 +2359,13 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     const key = accountSessionKey.value
 
     try {
-      const images = Object.entries(replyDraft.bindings.images)
-        .filter(([, file]) => Boolean(file?.path))
-        .map(([slot, file]) => ({slot, path: file.path}))
-
       const created = await forumActions.publishReply({
         postId,
         requestId: replyDraft.requestId,
         body: replyDraft.body,
         bodyFormat: 'markdown',
         replyToReplyId: 0,
-        images,
+        ...buildReplyAttachments(replyDraft.bindings),
       })
 
       if (key !== accountSessionKey.value) return
@@ -2377,8 +2404,8 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
       message.warning(`回复正文不能超过 ${replyLimits.bodyMaxChars.toLocaleString('en-US')} 个字符`)
       return
     }
-    pruneAndReleaseUnreferencedBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false)
-    const bindingError = validateDraftBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false)
+    pruneAndReleaseUnreferencedBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false, true)
+    const bindingError = validateDraftBindings(inlineReplyDraft.body, inlineReplyDraft.bindings, false, true)
     if (bindingError) {
       message.warning(bindingError)
       return
@@ -2404,17 +2431,13 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     const key = accountSessionKey.value
 
     try {
-      const images = Object.entries(inlineReplyDraft.bindings.images)
-        .filter(([, file]) => Boolean(file?.path))
-        .map(([slot, file]) => ({slot, path: file.path}))
-
       const created = await forumActions.publishReply({
         postId,
         requestId: inlineReplyDraft.requestId,
         body: inlineReplyDraft.body,
         bodyFormat: 'markdown',
         replyToReplyId,
-        images,
+        ...buildReplyAttachments(inlineReplyDraft.bindings),
       })
 
       if (key !== accountSessionKey.value) return
@@ -2661,8 +2684,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     replyDraft.submitting
     || Boolean(replyDraft.body)
     || Object.keys(replyDraft.bindings.images).length > 0
+    || Boolean(replyDraft.bindings.blueprint)
     || inlineReplyDraft.rootReplyId > 0
     || inlineReplyDraft.submitting
+    || Boolean(inlineReplyDraft.bindings.blueprint)
   ))
 
   function canRefresh(): boolean {
@@ -3063,6 +3088,18 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     return false
   }
 
+  function consumeAuthorTarget(): boolean {
+    if (entry !== 'forum') return false
+    const target = forumAuthorTarget.value
+    if (!active.value || !target) return false
+    forumAuthorTarget.value = null
+    if (target.sessionKey === accountSessionKey.value && target.authorId > 0) {
+      void openAuthorProfile(target.authorId, true, true)
+      return true
+    }
+    return false
+  }
+
   function consumeSelfStudioTarget(): boolean {
     if (entry !== 'profile') return false
     const target = forumSelfStudioTarget.value
@@ -3081,6 +3118,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   watch(forumReviewTarget, consumeReviewTarget, {flush: 'post'})
+  watch(forumAuthorTarget, consumeAuthorTarget, {flush: 'post'})
   watch(forumSelfStudioTarget, consumeSelfStudioTarget, {flush: 'post'})
   watch([pendingShareCode, active, accountSessionKey, serverAddressReady], consumeShareTarget, {flush: 'post'})
 
@@ -3093,6 +3131,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
     if (entry === 'forum') {
       if (consumeShareTarget()) return
       if (consumeReviewTarget()) return
+      if (consumeAuthorTarget()) return
       if (viewMode.value === 'detail' && detailReviewWaiting.value && detailReviewWaiting.value.postId === currentPostId.value && detailReviewWaiting.value.phase === 'polling') {
         void retryPostReviewCheck()
         return

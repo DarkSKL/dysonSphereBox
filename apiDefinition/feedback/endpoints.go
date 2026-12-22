@@ -22,15 +22,13 @@ var (
 	// ImageAPI 职责：鉴权读取反馈图；使用：媒体代理；边界：只允许受控 OSS 跳转。
 	ImageAPI = imageAPI("feedback.image", http.MethodGet)
 	// ImageHeadAPI 职责：读取相同图片的元数据；使用：媒体代理；边界：不读取正文。
-	ImageHeadAPI  = imageAPI("feedback.imageHead", http.MethodHead)
-	PublishAPI    = uploadAPI("feedback.publish", "发布反馈", PathPublish)
-	EditAPI       = uploadAPI("feedback.edit", "编辑反馈", PathEdit)
-	ReplyAPI      = uploadAPI("feedback.reply", "回复反馈", PathReply)
-	LikeAPI       = feedbackAPI("feedback.like", "更新反馈点赞", http.MethodPost, PathLike)
-	WithdrawAPI   = feedbackAPI("feedback.withdraw", "撤回反馈", http.MethodPost, PathWithdraw)
-	SeenAPI       = feedbackAPI("feedback.seen", "确认查看反馈", http.MethodPost, PathSeen)
-	NoticesAPI    = feedbackAPI("feedback.notices", "查询反馈提醒", http.MethodGet, PathNotices)
-	ReadNoticeAPI = feedbackAPI("feedback.readNotice", "确认反馈提醒", http.MethodPost, PathReadNotice)
+	ImageHeadAPI = imageAPI("feedback.imageHead", http.MethodHead)
+	PublishAPI   = uploadAPI("feedback.publish", "发布反馈", PathPublish)
+	EditAPI      = uploadAPI("feedback.edit", "编辑反馈", PathEdit)
+	ReplyAPI     = uploadAPI("feedback.reply", "回复反馈", PathReply)
+	LikeAPI      = feedbackAPI("feedback.like", "更新反馈点赞", http.MethodPost, PathLike)
+	WithdrawAPI  = feedbackAPI("feedback.withdraw", "撤回反馈", http.MethodPost, PathWithdraw)
+	SeenAPI      = feedbackAPI("feedback.seen", "确认查看反馈", http.MethodPost, PathSeen)
 )
 
 // feedbackAPI 固定反馈接口的认证、响应形状及资源上限。
@@ -59,5 +57,5 @@ func uploadAPI(id, description, path string) *api.ApiDesc {
 // Endpoints 职责：提供反馈请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{MapAPI, PreviewAPI, PreviewsAPI, DetailAPI, MineAPI, PublishAPI,
-		EditAPI, ReplyAPI, LikeAPI, WithdrawAPI, SeenAPI, NoticesAPI, ReadNoticeAPI, ImageAPI, ImageHeadAPI}
+		EditAPI, ReplyAPI, LikeAPI, WithdrawAPI, SeenAPI, ImageAPI, ImageHeadAPI}
 }

@@ -12,6 +12,14 @@ import (
 	"DysonSphereBox/apiDefinition/community"
 )
 
+// 职责：共享市场治理相对路径；使用：端点和缓存来源；边界：仅拼接已验证会话前缀。
+const (
+	// pathModerateTakeDown 职责：定位治理下架；使用：POST；边界：ID 为资源编号。
+	pathModerateTakeDown = "moderation/resources/{{ID}}/take-down"
+	// pathModerateHideReview 职责：定位评价区治理；使用：POST；边界：ID 始终为评价编号。
+	pathModerateHideReview = "moderation/reviews/{{ID}}/hide"
+)
+
 // ReadEndpoint 职责：绑定同一查询的两个身份；使用：调用 For；边界：登录请求失败不回落游客。
 type ReadEndpoint struct {
 	public, client *api.ApiDesc
@@ -34,6 +42,8 @@ func endpoint(method, path string, auth api.AuthMode) *api.ApiDesc {
 	d := &api.ApiDesc{ID: "market:" + method + ":" + prefix + path, URL: prefix + path, Method: method, Auth: auth,
 		Timeout: 15 * time.Second, Sensitive: true, Envelope: api.EnvelopePolicy{RequireData: true, ObjectData: true, RenewOnHTTPError: true, PasswordFlag: true}}
 	switch {
+	case path == pathModerateTakeDown || path == pathModerateHideReview:
+		d.RequestLimit = 16 << 10
 	case path == "media/{{ID}}":
 		d.Response = api.RangeResponse
 		d.OSSRedirect = true
@@ -46,6 +56,9 @@ func endpoint(method, path string, auth api.AuthMode) *api.ApiDesc {
 		d.UploadTimeout = 15 * time.Minute
 	case path == "mods/meta":
 		d.ResponseLimit = 16 << 20
+	case path == "resources/{{ID}}/blueprint-preview":
+		// 单蓝图和球壳预览均返回完整编码，另为 JSON 外壳与元数据预留空间。
+		d.ResponseLimit = 24 << 20
 	}
 	if method == http.MethodGet && d.Response == api.JSONResponse {
 		d.ShareRequest = true
@@ -77,22 +90,28 @@ func mutationSources(path string) []api.CacheSource {
 	takeDown := func(target bool) api.CacheSource {
 		return api.CacheSource{API: community.MarketTakeDownResourceID, MatchTarget: target}
 	}
+	moderateTakeDown := func(target bool) api.CacheSource {
+		return write(http.MethodPost, pathModerateTakeDown, target)
+	}
+	// 隐藏请求的路径编号指向评价，不能用它匹配所属资源的详情和评价分页。
+	hideReview := write(http.MethodPost, pathModerateHideReview, false)
 	switch path {
 	case "home", "resources", "my/resources", "my/overview":
-		return []api.CacheSource{publish, update(false), takeDown(false),
+		return []api.CacheSource{publish, update(false), takeDown(false), moderateTakeDown(false), hideReview,
 			write("POST", "resources/{{ID}}/like", false),
 			write("PUT", "resources/{{ID}}/reviews/me", false), write("DELETE", "resources/{{ID}}/reviews/me", false)}
 	case "resources/{{ID}}", "resources/{{ID}}/reviews":
-		return []api.CacheSource{update(true), takeDown(true), write("POST", "resources/{{ID}}/like", true),
+		return []api.CacheSource{update(true), takeDown(true), moderateTakeDown(true), hideReview,
+			write("POST", "resources/{{ID}}/like", true),
 			write("PUT", "resources/{{ID}}/reviews/me", true), write("DELETE", "resources/{{ID}}/reviews/me", true),
 			write("PUT", "reviews/{{ID}}/reply", false), write("DELETE", "reviews/{{ID}}/reply", false)}
 	case "resources/{{ID}}/blueprint-preview":
-		return []api.CacheSource{update(true), takeDown(true)}
+		return []api.CacheSource{update(true), takeDown(true), moderateTakeDown(true)}
 	case "mods/meta":
-		return []api.CacheSource{publish, update(false), takeDown(false),
+		return []api.CacheSource{publish, update(false), takeDown(false), moderateTakeDown(false),
 			write("POST", "mods/like", false), write("POST", "mods/category-votes", false)}
 	case "shares/{{Code}}":
-		return []api.CacheSource{update(false), takeDown(false)}
+		return []api.CacheSource{update(false), takeDown(false), moderateTakeDown(false), hideReview}
 	default:
 		return nil
 	}
@@ -139,6 +158,10 @@ var (
 	UpdateAPI = endpoint(http.MethodPut, "resources/{{ID}}", api.AuthVerified)
 	// TakeDownAPI 职责：作者下架；使用：市场服务；边界：仅登录用户。
 	TakeDownAPI = endpoint(http.MethodDelete, "resources/{{ID}}", api.AuthVerified)
+	// ModerateTakeDownAPI 职责：治理下架资源；使用：市场详情；边界：服务端校验权限与作者保护。
+	ModerateTakeDownAPI = endpoint(http.MethodPost, pathModerateTakeDown, api.AuthVerified)
+	// ModerateHideReviewAPI 职责：隐藏评价或作者回复；使用：市场评价区；边界：服务端按目标校验权限。
+	ModerateHideReviewAPI = endpoint(http.MethodPost, pathModerateHideReview, api.AuthVerified)
 	// LikeAPI 职责：设置点赞；使用：市场服务；边界：仅登录用户。
 	LikeAPI = endpoint(http.MethodPost, "resources/{{ID}}/like", api.AuthVerified)
 	// ReviewAPI 职责：提交评价；使用：市场服务；边界：仅登录用户。
@@ -161,7 +184,9 @@ var (
 
 // Endpoints 职责：交付完整接口目录；使用：启动时校验；边界：不发起请求。
 func Endpoints() []*api.ApiDesc {
-	all := []*api.ApiDesc{CategoriesAPI, MineAPI, OverviewAPI, DownloadAPI, PublishAPI, UpdateAPI, TakeDownAPI, LikeAPI, ReviewAPI, DeleteReviewAPI, ReplyAPI, DeleteReplyAPI, ShareAPI, ReportAPI, ModLikeAPI, VoteAPI}
+	all := []*api.ApiDesc{CategoriesAPI, MineAPI, OverviewAPI, DownloadAPI, PublishAPI, UpdateAPI, TakeDownAPI,
+		ModerateTakeDownAPI, ModerateHideReviewAPI, LikeAPI, ReviewAPI, DeleteReviewAPI, ReplyAPI, DeleteReplyAPI,
+		ShareAPI, ReportAPI, ModLikeAPI, VoteAPI}
 	for _, r := range []ReadEndpoint{LimitsAPI, HomeAPI, DetailAPI, CoverAPI, MediaAPI, MediaHeadAPI, PreviewAPI, ReviewsAPI, ResolveAPI, ModMetaAPI} {
 		all = append(all, r.public, r.client)
 	}

@@ -22,10 +22,6 @@ export function Mine(arg1) {
   return window['go']['feedback']['FeedbackService']['Mine'](arg1);
 }
 
-export function Notices(arg1) {
-  return window['go']['feedback']['FeedbackService']['Notices'](arg1);
-}
-
 export function PrepareImages(arg1, arg2) {
   return window['go']['feedback']['FeedbackService']['PrepareImages'](arg1, arg2);
 }
@@ -40,10 +36,6 @@ export function Previews(arg1) {
 
 export function Publish(arg1) {
   return window['go']['feedback']['FeedbackService']['Publish'](arg1);
-}
-
-export function ReadNotice(arg1) {
-  return window['go']['feedback']['FeedbackService']['ReadNotice'](arg1);
 }
 
 export function ReleaseLocalPreviews(arg1) {

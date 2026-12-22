@@ -5,14 +5,20 @@ package environment
 // 边界：只读取包、资源库、游戏目录和安装记录，不执行启用、安装或删除。
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"DysonSphereBox/core"
 	"DysonSphereBox/helper/environment"
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
+	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
+	"DysonSphereBox/helper/modDependence/installer/v2/installstore"
 	v2Query "DysonSphereBox/helper/modDependence/installer/v2/query"
+	"DysonSphereBox/helper/modDependence/modownership"
+	environmentModel "DysonSphereBox/model/environment"
+	installedModel "DysonSphereBox/model/modDependence/installed"
 )
 
 // ModDependencyItem 描述单条依赖的本机状态。
@@ -41,55 +47,82 @@ func (service *EnvironmentManagerService) InspectModPackage(path string) (enviro
 	return environment.InspectModSource(path)
 }
 
-// CheckModDependencies 比对安装器、客户端库和游戏侧真实文件，返回依赖状态报告。
+// CheckModDependencies 职责：比对安装器、客户端库和游戏侧真实文件，返回依赖状态报告。
+// 使用：资源页在启用 Mod 前检查所需框架及依赖；边界：不安装依赖，库路径无效时停止检查。
+// 逻辑流：1. 核实框架 => 2. 优先读取已安装组件，兼容历史主包 => 3. 索引库和游戏清单 => 4. 比较身份及版本。
 func (service *EnvironmentManagerService) CheckModDependencies(required string, dependencies []string) (ModDependencyReport, error) {
-	root := environment.Resolver{}.ResolveModRoot()
-	gameDir := ""
+	resolver := environment.Resolver{}
+	root := resolver.ResolveModRoot()
+	report := ModDependencyReport{BepInExRequired: required, Items: []ModDependencyItem{}}
 	if root.Path != "" {
-		gameDir = filepath.Dir(filepath.Dir(root.Path))
+		status := bepinexStatus.CheckBepInExStatus(filepath.Dir(filepath.Dir(root.Path)))
+		report.BepInExInstalled, report.BepInExVersion = status.Installed, status.InstalledVersion
 	}
-	status := bepinexStatus.CheckBepInExStatus(gameDir)
-	report := ModDependencyReport{BepInExInstalled: status.Installed, BepInExVersion: status.InstalledVersion, BepInExRequired: required, Items: []ModDependencyItem{}}
+	if len(dependencies) == 0 {
+		return report, nil
+	}
+
+	// 间接安装的组件不一定存在同名主包；有组件时按真实版本判断，旧主包键不能重新证明另一版本。
+	components, err := installstore.InstalledThunderstoreComponents()
+	if err != nil {
+		return report, err
+	}
+	status, err := modownership.ReadStatus(core.GLOBAL.DB)
+	if err != nil {
+		return report, err
+	}
+	remote, local, managed, err := service.currentDependencyFiles(normalizeBepInExRoot(root.Path))
+	if err != nil {
+		return report, err
+	}
+	index := make(environment.ModDependencyIndex)
+	for identity, component := range components {
+		if !remote[component.ComponentKey] || status.PausedPackage(component.ComponentKey) {
+			delete(components, identity)
+			continue
+		}
+		index.AddInstalled(component.ComponentKey, component.Namespace, component.Name, component.Version)
+	}
 	installed, err := v2Query.ListInstalledPackageKeys()
 	if err != nil {
 		return report, err
 	}
-	installedSet := map[string]struct{}{}
 	for _, key := range installed {
-		for _, normalized := range dependencyKeys(key) {
-			installedSet[normalized] = struct{}{}
+		if !remote[key] || status.PausedPackage(key) {
+			continue
+		}
+		if _, ok := components[modownership.Identity(key)]; !ok {
+			index.AddInstalled(key, "", "", "")
 		}
 	}
+
 	mods, err := service.ListMods("")
 	if err != nil {
 		return report, err
 	}
-	byName := map[string]EnvironmentModItem{}
-	libraryRoot, _ := (environment.Resolver{}).LibraryRoot("plugins")
 	for _, mod := range mods {
-		for _, key := range []string{mod.Name, mod.Author + "-" + mod.Name, filepath.Base(filepath.FromSlash(mod.LibraryPath))} {
-			if strings.Trim(key, "-") != "" {
-				byName[strings.ToLower(key)] = mod
-			}
+		if !mod.Supported {
+			continue
 		}
-		indexLibraryManifestNames(byName, mod, filepath.Join(filepath.Dir(libraryRoot), filepath.FromSlash(mod.LibraryPath)))
+		modRoot, err := resolver.ResolveLibraryPath("mod", mod.LibraryPath)
+		if err != nil {
+			return report, err
+		}
+		paused, _ := status.LocalState(mod.ID)
+		enabled := mod.State == environment.EnvironmentStateEnabled && !paused && local[mod.ID]
+		index.AddFiles(modRoot, mod.ID, enabled, nil)
 	}
+	index.AddFiles(root.Path, "", true, managed)
+
 	for _, raw := range dependencies {
-		item := dependencyItem(raw)
-		if dependencySetContains(installedSet, raw) {
-			item.Status, item.Source = "installed", "thunderstore"
-		} else if mod, ok := lookupDependencyMod(byName, raw, item); ok {
-			item.LibraryItemID = mod.ID
-			item.Status = "installed"
-			item.Source = "library"
-			if mod.State != environment.EnvironmentStateEnabled {
-				item.Status = "disabled"
-				report.DisabledCount++
-			}
-		} else if dependencyExistsInGame(root.Path, item.Name) {
-			item.Status, item.Source = "installed", "game"
-		} else {
-			item.Status, item.Source = "missing", "unknown"
+		id := environment.ParseModRequirement(raw)
+		item := ModDependencyItem{Raw: raw, Owner: id.Owner, Name: id.Name, Version: id.Version}
+		item.Status, item.Source, item.LibraryItemID = index.Lookup(id)
+		switch item.Status {
+		case "disabled":
+			report.DisabledCount++
+		case "missing", "versionMismatch", "unverified":
+			// 保持旧界面的未满足提示，新界面可按每项状态区分缺失、版本不符与证据不足。
 			report.MissingCount++
 		}
 		report.Items = append(report.Items, item)
@@ -97,111 +130,62 @@ func (service *EnvironmentManagerService) CheckModDependencies(required string, 
 	return report, nil
 }
 
-func indexLibraryManifestNames(index map[string]EnvironmentModItem, item EnvironmentModItem, root string) {
-	if root == "" {
-		return
+// currentDependencyFiles 职责：按当前游戏根核对安装组件和本机资源的实际文件，并标记不能当作外部模组重复识别的目录。
+// 使用：依赖检查读取一次两类清单。边界：不触碰其它游戏目录，不重新计算全库哈希，缺少记录或目标不能证明已启用。
+// 逻辑流：限定当前根 => 排除托管路径的外部回退 => 检查路径证据和普通文件 => 仅完整的组件或库项可用。
+func (service *EnvironmentManagerService) currentDependencyFiles(root string) (remote, local, managed map[string]bool, err error) {
+	if !filepath.IsAbs(root) {
+		return nil, nil, nil, nil
 	}
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.EqualFold(entry.Name(), "manifest.json") {
-			return nil
-		}
-		raw, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil
-		}
-		var manifest map[string]interface{}
-		if json.Unmarshal(raw, &manifest) != nil {
-			return nil
-		}
-		name, _ := manifest["name"].(string)
-		author, _ := manifest["author"].(string)
-		for _, key := range []string{name, author + "-" + name} {
-			if strings.Trim(key, "-") != "" {
-				index[strings.ToLower(key)] = item
+	var installed []installedModel.ModInstalledFile
+	if err := core.GLOBAL.DB.Select("package_key", "component_key", "target_path", "relative_path", "file_size").Find(&installed).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	var synced []environmentModel.EnvSyncedFile
+	if err := core.GLOBAL.DB.Select("item_id", "kind", "target_path", "target_root_path", "relative_path", "file_size").Where("kind = ?", "mod").Find(&synced).Error; err != nil {
+		return nil, nil, nil, err
+	}
+
+	remote, local, managed = make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	record := func(present map[string]bool, key, target string, size int64, valid bool) {
+		managed[installpath.NormalizeForCompare(target)] = true
+		// 登记文件即使缺失，目录中的旧清单也不能让暂停或损坏的来源重新成为已安装项。
+		if rel, e := filepath.Rel(filepath.Join(root, "plugins"), target); e == nil && filepath.IsLocal(rel) {
+			if folder, _, nested := strings.Cut(filepath.ToSlash(rel), "/"); nested {
+				managed[installpath.NormalizeForCompare(filepath.Join(root, "plugins", folder))] = true
 			}
 		}
-		return nil
-	})
-}
-
-func dependencyItem(raw string) ModDependencyItem {
-	item := ModDependencyItem{Raw: raw, Status: "missing"}
-	if value := strings.TrimPrefix(strings.ToLower(raw), "thunderstore:"); strings.Contains(value, ":") {
-		parts := strings.Split(value, ":")
-		if len(parts) >= 2 {
-			item.Owner, item.Name = parts[0], parts[1]
-			return item
+		if previous, seen := present[key]; seen && !previous {
+			return
+		}
+		if !valid {
+			present[key] = false
+			return
+		}
+		info, e := os.Lstat(target)
+		present[key] = e == nil && info.Mode().IsRegular() && (size <= 0 || info.Size() == size)
+	}
+	for _, file := range installed {
+		if !filepath.IsAbs(file.TargetPath) || !fileops.IsSubPath(root, file.TargetPath) {
+			continue
+		}
+		key := file.ComponentKey
+		if key == "" {
+			key = file.PackageKey
+		}
+		rel, e := modownership.MarketRelative(root, file)
+		if !modownership.IsConfig(rel) {
+			record(remote, key, file.TargetPath, file.FileSize, e == nil)
 		}
 	}
-	parts := strings.Split(raw, "-")
-	if len(parts) >= 2 {
-		item.Owner, item.Name = parts[0], parts[1]
-		if len(parts) > 2 {
-			item.Version = strings.Join(parts[2:], "-")
+	for _, file := range synced {
+		if !filepath.IsAbs(file.TargetPath) || !fileops.IsSubPath(root, file.TargetPath) {
+			continue
 		}
-	} else {
-		item.Name = raw
-	}
-	return item
-}
-func dependencyExistsInGame(root, name string) bool {
-	if root == "" || name == "" {
-		return false
-	}
-	found := false
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || found {
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if strings.EqualFold(entry.Name(), "manifest.json") {
-			if raw, readErr := os.ReadFile(path); readErr == nil {
-				var manifest map[string]interface{}
-				if json.Unmarshal(raw, &manifest) == nil {
-					if value, ok := manifest["name"].(string); ok && strings.EqualFold(value, name) {
-						found = true
-					}
-				}
-			}
-			return nil
-		}
-		if strings.EqualFold(filepath.Ext(entry.Name()), ".dll") && strings.EqualFold(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())), name) {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-
-func dependencyKeys(raw string) []string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	keys := []string{value}
-	value = strings.TrimPrefix(value, "thunderstore:")
-	if parts := strings.Split(value, ":"); len(parts) >= 2 {
-		keys = append(keys, parts[0]+"-"+parts[1], parts[1], "thunderstore:"+parts[0]+":"+parts[1])
-		return keys
-	}
-	parts := strings.Split(value, "-")
-	if len(parts) >= 2 {
-		keys = append(keys, parts[0]+"-"+parts[1], parts[1], "thunderstore:"+parts[0]+":"+parts[1])
-	}
-	return keys
-}
-func dependencySetContains(set map[string]struct{}, raw string) bool {
-	for _, key := range dependencyKeys(raw) {
-		if _, ok := set[key]; ok {
-			return true
+		rel, e := modownership.Relative(root, file.TargetPath)
+		if !modownership.IsConfig(rel) {
+			record(local, file.ItemID, file.TargetPath, file.FileSize, e == nil && service.syncedRecordTargetMatchesCurrentRoot(file, root))
 		}
 	}
-	return false
-}
-func lookupDependencyMod(byName map[string]EnvironmentModItem, raw string, item ModDependencyItem) (EnvironmentModItem, bool) {
-	for _, key := range []string{raw, item.Owner + "-" + item.Name, item.Name} {
-		if mod, ok := byName[strings.ToLower(key)]; ok {
-			return mod, true
-		}
-	}
-	return EnvironmentModItem{}, false
+	return remote, local, managed, nil
 }

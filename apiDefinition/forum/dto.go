@@ -276,9 +276,9 @@ type MentionUserSearchPage struct {
 }
 
 // Reply 描述帖子下的单条可见回复（主楼或主楼下的二级子回复）。
-// 职责：承载回复上下层归属、作者信息、正文、Markdown 块、本回复图片资源、被提及用户与主楼子回复预览。
+// 职责：承载回复上下层归属、作者信息、正文、Markdown 块、图片与蓝图、被提及用户及主楼子回复预览。
 // 使用：帖子详情主楼回复分页、子回复分页及提交回复后的返回展示。
-// 边界：回复图片仅出现在本回复的 Resources 中；仅顶层主楼携带 SubReplyCount 与 SubReplies。
+// 边界：回复图片与蓝图仅出现在本回复的 Resources 中；仅顶层主楼携带 SubReplyCount 与 SubReplies。
 type Reply struct {
 	// LikeCount 职责：传递获赞数；使用：论坛互动视图；边界：缺省取零值。
 	LikeCount int64 `json:"likeCount"`
@@ -306,9 +306,9 @@ type Reply struct {
 	Body string `json:"body"`
 	// BodyFormat 职责：正文格式（plain 或 markdown）；使用：决定渲染方式；边界：缺省按 plain 处理。
 	BodyFormat string `json:"bodyFormat"`
-	// BodyBlocks 职责：Markdown 回复的块序列；使用：按位插入回复图片或下架占位；边界：plain 回复为空。
+	// BodyBlocks 职责：Markdown 回复的块序列；使用：按位插入图片、蓝图或下架占位；边界：plain 回复为空。
 	BodyBlocks []BodyBlock `json:"bodyBlocks,omitempty"`
-	// Resources 职责：本回复可见图片资源列表；使用：按 ID 绑定回复图片；边界：不包含已下架图片。
+	// Resources 职责：本回复可见资源列表；使用：按 ID 绑定图片与蓝图；边界：不包含已下架资源。
 	Resources []Resource `json:"resources,omitempty"`
 	// Mentions 职责：本回复正文中有效的被提及用户最新信息（按首次出现顺序）；使用：渲染最新 @ 昵称并跳转作者主页；边界：已不可用账号由服务端省略。
 	Mentions []MentionUser `json:"mentions,omitempty"`
@@ -576,13 +576,13 @@ type AuthorBannerResult struct {
 // UploadMyBannerRequest 描述上传或替换个人主页封面的桌面端入参。
 // 职责：携带当前账号会话键、文件名与纯 Base64 编码的图片内容。
 // 使用：ForumService.UploadMyBanner 接收裁剪器或选图器提交的图片数据。
-// 边界：支持 JPEG/PNG/WebP、体积不超过 2 MiB、宽高不超过 2560×1024；SessionKey 仅本机校验不透传远端。
+// 边界：支持 JPEG/PNG/WebP、体积受当前会话限制、宽高不超过 2560×1024；SessionKey 仅本机校验不透传远端。
 type UploadMyBannerRequest struct {
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话隔离；边界：不透传远端。
 	SessionKey string `json:"sessionKey"`
 	// FileName 职责：上传图片展示文件名；使用：构造 multipart 文件名；边界：为空时回退默认文件名。
 	FileName string `json:"fileName,omitempty"`
-	// ContentBase64 职责：图片原始字节的纯 Base64 文本（不含 data URL 前缀）；使用：Go 侧解码校验后以 banner 字段上传；边界：解码后不超过 2 MiB。
+	// ContentBase64 职责：图片原始字节的纯 Base64 文本（不含 data URL 前缀）；使用：Go 侧解码校验后以 banner 字段上传；边界：解码后不超过 MaxAuthorBannerBytes。
 	ContentBase64 string `json:"contentBase64"`
 }
 
@@ -734,7 +734,7 @@ type MyPostDetail struct {
 }
 
 // MyQuota 描述当前账号论坛托管文件存储配额。
-// 职责：承载已用字节数与配额上限（2 GiB）。
+// 职责：承载已用字节数与当前账号配额上限。
 // 使用：MyOverview.Quota 字段供创作管理左侧空间进度条展示。
 // 边界：包括帖子与回复的托管文件；解绑和删帖后立即扣减。
 type MyQuota struct {
@@ -1028,14 +1028,14 @@ type MentionUserSearchRequest struct {
 	PageSize int `json:"pageSize"`
 }
 
-// PublishBlueprintInput 描述发帖或编辑时以内联编码提交的蓝图信息。
-// 职责：对应 post JSON 中可选的 blueprint 字段。
+// PublishBlueprintInput 描述发帖、编辑或回复时以内联编码提交的蓝图信息。
+// 职责：对应 post 或 reply JSON 中可选的 blueprint 字段。
 // 使用：用户选择以蓝图编码方式插入蓝图时传入。
 // 边界：与 BlueprintFilePath 互斥。
 type PublishBlueprintInput struct {
-	// Name 职责：蓝图展示名称；使用：资源卡与导入命名；边界：非空。
+	// Name 职责：蓝图展示名称；使用：资源卡与导入命名；边界：去除两端空白后为 1 至 120 个字符。
 	Name string `json:"name"`
-	// BlueprintCode 职责：蓝图编码文本；使用：服务端校验与保存；边界：非空。
+	// BlueprintCode 职责：蓝图编码文本；使用：服务端校验与保存；边界：非空 UTF-8 文本，不含 NUL，大小受当前会话限制。
 	BlueprintCode string `json:"blueprintCode"`
 }
 
@@ -1070,7 +1070,7 @@ type PublishMediaSlot struct {
 // 使用：ForumService.PublishPost 接收前端草稿并构造 multipart 请求。
 // 边界：同一草稿重试应复用 RequestID；不直接透传本机路径给服务端。
 type PublishPostRequest struct {
-	// CoverJPEG 职责：保存裁剪后的 JPEG Base64；使用：桌面桥传递独立封面；边界：≤ 1 MiB、960×540。
+	// CoverJPEG 职责：保存裁剪后的 JPEG Base64；使用：桌面桥传递独立封面；边界：960×540，体积不超过 MaxCoverBytes。
 	CoverJPEG string `json:"coverJpeg,omitempty"`
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话守卫；边界：不发送到服务端。
 	SessionKey string `json:"sessionKey"`
@@ -1086,15 +1086,15 @@ type PublishPostRequest struct {
 	BodyFormat string `json:"bodyFormat"`
 	// Blueprint 职责：可选内联蓝图编码；使用：与 BlueprintFilePath 二选一；边界：不可同时提供。
 	Blueprint *PublishBlueprintInput `json:"blueprint,omitempty"`
-	// BlueprintFilePath 职责：可选本地 .txt 蓝图路径；使用：以 blueprintFile 字段流式上传；边界：最大 512 KiB。
+	// BlueprintFilePath 职责：可选本地 .txt 蓝图路径；使用：以 blueprintFile 字段流式上传；边界：体积不超过 MaxBlueprintBytes。
 	BlueprintFilePath string `json:"blueprintFilePath,omitempty"`
 	// Mod 职责：可选 Thunderstore 市场引用；使用：与 ModFilePath 二选一；边界：不可同时提供。
 	Mod *PublishModInput `json:"mod,omitempty"`
-	// ModFilePath 职责：可选本地 .zip 模组路径；使用：以 modFile 字段流式上传；边界：最大 256 MiB。
+	// ModFilePath 职责：可选本地 .zip 模组路径；使用：以 modFile 字段流式上传；边界：体积不超过 MaxModBytes。
 	ModFilePath string `json:"modFilePath,omitempty"`
-	// SaveFilePath 职责：可选本地 .dsv 存档路径；使用：以 save 字段流式上传；边界：最大 512 MiB。
+	// SaveFilePath 职责：可选本地 .dsv 存档路径；使用：以 save 字段流式上传；边界：体积不超过 MaxSaveBytes。
 	SaveFilePath string `json:"saveFilePath,omitempty"`
-	// Media 职责：可选图片（image1..image32）和视频（video）槽位；使用：仅 markdown 格式下流式上传；边界：单图 10 MiB、视频 128 MiB。
+	// Media 职责：可选图片和视频槽位；使用：仅 markdown 格式下流式上传；边界：按当前会话的单图和视频上限分别校验。
 	Media []PublishMediaSlot `json:"media,omitempty"`
 }
 
@@ -1119,17 +1119,17 @@ type UpdatePostRequest struct {
 	BodyFormat string `json:"bodyFormat"`
 	// CoverAction 职责：封面更新动作（keep/replace/remove）；使用：控制是否沿用、替换或移除封面；边界：必填枚举。
 	CoverAction string `json:"coverAction"`
-	// CoverJPEG 职责：仅 coverAction=replace 时提交的裁剪后 JPEG Base64；使用：覆盖原封面；边界：960×540、≤ 1 MiB。
+	// CoverJPEG 职责：仅 coverAction=replace 时提交的裁剪后 JPEG Base64；使用：覆盖原封面；边界：960×540，体积不超过 MaxCoverBytes。
 	CoverJPEG string `json:"coverJpeg,omitempty"`
 	// Blueprint 职责：可选新增/替换内联蓝图编码；使用：与 BlueprintFilePath 互斥；边界：不可同时提供。
 	Blueprint *PublishBlueprintInput `json:"blueprint,omitempty"`
-	// BlueprintFilePath 职责：可选新增/替换本地 .txt 蓝图路径；使用：以 blueprintFile 流式上传；边界：最大 512 KiB。
+	// BlueprintFilePath 职责：可选新增/替换本地 .txt 蓝图路径；使用：以 blueprintFile 流式上传；边界：体积不超过 MaxBlueprintBytes。
 	BlueprintFilePath string `json:"blueprintFilePath,omitempty"`
 	// Mod 职责：可选新增/替换 Thunderstore 引用；使用：与 ModFilePath 互斥；边界：不可同时提供。
 	Mod *PublishModInput `json:"mod,omitempty"`
-	// ModFilePath 职责：可选新增/替换本地 .zip 模组路径；使用：以 modFile 流式上传；边界：最大 256 MiB。
+	// ModFilePath 职责：可选新增/替换本地 .zip 模组路径；使用：以 modFile 流式上传；边界：体积不超过 MaxModBytes。
 	ModFilePath string `json:"modFilePath,omitempty"`
-	// SaveFilePath 职责：可选新增/替换本地 .dsv 存档路径；使用：以 save 流式上传；边界：最大 512 MiB。
+	// SaveFilePath 职责：可选新增/替换本地 .dsv 存档路径；使用：以 save 流式上传；边界：体积不超过 MaxSaveBytes。
 	SaveFilePath string `json:"saveFilePath,omitempty"`
 	// KeepResourceIds 职责：纯文本帖子保留的已有蓝图/存档/模组资源 ID 列表；使用：plain 编辑保留附件；边界：仅 plain 格式有效。
 	KeepResourceIds []uint `json:"keepResourceIds,omitempty"`
@@ -1138,24 +1138,28 @@ type UpdatePostRequest struct {
 }
 
 // PublishReplyRequest 描述提交帖子回复的客户端入参。
-// 职责：承载回复正文、幂等 UUID 与可选图片槽位（image1..image4）。
-// 使用：ForumService.PublishReply 无图走 JSON，带图走 multipart。
-// 边界：重试时复用同一 RequestID。
+// 职责：承载主楼或楼中楼回复正文、幂等 UUID、图片槽位与可选蓝图。
+// 使用：ForumService.PublishReply 无附件时发送 JSON，带图片或蓝图时发送 multipart。
+// 边界：每条回复至多附带一份蓝图，同一草稿重试时复用 RequestID。
 type PublishReplyRequest struct {
 	// SessionKey 职责：前端当前账号会话键；使用：本机会话守卫；边界：不发送到服务端。
 	SessionKey string `json:"sessionKey"`
 	// PostID 职责：目标帖子 ID；使用：替换路径参数；边界：必须为正整数。
 	PostID uint `json:"postId"`
-	// RequestID 职责：幂等请求 UUID；使用：带图或无图重试防重；边界：必填。
+	// RequestID 职责：幂等请求 UUID；使用：同一回复重试防重；边界：带附件时必填。
 	RequestID string `json:"requestId"`
-	// Body 职责：回复正文；使用：Markdown 或纯文本；边界：非空且不超过 2,000 字符。
+	// Body 职责：回复正文；使用：允许仅以独立行 [[resource:blueprint]] 引用蓝图；边界：非空且不超过当前回复字数上限。
 	Body string `json:"body"`
-	// BodyFormat 职责：正文格式，默认 markdown；使用：带图时必须为 markdown；边界：plain 或 markdown。
+	// BodyFormat 职责：正文格式，默认 markdown；使用：带附件时必须为 markdown；边界：plain 或 markdown。
 	BodyFormat string `json:"bodyFormat"`
 	// ReplyToReplyID 职责：可选直接回复的目标回复 ID；使用：隐式绑定回复上下层关系并由服务端推导主楼归属；边界：0 或省略表示发布顶层主楼。
 	ReplyToReplyID uint `json:"replyToReplyId,omitempty"`
-	// Images 职责：可选图片槽位（最多 image1..image4）；使用：带图时以 multipart 上传；边界：每张最多 10 MiB。
+	// Images 职责：可选图片槽位；使用：按 image1..imageN 流式上传；边界：数量和大小受当前会话限制，蓝图不占图片名额。
 	Images []PublishMediaSlot `json:"images,omitempty"`
+	// Blueprint 职责：可选内联蓝图；使用：写入 reply JSON 的 blueprint 字段；边界：与 BlueprintFilePath 互斥。
+	Blueprint *PublishBlueprintInput `json:"blueprint,omitempty"`
+	// BlueprintFilePath 职责：可选本地 .txt 蓝图路径；使用：校验后以 blueprintFile 流式上传；边界：与 Blueprint 互斥，路径仅供本机读取。
+	BlueprintFilePath string `json:"blueprintFilePath,omitempty"`
 }
 
 // ReportRequest 描述提交内容举报的客户端入参。
@@ -1245,11 +1249,11 @@ type MediaSelectionResult struct {
 // DroppedImageFileInput 描述前端在无法直接解析磁盘路径时提交的单张拖入图片数据。
 // 职责：向后端传递拖入图片的原始文件名与 Base64 编码二进制内容。
 // 使用：ForumService.StageDroppedImages 在回退路径中暂存并校验图片时接收。
-// 边界：单张原始体积受 MaxImageBytes（10 MiB）与图片格式魔数双重校验。
+// 边界：单张原始体积受当前单图上限与图片格式魔数双重校验。
 type DroppedImageFileInput struct {
 	// Name 职责：拖入图片的原始文件名；使用：暂存落盘命名与编辑器展示；边界：经安全文件名清洗。
 	Name string `json:"name"`
-	// ContentBase64 职责：图片二进制内容的标准 Base64 编码；使用：后端解码并落盘校验；边界：不含超出 10 MiB 的内容。
+	// ContentBase64 职责：图片二进制内容的标准 Base64 编码；使用：后端解码并落盘校验；边界：以解码后的字节数计量。
 	ContentBase64 string `json:"contentBase64"`
 }
 
@@ -1323,7 +1327,7 @@ type SaveLocalDraftRequest struct {
 	Title string `json:"title"`
 	// Body 职责：草稿正文；使用：持久化；边界：不超过 10,000 字符。
 	Body string `json:"body"`
-	// CoverJPEG 职责：封面 JPEG Base64；使用：持久化；边界：可选，≤ 1 MiB。
+	// CoverJPEG 职责：封面 JPEG Base64；使用：持久化；边界：可选，体积不超过 MaxCoverBytes。
 	CoverJPEG string `json:"coverJpeg,omitempty"`
 	// BindingsJSON 职责：前端资源绑定 JSON 字符串；使用：保存本地文件路径及内联/市场引用；边界：不保存二进制文件内容。
 	BindingsJSON string `json:"bindingsJson"`

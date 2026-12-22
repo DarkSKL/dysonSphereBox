@@ -15,7 +15,9 @@ import (
 	progressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
 	v2Uninstall "DysonSphereBox/helper/modDependence/installer/v2/uninstall"
+	"DysonSphereBox/helper/modDependence/modownership"
 	modDependenceModel "DysonSphereBox/model/modDependence/installed"
+	"context"
 	"fmt"
 	"gorm.io/gorm"
 	"path/filepath"
@@ -68,19 +70,35 @@ func UninstallRemoteModPackage(packageKey string) (*contract.PackageInstallResul
 	if err != nil {
 		return nil, err
 	}
+	changes, err := modownership.NewPlan(db, filepath.Join(gameDir, "BepInEx"))
+	if err != nil {
+		return nil, err
+	}
+	var exclusive []modDependenceModel.ModInstalledFile
 	removed := make([]contract.DependencyInstallResult, 0, len(fileRecords))
 	totalFiles := len(uninstallPlan)
 	for index, plan := range uninstallPlan {
 		progressEvent.Uninstall(packageKey, "uninstall", fmt.Sprintf("正在移除文件 %d/%d", index+1, totalFiles), 10+progresscalc.Percent(int64(index+1), int64(max(totalFiles, 1)))*70/100)
+		rel, err := modownership.MarketRelative(changes.Root, plan.Record)
+		if err != nil {
+			return nil, err
+		}
+		if modownership.IsConfig(rel) {
+			continue
+		}
 		if !plan.Shared {
-			if err := v2Uninstall.RemoveManagedFile(plan.Record.TargetPath); err != nil {
-				return nil, err
-			}
+			exclusive = append(exclusive, plan.Record)
 		}
 		removed = append(removed, contract.DependencyInstallResult{Key: plan.Record.ComponentKey, Name: filepath.Base(plan.Record.TargetPath), PluginDir: filepath.Dir(plan.Record.TargetPath), Removed: !plan.Shared, Skipped: plan.Shared, Message: v2Uninstall.FileMessage(plan.Shared)})
 	}
+	if err := changes.UninstallRemote(packageKey, exclusive); err != nil {
+		return nil, err
+	}
+	if err := changes.Apply(context.Background()); err != nil {
+		return nil, err
+	}
 	progressEvent.Uninstall(packageKey, "record", "正在清理安装记录", 88)
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	if err := changes.Commit(func(tx *gorm.DB) error {
 		if err := v2Uninstall.ReleasePackageFileRecords(tx, packageKey); err != nil {
 			return err
 		}

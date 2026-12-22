@@ -1,44 +1,53 @@
 package artifactplan
 
-// 文件职责：校验 artifact 解压目录是否可以作为普通 Mod 安装。
-// 使用：PlanFiles 扫描文件前调用，用于阻止 BepInEx 框架包进入普通 Mod 复制流程。
-// 边界：与 r2modman 一致，不再按 DLL、配置等特征做启发式拦截，任意文件都按安装规则落位；不修改文件、不写 manifest。
-// 逻辑流：1. 遍历解压目录 => 2. 识别 BepInExPack 根目录 => 3. 命中则返回阻断错误。
+// 文件职责：在规划阶段统一检查普通模组目录。
+// 使用：PlanFiles 遍历解压目录或手动来源时调用。
+// 边界：跳过系统垃圾、拒绝框架和链接，保留无 DLL 的整合包清单。
 
 import (
-	"DysonSphereBox/helper/modDependence/installer/artifactlayout"
-	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
-	"errors"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+
+	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
+	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
+	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
-// errBepInExPackFound 标记遍历中发现框架包目录，用于提前结束遍历。
-var errBepInExPackFound = errors.New("bepinex pack found")
-
-// validateInstallLayout 校验 artifact 不是 BepInEx 框架包。
-// 职责：阻止 BepInExPack 被当作普通 Mod 展平复制到 plugins。
-// 使用：PlanFiles 扫描文件前调用。
-// 边界：框架包由 BepInEx 安装器处理（对应 R2 的 mod loader 包规则）；其余布局一律放行。
-func validateInstallLayout(extractPath string, artifact v2Artifact.Artifact) error {
-	err := filepath.WalkDir(extractPath, func(sourcePath string, entry os.DirEntry, walkErr error) error {
+// 职责：按原始目录识别框架和垃圾，逐个交付普通文件。使用：调用方只生成计划，整次遍历通过后才能复制。
+// 边界：不依赖文件后缀判断整合包有效性，检查失败或取消时立即停止。
+// 逻辑流：检查取消与目录项 => 跳过垃圾目录 => 拒绝框架和特殊文件 => 回调生成相对落点。
+func walkInstallLayout(ctx context.Context, root string, artifact v2Artifact.Artifact, visit func(string, string) error) error {
+	return filepath.WalkDir(root, func(source string, entry os.DirEntry, walkErr error) error {
+		if err := cancel.Check(ctx); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}
-		relativePath, err := filepath.Rel(extractPath, sourcePath)
+		if source != root && packagecheck.IsGarbagePath(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("模组包含链接或特殊文件: %s", entry.Name())
+		}
+		relative, err := filepath.Rel(root, source)
 		if err != nil {
 			return err
 		}
-		root, _ := artifactlayout.SplitFirstPathSegment(relativePath)
-		if strings.EqualFold(root, "BepInExPack") || (entry.IsDir() && strings.EqualFold(entry.Name(), "BepInExPack")) {
-			return errBepInExPackFound
+		if source == root {
+			return packagecheck.CheckFramework(entry.Name(), entry.IsDir())
 		}
-		return nil
+		if err := packagecheck.CheckFramework(relative, entry.IsDir()); err != nil {
+			return fmt.Errorf("%s: %w", artifact.DisplayName, err)
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		return visit(source, filepath.ToSlash(relative))
 	})
-	if errors.Is(err, errBepInExPackFound) {
-		return fmt.Errorf("%s 是 BepInEx 框架包，应通过 BepInEx 安装器处理，不能作为普通 Mod 安装", artifact.DisplayName)
-	}
-	return err
 }

@@ -7,13 +7,14 @@ import { GetRemotePackageList, RefreshRemotePackageList, ResolveThunderstorePack
 import { contract, modDependence } from '../../../wailsjs/go/models'
 import { EventsOn } from '../../../wailsjs/runtime/runtime'
 import { gameDirectory, getBepInExStatus, installBepInEx, loadGameDirectory } from '../../pages/services/dysonSphere/game'
-import { installedMods } from '../../services/installed-mod-repository'
+import { installedMods, isBackedUpPackage, refreshModResources } from '../../services/installed-mod-repository'
 import { consumePendingForumModTarget, pendingForumModTarget } from '../../services/forum'
 import type { InstallConflictAction, InstallProgressPayload } from '../../types/mod'
 import { formatDownloadSpeed, formatErrorMessage } from '../../utils/format'
 import { useModDescriptionTranslation } from './useModDescriptionTranslation'
 import { classifyMod, marketActions, marketError, marketRepository, modKey } from '../../services/market'
 import type { MarketTab, ModMetaItem, ModPack, ModSort } from '../../types/market'
+import { isModSourceSwitchCancelled } from './useModSourceSwitch'
 import { useResourceMarket } from './useResourceMarket'
 
 // =============== 模组页面状态组合 ===============
@@ -48,7 +49,10 @@ export const useModPageState = () => {
   const loadMoreTarget = ref<HTMLElement | null>(null)
   const installedQuery = installedMods.use(() => true)
   const installedPackageKeys = computed<Record<string, boolean>>(() =>
-    Object.fromEntries((installedQuery.data.value ?? []).map((pack) => [pack.packageKey, true])),
+    Object.fromEntries((installedQuery.data.value ?? []).map(pack => [pack.packageKey, !isBackedUpPackage(pack)])),
+  )
+  const backedUpPackageKeys = computed(() =>
+    new Set((installedQuery.data.value ?? []).filter(isBackedUpPackage).map(pack => pack.packageKey)),
   )
   const installingPackageKeys = ref<Record<string, boolean>>({})
   const cancellingPackageKeys = ref<Record<string, boolean>>({})
@@ -141,9 +145,8 @@ export const useModPageState = () => {
     packageList.value.length >= totalPackages.value
   )
 })
-  const isManualSource = computed(() => selectedSource.value === 'manual')
   const canLoadMorePackages = computed(() => {
-  return activeMarketTab.value === 'thunderstore' && !isManualSource.value && !isLoadingPackages.value && !hasLoadedAllPackages.value
+  return activeMarketTab.value === 'thunderstore' && !isLoadingPackages.value && !hasLoadedAllPackages.value
 })
   const canInstallPackages = computed(() => {
   return canOpenModPage.value && isBepInExInstalled.value
@@ -180,19 +183,6 @@ export const useModPageState = () => {
     return
   }
   const requestSeq = ++packageQuerySeq
-  if (isManualSource.value) {
-    isLoadingPackages.value = false
-    packageLoadError.value = ''
-    packageList.value = []
-    currentPage.value = 1
-    totalPackages.value = 0
-    reachedPackageEnd.value = true
-    if (showFeedback) {
-      message.info('暂时不支持手动导入')
-    }
-    return
-  }
-
   const source = selectedSource.value
   const keyword = searchKeyword.value.trim()
   isLoadingPackages.value = true
@@ -286,6 +276,12 @@ export const useModPageState = () => {
   packageProgressStatus.value[key] = payload.status || payload.message || '处理中'
   packageDownloadSpeeds.value[key] = payload.stage === 'download' ? formatDownloadSpeed(payload.bytesPerSecond || 0) : ''
 
+  // 来源确认被拒绝时，实时事件和后续恢复的快照都不应点亮失败标记。
+  if (state === 'failed' && isModSourceSwitchCancelled(payload.errorMessage || payload.message || payload.status)) {
+    installingPackageKeys.value[key] = false
+    resetPackageOperationState(key)
+    return
+  }
   if (state === 'failed') {
     installingPackageKeys.value[key] = false
     failedPackageKeys.value[key] = true
@@ -370,7 +366,6 @@ export const useModPageState = () => {
 
   // =============== 模组搜索 ===============
 // 说明：搜索框只改变远端列表查询条件，实际匹配由后端按名称、作者、命名空间和描述过滤。
-// 边界：手动导入来源暂不支持数据源，输入变化仍只刷新为空态，不触发导入流程。
   const scheduleSearchRefresh = (): void => {
   if (searchRefreshTimer !== undefined) {
     window.clearTimeout(searchRefreshTimer)
@@ -442,7 +437,7 @@ export const useModPageState = () => {
     packageProgress.value[key] = 100
     packageProgressStatus.value[key] = result.message || '卸载完成'
     message.success(result.message || '模组已卸载')
-    await syncInstalledPackageKeys(true)
+    await refreshModResources('installer')
   } catch (error) {
     failedPackageKeys.value[key] = true
     packageFailureMessages.value[key] = formatErrorMessage(error)
@@ -466,7 +461,7 @@ export const useModPageState = () => {
 
   dialog.warning({
     title: '卸载模组',
-    content: '将移除该模组中不再被其它模组引用的插件目录，并删除本地安装记录。',
+    content: '将移除该模组独占的插件文件与安装记录。如有切换前的备份，会恢复原版本。已有配置始终保留。',
     positiveText: '卸载',
     negativeText: '取消',
     onPositiveClick: () => {
@@ -533,9 +528,14 @@ export const useModPageState = () => {
     packageProgress.value[key] = 100
     packageProgressStatus.value[key] = result.message || '安装完成'
     message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys(true)
+    await refreshModResources('installer')
   } catch (error) {
     if (!isCurrentPackageOperation(key, operationVersion)) {
+      return
+    }
+    if (isModSourceSwitchCancelled(error)) {
+      resetPackageOperationState(key)
+      message.info('已保留原来的模组来源')
       return
     }
     await restoreInstallProgressSnapshots()
@@ -657,7 +657,7 @@ export const useModPageState = () => {
     return
   }
   if (!canInstallPackages.value) {
-    message.warning('需要优先安装 BepInEx 后才能安装模组。')
+    message.warning(canOpenModPage.value ? '需要优先安装 BepInEx 后才能安装模组。' : '请先在游戏设置中配置游戏目录。')
     return
   }
 
@@ -683,9 +683,14 @@ export const useModPageState = () => {
     isBepInExInstalled.value = result.bepInExStatus.installed
     bepInExVersion.value = result.bepInExStatus.installedVersion
     message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys(true)
+    await refreshModResources('installer')
   } catch (error) {
     if (!isCurrentPackageOperation(key, operationVersion) || cancellingPackageKeys.value[key]) {
+      return
+    }
+    if (isModSourceSwitchCancelled(error)) {
+      resetPackageOperationState(key)
+      message.info('已保留原来的模组来源')
       return
     }
     await restoreInstallProgressSnapshots()
@@ -923,6 +928,7 @@ export const useModPageState = () => {
     packageList,
     loadMoreTarget,
     installedPackageKeys,
+    backedUpPackageKeys,
     installingPackageKeys,
     failedPackageKeys,
     packageProgress,
@@ -932,7 +938,6 @@ export const useModPageState = () => {
     packageConflicts,
     selectedPack,
     hasLoadedAllPackages,
-    isManualSource,
     canInstallPackages,
     selectedSourceLabel,
     bepinExStatusTitle,

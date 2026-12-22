@@ -47,7 +47,7 @@ func CleanupFiles(db *gorm.DB, packageKey string, manifest sessionstate.Manifest
 			return err
 		}
 		if !shared {
-			err := v2Uninstall.RemoveManagedFile(file.TargetPath)
+			err := cleanupFile.Restore(file)
 			logging.RecordItem(packageKey, "file", file.TargetPath, "remove", "移除本次未完成安装写入的文件", err)
 			if err != nil {
 				return err

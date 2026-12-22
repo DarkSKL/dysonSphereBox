@@ -24,8 +24,12 @@ export default defineConfig({
     // 触发临时依赖重打包，进而引发 504 Outdated Optimize Dep 导致异步面板加载失败或整页重载。
     include: [
       'unplugin-vue-router/runtime',
+      '@lucide/vue',
+      '@tabler/icons-vue',
+      '@tanstack/vue-query',
       'mitt',
       'three',
+      'three/examples/jsm/libs/meshopt_simplifier.module.js',
       'three/examples/jsm/loaders/GLTFLoader.js',
       'three/examples/jsm/loaders/KTX2Loader.js',
       'three/examples/jsm/postprocessing/EffectComposer.js',

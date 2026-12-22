@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import {AlertCircle, CornerDownRight, Edit3, Flag, Star, Trash2, X} from '@lucide/vue'
+import {AlertCircle, CornerDownRight, Edit3, EyeOff, Flag, Star, Trash2, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, ref, watch} from 'vue'
-import {buildMarketMediaUrl, measureMarketText} from '../../../services/market'
+import {buildMarketMediaUrl, marketContentLimit, measureMarketText} from '../../../services/market'
 import type {
   MarketLimits,
   MarketMediaDTO,
+  MarketModerationReviewTarget,
   MarketReviewImageDraft,
   ResourceDetail,
   ResourceReviewDTO,
@@ -28,7 +29,7 @@ import {
 // =============== 极简评分摘要与高呼吸感评价流 ===============
 // 说明：去除冗余的 5 档星级柱状分布图；顶部仅保留单行温润评分摘要（★ 4.6 · 15 条评价）与排序下拉，
 //       下方顺承精炼的「我的评价」撰写/预览区，以及 22px 呼吸间距的纯净玩家评价流与作者官方回复。
-// 交互：支持星级点选、社区表情、最多 3 张实拍配图与大图灯箱；回复与举报默认低干扰隐藏并在悬停显露；对外暴露 focusComposer 供吸底栏评论按钮直达。
+// 交互：支持星级点选、社区表情、按市场限额配图与大图灯箱；回复与举报默认低干扰隐藏并在悬停显露；对外暴露 focusComposer 供吸底栏评论按钮直达。
 // 边界：资源作者隐藏自评表单并提示可在下方回复；所有头像均接入 handleMarketAvatarError 兜底回退默认头像。
 
 const props = withDefaults(defineProps<{
@@ -43,12 +44,14 @@ const props = withDefaults(defineProps<{
   readonly reviewImages?: readonly MarketReviewImageDraft[]
   readonly limits?: MarketLimits
   readonly loggedIn: boolean
+  readonly canHideReview?: boolean
   readonly busyKeys?: ReadonlySet<string>
   readonly buildMediaUrl?: (mediaId: number) => string
 }>(), {
   reviewsLoading: false,
   reviewImages: () => [],
   loggedIn: false,
+  canHideReview: false,
 })
 
 const emit = defineEmits<{
@@ -62,6 +65,8 @@ const emit = defineEmits<{
   (event: 'reply-review', payload: {reviewId: number; reply: string}): void
   (event: 'delete-reply', reviewId: number): void
   (event: 'report-review', review: ResourceReviewDTO): void
+  (event: 'moderate-hide-review', payload: {review: ResourceReviewDTO; target: MarketModerationReviewTarget}): void
+  (event: 'open-author', payload: {authorId: number; isSelf?: boolean}): void
 }>()
 
 const message = useMessage()
@@ -73,9 +78,9 @@ const MAX_REVIEW_RAW = 1500
 const MAX_REPLY_LOGICAL = 500
 const MAX_REPLY_RAW = 800
 
-const maxReviewImages = computed(() => Math.min(3, props.limits?.maxReviewImages || 3))
-const maxReviewEmojis = computed(() => props.limits?.maxReviewEmojis || 12)
-const maxReplyEmojis = computed(() => props.limits?.maxReplyEmojis || 8)
+const maxReviewImages = computed(() => marketContentLimit(props.limits, 'maxReviewImages'))
+const maxReviewEmojis = computed(() => marketContentLimit(props.limits, 'maxReviewEmojis'))
+const maxReplyEmojis = computed(() => marketContentLimit(props.limits, 'maxReplyEmojis'))
 
 const resolveMediaUrl = (mediaId: number): string => (
   props.buildMediaUrl ? props.buildMediaUrl(mediaId) : buildMarketMediaUrl(mediaId)
@@ -234,7 +239,7 @@ defineExpose({
 <template>
   <!-- ~ 极简评分摘要与高呼吸感评价流 -->
   <!-- * 说明：去除 5 档星级柱状分布图；顶部为单行评分摘要 + 排序下拉，顺承我的评价与 22px 呼吸间距评价流 -->
-  <!-- * 交互：支持星级点选、表情、最多 3 张配图与灯箱；回复与举报默认低干扰隐藏并在悬停显现 -->
+  <!-- * 交互：支持星级点选、表情、按市场限额配图与灯箱；回复与举报默认低干扰隐藏并在悬停显现 -->
   <!-- * 依赖：复用 CommunityEmojiEditor、CommunityEmojiText 与 CommunityImageGallery -->
   <!-- * 边界：全部头像统一使用 resolveMarketAvatar 与 handleMarketAvatarError 防止裂图 -->
   <section class="review-section" aria-label="玩家评价">
@@ -455,7 +460,23 @@ defineExpose({
     <div v-else class="review-stream">
       <article v-for="item in reviews" :key="item.id" class="review-item">
         <div class="review-item__head">
+          <button
+            v-if="item.author?.id"
+            type="button"
+            class="review-item__avatar-btn"
+            :title="item.isMine ? '前往我的社区主页' : `查看 ${authorDisplayName(item.author)} 的社区主页`"
+            @click="emit('open-author', {authorId: item.author.id, isSelf: item.isMine})"
+          >
+            <img
+              class="review-item__avatar"
+              :src="resolveMarketAvatar(item.author?.avatar)"
+              :alt="authorDisplayName(item.author)"
+              loading="lazy"
+              @error="handleMarketAvatarError"
+            />
+          </button>
           <img
+            v-else
             class="review-item__avatar"
             :src="resolveMarketAvatar(item.author?.avatar)"
             :alt="authorDisplayName(item.author)"
@@ -465,7 +486,16 @@ defineExpose({
 
           <div class="review-item__meta">
             <div class="review-item__author-row">
-              <strong class="review-item__author">{{ authorDisplayName(item.author) }}</strong>
+              <button
+                v-if="item.author?.id"
+                type="button"
+                class="review-item__author-btn"
+                :title="item.isMine ? '前往我的社区主页' : `查看 ${authorDisplayName(item.author)} 的社区主页`"
+                @click="emit('open-author', {authorId: item.author.id, isSelf: item.isMine})"
+              >
+                <strong class="review-item__author">{{ authorDisplayName(item.author) }}</strong>
+              </button>
+              <strong v-else class="review-item__author">{{ authorDisplayName(item.author) }}</strong>
               <span v-if="item.isMine" class="review-mine-text">本人</span>
               <div class="rating-stars-static">
                 <Star
@@ -482,7 +512,10 @@ defineExpose({
             </div>
           </div>
 
-          <div class="review-item__actions">
+          <div
+            class="review-item__actions"
+            :class="{'has-governance': loggedIn && canHideReview && !item.isMine && item.state === 'visible'}"
+          >
             <button
               v-if="detail.isOwner && !item.authorReply && !item.authorReplyState && replyingReviewId !== item.id"
               type="button"
@@ -501,6 +534,17 @@ defineExpose({
             >
               <Flag :size="11.5" />
               <span>举报</span>
+            </button>
+            <button
+              v-if="loggedIn && canHideReview && !item.isMine && item.state === 'visible'"
+              type="button"
+              class="quiet-action-btn is-governance"
+              :disabled="busyKeys?.has(`moderateHideReview:review:${item.id}`)"
+              title="治理隐藏该评价"
+              @click="emit('moderate-hide-review', {review: item, target: 'review'})"
+            >
+              <EyeOff :size="11.5" />
+              <span>隐藏评价</span>
             </button>
           </div>
         </div>
@@ -545,6 +589,21 @@ defineExpose({
                 </template>
                 确认删除这条作者回复？
               </n-popconfirm>
+            </div>
+            <div
+              v-else-if="loggedIn && canHideReview && item.authorReply && item.authorReplyState === 'visible'"
+              class="author-reply__tools is-governance-tools"
+            >
+              <button
+                type="button"
+                class="quiet-action-btn is-governance"
+                :disabled="busyKeys?.has(`moderateHideReview:reply:${item.id}`)"
+                title="治理隐藏该作者回复"
+                @click="emit('moderate-hide-review', {review: item, target: 'reply'})"
+              >
+                <EyeOff :size="11.5" />
+                <span>隐藏回复</span>
+              </button>
             </div>
           </div>
           <div v-if="item.authorReply" class="author-reply__body">
@@ -937,7 +996,8 @@ defineExpose({
     color: var(--ds-text-primary);
   }
 
-  &.is-danger:hover:not(:disabled) {
+  &.is-danger:hover:not(:disabled),
+  &.is-governance:hover:not(:disabled) {
     background: var(--ds-error-bg);
     color: var(--ds-error);
   }
@@ -987,6 +1047,26 @@ defineExpose({
   gap: 10px;
 }
 
+.review-item__avatar-btn {
+  display: inline-flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  border-radius: 5px;
+  transition: opacity 140ms ease;
+
+  &:hover {
+    opacity: 0.86;
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
 .review-item__avatar {
   width: 26px;
   height: 26px;
@@ -1009,10 +1089,31 @@ defineExpose({
   gap: 8px;
 }
 
+.review-item__author-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+
+  &:hover .review-item__author {
+    color: var(--ds-brand);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+
 .review-item__author {
   color: var(--ds-text-primary);
   font-size: 13px;
   font-weight: 600;
+  transition: color 140ms ease;
 }
 
 .review-mine-text {
@@ -1033,6 +1134,10 @@ defineExpose({
   gap: 4px;
   opacity: 0;
   transition: opacity 150ms ease;
+
+  &.has-governance {
+    opacity: 0.72;
+  }
 }
 
 .review-item__body {
@@ -1063,6 +1168,11 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 5px;
+
+  &:hover .author-reply__tools.is-governance-tools,
+  &:focus-within .author-reply__tools.is-governance-tools {
+    opacity: 1;
+  }
 }
 
 .author-reply__head {
@@ -1083,6 +1193,11 @@ defineExpose({
   align-items: center;
   gap: 4px;
   margin-left: auto;
+
+  &.is-governance-tools {
+    opacity: 0.72;
+    transition: opacity 150ms ease;
+  }
 }
 
 .author-reply__body {

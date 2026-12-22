@@ -23,6 +23,26 @@ var styleToken = regexp.MustCompile(`\[\[style:[^\]\r\n]+\]\]`)
 // resourceToken 职责：识别图片占位；使用：验证独立成行；边界：代码块仅展示原文。
 var resourceToken = regexp.MustCompile(`\[\[resource:([^\]\r\n]*)\]\]`)
 
+// WithContentDefaults 职责：补齐市场内容限额；使用：选图、发布与评价提交共用当前会话配置；边界：仅缺项或非正值使用旧服务端兼容默认值。
+func WithContentDefaults(limits api.LimitsDTO) api.LimitsDTO {
+	positive := func(value, fallback int) int {
+		if value > 0 {
+			return value
+		}
+		return fallback
+	}
+	limits.MaxDescriptionChars = positive(limits.MaxDescriptionChars, 20000)
+	limits.MaxDescriptionImages = positive(limits.MaxDescriptionImages, 9)
+	limits.MaxReviewImages = positive(limits.MaxReviewImages, 3)
+	limits.MaxDescriptionEmojis = positive(limits.MaxDescriptionEmojis, 60)
+	limits.MaxDescriptionStyles = positive(limits.MaxDescriptionStyles, 30)
+	limits.MaxSummaryEmojis = positive(limits.MaxSummaryEmojis, 6)
+	limits.MaxChangelogEmojis = positive(limits.MaxChangelogEmojis, 15)
+	limits.MaxReviewEmojis = positive(limits.MaxReviewEmojis, 12)
+	limits.MaxReplyEmojis = positive(limits.MaxReplyEmojis, 8)
+	return limits
+}
+
 // LogicalTextLength 职责：计算轻量文本逻辑长度；使用：发布版本更新日志预检；边界：合法表情各计一个字。
 func LogicalTextLength(text string) int {
 	length := utf8.RuneCountInString(text)
@@ -49,7 +69,7 @@ func ValidLightText(text string, logical, raw, emojis int) bool {
 }
 
 // descriptionRefs 职责：提取有效正文中的插图并统计语法；使用：校验发布草稿；边界：忽略反引号、波浪线围栏和缩进代码块。
-func descriptionRefs(description string) (map[string]bool, error) {
+func descriptionRefs(description string, limits api.LimitsDTO) (map[string]bool, error) {
 	refs := make(map[string]bool)
 	fence := ""
 	emojis, styles := 0, 0
@@ -77,26 +97,28 @@ func descriptionRefs(description string) (map[string]bool, error) {
 			refs[found[1]] = true
 		}
 	}
-	if emojis > 60 || styles > 30 {
-		return nil, Failure("invalid", "说明最多使用 60 个表情和 30 处文字样式")
+	if emojis > limits.MaxDescriptionEmojis || styles > limits.MaxDescriptionStyles {
+		return nil, Failure("invalid", fmt.Sprintf("说明最多使用 %d 个表情和 %d 处文字样式", limits.MaxDescriptionEmojis, limits.MaxDescriptionStyles))
 	}
 	return refs, nil
 }
 
 // ValidateDescription 职责：验证新图槽位和原图编号的一一绑定；使用：市场工作台提交前；边界：修订可移除旧图，新建不可引用服务器媒体。
-func ValidateDescription(meta api.PublishMeta, images []PublishImageInput, existing []api.MediaDTO) error {
-	if len(images) > 9 {
-		return Failure("invalid", "资源说明最多附加 9 张图片")
+func ValidateDescription(meta api.PublishMeta, images []PublishImageInput, existing []api.MediaDTO, limits api.LimitsDTO) error {
+	if len(images) > limits.MaxDescriptionImages {
+		return Failure("invalid", fmt.Sprintf("资源说明最多附加 %d 张图片", limits.MaxDescriptionImages))
 	}
-	refs, err := descriptionRefs(meta.Description)
+	refs, err := descriptionRefs(meta.Description, limits)
 	if err != nil {
 		return err
 	}
-	if len(refs) > 9 {
-		return Failure("invalid", "正文引用的不同图片不能超过 9 张")
+	if len(refs) > limits.MaxDescriptionImages {
+		return Failure("invalid", fmt.Sprintf("正文引用的不同图片不能超过 %d 张", limits.MaxDescriptionImages))
 	}
 	for _, img := range images {
-		if len(img.Slot) != 6 || !strings.HasPrefix(img.Slot, "image") || img.Slot[5] < '1' || img.Slot[5] > '9' || !refs[img.Slot] {
+		// 允许 image10 等多位编号，同时拒绝前导零、负号及超过当前配置的槽位。
+		index, err := strconv.Atoi(strings.TrimPrefix(img.Slot, "image"))
+		if err != nil || index < 1 || index > limits.MaxDescriptionImages || img.Slot != "image"+strconv.Itoa(index) || !refs[img.Slot] {
 			return Failure("invalid", "请检查正文插图槽位，不能重复或上传未引用的图片")
 		}
 		delete(refs, img.Slot)

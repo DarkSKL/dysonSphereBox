@@ -22,6 +22,7 @@ import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 import type {environment} from '../../../../wailsjs/go/models'
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
+import type {MarketVersionEvaluation} from '../../../services/market'
 import {claimDomFileDrop, hasDraggedFiles} from '../../../services/wails-file-drop'
 import type {
   MarketAttachmentHints,
@@ -51,8 +52,17 @@ import type {DocPublishCheckItem} from '../../forum/forum-editor-types'
 // 边界：不持有业务持久化或提交逻辑；草稿恢复、待重选附件与审核驳回提醒收拢在检查器内，绝不挤压正文画布。
 
 export type ResourceInspectorTab = 'publish' | 'details'
-export type ResourceFieldTarget = 'title' | 'file' | 'version' | 'desc' | 'summary' | 'changelog' | 'cover'
-export type ResourceEditMode = 'meta' | 'newVersion'
+export type ResourceFieldTarget =
+  | 'title'
+  | 'modCategory'
+  | 'file'
+  | 'version'
+  | 'desc'
+  | 'summary'
+  | 'changelog'
+  | 'cover'
+  | 'category'
+  | 'tags'
 export type ContentHashStatus = 'idle' | 'checking' | 'duplicate' | 'unique'
 
 interface TextMetrics {
@@ -75,11 +85,17 @@ const props = defineProps<{
   readonly matchingResourceCategories: ReadonlyArray<{readonly label: string; readonly value: number}>
   readonly isEditMode: boolean
   readonly isReleasedEdit: boolean
-  readonly editReleaseMode: ResourceEditMode
   readonly isNewVersionMode: boolean
-  readonly isMetaOnlyEdit: boolean
+  readonly versionEvaluation: MarketVersionEvaluation
+  readonly versionErrorMessage: string
+  readonly gameVersionErrorMessage: string
+  readonly modCategoryErrorMessage: string
+  readonly categoryErrorMessage: string
+  readonly tagsErrorMessage: string
+  readonly summaryErrorMessage: string
+  readonly changelogErrorMessage: string
+  readonly coverErrorMessage: string
   readonly suggestedVersionLabel: string
-  readonly isVersionDuplicate: boolean
   readonly contentHashStatus: ContentHashStatus
   readonly modInspection?: environment.ModPackageInspection | null
   readonly modInspectionLoading?: boolean
@@ -93,6 +109,8 @@ const props = defineProps<{
   readonly hasExistingCover: boolean
   readonly canRestoreCover: boolean
   readonly maxFileBytes: number
+  readonly effectiveFileLimitBytes: number
+  readonly selectedFileInvalidExt: boolean
   readonly allowedExtensions: readonly string[]
   readonly maxCoverBytes: number
   readonly inlineCodeBytes: number
@@ -118,8 +136,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'select-type', kind: ResourceType): void
-  (event: 'update:editReleaseMode', mode: ResourceEditMode): void
   (event: 'apply-suggested-version'): void
+  (event: 'restore-current-version'): void
   (event: 'select-file'): void
   (event: 'drop-file', path: string): void
   (event: 'clear-file'): void
@@ -155,9 +173,14 @@ const coverDragOver = ref(false)
 const tagInput = ref('')
 
 const scrollRef = ref<HTMLElement | null>(null)
+const modCategorySectionRef = ref<HTMLElement | null>(null)
 const fileSectionRef = ref<HTMLElement | null>(null)
 const versionSectionRef = ref<HTMLElement | null>(null)
 const publishChangelogRef = ref<HTMLElement | null>(null)
+const coverSectionRef = ref<HTMLElement | null>(null)
+const summarySectionRef = ref<HTMLElement | null>(null)
+const categorySectionRef = ref<HTMLElement | null>(null)
+const tagsSectionRef = ref<HTMLElement | null>(null)
 const detailsChangelogRef = ref<HTMLElement | null>(null)
 const tagInputRef = ref<HTMLInputElement | null>(null)
 
@@ -188,13 +211,14 @@ const fileAcceptHint = computed(() => {
 })
 
 const selectedFileOversized = computed(() => (
-  Boolean(props.draft.file && !props.draft.file.directory && props.draft.file.size > props.maxFileBytes)
+  Boolean(props.draft.file && !props.draft.file.directory && props.draft.file.size > props.effectiveFileLimitBytes)
 ))
 
 const fileCardHasError = computed(() => (
   selectedFileOversized.value
+  || props.selectedFileInvalidExt
   || (props.isNewVersionMode && props.contentHashStatus === 'duplicate')
-  || (currentType.value === 'mod' && !props.isMetaOnlyEdit && Boolean(props.modInspectionError))
+  || (currentType.value === 'mod' && Boolean(props.modInspectionError))
 ))
 
 // =============== 模组 BepInEx 5 包结构透视派生 ===============
@@ -240,9 +264,7 @@ watch(
   },
 )
 
-const canToggleInlineSource = computed(() => (
-  typeMeta.value.supportsInlineCode && (!props.isEditMode || props.isNewVersionMode || !props.isReleasedEdit)
-))
+const canToggleInlineSource = computed(() => typeMeta.value.supportsInlineCode)
 
 const isNewVersionMissingContent = computed(() => {
   if (!props.isNewVersionMode) return false
@@ -252,8 +274,13 @@ const isNewVersionMissingContent = computed(() => {
   return !props.draft.file
 })
 
-const versionInputError = computed(() => (
-  props.isVersionDuplicate || (props.isNewVersionMode && !props.draft.meta.versionLabel.trim())
+const versionInputError = computed(() => Boolean(props.versionErrorMessage))
+const gameVersionInputError = computed(() => Boolean(props.gameVersionErrorMessage))
+
+const canRestoreCurrentVersion = computed(() => (
+  props.isReleasedEdit
+  && Boolean(props.editingResource?.versionLabel?.trim())
+  && props.versionEvaluation !== 'same'
 ))
 
 const currentArchiveLabel = computed(() => {
@@ -276,25 +303,21 @@ const currentArchiveMeta = computed(() => {
 
 const hasActiveCover = computed(() => Boolean(props.coverPreviewUrl || props.draft.cover || props.hasExistingCover))
 
-const summaryOver = computed(() => (
-  props.summaryMetrics.logicalLength > props.maxSummaryLogical
-  || props.summaryMetrics.rawLength > props.maxSummaryRaw
-  || props.summaryMetrics.emojiCount > props.maxSummaryEmojis
-))
-
-const changelogOver = computed(() => (
-  props.changelogMetrics.logicalLength > props.maxChangelogLogical
-  || props.changelogMetrics.rawLength > props.maxChangelogRaw
-  || props.changelogMetrics.emojiCount > props.maxChangelogEmojis
-))
+const summaryOver = computed(() => Boolean(props.summaryErrorMessage))
+const changelogOver = computed(() => Boolean(props.changelogErrorMessage))
 
 const publishTabHasError = computed(() => {
-  const keys = props.isNewVersionMode ? ['file', 'version', 'changelog'] : ['file', 'version']
+  const keys = props.isNewVersionMode
+    ? ['modCategory', 'file', 'version', 'changelog', 'cover']
+    : ['modCategory', 'file', 'version', 'cover']
   return props.checks.some((item) => keys.includes(item.key) && item.status === 'error')
 })
-const detailsTabHasError = computed(() => (
-  summaryOver.value || (!props.isNewVersionMode && changelogOver.value)
-))
+const detailsTabHasError = computed(() => {
+  const keys = props.isNewVersionMode
+    ? ['summary', 'category', 'tags']
+    : ['summary', 'category', 'tags', 'changelog']
+  return props.checks.some((item) => keys.includes(item.key) && item.status === 'error')
+})
 
 const quotaBytes = computed(() => props.overview?.quotaBytes || props.limits?.quotaBytes || 0)
 const usedBytes = computed(() => props.overview?.usedBytes || 0)
@@ -432,7 +455,7 @@ async function focusField(target: ResourceFieldTarget): Promise<void> {
     emit('focus-canvas-field', target)
     return
   }
-  if (target === 'summary') {
+  if (target === 'summary' || target === 'category' || target === 'tags') {
     activeTab.value = 'details'
   } else if (target === 'changelog') {
     activeTab.value = props.isNewVersionMode ? 'publish' : 'details'
@@ -440,12 +463,27 @@ async function focusField(target: ResourceFieldTarget): Promise<void> {
     activeTab.value = 'publish'
   }
   await nextTick()
-  if (target === 'file' && fileSectionRef.value) {
+  if (target === 'modCategory' && modCategorySectionRef.value) {
+    modCategorySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    modCategorySectionRef.value.querySelector<HTMLButtonElement>('button')?.focus()
+  } else if (target === 'file' && fileSectionRef.value) {
     fileSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
     fileSectionRef.value.querySelector<HTMLTextAreaElement>('textarea')?.focus()
   } else if (target === 'version' && versionSectionRef.value) {
     versionSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
-    versionSectionRef.value.querySelector<HTMLInputElement>('input')?.focus()
+    const inputs = versionSectionRef.value.querySelectorAll<HTMLInputElement>('input')
+    const input = !props.versionErrorMessage && props.gameVersionErrorMessage ? inputs[1] : inputs[0]
+    input?.focus()
+  } else if (target === 'cover' && coverSectionRef.value) {
+    coverSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+  } else if (target === 'summary' && summarySectionRef.value) {
+    summarySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    summarySectionRef.value.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus()
+  } else if (target === 'category' && categorySectionRef.value) {
+    categorySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+  } else if (target === 'tags' && tagsSectionRef.value) {
+    tagsSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    tagInputRef.value?.focus()
   } else if (target === 'changelog') {
     const section = props.isNewVersionMode ? publishChangelogRef.value : detailsChangelogRef.value
     if (section) {
@@ -602,8 +640,8 @@ defineExpose({
 
       <!-- ==================== 分段一：发布（必选交付项） ==================== -->
       <Transition name="inspector-pane">
-        <div v-show="activeTab === 'publish'" :class="{'is-compact-release': isNewVersionMode}" role="tabpanel">
-        <!-- 资源类型：编辑态已锁定，收束为紧凑单行释放垂直空间；新建态展示完整 5 类宫格 -->
+        <div v-show="activeTab === 'publish'" role="tabpanel">
+        <!-- 资源类型：编辑态已锁定，收束为紧凑单行并保持与其他分区一致的 16px 左右留白；新建态展示完整 5 类宫格 -->
         <section class="inspector-section" :class="{'is-locked-type': isEditMode}" aria-label="资源类型">
           <template v-if="isEditMode">
             <div class="locked-type-row">
@@ -639,46 +677,59 @@ defineExpose({
           </template>
         </section>
 
-        <!-- ~ 已上架资源编辑分流：仅修改说明 / 发布新版本 -->
-        <!-- * 说明：紧接资源类型下方呈现 6px 原生二段切换，修改图文与发布新版本职责清晰分离 -->
-        <!-- * 边界：仅已上架或已有多版本的资源展示；未过审首稿保持原编辑流不拦截 -->
-        <section v-if="isReleasedEdit" class="inspector-section" aria-label="更新方式">
+        <!-- ~ 模组分类（模组类型必选，前置在「发布」页确保可见） -->
+        <!-- * 说明：服务端强制模组资源至少选择 1 个模组分类（最多 2 个），置于发布交付流中避免遗漏导致提交报错 -->
+        <!-- * 交互：点击芯片可多选或取消，超过 2 项自动保留最近两项 -->
+        <!-- * 依赖：依赖 modCategories、draft.meta.modCategoryIds 与 modCategoryErrorMessage -->
+        <!-- * 边界：字典为空时给出明确提示；未选时显示待选提醒，异常时显示错误文案 -->
+        <section
+          v-if="currentType === 'mod'"
+          ref="modCategorySectionRef"
+          class="inspector-section"
+          aria-label="模组分类"
+        >
           <div class="section-head">
-            <h3>更新方式</h3>
-            <span v-if="editingResource?.versionLabel" class="section-hint type-mono">
-              线上 {{ editingResource.versionLabel }}
+            <h3>模组分类 *</h3>
+            <span class="section-hint type-mono" :class="{'is-over': Boolean(modCategoryErrorMessage)}">
+              必选 · {{ draft.meta.modCategoryIds.length }}/2
             </span>
           </div>
-          <div class="release-mode-switch" role="tablist" aria-label="选择更新方式">
+          <div v-if="modCategories.length > 0" class="chip-grid">
             <button
+              v-for="cat in modCategories"
+              :key="cat.id"
               type="button"
-              role="tab"
-              class="release-mode-btn"
-              :class="{'is-active': editReleaseMode === 'meta'}"
-              :aria-selected="editReleaseMode === 'meta'"
+              class="select-chip"
+              :class="{'is-active': draft.meta.modCategoryIds.includes(cat.id)}"
               :disabled="submitting"
-              @click="emit('update:editReleaseMode', 'meta')"
+              @click="emit('toggle-mod-category', cat.id)"
             >
-              仅修改说明
+              <Check v-if="draft.meta.modCategoryIds.includes(cat.id)" :size="11" :stroke-width="2.4" />
+              <span>{{ cat.name }}</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              class="release-mode-btn is-release"
-              :class="{'is-active': editReleaseMode === 'newVersion'}"
-              :aria-selected="editReleaseMode === 'newVersion'"
-              :disabled="submitting"
-              @click="emit('update:editReleaseMode', 'newVersion')"
-            >
-              发布新版本
-            </button>
+          </div>
+          <div v-else class="field-audit-line is-warn" role="status">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>暂未加载到模组分类列表，请检查连接后刷新重试</span>
+          </div>
+          <div v-if="modCategoryErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ modCategoryErrorMessage }}</span>
+          </div>
+          <div v-else-if="draft.meta.modCategoryIds.length === 0" class="field-audit-line is-warn">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>发布模组请至少选择 1 个分类（最多 2 个）</span>
           </div>
         </section>
 
+        <!-- ~ 资源文件区：新建上传 / 当前线上文件直接覆盖 / 高版本发新版本上传 -->
+        <!-- * 说明：编辑态默认展示当前线上文件卡片并支持直接拖入、重新上传或本机库替换覆盖；当版本号高于当前线上版本时自动进入发新版本必传态 -->
+        <!-- * 交互：蓝图与球壳支持文件与内联编码随时切换；覆盖后可随时点击恢复原文件撤销替换 -->
+        <!-- * 边界：仅在自动进入发新版本态时启用 SHA-256 重复拦截与文件必传校验，同版本允许原地覆盖 -->
         <section ref="fileSectionRef" class="inspector-section" aria-label="资源文件">
           <div class="section-head">
-            <h3>{{ isMetaOnlyEdit ? '当前线上文件' : isNewVersionMode ? '新版本文件 *' : isEditMode ? '更新文件' : '资源文件' }}</h3>
-            <div v-if="!isMetaOnlyEdit && canToggleInlineSource" class="inline-mode-pills">
+            <h3>{{ isNewVersionMode ? '新版本文件 *' : isEditMode ? '当前线上文件' : '资源文件' }}</h3>
+            <div v-if="canToggleInlineSource" class="inline-mode-pills">
               <button
                 type="button"
                 class="mode-pill"
@@ -698,34 +749,15 @@ defineExpose({
                 {{ inlineSwitchLabels.inline }}
               </button>
             </div>
-            <span v-else-if="!isMetaOnlyEdit" class="section-hint type-mono">≤ {{ formatFileSize(maxFileBytes) }}</span>
-            <span v-else class="section-hint">保持不变</span>
+            <span v-else class="section-hint type-mono">≤ {{ formatFileSize(maxFileBytes) }}</span>
           </div>
 
-          <!-- 仅修改说明态：简洁一行当前线上文件档案，隐藏上传区防误发新版 -->
-          <template v-if="isMetaOnlyEdit">
-            <div class="current-archive-card">
-              <div class="current-archive-row">
-                <FileCode2 :size="14" :stroke-width="1.85" class="current-archive-icon" aria-hidden="true" />
-                <span class="current-archive-name" :title="currentArchiveLabel">{{ currentArchiveLabel }}</span>
-                <span v-if="currentArchiveMeta" class="current-archive-meta type-mono">{{ currentArchiveMeta }}</span>
-              </div>
-              <p class="current-archive-hint">
-                本次仅修改图文与展示信息，保留现有文件；如需发版请切换至
-                <button
-                  type="button"
-                  class="inline-switch-link"
-                  :disabled="submitting"
-                  @click="emit('update:editReleaseMode', 'newVersion')"
-                >
-                  发布新版本
-                </button>
-                。
-              </p>
+          <template v-if="draft.meta.source === 'inline' && typeMeta.supportsInlineCode">
+            <div v-if="isEditMode && !isNewVersionMode && editingResource" class="current-archive-strip">
+              <FileCode2 :size="13.5" :stroke-width="1.85" class="current-archive-icon" aria-hidden="true" />
+              <span class="current-archive-name" :title="currentArchiveLabel">{{ currentArchiveLabel }}</span>
+              <span v-if="currentArchiveMeta" class="current-archive-meta type-mono">{{ currentArchiveMeta }}</span>
             </div>
-          </template>
-
-          <template v-else-if="draft.meta.source === 'inline' && typeMeta.supportsInlineCode">
             <n-input
               v-model:value="draft.meta.blueprintCode"
               class="type-mono"
@@ -734,7 +766,7 @@ defineExpose({
               :status="isNewVersionMode && contentHashStatus === 'duplicate' ? 'error' : undefined"
               :disabled="submitting"
               :autosize="{minRows: 3, maxRows: 6}"
-              :placeholder="inlineSwitchLabels.placeholder"
+              :placeholder="isEditMode && !isNewVersionMode ? `留空保持现有文件，${inlineSwitchLabels.placeholder}` : inlineSwitchLabels.placeholder"
             />
             <div class="field-caption type-mono">
               {{ formatFileSize(inlineCodeBytes) }} / {{ formatFileSize(inlineCodeLimitBytes) }}
@@ -752,58 +784,123 @@ defineExpose({
                 @dragleave="onFileDragLeave"
                 @drop.prevent="onFileDrop"
               >
-              <div class="selected-file-body">
-                <FileCode2
-                  :size="14"
-                  :stroke-width="1.8"
-                  class="selected-file-icon"
-                  :class="{'is-error': fileCardHasError}"
-                  aria-hidden="true"
-                />
-                <div class="selected-file-copy">
-                  <strong :title="draft.file.name">{{ draft.file.name }}</strong>
-                  <span class="type-mono" :class="{'is-over': fileCardHasError}">
-                    {{ formatFileSize(draft.file.size) }}
-                    <template v-if="draft.file.directory"> · 自动打包 ZIP</template>
-                    <template v-else-if="selectedFileOversized"> · 超出上限</template>
-                    <template v-else-if="currentType === 'mod' && modInspectionError"> · 校验未通过</template>
-                    <template v-else-if="isNewVersionMode && contentHashStatus === 'duplicate'"> · SHA-256 重复</template>
-                    <template v-else-if="isNewVersionMode && contentHashStatus === 'checking'"> · 校验中</template>
-                    <template v-else-if="isNewVersionMode && contentHashStatus === 'unique'"> · 摘要通过</template>
-                  </span>
+                <div class="selected-file-body">
+                  <FileCode2
+                    :size="14"
+                    :stroke-width="1.8"
+                    class="selected-file-icon"
+                    :class="{'is-error': fileCardHasError}"
+                    aria-hidden="true"
+                  />
+                  <div class="selected-file-copy">
+                    <strong :title="draft.file.name">{{ draft.file.name }}</strong>
+                    <span class="type-mono" :class="{'is-over': fileCardHasError}">
+                      {{ formatFileSize(draft.file.size) }}
+                      <template v-if="draft.file.directory"> · 自动打包 ZIP</template>
+                      <template v-else-if="selectedFileInvalidExt"> · 不支持的后缀</template>
+                      <template v-else-if="selectedFileOversized"> · 超出上限</template>
+                      <template v-else-if="currentType === 'mod' && modInspectionError"> · 校验未通过</template>
+                      <template v-else-if="isNewVersionMode && contentHashStatus === 'duplicate'"> · SHA-256 重复</template>
+                      <template v-else-if="isNewVersionMode && contentHashStatus === 'checking'"> · 校验中</template>
+                      <template v-else-if="isNewVersionMode && contentHashStatus === 'unique'"> · 摘要通过</template>
+                      <template v-else-if="isEditMode && !isNewVersionMode"> · 覆盖当前文件</template>
+                    </span>
+                  </div>
+                </div>
+                <div class="inspector-mini-bar">
+                  <button
+                    type="button"
+                    class="mini-action-btn"
+                    :disabled="submitting || fileBusy"
+                    @click="emit('select-file')"
+                  >
+                    <HardDrive :size="12" />
+                    <span>更换</span>
+                  </button>
+                  <button
+                    v-if="typeMeta.supportsLibraryPicker"
+                    type="button"
+                    class="mini-action-btn"
+                    :disabled="submitting || fileBusy"
+                    @click="emit('open-library')"
+                  >
+                    <FolderOpen :size="12" />
+                    <span>本机库</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-action-btn"
+                    :class="{'is-danger': !isEditMode || isNewVersionMode}"
+                    :disabled="submitting || fileBusy"
+                    @click="emit('clear-file')"
+                  >
+                    <RotateCcw v-if="isEditMode && !isNewVersionMode" :size="12" />
+                    <Trash2 v-else :size="12" />
+                    <span>{{ isEditMode && !isNewVersionMode ? '恢复原文件' : '移除' }}</span>
+                  </button>
                 </div>
               </div>
-              <div class="inspector-mini-bar">
-                <button
-                  type="button"
-                  class="mini-action-btn"
-                  :disabled="submitting || fileBusy"
-                  @click="emit('select-file')"
+
+              <div
+                v-else-if="isEditMode && !isNewVersionMode && editingResource"
+                key="file-current"
+                class="upload-slot-stack"
+              >
+                <div
+                  class="inspector-media-card"
+                  :class="{'is-over': fileDragOver}"
+                  @dragover.prevent="onFileDragOver"
+                  @dragleave="onFileDragLeave"
+                  @drop.prevent="onFileDrop"
                 >
-                  <HardDrive :size="12" />
-                  <span>更换</span>
-                </button>
-                <button
-                  v-if="typeMeta.supportsLibraryPicker"
-                  type="button"
-                  class="mini-action-btn"
-                  :disabled="submitting || fileBusy"
-                  @click="emit('open-library')"
-                >
-                  <FolderOpen :size="12" />
-                  <span>本机库</span>
-                </button>
-                <button
-                  type="button"
-                  class="mini-action-btn is-danger"
-                  :disabled="submitting || fileBusy"
-                  @click="emit('clear-file')"
-                >
-                  <Trash2 :size="12" />
-                  <span>移除</span>
-                </button>
+                  <div class="selected-file-body">
+                    <FileCode2
+                      :size="14"
+                      :stroke-width="1.8"
+                      class="selected-file-icon"
+                      aria-hidden="true"
+                    />
+                    <div class="selected-file-copy">
+                      <strong :title="currentArchiveLabel">{{ currentArchiveLabel }}</strong>
+                      <span class="type-mono">
+                        {{
+                          fileBusy
+                            ? '正在读取文件…'
+                            : fileDragOver
+                              ? '松开以重新上传覆盖'
+                              : currentArchiveMeta
+                                ? `${currentArchiveMeta} · 保持不变`
+                                : '保持当前线上文件'
+                        }}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="inspector-mini-bar">
+                    <button
+                      type="button"
+                      class="mini-action-btn"
+                      :disabled="submitting || fileBusy"
+                      @click="emit('select-file')"
+                    >
+                      <Upload :size="12" />
+                      <span>重新上传</span>
+                    </button>
+                    <button
+                      v-if="typeMeta.supportsLibraryPicker"
+                      type="button"
+                      class="mini-action-btn"
+                      :disabled="submitting || fileBusy"
+                      @click="emit('open-library')"
+                    >
+                      <FolderOpen :size="12" />
+                      <span>本机库</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="field-caption">
+                  拖入或重新上传可直接覆盖当前版本文件；不上传则保留现有文件。
+                </div>
               </div>
-            </div>
 
               <div v-else key="file-empty" class="upload-slot-stack">
                 <button
@@ -817,7 +914,7 @@ defineExpose({
                   @drop.prevent="onFileDrop"
                 >
                   <Upload :size="18" :stroke-width="1.65" />
-                  <span>{{ fileBusy ? '正在读取文件…' : fileDragOver ? '松开以附加文件' : (isEditMode ? '点击或拖入新版本文件' : '点击或拖入资源文件') }}</span>
+                  <span>{{ fileBusy ? '正在读取文件…' : fileDragOver ? '松开以附加文件' : (isNewVersionMode ? '点击或拖入新版本文件' : '点击或拖入资源文件') }}</span>
                   <small>
                     支持 <code class="type-mono">{{ fileAcceptHint }}</code> · ≤ {{ formatFileSize(maxFileBytes) }}
                   </small>
@@ -838,7 +935,7 @@ defineExpose({
           </template>
 
           <!-- 模组类型：BepInEx 5 包结构实时透视与强校验反馈 -->
-          <template v-if="currentType === 'mod' && !isMetaOnlyEdit && draft.file">
+          <template v-if="currentType === 'mod' && draft.file">
             <div v-if="modInspectionLoading" class="field-audit-line is-muted" role="status">
               正在解析 BepInEx 5 模组包结构…
             </div>
@@ -859,32 +956,30 @@ defineExpose({
                 </span>
                 <span class="mod-inspect-dll type-mono">{{ modInspection.dllCount }} 个 DLL</span>
               </div>
-              <div v-if="modInspection.unwrappedDepth > 0" class="mod-inspect-meta-note">
-                已自动剥离 {{ modInspection.unwrappedDepth }} 层外壳目录
+              <div v-if="orderedModBuckets.length > 0" class="mod-inspect-spec type-mono">
+                落位 {{ orderedModBuckets.map((entry) => (entry.count > 0 ? `${entry.bucket} (${entry.count})` : entry.bucket)).join(' / ') }}
               </div>
-              <div v-if="orderedModBuckets.length > 0" class="mod-bucket-row">
-                <span
-                  v-for="entry in orderedModBuckets"
-                  :key="entry.bucket"
-                  class="mod-bucket-badge type-mono"
-                  :class="`is-${entry.bucket}`"
-                >
-                  {{ entry.bucket }}<template v-if="entry.count > 0"> · {{ entry.count }}</template>
-                </span>
-              </div>
-              <div v-if="modInspection.hasConfig" class="mod-inspect-config-note">
-                含默认配置（config），不覆盖已有设置
+              <div
+                v-if="modInspection.unwrappedDepth > 0 || modInspection.hasConfig"
+                class="mod-inspect-meta-note"
+              >
+                <template v-if="modInspection.unwrappedDepth > 0">
+                  已自动剥离 {{ modInspection.unwrappedDepth }} 层外壳目录
+                </template>
+                <template v-if="modInspection.unwrappedDepth > 0 && modInspection.hasConfig"> · </template>
+                <template v-if="modInspection.hasConfig">
+                  默认配置不覆盖已有设置
+                </template>
               </div>
               <div v-if="modInspection.bepinexRequired || modDependencies.length > 0" class="mod-inspect-deps">
-                <div class="mod-inspect-subhead">前置与框架要求</div>
+                <div class="mod-inspect-subhead">运行框架与前置</div>
                 <div v-if="modInspection.bepinexRequired" class="mod-inspect-dep-line">
-                  <span class="mod-inspect-dep-tag">框架</span>
                   <code class="mod-inspect-dep-code type-mono" :title="modInspection.bepinexRequired">
                     {{ modInspection.bepinexRequired }}
                   </code>
+                  <span class="mod-inspect-dep-role">框架</span>
                 </div>
                 <div v-for="dep in modDependencies" :key="dep" class="mod-inspect-dep-line">
-                  <span class="mod-inspect-dep-tag">前置</span>
                   <code class="mod-inspect-dep-code type-mono" :title="dep">{{ dep }}</code>
                 </div>
               </div>
@@ -895,7 +990,7 @@ defineExpose({
                   :aria-expanded="modPreviewExpanded"
                   @click="modPreviewExpanded = !modPreviewExpanded"
                 >
-                  <span>查看落位路径预览（{{ modPreviewEntries.length }} 条）</span>
+                  <span>落位路径预览 ({{ modPreviewEntries.length }})</span>
                   <ChevronDown
                     :size="12.5"
                     class="mod-inspect-chevron"
@@ -913,7 +1008,7 @@ defineExpose({
                     <div class="mod-preview-top">
                       <span class="mod-preview-dst type-mono">BepInEx/{{ entry.target }}</span>
                       <span v-if="!entry.tracked || entry.bucket === 'config'" class="mod-preview-flag">
-                        不覆旧配置
+                        保留旧配置
                       </span>
                     </div>
                     <span class="mod-preview-src type-mono">{{ entry.source }}</span>
@@ -934,19 +1029,19 @@ defineExpose({
               <span>
                 {{
                   draft.meta.source === 'inline' && typeMeta.supportsInlineCode
-                    ? '所填编码内容与当前版本完全一致，请更换新版本编码或切回「仅修改说明」'
-                    : '所选文件内容与当前版本完全一致，请更换新版本文件或切回「仅修改说明」'
+                    ? '所填编码内容与当前版本完全一致，请更换新版本编码或恢复当前版本号'
+                    : '所选文件内容与当前版本完全一致，请更换新版本文件或恢复当前版本号'
                 }}
               </span>
             </div>
-            <div class="field-audit-actions">
+            <div v-if="canRestoreCurrentVersion" class="field-audit-actions">
               <button
                 type="button"
                 class="audit-quick-btn"
                 :disabled="submitting"
-                @click="emit('update:editReleaseMode', 'meta')"
+                @click="emit('restore-current-version')"
               >
-                切回仅修改说明
+                恢复当前版本 {{ editingResource?.versionLabel }}
               </button>
             </div>
           </div>
@@ -974,16 +1069,24 @@ defineExpose({
           </div>
         </section>
 
-        <!-- 版本信息（紧随文件下方，发新版时直出冲突防重与建议递增） -->
+        <!-- ~ 版本信息区：根据填写版本号自动判定原地修订或发布新版本 -->
+        <!-- * 说明：版本号等于当前线上版本时为修改/覆盖当前版本，严格高于当前线上版本时自动进入发新版本流 -->
+        <!-- * 边界：低于当前线上版本、等效不同写法、历史重复或非法格式时阻断提交并提供恢复/建议快捷按钮 -->
         <section ref="versionSectionRef" class="inspector-section" aria-label="版本信息">
           <div class="section-head">
             <h3>{{ isNewVersionMode ? '新版本与适配' : '版本' }}</h3>
-            <span class="section-hint" :class="{'type-mono': isNewVersionMode && Boolean(editingResource?.versionLabel)}">
+            <span
+              class="section-hint"
+              :class="{
+                'type-mono': isReleasedEdit && Boolean(editingResource?.versionLabel),
+                'is-brand': isNewVersionMode,
+              }"
+            >
               {{
                 isNewVersionMode
-                  ? (editingResource?.versionLabel ? `当前 ${editingResource.versionLabel}` : '新版本号必填')
-                  : isMetaOnlyEdit
-                    ? '沿用当前版本'
+                  ? (editingResource?.versionLabel ? `发新版 · 线上 ${editingResource.versionLabel}` : '发布新版本')
+                  : isReleasedEdit
+                    ? (editingResource?.versionLabel ? `线上 ${editingResource.versionLabel}` : '当前版本')
                     : '版本号必填'
               }}
             </span>
@@ -991,7 +1094,7 @@ defineExpose({
           <div class="two-col-fields">
             <div class="inspector-field">
               <label class="mini-label">
-                {{ isNewVersionMode ? '新版本号 *' : isMetaOnlyEdit ? '版本号' : '版本号 *' }}
+                {{ isNewVersionMode ? '新版本号 *' : '版本号 *' }}
               </label>
               <n-input
                 v-model:value="draft.meta.versionLabel"
@@ -1009,6 +1112,7 @@ defineExpose({
                 v-model:value="draft.meta.gameVersion"
                 class="type-mono"
                 size="small"
+                :status="gameVersionInputError ? 'error' : undefined"
                 :maxlength="40"
                 :disabled="submitting"
                 placeholder="0.10.31"
@@ -1017,44 +1121,66 @@ defineExpose({
           </div>
 
           <div
-            v-if="isVersionDuplicate"
+            v-if="versionErrorMessage"
             class="field-audit-box is-error"
             role="alert"
           >
             <div class="field-audit-row">
               <AlertCircle :size="13" class="audit-icon" aria-hidden="true" />
-              <span>版本号与当前或历史版本重复</span>
+              <span>{{ versionErrorMessage }}</span>
             </div>
-            <div v-if="suggestedVersionLabel" class="field-audit-actions">
+            <div v-if="canRestoreCurrentVersion || (isReleasedEdit && suggestedVersionLabel)" class="field-audit-actions">
               <button
+                v-if="canRestoreCurrentVersion"
+                type="button"
+                class="audit-quick-btn"
+                :disabled="submitting"
+                @click="emit('restore-current-version')"
+              >
+                保持当前 {{ editingResource?.versionLabel }}
+              </button>
+              <button
+                v-if="isReleasedEdit && suggestedVersionLabel"
                 type="button"
                 class="audit-quick-btn is-brand"
                 :disabled="submitting"
                 @click="emit('apply-suggested-version')"
               >
-                使用建议版本 {{ suggestedVersionLabel }}
+                使用新版 {{ suggestedVersionLabel }}
               </button>
             </div>
           </div>
           <div
-            v-else-if="isNewVersionMode && !draft.meta.versionLabel.trim()"
-            class="field-audit-box is-error"
+            v-else-if="isReleasedEdit && isNewVersionMode"
+            class="field-audit-line is-ok"
             role="status"
           >
-            <div class="field-audit-row">
-              <AlertCircle :size="13" class="audit-icon" aria-hidden="true" />
-              <span>发布新版本请填写新的版本号</span>
-            </div>
-            <div v-if="suggestedVersionLabel" class="field-audit-actions">
-              <button
-                type="button"
-                class="audit-quick-btn is-brand"
-                :disabled="submitting"
-                @click="emit('apply-suggested-version')"
-              >
-                使用建议版本 {{ suggestedVersionLabel }}
-              </button>
-            </div>
+            <CheckCircle2 :size="12.5" aria-hidden="true" />
+            <span>
+              {{
+                editingResource?.versionLabel
+                  ? `高于线上 ${editingResource.versionLabel}，本次提交将发布新版本`
+                  : '本次提交将发布新版本'
+              }}
+            </span>
+          </div>
+          <div
+            v-else-if="isReleasedEdit"
+            class="field-caption"
+          >
+            {{
+              editingResource?.versionLabel
+                ? `填写高于 ${editingResource.versionLabel} 的版本号将自动作为新版本发布`
+                : '填写更高版本号将自动作为新版本发布'
+            }}
+          </div>
+          <div
+            v-if="gameVersionErrorMessage"
+            class="field-audit-line is-error"
+            role="alert"
+          >
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ gameVersionErrorMessage }}</span>
           </div>
         </section>
 
@@ -1087,20 +1213,16 @@ defineExpose({
             emoji-placement="top-start"
           />
 
-          <div v-if="changelogTooShort" class="field-audit-line is-error" role="alert">
+          <div v-if="changelogErrorMessage" class="field-audit-line is-error" role="alert">
             <AlertCircle :size="12.5" aria-hidden="true" />
-            <span>发布新版本请填写更新日志（至少 2 个字）</span>
-          </div>
-          <div v-else-if="changelogOver" class="field-audit-line is-error" role="alert">
-            <AlertCircle :size="12.5" aria-hidden="true" />
-            <span>超出 {{ maxChangelogLogical }} 字或 {{ maxChangelogEmojis }} 个表情上限</span>
+            <span>{{ changelogErrorMessage }}</span>
           </div>
         </section>
 
-        <section class="inspector-section" aria-label="资源封面">
+        <section ref="coverSectionRef" class="inspector-section" aria-label="资源封面">
           <div class="section-head">
             <h3>封面图</h3>
-            <span class="section-hint type-mono">16:9</span>
+            <span class="section-hint type-mono" :class="{'is-over': Boolean(coverErrorMessage)}">16:9</span>
           </div>
 
           <Transition name="inspector-swap" mode="out-in">
@@ -1108,7 +1230,7 @@ defineExpose({
               v-if="hasActiveCover"
               key="cover-preview"
               class="inspector-media-card"
-              :class="{'is-over': coverDragOver}"
+              :class="{'is-over': coverDragOver, 'is-error': Boolean(coverErrorMessage)}"
               @dragover.prevent.stop="onCoverDragOver"
               @dragleave="onCoverDragLeave"
               @drop.prevent.stop="onCoverDrop"
@@ -1192,6 +1314,11 @@ defineExpose({
             </button>
           </div>
           </Transition>
+
+          <div v-if="coverErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ coverErrorMessage }}</span>
+          </div>
         </section>
         </div>
       </Transition>
@@ -1199,7 +1326,7 @@ defineExpose({
       <!-- ==================== 分段二：详情（选填展示与日志） ==================== -->
       <Transition name="inspector-pane">
         <div v-show="activeTab === 'details'" role="tabpanel">
-        <section class="inspector-section" aria-label="卡片简介">
+        <section ref="summarySectionRef" class="inspector-section" aria-label="卡片简介">
           <div class="section-head">
             <h3>卡片简介</h3>
             <span class="section-hint type-mono" :class="{'is-over': summaryOver}">
@@ -1221,39 +1348,24 @@ defineExpose({
             aria-label="卡片简介"
             emoji-placement="top-start"
           />
-        </section>
 
-        <section v-if="currentType === 'mod'" class="inspector-section" aria-label="模组分类">
-          <div class="section-head">
-            <h3>模组分类</h3>
-            <span class="section-hint type-mono">{{ draft.meta.modCategoryIds.length }}/2</span>
-          </div>
-          <div class="chip-grid">
-            <button
-              v-for="cat in modCategories"
-              :key="cat.id"
-              type="button"
-              class="select-chip"
-              :class="{'is-active': draft.meta.modCategoryIds.includes(cat.id)}"
-              :disabled="submitting"
-              @click="emit('toggle-mod-category', cat.id)"
-            >
-              <Check v-if="draft.meta.modCategoryIds.includes(cat.id)" :size="11" :stroke-width="2.4" />
-              <span>{{ cat.name }}</span>
-            </button>
+          <div v-if="summaryErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ summaryErrorMessage }}</span>
           </div>
         </section>
 
         <section
-          v-else-if="matchingResourceCategories.length > 0"
+          v-if="currentType !== 'mod' && (matchingResourceCategories.length > 0 || categoryErrorMessage)"
+          ref="categorySectionRef"
           class="inspector-section"
           aria-label="细分分类"
         >
           <div class="section-head">
             <h3>细分分类</h3>
-            <span class="section-hint">选填</span>
+            <span class="section-hint" :class="{'is-over': Boolean(categoryErrorMessage)}">选填</span>
           </div>
-          <div v-if="matchingResourceCategories.length <= 8" class="chip-grid">
+          <div v-if="matchingResourceCategories.length > 0 && matchingResourceCategories.length <= 8" class="chip-grid">
             <button
               v-for="cat in matchingResourceCategories"
               :key="cat.value"
@@ -1268,7 +1380,7 @@ defineExpose({
             </button>
           </div>
           <n-select
-            v-else
+            v-else-if="matchingResourceCategories.length > 8"
             :value="draft.meta.categoryId || null"
             size="small"
             clearable
@@ -1277,16 +1389,20 @@ defineExpose({
             placeholder="选择细分分类"
             @update:value="draft.meta.categoryId = $event || 0"
           />
+          <div v-if="categoryErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ categoryErrorMessage }}</span>
+          </div>
         </section>
 
-        <section class="inspector-section" aria-label="自定义标签">
+        <section ref="tagsSectionRef" class="inspector-section" aria-label="自定义标签">
           <div class="section-head">
             <h3>自定义标签</h3>
-            <span class="section-hint type-mono">{{ draft.meta.tags.length }}/5</span>
+            <span class="section-hint type-mono" :class="{'is-over': Boolean(tagsErrorMessage)}">{{ draft.meta.tags.length }}/5</span>
           </div>
           <div
             class="inline-tag-box"
-            :class="{'is-disabled': submitting}"
+            :class="{'is-disabled': submitting, 'is-error': Boolean(tagsErrorMessage)}"
             @click="focusTagInput"
           >
             <span v-for="tag in draft.meta.tags" :key="tag" class="tag-pill">
@@ -1312,6 +1428,10 @@ defineExpose({
               @keydown="handleTagKeydown"
               @blur="commitTagInput"
             />
+          </div>
+          <div v-if="tagsErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ tagsErrorMessage }}</span>
           </div>
         </section>
 
@@ -1356,6 +1476,11 @@ defineExpose({
             aria-label="更新日志"
             emoji-placement="top-start"
           />
+
+          <div v-if="changelogErrorMessage" class="field-audit-line is-error" role="alert">
+            <AlertCircle :size="12.5" aria-hidden="true" />
+            <span>{{ changelogErrorMessage }}</span>
+          </div>
         </section>
 
         <section class="inspector-section" aria-label="配额与审核">
@@ -1494,9 +1619,14 @@ defineExpose({
   }
 }
 
-// =============== 编辑态紧凑锁态类型行 & 发新版紧凑节拍 ===============
+// =============== 编辑态锁态类型行（严格对齐 16px 左右留白） ===============
 .inspector-section.is-locked-type {
-  padding: 9px 0;
+  padding: 11px 16px;
+}
+
+.section-hint.is-brand {
+  color: var(--ds-brand);
+  font-weight: 600;
 }
 
 .locked-type-row {
@@ -1529,69 +1659,15 @@ defineExpose({
   margin-left: 2px;
 }
 
-.is-compact-release {
-  .inspector-section {
-    padding: 9px 0;
-    gap: 6px;
-  }
-
-  .selected-file-body {
-    padding: 7px 9px;
-  }
-
-  .inspector-mini-bar {
-    padding: 3px 6px;
-  }
-}
-
-// =============== 已上架资源编辑二段切换（6px 锐利工业风） ===============
-.release-mode-switch {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
-  background: var(--ds-bg-shell);
-}
-
-.release-mode-btn {
-  display: inline-flex;
+.current-archive-strip {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-
-  &:hover:not(:disabled):not(.is-active) {
-    color: var(--ds-text-primary);
-  }
-
-  &.is-active {
-    border-color: var(--ds-border-default);
-    background: var(--ds-bg-panel-elevated);
-    color: var(--ds-text-primary);
-    font-weight: 600;
-  }
-
-  &.is-release.is-active {
-    border-color: color-mix(in srgb, var(--ds-brand) 42%, var(--ds-border-default));
-    color: var(--ds-brand);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+  background: var(--ds-bg-panel-elevated);
 }
 
 .current-archive-card {
@@ -1600,15 +1676,8 @@ defineExpose({
   gap: 6px;
   padding: 9px 10px;
   border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
-}
-
-.current-archive-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
 }
 
 .current-archive-icon {
@@ -1668,7 +1737,7 @@ defineExpose({
   gap: 5px;
   padding: 6px 8px;
   border: 1px solid var(--ds-error-border);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--ds-error-bg);
   font-size: 11.5px;
   line-height: 1.42;
@@ -1701,7 +1770,7 @@ defineExpose({
   height: 24px;
   padding: 0 9px;
   border: 1px solid var(--ds-border-default);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
   font: inherit;
@@ -1758,7 +1827,7 @@ defineExpose({
   color: var(--ds-error);
 }
 
-// =============== BepInEx 5 模组包上传前透视卡片（工业克制 6px / 4px 等宽微标） ===============
+// =============== BepInEx 5 模组包上传前透视区（去套框平铺排版） ===============
 .mod-inspect-error-copy {
   display: flex;
   flex-direction: column;
@@ -1781,16 +1850,14 @@ defineExpose({
 .mod-inspect-panel {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 8px 9px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
-  background: var(--ds-bg-panel-elevated);
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .mod-inspect-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
@@ -1811,53 +1878,14 @@ defineExpose({
   white-space: nowrap;
 }
 
-.mod-inspect-meta-note {
+.mod-inspect-spec {
   font-size: 11px;
-  line-height: 1.4;
-  color: var(--ds-text-muted);
-}
-
-.mod-bucket-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.mod-bucket-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-shell);
+  line-height: 1.45;
   color: var(--ds-text-secondary);
-  font-size: 10.5px;
-  line-height: 1;
-  white-space: nowrap;
-
-  &.is-plugins {
-    border-color: color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-brand) 9%, transparent);
-    color: var(--ds-brand);
-  }
-
-  &.is-patchers,
-  &.is-monomod,
-  &.is-core {
-    border-color: color-mix(in srgb, var(--ds-info) 38%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-info) 10%, transparent);
-    color: var(--ds-info);
-  }
-
-  &.is-config {
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-    color: var(--ds-warning);
-  }
+  word-break: break-word;
 }
 
-.mod-inspect-config-note {
+.mod-inspect-meta-note {
   font-size: 11px;
   line-height: 1.45;
   color: var(--ds-text-muted);
@@ -1866,12 +1894,13 @@ defineExpose({
 .mod-inspect-deps {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
   padding-top: 6px;
   border-top: 1px solid var(--ds-border-subtle);
 }
 
 .mod-inspect-subhead {
+  margin-bottom: 4px;
   font-size: 11px;
   font-weight: 600;
   color: var(--ds-text-secondary);
@@ -1879,20 +1908,22 @@ defineExpose({
 
 .mod-inspect-dep-line {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
+  padding: 4px 0;
+
+  & + & {
+    border-top: 1px solid color-mix(in srgb, var(--ds-border-subtle) 65%, transparent);
+  }
 }
 
-.mod-inspect-dep-tag {
+.mod-inspect-dep-role {
   flex-shrink: 0;
-  padding: 1px 4px;
-  border-radius: 3px;
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-shell);
   color: var(--ds-text-muted);
-  font-size: 10px;
-  line-height: 1.3;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .mod-inspect-dep-code {
@@ -1901,8 +1932,8 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
-  color: var(--ds-text-secondary);
+  font-size: 11px;
+  color: var(--ds-text-primary);
 }
 
 .mod-inspect-preview {
@@ -1941,16 +1972,13 @@ defineExpose({
 
 .mod-preview-list {
   margin: 6px 0 0;
-  padding: 5px 6px;
+  padding: 4px 0 0;
   list-style: none;
   max-height: 152px;
   overflow-y: auto;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-shell);
+  border-top: 1px solid var(--ds-border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 5px;
 }
 
 .mod-preview-item {
@@ -1958,18 +1986,18 @@ defineExpose({
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  padding: 4px 0;
 
   & + & {
-    padding-top: 4px;
-    border-top: 1px dashed var(--ds-border-subtle);
+    border-top: 1px solid color-mix(in srgb, var(--ds-border-subtle) 60%, transparent);
   }
 }
 
 .mod-preview-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1979,7 +2007,7 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1.4;
   color: var(--ds-text-primary);
 }
@@ -1989,20 +2017,16 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9.5px;
+  font-size: 10px;
   line-height: 1.35;
   color: var(--ds-text-muted);
 }
 
 .mod-preview-flag {
   flex-shrink: 0;
-  padding: 1px 4px;
-  border-radius: 3px;
-  border: 1px solid var(--ds-warning-border);
-  background: var(--ds-warning-bg);
   color: var(--ds-warning);
-  font-size: 9.5px;
-  line-height: 1.25;
+  font-size: 10px;
+  line-height: 1.3;
   white-space: nowrap;
 }
 
@@ -2236,6 +2260,10 @@ defineExpose({
 
   &:focus-within {
     border-color: var(--ds-brand);
+  }
+
+  &.is-error {
+    border-color: var(--ds-error);
   }
 
   &.is-disabled {

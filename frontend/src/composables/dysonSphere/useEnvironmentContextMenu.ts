@@ -1,6 +1,7 @@
 import type {DropdownOption} from 'naive-ui'
 import {computed, nextTick, ref} from 'vue'
 import {contract, environment} from '../../../wailsjs/go/models'
+import {isBackedUpPackage} from '../../services/installed-mod-repository'
 import type {useEnvironmentDialogs} from './useEnvironmentDialogs'
 import type {useEnvironmentState} from './useEnvironmentState'
 import type {useInstalledModState} from './useInstalledModState'
@@ -96,6 +97,15 @@ export const useEnvironmentContextMenu = (
           ...modMaintenanceOptions(),
         ]
       case 'mod': {
+        // 备份中的库项只保留查看入口。普通市场占用项仍允许删除库副本和加入多选。
+        if (isBackedUpPackage(target.mod)) {
+          return [
+            {label: '查看详情', key: 'mod-detail'},
+            ...modMaintenanceOptions(),
+            {type: 'divider', key: 'mod-danger-divider'},
+            {label: '已备份，请先卸载市场版本', key: 'mod-delete', disabled: true},
+          ]
+        }
         const managed = Boolean(target.mod?.installerManaged)
         return [
           {label: '查看详情', key: 'mod-detail'},
@@ -111,7 +121,8 @@ export const useEnvironmentContextMenu = (
           {label: '查看详情', key: 'market-detail'},
           {label: '打开游戏插件目录', key: 'mod-open-real-dir'},
           {type: 'divider', key: 'market-danger-divider'},
-          {label: '卸载模组', key: 'market-uninstall', disabled: installed.hasActiveOperation.value},
+          {label: isBackedUpPackage(target.pack) ? '已备份，请先禁用本机版本' : '卸载模组', key: 'market-uninstall',
+            disabled: installed.hasActiveOperation.value || isBackedUpPackage(target.pack)},
         ]
       case 'blueprint-space':
         return [
@@ -195,13 +206,10 @@ export const useEnvironmentContextMenu = (
   const openMarketUninstall = (pack: contract.InstalledPackageSummary): void => {
     dialogs.openConfirmDialog({
       title: '卸载模组',
-      content: `卸载“${pack.displayName || pack.name}”？将移除不再被其它模组引用的文件，并删除本地安装记录。`,
+      content: `卸载“${pack.displayName || pack.name}”？将移除独占的插件文件与安装记录。如有切换前的备份，会恢复原版本。已有配置始终保留。`,
       positiveText: '卸载',
       isDanger: true,
-      submit: async () => {
-        await installed.uninstallInstalledPackage(pack.packageKey)
-        await env.loadMods()
-      },
+      submit: () => installed.uninstallInstalledPackage(pack.packageKey),
     })
   }
 
@@ -320,6 +328,7 @@ export const useEnvironmentContextMenu = (
       if (action === 'mod-detail') {
         return env.loadModDetail(mod.id)
       }
+      if (isBackedUpPackage(mod)) return
       if (action === 'mod-delete') {
         return openModDelete(mod)
       }

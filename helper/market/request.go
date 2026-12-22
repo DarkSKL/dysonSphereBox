@@ -67,10 +67,12 @@ func Failure(reason, message string) error {
 var messages = map[string]string{
 	"invalid": "请检查提交的参数", "invalidFile": "文件格式或内容校验未通过", "forbiddenFileType": "出于安全考虑，禁止此文件类型",
 	"unauthorized": "请先登录并完成账号验证", "forbidden": "当前账号无权执行该操作", "selfReviewForbidden": "不能评价自己的资源",
-	"muted": "账号已被禁言", "banned": "账号已被封禁", "notFound": "内容不存在或已下架", "requestConflict": "提交内容发生冲突，请刷新后重试",
+	"cannotModifySelf": "不能对自己发布的内容执行治理操作，请使用作者下架或删除功能",
+	"protectedTarget":  "目标作者受保护，无法对其内容执行治理操作",
+	"muted":            "账号已被禁言", "banned": "账号已被封禁", "notFound": "内容不存在或已下架", "requestConflict": "提交内容发生冲突，请刷新后重试",
 	"fileTooLarge": "文件超过该类型的体积上限", "quotaExceeded": "托管配额不足，请查看我的发布", "rateLimited": "操作频繁，请稍后再试",
 	"unavailable": "资源市场暂不可用，请稍后重试", "stale": "账号或服务器已切换，请刷新", "marketUnsupported": "当前服务器暂未开启资源市场服务",
-	"duplicateVersion": "新版本号不能与当前或历史版本重复", "duplicateFile": "所选文件内容与当前版本完全相同，无需发布新版本", "changelogRequired": "发布新版本请填写更新日志（至少 2 个字）",
+	"duplicateVersion": "版本号与当前或历史版本冲突", "versionTooLow": "版本号不能低于当前线上版本", "fileRequired": "发布新版本需上传新版本文件或粘贴新编码", "categoryRequired": "发布模组请至少选择 1 个模组分类", "duplicateFile": "所选文件内容与当前版本完全相同，无需发布新版本", "changelogRequired": "发布新版本请填写更新日志（至少 2 个字）",
 }
 
 // requestFailure 职责：区分资源下架与市场未启用；使用：JSON 和流响应；边界：不暴露传输错误中的 URL。

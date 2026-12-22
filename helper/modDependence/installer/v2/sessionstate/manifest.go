@@ -15,6 +15,8 @@ type Manifest struct {
 	Conflict *contract.InstallConflictDTO `json:"conflict,omitempty"`
 	// Decisions 职责：记录用户已选择的冲突决策；使用：继续安装时复用；边界：仅对当前安装会话有效。
 	Decisions []contract.InstallConflictDecisionDTO `json:"decisions,omitempty"`
+	// ConfirmedFiles 职责：记录每次单文件决策时的新旧摘要。使用：继续安装重新预检。边界：内容变化的授权不可复用。
+	ConfirmedFiles []contract.InstallConflictDTO `json:"confirmedFiles,omitempty"`
 	// ForceRootReinstall 职责：保存更新时必须执行主组件版本迁移的策略；使用：冲突暂停后继续；边界：历史安装会话缺失时保持普通复用策略。
 	ForceRootReinstall bool `json:"forceRootReinstall,omitempty"`
 	// StartedAt 职责：记录会话开始时间；使用：审计和恢复判断；边界：只作诊断。

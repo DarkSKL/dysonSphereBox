@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +94,60 @@ func (resolver Resolver) LibraryRoot(resourceParts ...string) (string, error) {
 
 	parts := append([]string{appDataRoot}, resourceParts...)
 	return filepath.Join(parts...), nil
+}
+
+// LibrarySubdir 职责：将资源类型映射到便携库固定子目录。
+// 使用：库路径解析、市场导入选址时调用；边界：游戏存档和未知类型不属于便携库。
+func (resolver Resolver) LibrarySubdir(kind string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "mod":
+		return "plugins", true
+	case "blueprint":
+		return "blueprints", true
+	case "mecha":
+		return "mechas", true
+	case "shell":
+		return "shells", true
+	default:
+		return "", false
+	}
+}
+
+// ResolveLibraryPath 职责：将相对 appData 或相对类型子目录的库路径统一为绝对路径。
+// 使用：环境对账、启停删除、依赖检查和市场操作按资源类型定位库源时调用。
+// 边界：只做路径校验，不展开环境变量或探测磁盘；拒绝绝对路径、穿越和库根本身。
+// 逻辑流：1. 校验类型与原始路径分段 => 2. 忽略大小写剥离一层类型前缀 => 3. 拼接后复核根目录边界。
+func (resolver Resolver) ResolveLibraryPath(kind, libraryPath string) (string, error) {
+	subdir, ok := resolver.LibrarySubdir(kind)
+	if !ok {
+		return "", fmt.Errorf("不支持的资源库类型: %s", kind)
+	}
+	path := strings.ReplaceAll(strings.TrimSpace(libraryPath), "\\", "/")
+	if !fs.ValidPath(path) || path == "." || strings.ContainsAny(path, ":\x00") || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return "", fmt.Errorf("资源库相对路径无效: %q", libraryPath)
+	}
+	if first, rest, _ := strings.Cut(path, "/"); strings.EqualFold(first, subdir) {
+		path = rest
+	}
+	root, err := resolver.LibraryRoot(subdir)
+	if err != nil {
+		return "", err
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(path))
+	rel, err := filepath.Rel(root, fullPath)
+	if err != nil || !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
+		return "", fmt.Errorf("资源路径必须位于 %s 库内: %q", subdir, libraryPath)
+	}
+	return fullPath, nil
+}
+
+// cleanResourcePath 职责：规范已经选定的本地资源路径，保留真实文件名中的美元符号。
+// 使用：解压、镜像复制和按登记路径清理时调用；边界：空值不转换为当前目录，绝不展开环境变量。
+func cleanResourcePath(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	return filepath.Clean(path)
 }
 
 // ResolveModRoot 解析游戏侧 BepInEx/plugins 目录。

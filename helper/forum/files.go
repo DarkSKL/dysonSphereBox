@@ -28,16 +28,16 @@ const (
 	MaxPostImages = 32
 	// MaxReplyImages 限制单条回复正文最多附带 4 张图片（image1..image4）。
 	MaxReplyImages = 4
-	// MaxImageBytes 限制单张正文图片最大为 10 MiB。
-	MaxImageBytes int64 = 10 << 20
-	// MaxVideoBytes 限制单个正文 MP4 视频最大为 128 MiB。
-	MaxVideoBytes int64 = 128 << 20
-	// MaxBlueprintBytes 限制单个托管蓝图 .txt 文件最大为 512 KiB。
-	MaxBlueprintBytes int64 = 512 << 10
-	// MaxModBytes 限制单个托管模组 .zip 文件最大为 256 MiB。
-	MaxModBytes int64 = 256 << 20
-	// MaxSaveBytes 限制单个托管存档 .dsv 文件最大为 512 MiB。
-	MaxSaveBytes int64 = 512 << 20
+	// MaxImageBytes 职责：提供单图默认上限；使用：正文选图和拖图回退；边界：上传以会话配置为准。
+	MaxImageBytes int64 = 20 << 20
+	// MaxVideoBytes 职责：提供 MP4 默认上限；使用：帖子视频回退；边界：回复不支持视频。
+	MaxVideoBytes int64 = 256 << 20
+	// MaxBlueprintBytes 职责：提供单份蓝图默认上限；使用：内联编码与 .txt 文件回退；边界：按 UTF-8 字节计算。
+	MaxBlueprintBytes int64 = 4096 << 10
+	// MaxModBytes 职责：提供模组默认上限；使用：托管 .zip 文件回退；边界：按压缩包字节数计算。
+	MaxModBytes int64 = 512 << 20
+	// MaxSaveBytes 职责：提供存档默认上限；使用：托管 .dsv 文件回退；边界：账号总配额另行校验。
+	MaxSaveBytes int64 = 1024 << 20
 )
 
 // InspectedFile 描述通过本地校验的待上传文件属性。
@@ -71,7 +71,16 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 // 边界：仅读取文件头（蓝图文件读取全文检查 UTF-8），不修改原文件。
 // 逻辑流：1. 校验路径与普通文件状态 => 2. 校验扩展名与动态上限 => 3. 读取文件头识别 MIME/编码 => 4. 返回 InspectedFile。
 func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (InspectedFile, error) {
-	limits = NormalizeLimits(limits)
+	return inspectLocalFile(kind, rawPath, NormalizeLimits(limits).Files)
+}
+
+// InspectImageWithLimit 职责：复用本机图片检查；使用：市场和论坛分别传入已核定的单图字节上限；边界：不以论坛配置覆盖市场限额。
+func InspectImageWithLimit(path string, maxBytes int64) (InspectedFile, error) {
+	return inspectLocalFile("image", path, api.FileLimits{MaxImageBytes: maxBytes})
+}
+
+// inspectLocalFile 职责：执行路径、体积和格式校验；使用：由各业务入口传入生效的文件限制；边界：不再二次归一化跨域配置。
+func inspectLocalFile(kind, rawPath string, limits api.FileLimits) (InspectedFile, error) {
 	cleanPath := resolveLocalFilePath(kind, rawPath)
 	if cleanPath == "" {
 		return InspectedFile{}, InvalidInput("请选择有效文件")
@@ -98,8 +107,8 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 		if !info.Mode().IsRegular() {
 			return InspectedFile{}, InvalidInput("请选择普通图片文件")
 		}
-		if kind == "image" && info.Size() > limits.Files.MaxImageBytes {
-			return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(limits.Files.MaxImageBytes))
+		if kind == "image" && info.Size() > limits.MaxImageBytes {
+			return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(limits.MaxImageBytes))
 		}
 		mimeType, err := detectImageMIME(cleanPath, ext, kind == "cropImage")
 		if err != nil {
@@ -108,8 +117,8 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: mimeType}, nil
 
 	case "video":
-		if info.Size() > limits.Files.MaxVideoBytes {
-			return InspectedFile{}, InvalidInput("视频不能超过 " + FormatByteLimit(limits.Files.MaxVideoBytes))
+		if info.Size() > limits.MaxVideoBytes {
+			return InspectedFile{}, InvalidInput("视频不能超过 " + FormatByteLimit(limits.MaxVideoBytes))
 		}
 		if ext != ".mp4" {
 			return InspectedFile{}, InvalidInput("正文视频仅支持 MP4 格式（.mp4）")
@@ -120,8 +129,8 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "video/mp4"}, nil
 
 	case "blueprint":
-		if info.Size() > limits.Files.MaxBlueprintBytes {
-			return InspectedFile{}, InvalidInput("蓝图文件不能超过 " + FormatByteLimit(limits.Files.MaxBlueprintBytes))
+		if info.Size() > limits.MaxBlueprintBytes {
+			return InspectedFile{}, InvalidInput("蓝图文件不能超过 " + FormatByteLimit(limits.MaxBlueprintBytes))
 		}
 		if ext != ".txt" {
 			return InspectedFile{}, InvalidInput("托管蓝图文件仅支持 UTF-8 编码的 .txt 文件")
@@ -130,14 +139,14 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 		if err != nil {
 			return InspectedFile{}, InvalidInput("读取蓝图文件失败")
 		}
-		if !utf8.Valid(raw) || strings.TrimSpace(string(raw)) == "" {
-			return InspectedFile{}, InvalidInput("蓝图文件必须为非空的 UTF-8 文本")
+		if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+			return InspectedFile{}, InvalidInput("蓝图文件必须为非空且不含 NUL 的 UTF-8 文本")
 		}
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "text/plain; charset=utf-8"}, nil
 
 	case "mod":
-		if info.Size() > limits.Files.MaxModBytes {
-			return InspectedFile{}, InvalidInput("模组压缩包不能超过 " + FormatByteLimit(limits.Files.MaxModBytes))
+		if info.Size() > limits.MaxModBytes {
+			return InspectedFile{}, InvalidInput("模组压缩包不能超过 " + FormatByteLimit(limits.MaxModBytes))
 		}
 		if ext != ".zip" {
 			return InspectedFile{}, InvalidInput("托管模组文件仅支持 .zip 压缩包")
@@ -148,8 +157,8 @@ func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (I
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "application/zip"}, nil
 
 	case "save":
-		if info.Size() > limits.Files.MaxSaveBytes {
-			return InspectedFile{}, InvalidInput("存档文件不能超过 " + FormatByteLimit(limits.Files.MaxSaveBytes))
+		if info.Size() > limits.MaxSaveBytes {
+			return InspectedFile{}, InvalidInput("存档文件不能超过 " + FormatByteLimit(limits.MaxSaveBytes))
 		}
 		if ext != ".dsv" {
 			return InspectedFile{}, InvalidInput("托管存档仅支持戴森球主存档（.dsv）")
@@ -311,10 +320,13 @@ func StageDroppedImage(rawName, contentBase64 string) (InspectedFile, error) {
 }
 
 // StageDroppedImageWithLimits 按指定生效论坛限制暂存并校验拖入的 Base64 图片。
-// 逻辑流：1. 清洗并限制 Base64 长度 => 2. 解码并检测 MIME 魔数 => 3. 归一化安全文件名并写入 appData/forum/tmp => 4. 复用 InspectLocalFileWithLimits 复核。
+// 逻辑流：1. 清洗并限制 Base64 长度 => 2. 解码并检测 MIME 魔数 => 3. 归一化安全文件名并写入 appData/forum/tmp => 4. 按同一单图上限复核。
 func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.ForumLimits) (InspectedFile, error) {
-	limits = NormalizeLimits(limits)
-	maxBytes := limits.Files.MaxImageBytes
+	return stageDroppedImage(rawName, contentBase64, NormalizeLimits(limits).Files.MaxImageBytes)
+}
+
+// stageDroppedImage 职责：解码并暂存单图；使用：论坛和市场传入各自生效的字节数；边界：校验失败只清理本次临时目录。
+func stageDroppedImage(rawName, contentBase64 string, maxBytes int64) (InspectedFile, error) {
 	encoded := strings.TrimSpace(contentBase64)
 	if idx := strings.Index(encoded, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(encoded[:idx]), "data:") {
 		encoded = strings.TrimSpace(encoded[idx+1:])
@@ -322,8 +334,7 @@ func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.Forum
 	if encoded == "" {
 		return InspectedFile{}, InvalidInput("文件内容为空，无法上传")
 	}
-	maxEncodedLen := base64.StdEncoding.EncodedLen(int(maxBytes)) + 16
-	if len(encoded) > maxEncodedLen {
+	if maxBytes <= 0 || (int64(len(encoded)) > maxBytes && len(encoded) > base64.StdEncoding.EncodedLen(int(maxBytes))+16) {
 		return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(maxBytes))
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
@@ -360,7 +371,7 @@ func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.Forum
 		return InspectedFile{}, failure("requestFailed", "暂存拖入的图片失败")
 	}
 
-	inspected, err := InspectLocalFileWithLimits("image", targetPath, limits)
+	inspected, err := InspectImageWithLimit(targetPath, maxBytes)
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
 		return InspectedFile{}, err
@@ -394,7 +405,7 @@ func imageExtForMIME(mimeType string) string {
 var pngMagicHeader = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
 // DecodeShareCardPNG 解码并校验前端导出的帖子分享卡片 PNG Base64 数据。
-// 职责：去除可选 dataURL 前缀、限制上限 10 MiB 并核对 PNG 魔数，防止写入损坏或非 PNG 内容。
+// 职责：去除可选 dataURL 前缀、按默认单图大小上限校验并核对 PNG 魔数，防止写入损坏或非 PNG 内容。
 // 使用：ForumService.SaveShareCardImage 在打开保存对话框前调用。
 // 边界：空数据、超限或非 PNG 魔数均返回 invalidInput 错误。
 func DecodeShareCardPNG(contentBase64 string) ([]byte, error) {
@@ -407,7 +418,7 @@ func DecodeShareCardPNG(contentBase64 string) ([]byte, error) {
 	}
 	maxEncodedLen := base64.StdEncoding.EncodedLen(int(MaxImageBytes)) + 16
 	if len(encoded) > maxEncodedLen {
-		return nil, InvalidInput("分享卡片图片超过 10 MiB 大小限制")
+		return nil, InvalidInput("分享卡片图片超过 " + FormatByteLimit(MaxImageBytes) + " 大小限制")
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
@@ -417,7 +428,7 @@ func DecodeShareCardPNG(contentBase64 string) ([]byte, error) {
 		return nil, InvalidInput("导出内容不是有效的 PNG 图片")
 	}
 	if int64(len(raw)) > MaxImageBytes {
-		return nil, InvalidInput("分享卡片图片超过 10 MiB 大小限制")
+		return nil, InvalidInput("分享卡片图片超过 " + FormatByteLimit(MaxImageBytes) + " 大小限制")
 	}
 	return raw, nil
 }

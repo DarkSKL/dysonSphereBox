@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
 const (
@@ -63,7 +65,8 @@ func ExtractZipFileWithContext(ctx context.Context, file *zip.File, destinationD
 // ExtractZipArchiveWithContext 安全解压完整 ZIP 并响应取消。
 // 职责：统一执行条目数量、单文件大小、累计大小、路径边界和符号链接检查。
 // 使用：模组、BepInEx 和环境 Mod 导入在整包写入时调用，可选回调用于进度通知。
-// 边界：超过任一上限会立即中止，已写入的临时目录由调用方负责清理。
+// 边界：按原始条目计预算，重复异内容在写入前中止；不套用普通模组的框架或上传限制。
+// 逻辑流：校验整包预算 => 预检同名并去重 => 按唯一条目报告进度与执行解压。
 func ExtractZipArchiveWithContext(ctx context.Context, zipPath string, destinationDir string, onEntry func(index int, total int) error) error {
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -73,13 +76,20 @@ func ExtractZipArchiveWithContext(ctx context.Context, zipPath string, destinati
 	if err := ValidateZipEntries(reader.File); err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return ErrInstallCancelled
+	}
+	entries, err := packagecheck.UniqueZipEntries(reader.File)
+	if err != nil {
+		return err
+	}
 	budget := &zipExtractionBudget{}
-	for index, file := range reader.File {
+	for index, file := range entries {
 		if ctx.Err() != nil {
 			return ErrInstallCancelled
 		}
 		if onEntry != nil {
-			if err := onEntry(index, len(reader.File)); err != nil {
+			if err := onEntry(index, len(entries)); err != nil {
 				return err
 			}
 		}

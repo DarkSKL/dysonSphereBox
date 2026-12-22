@@ -254,7 +254,6 @@ const refreshTitle = computed(() => (
           :get-cover-url="market.getCoverURL"
           :get-import-status="market.getImportStatus"
           :show-type-badge="!market.resourceType.value"
-          :show-publish="true"
           :has-filter="hasFilters"
           empty-title="暂无符合条件的社区资源"
           empty-desc="可以切换资源类型、调整搜索与分类条件，或发布你的第一份社区作品。"
@@ -263,7 +262,6 @@ const refreshTitle = computed(() => (
           @update:page="market.page.value = $event"
           @refresh="market.refresh()"
           @reset-filters="resetFilters"
-          @publish="market.beginPublish()"
         />
       </div>
 

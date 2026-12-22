@@ -49,6 +49,7 @@ func (service *EnvironmentManagerService) BatchDeleteMods(itemIds []string) (Env
 // 职责：复用单项安全禁用、目录安全删除与数据库记录清理，并汇总成功与失败明细。
 // 使用：BatchDeleteMods 在持有安装器锁后调用。
 // 边界：不创建或结束 operation 记录；单项失败不中断其余项。
+// 逻辑流：1. 扫描并解析镜像路径 => 2. 按归属清理证据或安全禁用 => 3. 删除镜像和索引并汇总失败。
 func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []string) (EnvironmentBatchDeleteResult, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("plugins")
@@ -63,15 +64,6 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 	for _, mod := range mods {
 		byID[mod.ID] = mod
 	}
-	states, err := service.loadItemStates("mod")
-	if err != nil {
-		return EnvironmentBatchDeleteResult{}, err
-	}
-	managedDirs, err := service.installerManagedModDirs()
-	if err != nil {
-		return EnvironmentBatchDeleteResult{}, err
-	}
-
 	deletedCount := 0
 	failures := make([]EnvironmentBatchDeleteFailure, 0)
 	for _, itemID := range ids {
@@ -84,27 +76,16 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 			})
 			continue
 		}
-		if environmentHelper.IsInstallerManagedDir(managedDirs, environmentHelper.ModLibraryDirName(selected.LibraryPath)) {
-			if err := service.deleteEnvSyncedFiles(itemID, "mod"); err != nil {
-				failures = append(failures, EnvironmentBatchDeleteFailure{
-					ItemID: itemID,
-					Name:   selected.Name,
-					Reason: err.Error(),
-				})
-				continue
-			}
-		} else if states[itemID] == environmentHelper.EnvironmentStateEnabled {
-			if err := service.disableSyncedItem(itemID, "mod"); err != nil {
-				failures = append(failures, EnvironmentBatchDeleteFailure{
-					ItemID: itemID,
-					Name:   selected.Name,
-					Reason: err.Error(),
-				})
-				continue
-			}
+		targetPath, err := resolver.ResolveLibraryPath("mod", selected.LibraryPath)
+		if err != nil {
+			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
+			continue
+		}
+		if err := service.prepareModDelete(itemID); err != nil {
+			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
+			continue
 		}
 
-		targetPath := filepath.Join(filepath.Dir(libraryRoot), filepath.FromSlash(selected.LibraryPath))
 		if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
 			failures = append(failures, EnvironmentBatchDeleteFailure{
 				ItemID: itemID,

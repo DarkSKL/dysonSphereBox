@@ -78,6 +78,14 @@ export function MarketHome(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['market']['MarketService']['MarketHome'](arg1, arg2, arg3, arg4, arg5);
 }
 
+export function ModerateHideReview(arg1, arg2, arg3) {
+  return window['go']['market']['MarketService']['ModerateHideReview'](arg1, arg2, arg3);
+}
+
+export function ModerateTakeDownResource(arg1, arg2) {
+  return window['go']['market']['MarketService']['ModerateTakeDownResource'](arg1, arg2);
+}
+
 export function MyOverview(arg1) {
   return window['go']['market']['MarketService']['MyOverview'](arg1);
 }
@@ -124,6 +132,10 @@ export function SaveShareCardImage(arg1, arg2) {
 
 export function SelectCoverImage() {
   return window['go']['market']['MarketService']['SelectCoverImage']();
+}
+
+export function SelectImages(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['market']['MarketService']['SelectImages'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function SelectUploadFile(arg1) {

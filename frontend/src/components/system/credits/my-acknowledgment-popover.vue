@@ -20,10 +20,10 @@ import type {
 } from '../../../types/sponsor'
 
 // =============== 致谢页 · 我的致谢设置切角浮卡 ===============
-// 说明：复用星纪页赞助浮卡同源的 10px 切角 .fnode-card 几何语言，将个人致谢上榜意愿、
+// 说明：沿用项目统一的 10px 切角 .fnode-card 几何语言，将个人致谢上榜意愿、
 //       公开署名（≤24 字符）与高档位星际寄语（≤80 字符）收敛为右上角按需展开的操作浮层，
 //       释放全幅视口给横向致谢展墙本身。
-// 使用：由 pages/system/credits.vue 锚定在右上角「我的致谢」按钮下方，与 SponsorPopover 互斥展开。
+// 使用：由 pages/system/credits.vue 锚定在右上角「我的致谢」按钮下方，与全局赞助弹窗互斥展开。
 // 边界：不直接发起网络请求，全部读写经父页面 useCreditsPage 编排；携带 data-wall-vertical-scroll
 //       防止滚轮被横向展墙劫持；不渲染任何用户输入的 HTML。
 
@@ -389,7 +389,7 @@ const handleFormSubmit = (): void => {
 </template>
 
 <style scoped lang="scss">
-// =============== 切角浮卡容器（与 SponsorPopover 同源几何） ===============
+// =============== 切角浮卡容器（10px 工业切角几何） ===============
 .ack-popover {
   --dock-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --card-accent: var(--about-teal);

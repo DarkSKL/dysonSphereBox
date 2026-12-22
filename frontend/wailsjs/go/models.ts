@@ -2386,6 +2386,8 @@ export namespace community {
 	    canWithdrawReply: boolean;
 	    canMuteUser: boolean;
 	    canBanUser: boolean;
+	    canTakeDownMarketResource?: boolean;
+	    canHideMarketReview?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new GovernanceCapabilities(source);
@@ -2398,6 +2400,8 @@ export namespace community {
 	        this.canWithdrawReply = source["canWithdrawReply"];
 	        this.canMuteUser = source["canMuteUser"];
 	        this.canBanUser = source["canBanUser"];
+	        this.canTakeDownMarketResource = source["canTakeDownMarketResource"];
+	        this.canHideMarketReview = source["canHideMarketReview"];
 	    }
 	}
 	export class MuteStatus {
@@ -3641,6 +3645,7 @@ export namespace contract {
 	    }
 	}
 	export class InstalledPackageSummary {
+	    backedUp?: boolean;
 	    packageKey: string;
 	    source: string;
 	    namespace: string;
@@ -3662,6 +3667,7 @@ export namespace contract {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.backedUp = source["backedUp"];
 	        this.packageKey = source["packageKey"];
 	        this.source = source["source"];
 	        this.namespace = source["namespace"];
@@ -3791,6 +3797,73 @@ export namespace diagnostics {
 	        this.dropped = source["dropped"];
 	        this.noiseSuppressed = source["noiseSuppressed"];
 	    }
+	}
+
+}
+
+export namespace display {
+	
+	export class ScreenInfo {
+	    physicalWidth: number;
+	    physicalHeight: number;
+	    logicalWidth: number;
+	    logicalHeight: number;
+	    osScalePercent: number;
+	    highDpi: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScreenInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.physicalWidth = source["physicalWidth"];
+	        this.physicalHeight = source["physicalHeight"];
+	        this.logicalWidth = source["logicalWidth"];
+	        this.logicalHeight = source["logicalHeight"];
+	        this.osScalePercent = source["osScalePercent"];
+	        this.highDpi = source["highDpi"];
+	    }
+	}
+	export class State {
+	    mode: string;
+	    effectivePercent: number;
+	    recommendedPercent: number;
+	    presets: number[];
+	    nativeSupported: boolean;
+	    screen: ScreenInfo;
+	
+	    static createFrom(source: any = {}) {
+	        return new State(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.effectivePercent = source["effectivePercent"];
+	        this.recommendedPercent = source["recommendedPercent"];
+	        this.presets = source["presets"];
+	        this.nativeSupported = source["nativeSupported"];
+	        this.screen = this.convertValues(source["screen"], ScreenInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }
@@ -4332,6 +4405,7 @@ export namespace environment {
 	    supported: boolean;
 	    warning: string;
 	    installerManaged: boolean;
+	    backedUp?: boolean;
 	    modPackage?: ModPackageInspection;
 	
 	    static createFrom(source: any = {}) {
@@ -4352,6 +4426,7 @@ export namespace environment {
 	        this.supported = source["supported"];
 	        this.warning = source["warning"];
 	        this.installerManaged = source["installerManaged"];
+	        this.backedUp = source["backedUp"];
 	        this.modPackage = this.convertValues(source["modPackage"], ModPackageInspection);
 	    }
 	
@@ -6515,66 +6590,6 @@ export namespace feedback {
 		}
 	}
 	
-	export class Notice {
-	    id: string;
-	    kind: string;
-	    starId: string;
-	    contentId: string;
-	    createdAt: string;
-	    readAt?: string | null;
-	
-	    static createFrom(source: any = {}) {
-	        return new Notice(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.kind = source["kind"];
-	        this.starId = source["starId"];
-	        this.contentId = source["contentId"];
-	        this.createdAt = source["createdAt"];
-	        this.readAt = source["readAt"];
-	    }
-	}
-	export class NoticesResult {
-	    page: number;
-	    pageSize: number;
-	    total: number;
-	    list: Notice[];
-	    unreadCount: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new NoticesResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.page = source["page"];
-	        this.pageSize = source["pageSize"];
-	        this.total = source["total"];
-	        this.list = this.convertValues(source["list"], Notice);
-	        this.unreadCount = source["unreadCount"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class OKResult {
 	    ok: boolean;
 	
@@ -6695,20 +6710,6 @@ export namespace feedback {
 	        this.body = source["body"];
 	        this.showName = source["showName"];
 	        this.imagePaths = source["imagePaths"];
-	    }
-	}
-	export class ReadNoticeRequest {
-	    sessionKey?: string;
-	    id: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ReadNoticeRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.sessionKey = source["sessionKey"];
-	        this.id = source["id"];
 	    }
 	}
 	export class ReplyRequest {
@@ -8719,6 +8720,8 @@ export namespace forum {
 	    bodyFormat: string;
 	    replyToReplyId?: number;
 	    images?: PublishMediaSlot[];
+	    blueprint?: PublishBlueprintInput;
+	    blueprintFilePath?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new PublishReplyRequest(source);
@@ -8733,6 +8736,8 @@ export namespace forum {
 	        this.bodyFormat = source["bodyFormat"];
 	        this.replyToReplyId = source["replyToReplyId"];
 	        this.images = this.convertValues(source["images"], PublishMediaSlot);
+	        this.blueprint = this.convertValues(source["blueprint"], PublishBlueprintInput);
+	        this.blueprintFilePath = source["blueprintFilePath"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -9678,6 +9683,60 @@ export namespace market {
 	}
 	
 	
+	export class Rating {
+	    ratingAvg: number;
+	    ratingCount: number;
+	    ratingDist: Record<string, number>;
+	
+	    static createFrom(source: any = {}) {
+	        return new Rating(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ratingAvg = source["ratingAvg"];
+	        this.ratingCount = source["ratingCount"];
+	        this.ratingDist = source["ratingDist"];
+	    }
+	}
+	export class ModerateHideReviewResult {
+	    reviewId: number;
+	    resourceId: number;
+	    target: string;
+	    state: string;
+	    rating: Rating;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModerateHideReviewResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.reviewId = source["reviewId"];
+	        this.resourceId = source["resourceId"];
+	        this.target = source["target"];
+	        this.state = source["state"];
+	        this.rating = this.convertValues(source["rating"], Rating);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Overview {
 	    usedBytes: number;
 	    quotaBytes: number;
@@ -9811,6 +9870,7 @@ export namespace market {
 	        this.pendingRevisionState = source["pendingRevisionState"];
 	    }
 	}
+	
 	export class ReportResult {
 	    id: number;
 	    status: string;
@@ -10055,6 +10115,20 @@ export namespace market {
 	    }
 	}
 	
+	export class ResourceState {
+	    id: number;
+	    state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ResourceState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.state = source["state"];
+	    }
+	}
 	
 	
 	export class ReviewPage {

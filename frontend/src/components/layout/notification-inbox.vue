@@ -45,6 +45,7 @@ import {
   formatInboxCompactTime,
   formatInboxFullTime,
   isCoCreatorEntry,
+  isSponsorWelcomeEntry,
   parseFeedbackBizTarget,
   resolveInboxCategoryLabel,
   resolveInboxSnippet,
@@ -315,6 +316,7 @@ const entryTone = (entry: InboxEntry): InboxEntryTone => resolveInboxTone(entry,
 
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
+  if (isSponsorWelcomeEntry(entry)) return Heart
   const tone = entryTone(entry)
   if (isCoCreatorEntry(entry)) {
     if (entry.detail?.action === 'update') return SlidersHorizontal

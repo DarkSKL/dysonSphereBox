@@ -12,8 +12,6 @@ export function Map(arg1:feedback.MapRequest):Promise<feedback.MapResult>;
 
 export function Mine(arg1:feedback.PageRequest):Promise<feedback.MineResult>;
 
-export function Notices(arg1:feedback.PageRequest):Promise<feedback.NoticesResult>;
-
 export function PrepareImages(arg1:Array<string>,arg2:number):Promise<Array<feedback.SelectedImage>>;
 
 export function Preview(arg1:feedback.PreviewRequest):Promise<feedback.PreviewResult>;
@@ -21,8 +19,6 @@ export function Preview(arg1:feedback.PreviewRequest):Promise<feedback.PreviewRe
 export function Previews(arg1:feedback.PreviewsRequest):Promise<feedback.PreviewsResult>;
 
 export function Publish(arg1:feedback.PublishRequest):Promise<feedback.WriteStarResult>;
-
-export function ReadNotice(arg1:feedback.ReadNoticeRequest):Promise<feedback.OKResult>;
 
 export function ReleaseLocalPreviews(arg1:Array<string>):Promise<void>;
 

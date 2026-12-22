@@ -13,17 +13,17 @@ import (
 )
 
 // ResolveDecision 从用户已提交的冲突决策中匹配当前文件动作。
-// 职责：优先按目标路径匹配，其次按组件 key 批量匹配。
+// 职责：文件决策同时匹配组件和目标，只有显式空路径的决策可按组件批量匹配。
 // 使用：copyfiles.CopyPlannedFiles 在发现冲突后决定覆盖、跳过、失败或暂停等待用户选择。
 // 边界：未匹配时返回空字符串，由上层转换为可恢复冲突错误。
 func ResolveDecision(options contract.InstallRemotePackageOptions, file installplan.File) contract.InstallConflictAction {
 	for _, decision := range options.Decisions {
-		if installpath.Equal(decision.TargetPath, file.TargetPath) {
+		if decision.TargetPath != "" && decision.ComponentKey == file.ComponentKey && installpath.Equal(decision.TargetPath, file.TargetPath) {
 			return decision.Action
 		}
 	}
 	for _, decision := range options.Decisions {
-		if strings.TrimSpace(file.ComponentKey) != "" && decision.ComponentKey == file.ComponentKey {
+		if decision.TargetPath == "" && strings.TrimSpace(file.ComponentKey) != "" && decision.ComponentKey == file.ComponentKey {
 			return decision.Action
 		}
 	}
@@ -54,13 +54,13 @@ func AppendOrReplaceDecision(decisions []contract.InstallConflictDecisionDTO, ne
 // sameDecisionScope 判断两个冲突决策是否命中同一作用域。
 // 职责：复用路径归一化规则，支持按组件 key 批量覆盖决策。
 // 使用：AppendOrReplaceDecision 合并决策列表时调用。
-// 边界：右侧组件 key 为空时只允许路径匹配。
+// 边界：单文件授权不得覆盖同组件内另一个文件的选择。
 func sameDecisionScope(left contract.InstallConflictDecisionDTO, right contract.InstallConflictDecisionDTO) bool {
-	if installpath.Equal(left.TargetPath, right.TargetPath) {
-		return true
+	if left.ComponentKey != right.ComponentKey {
+		return false
 	}
-	if strings.TrimSpace(right.ComponentKey) != "" && left.ComponentKey == right.ComponentKey {
-		return true
+	if left.TargetPath == "" || right.TargetPath == "" {
+		return left.TargetPath == right.TargetPath
 	}
-	return false
+	return installpath.Equal(left.TargetPath, right.TargetPath)
 }

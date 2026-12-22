@@ -34,6 +34,16 @@ type PlannedFilesHook func(packageKey string, componentKey string)
 // 边界：返回 installplan.File 供持久化使用；复制冲突返回可恢复错误，保存数据库由上层完成。
 // 逻辑流：1. 检查取消 => 2. 获取 artifact 路径 => 3. zip 解压或本地目录直接规划 => 4. 写入会话计划 => 5. 复制文件并返回结果。
 func InstallFiles(ctx context.Context, bufferDir string, gameDir string, artifact v2Artifact.Artifact, progressStart int, progressEnd int, options contract.InstallRemotePackageOptions, afterPlannedFiles PlannedFilesHook) ([]installplan.File, string, error) {
+	files, source, err := PlanFiles(ctx, bufferDir, gameDir, artifact, progressStart, progressEnd, afterPlannedFiles)
+	if err != nil {
+		return nil, "", err
+	}
+	copied, err := copyfiles.CopyPlannedFiles(ctx, files, artifact, options, progresscalc.Map(progressStart, progressEnd, 70), progressEnd)
+	return copied, source, err
+}
+
+// PlanFiles 职责：仅下载、解压和生成文件计划。使用：全部组件准备好后再统一确认。边界：不写入游戏侧。
+func PlanFiles(ctx context.Context, bufferDir string, gameDir string, artifact v2Artifact.Artifact, progressStart int, progressEnd int, afterPlannedFiles PlannedFilesHook) ([]installplan.File, string, error) {
 	if err := cancel.Check(ctx); err != nil {
 		return nil, "", err
 	}
@@ -53,13 +63,13 @@ func InstallFiles(ctx context.Context, bufferDir string, gameDir string, artifac
 		if err != nil {
 			return nil, "", v2InstallError.WrapArtifact("extract", artifact, err)
 		}
-		files, err := planAndCopyFiles(ctx, extractPath, gameDir, artifact, options, progresscalc.Map(progressStart, progressEnd, 58), progresscalc.Map(progressStart, progressEnd, 70), progressEnd, afterPlannedFiles)
+		files, err := planDirectory(ctx, extractPath, gameDir, artifact, progressEnd, afterPlannedFiles)
 		if err != nil {
 			return nil, "", err
 		}
 		return files, artifactPath, nil
 	case artifactConstant.ArtifactKindLocalDir:
-		files, err := planAndCopyFiles(ctx, artifactPath, gameDir, artifact, options, progresscalc.Map(progressStart, progressEnd, 20), progresscalc.Map(progressStart, progressEnd, 55), progressEnd, afterPlannedFiles)
+		files, err := planDirectory(ctx, artifactPath, gameDir, artifact, progressEnd, afterPlannedFiles)
 		if err != nil {
 			return nil, "", err
 		}
@@ -69,12 +79,8 @@ func InstallFiles(ctx context.Context, bufferDir string, gameDir string, artifac
 	}
 }
 
-// planAndCopyFiles 规划并复制 artifact 文件的共享流程。
-// 职责：把 zip 解压目录和本地目录两条路径统一到计划、manifest、复制阶段。
-// 使用：InstallFiles 在不同 artifact 类型完成输入目录准备后调用。
-// 边界：不解析 artifactPath，不持久化组件记录；错误会带上当前阶段便于上层清理。
-// 逻辑流：1. 检查取消 => 2. 规划目标文件 => 3. 写入计划清单并触发钩子 => 4. 再次检查取消 => 5. 复制文件。
-func planAndCopyFiles(ctx context.Context, sourceDir string, gameDir string, artifact v2Artifact.Artifact, options contract.InstallRemotePackageOptions, planPercent int, copyPercent int, progressEnd int, afterPlannedFiles PlannedFilesHook) ([]installplan.File, error) {
+// planDirectory 职责：扫描目录并持久化计划。使用：本机目录或已解压 ZIP。边界：预检结束前不复制任何目标。
+func planDirectory(ctx context.Context, sourceDir string, gameDir string, artifact v2Artifact.Artifact, planPercent int, afterPlannedFiles PlannedFilesHook) ([]installplan.File, error) {
 	if err := cancel.Check(ctx); err != nil {
 		return nil, err
 	}
@@ -91,11 +97,6 @@ func planAndCopyFiles(ctx context.Context, sourceDir string, gameDir string, art
 	}
 	if err := cancel.Check(ctx); err != nil {
 		return nil, err
-	}
-	progressEvent.Package(artifact.PackageKey, "copy", fmt.Sprintf("正在复制 %s", artifact.DisplayName), copyPercent)
-	files, err = copyfiles.CopyPlannedFiles(ctx, files, artifact, options, copyPercent, progressEnd)
-	if err != nil {
-		return nil, v2InstallError.WrapArtifact("copy", artifact, err)
 	}
 	return files, nil
 }

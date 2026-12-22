@@ -204,16 +204,11 @@ func importBlueprintPack(root, archive, title, forcedFolder string) (BlueprintPa
 			name = fmt.Sprintf("%s-%s-%d", base, time.Now().Format("20060102-150405"), i)
 		}
 		dest := filepath.Join(root, name)
-		if _, err := os.Lstat(dest); err == nil {
-			continue
-		} else if !os.IsNotExist(err) {
-			return result, err
-		}
-		if err := os.Rename(ready, dest); err != nil {
-			if _, existsErr := os.Lstat(dest); existsErr == nil {
+		if err := fileops.MoveNew(ready, dest); err != nil {
+			if forcedFolder == "" && os.IsExist(err) {
 				continue
 			}
-			return result, err
+			return result, fmt.Errorf("提交蓝图合集目录失败: %w", err)
 		}
 		return BlueprintPackResult{Count: len(entries), FolderName: name, FolderPath: dest}, nil
 	}

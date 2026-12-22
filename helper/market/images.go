@@ -17,12 +17,13 @@ import (
 	"strconv"
 	"strings"
 
+	api "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/helper/forum"
 )
 
 // PublishImageInput 职责：把工作台中的一个插图槽绑定到本机文件；使用：Wails 发布请求；边界：不属于服务端 meta。
 type PublishImageInput struct {
-	// Slot 职责：对应独立正文标记；使用：multipart 字段；边界：仅 image1 至 image9。
+	// Slot 职责：对应独立正文标记；使用：multipart 字段；边界：仅 image1 至当前配置允许的最大编号。
 	Slot string `json:"slot"`
 	// FilePath 职责：标识已选择图片；使用：复核文件状态；边界：不允许未登记路径。
 	FilePath string `json:"filePath"`
@@ -43,11 +44,9 @@ func inspectImage(path string, limit int64) (forum.InspectedFile, error) {
 		return empty, Failure("invalidFile", "图片不存在或不是普通文件，请重新附加")
 	}
 	if info.Size() > limit {
-		return empty, Failure("fileTooLarge", fmt.Sprintf("单张图片不能超过 %d MiB", limit>>20))
+		return empty, Failure("fileTooLarge", "单张图片不能超过 "+forum.FormatByteLimit(limit))
 	}
-	limits := forum.DefaultLimits()
-	limits.Files.MaxImageBytes = limit
-	file, err := forum.InspectLocalFileWithLimits("image", path, limits)
+	file, err := forum.InspectImageWithLimit(path, limit)
 	if err != nil {
 		return empty, err
 	}
@@ -86,13 +85,14 @@ func inspectImage(path string, limit int64) (forum.InspectedFile, error) {
 }
 
 // DescriptionParts 职责：准备已绑定的正文图片；使用：资源发布或修订；边界：保留槽号空隙，旧图仅按编号引用。
-func DescriptionParts(images []PublishImageInput) ([]forum.MultipartFilePart, error) {
-	if len(images) > 9 {
-		return nil, Failure("invalid", "资源说明最多附加 9 张图片")
+func DescriptionParts(images []PublishImageInput, limits api.LimitsDTO) ([]forum.MultipartFilePart, error) {
+	if len(images) > limits.MaxDescriptionImages {
+		return nil, Failure("invalid", fmt.Sprintf("资源说明最多附加 %d 张图片", limits.MaxDescriptionImages))
 	}
 	parts := make([]forum.MultipartFilePart, 0, len(images))
+	limit := FileLimitBytes("image", "", limits)
 	for _, entry := range images {
-		file, err := inspectImage(entry.FilePath, 10<<20)
+		file, err := inspectImage(entry.FilePath, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -101,10 +101,10 @@ func DescriptionParts(images []PublishImageInput) ([]forum.MultipartFilePart, er
 	return parts, nil
 }
 
-// ReviewParts 职责：验证保留编号并准备本机配图；使用：评价提交；边界：新旧图合计三张，新图从 image1 起连续编号。
-func ReviewParts(ids []uint, paths []string) ([]forum.MultipartFilePart, error) {
-	if len(paths)+len(ids) > 3 {
-		return nil, Failure("invalid", "每条评价最多保留和上传 3 张图片")
+// ReviewParts 职责：验证保留编号并准备本机配图；使用：评价提交；边界：新旧图合计遵循评价配图上限，新图从 image1 起连续编号。
+func ReviewParts(ids []uint, paths []string, limits api.LimitsDTO) ([]forum.MultipartFilePart, error) {
+	if len(paths)+len(ids) > limits.MaxReviewImages {
+		return nil, Failure("invalid", fmt.Sprintf("每条评价最多保留和上传 %d 张图片", limits.MaxReviewImages))
 	}
 	seen := make(map[uint]bool)
 	for _, id := range ids {
@@ -114,8 +114,9 @@ func ReviewParts(ids []uint, paths []string) ([]forum.MultipartFilePart, error) 
 		seen[id] = true
 	}
 	parts := make([]forum.MultipartFilePart, 0, len(paths))
+	limit := FileLimitBytes("reviewImage", "", limits)
 	for i, path := range paths {
-		file, err := inspectImage(strings.TrimSpace(path), 5<<20)
+		file, err := inspectImage(strings.TrimSpace(path), limit)
 		if err != nil {
 			return nil, err
 		}

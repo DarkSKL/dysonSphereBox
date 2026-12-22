@@ -248,6 +248,14 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
   }
 
   .inspector-section {

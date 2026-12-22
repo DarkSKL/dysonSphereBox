@@ -5,6 +5,7 @@ package forum
 // 边界：不向前端暴露 x-token；本地预览仅允许访问经由本应用文件对话框或拖入图片校验登记的令牌路径。
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 
 	api "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core/request"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // 媒体中间件拦截路径前缀与本地预览登记表容量上限。
@@ -160,6 +163,23 @@ func RevokeLocalPreviews(tokens []string) {
 	localPreviewRegistry.mu.Unlock()
 }
 
+// SelectImagePaths 职责：按业务限额展示桌面多图选择器；使用：论坛和市场传入各自单图上限；边界：取消返回空路径列表，调用方仍须校验图片。
+func SelectImagePaths(ctx context.Context, maxBytes int64) ([]string, error) {
+	if ctx == nil {
+		return nil, InvalidInput("桌面运行上下文尚未就绪")
+	}
+	paths, err := runtime.OpenMultipleFilesDialog(ctx, runtime.OpenDialogOptions{
+		Title: "选择正文图片（JPEG / PNG / GIF / WebP，单张不超过 " + FormatByteLimit(maxBytes) + "）",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "支持的图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp)", Pattern: "*.png;*.jpg;*.jpeg;*.gif;*.webp"},
+		},
+	})
+	if err != nil {
+		return nil, InvalidInput("打开图片选择器失败")
+	}
+	return paths, nil
+}
+
 // InspectAndRegisterImages 批量校验本地图片路径并登记受控本地预览令牌。
 // 职责：统一复用 InspectLocalFile 与 RegisterLocalPreview，将有效图片路径转换为前端编辑器槽位 DTO。
 // 使用：ForumService.SelectImages 与 ForumService.PrepareImages 调用。
@@ -170,6 +190,11 @@ func InspectAndRegisterImages(rawPaths []string, maxCount int) ([]api.SelectedLo
 	if maxCount <= 0 || maxCount > limits.Post.MaxImages {
 		maxCount = limits.Post.MaxImages
 	}
+	return InspectAndRegisterImagesWithLimit(rawPaths, maxCount, limits.Files.MaxImageBytes)
+}
+
+// InspectAndRegisterImagesWithLimit 职责：校验并登记选图与拖入路径；使用：论坛和市场按各自张数、单图限制调用；边界：任一失败撤销整批预览。
+func InspectAndRegisterImagesWithLimit(rawPaths []string, maxCount int, maxBytes int64) ([]api.SelectedLocalFile, error) {
 	paths := make([]string, 0, len(rawPaths))
 	for _, rawPath := range rawPaths {
 		if trimmed := strings.TrimSpace(rawPath); trimmed != "" {
@@ -186,7 +211,7 @@ func InspectAndRegisterImages(rawPaths []string, maxCount int) ([]api.SelectedLo
 	selected := make([]api.SelectedLocalFile, 0, len(paths))
 	registeredTokens := make([]string, 0, len(paths))
 	for _, path := range paths {
-		inspected, err := InspectLocalFileWithLimits("image", path, limits)
+		inspected, err := InspectImageWithLimit(path, maxBytes)
 		if err != nil {
 			RevokeLocalPreviews(registeredTokens)
 			return nil, err
@@ -210,12 +235,17 @@ func InspectAndRegisterImages(rawPaths []string, maxCount int) ([]api.SelectedLo
 // 职责：将前端回退传入的图片 Base64 内容逐张校验落盘并生成统一的编辑器槽位 DTO。
 // 使用：ForumService.StageDroppedImages 调用。
 // 边界：限制单次数量不超过 maxCount（不超过当前生效发帖图片上限）；任一文件校验失败时撤销本批次预览令牌并清理已创建的临时目录。
-// 逻辑流：1. 校验数量上限 => 2. 逐张调用 StageDroppedImageWithLimits 落盘并校验 => 3. 登记预览令牌 => 4. 失败时回滚令牌与临时文件。
+// 逻辑流：1. 校验数量上限 => 2. 按会话单图上限暂存并校验 => 3. 登记预览令牌 => 4. 失败时回滚令牌与临时文件。
 func StageAndRegisterDroppedImages(inputs []api.DroppedImageFileInput, maxCount int) ([]api.SelectedLocalFile, error) {
 	limits := ActiveLimits("")
 	if maxCount <= 0 || maxCount > limits.Post.MaxImages {
 		maxCount = limits.Post.MaxImages
 	}
+	return StageAndRegisterDroppedImagesWithLimit(inputs, maxCount, limits.Files.MaxImageBytes)
+}
+
+// StageAndRegisterDroppedImagesWithLimit 职责：批量暂存和登记内存图片；使用：按论坛或市场生效限额解码；边界：任一失败清理本批次令牌和临时目录。
+func StageAndRegisterDroppedImagesWithLimit(inputs []api.DroppedImageFileInput, maxCount int, maxBytes int64) ([]api.SelectedLocalFile, error) {
 	if len(inputs) == 0 {
 		return []api.SelectedLocalFile{}, nil
 	}
@@ -227,7 +257,7 @@ func StageAndRegisterDroppedImages(inputs []api.DroppedImageFileInput, maxCount 
 	registeredTokens := make([]string, 0, len(inputs))
 	stagedDirs := make([]string, 0, len(inputs))
 	for _, item := range inputs {
-		inspected, err := StageDroppedImageWithLimits(item.Name, item.ContentBase64, limits)
+		inspected, err := stageDroppedImage(item.Name, item.ContentBase64, maxBytes)
 		if err != nil {
 			RevokeLocalPreviews(registeredTokens)
 			for _, dir := range stagedDirs {

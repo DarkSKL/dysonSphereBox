@@ -392,12 +392,13 @@ func stringFromManifest(manifest map[string]interface{}, key string) string {
 }
 
 // isTemporaryEnvironmentDir 判断目录是否属于环境管理写入或同步过程的临时目录。
-// 职责：过滤 .dsbox-write-*、.dsbox-tmp 及 .dsbox.* 前缀临时目录，避免被扫描为普通用户目录。
+// 职责：过滤市场替换快照和环境写入临时目录，防止导入时将旧版快照登记成新资源。
 // 使用：ScanBlueprints、ScanMods、ScanSaves、CountBlueprintFiles 与 scanPathSummary 遍历目录时调用。
 // 边界：只按目录名做只读过滤，不删除任何文件或目录。
 func isTemporaryEnvironmentDir(name string) bool {
 	lowerName := strings.ToLower(name)
-	return lowerName == ".dsbox-tmp" || strings.HasPrefix(lowerName, ".dsbox-write-") || strings.HasPrefix(lowerName, ".dsbox.")
+	return lowerName == ".dsbox-tmp" || strings.HasPrefix(lowerName, ".dsbox-write-") ||
+		strings.HasPrefix(lowerName, ".dsbox-replace-") || strings.HasPrefix(lowerName, ".dsbox.")
 }
 
 // isTemporarySaveFile 判断存档扫描应忽略的临时文件。

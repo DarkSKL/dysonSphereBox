@@ -22,8 +22,15 @@ type LibraryCandidate struct {
 	Directory bool `json:"directory"`
 }
 
-// MarketCandidates 职责：复用环境扫描；使用：本地快选与上传前比对；边界：仅返回有效的非链接条目。
+// MarketCandidates 职责：复用环境扫描获取发布来源。使用：上传前核对可选路径。边界：不依赖市场展示信息。
 func MarketCandidates(kind string) ([]LibraryCandidate, error) {
+	return MarketCandidatesWithModDisplay(kind, nil)
+}
+
+// MarketCandidatesWithModDisplay 职责：从扫描结果生成可发布的本地候选。使用：创作台可在转换前补齐模组展示信息。
+// 边界：回调仅用于模组展示，不改变库路径，其他资源沿用原扫描流程；只返回有效的非链接条目。
+// 逻辑流：按类型扫描 => 按需补齐模组展示信息 => 解析本地来源 => 排除链接与不可用条目。
+func MarketCandidatesWithModDisplay(kind string, applyModDisplay func([]ModResource)) ([]LibraryCandidate, error) {
 	resolver := Resolver{}
 	result := []LibraryCandidate{}
 	add := func(name, path string, size int64, dir bool) {
@@ -57,9 +64,16 @@ func MarketCandidates(kind string) ([]LibraryCandidate, error) {
 		if err != nil {
 			return nil, err
 		}
+		if applyModDisplay != nil {
+			applyModDisplay(entries)
+		}
 		for _, m := range entries {
 			if m.Supported {
-				add(m.Name, filepath.Join(root, filepath.Base(m.LibraryPath)), m.SizeBytes, true)
+				path, err := resolver.ResolveLibraryPath(kind, m.LibraryPath)
+				if err != nil {
+					return nil, err
+				}
+				add(m.Name, path, m.SizeBytes, true)
 			}
 		}
 	case "save":

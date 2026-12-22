@@ -174,6 +174,7 @@ const {
   getBindings: () => props.bindings,
   enabled: () => true,
   allowPostOnlyResources: props.mode === 'post',
+  allowBlueprint: true,
   getResetKey: () => `${props.postId}:${props.mode}`,
 })
 
@@ -271,7 +272,7 @@ watch(() => props.disabled, (disabled) => {
 // 外部重置草稿（如发布成功清空）时同步回 TipTap。
 watch(() => props.modelValue, (nextValue) => {
   if (syncingFromEditor) return
-  if (!nextValue && !Object.keys(props.bindings.images).length) {
+  if (!nextValue && !Object.keys(props.bindings.images).length && !props.bindings.blueprint) {
     clearStash()
   }
   const instance = editor.value
@@ -542,7 +543,7 @@ function handleRemoveVideo(): void {
 }
 
 function openBlueprintPicker(): void {
-  if (props.disabled || props.mode !== 'post') return
+  if (props.disabled) return
   blueprintModalOpen.value = true
 }
 
@@ -614,7 +615,7 @@ function applyLink(): void {
   <!-- ~ 论坛特化 TipTap 可视化编辑器 -->
   <!-- * 说明：采用所见即所得编辑体验，内置 [[resource:...]] 附件预览、@ 提及检索、本地表情节点与图片拖入 -->
   <!-- * 交互：工具栏直接触发格式编排、表情、@ 提及与附件插入，拖入本机图片后自动校验并插入光标/落点处 -->
-  <!-- * 边界：禁用外部图片直连与原始 HTML；回复模式仅开放图片（最多 4 张），超限时展示上限提醒 -->
+  <!-- * 边界：禁用外部图片直连与原始 HTML；回复模式开放图片与单份蓝图，超限时展示上限提醒 -->
   <div
     class="forum-editor"
     :class="{
@@ -688,17 +689,17 @@ function applyLink(): void {
           <span>图片 {{ imageCount }}/{{ maxImages }}</span>
         </button>
 
+        <button v-if="mode === 'post'" type="button" class="tool-insert-btn" :class="{'is-bound': hasVideo}" :disabled="disabled" @click="openVideoPicker">
+          <Film :size="14" />
+          <span>{{ hasVideo ? '替换视频' : '视频' }}</span>
+        </button>
+
+        <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled" @click="openBlueprintPicker">
+          <FileCode2 :size="14" />
+          <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
+        </button>
+
         <template v-if="mode === 'post'">
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasVideo}" :disabled="disabled" @click="openVideoPicker">
-            <Film :size="14" />
-            <span>{{ hasVideo ? '替换视频' : '视频' }}</span>
-          </button>
-
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled" @click="openBlueprintPicker">
-            <FileCode2 :size="14" />
-            <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
-          </button>
-
           <button type="button" class="tool-insert-btn" :class="{'is-bound': hasMod}" :disabled="disabled" @click="openModPicker">
             <Package :size="14" />
             <span>{{ hasMod ? '替换模组' : '模组' }}</span>
@@ -746,6 +747,18 @@ function applyLink(): void {
         >
           <ImageIcon :size="14" />
           <span v-if="imageCount > 0" class="compact-tool-count type-mono">{{ imageCount }}/{{ maxImages }}</span>
+        </button>
+        <button
+          type="button"
+          class="compact-tool-btn"
+          :class="{'is-active': hasBlueprint}"
+          :disabled="disabled"
+          :title="hasBlueprint ? '替换已选蓝图' : '插入蓝图（盒子蓝图库 / 粘贴编码 / 本地 .txt）'"
+          :aria-label="hasBlueprint ? '替换蓝图' : '插入蓝图'"
+          @click="openBlueprintPicker"
+        >
+          <FileCode2 :size="14" />
+          <span v-if="hasBlueprint" class="compact-tool-count type-mono">1/1</span>
         </button>
       </div>
       <div class="footer-meta">
@@ -1155,6 +1168,50 @@ function applyLink(): void {
     min-height: 40px;
     font-size: 13.5px;
     line-height: 1.65;
+
+    p {
+      margin: 0 0 6px;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    // 紧凑回复框内嵌蓝图/资源条收紧边距与内边距，适配楼中楼窄宽与 58-72px 高度而不撑出横向滚动条。
+    .forum-node-wrapper {
+      margin: 6px 0;
+      max-width: 100%;
+    }
+
+    .forum-node-wrapper:first-child {
+      margin-top: 2px;
+    }
+
+    .node-resource-strip {
+      gap: 9px;
+      padding: 7px 10px;
+    }
+
+    .node-resource-glyph {
+      width: 18px;
+      height: 18px;
+    }
+
+    .node-resource-title {
+      font-size: 12.5px;
+      line-height: 1.35;
+    }
+
+    .node-resource-meta {
+      margin-top: 1px;
+      font-size: 11px;
+    }
+
+    .node-remove-btn {
+      height: 24px;
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
   }
 }
 
@@ -1211,6 +1268,11 @@ function applyLink(): void {
     background: var(--ds-active-bg);
     color: var(--ds-brand);
     font-weight: 600;
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ds-brand) 14%, transparent);
+      color: var(--ds-brand);
+    }
   }
 
   &:disabled {

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   AlertCircle,
-  ArrowUpRight,
   Check,
   Copy,
   Download,
@@ -17,6 +16,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
@@ -25,14 +25,18 @@ import {
 import type {DropdownOption} from 'naive-ui'
 import {useMessage} from 'naive-ui'
 import {computed, h, nextTick, onBeforeUnmount, ref, watch, type Component, type VNode} from 'vue'
-import {useRouter} from 'vue-router'
+import {isNavigationFailure, NavigationFailureType, useRouter} from 'vue-router'
 import type {environment, market} from '../../../../wailsjs/go/models'
+import {useAppEvent} from '../../../composables/useAppEvent'
+import {accountSessionKey, accountUser, requestOpenAccountModal} from '../../../pages/services/account'
 import {checkModDependencies} from '../../../pages/services/dysonSphere/environment'
+import {forumAuthorTarget} from '../../../services/forum'
 import {buildMarketMediaUrl, isBlueprintPack} from '../../../services/market'
 import type {ForumResource} from '../../../types/forum'
 import type {
   MarketImportRecord,
   MarketLimits,
+  MarketModerationReviewTarget,
   MarketReviewImageDraft,
   ResourceDetail,
   ResourceReviewDTO,
@@ -45,6 +49,7 @@ import {formatErrorMessage, formatFileSize} from '../../../utils/format'
 import CommunityEmojiText from '../../common/community-emoji-text.vue'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 import ForumBodyRenderer from '../../forum/forum-body-renderer.vue'
+import ModCompatSection from '../mod/mod-compat-section.vue'
 import MarketCover from './market-cover.vue'
 import MarketReviewSection from './market-review-section.vue'
 import {
@@ -95,6 +100,8 @@ const props = withDefaults(defineProps<{
   readonly limits?: MarketLimits
   readonly loggedIn: boolean
   readonly showOwnerActions?: boolean
+  readonly canTakeDownResource?: boolean
+  readonly canHideReview?: boolean
   readonly busyKeys?: ReadonlySet<string>
   readonly importRecord?: MarketImportRecord | null
   readonly getCoverUrl?: (item: ResourceSummary) => Promise<string>
@@ -107,6 +114,8 @@ const props = withDefaults(defineProps<{
   reviewImages: () => [],
   loggedIn: false,
   showOwnerActions: false,
+  canTakeDownResource: false,
+  canHideReview: false,
   importRecord: null,
 })
 
@@ -123,6 +132,8 @@ const emit = defineEmits<{
   (event: 'share', item: ResourceDetail): void
   (event: 'report-resource', item: ResourceDetail): void
   (event: 'report-review', review: ResourceReviewDTO): void
+  (event: 'moderate-take-down', item: ResourceDetail): void
+  (event: 'moderate-hide-review', payload: {review: ResourceReviewDTO; target: MarketModerationReviewTarget}): void
   (event: 'edit', item: ResourceDetail): void
   (event: 'take-down', id: number): void
   (event: 'reviews-visible', visible: boolean): void
@@ -244,49 +255,22 @@ const defaultImportLabel = computed(() => (detail.value ? resourceImportLabel(de
 // =============== 模组 BepInEx 5 兼容与本机前置依赖检测 ===============
 // 说明：仅当资源类型为 mod 且具备 modPackage 元数据时展示兼容与依赖区块；打开详情时静默调用本机只读检测。
 // 边界：非桌面环境或调用失败时降级为静态结构与原始依赖清单，不弹出错误提示，也不阻断底部一键导入。
-const BUCKET_ORDER = ['plugins', 'patchers', 'monomod', 'core', 'config'] as const
-const MOD_DEP_SOURCE_LABELS: Record<string, string> = {
-  thunderstore: 'Thunderstore',
-  library: '本机库',
-  game: '游戏目录',
-}
-
 const modDepReport = ref<environment.ModDependencyReport | null>(null)
 const modDepLoading = ref(false)
+// 详情可能在导入或后台安装完成时保持打开，复用原有序号保护重读依赖。
+const modDepRevision = ref(0)
+useAppEvent('mod:resources:after', () => {
+  if (props.show && detail.value?.resourceType === 'mod') modDepRevision.value++
+})
 let modDepSeq = 0
 
 const modPackage = computed(() => (
   detail.value?.resourceType === 'mod' ? (detail.value.modPackage ?? null) : null
 ))
 
-const orderedModBuckets = computed<string[]>(() => {
-  const pkg = modPackage.value
-  if (!pkg?.buckets?.length) return []
-  const set = new Set(pkg.buckets)
-  const ordered: string[] = []
-  for (const bucket of BUCKET_ORDER) {
-    if (set.has(bucket)) {
-      ordered.push(bucket)
-      set.delete(bucket)
-    }
-  }
-  for (const rest of set) {
-    ordered.push(rest)
-  }
-  return ordered
-})
-
 const modPackageDeps = computed<string[]>(() => (
   (modPackage.value?.dependencies ?? []).map((item) => item.trim()).filter(Boolean)
 ))
-
-const hasModDepSpecs = computed(() => Boolean(
-  modPackage.value && (modPackage.value.bepinexRequired?.trim() || modPackageDeps.value.length > 0),
-))
-
-function depSourceLabel(source?: string): string {
-  return source ? (MOD_DEP_SOURCE_LABELS[source] ?? '') : ''
-}
 
 function searchModDependency(query: string): void {
   const trimmed = query.trim()
@@ -302,6 +286,7 @@ watch(
     detail.value?.resourceType ?? '',
     modPackage.value?.bepinexRequired ?? '',
     modPackageDeps.value.join('\n'),
+    modDepRevision.value,
   ] as const,
   ([visible, id, kind, required, depsJoined]) => {
     modDepSeq += 1
@@ -496,6 +481,7 @@ const isCopyingCode = computed(() => Boolean(detail.value && props.busyKeys?.has
 const isSaving = computed(() => Boolean(detail.value && props.busyKeys?.has(`save:${detail.value.id}`)))
 const isLiking = computed(() => Boolean(detail.value && props.busyKeys?.has(`like:${detail.value.id}`)))
 const isTakingDown = computed(() => Boolean(detail.value && props.busyKeys?.has(`takeDown:${detail.value.id}`)))
+const isModeratingTakeDown = computed(() => Boolean(detail.value && props.busyKeys?.has(`moderateTakeDownResource:${detail.value.id}`)))
 
 const canShowPreview = computed(() => Boolean(
   detail.value
@@ -570,6 +556,16 @@ const moreMenuOptions = computed<DropdownOption[]>(() => {
       icon: renderMenuIcon(Flag),
     })
   }
+  if (props.loggedIn && props.canTakeDownResource && !item.isOwner && item.state === 'visible') {
+    if (options.length > 0) options.push({type: 'divider', key: 'div-governance'})
+    options.push({
+      key: 'moderateTakeDown',
+      label: isModeratingTakeDown.value ? '正在下架资源…' : '下架资源（治理）',
+      icon: renderMenuIcon(ShieldAlert),
+      disabled: isModeratingTakeDown.value,
+      props: {style: 'color: var(--ds-error);'},
+    })
+  }
   return options
 })
 
@@ -592,6 +588,43 @@ function handleMoreMenuSelect(key: string): void {
     case 'report':
       emit('report-resource', item)
       break
+    case 'moderateTakeDown':
+      emit('moderate-take-down', item)
+      break
+  }
+}
+
+// =============== 跳转作者主页（打通作品 → 主页禁言闭环） ===============
+// 说明：本人直达 /community/profile；其他作者跳转 /community/forum 并通过 forumAuthorTarget 打开其作者主页。
+// 边界：未登录时引导登录弹窗，不强行跳转。
+async function handleOpenAuthor(authorId?: number, isSelfHint = false): Promise<void> {
+  if (!authorId || authorId <= 0) return
+  const sessionKey = accountSessionKey.value
+  if (!sessionKey) {
+    message.info('请先登录账号后查看作者主页')
+    requestOpenAccountModal()
+    return
+  }
+  const isSelf = isSelfHint || accountUser.value?.ID === authorId
+  emit('update:show', false)
+  if (isSelf) {
+    try {
+      const failure = await router.push('/community/profile')
+      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
+    } catch {
+      message.error('无法打开个人主页，请稍后重试')
+    }
+    return
+  }
+  try {
+    const failure = await router.push({name: '/community/forum'})
+    if (accountSessionKey.value !== sessionKey) return
+    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
+    forumAuthorTarget.value = {sessionKey, authorId}
+  } catch {
+    if (accountSessionKey.value === sessionKey) {
+      message.error('无法打开作者主页，请稍后重试')
+    }
   }
 }
 
@@ -823,13 +856,30 @@ function togglePreview(): void {
 
             <!-- 单行作者签名 -->
             <div class="detail-byline">
-              <img
-                class="detail-byline__avatar"
-                :src="resolveMarketAvatar(detail.author?.avatar)"
-                :alt="authorDisplayName(detail.author)"
-                @error="handleMarketAvatarError"
-              />
-              <span class="detail-byline__name">{{ authorDisplayName(detail.author) }}</span>
+              <button
+                v-if="detail.author?.id"
+                type="button"
+                class="detail-byline__author-btn"
+                :title="detail.isOwner ? '前往我的社区主页' : `查看 ${authorDisplayName(detail.author)} 的社区主页`"
+                @click="handleOpenAuthor(detail.author.id, detail.isOwner)"
+              >
+                <img
+                  class="detail-byline__avatar"
+                  :src="resolveMarketAvatar(detail.author?.avatar)"
+                  :alt="authorDisplayName(detail.author)"
+                  @error="handleMarketAvatarError"
+                />
+                <span class="detail-byline__name">{{ authorDisplayName(detail.author) }}</span>
+              </button>
+              <template v-else>
+                <img
+                  class="detail-byline__avatar"
+                  :src="resolveMarketAvatar(detail.author?.avatar)"
+                  :alt="authorDisplayName(detail.author)"
+                  @error="handleMarketAvatarError"
+                />
+                <span class="detail-byline__name">{{ authorDisplayName(detail.author) }}</span>
+              </template>
               <span class="detail-byline__sep" aria-hidden="true">·</span>
               <time class="detail-byline__meta">{{ formatMarketDate(detail.updatedAt || detail.createdAt) }}</time>
               <template v-if="detail.gameVersion">
@@ -939,123 +989,20 @@ function togglePreview(): void {
               <pre v-else-if="shellPreviewCode" class="detail-shell-code type-mono">{{ shellPreviewCode }}</pre>
             </div>
 
-            <!-- 模组 BepInEx 5 兼容与本机前置依赖检测（仅 mod 且携带 modPackage 时显示） -->
-            <div v-if="modPackage" class="detail-mod-compat" aria-label="BepInEx 5 兼容与前置依赖">
-              <div class="detail-mod-compat__head">
-                <div class="detail-mod-compat__title-row">
-                  <span class="detail-mod-compat__title">BepInEx 5 兼容与前置依赖</span>
-                  <span class="detail-mod-compat__shape" :class="{'is-multi': modPackage.isMultiMod}">
-                    {{ modPackage.isMultiMod ? `多模组合集 · ${modPackage.subModCount || 0} 项` : '单模组' }}
-                  </span>
-                </div>
-                <div class="detail-mod-compat__stats type-mono">
-                  <span v-if="modPackage.dllCount > 0">共 {{ modPackage.dllCount }} 个 DLL</span>
-                  <template v-if="modPackage.unwrappedDepth > 0">
-                    <span class="detail-mod-compat__sep" aria-hidden="true">·</span>
-                    <span>自动剥离 {{ modPackage.unwrappedDepth }} 层外壳</span>
-                  </template>
-                </div>
-              </div>
-
-              <div v-if="orderedModBuckets.length > 0 || modPackage.hasConfig" class="detail-mod-compat__buckets">
-                <span
-                  v-for="bucket in orderedModBuckets"
-                  :key="bucket"
-                  class="compat-bucket-badge type-mono"
-                  :class="`is-${bucket}`"
-                >
-                  {{ bucket }}
-                </span>
-                <span v-if="modPackage.hasConfig" class="detail-mod-compat__config-hint">
-                  默认配置不覆盖已有设置
-                </span>
-              </div>
-
-              <div v-if="hasModDepSpecs" class="detail-mod-compat__deps">
-                <!-- BepInEx 框架检测行 -->
-                <div v-if="modPackage.bepinexRequired?.trim()" class="compat-dep-row">
-                  <div class="compat-dep-row__main">
-                    <span class="compat-dep-kind">框架</span>
-                    <code class="compat-dep-name type-mono">{{ modPackage.bepinexRequired.trim() }}</code>
-                  </div>
-                  <div class="compat-dep-row__status">
-                    <span v-if="modDepLoading" class="compat-status is-muted">检测中…</span>
-                    <template v-else-if="modDepReport">
-                      <span v-if="modDepReport.bepinexInstalled" class="compat-status is-ok">
-                        <i class="compat-status__dot" aria-hidden="true" />
-                        <span>已就绪</span>
-                        <em v-if="modDepReport.bepinexVersion" class="compat-status__src type-mono">
-                          {{ modDepReport.bepinexVersion }}
-                        </em>
-                      </span>
-                      <span v-else class="compat-status is-missing">
-                        <i class="compat-status__dot" aria-hidden="true" />
-                        <span>未检测到 BepInEx</span>
-                      </span>
-                    </template>
-                    <span v-else class="compat-status is-muted">需 BepInEx 5</span>
-                  </div>
-                </div>
-
-                <!-- 实时前置依赖比对结果 -->
-                <template v-if="modDepReport && modDepReport.items?.length">
-                  <div
-                    v-for="dep in modDepReport.items"
-                    :key="dep.raw"
-                    class="compat-dep-row"
-                  >
-                    <div class="compat-dep-row__main">
-                      <span class="compat-dep-kind">前置</span>
-                      <code class="compat-dep-name type-mono" :title="dep.raw">{{ dep.raw }}</code>
-                    </div>
-                    <div class="compat-dep-row__status">
-                      <span v-if="dep.status === 'installed'" class="compat-status is-ok">
-                        <i class="compat-status__dot" aria-hidden="true" />
-                        <span>已安装</span>
-                        <em v-if="depSourceLabel(dep.source)" class="compat-status__src">
-                          {{ depSourceLabel(dep.source) }}
-                        </em>
-                      </span>
-                      <span v-else-if="dep.status === 'disabled'" class="compat-status is-disabled">
-                        <i class="compat-status__dot" aria-hidden="true" />
-                        <span>库中未启用</span>
-                      </span>
-                      <template v-else>
-                        <span class="compat-status is-missing">
-                          <i class="compat-status__dot" aria-hidden="true" />
-                          <span>缺少前置</span>
-                        </span>
-                        <button
-                          type="button"
-                          class="compat-search-link"
-                          @click="searchModDependency(dep.name || dep.raw)"
-                        >
-                          <span>去模组页搜</span>
-                          <ArrowUpRight :size="11.5" :stroke-width="2" aria-hidden="true" />
-                        </button>
-                      </template>
-                    </div>
-                  </div>
-                </template>
-
-                <!-- 静态降级依赖清单 -->
-                <template v-else>
-                  <div
-                    v-for="rawDep in modPackageDeps"
-                    :key="rawDep"
-                    class="compat-dep-row"
-                  >
-                    <div class="compat-dep-row__main">
-                      <span class="compat-dep-kind">前置</span>
-                      <code class="compat-dep-name type-mono" :title="rawDep">{{ rawDep }}</code>
-                    </div>
-                    <div class="compat-dep-row__status">
-                      <span class="compat-status is-muted">{{ modDepLoading ? '检测中…' : '前置依赖' }}</span>
-                    </div>
-                  </div>
-                </template>
-              </div>
-            </div>
+            <!-- ~ 模组 BepInEx 5 运行环境与本机前置依赖 -->
+            <!-- * 说明：平铺展示落位规格与对齐式依赖表，与下方正文自然衔接，不嵌套卡片 -->
+            <!-- * 交互：点击缺失或待核实依赖右侧搜索按钮跳转模组页检索 -->
+            <!-- * 依赖：依赖 modPackage、modDepReport 与 modDepLoading -->
+            <!-- * 边界：仅 mod 类型且携带 modPackage 元数据时展示 -->
+            <ModCompatSection
+              v-if="modPackage"
+              :mod-package="modPackage"
+              :raw-dependencies="modPackageDeps"
+              :report="modDepReport"
+              :loading="modDepLoading"
+              variant="editorial"
+              @search-dependency="searchModDependency"
+            />
 
             <!-- 纯净正文（无多余「资源说明」标题） -->
             <div class="detail-prose">
@@ -1097,6 +1044,7 @@ function togglePreview(): void {
               :review-images="reviewImages"
               :limits="limits"
               :logged-in="loggedIn"
+              :can-hide-review="canHideReview"
               :busy-keys="busyKeys"
               :build-media-url="resolveMediaUrl"
               @update:review-page="emit('update:reviewPage', $event)"
@@ -1109,6 +1057,8 @@ function togglePreview(): void {
               @reply-review="emit('reply-review', $event)"
               @delete-reply="emit('delete-reply', $event)"
               @report-review="emit('report-review', $event)"
+              @moderate-hide-review="emit('moderate-hide-review', $event)"
+              @open-author="handleOpenAuthor($event.authorId, $event.isSelf)"
             />
             <div v-else class="detail-review-unavailable">
               资源公开上架后即可开放玩家评分与评价。
@@ -1695,6 +1645,33 @@ function togglePreview(): void {
   line-height: 1.3;
 }
 
+.detail-byline__author-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+
+    .detail-byline__name {
+      color: var(--ds-brand);
+    }
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
 .detail-byline__avatar {
   width: 20px;
   height: 20px;
@@ -1708,6 +1685,7 @@ function togglePreview(): void {
 .detail-byline__name {
   color: var(--ds-text-primary);
   font-weight: 600;
+  transition: color 140ms ease;
 }
 
 .detail-byline__sep {
@@ -1862,233 +1840,6 @@ function togglePreview(): void {
 
 .detail-prose {
   min-width: 0;
-}
-
-/* =============== 模组 BepInEx 5 兼容与前置依赖检测区（平面分区 · 工业克制） =============== */
-.detail-mod-compat {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
-  background: var(--ds-bg-panel);
-}
-
-.detail-mod-compat__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-}
-
-.detail-mod-compat__title-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.detail-mod-compat__title {
-  color: var(--ds-text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.detail-mod-compat__shape {
-  padding: 1px 6px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-shell);
-  color: var(--ds-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.45;
-
-  &.is-multi {
-    border-color: color-mix(in srgb, var(--ds-brand) 38%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-brand) 9%, transparent);
-    color: var(--ds-brand);
-    font-weight: 600;
-  }
-}
-
-.detail-mod-compat__stats {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ds-text-muted);
-  font-size: 11.5px;
-}
-
-.detail-mod-compat__sep {
-  opacity: 0.55;
-}
-
-.detail-mod-compat__buckets {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 6px;
-}
-
-.compat-bucket-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-shell);
-  color: var(--ds-text-secondary);
-  font-size: 11px;
-  line-height: 1;
-  white-space: nowrap;
-
-  &.is-plugins {
-    border-color: color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-brand) 9%, transparent);
-    color: var(--ds-brand);
-  }
-
-  &.is-patchers,
-  &.is-monomod,
-  &.is-core {
-    border-color: color-mix(in srgb, var(--ds-info) 38%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-info) 10%, transparent);
-    color: var(--ds-info);
-  }
-
-  &.is-config {
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-    color: var(--ds-warning);
-  }
-}
-
-.detail-mod-compat__config-hint {
-  margin-left: 2px;
-  color: var(--ds-text-muted);
-  font-size: 11.5px;
-}
-
-.detail-mod-compat__deps {
-  display: flex;
-  flex-direction: column;
-  padding-top: 8px;
-  border-top: 1px solid var(--ds-border-subtle);
-}
-
-.compat-dep-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 5px 0;
-
-  & + & {
-    border-top: 1px dashed var(--ds-border-subtle);
-  }
-}
-
-.compat-dep-row__main {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-.compat-dep-kind {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 3px;
-  background: var(--ds-bg-shell);
-  color: var(--ds-text-muted);
-  font-size: 10.5px;
-  line-height: 1.35;
-}
-
-.compat-dep-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ds-text-primary);
-  font-size: 12px;
-}
-
-.compat-dep-row__status {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.compat-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-
-  &.is-ok {
-    color: var(--ds-res-on);
-  }
-
-  &.is-disabled {
-    color: var(--ds-text-secondary);
-  }
-
-  &.is-missing {
-    color: var(--ds-warning);
-  }
-
-  &.is-muted {
-    color: var(--ds-text-muted);
-    font-weight: 400;
-  }
-}
-
-.compat-status__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  flex-shrink: 0;
-}
-
-.compat-status__src {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--ds-text-muted);
-}
-
-.compat-search-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-default));
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-brand);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease;
-
-  &:hover {
-    border-color: var(--ds-brand);
-    background: var(--ds-active-bg);
-  }
 }
 
 .detail-rich-body {

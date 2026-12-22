@@ -2,6 +2,7 @@
 import {AlertCircle, CheckCircle2, Download, Heart, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
 import type {MarketCategory} from '../../../types/market'
+import {backupHint} from '../../../services/installed-mod-repository'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 
 // =============== 模组市场高密度方卡 ===============
@@ -17,6 +18,7 @@ const props = withDefaults(defineProps<{
   downloadCount: number
   author: string
   installed: boolean
+  backedUp?: boolean
   installing: boolean
   failed: boolean
   conflicted: boolean
@@ -191,7 +193,7 @@ onBeforeUnmount(stopObservingDescription)
         :alt="title"
         loading="lazy"
       />
-      <div v-else class="mod-pack-emblem">
+      <div v-else class="mod-pack-emblem" :class="{'is-backed-up': backedUp}">
         <Wrench :size="30" :stroke-width="1.7" />
       </div>
 
@@ -233,8 +235,13 @@ onBeforeUnmount(stopObservingDescription)
         </div>
       </div>
 
+      <span
+        v-if="backedUp && !installing && !conflicted"
+        class="mod-pack-card__status-badge absolute right-2 top-2 flex h-7 items-center rounded bg-[var(--ds-bg-panel)] px-1 text-[11px] text-[var(--ds-text-primary)]"
+        :title="backupHint"
+      >已备份</span>
       <div
-        v-if="installed && !failed && !installing"
+        v-else-if="installed && !failed && !installing"
         class="mod-pack-card__status-badge is-success absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded"
         title="已安装"
       >
@@ -531,6 +538,21 @@ onBeforeUnmount(stopObservingDescription)
   backdrop-filter: blur(6px);
   color: var(--ds-text-primary);
   box-shadow: 0 8px 20px rgb(0 0 0 / 0.2);
+}
+
+// 窄卡的备份角标沿用安装角标的位置，只缩小占位图，给右上角和底部操作留出空间。
+@container (max-width: 185px) {
+  .mod-pack-emblem.is-backed-up {
+    align-self: start;
+    width: 36px;
+    height: 36px;
+    margin-top: 8px;
+
+    svg {
+      width: 20px;
+      height: 20px;
+    }
+  }
 }
 
 .mod-pack-emblem {

@@ -24,8 +24,10 @@ const props = withDefaults(defineProps<{
   previewBindings?: ForumDraftBindings
   resolveImageUrl?: (resourceId: number) => string
   hideReportButton?: boolean
+  collapsibleBlueprintPreview?: boolean
 }>(), {
   hideReportButton: false,
+  collapsibleBlueprintPreview: false,
 })
 
 const emit = defineEmits<{
@@ -251,6 +253,7 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
                 :busy-action="busyAction"
                 :resolve-image-url="resolveImageUrl"
                 :hide-report-button="hideReportButton"
+                :collapsible-blueprint-preview="collapsibleBlueprintPreview"
                 @copy-blueprint="emit('copy-blueprint', $event)"
                 @import-blueprint="emit('import-blueprint', $event)"
                 @import-save="emit('import-save', $event)"
@@ -296,6 +299,7 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           :busy-action="busyAction"
           :resolve-image-url="resolveImageUrl"
           :hide-report-button="hideReportButton"
+          :collapsible-blueprint-preview="collapsibleBlueprintPreview"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -319,6 +323,7 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           :busy-action="busyAction"
           :resolve-image-url="resolveImageUrl"
           :hide-report-button="hideReportButton"
+          :collapsible-blueprint-preview="collapsibleBlueprintPreview"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"

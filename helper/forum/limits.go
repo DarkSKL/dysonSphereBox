@@ -30,9 +30,9 @@ const (
 	hardMaxReplyMentions    = 20
 	hardMaxImageBytes       = int64(50 << 20)
 	hardMaxVideoBytes       = int64(1024 << 20)
-	hardMaxBlueprintBytes   = int64(4096 << 10)
-	hardMaxModBytes         = int64(1024 << 20)
-	hardMaxSaveBytes        = int64(2048 << 20)
+	hardMaxBlueprintBytes   = int64(16384 << 10)
+	hardMaxModBytes         = int64(2048 << 20)
+	hardMaxSaveBytes        = int64(4096 << 20)
 	hardMaxCoverBytes       = int64(10 << 20)
 	hardMaxAuthorBannerSize = int64(10 << 20)
 	hardMaxQuotaBytes       = int64(1048576) << 20
@@ -70,9 +70,9 @@ func DefaultLimits() api.ForumLimits {
 			MaxBlueprintBytes:    MaxBlueprintBytes,
 			MaxModBytes:          MaxModBytes,
 			MaxSaveBytes:         MaxSaveBytes,
-			MaxCoverBytes:        1 << 20,
+			MaxCoverBytes:        5 << 20,
 			MaxAuthorBannerBytes: MaxProfileBannerBytes,
-			QuotaBytes:           int64(2) << 30,
+			QuotaBytes:           int64(5) << 30,
 		},
 	}
 }
@@ -129,15 +129,11 @@ func QueryLimits(ctx context.Context, input api.SessionRequest) (api.ForumLimits
 	})
 	if err != nil {
 		if domain, ok := err.(*requestError); ok && (domain.Reason == "notFound" || domain.Reason == "unsupported") {
-			fallback := DefaultLimits()
-			storeCachedLimits(input.SessionKey, fallback)
-			return fallback, nil
+			return CacheLimits(input.SessionKey, DefaultLimits()), nil
 		}
 		return api.ForumLimits{}, err
 	}
-	normalized := NormalizeLimits(result)
-	storeCachedLimits(input.SessionKey, normalized)
-	return normalized, nil
+	return CacheLimits(input.SessionKey, result), nil
 }
 
 // ActiveLimits 返回当前会话下已缓存的生效论坛限制，未命中时回退默认值。
@@ -157,7 +153,7 @@ func ActiveLimits(sessionKey string) api.ForumLimits {
 	return DefaultLimits()
 }
 
-// MultipartJSONLimit 计算发帖或编辑 multipart 首段 JSON 的动态字节上限。
+// MultipartJSONLimit 计算发帖、编辑或回复 multipart 首段 JSON 的动态字节上限。
 // 职责：与服务端 max(1 MiB, maxBlueprintBytes + postBodyMaxChars*6 + 256 KiB) 规则保持一致。
 // 使用：DoMultipart 序列化首段元数据前校验。
 // 边界：不低于 api.JSONRequestLimit（1 MiB）。
@@ -171,7 +167,7 @@ func MultipartJSONLimit(limits api.ForumLimits) int {
 }
 
 // LocalDraftBindingsLimit 计算本地草稿资源绑定快照 JSON 的动态上限。
-// 职责：确保较大内联蓝图（最高 4 MiB）保存为本地草稿时不被固定 1 MiB 截断。
+// 职责：为完整内联蓝图及其他附件元数据留出空间，随当前会话的蓝图上限变化。
 // 使用：SaveDraft 校验 bindingsJson 大小时调用。
 // 边界：不低于 1 MiB。
 func LocalDraftBindingsLimit(limits api.ForumLimits) int {
@@ -212,17 +208,19 @@ func FormatByteLimit(bytes int64) string {
 	}
 }
 
-// storeCachedLimits 职责：更新同会话限制；使用：成功读取或旧接口回退；边界：丢弃旧会话在途回执。
-func storeCachedLimits(sessionKey string, limits api.ForumLimits) {
+// CacheLimits 职责：统一归一化论坛限制并同步本机校验和预览容量；使用：社区引导与论坛独立请求成功时调用；边界：缺少会话键或切换账号后的旧回执不写缓存。
+func CacheLimits(sessionKey string, raw api.ForumLimits) api.ForumLimits {
+	limits := NormalizeLimits(raw)
 	cachedLimitsStore.mu.Lock()
 	if sessionKey == "" || sessionKey != currentLimitsSessionKey() {
 		cachedLimitsStore.mu.Unlock()
-		return
+		return limits
 	}
 	cachedLimitsStore.sessionKey = sessionKey
 	cachedLimitsStore.limits = limits
 	cachedLimitsStore.mu.Unlock()
 	ensureLocalPreviewCapacity(limits.Post.MaxImages)
+	return limits
 }
 
 // currentLimitsSessionKey 职责：获取账号限制的真实作用域；使用：本地限制缓存；边界：未登录时使用默认限制。

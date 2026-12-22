@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"DysonSphereBox/utils"
+	"DysonSphereBox/helper/modDependence/fileops"
 )
 
 // SaveBundlePaths 返回主存档和存在的联机附加文件。
@@ -67,7 +67,7 @@ func CopySaveBundleSafely(sourcePath string, targetRoot string) error {
 // 边界：独立附加文件和其它扩展名返回错误；不覆盖不同内容文件，不清理原有文件。
 // 逻辑流：1. 校验并展开主存档 => 2. 检查选择和目标冲突 => 3. 逐个复制 => 4. 失败则逆序回滚。
 func CopySaveBundlesSafely(sourcePaths []string, targetRoot string) (int, error) {
-	targetRoot = utils.CleanPath(targetRoot)
+	targetRoot = cleanResourcePath(targetRoot)
 	if targetRoot == "" {
 		return 0, fmt.Errorf("目标目录为空")
 	}
@@ -75,7 +75,7 @@ func CopySaveBundlesSafely(sourcePaths []string, targetRoot string) (int, error)
 	seen := make(map[string]bool)
 	count := 0
 	for _, source := range sourcePaths {
-		source = utils.CleanPath(source)
+		source = cleanResourcePath(source)
 		if strings.EqualFold(filepath.Ext(source), ".server") {
 			continue
 		}
@@ -107,7 +107,7 @@ func CopySaveBundlesSafely(sourcePaths []string, targetRoot string) (int, error)
 		return 0, fmt.Errorf("请选择 .dsv 主存档文件")
 	}
 	for _, source := range sourcePaths {
-		absolute, err := filepath.Abs(utils.CleanPath(source))
+		absolute, err := filepath.Abs(cleanResourcePath(source))
 		if err != nil {
 			return 0, err
 		}
@@ -121,60 +121,202 @@ func CopySaveBundlesSafely(sourcePaths []string, targetRoot string) (int, error)
 	return count, nil
 }
 
-// copyResourceBatch 职责：预检全部目标，按写入证据回滚失败批次；使用：存档、机甲和球壳导入；边界：调用方先检查文件类型和根目录授权，已有文件不参与回滚。
+// copyResourceBatch 职责：批量导入存档、机甲或球壳；使用：各类型先检查文件与根目录授权；边界：复用文件不参与回滚。
 func copyResourceBatch(paths []string, roots ...string) error {
-	created := make([]SyncedFilePlan, 0, len(paths)*len(roots))
+	_, err := commitResourceBatch(paths, roots, nil)
+	return err
+}
+
+// resourceBatchFile 职责：关联预检结果、同卷临时文件和本次发布证据；使用：批量提交及失败清理；边界：复用目标没有临时文件或删除权限。
+type resourceBatchFile struct {
+	plan      ImportedFilePlan
+	temp      string
+	identity  os.FileInfo
+	published bool
+}
+
+// planResourceBatch 职责：逐个核对所有来源、目标和批内重名；使用：任何文件暂存之前；边界：按真实路径读取，不展开文件名中的环境变量。
+func planResourceBatch(paths, roots []string) ([]resourceBatchFile, error) {
+	for _, root := range roots {
+		if root == "" {
+			return nil, fmt.Errorf("目标目录为空")
+		}
+		if err := checkLibraryRoot(root); err != nil {
+			return nil, err
+		}
+	}
+	files := make([]resourceBatchFile, 0, len(paths)*len(roots))
 	targetHashes := make(map[string]string)
 	for _, source := range paths {
-		sourceHash, _, err := HashFile(source)
+		source = cleanResourcePath(source)
+		info, err := os.Lstat(source)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("读取源文件失败: %w", err)
 		}
-		for _, targetRoot := range roots {
-			target := filepath.Join(targetRoot, filepath.Base(source))
+		if !info.Mode().IsRegular() || !filepath.IsLocal(filepath.Base(source)) {
+			return nil, fmt.Errorf("来源不是普通文件: %s", source)
+		}
+		hash, size, err := HashFile(source)
+		if err != nil {
+			return nil, err
+		}
+		for _, root := range roots {
+			name := filepath.Base(source)
+			target := filepath.Join(root, name)
 			key := strings.ToLower(target)
-			if hash, exists := targetHashes[key]; exists && hash != sourceHash {
-				return fmt.Errorf("选择的资源包含同名不同内容文件: %s", target)
+			if previous, exists := targetHashes[key]; exists {
+				if previous != hash {
+					return nil, fmt.Errorf("选择的资源包含同名不同内容文件: %s", target)
+				}
+				continue
 			}
-			targetHashes[key] = sourceHash
+			targetHashes[key] = hash
+			plan := ImportedFilePlan{SourcePath: source, TargetPath: target, RelativePath: name, SHA256: hash, FileSize: size}
 			if info, err := os.Lstat(target); err == nil {
 				if !info.Mode().IsRegular() {
-					return fmt.Errorf("目标不是普通文件: %s", target)
+					return nil, fmt.Errorf("目标不是普通文件: %s", target)
 				}
 				targetHash, _, err := HashFile(target)
 				if err != nil {
-					return err
+					return nil, err
 				}
-				if sourceHash != targetHash {
-					return fmt.Errorf("目标文件已存在且内容不同: %s", target)
+				if hash != targetHash {
+					return nil, fmt.Errorf("目标文件已存在且内容不同: %s", target)
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			} else if _, err := os.Lstat(target + ".dsbox.tmp"); !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("目标临时文件被占用，请稍后重试: %s", target)
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			} else {
+				if _, err := os.Lstat(target + ".dsbox.tmp"); !os.IsNotExist(err) {
+					return nil, fmt.Errorf("目标临时文件被占用，请稍后重试: %s", target)
+				}
+				plan.Created = true
 			}
+			files = append(files, resourceBatchFile{plan: plan})
 		}
 	}
-	for _, targetRoot := range roots {
-		for _, source := range paths {
-			target := filepath.Join(targetRoot, filepath.Base(source))
-			_, statErr := os.Lstat(target)
-			plan, err := CopySingleFileSafely(source, target, filepath.Base(source))
-			if err == nil && errors.Is(statErr, os.ErrNotExist) {
-				created = append(created, plan)
-			}
-			if err == nil && plan.SHA256 != targetHashes[strings.ToLower(target)] {
-				err = fmt.Errorf("导入期间源文件发生变化，请重新选择")
-			}
-			if err != nil {
-				for index := len(created) - 1; index >= 0; index-- {
-					err = errors.Join(err, RemoveFileIfHashMatches(created[index].TargetPath, created[index].SHA256))
-				}
-				return err
-			}
-		}
+	return files, nil
+}
+
+// prepare 职责：把新增文件暂存到目标同卷并复核哈希；使用：整批预检通过后；边界：已存在的相同文件不改动。
+func (file *resourceBatchFile) prepare() error {
+	if !file.plan.Created {
+		return nil
+	}
+	root := filepath.Dir(file.plan.TargetPath)
+	if err := os.MkdirAll(root, 0755); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(root, ".dsbox-batch-*.dsbox.tmp")
+	if err != nil {
+		return err
+	}
+	file.temp = temp.Name()
+	file.identity, err = temp.Stat()
+	if err != nil {
+		return errors.Join(err, temp.Close())
+	}
+	if err := copyIntoTemporaryFile(file.plan.SourcePath, temp); err != nil {
+		return err
+	}
+	hash, size, err := HashFile(file.temp)
+	if err != nil {
+		return err
+	}
+	if hash != file.plan.SHA256 || size != file.plan.FileSize {
+		return fmt.Errorf("导入期间源文件发生变化，请重新选择: %s", file.plan.SourcePath)
 	}
 	return nil
+}
+
+// cleanup 职责：清理本次暂存位置；使用：发布和回滚后；边界：已移走或被外部替换的名称不处理。
+func (file *resourceBatchFile) cleanup() {
+	if file.temp != "" {
+		if info, err := os.Lstat(file.temp); err == nil && (file.identity == nil || os.SameFile(info, file.identity)) {
+			_ = os.Remove(file.temp)
+		}
+	}
+}
+
+// checkPublished 职责：核对本次写入的文件身份及实际内容；使用：失败回滚前；边界：外部替换成相同字节也不接管。
+func (file *resourceBatchFile) checkPublished() error {
+	info, err := os.Lstat(file.plan.TargetPath)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(info, file.identity) {
+		return fmt.Errorf("目标文件已被替换，未回滚: %s", file.plan.TargetPath)
+	}
+	hash, _, err := HashFile(file.plan.TargetPath)
+	if err != nil || hash != file.plan.SHA256 {
+		return fmt.Errorf("目标文件已被修改，未回滚: %s", file.plan.TargetPath)
+	}
+	return nil
+}
+
+// rollback 职责：只回收本次提交且未被改动的文件；使用：发布或回调失败后逆序执行；边界：已有文件不参与回滚。
+func (file *resourceBatchFile) rollback() error {
+	if !file.published {
+		return nil
+	}
+	if err := file.checkPublished(); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return os.Remove(file.plan.TargetPath)
+}
+
+// commitResourceBatch 职责：在全部目标校验成功后分批发布；使用：蓝图刷新列表、存档及多根资源导入。
+// 边界：只发布到空缺位置，回调不应更改文件，任何失败均按本次实际发布证据逆序回滚。
+// 逻辑流：整批预检 => 同卷暂存并验哈希 => 排他发布并复核复用项 => 执行回调，失败撤回新增。
+func commitResourceBatch(paths, roots []string, finalize func([]ImportedFilePlan) error) (result []ImportedFilePlan, err error) {
+	files, err := planResourceBatch(paths, roots)
+	if err != nil {
+		return nil, err
+	}
+	done := false
+	defer func() {
+		for i := len(files) - 1; i >= 0; i-- {
+			if !done {
+				err = errors.Join(err, files[i].rollback())
+			}
+			files[i].cleanup()
+		}
+	}()
+	for i := range files {
+		if err := files[i].prepare(); err != nil {
+			return nil, err
+		}
+	}
+	result = make([]ImportedFilePlan, 0, len(files))
+	for i := range files {
+		file := &files[i]
+		target := file.plan.TargetPath
+		if file.plan.Created {
+			if err := fileops.PublishNew(file.temp, target); err != nil {
+				return nil, fmt.Errorf("提交资源失败，目标已存在或不可写: %s: %w", target, err)
+			}
+			file.published = true
+		} else {
+			info, err := os.Lstat(target)
+			if err != nil || !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("复用目标已变化: %s", target)
+			}
+			hash, _, err := HashFile(target)
+			if err != nil || hash != file.plan.SHA256 {
+				return nil, fmt.Errorf("复用目标内容已变化: %s", target)
+			}
+		}
+		result = append(result, file.plan)
+	}
+	if finalize != nil {
+		if err := finalize(result); err != nil {
+			return nil, err
+		}
+	}
+	done = true
+	return result, nil
 }
 
 // MoveSaveBundleSafely 成组移动或重命名存档及联机数据。

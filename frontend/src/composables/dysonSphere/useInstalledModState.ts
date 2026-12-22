@@ -6,7 +6,8 @@ import {
 } from '../../../wailsjs/go/modDependence/InstallerService'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import type {contract, updates} from '../../../wailsjs/go/models'
-import {installedMods} from '../../services/installed-mod-repository'
+import {isModSourceSwitchCancelled} from './useModSourceSwitch'
+import {installedMods, isBackedUpPackage} from '../../services/installed-mod-repository'
 import {checkInstalledModUpdates, updateInstalledMod} from '../../services/mod-updates'
 import type {InstalledModUpdateTask} from '../../types/mod-update'
 import type {InstallProgressPayload} from '../../types/mod'
@@ -81,7 +82,8 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
       ? payload.errorMessage || payload.conflict?.message || payload.message || '更新未完成' : ''
     const cleanupFailed = Boolean(payload.errorMessage?.includes('清理失败'))
     const isCleanCancelled = payload.state === 'failed' && !cleanupFailed
-      && (task.cancelRequested || payload.status === '安装已取消' || payload.errorMessage === '安装已取消')
+      && (task.cancelRequested || payload.status === '安装已取消' || payload.errorMessage === '安装已取消'
+        || isModSourceSwitchCancelled(payload.errorMessage || payload.message || payload.status))
     if (isCleanCancelled) {
       task.failureMessage = ''
       task.status = '已取消更新'
@@ -134,7 +136,7 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
   //       短时间内仅列表变化则复用近期索引快速计算，手动检查强制刷新并弹出结果反馈。
   const checkUpdates = (forceRefresh = false, showFeedback = false): Promise<void> => {
     if (disposed) return Promise.resolve()
-    const hasThunderstorePackage = installedPackages.value.some((pack) => pack.source === 'thunderstore')
+    const hasThunderstorePackage = installedPackages.value.some(pack => pack.source === 'thunderstore' && !isBackedUpPackage(pack))
     if (!hasThunderstorePackage) {
       packageUpdates.value = {}
       lastCheckedFingerprint = ''
@@ -251,7 +253,10 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
       const wasCancelRequested = task.cancelRequested
       const errorText = formatErrorMessage(error)
       const cleanupFailed = errorText.includes('清理失败')
-      if (wasCancelRequested && !cleanupFailed) {
+      if (isModSourceSwitchCancelled(error)) {
+        delete updateTasks[key]
+        if (active && !disposed) message.info('已保留原来的模组来源')
+      } else if (wasCancelRequested && !cleanupFailed) {
         task.failureMessage = ''
         task.status = '已取消更新'
         delete updateTasks[key]
@@ -440,6 +445,7 @@ export const useInstalledModState = (onUpdated?: () => Promise<void>) => {
       if (active && !disposed) message.success(result.message || '模组已卸载')
       if (selectedInstalledPackageKey.value === key) closeInstalledPackage()
       await loadInstalledPackages()
+      await onUpdated?.()
     } catch (error) {
       if (active && !disposed) message.error(`模组卸载失败：${formatErrorMessage(error)}`)
       throw error

@@ -322,8 +322,10 @@ type EnvironmentModItem struct {
 	Supported bool `json:"supported"`
 	// Warning 职责：保存扫描警告；使用：前端提示；边界：为空表示无提示。
 	Warning string `json:"warning"`
-	// InstallerManaged 职责：标记资源库目录与模组市场安装器托管的插件目录重名；使用：前端禁用启用/禁用并引导到模组页处理；边界：只按目录名判断，不比较文件内容。
+	// InstallerManaged 职责：提示市场版本已占用对应目录或可信包身份。使用：前端引导点击后确认切换。边界：仅作提示，实际授权以文件预检为准。
 	InstallerManaged bool `json:"installerManaged"`
+	// BackedUp 职责：标记本机旧版正在备份中。使用：界面禁用暂停来源的操作。边界：仅暂停时返回，不改变库项名称。
+	BackedUp bool `json:"backedUp,omitempty"`
 	// ModPackage 职责：提供模组五路布局摘要；使用：创作台和详情入口；边界：历史或非法包为空。
 	ModPackage *environmentHelper.ModPackageInspection `json:"modPackage,omitempty"`
 }

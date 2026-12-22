@@ -1,8 +1,8 @@
 package market
 
-// 文件职责：保存市场导入记录并按文件系统现状清理失效条目。
-// 使用：导入完成后登记，市场激活或打开详情时核验当前服务器的记录。
-// 边界：只改写便携库中的索引，不依据索引删除、移动或重写任何资源。
+// 文件职责：保存市场导入记录、核对失效条目并为资源库提供展示信息。
+// 使用：导入完成后登记，市场刷新时核验记录，资源库展示只读已提交的索引。
+// 边界：仅登记、同版复用刷新和对账可写索引，不依据索引删除、移动或重写任何资源。
 
 import (
 	"crypto/sha256"
@@ -57,17 +57,23 @@ func HashImportTree(root string) (string, error) {
 			return err
 		}
 		if path == root {
+			if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("资源不是普通目录")
+			}
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("目录树包含符号链接")
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("目录树包含非普通文件")
 		}
 		if entry.Type().IsRegular() {
 			rel, err := filepath.Rel(root, path)
 			if err != nil {
 				return err
 			}
-			hash, err := hashImportFile(path)
+			hash, err := FileSHA256(path)
 			if err != nil {
 				return err
 			}
@@ -87,25 +93,12 @@ func HashImportTree(root string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func hashImportFile(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
 // MatchesVersion 职责：比较本机和远端版本；使用：判断能否复用已解压内容；边界：缺少摘要时只比序号。
 func (r LocalImportRecord) MatchesVersion(number int, digest string) bool {
 	return r.VersionNumber == number && (r.SHA256 == "" || digest == "" || strings.EqualFold(r.SHA256, digest))
 }
 
-// recordsMu 职责：保护索引读改写；使用：所有服务器共用一把锁；边界：锁内不下载或导入文件。
+// recordsMu 职责：保护索引读改写；使用：所有服务器共用一把锁；边界：下载在锁外，提交和回滚期间不能清理旧记录。
 var recordsMu sync.Mutex
 
 // importIndex 职责：定位便携库索引；使用：统一读取与提交路径；边界：查询不会创建目录。
@@ -113,8 +106,111 @@ func importIndex() (string, error) {
 	return (environment.Resolver{}).LibraryRoot("market", "imports.json")
 }
 
+// ModImportDisplayMeta 职责：保存单个市场模组目录的展示信息。使用：资源库和创作台按绝对路径查找。
+// 边界：只供展示，不作为资源身份、版本比较或文件替换的依据。
+type ModImportDisplayMeta struct {
+	// Title 职责：保留市场标题。使用：展示合集名称。边界：空值沿用目录名。
+	Title string
+	// VersionLabel 职责：保留市场版本标签。使用：补齐合集版本。边界：不覆盖已有版本。
+	VersionLabel string
+	// Author 职责：保留市场发布者名称。使用：补齐合集作者。边界：不覆盖已有作者。
+	Author string
+	// Summary 职责：保留卡片简介原文。使用：补齐合集说明。边界：不覆盖已有说明，不解析表情短码。
+	Summary string
+	// currentServer 职责：标记当前服记录。使用：同路径时优先选择。边界：未配置服务器时均为否。
+	currentServer bool
+	// importedAt 职责：保留导入时间。使用：同优先级选取较新记录。边界：无效时间按零值处理。
+	importedAt time.Time
+}
+
+// ReadModImportDisplayMeta 职责：按规范绝对路径读取模组标题、版本、发布者和简介。使用：资源库扫描及市场导入回调内调用。
+// 边界：导入回调已持有 recordsMu，只读原子提交的索引，不加锁、不裁剪、不写回；索引不可用时返回空表。
+// 逻辑流：读取已提交文件 => 解析单目标模组的便携路径 => 同一路径优先当前服，再比较导入时间。
+func ReadModImportDisplayMeta(serverURL string) map[string]ModImportDisplayMeta {
+	result := make(map[string]ModImportDisplayMeta)
+	path, err := importIndex()
+	if err != nil {
+		return result
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return result
+	}
+	data, err := os.ReadFile(path)
+	var records []storedImport
+	if err != nil || json.Unmarshal(data, &records) != nil {
+		return result
+	}
+	current, _ := utils.NormalizeHTTPBaseURL(serverURL)
+	appData := filepath.Dir(filepath.Dir(path))
+	for _, record := range records {
+		if record.ResourceType != "mod" || len(record.TargetPaths) != 1 {
+			continue
+		}
+		paths, err := recordPaths(record.LocalImportRecord, appData)
+		if err != nil {
+			continue
+		}
+		key := strings.ToLower(paths[0])
+		server, _ := utils.NormalizeHTTPBaseURL(record.ServerURL)
+		match := current != "" && strings.EqualFold(current, server)
+		importedAt, _ := time.Parse(time.RFC3339Nano, record.ImportedAt)
+		if old, ok := result[key]; ok {
+			if (old.currentServer && !match) || (old.currentServer == match && !importedAt.After(old.importedAt)) {
+				continue
+			}
+		}
+		result[key] = ModImportDisplayMeta{
+			Title: record.Title, VersionLabel: record.VersionLabel, Author: record.Author, Summary: record.Summary,
+			currentServer: match, importedAt: importedAt,
+		}
+	}
+	return result
+}
+
+// ApplyModImportDisplayMeta 职责：为无根清单的模组合集补齐名称、版本、发布者和简介。使用：列表过滤、详情转换和创作台快选前调用。
+// 边界：每批扫描最多读取一次索引；路径无效或未命中时保留扫描值，始终保留资源 ID、库路径及原始清单。
+func ApplyModImportDisplayMeta(resources []environment.ModResource, serverURL string) {
+	var meta map[string]ModImportDisplayMeta
+	resolver := environment.Resolver{}
+	for i := range resources {
+		resource := &resources[i]
+		if resource.ModPackage == nil || !resource.ModPackage.IsMultiMod || len(resource.Manifest) != 0 {
+			continue
+		}
+		if meta == nil {
+			meta = ReadModImportDisplayMeta(serverURL)
+			if len(meta) == 0 {
+				return
+			}
+		}
+		path, err := resolver.ResolveLibraryPath("mod", resource.LibraryPath)
+		if err != nil {
+			continue
+		}
+		display, ok := meta[strings.ToLower(path)]
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(display.Title) != "" {
+			resource.Name = display.Title
+		}
+		if resource.Version == "" && strings.TrimSpace(display.VersionLabel) != "" {
+			resource.Version = display.VersionLabel
+		}
+		if author := strings.TrimSpace(display.Author); resource.Author == "" && author != "" {
+			resource.Author = author
+		}
+		if summary := strings.TrimSpace(display.Summary); resource.Description == "" && summary != "" {
+			resource.Description = summary
+		}
+	}
+}
+
 // readRecords 职责：从磁盘加载全部服务器的记录；使用：持锁读改写；边界：损坏索引不能当成空库覆盖。
-func readRecords(path string) ([]LocalImportRecord, error) {
+func readRecords(path string) ([]storedImport, error) {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("市场导入记录不是普通文件")
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -122,35 +218,74 @@ func readRecords(path string) ([]LocalImportRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取市场导入记录失败：%w", err)
 	}
-	var records []LocalImportRecord
+	var records []storedImport
 	if json.Unmarshal(data, &records) != nil || records == nil {
 		return nil, fmt.Errorf("市场导入记录损坏，请检查 imports.json")
+	}
+	seen := make(map[string]bool, len(records))
+	for i := range records {
+		row := &records[i]
+		server, err := utils.NormalizeHTTPBaseURL(row.ServerURL)
+		row.ServerURL = strings.ToLower(server)
+		key := fmt.Sprintf("%s#%d", row.ServerURL, row.ResourceID)
+		if err != nil || row.ResourceID == 0 || !ValidKind(row.ResourceType) || row.VersionNumber < 0 || len(row.TargetPaths) == 0 || seen[key] {
+			return nil, fmt.Errorf("市场导入记录不完整或重复，请检查 imports.json")
+		}
+		if len(row.TargetIDs) != 0 && (len(row.TargetIDs) != len(row.TargetPaths) || slices.Contains(row.TargetIDs, "")) {
+			return nil, fmt.Errorf("市场导入记录的文件凭据不完整，请检查 imports.json")
+		}
+		for _, digest := range []string{row.SHA256, row.TreeSHA256} {
+			if digest != "" {
+				if raw, err := hex.DecodeString(digest); err != nil || len(raw) != sha256.Size {
+					return nil, fmt.Errorf("市场导入记录的指纹无效，请检查 imports.json")
+				}
+			}
+		}
+		seen[key] = true
 	}
 	return records, nil
 }
 
-// writeRecords 职责：原子提交完整索引；使用：同目录临时文件写完再替换；边界：失败保留已有索引。
-func writeRecords(path string, records []LocalImportRecord) error {
+// prepareRecordFile 职责：预检现有索引替换权限并预留同卷提交文件。使用：市场写入前和索引同步时调用。边界：不修改已有索引。
+func prepareRecordFile(path string) (*os.File, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
+		return nil, err
 	}
-	file, err := os.CreateTemp(dir, ".imports-*.tmp")
-	if err != nil {
-		return err
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 {
+			return nil, fmt.Errorf("导入索引不是可写的普通文件")
+		}
+		if err := checkIndexAccess(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(records)
+	return os.CreateTemp(dir, ".imports-*.tmp")
+}
+
+// writeRecords 职责：原子提交完整索引。使用：优先使用预留的同目录临时文件。边界：失败保留已有索引。
+func writeRecords(path string, records []storedImport, file *os.File) error {
+	if file == nil {
+		var err error
+		file, err = prepareRecordFile(path)
+		if err != nil {
+			return err
+		}
+	}
+	err := json.NewEncoder(file).Encode(records)
 	if err == nil {
 		err = file.Sync()
 	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
+	err = errors.Join(err, file.Close())
+	if err == nil {
+		err = os.Rename(file.Name(), path)
 	}
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(file.Name()))
 	}
-	return os.Rename(file.Name(), path)
+	return nil
 }
 
 // importTargetExists 职责：核验单个导入目标；使用：扫描普通文件、模组目录及多层合集；边界：跳过链接，读取失败不能推断用户已删除。
@@ -202,14 +337,12 @@ func importTargetExists(r LocalImportRecord, path string) (bool, error) {
 
 // liveImportPaths 职责：返回实际存在的副本；使用：索引持久化和读取；边界：便携库的相对路径只在当前 appData 内解析。
 func liveImportPaths(r LocalImportRecord, appData string) ([]string, error) {
-	var live []string
-	for _, path := range r.TargetPaths {
-		if !filepath.IsAbs(path) {
-			if !filepath.IsLocal(path) {
-				continue
-			}
-			path = filepath.Join(appData, path)
-		}
+	paths, err := recordPaths(r, appData)
+	if err != nil {
+		return nil, err
+	}
+	live := paths[:0]
+	for _, path := range paths {
 		ok, err := importTargetExists(r, path)
 		if err != nil {
 			return nil, err
@@ -221,106 +354,52 @@ func liveImportPaths(r LocalImportRecord, appData string) ([]string, error) {
 	return live, nil
 }
 
-// SaveImportRecord 职责：提交最近一次入库证据；使用：环境服务成功后调用；边界：非库内游戏路径保持绝对地址，便携库内路径随应用移动。
+// SaveImportRecord 职责：兼容旧版单独登记已存在副本。使用：只有真实导入计划通过 Commit 才可授予替换权。
+// 边界：独立登记不认领已有文件，不接受缺失或内容不同的副本。
 func SaveImportRecord(record LocalImportRecord) error {
-	server, err := utils.NormalizeHTTPBaseURL(record.ServerURL)
-	if err != nil || record.ResourceID == 0 || !ValidKind(record.ResourceType) {
+	if !ValidKind(record.ResourceType) || len(record.TargetPaths) == 0 {
 		return fmt.Errorf("市场导入记录无效")
 	}
-	record.ServerURL = strings.ToLower(server)
-	record.ImportedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	path, err := importIndex()
-	if err != nil {
-		return err
-	}
-	recordsMu.Lock()
-	defer recordsMu.Unlock()
-	records, err := readRecords(path)
-	if err != nil {
-		return err
-	}
-	appData := filepath.Dir(filepath.Dir(path))
-	record.TargetPaths, err = liveImportPaths(record, appData)
-	if err != nil {
-		return err
-	}
-	if len(record.TargetPaths) == 0 {
-		return fmt.Errorf("找不到已导入的本机资源")
-	}
-	if record.SHA256 == "" && record.ResourceType != "mod" && !(record.ResourceType == "blueprint" && strings.EqualFold(filepath.Ext(record.FileName), ".zip")) && len(record.TargetPaths) > 0 {
-		if info, statErr := os.Lstat(record.TargetPaths[0]); statErr == nil && info.Mode().IsRegular() {
-			if digest, _, hashErr := environment.HashFile(record.TargetPaths[0]); hashErr == nil {
-				record.SHA256 = digest
+	return WithImportIndex(record.ServerURL, record.ResourceID, func(idx *ImportIndex) error {
+		paths, err := recordPaths(record, filepath.Dir(filepath.Dir(idx.path)))
+		if err != nil {
+			return err
+		}
+		record.TargetPaths = paths
+		if record.directory() {
+			if record.TreeSHA256 == "" {
+				record.TreeSHA256, err = HashImportTree(paths[0])
 			}
+		} else if record.SHA256 == "" {
+			record.SHA256, err = FileSHA256(paths[0])
 		}
-	}
-	if record.ResourceType == "mod" || (record.ResourceType == "blueprint" && strings.EqualFold(filepath.Ext(record.FileName), ".zip")) {
-		if tree, hashErr := HashImportTree(record.TargetPaths[0]); hashErr == nil {
-			record.TreeSHA256 = tree
+		if err != nil {
+			return err
 		}
-	}
-	for i, target := range record.TargetPaths {
-		if relative, err := filepath.Rel(appData, target); err == nil && filepath.IsLocal(relative) {
-			record.TargetPaths[i] = relative
+		if err := record.CheckIntegrity(); err != nil {
+			return err
 		}
-	}
-	for i, item := range records {
-		if item.ServerURL == record.ServerURL && item.ResourceID == record.ResourceID {
-			records[i] = record
-			return writeRecords(path, records)
-		}
-	}
-	return writeRecords(path, append(records, record))
+		return idx.save(record, nil, "", "")
+	})
 }
 
-// SyncAllImportRecords 职责：静默核验全部服务器的导入索引；使用：应用启动对账；边界：只改写索引，不移动或删除资源文件。
+// SyncAllImportRecords 职责：启动时同步全服索引。使用：静默剔除全部副本均已移除的记录。边界：不移动或删除资源。
 func SyncAllImportRecords() error {
-	path, err := importIndex()
-	if err != nil {
-		return err
-	}
-	recordsMu.Lock()
-	defer recordsMu.Unlock()
-	records, err := readRecords(path)
-	if err != nil {
-		return err
-	}
-	appData := filepath.Dir(filepath.Dir(path))
-	keep := records[:0]
-	changed := false
-	for _, record := range records {
-		live, liveErr := liveImportPaths(record, appData)
-		if liveErr != nil {
-			return liveErr
-		}
-		if len(live) == 0 {
-			changed = true
-			continue
-		}
-		for i := range live {
-			if relative, relErr := filepath.Rel(appData, live[i]); relErr == nil && filepath.IsLocal(relative) {
-				live[i] = relative
-			}
-		}
-		if len(live) != len(record.TargetPaths) || !slices.Equal(live, record.TargetPaths) {
-			changed = true
-		}
-		record.TargetPaths = live
-		keep = append(keep, record)
-	}
-	if changed || len(keep) != len(records) {
-		return writeRecords(path, keep)
-	}
-	return nil
+	_, err := syncRecords("")
+	return err
 }
 
-// SyncImportRecords 职责：同步当前服务器的本机导入记录；使用：列表、详情和页面恢复；边界：所有副本均已移除才剔除，其他服务器记录不参与扫描。
+// SyncImportRecords 职责：返回当前服务器实际存在的资源。使用：市场列表和详情。边界：保留手改记录供导入时保护原件。
 func SyncImportRecords(serverURL string) ([]LocalImportRecord, error) {
 	server, err := utils.NormalizeHTTPBaseURL(serverURL)
 	if err != nil {
 		return nil, err
 	}
-	server = strings.ToLower(server)
+	return syncRecords(strings.ToLower(server))
+}
+
+// syncRecords 职责：统一处理启动对账和按服读取。使用：与导入事务共用记录锁。边界：缺少部分镜像时保留原始清单，不能缩减后当成完整副本。
+func syncRecords(server string) ([]LocalImportRecord, error) {
 	path, err := importIndex()
 	if err != nil {
 		return nil, err
@@ -333,23 +412,25 @@ func SyncImportRecords(serverURL string) ([]LocalImportRecord, error) {
 	}
 	current := make([]LocalImportRecord, 0)
 	keep := records[:0]
-	for _, record := range records {
-		if record.ServerURL == server {
-			live, err := liveImportPaths(record, filepath.Dir(filepath.Dir(path)))
+	for _, row := range records {
+		if server == "" || row.ServerURL == server {
+			view := row.LocalImportRecord
+			live, err := liveImportPaths(view, filepath.Dir(filepath.Dir(path)))
 			if err != nil {
 				return nil, err
 			}
 			if len(live) == 0 {
 				continue
 			}
-			view := record
-			view.TargetPaths = live
-			current = append(current, view)
+			if server != "" && len(live) == len(row.TargetPaths) {
+				view.TargetPaths = live
+				current = append(current, view)
+			}
 		}
-		keep = append(keep, record)
+		keep = append(keep, row)
 	}
 	if len(keep) != len(records) {
-		if err := writeRecords(path, keep); err != nil {
+		if err := writeRecords(path, keep, nil); err != nil {
 			return nil, err
 		}
 	}

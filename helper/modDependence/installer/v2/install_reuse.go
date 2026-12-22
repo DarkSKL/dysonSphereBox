@@ -12,12 +12,14 @@ import (
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
 	"DysonSphereBox/helper/modDependence/gamepath"
 	"DysonSphereBox/helper/modDependence/installer/contract"
+	"DysonSphereBox/helper/modDependence/installer/shared"
 	"DysonSphereBox/helper/modDependence/installer/v2/installmanifest"
 	progressEvent "DysonSphereBox/helper/modDependence/installer/v2/progress/event"
+	"DysonSphereBox/helper/modDependence/modownership"
 )
 
 // reuseInstalledRoot 构造同版本主包的跳过结果。
-// 职责：避免重复下载与文件覆盖；使用：ResetSession 安装入口；边界：只信任稳定主包记录，不修复用户移除的文件。
+// 职责：核实同版本主包和已关联组件。使用：ResetSession 安装入口。边界：只读检查，文件异常时不自动覆盖或报告成功。
 func reuseInstalledRoot(pack modDTO.RemoteModPackageDTO) (*contract.PackageInstallResult, error) {
 	if pack.Source != sourceConstant.ModSourceThunderstore {
 		return nil, nil
@@ -28,6 +30,17 @@ func reuseInstalledRoot(pack modDTO.RemoteModPackageDTO) (*contract.PackageInsta
 	}
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {
+		return nil, err
+	}
+	db, err := shared.RequireDatabase()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := modownership.NewPlan(db, filepath.Join(gameDir, "BepInEx"))
+	if err != nil {
+		return nil, err
+	}
+	if err := plan.CheckReuse(pack.Key); err != nil {
 		return nil, err
 	}
 	progressEvent.Package(pack.Key, "done", "同版本已安装，跳过重复安装", 100)

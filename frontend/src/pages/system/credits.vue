@@ -4,12 +4,12 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from '@lucide/vue'
-import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import SponsorPopover from '../../components/system/about/sponsor-popover.vue'
 import MarqueeWall from '../../components/system/credits/marquee-wall.vue'
 import MyAcknowledgmentPopover from '../../components/system/credits/my-acknowledgment-popover.vue'
 import {useCreditsPage} from '../../composables/system/useCreditsPage'
+import {useSponsorModal} from '../../composables/system/useSponsorModal'
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {ABOUT_DISCLAIMER} from '../../data/about-dossier'
@@ -27,13 +27,19 @@ definePage({meta: {layout: 'main', title: '致谢', fullBleed: true}})
 const {isDarkMode} = useThemeMode()
 const {pageAnimationsEnabled, loadPageAnimations} = usePageAnimations()
 const credits = useCreditsPage()
+const {
+  sponsorModalOpen,
+  pendingCreditsOverlay,
+  openSponsorModal,
+  toggleSponsorModal,
+  consumePendingCreditsOverlay,
+} = useSponsorModal()
 
-type ActiveOverlay = 'none' | 'my' | 'sponsor'
+type ActiveOverlay = 'none' | 'my'
 const activeOverlay = ref<ActiveOverlay>('none')
 const dockRef = ref<HTMLElement | null>(null)
 
 const myPopoverOpen = computed(() => activeOverlay.value === 'my')
-const sponsorPopoverOpen = computed(() => activeOverlay.value === 'sponsor')
 
 const isBusyRefreshing = computed(() => (
   credits.listRefreshing.value || credits.listLoading.value || credits.myLoading.value
@@ -64,12 +70,28 @@ const toggleMyPopover = (): void => {
 }
 
 const openSponsor = (): void => {
-  activeOverlay.value = 'sponsor'
+  activeOverlay.value = 'none'
+  openSponsorModal()
 }
 
-const toggleSponsorPopover = (): void => {
-  activeOverlay.value = activeOverlay.value === 'sponsor' ? 'none' : 'sponsor'
+const toggleSponsor = (): void => {
+  activeOverlay.value = 'none'
+  toggleSponsorModal()
 }
+
+// =============== 承接赞助弹窗直达署名管理 ===============
+// 说明：兼容从任意页面跳转到致谢页与已在致谢页内触发「管理我的署名」，单次消费后立即清空防重复展开。
+const consumePendingOverlay = (): void => {
+  if (consumePendingCreditsOverlay() === 'my') {
+    openMySettings()
+  }
+}
+
+watch(pendingCreditsOverlay, (target) => {
+  if (target === 'my') {
+    consumePendingOverlay()
+  }
+}, {immediate: true})
 
 const handleSaveMyAcknowledgment = (overrideVisibility?: SponsorAcknowledgmentVisibility): void => {
   void credits.saveMyAcknowledgment(overrideVisibility)
@@ -104,8 +126,13 @@ const handleWindowKeyDown = (event: KeyboardEvent): void => {
 onMounted(() => {
   void loadPageAnimations()
   void loadServerAddress().catch(() => {})
+  consumePendingOverlay()
   document.addEventListener('pointerdown', handleDocumentPointerDown)
   window.addEventListener('keydown', handleWindowKeyDown)
+})
+
+onActivated(() => {
+  consumePendingOverlay()
 })
 
 onBeforeUnmount(() => {
@@ -117,21 +144,21 @@ onBeforeUnmount(() => {
 <template>
   <!-- ~ 独立致谢页（纯致谢墙布局） -->
   <!-- * 说明：满幅通透铺设在 CosmicBackdrop 之上，呈现居中页头、全幅横向致谢墙与底部免责声明 -->
-  <!-- * 交互：点击「成为赞助者 / 管理我的致谢」在右上角展开互斥切角浮卡；墙内悬停自动暂停并支持分页加载 -->
-  <!-- * 依赖：useCreditsPage、MarqueeWall、MyAcknowledgmentPopover、SponsorPopover -->
+  <!-- * 交互：点击「管理我的致谢」在右上角展开切角浮卡；赞助入口统一唤起全局居中赞助弹窗 -->
+  <!-- * 依赖：useCreditsPage、useSponsorModal、MarqueeWall 与 MyAcknowledgmentPopover -->
   <!-- * 边界：通过 fullBleed 居中铺展在桌面视口内，超小窗口下可平稳纵向滚动无截断 -->
   <section
     class="credits-page"
     :class="{ 'is-dark': isDarkMode, 'is-motion-off': !pageAnimationsEnabled }"
     aria-label="致谢"
   >
-    <!-- ~ 右上角操作锚点与互斥切角浮卡 -->
+    <!-- ~ 右上角操作锚点与我的致谢切角浮卡 -->
     <div ref="dockRef" class="floating-dock">
       <div
         class="dock-bar"
-        :class="{ 'is-elevated': myPopoverOpen || sponsorPopoverOpen }"
+        :class="{ 'is-elevated': myPopoverOpen }"
       >
-        <template v-if="myPopoverOpen || sponsorPopoverOpen">
+        <template v-if="myPopoverOpen">
           <button
             type="button"
             class="dock-pill"
@@ -148,10 +175,10 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="dock-pill is-gold"
-            :class="{ 'is-open': sponsorPopoverOpen }"
-            :aria-expanded="sponsorPopoverOpen"
+            :class="{ 'is-open': sponsorModalOpen }"
+            :aria-expanded="sponsorModalOpen"
             aria-haspopup="dialog"
-            @click.stop="toggleSponsorPopover"
+            @click.stop="toggleSponsor"
           >
             <Heart :size="12" :stroke-width="1.9" />
             <span>赞助支持</span>
@@ -222,12 +249,6 @@ onBeforeUnmount(() => {
         @retry-verify="credits.retryAccountVerify()"
         @open-sponsor="openSponsor"
       />
-
-      <SponsorPopover
-        :open="sponsorPopoverOpen"
-        :animations-enabled="pageAnimationsEnabled"
-        @open-url="openUrl"
-      />
     </div>
 
     <!-- ~ 纯致谢墙垂直舞台 -->
@@ -242,12 +263,12 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="hero-sponsor-heart"
-                :class="{ 'is-active': sponsorPopoverOpen }"
+                :class="{ 'is-active': sponsorModalOpen }"
                 data-popover-trigger
                 aria-label="成为赞助者"
-                :aria-expanded="sponsorPopoverOpen"
+                :aria-expanded="sponsorModalOpen"
                 aria-haspopup="dialog"
-                @click="toggleSponsorPopover"
+                @click="toggleSponsor"
               >
                 <Heart :size="15" :stroke-width="2" />
               </button>

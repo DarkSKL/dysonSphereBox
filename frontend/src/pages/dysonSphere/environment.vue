@@ -2,11 +2,12 @@
 import {
   AlertCircle,
   Archive,
-  ArrowUpRight,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
+  Copy,
   FolderOpen,
   Layers,
   ListChecks,
@@ -20,10 +21,11 @@ import {
 import {type DropdownOption, useMessage} from 'naive-ui'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {consumeBlueprintLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
+import {consumeLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {subscribeWailsFileDrop} from '../../services/wails-file-drop'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
+import CommunityEmojiText from '../../components/common/community-emoji-text.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import BlueprintIconGroup from '../../components/dysonSphere/environment/blueprint-icon-group.vue'
 import MechaCard from '../../components/dysonSphere/environment/mecha-card.vue'
@@ -34,8 +36,11 @@ import MarketResourceCard from '../../components/dysonSphere/environment/market-
 import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
 import SelectionBar from '../../components/dysonSphere/environment/selection-bar.vue'
 import ShellPreviewDrawer from '../../components/dysonSphere/environment/shell-preview-drawer.vue'
+import ModCompatSection from '../../components/dysonSphere/mod/mod-compat-section.vue'
 import PageTransition from '../../components/layout/page-transition.vue'
 import type {ResourceCardTone} from '../../types/environment'
+import {backupHint, isBackedUpPackage, localBackupHint} from '../../services/installed-mod-repository'
+import {eventBus} from '../../utils/event-bus'
 import {useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
 import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmentDialogs'
 import {type EnvironmentTabId, useEnvironmentState} from '../../composables/dysonSphere/useEnvironmentState'
@@ -43,6 +48,11 @@ import {useInstalledModState} from '../../composables/dysonSphere/useInstalledMo
 import {getBepInExStatus} from '../services/dysonSphere/game'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatDate, formatFileSize} from '../../utils/format'
+import {
+  FORUM_EMOJI_KEY_PATTERN,
+  FORUM_EMOJI_UNKNOWN_FALLBACK,
+  getForumEmojiByKey,
+} from '../../utils/forum-emojis'
 
 definePage({ meta: { layout: 'main', title: '资源', keepAlive: true } })
 
@@ -52,7 +62,10 @@ const blueprintReportMounted = ref(false)
 const router = useRouter()
 const message = useMessage()
 const env = useEnvironmentState()
-const installed = useInstalledModState(async () => { await Promise.all([env.loadMods(), env.loadOverview()]) })
+const installed = useInstalledModState(async () => {
+  eventBus.emit('mod:resources:after', 'installer')
+  await env.loadOverview()
+})
 const dialogs = useEnvironmentDialogs()
 
 // =============== 外部 Profile 托管入口 ===============
@@ -103,6 +116,7 @@ const {
   isRefreshingManagedState,
   operatingEnvResourceIds,
   isBatchDeleting,
+  localBackupIds,
   enabledModCount,
   disabledModCount,
   enabledBlueprintCount,
@@ -134,13 +148,16 @@ const filteredInstalledPackages = computed(() => {
     [pack.displayName, pack.name, pack.namespace, pack.author].some((field) => (field || '').toLowerCase().includes(keyword))
   ))
 })
-const hasThunderstorePackages = computed(() => installedPackages.value.some((pack) => pack.source === 'thunderstore'))
+// 备份仍可查看版本与组件信息，但不能计入正在启用的模组。
+const activePackages = computed(() => installedPackages.value.filter(pack => !isBackedUpPackage(pack)))
+const hasThunderstorePackages = computed(() => activePackages.value.some(pack => pack.source === 'thunderstore'))
 
 const activeTabSummary = computed(() => {
   if (activeTab.value === 'mods') {
-    const enabled = enabledModCount.value + installedPackages.value.length
+    const enabled = enabledModCount.value + activePackages.value.length
+    const backups = localBackupIds.value.size + installedPackages.value.length - activePackages.value.length
     const total = mods.value.length + installedPackages.value.length
-    return `${enabled} 启用 · ${disabledModCount.value} 禁用 · ${total} 本机${r2Summary.value.total ? ` · R2 ${r2Summary.value.enabled}/${r2Summary.value.total} 启用` : ''}`
+    return `${enabled} 启用 · ${disabledModCount.value} 禁用${backups ? ` · ${backups} 备份` : ''} · ${total} 本机${r2Summary.value.total ? ` · R2 ${r2Summary.value.enabled}/${r2Summary.value.total} 启用` : ''}`
   }
   if (activeTab.value === 'blueprints') {
     const totalFolders = blueprintPage.value?.totalFolders ?? 0
@@ -205,30 +222,26 @@ const stateTone = (state: string): ResourceCardTone => {
 }
 
 const isOperating = (resourceId: string): boolean => operatingEnvResourceIds.value.includes(resourceId)
-const canToggleMod = (mod: environment.EnvironmentModItem): boolean => mod.supported && !mod.installerManaged && !isOperating(mod.id)
+const canToggleMod = (mod: environment.EnvironmentModItem): boolean => mod.supported && !isBackedUpPackage(mod) && !isOperating(mod.id)
 const modTone = (mod: environment.EnvironmentModItem): ResourceCardTone => {
+  if (isBackedUpPackage(mod)) return 'disabled'
   if (!mod.supported) {
     return 'unsupported'
   }
   return mod.installerManaged ? 'market' : stateTone(mod.state)
 }
 const modStatus = (mod: environment.EnvironmentModItem): string => {
+  if (isBackedUpPackage(mod)) return '已备份'
   if (!mod.supported) {
     return '不支持'
   }
-  return mod.installerManaged ? '市场管理' : stateLabel(mod.state)
+  return mod.installerManaged ? '可切换' : stateLabel(mod.state)
 }
 
 // =============== 模组 BepInEx 5 落位微标与本机依赖检测 ===============
 // 说明：仅在模组含多模组合集或非默认落位桶（patchers/monomod/core/config）时在卡片右上角展示极轻 4px 微标；
-//       启用模组后与查看详情时静默调用只读依赖检测，缺失时只做清晰提醒、绝不阻断操作。
-const MOD_BUCKET_ORDER = ['plugins', 'patchers', 'monomod', 'core', 'config'] as const
+//       详情和启用前都使用本机只读检测，不会自动安装前置。
 const MOD_EXTRA_BUCKETS = ['patchers', 'monomod', 'core', 'config'] as const
-const MOD_DEP_SOURCE_LABELS: Record<string, string> = {
-  thunderstore: 'Thunderstore',
-  library: '本机库',
-  game: '游戏目录',
-}
 
 const modCardBadges = (mod: environment.EnvironmentModItem): ResourceCardBadge[] => {
   const pkg = mod.modPackage
@@ -248,8 +261,26 @@ const modCardBadges = (mod: environment.EnvironmentModItem): ResourceCardBadge[]
   return badges
 }
 
+// 说明：将资源市场卡片简介中的 [[emoji:<pack>:<id>]] 短码转换为纯文本标签，供卡片原生 title / aria-label 安全展示。
+// 边界：已收录表情转 [<label>]，未收录回退 FORUM_EMOJI_UNKNOWN_FALLBACK，避免悬停气泡露出原始短码。
+const MOD_DESCRIPTION_EMOJI_PATTERN = new RegExp(
+  '\\[\\[emoji:(' + FORUM_EMOJI_KEY_PATTERN.source.slice(1, -1) + ')\\]\\]',
+  'g',
+)
+
+const formatPlainModDescription = (raw?: string): string => {
+  if (!raw) return ''
+  return raw.replace(MOD_DESCRIPTION_EMOJI_PATTERN, (_match, key: string) => {
+    const emoji = getForumEmojiByKey(key)
+    return emoji ? `[${emoji.label}]` : FORUM_EMOJI_UNKNOWN_FALLBACK
+  })
+}
+
 const modCardTitle = (mod: environment.EnvironmentModItem): string => {
-  const base = mod.warning || mod.description || mod.name
+  if (isBackedUpPackage(mod)) return localBackupHint
+  const base = mod.installerManaged && mod.supported
+    ? '当前由模组市场管理。点击可确认备份并切换到本机资源。'
+    : mod.warning || formatPlainModDescription(mod.description).trim() || mod.name
   const pkg = mod.modPackage
   if (!pkg) return base
   const tags: string[] = []
@@ -258,56 +289,58 @@ const modCardTitle = (mod: environment.EnvironmentModItem): string => {
   return tags.length > 0 ? `${base}\n${tags.join(' · ')}` : base
 }
 
-const modDepSourceLabel = (source?: string): string => (
-  source ? (MOD_DEP_SOURCE_LABELS[source] ?? '') : ''
-)
-
-const orderedDetailModBuckets = computed<Array<{bucket: string; count: number}>>(() => {
-  const pkg = selectedModDetail.value?.modPackage
-  if (!pkg) return []
-  const counts = pkg.bucketCounts ?? {}
-  const set = new Set<string>(pkg.buckets ?? [])
-  for (const [key, count] of Object.entries(counts)) {
-    if (count > 0) set.add(key)
-  }
-  const ordered: string[] = []
-  for (const bucket of MOD_BUCKET_ORDER) {
-    if (set.has(bucket)) {
-      ordered.push(bucket)
-      set.delete(bucket)
-    }
-  }
-  for (const rest of set) {
-    ordered.push(rest)
-  }
-  return ordered.map((bucket) => ({bucket, count: counts[bucket] ?? 0}))
-})
-
-const detailModRawDeps = computed<string[]>(() => {
-  const detail = selectedModDetail.value
+const extractModRawDeps = (detail: environment.EnvironmentModDetail | null): string[] => {
   if (!detail) return []
   const fromPkg = (detail.modPackage?.dependencies ?? []).map((item) => item.trim()).filter(Boolean)
   if (fromPkg.length > 0) return fromPkg
   return (detail.dependencies ?? [])
     .map((dep) => (dep.version ? `${dep.name}-${dep.version}` : dep.name).trim())
     .filter(Boolean)
-})
+}
+
+// =============== 详情弹窗展示快照解耦（防关闭退场塌陷变形） ===============
+// 说明：关闭弹窗时 selectedModDetail / selectedInstalledPackage 会立刻置空以驱动 v-model:show 为 false；
+//       内容渲染改由快照 ref 承接，直至 n-modal 触发 @after-leave 后再清空，避免退场动画中内容瞬间消失导致弹窗缩扁跳动。
+const renderedModDetail = ref<environment.EnvironmentModDetail | null>(null)
+const renderedInstalledPackage = ref<contract.InstalledPackageSummary | null>(null)
+
+const detailModRawDeps = computed<string[]>(() => extractModRawDeps(renderedModDetail.value))
 
 const modDetailDepReport = ref<environment.ModDependencyReport | null>(null)
 const modDetailDepLoading = ref(false)
-const modDetailPreviewExpanded = ref(false)
+const modManifestExpanded = ref(false)
+const modManifestCopied = ref(false)
+let modManifestCopyTimer: number | undefined
 let modDetailDepSeq = 0
+
+const copyModManifest = async (): Promise<void> => {
+  const content = renderedModDetail.value?.rawManifest || '{}'
+  try {
+    await navigator.clipboard.writeText(content)
+    modManifestCopied.value = true
+    window.clearTimeout(modManifestCopyTimer)
+    modManifestCopyTimer = window.setTimeout(() => {
+      modManifestCopied.value = false
+    }, 1800)
+  } catch {
+    message.error('复制 Manifest 失败')
+  }
+}
 
 watch(selectedModDetail, (detail) => {
   modDetailDepSeq += 1
-  modDetailPreviewExpanded.value = false
   if (!detail) {
-    modDetailDepReport.value = null
     modDetailDepLoading.value = false
     return
   }
+  const switched = renderedModDetail.value?.id !== detail.id
+  renderedModDetail.value = detail
+  if (switched) {
+    modManifestExpanded.value = false
+    modManifestCopied.value = false
+  }
   const required = detail.modPackage?.bepinexRequired?.trim() || ''
-  const deps = detailModRawDeps.value
+  const deps = extractModRawDeps(detail)
   if (!required && deps.length === 0) {
     modDetailDepReport.value = null
     modDetailDepLoading.value = false
@@ -330,48 +363,19 @@ watch(selectedModDetail, (detail) => {
         modDetailDepLoading.value = false
       }
     })
-})
+}, {immediate: true, flush: 'sync'})
+
+watch(selectedInstalledPackage, (pack) => {
+  if (pack) {
+    renderedInstalledPackage.value = pack
+  }
+}, {immediate: true, flush: 'sync'})
 
 const searchDependencyInModPage = (query: string): void => {
   const trimmed = query.trim()
   if (!trimmed) return
   env.closeModDetail()
   void router.push({path: '/dysonSphere/mod', query: {q: trimmed}})
-}
-
-const warnModDependenciesAfterEnable = async (mod: environment.EnvironmentModItem): Promise<void> => {
-  const pkg = mod.modPackage
-  const required = pkg?.bepinexRequired?.trim() || ''
-  const deps = (pkg?.dependencies ?? []).map((item) => item.trim()).filter(Boolean)
-  if (!required && deps.length === 0) return
-  try {
-    const report = await env.checkSelectedModDependencies(required, deps)
-    const parts: string[] = []
-    if (required && !report.bepinexInstalled) {
-      parts.push('未检测到 BepInEx 框架')
-    }
-    if (report.missingCount > 0) {
-      const names = (report.items ?? [])
-        .filter((item) => item.status === 'missing')
-        .map((item) => item.name || item.raw)
-        .slice(0, 3)
-      const suffix = names.length > 0 ? `（${names.join('、')}${report.missingCount > names.length ? ' 等' : ''}）` : ''
-      parts.push(`缺少 ${report.missingCount} 项前置依赖${suffix}`)
-    }
-    if (report.disabledCount > 0) {
-      const names = (report.items ?? [])
-        .filter((item) => item.status === 'disabled')
-        .map((item) => item.name || item.raw)
-        .slice(0, 3)
-      const suffix = names.length > 0 ? `（${names.join('、')}${report.disabledCount > names.length ? ' 等' : ''}）` : ''
-      parts.push(`${report.disabledCount} 项前置在库中未启用${suffix}`)
-    }
-    if (parts.length > 0) {
-      message.warning(`已启用「${mod.name}」，但${parts.join('，')}，游戏可能无法正常加载。`, {duration: 6000})
-    }
-  } catch {
-    // 依赖检测为非阻断只读提醒，异常时静默忽略。
-  }
 }
 
 const packTitle = (pack: contract.InstalledPackageSummary): string => pack.displayName || pack.name || pack.packageKey
@@ -387,8 +391,8 @@ const conflictedUpdateTitle = computed(() => {
   const pack = installedPackages.value.find((item) => item.packageKey === task.packageKey)
   return pack ? packTitle(pack) : task.packageKey
 })
-const selectedPackageUpdateTask = computed(() => (
-  selectedInstalledPackage.value ? updateTasks[selectedInstalledPackage.value.packageKey] ?? null : null
+const renderedPackageUpdateTask = computed(() => (
+  renderedInstalledPackage.value ? updateTasks[renderedInstalledPackage.value.packageKey] ?? null : null
 ))
 
 // =============== 多选与批量删除 ===============
@@ -400,7 +404,7 @@ const lastSelectedId = ref('')
 
 const selectableIdsForTab = (tab: EnvironmentTabId): string[] => {
   if (tab === 'mods') {
-    return mods.value.map((item) => item.id)
+    return mods.value.filter(item => !isBackedUpPackage(item)).map(item => item.id)
   }
   if (tab === 'blueprints') {
     return [
@@ -428,6 +432,7 @@ const enterSelectionMode = (initialId?: string): void => {
   if (isBatchDeleting.value) {
     return
   }
+  if (initialId && activeTab.value === 'mods' && localBackupIds.value.has(initialId)) return
   if (!initialId && activeSelectableIds.value.length === 0) {
     return
   }
@@ -500,6 +505,7 @@ const invertSelection = (): void => {
 
 const selectionBarHint = computed(() => {
   if (activeTab.value === 'mods') {
+    if (localBackupIds.value.size) return '已备份的本机模组不参与多选，卸载对应市场版本后恢复'
     const hasManaged = mods.value.some((item) => selectedIds.value.has(item.id) && item.installerManaged)
     return hasManaged
       ? '市场托管项仅删除客户端资源库副本，不影响游戏侧插件'
@@ -808,6 +814,10 @@ async function handleAssetContextMenuSelect(key: string | number): Promise<void>
 const ignoreReported = (): void => undefined
 
 const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent): void => {
+  if (isBackedUpPackage(mod)) {
+    message.info(localBackupHint)
+    return
+  }
   if (isSelectionMode.value) {
     toggleSelectItem(mod.id, event)
     return
@@ -816,23 +826,8 @@ const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent):
     enterSelectionMode(mod.id)
     return
   }
-  if (mod.installerManaged) {
-    message.info('该模组的游戏侧文件由模组市场管理，请在下方“模组市场”分区卸载。')
-    return
-  }
-  if (!canToggleMod(mod)) {
-    return
-  }
-  const enabling = mod.state !== 'enabled'
-  void env.toggleMod(mod)
-    .then(() => {
-      if (!enabling) return
-      const refreshed = mods.value.find((item) => item.id === mod.id)
-      if (refreshed?.state === 'enabled') {
-        void warnModDependenciesAfterEnable(refreshed)
-      }
-    })
-    .catch(ignoreReported)
+  if (!canToggleMod(mod)) return
+  void env.toggleMod(mod).catch(ignoreReported)
 }
 
 const handleBlueprintFolderClick = (folder: environment.EnvironmentBlueprintItem, event: MouseEvent): void => {
@@ -1101,6 +1096,16 @@ const modDetailVisible = computed({
   },
 })
 
+const handleModDetailAfterLeave = (): void => {
+  if (!modDetailVisible.value) {
+    renderedModDetail.value = null
+    modDetailDepReport.value = null
+    modDetailDepLoading.value = false
+    modManifestExpanded.value = false
+    modManifestCopied.value = false
+  }
+}
+
 const packDetailVisible = computed({
   get: () => selectedInstalledPackage.value !== null,
   set: (visible: boolean) => {
@@ -1109,6 +1114,12 @@ const packDetailVisible = computed({
     }
   },
 })
+
+const handlePackDetailAfterLeave = (): void => {
+  if (!packDetailVisible.value) {
+    renderedInstalledPackage.value = null
+  }
+}
 
 const isSphereBlueprintDetail = computed(
   () => selectedBlueprintDetail.value?.kind === 'sphere'
@@ -1231,8 +1242,12 @@ const openBlueprintInGenerator = (): void => {
   env.closeBlueprintDetail()
   void router.push({path: '/dysonSphere/blueprint-generator', query: {itemId}})
 }
-const acceptBlueprintNavigation = (): void => {
-  if (consumeBlueprintLibraryRequest()) { activeTab.value = 'blueprints'; currentBlueprintParentId.value = '' }
+const acceptLibraryNavigation = (): void => {
+  const tab = consumeLibraryRequest()
+  if (!tab) return
+  activeTab.value = tab
+  if (tab === 'blueprints') currentBlueprintParentId.value = ''
+  else modSearch.value = ''
 }
 let hasMounted = false
 let disposeFileDrop: (() => void) | null = null
@@ -1247,7 +1262,7 @@ const unregisterFileDrop = (): void => {
   disposeFileDrop = null
 }
 onMounted(async () => {
-  acceptBlueprintNavigation()
+  acceptLibraryNavigation()
   isPageActive.value = true
   window.addEventListener('keydown', handleSelectionKeydown)
   registerFileDrop()
@@ -1262,7 +1277,7 @@ onMounted(async () => {
 })
 
 onActivated(() => {
-  acceptBlueprintNavigation()
+  acceptLibraryNavigation()
   isPageActive.value = true
   registerFileDrop()
   if (hasMounted) {
@@ -1290,6 +1305,9 @@ onBeforeUnmount(() => {
   unregisterFileDrop()
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
+  }
+  if (modManifestCopyTimer !== undefined) {
+    window.clearTimeout(modManifestCopyTimer)
   }
 })
 
@@ -1448,12 +1466,14 @@ watch(activeTab, (tab) => {
               :meta="mod.version || '未知版本'"
               :status="modStatus(mod)"
               :tone="modTone(mod)"
+              :class="{'is-backed-up': isBackedUpPackage(mod)}"
               :badges="modCardBadges(mod)"
               :operating="isOperating(mod.id)"
-              :selectable="isSelectionMode"
+              :selectable="isSelectionMode && !isBackedUpPackage(mod)"
               :selected="isCardSelected(mod.id)"
               :title="modCardTitle(mod)"
-              :aria-disabled="isSelectionMode ? isOperating(mod.id) : !canToggleMod(mod)"
+              :aria-label="isBackedUpPackage(mod) || (!isSelectionMode && mod.installerManaged && mod.supported) ? mod.name + '，' + modCardTitle(mod) : undefined"
+              :aria-disabled="isSelectionMode ? isBackedUpPackage(mod) || isOperating(mod.id) : !canToggleMod(mod)"
               @click="handleModClick(mod, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'mod', mod})"
             >
@@ -1508,10 +1528,11 @@ watch(activeTab, (tab) => {
               :key="pack.packageKey"
               :package-key="pack.packageKey"
               :title="packTitle(pack)"
+              :backed-up="isBackedUpPackage(pack)"
               :version="pack.version || '未知版本'"
               :description="pack.description || ''"
               :update-version="packageUpdates[pack.packageKey]?.latestVersion || ''"
-              :update-disabled="hasActiveOperation"
+              :update-disabled="hasActiveOperation || isBackedUpPackage(pack)"
               :updating="Boolean(updateTasks[pack.packageKey]?.running || updateTasks[pack.packageKey]?.requesting)"
               :cancelling="Boolean(updateTasks[pack.packageKey]?.cancelRequested)"
               :uninstalling="uninstallingPackageKeys[pack.packageKey] || false"
@@ -2095,235 +2116,160 @@ watch(activeTab, (tab) => {
     />
 
     <!-- ~ 资源库模组详情 -->
-    <n-modal v-model:show="modDetailVisible" preset="card" title="模组详情" class="environment-detail-modal">
+    <!-- * 说明：展示本机资源库模组元信息、BepInEx 5 落位与前置状态、以及按需展开的原始 Manifest -->
+    <!-- * 交互：弹窗内容区独立滚动，标题栏固定；路径映射与原始 Manifest 均支持折叠收放；关闭退场保持快照直至 @after-leave -->
+    <!-- * 依赖：依赖 renderedModDetail、modDetailDepReport、CommunityEmojiText 与 ModCompatSection -->
+    <!-- * 边界：warning 存在时仍以纯文本展示；说明含 [[emoji:<pack>:<id>]] 时以行内表情渲染；内容超出视口高度时限制在弹窗卡片内滚动 -->
+    <n-modal
+      v-model:show="modDetailVisible"
+      preset="card"
+      title="模组详情"
+      class="environment-detail-modal is-library-mod"
+      content-class="environment-detail-modal-body"
+      @after-leave="handleModDetailAfterLeave"
+    >
       <n-spin :show="isLoadingModDetail" :size="38" :rotate="false">
         <template #icon><OrbitalLoader size="md" /></template>
-        <div v-if="selectedModDetail" class="environment-detail">
+        <div v-if="renderedModDetail" class="environment-detail">
           <dl class="environment-detail-grid">
             <dt>名称</dt>
-            <dd>{{ selectedModDetail.name }}</dd>
+            <dd>{{ renderedModDetail.name }}</dd>
+            <template v-if="localBackupIds.has(renderedModDetail.id)">
+              <dt>状态</dt>
+              <dd>{{ localBackupHint }}</dd>
+            </template>
             <dt>版本</dt>
-            <dd class="type-mono">{{ selectedModDetail.version || '未知版本' }}</dd>
+            <dd class="type-mono">{{ renderedModDetail.version || '未知版本' }}</dd>
             <dt>作者</dt>
-            <dd>{{ selectedModDetail.author || '未知作者' }}</dd>
+            <dd>{{ renderedModDetail.author || '未知作者' }}</dd>
             <dt>官网</dt>
-            <dd class="type-mono">{{ selectedModDetail.websiteUrl || '未提供' }}</dd>
+            <dd class="type-mono">{{ renderedModDetail.websiteUrl || '未提供' }}</dd>
             <dt>路径</dt>
-            <dd class="type-mono">{{ selectedModDetail.libraryPath || '未记录' }}</dd>
+            <dd class="type-mono">{{ renderedModDetail.libraryPath || '未记录' }}</dd>
             <dt>说明</dt>
-            <dd>{{ selectedModDetail.warning || selectedModDetail.description || '暂无说明' }}</dd>
+            <dd class="environment-detail-description">
+              <template v-if="renderedModDetail.warning?.trim()">{{ renderedModDetail.warning }}</template>
+              <CommunityEmojiText
+                v-else-if="renderedModDetail.description?.trim()"
+                :text="renderedModDetail.description"
+                :allow-large="false"
+              />
+              <template v-else>暂无说明</template>
+            </dd>
           </dl>
-          <!-- BepInEx 5 落位结构 -->
-          <div v-if="selectedModDetail.modPackage" class="environment-detail-section">
-            <span>BepInEx 5 落位结构</span>
-            <div class="env-bepinex-box">
-              <div class="env-bepinex-head">
-                <span class="env-bepinex-shape" :class="{'is-multi': selectedModDetail.modPackage.isMultiMod}">
-                  {{
-                    selectedModDetail.modPackage.isMultiMod
-                      ? `多模组合集 · ${selectedModDetail.modPackage.subModCount || 0} 项`
-                      : '标准模组'
-                  }}
-                </span>
-                <span class="env-bepinex-meta type-mono">
-                  共 {{ selectedModDetail.modPackage.dllCount }} 个 DLL
-                  <template v-if="selectedModDetail.modPackage.unwrappedDepth > 0">
-                    · 已剥离 {{ selectedModDetail.modPackage.unwrappedDepth }} 层外壳
-                  </template>
-                </span>
-              </div>
-              <div v-if="orderedDetailModBuckets.length > 0 || selectedModDetail.modPackage.hasConfig" class="env-bucket-row">
-                <span
-                  v-for="entry in orderedDetailModBuckets"
-                  :key="entry.bucket"
-                  class="env-bucket-badge type-mono"
-                  :class="`is-${entry.bucket}`"
-                >
-                  {{ entry.bucket }}<template v-if="entry.count > 0"> · {{ entry.count }}</template>
-                </span>
-                <span v-if="selectedModDetail.modPackage.hasConfig" class="env-bepinex-note">
-                  默认配置不覆盖已有设置
-                </span>
-              </div>
-              <div
-                v-if="(selectedModDetail.modPackage.previewEntries?.length ?? 0) > 0"
-                class="env-preview-wrap"
+
+          <ModCompatSection
+            :mod-package="renderedModDetail.modPackage"
+            :raw-dependencies="detailModRawDeps"
+            :report="modDetailDepReport"
+            :loading="modDetailDepLoading"
+            variant="compact"
+            empty-text="未声明前置依赖"
+            @search-dependency="searchDependencyInModPage"
+          />
+
+          <div class="environment-manifest">
+            <div class="environment-manifest__bar">
+              <button
+                type="button"
+                class="environment-manifest__toggle"
+                :aria-expanded="modManifestExpanded"
+                @click="modManifestExpanded = !modManifestExpanded"
               >
-                <button
-                  type="button"
-                  class="env-preview-toggle"
-                  :aria-expanded="modDetailPreviewExpanded"
-                  @click="modDetailPreviewExpanded = !modDetailPreviewExpanded"
-                >
-                  <span>查看落位路径预览（{{ selectedModDetail.modPackage.previewEntries.length }} 条）</span>
-                  <ChevronDown
-                    :size="13"
-                    class="env-preview-chevron"
-                    :class="{'is-open': modDetailPreviewExpanded}"
-                    aria-hidden="true"
-                  />
-                </button>
-                <ul v-if="modDetailPreviewExpanded" class="env-preview-list">
-                  <li
-                    v-for="(entry, idx) in selectedModDetail.modPackage.previewEntries"
-                    :key="`${entry.target}-${idx}`"
-                    class="env-preview-item"
-                  >
-                    <div class="env-preview-path type-mono" :title="`${entry.source} -> BepInEx/${entry.target}`">
-                      <span class="env-preview-src">{{ entry.source }}</span>
-                      <span class="env-preview-arrow" aria-hidden="true">→</span>
-                      <span class="env-preview-dst">BepInEx/{{ entry.target }}</span>
-                    </div>
-                    <span v-if="!entry.tracked || entry.bucket === 'config'" class="env-preview-flag">
-                      不覆旧配置
-                    </span>
-                  </li>
-                </ul>
-              </div>
+                <span>原始 Manifest</span>
+                <ChevronDown
+                  :size="13"
+                  :stroke-width="1.9"
+                  class="environment-manifest__chevron"
+                  :class="{'is-open': modManifestExpanded}"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                v-if="modManifestExpanded"
+                type="button"
+                class="environment-manifest__copy"
+                @click="copyModManifest"
+              >
+                <Check v-if="modManifestCopied" :size="12" :stroke-width="2" aria-hidden="true" />
+                <Copy v-else :size="12" :stroke-width="1.9" aria-hidden="true" />
+                <span>{{ modManifestCopied ? '已复制' : '复制' }}</span>
+              </button>
             </div>
-          </div>
-
-          <!-- 前置依赖与本机实时状态 -->
-          <div class="environment-detail-section">
-            <span>前置依赖与本机状态</span>
-            <div
-              v-if="selectedModDetail.modPackage?.bepinexRequired?.trim() || detailModRawDeps.length > 0"
-              class="env-dep-list"
-            >
-              <div v-if="selectedModDetail.modPackage?.bepinexRequired?.trim()" class="env-dep-row">
-                <div class="env-dep-main">
-                  <span class="env-dep-kind">框架</span>
-                  <code class="env-dep-name type-mono">{{ selectedModDetail.modPackage.bepinexRequired.trim() }}</code>
-                </div>
-                <div class="env-dep-right">
-                  <span v-if="modDetailDepLoading" class="env-dep-status is-muted">检测中…</span>
-                  <template v-else-if="modDetailDepReport">
-                    <span v-if="modDetailDepReport.bepinexInstalled" class="env-dep-status is-ok">
-                      <i class="env-dep-dot" aria-hidden="true" />
-                      <span>已就绪</span>
-                      <em v-if="modDetailDepReport.bepinexVersion" class="env-dep-src type-mono">
-                        {{ modDetailDepReport.bepinexVersion }}
-                      </em>
-                    </span>
-                    <span v-else class="env-dep-status is-missing">
-                      <i class="env-dep-dot" aria-hidden="true" />
-                      <span>未检测到 BepInEx</span>
-                    </span>
-                  </template>
-                  <span v-else class="env-dep-status is-muted">需 BepInEx 5</span>
-                </div>
-              </div>
-
-              <template v-if="modDetailDepReport && modDetailDepReport.items?.length">
-                <div v-for="dep in modDetailDepReport.items" :key="dep.raw" class="env-dep-row">
-                  <div class="env-dep-main">
-                    <span class="env-dep-kind">前置</span>
-                    <code class="env-dep-name type-mono" :title="dep.raw">{{ dep.raw }}</code>
-                  </div>
-                  <div class="env-dep-right">
-                    <span v-if="dep.status === 'installed'" class="env-dep-status is-ok">
-                      <i class="env-dep-dot" aria-hidden="true" />
-                      <span>已安装</span>
-                      <em v-if="modDepSourceLabel(dep.source)" class="env-dep-src">
-                        {{ modDepSourceLabel(dep.source) }}
-                      </em>
-                    </span>
-                    <span v-else-if="dep.status === 'disabled'" class="env-dep-status is-disabled">
-                      <i class="env-dep-dot" aria-hidden="true" />
-                      <span>库中未启用</span>
-                    </span>
-                    <template v-else>
-                      <span class="env-dep-status is-missing">
-                        <i class="env-dep-dot" aria-hidden="true" />
-                        <span>缺少前置</span>
-                      </span>
-                      <button
-                        type="button"
-                        class="env-dep-search-btn"
-                        @click="searchDependencyInModPage(dep.name || dep.raw)"
-                      >
-                        <span>去模组页搜</span>
-                        <ArrowUpRight :size="11.5" :stroke-width="2" aria-hidden="true" />
-                      </button>
-                    </template>
-                  </div>
-                </div>
-              </template>
-
-              <template v-else>
-                <div v-for="rawDep in detailModRawDeps" :key="rawDep" class="env-dep-row">
-                  <div class="env-dep-main">
-                    <span class="env-dep-kind">前置</span>
-                    <code class="env-dep-name type-mono" :title="rawDep">{{ rawDep }}</code>
-                  </div>
-                  <div class="env-dep-right">
-                    <span class="env-dep-status is-muted">{{ modDetailDepLoading ? '检测中…' : '前置依赖' }}</span>
-                  </div>
-                </div>
-              </template>
-            </div>
-            <p v-else>未声明依赖</p>
-          </div>
-          <div class="environment-detail-section">
-            <span>原始 Manifest</span>
-            <pre class="environment-code type-mono">{{ selectedModDetail.rawManifest || '{}' }}</pre>
+            <pre v-if="modManifestExpanded" class="environment-code type-mono">{{ renderedModDetail.rawManifest || '{}' }}</pre>
           </div>
         </div>
       </n-spin>
     </n-modal>
 
     <!-- ~ 市场模组详情 -->
-    <n-modal v-model:show="packDetailVisible" preset="card" title="市场模组详情" class="environment-detail-modal">
-      <div v-if="selectedInstalledPackage" class="environment-detail">
+    <!-- * 说明：展示已安装市场模组的版本、目录与包含组件信息，关闭退场期间保持快照直至 @after-leave 防弹窗缩扁变形 -->
+    <!-- * 交互：支持处理冲突、放弃更新与卸载模组；退场动画期间忽略过期操作 -->
+    <!-- * 依赖：依赖 renderedInstalledPackage、renderedPackageUpdateTask 与 installed -->
+    <!-- * 边界：卸载完成自动关闭时保留内容快照至退场结束，避免高度瞬间塌陷 -->
+    <n-modal
+      v-model:show="packDetailVisible"
+      preset="card"
+      title="市场模组详情"
+      class="environment-detail-modal"
+      content-class="environment-detail-modal-body"
+      @after-leave="handlePackDetailAfterLeave"
+    >
+      <div v-if="renderedInstalledPackage" class="environment-detail">
         <dl class="environment-detail-grid">
           <dt>名称</dt>
-          <dd>{{ packTitle(selectedInstalledPackage) }}</dd>
+          <dd>{{ packTitle(renderedInstalledPackage) }}</dd>
+          <template v-if="isBackedUpPackage(renderedInstalledPackage)">
+            <dt>状态</dt>
+            <dd>已备份。{{ backupHint }}</dd>
+          </template>
           <dt>版本</dt>
-          <dd class="type-mono">{{ selectedInstalledPackage.version || '未知版本' }}</dd>
+          <dd class="type-mono">{{ renderedInstalledPackage.version || '未知版本' }}</dd>
           <dt>作者</dt>
-          <dd>{{ selectedInstalledPackage.author || selectedInstalledPackage.namespace || '未知作者' }}</dd>
+          <dd>{{ renderedInstalledPackage.author || renderedInstalledPackage.namespace || '未知作者' }}</dd>
           <dt>来源</dt>
-          <dd>{{ selectedInstalledPackage.source === 'manual' ? '手动导入' : 'Thunderstore' }}</dd>
+          <dd>{{ renderedInstalledPackage.source === 'manual' ? '手动导入' : 'Thunderstore' }}</dd>
           <dt>安装时间</dt>
-          <dd>{{ formatDate(selectedInstalledPackage.installedAt) }}</dd>
+          <dd>{{ formatDate(renderedInstalledPackage.installedAt) }}</dd>
           <dt>文件</dt>
-          <dd class="type-display">{{ selectedInstalledPackage.fileCount }} 个 · {{ formatFileSize(selectedInstalledPackage.sizeBytes) }}</dd>
+          <dd class="type-display">{{ renderedInstalledPackage.fileCount }} 个 · {{ formatFileSize(renderedInstalledPackage.sizeBytes) }}</dd>
           <dt>说明</dt>
-          <dd>{{ selectedInstalledPackage.description || '暂无说明' }}</dd>
+          <dd>{{ renderedInstalledPackage.description || '暂无说明' }}</dd>
         </dl>
-        <div class="environment-detail-section">
+        <div class="environment-detail-section is-separated">
           <span>插件目录</span>
-          <div v-if="selectedInstalledPackage.pluginDirs.length > 0" class="environment-chip-list">
-            <span v-for="dir in selectedInstalledPackage.pluginDirs" :key="dir" class="type-mono">{{ dir }}</span>
-          </div>
+          <ul v-if="renderedInstalledPackage.pluginDirs.length > 0" class="environment-plain-list">
+            <li v-for="dir in renderedInstalledPackage.pluginDirs" :key="dir" class="type-mono">{{ dir }}</li>
+          </ul>
           <p v-else>没有写入 plugins 目录的文件</p>
         </div>
-        <div class="environment-detail-section">
-          <span>组件</span>
-          <div v-if="selectedInstalledPackage.components.length > 0" class="environment-chip-list">
-            <span v-for="component in selectedInstalledPackage.components" :key="component.componentKey">
-              {{ component.displayName || component.name || component.componentKey }}<em v-if="component.version"> · {{ component.version }}</em>
-            </span>
-          </div>
+        <div class="environment-detail-section is-separated">
+          <span>包含组件</span>
+          <ul v-if="renderedInstalledPackage.components.length > 0" class="environment-plain-list">
+            <li v-for="component in renderedInstalledPackage.components" :key="component.componentKey">
+              <span>{{ component.displayName || component.name || component.componentKey }}</span>
+              <em v-if="component.version" class="type-mono">{{ component.version }}</em>
+            </li>
+          </ul>
           <p v-else>没有组件记录</p>
         </div>
       </div>
       <template #footer>
         <div class="environment-detail-actions">
-          <template v-if="selectedInstalledPackage && selectedPackageUpdateTask?.conflict">
+          <template v-if="renderedInstalledPackage && renderedPackageUpdateTask?.conflict">
             <n-button
               type="primary"
               secondary
-              :disabled="selectedPackageUpdateTask.requesting"
-              @click="installed.repairPackageUpdate(selectedInstalledPackage.packageKey)"
+              :disabled="renderedPackageUpdateTask.requesting"
+              @click="selectedInstalledPackage && installed.repairPackageUpdate(selectedInstalledPackage.packageKey)"
             >
               处理冲突
             </n-button>
             <n-button
               type="error"
               secondary
-              :loading="selectedPackageUpdateTask.requesting"
-              @click="installed.abandonPackageUpdate(selectedInstalledPackage.packageKey)"
+              :loading="renderedPackageUpdateTask.requesting"
+              @click="selectedInstalledPackage && installed.abandonPackageUpdate(selectedInstalledPackage.packageKey)"
             >
               放弃更新
             </n-button>
@@ -2331,8 +2277,9 @@ watch(activeTab, (tab) => {
           <n-button
             type="error"
             secondary
-            :disabled="hasActiveOperation"
-            :loading="selectedInstalledPackage ? uninstallingPackageKeys[selectedInstalledPackage.packageKey] : false"
+            :disabled="hasActiveOperation || isBackedUpPackage(renderedInstalledPackage)"
+            :title="isBackedUpPackage(renderedInstalledPackage) ? backupHint : undefined"
+            :loading="renderedInstalledPackage ? uninstallingPackageKeys[renderedInstalledPackage.packageKey] : false"
             @click="uninstallSelectedPackage"
           >
             卸载模组
@@ -2642,21 +2589,36 @@ watch(activeTab, (tab) => {
   position: relative;
   min-height: 0;
   flex: 1;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 4px 0 var(--ds-page-padding-bottom);
+
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 
   &.is-drop-zone {
     --wails-drop-target: drop;
   }
 }
 
+// 备份项的虚线边框与禁用光标已表明不可操作，名称和恢复状态保持可读。
+.environment-grid :deep(.resource-card.is-backed-up) {
+  --ds-res-off: var(--ds-text-secondary);
+  opacity: 1;
+}
+
 .environment-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
   gap: 12px;
 
   &.is-mecha {
-    grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr));
   }
 }
 
@@ -2820,6 +2782,7 @@ watch(activeTab, (tab) => {
 
   dt {
     color: var(--ds-text-muted);
+    line-height: 1.65;
   }
 
   dd {
@@ -2827,6 +2790,25 @@ watch(activeTab, (tab) => {
     margin: 0;
     overflow-wrap: anywhere;
     color: var(--ds-text-primary);
+    line-height: 1.65;
+  }
+}
+
+.environment-detail-description {
+  word-break: break-word;
+
+  :deep(.community-emoji-text) {
+    display: inline;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  :deep(.community-emoji) {
+    width: 20px;
+    height: 20px;
+    margin: 0 2px;
+    vertical-align: -5px;
   }
 }
 
@@ -2834,43 +2816,129 @@ watch(activeTab, (tab) => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 7px;
+  gap: 8px;
+
+  &.is-separated {
+    padding-top: 14px;
+    border-top: 1px solid var(--ds-border-subtle);
+  }
 
   > span {
-    color: var(--ds-text-muted);
-    font-size: 12px;
+    color: var(--ds-text-primary);
+    font-size: 13px;
+    font-weight: 600;
   }
 
   > p {
     margin: 0;
     color: var(--ds-text-muted);
+    font-size: 12px;
   }
 }
 
-.environment-chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.environment-plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ds-border-subtle);
 
-  span {
-    padding: 3px 8px;
-    border: 1px solid var(--ds-border-subtle);
-    border-radius: 4px;
-    background: var(--ds-bg-shell);
-    color: var(--ds-text-secondary);
+  li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 2px;
+    color: var(--ds-text-primary);
     font-size: 12px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+
+    & + li {
+      border-top: 1px solid var(--ds-border-subtle);
+    }
 
     em {
+      flex-shrink: 0;
       color: var(--ds-text-muted);
       font-style: normal;
+      font-size: 11.5px;
     }
+  }
+}
+
+// =============== 本机模组详情：原始 Manifest 折叠区 ===============
+.environment-manifest {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.environment-manifest__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.environment-manifest__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+
+.environment-manifest__chevron {
+  flex-shrink: 0;
+  transition: transform 160ms ease;
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.environment-manifest__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
   }
 }
 
 .environment-code {
   margin: 0;
   min-width: 0;
-  max-height: 9.5rem;
+  max-height: 11rem;
   overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--ds-border-subtle);
@@ -2881,316 +2949,6 @@ watch(activeTab, (tab) => {
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
-}
-
-// =============== 本机模组详情：BepInEx 5 落位结构与依赖实时状态 ===============
-.env-bepinex-box {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
-  background: var(--ds-bg-shell);
-}
-
-.env-bepinex-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-}
-
-.env-bepinex-shape {
-  padding: 1px 6px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-primary);
-  font-size: 11.5px;
-  font-weight: 600;
-
-  &.is-multi {
-    border-color: color-mix(in srgb, var(--ds-brand) 38%, var(--ds-border-default));
-    background: var(--ds-active-bg);
-    color: var(--ds-brand);
-  }
-}
-
-.env-bepinex-meta {
-  color: var(--ds-text-muted);
-  font-size: 11.5px;
-}
-
-.env-bucket-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 6px;
-}
-
-.env-bucket-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-secondary);
-  font-size: 11px;
-  line-height: 1;
-
-  &.is-plugins {
-    border-color: color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-brand) 9%, transparent);
-    color: var(--ds-brand);
-  }
-
-  &.is-patchers,
-  &.is-monomod,
-  &.is-core {
-    border-color: color-mix(in srgb, var(--ds-info) 38%, var(--ds-border-default));
-    background: color-mix(in srgb, var(--ds-info) 10%, transparent);
-    color: var(--ds-info);
-  }
-
-  &.is-config {
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-    color: var(--ds-warning);
-  }
-}
-
-.env-bepinex-note {
-  color: var(--ds-text-muted);
-  font-size: 11.5px;
-}
-
-.env-preview-wrap {
-  min-width: 0;
-  padding-top: 6px;
-  border-top: 1px solid var(--ds-border-subtle);
-}
-
-.env-preview-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:hover {
-    color: var(--ds-text-primary);
-  }
-}
-
-.env-preview-chevron {
-  flex-shrink: 0;
-  transition: transform 150ms ease;
-
-  &.is-open {
-    transform: rotate(180deg);
-  }
-}
-
-.env-preview-list {
-  margin: 6px 0 0;
-  padding: 6px 8px;
-  list-style: none;
-  min-width: 0;
-  max-height: 150px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.env-preview-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.env-preview-path {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-  font-size: 11px;
-  line-height: 1.45;
-  overflow: hidden;
-}
-
-.env-preview-src {
-  max-width: 42%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ds-text-muted);
-}
-
-.env-preview-arrow {
-  flex-shrink: 0;
-  color: var(--ds-text-disabled);
-}
-
-.env-preview-dst {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ds-text-primary);
-}
-
-.env-preview-flag {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 3px;
-  border: 1px solid var(--ds-warning-border);
-  background: var(--ds-warning-bg);
-  color: var(--ds-warning);
-  font-size: 10px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.env-dep-list {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 4px 10px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 6px;
-  background: var(--ds-bg-shell);
-}
-
-.env-dep-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 6px 0;
-
-  & + & {
-    border-top: 1px dashed var(--ds-border-subtle);
-  }
-}
-
-.env-dep-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-
-.env-dep-kind {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 3px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-muted);
-  font-size: 10.5px;
-  line-height: 1.35;
-}
-
-.env-dep-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ds-text-primary);
-  font-size: 12px;
-}
-
-.env-dep-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.env-dep-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-
-  &.is-ok {
-    color: var(--ds-res-on);
-  }
-
-  &.is-disabled {
-    color: var(--ds-text-secondary);
-  }
-
-  &.is-missing {
-    color: var(--ds-warning);
-  }
-
-  &.is-muted {
-    color: var(--ds-text-muted);
-    font-weight: 400;
-  }
-}
-
-.env-dep-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  flex-shrink: 0;
-}
-
-.env-dep-src {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--ds-text-muted);
-}
-
-.env-dep-search-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--ds-brand) 36%, var(--ds-border-default));
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-brand);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease;
-
-  &:hover {
-    border-color: var(--ds-brand);
-    background: var(--ds-active-bg);
-  }
 }
 
 .environment-detail-actions {
@@ -3228,16 +2986,27 @@ watch(activeTab, (tab) => {
   height: 100%;
 }
 
-:global(.environment-detail-modal) {
+// 提升权重以稳定覆盖 Naive UI 运行时注入的 .n-card 默认规则；
+// 固定标题与底栏，仅让正文区弹性收缩并内部滚动，防止详情内容超出底边。
+:global(.n-card.environment-detail-modal) {
   width: min(640px, calc(100vw - 48px));
-  max-height: min(86vh, 780px);
+  max-height: min(calc(100vh - 48px), 780px);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   border-radius: 8px;
 }
 
-:global(.environment-detail-modal .n-card__content) {
-  overflow-y: auto;
+:global(.n-card.environment-detail-modal > .n-card-header),
+:global(.n-card.environment-detail-modal > .n-card__footer) {
+  flex-shrink: 0;
+}
+
+:global(.n-card.environment-detail-modal > .n-card-content),
+:global(.n-card.environment-detail-modal > .environment-detail-modal-body) {
+  flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 </style>

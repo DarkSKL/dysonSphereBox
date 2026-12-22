@@ -538,10 +538,43 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
 
   if (!isPlainMode.value) {
     const takenDownCount = attachmentItems.value.filter((item) => item.isTakenDown).length
+    const bindings = props.draft.bindings
+    const boundLocalSlots = new Set<string>(Object.keys(bindings.images))
+    if (bindings.video) boundLocalSlots.add('video')
+    if (bindings.blueprint) boundLocalSlots.add('blueprint')
+    if (bindings.mod) boundLocalSlots.add('mod')
+    if (bindings.save) boundLocalSlots.add('save')
+    let unboundCount = 0
+    let remoteVideos = 0
+    let remoteBlueprints = 0
+    let remoteMods = 0
+    let remoteSaves = 0
+    for (const slot of referencedSlots.value) {
+      if (isTakenDownSlot(slot, bindings) || boundLocalSlots.has(slot)) continue
+      if (isNumericResourceSlot(slot) && bindings.remote?.[slot]) {
+        const type = bindings.remote[slot].type
+        if (type === 'video') remoteVideos += 1
+        else if (type === 'blueprint') remoteBlueprints += 1
+        else if (type === 'mod') remoteMods += 1
+        else if (type === 'save') remoteSaves += 1
+        continue
+      }
+      unboundCount += 1
+    }
     if (takenDownCount > 0) {
       checks.push({key: 'resources', label: '正文资源校验', detail: `存在 ${takenDownCount} 项已下架资源，请先移除`, status: 'error'})
+    } else if (unboundCount > 0) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: `存在 ${unboundCount} 处未关联附件的资源占位`, status: 'error'})
     } else if (imageCount.value > maxImages.value) {
       checks.push({key: 'resources', label: '正文资源校验', detail: `图片数量超过 ${maxImages.value} 张上限`, status: 'error'})
+    } else if ((bindings.video ? 1 : 0) + remoteVideos > 1) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 个视频', status: 'error'})
+    } else if ((bindings.blueprint ? 1 : 0) + remoteBlueprints > 1) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 份蓝图', status: 'error'})
+    } else if ((bindings.mod ? 1 : 0) + remoteMods > 1) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 个模组', status: 'error'})
+    } else if ((bindings.save ? 1 : 0) + remoteSaves > 1) {
+      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 份存档', status: 'error'})
     } else {
       checks.push({
         key: 'resources',

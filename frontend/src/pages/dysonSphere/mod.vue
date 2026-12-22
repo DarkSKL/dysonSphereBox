@@ -11,11 +11,13 @@ import {useMessage} from 'naive-ui'
 import {computed, onActivated, onMounted, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {verifiedAccountSession} from '../services/account'
+import {requestModLibrary} from '../services/dysonSphere/blueprint-navigation'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import MarketModalsHost from '../../components/dysonSphere/market/market-modals-host.vue'
 import MarketResourceGrid from '../../components/dysonSphere/market/market-resource-grid.vue'
 import ModPackCard from '../../components/dysonSphere/mod/pack-card.vue'
 import ModPackDialog from '../../components/dysonSphere/mod/pack-dialog.vue'
+import {backupHint} from '../../services/installed-mod-repository'
 import {useModPageState} from '../../composables/dysonSphere/useModPageState'
 
 definePage({ meta: { layout: 'main', title: '模组', keepAlive: true } })
@@ -58,6 +60,7 @@ const {
   packageList,
   loadMoreTarget,
   installedPackageKeys,
+  backedUpPackageKeys,
   installingPackageKeys,
   failedPackageKeys,
   packageProgress,
@@ -67,7 +70,6 @@ const {
   packageConflicts,
   selectedPack,
   hasLoadedAllPackages,
-  isManualSource,
   canInstallPackages,
   bepinExStatusTitle,
   bepinExStatusDescription,
@@ -125,6 +127,12 @@ const combinedSourceLabel = computed(() => (
 ))
 
 async function handleCombinedSourceChange(value: string): Promise<void> {
+  // 手动导入只是前往本机资源的入口，保留当前市场与搜索结果，等用户自己选择文件。
+  if (value === 'manual') {
+    requestModLibrary()
+    await router.push('/dysonSphere/environment')
+    return
+  }
   if (value === 'community') {
     activeMarketTab.value = 'community'
     return
@@ -152,6 +160,7 @@ const selectedPackActionBusy = computed(() => (
   selectedPack.value ? modActionKeys.value.has(modKey(selectedPack.value)) : false
 ))
 
+const selectedBackup = computed(() => Boolean(selectedPack.value && backedUpPackageKeys.value.has(selectedPack.value.key)))
 const installDisabledHint = computed(() => (
   canOpenModPage.value
     ? '需要优先安装 BepInEx 后才能安装模组。'
@@ -201,8 +210,8 @@ function toggleChinese(): void {
         <div v-else-if="!canOpenModPage" class="mod-bepinex is-missing" role="status">
           <AlertCircle :size="15" :stroke-width="1.9" class="mod-bepinex-icon" />
           <span class="mod-bepinex-title">未配置游戏路径</span>
-          <span class="mod-bepinex-desc" title="未检测到 DSPGAME.exe，可自由浏览模组，安装或导入前请前往游戏设置配置目录。">
-            可自由浏览模组，安装或导入前请前往游戏设置配置目录。
+          <span class="mod-bepinex-desc" title="未检测到 DSPGAME.exe，可浏览和导入本机资源，安装或启用前请配置游戏目录。">
+            可浏览和导入本机资源，安装或启用前请配置游戏目录。
           </span>
           <n-button
             class="mod-bepinex-action"
@@ -238,7 +247,7 @@ function toggleChinese(): void {
                 secondary
                 class="mod-language-toggle"
                 :class="{'is-active': showChinese && activeMarketTab === 'thunderstore'}"
-                :disabled="activeMarketTab === 'community' || isManualSource"
+                :disabled="activeMarketTab === 'community'"
                 :aria-pressed="showChinese && activeMarketTab === 'thunderstore'"
                 :aria-label="translateTooltipText"
                 @click="toggleChinese"
@@ -256,7 +265,6 @@ function toggleChinese(): void {
             class="mod-search"
             clearable
             :placeholder="activeMarketTab === 'community' ? '搜索社区模组' : '搜索模组'"
-            :disabled="activeMarketTab === 'thunderstore' && isManualSource"
             :input-props="{spellcheck: false, autocomplete: 'off', 'aria-label': '搜索模组'}"
             @keyup.enter="activeMarketTab === 'community' && community.submitSearch()"
           >
@@ -282,7 +290,6 @@ function toggleChinese(): void {
           <n-button
             secondary
             :loading="activeMarketTab === 'community' ? communityLoading : isLoadingPackages"
-            :disabled="activeMarketTab === 'thunderstore' && isManualSource"
             @click="activeMarketTab === 'community' ? refreshCommunityMods() : refreshPackages()"
           >
             <template #icon>
@@ -308,6 +315,7 @@ function toggleChinese(): void {
             :download-count="pack.downloadCount || 0"
             :author="pack.author || pack.namespace || ''"
             :installed="installedPackageKeys[pack.key] || false"
+            :backed-up="backedUpPackageKeys.has(pack.key)"
             :installing="installingPackageKeys[pack.key] || false"
             :failed="failedPackageKeys[pack.key] || false"
             :conflicted="Boolean(packageConflicts[pack.key])"
@@ -348,11 +356,7 @@ function toggleChinese(): void {
             <n-button size="small" type="error" secondary @click="() => refreshPackages()">重试</n-button>
           </div>
           <div v-else-if="!isLoadingPackages && packageList.length === 0" class="mod-list-empty">
-            {{
-              isManualSource
-                ? '暂时不支持手动导入'
-                : (searchKeyword.trim() || selectedModCategoryId > 0 ? '当前筛选条件下没有找到匹配的模组。' : '暂无可用模组。')
-            }}
+            {{ searchKeyword.trim() || selectedModCategoryId > 0 ? '当前筛选条件下没有找到匹配的模组。' : '暂无可用模组。' }}
           </div>
           <p v-else class="mod-list-tip" aria-live="polite">
             <OrbitalLoader v-if="isLoadingPackages" size="xs" inline label="正在加载模组…" />
@@ -378,7 +382,6 @@ function toggleChinese(): void {
           :get-cover-url="community.getCoverURL"
           :get-import-status="community.getImportStatus"
           :show-type-badge="false"
-          :show-publish="false"
           :has-filter="hasCommunityFilters"
           empty-title="暂无符合条件的社区模组"
           empty-desc="可以调整分类或关键词筛选，或前往「社区 → 个人 → 我的资源」发布自制模组。"
@@ -400,8 +403,8 @@ function toggleChinese(): void {
       :translation-status="translationStatus(selectedPack)"
       :installed="selectedPack ? installedPackageKeys[selectedPack.key] || false : false"
       :installing="selectedPack ? installingPackageKeys[selectedPack.key] || false : false"
-      :can-install="canInstallPackages"
-      :install-disabled-text="installDisabledHint"
+      :can-install="canInstallPackages && !selectedBackup"
+      :install-disabled-text="selectedBackup ? '已备份。' + backupHint : installDisabledHint"
       :categories="selectedPackCategories"
       :all-mod-categories="modCategories"
       :meta="selectedPackMeta"

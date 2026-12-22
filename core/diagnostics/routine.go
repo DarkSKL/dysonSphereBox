@@ -22,7 +22,7 @@ func isRoutineOperation(entry logging.Entry) bool {
 		"modDependence.installer.cleanupRemotePackageInstallStart":
 		return true
 	case "system.configuration.setConfig":
-		return entry.Data["group"] == "System" && entry.Data["key"] == "AppTheme"
+		return entry.Data["group"] == "System" && (entry.Data["key"] == "AppTheme" || entry.Data["key"] == "DisplayScale")
 	case "system.environment.loadOrInitGamePath":
 		return entry.Data["source"] == "configured"
 	case "modDependence.installer.stage":

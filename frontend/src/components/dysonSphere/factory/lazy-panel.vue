@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {onBeforeUnmount, onMounted, ref, shallowRef, type Component} from 'vue'
-import {formatModuleImportError, retryDynamicImport} from '../../../utils/async-component'
+import {formatModuleImportError, isTransientModuleImportError, retryDynamicImport} from '../../../utils/async-component'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 
 // =============== 异步面板懒加载容器 ===============
@@ -12,6 +12,7 @@ defineOptions({inheritAttrs: false})
 const props = defineProps<{label: string; load: () => Promise<{default: Component}>}>()
 const panel = shallowRef<Component>()
 const failed = ref(false)
+const transientFailure = ref(false)
 const errorDetail = ref('')
 let unmounted = false
 let loadSeq = 0
@@ -20,11 +21,10 @@ let loadSeq = 0
 const loadPanel = async (): Promise<void> => {
   const seq = ++loadSeq
   failed.value = false
+  transientFailure.value = false
   errorDetail.value = ''
   try {
     const mod = await retryDynamicImport(props.load, {
-      retries: 2,
-      baseDelayMs: 350,
       shouldContinue: () => !unmounted && seq === loadSeq,
     })
     if (unmounted || seq !== loadSeq) return
@@ -32,9 +32,15 @@ const loadPanel = async (): Promise<void> => {
   } catch (error) {
     if (unmounted || seq !== loadSeq) return
     console.error(`[${props.label}] 面板加载失败`, error)
+    transientFailure.value = isTransientModuleImportError(error)
     errorDetail.value = formatModuleImportError(error)
     failed.value = true
   }
+}
+
+// 说明：当开发态 Vite 依赖版本刷新且页面未收到整页重载时，允许手动刷新恢复最新模块图。
+const reloadPage = (): void => {
+  window.location.reload()
 }
 
 onMounted(() => {
@@ -58,7 +64,10 @@ onBeforeUnmount(() => {
     <template v-if="failed">
       <span class="panel-status-title">{{ label }}加载失败</span>
       <span v-if="errorDetail" class="panel-status-detail type-mono">{{ errorDetail }}</span>
-      <n-button size="tiny" @click="loadPanel">重新加载</n-button>
+      <div class="panel-status-actions">
+        <n-button size="tiny" @click="loadPanel">重新加载</n-button>
+        <n-button v-if="transientFailure" size="tiny" quaternary @click="reloadPage">刷新页面</n-button>
+      </div>
     </template>
     <OrbitalLoader v-else size="lg" :label="`正在加载${label}…`" />
   </div>
@@ -91,5 +100,11 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.panel-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

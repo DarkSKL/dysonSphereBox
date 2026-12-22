@@ -45,6 +45,7 @@ func main() {
 	log.SetOutput(diagnostics.StandardWriter{})
 	app := NewApp()
 	service.ServiceGroupApp.SystemServiceGroup.ConfigurationService.DatabaseReady = app.databaseReady
+	service.ServiceGroupApp.SystemServiceGroup.DisplayService.DatabaseReady = app.databaseReady
 	service.ServiceGroupApp.SystemServiceGroup.AccountService.DatabaseReady = app.databaseReady
 	service.ServiceGroupApp.SystemServiceGroup.TutorialService.DatabaseReady = app.databaseReady
 

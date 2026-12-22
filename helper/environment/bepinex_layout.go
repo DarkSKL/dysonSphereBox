@@ -5,13 +5,9 @@ package environment
 // 边界：只读取输入和生成计划，不执行复制、删除、数据库写入或游戏状态变更。
 
 import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,6 +15,7 @@ import (
 	"DysonSphereBox/helper/modDependence/fileops"
 )
 
+// 职责：稳定五类目录的展示顺序。使用：汇总布局时只返回实际存在的目录。边界：落点由共用规则计算。
 var layoutBuckets = []string{"plugins", "patchers", "monomod", "core", "config"}
 
 // ModLayoutPreviewEntry 描述单个源文件的规范落位预览。
@@ -63,59 +60,33 @@ type BepInExModSyncPlan struct {
 	BepInExRoot, PackageDirName string
 }
 
-type layoutFile struct {
-	abs, rel string
-	content  []byte
-}
-
-// InspectModSource 解析 zip、目录或裸 DLL，兼容冗余外壳、多模组合集和无清单野包。
+// InspectModSource 职责：解析 ZIP、目录或裸 DLL。使用：上传预览、入库前检查及资源库扫描。
+// 边界：只读来源，拒绝不支持的文件、框架和映射冲突；不执行复制。
 func InspectModSource(path string) (ModPackageInspection, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return ModPackageInspection{}, err
 	}
-	root, cleanup := path, func() {}
 	if info.Mode().IsRegular() && strings.EqualFold(filepath.Ext(path), ".zip") {
 		return inspectZipSource(path)
 	}
-	defer cleanup()
-	if info.Mode().IsRegular() && strings.EqualFold(filepath.Ext(path), ".dll") {
-		root, cleanup, err = makeBareDLLRoot(path)
-		if err != nil {
-			return ModPackageInspection{}, err
-		}
-		defer cleanup()
-	}
-	files, err := collectLayoutFiles(root)
-	if err != nil {
-		return ModPackageInspection{}, err
-	}
-	if hasFrameworkDirectory(root) {
-		return ModPackageInspection{}, fmt.Errorf("检测到 BepInEx 框架包或引导文件，请勿作为普通模组上传或导入")
-	}
-	root, depth := unwrapLayoutRoot(root, files)
-	if depth > 0 {
-		files, err = collectLayoutFiles(root)
-		if err != nil {
-			return ModPackageInspection{}, err
-		}
-	}
-	if uniqueNamedDir(root, "BepInEx") {
-		root = findNamedDir(root, "BepInEx")
-		files, err = collectLayoutFiles(root)
-		if err != nil {
-			return ModPackageInspection{}, err
-		}
-	}
-	return inspectLayout(root, files, depth)
+	layout, err := inspectDiskLayout(path)
+	return layout.inspection, err
 }
 
-// PlanBepInExModSync 将规范包文件安全路由到 plugins、patchers、monomod、core 和 config。
-func PlanBepInExModSync(libraryDir, bepInExRoot, packageDirName string) (BepInExModSyncPlan, error) {
-	inspection, err := InspectModSource(libraryDir)
-	if err != nil {
-		return BepInExModSyncPlan{}, err
+// 职责：把已验证的剩余路径拼到目标目录。使用：实际计划提供包名，预览传入占位名。
+// 边界：共享配置不增加包级目录，不参与禁用或卸载。
+func (file layoutFile) target(packageName string) string {
+	if file.bucket == "config" {
+		return file.bucket + "/" + file.rest
 	}
+	return file.bucket + "/" + packageName + "/" + file.rest
+}
+
+// PlanBepInExModSync 职责：按体检使用的同一份文件清单生成启用计划。使用：资源库启用前调用。
+// 边界：拒绝相对根、非法包名和目标越界，已有配置交由执行层保留。
+// 逻辑流：校验根与包名 => 体检并合并相同目标 => 校验每个实际目标的边界。
+func PlanBepInExModSync(libraryDir, bepInExRoot, packageDirName string) (BepInExModSyncPlan, error) {
 	if !filepath.IsAbs(bepInExRoot) || !filepath.IsAbs(libraryDir) {
 		return BepInExModSyncPlan{}, fmt.Errorf("模组同步路径必须为绝对路径")
 	}
@@ -123,412 +94,92 @@ func PlanBepInExModSync(libraryDir, bepInExRoot, packageDirName string) (BepInEx
 	if packageDirName == "" {
 		return BepInExModSyncPlan{}, fmt.Errorf("模组目录名无效")
 	}
-	files, err := collectLayoutFiles(libraryDir)
+	layout, err := inspectDiskLayout(libraryDir)
 	if err != nil {
 		return BepInExModSyncPlan{}, err
 	}
-	root, _ := unwrapLayoutRoot(libraryDir, files)
-	if uniqueNamedDir(root, "BepInEx") {
-		root = findNamedDir(root, "BepInEx")
-	}
-	files, err = collectLayoutFiles(root)
-	if err != nil {
-		return BepInExModSyncPlan{}, err
-	}
-	plan := BepInExModSyncPlan{BepInExRoot: bepInExRoot, PackageDirName: packageDirName, Entries: make([]BepInExModSyncEntry, 0, len(files))}
-	for _, f := range files {
-		bucket, rest := routeLayoutPath(f.rel)
-		if bucket == "" {
-			continue
-		}
-		target := filepath.Join(bepInExRoot, filepath.FromSlash(bucket))
-		tracked := bucket != "config"
-		if tracked {
-			target = filepath.Join(target, packageDirName)
-		}
-		target = filepath.Join(target, filepath.FromSlash(rest))
+	plan := BepInExModSyncPlan{BepInExRoot: bepInExRoot, PackageDirName: packageDirName, Entries: make([]BepInExModSyncEntry, 0, len(layout.files))}
+	for _, file := range layout.files {
+		relative := file.target(packageDirName)
+		target := filepath.Join(bepInExRoot, filepath.FromSlash(relative))
 		if !fileops.IsSubPath(bepInExRoot, target) {
 			return BepInExModSyncPlan{}, fmt.Errorf("模组目标路径越界: %s", target)
 		}
-		relToBepRoot, relErr := filepath.Rel(bepInExRoot, target)
-		if relErr != nil {
-			return BepInExModSyncPlan{}, relErr
-		}
-		plan.Entries = append(plan.Entries, BepInExModSyncEntry{SourcePath: filepath.Join(root, filepath.FromSlash(f.rel)), TargetPath: target, RelativePath: filepath.ToSlash(relToBepRoot), Bucket: bucket, Tracked: tracked})
-	}
-	if len(plan.Entries) == 0 || !hasValidPayload(inspection) {
-		return BepInExModSyncPlan{}, fmt.Errorf("未检测到有效的 BepInEx 模组文件（.dll 等），请检查打包结构")
+		plan.Entries = append(plan.Entries, BepInExModSyncEntry{
+			SourcePath: file.abs, TargetPath: target, RelativePath: relative, Bucket: file.bucket, Tracked: file.bucket != "config",
+		})
 	}
 	return plan, nil
 }
 
-func inspectLayout(root string, files []layoutFile, depth int) (ModPackageInspection, error) {
+// describeLayout 职责：按已去重条目统计布局与清单。使用：ZIP、库目录及裸 DLL 共用。
+// 边界：预览最多 24 项，依赖覆盖全部清单；无根清单的合集不能借用子模组的身份。
+// 逻辑流：按相对目录收齐清单并确认载荷 => 统计子模组 => 选择包级清单 => 汇总依赖并排除内置组件。
+func describeLayout(files []layoutFile, depth int) (ModPackageInspection, error) {
 	result := ModPackageInspection{Buckets: []string{}, BucketCounts: map[string]int{}, Dependencies: []string{}, Manifest: map[string]interface{}{}, UnwrappedDepth: depth, PreviewEntries: []ModLayoutPreviewEntry{}}
-	var manifests []map[string]interface{}
-	names := map[string]struct{}{}
-	for _, f := range files {
-		lower := strings.ToLower(f.rel)
-		if isGarbagePath(lower) {
-			continue
-		}
-		base := strings.ToLower(filepath.Base(f.rel))
-		if base == "winhttp.dll" || base == "doorstop_config.ini" || base == "bepinex.core.dll" || base == "bepinex.preloader.dll" || strings.Contains(lower, "bepinexpack/") || strings.HasPrefix(lower, "bepinexpack\\") {
-			return result, fmt.Errorf("检测到 BepInEx 框架包或引导文件，请勿作为普通模组上传或导入")
-		}
-		bucket, rest := routeLayoutPath(f.rel)
-		if bucket == "" {
-			continue
-		}
-		result.BucketCounts[bucket]++
-		if bucket == "config" {
-			result.HasConfig = true
-		}
-		if !contains(result.Buckets, bucket) {
-			result.Buckets = append(result.Buckets, bucket)
-		}
-		if strings.EqualFold(filepath.Ext(f.rel), ".dll") {
+	var manifests []modDependencyManifest
+	var rootManifest map[string]interface{}
+	for _, file := range files {
+		result.BucketCounts[file.bucket]++
+		if strings.EqualFold(filepath.Ext(file.rel), ".dll") {
 			result.DLLCount++
 		}
-		if strings.EqualFold(filepath.Base(f.rel), "manifest.json") {
-			if (f.content != nil && len(f.content) <= 256<<10) || (f.content == nil && func() bool {
-				stat, e := os.Stat(filepath.Join(root, filepath.FromSlash(f.rel)))
-				return e == nil && stat.Size() <= 256<<10
-			}()) {
-				var m map[string]interface{}
-				raw, e := f.content, error(nil)
-				if raw == nil {
-					raw, e = os.ReadFile(filepath.Join(root, filepath.FromSlash(f.rel)))
+		if strings.EqualFold(filepath.Base(file.rel), "manifest.json") {
+			raw, err := file.manifestBytes()
+			if err != nil {
+				return result, err
+			}
+			if manifest := decodeModManifest(raw); manifest != nil {
+				entry := modDependencyManifest{fields: manifest}
+				if strings.EqualFold(file.rel, "manifest.json") {
+					rootManifest = manifest
+				} else {
+					entry.dirName = path.Base(path.Dir(file.rel))
 				}
-				if e == nil && json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &m) == nil {
-					manifests = append(manifests, m)
-				}
+				manifests = append(manifests, entry)
 			}
 		}
 		if len(result.PreviewEntries) < 24 {
-			target := filepath.ToSlash(filepath.Join(bucket, rest))
-			if bucket != "config" {
-				target = filepath.ToSlash(filepath.Join(bucket, "<PackageDir>", rest))
-			}
-			result.PreviewEntries = append(result.PreviewEntries, ModLayoutPreviewEntry{Source: f.rel, Target: target, Bucket: bucket, Tracked: bucket != "config"})
+			result.PreviewEntries = append(result.PreviewEntries, ModLayoutPreviewEntry{
+				Source: file.rel, Target: file.target("<PackageDir>"), Bucket: file.bucket, Tracked: file.bucket != "config",
+			})
 		}
-		_ = names
 	}
-	if result.DLLCount == 0 && !hasValidPayload(result) {
+	if !hasValidPayload(result) {
 		return result, fmt.Errorf("未检测到有效的 BepInEx 模组文件（.dll 等），请检查打包结构")
 	}
-	orderedBuckets := make([]string, 0, len(layoutBuckets))
 	for _, bucket := range layoutBuckets {
 		if result.BucketCounts[bucket] > 0 {
-			orderedBuckets = append(orderedBuckets, bucket)
+			result.Buckets = append(result.Buckets, bucket)
 		}
 	}
-	result.Buckets = orderedBuckets
-	for _, m := range manifests {
-		if name, ok := m["name"].(string); ok {
-			names[normalizeDependencyKey(name)] = struct{}{}
-		}
-		if author, ok := m["author"].(string); ok {
-			if name, ok := m["name"].(string); ok {
-				names[normalizeDependencyKey(author+"-"+name)] = struct{}{}
-			}
-		}
-		for _, key := range []string{"name", "version_number", "author", "description"} {
-			if value, ok := m[key].(string); ok && resultValue(&result, key) == "" {
-				setResultValue(&result, key, value)
-			}
-		}
-		if result.Manifest == nil || len(result.Manifest) == 0 {
-			result.Manifest = m
-		}
-		deps := dependencyStrings(m["dependencies"])
-		for _, dep := range deps {
-			if isBepInExDependency(dep) {
-				if result.BepInExRequired == "" {
-					result.BepInExRequired = dep
-				}
-				continue
-			}
-			if _, self := names[normalizeDependencyKey(dep)]; !self && !sameManifestDependency(dep, names) && !contains(result.Dependencies, dep) && len(result.Dependencies) < 64 {
-				result.Dependencies = append(result.Dependencies, dep)
-			}
-		}
-	}
+	result.HasConfig = result.BucketCounts["config"] > 0
 	result.SubModCount = countSubMods(files)
 	if result.SubModCount == 0 && result.DLLCount > 0 {
 		result.SubModCount = 1
 	}
 	result.IsMultiMod = result.SubModCount > 1
+	if rootManifest != nil {
+		result.Manifest = rootManifest
+	} else if !result.IsMultiMod && len(manifests) == 1 {
+		result.Manifest = manifests[0].fields
+	}
+	identity := manifestRequirement(result.Manifest)
+	result.Name, result.Author, result.Version = identity.Name, identity.Owner, identity.Version
+	result.Description = stringFromManifest(result.Manifest, "description")
+	result.collectDependencies(manifests)
 	sort.Slice(result.Dependencies, func(i, j int) bool {
 		return strings.ToLower(result.Dependencies[i]) < strings.ToLower(result.Dependencies[j])
 	})
 	return result, nil
 }
 
-func routeLayoutPath(rel string) (string, string) {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	for i, p := range parts {
-		lower := strings.ToLower(p)
-		for _, bucket := range layoutBuckets {
-			if lower == bucket {
-				rest := strings.Join(parts[i+1:], "/")
-				if rest == "" {
-					rest = filepath.Base(rel)
-				}
-				return bucket, rest
-			}
-		}
-	}
-	if strings.HasSuffix(strings.ToLower(rel), ".mm.dll") {
-		return "monomod", strings.Join(parts, "/")
-	}
-	return "plugins", strings.Join(parts, "/")
-}
-func collectLayoutFiles(root string) ([]layoutFile, error) {
-	result := []layoutFile{}
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if entry.IsDir() {
-			if isGarbagePath(entry.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, e := filepath.Rel(root, path)
-		if e == nil && entry.Type().IsRegular() && !isGarbagePath(rel) {
-			result = append(result, layoutFile{abs: path, rel: filepath.ToSlash(rel)})
-		}
-		return nil
-	})
-	sort.Slice(result, func(i, j int) bool { return result[i].rel < result[j].rel })
-	return result, err
-}
-
-func inspectZipSource(path string) (ModPackageInspection, error) {
-	r, err := zip.OpenReader(path)
-	if err != nil {
-		return ModPackageInspection{}, err
-	}
-	defer r.Close()
-	if len(r.File) > 2000 {
-		return ModPackageInspection{}, fmt.Errorf("ZIP 条目数量超过 2000")
-	}
-	const maxTotal = int64(512 << 20)
-	var total int64
-	files := make([]layoutFile, 0, len(r.File))
-	for _, entry := range r.File {
-		n := strings.ReplaceAll(entry.Name, "\\", "/")
-		if isGarbagePath(n) {
-			continue
-		}
-		if entry.Flags&1 != 0 {
-			return ModPackageInspection{}, fmt.Errorf("ZIP 含加密条目，无法安全检查")
-		}
-		if entry.Mode()&os.ModeSymlink != 0 {
-			return ModPackageInspection{}, fmt.Errorf("ZIP 含符号链接条目，无法安全检查")
-		}
-		if strings.HasSuffix(n, "/") || entry.FileInfo().IsDir() {
-			continue
-		}
-		if !filepath.IsLocal(filepath.FromSlash(n)) {
-			return ModPackageInspection{}, fmt.Errorf("zip 条目路径越界: %s", entry.Name)
-		}
-		if entry.UncompressedSize64 > uint64(maxTotal) || total+int64(entry.UncompressedSize64) > maxTotal {
-			return ModPackageInspection{}, fmt.Errorf("ZIP 解压体积超过 512 MiB")
-		}
-		total += int64(entry.UncompressedSize64)
-		var content []byte
-		if strings.EqualFold(filepath.Base(n), "manifest.json") {
-			if entry.UncompressedSize64 > 256<<10 {
-				return ModPackageInspection{}, fmt.Errorf("manifest.json 超过 256 KiB")
-			}
-			reader, e := entry.Open()
-			if e != nil {
-				return ModPackageInspection{}, e
-			}
-			content, e = io.ReadAll(io.LimitReader(reader, 256<<10+1))
-			reader.Close()
-			if e != nil {
-				return ModPackageInspection{}, e
-			}
-			if len(content) > 256<<10 {
-				return ModPackageInspection{}, fmt.Errorf("manifest.json 超过 256 KiB")
-			}
-		}
-		files = append(files, layoutFile{rel: filepath.ToSlash(filepath.FromSlash(n)), content: content})
-	}
-	depth := 0
-	for {
-		top, direct := virtualTopShape(files)
-		if direct || len(top) != 1 || isNamedBucket(top[0]) || virtualHasDirectPayload(files, top[0]) {
-			break
-		}
-		prefix := top[0] + "/"
-		for i := range files {
-			files[i].rel = strings.TrimPrefix(files[i].rel, prefix)
-		}
-		depth++
-	}
-	return inspectLayoutEntries(files, depth)
-}
-func inspectLayoutEntries(files []layoutFile, depth int) (ModPackageInspection, error) {
-	return inspectLayout("", files, depth)
-}
-func virtualTopShape(files []layoutFile) ([]string, bool) {
-	dirs := map[string]struct{}{}
-	direct := false
-	for _, file := range files {
-		parts := strings.Split(file.rel, "/")
-		if len(parts) == 1 {
-			direct = true
-		} else {
-			dirs[parts[0]] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(dirs))
-	for dir := range dirs {
-		out = append(out, dir)
-	}
-	sort.Strings(out)
-	return out, direct
-}
-func virtualHasDirectPayload(files []layoutFile, top string) bool {
-	prefix := top + "/"
-	for _, file := range files {
-		if strings.HasPrefix(file.rel, prefix) {
-			rest := strings.TrimPrefix(file.rel, prefix)
-			if !strings.Contains(rest, "/") && (strings.EqualFold(filepath.Ext(rest), ".dll") || strings.EqualFold(rest, "manifest.json")) {
-				return true
-			}
-		}
-	}
-	return false
-}
-func unwrapLayoutRoot(root string, files []layoutFile) (string, int) {
-	depth := 0
-	for {
-		dirs, direct := topShape(root)
-		if direct || len(dirs) != 1 || isNamedBucket(dirs[0]) {
-			break
-		}
-		root = filepath.Join(root, dirs[0])
-		depth++
-	}
-	return root, depth
-}
-func topShape(root string) ([]string, bool) {
-	entries, e := os.ReadDir(root)
-	if e != nil {
-		return nil, true
-	}
-	dirs := []string{}
-	direct := false
-	for _, x := range entries {
-		if isGarbagePath(x.Name()) {
-			continue
-		}
-		if x.IsDir() {
-			dirs = append(dirs, x.Name())
-		} else if x.Type().IsRegular() {
-			direct = true
-		}
-	}
-	return dirs, direct
-}
-func hasNamedDir(root, name string) bool { return findNamedDir(root, name) != "" }
-func uniqueNamedDir(root, name string) bool {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return false
-	}
-	count := 0
-	for _, entry := range entries {
-		if isGarbagePath(entry.Name()) {
-			continue
-		}
-		if !entry.IsDir() || !strings.EqualFold(entry.Name(), name) {
-			return false
-		}
-		count++
-	}
-	return count == 1
-}
-func findNamedDir(root, name string) string {
-	entries, _ := os.ReadDir(root)
-	for _, x := range entries {
-		if x.IsDir() && strings.EqualFold(x.Name(), name) {
-			return filepath.Join(root, x.Name())
-		}
-	}
-	return ""
-}
+// 职责：识别保留布局目录。使用：剥离外壳及入库命名。边界：保留顶层 BepInEx 供后续分流。
 func isNamedBucket(s string) bool {
-	s = strings.ToLower(s)
-	return s == "bepinex" || s == "plugins" || s == "patchers" || s == "monomod" || s == "core" || s == "config"
-}
-func isGarbagePath(s string) bool {
-	for _, p := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
-		l := strings.ToLower(p)
-		if l == "__macosx" || l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" {
-			return true
-		}
-	}
-	return false
+	return strings.EqualFold(s, "BepInEx") || contains(layoutBuckets, s)
 }
 
-func hasFrameworkDirectory(root string) bool {
-	found := false
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || found {
-			return nil
-		}
-		if entry.IsDir() && strings.EqualFold(entry.Name(), "BepInExPack") {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-func extractLayoutZip(path string) (string, func(), error) {
-	d, e := os.MkdirTemp("", "dsbox-mod-")
-	if e != nil {
-		return "", nil, e
-	}
-	if e = fileops.ExtractZipArchiveWithContext(context.Background(), path, d, nil); e != nil {
-		os.RemoveAll(d)
-		return "", nil, e
-	}
-	return d, func() { os.RemoveAll(d) }, nil
-}
-func makeBareDLLRoot(path string) (string, func(), error) {
-	d, e := os.MkdirTemp("", "dsbox-mod-")
-	if e != nil {
-		return "", nil, e
-	}
-	name := filepath.Base(path)
-	if e = copyLayoutFile(path, filepath.Join(d, name)); e == nil {
-	}
-	if e != nil {
-		os.RemoveAll(d)
-		return "", nil, e
-	}
-	return d, func() { os.RemoveAll(d) }, nil
-}
-func copyLayoutFile(a, b string) error {
-	in, e := os.Open(a)
-	if e != nil {
-		return e
-	}
-	defer in.Close()
-	out, e := os.Create(b)
-	if e != nil {
-		return e
-	}
-	defer out.Close()
-	_, e = io.Copy(out, in)
-	return e
-}
+// 职责：校验包目录名。使用：生成目标和入库名。边界：只能使用本地单段名称。
 func safePackageDir(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" || !filepath.IsLocal(s) || filepath.Base(s) != s {
@@ -536,6 +187,8 @@ func safePackageDir(s string) string {
 	}
 	return strings.Trim(s, ". ")
 }
+
+// 职责：忽略大小写查找已知项。使用：布局目录及依赖去重。边界：不做子串匹配。
 func contains(a []string, s string) bool {
 	for _, v := range a {
 		if strings.EqualFold(v, s) {
@@ -544,6 +197,8 @@ func contains(a []string, s string) bool {
 	}
 	return false
 }
+
+// 职责：读取清单的依赖字符串列表。使用：收集整包依赖。边界：忽略非字符串。
 func dependencyStrings(v interface{}) []string {
 	a := []string{}
 	if x, ok := v.([]interface{}); ok {
@@ -555,6 +210,8 @@ func dependencyStrings(v interface{}) []string {
 	}
 	return a
 }
+
+// 职责：识别现有资源库支持的载荷。使用：文件归类后核验。边界：保留独立配置和补丁包。
 func hasValidPayload(result ModPackageInspection) bool {
 	if result.DLLCount > 0 {
 		return true
@@ -566,33 +223,12 @@ func hasValidPayload(result ModPackageInspection) bool {
 	}
 	return false
 }
-func dependencyTokens(value string) []string {
-	return strings.FieldsFunc(strings.ToLower(value), func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == ' ' })
-}
-func isBepInExDependency(value string) bool {
-	for _, token := range dependencyTokens(value) {
-		if token == "bepinex" || token == "bepinexpack" {
-			return true
-		}
-	}
-	return false
-}
-func normalizeDependencyKey(value string) string {
-	value = strings.TrimSpace(strings.TrimPrefix(value, "thunderstore:"))
-	parts := strings.Split(value, "-")
-	if len(parts) >= 3 {
-		value = strings.Join(parts[:2], "-")
-	}
-	return strings.ToLower(value)
-}
-func sameManifestDependency(value string, names map[string]struct{}) bool {
-	_, ok := names[normalizeDependencyKey(value)]
-	return ok
-}
+
+// 职责：按受管子目录统计组件数量。使用：向预览报告整合包。边界：配置与普通数据文件不单独计数。
 func countSubMods(files []layoutFile) int {
 	set := map[string]struct{}{}
 	for _, f := range files {
-		b, r := routeLayoutPath(f.rel)
+		b, r := f.bucket, f.rest
 		if b != "plugins" && b != "patchers" && b != "monomod" {
 			continue
 		}
@@ -604,29 +240,4 @@ func countSubMods(files []layoutFile) int {
 		}
 	}
 	return len(set)
-}
-func resultValue(r *ModPackageInspection, k string) string {
-	switch k {
-	case "name":
-		return r.Name
-	case "version_number":
-		return r.Version
-	case "author":
-		return r.Author
-	case "description":
-		return r.Description
-	}
-	return ""
-}
-func setResultValue(r *ModPackageInspection, k, v string) {
-	switch k {
-	case "name":
-		r.Name = v
-	case "version_number":
-		r.Version = v
-	case "author":
-		r.Author = v
-	case "description":
-		r.Description = v
-	}
 }

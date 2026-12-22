@@ -1,8 +1,9 @@
-// 职责：在本地页面间请求打开蓝图库标签；使用：生成器入库后查看；边界：不增加 URL query 或历史条目，不保存蓝图串。
-let libraryRequested = false
-export const requestBlueprintLibrary = (): void => { libraryRequested = true }
-export const consumeBlueprintLibraryRequest = (): boolean => {
+// 说明：生成器入库与模组页手动导入共用一次性标签请求，首次挂载或缓存页激活时消费，不改变路由缓存键。
+let libraryRequested: 'blueprints' | 'mods' | undefined
+export const requestBlueprintLibrary = (): void => { libraryRequested = 'blueprints' }
+export const requestModLibrary = (): void => { libraryRequested = 'mods' }
+export const consumeLibraryRequest = (): 'blueprints' | 'mods' | undefined => {
   const requested = libraryRequested
-  libraryRequested = false
+  libraryRequested = undefined
   return requested
 }

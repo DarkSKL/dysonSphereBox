@@ -233,6 +233,18 @@ export const inspectModPackage = async (path: string): Promise<environment.ModPa
   return inspectModPackageBinding(path)
 }
 
+// 说明：详情与启用前确认共用状态文案。旧版和未知状态都不能误判为已满足依赖。
+export function modDependencyLabel(status: string): string {
+  switch (status) {
+    case 'installed': return '已安装'
+    case 'disabled': return '库中未启用'
+    case 'missing': return '缺少前置'
+    case 'versionMismatch': return '版本不匹配'
+    case 'unverified': return '未能核实'
+    default: return '状态未知'
+  }
+}
+
 export const checkModDependencies = async (bepinexRequired: string, dependencies: string[]): Promise<environment.ModDependencyReport> => {
   assertEnvironmentBridgeReady('CheckModDependencies')
   return checkModDependenciesBinding(bepinexRequired, dependencies)

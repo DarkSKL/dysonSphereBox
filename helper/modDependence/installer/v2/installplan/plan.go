@@ -29,6 +29,10 @@ type File struct {
 	Tracked bool `json:"tracked"`
 	// TargetExisted 职责：标记复制前目标是否存在；使用：回滚决定恢复或删除；边界：只代表复制前瞬时状态。
 	TargetExisted bool
+	// BeforeSHA256 是本次写入前已核实的旧摘要，覆盖和恢复前都要匹配。
+	BeforeSHA256 string
+	// WrittenID 记录同卷暂存对象身份，提交后与目标相同。
+	WrittenID string
 	// BackupPath 职责：记录覆盖前备份文件路径；使用：失败回滚；边界：仅覆盖已有文件时可能存在。
 	BackupPath string
 	// PreviousRecords 职责：保存目标文件此前的安装记录；使用：冲突覆盖后恢复归属；边界：只用于当前会话。
@@ -46,4 +50,9 @@ type CopyRollback struct {
 	BackupPath string
 	// Existed 职责：记录复制前目标是否存在；使用：决定恢复还是删除；边界：只代表复制前瞬时状态。
 	Existed bool
+	// BeforeSHA256 和 WrittenSHA256 限制回滚仅触及本轮写入。
+	BeforeSHA256  string
+	WrittenSHA256 string
+	// WrittenID 防止两次撤销之间误删用户同内容重建的文件。
+	WrittenID string
 }

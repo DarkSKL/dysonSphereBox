@@ -17,23 +17,16 @@ import (
 // 边界：Windows 文件系统默认不区分大小写，历史记录可能混用斜杠；路径比较统一交给 v2/installpath 子包。
 // 逻辑流：1. 校验取消状态 => 2. 检查文件冲突并应用决策 => 3. 备份已存在目标文件 => 4. 复制文件并追加会话 => 5. 释放被覆盖旧记录。
 func CopyPlannedFiles(ctx context.Context, files []installplan.File, artifact v2Artifact.Artifact, options contract.InstallRemotePackageOptions, progressStart int, progressEnd int) ([]installplan.File, error) {
-	session, err := newCopySession(ctx, files, artifact, options, progressStart, progressEnd)
+	batch, err := NewBatch(artifact.InstallRecordPackageKey())
 	if err != nil {
 		return nil, err
 	}
-
-	totalFiles := len(files)
-	for index, file := range files {
-		if err := session.copyPlannedFile(index, totalFiles, file); err != nil {
-			session.rollback()
-			return nil, err
-		}
-	}
-
-	if err := session.releaseOverwrittenRecords(); err != nil {
-		session.rollback()
+	prepared, err := batch.Prepare(ctx, files, artifact, options, progressStart, progressEnd)
+	if err != nil || prepared == nil {
 		return nil, err
 	}
-
-	return session.installableFiles, nil
+	if err := batch.Confirm(ctx); err != nil {
+		return nil, err
+	}
+	return prepared.Copy()
 }

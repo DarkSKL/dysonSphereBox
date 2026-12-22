@@ -48,10 +48,10 @@ func ExtensionsFor(kind string) []string {
 	return slices.Clone(extensions[kind])
 }
 
-// StageCoverJPEG 职责：校验前端裁剪导出的 16:9 JPEG 封面并写入便携版临时目录；使用：MarketService.StageCoverImage 调用；边界：仅接受合法 JPEG、尺寸在 64~4096px 且体积不超过 5 MiB，失败时自动清理临时目录。
+// StageCoverJPEG 职责：校验前端裁剪导出的 16:9 JPEG 封面并写入便携版临时目录；使用：MarketService.StageCoverImage 调用；边界：仅接受合法 JPEG、尺寸在 64~4096px 且体积不超过当前市场上限，失败时自动清理临时目录。
 // 逻辑流：1. 清洗并限量校验 Base64 长度 => 2. 解码并验证 JPEG 魔数与像素尺寸 => 3. 创建便携版临时目录并写入 cover.jpg => 4. 返回候选文件元数据与临时目录路径。
-func StageCoverJPEG(jpegBase64 string) (*environment.LibraryCandidate, string, error) {
-	const maxCoverBytes = 5 << 20
+func StageCoverJPEG(jpegBase64 string, limits api.LimitsDTO) (*environment.LibraryCandidate, string, error) {
+	maxCoverBytes := FileLimitBytes("cover", ".jpg", limits)
 	trimmed := strings.TrimSpace(jpegBase64)
 	if idx := strings.Index(trimmed, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(trimmed[:idx]), "data:image/jpeg;base64") {
 		trimmed = strings.TrimSpace(trimmed[idx+1:])
@@ -59,15 +59,15 @@ func StageCoverJPEG(jpegBase64 string) (*environment.LibraryCandidate, string, e
 	if trimmed == "" {
 		return nil, "", Failure("invalidFile", "封面内容为空，请重新选择图片")
 	}
-	if len(trimmed) > base64.StdEncoding.EncodedLen(maxCoverBytes)+64 {
-		return nil, "", Failure("fileTooLarge", "封面图片超过 5.0 MB 上限")
+	if int64(len(trimmed)) > maxCoverBytes && len(trimmed) > base64.StdEncoding.EncodedLen(int(maxCoverBytes))+64 {
+		return nil, "", Failure("fileTooLarge", "封面图片超过 "+forum.FormatByteLimit(maxCoverBytes)+" 上限")
 	}
 	raw, err := base64.StdEncoding.DecodeString(trimmed)
 	if err != nil || len(raw) == 0 {
 		return nil, "", Failure("invalidFile", "封面图片编码无效，请重新裁剪")
 	}
-	if len(raw) > maxCoverBytes {
-		return nil, "", Failure("fileTooLarge", "封面图片超过 5.0 MB 上限")
+	if int64(len(raw)) > maxCoverBytes {
+		return nil, "", Failure("fileTooLarge", "封面图片超过 "+forum.FormatByteLimit(maxCoverBytes)+" 上限")
 	}
 	if http.DetectContentType(raw) != "image/jpeg" {
 		return nil, "", Failure("invalidFile", "封面格式无效，请使用 JPEG 图片")
@@ -123,21 +123,45 @@ func InlineCode(kind, code string) (string, error) {
 	}
 }
 
-// ValidateMeta 职责：校验发版草稿；使用：上传前；边界：编辑允许只更新元信息。
-func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool) error {
+// defaultFileLimits 职责：提供市场文件上限的兼容默认值；使用：服务端缺项或返回非正数时回退；边界：不覆盖有效配置，不影响压缩包解压安全限制。
+var defaultFileLimits = map[string]int64{
+	"blueprintSingle": 4 << 20, "blueprint": 128 << 20, "mod": 512 << 20, "save": 1024 << 20,
+	"mecha": 64 << 20, "shell": 16 << 20, "cover": 5 << 20, "image": 20 << 20, "reviewImage": 10 << 20,
+}
+
+// FileLimitBytes 职责：按市场类型和后缀解析单文件上限；使用：选图、封面、上传和编码预检；边界：单蓝图独立取 blueprintSingle，缺项才使用默认值。
+func FileLimitBytes(kind, ext string, limits api.LimitsDTO) int64 {
+	if kind == "blueprint" && strings.ToLower(ext) == ".txt" {
+		kind = "blueprintSingle"
+	}
+	if value := limits.MaxBytes[kind]; value > 0 {
+		return value
+	}
+	return defaultFileLimits[kind]
+}
+
+// ValidateMeta 职责：按服务端市场协议逐项校验发版与修订草稿元信息；使用：MarketService 上传前预检；边界：编辑允许仅更新元信息，并针对每个字段返回精确错误说明，避免透传笼统参数错误。
+// 逻辑流：1. 清洗首尾空白并核对请求标识/资源类型/标题 => 2. 校验简介、更新日志与正文长度 => 3. 按资源类型核对模组分类与自定义标签 => 4. 校验版本号、封面冲突与文件/内联来源规则。
+func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool, limits api.LimitsDTO) error {
 	m.Title = strings.TrimSpace(m.Title)
 	m.VersionLabel = strings.TrimSpace(m.VersionLabel)
-	if !uuid.MatchString(m.RequestID) || !ValidKind(m.ResourceType) || m.Title == "" || utf8.RuneCountInString(m.Title) > 80 {
-		return Failure("invalid", "请检查请求标识、资源类型和标题（1 至 80 字）")
+	if !uuid.MatchString(m.RequestID) {
+		return Failure("invalid", "提交请求标识无效，请重试")
 	}
-	if !ValidLightText(m.Summary, 200, 400, 6) || !ValidLightText(m.Changelog, 1000, 1500, 15) {
-		return Failure("invalid", "简介最多 200 字和 6 个表情，更新说明最多 1000 字和 15 个表情，不可插图")
+	if !ValidKind(m.ResourceType) {
+		return Failure("invalid", "资源类型无效")
 	}
-	if utf8.RuneCountInString(m.Description) > 20000 {
-		return Failure("invalid", "资源说明不能超过 20000 字")
+	if m.Title == "" || utf8.RuneCountInString(m.Title) > 80 {
+		return Failure("invalid", "请填写资源标题（1 至 80 字）")
 	}
-	if !ValidCategories(m.ModCategoryIDs) || len(m.Tags) > 5 || utf8.RuneCountInString(m.GameVersion) > 40 || utf8.RuneCountInString(m.VersionLabel) > 32 {
-		return Failure("invalid", "请检查分类、标签和各项文本长度")
+	if !ValidLightText(m.Summary, 200, 400, limits.MaxSummaryEmojis) {
+		return Failure("invalid", fmt.Sprintf("卡片简介最多 200 字、%d 个表情，且不可包含正文图片占位", limits.MaxSummaryEmojis))
+	}
+	if !ValidLightText(m.Changelog, 1000, 1500, limits.MaxChangelogEmojis) {
+		return Failure("invalid", fmt.Sprintf("更新日志最多 1000 字、%d 个表情，且不可包含正文图片占位", limits.MaxChangelogEmojis))
+	}
+	if utf8.RuneCountInString(m.Description) > limits.MaxDescriptionChars {
+		return Failure("invalid", fmt.Sprintf("资源说明不能超过 %d 字", limits.MaxDescriptionChars))
 	}
 	if m.Tags == nil {
 		m.Tags = []string{}
@@ -145,16 +169,42 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool) error {
 	if m.ModCategoryIDs == nil {
 		m.ModCategoryIDs = []uint{}
 	}
-	for _, v := range m.Tags {
-		if utf8.RuneCountInString(v) > 24 {
-			return Failure("invalid", "单个标签不能超过 24 字")
+	if m.ResourceType == "mod" {
+		m.CategoryID = 0
+		if len(m.ModCategoryIDs) == 0 {
+			return Failure("categoryRequired", "发布模组请至少选择 1 个模组分类（最多 2 个）")
 		}
+		if !ValidCategories(m.ModCategoryIDs) {
+			return Failure("invalid", "模组分类最多选择 2 个且不可重复")
+		}
+	} else if len(m.ModCategoryIDs) > 0 {
+		return Failure("invalid", "仅模组类型支持设置模组分类")
+	}
+	if len(m.Tags) > 5 {
+		return Failure("invalid", "自定义标签最多添加 5 个")
+	}
+	for _, v := range m.Tags {
+		if strings.TrimSpace(v) == "" {
+			return Failure("invalid", "自定义标签不能为空")
+		}
+		if utf8.RuneCountInString(v) > 24 {
+			return Failure("invalid", "单个自定义标签不能超过 24 字")
+		}
+	}
+	if utf8.RuneCountInString(m.GameVersion) > 40 {
+		return Failure("invalid", "游戏版本号不能超过 40 字")
+	}
+	if utf8.RuneCountInString(m.VersionLabel) > 32 {
+		return Failure("invalid", "版本号不能超过 32 字")
 	}
 	if m.RemoveCover && (!update || hasCover) {
 		return Failure("invalid", "不能同时移除和上传封面")
 	}
+	if !update && m.VersionLabel == "" {
+		return Failure("invalid", "请填写初始版本号（如 1.0.0）")
+	}
 	if update && (hasFile || m.BlueprintCode != "") && m.VersionLabel == "" {
-		return Failure("invalid", "发布新版本请填写版本号")
+		return Failure("invalid", "上传资源文件或编码请填写版本号")
 	}
 	switch m.Source {
 	case "inline":
@@ -178,7 +228,7 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool) error {
 	return nil
 }
 
-// Inspect 职责：复核普通文件大小、后缀和基本内容；使用：上传资源和封面；边界：服务端另行检查压缩包结构和图片尺寸。
+// Inspect 职责：复核普通文件大小、后缀和基本内容；使用：上传资源和封面；边界：单份 .txt 蓝图按 blueprintSingle 上限校验，服务端另行检查压缩包结构和图片尺寸。
 func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, error) {
 	var f forum.InspectedFile
 	info, err := os.Lstat(path)
@@ -189,8 +239,8 @@ func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, erro
 	if !ValidExtension(kind, ext) || !slices.Contains(limits.Extensions[kind], ext) {
 		return f, Failure("forbiddenFileType", "此资源类型不允许该后缀")
 	}
-	if info.Size() > limits.MaxBytes[kind] {
-		return f, Failure("fileTooLarge", fmt.Sprintf("文件超过允许的 %d 字节", limits.MaxBytes[kind]))
+	if maxSize := FileLimitBytes(kind, ext, limits); maxSize > 0 && info.Size() > maxSize {
+		return f, Failure("fileTooLarge", fmt.Sprintf("文件超过允许上限（%s）", formatLimitBytes(maxSize)))
 	}
 	if kind == "shell" {
 		if _, err := environment.ReadShellFile(path); err != nil {
@@ -225,6 +275,18 @@ func Inspect(kind, path string, limits api.LimitsDTO) (forum.InspectedFile, erro
 		}
 	}
 	return forum.InspectedFile{Name: info.Name(), Path: path, Size: info.Size(), Ext: ext}, nil
+}
+
+// formatLimitBytes 职责：将文件字节上限格式化为易读单位文本；使用：Inspect 体积超限提示；边界：仅用于面向用户的校验提示。
+func formatLimitBytes(bytes int64) string {
+	switch {
+	case bytes >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(1<<20))
+	case bytes >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(bytes)/float64(1<<10))
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
 }
 
 // ZipCandidate 职责：临时打包已选库目录；使用：模组和蓝图合集上架；边界：拒绝链接、越界、脚本及超限条目，不打包库外文件。

@@ -126,11 +126,18 @@ func CoverURL(ctx context.Context, key string, id uint, version string) (string,
 	in.Session = &session
 	cacheKey := mediacache.Key{Server: session.Transport.(*core.HTTPClient).BaseURL(), Subject: session.Subject, ID: uint64(id), Version: version, Kind: "market-cover"}
 	fetch := func(unshare func()) (*mediacache.Image, error) {
+		// 未命中封面缓存时才读取市场限额，沿用封面请求已捕获的服务器和会话。
+		limitsInput := Input(key, 0)
+		limitsInput.Session = &session
+		limits, err := Do[api.LimitsDTO](ctx, api.LimitsAPI.For(key), limitsInput)
+		if err != nil {
+			return nil, err
+		}
+		maxCover := FileLimitBytes("cover", "", limits)
 		var image *mediacache.Image
-		err := forum.StreamResource(ctx, adapter, desc, in, func(resp *http.Response, _ http.Header) error {
-			const maxCover = 5 << 20
+		err = forum.StreamResource(ctx, adapter, desc, in, func(resp *http.Response, _ http.Header) error {
 			data, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))
-			if err != nil || len(data) > maxCover {
+			if err != nil || int64(len(data)) > maxCover {
 				return Failure("invalidFile", "封面读取失败或过大")
 			}
 			mime := http.DetectContentType(data)

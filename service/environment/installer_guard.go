@@ -64,8 +64,11 @@ func (service *EnvironmentManagerService) modLibraryPathByID(itemId string) (str
 // withModTargetGuard 在安装器串行保护内执行写入游戏侧 Mod 目录的操作。
 // 职责：让环境启用、禁用、删除与模组安装、卸载、BepInEx 操作互斥。
 // 使用：EnableMod、DisableMod、DeleteMod 的业务闭包外层调用。
-// 边界：保护忙碌时直接返回错误，不排队；不支持在闭包内再次获取。
+// 边界：市场更新回调已持锁时复用同一保护，普通操作忙碌时直接返回错误。
 func (service *EnvironmentManagerService) withModTargetGuard(action func() (EnvironmentOperationResult, error)) (EnvironmentOperationResult, error) {
+	if service.modImportLocked {
+		return action()
+	}
 	release, err := operationguard.Acquire()
 	if err != nil {
 		return EnvironmentOperationResult{}, err

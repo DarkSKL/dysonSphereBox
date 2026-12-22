@@ -3,18 +3,17 @@ package artifactplan
 // 文件职责：扫描 artifact 解压目录或本地目录，生成 V2 安装文件计划。
 // 使用：V2 artifact 安装流程在下载/解压完成后调用，获取后续复制和持久化所需的 installplan.File。
 // 边界：不下载、不解压、不复制文件、不写 manifest；框架包拦截由 layout.go 维护。
-// 逻辑流：1. 拦截框架包 => 2. 遍历目录文件 => 3. 按 R2 安装规则计算目标相对路径 => 4. 校验目标不越出游戏目录 => 5. 计算哈希并返回文件计划。
+// 逻辑流：1. 筛选包内文件 => 2. 按 R2 规则计算落点并检查边界 => 3. 校验冲突、去重后交付计划。
 
 import (
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/installer/artifactlayout"
 	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
-	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	"DysonSphereBox/helper/modDependence/installer/v2/filemeta"
 	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
+	"DysonSphereBox/helper/modDependence/packagecheck"
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
@@ -23,29 +22,10 @@ import (
 // 使用：artifact 安装流程在 zip 解压后或本地目录安装时调用。
 // 边界：目录中没有可安装文件会返回错误；不执行实际复制。
 func PlanFiles(ctx context.Context, extractPath string, gameDir string, artifact v2Artifact.Artifact) ([]installplan.File, error) {
-	if err := validateInstallLayout(extractPath, artifact); err != nil {
-		return nil, err
-	}
-
 	files := make([]installplan.File, 0)
-	err := filepath.WalkDir(extractPath, func(sourcePath string, entry os.DirEntry, walkErr error) error {
-		if err := cancel.Check(ctx); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-
-		relativePath, err := filepath.Rel(extractPath, sourcePath)
-		if err != nil {
-			return err
-		}
-		normalizedRelativePath := filepath.ToSlash(relativePath)
-
-		target := artifactlayout.ResolveTarget(normalizedRelativePath, artifact.Descriptor())
+	targets := make(packagecheck.Targets)
+	err := walkInstallLayout(ctx, extractPath, artifact, func(sourcePath, relativePath string) error {
+		target := artifactlayout.ResolveTarget(relativePath, artifact.Descriptor())
 		targetRelativePath := target.RelativePath
 		targetPath := filepath.Join(gameDir, targetRelativePath)
 		if !fileops.IsSubPath(gameDir, targetPath) {
@@ -54,6 +34,10 @@ func PlanFiles(ctx context.Context, extractPath string, gameDir string, artifact
 
 		hash, size, err := filemeta.SHA256(sourcePath)
 		if err != nil {
+			return err
+		}
+		keep, err := targets.Add(targetRelativePath, relativePath, func() (string, error) { return hash, nil })
+		if err != nil || !keep {
 			return err
 		}
 		files = append(files, installplan.File{

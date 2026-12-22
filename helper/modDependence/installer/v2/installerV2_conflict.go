@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/cancel"
 	"DysonSphereBox/helper/modDependence/installer/v2/conflictstate"
 	"DysonSphereBox/helper/modDependence/installer/v2/copyconflict"
+	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
 	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 	cleanupEntry "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/entry"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
@@ -60,6 +61,14 @@ func ContinueRemoteModPackageInstall(packageKey string, action contract.InstallC
 		return nil, fmt.Errorf("unsupported conflict action: %s", action)
 	}
 	manifest.Decisions = copyconflict.AppendOrReplaceDecision(manifest.Decisions, contract.InstallConflictDecisionDTO{TargetPath: manifest.Conflict.TargetPath, ComponentKey: manifest.Conflict.ComponentKey, Action: action})
+	// 每条答复只对应弹窗展示的组件、路径和两端摘要，不能扩散到包里的下一文件。
+	prior := manifest.ConfirmedFiles[:0]
+	for _, file := range manifest.ConfirmedFiles {
+		if file.ComponentKey != manifest.Conflict.ComponentKey || !installpath.Equal(file.TargetPath, manifest.Conflict.TargetPath) {
+			prior = append(prior, file)
+		}
+	}
+	manifest.ConfirmedFiles = append(prior, *manifest.Conflict)
 	manifest.Conflict = nil
 	pack := modDependenceResponse.RemoteModPackageDTO{}
 	if err := json.Unmarshal(record.Raw, &pack); err != nil {

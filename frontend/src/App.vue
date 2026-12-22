@@ -7,6 +7,7 @@ import ForumDeepLinkListener from './components/forum/forum-deep-link-listener.v
 import RoutePageFrame from './components/layout/route-page-frame.vue'
 import BlankLayout from './layouts/BlankLayout.vue'
 import MainLayout from './layouts/MainLayout.vue'
+import { useDisplayScale } from './composables/useDisplayScale'
 import { usePageAnimations } from './composables/usePageAnimations'
 import { useThemeMode } from './composables/useThemeMode'
 import { findWorkspace } from './navigation/registry'
@@ -14,6 +15,7 @@ import { findWorkspace } from './navigation/registry'
 const route = useRoute()
 const { isDarkMode, loadThemeMode } = useThemeMode()
 const { pageAnimationsEnabled, loadPageAnimations } = usePageAnimations()
+const { loadDisplayScale } = useDisplayScale()
 
 const layouts = {
   main: MainLayout,
@@ -112,6 +114,7 @@ const naiveThemeOverrides = computed<GlobalThemeOverrides>(() => {
 onMounted(() => {
   void loadThemeMode()
   void loadPageAnimations()
+  void loadDisplayScale()
 })
 </script>
 

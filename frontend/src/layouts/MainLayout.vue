@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Heart,
   List,
   Minus,
   Moon,
@@ -9,23 +10,34 @@ import {
   Sun,
   X,
 } from '@lucide/vue'
-import {useMessage} from 'naive-ui'
+import {type MessageReactive, useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {Quit, WindowMinimise, WindowToggleMaximise} from '../../wailsjs/runtime/runtime'
 import AppUpdateDialog from '../components/system/app-update-dialog.vue'
+import {useModSourceSwitch} from '../composables/dysonSphere/useModSourceSwitch'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
+import {useSponsorAccess} from '../composables/system/useSponsorAccess'
+import {useSponsorModal} from '../composables/system/useSponsorModal'
 import {useAppVersion} from '../composables/useAppVersion'
 import {useCreatorStudio} from '../composables/community/useCreatorStudio'
+import {
+  DISPLAY_SCALE_MODE_AUTO,
+  installDisplayScaleShortcuts,
+  useDisplayScale,
+  type DisplayScaleFeedback,
+} from '../composables/useDisplayScale'
 import {usePageTutorial} from '../composables/usePageTutorial'
 import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
+import {formatErrorMessage} from '../utils/format'
 import AccountModal from '../components/layout/account-modal.vue'
 import AnnouncementDetailModal from '../components/layout/announcement-detail-modal.vue'
 import AnnouncementModal from '../components/layout/announcement-modal.vue'
 import CosmicBackdrop from '../components/layout/cosmic-backdrop.vue'
 import OrbitalLoader from '../components/common/orbital-loader.vue'
 import NotificationCenter from '../components/layout/notification-center.vue'
+import SponsorModal from '../components/layout/sponsor-modal.vue'
 import TutorialLauncher from '../components/tutorial/launcher.vue'
 import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
@@ -50,10 +62,27 @@ import {serverAddressReady, serverEffectiveAddress} from '../pages/services/serv
 
 const route = useRoute()
 const message = useMessage()
+useModSourceSwitch()
 const {openTabsCount: studioOpenTabsCount, hasDirtyTabs: studioHasDirtyTabs} = useCreatorStudio()
 const isGlobalMenuOpen = ref(false)
 const isAccountModalOpen = ref(false)
 const isAccountAuthenticated = accountIsAuthenticated
+const {sponsorModalOpen, toggleSponsorModal} = useSponsorModal()
+const {isActiveSponsor} = useSponsorAccess()
+
+// =============== 左侧常驻赞助入口 ===============
+// 说明：被动感知当前账号赞助身份（零额外网络请求），点击时与全局菜单互斥并切换全局居中赞助弹窗。
+const sponsorEntryTitle = computed(() => {
+  if (sponsorModalOpen.value) return '收起赞助弹窗'
+  return isActiveSponsor.value ? '赞助支持（感谢赞助）' : '赞助支持'
+})
+
+const handleSponsorEntry = (): void => {
+  if (!sponsorModalOpen.value) {
+    closeGlobalMenu()
+  }
+  toggleSponsorModal()
+}
 
 // =============== 头像自动登录与会话视觉状态 ===============
 // 说明：把账号同步阶段归一为左上角头像的清晰视觉态，消除“未验证却显示已登录”的表意割裂，
@@ -169,6 +198,24 @@ const {
   consumeAppUpdateAutoPrompt,
 } = useAppUpdateState()
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
+const {syncAutoDisplayScale} = useDisplayScale()
+let disposeDisplayScaleShortcuts: (() => void) | null = null
+let activeScaleToast: MessageReactive | null = null
+
+// =============== 快捷键界面缩放反馈 ===============
+// 说明：通过单一可替换提示条反馈 Ctrl + / - / 0 的即时缩放结果，连按不堆叠多条消息。
+const showDisplayScaleShortcutFeedback = (feedback: DisplayScaleFeedback): void => {
+  activeScaleToast?.destroy()
+  let text = feedback.mode === DISPLAY_SCALE_MODE_AUTO
+    ? `界面缩放：自动（${feedback.effectivePercent}%）`
+    : `界面缩放：${feedback.effectivePercent}%`
+  if (feedback.boundary === 'max') {
+    text = `界面缩放已达最大 ${feedback.effectivePercent}%`
+  } else if (feedback.boundary === 'min') {
+    text = `界面缩放已达最小 ${feedback.effectivePercent}%`
+  }
+  activeScaleToast = message.info(text, {duration: 1400})
+}
 const {
   isTutorialRunning,
   tryAutoStartTutorial: tryAutoStartGlobalTutorial,
@@ -210,7 +257,7 @@ const handleRetryAccountBootstrap = async (): Promise<void> => {
   }
 }
 const scheduleAutoGlobalTutorial = (): void => {
-  if (isAccountModalOpen.value || isUpdateDialogOpen.value) {
+  if (isAccountModalOpen.value || isUpdateDialogOpen.value || sponsorModalOpen.value) {
     pendingAutoGlobalTutorial = true
     return
   }
@@ -220,8 +267,8 @@ const scheduleAutoGlobalTutorial = (): void => {
     autoGlobalTutorialInFlight.value = false
   })
 }
-watch([isAccountModalOpen, isUpdateDialogOpen], ([accountOpen, updateOpen]) => {
-  if (accountOpen || updateOpen) {
+watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen], ([accountOpen, updateOpen, sponsorOpen]) => {
+  if (accountOpen || updateOpen || sponsorOpen) {
     if (autoGlobalTutorialInFlight.value) {
       pendingAutoGlobalTutorial = true
     }
@@ -233,11 +280,12 @@ watch([isAccountModalOpen, isUpdateDialogOpen], ([accountOpen, updateOpen]) => {
 
 // =============== 应用更新首次自动弹窗协调 ===============
 // 说明：正式版本（排除 0.0.0/dev 开发版）在本次运行周期内首次检测到可用更新时自动弹出更新弹窗；
-//       与账号弹窗、引导教程、启动及详情公告互斥排队，不叠层打断当前浮层。
+//       与账号弹窗、赞助弹窗、引导教程、启动及详情公告互斥排队，不叠层打断当前浮层。
 // 边界：用户已在全局设置页看到更新、或手动打开过更新弹窗后，本周期内不再自动弹出。
 const isOnGlobalSettingsPage = computed(() => route.path === '/system/settings')
 const isUpdateAutoPromptBlocked = computed(() => (
   isAccountModalOpen.value
+  || sponsorModalOpen.value
   || isTutorialRunning.value
   || autoGlobalTutorialInFlight.value
   || announcements.open.value
@@ -389,10 +437,12 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
 const title = computed(() => route.meta.title || '戴森球盒子')
 const themeToggleTitle = computed(() => (isDarkMode.value ? '切换到日间模式' : '切换到夜间模式'))
 
-// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复触发账号自愈，并按退避策略补检此前失败的应用更新检查。
+// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复触发账号自愈，并按退避策略补检此前失败的应用更新检查；
+//       聚焦时同步刷新自动界面缩放，兼容用户调整 Windows 显示比例或跨显示器切换。
 const handleWindowFocus = (): void => {
   nudgeAccountRecovery('focus-retry')
   void retryAppUpdateCheckIfNeeded('focus').catch(() => undefined)
+  void syncAutoDisplayScale().catch(() => undefined)
 }
 const handleWindowOnline = (): void => {
   nudgeAccountRecovery('focus-retry')
@@ -405,6 +455,12 @@ onMounted(() => {
   void checkAppUpdate().catch(() => undefined)
   window.addEventListener('focus', handleWindowFocus)
   window.addEventListener('online', handleWindowOnline)
+  disposeDisplayScaleShortcuts = installDisplayScaleShortcuts({
+    onFeedback: showDisplayScaleShortcutFeedback,
+    onError: (error) => {
+      message.error(`界面缩放调整失败：${formatErrorMessage(error)}`)
+    },
+  })
   void loadThemeMode()
   scheduleAutoGlobalTutorial()
   syncAutoUpdatePrompt()
@@ -420,6 +476,10 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('focus', handleWindowFocus)
   window.removeEventListener('online', handleWindowOnline)
+  disposeDisplayScaleShortcuts?.()
+  disposeDisplayScaleShortcuts = null
+  activeScaleToast?.destroy()
+  activeScaleToast = null
 })
 
 // =============== 主题切换交互 ===============
@@ -560,11 +620,11 @@ const closeWindow = (): void => {
       </nav>
 
       <div class="app-rail-spacer" />
-      <!-- ~ 快捷栏底部操作（全局菜单与教程重看） -->
-      <!-- * 说明：底部列表按钮向上展开星纪、致谢、日志与全局设置，下方固定应用框架教程重看问号按钮 -->
-      <!-- * 交互：点击切换全局菜单；仅菜单展开时拦截 Escape 并归还焦点；问号按钮随时重看应用教程 -->
-      <!-- * 依赖：依赖 globalNavigationEntries、TutorialLauncher、Vue Router 与 Tabler 导航图标 -->
-      <!-- * 边界：收起时菜单列表不渲染，避免隐藏按钮进入 Tab 顺序；向上展开不遮挡下方教程按钮 -->
+      <!-- ~ 快捷栏底部操作（全局菜单、常驻赞助入口与教程重看） -->
+      <!-- * 说明：底部列表按钮向上展开星纪、致谢、日志与全局设置，其下为常驻赞助入口，最底端固定应用框架教程重看问号按钮 -->
+      <!-- * 交互：点击切换全局菜单；打开赞助弹窗时先收起全局菜单；问号按钮随时重看应用教程 -->
+      <!-- * 依赖：依赖 globalNavigationEntries、useSponsorModal、useSponsorAccess 与 TutorialLauncher -->
+      <!-- * 边界：全局菜单向上展开不遮挡下方赞助按钮与教程按钮；保留既有 data-tour 选择器不变 -->
       <div class="app-rail-footer">
         <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc="handleGlobalMenuEscape">
           <button
@@ -607,13 +667,33 @@ const closeWindow = (): void => {
           </Transition>
         </div>
 
+        <!-- ~ 左侧常驻赞助入口 -->
+        <!-- * 说明：常驻于全局菜单与教程问号按钮之间，以克制暖金爱心标识提供全端一键直达赞助弹窗 -->
+        <!-- * 交互：点击先收起全局菜单再切换全局居中赞助弹窗，悬停/聚焦展示动态语义气泡 -->
+        <!-- * 依赖：sponsorModalOpen、isActiveSponsor、sponsorEntryTitle 与 handleSponsorEntry -->
+        <!-- * 边界：被动订阅赞助权益状态，不触发额外网络请求；窄屏同步随 .app-rail-button 缩至 38px -->
+        <button
+          type="button"
+          class="app-rail-button app-rail-sponsor-button"
+          :class="{'is-selected': sponsorModalOpen, 'is-active-sponsor': isActiveSponsor}"
+          :title="sponsorEntryTitle"
+          :aria-label="sponsorEntryTitle"
+          :aria-expanded="sponsorModalOpen"
+          aria-haspopup="dialog"
+          @click="handleSponsorEntry"
+        >
+          <Heart :size="19" :stroke-width="1.85" class="app-rail-sponsor-icon" aria-hidden="true" />
+          <span class="app-rail-tip" aria-hidden="true">{{ sponsorEntryTitle }}</span>
+        </button>
+
         <TutorialLauncher />
       </div>
     </aside>
 
     <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false; notifyAccountModalClosed()" />
-    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen" @close="announcements.close" />
-    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !announcements.open.value" />
+    <SponsorModal />
+    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen" @close="announcements.close" />
+    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />
 
     <section class="app-workspace">
@@ -651,7 +731,7 @@ const closeWindow = (): void => {
           <span v-else class="app-version-pill">{{ appVersion }}</span>
           <NotificationCenter
             :mount-target="notificationLayer"
-            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
+            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || sponsorModalOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
           />
           <!-- ~ 日夜模式切换 -->
           <!-- * 说明：在窗口工具栏中提供主题切换入口 -->
@@ -1295,6 +1375,66 @@ const closeWindow = (): void => {
   color: var(--ds-brand);
 }
 
+// =============== 左侧常驻赞助入口按钮 ===============
+// 说明：复用 .app-rail-button 尺寸体系，日间采用古铜金 #9b6c14、夜间采用恒星金 #ffc93a 克制暖金点缀。
+.app-rail-sponsor-button {
+  --rail-sponsor-gold: #9b6c14;
+
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--rail-sponsor-gold);
+  cursor: pointer;
+  --wails-draggable: no-drag;
+}
+
+:root[data-theme='dark'] .app-rail-sponsor-button {
+  --rail-sponsor-gold: #ffc93a;
+}
+
+.app-rail-sponsor-icon {
+  fill: transparent;
+  transition:
+    fill 160ms ease,
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.app-rail-sponsor-button:hover {
+  border-color: color-mix(in srgb, var(--rail-sponsor-gold) 54%, transparent);
+  background: color-mix(in srgb, var(--rail-sponsor-gold) 12%, transparent);
+  color: var(--rail-sponsor-gold);
+}
+
+.app-rail-sponsor-button:hover .app-rail-sponsor-icon {
+  fill: color-mix(in srgb, var(--rail-sponsor-gold) 24%, transparent);
+}
+
+.app-rail-sponsor-button.is-selected,
+.app-rail-sponsor-button.is-selected:hover {
+  border-color: color-mix(in srgb, var(--rail-sponsor-gold) 78%, transparent);
+  background: color-mix(in srgb, var(--rail-sponsor-gold) 16%, transparent);
+  color: var(--rail-sponsor-gold);
+}
+
+.app-rail-sponsor-button.is-selected .app-rail-sponsor-icon {
+  fill: color-mix(in srgb, var(--rail-sponsor-gold) 34%, transparent);
+}
+
+.app-rail-sponsor-button:active .app-rail-sponsor-icon {
+  transform: scale(0.92);
+}
+
+.app-rail-sponsor-button:focus-visible {
+  outline: 2px solid var(--rail-sponsor-gold);
+  outline-offset: 2px;
+}
+
+.app-rail-sponsor-button:hover .app-rail-tip,
+.app-rail-sponsor-button:focus-visible .app-rail-tip {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
 // =============== 工作区子菜单（通透亚克力玻璃） ===============
 // 说明：比左侧主标签栏更通透一层，透出深空星云与柔和虚化星光，同时用切边高光与细阴影稳住内容区边界。
 .app-sidebar {
@@ -1582,6 +1722,7 @@ const closeWindow = (): void => {
   }
 
   .app-rail-menu-icon,
+  .app-rail-sponsor-icon,
   .app-rail-tip {
     transition: none;
   }

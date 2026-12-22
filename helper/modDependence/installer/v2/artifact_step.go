@@ -11,7 +11,7 @@ import (
 	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
 	"DysonSphereBox/helper/modDependence/installer/contract"
 	v2Artifact "DysonSphereBox/helper/modDependence/installer/v2/artifact"
-	"DysonSphereBox/helper/modDependence/installer/v2/artifactinstall"
+	"DysonSphereBox/helper/modDependence/installer/v2/copyfiles"
 	v2InstallError "DysonSphereBox/helper/modDependence/installer/v2/installerror"
 	"DysonSphereBox/helper/modDependence/installer/v2/installmanifest"
 	"DysonSphereBox/helper/modDependence/installer/v2/installstore"
@@ -25,7 +25,7 @@ import (
 // 使用：InstallRemoteModPackageWithOptions 的 artifact 循环中调用。
 // 边界：冲突错误原样返回给主流程持久化；其它错误包装为 ArtifactInstallError 后由主流程清理会话。
 // 逻辑流：1. 安装 artifact 文件 => 2. 执行测试 hook => 3. 检查取消 => 4. 保存组件和文件记录 => 5. 发送完成进度并返回结果。
-func installRemoteArtifact(ctx context.Context, bufferDir string, gameDir string, pack modDependenceResponse.RemoteModPackageDTO, artifact v2Artifact.Artifact, artifactStart int, artifactEnd int, options contract.InstallRemotePackageOptions) (contract.DependencyInstallResult, error) {
+func installRemoteArtifact(ctx context.Context, bufferDir string, gameDir string, pack modDependenceResponse.RemoteModPackageDTO, artifact v2Artifact.Artifact, artifactStart int, artifactEnd int, prepared *copyfiles.Prepared, zipPath string) (contract.DependencyInstallResult, error) {
 	recordPercent := max(artifactStart, artifactEnd-3)
 	progressEvent.Package(pack.Key, "install", fmt.Sprintf("正在处理 %s", artifact.DisplayName), artifactStart)
 	if artifact.ReuseExisting {
@@ -38,7 +38,7 @@ func installRemoteArtifact(ctx context.Context, bufferDir string, gameDir string
 		progressEvent.Package(pack.Key, "install", fmt.Sprintf("复用已安装依赖 %s", artifact.DisplayName), artifactEnd)
 		return contract.DependencyInstallResult{Key: artifact.ComponentKey, Name: artifact.DisplayName, Version: artifact.Version, Skipped: true, Message: "复用已安装组件"}, nil
 	}
-	fileRecords, zipPath, err := artifactinstall.InstallFiles(ctx, bufferDir, gameDir, artifact, artifactStart, recordPercent, options, installRemotePackageTestHooks.AfterPlannedFiles)
+	fileRecords, err := prepared.Copy()
 	if err != nil {
 		if v2InstallError.IsConflict(err) {
 			return contract.DependencyInstallResult{}, err

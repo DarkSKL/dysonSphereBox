@@ -1,5 +1,6 @@
-import {useMessage} from 'naive-ui'
-import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {useDialog, useMessage} from 'naive-ui'
+import {computed, h, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {isModSourceSwitchCancelled} from './useModSourceSwitch'
 import {environment} from '../../../wailsjs/go/models'
 import {
   DeleteMecha, DeleteShell, GetMechaPreview, GetShellCode, GetShellPreview,
@@ -7,6 +8,8 @@ import {
   QuickImportShell, SelectMechaImportFiles, SelectMechaRootDirectory, SelectShellImportFiles,
 } from '../../../wailsjs/go/environment/EnvironmentManagerService'
 import {ClipboardSetText, EventsOn} from '../../../wailsjs/runtime/runtime'
+import {useAppEvent} from '../useAppEvent'
+import {isBackedUpPackage, localBackupHint, refreshModResources} from '../../services/installed-mod-repository'
 import {marketRepository} from '../../services/market'
 import {
   batchDeleteEnvironmentBlueprints,
@@ -34,6 +37,7 @@ import {
   listEnvironmentBlueprints,
   listEnvironmentMods,
   listEnvironmentSaves,
+  modDependencyLabel,
   moveEnvironmentBlueprintItem,
   openEnvironmentBlueprintLibraryDir,
   openEnvironmentBlueprintRealDir,
@@ -69,6 +73,7 @@ export type EnvironmentTabId = 'mods' | 'blueprints' | 'saves' | 'mechas' | 'she
 // 边界：写入操作只在后端真实成功后刷新状态；失败会保留当前列表并向调用弹窗抛出错误。
 export function useEnvironmentState() {
   const message = useMessage()
+  const dialog = useDialog()
   const activeTab = ref<EnvironmentTabId>('mods')
   const overview = ref<environment.EnvironmentOverview | null>(null)
   const mods = ref<environment.EnvironmentModItem[]>([])
@@ -114,8 +119,9 @@ export function useEnvironmentState() {
   const recoverySummary = ref<environment.EnvironmentRecoverySummary | null>(null)
   const isSelectingEnvironmentRoot = ref(false)
 
-  const enabledModCount = computed(() => mods.value.filter((item) => item.state === 'enabled').length)
-  const disabledModCount = computed(() => mods.value.filter((item) => item.state === 'disabled').length)
+  const localBackupIds = computed(() => new Set(mods.value.filter(isBackedUpPackage).map(mod => mod.id)))
+  const enabledModCount = computed(() => mods.value.filter(item => item.state === 'enabled' && !isBackedUpPackage(item)).length)
+  const disabledModCount = computed(() => mods.value.filter(item => item.state === 'disabled' && !isBackedUpPackage(item)).length)
   // 说明：取后端整库统计，与 totalBlueprints 同口径；不能按当前目录 items 计数，否则分子只含当前文件夹
   const enabledBlueprintCount = computed(() => blueprintPage.value?.enabledBlueprints ?? 0)
   const saveCount = computed(() => saves.value.length)
@@ -157,16 +163,24 @@ export function useEnvironmentState() {
     }
   }
 
-  const loadMods = async (): Promise<void> => {
-    isLoadingMods.value = true
+  // 来源切换可能与搜索、页面激活并发，只接受最新一次读取。
+  let modRead = 0
+  const loadMods = async (silent = false): Promise<void> => {
+    const current = ++modRead
+    isLoadingMods.value = !silent
     try {
-      mods.value = await listEnvironmentMods(modSearch.value.trim())
+      const items = await listEnvironmentMods(modSearch.value.trim())
+      if (current === modRead) mods.value = items
     } catch (error) {
-      message.error(`读取模组资源库失败：${formatEnvironmentError(error)}`)
+      if (current === modRead && !silent) message.error(`读取模组资源库失败：${formatEnvironmentError(error)}`)
     } finally {
-      isLoadingMods.value = false
+      if (current === modRead) isLoadingMods.value = false
     }
   }
+
+  useAppEvent('mod:resources:after', async source => {
+    if (source !== 'library') await loadMods(true)
+  })
 
   const loadModDetail = async (itemId: string): Promise<void> => {
     isLoadingModDetail.value = true
@@ -537,13 +551,14 @@ export function useEnvironmentState() {
   // 说明：后端写入接口返回的列表均为无筛选全量数据；当搜索词非空时按当前搜索词回源重查，避免覆盖用户的筛选结果。
   // 边界：移动或迁移蓝图变更当前目录时，需先同步 currentBlueprintParentId 再按当前搜索词刷新。
   const applyModsAfterMutation = async (nextMods?: environment.EnvironmentModItem[]): Promise<void> => {
-    if (modSearch.value.trim()) {
+    if (modSearch.value.trim() || !nextMods) {
       await loadMods()
-    } else if (nextMods) {
-      mods.value = nextMods
     } else {
-      await loadMods()
+      modRead++
+      isLoadingMods.value = false
+      mods.value = nextMods
     }
+    await refreshModResources('library')
   }
 
   const applyBlueprintsAfterMutation = async (
@@ -572,16 +587,73 @@ export function useEnvironmentState() {
     }
   }
 
+  // 说明：只在启用前检查声明过的依赖，逐项标明风险。检测不可用时允许用户自行决定，不自动下载。
+  const confirmModDependencies = async (mod: environment.EnvironmentModItem): Promise<boolean> => {
+    const required = mod.modPackage?.bepinexRequired?.trim() || ''
+    const deps = (mod.modPackage?.dependencies ?? []).map(dep => dep.trim()).filter(Boolean)
+    if (!required && !deps.length) return true
+    const warnings = new Map<string, string[]>()
+    try {
+      const report = await checkModDependencies(required, deps)
+      if (required && !report.bepinexInstalled) warnings.set('未检测到框架', [required])
+      for (const item of report.items ?? []) {
+        if (item.status === 'installed') continue
+        const label = modDependencyLabel(item.status)
+        const names = warnings.get(label) ?? []
+        names.push(item.raw || item.name)
+        warnings.set(label, names)
+      }
+    } catch {
+      warnings.set('未能核实', deps.length ? deps : [required])
+    }
+    if (!warnings.size) return true
+    return new Promise(resolve => {
+      dialog.warning({
+        ...{'aria-label': '检查模组前置依赖', 'aria-modal': 'true'},
+        title: '检查模组前置依赖',
+        style: {width: 'min(460px, calc(100vw - 32px))'},
+        content: () => h('div', {class: 'space-y-3 [overflow-wrap:anywhere]'}, [
+          h('p', `「${mod.name}」可能无法正常加载。`),
+          h('dl', {class: 'grid max-h-[40vh] grid-cols-[auto_1fr] gap-x-4 gap-y-2 overflow-y-auto border-y border-[var(--ds-border-default)] py-3 text-xs'},
+            [...warnings].flatMap(([label, names]) => [
+              h('dt', {class: 'text-[var(--ds-warning)]'}, label),
+              h('dd', {class: 'min-w-0 font-mono'}, names.map(name => h('div', name))),
+            ])),
+          h('p', '继续启用不会自动下载依赖。'),
+        ]),
+        positiveText: '继续启用',
+        negativeText: '暂不启用',
+        onPositiveClick: () => resolve(true),
+        onAfterLeave: () => resolve(false),
+      })
+    })
+  }
+
   const toggleMod = async (mod: environment.EnvironmentModItem): Promise<void> => {
     await withEnvResourceOperation(mod.id, async () => {
       try {
-        const result = mod.state === 'enabled'
+        // 市场占用时应请求启用本机副本，是否需要切换和备份由后端根据实际文件确认。
+        const disabling = mod.state === 'enabled' && !mod.installerManaged
+        if (!disabling && overview.value && !overview.value.modRoot.path) {
+          message.warning('请先在游戏设置中配置游戏目录，再启用模组。')
+          return
+        }
+        if (!disabling && !(await confirmModDependencies(mod))) return
+        // 依赖确认期间安装器也可能切换来源，提交前核对最新列表。
+        if (isBackedUpPackage(mod) || localBackupIds.value.has(mod.id)) {
+          message.info(localBackupHint)
+          return
+        }
+        const result = disabling
           ? await disableEnvironmentMod(mod.id)
           : await enableEnvironmentMod(mod.id)
         message.success(result.message)
-        await loadMods()
-        await loadOverview()
+        await Promise.all([loadMods(), loadOverview(), refreshModResources('library')])
       } catch (error) {
+        if (isModSourceSwitchCancelled(error)) {
+          message.info('已保留原来的模组来源')
+          return
+        }
         message.error(`模组操作失败：${formatEnvironmentError(error)}`)
         throw error
       }
@@ -630,6 +702,10 @@ export function useEnvironmentState() {
   const deleteMod = async (mod: environment.EnvironmentModItem): Promise<void> => {
     await withEnvResourceOperation(mod.id, async () => {
       try {
+        if (isBackedUpPackage(mod) || localBackupIds.value.has(mod.id)) {
+          message.info(localBackupHint)
+          return
+        }
         const result = await deleteEnvironmentMod(mod.id)
         await applyModsAfterMutation(result.mods)
         message.success(result.message)
@@ -912,6 +988,11 @@ export function useEnvironmentState() {
   const batchDeleteMods = async (
     itemIds: string[],
   ): Promise<environment.EnvironmentBatchDeleteResult | null> => {
+    // 确认窗口打开后若有选中项进入备份状态，停止整批提交，避免静默改变已确认的删除范围。
+    if (itemIds.some(id => localBackupIds.value.has(id))) {
+      message.info(localBackupHint)
+      return null
+    }
     return runBatchDelete(
       itemIds,
       '批量删除模组失败',
@@ -992,16 +1073,7 @@ export function useEnvironmentState() {
     kind: 'mod' | 'blueprint',
   ): Promise<void> => {
     if (kind === 'mod') {
-      if (modSearch.value.trim()) {
-        await loadMods()
-      } else if (result.mods) {
-        mods.value = result.mods
-      } else if (result.mod) {
-        const updatedMod = result.mod
-        mods.value = mods.value.map((modResource) => (modResource.id === updatedMod.id ? updatedMod : modResource))
-      } else {
-        await loadMods()
-      }
+      await applyModsAfterMutation(result.mods)
       return
     }
     await applyBlueprintsAfterMutation(result.blueprintPage)
@@ -1022,7 +1094,7 @@ export function useEnvironmentState() {
       overview.value = await getEnvironmentOverview()
       initialSyncPreview.value = overview.value.initialSync
       if (activeTab.value === 'mods') {
-        mods.value = await listEnvironmentMods(modSearch.value.trim())
+        await loadMods(true)
       } else if (activeTab.value === 'blueprints') {
         blueprintPage.value = await listEnvironmentBlueprints(currentBlueprintParentId.value, blueprintSearch.value.trim())
       } else if (activeTab.value === 'saves') {
@@ -1083,6 +1155,7 @@ export function useEnvironmentState() {
     isSelectingEnvironmentRoot,
     managedStateSummary,
     recoverySummary,
+    localBackupIds,
     enabledModCount,
     disabledModCount,
     enabledBlueprintCount,

@@ -24,6 +24,7 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionsnapshot"
 	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
+	"DysonSphereBox/helper/modDependence/modownership"
 	installedModel "DysonSphereBox/model/modDependence/installed"
 )
 
@@ -136,14 +137,23 @@ func removeOldFile(bufferDir string, gameDir string, packageKey string, record i
 	if !fileops.IsSubPath(realRoot, realTarget) {
 		return fmt.Errorf("旧组件目标解析后超出 BepInEx 目录：%s", record.TargetPath)
 	}
+	if err := modownership.CheckRoot(root); err != nil {
+		return err
+	}
+	if _, err := modownership.MarketRelative(root, record); err != nil {
+		return err
+	}
+	if err := modownership.CheckDigest(record.TargetPath, record.Sha256); err != nil {
+		return err
+	}
 	backup, err := copyrollback.BackupTargetFileInDir(record.TargetPath, bufferDir)
 	if err != nil {
 		return err
 	}
-	file := sessionstate.File{PackageKey: record.PackageKey, ComponentKey: record.ComponentKey, TargetPath: record.TargetPath, TargetExisted: true, BackupPath: backup}
+	file := sessionstate.File{PackageKey: record.PackageKey, ComponentKey: record.ComponentKey, TargetPath: record.TargetPath, TargetExisted: true, BackupPath: backup, BeforeSHA256: record.Sha256}
 	if err := installmanifest.AppendVersionReplacement(packageKey, nil, []sessionstate.File{file}); err != nil {
 		_ = os.Remove(backup)
 		return err
 	}
-	return os.Remove(record.TargetPath)
+	return modownership.RemoveVerified(root, record.TargetPath, record.Sha256)
 }

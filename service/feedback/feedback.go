@@ -226,23 +226,3 @@ func (service *FeedbackService) Seen(input api.SeenRequest) (api.OKResult, error
 	}
 	return result, err
 }
-
-// Notices 职责：查询我的作者提醒；使用：星系页面查询；边界：失效账号不返回数据。
-func (service *FeedbackService) Notices(input api.PageRequest) (api.NoticesResult, error) {
-	query := feedbackHelper.PageQuery(input.Page, input.PageSize)
-	return feedbackHelper.Do[api.NoticesResult](service.callerContext(), input.SessionKey, api.NoticesAPI, query, nil)
-}
-
-// ReadNotice 职责：确认作者提醒已读；使用：用户主动操作；边界：写入失败时由页面决定是否用原请求标识重试。
-func (service *FeedbackService) ReadNotice(input api.ReadNoticeRequest) (api.OKResult, error) {
-	if strings.TrimSpace(input.ID) == "" {
-		return api.OKResult{}, feedbackHelper.InvalidInput("缺少确认作者提醒已读所需的参数")
-	}
-	sessionKey := input.SessionKey
-	input.SessionKey = ""
-	result, err := feedbackHelper.Do[api.OKResult](service.callerContext(), sessionKey, api.ReadNoticeAPI, nil, input)
-	if err == nil {
-		feedbackHelper.RecordWrite("readNotice", "确认作者提醒已读")
-	}
-	return result, err
-}

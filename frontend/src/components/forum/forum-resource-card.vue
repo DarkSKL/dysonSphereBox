@@ -4,6 +4,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileArchive,
   FileCode2,
   Film,
@@ -33,8 +35,10 @@ const props = withDefaults(defineProps<{
   busyAction?: string
   resolveImageUrl?: (resourceId: number) => string
   hideReportButton?: boolean
+  collapsibleBlueprintPreview?: boolean
 }>(), {
   hideReportButton: false,
+  collapsibleBlueprintPreview: false,
 })
 
 const emit = defineEmits<{
@@ -55,6 +59,22 @@ const mediaLoadFailed = ref(false)
 const imageLoading = ref(true)
 const lightboxOpen = ref(false)
 const lightboxImageLoading = ref(false)
+// 评论区蓝图预览按需展开状态：默认收起不挂载预览组件，切换资源 ID 时自动重置。
+const previewExpanded = ref(false)
+
+watch(() => props.resource?.id, () => {
+  previewExpanded.value = false
+})
+
+const showBlueprintPreview = computed(() => Boolean(
+  props.resource?.type === 'blueprint'
+  && (!props.collapsibleBlueprintPreview || previewExpanded.value),
+))
+
+function toggleBlueprintPreview(): void {
+  if (!props.collapsibleBlueprintPreview || props.resource?.type !== 'blueprint') return
+  previewExpanded.value = !previewExpanded.value
+}
 
 const isTakenDown = computed(() => props.state !== 'visible' || !props.resource)
 const takenDownText = computed(() => (props.state === 'unavailable' ? '资源暂不可用' : '资源已下架'))
@@ -242,8 +262,17 @@ function openExternalUrl(url?: string): void {
 
   <!-- ~ 统一工坊附件条（蓝图 / 模组 / 存档） -->
   <!-- * 说明：去除彩色图标底盒与高饱和实心主按钮，以裸线性图标 + 统一三段式规格信息 + 克制右对齐操作栏统一三类资源语言 -->
-  <!-- * 边界：保留根类名 .forum-game-card 供文章正文定位与高亮联动；蓝图卡下方无缝衔接平面预览视口 -->
-  <div v-else-if="resource" class="forum-game-card" :class="{'is-blueprint-card': resource.type === 'blueprint'}">
+  <!-- * 交互：帖子正文蓝图默认展开预览；评论区启用 collapsibleBlueprintPreview 时默认收起，点击「展开预览」后按需挂载 -->
+  <!-- * 边界：保留根类名 .forum-game-card 供文章正文定位与高亮联动；窄容器下头部优雅换行且标题省略不溢出 -->
+  <div
+    v-else-if="resource"
+    class="forum-game-card"
+    :class="{
+      'is-blueprint-card': resource.type === 'blueprint',
+      'is-collapsible-blueprint': resource.type === 'blueprint' && collapsibleBlueprintPreview,
+      'is-preview-expanded': showBlueprintPreview,
+    }"
+  >
     <div class="card-header">
       <span class="card-glyph" aria-hidden="true">
         <FileCode2 v-if="resource.type === 'blueprint'" :size="18" :stroke-width="1.65" />
@@ -265,6 +294,18 @@ function openExternalUrl(url?: string): void {
       <div class="card-actions">
         <!-- 次级操作统一放在主操作左侧，保证所有卡片的主操作右边缘对齐同一条竖轴 -->
         <template v-if="resource.type === 'blueprint'">
+          <button
+            v-if="collapsibleBlueprintPreview"
+            type="button"
+            class="res-btn is-ghost is-preview-toggle"
+            :class="{'is-active': previewExpanded}"
+            :aria-expanded="previewExpanded"
+            @click="toggleBlueprintPreview"
+          >
+            <EyeOff v-if="previewExpanded" :size="13" :stroke-width="1.85" />
+            <Eye v-else :size="13" :stroke-width="1.85" />
+            <span>{{ previewExpanded ? '收起预览' : '展开预览' }}</span>
+          </button>
           <button
             type="button"
             class="res-btn is-ghost"
@@ -360,9 +401,11 @@ function openExternalUrl(url?: string): void {
       </div>
     </div>
 
-    <div v-if="resource.type === 'blueprint'" class="card-preview-shell">
-      <ForumBlueprintPreview :resource="resource" />
-    </div>
+    <Transition name="bp-preview-reveal">
+      <div v-if="showBlueprintPreview" class="card-preview-shell">
+        <ForumBlueprintPreview :resource="resource" />
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -649,7 +692,7 @@ function openExternalUrl(url?: string): void {
 }
 
 .card-info {
-  flex: 1 1 200px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 
@@ -695,7 +738,10 @@ function openExternalUrl(url?: string): void {
 .card-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
+  max-width: 100%;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -742,6 +788,19 @@ function openExternalUrl(url?: string): void {
     color: var(--ds-text-primary);
   }
 
+  &.is-ghost.is-active {
+    border-color: var(--ds-border-default);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+
+    &:hover:not(:disabled) {
+      border-color: var(--ds-border-strong);
+      background: var(--ds-pressed-bg);
+      color: var(--ds-brand);
+    }
+  }
+
   &.is-primary {
     border-color: rgb(0 0 0 / 0.22);
     background: var(--ds-bg-panel-elevated);
@@ -784,6 +843,18 @@ function openExternalUrl(url?: string): void {
   }
 }
 
+:root[data-theme='dark'] .res-btn.is-ghost.is-active {
+  border-color: rgb(76 194 255 / 0.24);
+  background: rgb(76 194 255 / 0.07);
+  color: var(--ds-brand);
+
+  &:hover:not(:disabled) {
+    border-color: rgb(76 194 255 / 0.44);
+    background: rgb(76 194 255 / 0.14);
+    color: #9be0ff;
+  }
+}
+
 .res-spin {
   animation: res-btn-spin 800ms linear infinite;
 }
@@ -802,6 +873,36 @@ function openExternalUrl(url?: string): void {
   border-top: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-app);
   overflow: hidden;
+}
+
+.bp-preview-reveal-enter-active,
+.bp-preview-reveal-leave-active {
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bp-preview-reveal-enter-from,
+.bp-preview-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bp-preview-reveal-enter-active,
+  .bp-preview-reveal-leave-active {
+    transition: none;
+  }
+
+  .bp-preview-reveal-enter-from,
+  .bp-preview-reveal-leave-to {
+    transform: none;
+  }
+}
+
+:global(.ds-page-animations-off) .bp-preview-reveal-enter-active,
+:global(.ds-page-animations-off) .bp-preview-reveal-leave-active {
+  transition: none;
 }
 
 .forum-lightbox-body {

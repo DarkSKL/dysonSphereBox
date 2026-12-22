@@ -51,14 +51,32 @@ type Target struct {
 // 边界：目录名匹配大小写不敏感；未命中的中间目录会被丢弃，与 R2 的展平行为一致。
 // 逻辑流：1. 归一化路径 => 2. 逐级匹配规则目录名 => 3. 未命中则按扩展名选择规则 => 4. 拼接规则目录、Mod 子目录与剩余路径。
 func ResolveTarget(relativePath string, artifact ArtifactDescriptor) Target {
+	rule, rest := resolveEntry(relativePath, false)
+	return rule.target(artifact, rest)
+}
+
+// ResolveLibraryEntry 职责：为资源库返回标准目标目录和剩余相对路径。使用：预览和实际启用共用。
+// 边界：未指定布局目录时保留包内资源层次，包名及已有配置交由环境服务处理。
+func ResolveLibraryEntry(relativePath string) (bucket, rest string) {
+	rule, segments := resolveEntry(relativePath, true)
+	return pathBase(rule.Route), strings.Join(segments, "/")
+}
+
+// 职责：提供两类来源共用的目录、后缀匹配顺序。使用：从最外层目录开始查找，再按最长后缀归类。
+// 边界：仅普通文件的默认路径是否展平由来源决定，文件名本身不参加目录识别。
+func resolveEntry(relativePath string, keepFolders bool) (InstallRule, []string) {
 	segments := strings.Split(NormalizeEntryPath(relativePath), "/")
-	for index := 0; index < len(segments)-1; index++ {
-		if rule, ok := ruleForDirectory(segments[index]); ok {
-			return rule.target(artifact, segments[index+1:])
+	last := len(segments) - 1
+	for index, name := range segments[:last] {
+		if rule, ok := ruleForDirectory(name); ok {
+			return rule, segments[index+1:]
 		}
 	}
-	fileName := segments[len(segments)-1]
-	return ruleForFile(fileName).target(artifact, []string{fileName})
+	rule := ruleForFile(segments[last])
+	if keepFolders {
+		return rule, segments
+	}
+	return rule, segments[last:]
 }
 
 // ResolveTargetRelativePath 返回包内文件的目标相对路径。

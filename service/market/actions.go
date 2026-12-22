@@ -5,6 +5,7 @@ package market
 // 边界：待审回执正常返回，最终权限和审核结果由服务端裁定。
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -54,20 +55,21 @@ type ReviewSubmitInput struct {
 	ImagePaths []string `json:"imagePaths"`
 }
 
-// UpsertReview 职责：提交评价和配图；使用：资源详情评价编辑器；边界：保留的原图与新增图片合计最多三张。
+// UpsertReview 职责：提交评价和配图；使用：资源详情评价编辑器；边界：保留的原图与新增图片合计受市场评价配图限额约束。
 func (s *MarketService) UpsertReview(key string, id uint, input ReviewSubmitInput) (api.ReviewResult, error) {
-	if key == "" {
-		return api.ReviewResult{}, h.Failure("unauthorized", "请先登录账号")
-	}
 	if id == 0 {
 		return api.ReviewResult{}, h.Failure("invalid", "目标编号无效")
 	}
+	limits, err := s.submissionLimits(key)
+	if err != nil {
+		return api.ReviewResult{}, err
+	}
 	body := strings.TrimSpace(input.Body)
-	if input.Rating < 1 || input.Rating > 5 || body == "" || !h.ValidLightText(body, 1000, 1500, 12) {
-		return api.ReviewResult{}, h.Failure("invalid", "请给出一至五星和 1 至 1000 字评价，最多 12 个表情")
+	if input.Rating < 1 || input.Rating > 5 || body == "" || !h.ValidLightText(body, 1000, 1500, limits.MaxReviewEmojis) {
+		return api.ReviewResult{}, h.Failure("invalid", fmt.Sprintf("请给出一至五星和 1 至 1000 字评价，最多 %d 个表情", limits.MaxReviewEmojis))
 	}
 	meta := api.ReviewRequest{Rating: input.Rating, Body: body, KeepImageIDs: input.KeepImageIDs}
-	files, err := h.ReviewParts(input.KeepImageIDs, input.ImagePaths)
+	files, err := h.ReviewParts(input.KeepImageIDs, input.ImagePaths, limits)
 	if err != nil {
 		return api.ReviewResult{}, err
 	}
@@ -101,9 +103,13 @@ func (s *MarketService) ReplyReview(key string, id uint, reply string) (api.Reso
 	if id == 0 {
 		return api.ResourceReviewDTO{}, h.Failure("invalid", "目标编号无效")
 	}
+	limits, err := s.submissionLimits(key)
+	if err != nil {
+		return api.ResourceReviewDTO{}, err
+	}
 	reply = strings.TrimSpace(reply)
-	if reply == "" || !h.ValidLightText(reply, 500, 800, 8) {
-		return api.ResourceReviewDTO{}, h.Failure("invalid", "请输入 1 至 500 字回复，最多 8 个表情")
+	if reply == "" || !h.ValidLightText(reply, 500, 800, limits.MaxReplyEmojis) {
+		return api.ResourceReviewDTO{}, h.Failure("invalid", fmt.Sprintf("请输入 1 至 500 字回复，最多 %d 个表情", limits.MaxReplyEmojis))
 	}
 	in := h.Input(key, id)
 	in.Payload = api.ReplyInput{Reply: reply}

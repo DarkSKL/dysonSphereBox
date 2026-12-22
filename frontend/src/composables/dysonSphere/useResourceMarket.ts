@@ -3,20 +3,20 @@ import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, s
 import {useRouter} from 'vue-router'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import {accountSessionKey} from '../../pages/services/account'
-import {gameDirectory, loadGameDirectory} from '../../pages/services/dysonSphere/game'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {
-  buildMarketMediaUrl, consumeMarketStudioIntent, copyMarketShare, createMarketDraft, existingMarketImage, isBlueprintPack,
-  localMarketImage, marketActions, marketError, marketImageSlot, marketRepository as repo, marketScope,
-  pendingMarketStudioIntent, pendingMarketTarget, releaseMarketImages,
+  buildMarketMediaUrl, copyMarketShare, createMarketDraft, existingMarketImage, isBlueprintPack,
+  localMarketImage, marketActions, marketAttachmentLimit, marketContentLimit, marketError, marketImageSlot, marketRepository as repo, marketScope,
+  pendingMarketTarget, releaseMarketImages,
   requireMarketLogin, saveMarketShareCard, selectMarketImages,
 } from '../../services/market'
 import {releaseForumLocalPreviews} from '../../services/forum'
+import {forumRepository} from '../../services/forum-repository'
 import {checkModDependencies, inspectModPackage} from '../../pages/services/dysonSphere/environment'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import type {
   AllResourceFilter, LibraryCandidate, MarketDraft, MarketDraftImage, MarketLocalImage, MarketReviewImageDraft,
-  MarketImportRecord, MarketImportStatus, MarketLocalImportRecord,
+  MarketImportRecord, MarketImportStatus, MarketLocalImportRecord, MarketModerationReviewTarget,
   MarketShare, ResourceDetail, ResourceMarketMode, ResourceQuery, ResourceSort,
   ResourceState, ResourceSummary, ResourceType, ReviewSort,
 } from '../../types/market'
@@ -27,6 +27,9 @@ import {
   openStudioNewResource,
 } from '../community/useCreatorStudio'
 import {requestMarketShare} from '../forum/useForumDeepLink'
+import {useAppEvent} from '../useAppEvent'
+import {refreshModResources} from '../../services/installed-mod-repository'
+import {isModSourceSwitchCancelled} from './useModSourceSwitch'
 import {useMarketLocalDraft} from './useMarketLocalDraft'
 
 // =============== 本机导入状态 ===============
@@ -146,6 +149,11 @@ export function useResourceMarket(options: {
   const list = repo.home.use(() => query.value, () => enabled.value && !creator)
   const selected = repo.detail.use(() => selectedResourceId.value || undefined, () => active.value)
   const detail = computed(() => selected.data.value ?? null)
+  // 沿用论坛的当前账号权限投影，旧服务器没有市场字段时不开放治理入口。
+  const forumLimits = forumRepository.limits.use(() => true, () => active.value && loggedIn.value && detailVisible.value)
+  const capabilities = computed(() => loggedIn.value ? forumLimits.data.value?.governanceCapabilities : undefined)
+  const canTakeDownMarketResource = computed(() => capabilities.value?.canTakeDownMarketResource === true)
+  const canHideMarketReview = computed(() => capabilities.value?.canHideMarketReview === true)
   const preview = repo.preview.use(() => previewVisible.value && detail.value?.blueprintPreviewAvailable && !isBlueprintPack(detail.value)
     ? selectedResourceId.value : undefined, () => active.value)
   const reviewsQuery = repo.reviews.use(() => reviewsVisible.value && selectedResourceId.value && detail.value?.state === 'visible'
@@ -262,6 +270,9 @@ export function useResourceMarket(options: {
     openDetail(target.resourceId)
   }
   watch(pendingMarketTarget, consumePendingMarketTarget, {immediate: true})
+  useAppEvent('mod:resources:after', source => {
+    if (source !== 'market') void syncImportRecords()
+  })
   const syncOnFocus = () => { if (active.value) void syncImportRecords() }
   let stopSilentSync: (() => void) | undefined
   void syncImportRecords()
@@ -269,7 +280,7 @@ export function useResourceMarket(options: {
     window.addEventListener('focus', syncOnFocus)
     stopSilentSync = EventsOn('resource:silentSynced', () => { void syncImportRecords() })
   })
-  onActivated(() => { active.value = true; void syncImportRecords(); consumePendingMarketTarget(); consumeStudio() })
+  onActivated(() => { active.value = true; void syncImportRecords(); consumePendingMarketTarget() })
   onDeactivated(() => { active.value = false })
   onBeforeUnmount(() => {
     active.value = false
@@ -310,6 +321,10 @@ export function useResourceMarket(options: {
       if (scope === marketScope.value) return value
     } catch (error) {
       if (scope === marketScope.value) {
+        if (name.startsWith('import:') && isModSourceSwitchCancelled(error)) {
+          message.info('已保留原来的模组来源')
+          return
+        }
         actionError.value = marketError(error).message
         message.error(actionError.value)
       }
@@ -322,7 +337,7 @@ export function useResourceMarket(options: {
   function openMine(): void {
     if (requireLogin()) mineVisible.value = true
   }
-  // =============== 创作工作台与跨页续接 ===============
+  // =============== 创作工作台入口 ===============
   function notifyStudioLimitReached(result: {opened: boolean; limitReached?: boolean}): void {
     if (result.limitReached) {
       message.warning(`工作台最多同时打开 ${MAX_CREATOR_STUDIO_TABS} 个临时编辑标签，请先关闭不需要的标签。`)
@@ -349,16 +364,6 @@ export function useResourceMarket(options: {
     const fallbackReturnTo = creator ? '/community/profile?tab=resources' : router.currentRoute.value.fullPath
     notifyStudioLimitReached(openStudioEditResource(item.id, returnTo || fallbackReturnTo))
   }
-  function consumeStudio(): void {
-    if (!allMode || !active.value || router.currentRoute.value.path !== '/community/market') return
-    const intent = consumeMarketStudioIntent()
-    if (!intent) return
-    mineVisible.value = false
-    closeDetail()
-    if (intent.kind === 'create') openStudioCreate(intent.resourceType, intent.returnTo)
-    else void beginEdit({id: intent.resourceId}, intent.returnTo)
-  }
-  watch(pendingMarketStudioIntent, consumeStudio, {immediate: true})
 
   // =============== 论坛图片预览与正文槽位 ===============
   // 说明：预览令牌由论坛服务登记。删除、切换草稿或评价时，只释放不再被引用的本机令牌。
@@ -373,15 +378,16 @@ export function useResourceMarket(options: {
     const form = draft.value
     try {
       if (!studioVisible.value || !loggedIn.value) throw new Error('请先打开发布工作台')
-      if (form.descriptionImages.length + files.length > Math.min(9, rules.data.value?.maxDescriptionImages || 9)) {
+      const maxCount = marketContentLimit(rules.data.value, 'maxDescriptionImages')
+      if (form.descriptionImages.length + files.length > maxCount) {
         throw new Error('正文插图数量超过上限')
       }
       const used = new Set(form.descriptionImages.map(marketImageSlot))
       // 优先补齐恢复草稿中缺少本地附件的槽位，不改变原文的位置或顺序。
       const referenced = new Set(extractReferencedResourceSlots(form.meta.description))
-      const available = Array.from({length: 9}, (_, i) => `image${i + 1}`).filter(slot => !used.has(slot))
+      const available = Array.from({length: maxCount}, (_, i) => `image${i + 1}`).filter(slot => !used.has(slot))
       available.sort((a, b) => Number(referenced.has(b)) - Number(referenced.has(a)))
-      const limit = Math.min(10 << 20, rules.data.value?.maxBytes.image || 10 << 20)
+      const limit = marketAttachmentLimit(rules.data.value, 'image')
       const images = files.map((file, i) => localMarketImage(file, available[i], limit))
       if (!images.length) return []
       form.descriptionImages.push(...images)
@@ -401,7 +407,7 @@ export function useResourceMarket(options: {
   function selectDescriptionImages(source?: Parameters<typeof selectMarketImages>[1], appendMarkers = true) {
     const form = draft.value
     return run('descriptionImages', async () => {
-      const limit = Math.min(9, rules.data.value?.maxDescriptionImages || 9)
+      const limit = marketContentLimit(rules.data.value, 'maxDescriptionImages')
       const files = await selectMarketImages(limit - form.descriptionImages.length, source)
       if (!active.value || form !== draft.value) { releaseSelected(files); return [] }
       return addDescriptionImages(files, appendMarkers)
@@ -435,10 +441,10 @@ export function useResourceMarket(options: {
   function addReviewImages(files: ForumSelectedLocalFile[]): MarketLocalImage[] {
     try {
       if (!loggedIn.value || !selectedResourceId.value) throw new Error('请先打开资源详情')
-      if (reviewImages.value.length + files.length > Math.min(3, rules.data.value?.maxReviewImages || 3)) {
+      if (reviewImages.value.length + files.length > marketContentLimit(rules.data.value, 'maxReviewImages')) {
         throw new Error('评价配图数量超过上限')
       }
-      const limit = Math.min(5 << 20, rules.data.value?.maxBytes.reviewImage || 5 << 20)
+      const limit = marketAttachmentLimit(rules.data.value, 'reviewImage')
       const images = files.map((file, i) => localMarketImage(file, `image${i + 1}`, limit))
       if (images.length) {
         reviewImagesChanged.value = true
@@ -453,8 +459,8 @@ export function useResourceMarket(options: {
   function selectReviewImages(source?: Parameters<typeof selectMarketImages>[1]) {
     const id = selectedResourceId.value
     return run('reviewImages', async () => {
-      const limit = Math.min(3, rules.data.value?.maxReviewImages || 3)
-      const files = await selectMarketImages(limit - reviewImages.value.length, source)
+      const limit = marketContentLimit(rules.data.value, 'maxReviewImages')
+      const files = await selectMarketImages(limit - reviewImages.value.length, source, 'reviewImage')
       if (!active.value || id !== selectedResourceId.value) { releaseSelected(files); return [] }
       return addReviewImages(files)
     })
@@ -520,6 +526,26 @@ export function useResourceMarket(options: {
     }
     return result
   }
+  /** 版务下架只关闭本次处置的详情，避免请求期间新打开的资源被关闭。 */
+  async function moderateTakeDownResource(id: number, reason: string): Promise<boolean> {
+    const result = await run('moderateTakeDownResource:' + id, () => marketActions.moderateTakeDownResource(id, reason))
+    if (!result) return false
+    if (selectedResourceId.value === id) closeDetail()
+    message.success('已下架该资源')
+    return true
+  }
+  /** 以目标和评价编号防止重复提交，评分和分页由市场仓库按回执同步。 */
+  async function moderateHideReview(payload: {
+    reviewId: number
+    target: MarketModerationReviewTarget
+    reason: string
+  }): Promise<boolean> {
+    const {reviewId, target, reason} = payload
+    const result = await run(`moderateHideReview:${target}:${reviewId}`, () => marketActions.moderateHideReview(reviewId, target, reason))
+    if (!result) return false
+    message.success(result.target === 'reply' ? '已隐藏该作者回复' : '已隐藏该评价')
+    return true
+  }
   function toggleLike(item: ResourceSummary) {
     return run('like:' + item.id, () => marketActions.setResourceLike(item.id, !item.likedByMe))
   }
@@ -564,16 +590,12 @@ export function useResourceMarket(options: {
   async function importResource(item: ResourceSummary) {
     const session = accountSessionKey.value
     const result = await run('import:' + item.id, async () => {
-      // 球壳只写便携库，机甲由本机服务单独解析文档目录，两者都不依赖游戏安装路径。
-      if (item.resourceType !== 'shell' && item.resourceType !== 'mecha') {
-        await loadGameDirectory()
-        if (!gameDirectory.value) throw new Error('请先在游戏设置中配置戴森球计划目录，再一键导入')
-      }
+      // 模组、蓝图与球壳只入本机库，存档与机甲由各自的导入服务检查实际目标目录。
       if (session !== accountSessionKey.value) throw new Error('账号已切换，请重新选择资源')
       return marketActions.importResource(item)
     })
     if (result) {
-      await syncImportRecords()
+      await Promise.all([syncImportRecords(), item.resourceType === 'mod' ? refreshModResources('market') : undefined])
       message.success(result.message)
     }
     return result
@@ -617,6 +639,7 @@ export function useResourceMarket(options: {
   return {
     mode, publishTypes, copyShellCode, copyBlueprintCode, isBlueprintPack,
     loggedIn, requireLogin, marketUnsupported, errorMessage, actionError, busy,
+    busyKeys: busy, canTakeDownMarketResource, canHideMarketReview, moderateTakeDownResource, moderateHideReview,
     resourceType, resourceCategories, modCategories, categoryId, modCategoryId, authorId, keyword, sortBy, page, pageSize,
     modVoteThreshold: computed(() => dictionary.data.value?.modVoteThreshold ?? 3),
     resources, total, loading: list.isFetching, limits: rules.data, submitSearch, refresh,

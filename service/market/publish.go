@@ -5,19 +5,19 @@ package market
 // 边界：本地路径不混入 meta，临时压缩包在上传结束或失败后删除。
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	forumAPI "DysonSphereBox/apiDefinition/forum"
 	api "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/core"
 	env "DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/forum"
 	h "DysonSphereBox/helper/market"
 	"DysonSphereBox/helper/system"
+	"DysonSphereBox/helper/system/account"
 )
 
 // SelectUploadFile 职责：选择市场资源；使用：发布和发版；边界：只允许五种资源。
@@ -55,16 +55,64 @@ func (s *MarketService) PrepareDroppedUploadFile(kind, rawPath string) (*env.Lib
 	return &env.LibraryCandidate{Path: path, Name: info.Name(), Size: info.Size()}, nil
 }
 
+// submissionLimits 职责：获取当前市场提交限额；使用：选图、发布、评价和作者回复共用；边界：复用会话级请求缓存，读取失败直接返回，只有缺项才用默认值。
+func (s *MarketService) submissionLimits(key string) (api.LimitsDTO, error) {
+	if key == "" {
+		return api.LimitsDTO{}, h.Failure("unauthorized", "请先登录账号")
+	}
+	limits, err := s.Limits(key)
+	if err != nil {
+		return api.LimitsDTO{}, err
+	}
+	return h.WithContentDefaults(limits), nil
+}
+
+// SelectImages 职责：按市场限额选择、拖入或粘贴正文和评价图片；使用：市场编辑器传入剩余槽位和图片用途；边界：复用论坛预览登记，体积上限由当前市场配置决定。
+// 逻辑流：校验用途与会话 => 读取市场限额 => 按来源选择或暂存图片 => 校验并统一返回受控预览。
+func (s *MarketService) SelectImages(key, kind string, remaining int, paths []string, files []forumAPI.DroppedImageFileInput) ([]forumAPI.SelectedLocalFile, error) {
+	if (kind != "image" && kind != "reviewImage") || remaining <= 0 || (len(paths) > 0 && len(files) > 0) {
+		return nil, h.Failure("invalid", "请检查图片用途、来源和剩余数量")
+	}
+	limits, err := s.submissionLimits(key)
+	if err != nil {
+		return nil, err
+	}
+	count := limits.MaxDescriptionImages
+	if kind == "reviewImage" {
+		count = limits.MaxReviewImages
+	}
+	count = min(count, remaining)
+	maxBytes := h.FileLimitBytes(kind, "", limits)
+	if len(files) > 0 {
+		return forum.StageAndRegisterDroppedImagesWithLimit(files, count, maxBytes)
+	}
+	if len(paths) == 0 {
+		paths, err = forum.SelectImagePaths(core.GLOBAL.RuntimeContext, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return forum.InspectAndRegisterImagesWithLimit(paths, count, maxBytes)
+}
+
 // SelectCoverImage 职责：选择封面；使用：发布表单；边界：取消返回空值。
 func (s *MarketService) SelectCoverImage() (*env.LibraryCandidate, error) {
 	return s.selectFile("cover")
 }
 
 // StageCoverImage 职责：暂存前端 16:9 裁剪导出的 JPEG 封面并登记上传白名单；使用：创作台封面裁剪确认后调用；边界：超过容量上限时淘汰最早的自建临时目录，不触碰用户原文件。
-// 逻辑流：1. 调用 helper.StageCoverJPEG 校验并落盘 => 2. 登记上传白名单与暂存目录表 => 3. 超容淘汰旧暂存目录并返回候选元数据。
+// 逻辑流：1. 读取当前会话的封面限额并校验暂存 => 2. 登记上传白名单与暂存目录表 => 3. 超容淘汰旧暂存目录并返回候选元数据。
 func (s *MarketService) StageCoverImage(jpegBase64 string) (*env.LibraryCandidate, error) {
 	const maxStagedCovers = 24
-	candidate, tempDir, err := h.StageCoverJPEG(jpegBase64)
+	generation, subject, server, _, _, _, ok := account.VerifiedSession()
+	if !ok {
+		return nil, h.Failure("unauthorized", "请先登录账号")
+	}
+	limits, err := s.Limits(account.ScopeKey(generation, subject, server))
+	if err != nil {
+		return nil, err
+	}
+	candidate, tempDir, err := h.StageCoverJPEG(jpegBase64, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -148,9 +196,12 @@ func (s *MarketService) selectFile(kind string) (*env.LibraryCandidate, error) {
 	return &env.LibraryCandidate{Path: path, Name: info.Name(), Size: info.Size()}, nil
 }
 
-// ListLocalLibraryCandidates 职责：枚举可发布的库资源；使用：市场快选；边界：不自动上传。
+// ListLocalLibraryCandidates 职责：枚举可发布的库资源。使用：创作台快选时复用资源库的模组合集展示名。
+// 边界：仅只读查询本机市场索引，不改变候选路径，不自动上传。
 func (s *MarketService) ListLocalLibraryCandidates(kind string) ([]env.LibraryCandidate, error) {
-	return env.MarketCandidates(kind)
+	return env.MarketCandidatesWithModDisplay(kind, func(resources []env.ModResource) {
+		h.ApplyModImportDisplayMeta(resources, account.CurrentServerBaseURL())
+	})
 }
 
 // selectedSource 职责：匹配用户选择、暂存封面或当前库内条目；使用：组装上传文件；边界：目录只允许从库内选择。
@@ -193,7 +244,8 @@ func (s *MarketService) PublishResource(key string, input PublishInput) (api.Pub
 	return s.publish(key, 0, input, nil)
 }
 
-// UpdateResource 职责：复核作者和正文图片归属后修订；使用：工作台编辑；边界：保留原来源，不能复用其他资源的图片。
+// UpdateResource 职责：复核作者、版本变更语义和正文图片归属后提交修订或新版本；使用：工作台编辑；边界：已上架资源按版本号高低自动区分原地修订/覆盖与发新版，不复用其他资源的图片。
+// 逻辑流：1. 校验会话与作者身份 => 2. 依据本次是否上传文件/内联编码规范化来源 => 3. 已上架资源执行版本与发新版前置校验 => 4. 委托 publish 完成上传。
 func (s *MarketService) UpdateResource(key string, id uint, input PublishInput) (api.PublishResult, error) {
 	if key == "" {
 		return api.PublishResult{}, h.Failure("unauthorized", "请先登录")
@@ -205,52 +257,21 @@ func (s *MarketService) UpdateResource(key string, id uint, input PublishInput) 
 	if !current.IsOwner {
 		return api.PublishResult{}, h.Failure("forbidden", "仅作者可编辑")
 	}
-	input.Meta.ResourceType, input.Meta.Source = current.ResourceType, current.Source
-	if (current.State == "visible" || current.VersionNumber > 1) && (strings.TrimSpace(input.FilePath) != "" || strings.TrimSpace(input.Meta.BlueprintCode) != "") {
-		if err := validateRevisionContent(input, current); err != nil {
+	input.Meta.ResourceType = current.ResourceType
+	switch {
+	case strings.TrimSpace(input.FilePath) != "":
+		input.Meta.Source = "upload"
+	case strings.TrimSpace(input.Meta.BlueprintCode) != "":
+		input.Meta.Source = "inline"
+	default:
+		input.Meta.Source = current.Source
+	}
+	if current.State == "visible" || current.VersionNumber > 1 {
+		if err := h.ValidatePublishedRevision(input.Meta, input.FilePath, current); err != nil {
 			return api.PublishResult{}, err
 		}
 	}
 	return s.publish(key, id, input, current.DescriptionImages)
-}
-
-func validateRevisionContent(input PublishInput, current api.ResourceDetailDTO) error {
-	candidate := h.NormalizeVersionLabel(input.Meta.VersionLabel)
-	if candidate == "" {
-		return h.Failure("invalid", "请填写新版本号")
-	}
-	if candidate == h.NormalizeVersionLabel(current.VersionLabel) {
-		return h.Failure("duplicateVersion", "新版本号不能与当前或历史版本重复")
-	}
-	for _, version := range current.Versions {
-		if candidate == h.NormalizeVersionLabel(version.VersionLabel) {
-			return h.Failure("duplicateVersion", "新版本号不能与当前或历史版本重复")
-		}
-	}
-	if h.LogicalTextLength(strings.TrimSpace(input.Meta.Changelog)) < 2 {
-		return h.Failure("changelogRequired", "发布新版本请填写更新日志（至少 2 个字）")
-	}
-	if code := strings.TrimSpace(input.Meta.BlueprintCode); code != "" {
-		normalized, err := h.InlineCode(input.Meta.ResourceType, code)
-		if err != nil {
-			return err
-		}
-		actual := sha256.Sum256([]byte(normalized))
-		if strings.EqualFold(hex.EncodeToString(actual[:]), current.SHA256) {
-			return h.Failure("duplicateFile", "所选文件内容与当前版本完全相同，无需发布新版本")
-		}
-		return nil
-	}
-	if strings.TrimSpace(input.FilePath) != "" {
-		info, err := os.Stat(input.FilePath)
-		if err == nil && info.Mode().IsRegular() {
-			actual, err := h.FileSHA256(input.FilePath)
-			if err == nil && strings.EqualFold(actual, current.SHA256) {
-				return h.Failure("duplicateFile", "所选文件内容与当前版本完全相同，无需发布新版本")
-			}
-		}
-	}
-	return nil
 }
 
 // publish 职责：依照当前限额发送市场表单；使用：发布和修订；边界：编辑不发送创建专属字段。
@@ -258,20 +279,17 @@ func validateRevisionContent(input PublishInput, current api.ResourceDetailDTO) 
 func (s *MarketService) publish(key string, id uint, input PublishInput, existing []api.MediaDTO) (api.PublishResult, error) {
 	var result api.PublishResult
 	meta, filePath, coverPath := input.Meta, input.FilePath, input.CoverPath
-	if key == "" {
-		return result, h.Failure("unauthorized", "请先登录")
-	}
-	if err := h.ValidateMeta(&meta, id != 0, filePath != "", coverPath != ""); err != nil {
-		return result, err
-	}
-	if err := h.ValidateDescription(meta, input.DescriptionImages, existing); err != nil {
-		return result, err
-	}
-	limits, err := s.Limits(key)
+	limits, err := s.submissionLimits(key)
 	if err != nil {
 		return result, err
 	}
-	if int64(len(meta.BlueprintCode)) > limits.MaxBytes[meta.ResourceType] {
+	if err := h.ValidateMeta(&meta, id != 0, filePath != "", coverPath != "", limits); err != nil {
+		return result, err
+	}
+	if err := h.ValidateDescription(meta, input.DescriptionImages, existing, limits); err != nil {
+		return result, err
+	}
+	if inlineLimit := h.FileLimitBytes(meta.ResourceType, ".txt", limits); inlineLimit > 0 && int64(len(meta.BlueprintCode)) > inlineLimit {
 		return result, h.Failure("fileTooLarge", "资源编码超过该类型的容量上限")
 	}
 	var files []forum.MultipartFilePart
@@ -300,7 +318,7 @@ func (s *MarketService) publish(key string, id uint, input PublishInput, existin
 		}
 		files = append(files, forum.MultipartFilePart{FieldName: part.field, File: file})
 	}
-	images, err := h.DescriptionParts(input.DescriptionImages)
+	images, err := h.DescriptionParts(input.DescriptionImages, limits)
 	if err != nil {
 		return result, err
 	}

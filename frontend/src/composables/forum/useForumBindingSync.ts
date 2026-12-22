@@ -28,6 +28,8 @@ export interface UseForumBindingSyncOptions {
   readonly getBindings: () => ForumDraftBindings
   readonly enabled: () => boolean
   readonly allowPostOnlyResources: boolean
+  // 回复编辑器可独立启用蓝图，旧调用方沿用原来的发帖资源开关。
+  readonly allowBlueprint?: boolean
   readonly getResetKey?: () => string
 }
 
@@ -48,6 +50,7 @@ export function pruneUnreferencedLocalBindings(
   body: string,
   bindings: ForumDraftBindings,
   allowPostOnlyResources: boolean,
+  allowBlueprint = allowPostOnlyResources,
 ): string[] {
   const referenced = new Set(extractReferencedResourceSlots(body || ''))
   const releasedTokens: string[] = []
@@ -60,13 +63,13 @@ export function pruneUnreferencedLocalBindings(
     }
   }
 
+  if (allowBlueprint && bindings.blueprint && !referenced.has('blueprint')) {
+    bindings.blueprint = null
+  }
   if (allowPostOnlyResources) {
     if (bindings.video && !referenced.has('video')) {
       if (bindings.video.previewToken) releasedTokens.push(bindings.video.previewToken)
       bindings.video = null
-    }
-    if (bindings.blueprint && !referenced.has('blueprint')) {
-      bindings.blueprint = null
     }
     if (bindings.mod && !referenced.has('mod')) {
       bindings.mod = null
@@ -84,14 +87,16 @@ export function pruneAndReleaseUnreferencedBindings(
   body: string,
   bindings: ForumDraftBindings,
   allowPostOnlyResources: boolean,
+  allowBlueprint = allowPostOnlyResources,
 ): void {
-  const tokens = pruneUnreferencedLocalBindings(body, bindings, allowPostOnlyResources)
+  const tokens = pruneUnreferencedLocalBindings(body, bindings, allowPostOnlyResources, allowBlueprint)
   if (tokens.length > 0) {
     void releaseForumLocalPreviews(tokens)
   }
 }
 
 export function useForumBindingSync(options: UseForumBindingSyncOptions) {
+  const allowBlueprint = options.allowBlueprint ?? options.allowPostOnlyResources
   const stash: StashedLocalBindings = {
     images: {},
     video: null,
@@ -161,6 +166,13 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
       }
       return
     }
+    if (slot === 'blueprint') {
+      if (allowBlueprint && bindings.blueprint) {
+        stash.blueprint = bindings.blueprint
+        bindings.blueprint = null
+      }
+      return
+    }
     if (!options.allowPostOnlyResources) return
     if (slot === 'video' && bindings.video) {
       const oldToken = stash.video?.previewToken
@@ -169,9 +181,6 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
       if (oldToken && oldToken !== stash.video.previewToken) {
         releaseTokensIfUnused([oldToken])
       }
-    } else if (slot === 'blueprint' && bindings.blueprint) {
-      stash.blueprint = bindings.blueprint
-      bindings.blueprint = null
     } else if (slot === 'mod' && bindings.mod) {
       stash.mod = bindings.mod
       bindings.mod = null
@@ -196,13 +205,17 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
         }
         continue
       }
+      if (slot === 'blueprint') {
+        if (allowBlueprint && !bindings.blueprint && stash.blueprint) {
+          bindings.blueprint = stash.blueprint
+          stash.blueprint = null
+        }
+        continue
+      }
       if (!options.allowPostOnlyResources) continue
       if (slot === 'video' && !bindings.video && stash.video) {
         bindings.video = stash.video
         stash.video = null
-      } else if (slot === 'blueprint' && !bindings.blueprint && stash.blueprint) {
-        bindings.blueprint = stash.blueprint
-        stash.blueprint = null
       } else if (slot === 'mod' && !bindings.mod && stash.mod) {
         bindings.mod = stash.mod
         stash.mod = null
@@ -218,12 +231,12 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
         stashAndRemoveBinding(slot)
       }
     }
+    if (allowBlueprint && bindings.blueprint && !referenced.has('blueprint')) {
+      stashAndRemoveBinding('blueprint')
+    }
     if (options.allowPostOnlyResources) {
       if (bindings.video && !referenced.has('video')) {
         stashAndRemoveBinding('video')
-      }
-      if (bindings.blueprint && !referenced.has('blueprint')) {
-        stashAndRemoveBinding('blueprint')
       }
       if (bindings.mod && !referenced.has('mod')) {
         stashAndRemoveBinding('mod')

@@ -10,7 +10,8 @@ import (
 	"DysonSphereBox/helper/modDependence/installer/shared"
 	v2Buffer "DysonSphereBox/helper/modDependence/installer/v2/buffer"
 	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
-	v2Uninstall "DysonSphereBox/helper/modDependence/installer/v2/uninstall"
+	cleanupFile "DysonSphereBox/helper/modDependence/installer/v2/sessioncleanup/file"
+	"DysonSphereBox/helper/modDependence/installer/v2/sessionstate"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,14 +25,11 @@ import (
 func RollbackCopiedFiles(plan []installplan.CopyRollback) {
 	for index := len(plan) - 1; index >= 0; index-- {
 		item := plan[index]
-		if item.Existed {
-			if item.BackupPath != "" {
-				_ = fileops.CopyFile(item.BackupPath, item.TargetPath, 0o644)
-			}
-			continue
-		}
-		_ = os.Remove(item.TargetPath)
-		v2Uninstall.CleanupEmptyInstallParentDirs(item.TargetPath)
+		// 外部文件可能在发布后发生改动，与重启恢复共用相同的摘要和目录校验。
+		_ = cleanupFile.Restore(sessionstate.File{
+			TargetPath: item.TargetPath, TargetExisted: item.Existed, BackupPath: item.BackupPath,
+			BeforeSHA256: item.BeforeSHA256, Sha256: item.WrittenSHA256, WrittenID: item.WrittenID,
+		})
 	}
 }
 

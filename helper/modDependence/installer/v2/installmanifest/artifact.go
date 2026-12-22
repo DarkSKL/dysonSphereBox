@@ -5,7 +5,9 @@ package installmanifest
 // 边界：只更新 manifest，不创建最终 installed file 记录；数据库缺失安装包时返回错误。
 
 import (
+	"DysonSphereBox/helper/modDependence/modownership"
 	"encoding/json"
+	"fmt"
 
 	installConstant "DysonSphereBox/constant/modDependence/install"
 	"DysonSphereBox/helper/modDependence/installer/shared"
@@ -58,7 +60,7 @@ func appendArtifact(packageKey string, componentKey string, files []installplan.
 	}
 	manifest.PreviousComponents = appendComponentSnapshot(db, manifest.PreviousComponents, componentKey)
 	for _, file := range files {
-		evidence := sessionstate.File{PackageKey: file.PackageKey, ComponentKey: file.ComponentKey, SourcePath: file.SourcePath, TargetPath: file.TargetPath, RelativePath: file.RelativePath, Sha256: file.Sha256, FileSize: file.FileSize, TargetExisted: file.TargetExisted, BackupPath: file.BackupPath, PreviousRecords: file.PreviousRecords}
+		evidence := sessionstate.File{PackageKey: file.PackageKey, ComponentKey: file.ComponentKey, SourcePath: file.SourcePath, TargetPath: file.TargetPath, RelativePath: file.RelativePath, Sha256: file.Sha256, FileSize: file.FileSize, TargetExisted: file.TargetExisted, BackupPath: file.BackupPath, BeforeSHA256: file.BeforeSHA256, PendingWrite: true, WrittenID: file.WrittenID, PreviousRecords: file.PreviousRecords}
 		// 每次写入独立保留备份，重复复制和多个组件覆盖同一路径时可以逆序恢复。
 		if file.Tracked {
 			manifest.InstalledFiles = append(manifest.InstalledFiles, evidence)
@@ -67,4 +69,34 @@ func appendArtifact(packageKey string, componentKey string, files []installplan.
 		}
 	}
 	return conflictstate.SaveManifest(packageKey, string(installConstant.StateRunning), record.InstallStage, record.InstallStatus, record.InstallProgress, record.ErrorMessage, &manifest)
+}
+
+// MarkPublished 职责：只有排他发布或原子替换成功后才授权后续撤销。使用：每次文件提交后立即调用。边界：不把只写入了计划的目标当成本次文件。
+func MarkPublished(file installplan.File) error {
+	db, err := shared.RequireDatabase()
+	if err != nil {
+		return err
+	}
+	var record installedModel.ModInstalledPackage
+	if err := db.Where("package_key = ?", file.PackageKey).Take(&record).Error; err != nil {
+		return err
+	}
+	var manifest sessionstate.Manifest
+	if err := json.Unmarshal(record.InstallManifest, &manifest); err != nil {
+		return err
+	}
+	files := manifest.InstalledFiles
+	if !file.Tracked {
+		files = manifest.UntrackedFiles
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("安装文件缺少发布证据")
+	}
+	last := &files[len(files)-1]
+	if !last.PendingWrite || !modownership.SamePublication(last.WrittenID, file.WrittenID) || last.TargetPath != file.TargetPath || last.ComponentKey != file.ComponentKey || last.Sha256 != file.Sha256 {
+		return fmt.Errorf("安装会话与当前文件不一致：%s", file.RelativePath)
+	}
+	last.WrittenID = file.WrittenID
+	last.PendingWrite = false
+	return conflictstate.SaveManifest(file.PackageKey, string(installConstant.StateRunning), record.InstallStage, record.InstallStatus, record.InstallProgress, record.ErrorMessage, &manifest)
 }
