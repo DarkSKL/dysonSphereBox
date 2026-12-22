@@ -69,6 +69,8 @@ const (
 	EventSessionUpdated = "agent:sessionUpdated"
 	// EventTaskUpdated 职责：异步蓝图任务变化事件；使用：聊天页刷新任务卡片；边界：载荷只含 taskId。
 	EventTaskUpdated = "agent:taskUpdated"
+	// EventTraceLog 职责：AI 助手调试轨迹事件；使用：前端 console.log 打印用户输入、API 请求响应与工具调用；边界：不记录 Authorization/API Key。
+	EventTraceLog = "agent:traceLog"
 )
 
 // 会话状态常量组：描述会话运行状态。

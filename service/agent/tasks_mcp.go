@@ -181,12 +181,21 @@ func (s *AgentService) handleTaskNotification(_ context.Context, task agentMCP.T
 	} else if task.Status == agentMCP.TaskCancelled {
 		status = "canceled"
 	}
+	groupID := s.taskGroupOwner(task.TaskID)
+	s.emitTraceLog(TraceLogDTO{
+		SessionID: sessionID,
+		GroupID:   groupID,
+		Kind:      "task_notification",
+		TaskID:    task.TaskID,
+		Output:    content,
+		IsError:   isError,
+	})
 	s.enqueueTerminalTaskNotice(sessionID, ChatMessage{
 		Role:    "notification",
 		Content: content,
 		IsError: isError,
 		Kind:    "system_notice",
-		GroupID: s.taskGroupOwner(task.TaskID),
+		GroupID: groupID,
 		TaskID:  task.TaskID,
 		Status:  status,
 	})

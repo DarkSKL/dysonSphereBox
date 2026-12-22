@@ -73,6 +73,12 @@ type chatResponse struct {
 // Complete 调用模型并返回助手消息。
 // 使用：会话循环每轮调用；边界：超时/网络/非 2xx/响应非法返回中文错误，不泄露密钥与请求头。
 func (c *Client) Complete(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
+	return c.CompleteTraced(ctx, messages, tools, nil)
+}
+
+// CompleteTraced 调用模型并在请求/响应阶段通过 observer 报告可打印轨迹。
+// 使用：会话循环调试日志；边界：observer 不接收 Authorization 头，请求/响应失败仍保持原错误返回语义。
+func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools []ToolDef, observer TraceObserver) (Message, error) {
 	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.Model) == "" {
 		return Message{}, errors.New("模型连接未配置")
 	}
@@ -86,19 +92,50 @@ func (c *Client) Complete(ctx context.Context, messages []Message, tools []ToolD
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
+		msg := fmt.Sprintf("序列化模型请求失败：%v", err)
+		if observer != nil {
+			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Error: msg})
+		}
 		return Message{}, fmt.Errorf("序列化模型请求失败：%w", err)
 	}
 	endpoint := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/") + "/chat/completions"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
+		msg := fmt.Sprintf("构造模型请求失败：%v", err)
+		if observer != nil {
+			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Endpoint: endpoint, RequestJSON: string(payload), Error: msg})
+		}
 		return Message{}, fmt.Errorf("构造模型请求失败：%w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if strings.TrimSpace(c.cfg.APIKey) != "" {
 		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.APIKey))
 	}
+	if observer != nil {
+		observer(TraceEvent{
+			Phase:       TracePhaseRequest,
+			Model:       c.cfg.Model,
+			Endpoint:    endpoint,
+			RequestJSON: string(payload),
+		})
+	}
+	startedAt := time.Now()
 	response, err := c.httpClient.Do(request)
 	if err != nil {
+		msg := fmt.Sprintf("模型请求失败：%v", err)
+		if ctx.Err() != nil {
+			msg = "模型请求已取消"
+		}
+		if observer != nil {
+			observer(TraceEvent{
+				Phase:       TracePhaseError,
+				Model:       c.cfg.Model,
+				Endpoint:    endpoint,
+				DurationMs:  time.Since(startedAt).Milliseconds(),
+				RequestJSON: string(payload),
+				Error:       msg,
+			})
+		}
 		if ctx.Err() != nil {
 			return Message{}, errors.New("模型请求已取消")
 		}
@@ -107,7 +144,29 @@ func (c *Client) Complete(ctx context.Context, messages []Message, tools []ToolD
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
+		msg := fmt.Sprintf("读取模型响应失败：%v", err)
+		if observer != nil {
+			observer(TraceEvent{
+				Phase:        TracePhaseResponse,
+				Model:        c.cfg.Model,
+				Endpoint:     endpoint,
+				HTTPStatus:   response.StatusCode,
+				ResponseJSON: string(raw),
+				DurationMs:   time.Since(startedAt).Milliseconds(),
+				Error:        msg,
+			})
+		}
 		return Message{}, fmt.Errorf("读取模型响应失败：%w", err)
+	}
+	if observer != nil {
+		observer(TraceEvent{
+			Phase:        TracePhaseResponse,
+			Model:        c.cfg.Model,
+			Endpoint:     endpoint,
+			ResponseJSON: string(raw),
+			HTTPStatus:   response.StatusCode,
+			DurationMs:   time.Since(startedAt).Milliseconds(),
+		})
 	}
 	if len(raw) > maxResponseBytes {
 		return Message{}, errors.New("模型响应超过大小上限")

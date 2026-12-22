@@ -280,6 +280,12 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	})
 	s.mu.Unlock()
 	s.emitSessionUpdated(id)
+	s.emitTraceLog(TraceLogDTO{
+		SessionID: id,
+		GroupID:   groupID,
+		Kind:      "user_input",
+		Content:   trimmed,
+	})
 	go s.runLoop(ctx, state)
 	return nil
 }
@@ -308,12 +314,64 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		if state.status != agentConstant.StatusAutoResuming {
 			state.status = agentConstant.StatusThinking
 		}
+		groupID := state.activeGroupID
 		history := s.buildLLMHistoryLocked(state)
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
 
-		reply, err := client.Complete(ctx, history, s.llmToolDefs())
+		apiErrorLogged := false
+		reply, err := client.CompleteTraced(ctx, history, s.llmToolDefs(), func(event llm.TraceEvent) {
+			switch event.Phase {
+			case llm.TracePhaseRequest:
+				s.emitTraceLog(TraceLogDTO{
+					SessionID:   state.id,
+					GroupID:     groupID,
+					Kind:        "api_request",
+					Round:       round + 1,
+					Model:       event.Model,
+					Endpoint:    event.Endpoint,
+					RequestJSON: event.RequestJSON,
+				})
+			case llm.TracePhaseResponse:
+				s.emitTraceLog(TraceLogDTO{
+					SessionID:    state.id,
+					GroupID:      groupID,
+					Kind:         "api_response",
+					Round:        round + 1,
+					Model:        event.Model,
+					Endpoint:     event.Endpoint,
+					HTTPStatus:   event.HTTPStatus,
+					DurationMs:   event.DurationMs,
+					ResponseJSON: event.ResponseJSON,
+					Error:        event.Error,
+					IsError:      event.Error != "",
+				})
+			case llm.TracePhaseError:
+				apiErrorLogged = true
+				s.emitTraceLog(TraceLogDTO{
+					SessionID:  state.id,
+					GroupID:    groupID,
+					Kind:       "api_error",
+					Round:      round + 1,
+					Model:      event.Model,
+					Endpoint:   event.Endpoint,
+					DurationMs: event.DurationMs,
+					Error:      event.Error,
+					IsError:    true,
+				})
+			}
+		})
 		if err != nil {
+			if !apiErrorLogged {
+				s.emitTraceLog(TraceLogDTO{
+					SessionID: state.id,
+					GroupID:   groupID,
+					Kind:      "api_error",
+					Round:     round + 1,
+					Error:     err.Error(),
+					IsError:   true,
+				})
+			}
 			if ctx.Err() != nil {
 				s.cancelRun(state)
 				return
@@ -358,7 +416,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
 
-		for _, call := range reply.ToolCalls {
+		for callIndex, call := range reply.ToolCalls {
 			if ctx.Err() != nil {
 				s.cancelRun(state)
 				return
@@ -368,9 +426,22 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			if len(arguments) == 0 {
 				arguments = json.RawMessage("{}")
 			}
+			step := callIndex + 1
+			s.emitTraceLog(TraceLogDTO{
+				SessionID: state.id,
+				GroupID:   groupID,
+				Kind:      "tool_call",
+				Round:     round + 1,
+				Step:      step,
+				Name:      name,
+				CallID:    call.ID,
+				Arguments: string(arguments),
+			})
 			toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
-			toolContext = agentMCP.WithAgentGroupID(toolContext, state.activeGroupID)
+			toolContext = agentMCP.WithAgentGroupID(toolContext, groupID)
+			toolStartedAt := time.Now()
 			content, isError, callErr := s.callMCPTool(toolContext, name, arguments)
+			toolDurationMs := time.Since(toolStartedAt).Milliseconds()
 			if callErr != nil {
 				content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
 				isError = true
@@ -387,6 +458,24 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 					toolStatus = "waiting_background"
 				}
 			}
+			toolError := ""
+			if callErr != nil {
+				toolError = callErr.Error()
+			}
+			s.emitTraceLog(TraceLogDTO{
+				SessionID:  state.id,
+				GroupID:    groupID,
+				Kind:       "tool_result",
+				Round:      round + 1,
+				Step:       step,
+				Name:       name,
+				CallID:     call.ID,
+				Output:     content,
+				DurationMs: toolDurationMs,
+				Error:      toolError,
+				IsError:    isError,
+				TaskID:     taskID,
+			})
 			s.mu.Lock()
 			s.appendMessageLocked(state, ChatMessage{
 				Role:       "tool",

@@ -7,6 +7,7 @@ import {EventsOn} from '../../../wailsjs/runtime/runtime'
 
 export const AGENT_SESSION_UPDATED_EVENT = 'agent:sessionUpdated'
 export const AGENT_TASK_UPDATED_EVENT = 'agent:taskUpdated'
+export const AGENT_TRACE_LOG_EVENT = 'agent:traceLog'
 
 export interface AgentStatus {
   version: string
@@ -114,6 +115,29 @@ export interface AgentBlueprintTask {
 
 interface AgentSessionUpdatedPayload {
   sessionId?: string
+}
+
+export interface AgentTraceLogEntry {
+  timestamp: number
+  sessionId: string
+  groupId?: string
+  kind: 'user_input' | 'api_request' | 'api_response' | 'api_error' | 'tool_call' | 'tool_result' | 'task_notification' | string
+  round?: number
+  step?: number
+  name?: string
+  callId?: string
+  model?: string
+  endpoint?: string
+  httpStatus?: number
+  durationMs?: number
+  requestJson?: string
+  responseJson?: string
+  arguments?: string
+  output?: string
+  content?: string
+  error?: string
+  isError?: boolean
+  taskId?: string
 }
 
 interface AgentTaskUpdatedPayload {
@@ -237,4 +261,10 @@ export function onAgentSessionUpdated(listener: (payload: AgentSessionUpdatedPay
 // 使用：聊天页挂载时注册；边界：载荷只包含 taskId，收到后拉取任务摘要。
 export function onAgentTaskUpdated(listener: (payload: AgentTaskUpdatedPayload) => void): () => void {
   return EventsOn(AGENT_TASK_UPDATED_EVENT, listener as (...args: unknown[]) => void)
+}
+
+// onAgentTraceLog 订阅调试轨迹日志事件，返回取消订阅函数。
+// 使用：useAgentChat 在页面挂载时注册并通过 console.log 展开打印请求、响应与工具调用。
+export function onAgentTraceLog(listener: (payload: AgentTraceLogEntry) => void): () => void {
+  return EventsOn(AGENT_TRACE_LOG_EVENT, listener as (...args: unknown[]) => void)
 }
