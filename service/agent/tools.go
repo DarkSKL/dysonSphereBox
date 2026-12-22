@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 
 	agentConstant "DysonSphereBox/constant/agent"
-	"DysonSphereBox/helper/agent/llm"
 )
 
 // toolSpec 描述一个内部工具规格。
@@ -32,14 +31,9 @@ type toolSpec struct {
 }
 
 // allToolSpecs 返回全部工具规格（含未授权写入工具）。
-// 使用：ListTools 展示启用状态、ensureHost 过滤注册；边界：顺序稳定，便于前端展示。
+// 使用：ListTools 展示启用状态、ensureHost 过滤注册；边界：来自 @mcp:tool 注释生成的注册表，顺序稳定。
 func (s *AgentService) allToolSpecs() []toolSpec {
-	specs := make([]toolSpec, 0, 40)
-	specs = append(specs, s.environmentToolSpecs()...)
-	specs = append(specs, s.modToolSpecs()...)
-	specs = append(specs, s.blueprintToolSpecs()...)
-	specs = append(specs, s.multiplayerToolSpecs()...)
-	return specs
+	return s.generatedToolSpecs()
 }
 
 // enabledToolSpecs 返回当前权限下允许注册的工具规格。
@@ -53,16 +47,6 @@ func (s *AgentService) enabledToolSpecs() []toolSpec {
 		}
 	}
 	return enabled
-}
-
-// llmToolsFromSpecs 将工具规格转换为 LLM 工具定义。
-// 使用：未建立 Host 时的降级场景与测试；边界：不执行工具。
-func (s *AgentService) llmToolsFromSpecs(specs []toolSpec) []llm.ToolDef {
-	definitions := make([]llm.ToolDef, 0, len(specs))
-	for _, spec := range specs {
-		definitions = append(definitions, llm.ToolDef{Name: spec.Name, Description: spec.Description, Parameters: spec.InputSchema})
-	}
-	return definitions
 }
 
 // readOnlySpec 构造只读工具规格。

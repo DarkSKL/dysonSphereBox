@@ -62,6 +62,10 @@ if errorlevel 1 (
 
 echo.
 echo Version: %VERSION%   Model mode: %MODEL_COMPRESSION_MODE%
+echo [0/3] Generating MCP tool registry ...
+go generate ./service/agent
+if errorlevel 1 goto generate_failed
+
 echo [1/3] Building Windows amd64 and compressed frontend ...
 rem 使用独立输出文件，保留正在运行的默认 EXE、数据库和资源库。
 call wails build -m -nosyncgomod -platform windows/amd64 -o DysonSphereBox-release-amd64.exe -ldflags "-X DysonSphereBox/core.Version=%VERSION%"
@@ -88,6 +92,11 @@ exit /b 0
 :usage
 echo Usage: %~nx0 [vX.Y.Z] [1^|2^|3^|quality^|balanced^|compact]
 exit /b 2
+
+:generate_failed
+echo [ERROR] MCP tool registry generation failed.
+popd
+exit /b 1
 
 :build_failed
 echo [ERROR] Wails build failed. Existing release files were preserved.

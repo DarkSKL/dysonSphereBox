@@ -1,0 +1,846 @@
+[
+  {
+    "name": "get_app_status",
+    "description": "获取应用版本、配置状态、资源库计数与无头服务器状态摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_environment_overview",
+    "description": "获取本地资源库 Mod、蓝图、存档数量与环境目录摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_blueprints",
+    "description": "查询本地蓝图与文件夹列表",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "parentId": {
+          "maxLength": 120,
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_saves",
+    "description": "查询本机存档列表",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_datasets",
+    "description": "列出可用量化数据集（一期仅原版）",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "describe_dataset",
+    "description": "查询数据集摘要与匹配物品列表，不返回全量配方",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_headless_status",
+    "description": "查询 Nebula 无头服务器环境与进程状态摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "read_headless_log",
+    "description": "读取无头服务器日志尾部，最多 200 行且返回文本不超过 4 KiB",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "default": 80,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "search_mods",
+    "description": "搜索 Thunderstore Mod，返回分页摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "keyword": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 10,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keyword"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_installed_mods",
+    "description": "查询已安装 Mod 列表（最多 100 条）",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_install_progress",
+    "description": "查询安装进度与冲突快照",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "check_mod_updates",
+    "description": "检查已安装 Thunderstore Mod 的可用更新",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_environment_mods",
+    "description": "查询本地资源库 Mod 条目及其 itemId 与启用状态",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "install_mod",
+    "description": "从 Thunderstore 解析并安装指定 Mod，支持取消",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "namespace": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "continue_install",
+    "description": "继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "overwrite",
+            "skip",
+            "fail"
+          ],
+          "type": "string"
+        },
+        "packageKey": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "packageKey",
+        "action"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cancel_install",
+    "description": "取消指定 packageKey 的安装",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "packageKey": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "packageKey"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_mod",
+    "description": "将已安装的 Thunderstore Mod 更新到最新可用版本",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "packageKey": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "packageKey"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "uninstall_mod",
+    "description": "卸载已安装的 Mod",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "packageKey": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "packageKey"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "enable_mod",
+    "description": "启用本地资源库中的 Mod 并同步到游戏目录",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "disable_mod",
+    "description": "禁用本地资源库中的 Mod",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "start_headless",
+    "description": "启动 Nebula 无头服务器，前置条件不满足时返回现有错误",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "stop_headless",
+    "description": "停止 Nebula 无头服务器",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "solve_production",
+    "description": "按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "enum": [
+            "Vanilla"
+          ],
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "maxLength": 60,
+                "type": "string"
+              },
+              "itemId": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rateExact": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "ratePerMinute": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "targets"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "start_blueprint_generation",
+    "description": "启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "density": {
+          "default": "standard",
+          "enum": [
+            "standard",
+            "dense"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "default": 1,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 60,
+          "type": "string"
+        },
+        "parentId": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "planId": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "saveName": {
+          "maxLength": 100,
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_blueprint_generation",
+    "description": "兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "taskId": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cancel_blueprint_generation",
+    "description": "取消异步蓝图生成任务并丢弃结果",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "taskId": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "save_generated_blueprint",
+    "description": "将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试",
+    "domain": "blueprint",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "type": "string"
+        },
+        "parentId": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "taskId": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_multiplayer_state",
+    "description": "查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_lobby_rooms",
+    "description": "查询公开大厅房间列表",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "keyword": {
+          "maxLength": 100,
+          "type": "string"
+        },
+        "order": {
+          "default": "desc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sort": {
+          "default": "createdAt",
+          "enum": [
+            "createdAt",
+            "memberCount"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "resolve_room",
+    "description": "预览指定房间摘要与是否需要密码（roomId 与 inviteCode 二选一）",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "inviteCode": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "roomId": {
+          "maxLength": 120,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "connect_multiplayer",
+    "description": "建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "disconnect_multiplayer",
+    "description": "断开联机控制链路并停止自动重连",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_room",
+    "description": "以当前账号创建联机房间并等待房间就绪；名称可省略自动生成，密码不会回显",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "maxMembers": {
+          "default": 8,
+          "maximum": 16,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "password": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "ports": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "default": 1,
+                "maximum": 32,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "label": {
+                "maxLength": 16,
+                "type": "string"
+              },
+              "port": {
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "proto": {
+                "enum": [
+                  "tcp",
+                  "udp",
+                  "both"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "proto",
+              "port"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "visibility": {
+          "default": "public",
+          "enum": [
+            "public",
+            "private"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "join_room",
+    "description": "通过房间 ID 或邀请码加入房间并等待本地房间状态就绪；密码不会回显",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "inviteCode": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "password": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "roomId": {
+          "maxLength": 120,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "invite_room",
+    "description": "房主为当前房间生成邀请码并返回邀请码与链接",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "leave_room",
+    "description": "以成员身份退出当前房间",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "close_room",
+    "description": "房主关闭当前房间并解散成员连接",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "kick_member",
+    "description": "房主将指定 userId 的成员踢出当前房间",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "userId": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "userId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "retry_link",
+    "description": "成员手动重试当前房间的数据链路连接",
+    "domain": "multiplayer",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  }
+]

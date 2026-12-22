@@ -91,49 +91,15 @@ var blueprintItemAliases = map[string]string{
 	"紫块": "钛晶石", "绿晶": "有机晶体", "蓝晶": "金刚石",
 }
 
-// blueprintToolSpecs 返回蓝图量化与异步生成工具规格。
-// 使用：allToolSpecs 汇总；边界：写入工具在蓝图写入权限关闭时不注册。
-func (s *AgentService) blueprintToolSpecs() []toolSpec {
-	taskIDSchema := agentToolkit.Schema(map[string]any{
-		"taskId": map[string]any{"type": "string", "minLength": 1, "maxLength": 80},
-	}, "taskId")
-	return []toolSpec{
-		s.writeSpec("solve_production", "按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成", agentConstant.DomainBlueprint, false, agentToolkit.Schema(map[string]any{
-			"targets": map[string]any{
-				"type": "array", "minItems": 1, "maxItems": 20,
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"item":          map[string]any{"type": "string", "maxLength": 60},
-						"itemId":        map[string]any{"type": "integer", "minimum": 0},
-						"ratePerMinute": map[string]any{"type": "number", "exclusiveMinimum": 0},
-						"rateExact":     map[string]any{"type": "string", "maxLength": 256},
-					},
-					"additionalProperties": false,
-				},
-			},
-			"dataset": map[string]any{"type": "string", "enum": []string{"Vanilla"}},
-		}, "targets"), s.toolSolveProduction),
-		s.writeSpec("start_blueprint_generation", "启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint", agentConstant.DomainBlueprint, false, agentToolkit.Schema(map[string]any{
-			"planId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 120},
-			"mode":     map[string]any{"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
-			"density":  map[string]any{"type": "string", "enum": []string{"standard", "dense"}, "default": "standard"},
-			"name":     map[string]any{"type": "string", "maxLength": 60},
-			"saveName": map[string]any{"type": "string", "maxLength": 100},
-			"parentId": map[string]any{"type": "string", "maxLength": 200},
-		}, "planId"), s.toolStartBlueprintGeneration),
-		s.readOnlySpec("get_blueprint_generation", "兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知", taskIDSchema, s.toolGetBlueprintGeneration),
-		s.writeSpec("cancel_blueprint_generation", "取消异步蓝图生成任务并丢弃结果", agentConstant.DomainBlueprint, false, taskIDSchema, s.toolCancelBlueprintGeneration),
-		s.writeSpec("save_generated_blueprint", "将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试", agentConstant.DomainBlueprint, true, agentToolkit.Schema(map[string]any{
-			"taskId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 80},
-			"name":     map[string]any{"type": "string", "maxLength": 100},
-			"parentId": map[string]any{"type": "string", "maxLength": 200},
-		}, "taskId"), s.toolSaveGeneratedBlueprint),
-	}
-}
-
 // toolSolveProduction 解析目标物品并执行量化求解。
 // 使用：solve_production；边界：只支持原版 Vanilla 数据集，物品歧义时返回候选，不把完整 plan 返回给模型。
+// @mcp:tool
+// @mcp:name solve_production
+// @mcp:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaSolveProduction
 func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -200,6 +166,13 @@ func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMes
 
 // toolStartBlueprintGeneration 创建并启动异步蓝图生成任务。
 // 使用：start_blueprint_generation；边界：先取消旧任务；声明 Tasks 扩展的客户端收到任务句柄，否则降级返回旧任务摘要。
+// @mcp:tool
+// @mcp:name start_blueprint_generation
+// @mcp:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaStartBlueprintGeneration
 func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -285,6 +258,12 @@ func blueprintTaskVisibleToContext(ctx context.Context, task blueprintTask) bool
 
 // toolGetBlueprintGeneration 查询异步蓝图任务摘要。
 // 使用：get_blueprint_generation（兼容/复查）；边界：任务不存在、已过期或无权限返回明确错误。
+// @mcp:tool
+// @mcp:name get_blueprint_generation
+// @mcp:description 兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaTaskID
 func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	var input taskIDArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -304,6 +283,13 @@ func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json
 
 // toolCancelBlueprintGeneration 取消异步蓝图任务。
 // 使用：cancel_blueprint_generation；边界：底层生成无法立即中止，仅标记任务取消并丢弃结果。
+// @mcp:tool
+// @mcp:name cancel_blueprint_generation
+// @mcp:description 取消异步蓝图生成任务并丢弃结果
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive false
+// @mcp:schema schemaTaskID
 func (s *AgentService) toolCancelBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -333,6 +319,13 @@ func (s *AgentService) toolCancelBlueprintGeneration(ctx context.Context, args j
 
 // toolSaveGeneratedBlueprint 保存或重试保存已生成的蓝图。
 // 使用：save_generated_blueprint；边界：不返回或记录完整蓝图文本；保存成功后释放任务内存中的蓝图文本。
+// @mcp:tool
+// @mcp:name save_generated_blueprint
+// @mcp:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
+// @mcp:domain blueprint
+// @mcp:access write
+// @mcp:destructive true
+// @mcp:schema schemaSaveGeneratedBlueprint
 func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")

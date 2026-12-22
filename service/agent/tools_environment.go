@@ -51,37 +51,14 @@ type readHeadlessLogArgs struct {
 	Lines int `json:"lines"`
 }
 
-// environmentToolSpecs 返回环境与只读状态类工具规格。
-// 使用：allToolSpecs 汇总；边界：全部为只读工具。
-func (s *AgentService) environmentToolSpecs() []toolSpec {
-	empty := agentToolkit.Schema(map[string]any{})
-	querySchema := agentToolkit.Schema(map[string]any{
-		"query": map[string]any{"type": "string", "maxLength": 100},
-	})
-	return []toolSpec{
-		s.readOnlySpec("get_app_status", "获取应用版本、配置状态、资源库计数与无头服务器状态摘要", empty, s.toolGetAppStatus),
-		s.readOnlySpec("list_environment_overview", "获取本地资源库 Mod、蓝图、存档数量与环境目录摘要", empty, s.toolListEnvironmentOverview),
-		s.readOnlySpec("list_blueprints", "查询本地蓝图与文件夹列表", agentToolkit.Schema(map[string]any{
-			"parentId": map[string]any{"type": "string", "maxLength": 120},
-			"query":    map[string]any{"type": "string", "maxLength": 100},
-		}), s.toolListBlueprints),
-		s.readOnlySpec("list_saves", "查询本机存档列表", querySchema, s.toolListSaves),
-		s.readOnlySpec("list_datasets", "列出可用量化数据集（一期仅原版）", empty, s.toolListDatasets),
-		s.readOnlySpec("describe_dataset", "查询数据集摘要与匹配物品列表，不返回全量配方", agentToolkit.Schema(map[string]any{
-			"key":   map[string]any{"type": "string", "maxLength": 64},
-			"query": map[string]any{"type": "string", "maxLength": 100},
-			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
-		}), s.toolDescribeDataset),
-		s.readOnlySpec("get_headless_status", "查询 Nebula 无头服务器环境与进程状态摘要", empty, s.toolGetHeadlessStatus),
-		s.readOnlySpec("read_headless_log", "读取无头服务器日志尾部，最多 200 行且返回文本不超过 4 KiB", agentToolkit.Schema(map[string]any{
-			"source": map[string]any{"type": "string", "maxLength": 64},
-			"lines":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 80},
-		}), s.toolReadHeadlessLog),
-	}
-}
-
 // toolGetAppStatus 返回应用与运行环境总览。
 // 使用：get_app_status；边界：环境或开服检测失败时在摘要中给出错误文本，不 panic。
+// @mcp:tool
+// @mcp:name get_app_status
+// @mcp:description 获取应用版本、配置状态、资源库计数与无头服务器状态摘要
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
 func (s *AgentService) toolGetAppStatus(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
 		return nil, err
@@ -122,6 +99,12 @@ func (s *AgentService) toolGetAppStatus(ctx context.Context, args json.RawMessag
 
 // toolListEnvironmentOverview 返回资源库概览摘要。
 // 使用：list_environment_overview；边界：不返回完整路径列表，根目录未确认时返回服务错误。
+// @mcp:tool
+// @mcp:name list_environment_overview
+// @mcp:description 获取本地资源库 Mod、蓝图、存档数量与环境目录摘要
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
 func (s *AgentService) toolListEnvironmentOverview(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
 		return nil, err
@@ -156,6 +139,12 @@ func (s *AgentService) toolListEnvironmentOverview(ctx context.Context, args jso
 
 // toolListBlueprints 返回本地蓝图摘要列表。
 // 使用：list_blueprints；边界：最多返回 50 条，超出标记 truncated。
+// @mcp:tool
+// @mcp:name list_blueprints
+// @mcp:description 查询本地蓝图与文件夹列表
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaListBlueprints
 func (s *AgentService) toolListBlueprints(ctx context.Context, args json.RawMessage) (any, error) {
 	var input blueprintListArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -190,6 +179,12 @@ func (s *AgentService) toolListBlueprints(ctx context.Context, args json.RawMess
 
 // toolListSaves 返回本机存档摘要列表。
 // 使用：list_saves；边界：最多 50 条，仅返回 ID、名称与修改时间。
+// @mcp:tool
+// @mcp:name list_saves
+// @mcp:description 查询本机存档列表
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaQuery
 func (s *AgentService) toolListSaves(ctx context.Context, args json.RawMessage) (any, error) {
 	var input queryArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -219,6 +214,12 @@ func (s *AgentService) toolListSaves(ctx context.Context, args json.RawMessage) 
 
 // toolListDatasets 返回可用数据集摘要。
 // 使用：list_datasets；边界：加载失败返回 Status 错误。
+// @mcp:tool
+// @mcp:name list_datasets
+// @mcp:description 列出可用量化数据集（一期仅原版）
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
 func (s *AgentService) toolListDatasets(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
 		return nil, err
@@ -242,6 +243,12 @@ func (s *AgentService) toolListDatasets(ctx context.Context, args json.RawMessag
 
 // toolDescribeDataset 返回数据集摘要与匹配物品。
 // 使用：describe_dataset；边界：仅支持原版数据集，最多返回 50 条物品且不返回配方。
+// @mcp:tool
+// @mcp:name describe_dataset
+// @mcp:description 查询数据集摘要与匹配物品列表，不返回全量配方
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaDescribeDataset
 func (s *AgentService) toolDescribeDataset(ctx context.Context, args json.RawMessage) (any, error) {
 	var input describeDatasetArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -293,6 +300,12 @@ func (s *AgentService) toolDescribeDataset(ctx context.Context, args json.RawMes
 
 // toolGetHeadlessStatus 返回无头服务器状态摘要。
 // 使用：get_headless_status；边界：检测失败返回服务错误。
+// @mcp:tool
+// @mcp:name get_headless_status
+// @mcp:description 查询 Nebula 无头服务器环境与进程状态摘要
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaEmpty
 func (s *AgentService) toolGetHeadlessStatus(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
 		return nil, err
@@ -325,6 +338,12 @@ func (s *AgentService) toolGetHeadlessStatus(ctx context.Context, args json.RawM
 
 // toolReadHeadlessLog 读取无头服务器日志尾部。
 // 使用：read_headless_log；边界：最多 200 行，返回文本不超过 4 KiB 并带截断标记。
+// @mcp:tool
+// @mcp:name read_headless_log
+// @mcp:description 读取无头服务器日志尾部，最多 200 行且返回文本不超过 4 KiB
+// @mcp:domain read
+// @mcp:access read
+// @mcp:schema schemaReadHeadlessLog
 func (s *AgentService) toolReadHeadlessLog(ctx context.Context, args json.RawMessage) (any, error) {
 	var input readHeadlessLogArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
