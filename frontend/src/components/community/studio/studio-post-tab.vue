@@ -51,6 +51,7 @@ const session = useStudioPostSession({
   revisionFeedback: () => props.tab.revisionFeedback,
   localDraftId: props.tab.localDraftId,
   initialCategoryId: props.tab.initialCategoryId,
+  tourDemo: props.tab.isTourDemo,
 })
 
 const {draft, resolvedCoverState, enabledCategories, muteStatus, isDirty, postModerationFeedback, editingReviewFeedback} = session
@@ -65,6 +66,14 @@ watch(
 watch(
   () => [draft.title, draft.editingPostId, draft.loadingEditDetail, isDirty.value, draft.submitting, draft.localDraftId] as const,
   ([title, editingId, loading, dirty, submitting, localDraftId]) => {
+    if (props.tab.isTourDemo) {
+      updateStudioTab(props.tab.id, {
+        title: '引导示例 · 帖子',
+        dirty: false,
+        submitting: false,
+      })
+      return
+    }
     const trimmed = title.trim()
     const resolvedTitle = trimmed || (loading ? '读取帖子中…' : editingId > 0 ? `编辑帖子 #${editingId}` : '未命名帖子')
     updateStudioTab(props.tab.id, {

@@ -52,6 +52,8 @@ const props = withDefaults(defineProps<{
   readonly editorMode: DocEditorMode
   readonly showSourcePreview?: boolean
   readonly disabled: boolean
+  readonly loading?: boolean
+  readonly reserveDetailSpace?: boolean
   readonly imageCount: number
   readonly maxImages: number
   readonly videoCount?: number
@@ -390,44 +392,44 @@ const formatBandRef = ref<HTMLElement | null>(null)
 const actionsBandRef = ref<HTMLElement | null>(null)
 const isTwoRow = ref(false)
 
-const SINGLE_ROW_PAD_X = 32
-const BAND_GAP = 4
-const GROUP_GAP = 2
-const SEP_OCCUPIED_WIDTH = 11 // 1px 竖线 + 左右各 5px 外边距
-const BAND_SEP_OCCUPIED_WIDTH = SEP_OCCUPIED_WIDTH + BAND_GAP * 2
-
 let toolbarResizeObserver: ResizeObserver | null = null
 let layoutMeasureRaf: number | null = null
 
 function measureBandSingleRowWidth(band: HTMLElement | null): number {
   if (!band) return 0
+  const gap = parseFloat(getComputedStyle(band).columnGap)
   let total = 0
-  const children = Array.from(band.children) as HTMLElement[]
-  children.forEach((child, idx) => {
-    if (idx > 0) total += BAND_GAP
+  for (const [index, child] of Array.from(band.children).entries()) {
+    if (!(child instanceof HTMLElement)) continue
+    if (index > 0) total += gap
+    const style = getComputedStyle(child)
     if (child.classList.contains('tool-sep')) {
-      total += SEP_OCCUPIED_WIDTH
-      return
+      total += child.offsetWidth + parseFloat(style.marginLeft) + parseFloat(style.marginRight)
+      continue
     }
-    const items = Array.from(child.children) as HTMLElement[]
-    items.forEach((item, itemIdx) => {
-      if (itemIdx > 0) total += GROUP_GAP
-      total += item.getBoundingClientRect().width
-    })
-  })
+    const items = Array.from(child.children)
+    for (const [itemIndex, item] of items.entries()) {
+      if (!(item instanceof HTMLElement)) continue
+      if (itemIndex > 0) total += parseFloat(style.columnGap)
+      total += item.offsetWidth
+    }
+  }
   return total
 }
 
 function updateToolbarLayout(): void {
   const host = toolbarRef.value
   if (!host || host.clientWidth <= 0) return
-  if (host.closest('[inert]')) return
+  if (host.parentElement?.closest('[inert]')) return
   const formatWidth = measureBandSingleRowWidth(formatBandRef.value)
   const actionsWidth = measureBandSingleRowWidth(actionsBandRef.value)
   if (formatWidth <= 0 || actionsWidth <= 0) return
-  const requiredSingleRowWidth = Math.ceil(
-    formatWidth + actionsWidth + BAND_SEP_OCCUPIED_WIDTH + SINGLE_ROW_PAD_X + 2,
-  )
+  // 控件和宿主都使用布局像素，避免与缩放后的视觉宽度混用。留出少量余量吸收 offsetWidth 的取整。
+  const style = getComputedStyle(host)
+  const requiredSingleRowWidth = formatWidth + actionsWidth
+    + 2 * parseFloat(style.getPropertyValue('--toolbar-single-padding'))
+    + 2 * parseFloat(style.getPropertyValue('--toolbar-gap'))
+    + 1 + 2 * parseFloat(style.getPropertyValue('--toolbar-sep-margin')) + 4
   isTwoRow.value = requiredSingleRowWidth > host.clientWidth
 }
 
@@ -451,16 +453,24 @@ watch(
     props.showEmbed,
     props.showSurvey,
     props.showCodex,
+    props.reserveDetailSpace,
+    props.showMention,
+    props.showVideo,
+    props.showGameResources,
+    props.showCover,
+    props.showModeToggle,
     props.embedCount,
+    props.maxEmbeds,
     props.surveyCount,
+    props.maxSurveys,
     props.codexCount,
     coverModeShortTag.value,
     props.textStyle.fontFamily,
     activeHeadingLabel.value,
+    props.maxImages,
   ],
-  () => {
-    void nextTick(scheduleLayoutMeasure)
-  },
+  updateToolbarLayout,
+  {flush: 'post'},
 )
 
 onMounted(() => {
@@ -501,13 +511,19 @@ onBeforeUnmount(() => {
   <div
     ref="toolbarRef"
     class="doc-toolbar"
-    :class="{'is-disabled': disabled, 'is-two-row': isTwoRow}"
+    :class="{
+      'is-disabled': disabled && !loading,
+      'is-two-row': isTwoRow,
+      'is-loading': loading,
+      'has-detail-slots': reserveDetailSpace,
+    }"
+    :inert="loading"
     role="toolbar"
     aria-label="文档格式工具栏"
   >
     <div class="toolbar-rail">
       <!-- 第一功能带：历史、标题层级、字体/字色/行内样式、段落块与行内插入 -->
-      <div ref="formatBandRef" class="toolbar-band is-format">
+      <div ref="formatBandRef" class="toolbar-band is-format" data-tour="studio-editor-toolbar-format">
         <!-- 历史操作（仅可视化模式可用） -->
         <div v-if="editorMode === 'wysiwyg'" class="tool-group">
           <button
@@ -745,7 +761,7 @@ onBeforeUnmount(() => {
       <span v-if="!isTwoRow" class="tool-sep is-band-sep" aria-hidden="true" />
 
       <!-- 第二功能带：游戏资源插入、帖子封面设置与编辑模式切换 -->
-      <div ref="actionsBandRef" class="toolbar-band is-actions">
+      <div ref="actionsBandRef" class="toolbar-band is-actions" data-tour="studio-editor-toolbar-actions">
         <div class="tool-group is-insert">
           <button
             type="button"
@@ -757,7 +773,11 @@ onBeforeUnmount(() => {
           >
             <ImageIcon :size="14" :stroke-width="1.85" />
             <span>图片</span>
-            <span v-if="!isUnlimitedImages || imageCount > 0" class="chip-count type-mono">
+            <span
+              v-if="reserveDetailSpace || !isUnlimitedImages || imageCount > 0"
+              class="chip-count type-mono"
+              :class="{'is-empty': isUnlimitedImages && !imageCount, 'is-ratio': !isUnlimitedImages}"
+            >
               {{ isUnlimitedImages ? imageCount : `${imageCount}/${maxImages}` }}
             </span>
           </button>
@@ -773,7 +793,7 @@ onBeforeUnmount(() => {
           >
             <Film :size="14" :stroke-width="1.85" />
             <span>视频</span>
-            <span v-if="resolvedVideoCount > 0" class="chip-count type-mono">{{ resolvedVideoCount }}</span>
+            <span v-if="reserveDetailSpace || resolvedVideoCount > 0" class="chip-count type-mono" :class="{'is-empty': !resolvedVideoCount}">{{ resolvedVideoCount }}</span>
           </button>
 
           <template v-if="showGameResources">
@@ -787,7 +807,7 @@ onBeforeUnmount(() => {
             >
               <FileCode2 :size="14" :stroke-width="1.85" />
               <span>蓝图</span>
-              <span v-if="resolvedBlueprintCount > 0" class="chip-count type-mono">{{ resolvedBlueprintCount }}</span>
+              <span v-if="reserveDetailSpace || resolvedBlueprintCount > 0" class="chip-count type-mono" :class="{'is-empty': !resolvedBlueprintCount}">{{ resolvedBlueprintCount }}</span>
             </button>
 
             <button
@@ -800,7 +820,7 @@ onBeforeUnmount(() => {
             >
               <Package :size="14" :stroke-width="1.85" />
               <span>模组</span>
-              <span v-if="resolvedModCount > 0" class="chip-count type-mono">{{ resolvedModCount }}</span>
+              <span v-if="reserveDetailSpace || resolvedModCount > 0" class="chip-count type-mono" :class="{'is-empty': !resolvedModCount}">{{ resolvedModCount }}</span>
             </button>
 
             <button
@@ -813,7 +833,7 @@ onBeforeUnmount(() => {
             >
               <FileArchive :size="14" :stroke-width="1.85" />
               <span>存档</span>
-              <span v-if="resolvedSaveCount > 0" class="chip-count type-mono">{{ resolvedSaveCount }}</span>
+              <span v-if="reserveDetailSpace || resolvedSaveCount > 0" class="chip-count type-mono" :class="{'is-empty': !resolvedSaveCount}">{{ resolvedSaveCount }}</span>
             </button>
           </template>
 
@@ -828,7 +848,11 @@ onBeforeUnmount(() => {
           >
             <Globe :size="14" :stroke-width="1.85" />
             <span>网页</span>
-            <span v-if="embedCount > 0" class="chip-count type-mono">{{ maxEmbeds > 0 ? `${embedCount}/${maxEmbeds}` : embedCount }}</span>
+            <span
+              v-if="reserveDetailSpace || embedCount > 0"
+              class="chip-count type-mono"
+              :class="{'is-empty': !embedCount, 'is-ratio': maxEmbeds > 0}"
+            >{{ maxEmbeds > 0 ? `${embedCount}/${maxEmbeds}` : embedCount }}</span>
           </button>
 
           <button
@@ -842,7 +866,11 @@ onBeforeUnmount(() => {
           >
             <BarChart3 :size="14" :stroke-width="1.85" />
             <span>收集表</span>
-            <span v-if="surveyCount > 0" class="chip-count type-mono">{{ maxSurveys > 0 ? `${surveyCount}/${maxSurveys}` : surveyCount }}</span>
+            <span
+              v-if="reserveDetailSpace || surveyCount > 0"
+              class="chip-count type-mono"
+              :class="{'is-empty': !surveyCount, 'is-ratio': maxSurveys > 0}"
+            >{{ maxSurveys > 0 ? `${surveyCount}/${maxSurveys}` : surveyCount }}</span>
           </button>
 
           <button
@@ -856,7 +884,7 @@ onBeforeUnmount(() => {
           >
             <BookOpen :size="14" :stroke-width="1.85" />
             <span>图鉴</span>
-            <span v-if="codexCount > 0" class="chip-count type-mono">{{ codexCount }}</span>
+            <span v-if="reserveDetailSpace || codexCount > 0" class="chip-count type-mono" :class="{'is-empty': !codexCount}">{{ codexCount }}</span>
           </button>
         </div>
 
@@ -888,7 +916,7 @@ onBeforeUnmount(() => {
               >
                 <ImagePlus :size="14" :stroke-width="1.85" class="cover-trigger-icon" />
                 <span>封面</span>
-                <span v-if="coverModeShortTag" class="cover-state-tag">{{ coverModeShortTag }}</span>
+                <span v-if="reserveDetailSpace || coverModeShortTag" class="cover-state-tag">{{ coverModeShortTag }}</span>
               </button>
             </template>
 
@@ -1026,10 +1054,14 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .doc-toolbar {
+  --toolbar-single-padding: 16px;
+  --toolbar-gap: 4px;
+  --toolbar-sep-margin: 5px;
+  container: forum-editor-toolbar / inline-size;
   flex-shrink: 0;
   border-bottom: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel-elevated);
-  padding: 0 16px;
+  padding: 0 var(--toolbar-single-padding);
 
   &.is-disabled {
     opacity: 0.65;
@@ -1050,7 +1082,7 @@ onBeforeUnmount(() => {
       width: 100%;
       flex-wrap: wrap;
       row-gap: 4px;
-      gap: 4px;
+      gap: var(--toolbar-gap);
       min-height: 36px;
       padding: 4px 12px;
 
@@ -1059,10 +1091,72 @@ onBeforeUnmount(() => {
       }
     }
 
-    .tool-group.is-insert {
+    .tool-group {
+      max-width: 100%;
       flex-wrap: wrap;
       justify-content: center;
     }
+  }
+}
+
+// 小窗口让每个按钮参与换行，避免整组移到下一行后挤占纸面高度。
+@container forum-editor-toolbar (max-width: 680px) {
+  .doc-toolbar.is-two-row .toolbar-band {
+    padding-inline: 8px;
+
+    .tool-group {
+      display: contents;
+    }
+
+    .tool-sep {
+      visibility: hidden;
+      margin-inline: 0;
+    }
+  }
+}
+
+// 高倍率且窗口较矮时，两条工具带各自滚动，给正文保留足够的可视高度。
+@container forum-post-editor (max-height: 410px) {
+  @container forum-editor-toolbar (max-width: 580px) {
+    .doc-toolbar.is-two-row .toolbar-band {
+      flex-wrap: nowrap;
+      justify-content: safe center;
+      overflow-x: auto;
+      overflow-y: hidden;
+
+      .tool-group {
+        display: inline-flex;
+        flex-wrap: nowrap;
+        max-width: none;
+      }
+
+      .tool-sep {
+        visibility: visible;
+        margin-inline: var(--toolbar-sep-margin);
+      }
+    }
+  }
+}
+
+// 保留真实按钮的盒尺寸与分组位置，只替换按钮表面，加载结束时布局无需重新挂载。
+.doc-toolbar.is-loading .tool-group :deep(button) {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  color: transparent;
+  opacity: 1;
+
+  > * {
+    visibility: hidden;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 4px 2px;
+    border: 1px solid var(--ds-border-subtle);
+    border-radius: 4px;
+    background: var(--ds-skel-soft);
   }
 }
 
@@ -1070,7 +1164,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: var(--toolbar-gap);
   min-height: 40px;
   width: 100%;
   margin: 0 auto;
@@ -1080,7 +1174,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: var(--toolbar-gap);
   flex-shrink: 0;
   box-sizing: border-box;
 }
@@ -1090,12 +1184,16 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+
+  > :deep(*) {
+    flex-shrink: 0;
+  }
 }
 
 .tool-sep {
   width: 1px;
   height: 16px;
-  margin: 0 5px;
+  margin: 0 var(--toolbar-sep-margin);
   background: var(--ds-border-default);
   flex-shrink: 0;
 }
@@ -1219,6 +1317,26 @@ onBeforeUnmount(() => {
 .cover-state-tag {
   font-size: 11px;
   color: var(--ds-text-muted);
+}
+
+// 原稿返回前也保留计数和封面状态的位置，让两条工具带按同一宽度排布。
+.has-detail-slots {
+  .chip-count {
+    min-width: 2ch;
+    font-variant-numeric: tabular-nums;
+
+    &.is-ratio {
+      min-width: 5ch;
+    }
+
+    &.is-empty {
+      visibility: hidden;
+    }
+  }
+
+  .cover-state-tag {
+    min-width: 2em;
+  }
 }
 
 .insert-chip.is-bound .chip-count,

@@ -45,6 +45,7 @@ export function useStudioPostSession(options: {
   readonly postId?: number
   readonly localDraftId?: number
   readonly initialCategoryId?: number
+  readonly tourDemo?: boolean
 }) {
   const message = useMessage()
   const postModerationFeedback = ref<ModerationFeedback | null>(null)
@@ -261,6 +262,7 @@ export function useStudioPostSession(options: {
   }
 
   async function saveCurrentDraft(): Promise<void> {
+    if (options.tourDemo) return
     if (draft.editingPostId > 0 || draft.savingDraft || draft.submitting || draft.croppingCover) return
     if (draft.bodyFormat !== 'plain') {
       pruneAndReleaseUnreferencedBindings(draft.body, draft.bindings, true)
@@ -302,6 +304,7 @@ export function useStudioPostSession(options: {
   }
 
   async function submitPost(): Promise<CreatorStudioReceipt | null> {
+    if (options.tourDemo) return null
     if (draft.submitting || draft.croppingCover || draft.loadingEditDetail) return null
     if (!draft.categoryId) {
       message.warning('请选择帖子分类')
@@ -477,7 +480,19 @@ export function useStudioPostSession(options: {
 
   // 初始化当前标签会话
   void syncForumLimits(false)
-  if (options.postId && options.postId > 0) {
+  if (options.tourDemo) {
+    draft.title = '戴森球高密矩阵产线攻略（引导示例）'
+    draft.body = [
+      '## 一、产线规划与核心指标',
+      '',
+      '在正文中可直接输入 `/` 唤起快捷指令，快速插入标题、表格、双栏排版、蓝图、模组、游戏图鉴与社区表情 [[emoji:icarus:idea]]。',
+      '',
+      '## 二、蓝图部署与供电说明',
+      '',
+      '支持直接拖入或粘贴本地图片，左侧目录栏会自动同步章节结构，右侧检查器负责封面、板块与发布自检 [[emoji:icarus:like]]。',
+    ].join('\n')
+    markClean()
+  } else if (options.postId && options.postId > 0) {
     void loadEditPost(options.postId)
   } else if (options.localDraftId && options.localDraftId > 0) {
     void loadLocalDraft(options.localDraftId)

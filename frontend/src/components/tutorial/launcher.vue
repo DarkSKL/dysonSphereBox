@@ -1,29 +1,67 @@
 <script setup lang="ts">
 import { CircleHelp } from '@lucide/vue';
-import { usePageTutorial } from '../../composables/usePageTutorial';
+import { computed } from 'vue';
+import { useRoute } from 'vue-router';
+import { useCreatorStudio } from '../../composables/community/useCreatorStudio';
+import { startTutorialByKey } from '../../composables/usePageTutorial';
+import { accountIsAuthenticated } from '../../pages/services/account';
+import {
+  getStudioPostTourController,
+  getStudioResourceTourController,
+} from '../../tutorials/studio-tour-bridge';
+import type { TutorialPageKey } from '../../tutorials/types';
 
-// =============== 全局教程入口 ===============
-// 说明：页面内容处于占位阶段时，只保留应用框架教程，避免教程指向已经移除的业务控件。
-const { restartTutorial } = usePageTutorial('global');
+const route = useRoute();
+const { activeTabId, activeTab } = useCreatorStudio();
+
+// =============== 上下文教程目标解析 ===============
+// 说明：左下角问号按钮根据当前路由与创作台所处标签动态决定引导内容：
+//       1. 社区创作台总览页（或提交回执页）-> 启动完整三章节创作台漫游引导；
+//       2. 社区创作台帖子 / 资源编辑标签 -> 就地启动对应编辑器专项指引（不打断当前草稿）；
+//       3. 其余页面或未登录创作台 -> 重播应用框架全局教程。
+const resolvedTutorialContext = computed<{ readonly pageKey: TutorialPageKey; readonly label: string }>(() => {
+  if (route.path === '/community/studio' && accountIsAuthenticated.value) {
+    const tab = activeTab.value;
+    if (activeTabId.value !== 'home' && tab && !tab.receipt && !tab.isTourDemo) {
+      if (tab.kind === 'post') {
+        const postCtrl = getStudioPostTourController();
+        if (!postCtrl?.isLoadingOrError()) {
+          return { pageKey: 'community-studio-post', label: '查看帖子创作引导' };
+        }
+      }
+      if (tab.kind === 'resource') {
+        const resCtrl = getStudioResourceTourController();
+        if (!resCtrl?.isLoadingOrError()) {
+          return { pageKey: 'community-studio-resource', label: '查看资源发布引导' };
+        }
+      }
+    }
+    return { pageKey: 'community-studio', label: '重新打开创作台引导' };
+  }
+  return { pageKey: 'global', label: '查看应用教程' };
+});
 
 // =============== 手动重看 ===============
-// 说明：忽略数据库状态，直接重新启动应用框架教程。
+// 说明：忽略数据库完成/跳过记录，立即启动当前页面对应的漫游引导。
 const restartCurrentTutorial = async (): Promise<void> => {
-  await restartTutorial();
+  await startTutorialByKey(resolvedTutorialContext.value.pageKey, {
+    ignoreProgress: true,
+    delayMs: 80,
+  });
 };
 </script>
 
 <template>
-  <!-- ~ 应用框架教程重看入口 -->
+  <!-- ~ 漫游引导重看入口 -->
   <!-- * 说明：固定在左侧快捷栏底部的问号按钮，样式与快捷栏按钮保持一致 -->
-  <!-- * 交互：点击后忽略本地完成/跳过记录，立即重新播放应用框架引导 -->
-  <!-- * 依赖：usePageTutorial('global') 与 main-tutorial-launcher 引导目标选择器 -->
+  <!-- * 交互：点击后忽略本地完成/跳过记录，按当前页面上下文重新播放创作台引导或应用框架教程 -->
+  <!-- * 依赖：startTutorialByKey、useCreatorStudio、当前路由与 main-tutorial-launcher 选择器 -->
   <!-- * 边界：不拦截外部快捷键，窄屏同步缩小至 38px 匹配快捷栏节奏 -->
   <button
     type="button"
     class="tutorial-launcher-button"
-    title="查看应用教程"
-    aria-label="查看应用教程"
+    :title="resolvedTutorialContext.label"
+    :aria-label="resolvedTutorialContext.label"
     data-tour="main-tutorial-launcher"
     @click="restartCurrentTutorial"
   >

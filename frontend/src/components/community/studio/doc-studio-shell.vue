@@ -36,6 +36,7 @@ const props = withDefaults(defineProps<{
   readonly hideTopbar?: boolean
   readonly teleportActive?: boolean
   readonly actionsTeleportTarget?: string | HTMLElement | null
+  readonly canvasTourId?: string
 }>(), {
   inspectorTitle: '发布设置',
   renderInspectorFrame: true,
@@ -339,6 +340,7 @@ defineExpose({
           ref="canvasScrollRef"
           class="shell-canvas-scroll"
           :class="{'is-outline-pushed': leftOpen}"
+          :data-tour="canvasTourId || undefined"
           @scroll.passive="emit('canvas-scroll', $event)"
         >
           <div class="doc-paper shell-paper" :class="{'is-wide': widthMode === 'wide'}">

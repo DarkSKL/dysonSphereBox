@@ -768,6 +768,7 @@ defineExpose({
           class="inspector-section"
           :class="{'is-locked-type': isEditMode, 'is-anchor-pulse': pulsedAnchorKey === 'type'}"
           aria-label="资源类型"
+          data-tour="studio-resource-type"
         >
           <template v-if="isEditMode">
             <div class="locked-type-row">
@@ -858,6 +859,7 @@ defineExpose({
           class="inspector-section"
           :class="{'is-anchor-pulse': pulsedAnchorKey === 'file'}"
           aria-label="资源文件"
+          data-tour="studio-resource-file"
         >
           <div class="section-head">
             <h3>{{ isNewVersionMode ? '新版本文件 *' : isEditMode ? '当前线上文件' : '资源文件' }}</h3>
@@ -1209,6 +1211,7 @@ defineExpose({
           class="inspector-section"
           :class="{'is-anchor-pulse': pulsedAnchorKey === 'version'}"
           aria-label="版本信息"
+          data-tour="studio-resource-version"
         >
           <div class="section-head">
             <h3>{{ isNewVersionMode ? '新版本与适配' : '版本' }}</h3>
@@ -1363,6 +1366,7 @@ defineExpose({
           class="inspector-section"
           :class="{'is-anchor-pulse': pulsedAnchorKey === 'summary'}"
           aria-label="卡片简介"
+          data-tour="studio-resource-details"
         >
           <div class="section-head">
             <h3>卡片简介</h3>
@@ -1553,7 +1557,7 @@ defineExpose({
       </div>
 
       <!-- 底部固定发布检查折叠条（与检查项共用同一套平铺行样式，收拢自检、提示、警告与审核回复） -->
-      <footer class="inspector-check-footer">
+      <footer class="inspector-check-footer" data-tour="studio-resource-check-footer">
         <div
           class="check-tray-collapse"
           :class="{'is-open': checklistExpanded}"

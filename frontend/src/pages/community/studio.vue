@@ -2,7 +2,7 @@
 import {FileText, LayoutGrid, Package, Plus, X} from '@lucide/vue'
 import type {DropdownOption} from 'naive-ui'
 import {useMessage} from 'naive-ui'
-import {computed, h, onActivated, onDeactivated, ref, watch, type VNode} from 'vue'
+import {computed, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type VNode} from 'vue'
 import CreatorStudioHome from '../../components/community/studio/creator-studio-home.vue'
 import StudioPostTab from '../../components/community/studio/studio-post-tab.vue'
 import StudioResourceTab from '../../components/community/studio/studio-resource-tab.vue'
@@ -18,6 +18,7 @@ import {
   type CreatorStudioTab,
 } from '../../composables/community/useCreatorStudio'
 import type {EnvironmentTabId} from '../../composables/dysonSphere/useEnvironmentState'
+import {destroyTutorialByKeys, usePageTutorial} from '../../composables/usePageTutorial'
 import type {ResourceType} from '../../types/market'
 import {accountIsAuthenticated, requestOpenAccountModal} from '../services/account'
 
@@ -41,13 +42,47 @@ const {tabs, activeTabId, activeTab} = useCreatorStudio()
 const pageActive = ref(true)
 const keepAliveEpoch = ref(0)
 const headerActionsEl = ref<HTMLElement | null>(null)
+const {tryAutoStartTutorial: tryAutoStartStudioTutorial} = usePageTutorial('community-studio')
+
+const STUDIO_TUTORIAL_KEYS = [
+  'community-studio',
+  'community-studio-post',
+  'community-studio-resource',
+] as const
+
+// =============== 创作台首次进入默认漫游引导 ===============
+// 说明：仅在页面激活、已登录且位于「创作台」总览页时尝试首次自动引导；若用户从论坛/市场直达编辑标签，
+//       不打断当前写作，待切回创作台总览页时再按进度自动展示一次。
+function scheduleStudioAutoTutorial(): void {
+  if (!pageActive.value || !accountIsAuthenticated.value || activeTabId.value !== 'home') {
+    return
+  }
+  void tryAutoStartStudioTutorial()
+}
+
+onMounted(() => {
+  scheduleStudioAutoTutorial()
+})
 
 onActivated(() => {
   pageActive.value = true
+  scheduleStudioAutoTutorial()
 })
 
 onDeactivated(() => {
   pageActive.value = false
+  destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
+})
+
+onBeforeUnmount(() => {
+  pageActive.value = false
+  destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
+})
+
+watch([accountIsAuthenticated, activeTabId], ([authed, tabId]) => {
+  if (authed && tabId === 'home' && pageActive.value) {
+    scheduleStudioAutoTutorial()
+  }
 })
 
 // 当所有临时标签全部清空（含切号/切服）时刷新 KeepAlive 宿主，立即释放缓存中的编辑器实例与预览令牌。
@@ -116,6 +151,10 @@ function handleSelectNewTab(key: string): void {
 }
 
 function handleRequestCloseTab(tab: CreatorStudioTab): void {
+  if (tab.isTourDemo) {
+    closeStudioTab(tab.id)
+    return
+  }
   if (tab.submitting) {
     message.warning('当前标签正在提交中，请稍候完成再关闭。')
     return
@@ -169,7 +208,7 @@ function tabTooltipLabel(tab: CreatorStudioTab): string {
 
     <!-- 已登录：单行 42px 合并顶栏（左侧多标签轨 + 新建，右侧当前编辑标签操作宿主）+ 内容区 -->
     <template v-else>
-      <header class="studio-tabbar" role="tablist" aria-label="创作工作台顶栏">
+      <header class="studio-tabbar" role="tablist" aria-label="创作工作台顶栏" data-tour="studio-tabbar">
         <div class="studio-tabbar__left">
           <!-- 固定总览标签 -->
           <button
@@ -256,6 +295,7 @@ function tabTooltipLabel(tab: CreatorStudioTab): string {
               class="studio-new-tab-btn"
               :title="tabs.length >= MAX_CREATOR_STUDIO_TABS ? `最多同时打开 ${MAX_CREATOR_STUDIO_TABS} 个标签` : '新建帖子或资源标签'"
               aria-label="新建创作标签"
+              data-tour="studio-new-tab"
             >
               <Plus :size="14.5" :stroke-width="2" />
             </button>
@@ -268,6 +308,7 @@ function tabTooltipLabel(tab: CreatorStudioTab): string {
           ref="headerActionsEl"
           class="studio-tabbar__actions"
           :class="{'is-empty': activeTabId === 'home' || Boolean(activeTab?.receipt)}"
+          data-tour="studio-tabbar-actions"
         />
       </header>
 

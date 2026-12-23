@@ -410,6 +410,9 @@ const anchorItems = computed<InspectorAnchorItem[]>(() => {
   if (!props.isEditing) {
     list.push({key: 'draft', label: '草稿', tooltip: '本地草稿'})
   }
+  if (props.draft.loadingEditDetail) {
+    return list.map(({key, label, tooltip}) => ({key, label, tooltip}))
+  }
   return list
 })
 
@@ -482,10 +485,12 @@ defineExpose({
     class="studio-inspector-rail"
     :class="{'is-overlay': isOverlay}"
     aria-label="发布设置面板"
+    data-tour="studio-post-inspector"
   >
     <StudioInspectorAnchorRail
       :items="anchorItems"
-      :active-key="activeAnchorKey"
+      :active-key="draft.loadingEditDetail ? 'cover' : activeAnchorKey"
+      :inert="draft.loadingEditDetail"
       aria-label="帖子设置分区导航"
       @select="handleSelectAnchor"
     />
@@ -510,9 +515,18 @@ defineExpose({
         </n-tooltip>
       </header>
 
-      <div ref="scrollRef" class="inspector-scroll">
+      <div ref="scrollRef" class="inspector-scroll" :aria-busy="draft.loadingEditDetail">
         <!-- ~ 置顶封面静态轮播区（与资源发布检查器共用组件并像素级对齐） -->
+        <section v-if="draft.loadingEditDetail" class="inspector-section cover-placeholder" aria-hidden="true">
+          <div class="section-head">
+            <h3>封面图</h3>
+            <span class="ds-skel ds-skel-soft h-[19px] w-14" />
+          </div>
+          <div class="cover-placeholder-frame ds-skel ds-skel-soft ds-skel-round" />
+          <span class="ds-skel ds-skel-soft my-0.5 h-3 w-24" />
+        </section>
         <StudioCoverCarousel
+          v-else
           ref="coverCarouselRef"
           :class="{'is-anchor-pulse': pulsedAnchorKey === 'cover'}"
           :presets="coverPresets"
@@ -556,7 +570,20 @@ defineExpose({
           </div>
 
           <div
-            v-if="selectableCategories.length <= 8"
+            v-if="draft.loadingEditDetail"
+            class="category-grid"
+            aria-hidden="true"
+          >
+            <span v-if="selectableCategories.length > 8" class="ds-skel ds-skel-soft h-7 w-full" />
+            <span
+              v-for="index in selectableCategories.length <= 8 ? selectableCategories.length || 4 : 0"
+              :key="index"
+              class="ds-skel ds-skel-soft ds-skel-round h-7 w-14"
+            />
+          </div>
+
+          <div
+            v-else-if="selectableCategories.length <= 8"
             class="category-grid"
             role="radiogroup"
             aria-label="选择帖子发布板块"
@@ -597,8 +624,8 @@ defineExpose({
           ref="quotaSectionRef"
           class="inspector-section quota-section"
           :class="{
-            'is-flash': quotaFlashActive,
-            'is-exceeded': quotaExceeded,
+            'is-flash': quotaFlashActive && !draft.loadingEditDetail,
+            'is-exceeded': quotaExceeded && !draft.loadingEditDetail,
             'is-anchor-pulse': pulsedAnchorKey === 'quota',
           }"
           aria-label="存储配额"
@@ -606,12 +633,14 @@ defineExpose({
           <div class="quota-block">
             <div class="section-head">
               <h3>存储配额</h3>
-              <span class="section-hint type-mono" :class="{'is-over': quotaExceeded}">
+              <span v-if="draft.loadingEditDetail" class="ds-skel ds-skel-soft h-3 w-24" aria-hidden="true" />
+              <span v-else class="section-hint type-mono" :class="{'is-over': quotaExceeded}">
                 {{ formatFileSize(quotaPreflight.projectedBytes) }} / {{ formatFileSize(quotaPreflight.limitBytes) }}
               </span>
             </div>
 
-            <div class="quota-bar" role="progressbar" :aria-valuenow="quotaPercent" aria-valuemin="0" aria-valuemax="100">
+            <div v-if="draft.loadingEditDetail" class="quota-bar ds-skel ds-skel-soft" aria-hidden="true" />
+            <div v-else class="quota-bar" role="progressbar" :aria-valuenow="quotaPercent" aria-valuemin="0" aria-valuemax="100">
               <div
                 class="quota-bar__fill"
                 :class="{'is-high': quotaPercent >= 85 && !quotaExceeded, 'is-over': quotaExceeded}"
@@ -619,7 +648,11 @@ defineExpose({
               />
             </div>
 
-            <div class="quota-breakdown type-mono">
+            <div v-if="draft.loadingEditDetail" class="quota-breakdown" aria-hidden="true">
+              <span class="ds-skel ds-skel-soft h-3 w-20" />
+              <span class="ds-skel ds-skel-soft h-3 w-24" />
+            </div>
+            <div v-else class="quota-breakdown type-mono">
               <span class="quota-chip">已用 {{ formatFileSize(quotaPreflight.usedBytes) }}</span>
               <span v-if="quotaPreflight.pendingBytes > 0" class="quota-chip is-add">
                 本次 +{{ formatFileSize(quotaPreflight.pendingBytes) }}
@@ -635,7 +668,7 @@ defineExpose({
               </span>
             </div>
 
-            <div v-if="quotaExceeded" class="field-audit-line is-error" role="alert">
+            <div v-if="quotaExceeded && !draft.loadingEditDetail" class="field-audit-line is-error" role="alert">
               <AlertCircle :size="12.5" aria-hidden="true" />
               <span>
                 预计超出存储空间 {{ formatFileSize(quotaOverBytes) }}，请移除下方部分附件或清理旧帖后再提交。
@@ -654,11 +687,12 @@ defineExpose({
         >
           <div class="section-head">
             <h3>附带资源台账</h3>
-            <span class="section-hint type-mono">共 {{ totalAttachmentCount }} 项</span>
+            <span v-if="draft.loadingEditDetail" class="ds-skel ds-skel-soft h-3 w-10" aria-hidden="true" />
+            <span v-else class="section-hint type-mono">共 {{ totalAttachmentCount }} 项</span>
           </div>
 
           <!-- 已下架占位警示分组 -->
-          <div v-if="takenDownAttachments.length > 0" class="ledger-takedown-box">
+          <div v-if="!draft.loadingEditDetail && takenDownAttachments.length > 0" class="ledger-takedown-box">
             <div class="takedown-head">
               <AlertTriangle :size="12.5" aria-hidden="true" />
               <span>待移除的已下架资源（{{ takenDownAttachments.length }}）</span>
@@ -694,7 +728,18 @@ defineExpose({
             </ul>
           </div>
 
-          <div class="resource-ledger">
+          <div v-if="draft.loadingEditDetail" class="resource-ledger" aria-hidden="true">
+            <div v-for="group in ledgerGroups" :key="group.key" class="ledger-group">
+              <div class="ledger-group-head ledger-placeholder-row">
+                <div class="flex min-w-0 items-center gap-2">
+                  <span class="ds-skel ds-skel-soft size-3.5" />
+                  <span class="ds-skel h-3 w-9" />
+                </div>
+                <span class="ds-skel ds-skel-soft h-3 w-8" />
+              </div>
+            </div>
+          </div>
+          <div v-else class="resource-ledger">
             <div
               v-for="group in ledgerGroups"
               :key="group.key"
@@ -795,13 +840,13 @@ defineExpose({
             </div>
           </div>
 
-          <p v-if="thunderstoreCount > 0" class="ts-limit-note type-mono">
+          <p v-if="!draft.loadingEditDetail && thunderstoreCount > 0" class="ts-limit-note type-mono">
             Thunderstore 引用 {{ thunderstoreCount }} / {{ maxThunderstoreMods }} · 不占存储空间
           </p>
         </section>
 
         <section
-          v-if="!isEditing"
+          v-if="!isEditing && !draft.loadingEditDetail"
           ref="draftSectionRef"
           class="inspector-section"
           :class="{'is-anchor-pulse': pulsedAnchorKey === 'draft'}"
@@ -829,8 +874,9 @@ defineExpose({
       </div>
 
       <!-- 底部固定发布检查折叠条（与检查项共用同一套平铺行样式，收拢自检、提示、警告、禁言与审核回复） -->
-      <footer class="inspector-check-footer">
+      <footer class="inspector-check-footer" data-tour="studio-post-check-footer">
         <div
+          v-if="!draft.loadingEditDetail"
           class="check-tray-collapse"
           :class="{'is-open': checklistExpanded}"
           :aria-hidden="!checklistExpanded"
@@ -871,7 +917,15 @@ defineExpose({
           </div>
         </div>
 
+        <div v-if="draft.loadingEditDetail" class="check-footer-trigger check-footer-placeholder" aria-hidden="true">
+          <span class="check-footer-left">
+            <span class="ds-skel ds-skel-circle size-3.5" />
+            <span>发布检查</span>
+          </span>
+          <span class="ds-skel ds-skel-soft h-3 w-9" />
+        </div>
         <button
+          v-else
           type="button"
           class="check-footer-trigger"
           :aria-expanded="checklistExpanded"
@@ -910,6 +964,30 @@ defineExpose({
 @use "../../styles/studio-inspector" as inspector;
 
 @include inspector.studio-inspector-base;
+
+.studio-inspector-rail.is-overlay {
+  max-width: 100%;
+}
+
+.cover-placeholder {
+  gap: 8px;
+}
+
+.cover-placeholder-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.check-footer-placeholder {
+  cursor: default;
+  pointer-events: none;
+}
+
+.ledger-placeholder-row {
+  min-height: 32px;
+  padding-inline: 18px 6px;
+}
 
 .tab-badge-count {
   font-size: 10.5px;

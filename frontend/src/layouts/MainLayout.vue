@@ -27,7 +27,7 @@ import {
   useDisplayScale,
   type DisplayScaleFeedback,
 } from '../composables/useDisplayScale'
-import {usePageTutorial} from '../composables/usePageTutorial'
+import {setTutorialOverlayBlocked, usePageTutorial} from '../composables/usePageTutorial'
 import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
 import {formatErrorMessage} from '../utils/format'
@@ -271,6 +271,24 @@ const scheduleAutoGlobalTutorial = (): void => {
     autoGlobalTutorialInFlight.value = false
   })
 }
+watch(
+  [
+    isAccountModalOpen,
+    isUpdateDialogOpen,
+    sponsorModalOpen,
+    announcements.open,
+    announcements.pending,
+    announcements.directDetailOpen,
+    announcements.historyDetailOpen,
+  ],
+  ([accountOpen, updateOpen, sponsorOpen, annOpen, annPending, annDirect, annHistory]) => {
+    setTutorialOverlayBlocked(Boolean(
+      accountOpen || updateOpen || sponsorOpen || annOpen || annPending || annDirect || annHistory,
+    ))
+  },
+  {immediate: true},
+)
+
 watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen], ([accountOpen, updateOpen, sponsorOpen]) => {
   if (accountOpen || updateOpen || sponsorOpen) {
     if (autoGlobalTutorialInFlight.value) {

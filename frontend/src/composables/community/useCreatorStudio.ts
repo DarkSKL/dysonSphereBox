@@ -45,6 +45,7 @@ export interface CreatorStudioTab {
   readonly restoreLocalDraft?: boolean
   readonly returnTo?: string
   readonly createdAt: number
+  readonly isTourDemo?: boolean
   receipt?: CreatorStudioReceipt | null
   revisionFeedback?: StudioRevisionFeedback
 }
@@ -80,9 +81,9 @@ const tabs = ref<CreatorStudioTab[]>([])
 const activeTabId = ref<string>('home')
 let tabSequence = 0
 
-const openTabsCount = computed(() => tabs.value.length)
-const hasDirtyTabs = computed(() => tabs.value.some((tab) => tab.dirty))
-const hasSubmittingTabs = computed(() => tabs.value.some((tab) => tab.submitting))
+const openTabsCount = computed(() => tabs.value.filter((tab) => !tab.isTourDemo).length)
+const hasDirtyTabs = computed(() => tabs.value.some((tab) => !tab.isTourDemo && tab.dirty))
+const hasSubmittingTabs = computed(() => tabs.value.some((tab) => !tab.isTourDemo && tab.submitting))
 const activeTab = computed<CreatorStudioTab | null>(() => (
   tabs.value.find((tab) => tab.id === activeTabId.value) ?? null
 ))
@@ -112,7 +113,8 @@ function pushOrFocusTab(tab: CreatorStudioTab): {opened: boolean; limitReached?:
     void navigateToStudio()
     return {opened: true, tab: existing}
   }
-  if (tabs.value.length >= MAX_CREATOR_STUDIO_TABS) {
+  const userTabsCount = tabs.value.filter((item) => !item.isTourDemo).length
+  if (!tab.isTourDemo && userTabsCount >= MAX_CREATOR_STUDIO_TABS) {
     return {opened: false, limitReached: true}
   }
   tabs.value = [...tabs.value, tab]
@@ -295,6 +297,49 @@ export function closeStudioTabByTarget(kind: CreatorStudioTabKind, targetId: num
   return true
 }
 
+/** 打开无副作用的漫游引导示例标签（绕过 6 标签上限且不触发未保存拦截），用于实景演示帖子与资源编辑器。 */
+export function openStudioTourTab(kind: CreatorStudioTabKind): string | null {
+  if (!accountSessionKey.value) return null
+  const dedupeKey = `tour:demo:${kind}`
+  const existing = findByDedupeKey(dedupeKey)
+  if (existing) {
+    activeTabId.value = existing.id
+    return existing.id
+  }
+  const id = `${dedupeKey}:${++tabSequence}`
+  const tab: CreatorStudioTab = {
+    id,
+    dedupeKey,
+    kind,
+    mode: 'create',
+    title: kind === 'post' ? '引导示例 · 帖子' : '引导示例 · 蓝图',
+    dirty: false,
+    submitting: false,
+    resourceType: kind === 'resource' ? 'blueprint' : undefined,
+    createdAt: Date.now(),
+    isTourDemo: true,
+    receipt: null,
+  }
+  tabs.value = [...tabs.value, tab]
+  activeTabId.value = tab.id
+  return tab.id
+}
+
+/** 清理全部漫游引导示例标签，并安全还原引导启动前所停留的标签页。 */
+export function closeStudioTourTabs(restoreTabId?: string): void {
+  const remaining = tabs.value.filter((tab) => !tab.isTourDemo)
+  if (remaining.length !== tabs.value.length) {
+    tabs.value = remaining
+  }
+  if (restoreTabId && (restoreTabId === 'home' || remaining.some((tab) => tab.id === restoreTabId))) {
+    activeTabId.value = restoreTabId
+    return
+  }
+  if (activeTabId.value !== 'home' && !remaining.some((tab) => tab.id === activeTabId.value)) {
+    activeTabId.value = 'home'
+  }
+}
+
 export function useCreatorStudio() {
   return {
     tabs,
@@ -309,6 +354,8 @@ export function useCreatorStudio() {
     openStudioPostDraft,
     openStudioNewResource,
     openStudioEditResource,
+    openStudioTourTab,
+    closeStudioTourTabs,
     activateStudioTab,
     updateStudioTab,
     reviseRejectedStudioTab,

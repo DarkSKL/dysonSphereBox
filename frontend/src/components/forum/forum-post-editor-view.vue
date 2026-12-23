@@ -23,6 +23,7 @@ import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {registerStudioPostTourController} from '../../tutorials/studio-tour-bridge'
 import {inferAutoCoverPreset, useForumCoverPresets} from '../../composables/forum/useForumCoverPresets'
 import {changeForumPostCover} from '../../composables/forum/useForumPostCover'
 import type {ForumResolvedCoverState} from '../../types/forum'
@@ -180,6 +181,7 @@ const canvasHostRef = ref<HTMLElement | null>(null)
 const canvasScrollRef = ref<HTMLElement | null>(null)
 const titleTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const coverPickerRef = ref<InstanceType<typeof ForumCoverPicker> | null>(null)
+const inspectorRef = ref<InstanceType<typeof ForumEditorInspector> | null>(null)
 
 const studioWidth = ref(1440)
 const rightUserToggled = ref(false)
@@ -274,8 +276,6 @@ const surveyCount = computed(() => new Set(richSummary.value.surveys).size)
 const codexCount = computed(() => richSummary.value.codexRefs)
 const styleCount = computed(() => isPlainMode.value ? 0 : countForumStyles(props.draft.body || ''))
 const editorMode = ref<DocEditorMode>('wysiwyg')
-// 仅用于原稿加载骨架屏估算高度；实际工具栏由 ForumEditorToolbar 依据真实控件总宽精准判定单行/两行。
-const skeletonTwoRow = computed(() => studioWidth.value < 1340)
 const showSourcePreview = ref(true)
 const sourceTextarea = ref<HTMLTextAreaElement | null>(null)
 const sourceRange = ref({start: 0, end: 0})
@@ -1954,7 +1954,55 @@ onDeactivated(() => {
   isActive.value = false
 })
 
+let unregisterPostTourController: (() => void) | null = null
+
+const syncPostTourRegistration = (active: boolean): void => {
+  unregisterPostTourController?.()
+  unregisterPostTourController = null
+  if (!active) return
+  unregisterPostTourController = registerStudioPostTourController({
+    setLeftOpen: (open) => {
+      leftOpen.value = open
+    },
+    setRightOpen: (open) => {
+      rightOpen.value = open
+    },
+    setOutlineTab: (tab) => {
+      outlineTab.value = tab
+    },
+    scrollCanvasToTop: () => {
+      canvasScrollRef.value?.scrollTo({top: 0, behavior: 'instant'})
+    },
+    scrollInspectorTo: async (key) => {
+      await inspectorRef.value?.scrollToAnchor(key)
+    },
+    isRightOverlay: () => rightIsOverlay.value,
+    isPlainMode: () => isPlainMode.value,
+    isLoadingOrError: () => Boolean(props.draft.loadingEditDetail || props.draft.editLoadError),
+    getSnapshot: () => ({
+      leftOpen: leftOpen.value,
+      rightOpen: rightOpen.value,
+      outlineTab: outlineTab.value,
+    }),
+    restoreSnapshot: (snapshot) => {
+      leftOpen.value = snapshot.leftOpen
+      rightOpen.value = snapshot.rightOpen
+      outlineTab.value = snapshot.outlineTab
+    },
+  })
+}
+
+watch(
+  () => Boolean(props.embeddedInStudio && props.studioActive && isActive.value),
+  (active) => {
+    syncPostTourRegistration(active)
+  },
+  {immediate: true},
+)
+
 onBeforeUnmount(() => {
+  unregisterPostTourController?.()
+  unregisterPostTourController = null
   isMounted.value = false
   isActive.value = false
   window.removeEventListener('keydown', handleKeydown)
@@ -2153,50 +2201,16 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
-    <!-- ~ 顶层二：固定全宽居中格式与插入工具条（加载原稿期间渲染同高骨架防止画布跳动） -->
-    <div
-      v-if="!isPlainMode && draft.loadingEditDetail"
-      class="toolbar-skeleton-bar"
-      :class="{'is-two-row': skeletonTwoRow}"
-      aria-hidden="true"
-    >
-      <div class="toolbar-skeleton-rail">
-        <div class="toolbar-skeleton-band">
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="toolbar-skeleton-sep" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
-          <span class="toolbar-skeleton-sep" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 76px; height: 26px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="toolbar-skeleton-sep" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 26px; height: 24px;" />
-        </div>
-        <span v-if="!skeletonTwoRow" class="toolbar-skeleton-sep" />
-        <div class="toolbar-skeleton-band is-actions">
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 66px; height: 26px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 64px; height: 26px;" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 58px; height: 26px;" />
-          <span class="toolbar-skeleton-sep" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 82px; height: 26px;" />
-          <span class="toolbar-skeleton-sep" />
-          <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 86px; height: 26px;" />
-        </div>
-      </div>
-    </div>
+    <!-- ~ 顶层二：加载与编辑共用格式和插入工具栏 -->
     <ForumEditorToolbar
-      v-else-if="!isPlainMode && !draft.editLoadError"
+      v-if="!isPlainMode && (draft.loadingEditDetail || !draft.editLoadError)"
       :editor="editor"
       :editor-mode="editorMode"
       :show-source-preview="showSourcePreview"
       :text-style="textStyle"
-      :disabled="draft.submitting"
+      :disabled="draft.submitting || draft.loadingEditDetail"
+      :loading="draft.loadingEditDetail"
+      reserve-detail-space
       :image-count="imageCount"
       :max-images="maxImages"
       :video-count="videoCount"
@@ -2266,7 +2280,7 @@ onBeforeUnmount(() => {
       >
         <!-- 左侧常驻目录栏（贴边通高滑出，零阴影浮窗违和感；展开时同步右移编辑内容区不遮挡正文） -->
         <Transition name="outline-pop">
-          <div v-if="leftOpen" class="outline-floating-shell">
+          <div v-if="leftOpen" class="outline-floating-shell" data-tour="studio-post-outline">
             <ForumEditorOutline
               :headings="outlineHeadings"
               :active-heading-id="activeHeadingId"
@@ -2384,67 +2398,54 @@ onBeforeUnmount(() => {
           ref="canvasScrollRef"
           class="doc-canvas-scroll"
           :class="{'is-outline-pushed': leftOpen}"
+          data-tour="studio-post-canvas"
           @scroll.passive="handleCanvasScroll"
         >
           <div
             class="doc-paper"
+            :aria-busy="draft.loadingEditDetail"
             :class="{
               'is-wide': widthMode === 'wide',
             }"
           >
-            <!-- 加载编辑原稿实景骨架（复刻大标题、元信息行与文档正文结构） -->
-            <div v-if="draft.loadingEditDetail" class="paper-loading" role="status" aria-label="正在读取帖子原稿">
+            <!-- 原稿占位共用纸面、标题与元信息行，正文延续文档中的标题和资源条节奏 -->
+            <template v-if="draft.loadingEditDetail">
               <div class="doc-title-block" aria-hidden="true">
-                <span class="ds-skel ds-skel-strong" style="width: 64%; height: 34px;" />
+                <div class="doc-title-input paper-title-placeholder">
+                  <span class="ds-skel ds-skel-strong" />
+                </div>
               </div>
 
               <div class="doc-meta-row" aria-hidden="true">
                 <div class="meta-left">
                   <span class="meta-avatar ds-skel ds-skel-circle" />
-                  <span class="ds-skel" style="width: 64px; height: 13px;" />
-                  <span class="ds-skel ds-skel-soft" style="width: 26px; height: 12px;" />
+                  <span class="ds-skel h-3 w-10" />
+                  <span class="ds-skel ds-skel-soft h-3 w-6" />
                   <span class="meta-divider">|</span>
-                  <span class="skel-meta-cat ds-skel ds-skel-soft ds-skel-round" />
+                  <span class="meta-category-btn ds-skel ds-skel-soft w-[68px]" />
                   <span class="meta-dot">·</span>
-                  <span class="ds-skel ds-skel-soft" style="width: 108px; height: 12px;" />
+                  <span class="ds-skel ds-skel-soft h-3 w-28" />
                 </div>
                 <div class="meta-right">
-                  <span class="ds-skel ds-skel-soft ds-skel-round" style="width: 74px; height: 24px;" />
-                  <span class="ds-skel ds-skel-soft" style="width: 66px; height: 12px;" />
+                  <span class="ds-skel ds-skel-soft h-3 w-16" />
                 </div>
               </div>
 
-              <div class="paper-skel-body" aria-hidden="true">
-                <div class="paper-skel-paragraph">
-                  <span class="ds-skel" style="width: 96%; height: 15px;" />
-                  <span class="ds-skel" style="width: 92%; height: 15px;" />
-                  <span class="ds-skel" style="width: 68%; height: 15px;" />
-                </div>
-
-                <span class="ds-skel ds-skel-strong" style="width: 34%; height: 21px; margin-top: 8px;" />
-
-                <div class="paper-skel-paragraph">
-                  <span class="ds-skel" style="width: 100%; height: 15px;" />
-                  <span class="ds-skel" style="width: 88%; height: 15px;" />
-                </div>
-
-                <div class="paper-skel-quote">
-                  <span class="ds-skel ds-skel-soft" style="width: 86%; height: 14px;" />
-                  <span class="ds-skel ds-skel-soft" style="width: 62%; height: 14px;" />
-                </div>
-
-                <div class="paper-skel-list">
-                  <div class="paper-skel-li">
-                    <span class="paper-skel-bullet" />
-                    <span class="ds-skel" style="width: 72%; height: 14px;" />
-                  </div>
-                  <div class="paper-skel-li">
-                    <span class="paper-skel-bullet" />
-                    <span class="ds-skel" style="width: 58%; height: 14px;" />
+              <div class="paper-placeholder" aria-hidden="true">
+                <span class="ds-skel ds-skel-strong h-6 w-32 max-w-full" />
+                <div v-for="index in 3" :key="index" class="paper-placeholder-section">
+                  <span class="ds-skel h-5 w-24 max-w-full" />
+                  <div class="paper-placeholder-resource">
+                    <span class="ds-skel ds-skel-round size-[22px]" />
+                    <div class="paper-placeholder-copy">
+                      <span class="ds-skel h-3.5 w-44 max-w-full" />
+                      <span class="ds-skel ds-skel-soft h-2.5 w-28 max-w-full" />
+                    </div>
+                    <span class="ds-skel ds-skel-soft h-3 w-9 max-w-[16%]" />
                   </div>
                 </div>
               </div>
-            </div>
+            </template>
 
             <!-- 加载编辑原稿失败 -->
             <div v-else-if="draft.editLoadError" class="paper-error-state">
@@ -2620,6 +2621,7 @@ onBeforeUnmount(() => {
       <Transition name="inspector-slide">
         <ForumEditorInspector
           v-if="rightOpen"
+          ref="inspectorRef"
           :draft="draft"
           :selectable-categories="selectableCategories"
           :active-cover-url="activeCoverUrl"
@@ -2668,10 +2670,14 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ~ 底部静默文档状态条 -->
-    <footer class="doc-statusbar">
-      <div class="status-left">
-        <span>{{ isPlainMode ? '旧版纯文本' : editorMode === 'source' ? 'Markdown 源码' : '可视化文档' }}</span>
-        <span class="status-sep" aria-hidden="true">·</span>
+    <footer class="doc-statusbar" data-tour="studio-post-statusbar">
+      <template v-if="draft.loadingEditDetail">
+        <span class="status-loading" role="status">正在读取帖子原稿…</span>
+        <span class="ds-skel ds-skel-soft h-3 w-24 max-w-[30%]" aria-hidden="true" />
+      </template>
+      <div v-if="!draft.loadingEditDetail" class="status-left">
+        <span class="status-mode">{{ isPlainMode ? '旧版纯文本' : editorMode === 'source' ? 'Markdown 源码' : '可视化文档' }}</span>
+        <span class="status-sep status-mode" aria-hidden="true">·</span>
         <button
           type="button"
           class="status-link-btn type-mono"
@@ -2690,26 +2696,26 @@ onBeforeUnmount(() => {
           {{ attachmentItems.length }} 项附件
         </button>
         <template v-if="!isPlainMode && mentionedUserIds.length > 0">
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span class="type-mono" :class="{'is-over': mentionedUserIds.length > maxMentions}">
+          <span class="status-sep status-detail" aria-hidden="true">·</span>
+          <span class="status-detail type-mono" :class="{'is-over': mentionedUserIds.length > maxMentions}">
             提及 {{ mentionedUserIds.length }}/{{ maxMentions }}
           </span>
         </template>
         <template v-if="!isPlainMode && emojiCount > 0">
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span class="type-mono" :class="{'is-over': emojiCount > maxEmojis}">
+          <span class="status-sep status-detail" aria-hidden="true">·</span>
+          <span class="status-detail type-mono" :class="{'is-over': emojiCount > maxEmojis}">
             表情 {{ emojiCount }}/{{ maxEmojis }}
           </span>
         </template>
         <template v-if="!isPlainMode && styleCount > 0">
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span class="type-mono" :class="{'is-over': styleCount > maxStyles}">
+          <span class="status-sep status-detail" aria-hidden="true">·</span>
+          <span class="status-detail type-mono" :class="{'is-over': styleCount > maxStyles}">
             样式 {{ styleCount }}/{{ maxStyles }}
           </span>
         </template>
       </div>
 
-      <div class="status-right">
+      <div v-if="!draft.loadingEditDetail" class="status-right">
         <template v-if="isCanvasImageImporting">
           <span class="status-hint" role="status">正在导入图片…</span>
           <span class="status-sep" aria-hidden="true">·</span>
@@ -2839,6 +2845,7 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   min-width: 0;
+  container: forum-post-editor / size;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
 }
@@ -3050,6 +3057,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  container: forum-editor-workspace / inline-size;
 }
 
 .drawer-backdrop {
@@ -3077,6 +3085,11 @@ onBeforeUnmount(() => {
   z-index: 22;
   display: flex;
   flex-direction: column;
+  max-width: 90%;
+
+  :deep(.doc-outline-rail) {
+    max-width: 100%;
+  }
 }
 
 .inspector-floating-fab {
@@ -3352,6 +3365,13 @@ onBeforeUnmount(() => {
 
 .doc-canvas-scroll {
   @include doc.studio-document-canvas-scroll;
+  scrollbar-gutter: stable;
+}
+
+@container forum-editor-workspace (max-width: 680px) {
+  .doc-canvas-scroll.is-outline-pushed {
+    margin-left: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3368,116 +3388,6 @@ onBeforeUnmount(() => {
 
 .doc-paper {
   @include doc.studio-document-paper;
-}
-
-.toolbar-skeleton-bar {
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel-elevated);
-  padding: 0 16px;
-  overflow: hidden;
-
-  &.is-two-row {
-    padding: 0;
-
-    .toolbar-skeleton-rail {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 0;
-      min-height: 0;
-    }
-
-    .toolbar-skeleton-band {
-      width: 100%;
-      min-height: 36px;
-      padding: 4px 12px;
-
-      &.is-actions {
-        border-top: 1px solid var(--ds-border-subtle);
-      }
-    }
-  }
-}
-
-.toolbar-skeleton-rail {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 40px;
-}
-
-.toolbar-skeleton-band {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  box-sizing: border-box;
-}
-
-.toolbar-skeleton-sep {
-  width: 1px;
-  height: 16px;
-  margin: 0 5px;
-  background: var(--ds-border-default);
-  flex-shrink: 0;
-}
-
-.paper-loading {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.skel-meta-cat {
-  width: 92px;
-  height: 24px;
-  border: 1px solid var(--ds-border-subtle);
-}
-
-.paper-skel-body {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding-top: 6px;
-}
-
-.paper-skel-paragraph {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.paper-skel-quote {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 12px 16px;
-  border-radius: 4px;
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-}
-
-.paper-skel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-left: 8px;
-}
-
-.paper-skel-li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.paper-skel-bullet {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ds-border-strong);
-  opacity: 0.55;
-  flex-shrink: 0;
 }
 
 .paper-error-state {
@@ -3504,6 +3414,49 @@ onBeforeUnmount(() => {
 
 // =============== 无框大标题、元信息行与可视化文档正文（与资源编辑器共用 _studio-document.scss） ===============
 @include doc.studio-document-editor-content;
+
+.doc-title-input.paper-title-placeholder {
+  display: flex;
+  align-items: center;
+
+  .ds-skel {
+    width: min(55%, 15rem);
+    height: 30px;
+  }
+}
+
+.paper-placeholder,
+.paper-placeholder-section,
+.paper-placeholder-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.paper-placeholder {
+  gap: 24px;
+  padding: 4px 0 24px;
+}
+
+.paper-placeholder-section {
+  gap: 10px;
+}
+
+.paper-placeholder-resource {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 11px 14px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+}
+
+.paper-placeholder-copy {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
 
 .meta-category-btn {
   display: inline-flex;
@@ -3700,6 +3653,20 @@ onBeforeUnmount(() => {
 // =============== 底部静默文档状态条 ===============
 .doc-statusbar {
   @include doc.studio-document-statusbar;
+  container: forum-editor-status / inline-size;
+}
+
+@container forum-editor-status (max-width: 380px) {
+  .status-mode,
+  .status-detail {
+    display: none;
+  }
+}
+
+.status-loading {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .status-left,

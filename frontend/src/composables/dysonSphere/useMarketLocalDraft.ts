@@ -74,9 +74,15 @@ function readStored(key: string): StoredDraftResult {
   }
 }
 
-/** 只在新建表单发生变化后防抖保存，切换表单时先按原身份写完上一份草稿。 */
-export function useMarketLocalDraft(draft: Ref<MarketDraft>, visible: Ref<boolean>) {
+/** 只在新建表单发生变化后防抖保存，切换表单时先按原身份写完上一份草稿；disabled=true 时彻底隔离本机草稿读写（供引导示例使用）。 */
+export function useMarketLocalDraft(
+  draft: Ref<MarketDraft>,
+  visible: Ref<boolean>,
+  options?: {readonly disabled?: boolean},
+) {
+  const disabled = Boolean(options?.disabled)
   const storageKey = computed(() => {
+    if (disabled) return ''
     const id = accountUser.value?.ID
     if (!accountSessionKey.value || !id) return ''
     return `dsbox.market.draft:${encodeURIComponent(serverEffectiveAddress.value)}:${id}`

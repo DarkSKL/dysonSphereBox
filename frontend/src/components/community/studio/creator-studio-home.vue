@@ -49,6 +49,7 @@ import {
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
 import {useMarketLocalDraftSummary} from '../../../composables/dysonSphere/useMarketLocalDraft'
 import {useThemeMode} from '../../../composables/useThemeMode'
+import {registerStudioHomeTourController} from '../../../tutorials/studio-tour-bridge'
 import {accountSessionKey, accountUser} from '../../../pages/services/account'
 import {forumReviewTarget, forumSelfStudioTarget} from '../../../services/forum'
 import {pendingMarketTarget} from '../../../services/market'
@@ -1196,9 +1197,35 @@ watch(
 
 watch([ledgerTab, kindFilter, worksPage, accountSessionKey], closeContextMenu)
 
+let unregisterHomeTourController: (() => void) | null = null
+
+const syncHomeTourRegistration = (active: boolean): void => {
+  unregisterHomeTourController?.()
+  unregisterHomeTourController = null
+  if (!active) return
+  unregisterHomeTourController = registerStudioHomeTourController({
+    setLedgerTab: (tab) => {
+      if (tab === 'rejected' && rejectedQueue.value.length === 0) {
+        ledgerTab.value = 'works'
+        return
+      }
+      ledgerTab.value = tab
+    },
+    scrollToTop: () => {
+      scrollContainerRef.value?.scrollTo({top: 0, behavior: 'instant'})
+    },
+    scrollToSelector: (selector) => {
+      const el = scrollContainerRef.value?.querySelector<HTMLElement>(selector)
+      el?.scrollIntoView({behavior: 'instant', block: 'center'})
+    },
+    getState: () => ({ledgerTab: ledgerTab.value}),
+  })
+}
+
 watch(
   () => props.active,
   (isActive) => {
+    syncHomeTourRegistration(isActive)
     if (!isActive) {
       closeContextMenu()
       pendingDeleteDraft.value = null
@@ -1206,9 +1233,12 @@ watch(
       pendingDeleteWork.value = null
     }
   },
+  {immediate: true},
 )
 
 onBeforeUnmount(() => {
+  unregisterHomeTourController?.()
+  unregisterHomeTourController = null
   window.removeEventListener('keydown', handleContextMenuEsc, true)
   closeContextMenu()
 })
@@ -1314,7 +1344,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
       <!-- ~ 一、单焦点开放式发布轨迹主舞台 -->
       <section class="studio-hero" aria-label="创作者发布轨迹概览">
         <div class="hero-head">
-          <div class="hero-summary">
+          <div class="hero-summary" data-tour="studio-hero-summary">
             <div class="hero-total">
               <strong class="hero-total-num type-display">{{ formatCompactCount(totalAllWorks) }}</strong>
               <span class="hero-total-unit">件作品</span>
@@ -1442,7 +1472,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
         </div>
 
         <!-- 全幅平滑流光轨迹图 -->
-        <div class="wave-canvas">
+        <div class="wave-canvas" data-tour="studio-hero-chart">
           <VChart
             v-if="hasTrendData"
             class="wave-echart"
@@ -1492,7 +1522,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
 
       <!-- ~ 二、作品与草稿档案（三列节奏：标题信息 | 近 7 天数字锚点 | 7 天流光微折线） -->
       <section ref="ledgerSectionRef" class="works-ledger" aria-label="作品与草稿档案">
-        <header class="ledger-head">
+        <header class="ledger-head" data-tour="studio-ledger-head">
           <div class="ledger-tabs" role="tablist" aria-label="档案视图切换">
             <button
               type="button"
@@ -1609,7 +1639,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
         </header>
 
         <!-- 页签 1：作品列表 -->
-        <div v-if="ledgerTab === 'works'" class="ledger-body">
+        <div v-if="ledgerTab === 'works'" class="ledger-body" data-tour="studio-ledger-body">
           <div v-if="filteredWorks.length > 0" class="ledger-works-stage">
             <div v-if="isWorksLoading" class="ledger-loading-bar" aria-hidden="true" />
 
@@ -1623,6 +1653,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
                   'is-featured': item.isFeatured,
                   'is-context-active': isContextRowActive('work', item.key),
                 }"
+                :data-tour="index === 0 ? 'studio-ledger-first-work' : undefined"
                 @click="handleEditWork(item)"
                 @contextmenu.prevent="openRowContextMenu($event, {kind: 'work', key: item.key, item})"
               >

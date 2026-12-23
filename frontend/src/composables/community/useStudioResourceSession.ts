@@ -44,6 +44,7 @@ export function useStudioResourceSession(options: {
   readonly resourceId?: number
   readonly resourceType?: ResourceType
   readonly restoreLocalDraft?: boolean
+  readonly tourDemo?: boolean
 }) {
   const message = useMessage()
   const loggedIn = computed(() => Boolean(accountSessionKey.value))
@@ -134,7 +135,7 @@ export function useStudioResourceSession(options: {
     }
   }
 
-  const localDraft = useMarketLocalDraft(draft, sessionOpen)
+  const localDraft = useMarketLocalDraft(draft, sessionOpen, {disabled: options.tourDemo})
 
   const dictionary = repo.dictionary.use(() => true, () => loggedIn.value)
   const rules = repo.limits.use(() => true, () => loggedIn.value)
@@ -421,6 +422,7 @@ export function useStudioResourceSession(options: {
   }
 
   async function submitPublish(): Promise<CreatorStudioReceipt | null> {
+    if (options.tourDemo) return null
     const form = draft.value
     const isEdit = form.id > 0
     const title = form.meta.title.trim()
@@ -463,7 +465,22 @@ export function useStudioResourceSession(options: {
   }
 
   // 初始化当前标签会话
-  if (options.resourceId && options.resourceId > 0) {
+  if (options.tourDemo) {
+    draft.value.meta.title = '赤道环绕蓝图合集（引导示例）'
+    draft.value.meta.versionLabel = '1.0.0'
+    draft.value.meta.gameVersion = '0.10.32'
+    draft.value.meta.summary = '紧凑模块化产线蓝图，支持一键铺设与多阶段扩建 [[emoji:icarus:like]]'
+    draft.value.meta.description = [
+      '## 蓝图亮点',
+      '',
+      '采用低功耗紧凑布局，适合中后期大规模批量铺设 [[emoji:icarus:idea]]。',
+      '',
+      '## 部署说明',
+      '',
+      '在右侧可上传本机文件、从盒子本机库挑选，或直接粘贴蓝图/球壳编码。',
+    ].join('\n')
+    markClean()
+  } else if (options.resourceId && options.resourceId > 0) {
     void loadEditResource(options.resourceId)
   } else {
     if (options.restoreLocalDraft && localDraft.hasSavedDraft.value) {

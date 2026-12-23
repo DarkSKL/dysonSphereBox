@@ -33,6 +33,7 @@ import {useStudioResourceSession} from '../../../composables/community/useStudio
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
 import {useForumImageDrop, type ForumImageInsertTarget} from '../../../composables/forum/useForumImageDrop'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
+import {registerStudioResourceTourController} from '../../../tutorials/studio-tour-bridge'
 import type {environment} from '../../../../wailsjs/go/models'
 import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
 import {inspectModPackage} from '../../../pages/services/dysonSphere/environment'
@@ -135,6 +136,7 @@ const session = useStudioResourceSession({
   revisionFeedback: () => props.tab.revisionFeedback,
   resourceType: props.tab.resourceType,
   restoreLocalDraft: props.tab.restoreLocalDraft,
+  tourDemo: props.tab.isTourDemo,
 })
 
 const TYPE_ICON_MAP: Record<ResourceType, EnvironmentTabId> = {
@@ -771,6 +773,15 @@ const statusBadge = computed<{text: string; tone: 'neutral' | 'brand' | 'warn' |
 watch(
   () => [draft.value.meta.title, currentType.value, session.loadingDetail.value, session.isDirty.value, submitting.value] as const,
   ([title, kind, loading, dirty, busy]) => {
+    if (props.tab.isTourDemo) {
+      updateStudioTab(props.tab.id, {
+        title: `引导示例 · ${resourceTypeMeta(kind).shortLabel}`,
+        resourceType: kind,
+        dirty: false,
+        submitting: false,
+      })
+      return
+    }
     const trimmed = title.trim()
     const resolvedTitle = trimmed || (
       loading ? '读取资源中…' : isEditMode.value ? `编辑${resourceTypeMeta(kind).shortLabel}` : `未命名${resourceTypeMeta(kind).shortLabel}`
@@ -2056,7 +2067,50 @@ onDeactivated(() => {
   slashSuggest.value = {...slashSuggest.value, active: false}
 })
 
+let unregisterResourceTourController: (() => void) | null = null
+
+const syncResourceTourRegistration = (active: boolean): void => {
+  unregisterResourceTourController?.()
+  unregisterResourceTourController = null
+  if (!active) return
+  unregisterResourceTourController = registerStudioResourceTourController({
+    setLeftOpen: (open) => {
+      leftOpen.value = open
+    },
+    setRightOpen: (open) => {
+      rightOpen.value = open
+    },
+    setPreviewMode: (preview) => {
+      previewMode.value = preview
+    },
+    scrollCanvasToTop: () => {
+      shellRef.value?.canvasScrollRef?.scrollTo({top: 0, behavior: 'instant'})
+    },
+    scrollInspectorTo: async (key) => {
+      await inspectorRef.value?.scrollToAnchor(key)
+    },
+    isRightOverlay: () => Boolean(shellRef.value?.rightIsOverlay ?? studioWidth.value < 1120),
+    isLoadingOrError: () => Boolean(session.loadingDetail.value || session.loadDetailError.value),
+    getSnapshot: () => ({
+      leftOpen: leftOpen.value,
+      rightOpen: rightOpen.value,
+      previewMode: previewMode.value,
+    }),
+    restoreSnapshot: (snapshot) => {
+      leftOpen.value = snapshot.leftOpen
+      rightOpen.value = snapshot.rightOpen
+      previewMode.value = snapshot.previewMode
+    },
+  })
+}
+
+watch(studioActionsActive, (active) => {
+  syncResourceTourRegistration(active)
+}, {immediate: true})
+
 onBeforeUnmount(() => {
+  unregisterResourceTourController?.()
+  unregisterResourceTourController = null
   isActive.value = false
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('paste', handleWindowPaste)
@@ -2091,6 +2145,7 @@ onBeforeUnmount(() => {
     :hide-topbar="true"
     :teleport-active="studioActionsActive"
     :actions-teleport-target="actionsTeleportTarget"
+    canvas-tour-id="studio-resource-canvas"
     :has-right-alert="hasCheckError"
     :is-drag-over="isCanvasImageDragOver"
     :is-drag-limit="isCanvasImageLimitReached"
