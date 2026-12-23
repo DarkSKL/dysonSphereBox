@@ -3,18 +3,32 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 
 	agentConstant "DysonSphereBox/constant/agent"
+	agentToolkit "DysonSphereBox/helper/agent/toolkit"
+	environment "DysonSphereBox/service/environment"
+	factory "DysonSphereBox/service/factory"
+	modDependence "DysonSphereBox/service/modDependence"
 )
 
-// generatedToolSpecs 返回由业务函数 @MCP 注释生成的工具规格。
+// generatedToolSpecs 职责：返回由业务函数 @MCP 注释生成的工具规格。
 // 使用：allToolSpecs 汇总；边界：由 cmd/mcpgen 生成，请勿手工修改。
 func (s *AgentService) generatedToolSpecs() []toolSpec {
 	return []toolSpec{
 		s.writeSpec("cancel_blueprint_generation", "取消异步蓝图生成任务并丢弃结果", agentConstant.DomainBlueprint, false, json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"maxLength\":80,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}"), s.toolCancelBlueprintGeneration),
 		s.writeSpec("cancel_install", "取消指定 packageKey 的安装", agentConstant.DomainMod, false, json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"packageKey\":{\"maxLength\":300,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"packageKey\"],\"type\":\"object\"}"), s.toolCancelInstall),
-		s.readOnlySpec("check_mod_updates", "检查已安装 Thunderstore Mod 的可用更新", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolCheckModUpdates),
+		s.readOnlySpec("check_mod_updates", "检查已安装 Thunderstore Mod 的可用更新", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), func(ctx context.Context, args json.RawMessage) (any, error) {
+			if err := agentToolkit.Decode(args, &struct{}{}); err != nil {
+				return nil, err
+			}
+			if s.Deps.Installer == nil {
+				return nil, errors.New("安装服务不可用")
+			}
+			return modDependence.GetInstalledModUpdates(s.Deps.Installer)
+		}),
 		s.writeSpec("close_room", "房主关闭当前房间并解散成员连接", agentConstant.DomainMultiplayer, true, json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolCloseRoom),
 		s.writeSpec("connect_multiplayer", "建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态", agentConstant.DomainMultiplayer, false, json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolConnectMultiplayer),
 		s.writeSpec("continue_install", "继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）", agentConstant.DomainMod, true, json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"overwrite\",\"skip\",\"fail\"],\"type\":\"string\"},\"packageKey\":{\"maxLength\":300,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"packageKey\",\"action\"],\"type\":\"object\"}"), s.toolContinueInstall),
@@ -33,7 +47,15 @@ func (s *AgentService) generatedToolSpecs() []toolSpec {
 		s.readOnlySpec("get_blueprint_detail", "查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"itemId\":{\"maxLength\":200,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"itemId\"],\"type\":\"object\"}"), s.toolGetBlueprintDetail),
 		s.readOnlySpec("get_blueprint_generation", "兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"taskId\":{\"maxLength\":80,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}"), s.toolGetBlueprintGeneration),
 		s.readOnlySpec("get_environment_operation", "按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"id\"],\"type\":\"object\"}"), s.toolGetEnvironmentOperation),
-		s.readOnlySpec("get_headless_status", "查询 Nebula 无头服务器环境与进程状态摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolGetHeadlessStatus),
+		s.readOnlySpec("get_headless_status", "查询 Nebula 无头服务器环境与进程状态摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), func(ctx context.Context, args json.RawMessage) (any, error) {
+			if err := agentToolkit.Decode(args, &struct{}{}); err != nil {
+				return nil, err
+			}
+			if s.Deps.Headless == nil {
+				return nil, errors.New("开服服务不可用")
+			}
+			return modDependence.GetHeadlessStatusSummary(s.Deps.Headless)
+		}),
 		s.readOnlySpec("get_mod_detail", "查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"itemId\":{\"maxLength\":200,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"itemId\"],\"type\":\"object\"}"), s.toolGetModDetail),
 		s.readOnlySpec("get_multiplayer_state", "查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolGetMultiplayerState),
 		s.writeSpec("install_bepinex", "安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod", agentConstant.DomainMod, false, json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolInstallBepInEx),
@@ -43,11 +65,35 @@ func (s *AgentService) generatedToolSpecs() []toolSpec {
 		s.writeSpec("kick_member", "房主将指定 userId 的成员踢出当前房间", agentConstant.DomainMultiplayer, true, json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"userId\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"userId\"],\"type\":\"object\"}"), s.toolKickMember),
 		s.writeSpec("leave_room", "以成员身份退出当前房间", agentConstant.DomainMultiplayer, false, json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolLeaveRoom),
 		s.readOnlySpec("list_blueprints", "查询本地蓝图与文件夹列表", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"parentId\":{\"maxLength\":120,\"type\":\"string\"},\"query\":{\"maxLength\":100,\"type\":\"string\"}},\"type\":\"object\"}"), s.toolListBlueprints),
-		s.readOnlySpec("list_datasets", "列出可用量化数据集（一期仅原版）", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolListDatasets),
+		s.readOnlySpec("list_datasets", "列出可用量化数据集（一期仅原版）", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), func(ctx context.Context, args json.RawMessage) (any, error) {
+			if err := agentToolkit.Decode(args, &struct{}{}); err != nil {
+				return nil, err
+			}
+			if s.Deps.Factory == nil {
+				return nil, errors.New("量化服务不可用")
+			}
+			return factory.GetDatasetList(s.Deps.Factory)
+		}),
 		s.readOnlySpec("list_environment_mods", "查询本地资源库 Mod 条目及其 itemId 与启用状态", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"query\":{\"maxLength\":100,\"type\":\"string\"}},\"type\":\"object\"}"), s.toolListEnvironmentMods),
-		s.readOnlySpec("list_environment_overview", "获取本地资源库 Mod、蓝图、存档数量与环境目录摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolListEnvironmentOverview),
+		s.readOnlySpec("list_environment_overview", "获取本地资源库 Mod、蓝图、存档数量与环境目录摘要", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), func(ctx context.Context, args json.RawMessage) (any, error) {
+			if err := agentToolkit.Decode(args, &struct{}{}); err != nil {
+				return nil, err
+			}
+			if s.Deps.Environment == nil {
+				return nil, errors.New("环境管理服务不可用")
+			}
+			return environment.GetEnvironmentOverviewSummary(s.Deps.Environment)
+		}),
 		s.readOnlySpec("list_headless_archives", "列出开服可选的本地服务器存档名称、大小与修改时间；只读，不修改开服配置", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolListHeadlessArchives),
-		s.readOnlySpec("list_install_progress", "查询安装进度与冲突快照", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolListInstallProgress),
+		s.readOnlySpec("list_install_progress", "查询安装进度与冲突快照", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), func(ctx context.Context, args json.RawMessage) (any, error) {
+			if err := agentToolkit.Decode(args, &struct{}{}); err != nil {
+				return nil, err
+			}
+			if s.Deps.Installer == nil {
+				return nil, errors.New("安装服务不可用")
+			}
+			return modDependence.GetInstallProgressSummary(s.Deps.Installer)
+		}),
 		s.readOnlySpec("list_installed_mods", "查询已安装 Mod 列表（最多 100 条）", json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}"), s.toolListInstalledMods),
 		s.readOnlySpec("list_lobby_rooms", "查询公开大厅房间列表", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"keyword\":{\"maxLength\":100,\"type\":\"string\"},\"order\":{\"default\":\"desc\",\"enum\":[\"asc\",\"desc\"],\"type\":\"string\"},\"page\":{\"default\":1,\"minimum\":1,\"type\":\"integer\"},\"pageSize\":{\"default\":10,\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"sort\":{\"default\":\"createdAt\",\"enum\":[\"createdAt\",\"memberCount\"],\"type\":\"string\"}},\"type\":\"object\"}"), s.toolListLobbyRooms),
 		s.readOnlySpec("list_saves", "查询本机存档列表", json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"query\":{\"maxLength\":100,\"type\":\"string\"}},\"type\":\"object\"}"), s.toolListSaves),

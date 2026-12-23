@@ -42,12 +42,6 @@ type Service struct {
 }
 
 // ListDatasets 职责：返回原版游戏量化数据集；使用：页面初始化；边界：不暴露外部 Mod 数据，不运行联网发现。
-// @MCP:tool
-// @MCP:name list_datasets
-// @MCP:description 列出可用量化数据集（一期仅原版）
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolListDatasets
 func (s *Service) ListDatasets() contract.DatasetResponse {
 	data, err := quant.ListDatasets()
 	return contract.DatasetResponse{Status: factoryHelper.Status(err), Data: data}

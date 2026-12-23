@@ -79,12 +79,6 @@ type blueprintPathRollbackRecord struct {
 // 使用：环境页初始化、刷新顶部状态以及论坛选择器读取本地目录状态时调用。
 // 边界：只读查询，不触发中断操作恢复以免并发破坏在途环境写操作；中断恢复收敛于应用启动与显式 RecoverInterruptedOperations；目录不存在时返回空计数和明确状态，不自动创建目录。
 // 逻辑流：1. 解析各类根目录 => 2. 扫描客户端资源库和真实存档 => 3. 统计首次同步预览 => 4. 返回前端概览 DTO。
-// @MCP:tool
-// @MCP:name list_environment_overview
-// @MCP:description 获取本地资源库 Mod、蓝图、存档数量与环境目录摘要
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolListEnvironmentOverview
 func (service *EnvironmentManagerService) GetOverview() (EnvironmentOverview, error) {
 	return service.getOverviewWithoutRecovery()
 }

@@ -27,12 +27,6 @@ import (
 // 使用：模组市场加载或刷新更新状态时调用，forceRefresh 决定是否绕过现有索引缓存。
 // 边界：身份缺失、废弃、框架或版本无法确认递增的包不返回更新；无候选时不请求远端，不执行安装。
 // 逻辑流：1. 查询已安装摘要 => 2. 筛选 Thunderstore 完整身份 => 3. 单次加载索引 => 4. 构造严格递增的更新列表。
-// @MCP:tool
-// @MCP:name check_mod_updates
-// @MCP:description 检查已安装 Thunderstore Mod 的可用更新
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolCheckModUpdates
 func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool) ([]updates.PackageUpdate, error) {
 	installed, err := v2Query.ListInstalledPackageSummaries()
 	if err != nil {

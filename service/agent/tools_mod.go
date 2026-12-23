@@ -138,56 +138,6 @@ func (s *AgentService) toolListInstalledMods(ctx context.Context, args json.RawM
 	return map[string]any{"items": items, "total": len(installed), "truncated": len(installed) > limit}, nil
 }
 
-// toolListInstallProgress 返回安装进度快照。
-// 使用：list_install_progress；边界：无快照时返回空列表。
-func (s *AgentService) toolListInstallProgress(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
-		return nil, err
-	}
-	if s.Deps.Installer == nil {
-		return nil, errors.New("安装服务不可用")
-	}
-	snapshots, err := s.Deps.Installer.ListInstallProgressSnapshots()
-	if err != nil {
-		return nil, err
-	}
-	items := make([]map[string]any, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		entry := map[string]any{
-			"packageKey": snapshot.PackageKey, "stage": snapshot.Stage, "status": snapshot.Status,
-			"percent": snapshot.Percent, "message": snapshot.Message,
-		}
-		if snapshot.Conflict != nil {
-			entry["hasConflict"] = true
-		}
-		items = append(items, entry)
-	}
-	return map[string]any{"items": items}, nil
-}
-
-// toolCheckModUpdates 检查已安装 Mod 更新。
-// 使用：check_mod_updates；边界：只返回有更新的包摘要。
-func (s *AgentService) toolCheckModUpdates(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
-		return nil, err
-	}
-	if s.Deps.Installer == nil {
-		return nil, errors.New("安装服务不可用")
-	}
-	updates, err := s.Deps.Installer.CheckInstalledPackageUpdates(false)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]map[string]any, 0, len(updates))
-	for _, update := range updates {
-		items = append(items, map[string]any{
-			"packageKey": update.PackageKey, "currentVersion": update.CurrentVersion,
-			"latestVersion": update.LatestVersion, "targetPackageKey": update.LatestPackage.Key,
-		})
-	}
-	return map[string]any{"items": items, "total": len(items)}, nil
-}
-
 // toolListEnvironmentMods 返回资源库 Mod 条目。
 // 使用：list_environment_mods；边界：返回 itemId 供 enable_mod/disable_mod 使用，最多 100 条。
 func (s *AgentService) toolListEnvironmentMods(ctx context.Context, args json.RawMessage) (any, error) {

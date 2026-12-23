@@ -58,6 +58,49 @@ func (s *Service) Alpha() {}
 func (s *Service) Beta() {}
 `
 
+// directAgentStubSource 职责：提供只注入业务服务的 Agent 直调测试骨架。
+// 使用：验证无 @MCP:handler 的只读契约生成直接调用闭包。
+// 边界：不包含任何 tool* 手写 Handler 或 @MCP 标签。
+const directAgentStubSource = `package agent
+
+import business "example.com/mcpgen-test/business"
+
+type Dependencies struct {
+	Business *business.Service
+}
+
+type AgentService struct {
+	Deps Dependencies
+}
+`
+
+// directContractStubSource 职责：提供无 @MCP:handler 的只读直调业务契约。
+// 使用：验证自由函数首参业务服务指针时生成直调闭包。
+// 边界：只声明无参数查询，不包含额外转换逻辑。
+const directContractStubSource = `package business
+
+type Service struct{}
+
+type Item struct {
+	Name string ` + "`json:\"name\"`" + `
+}
+
+type ItemList struct {
+	Items []Item ` + "`json:\"items\"`" + `
+}
+
+// ListItems 职责：返回测试条目列表。
+// 使用：生成器直调测试。
+// @MCP:tool
+// @MCP:name items
+// @MCP:description 返回测试条目列表
+// @MCP:domain read
+// @MCP:access read
+func ListItems(service *Service) (ItemList, error) {
+	return ItemList{Items: []Item{{Name: "demo"}}}, nil
+}
+`
+
 // writeTree 职责：在临时目录中写入相对路径文件并返回根目录。
 // 使用：所有生成器测试构造独立目录；边界：自动创建父目录。
 func writeTree(t *testing.T, files map[string]string) string {
@@ -129,6 +172,40 @@ func TestRunGeneratesToolsFromBusinessContracts(t *testing.T) {
 	}
 }
 
+// TestRunGeneratesDirectCallAdapter 职责：校验无 @MCP:handler 的只读契约生成业务直调闭包。
+// 使用：确保简单只读工具不再需要 Agent 手写 Handler。
+// 边界：只检查生成代码结构与依赖字段映射，不编译真实业务包。
+func TestRunGeneratesDirectCallAdapter(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"go.mod":                "module example.com/mcpgen-test\n\ngo 1.25.0\n",
+		"agent/stub.go":         directAgentStubSource,
+		"business/contracts.go": directContractStubSource,
+	})
+	if err := run(defaultOptions(root)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "agent", "zz_mcp_tools.gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := string(data)
+	for _, want := range []string{
+		`s.readOnlySpec("items"`,
+		`business.ListItems(s.Deps.Business)`,
+		`s.Deps.Business == nil`,
+		`errors.New("业务服务不可用")`,
+		`agentToolkit.Decode(args, &struct{}{})`,
+		`business "example.com/mcpgen-test/business"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("generated output missing %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, "s.tool") {
+		t.Fatalf("direct-call contract should not reference handwritten handler:\n%s", output)
+	}
+}
+
 // TestRunIsIdempotent 职责：校验重复生成结果完全一致。
 // 使用：回归生成器输出稳定性。
 // 边界：只比较同一输入的两次输出，不验证业务语义。
@@ -187,9 +264,17 @@ func TestRunValidationErrors(t *testing.T) {
 		{
 			name: "missing handler tag",
 			mutate: func(files map[string]string) {
-				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:handler toolAlpha\n", "", 1)
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:handler toolBeta\n", "", 1)
 			},
 			wantMsg: "缺少 @MCP:handler",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "direct call with params unsupported",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:handler toolAlpha\n", "", 1)
+			},
+			wantMsg: "暂不支持输入参数",
 			wantLoc: "contracts.go:",
 		},
 		{

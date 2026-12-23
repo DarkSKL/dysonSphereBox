@@ -97,40 +97,6 @@ func (s *AgentService) toolGetAppStatus(ctx context.Context, args json.RawMessag
 	return result, nil
 }
 
-// toolListEnvironmentOverview 返回资源库概览摘要。
-// 使用：list_environment_overview；边界：不返回完整路径列表，根目录未确认时返回服务错误。
-func (s *AgentService) toolListEnvironmentOverview(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
-		return nil, err
-	}
-	if s.Deps.Environment == nil {
-		return nil, errors.New("环境管理服务不可用")
-	}
-	overview, err := s.Deps.Environment.GetOverview()
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"libraryCounts": overview.LibraryCounts,
-		"modRoot": map[string]any{
-			"path":        overview.ModRoot.Path,
-			"exists":      overview.ModRoot.Exists,
-			"needConfirm": overview.ModRoot.NeedConfirm,
-		},
-		"blueprintRoot": map[string]any{
-			"path":        overview.BlueprintRoot.Path,
-			"exists":      overview.BlueprintRoot.Exists,
-			"needConfirm": overview.BlueprintRoot.NeedConfirm,
-		},
-		"saveRoot": map[string]any{
-			"path":        overview.SaveRoot.Path,
-			"exists":      overview.SaveRoot.Exists,
-			"needConfirm": overview.SaveRoot.NeedConfirm,
-		},
-		"initialSync": overview.InitialSync,
-	}, nil
-}
-
 // toolListBlueprints 返回本地蓝图摘要列表。
 // 使用：list_blueprints；边界：最多返回 50 条，超出标记 truncated。
 func (s *AgentService) toolListBlueprints(ctx context.Context, args json.RawMessage) (any, error) {
@@ -194,29 +160,6 @@ func (s *AgentService) toolListSaves(ctx context.Context, args json.RawMessage) 
 	return map[string]any{"items": items, "total": len(saves), "truncated": len(saves) > limit}, nil
 }
 
-// toolListDatasets 返回可用数据集摘要。
-// 使用：list_datasets；边界：加载失败返回 Status 错误。
-func (s *AgentService) toolListDatasets(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
-		return nil, err
-	}
-	if s.Deps.Factory == nil {
-		return nil, errors.New("量化服务不可用")
-	}
-	response := s.Deps.Factory.ListDatasets()
-	if response.Status.Code != "" && response.Status.Code != "OK" {
-		return nil, errors.New(response.Status.Message)
-	}
-	items := make([]map[string]any, 0, len(response.Data))
-	for _, info := range response.Data {
-		items = append(items, map[string]any{
-			"key": info.Key, "name": info.Name, "gameVersion": info.GameVersion,
-			"dataVersion": info.DataVersion, "itemCount": info.ItemCount, "recipeCount": info.RecipeCount,
-		})
-	}
-	return map[string]any{"items": items}, nil
-}
-
 // toolDescribeDataset 返回数据集摘要与匹配物品。
 // 使用：describe_dataset；边界：仅支持原版数据集，最多返回 50 条物品且不返回配方。
 func (s *AgentService) toolDescribeDataset(ctx context.Context, args json.RawMessage) (any, error) {
@@ -265,38 +208,6 @@ func (s *AgentService) toolDescribeDataset(ctx context.Context, args json.RawMes
 		"itemTotal": total,
 		"truncated": total > len(items),
 		"recipes":   len(response.Data.Recipes),
-	}, nil
-}
-
-// toolGetHeadlessStatus 返回无头服务器状态摘要。
-// 使用：get_headless_status；边界：检测失败返回服务错误。
-func (s *AgentService) toolGetHeadlessStatus(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := agentToolkit.Decode(args, &appStatusArgs{}); err != nil {
-		return nil, err
-	}
-	if s.Deps.Headless == nil {
-		return nil, errors.New("开服服务不可用")
-	}
-	status, err := s.Deps.Headless.GetEnvironmentStatus()
-	if err != nil {
-		return nil, err
-	}
-	if status == nil {
-		return nil, errors.New("未获取到开服状态")
-	}
-	return map[string]any{
-		"ready":          status.Ready,
-		"nebulaReady":    status.NebulaReady,
-		"processRunning": status.ProcessRunning,
-		"processId":      status.ProcessID,
-		"uptimeSeconds":  status.UptimeSeconds,
-		"hostPort":       status.HostPort,
-		"tcpListening":   status.TCPListening,
-		"udpListening":   status.UDPListening,
-		"portListening":  status.PortListening,
-		"serverArchive":  status.ServerArchive,
-		"gameDir":        status.GameDir,
-		"issues":         status.Issues,
 	}, nil
 }
 

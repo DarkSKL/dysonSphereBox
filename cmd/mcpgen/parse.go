@@ -65,9 +65,10 @@ type parsedFile struct {
 // scannedPackage 职责：保存一个包的扫描结果与位置映射。
 // 使用：run 传给契约或 Handler 收集逻辑；边界：fset 仅用于 AST 位置转换与诊断输出。
 type scannedPackage struct {
-	dir   string
-	fset  *token.FileSet
-	files []*parsedFile
+	dir        string
+	importPath string
+	fset       *token.FileSet
+	files      []*parsedFile
 }
 
 // toolRecord 职责：描述一个经校验的 MCP 工具契约。
@@ -81,11 +82,18 @@ type toolRecord struct {
 	Schema      string
 	Handler     string
 	Pos         token.Position
-	// ContractDir/ContractPackage/ContractReceiver/ContractMethod 记录契约来源，供后续生成直接调用适配器时使用。
-	ContractDir      string
-	ContractPackage  string
-	ContractReceiver string
-	ContractMethod   string
+	// ContractDir/ContractPackage/ContractImportPath/ContractReceiver/ContractMethod 记录契约来源。
+	ContractDir        string
+	ContractPackage    string
+	ContractImportPath string
+	ContractReceiver   string
+	ContractMethod     string
+	// Direct/DirectServiceType/DirectServiceField/DirectStyle/DirectCallable 描述由生成器生成的业务直调闭包。
+	Direct             bool
+	DirectServiceType  string
+	DirectServiceField string
+	DirectStyle        string
+	DirectCallable     string
 }
 
 // mcpTag 职责：描述一条解析后的 @MCP 注释标签。
@@ -120,15 +128,22 @@ func run(opts options) error {
 	if len(contractDirs) == 0 {
 		return diagnosticList{{msg: "-contract-dirs 不能为空"}}
 	}
+	moduleRoot, modulePath := findModule(opts.dir)
 	agentPackage, diags := scanPackage(opts.dir, opts.pkg, true)
 	if len(diags) > 0 {
 		return diags
+	}
+	if moduleRoot != "" {
+		agentPackage.importPath = resolveImportPath(moduleRoot, modulePath, opts.dir)
 	}
 	contracts := make([]*scannedPackage, 0, len(contractDirs))
 	for _, dir := range contractDirs {
 		pkg, scanDiags := scanPackage(dir, "", false)
 		diags = append(diags, scanDiags...)
 		if pkg != nil {
+			if moduleRoot != "" {
+				pkg.importPath = resolveImportPath(moduleRoot, modulePath, dir)
+			}
 			contracts = append(contracts, pkg)
 		}
 	}
@@ -138,9 +153,10 @@ func run(opts options) error {
 
 	handlers, handlerDiags := collectHandlers(agentPackage)
 	diags = append(diags, handlerDiags...)
+	dependencies := collectDependencies(agentPackage)
 	records, contractDiags := collectContracts(contracts)
 	diags = append(diags, contractDiags...)
-	diags = append(diags, bindHandlers(records, handlers, agentPackage)...)
+	diags = append(diags, bindHandlers(records, handlers, dependencies, agentPackage)...)
 	if len(diags) > 0 {
 		return diags
 	}
@@ -158,6 +174,52 @@ func resolveOutPath(dir, out string) string {
 		return out
 	}
 	return filepath.Join(dir, out)
+}
+
+// findModule 职责：从给定目录向上查找 go.mod 并返回模块根目录与模块路径。
+// 使用：run 启动扫描前调用。
+// 边界：找不到 go.mod 时返回空字符串，不阻止仅使用手写 Handler 的生成场景。
+func findModule(dir string) (string, string) {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return "", ""
+	}
+	current := absolute
+	for {
+		content, readErr := os.ReadFile(filepath.Join(current, "go.mod"))
+		if readErr == nil {
+			for _, line := range strings.Split(string(content), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "module ") {
+					return current, strings.TrimSpace(strings.TrimPrefix(trimmed, "module "))
+				}
+			}
+			return "", ""
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", ""
+		}
+		current = parent
+	}
+}
+
+// resolveImportPath 职责：把目录解析为 Go 导入路径。
+// 使用：run 扫描 Agent 与业务包后调用。
+// 边界：目录不在模块根内或模块信息缺失时返回空字符串。
+func resolveImportPath(moduleRoot, modulePath, dir string) string {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	relative, err := filepath.Rel(moduleRoot, absolute)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	if relative == "." {
+		return modulePath
+	}
+	return modulePath + "/" + filepath.ToSlash(relative)
 }
 
 // scanPackage 职责：读取并解析目录中的普通 Go 文件。
@@ -275,6 +337,124 @@ func collectHandlers(pkg *scannedPackage) (map[string]handlerInfo, diagnosticLis
 		}
 	}
 	return handlers, diags
+}
+
+// collectDependencies 职责：收集 AgentService.Dependencies 中业务服务类型到字段名的映射。
+// 使用：run 在绑定直接调用契约前调用。
+// 边界：只扫描命名为 Dependencies 的结构体；无法解析的字段类型忽略。
+func collectDependencies(pkg *scannedPackage) map[string]string {
+	dependencies := make(map[string]string)
+	for _, parsed := range pkg.files {
+		for _, decl := range parsed.file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				typeSpec, ok := spec.(*ast.TypeSpec)
+				if !ok || typeSpec.Name.Name != "Dependencies" {
+					continue
+				}
+				structType, ok := typeSpec.Type.(*ast.StructType)
+				if !ok || structType.Fields == nil {
+					continue
+				}
+				for _, field := range structType.Fields.List {
+					if len(field.Names) == 0 {
+						continue
+					}
+					key := resolveTypeKey(field.Type, parsed.file, pkg.importPath)
+					if key != "" {
+						dependencies[key] = field.Names[0].Name
+					}
+				}
+			}
+		}
+	}
+	return dependencies
+}
+
+// resolveTypeKey 职责：把类型表达式解析为“导入路径.类型名”。
+// 使用：collectDependencies 与 resolveDirectTarget。
+// 边界：仅支持标识符、指针与单层包选择器，不处理泛型或嵌入类型。
+func resolveTypeKey(expr ast.Expr, file *ast.File, packageImportPath string) string {
+	switch value := expr.(type) {
+	case *ast.StarExpr:
+		return resolveTypeKey(value.X, file, packageImportPath)
+	case *ast.Ident:
+		if packageImportPath == "" {
+			return ""
+		}
+		return packageImportPath + "." + value.Name
+	case *ast.SelectorExpr:
+		ident, ok := value.X.(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		for _, spec := range file.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			}
+			local := path[strings.LastIndex(path, "/")+1:]
+			if spec.Name != nil {
+				local = spec.Name.Name
+			}
+			if local == ident.Name {
+				return path + "." + value.Sel.Name
+			}
+		}
+	}
+	return ""
+}
+
+// resolveDirectTarget 职责：解析无 @MCP:handler 只读契约的直调目标。
+// 使用：collectContracts 在只读契约缺少 @MCP:handler 时调用。
+// 边界：仅支持零参数服务方法，或首参为业务服务指针且无其它参数的自由函数；返回值必须为 (结果, error)。
+func resolveDirectTarget(fn *ast.FuncDecl, parsed *parsedFile, pkg *scannedPackage) (toolRecord, diagnosticList) {
+	location := pkg.fset.Position(fn.Pos())
+	fail := func(message string) (toolRecord, diagnosticList) {
+		return toolRecord{}, diagnosticList{{pos: location, msg: message}}
+	}
+	if pkg.importPath == "" {
+		return fail(fmt.Sprintf("直调契约 %s 需要可解析的 Go 模块导入路径", fn.Name.Name))
+	}
+	if !ast.IsExported(fn.Name.Name) {
+		return fail(fmt.Sprintf("直调契约函数 %s 必须导出，供生成代码跨包调用", fn.Name.Name))
+	}
+	results := flattenFieldTypes(fn.Type.Results)
+	if len(results) != 2 || !isIdentType(results[1], "error") {
+		return fail(fmt.Sprintf("直调契约 %s 必须返回 (结果, error)", fn.Name.Name))
+	}
+	if fn.Recv != nil {
+		if len(flattenFieldTypes(fn.Type.Params)) != 0 {
+			return fail(fmt.Sprintf("直调契约方法 %s 暂不支持参数", fn.Name.Name))
+		}
+		if len(fn.Recv.List) != 1 {
+			return fail(fmt.Sprintf("直调契约方法 %s 接收者无效", fn.Name.Name))
+		}
+		serviceType := resolveTypeKey(fn.Recv.List[0].Type, parsed.file, pkg.importPath)
+		if serviceType == "" {
+			return fail(fmt.Sprintf("直调契约方法 %s 无法解析接收者服务类型", fn.Name.Name))
+		}
+		return toolRecord{Direct: true, DirectServiceType: serviceType, DirectStyle: "method", DirectCallable: fn.Name.Name}, nil
+	}
+	params := flattenFieldTypes(fn.Type.Params)
+	if len(params) != 1 {
+		return fail(fmt.Sprintf("直调契约函数 %s 必须接收且仅接收一个业务服务指针参数", fn.Name.Name))
+	}
+	paramField := fn.Type.Params.List[0]
+	if len(paramField.Names) == 0 {
+		return fail(fmt.Sprintf("直调契约函数 %s 必须声明业务服务参数名", fn.Name.Name))
+	}
+	if _, ok := paramField.Type.(*ast.StarExpr); !ok {
+		return fail(fmt.Sprintf("直调契约函数 %s 的业务服务参数必须为指针", fn.Name.Name))
+	}
+	serviceType := resolveTypeKey(paramField.Type, parsed.file, pkg.importPath)
+	if serviceType == "" {
+		return fail(fmt.Sprintf("直调契约函数 %s 无法解析业务服务参数类型", fn.Name.Name))
+	}
+	return toolRecord{Direct: true, DirectServiceType: serviceType, DirectStyle: "function", DirectCallable: fn.Name.Name}, nil
 }
 
 // isAgentServiceReceiver 职责：判断方法接收者是否为 *AgentService。
@@ -396,11 +576,23 @@ func collectContracts(packages []*scannedPackage) ([]toolRecord, diagnosticList)
 					continue
 				}
 				record.ContractDir = pkg.dir
+				record.ContractImportPath = pkg.importPath
 				if parsed.file.Name != nil {
 					record.ContractPackage = parsed.file.Name.Name
 				}
 				record.ContractReceiver = receiverExpression(fn)
 				record.ContractMethod = fn.Name.Name
+				if record.Handler == "" {
+					target, targetDiags := resolveDirectTarget(fn, parsed, pkg)
+					diags = append(diags, targetDiags...)
+					if len(targetDiags) > 0 {
+						continue
+					}
+					record.Direct = target.Direct
+					record.DirectServiceType = target.DirectServiceType
+					record.DirectStyle = target.DirectStyle
+					record.DirectCallable = target.DirectCallable
+				}
 				if previous, exists := namePositions[record.Name]; exists {
 					diags = append(diags, diagnostic{
 						pos: location,
@@ -600,7 +792,11 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	}
 	handler := strings.TrimSpace(single["handler"])
 	if handler == "" {
-		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:handler（本期必须绑定手写 Handler）"})
+		if !readOnly {
+			diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:handler（写工具必须绑定手写 Handler）"})
+		} else if len(params) > 0 || len(required) > 0 || schemaRaw != "" {
+			diags = append(diags, diagnostic{pos: location, msg: "无 @MCP:handler 的只读直调工具暂不支持输入参数，请保留手写 Handler"})
+		}
 	} else if !validIdentifier(handler) {
 		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:handler %q 不是合法标识符", handler)})
 	}
@@ -710,13 +906,27 @@ func buildSchema(params map[string]string, required []string, schemaRaw string) 
 	return string(raw), nil
 }
 
-// bindHandlers 职责：校验所有契约与 Agent 手写 Handler 的双向绑定关系。
-// 使用：run；边界：每个契约必须绑定一个签名合法的 Handler，每个 tool* 方法必须恰好被一个契约引用。
-func bindHandlers(records []toolRecord, handlers map[string]handlerInfo, pkg *scannedPackage) diagnosticList {
+// bindHandlers 职责：校验契约与手写 Handler 的绑定，以及只读直调契约的依赖字段。
+// 使用：run；边界：有 handler 的契约必须绑定签名合法且未被重复绑定的 Handler，无 handler 的只读契约必须能映射到 Dependencies 字段，每个 tool* 方法必须恰好被一个契约引用。
+func bindHandlers(records []toolRecord, handlers map[string]handlerInfo, dependencies map[string]string, pkg *scannedPackage) diagnosticList {
 	var diags diagnosticList
 	used := make(map[string]token.Position)
 	recordByHandler := make(map[string]token.Position)
-	for _, record := range records {
+	for index := range records {
+		record := &records[index]
+		if record.Handler == "" {
+			if !record.Direct || record.DirectServiceType == "" {
+				diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("工具 %s 缺少可用的直调业务目标", record.Name)})
+				continue
+			}
+			field, exists := dependencies[record.DirectServiceType]
+			if !exists {
+				diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("直调契约 %s 引用的服务类型 %s 未注入 AgentService.Dependencies", record.Name, record.DirectServiceType)})
+				continue
+			}
+			record.DirectServiceField = field
+			continue
+		}
 		info, exists := handlers[record.Handler]
 		if !exists {
 			diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("@MCP:handler 引用的 AgentService 方法 %s 不存在或不是 tool* 方法", record.Handler)})

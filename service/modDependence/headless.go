@@ -27,12 +27,6 @@ type HeadlessService struct {
 // 职责：返回当前游戏目录、BepInEx、Nebula 依赖、端口和进程状态。
 // 使用：开服页进入或定时刷新状态时调用。
 // 边界：该方法只读，不会写入 steam_appid.txt 或安装任何依赖。
-// @MCP:tool
-// @MCP:name get_headless_status
-// @MCP:description 查询 Nebula 无头服务器环境与进程状态摘要
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolGetHeadlessStatus
 func (service *HeadlessService) GetEnvironmentStatus() (*headlessContract.HeadlessEnvironmentStatus, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()

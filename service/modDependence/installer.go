@@ -162,12 +162,6 @@ func (service *InstallerService) ListInstalledPackages() ([]contract.InstalledPa
 // 职责：恢复安装中、失败和待处理冲突的卡片状态。
 // 使用：前端页面刷新后恢复正在安装或失败的卡片状态。
 // 边界：只返回可恢复状态，不主动重启安装任务。
-// @MCP:tool
-// @MCP:name list_install_progress
-// @MCP:description 查询安装进度与冲突快照
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolListInstallProgress
 func (service *InstallerService) ListInstallProgressSnapshots() ([]contract.InstallProgressSnapshot, error) {
 	return v2ProgressSnapshot.List()
 }
