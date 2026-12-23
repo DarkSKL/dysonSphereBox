@@ -15,6 +15,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   RefreshCw,
+  RotateCcw,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -135,7 +136,9 @@ const emit = defineEmits<{
   (event: 'moderate-take-down', item: ResourceDetail): void
   (event: 'moderate-hide-review', payload: {review: ResourceReviewDTO; target: MarketModerationReviewTarget}): void
   (event: 'edit', item: ResourceDetail): void
-  (event: 'take-down', id: number): void
+  (event: 'withdraw', id: number): void
+  (event: 'restore', id: number): void
+  (event: 'delete', id: number): void
   (event: 'reviews-visible', visible: boolean): void
   (event: 'update:reviewPage', page: number): void
   (event: 'update:reviewSort', sort: ReviewSort): void
@@ -161,7 +164,8 @@ const scrolledPastHero = ref(false)
 const heroCoverSrc = ref('')
 const heroHasVisibleCover = ref(false)
 const coverLightboxOpen = ref(false)
-const takeDownConfirmOpen = ref(false)
+const withdrawConfirmOpen = ref(false)
+const deleteConfirmOpen = ref(false)
 const copiedSha = ref(false)
 const likeAnimating = ref(false)
 let shaTimer: number | undefined
@@ -193,7 +197,8 @@ function handleAfterLeave(): void {
   activeTab.value = 'overview'
   scrolledPastHero.value = false
   coverLightboxOpen.value = false
-  takeDownConfirmOpen.value = false
+  withdrawConfirmOpen.value = false
+  deleteConfirmOpen.value = false
   heroCoverSrc.value = ''
   heroHasVisibleCover.value = false
   modDepSeq += 1
@@ -480,7 +485,10 @@ const isImporting = computed(() => Boolean(detail.value && props.busyKeys?.has(`
 const isCopyingCode = computed(() => Boolean(detail.value && props.busyKeys?.has(`copyCode:${detail.value.id}`)))
 const isSaving = computed(() => Boolean(detail.value && props.busyKeys?.has(`save:${detail.value.id}`)))
 const isLiking = computed(() => Boolean(detail.value && props.busyKeys?.has(`like:${detail.value.id}`)))
-const isTakingDown = computed(() => Boolean(detail.value && props.busyKeys?.has(`takeDown:${detail.value.id}`)))
+const isWithdrawing = computed(() => Boolean(detail.value && (props.busyKeys?.has(`withdraw:${detail.value.id}`) || props.busyKeys?.has(`takeDown:${detail.value.id}`))))
+const isRestoring = computed(() => Boolean(detail.value && props.busyKeys?.has(`restore:${detail.value.id}`)))
+const isDeleting = computed(() => Boolean(detail.value && props.busyKeys?.has(`delete:${detail.value.id}`)))
+const isOwnerActionBusy = computed(() => isWithdrawing.value || isRestoring.value || isDeleting.value)
 const isModeratingTakeDown = computed(() => Boolean(detail.value && props.busyKeys?.has(`moderateTakeDownResource:${detail.value.id}`)))
 
 const canShowPreview = computed(() => Boolean(
@@ -532,18 +540,45 @@ const moreMenuOptions = computed<DropdownOption[]>(() => {
     })
   }
   if (props.showOwnerActions && item.isOwner) {
+    const canWithdraw = item.canWithdraw ?? item.state === 'visible'
+    const canRestore = item.canRestore ?? item.state === 'withdrawn'
     if (options.length > 0) options.push({type: 'divider', key: 'div-owner'})
-    options.push({
-      key: 'edit',
-      label: '编辑 / 发新版本',
-      icon: renderMenuIcon(Edit3),
-    })
     if (item.state !== 'takenDown') {
       options.push({
-        key: 'takeDown',
-        label: '下架资源',
+        key: 'edit',
+        label: item.state === 'rejected' ? '修改并重提' : '编辑 / 发新版本',
+        icon: renderMenuIcon(Edit3),
+      })
+    }
+    if (canWithdraw) {
+      options.push({
+        key: 'withdraw',
+        label: isWithdrawing.value ? '正在下架资源…' : '下架资源',
+        icon: renderMenuIcon(EyeOff),
+        disabled: isOwnerActionBusy.value,
+      })
+    } else if (canRestore) {
+      options.push({
+        key: 'restore',
+        label: isRestoring.value ? '正在重新上架…' : '重新上架',
+        icon: renderMenuIcon(RotateCcw),
+        disabled: isOwnerActionBusy.value,
+      })
+    } else if (item.state === 'takenDown') {
+      options.push({
+        key: 'moderated-info',
+        label: '版务下架 · 不可自行恢复',
+        icon: renderMenuIcon(ShieldAlert),
+        disabled: true,
+      })
+    }
+    if (item.canDelete !== false) {
+      options.push({type: 'divider', key: 'div-owner-delete'})
+      options.push({
+        key: 'delete',
+        label: isDeleting.value ? '正在彻底删除…' : '彻底删除',
         icon: renderMenuIcon(Trash2),
-        disabled: isTakingDown.value,
+        disabled: isOwnerActionBusy.value,
         props: {style: 'color: var(--ds-error);'},
       })
     }
@@ -582,8 +617,14 @@ function handleMoreMenuSelect(key: string): void {
     case 'edit':
       emit('edit', item)
       break
-    case 'takeDown':
-      takeDownConfirmOpen.value = true
+    case 'withdraw':
+      withdrawConfirmOpen.value = true
+      break
+    case 'restore':
+      emit('restore', item.id)
+      break
+    case 'delete':
+      deleteConfirmOpen.value = true
       break
     case 'report':
       emit('report-resource', item)
@@ -628,10 +669,16 @@ async function handleOpenAuthor(authorId?: number, isSelfHint = false): Promise<
   }
 }
 
-function confirmTakeDown(): void {
+function confirmWithdraw(): void {
   const item = detail.value
-  takeDownConfirmOpen.value = false
-  if (item) emit('take-down', item.id)
+  withdrawConfirmOpen.value = false
+  if (item) emit('withdraw', item.id)
+}
+
+function confirmDelete(): void {
+  const item = detail.value
+  deleteConfirmOpen.value = false
+  if (item) emit('delete', item.id)
 }
 
 async function copySha256(): Promise<void> {
@@ -1249,14 +1296,26 @@ function togglePreview(): void {
 
   <!-- 下架资源二次确认弹窗 -->
   <n-modal
-    v-model:show="takeDownConfirmOpen"
+    v-model:show="withdrawConfirmOpen"
     preset="dialog"
     type="warning"
-    title="确认下架该资源"
-    content="下架后其他玩家将无法访问，公开分享短链也会同步失效。确认下架？"
+    title="确认下架资源"
+    content="下架后该资源将从公开市场隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时重新上架或编辑提交。"
     positive-text="确认下架"
     negative-text="取消"
-    @positive-click="confirmTakeDown"
+    @positive-click="confirmWithdraw"
+  />
+
+  <!-- 彻底删除资源二次确认弹窗 -->
+  <n-modal
+    v-model:show="deleteConfirmOpen"
+    preset="dialog"
+    type="error"
+    title="彻底删除资源"
+    content="彻底删除后不可恢复，该资源将从列表永久移除，并立即释放其占用的云端存储配额。确认彻底删除？"
+    positive-text="彻底删除"
+    negative-text="取消"
+    @positive-click="confirmDelete"
   />
 
   <!-- 封面原图灯箱 -->

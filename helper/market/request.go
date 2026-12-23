@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	api "DysonSphereBox/apiDefinition"
 	contract "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/constant/logging"
 	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/forum"
 	"DysonSphereBox/helper/system"
 	"DysonSphereBox/helper/system/account"
@@ -30,6 +32,17 @@ func Input(key string, id uint) request.Input {
 		in.Target = strconv.FormatUint(uint64(id), 10)
 	}
 	return in
+}
+
+// AuthorResourceInput 职责：校验作者会话键和资源编号；使用：下架、重新上架与删除前构造路径和缓存目标；边界：身份和作品归属仍由请求层与服务端复核。
+func AuthorResourceInput(key string, id uint) (request.Input, error) {
+	if strings.TrimSpace(key) == "" {
+		return request.Input{}, Failure("unauthorized", "请先登录账号")
+	}
+	if id == 0 {
+		return request.Input{}, Failure("invalid", "目标编号无效")
+	}
+	return Input(key, id), nil
 }
 
 // Pages 职责：构造分页参数；使用：三个分页接口；边界：调用端分别指定最大页长。
@@ -93,6 +106,9 @@ func requestFailure(err error) error {
 			return err
 		}
 		return Failure("requestFailed", "资源传输失败，请稍后重试")
+	}
+	if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+		return blocked
 	}
 	var body struct{ Reason string }
 	if detail.Code == 7 {

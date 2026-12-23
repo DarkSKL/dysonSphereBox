@@ -18,6 +18,7 @@ import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
 import CommunityEmojiText from '../common/community-emoji-text.vue'
 import CommunityImageGallery, {type CommunityGalleryImage} from '../common/community-image-gallery.vue'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 import StarAvatar from './star-avatar.vue'
 
 const props = withDefaults(defineProps<{
@@ -112,6 +113,15 @@ function rejectedReason(entry: Entry, fallbackReason?: string): string {
 }
 
 const mainRejectedReason = computed(() => rejectedReason(props.detail.original, props.detail.reviewReason))
+const mainRejectedFeedback = computed(() => {
+  if (props.detail.original.reviewState !== 'rejected') return null
+  const reason = mainRejectedReason.value
+  const suggestions = props.detail.original.suggestions ?? []
+  const issueTags = props.detail.original.issueTags ?? []
+  const rejectKind = props.detail.original.rejectKind
+  if (!reason && !suggestions.length && !issueTags.length) return null
+  return {reason, suggestions, issueTags, isQuality: rejectKind === 'quality'}
+})
 
 function isAnonymousEntry(entry: Entry): boolean {
   if (entry.avatar?.trim() || entry.headerImg?.trim()) return false
@@ -215,10 +225,17 @@ defineExpose({
       <CommunityImageGallery v-if="mainImages.length" :images="mainImages" />
     </template>
 
-    <div v-if="mainRejectedReason" class="entry-reason" role="status">
-      <AlertCircle :size="13" class="entry-reason-icon" aria-hidden="true" />
-      <span><strong>审核未通过 · </strong>{{ mainRejectedReason }}</span>
-    </div>
+    <ModerationGuidanceCard
+      v-if="mainRejectedFeedback"
+      class="entry-guidance"
+      :tone="mainRejectedFeedback.isQuality ? 'revision' : 'violation'"
+      :title="mainRejectedFeedback.isQuality ? '需要补充完善' : '审核未通过'"
+      :reason="mainRejectedFeedback.reason"
+      :suggestions="mainRejectedFeedback.suggestions"
+      :issue-tags="mainRejectedFeedback.issueTags"
+      compact
+      role="status"
+    />
 
     <!-- ~ 楼主追评流 -->
     <div v-if="supplements.length" class="supplement-list" aria-label="作者追评">

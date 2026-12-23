@@ -13,19 +13,52 @@ import (
 	h "DysonSphereBox/helper/market"
 )
 
-// TakeDownResource 职责：下架本人资源；使用：资源市场和模组页；边界：需验证会话，失败不写成功日志。
+// TakeDownResource 职责：兼容旧的作者下架绑定；使用：旧市场入口；边界：只转发到可恢复的下架接口，绝不执行删除。
 func (s *MarketService) TakeDownResource(key string, id uint) (api.PublishResult, error) {
-	if id == 0 {
-		return api.PublishResult{}, h.Failure("invalid", "目标编号无效")
+	return s.WithdrawResource(key, id)
+}
+
+// WithdrawResource 职责：下架作者资源；使用：创作台与我的资源调用市场请求助手；边界：会话键与资源编号须有效，失败不记录成功日志。
+func (s *MarketService) WithdrawResource(key string, id uint) (api.PublishResult, error) {
+	in, err := h.AuthorResourceInput(key, id)
+	if err != nil {
+		return api.PublishResult{}, err
 	}
-
-	in := h.Input(key, id)
-
-	result, err := h.Do[api.PublishResult](s.ctx(), api.TakeDownAPI, in)
+	result, err := h.Do[api.PublishResult](s.ctx(), api.WithdrawAPI, in)
 	if err == nil {
-		h.Record("TakeDownResource", id)
+		h.Record("WithdrawResource", id)
 	}
 	return result, err
+}
+
+// RestoreResource 职责：重新上架作者资源；使用：创作台与我的资源调用市场请求助手；边界：校验会话键与编号，服务端复核审核状态。
+func (s *MarketService) RestoreResource(key string, id uint) (api.PublishResult, error) {
+	in, err := h.AuthorResourceInput(key, id)
+	if err != nil {
+		return api.PublishResult{}, err
+	}
+	result, err := h.Do[api.PublishResult](s.ctx(), api.RestoreAPI, in)
+	if err == nil {
+		h.Record("RestoreResource", id)
+	}
+	return result, err
+}
+
+// DeleteResource 职责：彻底删除作者资源；使用：创作台与我的资源确认后调用；边界：校验会话键与编号，旧服务端返回的下架回执不能视为删除成功。
+func (s *MarketService) DeleteResource(key string, id uint) (api.DeleteResourceResult, error) {
+	in, err := h.AuthorResourceInput(key, id)
+	if err != nil {
+		return api.DeleteResourceResult{}, err
+	}
+	result, err := h.Do[api.DeleteResourceResult](s.ctx(), api.DeleteAPI, in)
+	if err != nil {
+		return api.DeleteResourceResult{}, err
+	}
+	if !result.Deleted || result.ID != id {
+		return api.DeleteResourceResult{}, h.Failure("requestFailed", "服务器未确认资源已删除，请刷新后查看")
+	}
+	h.Record("DeleteResource", id)
+	return result, nil
 }
 
 // SetResourceLike 职责：设置资源点赞；使用：资源市场和模组页；边界：需验证会话，失败不写成功日志。

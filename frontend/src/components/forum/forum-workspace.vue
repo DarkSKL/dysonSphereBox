@@ -23,6 +23,7 @@ import {
   PenLine,
   PenSquare,
   RefreshCw,
+  RotateCcw,
   Search,
   Share2,
   Star,
@@ -45,8 +46,12 @@ import ForumGovernanceModal, {type GovernanceModalIntent} from './forum-governan
 import {useForumModeration} from '../../composables/forum/useForumModeration'
 import ForumAuthorView from './forum-author-view.vue'
 import ForumBodyRenderer from './forum-body-renderer.vue'
+import ForumCodexDetailHost from './forum-codex-detail-host.vue'
 import ForumDetailRecentTabs from './forum-detail-recent-tabs.vue'
+import ForumEmbedCard from './forum-embed-card.vue'
+import ForumSurveyCard from './forum-survey-card.vue'
 import ForumDetailSidebar, {
+  type DetailResourceNavItem,
   type DetailResourceSummaryItem,
   type DetailSectionAnchor,
 } from './forum-detail-sidebar.vue'
@@ -79,9 +84,10 @@ import {useForumState, type ForumEntryMode} from '../../composables/forum/useFor
 import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {buildForumMediaUrl} from '../../services/forum'
-import type {ForumCategory, ForumMyPostSummary, ForumPostDetail, ForumPostSort, ForumReply} from '../../types/forum'
+import type {ForumCategory, ForumCodexRef, ForumMyPostSummary, ForumPostDetail, ForumPostSort, ForumReply} from '../../types/forum'
 import {useForumAuthor} from '../../services/forum-repository'
 import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
+import {useForumPresetUrl} from '../../composables/forum/useForumCoverPresets'
 import {replaceForumMentionsWithPlainText} from '../../utils/forum-markdown'
 import {extractForumShareCode} from '../../utils/forum-share'
 import {formatFileSize} from '../../utils/format'
@@ -175,6 +181,8 @@ const {
   myFavoritesError,
   myFavoritesSearch,
   myFavoritesCategoryId,
+  withdrawingPostId,
+  restoringPostId,
   deletingPostId,
   deletingReplyId,
   myTitleCenter,
@@ -184,8 +192,11 @@ const {
   titleDrawerOpen,
   equippingTitleCode,
   postDraft,
+  resolvedCoverState,
   replyDraft,
   inlineReplyDraft,
+  replyQuotaPreflight,
+  inlineReplyQuotaPreflight,
   busyResourceAction,
   reportModalOpen,
   reportTarget,
@@ -341,8 +352,36 @@ const governanceCapabilities = moderation.capabilities
 const selfMuteStatus = moderation.muteStatus
 const governanceModalOpen = ref(false)
 const governanceIntent = ref<GovernanceModalIntent | null>(null)
+const detailWithdrawConfirmOpen = ref(false)
 const detailDeleteConfirmOpen = ref(false)
 const withdrawConfirmReplyId = ref(0)
+const codexDetailHostRef = ref<InstanceType<typeof ForumCodexDetailHost> | null>(null)
+
+function handleOpenCodex(refItem: ForumCodexRef): void {
+  void codexDetailHostRef.value?.open(refItem)
+}
+
+watch(viewMode, (mode) => {
+  if (mode !== 'detail') {
+    codexDetailHostRef.value?.close()
+  }
+})
+
+const canWithdrawCurrentDetail = computed(() => Boolean(
+  isOwnPostDetail.value
+  && postDetail.value
+  && !detailRemoved.value
+  && !detailReviewWaiting.value
+  && (!detailPrivateMeta.value || detailPrivateMeta.value.canWithdraw),
+))
+
+const canRestoreCurrentDetail = computed(() => Boolean(
+  isOwnPostDetail.value
+  && postDetail.value
+  && !detailRemoved.value
+  && !detailReviewWaiting.value
+  && detailPrivateMeta.value?.canRestore,
+))
 
 const canFeatureCurrentPost = computed(() => Boolean(
   governanceCapabilities.value?.canFeaturePost
@@ -488,7 +527,7 @@ const totalVisibleRepliesCount = computed(() => Math.max(postDetail.value?.reply
 const hasReplyDraftContent = computed(() => (
   Boolean(replyDraft.body.trim())
   || Object.keys(replyDraft.bindings.images).length > 0
-  || Boolean(replyDraft.bindings.blueprint)
+  || Object.keys(replyDraft.bindings.blueprints).length > 0
 ))
 
 function resolveReplyAuthorDisplay(reply: ForumReply): {name: string; avatar?: string} {
@@ -566,6 +605,22 @@ function handleCloseOtherRecentTabs(): void {
   forum.closeOtherRecentTabs()
 }
 
+async function confirmWithdrawCurrentDetail(): Promise<void> {
+  if (detailRemoved.value) {
+    detailWithdrawConfirmOpen.value = false
+    return
+  }
+  const targetId = postDetail.value?.id
+  if (!targetId) {
+    detailWithdrawConfirmOpen.value = false
+    return
+  }
+  const ok = await forum.withdrawMyPost(targetId)
+  if (ok) {
+    detailWithdrawConfirmOpen.value = false
+  }
+}
+
 async function confirmDeleteCurrentDetail(): Promise<void> {
   if (detailRemoved.value) {
     detailDeleteConfirmOpen.value = false
@@ -580,21 +635,41 @@ async function confirmDeleteCurrentDetail(): Promise<void> {
 
 watch(detailRemoved, (removed) => {
   if (removed) {
+    detailWithdrawConfirmOpen.value = false
     detailDeleteConfirmOpen.value = false
     reportModalOpen.value = false
   }
 })
 
-// 详情主封面 URL、加载态、大图预览与裂图兜底状态：按含会话代次的完整 URL 维度重置，支持点击放大查看原图与手动刷新重试。
-const detailCoverUrl = computed(() => (
-  postDetail.value?.coverResourceId ? buildForumMediaUrl(postDetail.value.coverResourceId) : ''
+// 详情主封面 URL、加载态、大图预览与裂图兜底状态：支持独立实景封面（可点开原图灯箱）与官方预选封面（随昼夜自动切换且不进灯箱）；
+// 若独立 coverResourceId 与正文内嵌图片重合则避免重复出图。
+const detailPresetUrl = useForumPresetUrl()
+const detailCoverMatchesBodyBlock = computed(() => {
+  const coverId = postDetail.value?.coverResourceId
+  if (!coverId) return false
+  return (postDetail.value?.bodyBlocks ?? []).some((blk) => blk.resourceId === coverId && blk.state === 'visible')
+})
+const detailCoverIsPreset = computed(() => (
+  (!postDetail.value?.coverResourceId || detailCoverMatchesBodyBlock.value)
+  && Boolean(postDetail.value?.coverPreset)
 ))
+const detailCoverUrl = computed(() => {
+  const detail = postDetail.value
+  if (!detail) return ''
+  if (detail.coverResourceId && !detailCoverMatchesBodyBlock.value) {
+    return buildForumMediaUrl(detail.coverResourceId)
+  }
+  if (detail.coverPreset) {
+    return detailPresetUrl(detail.coverPreset)
+  }
+  return ''
+})
 const detailCoverFailed = ref(false)
 const detailCoverLoaded = ref(false)
 const detailCoverAttempt = ref(0)
 const detailCoverLightboxOpen = ref(false)
 const detailCoverLightboxImages = computed<CommunityLightboxImage[]>(() => {
-  if (!detailCoverUrl.value || detailCoverFailed.value) return []
+  if (!detailCoverUrl.value || detailCoverFailed.value || detailCoverIsPreset.value) return []
   return [{
     id: postDetail.value?.coverResourceId ?? 'cover',
     src: detailCoverUrl.value,
@@ -666,10 +741,17 @@ const privateStatusCopy = computed(() => {
       desc: meta.reviewReason || '请根据审核建议修改帖子内容后重新提交。',
     }
   }
+  if (meta.status === 'withdrawn') {
+    return {
+      tone: 'is-withdrawn',
+      title: '该帖子已由你下架',
+      desc: '目前已从公开列表隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时重新上架或修改内容。',
+    }
+  }
   return {
     tone: 'is-hidden',
     title: '该帖子已被版务隐藏',
-    desc: meta.moderationReason || '目前仅你本人可查看原内容，暂不可编辑，如有需要可自行删除。',
+    desc: meta.moderationReason || '目前仅你本人可查看原内容，不可编辑或自行恢复，如有需要可自行删除。',
   }
 })
 
@@ -822,6 +904,42 @@ const articleResourceBannerText = computed(() => (
     .join(' · ')
 ))
 
+// =============== 详情目录多资源分项清单与多蓝图计数 ===============
+// 说明：按正文块出现顺序收集所有可见非图片主要资源（蓝图/视频/模组/存档），供目录「附带资源」点击精准滚到对应卡片；
+//       同时统计主帖可见蓝图份数，>= 2 份时自动开启防崩折叠保护。
+const articleResourceNavItems = computed<DetailResourceNavItem[]>(() => {
+  const detail = postDetail.value
+  if (!detail?.resources?.length) return []
+  const byId = new Map(detail.resources.map((res) => [res.id, res]))
+  const ordered: DetailResourceNavItem[] = []
+  const seen = new Set<number>()
+  const pushResource = (id: number) => {
+    if (seen.has(id) || (detail.coverResourceId && id === detail.coverResourceId)) return
+    const res = byId.get(id)
+    if (!res || res.type === 'image') return
+    seen.add(id)
+    ordered.push({
+      id: res.id,
+      type: res.type,
+      kindLabel: resourceKindLabels[res.type] || '附件',
+      label: res.name || `${resourceKindLabels[res.type] || '资源'} #${res.id}`,
+    })
+  }
+  for (const blk of detail.bodyBlocks ?? []) {
+    if (blk.state === 'visible' && typeof blk.resourceId === 'number' && blk.resourceId > 0) {
+      pushResource(blk.resourceId)
+    }
+  }
+  for (const res of detail.resources) {
+    pushResource(res.id)
+  }
+  return ordered
+})
+
+const postBlueprintCount = computed(() => (
+  articleResourceNavItems.value.filter((item) => item.type === 'blueprint').length
+))
+
 // 监听阅读舞台实际宽度，与 CSS @container editorial-stage (max-width: 900px) 保持完全一致。
 watch(editorialStageRef, (stageEl, _, onCleanup) => {
   if (!stageEl) return
@@ -965,6 +1083,34 @@ function jumpToArticleHeading(heading: DocOutlineHeading): void {
   activeTocAnchorId.value = heading.id
 }
 
+let resourceFlashTimer = 0
+let lastFlashedResourceEl: HTMLElement | null = null
+
+function clearResourceFlash(): void {
+  if (resourceFlashTimer) {
+    window.clearTimeout(resourceFlashTimer)
+    resourceFlashTimer = 0
+  }
+  if (lastFlashedResourceEl) {
+    lastFlashedResourceEl.classList.remove('is-resource-flash')
+    lastFlashedResourceEl = null
+  }
+}
+
+function jumpToDetailResource(resourceId: number): void {
+  tocDrawerOpen.value = false
+  const target = articleBodyRef.value?.querySelector<HTMLElement>(`[data-resource-id="${resourceId}"]`)
+  if (!target) return
+  target.scrollIntoView({behavior: 'smooth', block: 'center'})
+  activeTocAnchorId.value = `resource-${resourceId}`
+  clearResourceFlash()
+  target.classList.add('is-resource-flash')
+  lastFlashedResourceEl = target
+  resourceFlashTimer = window.setTimeout(() => {
+    clearResourceFlash()
+  }, 1500)
+}
+
 function jumpToDetailSection(section: DetailSectionAnchor): void {
   tocDrawerOpen.value = false
   if (section === 'top') {
@@ -1030,12 +1176,14 @@ watchPostEffect(() => {
 watch([viewMode, currentPostId], () => {
   showBackToTop.value = false
   tocDrawerOpen.value = false
+  detailWithdrawConfirmOpen.value = false
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
   governanceModalOpen.value = false
   governanceIntent.value = null
   detailCoverLightboxOpen.value = false
   detailShareModalOpen.value = false
+  codexDetailHostRef.value?.close()
   titlePinned.value = false
   activeTocAnchorId.value = 'article-top'
   readingProgress.value = 0
@@ -1075,14 +1223,17 @@ onDeactivated(() => {
   reportModalOpen.value = false
   governanceModalOpen.value = false
   tocDrawerOpen.value = false
+  detailWithdrawConfirmOpen.value = false
   detailDeleteConfirmOpen.value = false
   withdrawConfirmReplyId.value = 0
   detailCoverLightboxOpen.value = false
   detailShareModalOpen.value = false
+  codexDetailHostRef.value?.close()
   if (scrollRafId) {
     cancelAnimationFrame(scrollRafId)
     scrollRafId = 0
   }
+  clearResourceFlash()
 })
 
 onBeforeUnmount(() => {
@@ -1090,6 +1241,7 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(scrollRafId)
     scrollRafId = 0
   }
+  clearResourceFlash()
 })
 </script>
 
@@ -1098,7 +1250,11 @@ onBeforeUnmount(() => {
   <!-- * 说明：承接广场列表、帖子阅读/私读、作者主页（本人主页集成帖子管理与本地草稿箱）、发帖与编辑重提四大视图 -->
   <!-- * 交互：论坛广场与个人主页由社区侧边栏分Tab承载；列表与详情所有作者署名均可点击进入对应主页 -->
   <!-- * 边界：未验证账号会话时仅显示登录提示态；退出登录自动销毁受限视图并清空本地草稿内存引用 -->
-  <section class="forum-view-host" :aria-label="props.entry === 'profile' ? '社区个人主页' : '社区论坛'">
+  <section
+    class="forum-view-host"
+    :class="{'is-forum-entry': props.entry === 'forum'}"
+    :aria-label="props.entry === 'profile' ? '社区个人主页' : '社区论坛'"
+  >
     <div v-if="!isAuthenticated" class="forum-page is-padded">
       <div class="forum-empty-gate">
         <h2>{{ props.entry === 'profile' ? '登录后查看个人主页' : '登录后进入社区论坛' }}</h2>
@@ -1109,7 +1265,7 @@ onBeforeUnmount(() => {
     <div v-else class="forum-page">
       <PageTransition>
         <!-- ~ 视图一：论坛广场列表 -->
-        <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-frame">
+        <div v-if="props.entry === 'forum' && viewMode === 'list'" key="list" class="forum-stage-frame is-plaza-frame">
           <div class="forum-stage-view">
           <header class="forum-command-rail">
             <div class="rail-filters">
@@ -1475,7 +1631,7 @@ onBeforeUnmount(() => {
                   @keydown.enter.prevent="forum.openPostDetail(item.id)"
                 >
                   <div class="row-cover" aria-hidden="true">
-                    <ForumPostCoverThumb :resource-id="item.coverResourceId" />
+                    <ForumPostCoverThumb :resource-id="item.coverResourceId" :cover-preset="item.coverPreset" />
                   </div>
                   <div class="row-left">
                     <span class="cat-tag">
@@ -1615,7 +1771,7 @@ onBeforeUnmount(() => {
         <!-- * 交互：滚动阅读同步更新目录高亮、阅读进度与吸顶精简栏；点击目录项、最近打开标签或作者名可即时定位/切换 -->
         <!-- * 依赖：postDetail、detailPrivateMeta、recentPosts、ForumDetailSidebar、ForumDetailToc、ForumDetailRecentTabs、ForumBodyRenderer 与 ForumEditor -->
         <!-- * 边界：窄屏下短帖无分级标题时不展示空目录占位，正文结束直接衔接回复讨论区 -->
-        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-frame">
+        <div v-else-if="viewMode === 'detail'" key="detail" class="forum-stage-frame is-detail-frame">
           <div class="forum-stage-view">
           <div v-if="detailRemoved && postDetail" class="forum-detail-unavailable">
             <span role="status">这篇帖子已不可见，你仍可阅读当前打开的内容。</span>
@@ -1638,12 +1794,14 @@ onBeforeUnmount(() => {
                   :word-count="articleWordCount"
                   :replies-total="totalVisibleRepliesCount"
                   :resource-summary="articleResourceSummary"
+                  :resource-items="articleResourceNavItems"
                   :recent-tabs="recentPosts"
                   :active-post-id="currentPostId"
                   @open-author="openAuthor"
                   @open-post="forum.openPostDetail($event)"
                   @jump-heading="jumpToArticleHeading"
                   @jump-section="jumpToDetailSection"
+                  @jump-resource="jumpToDetailResource"
                   @select-recent-tab="handleSelectRecentTab"
                   @close-recent-tab="handleCloseRecentTab"
                   @close-other-recent-tabs="handleCloseOtherRecentTabs"
@@ -1839,9 +1997,20 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="private-status-actions">
                       <n-button
-                        v-if="detailPrivateMeta.canEdit"
+                        v-if="detailPrivateMeta.canRestore"
                         size="small"
                         type="primary"
+                        :disabled="detailRemoved || Boolean(withdrawingPostId || deletingPostId)"
+                        :loading="restoringPostId === postDetail.id"
+                        @click="forum.restoreMyPost(postDetail.id)"
+                      >
+                        重新上架
+                      </n-button>
+                      <n-button
+                        v-if="detailPrivateMeta.canEdit"
+                        size="small"
+                        :type="detailPrivateMeta.canRestore ? undefined : 'primary'"
+                        :secondary="Boolean(detailPrivateMeta.canRestore)"
                         :disabled="detailRemoved"
                         @click="handleOpenStudioEditPost(postDetail.id)"
                       >
@@ -1852,7 +2021,7 @@ onBeforeUnmount(() => {
                         size="small"
                         secondary
                         type="error"
-                        :disabled="detailRemoved"
+                        :disabled="detailRemoved || Boolean(restoringPostId)"
                         :loading="deletingPostId === postDetail.id"
                         @click="detailDeleteConfirmOpen = true"
                       >
@@ -1911,10 +2080,31 @@ onBeforeUnmount(() => {
                       }"
                     >
                       <!-- ~ 帖子详情定高全幅封面横幅 -->
-                      <!-- * 说明：全幅铺满正文面板顶部并严格限制最大高度，兼顾首屏阅读空间与视觉张力 -->
-                      <!-- * 交互：点击或回车打开原图大图预览；加载中展示哑光底板并平滑淡入，失败时自动折叠不留空白 -->
+                      <!-- * 说明：全幅铺满正文面板顶部并严格限制最大高度；官方预选封面不纳入灯箱且随昼夜主题无缝切换，独立实景封面支持点击放大查看原图 -->
+                      <!-- * 交互：独立实景封面点击或回车打开原图大图预览；加载中展示哑光底板并平滑淡入，失败时自动折叠不留空白 -->
+                      <div
+                        v-if="detailCoverUrl && !detailCoverFailed && detailCoverIsPreset"
+                        class="article-cover-hero is-preset"
+                        aria-hidden="true"
+                      >
+                        <span
+                          class="ds-media-placeholder"
+                          :class="{'is-loading': !detailCoverLoaded, 'is-loaded': detailCoverLoaded}"
+                        />
+                        <img
+                          :key="detailCoverRenderKey"
+                          ref="detailCoverImgRef"
+                          class="article-cover-image"
+                          :class="{'is-loaded': detailCoverLoaded}"
+                          :src="detailCoverUrl"
+                          alt=""
+                          decoding="async"
+                          @load="detailCoverLoaded = true"
+                          @error="detailCoverFailed = true"
+                        />
+                      </div>
                       <button
-                        v-if="detailCoverUrl && !detailCoverFailed"
+                        v-else-if="detailCoverUrl && !detailCoverFailed"
                         type="button"
                         class="article-cover-hero ds-bracket-hover"
                         aria-label="查看完整封面原图"
@@ -2047,6 +2237,16 @@ onBeforeUnmount(() => {
                               <Pencil :size="13" aria-hidden="true" />
                               <span>编辑</span>
                             </button>
+                            <button
+                              v-if="canWithdrawCurrentDetail"
+                              type="button"
+                              class="meta-action-btn"
+                              :disabled="detailRemoved || withdrawingPostId === postDetail.id"
+                              @click="detailWithdrawConfirmOpen = true"
+                            >
+                              <EyeOff :size="13" aria-hidden="true" />
+                              <span>{{ withdrawingPostId === postDetail.id ? '下架中…' : '下架' }}</span>
+                            </button>
                             <button type="button" class="meta-action-btn is-danger" :disabled="detailRemoved" @click="detailDeleteConfirmOpen = true">
                               <Trash2 :size="13" aria-hidden="true" />
                               <span>删除</span>
@@ -2082,8 +2282,10 @@ onBeforeUnmount(() => {
                       :is-scrollable="isDetailScrollable"
                       :replies-total="totalVisibleRepliesCount"
                       :resource-summary="articleResourceSummary"
+                      :resource-items="articleResourceNavItems"
                       @jump-heading="jumpToArticleHeading"
                       @jump-section="jumpToDetailSection"
+                      @jump-resource="jumpToDetailResource"
                     />
 
                     <article class="editorial-article" :aria-label="postDetail.title">
@@ -2094,9 +2296,13 @@ onBeforeUnmount(() => {
                           allow-text-style
                           :body-blocks="postDetail.bodyBlocks"
                           :resources="postDetail.resources"
+                          :embeds="postDetail.embeds"
+                          :surveys="postDetail.surveys"
                           :mentions="postDetail.mentions"
                           :current-user-id="currentUserId"
                           :busy-action="busyResourceAction"
+                          :collapsible-blueprint-preview="postBlueprintCount >= 2"
+                          @open-codex="handleOpenCodex"
                           @open-author="openAuthor"
                           @copy-blueprint="forum.handleCopyBlueprint"
                           @import-blueprint="forum.handleImportBlueprint"
@@ -2104,7 +2310,24 @@ onBeforeUnmount(() => {
                           @import-mod="forum.handleImportMod"
                           @open-thunderstore="forum.handleOpenThunderstore"
                           @report-resource="(res) => forum.openReport({targetType: 'resource', targetId: res.id, title: res.name || `资源 #${res.id}`})"
-                        />
+                        >
+                          <template #embed="{segment}">
+                            <ForumEmbedCard
+                              :state="'state' in segment ? segment.state : 'visible'"
+                              :embed="segment.embed"
+                            />
+                          </template>
+                          <template #survey="{segment}">
+                            <ForumSurveyCard
+                              :state="'state' in segment ? segment.state : 'visible'"
+                              :survey="'surveyId' in segment ? segment.survey : undefined"
+                              :is-author="isOwnPostDetail"
+                              :pending="'surveyId' in segment && segment.survey ? forum.surveyPending(segment.survey.id) : false"
+                              @submit="(surveyId, choices) => void forum.submitSurveyResponse(surveyId, choices)"
+                              @toggle-state="(surveyId, nextState) => void forum.setSurveyState(surveyId, nextState)"
+                            />
+                          </template>
+                        </ForumBodyRenderer>
                       </div>
                     </article>
 
@@ -2252,6 +2475,7 @@ onBeforeUnmount(() => {
                                 :current-user-id="currentUserId"
                                 :busy-action="busyResourceAction"
                                 collapsible-blueprint-preview
+                                @open-codex="handleOpenCodex"
                                 @open-author="openAuthor"
                                 @copy-blueprint="forum.handleCopyBlueprint"
                                 @import-blueprint="forum.handleImportBlueprint"
@@ -2404,6 +2628,7 @@ onBeforeUnmount(() => {
                                         :current-user-id="currentUserId"
                                         :busy-action="busyResourceAction"
                                         collapsible-blueprint-preview
+                                        @open-codex="handleOpenCodex"
                                         @open-author="openAuthor"
                                         @copy-blueprint="forum.handleCopyBlueprint"
                                         @import-blueprint="forum.handleImportBlueprint"
@@ -2559,6 +2784,7 @@ onBeforeUnmount(() => {
                                   v-model="inlineReplyDraft.body"
                                   v-model:reply-to-reply-id="inlineReplyDraft.replyToReplyId"
                                   :bindings="inlineReplyDraft.bindings"
+                                  :quota-preflight="inlineReplyQuotaPreflight"
                                   mode="reply"
                                   compact
                                   :post-id="currentPostId"
@@ -2618,6 +2844,7 @@ onBeforeUnmount(() => {
                       <ForumEditor
                         v-model="replyDraft.body"
                         :bindings="replyDraft.bindings"
+                        :quota-preflight="replyQuotaPreflight"
                         mode="reply"
                         compact
                         :post-id="currentPostId"
@@ -2791,6 +3018,36 @@ onBeforeUnmount(() => {
               编辑帖子
             </n-tooltip>
 
+            <n-tooltip v-if="canWithdrawCurrentDetail" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :disabled="detailRemoved || withdrawingPostId === postDetail?.id"
+                  aria-label="下架帖子"
+                  @click="detailWithdrawConfirmOpen = true"
+                >
+                  <EyeOff :size="16" :stroke-width="1.75" aria-hidden="true" />
+                </button>
+              </template>
+              下架帖子
+            </n-tooltip>
+
+            <n-tooltip v-else-if="canRestoreCurrentDetail" placement="left">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="floating-icon-btn ds-bracket-hover"
+                  :disabled="detailRemoved || restoringPostId === postDetail?.id"
+                  aria-label="重新上架"
+                  @click="postDetail && forum.restoreMyPost(postDetail.id)"
+                >
+                  <RotateCcw :size="16" :stroke-width="1.75" aria-hidden="true" />
+                </button>
+              </template>
+              重新上架
+            </n-tooltip>
+
             <n-tooltip v-if="postDetail && isOwnPostDetail" placement="left">
               <template #trigger>
                 <button
@@ -2870,8 +3127,10 @@ onBeforeUnmount(() => {
                 :is-scrollable="isDetailScrollable"
                 :replies-total="repliesTotal || postDetail.replyCount"
                 :resource-summary="articleResourceSummary"
+                :resource-items="articleResourceNavItems"
                 @jump-heading="jumpToArticleHeading"
                 @jump-section="jumpToDetailSection"
+                @jump-resource="jumpToDetailResource"
                 @close="tocDrawerOpen = false"
               />
               <ForumDetailRecentTabs
@@ -2916,6 +3175,8 @@ onBeforeUnmount(() => {
             :my-posts-loading="myPostsLoading"
             :animate-my-posts="animateMyPosts"
             :my-posts-error="myPostsError"
+            :withdrawing-post-id="withdrawingPostId"
+            :restoring-post-id="restoringPostId"
             :deleting-post-id="deletingPostId"
             :categories="categories"
             :my-favorites="myFavorites"
@@ -2944,6 +3205,8 @@ onBeforeUnmount(() => {
             @refresh-self="forum.refreshSelfStudio()"
             @open-my-post="openMyPostItem"
             @edit-post="handleOpenStudioEditPost($event)"
+            @withdraw-post="forum.withdrawMyPost($event)"
+            @restore-post="forum.restoreMyPost($event)"
             @delete-post="forum.deleteMyPost($event)"
             @update:my-favorites-search="forum.setMyFavoritesSearch"
             @update:my-favorites-category="forum.setMyFavoritesCategoryId"
@@ -2963,9 +3226,11 @@ onBeforeUnmount(() => {
         <div v-else key="compose" class="forum-stage-view">
           <ForumPostEditorView
             :draft="postDraft"
+            :resolved-cover-state="resolvedCoverState"
             :enabled-categories="enabledCategories"
             :back-label="backButtonLabel"
             :mute-status="selfMuteStatus"
+            :moderation-feedback="forum.postModerationFeedback.value"
             @back="forum.goBack(false)"
             @reset="forum.resetPostDraft()"
             @save-draft="forum.saveCurrentDraft()"
@@ -2995,6 +3260,9 @@ onBeforeUnmount(() => {
       :post="postDetail"
     />
 
+    <!-- 帖子与回复中游戏图鉴详情抽屉（EntryDetail）及成就详情弹窗 -->
+    <ForumCodexDetailHost ref="codexDetailHostRef" />
+
     <ForumTitleDrawer
       v-model:show="titleDrawerOpen"
       :center="myTitleCenter"
@@ -3013,6 +3281,27 @@ onBeforeUnmount(() => {
       v-model:show="detailCoverLightboxOpen"
       :images="detailCoverLightboxImages"
     />
+
+    <!-- 详情页下架确认弹窗 -->
+    <n-modal
+      v-model:show="detailWithdrawConfirmOpen"
+      preset="card"
+      title="确认下架帖子"
+      style="width: min(92vw, 430px);"
+    >
+      <div v-if="postDetail" class="detail-delete-body">
+        <p>确定要下架帖子<strong>「{{ postDetail.title }}」</strong>吗？</p>
+        <p class="detail-delete-note">
+          下架后将从公开列表隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时在创作台或个人页重新上架或编辑。
+        </p>
+      </div>
+      <template #footer>
+        <div class="detail-delete-footer">
+          <n-button secondary :disabled="Boolean(withdrawingPostId)" @click="detailWithdrawConfirmOpen = false">取消</n-button>
+          <n-button type="warning" :loading="Boolean(withdrawingPostId)" @click="confirmWithdrawCurrentDetail">确认下架</n-button>
+        </div>
+      </template>
+    </n-modal>
 
     <!-- 详情页删帖确认弹窗 -->
     <n-modal
@@ -3572,12 +3861,6 @@ onBeforeUnmount(() => {
   list-style: none;
   margin: 0;
   padding: 0 0 76px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
 
   // =============== 广场帖子网格布局（通透画廊式容器响应） ===============
   // 说明：按广场舞台容器宽度在 2～6 列间响应式切换，常规桌面窗口默认呈现一行 4～5 张通透卡片；
@@ -4212,11 +4495,91 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-anchor: auto;
   padding: 0 48px 0 0;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+}
 
-  &::-webkit-scrollbar {
-    display: none;
+// =============== 论坛入口专属滚动条与右缘贴边布局 ===============
+// 说明：仅在社区「论坛」入口（entry === 'forum'）启用广场列表与帖子详情的通用滚动条并贴紧视口最右缘；
+//       个人主页（entry === 'profile'）及详情侧栏/目录/最近打开栏/作者主页均维持既有隐藏滚动条策略。
+// 边界：广场 .chronicle-stage 保留右侧内边距以保持 @container forum-plaza 查询宽度与原布局像素一致，
+//       列表容器以等宽负右外边距延展至视口右缘，配合 scrollbar-gutter: stable 与右侧补偿内边距消除切换抖动。
+.forum-view-host:not(.is-forum-entry) {
+  .chronicle-list,
+  .chronicle-loading,
+  .editorial-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
+.forum-view-host.is-forum-entry {
+  .forum-stage-frame.is-plaza-frame {
+    padding: var(--ds-page-padding-top) 0 0 var(--ds-page-padding-x);
+
+    .forum-command-rail {
+      margin-right: var(--ds-page-padding-x);
+    }
+
+    .forum-list-mute-banner {
+      margin: 10px var(--ds-page-padding-x) 2px 0;
+    }
+
+    .chronicle-stage {
+      padding-right: var(--ds-page-padding-x);
+    }
+
+    .forum-list-update {
+      left: calc(50% - var(--ds-page-padding-x) / 2);
+    }
+
+    .chronicle-list,
+    .chronicle-loading {
+      margin-right: calc(var(--ds-page-padding-x) * -1);
+      overflow-x: hidden;
+      scrollbar-gutter: stable;
+      padding: 0 max(4px, calc(var(--ds-page-padding-x) - var(--ds-scrollbar-size))) 76px 0;
+
+      &.is-grid {
+        padding: 18px max(6px, calc(var(--ds-page-padding-x) - var(--ds-scrollbar-size) + 2px)) 84px 2px;
+      }
+    }
+
+    .chronicle-list:not(.is-grid) > :deep(.forum-quiet-leave-active) {
+      right: max(4px, calc(var(--ds-page-padding-x) - var(--ds-scrollbar-size)));
+    }
+
+    .forum-compose-fab {
+      right: max(calc(var(--ds-scrollbar-size) + 10px), var(--ds-page-padding-x));
+    }
+  }
+
+  .forum-stage-frame.is-detail-frame {
+    padding: var(--ds-page-padding-top) 0 0;
+
+    .forum-detail-unavailable {
+      margin: 0 var(--ds-page-padding-x) 8px;
+    }
+
+    .editorial-scroll {
+      overflow-x: hidden;
+      scrollbar-gutter: stable;
+      padding:
+        0
+        calc(max(calc(var(--ds-scrollbar-size) + 10px), var(--ds-page-padding-x)) - var(--ds-scrollbar-size) + 48px)
+        0
+        var(--ds-page-padding-x);
+    }
+
+    .detail-floating-dock {
+      right: max(calc(var(--ds-scrollbar-size) + 10px), var(--ds-page-padding-x));
+    }
+
+    .detail-toc-drawer {
+      right: max(calc(var(--ds-scrollbar-size) + 8px), var(--ds-page-padding-x));
+    }
   }
 }
 
@@ -4340,9 +4703,16 @@ onBeforeUnmount(() => {
     color: var(--ds-error);
   }
 
-  &.is-hidden {
+  &.is-withdrawn {
     border-color: var(--ds-border-default);
+    background: var(--ds-bg-panel-elevated);
     color: var(--ds-text-secondary);
+  }
+
+  &.is-hidden {
+    border-color: var(--ds-error-border);
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
   }
 }
 
@@ -4626,6 +4996,22 @@ onBeforeUnmount(() => {
   &:focus-visible {
     box-shadow: inset 0 0 0 2px var(--ds-brand);
   }
+
+  &.is-preset {
+    cursor: default;
+    height: clamp(160px, 24cqi, 212px);
+    max-height: 212px;
+
+    &:hover .article-cover-image {
+      transform: none;
+    }
+  }
+}
+
+.article-body :deep(.is-resource-flash) {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 2px;
+  transition: outline-color 260ms ease;
 }
 
 :root[data-theme='dark'] .article-cover-hero {
@@ -5743,6 +6129,21 @@ onBeforeUnmount(() => {
   .detail-floating-dock {
     right: 0;
     bottom: 14px;
+  }
+
+  .forum-view-host.is-forum-entry .forum-stage-frame.is-detail-frame {
+    .editorial-scroll {
+      padding:
+        0
+        calc(max(calc(var(--ds-scrollbar-size) + 10px), var(--ds-page-padding-x)) - var(--ds-scrollbar-size) + 42px)
+        0
+        var(--ds-page-padding-x);
+    }
+
+    .detail-floating-dock {
+      right: max(calc(var(--ds-scrollbar-size) + 10px), var(--ds-page-padding-x));
+      bottom: 14px;
+    }
   }
 
   .floating-icon-btn {

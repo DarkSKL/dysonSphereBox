@@ -4,11 +4,12 @@ export const encyclopediaKinds = ['building', 'item', 'recipe', 'technology', 'r
 export type EncyclopediaKind = typeof encyclopediaKinds[number]
 export type EncyclopediaKey = `${EncyclopediaKind}:${string}`
 export type EncyclopediaCategory = 'building' | 'item' | 'technology' | 'combat' | 'achievement'
-export type EncyclopediaRelationType = 'ingredient' | 'product' | 'producer' | 'prerequisite' | 'unlocks' | 'recipe' | 'usedBy' | 'researchedBy' | 'obtainedFrom'
+export type EncyclopediaRelationType = 'ingredient' | 'product' | 'producer' | 'prerequisite' | 'implicitPrerequisite' | 'requiredItem' | 'unlocks' | 'recipe' | 'usedBy' | 'researchUse' | 'obtainedFrom'
 
 export interface EncyclopediaRelation {
   type: EncyclopediaRelationType
   target: EncyclopediaKey
+  level?: number
   quantity?: number
   unit?: string
 }
@@ -19,12 +20,25 @@ export interface EncyclopediaProperty {
   unit?: string
 }
 
+// 升级原型覆盖一个闭区间。分片保存起始级的整级消耗，详情按选中等级换算。
+export interface EncyclopediaResearch {
+  level: number
+  maxLevel: number
+  hashBase: number
+  hashCoef1: number
+  hashCoef2: number
+}
+
 export interface EncyclopediaEntry {
   id: string
+  gameId?: number
   kind: EncyclopediaKind
   name: {zh: string; en?: string}
   aliases?: string[]
   description?: string
+  effect?: string
+  research?: EncyclopediaResearch
+  probability?: number
   tags: string[]
   group: string
   order: number
@@ -37,13 +51,13 @@ export interface EncyclopediaEntry {
 }
 
 export interface EncyclopediaManifest {
-  schemaVersion: 1
+  schemaVersion: 2
   datasetVersion: string
   gameVersion: string
   generatedAt: string
-  sources: {name: string; url: string; license: string; commit: string; usedFor: string[]}[]
+  sources: {name: string; gameVersion: string; steamBuildId: string | number; resourcesSha256: string; usedFor: string[]}[]
   shards: Record<EncyclopediaKind, string>
-  counts: Record<EncyclopediaKind, number>
+  counts: Record<EncyclopediaKind | 'achievement', number>
   sprite: {width: number; height: number; cell: number; path: string}
 }
 

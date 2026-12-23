@@ -4,7 +4,8 @@ import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
 import {GetRemotePackageList} from '../../../wailsjs/go/modDependence/MarketplaceService'
 import type {modDependence} from '../../../wailsjs/go/models'
-import {selectForumResourceFile} from '../../services/forum'
+import {forumLimits} from '../../composables/forum/useForumLimits'
+import {selectForumResourceFiles} from '../../services/forum'
 import type {ForumModDraft} from '../../types/forum'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import {buildThunderstorePackageUrl, isValidThunderstoreVersion, parseThunderstoreUrl} from '../../utils/forum-markdown'
@@ -22,10 +23,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
-  (event: 'confirm', draft: ForumModDraft): void
+  (event: 'confirm', draft: ForumModDraft | ForumModDraft[]): void
 }>()
 
 const message = useMessage()
+const unlimitedResources = computed(() => forumLimits.value.post.unlimitedResources)
+const unlimitedSingleFileSize = computed(() => forumLimits.value.files.unlimitedSingleFileSize)
+const maxThunderstoreMods = computed(() => forumLimits.value.post.maxThunderstoreMods)
 const activeTab = ref<'market' | 'url'>('market')
 const keyword = ref('')
 const lastLoadedKeyword = ref('')
@@ -33,7 +37,9 @@ const loading = ref(false)
 const loadError = ref('')
 const pickingLocal = ref(false)
 const packages = ref<modDependence.RemoteModPackageDTO[]>([])
-const selectedPack = ref<modDependence.RemoteModPackageDTO | null>(null)
+const selectedOrder = ref<string[]>([])
+const selectedPacksMap = ref<Record<string, modDependence.RemoteModPackageDTO>>({})
+const focusedKey = ref('')
 const lockVersion = ref(true)
 
 const urlInput = ref('')
@@ -68,6 +74,42 @@ function clearSearchDebounce(): void {
   }
 }
 
+const selectedKeySet = computed(() => new Set(selectedOrder.value))
+const selectedPacks = computed<modDependence.RemoteModPackageDTO[]>(() => (
+  selectedOrder.value
+    .map((key) => selectedPacksMap.value[key])
+    .filter((pack): pack is modDependence.RemoteModPackageDTO => Boolean(pack?.namespace && pack?.name))
+))
+const primarySelectedPack = computed<modDependence.RemoteModPackageDTO | null>(() => {
+  if (focusedKey.value && selectedPacksMap.value[focusedKey.value]) {
+    return selectedPacksMap.value[focusedKey.value]
+  }
+  return selectedPacks.value[selectedPacks.value.length - 1] ?? null
+})
+
+function clearModSelection(): void {
+  selectedOrder.value = []
+  selectedPacksMap.value = {}
+}
+
+function toggleModPack(pack: modDependence.RemoteModPackageDTO): void {
+  focusedKey.value = pack.key
+  if (!unlimitedResources.value) {
+    selectedOrder.value = [pack.key]
+    selectedPacksMap.value = {[pack.key]: pack}
+    return
+  }
+  if (selectedKeySet.value.has(pack.key)) {
+    selectedOrder.value = selectedOrder.value.filter((k) => k !== pack.key)
+    const nextMap = {...selectedPacksMap.value}
+    delete nextMap[pack.key]
+    selectedPacksMap.value = nextMap
+  } else {
+    selectedOrder.value = [...selectedOrder.value, pack.key]
+    selectedPacksMap.value = {...selectedPacksMap.value, [pack.key]: pack}
+  }
+}
+
 async function loadMarketPackages(): Promise<void> {
   clearSearchDebounce()
   const query = keyword.value.trim()
@@ -79,8 +121,8 @@ async function loadMarketPackages(): Promise<void> {
     if (seq !== loadSequence) return
     lastLoadedKeyword.value = query
     packages.value = result.list ?? []
-    if (selectedPack.value && !packages.value.some((pack) => pack.key === selectedPack.value?.key)) {
-      selectedPack.value = null
+    if (!unlimitedResources.value && selectedOrder.value.length > 0 && !packages.value.some((pack) => pack.key === selectedOrder.value[0])) {
+      clearModSelection()
     }
   } catch {
     if (seq !== loadSequence) return
@@ -111,7 +153,8 @@ watch(() => props.show, (open) => {
     pickingLocal.value = false
     return
   }
-  selectedPack.value = null
+  clearModSelection()
+  focusedKey.value = ''
   loadError.value = ''
   if (props.initial?.mode === 'thunderstore' && props.initial.url && !props.initial.namespace) {
     activeTab.value = 'url'
@@ -155,7 +198,7 @@ const versionConflict = computed(() => {
 const canConfirm = computed(() => {
   if (pickingLocal.value) return false
   if (activeTab.value === 'market') {
-    return Boolean(selectedPack.value?.namespace && selectedPack.value?.name)
+    return selectedPacks.value.length > 0
   }
   return parsedUrl.value.valid && !versionConflict.value
 })
@@ -173,13 +216,17 @@ function scrollRowIntoView(key: string): void {
 function moveSelection(delta: 1 | -1): void {
   const list = packages.value
   if (!list.length) return
-  const currentIdx = list.findIndex((pack) => pack.key === selectedPack.value?.key)
+  const currentIdx = list.findIndex((pack) => pack.key === focusedKey.value)
   const nextIdx = currentIdx < 0
     ? (delta > 0 ? 0 : list.length - 1)
     : (currentIdx + delta + list.length) % list.length
   const nextPack = list[nextIdx]
   if (!nextPack) return
-  selectedPack.value = nextPack
+  focusedKey.value = nextPack.key
+  if (!unlimitedResources.value || selectedOrder.value.length <= 1) {
+    selectedOrder.value = [nextPack.key]
+    selectedPacksMap.value = {[nextPack.key]: nextPack}
+  }
   scrollRowIntoView(nextPack.key)
 }
 
@@ -200,7 +247,7 @@ function handleSearchKeydown(event: KeyboardEvent): void {
       void loadMarketPackages()
       return
     }
-    if (selectedPack.value) {
+    if (selectedPacks.value.length > 0) {
       confirmSelection()
       return
     }
@@ -226,15 +273,10 @@ async function handlePickLocalZip(): Promise<void> {
   const seq = ++pickSequence
   pickingLocal.value = true
   try {
-    const result = await selectForumResourceFile('mod')
+    const result = await selectForumResourceFiles('mod')
     if (!props.show || seq !== pickSequence) return
     if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    emit('confirm', {
-      mode: 'file',
-      label: file.name,
-      file,
-    })
+    emit('confirm', result.files.map(file => ({mode: 'file' as const, label: file.name, file})))
     emit('update:show', false)
   } catch (error) {
     if (props.show && seq === pickSequence) {
@@ -247,21 +289,31 @@ async function handlePickLocalZip(): Promise<void> {
   }
 }
 
+function handleDoubleClickPack(pack: modDependence.RemoteModPackageDTO): void {
+  focusedKey.value = pack.key
+  if (!selectedKeySet.value.has(pack.key)) {
+    toggleModPack(pack)
+  }
+  confirmSelection()
+}
+
 function confirmSelection(): void {
   if (!canConfirm.value) return
   if (activeTab.value === 'market') {
-    const pack = selectedPack.value
-    if (!pack) return
-    const version = lockVersion.value && isValidThunderstoreVersion(pack.version || '') ? pack.version : undefined
-    // 服务端契约：有版本号时可直接传 {namespace, packageName, version}；未锁定版本（普通包页）则传规范化包页 url 且不带 namespace/packageName。
-    emit('confirm', {
-      mode: 'thunderstore',
-      label: pack.displayName || `${pack.namespace}/${pack.name}`,
-      namespace: pack.namespace,
-      packageName: pack.name,
-      version,
-      url: version ? undefined : buildThunderstorePackageUrl(pack.namespace, pack.name),
+    const list = selectedPacks.value
+    if (!list.length) return
+    const drafts: ForumModDraft[] = list.map((pack) => {
+      const version = lockVersion.value && isValidThunderstoreVersion(pack.version || '') ? pack.version : undefined
+      return {
+        mode: 'thunderstore',
+        label: pack.displayName || `${pack.namespace}/${pack.name}`,
+        namespace: pack.namespace,
+        packageName: pack.name,
+        version,
+        url: version ? undefined : buildThunderstorePackageUrl(pack.namespace, pack.name),
+      }
     })
+    emit('confirm', drafts.length === 1 ? drafts[0] : drafts)
     emit('update:show', false)
     return
   }
@@ -287,7 +339,7 @@ function confirmSelection(): void {
   <!-- ~ 选择模组指令面板（Thunderstore 市场 + 粘贴链接 + 本地 .zip 上传） -->
   <!-- * 说明：整合原先的二段下拉与弹窗，以统一细线指令面板承载市场搜索、包链接粘贴与本地 .zip 选择 -->
   <!-- * 交互：输入防抖检索或回车即时搜索；↑/↓ 选择模组、双击/回车插入正文；选中项可在底条勾选是否锁定版本 -->
-  <!-- * 依赖：ForumResourcePickerShell、MarketplaceService.GetRemotePackageList 与 selectForumResourceFile -->
+  <!-- * 依赖：ForumResourcePickerShell、MarketplaceService.GetRemotePackageList 与 selectForumResourceFiles -->
   <!-- * 边界：本地压缩包限 .zip 并由后端校验大小；链接版本冲突时阻止提交并给出明确说明 -->
   <ForumResourcePickerShell
     :show="show"
@@ -381,6 +433,7 @@ function confirmSelection(): void {
         ref="listViewportRef"
         class="rp-list-viewport"
         role="listbox"
+        :aria-multiselectable="unlimitedResources"
         aria-label="Thunderstore 模组列表"
       >
         <button
@@ -390,10 +443,10 @@ function confirmSelection(): void {
           role="option"
           :data-row-id="pack.key"
           class="rp-row mod-row"
-          :class="{'is-selected': selectedPack?.key === pack.key}"
-          :aria-selected="selectedPack?.key === pack.key"
-          @click="selectedPack = pack"
-          @dblclick="selectedPack = pack; confirmSelection()"
+          :class="{'is-selected': selectedKeySet.has(pack.key)}"
+          :aria-selected="selectedKeySet.has(pack.key)"
+          @click="toggleModPack(pack)"
+          @dblclick="handleDoubleClickPack(pack)"
         >
           <span class="rp-row-icon" aria-hidden="true">
             <Package :size="15" :stroke-width="1.85" />
@@ -408,10 +461,10 @@ function confirmSelection(): void {
             <span v-if="pack.version" class="rp-col-secondary type-mono mod-col-ver">v{{ pack.version }}</span>
             <span
               class="rp-row-trail"
-              :class="{'is-brand': selectedPack?.key === pack.key}"
+              :class="{'is-brand': selectedKeySet.has(pack.key)}"
               aria-hidden="true"
             >
-              <Check v-if="selectedPack?.key === pack.key" :size="14" :stroke-width="2.4" />
+              <Check v-if="selectedKeySet.has(pack.key)" :size="14" :stroke-width="2.4" />
             </span>
           </div>
         </button>
@@ -469,13 +522,21 @@ function confirmSelection(): void {
     <!-- 市场模式：底部检视与版本锁定条 -->
     <template v-if="activeTab === 'market'" #inspector>
       <div class="rp-inspector">
-        <div v-if="selectedPack" class="rp-inspector-main mod-inspector-selected">
-          <span class="rp-inspector-title type-mono" :title="`${selectedPack.namespace}/${selectedPack.name}`">
-            {{ selectedPack.namespace }} / {{ selectedPack.name }}
+        <div v-if="selectedPacks.length > 1" class="rp-inspector-main mod-inspector-selected">
+          <span class="rp-inspector-title">已选 {{ selectedPacks.length }} 个模组</span>
+          <span class="rp-inspector-sep" aria-hidden="true">·</span>
+          <n-checkbox v-model:checked="lockVersion" size="small" class="mod-lock-checkbox">
+            锁定当前版本（不占存储空间）
+          </n-checkbox>
+          <button type="button" class="rp-command-btn" @click="clearModSelection">清空已选</button>
+        </div>
+        <div v-else-if="primarySelectedPack" class="rp-inspector-main mod-inspector-selected">
+          <span class="rp-inspector-title type-mono" :title="`${primarySelectedPack.namespace}/${primarySelectedPack.name}`">
+            {{ primarySelectedPack.namespace }} / {{ primarySelectedPack.name }}
           </span>
           <span class="rp-inspector-sep" aria-hidden="true">·</span>
           <n-checkbox v-model:checked="lockVersion" size="small" class="mod-lock-checkbox">
-            锁定 v{{ selectedPack.version }}（取消则指向包主页）
+            锁定 v{{ primarySelectedPack.version }}（取消则指向包主页）
           </n-checkbox>
         </div>
         <div v-else class="rp-inspector-main">
@@ -483,7 +544,9 @@ function confirmSelection(): void {
             当前已附带本地包 <strong class="type-mono">{{ initial.file.name }}</strong>（{{ formatFileSize(initial.file.size) }}）
           </span>
           <span v-else class="rp-inspector-muted">
-            支持引用 Thunderstore 市场模组，或从左下角上传本地 .zip 压缩包
+            {{ unlimitedResources && unlimitedSingleFileSize
+              ? `Thunderstore 引用不占存储空间（单帖上限 ${maxThunderstoreMods} 个）；本地 .zip 不限个数与单文件体积，仅受账号剩余存储空间限制`
+              : '支持引用 Thunderstore 市场模组，或从左下角上传本地 .zip 压缩包' }}
           </span>
         </div>
       </div>
@@ -512,7 +575,7 @@ function confirmSelection(): void {
     <template #footer-right>
       <n-button size="small" secondary :disabled="pickingLocal" @click="emit('update:show', false)">取消</n-button>
       <n-button size="small" type="primary" :disabled="!canConfirm" @click="confirmSelection">
-        插入到正文
+        {{ activeTab === 'market' && selectedPacks.length > 1 ? `插入已选 (${selectedPacks.length} 个)` : '插入到正文' }}
       </n-button>
     </template>
   </ForumResourcePickerShell>

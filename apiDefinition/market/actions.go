@@ -32,6 +32,8 @@ type PublishMeta struct {
 	GameVersion string `json:"gameVersion"`
 	// BlueprintCode 职责：资源编码；使用：提交资源元信息；边界：仅内联蓝图或球壳。
 	BlueprintCode string `json:"blueprintCode"`
+	// CoverPreset 职责：传递官方封面标识；使用：发布和修订共用 meta；边界：不与上传封面同时提交，空值不改变已选预设。
+	CoverPreset string `json:"coverPreset,omitempty"`
 	// RemoveCover 职责：删除原封面；使用：提交资源元信息；边界：仅更新。
 	RemoveCover bool `json:"removeCover,omitempty"`
 }
@@ -56,6 +58,14 @@ type PublishResult struct {
 	ReviewID uint `json:"reviewId"`
 	// PendingRevisionState 职责：修订审核状态；使用：确认发布或下架；边界：仅更新。
 	PendingRevisionState string `json:"pendingRevisionState,omitempty"`
+}
+
+// DeleteResourceResult 职责：承接作者彻底删除回执；使用：清理资源详情和编辑标签；边界：不能用下架状态替代删除确认。
+type DeleteResourceResult struct {
+	// ID 职责：标识已删资源；使用：核对操作目标；边界：正整数。
+	ID uint `json:"id"`
+	// Deleted 职责：确认资源已删除；使用：判定清理时机；边界：重复删除成功也为 true。
+	Deleted bool `json:"deleted"`
 }
 
 // LikeResult 职责：回显点赞结果；使用：资源市场桥接；边界：不含会话凭据。

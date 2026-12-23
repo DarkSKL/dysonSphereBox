@@ -27,6 +27,10 @@ type Draft struct {
 	Excerpt string `gorm:"type:varchar(512);not null;default:''" json:"excerpt"`
 	// Body 职责：草稿 Markdown 正文；使用：回填编辑器；边界：不超过 10,000 字符。
 	Body string `gorm:"type:text;not null;default:''" json:"body"`
+	// CoverPreset 职责：记录用户手选的官方封面；使用：草稿恢复；边界：自动兜底与历史草稿均为空。
+	CoverPreset string `gorm:"size:64;not null;default:''" json:"coverPreset"`
+	// AutoBlueprintCoverTheme 职责：保存工程图主题；使用：重开草稿后自动重绘；边界：不存自动生成的 JPEG，旧行默认深色。
+	AutoBlueprintCoverTheme string `gorm:"size:5;not null;default:'dark'" json:"autoBlueprintCoverTheme"`
 	// CoverJPEG 职责：已裁剪封面 JPEG Base64；使用：回填封面预览；边界：空串表示无封面，最大 1 MiB 原始字节对应 Base64。
 	CoverJPEG string `gorm:"type:text;not null;default:''" json:"coverJpeg"`
 	// ResourceSummary 职责：已绑资源的简短中文摘要（如「2 张图片、1 份蓝图」）；使用：草稿列表展示；边界：可为空。

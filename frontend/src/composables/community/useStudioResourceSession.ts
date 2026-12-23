@@ -1,8 +1,10 @@
 import {useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
-import {candidateDefaultTitle} from '../../components/dysonSphere/market/market-helpers'
+import {candidateDefaultTitle, loadCachedCoverUrl} from '../../components/dysonSphere/market/market-helpers'
 import {accountSessionKey} from '../../pages/services/account'
 import {releaseForumLocalPreviews} from '../../services/forum'
+import {coverJpegBytes} from '../../services/forum-auto-cover'
+import {useForumCoverPresets} from '../forum/useForumCoverPresets'
 import {
   buildMarketMediaUrl,
   createMarketDraft,
@@ -10,6 +12,7 @@ import {
   marketActions,
   marketAttachmentLimit,
   marketContentLimit,
+  marketPrecheckLimits,
   marketError,
   marketImageSlot,
   marketRepository as repo,
@@ -28,7 +31,8 @@ import type {
 } from '../../types/market'
 import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum-markdown'
 import {useMarketLocalDraft} from '../dysonSphere/useMarketLocalDraft'
-import type {CreatorStudioReceipt} from './useCreatorStudio'
+import type {CreatorStudioReceipt, StudioRevisionFeedback} from './useCreatorStudio'
+import {parseModerationFeedback, readAuthorReviewFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 
 // =============== 创作台单标签社区资源编辑会话 ===============
 // 说明：为创作台内的单个「资源」临时标签提供独立隔离的 MarketDraft、远端原稿拉取、本机库候选、
@@ -36,6 +40,7 @@ import type {CreatorStudioReceipt} from './useCreatorStudio'
 // 边界：不持有资源市场列表或详情弹窗状态；提交成功后返回 CreatorStudioReceipt 供标签页展示审核回执。
 
 export function useStudioResourceSession(options: {
+  readonly revisionFeedback?: () => StudioRevisionFeedback | undefined
   readonly resourceId?: number
   readonly resourceType?: ResourceType
   readonly restoreLocalDraft?: boolean
@@ -51,8 +56,74 @@ export function useStudioResourceSession(options: {
   const libraryVisible = ref(false)
   const busy = ref(new Set<string>())
   const actionError = ref('')
+  const moderationFeedback = ref<ModerationFeedback | null>(null)
+  const editingReviewFeedback = computed<StudioRevisionFeedback | undefined>(() => {
+    const carried = options.revisionFeedback?.()
+    if (carried) return carried
+    const detail = editingDetail.value
+    if (detail?.pendingRevision?.state === 'rejected') {
+      return {...readAuthorReviewFeedback(detail.pendingRevision), reviewReason: detail.pendingRevision.reason}
+    }
+    if (detail?.state === 'rejected') {
+      return {...readAuthorReviewFeedback(detail), reviewReason: detail.reviewReason}
+    }
+  })
   const sessionOpen = ref(true)
-  const coverPreviewUrl = ref('')
+  // =============== 封面选择与配额 ===============
+  // 预设只保存标识，预览地址随主题和服务器变化。原独立封面由市场缓存提供原始文件的 Base64。
+  const {coverPresets, presetUrl} = useForumCoverPresets()
+  const customCoverUrl = ref('')
+  const coverPreset = computed(() => draft.value.coverPreset)
+  const coverPreviewUrl = computed(() => coverPreset.value ? presetUrl(coverPreset.value) : customCoverUrl.value)
+  const recommendedCoverGroup = computed(() => {
+    const kind = draft.value.meta.resourceType
+    return kind === 'shell' ? 'blueprint' : kind === 'mecha' ? 'general' : kind
+  })
+
+  // 按资源类型解析默认匹配的官方预设，保证切换 5 类资源时封面图与指示点同步更新。
+  function defaultCoverPresetForType(kind: ResourceType): string {
+    switch (kind) {
+      case 'mod':
+        return 'mod-slot'
+      case 'blueprint':
+        return 'blueprint-grid'
+      case 'save':
+        return 'save-star-map'
+      case 'mecha':
+        return 'general-dyson-ring'
+      case 'shell':
+        return 'blueprint-shell'
+    }
+  }
+
+  const autoCoverPresetId = computed(() => defaultCoverPresetForType(draft.value.meta.resourceType))
+  const originalCoverBytes = ref(0)
+  const removedCoverBytes = computed(() => {
+    const form = draft.value
+    return editingDetail.value?.hasCover && (form.cover || form.coverPreset || form.meta.removeCover)
+      ? originalCoverBytes.value : 0
+  })
+  let measuringCover: Promise<void> | undefined
+  watch(editingDetail, (item, _, cleanup) => {
+    originalCoverBytes.value = 0
+    measuringCover = undefined
+    if (!item?.hasCover) return
+    const scope = marketScope.value
+    let active = true
+    cleanup(() => { active = false })
+    // 详情没有封面字节字段。复用检查器的缓存和在途请求，无法取得原图时不预扣未知字节。
+    measuringCover = loadCachedCoverUrl(item, marketActions.getCoverURL).then(url => {
+      if (!active || scope !== marketScope.value || !url.startsWith('data:image/')) return
+      const offset = url.indexOf(';base64,')
+      if (offset >= 0) originalCoverBytes.value = coverJpegBytes(url.slice(offset + 8))
+    })
+  }, {flush: 'sync'})
+
+  async function waitForCoverMeasurement(): Promise<void> {
+    if (measuringCover) await measuringCover
+  }
+
+  let coverSelection = 0
   let stagedCoverPath = ''
 
   function releaseCurrentStagedCover(nextPath = ''): void {
@@ -90,6 +161,7 @@ export function useStudioResourceSession(options: {
       meta: d.meta,
       file: d.file?.path ?? '',
       cover: d.cover?.path ?? '',
+      coverPreset: d.coverPreset,
       images: d.descriptionImages.map((img) => (
         img.kind === 'existing' ? `e:${img.mediaId}` : `l:${img.slot}:${img.filePath}`
       )),
@@ -117,6 +189,10 @@ export function useStudioResourceSession(options: {
     draft.value.meta.blueprintCode = ''
     draft.value.meta.categoryId = 0
     draft.value.meta.modCategoryIds = []
+    // 切换资源类型时若当前为官方预选封面且未上传独立封面，同步切至新类型的推荐预设，避免指示点跳位而封面图不变。
+    if (!draft.value.cover && draft.value.coverPreset) {
+      draft.value.coverPreset = defaultCoverPresetForType(draft.value.meta.resourceType)
+    }
   }, {flush: 'sync'})
 
   // 增量释放已从草稿移除的本地图片预览令牌。
@@ -135,7 +211,7 @@ export function useStudioResourceSession(options: {
     (nextPath) => {
       if (nextPath !== stagedCoverPath) {
         releaseCurrentStagedCover(nextPath)
-        if (!nextPath) coverPreviewUrl.value = ''
+        if (!nextPath) customCoverUrl.value = ''
       }
     },
     {flush: 'sync'},
@@ -158,11 +234,13 @@ export function useStudioResourceSession(options: {
     nextBusy.add(name)
     busy.value = nextBusy
     actionError.value = ''
+    if (name === 'publish') moderationFeedback.value = null
     try {
       const value = await action()
       if (scope === marketScope.value) return value
     } catch (error) {
       if (scope === marketScope.value) {
+        if (name === 'publish') moderationFeedback.value = parseModerationFeedback(error)
         actionError.value = marketError(error).message
         message.error(actionError.value)
       }
@@ -277,50 +355,52 @@ export function useStudioResourceSession(options: {
     }
   }
 
+  // 统一处理原图、裁剪图、预设、恢复和清除，迟到的原生文件选择结果不能覆盖最新选择。
+  function changeCover(cover: LibraryCandidate | null, preset: string, remove: boolean, preview = ''): void {
+    coverSelection++
+    const form = draft.value
+    releaseCurrentStagedCover(cover?.path)
+    stagedCoverPath = preview ? cover?.path ?? '' : ''
+    form.cover = cover
+    form.coverPreset = cover ? '' : preset
+    customCoverUrl.value = preview
+    form.meta.removeCover = remove
+    if (form.missingAttachments) form.missingAttachments.coverName = ''
+  }
+
   async function selectCoverImage(): Promise<void> {
     const form = draft.value
+    const selection = coverSelection
     const cover = await run('cover', marketActions.selectCoverImage)
-    if (cover && form === draft.value) {
-      releaseCurrentStagedCover()
-      coverPreviewUrl.value = ''
-      form.cover = cover
-      form.meta.removeCover = false
-      if (form.missingAttachments) form.missingAttachments.coverName = ''
+    if (cover && sessionOpen.value && form === draft.value && selection === coverSelection) {
+      changeCover(cover, '', false)
     }
   }
 
   async function stageCoverImage(jpegBase64: string): Promise<void> {
     const form = draft.value
+    const selection = coverSelection
     const cover = await run('cover', () => marketActions.stageCoverImage(jpegBase64))
     if (!cover) return
-    if (form !== draft.value) {
+    if (!sessionOpen.value || form !== draft.value || selection !== coverSelection) {
       void marketActions.releaseStagedCover(cover.path)
       return
     }
-    releaseCurrentStagedCover(cover.path)
-    stagedCoverPath = cover.path
-    form.cover = cover
-    form.meta.removeCover = false
-    coverPreviewUrl.value = `data:image/jpeg;base64,${jpegBase64}`
-    if (form.missingAttachments) form.missingAttachments.coverName = ''
+    changeCover(cover, '', false, 'data:image/jpeg;base64,' + jpegBase64)
+  }
+
+  function selectCoverPreset(id: string): void {
+    if (!coverPresets.value.some(item => item.id === id)) return
+    changeCover(null, id, Boolean(editingDetail.value?.hasCover))
   }
 
   function removeCover(): void {
-    const form = draft.value
-    releaseCurrentStagedCover()
-    form.cover = null
-    coverPreviewUrl.value = ''
-    if (editingDetail.value?.hasCover) {
-      form.meta.removeCover = true
-    }
+    changeCover(null, '', draft.value.id > 0)
   }
 
   function restoreCover(): void {
-    const form = draft.value
-    releaseCurrentStagedCover()
-    form.cover = null
-    coverPreviewUrl.value = ''
-    form.meta.removeCover = false
+    const original = editingDetail.value
+    changeCover(null, original?.hasCover ? '' : original?.coverPreset ?? '', false)
   }
 
   function openLibrary(): void {
@@ -417,9 +497,19 @@ export function useStudioResourceSession(options: {
     libraryError: candidates.error,
     busy,
     actionError,
+    moderationFeedback,
+    editingReviewFeedback,
+    precheckLimits: computed(() => marketPrecheckLimits(rules.data.value)),
     localDraft,
     isDirty,
     coverPreviewUrl,
+    coverPreset,
+    autoCoverPresetId,
+    coverPresets,
+    recommendedCoverGroup,
+    removedCoverBytes,
+    waitForCoverMeasurement,
+    selectCoverPreset,
     buildMarketMediaUrl,
     descriptionImageSlot: marketImageSlot,
     getCoverURL: marketActions.getCoverURL,

@@ -23,8 +23,8 @@ export function isForumPublicationReview(entry: Pick<InboxEntry, 'templateCode' 
 }
 
 const LEGACY_TEMPLATES: ReadonlyArray<{code: string; bizType: string; pattern: RegExp; action?: string}> = [
-  {code: FORUM_REVIEW_TEMPLATE, bizType: 'forum.review', pattern: /^(?<lead>您的论坛(?:帖子|回复)发布审核)(?<result>未通过|通过)/u},
-  {code: 'box_feedback_review', bizType: 'feedback', pattern: /^(?<lead>您的社区反馈内容审核)(?<result>未通过|通过)/u},
+  {code: FORUM_REVIEW_TEMPLATE, bizType: 'forum.review', pattern: /^(?<lead>您的论坛(?:帖子|回复)发布审核)(?<result>待完善|未通过|通过)/u},
+  {code: 'box_feedback_review', bizType: 'feedback', pattern: /^(?<lead>您的社区反馈内容审核)(?<result>待完善|未通过|通过)/u},
   {code: 'box_cocreator_application_reviewed', bizType: 'cocreator', pattern: /^(?<lead>您的核心共创计划申请审核)(?<result>未通过|通过)/u},
   {code: 'box_cocreator_status_changed', bizType: 'cocreator', pattern: /^(?<lead>您的核心共创资格已)(?<result>授予|撤销|恢复)/u},
   {code: 'box_cocreator_privileges_updated', bizType: 'cocreator', pattern: /^(?<lead>您的核心共创权益已)(?<result>更新)/u},
@@ -46,6 +46,7 @@ const LEGACY_TEMPLATES: ReadonlyArray<{code: string; bizType: string; pattern: R
 const LEGACY_ACTIONS: Readonly<Record<string, string>> = {
   通过: 'approve',
   未通过: 'reject',
+  待完善: 'revise',
   授予: 'grant',
   撤销: 'revoke',
   恢复: 'restore',

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import {
   AtSign,
+  BarChart3,
   Bold,
+  BookOpen,
   Camera,
   ChevronDown,
   Code,
@@ -11,6 +13,7 @@ import {
   FileArchive,
   FileCode2,
   Film,
+  Globe,
   Image as ImageIcon,
   ImagePlus,
   Italic,
@@ -22,6 +25,7 @@ import {
   Quote,
   Redo2,
   RotateCcw,
+  Sparkles,
   Strikethrough,
   Table2,
   Trash2,
@@ -29,6 +33,7 @@ import {
 } from '@lucide/vue'
 import type {Editor} from '@tiptap/vue-3'
 import {computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import type {ForumResolvedCoverState} from '../../types/forum'
 import type {ForumEmojiItem} from '../../utils/forum-emojis'
 import type {ForumTextStyle, ForumTextStyleChange} from '../../utils/forum-text-style'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
@@ -49,11 +54,17 @@ const props = withDefaults(defineProps<{
   readonly disabled: boolean
   readonly imageCount: number
   readonly maxImages: number
+  readonly videoCount?: number
+  readonly blueprintCount?: number
+  readonly modCount?: number
+  readonly saveCount?: number
   readonly hasVideo?: boolean
   readonly hasBlueprint?: boolean
   readonly hasMod?: boolean
   readonly hasSave?: boolean
   readonly activeCoverUrl?: string
+  readonly resolvedCoverState?: ForumResolvedCoverState | null
+  readonly hasCoverPresets?: boolean
   readonly canRestoreCover?: boolean
   readonly emojiCount?: number
   readonly maxEmojis?: number
@@ -61,17 +72,41 @@ const props = withDefaults(defineProps<{
   readonly showMention?: boolean
   readonly showVideo?: boolean
   readonly showGameResources?: boolean
+  readonly showEmbed?: boolean
+  readonly showSurvey?: boolean
+  readonly showCodex?: boolean
+  readonly embedCount?: number
+  readonly maxEmbeds?: number
+  readonly surveyCount?: number
+  readonly maxSurveys?: number
+  readonly codexCount?: number
+  readonly maxCodexRefs?: number
   readonly showCover?: boolean
   readonly showModeToggle?: boolean
 }>(), {
   showSourcePreview: false,
+  videoCount: undefined,
+  blueprintCount: undefined,
+  modCount: undefined,
+  saveCount: undefined,
   hasVideo: false,
   hasBlueprint: false,
   hasMod: false,
   hasSave: false,
+  resolvedCoverState: null,
+  hasCoverPresets: false,
   showMention: true,
   showVideo: true,
   showGameResources: true,
+  showEmbed: false,
+  showSurvey: false,
+  showCodex: false,
+  embedCount: 0,
+  maxEmbeds: 0,
+  surveyCount: 0,
+  maxSurveys: 0,
+  codexCount: 0,
+  maxCodexRefs: 0,
   showCover: true,
   showModeToggle: true,
 })
@@ -86,7 +121,11 @@ const emit = defineEmits<{
   (event: 'insert-blueprint'): void
   (event: 'insert-mod'): void
   (event: 'insert-save'): void
+  (event: 'insert-embed'): void
+  (event: 'insert-survey'): void
+  (event: 'insert-codex'): void
   (event: 'pick-cover'): void
+  (event: 'open-cover-presets'): void
   (event: 'drop-cover-file', file: File): void
   (event: 'restore-cover'): void
   (event: 'remove-cover'): void
@@ -138,11 +177,56 @@ const headingOptions = [
   {label: '四级标题  H4', key: 'h4'},
 ]
 
-// =============== 封面设置浮层状态与拖拽处理 ===============
+// =============== 资源计数与封面设置浮层状态 ===============
+const isUnlimitedImages = computed(() => !Number.isFinite(props.maxImages))
+const resolvedVideoCount = computed(() => (
+  typeof props.videoCount === 'number' ? props.videoCount : (props.hasVideo ? 1 : 0)
+))
+const resolvedBlueprintCount = computed(() => (
+  typeof props.blueprintCount === 'number' ? props.blueprintCount : (props.hasBlueprint ? 1 : 0)
+))
+const resolvedModCount = computed(() => (
+  typeof props.modCount === 'number' ? props.modCount : (props.hasMod ? 1 : 0)
+))
+const resolvedSaveCount = computed(() => (
+  typeof props.saveCount === 'number' ? props.saveCount : (props.hasSave ? 1 : 0)
+))
+
 const coverPopoverOpen = ref(false)
 const coverDragOver = ref(false)
 const coverPreviewError = ref(false)
 const hasCover = computed(() => Boolean(props.activeCoverUrl))
+const isManualCover = computed(() => {
+  if (!props.resolvedCoverState) return hasCover.value
+  return props.resolvedCoverState.mode === 'manual-upload' || props.resolvedCoverState.mode === 'manual-preset'
+})
+const coverModeShortTag = computed(() => {
+  if (!hasCover.value) return ''
+  if (!props.resolvedCoverState) return '已设'
+  switch (props.resolvedCoverState.mode) {
+    case 'manual-upload':
+      return '已设'
+    case 'manual-preset':
+      return '预设'
+    default:
+      return '自动'
+  }
+})
+const coverPopTitle = computed(() => {
+  if (!props.resolvedCoverState) return '帖子封面'
+  switch (props.resolvedCoverState.mode) {
+    case 'manual-upload':
+      return '独立上传封面'
+    case 'manual-preset':
+      return '官方预选封面'
+    case 'auto-first-image':
+      return '自动取自正文首图'
+    case 'auto-blueprint':
+      return props.resolvedCoverState.generating ? '正在生成蓝图工程图' : '自动取自蓝图工程图'
+    default:
+      return '自动套用官方封面'
+  }
+})
 
 watch(() => props.activeCoverUrl, () => {
   coverPreviewError.value = false
@@ -165,6 +249,12 @@ function handlePickCover(): void {
   if (props.disabled) return
   coverPopoverOpen.value = false
   emit('pick-cover')
+}
+
+function handleOpenCoverPresets(): void {
+  if (props.disabled) return
+  coverPopoverOpen.value = false
+  emit('open-cover-presets')
 }
 
 function handleRestoreCover(): void {
@@ -353,11 +443,18 @@ watch(
   () => [
     props.editorMode,
     props.imageCount,
-    props.hasVideo,
-    props.hasBlueprint,
-    props.hasMod,
-    props.hasSave,
-    hasCover.value,
+    isUnlimitedImages.value,
+    resolvedVideoCount.value,
+    resolvedBlueprintCount.value,
+    resolvedModCount.value,
+    resolvedSaveCount.value,
+    props.showEmbed,
+    props.showSurvey,
+    props.showCodex,
+    props.embedCount,
+    props.surveyCount,
+    props.codexCount,
+    coverModeShortTag.value,
     props.textStyle.fontFamily,
     activeHeadingLabel.value,
   ],
@@ -654,65 +751,113 @@ onBeforeUnmount(() => {
             type="button"
             class="insert-chip"
             :class="{'is-bound': imageCount > 0}"
-            :disabled="disabled || imageCount >= maxImages"
-            :title="`插入本地图片（最多 ${maxImages} 张，支持拖入或粘贴）`"
+            :disabled="disabled || (!isUnlimitedImages && imageCount >= maxImages)"
+            :title="isUnlimitedImages ? '插入本地图片（可添加多张，支持拖入或粘贴）' : `插入本地图片（最多 ${maxImages} 张，支持拖入或粘贴）`"
             @click="emit('insert-images')"
           >
             <ImageIcon :size="14" :stroke-width="1.85" />
             <span>图片</span>
-            <span class="chip-count type-mono">{{ imageCount }}/{{ maxImages }}</span>
+            <span v-if="!isUnlimitedImages || imageCount > 0" class="chip-count type-mono">
+              {{ isUnlimitedImages ? imageCount : `${imageCount}/${maxImages}` }}
+            </span>
           </button>
 
           <button
             v-if="showVideo"
             type="button"
             class="insert-chip"
-            :class="{'is-bound': hasVideo}"
+            :class="{'is-bound': resolvedVideoCount > 0}"
             :disabled="disabled"
-            title="插入或替换 MP4 视频"
+            title="插入本地 MP4 视频（支持追加多个）"
             @click="emit('insert-video')"
           >
             <Film :size="14" :stroke-width="1.85" />
-            <span>{{ hasVideo ? '换视频' : '视频' }}</span>
+            <span>视频</span>
+            <span v-if="resolvedVideoCount > 0" class="chip-count type-mono">{{ resolvedVideoCount }}</span>
           </button>
 
           <template v-if="showGameResources">
             <button
               type="button"
               class="insert-chip"
-              :class="{'is-bound': hasBlueprint}"
+              :class="{'is-bound': resolvedBlueprintCount > 0}"
               :disabled="disabled"
-              title="从盒子蓝图库选择、粘贴编码或上传本地蓝图"
+              title="从盒子蓝图库选择、粘贴编码或上传本地蓝图（支持追加多份）"
               @click="emit('insert-blueprint')"
             >
               <FileCode2 :size="14" :stroke-width="1.85" />
-              <span>{{ hasBlueprint ? '换蓝图' : '蓝图' }}</span>
+              <span>蓝图</span>
+              <span v-if="resolvedBlueprintCount > 0" class="chip-count type-mono">{{ resolvedBlueprintCount }}</span>
             </button>
 
             <button
               type="button"
               class="insert-chip"
-              :class="{'is-bound': hasMod}"
+              :class="{'is-bound': resolvedModCount > 0}"
               :disabled="disabled"
-              title="从模组市场选择、粘贴 Thunderstore 链接或上传本地 .zip"
+              title="从模组市场选择、粘贴 Thunderstore 链接或上传本地 .zip（支持追加多个）"
               @click="emit('insert-mod')"
             >
               <Package :size="14" :stroke-width="1.85" />
-              <span>{{ hasMod ? '换模组' : '模组' }}</span>
+              <span>模组</span>
+              <span v-if="resolvedModCount > 0" class="chip-count type-mono">{{ resolvedModCount }}</span>
             </button>
 
             <button
               type="button"
               class="insert-chip"
-              :class="{'is-bound': hasSave}"
+              :class="{'is-bound': resolvedSaveCount > 0}"
               :disabled="disabled"
-              title="从盒子存档库或本地选择戴森球主存档 (.dsv)"
+              title="从盒子存档库或本地选择戴森球主存档 .dsv（支持追加多份）"
               @click="emit('insert-save')"
             >
               <FileArchive :size="14" :stroke-width="1.85" />
-              <span>{{ hasSave ? '换存档' : '存档' }}</span>
+              <span>存档</span>
+              <span v-if="resolvedSaveCount > 0" class="chip-count type-mono">{{ resolvedSaveCount }}</span>
             </button>
           </template>
+
+          <button
+            v-if="showEmbed"
+            type="button"
+            class="insert-chip"
+            :class="{'is-bound': embedCount > 0}"
+            :disabled="disabled || (maxEmbeds > 0 && embedCount >= maxEmbeds)"
+            :title="maxEmbeds > 0 ? `插入公网 HTTPS 内联页面（最多 ${maxEmbeds} 个）` : '插入公网 HTTPS 内联页面'"
+            @click="emit('insert-embed')"
+          >
+            <Globe :size="14" :stroke-width="1.85" />
+            <span>网页</span>
+            <span v-if="embedCount > 0" class="chip-count type-mono">{{ maxEmbeds > 0 ? `${embedCount}/${maxEmbeds}` : embedCount }}</span>
+          </button>
+
+          <button
+            v-if="showSurvey"
+            type="button"
+            class="insert-chip"
+            :class="{'is-bound': surveyCount > 0}"
+            :disabled="disabled || (maxSurveys > 0 && surveyCount >= maxSurveys)"
+            :title="maxSurveys > 0 ? `插入互动数据统计收集表（最多 ${maxSurveys} 份）` : '插入互动数据统计收集表'"
+            @click="emit('insert-survey')"
+          >
+            <BarChart3 :size="14" :stroke-width="1.85" />
+            <span>收集表</span>
+            <span v-if="surveyCount > 0" class="chip-count type-mono">{{ maxSurveys > 0 ? `${surveyCount}/${maxSurveys}` : surveyCount }}</span>
+          </button>
+
+          <button
+            v-if="showCodex"
+            type="button"
+            class="insert-chip"
+            :class="{'is-bound': codexCount > 0}"
+            :disabled="disabled || (maxCodexRefs > 0 && codexCount >= maxCodexRefs)"
+            :title="maxCodexRefs > 0 ? `搜索插入 6 类戴森球游戏图鉴（已用 ${codexCount}/${maxCodexRefs}）` : '搜索插入戴森球游戏图鉴'"
+            @click="emit('insert-codex')"
+          >
+            <BookOpen :size="14" :stroke-width="1.85" />
+            <span>图鉴</span>
+            <span v-if="codexCount > 0" class="chip-count type-mono">{{ codexCount }}</span>
+          </button>
         </div>
 
         <!-- 帖子封面设置 -->
@@ -734,22 +879,22 @@ onBeforeUnmount(() => {
                 type="button"
                 class="cover-trigger-btn"
                 :class="{
-                  'is-bound': hasCover,
+                  'is-bound': isManualCover,
                   'is-open': coverPopoverOpen,
                 }"
                 :disabled="disabled"
-                :title="hasCover ? '查看、更换或移除帖子封面' : '设置帖子 16:9 题图封面'"
-                :aria-label="hasCover ? '封面设置，已设封面' : '封面设置'"
+                :title="isManualCover ? '查看、更换或恢复自动封面' : '上传自定义封面或选择官方预选封面'"
+                :aria-label="isManualCover ? '封面设置，已手动设置封面' : '封面设置'"
               >
                 <ImagePlus :size="14" :stroke-width="1.85" class="cover-trigger-icon" />
-                <span>封面设置</span>
-                <span v-if="hasCover" class="cover-state-tag">已设</span>
+                <span>封面</span>
+                <span v-if="coverModeShortTag" class="cover-state-tag">{{ coverModeShortTag }}</span>
               </button>
             </template>
 
             <div class="cover-popover" role="dialog" aria-label="帖子封面设置">
               <div class="cover-pop-head">
-                <span class="cover-pop-title">帖子封面</span>
+                <span class="cover-pop-title">{{ coverPopTitle }}</span>
                 <span class="cover-pop-ratio type-mono">16:9</span>
               </div>
 
@@ -778,7 +923,17 @@ onBeforeUnmount(() => {
                       @click="handlePickCover"
                     >
                       <Camera :size="12" />
-                      <span>更换</span>
+                      <span>上传裁剪</span>
+                    </button>
+                    <button
+                      v-if="hasCoverPresets"
+                      type="button"
+                      class="cover-pop-btn"
+                      :disabled="disabled"
+                      @click="handleOpenCoverPresets"
+                    >
+                      <Sparkles :size="12" />
+                      <span>官方预设</span>
                     </button>
                     <button
                       v-if="canRestoreCover"
@@ -788,16 +943,17 @@ onBeforeUnmount(() => {
                       @click="handleRestoreCover"
                     >
                       <RotateCcw :size="12" />
-                      <span>恢复</span>
+                      <span>原封面</span>
                     </button>
                     <button
+                      v-if="isManualCover"
                       type="button"
                       class="cover-pop-btn is-danger"
                       :disabled="disabled"
                       @click="handleRemoveCover"
                     >
                       <Trash2 :size="12" />
-                      <span>移除</span>
+                      <span>恢复自动</span>
                     </button>
                   </div>
                 </div>

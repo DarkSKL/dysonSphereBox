@@ -27,7 +27,7 @@ export interface ForumRecentPostTab {
 const STORAGE_PREFIX = 'dsbox:forum-recent-posts:v1:'
 const MAX_RECENT_POST_TABS = 12
 const VALID_TONES = new Set<ForumRecentCategoryTone>(['tone-brand', 'tone-emerald', 'tone-gold', 'tone-muted'])
-const VALID_PRIVATE_STATUSES = new Set<ForumPostStatus>(['published', 'pending', 'rejected', 'hidden'])
+const VALID_PRIVATE_STATUSES = new Set<ForumPostStatus>(['published', 'pending', 'rejected', 'withdrawn', 'hidden'])
 
 // =============== 模块级共享状态与会话持久化 ===============
 // 说明：作用域键使用 serverKey + subjectId（不依赖会随重登变化的 generation），既保证跨账号/跨服务器严格隔离，又支持重启应用后恢复最近标签。
@@ -194,7 +194,8 @@ function recordRecentPost(detail: ForumPostDetail, privateStatus: ForumPostStatu
   persistRecentPosts(storageKey, next)
 }
 
-function removeRecentPost(postId: number): void {
+/** 从工作台或个人主页变更可见性后，移除指向旧阅读状态的标签。 */
+export function removeRecentPost(postId: number): void {
   if (!postId) return
   const current = recentPosts.value
   const next = current.filter((item) => item.id !== postId)

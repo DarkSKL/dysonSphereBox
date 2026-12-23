@@ -8,6 +8,8 @@ export function Edit(arg1:feedback.EditRequest):Promise<feedback.WriteStarResult
 
 export function Like(arg1:feedback.LikeRequest):Promise<feedback.LikeResult>;
 
+export function Limits(arg1:string):Promise<feedback.Limits>;
+
 export function Map(arg1:feedback.MapRequest):Promise<feedback.MapResult>;
 
 export function Mine(arg1:feedback.PageRequest):Promise<feedback.MineResult>;

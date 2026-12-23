@@ -12,6 +12,7 @@ import (
 
 	api "DysonSphereBox/apiDefinition"
 	feedbackAPI "DysonSphereBox/apiDefinition/feedback"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/system/account"
@@ -32,12 +33,15 @@ func Do[T any](ctx context.Context, sessionKey string, desc *api.ApiDesc, query 
 func FilterReviewReasons(detail *feedbackAPI.StarDetail) {
 	if !detail.Owned || detail.Original.ReviewState != "rejected" {
 		detail.ReviewReason = ""
+		detail.ReviewFeedback = moderationAPI.ReviewFeedback{}
+		detail.Original.ReviewFeedback = moderationAPI.ReviewFeedback{}
 		detail.Original.ReviewReason = ""
 	}
 	for _, entries := range [][]feedbackAPI.Entry{detail.OfficialReplies, detail.Supplements, detail.Replies.List} {
 		for i := range entries {
 			if entries[i].Kind == "official" || entries[i].ReviewState != "rejected" {
 				entries[i].ReviewReason = ""
+				entries[i].ReviewFeedback = moderationAPI.ReviewFeedback{}
 			}
 		}
 	}
@@ -57,6 +61,9 @@ func requestFailure(err error) error {
 	}
 	if detail.Status == http.StatusRequestEntityTooLarge {
 		return InvalidInput("上传内容超过大小限制")
+	}
+	if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+		return blocked
 	}
 	if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
 		return muted

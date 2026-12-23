@@ -4,7 +4,7 @@ import {useRouter} from 'vue-router'
 import {
   activateStudioTab,
   closeStudioTab,
-  openStudioEditPost,
+  reviseRejectedStudioTab,
   openStudioNewPost,
   updateStudioTab,
   useCreatorStudio,
@@ -48,11 +48,19 @@ const studioActionsActive = computed(() => (
 ))
 const session = useStudioPostSession({
   postId: props.tab.postId,
+  revisionFeedback: () => props.tab.revisionFeedback,
   localDraftId: props.tab.localDraftId,
   initialCategoryId: props.tab.initialCategoryId,
 })
 
-const {draft, enabledCategories, muteStatus, isDirty} = session
+const {draft, resolvedCoverState, enabledCategories, muteStatus, isDirty, postModerationFeedback, editingReviewFeedback} = session
+
+watch(
+  () => [draft.title, draft.body] as const,
+  () => {
+    if (postModerationFeedback.value) postModerationFeedback.value = null
+  },
+)
 
 watch(
   () => [draft.title, draft.editingPostId, draft.loadingEditDetail, isDirty.value, draft.submitting, draft.localDraftId] as const,
@@ -114,11 +122,7 @@ function handleReceiptUpdated(next: CreatorStudioReceipt): void {
 }
 
 function handleReviseRejected(): void {
-  const targetId = props.tab.receipt?.targetId ?? 0
-  closeStudioTab(props.tab.id)
-  if (targetId > 0) {
-    openStudioEditPost(targetId, '/community/studio')
-  }
+  reviseRejectedStudioTab(props.tab.id)
 }
 
 function handleCreateAnother(): void {
@@ -144,9 +148,12 @@ function handleCreateAnother(): void {
     <ForumPostEditorView
       v-else
       :draft="draft"
+      :resolved-cover-state="resolvedCoverState"
       :enabled-categories="enabledCategories"
       back-label="创作台首页"
       :mute-status="muteStatus"
+      :revision-feedback="editingReviewFeedback"
+      :moderation-feedback="postModerationFeedback"
       :embedded-in-studio="true"
       :studio-active="studioActionsActive"
       :actions-teleport-target="actionsTeleportTarget"

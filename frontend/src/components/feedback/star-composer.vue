@@ -16,7 +16,13 @@ import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, wa
 import {claimDomFileDrop, hasDraggedFiles, retainWailsFileDrop} from '../../services/wails-file-drop'
 import {feedbackPreview, type DraftFeedbackImage, type ReplyTarget} from '../../types/feedback'
 import type {ForumEmojiItem} from '../../utils/forum-emojis'
+import {
+  checkFeedbackStarPrecheck,
+  type DEFAULT_FEEDBACK_PRECHECK,
+  type ModerationFeedback,
+} from '../../utils/moderation-feedback'
 import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 import ForumEmojiPicker from '../forum/forum-emoji-picker.vue'
 import StarDraftImages from './star-draft-images.vue'
 
@@ -36,6 +42,8 @@ const props = withDefaults(defineProps<{
   valid: boolean
   saving: boolean
   error: string
+  moderationFeedback?: ModerationFeedback | null
+  precheckLimits?: Partial<typeof DEFAULT_FEEDBACK_PRECHECK> | null
   disabled: boolean
   canTransfer: boolean
   replyTo?: ReplyTarget | null
@@ -45,6 +53,8 @@ const props = withDefaults(defineProps<{
   emojiCount?: number
   emojiLimit?: number
 }>(), {
+  moderationFeedback: null,
+  precheckLimits: null,
   replyTo: null,
   images: () => [],
   imageBusy: false,
@@ -107,6 +117,11 @@ const currentMeta = computed(() => {
 const showIdleBar = computed(() => !props.mode && props.published)
 const visible = computed(() => Boolean(props.mode) || showIdleBar.value)
 const canSubmit = computed(() => props.valid && !props.disabled && !props.saving)
+const liveEditPrecheck = computed(() => (
+  props.mode === 'edit' && props.body.trim().length > 0
+    ? checkFeedbackStarPrecheck(props.body, props.images.length > 0, props.precheckLimits)
+    : null
+))
 const remainingImages = computed(() => Math.max(0, props.imageLimit - props.images.length))
 const isImageLimitReached = computed(() => remainingImages.value <= 0)
 const canChooseImages = computed(() => !props.saving && !props.imageBusy && !isImageLimitReached.value)
@@ -421,7 +436,16 @@ defineExpose({
         </template>
       </CommunityEmojiEditor>
 
-      <p v-if="error" class="composer-error" role="alert">{{ error }}</p>
+      <ModerationGuidanceCard
+        v-if="moderationFeedback"
+        :tone="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? 'violation' : 'precheck'"
+        :title="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? '内容未通过词库校验' : '发布前自检未通过'"
+        :reason="moderationFeedback.reason"
+        :suggestions="moderationFeedback.suggestions"
+        compact
+        role="alert"
+      />
+      <p v-else-if="error" class="composer-error" role="alert">{{ error }}</p>
     </div>
 
     <!-- 编辑正文态底栏：与 star-detail 正文原位编辑器联动插入真实表情、管理图片并提交 -->
@@ -527,7 +551,25 @@ defineExpose({
         </div>
       </div>
 
-      <p v-if="error" class="composer-error is-inline" role="alert">{{ error }}</p>
+      <div v-if="moderationFeedback || liveEditPrecheck" class="edit-moderation-slot">
+        <ModerationGuidanceCard
+          v-if="moderationFeedback"
+          :tone="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? 'violation' : 'precheck'"
+          :title="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? '内容未通过词库校验' : '发布前自检未通过'"
+          :reason="moderationFeedback.reason"
+          :suggestions="moderationFeedback.suggestions"
+          compact
+          role="alert"
+        />
+        <ModerationGuidanceCard
+          v-else-if="liveEditPrecheck"
+          tone="precheck"
+          title="发布前自检"
+          :suggestions="liveEditPrecheck.suggestions"
+          compact
+        />
+      </div>
+      <p v-else-if="error" class="composer-error is-inline" role="alert">{{ error }}</p>
 
       <div v-if="isEditBarDragOver" class="edit-drop-overlay" :class="{'is-limit': isImageLimitReached}" aria-hidden="true">
         <div class="edit-drop-pill">
@@ -795,6 +837,10 @@ defineExpose({
 .edit-attachments-slot {
   padding: 8px 10px 4px;
   border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.edit-moderation-slot {
+  padding: 0 10px 8px;
 }
 
 .edit-footer-row {

@@ -3,18 +3,22 @@ import {
   AlertCircle,
   Clock,
   Eye,
+  EyeOff,
   MoreHorizontal,
   PackageOpen,
   Pencil,
+  RotateCcw,
   ServerOff,
   Share2,
+  ShieldAlert,
   Star,
   Trash2,
   Upload,
 } from '@lucide/vue'
-import type {DropdownOption} from 'naive-ui'
-import {computed, h, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
+import type {DropdownOption, DropdownProps} from 'naive-ui'
+import {computed, h, nextTick, onBeforeUnmount, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import {useResourceMarket} from '../../../composables/dysonSphere/useResourceMarket'
+import {useThemeMode} from '../../../composables/useThemeMode'
 import {isBlueprintPack} from '../../../services/market'
 import type {ResourceState, ResourceSummary} from '../../../types/market'
 import {formatFileSize} from '../../../utils/format'
@@ -55,14 +59,121 @@ watch(() => props.search, (value) => {
   market.mySearch.value = value
 }, {immediate: true})
 
+const {isDarkMode} = useThemeMode()
 const modalsHostRef = ref<{openShareFor: (item: ResourceSummary) => void} | null>(null)
 const shareCodeModalVisible = ref(false)
-const takeDownTarget = ref<ResourceSummary | null>(null)
+const withdrawTarget = ref<ResourceSummary | null>(null)
+const deleteTarget = ref<ResourceSummary | null>(null)
 const hoveredReasonResourceId = ref<number | null>(null)
 const pinnedReasonResourceId = ref<number | null>(null)
 
+const rowContextMenu = ref<{
+  visible: boolean
+  x: number
+  y: number
+  item: ResourceSummary | null
+}>({
+  visible: false,
+  x: 0,
+  y: 0,
+  item: null,
+})
+
+const contextMenuThemeOverrides = computed<DropdownProps['themeOverrides']>(() => (
+  isDarkMode.value
+    ? {
+      color: '#0f1624',
+      optionTextColor: '#eceef8',
+      optionTextColorHover: '#eceef8',
+      optionTextColorActive: '#4cc2ff',
+      optionColorHover: 'rgb(76 194 255 / 0.12)',
+      optionColorActive: 'rgb(76 194 255 / 0.16)',
+      dividerColor: 'rgb(140 170 230 / 0.12)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 14px 32px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(140, 170, 230, 0.22)',
+    }
+    : {
+      color: '#f8f8f8',
+      optionTextColor: '#18181a',
+      optionTextColorHover: '#18181a',
+      optionTextColorActive: '#18181a',
+      optionColorHover: 'rgb(0 0 0 / 0.055)',
+      optionColorActive: 'rgb(0 0 0 / 0.08)',
+      dividerColor: 'rgb(0 0 0 / 0.08)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 10px 26px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.12)',
+    }
+))
+
+let rowContextMenuSeq = 0
+
+function closeRowContextMenu(): void {
+  rowContextMenuSeq += 1
+  if (!rowContextMenu.value.visible && !rowContextMenu.value.item) return
+  rowContextMenu.value.visible = false
+  rowContextMenu.value.item = null
+}
+
+function openRowContextMenu(event: MouseEvent, item: ResourceSummary): void {
+  event.preventDefault()
+  event.stopPropagation()
+  const seq = ++rowContextMenuSeq
+  rowContextMenu.value.visible = false
+  rowContextMenu.value.x = event.clientX
+  rowContextMenu.value.y = event.clientY
+  rowContextMenu.value.item = item
+  void nextTick(() => {
+    if (seq === rowContextMenuSeq) {
+      rowContextMenu.value.visible = true
+    }
+  })
+}
+
+function handleContextMenuEsc(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && rowContextMenu.value.visible) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeRowContextMenu()
+  }
+}
+
+function handleWindowScroll(): void {
+  if (rowContextMenu.value.visible) closeRowContextMenu()
+}
+
+watch(
+  () => rowContextMenu.value.visible,
+  (open) => {
+    if (open) {
+      window.addEventListener('keydown', handleContextMenuEsc, true)
+      window.addEventListener('scroll', handleWindowScroll, true)
+    } else {
+      window.removeEventListener('keydown', handleContextMenuEsc, true)
+      window.removeEventListener('scroll', handleWindowScroll, true)
+    }
+  },
+)
+
+watch([() => props.active, market.myState, market.myPage], () => {
+  closeRowContextMenu()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleContextMenuEsc, true)
+  window.removeEventListener('scroll', handleWindowScroll, true)
+  closeRowContextMenu()
+})
+
 onDeactivated(() => {
-  takeDownTarget.value = null
+  closeRowContextMenu()
+  withdrawTarget.value = null
+  deleteTarget.value = null
   hoveredReasonResourceId.value = null
   pinnedReasonResourceId.value = null
 })
@@ -86,7 +197,8 @@ const stateTabs = computed<Array<{key: ResourceState | ''; label: string; count?
     {key: 'pending', label: '审核中', count: ov?.pendingCount},
     {key: 'manual', label: '待人工'},
     {key: 'rejected', label: '已驳回', count: ov?.rejectedCount, alert: (ov?.rejectedCount ?? 0) > 0},
-    {key: 'takenDown', label: '已下架'},
+    {key: 'withdrawn', label: '已下架', count: ov?.withdrawnCount},
+    {key: 'takenDown', label: '版务下架'},
   ]
 })
 
@@ -110,6 +222,7 @@ function stateBadgeMeta(state: ResourceState): {label: string; toneClass: string
     manual: 'is-manual',
     visible: '',
     rejected: 'is-rejected',
+    withdrawn: 'is-withdrawn',
     takenDown: 'is-taken-down',
   }
   return {label: info.label, toneClass: toneClassMap[state]}
@@ -187,33 +300,81 @@ function toggleReasonPopover(id: number): void {
   pinnedReasonResourceId.value = id
 }
 
-function renderMenuIcon(icon: Component): () => VNode {
-  return () => h(icon, {size: 14})
+function renderMenuIcon(icon: Component, style?: Record<string, string>): () => VNode {
+  return () => h(icon, {size: 14, strokeWidth: 1.85, style})
+}
+
+function isRowActionBusy(id: number): boolean {
+  const pending = market.busy.value
+  return pending.has(`withdraw:${id}`) || pending.has(`restore:${id}`) || pending.has(`delete:${id}`)
 }
 
 function buildRowMenuOptions(item: ResourceSummary): DropdownOption[] {
-  const options: DropdownOption[] = [
+  const busy = isRowActionBusy(item.id)
+  const primaryGroup: DropdownOption[] = [
     {label: '查看详情', key: 'view', icon: renderMenuIcon(Eye)},
   ]
   if (item.state === 'visible') {
-    options.push({label: '分享与生成卡片', key: 'share', icon: renderMenuIcon(Share2)})
+    primaryGroup.push({label: '分享与生成卡片', key: 'share', icon: renderMenuIcon(Share2)})
   }
-  options.push({
-    label: item.state === 'rejected' ? '修改并重提' : '编辑 / 发新版本',
-    key: 'edit',
-    icon: renderMenuIcon(Pencil),
-  })
   if (item.state !== 'takenDown') {
-    options.push({type: 'divider', key: 'divider-takedown'})
-    options.push({
+    primaryGroup.push({
+      label: item.state === 'rejected' ? '修改并重提' : '编辑 / 发新版本',
+      key: 'edit',
+      icon: renderMenuIcon(Pencil),
+    })
+  }
+
+  const lifecycleGroup: DropdownOption[] = []
+  const canWithdraw = item.canWithdraw ?? item.state === 'visible'
+  const canRestore = item.canRestore ?? item.state === 'withdrawn'
+  if (canWithdraw) {
+    lifecycleGroup.push({
       label: '下架资源',
-      key: 'takeDown',
-      icon: renderMenuIcon(Trash2),
+      key: 'withdraw',
+      icon: renderMenuIcon(EyeOff),
+      disabled: busy,
+    })
+  } else if (canRestore) {
+    lifecycleGroup.push({
+      label: '重新上架',
+      key: 'restore',
+      icon: renderMenuIcon(RotateCcw),
+      disabled: busy,
+    })
+  } else if (item.state === 'takenDown') {
+    lifecycleGroup.push({
+      label: '版务下架 · 不可自行恢复',
+      key: 'moderated-info',
+      icon: renderMenuIcon(ShieldAlert),
+      disabled: true,
+    })
+  }
+
+  const options: DropdownOption[] = [...primaryGroup]
+  if (lifecycleGroup.length > 0) {
+    options.push({type: 'divider', key: 'divider-lifecycle'})
+    options.push(...lifecycleGroup)
+  }
+  if (item.canDelete !== false) {
+    options.push({type: 'divider', key: 'divider-delete'})
+    options.push({
+      label: '彻底删除',
+      key: 'delete',
+      icon: renderMenuIcon(Trash2, {color: 'var(--ds-error)'}),
+      disabled: busy,
       props: {style: 'color: var(--ds-error);'},
     })
   }
   return options
 }
+
+const rowContextMenuOptions = computed<DropdownOption[]>(() => {
+  const target = rowContextMenu.value.item
+  if (!target) return []
+  const latest = market.myResources.value.find((item) => item.id === target.id) ?? target
+  return buildRowMenuOptions(latest)
+})
 
 function openShareFor(item: ResourceSummary): void {
   if (item.state !== 'visible') return
@@ -227,17 +388,52 @@ function handleRowMenuSelect(key: string | number, item: ResourceSummary): void 
     openShareFor(item)
   } else if (key === 'edit') {
     void market.beginEdit(item)
-  } else if (key === 'takeDown') {
-    takeDownTarget.value = item
+  } else if (key === 'withdraw') {
+    withdrawTarget.value = item
+  } else if (key === 'restore') {
+    void market.restoreResource(item.id)
+  } else if (key === 'delete') {
+    deleteTarget.value = item
   }
 }
 
-async function confirmTakeDown(): Promise<void> {
-  const target = takeDownTarget.value
+function handleContextMenuSelect(key: string | number): void {
+  const target = rowContextMenu.value.item
+  closeRowContextMenu()
   if (!target) return
-  const result = await market.takeDownResource(target.id)
+  const latest = market.myResources.value.find((item) => item.id === target.id) ?? target
+  handleRowMenuSelect(key, latest)
+}
+
+function handleWithdrawModalShow(open: boolean): void {
+  const target = withdrawTarget.value
+  if (!open && !(target && market.busy.value.has(`withdraw:${target.id}`))) {
+    withdrawTarget.value = null
+  }
+}
+
+function handleDeleteModalShow(open: boolean): void {
+  const target = deleteTarget.value
+  if (!open && !(target && market.busy.value.has(`delete:${target.id}`))) {
+    deleteTarget.value = null
+  }
+}
+
+async function confirmWithdraw(): Promise<void> {
+  const target = withdrawTarget.value
+  if (!target) return
+  const result = await market.withdrawResource(target.id)
   if (result) {
-    takeDownTarget.value = null
+    withdrawTarget.value = null
+  }
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = deleteTarget.value
+  if (!target) return
+  const result = await market.deleteResource(target.id)
+  if (result) {
+    deleteTarget.value = null
   }
 }
 
@@ -355,7 +551,13 @@ defineExpose({
     <!-- 我的发布列表 -->
     <template v-else>
       <ul class="manage-list" :class="{'is-refreshing': market.myLoading.value}">
-        <li v-for="item in market.myResources.value" :key="item.id" class="manage-row">
+        <li
+          v-for="item in market.myResources.value"
+          :key="item.id"
+          class="manage-row"
+          :class="{'is-context-active': rowContextMenu.visible && rowContextMenu.item?.id === item.id}"
+          @contextmenu.prevent="openRowContextMenu($event, item)"
+        >
           <div class="manage-row-main">
             <div class="row-thumb" @click="market.openDetail(item)">
               <MarketCover
@@ -417,25 +619,27 @@ defineExpose({
                   <button
                     type="button"
                     class="row-icon-btn"
+                    :disabled="item.state === 'takenDown'"
                     aria-label="编辑或发新版本"
                     @click="market.beginEdit(item)"
                   >
                     <Pencil :size="14.5" :stroke-width="1.8" />
                   </button>
                 </template>
-                {{ item.state === 'rejected' ? '修改并重提' : '编辑 / 发新版本' }}
+                {{ item.state === 'takenDown' ? '版务下架的资源无法编辑' : item.state === 'rejected' ? '修改并重提' : '编辑 / 发新版本' }}
               </n-tooltip>
 
               <n-dropdown
                 trigger="click"
                 placement="bottom-end"
                 :options="buildRowMenuOptions(item)"
+                :theme-overrides="contextMenuThemeOverrides"
                 @select="(key: string | number) => handleRowMenuSelect(key, item)"
               >
                 <button
                   type="button"
                   class="row-icon-btn"
-                  :disabled="market.busy.value.has(`takeDown:${item.id}`)"
+                  :disabled="isRowActionBusy(item.id)"
                   title="更多操作"
                   aria-label="更多操作"
                 >
@@ -496,27 +700,82 @@ defineExpose({
       </footer>
     </template>
 
+    <!-- ~ 资源行右键扩展选择栏 -->
+    <!-- * 说明：与行末「···」菜单共用选项构建函数，右击资源行即可快速查看、分享、编辑、下架/重新上架或彻底删除 -->
+    <!-- * 交互：展开期间高亮目标行；滚动、切筛选、翻页或按 Esc 自动关闭 -->
+    <!-- * 依赖：rowContextMenu、rowContextMenuOptions 与 contextMenuThemeOverrides -->
+    <!-- * 边界：版务下架项展示禁用提示项，仅允许查看详情或彻底删除 -->
+    <n-dropdown
+      trigger="manual"
+      placement="bottom-start"
+      :show="rowContextMenu.visible"
+      :x="rowContextMenu.x"
+      :y="rowContextMenu.y"
+      :options="rowContextMenuOptions"
+      :theme-overrides="contextMenuThemeOverrides"
+      @clickoutside="closeRowContextMenu"
+      @select="handleContextMenuSelect"
+    />
+
     <!-- 下架确认弹窗 -->
     <n-modal
-      :show="Boolean(takeDownTarget)"
+      :show="Boolean(withdrawTarget)"
       preset="card"
       title="确认下架资源"
-      style="width: min(92vw, 420px);"
-      @update:show="(open: boolean) => { if (!open) takeDownTarget = null }"
+      style="width: min(92vw, 430px);"
+      @update:show="handleWithdrawModalShow"
     >
-      <div v-if="takeDownTarget" class="confirm-body">
-        <p>确定下架资源<strong>「{{ takeDownTarget.title }}」</strong>吗？</p>
-        <p class="confirm-note">下架后该资源将从公开市场隐藏，已有分享短链也会同步失效；你可以随时重新编辑提交。</p>
+      <div v-if="withdrawTarget" class="confirm-body">
+        <p>确定下架资源<strong>「{{ withdrawTarget.title }}」</strong>吗？</p>
+        <p class="confirm-note">下架后该资源将从公开市场隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时重新上架或编辑提交。</p>
       </div>
       <template #footer>
         <div class="confirm-footer">
-          <n-button secondary @click="takeDownTarget = null">取消</n-button>
           <n-button
-            type="error"
-            :loading="takeDownTarget ? market.busy.value.has(`takeDown:${takeDownTarget.id}`) : false"
-            @click="confirmTakeDown"
+            secondary
+            :disabled="withdrawTarget ? market.busy.value.has(`withdraw:${withdrawTarget.id}`) : false"
+            @click="handleWithdrawModalShow(false)"
+          >
+            取消
+          </n-button>
+          <n-button
+            type="warning"
+            :loading="withdrawTarget ? market.busy.value.has(`withdraw:${withdrawTarget.id}`) : false"
+            @click="confirmWithdraw"
           >
             确认下架
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 彻底删除确认弹窗 -->
+    <n-modal
+      :show="Boolean(deleteTarget)"
+      preset="card"
+      title="彻底删除资源"
+      style="width: min(92vw, 430px);"
+      @update:show="handleDeleteModalShow"
+    >
+      <div v-if="deleteTarget" class="confirm-body">
+        <p>确定要彻底删除资源<strong>「{{ deleteTarget.title }}」</strong>吗？</p>
+        <p class="confirm-note">彻底删除后不可恢复，该资源将从列表永久移除，并立即释放其占用的云端存储配额。</p>
+      </div>
+      <template #footer>
+        <div class="confirm-footer">
+          <n-button
+            secondary
+            :disabled="deleteTarget ? market.busy.value.has(`delete:${deleteTarget.id}`) : false"
+            @click="handleDeleteModalShow(false)"
+          >
+            取消
+          </n-button>
+          <n-button
+            type="error"
+            :loading="deleteTarget ? market.busy.value.has(`delete:${deleteTarget.id}`) : false"
+            @click="confirmDelete"
+          >
+            彻底删除
           </n-button>
         </div>
       </template>
@@ -617,6 +876,11 @@ defineExpose({
 
   &:hover {
     background: var(--ds-hover-bg);
+  }
+
+  &.is-context-active {
+    background: var(--ds-active-bg);
+    box-shadow: inset 2px 0 0 var(--ds-brand);
   }
 
   &.is-skeleton:hover {
@@ -736,9 +1000,16 @@ defineExpose({
     color: var(--ds-error);
   }
 
+  &.is-withdrawn {
+    background: color-mix(in srgb, var(--ds-text-muted) 11%, transparent);
+    border: 1px solid var(--ds-border-default);
+    color: var(--ds-text-secondary);
+  }
+
   &.is-taken-down {
-    background: var(--ds-active-bg);
-    color: var(--ds-text-muted);
+    background: color-mix(in srgb, var(--ds-error) 10%, transparent);
+    border: 1px solid var(--ds-error-border);
+    color: var(--ds-error);
   }
 }
 

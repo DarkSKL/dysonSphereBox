@@ -1313,6 +1313,7 @@ onBeforeUnmount(() => {
             <div v-if="planarMounted" v-show="activeMode === 'planar'" class="bp-layer">
               <ForumBlueprintPlanarPreview
                 ref="planarRef"
+                :active="activeMode === 'planar'"
                 :resource="resource"
                 :embedded="true"
                 :expanded="expanded"

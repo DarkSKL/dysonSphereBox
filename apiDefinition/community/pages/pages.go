@@ -60,15 +60,18 @@ var (
 		api.CacheSource{API: forum.EquipMyTitleID}, api.CacheSource{API: community.ActivityActionID})
 	HomeAPI = endpoint("community.home", "/client/community/home", 45*time.Second,
 		api.CacheSource{API: forum.PublishPostID}, api.CacheSource{API: forum.UpdatePostID}, api.CacheSource{API: forum.DeletePostID},
+		api.CacheSource{API: forum.WithdrawPostID}, api.CacheSource{API: forum.RestorePostID},
 		api.CacheSource{API: forum.SetPostFeaturedID}, api.CacheSource{API: forum.HideTargetID}, api.CacheSource{API: forum.PublishReplyID},
 		api.CacheSource{API: forum.DeleteReplyID}, api.CacheSource{API: forum.PostLikeID}, api.CacheSource{API: forum.EquipMyTitleID})
 	ProfileOverviewAPI = endpoint("community.profileOverview", "/client/community/profile/overview", 20*time.Second,
 		api.CacheSource{API: forum.PublishPostID}, api.CacheSource{API: forum.UpdatePostID}, api.CacheSource{API: forum.DeletePostID},
+		api.CacheSource{API: forum.WithdrawPostID}, api.CacheSource{API: forum.RestorePostID},
 		api.CacheSource{API: forum.SetPostFeaturedID}, api.CacheSource{API: forum.HideTargetID}, api.CacheSource{API: forum.EquipMyTitleID},
 		api.CacheSource{API: forum.PostFavoriteID}, api.CacheSource{API: forum.PublishReplyID}, api.CacheSource{API: forum.DeleteReplyID},
 		api.CacheSource{API: forum.UploadMyBannerID}, api.CacheSource{API: forum.DeleteMyBannerID}, api.CacheSource{API: community.ActivityActionID},
 		api.CacheSource{API: community.MarketPublishResourceID}, api.CacheSource{API: community.MarketUpdateResourceID},
-		api.CacheSource{API: community.MarketTakeDownResourceID}, api.CacheSource{API: cocreator.UpdateProfileID})
+		api.CacheSource{API: community.MarketWithdrawResourceID}, api.CacheSource{API: community.MarketRestoreResourceID},
+		api.CacheSource{API: community.MarketDeleteResourceID}, api.CacheSource{API: cocreator.UpdateProfileID})
 )
 
 // Endpoints 职责：返回聚合请求目录；使用：应用启动；边界：每次返回独立切片。

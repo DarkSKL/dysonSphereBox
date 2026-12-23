@@ -5,16 +5,24 @@ package forum
 // 边界：只做本地文件探测、格式/体积边界检查与临时目录清理，不发起网络请求或写入游戏目录。
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	api "DysonSphereBox/apiDefinition/forum"
@@ -71,16 +79,16 @@ func InspectLocalFile(kind, rawPath string) (InspectedFile, error) {
 // 边界：仅读取文件头（蓝图文件读取全文检查 UTF-8），不修改原文件。
 // 逻辑流：1. 校验路径与普通文件状态 => 2. 校验扩展名与动态上限 => 3. 读取文件头识别 MIME/编码 => 4. 返回 InspectedFile。
 func InspectLocalFileWithLimits(kind, rawPath string, limits api.ForumLimits) (InspectedFile, error) {
-	return inspectLocalFile(kind, rawPath, NormalizeLimits(limits).Files)
+	return inspectLocalFile(kind, rawPath, NormalizeLimits(limits).Files, true)
 }
 
 // InspectImageWithLimit 职责：复用本机图片检查；使用：市场和论坛分别传入已核定的单图字节上限；边界：不以论坛配置覆盖市场限额。
 func InspectImageWithLimit(path string, maxBytes int64) (InspectedFile, error) {
-	return inspectLocalFile("image", path, api.FileLimits{MaxImageBytes: maxBytes})
+	return inspectLocalFile("image", path, api.FileLimits{MaxImageBytes: maxBytes}, false)
 }
 
 // inspectLocalFile 职责：执行路径、体积和格式校验；使用：由各业务入口传入生效的文件限制；边界：不再二次归一化跨域配置。
-func inspectLocalFile(kind, rawPath string, limits api.FileLimits) (InspectedFile, error) {
+func inspectLocalFile(kind, rawPath string, limits api.FileLimits, checkForumPixels bool) (InspectedFile, error) {
 	cleanPath := resolveLocalFilePath(kind, rawPath)
 	if cleanPath == "" {
 		return InspectedFile{}, InvalidInput("请选择有效文件")
@@ -107,17 +115,22 @@ func inspectLocalFile(kind, rawPath string, limits api.FileLimits) (InspectedFil
 		if !info.Mode().IsRegular() {
 			return InspectedFile{}, InvalidInput("请选择普通图片文件")
 		}
-		if kind == "image" && info.Size() > limits.MaxImageBytes {
+		if kind == "image" && !limits.UnlimitedSingleFileSize && info.Size() > limits.MaxImageBytes {
 			return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(limits.MaxImageBytes))
 		}
 		mimeType, err := detectImageMIME(cleanPath, ext, kind == "cropImage")
 		if err != nil {
 			return InspectedFile{}, err
 		}
+		if kind == "image" && checkForumPixels {
+			if err := validateImagePixels(cleanPath, mimeType); err != nil {
+				return InspectedFile{}, err
+			}
+		}
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: mimeType}, nil
 
 	case "video":
-		if info.Size() > limits.MaxVideoBytes {
+		if !limits.UnlimitedSingleFileSize && info.Size() > limits.MaxVideoBytes {
 			return InspectedFile{}, InvalidInput("视频不能超过 " + FormatByteLimit(limits.MaxVideoBytes))
 		}
 		if ext != ".mp4" {
@@ -129,23 +142,19 @@ func inspectLocalFile(kind, rawPath string, limits api.FileLimits) (InspectedFil
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "video/mp4"}, nil
 
 	case "blueprint":
-		if info.Size() > limits.MaxBlueprintBytes {
+		if !limits.UnlimitedSingleFileSize && info.Size() > limits.MaxBlueprintBytes {
 			return InspectedFile{}, InvalidInput("蓝图文件不能超过 " + FormatByteLimit(limits.MaxBlueprintBytes))
 		}
 		if ext != ".txt" {
 			return InspectedFile{}, InvalidInput("托管蓝图文件仅支持 UTF-8 编码的 .txt 文件")
 		}
-		raw, err := os.ReadFile(cleanPath)
-		if err != nil {
-			return InspectedFile{}, InvalidInput("读取蓝图文件失败")
-		}
-		if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+		if !validBlueprintText(cleanPath) {
 			return InspectedFile{}, InvalidInput("蓝图文件必须为非空且不含 NUL 的 UTF-8 文本")
 		}
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "text/plain; charset=utf-8"}, nil
 
 	case "mod":
-		if info.Size() > limits.MaxModBytes {
+		if !limits.UnlimitedSingleFileSize && info.Size() > limits.MaxModBytes {
 			return InspectedFile{}, InvalidInput("模组压缩包不能超过 " + FormatByteLimit(limits.MaxModBytes))
 		}
 		if ext != ".zip" {
@@ -157,7 +166,7 @@ func inspectLocalFile(kind, rawPath string, limits api.FileLimits) (InspectedFil
 		return InspectedFile{Path: cleanPath, Name: info.Name(), Size: info.Size(), Ext: ext, ContentType: "application/zip"}, nil
 
 	case "save":
-		if info.Size() > limits.MaxSaveBytes {
+		if !limits.UnlimitedSingleFileSize && info.Size() > limits.MaxSaveBytes {
 			return InspectedFile{}, InvalidInput("存档文件不能超过 " + FormatByteLimit(limits.MaxSaveBytes))
 		}
 		if ext != ".dsv" {
@@ -229,6 +238,68 @@ func detectImageMIME(path, ext string, allowBMP bool) (string, error) {
 		}
 	}
 	return "", InvalidInput("图片文件内容与格式不匹配。" + formatError)
+}
+
+// validBlueprintText 职责：流式核验蓝图文本；使用：无单文件上限时也只保留读缓冲；边界：拒绝无效 UTF-8、NUL 和空白。
+func validBlueprintText(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	reader := bufio.NewReaderSize(file, 64<<10)
+	nonblank := false
+	for {
+		r, size, err := reader.ReadRune()
+		if err != nil {
+			return err == io.EOF && nonblank
+		}
+		if r == 0 || r == utf8.RuneError && size == 1 {
+			return false
+		}
+		nonblank = nonblank || !unicode.IsSpace(r)
+	}
+}
+
+// validateImagePixels 职责：只解析图片头，防止预览超大画布；使用：正文选图和提交时复核；边界：不解码整张图片。
+func validateImagePixels(path, mimeType string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return InvalidInput("读取图片失败")
+	}
+	defer file.Close()
+	var w, h int
+	if mimeType == "image/webp" {
+		// 标准库不解码 WebP，分别读取扩展画布、无损和有损帧头中的宽高。
+		var header [30]byte
+		n, _ := io.ReadFull(file, header[:])
+		b := header[20:]
+		switch string(header[12:16]) {
+		case "VP8X":
+			if n == 30 {
+				w = 1 + int(binary.LittleEndian.Uint32(b[3:])>>8)
+				h = 1 + int(binary.LittleEndian.Uint32(b[6:])>>8)
+			}
+		case "VP8L":
+			if n >= 25 && b[0] == 0x2f {
+				bits := binary.LittleEndian.Uint32(b[1:])
+				w, h = 1+int(bits&0x3fff), 1+int((bits>>14)&0x3fff)
+			}
+		case "VP8 ":
+			if n == 30 && bytes.Equal(b[3:6], []byte{0x9d, 1, 0x2a}) {
+				w, h = int(binary.LittleEndian.Uint16(b[6:])&0x3fff), int(binary.LittleEndian.Uint16(b[8:])&0x3fff)
+			}
+		}
+	} else if cfg, _, err := image.DecodeConfig(file); err == nil {
+		w, h = cfg.Width, cfg.Height
+	}
+	if w <= 0 || h <= 0 {
+		return InvalidInput("无法解析图片尺寸")
+	}
+	if w > 8192 || h > 8192 || w*h > 32_000_000 {
+		return InvalidInput("图片宽高不能超过 8192 像素，总像素不能超过 3200 万")
+	}
+	return nil
 }
 
 // detectMP4Header 校验文件前部是否包含 ISO BMFF ftyp 盒标识。
@@ -322,11 +393,12 @@ func StageDroppedImage(rawName, contentBase64 string) (InspectedFile, error) {
 // StageDroppedImageWithLimits 按指定生效论坛限制暂存并校验拖入的 Base64 图片。
 // 逻辑流：1. 清洗并限制 Base64 长度 => 2. 解码并检测 MIME 魔数 => 3. 归一化安全文件名并写入 appData/forum/tmp => 4. 按同一单图上限复核。
 func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.ForumLimits) (InspectedFile, error) {
-	return stageDroppedImage(rawName, contentBase64, NormalizeLimits(limits).Files.MaxImageBytes)
+	return stageDroppedImage(rawName, contentBase64, NormalizeLimits(limits).Files, true)
 }
 
 // stageDroppedImage 职责：解码并暂存单图；使用：论坛和市场传入各自生效的字节数；边界：校验失败只清理本次临时目录。
-func stageDroppedImage(rawName, contentBase64 string, maxBytes int64) (InspectedFile, error) {
+func stageDroppedImage(rawName, contentBase64 string, limits api.FileLimits, checkForumPixels bool) (InspectedFile, error) {
+	maxBytes := limits.MaxImageBytes
 	encoded := strings.TrimSpace(contentBase64)
 	if idx := strings.Index(encoded, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(encoded[:idx]), "data:") {
 		encoded = strings.TrimSpace(encoded[idx+1:])
@@ -334,7 +406,7 @@ func stageDroppedImage(rawName, contentBase64 string, maxBytes int64) (Inspected
 	if encoded == "" {
 		return InspectedFile{}, InvalidInput("文件内容为空，无法上传")
 	}
-	if maxBytes <= 0 || (int64(len(encoded)) > maxBytes && len(encoded) > base64.StdEncoding.EncodedLen(int(maxBytes))+16) {
+	if !limits.UnlimitedSingleFileSize && (maxBytes <= 0 || len(encoded) > base64.StdEncoding.EncodedLen(int(maxBytes))+16) {
 		return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(maxBytes))
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
@@ -344,7 +416,7 @@ func stageDroppedImage(rawName, contentBase64 string, maxBytes int64) (Inspected
 	if len(raw) == 0 {
 		return InspectedFile{}, InvalidInput("文件内容为空，无法上传")
 	}
-	if int64(len(raw)) > maxBytes {
+	if !limits.UnlimitedSingleFileSize && int64(len(raw)) > maxBytes {
 		return InspectedFile{}, InvalidInput("单张图片不能超过 " + FormatByteLimit(maxBytes))
 	}
 
@@ -371,7 +443,7 @@ func stageDroppedImage(rawName, contentBase64 string, maxBytes int64) (Inspected
 		return InspectedFile{}, failure("requestFailed", "暂存拖入的图片失败")
 	}
 
-	inspected, err := InspectImageWithLimit(targetPath, maxBytes)
+	inspected, err := inspectLocalFile("image", targetPath, limits, checkForumPixels)
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
 		return InspectedFile{}, err

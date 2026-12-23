@@ -1,10 +1,13 @@
 import {onBeforeUnmount, ref, watch, type Ref} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
-import {fetchForumMyPostDetail} from '../../services/forum'
+import {fetchForumMyPostDetail, fetchForumPublicationReview} from '../../services/forum'
 import {forumRepository} from '../../services/forum-repository'
 import {marketRepository} from '../../services/market'
 import {refreshStudioOverview} from '../../services/studio-repository'
+import {readAuthorReviewFeedback} from '../../utils/moderation-feedback'
+import type {ForumPublicationReview} from '../../types/forum'
+import type {ResourceDetail} from '../../types/market'
 import type {CreatorStudioReceipt} from './useCreatorStudio'
 
 // =============== 创作台投稿审核结果实时轮询 ===============
@@ -25,8 +28,9 @@ function resolvePostReceiptUpdate(
   current: CreatorStudioReceipt,
   status: string,
   reason?: string,
+  review?: Pick<ForumPublicationReview, 'rejectKind' | 'suggestions' | 'issueTags'>,
 ): CreatorStudioReceipt | null {
-  if (status === 'published') {
+  if (status === 'published' || status === 'approved') {
     return {
       ...current,
       state: 'published',
@@ -36,11 +40,15 @@ function resolvePostReceiptUpdate(
         : '帖子已通过审核并公开发布，现在可以直达论坛查看或继续创作。',
     }
   }
+  if (status === 'manual') {
+    return {...current, state: 'manual', reviewReason: reason, message: '帖子已转入人工复核，复核结果将通过站内信通知。'}
+  }
   if (status === 'rejected') {
     const trimmed = reason?.trim() || ''
     return {
       ...current,
       state: 'rejected',
+      ...readAuthorReviewFeedback(review),
       reviewReason: trimmed || undefined,
       message: trimmed || '帖子未能通过自动审核，请根据说明修改后重新提交。',
     }
@@ -50,10 +58,9 @@ function resolvePostReceiptUpdate(
 
 function resolveResourceReceiptUpdate(
   current: CreatorStudioReceipt,
-  state: string,
-  reviewReason?: string,
-  pendingRevision?: {state?: string; reason?: string} | null,
+  detail: ResourceDetail,
 ): CreatorStudioReceipt | null {
+  const {state, reviewReason, pendingRevision} = detail
   // 已上架资源的修订/发新版：审核状态记录在 pendingRevision，通过后 pendingRevision 会清空且主状态保持 visible。
   if (current.isEdit && state === 'visible') {
     const revState = pendingRevision?.state || ''
@@ -78,6 +85,7 @@ function resolveResourceReceiptUpdate(
       return {
         ...current,
         state: 'rejected',
+        ...readAuthorReviewFeedback(pendingRevision),
         reviewReason: trimmed || undefined,
         message: trimmed || '资源修订未能通过自动审核，请查看原因并修改后重新提交。',
       }
@@ -106,6 +114,7 @@ function resolveResourceReceiptUpdate(
     return {
       ...current,
       state: 'rejected',
+      ...readAuthorReviewFeedback(detail),
       reviewReason: trimmed || undefined,
       message: trimmed || '资源未能通过自动审核，请查看原因并修改后重新提交。',
     }
@@ -176,7 +185,7 @@ export function useStudioReviewPolling(
   async function probeOnce(seq: number): Promise<boolean> {
     const current = receipt.value
     const session = accountSessionKey.value
-    if (seq !== runSeq || !session || current.state !== 'pending' || current.targetId <= 0) {
+    if (seq !== runSeq || !session || current.state !== 'pending' || (!current.targetId && !current.reviewId)) {
       return true
     }
 
@@ -186,20 +195,24 @@ export function useStudioReviewPolling(
     try {
       let nextReceipt: CreatorStudioReceipt | null = null
       if (current.kind === 'post') {
-        const detail = await fetchForumMyPostDetail(current.targetId, true)
-        if (seq !== runSeq || session !== accountSessionKey.value) return true
-        const reason = detail.reviewReason || detail.moderationReason || detail.review?.reason
-        nextReceipt = resolvePostReceiptUpdate(current, detail.status, reason)
+        if (current.reviewId) {
+          const review = await fetchForumPublicationReview(String(current.reviewId))
+          if (seq !== runSeq || session !== accountSessionKey.value) return true
+          nextReceipt = resolvePostReceiptUpdate(
+            {...current, targetId: review.postId || current.targetId}, review.status, review.reason, readAuthorReviewFeedback(review),
+          )
+        } else {
+          const detail = await fetchForumMyPostDetail(current.targetId, true)
+          if (seq !== runSeq || session !== accountSessionKey.value) return true
+          const reason = detail.reviewReason || detail.moderationReason || detail.review?.reason
+          const status = detail.review?.status === 'manual' ? 'manual' : detail.status
+          nextReceipt = resolvePostReceiptUpdate(current, status, reason, detail.review)
+        }
       } else {
         const detail = await marketRepository.detail.load(current.targetId, true)
         if (seq !== runSeq || session !== accountSessionKey.value) return true
         if (detail) {
-          nextReceipt = resolveResourceReceiptUpdate(
-            current,
-            detail.state,
-            detail.reviewReason,
-            detail.pendingRevision,
-          )
+          nextReceipt = resolveResourceReceiptUpdate(current, detail)
         }
       }
 
@@ -241,7 +254,7 @@ export function useStudioReviewPolling(
   function begin(immediate = false): void {
     stop()
     const current = receipt.value
-    if (current.state !== 'pending' || current.targetId <= 0 || !accountSessionKey.value) {
+    if (current.state !== 'pending' || (!current.targetId && !current.reviewId) || !accountSessionKey.value) {
       timedOut.value = false
       return
     }
@@ -288,9 +301,9 @@ export function useStudioReviewPolling(
   }
 
   watch(
-    () => [receipt.value.kind, receipt.value.targetId, receipt.value.state, accountSessionKey.value, serverEffectiveAddress.value] as const,
-    ([, targetId, state, session]) => {
-      if (state === 'pending' && targetId > 0 && session) {
+    () => [receipt.value.kind, receipt.value.targetId, receipt.value.reviewId, receipt.value.state, accountSessionKey.value, serverEffectiveAddress.value] as const,
+    ([, targetId, reviewId, state, session]) => {
+      if (state === 'pending' && (targetId > 0 || reviewId) && session) {
         begin(false)
       } else {
         stop()

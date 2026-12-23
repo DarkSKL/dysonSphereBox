@@ -6,7 +6,7 @@ import {accountSessionKey, accountUser} from '../pages/services/account'
 import type {ForumModerationTargetType} from '../types/cocreator'
 import type {
   ForumAuthorProfile, ForumFavoritePostPage, ForumMyOverview, ForumMyPostDetail, ForumMyPostSummary,
-  ForumPage, ForumPostDetail, ForumPostShareResult, ForumPostSummary, ForumReply, ForumTitleBadge,
+  ForumPage, ForumPostDetail, ForumPostShareResult, ForumPostSummary, ForumPostSurvey, ForumReply, ForumTitleBadge,
 } from '../types/forum'
 import * as api from './forum'
 import {queryClient, scopedQueries} from './query'
@@ -32,6 +32,7 @@ export const forumRepository = {
   profileOverview: resource('profile-overview', ([status, , page, size]: MyPostsKey, force, snapshotOnly) =>
     fetchCommunityProfile(page, size, status, force, snapshotOnly)),
   categories: resource('categories', (_: true, force, snapshotOnly) => api.fetchForumCategories(force, snapshotOnly)),
+  coverPresets: resource('cover-presets', (_: true, force, snapshotOnly) => api.fetchForumCoverPresets(force, snapshotOnly)),
   limits: resource('limits', (_: true, force, snapshotOnly) => api.fetchForumLimits(force, snapshotOnly)),
   authors: resource('author', api.fetchForumAuthorProfile),
   posts: resource('posts', ([categoryId, authorId, keyword, onlyFeatured, sort, page, pageSize]: PostsKey, force, snapshotOnly) =>
@@ -172,12 +173,16 @@ export function refreshForumContent(postId = 0, visibility: 'unchanged' | 'priva
     void repo.posts.refresh()
   }
   void repo.myFavorites.refresh()
-  void repo.myPosts.refresh(undefined, undefined, true)
-  void repo.overview.refresh()
+  // 本人主页的分页与统计由聚合接口投影，禁用自动请求的已订阅视图也需要写后回读。
+  void repo.profileOverview.refresh()
+  void repo.myPosts.refresh(undefined, query => query.queryKey[3] !== undefined, true)
+  void repo.overview.refresh(true, undefined, true)
   void repo.titles.refresh()
   const self = accountUser.value?.ID
-  if (self) void repo.authors.refresh(self)
+  if (self) void repo.authors.refresh(self, undefined, true)
   if (postId > 0) {
+    // 只使旧聚合查询失效，不因作者操作重放计次阅读。
+    void repo.bundle.refresh(undefined, query => (query.queryKey[3] as PostBundleKey | undefined)?.[0] === postId)
     if (visibility === 'unchanged') void repo.detail.refresh(postId, undefined, true)
     if (visibility === 'deleted') void queryClient.resetQueries(repo.myDetail.filter(postId))
     else void repo.myDetail.refresh(postId)
@@ -236,6 +241,19 @@ export const forumActions = {
     }
     return result
   },
+  /** 下架立即移除公开投影，保留作者详情及编辑权限。 */
+  async withdrawPost(id: number): Promise<void> {
+    const scope = accountSessionKey.value
+    await api.withdrawForumPost(id)
+    if (scope === accountSessionKey.value) refreshForumContent(id, 'private')
+  },
+  /** 重新上架后回读公开列表、作者视图与创作台。 */
+  async restorePost(id: number): Promise<void> {
+    const scope = accountSessionKey.value
+    await api.restoreForumPost(id)
+    if (scope === accountSessionKey.value) refreshForumContent(id)
+  },
+  /** 删除成功后同时清空公开与私有详情。 */
   async deletePost(id: number): Promise<void> {
     const scope = accountSessionKey.value
     await api.deleteForumPost(id)
@@ -361,7 +379,7 @@ async function hidePublicPost(id: number): Promise<void> {
 
 
 // 互动按会话、目标和操作防止重复提交；不同目标仍可独立请求。
-type InteractionKind = 'post-like' | 'favorite' | 'reply-like'
+type InteractionKind = 'post-like' | 'favorite' | 'reply-like' | 'survey'
 const pendingInteractions = reactive(new Set<string>())
 function interactionKey(kind: InteractionKind, id: number, scope = accountSessionKey.value): string {
   return JSON.stringify([scope, kind, id])
@@ -392,6 +410,44 @@ function patchPost(postId: number, patch: (row: ForumPostSummary) => PostInterac
   queryClient.setQueriesData<ForumAuthorProfile>(repo.authors.filter(), (profile) => profile?.coCreator ? ({
     ...profile, coCreator: {...profile.coCreator, pinnedPosts: profile.coCreator.pinnedPosts.map(update)},
   }) : profile)
+}
+
+/** 串行化同一个收集表的填报与开关，回执只更新命中的共享详情对象。 */
+export async function writeForumSurvey(
+  postId: number, surveyId: number, submit: () => Promise<ForumPostSurvey>,
+): Promise<boolean> {
+  const scope = accountSessionKey.value
+  const key = interactionKey('survey', surveyId, scope)
+  if (!scope || pendingInteractions.has(key)) return false
+  pendingInteractions.add(key)
+  const repo = forumRepository
+  const detail = repo.detail.filter(postId)
+  const myDetail = repo.myDetail.filter(postId)
+  const bundle = {
+    ...repo.bundle.filter(),
+    predicate: ({queryKey}: {queryKey: readonly unknown[]}) => (queryKey[3] as PostBundleKey | undefined)?.[0] === postId,
+  }
+  try {
+    const result = await submit()
+    if (scope !== accountSessionKey.value || result.id !== surveyId) return false
+    await Promise.all([queryClient.cancelQueries(detail), queryClient.cancelQueries(myDetail), queryClient.cancelQueries(bundle)])
+    if (scope !== accountSessionKey.value) return false
+    const patch = <T extends ForumPostDetail | ForumMyPostDetail>(row: T): T => {
+      if (!row.surveys?.some(survey => survey.id === surveyId)) return row
+      return {
+        ...row,
+        surveys: row.surveys.map(survey => survey.id === surveyId ? result : survey),
+        bodyBlocks: row.bodyBlocks?.map(block => block.type === 'survey' && block.surveyId === surveyId
+          ? {...block, state: result.state} : block),
+      }
+    }
+    queryClient.setQueriesData<ForumPostDetail>(detail, row => row && patch(row))
+    queryClient.setQueriesData<ForumMyPostDetail>(myDetail, row => row && patch(row))
+    queryClient.setQueriesData<Awaited<ReturnType<typeof api.fetchForumPostBundle>>>(bundle, row => row && {...row, post: patch(row.post)})
+    return true
+  } finally {
+    pendingInteractions.delete(key)
+  }
 }
 
 /** 读取现有缓存中的帖子互动状态，供详情外的收藏或点赞入口使用。 */

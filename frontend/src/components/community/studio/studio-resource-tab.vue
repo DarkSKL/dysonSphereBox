@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {createEmptyBindings} from '../../../composables/forum/useForumDraftResources'
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,6 +9,7 @@ import {
   Save,
   Send,
 } from '@lucide/vue'
+import {checkMarketPrecheck, countEffectiveChars} from '../../../utils/moderation-feedback'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
 import StarterKit from '@tiptap/starter-kit'
@@ -18,8 +20,10 @@ import {useRouter} from 'vue-router'
 import {
   activateStudioTab,
   closeStudioTab,
-  openStudioEditResource,
+  reviseRejectedStudioTab,
   openStudioNewResource,
+  setStudioWidthMode,
+  studioWidthMode,
   updateStudioTab,
   useCreatorStudio,
   type CreatorStudioReceipt,
@@ -78,6 +82,7 @@ import {
 import MarketLibraryPickerModal from '../../dysonSphere/market/market-library-picker-modal.vue'
 import ForumBodyRenderer from '../../forum/forum-body-renderer.vue'
 import ForumCoverPicker from '../../forum/forum-cover-picker.vue'
+import ForumCoverPresetModal from '../../forum/forum-cover-preset-modal.vue'
 import ForumEditorBubbleMenu from '../../forum/forum-editor-bubble-menu.vue'
 import {forumColumnsExtensions} from '../../forum/forum-editor-columns'
 import ForumEditorOutline from '../../forum/forum-editor-outline.vue'
@@ -89,7 +94,6 @@ import {
   type DocOutlineHeading,
   type DocOutlineTab,
   type DocPublishCheckItem,
-  type DocWidthMode,
 } from '../../forum/forum-editor-types'
 import {ForumEmojiNode} from '../../forum/forum-emoji-node'
 import ForumImagePickerModal from '../../forum/forum-image-picker-modal.vue'
@@ -128,6 +132,7 @@ const {pageAnimationsEnabled} = usePageAnimations()
 
 const session = useStudioResourceSession({
   resourceId: props.tab.resourceId,
+  revisionFeedback: () => props.tab.revisionFeedback,
   resourceType: props.tab.resourceType,
   restoreLocalDraft: props.tab.restoreLocalDraft,
 })
@@ -159,17 +164,33 @@ const isActive = ref(true)
 const studioActionsActive = computed(() => (
   isActive.value && props.pageActive && !props.tab.receipt && activeTabId.value === props.tab.id
 ))
-const widthMode = ref<DocWidthMode>('standard')
+const widthMode = computed({
+  get: () => studioWidthMode.value,
+  set: (mode) => setStudioWidthMode(mode),
+})
 const previewMode = ref(false)
 const leftOpen = ref(false)
+const rightUserToggled = ref(false)
 const rightOpen = ref(true)
 const outlineTab = ref<DocOutlineTab>('outline')
-const studioWidth = ref(1360)
-const draftBannerDismissed = ref(Boolean(props.tab.restoreLocalDraft))
+const studioWidth = ref(1440)
+
+function handleStudioWidthChange(width: number): void {
+  studioWidth.value = width
+  if (!rightUserToggled.value) {
+    rightOpen.value = width >= 1120
+  }
+}
+
+function handleRightOpenUpdate(open: boolean): void {
+  rightUserToggled.value = true
+  rightOpen.value = open
+}
 const reviewNoticeDismissed = ref(false)
 const styleTransaction = ref(0)
 const avatarLoadFailed = ref(false)
 const coverCropping = ref(false)
+const coverPresetModalOpen = ref(false)
 
 const imageModalOpen = ref(false)
 const croppingImageSlot = ref('')
@@ -234,7 +255,10 @@ const allowedExtensions = computed(() => limitExtensionsFor(limits.value, curren
 const maxCoverBytes = computed(() => limitBytesFor(limits.value, 'cover'))
 const fileBusy = computed(() => session.busy.value.has('file'))
 const coverBusy = computed(() => session.busy.value.has('cover'))
-const coverPreviewUrl = session.coverPreviewUrl
+const {coverPreviewUrl, coverPreset, autoCoverPresetId, coverPresets, recommendedCoverGroup, removedCoverBytes} = session
+watch([studioActionsActive, rightOpen], ([active, open]) => {
+  if (!active || !open) coverPresetModalOpen.value = false
+})
 
 const matchingResourceCategories = computed(() => {
   const kind = currentType.value
@@ -281,12 +305,14 @@ const inlineSwitchLabels = computed(() => {
   }
 })
 
-const hasExistingCover = computed(() => (
-  Boolean(isEditMode.value && editingResource.value?.hasCover && !draft.value.meta.removeCover && !draft.value.cover)
+const hasExistingCover = computed(() => Boolean(
+  isEditMode.value && editingResource.value?.hasCover && !draft.value.meta.removeCover && !draft.value.cover && !coverPreset.value,
 ))
-const canRestoreCover = computed(() => Boolean(
-  isEditMode.value && editingResource.value?.hasCover && (draft.value.cover || draft.value.meta.removeCover),
-))
+const canRestoreCover = computed(() => {
+  const original = editingResource.value
+  if (!isEditMode.value || !original || (!original.hasCover && !original.coverPreset)) return false
+  return Boolean(draft.value.cover || draft.value.meta.removeCover || coverPreset.value !== (original.coverPreset ?? ''))
+})
 
 const titleCharCount = computed(() => Array.from(draft.value.meta.title.trim()).length)
 const descriptionCharCount = computed(() => Array.from(draft.value.meta.description || '').length)
@@ -409,11 +435,9 @@ const summaryErrorMessage = computed<string>(() => {
   }
   return ''
 })
-const changelogTrimmedLogicalLength = computed(() => (
-  measureMarketText(draft.value.meta.changelog.trim()).logicalLength
-))
+const changelogTrimmedLogicalLength = computed(() => countEffectiveChars(draft.value.meta.changelog))
 const changelogTooShort = computed(() => (
-  isNewVersionMode.value && changelogTrimmedLogicalLength.value < 2
+  isNewVersionMode.value && changelogTrimmedLogicalLength.value < session.precheckLimits.value.changelogMinCharsOnUpdate
 ))
 const changelogErrorMessage = computed<string>(() => {
   const raw = draft.value.meta.changelog || ''
@@ -427,10 +451,11 @@ const changelogErrorMessage = computed<string>(() => {
   if (changelogMetrics.value.rawLength > maxChangelogRaw) {
     return `更新日志编码长度超过 ${maxChangelogRaw} 字符上限，请精简文本或表情`
   }
-  if (changelogTooShort.value) return '发布新版本请填写更新日志（至少 2 个字）'
+  if (changelogTooShort.value) return `发布新版本请填写更新日志（至少 ${session.precheckLimits.value.changelogMinCharsOnUpdate} 个有效字符）`
   return ''
 })
 const coverErrorMessage = computed<string>(() => {
+  if (draft.value.cover && coverPreset.value) return '上传封面和官方预选封面只能选择一种'
   if (draft.value.cover && draft.value.cover.size > maxCoverBytes.value) {
     return `封面图超过 ${formatFileSize(maxCoverBytes.value)} 上限`
   }
@@ -459,7 +484,7 @@ const pendingUploadBytes = computed(() => {
   } else if (draft.value.file && !draft.value.file.directory) {
     fileBytes = Math.max(0, draft.value.file.size)
   }
-  const coverBytes = draft.value.cover ? Math.max(0, draft.value.cover.size) : 0
+  const coverBytes = !coverPreset.value && draft.value.cover ? Math.max(0, draft.value.cover.size) : 0
   if (isEditMode.value && !isNewVersionMode.value) {
     const replacedFileDelta = fileBytes > 0
       ? Math.max(0, fileBytes - (editingResource.value?.fileSize ?? 0))
@@ -468,11 +493,13 @@ const pendingUploadBytes = computed(() => {
   }
   return fileBytes + coverBytes + localDescriptionImagesBytes.value
 })
+// 预选封面自身占用为零，替换或清除旧独立封面后先归还其实际文件字节。
+const retainedBytes = computed(() => Math.max(0, quotaUsedBytes.value - removedCoverBytes.value))
 const quotaErrorMessage = computed<string>(() => {
   if (!overview.value || quotaLimitBytes.value <= 0) return ''
-  const projected = quotaUsedBytes.value + pendingUploadBytes.value
+  const projected = retainedBytes.value + pendingUploadBytes.value
   if (projected > quotaLimitBytes.value) {
-    const remaining = Math.max(0, quotaLimitBytes.value - quotaUsedBytes.value)
+    const remaining = Math.max(0, quotaLimitBytes.value - retainedBytes.value)
     return `预计超出托管配额（剩余 ${formatFileSize(remaining)}，本次约需 ${formatFileSize(pendingUploadBytes.value)}）`
   }
   return ''
@@ -720,14 +747,6 @@ const oversizedDescriptionImage = computed(() => (
   draft.value.descriptionImages.some((img) => img.kind === 'local' && img.size > maxDescriptionImageBytes.value)
 ))
 
-const showSavedDraftBanner = computed(() => (
-  !isEditMode.value
-  && !draftBannerDismissed.value
-  && !session.isDirty.value
-  && localDraft.hasSavedDraft.value
-  && Boolean(localDraft.savedDraftSummary.value)
-))
-
 const statusBadge = computed<{text: string; tone: 'neutral' | 'brand' | 'warn' | 'error'}>(() => {
   if (submitting.value) return {text: '正在提交…', tone: 'brand'}
   if (isEditMode.value) {
@@ -796,7 +815,7 @@ const editorBindings = computed<ForumDraftBindings>(() => {
       }
     }
   }
-  return {images, video: null, blueprint: null, mod: null, save: null, remote}
+  return {...createEmptyBindings(), images, remote}
 })
 
 const outlineImageItems = computed<DocAttachmentItem[]>(() => {
@@ -876,15 +895,72 @@ const previewPayload = computed(() => {
   }
 })
 
+// =============== 审核修改指引与发布前实时自检 ===============
+// 说明：承接驳回回执或作品详情带入的 editingReviewFeedback，并结合服务端 precheck 阈值实时计算发布底线；
+//       草稿暂存完全不拦截，编辑标题/简介/正文/更新日志时自动清除上次提交拦截提示。
+watch(
+  () => [
+    draft.value.meta.title,
+    draft.value.meta.summary,
+    draft.value.meta.description,
+    draft.value.meta.changelog,
+  ] as const,
+  () => {
+    if (session.moderationFeedback.value) session.moderationFeedback.value = null
+  },
+)
+
+watch(() => session.editingReviewFeedback.value, (next) => {
+  if (next) reviewNoticeDismissed.value = false
+})
+
+const effectiveRevisionFeedback = computed(() => {
+  const carried = session.editingReviewFeedback.value
+  if (carried && (carried.reviewReason?.trim() || carried.suggestions?.length || carried.issueTags?.length)) {
+    return carried
+  }
+  if (isEditMode.value && editingResource.value?.state === 'rejected') {
+    return {
+      reviewReason: editingResource.value.reviewReason?.trim() || '请根据审核提示修改后重新提交。',
+      rejectKind: carried?.rejectKind,
+      suggestions: carried?.suggestions ?? [],
+      issueTags: carried?.issueTags ?? [],
+    }
+  }
+  return null
+})
+
+watch(() => session.moderationFeedback.value, (next) => {
+  if (next) handleRightOpenUpdate(true)
+})
+
+const livePrecheck = computed(() => checkMarketPrecheck({
+  title: draft.value.meta.title.trim(),
+  summary: draft.value.meta.summary || '',
+  description: draft.value.meta.description || '',
+  changelog: draft.value.meta.changelog || '',
+  newVersion: isNewVersionMode.value,
+}, session.precheckLimits.value))
+
 // =============== 发布前检查清单（与客户端 Go 及服务端校验逐项对齐） ===============
 const publishChecks = computed<DocPublishCheckItem[]>(() => {
   const meta = draft.value.meta
+  const precheck = session.precheckLimits.value
+  const blockedFields = session.moderationFeedback.value?.fields ?? []
   const checks: DocPublishCheckItem[] = []
 
+  const titleEff = countEffectiveChars(meta.title.trim())
   if (!meta.title.trim()) {
-    checks.push({key: 'title', label: '资源标题', detail: `请填写标题（1~${maxTitleChars} 字）`, status: 'pending'})
+    checks.push({key: 'title', label: '资源标题', detail: `请填写标题（至少 ${precheck.titleMinChars} 个有效字符）`, status: blockedFields.includes('title') ? 'error' : 'pending'})
   } else if (titleCharCount.value > maxTitleChars) {
     checks.push({key: 'title', label: '资源标题', detail: `已超出上限（${titleCharCount.value}/${maxTitleChars}）`, status: 'error'})
+  } else if (titleEff < precheck.titleMinChars) {
+    checks.push({
+      key: 'title',
+      label: '资源标题',
+      detail: `还需 ${precheck.titleMinChars - titleEff} 个有效字符（当前 ${titleEff}/${precheck.titleMinChars}）`,
+      status: blockedFields.includes('title') ? 'error' : 'pending',
+    })
   } else {
     checks.push({key: 'title', label: '资源标题', detail: `已填写 ${titleCharCount.value}/${maxTitleChars} 字`, status: 'ok'})
   }
@@ -1020,6 +1096,10 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
     checks.push({key: 'cover', label: '封面图', detail: coverErrorMessage.value, status: 'error'})
   }
 
+  const summaryEff = countEffectiveChars(meta.summary || '')
+  const descEff = countEffectiveChars(meta.description || '')
+  const meetsDescOrSummary = summaryEff >= precheck.summaryMinChars || descEff >= precheck.descriptionMinChars
+
   if (descriptionCharCount.value > maxDescriptionChars.value) {
     checks.push({key: 'desc', label: '正文说明', detail: `超出 ${maxDescriptionChars.value} 字上限`, status: 'error'})
   } else if (malformedDescriptionResourceToken.value) {
@@ -1034,26 +1114,40 @@ const publishChecks = computed<DocPublishCheckItem[]>(() => {
     checks.push({key: 'desc', label: '正文表情', detail: `超过 ${maxDescriptionEmojis.value} 个上限`, status: 'error'})
   } else if (descriptionStyleCount.value > maxDescriptionStyles.value) {
     checks.push({key: 'desc', label: '文字样式', detail: `超过 ${maxDescriptionStyles.value} 处上限`, status: 'error'})
+  } else if (!meetsDescOrSummary) {
+    checks.push({
+      key: 'desc',
+      label: '正文说明',
+      detail: `简介 ≥ ${precheck.summaryMinChars} 字或正文 ≥ ${precheck.descriptionMinChars} 字（当前 ${descEff} 字）`,
+      status: blockedFields.includes('description') ? 'error' : 'pending',
+    })
   } else {
     checks.push({
       key: 'desc',
       label: '正文说明',
       detail: descriptionCharCount.value > 0
         ? `${descriptionCharCount.value} 字 · ${descriptionImageCount.value}/${maxDescriptionImages.value} 图`
-        : '选填（支持富文本与插图）',
+        : '已由卡片简介满足发布说明要求',
       status: 'ok',
     })
   }
 
   if (summaryErrorMessage.value) {
     checks.push({key: 'summary', label: '卡片简介', detail: summaryErrorMessage.value, status: 'error'})
+  } else if (!meetsDescOrSummary) {
+    checks.push({
+      key: 'summary',
+      label: '卡片简介',
+      detail: `简介 ≥ ${precheck.summaryMinChars} 字或正文 ≥ ${precheck.descriptionMinChars} 字（当前 ${summaryEff} 字）`,
+      status: blockedFields.includes('summary') ? 'error' : 'pending',
+    })
   } else {
     checks.push({
       key: 'summary',
       label: '卡片简介',
       detail: summaryMetrics.value.logicalLength > 0
         ? `已填写 ${summaryMetrics.value.logicalLength}/${maxSummaryLogical} 字`
-        : '选填（市场卡片摘要）',
+        : '已由正文说明满足发布要求',
       status: 'ok',
     })
   }
@@ -1536,7 +1630,7 @@ function autoResizeTitle(): void {
   const el = titleTextareaRef.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = `${Math.max(40, el.scrollHeight)}px`
+  el.style.height = `${Math.max(42, el.scrollHeight)}px`
 }
 
 function scheduleAutoResizeTitle(): void {
@@ -1652,6 +1746,11 @@ function handleDropCoverFile(file: File): void {
   coverPickerRef.value?.openCropFile(file)
 }
 
+function handleDropCoverPath(path: string): void {
+  if (submitting.value || coverBusy.value) return
+  void coverPickerRef.value?.openCropPath(path)
+}
+
 function handleConfirmCover(jpeg: string): void {
   void session.stageCoverImage(jpeg)
 }
@@ -1682,6 +1781,7 @@ function jumpToValidationTarget(target: ResourceFieldTarget): void {
     focusCanvasField(target)
     return
   }
+  rightUserToggled.value = true
   rightOpen.value = true
   void nextTick(() => {
     void inspectorRef.value?.focusField(target)
@@ -1693,20 +1793,6 @@ function handleSaveDraft(): void {
   const saved = localDraft.saveNow()
   if (saved) message.success('草稿已暂存到本机')
   else if (localDraft.storageError.value) message.warning(localDraft.storageError.value)
-}
-
-function handleRestoreSavedDraft(): void {
-  const restored = localDraft.restoreDraft()
-  draftBannerDismissed.value = true
-  if (restored) {
-    message.success('已恢复上次暂存的本机草稿')
-  }
-}
-
-function handleDiscardSavedDraft(): void {
-  localDraft.discardDraft()
-  draftBannerDismissed.value = true
-  message.info('已清除上次暂存的本机草稿')
 }
 
 function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} | null {
@@ -1827,6 +1913,10 @@ function validateBeforeSubmit(): {target: ResourceFieldTarget; message: string} 
 
 async function handleSubmit(): Promise<void> {
   if (submitting.value) return
+  if (coverBusy.value || coverCropping.value) {
+    message.info('请等待封面处理完成后再提交')
+    return
+  }
   inspectorRef.value?.flushPendingTag()
   // 对齐跨类型分类字段，避免历史草稿残留污染服务端校验。
   if (currentType.value === 'mod') {
@@ -1860,6 +1950,10 @@ async function handleSubmit(): Promise<void> {
     if (orphanedLocalTokens.length) void releaseForumLocalPreviews(orphanedLocalTokens)
   }
 
+  // 仅当原图大小可能改变超额判定时等待已有的封面请求，避免提前误拦。
+  if (quotaErrorMessage.value && editingResource.value?.hasCover && (draft.value.meta.removeCover || draft.value.cover)) {
+    await session.waitForCoverMeasurement()
+  }
   const issue = validateBeforeSubmit()
   if (issue) {
     message.warning(issue.message)
@@ -1903,11 +1997,7 @@ function handleReceiptUpdated(next: CreatorStudioReceipt): void {
 }
 
 function handleReviseRejected(): void {
-  const targetId = props.tab.receipt?.targetId ?? 0
-  closeStudioTab(props.tab.id)
-  if (targetId > 0) {
-    openStudioEditResource(targetId, '/community/studio')
-  }
+  reviseRejectedStudioTab(props.tab.id)
 }
 
 function handleCreateAnother(): void {
@@ -1995,7 +2085,7 @@ onBeforeUnmount(() => {
       ref="shellRef"
     v-model:width-mode="widthMode"
     v-model:left-open="leftOpen"
-    v-model:right-open="rightOpen"
+    :right-open="rightOpen"
     inspector-title="资源设置"
     :render-inspector-frame="false"
     :hide-topbar="true"
@@ -2008,7 +2098,8 @@ onBeforeUnmount(() => {
     :drag-subtitle="isCanvasImageLimitReached
       ? '请先移除已有插图后再继续添加'
       : `支持 PNG、JPEG、WebP、GIF，单张不超过 ${formatFileSize(maxDescriptionImageBytes)} · 还可添加 ${canvasImageRemainingSlots} 张`"
-    @studio-width-change="studioWidth = $event"
+    @update:right-open="handleRightOpenUpdate"
+    @studio-width-change="handleStudioWidthChange"
     @canvas-scroll="handleCanvasScroll"
     @canvas-dragenter="handleCanvasDragEnter"
     @canvas-dragover="handleCanvasDragOver"
@@ -2301,6 +2392,12 @@ onBeforeUnmount(() => {
         :file-busy="fileBusy"
         :cover-busy="coverBusy"
         :cover-preview-url="coverPreviewUrl"
+        :cover-preset="coverPreset"
+        :auto-cover-preset-id="autoCoverPresetId"
+        :cover-presets="coverPresets"
+        :recommended-group="recommendedCoverGroup"
+        :cover-preset-modal-open="coverPresetModalOpen"
+        :has-cover-presets="coverPresets.length > 0"
         :has-existing-cover="hasExistingCover"
         :can-restore-cover="canRestoreCover"
         :max-file-bytes="maxFileBytes"
@@ -2319,14 +2416,15 @@ onBeforeUnmount(() => {
         :max-changelog-raw="maxChangelogRaw"
         :max-changelog-emojis="maxChangelogEmojis"
         :checks="publishChecks"
-        :show-saved-draft-banner="showSavedDraftBanner"
-        :saved-draft-summary="localDraft.savedDraftSummary.value"
+        :revision-feedback="effectiveRevisionFeedback"
+        :moderation-feedback="session.moderationFeedback.value"
+        :live-precheck="livePrecheck"
         :needs-reattach="localDraft.needsReattach.value"
         :restore-hint="localDraft.restoreHint.value"
         :missing-attachments="localDraft.missingAttachments.value"
         :review-notice-dismissed="reviewNoticeDismissed"
         :get-cover-url="session.getCoverURL"
-        @close="rightOpen = false"
+        @close="handleRightOpenUpdate(false)"
         @select-type="selectType"
         @apply-suggested-version="applySuggestedVersion"
         @restore-current-version="restoreCurrentVersion"
@@ -2335,12 +2433,13 @@ onBeforeUnmount(() => {
         @clear-file="draft.file = null"
         @open-library="session.openLibrary()"
         @pick-cover="openCoverPicker()"
+        @open-cover-presets="coverPresetModalOpen = !coverPresetModalOpen"
+        @select-cover-preset="session.selectCoverPreset"
         @drop-cover-file="handleDropCoverFile"
+        @drop-cover-path="handleDropCoverPath"
         @restore-cover="session.restoreCover()"
         @remove-cover="session.removeCover()"
         @toggle-mod-category="toggleModCategory"
-        @restore-draft="handleRestoreSavedDraft"
-        @discard-draft="handleDiscardSavedDraft"
         @dismiss-review-notice="reviewNoticeDismissed = true"
         @open-image-modal="openImageModal"
         @focus-canvas-field="focusCanvasField"
@@ -2424,6 +2523,21 @@ onBeforeUnmount(() => {
         @confirm="handleConfirmImages"
       />
 
+      <!-- 复用论坛官方封面清单和选盘，清除时回到市场的无封面状态。 -->
+      <ForumCoverPresetModal
+        v-model:show="coverPresetModalOpen"
+        :presets="coverPresets"
+        :selected-preset-id="coverPreset"
+        :auto-preset-id="autoCoverPresetId"
+        :recommended-group="recommendedCoverGroup"
+        recommended-note="契合当前作品类型"
+        empty-status-text="未选用官方预设 · 选用后随查看者昼/夜主题自动切换"
+        clear-action-label="清除预设"
+        :disabled="submitting || coverBusy || coverCropping"
+        :docked="rightOpen && studioWidth >= 1120"
+        @select="session.selectCoverPreset"
+        @restore-auto="session.removeCover"
+      />
       <ForumCoverPicker
         ref="coverPickerRef"
         kind="resourceCover"
@@ -2488,8 +2602,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped lang="scss">
-@use "../../../styles/forum-editor-columns" as columns;
-@use "../../../styles/forum-editor-table" as tables;
+@use "../../../styles/studio-document" as doc;
 
 .studio-tab-stage {
   display: flex;
@@ -2666,163 +2779,16 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.doc-title-block { padding-top: 4px; }
+@include doc.studio-document-editor-content;
 
-.doc-title-input {
-  display: block;
-  width: 100%;
-  min-height: 40px;
-  padding: 0;
-  border: none;
-  outline: none;
-  resize: none;
-  overflow: hidden;
-  background: transparent;
-  color: var(--ds-text-primary);
-  font: inherit;
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 1.32;
-
-  &::placeholder { color: var(--ds-text-disabled); font-weight: 700; }
-}
-
-.doc-meta-row {
-  display: flex;
+.meta-type-chip {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  font-size: 12px;
-  color: var(--ds-text-muted);
+  gap: 5px;
+  height: 24px;
+  color: var(--ds-text-primary);
+  font-weight: 500;
 }
-
-.meta-left,
-.meta-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-
-.meta-avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--ds-bg-panel);
-  flex-shrink: 0;
-}
-
-.meta-author { color: var(--ds-text-primary); font-weight: 600; }
-.meta-divider,
-.meta-dot { color: var(--ds-border-default); }
-.meta-type-chip { display: inline-flex; align-items: center; gap: 5px; color: var(--ds-text-primary); font-weight: 500; }
-.meta-stat { color: var(--ds-text-muted); }
-
-.meta-title-count {
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-  &.is-near { color: var(--ds-warning); }
-  &.is-over { color: var(--ds-error); font-weight: 600; }
-}
-
-.doc-body-wysiwyg {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 420px;
-}
-
-.doc-prosemirror {
-  :deep(.ProseMirror) {
-    outline: none;
-    min-height: 320px;
-    padding-top: 4px;
-    font-size: 14.5px;
-    line-height: 1.82;
-    color: var(--ds-text-primary);
-    word-break: break-word;
-
-    p.is-editor-empty:first-child::before {
-      content: attr(data-placeholder);
-      float: left;
-      color: var(--ds-text-muted);
-      pointer-events: none;
-      height: 0;
-    }
-
-    h1, h2, h3, h4 {
-      scroll-margin-top: 24px;
-      font-weight: 700;
-      line-height: 1.4;
-      color: var(--ds-text-primary);
-      border-radius: 4px;
-      transition: background-color 280ms ease;
-    }
-
-    h1 { font-size: 22px; margin: 24px 0 10px; }
-    h2 { font-size: 18.5px; margin: 22px 0 10px; }
-    h3 { font-size: 16px; margin: 18px 0 8px; }
-    h4 { font-size: 14.5px; margin: 14px 0 6px; }
-    > :first-child { margin-top: 0; }
-    .is-outline-flash { background: var(--ds-active-bg); }
-    p { margin: 0 0 12px; }
-    ul, ol { margin: 8px 0 14px; padding-left: 24px; }
-    ul { list-style: disc; }
-    ol { list-style: decimal; }
-    li { margin: 4px 0; > p { margin-bottom: 4px; } }
-
-    blockquote {
-      margin: 14px 0;
-      padding: 12px 16px;
-      border-radius: 4px;
-      border: 1px solid var(--ds-border-default);
-      background: var(--ds-bg-panel);
-      color: var(--ds-text-secondary);
-      > :last-child { margin-bottom: 0; }
-    }
-
-    code {
-      padding: 2px 6px;
-      border-radius: 3px;
-      background: var(--ds-active-bg);
-      font-family: var(--ds-font-mono);
-      font-size: 13px;
-    }
-
-    pre {
-      margin: 14px 0;
-      padding: 14px 16px;
-      border-radius: 4px;
-      border: 1px solid var(--ds-border-subtle);
-      background: var(--ds-bg-panel);
-      font-family: var(--ds-font-mono);
-      font-size: 13px;
-      line-height: 1.65;
-      overflow-x: auto;
-      code { padding: 0; background: transparent; font-size: inherit; }
-    }
-
-    a { color: var(--ds-brand); text-decoration: underline; text-underline-offset: 3px; }
-
-    .forum-editor-emoji {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 2px;
-      vertical-align: -6px;
-      border-radius: 4px;
-      user-select: none;
-      &.ProseMirror-selectednode { box-shadow: 0 0 0 1.5px var(--ds-brand); background: var(--ds-active-bg); }
-    }
-
-    .forum-editor-emoji-img { width: 24px; height: 24px; object-fit: contain; display: block; }
-    hr { margin: 20px 0; border: none; border-top: 1px solid var(--ds-border-default); }
-
-    @include tables.forum-editor-table;
-    @include columns.forum-editor-columns;
-  }
-}
-
-.doc-canvas-tail { min-height: 140px; flex: 1; cursor: text; }
 
 .preview-doc-header {
   display: flex;
@@ -2880,7 +2846,7 @@ onBeforeUnmount(() => {
 .canvas-mode-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   flex: 1;
   min-width: 0;
 }
@@ -3008,6 +2974,5 @@ onBeforeUnmount(() => {
   .back-label,
   .studio-live-title,
   .status-hint { display: none; }
-  .doc-title-input { font-size: 22px; }
 }
 </style>

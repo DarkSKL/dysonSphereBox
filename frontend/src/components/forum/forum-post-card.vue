@@ -5,6 +5,8 @@ import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumShareCopyButton from './forum-share-copy-button.vue'
 import {formatForumCount, formatForumExactCount} from './forum-interaction-meta'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {resolveForumCoverPresetUrl} from '../../composables/forum/useForumCoverPresets'
+import {useThemeMode} from '../../composables/useThemeMode'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
 import {
@@ -36,8 +38,10 @@ const coverAttempt = ref(0)
 const coverImgRef = ref<HTMLImageElement | null>(null)
 const avatarFailed = ref(false)
 
+const {themeMode} = useThemeMode()
 const rawCoverUrl = computed(() => (
-  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId) : ''
+  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId)
+    : props.post.coverPreset ? resolveForumCoverPresetUrl(props.post.coverPreset, themeMode.value, props.serverAddress, props.serverAddressReady) : ''
 ))
 
 function syncCachedCoverState(): void {
@@ -93,6 +97,8 @@ const coverRenderKey = computed(() => (
 
 const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.value))
 const hasVisibleCover = computed(() => Boolean(coverUrl.value && coverLoaded.value))
+// 官方微浮雕预选封面与默认压印底图共用浅灰/午夜蓝哑光表面，沿用柔和底栏避免在浅色预设上叠加过重暗遮罩。
+const isPresetCover = computed(() => !props.post.coverResourceId && Boolean(props.post.coverPreset))
 
 const avatarUrl = computed(() => (
   !avatarFailed.value
@@ -124,6 +130,7 @@ const resourceHintLabel = computed(() => {
   const labels: string[] = []
   for (const kind of props.post.resourceTypes ?? []) {
     if (kind === 'blueprint' && !labels.includes('蓝图')) labels.push('蓝图')
+    else if (kind === 'video' && !labels.includes('视频')) labels.push('视频')
     else if (kind === 'save' && !labels.includes('存档')) labels.push('存档')
     else if (kind === 'mod' && !labels.includes('模组')) labels.push('模组')
   }
@@ -166,7 +173,7 @@ function handleOpenAuthor(): void {
   >
     <div
       class="card-cover ds-bracket-hover"
-      :class="{'is-soft-surface': !hasVisibleCover}"
+      :class="{'is-soft-surface': !hasVisibleCover || isPresetCover}"
     >
       <div
         class="cover-base"

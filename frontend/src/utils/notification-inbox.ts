@@ -1,11 +1,12 @@
 import type {InboxEntry} from '../services/notifications'
+import {readAuthorReviewFeedback, type ModerationRejectKind} from './moderation-feedback'
 import {isForumPublicationReview, isMarketReviewNotification} from './notification-inbox-compat'
 
 // =============== 站内信展示语义与星轨节点投影 ===============
 // 说明：集中维护模板编码、业务类型、语义色系与「节点星轨」展开态的结构化投影，
 //       确保共用 bizType 的多模板消息不串类，并兼容无结构化明细的历史纯文本消息。
 
-export type InboxEntryTone = 'rejected' | 'approved' | 'pending' | 'feedback' | 'neutral'
+export type InboxEntryTone = 'rejected' | 'revision' | 'approved' | 'pending' | 'feedback' | 'neutral'
 
 // 星与发言均为正 uint64 字符串，避免 Number 溢出或把非法复合键降级到另一颗星。
 export function parseFeedbackBizTarget(bizId: string): {starId: string; entryId?: string} | null {
@@ -51,6 +52,9 @@ export interface InboxOrbitView {
   readonly reason: InboxReasonMeta | null
   readonly actor: InboxActorStamp | null
   readonly badge: InboxStatusBadge | null
+  readonly rejectKind?: ModerationRejectKind
+  readonly suggestions: readonly string[]
+  readonly issueTags: readonly string[]
   readonly hasSignoffNode: boolean
 }
 
@@ -61,6 +65,7 @@ const BRAND_ACTIONS = new Set(['update', 'handle', 'handled'])
 const REVIEW_TEMPLATES = new Set([
   'box_cocreator_application_reviewed',
   'box_feedback_review',
+  'box_profile_review',
 ])
 
 const ACTION_BADGE_LABELS: Readonly<Record<string, string>> = {
@@ -70,6 +75,7 @@ const ACTION_BADGE_LABELS: Readonly<Record<string, string>> = {
   update: '已更新',
   approve: '已通过',
   reject: '未通过',
+  revise: '待完善',
   mute: '已禁言',
   unmute: '已解禁',
   ban: '已封禁',
@@ -116,6 +122,7 @@ export function isSponsorWelcomeEntry(entry: Pick<InboxEntry, 'templateCode' | '
 
 // 优先按模板编码映射精准的场景标签，避免共享 bizType 或共享模板的不同业务误标类别。
 export function resolveInboxCategoryLabel(entry: InboxEntry): string {
+  if (entry.templateCode === 'box_profile_review' || entry.bizType === 'profile.avatar') return '资料审核'
   if (isMarketReviewNotification(entry)) return '市场审核'
   if (isSponsorWelcomeEntry(entry)) return '赞助致谢'
   switch (entry.templateCode) {
@@ -165,20 +172,23 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
 export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): InboxEntryTone {
   if (entry.recalledAt) return 'neutral'
   if (isSponsorWelcomeEntry(entry)) return 'approved'
+  const action = entry.detail?.action
+  const revision = action === 'revise' || (action !== 'approve' && entry.detail?.rejectKind === 'quality')
   if (isForumPublicationReview(entry) || isMarketReviewNotification(entry)) {
-    if (liveReviewStatus === 'rejected') return 'rejected'
+    if (liveReviewStatus === 'rejected') return revision ? 'revision' : 'rejected'
     if (liveReviewStatus === 'approved') return 'approved'
     if (liveReviewStatus) return 'pending'
-    const action = entry.detail?.action
+    if (revision) return 'revision'
     if (action === 'reject' || action === 'takeDown' || action === 'takedown') return 'rejected'
     if (action === 'approve') return 'approved'
     const summary = `${entry.title} ${entry.summary}`
+    if (/待完善/.test(summary)) return 'revision'
     if (/未通过|驳回|拒绝|失败|下架/.test(summary)) return 'rejected'
     if (/通过/.test(summary)) return 'approved'
     if (/审核中|待审核/.test(summary)) return 'pending'
     return 'neutral'
   }
-  const action = entry.detail?.action
+  if (revision) return 'revision'
   if (action) {
     if (APPROVED_ACTIONS.has(action)) return 'approved'
     if (REJECTED_ACTIONS.has(action)) return 'rejected'
@@ -216,7 +226,7 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
   const isForumReview = isForumPublicationReview(entry)
   const isMarketReview = isMarketReviewNotification(entry)
   const isSponsorWelcome = isSponsorWelcomeEntry(entry)
-  const isReviewTemplate = isForumReview || isMarketReview || REVIEW_TEMPLATES.has(templateCode)
+  const isReviewTemplate = isForumReview || isMarketReview || REVIEW_TEMPLATES.has(templateCode) || entry.bizType === 'profile.avatar'
   const isFeedback = entry.bizType === 'feedback' || templateCode.startsWith('box_feedback_')
   const interaction = isFeedback ? feedbackActions[detail?.action ?? ''] : undefined
   const isReportTemplate = templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report'
@@ -263,15 +273,19 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
     }
   } else if (interaction) {
     badge = {label: interaction.label, emphasis: 'accent'}
-  } else if (!review && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
+  } else if ((!review || detail?.action === 'revise') && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
     badge = {
       label: ACTION_BADGE_LABELS[detail.action.trim()],
       emphasis: 'accent',
     }
   }
 
+  const feedback = readAuthorReviewFeedback(detail?.action === 'approve' ? undefined : detail)
   return {
     leadText,
+    rejectKind: feedback.rejectKind ?? (detail?.action === 'revise' ? 'quality' : undefined),
+    suggestions: feedback.suggestions ?? [],
+    issueTags: feedback.issueTags ?? [],
     target,
     reason,
     actor,

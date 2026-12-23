@@ -1,7 +1,8 @@
 import {ref} from 'vue'
 import {accountSessionKey} from '../pages/services/account'
 import type {StarDetail} from '../types/feedback'
-import {feedbackCall} from './feedback'
+import {FeedbackError, feedbackCall, fetchFeedbackLimits} from './feedback'
+import {checkFeedbackStarPrecheck} from '../utils/moderation-feedback'
 import {queryClient, refreshQueries, scopedQueries} from './query'
 
 const resource = scopedQueries('feedback', accountSessionKey)
@@ -10,6 +11,7 @@ type DetailKey = readonly [starId: string, page: number, pageSize: number, locat
 
 /** 星星详情与个人分页按账号共享，星图增量流继续使用服务端版本协议。 */
 export const feedbackRepository = {
+  limits: resource('limits', (_: true) => fetchFeedbackLimits()),
   detail: resource('detail', ([starId, page, pageSize, locateEntryId]: DetailKey) =>
     feedbackCall('Detail', {starId, page, pageSize, locateEntryId})),
   mine: resource('mine', ([page, pageSize]: PageKey) => feedbackCall('Mine', {page, pageSize})),
@@ -50,6 +52,17 @@ function detailFilterForStar(starId: string) {
 // 说明：写入前先中止在途旧查询，防止旧响应覆写新态；点赞结果立即投影到本地详情缓存，发布仅标失效交由上层拉取首页避免竞态。
 export async function commitFeedback<K extends FeedbackWrite>(operation: K, input: Parameters<typeof feedbackCall<K>>[1]) {
   const scope = accountSessionKey.value
+  if (scope && (operation === 'Publish' || operation === 'Edit') && 'body' in input) {
+    const limits = await feedbackRepository.limits.load(true).catch(() => undefined)
+    if (scope !== accountSessionKey.value) throw new FeedbackError('stale', '账号会话已切换。')
+    const keepIDs = 'keepImageIds' in input ? input.keepImageIds : undefined
+    const hasNewImage = Boolean(input.imagePaths?.length)
+    // 编辑调用如未声明保留列表，仍由服务器裁定已有附件和正文的组合。
+    if (operation === 'Publish' || hasNewImage || keepIDs != null) {
+      const blocked = checkFeedbackStarPrecheck(input.body, hasNewImage || Boolean(keepIDs?.length), limits?.precheck)
+      if (blocked) throw new FeedbackError(blocked.errorCode, blocked.reason, undefined, blocked)
+    }
+  }
   const result = await feedbackCall(operation, input)
   if (scope !== accountSessionKey.value) return result
   if (operation === 'Publish') {

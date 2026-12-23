@@ -1,4 +1,5 @@
 import {computed, onScopeDispose, ref, shallowRef, watch} from 'vue'
+import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 
 import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
 import {FeedbackError, prepareImages, releaseLocalPreviews, selectImages, stageDroppedImages, stageImageFiles} from '../../services/feedback'
@@ -41,6 +42,7 @@ export function useFeedbackEditor(
   const imageBusy = ref(false)
   const replyTo = shallowRef<ReplyTarget | null>(null)
   const error = ref('')
+  const moderationFeedback = ref<ModerationFeedback | null>(null)
   const saving = ref(false)
   const drafts = new Map<string, Draft>()
   const attempts = new Map<string, Attempt>()
@@ -98,6 +100,7 @@ export function useFeedbackEditor(
     editor.value = null
     draft.value = emptyDraft
     error.value = ''
+    moderationFeedback.value = null
   }
 
   // =============== 回复与表情 ===============
@@ -208,6 +211,7 @@ export function useFeedbackEditor(
     const {requestId, bodyVersion} = attempt
     saving.value = true
     error.value = ''
+    moderationFeedback.value = null
     try {
       let result: StarWrite | undefined
       switch (target.mode) {
@@ -225,6 +229,7 @@ export function useFeedbackEditor(
       onSaved(target.mode, result, body)
     } catch (failure) {
       if (scope !== generation) return
+      moderationFeedback.value = parseModerationFeedback(failure)
       error.value = failure instanceof Error ? failure.message : '提交失败，草稿已保留。'
       if (failure instanceof FeedbackError) {
         if (['invalidInput', 'versionChanged', 'editLocked', 'requestConflict', 'unavailable'].includes(failure.reason)) attempts.delete(key)
@@ -243,6 +248,7 @@ export function useFeedbackEditor(
 
   function reset(): void {
     generation++
+    moderationFeedback.value = null
     saving.value = false
     close()
     drafts.clear()
@@ -253,7 +259,7 @@ export function useFeedbackEditor(
   onScopeDispose(reset)
 
   return {
-    editor, draft, error, saving, limit, length, valid, open, close, update, submit, transferToSupplement,
+    editor, draft, error, moderationFeedback, saving, limit, length, valid, open, close, update, submit, transferToSupplement,
     images, imageBusy, imageLimit, remainingImages, chooseImages, addImagePaths, addImageFiles, addDroppedImages, removeImage,
     replyTo, openReply, clearReplyTo, emojiCount, emojiLimit, insertEmoji,
   }

@@ -20,6 +20,8 @@ export function EquipMyTitle(arg1:forum.EquipMyTitleRequest):Promise<forum.MyTit
 
 export function FetchBlueprintCode(arg1:forum.ResourceActionRequest):Promise<forum.BlueprintCodeResult>;
 
+export function GetCoverPresets(arg1:forum.SessionRequest):Promise<forum.CoverPresetsResult>;
+
 export function GetLocalDraft(arg1:forum.LocalDraftIDRequest):Promise<forum.LocalDraftDetail>;
 
 export function GetResource(arg1:forum.ResourceActionRequest):Promise<forum.Resource>;
@@ -58,9 +60,11 @@ export function PrepareImages(arg1:Array<string>,arg2:number):Promise<forum.Medi
 
 export function PublicationReview(arg1:string,arg2:string):Promise<forum.PublicationReview>;
 
-export function PublishPost(arg1:forum.PublishPostRequest):Promise<forum.IDResult>;
+export function PublishPost(arg1:forum.PublishPostRequest):Promise<forum.PostPublishResult>;
 
 export function PublishReply(arg1:forum.PublishReplyRequest):Promise<forum.Reply>;
+
+export function ReadLocalBlueprintText(arg1:string):Promise<string>;
 
 export function ReleaseLocalPreviews(arg1:Array<string>):Promise<void>;
 
@@ -71,6 +75,8 @@ export function ReplyChildren(arg1:forum.ReplyChildrenRequest):Promise<forum.Rep
 export function Report(arg1:forum.ReportRequest):Promise<forum.IDResult>;
 
 export function ResolvePostShare(arg1:string):Promise<forum.ShareResolveResult>;
+
+export function RestorePost(arg1:forum.DeletePostRequest):Promise<forum.PostStateResult>;
 
 export function SaveLocalDraft(arg1:forum.SaveLocalDraftRequest):Promise<forum.LocalDraftSummary>;
 
@@ -84,7 +90,11 @@ export function SelectImages(arg1:number):Promise<forum.MediaSelectionResult>;
 
 export function SelectResourceFile(arg1:string):Promise<forum.MediaSelectionResult>;
 
+export function SelectResourceFiles(arg1:string):Promise<forum.MediaSelectionResult>;
+
 export function SelectVideo():Promise<forum.MediaSelectionResult>;
+
+export function SelectVideos():Promise<forum.MediaSelectionResult>;
 
 export function SetPostFavorite(arg1:string,arg2:number,arg3:boolean):Promise<forum.PostFavoriteResult>;
 
@@ -94,12 +104,18 @@ export function SetPostLike(arg1:string,arg2:number,arg3:boolean):Promise<forum.
 
 export function SetReplyLike(arg1:string,arg2:number,arg3:number,arg4:boolean):Promise<forum.ReplyLikeResult>;
 
+export function SetSurveyState(arg1:forum.SetSurveyStateRequest):Promise<forum.PostSurvey>;
+
 export function StageDroppedImages(arg1:forum.StageDroppedImagesRequest):Promise<forum.MediaSelectionResult>;
+
+export function SubmitSurveyResponse(arg1:forum.SubmitSurveyResponseRequest):Promise<forum.PostSurvey>;
 
 export function TitleStylesheet(arg1:forum.SessionRequest):Promise<forum.TitleStylesheet>;
 
 export function UpdatePost(arg1:forum.UpdatePostRequest):Promise<forum.UpdatePostResult>;
 
 export function UploadMyBanner(arg1:forum.UploadMyBannerRequest):Promise<forum.AuthorBannerResult>;
+
+export function WithdrawPost(arg1:forum.DeletePostRequest):Promise<forum.PostStateResult>;
 
 export function WithdrawReplyByModerator(arg1:number,arg2:number,arg3:string):Promise<void>;

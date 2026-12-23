@@ -12,6 +12,8 @@ export function CreateShare(arg1:string,arg2:number):Promise<market.ShareResult>
 
 export function DeleteMyReview(arg1:string,arg2:number):Promise<market.ReviewResult>;
 
+export function DeleteResource(arg1:string,arg2:number):Promise<market.DeleteResourceResult>;
+
 export function DeleteReviewReply(arg1:string,arg2:number):Promise<market.ResourceReviewDTO>;
 
 export function GetBlueprintPreview(arg1:string,arg2:number):Promise<market.BlueprintPreview>;
@@ -64,6 +66,8 @@ export function ReportTarget(arg1:string,arg2:string,arg3:number,arg4:string):Pr
 
 export function ResolveShareCode(arg1:string,arg2:string):Promise<market.ShareTarget>;
 
+export function RestoreResource(arg1:string,arg2:number):Promise<market.PublishResult>;
+
 export function SaveResourceFile(arg1:string,arg2:number):Promise<string>;
 
 export function SaveShareCardImage(arg1:string,arg2:string):Promise<string>;
@@ -87,3 +91,5 @@ export function UpdateResource(arg1:string,arg2:number,arg3:market.PublishInput)
 export function UpsertReview(arg1:string,arg2:number,arg3:market.ReviewSubmitInput):Promise<market.ReviewResult>;
 
 export function VoteModCategories(arg1:string,arg2:string,arg3:string,arg4:Array<number>):Promise<market.ModMetaItemDTO>;
+
+export function WithdrawResource(arg1:string,arg2:number):Promise<market.PublishResult>;

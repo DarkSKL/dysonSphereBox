@@ -14,6 +14,8 @@ import (
 
 // 反馈查询和写入复用一致的有界 JSON 策略，均要求已验证会话。
 var (
+	// LimitsAPI 职责：读取反馈发布前置门槛；使用：编辑器；边界：已验证账号请求。
+	LimitsAPI   = feedbackAPI("feedback.limits", "查询反馈发布门槛", http.MethodGet, PathLimits)
 	MapAPI      = feedbackAPI("feedback.map", "查询反馈星图", http.MethodGet, PathMap)
 	PreviewAPI  = feedbackAPI("feedback.preview", "查询反馈预览", http.MethodGet, PathPreview)
 	PreviewsAPI = feedbackAPI("feedback.previews", "批量查询反馈预览", http.MethodPost, PathPreviews)
@@ -56,6 +58,6 @@ func uploadAPI(id, description, path string) *api.ApiDesc {
 
 // Endpoints 职责：提供反馈请求目录；使用：应用启动加载；边界：返回独立列表。
 func Endpoints() []*api.ApiDesc {
-	return []*api.ApiDesc{MapAPI, PreviewAPI, PreviewsAPI, DetailAPI, MineAPI, PublishAPI,
+	return []*api.ApiDesc{LimitsAPI, MapAPI, PreviewAPI, PreviewsAPI, DetailAPI, MineAPI, PublishAPI,
 		EditAPI, ReplyAPI, LikeAPI, WithdrawAPI, SeenAPI, ImageAPI, ImageHeadAPI}
 }

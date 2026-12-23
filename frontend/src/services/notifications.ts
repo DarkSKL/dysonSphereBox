@@ -3,6 +3,7 @@ import type {notification, system} from '../../wailsjs/go/models'
 import {adaptInboxEntry, type InboxEntry} from '../utils/notification-inbox-compat'
 
 export type {InboxEntry}
+export type InboxDetail = notification.InboxDetail
 export type InboxPage = Pick<notification.InboxPage, 'page' | 'pageSize' | 'total'> & {list: InboxEntry[]}
 export type UnreadCount = system.NotificationUnread
 

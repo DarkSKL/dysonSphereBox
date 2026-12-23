@@ -1,9 +1,10 @@
 import {ref} from 'vue'
+import {parseModerationFeedback, type AuthorReviewFeedback, type ModerationFeedback, DEFAULT_FEEDBACK_PRECHECK, resolveModerationThresholds} from '../utils/moderation-feedback'
 import * as feedbackBindings from '../../wailsjs/go/feedback/FeedbackService'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import {readUserMutedDetails, type UserMutedDetails} from '../types/cocreator'
 import type {
-  DroppedImageInput, MapSnapshot, MyStar, Page, ReviewState, SelectedImage, StarDetail, StarPreview, StarWrite,
+  DroppedImageInput, FeedbackLimits, MapSnapshot, MyStar, Page, ReviewState, SelectedImage, StarDetail, StarPreview, StarWrite,
 } from '../types/feedback'
 
 interface FeedbackResponses {
@@ -14,7 +15,7 @@ interface FeedbackResponses {
   Mine: Page<MyStar>
   Publish: StarWrite
   Edit: StarWrite
-  Reply: {id: string; reviewState: ReviewState; bodyVersion: string}
+  Reply: AuthorReviewFeedback & {id: string; reviewState: ReviewState; bodyVersion: string}
   Like: {liked: boolean; likeCount: number}
   Withdraw: {starId: string; withdrawn: boolean}
   Seen: {ok: boolean}
@@ -34,7 +35,7 @@ export function reopenFeedbackDeepLink(): void {
 }
 
 export class FeedbackError extends Error {
-  constructor(readonly reason: string, message: string, readonly details?: UserMutedDetails) {
+  constructor(readonly reason: string, message: string, readonly details?: UserMutedDetails, readonly moderation?: ModerationFeedback) {
     super(message)
   }
 }
@@ -53,6 +54,8 @@ const errorLabels: Record<string, string> = {
 }
 
 function normalizeError(error: unknown): FeedbackError {
+  const blocked = parseModerationFeedback(error)
+  if (blocked) return new FeedbackError(blocked.errorCode, blocked.reason, undefined, blocked)
   const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
   const raw = typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : ''
   let payload: Record<string, unknown> = {}
@@ -68,6 +71,27 @@ function normalizeError(error: unknown): FeedbackError {
     return new FeedbackError(reason, message || '当前账号处于禁言状态，暂时无法提交。', readUserMutedDetails(payload))
   }
   return new FeedbackError(reason, errorLabels[reason] || message || '连接反馈星系失败，请重试。')
+}
+
+// 读取当前会话的发布门槛。无此端点的旧服务端自动使用默认阈值。
+export async function fetchFeedbackLimits(): Promise<FeedbackLimits> {
+  const key = accountSessionKey.value
+  if (!key) throw new FeedbackError('stale', errorLabels.stale)
+  try {
+    const native = (window as Window & {go?: {feedback?: {FeedbackService?: {Limits?: unknown}}}}).go?.feedback?.FeedbackService
+    if (typeof native?.Limits !== 'function') return {precheck: DEFAULT_FEEDBACK_PRECHECK}
+    const result = await feedbackBindings.Limits(key)
+    if (key !== accountSessionKey.value) throw new FeedbackError('stale', errorLabels.stale)
+    return {precheck: resolveModerationThresholds(DEFAULT_FEEDBACK_PRECHECK, result.precheck)}
+  } catch (error) {
+    if (key !== accountSessionKey.value) throw new FeedbackError('stale', errorLabels.stale)
+    const failure = error instanceof FeedbackError ? error : normalizeError(error)
+    if (failure.reason === 'unsupported') return {precheck: DEFAULT_FEEDBACK_PRECHECK}
+    if (failure.reason === 'unauthorized' || failure.reason === 'passwordRequired' || failure.reason === 'stale') {
+      void syncAccountSessionFromBackend(failure.reason, failure.message)
+    }
+    throw failure
+  }
 }
 
 // =============== 本地选图桥接 ===============

@@ -283,6 +283,16 @@ export function useEnvironmentState() {
     await loadSaves()
   }
 
+  // 同步已经返回结果，列表回读异常只提示刷新问题，保留本次纳管和复核结果。
+  const refreshActiveTabAfterSync = async (): Promise<void> => {
+    try {
+      await refreshActiveTab()
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      message.error(`刷新环境资源列表失败：${formatEnvironmentError(error).trim() || '未知错误'}`)
+    }
+  }
+
   // =============== 蓝图目录导航 ===============
   // 说明：按后端节点 ID 进入文件夹或面包屑目录，保持搜索条件不变。
   // 边界：文件夹不存在时后端会返回空列表，前端不自行猜路径。
@@ -368,7 +378,11 @@ export function useEnvironmentState() {
     }
   }
 
-  const refreshManagedState = async (kind: string = 'all', showToast = true): Promise<environment.EnvironmentManagedStateSummary | null> => {
+  const refreshManagedState = async (
+    kind: string = 'all',
+    showToast = true,
+    reportError: (reason: string) => void = reason => { message.error(`同步状态失败：${reason}`) },
+  ): Promise<environment.EnvironmentManagedStateSummary | null> => {
     if (isRefreshingManagedState.value) {
       return null
     }
@@ -383,10 +397,10 @@ export function useEnvironmentState() {
           message.success(`同步完成：${summary.checkedItems} 个资源状态一致。`)
         }
       }
-      await refreshActiveTab()
+      await refreshActiveTabAfterSync()
       return summary
     } catch (error) {
-      message.error(`同步状态失败：${formatEnvironmentError(error)}`)
+      reportError(formatEnvironmentError(error).trim() || '未知错误')
       return null
     } finally {
       isRefreshingManagedState.value = false
@@ -405,19 +419,33 @@ export function useEnvironmentState() {
     if (isRunningInitialSync.value || isRefreshingManagedState.value) {
       return
     }
-    const initialResult = await runInitialSyncInternal(kind, false)
+    const initialResult = await runInitialSyncInternal(kind)
     if (!initialResult) {
       return
     }
-    const stateSummary = await refreshManagedState(kind, false)
-    if (!stateSummary) {
-      return
-    }
+    const failures = initialResult.failures ?? []
+    let stateError: string | undefined
+    const captureStateError = failures.length ? (reason: string) => { stateError = reason } : undefined
+    const stateSummary = await refreshManagedState(kind, false, captureStateError)
+    if (!stateSummary) await refreshActiveTabAfterSync()
     const syncedCount = kind === 'mod'
       ? initialResult.syncedMods
       : initialResult.syncedBlueprints
-    if (initialResult?.failures.length) {
-      message.warning(`同步完成：已纳管 ${syncedCount} 个资源，${initialResult.failures.length} 个失败。`)
+    if (failures.length) {
+      showSyncIssues(failures, syncedCount, stateError)
+      return
+    }
+    if (!stateSummary) {
+      return
+    }
+    if (kind === 'mod' && syncedCount === 0 && stateSummary.checkedItems === 0 &&
+      stateSummary.changedItems === 0 && stateSummary.conflictItems === 0) {
+      const modRoot = initialResult.overview.modRoot
+      if (modRoot?.exists && modRoot.path?.trim() && !modRoot.needConfirm) {
+        message.info('未发现可纳管的本机模组。仅有残留配置的目录会保留原样。')
+      } else {
+        message.info('未找到可用的本机模组目录。')
+      }
       return
     }
     if (stateSummary.changedItems > 0) {
@@ -533,10 +561,34 @@ export function useEnvironmentState() {
     catch (error) { message.error(`打开球壳目录失败：${formatEnvironmentError(error)}`) }
   }
 
-  const runInitialSyncInternal = async (
-    kind: string = 'all',
-    showToast = true,
-  ): Promise<environment.EnvironmentInitialSyncResult | null> => {
+  // =============== 同步结果反馈 ===============
+  // 说明：工具栏和蓝图空态共用结果弹窗，逐项保留后端返回的名称与原因。
+  // 边界：已纳管时，明细可能包含收尾问题；计数按提示条数展示。
+  const showSyncIssues = (details: readonly string[], syncedCount?: number, stateError?: string): void => {
+    const hasSyncedResources = syncedCount !== undefined && syncedCount > 0
+    const showDialog = hasSyncedResources ? dialog.warning : dialog.error
+    const title = hasSyncedResources ? '同步结果需注意' : '同步本机内容失败'
+    showDialog({
+      ...{'aria-label': title, 'aria-modal': 'true'},
+      title,
+      style: {width: 'min(460px, calc(100vw - 32px))'},
+      content: () => h('div', {class: 'space-y-2'}, [
+        syncedCount === undefined ? null : h('p', hasSyncedResources
+          ? `已纳管 ${syncedCount} 个资源，有 ${details.length} 条提示。`
+          : `已纳管 ${syncedCount} 个资源，${details.length} 个失败。`),
+        h('div', {class: 'max-h-[40vh] space-y-2 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]'}, [
+          h('ul', {class: 'list-disc space-y-1 pl-5'}, details.map(detail =>
+            h('li', detail?.trim() || '后端未返回详情。'),
+          )),
+          stateError ? h('p', `同步状态失败：${stateError}`) : null,
+        ]),
+      ]),
+      positiveText: '知道了',
+    })
+  }
+
+  // 说明：直接纳管的入口在这里回读列表，合并同步的入口在状态复核后统一回读。
+  const runInitialSyncInternal = async (kind: string, refreshView = false): Promise<environment.EnvironmentInitialSyncResult | null> => {
     if (isRunningInitialSync.value) {
       return null
     }
@@ -545,24 +597,27 @@ export function useEnvironmentState() {
       const result = await runEnvironmentInitialSync(kind)
       overview.value = result.overview
       initialSyncPreview.value = result.overview.initialSync
-      if (showToast) {
-        message.success(`已纳管 ${result.syncedMods} 个模组、${result.syncedBlueprints} 个蓝图，索引 ${result.indexedSaves} 个存档。`)
-        if (result.failures.length > 0) {
-          message.warning(`部分资源同步失败：${result.failures.slice(0, 2).join('；')}`)
-        }
-      }
-      await refreshActiveTab()
+      if (refreshView) await refreshActiveTabAfterSync()
       return result
     } catch (error) {
-      message.error(`同步本机内容失败：${formatEnvironmentError(error)}`)
+      if (error instanceof Error && error.name === 'AbortError') return null
+      showSyncIssues([formatEnvironmentError(error)])
       return null
     } finally {
       isRunningInitialSync.value = false
     }
   }
 
+  // 说明：蓝图空列表的一键同步只执行纳管，按返回结果择一提示。
   const runInitialSync = async (kind: string = 'all'): Promise<void> => {
-    await runInitialSyncInternal(kind, true)
+    const result = await runInitialSyncInternal(kind, true)
+    if (!result) return
+    const {syncedMods, syncedBlueprints, indexedSaves, failures} = result
+    if (failures?.length) {
+      showSyncIssues(failures, syncedMods + syncedBlueprints + indexedSaves)
+      return
+    }
+    message.success(`已纳管 ${syncedMods} 个模组、${syncedBlueprints} 个蓝图，索引 ${indexedSaves} 个存档。`)
   }
 
   // =============== 操作后列表同步 ===============

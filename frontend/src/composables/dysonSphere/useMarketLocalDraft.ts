@@ -9,6 +9,7 @@ import type {MarketAttachmentHints, MarketDraft, MarketDraftSummary, PublishMeta
 const storageRevision = ref(0)
 interface SavedDraft {
   savedAt: string
+  coverPreset?: string
   meta: PublishMeta
   attachments: MarketAttachmentHints
 }
@@ -27,9 +28,16 @@ function attachmentHints(form: MarketDraft): MarketAttachmentHints {
   }
   return {
     fileName: form.meta.source === 'upload' ? (form.file?.name || missing?.fileName || '') : '',
-    coverName: form.cover?.name || missing?.coverName || '',
+    coverName: form.coverPreset ? '' : form.cover?.name || missing?.coverName || '',
     images,
   }
+}
+
+/** 工作台预填的版本号不构成草稿，清空最后一个预设时用同一规则判断是否仍有正文或附件。 */
+function hasOtherContent(meta: PublishMeta, attachments: MarketAttachmentHints): boolean {
+  return Boolean(meta.title || meta.summary || meta.description || meta.changelog || meta.gameVersion || meta.blueprintCode ||
+    meta.categoryId || meta.tags.length || meta.modCategoryIds.length || attachments.fileName || attachments.coverName ||
+    attachments.images.length)
 }
 
 function readStored(key: string): StoredDraftResult {
@@ -58,6 +66,8 @@ function readStored(key: string): StoredDraftResult {
       !attachments || typeof attachments.fileName !== 'string' || typeof attachments.coverName !== 'string' ||
       !Array.isArray(attachments.images) || !attachments.images.every(item =>
         item && /^image[1-9]$/.test(item.slot) && typeof item.name === 'string')) return clearCorrupted()
+    // 旧版没有预设字段。仅回填标识，不把预设当成需要在本机重新选择的附件。
+    if (typeof value.coverPreset !== 'string') value.coverPreset = ''
     return {value, corrupted: false}
   } catch {
     return clearCorrupted()
@@ -82,7 +92,7 @@ export function useMarketLocalDraft(draft: Ref<MarketDraft>, visible: Ref<boolea
     const saved = stored.value
     if (!saved) return null
     return {title: saved.meta.title, resourceType: saved.meta.resourceType, savedAt: saved.savedAt,
-      imageCount: saved.attachments.images.length, hasFile: !!saved.attachments.fileName, hasCover: !!saved.attachments.coverName}
+      imageCount: saved.attachments.images.length, hasFile: !!saved.attachments.fileName, hasCover: Boolean(saved.coverPreset || saved.attachments.coverName)}
   })
   const hasSavedDraft = computed(() => savedDraftSummary.value !== null)
   const missingAttachments = computed<MarketAttachmentHints>(() => {
@@ -90,7 +100,7 @@ export function useMarketLocalDraft(draft: Ref<MarketDraft>, visible: Ref<boolea
     const hints = form.missingAttachments
     return {
       fileName: !form.file && form.meta.source === 'upload' ? hints?.fileName || '' : '',
-      coverName: !form.cover ? hints?.coverName || '' : '',
+      coverName: !form.cover && !form.coverPreset ? hints?.coverName || '' : '',
       images: (hints?.images ?? []).filter(hint => form.meta.description.includes(`[[resource:${hint.slot}]]`) &&
         !form.descriptionImages.some(image => image.kind === 'local' && image.slot === hint.slot)),
     }
@@ -112,12 +122,18 @@ export function useMarketLocalDraft(draft: Ref<MarketDraft>, visible: Ref<boolea
     if (!key || form.id !== 0) return false
     const {meta} = form
     const attachments = attachmentHints(form)
-    // 只有工作台预填的版本号时，不能覆盖尚未恢复的草稿。
-    if (!(meta.title || meta.summary || meta.description || meta.changelog || meta.gameVersion || meta.blueprintCode ||
-      meta.categoryId || meta.tags.length || meta.modCategoryIds.length || attachments.fileName || attachments.coverName ||
-      attachments.images.length)) return false
-    const value: SavedDraft = {savedAt: new Date().toISOString(), meta, attachments}
+    const value: SavedDraft = {savedAt: new Date().toISOString(), meta, coverPreset: form.coverPreset, attachments}
     try {
+      if (!form.coverPreset && !hasOtherContent(meta, attachments)) {
+        // 仅清理本表单保存的纯预设草稿，保留其他标签尚未恢复的内容。
+        const previous = readStored(key).value
+        if (previous?.coverPreset && previous.meta.requestId === meta.requestId && !hasOtherContent(previous.meta, previous.attachments)) {
+          localStorage.removeItem(key)
+          storageRevision.value++
+          storageError.value = ''
+        }
+        return false
+      }
       localStorage.setItem(key, JSON.stringify(value))
       storageRevision.value++
       storageError.value = ''
@@ -143,7 +159,7 @@ export function useMarketLocalDraft(draft: Ref<MarketDraft>, visible: Ref<boolea
     cancel()
     draft.value = {
       id: 0, meta: {...value.meta, tags: [...value.meta.tags], modCategoryIds: [...value.meta.modCategoryIds]},
-      file: null, cover: null, descriptionImages: [],
+      file: null, cover: null, coverPreset: value.coverPreset ?? '', descriptionImages: [],
       missingAttachments: {...value.attachments, images: value.attachments.images.map(image => ({...image}))},
     }
     visible.value = true
@@ -198,7 +214,7 @@ export function useMarketLocalDraftSummary() {
       savedAt: saved.savedAt,
       imageCount: saved.attachments.images.length,
       hasFile: !!saved.attachments.fileName,
-      hasCover: !!saved.attachments.coverName,
+      hasCover: Boolean(saved.coverPreset || saved.attachments.coverName),
     }
   })
 

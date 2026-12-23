@@ -2,7 +2,7 @@ package environment
 
 // 文件职责：按完整目录预检、暂存并提交本机模组，保留同步所需的文件清单。
 // 使用：环境服务准备好真实来源及最终目录名后调用，首次纳管也使用同一套复制规则。
-// 边界：首次纳管忽略空目录树，不读取数据库，不向旧目录追加文件，不回收外部改动。
+// 边界：首次纳管跳过经核验没有受支持载荷的目录，不读取数据库，不向旧目录追加文件，不回收外部改动。
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 
 	modtree "DysonSphereBox/helper/modDependence/engine/tree"
 	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/modDependence/installer/artifactlayout"
+	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
 // modImportCopyPrefix 职责：标识只含源文件副本的暂存目录；使用：入库及中断清理；边界：正式发布后的目录回滚另用库内隔离区。
@@ -32,7 +34,7 @@ type ModImportSource struct {
 }
 
 // NewModSyncSources 职责：筛出游戏 plugins 中未登记的一级目录。
-// 使用：首次同步预览和实际纳管共用；边界：仅复用无登记且整包相同的已有镜像，不覆盖已有文件或截断多目录模组清单。
+// 使用：首次同步预览和实际纳管共用；边界：仅复用无登记且整包相同的已有镜像，单包检查异常留给执行报告。
 func NewModSyncSources(gameRoot, libraryRoot string, managedDirs map[string]struct{}, trackedIDs map[string]bool) ([]ModImportSource, error) {
 	entries, err := os.ReadDir(gameRoot)
 	if err != nil {
@@ -50,46 +52,91 @@ func NewModSyncSources(gameRoot, libraryRoot string, managedDirs map[string]stru
 		}
 		source := filepath.Join(gameRoot, name)
 		mirror := filepath.Join(libraryRoot, name)
-		if info, err := os.Lstat(mirror); err == nil {
+		info, err := os.Lstat(mirror)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if info != nil {
 			if !info.IsDir() {
 				continue
 			}
-			// 显式同步可复用完整旧镜像，判等只用于复用。
+			// 从判等清单筛选载荷，避免重新遍历游戏来源。
 			gameTree, gameErr := readModTree(source)
-			mirrorTree, mirrorErr := readModTree(mirror)
-			if gameErr != nil || mirrorErr != nil || !slices.Equal(gameTree, mirrorTree) {
-				continue
+			if gameErr == nil {
+				if !modSyncTreeHasCandidate(name, gameTree) {
+					continue
+				}
+				mirrorTree, mirrorErr := readModTree(mirror)
+				if mirrorErr == nil && !slices.Equal(gameTree, mirrorTree) {
+					continue
+				}
 			}
-		} else if !os.IsNotExist(err) {
-			return nil, err
+		} else if found, scanErr := hasModSyncFiles(source); !found && scanErr == nil {
+			continue
 		}
-		hasFiles, err := hasModSyncFiles(source)
-		// 无法读取的单包留给实际导入报告，其他独立候选仍可纳管。
-		if hasFiles || err != nil {
-			sources = append(sources, ModImportSource{Directory: source, Name: name})
-		}
+		// 单包异常交给执行时的预检或包检查，其他独立候选仍可纳管。
+		sources = append(sources, ModImportSource{Directory: source, Name: name})
 	}
 	return sources, nil
 }
 
-// hasModSyncFiles 职责：轻量识别仅剩空子目录的同步候选。
-// 使用：首次同步筛选目录。边界：遇到首个普通文件即停止，链接和读取异常不能伪装成空目录。
+// hasModSyncFiles 职责：轻量识别现有模组载荷或需要完整校验的线索；使用：没有旧镜像的首次纳管候选。
+// 边界：命中后停止遍历，不读取文件正文；检查被跳过的普通文件能否打开，链接和路径异常继续交给执行报告。
 func hasModSyncFiles(root string) (bool, error) {
-	found := false
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	found := packagecheck.CheckFramework(filepath.Base(root), true) != nil
+	hasFiles := false
+	err := walkModTree(root, func(path, relative string, directory bool) error {
+		hasFiles = hasFiles || !directory
+		found = found || isModSyncCandidateEntry(relative, directory)
+		if found && hasFiles {
+			return filepath.SkipAll
+		}
+		if directory {
+			return nil
+		}
+		file, err := os.Open(path)
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("模组包含链接或非普通文件: %s", path)
-		}
-		found = true
-		return filepath.SkipAll
+		return file.Close()
 	})
-	return found, err
+	return found && hasFiles, err
+}
+
+// modSyncTreeHasCandidate 职责：从已有整包清单识别首次纳管候选；使用：同名镜像复用检查；边界：不再次访问游戏目录。
+func modSyncTreeHasCandidate(name string, tree []modTreeEntry) bool {
+	found := packagecheck.CheckFramework(name, true) != nil
+	hasFiles := false
+	for _, item := range tree {
+		directory := item.hash == ""
+		hasFiles = hasFiles || !directory
+		found = found || isModSyncCandidateEntry(item.relative, directory)
+		if found && hasFiles {
+			return true
+		}
+	}
+	return false
+}
+
+// isModSyncCandidateEntry 职责：判断单个路径是否需要纳管校验；使用：现场遍历和已有整包清单共用。
+// 边界：沿用包落位规则，清单和框架痕迹交给实际执行核验；垃圾路径不提供载荷证据。
+func isModSyncCandidateEntry(relative string, directory bool) bool {
+	relative = filepath.ToSlash(relative)
+	if packagecheck.IsGarbagePath(relative) {
+		return false
+	}
+	if packagecheck.CheckFramework(relative, directory) != nil {
+		return true
+	}
+	if directory {
+		return false
+	}
+	if strings.EqualFold(filepath.Ext(relative), ".dll") || strings.EqualFold(filepath.Base(relative), "manifest.json") {
+		return true
+	}
+	// 包体预检只剥离普通外层及 BepInEx，落位识别可直接使用原相对路径。
+	bucket, _ := artifactlayout.ResolveLibraryEntry(relative)
+	return isModPayloadBucket(bucket)
 }
 
 // ImportedModDirectory 职责：记录每个不同目标的完整结果；使用：提交索引或反向登记游戏文件；边界：复用目标不属于本次新增。
@@ -149,8 +196,25 @@ type modDirectoryPlan struct {
 // 边界：包含空目录及配置文件，保留大小写，不跟随符号链接，不忽略读取失败。
 func readModTree(root string) ([]modTreeEntry, error) {
 	var tree []modTreeEntry
+	err := walkModTree(root, func(path, relative string, directory bool) error {
+		item := modTreeEntry{relative: relative}
+		if !directory {
+			var err error
+			item.hash, item.size, err = HashFile(path)
+			if err != nil {
+				return err
+			}
+		}
+		tree = append(tree, item)
+		return nil
+	})
+	return tree, err
+}
+
+// walkModTree 职责：校验并遍历普通模组树；使用：首次纳管候选与整包预检；边界：拒绝链接、冲突和不安全路径，由调用方决定是否读取正文。
+func walkModTree(root string, visit func(path, relative string, directory bool) error) error {
 	seen := make(map[string]bool)
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -169,20 +233,11 @@ func readModTree(root string) ([]modTreeEntry, error) {
 			return fmt.Errorf("模组包含在 Windows 下冲突或无法使用的路径: %s", relative)
 		}
 		seen[key] = true
-		item := modTreeEntry{relative: relative}
-		if !entry.IsDir() {
-			if !entry.Type().IsRegular() {
-				return fmt.Errorf("模组包含链接或非普通文件: %s", path)
-			}
-			item.hash, item.size, err = HashFile(path)
-			if err != nil {
-				return err
-			}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("模组包含链接或非普通文件: %s", path)
 		}
-		tree = append(tree, item)
-		return nil
+		return visit(path, relative, entry.IsDir())
 	})
-	return tree, err
 }
 
 // planModDirectories 职责：预检整批真实目录与批内重名；使用：写入任何资源库目录前调用。

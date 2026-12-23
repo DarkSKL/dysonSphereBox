@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import {useForumMediaPlayback} from '../../composables/forum/useForumMediaPlayback'
 import {
   AlertCircle,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -10,6 +12,7 @@ import {
   FileCode2,
   Film,
   Flag,
+  Layers,
   Loader2,
   Package,
   Store,
@@ -167,6 +170,8 @@ function openExternalUrl(url?: string): void {
     BrowserOpenURL(url)
   }
 }
+
+const {playForumVideo} = useForumMediaPlayback()
 </script>
 
 <template>
@@ -174,7 +179,7 @@ function openExternalUrl(url?: string): void {
   <!-- * 说明：按接口确认的位置渲染图片、MP4 播放器、统一工坊附件条（蓝图/模组/存档）或原位下架占位 -->
   <!-- * 交互：蓝图支持复制编码/导入库与下方多视图预览（工程图 / 平面预览 / 立体预览），存档支持校验导入，模组支持打开市场或导入本地库，所有可见资源均可举报 -->
   <!-- * 边界：下架或不可用块保留原位置并阻断下载与预览；三类游戏附件严格共享同一头部结构、字阶与右侧主按钮对齐轴 -->
-  <div v-if="isTakenDown" class="forum-resource-takedown" role="status">
+  <div v-if="isTakenDown" class="forum-resource-takedown" :data-resource-id="resourceId" role="status">
     <AlertCircle :size="15" />
     <span>{{ takenDownText }}</span>
   </div>
@@ -183,7 +188,12 @@ function openExternalUrl(url?: string): void {
   <!-- * 说明：去除占满整栏的灰框与底部常驻文件栏，由图片自身尺寸撑开紧凑画框，仅保留 1px 内发丝边与轻阴影辅助区分浅色/深色背景 -->
   <!-- * 交互：点击图片打开原图灯箱；悬停或键盘聚焦时在图片右下角轻盈浮现「查看大图 / 举报」磨砂胶囊，文件名与大小收纳入灯箱底栏 -->
   <!-- * 边界：保留 .forum-media-block 类名供文章目录/资源快捷跳转定位；裂图时原位退化为统一下架/失败提示条 -->
-  <figure v-else-if="resource && resource.type === 'image'" class="forum-media-block is-image">
+  <figure
+    v-else-if="resource && resource.type === 'image'"
+    class="forum-media-block is-image"
+    :data-resource-id="resource.id"
+    data-resource-type="image"
+  >
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>图片加载失败或已下架</span>
@@ -241,14 +251,19 @@ function openExternalUrl(url?: string): void {
     />
   </figure>
 
-  <figure v-else-if="resource && resource.type === 'video'" class="forum-media-block is-video">
+  <figure
+    v-else-if="resource && resource.type === 'video'"
+    class="forum-media-block is-video"
+    :data-resource-id="resource.id"
+    data-resource-type="video"
+  >
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>视频加载失败或已下架</span>
     </div>
     <template v-else>
       <div class="forum-video-stage">
-        <video :src="mediaUrl" controls preload="metadata" @error="mediaLoadFailed = true" />
+        <video @play="playForumVideo" :src="mediaUrl" controls preload="metadata" @error="mediaLoadFailed = true" />
       </div>
       <figcaption class="forum-media-caption">
         <span class="caption-name" :title="resource.name"><Film :size="13" />{{ resource.name }}</span>
@@ -267,6 +282,8 @@ function openExternalUrl(url?: string): void {
   <div
     v-else-if="resource"
     class="forum-game-card"
+    :data-resource-id="resource.id"
+    :data-resource-type="resource.type"
     :class="{
       'is-blueprint-card': resource.type === 'blueprint',
       'is-collapsible-blueprint': resource.type === 'blueprint' && collapsibleBlueprintPreview,
@@ -309,22 +326,26 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-ghost"
+            :class="{'is-loading': isActionBusy('copy-blueprint')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('copy-blueprint')"
             @click="emit('copy-blueprint', resource)"
           >
             <Loader2 v-if="isActionBusy('copy-blueprint')" :size="13" class="res-spin" />
             <Copy v-else :size="13" :stroke-width="1.85" />
-            <span>复制编码</span>
+            <span>{{ isActionBusy('copy-blueprint') ? '复制中…' : '复制编码' }}</span>
           </button>
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-blueprint')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-blueprint')"
             @click="emit('import-blueprint', resource)"
           >
             <Loader2 v-if="isActionBusy('import-blueprint')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入蓝图库</span>
+            <span>{{ isActionBusy('import-blueprint') ? '导入中…' : '导入蓝图库' }}</span>
           </button>
         </template>
 
@@ -332,12 +353,14 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-save')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-save')"
             @click="emit('import-save', resource)"
           >
             <Loader2 v-if="isActionBusy('import-save')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入存档库</span>
+            <span>{{ isActionBusy('import-save') ? '导入中…' : '导入存档库' }}</span>
           </button>
         </template>
 
@@ -358,12 +381,14 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('open-thunderstore')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('open-thunderstore')"
             @click="emit('open-thunderstore', resource)"
           >
             <Loader2 v-if="isActionBusy('open-thunderstore')" :size="13" class="res-spin" />
             <Store v-else :size="13" :stroke-width="1.85" />
-            <span>{{ resource.version ? `查看 v${resource.version}` : '模组市场查看' }}</span>
+            <span>{{ isActionBusy('open-thunderstore') ? '打开中…' : (resource.version ? `查看 v${resource.version}` : '模组市场查看') }}</span>
           </button>
         </template>
 
@@ -371,12 +396,14 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-mod')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-mod')"
             @click="emit('import-mod', resource)"
           >
             <Loader2 v-if="isActionBusy('import-mod')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入模组库</span>
+            <span>{{ isActionBusy('import-mod') ? '导入中…' : '导入模组库' }}</span>
           </button>
         </template>
 
@@ -400,6 +427,24 @@ function openExternalUrl(url?: string): void {
         </template>
       </div>
     </div>
+
+    <!-- ~ 多蓝图防崩折叠提示条 -->
+    <!-- * 说明：当开启折叠保护且预览收起时，提供整条可点击的清晰展开提示，避免读者忽略蓝图预览能力 -->
+    <button
+      v-if="resource.type === 'blueprint' && collapsibleBlueprintPreview && !previewExpanded"
+      type="button"
+      class="blueprint-collapsed-bar"
+      @click="toggleBlueprintPreview"
+    >
+      <span class="collapsed-bar-left">
+        <Layers :size="13" :stroke-width="1.8" class="collapsed-bar-icon" aria-hidden="true" />
+        <span class="collapsed-bar-text">多蓝图防卡顿折叠中 · 点击按需展开工程图 / 立体预览</span>
+      </span>
+      <span class="collapsed-bar-cta">
+        <span>展开预览</span>
+        <ChevronDown :size="13" :stroke-width="2" aria-hidden="true" />
+      </span>
+    </button>
 
     <Transition name="bp-preview-reveal">
       <div v-if="showBlueprintPreview" class="card-preview-shell">
@@ -782,6 +827,14 @@ function openExternalUrl(url?: string): void {
     cursor: not-allowed;
   }
 
+  &.is-loading:disabled {
+    opacity: 0.92;
+    cursor: progress;
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
   &.is-ghost:hover:not(:disabled) {
     background: var(--ds-hover-bg);
     border-color: var(--ds-border-subtle);
@@ -866,6 +919,68 @@ function openExternalUrl(url?: string): void {
   to {
     transform: rotate(360deg);
   }
+}
+
+.blueprint-collapsed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 14px;
+  border: none;
+  border-top: 1px dashed var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--ds-bg-app) 68%, var(--ds-bg-panel));
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+
+    .collapsed-bar-cta {
+      color: var(--ds-brand);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: -2px;
+  }
+}
+
+.collapsed-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.collapsed-bar-icon {
+  color: var(--ds-brand);
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.collapsed-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collapsed-bar-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+  transition: color 140ms ease;
 }
 
 .card-preview-shell {

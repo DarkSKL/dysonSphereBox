@@ -17,7 +17,7 @@ import {useResourceMarket} from '../../composables/dysonSphere/useResourceMarket
 import {accountIsAuthenticated} from '../services/account'
 import type {AllResourceFilter, ResourceSort} from '../../types/market'
 
-definePage({meta: {layout: 'main', title: '资源市场', keepAlive: true}})
+definePage({meta: {layout: 'main', title: '资源市场', keepAlive: true, fullBleed: true}})
 
 // =============== 社区资源市场主页面 ===============
 // 说明：聚合社区 5 类原生资源（模组 / 蓝图 / 存档 / 机甲 / 球壳）的无外框通透画廊浏览、搜索筛选、详情导入、
@@ -289,7 +289,7 @@ const refreshTitle = computed(() => (
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
-  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
+  padding: var(--ds-page-padding-top) 0 0;
   color: var(--ds-text-primary);
 }
 
@@ -324,6 +324,7 @@ const refreshTitle = computed(() => (
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin: 0 var(--ds-page-padding-x);
   padding: 0;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
@@ -505,12 +506,19 @@ const refreshTitle = computed(() => (
 }
 
 // =============== 主画廊滚动区 ===============
+// 说明：右缘延展至视口最右侧承接全局通用滚动条，通过 scrollbar-gutter: stable 与右侧内边距补偿
+//       保持画廊卡片右界与顶栏对齐，切换短/长列表分类时不发生水平抖动。
 .market-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px 2px var(--ds-page-padding-bottom);
+  scrollbar-gutter: stable;
+  padding:
+    16px
+    max(6px, calc(var(--ds-page-padding-x) - var(--ds-scrollbar-size) + 2px))
+    var(--ds-page-padding-bottom)
+    calc(var(--ds-page-padding-x) + 2px);
 }
 
 @media (max-width: 1180px) {

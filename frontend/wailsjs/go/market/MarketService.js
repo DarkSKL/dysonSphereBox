@@ -18,6 +18,10 @@ export function DeleteMyReview(arg1, arg2) {
   return window['go']['market']['MarketService']['DeleteMyReview'](arg1, arg2);
 }
 
+export function DeleteResource(arg1, arg2) {
+  return window['go']['market']['MarketService']['DeleteResource'](arg1, arg2);
+}
+
 export function DeleteReviewReply(arg1, arg2) {
   return window['go']['market']['MarketService']['DeleteReviewReply'](arg1, arg2);
 }
@@ -122,6 +126,10 @@ export function ResolveShareCode(arg1, arg2) {
   return window['go']['market']['MarketService']['ResolveShareCode'](arg1, arg2);
 }
 
+export function RestoreResource(arg1, arg2) {
+  return window['go']['market']['MarketService']['RestoreResource'](arg1, arg2);
+}
+
 export function SaveResourceFile(arg1, arg2) {
   return window['go']['market']['MarketService']['SaveResourceFile'](arg1, arg2);
 }
@@ -168,4 +176,8 @@ export function UpsertReview(arg1, arg2, arg3) {
 
 export function VoteModCategories(arg1, arg2, arg3, arg4) {
   return window['go']['market']['MarketService']['VoteModCategories'](arg1, arg2, arg3, arg4);
+}
+
+export function WithdrawResource(arg1, arg2) {
+  return window['go']['market']['MarketService']['WithdrawResource'](arg1, arg2);
 }

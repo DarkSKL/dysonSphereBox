@@ -14,6 +14,10 @@ export function Like(arg1) {
   return window['go']['feedback']['FeedbackService']['Like'](arg1);
 }
 
+export function Limits(arg1) {
+  return window['go']['feedback']['FeedbackService']['Limits'](arg1);
+}
+
 export function Map(arg1) {
   return window['go']['feedback']['FeedbackService']['Map'](arg1);
 }

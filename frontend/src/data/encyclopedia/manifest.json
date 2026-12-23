@@ -1,17 +1,23 @@
 {
-  "schemaVersion": 1,
-  "datasetVersion": "dsp-0.10.29.21950-d3a6e0e",
-  "gameVersion": "0.10.29.21950",
-  "generatedAt": "2026-10-26T14:03:53.374Z",
+  "schemaVersion": 2,
+  "datasetVersion": "dsp-0.10.35.29659-27202173",
+  "gameVersion": "0.10.35.29659",
+  "generatedAt": "2026-12-23T05:13:56.703Z",
   "sources": [
     {
-      "name": "FactorioLab DSP",
-      "url": "https://github.com/factoriolab/factoriolab/tree/d3a6e0eeb98a415a85ed544ee66ff7b8cde1810f/public/data/dsp",
-      "license": "MIT",
-      "commit": "d3a6e0eeb98a415a85ed544ee66ff7b8cde1810f",
+      "name": "戴森球计划原版",
+      "gameVersion": "0.10.35.29659",
+      "steamBuildId": "27202173",
+      "resourcesSha256": "4d66f26d45a7b7dc9f54c06c1d650e4bcd02eea7d2620f231a038891ee4dbb95",
       "usedFor": [
-        "metadata",
-        "i18n"
+        "物品与建筑",
+        "配方",
+        "科研与升级",
+        "资源来源",
+        "设备参数",
+        "成就",
+        "中英文文本",
+        "实体图标"
       ]
     }
   ],
@@ -23,11 +29,12 @@
     "resource": "resource.json"
   },
   "counts": {
-    "building": 64,
+    "building": 63,
     "item": 112,
-    "recipe": 496,
-    "technology": 307,
-    "resource": 22
+    "recipe": 162,
+    "technology": 308,
+    "resource": 22,
+    "achievement": 128
   },
   "sprite": {
     "width": 1472,
@@ -36,8 +43,12 @@
     "path": "/encyclopedia-icons/icons.webp"
   },
   "checksums": {
-    "data.json": "940d5d6eac72b250ddb87cd717189e87eb9a1645d28cfb6081b28a754dc1684b",
-    "zh.json": "54c8646006eb480c4fd1d0c9a63809b00a75e62483daa83a653e4ddf83f4dafc",
-    "LICENSE": "1b17e7ef58a7fe1f0278c5423fa5da9fb2a1829a23f180c1315e359eceec146d"
+    "building.json": "5939a71f9b8a6ecfacb393eb2f73685035b2204d2ae56b8567775376809ff0a0",
+    "item.json": "7a875271550104a1732e6eb7e83029100b777e8b0e3d45affa7de947d45efaf1",
+    "recipe.json": "d8b4f0843ef63cb78a92508ab59adf245f813b01e7a68fed9f321ea3a3c3a840",
+    "technology.json": "57f22c5f0ee284534e845509b4090d20bc92cc6214de75ea471cd6718283fa7b",
+    "resource.json": "1e20a880ced8882e95e9828ec2e33e69ceb1398de386b11ef2f250f4c3c45f37",
+    "achievements.json": "fb866878f30f7e59150f48b792920a181eb73fc07ec25629158de6ed4e765c11",
+    "icons.webp": "f72e10fe7ca286e21ec7a8ebee8c8377ce6f0927af80afd6d721c7f76a374925"
   }
 }

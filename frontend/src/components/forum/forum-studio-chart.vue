@@ -17,7 +17,7 @@ import type {ForumMyOverview, ForumMyPostFilterStatus} from '../../types/forum'
 // 边界：总数为 0 时渲染虚线空轨道与可读空态；单状态占 100% 时绘制整环不留断口；微小占比保留最小可见弧长但展示真实百分比。
 
 interface StudioSegmentItem {
-  readonly key: 'published' | 'pending' | 'rejected' | 'hidden'
+  readonly key: 'published' | 'pending' | 'rejected' | 'withdrawn' | 'hidden'
   readonly label: string
   readonly count: number
   readonly share: number
@@ -58,19 +58,20 @@ const uid = `forum-studio-${++studioChartSerial}`
 const activeKey = ref<StudioSegmentItem['key'] | null>(null)
 
 // =============== 状态口径与占比计算 ===============
-// 说明：云端帖子使用服务端 postCounts；仅当存在已下架帖时展示「已下架」行以保持侧栏紧凑（本机草稿统一收口在创作工作台）。
+// 说明：云端帖子使用服务端 postCounts；仅当存在已下架或版务隐藏帖时展示对应行以保持侧栏紧凑（本机草稿统一收口在创作工作台）。
 const rawCounts = computed(() => {
   const counts = props.overview?.postCounts
   const published = Math.max(0, counts?.published ?? 0)
   const pending = Math.max(0, counts?.pending ?? 0)
   const rejected = Math.max(0, counts?.rejected ?? 0)
+  const withdrawn = Math.max(0, counts?.withdrawn ?? 0)
   const hidden = Math.max(0, counts?.hidden ?? 0)
-  return {published, pending, rejected, hidden}
+  return {published, pending, rejected, withdrawn, hidden}
 })
 
 const totalCreations = computed(() => {
   const c = rawCounts.value
-  return c.published + c.pending + c.rejected + c.hidden
+  return c.published + c.pending + c.rejected + c.withdrawn + c.hidden
 })
 
 const segments = computed<StudioSegmentItem[]>(() => {
@@ -109,13 +110,25 @@ const segments = computed<StudioSegmentItem[]>(() => {
     },
   ]
 
+  if (c.withdrawn > 0) {
+    list.push({
+      key: 'withdrawn',
+      label: '已下架',
+      count: c.withdrawn,
+      share: ratio(c.withdrawn),
+      colorVar: 'var(--ds-text-muted)',
+      targetStatus: 'withdrawn',
+      targetSection: 'posts',
+    })
+  }
+
   if (c.hidden > 0) {
     list.push({
       key: 'hidden',
-      label: '已下架',
+      label: '版务隐藏',
       count: c.hidden,
       share: ratio(c.hidden),
-      colorVar: 'var(--ds-text-muted)',
+      colorVar: 'var(--ds-error)',
       targetStatus: 'hidden',
       targetSection: 'posts',
     })

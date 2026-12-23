@@ -6,6 +6,8 @@ package feedback
 
 // 星系玩家接口路径仅用于已验证账号。
 const (
+	// PathLimits 职责：定位反馈发布门槛；使用：认证 GET；边界：相对于服务器前缀。
+	PathLimits = "/client/feedback/limits"
 	// PathMap 用于请求星图接口，路径相对于已配置服务器。
 	PathMap = "/client/feedback/map"
 	// PathPreview 用于请求预览接口，路径相对于已配置服务器。

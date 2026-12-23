@@ -127,7 +127,8 @@ export const RESOURCE_STATE_MAP: Record<ResourceState, StateBadgeInfo> = {
   manual: {label: '待人工复核', tone: 'warning', hint: '已转入人工审核队列，审核完成后将通过站内通知告知。'},
   visible: {label: '已上架', tone: 'success', hint: '当前已公开展示，所有玩家均可浏览与下载。'},
   rejected: {label: '已驳回', tone: 'error', hint: '审核未通过，请查看驳回理由并修改后重新提交。'},
-  takenDown: {label: '已下架', tone: 'muted', hint: '资源已下架，公开分享短链已同步失效。'},
+  withdrawn: {label: '已下架', tone: 'muted', hint: '资源已由作者下架，可重新上架。原分享短链已失效，托管空间仍保留。'},
+  takenDown: {label: '版务下架', tone: 'error', hint: '资源已被版务下架，作者无法自行编辑或重新上架。'},
 }
 
 export const REVIEW_STATE_MAP: Record<ReviewState, StateBadgeInfo> = {

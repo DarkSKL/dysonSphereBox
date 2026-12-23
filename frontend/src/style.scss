@@ -125,6 +125,25 @@
   --ds-hover-bg: rgb(0 0 0 / 0.045);
   --ds-pressed-bg: rgb(0 0 0 / 0.12);
   --ds-focus-ring: rgb(0 0 0 / 0.32);
+
+  // 通用滚动条（轨道游标 · 盒子原生风格）：12px 热区 + 对齐 --ds-border-subtle 的 1px 极淡中轴导轨 + 4px→6px 微切角游标；
+  // 日间完全沿用盒子石墨无彩色体系（#1c1c1e / #3a3a3d / #000000），极简克制、不引入蓝色。
+  --ds-scrollbar-size: 12px;
+  --ds-scrollbar-track: transparent;
+  --ds-scrollbar-rail: rgb(0 0 0 / 0.06);
+  --ds-scrollbar-thumb: rgb(28 28 30 / 0.2);
+  --ds-scrollbar-thumb-start: rgb(28 28 30 / 0.2);
+  --ds-scrollbar-thumb-end: rgb(28 28 30 / 0.14);
+  --ds-scrollbar-cap-start: rgb(28 28 30 / 0.32);
+  --ds-scrollbar-cap-end: rgb(28 28 30 / 0.3);
+  --ds-scrollbar-thumb-hover-start: rgb(28 28 30 / 0.44);
+  --ds-scrollbar-thumb-hover-end: rgb(28 28 30 / 0.32);
+  --ds-scrollbar-cap-hover-start: rgb(28 28 30 / 0.68);
+  --ds-scrollbar-cap-hover-end: rgb(28 28 30 / 0.62);
+  --ds-scrollbar-thumb-active-start: #3a3a3d;
+  --ds-scrollbar-thumb-active-end: #1c1c1e;
+  --ds-scrollbar-cap-active-start: #000000;
+  --ds-scrollbar-cap-active-end: #000000;
   // 论坛 @ 提及语义：日间以墨黑字重与细下划线融入正文，避免像代码块胶囊；提及本人仅用轻度底纹区分
   --ds-mention-text: #1c1c1e;
   --ds-mention-underline: rgb(0 0 0 / 0.24);
@@ -279,6 +298,24 @@
   --ds-hover-bg: rgb(190 190 255 / 0.06);
   --ds-pressed-bg: rgb(76 194 255 / 0.2);
   --ds-focus-ring: rgb(76 194 255 / 0.5);
+
+  // 夜间通用滚动条（轨道游标 · 盒子原生风格）：中轴导轨精确对齐 --ds-border-subtle（rgb(140 170 230 / 0.09)），
+  // 静息承接深空冷灰蓝与微弱炫蓝端光，悬停/拖拽纯正过渡至盒子主炫蓝体系（#7dd4ff / #4cc2ff / #2a9be6）。
+  --ds-scrollbar-track: transparent;
+  --ds-scrollbar-rail: rgb(140 170 230 / 0.09);
+  --ds-scrollbar-thumb: rgb(140 170 230 / 0.26);
+  --ds-scrollbar-thumb-start: rgb(140 170 230 / 0.28);
+  --ds-scrollbar-thumb-end: rgb(140 170 230 / 0.18);
+  --ds-scrollbar-cap-start: rgb(76 194 255 / 0.48);
+  --ds-scrollbar-cap-end: rgb(76 194 255 / 0.42);
+  --ds-scrollbar-thumb-hover-start: rgb(76 194 255 / 0.58);
+  --ds-scrollbar-thumb-hover-end: rgb(76 194 255 / 0.36);
+  --ds-scrollbar-cap-hover-start: rgb(125 212 255 / 0.9);
+  --ds-scrollbar-cap-hover-end: rgb(125 212 255 / 0.78);
+  --ds-scrollbar-thumb-active-start: #7dd4ff;
+  --ds-scrollbar-thumb-active-end: #2a9be6;
+  --ds-scrollbar-cap-active-start: #d8f3ff;
+  --ds-scrollbar-cap-active-end: #b8e8ff;
   // 夜间论坛 @ 提及语义：以主炫蓝轻盈融入正文，悬停或提及本人时叠加克制冷蓝底纹
   --ds-mention-text: #4cc2ff;
   --ds-mention-underline: transparent;
@@ -661,21 +698,126 @@ samp,
   font-variant-ligatures: none;
 }
 
-* {
-  scrollbar-color: var(--ds-border-default) transparent;
-  scrollbar-width: thin;
+// =============== 全局通用滚动条（轨道游标 · Orbital Vernier） ===============
+// 说明：12px 拖拽热区正中铺设 1px 两端渐隐导轨线，滑块采用建筑微切角与上下/左右 2px 双端高亮光帽：
+//       静息态以 4px 透明边框在 12px 槽内呈现 4px 游标（外圆角 5px 对应内圆角 1px 微切角），
+//       悬停与拖拽以 3px 透明边框加粗至 6px（对应内圆角 2px 建筑切角）并点亮双端光帽与能量渐变，去除原生箭头。
+// 边界：Chromium 121+ / Windows WebView2 同时声明标准 scrollbar-width/scrollbar-color 会屏蔽
+//       ::-webkit-scrollbar* 伪元素，故将标准兜底规则严格隔离在 @supports not selector(::-webkit-scrollbar) 内；
+//       滑块必须显式声明 background-origin/clip: padding-box，确保 2px 端帽贴齐可见滑块内边缘而非被透明边框裁切。
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: var(--ds-scrollbar-thumb) var(--ds-scrollbar-track);
+    scrollbar-width: thin;
+  }
 }
 
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: var(--ds-scrollbar-size);
+  height: var(--ds-scrollbar-size);
+}
+
+*::-webkit-scrollbar-track {
+  background-color: var(--ds-scrollbar-track);
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-track:vertical {
+  background-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--ds-scrollbar-rail) 12%,
+    var(--ds-scrollbar-rail) 88%,
+    transparent 100%
+  );
+  background-size: 1px 100%;
+  background-position: center;
+}
+
+*::-webkit-scrollbar-track:horizontal {
+  background-image: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--ds-scrollbar-rail) 12%,
+    var(--ds-scrollbar-rail) 88%,
+    transparent 100%
+  );
+  background-size: 100% 1px;
+  background-position: center;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 *::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background: var(--ds-border-default);
+  min-height: 40px;
+  min-width: 40px;
+  border: 4px solid transparent;
+  border-radius: 5px;
+  background-color: transparent;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-start) 0 1.5px, transparent 5px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-end) 0 1.5px, transparent 5px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-start), var(--ds-scrollbar-thumb-end));
+  background-origin: padding-box;
   background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-hover-start) 0 1.5px, transparent 6px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-hover-end) 0 1.5px, transparent 6px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-hover-start), var(--ds-scrollbar-thumb-hover-end));
+  background-origin: padding-box;
+  background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-active-start) 0 1.5px, transparent 6px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-active-end) 0 1.5px, transparent 6px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-active-start), var(--ds-scrollbar-thumb-active-end));
+  background-origin: padding-box;
+  background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:horizontal {
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-start) 0 1.5px, transparent 5px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-end) 0 1.5px, transparent 5px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-start), var(--ds-scrollbar-thumb-end));
+}
+
+*::-webkit-scrollbar-thumb:horizontal:hover {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-hover-start) 0 1.5px, transparent 6px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-hover-end) 0 1.5px, transparent 6px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-hover-start), var(--ds-scrollbar-thumb-hover-end));
+}
+
+*::-webkit-scrollbar-thumb:horizontal:active {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-active-start) 0 1.5px, transparent 6px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-active-end) 0 1.5px, transparent 6px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-active-start), var(--ds-scrollbar-thumb-active-end));
 }
 
 *:focus-visible {

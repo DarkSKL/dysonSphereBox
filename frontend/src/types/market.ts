@@ -8,7 +8,7 @@ export type ResourceMarketMode = 'all' | 'resource' | 'community' | 'creator'
 export type AllResourceFilter = ResourceType | ''
 export type ResourceFilter = Exclude<ResourceType, 'mod'> | ''
 export type ResourceSource = 'inline' | 'upload'
-export type ResourceState = 'pending' | 'manual' | 'visible' | 'rejected' | 'takenDown'
+export type ResourceState = 'pending' | 'manual' | 'visible' | 'rejected' | 'withdrawn' | 'takenDown'
 export type ReviewState = 'pending' | 'manual' | 'visible' | 'rejected' | 'hidden'
 export type MarketModerationReviewTarget = 'review' | 'reply'
 export type MarketHideReviewResult = DTO<market.ModerateHideReviewResult> & {
@@ -20,6 +20,7 @@ export type ModSort = Exclude<ResourceSort, 'rating'>
 export type ReviewSort = 'latest' | 'ratingDesc' | 'ratingAsc'
 export type MarketTab = 'thunderstore' | 'community'
 export type MarketCategory = DTO<market.CategoryDTO>
+export type MarketPrecheck = DTO<market.MarketPrecheck>
 export type MarketLimits = DTO<market.LimitsDTO>
 export type MarketMediaDTO = DTO<market.MediaDTO>
 export interface MarketExistingImage {
@@ -58,9 +59,17 @@ export type ModPack = modDependence.RemoteModPackageDTO
 export type ModMetaItem = DTO<market.ModMetaItemDTO>
 export type ResourceQuery = DTO<market.ResourceQuery> & {sort: ResourceSort}
 export type ResourceSummary = DTO<market.ResourceSummaryDTO> & {
+  coverPreset?: string
   resourceType: ResourceType
   source: ResourceSource
   state: ResourceState
+  canWithdraw?: boolean
+  canRestore?: boolean
+  canDelete?: boolean
+}
+// 旧版聚合结果可能缺少作者下架计数。
+export type MarketOverview = Omit<DTO<market.Overview>, 'withdrawnCount'> & {
+  withdrawnCount?: number
 }
 export type ModPackageDTO = DTO<market.ModPackageDTO>
 export type ResourceReviewDTO = Omit<DTO<market.ResourceReviewDTO>, 'state' | 'authorReplyState' | 'images'> & {
@@ -70,12 +79,13 @@ export type ResourceReviewDTO = Omit<DTO<market.ResourceReviewDTO>, 'state' | 'a
   authorReplyState?: Exclude<ReviewState, 'hidden'> | ''
   authorReplyReviewReason?: string
 }
+export type MarketRevisionStatus = DTO<market.RevisionStatusDTO>
 export type ResourceVersionDTO = DTO<market.ResourceVersionDTO>
 export type ResourceDetail = ResourceSummary & Omit<DTO<market.ResourceDetailDTO>, 'myReview' | 'pendingRevision' | 'descriptionImages' | 'versions'> & {
   versions?: ResourceVersionDTO[]
   descriptionImages: MarketMediaDTO[]
   myReview?: ResourceReviewDTO | null
-  pendingRevision?: market.RevisionStatusDTO | null
+  pendingRevision?: MarketRevisionStatus | null
 }
 export type MarketShare = DTO<market.ShareResult>
 export type MarketTarget = DTO<market.ShareTarget> & {resourceType: ResourceType}
@@ -91,13 +101,17 @@ export interface MarketImportRecord {
   readonly targetPath?: string
 }
 export type PublishResult = DTO<market.PublishResult>
+export type DeleteResourceResult = DTO<market.DeleteResourceResult>
 export type PublishMeta = DTO<market.PublishMeta> & {
+  coverPreset?: string
   resourceType: ResourceType
   source: ResourceSource
 }
 export interface MarketDraft {
   id: number
-  meta: PublishMeta
+  /** 编辑器只保存一份预设标识，提交时由服务层合入发布与修订共用的 meta。 */
+  coverPreset: string
+  meta: Omit<PublishMeta, 'coverPreset'>
   file: LibraryCandidate | null
   cover: LibraryCandidate | null
   descriptionImages: MarketDraftImage[]

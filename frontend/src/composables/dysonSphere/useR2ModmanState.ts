@@ -163,12 +163,12 @@ export const useR2ModmanState = (query: Readonly<Ref<string>>): R2ModmanState =>
     return pending
   }
 
-  // 说明：显式同步先更新实盘快照，再读取数据库列表；完整成功后提示。
+  // 说明：显式同步先更新实盘快照，再读取数据库列表；存在 Profile 时才提示成功。
   const syncProfiles = async (): Promise<boolean> => run('同步 Profile', async () => {
     applyState(await syncR2ModmanProfiles())
     const entries = await listR2ModmanProfiles()
     applyProfiles(entries ?? [])
-    if (!disposed && active) message.success('Profile 同步成功')
+    if (!disposed && active && (profile.value || entries?.length)) message.success('Profile 同步成功')
   })
 
   // 说明：父工具栏选择即切换，已缓存路径由后端直接读取缓存，不额外扫描。

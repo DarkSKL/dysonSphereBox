@@ -157,7 +157,7 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool, limits api
 	if !ValidKind(m.ResourceType) {
 		return Failure("invalid", "资源类型无效")
 	}
-	if m.Title == "" || utf8.RuneCountInString(m.Title) > 80 {
+	if utf8.RuneCountInString(m.Title) > 80 {
 		return Failure("invalid", "请填写资源标题（1 至 80 字）")
 	}
 	if !ValidLightText(m.Summary, 200, 400, limits.MaxSummaryEmojis) {
@@ -202,6 +202,15 @@ func ValidateMeta(m *api.PublishMeta, update, hasFile, hasCover bool, limits api
 	}
 	if utf8.RuneCountInString(m.VersionLabel) > 32 {
 		return Failure("invalid", "版本号不能超过 32 字")
+	}
+	// 市场与论坛共用官方清单，预设仅存在于 meta，独立封面仍按文件路径复核。
+	if m.CoverPreset != "" {
+		if hasCover {
+			return Failure("invalid", "上传封面和官方预选封面只能选择一种")
+		}
+		if err := forum.ValidatePostCover("", "", m.CoverPreset); err != nil {
+			return Failure("invalid", "请选择有效的官方预选封面")
+		}
 	}
 	if m.RemoveCover && (!update || hasCover) {
 		return Failure("invalid", "不能同时移除和上传封面")

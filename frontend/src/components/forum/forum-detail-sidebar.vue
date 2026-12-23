@@ -8,6 +8,7 @@ import PageTransition from '../layout/page-transition.vue'
 import ForumDetailAuthorCard from './forum-detail-author-card.vue'
 import ForumDetailRecentTabs from './forum-detail-recent-tabs.vue'
 import ForumDetailToc, {
+  type DetailResourceNavItem,
   type DetailResourceSummaryItem,
   type DetailSectionAnchor,
 } from './forum-detail-toc.vue'
@@ -18,7 +19,7 @@ import type {DocOutlineHeading} from './forum-editor-types'
 // 交互：向上转发作者主页、近期帖子、标题跳转、分区锚点与最近打开标签切换/关闭事件，不自行维护页面滚动。
 // 边界：切帖退场与入场衔接帧通过临时锁定顶部槽位 min-height，防止下方「最近打开」卡片在 out-in 换帧瞬间上跳。
 
-export type {DetailResourceSummaryItem, DetailSectionAnchor}
+export type {DetailResourceNavItem, DetailResourceSummaryItem, DetailSectionAnchor}
 
 const props = defineProps<{
   readonly post: ForumPostDetail | null
@@ -32,6 +33,7 @@ const props = defineProps<{
   readonly wordCount: number
   readonly repliesTotal: number
   readonly resourceSummary: DetailResourceSummaryItem[]
+  readonly resourceItems?: readonly DetailResourceNavItem[]
   readonly recentTabs: readonly ForumRecentPostTab[]
   readonly activePostId: number
 }>()
@@ -41,6 +43,7 @@ const emit = defineEmits<{
   (event: 'open-post', postId: number): void
   (event: 'jump-heading', heading: DocOutlineHeading): void
   (event: 'jump-section', section: DetailSectionAnchor): void
+  (event: 'jump-resource', resourceId: number): void
   (event: 'select-recent-tab', tab: ForumRecentPostTab): void
   (event: 'close-recent-tab', postId: number): void
   (event: 'close-other-recent-tabs'): void
@@ -160,8 +163,10 @@ const postSlotStyle = computed(() => (
               :is-scrollable="isScrollable"
               :replies-total="repliesTotal"
               :resource-summary="resourceSummary"
+              :resource-items="resourceItems"
               @jump-heading="emit('jump-heading', $event)"
               @jump-section="emit('jump-section', $event)"
+              @jump-resource="emit('jump-resource', $event)"
             />
           </template>
 

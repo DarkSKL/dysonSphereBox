@@ -20,25 +20,30 @@ import {
   MessageSquare,
   MessageSquareReply,
   Minus,
+  PencilLine,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  UserCheck,
+  UserRound,
 } from '@lucide/vue'
 import {type DropdownOption, useMessage} from 'naive-ui'
 import {computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 import {isNavigationFailure, NavigationFailureType, useRouter} from 'vue-router'
 import type {forum as forumModels} from '../../../wailsjs/go/models'
+import {openStudioEditPost, type StudioRevisionFeedback} from '../../composables/community/useCreatorStudio'
 import {useNotifications} from '../../composables/useNotifications'
 import {usePageAnimations} from '../../composables/usePageAnimations'
-import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {accountSessionKey, defaultAvatarUrl, requestOpenAccountModal, resolveAvatarUrl} from '../../pages/services/account'
 import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {reopenFeedbackDeepLink} from '../../services/feedback'
-import {fetchForumPublicationReview, forumReviewTarget} from '../../services/forum'
+import {fetchForumPublicationReview, forumReviewTarget, forumSelfStudioTarget} from '../../services/forum'
 import {marketRepository} from '../../services/market'
 import type {InboxEntry} from '../../services/notifications'
 import {formatDate, formatErrorMessage} from '../../utils/format'
+import {moderationIssueTagLabel, readAuthorReviewFeedback} from '../../utils/moderation-feedback'
 import {isForumPublicationReview, isMarketReviewNotification} from '../../utils/notification-inbox-compat'
 import {
   buildInboxOrbitView,
@@ -314,6 +319,10 @@ const handleContextMenuSelect = (key: string | number): void => {
 // 展开前即按已拉取的审核结果、结构化动作或业务语义确定条目色系，展开后再与接口权威状态保持一致。
 const entryTone = (entry: InboxEntry): InboxEntryTone => resolveInboxTone(entry, getReviewState(entry)?.data?.status)
 
+const isProfileReviewNotification = (entry: InboxEntry): boolean => (
+  entry.templateCode === 'box_profile_review' || entry.bizType === 'profile.avatar'
+)
+
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
   if (isSponsorWelcomeEntry(entry)) return Heart
@@ -338,13 +347,21 @@ const entryIcon = (entry: InboxEntry) => {
     return tone === 'approved' ? ShieldCheck : ShieldAlert
   }
   if (entry.templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report') return Flag
+  if (isProfileReviewNotification(entry)) {
+    if (tone === 'approved') return UserCheck
+    if (tone === 'revision') return PencilLine
+    if (tone === 'rejected') return CircleAlert
+    return UserRound
+  }
   if (isForumPublicationReview(entry) || isMarketReviewNotification(entry)) {
+    if (tone === 'revision') return PencilLine
     if (tone === 'rejected') return CircleAlert
     if (tone === 'approved') return CheckCircle2
     if (tone === 'pending') return Clock3
     return ClipboardCheck
   }
   if (entry.templateCode === 'box_feedback_review') {
+    if (tone === 'revision') return PencilLine
     if (tone === 'rejected') return CircleAlert
     if (tone === 'approved') return CheckCircle2
     if (tone === 'pending') return Clock3
@@ -362,6 +379,7 @@ const entryIcon = (entry: InboxEntry) => {
   }
   if (entry.bizType === 'forum.post.mention' || entry.bizType === 'forum.reply.mention') return AtSign
   if (entry.bizType === 'forum.reply' || entry.bizType === 'forum.post') return MessageSquare
+  if (tone === 'revision') return PencilLine
   if (tone === 'rejected') return CircleAlert
   if (tone === 'approved') return CheckCircle2
   if (tone === 'pending') return Clock3
@@ -389,6 +407,54 @@ const orbitViewMap = computed(() => {
 const getOrbitView = (entry: InboxEntry): InboxOrbitView => (
   orbitViewMap.value.get(entry.ID) ?? projectOrbitView(entry)
 )
+
+// =============== 站内信审核标签与修正建议派生 ===============
+// 说明：当站内信或实时拉取的论坛审核处于待完善/未通过态时合并问题标签与最多 3 条修正建议；
+//       审核通过态（action === 'approve' 或 review.status === 'approved'）严禁渲染修正建议与问题标签。
+const isEntryApproved = (entry: InboxEntry): boolean => {
+  const review = getReviewState(entry)?.data
+  return entry.detail?.action === 'approve' || review?.status === 'approved'
+}
+
+const orbitIssueTags = (entry: InboxEntry): readonly {raw: string; label: string}[] => {
+  if (isEntryApproved(entry)) return []
+  const orbit = getOrbitView(entry)
+  const review = getReviewState(entry)?.data
+  const merged = orbit.issueTags.length > 0
+    ? orbit.issueTags
+    : (review?.status === 'rejected' ? readAuthorReviewFeedback(review).issueTags : [])
+  return merged
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((tag) => ({raw: tag, label: moderationIssueTagLabel(tag)}))
+}
+
+const orbitSuggestions = (entry: InboxEntry): readonly string[] => {
+  if (isEntryApproved(entry)) return []
+  const orbit = getOrbitView(entry)
+  const review = getReviewState(entry)?.data
+  const merged = orbit.suggestions.length > 0
+    ? orbit.suggestions
+    : (review?.status === 'rejected' ? readAuthorReviewFeedback(review).suggestions : [])
+  return merged
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+}
+
+const hasOrbitTimeline = (entry: InboxEntry): boolean => {
+  const orbit = getOrbitView(entry)
+  return Boolean(
+    orbit.leadText
+    || orbit.target
+    || orbit.reason
+    || orbitIssueTags(entry).length > 0
+    || orbitSuggestions(entry).length > 0
+    || orbit.hasSignoffNode
+    || canLoadReview(entry),
+  )
+}
 
 // =============== 执行人头像解析与失败隔离 ===============
 // 说明：复用全站安全头像解析器，按条目与解析后地址隔离加载失败态，缺失或失败时回退盒子默认头像。
@@ -459,14 +525,39 @@ const parseForumDirectTarget = (entry: InboxEntry): {postId: number; replyId: nu
 
 const canOpenForumDirect = (entry: InboxEntry): boolean => Boolean(parseForumDirectTarget(entry))
 
-// 说明：资源市场审核通知（market.review）按审核结果提供快速跳转——通过直达资源市场最新列表，未通过/下架直达「个人 → 我的资源」修订处理。
+// 说明：资源市场审核通知（market.review）按审核结果提供快速跳转——通过直达资源市场最新列表，待完善/未通过提供「前往修改」直达「个人 → 我的资源」修订处理。
 const canOpenMarketReview = (entry: InboxEntry): boolean => (
   !entry.recalledAt && isMarketReviewNotification(entry)
 )
 
-const marketReviewActionLabel = (entry: InboxEntry): string => (
-  entryTone(entry) === 'approved' ? '前往资源市场' : '前往我的资源'
-)
+const isMarketReviewNeedsEdit = (entry: InboxEntry): boolean => {
+  const tone = entryTone(entry)
+  return tone === 'revision' || tone === 'rejected'
+}
+
+const marketReviewActionLabel = (entry: InboxEntry): string => {
+  const tone = entryTone(entry)
+  if (tone === 'approved') return '前往资源市场'
+  if (tone === 'revision' || tone === 'rejected') return '前往修改'
+  return '前往我的资源'
+}
+
+// 说明：论坛帖子审核处于待完善或未通过时提供「前往修改」快捷入口，已拿到帖子 ID 时直达创作台编辑并自动带入本次审核建议。
+const canReviseForumReview = (entry: InboxEntry): boolean => {
+  if (entry.recalledAt || !isForumPublicationReview(entry)) return false
+  if (canNavigateApprovedReview(entry)) return false
+  const tone = entryTone(entry)
+  if (tone !== 'revision' && tone !== 'rejected') return false
+  const review = getReviewState(entry)?.data
+  if (review && review.targetType === 'reply') return false
+  return true
+}
+
+const canOpenProfileAvatarEdit = (entry: InboxEntry): boolean => {
+  if (entry.recalledAt || !isProfileReviewNotification(entry)) return false
+  const tone = entryTone(entry)
+  return tone === 'rejected' || tone === 'revision'
+}
 
 const getReviewState = (entry: InboxEntry): InlineReviewState | undefined => reviewStates[entry.bizID]
 
@@ -483,22 +574,28 @@ const canNavigateApprovedReview = (entry: InboxEntry): boolean => {
   return !!data && hasValidApprovedTarget(data)
 }
 
-const reviewStatusLabel = (status: string): string => {
+const isInlineReviewRevision = (entry: InboxEntry): boolean => {
+  const review = getReviewState(entry)?.data
+  if (!review || review.status !== 'rejected') return false
+  return review.rejectKind === 'quality' || entry.detail?.action === 'revise' || entry.detail?.rejectKind === 'quality'
+}
+
+const reviewStatusLabel = (entry: InboxEntry, status: string): string => {
   if (status === 'approved') return '审核已通过'
-  if (status === 'rejected') return '审核未通过'
+  if (status === 'rejected') return isInlineReviewRevision(entry) ? '需要补充完善' : '审核未通过'
   return '审核中'
 }
 
-const reviewStatusIcon = (status: string) => {
+const reviewStatusIcon = (entry: InboxEntry, status: string) => {
   if (status === 'approved') return CheckCircle2
-  if (status === 'rejected') return CircleAlert
+  if (status === 'rejected') return isInlineReviewRevision(entry) ? PencilLine : CircleAlert
   return Clock3
 }
 
 const reviewToneClass = (entry: InboxEntry): string => {
   const status = getReviewState(entry)?.data?.status
   if (status === 'approved') return 'is-approved'
-  if (status === 'rejected') return 'is-rejected'
+  if (status === 'rejected') return isInlineReviewRevision(entry) ? 'is-revision' : 'is-rejected'
   if (status) return 'is-pending'
   return ''
 }
@@ -628,6 +725,49 @@ async function openMarketReviewTarget(entry: InboxEntry): Promise<void> {
   } catch {
     if (accountSessionKey.value === key) message.error('无法打开目标页面，请重试。')
   }
+}
+
+// 论坛待完善/未通过审核快捷跳转：有帖子 ID 时直达创作台编辑并注入本次修正建议，否则前往个人「我的帖子」待修订列表。
+async function openRejectedForumEditTarget(entry: InboxEntry): Promise<void> {
+  const key = accountSessionKey.value
+  if (!key || !canReviseForumReview(entry)) return
+  const review = getReviewState(entry)?.data
+  const orbit = getOrbitView(entry)
+  const feedback: StudioRevisionFeedback = {
+    reviewReason: review?.reason?.trim() || orbit.reason?.value || undefined,
+    rejectKind: orbit.rejectKind ?? (isInlineReviewRevision(entry) ? 'quality' : 'violation'),
+    suggestions: orbitSuggestions(entry),
+    issueTags: orbitIssueTags(entry).map((tag) => tag.raw),
+  }
+  if (review && review.targetType === 'post' && Number.isSafeInteger(review.postId) && review.postId > 0) {
+    const opened = openStudioEditPost(review.postId, '/community/studio', feedback)
+    if (opened.limitReached) {
+      message.warning('创作台已打开过多临时标签，请先关闭部分标签再试。')
+      return
+    }
+    emit('navigate')
+    return
+  }
+  try {
+    const failure = await router.push({path: '/community/profile'})
+    if (accountSessionKey.value !== key) return
+    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) throw failure
+    forumSelfStudioTarget.value = {
+      sessionKey: key,
+      section: 'posts',
+      status: 'rejected',
+      force: true,
+    }
+    emit('navigate')
+  } catch {
+    if (accountSessionKey.value === key) message.error('无法打开修改页面，请重试。')
+  }
+}
+
+// 头像资料审核未通过时快捷打开账号弹窗，方便用户重新裁剪上传或切换官方预设头像。
+function openProfileAvatarEdit(): void {
+  requestOpenAccountModal()
+  emit('navigate')
 }
 
 // =============== 会话与列表同步 ===============
@@ -860,11 +1000,14 @@ defineExpose({
           <div class="inbox-collapse-inner">
             <div class="inbox-detail">
               <div
-                v-if="getOrbitView(entry).leadText || getOrbitView(entry).target || getOrbitView(entry).reason || getOrbitView(entry).hasSignoffNode || canLoadReview(entry)"
+                v-if="hasOrbitTimeline(entry)"
                 class="inbox-orbit-timeline"
               >
-                <div v-if="getOrbitView(entry).leadText" class="inbox-orbit-node is-lead">
-                  <p class="inbox-entry-body">{{ getOrbitView(entry).leadText }}</p>
+                <div v-if="getOrbitView(entry).leadText || orbitIssueTags(entry).length > 0" class="inbox-orbit-node is-lead">
+                  <p v-if="getOrbitView(entry).leadText" class="inbox-entry-body">{{ getOrbitView(entry).leadText }}</p>
+                  <div v-if="orbitIssueTags(entry).length > 0" class="inbox-orbit-tags" aria-label="问题标签">
+                    <span v-for="tag in orbitIssueTags(entry)" :key="tag.raw" class="inbox-issue-tag">{{ tag.label }}</span>
+                  </div>
                 </div>
 
                 <div v-if="getOrbitView(entry).target" class="inbox-orbit-node is-target">
@@ -878,6 +1021,22 @@ defineExpose({
                   <div class="inbox-orbit-field">
                     <span class="inbox-orbit-label">{{ getOrbitView(entry).reason!.label }}</span>
                     <p class="inbox-orbit-reason-text">{{ getOrbitView(entry).reason!.value }}</p>
+                  </div>
+                </div>
+
+                <div v-if="orbitSuggestions(entry).length > 0" class="inbox-orbit-node is-suggestions">
+                  <div class="inbox-orbit-field">
+                    <span class="inbox-orbit-label">修正建议</span>
+                    <ol class="inbox-orbit-suggestions">
+                      <li
+                        v-for="(item, idx) in orbitSuggestions(entry)"
+                        :key="`${idx}-${item}`"
+                        class="inbox-orbit-suggestion-item"
+                      >
+                        <span class="inbox-suggestion-num type-display" aria-hidden="true">{{ idx + 1 }}</span>
+                        <span class="inbox-suggestion-text">{{ item }}</span>
+                      </li>
+                    </ol>
                   </div>
                 </div>
 
@@ -919,8 +1078,8 @@ defineExpose({
                     </div>
                     <template v-else-if="getReviewState(entry)?.data">
                       <div class="inbox-review-head">
-                        <component :is="reviewStatusIcon(getReviewState(entry)!.data!.status)" :size="14" class="inbox-review-icon" aria-hidden="true" />
-                        <span class="inbox-review-status">{{ reviewStatusLabel(getReviewState(entry)!.data!.status) }}</span>
+                        <component :is="reviewStatusIcon(entry, getReviewState(entry)!.data!.status)" :size="14" class="inbox-review-icon" aria-hidden="true" />
+                        <span class="inbox-review-status">{{ reviewStatusLabel(entry, getReviewState(entry)!.data!.status) }}</span>
                       </div>
                       <p v-if="getReviewState(entry)!.data!.reason?.trim()" class="inbox-review-reason">{{ getReviewState(entry)!.data!.reason }}</p>
                       <p v-else-if="getReviewState(entry)!.data!.status === 'rejected' && !getOrbitView(entry).reason" class="inbox-review-reason is-muted">未附带具体审核说明。</p>
@@ -929,7 +1088,7 @@ defineExpose({
                 </div>
               </div>
 
-              <div v-if="canOpenFeedback(entry) || canNavigateApprovedReview(entry) || canOpenForumDirect(entry) || canOpenMarketReview(entry)" class="inbox-entry-actions">
+              <div v-if="canOpenFeedback(entry) || canNavigateApprovedReview(entry) || canReviseForumReview(entry) || canOpenForumDirect(entry) || canOpenMarketReview(entry) || canOpenProfileAvatarEdit(entry)" class="inbox-entry-actions">
                 <n-button
                   v-if="canNavigateApprovedReview(entry)"
                   secondary
@@ -942,15 +1101,38 @@ defineExpose({
                   <template #icon><ArrowUpRight :size="14" aria-hidden="true" /></template>
                 </n-button>
                 <n-button
+                  v-else-if="canReviseForumReview(entry)"
+                  secondary
+                  size="small"
+                  class="inbox-action-btn"
+                  @click="openRejectedForumEditTarget(entry)"
+                >
+                  <template #icon><PencilLine :size="13.5" aria-hidden="true" /></template>
+                  前往修改
+                </n-button>
+                <n-button
                   v-else-if="canOpenMarketReview(entry)"
                   secondary
                   size="small"
-                  icon-placement="right"
+                  :icon-placement="isMarketReviewNeedsEdit(entry) ? 'left' : 'right'"
                   class="inbox-action-btn"
                   @click="openMarketReviewTarget(entry)"
                 >
                   {{ marketReviewActionLabel(entry) }}
-                  <template #icon><ArrowUpRight :size="14" aria-hidden="true" /></template>
+                  <template #icon>
+                    <PencilLine v-if="isMarketReviewNeedsEdit(entry)" :size="13.5" aria-hidden="true" />
+                    <ArrowUpRight v-else :size="14" aria-hidden="true" />
+                  </template>
+                </n-button>
+                <n-button
+                  v-else-if="canOpenProfileAvatarEdit(entry)"
+                  secondary
+                  size="small"
+                  class="inbox-action-btn"
+                  @click="openProfileAvatarEdit"
+                >
+                  <template #icon><PencilLine :size="13.5" aria-hidden="true" /></template>
+                  更换头像
                 </n-button>
                 <n-button
                   v-else-if="canOpenForumDirect(entry)"
@@ -1208,6 +1390,21 @@ defineExpose({
   --inbox-accent-border: var(--ds-error-border);
   --inbox-accent-bg: var(--ds-error-bg);
   --inbox-row-wash: color-mix(in srgb, var(--ds-error-bg) 52%, transparent);
+}
+
+// 待完善暖琥珀色系：与警示红「未通过」与青绿「已通过」形成清晰三元区分，日间偏暖铜琥珀、夜间偏恒星琥珀金。
+.inbox-item.is-tone-revision {
+  --inbox-accent: #b26b14;
+  --inbox-accent-border: rgb(176 104 14 / 0.42);
+  --inbox-accent-bg: rgb(186 116 20 / 0.11);
+  --inbox-row-wash: rgb(186 116 20 / 0.065);
+}
+
+:root[data-theme='dark'] .inbox-item.is-tone-revision {
+  --inbox-accent: #ffb84d;
+  --inbox-accent-border: rgb(255 184 77 / 0.44);
+  --inbox-accent-bg: rgb(255 184 77 / 0.14);
+  --inbox-row-wash: rgb(255 184 77 / 0.075);
 }
 
 .inbox-item.is-tone-approved {
@@ -1509,7 +1706,8 @@ defineExpose({
 }
 
 .inbox-orbit-node.is-target,
-.inbox-orbit-node.is-reason {
+.inbox-orbit-node.is-reason,
+.inbox-orbit-node.is-suggestions {
   --orbit-node-y: 7px;
 }
 
@@ -1608,6 +1806,16 @@ defineExpose({
   transform: translate(-50%, -50%) rotate(45deg) scale(1);
 }
 
+// 修正建议独立星轨节点：实心核心 + 轻描边光环，引导作者直接扫视可执行条目。
+.inbox-orbit-node.is-suggestions::before {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--inbox-accent);
+  border-radius: 2px;
+  background: var(--inbox-accent-bg);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
+}
+
 .inbox-orbit-node.is-signoff::before {
   width: 7px;
   height: 7px;
@@ -1664,6 +1872,68 @@ defineExpose({
 
 .inbox-orbit-reason-text {
   color: var(--ds-text-secondary);
+}
+
+.inbox-orbit-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.inbox-issue-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 70%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 82%, transparent);
+  color: var(--inbox-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.inbox-orbit-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inbox-orbit-suggestion-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--ds-text-primary);
+  font-size: 12.5px;
+  line-height: 1.58;
+}
+
+.inbox-suggestion-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 78%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 88%, transparent);
+  color: var(--inbox-accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-suggestion-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
 }
 
 .inbox-orbit-signoff {
@@ -1749,6 +2019,16 @@ defineExpose({
   background: var(--ds-error-bg);
 }
 
+.inbox-review-panel.is-revision {
+  border-color: rgb(176 104 14 / 0.42);
+  background: rgb(186 116 20 / 0.11);
+}
+
+:root[data-theme='dark'] .inbox-review-panel.is-revision {
+  border-color: rgb(255 184 77 / 0.44);
+  background: rgb(255 184 77 / 0.14);
+}
+
 .inbox-review-panel.is-approved {
   border-color: var(--ds-success-border);
   background: var(--ds-success-bg);
@@ -1782,6 +2062,14 @@ defineExpose({
 
 .inbox-review-panel.is-rejected .inbox-review-head {
   color: var(--ds-error);
+}
+
+.inbox-review-panel.is-revision .inbox-review-head {
+  color: #b26b14;
+}
+
+:root[data-theme='dark'] .inbox-review-panel.is-revision .inbox-review-head {
+  color: #ffb84d;
 }
 
 .inbox-review-panel.is-approved .inbox-review-head {

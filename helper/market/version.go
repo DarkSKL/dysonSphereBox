@@ -214,8 +214,8 @@ func EvaluateVersionChange(candidateRaw, currentRaw string, history []string) Ve
 	return VersionHigher
 }
 
-// ValidatePublishedRevision 职责：在已上架资源提交修订或发布新版本前执行本地预检；使用：由 MarketService.UpdateResource 调用；边界：同版本允许原地覆盖文件或仅改说明，高版本强制校验新文件、SHA-256 去重与更新日志。
-// 逻辑流：1. 收集历史版本并评估版本变更 => 2. 同版本直接放行 => 3. 非法/过低/重复版本返回明确业务错误 => 4. 高版本校验文件必填、更新日志与 SHA-256 去重。
+// ValidatePublishedRevision 职责：在已上架资源提交修订或发布新版本前执行本地预检；使用：由 MarketService.UpdateResource 调用；边界：同版本允许原地覆盖文件或仅改说明，高版本强制校验新文件、SHA-256 去重，更新说明门槛由服务端下发。
+// 逻辑流：1. 收集历史版本并评估版本变更 => 2. 同版本直接放行 => 3. 非法/过低/重复版本返回明确业务错误 => 4. 高版本校验文件必填与 SHA-256 去重。
 func ValidatePublishedRevision(meta api.PublishMeta, filePath string, current api.ResourceDetailDTO) error {
 	history := make([]string, 0, len(current.Versions))
 	for _, version := range current.Versions {
@@ -239,9 +239,6 @@ func ValidatePublishedRevision(meta api.PublishMeta, filePath string, current ap
 		trimmedCode := strings.TrimSpace(meta.BlueprintCode)
 		if trimmedPath == "" && trimmedCode == "" {
 			return Failure("fileRequired", "发布新版本需上传新版本文件或粘贴新编码")
-		}
-		if LogicalTextLength(strings.TrimSpace(meta.Changelog)) < 2 {
-			return Failure("changelogRequired", "发布新版本请填写更新日志（至少 2 个字）")
 		}
 		if trimmedCode != "" {
 			normalized, err := InlineCode(meta.ResourceType, trimmedCode)

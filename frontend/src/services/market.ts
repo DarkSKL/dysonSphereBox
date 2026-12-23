@@ -1,4 +1,5 @@
 import {loadCommunityBootstrap} from './community'
+import {parseModerationFeedback, type ModerationFeedback, DEFAULT_MARKET_PRECHECK, checkMarketPrecheck, resolveModerationThresholds} from '../utils/moderation-feedback'
 import {computed, ref, shallowRef, watch} from 'vue'
 import * as bridge from '../../wailsjs/go/market/MarketService'
 import {market as marketModels} from '../../wailsjs/go/models'
@@ -10,7 +11,7 @@ import {FORUM_EMOJI_KEY_PATTERN} from '../utils/forum-emojis'
 export {formatForumEmojiToken as formatMarketEmoji} from '../utils/forum-emojis'
 import type {ForumSelectedLocalFile} from '../types/forum'
 import type {
-  LibraryCandidate, MarketCategory, MarketDraft, MarketImport, MarketPage, MarketShare, MarketTarget,
+  DeleteResourceResult, LibraryCandidate, MarketCategory, MarketDraft, MarketImport, MarketOverview, MarketPage, MarketShare, MarketTarget,
   MarketDraftImage, MarketExistingImage, MarketLocalImage, MarketMediaDTO, MarketReviewImageDraft,
   MarketHideReviewResult, MarketLimits, MarketLocalImportRecord, MarketModerationReviewTarget, MarketReviewSubmitInput,
   ModMetaItem, ModPack, MyResourcesQuery, PublishResult, ResourceDetail, ResourceQuery, ResourceReviewDTO,
@@ -205,12 +206,14 @@ export function buildMarketMediaUrl(mediaId: number): string {
 }
 
 export class MarketError extends Error {
-  constructor(readonly reason: string, message: string) { super(message) }
+  constructor(readonly reason: string, message: string, readonly moderation?: ModerationFeedback) { super(message) }
 }
 
 /** 解析市场服务的拒绝值，保留可供视觉层判断的服务状态、鉴权和审核原因。 */
 export function marketError(error: unknown): MarketError {
   if (error instanceof MarketError) return error
+  const blocked = parseModerationFeedback(error)
+  if (blocked) return new MarketError(blocked.errorCode, blocked.reason, blocked)
   const raw = error instanceof Error ? error.message : String(error)
   try {
     const value: unknown = JSON.parse(raw)
@@ -280,8 +283,10 @@ export const marketRepository = {
     call(() => bridge.ListReviews(key(), q.id, q.page, q.pageSize, q.sort)) as Promise<MarketPage<ResourceReviewDTO>>),
   mine: resource('mine', (q: MyResourcesQuery) =>
     authenticated(session => bridge.MyResources(session, q.page, q.pageSize, q.state, q.keyword ?? '')) as Promise<MarketPage<ResourceSummary>>),
-  overview: resource('overview', (_: true, force): Promise<marketModels.Overview> => {
-    const cached = force ? undefined : queryClient.getQueryData<marketModels.Overview>(['market', marketScope.value, 'overview', true])
+  overview: resource('overview', (_: true, force): Promise<MarketOverview> => {
+    // 未打开的主页只会被标记失效，下次进入不能继续复用写入前的配额与计数。
+    const state = queryClient.getQueryState<MarketOverview>(['market', marketScope.value, 'overview', true])
+    const cached = force || state?.isInvalidated ? undefined : state?.data
     return cached ? Promise.resolve(cached) : authenticated(session => bridge.MyOverview(session))
   }),
   modMeta: resource('mods', (_: true) => call(() => bridge.GetModMarketMeta(key()))),
@@ -311,6 +316,35 @@ async function refreshResource(id: number, reviews = false): Promise<void> {
     refreshResourceLists(), repo.detail.refresh(id),
     ...(reviews ? [repo.reviews.refresh(undefined, q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id)] : []),
   ])
+}
+
+// =============== 作者作品管理 ===============
+// 说明：下架和恢复保留作者详情。删除及版务处置直接清空不可见的查询，避免再次请求已移除的内容。
+function removeResourceDetail(id: number): void {
+  queryClient.removeQueries(repo.detail.filter(id))
+  removeResourcePreviews(id)
+  queryClient.removeQueries({...repo.reviews.filter(), predicate: q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id})
+}
+
+/** 只在原会话写入成功后刷新作品、配额、市场统计及对应的资源详情。 */
+async function changeResourceVisibility(id: number, action: typeof bridge.WithdrawResource): Promise<PublishResult> {
+  const result = await authenticated(session => action(session, id))
+  removeResourcePreviews(id)
+  await Promise.all([refreshResource(id), repo.modMeta.refresh()])
+  return result
+}
+
+/** 旧版下架入口也只使用可恢复的作者下架接口。 */
+function withdrawResource(id: number): Promise<PublishResult> {
+  return changeResourceVisibility(id, bridge.WithdrawResource)
+}
+
+/** 彻底删除由桌面服务校验回执，成功后清空该资源各版本的本地预览与详情。 */
+async function deleteResource(id: number): Promise<DeleteResourceResult> {
+  const result = await authenticated(session => bridge.DeleteResource(session, id))
+  removeResourceDetail(id)
+  await Promise.all([refreshResourceLists(), repo.modMeta.refresh()])
+  return result
 }
 
 /** 以会话和资源编号投影待审回执，避免仅可见评价的公开分页覆盖本人的审核状态。 */
@@ -364,9 +398,7 @@ export async function moderateTakeDownResource(id: number, reason: string): Prom
   if (result?.id !== id || result.state !== 'takenDown') {
     throw new MarketError('invalidData', '未能确认资源下架状态，请刷新后重试')
   }
-  queryClient.removeQueries(repo.detail.filter(id))
-  removeResourcePreviews(id)
-  queryClient.removeQueries({...repo.reviews.filter(), predicate: q => (q.queryKey[3] as ReviewsQuery | undefined)?.id === id})
+  removeResourceDetail(id)
   await refreshResourceLists()
   return result
 }
@@ -393,12 +425,27 @@ export async function moderateHideReview(
   return {...result, target, state: 'hidden'}
 }
 
+// 在当前市场作用域合并默认值，允许服务端把单项门槛设为零。
+export function marketPrecheckLimits(limits?: MarketLimits | null) {
+  return resolveModerationThresholds(DEFAULT_MARKET_PRECHECK, limits?.precheck)
+}
+
 /** 仅序列化草稿 meta，文件和封面路径单独交给本机 Go 服务处理。 */
 async function publish(draft: MarketDraft): Promise<PublishResult> {
-  const {id, meta, file, cover, descriptionImages} = draft
+  const {id, meta, file, cover, coverPreset, descriptionImages} = draft
+  const session = requireMarketLogin()
+  const [limits, current] = await Promise.all([
+    marketRepository.limits.load(true).catch(() => undefined),
+    id ? marketRepository.detail.load(id).catch(() => undefined) : undefined,
+  ])
+  if (session !== key()) throw new MarketError('stale', '账号或服务器已切换')
+  const newVersion = Boolean(current && (current.state === 'visible' || current.versions?.length) &&
+    (file || meta.blueprintCode?.trim()) && evaluateMarketVersionChange(meta.versionLabel, current) === 'higher')
+  const blocked = checkMarketPrecheck({...meta, newVersion}, marketPrecheckLimits(limits))
+  if (blocked) throw new MarketError(blocked.errorCode, blocked.reason, blocked)
   const images = descriptionImages.filter((image): image is MarketLocalImage => image.kind === 'local')
   const input = new marketModels.PublishInput({
-    meta, filePath: file?.path ?? '', coverPath: cover?.path ?? '',
+    meta: {...meta, coverPreset}, filePath: file?.path ?? '', coverPath: cover?.path ?? '',
     descriptionImages: images.map(({slot, filePath}) => ({slot, filePath})),
   })
   const result = await authenticated(session => id
@@ -484,12 +531,9 @@ export const marketActions = {
   },
   getCoverURL: (item: ResourceSummary): Promise<string> => item.hasCover
     ? call(() => bridge.GetCoverURL(key(), item.id, item.coverVersion ?? '')) : Promise.resolve(''),
-  async takeDownResource(id: number) {
-    const result = await authenticated(session => bridge.TakeDownResource(session, id))
-    removeResourcePreviews(id)
-    await refreshResource(id)
-    return result
-  },
+  withdrawResource, deleteResource,
+  restoreResource: (id: number): Promise<PublishResult> => changeResourceVisibility(id, bridge.RestoreResource),
+  takeDownResource: withdrawResource,
   async setResourceLike(id: number, liked: boolean) {
     const scope = marketScope.value
     const result = await authenticated(session => bridge.SetResourceLike(session, id, liked))
@@ -624,7 +668,7 @@ export function releaseMarketImages(images: readonly MarketReviewImageDraft[]): 
 
 // =============== 发布草稿与分享工具 ===============
 export function createMarketDraft(kind: ResourceType, item?: ResourceDetail): MarketDraft {
-  return {id: item?.id ?? 0, file: null, cover: null, descriptionImages: (item?.descriptionImages ?? []).map(existingMarketImage), meta: {
+  return {id: item?.id ?? 0, file: null, cover: null, coverPreset: item?.hasCover ? '' : item?.coverPreset ?? '', descriptionImages: (item?.descriptionImages ?? []).map(existingMarketImage), meta: {
     requestId: createForumRequestId(), resourceType: item?.resourceType ?? kind, source: item?.source ?? 'upload',
     title: item?.title ?? '', summary: item?.summary ?? '', description: item?.description ?? '',
     categoryId: item?.categoryId ?? 0, modCategoryIds: [...(item?.modCategoryIds ?? [])], tags: [...(item?.tags ?? [])],

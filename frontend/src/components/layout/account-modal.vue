@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import {ArrowRight, Camera, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Mail, PencilLine, Phone, RefreshCw, ShieldCheck, UserRound, X} from '@lucide/vue'
+import {ArrowRight, Camera, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Mail, PencilLine, Phone, RefreshCw, ShieldCheck, UserRound, X} from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import AvatarCropperModal from '../common/avatar-cropper-modal.vue'
 import DefaultAvatarPicker from '../common/default-avatar-picker.vue'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 import {usePreloadedAvatar} from '../../composables/usePreloadedAvatar'
 import {
   AccountApiError,
   accountAutoLoginInProgress,
+  accountAvatarReview,
   accountAvatarUploading,
   accountIsAuthenticated,
   accountIsSyncing,
@@ -23,11 +25,13 @@ import {
   bootstrapAccountSession,
   changeAccountPassword,
   consumeAccountModalTarget,
+  fetchAccountAvatarReviewPreview,
   fetchCaptcha,
   fetchDefaultAvatars,
   loginAccount,
   logoutAccount,
   normalizeAccountEmail,
+  refreshAccountAvatarReview,
   refreshAccountSession,
   registerAccount,
   resetAccountPassword,
@@ -41,6 +45,7 @@ import {
 } from '../../pages/services/account'
 import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {useCropImagePicker} from '../../composables/useCropImagePicker'
+import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 
 interface AccountModalProps {
   readonly open: boolean
@@ -121,8 +126,15 @@ const titleId = computed(() => (
 const displayName = computed(() => user.value?.nickName || user.value?.userName || '')
 // 自愿改密可返回账号信息；登录后被要求强制改密时不提供返回入口
 const canLeavePasswordChange = computed(() => isAuthenticated.value && !accountNeedsPasswordChange.value)
-// 改密校验“不含用户名”时，恢复会话后登录输入框为空，改用当前用户的登录名
-const passwordAccountName = computed(() => username.value.trim() || user.value?.userName || '')
+// 改密校验“不含用户名”时优先使用当前用户的真实登录名；缺失时仅在输入不含 @ 时回退登录框文本，避免邮箱参与用户名校验。
+const passwordAccountName = computed(() => {
+  const currentUserName = user.value?.userName?.trim()
+  if (currentUserName) return currentUserName
+  const loginInput = username.value.trim()
+  return loginInput.includes('@') ? '' : loginInput
+})
+// 登录模式单框自动识别：去空白输入包含 @ 时切换为邮箱图标与邮箱校验语义，注册模式保持用户名语义。
+const isLoginEmailInput = computed(() => mode.value === 'login' && username.value.trim().includes('@'))
 
 // =============== 邮箱发码倒计时与敏感草稿清理 ===============
 // 说明：在途锁和冷却以服务器、用途、归一化邮箱和绑定会话隔离。换邮箱时保留原请求的锁。
@@ -337,9 +349,70 @@ const profileKeys = ['nickName', 'phone'] as const
 type ProfileKey = typeof profileKeys[number]
 const profileDraft = reactive<Record<ProfileKey, string>>({nickName: '', phone: ''})
 const avatarUploadError = ref('')
+const profileModerationFeedback = ref<ModerationFeedback | null>(null)
+const registerModerationFeedback = ref<ModerationFeedback | null>(null)
+const pendingAvatarPreviewUrl = ref('')
+let avatarPreviewRequestSeq = 0
 const avatarCropperOpen = ref(false)
 const pendingAvatarFile = ref<File | null>(null)
 const isUploadingAvatar = accountAvatarUploading
+
+// =============== 头像异步审核与待审缩略图 ===============
+// 说明：头像审核处于 pending / manual 时主体继续展示当前生效头像，仅在旁侧呈现轻提示与通过 Wails 安全拉取的待审缩略图；
+//       审核为 rejected 时展示结构化原因与修正建议，引导重新选择合规头像或官方预设。
+const avatarReview = accountAvatarReview
+const isAvatarReviewPending = computed(() => (
+  avatarReview.value?.status === 'pending' || avatarReview.value?.status === 'manual'
+))
+const isAvatarReviewRejected = computed(() => avatarReview.value?.status === 'rejected')
+const avatarReviewBadgeText = computed(() => (
+  avatarReview.value?.status === 'manual' ? '新头像人工复核中' : '新头像审核中'
+))
+
+watch(() => profileDraft.nickName, () => {
+  if (profileModerationFeedback.value) profileModerationFeedback.value = null
+})
+watch(username, () => {
+  if (registerModerationFeedback.value) registerModerationFeedback.value = null
+})
+
+watch(
+  () => [props.open, isAuthenticated.value, accountSessionKey.value, mode.value] as const,
+  ([open, authed, sessionKey, currentMode]) => {
+    if (!open || !authed || !sessionKey) return
+    if (currentMode === 'login' || currentMode === 'editProfile') {
+      void refreshAccountAvatarReview().catch(() => {})
+    }
+  },
+  {immediate: true},
+)
+
+watch(
+  () => [
+    props.open,
+    isAuthenticated.value,
+    accountSessionKey.value,
+    avatarReview.value?.reviewId ?? 0,
+    avatarReview.value?.status ?? '',
+  ] as const,
+  async ([open, authed, sessionKey, reviewId, status]) => {
+    const seq = ++avatarPreviewRequestSeq
+    if (!open || !authed || !sessionKey || (status !== 'pending' && status !== 'manual') || reviewId <= 0) {
+      pendingAvatarPreviewUrl.value = ''
+      return
+    }
+    try {
+      const preview = await fetchAccountAvatarReviewPreview(reviewId)
+      if (disposed || seq !== avatarPreviewRequestSeq) return
+      pendingAvatarPreviewUrl.value = preview || ''
+    } catch {
+      if (!disposed && seq === avatarPreviewRequestSeq) {
+        pendingAvatarPreviewUrl.value = ''
+      }
+    }
+  },
+  {immediate: true},
+)
 watch(avatarCropperOpen, (open) => {
   if (!open) pendingAvatarFile.value = null
 })
@@ -370,6 +443,9 @@ const isAvatarSwitching = computed(() => avatarLoading.value && avatarHasLoadedR
 watch(isAuthenticated, (authenticated) => {
   if (!authenticated) {
     avatarUploadError.value = ''
+    profileModerationFeedback.value = null
+    registerModerationFeedback.value = null
+    pendingAvatarPreviewUrl.value = ''
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
     profileAvatarDraft.value = ''
@@ -625,16 +701,25 @@ onBeforeUnmount(() => {
 })
 
 // =============== 模式切换与验证码 ===============
-// 说明：登录、注册与重置密码切换时清空密码和验证码草稿并刷新一次性图形验证码。
+// 说明：登录、注册与重置密码切换时清空密码和验证码草稿并刷新一次性图形验证码；
+//       登录切注册时若输入含 @ 则清空，登录切忘记密码时若输入为有效邮箱且找回邮箱为空则自动预填。
 const toggleMode = (): void => {
   if (isSubmitting.value) return
-  mode.value = mode.value === 'login' ? 'register' : 'login'
+  const nextMode = mode.value === 'login' ? 'register' : 'login'
+  if (nextMode === 'register' && username.value.includes('@')) {
+    username.value = ''
+  }
+  registerModerationFeedback.value = null
+  mode.value = nextMode
   clearSensitiveInputs()
   emailPrefilledFromLegacy.value = false
 }
 
 const startResetPassword = (): void => {
   if (isSubmitting.value) return
+  if (!emailInput.value.trim() && isEmailLocallyValid(username.value)) {
+    emailInput.value = normalizeAccountEmail(username.value)
+  }
   mode.value = 'resetPassword'
   clearSensitiveInputs()
   emailPrefilledFromLegacy.value = false
@@ -791,7 +876,7 @@ const formatAccountSubmitError = (error: unknown): string => {
 }
 
 // =============== 表单提交 ===============
-// 说明：按契约执行登录、邮箱验证注册、邮箱重置密码、首次绑定邮箱与原密码改密；敏感输入成功后立即清空。
+// 说明：按契约执行用户名/已绑定邮箱登录、邮箱验证注册、邮箱重置密码、首次绑定邮箱与原密码改密；敏感输入成功后立即清空。
 const submit = async (): Promise<void> => {
   if (isSubmitting.value || isSendingEmailCode.value) return
 
@@ -869,7 +954,7 @@ const submit = async (): Promise<void> => {
       clearSensitiveInputs()
       emailInput.value = ''
       mode.value = 'login'
-      message.success('密码已重置，请使用用户名和新密码重新登录。')
+      message.success('密码已重置，请使用用户名或邮箱和新密码重新登录。')
     } catch (error) {
       if (reqSeq !== submitRequestSeq) return
       message.error(formatAccountSubmitError(error))
@@ -880,8 +965,17 @@ const submit = async (): Promise<void> => {
   }
 
   const accountName = username.value.trim()
-  if (mode.value !== 'changePassword' && !accountName) {
+  const isLoginEmail = mode.value === 'login' && accountName.includes('@')
+  if (mode.value === 'login' && !accountName) {
+    message.warning('请输入用户名或邮箱。')
+    return
+  }
+  if (mode.value === 'register' && !accountName) {
     message.warning('请输入用户名。')
+    return
+  }
+  if (isLoginEmail && !isEmailLocallyValid(accountName)) {
+    message.warning('请输入有效的邮箱地址。')
     return
   }
   if (mode.value !== 'changePassword' && !password.value) {
@@ -932,6 +1026,7 @@ const submit = async (): Promise<void> => {
 
   const reqSeq = ++submitRequestSeq
   isSubmitting.value = true
+  registerModerationFeedback.value = null
   try {
     if (mode.value === 'register') {
       const selectedHeaderImg = registerAvatarUrl.value.trim()
@@ -972,8 +1067,9 @@ const submit = async (): Promise<void> => {
       return
     }
 
+    const loginIdentifier = isLoginEmail ? normalizeAccountEmail(accountName) : accountName
     const result = await loginAccount({
-      username: accountName,
+      username: loginIdentifier,
       password: password.value,
       ...(usedLoginCaptcha && captchaInfo.value
         ? {captcha: captchaValue.value.trim(), captchaId: captchaInfo.value.captchaId}
@@ -991,10 +1087,14 @@ const submit = async (): Promise<void> => {
     emit('close')
   } catch (error) {
     if (reqSeq !== submitRequestSeq) return
+    const blocked = (error instanceof AccountApiError ? error.moderation : null) ?? parseModerationFeedback(error)
+    if (mode.value === 'register' && blocked) {
+      registerModerationFeedback.value = blocked
+    }
     if (accountNeedsPasswordChange.value) {
       clearSensitiveInputs()
       mode.value = 'changePassword'
-    } else {
+    } else if (!(mode.value === 'register' && blocked)) {
       message.error(formatAccountSubmitError(error))
     }
     if (usedLoginCaptcha) await refreshCaptcha()
@@ -1040,6 +1140,7 @@ const startEditProfile = (): void => {
   for (const key of profileKeys) profileDraft[key] = current[key] ?? ''
   profileAvatarDraft.value = current.headerImg ?? ''
   avatarUploadError.value = ''
+  profileModerationFeedback.value = null
   retryAvatarLoad()
   mode.value = 'editProfile'
 }
@@ -1084,13 +1185,13 @@ const uploadCroppedAvatar = async (file: File): Promise<void> => {
   if (isSubmitting.value || isUploadingAvatar.value) return
   avatarUploadError.value = ''
   try {
-    const updatedUser = await uploadAccountAvatar(file)
-    // 自定义裁剪上传立即落库，同步清空未保存的官方头像预览草稿，防止后续点击保存资料误覆盖新头像。
+    const {user: updatedUser, pendingAvatar} = await uploadAccountAvatar(file)
+    // 同步已生效头像并清空未保存的预设草稿，待审时服务端返回原头像。
     profileAvatarDraft.value = updatedUser?.headerImg ?? user.value?.headerImg ?? ''
     retryAvatarLoad()
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
-    message.success('头像已上传并保存。')
+    message.success(pendingAvatar ? '头像已提交审核。' : '头像已上传并保存。')
   } catch (error) {
     avatarUploadError.value = `头像上传失败：${error instanceof Error ? error.message : String(error)} 可重新选择图片重试。`
     message.error(avatarUploadError.value)
@@ -1106,6 +1207,7 @@ const backToProfile = (): void => {
   if (isSubmitting.value || isSendingEmailCode.value) return
   clearSensitiveInputs()
   profileAvatarDraft.value = ''
+  profileModerationFeedback.value = null
   emailPrefilledFromLegacy.value = false
   mode.value = 'login'
 }
@@ -1140,6 +1242,7 @@ const saveProfile = async (): Promise<void> => {
   }
 
   isSubmitting.value = true
+  profileModerationFeedback.value = null
   try {
     // updateSelfInfo 内部完成统一刷新；返回空表示资料已保存但最新用户读取失败。
     const updated = await updateSelfInfo(changes)
@@ -1149,7 +1252,12 @@ const saveProfile = async (): Promise<void> => {
     profileAvatarDraft.value = ''
     mode.value = isAuthenticated.value && accountNeedsPasswordChange.value ? 'changePassword' : 'login'
   } catch (error) {
-    message.error(error instanceof Error ? error.message : String(error))
+    const blocked = (error instanceof AccountApiError ? error.moderation : null) ?? parseModerationFeedback(error)
+    if (blocked) {
+      profileModerationFeedback.value = blocked
+    } else {
+      message.error(error instanceof Error ? error.message : String(error))
+    }
   } finally {
     isSubmitting.value = false
   }
@@ -1227,7 +1335,7 @@ const signOut = async (): Promise<void> => {
                 <h2 v-else-if="mode === 'changePassword'" id="account-password-title">修改密码</h2>
                 <h2 v-else id="account-edit-title">编辑资料</h2>
                 <p v-if="isShowingProfile">管理你的工程师档案与登录安全。</p>
-                <p v-else-if="mode === 'login'">使用用户名登录后继续管理你的戴森球工程。</p>
+                <p v-else-if="mode === 'login'">使用用户名或已绑定邮箱登录后继续管理你的戴森球工程。</p>
                 <p v-else-if="mode === 'register'">通过邮箱验证码创建你的工程师档案。</p>
                 <p v-else-if="mode === 'resetPassword'">仅支持此前验证过的邮箱；历史未验证邮箱不可用，若无法找回请联系管理员。</p>
                 <p v-else-if="mode === 'bindEmail'">验证并绑定邮箱后可用于找回密码，绑定后不可修改或解绑。</p>
@@ -1263,11 +1371,46 @@ const signOut = async (): Promise<void> => {
                     </span>
                   </span>
                   <div class="account-profile-identity">
-                    <strong :title="displayName">{{ displayName || ((isLoadingUser || accountAutoLoginInProgress) ? '正在自动登录验证…' : '暂未连接账号服务器') }}</strong>
+                    <div class="account-identity-heading">
+                      <strong :title="displayName">{{ displayName || ((isLoadingUser || accountAutoLoginInProgress) ? '正在自动登录验证…' : '暂未连接账号服务器') }}</strong>
+                      <span v-if="isAvatarReviewPending" class="account-avatar-review-pill">
+                        <Clock3 :size="11" :stroke-width="2" aria-hidden="true" />
+                        <span>{{ avatarReviewBadgeText }}</span>
+                      </span>
+                    </div>
                     <span v-if="user?.userName">@{{ user.userName }}</span>
                     <span v-else-if="accountSessionStatus === 'offline'">{{ accountLastError || '网络恢复后将自动重连，也可手动重试。' }}</span>
                   </div>
                 </div>
+
+                <!-- ~ 头像异步审核状态条：待审展示待审缩略图与同步说明；未通过展示原因与修正建议 -->
+                <div v-if="user && isAvatarReviewPending" class="account-avatar-pending-strip" role="status">
+                  <img
+                    v-if="pendingAvatarPreviewUrl"
+                    :src="pendingAvatarPreviewUrl"
+                    class="account-pending-thumb"
+                    alt="待审核的新头像缩略图"
+                  />
+                  <div class="account-pending-copy">
+                    <strong>{{ avatarReviewBadgeText }}</strong>
+                    <span>通过后自动更新，结果同步至消息中心</span>
+                  </div>
+                </div>
+
+                <ModerationGuidanceCard
+                  v-else-if="user && isAvatarReviewRejected && avatarReview"
+                  :tone="avatarReview.rejectKind === 'quality' ? 'revision' : 'violation'"
+                  title="新头像审核未通过"
+                  :reason="avatarReview.reason || '当前提交的自定义头像未通过审核，请重新选择合规头像。'"
+                  :suggestions="avatarReview.suggestions"
+                  :issue-tags="avatarReview.issueTags"
+                  compact
+                  role="status"
+                >
+                  <template #actions>
+                    <button type="button" class="account-inline-action" @click="startEditProfile">重新选择头像</button>
+                  </template>
+                </ModerationGuidanceCard>
 
                 <!-- ~ 邮箱验证状态行：已绑定只读，未绑定提供首次绑定入口 -->
                 <div v-if="user" class="account-email-banner" :class="{'is-verified': Boolean(verifiedEmail)}">
@@ -1341,6 +1484,10 @@ const signOut = async (): Promise<void> => {
                     <div class="account-avatar-editor-title">
                       <strong>{{ selectedEditDefaultAvatar?.name || '自定义头像' }}</strong>
                       <span v-if="hasUnsavedAvatarDraft" class="account-avatar-draft-state">待保存</span>
+                      <span v-else-if="isAvatarReviewPending" class="account-avatar-review-pill">
+                        <Clock3 :size="11" :stroke-width="2" aria-hidden="true" />
+                        <span>{{ avatarReviewBadgeText }}</span>
+                      </span>
                     </div>
                     <p aria-live="polite" :role="avatarUploadError ? 'alert' : undefined">
                       {{
@@ -1351,13 +1498,40 @@ const signOut = async (): Promise<void> => {
                               ? '头像加载失败，可点击头像重新上传或选用下方预设。'
                               : hasUnsavedAvatarDraft
                                 ? '预览已更新，点击底部保存资料后生效。'
-                                : defaultAvatars.length > 0 || isLoadingDefaultAvatars
-                                  ? '点击头像可裁剪上传自定义图片，或在下方切换预设。'
-                                  : '点击头像选图并支持 1:1 裁剪，确认后自动保存。')
+                                : isAvatarReviewPending
+                                  ? '当前仍展示原生效头像，点击头像可重新裁剪或切换下方预设。'
+                                  : defaultAvatars.length > 0 || isLoadingDefaultAvatars
+                                    ? '点击头像可裁剪上传自定义图片，或在下方切换预设。'
+                                    : '点击头像选图并支持 1:1 裁剪，确认后自动保存。')
                       }}
                     </p>
                   </div>
                 </div>
+
+                <!-- ~ 编辑资料态头像审核反馈：待审展示轻量缩略图条，未通过展示驳回原因与修正建议 -->
+                <div v-if="isAvatarReviewPending" class="account-avatar-pending-strip" role="status">
+                  <img
+                    v-if="pendingAvatarPreviewUrl"
+                    :src="pendingAvatarPreviewUrl"
+                    class="account-pending-thumb"
+                    alt="待审核的新头像缩略图"
+                  />
+                  <div class="account-pending-copy">
+                    <strong>{{ avatarReviewBadgeText }}</strong>
+                    <span>通过后自动更新，结果同步至消息中心</span>
+                  </div>
+                </div>
+
+                <ModerationGuidanceCard
+                  v-else-if="isAvatarReviewRejected && avatarReview"
+                  :tone="avatarReview.rejectKind === 'quality' ? 'revision' : 'violation'"
+                  title="上次提交的自定义头像未通过审核"
+                  :reason="avatarReview.reason || '请重新裁剪上传合规清晰的头像图片，或直接选用下方官方预设头像。'"
+                  :suggestions="avatarReview.suggestions"
+                  :issue-tags="avatarReview.issueTags"
+                  compact
+                  role="status"
+                />
 
                 <!-- ~ 官方默认头像快速切换：仅更新本地预览草稿，点击保存资料时统一提交 -->
                 <DefaultAvatarPicker
@@ -1372,11 +1546,21 @@ const signOut = async (): Promise<void> => {
                 />
                 <label class="account-field">
                   <span>昵称</span>
-                  <span class="account-input-wrap">
+                  <span class="account-input-wrap" :class="{'is-invalid': Boolean(profileModerationFeedback)}">
                     <UserRound :size="16" :stroke-width="1.8" />
                     <input ref="firstField" v-model="profileDraft.nickName" type="text" autocomplete="nickname" maxlength="32" placeholder="1 至 32 个字符" />
                   </span>
                 </label>
+
+                <ModerationGuidanceCard
+                  v-if="profileModerationFeedback"
+                  tone="violation"
+                  title="昵称未通过校验"
+                  :reason="profileModerationFeedback.reason"
+                  :suggestions="profileModerationFeedback.suggestions"
+                  compact
+                  role="alert"
+                />
                 <div class="account-field">
                   <span class="account-field-head">
                     <span>验证邮箱</span>
@@ -1495,7 +1679,7 @@ const signOut = async (): Promise<void> => {
               <!-- * 说明：通过已验证邮箱 + 图形验证码发码 + 6 位邮箱验证码设置新密码，无需原密码或登录态 -->
               <!-- * 交互：发码强制校验图形验证码，发码后展示不泄露账号存在性的通用提示 -->
               <!-- * 依赖：sendEmailCode(purpose=reset)、resetAccountPassword、refreshCaptcha -->
-              <!-- * 边界：重置成功后清空敏感草稿并返回登录视图，由用户使用用户名与新密码重新登录 -->
+              <!-- * 边界：重置成功后清空敏感草稿并返回登录视图，由用户使用用户名或邮箱与新密码重新登录 -->
               <form v-else-if="mode === 'resetPassword'" class="account-form is-dense" @submit.prevent="submit">
                 <label class="account-field">
                   <span>已验证邮箱</span>
@@ -1576,7 +1760,7 @@ const signOut = async (): Promise<void> => {
                 </label>
 
                 <div class="account-form-meta">
-                  <span>重置后请使用用户名和新密码重新登录。</span>
+                  <span>重置后请使用用户名或邮箱和新密码重新登录。</span>
                 </div>
 
                 <div class="account-form-actions">
@@ -1589,9 +1773,9 @@ const signOut = async (): Promise<void> => {
               </form>
 
               <!-- ~ 登录 / 邮箱验证注册 / 原密码修改密码 -->
-              <!-- * 说明：登录沿用按需图形验证码并提供忘记密码入口；注册要求图形验证码发邮箱码后提交注册；改密沿用旧密码流程 -->
+              <!-- * 说明：登录支持用户名或已绑定邮箱单框自动识别，沿用按需图形验证码并提供忘记密码入口；注册要求图形验证码发邮箱码后提交注册；改密沿用旧密码流程 -->
               <!-- * 依赖：loginAccount、sendEmailCode(purpose=register)、registerAccount、changeAccountPassword -->
-              <!-- * 边界：注册提交只发送 email 与 emailCode，不再提交图形验证码 -->
+              <!-- * 边界：登录输入含 @ 时先做本地邮箱校验与归一化；注册提交只发送 email 与 emailCode，不再提交图形验证码 -->
               <form v-else class="account-form" :class="{'is-dense': isDenseAuthForm}" @submit.prevent="submit">
                 <!-- ~ 注册默认头像预选：拉取期显示同高度 8 格圆形 loading 占位，成功后自动随机预选 1 张，旧服或断网时静默隐藏 -->
                 <DefaultAvatarPicker
@@ -1604,13 +1788,48 @@ const signOut = async (): Promise<void> => {
                   :disabled="isSubmitting"
                 />
 
-                <label v-if="mode !== 'changePassword'" class="account-field">
-                  <span>用户名</span>
+                <label v-if="mode === 'login'" class="account-field">
+                  <span>用户名 / 邮箱</span>
                   <span class="account-input-wrap">
-                    <UserRound :size="16" :stroke-width="1.8" />
-                    <input ref="firstField" v-model="username" type="text" autocomplete="username" placeholder="4 至 32 位字母、数字或下划线" />
+                    <span class="account-input-prefix" :class="{'is-email': isLoginEmailInput}" aria-hidden="true">
+                      <UserRound class="account-input-prefix-icon is-user" :size="16" :stroke-width="1.8" />
+                      <Mail class="account-input-prefix-icon is-mail" :size="16" :stroke-width="1.8" />
+                    </span>
+                    <input
+                      ref="firstField"
+                      v-model="username"
+                      type="text"
+                      autocomplete="username"
+                      maxlength="254"
+                      placeholder="请输入用户名或已绑定邮箱"
+                    />
                   </span>
                 </label>
+
+                <label v-else-if="mode === 'register'" class="account-field">
+                  <span>用户名</span>
+                  <span class="account-input-wrap" :class="{'is-invalid': Boolean(registerModerationFeedback)}">
+                    <UserRound :size="16" :stroke-width="1.8" />
+                    <input
+                      ref="firstField"
+                      v-model="username"
+                      type="text"
+                      autocomplete="username"
+                      maxlength="32"
+                      placeholder="4 至 32 位字母、数字或下划线"
+                    />
+                  </span>
+                </label>
+
+                <ModerationGuidanceCard
+                  v-if="mode === 'register' && registerModerationFeedback"
+                  tone="violation"
+                  title="用户名未通过校验"
+                  :reason="registerModerationFeedback.reason"
+                  :suggestions="registerModerationFeedback.suggestions"
+                  compact
+                  role="alert"
+                />
 
                 <label v-if="mode === 'register'" class="account-field">
                   <span>邮箱</span>
@@ -2231,6 +2450,96 @@ const signOut = async (): Promise<void> => {
   box-shadow: 0 0 0 3px var(--ds-brand-glow);
 }
 
+.account-input-wrap.is-invalid {
+  border-color: var(--ds-error);
+}
+
+.account-identity-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.account-avatar-review-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid rgb(176 104 14 / 0.4);
+  border-radius: 3px;
+  background: rgb(186 116 20 / 0.11);
+  color: #b26b14;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .account-avatar-review-pill {
+  border-color: rgb(255 184 77 / 0.42);
+  background: rgb(255 184 77 / 0.13);
+  color: #ffb84d;
+}
+
+.account-avatar-pending-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgb(176 104 14 / 0.34);
+  border-left: 2.5px solid #b26b14;
+  border-radius: 4px;
+  background: rgb(186 116 20 / 0.08);
+}
+
+:root[data-theme='dark'] .account-avatar-pending-strip {
+  border-color: rgb(255 184 77 / 0.34);
+  border-left-color: #ffb84d;
+  background: rgb(255 184 77 / 0.1);
+}
+
+.account-pending-thumb {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid rgb(176 104 14 / 0.42);
+  border-radius: 50%;
+  background: var(--ds-bg-panel-elevated);
+  object-fit: cover;
+}
+
+:root[data-theme='dark'] .account-pending-thumb {
+  border-color: rgb(255 184 77 / 0.45);
+}
+
+.account-pending-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  strong {
+    color: #b26b14;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+
+  span {
+    color: var(--ds-text-secondary);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+}
+
+:root[data-theme='dark'] .account-pending-copy strong {
+  color: #ffb84d;
+}
+
 .account-input-wrap input {
   min-width: 0;
   flex: 1;
@@ -2249,6 +2558,37 @@ const signOut = async (): Promise<void> => {
 
 .account-input-wrap > svg {
   flex: 0 0 16px;
+}
+
+// 登录单框前缀图标槽位：固定 16px 方形占位，通过纯 CSS 透明度与缩放实现用户名/邮箱图标平滑切换且零抖动。
+.account-input-prefix {
+  position: relative;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  place-items: center;
+  transition: color 160ms ease;
+}
+
+.account-input-prefix.is-email {
+  color: var(--ds-brand);
+}
+
+.account-input-prefix-icon {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.account-input-prefix-icon.is-mail,
+.account-input-prefix.is-email .account-input-prefix-icon.is-user {
+  opacity: 0;
+  transform: scale(0.84);
+}
+
+.account-input-prefix.is-email .account-input-prefix-icon.is-mail {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .account-input-wrap input::placeholder {
@@ -3040,6 +3380,11 @@ const signOut = async (): Promise<void> => {
   animation: none;
 }
 
+:global(.ds-page-animations-off) .account-input-prefix,
+:global(.ds-page-animations-off) .account-input-prefix-icon {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .account-art,
   .account-art-copy,
@@ -3049,8 +3394,18 @@ const signOut = async (): Promise<void> => {
   .account-submit,
   .account-submit svg,
   .account-code-send,
-  .account-inline-action {
+  .account-inline-action,
+  .account-input-prefix {
     transition: none;
+  }
+
+  .account-input-prefix-icon {
+    transition: opacity 120ms ease;
+  }
+
+  .account-input-prefix-icon.is-mail,
+  .account-input-prefix.is-email .account-input-prefix-icon.is-user {
+    transform: none;
   }
 
   .account-art.is-moving-to-register,

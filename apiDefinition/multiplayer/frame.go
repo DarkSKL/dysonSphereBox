@@ -15,6 +15,9 @@ import (
 // 职责：描述服务器控制面端点相对路径；使用：SocketURL 拼接服务器地址；边界：router-prefix 为空时即该路径，x-token 走请求头不放 URL。
 const APIURLSocket = "/client/multiplayer/v3/socket"
 
+// CodeBadRoomName 职责：标识房名无效；使用：解析创建房间回复；边界：旧服务器可不返回审核详情。
+const CodeBadRoomName = 20212
+
 // SocketURL 把应用服务器 HTTP 地址转换为控制链路 WebSocket 地址。
 // 职责：http→ws、https→wss 并拼接 APIURLSocket；使用：控制器每次拨号前调用；边界：只接受 http/https/ws/wss，其他协议返回错误。
 func SocketURL(baseURL string) (string, error) {

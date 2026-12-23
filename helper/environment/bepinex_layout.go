@@ -216,12 +216,22 @@ func hasValidPayload(result ModPackageInspection) bool {
 	if result.DLLCount > 0 {
 		return true
 	}
-	for _, bucket := range []string{"patchers", "monomod", "core", "config"} {
-		if result.BucketCounts[bucket] > 0 {
+	for bucket, count := range result.BucketCounts {
+		if count > 0 && isModPayloadBucket(bucket) {
 			return true
 		}
 	}
 	return false
+}
+
+// isModPayloadBucket 职责：识别现有包规则中可独立提供无 DLL 载荷的目录；使用：包检查和首次同步候选筛选；边界：普通 plugins 文件没有该资格。
+func isModPayloadBucket(bucket string) bool {
+	switch bucket {
+	case "patchers", "monomod", "core", "config":
+		return true
+	default:
+		return false
+	}
 }
 
 // 职责：按受管子目录统计组件数量。使用：向预览报告整合包。边界：配置与普通数据文件不单独计数。

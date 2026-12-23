@@ -23,6 +23,10 @@ import StarterKit from '@tiptap/starter-kit'
 import {EditorContent, useEditor} from '@tiptap/vue-3'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {inferAutoCoverPreset, useForumCoverPresets} from '../../composables/forum/useForumCoverPresets'
+import {changeForumPostCover} from '../../composables/forum/useForumPostCover'
+import type {ForumResolvedCoverState} from '../../types/forum'
+import {useForumDraftResources} from '../../composables/forum/useForumDraftResources'
 import {useForumBindingSync} from '../../composables/forum/useForumBindingSync'
 import {useForumImageDrop, type ForumImageInsertTarget} from '../../composables/forum/useForumImageDrop'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
@@ -48,6 +52,10 @@ import {
   isImageResourceSlot,
   isNumericResourceSlot,
   isTakenDownSlot,
+  countCodexRefs,
+  formatCodexToken,
+  inspectForumRichMarkdown,
+  replaceForumEmbedSlot,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
 } from '../../utils/forum-markdown'
@@ -60,18 +68,38 @@ import {
   type ForumTextStyleChange,
 } from '../../utils/forum-text-style'
 import {formatFileSize} from '../../utils/format'
+import {
+  checkForumPostPrecheck,
+  countEffectiveChars,
+  DEFAULT_FORUM_PRECHECK,
+  resolveModerationThresholds,
+  type ModerationFeedback,
+} from '../../utils/moderation-feedback'
+import {
+  studioWidthMode,
+  toggleStudioWidthMode,
+  type StudioRevisionFeedback,
+} from '../../composables/community/useCreatorStudio'
 import type {MuteStatus} from '../../types/cocreator'
-import ForumMuteBanner from './forum-mute-banner.vue'
 import {forumColumnsExtensions} from './forum-editor-columns'
 import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import ForumBodyRenderer from './forum-body-renderer.vue'
 import ForumCoverPicker from './forum-cover-picker.vue'
+import ForumCoverPresetModal from './forum-cover-preset-modal.vue'
 import ForumEditorBubbleMenu, {type BubbleSourceAction} from './forum-editor-bubble-menu.vue'
 import ForumEditorInspector from './forum-editor-inspector.vue'
 import ForumEditorOutline from './forum-editor-outline.vue'
 import ForumEditorToolbar, {type SourceFormatPayload} from './forum-editor-toolbar.vue'
 import {ForumEmojiNode} from './forum-emoji-node'
+import type {ForumCodexRef, ForumEmbedDraft, ForumSurveyDraft, ForumUpdateSurveyInput} from '../../types/forum'
+import {stageForumSurveyUpdate} from '../../composables/forum/useForumRichBindings'
+import {ForumCodexNode} from './forum-codex-node'
+import ForumCodexModal from './forum-codex-modal.vue'
+import {ForumEmbedNode} from './forum-embed-node'
+import ForumEmbedModal from './forum-embed-modal.vue'
+import {ForumSurveyNode} from './forum-survey-node'
+import ForumSurveyModal from './forum-survey-modal.vue'
 import ForumImagePickerModal from './forum-image-picker-modal.vue'
 import {ForumMentionNode, type ForumMentionSuggestState} from './forum-mention-node'
 import ForumMentionPicker from './forum-mention-picker.vue'
@@ -82,7 +110,6 @@ import type {
   DocOutlineTab,
   DocPublishCheckItem,
   DocSelectableCategory,
-  DocWidthMode,
   ForumPostDraftModel,
 } from './forum-editor-types'
 import {
@@ -108,13 +135,18 @@ export type {ForumPostDraftModel}
 
 const props = withDefaults(defineProps<{
   readonly draft: ForumPostDraftModel
+  readonly resolvedCoverState: ForumResolvedCoverState
   readonly enabledCategories: ForumCategory[]
   readonly backLabel: string
   readonly muteStatus?: MuteStatus | null
+  readonly revisionFeedback?: StudioRevisionFeedback | null
+  readonly moderationFeedback?: ModerationFeedback | null
   readonly embeddedInStudio?: boolean
   readonly studioActive?: boolean
   readonly actionsTeleportTarget?: string | HTMLElement | null
 }>(), {
+  revisionFeedback: null,
+  moderationFeedback: null,
   embeddedInStudio: false,
   studioActive: true,
   actionsTeleportTarget: null,
@@ -129,7 +161,8 @@ const emit = defineEmits<{
   (event: 'remove-plain-resource', resourceId: number): void
 }>()
 
-const maxImages = computed(() => forumLimits.value.post.maxImages)
+const attachmentLimits = computed(() => forumLimits.value.post)
+const maxImages = computed(() => attachmentLimits.value.unlimitedResources ? Infinity : attachmentLimits.value.maxImages)
 const maxTitleChars = computed(() => forumLimits.value.post.titleMaxChars)
 const maxBodyChars = computed(() => forumLimits.value.post.bodyMaxChars)
 const maxMentions = computed(() => forumLimits.value.post.maxMentions)
@@ -137,7 +170,6 @@ const maxEmojis = computed(() => forumLimits.value.post.maxEmojis)
 const maxStyles = computed(() => forumLimits.value.post.maxStyles)
 const maxImageBytes = computed(() => forumLimits.value.files.maxImageBytes)
 const maxImageSizeLabel = computed(() => formatForumByteLimit(maxImageBytes.value))
-const WIDTH_MODE_STORAGE_KEY = 'dsbox:forum-editor-width-mode'
 
 const message = useMessage()
 
@@ -155,14 +187,7 @@ const leftOpen = ref(false)
 const rightOpen = ref(true)
 const outlineTab = ref<DocOutlineTab>('outline')
 
-function readInitialWidthMode(): DocWidthMode {
-  try {
-    return localStorage.getItem(WIDTH_MODE_STORAGE_KEY) === 'wide' ? 'wide' : 'standard'
-  } catch {
-    return 'standard'
-  }
-}
-const widthMode = ref<DocWidthMode>(readInitialWidthMode())
+const widthMode = studioWidthMode
 
 const rightIsOverlay = computed(() => studioWidth.value < 1120)
 
@@ -193,12 +218,7 @@ function toggleRightPanel(): void {
 }
 
 function toggleWidthMode(): void {
-  widthMode.value = widthMode.value === 'standard' ? 'wide' : 'standard'
-  try {
-    localStorage.setItem(WIDTH_MODE_STORAGE_KEY, widthMode.value)
-  } catch {
-    // 本地存储不可用时仅保留当前会话页宽
-  }
+  toggleStudioWidthMode()
 }
 
 // =============== 编辑状态、作者资料与文案映射 ===============
@@ -208,6 +228,16 @@ const videoModalOpen = ref(false)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
 const saveModalOpen = ref(false)
+const embedModalOpen = ref(false)
+const editingEmbedSlot = ref('')
+const editingEmbedInitial = ref<ForumEmbedDraft | null>(null)
+const surveyModalOpen = ref(false)
+const editingSurveySlot = ref('')
+const editingSurveyInitial = ref<ForumSurveyDraft | null>(null)
+const editingSurveyLockedResponses = ref(0)
+const codexModalOpen = ref(false)
+const coverPresetModalOpen = ref(false)
+const quotaHighlightToken = ref(0)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
 const clearConfirmOpen = ref(false)
@@ -234,6 +264,14 @@ const mentionedUserIds = computed(() => (
 const emojiCount = computed(() => (
   isPlainMode.value ? 0 : countForumEmojis(props.draft.body || '')
 ))
+const richSummary = computed(() => (
+  isPlainMode.value
+    ? {embeds: [] as string[], surveys: [] as string[], codexRefs: 0, invalidBlocks: false}
+    : inspectForumRichMarkdown(props.draft.body || '')
+))
+const embedCount = computed(() => new Set(richSummary.value.embeds).size)
+const surveyCount = computed(() => new Set(richSummary.value.surveys).size)
+const codexCount = computed(() => richSummary.value.codexRefs)
 const styleCount = computed(() => isPlainMode.value ? 0 : countForumStyles(props.draft.body || ''))
 const editorMode = ref<DocEditorMode>('wysiwyg')
 // 仅用于原稿加载骨架屏估算高度；实际工具栏由 ForumEditorToolbar 依据真实控件总宽精准判定单行/两行。
@@ -301,21 +339,31 @@ const submitLabel = computed(() => {
   return '发布帖子'
 })
 
-const existingCoverUrl = computed(() => (
-  isEditing.value && props.draft.editingOriginalCoverId > 0
-    ? buildForumMediaUrl(props.draft.editingOriginalCoverId)
-    : ''
+const {coverPresets} = useForumCoverPresets()
+const activeCoverUrl = computed(() => props.resolvedCoverState.previewUrl)
+const canRestoreCover = computed(() => Boolean(
+  (props.draft.editingOriginalCoverId || props.draft.editingOriginalCoverPreset) && props.draft.coverAction !== 'keep',
 ))
 
-const activeCoverUrl = computed(() => {
-  if (props.draft.coverJpeg) return `data:image/jpeg;base64,${props.draft.coverJpeg}`
-  if (existingCoverUrl.value && props.draft.coverAction !== 'remove') return existingCoverUrl.value
-  return ''
+const autoCoverPresetId = computed(() => {
+  const kinds: string[] = []
+  for (const item of attachmentItems.value) {
+    if (!item.isTakenDown && item.kind !== 'unknown' && item.kind !== 'image') {
+      kinds.push(item.kind)
+    }
+  }
+  return inferAutoCoverPreset(kinds, selectedCategory.value?.code)
 })
 
-const canRestoreCover = computed(() => Boolean(
-  existingCoverUrl.value && (props.draft.coverJpeg || props.draft.coverAction === 'remove'),
-))
+const recommendedCoverGroup = computed(() => {
+  const matched = coverPresets.value.find((item) => item.id === autoCoverPresetId.value)
+  if (matched?.group) return matched.group
+  if (autoCoverPresetId.value.startsWith('blueprint-')) return 'blueprint'
+  if (autoCoverPresetId.value.startsWith('video-')) return 'video'
+  if (autoCoverPresetId.value.startsWith('mod-')) return 'mod'
+  if (autoCoverPresetId.value.startsWith('save-')) return 'save'
+  return 'general'
+})
 
 const selectableCategories = computed<DocSelectableCategory[]>(() => {
   const list: DocSelectableCategory[] = props.enabledCategories.map((item) => ({
@@ -362,7 +410,9 @@ const croppingImageFile = computed<ForumSelectedLocalFile | null>(() => (
 const {
   stashAndRemoveBinding,
   discardStashedSlot,
-  hasStashedImageSlot,
+  appendResources,
+  appendEmbed,
+  appendSurvey,
   clearStash,
 } = useForumBindingSync({
   getBody: () => props.draft.body || '',
@@ -389,20 +439,35 @@ const activeRemoteResources = computed<Array<{slot: string; resource: ForumResou
 
 const remoteImageCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'image').length)
 const imageCount = computed(() => Object.keys(props.draft.bindings.images).length + remoteImageCount.value)
+const remoteVideoCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'video').length)
+const remoteBlueprintCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'blueprint').length)
+const remoteModCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'mod').length)
+const remoteSaveCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'save').length)
+
+const videoCount = computed(() => Object.keys(props.draft.bindings.videos).length + remoteVideoCount.value)
+const blueprintCount = computed(() => Object.keys(props.draft.bindings.blueprints).length + remoteBlueprintCount.value)
+const modCount = computed(() => Object.keys(props.draft.bindings.mods).length + remoteModCount.value)
+const saveCount = computed(() => Object.keys(props.draft.bindings.saves).length + remoteSaveCount.value)
+
 const activeRemoteVideo = computed(() => activeRemoteResources.value.find((item) => item.resource.type === 'video')?.resource ?? null)
 const activeRemoteBlueprint = computed(() => activeRemoteResources.value.find((item) => item.resource.type === 'blueprint')?.resource ?? null)
 const activeRemoteMod = computed(() => activeRemoteResources.value.find((item) => item.resource.type === 'mod')?.resource ?? null)
 const activeRemoteSave = computed(() => activeRemoteResources.value.find((item) => item.resource.type === 'save')?.resource ?? null)
 
-const hasVideo = computed(() => Boolean(props.draft.bindings.video || activeRemoteVideo.value))
-const hasBlueprint = computed(() => Boolean(props.draft.bindings.blueprint || activeRemoteBlueprint.value))
-const hasMod = computed(() => Boolean(props.draft.bindings.mod || activeRemoteMod.value))
-const hasSave = computed(() => Boolean(props.draft.bindings.save || activeRemoteSave.value))
+const hasVideo = computed(() => videoCount.value > 0)
+const hasBlueprint = computed(() => blueprintCount.value > 0)
+const hasMod = computed(() => modCount.value > 0)
+const hasSave = computed(() => saveCount.value > 0)
 
-const videoLabel = computed(() => props.draft.bindings.video?.name || activeRemoteVideo.value?.name || '')
-const blueprintLabel = computed(() => props.draft.bindings.blueprint?.name || activeRemoteBlueprint.value?.name || '')
-const modLabel = computed(() => props.draft.bindings.mod?.label || activeRemoteMod.value?.name || '')
-const saveLabel = computed(() => props.draft.bindings.save?.name || activeRemoteSave.value?.name || '')
+const videoLabel = computed(() => Object.values(props.draft.bindings.videos)[0]?.name || activeRemoteVideo.value?.name || '')
+const blueprintLabel = computed(() => Object.values(props.draft.bindings.blueprints)[0]?.name || activeRemoteBlueprint.value?.name || '')
+const modLabel = computed(() => Object.values(props.draft.bindings.mods)[0]?.label || activeRemoteMod.value?.name || '')
+const saveLabel = computed(() => Object.values(props.draft.bindings.saves)[0]?.name || activeRemoteSave.value?.name || '')
+
+const utf8Encoder = new TextEncoder()
+function measureUtf8Bytes(text?: string): number {
+  return text ? utf8Encoder.encode(text).length : 0
+}
 
 function normalizeResourceKind(type: string): DocAttachmentItem['kind'] {
   if (type === 'image' || type === 'video' || type === 'blueprint' || type === 'mod' || type === 'save') return type
@@ -413,11 +478,15 @@ const attachmentItems = computed<DocAttachmentItem[]>(() => {
   const items: DocAttachmentItem[] = []
   if (isPlainMode.value) {
     for (const res of props.draft.plainKeepResources) {
+      const isTs = res.source === 'thunderstore'
       items.push({
         slot: String(res.id),
         kind: normalizeResourceKind(res.type),
         label: res.name || resourceKindLabel(res.type),
         detail: (res.size ?? 0) > 0 ? formatFileSize(res.size ?? 0) : resourceKindLabel(res.type),
+        sourceLabel: isTs ? 'Thunderstore' : '已上传',
+        sizeBytes: isTs ? 0 : (res.size ?? 0),
+        quotaFree: isTs,
         referenced: true,
         isRemote: true,
       })
@@ -425,73 +494,95 @@ const attachmentItems = computed<DocAttachmentItem[]>(() => {
     return items
   }
 
-  for (let i = 1; i <= maxImages.value; i++) {
-    const slot = `image${i}`
-    const file = props.draft.bindings.images[slot]
+  for (const [slot, file] of Object.entries(props.draft.bindings.images)) {
     if (file) {
       items.push({
         slot,
         kind: 'image',
         label: file.name,
         detail: `本地图片 · ${formatFileSize(file.size)}`,
+        sourceLabel: '本地图片',
+        sizeBytes: file.size,
         referenced: referencedSlots.value.has(slot),
         isRemote: false,
         previewUrl: file.previewUrl,
       })
     }
   }
-  if (props.draft.bindings.video) {
+  for (const [slot, item] of Object.entries(props.draft.bindings.videos)) {
     items.push({
-      slot: 'video',
+      slot,
       kind: 'video',
-      label: props.draft.bindings.video.name,
-      detail: `MP4 视频 · ${formatFileSize(props.draft.bindings.video.size)}`,
-      referenced: referencedSlots.value.has('video'),
+      label: item.name,
+      detail: `MP4 视频 · ${formatFileSize(item.size)}`,
+      sourceLabel: 'MP4 视频',
+      sizeBytes: item.size,
+      referenced: referencedSlots.value.has(slot),
       isRemote: false,
     })
   }
-  if (props.draft.bindings.blueprint) {
+  for (const [slot, item] of Object.entries(props.draft.bindings.blueprints)) {
+    const inlineBytes = item.mode === 'inline' ? measureUtf8Bytes(item.blueprintCode) : 0
+    const sizeBytes = item.mode === 'file' ? (item.file?.size ?? 0) : inlineBytes
     items.push({
-      slot: 'blueprint',
+      slot,
       kind: 'blueprint',
-      label: props.draft.bindings.blueprint.name,
-      detail: props.draft.bindings.blueprint.mode === 'file'
-        ? `蓝图文件 · ${formatFileSize(props.draft.bindings.blueprint.file?.size ?? 0)}`
-        : '内联蓝图编码',
-      referenced: referencedSlots.value.has('blueprint'),
+      label: item.name,
+      detail: item.mode === 'file'
+        ? `蓝图文件 · ${formatFileSize(sizeBytes)}`
+        : `内联编码 · ${formatFileSize(sizeBytes)}`,
+      sourceLabel: item.mode === 'file' ? 'TXT 文件' : '内联编码',
+      sizeBytes,
+      referenced: referencedSlots.value.has(slot),
       isRemote: false,
     })
   }
-  if (props.draft.bindings.mod) {
+  for (const [slot, item] of Object.entries(props.draft.bindings.mods)) {
+    const isTs = item.mode === 'thunderstore'
     items.push({
-      slot: 'mod',
+      slot,
       kind: 'mod',
-      label: props.draft.bindings.mod.label,
-      detail: props.draft.bindings.mod.mode === 'file'
-        ? `模组压缩包 · ${formatFileSize(props.draft.bindings.mod.file?.size ?? 0)}`
-        : `Thunderstore${props.draft.bindings.mod.version ? ` v${props.draft.bindings.mod.version}` : ''}`,
-      referenced: referencedSlots.value.has('mod'),
+      label: item.label,
+      detail: item.mode === 'file'
+        ? `模组压缩包 · ${formatFileSize(item.file?.size ?? 0)}`
+        : `Thunderstore${item.version ? ` v${item.version}` : ''}`,
+      sourceLabel: isTs ? (item.version ? `Thunderstore v${item.version}` : 'Thunderstore') : 'ZIP 压缩包',
+      sizeBytes: isTs ? 0 : (item.file?.size ?? 0),
+      quotaFree: isTs,
+      referenced: referencedSlots.value.has(slot),
       isRemote: false,
     })
   }
-  if (props.draft.bindings.save) {
+  for (const [slot, item] of Object.entries(props.draft.bindings.saves)) {
     items.push({
-      slot: 'save',
+      slot,
       kind: 'save',
-      label: props.draft.bindings.save.name,
-      detail: `主存档 · ${formatFileSize(props.draft.bindings.save.size)}`,
-      referenced: referencedSlots.value.has('save'),
+      label: item.name,
+      detail: `主存档 · ${formatFileSize(item.size)}`,
+      sourceLabel: 'DSV 存档',
+      sizeBytes: item.size,
+      referenced: referencedSlots.value.has(slot),
       isRemote: false,
     })
   }
 
   for (const {slot, resource} of activeRemoteResources.value) {
     const kind = normalizeResourceKind(resource.type)
+    const isTs = resource.source === 'thunderstore'
+    const sizeBytes = isTs ? 0 : (resource.size || (resource.source === 'inline' ? measureUtf8Bytes(resource.blueprintCode) : 0))
+    const sourceLabel = isTs
+      ? (resource.version ? `Thunderstore v${resource.version}` : 'Thunderstore')
+      : resource.source === 'inline'
+        ? '已存内联'
+        : '已上传'
     items.push({
       slot,
       kind,
       label: resource.name || `已有${resourceKindLabel(resource.type)}`,
-      detail: (resource.size ?? 0) > 0 ? `已上传 · ${formatFileSize(resource.size ?? 0)}` : `已上传${resourceKindLabel(resource.type)}`,
+      detail: sizeBytes > 0 ? `${sourceLabel} · ${formatFileSize(sizeBytes)}` : sourceLabel,
+      sourceLabel,
+      sizeBytes,
+      quotaFree: isTs,
       referenced: true,
       isRemote: true,
       previewUrl: kind === 'image' ? buildForumMediaUrl(resource.id) : undefined,
@@ -505,6 +596,7 @@ const attachmentItems = computed<DocAttachmentItem[]>(() => {
         kind: 'unknown',
         label: `已下架资源 #${slot}`,
         detail: '需移除后再提交',
+        sourceLabel: '已下架',
         referenced: true,
         isRemote: true,
         isTakenDown: true,
@@ -515,75 +607,105 @@ const attachmentItems = computed<DocAttachmentItem[]>(() => {
   return items
 })
 
+const {resourceError, quotaPreflight, thunderstoreCount} = useForumDraftResources(props.draft, false, () => props.resolvedCoverState)
+
+// =============== 审核修改指引与发布前实时自检 ===============
+// 说明：承接驳回回执带入的 revisionFeedback，并结合 forumLimits.precheck 实时计算标题与正文有效字符底线；
+//       草稿保存完全不拦截，所有自检、警告、禁言与审核回复统一收拢至右侧「发布检查」面板内。
+watch(() => props.moderationFeedback, (next) => {
+  if (next) {
+    rightOpen.value = true
+    rightUserToggled.value = true
+  }
+})
+
+const effectiveRevisionFeedback = computed<StudioRevisionFeedback | null>(() => {
+  const carried = props.revisionFeedback
+  if (carried && (carried.reviewReason?.trim() || carried.suggestions?.length || carried.issueTags?.length)) {
+    return carried
+  }
+  if (isEditing.value && props.draft.editingStatus === 'rejected') {
+    return {
+      reviewReason: props.draft.editingReviewReason?.trim() || '请根据社区规范修改内容后重新提交审核。',
+      rejectKind: carried?.rejectKind,
+      suggestions: carried?.suggestions ?? [],
+      issueTags: carried?.issueTags ?? [],
+    }
+  }
+  return null
+})
+
+const precheckLimits = computed(() => resolveModerationThresholds(DEFAULT_FORUM_PRECHECK, forumLimits.value.precheck))
+const hasAnyPostResource = computed(() => (
+  isPlainMode.value ? props.draft.plainKeepResources.length > 0 : attachmentItems.value.length > 0
+))
+const titleEffectiveChars = computed(() => countEffectiveChars(props.draft.title.trim()))
+const bodyEffectiveChars = computed(() => countEffectiveChars(props.draft.body || ''))
+const requiredBodyMinChars = computed(() => (
+  hasAnyPostResource.value ? precheckLimits.value.postBodyWithResourceMinChars : precheckLimits.value.postBodyMinChars
+))
+const livePrecheck = computed<ModerationFeedback | null>(() => checkForumPostPrecheck({
+  title: props.draft.title.trim(),
+  body: props.draft.body || '',
+  hasResource: hasAnyPostResource.value,
+}, forumLimits.value.precheck))
+
 const publishChecks = computed<DocPublishCheckItem[]>(() => {
   const titleTrimmed = props.draft.title.trim()
+  const minTitle = precheckLimits.value.postTitleMinChars
   const titleCheck: DocPublishCheckItem = !titleTrimmed
-    ? {key: 'title', label: '帖子标题', detail: `请输入标题（最多 ${maxTitleChars.value} 字）`, status: 'pending'}
+    ? {key: 'title', label: '帖子标题', detail: `请输入标题（至少 ${minTitle} 个有效字符）`, status: 'pending'}
     : titleCharCount.value > maxTitleChars.value
       ? {key: 'title', label: '帖子标题', detail: `已超出上限（${titleCharCount.value}/${maxTitleChars.value}）`, status: 'error'}
-      : {key: 'title', label: '帖子标题', detail: `已填写 ${titleCharCount.value} / ${maxTitleChars.value} 字`, status: 'ok'}
+      : titleEffectiveChars.value < minTitle
+        ? {
+            key: 'title',
+            label: '帖子标题',
+            detail: `还需 ${minTitle - titleEffectiveChars.value} 个有效字符（当前 ${titleEffectiveChars.value}/${minTitle}）`,
+            status: props.moderationFeedback?.fields.includes('title') ? 'error' : 'pending',
+          }
+        : {key: 'title', label: '帖子标题', detail: `已填写 ${titleCharCount.value} / ${maxTitleChars.value} 字`, status: 'ok'}
 
   const catCheck: DocPublishCheckItem = selectedCategory.value
     ? {key: 'category', label: '发布板块', detail: selectedCategory.value.name, status: 'ok'}
     : {key: 'category', label: '发布板块', detail: '请选择所属板块', status: 'pending'}
 
   const bodyTrimmed = props.draft.body.trim()
+  const minBody = requiredBodyMinChars.value
   const bodyCheck: DocPublishCheckItem = !bodyTrimmed
-    ? {key: 'body', label: '正文内容', detail: '请编写帖子正文', status: 'pending'}
+    ? {key: 'body', label: '正文内容', detail: `请编写帖子正文（至少 ${minBody} 个有效字符）`, status: 'pending'}
     : bodyCharCount.value > maxBodyChars.value
       ? {key: 'body', label: '正文内容', detail: `已超出上限（${bodyCharCount.value}/${maxBodyChars.value}）`, status: 'error'}
-      : {key: 'body', label: '正文内容', detail: `${bodyCharCount.value} / ${maxBodyChars.value} 字符`, status: 'ok'}
+      : bodyEffectiveChars.value < minBody
+        ? {
+            key: 'body',
+            label: '正文内容',
+            detail: `还需 ${minBody - bodyEffectiveChars.value} 个有效字符（当前 ${bodyEffectiveChars.value}/${minBody}）`,
+            status: props.moderationFeedback?.fields.includes('body') ? 'error' : 'pending',
+          }
+        : {key: 'body', label: '正文内容', detail: `${bodyCharCount.value} / ${maxBodyChars.value} 字符`, status: 'ok'}
 
   const checks: DocPublishCheckItem[] = [titleCheck, catCheck, bodyCheck]
 
-  if (!isPlainMode.value) {
-    const takenDownCount = attachmentItems.value.filter((item) => item.isTakenDown).length
-    const bindings = props.draft.bindings
-    const boundLocalSlots = new Set<string>(Object.keys(bindings.images))
-    if (bindings.video) boundLocalSlots.add('video')
-    if (bindings.blueprint) boundLocalSlots.add('blueprint')
-    if (bindings.mod) boundLocalSlots.add('mod')
-    if (bindings.save) boundLocalSlots.add('save')
-    let unboundCount = 0
-    let remoteVideos = 0
-    let remoteBlueprints = 0
-    let remoteMods = 0
-    let remoteSaves = 0
-    for (const slot of referencedSlots.value) {
-      if (isTakenDownSlot(slot, bindings) || boundLocalSlots.has(slot)) continue
-      if (isNumericResourceSlot(slot) && bindings.remote?.[slot]) {
-        const type = bindings.remote[slot].type
-        if (type === 'video') remoteVideos += 1
-        else if (type === 'blueprint') remoteBlueprints += 1
-        else if (type === 'mod') remoteMods += 1
-        else if (type === 'save') remoteSaves += 1
-        continue
-      }
-      unboundCount += 1
-    }
-    if (takenDownCount > 0) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: `存在 ${takenDownCount} 项已下架资源，请先移除`, status: 'error'})
-    } else if (unboundCount > 0) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: `存在 ${unboundCount} 处未关联附件的资源占位`, status: 'error'})
-    } else if (imageCount.value > maxImages.value) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: `图片数量超过 ${maxImages.value} 张上限`, status: 'error'})
-    } else if ((bindings.video ? 1 : 0) + remoteVideos > 1) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 个视频', status: 'error'})
-    } else if ((bindings.blueprint ? 1 : 0) + remoteBlueprints > 1) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 份蓝图', status: 'error'})
-    } else if ((bindings.mod ? 1 : 0) + remoteMods > 1) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 个模组', status: 'error'})
-    } else if ((bindings.save ? 1 : 0) + remoteSaves > 1) {
-      checks.push({key: 'resources', label: '正文资源校验', detail: '每篇帖子最多附带 1 份存档', status: 'error'})
-    } else {
-      checks.push({
-        key: 'resources',
-        label: '正文资源校验',
-        detail: attachmentItems.value.length > 0 ? `已正常嵌入 ${attachmentItems.value.length} 项资源` : '无异常占位',
-        status: 'ok',
-      })
-    }
+  if (quotaPreflight.value.exceeded) {
+    const over = quotaPreflight.value.projectedBytes - quotaPreflight.value.limitBytes
+    checks.push({
+      key: 'quota',
+      label: '存储配额校验',
+      detail: `预计超出 ${formatFileSize(over)}，点击定位配额详情`,
+      status: 'error',
+    })
+  } else if (resourceError.value) {
+    checks.push({key: 'resources', label: '正文资源校验', detail: resourceError.value, status: 'error'})
+  } else if (!isPlainMode.value) {
+    checks.push({
+      key: 'resources', label: '正文资源校验',
+      detail: attachmentItems.value.length > 0 ? `已正常嵌入 ${attachmentItems.value.length} 项资源` : '无异常占位',
+      status: 'ok',
+    })
+  }
 
+  if (!isPlainMode.value) {
     if (mentionedUserIds.value.length > maxMentions.value) {
       checks.push({
         key: 'mentions',
@@ -694,7 +816,6 @@ const editor = useEditor({
     }),
     ForumResourceNode.configure({
       getBindings: () => props.draft.bindings,
-      onRemoveSlot: (slot) => removeBinding(slot, false),
       onCropSlot: (slot) => openCropForExistingImage(slot),
     }),
     ForumMentionNode.configure({
@@ -713,6 +834,15 @@ const editor = useEditor({
       },
     }),
     ForumEmojiNode,
+    ForumCodexNode,
+    ForumEmbedNode.configure({
+      getBindings: () => props.draft.bindings,
+      onEditSlot: (slot) => openEditEmbedModal(slot),
+    }),
+    ForumSurveyNode.configure({
+      getBindings: () => props.draft.bindings,
+      onEditSlot: (slot) => openEditSurveyModal(slot),
+    }),
   ],
   onCreate: () => {
     refreshOutline()
@@ -766,6 +896,209 @@ function handleTriggerMention(): void {
 }
 
 // =============== 正文插入本地表情 ===============
+// 供工具栏和配置弹窗调用，插入命令与绑定在同一编辑事务内落定。
+function insertCodex(ref: ForumCodexRef): boolean {
+  if (isPlainMode.value || props.draft.loadingEditDetail || props.draft.submitting || countCodexRefs(props.draft.body) >= attachmentLimits.value.maxCodexRefs) return false
+  if (editorMode.value === 'source') {
+    const token = formatCodexToken(ref)
+    if (!token) return false
+    const {start, end} = readSourceSelection()
+    replaceSourceRange(start, end, token)
+    return true
+  }
+  return editor.value?.chain().focus().insertForumCodex(ref).run() ?? false
+}
+
+function insertEmbed(input: ForumEmbedDraft): boolean {
+  if (isPlainMode.value || props.draft.loadingEditDetail || props.draft.submitting) return false
+  return appendEmbed(input, slot => {
+    if (editorMode.value === 'source') return insertSourceSlotBlock('[[embed:' + slot + ']]')
+    return editor.value?.chain().focus().insertForumEmbed(slot).run() ?? false
+  })
+}
+
+function insertSurvey(input: ForumSurveyDraft): boolean {
+  if (isPlainMode.value || props.draft.loadingEditDetail || props.draft.submitting) return false
+  return appendSurvey(input, slot => {
+    if (editorMode.value === 'source') return insertSourceSlotBlock('[[survey:' + slot + ']]')
+    return editor.value?.chain().focus().insertForumSurvey(slot).run() ?? false
+  })
+}
+
+/** 更改网页时分配新槽位，旧资料随旧编号的最后一次引用被删除。 */
+function replaceEmbed(original: string, input: ForumEmbedDraft): boolean {
+  if (isPlainMode.value || props.draft.loadingEditDetail || props.draft.submitting) return false
+  return appendEmbed(input, slot => {
+    if (editorMode.value === 'source') {
+      const body = replaceForumEmbedSlot(props.draft.body, original, slot)
+      if (body === props.draft.body) return false
+      props.draft.body = body
+      return true
+    }
+    const instance = editor.value
+    if (!instance) return false
+    const positions: {from: number; to: number}[] = []
+    instance.state.doc.descendants((node, from) => {
+      if (node.type.name === 'forumEmbed' && node.attrs.slot === original) positions.push({from, to: from + node.nodeSize})
+    })
+    if (!positions.length) return false
+    const chain = instance.chain()
+    for (const range of positions.reverse()) chain.insertContentAt(range, {type: 'forumEmbed', attrs: {slot}})
+    return chain.run()
+  }, original)
+}
+
+function updateSurvey(input: ForumUpdateSurveyInput): boolean {
+  if (isPlainMode.value || props.draft.loadingEditDetail || props.draft.submitting) return false
+  return stageForumSurveyUpdate(props.draft.bindings, input)
+}
+
+// =============== 富交互配置弹窗（内联页面 / 收集表 / 游戏图鉴） ===============
+function openEmbedModal(): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  if (attachmentLimits.value.maxEmbeds <= 0) {
+    message.warning('当前服务器暂未开放内联页面功能')
+    return
+  }
+  if (embedCount.value >= attachmentLimits.value.maxEmbeds) {
+    message.warning(`每篇帖子最多插入 ${attachmentLimits.value.maxEmbeds} 个内联页面`)
+    return
+  }
+  editingEmbedSlot.value = ''
+  editingEmbedInitial.value = null
+  embedModalOpen.value = true
+}
+
+function openEditEmbedModal(slot: string): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  const existing = props.draft.bindings.embeds[slot] ?? props.draft.bindings.remoteEmbeds[slot]
+  if (!existing) return
+  editingEmbedSlot.value = slot
+  editingEmbedInitial.value = {
+    url: existing.url,
+    title: existing.title,
+    widthMode: existing.widthMode,
+    height: existing.height,
+  }
+  embedModalOpen.value = true
+}
+
+function handleConfirmEmbed(draftInput: ForumEmbedDraft, slot: string): void {
+  const ok = slot ? replaceEmbed(slot, draftInput) : insertEmbed(draftInput)
+  if (!ok) {
+    message.warning(slot ? '更新内联页面配置失败，请检查网址和配额限制。' : '请在正文顶层空白行或普通段落处插入内联页面（不支持在列表、表格、双栏或代码块内嵌套）。')
+  }
+}
+
+function openSurveyModal(): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  if (attachmentLimits.value.maxSurveys <= 0) {
+    message.warning('当前服务器暂未开放数据统计收集表功能')
+    return
+  }
+  if (surveyCount.value >= attachmentLimits.value.maxSurveys) {
+    message.warning(`每篇帖子最多插入 ${attachmentLimits.value.maxSurveys} 份数据统计收集表`)
+    return
+  }
+  editingSurveySlot.value = ''
+  editingSurveyInitial.value = null
+  editingSurveyLockedResponses.value = 0
+  surveyModalOpen.value = true
+}
+
+function openEditSurveyModal(slot: string): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  const local = props.draft.bindings.surveys[slot]
+  if (local) {
+    editingSurveySlot.value = slot
+    editingSurveyInitial.value = {...local, options: local.options.map((item) => ({...item}))}
+    editingSurveyLockedResponses.value = 0
+    surveyModalOpen.value = true
+    return
+  }
+  const remote = props.draft.bindings.remoteSurveys[slot]
+  if (!remote) return
+  const staged = props.draft.bindings.surveyUpdates.find((item) => String(item.id) === slot)
+  editingSurveySlot.value = slot
+  editingSurveyInitial.value = {
+    title: staged?.title ?? remote.title,
+    description: staged?.description ?? remote.description,
+    questionType: staged?.questionType ?? remote.questionType,
+    maxChoices: staged?.maxChoices ?? remote.maxChoices,
+    defaultChart: staged?.defaultChart ?? remote.defaultChart,
+    options: (staged?.options ?? remote.options).map((item) => ({...item})),
+    allowChange: staged?.allowChange ?? remote.allowChange,
+    resultVisibility: staged?.resultVisibility ?? remote.resultVisibility,
+    deadline: staged?.deadline !== undefined ? staged.deadline : remote.deadline,
+  }
+  editingSurveyLockedResponses.value = remote.responseCount
+  surveyModalOpen.value = true
+}
+
+function handleConfirmSurvey(draftInput: ForumSurveyDraft, slot: string): void {
+  if (!slot) {
+    if (!insertSurvey(draftInput)) {
+      message.warning('请在正文顶层空白行或普通段落处插入收集表（不支持在列表、表格、双栏或代码块内嵌套）。')
+    }
+    return
+  }
+  if (props.draft.bindings.surveys[slot]) {
+    props.draft.bindings.surveys[slot] = {
+      ...draftInput,
+      options: draftInput.options.map((item) => ({...item})),
+    }
+    return
+  }
+  const remote = props.draft.bindings.remoteSurveys[slot]
+  if (!remote) return
+  const payload: ForumUpdateSurveyInput = remote.responseCount > 0
+    ? {
+        id: remote.id,
+        title: draftInput.title,
+        description: draftInput.description,
+        defaultChart: draftInput.defaultChart,
+        allowChange: draftInput.allowChange,
+        resultVisibility: draftInput.resultVisibility,
+        deadline: draftInput.deadline ?? null,
+      }
+    : {
+        id: remote.id,
+        title: draftInput.title,
+        description: draftInput.description,
+        questionType: draftInput.questionType,
+        maxChoices: draftInput.maxChoices,
+        defaultChart: draftInput.defaultChart,
+        options: draftInput.options.map((item) => ({...item})),
+        allowChange: draftInput.allowChange,
+        resultVisibility: draftInput.resultVisibility,
+        deadline: draftInput.deadline ?? null,
+      }
+  if (!updateSurvey(payload)) {
+    message.warning('更新收集表失败，请检查配置项或确认题型结构是否已锁定。')
+  }
+}
+
+function openCodexModal(): void {
+  if (props.draft.submitting || isPlainMode.value) return
+  if (attachmentLimits.value.maxCodexRefs <= 0) {
+    message.warning('当前服务器暂未开放游戏图鉴引用功能')
+    return
+  }
+  if (codexCount.value >= attachmentLimits.value.maxCodexRefs) {
+    message.warning(`帖子正文最多引用 ${attachmentLimits.value.maxCodexRefs} 个游戏图鉴`)
+    return
+  }
+  codexModalOpen.value = true
+}
+
+function handleSelectCodex(ref: ForumCodexRef): void {
+  if (!insertCodex(ref)) {
+    message.warning(`插入图鉴失败，可能已达到最多 ${attachmentLimits.value.maxCodexRefs} 个引用上限。`)
+  }
+}
+
+defineExpose({insertCodex, insertEmbed, replaceEmbed, insertSurvey, updateSurvey})
+
 function handleSelectEmoji(emoji: ForumEmojiItem): void {
   if (props.draft.submitting || isPlainMode.value) return
   if (emojiCount.value >= maxEmojis.value) {
@@ -1091,7 +1424,7 @@ function handleSourceFormat(action: BubbleSourceAction, payload?: SourceFormatPa
   replaceSourceRange(lineStart, lineEnd, replacement, lineStart, lineStart + replacement.length)
 }
 
-watch(() => props.draft.title, () => {
+watch([() => props.draft.title, leftOpen, rightOpen, widthMode, studioWidth], () => {
   void nextTick(autoResizeTitle)
 })
 
@@ -1182,20 +1515,24 @@ function locateAttachmentInBody(slot: string): void {
 }
 
 // =============== 资源插入、移除与槽位同步 ===============
+function insertSourceSlotBlock(tagBlock: string, range = readSourceSelection()): boolean {
+  const body = props.draft.body || ''
+  const start = Math.max(0, Math.min(range.start, body.length))
+  const end = Math.max(start, Math.min(range.end, body.length))
+  const before = body.slice(0, start)
+  const after = body.slice(end)
+  const leading = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
+  const trailing = !after ? '\n\n' : after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'
+  replaceSourceRange(start, end, leading + tagBlock + trailing)
+  return true
+}
+
 function insertSlotTags(slots: string[], insertTarget?: ForumImageInsertTarget | null): void {
   const validSlots = slots.filter(Boolean)
   if (!validSlots.length) return
   const tagBlock = validSlots.map((slot) => `[[resource:${slot}]]`).join('\n\n')
   if (editorMode.value === 'source') {
-    const body = props.draft.body || ''
-    const rawRange = insertTarget?.sourceRange ?? readSourceSelection()
-    const start = Math.max(0, Math.min(rawRange.start, body.length))
-    const end = Math.max(start, Math.min(rawRange.end, body.length))
-    const before = body.slice(0, start)
-    const after = body.slice(end)
-    const leading = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
-    const trailing = !after ? '\n\n' : after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'
-    replaceSourceRange(start, end, `${leading}${tagBlock}${trailing}`)
+    insertSourceSlotBlock(tagBlock, insertTarget?.sourceRange ?? undefined)
     return
   }
 
@@ -1257,13 +1594,6 @@ function removeSlotTagFromBody(slot: string): void {
   props.draft.body = (props.draft.body || '').replace(pattern, '').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-function removeBinding(slot: string, alsoRemoveTags = true): void {
-  stashAndRemoveBinding(slot)
-  if (alsoRemoveTags) {
-    removeSlotTagFromBody(slot)
-  }
-}
-
 function handleRemoveAttachmentItem(item: DocAttachmentItem): void {
   if (isPlainMode.value) {
     const numericId = Number(item.slot)
@@ -1274,51 +1604,19 @@ function handleRemoveAttachmentItem(item: DocAttachmentItem): void {
     removeSlotTagFromBody(item.slot)
     return
   }
-  removeBinding(item.slot, true)
+  stashAndRemoveBinding(item.slot)
+  removeSlotTagFromBody(item.slot)
 }
 
-function removeRemoteResourcesByKind(kind: 'video' | 'blueprint' | 'mod' | 'save'): void {
-  const toRemove = activeRemoteResources.value
-    .filter((item) => item.resource.type === kind)
-    .map((item) => item.slot)
-  for (const slot of toRemove) {
-    removeSlotTagFromBody(slot)
-  }
-}
-
-function getFreeImageSlots(): string[] {
-  const remaining = maxImages.value - imageCount.value
-  const freshSlots: string[] = []
-  const stashedSlots: string[] = []
-  for (let i = 1; i <= maxImages.value; i++) {
-    const slot = `image${i}`
-    if (props.draft.bindings.images[slot]) continue
-    if (hasStashedImageSlot(slot)) {
-      stashedSlots.push(slot)
-    } else {
-      freshSlots.push(slot)
-    }
-  }
-  return [...freshSlots, ...stashedSlots].slice(0, Math.max(0, remaining))
+function remainingImageCount(): number {
+  return Math.max(0, maxImages.value - imageCount.value)
 }
 
 function bindAndInsertImages(files: ForumSelectedLocalFile[], insertTarget?: ForumImageInsertTarget | null): void {
-  const freeSlots = getFreeImageSlots()
-  const insertedSlots: string[] = []
-  const unusedTokens: string[] = []
-  files.forEach((file, idx) => {
-    const slot = freeSlots[idx]
-    if (!slot) {
-      if (file.previewToken) unusedTokens.push(file.previewToken)
-      return
-    }
-    discardStashedSlot(slot)
-    props.draft.bindings.images[slot] = file
-    insertedSlots.push(slot)
-  })
-  if (unusedTokens.length) {
-    void releaseForumLocalPreviews(unusedTokens)
-  }
+  const count = Math.min(files.length, remainingImageCount())
+  const insertedSlots = appendResources('image', files.slice(0, count))
+  const unusedTokens = files.slice(insertedSlots.length).flatMap(file => file.previewToken ? [file.previewToken] : [])
+  if (unusedTokens.length) void releaseForumLocalPreviews(unusedTokens)
   insertSlotTags(insertedSlots, insertTarget)
 }
 
@@ -1347,10 +1645,13 @@ const {
     && !blueprintModalOpen.value
     && !modModalOpen.value
     && !saveModalOpen.value
+    && !embedModalOpen.value
+    && !surveyModalOpen.value
+    && !codexModalOpen.value
     && !linkModalOpen.value
     && !clearConfirmOpen.value
   ),
-  getFreeSlots: getFreeImageSlots,
+  getFreeSlots: remainingImageCount,
   getMaxImages: () => maxImages.value,
   getMaxImageBytes: () => maxImageBytes.value,
   resolveDropPos: (clientX, clientY) => {
@@ -1368,7 +1669,7 @@ function handleSourcePaste(event: ClipboardEvent): void {
 
 function handleInsertImages(): void {
   if (props.draft.submitting || isPlainMode.value) return
-  if (!getFreeImageSlots().length) {
+  if (!remainingImageCount()) {
     message.warning(`最多只能插入 ${maxImages.value} 张图片`)
     return
   }
@@ -1409,67 +1710,80 @@ function handleConfirmImages(files: ForumSelectedLocalFile[]): void {
 
 function openVideoPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
+  if (!attachmentLimits.value.unlimitedResources && hasVideo.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   videoModalOpen.value = true
 }
 
-function handleConfirmVideo(nextFile: ForumSelectedLocalFile): void {
-  if (props.draft.bindings.video?.previewToken) {
-    void releaseForumLocalPreviews([props.draft.bindings.video.previewToken])
+function handleConfirmVideo(input: ForumSelectedLocalFile | ForumSelectedLocalFile[]): void {
+  const slots = appendResources('video', input)
+  if (!slots.length) {
+    const files = Array.isArray(input) ? input : [input]
+    void releaseForumLocalPreviews(files.flatMap(file => file.previewToken ? [file.previewToken] : []))
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
   }
-  discardStashedSlot('video')
-  removeRemoteResourcesByKind('video')
-  const hadTag = referencedSlots.value.has('video')
-  props.draft.bindings.video = nextFile
-  if (!hadTag) insertSlotTags(['video'])
-}
-
-function handleRemoveVideo(): void {
-  if (props.draft.bindings.video) {
-    removeBinding('video', true)
-  }
-  removeRemoteResourcesByKind('video')
+  insertSlotTags(slots)
 }
 
 function openBlueprintPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
+  if (!attachmentLimits.value.unlimitedResources && hasBlueprint.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   blueprintModalOpen.value = true
 }
 
-function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
-  discardStashedSlot('blueprint')
-  removeRemoteResourcesByKind('blueprint')
-  const hadTag = referencedSlots.value.has('blueprint')
-  props.draft.bindings.blueprint = draft
-  if (!hadTag) insertSlotTags(['blueprint'])
+function handleConfirmBlueprint(input: ForumBlueprintDraft | ForumBlueprintDraft[]): void {
+  const slots = appendResources('blueprint', input)
+  if (!slots.length) {
+    const items = Array.isArray(input) ? input : [input]
+    void releaseForumLocalPreviews(items.flatMap(item => item.file?.previewToken ? [item.file.previewToken] : []))
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
+  }
+  insertSlotTags(slots)
 }
 
 function openModPicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
+  if (!attachmentLimits.value.unlimitedResources && hasMod.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   modModalOpen.value = true
 }
 
-function handleConfirmMod(draft: ForumModDraft): void {
-  discardStashedSlot('mod')
-  removeRemoteResourcesByKind('mod')
-  const hadTag = referencedSlots.value.has('mod')
-  props.draft.bindings.mod = draft
-  if (!hadTag) insertSlotTags(['mod'])
+function handleConfirmMod(input: ForumModDraft | ForumModDraft[]): void {
+  const slots = appendResources('mod', input)
+  if (!slots.length) {
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
+  }
+  insertSlotTags(slots)
 }
 
 function openSavePicker(): void {
   if (props.draft.submitting || isPlainMode.value) return
+  if (!attachmentLimits.value.unlimitedResources && hasSave.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   saveModalOpen.value = true
 }
 
-function handleConfirmSave(file: ForumSelectedLocalFile): void {
-  discardStashedSlot('save')
-  removeRemoteResourcesByKind('save')
-  const hadTag = referencedSlots.value.has('save')
-  props.draft.bindings.save = file
-  if (!hadTag) insertSlotTags(['save'])
+function handleConfirmSave(input: ForumSelectedLocalFile | ForumSelectedLocalFile[]): void {
+  const slots = appendResources('save', input)
+  if (!slots.length) {
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
+  }
+  insertSlotTags(slots)
 }
 
-// =============== 链接、清空与画布点击交互 ===============
 function openLinkModal(): void {
   if (!editor.value) return
   linkUrlInput.value = editorMode.value === 'source' ? '' : String(editor.value.getAttributes('link').href || '')
@@ -1502,6 +1816,7 @@ function handleMoreAction(key: string): void {
     props.draft.title.trim()
     || props.draft.body.trim()
     || props.draft.coverJpeg
+    || props.draft.coverPreset
     || attachmentItems.value.length > 0,
   )
   if (!hasContent) {
@@ -1553,20 +1868,27 @@ function handleKeydown(event: KeyboardEvent): void {
 // =============== 草稿封面更新 ===============
 // 说明：工具栏与发布设置共用封面操作，草稿记录替换、移除和恢复的结果。
 function applyCroppedCover(jpeg: string): void {
-  props.draft.coverJpeg = jpeg
-  props.draft.coverAction = 'replace'
+  changeForumPostCover(props.draft, {jpeg})
 }
 
 function removeCover(): void {
-  if (props.draft.submitting) return
-  props.draft.coverJpeg = ''
-  props.draft.coverAction = existingCoverUrl.value ? 'remove' : 'keep'
+  if (!props.draft.submitting) changeForumPostCover(props.draft, {})
 }
 
 function restoreCover(): void {
   if (props.draft.submitting || !canRestoreCover.value) return
   props.draft.coverJpeg = ''
+  props.draft.coverPreset = props.draft.editingOriginalCoverPreset
   props.draft.coverAction = 'keep'
+}
+
+function handleSubmitClick(): void {
+  if (quotaPreflight.value.exceeded) {
+    rightOpen.value = true
+    rightUserToggled.value = true
+    quotaHighlightToken.value += 1
+  }
+  emit('submit')
 }
 
 function isEditablePasteTarget(target: EventTarget | null): boolean {
@@ -1743,7 +2065,7 @@ onBeforeUnmount(() => {
           class="publish-cta-btn"
           :disabled="draft.croppingCover || draft.loadingEditDetail || Boolean(draft.editLoadError)"
           :loading="draft.submitting"
-          @click="emit('submit')"
+          @click="handleSubmitClick"
         >
           <template #icon><Send :size="13" /></template>
           {{ submitLabel }}
@@ -1823,17 +2145,13 @@ onBeforeUnmount(() => {
           class="publish-cta-btn is-compact"
           :disabled="draft.croppingCover || draft.loadingEditDetail || Boolean(draft.editLoadError)"
           :loading="draft.submitting"
-          @click="emit('submit')"
+          @click="handleSubmitClick"
         >
           <template #icon><Send :size="13" /></template>
           {{ submitLabel }}
         </n-button>
       </div>
     </Teleport>
-
-    <div v-if="muteStatus?.muted" class="editor-mute-wrap">
-      <ForumMuteBanner variant="self" compact :mute="muteStatus" />
-    </div>
 
     <!-- ~ 顶层二：固定全宽居中格式与插入工具条（加载原稿期间渲染同高骨架防止画布跳动） -->
     <div
@@ -1881,11 +2199,26 @@ onBeforeUnmount(() => {
       :disabled="draft.submitting"
       :image-count="imageCount"
       :max-images="maxImages"
+      :video-count="videoCount"
+      :blueprint-count="blueprintCount"
+      :mod-count="modCount"
+      :save-count="saveCount"
       :has-video="hasVideo"
       :has-blueprint="hasBlueprint"
       :has-mod="hasMod"
       :has-save="hasSave"
+      :show-embed="attachmentLimits.maxEmbeds > 0"
+      :show-survey="attachmentLimits.maxSurveys > 0"
+      :show-codex="attachmentLimits.maxCodexRefs > 0"
+      :embed-count="embedCount"
+      :max-embeds="attachmentLimits.maxEmbeds"
+      :survey-count="surveyCount"
+      :max-surveys="attachmentLimits.maxSurveys"
+      :codex-count="codexCount"
+      :max-codex-refs="attachmentLimits.maxCodexRefs"
       :active-cover-url="activeCoverUrl"
+      :resolved-cover-state="resolvedCoverState"
+      :has-cover-presets="coverPresets.length > 0"
       :can-restore-cover="canRestoreCover"
       :emoji-count="emojiCount"
       :max-emojis="maxEmojis"
@@ -1897,7 +2230,11 @@ onBeforeUnmount(() => {
       @insert-blueprint="openBlueprintPicker"
       @insert-mod="openModPicker"
       @insert-save="openSavePicker"
+      @insert-embed="openEmbedModal"
+      @insert-survey="openSurveyModal"
+      @insert-codex="openCodexModal"
       @pick-cover="coverPickerRef?.openFilePicker()"
+      @open-cover-presets="coverPresetModalOpen = true"
       @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
       @restore-cover="restoreCover"
       @remove-cover="removeCover"
@@ -2010,8 +2347,8 @@ onBeforeUnmount(() => {
                     请先移除已有图片后再继续拖入
                   </template>
                   <template v-else>
-                    支持 JPEG、PNG、GIF、WebP，单张不超过 {{ maxImageSizeLabel }} ·
-                    <em class="type-mono">还可添加 {{ canvasImageRemainingSlots }} 张</em>
+                    支持 JPEG、PNG、GIF、WebP<span v-if="!forumLimits.files.unlimitedSingleFileSize">，单张不超过 {{ maxImageSizeLabel }}</span> ·
+                    <em class="type-mono">{{ attachmentLimits.unlimitedResources ? '按剩余配额上传' : `还可添加 ${canvasImageRemainingSlots} 张` }}</em>
                   </template>
                 </span>
               </div>
@@ -2266,6 +2603,19 @@ onBeforeUnmount(() => {
         </div>
       </main>
 
+      <!-- 官方 15 款微浮雕预选封面选盘（宽屏紧邻右侧检查器展开，窄屏自动居中弹层） -->
+      <ForumCoverPresetModal
+        v-model:show="coverPresetModalOpen"
+        :presets="coverPresets"
+        :selected-preset-id="draft.coverPreset"
+        :auto-preset-id="autoCoverPresetId"
+        :recommended-group="recommendedCoverGroup"
+        :disabled="draft.submitting"
+        :docked="rightOpen && !rightIsOverlay"
+        @select="(id) => changeForumPostCover(draft, {preset: id})"
+        @restore-auto="removeCover"
+      />
+
       <!-- 右侧发布设置与检查面板（宽屏停靠平滑收放，窄屏覆盖抽屉侧滑） -->
       <Transition name="inspector-slide">
         <ForumEditorInspector
@@ -2273,20 +2623,36 @@ onBeforeUnmount(() => {
           :draft="draft"
           :selectable-categories="selectableCategories"
           :active-cover-url="activeCoverUrl"
+          :resolved-cover-state="resolvedCoverState"
+          :recommended-group="recommendedCoverGroup"
+          :cover-preset-modal-open="coverPresetModalOpen"
           :can-restore-cover="canRestoreCover"
           :image-count="imageCount"
           :max-images="maxImages"
+          :attachments="attachmentItems"
+          :thunderstore-count="thunderstoreCount"
+          :max-thunderstore-mods="attachmentLimits.maxThunderstoreMods"
+          :quota-highlight-token="quotaHighlightToken"
           :video-label="videoLabel"
           :blueprint-label="blueprintLabel"
           :mod-label="modLabel"
           :save-label="saveLabel"
           :checks="publishChecks"
+          :quota-preflight="quotaPreflight"
+          :moderation-feedback="props.moderationFeedback"
+          :live-precheck="livePrecheck"
+          :revision-feedback="effectiveRevisionFeedback"
+          :mute-status="muteStatus"
           :is-editing="isEditing"
           :is-overlay="rightIsOverlay"
           @close="toggleRightPanel"
           @select-category="(id) => (draft.categoryId = id)"
           @pick-cover="coverPickerRef?.openFilePicker()"
+          @open-cover-presets="coverPresetModalOpen = !coverPresetModalOpen"
+          @select-cover-preset="changeForumPostCover(draft, {preset: $event})"
+          @change-cover-theme="draft.autoBlueprintCoverTheme = $event"
           @drop-cover-file="(file) => coverPickerRef?.openCropFile(file)"
+          @drop-cover-path="(path) => coverPickerRef?.openCropPath(path)"
           @restore-cover="restoreCover"
           @remove-cover="removeCover"
           @insert-images="handleInsertImages"
@@ -2294,6 +2660,8 @@ onBeforeUnmount(() => {
           @insert-blueprint="openBlueprintPicker"
           @insert-mod="openModPicker"
           @insert-save="openSavePicker"
+          @locate-attachment="locateAttachmentInBody"
+          @remove-attachment="handleRemoveAttachmentItem"
           @save-draft="emit('save-draft')"
         />
       </Transition>
@@ -2407,15 +2775,34 @@ onBeforeUnmount(() => {
     />
     <ForumVideoPickerModal
       v-model:show="videoModalOpen"
-      :current-local="draft.bindings.video"
-      :current-remote="activeRemoteVideo"
       :disabled="draft.submitting"
       @confirm="handleConfirmVideo"
-      @remove="handleRemoveVideo"
     />
-    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="draft.bindings.blueprint" @confirm="handleConfirmBlueprint" />
-    <ForumSavePickerModal v-model:show="saveModalOpen" :initial="draft.bindings.save" @confirm="handleConfirmSave" />
-    <ForumModPickerModal v-model:show="modModalOpen" :initial="draft.bindings.mod" @confirm="handleConfirmMod" />
+    <ForumBlueprintModal v-model:show="blueprintModalOpen" @confirm="handleConfirmBlueprint" />
+    <ForumSavePickerModal v-model:show="saveModalOpen" @confirm="handleConfirmSave" />
+    <ForumModPickerModal v-model:show="modModalOpen" @confirm="handleConfirmMod" />
+    <ForumEmbedModal
+      v-model:show="embedModalOpen"
+      :initial-value="editingEmbedInitial"
+      :editing-slot="editingEmbedSlot"
+      :disabled="draft.submitting"
+      @confirm="handleConfirmEmbed"
+    />
+    <ForumSurveyModal
+      v-model:show="surveyModalOpen"
+      :initial-value="editingSurveyInitial"
+      :editing-slot="editingSurveySlot"
+      :locked-response-count="editingSurveyLockedResponses"
+      :disabled="draft.submitting"
+      @confirm="handleConfirmSurvey"
+    />
+    <ForumCodexModal
+      v-model:show="codexModalOpen"
+      :used-count="codexCount"
+      :max-count="attachmentLimits.maxCodexRefs"
+      :disabled="draft.submitting"
+      @select="handleSelectCodex"
+    />
 
     <n-modal v-model:show="linkModalOpen" preset="card" title="设置链接" style="width: min(90vw, 440px);">
       <n-input v-model:value="linkUrlInput" placeholder="https://example.com" clearable @keyup.enter="applyLink" />
@@ -2440,8 +2827,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped lang="scss">
-@use "../../styles/forum-editor-columns" as columns;
-@use "../../styles/forum-editor-table" as tables;
+@use "../../styles/studio-document" as doc;
 @use "../../styles/studio-inspector" as inspector;
 
 @include inspector.studio-inspector-shell-transitions;
@@ -2455,13 +2841,6 @@ onBeforeUnmount(() => {
   min-width: 0;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
-}
-
-.editor-mute-wrap {
-  padding: 8px 18px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  flex-shrink: 0;
 }
 
 // =============== 顶层一：文档标题与发布栏 ===============
@@ -2583,6 +2962,10 @@ onBeforeUnmount(() => {
   gap: 5px;
   flex: 0 0 auto;
   min-width: 0;
+
+  .topbar-sep {
+    margin: 0 2px;
+  }
 }
 
 .topbar-icon-btn {
@@ -2968,18 +3351,7 @@ onBeforeUnmount(() => {
 }
 
 .doc-canvas-scroll {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  scroll-behavior: smooth;
-  padding: 28px clamp(24px, 4vw, 64px) 0;
-  margin-left: 0;
-  transition: margin-left 220ms cubic-bezier(0.23, 1, 0.32, 1);
-
-  &.is-outline-pushed {
-    margin-left: 236px;
-  }
+  @include doc.studio-document-canvas-scroll;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2995,17 +3367,7 @@ onBeforeUnmount(() => {
 }
 
 .doc-paper {
-  width: 100%;
-  max-width: 820px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  transition: max-width 220ms cubic-bezier(0.23, 1, 0.32, 1);
-
-  &.is-wide {
-    max-width: 1120px;
-  }
+  @include doc.studio-document-paper;
 }
 
 .toolbar-skeleton-bar {
@@ -3140,76 +3502,8 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-// =============== 无框大标题与金山文档元信息行 ===============
-.doc-title-block {
-  padding-top: 4px;
-}
-
-.doc-title-input {
-  display: block;
-  width: 100%;
-  min-height: 42px;
-  padding: 0;
-  border: none;
-  outline: none;
-  resize: none;
-  overflow: hidden;
-  background: transparent;
-  color: var(--ds-text-primary);
-  font: inherit;
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.32;
-  letter-spacing: 0;
-
-  &::placeholder {
-    color: var(--ds-text-disabled);
-    font-weight: 700;
-  }
-}
-
-.doc-meta-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  font-size: 12.5px;
-  color: var(--ds-text-muted);
-}
-
-.meta-left,
-.meta-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.meta-avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--ds-bg-panel);
-  flex-shrink: 0;
-}
-
-.meta-author {
-  color: var(--ds-text-primary);
-  font-weight: 600;
-}
-
-.meta-verb {
-  color: var(--ds-text-muted);
-}
-
-.meta-divider,
-.meta-dot {
-  color: var(--ds-border-default);
-}
+// =============== 无框大标题、元信息行与可视化文档正文（与资源编辑器共用 _studio-document.scss） ===============
+@include doc.studio-document-editor-content;
 
 .meta-category-btn {
   display: inline-flex;
@@ -3251,11 +3545,6 @@ onBeforeUnmount(() => {
   &.tone-muted { background: var(--ds-text-muted); }
 }
 
-.meta-stat {
-  font-size: 12px;
-  color: var(--ds-text-muted);
-}
-
 .meta-ghost-btn {
   display: inline-flex;
   align-items: center;
@@ -3278,135 +3567,8 @@ onBeforeUnmount(() => {
   }
 }
 
-.meta-title-count {
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-
-  &.is-near {
-    color: var(--ds-warning);
-  }
-
-  &.is-over {
-    color: var(--ds-error);
-    font-weight: 600;
-  }
-}
-
-// =============== 无框文档正文（可视化模式） ===============
-.doc-body-wysiwyg {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 460px;
-}
-
 .doc-prosemirror {
   :deep(.ProseMirror) {
-    outline: none;
-    min-height: 360px;
-    padding-top: 4px;
-    font-size: 15px;
-    line-height: 1.85;
-    color: var(--ds-text-primary);
-    word-break: break-word;
-
-    p.is-editor-empty:first-child::before {
-      content: attr(data-placeholder);
-      float: left;
-      color: var(--ds-text-muted);
-      pointer-events: none;
-      height: 0;
-    }
-
-    h1, h2, h3, h4 {
-      scroll-margin-top: 24px;
-      font-weight: 700;
-      line-height: 1.4;
-      color: var(--ds-text-primary);
-      border-radius: 4px;
-      transition: background-color 280ms ease;
-    }
-
-    h1 { font-size: 23px; margin: 28px 0 12px; }
-    h2 { font-size: 19px; margin: 24px 0 10px; }
-    h3 { font-size: 16.5px; margin: 20px 0 8px; }
-    h4 { font-size: 15px; margin: 16px 0 6px; }
-
-    > :first-child {
-      margin-top: 0;
-    }
-
-    .is-outline-flash {
-      background: var(--ds-active-bg);
-    }
-
-    p {
-      margin: 0 0 12px;
-    }
-
-    ul, ol {
-      margin: 8px 0 14px;
-      padding-left: 24px;
-    }
-
-    ul { list-style: disc; }
-    ol { list-style: decimal; }
-
-    li {
-      margin: 4px 0;
-
-      > p {
-        margin-bottom: 4px;
-      }
-    }
-
-    // 仿金山文档轻柔概述卡片样式的引用块：完整细边框 + 柔底色
-    blockquote {
-      margin: 14px 0;
-      padding: 12px 16px;
-      border-radius: 4px;
-      border: 1px solid var(--ds-border-default);
-      background: var(--ds-bg-panel);
-      color: var(--ds-text-secondary);
-
-      > :last-child {
-        margin-bottom: 0;
-      }
-    }
-
-    code {
-      padding: 2px 6px;
-      border-radius: 3px;
-      background: var(--ds-active-bg);
-      font-family: var(--ds-font-mono);
-      font-size: 13px;
-      font-variant-ligatures: none;
-    }
-
-    pre {
-      margin: 14px 0;
-      padding: 14px 16px;
-      border-radius: 4px;
-      border: 1px solid var(--ds-border-subtle);
-      background: var(--ds-bg-panel);
-      font-family: var(--ds-font-mono);
-      font-size: 13px;
-      line-height: 1.65;
-      overflow-x: auto;
-
-      code {
-        padding: 0;
-        background: transparent;
-        font-size: inherit;
-      }
-    }
-
-    a {
-      color: var(--ds-brand);
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-
     .forum-mention-node {
       display: inline-block;
       padding: 0 4px;
@@ -3424,53 +3586,7 @@ onBeforeUnmount(() => {
         box-shadow: 0 0 0 1px var(--ds-brand);
       }
     }
-
-    .forum-editor-emoji {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 2px;
-      vertical-align: -6px;
-      border-radius: 4px;
-      user-select: none;
-
-      &.is-unknown {
-        padding: 0 4px;
-        vertical-align: baseline;
-        background: var(--ds-hover-bg);
-        color: var(--ds-text-muted);
-        font-size: 12.5px;
-        line-height: 1.45;
-      }
-
-      &.ProseMirror-selectednode {
-        box-shadow: 0 0 0 1.5px var(--ds-brand);
-        background: var(--ds-active-bg);
-      }
-    }
-
-    .forum-editor-emoji-img {
-      width: 24px;
-      height: 24px;
-      object-fit: contain;
-      display: block;
-    }
-
-    hr {
-      margin: 22px 0;
-      border: none;
-      border-top: 1px solid var(--ds-border-default);
-    }
-
-    @include tables.forum-editor-table;
-    @include columns.forum-editor-columns;
   }
-}
-
-.doc-canvas-tail {
-  min-height: 180px;
-  flex: 1;
-  cursor: text;
 }
 
 .doc-body-source {
@@ -3583,17 +3699,7 @@ onBeforeUnmount(() => {
 
 // =============== 底部静默文档状态条 ===============
 .doc-statusbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 28px;
-  padding: 0 16px;
-  border-top: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-  flex-shrink: 0;
+  @include doc.studio-document-statusbar;
 }
 
 .status-left,
@@ -3653,10 +3759,6 @@ onBeforeUnmount(() => {
   .doc-live-title,
   .status-hint {
     display: none;
-  }
-
-  .doc-title-input {
-    font-size: 24px;
   }
 }
 </style>

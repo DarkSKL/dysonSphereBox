@@ -4,6 +4,7 @@ import {useMessage} from 'naive-ui'
 import {computed, toRef} from 'vue'
 import type {CreatorStudioReceipt} from '../../../composables/community/useCreatorStudio'
 import {useStudioReviewPolling} from '../../../composables/community/useStudioReviewPolling'
+import ModerationGuidanceCard from '../../common/moderation-guidance-card.vue'
 
 // =============== 创作台投稿审核极简星轨视图 ===============
 // 说明：以戴森球双倾角星轨几何徽记作为视觉焦点，在帖子或资源提交后极简呈现审核进度与最终结果；
@@ -35,7 +36,7 @@ const {
   if (next.state === 'published' || next.state === 'visible') {
     message.success(`${subject}审核已通过`)
   } else if (next.state === 'rejected') {
-    message.warning(`${subject}审核未通过`)
+    message.warning(next.rejectKind === 'quality' ? `${subject}需要补充完善` : `${subject}审核未通过`)
   } else if (next.state === 'manual') {
     message.info(`${subject}已转入人工复核`)
   }
@@ -43,17 +44,42 @@ const {
 
 const isPositive = computed(() => props.receipt.state === 'published' || props.receipt.state === 'visible')
 const isRejected = computed(() => props.receipt.state === 'rejected')
+const isQualityRevision = computed(() => isRejected.value && props.receipt.rejectKind === 'quality')
+const isViolationRejected = computed(() => isRejected.value && !isQualityRevision.value)
 const isManual = computed(() => props.receipt.state === 'manual')
 const isPending = computed(() => props.receipt.state === 'pending')
+
+const rejectedSuggestions = computed(() => (
+  isRejected.value
+    ? (props.receipt.suggestions ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 3)
+    : []
+))
+
+const rejectedIssueTags = computed(() => (
+  isRejected.value
+    ? (props.receipt.issueTags ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 8)
+    : []
+))
+
+const rejectedReasonText = computed(() => (
+  isRejected.value ? (props.receipt.reviewReason?.trim() || '') : ''
+))
+
+const hasRejectedGuidance = computed(() => (
+  isRejected.value && Boolean(rejectedReasonText.value || rejectedSuggestions.value.length > 0 || rejectedIssueTags.value.length > 0)
+))
 
 const headline = computed(() => {
   if (isPositive.value) {
     return props.receipt.isEdit ? '修订已通过' : '审核已通过'
   }
+  if (isQualityRevision.value) return '需要补充完善'
   if (isRejected.value) return '审核未通过'
   if (isManual.value) return '已转入人工复核'
   return props.receipt.isEdit ? '正在审核修订' : '正在审核'
 })
+
+const reviseCtaLabel = computed(() => (isQualityRevision.value ? '按建议修改' : '修改重提'))
 
 const primaryActionLabel = computed(() => {
   if (isPositive.value) {
@@ -85,7 +111,8 @@ const formattedElapsed = computed(() => {
       'is-timed-out': isPending && timedOut,
       'is-ok': isPositive,
       'is-manual': isManual,
-      'is-rejected': isRejected,
+      'is-revision': isQualityRevision,
+      'is-rejected': isViolationRejected,
     }"
     aria-label="投稿审核状态"
   >
@@ -144,9 +171,16 @@ const formattedElapsed = computed(() => {
             </g>
           </template>
 
-          <!-- 完成 / 人工 / 驳回：仅保留纯粹单环与中心几何印记 -->
+          <!-- 完成 / 人工 / 待完善 / 驳回：仅保留纯粹单环与中心几何印记 -->
           <template v-else>
-            <circle class="settled-ring" cx="48" cy="48" r="30" pathLength="100" />
+            <circle
+              class="settled-ring"
+              :class="{'is-revision-ring': isQualityRevision}"
+              cx="48"
+              cy="48"
+              r="30"
+              pathLength="100"
+            />
 
             <g v-if="isPositive" class="center-ok">
               <path class="ok-mark" d="M36 49 L44.5 57.5 L61 39.5" pathLength="100" />
@@ -155,6 +189,20 @@ const formattedElapsed = computed(() => {
             <g v-else-if="isManual" class="center-manual">
               <polygon class="manual-frame" points="48,35 59,41.5 59,54.5 48,61 37,54.5 37,41.5" />
               <circle class="manual-core" cx="48" cy="48" r="2.6" />
+            </g>
+
+            <!-- 待完善（质量退回）：暖琥珀校准星轨与菱形修补指针，清晰区分于警示红叉 -->
+            <g v-else-if="isQualityRevision" class="center-revision">
+              <ellipse
+                class="revision-orbit"
+                cx="48"
+                cy="48"
+                rx="38"
+                ry="13"
+                transform="rotate(-24 48 48)"
+              />
+              <path class="revision-mark" d="M40.5 55.5 L42.5 48.2 L52.8 37.9 L57.6 42.7 L47.3 53 Z" pathLength="100" />
+              <path class="revision-tip" d="M50.2 40.5 L55 45.3" pathLength="100" />
             </g>
 
             <g v-else class="center-reject">
@@ -197,9 +245,20 @@ const formattedElapsed = computed(() => {
           结果将自动同步至消息中心
         </p>
 
-        <blockquote v-if="isRejected && receipt.reviewReason" class="reject-note" role="alert">
-          {{ receipt.reviewReason }}
-        </blockquote>
+        <p v-else-if="isQualityRevision && !hasRejectedGuidance" class="review-subnote">
+          补充说明或完善细节后即可重新提交审核
+        </p>
+
+        <ModerationGuidanceCard
+          v-if="hasRejectedGuidance"
+          class="receipt-guidance"
+          :tone="isQualityRevision ? 'revision' : 'violation'"
+          :title="isQualityRevision ? '待完善说明与修正建议' : '审核说明与合规建议'"
+          :reason="rejectedReasonText"
+          :suggestions="rejectedSuggestions"
+          :issue-tags="rejectedIssueTags"
+          role="alert"
+        />
       </div>
 
       <!-- 三、微弱中轴线与克制操作区 -->
@@ -225,17 +284,18 @@ const formattedElapsed = computed(() => {
           </div>
         </template>
 
-        <!-- 驳回态：主入口返回修改 -->
+        <!-- 待完善 / 驳回态：主入口回到编辑器并携带本次审核建议 -->
         <template v-else-if="isRejected">
           <n-button
             v-if="receipt.targetId > 0"
             type="primary"
             size="small"
             class="primary-cta"
+            :class="{'is-revision-cta': isQualityRevision}"
             @click="emit('revise-rejected')"
           >
             <template #icon><PencilLine :size="13.5" /></template>
-            返回修改
+            {{ reviseCtaLabel }}
           </n-button>
           <div class="ghost-links">
             <button type="button" class="ghost-link" @click="emit('create-another')">{{ createAnotherLabel }}</button>
@@ -287,14 +347,22 @@ const formattedElapsed = computed(() => {
     --rv-accent: var(--ds-warning);
   }
 
+  &.is-revision {
+    --rv-accent: #b26b14;
+  }
+
   &.is-rejected {
     --rv-accent: var(--ds-error);
   }
 }
 
+:root[data-theme='dark'] .review-stage.is-revision {
+  --rv-accent: #ffb84d;
+}
+
 .review-core {
   width: 100%;
-  max-width: 440px;
+  max-width: 468px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -365,6 +433,12 @@ const formattedElapsed = computed(() => {
   stroke: currentColor;
   stroke-width: 1.75;
   fill: none;
+
+  &.is-revision-ring {
+    stroke-dasharray: 84 16;
+    stroke-dashoffset: 8;
+    stroke-linecap: round;
+  }
 }
 
 .star-shell {
@@ -404,6 +478,28 @@ const formattedElapsed = computed(() => {
 
 .manual-core {
   fill: currentColor;
+}
+
+.revision-orbit {
+  stroke: color-mix(in srgb, currentColor 34%, transparent);
+  stroke-width: 1.1;
+  fill: none;
+}
+
+.revision-mark {
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: color-mix(in srgb, currentColor 10%, transparent);
+  stroke-dasharray: 100;
+  animation: rv-draw 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.revision-tip {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
 }
 
 .reject-mark {
@@ -506,20 +602,10 @@ const formattedElapsed = computed(() => {
   color: var(--ds-text-muted);
 }
 
-.reject-note {
-  margin: 6px 0 0;
+.receipt-guidance {
+  margin-top: 8px;
   width: 100%;
-  max-width: 380px;
-  padding: 8px 12px;
-  border-left: 2px solid var(--ds-error);
-  border-radius: 0 4px 4px 0;
-  background: var(--ds-error-bg);
-  text-align: left;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--ds-text-primary);
-  white-space: pre-wrap;
-  word-break: break-word;
+  max-width: 432px;
 }
 
 /* =============== 三、中轴微线与克制操作区 =============== */
@@ -541,6 +627,36 @@ const formattedElapsed = computed(() => {
 
 .primary-cta {
   padding-inline: 16px;
+
+  &.is-revision-cta {
+    --n-color: #b26b14;
+    --n-color-hover: #c57819;
+    --n-color-pressed: #96570c;
+    --n-color-focus: #c57819;
+    --n-border: 1px solid #b26b14;
+    --n-border-hover: 1px solid #c57819;
+    --n-border-pressed: 1px solid #96570c;
+    --n-border-focus: 1px solid #c57819;
+    --n-text-color: #fffdf8;
+    --n-text-color-hover: #fffdf8;
+    --n-text-color-pressed: #fffdf8;
+    --n-text-color-focus: #fffdf8;
+  }
+}
+
+:root[data-theme='dark'] .primary-cta.is-revision-cta {
+  --n-color: #f5b041;
+  --n-color-hover: #ffc464;
+  --n-color-pressed: #dc972b;
+  --n-color-focus: #ffc464;
+  --n-border: 1px solid #f5b041;
+  --n-border-hover: 1px solid #ffc464;
+  --n-border-pressed: 1px solid #dc972b;
+  --n-border-focus: 1px solid #ffc464;
+  --n-text-color: #181004;
+  --n-text-color-hover: #181004;
+  --n-text-color-pressed: #181004;
+  --n-text-color-focus: #181004;
 }
 
 .ghost-links {
@@ -669,6 +785,7 @@ const formattedElapsed = computed(() => {
   .star-shell,
   .star-kernel,
   .ok-mark,
+  .revision-mark,
   .reject-mark,
   .probe-live-dot,
   .is-spin {

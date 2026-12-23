@@ -193,7 +193,9 @@ const warningAttachmentCount = computed(() => (
       <!-- 附件清单视图 -->
       <div v-else key="attachments" class="pane-scroll is-attachments">
         <div class="att-summary-bar">
-          <span>图片 <strong class="type-mono">{{ imageCount }}/{{ maxImages }}</strong></span>
+          <span>
+            图片 <strong class="type-mono">{{ Number.isFinite(maxImages) ? `${imageCount}/${maxImages}` : imageCount }}</strong>
+          </span>
           <span>共 <strong class="type-mono">{{ attachments.length }}</strong> 项</span>
         </div>
 
@@ -266,7 +268,8 @@ const warningAttachmentCount = computed(() => (
 .doc-outline-rail {
   display: flex;
   flex-direction: column;
-  width: 236px;
+  width: 336px;
+  max-width: min(336px, 90vw);
   height: 100%;
   min-height: 0;
   border-right: 1px solid var(--ds-border-subtle);

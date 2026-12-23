@@ -40,6 +40,12 @@ type NotificationPage struct {
 
 // NotificationDetail 职责：承载收件箱条目的结构化明细投影；使用：桌面站内信详情渲染；边界：仅包含服务端按模板白名单下发的收件人可见字段，缺失时全部省略。
 type NotificationDetail struct {
+	// RejectKind 职责：区分质量退回与违规；使用：作者侧界面；边界：缺省时兼容历史响应。
+	RejectKind string `json:"rejectKind,omitempty"`
+	// Suggestions 职责：提供修正建议；使用：作者侧界面；边界：缺省时兼容历史响应。
+	Suggestions []string `json:"suggestions,omitempty"`
+	// IssueTags 职责：标注问题类别；使用：作者侧界面；边界：缺省时兼容历史响应。
+	IssueTags []string `json:"issueTags,omitempty"`
 	// Action 职责：标识通知动作的稳定枚举；使用：前端驱动语义色、图标与状态文案；边界：未知枚举回退中性样式。
 	Action string `json:"action,omitempty"`
 	// ActorName 职责：记录操作人或审核人昵称快照；使用：站内信结构化元信息行；边界：无操作人时为空。

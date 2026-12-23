@@ -1,6 +1,7 @@
 import type {community} from '../../wailsjs/go/models'
 import type {ForumTitleBadge} from './forum'
 import type {ResourceType} from './market'
+import type {AuthorReviewFeedback} from '../utils/moderation-feedback'
 
 // 创作台聚合契约与视图类型，作品逐日指标沿用服务端日期和计数。
 export type StudioAnalyticsRange = '6m' | '30d'
@@ -24,16 +25,21 @@ export type StudioWorkDailyPoint = BridgeData<community.StudioWorkDailyPoint>
 export type StudioTimelinePoint = BridgeData<community.StudioTimelinePoint>
 export type StudioStorageConsumer = BridgeData<community.StudioStorageConsumer>
 
-export interface StudioWorkItem extends BridgeData<community.StudioWorkItem, 'kind' | 'resourceType' | 'statusKey' | 'daily7d'> {
+export interface StudioWorkItem extends BridgeData<community.StudioWorkItem, 'kind' | 'resourceType' | 'statusKey' | 'daily7d' | keyof AuthorReviewFeedback>, AuthorReviewFeedback {
   readonly kind: 'post' | 'resource'
   readonly resourceType?: ResourceType
   readonly statusKey: 'published' | 'pending' | 'rejected' | 'archived'
+  // archived 同时包含作者下架和版务处置，菜单资格以服务端返回的能力字段为准。
+  readonly rawStatus: string
+  readonly canWithdraw: boolean
+  readonly canRestore: boolean
+  readonly canDelete: boolean
   readonly daily7d: readonly StudioWorkDailyPoint[]
   // 过渡字段供现有作品行使用，七日曲线由 daily7d 驱动。
   readonly impactScore: number
 }
 
-export type StudioRejectedItem = BridgeData<community.StudioRejectedItem, 'kind'> & {readonly kind: StudioWorkItem['kind']}
+export type StudioRejectedItem = BridgeData<community.StudioRejectedItem, 'kind' | keyof AuthorReviewFeedback> & AuthorReviewFeedback & {readonly kind: StudioWorkItem['kind']}
 export type StudioTypeBreakdown = BridgeData<community.StudioTypeMetric, 'key'> & {readonly key: StudioWorkKind}
 export type StudioTypeMetric = StudioTypeBreakdown & {readonly engagement: number}
 

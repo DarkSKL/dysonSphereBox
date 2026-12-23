@@ -4,10 +4,11 @@ import {StudioOverview} from '../../wailsjs/go/community/CommunityService'
 import {community as communityModels} from '../../wailsjs/go/models'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import type {
-  StudioOverviewDetail, StudioOverviewQuery, StudioOverviewResult, StudioWorkItem, StudioWorksQuery, StudioWorksView,
+  StudioOverviewDetail, StudioOverviewQuery, StudioRejectedItem, StudioOverviewResult, StudioWorkItem, StudioWorksQuery, StudioWorksView,
 } from '../types/studio'
 import {CommunityError, hasCommunityBridgeMethod, normalizeCommunityError} from './community'
 import {queryClient, scopedQueries} from './query'
+import {readAuthorReviewFeedback} from '../utils/moderation-feedback'
 
 // 创作台按账号会话共享服务端结果，作品筛选变化时保留独立的全量概览投影。
 const resource = scopedQueries('studio', accountSessionKey, true)
@@ -28,6 +29,7 @@ const view = resource('response', async (query: StudioOverviewQuery, force, snap
     if (sessionKey !== accountSessionKey.value) throw new CommunityError('stale', '账号会话已切换。')
     const list = result.works.list.map((item): StudioWorkItem => ({
       ...item,
+      ...readAuthorReviewFeedback(item.statusKey === 'rejected' ? item : undefined),
       kind: item.kind as StudioWorkItem['kind'],
       resourceType: (item.resourceType || undefined) as StudioWorkItem['resourceType'],
       statusKey: item.statusKey as StudioWorkItem['statusKey'],
@@ -35,7 +37,15 @@ const view = resource('response', async (query: StudioOverviewQuery, force, snap
         ? Math.round(item.views * 0.2) + item.likes * 3 + item.favorites * 3 + item.replies * 4 + (item.isFeatured ? 20 : 0)
         : item.downloads + item.likes * 4 + item.ratingCount * 3,
     }))
-    return {overview: result.overview as StudioOverviewDetail | undefined, works: {...result.works, dates7d: result.dates7d, list}}
+    const overview = result.overview && {
+      ...result.overview,
+      rejectedQueue: (result.overview.rejectedQueue ?? []).map((item): StudioRejectedItem => ({
+        ...item,
+        ...readAuthorReviewFeedback(item),
+        kind: item.kind === 'post' ? 'post' : 'resource',
+      })),
+    } as StudioOverviewDetail | undefined
+    return {overview, works: {...result.works, dates7d: result.dates7d, list}}
   } catch (error) {
     if (sessionKey !== accountSessionKey.value) throw new CommunityError('stale', '账号会话已切换。')
     const failure = normalizeCommunityError(error)

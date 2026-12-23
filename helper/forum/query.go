@@ -204,7 +204,7 @@ func QueryMyPosts(ctx context.Context, input api.MyPostListRequest) (api.MyPostP
 	status := strings.TrimSpace(input.Status)
 	switch status {
 	case "", "all":
-	case "published", "pending", "rejected", "hidden":
+	case "published", "pending", "rejected", "withdrawn", "hidden":
 		query.Set("status", status)
 	default:
 		return api.MyPostPage{}, InvalidInput("不支持的帖子状态筛选")

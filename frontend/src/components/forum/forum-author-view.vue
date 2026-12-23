@@ -55,6 +55,7 @@ import {
   formatForumExactCount,
 } from './forum-interaction-meta'
 import UserTitleBadge from '../common/user-title-badge.vue'
+import {useForumPresetUrl} from '../../composables/forum/useForumCoverPresets'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {useCropImagePicker} from '../../composables/useCropImagePicker'
 import {
@@ -117,6 +118,8 @@ const props = withDefaults(defineProps<{
   readonly myPostsLoading: boolean
   readonly animateMyPosts: boolean
   readonly myPostsError: string
+  readonly withdrawingPostId?: number
+  readonly restoringPostId?: number
   readonly deletingPostId: number
   readonly categories: ForumCategory[]
   readonly myFavorites: ForumFavoritePostItem[]
@@ -133,6 +136,8 @@ const props = withDefaults(defineProps<{
 }>(), {
   showBack: true,
   overviewLoading: false,
+  withdrawingPostId: 0,
+  restoringPostId: 0,
 })
 
 const emit = defineEmits<{
@@ -151,6 +156,8 @@ const emit = defineEmits<{
   (event: 'refresh-self'): void
   (event: 'open-my-post', item: ForumMyPostSummary): void
   (event: 'edit-post', postId: number): void
+  (event: 'withdraw-post', postId: number): void
+  (event: 'restore-post', postId: number): void
   (event: 'delete-post', postId: number): void
   (event: 'update:my-favorites-search', keyword: string): void
   (event: 'update:my-favorites-category', categoryId: number): void
@@ -378,11 +385,12 @@ function openGovernanceAction(kind: 'mute' | 'unmute' | 'ban' | 'unban'): void {
   governanceModalOpen.value = true
 }
 
-function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId'>): string {
-  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
+const presetUrl = useForumPresetUrl()
+function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId' | 'coverPreset'>): string {
+  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : item.coverPreset ? presetUrl(item.coverPreset) : ''
 }
 
-function isCoverFailed(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): boolean {
+function isCoverFailed(item: Pick<ForumPostSummary, 'id' | 'coverResourceId' | 'coverPreset'>): boolean {
   const url = coverUrlOf(item)
   return Boolean(url && failedCovers.value[item.id] === url)
 }
@@ -507,11 +515,11 @@ const {pick: openAvatarPicker, picking: avatarPicking} = useCropImagePicker(
 async function handleAvatarCropConfirm(file: File): Promise<void> {
   if (!props.isSelf || accountAvatarUploading.value) return
   try {
-    await uploadAccountAvatar(file)
+    const {pendingAvatar} = await uploadAccountAvatar(file)
     avatarFailed.value = false
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
-    message.success('头像已上传并保存')
+    message.success(pendingAvatar ? '头像已提交审核' : '头像已上传并保存')
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
   }
@@ -718,9 +726,9 @@ function formatResourceSummary(types?: ForumPostResourceKind[]): string {
   return labels.length ? `附带${labels.join('、')}` : ''
 }
 
-function handleCoverError(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): void {
+function handleCoverError(item: Pick<ForumPostSummary, 'id' | 'coverResourceId' | 'coverPreset'>): void {
   const url = coverUrlOf(item)
-  if (!url || failedCovers.value[item.id] === url) return
+  if (item.coverPreset || !url || failedCovers.value[item.id] === url) return
   failedCovers.value = {...failedCovers.value, [item.id]: url}
 }
 
@@ -1357,6 +1365,8 @@ function onSearchInput(event: Event): void {
             :animate-posts="animateMyPosts"
             :posts-error="myPostsError"
             :overview="overview"
+            :withdrawing-post-id="withdrawingPostId"
+            :restoring-post-id="restoringPostId"
             :deleting-post-id="deletingPostId"
             :favorites="myFavorites"
             :favorites-total="myFavoritesTotal"
@@ -1376,6 +1386,8 @@ function onSearchInput(event: Event): void {
             @open-favorite-post="emit('open-post', $event)"
             @open-author="emit('open-author', $event)"
             @edit-post="emit('edit-post', $event)"
+            @withdraw-post="emit('withdraw-post', $event)"
+            @restore-post="emit('restore-post', $event)"
             @delete-post="emit('delete-post', $event)"
             @update:favorites-search="emit('update:my-favorites-search', $event)"
             @update:favorites-category="emit('update:my-favorites-category', $event)"
@@ -1556,10 +1568,11 @@ function onSearchInput(event: Event): void {
                   <h3 class="item-title">{{ item.title }}</h3>
                 </div>
 
-                <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !isCoverFailed(item))}">
-                  <div v-if="item.coverResourceId && !isCoverFailed(item)" class="item-cover">
+                <div class="item-content" :class="{'has-cover': Boolean((item.coverResourceId || item.coverPreset) && !isCoverFailed(item))}">
+                  <div v-if="(item.coverResourceId || item.coverPreset) && !isCoverFailed(item)" class="item-cover">
                     <ForumMediaImage
                       :src="coverUrlOf(item)"
+                      keep-placeholder-on-error
                       mode="cover"
                       @error="handleCoverError(item)"
                     />

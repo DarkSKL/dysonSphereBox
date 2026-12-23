@@ -205,7 +205,7 @@ function isEntryDisabled(entry: ForumSlashDisplayEntry): boolean {
 }
 
 function resolveCommandTrailingHint(cmd: ForumSlashCommandDef): string {
-  if (cmd.id === 'insert-image') return `${props.imageCount}/${props.maxImages}`
+  if (cmd.id === 'insert-image') return `${props.imageCount}/${Number.isFinite(props.maxImages) ? props.maxImages : '∞'}`
   if (cmd.id === 'insert-blueprint' && props.hasBlueprint) return '已附带'
   if (cmd.id === 'insert-mod' && props.hasMod) return '已附带'
   if (cmd.id === 'insert-save' && props.hasSave) return '已附带'

@@ -51,12 +51,13 @@ var cachedLimitsStore struct {
 func DefaultLimits() api.ForumLimits {
 	return api.ForumLimits{
 		Post: api.PostLimits{
-			TitleMaxChars: 120,
-			BodyMaxChars:  10000,
-			MaxImages:     MaxPostImages,
-			MaxEmojis:     32,
-			MaxMentions:   10,
-			MaxStyles:     120,
+			MaxThunderstoreMods: 100,
+			TitleMaxChars:       120,
+			BodyMaxChars:        10000,
+			MaxImages:           MaxPostImages,
+			MaxEmojis:           32,
+			MaxMentions:         10,
+			MaxStyles:           120,
 		},
 		Reply: api.ReplyLimits{
 			BodyMaxChars: 2000,
@@ -85,29 +86,40 @@ func NormalizeLimits(raw api.ForumLimits) api.ForumLimits {
 	defaults := DefaultLimits()
 	return api.ForumLimits{
 		Post: api.PostLimits{
-			TitleMaxChars: clampIntLimit(raw.Post.TitleMaxChars, defaults.Post.TitleMaxChars, 1, hardMaxPostTitleChars),
-			BodyMaxChars:  clampIntLimit(raw.Post.BodyMaxChars, defaults.Post.BodyMaxChars, 1, hardMaxPostBodyChars),
-			MaxImages:     clampIntLimit(raw.Post.MaxImages, defaults.Post.MaxImages, 1, hardMaxPostImages),
-			MaxEmojis:     clampIntLimit(raw.Post.MaxEmojis, defaults.Post.MaxEmojis, 1, hardMaxPostEmojis),
-			MaxMentions:   clampIntLimit(raw.Post.MaxMentions, defaults.Post.MaxMentions, 1, hardMaxPostMentions),
-			MaxStyles:     clampIntLimit(raw.Post.MaxStyles, defaults.Post.MaxStyles, 1, hardMaxPostStyles),
+			MaxEmbeds:           max(0, raw.Post.MaxEmbeds),
+			MaxSurveys:          max(0, raw.Post.MaxSurveys),
+			MaxCodexRefs:        max(0, raw.Post.MaxCodexRefs),
+			UnlimitedResources:  raw.Post.UnlimitedResources,
+			MaxThunderstoreMods: clampIntLimit(raw.Post.MaxThunderstoreMods, defaults.Post.MaxThunderstoreMods, 1, 100),
+			TitleMaxChars:       clampIntLimit(raw.Post.TitleMaxChars, defaults.Post.TitleMaxChars, 1, hardMaxPostTitleChars),
+			BodyMaxChars:        clampIntLimit(raw.Post.BodyMaxChars, defaults.Post.BodyMaxChars, 1, hardMaxPostBodyChars),
+			MaxImages:           clampIntLimit(raw.Post.MaxImages, defaults.Post.MaxImages, 1, hardMaxPostImages),
+			MaxEmojis:           clampIntLimit(raw.Post.MaxEmojis, defaults.Post.MaxEmojis, 1, hardMaxPostEmojis),
+			MaxMentions:         clampIntLimit(raw.Post.MaxMentions, defaults.Post.MaxMentions, 1, hardMaxPostMentions),
+			MaxStyles:           clampIntLimit(raw.Post.MaxStyles, defaults.Post.MaxStyles, 1, hardMaxPostStyles),
 		},
 		Reply: api.ReplyLimits{
-			BodyMaxChars: clampIntLimit(raw.Reply.BodyMaxChars, defaults.Reply.BodyMaxChars, 1, hardMaxReplyBodyChars),
-			MaxImages:    clampIntLimit(raw.Reply.MaxImages, defaults.Reply.MaxImages, 1, hardMaxReplyImages),
-			MaxEmojis:    clampIntLimit(raw.Reply.MaxEmojis, defaults.Reply.MaxEmojis, 1, hardMaxReplyEmojis),
-			MaxMentions:  clampIntLimit(raw.Reply.MaxMentions, defaults.Reply.MaxMentions, 1, hardMaxReplyMentions),
+			MaxCodexRefs:       max(0, raw.Reply.MaxCodexRefs),
+			UnlimitedResources: raw.Reply.UnlimitedResources,
+			BodyMaxChars:       clampIntLimit(raw.Reply.BodyMaxChars, defaults.Reply.BodyMaxChars, 1, hardMaxReplyBodyChars),
+			MaxImages:          clampIntLimit(raw.Reply.MaxImages, defaults.Reply.MaxImages, 1, hardMaxReplyImages),
+			MaxEmojis:          clampIntLimit(raw.Reply.MaxEmojis, defaults.Reply.MaxEmojis, 1, hardMaxReplyEmojis),
+			MaxMentions:        clampIntLimit(raw.Reply.MaxMentions, defaults.Reply.MaxMentions, 1, hardMaxReplyMentions),
 		},
 		Files: api.FileLimits{
-			MaxImageBytes:        clampInt64Limit(raw.Files.MaxImageBytes, defaults.Files.MaxImageBytes, 1<<20, hardMaxImageBytes),
-			MaxVideoBytes:        clampInt64Limit(raw.Files.MaxVideoBytes, defaults.Files.MaxVideoBytes, 1<<20, hardMaxVideoBytes),
-			MaxBlueprintBytes:    clampInt64Limit(raw.Files.MaxBlueprintBytes, defaults.Files.MaxBlueprintBytes, 1<<10, hardMaxBlueprintBytes),
-			MaxModBytes:          clampInt64Limit(raw.Files.MaxModBytes, defaults.Files.MaxModBytes, 1<<20, hardMaxModBytes),
-			MaxSaveBytes:         clampInt64Limit(raw.Files.MaxSaveBytes, defaults.Files.MaxSaveBytes, 1<<20, hardMaxSaveBytes),
-			MaxCoverBytes:        clampInt64Limit(raw.Files.MaxCoverBytes, defaults.Files.MaxCoverBytes, 1<<20, hardMaxCoverBytes),
-			MaxAuthorBannerBytes: clampInt64Limit(raw.Files.MaxAuthorBannerBytes, defaults.Files.MaxAuthorBannerBytes, 1<<20, hardMaxAuthorBannerSize),
-			QuotaBytes:           clampInt64Limit(raw.Files.QuotaBytes, defaults.Files.QuotaBytes, 1<<20, hardMaxQuotaBytes),
+			UnlimitedSingleFileSize:    raw.Files.UnlimitedSingleFileSize,
+			InlineBlueprintCountsQuota: raw.Files.InlineBlueprintCountsQuota,
+			MaxImageBytes:              clampInt64Limit(raw.Files.MaxImageBytes, defaults.Files.MaxImageBytes, 1<<20, hardMaxImageBytes),
+			MaxVideoBytes:              clampInt64Limit(raw.Files.MaxVideoBytes, defaults.Files.MaxVideoBytes, 1<<20, hardMaxVideoBytes),
+			MaxBlueprintBytes:          clampInt64Limit(raw.Files.MaxBlueprintBytes, defaults.Files.MaxBlueprintBytes, 1<<10, hardMaxBlueprintBytes),
+			MaxModBytes:                clampInt64Limit(raw.Files.MaxModBytes, defaults.Files.MaxModBytes, 1<<20, hardMaxModBytes),
+			MaxSaveBytes:               clampInt64Limit(raw.Files.MaxSaveBytes, defaults.Files.MaxSaveBytes, 1<<20, hardMaxSaveBytes),
+			MaxCoverBytes:              clampInt64Limit(raw.Files.MaxCoverBytes, defaults.Files.MaxCoverBytes, 1<<20, hardMaxCoverBytes),
+			MaxAuthorBannerBytes:       clampInt64Limit(raw.Files.MaxAuthorBannerBytes, defaults.Files.MaxAuthorBannerBytes, 1<<20, hardMaxAuthorBannerSize),
+			QuotaBytes:                 clampInt64Limit(raw.Files.QuotaBytes, defaults.Files.QuotaBytes, 1<<20, hardMaxQuotaBytes),
 		},
+		Precheck:               raw.Precheck,
+		Quota:                  raw.Quota,
 		CoCreatorPrivileges:    slices.Clone(raw.CoCreatorPrivileges),
 		GovernanceCapabilities: raw.GovernanceCapabilities,
 		MuteStatus:             raw.MuteStatus,
@@ -153,30 +165,23 @@ func ActiveLimits(sessionKey string) api.ForumLimits {
 	return DefaultLimits()
 }
 
-// MultipartJSONLimit 计算发帖、编辑或回复 multipart 首段 JSON 的动态字节上限。
-// 职责：与服务端 max(1 MiB, maxBlueprintBytes + postBodyMaxChars*6 + 256 KiB) 规则保持一致。
-// 使用：DoMultipart 序列化首段元数据前校验。
-// 边界：不低于 api.JSONRequestLimit（1 MiB）。
+// MultipartJSONLimit 职责：按有效配额放宽多份内联蓝图的 JSON 长度；使用：发布与编辑；边界：旧协议沿用单份上限。
 func MultipartJSONLimit(limits api.ForumLimits) int {
-	normalized := NormalizeLimits(limits)
-	dynamic := normalized.Files.MaxBlueprintBytes + int64(normalized.Post.BodyMaxChars)*6 + (256 << 10)
-	if dynamic < int64(api.JSONRequestLimit) {
-		return api.JSONRequestLimit
+	n := NormalizeLimits(limits)
+	if !n.Post.UnlimitedResources && !n.Reply.UnlimitedResources && !n.Files.UnlimitedSingleFileSize {
+		return max(api.JSONRequestLimit, int(n.Files.MaxBlueprintBytes)+n.Post.BodyMaxChars*6+(256<<10))
 	}
-	return int(dynamic)
+	budget := n.Files.QuotaBytes
+	if n.Quota != nil && n.Quota.LimitBytes > 0 {
+		budget = n.Quota.LimitBytes
+	}
+	// 配额只作序列化保护，不扣除已用空间，避免误拦编辑时释放旧附件的请求。
+	return int(min(budget, hardMaxQuotaBytes, int64(^uint(0)>>1)-(16<<20)) + (16 << 20))
 }
 
-// LocalDraftBindingsLimit 计算本地草稿资源绑定快照 JSON 的动态上限。
-// 职责：为完整内联蓝图及其他附件元数据留出空间，随当前会话的蓝图上限变化。
-// 使用：SaveDraft 校验 bindingsJson 大小时调用。
-// 边界：不低于 1 MiB。
+// LocalDraftBindingsLimit 职责：为多份内联蓝图及路径留出空间；使用：本机草稿写入；边界：不按账号当前剩余容量截断草稿。
 func LocalDraftBindingsLimit(limits api.ForumLimits) int {
-	normalized := NormalizeLimits(limits)
-	dynamic := normalized.Files.MaxBlueprintBytes + (512 << 10)
-	if dynamic < maxLocalDraftBindingsBytes {
-		return maxLocalDraftBindingsBytes
-	}
-	return int(dynamic)
+	return max(maxLocalDraftBindingsBytes, MultipartJSONLimit(limits), int(NormalizeLimits(limits).Files.MaxBlueprintBytes)+(512<<10))
 }
 
 // FormatByteLimit 将配置字节上限格式化为易读的 KiB / MiB / GiB 文案。
@@ -219,7 +224,7 @@ func CacheLimits(sessionKey string, raw api.ForumLimits) api.ForumLimits {
 	cachedLimitsStore.sessionKey = sessionKey
 	cachedLimitsStore.limits = limits
 	cachedLimitsStore.mu.Unlock()
-	ensureLocalPreviewCapacity(limits.Post.MaxImages)
+	ensureLocalPreviewCapacity(limits)
 	return limits
 }
 

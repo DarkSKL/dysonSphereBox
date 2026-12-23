@@ -9,22 +9,34 @@ import (
 	"time"
 
 	api "DysonSphereBox/apiDefinition"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 )
 
 // 创作台写入来源由社区聚合层和写接口共享，避免反向依赖论坛或市场包。
 const (
-	ForumPublishPostID       = "forum.publishPost"
-	ForumUpdatePostID        = "forum.updatePost"
-	ForumDeletePostID        = "forum.deletePost"
-	ForumPublishReplyID      = "forum.publishReply"
-	ForumDeleteReplyID       = "forum.deleteReply"
-	ForumEquipMyTitleID      = "forum.equipMyTitle"
-	ForumSetPostFeaturedID   = "forum.setPostFeatured"
-	ForumHideTargetID        = "forum.hideTarget"
-	ForumWithdrawReplyID     = "forum.withdrawReplyByModerator"
-	MarketPublishResourceID  = "market:POST:/client/market/resources"
-	MarketUpdateResourceID   = "market:PUT:/client/market/resources/{{ID}}"
-	MarketTakeDownResourceID = "market:DELETE:/client/market/resources/{{ID}}"
+	ForumPublishPostID = "forum.publishPost"
+	ForumUpdatePostID  = "forum.updatePost"
+	ForumDeletePostID  = "forum.deletePost"
+	// ForumWithdrawPostID 职责：标识作者下架帖子；使用：论坛与创作台缓存；边界：不用于版务隐藏。
+	ForumWithdrawPostID = "forum.withdrawPost"
+	// ForumRestorePostID 职责：标识作者重新上架帖子；使用：论坛与创作台缓存；边界：仅限作者下架的帖子。
+	ForumRestorePostID      = "forum.restorePost"
+	ForumPublishReplyID     = "forum.publishReply"
+	ForumDeleteReplyID      = "forum.deleteReply"
+	ForumEquipMyTitleID     = "forum.equipMyTitle"
+	ForumSetPostFeaturedID  = "forum.setPostFeatured"
+	ForumHideTargetID       = "forum.hideTarget"
+	ForumWithdrawReplyID    = "forum.withdrawReplyByModerator"
+	MarketPublishResourceID = "market:POST:/client/market/resources"
+	MarketUpdateResourceID  = "market:PUT:/client/market/resources/{{ID}}"
+	// MarketWithdrawResourceID 职责：标识作者下架资源；使用：市场与创作台缓存；边界：保留资源及配额。
+	MarketWithdrawResourceID = "market:POST:/client/market/resources/{{ID}}/withdraw"
+	// MarketRestoreResourceID 职责：标识作者重新上架资源；使用：市场与创作台缓存；边界：不解除版务处置。
+	MarketRestoreResourceID = "market:POST:/client/market/resources/{{ID}}/restore"
+	// MarketDeleteResourceID 职责：标识作者删除资源；使用：市场与创作台缓存；边界：不可用于临时下架。
+	MarketDeleteResourceID = "market:DELETE:/client/market/resources/{{ID}}"
+	// MarketTakeDownResourceID 职责：保留旧路由标识；使用：兼容历史缓存引用；边界：DELETE 现表示彻底删除。
+	MarketTakeDownResourceID = MarketDeleteResourceID
 )
 
 // StudioOverviewAPI 职责：声明同会话的创作台快照；使用：创作台总览及筛选分页；边界：关联写入使该会话下的所有分页与概览组合失效。
@@ -37,9 +49,11 @@ var StudioOverviewAPI = &api.ApiDesc{
 		Mode: api.ViewSnapshot, TTL: 3 * time.Minute, RevalidateAfter: 20 * time.Second,
 		HitSource: []api.CacheSource{
 			{API: ForumPublishPostID}, {API: ForumUpdatePostID}, {API: ForumDeletePostID},
+			{API: ForumWithdrawPostID}, {API: ForumRestorePostID},
 			{API: ForumSetPostFeaturedID}, {API: ForumHideTargetID}, {API: ForumWithdrawReplyID},
 			{API: ForumPublishReplyID}, {API: ForumDeleteReplyID}, {API: ForumEquipMyTitleID}, {API: ActivityActionID},
-			{API: MarketPublishResourceID}, {API: MarketUpdateResourceID}, {API: MarketTakeDownResourceID},
+			{API: MarketPublishResourceID}, {API: MarketUpdateResourceID}, {API: MarketDeleteResourceID},
+			{API: MarketWithdrawResourceID}, {API: MarketRestoreResourceID},
 		},
 	},
 }
@@ -139,6 +153,8 @@ type StudioTimelinePoint struct {
 
 // StudioRejectedItem 职责：定位待修订作品并提供审核原因；使用：待修订清单；边界：保留服务端提供的排序和时间字符串。
 type StudioRejectedItem struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	Key       string `json:"key"`
 	Kind      string `json:"kind"`
 	TargetID  uint   `json:"targetId"`
@@ -158,28 +174,38 @@ type StudioWorksPage struct {
 
 // StudioWorkItem 职责：透传作品身份、状态及累计和近七日指标；使用：作品台账与编辑入口；边界：帖子没有资源类型和版本，空字符串仍保留。
 type StudioWorkItem struct {
-	Key           string                 `json:"key"`
-	Kind          string                 `json:"kind"`
-	ResourceType  string                 `json:"resourceType"`
-	TargetID      uint                   `json:"targetId"`
-	Title         string                 `json:"title"`
-	TypeLabel     string                 `json:"typeLabel"`
-	StatusKey     string                 `json:"statusKey"`
-	StatusLabel   string                 `json:"statusLabel"`
-	CategoryLabel string                 `json:"categoryLabel"`
-	VersionLabel  string                 `json:"versionLabel"`
-	IsFeatured    bool                   `json:"isFeatured"`
-	Views         int64                  `json:"views"`
-	Downloads     int64                  `json:"downloads"`
-	Likes         int64                  `json:"likes"`
-	Favorites     int64                  `json:"favorites"`
-	Replies       int64                  `json:"replies"`
-	RatingAvg     float64                `json:"ratingAvg"`
-	RatingCount   int                    `json:"ratingCount"`
-	CanEdit       bool                   `json:"canEdit"`
-	CreatedAt     string                 `json:"createdAt"`
-	UpdatedAt     string                 `json:"updatedAt"`
-	Daily7d       []StudioWorkDailyPoint `json:"daily7d"`
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
+	Key          string `json:"key"`
+	Kind         string `json:"kind"`
+	ResourceType string `json:"resourceType"`
+	TargetID     uint   `json:"targetId"`
+	Title        string `json:"title"`
+	TypeLabel    string `json:"typeLabel"`
+	StatusKey    string `json:"statusKey"`
+	StatusLabel  string `json:"statusLabel"`
+	// RawStatus 职责：保留各域的原始状态；使用：区分作者下架与版务处置；边界：不从聚合状态反推。
+	RawStatus     string  `json:"rawStatus"`
+	CategoryLabel string  `json:"categoryLabel"`
+	VersionLabel  string  `json:"versionLabel"`
+	IsFeatured    bool    `json:"isFeatured"`
+	Views         int64   `json:"views"`
+	Downloads     int64   `json:"downloads"`
+	Likes         int64   `json:"likes"`
+	Favorites     int64   `json:"favorites"`
+	Replies       int64   `json:"replies"`
+	RatingAvg     float64 `json:"ratingAvg"`
+	RatingCount   int     `json:"ratingCount"`
+	CanEdit       bool    `json:"canEdit"`
+	// CanWithdraw 职责：标识下架权限；使用：作品菜单；边界：仅公开作品。
+	CanWithdraw bool `json:"canWithdraw"`
+	// CanRestore 职责：标识恢复权限；使用：作品菜单；边界：仅作者下架的作品。
+	CanRestore bool `json:"canRestore"`
+	// CanDelete 职责：标识删除权限；使用：作品菜单；边界：最终由服务端校验。
+	CanDelete bool                   `json:"canDelete"`
+	CreatedAt string                 `json:"createdAt"`
+	UpdatedAt string                 `json:"updatedAt"`
+	Daily7d   []StudioWorkDailyPoint `json:"daily7d"`
 }
 
 // StudioWorkDailyPoint 职责：记录单件作品单日真实增量；使用：七日曲线和提示；边界：日期与 Dates7d 对齐，零增量原样保留。

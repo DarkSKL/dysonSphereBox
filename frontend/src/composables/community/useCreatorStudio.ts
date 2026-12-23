@@ -1,8 +1,10 @@
 import {computed, ref, watch} from 'vue'
+import type {DocWidthMode} from '../../components/forum/forum-editor-types'
 import {accountSessionKey, requestOpenAccountModal} from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {router} from '../../router'
 import type {ResourceType} from '../../types/market'
+import type {AuthorReviewFeedback} from '../../utils/moderation-feedback'
 
 // =============== 社区创作工作台多标签会话管理 ===============
 // 说明：统一托管论坛帖子（文档）与 5 类社区资源的临时编辑标签，支持跨页打开、同目标去重聚焦、未保存红点状态、
@@ -13,9 +15,10 @@ export const MAX_CREATOR_STUDIO_TABS = 6
 
 export type CreatorStudioTabKind = 'post' | 'resource'
 
-export interface CreatorStudioReceipt {
+export interface CreatorStudioReceipt extends AuthorReviewFeedback {
   readonly kind: CreatorStudioTabKind
   readonly targetId: number
+  readonly reviewId?: number
   readonly title: string
   readonly state: 'published' | 'visible' | 'pending' | 'manual' | 'rejected'
   readonly isEdit: boolean
@@ -23,6 +26,8 @@ export interface CreatorStudioReceipt {
   readonly reviewReason?: string
   readonly resourceType?: ResourceType
 }
+
+export type StudioRevisionFeedback = AuthorReviewFeedback & Pick<CreatorStudioReceipt, 'reviewReason'>
 
 export interface CreatorStudioTab {
   readonly id: string
@@ -41,9 +46,35 @@ export interface CreatorStudioTab {
   readonly returnTo?: string
   readonly createdAt: number
   receipt?: CreatorStudioReceipt | null
+  revisionFeedback?: StudioRevisionFeedback
 }
 
 const STUDIO_ROUTE_PATH = '/community/studio'
+const STUDIO_WIDTH_MODE_STORAGE_KEY = 'dsbox:forum-editor-width-mode'
+
+function readInitialStudioWidthMode(): DocWidthMode {
+  try {
+    return localStorage.getItem(STUDIO_WIDTH_MODE_STORAGE_KEY) === 'wide' ? 'wide' : 'standard'
+  } catch {
+    return 'standard'
+  }
+}
+
+/** 创作台全局共用的文档编辑页宽偏好（标准 / 宽幅），帖子与资源编辑页同步生效并持久化。 */
+export const studioWidthMode = ref<DocWidthMode>(readInitialStudioWidthMode())
+
+export function setStudioWidthMode(mode: DocWidthMode): void {
+  studioWidthMode.value = mode
+  try {
+    localStorage.setItem(STUDIO_WIDTH_MODE_STORAGE_KEY, mode)
+  } catch {
+    // 本地存储不可用时仅保留当前会话页宽
+  }
+}
+
+export function toggleStudioWidthMode(): void {
+  setStudioWidthMode(studioWidthMode.value === 'standard' ? 'wide' : 'standard')
+}
 
 const tabs = ref<CreatorStudioTab[]>([])
 const activeTabId = ref<string>('home')
@@ -76,6 +107,7 @@ function findByDedupeKey(dedupeKey?: string): CreatorStudioTab | undefined {
 function pushOrFocusTab(tab: CreatorStudioTab): {opened: boolean; limitReached?: boolean; tab?: CreatorStudioTab} {
   const existing = findByDedupeKey(tab.dedupeKey)
   if (existing) {
+    if (tab.revisionFeedback) existing.revisionFeedback = tab.revisionFeedback
     activeTabId.value = existing.id
     void navigateToStudio()
     return {opened: true, tab: existing}
@@ -118,7 +150,7 @@ export function openStudioNewPost(options?: {categoryId?: number; returnTo?: str
   })
 }
 
-export function openStudioEditPost(postId: number, returnTo?: string): {opened: boolean; limitReached?: boolean} {
+export function openStudioEditPost(postId: number, returnTo?: string, revisionFeedback?: StudioRevisionFeedback): {opened: boolean; limitReached?: boolean} {
   if (!ensureAuthenticated() || !Number.isSafeInteger(postId) || postId <= 0) return {opened: false}
   const dedupeKey = `post:edit:${postId}`
   return pushOrFocusTab({
@@ -130,6 +162,7 @@ export function openStudioEditPost(postId: number, returnTo?: string): {opened: 
     dirty: false,
     submitting: false,
     postId,
+    revisionFeedback,
     returnTo,
     createdAt: Date.now(),
     receipt: null,
@@ -183,7 +216,7 @@ export function openStudioNewResource(
   })
 }
 
-export function openStudioEditResource(resourceId: number, returnTo?: string): {opened: boolean; limitReached?: boolean} {
+export function openStudioEditResource(resourceId: number, returnTo?: string, revisionFeedback?: StudioRevisionFeedback): {opened: boolean; limitReached?: boolean} {
   if (!ensureAuthenticated() || !Number.isSafeInteger(resourceId) || resourceId <= 0) return {opened: false}
   const dedupeKey = `resource:edit:${resourceId}`
   return pushOrFocusTab({
@@ -195,10 +228,25 @@ export function openStudioEditResource(resourceId: number, returnTo?: string): {
     dirty: false,
     submitting: false,
     resourceId,
+    revisionFeedback,
     returnTo,
     createdAt: Date.now(),
     receipt: null,
   })
+}
+
+// 将本次驳回反馈交给目标编辑标签。已有编辑标签保留草稿并更新审核反馈。
+export function reviseRejectedStudioTab(id: string): void {
+  const receipt = tabs.value.find(tab => tab.id === id)?.receipt
+  if (receipt?.state !== 'rejected' || receipt.targetId <= 0) return
+  const {reviewReason, rejectKind, suggestions, issueTags} = receipt
+  const feedback = {reviewReason, rejectKind, suggestions, issueTags}
+  closeStudioTab(id)
+  if (receipt.kind === 'post') {
+    openStudioEditPost(receipt.targetId, '/community/studio', feedback)
+  } else {
+    openStudioEditResource(receipt.targetId, '/community/studio', feedback)
+  }
 }
 
 export function activateStudioTab(id: string): void {
@@ -239,6 +287,14 @@ export function closeStudioTab(id: string): void {
   }
 }
 
+/** 仅在远端确认彻底删除后强制关闭对应编辑标签，不影响同编号的其他作品或本机草稿。 */
+export function closeStudioTabByTarget(kind: CreatorStudioTabKind, targetId: number): boolean {
+  const tab = findByDedupeKey(`${kind}:edit:${targetId}`)
+  if (!tab) return false
+  closeStudioTab(tab.id)
+  return true
+}
+
 export function useCreatorStudio() {
   return {
     tabs,
@@ -255,6 +311,8 @@ export function useCreatorStudio() {
     openStudioEditResource,
     activateStudioTab,
     updateStudioTab,
+    reviseRejectedStudioTab,
     closeStudioTab,
+    closeStudioTabByTarget,
   }
 }

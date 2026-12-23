@@ -1,162 +1,54 @@
 import {useMessage} from 'naive-ui'
-import {computed, onBeforeUnmount, reactive, watch} from 'vue'
+import {checkForumPostPrecheck, parseModerationFeedback, readAuthorReviewFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
+import {computed, onBeforeUnmount, reactive, ref, watch} from 'vue'
 import type {ForumPostDraftModel} from '../../components/forum/forum-editor-types'
 import {accountSessionKey} from '../../pages/services/account'
 import {
   createForumRequestId,
   ForumError,
   getForumLocalDraft,
-  releaseForumLocalPreviews,
 } from '../../services/forum'
 import {forumActions, forumRepository as repo} from '../../services/forum-repository'
 import type {
-  ForumCoverAction,
-  ForumDraftBindings,
+  ForumCoverTheme,
   ForumMyPostDetail,
   ForumPostStatus,
   ForumResource,
-  ForumSelectedLocalFile,
 } from '../../types/forum'
 import {
-  buildThunderstorePackageUrl,
   countForumEmojis,
   extractMentionedUserIds,
-  extractReferencedResourceSlots,
-  isNumericResourceSlot,
-  isTakenDownSlot,
   summarizeDraftResources,
 } from '../../utils/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
 import {countForumStyles} from '../../utils/forum-text-style'
 import {pruneAndReleaseUnreferencedBindings} from '../forum/useForumBindingSync'
+import {resetForumPostCover, useForumPostCover} from '../forum/useForumPostCover'
+import {buildPostRichAttachments, restorePostRichBindings} from '../forum/useForumRichBindings'
+import {buildPostAttachments, buildPostDraftSignature, clearBindings, createEmptyBindings, restoreLocalBindings, serializeLocalBindings, useForumDraftResources} from '../forum/useForumDraftResources'
 import {useForumLimits} from '../forum/useForumLimits'
 import {useForumModeration} from '../forum/useForumModeration'
-import type {CreatorStudioReceipt} from './useCreatorStudio'
+import type {CreatorStudioReceipt, StudioRevisionFeedback} from './useCreatorStudio'
 
 // =============== 创作台单标签论坛帖子编辑会话 ===============
 // 说明：为创作台内的单个「帖子」临时标签提供完全隔离的草稿模型、原稿加载、本地草稿读写、绑定校验与提交逻辑，
 //       卸载时自动释放本标签登记的本地图片/视频预览令牌，不与论坛广场及其他标签的状态冲突。
 // 边界：不直接操作路由跳转；提交成功后通过返回 CreatorStudioReceipt 交由宿主标签展示回执或关闭。
 
-function createEmptyBindings(): ForumDraftBindings {
-  return {
-    images: {},
-    video: null,
-    blueprint: null,
-    mod: null,
-    save: null,
-    remote: {},
-    takenDown: {},
-  }
-}
-
 function normalizePostStatus(raw?: string): ForumPostStatus {
-  if (raw === 'published' || raw === 'pending' || raw === 'rejected' || raw === 'hidden') return raw
+  if (raw === 'published' || raw === 'pending' || raw === 'rejected' || raw === 'withdrawn' || raw === 'hidden') return raw
   return 'pending'
 }
 
-function collectPreviewTokens(bindings: ForumDraftBindings): string[] {
-  const tokens: string[] = []
-  for (const file of Object.values(bindings.images)) {
-    if (file?.previewToken) tokens.push(file.previewToken)
-  }
-  if (bindings.video?.previewToken) {
-    tokens.push(bindings.video.previewToken)
-  }
-  return tokens
-}
-
-function clearBindings(bindings: ForumDraftBindings): void {
-  const tokens = collectPreviewTokens(bindings)
-  for (const key of Object.keys(bindings.images)) {
-    delete bindings.images[key]
-  }
-  bindings.video = null
-  bindings.blueprint = null
-  bindings.mod = null
-  bindings.save = null
-  bindings.remote = {}
-  bindings.takenDown = {}
-  if (tokens.length) {
-    void releaseForumLocalPreviews(tokens)
-  }
-}
-
-function serializeLocalBindings(bindings: ForumDraftBindings): string {
-  const stripFile = (file?: ForumSelectedLocalFile | null) => (
-    file ? {path: file.path, name: file.name, size: file.size, ext: file.ext, contentType: file.contentType} : null
-  )
-  const images: Record<string, {path: string; name: string; size: number; ext: string; contentType: string}> = {}
-  for (const [slot, file] of Object.entries(bindings.images)) {
-    if (file?.path) {
-      images[slot] = {path: file.path, name: file.name, size: file.size, ext: file.ext, contentType: file.contentType}
-    }
-  }
-  return JSON.stringify({
-    images,
-    video: stripFile(bindings.video),
-    blueprint: bindings.blueprint
-      ? {
-          mode: bindings.blueprint.mode,
-          name: bindings.blueprint.name,
-          blueprintCode: bindings.blueprint.blueprintCode || undefined,
-          file: stripFile(bindings.blueprint.file),
-        }
-      : null,
-    mod: bindings.mod
-      ? {
-          mode: bindings.mod.mode,
-          label: bindings.mod.label,
-          namespace: bindings.mod.namespace || undefined,
-          packageName: bindings.mod.packageName || undefined,
-          version: bindings.mod.version || undefined,
-          url: bindings.mod.url || undefined,
-          file: stripFile(bindings.mod.file),
-        }
-      : null,
-    save: stripFile(bindings.save),
-  })
-}
-
-function buildPostDraftSignature(params: {
-  editingPostId: number
-  coverAction: ForumCoverAction
-  coverJpeg: string
-  categoryId: number | null
-  title: string
-  body: string
-  bodyFormat: 'markdown' | 'plain'
-  plainKeepIds: number[]
-  bindings: ForumDraftBindings
-}): string {
-  return JSON.stringify({
-    editingPostId: params.editingPostId,
-    coverAction: params.coverAction,
-    categoryId: params.categoryId,
-    coverJpeg: params.coverJpeg,
-    title: params.title.trim(),
-    body: params.body,
-    bodyFormat: params.bodyFormat,
-    plainKeepIds: params.plainKeepIds,
-    images: Object.keys(params.bindings.images).sort().map((slot) => [slot, params.bindings.images[slot]?.path]),
-    video: params.bindings.video?.path ?? '',
-    blueprint: params.bindings.blueprint
-      ? [params.bindings.blueprint.mode, params.bindings.blueprint.name, params.bindings.blueprint.file?.path ?? '', params.bindings.blueprint.blueprintCode ?? '']
-      : null,
-    mod: params.bindings.mod
-      ? [params.bindings.mod.mode, params.bindings.mod.file?.path ?? '', params.bindings.mod.namespace ?? '', params.bindings.mod.packageName ?? '', params.bindings.mod.version ?? '', params.bindings.mod.url ?? '']
-      : null,
-    save: params.bindings.save?.path ?? '',
-  })
-}
-
 export function useStudioPostSession(options: {
+  readonly revisionFeedback?: () => StudioRevisionFeedback | undefined
   readonly postId?: number
   readonly localDraftId?: number
   readonly initialCategoryId?: number
 }) {
   const message = useMessage()
-  const {forumLimits, syncForumLimits} = useForumLimits()
+  const postModerationFeedback = ref<ModerationFeedback | null>(null)
+  const {forumLimits, syncForumLimits, forumQuota, refreshForumQuota} = useForumLimits()
   const moderation = useForumModeration()
 
   const categoriesQuery = repo.categories.use(() => true, () => Boolean(accountSessionKey.value))
@@ -169,6 +61,9 @@ export function useStudioPostSession(options: {
     editingReviewReason: '',
     editingOriginalCategory: null,
     editingOriginalCoverId: 0,
+    editingOriginalCoverPreset: '',
+    coverPreset: '',
+    autoBlueprintCoverTheme: 'dark' as ForumCoverTheme,
     coverAction: 'keep',
     bodyFormat: 'markdown',
     plainKeepResources: [],
@@ -188,6 +83,20 @@ export function useStudioPostSession(options: {
     lastError: '',
   })
 
+  const {resolvedCoverState, prepareCoverForSubmit} = useForumPostCover(draft, () => categories.value)
+  const postResources = useForumDraftResources(draft, false, () => resolvedCoverState.value)
+
+  const loadedReviewFeedback = ref<StudioRevisionFeedback>()
+  const editingReviewFeedback = computed(() => options.revisionFeedback?.() ?? loadedReviewFeedback.value)
+
+  function receiptReview(review?: ForumMyPostDetail['review']) {
+    return {
+      reviewId: review?.id,
+      reviewReason: review?.reason,
+      ...(review?.status === 'rejected' ? readAuthorReviewFeedback(review) : {}),
+    }
+  }
+
   let baselineSignature = ''
   let lastSubmittedSignature = ''
   let loadSeq = 0
@@ -197,6 +106,8 @@ export function useStudioPostSession(options: {
       editingPostId: draft.editingPostId,
       coverAction: draft.coverAction,
       coverJpeg: draft.coverJpeg,
+      coverPreset: draft.coverPreset,
+      autoBlueprintCoverTheme: draft.autoBlueprintCoverTheme,
       categoryId: draft.categoryId,
       title: draft.title,
       body: draft.body,
@@ -226,14 +137,15 @@ export function useStudioPostSession(options: {
     draft.editingPostId = 0
     draft.editingStatus = ''
     draft.editingReviewReason = ''
+    loadedReviewFeedback.value = undefined
+    postModerationFeedback.value = null
     draft.editingOriginalCategory = null
-    draft.editingOriginalCoverId = 0
-    draft.coverAction = 'keep'
+    resetForumPostCover(draft)
+    draft.submitting = false
     draft.bodyFormat = 'markdown'
     draft.plainKeepResources = []
     draft.localDraftId = 0
     draft.title = ''
-    draft.coverJpeg = ''
     draft.croppingCover = false
     draft.body = ''
     draft.editingMentions = []
@@ -268,11 +180,10 @@ export function useStudioPostSession(options: {
       }
       draft.editingPostId = detail.id
       draft.editingStatus = normalizePostStatus(detail.status)
-      draft.editingReviewReason = detail.reviewReason || detail.review?.reason || ''
+      draft.editingReviewReason = editingReviewFeedback.value?.reviewReason || detail.reviewReason || detail.review?.reason || ''
+      if (detail.status === 'rejected') loadedReviewFeedback.value = {...readAuthorReviewFeedback(detail.review), reviewReason: draft.editingReviewReason}
       draft.editingOriginalCategory = detail.category || null
-      draft.editingOriginalCoverId = detail.coverResourceId ?? 0
-      draft.coverAction = 'keep'
-      draft.coverJpeg = ''
+      resetForumPostCover(draft, detail)
       draft.categoryId = detail.category?.id ?? enabledCategories.value[0]?.id ?? null
       draft.title = detail.title || ''
       draft.body = detail.body || ''
@@ -285,7 +196,10 @@ export function useStudioPostSession(options: {
       const remoteMap: Record<string, ForumResource> = {}
       const keepPlain: ForumResource[] = []
       for (const res of detail.resources ?? []) {
-        if (detail.coverResourceId && res.id === detail.coverResourceId) continue
+        if (draft.editingOriginalCoverId && res.id === draft.editingOriginalCoverId) {
+          draft.bindings.originalCover = res
+          continue
+        }
         remoteMap[String(res.id)] = res
         if (draft.bodyFormat === 'plain') keepPlain.push(res)
       }
@@ -299,6 +213,7 @@ export function useStudioPostSession(options: {
         }
       }
       draft.bindings.takenDown = takenDownMap
+      restorePostRichBindings(draft.bindings, detail)
       markClean()
     } catch (error) {
       if (isStillCurrent()) {
@@ -326,25 +241,12 @@ export function useStudioPostSession(options: {
       draft.title = detail.title || ''
       draft.body = detail.body || ''
       draft.coverJpeg = detail.coverJpeg || ''
-      if (detail.bindingsJson) {
-        try {
-          const parsed = JSON.parse(detail.bindingsJson) as Partial<ForumDraftBindings>
-          if (parsed.images && typeof parsed.images === 'object') {
-            for (const [slot, file] of Object.entries(parsed.images)) {
-              if (file) draft.bindings.images[slot] = file
-            }
-          }
-          if (parsed.video) draft.bindings.video = parsed.video
-          if (parsed.blueprint) draft.bindings.blueprint = parsed.blueprint
-          if (parsed.mod) draft.bindings.mod = parsed.mod
-          if (parsed.save) draft.bindings.save = parsed.save
-        } catch {
-          // 忽略损坏绑定 JSON，保留标题与正文
-        }
-      }
+      draft.coverPreset = detail.coverPreset || ''
+      draft.autoBlueprintCoverTheme = detail.autoBlueprintCoverTheme === 'light' ? 'light' : 'dark'
+      if (detail.bindingsJson) restoreLocalBindings(draft.bindings, detail.bindingsJson)
       pruneAndReleaseUnreferencedBindings(draft.body, draft.bindings, true)
       if (detail.missingFiles?.length) {
-        message.warning(`部分本地文件已移动或删除，已跳过：${detail.missingFiles.join('、')}`)
+        message.warning(`部分文件无法读取，已保留路径，请重新选择或移除：${detail.missingFiles.join('、')}`)
       }
       markClean()
     } catch (error) {
@@ -367,11 +269,8 @@ export function useStudioPostSession(options: {
       draft.title.trim()
       || draft.body.trim()
       || draft.coverJpeg
-      || Object.keys(draft.bindings.images).length
-      || draft.bindings.video
-      || draft.bindings.blueprint
-      || draft.bindings.mod
-      || draft.bindings.save,
+      || draft.coverPreset
+      || summarizeDraftResources(draft.bindings),
     )
     if (!hasContent) {
       message.warning('还没有可保存的内容')
@@ -386,6 +285,8 @@ export function useStudioPostSession(options: {
         title: draft.title.trim(),
         body: draft.body,
         coverJpeg: draft.coverJpeg || '',
+        coverPreset: draft.coverPreset,
+        autoBlueprintCoverTheme: draft.autoBlueprintCoverTheme,
         bindingsJson: serializeLocalBindings(draft.bindings),
         resourceSummary: summarizeDraftResources(draft.bindings),
       })
@@ -400,74 +301,6 @@ export function useStudioPostSession(options: {
     }
   }
 
-  function validateDraftBindings(): string | null {
-    pruneAndReleaseUnreferencedBindings(draft.body, draft.bindings, true)
-    const referenced = new Set(extractReferencedResourceSlots(draft.body))
-    const boundLocalSlots = new Set<string>()
-    for (const slot of Object.keys(draft.bindings.images)) {
-      if (draft.bindings.images[slot]) boundLocalSlots.add(slot)
-    }
-    if (draft.bindings.video) boundLocalSlots.add('video')
-    if (draft.bindings.blueprint) boundLocalSlots.add('blueprint')
-    if (draft.bindings.mod) boundLocalSlots.add('mod')
-    if (draft.bindings.save) boundLocalSlots.add('save')
-
-    for (const slot of referenced) {
-      if (isTakenDownSlot(slot, draft.bindings)) {
-        return '正文中包含已被下架的资源，请先移除后再提交。'
-      }
-    }
-
-    let remoteImages = 0
-    let remoteVideos = 0
-    let remoteBlueprints = 0
-    let remoteMods = 0
-    let remoteSaves = 0
-    for (const slot of referenced) {
-      if (boundLocalSlots.has(slot)) continue
-      if (isNumericResourceSlot(slot) && draft.bindings.remote?.[slot]) {
-        const type = draft.bindings.remote[slot].type
-        if (type === 'image') remoteImages += 1
-        else if (type === 'video') remoteVideos += 1
-        else if (type === 'blueprint') remoteBlueprints += 1
-        else if (type === 'mod') remoteMods += 1
-        else if (type === 'save') remoteSaves += 1
-        continue
-      }
-      return `正文中存在未关联附件的标记（${slot}），请重新选择对应附件或删除该占位。`
-    }
-
-    const maxPostImages = forumLimits.value.post.maxImages
-    if (Object.keys(draft.bindings.images).length + remoteImages > maxPostImages) {
-      return `帖子最多支持 ${maxPostImages} 张图片，请移除多余图片后再提交。`
-    }
-    if ((draft.bindings.video ? 1 : 0) + remoteVideos > 1) return '每篇帖子最多附带 1 个视频。'
-    if ((draft.bindings.blueprint ? 1 : 0) + remoteBlueprints > 1) return '每篇帖子最多附带 1 份蓝图。'
-    if ((draft.bindings.mod ? 1 : 0) + remoteMods > 1) return '每篇帖子最多附带 1 个模组。'
-    if ((draft.bindings.save ? 1 : 0) + remoteSaves > 1) return '每篇帖子最多附带 1 份存档。'
-    return null
-  }
-
-  function buildModPayload() {
-    if (draft.bindings.mod?.mode !== 'thunderstore') return undefined
-    if (draft.bindings.mod.url) {
-      return {url: draft.bindings.mod.url, version: draft.bindings.mod.version || undefined}
-    }
-    if (draft.bindings.mod.version) {
-      return {
-        namespace: draft.bindings.mod.namespace,
-        packageName: draft.bindings.mod.packageName,
-        version: draft.bindings.mod.version,
-      }
-    }
-    return {
-      url: buildThunderstorePackageUrl(
-        draft.bindings.mod.namespace || '',
-        draft.bindings.mod.packageName || '',
-      ),
-    }
-  }
-
   async function submitPost(): Promise<CreatorStudioReceipt | null> {
     if (draft.submitting || draft.croppingCover || draft.loadingEditDetail) return null
     if (!draft.categoryId) {
@@ -476,28 +309,33 @@ export function useStudioPostSession(options: {
     }
     const postLimits = forumLimits.value.post
     const title = draft.title.trim()
-    if (!title) {
-      message.warning('请输入帖子标题')
-      return null
-    }
     if (Array.from(title).length > postLimits.titleMaxChars) {
       message.warning(`帖子标题不能超过 ${postLimits.titleMaxChars} 个字符`)
-      return null
-    }
-    if (!draft.body.trim()) {
-      message.warning('请输入帖子正文')
       return null
     }
     if (Array.from(draft.body).length > postLimits.bodyMaxChars) {
       message.warning(`帖子正文不能超过 ${postLimits.bodyMaxChars.toLocaleString('en-US')} 个字符`)
       return null
     }
+    if (draft.bodyFormat !== 'plain') pruneAndReleaseUnreferencedBindings(draft.body, draft.bindings, true)
+    postModerationFeedback.value = checkForumPostPrecheck({
+      title, body: draft.body,
+      hasResource: draft.bodyFormat === 'plain' ? draft.plainKeepResources.length > 0 : Boolean(summarizeDraftResources(draft.bindings, false)),
+    }, forumLimits.value.precheck)
+    if (postModerationFeedback.value) {
+      message.warning(postModerationFeedback.value.reason)
+      return null
+    }
+    // 待生成的工程图先落定，再按最终 JPEG 字节预检；解析失败自动降级。
+    if (resolvedCoverState.value.generating && !await prepareCoverForSubmit()) {
+      message.warning('封面来源已变化，请确认预览后重新提交')
+      return null
+    }
+    if (postResources.resourceError.value) {
+      message.warning(postResources.resourceError.value)
+      return null
+    }
     if (draft.bodyFormat !== 'plain') {
-      const bindingErr = validateDraftBindings()
-      if (bindingErr) {
-        message.warning(bindingErr)
-        return null
-      }
       if (extractMentionedUserIds(draft.body).length > postLimits.maxMentions) {
         message.warning(`帖子正文最多提及 ${postLimits.maxMentions} 位不同用户`)
         return null
@@ -514,19 +352,17 @@ export function useStudioPostSession(options: {
 
     const editingId = draft.editingPostId
     const wasRejected = draft.editingStatus === 'rejected'
-    const effectiveCoverAction: ForumCoverAction = draft.coverJpeg
-      ? 'replace'
-      : draft.coverAction === 'remove'
-        ? 'remove'
-        : 'keep'
+    const {coverAction, coverJpeg, coverPreset} = resolvedCoverState.value
     const plainKeepIds = draft.bodyFormat === 'plain'
       ? draft.plainKeepResources.map((item) => item.id)
       : []
 
     const signature = buildPostDraftSignature({
       editingPostId: editingId,
-      coverAction: effectiveCoverAction,
-      coverJpeg: draft.coverJpeg,
+      coverAction,
+      coverJpeg: coverJpeg ?? '',
+      coverPreset: coverPreset ?? '',
+      autoBlueprintCoverTheme: draft.autoBlueprintCoverTheme,
       categoryId: draft.categoryId,
       title,
       body: draft.body,
@@ -543,25 +379,8 @@ export function useStudioPostSession(options: {
     draft.lastError = ''
 
     try {
-      const media: Array<{slot: string; path: string}> = []
-      for (const [slot, file] of Object.entries(draft.bindings.images)) {
-        if (file?.path) media.push({slot, path: file.path})
-      }
-      if (draft.bindings.video?.path) {
-        media.push({slot: 'video', path: draft.bindings.video.path})
-      }
-
-      const blueprint = draft.bindings.blueprint?.mode === 'inline'
-        ? {name: draft.bindings.blueprint.name, blueprintCode: draft.bindings.blueprint.blueprintCode || ''}
-        : undefined
-      const blueprintFilePath = draft.bindings.blueprint?.mode === 'file'
-        ? draft.bindings.blueprint.file?.path
-        : undefined
-      const mod = buildModPayload()
-      const modFilePath = draft.bindings.mod?.mode === 'file'
-        ? draft.bindings.mod.file?.path
-        : undefined
-      const saveFilePath = draft.bindings.save?.path
+      const attachments = buildPostAttachments(draft.bindings)
+      const rich = draft.bodyFormat === 'markdown' ? buildPostRichAttachments(draft.body, draft.bindings) : undefined
 
       if (editingId > 0) {
         const result = await forumActions.updatePost({
@@ -571,18 +390,17 @@ export function useStudioPostSession(options: {
           title,
           body: draft.body,
           bodyFormat: draft.bodyFormat,
-          coverAction: effectiveCoverAction,
-          coverJpeg: effectiveCoverAction === 'replace' ? draft.coverJpeg : undefined,
-          blueprint,
-          blueprintFilePath,
-          mod,
-          modFilePath,
-          saveFilePath,
+          coverAction,
+          coverJpeg,
+          coverPreset,
+          ...attachments,
+          ...rich,
           keepResourceIds: plainKeepIds.length ? plainKeepIds : undefined,
-          media,
         })
+        void refreshForumQuota()
         if (accountSessionKey.value !== sessionKey) return null
         const published = result.status === 'published'
+        const state = result.review?.status === 'manual' ? 'manual' : result.status === 'rejected' ? 'rejected' : published ? 'published' : 'pending'
         const feedback = published
           ? '帖子修改已保存并立即生效。'
           : wasRejected
@@ -594,7 +412,8 @@ export function useStudioPostSession(options: {
           kind: 'post',
           targetId: result.id || editingId,
           title,
-          state: published ? 'published' : 'pending',
+          state,
+          ...receiptReview(result.review),
           isEdit: true,
           message: feedback,
         }
@@ -603,39 +422,42 @@ export function useStudioPostSession(options: {
       const linkedDraftId = draft.localDraftId
       const result = await forumActions.publishPost({
         requestId: draft.requestId,
-        coverJpeg: draft.coverJpeg || undefined,
+        coverJpeg,
+        coverPreset,
         categoryId: draft.categoryId,
         title,
         body: draft.body,
         bodyFormat: 'markdown',
-        blueprint,
-        blueprintFilePath,
-        mod,
-        modFilePath,
-        saveFilePath,
-        media,
+        ...attachments,
+        embeds: rich?.embeds,
+        surveys: rich?.surveys,
       })
+      void refreshForumQuota()
       if (accountSessionKey.value !== sessionKey) return null
       if (linkedDraftId > 0) {
         void forumActions.deleteDraft(linkedDraftId).catch(() => {})
       }
-      const hasPostId = (result.id || 0) > 0
+      const state = result.review?.status === 'manual' || result.review?.status === 'rejected' || result.review?.status === 'pending'
+        ? result.review.status : result.id || result.review?.status === 'approved' ? 'published' : 'pending'
       message.success('帖子已提交')
       markClean()
       return {
         kind: 'post',
-        targetId: result.id || 0,
+        targetId: result.id || result.review?.postId || 0,
         title,
-        state: hasPostId ? 'published' : 'pending',
+        state,
+        ...receiptReview(result.review),
         isEdit: false,
-        message: hasPostId
+        message: state === 'published'
           ? '帖子已提交至社区论坛，现在可以直接查看或继续创作其他作品。'
           : '帖子已提交并进入审核队列，审核完成后将通过站内通知告知。',
       }
     } catch (error) {
       if (accountSessionKey.value !== sessionKey) return null
+      postModerationFeedback.value = parseModerationFeedback(error)
       const text = formatErrorMessage(error)
       draft.lastError = text
+      if (error instanceof ForumError && error.reason === 'quotaExceeded') void refreshForumQuota()
       if (error instanceof ForumError && error.reason === 'conflict') {
         draft.requestId = createForumRequestId()
       }
@@ -669,6 +491,12 @@ export function useStudioPostSession(options: {
 
   return {
     draft,
+    forumQuota, refreshForumQuota,
+    quotaPreflight: postResources.quotaPreflight,
+    resolvedCoverState,
+    postQuotaPreflight: postResources.quotaPreflight,
+    resourceError: postResources.resourceError,
+    thunderstoreCount: postResources.thunderstoreCount,
     enabledCategories,
     muteStatus: moderation.muteStatus,
     isDirty,
@@ -676,6 +504,8 @@ export function useStudioPostSession(options: {
     loadLocalDraft,
     saveCurrentDraft,
     submitPost,
+    postModerationFeedback,
+    editingReviewFeedback,
     resetDraft,
     removePlainKeepResource,
   }

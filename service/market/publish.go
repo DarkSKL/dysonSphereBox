@@ -263,6 +263,17 @@ func (s *MarketService) UpdateResource(key string, id uint, input PublishInput) 
 	if !current.IsOwner {
 		return api.PublishResult{}, h.Failure("forbidden", "仅作者可编辑")
 	}
+	if current.State == "takenDown" {
+		return api.PublishResult{}, h.Failure("forbidden", "版务下架的资源无法编辑")
+	}
+	// 仅改文字时不重复设置原预设。选预设替代独立封面时明确释放旧文件，混传文件交给统一校验拒绝。
+	if input.Meta.CoverPreset != "" && input.CoverPath == "" {
+		if current.HasCover {
+			input.Meta.RemoveCover = true
+		} else if current.CoverPreset == input.Meta.CoverPreset && !input.Meta.RemoveCover {
+			input.Meta.CoverPreset = ""
+		}
+	}
 	input.Meta.ResourceType = current.ResourceType
 	switch {
 	case strings.TrimSpace(input.FilePath) != "":

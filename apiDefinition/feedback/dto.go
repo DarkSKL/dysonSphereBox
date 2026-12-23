@@ -4,6 +4,8 @@ package feedback
 // 使用：Wails 方法收取请求 DTO 并将解码后的成功数据交给页面。
 // 边界：ID 和版本始终为十进制字符串，令牌与后台审核数据不进入 DTO。
 
+import moderationAPI "DysonSphereBox/apiDefinition/moderation"
+
 // MapRequest 职责：承载全景或视区查询；使用：页面构造 Wails 参数；边界：业务授权由服务端校验。
 type MapRequest struct {
 	// SessionKey 对照页面捕获的账号会话键；由 Wails 调用方传入，可省略，仅供本机核对。
@@ -260,6 +262,8 @@ type ReplyTarget struct {
 
 // Entry 职责：承载可见发言；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type Entry struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// ID 表示发言 ID。
 	ID string `json:"id"`
 	// Kind 表示发言类型。
@@ -302,6 +306,8 @@ type EntryPage struct {
 
 // StarDetail 职责：承载星星详情；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type StarDetail struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// StarID 表示星星 ID。
 	StarID string `json:"starId"`
 	// X 表示横坐标。
@@ -338,6 +344,8 @@ type StarDetail struct {
 
 // MyStar 职责：承载作者列表项；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type MyStar struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// StarID 表示我的星星 ID。
 	StarID string `json:"starId"`
 	// X 表示横坐标。
@@ -380,6 +388,8 @@ type MineResult struct {
 
 // WriteStarResult 职责：承载发布或编辑回执；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type WriteStarResult struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// StarID 表示写入的星星 ID。
 	StarID string `json:"starId"`
 	// X 表示横坐标。
@@ -398,6 +408,8 @@ type WriteStarResult struct {
 
 // ReplyResult 职责：承载留言或补充回执；使用：绑定接收 HTTP 成功数据；边界：不包含账号凭据。
 type ReplyResult struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// ID 表示新发言 ID。
 	ID string `json:"id"`
 	// ReviewState 表示当前审核状态。

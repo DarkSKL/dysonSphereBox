@@ -33,6 +33,15 @@ var (
 	LogoutAPI         = accountAPI("account.logout", "注销账号", http.MethodPost, APIURLLogout, api.AuthToken, api.SessionLogout)
 )
 
+// AvatarReviewAPI 职责：读取本人头像审核；使用：资料页；边界：同一已验证会话。
+var AvatarReviewAPI = accountAPI("account.avatarReview", "获取头像审核", http.MethodGet, APIURLAvatarReview, api.AuthVerified, api.SessionUnchanged)
+
+// AvatarReviewPreviewAPI 职责：读取本人审核图片；使用：账号预览；边界：不允许跳转或缓存。
+var AvatarReviewPreviewAPI = &api.ApiDesc{
+	ID: "account.avatarReviewPreview", Description: "预览待审头像", URL: APIURLAvatarReviewPreview, Method: http.MethodGet,
+	Auth: api.AuthVerified, Sensitive: true, Response: api.FileResponse, Timeout: 10 * time.Second,
+}
+
 // ProbeAPI 职责：公开探测候选地址的账号协议；使用：设置页连接测试；边界：短时限、小响应、无凭据。
 var ProbeAPI = &api.ApiDesc{
 	ID: "account.probe", Description: "探测候选服务器", URL: APIURLCaptcha, Method: http.MethodPost,
@@ -91,7 +100,7 @@ func notificationAPI(id, description, method, path string) *api.ApiDesc {
 func Endpoints() []*api.ApiDesc {
 	return []*api.ApiDesc{
 		CaptchaAPI, EmailCodeAPI, RegisterAPI, DefaultAvatarsAPI, ResetPasswordAPI, UserEmailCodeAPI, BindEmailAPI, LoginAPI, CurrentUserAPI, SetSelfInfoAPI, UploadAvatarAPI, SetSelfSettingAPI, ChangePasswordAPI, LogoutAPI, ProbeAPI,
-		LatestNoticeAPI, NoticeHistoryAPI, NoticeDetailAPI, MarkNoticeReadAPI,
+		AvatarReviewAPI, AvatarReviewPreviewAPI, LatestNoticeAPI, NoticeHistoryAPI, NoticeDetailAPI, MarkNoticeReadAPI,
 		NotificationUnreadAPI, NotificationInboxAPI, NotificationReadAPI, NotificationRemoveAPI, NotificationRemoveReadAPI, NotificationStreamAPI,
 	}
 }

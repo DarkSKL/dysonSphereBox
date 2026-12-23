@@ -33,9 +33,9 @@ const (
 	APIURLUserEmailCode = "/user/emailCode"
 	// APIURLBindEmail 职责：描述首次绑定邮箱路径；使用：提交已收到的邮箱验证码；边界：仅作用于当前账号。
 	APIURLBindEmail = "/user/bindEmail"
-	// APIURLLogin 是登录的接口路径（POST，公开）。
-	// 职责：描述 `POST /base/login` 接口的相对路径。
-	// 使用：AccountService.Login 调用。
+	// APIURLLogin 是公开的密码登录接口路径。
+	// 职责：描述用户名或盒子账号已验证邮箱共用的 `POST /base/login` 相对路径。
+	// 使用：AccountService.Login 通过 username 字段提交登录标识。
 	// 边界：成功响应包含 token，由后端保存，不返回给前端。
 	APIURLLogin = "/base/login"
 	// APIURLGetUserInfo 是获取当前用户的接口路径（GET，需 x-token）。
@@ -210,16 +210,18 @@ type AccountRegisterData struct {
 
 // AccountAvatarData 职责：承载头像提交后的当前用户；使用：解码上传响应 data.user；边界：缺少 user 视为协议错误。
 type AccountAvatarData struct {
+	// PendingAvatar 职责：交付待审记录；使用：展示异步审核状态；边界：直换头像时省略。
+	PendingAvatar *PendingAvatarReview `json:"pendingAvatar,omitempty"`
 	// User 职责：服务器已保存的用户；使用：同步全局资料；边界：不得用本地图片地址替代。
 	User AccountUser `json:"user"`
 }
 
 // AccountLoginRequest 是登录接口请求体。
-// 职责：描述登录所需用户名、密码与可选验证码。
-// 使用：前端经 AccountService.Login 传入，后端原样转发。
+// 职责：承载用户名或盒子账号已验证邮箱、密码与可选图形验证码。
+// 使用：前端经 AccountService.Login 提交，后端归一化登录标识，密码保持原样。
 // 边界：openCaptcha 为 false 时验证码字段可省略。
 type AccountLoginRequest struct {
-	// Username 职责：用户名；使用：登录名；边界：字段为全小写 username。
+	// Username 职责：承载用户名或盒子账号已验证邮箱；使用：统一以 username 提交；边界：去除首尾空白后，含 @ 的邮箱转小写，用户名保留大小写。
 	Username string `json:"username"`
 	// Password 职责：密码；使用：登录密码；边界：不记录日志。
 	Password string `json:"password"`

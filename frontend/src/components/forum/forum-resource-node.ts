@@ -31,7 +31,7 @@ export const ForumResourceNode = Node.create<ForumResourceNodeOptions>({
 
   addOptions() {
     return {
-      getBindings: () => ({images: {}, video: null, blueprint: null, mod: null, save: null}),
+      getBindings: () => ({images: {}, videos: {}, blueprints: {}, mods: {}, saves: {}, embeds: {}, surveys: {}, remoteEmbeds: {}, remoteSurveys: {}, surveyUpdates: []}),
       onRemoveSlot: () => {},
       onCropSlot: undefined,
       resolveImageUrl: undefined,

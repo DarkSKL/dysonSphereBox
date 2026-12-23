@@ -47,21 +47,97 @@ var draftEmojiTokenPattern = regexp.MustCompile(`\[\[emoji:[a-z][a-z0-9_-]{0,23}
 // 使用：hydrateDraftBindings 编解码草稿 JSON 快照。
 // 边界：仅保留与新建帖子相关的本地绑定，不持久化远端已有资源。
 type persistedDraftBindings struct {
-	// Images 职责：保存 image1..image32 本地文件绑定；使用：恢复预览令牌；边界：文件缺失时剔除并提示。
+	// Embeds 职责：保存网页配置；使用：恢复本地草稿；边界：空值归一为空映射。
+	Embeds map[string]*api.PublishEmbedInput `json:"embeds"`
+	// Surveys 职责：保存收集表配置；使用：恢复本地草稿；边界：不保存读者答案。
+	Surveys map[string]*api.PublishSurveyInput `json:"surveys"`
+	// Images 职责：保存图片；使用：按编号恢复预览；边界：不持久化令牌。
 	Images map[string]*api.SelectedLocalFile `json:"images"`
-	// Video 职责：保存单个 MP4 视频本地绑定；使用：恢复预览令牌；边界：文件缺失时清空并提示。
-	Video *api.SelectedLocalFile `json:"video"`
-	// Blueprint 职责：保存内联或本地蓝图文件绑定；使用：恢复蓝图绑定；边界：本地文件缺失时清空并提示。
-	Blueprint *persistedBlueprintDraft `json:"blueprint"`
-	// Mod 职责：保存 Thunderstore 引用或本地模组文件绑定；使用：恢复模组绑定；边界：本地文件缺失时清空并提示。
-	Mod *persistedModDraft `json:"mod"`
-	// Save 职责：保存本地 .dsv 存档绑定；使用：恢复存档绑定；边界：文件缺失时清空并提示。
-	Save *api.SelectedLocalFile `json:"save"`
+	// Videos 职责：保存视频；使用：按槽位恢复预览；边界：保留旧 video 键。
+	Videos map[string]*api.SelectedLocalFile `json:"videos"`
+	// Blueprints 职责：保存内联和文件蓝图；使用：恢复草稿；边界：保留旧 blueprint 键。
+	Blueprints map[string]*persistedBlueprintDraft `json:"blueprints"`
+	// Mods 职责：保存市场和本地模组；使用：恢复草稿；边界：保留旧 mod 键。
+	Mods map[string]*persistedModDraft `json:"mods"`
+	// Saves 职责：保存存档；使用：恢复草稿；边界：保留旧 save 键。
+	Saves map[string]*api.SelectedLocalFile `json:"saves"`
+}
+
+// UnmarshalJSON 职责：兼容 SQLite 中的单槽草稿；使用：读出与再次保存时统一升级；边界：不修改正文或覆盖新版同名键。
+func (b *persistedDraftBindings) UnmarshalJSON(data []byte) error {
+	type current persistedDraftBindings
+	var raw struct {
+		current
+		Video     *api.SelectedLocalFile   `json:"video"`
+		Blueprint *persistedBlueprintDraft `json:"blueprint"`
+		Mod       *persistedModDraft       `json:"mod"`
+		Save      *api.SelectedLocalFile   `json:"save"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*b = persistedDraftBindings(raw.current)
+	if b.Images == nil {
+		b.Images = make(map[string]*api.SelectedLocalFile)
+	}
+	if b.Embeds == nil {
+		b.Embeds = make(map[string]*api.PublishEmbedInput)
+	}
+	if b.Surveys == nil {
+		b.Surveys = make(map[string]*api.PublishSurveyInput)
+	}
+	b.Videos = mergeLegacyDraftSlot(b.Videos, "video", raw.Video)
+	b.Blueprints = mergeLegacyDraftSlot(b.Blueprints, "blueprint", raw.Blueprint)
+	b.Mods = mergeLegacyDraftSlot(b.Mods, "mod", raw.Mod)
+	b.Saves = mergeLegacyDraftSlot(b.Saves, "save", raw.Save)
+	return nil
+}
+
+// mergeLegacyDraftSlot 职责：保留旧单槽的原名；使用：读取混合版本数据；边界：空值归一为空映射。
+func mergeLegacyDraftSlot[T any](items map[string]*T, key string, legacy *T) map[string]*T {
+	if items == nil {
+		items = make(map[string]*T)
+	}
+	if legacy != nil && items[key] == nil {
+		items[key] = legacy
+	}
+	return items
+}
+
+// visitFiles 职责：枚举所有文件绑定；使用：清除旧预览或按类型复核路径；边界：不变动内联蓝图和市场引用。
+func (b *persistedDraftBindings) visitFiles(visit func(string, string, *api.SelectedLocalFile)) {
+	for kind, group := range map[string]map[string]*api.SelectedLocalFile{"image": b.Images, "video": b.Videos, "save": b.Saves} {
+		for slot, file := range group {
+			if file == nil {
+				delete(group, slot)
+				continue
+			}
+			visit(kind, slot, file)
+		}
+	}
+	for slot, item := range b.Blueprints {
+		if item == nil {
+			delete(b.Blueprints, slot)
+			continue
+		}
+		if item.File != nil {
+			visit("blueprint", slot, item.File)
+		}
+	}
+	for slot, item := range b.Mods {
+		if item == nil {
+			delete(b.Mods, slot)
+			continue
+		}
+		if item.File != nil {
+			visit("mod", slot, item.File)
+		}
+	}
 }
 
 // persistedBlueprintDraft 描述草稿快照中的蓝图绑定项。
 // 职责：兼容内联蓝图编码与本地 .txt 蓝图文件两种模式。
-// 使用：persistedDraftBindings.Blueprint 字段。
+// 使用：persistedDraftBindings.Blueprints 字段。
 // 边界：仅负责 JSON 往返与本地文件存活性检查。
 type persistedBlueprintDraft struct {
 	// Mode 职责：蓝图来源模式（file 或 inline）；使用：区分文件检查分支；边界：字符串枚举。
@@ -76,7 +152,7 @@ type persistedBlueprintDraft struct {
 
 // persistedModDraft 描述草稿快照中的模组绑定项。
 // 职责：兼容 Thunderstore 市场引用与本地 .zip 模组文件两种模式。
-// 使用：persistedDraftBindings.Mod 字段。
+// 使用：persistedDraftBindings.Mods 字段。
 // 边界：仅负责 JSON 往返与本地文件存活性检查。
 type persistedModDraft struct {
 	// Mode 职责：模组来源模式（file 或 thunderstore）；使用：区分文件检查分支；边界：字符串枚举。
@@ -121,7 +197,7 @@ func ListDrafts(scopeKey string) ([]api.LocalDraftSummary, error) {
 	}
 	var rows []forumModel.Draft
 	err := core.GLOBAL.DB.
-		Select("id", "category_id", "title", "excerpt", "cover_jpeg", "resource_summary", "updated_at").
+		Select("id", "category_id", "title", "excerpt", "cover_jpeg", "cover_preset", "resource_summary", "updated_at").
 		Where("scope_key = ?", scopeKey).
 		Order("updated_at DESC, id DESC").
 		Find(&rows).Error
@@ -158,14 +234,16 @@ func GetDraft(scopeKey string, id uint64) (api.LocalDraftDetail, error) {
 		missing = []string{}
 	}
 	return api.LocalDraftDetail{
-		ID:           row.ID,
-		CategoryID:   row.CategoryID,
-		Title:        row.Title,
-		Body:         row.Body,
-		CoverJPEG:    row.CoverJPEG,
-		BindingsJSON: bindingsJSON,
-		MissingFiles: missing,
-		UpdatedAt:    row.UpdatedAt.Format(time.RFC3339),
+		ID:                      row.ID,
+		CategoryID:              row.CategoryID,
+		Title:                   row.Title,
+		Body:                    row.Body,
+		CoverJPEG:               row.CoverJPEG,
+		CoverPreset:             row.CoverPreset,
+		AutoBlueprintCoverTheme: draftCoverTheme(row.AutoBlueprintCoverTheme),
+		BindingsJSON:            bindingsJSON,
+		MissingFiles:            missing,
+		UpdatedAt:               row.UpdatedAt.Format(time.RFC3339),
 	}, nil
 }
 
@@ -190,16 +268,18 @@ func SaveDraft(scopeKey string, input api.SaveLocalDraftRequest) (api.LocalDraft
 
 	if input.ID == 0 {
 		record := forumModel.Draft{
-			ScopeKey:        scopeKey,
-			CategoryID:      input.CategoryID,
-			Title:           title,
-			Excerpt:         excerpt,
-			Body:            input.Body,
-			CoverJPEG:       input.CoverJPEG,
-			ResourceSummary: summary,
-			Bindings:        datatypes.JSON(cleanedBindings),
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			ScopeKey:                scopeKey,
+			CategoryID:              input.CategoryID,
+			Title:                   title,
+			Excerpt:                 excerpt,
+			Body:                    input.Body,
+			CoverJPEG:               input.CoverJPEG,
+			CoverPreset:             input.CoverPreset,
+			AutoBlueprintCoverTheme: draftCoverTheme(input.AutoBlueprintCoverTheme),
+			ResourceSummary:         summary,
+			Bindings:                datatypes.JSON(cleanedBindings),
+			CreatedAt:               now,
+			UpdatedAt:               now,
 		}
 		if err := core.GLOBAL.DB.Create(&record).Error; err != nil {
 			return api.LocalDraftSummary{}, failure("requestFailed", "保存本地草稿失败")
@@ -220,6 +300,8 @@ func SaveDraft(scopeKey string, input api.SaveLocalDraftRequest) (api.LocalDraft
 	existing.Excerpt = excerpt
 	existing.Body = input.Body
 	existing.CoverJPEG = input.CoverJPEG
+	existing.CoverPreset = input.CoverPreset
+	existing.AutoBlueprintCoverTheme = draftCoverTheme(input.AutoBlueprintCoverTheme)
 	existing.ResourceSummary = summary
 	existing.Bindings = datatypes.JSON(cleanedBindings)
 	existing.UpdatedAt = now
@@ -243,6 +325,14 @@ func DeleteDraft(scopeKey string, id uint64) error {
 	return nil
 }
 
+// draftCoverTheme 职责：规范化自动图纸主题；使用：草稿读取与写入；边界：旧版空值及未知值回退深色。
+func draftCoverTheme(theme string) string {
+	if theme == "light" {
+		return "light"
+	}
+	return "dark"
+}
+
 // toLocalDraftSummary 将数据库草稿记录转换为前端草稿箱列表项摘要。
 // 职责：裁剪大字段，仅暴露摘要与封面存在标记。
 // 使用：ListDrafts 与 SaveDraft 复用。
@@ -253,7 +343,7 @@ func toLocalDraftSummary(row forumModel.Draft) api.LocalDraftSummary {
 		CategoryID:      row.CategoryID,
 		Title:           row.Title,
 		Excerpt:         row.Excerpt,
-		HasCover:        strings.TrimSpace(row.CoverJPEG) != "",
+		HasCover:        strings.TrimSpace(row.CoverJPEG) != "" || row.CoverPreset != "",
 		ResourceSummary: row.ResourceSummary,
 		UpdatedAt:       row.UpdatedAt.Format(time.RFC3339),
 	}
@@ -282,7 +372,7 @@ func buildDraftExcerpt(body string) string {
 func sanitizeDraftBindingsForStorage(raw string, maxBytes int) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return []byte(`{"images":{},"video":null,"blueprint":null,"mod":null,"save":null}`), nil
+		return []byte(`{"images":{},"videos":{},"blueprints":{},"mods":{},"saves":{},"embeds":{},"surveys":{}}`), nil
 	}
 	if maxBytes < maxLocalDraftBindingsBytes {
 		maxBytes = maxLocalDraftBindingsBytes
@@ -294,37 +384,9 @@ func sanitizeDraftBindingsForStorage(raw string, maxBytes int) ([]byte, error) {
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return nil, InvalidInput("草稿附件数据格式无效")
 	}
-	if parsed.Images == nil {
-		parsed.Images = map[string]*api.SelectedLocalFile{}
-	}
-	for slot, file := range parsed.Images {
-		if file == nil || strings.TrimSpace(file.Path) == "" {
-			delete(parsed.Images, slot)
-			continue
-		}
-		file.PreviewURL = ""
-		file.PreviewToken = ""
-	}
-	if parsed.Video != nil {
-		if strings.TrimSpace(parsed.Video.Path) == "" {
-			parsed.Video = nil
-		} else {
-			parsed.Video.PreviewURL = ""
-			parsed.Video.PreviewToken = ""
-		}
-	}
-	if parsed.Blueprint != nil && parsed.Blueprint.File != nil {
-		parsed.Blueprint.File.PreviewURL = ""
-		parsed.Blueprint.File.PreviewToken = ""
-	}
-	if parsed.Mod != nil && parsed.Mod.File != nil {
-		parsed.Mod.File.PreviewURL = ""
-		parsed.Mod.File.PreviewToken = ""
-	}
-	if parsed.Save != nil {
-		parsed.Save.PreviewURL = ""
-		parsed.Save.PreviewToken = ""
-	}
+	parsed.visitFiles(func(_, _ string, file *api.SelectedLocalFile) {
+		file.PreviewURL, file.PreviewToken = "", ""
+	})
 	encoded, err := json.Marshal(parsed)
 	if err != nil {
 		return nil, InvalidInput("序列化草稿附件数据失败")
@@ -335,9 +397,9 @@ func sanitizeDraftBindingsForStorage(raw string, maxBytes int) ([]byte, error) {
 // hydrateDraftBindings 在读取本地草稿时重新核验已绑定的本机文件并注册受控媒体预览。
 // 职责：确保重启后打开草稿时图片和视频可正常预览，缺失文件通过 missing 列表告知前端。
 // 使用：GetDraft 调用。
-// 边界：文件已移动或损坏时从绑定中移除，不阻断草稿正文恢复。
+// 边界：文件已移动或损坏时保留原路径并提示，不阻断草稿正文恢复。
 func hydrateDraftBindings(raw datatypes.JSON) (string, []string) {
-	fallback := `{"images":{},"video":null,"blueprint":null,"mod":null,"save":null}`
+	fallback := `{"images":{},"videos":{},"blueprints":{},"mods":{},"saves":{},"embeds":{},"surveys":{}}`
 	if len(raw) == 0 {
 		return fallback, []string{}
 	}
@@ -345,101 +407,21 @@ func hydrateDraftBindings(raw datatypes.JSON) (string, []string) {
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return fallback, []string{}
 	}
-	if parsed.Images == nil {
-		parsed.Images = map[string]*api.SelectedLocalFile{}
-	}
 	missing := make([]string, 0)
-
-	for slot, file := range parsed.Images {
-		if file == nil {
-			delete(parsed.Images, slot)
-			continue
-		}
-		inspected, err := InspectLocalFile("image", file.Path)
+	parsed.visitFiles(func(kind, slot string, file *api.SelectedLocalFile) {
+		file.PreviewURL, file.PreviewToken = "", ""
+		inspected, err := InspectLocalFile(kind, file.Path)
 		if err != nil {
 			missing = append(missing, fallbackFileName(file.Name, slot))
-			delete(parsed.Images, slot)
-			continue
+			return
 		}
-		token, previewURL := RegisterLocalPreview(inspected)
-		parsed.Images[slot] = &api.SelectedLocalFile{
-			Path:         inspected.Path,
-			Name:         inspected.Name,
-			Size:         inspected.Size,
-			Ext:          inspected.Ext,
-			ContentType:  inspected.ContentType,
-			PreviewURL:   previewURL,
-			PreviewToken: token,
+		*file = api.SelectedLocalFile{Path: inspected.Path, Name: inspected.Name, Size: inspected.Size, Ext: inspected.Ext, ContentType: inspected.ContentType}
+		if kind == "image" || kind == "video" {
+			file.PreviewToken, file.PreviewURL = RegisterLocalPreview(inspected)
+		} else if kind == "blueprint" {
+			file.PreviewToken, _ = RegisterLocalPreview(inspected)
 		}
-	}
-
-	if parsed.Video != nil {
-		inspected, err := InspectLocalFile("video", parsed.Video.Path)
-		if err != nil {
-			missing = append(missing, fallbackFileName(parsed.Video.Name, "视频"))
-			parsed.Video = nil
-		} else {
-			token, previewURL := RegisterLocalPreview(inspected)
-			parsed.Video = &api.SelectedLocalFile{
-				Path:         inspected.Path,
-				Name:         inspected.Name,
-				Size:         inspected.Size,
-				Ext:          inspected.Ext,
-				ContentType:  inspected.ContentType,
-				PreviewURL:   previewURL,
-				PreviewToken: token,
-			}
-		}
-	}
-
-	if parsed.Blueprint != nil && parsed.Blueprint.Mode == "file" && parsed.Blueprint.File != nil {
-		inspected, err := InspectLocalFile("blueprint", parsed.Blueprint.File.Path)
-		if err != nil {
-			missing = append(missing, fallbackFileName(parsed.Blueprint.File.Name, "蓝图文件"))
-			parsed.Blueprint = nil
-		} else {
-			parsed.Blueprint.File = &api.SelectedLocalFile{
-				Path:        inspected.Path,
-				Name:        inspected.Name,
-				Size:        inspected.Size,
-				Ext:         inspected.Ext,
-				ContentType: inspected.ContentType,
-			}
-		}
-	}
-
-	if parsed.Mod != nil && parsed.Mod.Mode == "file" && parsed.Mod.File != nil {
-		inspected, err := InspectLocalFile("mod", parsed.Mod.File.Path)
-		if err != nil {
-			missing = append(missing, fallbackFileName(parsed.Mod.File.Name, "模组文件"))
-			parsed.Mod = nil
-		} else {
-			parsed.Mod.File = &api.SelectedLocalFile{
-				Path:        inspected.Path,
-				Name:        inspected.Name,
-				Size:        inspected.Size,
-				Ext:         inspected.Ext,
-				ContentType: inspected.ContentType,
-			}
-		}
-	}
-
-	if parsed.Save != nil {
-		inspected, err := InspectLocalFile("save", parsed.Save.Path)
-		if err != nil {
-			missing = append(missing, fallbackFileName(parsed.Save.Name, "存档文件"))
-			parsed.Save = nil
-		} else {
-			parsed.Save = &api.SelectedLocalFile{
-				Path:        inspected.Path,
-				Name:        inspected.Name,
-				Size:        inspected.Size,
-				Ext:         inspected.Ext,
-				ContentType: inspected.ContentType,
-			}
-		}
-	}
-
+	})
 	encoded, err := json.Marshal(parsed)
 	if err != nil {
 		return fallback, missing

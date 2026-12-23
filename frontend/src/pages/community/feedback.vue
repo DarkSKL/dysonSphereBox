@@ -17,6 +17,8 @@ import {isInView, revalidateCandidates} from '../../composables/feedback/galaxy-
 import {galaxyStatus, isCoveredByAggregate, isPublicFeedback, nextSnapshotOrder} from '../../composables/feedback/galaxy-status'
 import {canSupplement} from '../../composables/feedback/useFeedbackEditor'
 import {useFeedbackGalaxy} from '../../composables/feedback/useFeedbackGalaxy'
+import {accountSessionKey} from '../../pages/services/account'
+import {feedbackRepository} from '../../services/feedback-repository'
 import type {StarDetail as StarDetailData} from '../../types/feedback'
 
 definePage({meta: {layout: 'main', keepAlive: true, title: '反馈星系', fullBleed: true}})
@@ -36,6 +38,7 @@ const {
   editor: openedEditor,
   draft,
   error: editorError,
+  moderationFeedback: editorModerationFeedback,
   saving,
   length,
   limit,
@@ -47,6 +50,8 @@ const {
   emojiCount,
   emojiLimit,
 } = editor
+const feedbackLimitsQuery = feedbackRepository.limits.use(() => true, () => Boolean(accountSessionKey.value))
+const feedbackPrecheckLimits = computed(() => feedbackLimitsQuery.data.value?.precheck ?? null)
 const {mine} = personal
 const mapView = ref<InstanceType<typeof GalaxyMap>>()
 const mapStatus = ref<InstanceType<typeof MapStatus>>()
@@ -369,6 +374,8 @@ function openFromList(starId: string): void {
             :valid="valid"
             :saving="saving"
             :error="editorError"
+            :moderation-feedback="editorModerationFeedback"
+            :precheck-limits="feedbackPrecheckLimits"
             :disabled="editorDisabled"
             :can-transfer="canTransfer"
             :reply-to="replyTo"
@@ -405,6 +412,8 @@ function openFromList(starId: string): void {
         :valid="valid"
         :saving="saving"
         :error="editorError"
+        :moderation-feedback="editorModerationFeedback"
+        :precheck-limits="feedbackPrecheckLimits"
         :disabled="false"
         :images="draftImages"
         :image-busy="imageBusy"

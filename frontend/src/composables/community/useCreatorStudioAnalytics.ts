@@ -2,11 +2,15 @@ import {computed, onScopeDispose, ref, shallowRef, watch, type Ref} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
 import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
 import {deleteForumLocalDraft} from '../../services/forum'
-import {forumRepository} from '../../services/forum-repository'
+import {forumActions, forumRepository} from '../../services/forum-repository'
+import {marketActions} from '../../services/market'
 import {studioRepository} from '../../services/studio-repository'
 import type {
-  StudioAuditSegment, StudioKindFilter, StudioLevelProgress, StudioOverviewQuery, StudioQuotaRow, StudioTypeMetric,
+  StudioAuditSegment, StudioKindFilter, StudioLevelProgress, StudioOverviewQuery, StudioQuotaRow, StudioTypeMetric, StudioWorkItem,
 } from '../../types/studio'
+import {refreshForumQuota} from '../forum/useForumLimits'
+import {removeRecentPost} from '../forum/useForumRecentPosts'
+import {closeStudioTabByTarget} from './useCreatorStudio'
 import {useForegroundRefresh} from './useForegroundRefresh'
 
 export type {
@@ -16,6 +20,12 @@ export type {
 
 const WORKS_PAGE_SIZE = 12
 const SEARCH_DELAY_MS = 280
+
+type WorkTarget = Pick<StudioWorkItem, 'kind' | 'targetId' | 'key'>
+const workActions = {
+  post: {withdraw: forumActions.withdrawPost, restore: forumActions.restorePost, delete: forumActions.deletePost},
+  resource: {withdraw: marketActions.withdrawResource, restore: marketActions.restoreResource, delete: marketActions.deleteResource},
+}
 
 // 创作台只保存交互条件；概览和已读取的作品页来自会话隔离的共享仓库。
 export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
@@ -46,6 +56,7 @@ export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
   const forumDrafts = computed(() => forumDraftsQuery.data.value ?? [])
   const forumDraftsLoading = forumDraftsQuery.isLoading
   const deletingDraftId = ref(0)
+  const busyWorkKey = ref('')
 
   function cancelSearch(): void {
     clearTimeout(searchTimer)
@@ -73,6 +84,7 @@ export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
     const previousSession = previous?.[1]
     if (previousSession && previousSession !== sessionKey) {
       cancelSearch()
+      busyWorkKey.value = ''
       searchKeyword.value = ''
       submittedKeyword.value = ''
       kind.value = 'all'
@@ -83,6 +95,8 @@ export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
       cancelSearch()
       return
     }
+    // 本页操作在清理编辑标签后统一强刷，避免仓库的写入通知抢先重复读取。
+    if (busyWorkKey.value && enabled === previous?.[0] && sessionKey === previousSession) return
     const keyword = searchKeyword.value.trim()
     if (submittedKeyword.value !== keyword) {
       cancelSearch()
@@ -216,6 +230,54 @@ export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
     await Promise.allSettled([load(true, true), forumRepository.drafts.refresh()])
   }
 
+  // =============== 作品管理 ===============
+  // 说明：作品列表与待修订队列共享操作锁。先写入所属仓库，确认仍属原会话后再清理标签与回读分页。
+  async function manageWork(item: WorkTarget, action: 'withdraw' | 'restore' | 'delete'): Promise<boolean> {
+    if (busyWorkKey.value) throw new Error('正在处理作品，请稍后再试')
+    const session = accountSessionKey.value
+    const {kind, targetId, key} = item
+    if (!session || !key || !Number.isSafeInteger(targetId) || targetId <= 0) throw new Error('作品信息无效，请刷新后重试')
+    busyWorkKey.value = key
+    try {
+      await workActions[kind][action](targetId)
+      if (session !== accountSessionKey.value) throw new Error('账号会话已切换')
+      const closedEditorTab = action === 'delete' && closeStudioTabByTarget(kind, targetId)
+      if (kind === 'post') {
+        removeRecentPost(targetId)
+        if (action === 'delete') void refreshForumQuota()
+      }
+      if (canQuery()) {
+        seenRevision = studioRepository.revision.value
+        await load(true, true)
+      }
+      return closedEditorTab
+    } finally {
+      if (session === accountSessionKey.value) {
+        busyWorkKey.value = ''
+        // 操作期间如又发生其他写入，补读新的版本。离开页面时交给激活监听处理。
+        if (canQuery() && seenRevision !== studioRepository.revision.value) {
+          seenRevision = studioRepository.revision.value
+          void load(true, true)
+        }
+      }
+    }
+  }
+
+  /** 作者下架不关闭编辑标签，仍可继续修订。 */
+  async function withdrawWork(item: WorkTarget): Promise<void> {
+    await manageWork(item, 'withdraw')
+  }
+
+  /** 恢复作者下架的作品，服务端拒绝时由调用方提示原因。 */
+  async function restoreWork(item: WorkTarget): Promise<void> {
+    await manageWork(item, 'restore')
+  }
+
+  /** 删除完成后返回标签清理结果，供确认弹窗展示反馈。 */
+  async function deleteWork(item: WorkTarget): Promise<{closedEditorTab: boolean}> {
+    return {closedEditorTab: await manageWork(item, 'delete')}
+  }
+
   async function removeForumDraft(draftId: number): Promise<void> {
     if (deletingDraftId.value) return
     deletingDraftId.value = draftId
@@ -235,6 +297,10 @@ export function useCreatorStudioAnalytics(active: Readonly<Ref<boolean>>) {
     forumDrafts,
     forumDraftsLoading,
     deletingDraftId,
+    busyWorkKey,
+    withdrawWork,
+    restoreWork,
+    deleteWork,
     publishedPostCount,
     visibleResourceCount,
     totalPublishedWorks,

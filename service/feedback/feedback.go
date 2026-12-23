@@ -6,6 +6,7 @@ package feedback
 
 import (
 	api "DysonSphereBox/apiDefinition/feedback"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	"DysonSphereBox/core"
 	feedbackHelper "DysonSphereBox/helper/feedback"
 	forumHelper "DysonSphereBox/helper/forum"
@@ -25,6 +26,11 @@ func (service *FeedbackService) callerContext() context.Context {
 		return ctx
 	}
 	return context.Background()
+}
+
+// Limits 职责：读取反馈发布前置阈值；使用：反馈编辑器；边界：旧服务器可返回 unsupported。
+func (service *FeedbackService) Limits(sessionKey string) (api.Limits, error) {
+	return feedbackHelper.Do[api.Limits](service.callerContext(), sessionKey, api.LimitsAPI, nil, nil)
 }
 
 // Map 职责：获取全景或视区快照；使用：星系页面查询；边界：失效账号不返回数据。
@@ -83,6 +89,7 @@ func (service *FeedbackService) Mine(input api.PageRequest) (api.MineResult, err
 	for i := range page.List {
 		if page.List[i].ReviewState != "rejected" {
 			page.List[i].ReviewReason = ""
+			page.List[i].ReviewFeedback = moderationAPI.ReviewFeedback{}
 		}
 	}
 	return page, err
@@ -120,7 +127,7 @@ func (service *FeedbackService) ReleaseLocalPreviews(tokens []string) {
 
 // Publish 职责：发布星星；使用：用户主动操作；边界：写入失败时由页面决定是否用原请求标识重试。
 func (service *FeedbackService) Publish(input api.PublishRequest) (api.WriteStarResult, error) {
-	if strings.TrimSpace(input.RequestID) == "" || strings.TrimSpace(input.Body) == "" {
+	if strings.TrimSpace(input.RequestID) == "" {
 		return api.WriteStarResult{}, feedbackHelper.InvalidInput("缺少发布星星所需的参数")
 	}
 	sessionKey, paths := input.SessionKey, input.ImagePaths
@@ -134,7 +141,7 @@ func (service *FeedbackService) Publish(input api.PublishRequest) (api.WriteStar
 
 // Edit 职责：编辑星星原文；使用：用户主动操作；边界：写入失败时由页面决定是否用原请求标识重试。
 func (service *FeedbackService) Edit(input api.EditRequest) (api.WriteStarResult, error) {
-	if strings.TrimSpace(input.RequestID) == "" || strings.TrimSpace(input.StarID) == "" || strings.TrimSpace(input.BodyVersion) == "" || strings.TrimSpace(input.Body) == "" {
+	if strings.TrimSpace(input.RequestID) == "" || strings.TrimSpace(input.StarID) == "" || strings.TrimSpace(input.BodyVersion) == "" {
 		return api.WriteStarResult{}, feedbackHelper.InvalidInput("缺少编辑星星原文所需的参数")
 	}
 	remaining := feedbackHelper.MaxImages

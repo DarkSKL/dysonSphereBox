@@ -1,12 +1,10 @@
 import {onActivated, onBeforeUnmount, watch} from 'vue'
 import {releaseForumLocalPreviews} from '../../services/forum'
-import type {
-  ForumBlueprintDraft,
-  ForumDraftBindings,
-  ForumModDraft,
-  ForumSelectedLocalFile,
-} from '../../types/forum'
-import {extractReferencedResourceSlots, isImageResourceSlot} from '../../utils/forum-markdown'
+import type {ForumDraftBindings, ForumEmbedDraft, ForumResourceType, ForumSurveyDraft} from '../../types/forum'
+import {extractReferencedResourceSlots, forumBindingKeys, forumResourceKinds, inspectForumRichMarkdown, nextEmbedSlot, nextSlotsForKind, nextSurveySlot, resourceKindForSlot} from '../../utils/forum-markdown'
+import {forumLimits} from './useForumLimits'
+import {validateForumEmbedDraft, validateForumSurveyDraft} from './useForumRichBindings'
+import {createEmptyBindings, previewTokens} from './useForumDraftResources'
 
 // =============== 正文与本地附件实时同步逻辑 ===============
 // 说明：确保正文文本是附件存在性的唯一事实来源——一旦某项本地附件（图片/视频/蓝图/模组/存档）
@@ -15,13 +13,7 @@ import {extractReferencedResourceSlots, isImageResourceSlot} from '../../utils/f
 // 边界：不删除远端 bindings.remote / bindings.takenDown 元数据；编辑器会话内提供轻量撤销暂存，
 //       以便用户误删后按 Ctrl+Z 立即恢复绑定，切草稿、重置或卸载时自动释放所有未复用预览令牌。
 
-interface StashedLocalBindings {
-  images: Record<string, ForumSelectedLocalFile>
-  video: ForumSelectedLocalFile | null
-  blueprint: ForumBlueprintDraft | null
-  mod: ForumModDraft | null
-  save: ForumSelectedLocalFile | null
-}
+type LocalResource<K extends ForumResourceType> = ForumDraftBindings[typeof forumBindingKeys[K]][string]
 
 export interface UseForumBindingSyncOptions {
   readonly getBody: () => string
@@ -33,19 +25,11 @@ export interface UseForumBindingSyncOptions {
   readonly getResetKey?: () => string
 }
 
-// 收集当前绑定中仍处于活跃状态的本地预览令牌，防止释放仍在展示或已恢复使用的预览。
-function collectActivePreviewTokens(bindings: ForumDraftBindings): Set<string> {
-  const active = new Set<string>()
-  for (const file of Object.values(bindings.images)) {
-    if (file?.previewToken) active.add(file.previewToken)
-  }
-  if (bindings.video?.previewToken) {
-    active.add(bindings.video.previewToken)
-  }
-  return active
+// 以同一组键遍历撤销栈和活跃资源，保持编号与旧单槽一致。
+function allowedKinds(post: boolean, blueprint: boolean): ForumResourceType[] {
+  return forumResourceKinds.filter(kind => kind === 'image' || (kind === 'blueprint' ? blueprint : post))
 }
 
-/** 清理 bindings 中未在正文引用的本地附件，并返回待释放的预览令牌列表。 */
 export function pruneUnreferencedLocalBindings(
   body: string,
   bindings: ForumDraftBindings,
@@ -53,33 +37,19 @@ export function pruneUnreferencedLocalBindings(
   allowBlueprint = allowPostOnlyResources,
 ): string[] {
   const referenced = new Set(extractReferencedResourceSlots(body || ''))
-  const releasedTokens: string[] = []
-
-  for (const slot of Object.keys(bindings.images)) {
-    if (!referenced.has(slot)) {
-      const token = bindings.images[slot]?.previewToken
-      if (token) releasedTokens.push(token)
-      delete bindings.images[slot]
-    }
-  }
-
-  if (allowBlueprint && bindings.blueprint && !referenced.has('blueprint')) {
-    bindings.blueprint = null
+  const before = previewTokens(bindings)
+  for (const kind of allowedKinds(allowPostOnlyResources, allowBlueprint)) {
+    const group = bindings[forumBindingKeys[kind]]
+    for (const slot of Object.keys(group)) if (!referenced.has(slot)) delete group[slot]
   }
   if (allowPostOnlyResources) {
-    if (bindings.video && !referenced.has('video')) {
-      if (bindings.video.previewToken) releasedTokens.push(bindings.video.previewToken)
-      bindings.video = null
-    }
-    if (bindings.mod && !referenced.has('mod')) {
-      bindings.mod = null
-    }
-    if (bindings.save && !referenced.has('save')) {
-      bindings.save = null
-    }
+    const refs = inspectForumRichMarkdown(body)
+    syncRichGroup(bindings.embeds, new Set(refs.embeds))
+    syncRichGroup(bindings.surveys, new Set(refs.surveys))
+    bindings.surveyUpdates = bindings.surveyUpdates.filter(update => refs.surveys.includes(String(update.id)))
   }
-
-  return releasedTokens
+  const active = new Set(previewTokens(bindings))
+  return before.filter(token => !active.has(token))
 }
 
 /** 清理未在正文引用的本地附件并异步释放其受控预览令牌。 */
@@ -95,157 +65,151 @@ export function pruneAndReleaseUnreferencedBindings(
   }
 }
 
+/** 按正文引用暂存和恢复配置；保存草稿时省略暂存组即可清除孤立绑定。 */
+function syncRichGroup<T>(active: Record<string, T>, references: ReadonlySet<string>, stash?: Record<string, T>): void {
+  if (stash) {
+    for (const slot of references) {
+      if (!active[slot] && stash[slot]) {
+        active[slot] = stash[slot]
+        delete stash[slot]
+      }
+    }
+  }
+  for (const slot of Object.keys(active)) {
+    if (references.has(slot)) continue
+    if (stash) stash[slot] = active[slot]
+    delete active[slot]
+  }
+}
+
 export function useForumBindingSync(options: UseForumBindingSyncOptions) {
   const allowBlueprint = options.allowBlueprint ?? options.allowPostOnlyResources
-  const stash: StashedLocalBindings = {
-    images: {},
-    video: null,
-    blueprint: null,
-    mod: null,
-    save: null,
-  }
+  const kinds = allowedKinds(options.allowPostOnlyResources, allowBlueprint)
+  let stash = createEmptyBindings()
 
   function releaseTokensIfUnused(tokens: string[]): void {
     if (!tokens.length) return
-    const active = collectActivePreviewTokens(options.getBindings())
-    const stale = tokens.filter((token) => Boolean(token) && !active.has(token))
-    if (stale.length) {
-      void releaseForumLocalPreviews(stale)
-    }
+    const active = new Set([...previewTokens(options.getBindings()), ...previewTokens(stash)])
+    const stale = tokens.filter(token => !active.has(token))
+    if (stale.length) void releaseForumLocalPreviews(stale)
   }
 
   function discardStashedSlot(slot: string): void {
-    const tokens: string[] = []
-    if (isImageResourceSlot(slot)) {
-      const prev = stash.images[slot]
-      if (prev?.previewToken) tokens.push(prev.previewToken)
-      delete stash.images[slot]
-    } else if (slot === 'video') {
-      if (stash.video?.previewToken) tokens.push(stash.video.previewToken)
-      stash.video = null
-    } else if (slot === 'blueprint') {
-      stash.blueprint = null
-    } else if (slot === 'mod') {
-      stash.mod = null
-    } else if (slot === 'save') {
-      stash.save = null
-    }
-    releaseTokensIfUnused(tokens)
+    const kind = resourceKindForSlot(slot)
+    if (!kind) return
+    const group = stash[forumBindingKeys[kind]]
+    const item = group[slot]
+    delete group[slot]
+    const token = item && ('mode' in item ? item.file?.previewToken : item.previewToken)
+    if (token) releaseTokensIfUnused([token])
   }
 
   function clearStash(): void {
-    const tokens: string[] = []
-    for (const file of Object.values(stash.images)) {
-      if (file?.previewToken) tokens.push(file.previewToken)
-    }
-    if (stash.video?.previewToken) tokens.push(stash.video.previewToken)
-    stash.images = {}
-    stash.video = null
-    stash.blueprint = null
-    stash.mod = null
-    stash.save = null
+    const tokens = previewTokens(stash)
+    stash = createEmptyBindings()
     releaseTokensIfUnused(tokens)
   }
 
-  function hasStashedImageSlot(slot: string): boolean {
-    return Boolean(stash.images[slot])
-  }
-
-  // 将指定槽位从响应式 bindings 移除，并移入当前编辑会话撤销暂存（便于 Ctrl+Z 恢复）。
-  function stashAndRemoveBinding(slot: string): void {
+  /** 新版只为当前批次分配编号，旧版保留图片空位和无编号单槽。 */
+  function allocateSlots(kind: ForumResourceType, count: number, unlimited: boolean, maxImages: number): string[] {
     const bindings = options.getBindings()
-    if (isImageResourceSlot(slot)) {
-      const file = bindings.images[slot]
-      if (file) {
-        const oldToken = stash.images[slot]?.previewToken
-        stash.images[slot] = file
-        delete bindings.images[slot]
-        if (oldToken && oldToken !== file.previewToken) {
-          releaseTokensIfUnused([oldToken])
-        }
-      }
-      return
-    }
-    if (slot === 'blueprint') {
-      if (allowBlueprint && bindings.blueprint) {
-        stash.blueprint = bindings.blueprint
-        bindings.blueprint = null
-      }
-      return
-    }
-    if (!options.allowPostOnlyResources) return
-    if (slot === 'video' && bindings.video) {
-      const oldToken = stash.video?.previewToken
-      stash.video = bindings.video
-      bindings.video = null
-      if (oldToken && oldToken !== stash.video.previewToken) {
-        releaseTokensIfUnused([oldToken])
-      }
-    } else if (slot === 'mod' && bindings.mod) {
-      stash.mod = bindings.mod
-      bindings.mod = null
-    } else if (slot === 'save' && bindings.save) {
-      stash.save = bindings.save
-      bindings.save = null
-    }
+    const key = forumBindingKeys[kind]
+    if (unlimited) return nextSlotsForKind(kind, bindings, options.getBody(), count, Object.keys(stash[key]))
+    if (kind !== 'image') return bindings[key][kind] ? [] : [kind]
+    const free = Array.from({length: maxImages}, (_, i) => 'image' + (i + 1)).filter(slot => !bindings.images[slot])
+    return free.sort((a, b) => Number(Boolean(stash.images[a])) - Number(Boolean(stash.images[b]))).slice(0, count)
   }
 
-  // 按当前正文引用集合同步本地附件：撤销恢复重新出现的槽位，并立即删除正文中已不存在的槽位。
+  /** 弹窗既可提交单项也可提交整批。旧服务端没有空位时保留已有附件。 */
+  function appendResources<K extends ForumResourceType>(kind: K, input: LocalResource<K> | LocalResource<K>[]): string[] {
+    if (!options.enabled() || !kinds.includes(kind)) return []
+    const group = options.getBindings()[forumBindingKeys[kind]]
+    const items = Array.isArray(input) ? input : [input]
+    const rules = options.allowPostOnlyResources ? forumLimits.value.post : forumLimits.value.reply
+    const slots = allocateSlots(kind, items.length, rules.unlimitedResources, rules.maxImages)
+    if (slots.length !== items.length) return []
+    slots.forEach((slot, i) => {
+      discardStashedSlot(slot)
+      Object.assign(group, {[slot]: items[i]})
+    })
+    return slots
+  }
+
+  function stashAndRemoveBinding(slot: string): void {
+    const kind = resourceKindForSlot(slot)
+    if (!kind || !kinds.includes(kind)) return
+    const key = forumBindingKeys[kind]
+    const group = options.getBindings()[key]
+    if (!group[slot]) return
+    discardStashedSlot(slot)
+    Object.assign(stash[key], {[slot]: group[slot]})
+    delete group[slot]
+  }
+
+  /** 分配新槽位并同步插入节点，插入失败时撤回暂时绑定。 */
+  function appendEmbed(input: ForumEmbedDraft, insert: (slot: string) => boolean, replaceSlot?: string): boolean {
+    const limits = forumLimits.value.post
+    if (!options.enabled() || !options.allowPostOnlyResources || validateForumEmbedDraft(input)) return false
+    const body = options.getBody()
+    const references = new Set(inspectForumRichMarkdown(body).embeds)
+    if (replaceSlot && !references.delete(replaceSlot)) return false
+    if (references.size >= limits.maxEmbeds) return false
+    const bindings = options.getBindings()
+    const slot = nextEmbedSlot(bindings, body, Object.keys(stash.embeds))
+    if (!slot) return false
+    bindings.embeds[slot] = {...input}
+    if (insert(slot)) return true
+    delete bindings.embeds[slot]
+    return false
+  }
+
+  function appendSurvey(input: ForumSurveyDraft, insert: (slot: string) => boolean): boolean {
+    const limits = forumLimits.value.post
+    if (!options.enabled() || !options.allowPostOnlyResources || validateForumSurveyDraft(input)) return false
+    const body = options.getBody()
+    if (new Set(inspectForumRichMarkdown(body).surveys).size >= limits.maxSurveys) return false
+    const bindings = options.getBindings()
+    const slot = nextSurveySlot(bindings, body, Object.keys(stash.surveys))
+    if (!slot) return false
+    bindings.surveys[slot] = {...input, options: input.options.map(item => ({...item}))}
+    if (insert(slot)) return true
+    delete bindings.surveys[slot]
+    return false
+  }
+
+  // 同一个槽位可在正文出现多次，仅当最后一处引用消失时才暂存。
   function syncBindingsWithBody(): void {
     if (!options.enabled()) return
     const bindings = options.getBindings()
     const referenced = new Set(extractReferencedResourceSlots(options.getBody() || ''))
-
-    // 1. 优先恢复因 Ctrl+Z 或源码粘贴重新出现在正文中的已暂存槽位。
-    for (const slot of referenced) {
-      if (isImageResourceSlot(slot)) {
-        if (!bindings.images[slot] && stash.images[slot]) {
-          bindings.images[slot] = stash.images[slot]
-          delete stash.images[slot]
-        }
-        continue
-      }
-      if (slot === 'blueprint') {
-        if (allowBlueprint && !bindings.blueprint && stash.blueprint) {
-          bindings.blueprint = stash.blueprint
-          stash.blueprint = null
-        }
-        continue
-      }
-      if (!options.allowPostOnlyResources) continue
-      if (slot === 'video' && !bindings.video && stash.video) {
-        bindings.video = stash.video
-        stash.video = null
-      } else if (slot === 'mod' && !bindings.mod && stash.mod) {
-        bindings.mod = stash.mod
-        stash.mod = null
-      } else if (slot === 'save' && !bindings.save && stash.save) {
-        bindings.save = stash.save
-        stash.save = null
-      }
-    }
-
-    // 2. 立即移除所有已不在正文中的本地附件，确保附件列表、计数与提交载荷与正文严格一致。
-    for (const slot of Object.keys(bindings.images)) {
-      if (!referenced.has(slot)) {
-        stashAndRemoveBinding(slot)
-      }
-    }
-    if (allowBlueprint && bindings.blueprint && !referenced.has('blueprint')) {
-      stashAndRemoveBinding('blueprint')
-    }
     if (options.allowPostOnlyResources) {
-      if (bindings.video && !referenced.has('video')) {
-        stashAndRemoveBinding('video')
+      const refs = inspectForumRichMarkdown(options.getBody())
+      const surveys = new Set(refs.surveys)
+      syncRichGroup(bindings.embeds, new Set(refs.embeds), stash.embeds)
+      syncRichGroup(bindings.surveys, surveys, stash.surveys)
+      const restored = stash.surveyUpdates.filter(update => surveys.has(String(update.id)))
+      const removed = bindings.surveyUpdates.filter(update => !surveys.has(String(update.id)))
+      if (restored.length || removed.length) {
+        const keep = bindings.surveyUpdates.filter(update => surveys.has(String(update.id)))
+        bindings.surveyUpdates = [...keep, ...restored.filter(update => !keep.some(row => row.id === update.id))]
+        stash.surveyUpdates = [...stash.surveyUpdates.filter(update => !surveys.has(String(update.id))), ...removed]
       }
-      if (bindings.mod && !referenced.has('mod')) {
-        stashAndRemoveBinding('mod')
+    }
+    for (const kind of kinds) {
+      const key = forumBindingKeys[kind]
+      for (const slot of Object.keys(stash[key])) {
+        if (!referenced.has(slot) || bindings[key][slot]) continue
+        Object.assign(bindings[key], {[slot]: stash[key][slot]})
+        delete stash[key][slot]
       }
-      if (bindings.save && !referenced.has('save')) {
-        stashAndRemoveBinding('save')
+      for (const slot of Object.keys(bindings[key])) {
+        if (!referenced.has(slot)) stashAndRemoveBinding(slot)
       }
     }
   }
+
+  // 在同步正文之前清空上一个草稿的暂存，防止同名槽位跨草稿恢复。
+  if (options.getResetKey) watch(options.getResetKey, clearStash, {flush: 'sync'})
 
   watch(
     () => [options.getBody(), options.enabled()] as const,
@@ -254,12 +218,6 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
     },
     {immediate: true},
   )
-
-  if (options.getResetKey) {
-    watch(options.getResetKey, () => {
-      clearStash()
-    })
-  }
 
   onActivated(() => {
     if (options.enabled()) syncBindingsWithBody()
@@ -273,7 +231,9 @@ export function useForumBindingSync(options: UseForumBindingSyncOptions) {
     syncBindingsWithBody,
     stashAndRemoveBinding,
     discardStashedSlot,
-    hasStashedImageSlot,
+    appendResources,
+    appendEmbed,
+    appendSurvey,
     clearStash,
   }
 }

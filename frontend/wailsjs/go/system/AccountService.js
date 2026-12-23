@@ -10,6 +10,14 @@ export function ChangePassword(arg1) {
   return window['go']['system']['AccountService']['ChangePassword'](arg1);
 }
 
+export function FetchAvatarReviewPreview(arg1) {
+  return window['go']['system']['AccountService']['FetchAvatarReviewPreview'](arg1);
+}
+
+export function GetAvatarReview() {
+  return window['go']['system']['AccountService']['GetAvatarReview']();
+}
+
 export function GetCaptcha() {
   return window['go']['system']['AccountService']['GetCaptcha']();
 }

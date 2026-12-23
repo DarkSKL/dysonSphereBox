@@ -104,6 +104,8 @@
 
 ### 首次同步与内部目录
 
+预览和执行都用 [NewModSyncSources](../../environment/mod_import_batch.go) 识别候选。只有零散配置、说明文件或系统附属文件的普通目录不参与纳管。DLL 以及按已有规则落在 `patchers`、`monomod`、`core` 或 `config` 的内容仍须检查。仅有 `manifest.json`、发现框架引导文件或遍历异常时，要交给完整校验报告原因。已登记项继续使用原同步证据。候选数不能代表最终成功数，写入前仍会复核游戏目录、框架和已有文件的归属。
+
 [首次同步](../../../service/environment/mod_import.go)只为新增的整包镜像建立[发布凭据](../../../service/environment/mod_import_recovery.go)。移动目录前，以 `mod_initial_sync_publish` 记录游戏原件、库目标、暂存位置及对象清单。写入库项和同步记录时，用同一笔事务移除该凭据。已存在的相同镜像可以复用，不参与新建目录的回滚。
 
 中断后有以下处理方式。

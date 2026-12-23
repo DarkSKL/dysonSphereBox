@@ -16,14 +16,15 @@ import {forumRepository} from '../../services/forum-repository'
 import {checkModDependencies, inspectModPackage} from '../../pages/services/dysonSphere/environment'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import type {
-  AllResourceFilter, LibraryCandidate, MarketDraft, MarketDraftImage, MarketLocalImage, MarketReviewImageDraft,
+  AllResourceFilter, DeleteResourceResult, LibraryCandidate, MarketDraft, MarketDraftImage, MarketLocalImage, MarketReviewImageDraft,
   MarketImportRecord, MarketImportStatus, MarketLocalImportRecord, MarketModerationReviewTarget,
-  MarketShare, ResourceDetail, ResourceMarketMode, ResourceQuery, ResourceSort,
+  MarketShare, PublishResult, ResourceDetail, ResourceMarketMode, ResourceQuery, ResourceSort,
   ResourceState, ResourceSummary, ResourceType, ReviewSort,
 } from '../../types/market'
 import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum-markdown'
 import {
   MAX_CREATOR_STUDIO_TABS,
+  closeStudioTabByTarget,
   openStudioEditResource,
   openStudioNewResource,
 } from '../community/useCreatorStudio'
@@ -368,13 +369,15 @@ export function useResourceMarket(options: {
   function openStudioEdit(current: ResourceDetail, returnTo = ''): void {
     if (!requireLogin()) return
     if (!current.isOwner) { message.warning('仅作者可编辑资源'); return }
+    if (current.state === 'takenDown') { message.warning('版务下架的资源无法编辑'); return }
     const fallbackReturnTo = creator ? '/community/profile?tab=resources' : router.currentRoute.value.fullPath
     notifyStudioLimitReached(openStudioEditResource(current.id, returnTo || fallbackReturnTo))
   }
   function closeStudio(): void { studioVisible.value = false }
   function beginPublish(kind?: ResourceType): void { openStudioCreate(kind) }
-  async function beginEdit(item: Pick<ResourceSummary, 'id'>, returnTo = ''): Promise<void> {
+  async function beginEdit(item: Pick<ResourceSummary, 'id'> & {state?: ResourceState}, returnTo = ''): Promise<void> {
     if (!requireLogin()) return
+    if (item.state === 'takenDown') { message.warning('版务下架的资源无法编辑'); return }
     const fallbackReturnTo = creator ? '/community/profile?tab=resources' : router.currentRoute.value.fullPath
     notifyStudioLimitReached(openStudioEditResource(item.id, returnTo || fallbackReturnTo))
   }
@@ -495,6 +498,7 @@ export function useResourceMarket(options: {
     const cover = await run('cover', marketActions.selectCoverImage)
     if (cover && form === draft.value) {
       form.cover = cover
+      form.coverPreset = ''
       form.meta.removeCover = false
       if (form.missingAttachments) form.missingAttachments.coverName = ''
     }
@@ -532,12 +536,48 @@ export function useResourceMarket(options: {
     else message.success('资源已提交')
     return result
   }
-  async function takeDownResource(id: number) {
-    const result = await run('takeDown:' + id, () => marketActions.takeDownResource(id))
-    if (result) {
-      if (selectedResourceId.value === id) closeDetail()
-      message.success('资源已下架')
+
+  // =============== 作者资源管理 ===============
+  // 说明：同一资源的三种状态变更互斥。旧详情弹窗仍消费 takeDown 键，写后回读统一由市场仓库执行。
+  async function runResourceAction<T>(
+    id: number, action: 'withdraw' | 'restore' | 'delete', submit: (id: number) => Promise<T>,
+  ): Promise<T | undefined> {
+    const pending = busy.value
+    if (!Number.isSafeInteger(id) || id <= 0 || ['withdraw', 'restore', 'delete'].some(name => pending.has(name + ':' + id))) return
+    const legacyKey = 'takeDown:' + id
+    if (action === 'withdraw') pending.add(legacyKey)
+    try {
+      return await run(action + ':' + id, () => submit(id))
+    } finally {
+      if (action === 'withdraw') pending.delete(legacyKey)
     }
+  }
+
+  /** 下架后关闭正在展示该资源的详情，避免继续使用失效的分享短链。 */
+  async function withdrawResource(id: number): Promise<PublishResult | undefined> {
+    const result = await runResourceAction(id, 'withdraw', marketActions.withdrawResource)
+    if (!result) return
+    if (selectedResourceId.value === id) closeDetail()
+    message.success('资源已下架')
+    return result
+  }
+
+  /** 重新上架只更新状态，不复用下架前的分享信息。 */
+  async function restoreResource(id: number): Promise<PublishResult | undefined> {
+    const result = await runResourceAction(id, 'restore', marketActions.restoreResource)
+    if (!result) return
+    if (selectedResourceId.value === id) share.value = undefined
+    message.success('资源已重新上架')
+    return result
+  }
+
+  /** 删除回执只清理同一目标的详情和编辑标签，不关闭请求期间新打开的其他资源。 */
+  async function deleteResource(id: number): Promise<DeleteResourceResult | undefined> {
+    const result = await runResourceAction(id, 'delete', marketActions.deleteResource)
+    if (!result) return
+    if (selectedResourceId.value === id) closeDetail()
+    closeStudioTabByTarget('resource', id)
+    message.success('资源已彻底删除')
     return result
   }
   /** 版务下架只关闭本次处置的详情，避免请求期间新打开的资源被关闭。 */
@@ -666,7 +706,8 @@ export function useResourceMarket(options: {
     studioVisible, studioReturnTo, openStudioCreate, openStudioEdit, closeStudio, localDraft,
     buildMarketMediaUrl, addDescriptionImages, selectDescriptionImages, removeDescriptionImage, descriptionImageSlot: marketImageSlot,
     reviewImages, addReviewImages, selectReviewImages, removeReviewImage, resetReviewImages,
-    draft, beginPublish, beginEdit, selectUploadFile, selectCoverImage, submitPublish, takeDownResource,
+    draft, beginPublish, beginEdit, selectUploadFile, selectCoverImage, submitPublish,
+    withdrawResource, restoreResource, deleteResource, takeDownResource: withdrawResource,
     libraryVisible, openLibrary, libraryCandidates: computed(() => candidates.data.value ?? []),
     libraryLoading: candidates.isFetching, libraryError: candidates.error, selectCandidate,
     mineVisible, openMine, myPage, myPageSize, myState, mySearch, myResources,

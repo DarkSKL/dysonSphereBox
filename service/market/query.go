@@ -144,7 +144,7 @@ func (s *MarketService) GetModMarketMeta(key string) (api.ModMarketMeta, error) 
 
 // MyResources 职责：按状态和关键词分页查询本人发布；使用：个人主页和资源市场；边界：要求本人会话，关键词最多 80 字符。
 func (s *MarketService) MyResources(key string, page, size int, state, keyword string) (api.ResourcePage, error) {
-	if !slices.Contains([]string{"", "pending", "manual", "visible", "rejected", "takenDown"}, state) {
+	if !slices.Contains([]string{"", "pending", "manual", "visible", "rejected", "withdrawn", "takenDown"}, state) {
 		return api.ResourcePage{}, h.Failure("invalid", "资源状态无效")
 	}
 	keyword = strings.TrimSpace(keyword)

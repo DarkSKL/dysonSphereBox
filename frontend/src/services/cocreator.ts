@@ -1,4 +1,5 @@
 import * as bindings from '../../wailsjs/go/cocreator/CoCreatorService'
+import {parseModerationFeedback, type ModerationFeedback} from '../utils/moderation-feedback'
 import {cocreator as models} from '../../wailsjs/go/models'
 import {accountSessionKey, syncAccountSessionFromBackend} from '../pages/services/account'
 import {
@@ -13,7 +14,7 @@ import {
 // 说明：所有操作使用桌面桥。切换账号或服务器时丢弃旧会话的回执。
 
 export class CoCreatorError extends Error {
-  public constructor(public readonly reason: string, message: string) {
+  public constructor(public readonly reason: string, message: string, readonly moderation?: ModerationFeedback) {
     super(message)
     this.name = 'CoCreatorError'
   }
@@ -50,6 +51,8 @@ export function isCoCreatorUnsupported(error: unknown): boolean {
 
 function normalizeError(error: unknown): CoCreatorError {
   if (error instanceof CoCreatorError) return error
+  const blocked = parseModerationFeedback(error)
+  if (blocked) return new CoCreatorError(blocked.errorCode, blocked.reason, blocked)
   const raw = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
   try {
     const data: unknown = JSON.parse(raw)

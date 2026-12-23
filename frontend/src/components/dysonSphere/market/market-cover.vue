@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import {computed, onScopeDispose, ref, watch} from 'vue'
+import {computed, nextTick, onScopeDispose, ref, watch} from 'vue'
+import {useForumPresetUrl} from '../../../composables/forum/useForumCoverPresets'
 import type {ResourceSummary, ResourceType} from '../../../types/market'
 import {coverCacheKey, loadCachedCoverUrl, peekCachedCoverUrl, resourceTypeMeta} from './market-helpers'
 
 // =============== 资源市场 16:9 封面组件（严格 5 类） ===============
 // 说明：复用社区画廊昼夜哑光戴森环压印底图（card-loading-*.webp），有实景封面时按 coverVersion 缓存加载淡入，
-//       无封面或加载失败时直接沿用该昼夜底图，不再叠加几何线稿。
-// 边界：不直接调用 Wails 绑定；通过默认插槽透传 hasVisibleCover 供外部角标自适应对比度。
+//       无实景封面但指定官方预选封面 coverPreset 时随昼/夜主题无缝切换对应微浮雕封面，加载失败静默回退原生压印底图。
+// 边界：不直接调用 Wails 绑定；通过默认插槽透传 hasVisibleCover（仅独立实景封面为 true，官方微浮雕预设归入柔面以保证卡片角标对比度）。
 
 const props = withDefaults(defineProps<{
   readonly resource?: ResourceSummary
+  readonly coverPreset?: string
   readonly resourceType?: ResourceType
   readonly getCoverUrl?: (item: ResourceSummary) => Promise<string>
   readonly compact?: boolean
@@ -27,12 +29,30 @@ const emit = defineEmits<{
 const effectiveType = computed<ResourceType>(() => props.resource?.resourceType ?? props.resourceType ?? 'blueprint')
 const typeMeta = computed(() => resourceTypeMeta(effectiveType.value))
 
+// 编辑器可直接传预设，列表与详情优先使用独立封面。预设不走按资源 ID 缓存的上传封面接口。
+const presetUrl = useForumPresetUrl()
+const presetSrc = computed(() => {
+  const id = props.coverPreset || props.resource?.coverPreset
+  return !props.resource?.hasCover && id ? presetUrl(id) : ''
+})
 const src = ref('')
 const loaded = ref(false)
 const failed = ref(false)
 const coverElement = ref<HTMLElement>()
+const imgRef = ref<HTMLImageElement | null>(null)
 const inViewport = ref(false)
 let loadSeq = 0
+
+function syncCachedState(): void {
+  const img = imgRef.value
+  if (img && img.complete && img.naturalWidth > 0) {
+    loaded.value = true
+  }
+}
+
+watch(imgRef, () => {
+  syncCachedState()
+})
 
 watch(coverElement, (element, _, cleanup) => {
   if (!element) return
@@ -57,8 +77,9 @@ async function syncCover(): Promise<void> {
   failed.value = false
 
   if (!inViewport.value || !item || !item.hasCover || !props.getCoverUrl) {
-    src.value = ''
+    src.value = inViewport.value ? presetSrc.value : ''
     loaded.value = false
+    if (src.value) void nextTick(syncCachedState)
     return
   }
 
@@ -81,13 +102,15 @@ async function syncCover(): Promise<void> {
 }
 
 watch(
-  () => [inViewport.value, props.resource?.hasCover, props.resource && coverCacheKey(props.resource)] as const,
+  () => [inViewport.value, presetSrc.value, props.resource?.hasCover, props.resource && coverCacheKey(props.resource)] as const,
   () => { void syncCover() },
   {immediate: true},
 )
 
-const isLoading = computed(() => Boolean(inViewport.value && props.resource?.hasCover && !failed.value && !loaded.value))
-const hasVisibleCover = computed(() => Boolean(src.value && !failed.value && loaded.value))
+const isPresetCover = computed(() => !props.resource?.hasCover && Boolean(presetSrc.value))
+const isLoading = computed(() => Boolean(inViewport.value && (props.resource?.hasCover || presetSrc.value) && !failed.value && !loaded.value))
+// 官方微浮雕预选封面采用浅灰/午夜蓝哑光基底，与原生压印底图共用柔面配色，避免在浅色预设上叠加暗遮罩或触发「查看原图」灯箱。
+const hasVisibleCover = computed(() => Boolean(src.value && !failed.value && loaded.value && !isPresetCover.value))
 const visibleCoverSrc = computed(() => (hasVisibleCover.value ? src.value : ''))
 
 watch(
@@ -119,6 +142,8 @@ defineExpose({
 
     <img
       v-if="src && !failed"
+      :key="src"
+      ref="imgRef"
       :src="src"
       :alt="resource?.title || typeMeta.label"
       class="market-cover__img"
@@ -129,7 +154,7 @@ defineExpose({
       @error="failed = true"
     />
 
-    <slot :has-visible-cover="hasVisibleCover" :cover-src="visibleCoverSrc" />
+    <slot :has-visible-cover="hasVisibleCover" :cover-src="visibleCoverSrc" :is-preset="isPresetCover" />
   </div>
 </template>
 

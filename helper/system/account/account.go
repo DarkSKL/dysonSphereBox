@@ -61,11 +61,18 @@ func Register(ctx context.Context, payload systemAPI.AccountRegisterRequest) (*s
 	return &data.User, nil
 }
 
-// Login 登录并保存 token。
-// 职责：转发登录请求，把 token 保存在后端并返回不含 token 的登录结果。
-// 使用：账号弹窗登录模式提交时调用。
-// 边界：token 保存失败视为登录失败，避免前端显示已登录但后续请求无 token。
+// Login 使用用户名或盒子账号已验证邮箱和密码登录。
+// 职责：归一化登录标识，校验必填项后请求登录并返回不含 token 的会话快照。
+// 使用：账号弹窗通过 AccountService.Login 提交，密码保持原样。
+// 边界：缺少账号或密码时在切换会话前返回脱敏提示，后端保存 token 失败视为登录失败。
 func Login(ctx context.Context, payload systemAPI.AccountLoginRequest) (*systemAPI.AccountLoginResult, error) {
+	payload.Username = strings.TrimSpace(payload.Username)
+	if payload.Username == "" || payload.Password == "" {
+		return nil, &accountRequestError{Reason: systemAPI.AccountReasonInvalidRequest, Message: "请输入用户名或邮箱及密码。"}
+	}
+	if strings.Contains(payload.Username, "@") {
+		payload.Username = normalizeEmail(payload.Username)
+	}
 	data, err := accountRequest[systemAPI.AccountLoginData](ctx, systemAPI.LoginAPI, request.Input{Payload: payload})
 	if err != nil {
 		return nil, err

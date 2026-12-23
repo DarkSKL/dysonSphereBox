@@ -16,7 +16,7 @@ import {
 } from '../../../wailsjs/go/environment/EnvironmentManagerService'
 import type {environment} from '../../../wailsjs/go/models'
 import {forumLimits} from '../../composables/forum/useForumLimits'
-import {selectForumResourceFile} from '../../services/forum'
+import {selectForumResourceFiles} from '../../services/forum'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import {
@@ -39,10 +39,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
-  (event: 'confirm', file: ForumSelectedLocalFile): void
+  (event: 'confirm', file: ForumSelectedLocalFile | ForumSelectedLocalFile[]): void
 }>()
 
-const maxSaveBytes = computed(() => forumLimits.value.files.maxSaveBytes)
+const unlimitedResources = computed(() => forumLimits.value.post.unlimitedResources)
+const unlimitedSingleFileSize = computed(() => forumLimits.value.files.unlimitedSingleFileSize)
+const maxSaveBytes = computed(() => unlimitedSingleFileSize.value ? Infinity : forumLimits.value.files.maxSaveBytes)
 const message = useMessage()
 
 const skeletonRows = [
@@ -62,7 +64,8 @@ const saves = ref<environment.EnvironmentSaveItem[]>([])
 const keyword = ref('')
 const loading = ref(false)
 const loadError = ref('')
-const selectedId = ref('')
+const selectedIds = ref<string[]>([])
+const focusedId = ref('')
 const pickingLocal = ref(false)
 
 const searchInputRef = ref<HTMLInputElement | null>(null)
@@ -112,14 +115,29 @@ const filteredSaves = computed<environment.EnvironmentSaveItem[]>(() => {
 
 const selectableSaves = computed(() => filteredSaves.value.filter((item) => !resolveSaveDisabledReason(item)))
 
-const selectedSave = computed<environment.EnvironmentSaveItem | null>(() => (
-  saves.value.find((item) => item.id === selectedId.value) ?? null
+const selectedIdSet = computed(() => new Set(selectedIds.value))
+
+const selectedSaves = computed<environment.EnvironmentSaveItem[]>(() => (
+  selectedIds.value
+    .map((id) => saves.value.find((item) => item.id === id))
+    .filter((item): item is environment.EnvironmentSaveItem => Boolean(item && !resolveSaveDisabledReason(item)))
+))
+
+const primarySelectedSave = computed<environment.EnvironmentSaveItem | null>(() => {
+  if (focusedId.value) {
+    const matched = selectedSaves.value.find((item) => item.id === focusedId.value)
+    if (matched) return matched
+  }
+  return selectedSaves.value[selectedSaves.value.length - 1] ?? null
+})
+
+const selectedTotalBytes = computed(() => (
+  selectedSaves.value.reduce((sum, item) => sum + Math.max(0, item.sizeBytes || 0), 0)
 ))
 
 const canConfirm = computed(() => {
-  if (pickingLocal.value || !selectedSave.value) return false
-  if (resolveSaveDisabledReason(selectedSave.value)) return false
-  return Boolean(resolveSavePath(selectedSave.value))
+  if (pickingLocal.value || !selectedSaves.value.length) return false
+  return selectedSaves.value.every((item) => !resolveSaveDisabledReason(item) && Boolean(resolveSavePath(item)))
 })
 
 // =============== 托管存档加载与刷新 ===============
@@ -138,19 +156,22 @@ async function loadSaveLibrary(forceRefresh = false): Promise<void> {
     saveRootMessage.value = overview.saveRoot?.message || ''
     saves.value = list ?? []
 
-    if (props.initial?.path) {
+    if (props.initial?.path && !selectedIds.value.length) {
       const targetKey = normalizePathForCompare(props.initial.path)
       const matched = saves.value.find((item) => (
         !resolveSaveDisabledReason(item)
         && normalizePathForCompare(resolveSavePath(item)) === targetKey
       ))
       if (matched) {
-        selectedId.value = matched.id
-      } else if (!saves.value.some((item) => item.id === selectedId.value)) {
-        selectedId.value = ''
+        selectedIds.value = [matched.id]
+        focusedId.value = matched.id
       }
-    } else if (!saves.value.some((item) => item.id === selectedId.value)) {
-      selectedId.value = ''
+    } else {
+      const validIds = new Set(saves.value.map((item) => item.id))
+      selectedIds.value = selectedIds.value.filter((id) => validIds.has(id))
+      if (!validIds.has(focusedId.value)) {
+        focusedId.value = selectedIds.value[0] ?? ''
+      }
     }
   } catch (error) {
     if (seq !== loadSequence) return
@@ -172,6 +193,8 @@ watch(() => props.show, (open) => {
   }
   keyword.value = ''
   loadError.value = ''
+  selectedIds.value = []
+  focusedId.value = ''
   void loadSaveLibrary(false)
   void nextTick(() => {
     searchInputRef.value?.focus({preventScroll: true})
@@ -191,13 +214,16 @@ function scrollRowIntoView(id: string): void {
 function moveSelection(delta: 1 | -1): void {
   const list = selectableSaves.value
   if (!list.length) return
-  const currentIdx = list.findIndex((item) => item.id === selectedId.value)
+  const currentIdx = list.findIndex((item) => item.id === focusedId.value)
   const nextIdx = currentIdx < 0
     ? (delta > 0 ? 0 : list.length - 1)
     : (currentIdx + delta + list.length) % list.length
   const nextItem = list[nextIdx]
   if (!nextItem) return
-  selectedId.value = nextItem.id
+  focusedId.value = nextItem.id
+  if (!unlimitedResources.value || selectedIds.value.length <= 1) {
+    selectedIds.value = [nextItem.id]
+  }
   scrollRowIntoView(nextItem.id)
 }
 
@@ -226,12 +252,24 @@ function handleCommandKeydown(event: KeyboardEvent): void {
 
 function handleRowClick(item: environment.EnvironmentSaveItem): void {
   if (resolveSaveDisabledReason(item)) return
-  selectedId.value = item.id
+  focusedId.value = item.id
+  if (!unlimitedResources.value) {
+    selectedIds.value = [item.id]
+    return
+  }
+  if (selectedIdSet.value.has(item.id)) {
+    selectedIds.value = selectedIds.value.filter((id) => id !== item.id)
+  } else {
+    selectedIds.value = [...selectedIds.value, item.id]
+  }
 }
 
 function handleRowDoubleClick(item: environment.EnvironmentSaveItem): void {
   if (resolveSaveDisabledReason(item)) return
-  selectedId.value = item.id
+  focusedId.value = item.id
+  if (!selectedIdSet.value.has(item.id)) {
+    selectedIds.value = unlimitedResources.value ? [...selectedIds.value, item.id] : [item.id]
+  }
   confirmSelection()
 }
 
@@ -240,10 +278,10 @@ async function handlePickLocalFile(): Promise<void> {
   const seq = ++pickSequence
   pickingLocal.value = true
   try {
-    const result = await selectForumResourceFile('save')
+    const result = await selectForumResourceFiles('save')
     if (!props.show || seq !== pickSequence) return
     if (result.canceled || !result.files.length) return
-    emit('confirm', result.files[0])
+    emit('confirm', result.files)
     emit('update:show', false)
   } catch (error) {
     if (props.show && seq === pickSequence) {
@@ -257,21 +295,23 @@ async function handlePickLocalFile(): Promise<void> {
 }
 
 function confirmSelection(): void {
-  if (!canConfirm.value || !selectedSave.value) return
-  const item = selectedSave.value
-  const filePath = resolveSavePath(item)
-  if (!filePath) {
-    message.error('未能定位游戏存档目录，请刷新后重试或改用本地选择。')
-    return
+  if (!canConfirm.value || !selectedSaves.value.length) return
+  const files: ForumSelectedLocalFile[] = []
+  for (const item of selectedSaves.value) {
+    const filePath = resolveSavePath(item)
+    if (!filePath) {
+      message.error('未能定位游戏存档目录，请刷新后重试或改用本地选择。')
+      return
+    }
+    files.push({
+      path: filePath,
+      name: item.fileName || `${item.name}.dsv`,
+      size: item.sizeBytes,
+      ext: '.dsv',
+      contentType: 'application/octet-stream',
+    })
   }
-  const file: ForumSelectedLocalFile = {
-    path: filePath,
-    name: item.fileName || `${item.name}.dsv`,
-    size: item.sizeBytes,
-    ext: '.dsv',
-    contentType: 'application/octet-stream',
-  }
-  emit('confirm', file)
+  emit('confirm', files.length === 1 ? files[0] : files)
   emit('update:show', false)
 }
 </script>
@@ -280,7 +320,7 @@ function confirmSelection(): void {
   <!-- ~ 选择存档指令面板（高密度单列游戏存档列表） -->
   <!-- * 说明：采用单一细线分层结构呈现盒子扫描到的 .dsv 主存档，附带存档目录、体积与修改时间；左下角保留本地 .dsv 选择 -->
   <!-- * 交互：打开自动聚焦检索框；支持方向键 ↑/↓ 选择、回车/双击插入正文与重新扫描目录 -->
-  <!-- * 依赖：ForumResourcePickerShell、EnvironmentManagerService 与 selectForumResourceFile -->
+  <!-- * 依赖：ForumResourcePickerShell、EnvironmentManagerService 与 selectForumResourceFiles -->
   <!-- * 边界：仅允许非空且符合当前大小限制的 .dsv 主存档，超限存档置灰禁选 -->
   <ForumResourcePickerShell
     :show="show"
@@ -392,6 +432,7 @@ function confirmSelection(): void {
       ref="listViewportRef"
       class="rp-list-viewport"
       role="listbox"
+      :aria-multiselectable="unlimitedResources"
       aria-label="游戏主存档列表"
     >
       <button
@@ -402,11 +443,11 @@ function confirmSelection(): void {
         :data-row-id="item.id"
         class="rp-row save-row"
         :class="{
-          'is-selected': selectedId === item.id,
+          'is-selected': selectedIdSet.has(item.id),
           'is-disabled': Boolean(resolveSaveDisabledReason(item)),
         }"
         :disabled="Boolean(resolveSaveDisabledReason(item))"
-        :aria-selected="selectedId === item.id"
+        :aria-selected="selectedIdSet.has(item.id)"
         :title="resolveSaveDisabledReason(item) || item.fileName"
         @click="handleRowClick(item)"
         @dblclick="handleRowDoubleClick(item)"
@@ -430,10 +471,10 @@ function confirmSelection(): void {
           <span class="rp-col-muted type-mono save-col-date">{{ formatCompactDate(item.lastModifiedAt, true) }}</span>
           <span
             class="rp-row-trail"
-            :class="{'is-brand': selectedId === item.id}"
+            :class="{'is-brand': selectedIdSet.has(item.id)}"
             aria-hidden="true"
           >
-            <Check v-if="selectedId === item.id" :size="14" :stroke-width="2.4" />
+            <Check v-if="selectedIdSet.has(item.id)" :size="14" :stroke-width="2.4" />
           </span>
         </div>
       </button>
@@ -441,24 +482,30 @@ function confirmSelection(): void {
 
     <template #inspector>
       <div class="rp-inspector">
-        <div v-if="selectedSave" class="rp-inspector-main">
-          <span class="rp-inspector-title type-mono" :title="selectedSave.fileName">{{ selectedSave.fileName }}</span>
-          <span v-if="resolveSaveSubfolder(selectedSave.relativePath)" class="save-inspector-folder type-mono">
-            {{ resolveSaveSubfolder(selectedSave.relativePath) }}
+        <div v-if="selectedSaves.length > 1" class="rp-inspector-main">
+          <span class="rp-inspector-title">已选 {{ selectedSaves.length }} 份主存档</span>
+          <span class="rp-inspector-sep" aria-hidden="true">·</span>
+          <span class="rp-inspector-muted">只读上传，不改动本地存档</span>
+          <button type="button" class="rp-command-btn" @click="selectedIds = []">清空已选</button>
+        </div>
+        <div v-else-if="primarySelectedSave" class="rp-inspector-main">
+          <span class="rp-inspector-title type-mono" :title="primarySelectedSave.fileName">{{ primarySelectedSave.fileName }}</span>
+          <span v-if="resolveSaveSubfolder(primarySelectedSave.relativePath)" class="save-inspector-folder type-mono">
+            {{ resolveSaveSubfolder(primarySelectedSave.relativePath) }}
           </span>
           <span class="rp-inspector-sep" aria-hidden="true">·</span>
-          <span class="rp-inspector-muted type-mono">{{ formatCompactDateTime(selectedSave.lastModifiedAt) }}</span>
+          <span class="rp-inspector-muted type-mono">{{ formatCompactDateTime(primarySelectedSave.lastModifiedAt) }}</span>
           <span class="rp-inspector-sep" aria-hidden="true">·</span>
           <span class="rp-inspector-muted">只读上传，不改动本地存档</span>
         </div>
         <div v-else class="rp-inspector-main">
           <span class="rp-inspector-muted">
-            仅上传所选 .dsv 主存档，双击条目可快速插入正文
+            {{ unlimitedResources && unlimitedSingleFileSize ? '不限个数与单文件体积，仅受账号剩余存储空间限制 · 单击多选，双击快速插入' : '仅上传所选 .dsv 主存档，双击条目可快速插入正文' }}
           </span>
         </div>
 
-        <span v-if="selectedSave" class="rp-command-meta type-mono">
-          {{ formatFileSize(selectedSave.sizeBytes) }}
+        <span v-if="selectedSaves.length > 0" class="rp-command-meta type-mono">
+          {{ formatFileSize(selectedTotalBytes) }}
         </span>
       </div>
     </template>
@@ -485,7 +532,7 @@ function confirmSelection(): void {
     <template #footer-right>
       <n-button size="small" secondary :disabled="pickingLocal" @click="emit('update:show', false)">取消</n-button>
       <n-button size="small" type="primary" :disabled="!canConfirm" @click="confirmSelection">
-        插入到正文
+        {{ selectedSaves.length > 1 ? `插入已选 (${selectedSaves.length} 份)` : '插入到正文' }}
       </n-button>
     </template>
   </ForumResourcePickerShell>

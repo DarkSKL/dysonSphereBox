@@ -1,6 +1,6 @@
 import {computed, readonly, ref, shallowRef, watch, type ComputedRef, type Ref} from 'vue'
 import {EventsOn} from '../../wailsjs/runtime/runtime'
-import {accountSessionKey, syncNotificationSession} from '../pages/services/account'
+import {accountAvatarReview, accountSessionKey, refreshAccountAvatarReview, syncNotificationSession} from '../pages/services/account'
 import {loadCommunityBootstrap, readBootstrapNotice} from '../services/community'
 import {projectCommunityBootstrap} from '../services/community-repository'
 import {invalidateFeedbackQueries} from '../services/feedback-repository'
@@ -329,6 +329,8 @@ export function installNotificationSync(): () => void {
         }
         if (event === 'connected' || event === 'notify:message' || event === 'notify:recall') {
           invalidateFeedbackQueries()
+          const avatarStatus = accountAvatarReview.value?.status
+          if (avatarStatus === 'pending' || avatarStatus === 'manual') void refreshAccountAvatarReview().catch(() => undefined)
           refresh()
         }
       })

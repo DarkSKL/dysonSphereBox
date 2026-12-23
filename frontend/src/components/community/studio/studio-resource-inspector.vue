@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
   AlertCircle,
-  Camera,
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,7 +11,6 @@ import {
   FileCode2,
   FolderOpen,
   HardDrive,
-  ImagePlus,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -21,6 +20,11 @@ import {
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 import type {environment} from '../../../../wailsjs/go/models'
+import {
+  resolveInspectorAnchorCheck,
+  useInspectorSectionNav,
+  type InspectorAnchorItem,
+} from '../../../composables/community/useInspectorSectionNav'
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
 import type {MarketVersionEvaluation} from '../../../services/market'
 import {claimDomFileDrop, hasDraggedFiles} from '../../../services/wails-file-drop'
@@ -28,30 +32,32 @@ import type {
   MarketAttachmentHints,
   MarketCategory,
   MarketDraft,
-  MarketDraftSummary,
   MarketLimits,
   ResourceDetail,
   ResourceSummary,
   ResourceType,
 } from '../../../types/market'
 import {formatFileSize} from '../../../utils/format'
+import type {ModerationFeedback} from '../../../utils/moderation-feedback'
+import type {StudioRevisionFeedback} from '../../../composables/community/useCreatorStudio'
 import CommunityEmojiEditor from '../../common/community-emoji-editor.vue'
 import ResourceTabIcon from '../../dysonSphere/environment/resource-tab-icon.vue'
-import MarketCover from '../../dysonSphere/market/market-cover.vue'
 import {
-  formatMarketDate,
   RESOURCE_TYPES,
   resourceTypeMeta,
 } from '../../dysonSphere/market/market-helpers'
+import type {ForumCoverPresetItem} from '../../../types/forum'
 import type {DocPublishCheckItem} from '../../forum/forum-editor-types'
+import StudioCheckAlertRows from './studio-check-alert-rows.vue'
+import StudioCoverCarousel from './studio-cover-carousel.vue'
+import StudioInspectorAnchorRail from './studio-inspector-anchor-rail.vue'
 
 // =============== 创作台「5 类资源」右侧设置检查器 ===============
-// 说明：与帖子发布检查器共用同一套骨架（300px 宽度、42px 嵌入式两段分段器、统一拖放槽与底部折叠发布检查条），
-//       将资源设置按「发布 / 详情」两段平铺拆分，避免冗长单列堆叠与装饰性噪音。
-// 交互：「发布」承载类型、文件、封面与版本；「详情」承载简介、分类、标签、版本说明与配额；底部发布检查支持点击定位字段。
+// 说明：与帖子发布检查器共用同一套骨架（左侧 36px 竖向分段锚点轨 + 右侧 300px 合并单列滚动区 + 底部折叠发布检查条），
+//       将「发布」与「详情」合并为连贯单列，通过左侧竖向分段器一键平滑滚动定位各设置分区。
+// 交互：支持竖向分段点击定位与滚动高亮跟随、资源文件与封面拖放、本机资源库挑选、内联标签回车输入与检查项点击定位。
 // 边界：不持有业务持久化或提交逻辑；草稿恢复、待重选附件与审核驳回提醒收拢在检查器内，绝不挤压正文画布。
 
-export type ResourceInspectorTab = 'publish' | 'details'
 export type ResourceFieldTarget =
   | 'title'
   | 'modCategory'
@@ -108,6 +114,12 @@ const props = defineProps<{
   readonly fileBusy: boolean
   readonly coverBusy: boolean
   readonly coverPreviewUrl: string
+  readonly coverPreset: string
+  readonly autoCoverPresetId?: string
+  readonly coverPresets?: readonly ForumCoverPresetItem[]
+  readonly recommendedGroup?: string
+  readonly coverPresetModalOpen?: boolean
+  readonly hasCoverPresets: boolean
   readonly hasExistingCover: boolean
   readonly canRestoreCover: boolean
   readonly maxFileBytes: number
@@ -126,8 +138,9 @@ const props = defineProps<{
   readonly maxChangelogRaw: number
   readonly maxChangelogEmojis: number
   readonly checks: readonly DocPublishCheckItem[]
-  readonly showSavedDraftBanner: boolean
-  readonly savedDraftSummary: MarketDraftSummary | null
+  readonly revisionFeedback?: StudioRevisionFeedback | null
+  readonly moderationFeedback?: ModerationFeedback | null
+  readonly livePrecheck?: ModerationFeedback | null
   readonly needsReattach: boolean
   readonly restoreHint: string
   readonly missingAttachments: MarketAttachmentHints | null
@@ -145,12 +158,13 @@ const emit = defineEmits<{
   (event: 'clear-file'): void
   (event: 'open-library'): void
   (event: 'pick-cover'): void
+  (event: 'open-cover-presets'): void
+  (event: 'select-cover-preset', id: string): void
   (event: 'drop-cover-file', file: File): void
+  (event: 'drop-cover-path', path: string): void
   (event: 'restore-cover'): void
   (event: 'remove-cover'): void
   (event: 'toggle-mod-category', id: number): void
-  (event: 'restore-draft'): void
-  (event: 'discard-draft'): void
   (event: 'dismiss-review-notice'): void
   (event: 'open-image-modal'): void
   (event: 'focus-canvas-field', target: 'title' | 'desc'): void
@@ -166,20 +180,19 @@ const TYPE_ICON_MAP: Record<ResourceType, EnvironmentTabId> = {
 
 const message = useMessage()
 
-// =============== 分段状态与交互引用 ===============
-const activeTab = ref<ResourceInspectorTab>('publish')
+// =============== 分区引用与交互状态 ===============
 const checklistExpanded = ref(false)
 const modPreviewExpanded = ref(false)
 const fileDragOver = ref(false)
-const coverDragOver = ref(false)
 const tagInput = ref('')
 
 const scrollRef = ref<HTMLElement | null>(null)
+const resourceTypeSectionRef = ref<HTMLElement | null>(null)
 const modCategorySectionRef = ref<HTMLElement | null>(null)
 const fileSectionRef = ref<HTMLElement | null>(null)
 const versionSectionRef = ref<HTMLElement | null>(null)
 const publishChangelogRef = ref<HTMLElement | null>(null)
-const coverSectionRef = ref<HTMLElement | null>(null)
+const coverCarouselRef = ref<InstanceType<typeof StudioCoverCarousel> | null>(null)
 const summarySectionRef = ref<HTMLElement | null>(null)
 const categorySectionRef = ref<HTMLElement | null>(null)
 const tagsSectionRef = ref<HTMLElement | null>(null)
@@ -304,23 +317,181 @@ const currentArchiveMeta = computed(() => {
   return parts.join(' · ')
 })
 
-const hasActiveCover = computed(() => Boolean(props.coverPreviewUrl || props.draft.cover || props.hasExistingCover))
+const hasActiveCover = computed(() => Boolean(props.coverPreviewUrl || props.coverPreset || props.draft.cover || props.hasExistingCover))
+
+const selectedPresetItem = computed<ForumCoverPresetItem | null>(() => {
+  if (!props.coverPreset) return null
+  return (props.coverPresets ?? []).find((item) => item.id === props.coverPreset) ?? null
+})
+
+const coverModeBadge = computed(() => {
+  if (props.coverPreset) return '官方预选'
+  if (props.draft.cover || props.hasExistingCover || props.coverPreviewUrl) return '自定义'
+  return props.hasCoverPresets ? '默认推荐' : '16:9'
+})
+
+const coverStatusLine = computed(() => {
+  if (props.coverPreset) {
+    const label = selectedPresetItem.value?.name || props.coverPreset
+    return `官方预选 · ${label} · 不占配额`
+  }
+  if (props.draft.cover) {
+    return props.draft.cover.size > 0
+      ? `独立封面 · ${formatFileSize(props.draft.cover.size)}`
+      : `独立封面 · ${props.draft.cover.name}`
+  }
+  if (props.hasExistingCover) {
+    return '当前线上封面 · 16:9'
+  }
+  return ''
+})
 
 const summaryOver = computed(() => Boolean(props.summaryErrorMessage))
 const changelogOver = computed(() => Boolean(props.changelogErrorMessage))
 
-const publishTabHasError = computed(() => {
-  const keys = props.isNewVersionMode
-    ? ['modCategory', 'file', 'version', 'changelog', 'cover']
-    : ['modCategory', 'file', 'version', 'cover']
-  return props.checks.some((item) => keys.includes(item.key) && item.status === 'error')
+const hasSubCategorySection = computed(() => (
+  currentType.value !== 'mod' && (props.matchingResourceCategories.length > 0 || Boolean(props.categoryErrorMessage))
+))
+
+const anchorItems = computed<InspectorAnchorItem[]>(() => {
+  const list: InspectorAnchorItem[] = [
+    {
+      key: 'cover',
+      label: '封面',
+      tooltip: '封面图',
+      ...resolveInspectorAnchorCheck(props.checks, 'cover', Boolean(props.coverErrorMessage), props.coverErrorMessage),
+    },
+    {key: 'type', label: '类型', tooltip: '资源类型'},
+  ]
+  if (currentType.value === 'mod') {
+    list.push({
+      key: 'modCategory',
+      label: '分类',
+      tooltip: '模组分类（必选）',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'modCategory',
+        Boolean(props.modCategoryErrorMessage),
+        props.modCategoryErrorMessage,
+      ),
+    })
+  }
+  list.push(
+    {
+      key: 'file',
+      label: '文件',
+      tooltip: props.isNewVersionMode ? '新版本文件' : props.isEditMode ? '当前线上文件' : '资源文件',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'file',
+        fileCardHasError.value || isNewVersionMissingContent.value,
+        isNewVersionMissingContent.value ? '请上传新版本文件或粘贴新编码' : '资源文件校验未通过',
+      ),
+    },
+    {
+      key: 'version',
+      label: '版本',
+      tooltip: props.isNewVersionMode ? '新版本与适配' : '版本与适配',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'version',
+        Boolean(props.versionErrorMessage || props.gameVersionErrorMessage),
+        props.versionErrorMessage || props.gameVersionErrorMessage,
+      ),
+    },
+  )
+  if (props.isNewVersionMode) {
+    list.push({
+      key: 'changelog',
+      label: '日志',
+      tooltip: '新版本更新日志（必填）',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'changelog',
+        Boolean(props.changelogErrorMessage),
+        props.changelogErrorMessage,
+      ),
+    })
+  }
+  list.push({
+    key: 'summary',
+    label: '简介',
+    tooltip: '卡片简介',
+    ...resolveInspectorAnchorCheck(
+      props.checks,
+      'summary',
+      Boolean(props.summaryErrorMessage),
+      props.summaryErrorMessage,
+    ),
+  })
+  if (hasSubCategorySection.value) {
+    list.push({
+      key: 'category',
+      label: '分类',
+      tooltip: '细分分类',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'category',
+        Boolean(props.categoryErrorMessage),
+        props.categoryErrorMessage,
+      ),
+    })
+  }
+  list.push({
+    key: 'tags',
+    label: '标签',
+    tooltip: '自定义标签',
+    ...resolveInspectorAnchorCheck(props.checks, 'tags', Boolean(props.tagsErrorMessage), props.tagsErrorMessage),
+  })
+  if (!props.isNewVersionMode) {
+    list.push({
+      key: 'changelog',
+      label: '说明',
+      tooltip: props.isEditMode ? '版本更新说明' : '版本说明',
+      ...resolveInspectorAnchorCheck(
+        props.checks,
+        'changelog',
+        Boolean(props.changelogErrorMessage),
+        props.changelogErrorMessage,
+      ),
+    })
+  }
+  list.push({
+    key: 'quota',
+    label: '配额',
+    tooltip: '托管配额与审核',
+    ...resolveInspectorAnchorCheck(props.checks, 'quota', Boolean(props.quotaErrorMessage), props.quotaErrorMessage),
+  })
+  return list
 })
-const detailsTabHasError = computed(() => {
-  const keys = props.isNewVersionMode
-    ? ['summary', 'category', 'tags', 'quota']
-    : ['summary', 'category', 'tags', 'changelog', 'quota']
-  return props.checks.some((item) => keys.includes(item.key) && item.status === 'error')
+
+function resolveAnchorElement(key: string): HTMLElement | null {
+  if (key === 'cover') return coverCarouselRef.value?.sectionRef ?? null
+  if (key === 'type') return resourceTypeSectionRef.value
+  if (key === 'modCategory') return modCategorySectionRef.value
+  if (key === 'file') return fileSectionRef.value
+  if (key === 'version') return versionSectionRef.value
+  if (key === 'changelog') return props.isNewVersionMode ? publishChangelogRef.value : detailsChangelogRef.value
+  if (key === 'summary') return summarySectionRef.value
+  if (key === 'category') return categorySectionRef.value
+  if (key === 'tags') return tagsSectionRef.value
+  if (key === 'quota') return quotaSectionRef.value
+  return null
+}
+
+const {
+  activeKey: activeAnchorKey,
+  pulsedKey: pulsedAnchorKey,
+  scrollToAnchor,
+} = useInspectorSectionNav({
+  scrollContainer: scrollRef,
+  anchors: anchorItems,
+  resolveTarget: resolveAnchorElement,
 })
+
+function handleSelectAnchor(key: string): void {
+  void scrollToAnchor(key)
+}
 
 const quotaBytes = computed(() => props.overview?.quotaBytes || props.limits?.quotaBytes || 0)
 const usedBytes = computed(() => props.overview?.usedBytes || 0)
@@ -331,9 +502,37 @@ const quotaPercent = computed(() => {
 
 const passedCount = computed(() => props.checks.filter((item) => item.status === 'ok').length)
 const hasErrorCheck = computed(() => props.checks.some((item) => item.status === 'error'))
-const footerTone = computed<'ok' | 'pending' | 'error'>(() => {
-  if (hasErrorCheck.value) return 'error'
+const showInspectorRevisionNotice = computed(() => (
+  Boolean(props.revisionFeedback) && !props.reviewNoticeDismissed
+))
+const showLivePrecheckHint = computed(() => (
+  !props.moderationFeedback
+  && Boolean(props.livePrecheck?.suggestions.length)
+  && Boolean(
+    props.draft.meta.title.trim()
+    || props.draft.meta.summary.trim()
+    || props.draft.meta.description.trim()
+    || props.isEditMode,
+  )
+))
+const checkTrayAlertsCount = computed(() => (
+  Number(showInspectorRevisionNotice.value)
+  + Number(Boolean(props.moderationFeedback))
+  + Number(showLivePrecheckHint.value)
+  + Number(props.needsReattach)
+))
+const hasBlockingTrayAlert = computed(() => (
+  Boolean(props.moderationFeedback)
+  || (showInspectorRevisionNotice.value && props.revisionFeedback?.rejectKind !== 'quality')
+))
+const footerTone = computed<'ok' | 'pending' | 'warn' | 'error'>(() => {
+  if (hasErrorCheck.value || hasBlockingTrayAlert.value) return 'error'
+  if (checkTrayAlertsCount.value > 0) return 'warn'
   return passedCount.value === props.checks.length ? 'ok' : 'pending'
+})
+
+watch(() => props.moderationFeedback, (next) => {
+  if (next) checklistExpanded.value = true
 })
 
 // =============== 资源文件与封面拖放处理 ===============
@@ -371,30 +570,6 @@ function onFileDrop(event: DragEvent): void {
     }
     emit('drop-file', firstPath)
   })
-}
-
-function onCoverDragOver(event: DragEvent): void {
-  if (!hasDraggedFiles(event)) return
-  const disabled = props.submitting || props.coverBusy
-  coverDragOver.value = !disabled
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = disabled ? 'none' : 'copy'
-  }
-}
-
-function onCoverDragLeave(event: DragEvent): void {
-  const current = event.currentTarget as HTMLElement | null
-  const related = event.relatedTarget as Node | null
-  if (!related || (current && !current.contains(related))) {
-    coverDragOver.value = false
-  }
-}
-
-function onCoverDrop(event: DragEvent): void {
-  coverDragOver.value = false
-  if (props.submitting || props.coverBusy) return
-  const file = event.dataTransfer?.files?.[0]
-  if (file) emit('drop-cover-file', file)
 }
 
 // =============== 内联自定义标签输入 ===============
@@ -458,45 +633,38 @@ async function focusField(target: ResourceFieldTarget): Promise<void> {
     emit('focus-canvas-field', target)
     return
   }
-  if (target === 'summary' || target === 'category' || target === 'tags' || target === 'quota') {
-    activeTab.value = 'details'
-  } else if (target === 'changelog') {
-    activeTab.value = props.isNewVersionMode ? 'publish' : 'details'
-  } else {
-    activeTab.value = 'publish'
-  }
   await nextTick()
   if (target === 'modCategory' && modCategorySectionRef.value) {
-    modCategorySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('modCategory')
     modCategorySectionRef.value.querySelector<HTMLButtonElement>('button')?.focus()
   } else if (target === 'file' && fileSectionRef.value) {
-    fileSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('file')
     fileSectionRef.value.querySelector<HTMLTextAreaElement>('textarea')?.focus()
   } else if (target === 'version' && versionSectionRef.value) {
-    versionSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('version')
     const inputs = versionSectionRef.value.querySelectorAll<HTMLInputElement>('input')
     const input = !props.versionErrorMessage && props.gameVersionErrorMessage ? inputs[1] : inputs[0]
     input?.focus()
-  } else if (target === 'cover' && coverSectionRef.value) {
-    coverSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+  } else if (target === 'cover' && coverCarouselRef.value?.sectionRef) {
+    await scrollToAnchor('cover')
   } else if (target === 'summary' && summarySectionRef.value) {
-    summarySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('summary')
     summarySectionRef.value.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus()
   } else if (target === 'category' && categorySectionRef.value) {
-    categorySectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('category')
   } else if (target === 'tags' && tagsSectionRef.value) {
-    tagsSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
+    await scrollToAnchor('tags')
     tagInputRef.value?.focus()
   } else if (target === 'changelog') {
     const section = props.isNewVersionMode ? publishChangelogRef.value : detailsChangelogRef.value
     if (section) {
-      section.scrollIntoView({behavior: 'smooth', block: 'center'})
+      await scrollToAnchor('changelog')
       section.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus()
     }
   } else if (target === 'quota' && quotaSectionRef.value) {
-    quotaSectionRef.value.scrollIntoView({behavior: 'smooth', block: 'center'})
-  } else if (scrollRef.value) {
-    scrollRef.value.scrollTo({top: 0, behavior: 'smooth'})
+    await scrollToAnchor('quota')
+  } else {
+    await scrollToAnchor('cover')
   }
 }
 
@@ -507,7 +675,6 @@ function handleCheckClick(item: DocPublishCheckItem): void {
 // =============== 失活与卸载清理 ===============
 function resetTransient(): void {
   fileDragOver.value = false
-  coverDragOver.value = false
   cancelFileDropClaim?.()
   cancelFileDropClaim = null
 }
@@ -517,137 +684,91 @@ onBeforeUnmount(resetTransient)
 
 defineExpose({
   focusField,
+  scrollToAnchor,
   flushPendingTag: commitTagInput,
 })
 </script>
 
 <template>
   <!-- ~ 右侧资源设置检查器 -->
-  <!-- * 说明：与帖子检查器完全对齐的 300px 侧栏，顶部单层分段器切换「发布 / 详情」，底部常驻可折叠发布检查 -->
-  <!-- * 交互：支持资源文件与封面拖放、本机资源库挑选、内联标签回车输入与检查项点击定位 -->
-  <!-- * 依赖：依赖 _studio-inspector.scss、MarketDraft、MarketCover 与 publishChecks -->
+  <!-- * 说明：与帖子检查器完全对齐的统一骨架（左侧 36px 竖向分段锚点轨 + 右侧 300px 合并单列滚动区 + 底部折叠发布检查条） -->
+  <!-- * 交互：支持竖向分段一键平滑定位与滚动高亮跟随、资源文件与封面拖放、本机资源库挑选、内联标签回车输入与检查项点击定位 -->
+  <!-- * 依赖：依赖 _studio-inspector.scss、StudioInspectorAnchorRail、MarketDraft、MarketCover 与 publishChecks -->
   <!-- * 边界：所有草稿恢复、附件重选与审核驳回提示均收拢在检查器内，不挤压正文画布 -->
   <aside
     class="studio-inspector-rail"
     :class="{'is-overlay': isOverlay}"
     aria-label="资源设置面板"
   >
-    <header class="inspector-head">
-      <div class="inspector-tabs" role="tablist" aria-label="资源设置视图">
-        <button
-          type="button"
-          role="tab"
-          class="inspector-tab"
-          :class="{'is-active': activeTab === 'publish'}"
-          :aria-selected="activeTab === 'publish'"
-          @click="activeTab = 'publish'"
-        >
-          <span>发布</span>
-          <i v-if="publishTabHasError" class="inspector-tab-error-dot" aria-hidden="true" />
-        </button>
+    <StudioInspectorAnchorRail
+      :items="anchorItems"
+      :active-key="activeAnchorKey"
+      aria-label="资源设置分区导航"
+      @select="handleSelectAnchor"
+    />
 
-        <button
-          type="button"
-          role="tab"
-          class="inspector-tab"
-          :class="{'is-active': activeTab === 'details'}"
-          :aria-selected="activeTab === 'details'"
-          @click="activeTab = 'details'"
-        >
-          <span>详情</span>
-          <i v-if="detailsTabHasError" class="inspector-tab-error-dot" aria-hidden="true" />
-        </button>
-      </div>
+    <div class="inspector-main">
+      <header class="inspector-head">
+        <span class="inspector-title">资源设置</span>
 
-      <n-tooltip placement="left">
-        <template #trigger>
-          <button
-            type="button"
-            class="inspector-close-btn"
-            :aria-label="isOverlay ? '关闭资源设置' : '收起资源设置栏'"
-            @click="emit('close')"
-          >
-            <X v-if="isOverlay" :size="15" :stroke-width="1.9" />
-            <ChevronsRight v-else :size="15" :stroke-width="1.9" />
-          </button>
-        </template>
-        {{ isOverlay ? '关闭面板' : '收起资源设置' }}
-      </n-tooltip>
-    </header>
-
-    <div ref="scrollRef" class="inspector-scroll">
-      <!-- 检查器内收拢的上下文提示 -->
-      <Transition name="inspector-notice-fade">
-        <div
-          v-if="
-            (isEditMode && editingResource?.state === 'rejected' && !reviewNoticeDismissed)
-              || (showSavedDraftBanner && savedDraftSummary)
-              || needsReattach
-          "
-          class="inspector-notices"
-        >
-        <div
-          v-if="isEditMode && editingResource?.state === 'rejected' && !reviewNoticeDismissed"
-          class="inspector-notice is-error"
-          role="status"
-        >
-          <div class="notice-head">
-            <AlertCircle :size="13.5" class="notice-icon" aria-hidden="true" />
-            <strong>上次审核未通过</strong>
+        <n-tooltip placement="left">
+          <template #trigger>
             <button
               type="button"
-              class="notice-close"
-              aria-label="收起提示"
-              @click="emit('dismiss-review-notice')"
+              class="inspector-close-btn"
+              :aria-label="isOverlay ? '关闭资源设置' : '收起资源设置栏'"
+              @click="emit('close')"
             >
-              <X :size="12.5" />
+              <X v-if="isOverlay" :size="15" :stroke-width="1.9" />
+              <ChevronsRight v-else :size="15" :stroke-width="1.9" />
             </button>
-          </div>
-          <p>{{ editingResource.reviewReason || '请根据审核提示修改后重新提交。' }}</p>
-        </div>
+          </template>
+          {{ isOverlay ? '关闭面板' : '收起资源设置' }}
+        </n-tooltip>
+      </header>
 
-        <div
-          v-if="showSavedDraftBanner && savedDraftSummary"
-          class="inspector-notice is-brand"
-          role="status"
-        >
-          <div class="notice-head">
-            <RotateCcw :size="13" class="notice-icon" aria-hidden="true" />
-            <strong>发现未提交草稿</strong>
-          </div>
-          <p>
-            「{{ savedDraftSummary.title || '无标题资源' }}」· {{ formatMarketDate(savedDraftSummary.savedAt) }}
-          </p>
-          <div class="notice-actions">
-            <n-button size="tiny" type="primary" secondary @click="emit('restore-draft')">恢复草稿</n-button>
-            <n-button size="tiny" quaternary @click="emit('discard-draft')">放弃</n-button>
-          </div>
-        </div>
+      <div ref="scrollRef" class="inspector-scroll">
+        <!-- ~ 置顶封面静态轮播区（与帖子发布检查器共用组件并像素级对齐） -->
+        <StudioCoverCarousel
+          ref="coverCarouselRef"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'cover'}"
+          :presets="coverPresets ?? []"
+          :recommended-group="recommendedGroup ?? 'general'"
+          :selected-preset-id="coverPreset"
+          :auto-preset-id="autoCoverPresetId ?? ''"
+          :custom-cover-url="coverPreset ? '' : coverPreviewUrl"
+          :custom-file-name="!coverPreset && !coverPreviewUrl && !hasExistingCover ? (draft.cover?.name ?? '') : ''"
+          :existing-market-resource="!coverPreset && !coverPreviewUrl && hasExistingCover ? editingResource : null"
+          :get-market-cover-url="getCoverUrl"
+          :is-custom-cover="Boolean(!coverPreset && (coverPreviewUrl || draft.cover || hasExistingCover))"
+          :badge-text="coverModeBadge"
+          :badge-highlight="hasActiveCover"
+          :status-line="coverStatusLine"
+          :show-clear-button="hasActiveCover"
+          clear-label="清除"
+          clear-icon="trash"
+          :can-restore-cover="canRestoreCover"
+          restore-label="恢复原线上封面"
+          :error-message="coverErrorMessage"
+          :disabled="submitting || coverBusy"
+          :busy-text="coverBusy ? '正在处理封面…' : ''"
+          :preset-modal-open="Boolean(coverPresetModalOpen)"
+          @pick-cover="emit('pick-cover')"
+          @drop-cover-file="emit('drop-cover-file', $event)"
+          @drop-cover-path="emit('drop-cover-path', $event)"
+          @select-preset="emit('select-cover-preset', $event)"
+          @open-all-presets="emit('open-cover-presets')"
+          @clear-cover="emit('remove-cover')"
+          @restore-cover="emit('restore-cover')"
+        />
 
-        <div
-          v-if="needsReattach"
-          class="inspector-notice is-warn"
-          role="status"
-        >
-          <div class="notice-head">
-            <AlertCircle :size="13.5" class="notice-icon" aria-hidden="true" />
-            <strong>请重新附加本机文件</strong>
-          </div>
-          <p>{{ restoreHint || '草稿正文已恢复，需重新选择本地文件与图片。' }}</p>
-          <div class="notice-actions">
-            <n-button v-if="missingAttachments?.fileName" size="tiny" secondary @click="emit('select-file')">重选文件</n-button>
-            <n-button v-if="missingAttachments?.coverName" size="tiny" secondary @click="emit('pick-cover')">重选封面</n-button>
-            <n-button v-if="missingAttachments?.images?.length" size="tiny" secondary @click="emit('open-image-modal')">重新插图</n-button>
-          </div>
-        </div>
-        </div>
-      </Transition>
-
-      <!-- ==================== 分段一：发布（必选交付项） ==================== -->
-      <Transition name="inspector-pane">
-        <div v-show="activeTab === 'publish'" role="tabpanel">
         <!-- 资源类型：编辑态已锁定，收束为紧凑单行并保持与其他分区一致的 16px 左右留白；新建态展示完整 5 类宫格 -->
-        <section class="inspector-section" :class="{'is-locked-type': isEditMode}" aria-label="资源类型">
+        <section
+          ref="resourceTypeSectionRef"
+          class="inspector-section"
+          :class="{'is-locked-type': isEditMode, 'is-anchor-pulse': pulsedAnchorKey === 'type'}"
+          aria-label="资源类型"
+        >
           <template v-if="isEditMode">
             <div class="locked-type-row">
               <span class="locked-type-label">资源类型</span>
@@ -691,6 +812,7 @@ defineExpose({
           v-if="currentType === 'mod'"
           ref="modCategorySectionRef"
           class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'modCategory'}"
           aria-label="模组分类"
         >
           <div class="section-head">
@@ -731,7 +853,12 @@ defineExpose({
         <!-- * 说明：编辑态默认展示当前线上文件卡片并支持直接拖入、重新上传或本机库替换覆盖；当版本号高于当前线上版本时自动进入发新版本必传态 -->
         <!-- * 交互：蓝图与球壳支持文件与内联编码随时切换；覆盖后可随时点击恢复原文件撤销替换 -->
         <!-- * 边界：仅在自动进入发新版本态时启用 SHA-256 重复拦截与文件必传校验，同版本允许原地覆盖 -->
-        <section ref="fileSectionRef" class="inspector-section" aria-label="资源文件">
+        <section
+          ref="fileSectionRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'file'}"
+          aria-label="资源文件"
+        >
           <div class="section-head">
             <h3>{{ isNewVersionMode ? '新版本文件 *' : isEditMode ? '当前线上文件' : '资源文件' }}</h3>
             <div v-if="canToggleInlineSource" class="inline-mode-pills">
@@ -1077,7 +1204,12 @@ defineExpose({
         <!-- ~ 版本信息区：根据填写版本号自动判定原地修订或发布新版本 -->
         <!-- * 说明：版本号等于当前线上版本时为修改/覆盖当前版本，严格高于当前线上版本时自动进入发新版本流 -->
         <!-- * 边界：低于当前线上版本、等效不同写法、历史重复或非法格式时阻断提交并提供恢复/建议快捷按钮 -->
-        <section ref="versionSectionRef" class="inspector-section" aria-label="版本信息">
+        <section
+          ref="versionSectionRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'version'}"
+          aria-label="版本信息"
+        >
           <div class="section-head">
             <h3>{{ isNewVersionMode ? '新版本与适配' : '版本' }}</h3>
             <span
@@ -1189,11 +1321,12 @@ defineExpose({
           </div>
         </section>
 
-        <!-- 发新版本模式：更新日志必填区前置至发布流，无需跨页切换 -->
+        <!-- 发新版本模式：更新日志必填区紧随版本区，便于一站完成发版填写 -->
         <section
           v-if="isNewVersionMode"
           ref="publishChangelogRef"
           class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'changelog'}"
           aria-label="更新日志"
         >
           <div class="section-head">
@@ -1224,114 +1357,13 @@ defineExpose({
           </div>
         </section>
 
-        <section ref="coverSectionRef" class="inspector-section" aria-label="资源封面">
-          <div class="section-head">
-            <h3>封面图</h3>
-            <span class="section-hint type-mono" :class="{'is-over': Boolean(coverErrorMessage)}">16:9</span>
-          </div>
-
-          <Transition name="inspector-swap" mode="out-in">
-            <div
-              v-if="hasActiveCover"
-              key="cover-preview"
-              class="inspector-media-card"
-              :class="{'is-over': coverDragOver, 'is-error': Boolean(coverErrorMessage)}"
-              @dragover.prevent.stop="onCoverDragOver"
-              @dragleave="onCoverDragLeave"
-              @drop.prevent.stop="onCoverDrop"
-            >
-            <div class="inspector-cover-stage">
-              <img
-                v-if="coverPreviewUrl"
-                :src="coverPreviewUrl"
-                alt="资源封面预览"
-                class="inspector-cover-img"
-                :draggable="false"
-              />
-              <MarketCover
-                v-else-if="hasExistingCover && editingResource"
-                :resource="editingResource"
-                :get-cover-url="getCoverUrl"
-                compact
-              />
-              <div v-else-if="draft.cover" class="inspector-cover-fallback">
-                <ImagePlus :size="16" :stroke-width="1.7" />
-                <span :title="draft.cover.name">{{ draft.cover.name }}</span>
-              </div>
-            </div>
-            <div class="inspector-mini-bar">
-              <button
-                type="button"
-                class="mini-action-btn"
-                :disabled="submitting || coverBusy"
-                @click="emit('pick-cover')"
-              >
-                <Camera :size="12" />
-                <span>更换</span>
-              </button>
-              <button
-                v-if="canRestoreCover"
-                type="button"
-                class="mini-action-btn"
-                :disabled="submitting || coverBusy"
-                @click="emit('restore-cover')"
-              >
-                <RotateCcw :size="12" />
-                <span>恢复</span>
-              </button>
-              <button
-                type="button"
-                class="mini-action-btn is-danger"
-                :disabled="submitting || coverBusy"
-                @click="emit('remove-cover')"
-              >
-                <Trash2 :size="12" />
-                <span>移除</span>
-              </button>
-            </div>
-          </div>
-
-            <div v-else key="cover-empty" class="upload-slot-stack">
-            <button
-              type="button"
-              class="inspector-dropzone"
-              :class="{'is-over': coverDragOver}"
-              :disabled="submitting || coverBusy"
-              @click="emit('pick-cover')"
-              @dragover.prevent.stop="onCoverDragOver"
-              @dragleave="onCoverDragLeave"
-              @drop.prevent.stop="onCoverDrop"
-            >
-              <ImagePlus :size="18" :stroke-width="1.65" />
-              <span>{{ coverBusy ? '正在处理封面…' : coverDragOver ? '松开以裁剪封面' : '点击或拖入封面图' }}</span>
-              <small>自动裁剪为 960 × 540 横版</small>
-            </button>
-
-            <button
-              v-if="canRestoreCover"
-              type="button"
-              class="restore-cover-link"
-              :disabled="submitting || coverBusy"
-              @click="emit('restore-cover')"
-            >
-              <RotateCcw :size="12" />
-              <span>已标记移除，点此恢复原封面</span>
-            </button>
-          </div>
-          </Transition>
-
-          <div v-if="coverErrorMessage" class="field-audit-line is-error" role="alert">
-            <AlertCircle :size="12.5" aria-hidden="true" />
-            <span>{{ coverErrorMessage }}</span>
-          </div>
-        </section>
-        </div>
-      </Transition>
-
-      <!-- ==================== 分段二：详情（选填展示与日志） ==================== -->
-      <Transition name="inspector-pane">
-        <div v-show="activeTab === 'details'" role="tabpanel">
-        <section ref="summarySectionRef" class="inspector-section" aria-label="卡片简介">
+        <!-- ~ 详情设置区块（卡片简介、细分分类、自定义标签与常规版本说明，与发布流合并单列） -->
+        <section
+          ref="summarySectionRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'summary'}"
+          aria-label="卡片简介"
+        >
           <div class="section-head">
             <h3>卡片简介</h3>
             <span class="section-hint type-mono" :class="{'is-over': summaryOver}">
@@ -1364,6 +1396,7 @@ defineExpose({
           v-if="currentType !== 'mod' && (matchingResourceCategories.length > 0 || categoryErrorMessage)"
           ref="categorySectionRef"
           class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'category'}"
           aria-label="细分分类"
         >
           <div class="section-head">
@@ -1400,7 +1433,12 @@ defineExpose({
           </div>
         </section>
 
-        <section ref="tagsSectionRef" class="inspector-section" aria-label="自定义标签">
+        <section
+          ref="tagsSectionRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'tags'}"
+          aria-label="自定义标签"
+        >
           <div class="section-head">
             <h3>自定义标签</h3>
             <span class="section-hint type-mono" :class="{'is-over': Boolean(tagsErrorMessage)}">{{ draft.meta.tags.length }}/5</span>
@@ -1440,26 +1478,13 @@ defineExpose({
           </div>
         </section>
 
-        <section v-if="isNewVersionMode" class="inspector-section" aria-label="更新日志快捷提示">
-          <div class="section-head">
-            <h3>更新日志 *</h3>
-            <span class="section-hint">已前置至「发布」</span>
-          </div>
-          <div class="current-archive-card">
-            <p class="current-archive-hint">
-              发布新版本时，更新日志已随新版本号一并前置在「发布」页填写。
-              <button
-                type="button"
-                class="inline-switch-link"
-                @click="void focusField('changelog')"
-              >
-                前往填写
-              </button>
-            </p>
-          </div>
-        </section>
-
-        <section v-else ref="detailsChangelogRef" class="inspector-section" aria-label="版本说明">
+        <section
+          v-if="!isNewVersionMode"
+          ref="detailsChangelogRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'changelog'}"
+          aria-label="版本说明"
+        >
           <div class="section-head">
             <h3>{{ isEditMode ? '版本更新说明' : '版本说明' }}</h3>
             <span class="section-hint type-mono" :class="{'is-over': changelogOver}">
@@ -1488,7 +1513,12 @@ defineExpose({
           </div>
         </section>
 
-        <section ref="quotaSectionRef" class="inspector-section" aria-label="配额与审核">
+        <section
+          ref="quotaSectionRef"
+          class="inspector-section"
+          :class="{'is-anchor-pulse': pulsedAnchorKey === 'quota'}"
+          aria-label="配额与审核"
+        >
           <div v-if="overview" class="quota-block">
             <div class="section-head">
               <h3>托管配额</h3>
@@ -1520,65 +1550,88 @@ defineExpose({
             </span>
           </div>
         </section>
-        </div>
-      </Transition>
-    </div>
-
-    <!-- 底部固定发布检查折叠条 -->
-    <footer class="inspector-check-footer">
-      <div
-        class="check-tray-collapse"
-        :class="{'is-open': checklistExpanded}"
-        :aria-hidden="!checklistExpanded"
-      >
-        <div class="check-tray-inner">
-          <div class="check-tray">
-            <ul class="check-tray-list">
-              <li v-for="item in checks" :key="item.key">
-                <button
-                  type="button"
-                  class="check-tray-row is-clickable"
-                  :class="`is-${item.status}`"
-                  :tabindex="checklistExpanded ? 0 : -1"
-                  @click="handleCheckClick(item)"
-                >
-                  <CheckCircle2 v-if="item.status === 'ok'" :size="13.5" class="check-icon" aria-hidden="true" />
-                  <AlertCircle v-else-if="item.status === 'error'" :size="13.5" class="check-icon" aria-hidden="true" />
-                  <Circle v-else :size="13.5" class="check-icon" aria-hidden="true" />
-                  <div class="check-copy">
-                    <span class="check-label">{{ item.label }}</span>
-                    <span class="check-detail" :title="item.detail">{{ item.detail }}</span>
-                  </div>
-                </button>
-              </li>
-            </ul>
-          </div>
-        </div>
       </div>
 
-      <button
-        type="button"
-        class="check-footer-trigger"
-        :aria-expanded="checklistExpanded"
-        @click="checklistExpanded = !checklistExpanded"
-      >
-        <span class="check-footer-left" :class="`is-${footerTone}`">
-          <CheckCircle2 v-if="footerTone === 'ok'" :size="14" aria-hidden="true" />
-          <AlertCircle v-else-if="footerTone === 'error'" :size="14" aria-hidden="true" />
-          <Circle v-else :size="14" aria-hidden="true" />
-          <span>发布检查</span>
-        </span>
-        <span class="check-footer-right type-mono">
-          <span>{{ passedCount }}/{{ checks.length }}</span>
-          <ChevronUp
-            :size="14"
-            class="check-footer-arrow"
-            :class="{'is-open': checklistExpanded}"
-            aria-hidden="true"
-          />
-        </span>
-      </button>
-    </footer>
+      <!-- 底部固定发布检查折叠条（与检查项共用同一套平铺行样式，收拢自检、提示、警告与审核回复） -->
+      <footer class="inspector-check-footer">
+        <div
+          class="check-tray-collapse"
+          :class="{'is-open': checklistExpanded}"
+          :aria-hidden="!checklistExpanded"
+        >
+          <div class="check-tray-inner">
+            <div class="check-tray">
+              <StudioCheckAlertRows
+                :show-revision-notice="showInspectorRevisionNotice"
+                :revision-feedback="revisionFeedback"
+                :fallback-revision-reason="editingResource?.reviewReason"
+                :moderation-feedback="moderationFeedback"
+                :show-live-precheck="showLivePrecheckHint"
+                :live-precheck="livePrecheck"
+                :needs-reattach="needsReattach"
+                :restore-hint="restoreHint"
+                :missing-attachments="missingAttachments"
+                @dismiss-revision="emit('dismiss-review-notice')"
+                @select-file="emit('select-file')"
+                @pick-cover="emit('pick-cover')"
+                @open-image-modal="emit('open-image-modal')"
+              />
+
+              <ul class="check-tray-list">
+                <li v-for="item in checks" :key="item.key">
+                  <button
+                    type="button"
+                    class="check-tray-row is-clickable"
+                    :class="`is-${item.status}`"
+                    :tabindex="checklistExpanded ? 0 : -1"
+                    @click="handleCheckClick(item)"
+                  >
+                    <CheckCircle2 v-if="item.status === 'ok'" :size="13.5" class="check-icon" aria-hidden="true" />
+                    <AlertCircle v-else-if="item.status === 'error'" :size="13.5" class="check-icon" aria-hidden="true" />
+                    <Circle v-else :size="13.5" class="check-icon" aria-hidden="true" />
+                    <div class="check-copy">
+                      <span class="check-label">{{ item.label }}</span>
+                      <span class="check-detail" :title="item.detail">{{ item.detail }}</span>
+                    </div>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="check-footer-trigger"
+          :aria-expanded="checklistExpanded"
+          @click="checklistExpanded = !checklistExpanded"
+        >
+          <span class="check-footer-left" :class="`is-${footerTone}`">
+            <CheckCircle2 v-if="footerTone === 'ok'" :size="14" aria-hidden="true" />
+            <AlertCircle v-else-if="footerTone === 'error'" :size="14" aria-hidden="true" />
+            <AlertTriangle v-else-if="footerTone === 'warn'" :size="14" aria-hidden="true" />
+            <Circle v-else :size="14" aria-hidden="true" />
+            <span>发布检查</span>
+            <span
+              v-if="checkTrayAlertsCount > 0"
+              class="check-footer-alert-note"
+              :class="hasBlockingTrayAlert ? 'is-error' : 'is-warn'"
+            >
+              · {{ checkTrayAlertsCount }} 条提醒
+            </span>
+          </span>
+          <span class="check-footer-right type-mono">
+            <span>{{ passedCount }}/{{ checks.length }}</span>
+            <ChevronUp
+              :size="14"
+              class="check-footer-arrow"
+              :class="{'is-open': checklistExpanded}"
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+      </footer>
+    </div>
   </aside>
 </template>
 
@@ -2162,31 +2215,6 @@ defineExpose({
   span {
     font-size: 11px;
     color: var(--ds-text-muted);
-  }
-}
-
-.inspector-cover-img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.inspector-cover-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 100%;
-  padding: 0 12px;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 }
 

@@ -5,8 +5,15 @@ import type {
   ForumBodyBlock,
   ForumBlockState,
   ForumDraftBindings,
+  ForumCodexRef,
+  ForumPostEmbed,
+  ForumPostSurvey,
+  ForumEmbedDraft,
+  ForumSurveyDraft,
+  ForumUpdateSurveyInput,
   ForumMentionUser,
   ForumResource,
+  ForumResourceType,
 } from '../types/forum'
 import {
   FORUM_EMOJI_UNKNOWN_FALLBACK,
@@ -55,6 +62,57 @@ import {
 // 5. 提供 TipTap 所见即所得文档与 CommonMark + [[resource:key]] / [[mention:...]] / [[emoji:<pack>:<id>]] 的双向转换。
 
 const RESOURCE_LINE_PATTERN = /^\[\[resource:([A-Za-z0-9_-]+)\]\]$/
+
+// 富交互标记与论坛协议共享语法。块级规则只接受零缩进顶层独立行。
+const CODEX_TOKEN_PATTERN = /^\[\[codex:(building|item|recipe|technology|resource|achievement):([a-zA-Z0-9_-]{1,64})\|(badge|icon)\|([^\[\]\|\r\n]{1,60})\]\]/u
+const RICH_BLOCK_PATTERNS = {
+  embed: /^(?:embed[1-9][0-9]{0,5}|[1-9][0-9]*)$/,
+  survey: /^(?:survey[1-9][0-9]{0,5}|[1-9][0-9]*)$/,
+}
+const RICH_LINE_PATTERN = /^\[\[(embed|survey):([a-z0-9]+)\]\]$/
+const EMBED_PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.localdomain', '.home.arpa', '.lan']
+const GO_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu
+const embedURLBytes = new TextEncoder()
+
+export type ForumRichBlockKind = keyof typeof RICH_BLOCK_PATTERNS
+
+export function isForumRichSlot(kind: ForumRichBlockKind, slot: string): boolean {
+  return RICH_BLOCK_PATTERNS[kind].test(slot)
+}
+
+export function parseCodexToken(raw: string): ForumCodexRef | undefined {
+  const match = CODEX_TOKEN_PATTERN.exec(raw)
+  if (!match || match[0] !== raw || /\p{Cc}/u.test(match[4])) return undefined
+  const label = match[4].replace(GO_SPACE, '')
+  if (!label) return undefined
+  return {kind: match[1] as ForumCodexRef['kind'], id: match[2], mode: match[3] as ForumCodexRef['mode'], label}
+}
+
+export function formatCodexToken(ref: ForumCodexRef): string {
+  const label = ref.label.replace(GO_SPACE, '')
+  const raw = '[[codex:' + ref.kind + ':' + ref.id + '|' + ref.mode + '|' + label + ']]'
+  return parseCodexToken(raw) ? raw : ''
+}
+
+/** 同时核对原始地址与 WebView 解释的主机，避免浏览器归一化后加载本地地址。 */
+export function validateForumEmbedUrl(rawUrl: string): boolean {
+  const raw = rawUrl.replace(GO_SPACE, '')
+  if (!raw.startsWith('https://') || embedURLBytes.encode(raw).length > 2048 || /[\p{White_Space}\p{Cc}]/u.test(raw)) return false
+  const authority = /^https:\/\/([^/?#]+)/.exec(raw)?.[1]
+  if (!authority) return false
+  const host = /^([^:@\[\]\\]+)(?::[0-9]*)?$/.exec(authority)?.[1]
+  if (!host || /%(?![89a-f][0-9a-f])/i.test(host)) return false
+  const [path, fragment = ''] = raw.slice('https://'.length + authority.length).split(/#(.*)/s)
+  if (/%(?![0-9a-f]{2})/i.test(path.split('?', 1)[0]) || /%(?![0-9a-f]{2})/i.test(fragment)) return false
+  try {
+    const normalized = new URL('https://' + host).hostname.toLowerCase()
+    return normalized.includes('.') && !normalized.startsWith('.') && !normalized.endsWith('.') && !normalized.includes('..')
+      && !/(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$/.test(normalized) && normalized !== 'home.arpa'
+      && !EMBED_PRIVATE_SUFFIXES.some(suffix => normalized.endsWith(suffix))
+  } catch {
+    return false
+  }
+}
 
 export const FORUM_POST_MAX_IMAGES = 32
 export const FORUM_REPLY_MAX_IMAGES = 4
@@ -149,6 +207,98 @@ function createForumMarkdownParser() {
     state.line = startLine + 1
     return true
   }, {alt: ['paragraph', 'reference', 'blockquote', 'list']})
+
+
+
+  // 预解析可能跨行的代码跨度，避免网页或收集表标记提前截断所在段落。
+  md.core.ruler.before('block', 'forum_rich_code_lines', state => {
+    if (state.env.forumScanningRichCode || !state.src.includes(String.fromCharCode(96)) ||
+      (!state.src.includes('[[embed:') && !state.src.includes('[[survey:'))) return
+    const marker = '\uE000' + state.src.length + ':'
+    const lines = state.src.split('\n')
+    const candidates = new Map<string, number>()
+    for (let line = 0; line < lines.length; line += 1) {
+      const match = RICH_LINE_PATTERN.exec(lines[line])
+      if (!match || !isForumRichSlot(match[1] as ForumRichBlockKind, match[2])) continue
+      const token = marker + line + '\uE001'
+      candidates.set(token, line)
+      lines[line] += token
+    }
+    if (!candidates.size) return
+
+    const beforeBlocks = md.parse(lines.join('\n'), {...state.env, forumScanningRichCode: true})
+    const codeLines = new Set<number>()
+    const markers = new RegExp(marker + '[0-9]+\uE001', 'gu')
+    const inspect = (tokens: ForumMarkdownToken[]): void => {
+      for (const token of tokens) {
+        if (token.type === 'code_inline') {
+          for (const hit of token.content.matchAll(markers)) {
+            const line = candidates.get(hit[0])
+            if (line !== undefined) codeLines.add(line)
+          }
+        }
+        if (token.children?.length) inspect(token.children)
+      }
+    }
+    inspect(beforeBlocks)
+    state.env.forumRichCodeLines = codeLines
+  })
+
+  md.block.ruler.before('html_block', 'forum_rich_block', (state, startLine, _endLine, silent) => {
+    const codeLines = state.env.forumRichCodeLines as ReadonlySet<number> | undefined
+    if (state.env.forumScanningRichCode || codeLines?.has(startLine) ||
+      state.level !== 0 || state.tShift[startLine] !== 0 || state.sCount[startLine] !== 0) return false
+    const raw = state.src.slice(state.bMarks[startLine], state.eMarks[startLine])
+    const match = RICH_LINE_PATTERN.exec(raw)
+    if (!match) return false
+    const kind = match[1] as ForumRichBlockKind
+    const slot = match[2]
+    if (!isForumRichSlot(kind, slot)) return false
+    if (silent) return true
+    const token = state.push('forum_rich_slot', '', 0)
+    token.block = true
+    token.map = [startLine, startLine + 1]
+    token.markup = raw
+    token.meta = {kind, slot}
+    state.line = startLine + 1
+    return true
+  }, {alt: ['paragraph', 'reference', 'blockquote', 'list']})
+
+  md.inline.ruler.after('backticks', 'forum_codex', (state, silent) => {
+    if (!state.src.startsWith('[[codex:', state.pos)) return false
+    const match = CODEX_TOKEN_PATTERN.exec(state.src.slice(state.pos, state.posMax))
+    const ref = match && parseCodexToken(match[0])
+    if (!ref) return false
+    if (!silent) {
+      const token = state.push('forum_codex', '', 0)
+      token.meta = {ref}
+    }
+    state.pos += match[0].length
+    return true
+  })
+
+
+  // 独立块短码若遗留在普通文本中，保留其字面显示并交由发布检查提示位置要求。
+  md.inline.ruler.after('forum_codex', 'forum_unbound_rich', (state, silent) => {
+    const match = /^(?:\\)?\[\[(?:embed|survey):/.exec(state.src.slice(state.pos, Math.min(state.pos + 10, state.posMax)))
+    if (!match) return false
+    if (!silent) state.push('forum_unbound_rich', '', 0).content = match[0]
+    state.pos += match[0].length
+    return true
+  })
+  md.renderer.rules.forum_unbound_rich = (tokens, idx) => md.utils.escapeHtml(tokens[idx].content)
+
+  md.renderer.rules.forum_codex = (tokens, idx, _options, env) => {
+    const {ref} = tokens[idx].meta as {ref: ForumCodexRef}
+    const token = md.utils.escapeHtml(formatCodexToken(ref))
+    const label = md.utils.escapeHtml(ref.label)
+    const mode = (env as {forumMentionRender?: ForumMentionRenderEnv} | undefined)?.forumMentionRender?.mode
+    const content = mode !== 'tiptap' && ref.mode === 'icon' ? '◈' : label
+    const interactive = mode === 'reading' ? ' role="button" tabindex="0"' : ''
+    return '<span class="forum-codex" data-forum-codex="' + token + '" title="' + label + '"' + interactive + '>' + content + '</span>'
+  }
+
+  md.renderer.rules.forum_rich_slot = (tokens, idx) => '<p>' + md.utils.escapeHtml(tokens[idx].markup) + '</p>\n'
 
   // 在 backticks 之后注册行内 [[mention:<userId>|<nickNameSnapshot>]] / [[mention:<userId>]] 规则：
   // 自动跳过围栏代码块、缩进代码块与行内代码，并避免昵称中的特殊符号触发删除线或斜体。
@@ -387,17 +537,17 @@ function sanitizeForumHtml(rawHtml: string): string {
     ALLOWED_ATTR: [
       'href', 'title', 'target', 'rel', 'class', 'role', 'tabindex',
       'src', 'alt', 'loading', 'decoding', 'draggable',
-      'data-forum-link', 'data-forum-mention', 'data-forum-emoji',
+      'data-forum-link', 'data-forum-mention', 'data-forum-emoji', 'data-forum-codex',
     ],
     ALLOWED_URI_REGEXP: FORUM_SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
     ADD_ATTR: [
-      'loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji',
+      'loading', 'decoding', 'draggable', 'data-forum-link', 'data-forum-mention', 'data-forum-emoji', 'data-forum-codex',
       ...Object.values(FORUM_TEXT_STYLE_ATTRS),
       ...TABLE_ALLOWED_ATTRS,
     ],
     ADD_URI_SAFE_ATTR: [
-      'data-forum-emoji',
+      'data-forum-emoji', 'data-forum-codex',
       ...Object.values(FORUM_TEXT_STYLE_ATTRS),
       ...TABLE_ALLOWED_ATTRS,
     ],
@@ -411,11 +561,11 @@ function sanitizeTiptapHtml(rawHtml: string): string {
     ALLOWED_ATTR: [
       'href', 'title', 'target', 'rel',
       'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label',
-      'data-forum-emoji', 'data-emoji-key',
+      'data-forum-emoji', 'data-forum-codex', 'data-emoji-key',
     ],
     ALLOW_DATA_ATTR: false,
     ADD_ATTR: [
-      'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-emoji-key',
+      'data-forum-link', 'data-forum-mention', 'data-user-id', 'data-label', 'data-forum-emoji', 'data-forum-codex', 'data-emoji-key',
       FORUM_TEXT_STYLE_MARKER,
       ...Object.values(FORUM_TEXT_STYLE_ATTRS),
       ...TABLE_ALLOWED_ATTRS,
@@ -430,6 +580,8 @@ function sanitizeTiptapHtml(rawHtml: string): string {
 export type ForumReadingLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'resource'; resourceId: number; state: ForumBlockState; resource?: ForumResource}
+  | {kind: 'embed'; slot: string; embedId: number; state: ForumBlockState; embed?: ForumPostEmbed}
+  | {kind: 'survey'; slot: string; surveyId: number; state: ForumBlockState; survey?: ForumPostSurvey}
 
 export type ForumReadingSegment =
   | ForumReadingLeafSegment
@@ -442,6 +594,9 @@ export function buildForumReadingSegments(
   mentions?: ForumMentionUser[],
   currentUserId?: number,
   allowTextStyle = false,
+  embeds?: ForumPostEmbed[],
+  surveys?: ForumPostSurvey[],
+  allowRichBlocks = true,
 ): ForumReadingSegment[] {
   const resourceMap = new Map<number, ForumResource>()
   for (const item of resources ?? []) {
@@ -449,6 +604,14 @@ export function buildForumReadingSegments(
   }
 
   const confirmedBlocks = (bodyBlocks ?? []).filter((block) => block.type === 'resource')
+  const embedsByID = new Map(embeds?.map(item => [item.id, item]))
+  const surveysByID = new Map(surveys?.map(item => [item.id, item]))
+  const richBlocksByKey = new Map<string, ForumBodyBlock>()
+  for (const block of bodyBlocks ?? []) {
+    if (block.type === 'embed' && block.embedId) richBlocksByKey.set('embed:' + block.embedId, block)
+    if (block.type === 'survey' && block.surveyId) richBlocksByKey.set('survey:' + block.surveyId, block)
+  }
+
   const env: Record<string, unknown> = {
     allowTextStyle,
     forumMentionRender: {
@@ -517,6 +680,24 @@ export function buildForumReadingSegments(
       }
       continue
     }
+
+    if (token.type === 'forum_rich_slot' && allowRichBlocks) {
+      const {kind, slot} = token.meta as {kind: ForumRichBlockKind; slot: string}
+      const id = Number(slot) || 0
+      const block = richBlocksByKey.get(kind + ':' + slot)
+      flushPending()
+      if (kind === 'embed') {
+        const embed = embedsByID.get(id)
+        const state = block ? normalizeBlockState(block.state) : embed?.state ?? 'unavailable'
+        pushLeaf({kind, slot, embedId: id, state, embed: state === 'visible' ? embed : undefined})
+      } else {
+        const survey = surveysByID.get(id)
+        const state = block && block.state !== 'visible' && block.state !== 'closed'
+          ? normalizeBlockState(block.state) : survey?.state ?? (block ? normalizeBlockState(block.state) : 'unavailable')
+        pushLeaf({kind, slot, surveyId: id, state, survey: state === 'visible' || state === 'closed' ? survey : undefined})
+      }
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       const slotKey = String(token.meta?.key ?? '')
       const parsedId = /^\d+$/.test(slotKey) ? Number(slotKey) : 0
@@ -556,7 +737,7 @@ export function buildForumReadingSegments(
 }
 
 function normalizeBlockState(raw?: string): ForumBlockState {
-  if (raw === 'takenDown' || raw === 'unavailable') return raw
+  if (raw === 'closed' || raw === 'takenDown' || raw === 'unavailable') return raw
   return 'visible'
 }
 
@@ -565,6 +746,8 @@ function normalizeBlockState(raw?: string): ForumBlockState {
 export type ForumPreviewLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'slot'; slot: string; bound: boolean}
+  | {kind: 'embed'; slot: string; embed?: ForumEmbedDraft}
+  | {kind: 'survey'; slot: string; survey?: ForumSurveyDraft; update?: ForumUpdateSurveyInput}
 
 export type ForumPreviewSegment =
   | ForumPreviewLeafSegment
@@ -643,6 +826,18 @@ export function buildForumPreviewSegments(
       }
       continue
     }
+
+    if (token.type === 'forum_rich_slot') {
+      const {kind, slot} = token.meta as {kind: ForumRichBlockKind; slot: string}
+      flushPending()
+      if (kind === 'embed') pushLeaf({kind, slot, embed: bindings.embeds[slot] ?? bindings.remoteEmbeds[slot]})
+      else pushLeaf({
+        kind, slot,
+        survey: bindings.surveys[slot] ?? bindings.remoteSurveys[slot],
+        update: bindings.surveyUpdates.find(item => String(item.id) === slot),
+      })
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       flushPending()
       const slot = String(token.meta?.key ?? '')
@@ -663,22 +858,44 @@ export function isNumericResourceSlot(slot: string): boolean {
   return /^\d+$/.test(slot)
 }
 
-/** 判断槽位键是否为合法本地图片槽位（image1..imageN，拒绝前导零与越界编号）。 */
-export function isImageResourceSlot(slot: string, maxImages = FORUM_HARD_MAX_POST_IMAGES): boolean {
-  const match = /^image([1-9]\d*)$/.exec(slot)
-  if (!match) return false
-  const index = Number(match[1])
-  return index >= 1 && index <= maxImages
+// =============== 正文资源槽位 ===============
+// 数字槽指向旧远端资源，新附件统一编号。旧草稿中的单槽保持原名。
+export const forumBindingKeys = {image: 'images', video: 'videos', blueprint: 'blueprints', mod: 'mods', save: 'saves'} as const
+export const forumResourceKinds = Object.keys(forumBindingKeys) as ForumResourceType[]
+const numberedSlot = /^(image|video|blueprint|mod|save)[1-9][0-9]{0,5}$/
+
+export function resourceKindForSlot(slot: string): ForumResourceType | undefined {
+  if (slot === 'video' || slot === 'blueprint' || slot === 'mod' || slot === 'save') return slot
+  return numberedSlot.exec(slot)?.[1] as ForumResourceType | undefined
+}
+
+export function isImageResourceSlot(slot: string, maxImages = 999999): boolean {
+  return resourceKindForSlot(slot) === 'image' && Number(slot.slice(5)) <= maxImages
+}
+
+/** 保留撤销栈中的槽位及源码中暂未绑定的槽位，批量分配时只解析一次正文。 */
+export function nextSlotsForKind(kind: ForumResourceType, bindings: ForumDraftBindings, body: string, count: number, reserved: string[] = []): string[] {
+  const used = new Set([...Object.keys(bindings[forumBindingKeys[kind]]), ...extractReferencedResourceSlots(body), ...reserved])
+  let highest = 0
+  for (const slot of used) {
+    if (resourceKindForSlot(slot) === kind) highest = Math.max(highest, Number(slot.slice(kind.length)))
+  }
+  const slots: string[] = []
+  for (let index = highest + 1; index <= 999999 && slots.length < count; index++) slots.push(kind + index)
+  // 源码可直接写入最大编号，回绕时只复用未占槽位。
+  for (let index = 1; index <= highest && slots.length < count; index++) {
+    if (!used.has(kind + index)) slots.push(kind + index)
+  }
+  return slots
+}
+
+export function nextSlotForKind(kind: ForumResourceType, bindings: ForumDraftBindings, body: string): string {
+  return nextSlotsForKind(kind, bindings, body, 1)[0]
 }
 
 export function isSlotBound(slot: string, bindings: ForumDraftBindings): boolean {
-  if (slot === 'video') return Boolean(bindings.video)
-  if (slot === 'blueprint') return Boolean(bindings.blueprint)
-  if (slot === 'mod') return Boolean(bindings.mod)
-  if (slot === 'save') return Boolean(bindings.save)
-  if (isImageResourceSlot(slot)) return Boolean(bindings.images[slot])
-  if (isNumericResourceSlot(slot)) return Boolean(bindings.remote?.[slot])
-  return false
+  const kind = resourceKindForSlot(slot)
+  return kind ? Boolean(bindings[forumBindingKeys[kind]][slot]) : isNumericResourceSlot(slot) && Boolean(bindings.remote?.[slot])
 }
 
 export function isTakenDownSlot(slot: string, bindings: ForumDraftBindings): boolean {
@@ -686,18 +903,81 @@ export function isTakenDownSlot(slot: string, bindings: ForumDraftBindings): boo
 }
 
 /** 生成用于本地草稿箱展示的简短中文资源摘要。 */
-export function summarizeDraftResources(bindings: ForumDraftBindings): string {
-  const parts: string[] = []
-  const imgCount = Object.keys(bindings.images).length
-  if (imgCount > 0) parts.push(`${imgCount} 张图片`)
-  if (bindings.video) parts.push('1 个视频')
-  if (bindings.blueprint) parts.push('1 份蓝图')
-  if (bindings.mod) parts.push('1 个模组')
-  if (bindings.save) parts.push('1 份存档')
-  return parts.join('、')
+export function summarizeDraftResources(bindings: ForumDraftBindings, includeRich = true): string {
+  const labels = {image: '张图片', video: '个视频', blueprint: '份蓝图', mod: '个模组', save: '份存档'}
+  const summary = forumResourceKinds.flatMap((kind) => {
+    const count = Object.keys(bindings[forumBindingKeys[kind]]).length
+    return count ? [count + ' ' + labels[kind]] : []
+  })
+  if (!includeRich) return summary.join(" · ")
+  const embeds = Object.keys(bindings.embeds).length
+  const surveys = Object.keys(bindings.surveys).length
+  if (embeds) summary.push(embeds + ' 个网页')
+  if (surveys) summary.push(surveys + ' 份收集表')
+  return summary.join(' · ')
 }
 
-// 说明：提取正文中实际生效的（非代码块内）资源标签键列表，用于发布前核对资源与正文标签的一致性。
+// 从同一解析结果获取槽位与引用数量，围栏代码、缩进代码和行内代码均无富交互标记。
+export function inspectForumRichMarkdown(body: string): {embeds: string[]; surveys: string[]; codexRefs: number; invalidBlocks: boolean} {
+  const result = {embeds: [] as string[], surveys: [] as string[], codexRefs: 0, invalidBlocks: false}
+  if (!body.includes('[[embed:') && !body.includes('[[survey:') && !body.includes('[[codex:')) return result
+  const visit = (tokens: ForumMarkdownToken[]): void => {
+    for (const token of tokens) {
+      if (token.type === 'forum_codex') result.codexRefs += 1
+      if (token.type === 'forum_unbound_rich') result.invalidBlocks = true
+      if (token.type === 'forum_rich_slot') {
+        const {kind, slot} = token.meta as {kind: ForumRichBlockKind; slot: string}
+        result[kind === 'embed' ? 'embeds' : 'surveys'].push(slot)
+      }
+      if (token.children?.length) visit(token.children)
+    }
+  }
+  visit(forumMd.parse(body, {}))
+  return result
+}
+
+export function countCodexRefs(body: string): number {
+  return inspectForumRichMarkdown(body).codexRefs
+}
+
+export function extractEmbedSlots(body: string): string[] {
+  return inspectForumRichMarkdown(body).embeds
+}
+
+export function extractSurveySlots(body: string): string[] {
+  return inspectForumRichMarkdown(body).surveys
+}
+
+/** 替换 Markdown 中实际绑定的网页槽位，保留代码示例与换行风格。 */
+export function replaceForumEmbedSlot(body: string, original: string, replacement: string): string {
+  if (!isForumRichSlot('embed', replacement)) return body
+  const lines = body.split('\n')
+  for (const token of forumMd.parse(body, {})) {
+    if (token.type !== 'forum_rich_slot' || token.meta?.kind !== 'embed' || token.meta.slot !== original || !token.map) continue
+    const line = token.map[0]
+    const ending = lines[line].endsWith('\r') ? '\r' : ''
+    lines[line] = '[[embed:' + replacement + ']]' + ending
+  }
+  return lines.join('\n')
+}
+
+function nextRichSlot(kind: ForumRichBlockKind, slots: readonly string[], reserved: readonly string[]): string {
+  const used = new Set([...slots, ...reserved])
+  for (let index = 1; index <= 999999; index += 1) {
+    const slot = kind + index
+    if (!used.has(slot)) return slot
+  }
+  return ''
+}
+
+export function nextEmbedSlot(bindings: ForumDraftBindings, body: string, reserved: readonly string[] = []): string {
+  return nextRichSlot('embed', extractEmbedSlots(body), [...Object.keys(bindings.embeds), ...reserved])
+}
+
+export function nextSurveySlot(bindings: ForumDraftBindings, body: string, reserved: readonly string[] = []): string {
+  return nextRichSlot('survey', extractSurveySlots(body), [...Object.keys(bindings.surveys), ...reserved])
+}
+
 export function extractReferencedResourceSlots(markdown: string): string[] {
   const env: Record<string, unknown> = {}
   const tokens = forumMd.parse(markdown || '', env)
@@ -774,7 +1054,7 @@ export function replaceForumMentionsWithPlainText(markdown: string, mentions?: F
 // =============== TipTap 所见即所得与 Markdown 双向转换 ===============
 
 // 说明：将 Markdown 转为供 TipTap 加载的 HTML；独立行 [[resource:key]] 转为自定义块节点，:::columns 转为双栏容器节点，[[mention:...]] 转为自定义行内提及节点。
-export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[], allowTextStyle = false): string {
+export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUser[], allowTextStyle = false, allowRichBlocks = allowTextStyle): string {
   const trimmed = (markdown || '').replace(/\r\n/g, '\n')
   if (!trimmed.trim()) return ''
 
@@ -831,6 +1111,13 @@ export function markdownToTiptapHtml(markdown: string, mentions?: ForumMentionUs
       chunks.push('</div>')
       continue
     }
+
+    if (token.type === 'forum_rich_slot' && allowRichBlocks) {
+      flush()
+      const {kind, slot} = token.meta as {kind: ForumRichBlockKind; slot: string}
+      pushHtml('<div data-forum-' + kind + '="" data-slot="' + slot + '"></div>')
+      continue
+    }
     if (token.type === 'forum_resource_slot') {
       flush()
       const slot = String(token.meta?.key ?? '').replace(/[^A-Za-z0-9_-]/g, '')
@@ -881,6 +1168,13 @@ function serializeBlockNode(node: JSONContent, listDepth: number, allowTextStyle
       if (rightMd) segments.push(rightMd)
       segments.push(':::')
       return segments.join('\n\n')
+    }
+
+    case 'forumEmbed':
+    case 'forumSurvey': {
+      const kind = node.type === 'forumEmbed' ? 'embed' : 'survey'
+      const slot = String(node.attrs?.slot ?? '')
+      return isForumRichSlot(kind, slot) ? '[[' + kind + ':' + slot + ']]' : null
     }
     case 'forumResource': {
       const slot = String(node.attrs?.slot ?? '').trim()
@@ -1092,6 +1386,7 @@ function serializeInlineNode(node: JSONContent, allowTextStyle: boolean): string
       const label = String(node.attrs?.label ?? '').trim()
       return formatForumMentionToken(userId, label)
     }
+    if (node.type === 'forumCodex') return formatCodexToken(node.attrs as ForumCodexRef)
     if (node.type === 'forumEmoji') {
       const key = String(node.attrs?.key ?? '').trim()
       return formatForumEmojiToken(key)
@@ -1110,6 +1405,7 @@ function serializeInlineNode(node: JSONContent, allowTextStyle: boolean): string
       const needsPad = text.startsWith('`') || text.endsWith('`') || (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0)
       text = needsPad ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`
     } else {
+      text = text.replace(/(\\*)\[(?=\[(?:codex:|embed:|survey:))/g, (_match, slashes: string) => slashes + slashes + "\\[")
       if (allowTextStyle) {
         // 让无效、逃逸及超深标签经可视化编辑后继续保持字面文本。
         text = text.replace(/(\\*)\[(?=\[(?:style:|\/style\]\]))/g, (_match, slashes: string) => `${slashes}${slashes}\\[`)

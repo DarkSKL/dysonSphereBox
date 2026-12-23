@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	api "DysonSphereBox/apiDefinition"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	"DysonSphereBox/core/request"
 	"DysonSphereBox/helper/system/account"
@@ -27,6 +28,8 @@ const (
 
 // InboxDetail 职责：提供面向桌面端的结构化站内信明细；使用：站内信手风琴展开详情；边界：全部字段为空时不输出，防止界面渲染空结构区。
 type InboxDetail struct {
+	// ReviewFeedback 职责：保留可展示的审核反馈；使用：星轨详情；边界：通过时清空。
+	moderationAPI.ReviewFeedback
 	// Action 职责：稳定业务动作枚举；使用：前端驱动状态图标、色系与标签；边界：未知值回退默认样式。
 	Action string `json:"action,omitempty"`
 	// ActorName 职责：操作人或审核人昵称快照；使用：元信息行展示；边界：空字符串时不渲染该行。
@@ -95,7 +98,12 @@ func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 		Permanent:   detail.Permanent,
 		TargetTitle: strings.TrimSpace(detail.TargetTitle),
 	}
-	if projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
+	if projected.Action != "approve" {
+		projected.ReviewFeedback = moderationAPI.ReviewFeedback{
+			RejectKind: detail.RejectKind, Suggestions: detail.Suggestions, IssueTags: detail.IssueTags,
+		}
+	}
+	if projected.RejectKind == "" && len(projected.Suggestions) == 0 && len(projected.IssueTags) == 0 && projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
 		return nil
 	}
 	return projected

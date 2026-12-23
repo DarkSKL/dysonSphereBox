@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {FileText, LayoutGrid, Plus, X} from '@lucide/vue'
+import {FileText, LayoutGrid, Package, Plus, X} from '@lucide/vue'
 import type {DropdownOption} from 'naive-ui'
 import {useMessage} from 'naive-ui'
 import {computed, h, onActivated, onDeactivated, ref, watch, type VNode} from 'vue'
@@ -86,12 +86,18 @@ const newTabOptions = computed<DropdownOption[]>(() => [
     label: '新建论坛帖子',
     icon: () => h(FileText, {size: 14}),
   },
-  {type: 'divider', key: 'div-resource'},
-  {key: 'resource:blueprint', label: '发布蓝图 / 整合包', icon: renderResourceIcon('blueprints')},
-  {key: 'resource:mod', label: '发布模组', icon: renderResourceIcon('mods')},
-  {key: 'resource:save', label: '发布存档', icon: renderResourceIcon('saves')},
-  {key: 'resource:mecha', label: '发布机甲', icon: renderResourceIcon('mechas')},
-  {key: 'resource:shell', label: '发布球壳', icon: renderResourceIcon('shells')},
+  {
+    key: 'resource-menu',
+    label: '新建资源',
+    icon: () => h(Package, {size: 14}),
+    children: [
+      {key: 'resource:blueprint', label: '蓝图 / 整合包', icon: renderResourceIcon('blueprints')},
+      {key: 'resource:mod', label: '模组', icon: renderResourceIcon('mods')},
+      {key: 'resource:save', label: '存档', icon: renderResourceIcon('saves')},
+      {key: 'resource:mecha', label: '机甲', icon: renderResourceIcon('mechas')},
+      {key: 'resource:shell', label: '球壳', icon: renderResourceIcon('shells')},
+    ],
+  },
 ])
 
 function handleSelectNewTab(key: string): void {

@@ -2,7 +2,13 @@
 import {nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
-import {cropImageTypes, releaseForumLocalPreviews, selectForumCropImage, type CropImageKind} from '../../services/forum'
+import {
+  cropImageTypes,
+  prepareForumDroppedImages,
+  releaseForumLocalPreviews,
+  selectForumCropImage,
+  type CropImageKind,
+} from '../../services/forum'
 import {formatErrorMessage} from '../../utils/format'
 
 // =============== 16:9 封面选择与裁剪器 ===============
@@ -77,6 +83,30 @@ async function openCrop(file: File): Promise<void> {
     await openCropSource(url)
   } finally {
     URL.revokeObjectURL(url)
+  }
+}
+
+// 兼容 Windows WebView2 仅通过 Wails OnFileDrop 返回本地磁盘路径的拖放场景。
+async function openCropPath(path: string): Promise<void> {
+  const trimmed = path.trim()
+  if (!trimmed || props.disabled || picking || editing.value) return
+  const current = revision
+  picking = true
+  let previewToken: string | undefined
+  try {
+    const result = await prepareForumDroppedImages([trimmed], 1)
+    const first = result.files[0]
+    previewToken = first?.previewToken
+    if (first?.previewUrl && current === revision) {
+      await openCropSource(first.previewUrl)
+    } else if (current === revision && !result.canceled) {
+      message.warning('请选择 JPG、PNG、WebP、GIF 或 BMP 图片')
+    }
+  } catch (error) {
+    if (current === revision) message.error(formatErrorMessage(error))
+  } finally {
+    picking = false
+    if (previewToken) void releaseForumLocalPreviews([previewToken])
   }
 }
 
@@ -155,6 +185,7 @@ function handleCropModalShow(show: boolean): void {
 defineExpose({
   openFilePicker,
   openCropFile: openCrop,
+  openCropPath,
 })
 </script>
 

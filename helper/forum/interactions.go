@@ -16,7 +16,7 @@ import (
 
 // InteractionInput 职责：校验互动会话键和目标 ID；使用：帖子和回复互动；边界：会话键由请求适配器复核。
 func InteractionInput(sessionKey string, postID uint) (request.Input, error) {
-	if sessionKey == "" {
+	if strings.TrimSpace(sessionKey) == "" {
 		return request.Input{}, failure("stale", "账号会话已切换")
 	}
 	return IDInput(sessionKey, postID)

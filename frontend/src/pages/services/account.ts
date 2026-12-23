@@ -8,6 +8,8 @@ import {computed, ref} from 'vue'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import {
   BindEmail,
+  FetchAvatarReviewPreview,
+  GetAvatarReview,
   ChangePassword,
   GetCaptcha,
   GetDefaultAvatars,
@@ -25,10 +27,13 @@ import {
 } from '../../../wailsjs/go/system/AccountService'
 import {system} from '../../../wailsjs/go/models'
 import defaultAvatarAssetUrl from '../../../../resources/images/avatar_dsq.png?url'
+import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 import {applyServerAddressFromSession, loadServerAddress, serverAddressReady, serverEffectiveAddress} from './server'
 
 export type CaptchaInfo = system.AccountCaptcha
 export type AccountUser = system.AccountUser
+export type PendingAvatarReview = system.PendingAvatarReview
+export type AccountAvatarUploadResult = system.AccountAvatarData
 export type AccountSession = system.AccountSessionState
 export type EmailCodePurpose = 'register' | 'reset'
 export type EmailCodeReceipt = system.AccountEmailCodeReceipt
@@ -84,6 +89,8 @@ const lastError = ref('')
 const bootstrapDone = ref(false)
 const isSyncingSession = ref(false)
 const avatarUploading = ref(false)
+const avatarReview = ref<PendingAvatarReview | null>(null)
+let avatarReviewRevision = 0
 // =============== 官方默认头像缓存 ===============
 // 说明：按当前服务器地址缓存成功列表，并合并同服并发请求，避免重复打开账号弹窗时重复访问公开接口。
 // 边界：失败结果不缓存，切换服务器时清空缓存；旧服务器的迟到响应不能写入新地址缓存。
@@ -141,6 +148,7 @@ export const accountAutoLoginInProgress = computed(() => (
 ))
 export const accountLastError = computed(() => lastError.value)
 export const accountAvatarUploading = computed(() => avatarUploading.value)
+export const accountAvatarReview = computed(() => avatarReview.value)
 export const accountModalRequestCount = computed(() => accountModalRequestTick.value)
 export const accountVerifiedEmail = computed(() => getAccountVerifiedEmail(currentUser.value))
 
@@ -172,6 +180,7 @@ export class AccountApiError extends Error {
     message: string,
     readonly reason = 'requestFailed',
     readonly retryAfterSeconds = 0,
+    readonly moderation?: ModerationFeedback,
   ) {
     super(message)
     this.name = 'AccountApiError'
@@ -214,6 +223,8 @@ const statusOf = (state: AccountSession): AccountStatus => {
 }
 
 export function parseAccountError(error: unknown): AccountApiError {
+  const blocked = parseModerationFeedback(error)
+  if (blocked) return new AccountApiError(blocked.reason, blocked.errorCode, 0, blocked)
   if (error instanceof AccountApiError) return error
   const messageField = error && typeof error === 'object' && 'message' in error ? error.message : ''
   const raw = (typeof error === 'string' ? error : typeof messageField === 'string' ? messageField : String(error ?? '')).trim()
@@ -303,6 +314,9 @@ function clearLocalSession(nextStatus: AccountStatus = 'anonymous', message = ''
   authoritativeEpoch++
   localSnapshotSequence++
   sessionRevision++
+  avatarReviewRevision++
+  avatarReview.value = null
+  avatarUploading.value = false
   userRevision++
   session.value = null
   currentUser.value = null
@@ -321,6 +335,9 @@ function applySessionState(state: AccountSession, options: {message?: string; us
   if (identityChanged || Boolean(previous?.authenticated) !== Boolean(state.authenticated)) {
     sessionRevision++
     if (identityChanged) {
+      avatarReviewRevision++
+      avatarReview.value = null
+      avatarUploading.value = false
       userRevision++
       currentUser.value = null
     }
@@ -793,19 +810,24 @@ export async function bindAccountEmail(email: string, emailCode: string): Promis
   return user
 }
 
-// loginAccount 登录，token 由后端保存；直接原子应用登录响应附带的会话快照与用户资料，不依赖额外 GetSessionState IPC。
+// loginAccount 使用用户名或盒子账号已验证邮箱和密码登录，直接应用响应中的会话快照与用户资料。
+// 边界：两种标识都经 username 提交，仅邮箱转小写，密码保持原样，token 由后端保存。
 export async function loginAccount(payload: {
   username: string
   password: string
   captcha?: string
   captchaId?: string
 }): Promise<system.AccountLoginResult> {
+  const identifier = payload.username.trim()
   clearLocalSession()
   const revision = sessionRevision
   activeAuthTransition = 'login'
   try {
     const result = await callAccount(
-      () => Login(system.AccountLoginRequest.createFrom(payload)),
+      () => Login(system.AccountLoginRequest.createFrom({
+        ...payload,
+        username: identifier.includes('@') ? normalizeAccountEmail(identifier) : identifier,
+      })),
       {syncAfter: false},
     )
     if (revision === sessionRevision) {
@@ -822,10 +844,10 @@ export async function loginAccount(payload: {
   }
 }
 
-// =============== 头像即时上传 ===============
-// 说明：上传状态由模块共享，关闭弹窗也继续完成；服务器返回用户后直接更新全局资料。
+// =============== 头像上传与异步审核 ===============
+// 说明：上传回执同时提供当前头像和待审记录。审核状态与已生效用户分别投影。
 // 边界：失败保留当前头像；会话切换后丢弃旧响应，重复调用不会再次上传。
-export async function uploadAccountAvatar(file: File): Promise<AccountUser> {
+export async function uploadAccountAvatar(file: File): Promise<AccountAvatarUploadResult> {
   if (avatarUploading.value) throw new AccountApiError('头像正在上传，请稍候。')
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || !file.size || file.size > 2 * 1024 * 1024) {
     throw new AccountApiError('请选择不超过 2 MiB 的 JPEG、PNG 或 WebP 图片。')
@@ -844,15 +866,42 @@ export async function uploadAccountAvatar(file: File): Promise<AccountUser> {
       reader.readAsDataURL(file)
     })
     if (revision !== sessionRevision) throw new AccountApiError('账号会话已切换，请重新选择图片。')
-    const user = await callAccount(() => UploadAvatar(file.name, content))
+    const result = await callAccount(() => UploadAvatar(file.name, content))
+    const {user, pendingAvatar} = result
     if (revision !== sessionRevision || !accountIsAuthenticated.value || user.ID !== userID) {
       throw new AccountApiError('账号会话已变化，请重新打开资料页确认头像。')
     }
+    avatarReviewRevision++
+    avatarReview.value = pendingAvatar ?? null
     applyAccountUser(user)
-    return user
+    return result
   } finally {
-    avatarUploading.value = false
+    if (revision === sessionRevision) avatarUploading.value = false
   }
+}
+
+// 读取本人最新审核，丢弃上传或切号前发出的旧查询。审批通过后同步已生效的用户头像。
+export async function refreshAccountAvatarReview(): Promise<PendingAvatarReview | null> {
+  const key = accountSessionKey.value
+  if (!key) return null
+  const sequence = ++avatarReviewRevision
+  const prior = avatarReview.value
+  const result = await callAccount(GetAvatarReview)
+  if (key !== accountSessionKey.value || sequence !== avatarReviewRevision) return avatarReview.value
+  avatarReview.value = result.status === 'none' ? null : result
+  if (result.status === 'approved' && (prior?.status !== 'approved' || prior?.reviewId !== result.reviewId)) {
+    await refreshAccountSession({force: true, reason: 'avatar-reviewed'})
+  }
+  return key === accountSessionKey.value ? avatarReview.value : null
+}
+
+// 私有图片始终通过 Wails 读取，切号、换服或换审核记录后丢弃已返回的预览。
+export async function fetchAccountAvatarReviewPreview(reviewId: number): Promise<string> {
+  const key = accountSessionKey.value
+  if (!key || !Number.isSafeInteger(reviewId) || reviewId <= 0) return ''
+  const activeReviewId = avatarReview.value?.reviewId
+  const preview = await callAccount(() => FetchAvatarReviewPreview(reviewId))
+  return key === accountSessionKey.value && activeReviewId === avatarReview.value?.reviewId ? preview : ''
 }
 
 // updateSelfInfo 保存后发布 Go 会话快照中的用户资料，供所有视图直接订阅。
@@ -863,8 +912,13 @@ export async function updateSelfInfo(payload: {
   phone?: string
 }): Promise<AccountUser | null> {
   const revision = sessionRevision
+  const avatarBeforeSave = currentUser.value?.headerImg
   await callAccount(() => SetSelfInfo(system.AccountSelfInfoRequest.createFrom(payload)))
   if (revision !== sessionRevision) return null
+  if (payload.headerImg !== undefined && payload.headerImg !== avatarBeforeSave) {
+    avatarReviewRevision++
+    avatarReview.value = null
+  }
   if (currentUser.value) {
     // Go 已将成功提交的字段写入会话镜像。同步到共享用户并拒绝更早启动的远端资料读取。
     const confirmed = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))

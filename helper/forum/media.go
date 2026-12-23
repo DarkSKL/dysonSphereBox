@@ -76,16 +76,14 @@ var localPreviewRegistry = struct {
 	capacity: maxLocalPreviewEntries,
 }
 
-// ensureLocalPreviewCapacity 按当前帖子最大图片张数动态扩展本地预览注册表容量，避免高张数配置下预览被过早淘汰。
-func ensureLocalPreviewCapacity(maxPostImages int) {
-	desired := maxLocalPreviewEntries
-	if scaled := maxPostImages * 4; scaled > desired {
-		desired = scaled
+// ensureLocalPreviewCapacity 职责：按会话调整本地预览容量；使用：更新限制时同步；边界：不限量时依赖编辑器显式释放。
+func ensureLocalPreviewCapacity(limits api.ForumLimits) {
+	desired := max(maxLocalPreviewEntries, limits.Post.MaxImages*4)
+	if limits.Post.UnlimitedResources || limits.Reply.UnlimitedResources {
+		desired = 0
 	}
 	localPreviewRegistry.mu.Lock()
-	if desired > localPreviewRegistry.capacity {
-		localPreviewRegistry.capacity = desired
-	}
+	localPreviewRegistry.capacity = desired
 	localPreviewRegistry.mu.Unlock()
 }
 
@@ -105,10 +103,7 @@ func RegisterLocalPreviewWithCleanup(file InspectedFile, cleanup func()) (token 
 
 	localPreviewRegistry.mu.Lock()
 	limit := localPreviewRegistry.capacity
-	if limit < maxLocalPreviewEntries {
-		limit = maxLocalPreviewEntries
-	}
-	for len(localPreviewRegistry.order) >= limit {
+	for limit > 0 && len(localPreviewRegistry.order) >= limit {
 		evict := localPreviewRegistry.order[0]
 		localPreviewRegistry.order = localPreviewRegistry.order[1:]
 		if release := localPreviewRegistry.entries[evict].cleanup; release != nil {
@@ -168,8 +163,12 @@ func SelectImagePaths(ctx context.Context, maxBytes int64) ([]string, error) {
 	if ctx == nil {
 		return nil, InvalidInput("桌面运行上下文尚未就绪")
 	}
+	title := "选择正文图片（JPEG / PNG / GIF / WebP）"
+	if maxBytes > 0 {
+		title += " 单张不超过 " + FormatByteLimit(maxBytes)
+	}
 	paths, err := runtime.OpenMultipleFilesDialog(ctx, runtime.OpenDialogOptions{
-		Title: "选择正文图片（JPEG / PNG / GIF / WebP，单张不超过 " + FormatByteLimit(maxBytes) + "）",
+		Title: title,
 		Filters: []runtime.FileFilter{
 			{DisplayName: "支持的图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp)", Pattern: "*.png;*.jpg;*.jpeg;*.gif;*.webp"},
 		},
@@ -183,18 +182,25 @@ func SelectImagePaths(ctx context.Context, maxBytes int64) ([]string, error) {
 // InspectAndRegisterImages 批量校验本地图片路径并登记受控本地预览令牌。
 // 职责：统一复用 InspectLocalFile 与 RegisterLocalPreview，将有效图片路径转换为前端编辑器槽位 DTO。
 // 使用：ForumService.SelectImages 与 ForumService.PrepareImages 调用。
-// 边界：限制单次数量不超过 maxCount（不超过当前生效发帖图片上限）；任一文件校验失败时回滚本批次已登记的预览令牌并返回明确错误。
+// 边界：不限量或未指定数量时接收整批文件；任一文件校验失败时回滚本批次已登记的预览令牌并返回明确错误。
 // 逻辑流：1. 清洗空白路径并校验数量上限 => 2. 逐个执行魔数与体积校验 => 3. 登记预览令牌并组装 DTO => 4. 失败时撤销已登记令牌。
 func InspectAndRegisterImages(rawPaths []string, maxCount int) ([]api.SelectedLocalFile, error) {
 	limits := ActiveLimits("")
-	if maxCount <= 0 || maxCount > limits.Post.MaxImages {
-		maxCount = limits.Post.MaxImages
+	if limits.Post.UnlimitedResources || limits.Reply.UnlimitedResources || maxCount <= 0 {
+		maxCount = 0
+	} else {
+		maxCount = min(maxCount, limits.Post.MaxImages)
 	}
-	return InspectAndRegisterImagesWithLimit(rawPaths, maxCount, limits.Files.MaxImageBytes)
+	return inspectImages(rawPaths, maxCount, limits.Files, true)
 }
 
 // InspectAndRegisterImagesWithLimit 职责：校验并登记选图与拖入路径；使用：论坛和市场按各自张数、单图限制调用；边界：任一失败撤销整批预览。
 func InspectAndRegisterImagesWithLimit(rawPaths []string, maxCount int, maxBytes int64) ([]api.SelectedLocalFile, error) {
+	return inspectImages(rawPaths, maxCount, api.FileLimits{MaxImageBytes: maxBytes}, false)
+}
+
+// inspectImages 职责：按业务配置批量核验并登记图片；使用：论坛与市场共用；边界：市场沿用自己的像素和数量策略。
+func inspectImages(rawPaths []string, maxCount int, limits api.FileLimits, fromForum bool) ([]api.SelectedLocalFile, error) {
 	paths := make([]string, 0, len(rawPaths))
 	for _, rawPath := range rawPaths {
 		if trimmed := strings.TrimSpace(rawPath); trimmed != "" {
@@ -204,14 +210,14 @@ func InspectAndRegisterImagesWithLimit(rawPaths []string, maxCount int, maxBytes
 	if len(paths) == 0 {
 		return []api.SelectedLocalFile{}, nil
 	}
-	if len(paths) > maxCount {
+	if (!fromForum || maxCount > 0) && len(paths) > maxCount {
 		return nil, InvalidInput("当前最多还能选择 " + strconv.Itoa(maxCount) + " 张图片")
 	}
 
 	selected := make([]api.SelectedLocalFile, 0, len(paths))
 	registeredTokens := make([]string, 0, len(paths))
 	for _, path := range paths {
-		inspected, err := InspectImageWithLimit(path, maxBytes)
+		inspected, err := inspectLocalFile("image", path, limits, fromForum)
 		if err != nil {
 			RevokeLocalPreviews(registeredTokens)
 			return nil, err
@@ -234,22 +240,29 @@ func InspectAndRegisterImagesWithLimit(rawPaths []string, maxCount int, maxBytes
 // StageAndRegisterDroppedImages 批量暂存无法解析磁盘路径的拖入图片并登记受控本地预览令牌。
 // 职责：将前端回退传入的图片 Base64 内容逐张校验落盘并生成统一的编辑器槽位 DTO。
 // 使用：ForumService.StageDroppedImages 调用。
-// 边界：限制单次数量不超过 maxCount（不超过当前生效发帖图片上限）；任一文件校验失败时撤销本批次预览令牌并清理已创建的临时目录。
+// 边界：不限量或未指定数量时接收整批文件；任一文件校验失败时撤销本批次预览令牌并清理已创建的临时目录。
 // 逻辑流：1. 校验数量上限 => 2. 按会话单图上限暂存并校验 => 3. 登记预览令牌 => 4. 失败时回滚令牌与临时文件。
 func StageAndRegisterDroppedImages(inputs []api.DroppedImageFileInput, maxCount int) ([]api.SelectedLocalFile, error) {
 	limits := ActiveLimits("")
-	if maxCount <= 0 || maxCount > limits.Post.MaxImages {
-		maxCount = limits.Post.MaxImages
+	if limits.Post.UnlimitedResources || limits.Reply.UnlimitedResources || maxCount <= 0 {
+		maxCount = 0
+	} else {
+		maxCount = min(maxCount, limits.Post.MaxImages)
 	}
-	return StageAndRegisterDroppedImagesWithLimit(inputs, maxCount, limits.Files.MaxImageBytes)
+	return stageImages(inputs, maxCount, limits.Files, true)
 }
 
 // StageAndRegisterDroppedImagesWithLimit 职责：批量暂存和登记内存图片；使用：按论坛或市场生效限额解码；边界：任一失败清理本批次令牌和临时目录。
 func StageAndRegisterDroppedImagesWithLimit(inputs []api.DroppedImageFileInput, maxCount int, maxBytes int64) ([]api.SelectedLocalFile, error) {
+	return stageImages(inputs, maxCount, api.FileLimits{MaxImageBytes: maxBytes}, false)
+}
+
+// stageImages 职责：按业务配置批量核验并登记图片；使用：论坛与市场共用；边界：市场沿用自己的像素和数量策略。
+func stageImages(inputs []api.DroppedImageFileInput, maxCount int, limits api.FileLimits, fromForum bool) ([]api.SelectedLocalFile, error) {
 	if len(inputs) == 0 {
 		return []api.SelectedLocalFile{}, nil
 	}
-	if len(inputs) > maxCount {
+	if (!fromForum || maxCount > 0) && len(inputs) > maxCount {
 		return nil, InvalidInput("当前最多还能选择 " + strconv.Itoa(maxCount) + " 张图片")
 	}
 
@@ -257,7 +270,7 @@ func StageAndRegisterDroppedImagesWithLimit(inputs []api.DroppedImageFileInput, 
 	registeredTokens := make([]string, 0, len(inputs))
 	stagedDirs := make([]string, 0, len(inputs))
 	for _, item := range inputs {
-		inspected, err := stageDroppedImage(item.Name, item.ContentBase64, maxBytes)
+		inspected, err := stageDroppedImage(item.Name, item.ContentBase64, limits, fromForum)
 		if err != nil {
 			RevokeLocalPreviews(registeredTokens)
 			for _, dir := range stagedDirs {
@@ -329,7 +342,8 @@ func serveLocalPreview(writer http.ResponseWriter, req *http.Request) {
 	localPreviewRegistry.mu.RLock()
 	entry, ok := localPreviewRegistry.entries[token]
 	localPreviewRegistry.mu.RUnlock()
-	if !ok {
+	// 蓝图令牌仅用于 Wails 取码授权和释放，不通过本机媒体路由返回文件原文。
+	if !ok || strings.HasPrefix(entry.contentType, "text/plain") {
 		http.NotFound(writer, req)
 		return
 	}

@@ -1,3 +1,9 @@
+import type {AuthorReviewFeedback, DEFAULT_FEEDBACK_PRECHECK} from '../utils/moderation-feedback'
+
+export interface FeedbackLimits {
+  precheck?: Partial<typeof DEFAULT_FEEDBACK_PRECHECK>
+}
+
 import {FORUM_EMOJI_KEY_PATTERN, FORUM_EMOJI_UNKNOWN_FALLBACK} from '../utils/forum-emojis'
 
 /** 星图、详情与我的星星共享的业务字段。标识与版本全程保留字符串。 */
@@ -98,7 +104,7 @@ export interface ReplyTarget {
   unavailable: boolean
 }
 
-export interface Entry {
+export interface Entry extends AuthorReviewFeedback {
   id: string
   kind: EntryKind
   body: string
@@ -115,7 +121,7 @@ export interface Entry {
   reviewReason?: string
 }
 
-export interface StarDetail extends GalaxyPosition {
+export interface StarDetail extends AuthorReviewFeedback, GalaxyPosition {
   starId: string
   original: Entry
   progress: StarProgress
@@ -131,7 +137,7 @@ export interface StarDetail extends GalaxyPosition {
   supplements?: Entry[] | null
 }
 
-export interface MyStar extends GalaxyPosition, StarPreview {
+export interface MyStar extends AuthorReviewFeedback, GalaxyPosition, StarPreview {
   reviewState: ReviewState
   bodyVersion: string
   reviewReason?: string
@@ -141,7 +147,7 @@ export interface MyStar extends GalaxyPosition, StarPreview {
   createdAt: string
 }
 
-export interface StarWrite extends GalaxyPosition {
+export interface StarWrite extends AuthorReviewFeedback, GalaxyPosition {
   starId: string
   reviewState: ReviewState
   bodyVersion: string

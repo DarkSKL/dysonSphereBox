@@ -33,8 +33,8 @@ import (
 // options 是控制器的可注入依赖。
 // 职责：隔离服务器地址、token、监听地址与状态推送；使用：生产默认值见 service.go，测试注入替身；边界：函数必须并发安全。
 type options struct {
-	socketURL      func() (string, error)
-	token          func() string
+	socketURL func() (string, error)
+	token     func() string
 	// dialTarget 职责：原子捕获同一会话快照下的控制链路地址与 token；使用：runSession 拨号前优先调用；边界：为空时回退 socketURL 与 token 以兼容测试替身。
 	dialTarget     func() (string, string, error)
 	listenAddrs    []string
@@ -820,6 +820,10 @@ func (c *controller) request(name string, opcode int, data any, out any) ActionR
 	if reply.Code == 0 && out != nil {
 		if err := json.Unmarshal(reply.Data, out); err == nil {
 			result.Data = out
+		}
+	} else if opcode == mpConstant.OpRoomCreate && reply.Code == mpAPI.CodeBadRoomName {
+		if detail := socket.RoomNameFailure(reply); detail != nil {
+			result.Data = detail
 		}
 	} else if reply.Code != 0 && len(reply.Data) > 2 {
 		result.Data = reply.Data

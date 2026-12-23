@@ -9,6 +9,7 @@ import LobbyBrowser from '../../components/multiplayer/lobby-browser.vue'
 import NetworkDiagnostics from '../../components/multiplayer/network-diagnostics.vue'
 import {useMultiplayerState} from '../../composables/multiplayer/useMultiplayerState'
 import {codeText, type LobbyQuery} from '../../types/multiplayer'
+import type {ModerationFeedback} from '../../utils/moderation-feedback'
 
 definePage({meta: {layout: 'main', title: '联机', keepAlive: true}})
 
@@ -37,6 +38,7 @@ const message = useMessage()
 const dialog = useDialog()
 
 const createOpen = ref(false)
+const createRoomModeration = ref<ModerationFeedback | null>(null)
 const joinOpen = ref(false)
 const diagnosticsOpen = ref(false)
 const joinMode = ref<'invite' | 'room'>('invite')
@@ -118,8 +120,19 @@ const maxMembers = computed(() => state.value?.session?.limits.maxMembers || 16)
 
 watch(lastAction, (action) => {
   if (!action) return
-  if (action.ok) message.success(action.text)
-  else message.error(action.text)
+  if (action.ok) {
+    createRoomModeration.value = null
+    message.success(action.text)
+    return
+  }
+  if (createOpen.value && action.moderation) {
+    createRoomModeration.value = action.moderation
+    return
+  }
+  message.error(action.text)
+})
+watch(createOpen, (open) => {
+  if (!open) createRoomModeration.value = null
 })
 // 说明：目标变化即使尚在 resolve 请求中也使旧预览失效，防止使用 A 房间密码加入 B 房间。
 watch(joinTarget, () => mp.clearResolved(), {flush: 'sync'})
@@ -291,7 +304,9 @@ function closeRoom(): void {
       :max-ports="maxPorts"
       :game-port-presets="gamePortPresets"
       :presets-loading="gamePortPresetsLoading"
-      @create="mp.create($event)"
+      :moderation-feedback="createRoomModeration"
+      @clear-moderation="createRoomModeration = null"
+      @create="createRoomModeration = null; mp.create($event)"
     />
     <JoinDialog
       v-model:show="joinOpen"

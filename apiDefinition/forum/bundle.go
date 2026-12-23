@@ -36,9 +36,11 @@ var (
 	PostBundleRecordAPI = forumJSON("forum.postBundleRecord", "打开帖子并计次", http.MethodGet, pathPostBundle)
 	PostBundleAPI       = postDetailQuery("forum.postBundle", "查询帖子详情聚合", pathPostBundle, 20*time.Second, 3*time.Minute,
 		api.CacheSource{API: UpdatePostID, MatchTarget: true}, api.CacheSource{API: DeletePostID, MatchTarget: true},
+		api.CacheSource{API: WithdrawPostID, MatchTarget: true}, api.CacheSource{API: RestorePostID, MatchTarget: true},
 		api.CacheSource{API: PublishReplyID, MatchTarget: true}, api.CacheSource{API: DeleteReplyID, MatchTarget: true},
 		api.CacheSource{API: PostLikeID, MatchTarget: true}, api.CacheSource{API: PostFavoriteID, MatchTarget: true},
 		api.CacheSource{API: PostReplyLikeID, MatchTarget: true}, api.CacheSource{API: SetPostFeaturedID, MatchTarget: true},
 		api.CacheSource{API: HideTargetID}, api.CacheSource{API: WithdrawReplyByModeratorID, MatchTarget: true},
-		api.CacheSource{API: EquipMyTitleID})
+		api.CacheSource{API: EquipMyTitleID},
+		api.CacheSource{API: SubmitSurveyResponseAPI.ID}, api.CacheSource{API: SetSurveyStateAPI.ID})
 )

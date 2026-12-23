@@ -11,13 +11,15 @@ import {
   Package,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
+  ShieldAlert,
   ThumbsUp,
   Trash2,
   X,
 } from '@lucide/vue'
-import type {DropdownOption} from 'naive-ui'
-import {computed, h, onActivated, onBeforeUnmount, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
+import type {DropdownOption, DropdownProps} from 'naive-ui'
+import {computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch, type Component, type VNode} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import MarketCreatorPanel from '../dysonSphere/market/market-creator-panel.vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
@@ -29,6 +31,7 @@ import {
   formatForumExactCount,
 } from './forum-interaction-meta'
 import type {ForumMySection} from '../../composables/forum/useForumState'
+import {useThemeMode} from '../../composables/useThemeMode'
 import {accountSessionKey} from '../../pages/services/account'
 import {serverEffectiveAddress} from '../../pages/services/server'
 import {forumInteractionPending} from '../../services/forum-repository'
@@ -48,7 +51,7 @@ import {formatFileSize} from '../../utils/format'
 // 交互：三栏顶栏统一提供关键词搜索与刷新；正常收藏行点击封面或标题打开帖子详情，右侧一键取消/移除收藏；帖子编辑/查看/删除收进「···」菜单。
 // 边界：已下架（hidden）帖子不提供编辑入口；失效收藏（已删除/已隐藏）呈现柔和灰色占位并提供移除入口。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly section: ForumMySection
   readonly sectionResetTick?: number
   readonly status: ForumMyPostFilterStatus
@@ -62,6 +65,8 @@ const props = defineProps<{
   readonly animatePosts: boolean
   readonly postsError: string
   readonly overview: ForumMyOverview | null
+  readonly withdrawingPostId?: number
+  readonly restoringPostId?: number
   readonly deletingPostId: number
   readonly favorites: ForumFavoritePostItem[]
   readonly favoritesTotal: number
@@ -71,7 +76,10 @@ const props = defineProps<{
   readonly favoritesError: string
   readonly favoritesSearch: string
   readonly favoritesCategoryId: number
-}>()
+}>(), {
+  withdrawingPostId: 0,
+  restoringPostId: 0,
+})
 
 const emit = defineEmits<{
   (event: 'update:section', section: ForumMySection): void
@@ -84,6 +92,8 @@ const emit = defineEmits<{
   (event: 'open-favorite-post', postId: number): void
   (event: 'open-author', authorId: number): void
   (event: 'edit-post', postId: number): void
+  (event: 'withdraw-post', postId: number): void
+  (event: 'restore-post', postId: number): void
   (event: 'delete-post', postId: number): void
   (event: 'update:favorites-search', keyword: string): void
   (event: 'update:favorites-category', categoryId: number): void
@@ -267,14 +277,55 @@ function isFavoriteRemoving(postId: number): boolean {
   return forumInteractionPending('favorite', postId)
 }
 
-onBeforeUnmount(() => {
-  clearFavoritesSearchTimer()
-  clearResourceSearchTimer()
-})
-
+const {isDarkMode} = useThemeMode()
+const withdrawTarget = ref<ForumMyPostSummary | null>(null)
 const deleteTarget = ref<ForumMyPostSummary | null>(null)
 const hoveredReasonPostId = ref<number | null>(null)
 const pinnedReasonPostId = ref<number | null>(null)
+
+const postContextMenu = ref<{
+  visible: boolean
+  x: number
+  y: number
+  item: ForumMyPostSummary | null
+}>({
+  visible: false,
+  x: 0,
+  y: 0,
+  item: null,
+})
+
+const contextMenuThemeOverrides = computed<DropdownProps['themeOverrides']>(() => (
+  isDarkMode.value
+    ? {
+      color: '#0f1624',
+      optionTextColor: '#eceef8',
+      optionTextColorHover: '#eceef8',
+      optionTextColorActive: '#4cc2ff',
+      optionColorHover: 'rgb(76 194 255 / 0.12)',
+      optionColorActive: 'rgb(76 194 255 / 0.16)',
+      dividerColor: 'rgb(140 170 230 / 0.12)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 14px 32px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(140, 170, 230, 0.22)',
+    }
+    : {
+      color: '#f8f8f8',
+      optionTextColor: '#18181a',
+      optionTextColorHover: '#18181a',
+      optionTextColorActive: '#18181a',
+      optionColorHover: 'rgb(0 0 0 / 0.055)',
+      optionColorActive: 'rgb(0 0 0 / 0.08)',
+      dividerColor: 'rgb(0 0 0 / 0.08)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 10px 26px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.12)',
+    }
+))
 
 const postSkeletonRows = [
   {titleWidth: '64%', hasStatus: false, catWidth: '52px', hasReplies: true, hasStorage: true},
@@ -283,9 +334,79 @@ const postSkeletonRows = [
   {titleWidth: '58%', hasStatus: false, catWidth: '56px', hasReplies: true, hasStorage: false},
 ] as const
 
+let postContextMenuSeq = 0
+
+function closePostContextMenu(): void {
+  postContextMenuSeq += 1
+  if (!postContextMenu.value.visible && !postContextMenu.value.item) return
+  postContextMenu.value.visible = false
+  postContextMenu.value.item = null
+}
+
+function openPostContextMenu(event: MouseEvent, item: ForumMyPostSummary): void {
+  event.preventDefault()
+  event.stopPropagation()
+  const seq = ++postContextMenuSeq
+  postContextMenu.value.visible = false
+  postContextMenu.value.x = event.clientX
+  postContextMenu.value.y = event.clientY
+  postContextMenu.value.item = item
+  void nextTick(() => {
+    if (seq === postContextMenuSeq) {
+      postContextMenu.value.visible = true
+    }
+  })
+}
+
+function handleContextMenuKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && postContextMenu.value.visible) {
+    event.preventDefault()
+    event.stopPropagation()
+    closePostContextMenu()
+  }
+}
+
+function handleWindowScroll(): void {
+  if (postContextMenu.value.visible) closePostContextMenu()
+}
+
+watch(
+  () => postContextMenu.value.visible,
+  (open) => {
+    if (open) {
+      window.addEventListener('keydown', handleContextMenuKeydown, true)
+      window.addEventListener('scroll', handleWindowScroll, true)
+    } else {
+      window.removeEventListener('keydown', handleContextMenuKeydown, true)
+      window.removeEventListener('scroll', handleWindowScroll, true)
+    }
+  },
+)
+
+watch([activeTab, () => props.status, () => props.postsPage, accountSessionKey], closePostContextMenu)
+
+// 下架/删除动作结束后自动关闭确认弹窗，确保按钮 loading 状态真实呈现。
+watch(() => props.withdrawingPostId, (next, prev) => {
+  if (prev && !next) withdrawTarget.value = null
+})
+
+watch(() => props.deletingPostId, (next, prev) => {
+  if (prev && !next) deleteTarget.value = null
+})
+
+onBeforeUnmount(() => {
+  clearFavoritesSearchTimer()
+  clearResourceSearchTimer()
+  window.removeEventListener('keydown', handleContextMenuKeydown, true)
+  window.removeEventListener('scroll', handleWindowScroll, true)
+  closePostContextMenu()
+})
+
 onDeactivated(() => {
   clearFavoritesSearchTimer()
   clearResourceSearchTimer()
+  closePostContextMenu()
+  withdrawTarget.value = null
   deleteTarget.value = null
   hoveredReasonPostId.value = null
   pinnedReasonPostId.value = null
@@ -298,7 +419,8 @@ const statusTabs = computed<Array<{key: ForumMyPostFilterStatus; label: string; 
     {key: 'published', label: '已发布', count: counts?.published ?? 0},
     {key: 'pending', label: '审核中', count: counts?.pending ?? 0},
     {key: 'rejected', label: '未通过', count: counts?.rejected ?? 0, alert: (counts?.rejected ?? 0) > 0},
-    {key: 'hidden', label: '已下架', count: counts?.hidden ?? 0},
+    {key: 'withdrawn', label: '已下架', count: counts?.withdrawn ?? 0},
+    {key: 'hidden', label: '版务隐藏', count: counts?.hidden ?? 0},
   ]
 })
 
@@ -308,69 +430,138 @@ function statusBadgeMeta(status: ForumPostStatus | string): {label: string; tone
       return {label: '审核中', toneClass: 'is-pending'}
     case 'rejected':
       return {label: '未通过', toneClass: 'is-rejected'}
+    case 'withdrawn':
+      return {label: '已下架', toneClass: 'is-withdrawn'}
     case 'hidden':
-      return {label: '已下架', toneClass: 'is-hidden'}
+      return {label: '版务隐藏', toneClass: 'is-moderated'}
     default:
       return null
   }
 }
 
-// =============== 行内更多菜单选项 ===============
-// 说明：将帖子编辑/重提、查看/预览与删除操作统一收进右侧「···」扩展菜单。
-function renderMenuIcon(icon: Component): () => VNode {
-  return () => h(icon, {size: 14})
+// =============== 行内更多菜单与右键扩展选择栏共享构建 ===============
+// 说明：整行右击与行末「···」按钮共用同一菜单项列表，按后端能力字段动态切换查看、编辑、下架/重新上架与删除入口。
+function renderMenuIcon(icon: Component, style?: Record<string, string>): () => VNode {
+  return () => h(icon, {size: 14, strokeWidth: 1.85, style})
+}
+
+function isPostActionBusy(postId: number): boolean {
+  return props.withdrawingPostId === postId || props.restoringPostId === postId || props.deletingPostId === postId
 }
 
 function buildRowMenuOptions(item: ForumMyPostSummary): DropdownOption[] {
-  const options: DropdownOption[] = []
+  const busy = isPostActionBusy(item.id)
+  const primaryGroup: DropdownOption[] = [
+    {
+      label: item.status === 'published' ? '查看帖子' : item.status === 'hidden' ? '查看原内容' : '预览内容',
+      key: 'view',
+      icon: renderMenuIcon(Eye),
+    },
+  ]
   if (item.status !== 'hidden' && item.canEdit) {
     const editLabel = item.status === 'rejected'
       ? '修改并重提'
       : item.status === 'pending'
         ? '修改重提'
         : '编辑帖子'
-    options.push({
+    primaryGroup.push({
       label: editLabel,
       key: 'edit',
       icon: renderMenuIcon(Pencil),
     })
   }
-  options.push({
-    label: item.status === 'published' ? '查看帖子' : item.status === 'hidden' ? '查看原内容' : '预览内容',
-    key: 'view',
-    icon: renderMenuIcon(Eye),
-  })
+
+  const lifecycleGroup: DropdownOption[] = []
+  const canWithdraw = item.canWithdraw ?? item.status === 'published'
+  const canRestore = item.canRestore ?? item.status === 'withdrawn'
+  if (canWithdraw) {
+    lifecycleGroup.push({
+      label: '下架帖子',
+      key: 'withdraw',
+      icon: renderMenuIcon(EyeOff),
+      disabled: busy,
+    })
+  } else if (canRestore) {
+    lifecycleGroup.push({
+      label: '重新上架',
+      key: 'restore',
+      icon: renderMenuIcon(RotateCcw),
+      disabled: busy,
+    })
+  } else if (item.status === 'hidden') {
+    lifecycleGroup.push({
+      label: '版务隐藏 · 不可自行恢复',
+      key: 'moderated-info',
+      icon: renderMenuIcon(ShieldAlert),
+      disabled: true,
+    })
+  }
+
+  const options: DropdownOption[] = [...primaryGroup]
+  if (lifecycleGroup.length > 0) {
+    options.push({type: 'divider', key: 'divider-lifecycle'})
+    options.push(...lifecycleGroup)
+  }
   if (item.canDelete) {
     options.push({type: 'divider', key: 'divider-delete'})
     options.push({
       label: '删除帖子',
       key: 'delete',
-      icon: renderMenuIcon(Trash2),
+      icon: renderMenuIcon(Trash2, {color: 'var(--ds-error)'}),
+      disabled: busy,
       props: {style: 'color: var(--ds-error);'},
     })
   }
   return options
 }
 
+const postContextMenuOptions = computed<DropdownOption[]>(() => {
+  const target = postContextMenu.value.item
+  if (!target) return []
+  const latest = props.posts.find((item) => item.id === target.id) ?? target
+  return buildRowMenuOptions(latest)
+})
+
 function handleRowMenuSelect(key: string | number, item: ForumMyPostSummary): void {
   if (key === 'edit') {
     emit('edit-post', item.id)
   } else if (key === 'view') {
     emit('open-post', item)
+  } else if (key === 'withdraw') {
+    withdrawTarget.value = item
+  } else if (key === 'restore') {
+    emit('restore-post', item.id)
   } else if (key === 'delete') {
     deleteTarget.value = item
   }
 }
 
+function handlePostContextMenuSelect(key: string | number): void {
+  const target = postContextMenu.value.item
+  closePostContextMenu()
+  if (!target) return
+  const latest = props.posts.find((item) => item.id === target.id) ?? target
+  handleRowMenuSelect(key, latest)
+}
+
+function handleWithdrawModalShow(visible: boolean): void {
+  if (!visible && !props.withdrawingPostId) withdrawTarget.value = null
+}
+
+function confirmWithdrawPost(): void {
+  const target = withdrawTarget.value
+  if (!target || props.withdrawingPostId || props.restoringPostId || props.deletingPostId) return
+  emit('withdraw-post', target.id)
+}
+
 function handleDeleteModalShow(visible: boolean): void {
-  if (!visible) deleteTarget.value = null
+  if (!visible && !props.deletingPostId) deleteTarget.value = null
 }
 
 function confirmDeletePost(): void {
   const target = deleteTarget.value
-  if (!target) return
+  if (!target || props.withdrawingPostId || props.restoringPostId || props.deletingPostId) return
   emit('delete-post', target.id)
-  deleteTarget.value = null
 }
 
 function formatDateTime(raw?: string): string {
@@ -419,11 +610,11 @@ function reasonBadgeMeta(item: ForumMyPostSummary): PostReasonBadgeMeta | null {
     }
   }
   return {
-    title: '下架说明',
+    title: '版务隐藏说明',
     content,
     toneClass: 'is-hidden',
-    icon: EyeOff,
-    ariaLabel: '查看下架说明',
+    icon: ShieldAlert,
+    ariaLabel: '查看版务隐藏说明',
   }
 }
 
@@ -683,14 +874,19 @@ function onSearchInput(event: Event): void {
           v-for="item in posts"
           :key="item.id"
           class="manage-row"
-          :class="{'is-featured': Boolean(item.isFeatured), 'ds-bracket-hover': Boolean(item.isFeatured)}"
+          :class="{
+            'is-featured': Boolean(item.isFeatured),
+            'ds-bracket-hover': Boolean(item.isFeatured),
+            'is-context-active': postContextMenu.visible && postContextMenu.item?.id === item.id,
+          }"
+          @contextmenu.prevent="openPostContextMenu($event, item)"
         >
           <div class="manage-row-main">
             <div
               class="row-thumb"
               @click="emit('open-post', item)"
             >
-              <ForumPostCoverThumb :resource-id="item.coverResourceId" />
+              <ForumPostCoverThumb :resource-id="item.coverResourceId" :cover-preset="item.coverPreset" />
             </div>
 
             <div class="row-body">
@@ -754,12 +950,13 @@ function onSearchInput(event: Event): void {
                 trigger="click"
                 placement="bottom-end"
                 :options="buildRowMenuOptions(item)"
+                :theme-overrides="contextMenuThemeOverrides"
                 @select="(key: string | number) => handleRowMenuSelect(key, item)"
               >
                 <button
                   type="button"
                   class="row-more-btn"
-                  :disabled="deletingPostId === item.id"
+                  :disabled="isPostActionBusy(item.id)"
                   title="更多操作"
                   aria-label="更多操作"
                 >
@@ -912,7 +1109,7 @@ function onSearchInput(event: Event): void {
               class="row-thumb"
               @click="emit('open-favorite-post', item.post.id)"
             >
-              <ForumPostCoverThumb :resource-id="item.post.coverResourceId" />
+              <ForumPostCoverThumb :resource-id="item.post.coverResourceId" :cover-preset="item.post.coverPreset" />
             </div>
 
             <div class="row-body">
@@ -1040,6 +1237,51 @@ function onSearchInput(event: Event): void {
       @clear-search="clearResourceSearch"
     />
 
+    <!-- ~ 帖子行右键扩展选择栏 -->
+    <!-- * 说明：与行末「···」菜单共用菜单项构建函数，右击整行即可快速查看、编辑、下架、重新上架或删除 -->
+    <!-- * 交互：展开期间高亮目标行；滚动、切页签、筛选变化或按 Esc 自动收起 -->
+    <!-- * 依赖：postContextMenu、postContextMenuOptions 与 contextMenuThemeOverrides -->
+    <!-- * 边界：版务隐藏帖展示禁用提示项，禁止绕过版务自行恢复 -->
+    <n-dropdown
+      trigger="manual"
+      placement="bottom-start"
+      :show="postContextMenu.visible"
+      :x="postContextMenu.x"
+      :y="postContextMenu.y"
+      :options="postContextMenuOptions"
+      :theme-overrides="contextMenuThemeOverrides"
+      @clickoutside="closePostContextMenu"
+      @select="handlePostContextMenuSelect"
+    />
+
+    <!-- 下架帖子确认弹窗 -->
+    <n-modal
+      :show="Boolean(withdrawTarget)"
+      preset="card"
+      title="确认下架帖子"
+      style="width: min(92vw, 430px);"
+      @update:show="handleWithdrawModalShow"
+    >
+      <div v-if="withdrawTarget" class="confirm-body">
+        <p>确定要下架帖子<strong>「{{ withdrawTarget.title }}」</strong>吗？</p>
+        <p class="confirm-note">
+          下架后将从公开列表隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时在创作台或个人页重新上架或编辑。
+        </p>
+      </div>
+      <template #footer>
+        <div class="confirm-footer">
+          <n-button secondary :disabled="Boolean(withdrawingPostId)" @click="handleWithdrawModalShow(false)">取消</n-button>
+          <n-button
+            type="warning"
+            :loading="Boolean(withdrawTarget && withdrawingPostId === withdrawTarget.id)"
+            @click="confirmWithdrawPost"
+          >
+            确认下架
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- 删帖确认弹窗 -->
     <n-modal
       :show="Boolean(deleteTarget)"
@@ -1059,8 +1301,14 @@ function onSearchInput(event: Event): void {
       </div>
       <template #footer>
         <div class="confirm-footer">
-          <n-button secondary @click="deleteTarget = null">取消</n-button>
-          <n-button type="error" @click="confirmDeletePost">确认删除</n-button>
+          <n-button secondary :disabled="Boolean(deletingPostId)" @click="handleDeleteModalShow(false)">取消</n-button>
+          <n-button
+            type="error"
+            :loading="Boolean(deleteTarget && deletingPostId === deleteTarget.id)"
+            @click="confirmDeletePost"
+          >
+            确认删除
+          </n-button>
         </div>
       </template>
     </n-modal>
@@ -1443,6 +1691,11 @@ function onSearchInput(event: Event): void {
     background: var(--ds-hover-bg);
   }
 
+  &.is-context-active {
+    background: var(--ds-active-bg);
+    box-shadow: inset 2px 0 0 var(--ds-brand);
+  }
+
   // 精华帖行（方案 A · 星环铭牌）：克制星金底晕 + 复用全局圆角流光括角，与状态标签清晰共存且摒弃左侧竖线。
   &.is-featured {
     --bracket-color: var(--ds-featured-accent);
@@ -1455,12 +1708,17 @@ function onSearchInput(event: Event): void {
     }
 
     &:hover,
-    &:focus-within {
+    &:focus-within,
+    &.is-context-active {
       background: var(--ds-featured-surface-hover-bg);
 
       &::after {
         --bracket-len: var(--bracket-size);
       }
+    }
+
+    &.is-context-active {
+      box-shadow: inset 2px 0 0 var(--ds-featured-accent);
     }
 
     .row-thumb {
@@ -1558,6 +1816,18 @@ function onSearchInput(event: Event): void {
 
   &.is-rejected {
     background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
+
+  &.is-withdrawn {
+    background: color-mix(in srgb, var(--ds-text-muted) 11%, transparent);
+    border: 1px solid var(--ds-border-default);
+    color: var(--ds-text-secondary);
+  }
+
+  &.is-moderated {
+    background: color-mix(in srgb, var(--ds-error) 10%, transparent);
+    border: 1px solid var(--ds-error-border);
     color: var(--ds-error);
   }
 

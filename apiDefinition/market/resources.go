@@ -4,6 +4,8 @@ package market
 // 使用：服务按协议将请求和响应投影到 Wails。
 // 边界：忽略未知响应字段，可选的审核信息仅由服务端授权返回。
 
+import moderationAPI "DysonSphereBox/apiDefinition/moderation"
+
 // CategoryDTO 职责：展示与筛选分类；使用：资源市场桥接；边界：不含会话凭据。
 type CategoryDTO struct {
 	// ID 职责：分类编号；使用：展示与筛选分类；边界：遵循市场协议。
@@ -34,8 +36,22 @@ type Dictionary struct {
 	ModVoteThreshold int `json:"modVoteThreshold"`
 }
 
+// MarketPrecheck 职责：承载有效字符门槛；使用：提交前自检；边界：缺省时前端使用默认值。
+type MarketPrecheck struct {
+	// TitleMinChars 职责：资源标题门槛；使用：作者侧界面；边界：缺省时兼容历史响应。
+	TitleMinChars *int `json:"titleMinChars,omitempty"`
+	// SummaryMinChars 职责：简介门槛；使用：作者侧界面；边界：缺省时兼容历史响应。
+	SummaryMinChars *int `json:"summaryMinChars,omitempty"`
+	// DescriptionMinChars 职责：详细说明门槛；使用：作者侧界面；边界：缺省时兼容历史响应。
+	DescriptionMinChars *int `json:"descriptionMinChars,omitempty"`
+	// ChangelogMinCharsOnUpdate 职责：新版本更新说明门槛；使用：作者侧界面；边界：缺省时兼容历史响应。
+	ChangelogMinCharsOnUpdate *int `json:"changelogMinCharsOnUpdate,omitempty"`
+}
+
 // LimitsDTO 职责：检查发布限制；使用：资源市场桥接；边界：不含会话凭据。
 type LimitsDTO struct {
+	// Precheck 职责：提供动态发布前置门槛；使用：作者侧界面；边界：缺省时兼容历史响应。
+	Precheck *MarketPrecheck `json:"precheck,omitempty"`
 	// MaxBytes 职责：文件容量上限；使用：检查发布限制；边界：按类型和封面分组。
 	MaxBytes map[string]int64 `json:"maxBytes"`
 	// Extensions 职责：后缀白名单；使用：检查发布限制；边界：含前导点。
@@ -116,6 +132,8 @@ type AuthorBriefDTO struct {
 
 // ResourceSummaryDTO 职责：渲染资源摘要；使用：资源市场桥接；边界：不含会话凭据。
 type ResourceSummaryDTO struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// ID 职责：资源编号；使用：渲染资源摘要；边界：遵循市场协议。
 	ID uint `json:"id"`
 	// ResourceType 职责：类型；使用：渲染资源摘要；边界：遵循市场协议。
@@ -146,7 +164,9 @@ type ResourceSummaryDTO struct {
 	FileSize int64 `json:"fileSize"`
 	// SHA256 职责：文件摘要；使用：渲染资源摘要；边界：十六进制。
 	SHA256 string `json:"sha256"`
-	// HasCover 职责：是否有封面；使用：渲染资源摘要；边界：遵循市场协议。
+	// CoverPreset 职责：标记官方预选封面；使用：列表、详情与创作台回显；边界：独立封面优先，旧服省略。
+	CoverPreset string `json:"coverPreset,omitempty"`
+	// HasCover 职责：是否有独立上传封面；使用：渲染资源摘要；边界：遵循市场协议。
 	HasCover bool `json:"hasCover"`
 	// CoverVersion 职责：封面版本；使用：渲染资源摘要；边界：仅用作缓存键。
 	CoverVersion string `json:"coverVersion"`
@@ -164,12 +184,20 @@ type ResourceSummaryDTO struct {
 	LikedByMe bool `json:"likedByMe"`
 	// IsOwner 职责：是否本人；使用：渲染资源摘要；边界：游客为假。
 	IsOwner bool `json:"isOwner"`
+	// CanWithdraw 职责：标识作者下架权限；使用：我的资源；边界：缺省时不可下架。
+	CanWithdraw bool `json:"canWithdraw,omitempty"`
+	// CanRestore 职责：标识重新上架权限；使用：我的资源；边界：版务处置不可恢复。
+	CanRestore bool `json:"canRestore,omitempty"`
+	// CanDelete 职责：标识彻底删除权限；使用：我的资源；边界：缺省时不可删除。
+	CanDelete bool `json:"canDelete,omitempty"`
 	// Author 职责：发布者；使用：渲染资源摘要；边界：遵循市场协议。
 	Author AuthorBriefDTO `json:"author"`
 	// ModPackage 职责：描述上传模组的 BepInEx 五路布局和依赖摘要；使用：市场卡片与详情；边界：非模组或历史资源为空。
 	ModPackage *ModPackageDTO `json:"modPackage,omitempty"`
 	// ReviewReason 职责：审核说明；使用：渲染资源摘要；边界：仅作者。
 	ReviewReason string `json:"reviewReason,omitempty"`
+	// PendingRevision 职责：待审修订；使用：展示资源详情；边界：仅作者。
+	PendingRevision *RevisionStatusDTO `json:"pendingRevision"`
 	// CreatedAt 职责：创建时间；使用：渲染资源摘要；边界：RFC3339。
 	CreatedAt string `json:"createdAt"`
 	// UpdatedAt 职责：更新时间；使用：渲染资源摘要；边界：RFC3339。
@@ -209,6 +237,10 @@ type Home struct {
 
 // RevisionStatusDTO 职责：跟踪待审修订；使用：资源市场桥接；边界：不含会话凭据。
 type RevisionStatusDTO struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
+	// CoverPreset 职责：记录待审修订的预选封面；使用：修订状态读取；边界：不覆盖已生效版本的封面。
+	CoverPreset string `json:"coverPreset,omitempty"`
 	// State 职责：修订状态；使用：跟踪待审修订；边界：遵循市场协议。
 	State string `json:"state"`
 	// Reason 职责：审核说明；使用：跟踪待审修订；边界：仅作者。
@@ -255,8 +287,6 @@ type ResourceDetailDTO struct {
 	RatingDist map[string]int64 `json:"ratingDist"`
 	// MyReview 职责：本人评价；使用：展示资源详情；边界：游客或未评价为空。
 	MyReview *ResourceReviewDTO `json:"myReview"`
-	// PendingRevision 职责：待审修订；使用：展示资源详情；边界：仅作者。
-	PendingRevision *RevisionStatusDTO `json:"pendingRevision"`
 }
 
 // BlueprintPreview 职责：预览和导入单蓝图或球壳；使用：资源市场桥接；边界：不含会话凭据。
@@ -269,6 +299,10 @@ type BlueprintPreview struct {
 
 // ResourceReviewDTO 职责：展示评分与作者回复；使用：资源市场桥接；边界：不含会话凭据。
 type ResourceReviewDTO struct {
+	// AuthorReplyModeration 职责：单独记录作者回复的反馈；使用：编辑回复；边界：仅对应作者可见。
+	AuthorReplyModeration *moderationAPI.ReviewFeedback `json:"authorReplyModeration,omitempty"`
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// Images 职责：提供评价配图；使用：详情展示与编辑保留；边界：最多三张。
 	Images []MediaDTO `json:"images"`
 	// ID 职责：评价编号；使用：展示评分与作者回复；边界：遵循市场协议。
@@ -327,6 +361,8 @@ type Overview struct {
 	PendingCount int64 `json:"pendingCount"`
 	// RejectedCount 职责：驳回数；使用：查看我的发布；边界：遵循市场协议。
 	RejectedCount int64 `json:"rejectedCount"`
+	// WithdrawnCount 职责：记录作者下架资源数；使用：我的资源筛选；边界：不含版务下架。
+	WithdrawnCount int64 `json:"withdrawnCount"`
 	// TotalDownloads 职责：下载总数；使用：查看我的发布；边界：遵循市场协议。
 	TotalDownloads int64 `json:"totalDownloads"`
 	// TotalLikes 职责：获赞总数；使用：查看我的发布；边界：遵循市场协议。

@@ -5,7 +5,13 @@ import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, wa
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
 import {accountUser} from '../../pages/services/account'
 import type {DraftFeedbackImage} from '../../types/feedback'
+import {
+  checkFeedbackStarPrecheck,
+  type DEFAULT_FEEDBACK_PRECHECK,
+  type ModerationFeedback,
+} from '../../utils/moderation-feedback'
 import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 import StarAvatar from './star-avatar.vue'
 import StarDraftImages from './star-draft-images.vue'
 
@@ -18,6 +24,8 @@ const props = withDefaults(defineProps<{
   valid: boolean
   saving: boolean
   error: string
+  moderationFeedback?: ModerationFeedback | null
+  precheckLimits?: Partial<typeof DEFAULT_FEEDBACK_PRECHECK> | null
   disabled: boolean
   images?: readonly DraftFeedbackImage[]
   imageBusy?: boolean
@@ -25,6 +33,8 @@ const props = withDefaults(defineProps<{
   emojiCount?: number
   emojiLimit?: number
 }>(), {
+  moderationFeedback: null,
+  precheckLimits: null,
   images: () => [],
   imageBusy: false,
   imageLimit: 4,
@@ -69,6 +79,11 @@ const FOCUSABLE_SELECTOR = [
 const currentNickName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '我的昵称')
 const publishIdentityLabel = computed(() => (props.showName ? `以 ${currentNickName.value} 署名发布` : '匿名发布'))
 const canSubmit = computed(() => props.valid && !props.disabled && !props.saving)
+const livePrecheck = computed(() => (
+  props.body.trim().length > 0
+    ? checkFeedbackStarPrecheck(props.body, props.images.length > 0, props.precheckLimits)
+    : null
+))
 
 function handleSubmit(): void {
   if (canSubmit.value) emit('submit')
@@ -338,7 +353,25 @@ defineExpose({
             可附加最多 {{ imageLimit }} 张 JPG / PNG / WebP 截图（单张 ≤ 5 MiB），支持点击图片按钮、拖入或 Ctrl+V 粘贴；审核通过后对外展示。
           </p>
 
-          <div v-if="error" class="publish-error" role="alert">
+          <ModerationGuidanceCard
+            v-if="moderationFeedback"
+            :tone="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? 'violation' : 'precheck'"
+            :title="moderationFeedback.errorCode === 'MODERATION_KEYWORD_BLOCKED' ? '内容未通过词库校验' : '发布前自检未通过'"
+            :reason="moderationFeedback.reason"
+            :suggestions="moderationFeedback.suggestions"
+            compact
+            role="alert"
+          />
+
+          <ModerationGuidanceCard
+            v-else-if="livePrecheck"
+            tone="precheck"
+            title="发布前自检"
+            :suggestions="livePrecheck.suggestions"
+            compact
+          />
+
+          <div v-if="error && !moderationFeedback" class="publish-error" role="alert">
             <AlertCircle :size="14" class="error-icon" aria-hidden="true" />
             <span>{{ error }}</span>
           </div>

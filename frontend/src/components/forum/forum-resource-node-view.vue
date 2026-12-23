@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {useForumMediaPlayback} from '../../composables/forum/useForumMediaPlayback'
 import {AlertTriangle, Crop, FileArchive, FileCode2, Film, Image as ImageIcon, Package, Trash2, ZoomIn} from '@lucide/vue'
 import {NodeViewWrapper, type NodeViewProps} from '@tiptap/vue-3'
 import {computed, ref, watch} from 'vue'
@@ -34,14 +35,14 @@ const props = defineProps<NodeViewProps>()
 const slot = computed(() => String(props.node.attrs.slot || ''))
 const bindings = computed<ForumDraftBindings>(() => {
   const getter = props.extension.options?.getBindings as (() => ForumDraftBindings) | undefined
-  return getter ? getter() : {images: {}, video: null, blueprint: null, mod: null, save: null}
+  return getter ? getter() : {images: {}, videos: {}, blueprints: {}, mods: {}, saves: {}, embeds: {}, surveys: {}, remoteEmbeds: {}, remoteSurveys: {}, surveyUpdates: []}
 })
 
 const imageFile = computed(() => (isImageResourceSlot(slot.value) ? bindings.value.images[slot.value] ?? null : null))
-const videoFile = computed(() => (slot.value === 'video' ? bindings.value.video : null))
-const blueprintDraft = computed(() => (slot.value === 'blueprint' ? bindings.value.blueprint : null))
-const modDraft = computed(() => (slot.value === 'mod' ? bindings.value.mod : null))
-const saveFile = computed(() => (slot.value === 'save' ? bindings.value.save : null))
+const videoFile = computed(() => bindings.value.videos[slot.value] ?? null)
+const blueprintDraft = computed(() => bindings.value.blueprints[slot.value] ?? null)
+const modDraft = computed(() => bindings.value.mods[slot.value] ?? null)
+const saveFile = computed(() => bindings.value.saves[slot.value] ?? null)
 
 const remoteResource = computed<ForumResource | null>(() => (
   isNumericResourceSlot(slot.value) ? bindings.value.remote?.[slot.value] ?? null : null
@@ -241,6 +242,8 @@ function removeLocalAndNode(): void {
 function removeNodeOnly(): void {
   props.deleteNode()
 }
+
+const {playForumVideo} = useForumMediaPlayback()
 </script>
 
 <template>
@@ -399,7 +402,7 @@ function removeNodeOnly(): void {
           </button>
         </div>
         <div class="node-video-frame">
-          <video v-if="videoFile.previewUrl" :src="videoFile.previewUrl" controls preload="metadata" />
+          <video @play="playForumVideo" v-if="videoFile.previewUrl" :src="videoFile.previewUrl" controls preload="metadata" />
           <div v-else class="node-preview-fallback">视频已选择（{{ videoFile.name }}）</div>
         </div>
       </div>
@@ -419,7 +422,7 @@ function removeNodeOnly(): void {
           </button>
         </div>
         <div class="node-video-frame">
-          <video :src="buildForumMediaUrl(remoteResource.id)" controls preload="metadata" />
+          <video @play="playForumVideo" :src="buildForumMediaUrl(remoteResource.id)" controls preload="metadata" />
         </div>
       </div>
     </template>

@@ -87,34 +87,35 @@ func mutationSources(path string) []api.CacheSource {
 		return api.CacheSource{API: "market:" + method + ":/client/market/" + path, MatchTarget: target}
 	}
 	publish := api.CacheSource{API: community.MarketPublishResourceID}
-	update := func(target bool) api.CacheSource {
-		return api.CacheSource{API: community.MarketUpdateResourceID, MatchTarget: target}
-	}
-	takeDown := func(target bool) api.CacheSource {
-		return api.CacheSource{API: community.MarketTakeDownResourceID, MatchTarget: target}
-	}
-	moderateTakeDown := func(target bool) api.CacheSource {
-		return write(http.MethodPost, pathModerateTakeDown, target)
+	// 资源级写入共用同一组来源，详情按资源编号匹配，列表和分享码按整个会话失效。
+	resourceChanges := func(target bool) []api.CacheSource {
+		return []api.CacheSource{
+			{API: community.MarketUpdateResourceID, MatchTarget: target},
+			{API: community.MarketWithdrawResourceID, MatchTarget: target},
+			{API: community.MarketRestoreResourceID, MatchTarget: target},
+			{API: community.MarketDeleteResourceID, MatchTarget: target},
+			write(http.MethodPost, pathModerateTakeDown, target),
+		}
 	}
 	// 隐藏请求的路径编号指向评价，不能用它匹配所属资源的详情和评价分页。
 	hideReview := write(http.MethodPost, pathModerateHideReview, false)
 	switch path {
 	case "home", "resources", "my/resources", "my/overview":
-		return []api.CacheSource{publish, update(false), takeDown(false), moderateTakeDown(false), hideReview,
+		return append(resourceChanges(false), publish, hideReview,
 			write("POST", "resources/{{ID}}/like", false),
-			write("PUT", "resources/{{ID}}/reviews/me", false), write("DELETE", "resources/{{ID}}/reviews/me", false)}
+			write("PUT", "resources/{{ID}}/reviews/me", false), write("DELETE", "resources/{{ID}}/reviews/me", false))
 	case "resources/{{ID}}", "resources/{{ID}}/reviews":
-		return []api.CacheSource{update(true), takeDown(true), moderateTakeDown(true), hideReview,
+		return append(resourceChanges(true), hideReview,
 			write("POST", "resources/{{ID}}/like", true),
 			write("PUT", "resources/{{ID}}/reviews/me", true), write("DELETE", "resources/{{ID}}/reviews/me", true),
-			write("PUT", "reviews/{{ID}}/reply", false), write("DELETE", "reviews/{{ID}}/reply", false)}
+			write("PUT", "reviews/{{ID}}/reply", false), write("DELETE", "reviews/{{ID}}/reply", false))
 	case "resources/{{ID}}/blueprint-preview":
-		return []api.CacheSource{update(true), takeDown(true), moderateTakeDown(true)}
+		return resourceChanges(true)
 	case "mods/meta":
-		return []api.CacheSource{publish, update(false), takeDown(false), moderateTakeDown(false),
-			write("POST", "mods/like", false), write("POST", "mods/category-votes", false)}
+		return append(resourceChanges(false), publish,
+			write("POST", "mods/like", false), write("POST", "mods/category-votes", false))
 	case "shares/{{Code}}":
-		return []api.CacheSource{update(false), takeDown(false), moderateTakeDown(false), hideReview}
+		return append(resourceChanges(false), hideReview)
 	default:
 		return nil
 	}
@@ -159,8 +160,12 @@ var (
 	PublishAPI = endpoint(http.MethodPost, "resources", api.AuthVerified)
 	// UpdateAPI 职责：发布修订；使用：市场服务；边界：仅登录用户。
 	UpdateAPI = endpoint(http.MethodPut, "resources/{{ID}}", api.AuthVerified)
-	// TakeDownAPI 职责：作者下架；使用：市场服务；边界：仅登录用户。
-	TakeDownAPI = endpoint(http.MethodDelete, "resources/{{ID}}", api.AuthVerified)
+	// WithdrawAPI 职责：作者下架；使用：市场服务；边界：保留资源与配额。
+	WithdrawAPI = endpoint(http.MethodPost, "resources/{{ID}}/withdraw", api.AuthVerified)
+	// RestoreAPI 职责：作者重新上架；使用：市场服务；边界：由服务端校验状态。
+	RestoreAPI = endpoint(http.MethodPost, "resources/{{ID}}/restore", api.AuthVerified)
+	// DeleteAPI 职责：作者彻底删除资源；使用：市场服务；边界：不能用作临时下架。
+	DeleteAPI = endpoint(http.MethodDelete, "resources/{{ID}}", api.AuthVerified)
 	// ModerateTakeDownAPI 职责：治理下架资源；使用：市场详情；边界：服务端校验权限与作者保护。
 	ModerateTakeDownAPI = endpoint(http.MethodPost, pathModerateTakeDown, api.AuthVerified)
 	// ModerateHideReviewAPI 职责：隐藏评价或作者回复；使用：市场评价区；边界：服务端按目标校验权限。
@@ -187,7 +192,7 @@ var (
 
 // Endpoints 职责：交付完整接口目录；使用：启动时校验；边界：不发起请求。
 func Endpoints() []*api.ApiDesc {
-	all := []*api.ApiDesc{CategoriesAPI, MineAPI, OverviewAPI, DownloadAPI, PublishAPI, UpdateAPI, TakeDownAPI,
+	all := []*api.ApiDesc{CategoriesAPI, MineAPI, OverviewAPI, DownloadAPI, PublishAPI, UpdateAPI, WithdrawAPI, RestoreAPI, DeleteAPI,
 		ModerateTakeDownAPI, ModerateHideReviewAPI, LikeAPI, ReviewAPI, DeleteReviewAPI, ReplyAPI, DeleteReplyAPI,
 		ShareAPI, ReportAPI, ModLikeAPI, VoteAPI}
 	for _, r := range []ReadEndpoint{LimitsAPI, HomeAPI, DetailAPI, CoverAPI, MediaAPI, MediaHeadAPI, PreviewAPI, ReviewsAPI, ResolveAPI, ModMetaAPI} {

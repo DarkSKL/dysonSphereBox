@@ -2,6 +2,8 @@
 import {Plus, Trash2, X} from '@lucide/vue'
 import {computed, reactive, ref, watch} from 'vue'
 import type {GamePortPreset, PortProto, RoomCreateForm} from '../../types/multiplayer'
+import type {ModerationFeedback} from '../../utils/moderation-feedback'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 
 // =============== 创建房间表单与端口校验 ===============
 // 说明：保持原生桌面表单结构，控制链路在线时编辑和提交，关闭或断线保留草稿。
@@ -14,11 +16,13 @@ const props = defineProps<{
   maxPorts: number
   gamePortPresets: GamePortPreset[]
   presetsLoading: boolean
+  moderationFeedback?: ModerationFeedback | null
 }>()
 
 const emit = defineEmits<{
   (event: 'create', form: RoomCreateForm): void
   (event: 'update:show', value: boolean): void
+  (event: 'clear-moderation'): void
 }>()
 
 type PortMode = PortProto | `game:${string}`
@@ -40,6 +44,10 @@ const form = reactive<{name: string; visibility: 'public' | 'private'; password:
 const ports = ref<PortDraft[]>([{id: 0, mode: 'tcp', proto: 'tcp', port: 8469, count: 1, label: '游戏'}])
 let nextPortId = 1
 const attempted = ref(false)
+
+watch(() => form.name, () => {
+  if (props.moderationFeedback) emit('clear-moderation')
+})
 
 // =============== 游戏端口自动识别选项 ===============
 type PortModeOption = {label: string; value: string; disabled?: boolean}
@@ -203,9 +211,20 @@ function close(): void {
                 v-model:value="form.name"
                 placeholder="例如：戴森球开荒联机"
                 maxlength="32"
+                :status="moderationFeedback ? 'error' : undefined"
                 :disabled="!online || loading"
               />
             </label>
+
+            <ModerationGuidanceCard
+              v-if="moderationFeedback"
+              tone="violation"
+              title="房间名未通过校验"
+              :reason="moderationFeedback.reason"
+              :suggestions="moderationFeedback.suggestions"
+              compact
+              role="alert"
+            />
 
             <!-- ~ 房间可见性选择 -->
             <!-- * 说明：隐藏公开房间与私密房间切换选项，创建房间默认统一为公开房间 -->

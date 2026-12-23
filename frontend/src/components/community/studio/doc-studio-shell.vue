@@ -404,6 +404,7 @@ defineExpose({
 </template>
 
 <style scoped lang="scss">
+@use "../../../styles/studio-document" as doc;
 @use "../../../styles/studio-inspector" as inspector;
 
 @include inspector.studio-inspector-shell-transitions;
@@ -423,9 +424,9 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 44px;
-  padding: 0 14px;
+  gap: 14px;
+  height: 48px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   flex-shrink: 0;
@@ -715,36 +716,15 @@ defineExpose({
 }
 
 .shell-canvas-scroll {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  scroll-behavior: smooth;
-  padding: 24px clamp(22px, 3.8vw, 56px) 0;
-  margin-left: 0;
-  transition: margin-left 220ms cubic-bezier(0.23, 1, 0.32, 1);
-
-  &.is-outline-pushed {
-    margin-left: 236px;
-  }
+  @include doc.studio-document-canvas-scroll;
 }
 
 .shell-paper {
-  width: 100%;
-  max-width: 800px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  transition: max-width 220ms cubic-bezier(0.23, 1, 0.32, 1);
-
-  &.is-wide {
-    max-width: 1080px;
-  }
+  @include doc.studio-document-paper;
 }
 
 .shell-inspector-slot-host {
-  --ds-inspector-width: 300px;
+  --ds-inspector-width: 336px;
   display: flex;
   flex-shrink: 0;
   height: 100%;
@@ -756,15 +736,15 @@ defineExpose({
     right: 0;
     bottom: 0;
     z-index: 25;
-    width: min(312px, 86vw);
+    width: min(336px, 90vw);
   }
 }
 
 .shell-inspector {
-  --ds-inspector-width: 320px;
+  --ds-inspector-width: 336px;
   display: flex;
   flex-direction: column;
-  width: 320px;
+  width: 336px;
   flex-shrink: 0;
   height: 100%;
   min-height: 0;
@@ -823,17 +803,7 @@ defineExpose({
 }
 
 .shell-statusbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 28px;
-  padding: 0 14px;
-  border-top: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
-  font-size: 11.5px;
-  color: var(--ds-text-muted);
-  flex-shrink: 0;
+  @include doc.studio-document-statusbar;
 }
 
 .shell-statusbar__left,

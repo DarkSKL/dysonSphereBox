@@ -3,9 +3,14 @@ import {
   AlertTriangle,
   ArrowRight,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileText,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   X,
@@ -15,8 +20,16 @@ import {LineChart} from 'echarts/charts'
 import {GridComponent, TooltipComponent} from 'echarts/components'
 import {graphic, use} from 'echarts/core'
 import {CanvasRenderer} from 'echarts/renderers'
-import {useMessage, type GlobalThemeOverrides, type PaginationProps, type TooltipProps} from 'naive-ui'
-import {computed, onMounted, ref, toRef, watch} from 'vue'
+import {
+  useMessage,
+  type DropdownOption,
+  type DropdownProps,
+  type GlobalThemeOverrides,
+  type PaginationProps,
+  type TooltipProps,
+} from 'naive-ui'
+import {computed, h, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch, type Component, type VNode} from 'vue'
+import {useRouter} from 'vue-router'
 import VChart from 'vue-echarts'
 import {
   MAX_CREATOR_STUDIO_TABS,
@@ -36,8 +49,11 @@ import {
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
 import {useMarketLocalDraftSummary} from '../../../composables/dysonSphere/useMarketLocalDraft'
 import {useThemeMode} from '../../../composables/useThemeMode'
+import {accountSessionKey, accountUser} from '../../../pages/services/account'
+import {forumReviewTarget, forumSelfStudioTarget} from '../../../services/forum'
+import {pendingMarketTarget} from '../../../services/market'
 import type {ResourceType} from '../../../types/market'
-import {formatFileSize} from '../../../utils/format'
+import {formatErrorMessage, formatFileSize} from '../../../utils/format'
 import ResourceTabIcon from '../../dysonSphere/environment/resource-tab-icon.vue'
 import {
   formatCompactCount,
@@ -56,6 +72,7 @@ use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const props = defineProps<{readonly active: boolean}>()
 const message = useMessage()
+const router = useRouter()
 const {isDarkMode} = useThemeMode()
 
 // =============== 真实数据聚合与本机草稿 ===============
@@ -65,6 +82,10 @@ const {
   forumDrafts,
   forumDraftsLoading,
   deletingDraftId,
+  busyWorkKey,
+  withdrawWork,
+  restoreWork,
+  deleteWork,
   totalAllWorks,
   totalPendingCount,
   featuredPostCount,
@@ -510,6 +531,38 @@ const sparkTooltipThemeOverrides = computed<TooltipProps['themeOverrides']>(() =
     }
 ))
 
+const contextMenuThemeOverrides = computed<DropdownProps['themeOverrides']>(() => (
+  isDarkMode.value
+    ? {
+      color: '#0f1624',
+      optionTextColor: '#eceef8',
+      optionTextColorHover: '#eceef8',
+      optionTextColorActive: '#4cc2ff',
+      optionColorHover: 'rgb(76 194 255 / 0.12)',
+      optionColorActive: 'rgb(76 194 255 / 0.16)',
+      dividerColor: 'rgb(140 170 230 / 0.12)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 14px 32px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(140, 170, 230, 0.22)',
+    }
+    : {
+      color: '#f8f8f8',
+      optionTextColor: '#18181a',
+      optionTextColorHover: '#18181a',
+      optionTextColorActive: '#18181a',
+      optionColorHover: 'rgb(0 0 0 / 0.055)',
+      optionColorActive: 'rgb(0 0 0 / 0.08)',
+      dividerColor: 'rgb(0 0 0 / 0.08)',
+      borderRadius: '6px',
+      padding: '4px',
+      fontSizeMedium: '12.5px',
+      optionHeightMedium: '30px',
+      boxShadow: '0 10px 26px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.12)',
+    }
+))
+
 const paginationThemeOverrides = computed<PaginationProps['themeOverrides']>(() => (
   isDarkMode.value
     ? {
@@ -750,7 +803,13 @@ function notifyIfLimitReached(result: {opened: boolean; limitReached?: boolean})
 
 function handleEditWork(item: StudioWorkItem): void {
   if (!item.canEdit) {
-    message.info('该作品当前状态暂不支持直接编辑')
+    if (item.rawStatus === 'hidden') {
+      message.info('该帖子已被版务隐藏，暂不支持直接编辑')
+    } else if (item.rawStatus === 'takenDown') {
+      message.info('该资源已被版务下架，暂不支持直接编辑')
+    } else {
+      message.info('该作品当前状态暂不支持直接编辑')
+    }
     return
   }
   notifyIfLimitReached(
@@ -761,10 +820,16 @@ function handleEditWork(item: StudioWorkItem): void {
 }
 
 function handleEditRejected(item: StudioRejectedItem): void {
+  const feedback = {
+    reviewReason: item.reason || undefined,
+    rejectKind: item.rejectKind,
+    suggestions: item.suggestions,
+    issueTags: item.issueTags,
+  }
   notifyIfLimitReached(
     item.kind === 'post'
-      ? openStudioEditPost(item.targetId, '/community/studio')
-      : openStudioEditResource(item.targetId, '/community/studio'),
+      ? openStudioEditPost(item.targetId, '/community/studio', feedback)
+      : openStudioEditResource(item.targetId, '/community/studio', feedback),
   )
 }
 
@@ -781,14 +846,372 @@ function handleResumeDraft(entry: LocalDraftEntry): void {
   }
 }
 
+// =============== 状态胶囊语义判定 ===============
+// 说明：区分作者自行下架（withdrawn）与版务处置（hidden / takenDown），在日夜双主题下提供一眼可辨的视觉层次。
+function isWithdrawnWork(item: StudioWorkItem): boolean {
+  return item.rawStatus === 'withdrawn'
+}
+
+function isModeratedWork(item: StudioWorkItem): boolean {
+  return item.rawStatus === 'hidden' || item.rawStatus === 'takenDown'
+}
+
+function getWorkStatusClass(item: StudioWorkItem): string {
+  if (isWithdrawnWork(item)) return 'is-withdrawn'
+  if (isModeratedWork(item)) return 'is-moderated'
+  return `is-${item.statusKey}`
+}
+
+// =============== 作品下架 / 恢复 / 彻底删除确认弹窗 ===============
+// 说明：下架与彻底删除均经由二次确认弹窗防误触，提交态绑定 busyWorkKey 防连击；重新上架直接执行并及时反馈。
+interface WorkConfirmTarget {
+  readonly key: string
+  readonly kind: StudioWorkItem['kind']
+  readonly targetId: number
+  readonly title: string
+  readonly typeLabel: string
+}
+
 const pendingDeleteDraft = ref<LocalDraftEntry | null>(null)
+const pendingWithdrawWork = ref<WorkConfirmTarget | null>(null)
+const pendingDeleteWork = ref<WorkConfirmTarget | null>(null)
+
+function toWorkConfirmTarget(item: StudioWorkItem): WorkConfirmTarget {
+  return {
+    key: item.key,
+    kind: item.kind,
+    targetId: item.targetId,
+    title: item.title,
+    typeLabel: item.typeLabel || (item.kind === 'post' ? '帖子' : '资源'),
+  }
+}
+
+function toRejectedConfirmTarget(item: StudioRejectedItem): WorkConfirmTarget {
+  return {
+    key: item.key,
+    kind: item.kind,
+    targetId: item.targetId,
+    title: item.title,
+    typeLabel: item.kind === 'post' ? '帖子' : (item.badge || '资源'),
+  }
+}
+
+function requestWithdrawWork(item: StudioWorkItem): void {
+  if (!item.canWithdraw) return
+  pendingWithdrawWork.value = toWorkConfirmTarget(item)
+}
+
+function requestDeleteWork(target: WorkConfirmTarget): void {
+  pendingDeleteWork.value = target
+}
+
+function handleWithdrawModalShow(visible: boolean): void {
+  if (!visible && !busyWorkKey.value) pendingWithdrawWork.value = null
+}
+
+function handleDeleteWorkModalShow(visible: boolean): void {
+  if (!visible && !busyWorkKey.value) pendingDeleteWork.value = null
+}
+
+async function confirmWithdrawWork(): Promise<void> {
+  const target = pendingWithdrawWork.value
+  if (!target || busyWorkKey.value) return
+  try {
+    await withdrawWork(target)
+    pendingWithdrawWork.value = null
+    message.success('作品已下架，可随时重新上架')
+  } catch (error) {
+    message.error(formatErrorMessage(error) || '下架作品失败')
+  }
+}
+
+async function handleRestoreWork(item: StudioWorkItem): Promise<void> {
+  if (!item.canRestore || busyWorkKey.value) return
+  try {
+    await restoreWork(item)
+    message.success('已重新上架并恢复公开可见')
+  } catch (error) {
+    message.error(formatErrorMessage(error) || '重新上架失败')
+  }
+}
+
+async function confirmDeleteWork(): Promise<void> {
+  const target = pendingDeleteWork.value
+  if (!target || busyWorkKey.value) return
+  try {
+    const {closedEditorTab} = await deleteWork(target)
+    pendingDeleteWork.value = null
+    message.success(closedEditorTab ? '作品已彻底删除，并自动关闭对应编辑标签' : '作品已彻底删除')
+  } catch (error) {
+    message.error(formatErrorMessage(error) || '彻底删除失败')
+  }
+}
+
+function handleViewWorkDetail(item: StudioWorkItem): void {
+  if (item.kind === 'post') {
+    if (item.statusKey === 'published') {
+      forumReviewTarget.value = {
+        sessionKey: accountSessionKey.value,
+        postId: item.targetId,
+        replyId: 0,
+      }
+      void router.push('/community/forum')
+      return
+    }
+    if (item.rawStatus === 'hidden') {
+      forumSelfStudioTarget.value = {
+        sessionKey: accountSessionKey.value,
+        section: 'posts',
+        status: 'hidden',
+        force: true,
+      }
+      void router.push('/community/profile')
+    }
+    return
+  }
+  pendingMarketTarget.value = {
+    resourceId: item.targetId,
+    resourceType: item.resourceType ?? 'blueprint',
+    title: item.title,
+    shareCode: '',
+    authorUsername: accountUser.value?.userName || '',
+  }
+  void router.push('/community/market')
+}
+
+// =============== 全页签桌面级右键扩展选择栏 ===============
+// 说明：统一承接「作品」「草稿箱」「待修订」三页签行级右键菜单，菜单展开期间高亮目标行，
+//       滚动、切页签、翻页、失活或按 Esc 时自动收起，不残留脱离坐标的浮层。
+type StudioContextMenuTarget =
+  | {readonly kind: 'work'; readonly key: string; readonly item: StudioWorkItem}
+  | {readonly kind: 'draft'; readonly key: string; readonly entry: LocalDraftEntry}
+  | {readonly kind: 'rejected'; readonly key: string; readonly item: StudioRejectedItem}
+
+const contextMenu = ref<{
+  visible: boolean
+  x: number
+  y: number
+  target: StudioContextMenuTarget | null
+}>({
+  visible: false,
+  x: 0,
+  y: 0,
+  target: null,
+})
+
+let contextMenuSeq = 0
+
+function renderMenuIcon(icon: Component, style?: Record<string, string>): () => VNode {
+  return () => h(icon, {size: 14, strokeWidth: 1.85, style})
+}
+
+function closeContextMenu(): void {
+  contextMenuSeq += 1
+  if (!contextMenu.value.visible && !contextMenu.value.target) return
+  contextMenu.value.visible = false
+  contextMenu.value.target = null
+}
+
+function openRowContextMenu(event: MouseEvent, target: StudioContextMenuTarget): void {
+  event.preventDefault()
+  event.stopPropagation()
+  const seq = ++contextMenuSeq
+  contextMenu.value.visible = false
+  contextMenu.value.x = event.clientX
+  contextMenu.value.y = event.clientY
+  contextMenu.value.target = target
+  void nextTick(() => {
+    if (seq === contextMenuSeq) {
+      contextMenu.value.visible = true
+    }
+  })
+}
+
+function isContextRowActive(kind: StudioContextMenuTarget['kind'], key: string): boolean {
+  return contextMenu.value.visible && contextMenu.value.target?.kind === kind && contextMenu.value.target?.key === key
+}
+
+const contextMenuOptions = computed<DropdownOption[]>(() => {
+  const target = contextMenu.value.target
+  if (!target) return []
+
+  if (target.kind === 'draft') {
+    const entry = localDraftEntries.value.find((d) => d.key === target.key) ?? target.entry
+    const isDeletingDraft = entry.kind === 'forum' && deletingDraftId.value === entry.forumDraftId
+    return [
+      {label: '继续编辑', key: 'resume-draft', icon: renderMenuIcon(Pencil)},
+      {type: 'divider', key: 'div-draft-danger'},
+      {
+        label: '删除草稿',
+        key: 'delete-draft',
+        icon: renderMenuIcon(Trash2, {color: 'var(--ds-error)'}),
+        disabled: isDeletingDraft,
+        props: {style: 'color: var(--ds-error);'},
+      },
+    ]
+  }
+
+  if (target.kind === 'rejected') {
+    const busy = Boolean(busyWorkKey.value)
+    return [
+      {label: '立即修订', key: 'edit-rejected', icon: renderMenuIcon(Pencil)},
+      {type: 'divider', key: 'div-rejected-danger'},
+      {
+        label: '彻底删除',
+        key: 'delete-rejected',
+        icon: renderMenuIcon(Trash2, {color: 'var(--ds-error)'}),
+        disabled: busy,
+        props: {style: 'color: var(--ds-error);'},
+      },
+    ]
+  }
+
+  const item = filteredWorks.value.find((w) => w.key === target.key) ?? target.item
+  const busy = Boolean(busyWorkKey.value)
+  const primaryGroup: DropdownOption[] = []
+  const lifecycleGroup: DropdownOption[] = []
+  const dangerGroup: DropdownOption[] = []
+
+  if (item.kind === 'post') {
+    if (item.statusKey === 'published') {
+      primaryGroup.push({label: '前往论坛查看', key: 'view', icon: renderMenuIcon(Eye)})
+    } else if (item.rawStatus === 'hidden') {
+      primaryGroup.push({label: '前往个人页查看说明', key: 'view', icon: renderMenuIcon(Eye)})
+    }
+  } else {
+    primaryGroup.push({label: '查看资源详情', key: 'view', icon: renderMenuIcon(Eye)})
+  }
+
+  if (item.canEdit) {
+    primaryGroup.push({
+      label: item.kind === 'post' ? '编辑帖子' : '编辑 / 发新版本',
+      key: 'edit',
+      icon: renderMenuIcon(Pencil),
+    })
+  }
+
+  if (item.canWithdraw) {
+    lifecycleGroup.push({
+      label: '下架作品',
+      key: 'withdraw',
+      icon: renderMenuIcon(EyeOff),
+      disabled: busy,
+    })
+  } else if (item.canRestore) {
+    lifecycleGroup.push({
+      label: '重新上架',
+      key: 'restore',
+      icon: renderMenuIcon(RotateCcw),
+      disabled: busy,
+    })
+  } else if (item.rawStatus === 'hidden') {
+    lifecycleGroup.push({
+      label: '版务隐藏 · 不可自行恢复',
+      key: 'moderated-info',
+      icon: renderMenuIcon(ShieldAlert),
+      disabled: true,
+    })
+  } else if (item.rawStatus === 'takenDown') {
+    lifecycleGroup.push({
+      label: '版务下架 · 不可自行恢复',
+      key: 'moderated-info',
+      icon: renderMenuIcon(ShieldAlert),
+      disabled: true,
+    })
+  }
+
+  if (item.canDelete !== false) {
+    dangerGroup.push({
+      label: '彻底删除',
+      key: 'delete',
+      icon: renderMenuIcon(Trash2, {color: 'var(--ds-error)'}),
+      disabled: busy,
+      props: {style: 'color: var(--ds-error);'},
+    })
+  }
+
+  const options: DropdownOption[] = [...primaryGroup]
+  if (lifecycleGroup.length > 0) {
+    if (options.length > 0) options.push({type: 'divider', key: 'div-work-lifecycle'})
+    options.push(...lifecycleGroup)
+  }
+  if (dangerGroup.length > 0) {
+    if (options.length > 0) options.push({type: 'divider', key: 'div-work-danger'})
+    options.push(...dangerGroup)
+  }
+  return options
+})
+
+function handleContextMenuSelect(key: string | number): void {
+  const target = contextMenu.value.target
+  closeContextMenu()
+  if (!target) return
+
+  if (target.kind === 'draft') {
+    const entry = localDraftEntries.value.find((d) => d.key === target.key) ?? target.entry
+    if (key === 'resume-draft') handleResumeDraft(entry)
+    else if (key === 'delete-draft') requestDeleteDraft(entry)
+    return
+  }
+
+  if (target.kind === 'rejected') {
+    const item = rejectedQueue.value.find((r) => r.key === target.key) ?? target.item
+    if (key === 'edit-rejected') handleEditRejected(item)
+    else if (key === 'delete-rejected') requestDeleteWork(toRejectedConfirmTarget(item))
+    return
+  }
+
+  const item = filteredWorks.value.find((w) => w.key === target.key) ?? target.item
+  if (key === 'view') {
+    handleViewWorkDetail(item)
+  } else if (key === 'edit') {
+    handleEditWork(item)
+  } else if (key === 'withdraw') {
+    requestWithdrawWork(item)
+  } else if (key === 'restore') {
+    void handleRestoreWork(item)
+  } else if (key === 'delete') {
+    requestDeleteWork(toWorkConfirmTarget(item))
+  }
+}
+
+function handleContextMenuEsc(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && contextMenu.value.visible) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeContextMenu()
+  }
+}
+
+watch(
+  () => contextMenu.value.visible,
+  (open) => {
+    if (open) {
+      window.addEventListener('keydown', handleContextMenuEsc, true)
+    } else {
+      window.removeEventListener('keydown', handleContextMenuEsc, true)
+    }
+  },
+)
+
+watch([ledgerTab, kindFilter, worksPage, accountSessionKey], closeContextMenu)
 
 watch(
   () => props.active,
   (isActive) => {
-    if (!isActive) pendingDeleteDraft.value = null
+    if (!isActive) {
+      closeContextMenu()
+      pendingDeleteDraft.value = null
+      pendingWithdrawWork.value = null
+      pendingDeleteWork.value = null
+    }
   },
 )
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleContextMenuEsc, true)
+  closeContextMenu()
+})
 
 function requestDeleteDraft(entry: LocalDraftEntry): void {
   pendingDeleteDraft.value = entry
@@ -886,7 +1309,7 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
   <!-- * 交互：悬停顶部成长与存储落款按需展开完整进度；悬停行末折线查看 7 天逐日明细；点击整行进入编辑 -->
   <!-- * 依赖：useCreatorStudioAnalytics、useMarketLocalDraftSummary、VChart 与全局 --ds-* Token -->
   <!-- * 边界：全部指标由真实接口派生，空态平滑降级；日间严格维持白灰黑无彩色基调 -->
-  <div ref="scrollContainerRef" class="studio-desk-scroll" :class="{'is-dark': isDarkMode}">
+  <div ref="scrollContainerRef" class="studio-desk-scroll" :class="{'is-dark': isDarkMode}" @scroll.passive="closeContextMenu">
     <div class="studio-desk">
       <!-- ~ 一、单焦点开放式发布轨迹主舞台 -->
       <section class="studio-hero" aria-label="创作者发布轨迹概览">
@@ -1195,8 +1618,13 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
                 v-for="(item, index) in filteredWorks"
                 :key="item.key"
                 class="ledger-row is-work-row"
-                :class="{'is-editable': item.canEdit, 'is-featured': item.isFeatured}"
+                :class="{
+                  'is-editable': item.canEdit,
+                  'is-featured': item.isFeatured,
+                  'is-context-active': isContextRowActive('work', item.key),
+                }"
                 @click="handleEditWork(item)"
+                @contextmenu.prevent="openRowContextMenu($event, {kind: 'work', key: item.key, item})"
               >
                 <span class="ledger-index type-display">{{ String((worksPage - 1) * worksPageSize + index + 1).padStart(2, '0') }}</span>
 
@@ -1212,7 +1640,11 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
                       <Sparkles :size="9.5" />
                       <span>精华</span>
                     </span>
-                    <span class="status-chip" :class="`is-${item.statusKey}`">{{ item.statusLabel }}</span>
+                    <span class="status-chip" :class="getWorkStatusClass(item)">
+                      <EyeOff v-if="isWithdrawnWork(item)" :size="9.5" aria-hidden="true" />
+                      <ShieldAlert v-else-if="isModeratedWork(item)" :size="9.5" aria-hidden="true" />
+                      <span>{{ item.statusLabel }}</span>
+                    </span>
                   </div>
                   <div class="ledger-meta">
                     <span>{{ item.typeLabel }}</span>
@@ -1488,7 +1920,9 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
               v-for="(entry, index) in localDraftEntries"
               :key="entry.key"
               class="ledger-row is-editable"
+              :class="{'is-context-active': isContextRowActive('draft', entry.key)}"
               @click="handleResumeDraft(entry)"
+              @contextmenu.prevent="openRowContextMenu($event, {kind: 'draft', key: entry.key, entry})"
             >
               <span class="ledger-index type-display">{{ String(index + 1).padStart(2, '0') }}</span>
 
@@ -1544,7 +1978,9 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
               v-for="(item, index) in rejectedQueue"
               :key="item.key"
               class="ledger-row is-editable is-rejected"
+              :class="{'is-context-active': isContextRowActive('rejected', item.key)}"
               @click="handleEditRejected(item)"
+              @contextmenu.prevent="openRowContextMenu($event, {kind: 'rejected', key: item.key, item})"
             >
               <span class="ledger-index is-error type-display">{{ String(index + 1).padStart(2, '0') }}</span>
 
@@ -1595,6 +2031,91 @@ function getWorkIconKind(item: StudioWorkItem): EnvironmentTabId {
             @click="confirmDeleteDraft"
           >
             删除草稿
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- ~ 全页签桌面级右键扩展选择栏 -->
+    <!-- * 说明：承接作品、草稿箱、待修订三页签行级快捷操作，昼夜浮层风格与顶部悬停弹层保持一致 -->
+    <!-- * 交互：右击任意行打开并高亮该行；滚动、切页签、失活或按 Esc 自动关闭 -->
+    <!-- * 依赖：contextMenu、contextMenuOptions 与 contextMenuThemeOverrides -->
+    <!-- * 边界：版务隐藏/版务下架项以禁用条目清晰标示权限边界，绝不开放自助恢复 -->
+    <n-dropdown
+      trigger="manual"
+      placement="bottom-start"
+      :show="contextMenu.visible"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :options="contextMenuOptions"
+      :theme-overrides="contextMenuThemeOverrides"
+      @clickoutside="closeContextMenu"
+      @select="handleContextMenuSelect"
+    />
+
+    <!-- ~ 下架作品二次确认弹窗 -->
+    <!-- * 说明：展示目标作品类型与标题，说明公开列表隐藏、短链失效与可随时重新上架语义 -->
+    <!-- * 交互：提交按钮绑定 busyWorkKey 防连击；处理中不可误关弹窗 -->
+    <!-- * 依赖：pendingWithdrawWork、busyWorkKey 与 withdrawWork -->
+    <!-- * 边界：云端配额暂不释放；离开页面时自动重置确认态 -->
+    <n-modal
+      :show="Boolean(pendingWithdrawWork)"
+      preset="card"
+      title="下架作品"
+      style="width: min(92vw, 430px);"
+      @update:show="handleWithdrawModalShow"
+    >
+      <div v-if="pendingWithdrawWork" class="draft-confirm-body">
+        <p>
+          确定要下架<span class="work-confirm-type">{{ pendingWithdrawWork.typeLabel }}</span><strong>「{{ pendingWithdrawWork.title }}」</strong>吗？
+        </p>
+        <p class="draft-confirm-note">
+          下架后将从公开列表隐藏，已有分享短链也会同步失效；云端空间暂不释放，你可以随时在创作台或个人页重新上架或编辑。
+        </p>
+      </div>
+      <template #footer>
+        <div class="draft-confirm-footer">
+          <n-button secondary :disabled="Boolean(busyWorkKey)" @click="handleWithdrawModalShow(false)">取消</n-button>
+          <n-button
+            type="warning"
+            :loading="Boolean(pendingWithdrawWork && busyWorkKey === pendingWithdrawWork.key)"
+            @click="confirmWithdrawWork"
+          >
+            确认下架
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- ~ 彻底删除作品二次确认弹窗 -->
+    <!-- * 说明：同时服务「作品」与「待修订」页签，明确告知不可恢复与立即释放云端存储配额 -->
+    <!-- * 交互：红色危险按钮绑定 busyWorkKey 防连击；成功后自动关闭对应编辑标签并提示反馈 -->
+    <!-- * 依赖：pendingDeleteWork、busyWorkKey 与 deleteWork -->
+    <!-- * 边界：仅在用户显式确认后执行删除；离开页面时自动重置确认态 -->
+    <n-modal
+      :show="Boolean(pendingDeleteWork)"
+      preset="card"
+      title="彻底删除作品"
+      style="width: min(92vw, 430px);"
+      @update:show="handleDeleteWorkModalShow"
+    >
+      <div v-if="pendingDeleteWork" class="draft-confirm-body">
+        <p>
+          确定要彻底删除<span class="work-confirm-type">{{ pendingDeleteWork.typeLabel }}</span><strong>「{{ pendingDeleteWork.title }}」</strong>吗？
+        </p>
+        <p class="draft-confirm-note">
+          彻底删除后不可恢复，作品将从列表永久移除，并立即释放其占用的云端存储配额。
+        </p>
+      </div>
+      <template #footer>
+        <div class="draft-confirm-footer">
+          <n-button secondary :disabled="Boolean(busyWorkKey)" @click="handleDeleteWorkModalShow(false)">取消</n-button>
+          <n-button
+            type="error"
+            :loading="Boolean(pendingDeleteWork && busyWorkKey === pendingDeleteWork.key)"
+            @click="confirmDeleteWork"
+          >
+            彻底删除
           </n-button>
         </div>
       </template>
@@ -2370,6 +2891,27 @@ $ease-out: cubic-bezier(0.23, 1, 0.32, 1);
       background: var(--ds-featured-surface-hover-bg);
     }
   }
+
+  // 右键扩展选择栏展开期间持续高亮对应目标行，明确操作锚点
+  &.is-context-active {
+    background: var(--ds-active-bg);
+    box-shadow: inset 0 0 0 1px var(--ds-border-default);
+
+    &.is-featured {
+      background: var(--ds-featured-surface-hover-bg);
+      box-shadow: inset 0 0 0 1px var(--ds-featured-border);
+    }
+  }
+}
+
+.studio-desk-scroll.is-dark .ledger-row.is-context-active {
+  background: rgb(76 194 255 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(76 194 255 / 0.34);
+
+  &.is-featured {
+    background: var(--ds-featured-surface-hover-bg);
+    box-shadow: inset 0 0 0 1px var(--ds-featured-border);
+  }
 }
 
 .ledger-index {
@@ -2857,6 +3399,20 @@ $ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   p { margin: 0; }
 }
 
+.work-confirm-type {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--ds-hover-bg);
+  border: 1px solid var(--ds-border-subtle);
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+
 .draft-confirm-note {
   margin-top: 8px !important;
   font-size: 12.5px;
@@ -3062,8 +3618,32 @@ $ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   &.is-published { background: var(--ds-success-bg); color: var(--ds-success); }
   &.is-pending { background: var(--ds-warning-bg); color: var(--ds-warning); }
   &.is-rejected { background: var(--ds-error-bg); color: var(--ds-error); }
+  &.is-withdrawn {
+    background: color-mix(in srgb, var(--ds-text-muted) 11%, transparent);
+    border: 1px solid var(--ds-border-default);
+    color: var(--ds-text-secondary);
+  }
+  &.is-moderated {
+    background: color-mix(in srgb, var(--ds-error) 10%, transparent);
+    border: 1px solid var(--ds-error-border);
+    color: var(--ds-error);
+  }
   &.is-archived { background: var(--ds-hover-bg); color: var(--ds-text-muted); }
   &.is-draft { background: var(--ds-res-on-soft); color: var(--ds-res-on); }
+}
+
+.studio-desk-scroll.is-dark .status-chip {
+  &.is-withdrawn {
+    background: rgb(255 193 90 / 0.09);
+    border-color: rgb(255 193 90 / 0.28);
+    color: rgb(246 206 138 / 0.92);
+  }
+
+  &.is-moderated {
+    background: rgb(255 107 127 / 0.14);
+    border-color: rgb(255 107 127 / 0.44);
+    color: #ff8596;
+  }
 }
 
 .is-spinning {

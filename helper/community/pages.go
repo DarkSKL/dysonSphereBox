@@ -36,7 +36,7 @@ func QueryProfileOverview(ctx context.Context, input forum.MyPostListRequest) (p
 		input.Status = "all"
 	}
 	switch input.Status {
-	case "all", "published", "pending", "rejected", "hidden":
+	case "all", "published", "pending", "rejected", "withdrawn", "hidden":
 	default:
 		return pages.ProfileOverview{}, failure("invalid", "帖子状态无效")
 	}

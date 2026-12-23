@@ -1,6 +1,6 @@
 package forum
 
-// 文件职责：提供社区论坛「作者首页、我的帖子、配额概览、编辑重提与删帖」的 Wails 业务服务方法。
+// 文件职责：提供社区论坛作者首页、我的帖子、配额概览与作品管理的 Wails 业务服务方法。
 // 使用：由前端社区论坛服务封装通过生成的 ForumService 绑定调用。
 // 边界：本文件仅包含 ForumService 方法，不定义包级自由函数；网络传输、校验、缓存失效与日志构造委托给 helper/forum。
 
@@ -118,8 +118,8 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 	}
 	coverAction := strings.TrimSpace(input.CoverAction)
 	limits := forumHelper.ActiveLimits(input.SessionKey)
-	if requestID == "" || input.CategoryID == 0 || title == "" || strings.TrimSpace(input.Body) == "" {
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("请填写分类、标题和正文后再保存")
+	if requestID == "" || input.CategoryID == 0 {
+		return api.UpdatePostResult{}, forumHelper.InvalidInput("请填写分类后再提交")
 	}
 	if utf8.RuneCountInString(title) > limits.Post.TitleMaxChars {
 		return api.UpdatePostResult{}, forumHelper.InvalidInput("帖子标题不能超过 " + strconv.Itoa(limits.Post.TitleMaxChars) + " 个字符")
@@ -130,104 +130,38 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 	if bodyFormat != "markdown" && bodyFormat != "plain" {
 		return api.UpdatePostResult{}, forumHelper.InvalidInput("不支持的正文格式")
 	}
-	switch coverAction {
-	case "keep", "remove":
-	case "replace":
-		if strings.TrimSpace(input.CoverJPEG) == "" {
-			return api.UpdatePostResult{}, forumHelper.InvalidInput("更换封面时请先选择并裁剪封面图片")
+	if coverAction == "" {
+		return api.UpdatePostResult{}, forumHelper.InvalidInput("缺少封面更新方式")
+	}
+	if err := forumHelper.ValidatePostCover(coverAction, input.CoverJPEG, input.CoverPreset); err != nil {
+		return api.UpdatePostResult{}, err
+	}
+	payload := api.PublicationPayload{
+		RequestID: requestID, CategoryID: input.CategoryID, Title: title,
+		Body: input.Body, BodyFormat: bodyFormat, CoverAction: coverAction, CoverPreset: input.CoverPreset,
+		Blueprint: input.Blueprint, Blueprints: input.Blueprints, Mod: input.Mod, Mods: input.Mods,
+		Embeds: input.Embeds, Surveys: input.Surveys, SurveyUpdates: input.SurveyUpdates,
+	}
+	if bodyFormat == "plain" {
+		seen := make(map[uint]bool, len(input.KeepResourceIds))
+		for _, id := range input.KeepResourceIds {
+			if id == 0 || seen[id] {
+				return api.UpdatePostResult{}, forumHelper.InvalidInput("保留的资源编号无效或重复")
+			}
+			seen[id] = true
 		}
-	default:
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("无效的封面更新方式")
+		payload.KeepResourceIds = input.KeepResourceIds
 	}
-	if input.Blueprint != nil && strings.TrimSpace(input.BlueprintFilePath) != "" {
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("不能同时提交内联蓝图编码和蓝图文件")
-	}
-	if input.Blueprint != nil {
-		if strings.TrimSpace(input.Blueprint.Name) == "" || utf8.RuneCountInString(strings.TrimSpace(input.Blueprint.Name)) > 120 {
-			return api.UpdatePostResult{}, forumHelper.InvalidInput("请填写不超过 120 字的蓝图名称")
-		}
-		if strings.TrimSpace(input.Blueprint.BlueprintCode) == "" || int64(len(input.Blueprint.BlueprintCode)) > limits.Files.MaxBlueprintBytes || strings.ContainsRune(input.Blueprint.BlueprintCode, 0) {
-			return api.UpdatePostResult{}, forumHelper.InvalidInput("内联蓝图编码无效或超过 " + forumHelper.FormatByteLimit(limits.Files.MaxBlueprintBytes) + " 限制")
-		}
-	}
-	if input.Mod != nil && strings.TrimSpace(input.ModFilePath) != "" {
-		return api.UpdatePostResult{}, forumHelper.InvalidInput("不能同时提交模组市场引用和模组文件")
-	}
-
-	files := make([]forumHelper.MultipartFilePart, 0, len(input.Media)+4)
+	cover := ""
 	if coverAction == "replace" {
-		cover, err := forumHelper.CoverPartWithLimit(input.CoverJPEG, limits.Files.MaxCoverBytes)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		files = append(files, cover)
+		cover = input.CoverJPEG
 	}
-	if path := strings.TrimSpace(input.BlueprintFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFileWithLimits("blueprint", path, limits)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		files = append(files, forumHelper.MultipartFilePart{FieldName: "blueprintFile", File: inspected})
+	if err := forumHelper.ValidateRichPublication(&payload, limits.Post); err != nil {
+		return api.UpdatePostResult{}, err
 	}
-	if path := strings.TrimSpace(input.ModFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFileWithLimits("mod", path, limits)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		files = append(files, forumHelper.MultipartFilePart{FieldName: "modFile", File: inspected})
-	}
-	if path := strings.TrimSpace(input.SaveFilePath); path != "" {
-		inspected, err := forumHelper.InspectLocalFileWithLimits("save", path, limits)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		files = append(files, forumHelper.MultipartFilePart{FieldName: "save", File: inspected})
-	}
-
-	seenSlots := make(map[string]struct{}, len(input.Media))
-	for _, slot := range input.Media {
-		slotName := strings.TrimSpace(slot.Slot)
-		if _, duplicated := seenSlots[slotName]; duplicated {
-			return api.UpdatePostResult{}, forumHelper.InvalidInput("存在重复的媒体资源槽位")
-		}
-		seenSlots[slotName] = struct{}{}
-
-		kind, err := service.mediaKindForSlot(slotName, limits.Post.MaxImages, true)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		inspected, err := forumHelper.InspectLocalFileWithLimits(kind, slot.Path, limits)
-		if err != nil {
-			return api.UpdatePostResult{}, err
-		}
-		files = append(files, forumHelper.MultipartFilePart{FieldName: slotName, File: inspected})
-	}
-
-	var keepIDs []uint
-	if bodyFormat == "plain" && len(input.KeepResourceIds) > 0 {
-		keepIDs = input.KeepResourceIds
-	}
-
-	payload := struct {
-		RequestID       string                     `json:"requestId"`
-		CategoryID      uint                       `json:"categoryId"`
-		Title           string                     `json:"title"`
-		Body            string                     `json:"body"`
-		BodyFormat      string                     `json:"bodyFormat"`
-		CoverAction     string                     `json:"coverAction"`
-		Blueprint       *api.PublishBlueprintInput `json:"blueprint,omitempty"`
-		Mod             *api.PublishModInput       `json:"mod,omitempty"`
-		KeepResourceIds []uint                     `json:"keepResourceIds,omitempty"`
-	}{
-		RequestID:       requestID,
-		CategoryID:      input.CategoryID,
-		Title:           title,
-		Body:            input.Body,
-		BodyFormat:      bodyFormat,
-		CoverAction:     coverAction,
-		Blueprint:       input.Blueprint,
-		Mod:             input.Mod,
-		KeepResourceIds: keepIDs,
+	files, err := forumHelper.PublicationFiles(limits, payload, false, input.Media, input.BlueprintFilePath, input.ModFilePath, input.SaveFilePath, cover)
+	if err != nil {
+		return api.UpdatePostResult{}, err
 	}
 
 	result, err := forumHelper.DoMultipart[api.UpdatePostResult](service.callerContext(), api.UpdatePostAPI, call, "post", payload, files)
@@ -243,12 +177,42 @@ func (service *ForumService) UpdatePost(input api.UpdatePostRequest) (api.Update
 	return result, err
 }
 
+// WithdrawPost 职责：下架本人公开帖子；使用：创作台与我的帖子通过论坛请求助手提交；边界：校验会话键和编号，仅成功后记录日志。
+func (service *ForumService) WithdrawPost(input api.DeletePostRequest) (api.PostStateResult, error) {
+	call, err := forumHelper.InteractionInput(input.SessionKey, input.PostID)
+	if err != nil {
+		return api.PostStateResult{}, err
+	}
+	result, err := forumHelper.DoJSON[api.PostStateResult](service.callerContext(), api.WithdrawPostAPI, call)
+	if err == nil {
+		forumHelper.RecordAction("withdrawPost", "下架论坛帖子", "论坛服务确认作者已下架帖子", map[string]interface{}{
+			"postId": input.PostID, "status": result.Status,
+		})
+	}
+	return result, err
+}
+
+// RestorePost 职责：重新上架本人帖子；使用：创作台与我的帖子通过论坛请求助手提交；边界：校验会话键和编号，版务隐藏或审核冲突由服务端拒绝。
+func (service *ForumService) RestorePost(input api.DeletePostRequest) (api.PostStateResult, error) {
+	call, err := forumHelper.InteractionInput(input.SessionKey, input.PostID)
+	if err != nil {
+		return api.PostStateResult{}, err
+	}
+	result, err := forumHelper.DoJSON[api.PostStateResult](service.callerContext(), api.RestorePostAPI, call)
+	if err == nil {
+		forumHelper.RecordAction("restorePost", "重新上架论坛帖子", "论坛服务确认帖子已重新公开", map[string]interface{}{
+			"postId": input.PostID, "status": result.Status,
+		})
+	}
+	return result, err
+}
+
 // DeletePost 删除当前登录作者的指定帖子并释放托管文件配额。
 // 职责：调用 DELETE /client/forum/posts/:id 并在成功后记录审计日志。
 // 使用：「我的帖子」管理台与帖子详情页删除本人帖子时调用。
 // 边界：仅作者本人可删除；服务端幂等处理重复删除，成功后立即失效关联缓存。
 func (service *ForumService) DeletePost(input api.DeletePostRequest) (api.IDResult, error) {
-	call, err := forumHelper.IDInput(input.SessionKey, input.PostID)
+	call, err := forumHelper.InteractionInput(input.SessionKey, input.PostID)
 	if err != nil {
 		return api.IDResult{}, err
 	}
