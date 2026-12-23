@@ -7,7 +7,10 @@ package packagecheck
 import (
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // IsGarbagePath 职责：识别任一层的系统附属文件。使用：遍历时跳过整个垃圾目录。边界：只匹配完整路径段。
@@ -89,4 +92,36 @@ func (targets Targets) Add(target, source string, digest func() (string, error))
 		return false, fmt.Errorf("包内目标冲突：%q 与 %q 都映射到 %q，但内容不同，请调整打包结构", previous.source, source, target)
 	}
 	return false, nil
+}
+
+// CheckRelativePath 职责：验证文件路径在 Windows 和其他平台上含义一致。使用：ZIP、手动目录及游戏相对目标。边界：输入使用斜杠分隔。
+func CheckRelativePath(name string) error {
+	if len(name) > 4096 || !utf8.ValidString(name) || !filepath.IsLocal(filepath.FromSlash(name)) {
+		return fmt.Errorf("无效的相对文件路径：%q", name)
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part != strings.TrimRight(part, ". ") || strings.ContainsAny(part, "<>:\"\\|?*") ||
+			strings.IndexFunc(part, unicode.IsControl) >= 0 || windowsAlias(part) {
+			return fmt.Errorf("无效或有别名的文件路径：%q", name)
+		}
+	}
+	return nil
+}
+
+// 职责：识别 Win32 设备名和可能的 8.3 短名。使用：逐段路径预检。边界：检查针对文件名首段而非整个路径。
+func windowsAlias(part string) bool {
+	stem, _, _ := strings.Cut(strings.ToUpper(part), ".")
+	stem = strings.TrimRight(stem, " ")
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	if suffix := strings.TrimPrefix(strings.TrimPrefix(stem, "COM"), "LPT"); suffix != stem &&
+		strings.Contains("0123456789¹²³", suffix) && len([]rune(suffix)) == 1 {
+		return true
+	}
+	base, suffix, short := strings.Cut(stem, "~")
+	return short && len(stem) <= 8 && base != "" && suffix != "" && strings.IndexFunc(suffix, func(r rune) bool {
+		return r < '0' || r > '9'
+	}) < 0
 }

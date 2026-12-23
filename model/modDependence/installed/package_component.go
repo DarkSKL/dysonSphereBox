@@ -21,7 +21,7 @@ type ModInstalledPackageComponent struct {
 	CreatedAt time.Time `json:"createdAt" gorm:"comment:关联创建时间;column:created_at;"`
 }
 
-// TableName 指定 V2 安装包组件关联表名。
+// TableName 指定安装包与组件的关联表名。
 // 职责：覆盖 GORM 默认表名。
 // 使用：GORM AutoMigrate 和 CRUD 时自动调用。
 // 边界：只返回静态表名，不执行数据库操作。

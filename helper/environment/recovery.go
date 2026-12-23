@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"DysonSphereBox/helper/modDependence/fileops"
@@ -15,18 +16,18 @@ import (
 )
 
 // TemporaryCleanupTarget 描述一次环境临时文件清理范围。
-// 职责：保存 AppData、Mod、蓝图和存档根目录，让清理逻辑只在明确根目录内工作。
-// 使用：EnvironmentManagerService 解析当前目录后传入。
-// 边界：空路径会被跳过，不猜测用户目录。
+// 职责：只接收从中断操作推导出的类型和路径；使用：环境启动恢复；边界：模组游戏目录和客户端镜像只接受登记恢复。
 type TemporaryCleanupTarget struct {
-	// AppDataRoot 职责：保存客户端 appData 根目录；使用：清理 environment/import-tmp 及 blueprints 下遗留的 .dsbox-write-* 临时目录；边界：不会删除 plugins 或 blueprints 用户资源。
-	AppDataRoot string
-	// ModRoot 职责：保存当前游戏侧 Mod 根目录；使用：清理中断复制留下的 .dsbox 临时文件；边界：路径为空时跳过。
-	ModRoot string
-	// BlueprintRoot 职责：保存当前真实蓝图根目录；使用：清理中断复制留下的 .dsbox 临时文件；边界：路径为空时跳过。
+	// ModImportTemp 职责：保存显式中断模组导入的专用工作目录；使用：回收导入半成品；边界：不扫描模组资源目录。
+	ModImportTemp string
+	// BlueprintLibrary 职责：保存蓝图库根；使用：清理中断的文本写入目录；边界：仅在有蓝图恢复时传入。
+	BlueprintLibrary string
+	// BlueprintRoot 职责：保存当前真实蓝图根目录；使用：清理蓝图临时文件；边界：未确认或没有相关操作时留空。
 	BlueprintRoot string
-	// SaveRoot 职责：保存当前真实存档根目录；使用：清理 .dsbox-tmp 目录和临时存档文件；边界：路径为空时跳过。
+	// SaveRoot 职责：保存当前真实存档根目录；使用：清理存档临时文件；边界：未确认或没有相关操作时留空。
 	SaveRoot string
+	// ProtectedModRoots 职责：排除模组镜像和游戏模组目录；使用：防止其它资源根重叠时误清理；边界：这些根及其子目录不进入扫描。
+	ProtectedModRoots []string
 }
 
 // TemporaryCleanupSummary 描述临时文件清理结果。
@@ -38,49 +39,60 @@ type TemporaryCleanupSummary struct {
 	RemovedPaths []string `json:"removedPaths"`
 	// FailedPaths 职责：保存删除失败的临时路径和原因；使用：恢复失败诊断；边界：失败不代表所有恢复失败。
 	FailedPaths []string `json:"failedPaths"`
+	// RetainedPaths 职责：列出缺少可执行凭据的首次纳管暂存；使用：恢复历史诊断；边界：保留原样且不阻止历史操作收尾。
+	RetainedPaths []string `json:"retainedPaths,omitempty"`
 	// ScannedRoots 职责：保存参与扫描的根目录；使用：诊断恢复覆盖范围；边界：只记录传入且存在的目录。
 	ScannedRoots []string `json:"scannedRoots"`
 }
 
-// CleanupInterruptedTemporaryFiles 清理环境管理中断后遗留的临时路径。
-// 职责：删除 AppData/environment/import-tmp、AppData/blueprints 下遗留的 .dsbox-write-* 临时目录、SaveRoot/.dsbox-tmp 和各根目录内 .dsbox.tmp/.dsbox-part 文件。
-// 使用：启动恢复和环境页进入恢复流程调用。
-// 边界：只删除文件名或目录名能明确归属环境管理的路径；删除失败会记录并继续其它路径，绝不碰用户文件。
-// 逻辑流：1. 清理 import-tmp 与 AppData/blueprints 下的 .dsbox-write-* 临时目录 => 2. 清理 save 临时目录 => 3. 遍历当前根目录找临时文件 => 4. 删除并记录结果并返回摘要。
+// CleanupInterruptedTemporaryFiles 清理已指定类型的遗留工作目录和临时文件。
+// 职责：在各类型自己的根下处理既有临时格式；使用：环境恢复；边界：不通过后缀或目录名回收模组库和游戏模组文件。
 func CleanupInterruptedTemporaryFiles(target TemporaryCleanupTarget) TemporaryCleanupSummary {
 	summary := TemporaryCleanupSummary{
 		RemovedPaths: []string{},
 		FailedPaths:  []string{},
 		ScannedRoots: []string{},
 	}
-	if strings.TrimSpace(target.AppDataRoot) != "" {
-		removeKnownTemporaryDirectory(filepath.Join(target.AppDataRoot, "environment", "import-tmp"), &summary)
-		cleanupWriteTemporaryDirsUnderRoot(filepath.Join(target.AppDataRoot, "blueprints"), &summary)
+	removeModImportTemporaryDirectory(target.ModImportTemp, target.ProtectedModRoots, &summary)
+	protected := target.ProtectedModRoots
+	if modTemp := cleanResourcePath(target.ModImportTemp); modTemp != "" {
+		// 模组恢复保留下来的暂存不能再被重叠的蓝图或存档根按文件名清理。
+		protected = append(slices.Clone(protected), modTemp)
 	}
-	if strings.TrimSpace(target.SaveRoot) != "" {
-		removeKnownTemporaryDirectory(filepath.Join(target.SaveRoot, ".dsbox-tmp"), &summary)
+	cleanupWriteTemporaryDirsUnderRoot(target.BlueprintLibrary, protected, &summary)
+	if target.SaveRoot != "" {
+		removeKnownTemporaryDirectory(filepath.Join(target.SaveRoot, ".dsbox-tmp"), protected, &summary)
 	}
-	cleanupTemporaryFilesUnderRoot(target.ModRoot, &summary)
-	cleanupTemporaryFilesUnderRoot(target.BlueprintRoot, &summary)
-	cleanupTemporaryFilesUnderRoot(target.SaveRoot, &summary)
+	cleanupTemporaryFilesUnderRoot(target.BlueprintRoot, protected, &summary)
+	cleanupTemporaryFilesUnderRoot(target.SaveRoot, protected, &summary)
 	return summary
 }
 
+// intersectsProtectedModRoot 职责：识别与模组目录重叠的扫描或递归清理目标；使用：多种资源根重叠时；边界：不访问文件系统。
+func intersectsProtectedModRoot(path string, protected []string, recursive bool) bool {
+	for _, root := range protected {
+		if root != "" && (fileops.IsSubPath(root, path) || recursive && fileops.IsSubPath(path, root)) {
+			return true
+		}
+	}
+	return false
+}
+
 // removeKnownTemporaryDirectory 删除固定命名的环境管理临时目录。
-// 职责：删除 import-tmp 或 .dsbox-tmp 这种完整归属环境管理的目录树。
+// 职责：删除存档等资源的 .dsbox-tmp 目录树。
 // 使用：CleanupInterruptedTemporaryFiles 调用。
 // 边界：路径不存在或为空直接跳过；不接受任意目录名作为清理目标。
-func removeKnownTemporaryDirectory(path string, summary *TemporaryCleanupSummary) {
+func removeKnownTemporaryDirectory(path string, protected []string, summary *TemporaryCleanupSummary) {
 	path = utils.CleanPath(path)
-	if path == "" {
+	if path == "" || intersectsProtectedModRoot(path, protected, true) {
 		return
 	}
 	base := strings.ToLower(filepath.Base(path))
-	if base != "import-tmp" && base != ".dsbox-tmp" {
+	if base != ".dsbox-tmp" {
 		summary.FailedPaths = append(summary.FailedPaths, fmt.Sprintf("%s: 非环境临时目录", path))
 		return
 	}
-	if _, err := os.Stat(path); err != nil {
+	if !safeRecoveryDirectory(path) {
 		return
 	}
 	if err := os.RemoveAll(path); err != nil {
@@ -90,17 +102,165 @@ func removeKnownTemporaryDirectory(path string, summary *TemporaryCleanupSummary
 	summary.RemovedPaths = append(summary.RemovedPaths, path)
 }
 
-// cleanupTemporaryFilesUnderRoot 遍历指定根目录并删除环境管理临时文件。
-// 职责：清理 .dsbox.tmp 和 .dsbox-part 后缀文件，防止半写入文件出现在用户视图或后续复制中。
-// 使用：CleanupInterruptedTemporaryFiles 对 Mod、蓝图和存档根目录调用。
-// 边界：只删除文件，不删除业务目录；遇到访问错误时继续扫描。
-func cleanupTemporaryFilesUnderRoot(root string, summary *TemporaryCleanupSummary) {
-	root = utils.CleanPath(root)
-	if root == "" {
+// removeModImportTemporaryDirectory 职责：清理模组导入暂存并记录不可用的路径；使用：中断的模组导入或首次同步；边界：仅已确认不存在的目录可静默跳过。
+func removeModImportTemporaryDirectory(path string, protected []string, summary *TemporaryCleanupSummary) {
+	path = cleanResourcePath(path)
+	if path == "" || intersectsProtectedModRoot(path, protected, true) {
 		return
 	}
-	info, err := os.Stat(root)
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Base(path), "import-tmp") {
+		summary.FailedPaths = append(summary.FailedPaths, fmt.Sprintf("%s: 模组导入暂存路径无效", path))
+		return
+	}
+	identity, err := modImportRecoveryIdentity(path)
+	if err != nil {
+		summary.FailedPaths = append(summary.FailedPaths, fmt.Sprintf("%s: %v", path, err))
+		return
+	}
+	if identity == "" {
+		return
+	}
+	removed, retained, err := removeVerifiedModImportTemp(path, identity)
+	summary.RetainedPaths = append(summary.RetainedPaths, retained...)
+	if err != nil {
+		summary.FailedPaths = append(summary.FailedPaths, fmt.Sprintf("%s: %v", path, err))
+	} else if removed {
+		summary.RemovedPaths = append(summary.RemovedPaths, path)
+	}
+}
+
+// modImportRecoveryIdentity 职责：区分目录缺失与占位、访问错误或目录链接；使用：清理前后的路径复核；边界：从最近存在的父目录确认缺失路径未经过链接。
+func modImportRecoveryIdentity(path string) (string, error) {
+	for ancestor := path; ; ancestor = filepath.Dir(ancestor) {
+		entry, err := os.Lstat(ancestor)
+		if os.IsNotExist(err) && filepath.Dir(ancestor) != ancestor {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !entry.IsDir() {
+			return "", fmt.Errorf("模组暂存路径包含链接或非目录对象：%s", ancestor)
+		}
+		id, err := fileops.FileIdentity(ancestor)
+		if err != nil {
+			return "", err
+		}
+		resolved, err := filepath.EvalSymlinks(ancestor)
+		if err != nil {
+			return "", err
+		}
+		if !strings.EqualFold(ancestor, resolved) {
+			return "", fmt.Errorf("模组暂存路径经过链接：%s", ancestor)
+		}
+		if ancestor != path {
+			return "", nil
+		}
+		return id, nil
+	}
+}
+
+// removeVerifiedModImportTemp 职责：复核暂存内容和对象身份，再经固定的父目录删除；使用：仅模组导入恢复；边界：路径被替换时保留现场。
+func removeVerifiedModImportTemp(path, identity string) (bool, []string, error) {
+	parentPath := filepath.Dir(path)
+	parent, err := os.OpenRoot(parentPath)
+	if err != nil {
+		return false, nil, err
+	}
+	defer parent.Close()
+	retained, checkErr := checkLegacyModImportStages(path)
+	current, err := modImportRecoveryIdentity(path)
+	if err != nil || current == "" {
+		return false, nil, err
+	}
+	if current != identity {
+		return false, nil, fmt.Errorf("模组暂存目录在检查期间已被替换")
+	}
+	if checkErr != nil {
+		return false, retained, checkErr
+	}
+	if len(retained) > 0 {
+		return false, retained, nil
+	}
+	anchored, err := parent.Stat(".")
+	if err != nil {
+		return false, nil, err
+	}
+	actual, err := os.Lstat(parentPath)
+	if err != nil {
+		return false, nil, err
+	}
+	if !os.SameFile(anchored, actual) {
+		return false, nil, fmt.Errorf("模组暂存的父目录在检查期间已被替换")
+	}
+	if err := parent.RemoveAll(filepath.Base(path)); err != nil {
+		return false, nil, err
+	}
+	return true, nil, nil
+}
+
+// checkLegacyModImportStages 职责：保护可能包含原件的库项暂存；使用：中断导入清理前；边界：没有首次纳管凭据时仅报告保留路径。
+func checkLegacyModImportStages(root string) ([]string, error) {
+	var retained []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := strings.ToLower(entry.Name())
+		if strings.HasPrefix(name, modInitialSyncStagePrefix) {
+			retained = append(retained, path)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(name, modImportCopyPrefix) {
+			return filepath.SkipDir
+		}
+		if !strings.HasPrefix(name, ".dsbox-write-mod-") {
+			return nil
+		}
+		children, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			return fmt.Errorf("旧版模组发布暂存可能包含原件，已保留：%s。请核对后移出暂存区", path)
+		}
+		return filepath.SkipDir
+	})
+	return retained, err
+}
+
+// safeRecoveryDirectory 职责：确认类型恢复目录是实际的普通目录；使用：遍历或递归清理之前；边界：父路径和末级均禁止链接跳转。
+func safeRecoveryDirectory(root string) bool {
+	if !filepath.IsAbs(root) {
+		return false
+	}
+	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
+		return false
+	}
+	if _, err := fileops.FileIdentity(root); err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	return err == nil && strings.EqualFold(filepath.Clean(root), filepath.Clean(resolved))
+}
+
+// cleanupTemporaryFilesUnderRoot 遍历指定根目录并删除环境管理临时文件。
+// 职责：清理 .dsbox.tmp 和 .dsbox-part 后缀文件，防止半写入文件出现在用户视图或后续复制中。
+// 使用：CleanupInterruptedTemporaryFiles 对蓝图和存档根目录调用。
+// 边界：只删除文件，不删除业务目录；遇到访问错误时继续扫描。
+func cleanupTemporaryFilesUnderRoot(root string, protected []string, summary *TemporaryCleanupSummary) {
+	root = utils.CleanPath(root)
+	if root == "" || intersectsProtectedModRoot(root, protected, false) {
+		return
+	}
+	if !safeRecoveryDirectory(root) {
 		return
 	}
 	summary.ScannedRoots = append(summary.ScannedRoots, root)
@@ -108,14 +268,20 @@ func cleanupTemporaryFilesUnderRoot(root string, summary *TemporaryCleanupSummar
 		if walkErr != nil || path == root {
 			return nil
 		}
-		if entry.IsDir() {
-			if entry.Name() == ".dsbox-tmp" {
-				removeKnownTemporaryDirectory(path, summary)
+		if intersectsProtectedModRoot(path, protected, false) {
+			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isRecoveryTemporaryFile(entry.Name()) {
+		if entry.IsDir() {
+			if entry.Name() == ".dsbox-tmp" {
+				removeKnownTemporaryDirectory(path, protected, summary)
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || !isRecoveryTemporaryFile(entry.Name()) {
 			return nil
 		}
 		if !fileops.IsSubPath(root, path) {
@@ -135,13 +301,12 @@ func cleanupTemporaryFilesUnderRoot(root string, summary *TemporaryCleanupSummar
 // 职责：回收蓝图快速导入等文本写入流程异常中断后残留在 AppData/blueprints 下的临时目录。
 // 使用：CleanupInterruptedTemporaryFiles 对 AppData/blueprints 调用。
 // 边界：严格只删除前缀为 .dsbox-write- 且位于 root 内的目录，绝不删除任何用户文件或普通目录；遇到访问错误继续扫描其余项。
-func cleanupWriteTemporaryDirsUnderRoot(root string, summary *TemporaryCleanupSummary) {
+func cleanupWriteTemporaryDirsUnderRoot(root string, protected []string, summary *TemporaryCleanupSummary) {
 	root = utils.CleanPath(root)
-	if root == "" {
+	if root == "" || intersectsProtectedModRoot(root, protected, false) {
 		return
 	}
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
+	if !safeRecoveryDirectory(root) {
 		return
 	}
 	summary.ScannedRoots = append(summary.ScannedRoots, root)
@@ -152,7 +317,10 @@ func cleanupWriteTemporaryDirsUnderRoot(root string, summary *TemporaryCleanupSu
 		if !entry.IsDir() {
 			return nil
 		}
-		if !isRecoveryWriteTemporaryDir(entry.Name()) {
+		if intersectsProtectedModRoot(path, protected, false) {
+			return filepath.SkipDir
+		}
+		if !isRecoveryWriteTemporaryDir(entry.Name()) || intersectsProtectedModRoot(path, protected, true) {
 			return nil
 		}
 		if !fileops.IsSubPath(root, path) {

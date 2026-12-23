@@ -14,6 +14,11 @@ import (
 	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
+// ModLibraryItemID 职责：按既有扫描规则返回一级库项编号；使用：目录缺失时查询遗留登记；边界：编号只用于索引查询，不授予文件权限。
+func ModLibraryItemID(name string) string {
+	return stableIDFromPath("mod", name)
+}
+
 // PrepareModImportDir 职责：为本机和论坛导入准备模组目录。使用：传入独立解压目录与原 ZIP 路径。
 // 边界：沿用普通外壳、压缩包名、Mod 的回退顺序，不读取市场信息。
 func PrepareModImportDir(extractRoot, sourceZipPath string) (string, string, ModPackageInspection, error) {

@@ -5,6 +5,7 @@ package market
 // 边界：仅登记、同版复用刷新和对账可写索引，不依据索引删除、移动或重写任何资源。
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/modDependence/engine/tree"
 	"DysonSphereBox/utils"
 )
 
@@ -132,12 +134,16 @@ func ReadModImportDisplayMeta(serverURL string) map[string]ModImportDisplayMeta 
 	if err != nil {
 		return result
 	}
+	idx := ImportIndex{path: path}
+	if idx.CheckModImportsReady() != nil {
+		return result
+	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return result
 	}
 	data, err := os.ReadFile(path)
 	var records []storedImport
-	if err != nil || json.Unmarshal(data, &records) != nil {
+	if err != nil || json.Unmarshal(data, &records) != nil || idx.CheckModImportsReady() != nil {
 		return result
 	}
 	current, _ := utils.NormalizeHTTPBaseURL(serverURL)
@@ -150,9 +156,13 @@ func ReadModImportDisplayMeta(serverURL string) map[string]ModImportDisplayMeta 
 		if err != nil {
 			continue
 		}
+		record.TargetPaths = paths
+		if len(record.TargetIDs) > 0 && !record.sameObjects(paths) {
+			continue
+		}
 		key := strings.ToLower(paths[0])
-		server, _ := utils.NormalizeHTTPBaseURL(record.ServerURL)
-		match := current != "" && strings.EqualFold(current, server)
+		record.ServerURL, _ = utils.NormalizeHTTPBaseURL(record.ServerURL)
+		match := current != "" && record.belongsToServer(current)
 		importedAt, _ := time.Parse(time.RFC3339Nano, record.ImportedAt)
 		if old, ok := result[key]; ok {
 			if (old.currentServer && !match) || (old.currentServer == match && !importedAt.After(old.importedAt)) {
@@ -226,15 +236,16 @@ func readRecords(path string) ([]storedImport, error) {
 	for i := range records {
 		row := &records[i]
 		server, err := utils.NormalizeHTTPBaseURL(row.ServerURL)
-		row.ServerURL = strings.ToLower(server)
-		key := fmt.Sprintf("%s#%d", row.ServerURL, row.ResourceID)
+		row.ServerURL = server
+		// 历史歧义行继续保留目录占位，可以和同字面地址的明确登记共存。
+		key := fmt.Sprintf("%s#%d/%t", row.ServerURL, row.ResourceID, row.ambiguousModServer())
 		if err != nil || row.ResourceID == 0 || !ValidKind(row.ResourceType) || row.VersionNumber < 0 || len(row.TargetPaths) == 0 || seen[key] {
 			return nil, fmt.Errorf("市场导入记录不完整或重复，请检查 imports.json")
 		}
 		if len(row.TargetIDs) != 0 && (len(row.TargetIDs) != len(row.TargetPaths) || slices.Contains(row.TargetIDs, "")) {
 			return nil, fmt.Errorf("市场导入记录的文件凭据不完整，请检查 imports.json")
 		}
-		for _, digest := range []string{row.SHA256, row.TreeSHA256} {
+		for _, digest := range []string{row.SHA256, row.TreeSHA256, row.ModTreeProof} {
 			if digest != "" {
 				if raw, err := hex.DecodeString(digest); err != nil || len(raw) != sha256.Size {
 					return nil, fmt.Errorf("市场导入记录的指纹无效，请检查 imports.json")
@@ -248,21 +259,29 @@ func readRecords(path string) ([]storedImport, error) {
 
 // prepareRecordFile 职责：预检现有索引替换权限并预留同卷提交文件。使用：市场写入前和索引同步时调用。边界：不修改已有索引。
 func prepareRecordFile(path string) (*os.File, error) {
+	if err := prepareRecordDirectory(path, checkIndexAccess); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(filepath.Dir(path), ".imports-*.tmp")
+}
+
+// prepareRecordDirectory 职责：确保索引位置可创建或可替换；使用：创建任何待写索引或社区模组暂存前；边界：只检查权限并准备索引目录。
+func prepareRecordDirectory(path string, checkAccess func(string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, err
+		return err
 	}
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 {
-			return nil, fmt.Errorf("导入索引不是可写的普通文件")
+			return fmt.Errorf("导入索引不是可写的普通文件")
 		}
-		if err := checkIndexAccess(path); err != nil {
-			return nil, err
+		if err := checkAccess(path); err != nil {
+			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return err
 	}
-	return os.CreateTemp(dir, ".imports-*.tmp")
+	return nil
 }
 
 // writeRecords 职责：原子提交完整索引。使用：优先使用预留的同目录临时文件。边界：失败保留已有索引。
@@ -354,6 +373,19 @@ func liveImportPaths(r LocalImportRecord, appData string) ([]string, error) {
 	return live, nil
 }
 
+// matchesModCopy 职责：核验市场记录对应的完整模组副本；使用：投影已导入状态和同版复用；边界：旧索引可凭内容只读匹配。
+func (row storedImport) matchesModCopy(paths []string) bool {
+	row.TargetPaths = paths
+	if len(paths) != 1 || len(row.TargetIDs) > 0 && !row.sameObjects(paths) {
+		return false
+	}
+	if row.ModTreeProof != "" {
+		entries, err := tree.Capture(context.Background(), paths[0])
+		return err == nil && len(entries) > 0 && modTreeProof(entries) == row.ModTreeProof
+	}
+	return row.CheckIntegrity() == nil
+}
+
 // SaveImportRecord 职责：兼容旧版单独登记已存在副本。使用：只有真实导入计划通过 Commit 才可授予替换权。
 // 边界：独立登记不认领已有文件，不接受缺失或内容不同的副本。
 func SaveImportRecord(record LocalImportRecord) error {
@@ -395,7 +427,7 @@ func SyncImportRecords(serverURL string) ([]LocalImportRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return syncRecords(strings.ToLower(server))
+	return syncRecords(server)
 }
 
 // syncRecords 职责：统一处理启动对账和按服读取。使用：与导入事务共用记录锁。边界：缺少部分镜像时保留原始清单，不能缩减后当成完整副本。
@@ -410,11 +442,26 @@ func syncRecords(server string) ([]LocalImportRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	pendingModRecovery := (&ImportIndex{path: path}).CheckModImportsReady()
 	current := make([]LocalImportRecord, 0)
 	keep := records[:0]
 	for _, row := range records {
-		if server == "" || row.ServerURL == server {
+		if server == "" || row.belongsToServer(server) {
 			view := row.LocalImportRecord
+			if row.ResourceType == "mod" {
+				// 缺失、换成手工副本或尚未恢复的项目仍保留原登记，但不能算作已导入。
+				keep = append(keep, row)
+				if server != "" && pendingModRecovery == nil {
+					paths, err := recordPaths(view, filepath.Dir(filepath.Dir(path)))
+					if err == nil && row.matchesModCopy(paths) {
+						view.TargetPaths = paths
+						// 客户端的已导入状态按小写服务器地址核对，磁盘归属使用原始规范地址。
+						view.ServerURL = strings.ToLower(view.ServerURL)
+						current = append(current, view)
+					}
+				}
+				continue
+			}
 			live, err := liveImportPaths(view, filepath.Dir(filepath.Dir(path)))
 			if err != nil {
 				return nil, err
@@ -424,12 +471,13 @@ func syncRecords(server string) ([]LocalImportRecord, error) {
 			}
 			if server != "" && len(live) == len(row.TargetPaths) {
 				view.TargetPaths = live
+				view.ServerURL = strings.ToLower(view.ServerURL)
 				current = append(current, view)
 			}
 		}
 		keep = append(keep, row)
 	}
-	if len(keep) != len(records) {
+	if len(keep) != len(records) && pendingModRecovery == nil {
 		if err := writeRecords(path, keep, nil); err != nil {
 			return nil, err
 		}

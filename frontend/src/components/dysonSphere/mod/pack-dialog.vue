@@ -15,6 +15,8 @@ const props = withDefaults(defineProps<{
   pack?: modDependence.RemoteModPackageDTO
   installed: boolean
   installing: boolean
+  conflicted: boolean
+  operationBusy: boolean
   canInstall: boolean
   installDisabledText?: string
   translatedTitle?: string
@@ -40,6 +42,7 @@ const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'install', key: string): void
   (event: 'uninstall', key: string): void
+  (event: 'repair', key: string): void
   (event: 'retry-translation'): void
   (event: 'toggle-like'): void
   (event: 'vote-categories', categoryIds: number[]): void
@@ -63,7 +66,7 @@ const displayComponents = computed(() => {
 })
 
 const packageSizeText = computed(() => formatPackageSize(props.pack?.packageSize ?? 0))
-const installButtonDisabled = computed(() => props.installing || !props.canInstall)
+const installButtonDisabled = computed(() => props.installing || props.operationBusy || !props.canInstall)
 const installButtonText = computed(() => {
   if (props.installing) return props.installed ? '卸载中' : '安装中'
   if (!props.canInstall) return '无法安装'
@@ -104,15 +107,22 @@ const openSource = (): void => {
 }
 
 const handleInstall = (): void => {
-  if (!props.pack || props.installing || !props.canInstall) return
+  if (!props.pack || installButtonDisabled.value) return
   emit('install', props.pack.key)
   emit('update:show', false)
 }
 
 const handleUninstall = (): void => {
-  if (!props.pack || props.installing) return
+  if (!props.pack || props.installing || props.operationBusy) return
   emit('uninstall', props.pack.key)
   emit('update:show', false)
+}
+
+// 已装登记与待决任务可以并存，详情先提交冲突处理意图。
+const handleRepair = (): void => {
+  if (!props.pack || props.operationBusy || !props.conflicted) return
+  emit('update:show', false)
+  emit('repair', props.pack.key)
 }
 </script>
 
@@ -232,15 +242,18 @@ const handleUninstall = (): void => {
           <p v-else class="pack-dialog-muted text-xs">{{ pack?.source || '暂无来源链接' }}</p>
           <div class="flex items-center gap-3">
             <p
-              v-if="!canInstall"
+              v-if="!canInstall && !conflicted"
               class="pack-dialog-warning max-w-[18rem] text-right text-xs leading-5"
             >
               {{ installDisabledText || '需要优先安装 BepInEx。' }}
             </p>
-            <n-button v-if="installed" type="error" secondary :loading="installing" @click="handleUninstall">
+            <n-button v-if="installed" type="error" secondary :loading="installing" :disabled="operationBusy" @click="handleUninstall">
               卸载
             </n-button>
-            <n-button type="primary" :loading="installing" :disabled="installButtonDisabled" @click="handleInstall">
+            <n-button v-if="conflicted" type="primary" :disabled="operationBusy" @click="handleRepair">
+              处理冲突
+            </n-button>
+            <n-button v-else type="primary" :loading="installing" :disabled="installButtonDisabled" @click="handleInstall">
               <template v-if="installed" #icon>
                 <CheckCircle2 :size="16" :stroke-width="1.8" />
               </template>

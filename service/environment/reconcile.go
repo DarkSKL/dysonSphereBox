@@ -19,7 +19,7 @@ import (
 )
 
 // ReconcileLocalResourceStates 对账本机 Mod、蓝图索引和同步状态，并预热机甲与球壳扫描缓存。
-// 职责：清理确认消失的库源，仅在同根目标全部消失时解除同步，并复核其余状态。
+// 职责：清理确认消失的库源，保留模组的修复依据，并复核其余状态。
 // 使用：启动恢复结束后静默调用；边界：有在途操作立即跳过，不改动资源文件，跨根或路径存疑时保留同步证据。
 // 逻辑流：1. 尝试独占环境操作窗口 => 2. 校验库源与登记路径 => 3. 事务清理失效记录 => 4. 复核其余文件并预热扫描。
 func ReconcileLocalResourceStates(ctx context.Context) error {
@@ -45,7 +45,13 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 		"blueprint": service.currentTargetRootForKind("blueprint"),
 	}
 	db := core.GLOBAL.DB.WithContext(ctx)
-	kinds := []string{"mod", "blueprint"}
+	kinds := []string{"blueprint"}
+	releaseMod, modErr := service.acquireReadyModWrite()
+	modReady := modErr == nil
+	if modReady {
+		defer releaseMod()
+		kinds = append(kinds, "mod")
+	}
 	items := make([]environmentModel.EnvItem, 0)
 	if err := db.Select("id", "kind", "library_path", "state").Where("kind IN ?", kinds).Find(&items).Error; err != nil {
 		return err
@@ -58,13 +64,25 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 	for _, record := range records {
 		filesByItem[record.ItemID] = append(filesByItem[record.ItemID], record)
 	}
-	ownership, err := modownership.ReadStatus(db)
-	if err != nil {
-		return err
+	var ownership modownership.Status
+	pendingDeletes := map[string]bool{}
+	if modReady {
+		var err error
+		ownership, err = modownership.ReadStatus(db)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		if err := service.pendingModDeleteRows(db).Pluck("item_id", &ids).Error; err != nil {
+			return err
+		}
+		for _, id := range ids {
+			pendingDeletes[id] = true
+		}
 	}
 	for _, item := range items {
 		// 切换双方保留同步证据，不能因暂时缺少目标或库源而自动解除。
-		if paused, active := ownership.LocalState(item.ID); item.Kind == "mod" && (paused || active) {
+		if paused, active := ownership.LocalState(item.ID); item.Kind == "mod" && (paused || active || pendingDeletes[item.ID]) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -81,6 +99,10 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 			continue
 		}
 		files := filesByItem[item.ID]
+		// 两个方向的模组修复都依赖原始坐标，即使一侧完全消失也要保留登记。
+		if item.Kind == "mod" && len(files) > 0 {
+			continue
+		}
 		if !missingSource {
 			switch item.State {
 			case environmentHelper.EnvironmentStateEnabled, environmentHelper.EnvironmentStateMissing, environmentHelper.EnvironmentStateConflict:
@@ -131,7 +153,7 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := service.refreshManagedStateWithoutOperation("all"); err != nil {
+	if _, err := service.refreshManagedStateWithModPermit("all", modReady); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

@@ -1,94 +1,21 @@
 package modownership
 
-// 文件职责：把安装计划与两套归属、当前文件及被暂停版本逐个核对。
-// 使用：V2 跳过同版本主包、预检组件和替换版本前调用。
-// 边界：仅纯缺失可交由安装器重新规划，文件覆盖与冲突决策由 copyfiles 负责。
+// 文件职责：核验已安装组件及已安装旧版本的复用条件。
+// 使用：同版本主包、依赖复用及版本替换前调用。
+// 边界：仅纯缺失可交由安装器重新规划，归属和摘要异常须拦截。
 
 import (
 	"errors"
 	"fmt"
 	"strings"
 
-	"DysonSphereBox/helper/modDependence/installer/artifactlayout"
-	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
-	"DysonSphereBox/helper/modDependence/installer/v2/installplan"
+	"DysonSphereBox/helper/modDependence/engine/domain"
 )
 
 // ErrManagedFileMissing 职责：标识复用范围内仅缺失非配置受管文件的情况。
 // 使用：安装器通过 errors.Is 判断是否可以重新规划该组件。
 // 边界：来源、归属、摘要或路径异常均不包装此错误，重新规划仍须通过正常预检。
 var ErrManagedFileMissing = errors.New("受管文件缺失")
-
-// Target 职责：表达本次复制前允许观察到的旧状态。使用：冲突预检和最终写入。边界：不能用空摘要认领第三方文件。
-type Target struct {
-	// Before 是移出旧来源后、复制之前的预期摘要。
-	Before string
-	// Owned 仅指同一安装组件或其同源前版。
-	Owned bool
-	// Foreign 和 Shared 防止静默移交其他组件和共享依赖。
-	Foreign, Shared bool
-	// Config 永远不会被安装器接管。
-	Config bool
-}
-
-// InspectRemote 职责：评估安装器对该文件的处置权限。使用：预检时调用。边界：确认前不移除本机资源，配置和不属于自己的同内容文件不接管。
-func (p *Plan) InspectRemote(f installplan.File) (Target, error) {
-	var result Target
-	rel, err := Relative(p.Root, f.TargetPath)
-	if err != nil {
-		return result, err
-	}
-	if !installpath.Equal(f.RelativePath, rel) && !installpath.Equal(f.RelativePath, "BepInEx/"+rel) {
-		return result, fmt.Errorf("模组计划与游戏目标不一致：%s", rel)
-	}
-	if f.Sha256 == "" {
-		return result, fmt.Errorf("安装文件缺少摘要：%s", rel)
-	}
-	if err := p.remember(f.SourcePath, f.Sha256); err != nil {
-		return result, err
-	}
-	actual, err := Digest(f.TargetPath)
-	if err != nil {
-		return result, err
-	}
-	if err := p.remember(f.TargetPath, actual); err != nil {
-		return result, err
-	}
-	result.Before = actual
-	result.Config = IsConfig(rel)
-	if result.Config {
-		return result, nil
-	}
-	if !f.Tracked {
-		return result, fmt.Errorf("非配置文件缺少安装跟踪：%s", rel)
-	}
-	if p.Switching(f.TargetPath) {
-		result.Before = ""
-		return result, nil
-	}
-	key := installpath.NormalizeForCompare(f.TargetPath)
-	for _, r := range p.localPaths[key] {
-		paused, _ := p.LocalState(r.ItemID)
-		if !paused {
-			return result, fmt.Errorf("存在未经授权的本机模组归属：%s", rel)
-		}
-	}
-	for _, r := range p.marketPaths[key] {
-		if _, _, err := p.CheckMarketFile(r); err != nil {
-			return result, err
-		}
-		if r.ComponentKey == f.ComponentKey || Identity(f.ComponentKey) != "" && Identity(f.ComponentKey) == Identity(r.ComponentKey) {
-			result.Owned = true
-		} else {
-			result.Foreign = true
-			result.Shared = len(p.refs[r.ComponentKey]) > 1 || len(p.marketPaths[key]) > 1
-		}
-	}
-	if result.Foreign && actual == "" {
-		return result, fmt.Errorf("目标仍由其他组件登记，不能直接接管：%s", rel)
-	}
-	return result, nil
-}
 
 // activeReference 职责：查找仍在使用组件的未暂停主包。使用：核验共享文件和无文件依赖。边界：只读现有引用，不修改登记归属。
 func (v *Inventory) activeReference(component string) string {
@@ -103,15 +30,11 @@ func (v *Inventory) activeReference(component string) string {
 // reuseName 职责：将 Thunderstore 标识转换为可读的作者、模组名和版本。
 // 使用：仅用于复用失败提示。边界：未知格式保留原标识，不参与归属判断。
 func reuseName(key string) string {
-	owner, name, ok := artifactlayout.SplitThunderstoreKey(key)
+	parsed, ok := domain.ParseThunderstoreKey(key)
 	if !ok {
 		return key
 	}
-	version := strings.TrimSpace(key[strings.LastIndex(key, ":")+1:])
-	if version == "" {
-		return owner + "-" + name
-	}
-	return fmt.Sprintf("%s-%s (v%s)", owner, name, strings.TrimPrefix(version, "v"))
+	return fmt.Sprintf("%s-%s (v%s)", parsed.Namespace, parsed.Name, strings.TrimPrefix(parsed.Version, "v"))
 }
 
 // CheckReuse 职责：核验主包及其全部关联组件，包括登记在其他包名下的共享文件。
@@ -120,7 +43,7 @@ func (p *Plan) CheckReuse(key string) error {
 	return p.checkReuse(key, true)
 }
 
-// CheckComponentReuse 职责：只核验指定组件自身的受管文件。
+// CheckComponentReuse 职责：核验指定组件的受管文件和未接管目标。
 // 使用：批次中每个组件分别预检。边界：依赖可能已规划补齐但尚未写盘，仍须检查来源和暂停状态。
 func (p *Plan) CheckComponentReuse(key string) error {
 	return p.checkReuse(key, false)
@@ -184,6 +107,13 @@ func (p *Plan) checkReuse(key string, includeDependencies bool) error {
 	if blocked != nil {
 		return blocked
 	}
+	untrackedMissing, err := p.checkUntrackedReuse(key, includeDependencies)
+	if err != nil {
+		return err
+	}
+	if missing == nil {
+		missing = untrackedMissing
+	}
 	if missing != nil {
 		return missing
 	}
@@ -195,12 +125,11 @@ func (p *Plan) checkReuse(key string, includeDependencies bool) error {
 
 // CheckVersion 职责：同源升级前连同旧版独有文件一起预检。使用：所有组件写入之前调用。边界：变更过的旧版不得自动删除。
 func (p *Plan) CheckVersion(component string) error {
-	id := Identity(component)
-	if id == "" {
+	if _, valid := domain.ParseThunderstoreKey(component); !valid {
 		return nil
 	}
 	for key, rows := range p.marketFiles {
-		if Identity(key) != id || strings.EqualFold(component, key) {
+		if !domain.SamePackage(key, component) || strings.EqualFold(component, key) {
 			continue
 		}
 		for _, r := range rows {

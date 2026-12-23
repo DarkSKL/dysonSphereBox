@@ -1,14 +1,15 @@
 package remote
 
 // 文件职责：维护 BepInEx 安装缓存目录的解析规则。
-// 使用：InstallBepInEx 下载或解压 Thunderstore BepInEx 包前调用，用于定位可复用缓存目录。
+// 使用：框架安装下载或解压 Thunderstore BepInEx 包前调用，用于定位可复用缓存目录。
 // 边界：只返回当前可执行文件旁的缓存路径，不负责创建目录、清理缓存或决定是否复用下载文件。
 
 import (
-	"DysonSphereBox/helper/modDependence/fileops"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"DysonSphereBox/helper/modDependence/fileops"
 )
 
 const (

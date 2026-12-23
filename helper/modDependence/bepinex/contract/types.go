@@ -13,6 +13,8 @@ type BepInExStatus struct {
 	GameDir string `json:"gameDir"`
 	// Installed 职责：表示所有必需文件和 Doorstop 配置是否就绪；使用：安装器据此决定跳过或继续安装；边界：不代表 Nebula 或其他 Mod 已安装。
 	Installed bool `json:"installed"`
+	// CanClearMissingRecords 职责：提示当前根的残留登记可单独清理；使用：设置页 GetStatus；边界：提交时重新验证文件和备份状态。
+	CanClearMissingRecords bool `json:"canClearMissingRecords,omitempty"`
 	// BepInExDir 职责：记录 BepInEx 子目录路径；使用：前端状态展示和日志定位；边界：目录可能不存在，需结合 Installed 判断。
 	BepInExDir string `json:"bepInExDir"`
 	// MissingFiles 职责：列出缺失或无效的关键项；使用：服务层返回给前端展示阻塞原因；边界：只包含 BepInEx 和 Doorstop 相关项。
@@ -34,7 +36,7 @@ type BepInExStatus struct {
 
 // BepInExPackage 表示可安装的 BepInEx Thunderstore 包信息。
 // 职责：承载远端 BepInEx 包的下载地址、版本号和依赖信息。
-// 使用：InstallBepInEx 下载最新 Thunderstore 包并写入安装结果时使用。
+// 使用：框架安装下载最新 Thunderstore 包并写入安装结果时使用。
 // 边界：只描述选中的 active 版本，不包含完整 Thunderstore 包索引。
 type BepInExPackage struct {
 	// Owner 职责：记录 Thunderstore 包作者；使用：构造缓存文件名和日志；边界：不参与本地目录命名安全校验。
@@ -83,7 +85,7 @@ type BepInExInstallResult struct {
 type BepInExUninstallResult struct {
 	// GameDir 职责：记录卸载目标游戏目录；使用：日志和前端展示；边界：路径已在卸载前校验。
 	GameDir string `json:"gameDir"`
-	// Removed 职责：表示本次调用是否删除过文件；使用：前端区分已卸载和无操作；边界：BepInEx 已安装但无文件可删时同样为 true。
+	// Removed 职责：表示本次调用是否删除过文件；使用：前端展示实际卸载结果；边界：只清理登记时为 false。
 	Removed bool `json:"removed"`
 	// Skipped 职责：表示未发现可卸载内容；使用：前端展示跳过提示；边界：跳过不代表错误。
 	Skipped bool `json:"skipped"`

@@ -41,7 +41,7 @@ import PageTransition from '../../components/layout/page-transition.vue'
 import type {ResourceCardTone} from '../../types/environment'
 import {backupHint, isBackedUpPackage, localBackupHint} from '../../services/installed-mod-repository'
 import {eventBus} from '../../utils/event-bus'
-import {useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
+import {canRecoverMissingModMirror, missingModMirrorHint, useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
 import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmentDialogs'
 import {type EnvironmentTabId, useEnvironmentState} from '../../composables/dysonSphere/useEnvironmentState'
 import {useInstalledModState} from '../../composables/dysonSphere/useInstalledModState'
@@ -192,16 +192,11 @@ const modNotice = computed(() => {
   return ''
 })
 
-const refreshBepInExReady = async (): Promise<void> => {
-  if (!hasGameDirectory.value) {
-    isBepInExReady.value = false
-    return
-  }
-  try {
-    isBepInExReady.value = (await getBepInExStatus()).installed
-  } catch {
-    isBepInExReady.value = false
-  }
+const refreshBepInExReady = async (isCurrent: () => boolean): Promise<void> => {
+  const ready = hasGameDirectory.value
+    ? await getBepInExStatus().then(status => status.installed, () => false)
+    : false
+  if (isCurrent()) isBepInExReady.value = ready
 }
 
 // =============== 卡片状态 ===============
@@ -222,9 +217,13 @@ const stateTone = (state: string): ResourceCardTone => {
 }
 
 const isOperating = (resourceId: string): boolean => operatingEnvResourceIds.value.includes(resourceId)
-const canToggleMod = (mod: environment.EnvironmentModItem): boolean => mod.supported && !isBackedUpPackage(mod) && !isOperating(mod.id)
+const canSelectMod = (mod: environment.EnvironmentModItem): boolean => !isBackedUpPackage(mod) && !canRecoverMissingModMirror(mod)
+const canClickMod = (mod: environment.EnvironmentModItem): boolean => (
+  (mod.supported || mod.state === 'missing' || mod.state === 'conflict') && !isBackedUpPackage(mod) && !isOperating(mod.id)
+)
 const modTone = (mod: environment.EnvironmentModItem): ResourceCardTone => {
   if (isBackedUpPackage(mod)) return 'disabled'
+  if (mod.state === 'missing' || mod.state === 'conflict') return mod.state
   if (!mod.supported) {
     return 'unsupported'
   }
@@ -232,6 +231,8 @@ const modTone = (mod: environment.EnvironmentModItem): ResourceCardTone => {
 }
 const modStatus = (mod: environment.EnvironmentModItem): string => {
   if (isBackedUpPackage(mod)) return '已备份'
+  if (canRecoverMissingModMirror(mod)) return '待恢复'
+  if (mod.state === 'missing' || mod.state === 'conflict') return stateLabel(mod.state)
   if (!mod.supported) {
     return '不支持'
   }
@@ -278,6 +279,10 @@ const formatPlainModDescription = (raw?: string): string => {
 
 const modCardTitle = (mod: environment.EnvironmentModItem): string => {
   if (isBackedUpPackage(mod)) return localBackupHint
+  if (canRecoverMissingModMirror(mod)) return `客户端镜像已丢失。点击从原游戏目录恢复。${missingModMirrorHint}`
+  if (mod.state === 'missing' || mod.state === 'conflict') {
+    return [mod.warning, '点击查看同步修复和禁用选项。'].filter(Boolean).join('\n')
+  }
   const base = mod.installerManaged && mod.supported
     ? '当前由模组市场管理。点击可确认备份并切换到本机资源。'
     : mod.warning || formatPlainModDescription(mod.description).trim() || mod.name
@@ -381,16 +386,14 @@ const searchDependencyInModPage = (query: string): void => {
 const packTitle = (pack: contract.InstalledPackageSummary): string => pack.displayName || pack.name || pack.packageKey
 
 // =============== 市场更新冲突恢复入口 ===============
-// 说明：当某个市场模组更新停留在冲突态且用户选择暂不处理时，在分区顶部与详情底部保留直接处理或放弃入口，避免全局操作长期锁定。
-const conflictedUpdateTask = computed(() => (
-  Object.values(updateTasks).find((task) => Boolean(task.conflict)) ?? null
+// 说明：分区顶部和详情保留处理或放弃入口，暂缓单个模组更新不影响其它包。
+const conflictedUpdateTasks = computed(() => (
+  Object.values(updateTasks).filter(task => Boolean(task.conflict))
 ))
-const conflictedUpdateTitle = computed(() => {
-  const task = conflictedUpdateTask.value
-  if (!task) return ''
-  const pack = installedPackages.value.find((item) => item.packageKey === task.packageKey)
-  return pack ? packTitle(pack) : task.packageKey
-})
+const conflictedUpdateTitle = (key: string): string => {
+  const pack = installedPackages.value.find(item => item.packageKey === key)
+  return pack ? packTitle(pack) : key
+}
 const renderedPackageUpdateTask = computed(() => (
   renderedInstalledPackage.value ? updateTasks[renderedInstalledPackage.value.packageKey] ?? null : null
 ))
@@ -404,7 +407,7 @@ const lastSelectedId = ref('')
 
 const selectableIdsForTab = (tab: EnvironmentTabId): string[] => {
   if (tab === 'mods') {
-    return mods.value.filter(item => !isBackedUpPackage(item)).map(item => item.id)
+    return mods.value.filter(canSelectMod).map(item => item.id)
   }
   if (tab === 'blueprints') {
     return [
@@ -432,7 +435,7 @@ const enterSelectionMode = (initialId?: string): void => {
   if (isBatchDeleting.value) {
     return
   }
-  if (initialId && activeTab.value === 'mods' && localBackupIds.value.has(initialId)) return
+  if (initialId && activeTab.value === 'mods' && !activeSelectableIds.value.includes(initialId)) return
   if (!initialId && activeSelectableIds.value.length === 0) {
     return
   }
@@ -819,14 +822,18 @@ const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent):
     return
   }
   if (isSelectionMode.value) {
-    toggleSelectItem(mod.id, event)
+    if (canSelectMod(mod)) toggleSelectItem(mod.id, event)
     return
   }
   if (event.ctrlKey || event.metaKey) {
     enterSelectionMode(mod.id)
     return
   }
-  if (!canToggleMod(mod)) return
+  if (!canClickMod(mod) || contextMenu.openMissingModRepair(mod)) return
+  if (mod.state === 'missing' || mod.state === 'conflict') {
+    contextMenu.open(event, {kind: 'mod', mod})
+    return
+  }
   void env.toggleMod(mod).catch(ignoreReported)
 }
 
@@ -952,8 +959,7 @@ const syncLocalMods = async (): Promise<void> => {
   isSyncingModSources.value = true
   try {
     await Promise.all([env.syncEnvironmentResources('mod'), r2Panel.value?.syncProfiles()])
-    await installed.loadInstalledPackages(false)
-    await installed.checkUpdates(true)
+    await installed.loadInstalledPackages()
   } finally { isSyncingModSources.value = false }
 }
 
@@ -1226,14 +1232,32 @@ const handleSelectionKeydown = (event: KeyboardEvent): void => {
 }
 
 // =============== 生命周期 ===============
-// 说明：首次挂载恢复中断操作并加载模组；缓存页面重新激活时刷新概览与当前标签，
-//       因为模组页安装、卸载或设置页修改游戏目录都可能改变资源状态。
-const refreshCurrentView = async (): Promise<void> => {
-  const modsTasks = activeTab.value === 'mods'
-    ? [installed.loadInstalledPackages(), r2Panel.value?.refresh()]
-    : []
-  await Promise.all([env.refreshActiveTab(), ...modsTasks])
-  await refreshBepInExReady()
+// 说明：进入资源页先重试恢复，再读当前视图；离开期间完成的恢复只影响设备数据。
+let viewRevision = 0
+let recoveringRevision: number | undefined
+
+const refreshCurrentView = async (initial: boolean): Promise<void> => {
+  const revision = ++viewRevision
+  const isCurrent = (): boolean => isPageActive.value && revision === viewRevision
+  recoveringRevision = revision
+  await env.recoverInterruptedOperations(isCurrent)
+  if (!isCurrent()) return
+  recoveringRevision = undefined
+
+  if (initial) {
+    const installedReady = installed.loadInstalledPackages(activeTab.value === 'mods')
+    await env.loadOverview()
+    if (!isCurrent()) return
+    await Promise.all([env.loadMods(), installedReady])
+  } else {
+    const modsTasks = activeTab.value === 'mods'
+      ? [installed.loadInstalledPackages(), r2Panel.value?.refresh()]
+      : []
+    await Promise.all([env.refreshActiveTab(), ...modsTasks])
+  }
+  if (!isCurrent()) return
+  await refreshBepInExReady(isCurrent)
+  if (initial && isCurrent() && activeTab.value === 'blueprints') await env.loadBlueprints()
 }
 
 const openBlueprintInGenerator = (): void => {
@@ -1249,7 +1273,6 @@ const acceptLibraryNavigation = (): void => {
   if (tab === 'blueprints') currentBlueprintParentId.value = ''
   else modSearch.value = ''
 }
-let hasMounted = false
 let disposeFileDrop: (() => void) | null = null
 const registerFileDrop = (): void => {
   if (disposeFileDrop) return
@@ -1261,28 +1284,20 @@ const unregisterFileDrop = (): void => {
   disposeFileDrop?.()
   disposeFileDrop = null
 }
-onMounted(async () => {
+onMounted(() => {
   acceptLibraryNavigation()
   isPageActive.value = true
   window.addEventListener('keydown', handleSelectionKeydown)
   registerFileDrop()
-  await env.recoverInterruptedOperations()
-  // 进入页面后立即并发读取已安装市场模组并自动检测更新，不等待环境概览扫描完成。
-  const installedReady = installed.loadInstalledPackages(activeTab.value === 'mods')
-  await env.loadOverview()
-  await Promise.all([env.loadMods(), installedReady])
-  await refreshBepInExReady()
-  if (activeTab.value === 'blueprints') await env.loadBlueprints()
-  hasMounted = true
+  void refreshCurrentView(true)
 })
 
 onActivated(() => {
+  if (isPageActive.value) return
   acceptLibraryNavigation()
   isPageActive.value = true
   registerFileDrop()
-  if (hasMounted) {
-    void refreshCurrentView()
-  }
+  void refreshCurrentView(false)
 })
 
 onDeactivated(() => {
@@ -1296,11 +1311,14 @@ onDeactivated(() => {
   closeAssetContextMenu()
   resetSelectionState()
   isPageActive.value = false
+  viewRevision += 1
   isModDragActive.value = false
   modDragDepth = 0
 })
 
 onBeforeUnmount(() => {
+  isPageActive.value = false
+  viewRevision += 1
   window.removeEventListener('keydown', handleSelectionKeydown)
   unregisterFileDrop()
   if (searchTimer !== undefined) {
@@ -1314,7 +1332,7 @@ onBeforeUnmount(() => {
 watch(activeTab, (tab) => {
   closeAssetContextMenu()
   resetSelectionState()
-  if (tab === 'mods') {
+  if (tab === 'mods' && isPageActive.value && recoveringRevision !== viewRevision) {
     void installed.loadInstalledPackages()
   }
 })
@@ -1469,11 +1487,11 @@ watch(activeTab, (tab) => {
               :class="{'is-backed-up': isBackedUpPackage(mod)}"
               :badges="modCardBadges(mod)"
               :operating="isOperating(mod.id)"
-              :selectable="isSelectionMode && !isBackedUpPackage(mod)"
+              :selectable="isSelectionMode && canSelectMod(mod)"
               :selected="isCardSelected(mod.id)"
               :title="modCardTitle(mod)"
-              :aria-label="isBackedUpPackage(mod) || (!isSelectionMode && mod.installerManaged && mod.supported) ? mod.name + '，' + modCardTitle(mod) : undefined"
-              :aria-disabled="isSelectionMode ? isBackedUpPackage(mod) || isOperating(mod.id) : !canToggleMod(mod)"
+              :aria-label="isBackedUpPackage(mod) || (!isSelectionMode && (canRecoverMissingModMirror(mod) || mod.installerManaged && mod.supported)) ? mod.name + '，' + modCardTitle(mod) : undefined"
+              :aria-disabled="isSelectionMode ? !canSelectMod(mod) || isOperating(mod.id) : !canClickMod(mod)"
               @click="handleModClick(mod, $event)"
               @contextmenu="contextMenu.open($event, {kind: 'mod', mod})"
             >
@@ -1487,8 +1505,8 @@ watch(activeTab, (tab) => {
             <span class="ml-auto flex items-center gap-3">
               <n-button
                 v-if="hasThunderstorePackages"
-                text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation"
-                title="检查已安装模组的可用更新" @click="installed.checkUpdates(true, true)"
+                text size="tiny" :loading="isCheckingUpdates" :disabled="hasActiveOperation || isCheckingUpdates"
+                title="检查已安装模组的可用更新" @click="installed.checkUpdates(true)"
               >
                 <template #icon><RefreshCw :size="12" :stroke-width="1.8" /></template>
                 {{ isCheckingUpdates ? '检查中…' : '检查更新' }}
@@ -1496,15 +1514,15 @@ watch(activeTab, (tab) => {
               <button type="button" class="environment-section-link" @click="router.push('/dysonSphere/mod')">浏览市场</button>
             </span>
           </h2>
-          <div v-if="conflictedUpdateTask" class="environment-notice" role="status">
+          <div v-for="task in conflictedUpdateTasks" :key="task.targetKey" class="environment-notice" role="status">
             <AlertCircle :size="15" :stroke-width="1.8" />
-            <span>模组「{{ conflictedUpdateTitle }}」更新遇到文件冲突，处理或放弃后可继续其它模组操作。</span>
+            <span>模组「{{ conflictedUpdateTitle(task.packageKey) }}」有待处理的文件冲突，可稍后处理。</span>
             <n-button
               size="tiny"
               type="primary"
               secondary
-              :disabled="conflictedUpdateTask.requesting"
-              @click="installed.repairPackageUpdate(conflictedUpdateTask.packageKey)"
+              :disabled="hasActiveOperation"
+              @click="installed.repairPackageUpdate(task.packageKey)"
             >
               处理冲突
             </n-button>
@@ -1512,10 +1530,10 @@ watch(activeTab, (tab) => {
               size="tiny"
               type="error"
               secondary
-              :loading="conflictedUpdateTask.requesting"
-              @click="installed.abandonPackageUpdate(conflictedUpdateTask.packageKey)"
+              :disabled="hasActiveOperation"
+              @click="installed.abandonPackageUpdate(task.packageKey)"
             >
-              放弃更新
+              放弃本次操作
             </n-button>
           </div>
           <div v-if="!isLoadingInstalledPackages && filteredInstalledPackages.length === 0" class="environment-empty is-compact">
@@ -2260,7 +2278,7 @@ watch(activeTab, (tab) => {
             <n-button
               type="primary"
               secondary
-              :disabled="renderedPackageUpdateTask.requesting"
+              :disabled="hasActiveOperation"
               @click="selectedInstalledPackage && installed.repairPackageUpdate(selectedInstalledPackage.packageKey)"
             >
               处理冲突
@@ -2268,10 +2286,10 @@ watch(activeTab, (tab) => {
             <n-button
               type="error"
               secondary
-              :loading="renderedPackageUpdateTask.requesting"
+              :disabled="hasActiveOperation"
               @click="selectedInstalledPackage && installed.abandonPackageUpdate(selectedInstalledPackage.packageKey)"
             >
-              放弃更新
+              放弃本次操作
             </n-button>
           </template>
           <n-button

@@ -6,6 +6,8 @@ package environment
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -19,15 +21,40 @@ import (
 	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
-// 职责：限制单份清单的读取量。使用：ZIP 和磁盘读取共同遵守。边界：不限制同包其它文件的大小。
-const modManifestLimit = 256 << 10
-
 // 职责：保存单个真实来源和相对路径。使用：目录项仅用于识别外壳，普通文件再补充目标。边界：压缩条目只在 Reader 关闭前访问。
 type layoutFile struct {
 	abs, rel     string
 	directory    bool
-	archive      *zip.File
+	archive      *layoutZipEntry
 	bucket, rest string
+}
+
+// 职责：保存单一 ZIP 条目的正文校验与摘要。使用：预览的包内去重、布局去重及最终检查。边界：不缓存普通文件正文。
+type layoutZipEntry struct {
+	entry    *zip.File
+	verified bool
+	sum      string
+}
+
+// 职责：获取并缓存 ZIP 条目的已校验摘要。使用：原始路径及实际落点的重复内容比较。边界：读取失败时不登记证据。
+func (entry *layoutZipEntry) digest() (string, error) {
+	if entry.sum == "" {
+		sum, err := packagecheck.ZipDigest(entry.entry)
+		if err != nil {
+			return "", err
+		}
+		entry.sum, entry.verified = sum, true
+	}
+	return entry.sum, nil
+}
+
+// 职责：逐块读取并核验 ZIP 正文。使用：读取清单或检查尚未读过的条目。边界：遵守包内预算，错误带上归档路径。
+func (entry *layoutZipEntry) copyTo(out io.Writer) error {
+	if err := packagecheck.CopyZipEntry(context.Background(), entry.entry, out); err != nil {
+		return fmt.Errorf("ZIP 条目 %q 正文校验失败: %w", entry.entry.Name, err)
+	}
+	entry.verified = true
+	return nil
 }
 
 // 职责：保存单次解析结果。使用：入库读取普通外壳前缀，启用直接使用去重的原始路径。边界：不把磁盘路径暴露给预览。
@@ -40,7 +67,7 @@ type modLayout struct {
 // 职责：按来源延迟读取文件指纹。使用：同一目标出现多份来源时调用。边界：读取失败不能按相同内容放行。
 func (file layoutFile) digest() (string, error) {
 	if file.archive != nil {
-		return packagecheck.ZipDigest(file.archive)
+		return file.archive.digest()
 	}
 	sum, _, err := HashFile(file.abs)
 	return sum, err
@@ -48,43 +75,44 @@ func (file layoutFile) digest() (string, error) {
 
 // 职责：从原始条目读取有上限的清单。使用：预览、入库和游戏依赖扫描。边界：预览拒绝超限清单，磁盘上的历史大清单只跳过元数据解析。
 func (file layoutFile) manifestBytes() ([]byte, error) {
-	var stream io.ReadCloser
-	var err error
 	if file.archive != nil {
-		stream, err = file.archive.Open()
-	} else {
-		stream, err = os.Open(file.abs)
+		if file.archive.entry.UncompressedSize64 > packagecheck.MaxModManifestBytes {
+			return nil, fmt.Errorf("manifest.json 超过 256 KiB: %s", file.rel)
+		}
+		var raw bytes.Buffer
+		if err := file.archive.copyTo(&raw); err != nil {
+			return nil, err
+		}
+		return raw.Bytes(), nil
 	}
+	stream, err := os.Open(file.abs)
 	if err != nil {
 		return nil, err
 	}
 	defer stream.Close()
-	raw, err := io.ReadAll(io.LimitReader(stream, modManifestLimit+1))
-	if len(raw) > modManifestLimit {
-		if file.archive == nil {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("manifest.json 超过 256 KiB: %s", file.rel)
+	raw, err := io.ReadAll(io.LimitReader(stream, packagecheck.MaxModManifestBytes+1))
+	if len(raw) > packagecheck.MaxModManifestBytes {
+		return nil, nil
 	}
 	return raw, err
 }
 
-// 职责：检查原始条目预算与同名别名。使用：仅用于 ZIP 预览与市场上传。边界：本机和安装器解压使用通用预算。
-func modZipEntries(entries []*zip.File) ([]*zip.File, error) {
+// 职责：检查 ZIP 预览和市场上传的原始条目预算。使用：读取正文以前。边界：本机和安装器解压使用通用预算。
+func checkModZipBudget(entries []*zip.File) error {
 	if len(entries) > 2000 {
-		return nil, fmt.Errorf("ZIP 条目数量超过 2000")
+		return fmt.Errorf("ZIP 条目数量超过 2000")
 	}
 	if err := fileops.ValidateZipEntries(entries); err != nil {
-		return nil, err
+		return err
 	}
 	var total uint64
 	for _, entry := range entries {
 		total += entry.UncompressedSize64
 		if total > 512<<20 {
-			return nil, fmt.Errorf("ZIP 解压体积超过 512 MiB")
+			return fmt.Errorf("ZIP 解压体积超过 512 MiB")
 		}
 	}
-	return packagecheck.UniqueZipEntries(entries)
+	return nil
 }
 
 // 职责：从 ZIP 中收集与磁盘遍历等价的条目。使用：压缩包只读预览。边界：保留显式空目录对外壳的影响，关闭前完成内容比对。
@@ -94,7 +122,23 @@ func inspectZipSource(filename string) (ModPackageInspection, error) {
 		return ModPackageInspection{}, err
 	}
 	defer reader.Close()
-	entries, err := modZipEntries(reader.File)
+	return inspectZipEntries(reader.File)
+}
+
+// 职责：复用布局检查中产生的摘要与校验证据。使用：ZIP 预览和上传。边界：所有普通条目的正文通过后才交付结果。
+func inspectZipEntries(raw []*zip.File) (ModPackageInspection, error) {
+	if err := checkModZipBudget(raw); err != nil {
+		return ModPackageInspection{}, err
+	}
+	archiveFiles := make(map[*zip.File]*layoutZipEntry, len(raw))
+	for _, entry := range raw {
+		if !packagecheck.IsZipDirectory(entry) {
+			archiveFiles[entry] = &layoutZipEntry{entry: entry}
+		}
+	}
+	entries, err := packagecheck.UniquePortableZipEntriesWithDigest(context.Background(), raw, func(entry *zip.File) (string, error) {
+		return archiveFiles[entry].digest()
+	})
 	if err != nil {
 		return ModPackageInspection{}, err
 	}
@@ -114,8 +158,8 @@ func inspectZipSource(filename string) (ModPackageInspection, error) {
 				break
 			}
 			current := path.Join(parent, part)
-			if i == len(parts)-1 && !fileops.IsZipDirectoryEntry(entry, name) {
-				files = append(files, layoutFile{rel: current, archive: entry})
+			if file := archiveFiles[entry]; i == len(parts)-1 && file != nil {
+				files = append(files, layoutFile{rel: current, archive: file})
 				break
 			}
 			key := strings.ToLower(current)
@@ -127,7 +171,17 @@ func inspectZipSource(filename string) (ModPackageInspection, error) {
 		}
 	}
 	layout, err := inspectLayout(files)
-	return layout.inspection, err
+	if err != nil {
+		return layout.inspection, err
+	}
+	for _, entry := range entries {
+		if file := archiveFiles[entry]; file != nil && !file.verified {
+			if err := file.copyTo(io.Discard); err != nil {
+				return ModPackageInspection{}, err
+			}
+		}
+	}
+	return layout.inspection, nil
 }
 
 // 职责：收集库目录、临时解压目录或单个 DLL。使用：入口按文件类型分派后调用。

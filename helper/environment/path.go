@@ -115,7 +115,7 @@ func (resolver Resolver) LibrarySubdir(kind string) (string, bool) {
 
 // ResolveLibraryPath 职责：将相对 appData 或相对类型子目录的库路径统一为绝对路径。
 // 使用：环境对账、启停删除、依赖检查和市场操作按资源类型定位库源时调用。
-// 边界：只做路径校验，不展开环境变量或探测磁盘；拒绝绝对路径、穿越和库根本身。
+// 边界：只做路径校验，不展开环境变量或探测磁盘；拒绝绝对路径、穿越、库根和模组的一级暂存路径。
 // 逻辑流：1. 校验类型与原始路径分段 => 2. 忽略大小写剥离一层类型前缀 => 3. 拼接后复核根目录边界。
 func (resolver Resolver) ResolveLibraryPath(kind, libraryPath string) (string, error) {
 	subdir, ok := resolver.LibrarySubdir(kind)
@@ -128,6 +128,10 @@ func (resolver Resolver) ResolveLibraryPath(kind, libraryPath string) (string, e
 	}
 	if first, rest, _ := strings.Cut(path, "/"); strings.EqualFold(first, subdir) {
 		path = rest
+	}
+	first, _, _ := strings.Cut(path, "/")
+	if subdir == "plugins" && IsModStagingName(strings.TrimRight(first, ". ")) {
+		return "", fmt.Errorf("模组暂存路径不能作为资源库项目: %q", libraryPath)
 	}
 	root, err := resolver.LibraryRoot(subdir)
 	if err != nil {

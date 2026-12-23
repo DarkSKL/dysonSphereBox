@@ -5,17 +5,16 @@ package environment
 // 边界：只读取包、资源库、游戏目录和安装记录，不执行启用、安装或删除。
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/environment"
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
+	"DysonSphereBox/helper/modDependence/engine/paths"
+	"DysonSphereBox/helper/modDependence/engine/registry"
 	"DysonSphereBox/helper/modDependence/fileops"
-	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
-	"DysonSphereBox/helper/modDependence/installer/v2/installstore"
-	v2Query "DysonSphereBox/helper/modDependence/installer/v2/query"
 	"DysonSphereBox/helper/modDependence/modownership"
 	environmentModel "DysonSphereBox/model/environment"
 	installedModel "DysonSphereBox/model/modDependence/installed"
@@ -55,45 +54,25 @@ func (service *EnvironmentManagerService) CheckModDependencies(required string, 
 	root := resolver.ResolveModRoot()
 	report := ModDependencyReport{BepInExRequired: required, Items: []ModDependencyItem{}}
 	if root.Path != "" {
-		status := bepinexStatus.CheckBepInExStatus(filepath.Dir(filepath.Dir(root.Path)))
+		status := bepinexStatus.CheckBepInExStatus(filepath.Dir(normalizeBepInExRoot(root.Path)))
 		report.BepInExInstalled, report.BepInExVersion = status.Installed, status.InstalledVersion
 	}
 	if len(dependencies) == 0 {
 		return report, nil
 	}
 
-	// 间接安装的组件不一定存在同名主包；有组件时按真实版本判断，旧主包键不能重新证明另一版本。
-	components, err := installstore.InstalledThunderstoreComponents()
-	if err != nil {
-		return report, err
-	}
+	bepRoot := normalizeBepInExRoot(root.Path)
 	status, err := modownership.ReadStatus(core.GLOBAL.DB)
 	if err != nil {
 		return report, err
 	}
-	remote, local, managed, err := service.currentDependencyFiles(normalizeBepInExRoot(root.Path))
+	files, err := service.currentDependencyFiles(bepRoot)
 	if err != nil {
 		return report, err
 	}
 	index := make(environment.ModDependencyIndex)
-	for identity, component := range components {
-		if !remote[component.ComponentKey] || status.PausedPackage(component.ComponentKey) {
-			delete(components, identity)
-			continue
-		}
-		index.AddInstalled(component.ComponentKey, component.Namespace, component.Name, component.Version)
-	}
-	installed, err := v2Query.ListInstalledPackageKeys()
-	if err != nil {
+	if err := service.addInstalledDependencies(index, files.remote, status); err != nil {
 		return report, err
-	}
-	for _, key := range installed {
-		if !remote[key] || status.PausedPackage(key) {
-			continue
-		}
-		if _, ok := components[modownership.Identity(key)]; !ok {
-			index.AddInstalled(key, "", "", "")
-		}
 	}
 
 	mods, err := service.ListMods("")
@@ -109,10 +88,14 @@ func (service *EnvironmentManagerService) CheckModDependencies(required string, 
 			return report, err
 		}
 		paused, _ := status.LocalState(mod.ID)
-		enabled := mod.State == environment.EnvironmentStateEnabled && !paused && local[mod.ID]
-		index.AddFiles(modRoot, mod.ID, enabled, nil)
+		enabled := mod.State == environment.EnvironmentStateEnabled && !paused && files.local[mod.ID]
+		index.AddFiles(modRoot, mod.ID, enabled, nil, files.sources[mod.ID])
 	}
-	index.AddFiles(root.Path, "", true, managed)
+	if bepRoot != "" {
+		for _, bucket := range []string{"plugins", "patchers", "monomod"} {
+			index.AddFiles(filepath.Join(bepRoot, bucket), "", true, files.managed, nil)
+		}
+	}
 
 	for _, raw := range dependencies {
 		id := environment.ParseModRequirement(raw)
@@ -130,62 +113,143 @@ func (service *EnvironmentManagerService) CheckModDependencies(required string, 
 	return report, nil
 }
 
-// currentDependencyFiles 职责：按当前游戏根核对安装组件和本机资源的实际文件，并标记不能当作外部模组重复识别的目录。
-// 使用：依赖检查读取一次两类清单。边界：不触碰其它游戏目录，不重新计算全库哈希，缺少记录或目标不能证明已启用。
-// 逻辑流：限定当前根 => 排除托管路径的外部回退 => 检查路径证据和普通文件 => 仅完整的组件或库项可用。
-func (service *EnvironmentManagerService) currentDependencyFiles(root string) (remote, local, managed map[string]bool, err error) {
-	if !filepath.IsAbs(root) {
-		return nil, nil, nil, nil
+// dependencyFiles 保存当前游戏目录下的依赖证据。
+// 职责：按完整组件键、库项和目标路径索引；使用：依赖报告；边界：内容核验失败的来源不计为安装。
+type dependencyFiles struct {
+	// remote 按完整组件键记录市场文件是否全部可核实。
+	remote map[string]bool
+	// local 按库项记录所有已同步文件是否仍匹配。
+	local map[string]bool
+	// managed 记录注册目标及归属目录，避免按裸文件再次识别。
+	managed map[string]bool
+	// sources 记录每个库项实际同步到游戏侧并仍匹配的来源文件。
+	sources map[string]map[string]bool
+}
+
+// addInstalledDependencies 职责：本根可核实文件还需有活动稳定引用；使用：依赖报告；边界：历史空组件键仅以本包登记兜底。
+func (service *EnvironmentManagerService) addInstalledDependencies(index environment.ModDependencyIndex, present map[string]bool, status modownership.Status) error {
+	if len(present) == 0 {
+		return nil
 	}
-	var installed []installedModel.ModInstalledFile
-	if err := core.GLOBAL.DB.Select("package_key", "component_key", "target_path", "relative_path", "file_size").Find(&installed).Error; err != nil {
-		return nil, nil, nil, err
+	installed, err := registry.ListInstalledPackageKeys()
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool, len(installed))
+	for _, key := range installed {
+		active[key] = true
+	}
+	var refs []installedModel.ModInstalledPackageComponent
+	if err := core.GLOBAL.DB.Select("package_key", "component_key").Order("component_key, package_key").Find(&refs).Error; err != nil {
+		return err
+	}
+	added := make(map[string]bool)
+	for _, ref := range refs {
+		key := ref.ComponentKey
+		if !added[key] && active[ref.PackageKey] && present[key] && !status.PausedPackage(key) {
+			index.AddInstalled(key, "", "", "")
+			added[key] = true
+		}
+	}
+	for _, key := range installed {
+		if present[key] && !added[key] && !status.PausedPackage(key) {
+			index.AddInstalled(key, "", "", "")
+		}
+	}
+	return nil
+}
+
+// currentDependencyFiles 职责：批量检查当前根的目标路径和摘要；使用：依赖报告；边界：跨根登记、已修改文件和现有配置均不能证明依赖就绪。
+// 逻辑流：先登记已保护的完整目标，再逐组件或库项核对非配置文件；任意缺失或不匹配的文件使该组不可用。
+func (service *EnvironmentManagerService) currentDependencyFiles(root string) (dependencyFiles, error) {
+	files := dependencyFiles{
+		remote: make(map[string]bool), local: make(map[string]bool),
+		managed: make(map[string]bool), sources: make(map[string]map[string]bool),
+	}
+	if !filepath.IsAbs(root) {
+		return files, nil
+	}
+	db := core.GLOBAL.DB
+	if db == nil {
+		return files, fmt.Errorf("环境管理数据库未初始化")
+	}
+	var marketFiles []installedModel.ModInstalledFile
+	if err := db.Select("package_key", "component_key", "target_path", "relative_path", "sha256").Find(&marketFiles).Error; err != nil {
+		return files, err
 	}
 	var synced []environmentModel.EnvSyncedFile
-	if err := core.GLOBAL.DB.Select("item_id", "kind", "target_path", "target_root_path", "relative_path", "file_size").Where("kind = ?", "mod").Find(&synced).Error; err != nil {
-		return nil, nil, nil, err
+	if err := db.Select("item_id", "kind", "source_path", "target_path", "target_root_path", "relative_path", "sha256").Where("kind = ?", "mod").Find(&synced).Error; err != nil {
+		return files, err
 	}
-
-	remote, local, managed = make(map[string]bool), make(map[string]bool), make(map[string]bool)
-	record := func(present map[string]bool, key, target string, size int64, valid bool) {
-		managed[installpath.NormalizeForCompare(target)] = true
-		// 登记文件即使缺失，目录中的旧清单也不能让暂停或损坏的来源重新成为已安装项。
-		if rel, e := filepath.Rel(filepath.Join(root, "plugins"), target); e == nil && filepath.IsLocal(rel) {
-			if folder, _, nested := strings.Cut(filepath.ToSlash(rel), "/"); nested {
-				managed[installpath.NormalizeForCompare(filepath.Join(root, "plugins", folder))] = true
-			}
-		}
-		if previous, seen := present[key]; seen && !previous {
-			return
-		}
-		if !valid {
-			present[key] = false
-			return
-		}
-		info, e := os.Lstat(target)
-		present[key] = e == nil && info.Mode().IsRegular() && (size <= 0 || info.Size() == size)
-	}
-	for _, file := range installed {
-		if !filepath.IsAbs(file.TargetPath) || !fileops.IsSubPath(root, file.TargetPath) {
-			continue
-		}
+	hashes := make(map[string]string)
+	library, libraryErr := (environment.Resolver{}).LibraryRoot("plugins")
+	for _, file := range marketFiles {
 		key := file.ComponentKey
 		if key == "" {
 			key = file.PackageKey
 		}
-		rel, e := modownership.MarketRelative(root, file)
-		if !modownership.IsConfig(rel) {
-			record(remote, key, file.TargetPath, file.FileSize, e == nil)
-		}
-	}
-	for _, file := range synced {
-		if !filepath.IsAbs(file.TargetPath) || !fileops.IsSubPath(root, file.TargetPath) {
+		rel, err := modownership.MarketRelative(root, file)
+		if modownership.IsConfig(rel) {
 			continue
 		}
-		rel, e := modownership.Relative(root, file.TargetPath)
-		if !modownership.IsConfig(rel) {
-			record(local, file.ItemID, file.TargetPath, file.FileSize, e == nil && service.syncedRecordTargetMatchesCurrentRoot(file, root))
+		service.markDependencyManaged(root, file.TargetPath, files.managed)
+		valid := err == nil && service.dependencyDigestMatches(file.TargetPath, file.Sha256, hashes)
+		service.recordDependencyCheck(files.remote, key, valid)
+	}
+	for _, file := range synced {
+		rel, err := modownership.Relative(root, file.TargetPath)
+		if modownership.IsConfig(rel) {
+			continue
+		}
+		service.markDependencyManaged(root, file.TargetPath, files.managed)
+		valid := err == nil && service.syncedRecordTargetMatchesCurrentRoot(file, root) &&
+			service.dependencyDigestMatches(file.TargetPath, file.SHA256, hashes)
+		service.recordDependencyCheck(files.local, file.ItemID, valid)
+		if valid && libraryErr == nil && modownership.CheckLibraryFile(library, file.SourcePath) == nil {
+			if files.sources[file.ItemID] == nil {
+				files.sources[file.ItemID] = make(map[string]bool)
+			}
+			files.sources[file.ItemID][paths.NormalizeForCompare(file.SourcePath)] =
+				service.dependencyDigestMatches(file.SourcePath, file.SHA256, hashes)
 		}
 	}
-	return remote, local, managed, nil
+	return files, nil
+}
+
+// markDependencyManaged 职责：排除当前根下已有登记的路径和所在模组目录；使用：独立游戏扫描；边界：不把旧根路径收入当前索引。
+func (service *EnvironmentManagerService) markDependencyManaged(root, target string, managed map[string]bool) {
+	if !filepath.IsAbs(target) || !fileops.IsSubPath(root, target) {
+		return
+	}
+	managed[paths.NormalizeForCompare(target)] = true
+	if relative, err := filepath.Rel(root, target); err == nil {
+		bucket, within, _ := strings.Cut(filepath.ToSlash(relative), "/")
+		if dir, _, nested := strings.Cut(within, "/"); nested {
+			managed[paths.NormalizeForCompare(filepath.Join(root, bucket, dir))] = true
+		}
+	}
+}
+
+// recordDependencyCheck 职责：合并同一组件的文件检查；使用：依赖证据索引；边界：后续正确文件不能掩盖先前失败。
+func (service *EnvironmentManagerService) recordDependencyCheck(index map[string]bool, key string, valid bool) {
+	previous, exists := index[key]
+	index[key] = valid && (!exists || previous)
+}
+
+// dependencyDigestMatches 职责：按文件完整摘要验证实际内容并复用当次读取；使用：市场文件和本机同步证据；边界：缺少摘要或文件视为不可用。
+func (service *EnvironmentManagerService) dependencyDigestMatches(target, expected string, hashes map[string]string) bool {
+	if !filepath.IsAbs(target) || expected == "" {
+		return false
+	}
+	key := paths.NormalizeForCompare(target)
+	actual, found := hashes[key]
+	if !found {
+		var err error
+		actual, err = modownership.Digest(target)
+		if err != nil {
+			actual = ""
+		}
+		hashes[key] = actual
+	}
+	return strings.EqualFold(actual, expected)
 }

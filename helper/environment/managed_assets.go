@@ -137,7 +137,7 @@ func scanManagedAssets(kind, keyword, targetID string) ([]ManagedAsset, error) {
 				return walkErr
 			}
 			if entry.IsDir() {
-				if path != root && isTemporaryEnvironmentDir(entry.Name()) {
+				if path != root && isCommonTemporaryEnvironmentDir(entry.Name()) {
 					return filepath.SkipDir
 				}
 				return nil

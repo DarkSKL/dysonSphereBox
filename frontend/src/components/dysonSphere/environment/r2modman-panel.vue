@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, toRef, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, toRef, watch} from 'vue'
 import {LockKeyhole, Package} from '@lucide/vue'
-import type {DropdownOption} from 'naive-ui'
+import {useMessage, type DropdownOption} from 'naive-ui'
 import type {r2modman} from '../../../../wailsjs/go/models'
 import {useR2ModmanState} from '../../../composables/dysonSphere/useR2ModmanState'
 import ResourceCard from './resource-card.vue'
@@ -16,21 +16,27 @@ const emit = defineEmits<{
   (event: 'profile-path', value: string): void
 }>()
 const state = useR2ModmanState(toRef(props, 'query'))
+const message = useMessage()
 const {
   profile, profiles, loading, hasLoaded, loadError, busy, operatingModName,
   profileReady, summary, filteredMods,
 } = state
 let pageActive = true
 const refresh = async (): Promise<void> => { await state.refresh() }
-const syncProfiles = async (): Promise<void> => { await state.syncProfiles() }
+const syncProfiles = async (): Promise<void> => {
+  invalidateModActions()
+  await state.syncProfiles()
+}
 // 说明：取消定位或切换失败时仍回报实际选中路径，让父下拉恢复真实选择。
 const selectProfile = async (path: string): Promise<void> => {
   if (!pageActive) return
+  invalidateModActions()
   await state.selectProfile(path)
   if (pageActive) emit('profile-path', profile.value?.path ?? '')
 }
 const selectDirectory = async (): Promise<void> => {
   if (!pageActive) return
+  invalidateModActions()
   await state.selectDirectory()
   if (pageActive) emit('profile-path', profile.value?.path ?? '')
 }
@@ -45,57 +51,90 @@ watch(() => profile.value?.path ?? '', (value) => emit('profile-path', value), {
 const detailName = ref('')
 const detailPath = ref('')
 const detailVisible = ref(false)
-// 说明：普通依赖包可以联动禁用；确认框保留完整包标识，提交时不会根据后来变化的列表扩大范围。
-const disabling = ref<{path: string, name: string, names: string[], labels: string[]} | null>(null)
 const detailMod = computed(() => profile.value?.path === detailPath.value
   ? state.mods.value.find((mod) => mod.name === detailName.value) ?? null : null)
 const isModLocked = (mod: r2modman.Mod): boolean => !mod.canManage || (mod.enabled && !mod.canDisable)
 const modLockReason = (mod: r2modman.Mod): string => mod.warning || (mod.enabled ? mod.disableReason : '') || ''
 const openDetail = (path: string, name: string): void => {
   if (!pageActive || busy.value) return
+  invalidateConfirmation()
   detailPath.value = path
   detailName.value = name
   detailVisible.value = true
 }
+
+// =============== 确认与快照绑定 ===============
+// 说明：用同一次读取的 Profile、列表和包对象标识目标。同路径重新同步也会换掉快照。
+interface ProfileModTarget {
+  profile: r2modman.Profile
+  mods: r2modman.Mod[]
+  mod: r2modman.Mod
+}
+type Confirmation = ProfileModTarget & {confirm: () => Promise<void>} & (
+  {kind: 'remove'} | {kind: 'disable', names: string[], labels: string[]}
+)
+const confirmation = shallowRef<Confirmation | null>(null)
+const removal = computed(() => confirmation.value?.kind === 'remove' ? confirmation.value : null)
+const disabling = computed(() => confirmation.value?.kind === 'disable' ? confirmation.value : null)
+
+const captureTarget = (path: string, mod: r2modman.Mod): ProfileModTarget | undefined => {
+  const current = profile.value
+  if (current?.path === path && state.mods.value.includes(mod)) return {profile: current, mods: state.mods.value, mod}
+}
+const isCurrent = (target: ProfileModTarget): boolean => target.profile === profile.value && target.mods === state.mods.value
+const canConfirm = computed(() => {
+  const target = confirmation.value
+  if (!target || busy.value || loading.value || !profileReady.value || !isCurrent(target)) return false
+  return target.mod.canManage && (target.kind === 'remove' ? target.mod.canRemove : target.mod.enabled && target.mod.canDisable)
+})
+
+function invalidateConfirmation(): void {
+  if (!confirmation.value) return
+  confirmation.value = null
+  message.warning('原 Profile 确认已失效，请重新确认。')
+}
+
+const openConfirmation = (target: ProfileModTarget, kind: Confirmation['kind']): void => {
+  if (loading.value) {
+    message.warning('Profile 正在刷新，请刷新后重新确认。')
+    return
+  }
+  const confirm = async (): Promise<void> => {
+    if (!pageActive || confirmation.value !== pending || !canConfirm.value) return
+    confirmation.value = null
+    if (pending.kind === 'remove') await state.removeMod(pending.profile.path, pending.mod.name)
+    else await state.setModEnabled(pending.profile.path, pending.mod.name, false, pending.names)
+  }
+  const names = [target.mod.name, ...(target.mod.disableWith ?? [])]
+  const pending: Confirmation = kind === 'remove' ? {...target, kind, confirm} : {
+    ...target, kind, confirm, names,
+    labels: names.map(name => target.mods.find(item => item.name === name)?.displayName || name),
+  }
+  confirmation.value = pending
+}
+const updateConfirmationShow = (show: boolean): void => {
+  if (!show && !busy.value) confirmation.value = null
+}
+
 const toggleMod = async (path: string, mod: r2modman.Mod): Promise<void> => {
   if (!pageActive || busy.value || !profileReady.value) return
+  const target = captureTarget(path, mod)
+  if (!target) return
+  invalidateConfirmation()
   if (isModLocked(mod)) { openDetail(path, mod.name); return }
   if (mod.enabled && mod.disableWith?.length) {
-    const names = [mod.name, ...mod.disableWith]
-    disabling.value = {
-      path, name: mod.name, names,
-      labels: names.map((name) => state.mods.value.find((item) => item.name === name)?.displayName || name),
-    }
+    openConfirmation(target, 'disable')
     return
   }
   await state.setModEnabled(path, mod.name, !mod.enabled)
 }
 
-// 说明：依赖范围变化后关闭确认并由用户重新发起；真正的实盘范围仍由后端独立核对。
-const canConfirmDisable = computed(() => {
-  const target = disabling.value
-  if (!target || !profileReady.value || profile.value?.path !== target.path) return false
-  const mod = state.mods.value.find((item) => item.name === target.name)
-  if (!mod?.enabled || !mod.canDisable) return false
-  const names = [mod.name, ...(mod.disableWith ?? [])]
-  return names.length === target.names.length && names.every((name) => target.names.includes(name))
-})
-const confirmDisable = async (): Promise<void> => {
-  const target = disabling.value
-  if (!pageActive || busy.value || !target || !canConfirmDisable.value) return
-  if (await state.setModEnabled(target.path, target.name, false, target.names)) disabling.value = null
-}
-const updateDisableShow = (show: boolean): void => {
-  if (!show && !busy.value) disabling.value = null
-}
-
 // =============== 右键菜单与移除确认 ===============
-// 说明：菜单和确认框捕获原 Profile 路径；失活或版本变化后的异步菜单不得重新打开。
-const menu = ref<{show: boolean, x: number, y: number, path: string, name: string}>({
-  show: false, x: 0, y: 0, path: '', name: '',
+// 说明：菜单也绑定原快照，刷新或失活后拦截旧卡片的菜单选择。
+const menu = shallowRef<{show: boolean, x: number, y: number, target: ProfileModTarget | null}>({
+  show: false, x: 0, y: 0, target: null,
 })
-const menuMod = computed(() => profile.value?.path === menu.value.path
-  ? state.mods.value.find((mod) => mod.name === menu.value.name) ?? null : null)
+const menuMod = computed(() => menu.value.target && isCurrent(menu.value.target) ? menu.value.target.mod : null)
 const menuOptions = computed<DropdownOption[]>(() => [
   {key: 'detail', label: '查看详情', disabled: busy.value || !menuMod.value},
   {
@@ -108,63 +147,53 @@ const menuOptions = computed<DropdownOption[]>(() => [
   },
 ])
 let menuVersion = 0
-const closeMenu = (): void => { menuVersion += 1; menu.value.show = false }
+const closeMenu = (): void => {
+  menuVersion += 1
+  if (menu.value.show) menu.value = {...menu.value, show: false}
+}
+function invalidateModActions(): void {
+  closeMenu()
+  if (menu.value.target) menu.value = {...menu.value, target: null}
+  invalidateConfirmation()
+}
 const openMenu = async (event: MouseEvent, mod: r2modman.Mod): Promise<void> => {
   event.preventDefault()
   if (!pageActive || busy.value || !profile.value) return
-  const path = profile.value.path
-  closeMenu()
+  const target = captureTarget(profile.value.path, mod)
+  if (!target) return
+  invalidateModActions()
   const version = menuVersion
   await nextTick()
-  if (!pageActive || version !== menuVersion || busy.value || profile.value?.path !== path) return
-  menu.value = {show: true, x: event.clientX, y: event.clientY, path, name: mod.name}
+  if (!pageActive || version !== menuVersion || busy.value || !isCurrent(target)) return
+  menu.value = {show: true, x: event.clientX, y: event.clientY, target}
 }
-const removal = ref<{path: string, profileName: string, mod: r2modman.Mod} | null>(null)
-const canRemoveTarget = computed(() => {
-  const target = removal.value
-  if (!target || !profileReady.value || profile.value?.path !== target.path) return false
-  const mod = state.mods.value.find((item) => item.name === target.mod.name)
-  return Boolean(mod?.canManage && mod.canRemove)
-})
 const handleMenuSelect = async (key: string | number): Promise<void> => {
-  const path = menu.value.path
-  const mod = menuMod.value
+  const target = menu.value.target
   closeMenu()
-  if (!pageActive || busy.value || !mod || profile.value?.path !== path) return
+  if (!pageActive || busy.value || !target || !isCurrent(target)) return
+  menu.value = {...menu.value, target: null}
+  const {profile: {path}, mod} = target
   if (key === 'detail') openDetail(path, mod.name)
   else if (key === 'toggle') await toggleMod(path, mod)
   else if (key === 'remove' && profileReady.value && mod.canManage && mod.canRemove) {
-    removal.value = {path, profileName: profile.value.name, mod}
+    openConfirmation(target, 'remove')
   }
-}
-const confirmRemove = async (): Promise<void> => {
-  const target = removal.value
-  if (!pageActive || !target || busy.value || !canRemoveTarget.value) return
-  if (await state.removeMod(target.path, target.mod.name)) removal.value = null
-}
-const updateRemovalShow = (show: boolean): void => {
-  if (!show && !busy.value) removal.value = null
 }
 
 // =============== 缓存页生命周期 ===============
 // 说明：激活只合并缓存读取；失活关闭浮层，已授权写入可完成但不会重开交互。
 watch(busy, (value) => { if (value) closeMenu() }, {flush: 'sync'})
-watch(() => profile.value?.path, () => {
-  closeMenu()
-  detailVisible.value = false
-  removal.value = null
-  disabling.value = null
-})
+watch([profile, state.mods], invalidateModActions, {flush: 'sync'})
+watch(loading, (reading) => { if (reading) invalidateModActions() }, {flush: 'sync'})
+watch(() => profile.value?.path, () => { detailVisible.value = false })
 onMounted(() => { void refresh() })
 onActivated(() => { pageActive = true; void refresh() })
 onDeactivated(() => {
   pageActive = false
-  closeMenu()
+  invalidateModActions()
   detailVisible.value = false
-  removal.value = null
-  disabling.value = null
 })
-onBeforeUnmount(() => { pageActive = false; closeMenu(); emit('busy', false) })
+onBeforeUnmount(() => { pageActive = false; invalidateModActions(); emit('busy', false) })
 </script>
 
 <template>
@@ -254,12 +283,12 @@ onBeforeUnmount(() => { pageActive = false; closeMenu(); emit('busy', false) })
 
   <!-- ~ 依赖联动禁用 -->
   <!-- * 说明：列出禁用当前包时受影响的全部启用模组 -->
-  <!-- * 交互：确认后一次禁用，取消保持原状；依赖范围变化时禁止提交旧确认 -->
+  <!-- * 交互：确认后一次禁用，取消保持原状；刷新或换包后须重新确认 -->
   <!-- * 依赖：disableWith 和 SetModEnabled；边界：不影响未列出的包，不处理框架文件 -->
   <n-modal
     :show="Boolean(disabling)" preset="card" title="联动禁用模组"
     :style="{width: 'min(480px, calc(100vw - 32px))'}"
-    :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="updateDisableShow"
+    :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="updateConfirmationShow"
   >
     <p>存在依赖关系，将一起禁用以下模组：</p>
     <ul class="r2modman-dependencies">
@@ -267,32 +296,32 @@ onBeforeUnmount(() => { pageActive = false; closeMenu(); emit('busy', false) })
     </ul>
     <template #footer>
       <div class="flex justify-end gap-2">
-        <n-button :disabled="busy" @click="updateDisableShow(false)">取消</n-button>
-        <n-button type="primary" :loading="busy" :disabled="busy || !canConfirmDisable" @click="confirmDisable">全部禁用</n-button>
+        <n-button :disabled="busy" @click="updateConfirmationShow(false)">取消</n-button>
+        <n-button type="primary" :disabled="!canConfirm" v-bind="{onClick: disabling?.confirm}">全部禁用</n-button>
       </div>
     </template>
   </n-modal>
 
   <!-- ~ Profile 写入确认 -->
   <!-- * 说明：移除显示捕获的目标 Profile 与路径 -->
-  <!-- * 交互：确认期间禁用按钮和关闭；失败通过 toast 提示并恢复缓存 -->
+  <!-- * 交互：确认后关闭弹窗并开始写入，失败时提示并重读缓存 -->
   <!-- * 依赖：RemoveMod；备份与依赖约束由后端执行 -->
   <!-- * 边界：确认只作用于原目标，Profile 变化后必须重新发起 -->
   <n-modal
     :show="Boolean(removal)" preset="card" title="移除 Profile 模组"
     class="r2modman-modal" :style="{width: 'min(520px, calc(100vw - 32px))'}"
-    :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="updateRemovalShow"
+    :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="updateConfirmationShow"
   >
     <template v-if="removal">
       <p>将“{{ removal.mod.displayName || removal.mod.name }}”从此 Profile 移除，盒子会保留备份。</p>
-      <p>这会更改 r2modman 中的 Profile“{{ removal.profileName }}”。存在已安装依赖者时将阻止移除。</p>
-      <p class="r2modman-path type-mono">{{ removal.path }}</p>
+      <p>这会更改 r2modman 中的 Profile“{{ removal.profile.name }}”。存在已安装依赖者时将阻止移除。</p>
+      <p class="r2modman-path type-mono">{{ removal.profile.path }}</p>
 
     </template>
     <template #footer>
       <div class="flex flex-wrap justify-end gap-2">
-        <n-button :disabled="busy" @click="updateRemovalShow(false)">取消</n-button>
-        <n-button type="error" :disabled="busy || !canRemoveTarget" @click="confirmRemove">确认从此 Profile 移除</n-button>
+        <n-button :disabled="busy" @click="updateConfirmationShow(false)">取消</n-button>
+        <n-button type="error" :disabled="!canConfirm" v-bind="{onClick: removal?.confirm}">确认从此 Profile 移除</n-button>
       </div>
     </template>
   </n-modal>

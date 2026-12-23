@@ -312,7 +312,7 @@ func (idx *ImportIndex) PrepareImport(r api.ResourceSummaryDTO, code string, fil
 			}
 			if len(status.Mismatch) == 0 && (len(old.TargetIDs) == 0 || old.sameObjects(status.Existing)) {
 				same := old.MatchesVersion(r.VersionNumber, plan.SHA256) && old.directory() == plan.directory() && strings.EqualFold(old.TreeSHA256, plan.TreeSHA256)
-				if len(status.Missing) == 0 && same {
+				if len(status.Missing) == 0 && same && (r.ResourceType != "mod" || old.matchesModCopy(old.TargetPaths)) {
 					plan.Reused, plan.Preserved = true, false
 					plan.TargetPaths = old.TargetPaths
 					return plan, plan.CheckTargets()

@@ -23,6 +23,8 @@ type ModRequirement struct {
 	Name string
 	// Version 职责：记录最低要求或实际版本。使用：核对候选是否达标。边界：缺少实际版本时无法核实版本要求。
 	Version string
+	// compound 职责：保留连字符格式中的完整作者与包名拼写；使用：依赖匹配；边界：无法唯一拆分时借助实际清单确认。
+	compound string
 }
 
 // ParseModRequirement 职责：解析 Thunderstore 键和作者-名称-版本形式。使用：清单、安装记录与外部依赖输入。
@@ -32,25 +34,44 @@ func ParseModRequirement(raw string) ModRequirement {
 	if source, rest, ok := strings.Cut(value, ":"); ok && strings.EqualFold(source, "thunderstore") {
 		value = rest
 	}
-	owner, name, version := "", value, ""
-	if first, rest, ok := strings.Cut(value, ":"); ok {
-		owner = first
-		name, version, _ = strings.Cut(rest, ":")
-	} else if first, rest, ok := strings.Cut(value, "-"); ok {
-		owner, name = first, rest
-		for i, r := range rest {
-			if r != '-' {
-				continue
-			}
-			suffix := strings.TrimSpace(rest[i+1:])
-			number := strings.TrimLeft(suffix, "vV")
-			if len(number) > 0 && number[0] >= '0' && number[0] <= '9' {
-				name, version = rest[:i], suffix
-				break
+	if owner, rest, ok := strings.Cut(value, ":"); ok {
+		name, version, _ := strings.Cut(rest, ":")
+		return ModRequirement{Owner: strings.TrimSpace(owner), Name: strings.TrimSpace(name), Version: strings.TrimSpace(version)}
+	}
+	compound, version := splitRequirementVersion(value)
+	owner, name, hasOwner := strings.Cut(compound, "-")
+	if !hasOwner {
+		return ModRequirement{Name: compound, Version: version}
+	}
+	return ModRequirement{Owner: strings.TrimSpace(owner), Name: strings.TrimSpace(name), Version: version, compound: strings.ToLower(compound)}
+}
+
+// splitRequirementVersion 职责：从传统作者-包名-版本字符串识别版本后缀；使用：依赖解析；边界：保留作者或包名中的连字符。
+func splitRequirementVersion(value string) (string, string) {
+	var fallback int
+	for at, char := range value {
+		if char != '-' || !strings.Contains(value[:at], "-") {
+			continue
+		}
+		suffix := strings.TrimLeft(strings.TrimSpace(value[at+1:]), "vV")
+		if suffix == "" || suffix[0] < '0' || suffix[0] > '9' {
+			continue
+		}
+		core, _, _ := strings.Cut(suffix, "-")
+		core, _, _ = strings.Cut(core, "+")
+		if strings.Count(core, ".") == 2 {
+			if _, err := semver.NewVersion(suffix); err == nil {
+				return strings.TrimSpace(value[:at]), strings.TrimSpace(value[at+1:])
 			}
 		}
+		if numericModVersion(suffix) != nil {
+			fallback = at
+		}
 	}
-	return ModRequirement{Owner: strings.TrimSpace(owner), Name: strings.TrimSpace(name), Version: strings.TrimSpace(version)}
+	if fallback > 0 {
+		return strings.TrimSpace(value[:fallback]), strings.TrimSpace(value[fallback+1:])
+	}
+	return value, ""
 }
 
 // 职责：读取单份清单并兼容 UTF-8 BOM。使用：库和游戏目录共用；边界：损坏的 JSON 不提供身份信息，不影响无清单模组。
@@ -148,10 +169,20 @@ func compareModVersions(left, right string) (int, bool) {
 // match 职责：按名称、作者和最低版本判断候选能否满足依赖。使用：内置组件排除和本机检查共用。
 // 边界：仅明确不同作者时排除同名项；有版本要求但实际版本缺失时保留待核实状态。
 func (required ModRequirement) match(actual ModRequirement) string {
-	if required.Name == "" || !strings.EqualFold(required.Name, actual.Name) {
+	if required.Name == "" || actual.Name == "" {
 		return "missing"
 	}
-	if required.Owner != "" && actual.Owner != "" && !strings.EqualFold(required.Owner, actual.Owner) {
+	if required.compound != "" && actual.Owner != "" {
+		if !strings.EqualFold(required.compound, actual.Owner+"-"+actual.Name) {
+			return "missing"
+		}
+	} else if !strings.EqualFold(required.Name, actual.Name) {
+		return "missing"
+	}
+	if required.Owner != "" && actual.Owner == "" {
+		return "unverified"
+	}
+	if required.compound == "" && required.Owner != "" && !strings.EqualFold(required.Owner, actual.Owner) {
 		return "missing"
 	}
 	if required.Version != "" {
@@ -178,13 +209,10 @@ type modDependencyManifest struct {
 // 边界：无法比较的框架要求保留已有值；未满足的依赖保留给环境复核，最多返回 64 条。
 // 逻辑流：收齐组件身份 => 选取最高可比较的框架要求 => 排除包内已满足的依赖。
 func (result *ModPackageInspection) collectDependencies(manifests []modDependencyManifest) {
-	provided := make(map[string][]ModRequirement)
+	provided := make(ModDependencyIndex)
 	for _, manifest := range manifests {
 		id := manifestRequirementWithDir(manifest.fields, manifest.dirName)
-		key := strings.ToLower(id.Name)
-		if key != "" {
-			provided[key] = append(provided[key], id)
-		}
+		provided.add(dependencyEvidence{id: id, enabled: true})
 	}
 	for _, manifest := range manifests {
 		for _, raw := range dependencyStrings(manifest.fields["dependencies"]) {
@@ -203,14 +231,8 @@ func (result *ModPackageInspection) collectDependencies(manifests []modDependenc
 			if raw == "" || len(result.Dependencies) >= 64 || contains(result.Dependencies, raw) {
 				continue
 			}
-			bundled := false
-			for _, actual := range provided[strings.ToLower(required.Name)] {
-				if required.match(actual) == "installed" {
-					bundled = true
-					break
-				}
-			}
-			if !bundled {
+			bundled, _, _ := provided.Lookup(required)
+			if bundled != "installed" {
 				result.Dependencies = append(result.Dependencies, raw)
 			}
 		}

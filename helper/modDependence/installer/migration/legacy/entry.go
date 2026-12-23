@@ -5,6 +5,7 @@ package legacy
 // 边界：只编排历史迁移步骤，不处理普通安装、卸载、冲突恢复或前端进度。
 
 import (
+	"errors"
 	"fmt"
 
 	"DysonSphereBox/core"
@@ -29,10 +30,11 @@ func RepairScopedBepInExFiles() error {
 	}
 	plans := legacyPlan.BuildScopedFileRepairPlans(records)
 	legacyPlan.SortScopedFileRepairPlans(plans)
+	var failures []error
 	for _, item := range plans {
 		if err := legacyRepair.RepairScopedFile(item); err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("%s: %w", item.Record.PackageKey, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }

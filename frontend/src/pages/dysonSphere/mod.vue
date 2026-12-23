@@ -62,12 +62,15 @@ const {
   installedPackageKeys,
   backedUpPackageKeys,
   installingPackageKeys,
+  cancellablePackageKeys,
+  hasActiveModOperation,
   failedPackageKeys,
   packageProgress,
   packageProgressStatus,
   packageDownloadSpeeds,
   packageFailureMessages,
   packageConflicts,
+  hiddenPackageConflicts,
   selectedPack,
   hasLoadedAllPackages,
   canInstallPackages,
@@ -300,6 +303,17 @@ function toggleChinese(): void {
         </div>
       </div>
 
+      <!-- ~ 列表外的待决冲突 -->
+      <!-- * 说明：搜索、分页或其他来源隐藏卡片时，仍可打开处理弹窗并终止本次安装。 -->
+      <!-- * 依赖：任务 key 来自安装器快照，与市场列表是否加载成功无关。 -->
+      <div v-for="task in hiddenPackageConflicts" :key="task.key" class="mod-list-error mb-3" role="status">
+        <AlertCircle :size="16" :stroke-width="1.8" class="shrink-0" />
+        <span class="mod-list-error-text break-all">模组「{{ task.title }}」有待处理的文件冲突。</span>
+        <n-button size="tiny" secondary :disabled="hasActiveModOperation" @click="openConflictDialog(task.key, true)">
+          处理冲突
+        </n-button>
+      </div>
+
       <!-- ~ Thunderstore 原生高密度方卡网格 -->
       <template v-if="activeMarketTab === 'thunderstore'">
         <div class="mod-grid">
@@ -317,6 +331,7 @@ function toggleChinese(): void {
             :installed="installedPackageKeys[pack.key] || false"
             :backed-up="backedUpPackageKeys.has(pack.key)"
             :installing="installingPackageKeys[pack.key] || false"
+            :cancellable="cancellablePackageKeys.has(pack.key)"
             :failed="failedPackageKeys[pack.key] || false"
             :conflicted="Boolean(packageConflicts[pack.key])"
             :progress="packageProgress[pack.key] || 0"
@@ -403,6 +418,8 @@ function toggleChinese(): void {
       :translation-status="translationStatus(selectedPack)"
       :installed="selectedPack ? installedPackageKeys[selectedPack.key] || false : false"
       :installing="selectedPack ? installingPackageKeys[selectedPack.key] || false : false"
+      :conflicted="selectedPack ? Boolean(packageConflicts[selectedPack.key]) : false"
+      :operation-busy="hasActiveModOperation"
       :can-install="canInstallPackages && !selectedBackup"
       :install-disabled-text="selectedBackup ? '已备份。' + backupHint : installDisabledHint"
       :categories="selectedPackCategories"
@@ -414,6 +431,7 @@ function toggleChinese(): void {
       :logged-in="community.loggedIn.value"
       @install="handleInstall"
       @uninstall="handleUninstall"
+      @repair="openConflictDialog($event, true)"
       @retry-translation="retryTranslation(selectedPack)"
       @toggle-like="selectedPack && toggleModLike(selectedPack)"
       @vote-categories="selectedPack && voteModCategories(selectedPack, $event)"

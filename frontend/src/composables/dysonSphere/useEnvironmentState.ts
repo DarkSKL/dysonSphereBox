@@ -145,9 +145,19 @@ export function useEnvironmentState() {
     }
   }
 
-  const recoverInterruptedOperations = async (): Promise<void> => {
+  // 同一页面激活期间共用恢复请求，只由仍有效的调用处理结果和提示。
+  let recoveryRead: ReturnType<typeof recoverEnvironmentInterruptedOperations> | undefined
+  let handledRecovery: typeof recoveryRead
+  const recoverInterruptedOperations = async (isCurrent: () => boolean = () => true): Promise<void> => {
+    const read = recoveryRead ??= recoverEnvironmentInterruptedOperations().finally(() => { recoveryRead = undefined })
+    const shouldHandle = (): boolean => {
+      if (!isCurrent() || handledRecovery === read) return false
+      handledRecovery = read
+      return true
+    }
     try {
-      const summary = await recoverEnvironmentInterruptedOperations()
+      const summary = await read
+      if (!shouldHandle()) return
       recoverySummary.value = summary
       if (summary.recoveredOperations > 0) {
         message.success(`已恢复 ${summary.recoveredOperations} 个未完成的环境操作。`)
@@ -159,7 +169,7 @@ export function useEnvironmentState() {
         managedStateSummary.value = summary.managedState
       }
     } catch (error) {
-      message.error(`恢复环境操作失败：${formatEnvironmentError(error)}`)
+      if (shouldHandle()) message.error(`恢复环境操作失败：${formatEnvironmentError(error)}`)
     }
   }
 
@@ -167,12 +177,15 @@ export function useEnvironmentState() {
   let modRead = 0
   const loadMods = async (silent = false): Promise<void> => {
     const current = ++modRead
+    const query = modSearch.value.trim()
     isLoadingMods.value = !silent
     try {
-      const items = await listEnvironmentMods(modSearch.value.trim())
-      if (current === modRead) mods.value = items
+      const items = (await listEnvironmentMods(query)) ?? []
+      if (current === modRead && query === modSearch.value.trim()) mods.value = items
     } catch (error) {
-      if (current === modRead && !silent) message.error(`读取模组资源库失败：${formatEnvironmentError(error)}`)
+      if (current === modRead && query === modSearch.value.trim() && !silent) {
+        message.error(`读取模组资源库失败：${formatEnvironmentError(error)}`)
+      }
     } finally {
       if (current === modRead) isLoadingMods.value = false
     }
@@ -182,18 +195,23 @@ export function useEnvironmentState() {
     if (source !== 'library') await loadMods(true)
   })
 
+  let modDetailVersion = 0
   const loadModDetail = async (itemId: string): Promise<void> => {
+    const version = ++modDetailVersion
     isLoadingModDetail.value = true
     try {
-      selectedModDetail.value = await getEnvironmentModDetail(itemId)
+      const detail = await getEnvironmentModDetail(itemId)
+      if (version === modDetailVersion) selectedModDetail.value = detail
     } catch (error) {
-      message.error(`读取模组详情失败：${formatEnvironmentError(error)}`)
+      if (version === modDetailVersion) message.error(`读取模组详情失败：${formatEnvironmentError(error)}`)
     } finally {
-      isLoadingModDetail.value = false
+      if (version === modDetailVersion) isLoadingModDetail.value = false
     }
   }
 
   const closeModDetail = (): void => {
+    modDetailVersion++
+    isLoadingModDetail.value = false
     selectedModDetail.value = null
   }
 
@@ -629,26 +647,31 @@ export function useEnvironmentState() {
     })
   }
 
-  const toggleMod = async (mod: environment.EnvironmentModItem): Promise<void> => {
+  const toggleMod = async (mod: environment.EnvironmentModItem, disable = false): Promise<void> => {
     await withEnvResourceOperation(mod.id, async () => {
       try {
         // 市场占用时应请求启用本机副本，是否需要切换和备份由后端根据实际文件确认。
-        const disabling = mod.state === 'enabled' && !mod.installerManaged
+        const disabling = disable || (mod.state === 'enabled' && !mod.installerManaged)
         if (!disabling && overview.value && !overview.value.modRoot.path) {
           message.warning('请先在游戏设置中配置游戏目录，再启用模组。')
           return
         }
         if (!disabling && !(await confirmModDependencies(mod))) return
         // 依赖确认期间安装器也可能切换来源，提交前核对最新列表。
-        if (isBackedUpPackage(mod) || localBackupIds.value.has(mod.id)) {
+        const current = mods.value.find(item => item.id === mod.id)
+        if (isBackedUpPackage(mod) || isBackedUpPackage(current)) {
           message.info(localBackupHint)
+          return
+        }
+        if (!current || current.state !== mod.state || current.installerManaged !== mod.installerManaged) {
+          message.info('模组状态已刷新，请重新选择操作。')
           return
         }
         const result = disabling
           ? await disableEnvironmentMod(mod.id)
           : await enableEnvironmentMod(mod.id)
         message.success(result.message)
-        await Promise.all([loadMods(), loadOverview(), refreshModResources('library')])
+        await Promise.all([applyEnvironmentOperationResult(result, 'mod'), loadOverview()])
       } catch (error) {
         if (isModSourceSwitchCancelled(error)) {
           message.info('已保留原来的模组来源')
@@ -707,7 +730,15 @@ export function useEnvironmentState() {
           return
         }
         const result = await deleteEnvironmentMod(mod.id)
-        await applyModsAfterMutation(result.mods)
+        // 删除已提交。列表回读暂不可用时也先移除已删除项，并使旧请求的结果失效。
+        modRead++
+        isLoadingMods.value = false
+        mods.value = mods.value.filter(item => item.id !== mod.id)
+        try {
+          await applyModsAfterMutation(result.mods)
+        } catch (error) {
+          message.warning(`已删除模组，刷新资源列表失败：${formatEnvironmentError(error)}`)
+        }
         message.success(result.message)
         await loadOverview()
       } catch (error) {
@@ -998,7 +1029,19 @@ export function useEnvironmentState() {
       '批量删除模组失败',
       () => batchDeleteEnvironmentMods(itemIds),
       async (result) => {
-        await applyModsAfterMutation(result.mods)
+        // 以后端返回的失败项保留对应卡片，已提交的删除不会因回读失败而留在列表里。
+        const failed = new Set((result.failedItems ?? []).map(item => item.itemId))
+        const deleted = new Set(itemIds.map(id => id.trim()).filter(id => id && !failed.has(id)))
+        if (deleted.size === result.deletedCount && deleted.size > 0) {
+          modRead++
+          isLoadingMods.value = false
+          mods.value = mods.value.filter(item => !deleted.has(item.id))
+        }
+        try {
+          await applyModsAfterMutation(result.mods)
+        } catch (error) {
+          message.warning(`刷新模组列表失败：${formatEnvironmentError(error)}`)
+        }
       },
     )
   }
@@ -1073,6 +1116,11 @@ export function useEnvironmentState() {
     kind: 'mod' | 'blueprint',
   ): Promise<void> => {
     if (kind === 'mod') {
+      if (result.mod) {
+        // 单项返回是已提交的状态。即使随后读取全表失败，卡片也能继续使用。
+        const item = result.mod
+        mods.value = mods.value.map(mod => mod.id === item.id ? item : mod)
+      }
       await applyModsAfterMutation(result.mods)
       return
     }

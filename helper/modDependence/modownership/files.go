@@ -6,16 +6,16 @@ package modownership
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/gamepath"
-	"DysonSphereBox/helper/modDependence/installer/v2/filemeta"
-	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
 )
 
 // CurrentRoot 职责：获取当前已配置的 BepInEx 绝对根。使用：每次写入和恢复之前调用。边界：游戏标记或绝对路径无效即拒绝。
@@ -36,7 +36,7 @@ func CheckRoot(root string) error {
 	if err != nil {
 		return err
 	}
-	if !installpath.Equal(current, root) {
+	if !paths.Equal(current, root) {
 		return fmt.Errorf("游戏目录已变化，已保留原文件和备份，请切回原目录再操作")
 	}
 	return nil
@@ -44,6 +44,15 @@ func CheckRoot(root string) error {
 
 // Relative 职责：核验游戏侧目标并统一为相对 BepInEx 的路径。使用：计划、归属记录和恢复证据。边界：限制在五类模组目录，拒绝目录冒充文件。
 func Relative(root, target string) (string, error) {
+	rel, err := relativePath(root, target)
+	if err != nil {
+		return "", err
+	}
+	return rel, checkChain(root, target)
+}
+
+// relativePath 职责：校验目标的逻辑范围。使用：安装计划及未落盘日志。边界：不检查目录链和文件类型。
+func relativePath(root, target string) (string, error) {
 	rel, err := filepath.Rel(root, target)
 	if err != nil || !filepath.IsAbs(root) || !filepath.IsAbs(target) || !filepath.IsLocal(rel) || !strings.EqualFold(filepath.Base(root), "BepInEx") {
 		return "", fmt.Errorf("模组目标不在当前 BepInEx 目录：%s", target)
@@ -63,9 +72,6 @@ func Relative(root, target string) (string, error) {
 			return "", fmt.Errorf("模组路径含不明确的文件名：%s", rel)
 		}
 	}
-	if err := checkChain(root, target); err != nil {
-		return "", err
-	}
 	return rel, nil
 }
 
@@ -74,11 +80,15 @@ func IsConfig(relative string) bool {
 	return strings.HasPrefix(strings.ToLower(filepath.ToSlash(relative)), "config/")
 }
 
+// errTargetDirectory 职责：标识普通目录占用文件名。使用：冲突预检。边界：符号链接和其他类型不转换为可跳过冲突。
+var errTargetDirectory = errors.New("模组文件目标是目录")
+
 // checkChain 职责：拒绝中间链接和目录替换。使用：校验资源、备份及游戏文件。边界：允许未来才创建的路径。
 func checkChain(root, target string) error {
-	if !filepath.IsAbs(root) || !fileops.IsSubPath(root, target) || installpath.Equal(root, target) {
+	if !filepath.IsAbs(root) || !fileops.IsSubPath(root, target) || paths.Equal(root, target) {
 		return fmt.Errorf("文件路径越界：%s", target)
 	}
+	var targetDir bool
 	for p := target; ; p = filepath.Dir(p) {
 		info, err := os.Lstat(p)
 		if err != nil && !os.IsNotExist(err) {
@@ -88,26 +98,30 @@ func checkChain(root, target string) error {
 			if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 				return fmt.Errorf("拒绝跟随模组目录链接：%s", p)
 			}
-			if p == target && !info.Mode().IsRegular() {
+			targetDir = targetDir || p == target && info.IsDir()
+			if p == target && !info.IsDir() && !info.Mode().IsRegular() {
 				return fmt.Errorf("目标路径是目录或非常规文件，拒绝写入：%s", p)
 			}
 			if p != target && !info.IsDir() {
 				return fmt.Errorf("模组路径包含非目录：%s", p)
 			}
 		}
-		if installpath.Equal(root, p) {
+		if paths.Equal(root, p) {
 			break
 		}
 		if filepath.Dir(p) == p {
 			return fmt.Errorf("模组目录边界无效")
 		}
 	}
+	if targetDir {
+		return fmt.Errorf("%w：%s", errTargetDirectory, target)
+	}
 	return nil
 }
 
 // CheckLibraryFile 职责：确认库源仍是指定资源目录内的文件。使用：启用和镜像修复前。边界：不展开用户环境变量。
 func CheckLibraryFile(root, target string) error {
-	if installpath.Equal(root, target) && strings.EqualFold(filepath.Ext(target), ".dll") {
+	if paths.Equal(root, target) && strings.EqualFold(filepath.Ext(target), ".dll") {
 		return checkChain(filepath.Dir(root), target)
 	}
 	return checkChain(root, target)
@@ -125,7 +139,7 @@ func Digest(path string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("拒绝操作非常规文件：%s", path)
 	}
-	hash, _, err := filemeta.SHA256(path)
+	hash, _, err := paths.SHA256(path)
 	return hash, err
 }
 
@@ -147,7 +161,7 @@ func Publish(ctx context.Context, root, target, source, before, after string) er
 	return PublishRecorded(ctx, root, target, source, before, after, nil)
 }
 
-// PublishRecorded 职责：将同卷暂存文件的身份先写入恢复日志，再发布。使用：V2 及来源切换两套恢复共用。边界：登记失败不写目标。
+// PublishRecorded 职责：将同卷暂存文件的身份先写入恢复日志，再发布。使用：旧会话兼容及恢复。边界：登记失败不写目标。
 func PublishRecorded(ctx context.Context, root, target, source, before, after string, record func(string) error) error {
 	rel, err := Relative(root, target)
 	if err != nil {
@@ -186,9 +200,6 @@ func PublishRecorded(ctx context.Context, root, target, source, before, after st
 		if err != nil || current != id {
 			return fmt.Errorf("发布前暂存文件身份已变化：%s", rel)
 		}
-		if err := CheckRoot(root); err != nil {
-			return err
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return fileops.ErrInstallCancelled
@@ -197,6 +208,12 @@ func PublishRecorded(ctx context.Context, root, target, source, before, after st
 		return err
 	}
 	if err := CheckDigest(target, before); err != nil {
+		return err
+	}
+	if err := CheckRoot(root); err != nil {
+		return err
+	}
+	if err := CheckGameNotRunning(root); err != nil {
 		return err
 	}
 	if before == "" {

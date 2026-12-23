@@ -8,8 +8,12 @@ export function GetStatus():Promise<contract.BepInExStatus>;
 
 export function Install():Promise<contract.BepInExInstallResult>;
 
+export function InstallForGame(arg1:string):Promise<contract.BepInExInstallResult>;
+
 export function SearchAndLoadBepInEx(arg1:string):Promise<contract.BepInExStatus>;
 
 export function Uninstall():Promise<contract.BepInExUninstallResult>;
+
+export function UninstallForGame(arg1:string,arg2:boolean):Promise<contract.BepInExUninstallResult>;
 
 export function Update():Promise<contract.BepInExInstallResult>;

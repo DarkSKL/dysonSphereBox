@@ -88,7 +88,7 @@ func WriteShellCode(name, code string) error {
 		}
 		return c
 	}, name), ". ")
-	if name == "" || !filepath.IsLocal(name+".txt") || isTemporaryEnvironmentDir(name) {
+	if name == "" || !filepath.IsLocal(name+".txt") || isCommonTemporaryEnvironmentDir(name) {
 		return fmt.Errorf("球壳名称无效")
 	}
 	code, err := NormalizeShellCode(code)

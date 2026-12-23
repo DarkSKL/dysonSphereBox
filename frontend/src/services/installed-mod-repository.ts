@@ -1,9 +1,10 @@
 import {ref} from 'vue'
 import {ListInstalledPackages} from '../../wailsjs/go/modDependence/InstallerService'
-import {EventsOn} from '../../wailsjs/runtime/runtime'
-import type {InstallProgressPayload} from '../types/mod'
 import {eventBus} from '../utils/event-bus'
-import {refreshQueries, scopedQueries} from './query'
+import type {contract} from '../../wailsjs/go/models'
+import {queryClient, scopedQueries} from './query'
+import {modPackageIdentity} from './mod-operation-progress'
+import {createModOperations} from './mod-operation-repository'
 
 const local = scopedQueries('installed-mods', ref('device'))
 
@@ -11,8 +12,8 @@ const local = scopedQueries('installed-mods', ref('device'))
 export const installedMods = local('packages', async (_: true) => (await ListInstalledPackages()) ?? [])
 
 // 两个入口只认各自的显式备份标记。旧版绑定缺少该字段时，名称和警告文案不影响操作权限。
-export const localBackupHint = '本机版本已备份。卸载对应的 Thunderstore 模组后，会自动恢复本机版本。'
-export const backupHint = '当前使用本机资源。禁用对应的本机模组后，会自动恢复市场版本。'
+export const localBackupHint = '本机版本已备份。请先卸载接替它的安装包以恢复本机版本。'
+export const backupHint = '当前使用本机资源。禁用对应的本机模组后，会自动恢复已备份的安装包。'
 export function isBackedUpPackage(pack?: {name: string; backedUp?: boolean} | null): boolean {
   return pack?.backedUp === true
 }
@@ -23,12 +24,20 @@ export async function refreshModResources(source: 'library' | 'market' | 'instal
   await installedMods.refresh(true)
 }
 
-/** 安装器完成写入后刷新安装记录，页面可独立订阅进度与冲突提示。 */
+/** 安装器写入和实时进度按设备共享。资源页回调可以同时刷新其环境概览。 */
+export const modOperations = createModOperations(async (notify) => {
+  if (!notify) return refreshModResources('installer')
+  await Promise.all([installedMods.refresh(true), notify()])
+}, (targetKey) => {
+  const identity = modPackageIdentity(targetKey)
+  if (!identity) return
+  return queryClient.getQueryData<contract.InstalledPackageSummary[]>(installedMods.keyOf(true))
+    ?.find((pack) => pack.source === 'thunderstore' && !isBackedUpPackage(pack)
+      && pack.packageKey !== targetKey && modPackageIdentity(pack.packageKey) === identity)
+    ?.packageKey
+})
+
+/** 应用入口在两页未挂载时也继续接收提交事件，HMR 释放自己的监听引用。 */
 export function installInstalledModSync(): () => void {
-  const runtime = (window as Window & {runtime?: {EventsOnMultiple?: unknown}}).runtime
-  if (typeof runtime?.EventsOnMultiple !== 'function') return () => undefined
-  return EventsOn('modDependence:installProgress', ({state}: InstallProgressPayload) => {
-    if (state !== 'done' && state !== 'installed' && state !== 'uninstalled') return
-    void refreshQueries(installedMods.filter(true))
-  })
+  return modOperations.retain()
 }

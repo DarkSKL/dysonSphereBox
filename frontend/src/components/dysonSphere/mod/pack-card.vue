@@ -20,6 +20,7 @@ const props = withDefaults(defineProps<{
   installed: boolean
   backedUp?: boolean
   installing: boolean
+  cancellable: boolean
   failed: boolean
   conflicted: boolean
   progress: number
@@ -104,8 +105,8 @@ onBeforeUnmount(stopObservingDescription)
     role="button"
     tabindex="0"
     @click="!installing && $emit('open', packageKey)"
-    @keydown.enter.prevent="!installing && $emit('open', packageKey)"
-    @keydown.space.prevent="!installing && $emit('open', packageKey)"
+    @keydown.enter.self.prevent="!installing && $emit('open', packageKey)"
+    @keydown.space.self.prevent="!installing && $emit('open', packageKey)"
   >
     <div class="mod-pack-card__header flex shrink-0 flex-col p-2.5">
       <div class="flex min-w-0 items-start justify-between gap-2">
@@ -124,7 +125,7 @@ onBeforeUnmount(stopObservingDescription)
         </div>
         <!-- * 说明：右上角依次为翻译加载圈与安装相关操作；加载圈仅表示状态，不可点击 -->
         <div
-          v-if="translationStatus === 'loading' || installing || conflicted || installed"
+          v-if="translationStatus === 'loading' || cancellable || (!installing && (conflicted || installed))"
           class="flex shrink-0 items-center gap-1"
         >
           <span
@@ -137,7 +138,7 @@ onBeforeUnmount(stopObservingDescription)
             <OrbitalLoader size="xs" tone="inherit" />
           </span>
           <button
-            v-if="installing"
+            v-if="cancellable"
             class="mod-pack-card__icon-action grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
             type="button"
             title="取消安装"
@@ -146,7 +147,7 @@ onBeforeUnmount(stopObservingDescription)
             <X :size="14" :stroke-width="1.8" />
           </button>
           <button
-            v-else-if="conflicted"
+            v-else-if="conflicted && !installing"
             class="mod-pack-card__icon-action is-warning grid h-7 w-7 shrink-0 place-items-center rounded opacity-100 transition"
             type="button"
             title="修复安装冲突"
@@ -199,8 +200,8 @@ onBeforeUnmount(stopObservingDescription)
         <Wrench :size="30" :stroke-width="1.7" />
       </div>
 
-      <!-- * 说明：封面底栏统一沿用原版深色半透明统计条样式；左侧点赞，右侧组件数与下载量 -->
-      <div v-if="!failed && !conflicted" class="mod-pack-card__bottom-bar">
+      <!-- * 说明：显示点赞和统计；安装中移除底栏，给窄卡片的取消操作留出点击区域。 -->
+      <div v-if="!installing && !failed && !conflicted" class="mod-pack-card__bottom-bar">
         <button
           v-if="showCommunityMeta"
           type="button"
@@ -243,7 +244,7 @@ onBeforeUnmount(stopObservingDescription)
         :title="backupHint"
       >已备份</span>
       <div
-        v-else-if="installed && !failed && !installing"
+        v-else-if="installed && !conflicted && !failed && !installing"
         class="mod-pack-card__status-badge is-success absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded"
         title="已安装"
       >
@@ -266,12 +267,20 @@ onBeforeUnmount(stopObservingDescription)
         <AlertCircle :size="12" :stroke-width="1.9" />
       </div>
       <div v-if="installing" class="mod-pack-card__installing absolute inset-0 grid place-items-center backdrop-blur-sm">
-        <div class="text-center">
-          <p class="mod-pack-card__title max-w-[9rem] truncate text-sm font-semibold">{{ progressStatus || '安装中' }}</p>
-          <p class="mod-pack-card__description mt-1 text-xs">{{ Math.floor(progress) }}%<span v-if="downloadSpeed"> · {{ downloadSpeed }}</span></p>
-          <button class="mod-pack-card__cancel mt-2 px-2 py-1 text-xs" type="button" @click.stop="$emit('cancel', packageKey)">
-            取消
-          </button>
+        <div class="mod-pack-card__install-content text-center">
+          <p class="mod-pack-card__title max-w-[9rem] truncate text-sm font-semibold" :title="progressStatus">
+            {{ progressStatus || '安装中' }}
+          </p>
+          <div class="mod-pack-card__install-controls">
+            <p class="mod-pack-card__description mod-pack-card__install-metrics mt-1 text-xs" :title="downloadSpeed">
+              <span>{{ Math.floor(progress) }}%</span><template v-if="downloadSpeed">
+                <span class="mod-pack-card__install-separator" aria-hidden="true"> · </span><span>{{ downloadSpeed }}</span>
+              </template>
+            </p>
+            <button class="mod-pack-card__cancel mt-2 px-2 py-1 text-xs" type="button" @click.stop="$emit('cancel', packageKey)">
+              取消
+            </button>
+          </div>
         </div>
       </div>
       <div v-else-if="failed || conflicted" class="mod-pack-card__failure absolute inset-x-2 bottom-2 px-2 py-1">
@@ -544,6 +553,66 @@ onBeforeUnmount(stopObservingDescription)
 
 // 窄卡的备份角标沿用安装角标的位置，只缩小占位图，给右上角和底部操作留出空间。
 @container (max-width: 185px) {
+  // 安装时为两行进度和完整的取消按钮留出高度，卡片外框仍为正方形。
+  .is-installing {
+    .mod-pack-card__header {
+      padding-block: 6px;
+
+      .mod-pack-card__description {
+        display: none;
+      }
+    }
+
+    .mod-pack-card__progress-track {
+      flex-shrink: 0;
+    }
+
+    .mod-pack-card__media {
+      min-height: 0;
+    }
+  }
+
+  .mod-pack-card__installing {
+    padding: 4px 6px;
+  }
+
+  .mod-pack-card__install-content {
+    min-width: 0;
+    width: 100%;
+
+    .mod-pack-card__title {
+      margin-inline: auto;
+    }
+  }
+
+  .mod-pack-card__install-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px;
+    margin-top: 3px;
+  }
+
+  .mod-pack-card__install-metrics {
+    margin: 0;
+    line-height: 14px;
+
+    > span {
+      display: block;
+    }
+
+    > .mod-pack-card__install-separator {
+      display: none;
+    }
+  }
+
+  .mod-pack-card__cancel {
+    flex-shrink: 0;
+    min-height: 26px;
+    margin: 0;
+    white-space: nowrap;
+  }
+
   .mod-pack-emblem.is-backed-up {
     align-self: start;
     width: 36px;

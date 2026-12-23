@@ -19,6 +19,13 @@ import (
 // 职责：对已规范路径生成稳定数据库键；使用：快照保存和读取；边界：纯字符串操作，不探测外部文件。
 func profileCacheKey(path string) string { return strings.ToLower(filepath.Clean(path)) }
 
+// cachedProfileState 职责：保存公开快照和私有实盘印记。使用：数据库 JSON 编解码。边界：旧的只有 ProfileState 字段的记录仍可读取。
+type cachedProfileState struct {
+	ProfileState
+	// Stamp 职责：在数据库附带实盘印记。使用：加载后恢复私有比较字段。边界：缺失时仍提供旧快照展示。
+	Stamp profileStamp `json:"stamp"`
+}
+
 // SaveCachedProfile 职责：写入一次完整的同步快照；使用：同步或模组操作完成后；边界：要求有效 Profile，不执行文件读取，保留传入事务。
 func SaveCachedProfile(db *gorm.DB, state ProfileState) error {
 	if db == nil {
@@ -27,14 +34,14 @@ func SaveCachedProfile(db *gorm.DB, state ProfileState) error {
 	if state.Profile == nil || state.Profile.Path == "" {
 		return fmt.Errorf("Profile 快照缺少路径")
 	}
-	content, err := json.Marshal(state)
+	content, err := json.Marshal(cachedProfileState{ProfileState: state, Stamp: state.Profile.stamp})
 	if err != nil {
 		return err
 	}
 	return db.Save(&profileModel.ProfileSnapshot{PathKey: profileCacheKey(state.Profile.Path), Path: state.Profile.Path, Name: state.Profile.Name, SnapshotJSON: datatypes.JSON(content), SyncedAt: time.Now()}).Error
 }
 
-// LoadCachedProfile 职责：按路径读取持久快照；使用：进入资源页和切换已同步 Profile；边界：不存在返回 found=false，不访问 Profile 目录。
+// LoadCachedProfile 职责：按路径读取持久快照；使用：进入资源页和切换已同步 Profile；边界：已找到但损坏时同时返回 found=true 和错误，不访问 Profile 目录。
 func LoadCachedProfile(db *gorm.DB, path string) (state ProfileState, found bool, err error) {
 	if db == nil {
 		return state, false, fmt.Errorf("database is not initialized")
@@ -47,12 +54,15 @@ func LoadCachedProfile(db *gorm.DB, path string) (state ProfileState, found bool
 	if result.RowsAffected == 0 {
 		return ProfileState{Mods: []Mod{}}, false, nil
 	}
-	if err := json.Unmarshal(record.SnapshotJSON, &state); err != nil {
-		return state, false, fmt.Errorf("Profile 缓存损坏，请重新同步: %w", err)
+	var stored cachedProfileState
+	if err := json.Unmarshal(record.SnapshotJSON, &stored); err != nil {
+		return state, true, fmt.Errorf("Profile %s 的缓存损坏，请显式同步以重新读取该目录：%w", record.Path, err)
 	}
+	state = stored.ProfileState
 	if state.Profile == nil || state.Profile.Path != record.Path {
-		return state, false, fmt.Errorf("Profile 缓存身份异常，请重新同步")
+		return state, true, fmt.Errorf("Profile %s 的缓存身份异常，请显式同步以重新读取该目录", record.Path)
 	}
+	state.Profile.stamp = stored.Stamp
 	if state.Mods == nil {
 		state.Mods = []Mod{}
 	}

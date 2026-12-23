@@ -5,6 +5,7 @@ package market
 // 边界：下载和导出需验证会话，游戏目录冲突与启用策略沿用环境服务。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -101,10 +102,9 @@ func (s *MarketService) acquire(key string, id uint, kind string) (api.ResourceD
 // importMu 职责：串行化市场选名、落盘和登记；使用：所有市场服务实例；边界：不锁定网络下载与列表查询。
 var importMu sync.Mutex
 
-// importResource 职责：按类型调用环境入库操作；使用：资源详情；边界：不安装或启用模组，失败保留原资源。
+// importResource 职责：按类型调用环境入库操作；使用：资源详情；边界：等待写入窗口后重新核对原会话。
 func (s *MarketService) importResource(key string, id uint, kind string) (ImportResult, error) {
 	var result ImportResult
-	server := account.CurrentServerBaseURL()
 	r, code, file, err := s.acquire(key, id, kind)
 	if err != nil {
 		return result, err
@@ -112,24 +112,31 @@ func (s *MarketService) importResource(key string, id uint, kind string) (Import
 	defer file.Cleanup()
 	importMu.Lock()
 	defer importMu.Unlock()
-	if server == "" || server != account.CurrentServerBaseURL() {
-		return result, h.Failure("stale", "服务器已切换，请重新导入")
+	session, err := account.ServerRequests().Capture(api.DownloadAPI, key)
+	if err != nil || session.Current() != nil {
+		return result, h.Failure("stale", "账号或服务器已切换，请重新导入")
+	}
+	server := session.Transport.(*core.HTTPClient).BaseURL()
+	if r.ResourceType == "mod" {
+		ctx, cancel := context.WithCancel(s.ctx())
+		defer cancel()
+		stop := context.AfterFunc(session.Scope.Context, cancel)
+		defer stop()
+		if session.Scope.Context.Err() != nil {
+			return result, h.Failure("stale", "账号或服务器已切换，请重新导入")
+		}
+		return s.importVerifiedMod(ctx, server, r.ResourceSummaryDTO, file)
 	}
 	return s.importVerified(server, r, code, file)
 }
 
-// importVerified 职责：将已下载内容交给本机导入事务。使用：网络校验及会话复核完成后。
-// 边界：仅模组取得安装器写入锁，停用、写入、登记和回滚始终使用回调传入的环境服务。
+// importVerified 职责：将已校验的蓝图、机甲、球壳或存档交给本机导入事务。使用：网络校验及会话复核完成后。
+// 边界：这些资源沿用市场索引导入流程。
 func (s *MarketService) importVerified(server string, r api.ResourceDetailDTO, code string, file *forum.VerifiedDownload) (ImportResult, error) {
 	var result ImportResult
 	run := func(env environment.EnvironmentManagerService) error {
 		return h.WithImportIndex(server, r.ID, func(index *h.ImportIndex) error {
 			state := importState{env: &env}
-			if r.ResourceType == "mod" {
-				if err := state.checkRegisteredMod(index.PreviousModTarget()); err != nil {
-					return err
-				}
-			}
 			plan, err := index.PrepareImport(r.ResourceSummaryDTO, code, file)
 			if err != nil {
 				return err
@@ -140,8 +147,6 @@ func (s *MarketService) importVerified(server string, r api.ResourceDetailDTO, c
 	}
 	var err error
 	switch r.ResourceType {
-	case "mod":
-		err = (environment.ModImportSession{}).Run(run)
 	case "mecha", "shell":
 		err = envHelper.WithManagedAssetWriteLock(func() error {
 			return run(environment.EnvironmentManagerService{})
@@ -199,11 +204,11 @@ func (state *importState) apply(index *h.ImportIndex, plan h.ImportPlan) (result
 	if err != nil {
 		return result, err
 	}
-	if state.oldMod != "" || len(state.oldBlueprints) > 0 {
+	if len(state.oldBlueprints) > 0 {
 		if err := snapshot.CheckPublished(); err != nil {
 			return result, err
 		}
-		if err := state.resume(plan.TargetPaths[0], op.Mods); err != nil {
+		if err := state.resume(plan.TargetPaths[0]); err != nil {
 			return result, err
 		}
 	}
@@ -238,8 +243,6 @@ func (state *importState) write(plan h.ImportPlan, snapshot *h.ReplaceSnapshot) 
 		default:
 			message = "已导入 1 个蓝图文件"
 		}
-	case "mod":
-		message = "已导入 1 个 Mod"
 	case "mecha":
 		message = "已导入 1 个机甲皮肤"
 	case "shell":
@@ -278,9 +281,6 @@ func (state *importState) receipt(plan h.ImportPlan, message string) ImportResul
 		}
 	case plan.Preserved || plan.Renamed:
 		result.Message += "，已保留原有文件，本次导入为 " + filepath.Base(target)
-	}
-	if state.newMod != "" {
-		result.Message += "，已保持启用状态"
 	}
 	if len(state.oldBlueprints) > 0 {
 		result.Message += fmt.Sprintf("，已恢复 %d/%d 个蓝图的启用状态", len(state.newBlueprints), len(state.oldBlueprints))

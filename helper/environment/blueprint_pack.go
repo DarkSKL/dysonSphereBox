@@ -64,7 +64,7 @@ func packTitle(title string) string {
 	if chars := []rune(name); len(chars) > 80 {
 		name = strings.TrimRight(string(chars[:80]), ". ")
 	}
-	if name == "" || !filepath.IsLocal(name) || isTemporaryEnvironmentDir(name) {
+	if name == "" || !filepath.IsLocal(name) || isCommonTemporaryEnvironmentDir(name) {
 		return "蓝图合集"
 	}
 	return name
@@ -77,7 +77,7 @@ func packEntryPath(file *zip.File) (string, error) {
 		return "", fmt.Errorf("蓝图合集含非法路径或链接")
 	}
 	for _, part := range strings.Split(name, "/") {
-		if strings.ContainsAny(part, `<>:"|?*`) || strings.TrimRight(part, ". ") != part || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 || isTemporaryEnvironmentDir(part) {
+		if strings.ContainsAny(part, `<>:"|?*`) || strings.TrimRight(part, ". ") != part || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 || isCommonTemporaryEnvironmentDir(part) {
 			return "", fmt.Errorf("蓝图合集含非法文件名")
 		}
 	}

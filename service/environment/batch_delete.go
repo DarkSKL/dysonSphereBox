@@ -11,7 +11,6 @@ import (
 	"time"
 
 	environmentHelper "DysonSphereBox/helper/environment"
-	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
 )
 
 // BatchDeleteMods 批量删除客户端 Mod 资源库项目。
@@ -32,7 +31,7 @@ func (service *EnvironmentManagerService) BatchDeleteMods(itemIds []string) (Env
 	}
 	defer activeEnvironmentOperations.releaseOperation(operationID)
 
-	release, guardErr := operationguard.Acquire()
+	release, guardErr := service.acquireModWrite()
 	if guardErr != nil {
 		_ = service.finishEnvironmentOperation(operationID, envOperationStatusFailed, guardErr.Error(), operationDetailPayload{
 			Plan:    plan,
@@ -43,7 +42,13 @@ func (service *EnvironmentManagerService) BatchDeleteMods(itemIds []string) (Env
 	defer release()
 
 	result, runErr := service.batchDeleteModsWithoutOperation(ids)
-	return service.finalizeBatchDeleteOperation(operationID, plan, result, runErr)
+	finished, err := service.finalizeBatchDeleteOperation(operationID, plan, result, runErr)
+	if err != nil && runErr == nil && result.DeletedCount > 0 {
+		result.OperationID = operationID
+		result.Message = service.reportAppliedModFinishFailure(operationID, "batch_delete", "", result.Message, err)
+		return result, nil
+	}
+	return finished, err
 }
 
 // batchDeleteModsWithoutOperation 执行批量删除 Mod 的真实清理逻辑。
@@ -65,7 +70,7 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 	for _, mod := range mods {
 		byID[mod.ID] = mod
 	}
-	deletedCount, preservedCount := 0, 0
+	deletedCount, preservedCount, pendingCleanup := 0, 0, 0
 	failures := make([]EnvironmentBatchDeleteFailure, 0)
 	for _, itemID := range ids {
 		selected, exists := byID[itemID]
@@ -82,39 +87,31 @@ func (service *EnvironmentManagerService) batchDeleteModsWithoutOperation(ids []
 			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
 			continue
 		}
-		preserved, err := service.prepareModDelete(itemID)
-		if err != nil {
+		preserved, committed, err := service.deleteLocalModResource(itemID, libraryRoot, targetPath)
+		if !committed {
 			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
 			continue
 		}
-
+		if err != nil {
+			pendingCleanup++
+		}
 		preservedCount += preserved
-		if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
-			failures = append(failures, EnvironmentBatchDeleteFailure{
-				ItemID: itemID,
-				Name:   selected.Name,
-				Reason: err.Error(),
-			})
-			continue
-		}
-		if err := service.deleteEnvItemAndSyncedFiles(itemID, "mod"); err != nil {
-			failures = append(failures, EnvironmentBatchDeleteFailure{
-				ItemID: itemID,
-				Name:   selected.Name,
-				Reason: err.Error(),
-			})
-			continue
-		}
 		deletedCount++
 	}
 
-	items, err := service.ListMods("")
-	if err != nil {
-		return EnvironmentBatchDeleteResult{}, err
-	}
 	message := service.formatBatchDeleteMessage("模组", deletedCount, len(failures))
 	if preservedCount > 0 {
 		message += fmt.Sprintf("，已保留 %d 个被修改的游戏侧文件", preservedCount)
+	}
+	if pendingCleanup > 0 {
+		message += fmt.Sprintf("，%d 个隔离副本清理待重试", pendingCleanup)
+	}
+	items, err := service.ListMods("")
+	if err != nil {
+		message += "，列表暂未刷新"
+	}
+	if pendingCleanup > 0 || err != nil {
+		message += "，请重新进入“资源”页"
 	}
 	return EnvironmentBatchDeleteResult{
 		Message:      message,

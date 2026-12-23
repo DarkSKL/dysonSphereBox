@@ -2965,6 +2965,7 @@ export namespace contract {
 	export class BepInExStatus {
 	    gameDir: string;
 	    installed: boolean;
+	    canClearMissingRecords?: boolean;
 	    bepInExDir: string;
 	    missingFiles: string[];
 	    coreExists: boolean;
@@ -2982,6 +2983,7 @@ export namespace contract {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.gameDir = source["gameDir"];
 	        this.installed = source["installed"];
+	        this.canClearMissingRecords = source["canClearMissingRecords"];
 	        this.bepInExDir = source["bepInExDir"];
 	        this.missingFiles = source["missingFiles"];
 	        this.coreExists = source["coreExists"];
@@ -3539,6 +3541,8 @@ export namespace contract {
 	    componentVersion: string;
 	    targetPath: string;
 	    relativePath: string;
+	    targetKind?: string;
+	    overwriteBlockedReason?: string;
 	    incomingSha256: string;
 	    existingSha256: string;
 	    existingPackageKey: string;
@@ -3560,6 +3564,8 @@ export namespace contract {
 	        this.componentVersion = source["componentVersion"];
 	        this.targetPath = source["targetPath"];
 	        this.relativePath = source["relativePath"];
+	        this.targetKind = source["targetKind"];
+	        this.overwriteBlockedReason = source["overwriteBlockedReason"];
 	        this.incomingSha256 = source["incomingSha256"];
 	        this.existingSha256 = source["existingSha256"];
 	        this.existingPackageKey = source["existingPackageKey"];

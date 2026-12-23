@@ -25,8 +25,7 @@ import (
 	"DysonSphereBox/core"
 	communityHelper "DysonSphereBox/helper/community"
 	marketHelper "DysonSphereBox/helper/market"
-	legacyMigration "DysonSphereBox/helper/modDependence/installer/migration/legacy"
-	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
+	"DysonSphereBox/helper/modDependence/engine/task"
 	systemHelper "DysonSphereBox/helper/system"
 	accountHelper "DysonSphereBox/helper/system/account"
 	"DysonSphereBox/helper/system/deeplink"
@@ -80,7 +79,7 @@ func NewApp() *App {
 // startup 在 Wails 启动时初始化全局基础设施。
 // 职责：保存 runtime context、初始化数据库，并执行启动恢复任务。
 // 使用：Wails 框架在应用启动后自动调用一次。
-// 边界：启动恢复只调用 installer 子包的遗留文件修复和中断安装恢复；具体业务流程仍放在服务层。
+// 边界：按恢复依赖调度启动任务，安装及环境业务仍由相应模块实现。
 func (a *App) startup(ctx context.Context) {
 	defer diagnostics.CapturePanic("backend.startup")
 	target := a.parseDeepLink(os.Args[1:], "startup")
@@ -135,17 +134,13 @@ func (a *App) startup(ctx context.Context) {
 	if err := logStore.Start(core.GLOBAL.DB); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "重建日志索引失败", Level: logging.Error, Source: "backend.logging", Reason: "文件回放返回错误，仍可读取文件证据", Namespace: "system.logging.indexFailed", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}
-	if err := legacyMigration.RepairScopedBepInExFiles(); err != nil {
-		systemHelper.RecordFailure("system", "recovery", "legacyRepair", "修复历史 Mod 文件失败", err, nil)
-	}
-	if err := v2Installer.RecoverInterruptedRemotePackageInstalls(); err != nil {
-		systemHelper.RecordFailure("system", "recovery", "modInstall", "恢复中断的 Mod 安装失败", err, nil)
-	}
+	a.resourceSyncDone = make(chan struct{})
 	environmentManagerService := environmentService.EnvironmentManagerService{}
 	if _, err := environmentManagerService.RecoverInterruptedOperations(); err != nil {
 		systemHelper.RecordFailure("system", "recovery", "environment", "恢复环境操作失败", err, nil)
+		close(a.resourceSyncDone)
+		return
 	}
-	a.resourceSyncDone = make(chan struct{})
 	go a.syncLocalResources(ctx, func() {
 		runtime.EventsEmit(ctx, systemConstant.ResourceSilentSyncedEvent)
 	})
@@ -303,6 +298,11 @@ func (a *App) shutdown(ctx context.Context) {
 		diagnostics.Default.Record(logging.Entry{Action: "等待工厂生成退出超时", Level: logging.Error, Source: "backend.shutdown", Reason: "候选计算未在关闭期限内退出", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}
 	cancelCleanup()
+	drainContext, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := task.Drain(drainContext); err != nil {
+		systemHelper.RecordFailure("system", "recovery", "modInstallDrain", "等待模组任务退出超时", err, nil)
+	}
+	cancelDrain()
 	logStore.Stop()
 	if err := core.CloseDatabase(); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "关闭数据库失败", Level: logging.Error, Source: "backend.shutdown", Reason: "数据库关闭返回错误", Namespace: "system.database.closeFailed", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})

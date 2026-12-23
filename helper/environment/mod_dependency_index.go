@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/fileops"
-	"DysonSphereBox/helper/modDependence/installer/v2/installpath"
 	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
@@ -29,6 +29,10 @@ type dependencyEvidence struct {
 func (index ModDependencyIndex) add(candidate dependencyEvidence) {
 	if key := strings.ToLower(candidate.id.Name); key != "" {
 		index[key] = append(index[key], candidate)
+		if candidate.id.Owner != "" {
+			compound := strings.ToLower(candidate.id.Owner) + "-" + key
+			index[":"+compound] = append(index[":"+compound], candidate)
+		}
 	}
 }
 
@@ -39,9 +43,9 @@ func (index ModDependencyIndex) AddInstalled(key, owner, name, version string) {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "thunderstore:") {
 		id = ParseModRequirement(key)
 	}
-	id.Owner = firstNonEmpty(strings.TrimSpace(owner), id.Owner)
-	id.Name = firstNonEmpty(strings.TrimSpace(name), id.Name)
-	id.Version = firstNonEmpty(strings.TrimSpace(version), id.Version)
+	id.Owner = firstNonEmpty(id.Owner, strings.TrimSpace(owner))
+	id.Name = firstNonEmpty(id.Name, strings.TrimSpace(name))
+	id.Version = firstNonEmpty(id.Version, strings.TrimSpace(version))
 	index.add(dependencyEvidence{id: id, source: "thunderstore", enabled: true})
 }
 
@@ -57,7 +61,7 @@ func manifestOwnerDir(root, file string) string {
 		if !isDependencyLayoutDir(name) {
 			return name
 		}
-		if installpath.Equal(dir, root) {
+		if paths.Equal(dir, root) {
 			return ""
 		}
 		dir = filepath.Dir(dir)
@@ -67,28 +71,42 @@ func manifestOwnerDir(root, file string) string {
 // AddFiles 职责：一次扫描收集目录中所有独立清单和缺少清单的 DLL 证据。使用：库项传入资源 ID，游戏目录传入空 ID。
 // 边界：跳过已登记目标、备份、系统垃圾、链接和超大清单；裸 DLL 无法核实带版本的依赖。
 // 逻辑流：结合根内目录识别清单 => 补充没有对应清单的 DLL 短名 => 保留每个来源的启用状态。
-func (index ModDependencyIndex) AddFiles(root, libraryID string, enabled bool, managed map[string]bool) {
+func (index ModDependencyIndex) AddFiles(root, libraryID string, enabled bool, managed, verified map[string]bool) {
 	if !filepath.IsAbs(root) {
 		return
 	}
+	root = filepath.Clean(root)
 	source := "game"
 	if libraryID != "" {
 		source = "library"
 	}
 	known := make(map[string]bool)
+	type manifestCandidate struct {
+		file string
+		id   ModRequirement
+	}
+	var manifests []manifestCandidate
 	var dlls []string
+	dllDirs := make(map[string]bool)
+	verifiedDirs := make(map[string]bool)
 	_ = filepath.WalkDir(root, func(file string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if managed != nil && managed[installpath.NormalizeForCompare(file)] {
+		if managed != nil && managed[paths.NormalizeForCompare(file)] {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if entry.IsDir() {
-			if packagecheck.IsGarbagePath(entry.Name()) || isTemporaryEnvironmentDir(entry.Name()) || strings.HasPrefix(strings.ToLower(entry.Name()), ".dsbox-") {
+			name := strings.ToLower(entry.Name())
+			if packagecheck.IsGarbagePath(entry.Name()) || isCommonTemporaryEnvironmentDir(entry.Name()) ||
+				(strings.HasPrefix(name, ".dsbox-") && !strings.HasPrefix(name, modStagingPrefix)) {
+				return filepath.SkipDir
+			}
+			// 库扫描以库项为根，游戏扫描以插件分类目录为根；包内子目录不属于一级暂存区。
+			if (file == root || libraryID == "" && filepath.Dir(file) == root) && IsModStagingName(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -97,7 +115,15 @@ func (index ModDependencyIndex) AddFiles(root, libraryID string, enabled bool, m
 			return nil
 		}
 		if strings.EqualFold(filepath.Ext(entry.Name()), ".dll") {
-			dlls = append(dlls, strings.TrimSuffix(file, filepath.Ext(file)))
+			dlls = append(dlls, file)
+			for dir := filepath.Dir(file); fileops.IsSubPath(root, dir); dir = filepath.Dir(dir) {
+				key := paths.NormalizeForCompare(dir)
+				dllDirs[key] = true
+				verifiedDirs[key] = verifiedDirs[key] || verified[paths.NormalizeForCompare(file)]
+				if paths.Equal(dir, root) {
+					break
+				}
+			}
 			return nil
 		}
 		if !strings.EqualFold(entry.Name(), "manifest.json") {
@@ -109,14 +135,25 @@ func (index ModDependencyIndex) AddFiles(root, libraryID string, enabled bool, m
 		}
 		id := manifestRequirementWithDir(decodeModManifest(raw), manifestOwnerDir(root, file))
 		if id.Name != "" {
-			known[strings.ToLower(filepath.Join(filepath.Dir(file), id.Name))] = true
-			index.add(dependencyEvidence{id: id, source: source, libraryID: libraryID, enabled: enabled})
+			manifests = append(manifests, manifestCandidate{file: file, id: id})
 		}
 		return nil
 	})
+	for _, manifest := range manifests {
+		dir := filepath.Dir(manifest.file)
+		if !dllDirs[paths.NormalizeForCompare(dir)] {
+			continue
+		}
+		known[paths.NormalizeForCompare(filepath.Join(dir, manifest.id.Name+".dll"))] = true
+		active := enabled && (libraryID == "" || verified[paths.NormalizeForCompare(manifest.file)] && verifiedDirs[paths.NormalizeForCompare(dir)])
+		index.add(dependencyEvidence{id: manifest.id, source: source, libraryID: libraryID, enabled: active})
+	}
 	for _, dll := range dlls {
-		if !known[strings.ToLower(dll)] {
-			index.add(dependencyEvidence{id: ModRequirement{Name: filepath.Base(dll)}, source: source, libraryID: libraryID, enabled: enabled})
+		key := paths.NormalizeForCompare(dll)
+		if !known[key] {
+			name := strings.TrimSuffix(filepath.Base(dll), filepath.Ext(dll))
+			active := enabled && (libraryID == "" || verified[key])
+			index.add(dependencyEvidence{id: ModRequirement{Name: name}, source: source, libraryID: libraryID, enabled: active})
 		}
 	}
 }
@@ -125,7 +162,20 @@ func (index ModDependencyIndex) AddFiles(root, libraryID string, enabled bool, m
 // 边界：已启用且满足要求的候选最优，其次为满足但未启用、版本不符、缺少版本；明确不同作者不参与匹配。
 func (index ModDependencyIndex) Lookup(required ModRequirement) (status, source, libraryID string) {
 	status, source = "missing", "unknown"
-	for _, candidate := range index[strings.ToLower(required.Name)] {
+	candidates := index[strings.ToLower(required.Name)]
+	if required.compound != "" {
+		identified := index[":"+required.compound]
+		if len(identified) > 0 {
+			first := identified[0].id
+			for _, candidate := range identified[1:] {
+				if !strings.EqualFold(first.Owner, candidate.id.Owner) || !strings.EqualFold(first.Name, candidate.id.Name) {
+					return "unverified", "unknown", ""
+				}
+			}
+			candidates = identified
+		}
+	}
+	for _, candidate := range candidates {
 		match := required.match(candidate.id)
 		switch match {
 		case "installed":
