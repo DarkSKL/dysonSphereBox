@@ -23,6 +23,7 @@ import (
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
+	"DysonSphereBox/service/forum"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
 	"DysonSphereBox/service/system"
@@ -47,6 +48,8 @@ type Dependencies struct {
 	Multiplayer *multiplayer.MultiplayerService
 	// Logs 职责：系统日志查询与健康服务；使用：系统日志只读工具；边界：不执行删除、导出或打开目录等副作用操作。
 	Logs *system.LogService
+	// Forum 职责：社区论坛业务服务；使用：论坛帖子/回复只读查询与帖子/评论回复写入；边界：不执行发帖、举报、删除或本地文件操作。
+	Forum *forum.ForumService
 }
 
 // AgentService 是暴露给 Wails 的 AI 助手服务。
@@ -167,12 +170,14 @@ func (s *AgentService) configured() bool {
 	return strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != ""
 }
 
-// allowDomain 判断指定写入域是否已开启。
-// 使用：工具注册过滤与 Handler 二次校验；边界：只读域始终允许。
+// allowDomain 判断指定权限域是否已开启。
+// 使用：工具注册过滤与 Handler 二次校验；边界：read 域始终允许，community 等域按配置开关决定。
 func (s *AgentService) allowDomain(domain string) bool {
 	switch domain {
 	case agentConstant.DomainRead:
 		return true
+	case agentConstant.DomainCommunity:
+		return s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity)
 	case agentConstant.DomainMod:
 		return s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
 	case agentConstant.DomainBlueprint:
@@ -208,6 +213,7 @@ func (s *AgentService) GetStatus() StatusDTO {
 		AllowModWrite:         settings.AllowModWrite,
 		AllowBlueprintWrite:   settings.AllowBlueprintWrite,
 		AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
+		AllowCommunity:        settings.AllowCommunity,
 		SessionCount:          sessionCount,
 		RunningSessionID:      runningID,
 		ToolCount:             len(s.enabledToolSpecs()),
@@ -225,6 +231,7 @@ func (s *AgentService) settingsFromConfig(cfg llm.Config) SettingsDTO {
 		AllowModWrite:         s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite),
 		AllowBlueprintWrite:   s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite),
 		AllowMultiplayerWrite: s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite),
+		AllowCommunity:        s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity),
 	}
 }
 
@@ -261,6 +268,7 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 	oldMod := s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
 	oldBlueprint := s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite)
 	oldMultiplayer := s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite)
+	oldCommunity := s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity)
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		apiKey = oldCfg.APIKey
@@ -275,6 +283,7 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 		{agentConstant.ConfigKeyAllowModWrite, fmt.Sprintf("%t", req.AllowModWrite)},
 		{agentConstant.ConfigKeyAllowBlueprintWrite, fmt.Sprintf("%t", req.AllowBlueprintWrite)},
 		{agentConstant.ConfigKeyAllowMultiplayerWrite, fmt.Sprintf("%t", req.AllowMultiplayerWrite)},
+		{agentConstant.ConfigKeyAllowCommunity, fmt.Sprintf("%t", req.AllowCommunity)},
 	}
 	written := 0
 	for _, item := range writes {
@@ -283,6 +292,7 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 			rollback := []string{
 				oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey,
 				fmt.Sprintf("%t", oldMod), fmt.Sprintf("%t", oldBlueprint), fmt.Sprintf("%t", oldMultiplayer),
+				fmt.Sprintf("%t", oldCommunity),
 			}
 			for index := 0; index < written; index++ {
 				_ = s.configUnit(writes[index].key).Set(rollback[index])
@@ -336,7 +346,7 @@ func (s *AgentService) ListTools() ([]ToolInfoDTO, error) {
 			Domain:      spec.Domain,
 			ReadOnly:    spec.ReadOnly,
 			Destructive: spec.Destructive,
-			Enabled:     spec.ReadOnly || s.allowDomain(spec.Domain),
+			Enabled:     s.allowDomain(spec.Domain),
 		})
 	}
 	return result, nil
@@ -520,10 +530,11 @@ func (s *AgentService) Shutdown() {
 // hostSignatureForConfig 计算当前权限下的 Host 签名。
 // 使用：检测权限开关变化后重建 MCP Host；边界：只反映工具可见性，不包含密钥。
 func (s *AgentService) hostSignatureForConfig() string {
-	return fmt.Sprintf("%t|%t|%t",
+	return fmt.Sprintf("%t|%t|%t|%t",
 		s.allowDomain(agentConstant.DomainMod),
 		s.allowDomain(agentConstant.DomainBlueprint),
-		s.allowDomain(agentConstant.DomainMultiplayer))
+		s.allowDomain(agentConstant.DomainMultiplayer),
+		s.allowDomain(agentConstant.DomainCommunity))
 }
 
 // ensureHost 按当前权限延迟构建或重建 MCP Host 与模型工具定义。

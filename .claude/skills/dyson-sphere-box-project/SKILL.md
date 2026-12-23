@@ -323,7 +323,7 @@ func (model *EnvironmentService) LoadOrInitDysonSphereExe() (dirPath string, err
 
 ### AI-Operable Features and MCP Tool Registration Comments
 
-Any capability that the built-in AI assistant may operate through MCP must be declared with `@MCP:*` annotation comments directly above its business function in `service/environment`, `service/factory`, `service/modDependence`, `service/multiplayer`, or `service/system`. The annotations are the single source of truth for tool metadata and input Schema. Never place `@MCP:*` annotations in `service/agent`, never maintain a manual tool list in `tools.go`, and never hand edit the generated `service/agent/zz_mcp_tools.gen.go`; regenerate it with `go generate ./service/agent` and commit the generated file. See `docs/添加MCP工具说明.md` for the full tool addition, permission-domain, and settings-switch workflow.
+Any capability that the built-in AI assistant may operate through MCP must be declared with `@MCP:*` annotation comments directly above its business function in `service/environment`, `service/factory`, `service/forum`, `service/modDependence`, `service/multiplayer`, or `service/system`. The annotations are the single source of truth for tool metadata and input Schema. Never place `@MCP:*` annotations in `service/agent`, never maintain a manual tool list in `tools.go`, and never hand edit the generated `service/agent/zz_mcp_tools.gen.go`; regenerate it with `go generate ./service/agent` and commit the generated file. See `docs/添加MCP工具说明.md` for the full tool addition, permission-domain, and settings-switch workflow.
 
 - Complex tools keep a handwritten handler as an unexported method on `*AgentService` with the exact signature `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`, linked by `@MCP:handler toolXxx`. Do not expose MCP handlers as exported methods or Wails bindings. Every `tool*` handler must be bound by exactly one business contract, and every contract that declares a handler must reference an existing handler with a valid signature.
 - Simple zero-input read-only queries may omit `@MCP:handler`; `cmd/mcpgen` then generates a direct-call closure for an exported business method with no parameters or a free business function whose first parameter is the service pointer and returns `(toolReadyResult, error)`. The generated closure decodes empty arguments, checks `AgentService.Deps` for nil, and returns the business result unchanged. Parameterized, aggregated, truncated, redacted, async or stateful tools must keep a handwritten handler.
@@ -332,8 +332,8 @@ Any capability that the built-in AI assistant may operate through MCP must be de
   - `@MCP:tool`: marks the business function as an MCP tool contract.
   - `@MCP:name`: stable external name in snake_case (`^[a-z][a-z0-9_]*$`); must be unique. Keep existing names when moving code.
   - `@MCP:description`: Chinese description of what the tool does and its important boundaries or side effects; never include secrets, tokens, or user data.
-  - `@MCP:domain`: permission domain, one of `read`, `mod`, `blueprint`, `multiplayer`.
-  - `@MCP:access`: `read` or `write`. `read` requires `@MCP:domain read`; `write` requires a non-`read` domain.
+  - `@MCP:domain`: permission domain, one of `read`, `community`, `mod`, `blueprint`, `multiplayer`.
+  - `@MCP:access`: `read` or `write`. `read` requires `@MCP:domain read` or `@MCP:domain community`; `write` requires a non-`read` domain.
   - `@MCP:destructive`: required for write tools (`true` or `false`); read tools may omit it or set `false` only.
   - `@MCP:handler`: unexported `*AgentService` handler method name that implements the tool; optional only for simple zero-input read-only direct-call queries.
 - Input Schema tags:

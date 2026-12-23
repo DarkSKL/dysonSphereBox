@@ -754,9 +754,9 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	}
 	domain := strings.TrimSpace(single["domain"])
 	switch domain {
-	case "read", "mod", "blueprint", "multiplayer":
+	case "read", "community", "mod", "blueprint", "multiplayer":
 	default:
-		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:domain 必须为 read/mod/blueprint/multiplayer，当前为 %q", domain)})
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:domain 必须为 read/community/mod/blueprint/multiplayer，当前为 %q", domain)})
 	}
 	access := strings.TrimSpace(single["access"])
 	readOnly := false
@@ -764,8 +764,8 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	switch access {
 	case "read":
 		readOnly = true
-		if domain != "" && domain != "read" {
-			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:access read 要求 @MCP:domain read，当前为 %q", domain)})
+		if domain != "" && domain != "read" && domain != "community" {
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:access read 要求 @MCP:domain 为 read 或 community，当前为 %q", domain)})
 		}
 		if raw, exists := single["destructive"]; exists && strings.TrimSpace(raw) != "false" {
 			diags = append(diags, diagnostic{pos: location, msg: "只读工具的 @MCP:destructive 只能为 false 或省略"})

@@ -1313,5 +1313,176 @@
       },
       "type": "object"
     }
+  },
+  {
+    "name": "list_forum_posts",
+    "description": "查询论坛公开帖子分页摘要，支持分类、作者、关键词、精华与排序筛选；只读，不返回帖子正文全文",
+    "domain": "community",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "authorId": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "categoryId": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "keyword": {
+          "maxLength": 120,
+          "type": "string"
+        },
+        "onlyFeatured": {
+          "type": "boolean"
+        },
+        "page": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 10,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sort": {
+          "enum": [
+            "latest",
+            "hot",
+            "replies"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_forum_post",
+    "description": "读取指定论坛帖子的标题、作者、正文文本与资源摘要；只读，正文过长时截断并标记",
+    "domain": "community",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "postId": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "postId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_forum_replies",
+    "description": "分页读取指定论坛帖子的顶层回复及子回复预览摘要；只读，不执行回复或修改",
+    "domain": "community",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 10,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "postId": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "postId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "reply_forum_comment",
+    "description": "回复指定论坛帖子下的某条评论并生成子回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键",
+    "domain": "community",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "bodyFormat": {
+          "default": "markdown",
+          "enum": [
+            "markdown",
+            "plain"
+          ],
+          "type": "string"
+        },
+        "postId": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "replyToReplyId": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "postId",
+        "replyToReplyId",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "reply_forum_post",
+    "description": "在指定论坛帖子下发表顶层主楼回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键",
+    "domain": "community",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "bodyFormat": {
+          "default": "markdown",
+          "enum": [
+            "markdown",
+            "plain"
+          ],
+          "type": "string"
+        },
+        "postId": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "postId",
+        "body"
+      ],
+      "type": "object"
+    }
   }
 ]

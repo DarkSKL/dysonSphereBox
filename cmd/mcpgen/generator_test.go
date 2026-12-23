@@ -206,6 +206,36 @@ func TestRunGeneratesDirectCallAdapter(t *testing.T) {
 	}
 }
 
+// TestRunSupportsCommunityDomain 职责：校验只读与写入契约均可使用 community 权限域。
+// 使用：回归论坛只读查询与回复写入统一受 AllowCommunity 开关控制。
+// 边界：只验证生成输出与导入，不编译真实业务包。
+func TestRunSupportsCommunityDomain(t *testing.T) {
+	files := map[string]string{
+		"agent/stub.go":         agentStubSource,
+		"business/contracts.go": contractStubSource,
+	}
+	files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:domain read", "// @MCP:domain community", 1)
+	files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:domain mod", "// @MCP:domain community", 1)
+	root := writeTree(t, files)
+	if err := run(defaultOptions(root)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "agent", "zz_mcp_tools.gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := string(data)
+	for _, want := range []string{
+		`agentConstant "DysonSphereBox/constant/agent"`,
+		`s.readOnlyDomainSpec("alpha", "第一个工具", agentConstant.DomainCommunity,`,
+		`s.writeSpec("beta", "第二个工具", agentConstant.DomainCommunity,`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("generated output missing %q:\n%s", want, output)
+		}
+	}
+}
+
 // TestRunIsIdempotent 职责：校验重复生成结果完全一致。
 // 使用：回归生成器输出稳定性。
 // 边界：只比较同一输入的两次输出，不验证业务语义。

@@ -21,6 +21,8 @@ type StatusDTO struct {
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
 	AllowMultiplayerWrite bool `json:"allowMultiplayerWrite"`
+	// AllowCommunity 职责：社区论坛工具权限开关；使用：设置面板与权限展示；边界：统一控制论坛只读查询与回复写入。
+	AllowCommunity bool `json:"allowCommunity"`
 	// SessionCount 职责：当前内存会话数量；使用：状态展示；边界：不包含持久化会话。
 	SessionCount int `json:"sessionCount"`
 	// RunningSessionID 职责：当前运行中的会话 ID；使用：状态展示；边界：无运行时为空。
@@ -46,6 +48,8 @@ type SettingsDTO struct {
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：设置开关；边界：默认 false。
 	AllowMultiplayerWrite bool `json:"allowMultiplayerWrite"`
+	// AllowCommunity 职责：社区论坛工具权限；使用：设置开关；边界：默认 false，统一控制论坛只读查询与回复写入。
+	AllowCommunity bool `json:"allowCommunity"`
 }
 
 // SaveSettingsRequest 描述保存设置请求。
@@ -63,6 +67,8 @@ type SaveSettingsRequest struct {
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：保存开关；边界：默认 false。
 	AllowMultiplayerWrite bool `json:"allowMultiplayerWrite"`
+	// AllowCommunity 职责：社区论坛工具权限；使用：保存开关；边界：默认 false，统一控制论坛只读查询与回复写入。
+	AllowCommunity bool `json:"allowCommunity"`
 }
 
 // ToolCallInfo 描述一次工具调用摘要。
@@ -193,7 +199,7 @@ type ToolInfoDTO struct {
 	Name string `json:"name"`
 	// Description 职责：工具说明；使用：展示；边界：来自注册表。
 	Description string `json:"description"`
-	// Domain 职责：权限域；使用：展示只读/写入类别；边界：read/mod/blueprint/multiplayer。
+	// Domain 职责：权限域；使用：展示只读/写入类别；边界：read/community/mod/blueprint/multiplayer。
 	Domain string `json:"domain"`
 	// ReadOnly 职责：是否只读；使用：展示；边界：仅提示。
 	ReadOnly bool `json:"readOnly"`

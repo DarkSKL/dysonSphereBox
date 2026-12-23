@@ -99,7 +99,7 @@ func TestGeneratedFileUpToDate(t *testing.T) {
 		"-dir", ".",
 		"-pkg", "agent",
 		"-out", outPath,
-		"-contract-dirs", "../../service/environment,../../service/factory,../../service/modDependence,../../service/multiplayer,../../service/system",
+		"-contract-dirs", "../../service/environment,../../service/factory,../../service/forum,../../service/modDependence,../../service/multiplayer,../../service/system",
 	)
 	if output, runErr := command.CombinedOutput(); runErr != nil {
 		t.Fatalf("mcpgen failed: %v\n%s", runErr, string(output))

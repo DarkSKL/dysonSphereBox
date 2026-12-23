@@ -17,6 +17,7 @@ export interface AgentStatus {
   allowModWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
+  allowCommunity: boolean
   sessionCount: number
   runningSessionId: string
   toolCount: number
@@ -30,6 +31,7 @@ export interface AgentSettings {
   allowModWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
+  allowCommunity: boolean
 }
 
 export interface AgentSaveSettingsRequest {
@@ -39,12 +41,13 @@ export interface AgentSaveSettingsRequest {
   allowModWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
+  allowCommunity: boolean
 }
 
 export interface AgentToolInfo {
   name: string
   description: string
-  domain: 'read' | 'mod' | 'blueprint' | 'multiplayer' | string
+  domain: 'read' | 'community' | 'mod' | 'blueprint' | 'multiplayer' | string
   readOnly: boolean
   destructive: boolean
   enabled: boolean

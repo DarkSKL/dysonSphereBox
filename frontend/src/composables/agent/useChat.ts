@@ -60,6 +60,7 @@ export function useAgentChat() {
     allowModWrite: false,
     allowBlueprintWrite: false,
     allowMultiplayerWrite: false,
+    allowCommunity: false,
   })
 
   const configured = computed(() => status.value?.configured === true)
@@ -391,6 +392,7 @@ export function useAgentChat() {
         allowModWrite: current.allowModWrite,
         allowBlueprintWrite: current.allowBlueprintWrite,
         allowMultiplayerWrite: current.allowMultiplayerWrite,
+        allowCommunity: current.allowCommunity,
       }
     } catch (caught) {
       settingsError.value = parseAgentError(caught)
@@ -416,6 +418,7 @@ export function useAgentChat() {
         allowModWrite: form.allowModWrite,
         allowBlueprintWrite: form.allowBlueprintWrite,
         allowMultiplayerWrite: form.allowMultiplayerWrite,
+        allowCommunity: form.allowCommunity,
       })
       if (disposed) return
       settings.value = saved

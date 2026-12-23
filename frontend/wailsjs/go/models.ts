@@ -125,6 +125,7 @@ export namespace agent {
 	    allowModWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
+	    allowCommunity: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SaveSettingsRequest(source);
@@ -138,6 +139,7 @@ export namespace agent {
 	        this.allowModWrite = source["allowModWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	        this.allowCommunity = source["allowCommunity"];
 	    }
 	}
 	export class SessionDTO {
@@ -211,6 +213,7 @@ export namespace agent {
 	    allowModWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
+	    allowCommunity: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SettingsDTO(source);
@@ -224,6 +227,7 @@ export namespace agent {
 	        this.allowModWrite = source["allowModWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	        this.allowCommunity = source["allowCommunity"];
 	    }
 	}
 	export class StatusDTO {
@@ -234,6 +238,7 @@ export namespace agent {
 	    allowModWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
+	    allowCommunity: boolean;
 	    sessionCount: number;
 	    runningSessionId: string;
 	    toolCount: number;
@@ -252,6 +257,7 @@ export namespace agent {
 	        this.allowModWrite = source["allowModWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
+	        this.allowCommunity = source["allowCommunity"];
 	        this.sessionCount = source["sessionCount"];
 	        this.runningSessionId = source["runningSessionId"];
 	        this.toolCount = source["toolCount"];

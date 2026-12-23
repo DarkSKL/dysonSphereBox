@@ -79,6 +79,7 @@ const writePermissions = computed(() => {
   if (status.value?.allowModWrite) result.push('Mod')
   if (status.value?.allowBlueprintWrite) result.push('蓝图')
   if (status.value?.allowMultiplayerWrite) result.push('联机')
+  if (status.value?.allowCommunity) result.push('社区')
   return result
 })
 
@@ -145,6 +146,8 @@ function domainLabel(value: string): string {
   switch (value) {
     case 'read':
       return '只读'
+    case 'community':
+      return '社区'
     case 'mod':
       return 'Mod'
     case 'blueprint':
@@ -282,7 +285,7 @@ function clearError(): void { chat.clearError() }
           <strong>{{ status?.toolCount ?? 0 }}</strong>
         </div>
         <div class="agent-param-row">
-          <span>写入权限</span>
+          <span>权限域</span>
           <strong>{{ writePermissions.length ? writePermissions.join(' / ') : '全部关闭' }}</strong>
         </div>
       </footer>
@@ -513,7 +516,7 @@ function clearError(): void { chat.clearError() }
           </section>
 
           <section class="agent-settings-section">
-            <h3>工具写入权限</h3>
+            <h3>工具权限</h3>
             <div class="agent-permission-row">
               <div>
                 <strong>Mod 写入</strong>
@@ -535,7 +538,14 @@ function clearError(): void { chat.clearError() }
               </div>
               <n-switch v-model:value="settingsForm.allowMultiplayerWrite" :disabled="settingsSaving" />
             </div>
-            <p class="agent-field-hint">默认全部关闭；只读查询工具始终启用。关闭后对应写入工具不会出现在模型可用工具清单中。</p>
+            <div class="agent-permission-row">
+              <div>
+                <strong>社区工具</strong>
+                <p>论坛只读查询、帖子回复与评论回复</p>
+              </div>
+              <n-switch v-model:value="settingsForm.allowCommunity" :disabled="settingsSaving" />
+            </div>
+            <p class="agent-field-hint">除基础只读查询外默认全部关闭；社区开关同时控制论坛只读查询与回复写入。关闭后对应工具不会出现在模型可用工具清单中。</p>
           </section>
 
           <section class="agent-settings-section">

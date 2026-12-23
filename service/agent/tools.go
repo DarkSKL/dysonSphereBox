@@ -18,9 +18,9 @@ type toolSpec struct {
 	Name string
 	// Description 职责：工具说明；使用：模型选择工具；边界：中文描述能力与边界。
 	Description string
-	// Domain 职责：权限域；使用：决定是否需要写入开关；边界：read/mod/blueprint/multiplayer。
+	// Domain 职责：权限域；使用：决定是否受权限开关控制；边界：read/community/mod/blueprint/multiplayer。
 	Domain string
-	// ReadOnly 职责：是否只读；使用：注册时始终启用；边界：仅提示。
+	// ReadOnly 职责：是否只读；使用：annotations 提示；边界：是否注册仍由所属权限域开关决定。
 	ReadOnly bool
 	// Destructive 职责：是否破坏性；使用：annotations 提示；边界：仅非只读有效。
 	Destructive bool
@@ -37,22 +37,28 @@ func (s *AgentService) allToolSpecs() []toolSpec {
 }
 
 // enabledToolSpecs 返回当前权限下允许注册的工具规格。
-// 使用：ensureHost 构建 MCP Server；边界：写入工具在开关关闭时完全不注册。
+// 使用：ensureHost 构建 MCP Server；边界：按所属域开关过滤，只读域恒启用，社区域关闭时只读与写入工具均不注册。
 func (s *AgentService) enabledToolSpecs() []toolSpec {
 	all := s.allToolSpecs()
 	enabled := make([]toolSpec, 0, len(all))
 	for _, spec := range all {
-		if spec.ReadOnly || s.allowDomain(spec.Domain) {
+		if s.allowDomain(spec.Domain) {
 			enabled = append(enabled, spec)
 		}
 	}
 	return enabled
 }
 
-// readOnlySpec 构造只读工具规格。
-// 使用：各域工具文件减少重复字段；边界：只设置通用元数据。
+// readOnlySpec 构造默认只读域工具规格。
+// 使用：只读域工具注册表减少重复字段；边界：仅设置通用元数据，不改变权限域。
 func (s *AgentService) readOnlySpec(name, description string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
-	return toolSpec{Name: name, Description: description, Domain: agentConstant.DomainRead, ReadOnly: true, InputSchema: schema, Handler: handler}
+	return s.readOnlyDomainSpec(name, description, agentConstant.DomainRead, schema, handler)
+}
+
+// readOnlyDomainSpec 构造指定权限域的只读工具规格。
+// 使用：社区等受开关控制的只读工具由生成器调用；边界：ReadOnly 仅影响 annotations，是否注册仍由 Domain 决定。
+func (s *AgentService) readOnlyDomainSpec(name, description, domain string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
+	return toolSpec{Name: name, Description: description, Domain: domain, ReadOnly: true, InputSchema: schema, Handler: handler}
 }
 
 // writeSpec 构造写入工具规格。

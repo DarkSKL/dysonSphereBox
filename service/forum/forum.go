@@ -63,8 +63,21 @@ func (service *ForumService) Limits(input api.SessionRequest) (api.ForumLimits, 
 
 // Posts 分页查询可见帖子列表，支持按分类筛选。
 // 职责：调用 GET /client/forum/posts 并返回规范化分页结果。
-// 使用：论坛首页列表浏览、切换分类和翻页时调用。
+// 使用：论坛首页列表浏览、切换分类和翻页时调用；list_forum_posts 工具只读查询帖子摘要。
 // 边界：CategoryID 为 0 时查询全部分类；每页最多 100 条。
+// @MCP:tool
+// @MCP:name list_forum_posts
+// @MCP:description 查询论坛公开帖子分页摘要，支持分类、作者、关键词、精华与排序筛选；只读，不返回帖子正文全文
+// @MCP:domain community
+// @MCP:access read
+// @MCP:handler toolListForumPosts
+// @MCP:param categoryId {"minimum":1,"type":"integer"}
+// @MCP:param authorId {"minimum":1,"type":"integer"}
+// @MCP:param keyword {"maxLength":120,"type":"string"}
+// @MCP:param onlyFeatured {"type":"boolean"}
+// @MCP:param sort {"enum":["latest","hot","replies"],"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
 func (service *ForumService) Posts(input api.PostListRequest) (api.PostPage, error) {
 	page, err := forumHelper.QueryPosts(service.callerContext(), input)
 	if err != nil {
@@ -83,8 +96,16 @@ func (service *ForumService) Posts(input api.PostListRequest) (api.PostPage, err
 
 // PostDetail 查询单篇可见帖子的正文、块结构与可见资源列表。
 // 职责：调用 GET /client/forum/posts/:id 返回帖子完整阅读数据。
-// 使用：用户点击帖子进入详情页或刷新当前帖子时调用。
+// 使用：用户点击帖子进入详情页或刷新当前帖子时调用；get_forum_post 工具只读读取正文与资源摘要。
 // 边界：详情在当前会话短时复用，重新向服务端读取时隐藏或不存在的帖子返回 notFound。
+// @MCP:tool
+// @MCP:name get_forum_post
+// @MCP:description 读取指定论坛帖子的标题、作者、正文文本与资源摘要；只读，正文过长时截断并标记
+// @MCP:domain community
+// @MCP:access read
+// @MCP:handler toolGetForumPost
+// @MCP:param postId {"minimum":1,"type":"integer"}
+// @MCP:required postId
 func (service *ForumService) PostDetail(input api.PostDetailRequest) (api.PostDetail, error) {
 	detail, err := forumHelper.QueryPostDetail(service.callerContext(), input)
 	if err != nil {
@@ -165,8 +186,18 @@ func (service *ForumService) SaveShareCardImage(name, pngBase64 string) (string,
 
 // Replies 分页查询指定帖子下的可见回复列表。
 // 职责：调用 GET /client/forum/posts/:id/replies 返回顶层主楼回复分页结果（含前若干条子回复预览）。
-// 使用：帖子详情页加载回复、翻页或发表回复后刷新列表时调用。
+// 使用：帖子详情页加载回复、翻页或发表回复后刷新列表时调用；list_forum_replies 工具只读查询回复摘要。
 // 边界：PostID 必须大于 0；每条回复自带本回复的可见图片资源列表与被提及用户映射。
+// @MCP:tool
+// @MCP:name list_forum_replies
+// @MCP:description 分页读取指定论坛帖子的顶层回复及子回复预览摘要；只读，不执行回复或修改
+// @MCP:domain community
+// @MCP:access read
+// @MCP:handler toolListForumReplies
+// @MCP:param postId {"minimum":1,"type":"integer"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
+// @MCP:required postId
 func (service *ForumService) Replies(input api.ReplyListRequest) (api.ReplyPage, error) {
 	page, err := forumHelper.QueryReplies(service.callerContext(), input)
 	if err != nil {

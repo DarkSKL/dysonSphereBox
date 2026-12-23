@@ -68,12 +68,22 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 				}
 				handlerExpr = renderDirectClosure(record, alias)
 			}
-			fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s, %s),\n",
-				strconv.Quote(record.Name),
-				strconv.Quote(record.Description),
-				schemaExpr,
-				handlerExpr,
-			)
+			if record.Domain == "" || record.Domain == "read" {
+				fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s, %s),\n",
+					strconv.Quote(record.Name),
+					strconv.Quote(record.Description),
+					schemaExpr,
+					handlerExpr,
+				)
+			} else {
+				fmt.Fprintf(&builder, "\t\ts.readOnlyDomainSpec(%s, %s, %s, %s, %s),\n",
+					strconv.Quote(record.Name),
+					strconv.Quote(record.Description),
+					domainConstant(record.Domain),
+					schemaExpr,
+					handlerExpr,
+				)
+			}
 			continue
 		}
 		fmt.Fprintf(&builder, "\t\ts.writeSpec(%s, %s, %s, %t, %s, s.%s),\n",
@@ -95,7 +105,7 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 
 // collectImportsForRender 职责：收集生成文件所需的标准库与项目导入，并分配稳定别名。
 // 使用：renderSource 写 import 块前调用。
-// 边界：只为直调契约生成 context、errors、agentToolkit 与业务包导入；写工具才生成 agentConstant 导入。
+// 边界：只为直调契约生成 context、errors、agentToolkit 与业务包导入；写入工具或非默认域只读工具才生成 agentConstant 导入。
 func collectImportsForRender(records []toolRecord, hasWrite, hasDirect bool) ([]string, []importEntry, map[string]string) {
 	stdImports := make([]string, 0, 3)
 	if hasDirect {
@@ -107,8 +117,15 @@ func collectImportsForRender(records []toolRecord, hasWrite, hasDirect bool) ([]
 	if hasDirect {
 		stdImports = append(stdImports, "errors")
 	}
+	needsDomainConstant := hasWrite
+	for _, record := range records {
+		if record.ReadOnly && record.Domain != "" && record.Domain != "read" {
+			needsDomainConstant = true
+			break
+		}
+	}
 	project := make([]importEntry, 0, 2+len(records))
-	if hasWrite {
+	if needsDomainConstant {
 		project = append(project, importEntry{alias: "agentConstant", path: "DysonSphereBox/constant/agent"})
 	}
 	if hasDirect {
@@ -183,6 +200,8 @@ func dependencyUnavailableMessage(field string) string {
 		return "环境管理服务不可用"
 	case "Multiplayer":
 		return "联机服务不可用"
+	case "Forum":
+		return "论坛服务不可用"
 	default:
 		return "业务服务不可用"
 	}
@@ -196,6 +215,8 @@ func domainConstant(domain string) string {
 		return "agentConstant.DomainMod"
 	case "blueprint":
 		return "agentConstant.DomainBlueprint"
+	case "community":
+		return "agentConstant.DomainCommunity"
 	case "multiplayer":
 		return "agentConstant.DomainMultiplayer"
 	default:

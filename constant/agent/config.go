@@ -21,6 +21,8 @@ const (
 	ConfigKeyAllowBlueprintWrite = "AllowBlueprintWrite"
 	// ConfigKeyAllowMultiplayerWrite 职责：控制联机域写入工具是否注册；使用：工具过滤与 Handler 二次校验；边界：默认关闭。
 	ConfigKeyAllowMultiplayerWrite = "AllowMultiplayerWrite"
+	// ConfigKeyAllowCommunity 职责：控制社区域全部论坛工具是否注册；使用：工具过滤与 Handler 二次校验；边界：默认关闭，覆盖论坛只读查询与回复写入。
+	ConfigKeyAllowCommunity = "AllowCommunity"
 	// ConfigKeyTasksExtensionEnabled 职责：控制 MCP Tasks 扩展与主动通知是否启用；使用：Host 构建与降级；边界：空值默认启用。
 	ConfigKeyTasksExtensionEnabled = "TasksExtensionEnabled"
 	// ConfigKeyAutoResumeEnabled 职责：控制任务终态通知后是否自动恢复对话；使用：会话自动继续策略；边界：空值默认启用。
@@ -87,9 +89,9 @@ const (
 	StatusError = "error"
 )
 
-// 权限域常量组：描述工具所属写入权限域。
+// 权限域常量组：描述工具所属权限域。
 const (
-	// DomainRead 职责：只读工具域；使用：始终注册；边界：不接受写入权限控制。
+	// DomainRead 职责：默认只读工具域；使用：始终启用；边界：不接受写入权限控制。
 	DomainRead = "read"
 	// DomainMod 职责：Mod 写入工具域；使用：AllowModWrite 控制；边界：不包含蓝图或联机操作。
 	DomainMod = "mod"
@@ -97,6 +99,8 @@ const (
 	DomainBlueprint = "blueprint"
 	// DomainMultiplayer 职责：联机写入工具域；使用：AllowMultiplayerWrite 控制；边界：不包含账号登录或服务器地址修改。
 	DomainMultiplayer = "multiplayer"
+	// DomainCommunity 职责：社区论坛工具域；使用：AllowCommunity 统一控制论坛只读查询与回复写入；边界：不包含发帖、举报、删除或本地文件操作。
+	DomainCommunity = "community"
 )
 
 // 蓝图任务状态常量组：描述异步生成任务生命周期。

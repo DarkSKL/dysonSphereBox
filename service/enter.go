@@ -81,6 +81,7 @@ func RegisterServices() []interface{} {
 		Environment: &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
 		Multiplayer: &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
 		Logs:        &ServiceGroupApp.SystemServiceGroup.LogService,
+		Forum:       &ServiceGroupApp.ForumServiceGroup.ForumService,
 	}
 	services = append(services, ServiceGroupApp.AgentServiceGroup.RegisterServices()...)
 	return services
