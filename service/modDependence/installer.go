@@ -31,6 +31,17 @@ type InstallerService struct {
 // 使用：Mod 页来源列表选择安装时调用；支持 Thunderstore 与手动导入来源。
 // 边界：冲突和取消错误由 helper 保持特殊状态，服务层不把它们记录为普通失败。
 // 逻辑流：1. 调用远端安装 helper => 2. 判断取消/冲突/失败分支 => 3. 记录安装成功或失败日志 => 4. 返回安装结果给前端。
+// @MCP:tool
+// @MCP:name install_mod
+// @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolInstallMod
+// @MCP:param name {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param namespace {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param version {"maxLength":64,"type":"string"}
+// @MCP:required namespace,name
 func (service *InstallerService) InstallRemotePackage(pack ModDependenceResponse.RemoteModPackageDTO) (*contract.PackageInstallResult, error) {
 	return service.installRemotePackageWithOptions(pack, contract.InstallRemotePackageOptions{ResetSession: true})
 }
@@ -55,6 +66,16 @@ func (service *InstallerService) installRemotePackageWithOptions(pack ModDepende
 // 职责：把前端冲突决策传回 V2 安装器继续执行。
 // 使用：前端卡片显示修复按钮后，用户选择覆盖、跳过或失败时调用。
 // 边界：只处理处于 conflict 状态的安装包；非法 action 由 helper 返回错误。
+// @MCP:tool
+// @MCP:name continue_install
+// @MCP:description 继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolContinueInstall
+// @MCP:param action {"enum":["overwrite","skip","fail"],"type":"string"}
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey,action
 func (service *InstallerService) ContinueRemotePackageInstall(packageKey string, action string) (*contract.PackageInstallResult, error) {
 	finishLog := diagnostic.Begin(packageKey, "按用户决策继续安装", logging.User)
 	defer finishLog()
@@ -74,6 +95,15 @@ func (service *InstallerService) ContinueRemotePackageInstall(packageKey string,
 // 职责：请求取消正在运行的 V2 安装上下文。
 // 使用：Mod 卡片下载进度不再变化或用户想停止安装时调用。
 // 边界：只能取消当前进程内注册的安装任务；已完成或未注册任务由 helper 返回对应结果。
+// @MCP:tool
+// @MCP:name cancel_install
+// @MCP:description 取消指定 packageKey 的安装
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCancelInstall
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey
 func (service *InstallerService) CancelRemotePackageInstall(packageKey string) error {
 	return v2Cancel.CancelRemotePackageInstall(packageKey)
 }
@@ -83,6 +113,15 @@ func (service *InstallerService) CancelRemotePackageInstall(packageKey string) e
 // 使用：前端对 V2 已安装卡片点击卸载时调用。
 // 边界：V2 卸载按安装文件清单清理，避免 Thunderstore patcher 或手动导入文件残留。
 // 逻辑流：1. 调用卸载 helper => 2. 失败时标记进度和审计日志 => 3. 成功时记录卸载结果 => 4. 返回卸载明细。
+// @MCP:tool
+// @MCP:name uninstall_mod
+// @MCP:description 卸载已安装的 Mod
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolUninstallMod
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey
 func (service *InstallerService) UninstallRemotePackage(packageKey string) (*contract.PackageInstallResult, error) {
 	finishLog := diagnostic.Begin(packageKey, "卸载 Mod 包", logging.User)
 	defer finishLog()
@@ -109,6 +148,12 @@ func (service *InstallerService) ListInstalledPackageKeys() ([]string, error) {
 // 职责：提供资源页展示模组市场安装结果所需的包、组件和插件目录信息。
 // 使用：资源页模组标签加载和刷新时调用。
 // 边界：只读取本地安装记录，不访问远端市场，不包含失败或冲突中的包。
+// @MCP:tool
+// @MCP:name list_installed_mods
+// @MCP:description 查询已安装 Mod 列表（最多 100 条）
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListInstalledMods
 func (service *InstallerService) ListInstalledPackages() ([]contract.InstalledPackageSummary, error) {
 	return v2Query.ListInstalledPackageSummaries()
 }
@@ -117,6 +162,12 @@ func (service *InstallerService) ListInstalledPackages() ([]contract.InstalledPa
 // 职责：恢复安装中、失败和待处理冲突的卡片状态。
 // 使用：前端页面刷新后恢复正在安装或失败的卡片状态。
 // 边界：只返回可恢复状态，不主动重启安装任务。
+// @MCP:tool
+// @MCP:name list_install_progress
+// @MCP:description 查询安装进度与冲突快照
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListInstallProgress
 func (service *InstallerService) ListInstallProgressSnapshots() ([]contract.InstallProgressSnapshot, error) {
 	return v2ProgressSnapshot.List()
 }

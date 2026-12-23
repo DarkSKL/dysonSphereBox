@@ -67,12 +67,6 @@ type emptyArgs struct{}
 
 // toolSearchMods 搜索 Thunderstore Mod。
 // 使用：search_mods；边界：固定 thunderstore 来源，描述截断到 200 字。
-// @mcp:tool
-// @mcp:name search_mods
-// @mcp:description 搜索 Thunderstore Mod，返回分页摘要
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaSearchMods
 func (s *AgentService) toolSearchMods(ctx context.Context, args json.RawMessage) (any, error) {
 	var input searchModsArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -120,12 +114,6 @@ func (s *AgentService) toolSearchMods(ctx context.Context, args json.RawMessage)
 
 // toolListInstalledMods 返回已安装 Mod 摘要。
 // 使用：list_installed_mods；边界：最多 100 条。
-// @mcp:tool
-// @mcp:name list_installed_mods
-// @mcp:description 查询已安装 Mod 列表（最多 100 条）
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolListInstalledMods(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
 		return nil, err
@@ -152,12 +140,6 @@ func (s *AgentService) toolListInstalledMods(ctx context.Context, args json.RawM
 
 // toolListInstallProgress 返回安装进度快照。
 // 使用：list_install_progress；边界：无快照时返回空列表。
-// @mcp:tool
-// @mcp:name list_install_progress
-// @mcp:description 查询安装进度与冲突快照
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolListInstallProgress(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
 		return nil, err
@@ -185,12 +167,6 @@ func (s *AgentService) toolListInstallProgress(ctx context.Context, args json.Ra
 
 // toolCheckModUpdates 检查已安装 Mod 更新。
 // 使用：check_mod_updates；边界：只返回有更新的包摘要。
-// @mcp:tool
-// @mcp:name check_mod_updates
-// @mcp:description 检查已安装 Thunderstore Mod 的可用更新
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolCheckModUpdates(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
 		return nil, err
@@ -214,12 +190,6 @@ func (s *AgentService) toolCheckModUpdates(ctx context.Context, args json.RawMes
 
 // toolListEnvironmentMods 返回资源库 Mod 条目。
 // 使用：list_environment_mods；边界：返回 itemId 供 enable_mod/disable_mod 使用，最多 100 条。
-// @mcp:tool
-// @mcp:name list_environment_mods
-// @mcp:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaQuery
 func (s *AgentService) toolListEnvironmentMods(ctx context.Context, args json.RawMessage) (any, error) {
 	var input environmentModArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -248,13 +218,6 @@ func (s *AgentService) toolListEnvironmentMods(ctx context.Context, args json.Ra
 
 // toolInstallMod 解析并安装 Thunderstore Mod。
 // 使用：install_mod；边界：ctx 取消时尝试调用 CancelRemotePackageInstall，已有安装器恢复逻辑不改。
-// @mcp:tool
-// @mcp:name install_mod
-// @mcp:description 从 Thunderstore 解析并安装指定 Mod，支持取消
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaInstallMod
 func (s *AgentService) toolInstallMod(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -307,13 +270,6 @@ func (s *AgentService) toolInstallMod(ctx context.Context, args json.RawMessage)
 
 // toolContinueInstall 处理安装冲突。
 // 使用：continue_install；边界：action 非法直接拒绝。
-// @mcp:tool
-// @mcp:name continue_install
-// @mcp:description 继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaContinueInstall
 func (s *AgentService) toolContinueInstall(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -344,13 +300,6 @@ func (s *AgentService) toolContinueInstall(ctx context.Context, args json.RawMes
 
 // toolCancelInstall 取消安装。
 // 使用：cancel_install；边界：取消失败返回明确错误。
-// @mcp:tool
-// @mcp:name cancel_install
-// @mcp:description 取消指定 packageKey 的安装
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaPackageKey
 func (s *AgentService) toolCancelInstall(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -374,13 +323,6 @@ func (s *AgentService) toolCancelInstall(ctx context.Context, args json.RawMessa
 
 // toolUpdateMod 更新已安装 Mod 到最新可用版本。
 // 使用：update_mod；边界：无可用更新时返回明确错误；更新目标由检查结果决定。
-// @mcp:tool
-// @mcp:name update_mod
-// @mcp:description 将已安装的 Thunderstore Mod 更新到最新可用版本
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaPackageKey
 func (s *AgentService) toolUpdateMod(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -440,13 +382,6 @@ func (s *AgentService) toolUpdateMod(ctx context.Context, args json.RawMessage) 
 
 // toolUninstallMod 卸载已安装 Mod。
 // 使用：uninstall_mod；边界：共享依赖占用等错误原样返回。
-// @mcp:tool
-// @mcp:name uninstall_mod
-// @mcp:description 卸载已安装的 Mod
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaPackageKey
 func (s *AgentService) toolUninstallMod(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -473,26 +408,12 @@ func (s *AgentService) toolUninstallMod(ctx context.Context, args json.RawMessag
 
 // toolEnableMod 启用资源库 Mod。
 // 使用：enable_mod；边界：itemId 必须来自 list_environment_mods。
-// @mcp:tool
-// @mcp:name enable_mod
-// @mcp:description 启用本地资源库中的 Mod 并同步到游戏目录
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaItemID
 func (s *AgentService) toolEnableMod(ctx context.Context, args json.RawMessage) (any, error) {
 	return s.setEnvironmentModEnabled(args, true)
 }
 
 // toolDisableMod 禁用资源库 Mod。
 // 使用：disable_mod；边界：itemId 必须来自 list_environment_mods。
-// @mcp:tool
-// @mcp:name disable_mod
-// @mcp:description 禁用本地资源库中的 Mod
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaItemID
 func (s *AgentService) toolDisableMod(ctx context.Context, args json.RawMessage) (any, error) {
 	return s.setEnvironmentModEnabled(args, false)
 }
@@ -539,13 +460,6 @@ func (s *AgentService) setEnvironmentModEnabled(args json.RawMessage, enabled bo
 
 // toolStartHeadless 启动无头服务器。
 // 使用：start_headless；边界：前置条件不满足时返回现有服务错误，不伪造成功。
-// @mcp:tool
-// @mcp:name start_headless
-// @mcp:description 启动 Nebula 无头服务器，前置条件不满足时返回现有错误
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolStartHeadless(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -567,13 +481,6 @@ func (s *AgentService) toolStartHeadless(ctx context.Context, args json.RawMessa
 
 // toolStopHeadless 停止无头服务器。
 // 使用：stop_headless；边界：未运行或停止失败返回现有服务错误。
-// @mcp:tool
-// @mcp:name stop_headless
-// @mcp:description 停止 Nebula 无头服务器
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolStopHeadless(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -595,13 +502,6 @@ func (s *AgentService) toolStopHeadless(ctx context.Context, args json.RawMessag
 
 // toolDeleteMod 删除本地资源库指定 Mod。
 // 使用：delete_mod；边界：已启用 Mod 会先禁用并清理同步文件，删除后不可恢复。
-// @mcp:tool
-// @mcp:name delete_mod
-// @mcp:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaItemID
 func (s *AgentService) toolDeleteMod(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -626,12 +526,6 @@ func (s *AgentService) toolDeleteMod(ctx context.Context, args json.RawMessage) 
 
 // toolGetBepInExStatus 返回当前游戏目录 BepInEx 前置框架状态。
 // 使用：get_bepinex_status；边界：只读检测，不执行安装、修复或卸载。
-// @mcp:tool
-// @mcp:name get_bepinex_status
-// @mcp:description 查询当前游戏目录 BepInEx 前置框架的安装状态、版本与缺失文件；只读，不执行安装修复
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolGetBepInExStatus(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
 		return nil, err
@@ -651,13 +545,6 @@ func (s *AgentService) toolGetBepInExStatus(ctx context.Context, args json.RawMe
 
 // toolInstallBepInEx 安装 BepInEx 前置框架。
 // 使用：install_bepinex；边界：受 Mod 写入权限与全局操作锁保护，失败原样返回服务错误。
-// @mcp:tool
-// @mcp:name install_bepinex
-// @mcp:description 安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolInstallBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -690,13 +577,6 @@ func (s *AgentService) toolInstallBepInEx(ctx context.Context, args json.RawMess
 
 // toolUpdateBepInEx 更新或补装 BepInEx 前置框架。
 // 使用：update_bepinex；边界：当前已安装时由服务跳过重复写入，不删除已安装 Mod。
-// @mcp:tool
-// @mcp:name update_bepinex
-// @mcp:description 更新或补装 BepInEx 前置框架；当前已安装时跳过，不删除已安装 Mod
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolUpdateBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")
@@ -729,13 +609,6 @@ func (s *AgentService) toolUpdateBepInEx(ctx context.Context, args json.RawMessa
 
 // toolUninstallBepInEx 卸载 BepInEx 前置框架。
 // 使用：uninstall_bepinex；边界：只返回删除数量与状态摘要，不返回具体文件路径。
-// @mcp:tool
-// @mcp:name uninstall_bepinex
-// @mcp:description 卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolUninstallBepInEx(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainMod) {
 		return nil, errors.New("Mod 写入工具未启用")

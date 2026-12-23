@@ -79,6 +79,12 @@ type blueprintPathRollbackRecord struct {
 // 使用：环境页初始化、刷新顶部状态以及论坛选择器读取本地目录状态时调用。
 // 边界：只读查询，不触发中断操作恢复以免并发破坏在途环境写操作；中断恢复收敛于应用启动与显式 RecoverInterruptedOperations；目录不存在时返回空计数和明确状态，不自动创建目录。
 // 逻辑流：1. 解析各类根目录 => 2. 扫描客户端资源库和真实存档 => 3. 统计首次同步预览 => 4. 返回前端概览 DTO。
+// @MCP:tool
+// @MCP:name list_environment_overview
+// @MCP:description 获取本地资源库 Mod、蓝图、存档数量与环境目录摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListEnvironmentOverview
 func (service *EnvironmentManagerService) GetOverview() (EnvironmentOverview, error) {
 	return service.getOverviewWithoutRecovery()
 }
@@ -117,6 +123,13 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 // 职责：扫描 AppData/plugins 一级资源并按关键词过滤。
 // 使用：环境页模组标签初始化、搜索和刷新时调用。
 // 边界：不会扫描游戏侧 plugins；首次纳管通过 PreviewInitialSync 展示。
+// @MCP:tool
+// @MCP:name list_environment_mods
+// @MCP:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListEnvironmentMods
+// @MCP:param query {"maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentModItem, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("plugins")
@@ -156,6 +169,14 @@ func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentM
 // 职责：按 Mod ID 读取当前资源库扫描结果，并返回 manifest 依赖、官网和原始 JSON。
 // 使用：环境页 Mod 右键“查看详情”弹窗调用。
 // 边界：只读 AppData/plugins 镜像，不读取远端市场，不修改数据库或文件状态。
+// @MCP:tool
+// @MCP:name get_mod_detail
+// @MCP:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetModDetail
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) GetModDetail(itemId string) (EnvironmentModDetail, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("plugins")
@@ -178,6 +199,14 @@ func (service *EnvironmentManagerService) GetModDetail(itemId string) (Environme
 // 职责：扫描 AppData/blueprints 镜像目录并返回指定父节点下的节点。
 // 使用：环境页蓝图标签进入文件夹、搜索和刷新时调用。
 // 边界：第一阶段目录树来自文件系统，不执行数据库移动或重命名。
+// @MCP:tool
+// @MCP:name list_blueprints
+// @MCP:description 查询本地蓝图与文件夹列表
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListBlueprints
+// @MCP:param parentId {"maxLength":120,"type":"string"}
+// @MCP:param query {"maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListBlueprints(parentId string, query string) (EnvironmentBlueprintPage, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -260,6 +289,14 @@ func (service *EnvironmentManagerService) ListBlueprints(parentId string, query 
 // 使用：环境页蓝图卡片右键“查看详情”打开 Drawer、量化生成器打开蓝图以及论坛选择托管蓝图时调用。
 // 边界：只读客户端镜像文件；不修改磁盘文件；为避免数万建筑蓝图阻塞 Wails IPC，返回前清空 Parsed.Binary.Buildings 仅保留统计与区域。
 // 逻辑流：1. 扫描资源库定位蓝图并校验越界 => 2. 读取文本并去 BOM => 3. 按 DYBP/BLUEPRINT 分流解析并生成预览兼容编码 => 4. 裁剪建筑明细分发给前端。
+// @MCP:tool
+// @MCP:name get_blueprint_detail
+// @MCP:description 查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetBlueprintDetail
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (EnvironmentBlueprintDetail, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -340,6 +377,13 @@ func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (Env
 // 职责：扫描 SaveRoot 并返回当前存档文件摘要。
 // 使用：环境页存档标签初始化、搜索和刷新时调用。
 // 边界：目录未定位时返回空列表；不会复制、删除或重命名存档。
+// @MCP:tool
+// @MCP:name list_saves
+// @MCP:description 查询本机存档列表
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListSaves
+// @MCP:param query {"maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListSaves(query string) ([]EnvironmentSaveItem, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()
@@ -471,6 +515,15 @@ func (service *EnvironmentManagerService) RunInitialSync(request EnvironmentInit
 // 职责：创建环境操作记录，并把 AppData/plugins 下的 Mod 镜像同步到游戏 BepInEx/plugins。
 // 使用：环境页 Mod 卡片左键启用时调用。
 // 边界：目标文件存在且 hash 不同时返回冲突错误，不静默覆盖未知文件。
+// @MCP:tool
+// @MCP:name enable_mod
+// @MCP:description 启用本地资源库中的 Mod 并同步到游戏目录
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolEnableMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) EnableMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("enable", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -542,6 +595,15 @@ func (service *EnvironmentManagerService) enableModWithoutOperation(itemId strin
 // 职责：创建环境操作记录，只删除本系统登记且 hash 未变化的目标文件。
 // 使用：环境页 Mod 卡片左键禁用时调用。
 // 边界：目标文件被外部修改时拒绝删除并返回错误，避免误删用户文件。
+// @MCP:tool
+// @MCP:name disable_mod
+// @MCP:description 禁用本地资源库中的 Mod
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolDisableMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DisableMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("disable", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -705,6 +767,15 @@ func (service *EnvironmentManagerService) importModWithoutOperation(paths []stri
 // 职责：创建环境操作记录，已启用时先完整禁用，再删除客户端镜像和数据库记录。
 // 使用：环境页 Mod 删除操作调用。
 // 边界：禁用失败时停止删除，避免同时丢失游戏侧和客户端侧文件。
+// @MCP:tool
+// @MCP:name delete_mod
+// @MCP:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolDeleteMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("delete", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -775,6 +846,16 @@ func (service *EnvironmentManagerService) deleteModWithoutOperation(itemId strin
 // 职责：创建环境操作记录，并在 AppData/blueprints 下创建真实目录。
 // 使用：蓝图标签点击“新建文件夹”时调用。
 // 边界：只创建客户端镜像目录，不写入游戏蓝图目录。
+// @MCP:tool
+// @MCP:name create_blueprint_folder
+// @MCP:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCreateBlueprintFolder
+// @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param parentId {"maxLength":120,"type":"string"}
+// @MCP:required name
 func (service *EnvironmentManagerService) CreateBlueprintFolder(parentId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("create_folder", "blueprint", parentId, map[string]interface{}{
 		"parentId": parentId,
@@ -879,6 +960,17 @@ func (service *EnvironmentManagerService) QuickImportBlueprint(parentId string, 
 // 职责：创建环境操作记录，并以覆盖方式写入同名 .txt 文件。
 // 使用：量化工作台「存入蓝图库」调用；同一方案反复生成后保存应更新原文件。
 // 边界：只写入客户端镜像目录，不自动启用到游戏蓝图目录；覆盖仅限同名文件，记录 overwrite 便于审计。
+// @MCP:tool
+// @MCP:name save_generated_blueprint
+// @MCP:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolSaveGeneratedBlueprint
+// @MCP:param name {"maxLength":100,"type":"string"}
+// @MCP:param parentId {"maxLength":200,"type":"string"}
+// @MCP:param taskId {"maxLength":80,"minLength":1,"type":"string"}
+// @MCP:required taskId
 func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string, name string, code string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("save_generated", "blueprint", parentId, map[string]interface{}{
 		"parentId":  parentId,
@@ -936,6 +1028,15 @@ func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(p
 // 职责：创建环境操作记录，并把客户端蓝图文件同步到真实 BlueprintRoot。
 // 使用：蓝图卡片左键启用时调用。
 // 边界：蓝图目录 needConfirm 时拒绝写入；目标文件冲突时返回错误。
+// @MCP:tool
+// @MCP:name enable_blueprint
+// @MCP:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolEnableBlueprint
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) EnableBlueprint(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("enable", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -1011,6 +1112,15 @@ func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId
 // 职责：创建环境操作记录，只删除已登记且 hash 未变化的游戏侧蓝图文件。
 // 使用：蓝图卡片左键禁用时调用。
 // 边界：目标文件被修改时拒绝删除，避免覆盖玩家在游戏侧的改动。
+// @MCP:tool
+// @MCP:name disable_blueprint
+// @MCP:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolDisableBlueprint
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DisableBlueprint(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("disable", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -1063,6 +1173,16 @@ func (service *EnvironmentManagerService) disableBlueprintWithoutOperation(itemI
 // 职责：创建环境操作记录，并在客户端镜像资源库中执行安全重命名；已启用蓝图同步迁移游戏侧文件和同步记录。
 // 使用：蓝图右键或内联重命名时调用。
 // 边界：目标名称冲突、真实目录未确认或旧目标被外部修改时返回错误，不要求用户先禁用。
+// @MCP:tool
+// @MCP:name rename_blueprint_item
+// @MCP:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolRenameBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:required itemId,name
 func (service *EnvironmentManagerService) RenameBlueprintItem(itemId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("rename", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -1130,6 +1250,16 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 // 职责：创建环境操作记录，并在 AppData/blueprints 镜像目录内移动蓝图节点；已启用蓝图会同步迁移游戏侧文件和同步记录。
 // 使用：环境页蓝图拖拽移动或移动命令调用。
 // 边界：不弹出确认流程；目标冲突、复制失败、旧目标删除失败或数据库失败时返回错误并阻止本次移动。
+// @MCP:tool
+// @MCP:name move_blueprint_item
+// @MCP:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolMoveBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param targetParentId {"maxLength":120,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) MoveBlueprintItem(itemId string, targetParentId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("move", "blueprint", itemId, map[string]interface{}{
 		"itemId":         itemId,
@@ -1208,6 +1338,15 @@ func (service *EnvironmentManagerService) moveBlueprintLibraryNode(itemId string
 // 职责：创建环境操作记录，已启用蓝图先安全禁用，再删除客户端镜像节点。
 // 使用：环境页蓝图删除操作调用。
 // 边界：文件夹内存在已启用蓝图时逐个禁用，任一失败则停止删除。
+// @MCP:tool
+// @MCP:name delete_blueprint_item
+// @MCP:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolDeleteBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DeleteBlueprintItem(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("delete", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,

@@ -104,12 +104,6 @@ func (s *AgentService) requireMultiplayerWrite() error {
 
 // toolGetMultiplayerState 返回联机状态投影摘要。
 // 使用：get_multiplayer_state；边界：不返回 token、成员地址或网络私密信息完整列表。
-// @mcp:tool
-// @mcp:name get_multiplayer_state
-// @mcp:description 查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolGetMultiplayerState(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := agentToolkit.Decode(args, &emptyArgs{}); err != nil {
 		return nil, err
@@ -149,12 +143,6 @@ func (s *AgentService) toolGetMultiplayerState(ctx context.Context, args json.Ra
 
 // toolListLobbyRooms 查询公开大厅房间。
 // 使用：list_lobby_rooms；边界：控制链路未连接时返回明确中文错误；不自动连接。
-// @mcp:tool
-// @mcp:name list_lobby_rooms
-// @mcp:description 查询公开大厅房间列表
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaListLobbyRooms
 func (s *AgentService) toolListLobbyRooms(ctx context.Context, args json.RawMessage) (any, error) {
 	var input lobbyListArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -214,12 +202,6 @@ func (s *AgentService) toolListLobbyRooms(ctx context.Context, args json.RawMess
 
 // toolResolveRoom 预览指定房间。
 // 使用：resolve_room；边界：roomId 与 inviteCode 必须且只能提供一个。
-// @mcp:tool
-// @mcp:name resolve_room
-// @mcp:description 预览指定房间摘要与是否需要密码（roomId 与 inviteCode 二选一）
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaResolveRoom
 func (s *AgentService) toolResolveRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	var input resolveRoomArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -245,13 +227,6 @@ func (s *AgentService) toolResolveRoom(ctx context.Context, args json.RawMessage
 
 // toolConnectMultiplayer 建立联机控制链路并等待在线。
 // 使用：connect_multiplayer；边界：未登录要求先在界面登录；连接失败返回服务端原因。
-// @mcp:tool
-// @mcp:name connect_multiplayer
-// @mcp:description 建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolConnectMultiplayer(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -291,13 +266,6 @@ func (s *AgentService) toolConnectMultiplayer(ctx context.Context, args json.Raw
 
 // toolDisconnectMultiplayer 断开联机控制链路。
 // 使用：disconnect_multiplayer；边界：幂等；等待离线但超时不视为失败。
-// @mcp:tool
-// @mcp:name disconnect_multiplayer
-// @mcp:description 断开联机控制链路并停止自动重连
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolDisconnectMultiplayer(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -320,13 +288,6 @@ func (s *AgentService) toolDisconnectMultiplayer(ctx context.Context, args json.
 
 // toolCreateRoom 创建房间并等待房间快照就绪。
 // 使用：create_room；边界：要求已在线且不在房间中；密码不进入返回值。
-// @mcp:tool
-// @mcp:name create_room
-// @mcp:description 以当前账号创建联机房间并等待房间就绪；名称可省略自动生成，密码不会回显
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaCreateRoom
 func (s *AgentService) toolCreateRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -430,13 +391,6 @@ func (s *AgentService) toolCreateRoom(ctx context.Context, args json.RawMessage)
 
 // toolJoinRoom 加入房间并等待本地房间投影就绪。
 // 使用：join_room；边界：roomId 与 inviteCode 必须且只能提供一个；密码不进入返回值。
-// @mcp:tool
-// @mcp:name join_room
-// @mcp:description 通过房间 ID 或邀请码加入房间并等待本地房间状态就绪；密码不会回显
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaJoinRoom
 func (s *AgentService) toolJoinRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -481,13 +435,6 @@ func (s *AgentService) toolJoinRoom(ctx context.Context, args json.RawMessage) (
 
 // toolInviteRoom 为当前房间生成邀请码。
 // 使用：invite_room；边界：仅房主可调用；返回邀请码、链接与过期时间。
-// @mcp:tool
-// @mcp:name invite_room
-// @mcp:description 房主为当前房间生成邀请码并返回邀请码与链接
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolInviteRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -541,13 +488,6 @@ func (s *AgentService) toolInviteRoom(ctx context.Context, args json.RawMessage)
 
 // toolLeaveRoom 以成员身份退出房间。
 // 使用：leave_room；边界：房主需使用 close_room；等待房间投影清空。
-// @mcp:tool
-// @mcp:name leave_room
-// @mcp:description 以成员身份退出当前房间
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolLeaveRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -578,13 +518,6 @@ func (s *AgentService) toolLeaveRoom(ctx context.Context, args json.RawMessage) 
 
 // toolCloseRoom 关闭当前房间。
 // 使用：close_room；边界：仅房主可调用；等待房间投影清空。
-// @mcp:tool
-// @mcp:name close_room
-// @mcp:description 房主关闭当前房间并解散成员连接
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolCloseRoom(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -615,13 +548,6 @@ func (s *AgentService) toolCloseRoom(ctx context.Context, args json.RawMessage) 
 
 // toolKickMember 踢出指定成员。
 // 使用：kick_member；边界：必须明确 userId；仅房主可调用，不能踢出自己。
-// @mcp:tool
-// @mcp:name kick_member
-// @mcp:description 房主将指定 userId 的成员踢出当前房间
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaKickMember
 func (s *AgentService) toolKickMember(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err
@@ -667,13 +593,6 @@ func (s *AgentService) toolKickMember(ctx context.Context, args json.RawMessage)
 
 // toolRetryLink 手动重试成员数据链路。
 // 使用：retry_link；边界：仅成员链路可用，房主调用返回现有服务错误。
-// @mcp:tool
-// @mcp:name retry_link
-// @mcp:description 成员手动重试当前房间的数据链路连接
-// @mcp:domain multiplayer
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaEmpty
 func (s *AgentService) toolRetryLink(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := s.requireMultiplayerWrite(); err != nil {
 		return nil, err

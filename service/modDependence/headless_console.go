@@ -19,6 +19,14 @@ import (
 )
 
 // ReadServerLog 职责：获取固定日志尾部；使用：开服页自动刷新；边界：只允许 bepInEx/unity 来源，无文件返回空态，不产生轮询审计噪音。
+// @MCP:tool
+// @MCP:name read_headless_log
+// @MCP:description 读取无头服务器日志尾部，最多 200 行且返回文本不超过 4 KiB
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolReadHeadlessLog
+// @MCP:param lines {"default":80,"maximum":200,"minimum":1,"type":"integer"}
+// @MCP:param source {"maxLength":64,"type":"string"}
 func (service *HeadlessService) ReadServerLog(source string) (*headlessContract.HeadlessLogSnapshot, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {
@@ -58,6 +66,12 @@ func (service *HeadlessService) ExportServerLog(source string) (string, error) {
 }
 
 // ListServerArchives 职责：列出可选启动存档；使用：开服配置的存档输入联想；边界：只读 SaveRoot 直属 .dsv，不导入外部存档，不自动保存配置。
+// @MCP:tool
+// @MCP:name list_headless_archives
+// @MCP:description 列出开服可选的本地服务器存档名称、大小与修改时间；只读，不修改开服配置
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListHeadlessArchives
 func (service *HeadlessService) ListServerArchives() ([]headlessContract.HeadlessArchiveOption, error) {
 	return headless.ListHeadlessArchives()
 }

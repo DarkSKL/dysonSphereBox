@@ -410,13 +410,13 @@ async function generateBindingsOnce({silentOnCompileError = false, reason = 'sta
   }
 }
 
-/** 启动时按 @mcp:tool 注释生成 MCP 工具注册表，保证后续 Go 编译读取最新生成文件。 */
+/** 启动时按业务函数 @MCP 注释生成 MCP 工具注册表，保证后续 Go 编译读取最新生成文件。 */
 async function generateMCPToolsOnce() {
   const res = await runCommandCaptured('go', ['generate', './service/agent'], {cwd: ROOT_DIR});
   if (res.code !== 0) {
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
-    console.error('[dev] MCP 工具注册表生成失败，请检查 @mcp:tool 注释或运行 go generate ./service/agent 查看详情。');
+    console.error('[dev] MCP 工具注册表生成失败，请检查业务函数 @MCP 注释或运行 go generate ./service/agent 查看详情。');
     return false;
   }
   return true;

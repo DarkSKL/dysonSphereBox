@@ -52,17 +52,24 @@ func canonicalJSON(t *testing.T, raw json.RawMessage) string {
 }
 
 // TestGeneratedToolsMatchBaseline 校验生成注册表与旧版基线逐字段一致。
-// 使用：迁移回归与后续防漂移；边界：Schema 按结构比较，描述按原文比较。
+// 使用：迁移回归与后续防漂移；边界：按工具名匹配，Schema 按结构比较，描述按原文比较。
 func TestGeneratedToolsMatchBaseline(t *testing.T) {
 	specs := (&AgentService{}).generatedToolSpecs()
 	want := loadBaseline(t)
 	if len(specs) != len(want) {
 		t.Fatalf("generated %d tools, baseline has %d", len(specs), len(want))
 	}
-	for index, base := range want {
-		spec := specs[index]
-		if spec.Name != base.Name || spec.Description != base.Description || spec.Domain != base.Domain || spec.ReadOnly != base.ReadOnly || spec.Destructive != base.Destructive {
-			t.Fatalf("tool #%d mismatch:\n got=%+v\nwant=%+v", index, spec, base)
+	wantByName := make(map[string]baselineTool, len(want))
+	for _, item := range want {
+		wantByName[item.Name] = item
+	}
+	for index, spec := range specs {
+		base, exists := wantByName[spec.Name]
+		if !exists {
+			t.Fatalf("tool #%d %s is not in baseline", index, spec.Name)
+		}
+		if spec.Description != base.Description || spec.Domain != base.Domain || spec.ReadOnly != base.ReadOnly || spec.Destructive != base.Destructive {
+			t.Fatalf("tool %s mismatch:\n got=%+v\nwant=%+v", spec.Name, spec, base)
 		}
 		gotSchema := canonicalJSON(t, spec.InputSchema)
 		wantSchema := canonicalJSON(t, base.InputSchema)
@@ -92,7 +99,7 @@ func TestGeneratedFileUpToDate(t *testing.T) {
 		"-dir", ".",
 		"-pkg", "agent",
 		"-out", outPath,
-		"-order", "tools_environment.go,tools_mod.go,tools_blueprint.go,tools_multiplayer.go",
+		"-contract-dirs", "../../service/environment,../../service/factory,../../service/modDependence,../../service/multiplayer",
 	)
 	if output, runErr := command.CombinedOutput(); runErr != nil {
 		t.Fatalf("mcpgen failed: %v\n%s", runErr, string(output))
@@ -106,6 +113,6 @@ func TestGeneratedFileUpToDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(fresh, committed) {
-		t.Fatal("zz_mcp_tools.gen.go 与当前 @mcp:tool 注释不一致，请运行 go generate ./service/agent")
+		t.Fatal("zz_mcp_tools.gen.go 与当前业务函数 @MCP 注释不一致，请运行 go generate ./service/agent")
 	}
 }

@@ -31,7 +31,7 @@ type toolSpec struct {
 }
 
 // allToolSpecs 返回全部工具规格（含未授权写入工具）。
-// 使用：ListTools 展示启用状态、ensureHost 过滤注册；边界：来自 @mcp:tool 注释生成的注册表，顺序稳定。
+// 使用：ListTools 展示启用状态、ensureHost 过滤注册；边界：来自业务函数 @MCP 注释生成的注册表，顺序稳定。
 func (s *AgentService) allToolSpecs() []toolSpec {
 	return s.generatedToolSpecs()
 }

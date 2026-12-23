@@ -117,13 +117,6 @@ var blueprintItemAliases = map[string]string{
 
 // toolSolveProduction 解析目标物品并执行量化求解。
 // 使用：solve_production；边界：只支持原版 Vanilla 数据集，物品歧义时返回候选，不把完整 plan 返回给模型。
-// @mcp:tool
-// @mcp:name solve_production
-// @mcp:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaSolveProduction
 func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -190,13 +183,6 @@ func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMes
 
 // toolStartBlueprintGeneration 创建并启动异步蓝图生成任务。
 // 使用：start_blueprint_generation；边界：先取消旧任务；声明 Tasks 扩展的客户端收到任务句柄，否则降级返回旧任务摘要。
-// @mcp:tool
-// @mcp:name start_blueprint_generation
-// @mcp:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaStartBlueprintGeneration
 func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -282,12 +268,6 @@ func blueprintTaskVisibleToContext(ctx context.Context, task blueprintTask) bool
 
 // toolGetBlueprintGeneration 查询异步蓝图任务摘要。
 // 使用：get_blueprint_generation（兼容/复查）；边界：任务不存在、已过期或无权限返回明确错误。
-// @mcp:tool
-// @mcp:name get_blueprint_generation
-// @mcp:description 兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaTaskID
 func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	var input taskIDArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -307,13 +287,6 @@ func (s *AgentService) toolGetBlueprintGeneration(ctx context.Context, args json
 
 // toolCancelBlueprintGeneration 取消异步蓝图任务。
 // 使用：cancel_blueprint_generation；边界：底层生成无法立即中止，仅标记任务取消并丢弃结果。
-// @mcp:tool
-// @mcp:name cancel_blueprint_generation
-// @mcp:description 取消异步蓝图生成任务并丢弃结果
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaTaskID
 func (s *AgentService) toolCancelBlueprintGeneration(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -343,13 +316,6 @@ func (s *AgentService) toolCancelBlueprintGeneration(ctx context.Context, args j
 
 // toolSaveGeneratedBlueprint 保存或重试保存已生成的蓝图。
 // 使用：save_generated_blueprint；边界：不返回或记录完整蓝图文本；保存成功后释放任务内存中的蓝图文本。
-// @mcp:tool
-// @mcp:name save_generated_blueprint
-// @mcp:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaSaveGeneratedBlueprint
 func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -391,13 +357,6 @@ func (s *AgentService) toolSaveGeneratedBlueprint(ctx context.Context, args json
 
 // toolCreateBlueprintFolder 在本地蓝图资源库中创建文件夹。
 // 使用：create_blueprint_folder；边界：只创建客户端镜像目录，不写入游戏蓝图目录。
-// @mcp:tool
-// @mcp:name create_blueprint_folder
-// @mcp:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaCreateBlueprintFolder
 func (s *AgentService) toolCreateBlueprintFolder(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -426,13 +385,6 @@ func (s *AgentService) toolCreateBlueprintFolder(ctx context.Context, args json.
 
 // toolRenameBlueprintItem 重命名本地蓝图或文件夹。
 // 使用：rename_blueprint_item；边界：已启用蓝图会同步迁移游戏侧文件，冲突或真实目录未确认时返回错误。
-// @mcp:tool
-// @mcp:name rename_blueprint_item
-// @mcp:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaRenameBlueprintItem
 func (s *AgentService) toolRenameBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -464,13 +416,6 @@ func (s *AgentService) toolRenameBlueprintItem(ctx context.Context, args json.Ra
 
 // toolMoveBlueprintItem 移动本地蓝图或文件夹。
 // 使用：move_blueprint_item；边界：已启用蓝图会同步迁移游戏侧文件，不能移动到自身或子文件夹。
-// @mcp:tool
-// @mcp:name move_blueprint_item
-// @mcp:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaMoveBlueprintItem
 func (s *AgentService) toolMoveBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -496,13 +441,6 @@ func (s *AgentService) toolMoveBlueprintItem(ctx context.Context, args json.RawM
 
 // toolDeleteBlueprintItem 删除本地蓝图或文件夹。
 // 使用：delete_blueprint_item；边界：已启用蓝图会先安全禁用，删除后不可恢复。
-// @mcp:tool
-// @mcp:name delete_blueprint_item
-// @mcp:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive true
-// @mcp:schema schemaItemID
 func (s *AgentService) toolDeleteBlueprintItem(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -527,13 +465,6 @@ func (s *AgentService) toolDeleteBlueprintItem(ctx context.Context, args json.Ra
 
 // toolEnableBlueprint 启用本地蓝图并同步到游戏目录。
 // 使用：enable_blueprint；边界：蓝图目录未确认或目标文件冲突时返回服务错误。
-// @mcp:tool
-// @mcp:name enable_blueprint
-// @mcp:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaItemID
 func (s *AgentService) toolEnableBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")
@@ -558,13 +489,6 @@ func (s *AgentService) toolEnableBlueprint(ctx context.Context, args json.RawMes
 
 // toolDisableBlueprint 禁用本地蓝图并移除游戏侧同步文件。
 // 使用：disable_blueprint；边界：游戏侧文件被外部修改时拒绝删除，避免覆盖玩家改动。
-// @mcp:tool
-// @mcp:name disable_blueprint
-// @mcp:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
-// @mcp:domain blueprint
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaItemID
 func (s *AgentService) toolDisableBlueprint(ctx context.Context, args json.RawMessage) (any, error) {
 	if !s.allowDomain(agentConstant.DomainBlueprint) {
 		return nil, errors.New("蓝图写入工具未启用")

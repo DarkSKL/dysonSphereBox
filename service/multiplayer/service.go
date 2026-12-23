@@ -57,18 +57,49 @@ type MultiplayerService struct{}
 
 // Connect 建立并保持控制链路（幂等）。
 // 职责：进入联机页面时调用；使用：前端 onMounted/onActivated；边界：未登录返回 code 7，离开页面不需要断开。
+// @MCP:tool
+// @MCP:name connect_multiplayer
+// @MCP:description 建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolConnectMultiplayer
 func (service *MultiplayerService) Connect() ActionResult { return defaultController().connect() }
 
 // Disconnect 断开控制链路并停止自动重连。
 // 职责：页面“断开”按钮；使用：前端；边界：在房间内时等同于离房/关房。
+// @MCP:tool
+// @MCP:name disconnect_multiplayer
+// @MCP:description 断开联机控制链路并停止自动重连
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolDisconnectMultiplayer
 func (service *MultiplayerService) Disconnect() ActionResult { return defaultController().disconnect() }
 
 // GetState 返回当前状态投影。
 // 职责：页面挂载与激活时恢复状态；使用：前端；边界：只读。
+// @MCP:tool
+// @MCP:name get_multiplayer_state
+// @MCP:description 查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetMultiplayerState
 func (service *MultiplayerService) GetState() State { return defaultController().getState() }
 
 // LobbyList 查询大厅。
 // 职责：lobby.list；使用：大厅刷新；边界：结果同时写入投影 lobby。
+// @MCP:tool
+// @MCP:name list_lobby_rooms
+// @MCP:description 查询公开大厅房间列表
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListLobbyRooms
+// @MCP:param keyword {"maxLength":100,"type":"string"}
+// @MCP:param order {"default":"desc","enum":["asc","desc"],"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":50,"minimum":1,"type":"integer"}
+// @MCP:param sort {"default":"createdAt","enum":["createdAt","memberCount"],"type":"string"}
 func (service *MultiplayerService) LobbyList(request mpAPI.LobbyListRequest) ActionResult {
 	return defaultController().lobbyList(request)
 }
@@ -81,46 +112,113 @@ func (service *MultiplayerService) LobbyWatch(on bool) ActionResult {
 
 // CreateRoom 创建房间。
 // 职责：room.create；使用：创建表单；边界：等待首次地址上报完成后再发送，房间经 room.create after 进入投影。
+// @MCP:tool
+// @MCP:name create_room
+// @MCP:description 以当前账号创建联机房间并等待房间就绪；名称可省略自动生成，密码不会回显
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCreateRoom
+// @MCP:param maxMembers {"default":8,"maximum":16,"minimum":2,"type":"integer"}
+// @MCP:param name {"maxLength":32,"type":"string"}
+// @MCP:param password {"maxLength":32,"type":"string"}
+// @MCP:param ports {"items":{"additionalProperties":false,"properties":{"count":{"default":1,"maximum":32,"minimum":1,"type":"integer"},"label":{"maxLength":16,"type":"string"},"port":{"maximum":65535,"minimum":1,"type":"integer"},"proto":{"enum":["tcp","udp","both"],"type":"string"}},"required":["proto","port"],"type":"object"},"maxItems":8,"type":"array"}
+// @MCP:param visibility {"default":"public","enum":["public","private"],"type":"string"}
 func (service *MultiplayerService) CreateRoom(request mpAPI.RoomCreateRequest) ActionResult {
 	return defaultController().createRoom(request)
 }
 
 // ResolveRoom 预览房间。
 // 职责：room.resolve；使用：加入前展示；边界：只读，不占名额。
+// @MCP:tool
+// @MCP:name resolve_room
+// @MCP:description 预览指定房间摘要与是否需要密码（roomId 与 inviteCode 二选一）
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolResolveRoom
+// @MCP:param inviteCode {"maxLength":64,"type":"string"}
+// @MCP:param roomId {"maxLength":120,"type":"string"}
 func (service *MultiplayerService) ResolveRoom(request mpAPI.RoomResolveRequest) ActionResult {
 	return defaultController().resolveRoom(request)
 }
 
 // JoinRoom 加入房间。
 // 职责：room.join；使用：加入表单；边界：成功后本地端口与链路经投影展示。
+// @MCP:tool
+// @MCP:name join_room
+// @MCP:description 通过房间 ID 或邀请码加入房间并等待本地房间状态就绪；密码不会回显
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolJoinRoom
+// @MCP:param inviteCode {"maxLength":64,"type":"string"}
+// @MCP:param password {"maxLength":32,"type":"string"}
+// @MCP:param roomId {"maxLength":120,"type":"string"}
 func (service *MultiplayerService) JoinRoom(request mpAPI.RoomJoinRequest) ActionResult {
 	return defaultController().joinRoom(request)
 }
 
 // InviteRoom 生成邀请码。
 // 职责：room.invite；使用：房主；边界：邀请码经 room.invite after 进入投影。
+// @MCP:tool
+// @MCP:name invite_room
+// @MCP:description 房主为当前房间生成邀请码并返回邀请码与链接
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolInviteRoom
 func (service *MultiplayerService) InviteRoom() ActionResult {
 	return defaultController().roomAction("invite", mpConstant.OpRoomInvite)
 }
 
 // LeaveRoom 退出房间。
 // 职责：room.leave；使用：成员；边界：房主应使用 CloseRoom。
+// @MCP:tool
+// @MCP:name leave_room
+// @MCP:description 以成员身份退出当前房间
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolLeaveRoom
 func (service *MultiplayerService) LeaveRoom() ActionResult {
 	return defaultController().roomAction("leave", mpConstant.OpRoomLeave)
 }
 
 // CloseRoom 关闭房间。
 // 职责：room.close；使用：房主；边界：成员调用由服务器拒绝。
+// @MCP:tool
+// @MCP:name close_room
+// @MCP:description 房主关闭当前房间并解散成员连接
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolCloseRoom
 func (service *MultiplayerService) CloseRoom() ActionResult {
 	return defaultController().roomAction("close", mpConstant.OpRoomClose)
 }
 
 // KickMember 踢出成员。
 // 职责：room.kick；使用：房主；边界：被踢者不能再次加入本房间。
+// @MCP:tool
+// @MCP:name kick_member
+// @MCP:description 房主将指定 userId 的成员踢出当前房间
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolKickMember
+// @MCP:param userId {"minimum":1,"type":"integer"}
+// @MCP:required userId
 func (service *MultiplayerService) KickMember(userID int64) ActionResult {
 	return defaultController().kick(userID)
 }
 
 // RetryLink 手动重试数据链路。
 // 职责：唤醒 failed/reconnecting 的成员链路立即重试；使用：成员；边界：房主调用返回 20209。
+// @MCP:tool
+// @MCP:name retry_link
+// @MCP:description 成员手动重试当前房间的数据链路连接
+// @MCP:domain multiplayer
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolRetryLink
 func (service *MultiplayerService) RetryLink() ActionResult { return defaultController().retryLink() }

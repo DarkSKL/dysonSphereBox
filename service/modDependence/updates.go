@@ -27,6 +27,12 @@ import (
 // 使用：模组市场加载或刷新更新状态时调用，forceRefresh 决定是否绕过现有索引缓存。
 // 边界：身份缺失、废弃、框架或版本无法确认递增的包不返回更新；无候选时不请求远端，不执行安装。
 // 逻辑流：1. 查询已安装摘要 => 2. 筛选 Thunderstore 完整身份 => 3. 单次加载索引 => 4. 构造严格递增的更新列表。
+// @MCP:tool
+// @MCP:name check_mod_updates
+// @MCP:description 检查已安装 Thunderstore Mod 的可用更新
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolCheckModUpdates
 func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool) ([]updates.PackageUpdate, error) {
 	installed, err := v2Query.ListInstalledPackageSummaries()
 	if err != nil {
@@ -54,6 +60,15 @@ func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool)
 // 使用：模组市场或资源页以 PackageUpdate.PackageKey 和 LatestPackage.Key 发起单包更新。
 // 边界：拒绝跨来源、跨身份、等版本和降级；解析与安装全阶段均支持通过 targetPackageKey 取消，取消和冲突不记录为普通失败审计。
 // 逻辑流：1. 校验 key => 2. 持锁并提前注册取消句柄 => 3. 带上下文解析并校验更新目标 => 4. 强制主包安装以完成版本替换 => 5. 确认旧入口消失且目标已安装。
+// @MCP:tool
+// @MCP:name update_mod
+// @MCP:description 将已安装的 Thunderstore Mod 更新到最新可用版本
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolUpdateMod
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey
 func (service *InstallerService) UpdateRemotePackage(packageKey string, targetPackageKey string) (*contract.PackageInstallResult, error) {
 	packageKey = strings.TrimSpace(packageKey)
 	targetPackageKey = strings.TrimSpace(targetPackageKey)

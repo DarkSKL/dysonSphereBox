@@ -331,52 +331,61 @@ func (model *EnvironmentService) LoadOrInitDysonSphereExe() (dirPath string, err
 
 ### AI-Operable Features and MCP Tool Registration Comments
 
-Any capability that the built-in AI assistant may operate through MCP must be registered by adding `@mcp:*` annotation comments directly above its handler method in `service/agent/tools_*.go`. The annotations are the single source of truth for tool metadata. Never maintain a manual tool list in `tools.go`, and never hand edit the generated `service/agent/zz_mcp_tools.gen.go`; regenerate it with `go generate ./service/agent` and commit the generated file.
+Any capability that the built-in AI assistant may operate through MCP must be declared with `@MCP:*` annotation comments directly above its business function in `service/environment`, `service/factory`, `service/modDependence`, or `service/multiplayer`. The annotations are the single source of truth for tool metadata and input Schema. Never place `@MCP:*` annotations in `service/agent`, never maintain a manual tool list in `tools.go`, and never hand edit the generated `service/agent/zz_mcp_tools.gen.go`; regenerate it with `go generate ./service/agent` and commit the generated file.
 
-- The handler must be an unexported method on `*AgentService` with the exact signature `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`. Do not expose MCP handlers as exported methods or Wails bindings. A `tool*` method without `@mcp:tool` fails generation.
-- Place the annotations in the same comment group immediately above the `func` declaration, alongside the existing Chinese `职责`、`使用`、`边界` documentation.
+- The handwritten handler remains an unexported method on `*AgentService` with the exact signature `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`. Do not expose MCP handlers as exported methods or Wails bindings.
+- The business contract is linked to its handler by `@MCP:handler toolXxx`. Every `tool*` handler must be bound by exactly one business contract, and every contract must reference an existing handler with a valid signature.
+- Place the annotations in the same comment group immediately above the business `func` declaration, alongside the existing Chinese `职责`、`使用`、`边界` documentation.
 - Required tags:
-  - `@mcp:tool`: marks the method as an MCP tool.
-  - `@mcp:name`: stable external name in snake_case (`^[a-z][a-z0-9_]*$`); must be unique. Keep existing names when moving code.
-  - `@mcp:description`: Chinese description of what the tool does and its important boundaries or side effects; never include secrets, tokens, or user data.
-  - `@mcp:domain`: permission domain, one of `read`, `mod`, `blueprint`, `multiplayer`.
-  - `@mcp:access`: `read` or `write`. `read` requires `@mcp:domain read`; `write` requires a non-`read` domain.
-  - `@mcp:destructive`: required for write tools (`true` or `false`); read tools may omit it or set `false` only.
-  - `@mcp:schema`: identifier of a package-level `json.RawMessage` schema variable in `service/agent/schemas.go` (for example `schemaEmpty`, `schemaQuery`, `schemaSearchMods`); local variables are rejected.
-  - `@mcp:summary`, `@mcp:when`, `@mcp:exclude` are reserved for future description enrichment and do not replace `@mcp:description` today.
-- Declare new schemas as commented Chinese package-level variables in `service/agent/schemas.go`; keep the JSON Schema consistent with the handler's `agentToolkit.Decode` validation and default/range checks. Schemas only guide the model; handlers remain responsible for rejecting unknown fields and invalid values.
+  - `@MCP:tool`: marks the business function as an MCP tool contract.
+  - `@MCP:name`: stable external name in snake_case (`^[a-z][a-z0-9_]*$`); must be unique. Keep existing names when moving code.
+  - `@MCP:description`: Chinese description of what the tool does and its important boundaries or side effects; never include secrets, tokens, or user data.
+  - `@MCP:domain`: permission domain, one of `read`, `mod`, `blueprint`, `multiplayer`.
+  - `@MCP:access`: `read` or `write`. `read` requires `@MCP:domain read`; `write` requires a non-`read` domain.
+  - `@MCP:destructive`: required for write tools (`true` or `false`); read tools may omit it or set `false` only.
+  - `@MCP:handler`: unexported `*AgentService` handler method name that currently implements the tool.
+- Input Schema tags:
+  - `@MCP:param <jsonName> <JSON Schema fragment>` declares one input property and may be repeated.
+  - `@MCP:required a,b` declares required properties; every name must have a matching `@MCP:param`.
+  - `@MCP:schema <JSON object>` declares the complete Schema and cannot be combined with `param` or `required`.
+  - Tools without parameters generate an empty object Schema with `additionalProperties: false`.
+- Keep the generated JSON Schema consistent with the handler's `agentToolkit.Decode` validation and default/range checks. Schemas only guide the model; handlers remain responsible for rejecting unknown fields and invalid values.
 - Write tools must still enforce `allowDomain` permission inside the handler (unless a shared wrapper explicitly owns that check) and must return Chinese error strings.
 - After adding or editing annotations, run `go generate ./service/agent` and then `go test ./service/agent ./cmd/mcpgen`. Do not silence, skip, or hand patch a generation failure.
 
 Read-only example:
 
 ```go
-// toolSearchMods 搜索 Thunderstore Mod。
-// 使用：search_mods；边界：固定 thunderstore 来源。
-// @mcp:tool
-// @mcp:name search_mods
-// @mcp:description 搜索 Thunderstore Mod，返回分页摘要
-// @mcp:domain read
-// @mcp:access read
-// @mcp:schema schemaSearchMods
-func (s *AgentService) toolSearchMods(ctx context.Context, args json.RawMessage) (any, error) {
-	// ...
-}
+// GetRemotePackageList 查询 Thunderstore Mod 列表。
+// 使用：页面搜索与 search_mods 工具。
+// @MCP:tool
+// @MCP:name search_mods
+// @MCP:description 搜索 Thunderstore Mod，返回分页摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolSearchMods
+// @MCP:param keyword {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
+// @MCP:required keyword
+func (service *MarketplaceService) GetRemotePackageList(source string, page int, pageSize int, keyword string) (...) { ... }
 ```
 
 Write example:
 
 ```go
-// @mcp:tool
-// @mcp:name install_mod
-// @mcp:description 从 Thunderstore 解析并安装指定 Mod，支持取消
-// @mcp:domain mod
-// @mcp:access write
-// @mcp:destructive false
-// @mcp:schema schemaInstallMod
-func (s *AgentService) toolInstallMod(ctx context.Context, args json.RawMessage) (any, error) {
-	// ...
-}
+// @MCP:tool
+// @MCP:name install_mod
+// @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolInstallMod
+// @MCP:param name {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param namespace {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param version {"maxLength":64,"type":"string"}
+// @MCP:required namespace,name
+func (service *InstallerService) InstallRemotePackage(...) { ... }
 ```
 
 ### Frontend Script Comment Rules
@@ -501,7 +510,7 @@ Each service domain should follow the existing `service/<domain>/enter.go` patte
 - Keep the system log schema generic: use `namespace`, `module`, `event`, `level`, and `type` as query dimensions; put user-readable state changes in `content`; put structured details such as port, PID, package ID, path, version, or source in `metadata`.
 - Do not add workflow-specific log columns such as `subject`, `stateBefore`, or `stateAfter` unless the user explicitly redesigns the log model.
 - Do not hand edit `frontend/wailsjs`; regenerate it with Wails.
-- When adding or changing a capability the built-in AI assistant may operate, declare `@mcp:*` annotations on the unexported `*AgentService` handler in `service/agent/tools_*.go` and regenerate `service/agent/zz_mcp_tools.gen.go` with `go generate ./service/agent`. Do not add manual tool entries to `tools.go` and do not hand edit generated files.
+- When adding or changing a capability the built-in AI assistant may operate, declare `@MCP:*` annotations on the owning business function and regenerate `service/agent/zz_mcp_tools.gen.go` with `go generate ./service/agent`. Do not add manual tool entries to `tools.go`, do not annotate Agent handlers, and do not hand edit generated files.
 
 ## Validation
 

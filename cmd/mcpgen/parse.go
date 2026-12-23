@@ -1,14 +1,16 @@
 package main
 
-// 文件职责：扫描目标 Go 包，解析方法注释并提取 MCP 工具声明。
-// 使用：run 调用 scanSources 与 collectTools；边界：只做 AST 解析与标签提取，不写文件。
+// 文件职责：扫描业务包与 Agent 包，解析业务函数上的 @MCP 注释并组装工具契约。
+// 使用：run 调用 scanPackage、collectContracts 与 collectHandlers；边界：只做 AST 解析、契约校验与 Schema 生成，不写文件。
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,27 +18,27 @@ import (
 	"strings"
 )
 
-// options 保存生成器运行参数。
+// options 职责：保存生成器运行参数。
 // 使用：main 与测试构造；边界：不包含运行期状态。
 type options struct {
-	dir   string
-	pkg   string
-	out   string
-	order []string
+	dir          string
+	pkg          string
+	out          string
+	contractDirs []string
 }
 
-// diagnostic 描述一条带源码位置的生成诊断。
+// diagnostic 职责：描述一条带源码位置的生成诊断。
 // 使用：诊断聚合与错误输出；边界：pos 不可用时仅输出消息。
 type diagnostic struct {
 	pos token.Position
 	msg string
 }
 
-// diagnosticList 聚合多条诊断并实现 error。
+// diagnosticList 职责：聚合多条诊断并实现 error。
 // 使用：run 返回；边界：每条诊断按“文件:行: 消息”输出。
 type diagnosticList []diagnostic
 
-// Error 返回按行拼接的诊断文本。
+// Error 职责：返回按行拼接的诊断文本。
 // 使用：main 打印错误；边界：不包含堆栈信息。
 func (list diagnosticList) Error() string {
 	var builder strings.Builder
@@ -53,61 +55,92 @@ func (list diagnosticList) Error() string {
 	return builder.String()
 }
 
-// parsedFile 保存单个源文件的 AST 与文件名。
-// 使用：collectTools；边界：只保存普通 Go 文件，跳过测试与生成文件。
+// parsedFile 职责：保存单个源文件的 AST 与文件名。
+// 使用：collectContracts、collectHandlers；边界：只保存普通 Go 文件，跳过测试与生成文件。
 type parsedFile struct {
 	name string
 	file *ast.File
 }
 
-// scannedSources 保存扫描结果与统一的位置映射。
-// 使用：run 传给 collectTools；边界：fset 仅用于把 AST 位置转换为文件名与行号。
-type scannedSources struct {
+// scannedPackage 职责：保存一个包的扫描结果与位置映射。
+// 使用：run 传给契约或 Handler 收集逻辑；边界：fset 仅用于 AST 位置转换与诊断输出。
+type scannedPackage struct {
+	dir   string
 	fset  *token.FileSet
 	files []*parsedFile
-	vars  map[string]token.Position
 }
 
-// toolRecord 描述一个经校验的 MCP 工具声明。
+// toolRecord 职责：描述一个经校验的 MCP 工具契约。
 // 使用：renderSource；边界：字段均为生成注册代码所需的最小元数据。
 type toolRecord struct {
-	Method      string
 	Name        string
 	Description string
 	Domain      string
 	ReadOnly    bool
 	Destructive bool
 	Schema      string
+	Handler     string
 	Pos         token.Position
+	// ContractDir/ContractPackage/ContractReceiver/ContractMethod 记录契约来源，供后续生成直接调用适配器时使用。
+	ContractDir      string
+	ContractPackage  string
+	ContractReceiver string
+	ContractMethod   string
 }
 
-// knownTags 列出支持解析的 @mcp 标签。
-// 使用：标签校验；边界：summary/when/exclude 为后续描述增强预留，当前不参与生成。
-var knownTags = map[string]bool{
-	"tool":        true,
-	"name":        true,
-	"description": true,
-	"domain":      true,
-	"access":      true,
-	"destructive": true,
-	"schema":      true,
-	"summary":     true,
-	"when":        true,
-	"exclude":     true,
+// mcpTag 职责：描述一条解析后的 @MCP 注释标签。
+// 使用：parseMCPTags 与契约校验；边界：pos 指向对应注释行。
+type mcpTag struct {
+	key   string
+	value string
+	pos   token.Position
 }
 
-// run 执行完整生成流程：扫描、校验、渲染与原子写盘。
+// handlerInfo 职责：描述一个候选 AgentService 手写 Handler 方法。
+// 使用：collectHandlers 与契约绑定校验；边界：只保存签名校验所需信息。
+type handlerInfo struct {
+	name       string
+	pos        token.Position
+	validSig   bool
+	sigMessage string
+}
+
+// run 职责：执行完整生成流程：扫描、校验、渲染与原子写盘。
 // 使用：main 与测试；边界：任一诊断或渲染/写盘失败都返回错误，且不覆盖旧输出。
 func run(opts options) error {
 	if strings.TrimSpace(opts.pkg) == "" {
 		return diagnosticList{{msg: "-pkg 不能为空"}}
 	}
-	sources, diags := scanSources(opts.dir, opts.pkg, opts.order)
+	contractDirs := make([]string, 0, len(opts.contractDirs))
+	for _, dir := range opts.contractDirs {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			contractDirs = append(contractDirs, trimmed)
+		}
+	}
+	if len(contractDirs) == 0 {
+		return diagnosticList{{msg: "-contract-dirs 不能为空"}}
+	}
+	agentPackage, diags := scanPackage(opts.dir, opts.pkg, true)
 	if len(diags) > 0 {
 		return diags
 	}
-	records, more := collectTools(sources)
-	diags = append(diags, more...)
+	contracts := make([]*scannedPackage, 0, len(contractDirs))
+	for _, dir := range contractDirs {
+		pkg, scanDiags := scanPackage(dir, "", false)
+		diags = append(diags, scanDiags...)
+		if pkg != nil {
+			contracts = append(contracts, pkg)
+		}
+	}
+	if len(diags) > 0 {
+		return diags
+	}
+
+	handlers, handlerDiags := collectHandlers(agentPackage)
+	diags = append(diags, handlerDiags...)
+	records, contractDiags := collectContracts(contracts)
+	diags = append(diags, contractDiags...)
+	diags = append(diags, bindHandlers(records, handlers, agentPackage)...)
 	if len(diags) > 0 {
 		return diags
 	}
@@ -118,8 +151,8 @@ func run(opts options) error {
 	return writeAtomic(resolveOutPath(opts.dir, opts.out), source)
 }
 
-// resolveOutPath 解析输出路径。
-// 使用：run 写盘前调用；边界：绝对路径直接使用，否则相对扫描目录。
+// resolveOutPath 职责：解析输出路径。
+// 使用：run 写盘前调用；边界：绝对路径直接使用，否则相对 Agent 扫描目录。
 func resolveOutPath(dir, out string) string {
 	if filepath.IsAbs(out) {
 		return out
@@ -127,16 +160,15 @@ func resolveOutPath(dir, out string) string {
 	return filepath.Join(dir, out)
 }
 
-// scanSources 按顺序读取并解析目录中的普通 Go 文件，同时收集包级变量名。
-// 使用：run；边界：跳过 _test.go、*.gen.go、隐藏文件及构建约束不匹配的文件。
-func scanSources(dir, pkg string, order []string) (*scannedSources, diagnosticList) {
+// scanPackage 职责：读取并解析目录中的普通 Go 文件。
+// 使用：run 分别扫描 Agent 包与业务契约包；边界：跳过 _test.go、*.gen.go、隐藏文件及构建约束不匹配的文件；requirePackage 非空时校验包名。
+func scanPackage(dir, requirePackage string, requireMatch bool) (*scannedPackage, diagnosticList) {
 	var diags diagnosticList
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		diags = append(diags, diagnostic{msg: fmt.Sprintf("读取目录 %s 失败：%v", dir, err)})
 		return nil, diags
 	}
-	discovered := make(map[string]bool)
 	var names []string
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -154,140 +186,99 @@ func scanSources(dir, pkg string, order []string) (*scannedSources, diagnosticLi
 		if !matched {
 			continue
 		}
-		discovered[name] = true
 		names = append(names, name)
 	}
 	sort.Strings(names)
-
-	ordered := make([]string, 0, len(names))
-	seen := make(map[string]bool, len(names))
-	for _, name := range order {
-		if name == "" || seen[name] {
-			continue
-		}
-		if !discovered[name] {
-			diags = append(diags, diagnostic{msg: fmt.Sprintf("-order 指定的文件不存在或不可扫描：%s", name)})
-			continue
-		}
-		ordered = append(ordered, name)
-		seen[name] = true
-	}
-	for _, name := range names {
-		if !seen[name] {
-			ordered = append(ordered, name)
-		}
+	if len(names) == 0 {
+		diags = append(diags, diagnostic{msg: fmt.Sprintf("目录 %s 中没有可扫描的 Go 文件", dir)})
+		return nil, diags
 	}
 
 	fset := token.NewFileSet()
-	result := &scannedSources{fset: fset, vars: make(map[string]token.Position)}
-	for _, name := range ordered {
-		content, readErr := os.ReadFile(filepath.Join(dir, name))
+	result := &scannedPackage{dir: dir, fset: fset}
+	for _, name := range names {
+		fullPath := filepath.Join(dir, name)
+		content, readErr := os.ReadFile(fullPath)
 		if readErr != nil {
 			diags = append(diags, diagnostic{msg: fmt.Sprintf("读取 %s 失败：%v", name, readErr)})
 			continue
 		}
-		file, parseErr := parser.ParseFile(fset, name, content, parser.ParseComments)
+		file, parseErr := parser.ParseFile(fset, fullPath, content, parser.ParseComments)
 		if parseErr != nil {
 			diags = append(diags, diagnostic{msg: fmt.Sprintf("解析 %s 失败：%v", name, parseErr)})
 			continue
 		}
-		if file.Name == nil || file.Name.Name != pkg {
+		if requireMatch {
 			actual := ""
 			if file.Name != nil {
 				actual = file.Name.Name
 			}
-			diags = append(diags, diagnostic{
-				pos: fset.Position(file.Name.Pos()),
-				msg: fmt.Sprintf("包名不匹配：文件为 %q，期望 %q", actual, pkg),
-			})
-			continue
+			if actual != requirePackage {
+				diags = append(diags, diagnostic{
+					pos: fset.Position(file.Name.Pos()),
+					msg: fmt.Sprintf("包名不匹配：文件为 %q，期望 %q", actual, requirePackage),
+				})
+				continue
+			}
 		}
 		result.files = append(result.files, &parsedFile{name: name, file: file})
-		collectPackageVars(fset, file, result.vars)
+	}
+	if len(result.files) == 0 && len(diags) == 0 {
+		diags = append(diags, diagnostic{msg: fmt.Sprintf("目录 %s 中没有成功解析的 Go 文件", dir)})
 	}
 	return result, diags
 }
 
-// collectPackageVars 收集文件顶层 var 声明名称及位置。
-// 使用：验证 @mcp:schema 引用；边界：不解析局部变量、常量或函数。
-func collectPackageVars(fset *token.FileSet, file *ast.File, vars map[string]token.Position) {
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			valueSpec, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for _, ident := range valueSpec.Names {
-				if ident.Name == "_" {
-					continue
-				}
-				if _, exists := vars[ident.Name]; !exists {
-					vars[ident.Name] = fset.Position(ident.Pos())
-				}
-			}
-		}
-	}
-}
-
-// collectTools 遍历带 *AgentService 接收者的方法并校验工具声明。
-// 使用：run；边界：未标注 @mcp:tool 的 tool* 方法视为错误，避免静默漏注册。
-func collectTools(sources *scannedSources) ([]toolRecord, diagnosticList) {
+// collectHandlers 收集 Agent 包中的候选 Handler 并禁止 Agent 层出现工具契约标签。
+// 职责：校验 Agent 层不承载任何 @MCP 注释，同时收集 *AgentService 的未导出 tool* 方法及其签名状态。
+// 使用：run 在契约绑定与渲染前调用。
+// 边界：仅接受 *AgentService 上的未导出方法作为 Handler；方法体与业务调用不在生成器职责内。
+func collectHandlers(pkg *scannedPackage) (map[string]handlerInfo, diagnosticList) {
 	var diags diagnosticList
-	var records []toolRecord
-	namePositions := make(map[string]token.Position)
-	for _, parsed := range sources.files {
+	handlers := make(map[string]handlerInfo)
+	for _, parsed := range pkg.files {
+		for _, commentGroup := range parsed.file.Comments {
+			for _, comment := range commentGroup.List {
+				if strings.Contains(strings.ToLower(comment.Text), "@mcp:") {
+					diags = append(diags, diagnostic{
+						pos: pkg.fset.Position(comment.Pos()),
+						msg: "Agent 层禁止声明 @MCP 标签；工具契约必须写在业务函数注释中",
+					})
+				}
+			}
+		}
 		imports := collectImports(parsed.file)
 		for _, decl := range parsed.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil {
-				continue
-			}
-			if !isAgentServiceReceiver(fn) {
-				continue
-			}
-			location := sources.fset.Position(fn.Pos())
-			tags, hasAny, tagDiags := parseMCPTags(fn.Doc)
-			for _, msg := range tagDiags {
-				diags = append(diags, diagnostic{pos: location, msg: msg})
-			}
-			_, isTool := tags["tool"]
-			if !isTool {
-				if hasAny {
-					diags = append(diags, diagnostic{pos: location, msg: "存在 @mcp 标签但缺少 @mcp:tool"})
-				} else if strings.HasPrefix(fn.Name.Name, "tool") {
-					diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("方法 %s 以 tool 开头但未标注 @mcp:tool", fn.Name.Name)})
-				}
-				continue
-			}
-			for key := range tags {
-				if !knownTags[key] {
-					diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("未知的 @mcp 标签：@mcp:%s", key)})
-				}
-			}
-			record, ok := buildRecord(fn, tags, sources.vars, imports, location, &diags)
 			if !ok {
 				continue
 			}
-			if previous, exists := namePositions[record.Name]; exists {
-				diags = append(diags, diagnostic{
-					pos: location,
-					msg: fmt.Sprintf("工具名 %q 重复，已在 %s:%d 声明", record.Name, previous.Filename, previous.Line),
-				})
+			location := pkg.fset.Position(fn.Pos())
+			if fn.Recv == nil || !isAgentServiceReceiver(fn) {
 				continue
 			}
-			namePositions[record.Name] = location
-			records = append(records, record)
+			info := handlerInfo{name: fn.Name.Name, pos: location}
+			if !ast.IsExported(fn.Name.Name) && strings.HasPrefix(fn.Name.Name, "tool") {
+				if msg := validateHandlerSignature(fn, imports); msg != "" {
+					info.sigMessage = msg
+				} else {
+					info.validSig = true
+				}
+				if _, exists := handlers[fn.Name.Name]; exists {
+					diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("Handler 方法 %s 重复声明", fn.Name.Name)})
+					continue
+				}
+				handlers[fn.Name.Name] = info
+			} else if ast.IsExported(fn.Name.Name) && strings.HasPrefix(fn.Name.Name, "tool") {
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("工具方法 %s 必须未导出，避免扩大 Wails 绑定面", fn.Name.Name)})
+			}
 		}
 	}
-	return records, diags
+	return handlers, diags
 }
 
-// isAgentServiceReceiver 判断方法接收者是否为 *AgentService。
-// 使用：collectTools 过滤目标方法；边界：仅接受指针接收者。
+// isAgentServiceReceiver 职责：判断方法接收者是否为 *AgentService。
+// 使用：collectHandlers 过滤目标方法；边界：仅接受指针接收者。
 func isAgentServiceReceiver(fn *ast.FuncDecl) bool {
 	if fn.Recv == nil || len(fn.Recv.List) != 1 {
 		return false
@@ -300,7 +291,7 @@ func isAgentServiceReceiver(fn *ast.FuncDecl) bool {
 	return ok && ident.Name == "AgentService"
 }
 
-// collectImports 收集文件的导入路径到本地名称映射。
+// collectImports 职责：收集文件的导入路径到本地名称映射。
 // 使用：签名校验识别 context.Context 与 json.RawMessage；边界：忽略空导入与点导入。
 func collectImports(file *ast.File) map[string]string {
 	imports := make(map[string]string)
@@ -321,140 +312,9 @@ func collectImports(file *ast.File) map[string]string {
 	return imports
 }
 
-// parseMCPTags 从函数注释组提取 @mcp 标签。
-// 使用：collectTools；边界：重复或空键标签作为诊断返回，非 @mcp 注释忽略。
-func parseMCPTags(doc *ast.CommentGroup) (map[string]string, bool, []string) {
-	tags := make(map[string]string)
-	var msgs []string
-	hasAny := false
-	if doc == nil {
-		return tags, false, msgs
-	}
-	for _, comment := range doc.List {
-		text := strings.TrimSpace(comment.Text)
-		switch {
-		case strings.HasPrefix(text, "//"):
-			text = strings.TrimSpace(strings.TrimPrefix(text, "//"))
-		case strings.HasPrefix(text, "/*"):
-			text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "/*"), "*/"))
-		default:
-			continue
-		}
-		if !strings.HasPrefix(text, "@mcp:") {
-			continue
-		}
-		hasAny = true
-		rest := strings.TrimPrefix(text, "@mcp:")
-		key := rest
-		value := ""
-		if index := strings.IndexAny(rest, " \t"); index >= 0 {
-			key = rest[:index]
-			value = strings.TrimSpace(rest[index+1:])
-		}
-		key = strings.TrimSpace(key)
-		if key == "" {
-			msgs = append(msgs, "无效的 @mcp 标签（缺少键名）")
-			continue
-		}
-		if _, exists := tags[key]; exists {
-			msgs = append(msgs, fmt.Sprintf("重复的 @mcp:%s 标签", key))
-			continue
-		}
-		tags[key] = value
-	}
-	return tags, hasAny, msgs
-}
-
-// buildRecord 校验单个工具声明并构造记录。
-// 使用：collectTools；边界：校验失败时追加诊断并返回 false。
-func buildRecord(fn *ast.FuncDecl, tags map[string]string, vars map[string]token.Position, imports map[string]string, location token.Position, diags *diagnosticList) (toolRecord, bool) {
-	before := len(*diags)
-	method := fn.Name.Name
-	if ast.IsExported(method) {
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("工具方法 %s 必须未导出，避免扩大 Wails 绑定面", method)})
-		return toolRecord{}, false
-	}
-	if msg := validateSignature(fn, imports); msg != "" {
-		*diags = append(*diags, diagnostic{pos: location, msg: msg})
-		return toolRecord{}, false
-	}
-	name := strings.TrimSpace(tags["name"])
-	if name == "" {
-		*diags = append(*diags, diagnostic{pos: location, msg: "缺少 @mcp:name"})
-	} else if !validToolName(name) {
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("工具名 %q 必须为 snake_case（小写字母开头，仅含小写字母、数字与下划线）", name)})
-	}
-	description := strings.TrimSpace(tags["description"])
-	if description == "" {
-		*diags = append(*diags, diagnostic{pos: location, msg: "缺少 @mcp:description"})
-	}
-	if _, hasSummary := tags["summary"]; hasSummary && description != "" {
-		*diags = append(*diags, diagnostic{pos: location, msg: "不能同时指定 @mcp:description 与 @mcp:summary"})
-	}
-	domain := strings.TrimSpace(tags["domain"])
-	switch domain {
-	case "read", "mod", "blueprint", "multiplayer":
-	default:
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:domain 必须为 read/mod/blueprint/multiplayer，当前为 %q", domain)})
-	}
-	access := strings.TrimSpace(tags["access"])
-	readOnly := false
-	destructive := false
-	switch access {
-	case "read":
-		readOnly = true
-		if domain != "" && domain != "read" {
-			*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:access read 要求 @mcp:domain read，当前为 %q", domain)})
-		}
-		if raw, exists := tags["destructive"]; exists && strings.TrimSpace(raw) != "false" {
-			*diags = append(*diags, diagnostic{pos: location, msg: "只读工具的 @mcp:destructive 只能为 false 或省略"})
-		}
-	case "write":
-		if domain == "read" {
-			*diags = append(*diags, diagnostic{pos: location, msg: "@mcp:access write 不能使用 @mcp:domain read"})
-		}
-		raw, exists := tags["destructive"]
-		if !exists {
-			*diags = append(*diags, diagnostic{pos: location, msg: "写工具必须显式声明 @mcp:destructive true 或 false"})
-		} else {
-			switch strings.TrimSpace(raw) {
-			case "true":
-				destructive = true
-			case "false":
-				destructive = false
-			default:
-				*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:destructive 只能为 true 或 false，当前为 %q", raw)})
-			}
-		}
-	default:
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:access 必须为 read 或 write，当前为 %q", access)})
-	}
-	schema := strings.TrimSpace(tags["schema"])
-	if schema == "" {
-		*diags = append(*diags, diagnostic{pos: location, msg: "缺少 @mcp:schema"})
-	} else if !validIdentifier(schema) {
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:schema %q 不是合法标识符", schema)})
-	} else if _, exists := vars[schema]; !exists {
-		*diags = append(*diags, diagnostic{pos: location, msg: fmt.Sprintf("@mcp:schema 引用的包级变量 %s 不存在", schema)})
-	}
-	if len(*diags) > before {
-		return toolRecord{}, false
-	}
-	return toolRecord{
-		Method:      method,
-		Name:        name,
-		Description: description,
-		Domain:      domain,
-		ReadOnly:    readOnly,
-		Destructive: destructive,
-		Schema:      schema,
-		Pos:         location,
-	}, true
-}
-
-// validateSignature 校验工具方法签名必须为 (context.Context, json.RawMessage) (any, error)。
-// 使用：buildRecord；边界：仅识别标准导入名称与 any/error 内建类型。
-func validateSignature(fn *ast.FuncDecl, imports map[string]string) string {
+// validateHandlerSignature 职责：校验 Handler 方法签名必须为 (context.Context, json.RawMessage) (any, error)。
+// 使用：collectHandlers；边界：仅识别标准导入名称与 any/error 内建类型。
+func validateHandlerSignature(fn *ast.FuncDecl, imports map[string]string) string {
 	params := flattenFieldTypes(fn.Type.Params)
 	results := flattenFieldTypes(fn.Type.Results)
 	if len(params) != 2 {
@@ -475,8 +335,8 @@ func validateSignature(fn *ast.FuncDecl, imports map[string]string) string {
 	return ""
 }
 
-// flattenFieldTypes 展开参数/返回值类型列表。
-// 使用：validateSignature；边界：多名称共享类型时按名称数量重复计数。
+// flattenFieldTypes 职责：展开参数/返回值类型列表。
+// 使用：validateHandlerSignature；边界：多名称共享类型时按名称数量重复计数。
 func flattenFieldTypes(fields *ast.FieldList) []ast.Expr {
 	if fields == nil {
 		return nil
@@ -494,8 +354,8 @@ func flattenFieldTypes(fields *ast.FieldList) []ast.Expr {
 	return types
 }
 
-// isSelectorType 判断表达式是否为指定导入本地名的 pkg.Type。
-// 使用：validateSignature；边界：本地名为空时返回 false。
+// isSelectorType 职责：判断表达式是否为指定导入本地名的 pkg.Type。
+// 使用：validateHandlerSignature；边界：本地名为空时返回 false。
 func isSelectorType(expr ast.Expr, localName, typeName string) bool {
 	selector, ok := expr.(*ast.SelectorExpr)
 	if !ok || localName == "" {
@@ -505,14 +365,396 @@ func isSelectorType(expr ast.Expr, localName, typeName string) bool {
 	return ok && ident.Name == localName && selector.Sel.Name == typeName
 }
 
-// isIdentType 判断表达式是否为指定内置标识符。
-// 使用：validateSignature；边界：不解析类型别名。
+// isIdentType 职责：判断表达式是否为指定内置标识符。
+// 使用：validateHandlerSignature；边界：不解析类型别名。
 func isIdentType(expr ast.Expr, name string) bool {
 	ident, ok := expr.(*ast.Ident)
 	return ok && ident.Name == name
 }
 
-// validToolName 判断工具名是否符合 snake_case 约束。
+// collectContracts 职责：遍历业务包中的所有函数并解析 @MCP 工具契约。
+// 使用：run；边界：未标注 @MCP 的函数忽略；存在标签但缺少 @MCP:tool 视为错误。
+func collectContracts(packages []*scannedPackage) ([]toolRecord, diagnosticList) {
+	var diags diagnosticList
+	var records []toolRecord
+	namePositions := make(map[string]token.Position)
+	for _, pkg := range packages {
+		for _, parsed := range pkg.files {
+			for _, decl := range parsed.file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				location := pkg.fset.Position(fn.Pos())
+				tags, hasAny := rawMCPTags(fn.Doc, pkg.fset)
+				if !hasAny {
+					continue
+				}
+				record, recordDiags := buildRecord(fn, tags, location)
+				diags = append(diags, recordDiags...)
+				if len(recordDiags) > 0 {
+					continue
+				}
+				record.ContractDir = pkg.dir
+				if parsed.file.Name != nil {
+					record.ContractPackage = parsed.file.Name.Name
+				}
+				record.ContractReceiver = receiverExpression(fn)
+				record.ContractMethod = fn.Name.Name
+				if previous, exists := namePositions[record.Name]; exists {
+					diags = append(diags, diagnostic{
+						pos: location,
+						msg: fmt.Sprintf("工具名 %q 重复，已在 %s:%d 声明", record.Name, previous.Filename, previous.Line),
+					})
+					continue
+				}
+				namePositions[record.Name] = location
+				records = append(records, record)
+			}
+		}
+	}
+	sort.Slice(records, func(left, right int) bool {
+		return records[left].Name < records[right].Name
+	})
+	return records, diags
+}
+
+// receiverExpression 返回契约函数的接收者表达式文本。
+// 职责：记录方法所属接收者类型，为后续生成直接调用适配器保留来源信息。
+// 使用：collectContracts 填充 toolRecord。
+// 边界：仅处理常见标识符与指针接收者，不解析泛型接收者参数。
+func receiverExpression(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return ""
+	}
+	switch receiver := fn.Recv.List[0].Type.(type) {
+	case *ast.Ident:
+		return receiver.Name
+	case *ast.StarExpr:
+		if ident, ok := receiver.X.(*ast.Ident); ok {
+			return "*" + ident.Name
+		}
+	}
+	return ""
+}
+
+// rawMCPTags 从注释组中提取 @MCP 标签。
+// 职责：解析单行或单行块注释中的 @MCP 标签文本与源码位置。
+// 使用：collectHandlers 检查 Agent 层禁令，collectContracts 解析业务函数契约。
+// 边界：非 @MCP 注释忽略，前缀大小写兼容；标签重复与空键交由 buildRecord 校验。
+func rawMCPTags(doc *ast.CommentGroup, fset *token.FileSet) ([]mcpTag, bool) {
+	if doc == nil {
+		return nil, false
+	}
+	var tags []mcpTag
+	for _, comment := range doc.List {
+		text := strings.TrimSpace(comment.Text)
+		switch {
+		case strings.HasPrefix(text, "//"):
+			text = strings.TrimSpace(strings.TrimPrefix(text, "//"))
+		case strings.HasPrefix(text, "/*"):
+			text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "/*"), "*/"))
+		default:
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(text), "@mcp:") {
+			continue
+		}
+		rest := strings.TrimSpace(text[len("@mcp:"):])
+		key := rest
+		value := ""
+		if index := strings.IndexAny(rest, " \t"); index >= 0 {
+			key = rest[:index]
+			value = strings.TrimSpace(rest[index+1:])
+		}
+		tag := mcpTag{key: strings.TrimSpace(key), value: value}
+		if fset != nil {
+			tag.pos = fset.Position(comment.Pos())
+		}
+		tags = append(tags, tag)
+	}
+	return tags, len(tags) > 0
+}
+
+// buildRecord 职责：校验单个业务函数的契约声明并组装工具记录。
+// 使用：collectContracts；边界：校验失败时返回诊断且不生成记录；Schema 完全来自业务注释中的 param/required/schema。
+func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (toolRecord, diagnosticList) {
+	var diags diagnosticList
+	single := make(map[string]string)
+	params := make(map[string]string)
+	var required []string
+	var schemaRaw string
+	hasTool := false
+	for _, tag := range rawTags {
+		if tag.key == "" {
+			diags = append(diags, diagnostic{pos: location, msg: "无效的 @MCP 标签（缺少键名）"})
+			continue
+		}
+		switch tag.key {
+		case "tool", "name", "description", "domain", "access", "destructive", "handler":
+			if _, exists := single[tag.key]; exists {
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("重复的 @MCP:%s 标签", tag.key)})
+				continue
+			}
+			single[tag.key] = strings.TrimSpace(tag.value)
+			if tag.key == "tool" {
+				hasTool = true
+			}
+		case "param":
+			name, fragment, ok := splitParamTag(tag.value)
+			if !ok {
+				diags = append(diags, diagnostic{pos: location, msg: "@MCP:param 格式必须为“参数名 JSON Schema”"})
+				continue
+			}
+			if _, exists := params[name]; exists {
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("重复的 @MCP:param 参数 %q", name)})
+				continue
+			}
+			compacted, err := compactJSON(fragment)
+			if err != nil {
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:param %s 不是合法 JSON：%v", name, err)})
+				continue
+			}
+			params[name] = compacted
+		case "required":
+			for _, item := range strings.Split(tag.value, ",") {
+				name := strings.TrimSpace(item)
+				if name == "" {
+					continue
+				}
+				required = append(required, name)
+			}
+		case "schema":
+			if strings.TrimSpace(tag.value) == "" {
+				diags = append(diags, diagnostic{pos: location, msg: "@MCP:schema 缺少 Schema JSON"})
+				continue
+			}
+			if schemaRaw != "" {
+				diags = append(diags, diagnostic{pos: location, msg: "重复的 @MCP:schema 标签"})
+				continue
+			}
+			compacted, err := compactJSON(tag.value)
+			if err != nil {
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:schema 不是合法 JSON：%v", err)})
+				continue
+			}
+			schemaRaw = compacted
+		default:
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("未知的 @MCP 标签：@MCP:%s", tag.key)})
+		}
+	}
+	if !hasTool {
+		diags = append(diags, diagnostic{pos: location, msg: "存在 @MCP 标签但缺少 @MCP:tool"})
+		return toolRecord{}, diags
+	}
+	name := strings.TrimSpace(single["name"])
+	if name == "" {
+		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:name"})
+	} else if !validToolName(name) {
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("工具名 %q 必须为 snake_case（小写字母开头，仅含小写字母、数字与下划线）", name)})
+	}
+	description := strings.TrimSpace(single["description"])
+	if description == "" {
+		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:description"})
+	}
+	if strings.ContainsAny(description, "\r\n") {
+		diags = append(diags, diagnostic{pos: location, msg: "@MCP:description 必须为单行文本"})
+	}
+	domain := strings.TrimSpace(single["domain"])
+	switch domain {
+	case "read", "mod", "blueprint", "multiplayer":
+	default:
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:domain 必须为 read/mod/blueprint/multiplayer，当前为 %q", domain)})
+	}
+	access := strings.TrimSpace(single["access"])
+	readOnly := false
+	destructive := false
+	switch access {
+	case "read":
+		readOnly = true
+		if domain != "" && domain != "read" {
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:access read 要求 @MCP:domain read，当前为 %q", domain)})
+		}
+		if raw, exists := single["destructive"]; exists && strings.TrimSpace(raw) != "false" {
+			diags = append(diags, diagnostic{pos: location, msg: "只读工具的 @MCP:destructive 只能为 false 或省略"})
+		}
+	case "write":
+		if domain == "read" {
+			diags = append(diags, diagnostic{pos: location, msg: "@MCP:access write 不能使用 @MCP:domain read"})
+		}
+		raw, exists := single["destructive"]
+		if !exists {
+			diags = append(diags, diagnostic{pos: location, msg: "写工具必须显式声明 @MCP:destructive true 或 false"})
+		} else {
+			switch strings.TrimSpace(raw) {
+			case "true":
+				destructive = true
+			case "false":
+				destructive = false
+			default:
+				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:destructive 只能为 true 或 false，当前为 %q", raw)})
+			}
+		}
+	default:
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:access 必须为 read 或 write，当前为 %q", access)})
+	}
+	handler := strings.TrimSpace(single["handler"])
+	if handler == "" {
+		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:handler（本期必须绑定手写 Handler）"})
+	} else if !validIdentifier(handler) {
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:handler %q 不是合法标识符", handler)})
+	}
+	if schemaRaw != "" && (len(params) > 0 || len(required) > 0) {
+		diags = append(diags, diagnostic{pos: location, msg: "@MCP:schema 不能与 @MCP:param 或 @MCP:required 同时使用"})
+	}
+	seenRequired := make(map[string]bool)
+	for _, item := range required {
+		if schemaRaw != "" {
+			diags = append(diags, diagnostic{pos: location, msg: "@MCP:required 不能与 @MCP:schema 同时使用"})
+			break
+		}
+		if seenRequired[item] {
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:required 参数 %q 重复", item)})
+			continue
+		}
+		seenRequired[item] = true
+		if _, exists := params[item]; !exists {
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:required 引用了未声明的参数 %q", item)})
+		}
+	}
+	if len(diags) > 0 {
+		return toolRecord{}, diags
+	}
+	schema, err := buildSchema(params, required, schemaRaw)
+	if err != nil {
+		return toolRecord{}, diagnosticList{{pos: location, msg: fmt.Sprintf("生成输入 Schema 失败：%v", err)}}
+	}
+	return toolRecord{
+		Name:        name,
+		Description: description,
+		Domain:      domain,
+		ReadOnly:    readOnly,
+		Destructive: destructive,
+		Schema:      schema,
+		Handler:     handler,
+		Pos:         location,
+	}, diags
+}
+
+// splitParamTag 职责：拆分 @MCP:param 的参数名与 JSON 片段。
+// 使用：buildRecord；边界：参数名与 JSON 之间至少需要一个空白，JSON 可包含空白。
+func splitParamTag(value string) (string, string, bool) {
+	trimmed := strings.TrimSpace(value)
+	index := strings.IndexAny(trimmed, " \t")
+	if index <= 0 {
+		return "", "", false
+	}
+	name := strings.TrimSpace(trimmed[:index])
+	fragment := strings.TrimSpace(trimmed[index+1:])
+	if !validIdentifier(name) || fragment == "" {
+		return "", "", false
+	}
+	return name, fragment, true
+}
+
+// compactJSON 校验并规范化 JSON 文本。
+// 职责：保证标签中的 JSON 合法，并通过编码器排序对象键、去除多余空白。
+// 使用：buildRecord 处理 @MCP:param 与 @MCP:schema。
+// 边界：不改变 JSON 语义，保留数字原始精度，不接受追加的第二个 JSON 值。
+func compactJSON(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("JSON 为空")
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return "", fmt.Errorf("JSON 只能包含单个值")
+		}
+		return "", err
+	}
+	normalized, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return string(normalized), nil
+}
+
+// buildSchema 职责：根据注释拼接最终输入 JSON Schema。
+// 使用：buildRecord；边界：无参数时生成空对象并固定 additionalProperties=false；整体 schema 原样保留其约束。
+func buildSchema(params map[string]string, required []string, schemaRaw string) (string, error) {
+	if schemaRaw != "" {
+		return schemaRaw, nil
+	}
+	properties := make(map[string]json.RawMessage, len(params))
+	for name, raw := range params {
+		properties[name] = json.RawMessage(raw)
+	}
+	object := map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"additionalProperties": false,
+	}
+	if len(required) > 0 {
+		object["required"] = required
+	}
+	raw, err := json.Marshal(object)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// bindHandlers 职责：校验所有契约与 Agent 手写 Handler 的双向绑定关系。
+// 使用：run；边界：每个契约必须绑定一个签名合法的 Handler，每个 tool* 方法必须恰好被一个契约引用。
+func bindHandlers(records []toolRecord, handlers map[string]handlerInfo, pkg *scannedPackage) diagnosticList {
+	var diags diagnosticList
+	used := make(map[string]token.Position)
+	recordByHandler := make(map[string]token.Position)
+	for _, record := range records {
+		info, exists := handlers[record.Handler]
+		if !exists {
+			diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("@MCP:handler 引用的 AgentService 方法 %s 不存在或不是 tool* 方法", record.Handler)})
+			continue
+		}
+		if !info.validSig {
+			diags = append(diags, diagnostic{pos: info.pos, msg: info.sigMessage})
+			continue
+		}
+		if previous, exists := used[record.Handler]; exists {
+			diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("@MCP:handler %s 已被 %s:%d 的工具契约绑定", record.Handler, previous.Filename, previous.Line)})
+			continue
+		}
+		used[record.Handler] = record.Pos
+		recordByHandler[record.Handler] = record.Pos
+	}
+	for _, parsed := range pkg.files {
+		for _, decl := range parsed.file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !isAgentServiceReceiver(fn) {
+				continue
+			}
+			if !strings.HasPrefix(fn.Name.Name, "tool") || ast.IsExported(fn.Name.Name) {
+				continue
+			}
+			if _, exists := recordByHandler[fn.Name.Name]; exists {
+				continue
+			}
+			diags = append(diags, diagnostic{
+				pos: pkg.fset.Position(fn.Pos()),
+				msg: fmt.Sprintf("Handler 方法 %s 未被任何业务函数上的 @MCP:handler 绑定", fn.Name.Name),
+			})
+		}
+	}
+	return diags
+}
+
+// validToolName 职责：判断工具名是否符合 snake_case 约束。
 // 使用：buildRecord；边界：仅允许小写字母开头及小写字母、数字、下划线。
 func validToolName(name string) bool {
 	if name == "" {
@@ -530,8 +772,8 @@ func validToolName(name string) bool {
 	return true
 }
 
-// validIdentifier 判断是否为合法 Go 标识符。
-// 使用：校验 @mcp:schema；边界：不检查关键字。
+// validIdentifier 职责：判断是否为合法 Go 标识符。
+// 使用：校验 @MCP:handler 与 @MCP:param；边界：不检查关键字。
 func validIdentifier(value string) bool {
 	if value == "" {
 		return false

@@ -187,6 +187,14 @@ func (coordinator *environmentOperationCoordinator) tryBeginRecovery() (func(), 
 // 职责：按 ID 返回 operation 表中的状态、消息和 detail_json。
 // 使用：前端在收到 operationId 或事件后查询完整证据。
 // 边界：数据库未初始化或记录不存在时返回错误，不扫描文件系统。
+// @MCP:tool
+// @MCP:name get_environment_operation
+// @MCP:description 按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetEnvironmentOperation
+// @MCP:param id {"minimum":1,"type":"integer"}
+// @MCP:required id
 func (service *EnvironmentManagerService) GetOperation(id uint) (EnvironmentOperation, error) {
 	if id == 0 {
 		return EnvironmentOperation{}, fmt.Errorf("操作 ID 不能为空")

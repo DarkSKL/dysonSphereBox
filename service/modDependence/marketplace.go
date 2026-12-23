@@ -30,6 +30,16 @@ func (service *MarketplaceService) TranslateDescriptions(texts []string, session
 // 职责：按来源、分页和关键字读取统一远端包列表。
 // 使用：source 支持 thunderstore、manual；keyword 为空时返回默认分页。
 // 边界：Thunderstore 使用本地缓存与分页，manual 当前返回空列表等待导入流程填充。
+// @MCP:tool
+// @MCP:name search_mods
+// @MCP:description 搜索 Thunderstore Mod，返回分页摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolSearchMods
+// @MCP:param keyword {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
+// @MCP:required keyword
 func (service *MarketplaceService) GetRemotePackageList(source string, page int, pageSize int, keyword string) (ModDependenceResponse.RemotePackageListData, error) {
 	return marketplaceHelper.ListRemotePackages(context.Background(), marketplaceContract.RemotePackageQuery{
 		Source:   sourceConstant.ModSource(source),
