@@ -1,0 +1,51 @@
+package system
+
+// 文件职责：暴露离线游戏图鉴与成就查询业务契约，供 MCP 工具调用。
+// 使用：service/agent 工具 Handler 调用；边界：只读静态嵌入数据，不访问数据库、网络或游戏文件。
+
+import encyclopediaHelper "DysonSphereBox/helper/encyclopedia"
+
+// SearchEncyclopedia 职责：按关键词、类别与标签检索图鉴条目摘要。
+// 使用：MCP 工具 search_encyclopedia；边界：只返回摘要，单次最多 50 条。
+// @MCP:tool
+// @MCP:name search_encyclopedia
+// @MCP:description 检索离线游戏图鉴条目（建筑、物品、配方、科技、资源），返回匹配摘要与总数；只读，不包含完整属性与关联详情
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolSearchEncyclopedia
+// @MCP:param keyword {"maxLength":100,"type":"string"}
+// @MCP:param kind {"enum":["building","item","recipe","technology","resource"],"type":"string"}
+// @MCP:param tag {"maxLength":100,"type":"string"}
+// @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
+func SearchEncyclopedia(keyword, kind, tag string, limit int) (encyclopediaHelper.SearchResult, error) {
+	return encyclopediaHelper.Search(keyword, kind, tag, limit)
+}
+
+// GetEncyclopediaEntry 职责：按键查询图鉴实体详情、属性、关联与科技说明。
+// 使用：MCP 工具 get_encyclopedia_entry；边界：只接受已收录的 kind:id，不返回图标资源。
+// @MCP:tool
+// @MCP:name get_encyclopedia_entry
+// @MCP:description 按键（kind:id，如 item:iron-ingot）查询离线图鉴条目详情、属性、关联与科技说明；只读
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetEncyclopediaEntry
+// @MCP:param key {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required key
+func GetEncyclopediaEntry(key string) (encyclopediaHelper.EntryDetail, error) {
+	return encyclopediaHelper.Get(key)
+}
+
+// SearchEncyclopediaAchievements 职责：按关键词与分组检索成就说明及关联图鉴条目。
+// 使用：MCP 工具 search_encyclopedia_achievements；边界：只读离线资料，不读取 Steam 或玩家存档进度。
+// @MCP:tool
+// @MCP:name search_encyclopedia_achievements
+// @MCP:description 检索离线 Steam 成就说明、达成条件与关联图鉴条目；只读，不读取玩家成就进度
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolSearchEncyclopediaAchievements
+// @MCP:param keyword {"maxLength":100,"type":"string"}
+// @MCP:param group {"enum":["gathering","construction","icarus","exploration","production","power","challenge","combat"],"type":"string"}
+// @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
+func SearchEncyclopediaAchievements(keyword, group string, limit int) (encyclopediaHelper.AchievementSearchResult, error) {
+	return encyclopediaHelper.SearchAchievements(keyword, group, limit)
+}

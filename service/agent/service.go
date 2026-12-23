@@ -25,6 +25,7 @@ import (
 	"DysonSphereBox/service/factory"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
+	"DysonSphereBox/service/system"
 )
 
 // Dependencies 聚合 AgentService 需要复用的既有业务服务实例。
@@ -44,6 +45,8 @@ type Dependencies struct {
 	Environment *environment.EnvironmentManagerService
 	// Multiplayer 职责：联机控制链路服务；使用：联机查询与房间操作；边界：不处理账号登录与服务器地址。
 	Multiplayer *multiplayer.MultiplayerService
+	// Logs 职责：系统日志查询与健康服务；使用：系统日志只读工具；边界：不执行删除、导出或打开目录等副作用操作。
+	Logs *system.LogService
 }
 
 // AgentService 是暴露给 Wails 的 AI 助手服务。
