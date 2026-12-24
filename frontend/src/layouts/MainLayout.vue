@@ -19,6 +19,7 @@ import {useModSourceSwitch} from '../composables/dysonSphere/useModSourceSwitch'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
 import {useSponsorAccess} from '../composables/system/useSponsorAccess'
 import {useSponsorModal} from '../composables/system/useSponsorModal'
+import {providePetDock} from '../composables/layout/usePetDock'
 import {useAppVersion} from '../composables/useAppVersion'
 import {useCreatorStudio} from '../composables/community/useCreatorStudio'
 import {
@@ -31,6 +32,7 @@ import {setTutorialOverlayBlocked, usePageTutorial} from '../composables/usePage
 import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
 import {formatErrorMessage} from '../utils/format'
+import RailPet from '../components/layout/rail-pet.vue'
 import AccountModal from '../components/layout/account-modal.vue'
 import AnnouncementDetailModal from '../components/layout/announcement-detail-modal.vue'
 import AnnouncementModal from '../components/layout/announcement-modal.vue'
@@ -61,6 +63,7 @@ import {useAnnouncements} from '../composables/useAnnouncements'
 import {serverAddressReady, serverEffectiveAddress} from '../pages/services/server'
 
 const route = useRoute()
+providePetDock()
 const message = useMessage()
 useModSourceSwitch()
 const {
@@ -646,12 +649,13 @@ const closeWindow = (): void => {
       </nav>
 
       <div class="app-rail-spacer" />
-      <!-- ~ 快捷栏底部操作（全局菜单、常驻赞助入口与教程重看） -->
+      <!-- ~ 快捷栏底部操作（宠物、全局菜单、常驻赞助入口与教程重看） -->
       <!-- * 说明：底部列表按钮向上展开星纪、致谢、日志与全局设置，其下为常驻赞助入口，最底端固定应用框架教程重看问号按钮 -->
       <!-- * 交互：点击切换全局菜单；打开赞助弹窗时先收起全局菜单；问号按钮随时重看应用教程 -->
       <!-- * 依赖：依赖 globalNavigationEntries、useSponsorModal、useSponsorAccess 与 TutorialLauncher -->
-      <!-- * 边界：全局菜单向上展开不遮挡下方赞助按钮与教程按钮；保留既有 data-tour 选择器不变 -->
+      <!-- * 边界：菜单展开时宠物让出位置，保留实例及当前表情，避免从菜单间隙透出或误触 -->
       <div class="app-rail-footer">
+        <RailPet v-show="!isGlobalMenuOpen" />
         <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc="handleGlobalMenuEscape">
           <button
             ref="globalMenuTrigger"

@@ -7,6 +7,7 @@ import habitatDome from '@iconify-icons/game-icons/habitat-dome'
 import processor from '@iconify-icons/game-icons/processor'
 import radarDish from '@iconify-icons/game-icons/radar-dish'
 import ringedPlanet from '@iconify-icons/game-icons/ringed-planet'
+import robotAntennas from '@iconify-icons/game-icons/robot-antennas'
 import {defineComponent, h, type Component} from 'vue'
 
 // =============== 科幻导航图标 ===============
@@ -29,6 +30,7 @@ function createNavigationIcon(name: string, icon: IconifyIcon): Component {
 export const gameNavigationIcons = {
   planet: createNavigationIcon('GamePlanetIcon', ringedPlanet),
   home: createNavigationIcon('GameHomeIcon', habitatDome),
+  control: createNavigationIcon('GameControlIcon', robotAntennas),
   headless: createNavigationIcon('GameHeadlessIcon', radarDish),
   mods: createNavigationIcon('GameModsIcon', processor),
   resources: createNavigationIcon('GameResourcesIcon', cargoCrate),

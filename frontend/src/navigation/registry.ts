@@ -50,6 +50,7 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     icon: gameNavigationIcons.planet,
     navigation: [
       { key: 'home', label: '首页', to: '/dysonSphere', icon: gameNavigationIcons.home },
+      { key: 'control', label: '主控', to: '/dysonSphere/control', icon: gameNavigationIcons.control },
       { key: 'mods', label: '模组', to: '/dysonSphere/mod', icon: gameNavigationIcons.mods },
       { key: 'resources', label: '资源', to: '/dysonSphere/environment', icon: gameNavigationIcons.resources },
       { key: 'factory', label: '量化与蓝图', to: '/dysonSphere/blueprint-generator', icon: gameNavigationIcons.factory },

@@ -100,6 +100,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/control': RouteRecordInfo<
+      '/dysonSphere/control',
+      '/dysonSphere/control',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/encyclopedia': RouteRecordInfo<
       '/dysonSphere/encyclopedia',
       '/dysonSphere/encyclopedia',
@@ -253,6 +260,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/blueprint-generator.vue': {
       routes:
         | '/dysonSphere/blueprint-generator'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/control.vue': {
+      routes:
+        | '/dysonSphere/control'
       views:
         | never
     }
