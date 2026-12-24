@@ -20,12 +20,16 @@ const (
 	LogEventUserInput = "userInput"
 	// LogEventAssistantResponse 职责：标识 AI 最终响应事件；使用：agent.chat.assistantResponse；边界：不代表模型接口原始响应体。
 	LogEventAssistantResponse = "assistantResponse"
+	// LogEventAssistantThinking 职责：标识 AI 思考内容事件；使用：agent.chat.assistantThinking；边界：仅在模型返回思考文本时记录，不写回后续模型请求。
+	LogEventAssistantThinking = "assistantThinking"
 	// LogEventAssistantToolCalls 职责：标识 AI 中间回复并发起工具调用事件；使用：agent.chat.assistantToolCalls；边界：不包含工具执行结果。
 	LogEventAssistantToolCalls = "assistantToolCalls"
 	// LogEventRunFailed 职责：标识 AI 会话执行失败事件；使用：agent.chat.runFailed；边界：不替代具体模型或工具错误日志。
 	LogEventRunFailed = "runFailed"
 	// LogEventCanceled 职责：标识 AI 回复被停止事件；使用：agent.chat.canceled；边界：不表示任务失败或数据回滚。
 	LogEventCanceled = "canceled"
+	// LogEventLLMRequest 职责：标识系统向模型发送请求事件；使用：agent.llm.request；边界：只保存系统提示词、工具集与历史条数，不保存完整聊天历史。
+	LogEventLLMRequest = "request"
 	// LogEventAPIResponse 职责：标识模型接口成功返回事件；使用：agent.llm.apiResponse；边界：只记录元信息摘要，不保存正文。
 	LogEventAPIResponse = "apiResponse"
 	// LogEventAPIError 职责：标识模型接口失败事件；使用：agent.llm.apiError；边界：错误详情沿用统一日志 data.error 结构。
@@ -60,6 +64,16 @@ const (
 	LogOutputMaxBytes = 15 * 1024
 	// LogToolCallsMaxItems 职责：限制单条中间回复日志保存的工具调用条数；使用：RecordAssistantToolCalls 裁剪列表；边界：超出时只保留前若干项并标记截断。
 	LogToolCallsMaxItems = 32
+	// LogToolsMaxItems 职责：限制模型请求日志保存的可用工具条数；使用：RecordLLMRequest 裁剪工具集；边界：超出时只保留前若干项并标记截断。
+	LogToolsMaxItems = 64
+	// LogToolDescriptionMaxBytes 职责：限制单个工具描述在请求日志中的字节上限；使用：RecordLLMRequest 裁剪描述；边界：超出时追加截断标记。
+	LogToolDescriptionMaxBytes = 1024
+	// LogToolSchemaMaxBytes 职责：限制单个工具参数 Schema 在请求日志中的字节上限；使用：RecordLLMRequest 裁剪 Schema；边界：超出时追加截断标记。
+	LogToolSchemaMaxBytes = 2 * 1024
+	// LogHistoryMaxItems 职责：限制模型请求日志保存的历史消息条数；使用：RecordLLMRequest 裁剪对话历史；边界：超出时只保留最近若干条并标记截断。
+	LogHistoryMaxItems = 20
+	// LogHistoryContentMaxBytes 职责：限制单条历史消息在请求日志中的字节上限；使用：RecordLLMRequest 裁剪消息正文与工具结果；边界：完整工具结果仍以 MCP 工具响应日志为准。
+	LogHistoryContentMaxBytes = 8 * 1024
 	// LogTruncatedMarker 职责：标识日志文本已按上限裁剪；使用：统一裁剪函数拼接；边界：不参与业务解析。
 	LogTruncatedMarker = "\n[已截断]"
 )

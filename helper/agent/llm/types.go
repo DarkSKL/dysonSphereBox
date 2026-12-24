@@ -4,7 +4,10 @@ package llm
 // 使用：service/agent 组装请求与解析响应，helper/agent/llm 客户端消费这些类型。
 // 边界：只描述传输层契约，不包含会话状态或业务 DTO。
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Config 描述一次 OpenAI 兼容接口连接配置。
 // 使用：由 AgentService 从 Agent 分组配置构造客户端；边界：APIKey 只进入请求头，不序列化给前端。
@@ -52,6 +55,19 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	// Name 职责：工具名称；使用：tool 消息可选标记；边界：不参与鉴权。
 	Name string `json:"name,omitempty"`
+	// ReasoningContent 职责：保存模型返回的思考内容字段 reasoning_content；使用：解析响应后写入思考日志；边界：不写回后续模型请求，可能为空。
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	// Reasoning 职责：保存部分兼容接口返回的思考内容字段 reasoning；使用：ReasoningText 作为兜底读取；边界：不写回后续模型请求，可能为空。
+	Reasoning string `json:"reasoning,omitempty"`
+}
+
+// ReasoningText 返回模型回复中的思考文本。
+// 职责：兼容 reasoning_content 与 reasoning 字段；使用：会话循环记录 AI 思考日志；边界：优先 reasoning_content，都为空返回空字符串，不推断思考内容。
+func (m Message) ReasoningText() string {
+	if text := strings.TrimSpace(m.ReasoningContent); text != "" {
+		return text
+	}
+	return strings.TrimSpace(m.Reasoning)
 }
 
 // ToolDef 描述暴露给模型的函数工具。

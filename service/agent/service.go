@@ -20,6 +20,7 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
+	agentStore "DysonSphereBox/helper/agent/store"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
@@ -53,15 +54,17 @@ type Dependencies struct {
 }
 
 // AgentService 是暴露给 Wails 的 AI 助手服务。
-// 职责：管理配置、内存会话、后台对话循环、MCP Host 与异步蓝图任务。
-// 边界：不持久化会话、不监听网络端口；注册阶段不访问数据库或启动 MCP。
+// 职责：管理配置、内存会话缓存与 SQLite 持久化、后台对话循环、MCP Host 与异步蓝图任务。
+// 边界：会话写入经 helper/agent/store 落库；蓝图任务和运行上下文仍为进程内状态；注册阶段不访问数据库、不启动 MCP。
 type AgentService struct {
 	// Deps 职责：保存注入的业务服务指针；使用：工具 Handler；边界：不作为 Wails 方法暴露。
 	Deps Dependencies
-	// mu 职责：保护会话集合与全局运行槽位；使用：会话读写与运行状态切换；边界：网络与工具调用不持锁。
+	// mu 职责：保护会话集合、全局运行槽位与加载状态；使用：会话读写与运行状态切换；边界：网络与工具调用不持锁。
 	mu sync.Mutex
-	// sessions 职责：保存内存会话；使用：按 ID 查询；边界：最多 DefaultMaxSessions 个。
+	// sessions 职责：保存会话内存缓存；使用：按 ID 查询，首次访问由 ensureSessionsLoadedLocked 从 SQLite 恢复；边界：最多 DefaultMaxSessions 个。
 	sessions map[string]*sessionState
+	// sessionsLoaded 职责：标识内存会话是否已从 SQLite 恢复；使用：避免重复加载覆盖运行中状态；边界：由 mu 保护。
+	sessionsLoaded bool
 	// order 职责：保存会话创建顺序；使用：列表排序与上限淘汰；边界：不包含已删除会话。
 	order []string
 	// runningID 职责：当前运行会话 ID；使用：全局单飞控制；边界：空表示无会话运行。
@@ -74,7 +77,7 @@ type AgentService struct {
 	hostTools []llm.ToolDef
 	// hostSignature 职责：当前 Host 的权限签名；使用：检测权限开关变化；边界：空表示未初始化。
 	hostSignature string
-	// lastError 职责：最近一次错误文本；使用：状态展示；边界：不包含密钥。
+	// lastError 职责：最近一次配置、运行或会话持久化错误；使用：状态展示；边界：不包含密钥。
 	lastError string
 	// idSeq 职责：生成进程内唯一标识；使用：会话、消息、任务 ID；边界：进程重启后重新计数。
 	idSeq atomic.Uint64
@@ -201,6 +204,9 @@ func (s *AgentService) GetStatus() StatusDTO {
 	cfg := s.llmConfig()
 	settings := s.settingsFromConfig(cfg)
 	s.mu.Lock()
+	if err := s.ensureSessionsLoadedLocked(); err != nil && s.lastError == "" {
+		s.lastError = err.Error()
+	}
 	sessionCount := len(s.sessions)
 	runningID := s.runningID
 	lastError := s.lastError
@@ -379,6 +385,9 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 	if s.closed {
 		return SessionDTO{}, errors.New("AI 助手正在关闭")
 	}
+	if err := s.ensureSessionsLoadedLocked(); err != nil {
+		return SessionDTO{}, err
+	}
 	if s.sessions == nil {
 		s.sessions = map[string]*sessionState{}
 	}
@@ -408,6 +417,9 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 		createdAt: now,
 		updatedAt: now,
 	}
+	if err := agentStore.CreateSession(state.toModel(now)); err != nil {
+		return SessionDTO{}, err
+	}
 	s.sessions[state.id] = state
 	s.order = append(s.order, state.id)
 	return state.toDTO(), nil
@@ -418,6 +430,10 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 func (s *AgentService) ListSessions() []SessionSummaryDTO {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureSessionsLoadedLocked(); err != nil {
+		s.lastError = err.Error()
+		return []SessionSummaryDTO{}
+	}
 	result := make([]SessionSummaryDTO, 0, len(s.sessions))
 	for _, id := range s.order {
 		state, ok := s.sessions[id]
@@ -449,6 +465,9 @@ func (s *AgentService) ListSessions() []SessionSummaryDTO {
 func (s *AgentService) GetSession(sessionID string) (SessionDTO, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureSessionsLoadedLocked(); err != nil {
+		return SessionDTO{}, err
+	}
 	state, ok := s.sessions[strings.TrimSpace(sessionID)]
 	if !ok {
 		return SessionDTO{}, errors.New("会话不存在")
@@ -460,6 +479,10 @@ func (s *AgentService) GetSession(sessionID string) (SessionDTO, error) {
 // 使用：前端停止按钮；边界：无进行中任务时幂等成功。
 func (s *AgentService) CancelSession(sessionID string) error {
 	s.mu.Lock()
+	if err := s.ensureSessionsLoadedLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	state, ok := s.sessions[strings.TrimSpace(sessionID)]
 	if !ok {
 		s.mu.Unlock()
@@ -481,6 +504,9 @@ func (s *AgentService) CancelSession(sessionID string) error {
 func (s *AgentService) DeleteSession(sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureSessionsLoadedLocked(); err != nil {
+		return err
+	}
 	id := strings.TrimSpace(sessionID)
 	state, ok := s.sessions[id]
 	if !ok {
@@ -488,6 +514,9 @@ func (s *AgentService) DeleteSession(sessionID string) error {
 	}
 	if state.cancel != nil {
 		state.cancel()
+	}
+	if err := agentStore.DeleteSession(id); err != nil {
+		return err
 	}
 	delete(s.sessions, id)
 	for index, existing := range s.order {

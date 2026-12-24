@@ -70,6 +70,17 @@ export const useLogs = () => {
     } catch (caught) { if (current === detailVersion) timelineWarning.value = formatErrorMessage(caught) }
   }
 
+  // 点击关联事件切换详情；同一操作关联号下复用已加载时间线，避免重复请求和闪烁。
+  // 边界：目标不在当前时间线或操作关联号变化时退回完整 select 流程。
+  const selectTimelineEntry = async (entry: LogEntry): Promise<void> => {
+    if (selected.value?.id === entry.id) return
+    if (selected.value?.operationId && selected.value.operationId === entry.operationId && timeline.value.some((item) => item.id === entry.id)) {
+      selected.value = entry
+      return
+    }
+    await select(entry)
+  }
+
   const exportBundle = async (): Promise<void> => {
     exporting.value = true
     try { const target = await exportDiagnostics({ ...query }); if (target) message.success(`诊断包已导出：${target}`) }
@@ -102,5 +113,5 @@ export const useLogs = () => {
     timer = window.setInterval(scheduleRefresh, 5000)
   })
   onBeforeUnmount(() => { disposed = true; version++; detailVersion++; clearInterval(timer); clearTimeout(refreshTimer); unsubscribe?.() })
-  return { query, items, total, loading, exporting, deleting, error, warning, health, healthWarning, showLogHealthDetails, selected, timeline, timelineWarning, load, select, remove, exportBundle, openDirectory, copy, reset }
+  return { query, items, total, loading, exporting, deleting, error, warning, health, healthWarning, showLogHealthDetails, selected, timeline, timelineWarning, load, select, selectTimelineEntry, remove, exportBundle, openDirectory, copy, reset }
 }

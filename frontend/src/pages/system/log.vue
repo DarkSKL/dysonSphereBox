@@ -50,6 +50,10 @@ const selectContextAction = (key: string): void => {
   if (key === 'detail') void logs.select(entry)
   if (key === 'delete') void logs.remove(entry)
 }
+// =============== 关联事件切换 ===============
+// 说明：点击详情中的关联事件切换到对应日志，当前日志在时间线中高亮。
+// 边界：切换失败由 useLogs 统一保留原详情并展示错误提示。
+const selectTimelineEntry = (entry: LogEntry): void => { void logs.selectTimelineEntry(entry) }
 onBeforeUnmount(() => window.clearTimeout(searchTimer))
 </script>
 
@@ -132,7 +136,19 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
         <header class="detail-header"><h2 id="log-detail-title">日志详情</h2><div><n-tooltip><template #trigger><n-button quaternary circle aria-label="复制日志" @click="logs.copy"><template #icon><Copy :size="16" /></template></n-button></template>复制日志</n-tooltip><n-button quaternary circle aria-label="关闭详情" @click="detailOpen = false"><template #icon><X :size="17" /></template></n-button></div></header>
         <p class="detail-action">{{ selected.action }}</p><p class="detail-reason">{{ selected.reason }}</p>
         <dl class="detail-facts"><dt>触发者</dt><dd>{{ handlerLabel(selected.handler) }}</dd><dt>来源</dt><dd class="type-mono">{{ selected.source }}</dd><dt>会话</dt><dd class="type-mono">{{ selected.sessionId }}</dd><dt>操作</dt><dd class="type-mono">{{ selected.operationId || '未记录关联号' }}</dd><dt>版本</dt><dd class="type-mono">{{ selected.appVersion }}</dd></dl>
-        <template v-if="selected.operationId"><h3>关联事件</h3><p v-if="timelineWarning" class="timeline-warning">{{ timelineWarning }}</p><ol class="log-timeline"><li v-for="item in timeline" :key="item.id"><span class="log-level" :data-level="item.level">{{ item.level }}</span><span>{{ item.action }}</span><small class="type-mono">{{ timeLabel(item.time) }}</small></li></ol></template>
+        <template v-if="selected.operationId">
+          <h3>关联事件</h3>
+          <p v-if="timelineWarning" class="timeline-warning">{{ timelineWarning }}</p>
+          <ol class="log-timeline">
+            <li v-for="item in timeline" :key="item.id">
+              <button type="button" class="log-timeline-item" :class="{ active: item.id === selected.id }" :aria-current="item.id === selected.id ? 'true' : undefined" @click="selectTimelineEntry(item)">
+                <span class="log-level" :data-level="item.level">{{ item.level }}</span>
+                <span class="log-timeline-action">{{ item.action }}</span>
+                <small class="type-mono">{{ timeLabel(item.time) }}</small>
+              </button>
+            </li>
+          </ol>
+        </template>
         <h3>完整记录</h3><pre class="type-mono log-json">{{ json }}</pre>
       </section>
     </n-modal>
@@ -208,8 +224,13 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .log-detail h3 { font-size: 12px; color: var(--ds-text-secondary); padding-top: 16px; border-top: 1px solid var(--ds-border-default); }
 .log-json { font-size: 11px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ds-bg-panel); padding: 12px; border-radius: 4px; max-height: 600px; overflow-y: auto; }
 .log-timeline { list-style: none; margin: 0; padding: 0; }
-.log-timeline li { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 4px 8px; padding: 10px 0; border-bottom: 1px solid var(--ds-border-subtle); font-size: 12px; overflow-wrap: anywhere; }
-.log-timeline small { grid-column: 2; font-size: 10px; color: var(--ds-text-muted); }
+.log-timeline li { padding: 0; border-bottom: 1px solid var(--ds-border-subtle); }
+.log-timeline-item { display: grid; width: 100%; grid-template-columns: 42px minmax(0, 1fr); gap: 4px 8px; padding: 10px 8px; border: 0; border-left: 2px solid transparent; background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; overflow-wrap: anywhere; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.log-timeline-item:hover { background: var(--ds-hover-bg); }
+.log-timeline-item:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: -2px; }
+.log-timeline-item.active { border-left-color: var(--ds-brand); background: var(--ds-active-bg); color: var(--ds-text-primary); }
+.log-timeline-item.active .log-timeline-action { font-weight: 700; }
+.log-timeline-item small { grid-column: 2; font-size: 10px; color: var(--ds-text-muted); }
 .timeline-warning { color: var(--ds-warning); font-size: 12px; }
 @media (max-width: 700px) { .logs-advanced { grid-template-columns: 1fr; } .log-card-action { opacity: 1; } .log-detail { padding: 16px; } }
 </style>

@@ -33,9 +33,9 @@ const (
 
 // 默认值与运行限制常量组：集中描述会话、工具结果与任务容量边界。
 const (
-	// DefaultMaxSessions 职责：限制内存会话数量；使用：CreateSession 校验；边界：超出时拒绝新建。
+	// DefaultMaxSessions 职责：限制会话数量；使用：CreateSession 校验；边界：内存缓存与 SQLite 持久化共用该上限，超出时拒绝新建。
 	DefaultMaxSessions = 20
-	// DefaultMaxMessages 职责：限制单会话消息数量；使用：追加消息时裁剪；边界：保留首条系统上下文之外的最旧消息会被丢弃。
+	// DefaultMaxMessages 职责：限制单会话消息数量；使用：追加消息时同步裁剪内存与 SQLite 历史；边界：仅保留最近消息，更旧消息会被丢弃。
 	DefaultMaxMessages = 200
 	// MaxToolRounds 职责：限制单轮对话中的模型工具调用轮数；使用：会话循环；边界：超出后终止并提示。
 	MaxToolRounds = 32

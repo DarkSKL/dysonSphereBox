@@ -57,12 +57,12 @@ func RecordToolResult(sessionID, groupID, callID, toolName, output, taskID, errT
 	data["round"] = round
 	data["step"] = step
 	level := logging.Info
-	action := "MCP 工具调用完成"
-	reason := "MCP 工具返回结果，内容按日志长度上限裁剪"
+	action := "MCP 返回工具响应"
+	reason := "MCP 工具返回结果并用于回填 AI 会话历史，内容按日志长度上限裁剪"
 	if isError {
 		level = logging.Error
-		action = "MCP 工具调用失败"
-		reason = "MCP 工具返回错误结果或协议调用失败，详情见 data.output 与 data.error"
+		action = "MCP 返回工具错误响应"
+		reason = "MCP 工具返回错误结果或协议调用失败，错误结果将回填 AI 会话历史，详情见 data.output 与 data.error"
 		data["result"] = "failed"
 	} else {
 		data["result"] = "success"

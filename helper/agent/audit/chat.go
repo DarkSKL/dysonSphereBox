@@ -71,6 +71,29 @@ func RecordAssistantResponse(sessionID, groupID, messageID, model, content strin
 	})
 }
 
+// RecordAssistantThinking 记录模型返回的思考内容。
+// 职责：把 reasoning_content 等思考文本、模型与轮次写入 agent.chat.assistantThinking；使用：runLoop 收到模型成功响应且存在思考文本时调用；边界：内容按日志上限裁剪，不写回模型历史，不猜测思考过程。
+func RecordAssistantThinking(sessionID, groupID, model, reasoning string, round int) {
+	data := entryData(sessionID, groupID)
+	if value := strings.TrimSpace(model); value != "" {
+		data["model"] = value
+	}
+	data["round"] = round
+	data["reasoningContent"] = clippedText(reasoning, agentConstant.LogContentMaxBytes)
+	data["length"] = len([]rune(reasoning))
+	data["result"] = "success"
+	systemHelper.RecordLogSilently(systemHelper.LogEntry{
+		Action:      "AI 思考过程",
+		Level:       logging.Info,
+		Source:      agentConstant.LogSourceAgent,
+		Reason:      "模型返回的思考内容，按日志长度上限裁剪且不写回后续模型请求",
+		Namespace:   agentConstant.LogNamespaceChat + "." + agentConstant.LogEventAssistantThinking,
+		Handler:     handlerForGroup(groupID),
+		OperationID: groupID,
+		Data:        data,
+	})
+}
+
 // RecordAssistantToolCalls 记录 AI 中间回复及其发起的工具调用摘要。
 // 职责：把助手文本和工具调用列表写入 agent.chat.assistantToolCalls；使用：runLoop 写入带 tool_calls 的中间消息后调用；边界：参数逐项裁剪，不记录工具执行结果。
 func RecordAssistantToolCalls(sessionID, groupID, messageID, model, content string, round int, calls []ToolCallSummary) {

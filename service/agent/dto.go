@@ -23,7 +23,7 @@ type StatusDTO struct {
 	AllowMultiplayerWrite bool `json:"allowMultiplayerWrite"`
 	// AllowCommunity 职责：社区论坛工具权限开关；使用：设置面板与权限展示；边界：统一控制论坛只读查询与回复写入。
 	AllowCommunity bool `json:"allowCommunity"`
-	// SessionCount 职责：当前内存会话数量；使用：状态展示；边界：不包含持久化会话。
+	// SessionCount 职责：当前已加载的会话数量；使用：状态展示；边界：包含从 SQLite 恢复的会话，不含已删除会话。
 	SessionCount int `json:"sessionCount"`
 	// RunningSessionID 职责：当前运行中的会话 ID；使用：状态展示；边界：无运行时为空。
 	RunningSessionID string `json:"runningSessionId"`
@@ -101,7 +101,7 @@ type ChatMessage struct {
 	IsError bool `json:"isError,omitempty"`
 	// Kind 职责：消息语义类型；使用：前端区分用户、过程、工具、最终回复与系统通知；边界：缺省时由旧消息兼容处理。
 	Kind string `json:"kind,omitempty"`
-	// GroupID 职责：关联同一次用户请求的消息组；使用：前端聚合对话过程；边界：仅当前进程会话有效。
+	// GroupID 职责：关联同一次用户请求的消息组；使用：前端聚合对话过程；边界：持久化用于重启后聚合展示，不表示运行态。
 	GroupID string `json:"groupId,omitempty"`
 	// TaskID 职责：关联后台任务标识；使用：前端将任务通知与任务卡片关联；边界：仅异步任务相关消息填写。
 	TaskID string `json:"taskId,omitempty"`
@@ -112,7 +112,7 @@ type ChatMessage struct {
 }
 
 // SessionDTO 描述完整会话快照。
-// 使用：GetSession 返回与事件刷新；边界：内存数据，不持久化。
+// 使用：GetSession 返回与事件刷新；边界：标题与消息已持久化，running/status 等运行态仅保留在内存。
 type SessionDTO struct {
 	// ID 职责：会话标识；使用：后续操作定位；边界：进程内唯一。
 	ID string `json:"id"`
