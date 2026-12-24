@@ -3,9 +3,9 @@
   "repo": "dyson-sphere-box",
   "branch": "master",
   "source": "build-snapshot",
-  "generatedAt": "2026-12-23T13:32:14.095Z",
-  "latestSha": "126a059c49da4941bbf14d9c18fd7567ec7bab0f",
-  "totalCommits": 254,
+  "generatedAt": "2026-12-23T15:20:31.952Z",
+  "latestSha": "ead3c354807b436b5a45219c18e955bc01fc82db",
+  "totalCommits": 260,
   "commits": [
     {
       "sha": "2ac5a3cdea1d06f8f2ef0ec30383a9bfd7de4d37",
@@ -2350,6 +2350,62 @@
       "authorEmail": "18214780622@163.com",
       "subject": "feat: 新增社区图片缩放预览和产量分数输入，校验市场蓝图版本并完善导入回滚",
       "parentCount": 1
+    },
+    {
+      "sha": "7a0885de6f61c79e063b4fd0999aabce300ea9d9",
+      "date": "2026-12-22",
+      "timestamp": "2026-12-22T23:18:20+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "fix(client): 游戏运行时拦截模组文件变更，重装补齐缺失文件，卸载保留外部改动，并修正资源上传后缀识别与标题回填",
+      "parentCount": 1
+    },
+    {
+      "sha": "2bf9882859952ae46fec6f2eb7d2581f9de137fb",
+      "date": "2026-12-23",
+      "timestamp": "2026-12-23T11:52:53+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "refactor(client): 重构模组安装与恢复引擎，升级 BepInEx、社区/本机模组及 r2modman 事务管理，并统一前端跨页操作状态",
+      "parentCount": 1,
+      "body": "- 重构模组安装引擎与统一恢复协调：\n  - 新增模块化模组引擎（helper/modDependence/engine/{domain,paths,resolve,stage,registry,tree,task,legacy}），移除旧版 installer/v2 实现，重写安装、升级、冲突续办与卸载服务（service/modDependence/installer*.go、updates.go）\n  - 新增独立任务表 mod_install_tasks（model/modDependence/installed/task.go）隔离在途任务、失败与冲突快照，实现同进程排他写入许可、带容量边界的依赖与版本重算、组件工作区文件锁及应用退出任务排空（app.go 中 task.Drain）\n  - 新增统一恢复协调器（service/modDependence/recovery/coordinator.go），串联框架、旧版安装会话、文件归属、社区模组导入、中断任务、历史布局与环境操作的有序恢复，并在单步异常时按受影响范围保护现场\n  - 扩展 modownership 归属计划与准备/物理发布/范围恢复能力（plan.go、preparation.go、physical.go、conflict.go、recovery_scope.go、untracked.go 等），补充冲突目标类型与覆盖受限原因（targetKind / overwriteBlockedReason），避免误删用户配置或外部修改文件\n- 升级 BepInEx 框架事务管理、目录一致性校验与联机依赖核验：\n  - 新增框架文件事务发布与占用校验（helper/modDependence/bepinex/mutation、install/publish.go）及核心 DLL 最低版本要求核验（status/requirements.go），保留既有插件与用户 Doorstop 自定义配置\n  - 新增按已确认游戏目录执行的 InstallForGame / UninstallForGame 绑定（service/modDependence/bepInEx.go、bepinex_uninstall.go），支持在框架被外部移除后通过 canClearMissingRecords 仅清理失效登记而不误删文件\n  - 同步更新游戏设置页 BepInEx 分区与游戏目录服务（bepinex-section.vue、game.ts），防止目录切换竞态并补齐清理失效登记与操作反馈；优化无头服务依赖状态检查（headless/dependency）\n- 加固社区/本机模组生命周期、市场索引传输与 r2modman Profile 事务：\n  - 拆分并重构本机模组入库、生命周期、列表投影、删除隔离恢复及首次纳管发布凭据（service/environment/mod_{import,import_recovery,delete_recovery,library,lifecycle,projection}.go），接入受控事务目录过滤与独本保护\n  - 统一社区模组导入会话与事务提交/恢复（service/market/import_mod.go、service/environment/mod_market_{import,commit}.go、helper/market/{import_mod,mod_recovery*}.go），协同核验库副本、便携索引与启用状态，并在 Windows 索引移动时提供有限退避重试\n  - 强化 Thunderstore 市场公开传输与缓存层（marketplace/{publichttp,cachelease}、thunderstoreindex/alternate.go、thunderstoreview/{decode,index}.go），增加目录大小与格式校验、同路径缓存租约串行化及同版本备用地址回退\n  - 升级 r2modman 独立 Profile 变更计划、依赖图检查、排他执行与旧版日志封存恢复（helper/environment/r2modman/{plan,execute,graph,paths,legacy_recovery}.go），并在 r2modman-panel.vue 绑定快照防止刷新后误确认旧操作\n- 统一前端跨页模组操作仓库与文档更新：\n  - 新增模组操作状态仓库、进度归一化、页面订阅钩子与共享冲突详情展示（mod-operation-repository.ts、mod-operation-progress.ts、useModOperations.ts、mod-conflict-details.ts），重构模组页与环境页状态编排（useModPageState.ts、useInstalledModState.ts、useEnvironmentState.ts）\n  - 模组页新增列表外待决冲突提示入口，优化方卡安装中取消区域与详情冲突修复交互（mod.vue、pack-card.vue、pack-dialog.vue）；环境页在进入时先重试恢复并优化已备份/缺镜像模组的交互与冲突待办展示\n  - 新增模组引擎维护指南（helper/modDependence/engine/README.md）并同步更新 README.md 中的 BepInEx、模组安装与资源库说明"
+    },
+    {
+      "sha": "5dd2c413d67b8d973143b85ffc1e550f6bb929e3",
+      "date": "2026-12-23",
+      "timestamp": "2026-12-23T19:51:29+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "feat(client): 升级论坛富媒体块与官方/自动封面体系，落地统一审核反馈、作品上下架管理及 Steam 原版离线图鉴管线",
+      "parentCount": 1,
+      "body": "- 论坛富媒体块、多槽位附件与封面体系升级：\n  - 新增公网 HTTPS 网页块（PostEmbed）、互动数据统计收集表（PostSurvey，支持单选/多选/数值、饼图/折线图/柱状图 ECharts 视图、截止时间与 SubmitSurveyResponse / SetSurveyState 互动桥接）以及 6 类行内游戏图鉴原子节点（建筑/物品/配方/科技/资源/成就，DOMPurify 净化后本地精灵图水合与原地居中弹窗详情 forum-codex-detail-host）\n  - 统一发帖、改帖与回复的编号附件槽位及配额校验（helper/forum/publication.go），适配服务端动态不限量附件与单文件大小配置，补充图片像素头校验（≤8192px / 3200 万像素）与流式 UTF-8 蓝图文本校验（helper/forum/files.go）\n  - 升级本地草稿（model/forum/draft.go、helper/forum/drafts.go）兼容旧单槽迁移并持久化预选封面与工程图主题；阅读页新增多蓝图自动折叠防崩保护（forum-body-renderer.vue）、跨场景视频单实例互斥播放（useForumMediaPlayback.ts）及目录附带资源精准定位跳转（forum-detail-toc.vue）\n  - 新增 15 款昼/夜双版官方微浮雕预选封面（frontend/public/forum-covers/、GetCoverPresets、forum-cover-preset-modal.vue）供论坛与市场共用，并新增基于内联/本地/远程蓝图的 2× 离屏工程图自动封面生成（forum-auto-cover.ts、useForumPostCover.ts、ReadLocalBlueprintText）\n- 创作中心与资源市场作品生命周期及检查器重构：\n  - 论坛与市场统一拆分作者可恢复下架（WithdrawPost / WithdrawResource）、重新上架（RestorePost / RestoreResource）与彻底删除（DeletePost / DeleteResource），区分作者下架与版务处置能力字段并同步维护聚合缓存失效（apiDefinition/community/studio.go、apiDefinition/community/pages/pages.go、service/forum/management.go、service/market/actions.go）\n  - 创作台作品/草稿/待修订三页签、论坛个人作品流、市场「我的资源」与详情弹窗接入统一桌面级右键扩展菜单与二次确认流程，彻底删除后自动清理对应编辑标签（creator-studio-home.vue、forum-self-studio-feed.vue、market-creator-panel.vue、market-detail-modal.vue）\n  - 重构帖子与资源检查器为「左侧 36px 竖向分段锚点轨 + 右侧合并单列滚动区 + 置顶 16:9 共用封面轮播 + 底部折叠发布检查条」骨架（studio-inspector-anchor-rail.vue、studio-cover-carousel.vue、studio-check-alert-rows.vue、useInspectorSectionNav.ts），新增附件分组台账、存储配额定位告警及文档宽/窄模式切换（doc-studio-shell.vue、_studio-document.scss）\n- 全社区统一审核反馈、热配置前置门槛与账号体验升级：\n  - 新增跨业务审核反馈与同步拦截协议（apiDefinition/moderation/feedback.go、helper/community/moderation/failure.go、moderation-feedback.ts、moderation-guidance-card.vue），统一解析 MODERATION_PRECHECK_FAILED / MODERATION_KEYWORD_BLOCKED、待完善/违规分类（rejectKind）、问题标签与修正建议，覆盖论坛、市场、反馈星图、账号注册/资料、共建者定制及联机房间名校验（service/multiplayer/controller.go、create-dialog.vue）\n  - 接入服务端热配置发布前置字数门槛：论坛 Precheck、市场 MarketPrecheck 与反馈星图 Limits 接口（apiDefinition/feedback/limits.go、feedback-repository.ts）；审核回执（creator-studio-receipt-view.vue）与站内信（notification-inbox.vue）按待完善/违规分化提示并支持携反馈一键跳转重编辑\n  - 账号登录支持用户名或盒子账号已验证邮箱（apiDefinition/system/account.go、service/system/account.go、account-modal.vue）；新增头像异步审核状态查询与鉴权预览链路（apiDefinition/system/avatar_review.go、helper/system/account/avatar_review.go、GetAvatarReview / FetchAvatarReviewPreview），待审期间保持原头像生效并在资料弹窗与站内信（profile.avatar）展示待审缩略图及驳回建议\n- 戴森球图鉴重构为 Steam 原版直出管线与详情升级：\n  - 移除旧 FactorioLab 导入脚本（scripts/encyclopedia/import-data.mjs）及手写科技备注（technology-notes.ts），新增基于 Steam 原版 0.10.35.29659 的 Python 离线图鉴与图集生成管线（scripts/encyclopedia/generate.py 等），升级清单至 schemaVersion 2 并抽离原版成就数据（achievements.json）与全分片 SHA-256 校验\n  - 重新生成原版实体分片与共用图集 icons.webp，同步更新量化图标索引与建筑功率查找优先按原版 gameId 映射（factory-icons.ts、useBuildingPanel.ts、blueprint-charts/tools/make-catalog.mjs），移除黑雾引力透镜独立图标特判\n  - 新增科技等级研究哈希与矩阵整级消耗大整数换算（pages/services/encyclopedia/research.ts），扩展隐性前置科技、显示所需物品与用于研究等关联视图；抽离图鉴详情正文（entry-detail-content.vue）使 entry-detail.vue 同时支持图鉴侧栏抽屉与论坛居中弹窗双形态复用\n- 本地模组首次同步过滤、全局滚动条与仓库杂项：\n  - 收紧本机模组首次纳管候选筛选（helper/environment/mod_import_batch.go、bepinex_layout.go），跳过卸载后仅残留零散配置/说明文件的目录并保留原文件；隔离同步后列表回读异常提示（useEnvironmentState.ts），修正无 Profile 时 r2modman 误报同步成功提示（useR2ModmanState.ts），同步更新 README.md 与 helper/modDependence/engine/README.md\n  - 重绘全局昼/夜双主题「轨道游标」滚动条样式（frontend/src/style.scss），在 .gitattributes 固定图鉴 JSON 为 LF 换行并同步星纪数据快照（about-chronicle.snapshot.json）"
+    },
+    {
+      "sha": "f1472c13b90ce60be22c4b45254fa6186acc4db2",
+      "date": "2026-12-23",
+      "timestamp": "2026-12-23T21:00:09+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "feat(community-studio): 新增创作台首次漫游及帖子创作与资源发布专项引导",
+      "parentCount": 1
+    },
+    {
+      "sha": "2a77c0a8a9932138901ca51a564db3571a5ec772",
+      "date": "2026-12-23",
+      "timestamp": "2026-12-23T22:25:07+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "fix(frontend): 隔离开发与构建的类型声明，构建后检查本轮生成的组件和路由类型",
+      "parentCount": 1
+    },
+    {
+      "sha": "ead3c354807b436b5a45219c18e955bc01fc82db",
+      "date": "2026-12-23",
+      "timestamp": "2026-12-23T23:19:44+08:00",
+      "authorName": "DarkSKL",
+      "authorEmail": "18214780622@163.com",
+      "subject": "修复活动渲染时机",
+      "parentCount": 1
     }
   ],
   "tags": [
@@ -2460,9 +2516,9 @@
       "name": "DarkSKL",
       "role": "主创 · 架构",
       "autoGenerated": false,
-      "commitCount": 220,
+      "commitCount": 226,
       "firstCommitDate": "2026-06-06",
-      "lastCommitDate": "2026-12-22",
+      "lastCommitDate": "2026-12-23",
       "login": "DarkSKL",
       "profileUrl": "https://github.com/DarkSKL",
       "avatarUrl": "https://avatars.githubusercontent.com/u/113810715?v=4",
