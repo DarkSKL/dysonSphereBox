@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -55,7 +54,7 @@ func StartHeadlessEnvironment(gameDir string) (*contract.HeadlessStartResult, er
 
 	command := exec.Command(status.StartCommand[0], status.StartCommand[1:]...)
 	command.Dir = status.GameDir
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	wincommand.HideWindow(command)
 	if err := command.Start(); err != nil {
 		return nil, err
 	}

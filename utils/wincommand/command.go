@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // Output 在后台执行命令并返回 stdout。
@@ -18,7 +17,7 @@ import (
 // 边界：只返回 stdout；需要 stderr 诊断时使用 CombinedOutput。
 func Output(name string, args ...string) ([]byte, error) {
 	command := exec.Command(name, args...)
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	HideWindow(command)
 	return command.Output()
 }
 
@@ -28,7 +27,7 @@ func Output(name string, args ...string) ([]byte, error) {
 // 边界：只返回 stdout；超时返回 ctx 错误，由调用方决定兜底结果。
 func OutputContext(ctx context.Context, name string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, name, args...)
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	HideWindow(command)
 	return command.Output()
 }
 
@@ -38,7 +37,7 @@ func OutputContext(ctx context.Context, name string, args ...string) ([]byte, er
 // 边界：只封装命令执行，不解释命令输出。
 func CombinedOutput(name string, args ...string) ([]byte, error) {
 	command := exec.Command(name, args...)
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	HideWindow(command)
 	return command.CombinedOutput()
 }
 
