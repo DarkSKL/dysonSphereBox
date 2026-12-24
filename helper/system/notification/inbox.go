@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	api "DysonSphereBox/apiDefinition"
+	community "DysonSphereBox/apiDefinition/community"
 	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	"DysonSphereBox/core/request"
@@ -36,6 +37,8 @@ type InboxDetail struct {
 	ActorName string `json:"actorName,omitempty"`
 	// ActorAvatar 职责：操作人或审核人头像地址；使用：落款头像渲染；边界：前端经统一安全头像解析器加载并在缺失或失败时回退默认头像。
 	ActorAvatar string `json:"actorAvatar,omitempty"`
+	// ActorTitle 职责：保留操作人或审核人当前佩戴的头衔；使用：落款徽章渲染；边界：缺失或无效时省略。
+	ActorTitle *community.TitleBadge `json:"actorTitle,omitempty"`
 	// Reason 职责：收件人可见的说明或原因；使用：元信息说明块展示；边界：保留内部换行，首尾空白已裁剪。
 	Reason string `json:"reason,omitempty"`
 	// ExpiresAt 职责：限时处置截止时间；使用：限时禁言等场景；边界：RFC3339 字符串，空值不渲染。
@@ -84,6 +87,30 @@ type InboxPage struct {
 	List []InboxEntry `json:"list"`
 }
 
+// normalizeTitleBadge 职责：裁剪远端头衔各字段的首尾空白；使用：toInboxDetail 投影落款头衔；边界：缺少名称或编码时返回 nil，保留原始响应对象。
+func normalizeTitleBadge(badge *community.TitleBadge) *community.TitleBadge {
+	if badge == nil {
+		return nil
+	}
+	name := strings.TrimSpace(badge.Name)
+	code := strings.TrimSpace(badge.Code)
+	if name == "" || code == "" {
+		return nil
+	}
+	return &community.TitleBadge{
+		Code:             code,
+		Name:             name,
+		Category:         strings.TrimSpace(badge.Category),
+		Style:            strings.TrimSpace(badge.Style),
+		Icon:             strings.TrimSpace(badge.Icon),
+		Description:      strings.TrimSpace(badge.Description),
+		GrantedAt:        strings.TrimSpace(badge.GrantedAt),
+		CoverImage:       strings.TrimSpace(badge.CoverImage),
+		OrnamentImage:    strings.TrimSpace(badge.OrnamentImage),
+		OrnamentPosition: strings.TrimSpace(badge.OrnamentPosition),
+	}
+}
+
 // toInboxDetail 职责：清洗并转换远端结构化明细；使用：ToInboxPage 构建桌面条目；边界：所有有效字段均为空时返回 nil，避免向前端传递空对象。
 func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 	if detail == nil {
@@ -93,6 +120,7 @@ func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 		Action:      strings.TrimSpace(detail.Action),
 		ActorName:   strings.TrimSpace(detail.ActorName),
 		ActorAvatar: strings.TrimSpace(detail.ActorAvatar),
+		ActorTitle:  normalizeTitleBadge(detail.ActorTitle),
 		Reason:      strings.TrimSpace(detail.Reason),
 		ExpiresAt:   strings.TrimSpace(detail.ExpiresAt),
 		Permanent:   detail.Permanent,
@@ -103,7 +131,9 @@ func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 			RejectKind: detail.RejectKind, Suggestions: detail.Suggestions, IssueTags: detail.IssueTags,
 		}
 	}
-	if projected.RejectKind == "" && len(projected.Suggestions) == 0 && len(projected.IssueTags) == 0 && projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
+	if projected.RejectKind == "" && len(projected.Suggestions) == 0 && len(projected.IssueTags) == 0 &&
+		projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.ActorTitle == nil &&
+		projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
 		return nil
 	}
 	return projected

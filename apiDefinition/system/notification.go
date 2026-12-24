@@ -2,6 +2,8 @@ package system
 
 // 职责：定义桌面收件箱 HTTP 契约；使用：通知服务与请求封装；边界：路径相对于已配置的服务器前缀。
 
+import community "DysonSphereBox/apiDefinition/community"
+
 // 职责：声明桌面通知路由；使用：按查询、标读、删除和长连接选择；边界：服务端按当前凭据决定账号。
 const (
 	// APIURLNotificationStream 职责：订阅收件箱变化；使用：应用级 SSE；边界：事件仅提示重新查询。
@@ -52,6 +54,8 @@ type NotificationDetail struct {
 	ActorName string `json:"actorName,omitempty"`
 	// ActorAvatar 职责：记录操作人或审核人头像地址；使用：站内信落款头像展示；边界：与论坛 authorAvatar 格式一致，无头像或系统自动操作时为空。
 	ActorAvatar string `json:"actorAvatar,omitempty"`
+	// ActorTitle 职责：承载操作人或审核人当前佩戴的头衔；使用：站内信落款展示；边界：系统自动操作、匿名或未佩戴头衔时由服务端省略。
+	ActorTitle *community.TitleBadge `json:"actorTitle,omitempty"`
 	// Reason 职责：承载收件人可见的原因或说明；使用：站内信结构化元信息区；边界：不含内部审计备注。
 	Reason string `json:"reason,omitempty"`
 	// ExpiresAt 职责：记录限时处置截止时间；使用：限时禁言等通知展示；边界：RFC3339 格式，永久或无期限时为空。

@@ -1,4 +1,5 @@
 import type {InboxEntry} from '../services/notifications'
+import type {ForumTitleBadge} from '../types/forum'
 import {readAuthorReviewFeedback, type ModerationRejectKind} from './moderation-feedback'
 import {isForumPublicationReview, isMarketReviewNotification} from './notification-inbox-compat'
 
@@ -27,6 +28,7 @@ const feedbackActions: Readonly<Record<string, {label: string; actor: string}>> 
 export interface InboxActorStamp {
   readonly name: string
   readonly avatarSource: string
+  readonly title?: ForumTitleBadge | null
   readonly roleCaption: string
 }
 
@@ -256,6 +258,7 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
     actor = {
       name: detail.actorName.trim(),
       avatarSource: detail.actorAvatar?.trim() ?? '',
+      title: detail.actorTitle?.name?.trim() ? detail.actorTitle : null,
       roleCaption,
     }
   }

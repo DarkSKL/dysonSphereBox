@@ -33,7 +33,9 @@ import {type DropdownOption, useMessage} from 'naive-ui'
 import {computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 import {isNavigationFailure, NavigationFailureType, useRouter} from 'vue-router'
 import type {forum as forumModels} from '../../../wailsjs/go/models'
+import appIconUrl from '../../assets/images/appicon.png'
 import {openStudioEditPost, type StudioRevisionFeedback} from '../../composables/community/useCreatorStudio'
+import {useForumTitleStylesheet} from '../../composables/forum/useForumTitleStylesheet'
 import {useNotifications} from '../../composables/useNotifications'
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {accountSessionKey, defaultAvatarUrl, requestOpenAccountModal, resolveAvatarUrl} from '../../pages/services/account'
@@ -55,10 +57,12 @@ import {
   resolveInboxCategoryLabel,
   resolveInboxSnippet,
   resolveInboxTone,
+  type InboxActorStamp,
   type InboxEntryTone,
   type InboxOrbitView,
 } from '../../utils/notification-inbox'
 import OrbitalLoader from '../common/orbital-loader.vue'
+import UserTitleBadge from '../common/user-title-badge.vue'
 import NotificationFeed from './notification-feed.vue'
 
 interface InlineReviewState {
@@ -85,6 +89,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const message = useMessage()
 const {pageAnimationsEnabled} = usePageAnimations()
+const {syncForumTitleStylesheet} = useForumTitleStylesheet()
 const {
   inbox,
   listRevision,
@@ -456,16 +461,42 @@ const hasOrbitTimeline = (entry: InboxEntry): boolean => {
   )
 }
 
+// =============== 审核人头衔样式表保底同步 ===============
+// 说明：在非论坛页面打开消息中心时，只要登录态下收件箱存在佩戴头衔的条目即同步服务端自定义头衔 CSS；
+//       底层复用 forumRepository.titleStyles 缓存，初始化、翻页或刷新时均不会造成冗余请求。
+const hasActorTitle = (entry: InboxEntry): boolean => Boolean(getOrbitView(entry).actor?.title?.name?.trim())
+const hasActorTitleOrnament = (entry: InboxEntry): boolean => Boolean(
+  hasActorTitle(entry) && getOrbitView(entry).actor?.title?.ornamentImage?.trim(),
+)
+
+const syncActorTitleStylesheetIfNeeded = (entries?: readonly InboxEntry[]): void => {
+  if (!accountSessionKey.value || !entries?.length) return
+  if (entries.some((entry) => Boolean(entry.detail?.actorTitle?.name?.trim()))) {
+    void syncForumTitleStylesheet()
+  }
+}
+
 // =============== 执行人头像解析与失败隔离 ===============
-// 说明：复用全站安全头像解析器，按条目与解析后地址隔离加载失败态，缺失或失败时回退盒子默认头像。
+// 说明：复用全站安全头像解析器，按条目与解析后地址隔离加载失败态；
+//       系统自动审核无有效远端头像时展示戴森球盒子品牌图标，普通执行人保持默认头像回退。
+const SYSTEM_AUTO_REVIEW_ACTOR = '系统自动审核'
+
 const clearFailedActorAvatars = (): void => {
   for (const key of Object.keys(failedActorAvatars)) delete failedActorAvatars[key]
 }
 
-const resolveActorAvatar = (entry: InboxEntry, raw?: string): string => {
-  const resolved = resolveAvatarUrl(raw, serverEffectiveAddress.value, serverAddressReady.value)
-  if (!resolved) return defaultAvatarUrl
-  return failedActorAvatars[`${entry.ID}:${resolved}`] ? defaultAvatarUrl : resolved
+const isSystemAutoReviewBrandAvatar = (entry: InboxEntry, actor: InboxActorStamp): boolean => {
+  if (actor.name !== SYSTEM_AUTO_REVIEW_ACTOR) return false
+  const resolved = resolveAvatarUrl(actor.avatarSource, serverEffectiveAddress.value, serverAddressReady.value)
+  return !resolved || Boolean(failedActorAvatars[`${entry.ID}:${resolved}`])
+}
+
+const resolveActorAvatar = (entry: InboxEntry, actor: InboxActorStamp): string => {
+  const resolved = resolveAvatarUrl(actor.avatarSource, serverEffectiveAddress.value, serverAddressReady.value)
+  if (!resolved || failedActorAvatars[`${entry.ID}:${resolved}`]) {
+    return actor.name === SYSTEM_AUTO_REVIEW_ACTOR ? appIconUrl : defaultAvatarUrl
+  }
+  return resolved
 }
 
 const handleActorAvatarError = (entry: InboxEntry, raw?: string): void => {
@@ -791,6 +822,7 @@ watch(accountSessionKey, () => {
   closeContextMenu()
   clearReviewStates()
   clearFailedActorAvatars()
+  syncActorTitleStylesheetIfNeeded(inbox.value?.list)
 })
 
 watch(serverEffectiveAddress, () => {
@@ -800,10 +832,11 @@ watch(serverEffectiveAddress, () => {
 watch(inbox, (current) => {
   pruneSelection()
   if (contextMenu.visible && !contextMenuEntry.value) closeContextMenu()
+  syncActorTitleStylesheetIfNeeded(current?.list)
   if (!expandedID.value) return
   const active = current?.list.find((entry) => entry.ID === expandedID.value)
   if (!active || active.recalledAt) expandedID.value = ''
-})
+}, {immediate: true})
 
 watch(deletingIDs, (ids) => {
   pruneSelection()
@@ -1033,25 +1066,39 @@ defineExpose({
                         :key="`${idx}-${item}`"
                         class="inbox-orbit-suggestion-item"
                       >
-                        <span class="inbox-suggestion-num type-display" aria-hidden="true">{{ idx + 1 }}</span>
+                        <span
+                          v-if="orbitSuggestions(entry).length > 1"
+                          class="inbox-suggestion-num type-display"
+                          aria-hidden="true"
+                        >{{ idx + 1 }}</span>
                         <span class="inbox-suggestion-text">{{ item }}</span>
                       </li>
                     </ol>
                   </div>
                 </div>
 
-                <div v-if="getOrbitView(entry).hasSignoffNode" class="inbox-orbit-node is-signoff">
+                <div
+                  v-if="getOrbitView(entry).hasSignoffNode"
+                  class="inbox-orbit-node is-signoff"
+                  :class="{
+                    'has-actor-title': hasActorTitle(entry),
+                    'has-title-ornament': hasActorTitleOrnament(entry),
+                  }"
+                >
                   <div class="inbox-orbit-signoff">
                     <span v-if="getOrbitView(entry).actor" class="inbox-orbit-actor">
                       <img
                         class="inbox-orbit-avatar"
-                        :src="resolveActorAvatar(entry, getOrbitView(entry).actor!.avatarSource)"
+                        :class="{'is-brand-icon': isSystemAutoReviewBrandAvatar(entry, getOrbitView(entry).actor!)}"
+                        :src="resolveActorAvatar(entry, getOrbitView(entry).actor!)"
                         alt=""
                         loading="lazy"
+                        draggable="false"
                         referrerpolicy="no-referrer"
                         @error="handleActorAvatarError(entry, getOrbitView(entry).actor!.avatarSource)"
                       />
                       <span class="inbox-orbit-actor-name">{{ getOrbitView(entry).actor!.name }}</span>
+                      <UserTitleBadge v-if="getOrbitView(entry).actor!.title" :title="getOrbitView(entry).actor!.title" size="xs" />
                       <span class="inbox-orbit-actor-role">{{ getOrbitView(entry).actor!.roleCaption }}</span>
                     </span>
                     <span
@@ -1715,6 +1762,14 @@ defineExpose({
   --orbit-node-y: 10px;
 }
 
+.inbox-orbit-node.is-signoff.has-actor-title {
+  --orbit-node-y: 12px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament {
+  --orbit-node-y: 14px;
+}
+
 .inbox-orbit-node.is-review {
   --orbit-node-y: 16px;
 }
@@ -1945,11 +2000,25 @@ defineExpose({
   line-height: 1.5;
 }
 
+.inbox-orbit-node.is-signoff.has-actor-title .inbox-orbit-signoff {
+  padding-top: 2px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament .inbox-orbit-signoff {
+  padding-top: 4px;
+}
+
 .inbox-orbit-actor {
   display: inline-flex;
+  max-width: 100%;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament .inbox-orbit-actor {
+  row-gap: 7px;
 }
 
 // 执行人头像：与论坛作者头像共用 4px 轻圆角，附极细语义描边并在加载失败时回退盒子默认头像。
@@ -1958,11 +2027,24 @@ defineExpose({
   width: 20px;
   height: 20px;
   flex: none;
+  box-sizing: border-box;
   border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 55%, var(--ds-border-subtle));
   border-radius: 4px;
   background: var(--ds-bg-panel);
   object-fit: cover;
   user-select: none;
+}
+
+// 系统自动审核品牌图标：以曜石黑底色承接 appicon.png 透明圆角，消除浅色主题四角透白发虚并保持昼夜锐利边缘。
+.inbox-orbit-avatar.is-brand-icon {
+  border-color: color-mix(in srgb, var(--inbox-accent-border) 48%, rgb(15 20 28 / 0.24));
+  background: #0a0d12;
+  object-fit: cover;
+}
+
+:root[data-theme='dark'] .inbox-orbit-avatar.is-brand-icon {
+  border-color: color-mix(in srgb, var(--inbox-accent-border) 62%, rgb(255 255 255 / 0.14));
+  background: #0a0d12;
 }
 
 .inbox-orbit-actor-name {

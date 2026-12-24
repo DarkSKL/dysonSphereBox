@@ -3,11 +3,15 @@ import {feedbackPreview} from '../types/feedback'
 
 // =============== 站内信数据兼容 ===============
 // 说明：优先采用服务端结构化字段，兼容内置旧模板；普通消息的正文直接作为摘要。
-// 边界：论坛发布审核仅向桌面视图提供结果与说明；无法识别的自定义文案不推断业务字段。
+// 说明：论坛发布审核保留结构化审核人信息，并拆出历史文案中的审批人落款。
+// 边界：无法识别的自定义文案不推断业务字段。
+
+// 历史文案拆出的明细是普通数据对象，无需 Wails 模型的转换方法。
+type InboxDetail = Omit<notification.InboxDetail, 'convertValues'>
 
 export type InboxEntry = Pick<notification.InboxEntry,
-  'ID' | 'title' | 'templateCode' | 'bizType' | 'bizID' | 'readAt' | 'recalledAt' | 'createdAt' | 'detail'
-> & {summary: string}
+  'ID' | 'title' | 'templateCode' | 'bizType' | 'bizID' | 'readAt' | 'recalledAt' | 'createdAt'
+> & {summary: string; detail?: InboxDetail}
 
 const FORUM_REVIEW_TEMPLATE = 'box_forum_publication_review'
 
@@ -72,7 +76,7 @@ const REVIEWER_LABEL = /(?:审批人|审核人|操作人)\s*[：:]/u
 function readLegacyPresentation(
   entry: Pick<InboxEntry, 'templateCode' | 'bizType'>,
   text: string,
-): {templateCode: string; summary: string; detail: notification.InboxDetail} | undefined {
+): {templateCode: string; summary: string; detail: InboxDetail} | undefined {
   const isMention = /^forum\.(?:post|reply)\.mention$/u.test(entry.bizType)
   if (entry.templateCode === 'box_forum_interaction' || isMention) {
     const action = isMention ? 'mention' : entry.bizType === 'forum.reply' ? 'reply' : undefined
@@ -164,6 +168,6 @@ export function adaptInboxEntry({body, summary, detail, ...entry}: notification.
     title,
     templateCode: FORUM_REVIEW_TEMPLATE,
     summary: safeSummary || title.trim(),
-    detail: reviewDetail && {...reviewDetail, actorName: undefined, actorAvatar: undefined},
+    detail: reviewDetail,
   }
 }
