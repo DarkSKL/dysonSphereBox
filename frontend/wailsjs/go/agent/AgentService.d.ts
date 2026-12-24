@@ -10,6 +10,8 @@ export function DeleteSession(arg1:string):Promise<void>;
 
 export function GetBlueprintTask(arg1:string):Promise<agent.BlueprintTaskDTO>;
 
+export function GetSeedTask(arg1:string):Promise<agent.SeedTaskDTO>;
+
 export function GetSession(arg1:string):Promise<agent.SessionDTO>;
 
 export function GetSettings():Promise<agent.SettingsDTO>;
@@ -17,6 +19,8 @@ export function GetSettings():Promise<agent.SettingsDTO>;
 export function GetStatus():Promise<agent.StatusDTO>;
 
 export function ListBlueprintTasks():Promise<Array<agent.BlueprintTaskDTO>>;
+
+export function ListSeedTasks():Promise<Array<agent.SeedTaskDTO>>;
 
 export function ListSessions():Promise<Array<agent.SessionSummaryDTO>>;
 

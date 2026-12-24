@@ -7,6 +7,7 @@ import {EventsOn} from '../../../wailsjs/runtime/runtime'
 
 export const AGENT_SESSION_UPDATED_EVENT = 'agent:sessionUpdated'
 export const AGENT_TASK_UPDATED_EVENT = 'agent:taskUpdated'
+export const AGENT_SEED_TASK_UPDATED_EVENT = 'agent:seedTaskUpdated'
 
 export interface AgentStatus {
   version: string
@@ -115,6 +116,31 @@ export interface AgentBlueprintTask {
   finishedAt?: number
 }
 
+export interface AgentSeedTaskProgress {
+  stage?: string
+  startSeed?: string
+  endSeed?: string
+  nextSeed?: string
+  queried: number
+  total: number
+  matchedSeedCount: number
+  retainedHitCount: number
+  truncated: boolean
+}
+
+export interface AgentSeedTask {
+  taskId: string
+  kind: string
+  status: string
+  message: string
+  summary?: string
+  error?: string
+  progress: AgentSeedTaskProgress
+  createdAt: number
+  updatedAt: number
+  finishedAt?: number
+}
+
 interface AgentSessionUpdatedPayload {
   sessionId?: string
 }
@@ -136,6 +162,8 @@ interface AgentServiceBridge {
   DeleteSession: (sessionId: string) => Promise<void>
   GetBlueprintTask: (taskId: string) => Promise<AgentBlueprintTask>
   ListBlueprintTasks: () => Promise<AgentBlueprintTask[]>
+  GetSeedTask: (taskId: string) => Promise<AgentSeedTask>
+  ListSeedTasks: () => Promise<AgentSeedTask[]>
 }
 
 interface AgentBridgeWindow extends Window {
@@ -229,6 +257,8 @@ export const cancelAgentSession = (sessionId: string): Promise<void> => invoke('
 export const deleteAgentSession = (sessionId: string): Promise<void> => invoke('DeleteSession', sessionId)
 export const getAgentBlueprintTask = (taskId: string): Promise<AgentBlueprintTask> => invoke('GetBlueprintTask', taskId)
 export const listAgentBlueprintTasks = (): Promise<AgentBlueprintTask[]> => invoke('ListBlueprintTasks')
+export const getAgentSeedTask = (taskId: string): Promise<AgentSeedTask> => invoke('GetSeedTask', taskId)
+export const listAgentSeedTasks = (): Promise<AgentSeedTask[]> => invoke('ListSeedTasks')
 
 // onAgentSessionUpdated 订阅会话更新事件，返回取消订阅函数。
 // 使用：聊天页挂载时注册；边界：载荷只包含 sessionId，收到后按需拉取快照。
@@ -240,5 +270,11 @@ export function onAgentSessionUpdated(listener: (payload: AgentSessionUpdatedPay
 // 使用：聊天页挂载时注册；边界：载荷只包含 taskId，收到后拉取任务摘要。
 export function onAgentTaskUpdated(listener: (payload: AgentTaskUpdatedPayload) => void): () => void {
   return EventsOn(AGENT_TASK_UPDATED_EVENT, listener as (...args: unknown[]) => void)
+}
+
+// onAgentSeedTaskUpdated 订阅种子查询任务更新事件，返回取消订阅函数。
+// 使用：聊天页挂载时注册；边界：载荷只包含 taskId，收到后拉取种子任务摘要。
+export function onAgentSeedTaskUpdated(listener: (payload: AgentTaskUpdatedPayload) => void): () => void {
+  return EventsOn(AGENT_SEED_TASK_UPDATED_EVENT, listener as (...args: unknown[]) => void)
 }
 

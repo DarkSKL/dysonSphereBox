@@ -5,6 +5,7 @@ import type {AgentChatGroup} from '../../composables/agent/chat-message-model'
 import MarkdownContent from '../../pages/agent/MarkdownContent.vue'
 import BlueprintDeliveryCard from './BlueprintDeliveryCard.vue'
 import QuantSummaryCard from './QuantSummaryCard.vue'
+import SeedTaskCard from './SeedTaskCard.vue'
 
 // =============== L1 交付结果区 ===============
 // 说明：组合量化摘要、蓝图交付卡与最后一条无工具调用的 assistant 结论，作为主结果层。
@@ -27,7 +28,7 @@ const finalError = computed(() => (
   || finalMessage.value?.status === 'canceled'
   || props.group.status === 'error'
 ))
-const hasStructuredResult = computed(() => props.group.quants.length > 0 || props.group.blueprints.length > 0)
+const hasStructuredResult = computed(() => props.group.quants.length > 0 || props.group.blueprints.length > 0 || props.group.seedTasks.length > 0)
 const hasResult = computed(() => Boolean(finalMessage.value?.content) || hasStructuredResult.value)
 const resultTag = computed(() => {
   if (props.group.status === 'error') return '执行失败'
@@ -57,6 +58,13 @@ const resultTag = computed(() => {
       :delivery="delivery"
       @refresh="emit('refreshTask', $event)"
       @open-library="emit('openLibrary')"
+    />
+
+    <SeedTaskCard
+      v-for="delivery in group.seedTasks"
+      :key="delivery.taskId"
+      :delivery="delivery"
+      @refresh="emit('refreshTask', $event)"
     />
 
     <div v-if="finalMessage?.content" class="agent-result-conclusion" :class="{ 'is-error': finalError }">

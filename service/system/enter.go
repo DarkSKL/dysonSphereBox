@@ -28,6 +28,8 @@ type ServiceGroup struct {
 	NotificationService
 	// ChronicleService 职责：提供星纪页主分支记录缓存读取与在线同步；使用：星纪页双层数据加载；边界：注册时不发起网络请求。
 	ChronicleService
+	// SeedService 职责：提供地图种子 MCP 任务到前端 WASM Worker 的桥接；使用：Agent 种子工具；边界：注册时不访问网络或启动 Worker。
+	SeedService
 }
 
 // RegisterServices 返回系统领域需要绑定给前端的服务实例。
@@ -46,5 +48,6 @@ func (serviceGroup *ServiceGroup) RegisterServices() []interface{} {
 		&serviceGroup.AnnouncementService,
 		&serviceGroup.NotificationService,
 		&serviceGroup.ChronicleService,
+		&serviceGroup.SeedService,
 	}
 }

@@ -53,6 +53,8 @@ type Dependencies struct {
 	SystemEnvironment *system.EnvironmentService
 	// Forum 职责：社区论坛业务服务；使用：论坛帖子/回复只读查询与帖子/评论回复写入；边界：不执行发帖、举报、删除或本地文件操作。
 	Forum *forum.ForumService
+	// Seed 职责：地图种子任务到前端 WASM Worker 的桥接服务；使用：种子搜索/查询 MCP 工具；边界：不读取文件或数据库。
+	Seed *system.SeedService
 }
 
 // AgentService 是暴露给 Wails 的 AI 助手服务。
@@ -85,6 +87,8 @@ type AgentService struct {
 	idSeq atomic.Uint64
 	// tasks 职责：管理异步蓝图任务；使用：蓝图工具；边界：受 tasks.mu 保护。
 	tasks blueprintTaskStore
+	// seedTasks 职责：管理异步种子搜索/查询任务；使用：种子工具与任务卡片；边界：受 seedTasks.mu 保护。
+	seedTasks seedTaskStore
 	// noticeMu 职责：保护任务归属与终态通知去重元数据；使用：通知路由与自动恢复；边界：不与会话锁嵌套。
 	noticeMu sync.Mutex
 	// noticeRecords 职责：按任务 ID 保存创建会话归属与终态处理标记；使用：过期后仍能路由通知；边界：有界保留。
@@ -548,6 +552,10 @@ func (s *AgentService) Shutdown() {
 		s.emitTaskUpdated(taskID)
 	}
 	s.processRetiredTasks()
+	for _, taskID := range s.seedTasks.cancelAll() {
+		s.emitSeedTaskUpdated(taskID)
+	}
+	s.processRetiredSeedTasks()
 	s.hostMu.Lock()
 	if s.host != nil {
 		_ = s.host.Close()
@@ -610,6 +618,11 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 		return err
 	}
 	for _, task := range s.tasks.list() {
+		if !task.terminal() {
+			host.WatchTask(task.ID)
+		}
+	}
+	for _, task := range s.seedTasks.list() {
 		if !task.terminal() {
 			host.WatchTask(task.ID)
 		}

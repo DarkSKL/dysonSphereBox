@@ -3,7 +3,7 @@
 // 使用：pages/agent/chat.vue 计算 chatGroups 并交给 AgentTurnItem 渲染。
 // 边界：只做展示层派生与安全解析，不修改后端消息、不执行工具结果中的文本。
 
-import type {AgentBlueprintTask, AgentChatMessage} from '../../pages/services/agent'
+import type {AgentBlueprintTask, AgentChatMessage, AgentSeedTask} from '../../pages/services/agent'
 
 export type AgentMessageStatus = 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
 
@@ -102,6 +102,29 @@ export interface AgentBlueprintDelivery {
   hasLiveTask: boolean
 }
 
+export interface AgentSeedDelivery {
+  taskId: string
+  kind: string
+  title: string
+  status: string
+  message: string
+  summary: string
+  error: string
+  stage: string
+  startSeed: string
+  endSeed: string
+  nextSeed: string
+  queried: number
+  total: number
+  matchedSeedCount: number
+  retainedHitCount: number
+  truncated: boolean
+  createdAt: number
+  updatedAt: number
+  finishedAt: number
+  hasLiveTask: boolean
+}
+
 export interface AgentChatGroup {
   id: string
   userMessage: AgentChatMessage | null
@@ -111,6 +134,7 @@ export interface AgentChatGroup {
   taskEvents: AgentTaskEvent[]
   quants: AgentQuantSummary[]
   blueprints: AgentBlueprintDelivery[]
+  seedTasks: AgentSeedDelivery[]
   status: AgentMessageStatus
   statusLabel: string
   running: boolean
@@ -130,6 +154,10 @@ const TOOL_LABELS: Record<string, string> = {
   get_blueprint_generation: '查询蓝图任务',
   cancel_blueprint_generation: '取消蓝图任务',
   save_generated_blueprint: '保存蓝图',
+  start_seed_search_task: '搜索种子',
+  start_seed_galaxy_query_task: '查询种子星系',
+  get_seed_task: '查询种子任务',
+  cancel_seed_task: '取消种子任务',
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -322,6 +350,9 @@ function buildStepStatus(
   if (toolName === 'start_blueprint_generation' && taskId && !resultMessage.isError) {
     return 'waiting_background'
   }
+  if ((toolName === 'start_seed_search_task' || toolName === 'start_seed_galaxy_query_task') && taskId && !resultMessage.isError) {
+    return 'waiting_background'
+  }
   if (resultMessage.status === 'running') return active ? 'running' : 'done'
   return 'done'
 }
@@ -350,6 +381,17 @@ function summarizeToolArguments(step: AgentToolStep): string {
   }
   if (name === 'get_blueprint_generation') return '查询蓝图任务状态'
   if (name === 'cancel_blueprint_generation') return '取消蓝图生成任务'
+  if (name === 'start_seed_search_task' && args) {
+    const start = toText(args.startSeed).trim()
+    const end = toText(args.endSeed).trim()
+    return start && end ? `搜索种子 ${start}–${end}` : '启动种子搜索任务'
+  }
+  if (name === 'start_seed_galaxy_query_task' && args) {
+    const seed = toText(args.seed).trim()
+    return seed ? `查询种子 ${seed} 星系` : '启动星系查询任务'
+  }
+  if (name === 'get_seed_task') return '查询种子任务状态'
+  if (name === 'cancel_seed_task') return '取消种子查询任务'
   return ''
 }
 
@@ -384,6 +426,14 @@ function summarizeToolResult(step: AgentToolStep): string {
     if (saveError) return `保存失败：${saveError}`
   }
   if (name === 'cancel_blueprint_generation') return '任务已请求取消'
+  if (name === 'start_seed_search_task' || name === 'start_seed_galaxy_query_task') {
+    const status = normalizeTaskStatus(toText(data?.status))
+    return `种子任务已创建 · ${taskStatusLabel(status)}`
+  }
+  if (name === 'get_seed_task' && data) {
+    return `种子任务状态：${taskStatusLabel(normalizeTaskStatus(toText(data.status)))}`
+  }
+  if (name === 'cancel_seed_task') return '种子任务已请求取消'
   return compactPreview(toText(data?.message) || toText(data?.error) || step.result, 80)
 }
 
@@ -480,7 +530,7 @@ function collectBlueprintDeliveries(
 
   for (const step of steps) {
     const taskId = (step.taskId || extractTaskId(step.result)).trim()
-    if (!taskId) continue
+    if (!taskId || taskId.startsWith('seed_')) continue
     const view = parseJSONRecord(step.result) ?? {}
     const args = parseJSONRecord(step.arguments) ?? {}
     putCandidate(taskId, {
@@ -491,7 +541,7 @@ function collectBlueprintDeliveries(
     })
   }
   for (const event of events) {
-    if (!event.taskId) continue
+    if (!event.taskId || event.taskId.startsWith('seed_')) continue
     putCandidate(event.taskId, {
       helpText: event.statusMessage || event.errorMessage,
       status: normalizeTaskStatus(event.status),
@@ -538,6 +588,131 @@ function collectBlueprintDeliveries(
   return result.sort((left, right) => (left.createdAt || 0) - (right.createdAt || 0))
 }
 
+function parseSeedProgress(value: unknown): {
+  stage: string
+  startSeed: string
+  endSeed: string
+  nextSeed: string
+  queried: number
+  total: number
+  matchedSeedCount: number
+  retainedHitCount: number
+  truncated: boolean
+} {
+  const record = isRecord(value) ? value : {}
+  return {
+    stage: toText(record.stage),
+    startSeed: toText(record.startSeed),
+    endSeed: toText(record.endSeed),
+    nextSeed: toText(record.nextSeed),
+    queried: toNumber(record.queried),
+    total: toNumber(record.total),
+    matchedSeedCount: toNumber(record.matchedSeedCount),
+    retainedHitCount: toNumber(record.retainedHitCount),
+    truncated: record.truncated === true,
+  }
+}
+
+function collectSeedDeliveries(
+  steps: AgentToolStep[],
+  events: AgentTaskEvent[],
+  seedTasks: Map<string, AgentSeedTask>,
+): AgentSeedDelivery[] {
+  interface Candidate {
+    helpText: string
+    status: string
+    view: Record<string, unknown>
+    args: Record<string, unknown>
+    toolName: string
+    event?: AgentTaskEvent
+  }
+  const candidates = new Map<string, Candidate>()
+  const putCandidate = (taskId: string, candidate: Candidate): void => {
+    const id = taskId.trim()
+    if (!id) return
+    const existing = candidates.get(id)
+    if (!existing) {
+      candidates.set(id, candidate)
+      return
+    }
+    existing.view = {...existing.view, ...candidate.view}
+    existing.args = {...existing.args, ...candidate.args}
+    if (candidate.status) existing.status = candidate.status
+    if (candidate.helpText) existing.helpText = candidate.helpText
+    if (candidate.toolName) existing.toolName = candidate.toolName
+    if (candidate.event) existing.event = candidate.event
+  }
+  for (const step of steps) {
+    const taskId = (step.taskId || extractTaskId(step.result)).trim()
+    if (!taskId || !taskId.startsWith('seed_')) continue
+    const view = parseJSONRecord(step.result) ?? {}
+    const args = parseJSONRecord(step.arguments) ?? {}
+    putCandidate(taskId, {
+      helpText: step.isError ? '种子任务调用失败' : '',
+      status: normalizeTaskStatus(toText(view.status)),
+      view,
+      args,
+      toolName: step.toolName,
+    })
+  }
+  for (const event of events) {
+    if (!event.taskId || !event.taskId.startsWith('seed_')) continue
+    putCandidate(event.taskId, {
+      helpText: event.statusMessage || event.errorMessage,
+      status: normalizeTaskStatus(event.status),
+      view: event.result ?? {},
+      args: {},
+      toolName: '',
+      event,
+    })
+  }
+  const result: AgentSeedDelivery[] = []
+  for (const [taskId, candidate] of candidates) {
+    const task = seedTasks.get(taskId)
+    const view = candidate.view
+    const nestedResult = isRecord(view.result) ? view.result : null
+    const event = candidate.event
+    const kind = task?.kind || toText(view.kind) || (candidate.toolName === 'start_seed_galaxy_query_task' ? 'seedQuery' : 'seedSearch')
+    const status = normalizeTaskStatus(task?.status || (event ? event.status : '') || toText(view.status) || candidate.status)
+    const progress = task
+      ? {...parseSeedProgress(task.progress), startSeed: task.progress.startSeed || '', endSeed: task.progress.endSeed || '', nextSeed: task.progress.nextSeed || ''}
+      : parseSeedProgress(view.progress)
+    const progressStart = progress.startSeed || toText(candidate.args.startSeed).trim()
+    const progressEnd = progress.endSeed || toText(candidate.args.endSeed).trim()
+    const seedArg = toText(nestedResult?.seed) || toText(candidate.args.seed).trim()
+    const title = kind === 'seedQuery'
+      ? `星系查询${seedArg ? ` · ${seedArg}` : ''}`
+      : `种子搜索${progressStart && progressEnd ? ` · ${progressStart}–${progressEnd}` : ''}`
+    const summary = task?.summary || toText(view.summary) || toText(nestedResult?.summary)
+    const rawError = isRecord(view.error) ? toText(view.error.message) : toText(view.error)
+    const error = task?.error || event?.errorMessage || rawError || (status === 'failed' ? (event?.statusMessage || toText(view.message)) : '')
+    const message = task?.message || event?.statusMessage || toText(view.message) || candidate.helpText || taskStatusLabel(status)
+    result.push({
+      taskId,
+      kind,
+      title,
+      status,
+      message,
+      summary,
+      error,
+      stage: progress.stage,
+      startSeed: progressStart,
+      endSeed: progressEnd,
+      nextSeed: progress.nextSeed,
+      queried: progress.queried,
+      total: progress.total,
+      matchedSeedCount: progress.matchedSeedCount,
+      retainedHitCount: progress.retainedHitCount,
+      truncated: progress.truncated || nestedResult?.truncated === true || view.truncated === true,
+      createdAt: task?.createdAt ?? toNumber(view.createdAt),
+      updatedAt: task?.updatedAt ?? toNumber(view.updatedAt),
+      finishedAt: task?.finishedAt ?? toNumber(view.finishedAt),
+      hasLiveTask: Boolean(task),
+    })
+  }
+  return result.sort((left, right) => (left.createdAt || 0) - (right.createdAt || 0))
+}
+
 function deriveGroupStatus(
   group: AgentChatGroup,
   options: BuildAgentGroupsOptions,
@@ -549,9 +724,14 @@ function deriveGroupStatus(
   const activeBlueprint = group.blueprints
     .filter((item) => item.status === 'queued' || item.status === 'running' || item.status === 'saving')
     .sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))[0]
+  const latestSeedTask = [...group.seedTasks]
+    .sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))[0]
+  const activeSeedTask = group.seedTasks
+    .filter((item) => item.status === 'queued' || item.status === 'running')
+    .sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))[0]
   const latestEvent = [...group.taskEvents].sort((left, right) => right.createdAt - left.createdAt)[0]
 
-  group.running = active || Boolean(activeBlueprint)
+  group.running = active || Boolean(activeBlueprint) || Boolean(activeSeedTask)
 
   if (activeBlueprint) {
     if (activeBlueprint.status === 'queued') {
@@ -560,6 +740,17 @@ function deriveGroupStatus(
     } else {
       group.status = 'running'
       group.statusLabel = activeBlueprint.status === 'saving' ? '保存中' : '生成中'
+    }
+    return
+  }
+
+  if (activeSeedTask) {
+    if (activeSeedTask.status === 'queued') {
+      group.status = 'waiting_background'
+      group.statusLabel = '后台等待'
+    } else {
+      group.status = 'running'
+      group.statusLabel = activeSeedTask.kind === 'seedQuery' ? '查询星系' : '搜索种子'
     }
     return
   }
@@ -575,12 +766,12 @@ function deriveGroupStatus(
     return
   }
 
-  if (latestBlueprint?.status === 'failed') {
+  if (latestBlueprint?.status === 'failed' || latestSeedTask?.status === 'failed') {
     group.status = 'error'
     group.statusLabel = '失败'
     return
   }
-  if (latestBlueprint?.status === 'canceled') {
+  if (latestBlueprint?.status === 'canceled' || latestSeedTask?.status === 'canceled') {
     group.status = 'canceled'
     group.statusLabel = '已取消'
     return
@@ -595,7 +786,7 @@ function deriveGroupStatus(
     group.statusLabel = '已取消'
     return
   }
-  if (latestBlueprint?.status === 'succeeded') {
+  if (latestBlueprint?.status === 'succeeded' || latestSeedTask?.status === 'succeeded') {
     group.status = 'done'
     group.statusLabel = '已完成'
     return
@@ -622,6 +813,7 @@ function deriveGroupStatus(
 function finalizeGroup(
   group: AgentChatGroup,
   tasks: Map<string, AgentBlueprintTask>,
+  seedTasks: Map<string, AgentSeedTask>,
   options: BuildAgentGroupsOptions,
   isLast: boolean,
 ): AgentChatGroup {
@@ -733,12 +925,14 @@ function finalizeGroup(
   group.taskEvents = events
   group.quants = quants
   group.blueprints = collectBlueprintDeliveries(steps, events, tasks)
+  group.seedTasks = collectSeedDeliveries(steps, events, seedTasks)
   group.stepsHaveError = steps.some((step) => step.status === 'error')
   group.hasError = group.stepsHaveError
     || finalMessage?.isError === true
     || finalMessage?.status === 'error'
     || events.some((event) => event.isError)
     || group.blueprints.some((item) => item.status === 'failed')
+    || group.seedTasks.some((item) => item.status === 'failed' || Boolean(item.error))
   deriveGroupStatus(group, options, isLast)
   return group
 }
@@ -747,6 +941,7 @@ export function buildAgentChatGroups(
   messages: AgentChatMessage[],
   tasks: Map<string, AgentBlueprintTask>,
   options: BuildAgentGroupsOptions,
+  seedTasks: Map<string, AgentSeedTask> = new Map(),
 ): AgentChatGroup[] {
   type WorkingGroup = AgentChatGroup & {orderedMessages: AgentChatMessage[]}
   const groups: WorkingGroup[] = []
@@ -764,6 +959,7 @@ export function buildAgentChatGroups(
       taskEvents: [],
       quants: [],
       blueprints: [],
+      seedTasks: [],
       status: 'done',
       statusLabel: '已完成',
       running: false,
@@ -795,5 +991,5 @@ export function buildAgentChatGroups(
     current = group
   }
 
-  return groups.map((group, index) => finalizeGroup(group, tasks, options, index === groups.length - 1))
+  return groups.map((group, index) => finalizeGroup(group, tasks, seedTasks, options, index === groups.length - 1))
 }

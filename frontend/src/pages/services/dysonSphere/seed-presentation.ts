@@ -1,0 +1,385 @@
+// 文件职责：集中维护种子查找器页面使用的中文标签、下拉选项、规则草稿默认值、规则描述和数值展示格式。
+// 使用：页面、规则编辑器、星系列表与资源摘要仅通过本模块把领域值映射为中文展示，不改变计算口径。
+// 边界：不加载 WASM、不发送 Worker 消息、不保存页面状态；所有枚举展示标签必须与包内受支持枚举一致。
+
+import {
+  BATCH_SIZE_VALUES,
+  GAS_TYPES,
+  HIVE_INITIAL_COLONIZE_VALUES,
+  HIVE_MAX_DENSITY_VALUES,
+  OCEAN_TYPES,
+  RESOURCE_MULTIPLIER_VALUES,
+  RESOURCE_VEINS,
+  RULE_DRAFT_LEAF_KINDS,
+  SCALAR_COMPARISONS,
+  RANGE_COMPARISONS,
+  SPECTR_TYPES,
+  STAR_COUNT_VALUES,
+  STAR_TYPES,
+  THEME_IDS,
+  type ConditionComparison,
+  type ConditionDraft,
+  type EngineCondition,
+  type EngineRule,
+  type GasItemId,
+  type OceanItemId,
+  type PlanetType,
+  type RuleCombineMode,
+  type RuleDraft,
+  type RuleDraftLeaf,
+  type RuleDraftLeafKind,
+  type SeedParams,
+  type SpectrType,
+  type StarType,
+  type ThemeView,
+  type VeinType,
+} from '../../../packages/DSP-Seed-Finder'
+
+// =============== 枚举与选项标签 ===============
+// 说明：选项顺序沿用包内白名单顺序，界面不自行扩展不受支持的枚举或规则。
+export const starTypeLabels: Readonly<Record<StarType, string>> = {
+  MainSeqStar: '主序星',
+  GiantStar: '巨星',
+  WhiteDwarf: '白矮星',
+  NeutronStar: '中子星',
+  BlackHole: '黑洞',
+}
+
+export const spectrLabels: Readonly<Record<SpectrType, string>> = {
+  M: 'M', K: 'K', G: 'G', F: 'F', A: 'A', B: 'B', O: 'O', X: 'X（特殊）',
+}
+
+export const veinLabels: Readonly<Record<VeinType, string>> = {
+  None: '无',
+  Iron: '铁矿',
+  Copper: '铜矿',
+  Silicium: '硅矿',
+  Titanium: '钛矿',
+  Stone: '石矿',
+  Coal: '煤矿',
+  Oil: '原油',
+  Fireice: '可燃冰',
+  Diamond: '金伯利矿石',
+  Fractal: '分形硅石',
+  Crysrub: '有机晶体',
+  Grat: '光栅石',
+  Bamboo: '刺笋结晶',
+  Mag: '单极磁石',
+}
+
+export const planetTypeLabels: Readonly<Record<PlanetType, string>> = {
+  Vocano: '火山',
+  Desert: '荒漠',
+  Gas: '气态',
+  Ocean: '海洋',
+  Ice: '冰原',
+  None: '无',
+}
+
+export const gasTypeLabels: Readonly<Record<GasItemId, string>> = {
+  [GAS_TYPES.Fireice]: '可燃冰',
+  [GAS_TYPES.Hydrogen]: '氢',
+  [GAS_TYPES.Deuterium]: '重氢',
+}
+
+export const oceanTypeLabels: Readonly<Record<OceanItemId, string>> = {
+  [OCEAN_TYPES.None]: '无海洋',
+  [OCEAN_TYPES.Ice]: '冰',
+  [OCEAN_TYPES.Lava]: '熔岩',
+  [OCEAN_TYPES.Water]: '水',
+  [OCEAN_TYPES.Sulfur]: '硫酸',
+}
+
+export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
+  StarType: '恒星类型',
+  Spectr: '光谱类型',
+  Luminosity: '恒星光度',
+  DysonRadius: '戴森球半径',
+  AverageVeinAmount: '平均矿脉储量',
+  PlanetCount: '行星数量',
+  SatelliteCount: '卫星数量',
+  TidalLockCount: '潮汐锁定行星数',
+  PlanetInDysonCount: '戴森球内行星数',
+  GasCount: '气体行星数量',
+  GasRate: '气体产量',
+  OceanType: '海洋类型',
+  ThemeId: '星球主题',
+  Birth: '出生恒星',
+  BirthDistance: '距出生恒星距离',
+  XDistance: 'X 方向距离',
+}
+
+export const combineLabels: Readonly<Record<RuleCombineMode, string>> = {
+  And: '全部满足（且）',
+  Or: '任一满足（或）',
+}
+
+export const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
+  Eq: '等于',
+  Neq: '不等于',
+  Lt: '小于',
+  Lte: '小于等于',
+  Gt: '大于',
+  Gte: '大于等于',
+  Between: '介于',
+  NotBetween: '不介于',
+}
+
+export const gasCountModeLabels = {
+  all: '全部气体行星',
+  ice: '仅冰巨星',
+  nonIce: '仅非冰巨星',
+} as const
+
+export const starTypeOptions = STAR_TYPES.map((value) => ({label: starTypeLabels[value], value}))
+export const spectrOptions = SPECTR_TYPES.map((value) => ({label: spectrLabels[value], value}))
+export const veinOptions = RESOURCE_VEINS.map((value) => ({label: veinLabels[value], value}))
+export const gasTypeOptions = Object.values(GAS_TYPES).map((value) => ({label: gasTypeLabels[value], value}))
+export const oceanTypeOptions = Object.values(OCEAN_TYPES).map((value) => ({label: oceanTypeLabels[value], value}))
+export const themeOptions = THEME_IDS.map((value) => ({label: `主题 ${value}`, value}))
+export const ruleKindOptions = RULE_DRAFT_LEAF_KINDS.map((value) => ({label: ruleKindLabels[value], value}))
+export const combineOptions = (Object.keys(combineLabels) as RuleCombineMode[]).map((value) => ({label: combineLabels[value], value}))
+export const conditionTypeOptions = [...SCALAR_COMPARISONS, ...RANGE_COMPARISONS].map((value) => ({
+  label: comparisonLabels[value],
+  value,
+}))
+export const gasCountModeOptions = Object.entries(gasCountModeLabels).map(([value, label]) => ({label, value}))
+
+export const starCountOptions = STAR_COUNT_VALUES.map((value) => ({label: `${value} 颗`, value}))
+export const resourceMultiplierOptions = RESOURCE_MULTIPLIER_VALUES.map((value) => ({label: `× ${value}`, value}))
+export const hiveInitialColonizeOptions = HIVE_INITIAL_COLONIZE_VALUES.map((value) => ({label: String(value), value}))
+export const hiveMaxDensityOptions = HIVE_MAX_DENSITY_VALUES.map((value) => ({label: String(value), value}))
+export const batchSizeOptions = BATCH_SIZE_VALUES.map((value) => ({label: `${value} 个 / 批`, value}))
+
+// =============== 规则草稿默认值与更新辅助 ===============
+// 说明：界面草稿保持展示单位；规则编译时再由包内 compileRuleDraft 统一转换原油阈值。
+export function createDefaultCondition(): ConditionDraft {
+  return {type: 'Gte', value: 0}
+}
+
+export function createDefaultLeaf(kind: RuleDraftLeafKind): RuleDraftLeaf {
+  switch (kind) {
+    case 'StarType':
+      return {kind: 'StarType', starTypes: [STAR_TYPES[0]]}
+    case 'Spectr':
+      return {kind: 'Spectr', spectrs: [SPECTR_TYPES[0]]}
+    case 'Luminosity':
+      return {kind: 'Luminosity', condition: createDefaultCondition()}
+    case 'DysonRadius':
+      return {kind: 'DysonRadius', condition: createDefaultCondition()}
+    case 'AverageVeinAmount':
+      return {kind: 'AverageVeinAmount', vein: 'Iron', condition: createDefaultCondition()}
+    case 'PlanetCount':
+      return {kind: 'PlanetCount', excludeGiant: false, condition: createDefaultCondition()}
+    case 'SatelliteCount':
+      return {kind: 'SatelliteCount', condition: createDefaultCondition()}
+    case 'TidalLockCount':
+      return {kind: 'TidalLockCount', condition: createDefaultCondition()}
+    case 'PlanetInDysonCount':
+      return {kind: 'PlanetInDysonCount', includeGiant: false, condition: createDefaultCondition()}
+    case 'GasCount':
+      return {kind: 'GasCount', iceMode: 'all', condition: createDefaultCondition()}
+    case 'GasRate':
+      return {kind: 'GasRate', gasType: GAS_TYPES.Fireice, condition: createDefaultCondition()}
+    case 'OceanType':
+      return {kind: 'OceanType', oceanType: OCEAN_TYPES.Water}
+    case 'ThemeId':
+      return {kind: 'ThemeId', themeIds: [THEME_IDS[0]]}
+    case 'Birth':
+      return {kind: 'Birth'}
+    case 'BirthDistance':
+      return {kind: 'BirthDistance', condition: createDefaultCondition()}
+    case 'XDistance':
+      return {kind: 'XDistance', all: true, condition: createDefaultCondition()}
+  }
+}
+
+export function createEmptyRuleDraft(): RuleDraft {
+  return {combine: 'And', conditions: []}
+}
+
+export type ConditionLeaf = Extract<RuleDraftLeaf, {condition: ConditionDraft}>
+
+export function isConditionLeaf(leaf: RuleDraftLeaf): leaf is ConditionLeaf {
+  return 'condition' in leaf
+}
+
+export function conditionOf(leaf: RuleDraftLeaf): ConditionDraft | null {
+  return isConditionLeaf(leaf) ? leaf.condition : null
+}
+
+export function isRangeCondition(condition: ConditionDraft | null): condition is Extract<ConditionDraft, {min: number; max: number}> {
+  return Boolean(condition && (condition.type === 'Between' || condition.type === 'NotBetween'))
+}
+
+export function conditionValue(condition: ConditionDraft | null): number {
+  if (!condition) return 0
+  return isRangeCondition(condition) ? condition.min : condition.value
+}
+
+export function conditionMin(condition: ConditionDraft | null): number {
+  if (!condition) return 0
+  return isRangeCondition(condition) ? condition.min : condition.value
+}
+
+export function conditionMax(condition: ConditionDraft | null): number {
+  if (!condition) return 0
+  return isRangeCondition(condition) ? condition.max : condition.value
+}
+
+export function isOilVeinLeaf(leaf: RuleDraftLeaf | null): boolean {
+  return Boolean(leaf && leaf.kind === 'AverageVeinAmount' && leaf.vein === 'Oil')
+}
+
+// =============== 条件与规则描述 ===============
+// 说明：描述只用于界面摘要；原油等展示单位在这里换算，不反向写回引擎规则。
+const comparisonSymbols: Readonly<Record<Exclude<ConditionComparison, 'Between' | 'NotBetween'>, string>> = {
+  Eq: '=', Neq: '≠', Lt: '<', Lte: '≤', Gt: '>', Gte: '≥',
+}
+
+const integerFormatter = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 0})
+const decimalFormatter = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 4})
+const oilFormatter = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 4})
+
+export function formatInteger(value: number): string {
+  return integerFormatter.format(value)
+}
+
+export function formatDecimal(value: number, digits = 2): string {
+  return new Intl.NumberFormat('zh-CN', {maximumFractionDigits: digits}).format(value)
+}
+
+/** 原油内部值按 0.00004 换算为每秒产量，其余矿脉保持内部数量并显示千分位。 */
+export function formatVeinValue(veinType: VeinType, value: number): string {
+  if (veinType === 'Oil') return `${oilFormatter.format(value * 0.00004)}/s`
+  return formatInteger(value)
+}
+
+export function formatVeinCompact(veinType: VeinType, value: number): string {
+  if (veinType === 'Oil') return `${oilFormatter.format(value * 0.00004)}/s`
+  if (Math.abs(value) >= 1e8) return `${formatDecimal(value / 1e8, 2)} 亿`
+  if (Math.abs(value) >= 1e4) return `${formatDecimal(value / 1e4, 2)} 万`
+  return formatDecimal(value, 1)
+}
+
+export function describeConditionDraft(condition: ConditionDraft, unit = ''): string {
+  if (isRangeCondition(condition)) {
+    return `${comparisonLabels[condition.type]} ${decimalFormatter.format(condition.min)}${unit} 和 ${decimalFormatter.format(condition.max)}${unit}`
+  }
+  return `${comparisonSymbols[condition.type]} ${decimalFormatter.format(condition.value)}${unit}`
+}
+
+function isRangeEngineCondition(condition: EngineCondition): condition is Extract<EngineCondition, {readonly value: readonly [number, number]}> {
+  return condition.type === 'Between' || condition.type === 'NotBetween'
+}
+
+export function describeEngineCondition(condition: EngineCondition, oil = false): string {
+  const scale = oil ? 0.00004 : 1
+  const unit = oil ? '/s' : ''
+  if (isRangeEngineCondition(condition)) {
+    const [min, max] = condition.value
+    return `${comparisonLabels[condition.type]} ${decimalFormatter.format(min * scale)}${unit} 和 ${decimalFormatter.format(max * scale)}${unit}`
+  }
+  return `${comparisonSymbols[condition.type]} ${decimalFormatter.format(condition.value * scale)}${unit}`
+}
+
+export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
+  switch (leaf.kind) {
+    case 'StarType':
+      return `恒星类型：${leaf.starTypes.map((item) => starTypeLabels[item]).join('、')}`
+    case 'Spectr':
+      return `光谱类型：${leaf.spectrs.map((item) => spectrLabels[item]).join('、')}`
+    case 'Luminosity':
+      return `恒星光度 ${describeConditionDraft(leaf.condition)}`
+    case 'DysonRadius':
+      return `戴森球半径 ${describeConditionDraft(leaf.condition)}`
+    case 'AverageVeinAmount': {
+      const unit = leaf.vein === 'Oil' ? '/s' : ''
+      return `${veinLabels[leaf.vein]}平均储量 ${describeConditionDraft(leaf.condition, unit)}`
+    }
+    case 'PlanetCount':
+      return `${leaf.excludeGiant ? '非气态行星' : '行星'}数量 ${describeConditionDraft(leaf.condition)}`
+    case 'SatelliteCount':
+      return `卫星数量 ${describeConditionDraft(leaf.condition)}`
+    case 'TidalLockCount':
+      return `潮汐锁定行星数 ${describeConditionDraft(leaf.condition)}`
+    case 'PlanetInDysonCount':
+      return `${leaf.includeGiant ? '含气态行星' : '不含气态行星'}的戴森球内行星数 ${describeConditionDraft(leaf.condition)}`
+    case 'GasCount':
+      return `${gasCountModeLabels[leaf.iceMode]}数量 ${describeConditionDraft(leaf.condition)}`
+    case 'GasRate':
+      return `${gasTypeLabels[leaf.gasType]}产量 ${describeConditionDraft(leaf.condition)}`
+    case 'OceanType':
+      return `海洋类型：${oceanTypeLabels[leaf.oceanType]}`
+    case 'ThemeId':
+      return `星球主题：${leaf.themeIds.map((id) => `主题 ${id}`).join('、')}`
+    case 'Birth':
+      return '需包含出生恒星'
+    case 'BirthDistance':
+      return `距出生恒星距离 ${describeConditionDraft(leaf.condition)}`
+    case 'XDistance':
+      return `${leaf.all ? '全部恒星' : '单颗恒星'}的 X 方向距离 ${describeConditionDraft(leaf.condition)}`
+  }
+}
+
+export function describeRuleDraft(draft: RuleDraft): string {
+  if (draft.conditions.length === 0) return '未添加规则'
+  const joiner = draft.combine === 'And' ? ' 且 ' : ' 或 '
+  return draft.conditions.map(describeRuleLeaf).join(joiner)
+}
+
+export function describeEngineRule(rule: EngineRule): string {
+  const walk = (node: EngineRule, nested: boolean): string => {
+    switch (node.type) {
+      case 'And':
+      case 'Or': {
+        const joiner = node.type === 'And' ? ' 且 ' : ' 或 '
+        const text = node.rules.map((child) => walk(child, true)).join(joiner)
+        return nested && node.rules.length > 1 ? `（${text}）` : text
+      }
+      case 'StarType':
+        return `恒星类型：${node.starType.map((item) => starTypeLabels[item]).join('、')}`
+      case 'Spectr':
+        return `光谱类型：${node.spectr.map((item) => spectrLabels[item]).join('、')}`
+      case 'Luminosity':
+        return `恒星光度 ${describeEngineCondition(node.condition)}`
+      case 'DysonRadius':
+        return `戴森球半径 ${describeEngineCondition(node.condition)}`
+      case 'AverageVeinAmount':
+        return `${veinLabels[node.vein]}平均储量 ${describeEngineCondition(node.condition, node.vein === 'Oil')}`
+      case 'PlanetCount':
+        return `${node.excludeGiant ? '非气态行星' : '行星'}数量 ${describeEngineCondition(node.condition)}`
+      case 'SatelliteCount':
+        return `卫星数量 ${describeEngineCondition(node.condition)}`
+      case 'TidalLockCount':
+        return `潮汐锁定行星数 ${describeEngineCondition(node.condition)}`
+      case 'PlanetInDysonCount':
+        return `${node.includeGiant ? '含气态行星' : '不含气态行星'}的戴森球内行星数 ${describeEngineCondition(node.condition)}`
+      case 'GasCount': {
+        const mode = node.ice === undefined ? '全部气体行星' : node.ice ? '仅冰巨星' : '仅非冰巨星'
+        return `${mode}数量 ${describeEngineCondition(node.condition)}`
+      }
+      case 'GasRate':
+        return `${gasTypeLabels[node.gasType]}产量 ${describeEngineCondition(node.condition)}`
+      case 'OceanType':
+        return `海洋类型：${oceanTypeLabels[node.oceanType]}`
+      case 'ThemeId':
+        return `星球主题：${node.themeIds.map((id) => `主题 ${id}`).join('、')}`
+      case 'Birth':
+        return '需包含出生恒星'
+      case 'BirthDistance':
+        return `距出生恒星距离 ${describeEngineCondition(node.condition)}`
+      case 'XDistance':
+        return `${node.all ? '全部恒星' : '单颗恒星'}的 X 方向距离 ${describeEngineCondition(node.condition)}`
+    }
+  }
+  return walk(rule, false)
+}
+
+export function describeParams(params: SeedParams): string {
+  return `${params.starCount} 恒星 · 资源 ×${params.resourceMultiplier} · 初始殖民 ${params.hiveInitialColonize} · 巢穴密度 ${params.hiveMaxDensity}`
+}
+
+export function describeTheme(theme: ThemeView): string {
+  return `${theme.name}（主题 ${theme.id}）`
+}

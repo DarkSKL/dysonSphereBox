@@ -11,12 +11,15 @@ import {
   createAgentSession,
   deleteAgentSession,
   getAgentBlueprintTask,
+  getAgentSeedTask,
   getAgentSettings,
   getAgentSession,
   getAgentStatus,
   listAgentBlueprintTasks,
+  listAgentSeedTasks,
   listAgentSessions,
   listAgentTools,
+  onAgentSeedTaskUpdated,
   onAgentSessionUpdated,
   onAgentTaskUpdated,
   parseAgentError,
@@ -24,6 +27,7 @@ import {
   sendAgentMessage,
   type AgentBlueprintTask,
   type AgentSaveSettingsRequest,
+  type AgentSeedTask,
   type AgentSession,
   type AgentSessionSummary,
   type AgentSettings,
@@ -42,6 +46,7 @@ export function useAgentChat() {
   const activeSessionId = ref('')
   const activeSession = ref<AgentSession | null>(null)
   const tasks = ref<AgentBlueprintTask[]>([])
+  const seedTasks = ref<AgentSeedTask[]>([])
   const draft = ref('')
   const initializing = ref(true)
   const creating = ref(false)
@@ -99,10 +104,12 @@ export function useAgentChat() {
   let sessionSeq = 0
   let listSeq = 0
   let taskSeq = 0
+  let seedTaskSeq = 0
   let activeRefreshTimer: number | undefined
   let listRefreshTimer: number | undefined
   let offSessionUpdated: (() => void) | undefined
   let offTaskUpdated: (() => void) | undefined
+  let offSeedTaskUpdated: (() => void) | undefined
 
   const summaryFromSession = (session: AgentSession): AgentSessionSummary => ({
     id: session.id,
@@ -215,6 +222,39 @@ export function useAgentChat() {
       mergeTasks([task])
     } catch {
       if (!disposed) tasks.value = tasks.value.filter((task) => task.taskId !== taskId)
+    }
+  }
+
+  function mergeSeedTasks(list: AgentSeedTask[]): void {
+    const byId = new Map(seedTasks.value.map((task) => [task.taskId, task]))
+    for (const task of list) {
+      const existing = byId.get(task.taskId)
+      if (!existing || task.updatedAt >= existing.updatedAt) byId.set(task.taskId, task)
+    }
+    seedTasks.value = [...byId.values()]
+      .sort((left, right) => right.createdAt - left.createdAt)
+      .slice(0, TASK_LIMIT)
+  }
+
+  async function refreshSeedTasks(): Promise<void> {
+    const seq = ++seedTaskSeq
+    try {
+      const list = await listAgentSeedTasks()
+      if (disposed || seq !== seedTaskSeq) return
+      seedTasks.value = [...list].sort((left, right) => right.createdAt - left.createdAt).slice(0, TASK_LIMIT)
+    } catch {
+      // 种子任务列表刷新失败不打断聊天
+    }
+  }
+
+  async function refreshSeedTask(taskId: string): Promise<void> {
+    if (!taskId) return
+    try {
+      const task = await getAgentSeedTask(taskId)
+      if (disposed) return
+      mergeSeedTasks([task])
+    } catch {
+      if (!disposed) seedTasks.value = seedTasks.value.filter((task) => task.taskId !== taskId)
     }
   }
 
@@ -415,7 +455,7 @@ export function useAgentChat() {
   }
 
   function subscribeEvents(): void {
-    if (offSessionUpdated && offTaskUpdated) return
+    if (offSessionUpdated && offTaskUpdated && offSeedTaskUpdated) return
     offSessionUpdated = onAgentSessionUpdated((payload) => {
       const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
       if (sessionId && sessionId === activeSessionId.value) scheduleActiveRefresh()
@@ -426,12 +466,17 @@ export function useAgentChat() {
       if (taskId) void refreshTask(taskId)
       else void refreshTasks()
     })
+    offSeedTaskUpdated = onAgentSeedTaskUpdated((payload) => {
+      const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
+      if (taskId) void refreshSeedTask(taskId)
+      else void refreshSeedTasks()
+    })
   }
 
   async function loadInitial(): Promise<void> {
     if (!loadedOnce) initializing.value = true
     try {
-      await Promise.all([refreshStatus(), refreshTools(), refreshTasks()])
+      await Promise.all([refreshStatus(), refreshTools(), refreshTasks(), refreshSeedTasks()])
       await refreshSessions()
       if (activeSessionId.value) await refreshActiveSession()
     } finally {
@@ -461,8 +506,10 @@ export function useAgentChat() {
     if (listRefreshTimer !== undefined) window.clearTimeout(listRefreshTimer)
     offSessionUpdated?.()
     offTaskUpdated?.()
+    offSeedTaskUpdated?.()
     offSessionUpdated = undefined
     offTaskUpdated = undefined
+    offSeedTaskUpdated = undefined
   })
 
   return {
@@ -473,6 +520,7 @@ export function useAgentChat() {
     activeSessionId,
     activeSession,
     tasks,
+    seedTasks,
     draft,
     initializing,
     creating,
@@ -494,6 +542,8 @@ export function useAgentChat() {
     refreshSessions,
     refreshTasks,
     refreshTask,
+    refreshSeedTasks,
+    refreshSeedTask,
     removeTask,
     clearTasks,
     selectSession,

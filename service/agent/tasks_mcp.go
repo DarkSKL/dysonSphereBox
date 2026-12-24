@@ -74,6 +74,9 @@ func (s *AgentService) taskSessionOwner(taskID string) string {
 	if task, ok := s.tasks.get(taskID); ok {
 		return task.OwnerSessionID
 	}
+	if task, ok := s.seedTasks.get(taskID); ok {
+		return task.OwnerSessionID
+	}
 	return ""
 }
 
@@ -89,6 +92,15 @@ func (s *AgentService) markTerminalNoticeProcessed(taskID string) (string, bool)
 	if record == nil {
 		if task, ok := s.tasks.get(taskID); ok {
 			record = &taskNoticeRecord{sessionID: task.OwnerSessionID, mcpID: task.OwnerMCPID}
+			s.noticeRecords[taskID] = record
+			s.noticeOrder = append(s.noticeOrder, taskID)
+			for len(s.noticeOrder) > agentConstant.TaskNoticeRetention {
+				oldest := s.noticeOrder[0]
+				s.noticeOrder = s.noticeOrder[1:]
+				delete(s.noticeRecords, oldest)
+			}
+		} else if seedTask, ok := s.seedTasks.get(taskID); ok {
+			record = &taskNoticeRecord{sessionID: seedTask.OwnerSessionID, mcpID: seedTask.OwnerMCPID}
 			s.noticeRecords[taskID] = record
 			s.noticeOrder = append(s.noticeOrder, taskID)
 			for len(s.noticeOrder) > agentConstant.TaskNoticeRetention {
@@ -123,42 +135,75 @@ func (s *AgentService) ownedBlueprintTask(ownerMCPID, taskID string) (blueprintT
 	return task, true
 }
 
+// ownedSeedTask 查询归属当前 MCP 会话的种子任务。
+// 使用：tasks/get、tasks/update、tasks/cancel 与订阅过滤；边界：不存在与无权均返回 false，不泄露任务是否存在。
+func (s *AgentService) ownedSeedTask(ownerMCPID, taskID string) (seedTask, bool) {
+	ownerMCPID = strings.TrimSpace(ownerMCPID)
+	taskID = strings.TrimSpace(taskID)
+	if ownerMCPID == "" || taskID == "" {
+		return seedTask{}, false
+	}
+	task, ok := s.seedTasks.get(taskID)
+	if !ok {
+		return seedTask{}, false
+	}
+	if task.OwnerMCPID == "" || task.OwnerMCPID != ownerMCPID {
+		return seedTask{}, false
+	}
+	return task, true
+}
+
 // getMCPTask 处理 MCP tasks/get。
 // 使用：Host 任务桥；边界：未知、过期或无权任务返回 ErrTaskNotFound，由 Host 映射为 -32602。
 func (s *AgentService) getMCPTask(_ context.Context, ownerMCPID, taskID string) (agentMCP.TaskDetailed, error) {
-	task, ok := s.ownedBlueprintTask(ownerMCPID, taskID)
-	if !ok {
-		return agentMCP.TaskDetailed{}, agentMCP.ErrTaskNotFound
+	if task, ok := s.ownedBlueprintTask(ownerMCPID, taskID); ok {
+		return task.toTaskDetailed(), nil
 	}
-	return task.toTaskDetailed(), nil
+	if task, ok := s.ownedSeedTask(ownerMCPID, taskID); ok {
+		return task.toTaskDetailed(), nil
+	}
+	return agentMCP.TaskDetailed{}, agentMCP.ErrTaskNotFound
 }
 
 // updateMCPTask 处理 MCP tasks/update。
 // 使用：Host 任务桥；边界：蓝图任务不进入 input_required，仅校验归属后确认。
 func (s *AgentService) updateMCPTask(_ context.Context, ownerMCPID, taskID string, _ map[string]any) error {
-	if _, ok := s.ownedBlueprintTask(ownerMCPID, taskID); !ok {
-		return agentMCP.ErrTaskNotFound
+	if _, ok := s.ownedBlueprintTask(ownerMCPID, taskID); ok {
+		return nil
 	}
-	return nil
+	if _, ok := s.ownedSeedTask(ownerMCPID, taskID); ok {
+		return nil
+	}
+	return agentMCP.ErrTaskNotFound
 }
 
 // cancelMCPTask 处理 MCP tasks/cancel。
 // 使用：Host 任务桥；边界：协作式标记取消并推送终态通知；终态任务按已终结幂等确认。
 func (s *AgentService) cancelMCPTask(_ context.Context, ownerMCPID, taskID string) error {
-	if _, ok := s.ownedBlueprintTask(ownerMCPID, taskID); !ok {
-		return agentMCP.ErrTaskNotFound
+	if _, ok := s.ownedBlueprintTask(ownerMCPID, taskID); ok {
+		if _, changed := s.tasks.cancel(taskID); changed {
+			s.emitTaskUpdated(taskID)
+			audit.RecordTaskCancel(s.taskSessionOwner(taskID), s.taskGroupOwner(taskID), taskID)
+		}
+		return nil
 	}
-	if _, changed := s.tasks.cancel(taskID); changed {
-		s.emitTaskUpdated(taskID)
-		audit.RecordTaskCancel(s.taskSessionOwner(taskID), s.taskGroupOwner(taskID), taskID)
+	if _, ok := s.ownedSeedTask(ownerMCPID, taskID); ok {
+		if _, changed := s.seedTasks.cancel(taskID); changed {
+			s.emitSeedTaskUpdated(taskID)
+			audit.RecordTaskCancel(s.taskSessionOwner(taskID), s.taskGroupOwner(taskID), taskID)
+		}
+		return nil
 	}
-	return nil
+	return agentMCP.ErrTaskNotFound
 }
 
 // canSubscribeMCPTask 判断当前 MCP 会话是否可以订阅任务状态通知。
 // 使用：Host 传入 SDK subscriptions/listen 的 taskIds 过滤；边界：未知/无权任务不出现在 acknowledged。
 func (s *AgentService) canSubscribeMCPTask(_ context.Context, ownerMCPID, taskID string) bool {
-	_, ok := s.ownedBlueprintTask(ownerMCPID, taskID)
+	if _, ok := s.ownedBlueprintTask(ownerMCPID, taskID); ok {
+		return true
+	}
+	_, ok := s.ownedSeedTask(ownerMCPID, taskID)
 	return ok
 }
 

@@ -28,6 +28,7 @@ const {
   activeSessionId,
   activeSession,
   tasks,
+  seedTasks,
   draft,
   initializing,
   creating,
@@ -126,6 +127,7 @@ const composerHint = computed(() => {
 })
 
 const taskMap = computed(() => new Map(tasks.value.map((task) => [task.taskId, task])))
+const seedTaskMap = computed(() => new Map(seedTasks.value.map((task) => [task.taskId, task])))
 const chatGroups = computed(() => buildAgentChatGroups(
   activeSession.value?.messages ?? [],
   taskMap.value,
@@ -133,6 +135,7 @@ const chatGroups = computed(() => buildAgentChatGroups(
     activeRunning: activeRunning.value,
     activeStatusLabel: activeStatusLabel.value,
   },
+  seedTaskMap.value,
 ))
 
 function formatTime(value: number): string {
@@ -160,6 +163,10 @@ function domainLabel(value: string): string {
 }
 
 function handleRefreshTask(taskId: string): void {
+  if (taskId.startsWith('seed_')) {
+    void chat.refreshSeedTask(taskId)
+    return
+  }
   void chat.refreshTask(taskId)
 }
 
@@ -181,7 +188,7 @@ watch(
 )
 
 async function refreshAll(): Promise<void> {
-  await Promise.all([chat.refreshStatus(), chat.refreshSessions(), chat.refreshTasks()])
+  await Promise.all([chat.refreshStatus(), chat.refreshSessions(), chat.refreshTasks(), chat.refreshSeedTasks()])
   await chat.refreshActiveSession()
 }
 

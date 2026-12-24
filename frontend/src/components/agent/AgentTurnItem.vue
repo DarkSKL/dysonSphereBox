@@ -24,6 +24,7 @@ const hasBody = computed(() => (
   || props.group.rounds.length > 0
   || props.group.taskEvents.length > 0
   || props.group.blueprints.length > 0
+  || props.group.seedTasks.length > 0
   || props.group.quants.length > 0
   || props.group.running
 ))

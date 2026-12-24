@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "package": "dsp-seed-finder",
+  "name": "DSP-Seed-Finder",
+  "engineVersion": "dsp-seed-finder-prebuilt-1",
+  "protocolVersion": 1,
+  "ruleVersion": 1,
+  "upstream": {
+    "project": "DSP-Seed-Finder",
+    "repository": "https://github.com/DoubleUTH/DSP-Seed-Finder",
+    "license": "Apache-2.0",
+    "referenceCommit": "49c02c55471cc2343365355da11d63e61dd9d527",
+    "referenceCommitVerified": false,
+    "note": "现有预构建产物未内嵌可核验提交或工具链元数据，且能力与参考源码存在差异；真实身份以 files 摘要为准。"
+  },
+  "capabilities": {
+    "singleSeed": true,
+    "rangeSearch": true,
+    "estimateVeins": true,
+    "actualVeins": false,
+    "hiveCountRule": false,
+    "oilRuleFactor": 25000,
+    "oilDisplayFactor": 0.00004,
+    "maxRangeLength": 1000000,
+    "maxRetainedHits": 1000,
+    "ruleTypes": [
+      "StarType",
+      "Spectr",
+      "Luminosity",
+      "DysonRadius",
+      "AverageVeinAmount",
+      "PlanetCount",
+      "SatelliteCount",
+      "TidalLockCount",
+      "PlanetInDysonCount",
+      "GasCount",
+      "GasRate",
+      "OceanType",
+      "ThemeId",
+      "Birth",
+      "BirthDistance",
+      "XDistance"
+    ]
+  },
+  "files": [
+    {
+      "path": "dsp_seed_finder.js",
+      "bytes": 20393,
+      "sha256": "cc1e4b0eb1a802d8422724baab87674ba86a747025eaea53f133df2d0f893936"
+    },
+    {
+      "path": "dsp_seed_finder_bg.wasm",
+      "bytes": 410561,
+      "sha256": "1603399906ffdbaae5a412c244f7f00c66a3392da26548d8f6333905e9fcc93c"
+    },
+    {
+      "path": "dsp_seed_finder.d.ts",
+      "bytes": 1720,
+      "sha256": "fd155431c359da28fa47c2e0f34fe77369b8ac7e59c3ab4c05cdf7d8d137c116"
+    },
+    {
+      "path": "dsp_seed_finder_bg.wasm.d.ts",
+      "bytes": 766,
+      "sha256": "694c85fd6956327378e11ad4b19d0f0eecfb6da4b126e02dc96c5978c193eb65"
+    }
+  ],
+  "licenseFiles": [
+    {
+      "path": "public/licenses/dsp-seed-finder/LICENSE.txt",
+      "bytes": 11357,
+      "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+    },
+    {
+      "path": "public/licenses/dsp-seed-finder/NOTICE.md",
+      "bytes": 1843,
+      "sha256": "9c03f8bccaa96ed8967d0a1af602795295e94107b137a597efa239e24b529743"
+    },
+    {
+      "path": "public/licenses/dsp-seed-finder/MODIFICATIONS.md",
+      "bytes": 1508,
+      "sha256": "73faf42013047a592444321a7b0b96cec60c5a77b2f05af3c109edb9ac3a26c4"
+    },
+    {
+      "path": "public/licenses/dsp-seed-finder/DEPENDENCIES.md",
+      "bytes": 1786,
+      "sha256": "18948f2e1cea2e65c0ed3dcb35e22cf57f351644b677d33a408c1919001a09a7"
+    },
+    {
+      "path": "public/licenses/dsp-seed-finder/upstream-Cargo.lock",
+      "bytes": 14676,
+      "sha256": "b4bfc247b3f82cedc63c3566793ec44f3d49ed08bafc537896148da417e1a7b4"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "package": "dsp-seed-finder",
+  "engineVersion": "dsp-seed-finder-prebuilt-1",
+  "protocolVersion": 1,
+  "ruleVersion": 1,
+  "files": [
+    "dsp_seed_finder.js",
+    "dsp_seed_finder_bg.wasm",
+    "dsp_seed_finder.d.ts",
+    "dsp_seed_finder_bg.wasm.d.ts"
+  ],
+  "licenseFiles": [
+    "public/licenses/dsp-seed-finder/LICENSE.txt",
+    "public/licenses/dsp-seed-finder/NOTICE.md",
+    "public/licenses/dsp-seed-finder/MODIFICATIONS.md",
+    "public/licenses/dsp-seed-finder/DEPENDENCIES.md",
+    "public/licenses/dsp-seed-finder/upstream-Cargo.lock"
+  ],
+  "capabilities": {
+    "singleSeed": true,
+    "rangeSearch": true,
+    "estimateVeins": true,
+    "actualVeins": false,
+    "hiveCountRule": false,
+    "oilRuleFactor": 25000,
+    "oilDisplayFactor": 0.00004,
+    "maxRangeLength": 1000000,
+    "maxRetainedHits": 1000,
+    "ruleTypes": [
+      "StarType",
+      "Spectr",
+      "Luminosity",
+      "DysonRadius",
+      "AverageVeinAmount",
+      "PlanetCount",
+      "SatelliteCount",
+      "TidalLockCount",
+      "PlanetInDysonCount",
+      "GasCount",
+      "GasRate",
+      "OceanType",
+      "ThemeId",
+      "Birth",
+      "BirthDistance",
+      "XDistance"
+    ]
+  },
+  "verifiedRuleShapes": {
+    "note": "仅在整理本批产物时用本机 Node 做过运行时接受性验证，不是上游官方测试套件。",
+    "starType": { "type": "StarType", "starType": ["GiantStar"] },
+    "spectr": { "type": "Spectr", "spectr": ["M", "K"] },
+    "luminosity": { "type": "Luminosity", "condition": { "type": "Gte", "value": 1 } },
+    "dysonRadius": { "type": "DysonRadius", "condition": { "type": "Between", "value": [1, 2] } },
+    "averageVeinAmount": { "type": "AverageVeinAmount", "vein": "Iron", "condition": { "type": "Gte", "value": 1000 } },
+    "gasCount": { "type": "GasCount", "ice": false, "condition": { "type": "Gte", "value": 1 } },
+    "composite": {
+      "type": "And",
+      "rules": [
+        { "type": "StarType", "starType": ["MainSeqStar"] },
+        { "type": "Or", "rules": [{ "type": "Birth" }, { "type": "BirthDistance", "condition": { "type": "Lte", "value": 20 } }] }
+      ]
+    },
+    "oilRule": {
+      "type": "AverageVeinAmount",
+      "vein": "Oil",
+      "condition": { "type": "Gte", "value": 25000 }
+    }
+  }
+}

@@ -18,6 +18,10 @@ export function GetBlueprintTask(arg1) {
   return window['go']['agent']['AgentService']['GetBlueprintTask'](arg1);
 }
 
+export function GetSeedTask(arg1) {
+  return window['go']['agent']['AgentService']['GetSeedTask'](arg1);
+}
+
 export function GetSession(arg1) {
   return window['go']['agent']['AgentService']['GetSession'](arg1);
 }
@@ -32,6 +36,10 @@ export function GetStatus() {
 
 export function ListBlueprintTasks() {
   return window['go']['agent']['AgentService']['ListBlueprintTasks']();
+}
+
+export function ListSeedTasks() {
+  return window['go']['agent']['AgentService']['ListSeedTasks']();
 }
 
 export function ListSessions() {

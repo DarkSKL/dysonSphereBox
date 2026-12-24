@@ -237,6 +237,7 @@ func (a *App) shutdown(ctx context.Context) {
 		defer diagnostics.CapturePanic("backend.shutdown.agent")
 		service.ServiceGroupApp.AgentServiceGroup.AgentService.Shutdown()
 	}()
+	service.ServiceGroupApp.SystemServiceGroup.SeedService.Shutdown()
 	disconnectDone := make(chan struct{})
 	go func() {
 		defer close(disconnectDone)

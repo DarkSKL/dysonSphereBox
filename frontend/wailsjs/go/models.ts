@@ -142,6 +142,83 @@ export namespace agent {
 	        this.allowCommunity = source["allowCommunity"];
 	    }
 	}
+	export class SeedTaskProgressDTO {
+	    stage?: string;
+	    startSeed?: string;
+	    endSeed?: string;
+	    nextSeed?: string;
+	    queried: number;
+	    total: number;
+	    matchedSeedCount: number;
+	    retainedHitCount: number;
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SeedTaskProgressDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.stage = source["stage"];
+	        this.startSeed = source["startSeed"];
+	        this.endSeed = source["endSeed"];
+	        this.nextSeed = source["nextSeed"];
+	        this.queried = source["queried"];
+	        this.total = source["total"];
+	        this.matchedSeedCount = source["matchedSeedCount"];
+	        this.retainedHitCount = source["retainedHitCount"];
+	        this.truncated = source["truncated"];
+	    }
+	}
+	export class SeedTaskDTO {
+	    taskId: string;
+	    kind: string;
+	    status: string;
+	    message: string;
+	    summary?: string;
+	    error?: string;
+	    progress: SeedTaskProgressDTO;
+	    createdAt: number;
+	    updatedAt: number;
+	    finishedAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SeedTaskDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.taskId = source["taskId"];
+	        this.kind = source["kind"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.summary = source["summary"];
+	        this.error = source["error"];
+	        this.progress = this.convertValues(source["progress"], SeedTaskProgressDTO);
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.finishedAt = source["finishedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class SessionDTO {
 	    id: string;
 	    title: string;

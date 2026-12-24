@@ -16,6 +16,7 @@ const GENERATED_DTS_FILES = [
 const VUE_TSC_BIN = resolve(FRONTEND_DIR, 'node_modules/vue-tsc/bin/vue-tsc.js');
 const VITE_BIN = resolve(FRONTEND_DIR, 'node_modules/vite/bin/vite.js');
 const SYNC_CHRONICLE_SCRIPT = resolve(FRONTEND_DIR, 'tools/sync-chronicle.mjs');
+const VERIFY_SEED_PACKAGE_SCRIPT = resolve(FRONTEND_DIR, 'tools/seed/verify-package.mjs');
 
 /** 计算自动生成声明文件的内容哈希快照，用于识别构建期间是否发生变化。 */
 function snapshotGeneratedDts() {
@@ -40,6 +41,10 @@ function runNodeScript(scriptPath, args) {
   });
 }
 
+// 打包前先校验种子查找器预构建包、来源清单与许可，失败时禁止继续构建或沿用旧 dist。
+const seedPackageCheck = await runNodeScript(VERIFY_SEED_PACKAGE_SCRIPT, []);
+if (seedPackageCheck !== 0) process.exit(seedPackageCheck);
+
 // 打包前先刷新星纪内嵌快照，各渠道均不可用时沿用已有快照。
 const syncCode = await runNodeScript(SYNC_CHRONICLE_SCRIPT, []);
 if (syncCode !== 0) process.exit(syncCode);
@@ -60,3 +65,7 @@ if (typecheckCode !== 0 && viteCode === 0 && snapshotGeneratedDts() !== beforeDt
 
 if (finalTypecheckCode !== 0) process.exit(finalTypecheckCode);
 if (viteCode !== 0) process.exit(viteCode);
+
+// Vite 完成后核对提取出的 WASM 摘要与随包许可副本，避免半成品被发布脚本打包。
+const builtSeedPackageCheck = await runNodeScript(VERIFY_SEED_PACKAGE_SCRIPT, ['--dist']);
+if (builtSeedPackageCheck !== 0) process.exit(builtSeedPackageCheck);

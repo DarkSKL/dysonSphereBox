@@ -478,7 +478,10 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
 				isError = true
 			}
-			content, _ = agentToolkit.TruncateBytes(content, agentConstant.MaxToolResultBytes, "\n[已截断]")
+			// 查看种子数据的结果不套用 16 KiB 工具结果预算，避免截断为非法 JSON；体量由任务筛选条件和 limits 控制。
+			if name != "get_seed_task" {
+				content, _ = agentToolkit.TruncateBytes(content, agentConstant.MaxToolResultBytes, "\n[已截断]")
+			}
 			toolStatus := "done"
 			taskID := ""
 			var taskPayload struct {
