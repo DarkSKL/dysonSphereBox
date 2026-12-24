@@ -65,32 +65,26 @@ type ToolDef struct {
 	Parameters json.RawMessage `json:"parameters"`
 }
 
-// TracePhase 描述一次模型 API 调用轨迹事件的阶段。
+// TracePhase 描述一次模型 API 调用事件的阶段。
 // 使用：CompleteTraced 观察者回调；边界：不包含请求头或密钥。
 type TracePhase string
 
 const (
-	// TracePhaseRequest 表示请求已构造并即将发送。
-	TracePhaseRequest TracePhase = "request"
 	// TracePhaseResponse 表示已收到 HTTP 响应（含非 2xx）。
 	TracePhaseResponse TracePhase = "response"
 	// TracePhaseError 表示传输层或读取响应失败。
 	TracePhaseError TracePhase = "error"
 )
 
-// TraceEvent 描述一次模型 API 调用中可打印到控制台的请求/响应信息。
-// 使用：service/agent 转发为 Wails traceLog 事件；边界：仅包含请求体与响应体，不包含 Authorization 头或 API Key。
+// TraceEvent 描述一次模型 API 调用的诊断摘要。
+// 使用：service/agent 写入系统日志时读取状态、耗时与错误；边界：只包含元信息，不包含请求体、响应体、Authorization 头或 API Key。
 type TraceEvent struct {
-	// Phase 职责：事件阶段；使用：区分请求、响应与错误。
+	// Phase 职责：事件阶段；使用：区分响应与错误。
 	Phase TracePhase
 	// Model 职责：请求体 model 字段。
 	Model string
 	// Endpoint 职责：实际请求的 /chat/completions 地址。
 	Endpoint string
-	// RequestJSON 职责：请求体 JSON 文本；使用：请求阶段日志。
-	RequestJSON string
-	// ResponseJSON 职责：响应体文本；使用：响应阶段日志。
-	ResponseJSON string
 	// HTTPStatus 职责：HTTP 状态码；使用：响应阶段日志。
 	HTTPStatus int
 	// DurationMs 职责：HTTP 调用耗时（毫秒）。
@@ -99,7 +93,7 @@ type TraceEvent struct {
 	Error string
 }
 
-// TraceObserver 接收模型 API 调用轨迹事件。
+// TraceObserver 接收模型 API 调用诊断事件。
 // 使用：CompleteTraced 可选参数；边界：同步回调，不应阻塞网络请求。
 type TraceObserver func(TraceEvent)
 

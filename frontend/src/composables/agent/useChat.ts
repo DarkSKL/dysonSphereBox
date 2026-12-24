@@ -19,7 +19,6 @@ import {
   listAgentTools,
   onAgentSessionUpdated,
   onAgentTaskUpdated,
-  onAgentTraceLog,
   parseAgentError,
   saveAgentSettings,
   sendAgentMessage,
@@ -30,7 +29,6 @@ import {
   type AgentSettings,
   type AgentStatus,
   type AgentToolInfo,
-  type AgentTraceLogEntry,
 } from '../../pages/services/agent'
 
 const TASK_LIMIT = 8
@@ -105,46 +103,6 @@ export function useAgentChat() {
   let listRefreshTimer: number | undefined
   let offSessionUpdated: (() => void) | undefined
   let offTaskUpdated: (() => void) | undefined
-  let offTraceLog: (() => void) | undefined
-
-  const TRACE_LOG_LABELS: Record<string, string> = {
-    user_input: '用户输入',
-    api_request: 'API 请求',
-    api_response: 'API 响应',
-    api_error: 'API 错误',
-    tool_call: '工具调用请求',
-    tool_result: '工具调用结果',
-    task_notification: '系统任务通知',
-  }
-
-  function parseTraceJSON(value?: string): unknown {
-    if (!value) return value
-    try {
-      return JSON.parse(value)
-    } catch {
-      return value
-    }
-  }
-
-  function logAgentTrace(entry: AgentTraceLogEntry): void {
-    const label = TRACE_LOG_LABELS[entry.kind] ?? entry.kind
-    const display: Record<string, unknown> = {...entry}
-    if (entry.requestJson) {
-      display.request = parseTraceJSON(entry.requestJson)
-      delete display.requestJson
-    }
-    if (entry.responseJson) {
-      display.response = parseTraceJSON(entry.responseJson)
-      delete display.responseJson
-    }
-    if (entry.arguments) {
-      display.arguments = parseTraceJSON(entry.arguments)
-    }
-    if (entry.output) {
-      display.output = parseTraceJSON(entry.output) ?? entry.output
-    }
-    console.log(`[AgentTrace][${label}]`, display)
-  }
 
   const summaryFromSession = (session: AgentSession): AgentSessionSummary => ({
     id: session.id,
@@ -457,7 +415,7 @@ export function useAgentChat() {
   }
 
   function subscribeEvents(): void {
-    if (offSessionUpdated && offTaskUpdated && offTraceLog) return
+    if (offSessionUpdated && offTaskUpdated) return
     offSessionUpdated = onAgentSessionUpdated((payload) => {
       const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
       if (sessionId && sessionId === activeSessionId.value) scheduleActiveRefresh()
@@ -467,9 +425,6 @@ export function useAgentChat() {
       const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
       if (taskId) void refreshTask(taskId)
       else void refreshTasks()
-    })
-    offTraceLog = onAgentTraceLog((payload) => {
-      if (payload) logAgentTrace(payload)
     })
   }
 
@@ -506,10 +461,8 @@ export function useAgentChat() {
     if (listRefreshTimer !== undefined) window.clearTimeout(listRefreshTimer)
     offSessionUpdated?.()
     offTaskUpdated?.()
-    offTraceLog?.()
     offSessionUpdated = undefined
     offTaskUpdated = undefined
-    offTraceLog = undefined
   })
 
   return {

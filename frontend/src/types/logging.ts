@@ -6,7 +6,7 @@ export type LogHandler = 'User' | 'System' | 'Unknown'
 // 可选筛选项与默认全选共用同一份定义，避免新增选项后默认值遗漏。
 export const logLevelOptions = ['Debug', 'Info', 'Warn', 'Error', 'Fatal'].map((value) => ({ label: value, value }))
 export const logHandlerOptions = [{ label: '用户', value: 'User' }, { label: '系统', value: 'System' }, { label: '未知', value: 'Unknown' }]
-export const logNamespaceOptions = [{ label: '系统', value: 'system' }, { label: '模组 / 开服', value: 'modDependence' }, { label: '资源环境', value: 'environment' }, { label: '联机', value: 'multiplayer' }]
+export const logNamespaceOptions = [{ label: '系统', value: 'system' }, { label: '模组 / 开服', value: 'modDependence' }, { label: '资源环境', value: 'environment' }, { label: '联机', value: 'multiplayer' }, { label: 'AI / MCP', value: 'agent' }]
 
 export interface LogEntry {
   readonly id: string

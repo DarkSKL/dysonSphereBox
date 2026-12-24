@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	agentConstant "DysonSphereBox/constant/agent"
+	"DysonSphereBox/helper/agent/audit"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 )
 
@@ -149,6 +150,7 @@ func (s *AgentService) cancelMCPTask(_ context.Context, ownerMCPID, taskID strin
 	}
 	if _, changed := s.tasks.cancel(taskID); changed {
 		s.emitTaskUpdated(taskID)
+		audit.RecordTaskCancel(s.taskSessionOwner(taskID), s.taskGroupOwner(taskID), taskID)
 	}
 	return nil
 }
@@ -182,14 +184,7 @@ func (s *AgentService) handleTaskNotification(_ context.Context, task agentMCP.T
 		status = "canceled"
 	}
 	groupID := s.taskGroupOwner(task.TaskID)
-	s.emitTraceLog(TraceLogDTO{
-		SessionID: sessionID,
-		GroupID:   groupID,
-		Kind:      "task_notification",
-		TaskID:    task.TaskID,
-		Output:    content,
-		IsError:   isError,
-	})
+	audit.RecordTaskNotification(sessionID, groupID, task.TaskID, task.Status, content, isError)
 	s.enqueueTerminalTaskNotice(sessionID, ChatMessage{
 		Role:    "notification",
 		Content: content,

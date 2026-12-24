@@ -14,6 +14,7 @@ import (
 
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
+	"DysonSphereBox/helper/agent/audit"
 	"DysonSphereBox/helper/agent/llm"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
@@ -88,8 +89,8 @@ func (state *sessionState) toDTO() SessionDTO {
 }
 
 // appendMessageLocked 追加一条消息并按上限裁剪历史。
-// 使用：runLoop/SendMessage 在持有 AgentService.mu 时调用；边界：不发送事件，不修改状态。
-func (s *AgentService) appendMessageLocked(state *sessionState, message ChatMessage) {
+// 使用：runLoop/SendMessage 在持有 AgentService.mu 时调用；边界：不发送事件，不修改状态；返回补齐 ID、时间与请求组后的消息副本。
+func (s *AgentService) appendMessageLocked(state *sessionState, message ChatMessage) ChatMessage {
 	if message.ID == "" {
 		message.ID = s.nextID("message")
 	}
@@ -104,6 +105,7 @@ func (s *AgentService) appendMessageLocked(state *sessionState, message ChatMess
 		state.messages = state.messages[len(state.messages)-agentConstant.DefaultMaxMessages:]
 	}
 	state.updatedAt = message.CreatedAt
+	return message
 }
 
 // emitSessionUpdated 发送轻量会话更新事件。
@@ -271,7 +273,7 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	}
 	groupID := s.nextID("group")
 	state.activeGroupID = groupID
-	s.appendMessageLocked(state, ChatMessage{
+	userMessage := s.appendMessageLocked(state, ChatMessage{
 		Role:    "user",
 		Content: trimmed,
 		Kind:    "user",
@@ -280,12 +282,7 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	})
 	s.mu.Unlock()
 	s.emitSessionUpdated(id)
-	s.emitTraceLog(TraceLogDTO{
-		SessionID: id,
-		GroupID:   groupID,
-		Kind:      "user_input",
-		Content:   trimmed,
-	})
+	audit.RecordUserInput(id, groupID, userMessage.ID, trimmed)
 	go s.runLoop(ctx, state)
 	return nil
 }
@@ -298,7 +295,8 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		s.failRun(state, "初始化工具环境失败："+err.Error())
 		return
 	}
-	client := llm.NewClient(s.llmConfig())
+	llmCfg := s.llmConfig()
+	client := llm.NewClient(llmCfg)
 	for round := 0; round < agentConstant.MaxToolRounds; round++ {
 		if ctx.Err() != nil {
 			s.cancelRun(state)
@@ -319,65 +317,23 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
 
-		apiErrorLogged := false
+		var apiTrace llm.TraceEvent
 		reply, err := client.CompleteTraced(ctx, history, s.llmToolDefs(), func(event llm.TraceEvent) {
-			switch event.Phase {
-			case llm.TracePhaseRequest:
-				s.emitTraceLog(TraceLogDTO{
-					SessionID:   state.id,
-					GroupID:     groupID,
-					Kind:        "api_request",
-					Round:       round + 1,
-					Model:       event.Model,
-					Endpoint:    event.Endpoint,
-					RequestJSON: event.RequestJSON,
-				})
-			case llm.TracePhaseResponse:
-				s.emitTraceLog(TraceLogDTO{
-					SessionID:    state.id,
-					GroupID:      groupID,
-					Kind:         "api_response",
-					Round:        round + 1,
-					Model:        event.Model,
-					Endpoint:     event.Endpoint,
-					HTTPStatus:   event.HTTPStatus,
-					DurationMs:   event.DurationMs,
-					ResponseJSON: event.ResponseJSON,
-					Error:        event.Error,
-					IsError:      event.Error != "",
-				})
-			case llm.TracePhaseError:
-				apiErrorLogged = true
-				s.emitTraceLog(TraceLogDTO{
-					SessionID:  state.id,
-					GroupID:    groupID,
-					Kind:       "api_error",
-					Round:      round + 1,
-					Model:      event.Model,
-					Endpoint:   event.Endpoint,
-					DurationMs: event.DurationMs,
-					Error:      event.Error,
-					IsError:    true,
-				})
+			if event.Phase == llm.TracePhaseResponse || event.Phase == llm.TracePhaseError {
+				apiTrace = event
 			}
 		})
 		if err != nil {
-			if !apiErrorLogged {
-				s.emitTraceLog(TraceLogDTO{
-					SessionID: state.id,
-					GroupID:   groupID,
-					Kind:      "api_error",
-					Round:     round + 1,
-					Error:     err.Error(),
-					IsError:   true,
-				})
-			}
 			if ctx.Err() != nil {
 				s.cancelRun(state)
 				return
 			}
+			audit.RecordAPIError(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs, err.Error())
 			s.failRun(state, err.Error())
 			return
+		}
+		if apiTrace.Phase == llm.TracePhaseResponse && apiTrace.Error == "" && apiTrace.HTTPStatus >= 200 && apiTrace.HTTPStatus < 300 {
+			audit.RecordAPIResponse(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs)
 		}
 		if len(reply.ToolCalls) == 0 {
 			content := strings.TrimSpace(reply.Content)
@@ -385,7 +341,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				content = "（模型没有返回文本内容）"
 			}
 			s.mu.Lock()
-			s.appendMessageLocked(state, ChatMessage{
+			assistantMessage := s.appendMessageLocked(state, ChatMessage{
 				Role:    "assistant",
 				Content: content,
 				Kind:    "final",
@@ -394,6 +350,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			state.status = agentConstant.StatusIdle
 			s.mu.Unlock()
 			s.emitSessionUpdated(state.id)
+			audit.RecordAssistantResponse(state.id, groupID, assistantMessage.ID, llmCfg.Model, content, round+1)
 			return
 		}
 		infos := make([]ToolCallInfo, 0, len(reply.ToolCalls))
@@ -405,7 +362,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			})
 		}
 		s.mu.Lock()
-		s.appendMessageLocked(state, ChatMessage{
+		assistantMessage := s.appendMessageLocked(state, ChatMessage{
 			Role:      "assistant",
 			Content:   reply.Content,
 			ToolCalls: infos,
@@ -415,6 +372,11 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		state.status = agentConstant.StatusCallingTool
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
+		calls := make([]audit.ToolCallSummary, 0, len(infos))
+		for _, info := range infos {
+			calls = append(calls, audit.ToolCallSummary{ID: info.ID, Name: info.Name, Arguments: info.Arguments})
+		}
+		audit.RecordAssistantToolCalls(state.id, groupID, assistantMessage.ID, llmCfg.Model, reply.Content, round+1, calls)
 
 		for callIndex, call := range reply.ToolCalls {
 			if ctx.Err() != nil {
@@ -427,16 +389,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				arguments = json.RawMessage("{}")
 			}
 			step := callIndex + 1
-			s.emitTraceLog(TraceLogDTO{
-				SessionID: state.id,
-				GroupID:   groupID,
-				Kind:      "tool_call",
-				Round:     round + 1,
-				Step:      step,
-				Name:      name,
-				CallID:    call.ID,
-				Arguments: string(arguments),
-			})
+			audit.RecordToolCall(state.id, groupID, call.ID, name, string(arguments), round+1, step)
 			toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
 			toolContext = agentMCP.WithAgentGroupID(toolContext, groupID)
 			toolStartedAt := time.Now()
@@ -462,20 +415,6 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			if callErr != nil {
 				toolError = callErr.Error()
 			}
-			s.emitTraceLog(TraceLogDTO{
-				SessionID:  state.id,
-				GroupID:    groupID,
-				Kind:       "tool_result",
-				Round:      round + 1,
-				Step:       step,
-				Name:       name,
-				CallID:     call.ID,
-				Output:     content,
-				DurationMs: toolDurationMs,
-				Error:      toolError,
-				IsError:    isError,
-				TaskID:     taskID,
-			})
 			s.mu.Lock()
 			s.appendMessageLocked(state, ChatMessage{
 				Role:       "tool",
@@ -489,6 +428,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			})
 			s.mu.Unlock()
 			s.emitSessionUpdated(state.id)
+			audit.RecordToolResult(state.id, groupID, call.ID, name, content, taskID, toolError, isError, toolDurationMs, round+1, step)
 		}
 	}
 	s.failRun(state, fmt.Sprintf("工具调用轮数超过上限（%d 轮），已终止本轮对话", agentConstant.MaxToolRounds))
@@ -535,6 +475,7 @@ func (s *AgentService) finishRun(state *sessionState) {
 // 使用：runLoop 遇到不可恢复错误或超过轮数；边界：不泄露请求头与密钥。
 func (s *AgentService) failRun(state *sessionState, message string) {
 	s.mu.Lock()
+	groupID := state.activeGroupID
 	s.appendMessageLocked(state, ChatMessage{
 		Role:    "assistant",
 		Content: "执行失败：" + message,
@@ -546,12 +487,14 @@ func (s *AgentService) failRun(state *sessionState, message string) {
 	s.lastError = message
 	s.mu.Unlock()
 	s.emitSessionUpdated(state.id)
+	audit.RecordRunFailed(state.id, groupID, message)
 }
 
 // cancelRun 追加取消提示并恢复空闲状态。
 // 使用：runLoop 检测到 ctx 取消；边界：保留已产生的消息与工具结果。
 func (s *AgentService) cancelRun(state *sessionState) {
 	s.mu.Lock()
+	groupID := state.activeGroupID
 	s.appendMessageLocked(state, ChatMessage{
 		Role:    "assistant",
 		Content: "已停止本次回复。",
@@ -561,6 +504,7 @@ func (s *AgentService) cancelRun(state *sessionState) {
 	state.status = agentConstant.StatusIdle
 	s.mu.Unlock()
 	s.emitSessionUpdated(state.id)
+	audit.RecordCanceled(state.id, groupID)
 }
 
 // buildLLMHistoryLocked 将会话消息转换为模型输入。

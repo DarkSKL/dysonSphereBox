@@ -1,0 +1,431 @@
+{
+  "version": 1,
+  "description": "DysonSphereBox MCP 工具真实用户问句评测集，按工具调用次数从简单到复杂排序。",
+  "conventions": {
+    "complexity": "完成该问句预期需要调用的工具次数（等于 expected_tool_calls 长度）。",
+    "placeholders": "arguments 中形如 <xxx> 的值表示需从上一步工具结果中获取，例如 <packageKey>、<itemId>、<planId>、<taskId>、<roomId>、<inviteCode>、<savedBlueprintItemId> 等。",
+    "ordering": "前序工具结果作为后序工具入参时，按 expected_tool_calls 顺序执行。"
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "question": "看看现在软件版本和整体状态。",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "get_app_status", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q02",
+      "question": "本地资源库里有多少 Mod、蓝图和存档？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "list_environment_overview", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q03",
+      "question": "帮我查一下本机的存档列表。",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "list_saves", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q04",
+      "question": "现在支持哪些量化数据集？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "list_datasets", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q05",
+      "question": "BepInEx 前置框架装好了吗？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "get_bepinex_status", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q06",
+      "question": "无头服务器现在是什么状态？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "get_headless_status", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q07",
+      "question": "读取无头服务器最近 80 行日志。",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "read_headless_log", "arguments": { "lines": 80 } }
+      ]
+    },
+    {
+      "id": "q08",
+      "question": "看一下开服可选的本地存档和它们的大小。",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "list_headless_archives", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q09",
+      "question": "论坛现在有什么热门帖子？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "list_forum_posts", "arguments": { "sort": "hot" } }
+      ]
+    },
+    {
+      "id": "q10",
+      "question": "在离线图鉴里搜一下“铁锭”相关的条目。",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "search_encyclopedia", "arguments": { "keyword": "铁锭" } }
+      ]
+    },
+    {
+      "id": "q11",
+      "question": "联机现在连接、房间状态怎么样？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "get_multiplayer_state", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q12",
+      "question": "系统日志采集健康吗，有没有丢日志？",
+      "complexity": 1,
+      "expected_tool_calls": [
+        { "name": "get_system_log_health", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q13",
+      "question": "我装了哪些 Mod？顺便看看有没有可用更新。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "list_installed_mods", "arguments": {} },
+        { "name": "check_mod_updates", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q14",
+      "question": "在蓝图库搜索“超市”，然后看第一个蓝图的详情。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "list_blueprints", "arguments": { "query": "超市" } },
+        { "name": "get_blueprint_detail", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q15",
+      "question": "列出本地资源库的 Mod，并查看“星际物流”这个 Mod 的详情。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "list_environment_mods", "arguments": { "query": "星际物流" } },
+        { "name": "get_mod_detail", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q16",
+      "question": "按房间人数从多到少列出公开大厅，再预览人数最多的那个房间。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "list_lobby_rooms", "arguments": { "sort": "memberCount", "order": "desc" } },
+        { "name": "resolve_room", "arguments": { "roomId": "<roomId>" } }
+      ]
+    },
+    {
+      "id": "q17",
+      "question": "图鉴里搜一下“铁锭”，再打开对应的物品条目看详情。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "search_encyclopedia", "arguments": { "keyword": "铁锭" } },
+        { "name": "get_encyclopedia_entry", "arguments": { "key": "item:iron-ingot" } }
+      ]
+    },
+    {
+      "id": "q18",
+      "question": "在 Thunderstore 搜索“物流”相关的 Mod，然后安装第一个。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "search_mods", "arguments": { "keyword": "物流", "page": 1, "pageSize": 10 } },
+        { "name": "install_mod", "arguments": { "namespace": "<namespace>", "name": "<name>" } }
+      ]
+    },
+    {
+      "id": "q19",
+      "question": "先看一下本地蓝图列表，然后在根目录新建一个“量化蓝图”文件夹。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "list_blueprints", "arguments": {} },
+        { "name": "create_blueprint_folder", "arguments": { "name": "量化蓝图", "parentId": "" } }
+      ]
+    },
+    {
+      "id": "q20",
+      "question": "看看无头服务器状态，再读它最近 100 行日志。",
+      "complexity": 2,
+      "expected_tool_calls": [
+        { "name": "get_headless_status", "arguments": {} },
+        { "name": "read_headless_log", "arguments": { "lines": 100 } }
+      ]
+    },
+    {
+      "id": "q21",
+      "question": "搜一下和生产相关的 Steam 成就，看看关联的图鉴条目，再打开其中一个条目的详情。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "search_encyclopedia_achievements", "arguments": { "keyword": "生产" } },
+        { "name": "search_encyclopedia", "arguments": { "keyword": "<achievementRelatedKeyword>" } },
+        { "name": "get_encyclopedia_entry", "arguments": { "key": "<entryKey>" } }
+      ]
+    },
+    {
+      "id": "q22",
+      "question": "在论坛搜“蓝图”相关帖子，打开第一篇看正文，再读取它的回复。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "list_forum_posts", "arguments": { "keyword": "蓝图" } },
+        { "name": "get_forum_post", "arguments": { "postId": "<postId>" } },
+        { "name": "list_forum_replies", "arguments": { "postId": "<postId>", "page": 1, "pageSize": 10 } }
+      ]
+    },
+    {
+      "id": "q23",
+      "question": "安装这个 Thunderstore Mod，查看安装进度，遇到冲突时选择覆盖并继续。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "install_mod", "arguments": { "namespace": "<namespace>", "name": "<name>" } },
+        { "name": "list_install_progress", "arguments": {} },
+        { "name": "continue_install", "arguments": { "packageKey": "<packageKey>", "action": "overwrite" } }
+      ]
+    },
+    {
+      "id": "q24",
+      "question": "检查 BepInEx 状态，没装好就安装，然后确认安装结果。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "get_bepinex_status", "arguments": {} },
+        { "name": "install_bepinex", "arguments": {} },
+        { "name": "get_bepinex_status", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q25",
+      "question": "在量化数据集里搜“增产剂”，告诉我匹配的物品，再算一个每分钟 60 个的方案。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "list_datasets", "arguments": {} },
+        { "name": "describe_dataset", "arguments": { "key": "Vanilla", "query": "增产剂", "limit": 20 } },
+        { "name": "solve_production", "arguments": { "dataset": "Vanilla", "targets": [{ "item": "增产剂", "ratePerMinute": 60 }] } }
+      ]
+    },
+    {
+      "id": "q26",
+      "question": "查看本地“星际物流”Mod 的详情，把它禁用，然后删除。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "get_mod_detail", "arguments": { "itemId": "<itemId>" } },
+        { "name": "disable_mod", "arguments": { "itemId": "<itemId>" } },
+        { "name": "delete_mod", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q27",
+      "question": "列出已安装的 Mod，卸载指定的那个，再确认剩余列表。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "list_installed_mods", "arguments": {} },
+        { "name": "uninstall_mod", "arguments": { "packageKey": "<packageKey>" } },
+        { "name": "list_installed_mods", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q28",
+      "question": "读取某篇论坛帖子的回复，回复其中一条评论，再刷新回复列表确认。",
+      "complexity": 3,
+      "expected_tool_calls": [
+        { "name": "list_forum_replies", "arguments": { "postId": "<postId>", "page": 1, "pageSize": 10 } },
+        { "name": "reply_forum_comment", "arguments": { "postId": "<postId>", "replyToReplyId": "<replyId>", "body": "感谢分享！", "bodyFormat": "markdown" } },
+        { "name": "list_forum_replies", "arguments": { "postId": "<postId>", "page": 1, "pageSize": 10 } }
+      ]
+    },
+    {
+      "id": "q29",
+      "question": "搜索 Thunderstore 上的“自动导航”Mod，选中后安装，查看进度，遇到冲突就覆盖继续。",
+      "complexity": 4,
+      "expected_tool_calls": [
+        { "name": "search_mods", "arguments": { "keyword": "自动导航", "page": 1, "pageSize": 10 } },
+        { "name": "install_mod", "arguments": { "namespace": "<namespace>", "name": "<name>" } },
+        { "name": "list_install_progress", "arguments": {} },
+        { "name": "continue_install", "arguments": { "packageKey": "<packageKey>", "action": "overwrite" } }
+      ]
+    },
+    {
+      "id": "q30",
+      "question": "在本地 Mod 列表中查找“自动导航”，查看详情，如果已启用就先禁用，再删除它。",
+      "complexity": 4,
+      "expected_tool_calls": [
+        { "name": "list_environment_mods", "arguments": { "query": "自动导航" } },
+        { "name": "get_mod_detail", "arguments": { "itemId": "<itemId>" } },
+        { "name": "disable_mod", "arguments": { "itemId": "<itemId>" } },
+        { "name": "delete_mod", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q31",
+      "question": "检查联机状态，建立连接，创建一个公共房间，然后生成邀请码。",
+      "complexity": 4,
+      "expected_tool_calls": [
+        { "name": "get_multiplayer_state", "arguments": {} },
+        { "name": "connect_multiplayer", "arguments": {} },
+        { "name": "create_room", "arguments": { "name": "周末联机", "visibility": "public", "maxMembers": 8 } },
+        { "name": "invite_room", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q32",
+      "question": "在蓝图库找到“超市”蓝图，查看详情，把它改名为“母星超市”并启用。",
+      "complexity": 4,
+      "expected_tool_calls": [
+        { "name": "list_blueprints", "arguments": { "query": "超市" } },
+        { "name": "get_blueprint_detail", "arguments": { "itemId": "<itemId>" } },
+        { "name": "rename_blueprint_item", "arguments": { "itemId": "<itemId>", "name": "母星超市" } },
+        { "name": "enable_blueprint", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q33",
+      "question": "在论坛找“蓝图分享”帖子，打开正文，看回复，并在主楼发表一条感谢回复。",
+      "complexity": 4,
+      "expected_tool_calls": [
+        { "name": "list_forum_posts", "arguments": { "keyword": "蓝图分享" } },
+        { "name": "get_forum_post", "arguments": { "postId": "<postId>" } },
+        { "name": "list_forum_replies", "arguments": { "postId": "<postId>", "page": 1, "pageSize": 10 } },
+        { "name": "reply_forum_post", "arguments": { "postId": "<postId>", "body": "学到了，感谢分享！", "bodyFormat": "markdown" } }
+      ]
+    },
+    {
+      "id": "q34",
+      "question": "查数据集、描述“绿糖”条目、求解每分钟 120 的量化方案、启动蓝图生成并保存生成结果。",
+      "complexity": 5,
+      "expected_tool_calls": [
+        { "name": "list_datasets", "arguments": {} },
+        { "name": "describe_dataset", "arguments": { "key": "Vanilla", "query": "绿糖", "limit": 20 } },
+        { "name": "solve_production", "arguments": { "dataset": "Vanilla", "targets": [{ "item": "绿糖", "ratePerMinute": 120 }] } },
+        { "name": "start_blueprint_generation", "arguments": { "planId": "<planId>", "name": "绿糖产线", "density": "standard", "mode": 1 } },
+        { "name": "save_generated_blueprint", "arguments": { "taskId": "<taskId>", "name": "绿糖产线" } }
+      ]
+    },
+    {
+      "id": "q35",
+      "question": "检查 BepInEx，若没装就安装；然后列出开服存档，启动无头服务器并确认状态。",
+      "complexity": 5,
+      "expected_tool_calls": [
+        { "name": "get_bepinex_status", "arguments": {} },
+        { "name": "install_bepinex", "arguments": {} },
+        { "name": "list_headless_archives", "arguments": {} },
+        { "name": "start_headless", "arguments": {} },
+        { "name": "get_headless_status", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q36",
+      "question": "安装失败了，帮我查系统日志健康、筛错误日志、查看安装进度和已安装 Mod，然后取消这次安装。",
+      "complexity": 5,
+      "expected_tool_calls": [
+        { "name": "get_system_log_health", "arguments": {} },
+        { "name": "query_system_logs", "arguments": { "levels": ["Error"], "page": 1, "pageSize": 20 } },
+        { "name": "list_install_progress", "arguments": {} },
+        { "name": "list_installed_mods", "arguments": {} },
+        { "name": "cancel_install", "arguments": { "packageKey": "<packageKey>" } }
+      ]
+    },
+    {
+      "id": "q37",
+      "question": "查联机状态、建立连接、浏览公开大厅、加入一个房间，并重试数据链路。",
+      "complexity": 5,
+      "expected_tool_calls": [
+        { "name": "get_multiplayer_state", "arguments": {} },
+        { "name": "connect_multiplayer", "arguments": {} },
+        { "name": "list_lobby_rooms", "arguments": { "page": 1, "pageSize": 10 } },
+        { "name": "join_room", "arguments": { "roomId": "<roomId>" } },
+        { "name": "retry_link", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q38",
+      "question": "新建“超级超市”蓝图文件夹，把指定蓝图移进去，启用它并查看详情确认。",
+      "complexity": 5,
+      "expected_tool_calls": [
+        { "name": "list_blueprints", "arguments": {} },
+        { "name": "create_blueprint_folder", "arguments": { "name": "超级超市", "parentId": "" } },
+        { "name": "move_blueprint_item", "arguments": { "itemId": "<itemId>", "targetParentId": "<folderItemId>" } },
+        { "name": "enable_blueprint", "arguments": { "itemId": "<itemId>" } },
+        { "name": "get_blueprint_detail", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q39",
+      "question": "做一轮 Mod 更新清理：检查更新、列出已安装 Mod、更新目标 Mod、查看详情、禁用旧条目并删除。",
+      "complexity": 6,
+      "expected_tool_calls": [
+        { "name": "check_mod_updates", "arguments": {} },
+        { "name": "list_installed_mods", "arguments": {} },
+        { "name": "update_mod", "arguments": { "packageKey": "<packageKey>" } },
+        { "name": "get_mod_detail", "arguments": { "itemId": "<itemId>" } },
+        { "name": "disable_mod", "arguments": { "itemId": "<itemId>" } },
+        { "name": "delete_mod", "arguments": { "itemId": "<itemId>" } }
+      ]
+    },
+    {
+      "id": "q40",
+      "question": "我要加入朋友的房间：查联机状态、建立连接、看公开大厅、用邀请码预览并加入房间、重试数据链路，结束后离开房间。",
+      "complexity": 7,
+      "expected_tool_calls": [
+        { "name": "get_multiplayer_state", "arguments": {} },
+        { "name": "connect_multiplayer", "arguments": {} },
+        { "name": "list_lobby_rooms", "arguments": { "page": 1, "pageSize": 10 } },
+        { "name": "resolve_room", "arguments": { "inviteCode": "<inviteCode>" } },
+        { "name": "join_room", "arguments": { "inviteCode": "<inviteCode>", "password": "<password>" } },
+        { "name": "retry_link", "arguments": {} },
+        { "name": "leave_room", "arguments": {} }
+      ]
+    },
+    {
+      "id": "q41",
+      "question": "从零做一张“绿糖”量化蓝图：查数据集、描述物品、求解每分钟 120 的方案、启动生成、查看生成摘要、新建文件夹、保存蓝图并启用。",
+      "complexity": 8,
+      "expected_tool_calls": [
+        { "name": "list_datasets", "arguments": {} },
+        { "name": "describe_dataset", "arguments": { "key": "Vanilla", "query": "绿糖", "limit": 20 } },
+        { "name": "solve_production", "arguments": { "dataset": "Vanilla", "targets": [{ "item": "绿糖", "ratePerMinute": 120 }] } },
+        { "name": "start_blueprint_generation", "arguments": { "planId": "<planId>", "name": "绿糖产线", "density": "standard", "mode": 1 } },
+        { "name": "get_blueprint_generation", "arguments": { "taskId": "<taskId>" } },
+        { "name": "create_blueprint_folder", "arguments": { "name": "绿糖产线", "parentId": "" } },
+        { "name": "save_generated_blueprint", "arguments": { "taskId": "<taskId>", "name": "绿糖产线", "parentId": "<folderItemId>" } },
+        { "name": "enable_blueprint", "arguments": { "itemId": "<savedBlueprintItemId>" } }
+      ]
+    },
+    {
+      "id": "q42",
+      "question": "维护无头服务器：看应用状态、查服务器状态、读日志、停服、列存档选新档、查本地 Mod、重新开服并确认状态。",
+      "complexity": 8,
+      "expected_tool_calls": [
+        { "name": "get_app_status", "arguments": {} },
+        { "name": "get_headless_status", "arguments": {} },
+        { "name": "read_headless_log", "arguments": { "lines": 120 } },
+        { "name": "stop_headless", "arguments": {} },
+        { "name": "list_headless_archives", "arguments": {} },
+        { "name": "list_environment_mods", "arguments": {} },
+        { "name": "start_headless", "arguments": {} },
+        { "name": "get_headless_status", "arguments": {} }
+      ]
+    }
+  ]
+}

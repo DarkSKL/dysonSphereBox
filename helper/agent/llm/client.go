@@ -76,8 +76,8 @@ func (c *Client) Complete(ctx context.Context, messages []Message, tools []ToolD
 	return c.CompleteTraced(ctx, messages, tools, nil)
 }
 
-// CompleteTraced 调用模型并在请求/响应阶段通过 observer 报告可打印轨迹。
-// 使用：会话循环调试日志；边界：observer 不接收 Authorization 头，请求/响应失败仍保持原错误返回语义。
+// CompleteTraced 调用模型并在响应/错误阶段通过 observer 报告诊断摘要。
+// 使用：会话循环写入系统日志摘要；边界：observer 不接收 Authorization 头、请求体或响应体，调用失败仍保持原错误返回语义。
 func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools []ToolDef, observer TraceObserver) (Message, error) {
 	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.Model) == "" {
 		return Message{}, errors.New("模型连接未配置")
@@ -103,21 +103,13 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 	if err != nil {
 		msg := fmt.Sprintf("构造模型请求失败：%v", err)
 		if observer != nil {
-			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Endpoint: endpoint, RequestJSON: string(payload), Error: msg})
+			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Endpoint: endpoint, Error: msg})
 		}
 		return Message{}, fmt.Errorf("构造模型请求失败：%w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if strings.TrimSpace(c.cfg.APIKey) != "" {
 		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.APIKey))
-	}
-	if observer != nil {
-		observer(TraceEvent{
-			Phase:       TracePhaseRequest,
-			Model:       c.cfg.Model,
-			Endpoint:    endpoint,
-			RequestJSON: string(payload),
-		})
 	}
 	startedAt := time.Now()
 	response, err := c.httpClient.Do(request)
@@ -128,12 +120,11 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 		}
 		if observer != nil {
 			observer(TraceEvent{
-				Phase:       TracePhaseError,
-				Model:       c.cfg.Model,
-				Endpoint:    endpoint,
-				DurationMs:  time.Since(startedAt).Milliseconds(),
-				RequestJSON: string(payload),
-				Error:       msg,
+				Phase:      TracePhaseError,
+				Model:      c.cfg.Model,
+				Endpoint:   endpoint,
+				DurationMs: time.Since(startedAt).Milliseconds(),
+				Error:      msg,
 			})
 		}
 		if ctx.Err() != nil {
@@ -147,25 +138,23 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 		msg := fmt.Sprintf("读取模型响应失败：%v", err)
 		if observer != nil {
 			observer(TraceEvent{
-				Phase:        TracePhaseResponse,
-				Model:        c.cfg.Model,
-				Endpoint:     endpoint,
-				HTTPStatus:   response.StatusCode,
-				ResponseJSON: string(raw),
-				DurationMs:   time.Since(startedAt).Milliseconds(),
-				Error:        msg,
+				Phase:      TracePhaseResponse,
+				Model:      c.cfg.Model,
+				Endpoint:   endpoint,
+				HTTPStatus: response.StatusCode,
+				DurationMs: time.Since(startedAt).Milliseconds(),
+				Error:      msg,
 			})
 		}
 		return Message{}, fmt.Errorf("读取模型响应失败：%w", err)
 	}
 	if observer != nil {
 		observer(TraceEvent{
-			Phase:        TracePhaseResponse,
-			Model:        c.cfg.Model,
-			Endpoint:     endpoint,
-			ResponseJSON: string(raw),
-			HTTPStatus:   response.StatusCode,
-			DurationMs:   time.Since(startedAt).Milliseconds(),
+			Phase:      TracePhaseResponse,
+			Model:      c.cfg.Model,
+			Endpoint:   endpoint,
+			HTTPStatus: response.StatusCode,
+			DurationMs: time.Since(startedAt).Milliseconds(),
 		})
 	}
 	if len(raw) > maxResponseBytes {
