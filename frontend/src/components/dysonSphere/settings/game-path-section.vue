@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {FolderOpen, Save, ScanSearch} from '@lucide/vue'
+import {FolderOpen, Play, Save, ScanSearch} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, onMounted, ref, watch} from 'vue'
 import {
@@ -8,6 +8,7 @@ import {
   gameDirectoryLoaded,
   gameDirectoryStored,
   loadGameDirectory,
+  openGame,
   saveGameDirectory,
   selectGameDirectory,
 } from '../../../pages/services/dysonSphere/game'
@@ -22,7 +23,8 @@ const loadError = ref('')
 const isSaving = ref(false)
 const isSelecting = ref(false)
 const isDetecting = ref(false)
-const isBusy = computed(() => isSaving.value || isSelecting.value || isDetecting.value)
+const isLaunching = ref(false)
+const isBusy = computed(() => isSaving.value || isSelecting.value || isDetecting.value || isLaunching.value)
 
 // =============== 目录状态归纳 ===============
 // 说明：区分加载中、有效、已保存但失效（例如游戏被移动或卸载）、未配置四种状态。
@@ -120,6 +122,22 @@ const handleDetect = async (): Promise<void> => {
     isDetecting.value = false
   }
 }
+
+// =============== 启动游戏 ===============
+// 说明：仅在已保存游戏目录有效且没有未保存修改时可用；启动后不等待游戏退出。
+// 边界：后端负责校验 DSPGAME.exe 与记录失败原因，前端只展示结果提示。
+const handleLaunch = async (): Promise<void> => {
+  if (state.value !== 'ready' || hasPendingChange.value || isBusy.value) return
+  isLaunching.value = true
+  try {
+    const result = await openGame()
+    message.success(result.message || '已启动戴森球计划游戏。')
+  } catch (error) {
+    message.error(`启动游戏失败：${formatErrorMessage(error)}`)
+  } finally {
+    isLaunching.value = false
+  }
+}
 </script>
 
 <template>
@@ -162,6 +180,17 @@ const handleDetect = async (): Promise<void> => {
         <ScanSearch :size="15" :stroke-width="1.8" />
       </template>
       自动获取
+    </n-button>
+    <n-button
+      type="primary"
+      :disabled="state !== 'ready' || hasPendingChange || (isBusy && !isLaunching)"
+      :loading="isLaunching"
+      @click="handleLaunch"
+    >
+      <template #icon>
+        <Play :size="15" :stroke-width="1.8" />
+      </template>
+      启动游戏
     </n-button>
     <template #hint>{{ hint.text }}</template>
   </SettingsSection>

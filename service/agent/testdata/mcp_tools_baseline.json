@@ -461,6 +461,18 @@
     }
   },
   {
+    "name": "open_game",
+    "description": "启动已保存游戏目录中的 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出",
+    "domain": "mod",
+    "readOnly": false,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
     "name": "start_headless",
     "description": "启动 Nebula 无头服务器，前置条件不满足时返回现有错误",
     "domain": "mod",

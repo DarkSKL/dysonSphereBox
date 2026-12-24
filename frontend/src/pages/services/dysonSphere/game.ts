@@ -6,15 +6,16 @@
 import {computed, ref} from 'vue'
 import {SelectDysonSphereDirectory} from '../../../../wailsjs/go/main/App'
 import {GetLatestVersion, GetStatus, Install, Uninstall} from '../../../../wailsjs/go/modDependence/BepInExService'
-import {contract} from '../../../../wailsjs/go/models'
+import {contract, system} from '../../../../wailsjs/go/models'
 import {GetConfig, SetConfig} from '../../../../wailsjs/go/system/ConfigurationService'
-import {CheckDysonSphereExe, LoadOrInitDysonSphereExe} from '../../../../wailsjs/go/system/EnvironmentService'
+import {CheckDysonSphereExe, LoadOrInitDysonSphereExe, OpenDysonSphereGame} from '../../../../wailsjs/go/system/EnvironmentService'
 
 const GAME_CONFIG_GROUP = 'Game'
 const GAME_CONFIG_KEY = 'StartupFilePath'
 
 export type BepInExStatus = contract.BepInExStatus
 export type BepInExPackage = contract.BepInExPackage
+export type GameLaunchResult = system.GameLaunchResult
 
 export type GameDirSelectResult =
   | {readonly status: 'cancelled'}
@@ -83,6 +84,13 @@ export async function detectGameDirectory(): Promise<string> {
   storedGameDir.value = path
   configuredGameDir.value = path
   return path
+}
+
+// openGame 启动已保存游戏目录中的戴森球计划游戏本体。
+// 说明：后端直接启动 DSPGAME.exe 且不等待游戏退出；调用前应确认 configuredGameDir 非空。
+export function openGame(): Promise<GameLaunchResult> {
+  assertDesktopBridge()
+  return OpenDysonSphereGame()
 }
 
 // =============== BepInEx ===============

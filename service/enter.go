@@ -73,15 +73,16 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
 	// 说明：AI 助手复用 Wails 绑定的同一批业务服务实例，保持 plan 快照与生成状态一致。
 	ServiceGroupApp.AgentServiceGroup.AgentService.Deps = agent.Dependencies{
-		Factory:     &ServiceGroupApp.FactoryServiceGroup.FactoryService,
-		Marketplace: &ServiceGroupApp.ModDependenceServiceGroup.MarketplaceService,
-		Installer:   &ServiceGroupApp.ModDependenceServiceGroup.InstallerService,
-		Headless:    &ServiceGroupApp.ModDependenceServiceGroup.HeadlessService,
-		BepInEx:     &ServiceGroupApp.ModDependenceServiceGroup.BepInExService,
-		Environment: &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
-		Multiplayer: &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
-		Logs:        &ServiceGroupApp.SystemServiceGroup.LogService,
-		Forum:       &ServiceGroupApp.ForumServiceGroup.ForumService,
+		Factory:           &ServiceGroupApp.FactoryServiceGroup.FactoryService,
+		Marketplace:       &ServiceGroupApp.ModDependenceServiceGroup.MarketplaceService,
+		Installer:         &ServiceGroupApp.ModDependenceServiceGroup.InstallerService,
+		Headless:          &ServiceGroupApp.ModDependenceServiceGroup.HeadlessService,
+		BepInEx:           &ServiceGroupApp.ModDependenceServiceGroup.BepInExService,
+		Environment:       &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
+		Multiplayer:       &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
+		Logs:              &ServiceGroupApp.SystemServiceGroup.LogService,
+		SystemEnvironment: &ServiceGroupApp.SystemServiceGroup.EnvironmentService,
+		Forum:             &ServiceGroupApp.ForumServiceGroup.ForumService,
 	}
 	services = append(services, ServiceGroupApp.AgentServiceGroup.RegisterServices()...)
 	return services

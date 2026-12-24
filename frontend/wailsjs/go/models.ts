@@ -12192,6 +12192,22 @@ export namespace system {
 	        this.key = source["key"];
 	    }
 	}
+	export class GameLaunchResult {
+	    started: boolean;
+	    processId: number;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameLaunchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.started = source["started"];
+	        this.processId = source["processId"];
+	        this.message = source["message"];
+	    }
+	}
 	export class LogHealth {
 	    file: diagnostics.Health;
 	    indexError: string;

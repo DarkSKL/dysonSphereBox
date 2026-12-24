@@ -49,6 +49,8 @@ type Dependencies struct {
 	Multiplayer *multiplayer.MultiplayerService
 	// Logs 职责：系统日志查询与健康服务；使用：系统日志只读工具；边界：不执行删除、导出或打开目录等副作用操作。
 	Logs *system.LogService
+	// SystemEnvironment 职责：游戏安装目录校验与游戏本体启动服务；使用：open_game 工具；边界：不处理资源库 Mod、蓝图或存档管理。
+	SystemEnvironment *system.EnvironmentService
 	// Forum 职责：社区论坛业务服务；使用：论坛帖子/回复只读查询与帖子/评论回复写入；边界：不执行发帖、举报、删除或本地文件操作。
 	Forum *forum.ForumService
 }
