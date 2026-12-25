@@ -8,6 +8,7 @@
 
 - 项目主页：<https://gitee.com/Dark-Skl/dyson-sphere-box>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
+- 开发者文档：[Code Wiki](code-wiki/README.md)
 
 ## 当前重点
 
