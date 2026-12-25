@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {AlertCircle, ChevronRight, Orbit} from '@lucide/vue'
-import {computed, nextTick, onDeactivated, ref, watch} from 'vue'
+import {computed, onDeactivated, ref} from 'vue'
 import PlanetDetail from '../../components/dysonSphere/seed/planet-detail.vue'
 import ResourceSummary from '../../components/dysonSphere/seed/resource-summary.vue'
 import RuleEditor from '../../components/dysonSphere/seed/rule-editor.vue'
@@ -9,6 +9,7 @@ import {useSeedSearch, type Mode} from '../../composables/dysonSphere/useSeedSea
 import SeedForm from '../../components/dysonSphere/seed/seed-form.vue'
 import StarList from '../../components/dysonSphere/seed/star-list.vue'
 import {useSeedFinder} from '../../composables/dysonSphere/useSeedFinder'
+import {useSeedSectionNavigation} from '../../composables/dysonSphere/useSeedSectionNavigation'
 import {ENGINE_VERSION, PROTOCOL_VERSION, RULE_VERSION, formatSeed, type RuleDraft, type SearchHit, type SearchPlan} from '../../packages/DSP-Seed-Finder/index'
 import {describeParams} from '../services/dysonSphere/seed-presentation'
 
@@ -24,16 +25,7 @@ const active = ref<Mode | null>(null)
 const searches = {star: useSeedSearch('star', active), galaxy: useSeedSearch('galaxy', active)}
 const modes = ['star', 'galaxy'] as const
 const titles = {star: '找恒星', galaxy: '找星系'}
-const root = ref<HTMLElement>()
-const offsets = {star: 0, galaxy: 0, viewer: 0}
-// 三个标签共用工作区滚动容器；从长列表进入详情时回到顶部，返回时恢复列表位置。
-watch(tab, async (next, previous) => {
-  const scroller = root.value?.closest('.app-route-scroll')
-  if (!scroller) return
-  offsets[previous] = scroller.scrollTop
-  await nextTick()
-  scroller.scrollTop = offsets[next]
-})
+const {viewport, showingResults, slideStyle, moveTo, onWheel, onKeydown, onTouchStart, onTouchEnd} = useSeedSectionNavigation(tab)
 const {
   seedText,
   paramDraft,
@@ -95,17 +87,34 @@ function updateRuleDraft(value: RuleDraft): void {
   ruleDraft.value = value
 }
 
+// =============== 条件与结果导航 ===============
+// 搜索和查看按钮从结果屏顶部开始展示，手势翻页则保留屏内滚动位置。
+function showResults(mode: typeof tab.value): void {
+  void moveTo(mode, true, true)
+}
+
+function showConditions(): void {
+  void moveTo(tab.value, false)
+}
+
+// 本地校验通过并开始生成后进入结果区，输入错误仍在表单旁提示。
+function viewGalaxy(): void {
+  void submitGalaxy()
+  if (singleLoading.value) showResults('viewer')
+}
+
 function viewHit(hit: SearchHit, plan: SearchPlan): void {
-  offsets.viewer = 0
   viewerTab.value = plan.mode === 'star' ? 'stars' : 'resources'
   tab.value = 'viewer'
   openHit(hit, plan)
+  showResults('viewer')
 }
 
 // 恒星筛选只影响详细列表；资源总览始终显示整个星系的汇总。
 function applyViewerFilter(): void {
   viewerTab.value = 'stars'
   void finder.applyRuleToCurrent()
+  if (filterLoading.value) showResults('viewer')
 }
 
 function updateOnlyMatched(value: boolean): void {
@@ -119,7 +128,7 @@ function updateOnlyMatched(value: boolean): void {
   <!-- * 交互：种子输入/随机/复制、参数选择、规则编辑、单查筛选、批量暂停/继续/取消/重试与命中查看 -->
   <!-- * 依赖：packages/DSP-Seed-Finder 公开入口、seed-repository 与 useSeedFinder -->
   <!-- * 边界：只保存搜索档案，不读写游戏存档；切换标签继续搜索，离开工作区暂停 -->
-  <div ref="root" class="seed-page">
+  <div class="seed-page">
     <header class="seed-header">
       <div class="seed-heading">
         <h1>地图种子</h1>
@@ -136,10 +145,19 @@ function updateOnlyMatched(value: boolean): void {
       <n-tab v-for="mode in modes" :key="mode" :name="mode">{{ titles[mode] }}{{ active === mode ? ' · 搜索中' : '' }}</n-tab>
       <n-tab name="viewer">星系查看</n-tab>
     </n-tabs>
+    <!-- ~ 整屏查询与结果 -->
+    <!-- * 交互：同一条轨道上下平移，每次对齐一屏；较长内容可在屏内滚动 -->
+    <div ref="viewport" class="seed-viewport" :style="slideStyle"
+      @wheel="onWheel" @keydown="onKeydown" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
     <SearchPanel v-for="mode in modes" v-show="tab === mode" :key="mode" :mode="mode" :search="searches[mode]"
-      :blocked="!!active && active !== mode" :viewer-busy="!canSubmitSingle" @open="viewHit" @copy="copySeedValue" />
-    <div v-show="tab === 'viewer'" class="seed-layout mt-4">
-      <aside class="seed-controls" aria-label="种子查询与搜索条件">
+      :showing-results="showingResults[mode]"
+      :blocked="!!active && active !== mode" :viewer-busy="!canSubmitSingle" @open="viewHit" @copy="copySeedValue"
+      @show-results="showResults(mode)" @show-conditions="showConditions" />
+    <div v-show="tab === 'viewer'" class="seed-track" :class="{'is-results': showingResults.viewer}">
+      <!-- ~ 星系查询条件 -->
+      <!-- * 交互：提交种子或应用筛选后，滚动到下方查看结果 -->
+      <section id="seed-conditions-viewer" class="seed-stage seed-controls" tabindex="-1"
+        :inert="showingResults.viewer" aria-label="种子查询与搜索条件">
         <SeedForm
           :seed-text="seedText"
           :params="paramDraft"
@@ -151,7 +169,7 @@ function updateOnlyMatched(value: boolean): void {
           @update:param="updateParam"
           @random="randomizesSeed"
           @copy="copyCurrentSeed"
-          @submit="submitGalaxy"
+          @submit="viewGalaxy"
         />
         <RuleEditor
           :draft="ruleDraft"
@@ -168,9 +186,19 @@ function updateOnlyMatched(value: boolean): void {
           @clear="clearRuleDraft"
           @clear-filter="clearAppliedFilter"
         />
-      </aside>
+        <div v-if="galaxy || singleLoading" class="viewer-condition-actions">
+          <n-button size="small" @click="showResults('viewer')">查看结果</n-button>
+        </div>
+      </section>
 
-      <main class="seed-workspace" aria-label="星系查看结果">
+      <!-- ~ 星系查看结果 -->
+      <!-- * 说明：独立展示查询状态、资源总览和恒星详情 -->
+      <section id="seed-results-viewer" class="seed-stage seed-results seed-workspace" tabindex="-1"
+        :inert="!showingResults.viewer" aria-label="星系查看结果">
+        <header class="viewer-result-heading">
+          <h2>星系查看结果</h2>
+          <n-button size="small" @click="showConditions">返回条件</n-button>
+        </header>
         <div v-if="galaxy" class="viewer-toolbar">
           <div class="viewer-title-row">
             <h2 class="type-mono">{{ formatSeed(galaxy.seed) }}</h2>
@@ -193,6 +221,13 @@ function updateOnlyMatched(value: boolean): void {
           </div>
           <n-button size="tiny" :disabled="!canSubmitSingle" @click="submitGalaxy">重试</n-button>
         </div>
+        <div v-if="filterError" class="workspace-error" role="alert">
+          <AlertCircle :size="16" />
+          <div class="error-copy">
+            <b>无法筛选当前星系</b>
+            <p>{{ filterError }}</p>
+          </div>
+        </div>
 
         <div v-if="!galaxy && singleLoading" class="workspace-state" aria-busy="true" aria-label="正在加载并生成星系">
           <n-skeleton :sharp="false" height="210px" />
@@ -201,7 +236,7 @@ function updateOnlyMatched(value: boolean): void {
         <div v-else-if="!galaxy" class="workspace-state">
           <Orbit :size="32" />
           <h2>输入种子开始查看</h2>
-          <p>在左侧填写 1 至 8 位种子并点击“查看星系”，即可离线查看恒星、行星与估算资源。也可以先添加规则，再按区间搜索种子。</p>
+          <p>在上方填写 1 至 8 位种子并点击“查看星系”，即可离线查看恒星、行星与估算资源。</p>
         </div>
 
         <!-- ~ 星系查看子标签 -->
@@ -231,17 +266,17 @@ function updateOnlyMatched(value: boolean): void {
           </div>
         </template>
 
-      </main>
+      </section>
+    </div>
     </div>
 
     <footer class="seed-footer">
       <span>所有计算均在本地专用 Worker 中完成，不上传种子或参数。</span>
-      <button type="button" @click="sourceOpen = true">数据来源与版本<ChevronRight :size="13" /></button>
     </footer>
 
     <!-- ~ 来源与许可说明 -->
     <!-- * 说明：提供本地算法包版本、来源边界、能力限制和随包许可位置 -->
-    <!-- * 交互：从页头或页脚打开，关闭后保留当前星图与草稿 -->
+    <!-- * 交互：从页头打开，关闭后保留当前星图与草稿 -->
     <!-- * 边界：不宣称已核实精确上游构建提交，不访问外部网络 -->
     <n-modal v-model:show="sourceOpen" preset="card" title="地图种子计算来源" class="seed-source-modal" style="width: min(560px, calc(100vw - 32px))">
       <dl class="source-properties">
@@ -259,20 +294,45 @@ function updateOnlyMatched(value: boolean): void {
 </template>
 
 <style scoped lang="scss">
-.seed-page { container: seed-finder / inline-size; min-height: 100%; box-sizing: border-box; padding: 14px var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
-.seed-tabs { position: sticky; top: 0; z-index: 5; background: var(--ds-bg-panel); }
+/* 工作区只裁切轨道，超出单屏的内容由各屏自行滚动。 */
+:global(.app-route-scroll:has(> .seed-page)) { overflow: clip; scrollbar-gutter: auto; }
+.seed-page { container: seed-finder / inline-size; display: flex; height: 100%; flex-direction: column; box-sizing: border-box; padding: 14px var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
+.seed-header, .seed-tabs, .seed-footer { flex: 0 0 auto; }
+.seed-tabs { background: var(--ds-bg-panel); }
+.seed-viewport { flex: 1 1 0; min-height: 0; overflow: clip; }
+.seed-viewport :deep(.seed-track) {
+  height: 100%;
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--seed-slide-duration) cubic-bezier(0.645, 0.045, 0.355, 1);
+}
+.seed-viewport :deep(.seed-track.is-results) { transform: translate3d(0, -100%, 0); }
+.seed-viewport :deep(.seed-stage) {
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-block: 16px;
+}
+.seed-viewport :deep(.seed-stage:focus) { outline: none; }
+@media (prefers-reduced-motion: reduce) {
+  .seed-viewport :deep(.seed-track) { transition: none; }
+}
 .seed-header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--ds-border-subtle); padding-bottom: 10px; }
 .seed-heading { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 7px; }
 h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .header-tag { border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 0 5px; color: var(--ds-text-muted); font-size: 10px; line-height: 1.6; }
 .header-version { color: var(--ds-text-muted); font-size: 10px; }
-.source-link, .seed-footer button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; border: 0; padding: 0; background: transparent; color: var(--ds-text-muted); font-size: 12px; cursor: pointer; }
-.source-link:hover, .seed-footer button:hover { color: var(--ds-text-primary); }
-.source-link:focus-visible, .seed-footer button:focus-visible, .text-link:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 2px; }
-.seed-layout { display: grid; grid-template-columns: minmax(300px, 350px) minmax(0, 1fr); align-items: start; gap: 22px; }
-.seed-controls { display: flex; min-width: 0; flex-direction: column; gap: 16px; }
+.source-link { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; border: 0; padding: 0; background: transparent; color: var(--ds-text-muted); font-size: 12px; cursor: pointer; }
+.source-link:hover { color: var(--ds-text-primary); }
+.source-link:focus-visible, .text-link:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 2px; }
+.seed-page :deep(.seed-results) { border-top: 1px solid var(--ds-border-default); }
+.seed-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; align-items: start; gap: 16px 22px; }
+.viewer-condition-actions { grid-column: 1 / -1; justify-self: end; }
 .seed-workspace { display: flex; min-width: 0; flex-direction: column; gap: 14px; }
-.viewer-toolbar { border-top: 1px solid var(--ds-border-default); padding-top: 10px; }
+.viewer-result-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.viewer-result-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.viewer-toolbar { border-top: 1px solid var(--ds-border-subtle); padding-top: 10px; }
 .viewer-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; }
 .viewer-title-row h2 { margin: 0; font-size: 18px; font-weight: 600; }
 .filter-badge, .stale-badge, .loading-badge { border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 0 5px; font-size: 10px; line-height: 1.6; }
@@ -291,14 +351,26 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .workspace-state { display: flex; min-height: 240px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--ds-text-muted); text-align: center; }
 .workspace-state h2 { margin: 0; color: var(--ds-text-primary); font-size: 15px; }
 .workspace-state p { max-width: 380px; margin: 0; font-size: 12px; line-height: 1.7; }
-.viewer-grid { --seed-viewer-list-max-height: 520px; display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); align-items: start; gap: 20px; transition: opacity 120ms; }
+.viewer-grid {
+  display: grid;
+  min-height: 160px;
+  flex: 1 1 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  transition: opacity 120ms;
+}
 .viewer-loading { opacity: 0.62; }
-.seed-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; border-top: 1px solid var(--ds-border-subtle); padding-top: 14px; color: var(--ds-text-muted); font-size: 12px; }
+.seed-footer { margin-top: 24px; border-top: 1px solid var(--ds-border-subtle); padding-top: 14px; color: var(--ds-text-muted); font-size: 12px; }
 .source-properties { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 9px 12px; margin: 0 0 16px; font-size: 12px; line-height: 1.6; }
 .source-properties dt { color: var(--ds-text-secondary); }
 .source-properties dd { margin: 0; color: var(--ds-text-primary); overflow-wrap: anywhere; }
 .source-note { margin: 0; color: var(--ds-text-secondary); font-size: 12px; line-height: 1.8; }
 .type-mono { font-family: var(--ds-font-mono); }
-@container seed-finder (max-width: 860px) { .seed-layout { grid-template-columns: 1fr; } .viewer-grid { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); } }
-@container seed-finder (max-width: 620px) { .viewer-grid { grid-template-columns: 1fr; } .seed-footer { align-items: flex-start; flex-direction: column; } }
+/* 按应用视口宽度切换三列，不受侧栏宽度或结果区内边距影响。 */
+@media (max-width: 720px) {
+  .viewer-grid { flex: 0 0 auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .viewer-grid :deep(.star-panel) { max-height: 45dvh; }
+}
+@container seed-finder (max-width: 620px) { .seed-controls { grid-template-columns: 1fr; } }
 </style>

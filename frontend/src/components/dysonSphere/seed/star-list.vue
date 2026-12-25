@@ -74,13 +74,13 @@ const emit = defineEmits<{
 </template>
 
 <style scoped lang="scss">
-.star-panel { display: flex; min-height: 0; flex-direction: column; border-top: 1px solid var(--ds-border-default); padding-top: 10px; }
-.star-list-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.star-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: auto; border-top: 1px solid var(--ds-border-default); padding-top: 10px; }
+.star-list-header { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-bottom: 8px; }
 .star-list-heading { display: flex; align-items: baseline; gap: 8px; }
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .star-count { color: var(--ds-text-muted); font-family: var(--ds-font-mono); font-size: 11px; }
 .matched-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-text-secondary); font-size: 12px; white-space: nowrap; }
-.star-list { display: flex; max-height: var(--seed-viewer-list-max-height, 520px); flex-direction: column; gap: 2px; overflow: auto; padding-right: 2px; }
+.star-list { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 2px; overflow: auto; padding-right: 2px; }
 .star-row { display: flex; width: 100%; align-items: center; gap: 9px; border: 0; border-left: 2px solid transparent; padding: 7px 8px; background: transparent; color: var(--ds-text-primary); text-align: left; cursor: pointer; transition: background-color 120ms, border-color 120ms; }
 .star-row:hover { background: var(--ds-hover-bg); }
 .star-row:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: -2px; }

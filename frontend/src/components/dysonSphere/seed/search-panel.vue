@@ -10,13 +10,21 @@ import SeedForm from './seed-form.vue'
 
 // =============== 当前标签的搜索状态 ===============
 // 每个标签固定对应一份搜索状态，查看命中时始终使用已保存参数。
-const props = defineProps<{mode: Mode; search: ReturnType<typeof useSeedSearch>; blocked: boolean; viewerBusy: boolean}>()
+const props = defineProps<{
+  mode: Mode
+  search: ReturnType<typeof useSeedSearch>
+  blocked: boolean
+  viewerBusy: boolean
+  showingResults: boolean
+}>()
 const emit = defineEmits<{
   (event: 'open', hit: SearchHit, plan: SearchPlan): void
   (event: 'copy', seed: number): void
+  (event: 'show-results'): void
+  (event: 'show-conditions'): void
 }>()
 const {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
-  saving, done, error, select, remove, save, run, pause, cancel, reset} = props.search
+  saving, done, error, runError, select, remove, save, run, pause, cancel, reset} = props.search
 const galaxy = props.mode === 'galaxy'
 const locked = computed(() => running.value || !ready.value)
 const checked = computed(() => current.value ? current.value.next - current.value.plan.start : 0)
@@ -32,6 +40,12 @@ const conditionsOpen = ref(false)
 watch(locked, (value) => {
   if (value) conditionsOpen.value = false
 })
+
+// 搜索成功启动后直接进入结果区；校验失败时留在表单旁显示原因。
+function startSearch(resume = false): void {
+  run(resume)
+  if (running.value) emit('show-results')
+}
 
 function compareLabel(value: string): string {
   return comparisons.find((item) => item.value === value)?.label ?? value
@@ -66,7 +80,9 @@ function groupKey(group: object): number {
 <template>
   <!-- ~ 搜索配置 -->
   <!-- * 交互：读取、保存或删除搜索档案；在两栏内调整游戏参数和搜索范围 -->
-  <section class="search-panel">
+  <section class="seed-track search-panel" :class="{'is-results': props.showingResults}">
+    <section :id="`seed-conditions-${props.mode}`" class="seed-stage search-conditions" tabindex="-1"
+      :inert="props.showingResults" aria-label="搜索参数与条件">
     <div class="profile-bar">
       <h2>搜索档案</h2>
       <n-select class="profile-select" :value="current?.id" :options="options" placeholder="选择已保存档案" size="small" filterable
@@ -158,29 +174,37 @@ function groupKey(group: object): number {
       </n-modal>
     </div>
 
-    <!-- ~ 搜索操作与结果 -->
-    <!-- * 边界：续搜采用原档案条件，点击种子查看详情，复制为独立操作 -->
-    <div class="results">
-      <div class="search-actions">
+    <!-- ~ 搜索操作 -->
+    <!-- * 边界：续搜采用原档案条件，提交校验失败时保留输入 -->
+    <div class="search-actions">
+      <span v-if="blocked">请先暂停另一标签页中的搜索</span>
+      <n-button v-if="current" size="small" @click="emit('show-results')">查看结果</n-button>
+      <template v-if="!running">
+        <n-button type="primary" size="small" :disabled="locked || blocked" @click="startSearch()">新建并搜索</n-button>
+        <n-button v-if="current && !done && !current.cancelled" size="small" :disabled="locked || blocked" @click="startSearch(true)">按原档案续搜</n-button>
+      </template>
+    </div>
+      <p v-if="error" role="alert">{{ error }}</p>
+    </section>
+
+    <!-- ~ 搜索结果 -->
+    <!-- * 说明：独立展示搜索进度和已提交命中；点击种子进入星系查看 -->
+    <section :id="`seed-results-${props.mode}`" class="seed-stage seed-results results" tabindex="-1"
+      :inert="!props.showingResults" aria-label="搜索结果">
+      <div class="result-title">
+        <h2>搜索结果<span v-if="current"> · {{ current.totalHits }} 个种子</span></h2>
+        <template v-if="current">
+          <span>{{ running ? '搜索中' : done ? '已完成' : current.cancelled ? '已取消' : '已暂停' }}</span>
+          <span class="type-mono">{{ checked }} / {{ total }}</span>
+        </template>
         <template v-if="running">
           <n-button type="primary" size="small" @click="pause">暂停</n-button>
           <n-button size="small" @click="cancel">取消搜索</n-button>
         </template>
-        <template v-else>
-          <n-button type="primary" size="small" :disabled="locked || blocked" @click="run()">新建并搜索</n-button>
-          <n-button v-if="current && !done && !current.cancelled" size="small" :disabled="locked || blocked" @click="run(true)">按原档案续搜</n-button>
-        </template>
-        <span v-if="blocked">请先暂停另一标签页中的搜索</span>
+        <n-button size="small" @click="emit('show-conditions')">返回条件</n-button>
       </div>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <!-- ~ 已提交结果 -->
-      <!-- * 说明：仅显示与档案进度一致的结果；星系命中只显示种子，点击查看完整星系 -->
+      <p v-if="runError" role="alert">{{ runError }}</p>
       <template v-if="current">
-        <div class="result-title">
-          <h2>搜索结果 · {{ current.totalHits }} 个种子</h2>
-          <span>{{ running ? '搜索中' : done ? '已完成' : current.cancelled ? '已取消' : '已暂停' }}</span>
-          <span class="type-mono">{{ checked }} / {{ total }}</span>
-        </div>
         <n-progress type="line" :percentage="Math.floor(checked * 100 / total)" :show-indicator="false" />
         <p>本机档案 · {{ current.name }} · {{ formatSeed(current.plan.start) }}–{{ formatSeed(current.plan.end) }}</p>
         <p v-if="!current.totalHits">{{ done ? '区间内没有匹配的种子，可调整筛选条件后重新搜索。' : '暂无命中结果' }}</p>
@@ -198,12 +222,13 @@ function groupKey(group: object): number {
         </div>
       </template>
       <p v-else>开始搜索后，命中的种子会显示在这里。</p>
-    </div>
+    </section>
   </section>
 </template>
 
 <style scoped lang="scss">
-.search-panel { display: grid; gap: 18px; padding-top: 16px; font-size: 13px; }
+.search-panel { font-size: 13px; }
+.search-conditions { display: grid; align-content: start; gap: 18px; }
 h2 { margin: 0; font-size: 15px; font-weight: 600; }
 p { margin: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
 .profile-bar, .section-heading, .group-count, .search-actions, .result-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -233,7 +258,7 @@ p { margin: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
 .nearby-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 144px)); gap: 8px; }
 .nearby-settings label { display: grid; gap: 4px; }
 .search-actions { justify-content: flex-end; }
-.result-title { border-top: 1px solid var(--ds-border-subtle); padding-top: 12px; }
+.results { align-content: start; }
 .result-title h2 { margin-right: auto; }
 .result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr)); gap: 8px; }
 .result-cell { display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 4px; border: 1px solid var(--ds-border-subtle); border-radius: 4px; background: var(--ds-bg-panel); }

@@ -32,15 +32,17 @@ const emit = defineEmits<{
   <!-- * 说明：恒星摘要 + 行星标签 + 选中行星参数与资源明细 -->
   <!-- * 交互：点击行星标签切换当前行星，不触发重新计算 -->
   <!-- * 边界：没有选中恒星时显示引导空态；无行星时保留恒星摘要 -->
-  <div v-if="!props.star" class="detail-empty">
-    <Orbit :size="24" />
-    <span>生成或打开一个种子后，在这里查看恒星与行星详情</span>
-  </div>
-  <section v-else class="detail-panel" aria-label="恒星与行星详情">
-    <header class="star-summary">
+  <section class="detail-panel" aria-label="恒星与行星详情">
+    <section class="detail-column" aria-labelledby="seed-star-details-title" tabindex="0">
+      <h2 id="seed-star-details-title" class="column-heading">恒星详情</h2>
+      <div v-if="!props.star" class="detail-empty">
+        <Orbit :size="24" />
+        <span>选择一颗恒星后查看详情</span>
+      </div>
+      <div v-else class="star-summary">
       <div class="star-title-row">
         <div>
-          <h2>{{ props.star.name }}</h2>
+          <h3 class="star-name">{{ props.star.name }}</h3>
           <p class="star-subtitle">恒星 #{{ props.star.index + 1 }} · {{ describeStarType(props.star.type, props.star.spectr) }} · {{ spectrLabels[props.star.spectr] }} 光谱</p>
         </div>
         <span class="type-tag">{{ describeStarType(props.star.type, props.star.spectr) }}</span>
@@ -54,9 +56,16 @@ const emit = defineEmits<{
         <div><dt>年龄 / 寿命</dt><dd class="type-mono">{{ formatDecimal(props.star.age, 1) }} / {{ formatDecimal(props.star.lifetime, 1) }}</dd></div>
       </dl>
       <div class="position-line type-mono">坐标 {{ props.star.position.map((axis) => formatDecimal(axis, 3)).join(' / ') }}</div>
-    </header>
+      </div>
+    </section>
 
-    <div v-if="props.star.planets.length === 0" class="planet-empty">
+    <section class="detail-column" aria-labelledby="seed-planet-data-title" tabindex="0">
+      <h2 id="seed-planet-data-title" class="column-heading">行星数据</h2>
+      <div v-if="!props.star" class="detail-empty">
+        <Orbit :size="24" />
+        <span>选择一颗恒星后查看行星</span>
+      </div>
+    <div v-else-if="props.star.planets.length === 0" class="planet-empty">
       <AlertCircle :size="16" />
       <span>该恒星没有行星</span>
     </div>
@@ -129,22 +138,25 @@ const emit = defineEmits<{
         </div>
       </div>
     </template>
+    </section>
   </section>
 </template>
 
 <style scoped lang="scss">
-.detail-empty { display: flex; min-height: 260px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--ds-text-muted); font-size: 13px; text-align: center; }
-.detail-panel { border-top: 1px solid var(--ds-border-default); padding-top: 10px; }
-.star-summary { margin-bottom: 12px; }
-.star-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.detail-empty { display: flex; min-height: 120px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; color: var(--ds-text-muted); font-size: 13px; text-align: center; }
+.detail-panel { display: grid; min-width: 0; min-height: 0; grid-column: span 2; grid-template-columns: subgrid; }
+.detail-column { min-width: 0; min-height: 0; overflow: auto; border-top: 1px solid var(--ds-border-default); padding: 10px 4px 0 0; }
+.detail-column:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: -2px; }
+.column-heading { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.star-title-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; }
+.star-name { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .star-subtitle, .planet-subtitle { margin: 3px 0 0; color: var(--ds-text-muted); font-size: 12px; line-height: 1.5; }
 .type-tag, .theme-tag { border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 1px 6px; color: var(--ds-text-secondary); font-size: 11px; white-space: nowrap; }
-.metric-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px 12px; margin: 10px 0 0; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(112px, 100%), 1fr)); gap: 8px 12px; margin: 10px 0 0; }
 .metric-grid > div { min-width: 0; }
 .metric-grid dt { margin-bottom: 2px; color: var(--ds-text-muted); font-size: 11px; }
 .metric-grid dd { margin: 0; overflow: hidden; color: var(--ds-text-primary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.position-line { margin-top: 8px; color: var(--ds-text-muted); font-size: 11px; }
+.position-line { margin-top: 8px; color: var(--ds-text-muted); font-size: 11px; overflow-wrap: anywhere; }
 .planet-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 12px; }
 .planet-tab { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--ds-border-subtle); border-radius: 2px; padding: 4px 8px; background: transparent; color: var(--ds-text-secondary); font-size: 12px; cursor: pointer; transition: background-color 120ms, border-color 120ms, color 120ms; }
 .planet-tab:hover { background: var(--ds-hover-bg); color: var(--ds-text-primary); }
@@ -152,8 +164,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .planet-tab.is-selected { border-color: var(--ds-border-strong); background: var(--ds-active-bg); color: var(--ds-text-primary); }
 .planet-index { color: var(--ds-text-muted); font-size: 10px; }
 .moon-tag { border-radius: 2px; padding: 0 3px; background: var(--ds-hover-bg); color: var(--ds-text-muted); font-size: 10px; }
-.planet-detail-content { max-height: var(--seed-viewer-list-max-height, 520px); overflow-y: auto; border-left: 2px solid var(--ds-border-subtle); padding-inline: 12px 4px; }
-.planet-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.planet-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; }
 h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .theme-wind { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; }
 .planet-metrics { margin-top: 10px; }
@@ -164,11 +175,14 @@ h4 { margin: 0 0 6px; color: var(--ds-text-secondary); font-size: 12px; font-wei
 .gas-item b { color: var(--ds-text-primary); font-weight: 500; }
 .vein-list { display: flex; flex-direction: column; gap: 2px; }
 .vein-row { border-bottom: 1px solid var(--ds-border-subtle); padding: 6px 0; }
-.vein-main { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; font-size: 12px; }
+.vein-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12px; }
 .vein-name { color: var(--ds-text-secondary); }
 .vein-total { color: var(--ds-text-primary); }
 .vein-range { color: var(--ds-text-muted); font-size: 10px; }
 .vein-composition { margin-top: 3px; color: var(--ds-text-muted); font-size: 10px; }
 .planet-empty { display: flex; align-items: center; gap: 6px; padding: 12px 0; color: var(--ds-text-muted); font-size: 12px; }
 .type-mono { font-family: var(--ds-font-mono); }
+@media (max-width: 720px) {
+  .detail-panel { grid-column: 1; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+}
 </style>

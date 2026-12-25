@@ -40,6 +40,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   const page = ref(1)
   const rows = shallowRef<SearchHit[]>([])
   const error = ref('')
+  const runError = ref('')
   const ready = ref(false)
   const saving = ref(false)
   const running = computed(() => active.value === mode)
@@ -54,6 +55,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
     current.value = profile
     page.value = 1
     error.value = ''
+    runError.value = ''
     if (!profile) return
     const plan = structuredClone(profile.plan)
     start.value = formatSeed(plan.start)
@@ -154,6 +156,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   function run(resume = false): void {
     if (active.value || !ready.value) return
     error.value = ''
+    runError.value = ''
     closing = false
     try {
       let profile: SeedProfile
@@ -200,7 +203,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
           profiles.value = [saved, ...profiles.value.filter(item => item.id !== saved.id)]
           initial = false
         } catch (reason) {
-          error.value = `档案保存失败，搜索已停止：${reason}`
+          runError.value = `档案保存失败，搜索已停止：${reason}`
           finish()
           return
         } finally {
@@ -216,7 +219,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
         pending.push(...hits)
         if (next > profile.plan.end) stop?.()
       }, reason => {
-        error.value = reason.message
+        runError.value = reason.message
         stop?.()
       })
       active.value = mode
@@ -238,6 +241,6 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   onDeactivated(() => stop?.())
   onBeforeUnmount(() => stop?.())
   return {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
-    saving, done, error, select, remove, save, run, pause: () => stop?.(), cancel: () => stop?.(true),
+    saving, done, error, runError, select, remove, save, run, pause: () => stop?.(), cancel: () => stop?.(true),
     reset: (preset: boolean) => { groups.value = preset ? example(mode) : [newGroup()]; combine.value = 'And' }}
 }
